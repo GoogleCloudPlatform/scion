@@ -82,12 +82,17 @@ the pod that owns them, and load-balancer session affinity does not fix that.
 
 ## 2. Build the hub image
 
-The chart always sets `runAsNonRoot: true`, and no value overrides it. The uid
-and gid default to 1000 (`hub.securityContext.runAsUser` and
-`hub.securityContext.runAsGroup` in `values.yaml`), which is what the `hub-gke`
-image expects. A value of 0 for either is refused. The chart needs the non-root
-`hub-gke` stage of the repository's root `Dockerfile`, which also embeds the web
-UI.
+The chart always sets `runAsNonRoot: true`, and no value overrides it. By
+default, `hub.securityContext.runAsUser` is `null` (omitted from pod and
+container security contexts, with `hub.securityContext.runAsGroup: 1000`
+applied at the container level) so Kubernetes enforces `runAsNonRoot: true`
+against the image's own `USER` metadata — admitting the `hub-gke` image
+(`USER 1000:1000`) as uid 1000 while rejecting root images at admission.
+Setting `0` for either `runAsUser` or `runAsGroup` is refused; setting an
+explicit non-zero `runAsUser` emits both fields at pod and container level and
+overrides the image `USER` (for example to match a custom NFS export owner).
+The chart needs the non-root `hub-gke` stage of the repository's root
+`Dockerfile`, which also embeds the web UI.
 
 :::danger[Do not use the published scion-hub-dev image]
 The published `scion-hub-dev` image (built from `image-build/hub/Dockerfile`,

@@ -335,9 +335,9 @@ THE IMAGE
   without the embedded web UI, so --enable-web has nothing to serve. There is no
   published hub-gke image yet; you build it (see image-build/README.md).
 
-  The chart sets runAsNonRoot on the pod and on the hub container and offers no
-  way to turn it off, so a root image fails admission with a clear message
-  instead of running. The consequence it spares you - root-owned files in a
+  The chart sets runAsNonRoot on the pod and on every container and offers no
+  way to turn it off, and leaves hub.securityContext.runAsUser unset by default
+  so a root image fails admission with a clear message instead of running. The consequence it spares you - root-owned files in a
   workspace share that agents cannot write - applies once workspaceStorage.nfs
   mounts the share{{ if (include "scion-hub.nfsWorkspace" .) }}, which this release does{{ else }}, which this release does not{{ end }}.
 {{ if not .Values.image.digest }}
@@ -530,8 +530,10 @@ WHAT THIS RELEASE DOES NOT YET DO
   workspaceStorage.nfs.pvName is not set, so agent pods mount the share inline,
   one NFS volume per directory by server path, with no NFS mount options. The
   agent runtime creates each directory first through the hub pod's mount of the
-  export, so the export must be writable by hub.securityContext.runAsUser and
-  runAsGroup (writes not mapped to an anonymous user that cannot write).
+  export, so the export must be writable by the hub's effective uid
+  (hub.securityContext.runAsUser when set, or 1000 from the hub-gke image when
+  null) and hub.securityContext.runAsGroup (writes not mapped to an anonymous
+  user that cannot write).
 {{- end }}
 {{- end }}
 

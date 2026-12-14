@@ -494,39 +494,135 @@ reintroduce one even in a comment.
 {{- end }}
 
 {{/*
-The identity fields of the security context, rendered at both the pod level and
-the hub container level.
+Validate hub.securityContext once for every caller (pod securityContext,
+container securityContext, and scion-hub.nfsWorkspace) so schema-skipped renders
+and standalone template renders enforce the same non-root invariants.
+
+runAsUser may be null/omitted (the default, so kubelet evaluates runAsNonRoot
+against the image's own USER directive) or an integer >= 1. runAsGroup is
+required and must be an integer >= 1. Zero is rejected here as well as in
+values.schema.json, so relaxing or skipping the schema cannot reopen the hole.
+THE TWO ZEROES ARE REFUSED FOR DIFFERENT REASONS AND ONLY ONE OF THEM BITES
+TODAY; the fail messages below say which is which rather than sharing one
+justification.
+
+Returns a YAML map:
+  hasUid:       bool  - true iff hub.securityContext.runAsUser was explicitly set
+  uid:          int   - explicit runAsUser when hasUid is true (0 otherwise)
+  effectiveUid: int   - explicit runAsUser when set, or 1000 matching hub-gke's USER 1000:1000
+  gid:          int   - validated hub.securityContext.runAsGroup (>= 1)
+*/}}
+{{- define "scion-hub.validatedSecurityContext" -}}
+{{- $rawSc := .Values.hub.securityContext }}
+{{- if kindIs "invalid" $rawSc }}
+{{- $rawSc = dict }}
+{{- end }}
+{{- if not (kindIs "map" $rawSc) }}
+{{- fail (printf "hub.securityContext must be a mapping, got %s." (include "scion-hub.diagValue" $rawSc)) }}
+{{- end }}
+{{- $sc := $rawSc }}
+{{- $hasUid := and (hasKey $sc "runAsUser") (not (kindIs "invalid" $sc.runAsUser)) }}
+{{- $uid := 0 }}
+{{- $effectiveUid := 1000 }}
+{{- if $hasUid }}
+{{- if not (or (kindIs "int" $sc.runAsUser) (kindIs "int64" $sc.runAsUser) (kindIs "float64" $sc.runAsUser)) }}
+{{- fail (printf "hub.securityContext.runAsUser must be an integer >= 1 or null, got %s." (include "scion-hub.diagValue" $sc.runAsUser)) }}
+{{- end }}
+{{- $uid = int $sc.runAsUser }}
+{{- if ne (float64 $sc.runAsUser) (float64 $uid) }}
+{{- fail (printf "hub.securityContext.runAsUser must be an integer >= 1 or null, got %s." (include "scion-hub.diagValue" $sc.runAsUser)) }}
+{{- end }}
+{{- if eq $uid 0 }}
+{{- fail "hub.securityContext.runAsUser may not be 0: the hub always runs with runAsNonRoot, so uid 0 would fail pod admission rather than grant root." }}
+{{- end }}
+{{- if lt $uid 0 }}
+{{- fail (printf "hub.securityContext.runAsUser must be >= 1, got %d." $uid) }}
+{{- end }}
+{{- if gt $uid 2147483647 }}
+{{- fail (printf "hub.securityContext.runAsUser must be <= 2147483647, got %d." $uid) }}
+{{- end }}
+{{- $effectiveUid = $uid }}
+{{- end }}
+{{- $hasGid := and (hasKey $sc "runAsGroup") (not (kindIs "invalid" $sc.runAsGroup)) }}
+{{- if not $hasGid }}
+{{- fail "hub.securityContext.runAsGroup is required and must be an integer >= 1." }}
+{{- end }}
+{{- if not (or (kindIs "int" $sc.runAsGroup) (kindIs "int64" $sc.runAsGroup) (kindIs "float64" $sc.runAsGroup)) }}
+{{- fail (printf "hub.securityContext.runAsGroup must be an integer >= 1, got %s." (include "scion-hub.diagValue" $sc.runAsGroup)) }}
+{{- end }}
+{{- $gid := int $sc.runAsGroup }}
+{{- if ne (float64 $sc.runAsGroup) (float64 $gid) }}
+{{- fail (printf "hub.securityContext.runAsGroup must be an integer >= 1, got %s." (include "scion-hub.diagValue" $sc.runAsGroup)) }}
+{{- end }}
+{{- if eq $gid 0 }}
+{{- fail "hub.securityContext.runAsGroup may not be 0: that makes the hub's primary group root. Once workspaceStorage.nfs mounts the workspace share, files the hub writes there would land as group 0 and be unwritable by agents running as gid 1000. It is refused even without a share because the value outlives the release: a 0 set now stays in the values file through the upgrade that enables the share, and would then surface as unwritable agent workspaces days later instead of as this message." }}
+{{- end }}
+{{- if lt $gid 0 }}
+{{- fail (printf "hub.securityContext.runAsGroup must be >= 1, got %d." $gid) }}
+{{- end }}
+{{- if gt $gid 2147483647 }}
+{{- fail (printf "hub.securityContext.runAsGroup must be <= 2147483647, got %d." $gid) }}
+{{- end }}
+{{- $out := dict "hasUid" $hasUid "uid" $uid "effectiveUid" $effectiveUid "gid" $gid }}
+{{- toYaml $out }}
+{{- end }}
+
+{{/*
+Pod-level identity fields of the security context.
 
 runAsNonRoot is a literal true. It is not read from a value, there is no knob
 for it, and hub.securityContext rejects unknown properties so it cannot be
 reintroduced as an override. The point is not hardening in the abstract: the
-artifact this project publishes under the name "scion-hub" runs as root, and an
-operator who reasons from the artifact name will eventually point the chart at
-it. With a loose security context that image runs as root, and once
-workspaceStorage.nfs mounts a shared workspace it writes root-owned files into a
-share that agents running as uid 1000 cannot write - a failure that surfaces
-days later and looks like a storage problem. runAsNonRoot is rendered on every
-release, so a root image fails admission, share or no share, and says why.
+artifact this project publishes under the name "scion-hub-dev" (formerly
+"scion-hub") runs as root, and an operator who reasons from the artifact name
+will eventually point the chart at it. With a loose security context that image
+runs as root, and once workspaceStorage.nfs mounts a shared workspace it writes
+root-owned files into a share that agents running as uid 1000 cannot write - a
+failure that surfaces days later and looks like a storage problem.
 
-runAsUser and runAsGroup stay configurable because they must be able to match the
-owner of the workspace share (scion-hub.nfsWorkspace renders the settings uid and
-gid from these same two values). Zero is rejected here as
-well as in the schema, so relaxing the schema alone cannot reopen the hole. THE
-TWO ZEROES ARE REFUSED FOR DIFFERENT REASONS AND ONLY ONE OF THEM BITES TODAY;
-the fail messages below say which is which rather than sharing one justification.
+runAsUser is OMITTED BY DEFAULT (hub.securityContext.runAsUser: null) on
+purpose. In Kubernetes, runAsNonRoot: true only rejects a USER root / unset
+USER image with CreateContainerConfigError when runAsUser is not explicitly set
+to a non-zero UID; setting runAsUser: 1000 causes kubelet to override USER root
+to UID 1000 and start the wrong image instead of rejecting it at admission.
+
+POD-LEVEL runAsGroup IS ALSO OMITTED WHEN runAsUser IS NULL, ON PURPOSE.
+containerd rejects pod sandbox creation with
+  "failed to generate user string: user group \"1000\" is specified without user"
+whenever a pod-level securityContext sets runAsGroup without runAsUser, which
+stalls every pod (root and non-root alike) in ContainerCreating before kubelet
+ever evaluates runAsNonRoot. Every container in this chart sets runAsGroup
+directly via scion-hub.nonRootSecurityContext, so container-level runAsGroup
+still enforces the configured primary GID on hub, relay, and cloud-sql-proxy
+without blocking sandbox creation. When hub.securityContext.runAsUser IS
+explicitly set, both runAsUser and runAsGroup are rendered at pod and container
+level.
+*/}}
+{{- define "scion-hub.nonRootPodSecurityContext" -}}
+{{- $sc := include "scion-hub.validatedSecurityContext" . | fromYaml -}}
+runAsNonRoot: true
+{{- if $sc.hasUid }}
+runAsUser: {{ int $sc.uid }}
+runAsGroup: {{ int $sc.gid }}
+{{- end }}
+{{- end }}
+
+{{/*
+Container-level identity fields of the security context (hub, relay, and
+cloud-sql-proxy containers).
+
+Always sets runAsNonRoot: true and runAsGroup from hub.securityContext.runAsGroup.
+Omits runAsUser when hub.securityContext.runAsUser is null (the default) so
+kubelet validates each container image's own USER directive against runAsNonRoot
+and rejects root images with CreateContainerConfigError.
 */}}
 {{- define "scion-hub.nonRootSecurityContext" -}}
-{{- $uid := int .Values.hub.securityContext.runAsUser }}
-{{- $gid := int .Values.hub.securityContext.runAsGroup }}
-{{- if eq $uid 0 }}
-{{- fail "hub.securityContext.runAsUser may not be 0: the hub always runs with runAsNonRoot, so uid 0 would fail pod admission rather than grant root." }}
-{{- end }}
-{{- if eq $gid 0 }}
-{{- fail "hub.securityContext.runAsGroup may not be 0: that makes the hub's primary group root. Once workspaceStorage.nfs mounts the workspace share, files the hub writes there would land as group 0 and be unwritable by agents running as gid 1000. It is refused even without a share because the value outlives the release: a 0 set now stays in the values file through the upgrade that enables the share, and would then surface as unwritable agent workspaces days later instead of as this message." }}
-{{- end -}}
+{{- $sc := include "scion-hub.validatedSecurityContext" . | fromYaml -}}
 runAsNonRoot: true
-runAsUser: {{ $uid }}
-runAsGroup: {{ $gid }}
+{{- if $sc.hasUid }}
+runAsUser: {{ int $sc.uid }}
+{{- end }}
+runAsGroup: {{ int $sc.gid }}
 {{- end }}
 
 {{/*
@@ -4211,19 +4307,20 @@ logs a pod spec.
     field, so a change that only reaches the pod block cannot quietly return
     this container to root.
 
-    THE PROXY DOES NOT RUN AS ITS IMAGE'S OWN UID. The image declares USER
-    65532, but this pod's securityContext sets runAsUser from
-    hub.securityContext.runAsUser (1000 by default) and that is inherited by
-    every container, so the proxy runs as the hub's uid. There is no way to
-    opt a single container back out of a pod-level runAsUser - it can be
-    overridden, not unset - so this is a property of the pod, not a choice made
-    here. It is recorded because the obvious reading of the image is wrong.
+    The proxy image declares USER 65532. With hub.securityContext.runAsUser
+    left null (the default), no pod- or container-level runAsUser is emitted,
+    so the proxy runs as its image's own uid (65532) with runAsNonRoot: true
+    and runAsGroup from hub.securityContext.runAsGroup (1000 by default). When
+    an operator explicitly sets hub.securityContext.runAsUser (for example to
+    match a custom NFS export owner, or via Terraform's hub-gke module), that
+    runAsUser is emitted at pod and container level and overrides the proxy's
+    USER 65532 as well (there is no way to opt a single container back out of a
+    pod-level runAsUser - it can be overridden, not unset).
 
-    That is EXPECTED to be harmless: the proxy writes nothing, opens no
-    uid-owned files, and needs only a socket and the metadata server. It is
-    NOT VERIFIED, because verifying it requires running the pod and there is no
-    cluster - see VALIDATION.md, where it sits with the rest of the unrun smoke
-    test rather than being asserted here as though it had been checked.
+    Either UID is EXPECTED to be harmless for the proxy: it writes nothing,
+    opens no uid-owned files, and needs only a socket and the metadata server.
+    That runtime behaviour is NOT VERIFIED on a live Cloud SQL instance - see
+    VALIDATION.md section 7.4.
 
     readOnlyRootFilesystem is safe here and is NOT safe on the hub container -
     the hub writes its state directory - which is why it appears on this
@@ -4625,12 +4722,13 @@ Field names match the Cloud Run module's settings template
 (deploy/terraform/modules/hub-cloudrun/templates/settings.yaml.tftpl,
 project_storage:), so the two deployments describe the share the same way.
 
-uid and gid are not values. They are rendered from the hub's effective
-hub.securityContext.runAsUser and runAsGroup - the same values
-scion-hub.nonRootSecurityContext puts on the pod and the container - because the
-hub creates directories on the share as its own uid, and the rendered uid and gid
-are what agents expect to own them. Any other owner is a share the hub cannot
-write, or one agents cannot, so there is nothing to configure.
+uid and gid are not separate NFS values. They are rendered from the hub's
+effective uid (hub.securityContext.runAsUser when explicitly set, or 1000 to
+match the hub-gke image's USER 1000:1000 when null) and
+hub.securityContext.runAsGroup - because the hub creates directories on the
+share as its own uid, and the rendered uid and gid are what agents expect to
+own them. Any other owner is a share the hub cannot write, or one agents
+cannot, so there is nothing to configure.
 
 THE GUARDS, and why each one is here rather than left to the hub:
 
@@ -4642,7 +4740,8 @@ THE GUARDS, and why each one is here rather than left to the hub:
     inline, one NFS volume per directory by server path, with no NFS mount
     options, and the agent runtime (here the hub pod, which mounts the export at
     <mountRoot>/<shareId>) creates each directory first, so the export must be
-    writable by hub.securityContext.runAsUser and runAsGroup.
+    writable by the hub's effective uid (hub.securityContext.runAsUser when set,
+    or 1000 from the hub-gke image when null) and hub.securityContext.runAsGroup.
   - config.extra.server.project_storage (and the deprecated workspace_storage,
     shared_dir_storage and home_storage) is refused while this is enabled.
     It would replace or change the settings half without touching the mount -
@@ -4752,14 +4851,15 @@ it, so the guards run even when the settings Secret is not rendered.
 {{- end }}
 {{- end }}
 {{- end }}
+{{- $sc := include "scion-hub.validatedSecurityContext" . | fromYaml }}
 {{- $out := dict
     "server" $server
     "export" $export
     "mountRoot" $mountRoot
     "shareId" $shareId
     "pvName" $pvName
-    "uid" (int .Values.hub.securityContext.runAsUser)
-    "gid" (int .Values.hub.securityContext.runAsGroup)
+    "uid" (int $sc.effectiveUid)
+    "gid" (int $sc.gid)
     "subpathRoot" $subpathRoot
     "mountPath" (printf "%s/%s" $mountRoot $shareId)
     "homes" $homes

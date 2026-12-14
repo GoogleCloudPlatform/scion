@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=381   # 376 (prior) + 5 (S3 storage provider render + HA guards).
+EXPECTED_TOTAL=401   # 381 (prior) + 20 (pod vs container securityContext omission/override, Cloud SQL & relay, NFS validation, helper/schema bounds).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -638,8 +638,108 @@ reject "runAsUser 0, schema layer"   "greater than or equal to 1" --set hub.secu
 reject "runAsGroup 0, schema layer"  "greater than or equal to 1" --set hub.securityContext.runAsGroup=0
 reject "runAsUser 0, helper layer"   "runAsUser may not be 0"     --skip-schema-validation --set hub.securityContext.runAsUser=0
 reject "runAsGroup 0, helper layer"  "runAsGroup may not be 0"    --skip-schema-validation --set hub.securityContext.runAsGroup=0
+reject "runAsUser negative, helper layer" "runAsUser must be >= 1" --skip-schema-validation --set hub.securityContext.runAsUser=-1
+reject "runAsUser non-integer string, helper layer" "must be an integer >= 1 or null" --skip-schema-validation --set-string hub.securityContext.runAsUser=abc
+# Real YAML float64 fixtures (not --set, which parses 1.5 as a string) so these
+# rows exercise the fractional float64 branch of scion-hub.validatedSecurityContext.
+printf 'hub:\n  securityContext:\n    runAsUser: 1.5\n' > "$MLTMP/sc-float-uid.yaml"
+printf 'hub:\n  securityContext:\n    runAsGroup: 1.5\n' > "$MLTMP/sc-float-gid.yaml"
+reject "runAsUser fractional float, helper layer" "must be an integer >= 1 or null" --skip-schema-validation -f "$MLTMP/sc-float-uid.yaml"
+reject "runAsGroup negative, helper layer" "runAsGroup must be >= 1" --skip-schema-validation --set hub.securityContext.runAsGroup=-1
+reject "runAsGroup null, helper layer" "runAsGroup is required" --skip-schema-validation --set hub.securityContext.runAsGroup=null
+reject "runAsGroup fractional float, helper layer" "runAsGroup must be an integer >= 1" --skip-schema-validation -f "$MLTMP/sc-float-gid.yaml"
+reject "runAsUser > MaxInt32, schema layer" "less than or equal to" --set hub.securityContext.runAsUser=2147483648
+reject "runAsGroup > MaxInt32, schema layer" "less than or equal to" --set hub.securityContext.runAsGroup=2147483648
+reject "runAsUser MaxInt64 overflow, helper layer" "runAsUser must be <= 2147483647" --skip-schema-validation --set hub.securityContext.runAsUser=9223372036854775807
+reject "runAsGroup MaxInt64 overflow, helper layer" "runAsGroup must be <= 2147483647" --skip-schema-validation --set hub.securityContext.runAsGroup=9223372036854775807
+reject "hub.securityContext non-map scalar, helper layer" "hub.securityContext must be a mapping" --skip-schema-validation --set hub.securityContext=bad
 reject "image.repository empty, schema layer" "String length must be greater than or equal to 1" --set image.repository=""
 reject "image.repository empty, helper layer" "image.repository is required" --skip-schema-validation --set image.repository=""
+
+echo "== hub.securityContext.runAsUser default omission vs explicit override =="
+# By default hub.securityContext.runAsUser is null and MUST be omitted from the
+# rendered pod and container securityContexts so kubelet enforces runAsNonRoot
+# against the image's own USER directive (failing admission on USER root images
+# with CreateContainerConfigError instead of silently overriding UID 0 -> 1000).
+# Pod-level runAsGroup MUST also be omitted when runAsUser is null because
+# containerd rejects pod sandboxes that set runAsGroup without runAsUser; every
+# container still sets runAsGroup at container level.
+executed=$((executed + 1))
+_sc_def="$(render -s templates/deployment.yaml)"
+_sc_def_pod_nonroot="$(printf '%s\n' "$_sc_def" | grep -cE '^        runAsNonRoot: true$' || true)"
+_sc_def_ctr_nonroot="$(printf '%s\n' "$_sc_def" | grep -cE '^            runAsNonRoot: true$' || true)"
+_sc_def_pod_gid="$(printf '%s\n' "$_sc_def" | grep -cE '^        runAsGroup:' || true)"
+_sc_def_ctr_gid="$(printf '%s\n' "$_sc_def" | grep -cE '^            runAsGroup: 1000$' || true)"
+if ! printf '%s\n' "$_sc_def" | grep -qE '^kind: Deployment$'; then
+  echo "FAIL  default securityContext omission: render produced no Deployment"
+  failed=$((failed + 1))
+elif [ "$_sc_def_pod_nonroot" -eq 1 ] && [ "$_sc_def_ctr_nonroot" -eq 1 ] \
+  && [ "$_sc_def_pod_gid" -eq 0 ] && [ "$_sc_def_ctr_gid" -eq 1 ] \
+  && ! printf '%s\n' "$_sc_def" | grep -qE 'runAsUser:'; then
+  echo "ok    default render sets runAsNonRoot on pod+container, omits runAsUser & pod runAsGroup, keeps container runAsGroup: 1000"
+else
+  echo "FAIL  default render securityContext shape wrong (pod_nonroot=${_sc_def_pod_nonroot} ctr_nonroot=${_sc_def_ctr_nonroot} pod_gid=${_sc_def_pod_gid} ctr_gid=${_sc_def_ctr_gid})"
+  failed=$((failed + 1))
+fi
+unset _sc_def _sc_def_pod_nonroot _sc_def_ctr_nonroot _sc_def_pod_gid _sc_def_ctr_gid
+
+# Explicit non-zero runAsUser MUST still render both runAsUser and runAsGroup on
+# pod and container securityContexts (for operators matching a custom NFS export
+# owner or Terraform hub-gke's explicit hub_run_as_uid).
+executed=$((executed + 1))
+_sc_exp="$(render -s templates/deployment.yaml --set hub.securityContext.runAsUser=2001 --set hub.securityContext.runAsGroup=2002)"
+_sc_exp_pod_uid="$(printf '%s\n' "$_sc_exp" | grep -cE '^        runAsUser: 2001$' || true)"
+_sc_exp_ctr_uid="$(printf '%s\n' "$_sc_exp" | grep -cE '^            runAsUser: 2001$' || true)"
+_sc_exp_pod_gid="$(printf '%s\n' "$_sc_exp" | grep -cE '^        runAsGroup: 2002$' || true)"
+_sc_exp_ctr_gid="$(printf '%s\n' "$_sc_exp" | grep -cE '^            runAsGroup: 2002$' || true)"
+if ! printf '%s\n' "$_sc_exp" | grep -qE '^kind: Deployment$'; then
+  echo "FAIL  explicit runAsUser override: render produced no Deployment"
+  failed=$((failed + 1))
+elif [ "$_sc_exp_pod_uid" -eq 1 ] && [ "$_sc_exp_ctr_uid" -eq 1 ] \
+  && [ "$_sc_exp_pod_gid" -eq 1 ] && [ "$_sc_exp_ctr_gid" -eq 1 ] \
+  && printf '%s\n' "$_sc_exp" | grep -qE 'runAsNonRoot: true'; then
+  echo "ok    explicit runAsUser=2001, runAsGroup=2002 renders both fields on pod and container"
+else
+  echo "FAIL  explicit runAsUser=2001, runAsGroup=2002: pod_uid=${_sc_exp_pod_uid} ctr_uid=${_sc_exp_ctr_uid} pod_gid=${_sc_exp_pod_gid} ctr_gid=${_sc_exp_ctr_gid}"
+  failed=$((failed + 1))
+fi
+unset _sc_exp _sc_exp_pod_uid _sc_exp_ctr_uid _sc_exp_pod_gid _sc_exp_ctr_gid
+
+# Explicit null (--set hub.securityContext.runAsUser=null) must behave the same
+# as the default and omit runAsUser and pod-level runAsGroup rather than
+# rendering runAsUser: 0 or failing.
+executed=$((executed + 1))
+_sc_null="$(render -s templates/deployment.yaml --set hub.securityContext.runAsUser=null)"
+_sc_null_pod_gid="$(printf '%s\n' "$_sc_null" | grep -cE '^        runAsGroup:' || true)"
+_sc_null_ctr_gid="$(printf '%s\n' "$_sc_null" | grep -cE '^            runAsGroup: 1000$' || true)"
+if ! printf '%s\n' "$_sc_null" | grep -qE '^kind: Deployment$'; then
+  echo "FAIL  explicit runAsUser=null: render produced no Deployment"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_sc_null" | grep -qE 'runAsNonRoot: true' \
+  && [ "$_sc_null_pod_gid" -eq 0 ] && [ "$_sc_null_ctr_gid" -eq 1 ] \
+  && ! printf '%s\n' "$_sc_null" | grep -qE 'runAsUser:'; then
+  echo "ok    explicit hub.securityContext.runAsUser=null matches default pod/container securityContext shape"
+else
+  echo "FAIL  explicit hub.securityContext.runAsUser=null: pod_gid=${_sc_null_pod_gid} ctr_gid=${_sc_null_ctr_gid} or runAsUser rendered"
+  failed=$((failed + 1))
+fi
+unset _sc_null _sc_null_pod_gid _sc_null_ctr_gid
+
+# Large integer UIDs must format as plain decimals (1000000), never scientific
+# notation (1e+06) after round-tripping through validatedSecurityContext's YAML.
+executed=$((executed + 1))
+_sc_big="$(render -s templates/deployment.yaml --set hub.securityContext.runAsUser=1000000)"
+_sc_big_cnt="$(printf '%s\n' "$_sc_big" | grep -cE '^[[:space:]]+runAsUser: 1000000$' || true)"
+if ! printf '%s\n' "$_sc_big" | grep -qE '^kind: Deployment$'; then
+  echo "FAIL  large runAsUser=1000000: render produced no Deployment"
+  failed=$((failed + 1))
+elif [ "$_sc_big_cnt" -eq 2 ]; then
+  echo "ok    large hub.securityContext.runAsUser=1000000 renders as plain decimal on pod and container"
+else
+  echo "FAIL  large hub.securityContext.runAsUser=1000000: expected 2 decimal lines, got ${_sc_big_cnt}"
+  failed=$((failed + 1))
+fi
+unset _sc_big _sc_big_cnt
 
 echo "== startup budget: A PRODUCT, WHICH NO PER-FIELD SCHEMA BOUND CAN EXPRESS =="
 # Every one of these rendered clean with the schema FULLY ACTIVE before the
@@ -731,6 +831,42 @@ accept "K_SERVICE present but with an explicit empty value" \
   --set 'hub.extraEnv[0].name=K_SERVICE' --set 'hub.extraEnv[0].value='
 accept "an unrelated extraEnv name"       --set 'hub.extraEnv[0].name=NOT_K_SERVICE' --set 'hub.extraEnv[0].value=svc'
 accept "sqlite + local storage + oauth"   --set auth.mode=oauth "${OAUTH_WEB[@]}"
+
+# Cloud SQL proxy sidecar securityContext under default runAsUser: null vs
+# explicit runAsUser override (pod omits runAsGroup when runAsUser is null;
+# both cloud-sql-proxy and hub containers carry runAsGroup: 1000).
+executed=$((executed + 1))
+_sc_cs_def="$(render -s templates/deployment.yaml "${PG[@]}" "${TRANSPORT[@]}")"
+_sc_cs_def_nr="$(printf '%s\n' "$_sc_cs_def" | grep -cE '^[[:space:]]+runAsNonRoot: true$' || true)"
+_sc_cs_def_pod_gid="$(printf '%s\n' "$_sc_cs_def" | grep -cE '^        runAsGroup:' || true)"
+_sc_cs_def_ctr_gid="$(printf '%s\n' "$_sc_cs_def" | grep -cE '^            runAsGroup: 1000$' || true)"
+if ! printf '%s\n' "$_sc_cs_def" | grep -qE 'name: cloud-sql-proxy'; then
+  echo "FAIL  cloudsql default securityContext: render produced no cloud-sql-proxy container"
+  failed=$((failed + 1))
+elif [ "$_sc_cs_def_nr" -eq 3 ] && [ "$_sc_cs_def_pod_gid" -eq 0 ] \
+  && [ "$_sc_cs_def_ctr_gid" -eq 2 ] \
+  && ! printf '%s\n' "$_sc_cs_def" | grep -qE 'runAsUser:'; then
+  echo "ok    cloudsql default render omits runAsUser & pod runAsGroup, sets container runAsGroup: 1000 on proxy + hub"
+else
+  echo "FAIL  cloudsql default securityContext: nr=${_sc_cs_def_nr} pod_gid=${_sc_cs_def_pod_gid} ctr_gid=${_sc_cs_def_ctr_gid}"
+  failed=$((failed + 1))
+fi
+unset _sc_cs_def _sc_cs_def_nr _sc_cs_def_pod_gid _sc_cs_def_ctr_gid
+
+executed=$((executed + 1))
+_sc_cs_exp="$(render -s templates/deployment.yaml "${PG[@]}" "${TRANSPORT[@]}" --set hub.securityContext.runAsUser=2001)"
+_sc_cs_exp_uid="$(printf '%s\n' "$_sc_cs_exp" | grep -cE '^[[:space:]]+runAsUser: 2001$' || true)"
+_sc_cs_exp_gid="$(printf '%s\n' "$_sc_cs_exp" | grep -cE '^[[:space:]]+runAsGroup: 1000$' || true)"
+if ! printf '%s\n' "$_sc_cs_exp" | grep -qE 'name: cloud-sql-proxy'; then
+  echo "FAIL  cloudsql explicit securityContext: render produced no cloud-sql-proxy container"
+  failed=$((failed + 1))
+elif [ "$_sc_cs_exp_uid" -eq 3 ] && [ "$_sc_cs_exp_gid" -eq 3 ]; then
+  echo "ok    cloudsql explicit runAsUser=2001 sets runAsUser and runAsGroup on pod, proxy, and hub"
+else
+  echo "FAIL  cloudsql explicit runAsUser=2001: expected 3 uid and 3 gid lines, got uid=${_sc_cs_exp_uid} gid=${_sc_cs_exp_gid}"
+  failed=$((failed + 1))
+fi
+unset _sc_cs_exp _sc_cs_exp_uid _sc_cs_exp_gid
 accept "the chart defaults, no route"
 
 echo "== auth.proxy.iap.audience =="
@@ -1466,6 +1602,8 @@ fi
 unset _nf _nf_root _nf_id _nf_mount _nf_vol
 # Without pvName the settings carry no pv_name (agent pods mount the share
 # inline) and the hub pod still mounts the export at mount_root/shares[0].id.
+# When hub.securityContext.runAsUser is null (default), server.project_storage.nfs.uid
+# defaults to 1000 (matching hub-gke's USER 1000:1000), never 0.
 executed=$((executed + 1))
 _ni="$(render "${NFS[@]}" --set-string workspaceStorage.nfs.pvName=)"
 _ni_mount="$(printf '%s\n' "$_ni" | grep -A1 -E '^            - name: workspace-nfs$' | sed -n 's/^              mountPath: "\(.*\)"$/\1/p')"
@@ -1474,15 +1612,63 @@ if ! printf '%s\n' "$_ni" | grep -qE '^kind: Deployment$'; then
   failed=$((failed + 1))
 elif printf '%s\n' "$_ni" | grep -qE '^      project_storage:$' \
   && ! printf '%s\n' "$_ni" | grep -qE 'pv_name' \
+  && printf '%s\n' "$_ni" | grep -qE '^          uid: 1000$' \
+  && printf '%s\n' "$_ni" | grep -qE '^          gid: 1000$' \
   && printf '%s\n' "$_ni" | grep -qE '^            server: 192\.0\.2\.10$' \
   && printf '%s\n' "$_ni" | grep -qE '^          - export: /rg_share$' \
   && [ "$_ni_mount" = "/mnt/scion-nfs/rg-share" ]; then
-  echo "ok    NFS without pvName renders shares[0] with no pv_name and keeps the hub mount (${_ni_mount})"
+  echo "ok    NFS without pvName renders shares[0] with no pv_name, default uid/gid 1000, and keeps the hub mount (${_ni_mount})"
 else
-  echo "FAIL  NFS without pvName: mountPath=${_ni_mount:-<none>}, or pv_name rendered, or a settings field is missing"
+  echo "FAIL  NFS without pvName: mountPath=${_ni_mount:-<none>}, or pv_name rendered, or uid/gid != 1000, or a settings field is missing"
   failed=$((failed + 1))
 fi
 unset _ni _ni_mount
+# Standalone secret-settings.yaml render with NFS must still validate
+# hub.securityContext via scion-hub.validatedSecurityContext (never leaking an
+# unvalidated negative uid into server.project_storage.nfs.uid).
+reject "NFS standalone settings render rejects negative runAsUser, helper layer" "runAsUser must be >= 1" \
+  --skip-schema-validation "${NFS[@]}" --set hub.securityContext.runAsUser=-1 -s templates/secret-settings.yaml
+
+# External relay Deployment uses scion-hub.nonRootPodSecurityContext on pod and
+# scion-hub.nonRootSecurityContext on container: verify ONLY the relay Deployment
+# document for both default (runAsUser: null) and explicit override.
+_SC_REL_ARGS=(--set relay.enabled=true --set-string conduit.existingPeerSecret=rg-peer
+  --set conduit.internalTls.enabled=true --set-string conduit.internalTls.existingSecret=rg-relay
+  --set conduit.internalTls.allowUnverifiedImage=true
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000)
+executed=$((executed + 1))
+_sc_rel="$(render -s templates/relay-deployment.yaml "${_SC_REL_ARGS[@]}")"
+_sc_rel_pod_nr="$(printf '%s\n' "$_sc_rel" | grep -cE '^        runAsNonRoot: true$' || true)"
+_sc_rel_ctr_nr="$(printf '%s\n' "$_sc_rel" | grep -cE '^            runAsNonRoot: true$' || true)"
+_sc_rel_pod_gid="$(printf '%s\n' "$_sc_rel" | grep -cE '^        runAsGroup:' || true)"
+_sc_rel_ctr_gid="$(printf '%s\n' "$_sc_rel" | grep -cE '^            runAsGroup: 1000$' || true)"
+if ! printf '%s\n' "$_sc_rel" | grep -qE '^  name: t-scion-hub-relay$'; then
+  echo "FAIL  relay default securityContext: render produced no relay Deployment"
+  failed=$((failed + 1))
+elif [ "$_sc_rel_pod_nr" -eq 1 ] && [ "$_sc_rel_ctr_nr" -eq 1 ] \
+  && [ "$_sc_rel_pod_gid" -eq 0 ] && [ "$_sc_rel_ctr_gid" -eq 1 ] \
+  && ! printf '%s\n' "$_sc_rel" | grep -qE 'runAsUser:'; then
+  echo "ok    relay Deployment default sets runAsNonRoot on pod+container, omits runAsUser & pod runAsGroup, keeps container runAsGroup: 1000"
+else
+  echo "FAIL  relay Deployment default securityContext: pod_nr=${_sc_rel_pod_nr} ctr_nr=${_sc_rel_ctr_nr} pod_gid=${_sc_rel_pod_gid} ctr_gid=${_sc_rel_ctr_gid}"
+  failed=$((failed + 1))
+fi
+unset _sc_rel _sc_rel_pod_nr _sc_rel_ctr_nr _sc_rel_pod_gid _sc_rel_ctr_gid
+
+executed=$((executed + 1))
+_sc_rel_exp="$(render -s templates/relay-deployment.yaml "${_SC_REL_ARGS[@]}" --set hub.securityContext.runAsUser=2001)"
+_sc_rel_exp_uid="$(printf '%s\n' "$_sc_rel_exp" | grep -cE '^[[:space:]]+runAsUser: 2001$' || true)"
+_sc_rel_exp_gid="$(printf '%s\n' "$_sc_rel_exp" | grep -cE '^[[:space:]]+runAsGroup: 1000$' || true)"
+if ! printf '%s\n' "$_sc_rel_exp" | grep -qE '^  name: t-scion-hub-relay$'; then
+  echo "FAIL  relay explicit securityContext: render produced no relay Deployment"
+  failed=$((failed + 1))
+elif [ "$_sc_rel_exp_uid" -eq 2 ] && [ "$_sc_rel_exp_gid" -eq 2 ]; then
+  echo "ok    relay Deployment explicit runAsUser=2001 renders runAsUser and runAsGroup on pod and container"
+else
+  echo "FAIL  relay Deployment explicit runAsUser=2001: expected 2 uid and 2 gid lines, got uid=${_sc_rel_exp_uid} gid=${_sc_rel_exp_gid}"
+  failed=$((failed + 1))
+fi
+unset _sc_rel_exp _sc_rel_exp_uid _sc_rel_exp_gid _SC_REL_ARGS
 # Disabled (the default) renders neither half.
 executed=$((executed + 1))
 _nh="$(render "${NFS[@]}" --set-string workspaceStorage.nfs.homes=nfs \
