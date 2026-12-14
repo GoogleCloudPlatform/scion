@@ -103,7 +103,11 @@ func dockerEnvFor(t *testing.T, cfg RunConfig) map[string]string {
 	if err != nil {
 		t.Fatalf("buildCommonRunArgs: %v", err)
 	}
-	return effectiveArgsEnv(args, cfg.Image)
+	env := effectiveArgsEnv(args, cfg.Image)
+	for k, v := range collectStagedEnvSecrets(cfg) {
+		env[k] = v
+	}
+	return env
 }
 
 // k8sEnvFor returns the agent container env the Kubernetes runtime gives cfg.

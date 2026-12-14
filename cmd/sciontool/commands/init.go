@@ -826,6 +826,24 @@ func RunInit(args []string, opts InitRunOptions) int {
 		return 1
 	}
 
+	// Environment-type resolved secrets staged out-of-band by local container
+	// runtimes (Docker, Podman, Apple Container) arrive in SCION_STAGED_ENV_DIR
+	// so secret values never enter argv or container Config.Env. Read and
+	// immediately unlink the file now (after any environ-purge re-exec and
+	// before hooks, sidecar services, or the harness start), clear the path
+	// variable, and pass the entries only to the harness supervisor.
+	stagedEnvDir := os.Getenv(stagedsecrets.EnvSecretsDirEnv)
+	_ = os.Unsetenv(stagedsecrets.EnvSecretsDirEnv)
+	stagedEnvSecrets, err := takeStagedEnvSecrets(stagedEnvDir)
+	if err != nil {
+		log.Error("Failed to read the staged environment secrets: %v", err)
+		reportInitFailure(agentHome, fmt.Errorf("failed to read the staged environment secrets: %w", err))
+		return 1
+	}
+	if tok := stagedEnvSecrets["GITHUB_TOKEN"]; tok != "" {
+		initEnvPolicy.StagedGitToken = tok
+	}
+
 	// In shell execution containers, isolate the runtime agent token before
 	// any hub.NewClient() call (including telemetry/trajectory) and before any
 	// workload process starts: configure /run/sciontool/auth/scion-token
@@ -1023,7 +1041,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 	if !runtimeManagedInterception {
 		warnIgnoredFirewallPolicyEnv()
 		var fwErr error
-		firewallInstalled, fwErr = setupInitFirewall(firewallpolicy.Policy{})
+		firewallInstalled, fwErr = setupInitFirewallWithEnv(firewallpolicy.Policy{}, stagedEnvSecrets)
 		if fwErr != nil {
 			reportInitFailure(agentHome, fwErr)
 			removeTransportTokenOnRefusal()
@@ -1485,6 +1503,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// Create supervisor with configuration
 	config := harnessSupervisorConfig(opts, gracePeriod, targetUID, targetGID, rootless, harnessEnvOverlay, nativeTelemetryPolicy, secretOverrides)
 	config.AuthEnv = resolvedAuthEnv
+	config.EnvSecrets = stagedEnvSecrets
 	config.WorkloadIsolation = shellIsolation
 	sup := supervisor.New(config)
 
@@ -1911,6 +1930,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 			// Init runs as root, so chown the file to the scion user so the
 			// credential helper (which runs as the scion user) can read it.
 			initialToken := os.Getenv("GITHUB_TOKEN")
+			if initialToken == "" {
+				initialToken = stagedEnvSecrets["GITHUB_TOKEN"]
+			}
 			if initialToken != "" {
 				// Ownership is applied by WriteGitHubTokenFile itself
 				// (fchown on the open fd, before the rename onto the final
@@ -4302,6 +4324,9 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	ensureWorkspaceOwnership(workspacePath, uid, gid, currentEUID, os.Chown)
 
 	token := os.Getenv("GITHUB_TOKEN")
+	if token == "" {
+		token = policy.StagedGitToken
+	}
 	branch := os.Getenv("SCION_GIT_BRANCH")
 	if branch == "" {
 		branch = "main"

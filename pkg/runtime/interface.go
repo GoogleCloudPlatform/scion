@@ -346,6 +346,10 @@ type RunConfig struct {
 	// Docker/Podman Run and bind-mounted read-only into the container so the
 	// private key never enters argv or container env.
 	gitSSHHostStagingDir string
+	// envSecretsHostStagingDir is the broker-host staging directory populated
+	// by Docker/Podman/Apple Run and bind-mounted into the container so
+	// environment-type secret values never enter argv or container Config.Env.
+	envSecretsHostStagingDir string
 }
 
 // Checkpoint step names a runtime passes to RunConfig.Checkpoint (design
