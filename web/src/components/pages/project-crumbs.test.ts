@@ -461,7 +461,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
       render((el as unknown as { renderHeader: () => TemplateResult }).renderHeader(), host);
       expect(crumbTuples(host)).toEqual([
         ['Projects', '/projects'],
-        ['p-1', '/projects/p-1'],
+        ['p-1', '/projects/p-1#files'],
         ['RFC 1', undefined],
       ]);
 
@@ -471,7 +471,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
       render((el as unknown as { renderHeader: () => TemplateResult }).renderHeader(), host);
       expect(crumbTuples(host)).toEqual([
         ['Projects', '/projects'],
-        ['Design Docs', '/projects/p-1'],
+        ['Design Docs', '/projects/p-1#files'],
         ['RFC 1', undefined],
       ]);
       expect(crumbsOf(host)[1].truncate).toBe(true);
@@ -481,7 +481,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
       render((el as unknown as { renderHeader: () => TemplateResult }).renderHeader(), host);
       expect(crumbTuples(host)).toEqual([
         ['Projects', '/projects'],
-        ['Design Docs', '/projects/p-1'],
+        ['Design Docs', '/projects/p-1#files'],
         ['RFC 1', '/projects/p-1/artifacts/a-1'],
         ['Version 2', undefined],
       ]);
@@ -595,6 +595,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
       name: string;
       tag: string;
       url: string;
+      projectHref?: string;
     }> = [
       { name: 'project-metrics', tag: 'scion-page-project-metrics', url: '/projects/p-1/metrics' },
       { name: 'agent-graph', tag: 'scion-page-agent-graph', url: '/agents/graph?project=p-1' },
@@ -602,6 +603,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
         name: 'artifact-detail',
         tag: 'scion-page-artifact-detail',
         url: '/projects/p-1/artifacts/a-1',
+        projectHref: '/projects/p-1#files',
       },
       {
         name: 'gcp-service-account-detail',
@@ -640,7 +642,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
 
     it.each(RESOLVER_PAGES)(
       '$name shows pending ID on cold load, fetches /api/v1/projects/p-1 once, then re-renders resolved name',
-      async ({ tag, url }) => {
+      async ({ tag, url, projectHref = '/projects/p-1' }) => {
         let resolveProjectFetch!: (res: Response) => void;
         apiFetchMock.mockImplementation((input) => {
           if (urlOf(input) === '/api/v1/projects/p-1') {
@@ -662,7 +664,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
         expect(initialCrumbs[0]).toEqual({ label: 'Projects', href: '/projects' });
         expect(initialCrumbs[1]).toMatchObject({
           label: 'p-1',
-          href: '/projects/p-1',
+          href: projectHref,
           truncate: true,
           pending: true,
         });
@@ -680,7 +682,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
         const resolvedCrumbs = crumbsOf(el.shadowRoot!);
         expect(resolvedCrumbs[1]).toMatchObject({
           label: 'Payments',
-          href: '/projects/p-1',
+          href: projectHref,
           truncate: true,
         });
         expect(resolvedCrumbs[1].pending).toBeFalsy();
@@ -690,7 +692,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
 
     it.each(RESOLVER_PAGES)(
       '$name uses cached project name on warm navigation with zero /api/v1/projects/:id fetches',
-      async ({ tag, url }) => {
+      async ({ tag, url, projectHref = '/projects/p-1' }) => {
         stateManager.seedProjects([makeProject({ id: 'p-1', name: 'Warm Payments' })]);
 
         window.history.replaceState({}, '', url);
@@ -701,7 +703,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
         const crumbs = crumbsOf(el.shadowRoot!);
         expect(crumbs[1]).toMatchObject({
           label: 'Warm Payments',
-          href: '/projects/p-1',
+          href: projectHref,
           truncate: true,
         });
         expect(crumbs[1].pending).toBeFalsy();
@@ -798,7 +800,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
 
       expect(crumbsOf(el.shadowRoot!)[1]).toMatchObject({
         label: 'p-home',
-        href: '/projects/p-home',
+        href: '/projects/p-home#files',
         pending: true,
       });
 
@@ -813,7 +815,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
 
       expect(crumbTuples(el.shadowRoot)).toEqual([
         ['Projects', '/projects'],
-        ['Home Project', '/projects/p-home'],
+        ['Home Project', '/projects/p-home#files'],
         ['Shared RFC', undefined],
       ]);
       expect(crumbsOf(el.shadowRoot!)[1].pending).toBeFalsy();
