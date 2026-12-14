@@ -612,8 +612,8 @@ export class ScionNav extends LitElement {
     .project-section-name {
       text-transform: none;
       letter-spacing: normal;
-      font-weight: 600;
-      color: var(--scion-text, #1e293b);
+      font-weight: 450;
+      color: var(--scion-text-secondary, #475569);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -621,9 +621,9 @@ export class ScionNav extends LitElement {
     }
 
     .nav-section-title {
-      font-size: 0.75rem;
-      font-weight: 600;
-      color: var(--scion-text-muted, #64748b);
+      font-size: 0.8125rem;
+      font-weight: 650;
+      color: var(--scion-text, #1e293b);
       margin-bottom: 0.5rem;
       padding: 0 0.75rem;
       opacity: 1;
@@ -646,7 +646,7 @@ export class ScionNav extends LitElement {
 
     .nav-subheading {
       font-size: 0.75rem;
-      font-weight: 600;
+      font-weight: 500;
       color: var(--scion-text-secondary, #475569);
       padding: 0 0.75rem;
       margin: 0.75rem 0 0.375rem;
