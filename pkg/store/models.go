@@ -30,6 +30,10 @@ import (
 	"github.com/google/uuid"
 )
 
+// AgentReportedRuntime aliases api.AgentReportedRuntime so store, Ent schema,
+// Hub, and API layers share one type without conversion boilerplate.
+type AgentReportedRuntime = api.AgentReportedRuntime
+
 // Agent represents an agent record in the Hub database.
 // This is the persistence model - for API responses, use api.AgentInfo.
 type Agent struct {
@@ -106,6 +110,21 @@ type Agent struct {
 	// writer is SetAgentWorkspacePlacement, so a whole-row write holding an
 	// older copy cannot clobber a newer report.
 	WorkspacePlacement string `json:"workspacePlacement,omitempty"`
+
+	// ReportedRuntime carries build provenance and capability tokens reported
+	// by sciontool on the current run's initial startup status update. Written
+	// only by UpdateAgentStatus (when non-nil) and cleared on fresh run start;
+	// UpdateAgent never writes it.
+	ReportedRuntime *AgentReportedRuntime `json:"reportedRuntime,omitempty"`
+	// ReportedImageDigest is the resolved sha256 image digest reported by the
+	// Runtime Broker for the current run. Written only by
+	// SetAgentReportedImageDigest (fenced on RunID) and cleared on fresh run
+	// start; UpdateAgent never writes it.
+	ReportedImageDigest string `json:"reportedImageDigest,omitempty"`
+	// StartupWarnings holds non-fatal startup warnings reported by sciontool
+	// for the current run. Written only by UpdateAgentStatus (when non-nil)
+	// and cleared on fresh run start; UpdateAgent never writes it.
+	StartupWarnings []string `json:"startupWarnings,omitempty"`
 
 	// Pinned placement (flat Runtime Brokers; .design/flat-runtime-brokers-contract.md
 	// section 8). Empty means unpinned. Written only by CreateAgent (when

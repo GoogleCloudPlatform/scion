@@ -151,6 +151,18 @@ func (Agent) Fields() []ent.Field {
 		field.String("workspace_placement").
 			Optional().
 			Default(""),
+		// --- Agent startup provenance & warnings (ptone/scion#6858) ---
+		// Additive, optional, nillable columns (no DowngradeFloor impact).
+		// Written only by UpdateAgentStatus (reported_runtime, startup_warnings)
+		// and SetAgentReportedImageDigest (reported_image_digest), and cleared
+		// on fresh run start; UpdateAgent never writes them.
+		field.JSON("reported_runtime", &store.AgentReportedRuntime{}).
+			Optional(),
+		field.String("reported_image_digest").
+			Optional().
+			Nillable(),
+		field.JSON("startup_warnings", []string{}).
+			Optional(),
 		// --- Pinned placement (flat Runtime Brokers) ---
 		// The agent's pinned Runtime Broker and runtime target
 		// (.design/flat-runtime-brokers-contract.md section 8). NULL means

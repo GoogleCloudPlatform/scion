@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agenthold"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentsuspendscreen"
@@ -422,6 +423,32 @@ func (_c *AgentCreate) SetNillableWorkspacePlacement(v *string) *AgentCreate {
 	if v != nil {
 		_c.SetWorkspacePlacement(*v)
 	}
+	return _c
+}
+
+// SetReportedRuntime sets the "reported_runtime" field.
+func (_c *AgentCreate) SetReportedRuntime(v *api.AgentReportedRuntime) *AgentCreate {
+	_c.mutation.SetReportedRuntime(v)
+	return _c
+}
+
+// SetReportedImageDigest sets the "reported_image_digest" field.
+func (_c *AgentCreate) SetReportedImageDigest(v string) *AgentCreate {
+	_c.mutation.SetReportedImageDigest(v)
+	return _c
+}
+
+// SetNillableReportedImageDigest sets the "reported_image_digest" field if the given value is not nil.
+func (_c *AgentCreate) SetNillableReportedImageDigest(v *string) *AgentCreate {
+	if v != nil {
+		_c.SetReportedImageDigest(*v)
+	}
+	return _c
+}
+
+// SetStartupWarnings sets the "startup_warnings" field.
+func (_c *AgentCreate) SetStartupWarnings(v []string) *AgentCreate {
+	_c.mutation.SetStartupWarnings(v)
 	return _c
 }
 
@@ -2004,6 +2031,18 @@ func (_c *AgentCreate) createSpec() (*Agent, *sqlgraph.CreateSpec) {
 		_spec.SetField(agent.FieldWorkspacePlacement, field.TypeString, value)
 		_node.WorkspacePlacement = value
 	}
+	if value, ok := _c.mutation.ReportedRuntime(); ok {
+		_spec.SetField(agent.FieldReportedRuntime, field.TypeJSON, value)
+		_node.ReportedRuntime = value
+	}
+	if value, ok := _c.mutation.ReportedImageDigest(); ok {
+		_spec.SetField(agent.FieldReportedImageDigest, field.TypeString, value)
+		_node.ReportedImageDigest = &value
+	}
+	if value, ok := _c.mutation.StartupWarnings(); ok {
+		_spec.SetField(agent.FieldStartupWarnings, field.TypeJSON, value)
+		_node.StartupWarnings = value
+	}
 	if value, ok := _c.mutation.PinnedRuntimeBrokerID(); ok {
 		_spec.SetField(agent.FieldPinnedRuntimeBrokerID, field.TypeString, value)
 		_node.PinnedRuntimeBrokerID = &value
@@ -2912,6 +2951,60 @@ func (u *AgentUpsert) UpdateWorkspacePlacement() *AgentUpsert {
 // ClearWorkspacePlacement clears the value of the "workspace_placement" field.
 func (u *AgentUpsert) ClearWorkspacePlacement() *AgentUpsert {
 	u.SetNull(agent.FieldWorkspacePlacement)
+	return u
+}
+
+// SetReportedRuntime sets the "reported_runtime" field.
+func (u *AgentUpsert) SetReportedRuntime(v *api.AgentReportedRuntime) *AgentUpsert {
+	u.Set(agent.FieldReportedRuntime, v)
+	return u
+}
+
+// UpdateReportedRuntime sets the "reported_runtime" field to the value that was provided on create.
+func (u *AgentUpsert) UpdateReportedRuntime() *AgentUpsert {
+	u.SetExcluded(agent.FieldReportedRuntime)
+	return u
+}
+
+// ClearReportedRuntime clears the value of the "reported_runtime" field.
+func (u *AgentUpsert) ClearReportedRuntime() *AgentUpsert {
+	u.SetNull(agent.FieldReportedRuntime)
+	return u
+}
+
+// SetReportedImageDigest sets the "reported_image_digest" field.
+func (u *AgentUpsert) SetReportedImageDigest(v string) *AgentUpsert {
+	u.Set(agent.FieldReportedImageDigest, v)
+	return u
+}
+
+// UpdateReportedImageDigest sets the "reported_image_digest" field to the value that was provided on create.
+func (u *AgentUpsert) UpdateReportedImageDigest() *AgentUpsert {
+	u.SetExcluded(agent.FieldReportedImageDigest)
+	return u
+}
+
+// ClearReportedImageDigest clears the value of the "reported_image_digest" field.
+func (u *AgentUpsert) ClearReportedImageDigest() *AgentUpsert {
+	u.SetNull(agent.FieldReportedImageDigest)
+	return u
+}
+
+// SetStartupWarnings sets the "startup_warnings" field.
+func (u *AgentUpsert) SetStartupWarnings(v []string) *AgentUpsert {
+	u.Set(agent.FieldStartupWarnings, v)
+	return u
+}
+
+// UpdateStartupWarnings sets the "startup_warnings" field to the value that was provided on create.
+func (u *AgentUpsert) UpdateStartupWarnings() *AgentUpsert {
+	u.SetExcluded(agent.FieldStartupWarnings)
+	return u
+}
+
+// ClearStartupWarnings clears the value of the "startup_warnings" field.
+func (u *AgentUpsert) ClearStartupWarnings() *AgentUpsert {
+	u.SetNull(agent.FieldStartupWarnings)
 	return u
 }
 
@@ -4804,6 +4897,69 @@ func (u *AgentUpsertOne) UpdateWorkspacePlacement() *AgentUpsertOne {
 func (u *AgentUpsertOne) ClearWorkspacePlacement() *AgentUpsertOne {
 	return u.Update(func(s *AgentUpsert) {
 		s.ClearWorkspacePlacement()
+	})
+}
+
+// SetReportedRuntime sets the "reported_runtime" field.
+func (u *AgentUpsertOne) SetReportedRuntime(v *api.AgentReportedRuntime) *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetReportedRuntime(v)
+	})
+}
+
+// UpdateReportedRuntime sets the "reported_runtime" field to the value that was provided on create.
+func (u *AgentUpsertOne) UpdateReportedRuntime() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateReportedRuntime()
+	})
+}
+
+// ClearReportedRuntime clears the value of the "reported_runtime" field.
+func (u *AgentUpsertOne) ClearReportedRuntime() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearReportedRuntime()
+	})
+}
+
+// SetReportedImageDigest sets the "reported_image_digest" field.
+func (u *AgentUpsertOne) SetReportedImageDigest(v string) *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetReportedImageDigest(v)
+	})
+}
+
+// UpdateReportedImageDigest sets the "reported_image_digest" field to the value that was provided on create.
+func (u *AgentUpsertOne) UpdateReportedImageDigest() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateReportedImageDigest()
+	})
+}
+
+// ClearReportedImageDigest clears the value of the "reported_image_digest" field.
+func (u *AgentUpsertOne) ClearReportedImageDigest() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearReportedImageDigest()
+	})
+}
+
+// SetStartupWarnings sets the "startup_warnings" field.
+func (u *AgentUpsertOne) SetStartupWarnings(v []string) *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetStartupWarnings(v)
+	})
+}
+
+// UpdateStartupWarnings sets the "startup_warnings" field to the value that was provided on create.
+func (u *AgentUpsertOne) UpdateStartupWarnings() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateStartupWarnings()
+	})
+}
+
+// ClearStartupWarnings clears the value of the "startup_warnings" field.
+func (u *AgentUpsertOne) ClearStartupWarnings() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearStartupWarnings()
 	})
 }
 
@@ -7078,6 +7234,69 @@ func (u *AgentUpsertBulk) UpdateWorkspacePlacement() *AgentUpsertBulk {
 func (u *AgentUpsertBulk) ClearWorkspacePlacement() *AgentUpsertBulk {
 	return u.Update(func(s *AgentUpsert) {
 		s.ClearWorkspacePlacement()
+	})
+}
+
+// SetReportedRuntime sets the "reported_runtime" field.
+func (u *AgentUpsertBulk) SetReportedRuntime(v *api.AgentReportedRuntime) *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetReportedRuntime(v)
+	})
+}
+
+// UpdateReportedRuntime sets the "reported_runtime" field to the value that was provided on create.
+func (u *AgentUpsertBulk) UpdateReportedRuntime() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateReportedRuntime()
+	})
+}
+
+// ClearReportedRuntime clears the value of the "reported_runtime" field.
+func (u *AgentUpsertBulk) ClearReportedRuntime() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearReportedRuntime()
+	})
+}
+
+// SetReportedImageDigest sets the "reported_image_digest" field.
+func (u *AgentUpsertBulk) SetReportedImageDigest(v string) *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetReportedImageDigest(v)
+	})
+}
+
+// UpdateReportedImageDigest sets the "reported_image_digest" field to the value that was provided on create.
+func (u *AgentUpsertBulk) UpdateReportedImageDigest() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateReportedImageDigest()
+	})
+}
+
+// ClearReportedImageDigest clears the value of the "reported_image_digest" field.
+func (u *AgentUpsertBulk) ClearReportedImageDigest() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearReportedImageDigest()
+	})
+}
+
+// SetStartupWarnings sets the "startup_warnings" field.
+func (u *AgentUpsertBulk) SetStartupWarnings(v []string) *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetStartupWarnings(v)
+	})
+}
+
+// UpdateStartupWarnings sets the "startup_warnings" field to the value that was provided on create.
+func (u *AgentUpsertBulk) UpdateStartupWarnings() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateStartupWarnings()
+	})
+}
+
+// ClearStartupWarnings clears the value of the "startup_warnings" field.
+func (u *AgentUpsertBulk) ClearStartupWarnings() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearStartupWarnings()
 	})
 }
 

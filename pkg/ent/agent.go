@@ -10,6 +10,7 @@ import (
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentsuspendscreen"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
@@ -84,6 +85,12 @@ type Agent struct {
 	RuntimeBrokerID string `json:"runtime_broker_id,omitempty"`
 	// WorkspacePlacement holds the value of the "workspace_placement" field.
 	WorkspacePlacement string `json:"workspace_placement,omitempty"`
+	// ReportedRuntime holds the value of the "reported_runtime" field.
+	ReportedRuntime *api.AgentReportedRuntime `json:"reported_runtime,omitempty"`
+	// ReportedImageDigest holds the value of the "reported_image_digest" field.
+	ReportedImageDigest *string `json:"reported_image_digest,omitempty"`
+	// StartupWarnings holds the value of the "startup_warnings" field.
+	StartupWarnings []string `json:"startup_warnings,omitempty"`
 	// PinnedRuntimeBrokerID holds the value of the "pinned_runtime_broker_id" field.
 	PinnedRuntimeBrokerID *string `json:"pinned_runtime_broker_id,omitempty"`
 	// PinnedRuntimeTargetID holds the value of the "pinned_runtime_target_id" field.
@@ -324,13 +331,13 @@ func (*Agent) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case agent.FieldFixtureRootID, agent.FieldFixtureIssuerID, agent.FieldCreatedBy, agent.FieldOwnerID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
-		case agent.FieldLabels, agent.FieldAnnotations, agent.FieldExposedPorts, agent.FieldAncestry, agent.FieldPreviousRunIds:
+		case agent.FieldLabels, agent.FieldAnnotations, agent.FieldReportedRuntime, agent.FieldStartupWarnings, agent.FieldExposedPorts, agent.FieldAncestry, agent.FieldPreviousRunIds:
 			values[i] = new([]byte)
 		case agent.FieldDelegationEnabled, agent.FieldDetached, agent.FieldWebPtyEnabled, agent.FieldLaunchAsyncOptIn, agent.FieldLaunchRevokeOnFail:
 			values[i] = new(sql.NullBool)
 		case agent.FieldExitCode, agent.FieldCurrentTurns, agent.FieldCurrentModelCalls, agent.FieldStateVersion, agent.FieldGeneration, agent.FieldLaunchSeq, agent.FieldDeletionClaim, agent.FieldDeletionRetryCount:
 			values[i] = new(sql.NullInt64)
-		case agent.FieldSlug, agent.FieldName, agent.FieldTemplate, agent.FieldStatus, agent.FieldMessageMode, agent.FieldPhase, agent.FieldActivity, agent.FieldToolName, agent.FieldConnectionState, agent.FieldContainerStatus, agent.FieldExitReason, agent.FieldRuntimeState, agent.FieldStalledFromActivity, agent.FieldSuspendReason, agent.FieldSuspendPolicy, agent.FieldImage, agent.FieldRuntime, agent.FieldRuntimeBrokerID, agent.FieldWorkspacePlacement, agent.FieldPinnedRuntimeBrokerID, agent.FieldPinnedRuntimeTargetID, agent.FieldPinnedRuntimeTargetType, agent.FieldTaskSummary, agent.FieldMessage, agent.FieldAppliedConfig, agent.FieldEffectiveConfig, agent.FieldPendingConfig, agent.FieldHarnessConfig, agent.FieldReincarnationState, agent.FieldLaunchID, agent.FieldLaunchRunID, agent.FieldRunID, agent.FieldSSHHostKey, agent.FieldSSHHostKeyRunID, agent.FieldLaunchState, agent.FieldLaunchEndReason, agent.FieldLaunchKind, agent.FieldLaunchOwner, agent.FieldLaunchStep, agent.FieldLaunchError, agent.FieldLaunchCause, agent.FieldLaunchPriorPhase, agent.FieldLaunchResumePhase, agent.FieldDeletionState, agent.FieldDeletionCode, agent.FieldDeletionError, agent.FieldDeletionPrior, agent.FieldDeletionRequest, agent.FieldRunIntent, agent.FieldStartClaimID, agent.FieldStartClaimKind, agent.FieldStartClaimState, agent.FieldStartClaimOwner, agent.FieldStartClaimTarget, agent.FieldStartClaimLaunchID, agent.FieldSoftDeleteOpID, agent.FieldAutoSuspendClaimReason:
+		case agent.FieldSlug, agent.FieldName, agent.FieldTemplate, agent.FieldStatus, agent.FieldMessageMode, agent.FieldPhase, agent.FieldActivity, agent.FieldToolName, agent.FieldConnectionState, agent.FieldContainerStatus, agent.FieldExitReason, agent.FieldRuntimeState, agent.FieldStalledFromActivity, agent.FieldSuspendReason, agent.FieldSuspendPolicy, agent.FieldImage, agent.FieldRuntime, agent.FieldRuntimeBrokerID, agent.FieldWorkspacePlacement, agent.FieldReportedImageDigest, agent.FieldPinnedRuntimeBrokerID, agent.FieldPinnedRuntimeTargetID, agent.FieldPinnedRuntimeTargetType, agent.FieldTaskSummary, agent.FieldMessage, agent.FieldAppliedConfig, agent.FieldEffectiveConfig, agent.FieldPendingConfig, agent.FieldHarnessConfig, agent.FieldReincarnationState, agent.FieldLaunchID, agent.FieldLaunchRunID, agent.FieldRunID, agent.FieldSSHHostKey, agent.FieldSSHHostKeyRunID, agent.FieldLaunchState, agent.FieldLaunchEndReason, agent.FieldLaunchKind, agent.FieldLaunchOwner, agent.FieldLaunchStep, agent.FieldLaunchError, agent.FieldLaunchCause, agent.FieldLaunchPriorPhase, agent.FieldLaunchResumePhase, agent.FieldDeletionState, agent.FieldDeletionCode, agent.FieldDeletionError, agent.FieldDeletionPrior, agent.FieldDeletionRequest, agent.FieldRunIntent, agent.FieldStartClaimID, agent.FieldStartClaimKind, agent.FieldStartClaimState, agent.FieldStartClaimOwner, agent.FieldStartClaimTarget, agent.FieldStartClaimLaunchID, agent.FieldSoftDeleteOpID, agent.FieldAutoSuspendClaimReason:
 			values[i] = new(sql.NullString)
 		case agent.FieldCreated, agent.FieldUpdated, agent.FieldLastSeen, agent.FieldLastActivityEvent, agent.FieldLastLiveProcessAt, agent.FieldLastLiveWorkAt, agent.FieldStartedAt, agent.FieldDeletedAt, agent.FieldReincarnationUpdatedAt, agent.FieldRunIDUpdatedAt, agent.FieldLaunchDeadline, agent.FieldLaunchLastReportAt, agent.FieldDeletionLeaseAt, agent.FieldDeletionStartedAt, agent.FieldDeletionFailedAt, agent.FieldDeletionNextRetryAt, agent.FieldRunIntentAt, agent.FieldRunIntentMarkedAt, agent.FieldStartClaimAt, agent.FieldStartClaimLeaseUntil, agent.FieldStartClaimUnconfirmedAt, agent.FieldStartClaimHoldUntil, agent.FieldActivitySince, agent.FieldLastDeliveryAt, agent.FieldLastAttachedAt, agent.FieldIdleSuspendClaimUntil:
 			values[i] = new(sql.NullTime)
@@ -552,6 +559,29 @@ func (_m *Agent) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field workspace_placement", values[i])
 			} else if value.Valid {
 				_m.WorkspacePlacement = value.String
+			}
+		case agent.FieldReportedRuntime:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field reported_runtime", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.ReportedRuntime); err != nil {
+					return fmt.Errorf("unmarshal field reported_runtime: %w", err)
+				}
+			}
+		case agent.FieldReportedImageDigest:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field reported_image_digest", values[i])
+			} else if value.Valid {
+				_m.ReportedImageDigest = new(string)
+				*_m.ReportedImageDigest = value.String
+			}
+		case agent.FieldStartupWarnings:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field startup_warnings", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.StartupWarnings); err != nil {
+					return fmt.Errorf("unmarshal field startup_warnings: %w", err)
+				}
 			}
 		case agent.FieldPinnedRuntimeBrokerID:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -1211,6 +1241,17 @@ func (_m *Agent) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("workspace_placement=")
 	builder.WriteString(_m.WorkspacePlacement)
+	builder.WriteString(", ")
+	builder.WriteString("reported_runtime=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ReportedRuntime))
+	builder.WriteString(", ")
+	if v := _m.ReportedImageDigest; v != nil {
+		builder.WriteString("reported_image_digest=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	builder.WriteString("startup_warnings=")
+	builder.WriteString(fmt.Sprintf("%v", _m.StartupWarnings))
 	builder.WriteString(", ")
 	if v := _m.PinnedRuntimeBrokerID; v != nil {
 		builder.WriteString("pinned_runtime_broker_id=")

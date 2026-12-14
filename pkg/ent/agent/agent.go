@@ -78,6 +78,12 @@ const (
 	FieldRuntimeBrokerID = "runtime_broker_id"
 	// FieldWorkspacePlacement holds the string denoting the workspace_placement field in the database.
 	FieldWorkspacePlacement = "workspace_placement"
+	// FieldReportedRuntime holds the string denoting the reported_runtime field in the database.
+	FieldReportedRuntime = "reported_runtime"
+	// FieldReportedImageDigest holds the string denoting the reported_image_digest field in the database.
+	FieldReportedImageDigest = "reported_image_digest"
+	// FieldStartupWarnings holds the string denoting the startup_warnings field in the database.
+	FieldStartupWarnings = "startup_warnings"
 	// FieldPinnedRuntimeBrokerID holds the string denoting the pinned_runtime_broker_id field in the database.
 	FieldPinnedRuntimeBrokerID = "pinned_runtime_broker_id"
 	// FieldPinnedRuntimeTargetID holds the string denoting the pinned_runtime_target_id field in the database.
@@ -320,6 +326,9 @@ var Columns = []string{
 	FieldRuntime,
 	FieldRuntimeBrokerID,
 	FieldWorkspacePlacement,
+	FieldReportedRuntime,
+	FieldReportedImageDigest,
+	FieldStartupWarnings,
 	FieldPinnedRuntimeBrokerID,
 	FieldPinnedRuntimeTargetID,
 	FieldPinnedRuntimeTargetType,
@@ -736,6 +745,11 @@ func ByRuntimeBrokerID(opts ...sql.OrderTermOption) OrderOption {
 // ByWorkspacePlacement orders the results by the workspace_placement field.
 func ByWorkspacePlacement(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldWorkspacePlacement, opts...).ToFunc()
+}
+
+// ByReportedImageDigest orders the results by the reported_image_digest field.
+func ByReportedImageDigest(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldReportedImageDigest, opts...).ToFunc()
 }
 
 // ByPinnedRuntimeBrokerID orders the results by the pinned_runtime_broker_id field.

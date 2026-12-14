@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agenthold"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentsuspendscreen"
@@ -539,6 +540,56 @@ func (_u *AgentUpdate) SetNillableWorkspacePlacement(v *string) *AgentUpdate {
 // ClearWorkspacePlacement clears the value of the "workspace_placement" field.
 func (_u *AgentUpdate) ClearWorkspacePlacement() *AgentUpdate {
 	_u.mutation.ClearWorkspacePlacement()
+	return _u
+}
+
+// SetReportedRuntime sets the "reported_runtime" field.
+func (_u *AgentUpdate) SetReportedRuntime(v *api.AgentReportedRuntime) *AgentUpdate {
+	_u.mutation.SetReportedRuntime(v)
+	return _u
+}
+
+// ClearReportedRuntime clears the value of the "reported_runtime" field.
+func (_u *AgentUpdate) ClearReportedRuntime() *AgentUpdate {
+	_u.mutation.ClearReportedRuntime()
+	return _u
+}
+
+// SetReportedImageDigest sets the "reported_image_digest" field.
+func (_u *AgentUpdate) SetReportedImageDigest(v string) *AgentUpdate {
+	_u.mutation.SetReportedImageDigest(v)
+	return _u
+}
+
+// SetNillableReportedImageDigest sets the "reported_image_digest" field if the given value is not nil.
+func (_u *AgentUpdate) SetNillableReportedImageDigest(v *string) *AgentUpdate {
+	if v != nil {
+		_u.SetReportedImageDigest(*v)
+	}
+	return _u
+}
+
+// ClearReportedImageDigest clears the value of the "reported_image_digest" field.
+func (_u *AgentUpdate) ClearReportedImageDigest() *AgentUpdate {
+	_u.mutation.ClearReportedImageDigest()
+	return _u
+}
+
+// SetStartupWarnings sets the "startup_warnings" field.
+func (_u *AgentUpdate) SetStartupWarnings(v []string) *AgentUpdate {
+	_u.mutation.SetStartupWarnings(v)
+	return _u
+}
+
+// AppendStartupWarnings appends value to the "startup_warnings" field.
+func (_u *AgentUpdate) AppendStartupWarnings(v []string) *AgentUpdate {
+	_u.mutation.AppendStartupWarnings(v)
+	return _u
+}
+
+// ClearStartupWarnings clears the value of the "startup_warnings" field.
+func (_u *AgentUpdate) ClearStartupWarnings() *AgentUpdate {
+	_u.mutation.ClearStartupWarnings()
 	return _u
 }
 
@@ -2390,6 +2441,29 @@ func (_u *AgentUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.WorkspacePlacementCleared() {
 		_spec.ClearField(agent.FieldWorkspacePlacement, field.TypeString)
 	}
+	if value, ok := _u.mutation.ReportedRuntime(); ok {
+		_spec.SetField(agent.FieldReportedRuntime, field.TypeJSON, value)
+	}
+	if _u.mutation.ReportedRuntimeCleared() {
+		_spec.ClearField(agent.FieldReportedRuntime, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ReportedImageDigest(); ok {
+		_spec.SetField(agent.FieldReportedImageDigest, field.TypeString, value)
+	}
+	if _u.mutation.ReportedImageDigestCleared() {
+		_spec.ClearField(agent.FieldReportedImageDigest, field.TypeString)
+	}
+	if value, ok := _u.mutation.StartupWarnings(); ok {
+		_spec.SetField(agent.FieldStartupWarnings, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedStartupWarnings(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, agent.FieldStartupWarnings, value)
+		})
+	}
+	if _u.mutation.StartupWarningsCleared() {
+		_spec.ClearField(agent.FieldStartupWarnings, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.PinnedRuntimeBrokerID(); ok {
 		_spec.SetField(agent.FieldPinnedRuntimeBrokerID, field.TypeString, value)
 	}
@@ -3589,6 +3663,56 @@ func (_u *AgentUpdateOne) SetNillableWorkspacePlacement(v *string) *AgentUpdateO
 // ClearWorkspacePlacement clears the value of the "workspace_placement" field.
 func (_u *AgentUpdateOne) ClearWorkspacePlacement() *AgentUpdateOne {
 	_u.mutation.ClearWorkspacePlacement()
+	return _u
+}
+
+// SetReportedRuntime sets the "reported_runtime" field.
+func (_u *AgentUpdateOne) SetReportedRuntime(v *api.AgentReportedRuntime) *AgentUpdateOne {
+	_u.mutation.SetReportedRuntime(v)
+	return _u
+}
+
+// ClearReportedRuntime clears the value of the "reported_runtime" field.
+func (_u *AgentUpdateOne) ClearReportedRuntime() *AgentUpdateOne {
+	_u.mutation.ClearReportedRuntime()
+	return _u
+}
+
+// SetReportedImageDigest sets the "reported_image_digest" field.
+func (_u *AgentUpdateOne) SetReportedImageDigest(v string) *AgentUpdateOne {
+	_u.mutation.SetReportedImageDigest(v)
+	return _u
+}
+
+// SetNillableReportedImageDigest sets the "reported_image_digest" field if the given value is not nil.
+func (_u *AgentUpdateOne) SetNillableReportedImageDigest(v *string) *AgentUpdateOne {
+	if v != nil {
+		_u.SetReportedImageDigest(*v)
+	}
+	return _u
+}
+
+// ClearReportedImageDigest clears the value of the "reported_image_digest" field.
+func (_u *AgentUpdateOne) ClearReportedImageDigest() *AgentUpdateOne {
+	_u.mutation.ClearReportedImageDigest()
+	return _u
+}
+
+// SetStartupWarnings sets the "startup_warnings" field.
+func (_u *AgentUpdateOne) SetStartupWarnings(v []string) *AgentUpdateOne {
+	_u.mutation.SetStartupWarnings(v)
+	return _u
+}
+
+// AppendStartupWarnings appends value to the "startup_warnings" field.
+func (_u *AgentUpdateOne) AppendStartupWarnings(v []string) *AgentUpdateOne {
+	_u.mutation.AppendStartupWarnings(v)
+	return _u
+}
+
+// ClearStartupWarnings clears the value of the "startup_warnings" field.
+func (_u *AgentUpdateOne) ClearStartupWarnings() *AgentUpdateOne {
+	_u.mutation.ClearStartupWarnings()
 	return _u
 }
 
@@ -5469,6 +5593,29 @@ func (_u *AgentUpdateOne) sqlSave(ctx context.Context) (_node *Agent, err error)
 	}
 	if _u.mutation.WorkspacePlacementCleared() {
 		_spec.ClearField(agent.FieldWorkspacePlacement, field.TypeString)
+	}
+	if value, ok := _u.mutation.ReportedRuntime(); ok {
+		_spec.SetField(agent.FieldReportedRuntime, field.TypeJSON, value)
+	}
+	if _u.mutation.ReportedRuntimeCleared() {
+		_spec.ClearField(agent.FieldReportedRuntime, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ReportedImageDigest(); ok {
+		_spec.SetField(agent.FieldReportedImageDigest, field.TypeString, value)
+	}
+	if _u.mutation.ReportedImageDigestCleared() {
+		_spec.ClearField(agent.FieldReportedImageDigest, field.TypeString)
+	}
+	if value, ok := _u.mutation.StartupWarnings(); ok {
+		_spec.SetField(agent.FieldStartupWarnings, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedStartupWarnings(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, agent.FieldStartupWarnings, value)
+		})
+	}
+	if _u.mutation.StartupWarningsCleared() {
+		_spec.ClearField(agent.FieldStartupWarnings, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.PinnedRuntimeBrokerID(); ok {
 		_spec.SetField(agent.FieldPinnedRuntimeBrokerID, field.TypeString, value)

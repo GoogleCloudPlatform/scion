@@ -183,6 +183,7 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 		RunID:               a.RunID,
 		PreviousRunIDs:      append([]string(nil), a.PreviousRunIds...),
 		WorkspacePlacement:  a.WorkspacePlacement,
+		ReportedImageDigest: derefString(a.ReportedImageDigest),
 		DeletionState:       a.DeletionState,
 		DeletionClaim:       a.DeletionClaim,
 		DeletionCode:        a.DeletionCode,
@@ -190,6 +191,16 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 		DeletionPrior:       a.DeletionPrior,
 		DeletionRequest:     a.DeletionRequest,
 		DeletionRetryCount:  a.DeletionRetryCount,
+	}
+	if a.ReportedRuntime != nil {
+		rr := *a.ReportedRuntime
+		if len(a.ReportedRuntime.Capabilities) > 0 {
+			rr.Capabilities = append([]string(nil), a.ReportedRuntime.Capabilities...)
+		}
+		sa.ReportedRuntime = &rr
+	}
+	if len(a.StartupWarnings) > 0 {
+		sa.StartupWarnings = append([]string(nil), a.StartupWarnings...)
 	}
 	if a.RunIDUpdatedAt != nil {
 		t := *a.RunIDUpdatedAt
@@ -2498,6 +2509,21 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		}
 		upd.SetExitReason("")
 	}
+	// Clear prior run's startup provenance, image digest, and startup warnings
+	// when a non-StartWrite lifecycle update requests ClearExit or
+	// ClearTerminalRemnants. Hub start/restart dispatches already clear these
+	// atomically in SetAgentRunID before calling the broker, so post-dispatch
+	// StartWrite updates preserve any digest/provenance/warnings reported by
+	// the new run during dispatch.
+	if (su.ClearExit || su.ClearTerminalRemnants) && !su.StartWrite {
+		if su.ReportedRuntime == nil {
+			upd.ClearReportedRuntime()
+		}
+		upd.ClearReportedImageDigest()
+		if su.StartupWarnings == nil {
+			upd.ClearStartupWarnings()
+		}
+	}
 
 	// A move from a pre-running phase to running is the new run's first
 	// running write: the exit code and exit reason describe the previous run,
@@ -2663,6 +2689,24 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	if su.StartedAt != "" {
 		if t, ok := parseTimeString(su.StartedAt); ok {
 			upd.SetStartedAt(t)
+		}
+	}
+	// Startup provenance and warnings from sciontool's initial running status
+	// report: written only when non-nil (heartbeats omit them and never
+	// clobber) and only when statusOwned is true (stale runs, suspended/halted
+	// stickiness, delete holds, and in-flight reincarnations never overwrite).
+	if statusOwned && su.ReportedRuntime != nil {
+		rr := *su.ReportedRuntime
+		if len(su.ReportedRuntime.Capabilities) > 0 {
+			rr.Capabilities = append([]string(nil), su.ReportedRuntime.Capabilities...)
+		}
+		upd.SetReportedRuntime(&rr)
+	}
+	if statusOwned && su.StartupWarnings != nil {
+		if len(su.StartupWarnings) == 0 {
+			upd.ClearStartupWarnings()
+		} else {
+			upd.SetStartupWarnings(append([]string(nil), su.StartupWarnings...))
 		}
 	}
 	// Live work from the container's heartbeat (ptone/scion#7855,
@@ -2961,6 +3005,32 @@ func (s *AgentStore) SetAgentWorkspacePlacement(ctx context.Context, agentID, pl
 		Where(agent.IDEQ(uid), agent.DeletedAtIsNil()).
 		SetWorkspacePlacement(placement).
 		Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if affected == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+// SetAgentReportedImageDigest implements store.AgentStore.SetAgentReportedImageDigest.
+func (s *AgentStore) SetAgentReportedImageDigest(ctx context.Context, agentID, runID, digest string) error {
+	uid, err := parseUUID(agentID)
+	if err != nil {
+		return err
+	}
+	preds := []predicate.Agent{agent.IDEQ(uid), agent.DeletedAtIsNil()}
+	if runID != "" {
+		preds = append(preds, agent.RunIDEQ(runID))
+	}
+	upd := s.client.Agent.Update().Where(preds...)
+	if digest == "" {
+		upd.ClearReportedImageDigest()
+	} else {
+		upd.SetReportedImageDigest(digest)
+	}
+	affected, err := upd.Save(ctx)
 	if err != nil {
 		return mapError(err)
 	}
@@ -4563,6 +4633,9 @@ func (s *AgentStore) setAgentRunIDOnce(ctx context.Context, uid uuid.UUID, agent
 			SetRunID(runID)
 		if runID != row.RunID {
 			upd = upd.SetRunIDUpdatedAt(stamp.UTC())
+			if runID != "" {
+				upd = upd.ClearReportedRuntime().ClearReportedImageDigest().ClearStartupWarnings()
+			}
 		}
 		if len(prevList) > 0 {
 			upd = upd.SetPreviousRunIds(prevList)

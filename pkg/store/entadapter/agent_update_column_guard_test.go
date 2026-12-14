@@ -48,6 +48,9 @@ func TestUpdateAgent_NeverWritesRuntimeStatusColumns(t *testing.T) {
 		"SetLaunchCause", "ClearLaunchCause",
 		"SetSuspendReason", "ClearSuspendReason",
 		"SetLastSeen", "ClearLastSeen",
+		"SetReportedRuntime", "ClearReportedRuntime",
+		"SetReportedImageDigest", "ClearReportedImageDigest",
+		"SetStartupWarnings", "ClearStartupWarnings",
 	}
 
 	fset := token.NewFileSet()

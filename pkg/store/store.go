@@ -1059,6 +1059,14 @@ type AgentStore interface {
 	// soft-deleted (a soft-deleted row is never written).
 	SetAgentWorkspacePlacement(ctx context.Context, agentID, placement string) error
 
+	// SetAgentReportedImageDigest records the broker-resolved sha256 image
+	// digest for the agent's dispatched run (see Agent.ReportedImageDigest).
+	// When runID is non-empty, the write is fenced on the row's current run_id
+	// matching runID. It is a narrow single-column write that neither checks
+	// nor bumps state_version. Returns ErrNotFound if the agent doesn't exist,
+	// is soft-deleted, or (when runID is non-empty) no longer holds that run_id.
+	SetAgentReportedImageDigest(ctx context.Context, agentID, runID, digest string) error
+
 	// SetAgentAnnotation sets one annotation on the agent, or removes it
 	// when value is empty, leaving every other annotation as it is. Like
 	// SetAgentWorkspacePlacement it is a narrow write that neither checks
@@ -1921,6 +1929,12 @@ type AgentStatusUpdate struct {
 	CurrentTurns      *int   `json:"currentTurns,omitempty"`
 	CurrentModelCalls *int   `json:"currentModelCalls,omitempty"`
 	StartedAt         string `json:"startedAt,omitempty"`
+
+	// Startup provenance and warnings reported by sciontool on its initial
+	// running status report (never on periodic heartbeats). Written only when
+	// non-nil so omitted fields never clobber existing values.
+	ReportedRuntime *AgentReportedRuntime `json:"reportedRuntime,omitempty"`
+	StartupWarnings []string              `json:"startupWarnings,omitempty"`
 
 	// Exit tracking
 	ExitCode   *int   `json:"exitCode,omitempty"`
