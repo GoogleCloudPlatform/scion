@@ -2626,6 +2626,11 @@ func canonicalAllowedNamespaces(namespaces []string) []string {
 
 func auxiliaryRuntimeIdentity(rt scionrt.Runtime) string {
 	switch r := rt.(type) {
+	case *scionrt.DockerRuntime:
+		if r.Hardened {
+			return rt.Name() + "|hardened=true"
+		}
+		return rt.Name()
 	case *scionrt.KubernetesRuntime:
 		ctx := ""
 		if r.Client != nil {
@@ -2687,6 +2692,10 @@ func (s *Server) defaultRuntimeMatchesProfile(runtimeType string, rtConfig confi
 func runtimeMatchesProfile(def scionrt.Runtime, runtimeType string, rtConfig config.V1RuntimeConfig) bool {
 	if canonicalRuntimeTypeName(runtimeType) != def.Name() {
 		return false
+	}
+
+	if defaultDocker, isDefaultDocker := def.(*scionrt.DockerRuntime); isDefaultDocker {
+		return rtConfig.Hardened == defaultDocker.Hardened
 	}
 
 	if defaultSub, isDefaultSub := def.(*scionrt.SubstrateRuntime); isDefaultSub {

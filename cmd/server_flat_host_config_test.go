@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -170,6 +171,33 @@ func TestColocatedConduitHost(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, colocatedConduitHost(tc.eps))
+		})
+	}
+}
+
+func TestNewFlatInstanceRuntime_DockerHardened(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hardened bool
+	}{
+		{name: "default false", hardened: false},
+		{name: "hardened true", hardened: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := config.V1RuntimeBrokerInstanceConfig{
+				Key:  "docker-a",
+				Name: "Docker A",
+				RuntimeTarget: &config.V1RuntimeTargetConfig{
+					Type:     config.RuntimeTargetTypeDocker,
+					Hardened: tc.hardened,
+				},
+			}
+			rt, err := newFlatInstanceRuntime(context.Background(), inst)
+			require.NoError(t, err)
+			dr, ok := rt.(*runtime.DockerRuntime)
+			require.True(t, ok, "expected *runtime.DockerRuntime, got %T", rt)
+			assert.Equal(t, "docker", dr.Command)
+			assert.Equal(t, tc.hardened, dr.Hardened)
 		})
 	}
 }
