@@ -70,11 +70,41 @@ type tunnelTable struct {
 	pending map[string]int
 }
 
+// tunnelReservation tracks one in-flight tunnel request counted in
+// tunnelTable.pending. Calling tunnelTable.commit promotes it into an open
+// tunnel entry atomically; calling release frees pending if it was not
+// already committed or released.
+type tunnelReservation struct {
+	t       *tunnelTable
+	session string
+	done    bool // guarded by t.mu
+}
+
+func (r *tunnelReservation) releaseLocked() {
+	if r == nil || r.done {
+		return
+	}
+	r.done = true
+	if r.t.pending[r.session]--; r.t.pending[r.session] <= 0 {
+		delete(r.t.pending, r.session)
+	}
+}
+
+// release frees the pending reservation if commit was not called. Safe to call
+// multiple times (e.g. via defer).
+func (r *tunnelReservation) release() {
+	if r == nil {
+		return
+	}
+	r.t.mu.Lock()
+	defer r.t.mu.Unlock()
+	r.releaseLocked()
+}
+
 // reserve counts a tunnel request on the user session: it returns how many
-// tunnels the session has open or is opening besides this one, and the
-// release to call once the request is answered (an opened tunnel is then
-// counted by its entry).
-func (t *tunnelTable) reserve(session string) (others int, release func()) {
+// tunnels the session has open or is opening besides this one, and a
+// reservation to commit when the tunnel opens or release if it does not.
+func (t *tunnelTable) reserve(session string) (others int, res *tunnelReservation) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.pending == nil {
@@ -87,25 +117,21 @@ func (t *tunnelTable) reserve(session string) (others int, release func()) {
 		}
 	}
 	t.pending[session]++
-	var once sync.Once
-	return others, func() {
-		once.Do(func() {
-			t.mu.Lock()
-			defer t.mu.Unlock()
-			if t.pending[session]--; t.pending[session] <= 0 {
-				delete(t.pending, session)
-			}
-		})
-	}
+	return others, &tunnelReservation{t: t, session: session}
 }
 
-func (t *tunnelTable) add(tn Tunnel) (remove func()) {
+// commit adds tn to the table and releases res in the same critical section,
+// so concurrent reserve calls never count the tunnel as both pending and open.
+func (t *tunnelTable) commit(res *tunnelReservation, tn Tunnel) (remove func()) {
 	k := tunnelKey{tn.UserSessionID, tn.UserStreamID}
 	t.mu.Lock()
 	if t.m == nil {
 		t.m = map[tunnelKey]Tunnel{}
 	}
 	t.m[k] = tn
+	if res != nil {
+		res.releaseLocked()
+	}
 	t.mu.Unlock()
 	return func() {
 		t.mu.Lock()
@@ -154,7 +180,7 @@ func (e *tunnelStaleError) Unwrap() error { return e.err }
 // through one bridge to its owner relay), then the user stream, spliced
 // together. accepted is the hub's success answer; the user stream's id is
 // set in its body. It returns a *tunnelStaleError when the target is stale.
-func (ro *Role) openTunnel(ctx context.Context, userSessionID string, accepted *conduitv1.RpcResponse, in *relay.HubTunnelOpen) (*conduitv1.RpcResponse, error) {
+func (ro *Role) openTunnel(ctx context.Context, userSessionID string, accepted *conduitv1.RpcResponse, in *relay.HubTunnelOpen, res *tunnelReservation) (*conduitv1.RpcResponse, error) {
 	unavailable := tunnelUnavailable(in)
 	if ro.relay == nil {
 		return unavailable, nil
@@ -268,7 +294,7 @@ func (ro *Role) openTunnel(ctx context.Context, userSessionID string, accepted *
 			_ = target.CloseWithCode(code, reason)
 		},
 	})
-	remove := ro.tunnels.add(Tunnel{
+	remove := ro.tunnels.commit(res, Tunnel{
 		UserSessionID: userSessionID,
 		UserStreamID:  user.ID(),
 		Target:        ids,

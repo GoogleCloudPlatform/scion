@@ -610,3 +610,295 @@ func TestStreamRenewalDeliveryFailureNoInfoOrCallback(t *testing.T) {
 		t.Fatalf("unexpected INFO delivery log on failure:\n%s", logged)
 	}
 }
+
+// TestStreamRecheck_IntervalSerializedWithRecheckAll verifies that interval
+// re-checks are serialized with RecheckAll so an interval renewal and a
+// sweep/notify/resync renewal cannot run concurrently against the hub and
+// interleave out of order.
+func TestStreamRecheck_IntervalSerializedWithRecheckAll(t *testing.T) {
+	t.Run("interval blocks RecheckAll until complete", func(t *testing.T) {
+		hub := newFakeHub(t)
+		clk := clock.NewFake(t0)
+		ro := newStreamRole(t, hub, clk, nil)
+
+		intervalStarted := make(chan struct{})
+		releaseInterval := make(chan struct{})
+		var (
+			mu       sync.Mutex
+			inFlight int
+			maxConc  int
+			reqs     []relay.HubStreamRecheckRequest
+		)
+		hub.setAnswer(func(path string, body []byte) hubAnswer {
+			if path != "streams/recheck" {
+				return hubAnswer{status: http.StatusOK, body: relay.HubSessionRecheckResponse{}}
+			}
+			var req relay.HubStreamRecheckRequest
+			_ = json.Unmarshal(body, &req)
+
+			mu.Lock()
+			inFlight++
+			if inFlight > maxConc {
+				maxConc = inFlight
+			}
+			reqs = append(reqs, req)
+			callNum := len(reqs)
+			mu.Unlock()
+			defer func() {
+				mu.Lock()
+				inFlight--
+				mu.Unlock()
+			}()
+
+			if callNum == 1 {
+				close(intervalStarted)
+				<-releaseInterval
+				return hubAnswer{status: http.StatusOK, body: relay.HubStreamRecheckResponse{
+					Results: []relay.HubStreamRecheckResult{{
+						Renew:        true,
+						RenewalGrant: []byte("grant-12m"),
+						AuthzUntil:   t0.Add(12 * time.Minute),
+					}},
+				}}
+			}
+			return hubAnswer{status: http.StatusOK, body: relay.HubStreamRecheckResponse{
+				Results: []relay.HubStreamRecheckResult{{
+					Renew:        true,
+					RenewalGrant: []byte("grant-20m"),
+					AuthzUntil:   t0.Add(20 * time.Minute),
+				}},
+			}}
+		})
+
+		rec := &streamRecorder{}
+		defer trackStream(ro, rec)()
+
+		intervalDone := make(chan struct{})
+		go func() {
+			defer close(intervalDone)
+			clk.Advance(8 * time.Minute)
+		}()
+		<-intervalStarted
+
+		notifyDone := make(chan struct{})
+		go func() {
+			defer close(notifyDone)
+			ro.Streams.RecheckAll(context.Background(), TriggerNotify)
+		}()
+
+		// Wait briefly for the notify goroutine to enter recheck; if it is
+		// properly serialized it must not reach the hub before interval finishes.
+		// Release interval only after checking, then verify maxConc == 1 and
+		// that notify observed the grant from interval.
+		time.Sleep(50 * time.Millisecond)
+		close(releaseInterval)
+		<-intervalDone
+		<-notifyDone
+
+		mu.Lock()
+		gotMaxConc := maxConc
+		gotReqs := append([]relay.HubStreamRecheckRequest(nil), reqs...)
+		mu.Unlock()
+
+		if gotMaxConc != 1 {
+			t.Fatalf("max concurrent stream re-checks = %d, want 1", gotMaxConc)
+		}
+		if len(gotReqs) != 2 {
+			t.Fatalf("got %d re-check calls, want 2", len(gotReqs))
+		}
+		if got := string(gotReqs[1].Items[0].LatestGrant); got != "grant-12m" {
+			t.Fatalf("second re-check presented LatestGrant %q, want %q", got, "grant-12m")
+		}
+		rec.mu.Lock()
+		gotRenewals := append([][]byte(nil), rec.renewed...)
+		rec.mu.Unlock()
+		if len(gotRenewals) != 2 || string(gotRenewals[0]) != "grant-12m" || string(gotRenewals[1]) != "grant-20m" {
+			t.Fatalf("target renewals = %q, want [grant-12m grant-20m]", gotRenewals)
+		}
+	})
+
+	t.Run("RecheckAll blocks interval until complete", func(t *testing.T) {
+		hub := newFakeHub(t)
+		clk := clock.NewFake(t0)
+		ro := newStreamRole(t, hub, clk, nil)
+
+		notifyStarted := make(chan struct{})
+		releaseNotify := make(chan struct{})
+		var (
+			mu       sync.Mutex
+			inFlight int
+			maxConc  int
+			reqs     []relay.HubStreamRecheckRequest
+		)
+		hub.setAnswer(func(path string, body []byte) hubAnswer {
+			if path != "streams/recheck" {
+				return hubAnswer{status: http.StatusOK, body: relay.HubSessionRecheckResponse{}}
+			}
+			var req relay.HubStreamRecheckRequest
+			_ = json.Unmarshal(body, &req)
+
+			mu.Lock()
+			inFlight++
+			if inFlight > maxConc {
+				maxConc = inFlight
+			}
+			reqs = append(reqs, req)
+			callNum := len(reqs)
+			mu.Unlock()
+			defer func() {
+				mu.Lock()
+				inFlight--
+				mu.Unlock()
+			}()
+
+			if callNum == 1 {
+				close(notifyStarted)
+				<-releaseNotify
+				return hubAnswer{status: http.StatusOK, body: relay.HubStreamRecheckResponse{
+					Results: []relay.HubStreamRecheckResult{{
+						Renew:        true,
+						RenewalGrant: []byte("grant-20m"),
+						AuthzUntil:   t0.Add(20 * time.Minute),
+					}},
+				}}
+			}
+			return hubAnswer{status: http.StatusOK, body: relay.HubStreamRecheckResponse{
+				Results: []relay.HubStreamRecheckResult{{
+					Renew:        true,
+					RenewalGrant: []byte("grant-12m"),
+					AuthzUntil:   t0.Add(12 * time.Minute),
+				}},
+			}}
+		})
+
+		rec := &streamRecorder{}
+		defer trackStream(ro, rec)()
+
+		notifyDone := make(chan struct{})
+		go func() {
+			defer close(notifyDone)
+			ro.recheckAll(context.Background(), TriggerNotify)
+		}()
+		<-notifyStarted
+
+		intervalDone := make(chan struct{})
+		go func() {
+			defer close(intervalDone)
+			clk.Advance(8 * time.Minute)
+		}()
+
+		time.Sleep(50 * time.Millisecond)
+		close(releaseNotify)
+		<-notifyDone
+		<-intervalDone
+
+		mu.Lock()
+		gotMaxConc := maxConc
+		gotReqs := append([]relay.HubStreamRecheckRequest(nil), reqs...)
+		mu.Unlock()
+
+		if gotMaxConc != 1 {
+			t.Fatalf("max concurrent stream re-checks = %d, want 1", gotMaxConc)
+		}
+		if len(gotReqs) != 2 {
+			t.Fatalf("got %d re-check calls, want 2", len(gotReqs))
+		}
+		if got := string(gotReqs[1].Items[0].LatestGrant); got != "grant-20m" {
+			t.Fatalf("interval re-check presented LatestGrant %q, want %q", got, "grant-20m")
+		}
+		// The second response had an older deadline (12m < 20m) so it must not
+		// overwrite LatestGrant or be forwarded to the target.
+		rec.mu.Lock()
+		gotRenewals := append([][]byte(nil), rec.renewed...)
+		rec.mu.Unlock()
+		if len(gotRenewals) != 1 || string(gotRenewals[0]) != "grant-20m" {
+			t.Fatalf("target renewals = %q, want [grant-20m]", gotRenewals)
+		}
+	})
+}
+
+// TestStreamRecheck_StaleRenewalDoesNotOverwriteNewerGrant verifies that
+// StreamScheduler.recheck keeps LatestGrant, AuthzUntil, and renewedFrom
+// monotonic: a renewal whose AuthzUntil is older than or equal to the stream's
+// current AuthzUntil is neither applied nor forwarded to the target.
+func TestStreamRecheck_StaleRenewalDoesNotOverwriteNewerGrant(t *testing.T) {
+	hub := newFakeHub(t)
+	clk := clock.NewFake(t0)
+	ro := newStreamRole(t, hub, clk, nil)
+	rec := &streamRecorder{}
+	var onRenewedCalls []time.Time
+	defer ro.Streams.Track(TrackedStream{
+		UserSessionID: "user-s1",
+		Target:        relay.TargetStream{SessionID: "agent-s1", StreamID: 7},
+		OpenJTI:       "jti-1",
+		LatestGrant:   []byte("open-grant"),
+		AuthzUntil:    t0.Add(10 * time.Minute),
+		Interval:      10 * time.Minute,
+		Renewer:       rec,
+		OnRenewed:     func(d time.Time) { onRenewedCalls = append(onRenewedCalls, d) },
+		Close:         rec.close,
+	})()
+
+	// Advance to T+5m and apply a newer grant (T+20m).
+	clk.Advance(5 * time.Minute)
+	hub.setAnswer(renewAnswer("grant-20m", t0.Add(20*time.Minute)))
+	ro.Streams.RecheckAll(context.Background(), TriggerNotify)
+
+	// Advance to T+6m and receive an older grant (T+12m) and an equal grant (T+20m).
+	clk.Advance(time.Minute)
+	hub.setAnswer(renewAnswer("grant-12m", t0.Add(12*time.Minute)))
+	ro.Streams.RecheckAll(context.Background(), TriggerSweep)
+
+	hub.setAnswer(renewAnswer("grant-20m-dup", t0.Add(20*time.Minute)))
+	ro.Streams.RecheckAll(context.Background(), TriggerSweep)
+
+	// Verify state stayed monotonic: LatestGrant is still "grant-20m",
+	// AuthzUntil is still T+20m, and renewedFrom was not reset to T+6m.
+	ro.Streams.mu.Lock()
+	var st *trackedStream
+	for s := range ro.Streams.streams {
+		st = s
+	}
+	ro.Streams.mu.Unlock()
+	if st == nil {
+		t.Fatal("tracked stream missing")
+	}
+	st.mu.Lock()
+	gotGrant := string(st.LatestGrant)
+	gotUntil := st.AuthzUntil
+	gotRenewedFrom := st.renewedFrom
+	st.mu.Unlock()
+
+	if gotGrant != "grant-20m" {
+		t.Fatalf("LatestGrant = %q, want %q", gotGrant, "grant-20m")
+	}
+	if !gotUntil.Equal(t0.Add(20 * time.Minute)) {
+		t.Fatalf("AuthzUntil = %v, want %v", gotUntil, t0.Add(20*time.Minute))
+	}
+	if !gotRenewedFrom.Equal(t0.Add(5 * time.Minute)) {
+		t.Fatalf("renewedFrom = %v, want %v (must not reset on stale renewal)", gotRenewedFrom, t0.Add(5*time.Minute))
+	}
+
+	rec.mu.Lock()
+	gotRenewals := append([][]byte(nil), rec.renewed...)
+	rec.mu.Unlock()
+	if len(gotRenewals) != 1 || string(gotRenewals[0]) != "grant-20m" {
+		t.Fatalf("target renewals = %q, want only [grant-20m]", gotRenewals)
+	}
+	if len(onRenewedCalls) != 1 || !onRenewedCalls[0].Equal(t0.Add(20*time.Minute)) {
+		t.Fatalf("OnRenewed calls = %v, want [%v]", onRenewedCalls, t0.Add(20*time.Minute))
+	}
+
+	// Next interval re-check should fire at T+5m + 8m = T+13m (not T+6m + 8m = T+14m)
+	// and present "grant-20m".
+	beforeCount := hub.count("streams/recheck")
+	clk.Advance(7 * time.Minute) // T+6m -> T+13m
+	if n := hub.count("streams/recheck"); n != beforeCount+1 {
+		t.Fatalf("re-checks at T+13m = %d, want %d (renewedFrom must remain T+5m)", n, beforeCount+1)
+	}
+	var req relay.HubStreamRecheckRequest
+	hub.last("streams/recheck", &req)
+	if got := string(req.Items[0].LatestGrant); got != "grant-20m" {
+		t.Fatalf("next re-check presented LatestGrant %q, want %q", got, "grant-20m")
+	}
+}
