@@ -339,6 +339,99 @@ func TestMaskSensitiveSettings(t *testing.T) {
 	assert.Equal(t, "cs", in["server"].(map[string]interface{})["oauth"].(map[string]interface{})["web"].(map[string]interface{})["google"].(map[string]interface{})["client_secret"])
 }
 
+func TestMaskSensitiveSettings_NotificationChannelsSelective(t *testing.T) {
+	in := map[string]interface{}{
+		"server": map[string]interface{}{
+			"notification_channels": []interface{}{
+				map[string]interface{}{
+					"id":   "ops-slack",
+					"type": "slack",
+					"params": map[string]interface{}{
+						"channel":           "#ops",
+						"mention_on_urgent": "true",
+						"webhook_url":       "https://hooks.slack.com/services/T/B/SECRET",
+						"unknown_param":     "fail-closed-secret",
+					},
+					"filter_urgent_only": true,
+				},
+				map[string]interface{}{
+					"id":   "ops-email",
+					"type": "email",
+					"params": map[string]interface{}{
+						"host":     "smtp.example.test",
+						"port":     "587",
+						"from":     "alerts@example.test",
+						"to":       "oncall@example.test",
+						"username": "alerts",
+						"password": "smtp-secret-password",
+					},
+				},
+				map[string]interface{}{
+					"type": "webhook",
+					"params": map[string]interface{}{
+						"method":  "POST",
+						"url":     "https://example.invalid/hook",
+						"headers": "Authorization: Bearer tok",
+					},
+				},
+				map[string]interface{}{
+					"type": "unknown-type",
+					"params": map[string]interface{}{
+						"channel": "#should-still-mask",
+					},
+				},
+			},
+		},
+	}
+
+	got := maskSensitiveSettings(in)
+	b, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"server": {
+			"notification_channels": [
+				{
+					"id": "ops-slack",
+					"type": "slack",
+					"params": {
+						"channel": "#ops",
+						"mention_on_urgent": "true",
+						"webhook_url": "********",
+						"unknown_param": "********"
+					},
+					"filter_urgent_only": true
+				},
+				{
+					"id": "ops-email",
+					"type": "email",
+					"params": {
+						"host": "smtp.example.test",
+						"port": "587",
+						"from": "alerts@example.test",
+						"to": "oncall@example.test",
+						"username": "alerts",
+						"password": "********"
+					}
+				},
+				{
+					"type": "webhook",
+					"params": {
+						"method": "POST",
+						"url": "********",
+						"headers": "********"
+					}
+				},
+				{
+					"type": "unknown-type",
+					"params": {
+						"channel": "********"
+					}
+				}
+			]
+		}
+	}`, string(b))
+}
+
 func TestBuildSettingsWrite_NoMetadataSendsNoRevision(t *testing.T) {
 	ix := newSettingsKeyIndex(testSettingsSchema())
 	cfg := testServerConfig(t)

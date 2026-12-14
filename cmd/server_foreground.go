@@ -4395,7 +4395,7 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 			return fmt.Errorf("acquiring hub_settings_seed advisory lock: %w", err)
 		}
 		if acquired {
-			syncErr := syncHubSettingsBeforeMeta(ctx, settingStore, bootstrapKoanf, beforeMeta)
+			syncErr := syncHubSettingsBeforeMeta(ctx, settingStore, hubSrv, bootstrapKoanf, beforeMeta)
 			if rerr := release(); rerr != nil {
 				slog.Error("Failed to release hub_settings_seed advisory lock", "error", rerr)
 			}
@@ -4406,7 +4406,7 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 			log.Println("Hub settings seed lock held by another replica; skipping sync")
 		}
 	} else {
-		if err := syncHubSettingsBeforeMeta(ctx, settingStore, bootstrapKoanf, beforeMeta); err != nil {
+		if err := syncHubSettingsBeforeMeta(ctx, settingStore, hubSrv, bootstrapKoanf, beforeMeta); err != nil {
 			return fmt.Errorf("syncing hub settings: %w", err)
 		}
 	}
@@ -4457,6 +4457,15 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 		SettingsDir: globalDir,
 	}, slog.Default()); err != nil {
 		slog.Error("Retiring runtime-profile timezones failed; will retry at the next start", "error", err)
+	}
+
+	// Migrate any legacy plaintext notification channel secrets in
+	// hub_settings["notifications"] into the Hub secret store before
+	// ApplySnapshot builds the ChannelRegistry. Fail-closed and non-fatal:
+	// if the secret backend is unavailable, hub_settings is left untouched
+	// and the next start retries.
+	if err := hub.MigrateNotificationChannelSecrets(ctx, ops, hubSrv, slog.Default()); err != nil {
+		slog.Error("Migrating notification channel secrets failed; will retry at the next start", "error", err)
 	}
 
 	snap := ops.Snapshot()
@@ -4573,10 +4582,10 @@ func startSettingsPropagation(ctx context.Context, hubSrv *hub.Server, eventPub 
 //
 // Also runs BackfillOrigin for pre-origin rows and writes the _meta sentinel.
 func syncHubSettings(ctx context.Context, s store.HubSettingStore, bootstrapKoanf *koanf.Koanf) error {
-	return syncHubSettingsBeforeMeta(ctx, s, bootstrapKoanf, nil)
+	return syncHubSettingsBeforeMeta(ctx, s, nil, bootstrapKoanf, nil)
 }
 
-func syncHubSettingsBeforeMeta(ctx context.Context, s store.HubSettingStore, bootstrapKoanf *koanf.Koanf, beforeMeta func(context.Context) error) error {
+func syncHubSettingsBeforeMeta(ctx context.Context, s store.HubSettingStore, hubSrv *hub.Server, bootstrapKoanf *koanf.Koanf, beforeMeta func(context.Context) error) error {
 	// Backfill origin for rows created before the origin column existed.
 	if err := s.BackfillOrigin(ctx); err != nil {
 		return fmt.Errorf("backfilling origin: %w", err)
@@ -4598,6 +4607,23 @@ func syncHubSettingsBeforeMeta(ctx context.Context, s store.HubSettingStore, boo
 		existing, err := s.GetHubSetting(ctx, sec.Name)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("checking section %q: %w", sec.Name, err)
+		}
+
+		// For DB-backed hubs, extract sensitive notification channel params
+		// from bootstrap settings into the Hub secret store before syncing
+		// hub_settings so plaintext secrets never land in the database.
+		// Managed rows are never overwritten and do not touch SecretBackend.
+		if sec.Name == "notifications" && hubSrv != nil && (existing == nil || existing.Origin != opsettings.OriginManaged) {
+			var existingVal json.RawMessage
+			if existing != nil {
+				existingVal = existing.Value
+			}
+			extracted, extractErr := hub.ExtractNotificationChannelSeed(ctx, hubSrv, bootstrapDoc, existingVal, slog.Default())
+			if extractErr != nil {
+				slog.Error("Extracting notification channel secrets during seed failed; skipping notifications section sync so plaintext is not stored in hub_settings", "error", extractErr)
+				continue
+			}
+			bootstrapDoc = extracted
 		}
 
 		// The decision is opsettings.SyncedSection, shared with the rebuild

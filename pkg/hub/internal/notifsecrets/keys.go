@@ -22,6 +22,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 // MaskedValue is the placeholder returned by GET /api/v1/admin/server-config
@@ -38,38 +40,6 @@ var channelIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 // can be embedded directly in the secret key without hashing.
 var safeParamKeyPattern = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
-// nonSensitiveParams is the closed per-channel-type allowlist of parameters
-// that are safe to persist in plaintext in hub_settings and return unmasked
-// on GET. Any key not explicitly listed here fails closed into the secret
-// store.
-var nonSensitiveParams = map[string]map[string]bool{
-	"webhook": {
-		"method": true,
-	},
-	"slack": {
-		"channel":           true,
-		"mention_on_urgent": true,
-	},
-	"discord": {
-		"mention_on_urgent": true,
-		"username":          true,
-		"avatar_url":        true,
-	},
-	"teams": {
-		"app_id":          true,
-		"tenant_id":       true,
-		"conversation_id": true,
-		"service_url":     true,
-	},
-	"email": {
-		"host":     true,
-		"port":     true,
-		"from":     true,
-		"to":       true,
-		"username": true,
-	},
-}
-
 // ValidChannelID reports whether id conforms to the channel ID grammar
 // (^[a-z0-9][a-z0-9-]{0,62}$).
 func ValidChannelID(id string) bool {
@@ -80,11 +50,7 @@ func ValidChannelID(id string) bool {
 // the Hub secret store and masked on GET. It fails closed: only keys
 // explicitly present in the per-type non-sensitive allowlist return false.
 func IsSensitiveParam(channelType, paramKey string) bool {
-	allowed, ok := nonSensitiveParams[channelType]
-	if !ok {
-		return true
-	}
-	return !allowed[paramKey]
+	return config.IsSensitiveNotificationParam(channelType, paramKey)
 }
 
 // SecretKey derives the collision-free Hub-scoped secret key for (channelID,

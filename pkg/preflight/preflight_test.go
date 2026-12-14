@@ -248,6 +248,7 @@ func TestNewDefaultRegistry(t *testing.T) {
 		BrokerPrivateStatePermissionsCheckName,
 		BrokerRetiredMarkersCheckName,
 		Layer1ServerEnvCheckName,
+		NotificationSecretsCheckName,
 		ProfilesCheckName,
 		TransportProxyCheckName,
 	}
