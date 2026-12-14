@@ -78,8 +78,9 @@ func openTokenPTY(t *testing.T, f *ptyConduitFixture, brokerPath bool, auth stri
 // TestAgentPTY_TokenSessionEndsWhenTokenStopsValidating requires a PTY
 // session opened with a user access token, on the broker path and on the
 // agent path, to close with 4401 authz_expired once the token is revoked or
-// expires, its user is suspended, or its user loses agent.attach, and to
-// stay open past many re-check intervals while the token validates. A
+// expires or its user is suspended, to close with 4403 forbidden once its
+// user loses agent.attach while the token still validates, and to stay open
+// past many re-check intervals while the token validates and authorizes. A
 // session opened with a session credential is not re-checked and stays
 // open.
 func TestAgentPTY_TokenSessionEndsWhenTokenStopsValidating(t *testing.T) {
@@ -95,12 +96,20 @@ func TestAgentPTY_TokenSessionEndsWhenTokenStopsValidating(t *testing.T) {
 				require.NoError(t, err)
 				return key, tok.ID
 			}
-			requireAuthzExpired := func(t *testing.T, c *websocket.Conn) {
+			requireClose := func(t *testing.T, c *websocket.Conn, wantCode int, wantReason string) {
 				t.Helper()
 				require.NoError(t, c.SetReadDeadline(time.Now().Add(10*time.Second)))
 				ce := readUntilClose(t, c)
-				assert.Equal(t, wsprotocol.ClosePTYAuthRequired, ce.Code)
-				assert.Equal(t, conduitReasonAuthzExpired, ce.Text)
+				assert.Equal(t, wantCode, ce.Code)
+				assert.Equal(t, wantReason, ce.Text)
+			}
+			requireAuthzExpired := func(t *testing.T, c *websocket.Conn) {
+				t.Helper()
+				requireClose(t, c, wsprotocol.ClosePTYAuthRequired, conduitReasonAuthzExpired)
+			}
+			requireForbidden := func(t *testing.T, c *websocket.Conn) {
+				t.Helper()
+				requireClose(t, c, wsprotocol.ClosePTYForbidden, ptyCloseReasonForbidden)
 			}
 
 			t.Run("revoked token", func(t *testing.T) {
@@ -145,7 +154,7 @@ func TestAgentPTY_TokenSessionEndsWhenTokenStopsValidating(t *testing.T) {
 				time.Sleep(10 * streamCredentialRecheckInterval)
 				ptyPingPong(t, c)
 				revokeSuperAdmin(t, f.store, stranger)
-				requireAuthzExpired(t, c)
+				requireForbidden(t, c)
 			})
 
 			t.Run("session stays open", func(t *testing.T) {
@@ -159,12 +168,20 @@ func TestAgentPTY_TokenSessionEndsWhenTokenStopsValidating(t *testing.T) {
 }
 
 // TestPTYSession_CredentialCheckClosesWithAuthzExpired requires a PTY
-// session whose credential check fails to close with 4401 authz_expired,
-// and the close cause of errPTYCredentialEnded to be that code and reason.
+// session whose credential check fails to close with 4401 authz_expired
+// when the credential stops validating (errPTYCredentialEnded) and 4403
+// forbidden when agent.attach permission is lost (errPTYCredentialForbidden).
 func TestPTYSession_CredentialCheckClosesWithAuthzExpired(t *testing.T) {
 	code, reason := ptyCloseCause(errPTYCredentialEnded)
 	assert.Equal(t, wsprotocol.ClosePTYAuthRequired, code)
 	assert.Equal(t, conduitReasonAuthzExpired, reason)
 	assert.True(t, isExpectedPTYEnd(errPTYCredentialEnded))
 	assert.False(t, errors.Is(errPTYCredentialEnded, context.Canceled), "the credential end is not a cancellation")
+
+	code, reason = ptyCloseCause(errPTYCredentialForbidden)
+	assert.Equal(t, wsprotocol.ClosePTYForbidden, code)
+	assert.Equal(t, ptyCloseReasonForbidden, reason)
+	assert.True(t, isExpectedPTYEnd(errPTYCredentialForbidden))
+	assert.False(t, errors.Is(errPTYCredentialForbidden, context.Canceled), "the forbidden end is not a cancellation")
+	assert.False(t, errors.Is(errPTYCredentialForbidden, errPTYCredentialEnded), "forbidden and authz_expired are distinct sentinels")
 }
