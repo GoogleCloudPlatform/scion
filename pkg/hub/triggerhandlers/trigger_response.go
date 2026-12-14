@@ -692,6 +692,12 @@ func (svc Service) buildTriggerFireResponsesWithFacts(ctx context.Context, fires
 		}
 	}
 	out := make([]TriggerFireResponse, len(fires))
+	// Hydrate TriggerFireResponse.Test via a single batch lookup when the store
+	// implements store.TriggerEventTestMarkerStore (avoiding N+1 GetTriggerEvent
+	// calls on non-chat trigger history). An absent Test (e.g. if the optional
+	// batch lookup errors or is not implemented by a test fake) is informational
+	// only — it controls UI/CLI TEST badge display and never gates authorization
+	// or security decisions.
 	var testEventIDs map[string]bool
 	if ms, ok := st.(store.TriggerEventTestMarkerStore); ok && len(fires) > 0 {
 		byProject := make(map[string][]string)

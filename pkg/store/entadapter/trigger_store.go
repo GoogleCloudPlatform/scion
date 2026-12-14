@@ -2480,6 +2480,9 @@ func (s *TriggerStore) GetTriggerEvent(ctx context.Context, id string) (*store.T
 	return entTriggerEventToStore(e), nil
 }
 
+// Compile-time pin that *TriggerStore satisfies store.TriggerEventTestMarkerStore (R8a).
+var _ store.TriggerEventTestMarkerStore = (*TriggerStore)(nil)
+
 // ListTestTriggerEventIDs returns the subset of eventIDs in projectID whose
 // attributes["test"] == "true" in a single query (store.TriggerEventTestMarkerStore).
 func (s *TriggerStore) ListTestTriggerEventIDs(ctx context.Context, projectID string, eventIDs []string) (map[string]bool, error) {
