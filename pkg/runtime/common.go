@@ -1184,11 +1184,31 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 		addTrackedArgEnv(MetadataInterceptionEnvVar+"="+MetadataInterceptionOff, false)
 	}
 
-	// Drop CAP_NET_RAW on Docker and Podman agent containers as defense in
-	// depth: agents do not require raw sockets, and removing this unneeded
-	// default capability restricts raw packet access across all metadata and
-	// network modes. Apple Container does not accept --cap-drop flags.
-	if config.RuntimeName == "docker" || config.RuntimeName == "podman" {
+	// Capability and privilege hardening on Docker and Podman agent containers.
+	//
+	// In the opt-in hardened Docker mode (server.broker.instances[].runtime_target.hardened: true
+	// on hosted Runtime Brokers, or runtimes.<name>.hardened: true locally):
+	//   - --security-opt no-new-privileges blocks privilege elevation via
+	//     setuid/setgid binaries or file capabilities across execve(2).
+	//   - --cap-drop ALL removes every default capability (including NET_RAW,
+	//     NET_BIND_SERVICE, MKNOD, AUDIT_WRITE, SETFCAP, SETPCAP, SYS_CHROOT,
+	//     and FSETID) and adds back only dockerHardenedInitCapabilities needed
+	//     by sciontool init (PID 1) before it drops to the scion user.
+	//   - SCION_HARDENED=1 (emitted directly after addArg's reserved-env filter)
+	//     instructs sciontool init to strip sudo's setuid bit and remove
+	//     /etc/sudoers.d grants before starting any workload.
+	//
+	// In default (non-hardened) Docker and Podman mode, drop CAP_NET_RAW as
+	// defense in depth while keeping existing behavior unchanged. Apple
+	// Container does not accept --cap-drop flags.
+	if config.RuntimeName == "docker" && config.Hardened {
+		addArg("--security-opt", "no-new-privileges")
+		addArg("--cap-drop", "ALL")
+		for _, capName := range dockerHardenedInitCapabilities {
+			addArg("--cap-add", capName)
+		}
+		args = append(args, "-e", envpolicy.HardenedEnvVar+"=1")
+	} else if config.RuntimeName == "docker" || config.RuntimeName == "podman" {
 		addArg("--cap-drop", "NET_RAW")
 	}
 
@@ -1198,6 +1218,9 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 	}
 
 	if len(fuseMounts) > 0 {
+		if config.RuntimeName == "docker" && config.Hardened {
+			return nil, fmt.Errorf("GCS FUSE mounts require CAP_SYS_ADMIN and /dev/fuse and are incompatible with hardened Docker mode (hardened: true)")
+		}
 		addArg("--cap-add", "SYS_ADMIN")
 		addArg("--device", "/dev/fuse")
 		if data, err := json.Marshal(gcsVolumes); err == nil {
@@ -2812,6 +2835,22 @@ func copyFileIntoHome(src string, home *agenthome.Home, rel string) error {
 // the combined environment at ~128KB.
 const stagedSecretWarnThreshold = 100 * 1024
 
+// dockerHardenedInitCapabilities is the minimal set of Linux capabilities
+// granted to hardened Docker agent containers (after --cap-drop ALL) so
+// sciontool init (PID 1) can realign user/file ownership, neutralize sudo,
+// drop credentials to the unprivileged scion user, and signal child process
+// groups during shutdown. Metadata interception and optional egress firewall
+// rules run in the separate short-lived netns-setup sidecar container, so
+// neither NET_ADMIN nor NET_RAW is ever granted to the agent container.
+var dockerHardenedInitCapabilities = []string{
+	"SETUID",
+	"SETGID",
+	"CHOWN",
+	"FOWNER",
+	"DAC_OVERRIDE",
+	"KILL",
+}
+
 // reservedAgentEnvExactNames and reservedAgentEnvPrefixes are the runtime's
 // source of truth for environment names that may never reach an agent
 // container from any source (see reservedAgentEnvName).
@@ -2822,6 +2861,7 @@ var (
 		stagedsecrets.GitSSHDirEnv,
 		stagedsecrets.GitSSHSourceDirEnv,
 		envpolicy.HookWithheldEnvVar,
+		envpolicy.HardenedEnvVar,
 	}
 	reservedAgentEnvPrefixes = []string{
 		firewallpolicy.EnvPrefix,

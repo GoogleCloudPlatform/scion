@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -123,4 +124,31 @@ func TestFlatInstanceServerConfig_ContainerHubAndColocatedStorage(t *testing.T) 
 		Activation: &brokerhost.Activation{RemoteCredentials: []brokercredentials.BrokerCredentials{{BrokerID: "rb-a"}}}})
 	assert.Nil(t, remote.ColocatedStorage, "a remote instance never uses the co-located Hub's storage")
 	assert.Empty(t, remote.ColocatedHubID)
+}
+
+func TestNewFlatInstanceRuntime_DockerHardened(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hardened bool
+	}{
+		{name: "default false", hardened: false},
+		{name: "hardened true", hardened: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := config.V1RuntimeBrokerInstanceConfig{
+				Key:  "docker-a",
+				Name: "Docker A",
+				RuntimeTarget: &config.V1RuntimeTargetConfig{
+					Type:     config.RuntimeTargetTypeDocker,
+					Hardened: tc.hardened,
+				},
+			}
+			rt, err := newFlatInstanceRuntime(context.Background(), inst)
+			require.NoError(t, err)
+			dr, ok := rt.(*runtime.DockerRuntime)
+			require.True(t, ok, "expected *runtime.DockerRuntime, got %T", rt)
+			assert.Equal(t, "docker", dr.Command)
+			assert.Equal(t, tc.hardened, dr.Hardened)
+		})
+	}
 }
