@@ -39,7 +39,7 @@ type Deps interface {
 	RequireSessionCredential(w http.ResponseWriter, r *http.Request) (actorID string, ok bool)
 	// TestAdminPolicyRefuses reports whether the caller is a test-admin who
 	// may not act on a broker created by another user.
-	TestAdminPolicyRefuses(ctx context.Context, site string) bool
+	TestAdminPolicyRefuses(ctx context.Context) bool
 	// AuthorizeBrokerUpdate enforces broker.update on broker, writing 403 on
 	// denial.
 	AuthorizeBrokerUpdate(w http.ResponseWriter, r *http.Request, broker *store.RuntimeBroker) bool
@@ -85,7 +85,7 @@ func (h *Handlers) HandleApply(w http.ResponseWriter, r *http.Request, legacyBro
 		apierr.MethodNotAllowed(w, http.MethodPost)
 		return
 	}
-	req, agentIDs, ok := h.validateAndAuthorize(w, r, legacyBrokerID, "convertadopt:HandleApply")
+	req, agentIDs, ok := h.validateAndAuthorize(w, r, legacyBrokerID)
 	if !ok {
 		return
 	}
@@ -103,7 +103,6 @@ func (h *Handlers) HandleApply(w http.ResponseWriter, r *http.Request, legacyBro
 
 	// Pre-validate every requested agent before mutating so an invalid batch
 	// fails cleanly without partial mutations where avoidable.
-	agents := make([]*store.Agent, 0, len(agentIDs))
 	alreadyPinned := make([]string, 0)
 	toAdopt := make([]string, 0, len(agentIDs))
 
@@ -129,10 +128,8 @@ func (h *Handlers) HandleApply(w http.ResponseWriter, r *http.Request, legacyBro
 			apierr.Conflict(w, fmt.Sprintf("agent %s is not unpinned on legacy Runtime Broker %s", agentID, legacyBrokerID))
 			return
 		}
-		agents = append(agents, ag)
 		toAdopt = append(toAdopt, agentID)
 	}
-	_ = agents
 
 	adopted := make([]string, 0, len(toAdopt))
 	for _, agentID := range toAdopt {
@@ -174,7 +171,7 @@ func (h *Handlers) HandleRollback(w http.ResponseWriter, r *http.Request, legacy
 		apierr.MethodNotAllowed(w, http.MethodPost)
 		return
 	}
-	req, agentIDs, ok := h.validateAndAuthorize(w, r, legacyBrokerID, "convertadopt:HandleRollback")
+	req, agentIDs, ok := h.validateAndAuthorize(w, r, legacyBrokerID)
 	if !ok {
 		return
 	}
@@ -245,7 +242,7 @@ func (h *Handlers) HandleRollback(w http.ResponseWriter, r *http.Request, legacy
 	})
 }
 
-func (h *Handlers) validateAndAuthorize(w http.ResponseWriter, r *http.Request, legacyBrokerID, site string) (Request, []string, bool) {
+func (h *Handlers) validateAndAuthorize(w http.ResponseWriter, r *http.Request, legacyBrokerID string) (Request, []string, bool) {
 	actorID, ok := h.deps.RequireSessionCredential(w, r)
 	if !ok {
 		return Request{}, nil, false
@@ -316,7 +313,7 @@ func (h *Handlers) validateAndAuthorize(w http.ResponseWriter, r *http.Request, 
 
 	// Enforce test-admin ownership constraint and broker.update on BOTH brokers.
 	for _, b := range []*store.RuntimeBroker{legacyBroker, flatBroker} {
-		if b.CreatedBy != actorID && h.deps.TestAdminPolicyRefuses(ctx, site) {
+		if b.CreatedBy != actorID && h.deps.TestAdminPolicyRefuses(ctx) {
 			apierr.Forbidden(w)
 			return Request{}, nil, false
 		}

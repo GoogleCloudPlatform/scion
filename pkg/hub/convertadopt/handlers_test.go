@@ -148,7 +148,7 @@ func (d *fakeDeps) RequireSessionCredential(w http.ResponseWriter, _ *http.Reque
 	return d.actorID, true
 }
 
-func (d *fakeDeps) TestAdminPolicyRefuses(_ context.Context, _ string) bool {
+func (d *fakeDeps) TestAdminPolicyRefuses(_ context.Context) bool {
 	return d.testAdminRefuses
 }
 

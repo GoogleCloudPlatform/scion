@@ -2714,8 +2714,8 @@ func (d convertAdoptDeps) RequireSessionCredential(w http.ResponseWriter, r *htt
 	return actor.ID(), true
 }
 
-func (d convertAdoptDeps) TestAdminPolicyRefuses(ctx context.Context, site string) bool {
-	return d.s.testAdminPolicyRefuses(ctx, site)
+func (d convertAdoptDeps) TestAdminPolicyRefuses(ctx context.Context) bool {
+	return d.s.testAdminPolicyRefuses(ctx, "handlers_runtime_brokers.go:TestAdminPolicyRefuses")
 }
 
 func (d convertAdoptDeps) AuthorizeBrokerUpdate(w http.ResponseWriter, r *http.Request, broker *store.RuntimeBroker) bool {
