@@ -73,6 +73,9 @@ var neverAPIWritableSettingsKeys = []string{
 	// hub.config.update cannot widen which Hub/project secrets an instance may
 	// reference.
 	config.SystemOneSecretNamesKey,
+	// Deploy-time image digest pinning manifest path on the Hub host
+	// (ptone/scion#6858 Phase 4): read once at startup; never API-writable.
+	config.HubImageDigestsFileKey,
 }
 
 // withoutNeverAPIWritableKeys returns keys without every never-API-writable

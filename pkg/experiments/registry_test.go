@@ -772,6 +772,27 @@ func TestImageTagSettingExperimentRegistered(t *testing.T) {
 	}
 }
 
+// TestImageDigestPinningExperimentRegistered pins hub.image_digest_pinning
+// (ptone/scion#6858 Phase 4): server-layer only, alpha, and off by default.
+func TestImageDigestPinningExperimentRegistered(t *testing.T) {
+	e, ok := Default().Lookup(ImageDigestPinning)
+	if !ok {
+		t.Fatalf("%s is not registered", ImageDigestPinning)
+	}
+	if ImageDigestPinning != "hub.image_digest_pinning" {
+		t.Fatalf("frozen name changed: %q", ImageDigestPinning)
+	}
+	if e.Default {
+		t.Fatal("hub.image_digest_pinning must default to off")
+	}
+	if !e.HasLayer(LayerServer) || e.HasLayer(LayerWeb) {
+		t.Fatalf("must be a server-layer (only) experiment, got %v", e.Layers)
+	}
+	if e.Issue != "ptone/scion#6858" || e.Stage != StageAlpha || e.Owner != "hub" {
+		t.Fatalf("unexpected registration: %+v", e)
+	}
+}
+
 // TestReincarnateHarnessSwitchExperimentRegistered pins
 // hub.reincarnate_harness_switch (ptone/scion#7757): the hub handler is the
 // only gate, so it is server-layer only, and it ships on.

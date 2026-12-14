@@ -609,6 +609,18 @@ const UserDeleteForceCascade = "hub.user_delete_force_cascade"
 // images it resolves.
 const ImageTagSetting = "hub.image_tag_setting"
 
+// ImageDigestPinning gates deploy-time image digest pinning
+// (ptone/scion#6858 Phase 4): when enabled and a valid digest manifest is
+// loaded from SCION_IMAGE_DIGESTS_FILE or server.hub.image_digests_file, the
+// Hub rewrites bundled scion-* image references whose tag is :latest or
+// absent to <registry>/<repo>@sha256:<digest> and passes
+// HubAgentDefaults.ImageDigests on create/start/restart dispatch so brokers
+// apply the same pins to template and harness-config images. Explicit
+// non-latest tags, user-supplied digests, and non-bundled images are left
+// untouched. While off, no digest rewriting occurs and imageDigests is
+// omitted from the wire.
+const ImageDigestPinning = "hub.image_digest_pinning"
+
 // ReincarnateHarnessSwitch gates `scion reincarnate --harness`
 // (ptone/scion#7757): moving an agent to another harness config in place,
 // with a full reset of its home. The hub checks it before anything else in
@@ -1608,6 +1620,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#6625",
 		Owner:       "hub",
 		ReviewBy:    "2027-02-05",
+	},
+	{
+		Name:        ImageDigestPinning,
+		Title:       "Image digest pinning",
+		Description: "Pins bundled scion-* agent images whose tag is latest or absent to immutable @sha256:<digest> references from a deploy-time manifest (SCION_IMAGE_DIGESTS_FILE or server.hub.image_digests_file) on create, start, and restart dispatch across all runtimes. Explicit non-latest tags, user-supplied digests, and non-bundled images are preserved untouched. While it is off, no digest rewriting occurs and imageDigests is omitted from broker dispatch payloads.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#6858",
+		Owner:       "hub",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        RuntimeOrphanReconcile,

@@ -1668,6 +1668,13 @@ type HubAgentDefaults struct {
 	// image_registry rewrite; an absent value leaves the image unchanged,
 	// which is also what a broker that predates the field does.
 	ImageTag string `json:"imageTag,omitempty"`
+	// ImageDigests maps bundled scion-* image names (e.g. "scion-claude",
+	// "scion-base") to immutable sha256:<64-hex> digests loaded from the
+	// Hub's deploy-time manifest (ptone/scion#6858 Phase 4). Sent only when
+	// hub.image_digest_pinning is enabled and a valid manifest is loaded;
+	// omitted otherwise so older brokers and default dispatches are
+	// unaffected.
+	ImageDigests map[string]string `json:"imageDigests,omitempty"`
 	// CreateKSA authorizes the broker to create the conventional Kubernetes
 	// ServiceAccount (<gsa-account-id>) on GCP identity mode "assign" start
 	// when the broker's own create_service_accounts setting is also enabled
@@ -1689,6 +1696,15 @@ func (d *HubAgentDefaults) ResolvedImageTag() string {
 		return ""
 	}
 	return d.ImageTag
+}
+
+// ResolvedImageDigests returns the hub-resolved deploy-time image digest map,
+// or nil when the hub sent none. Safe on a nil receiver.
+func (d *HubAgentDefaults) ResolvedImageDigests() map[string]string {
+	if d == nil || len(d.ImageDigests) == 0 {
+		return nil
+	}
+	return d.ImageDigests
 }
 
 // ExperimentEnabled reports whether the hub sent name as enabled.
@@ -1722,7 +1738,7 @@ func (d *HubAgentDefaults) IsEmpty() bool {
 	}
 	return d.MaxTurns == 0 && d.MaxModelCalls == 0 && d.MaxDuration == "" && d.Resources == nil &&
 		d.AutoExposePorts == nil && len(d.Experiments) == 0 && d.Telemetry == nil && d.ImageTag == "" &&
-		!d.CreateKSA && d.LimitCeilings.IsEmpty()
+		len(d.ImageDigests) == 0 && !d.CreateKSA && d.LimitCeilings.IsEmpty()
 }
 
 // EnvAutoExposePorts is the env key that enables in-container port

@@ -59,6 +59,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hostlimits"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpserver"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/dbmetrics"
@@ -2179,6 +2180,12 @@ func validateServerPreflightCore(cfg *config.GlobalConfig, sessionSecret string,
 	if record("default_message_mode", config.ValidateDefaultMessageMode(cfg.Hub.DefaultMessageMode), "server.hub.default_message_mode is invalid", "fix server.hub.default_message_mode") {
 		return errs
 	}
+	if digestsFile := resolveImageDigestsFile(cfg); digestsFile != "" {
+		_, err := versionskew.LoadDigestManifest(digestsFile)
+		if record("image_digests_file", err, "image digest manifest is invalid", "fix SCION_IMAGE_DIGESTS_FILE or server.hub.image_digests_file") {
+			return errs
+		}
+	}
 	if record("uploads_config", cfg.Hub.Uploads.Validate(), "server.hub.uploads configuration is invalid", "fix server.hub.uploads settings") {
 		return errs
 	}
@@ -3669,6 +3676,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		MaintenanceConfig:       resolveMaintenanceConfig(cfg),
 		NodeImageRegistry:       config.ImageRegistryFromEnv(),
 		NodeImageTag:            config.ImageTagFromEnv(),
+		ImageDigestsFile:        resolveImageDigestsFile(cfg),
 		SecretBackend:           secretBackend,
 		GCPIAMCheckMode:         cfg.Hub.GCPIAMCheckMode,
 		GCPIAMDenyUnknownPolicy: cfg.Hub.GCPIAMDenyUnknownPolicy,
@@ -4498,6 +4506,19 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 // processes and serverRoleRelay ("relay") do not.
 func hubEnabledForRole(role string, hubEnabled bool) bool {
 	return role == serverRoleHub && hubEnabled
+}
+
+// resolveImageDigestsFile returns the effective deploy-time image digest
+// manifest path, giving SCION_IMAGE_DIGESTS_FILE precedence over
+// server.hub.image_digests_file.
+func resolveImageDigestsFile(cfg *config.GlobalConfig) string {
+	if env := config.ImageDigestsFileFromEnv(); env != "" {
+		return env
+	}
+	if cfg == nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Hub.ImageDigestsFile)
 }
 
 // checkLayer1ServerEnv enforces the Layer-1 SCION_SERVER_* startup contract:

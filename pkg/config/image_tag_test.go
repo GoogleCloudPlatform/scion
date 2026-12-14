@@ -459,3 +459,118 @@ func TestIsShortFormImage(t *testing.T) {
 		}
 	}
 }
+
+func TestIsValidImageDigest(t *testing.T) {
+	if !IsValidImageDigest(testDigest) {
+		t.Fatalf("IsValidImageDigest(%q) = false, want true", testDigest)
+	}
+	for _, bad := range []string{
+		"",
+		"sha256:",
+		"sha256:0123",
+		"sha512:" + strings.Repeat("a", 64),
+		"sha256:" + strings.Repeat("A", 64),
+		"sha256:" + strings.Repeat("a", 63) + "g",
+		"sha256:" + strings.Repeat("a", 65),
+		" " + testDigest,
+		testDigest + " ",
+	} {
+		if IsValidImageDigest(bad) {
+			t.Errorf("IsValidImageDigest(%q) = true, want false", bad)
+		}
+	}
+}
+
+func TestRewriteImageDigest(t *testing.T) {
+	digests := map[string]string{
+		"scion-claude": testDigest,
+		"ubuntu":       testDigest,
+		"scion-bad":    "sha256:not-valid",
+	}
+	tests := []struct {
+		name, image, want string
+	}{
+		{"latest pinned", "scion-claude:latest", "scion-claude@" + testDigest},
+		{"untagged pinned", "scion-claude", "scion-claude@" + testDigest},
+		{"short path latest pinned", "team/scion-claude:latest", "team/scion-claude@" + testDigest},
+		{"explicit non-latest tag preserved", "scion-claude:v1.2.3", "scion-claude:v1.2.3"},
+		{"user digest preserved", "scion-claude@sha256:" + strings.Repeat("f", 64), "scion-claude@sha256:" + strings.Repeat("f", 64)},
+		{"tag and digest preserved", "scion-claude:latest@sha256:" + strings.Repeat("f", 64), "scion-claude:latest@sha256:" + strings.Repeat("f", 64)},
+		{"FQ host untouched", "ghcr.io/org/scion-claude:latest", "ghcr.io/org/scion-claude:latest"},
+		{"FQ host:port untouched", "localhost:5000/scion-claude", "localhost:5000/scion-claude"},
+		{"non-bundled image untouched even if in map", "ubuntu:latest", "ubuntu:latest"},
+		{"bundled image missing from manifest preserved", "scion-gemini:latest", "scion-gemini:latest"},
+		{"invalid digest in map ignored", "scion-bad:latest", "scion-bad:latest"},
+		{"empty image", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RewriteImageDigest(tt.image, digests); got != tt.want {
+				t.Fatalf("RewriteImageDigest(%q) = %q, want %q", tt.image, got, tt.want)
+			}
+		})
+	}
+	if got := RewriteImageDigest("scion-claude:latest", nil); got != "scion-claude:latest" {
+		t.Fatalf("nil digests modified image: %q", got)
+	}
+}
+
+func TestRewriteImageRefWithDigests(t *testing.T) {
+	digests := map[string]string{
+		"scion-claude": testDigest,
+		"ubuntu":       testDigest,
+	}
+	userDigest := "sha256:" + strings.Repeat("f", 64)
+	tests := []struct {
+		name, image, registry, tag, want string
+	}{
+		{"short latest with registry pinned", "scion-claude:latest", "ghcr.io/org", "v1", "ghcr.io/org/scion-claude@" + testDigest},
+		{"short untagged with trailing slash registry pinned", "scion-claude", "ghcr.io/org/", "", "ghcr.io/org/scion-claude@" + testDigest},
+		{"short latest no registry pinned", "scion-claude:latest", "", "v1", "scion-claude@" + testDigest},
+		{"registry-qualified output pinned", "ghcr.io/org/scion-claude:latest", "ghcr.io/org", "v1", "ghcr.io/org/scion-claude@" + testDigest},
+		{"registry-qualified untagged pinned", "ghcr.io/org/scion-claude", "ghcr.io/org", "", "ghcr.io/org/scion-claude@" + testDigest},
+		{"pinned output is idempotent", "ghcr.io/org/scion-claude@" + testDigest, "ghcr.io/org", "v1", "ghcr.io/org/scion-claude@" + testDigest},
+		{"explicit non-latest tag preserved", "scion-claude:v1.2.3", "ghcr.io/org", "v1", "ghcr.io/org/scion-claude:v1.2.3"},
+		{"explicit non-latest tag under registry preserved", "ghcr.io/org/scion-claude:v1.2.3", "ghcr.io/org", "v1", "ghcr.io/org/scion-claude:v1.2.3"},
+		{"user digest preserved", "scion-claude@" + userDigest, "ghcr.io/org", "v1", "ghcr.io/org/scion-claude@" + userDigest},
+		{"user digest under registry preserved", "ghcr.io/org/scion-claude@" + userDigest, "ghcr.io/org", "v1", "ghcr.io/org/scion-claude@" + userDigest},
+		{"other FQ registry untouched", "quay.io/x/scion-claude:latest", "ghcr.io/org", "v1", "quay.io/x/scion-claude:latest"},
+		{"deeper path under registry untouched", "ghcr.io/org/sub/scion-claude:latest", "ghcr.io/org", "v1", "ghcr.io/org/sub/scion-claude:latest"},
+		{"non-bundled image untouched", "ubuntu:latest", "ghcr.io/org", "v1", "ghcr.io/org/ubuntu:latest"},
+		{"missing from manifest falls back to tag", "scion-gemini:latest", "ghcr.io/org", "v1", "ghcr.io/org/scion-gemini:v1"},
+		{"missing from manifest without tag keeps latest", "scion-gemini:latest", "ghcr.io/org", "", "ghcr.io/org/scion-gemini:latest"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RewriteImageRefWithDigests(tt.image, tt.registry, tt.tag, digests); got != tt.want {
+				t.Fatalf("RewriteImageRefWithDigests(%q, %q, %q) = %q, want %q", tt.image, tt.registry, tt.tag, got, tt.want)
+			}
+		})
+	}
+	// Empty digests map is byte-identical to RewriteImageRef.
+	if got, want := RewriteImageRefWithDigests("scion-claude:latest", "ghcr.io/org", "v1", nil), RewriteImageRef("scion-claude:latest", "ghcr.io/org", "v1"); got != want {
+		t.Fatalf("nil digests: got %q, want %q", got, want)
+	}
+}
+
+func TestImageDigestsFileEnvReadOnlyByHelper(t *testing.T) {
+	assertEnvReadOnlyByHelper(t, EnvImageDigestsFile, "EnvImageDigestsFile", "ImageDigestsFileFromEnv", "image_tag.go")
+	if !isSettingsExcludedEnv(EnvImageDigestsFile) {
+		t.Fatalf("%s must be excluded from the settings env mappers", EnvImageDigestsFile)
+	}
+	t.Setenv(EnvImageDigestsFile, " /etc/scion/digests.json ")
+	if got := ImageDigestsFileFromEnv(); got != "/etc/scion/digests.json" {
+		t.Fatalf("ImageDigestsFileFromEnv() = %q, want %q", got, "/etc/scion/digests.json")
+	}
+}
+
+func TestImageDigestsFile_V1RoundTrip(t *testing.T) {
+	gc := ConvertV1ServerToGlobalConfig(&V1ServerConfig{Hub: &V1ServerHubConfig{ImageDigestsFile: "/etc/scion/image-digests.json"}})
+	if gc.Hub.ImageDigestsFile != "/etc/scion/image-digests.json" {
+		t.Fatalf("Hub.ImageDigestsFile = %q", gc.Hub.ImageDigestsFile)
+	}
+	v1 := ConvertGlobalToV1ServerConfig(gc)
+	if v1.Hub == nil || v1.Hub.ImageDigestsFile != "/etc/scion/image-digests.json" {
+		t.Fatalf("round trip lost server.hub.image_digests_file: %+v", v1.Hub)
+	}
+}

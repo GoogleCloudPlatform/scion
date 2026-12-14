@@ -2492,6 +2492,12 @@
           "x-env-var": "SCION_SERVER_HUB_DEFAULTMESSAGEMODE",
           "x-since": "1"
         },
+        "image_digests_file": {
+          "type": "string",
+          "description": "Path to a deploy-time JSON manifest mapping bundled scion-* image names to sha256 digests (gated by the hub.image_digest_pinning experiment). Overridden by SCION_IMAGE_DIGESTS_FILE. Read at startup.",
+          "x-env-var": "SCION_IMAGE_DIGESTS_FILE",
+          "x-since": "1"
+        },
         "init_firewall": { "$ref": "#/$defs/initFirewallConfig" }
       }
     },

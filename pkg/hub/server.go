@@ -74,6 +74,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scimserver"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/lifecyclehooks"
@@ -136,6 +137,15 @@ type ServerConfig struct {
 	// every dispatch (ptone/scion#6625). A broker's environment is never a
 	// layer.
 	NodeImageTag string
+	// ImageDigestsFile is the path to the deploy-time image digest pinning
+	// manifest (SCION_IMAGE_DIGESTS_FILE or server.hub.image_digests_file;
+	// ptone/scion#6858 Phase 4). Validated and loaded at Hub startup into
+	// ImageDigestManifest.
+	ImageDigestsFile string
+	// ImageDigestManifest is the validated deploy-time image digest manifest
+	// loaded from ImageDigestsFile (or supplied directly in tests). Applied
+	// during dispatch only when hub.image_digest_pinning is enabled.
+	ImageDigestManifest *versionskew.DigestManifest
 	// Host is the address to bind to (e.g., "0.0.0.0" or "127.0.0.1").
 	Host string
 	// ReadTimeout is the maximum duration for reading the entire request.
@@ -2315,6 +2325,11 @@ type RemoteHubAgentDefaults struct {
 	// (withDispatchImageTag). A broker that predates it ignores it and runs
 	// the images it resolves unchanged.
 	ImageTag string `json:"imageTag,omitempty"`
+	// ImageDigests carries the deploy-time bundled scion-* image digest map
+	// (api.HubAgentDefaults.ImageDigests; ptone/scion#6858 Phase 4). Set
+	// only when hub.image_digest_pinning is enabled and a valid manifest is
+	// loaded (withDispatchImageDigests).
+	ImageDigests map[string]string `json:"imageDigests,omitempty"`
 	// CreateKSA authorizes opt-in broker KSA creation for a Hub-minted GCP
 	// service account while hub.k8s_workload_identity_setup is enabled
 	// (api.HubAgentDefaults.CreateKSA; ptone/scion#7966).
@@ -4056,6 +4071,17 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 			return nil, fmt.Errorf("invalid server.hub.init_firewall: %w", err)
 		}
 		cfg.InitFirewall = normalizedFW
+	}
+	if cfg.ImageDigestsFile != "" {
+		manifest, err := versionskew.LoadDigestManifest(cfg.ImageDigestsFile)
+		if err != nil {
+			return nil, fmt.Errorf("invalid image digests manifest (%s): %w", cfg.ImageDigestsFile, err)
+		}
+		cfg.ImageDigestManifest = manifest
+	} else if cfg.ImageDigestManifest != nil {
+		if err := versionskew.ValidateDigestManifest(cfg.ImageDigestManifest); err != nil {
+			return nil, fmt.Errorf("invalid image digests manifest: %w", err)
+		}
 	}
 	// Apply defaults for zero-value fields that have meaningful defaults.
 	defaults := DefaultServerConfig()
@@ -7046,6 +7072,14 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	// image_tag (ptone/scion#6625): read per dispatch, "" when no tag
 	// applies (imageTagStateOf).
 	dispatcher.SetImageTagProvider(s.dispatchImageTagFor)
+	// Image digest pinning (ptone/scion#6858 Phase 4): read per dispatch,
+	// nil when hub.image_digest_pinning is off or no manifest is loaded.
+	dispatcher.SetImageDigestsProvider(func() map[string]string {
+		if !s.experimentEnabled(experiments.ImageDigestPinning) || s.config.ImageDigestManifest == nil {
+			return nil
+		}
+		return s.config.ImageDigestManifest.CloneDigests()
+	})
 
 	return dispatcher
 }
