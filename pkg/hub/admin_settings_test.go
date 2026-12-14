@@ -1348,6 +1348,60 @@ func TestHandlePutServerConfig_ClearTopLevelStrings_RoundTrip(t *testing.T) {
 	}
 }
 
+// File-mode GET does not report default_harness_auth (VersionedSettings has no
+// field for it), so file-mode PUT must never delete or overwrite a pre-existing
+// default_harness_auth in settings.yaml — even if a client echoes "" for it.
+func TestHandlePutServerConfig_FileMode_PreservesDefaultHarnessAuth(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	if err := os.MkdirAll(scionDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(scionDir, "settings.yaml")
+	seed := "schema_version: \"1\"\ndefault_harness_auth: vertex-ai\ndefault_model: m0\n"
+	if err := os.WriteFile(settingsPath, []byte(seed), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{}
+	getRR := httptest.NewRecorder()
+	srv.handleAdminServerConfig(getRR, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""))
+	if getRR.Code != http.StatusOK {
+		t.Fatalf("GET: expected 200, got %d: %s", getRR.Code, getRR.Body.String())
+	}
+	var view map[string]any
+	if err := json.Unmarshal(getRR.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode GET: %v", err)
+	}
+	if _, ok := view["default_harness_auth"]; ok {
+		t.Fatalf("precondition: file-mode GET unexpectedly returned default_harness_auth=%v", view["default_harness_auth"])
+	}
+
+	// An unrelated PUT (even if carrying default_harness_auth: "") must preserve
+	// the pre-existing default_harness_auth in settings.yaml.
+	putRR := httptest.NewRecorder()
+	srv.handleAdminServerConfig(putRR, adminRequest(http.MethodPut, "/api/v1/admin/server-config", `{"default_model":"m1","default_harness_auth":""}`))
+	if putRR.Code != http.StatusOK {
+		t.Fatalf("PUT: expected 200, got %d: %s", putRR.Code, putRR.Body.String())
+	}
+
+	data, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("read settings.yaml: %v", err)
+	}
+	var raw map[string]any
+	if err := yamlv3.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("parse settings.yaml: %v", err)
+	}
+	if got, _ := raw["default_harness_auth"].(string); got != "vertex-ai" {
+		t.Errorf("default_harness_auth = %q, want %q (settings.yaml: %s)", got, "vertex-ai", data)
+	}
+	if got, _ := raw["default_model"].(string); got != "m1" {
+		t.Errorf("default_model = %q, want %q", got, "m1")
+	}
+}
+
 // File-mode PUT rejects a shared_dir_size that is not a Kubernetes quantity,
 // naming the key, and writes nothing.
 func TestHandlePutServerConfig_SharedDirSize_InvalidRejected(t *testing.T) {

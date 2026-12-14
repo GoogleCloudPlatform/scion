@@ -285,7 +285,7 @@ func init() {
 		{
 			Name: "agent_defaults",
 			KoanfPaths: []string{
-				"default_template", "default_harness_config",
+				"default_template", "default_harness_config", "default_harness_auth",
 				"default_max_turns", "default_max_model_calls",
 				"default_max_duration", "default_resources",
 				"default_model", "default_thinking_level",
@@ -817,6 +817,7 @@ func compileSchemas() {
 			"properties": map[string]interface{}{
 				"default_template":                        getSchemaProperty(root, "default_template"),
 				"default_harness_config":                  getSchemaProperty(root, "default_harness_config"),
+				"default_harness_auth":                    getSchemaProperty(root, "default_harness_auth"),
 				"default_max_turns":                       getSchemaProperty(root, "default_max_turns"),
 				"default_max_model_calls":                 getSchemaProperty(root, "default_max_model_calls"),
 				"default_max_duration":                    getSchemaProperty(root, "default_max_duration"),

@@ -63,8 +63,6 @@ import (
 // ensures PUT /api/v1/admin/server-config rejects non-echo writes in every
 // mode rather than silently dropping them or routing them to settings.yaml.
 var dbUnwrittenLayer1Paths = [][]string{
-	{"default_max_agent_role"},
-	{"default_agent_role"},
 	{"default_installation_agent_role"},
 	{"server", "federation"},
 	{"server", "scim"},

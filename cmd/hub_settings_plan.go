@@ -45,14 +45,12 @@ const projectDefaultsSection = "project_defaults"
 
 // settingsUnsetRefused lists schema keys that "unset" refuses, because the
 // hub does not clear them on an explicit null: the gcp_iam keys need a
-// recognised value, the agent role defaults are read-only through the
+// recognised value, default_installation_agent_role is read-only through the
 // server configuration, and a null github_app object is not a clear (each
 // of its keys can be unset on its own).
 var settingsUnsetRefused = map[string]string{
 	"server.hub.gcp_iam_check_mode":          "it needs a recognised value; set one instead",
 	"server.hub.gcp_iam_deny_unknown_policy": "it needs a recognised value; set one instead",
-	"default_max_agent_role":                 "it is read-only through the server configuration",
-	"default_agent_role":                     "it is read-only through the server configuration",
 	"default_installation_agent_role":        "it is read-only through the server configuration",
 	"server.github_app":                      "a null object is not a clear; unset its keys one by one",
 }

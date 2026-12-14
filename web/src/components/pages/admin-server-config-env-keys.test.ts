@@ -83,6 +83,7 @@ function makeFullConfig(overrides: Record<string, unknown>): Record<string, unkn
     default_template: 'gemini',
     // A known harness name, so the select (the field with the badge) shows it.
     default_harness_config: 'claude',
+    default_harness_auth: 'api-key',
     image_registry: 'ghcr.io/test',
     default_max_turns: 10,
     default_max_model_calls: 20,
@@ -90,6 +91,8 @@ function makeFullConfig(overrides: Record<string, unknown>): Record<string, unkn
     default_resources: { requests: { cpu: '1', memory: '1Gi' } },
     default_model: 'large',
     default_thinking_level: 2,
+    default_max_agent_role: 'baseline',
+    default_agent_role: 'readonly',
     default_runtime_broker: 'broker-1',
     default_timezone: 'Europe/Paris',
     default_gcp_identity_mode: 'assign',

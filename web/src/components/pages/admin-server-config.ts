@@ -1664,8 +1664,11 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           payloadKeys: [
             'default_template',
             'default_harness_config',
+            'default_harness_auth',
             'default_model',
             'default_thinking_level',
+            'default_agent_role',
+            'default_max_agent_role',
             'default_runtime_broker',
             'default_timezone',
             'default_gcp_identity_mode',
@@ -4042,6 +4045,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     // General — only Layer-1 top-level keys
     if (ok('default_template')) payload.default_template = this.defaultTemplate;
     if (ok('default_harness_config')) payload.default_harness_config = this.resolvedHarnessConfig;
+    if (ok('default_harness_auth')) payload.default_harness_auth = this.defaultHarnessAuth || '';
     if (ok('image_registry')) payload.image_registry = this.imageRegistry;
 
     // Default agent limits
@@ -4090,6 +4094,12 @@ export class ScionPageAdminServerConfig extends LitElement {
     // 0 rather than treating it as a clear (ptone/scion#3898).
     if (ok('default_thinking_level')) {
       payload.default_thinking_level = this.defaultThinkingLevel ?? null;
+    }
+    if (ok('default_max_agent_role')) {
+      payload.default_max_agent_role = this.defaultMaxAgentRole || '';
+    }
+    if (ok('default_agent_role')) {
+      payload.default_agent_role = this.defaultAgentRole || '';
     }
     if (
       ok('default_runtime_broker') &&
@@ -4595,6 +4605,12 @@ export class ScionPageAdminServerConfig extends LitElement {
     // 0 rather than treating it as a clear (ptone/scion#3898).
     if (ok('default_thinking_level')) {
       payload.default_thinking_level = this.defaultThinkingLevel ?? null;
+    }
+    if (ok('default_max_agent_role')) {
+      payload.default_max_agent_role = this.defaultMaxAgentRole || '';
+    }
+    if (ok('default_agent_role')) {
+      payload.default_agent_role = this.defaultAgentRole || '';
     }
     if (
       ok('default_runtime_broker') &&
@@ -5961,17 +5977,48 @@ export class ScionPageAdminServerConfig extends LitElement {
                   : nothing}
                 <div class="form-field">
                   <label>Default Harness Auth</label>
-                  ${this.renderUnsavableField(
-                    this.defaultHarnessAuth
-                      ? {
-                          'api-key': 'Provider API Key',
-                          'oauth-token': 'OAuth Token',
-                          'auth-file': 'Harness credential file',
-                          'vertex-ai': 'Vertex Model Garden',
-                          none: 'No Authentication',
-                        }[this.defaultHarnessAuth] || this.defaultHarnessAuth
-                      : 'None'
-                  )}
+                  <span class="hint"
+                    >Default authentication type for new agents when not explicitly specified. Can
+                    be overridden per-project.</span
+                  >
+                  ${this.settingsTier === 'db'
+                    ? this.renderFieldValue(
+                        'default_harness_auth',
+                        this.defaultHarnessAuth
+                          ? {
+                              'api-key': 'Provider API Key',
+                              'oauth-token': 'OAuth Token',
+                              'auth-file': 'Harness credential file',
+                              'vertex-ai': 'Vertex Model Garden',
+                              none: 'No Authentication',
+                            }[this.defaultHarnessAuth] || this.defaultHarnessAuth
+                          : 'None',
+                        html`${this.renderEnvBadge('default_harness_auth')}<sl-select
+                            placeholder="None"
+                            clearable
+                            value=${this.defaultHarnessAuth}
+                            @sl-change=${(e: Event) => {
+                              this.defaultHarnessAuth = (e.target as HTMLSelectElement).value;
+                            }}
+                          >
+                            <sl-option value="api-key">Provider API Key</sl-option>
+                            <sl-option value="oauth-token">OAuth Token</sl-option>
+                            <sl-option value="auth-file">Harness credential file</sl-option>
+                            <sl-option value="vertex-ai">Vertex Model Garden</sl-option>
+                            <sl-option value="none">No Authentication</sl-option>
+                          </sl-select>`
+                      )
+                    : this.renderUnsavableField(
+                        this.defaultHarnessAuth
+                          ? {
+                              'api-key': 'Provider API Key',
+                              'oauth-token': 'OAuth Token',
+                              'auth-file': 'Harness credential file',
+                              'vertex-ai': 'Vertex Model Garden',
+                              none: 'No Authentication',
+                            }[this.defaultHarnessAuth] || this.defaultHarnessAuth
+                          : 'None'
+                      )}
                 </div>
                 <div class="form-field full-width">
                   <label>Workspace Path</label>
@@ -6214,7 +6261,23 @@ export class ScionPageAdminServerConfig extends LitElement {
                     >Role assigned to new agents when not explicitly specified. Can be overridden
                     per-project.</span
                   >
-                  ${this.renderUnsavableField(this.defaultAgentRole || 'Full (default)')}
+                  ${this.renderFieldValue(
+                    'default_agent_role',
+                    this.defaultAgentRole || 'Full (default)',
+                    html`${this.renderEnvBadge('default_agent_role')}<sl-select
+                        placeholder="Full (default)"
+                        clearable
+                        value=${this.defaultAgentRole}
+                        @sl-change=${(e: Event) => {
+                          this.defaultAgentRole = (e.target as HTMLSelectElement).value;
+                        }}
+                      >
+                        <sl-option value="none">None — No hub access</sl-option>
+                        <sl-option value="readonly">Read-only — Read-only access</sl-option>
+                        <sl-option value="baseline">Baseline — Standard access</sl-option>
+                        <sl-option value="full">Full — Full access</sl-option>
+                      </sl-select>`
+                  )}
                 </div>
                 <div class="form-field">
                   <label>Default Maximum Agent Role</label>
@@ -6222,7 +6285,23 @@ export class ScionPageAdminServerConfig extends LitElement {
                     >Default maximum role for agents in new projects. Can be overridden
                     per-project.</span
                   >
-                  ${this.renderUnsavableField(this.defaultMaxAgentRole || 'Full (default)')}
+                  ${this.renderFieldValue(
+                    'default_max_agent_role',
+                    this.defaultMaxAgentRole || 'Full (default)',
+                    html`${this.renderEnvBadge('default_max_agent_role')}<sl-select
+                        placeholder="Full (default)"
+                        clearable
+                        value=${this.defaultMaxAgentRole}
+                        @sl-change=${(e: Event) => {
+                          this.defaultMaxAgentRole = (e.target as HTMLSelectElement).value;
+                        }}
+                      >
+                        <sl-option value="none">None — No hub access</sl-option>
+                        <sl-option value="readonly">Read-only — Read-only access</sl-option>
+                        <sl-option value="baseline">Baseline — Standard access</sl-option>
+                        <sl-option value="full">Full — Full access</sl-option>
+                      </sl-select>`
+                  )}
                 </div>
                 <div class="form-field">
                   <label>Default Installation Agent Role</label>

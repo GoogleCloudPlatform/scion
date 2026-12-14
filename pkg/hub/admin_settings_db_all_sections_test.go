@@ -180,12 +180,15 @@ var layer1RoundTripSamples = map[string]string{
 	// agent_defaults
 	"default_template":                        `"tmpl-a"`,
 	"default_harness_config":                  `"hc-a"`,
+	"default_harness_auth":                    `"api-key"`,
 	"default_max_turns":                       `50`,
 	"default_max_model_calls":                 `100`,
 	"default_max_duration":                    `"2h"`,
 	"default_resources":                       `{"requests":{"cpu":"1"}}`,
 	"default_model":                           `"model-a"`,
 	"default_thinking_level":                  `50`,
+	"default_max_agent_role":                  `"baseline"`,
+	"default_agent_role":                      `"readonly"`,
 	"default_runtime_broker":                  `"broker-a"`,
 	"default_timezone":                        `"America/Los_Angeles"`,
 	"default_gcp_identity_mode":               `"block"`,
@@ -233,8 +236,6 @@ var layer1RoundTripSamples = map[string]string{
 // layer1RoundTripExempt lists the Layer-1 koanf keys the round trip does
 // not cover, with the reason.
 var layer1RoundTripExempt = map[string]string{
-	"default_max_agent_role":          "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
-	"default_agent_role":              "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"default_installation_agent_role": "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"server.github_app":               "the whole github_app object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
 	"server.jira":                     "the whole jira object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",

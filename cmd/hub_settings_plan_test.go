@@ -153,14 +153,17 @@ func TestBuildSettingsWrite_UnsetSendsNull(t *testing.T) {
 
 func TestBuildSettingsWrite_UnsetRefusedKeys(t *testing.T) {
 	ix := newSettingsKeyIndex(testSettingsSchema())
-	for _, k := range []string{"server.hub.gcp_iam_check_mode", "server.hub.gcp_iam_deny_unknown_policy", "default_max_agent_role", "default_agent_role", "default_installation_agent_role", "server.github_app"} {
+	for _, k := range []string{"server.hub.gcp_iam_check_mode", "server.hub.gcp_iam_deny_unknown_policy", "default_installation_agent_role", "server.github_app"} {
 		_, err := buildSettingsWrite(testServerConfig(t), ix, []settingsChange{{Key: k, Unset: true}}, settingsPlanOptions{})
 		require.Error(t, err, k)
 		assert.Contains(t, err.Error(), "cannot unset", k)
 	}
-	// Each github_app key can still be unset on its own.
-	_, err := buildSettingsWrite(testServerConfig(t), ix, []settingsChange{{Key: "server.github_app.app_id", Unset: true}}, settingsPlanOptions{})
-	require.NoError(t, err)
+	// Each github_app key can still be unset on its own, and the writable
+	// agent role defaults can be unset as well.
+	for _, k := range []string{"server.github_app.app_id", "default_max_agent_role", "default_agent_role"} {
+		_, err := buildSettingsWrite(testServerConfig(t), ix, []settingsChange{{Key: k, Unset: true}}, settingsPlanOptions{})
+		require.NoError(t, err, k)
+	}
 }
 
 func TestBuildSettingsWrite_PairedUnset(t *testing.T) {

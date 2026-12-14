@@ -57,8 +57,6 @@ type layer1LiveProbe struct {
 // dbUnwrittenLayer1Paths; when one becomes writable it needs a probe or the
 // restart_required flag.
 var layer1NotWritableKeys = map[string]string{
-	"default_max_agent_role":          "accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
-	"default_agent_role":              "accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"default_installation_agent_role": "accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 }
 
@@ -328,12 +326,15 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 		// agent_defaults
 		"default_template":                        {section: "agent_defaults", doc: `{"default_template":"probe"}`, observe: observeAgentDefaults},
 		"default_harness_config":                  {section: "agent_defaults", doc: `{"default_harness_config":"probe"}`, observe: observeAgentDefaults},
+		"default_harness_auth":                    {section: "agent_defaults", doc: `{"default_harness_auth":"api-key"}`, observe: observeAgentDefaults},
 		"default_max_turns":                       {section: "agent_defaults", doc: `{"default_max_turns":7}`, observe: observeAgentDefaults},
 		"default_max_model_calls":                 {section: "agent_defaults", doc: `{"default_max_model_calls":7}`, observe: observeAgentDefaults},
 		"default_max_duration":                    {section: "agent_defaults", doc: `{"default_max_duration":"2h"}`, observe: observeAgentDefaults},
 		"default_resources":                       {section: "agent_defaults", doc: `{"default_resources":{"disk":"10Gi"}}`, observe: observeAgentDefaults},
 		"default_model":                           {section: "agent_defaults", doc: `{"default_model":"probe-model"}`, observe: observeAgentDefaults},
 		"default_thinking_level":                  {section: "agent_defaults", doc: `{"default_thinking_level":5}`, observe: observeAgentDefaults},
+		"default_max_agent_role":                  {section: "agent_defaults", doc: `{"default_max_agent_role":"baseline"}`, observe: observeAgentDefaults},
+		"default_agent_role":                      {section: "agent_defaults", doc: `{"default_agent_role":"readonly"}`, observe: observeAgentDefaults},
 		"default_runtime_broker":                  {section: "agent_defaults", doc: `{"default_runtime_broker":"probe-broker"}`, observe: observeAgentDefaults},
 		"default_timezone":                        {section: "agent_defaults", doc: `{"default_timezone":"Europe/Paris"}`, observe: observeAgentDefaults},
 		"default_gcp_identity_mode":               {section: "agent_defaults", doc: `{"default_gcp_identity_mode":"block"}`, observe: observeAgentDefaults},

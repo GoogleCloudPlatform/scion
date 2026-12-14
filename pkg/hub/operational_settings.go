@@ -185,12 +185,15 @@ type Layer1Snapshot struct {
 	// Agent defaults
 	DefaultTemplate      string
 	DefaultHarnessConfig string
+	DefaultHarnessAuth   string
 	DefaultMaxTurns      int
 	DefaultMaxModelCalls int
 	DefaultMaxDuration   string
 	DefaultResources     *api.ResourceSpec
 	DefaultModel         string
 	DefaultThinkingLevel *int
+	DefaultMaxAgentRole  string
+	DefaultAgentRole     string
 	DefaultRuntimeBroker string
 	DefaultTimezone      string
 	// DefaultGCPIdentityMode/DefaultGCPIdentityServiceAccountID are the
@@ -1600,10 +1603,13 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 	// Agent defaults
 	snap.DefaultTemplate = k.String("default_template")
 	snap.DefaultHarnessConfig = k.String("default_harness_config")
+	snap.DefaultHarnessAuth = k.String("default_harness_auth")
 	snap.DefaultMaxTurns = k.Int("default_max_turns")
 	snap.DefaultMaxModelCalls = k.Int("default_max_model_calls")
 	snap.DefaultMaxDuration = k.String("default_max_duration")
 	snap.DefaultModel = k.String("default_model")
+	snap.DefaultMaxAgentRole = k.String("default_max_agent_role")
+	snap.DefaultAgentRole = k.String("default_agent_role")
 	snap.DefaultRuntimeBroker = k.String("default_runtime_broker")
 	snap.DefaultTimezone = k.String("default_timezone")
 	snap.DefaultGCPIdentityMode = k.String("default_gcp_identity_mode")
@@ -2468,11 +2474,14 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	newDefaults := opsettings.AgentDefaultsSettings{
 		DefaultTemplate:                    snap.DefaultTemplate,
 		DefaultHarnessConfig:               snap.DefaultHarnessConfig,
+		DefaultHarnessAuth:                 snap.DefaultHarnessAuth,
 		DefaultMaxTurns:                    snap.DefaultMaxTurns,
 		DefaultMaxModelCalls:               snap.DefaultMaxModelCalls,
 		DefaultMaxDuration:                 snap.DefaultMaxDuration,
 		DefaultModel:                       snap.DefaultModel,
 		DefaultThinkingLevel:               snap.DefaultThinkingLevel,
+		DefaultMaxAgentRole:                snap.DefaultMaxAgentRole,
+		DefaultAgentRole:                   snap.DefaultAgentRole,
 		DefaultRuntimeBroker:               snap.DefaultRuntimeBroker,
 		DefaultTimezone:                    snap.DefaultTimezone,
 		DefaultGCPIdentityMode:             snap.DefaultGCPIdentityMode,
