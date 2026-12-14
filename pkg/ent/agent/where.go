@@ -186,6 +186,11 @@ func WorkspacePlacement(v string) predicate.Agent {
 	return predicate.Agent(sql.FieldEQ(FieldWorkspacePlacement, v))
 }
 
+// ReportedImageDigest applies equality check predicate on the "reported_image_digest" field. It's identical to ReportedImageDigestEQ.
+func ReportedImageDigest(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldReportedImageDigest, v))
+}
+
 // PinnedRuntimeBrokerID applies equality check predicate on the "pinned_runtime_broker_id" field. It's identical to PinnedRuntimeBrokerIDEQ.
 func PinnedRuntimeBrokerID(v string) predicate.Agent {
 	return predicate.Agent(sql.FieldEQ(FieldPinnedRuntimeBrokerID, v))
@@ -2174,6 +2179,101 @@ func WorkspacePlacementEqualFold(v string) predicate.Agent {
 // WorkspacePlacementContainsFold applies the ContainsFold predicate on the "workspace_placement" field.
 func WorkspacePlacementContainsFold(v string) predicate.Agent {
 	return predicate.Agent(sql.FieldContainsFold(FieldWorkspacePlacement, v))
+}
+
+// ReportedRuntimeIsNil applies the IsNil predicate on the "reported_runtime" field.
+func ReportedRuntimeIsNil() predicate.Agent {
+	return predicate.Agent(sql.FieldIsNull(FieldReportedRuntime))
+}
+
+// ReportedRuntimeNotNil applies the NotNil predicate on the "reported_runtime" field.
+func ReportedRuntimeNotNil() predicate.Agent {
+	return predicate.Agent(sql.FieldNotNull(FieldReportedRuntime))
+}
+
+// ReportedImageDigestEQ applies the EQ predicate on the "reported_image_digest" field.
+func ReportedImageDigestEQ(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldReportedImageDigest, v))
+}
+
+// ReportedImageDigestNEQ applies the NEQ predicate on the "reported_image_digest" field.
+func ReportedImageDigestNEQ(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldNEQ(FieldReportedImageDigest, v))
+}
+
+// ReportedImageDigestIn applies the In predicate on the "reported_image_digest" field.
+func ReportedImageDigestIn(vs ...string) predicate.Agent {
+	return predicate.Agent(sql.FieldIn(FieldReportedImageDigest, vs...))
+}
+
+// ReportedImageDigestNotIn applies the NotIn predicate on the "reported_image_digest" field.
+func ReportedImageDigestNotIn(vs ...string) predicate.Agent {
+	return predicate.Agent(sql.FieldNotIn(FieldReportedImageDigest, vs...))
+}
+
+// ReportedImageDigestGT applies the GT predicate on the "reported_image_digest" field.
+func ReportedImageDigestGT(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldGT(FieldReportedImageDigest, v))
+}
+
+// ReportedImageDigestGTE applies the GTE predicate on the "reported_image_digest" field.
+func ReportedImageDigestGTE(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldGTE(FieldReportedImageDigest, v))
+}
+
+// ReportedImageDigestLT applies the LT predicate on the "reported_image_digest" field.
+func ReportedImageDigestLT(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldLT(FieldReportedImageDigest, v))
+}
+
+// ReportedImageDigestLTE applies the LTE predicate on the "reported_image_digest" field.
+func ReportedImageDigestLTE(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldLTE(FieldReportedImageDigest, v))
+}
+
+// ReportedImageDigestContains applies the Contains predicate on the "reported_image_digest" field.
+func ReportedImageDigestContains(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldContains(FieldReportedImageDigest, v))
+}
+
+// ReportedImageDigestHasPrefix applies the HasPrefix predicate on the "reported_image_digest" field.
+func ReportedImageDigestHasPrefix(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldHasPrefix(FieldReportedImageDigest, v))
+}
+
+// ReportedImageDigestHasSuffix applies the HasSuffix predicate on the "reported_image_digest" field.
+func ReportedImageDigestHasSuffix(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldHasSuffix(FieldReportedImageDigest, v))
+}
+
+// ReportedImageDigestIsNil applies the IsNil predicate on the "reported_image_digest" field.
+func ReportedImageDigestIsNil() predicate.Agent {
+	return predicate.Agent(sql.FieldIsNull(FieldReportedImageDigest))
+}
+
+// ReportedImageDigestNotNil applies the NotNil predicate on the "reported_image_digest" field.
+func ReportedImageDigestNotNil() predicate.Agent {
+	return predicate.Agent(sql.FieldNotNull(FieldReportedImageDigest))
+}
+
+// ReportedImageDigestEqualFold applies the EqualFold predicate on the "reported_image_digest" field.
+func ReportedImageDigestEqualFold(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldEqualFold(FieldReportedImageDigest, v))
+}
+
+// ReportedImageDigestContainsFold applies the ContainsFold predicate on the "reported_image_digest" field.
+func ReportedImageDigestContainsFold(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldContainsFold(FieldReportedImageDigest, v))
+}
+
+// StartupWarningsIsNil applies the IsNil predicate on the "startup_warnings" field.
+func StartupWarningsIsNil() predicate.Agent {
+	return predicate.Agent(sql.FieldIsNull(FieldStartupWarnings))
+}
+
+// StartupWarningsNotNil applies the NotNil predicate on the "startup_warnings" field.
+func StartupWarningsNotNil() predicate.Agent {
+	return predicate.Agent(sql.FieldNotNull(FieldStartupWarnings))
 }
 
 // PinnedRuntimeBrokerIDEQ applies the EQ predicate on the "pinned_runtime_broker_id" field.

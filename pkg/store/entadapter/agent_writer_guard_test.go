@@ -128,6 +128,7 @@ var agentWriterClasses = map[string]writerEntry{
 	"agent_store.go:AgentStore.SetAgentSoftDeleteOpID":                                                         {classExempt, "not a snapshot input"},
 	"agent_store.go:AgentStore.SetAgentSuspendPolicy":                                                          {classExempt, "suspend_policy is not a snapshot input"},
 	"agent_store.go:AgentStore.SetAgentWorkspacePlacement":                                                     {classExempt, "not a snapshot input"},
+	"agent_store.go:AgentStore.SetAgentReportedImageDigest":                                                    {classExempt, "not a snapshot input"},
 	"agent_store.go:AgentStore.UpdateAgentConfig":                                                              {classObserved, "metadata_changed (held config edits: fold at start, discard)"},
 	"agent_store.go:AgentStore.UpdateAgentAppliedConfigMaintenance":                                            {classObserved, "applied_config maintenance migration (allows soft-deleted rows)"},
 	"agent_store.go:AgentStore.FailSoftDeletedAgentReincarnation":                                              {classObserved, "reincarnation failure recovery on a soft-deleted row (reincarnation_state and applied_config only)"},

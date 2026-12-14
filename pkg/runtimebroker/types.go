@@ -290,6 +290,10 @@ type AgentResponse struct {
 	// the agent's workspace (api.WorkspacePlacementExport or
 	// WorkspacePlacementLocal). Empty when no start resolved it.
 	WorkspacePlacement string `json:"workspacePlacement,omitempty"`
+	// ResolvedImageDigest is the sha256 image digest resolved or inspected by
+	// the runtime when launching the agent (e.g. "sha256:..."). Empty when
+	// unavailable or from older brokers.
+	ResolvedImageDigest string `json:"resolvedImageDigest,omitempty"`
 
 	// The broker's effective configuration of the start (WP1 slice 3
 	// addendum v12 section 5): the template content hash, the harness and
@@ -946,6 +950,7 @@ func AgentInfoToResponse(info api.AgentInfo) AgentResponse {
 		CreatedAt:             info.Created,
 		Ready:                 phase == string(state.PhaseRunning),
 		WorkspacePlacement:    info.WorkspacePlacement,
+		ResolvedImageDigest:   info.ResolvedImageDigest,
 	}
 	if len(info.HubOnlyEnvWarnings) > 0 || len(info.RelayedWarnings) > 0 {
 		resp.Warnings = append(append([]string(nil), info.HubOnlyEnvWarnings...), info.RelayedWarnings...)

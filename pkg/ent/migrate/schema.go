@@ -181,6 +181,9 @@ var (
 		{Name: "runtime", Type: field.TypeString, Nullable: true},
 		{Name: "runtime_broker_id", Type: field.TypeString, Nullable: true},
 		{Name: "workspace_placement", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "reported_runtime", Type: field.TypeJSON, Nullable: true},
+		{Name: "reported_image_digest", Type: field.TypeString, Nullable: true},
+		{Name: "startup_warnings", Type: field.TypeJSON, Nullable: true},
 		{Name: "pinned_runtime_broker_id", Type: field.TypeString, Nullable: true},
 		{Name: "pinned_runtime_target_id", Type: field.TypeString, Nullable: true},
 		{Name: "pinned_runtime_target_type", Type: field.TypeString, Nullable: true, Default: ""},
@@ -266,7 +269,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "agents_projects_agents",
-				Columns:    []*schema.Column{AgentsColumns[106]},
+				Columns:    []*schema.Column{AgentsColumns[109]},
 				RefColumns: []*schema.Column{ProjectsColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -285,17 +288,17 @@ var (
 			{
 				Name:    "agent_slug_project_id",
 				Unique:  true,
-				Columns: []*schema.Column{AgentsColumns[3], AgentsColumns[106]},
+				Columns: []*schema.Column{AgentsColumns[3], AgentsColumns[109]},
 			},
 			{
 				Name:    "agent_project_id_owner_id",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[106], AgentsColumns[8]},
+				Columns: []*schema.Column{AgentsColumns[109], AgentsColumns[8]},
 			},
 			{
 				Name:    "agent_project_id_created_by",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[106], AgentsColumns[7]},
+				Columns: []*schema.Column{AgentsColumns[109], AgentsColumns[7]},
 			},
 			{
 				Name:    "agent_owner_id_phase_activity",
@@ -305,7 +308,7 @@ var (
 			{
 				Name:    "agent_launch_deadline",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[66]},
+				Columns: []*schema.Column{AgentsColumns[69]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "launch_state = 'active'",
 				},
@@ -313,17 +316,17 @@ var (
 			{
 				Name:    "agent_launch_id",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[56]},
+				Columns: []*schema.Column{AgentsColumns[59]},
 			},
 			{
 				Name:    "agent_runtime_broker_id_run_intent",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[29], AgentsColumns[87]},
+				Columns: []*schema.Column{AgentsColumns[29], AgentsColumns[90]},
 			},
 			{
 				Name:    "agent_start_claim_state_start_claim_lease_until",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[92], AgentsColumns[96]},
+				Columns: []*schema.Column{AgentsColumns[95], AgentsColumns[99]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "start_claim_id IS NOT NULL",
 				},
@@ -339,7 +342,7 @@ var (
 			{
 				Name:    "agent_running_active",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[0], AgentsColumns[58]},
+				Columns: []*schema.Column{AgentsColumns[0], AgentsColumns[61]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "deleted_at IS NULL AND phase = 'running'",
 				},
@@ -347,7 +350,7 @@ var (
 			{
 				Name:    "agent_deletion_state_retry",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[76], AgentsColumns[86], AgentsColumns[0]},
+				Columns: []*schema.Column{AgentsColumns[79], AgentsColumns[89], AgentsColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "deletion_state <> ''",
 				},

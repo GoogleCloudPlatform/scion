@@ -3780,6 +3780,13 @@ authDone:
 			a.HarnessAuth = opts.HarnessAuth
 			a.Profile = profileName
 			a.WorkspacePlacement = workspacePlacement
+			if a.ResolvedImageDigest == "" {
+				imgRef := a.Image
+				if imgRef == "" {
+					imgRef = finalScionCfg.Image
+				}
+				a.ResolvedImageDigest = resolveAgentImageDigest(ctx, m.Runtime, imgRef)
+			}
 			if isShellExecContainer {
 				a.RuntimeState = api.EncodeHomePersistentRuntimeState(a.RuntimeState, shellHomePersistent)
 			}
@@ -3822,8 +3829,26 @@ authDone:
 		HarnessAuth:              opts.HarnessAuth,
 		Profile:                  profileName,
 		WorkspacePlacement:       workspacePlacement,
+		ResolvedImageDigest:      resolveAgentImageDigest(ctx, m.Runtime, finalScionCfg.Image),
 		RuntimeState:             fallbackRuntimeState,
 	}, nil
+}
+
+// resolveAgentImageDigest extracts a canonical sha256:<64-hex> digest for the
+// launched image, preferring an inline @sha256: digest on the reference and
+// falling back to a best-effort Runtime.ImageID lookup.
+func resolveAgentImageDigest(ctx context.Context, rt runtime.Runtime, image string) string {
+	if digest := runtime.ExtractSHA256Digest(image); digest != "" {
+		return digest
+	}
+	if rt == nil || image == "" {
+		return ""
+	}
+	id, err := rt.ImageID(ctx, image)
+	if err != nil {
+		return ""
+	}
+	return runtime.ExtractSHA256Digest(id)
 }
 
 // harnessResume reports whether the harness is launched with its resume

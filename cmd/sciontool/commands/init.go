@@ -60,6 +60,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/fsutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
@@ -1682,27 +1683,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 		if hubClient != nil && hubClient.IsConfigured() {
 			hubCtx, hubCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			startedAtStr := time.Now().UTC().Format(time.RFC3339)
-			zeroCount := 0
-			// The harness process is up but not yet known to read input:
-			// report initializing; the readiness watcher started below
-			// reports working once the harness is ready. Older hubs store
-			// the activity as given, and the legacy Status stays "running".
-			s := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityInitializing}
-			// startup_ms (elapsed since sciontool init started) rides in
-			// Metadata rather than a new StatusUpdate field: it is
-			// observability only, read by the hub purely for a log line,
-			// never persisted to a column (see updateAgentStatus).
-			startupMs := strconv.FormatInt(time.Since(initStart).Milliseconds(), 10)
-			if err := hubClient.UpdateStatus(hubCtx, hub.StatusUpdate{
-				Phase:             state.PhaseRunning,
-				Activity:          state.ActivityInitializing,
-				Status:            s.DisplayStatus(),
-				Message:           "Agent started",
-				StartedAt:         startedAtStr,
-				CurrentTurns:      &zeroCount,
-				CurrentModelCalls: &zeroCount,
-				Metadata:          map[string]string{"startup_ms": startupMs},
-			}); err != nil {
+			if err := hubClient.UpdateStatus(hubCtx, buildInitStartupStatusUpdate(initStart, startedAtStr)); err != nil {
 				log.Error("Failed to report running status to Hub: %v", err)
 			} else {
 				log.Info("Reported running status to Hub (startedAt=%s)", startedAtStr)
@@ -5527,6 +5508,45 @@ func getInitStartupWarnings() []string {
 	out := make([]string, len(initStartupWarnings))
 	copy(out, initStartupWarnings)
 	return out
+}
+
+// buildInitStartupStatusUpdate constructs sciontool init's initial
+// Phase=running, Activity=initializing status update, including image/sciontool
+// provenance and any non-fatal startup warnings collected during init. Periodic
+// heartbeats never call this and always omit ReportedRuntime and StartupWarnings.
+func buildInitStartupStatusUpdate(initStart time.Time, startedAtStr string) hub.StatusUpdate {
+	zeroCount := 0
+	// The harness process is up but not yet known to read input:
+	// report initializing; the readiness watcher started after this
+	// report transitions to working once the harness is ready. Older hubs
+	// store the activity as given, and the legacy Status stays "running".
+	s := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityInitializing}
+	// startup_ms (elapsed since sciontool init started) rides in Metadata
+	// rather than a new StatusUpdate field: it is observability only, read
+	// by the hub purely for a log line, never persisted to a column.
+	startupMs := strconv.FormatInt(time.Since(initStart).Milliseconds(), 10)
+
+	caps := api.RegisteredImageCapabilities()
+	slices.Sort(caps)
+	reported := &hub.AgentReportedRuntime{
+		ImageVersion:     strings.TrimSpace(os.Getenv(api.EnvImageVersion)),
+		ImageRevision:    strings.TrimSpace(os.Getenv(api.EnvImageRevision)),
+		SciontoolVersion: strings.TrimSpace(version.Short()),
+		Capabilities:     caps,
+	}
+
+	return hub.StatusUpdate{
+		Phase:             state.PhaseRunning,
+		Activity:          state.ActivityInitializing,
+		Status:            s.DisplayStatus(),
+		Message:           "Agent started",
+		StartedAt:         startedAtStr,
+		CurrentTurns:      &zeroCount,
+		CurrentModelCalls: &zeroCount,
+		Metadata:          map[string]string{"startup_ms": startupMs},
+		ReportedRuntime:   reported,
+		StartupWarnings:   getInitStartupWarnings(),
+	}
 }
 
 func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec.Cmd), offerToken bool) error {

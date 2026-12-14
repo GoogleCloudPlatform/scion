@@ -12,6 +12,7 @@ import (
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstraint"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstrainthistory"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accesspolicy"
@@ -4700,6 +4701,10 @@ type AgentMutation struct {
 	runtime                    *string
 	runtime_broker_id          *string
 	workspace_placement        *string
+	reported_runtime           **api.AgentReportedRuntime
+	reported_image_digest      *string
+	startup_warnings           *[]string
+	appendstartup_warnings     []string
 	pinned_runtime_broker_id   *string
 	pinned_runtime_target_id   *string
 	pinned_runtime_target_type *string
@@ -6357,6 +6362,169 @@ func (m *AgentMutation) WorkspacePlacementCleared() bool {
 func (m *AgentMutation) ResetWorkspacePlacement() {
 	m.workspace_placement = nil
 	delete(m.clearedFields, agent.FieldWorkspacePlacement)
+}
+
+// SetReportedRuntime sets the "reported_runtime" field.
+func (m *AgentMutation) SetReportedRuntime(arr *api.AgentReportedRuntime) {
+	m.reported_runtime = &arr
+}
+
+// ReportedRuntime returns the value of the "reported_runtime" field in the mutation.
+func (m *AgentMutation) ReportedRuntime() (r *api.AgentReportedRuntime, exists bool) {
+	v := m.reported_runtime
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReportedRuntime returns the old "reported_runtime" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldReportedRuntime(ctx context.Context) (v *api.AgentReportedRuntime, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReportedRuntime is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReportedRuntime requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReportedRuntime: %w", err)
+	}
+	return oldValue.ReportedRuntime, nil
+}
+
+// ClearReportedRuntime clears the value of the "reported_runtime" field.
+func (m *AgentMutation) ClearReportedRuntime() {
+	m.reported_runtime = nil
+	m.clearedFields[agent.FieldReportedRuntime] = struct{}{}
+}
+
+// ReportedRuntimeCleared returns if the "reported_runtime" field was cleared in this mutation.
+func (m *AgentMutation) ReportedRuntimeCleared() bool {
+	_, ok := m.clearedFields[agent.FieldReportedRuntime]
+	return ok
+}
+
+// ResetReportedRuntime resets all changes to the "reported_runtime" field.
+func (m *AgentMutation) ResetReportedRuntime() {
+	m.reported_runtime = nil
+	delete(m.clearedFields, agent.FieldReportedRuntime)
+}
+
+// SetReportedImageDigest sets the "reported_image_digest" field.
+func (m *AgentMutation) SetReportedImageDigest(s string) {
+	m.reported_image_digest = &s
+}
+
+// ReportedImageDigest returns the value of the "reported_image_digest" field in the mutation.
+func (m *AgentMutation) ReportedImageDigest() (r string, exists bool) {
+	v := m.reported_image_digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReportedImageDigest returns the old "reported_image_digest" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldReportedImageDigest(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReportedImageDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReportedImageDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReportedImageDigest: %w", err)
+	}
+	return oldValue.ReportedImageDigest, nil
+}
+
+// ClearReportedImageDigest clears the value of the "reported_image_digest" field.
+func (m *AgentMutation) ClearReportedImageDigest() {
+	m.reported_image_digest = nil
+	m.clearedFields[agent.FieldReportedImageDigest] = struct{}{}
+}
+
+// ReportedImageDigestCleared returns if the "reported_image_digest" field was cleared in this mutation.
+func (m *AgentMutation) ReportedImageDigestCleared() bool {
+	_, ok := m.clearedFields[agent.FieldReportedImageDigest]
+	return ok
+}
+
+// ResetReportedImageDigest resets all changes to the "reported_image_digest" field.
+func (m *AgentMutation) ResetReportedImageDigest() {
+	m.reported_image_digest = nil
+	delete(m.clearedFields, agent.FieldReportedImageDigest)
+}
+
+// SetStartupWarnings sets the "startup_warnings" field.
+func (m *AgentMutation) SetStartupWarnings(s []string) {
+	m.startup_warnings = &s
+	m.appendstartup_warnings = nil
+}
+
+// StartupWarnings returns the value of the "startup_warnings" field in the mutation.
+func (m *AgentMutation) StartupWarnings() (r []string, exists bool) {
+	v := m.startup_warnings
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStartupWarnings returns the old "startup_warnings" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldStartupWarnings(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStartupWarnings is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStartupWarnings requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStartupWarnings: %w", err)
+	}
+	return oldValue.StartupWarnings, nil
+}
+
+// AppendStartupWarnings adds s to the "startup_warnings" field.
+func (m *AgentMutation) AppendStartupWarnings(s []string) {
+	m.appendstartup_warnings = append(m.appendstartup_warnings, s...)
+}
+
+// AppendedStartupWarnings returns the list of values that were appended to the "startup_warnings" field in this mutation.
+func (m *AgentMutation) AppendedStartupWarnings() ([]string, bool) {
+	if len(m.appendstartup_warnings) == 0 {
+		return nil, false
+	}
+	return m.appendstartup_warnings, true
+}
+
+// ClearStartupWarnings clears the value of the "startup_warnings" field.
+func (m *AgentMutation) ClearStartupWarnings() {
+	m.startup_warnings = nil
+	m.appendstartup_warnings = nil
+	m.clearedFields[agent.FieldStartupWarnings] = struct{}{}
+}
+
+// StartupWarningsCleared returns if the "startup_warnings" field was cleared in this mutation.
+func (m *AgentMutation) StartupWarningsCleared() bool {
+	_, ok := m.clearedFields[agent.FieldStartupWarnings]
+	return ok
+}
+
+// ResetStartupWarnings resets all changes to the "startup_warnings" field.
+func (m *AgentMutation) ResetStartupWarnings() {
+	m.startup_warnings = nil
+	m.appendstartup_warnings = nil
+	delete(m.clearedFields, agent.FieldStartupWarnings)
 }
 
 // SetPinnedRuntimeBrokerID sets the "pinned_runtime_broker_id" field.
@@ -10368,7 +10536,7 @@ func (m *AgentMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentMutation) Fields() []string {
-	fields := make([]string, 0, 106)
+	fields := make([]string, 0, 109)
 	if m.fixture_root_id != nil {
 		fields = append(fields, agent.FieldFixtureRootID)
 	}
@@ -10461,6 +10629,15 @@ func (m *AgentMutation) Fields() []string {
 	}
 	if m.workspace_placement != nil {
 		fields = append(fields, agent.FieldWorkspacePlacement)
+	}
+	if m.reported_runtime != nil {
+		fields = append(fields, agent.FieldReportedRuntime)
+	}
+	if m.reported_image_digest != nil {
+		fields = append(fields, agent.FieldReportedImageDigest)
+	}
+	if m.startup_warnings != nil {
+		fields = append(fields, agent.FieldStartupWarnings)
 	}
 	if m.pinned_runtime_broker_id != nil {
 		fields = append(fields, agent.FieldPinnedRuntimeBrokerID)
@@ -10757,6 +10934,12 @@ func (m *AgentMutation) Field(name string) (ent.Value, bool) {
 		return m.RuntimeBrokerID()
 	case agent.FieldWorkspacePlacement:
 		return m.WorkspacePlacement()
+	case agent.FieldReportedRuntime:
+		return m.ReportedRuntime()
+	case agent.FieldReportedImageDigest:
+		return m.ReportedImageDigest()
+	case agent.FieldStartupWarnings:
+		return m.StartupWarnings()
 	case agent.FieldPinnedRuntimeBrokerID:
 		return m.PinnedRuntimeBrokerID()
 	case agent.FieldPinnedRuntimeTargetID:
@@ -10978,6 +11161,12 @@ func (m *AgentMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldRuntimeBrokerID(ctx)
 	case agent.FieldWorkspacePlacement:
 		return m.OldWorkspacePlacement(ctx)
+	case agent.FieldReportedRuntime:
+		return m.OldReportedRuntime(ctx)
+	case agent.FieldReportedImageDigest:
+		return m.OldReportedImageDigest(ctx)
+	case agent.FieldStartupWarnings:
+		return m.OldStartupWarnings(ctx)
 	case agent.FieldPinnedRuntimeBrokerID:
 		return m.OldPinnedRuntimeBrokerID(ctx)
 	case agent.FieldPinnedRuntimeTargetID:
@@ -11353,6 +11542,27 @@ func (m *AgentMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetWorkspacePlacement(v)
+		return nil
+	case agent.FieldReportedRuntime:
+		v, ok := value.(*api.AgentReportedRuntime)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReportedRuntime(v)
+		return nil
+	case agent.FieldReportedImageDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReportedImageDigest(v)
+		return nil
+	case agent.FieldStartupWarnings:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStartupWarnings(v)
 		return nil
 	case agent.FieldPinnedRuntimeBrokerID:
 		v, ok := value.(string)
@@ -12071,6 +12281,15 @@ func (m *AgentMutation) ClearedFields() []string {
 	if m.FieldCleared(agent.FieldWorkspacePlacement) {
 		fields = append(fields, agent.FieldWorkspacePlacement)
 	}
+	if m.FieldCleared(agent.FieldReportedRuntime) {
+		fields = append(fields, agent.FieldReportedRuntime)
+	}
+	if m.FieldCleared(agent.FieldReportedImageDigest) {
+		fields = append(fields, agent.FieldReportedImageDigest)
+	}
+	if m.FieldCleared(agent.FieldStartupWarnings) {
+		fields = append(fields, agent.FieldStartupWarnings)
+	}
 	if m.FieldCleared(agent.FieldPinnedRuntimeBrokerID) {
 		fields = append(fields, agent.FieldPinnedRuntimeBrokerID)
 	}
@@ -12342,6 +12561,15 @@ func (m *AgentMutation) ClearField(name string) error {
 		return nil
 	case agent.FieldWorkspacePlacement:
 		m.ClearWorkspacePlacement()
+		return nil
+	case agent.FieldReportedRuntime:
+		m.ClearReportedRuntime()
+		return nil
+	case agent.FieldReportedImageDigest:
+		m.ClearReportedImageDigest()
+		return nil
+	case agent.FieldStartupWarnings:
+		m.ClearStartupWarnings()
 		return nil
 	case agent.FieldPinnedRuntimeBrokerID:
 		m.ClearPinnedRuntimeBrokerID()
@@ -12638,6 +12866,15 @@ func (m *AgentMutation) ResetField(name string) error {
 		return nil
 	case agent.FieldWorkspacePlacement:
 		m.ResetWorkspacePlacement()
+		return nil
+	case agent.FieldReportedRuntime:
+		m.ResetReportedRuntime()
+		return nil
+	case agent.FieldReportedImageDigest:
+		m.ResetReportedImageDigest()
+		return nil
+	case agent.FieldStartupWarnings:
+		m.ResetStartupWarnings()
 		return nil
 	case agent.FieldPinnedRuntimeBrokerID:
 		m.ResetPinnedRuntimeBrokerID()

@@ -174,6 +174,15 @@ func printAgentShowText(w io.Writer, info api.AgentInfo, showAuthority bool) err
 	if info.Image != "" {
 		_, _ = fmt.Fprintf(tw, "Image:\t%s\n", info.Image)
 	}
+	if info.ReportedImageDigest != "" {
+		_, _ = fmt.Fprintf(tw, "Image Digest:\t%s\n", safeTableCell(info.ReportedImageDigest))
+	}
+	if build := formatShowReportedImageBuild(info.ReportedRuntime); build != "" {
+		_, _ = fmt.Fprintf(tw, "Image Build:\t%s\n", safeTableCell(build))
+	}
+	if info.ReportedRuntime != nil && info.ReportedRuntime.SciontoolVersion != "" {
+		_, _ = fmt.Fprintf(tw, "Sciontool:\t%s\n", safeTableCell(info.ReportedRuntime.SciontoolVersion))
+	}
 	if info.Generation > 0 {
 		_, _ = fmt.Fprintf(tw, "Generation:\t%d\n", info.Generation)
 	}
@@ -214,7 +223,32 @@ func printAgentShowText(w io.Writer, info api.AgentInfo, showAuthority bool) err
 		_, _ = fmt.Fprintf(tw, "Last Activity:\t%s (%s)\n", clitime.Format(actTime, clitime.Full), clitime.Ago(actTime))
 	}
 
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if len(info.StartupWarnings) > 0 {
+		_, _ = fmt.Fprintln(w, "\nStartup Warnings:")
+		for _, warn := range info.StartupWarnings {
+			_, _ = fmt.Fprintf(w, "  - %s\n", safeTableCell(warn))
+		}
+	}
+	return nil
+}
+
+func formatShowReportedImageBuild(rr *api.AgentReportedRuntime) string {
+	if rr == nil {
+		return ""
+	}
+	switch {
+	case rr.ImageVersion != "" && rr.ImageRevision != "" && rr.ImageVersion != rr.ImageRevision:
+		return fmt.Sprintf("%s (%s)", rr.ImageVersion, rr.ImageRevision)
+	case rr.ImageVersion != "":
+		return rr.ImageVersion
+	case rr.ImageRevision != "":
+		return rr.ImageRevision
+	default:
+		return ""
+	}
 }
 
 func formatShowProject(info api.AgentInfo) string {

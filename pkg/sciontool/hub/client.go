@@ -38,6 +38,7 @@ import (
 	"time"
 
 	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -167,6 +168,10 @@ const (
 // - Message: Optional message associated with the status.
 // - TaskSummary: Current task description.
 // - Heartbeat: If true, only updates last_seen without changing status.
+// AgentReportedRuntime aliases api.AgentReportedRuntime for sciontool startup
+// status reports.
+type AgentReportedRuntime = api.AgentReportedRuntime
+
 type StatusUpdate struct {
 	Phase       state.Phase       `json:"phase,omitempty"`
 	Activity    state.Activity    `json:"activity,omitempty"`
@@ -200,6 +205,11 @@ type StatusUpdate struct {
 	// experiment on; the reported host key is bound to the reporting
 	// agent's current run.
 	SSHHostKey string `json:"sshHostKey,omitempty"`
+
+	// ReportedRuntime and StartupWarnings are sent only on sciontool init's
+	// initial running status report, never on periodic heartbeats.
+	ReportedRuntime *AgentReportedRuntime `json:"reportedRuntime,omitempty"`
+	StartupWarnings []string              `json:"startupWarnings,omitempty"`
 }
 
 // Client is a Hub API client for sciontool.

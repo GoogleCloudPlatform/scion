@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -85,6 +86,15 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	// rather than rejecting the entire status update.
 	if status.ExitReason != "" && !isValidExitReason(status.ExitReason) {
 		status.ExitReason = "" // silently drop invalid values
+	}
+
+	// Sanitize agent-reported startup provenance and warnings at the Hub
+	// boundary before persisting.
+	if status.ReportedRuntime != nil {
+		status.ReportedRuntime = versionskew.SanitizeReportedRuntime(status.ReportedRuntime)
+	}
+	if status.StartupWarnings != nil {
+		status.StartupWarnings = versionskew.SanitizeStartupWarnings(status.StartupWarnings)
 	}
 
 	// Observability only: sciontool init reports elapsed-since-process-start
@@ -356,7 +366,8 @@ func statusUpdateIsEmpty(su store.AgentStatusUpdate) bool {
 		su.RuntimeState == "" && su.TaskSummary == "" && !su.Heartbeat &&
 		len(su.Metadata) == 0 && su.CurrentTurns == nil && su.CurrentModelCalls == nil &&
 		su.StartedAt == "" && !su.ClearExit && !su.ClearActivity && su.ClearMessageIf == "" &&
-		!su.ClearTerminalRemnants && su.LiveWork == nil && su.BackgroundWork == nil
+		!su.ClearTerminalRemnants && su.LiveWork == nil && su.BackgroundWork == nil &&
+		su.ReportedRuntime == nil && su.StartupWarnings == nil
 }
 
 // statusUpdateIsHeartbeatOnly reports whether su carries the heartbeat flag

@@ -426,6 +426,9 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 				m := reflect.MakeMap(v.Type())
 				m.SetMapIndex(reflect.ValueOf("k").Convert(v.Type().Key()), reflect.Zero(v.Type().Elem()))
 				v.Set(m)
+			case reflect.Slice:
+				s := reflect.MakeSlice(v.Type(), 1, 1)
+				v.Set(s)
 			default:
 				t.Fatalf("unhandled kind %s for AgentStatusUpdate.%s: extend this test and statusUpdateIsEmpty", v.Kind(), field.Name)
 			}

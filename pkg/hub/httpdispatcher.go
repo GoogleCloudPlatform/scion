@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/dispatchmetrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
@@ -1817,6 +1818,29 @@ func (d *HTTPAgentDispatcher) applyBrokerResponse(ctx context.Context, agent *st
 		}
 		applyBrokerAgentConfig(agent, resp.Agent)
 		d.recordWorkspacePlacement(ctx, agent, resp.Agent.WorkspacePlacement)
+		d.recordReportedImageDigest(ctx, agent, resp.Agent.RunID, resp.Agent.ResolvedImageDigest)
+	}
+}
+
+// recordReportedImageDigest validates and persists the broker-resolved sha256
+// image digest for the dispatched run via SetAgentReportedImageDigest, and
+// mirrors it on the in-memory agent. Invalid or empty digests are ignored.
+func (d *HTTPAgentDispatcher) recordReportedImageDigest(ctx context.Context, agent *store.Agent, respRunID, rawDigest string) {
+	clean := versionskew.SanitizeImageDigest(rawDigest)
+	if clean == "" {
+		return
+	}
+	agent.ReportedImageDigest = clean
+	if d.store == nil || agent.ID == "" {
+		return
+	}
+	runID := respRunID
+	if runID == "" {
+		runID = agent.RunID
+	}
+	if err := d.store.SetAgentReportedImageDigest(ctx, agent.ID, runID, clean); err != nil && !errors.Is(err, store.ErrNotFound) {
+		d.log.Warn("Failed to record the agent's reported image digest",
+			"agent_id", agent.ID, "error", err)
 	}
 }
 

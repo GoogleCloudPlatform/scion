@@ -18,7 +18,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -98,6 +100,38 @@ func (e *ImageDigestError) Error() string {
 
 // PublicMessage returns the curated, client-safe refusal message.
 func (e *ImageDigestError) PublicMessage() string { return e.publicMsg }
+
+var (
+	sha256DigestRE   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	bareSHA256HexRE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	embeddedSHA256RE = regexp.MustCompile(`\bsha256:[0-9a-f]{64}\b`)
+)
+
+// ExtractSHA256Digest extracts a canonical "sha256:<64-lowercase-hex>" digest
+// from a runtime image reference, container status ImageID (e.g.
+// "docker-pullable://repo@sha256:..."), or bare 64-character hex image ID.
+// Returns "" when no valid sha256 digest is present.
+func ExtractSHA256Digest(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if sha256DigestRE.MatchString(s) {
+		return s
+	}
+	if bareSHA256HexRE.MatchString(s) {
+		return "sha256:" + s
+	}
+	if _, after, ok := strings.Cut(s, "@"); ok {
+		if sha256DigestRE.MatchString(after) {
+			return after
+		}
+	}
+	if match := embeddedSHA256RE.FindString(s); match != "" {
+		return match
+	}
+	return ""
+}
 
 func (e *ImageDigestError) Unwrap() error { return e.err }
 

@@ -217,6 +217,11 @@ var reflectFillStoreAgentSkipFields = map[string]bool{
 	// (ptone/scion#2727): CreateAgent and UpdateAgent never write it, so it
 	// cannot round-trip here. It is not an authz input.
 	"WorkspacePlacement": true,
+	// reported_runtime, reported_image_digest, and startup_warnings are
+	// written only through UpdateAgentStatus / SetAgentReportedImageDigest
+	// (ptone/scion#6858): CreateAgent and UpdateAgent never write them, so
+	// they cannot round-trip here. None is an authz input.
+	"ReportedRuntime": true, "ReportedImageDigest": true, "StartupWarnings": true,
 	// Run intent columns are written only through SetRunIntent and
 	// RevertRunIntent (never by CreateAgent/UpdateAgent).
 	"RunIntent": true, "RunIntentAt": true, "RunIntentMarkedAt": true,
