@@ -619,6 +619,48 @@ describe('artifact list paging', () => {
       window.history.replaceState({}, '', '/');
     }
   });
+
+  it('supports owner:agent:<id> in the project filter box and migrates ?owner=agent:<id>', async () => {
+    window.history.replaceState({}, '', '/projects/p-1?owner=agent%3Aagent-7');
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        urls.push(url);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              artifacts: [item('a1', { ownerKind: 'agent', ownerRef: 'agent-7' })],
+            }),
+            { status: 200 }
+          )
+        );
+      })
+    );
+    try {
+      const el = document.createElement('scion-artifact-list') as ListElement;
+      el.projectId = 'p-1';
+      document.body.appendChild(el);
+      for (let i = 0; i < 10; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        await el.updateComplete;
+      }
+      const box = el.shadowRoot!.querySelector('scion-filter-box') as HTMLElement & {
+        value: string;
+        valueSuggestions?: (key: string) => string[];
+      };
+      expect(box.value).toBe('owner:agent:agent-7');
+      const params = new URLSearchParams(window.location.search);
+      expect(params.get('q')).toBe('owner:agent:agent-7');
+      expect(params.get('owner')).toBeNull();
+      expect(urls[0]).toContain('q=owner%3Aagent%3Aagent-7');
+      expect(box.valueSuggestions?.('owner')).toEqual(['agent:agent-7']);
+    } finally {
+      delete window.__SCION_FEATURES__;
+      window.history.replaceState({}, '', '/');
+    }
+  });
 });
 
 describe('publish dialog helpers', () => {

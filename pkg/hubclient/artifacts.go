@@ -259,6 +259,9 @@ type ListArtifactsOptions struct {
 	Drafts bool
 	// OwnedOnly keeps artifacts the caller owns.
 	OwnedOnly bool
+	// Owner narrows to artifacts owned by a specific principal (e.g.
+	// "me" or "agent:<id>"). When set, it takes precedence over OwnedOnly.
+	Owner string
 	// Limit is the page size (0 = the hub's default).
 	Limit int
 	// Cursor is the NextCursor of the previous page.
@@ -621,7 +624,9 @@ func (s *artifactService) List(ctx context.Context, opts *ListArtifactsOptions) 
 		if opts.Drafts {
 			q.Set("drafts", "1")
 		}
-		if opts.OwnedOnly {
+		if opts.Owner != "" {
+			q.Set("owner", opts.Owner)
+		} else if opts.OwnedOnly {
 			q.Set("owner", "me")
 		}
 		if opts.Limit > 0 {

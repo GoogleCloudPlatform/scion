@@ -241,7 +241,12 @@ export class ScionPageArtifacts extends LitElement {
       if (this.reviewDraftsEnabled && (draftsParam === '1' || draftsParam === 'true')) {
         migrated.push('is:draft');
       }
-      if (params.get('owner') === 'me') migrated.push('is:mine');
+      const ownerParam = params.get('owner');
+      if (ownerParam === 'me') {
+        migrated.push('is:mine');
+      } else if (ownerParam && /^agent:\S+$/.test(ownerParam)) {
+        migrated.push(`owner:${ownerParam}`);
+      }
       if (migrated.length > 0) {
         urlQ = migrated.join(' ');
         migratedLegacy = true;
@@ -454,7 +459,8 @@ export class ScionPageArtifacts extends LitElement {
     params.delete('review_pending');
     params.delete('requested');
     params.delete('drafts');
-    if (params.get('owner') === 'me') {
+    const ownerParam = params.get('owner');
+    if (ownerParam === 'me' || (ownerParam && ownerParam.startsWith('agent:'))) {
       params.delete('owner');
     }
     replaceSearch(params);
@@ -501,18 +507,34 @@ export class ScionPageArtifacts extends LitElement {
   }
 
   private suggestValues = (key: string): string[] => {
-    if (key.toLowerCase() !== 'project') return [];
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const a of this.items) {
-      if (a.scopeKind !== 'project' || !a.scopeRef || a.scopeDeleted) continue;
-      const val = this.projectSlugs.get(a.scopeRef) || a.scopeRef;
-      if (!seen.has(val)) {
-        seen.add(val);
-        out.push(val);
+    const lower = key.toLowerCase();
+    if (lower === 'project') {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const a of this.items) {
+        if (a.scopeKind !== 'project' || !a.scopeRef || a.scopeDeleted) continue;
+        const val = this.projectSlugs.get(a.scopeRef) || a.scopeRef;
+        if (!seen.has(val)) {
+          seen.add(val);
+          out.push(val);
+        }
       }
+      return out;
     }
-    return out;
+    if (lower === 'owner') {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const a of this.items) {
+        if (a.ownerKind !== 'agent' || !a.ownerRef) continue;
+        const val = `agent:${a.ownerRef}`;
+        if (!seen.has(val)) {
+          seen.add(val);
+          out.push(val);
+        }
+      }
+      return out;
+    }
+    return [];
   };
 
   private onMoved(e: CustomEvent<Artifact>): void {

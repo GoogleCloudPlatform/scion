@@ -319,8 +319,15 @@ func TestArtifactList(t *testing.T) {
 	if _, err := c.Artifacts().List(ctx, &ListArtifactsOptions{Query: "a b", ReviewOnLatest: true, OwnedOnly: true, Limit: 10, Cursor: "c1.x"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"mine=1", "cursor=c1.x&limit=10&mine=1&owner=me&q=a+b&review_on_latest=1"}
-	if len(queries) != 2 || queries[0] != want[0] || queries[1] != want[1] {
+	if _, err := c.Artifacts().List(ctx, &ListArtifactsOptions{Owner: "agent:agent-1"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"mine=1",
+		"cursor=c1.x&limit=10&mine=1&owner=me&q=a+b&review_on_latest=1",
+		"mine=1&owner=agent%3Aagent-1",
+	}
+	if len(queries) != len(want) || queries[0] != want[0] || queries[1] != want[1] || queries[2] != want[2] {
 		t.Errorf("queries = %q, want %q", queries, want)
 	}
 }

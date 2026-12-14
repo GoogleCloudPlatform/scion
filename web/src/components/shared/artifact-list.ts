@@ -263,13 +263,19 @@ export class ScionArtifactList extends LitElement {
     const draftsParam = params.get('drafts');
     const hasLegacyDrafts =
       this.reviewDraftsEnabled && (draftsParam === '1' || draftsParam === 'true');
+    const ownerParam = params.get('owner');
+    const hasLegacyAgentOwner = Boolean(ownerParam && /^agent:\S+$/.test(ownerParam));
     let urlQ = params.get(this.urlParam) ?? '';
     let migratedLegacy = false;
-    if (!urlQ && (hasLegacyReview || hasLegacyRequested || hasLegacyDrafts)) {
+    if (
+      !urlQ &&
+      (hasLegacyReview || hasLegacyRequested || hasLegacyDrafts || hasLegacyAgentOwner)
+    ) {
       const migrated: string[] = [];
       if (hasLegacyReview) migrated.push('is:reviewed');
       if (hasLegacyRequested) migrated.push('is:requested');
       if (hasLegacyDrafts) migrated.push('is:draft');
+      if (hasLegacyAgentOwner && ownerParam) migrated.push(`owner:${ownerParam}`);
       urlQ = migrated.join(' ');
       migratedLegacy = true;
     }
@@ -361,6 +367,10 @@ export class ScionArtifactList extends LitElement {
     params.delete('review_pending');
     params.delete('requested');
     params.delete('drafts');
+    const ownerParam = params.get('owner');
+    if (ownerParam && ownerParam.startsWith('agent:')) {
+      params.delete('owner');
+    }
     replaceSearch(params);
   }
 
@@ -408,6 +418,21 @@ export class ScionArtifactList extends LitElement {
       }
     }
   }
+
+  private suggestValues = (key: string): string[] => {
+    if (key.toLowerCase() !== 'owner') return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const a of this.items) {
+      if (a.ownerKind !== 'agent' || !a.ownerRef) continue;
+      const val = `agent:${a.ownerRef}`;
+      if (!seen.has(val)) {
+        seen.add(val);
+        out.push(val);
+      }
+    }
+    return out;
+  };
 
   private resolveNames(items: ArtifactListItem[]): void {
     for (const item of items) {
@@ -597,6 +622,7 @@ export class ScionArtifactList extends LitElement {
           view="artifacts-project"
           .value=${this.filterQueryText}
           .notice=${this.filterNotice}
+          .valueSuggestions=${this.suggestValues}
           placeholder=${this.reviewRequestsEnabled
             ? 'Filter artifacts… (try is:requested)'
             : 'Filter artifacts… (try is:reviewed)'}

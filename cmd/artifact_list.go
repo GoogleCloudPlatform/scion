@@ -32,6 +32,7 @@ import (
 
 var (
 	artifactListMine      bool
+	artifactListOwner     string
 	artifactListProject   string
 	artifactListShared    bool
 	artifactListReviewed  bool
@@ -56,6 +57,7 @@ one page is printed; a following page is announced on the last line.
 Examples:
   scion artifact list
   scion artifact list --mine
+  scion artifact list --owner agent:<agent-id>
   scion artifact list --project-id <project-id> --shared
   scion artifact list --query report --all`,
 	Args: cobra.NoArgs,
@@ -73,6 +75,7 @@ Examples:
 				Requested:      artifactListRequested,
 				Drafts:         artifactListDrafts,
 				OwnedOnly:      artifactListMine,
+				Owner:          artifactListOwner,
 				Limit:          artifactListLimit,
 				Scope:          artifactListProject,
 				Shared:         artifactListShared,
@@ -86,12 +89,13 @@ Examples:
 
 func init() {
 	artifactListCmd.Flags().BoolVar(&artifactListMine, "mine", false, "Only artifacts you own")
+	artifactListCmd.Flags().StringVar(&artifactListOwner, "owner", "", "Only artifacts owned by this principal (me or agent:<id>)")
 	artifactListCmd.Flags().StringVar(&artifactListProject, "project-id", "", "Only artifacts homed in, or shared with, this project (a project id)")
 	artifactListCmd.Flags().BoolVar(&artifactListShared, "shared", false, "Only artifacts shared with you (with --project-id, shared with that project) from elsewhere")
 	artifactListCmd.Flags().BoolVar(&artifactListReviewed, "reviewed", false, "Only artifacts whose current version is a review")
 	artifactListCmd.Flags().BoolVar(&artifactListRequested, "requested", false, "Only artifacts where your review has been requested")
 	artifactListCmd.Flags().BoolVar(&artifactListDrafts, "drafts", false, "Only artifacts where you have a saved review draft")
-	artifactListCmd.Flags().StringVar(&artifactListQuery, "query", "", "Filter query (e.g. is:reviewed project:my-proj) or plain title/key text")
+	artifactListCmd.Flags().StringVar(&artifactListQuery, "query", "", "Filter query (e.g. is:reviewed project:my-proj owner:agent:<id>) or plain title/key text")
 	artifactListCmd.Flags().IntVar(&artifactListLimit, "limit", 0, "Page size (default: the hub's)")
 	artifactListCmd.Flags().BoolVar(&artifactListAll, "all", false, "Follow every page instead of printing one")
 	artifactListCmd.Flags().StringVar(&artifactListCursor, "cursor", "", "Start at this page (the nextCursor of a previous --format json list)")
@@ -114,6 +118,9 @@ const maxListPages = 1000
 func listArtifacts(ctx context.Context, svc hubclient.ArtifactService, out io.Writer, p listArtifactsParams) error {
 	if p.Options.Limit < 0 {
 		return errors.New("--limit must not be negative")
+	}
+	if p.Options.OwnedOnly && p.Options.Owner != "" {
+		return errors.New("--mine and --owner cannot be used together")
 	}
 	opts := p.Options
 	var items []hubclient.ArtifactListItem

@@ -118,6 +118,26 @@ func TestListFilterQueryDialect_GlobalAndPureText(t *testing.T) {
 	if got := qList("-project:proj-two"); !slices.Equal(got, want(aMine, aProj, aShared)) {
 		t.Errorf("-project:proj-two = %v, want all readable", got)
 	}
+	// owner:agent:<id> filters to that agent's readable artifacts only.
+	if got := qList("owner:agent:" + agentA.ref); !slices.Equal(got, want(aProj)) {
+		t.Errorf("owner:agentA = %v, want %v", got, want(aProj))
+	}
+	if got := qList("-owner:agent:" + agentA.ref); !slices.Equal(got, want(aMine, aShared)) {
+		t.Errorf("-owner:agentA = %v, want %v", got, want(aMine, aShared))
+	}
+	// Authorization narrowing: agentX owns aShared (readable) and aPrivate (unreadable).
+	if got := qList("owner:agent:" + agentX.ref); !slices.Equal(got, want(aShared)) {
+		t.Errorf("owner:agentX = %v, want only %v", got, want(aShared))
+	}
+	if got := qList("owner:agent:" + agentA.ref + ",agent:" + agentX.ref); !slices.Equal(got, want(aProj, aShared)) {
+		t.Errorf("owner:agentA,agentX = %v, want %v", got, want(aProj, aShared))
+	}
+	if got := qList("owner:agent:does-not-exist"); len(got) != 0 {
+		t.Errorf("owner:unknown = %v, want empty", got)
+	}
+	if got := qList("-owner:agent:does-not-exist"); !slices.Equal(got, want(aMine, aProj, aShared)) {
+		t.Errorf("-owner:unknown = %v, want all readable", got)
+	}
 	// Combined structured + text + excluded text.
 	if got := qList("project:proj-one -draft"); !slices.Equal(got, want(aMine)) {
 		t.Errorf("project:proj-one -draft = %v, want %v", got, want(aMine))
@@ -157,6 +177,12 @@ func TestListFilterQueryDialect_ProjectScoped(t *testing.T) {
 	if got := listIDs(f.list(&userU, base+"&q="+url.QueryEscape("-is:reviewed"))); !slices.Equal(got, []string{aShared}) {
 		t.Errorf("project -is:reviewed = %v, want [%s]", got, aShared)
 	}
+	if got := listIDs(f.list(&userU, base+"&q="+url.QueryEscape("owner:agent:"+agentA.ref))); !slices.Equal(got, []string{aHomed}) {
+		t.Errorf("project owner:agentA = %v, want [%s]", got, aHomed)
+	}
+	if got := listIDs(f.list(&userU, base+"&q="+url.QueryEscape("-owner:agent:"+agentA.ref))); !slices.Equal(got, []string{aShared}) {
+		t.Errorf("project -owner:agentA = %v, want [%s]", got, aShared)
+	}
 	// Caller without read access in project-1 gets empty 200 for is:shared.
 	if got := listIDs(f.list(&outside, base+"&q="+url.QueryEscape("is:shared"))); len(got) != 0 {
 		t.Errorf("unauthorized project is:shared = %v, want empty", got)
@@ -189,6 +215,11 @@ func TestListFilterQueryDialect_ValidationErrorsAndCursorBinding(t *testing.T) {
 		"is:mine is:shared",
 		"is:mine,shared",
 		"is:reviewed OR is:mine",
+		"owner:",
+		"owner:bob",
+		"owner:me",
+		"owner:agent:",
+		"owner:user:alice",
 		strings.Repeat("a", 201),
 	} {
 		rec := f.do(&userU, http.MethodGet, listPath+"&q="+url.QueryEscape(bad), nil, nil)

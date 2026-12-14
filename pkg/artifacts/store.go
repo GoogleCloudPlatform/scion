@@ -976,6 +976,10 @@ type CandidateQuery struct {
 	ScopeRefs []string
 	// OwnedOnly keeps only rows the principal owns; grants are ignored.
 	OwnedOnly bool
+	// OwnerKind and OwnerRef, when set, narrow candidates to rows owned by
+	// that principal. Applied to every arm; never widens authorization.
+	OwnerKind string
+	OwnerRef  string
 	// ReviewOnLatest keeps only rows whose current version is a review.
 	ReviewOnLatest bool
 	// RequestedOnly keeps only rows with an open review request addressed to

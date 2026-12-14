@@ -274,6 +274,13 @@
         "kind": "ref",
         "exec": "server",
         "multiValued": false
+      },
+      {
+        "name": "owner",
+        "help": "Agent owner (agent:<id>)",
+        "kind": "ref",
+        "exec": "server",
+        "multiValued": false
       }
     ],
     "textHelp": "Matches artifact title or key"
@@ -293,6 +300,13 @@
           "draft"
         ],
         "multiValued": true
+      },
+      {
+        "name": "owner",
+        "help": "Agent owner (agent:<id>)",
+        "kind": "ref",
+        "exec": "server",
+        "multiValued": false
       }
     ],
     "textHelp": "Matches artifact title or key"

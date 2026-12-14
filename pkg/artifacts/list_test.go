@@ -211,6 +211,13 @@ func TestListBadRequests(t *testing.T) {
 		listPath + "&review_on_latest=maybe",
 		listPath + "&review_pending=maybe",
 		listPath + "&owner=bob",
+		listPath + "&owner=agent:",
+		listPath + "&owner=agent:%20",
+		listPath + "&owner=agent:a%20b",
+		listPath + "&owner=agent:%00",
+		listPath + "&owner=user:alice",
+		listPath + "&owner=AGENT:agent-a",
+		listPath + "&owner=agent:" + strings.Repeat("a", maxScopeLength+1),
 		listPath + "&q=%00",
 		listPath + "&scope=%00",
 		listPath + "&scope=%ff",
@@ -237,6 +244,89 @@ func TestListBadRequests(t *testing.T) {
 	}
 	if rec := f.do(&userU, http.MethodGet, listPath+"&owner=me", nil, nil); rec.Code != http.StatusOK {
 		t.Errorf("owner=me does not need member scopes: %d, want 200", rec.Code)
+	}
+}
+
+func TestListOwnerAgentFilter(t *testing.T) {
+	f := newFixture(t, false)
+	// userU can read project-1, not project-2.
+	aOwn := f.publish(userU, "own.md", []byte("1"), "scope=project-1").Artifact.ID
+	aAgentA1 := f.publish(agentA, "a1.md", []byte("2"), "title=A1").Artifact.ID
+	time.Sleep(2 * time.Millisecond)
+	aAgentA2 := f.publish(agentA, "a2.md", []byte("3"), "title=A2").Artifact.ID
+	aAgentB := f.publish(agentB, "b1.md", []byte("4"), "title=B1").Artifact.ID
+	// agentX is in project-2 (unreadable by userU): one shared, one private.
+	aAgentXShared := f.publish(agentX, "x-shared.md", []byte("5"), "title=X+Shared").Artifact.ID
+	f.grantPrincipal(aAgentXShared, userU)
+	aAgentXPrivate := f.publish(agentX, "x-private.md", []byte("6"), "title=X+Private").Artifact.ID
+	// agentSecret is in project-2 with zero grants to userU.
+	agentSecret := principal{PrincipalKindAgent, "agent-secret-uuid", "project-2"}
+	f.host.allow(agentSecret, "project-2", PermissionRead, PermissionCreate)
+	_ = f.publish(agentSecret, "secret.md", []byte("7"), "title=Secret").Artifact.ID
+
+	want := func(ids ...string) []string {
+		slices.Sort(ids)
+		return ids
+	}
+	gotSorted := func(target string) []string {
+		got := listIDs(f.list(&userU, target))
+		slices.Sort(got)
+		return got
+	}
+
+	// No filter returns every readable artifact (unchanged).
+	if got := gotSorted(listPath); !slices.Equal(got, want(aOwn, aAgentA1, aAgentA2, aAgentB, aAgentXShared)) {
+		t.Fatalf("no-filter = %v", got)
+	}
+
+	// owner=agent:<id> selects only that agent's readable artifacts.
+	if got := gotSorted(listPath + "&owner=agent:" + url.QueryEscape(agentA.ref)); !slices.Equal(got, want(aAgentA1, aAgentA2)) {
+		t.Errorf("owner=agentA = %v, want %v", got, want(aAgentA1, aAgentA2))
+	}
+	if got := gotSorted(listPath + "&owner=agent:" + url.QueryEscape(agentB.ref)); !slices.Equal(got, want(aAgentB)) {
+		t.Errorf("owner=agentB = %v, want %v", got, want(aAgentB))
+	}
+
+	// Authorization: owner=agent:<id> only narrows results the caller can already see.
+	// userU sees agentX's shared artifact, NEVER agentX's private artifact.
+	gotX := gotSorted(listPath + "&owner=agent:" + url.QueryEscape(agentX.ref))
+	if !slices.Equal(gotX, want(aAgentXShared)) {
+		t.Errorf("owner=agentX = %v, want only [%s] (must not return %s)", gotX, aAgentXShared, aAgentXPrivate)
+	}
+	// Agent with only unreadable artifacts returns empty 200 (indistinguishable from unknown).
+	if got := gotSorted(listPath + "&owner=agent:" + url.QueryEscape(agentSecret.ref)); len(got) != 0 {
+		t.Errorf("owner=agentSecret = %v, want empty", got)
+	}
+	// Unknown agent id returns empty 200.
+	if got := gotSorted(listPath + "&owner=agent:does-not-exist"); len(got) != 0 {
+		t.Errorf("owner=unknown = %v, want empty", got)
+	}
+
+	// Combined with scope=project-1.
+	if got := gotSorted(listPath + "&scope=project-1&owner=agent:" + url.QueryEscape(agentA.ref)); !slices.Equal(got, want(aAgentA1, aAgentA2)) {
+		t.Errorf("scope+owner=agentA = %v, want %v", got, want(aAgentA1, aAgentA2))
+	}
+	if got := gotSorted(listPath + "&scope=project-1&owner=agent:" + url.QueryEscape(agentX.ref)); len(got) != 0 {
+		t.Errorf("scope=project-1+owner=agentX = %v, want empty", got)
+	}
+
+	// Cursor binding: cursor issued for owner=agentA cannot be replayed for agentB or unfiltered.
+	page1 := f.list(&userU, listPath+"&limit=1&owner=agent:"+url.QueryEscape(agentA.ref))
+	if len(page1.Artifacts) != 1 || page1.NextCursor == "" {
+		t.Fatalf("page1 = %+v, want 1 item and nextCursor", page1)
+	}
+	page2 := f.list(&userU, listPath+"&limit=1&owner=agent:"+url.QueryEscape(agentA.ref)+"&cursor="+url.QueryEscape(page1.NextCursor))
+	if len(page2.Artifacts) != 1 {
+		t.Fatalf("page2 = %+v, want 1 item", page2)
+	}
+	for _, mismatch := range []string{
+		listPath + "&limit=1&owner=agent:" + url.QueryEscape(agentB.ref) + "&cursor=" + url.QueryEscape(page1.NextCursor),
+		listPath + "&limit=1&cursor=" + url.QueryEscape(page1.NextCursor),
+	} {
+		rec := f.do(&userU, http.MethodGet, mismatch, nil, nil)
+		if rec.Code != http.StatusBadRequest || errCode(t, rec) != "invalid_cursor" {
+			t.Errorf("cursor mismatch %s: %d %s, want 400 invalid_cursor", mismatch, rec.Code, rec.Body.String())
+		}
 	}
 }
 

@@ -78,6 +78,7 @@ func TestListArtifactsPassesOptions(t *testing.T) {
 func TestListArtifactsFlagsAndStateColumn(t *testing.T) {
 	assert.NotNil(t, artifactListCmd.Flags().Lookup("reviewed"), "--reviewed flag must be registered")
 	assert.Nil(t, artifactListCmd.Flags().Lookup("review-pending"), "--review-pending flag must be removed")
+	assert.NotNil(t, artifactListCmd.Flags().Lookup("owner"), "--owner flag must be registered")
 
 	both := listItem("a1", "Both", "owned", 2)
 	both.ReviewOnLatest = true
@@ -145,6 +146,25 @@ func TestListArtifactsJSONAndEmpty(t *testing.T) {
 	require.NoError(t, listArtifacts(context.Background(), empty, &out, listArtifactsParams{}))
 	assert.Equal(t, "No artifacts.\n", out.String())
 	assert.Error(t, listArtifacts(context.Background(), empty, &out, listArtifactsParams{Options: hubclient.ListArtifactsOptions{Limit: -1}}))
+}
+
+func TestListArtifactsOwnerOption(t *testing.T) {
+	svc := &listPagesService{pages: []hubclient.ArtifactListResponse{
+		{Artifacts: []hubclient.ArtifactListItem{listItem("a1", "Agent Report", "project", 1)}},
+	}}
+	var out bytes.Buffer
+	opts := hubclient.ListArtifactsOptions{Owner: "agent:agent-1"}
+	require.NoError(t, listArtifacts(context.Background(), svc, &out, listArtifactsParams{Options: opts}))
+	require.Len(t, svc.calls, 1)
+	assert.Equal(t, opts, svc.calls[0])
+	assert.Contains(t, out.String(), "Agent Report")
+
+	// --mine and --owner cannot be combined.
+	err := listArtifacts(context.Background(), svc, &out, listArtifactsParams{
+		Options: hubclient.ListArtifactsOptions{OwnedOnly: true, Owner: "agent:agent-1"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--mine and --owner")
 }
 
 // grantsService records the grants calls.
