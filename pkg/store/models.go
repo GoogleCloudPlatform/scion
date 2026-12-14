@@ -1111,6 +1111,11 @@ const AnnotationProjectAgentsGroup = "scion.io/project-agents-group"
 // one.
 const AnnotationProjectActiveProfile = "scion.io/active-profile"
 
+// AnnotationProjectDefaultGCPIdentitySAIDByProfile is the legacy project
+// annotation mapping profile names to default GCP identity service account IDs,
+// surfaced by pre-cutover migration readiness checks.
+const AnnotationProjectDefaultGCPIdentitySAIDByProfile = "scion.io/default-gcp-identity-service-account-id-by-profile"
+
 // AnnotationProjectTelemetryEnabled is the project annotation that holds the
 // project's telemetryEnabled setting and keys its entry in GET /settings/resolved.
 // pkg/hub keeps its own literal (projectSettingTelemetryEnabled) and pins that
@@ -1346,6 +1351,25 @@ func (p *Project) IsEmptyPerAgent() bool {
 // IsTemplate returns true if this project is marked as a project template.
 func (p *Project) IsTemplate() bool {
 	return p.Labels[LabelTemplate] == "true"
+}
+
+// RuntimeBrokerFieldUpdate describes a column-scoped update to a RuntimeBroker
+// row for Store.PatchRuntimeBroker. Nil fields are left untouched on the stored
+// row so concurrent writers (such as re-registrations or heartbeats) are never
+// overwritten by a stale full-row snapshot (ptone/scion#5848).
+type RuntimeBrokerFieldUpdate struct {
+	Name            *string
+	Slug            *string
+	Version         *string
+	Status          *string
+	ConnectionState *string
+	Capabilities    *BrokerCapabilities
+	Profiles        []BrokerProfile
+	SetProfiles     bool
+	AutoProvide     *bool
+	// MergeLabels, when non-nil, is invoked inside the CAS loop with a copy of
+	// the freshly read stored labels and returns the replacement map to persist.
+	MergeLabels func(current map[string]string) map[string]string
 }
 
 // RuntimeBroker represents a compute node in the Hub database.

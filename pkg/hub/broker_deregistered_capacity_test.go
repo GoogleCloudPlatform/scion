@@ -25,8 +25,10 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sync"
 	"testing"
@@ -655,4 +657,25 @@ func TestReRegistered_EmbeddedProvider_RestoresRunningAgents(t *testing.T) {
 	held := activeReservation(t, s, brokerLimitDefID(t, s), a.ID)
 	require.NotNil(t, held, "restored at the embedded provider registration, before any heartbeat or sweep")
 	assert.Equal(t, id, held.ScopeID)
+}
+
+// Releasing a deleted broker's reservations from the broker DELETE handler logs
+// with the "broker delete:" prefix rather than "quota reconcile:" so operators
+// can distinguish delete-time releases from periodic sweep releases.
+func TestReleaseDeletedBrokerReservations_LogPrefix(t *testing.T) {
+	srv, s := testServer(t)
+	broker, project := newQuotaTestBrokerAndProject(t, s, "del-prefix")
+	a := newQuotaTestAgent(t, s, broker, project, "del-prefix-agent", state.PhaseRunning)
+	reserveStaleBrokerSlot(t, s, broker, a.ID)
+
+	var buf bytes.Buffer
+	srv.agentLifecycleLog = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/runtime-brokers/"+broker.ID, nil)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+	assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, a.ID))
+
+	logged := buf.String()
+	assert.Contains(t, logged, "broker delete: capacity released: Runtime Broker deregistered; runtime state unknown")
+	assert.NotContains(t, logged, "quota reconcile:")
 }

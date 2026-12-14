@@ -723,9 +723,14 @@ func (r *doctorReport) runHubChecks(hubEP string, client hubclient.Client, linke
 		r.add(&r.HubChecks, checkDoctorAgentHealth(hubEP, hubConnected, client))
 	}
 
-	// Orphaned broker references (read-only): agents and projects whose
-	// runtime broker reference points at a broker that is no longer registered.
-	r.add(&r.HubChecks, checkDoctorBrokerReferences(hubEP, hubConnected, client))
+	// Orphaned broker references and pre-cutover flat Runtime Broker migration
+	// readiness share one paginated Hub inventory fetch.
+	var hubInv *doctorHubInventory
+	if hubEP != "" && hubConnected && client != nil {
+		hubInv = fetchDoctorHubInventory(client)
+	}
+	r.add(&r.HubChecks, checkDoctorBrokerReferencesWithInventory(hubEP, hubConnected, client, hubInv))
+	r.add(&r.HubChecks, checkDoctorBrokerMigrationReadiness(hubEP, hubConnected, client, hubInv))
 
 	// D9: GCP service account mappings (warning only): registered GSAs of
 	// the linked project that no Kubernetes broker profile maps.

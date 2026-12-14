@@ -81,6 +81,8 @@ func (h *recordingDoctorHub) serve(t *testing.T) *httptest.Server {
 				body = `{"projects":[]}`
 			}
 			_, _ = io.WriteString(w, body)
+		case "/api/v1/admin/server-config":
+			_, _ = io.WriteString(w, `{}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

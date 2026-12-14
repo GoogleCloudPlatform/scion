@@ -497,8 +497,8 @@ func scopeUnresolvedError(key string, scope brokeridentity.ExecutionScope, block
 		return fmt.Errorf("flat Runtime Broker instance %q not activated: Cloud Run agent instances in its project and region have unresolved ownership (found by instances %s); "+
 			"drain them through the Runtime Broker that created them, then restart", key, strings.Join(blocked, ", "))
 	}
-	return fmt.Errorf("flat Runtime Broker instance %q not activated: ownership on its execution scope %s is unresolved (instances %s); "+
-		"drain or recreate the unresolved agents through the Runtime Broker that created them",
+	return fmt.Errorf("flat Runtime Broker instance %q not activated: ownership on its execution scope %s is unresolved (found by instances %s); "+
+		"drain unresolved agents via 'scion agent reincarnate --broker <target>', or stop the legacy Runtime Broker and plan conversion with 'scion runtime-broker convert --plan', then restart",
 		key, ScopeKey(scope), strings.Join(blocked, ", "))
 }
 

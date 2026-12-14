@@ -485,6 +485,16 @@ func (w *concurrentAdminManagedFlipStore) UpdateRuntimeBroker(ctx context.Contex
 	return w.Store.UpdateRuntimeBroker(ctx, b)
 }
 
+func (w *concurrentAdminManagedFlipStore) PatchRuntimeBroker(ctx context.Context, id string, patch store.RuntimeBrokerFieldUpdate) error {
+	if w.fault.Active() && id == w.target && !w.hooked {
+		w.hooked = true
+		if _, err := w.Store.SetRuntimeBrokerAdminManaged(ctx, id, w.value); err != nil {
+			return err
+		}
+	}
+	return w.Store.PatchRuntimeBroker(ctx, id, patch)
+}
+
 // TestBrokerPolicy_WholeRowWriteBackPreservesAdminManaged verifies that whole-row
 // Runtime Broker updates (direct stale write-backs, broker join, and owner
 // re-registration/settings updates) cannot overwrite an admin's change to

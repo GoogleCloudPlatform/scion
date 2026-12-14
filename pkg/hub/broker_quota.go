@@ -669,7 +669,7 @@ func (s *Server) ReconcileStaleBrokerQuotaReservations(ctx context.Context) {
 	// Rows on unlisted scopes: released only on a confirmed-deleted broker.
 	// Released rows are dropped from the snapshot, so the backfill below
 	// can record a running agent on its real broker in this pass.
-	deregistered := s.releaseDeregisteredScopeReservations(ctx, allReservations, listedBrokers)
+	deregistered := s.releaseDeregisteredScopeReservations(ctx, allReservations, listedBrokers, "quota reconcile")
 	if len(deregistered) > 0 {
 		kept := make([]*store.UsageReservation, 0, len(allReservations))
 		for _, res := range allReservations {
@@ -819,7 +819,10 @@ func (s *Server) releaseObservedIdleReservation(ctx context.Context, limitDefID 
 // release is counted (scion.hub.quota.deregistered_scope_released), logged
 // and audited. A pinned agent's row is released here too: the broker it is
 // on no longer exists, so the row counts against no live instance.
-func (s *Server) releaseDeregisteredScopeReservations(ctx context.Context, reservations []*store.UsageReservation, listed map[string]bool) map[string]bool {
+func (s *Server) releaseDeregisteredScopeReservations(ctx context.Context, reservations []*store.UsageReservation, listed map[string]bool, logPrefix string) map[string]bool {
+	if logPrefix == "" {
+		logPrefix = "quota reconcile"
+	}
 	const (
 		scopeLive = iota
 		scopeDeleted
@@ -841,7 +844,7 @@ func (s *Server) releaseDeregisteredScopeReservations(ctx context.Context, reser
 				st = scopeDeleted
 			default:
 				st = scopeUnknown
-				s.agentLifecycleLog.Warn("quota reconcile: looking up an unlisted Runtime Broker scope failed; its reservations are kept this pass",
+				s.agentLifecycleLog.Warn(logPrefix+": looking up an unlisted Runtime Broker scope failed; its reservations are kept this pass",
 					"broker_id", res.ScopeID, "error", err)
 			}
 			lookups[res.ScopeID] = st
@@ -851,7 +854,7 @@ func (s *Server) releaseDeregisteredScopeReservations(ctx context.Context, reser
 		}
 		ok, err := s.store.ReleaseReservationIfScopeBrokerAbsent(ctx, res.ID, res.ScopeID)
 		if err != nil {
-			s.agentLifecycleLog.Warn("quota reconcile: failed to release a reservation on a deregistered Runtime Broker",
+			s.agentLifecycleLog.Warn(logPrefix+": failed to release a reservation on a deregistered Runtime Broker",
 				"agent_id", res.ResourceID, "reservation_id", res.ID, "broker_id", res.ScopeID, "error", err)
 			continue
 		}
@@ -863,7 +866,7 @@ func (s *Server) releaseDeregisteredScopeReservations(ctx context.Context, reser
 		}
 		released[res.ID] = true
 		s.quotaService.recordDeregisteredScopeReleased()
-		s.agentLifecycleLog.Warn("quota reconcile: capacity released: Runtime Broker deregistered; runtime state unknown",
+		s.agentLifecycleLog.Warn(logPrefix+": capacity released: Runtime Broker deregistered; runtime state unknown",
 			"agent_id", res.ResourceID, "runtime_broker_id", res.ScopeID, "reservation_id", res.ID)
 		s.writeCapacityAudit(ctx, auditQuotaDeregisteredScopeRelease, res.ResourceID, capacityAuditSummary{
 			Reason:          "capacity released: Runtime Broker " + res.ScopeID + " deregistered; runtime state unknown",
@@ -901,7 +904,7 @@ func (s *Server) releaseDeletedBrokerReservations(ctx context.Context, brokerID 
 			"broker_id", brokerID, "error", err)
 		return
 	}
-	s.releaseDeregisteredScopeReservations(ctx, reservations, nil)
+	s.releaseDeregisteredScopeReservations(ctx, reservations, nil, "broker delete")
 }
 
 // brokerBackfillHolds reports whether the backfill records a reservation for

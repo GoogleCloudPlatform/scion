@@ -2718,17 +2718,26 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 			// Update existing broker. The name and slug are set at
 			// creation or through the update API, so they are kept.
 			broker = existingBroker
+			status := store.BrokerStatusOnline
+			connState := "connected"
+			patch := store.RuntimeBrokerFieldUpdate{
+				Status:          &status,
+				ConnectionState: &connState,
+			}
 			// An empty version (hubsync sends none) keeps the stored one;
 			// see brokerVersionToken.
 			if req.Broker.Version != "" {
-				broker.Version = brokerVersionToken(req.Broker.Version)
+				ver := brokerVersionToken(req.Broker.Version)
+				broker.Version = ver
+				patch.Version = &ver
 			}
-			broker.Status = store.BrokerStatusOnline
-			broker.ConnectionState = "connected"
+			broker.Status = status
+			broker.ConnectionState = connState
 			// A re-register that sends no capabilities keeps the stored
 			// ones; capabilities it sends replace them.
 			if req.Broker.Capabilities != nil {
 				broker.Capabilities = req.Broker.Capabilities
+				patch.Capabilities = req.Broker.Capabilities
 			}
 			// A re-register that sends no profiles (absent, null or an
 			// empty list) keeps the stored ones; heartbeats do not carry
@@ -2736,9 +2745,11 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 			// A non-empty list replaces them.
 			if len(req.Broker.Profiles) > 0 {
 				broker.Profiles = req.Broker.Profiles
+				patch.Profiles = req.Broker.Profiles
+				patch.SetProfiles = true
 			}
 
-			if err := s.store.UpdateRuntimeBroker(ctx, broker); err != nil {
+			if err := s.store.PatchRuntimeBroker(ctx, broker.ID, patch); err != nil {
 				writeErrorFromErr(w, err, "")
 				return
 			}

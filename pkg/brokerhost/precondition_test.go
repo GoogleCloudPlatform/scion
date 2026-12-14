@@ -85,6 +85,9 @@ func TestHostPrepare_CloudRunUnresolvedScopeNamesNoNumber(t *testing.T) {
 
 	docker := scopeUnresolvedError("docker-b", brokeridentity.ExecutionScope{Type: "docker", Docker: &brokeridentity.DockerScope{DaemonID: "d1"}}, []string{"docker-a"})
 	assert.Contains(t, docker.Error(), "docker:d1", "other targets keep naming their scope")
+	assert.Contains(t, docker.Error(), "docker-a")
+	assert.Contains(t, docker.Error(), "scion agent reincarnate --broker")
+	assert.Contains(t, docker.Error(), "scion runtime-broker convert --plan")
 }
 
 // TestCheckInstanceDefaultVolumesAt: the per-instance form refuses a

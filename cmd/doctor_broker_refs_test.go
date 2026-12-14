@@ -59,6 +59,8 @@ func TestDoctorHubChecks_ReportsOrphanedBrokerReferences(t *testing.T) {
 				`{"id":"p-none","name":"No Default","slug":"proj-none"},`+
 				`{"id":"p-orphan","name":"Stale Project","slug":"proj-stale","defaultRuntimeBrokerId":"b-gone-2"}`+
 				`]}`)
+		case "/api/v1/admin/server-config":
+			_, _ = io.WriteString(w, `{}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -112,6 +114,8 @@ func TestDoctorBrokerReferences_ValidReferencesPass(t *testing.T) {
 			_, _ = io.WriteString(w, `{"agents":[{"id":"a-1","name":"agent-1","runtimeBrokerId":"b-1"},{"id":"a-2","name":"agent-2","runtimeBrokerId":"b-2"},{"id":"a-3","name":"agent-3"}]}`)
 		case "/api/v1/projects":
 			_, _ = io.WriteString(w, `{"projects":[{"id":"p-1","slug":"proj-1","defaultRuntimeBrokerId":"b-1"},{"id":"p-2","slug":"proj-2"}]}`)
+		case "/api/v1/admin/server-config":
+			_, _ = io.WriteString(w, `{}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -152,6 +156,8 @@ func TestDoctorBrokerReferences_PaginatesAllResources(t *testing.T) {
 			} else {
 				_, _ = io.WriteString(w, `{"projects":[{"id":"p-2","slug":"proj-orphan-p2","defaultRuntimeBrokerId":"b-missing-proj"}]}`)
 			}
+		case "/api/v1/admin/server-config":
+			_, _ = io.WriteString(w, `{}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

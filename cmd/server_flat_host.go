@@ -928,17 +928,13 @@ func flatOwnershipPreflight(ctx context.Context, c brokerhost.Candidate) error {
 			// (reconstruction needs the complete project, agent, run and
 			// object identity; anything less is unresolved).
 			if err := records.Reconstruct(o, c.Runtime); err != nil {
-				unresolved = append(unresolved, fmt.Sprintf("%s (%v)", o.Name, err))
+				unresolved = append(unresolved, fmt.Sprintf("%s (%v)", formatUnresolvedObject(o, ""), err))
 			}
 			continue
 		default:
 			continue // another instance's object
 		}
-		name := o.Name
-		if p := label(o, "scion.project_id"); p != "" {
-			name = p + "/" + name
-		}
-		unresolved = append(unresolved, name)
+		unresolved = append(unresolved, formatUnresolvedObject(o, label(o, "scion.project_id")))
 	}
 	if len(unlabeledCloudRun) > 0 {
 		// Amendment P5-CR, CR6 (the drain step): unlabeled agent instances (for
@@ -951,8 +947,8 @@ func flatOwnershipPreflight(ctx context.Context, c brokerhost.Candidate) error {
 	if len(unresolved) > 0 {
 		sort.Strings(unresolved)
 		return fmt.Errorf("%d agent object(s) on this execution scope have unresolved ownership (no owner label, or labels too incomplete to reconstruct the record): %s; "+
-			"drain or recreate them through the Runtime Broker that created them before activating this instance",
-			len(unresolved), strings.Join(unresolved, ", "))
+			"drain unresolved agents via 'scion agent reincarnate --broker <target>', or stop the legacy Runtime Broker and plan conversion with 'scion runtime-broker convert --plan', before activating this instance",
+			len(unresolved), formatUnresolvedList(unresolved, 10))
 	}
 	// Per-launch child objects carrying this instance's owner label are
 	// recovered on their own (a crash after a child was created but before
@@ -1004,6 +1000,40 @@ func flatOwnershipPreflight(ctx context.Context, c brokerhost.Candidate) error {
 		return fmt.Errorf("ownership records are inconsistent: %s", strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// formatUnresolvedObject formats an agent object for ownership_unresolved
+// diagnostics with its project/name and short container ID when present.
+func formatUnresolvedObject(o api.AgentInfo, projectID string) string {
+	name := o.Name
+	if projectID != "" && name != "" {
+		name = projectID + "/" + name
+	} else if name == "" && projectID != "" {
+		name = projectID
+	}
+	cid := o.ContainerID
+	if len(cid) > 12 {
+		cid = cid[:12]
+	}
+	switch {
+	case name != "" && cid != "":
+		return fmt.Sprintf("%s [%s]", name, cid)
+	case name != "":
+		return name
+	case cid != "":
+		return cid
+	default:
+		return "<unnamed>"
+	}
+}
+
+// formatUnresolvedList joins up to limit unresolved object descriptions and
+// appends a "(+N more)" suffix when the slice is truncated.
+func formatUnresolvedList(items []string, limit int) string {
+	if limit <= 0 || len(items) <= limit {
+		return strings.Join(items, ", ")
+	}
+	return fmt.Sprintf("%s (+%d more)", strings.Join(items[:limit], ", "), len(items)-limit)
 }
 
 // flatOwnershipKeys returns a flat instance's live ownership keys (its

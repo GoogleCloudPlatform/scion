@@ -17,9 +17,13 @@
 package entadapter
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"log/slog"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/google/uuid"
@@ -160,4 +164,123 @@ func TestRefreshRuntimeBrokerState_Version(t *testing.T) {
 	got, err = s.GetRuntimeBroker(ctx, b.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "", got.Version, "the refresh clears a stored version to empty")
+}
+
+// RefreshRuntimeBrokerState on a flat row drops profiles and default_profile
+// and logs FlatRuntimeBrokerProfilesDroppedMessage (matching UpdateRuntimeBroker).
+func TestRefreshRuntimeBrokerState_FlatRowLogsProfilesDropped(t *testing.T) {
+	ctx := context.Background()
+	s := NewProjectStore(enttest.NewClient(t))
+	b := &store.RuntimeBroker{
+		ID:            "88888888-8888-8888-8888-888888888888",
+		Name:          "flat-refresh-drop",
+		Slug:          "flat-refresh-drop",
+		Status:        store.BrokerStatusOnline,
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "t-flat-drop", Type: "docker"},
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, b))
+
+	var buf bytes.Buffer
+	origSlog := slog.Default()
+	origWriter, origFlags := log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() {
+		slog.SetDefault(origSlog)
+		log.SetOutput(origWriter)
+		log.SetFlags(origFlags)
+	})
+
+	require.NoError(t, s.RefreshRuntimeBrokerState(ctx, b.ID, func(cur *store.RuntimeBroker) bool {
+		cur.Profiles = []store.BrokerProfile{{Name: "legacy-docker", Type: "docker", Available: true}}
+		cur.DefaultProfile = "legacy-docker"
+		return true
+	}))
+
+	assert.Contains(t, buf.String(), store.FlatRuntimeBrokerProfilesDroppedMessage)
+	got, err := s.GetRuntimeBroker(ctx, b.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.Profiles)
+	assert.Empty(t, got.DefaultProfile)
+}
+
+// PatchRuntimeBroker applies only the specified columns inside a lock_version
+// CAS loop so a concurrent re-registration is never overwritten by a stale
+// full-row snapshot.
+func TestPatchRuntimeBroker_KeepsConcurrentRegistration(t *testing.T) {
+	ctx := context.Background()
+	s := NewProjectStore(enttest.NewClient(t))
+	b := newRecordsTestBroker(t, ctx, s, "99999999-9999-9999-9999-999999999999", "patch-race")
+
+	newName := "patch-renamed"
+	calls := 0
+	err := s.PatchRuntimeBroker(ctx, b.ID, store.RuntimeBrokerFieldUpdate{
+		Name: &newName,
+		MergeLabels: func(current map[string]string) map[string]string {
+			calls++
+			if calls == 1 {
+				reg, rerr := s.GetRuntimeBroker(ctx, b.ID)
+				require.NoError(t, rerr)
+				reg.Endpoint = "https://reregistered.example.test"
+				reg.Version = "2.0.0"
+				reg.Capabilities = &store.BrokerCapabilities{Attach: true}
+				reg.Profiles = []store.BrokerProfile{{Name: "rereg-docker", Type: "docker", Available: true}}
+				reg.Labels = map[string]string{store.BrokerRoleLabel: store.BrokerRoleRemote}
+				require.NoError(t, s.UpdateRuntimeBroker(ctx, reg))
+			}
+			merged := map[string]string{"env": "prod"}
+			if v, ok := current[store.BrokerRoleLabel]; ok {
+				merged[store.BrokerRoleLabel] = v
+			}
+			return merged
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, calls, "PatchRuntimeBroker retries once on lock_version conflict")
+
+	got, err := s.GetRuntimeBroker(ctx, b.ID)
+	require.NoError(t, err)
+	assert.Equal(t, newName, got.Name)
+	assert.Equal(t, "prod", got.Labels["env"])
+	assert.Equal(t, store.BrokerRoleRemote, got.Labels[store.BrokerRoleLabel], "concurrently written reserved label survives retry")
+	assert.Equal(t, "https://reregistered.example.test", got.Endpoint, "concurrently written endpoint survives column-scoped patch")
+	assert.Equal(t, "2.0.0", got.Version, "concurrently written version survives column-scoped patch")
+	require.NotNil(t, got.Capabilities)
+	assert.True(t, got.Capabilities.Attach)
+	require.Len(t, got.Profiles, 1)
+	assert.Equal(t, "rereg-docker", got.Profiles[0].Name)
+}
+
+// PatchRuntimeBroker drops profiles and logs FlatRuntimeBrokerProfilesDroppedMessage
+// when SetProfiles is requested on a flat row.
+func TestPatchRuntimeBroker_FlatRowLogsProfilesDropped(t *testing.T) {
+	ctx := context.Background()
+	s := NewProjectStore(enttest.NewClient(t))
+	b := &store.RuntimeBroker{
+		ID:            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+		Name:          "flat-patch-drop",
+		Slug:          "flat-patch-drop",
+		Status:        store.BrokerStatusOnline,
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "t-flat-patch-drop", Type: "docker"},
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, b))
+
+	var buf bytes.Buffer
+	origSlog := slog.Default()
+	origWriter, origFlags := log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() {
+		slog.SetDefault(origSlog)
+		log.SetOutput(origWriter)
+		log.SetFlags(origFlags)
+	})
+
+	require.NoError(t, s.PatchRuntimeBroker(ctx, b.ID, store.RuntimeBrokerFieldUpdate{
+		Profiles:    []store.BrokerProfile{{Name: "legacy-docker", Type: "docker", Available: true}},
+		SetProfiles: true,
+	}))
+
+	assert.Contains(t, buf.String(), store.FlatRuntimeBrokerProfilesDroppedMessage)
+	got, err := s.GetRuntimeBroker(ctx, b.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.Profiles)
 }

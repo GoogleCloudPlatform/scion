@@ -289,6 +289,7 @@ func preflightRun(ctx context.Context, o preflightOptions) (preflight.Report, er
 	preflightCfg.Database.URL = dsn
 	reg := preflight.NewDefaultRegistry()
 	reg.Register(serverStartupConfigCheck(o, &preflightCfg))
+	reg.Register(brokerMigrationReadinessPreflightCheck(tx.Client()))
 	return reg.RunAll(ctx, env), nil
 }
 
