@@ -423,12 +423,12 @@ func (f *rpcForwarder) HandleRPC(ctx context.Context, req *conduitv1.RpcRequest)
 	var (
 		exclude, excludeRelays []string
 		openTunnels            int
+		reservation            *tunnelReservation
 	)
 	if isTunnel {
 		// The hub applies the session's tunnel cap to this count.
-		var release func()
-		openTunnels, release = f.ro.tunnels.reserve(f.sessionID)
-		defer release()
+		openTunnels, reservation = f.ro.tunnels.reserve(f.sessionID)
+		defer reservation.release()
 	}
 	for attempt := 0; ; attempt++ {
 		var out relay.HubRPCResponse
@@ -457,7 +457,7 @@ func (f *rpcForwarder) HandleRPC(ctx context.Context, req *conduitv1.RpcRequest)
 				// request.
 				return fail(http.StatusBadGateway, "unavailable", "malformed hub answer")
 			}
-			opened, err := f.ro.openTunnel(ctx, f.sessionID, resp, out.Tunnel)
+			opened, err := f.ro.openTunnel(ctx, f.sessionID, resp, out.Tunnel, reservation)
 			var stale *tunnelStaleError
 			if errors.As(err, &stale) {
 				if attempt >= MaxTunnelReResolves {

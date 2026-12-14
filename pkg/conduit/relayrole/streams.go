@@ -132,9 +132,10 @@ type trackedStream struct {
 
 // StreamScheduler schedules the re-checks of relay-held user streams.
 type StreamScheduler struct {
-	ro      *Role
-	mu      sync.Mutex
-	streams map[*trackedStream]struct{}
+	ro        *Role
+	recheckMu sync.Mutex // serializes recheck across TriggerInterval and RecheckAll
+	mu        sync.Mutex
+	streams   map[*trackedStream]struct{}
 
 	// hintAbsent and hintInvalid count the tunnels scheduled by the sweep
 	// alone because their scheduling hints were missing or unusable.
@@ -252,10 +253,18 @@ func (s *StreamScheduler) forgetSession(sessionID string) {
 
 // recheck asks the hub to re-check batch and acts on each answer.
 func (s *StreamScheduler) recheck(ctx context.Context, trigger string, batch []*trackedStream) {
-	items := make([]relay.HubStreamRecheckItem, len(batch))
-	for i, st := range batch {
+	s.recheckMu.Lock()
+	defer s.recheckMu.Unlock()
+
+	items := make([]relay.HubStreamRecheckItem, 0, len(batch))
+	active := make([]*trackedStream, 0, len(batch))
+	for _, st := range batch {
 		st.mu.Lock()
-		items[i] = relay.HubStreamRecheckItem{
+		if st.closed {
+			st.mu.Unlock()
+			continue
+		}
+		items = append(items, relay.HubStreamRecheckItem{
 			UserSessionID:   st.UserSessionID,
 			AdmissionToken:  s.ro.token(st.UserSessionID),
 			TargetSessionID: st.Target.SessionID,
@@ -263,21 +272,25 @@ func (s *StreamScheduler) recheck(ctx context.Context, trigger string, batch []*
 			OpenJTI:         st.OpenJTI,
 			LatestGrant:     st.LatestGrant,
 			Trigger:         trigger,
-		}
+		})
+		active = append(active, st)
 		st.mu.Unlock()
+	}
+	if len(items) == 0 {
+		return
 	}
 	var resp relay.HubStreamRecheckResponse
 	if err := s.ro.cfg.Hub.Call(ctx, relay.HubStreamRecheckPath, relay.HubStreamRecheckRequest{Items: items}, &resp); err != nil {
 		// Nothing is renewed; each stream ends at its deadline unless a
 		// later re-check renews it.
-		s.ro.log.Warn("Conduit relay: stream re-check unavailable; nothing renewed", "trigger", trigger, "streams", len(batch), "error", err)
+		s.ro.log.Warn("Conduit relay: stream re-check unavailable; nothing renewed", "trigger", trigger, "streams", len(active), "error", err)
 		return
 	}
 	for i, res := range resp.Results {
-		if i >= len(batch) {
+		if i >= len(active) {
 			break
 		}
-		st := batch[i]
+		st := active[i]
 		switch {
 		case res.Close:
 			st.mu.Lock()
@@ -291,15 +304,15 @@ func (s *StreamScheduler) recheck(ctx context.Context, trigger string, batch []*
 			st.Close(res.CloseCode, closeReasonFor(res.CloseCode, res.Reason))
 		case res.Renew:
 			st.mu.Lock()
-			if st.closed {
+			if st.closed || !res.AuthzUntil.After(st.AuthzUntil) {
 				st.mu.Unlock()
 				continue
 			}
 			st.LatestGrant = res.RenewalGrant
-			if res.AuthzUntil.After(st.AuthzUntil) {
-				st.AuthzUntil = res.AuthzUntil
+			st.AuthzUntil = res.AuthzUntil
+			if now := s.ro.clk.Now(); now.After(st.renewedFrom) {
+				st.renewedFrom = now
 			}
-			st.renewedFrom = s.ro.clk.Now()
 			s.armLocked(st)
 			renewer := st.Renewer
 			onRenewed := st.OnRenewed

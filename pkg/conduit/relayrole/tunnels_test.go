@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -712,4 +713,196 @@ func TestRoleTunnel_OpenedLogCarriesRoute(t *testing.T) {
 			t.Fatalf("tunnel opened %v; want route=remote owner_instance=relay-1 bridged=true", got)
 		}
 	})
+}
+
+// blockingTunnelOpenedHandler intercepts the first "Conduit tunnel opened" log
+// record (which runs after the tunnel is added to the table and before
+// openTunnel returns to HandleRPC's deferred release), signalling paused and
+// waiting for release before returning.
+type blockingTunnelOpenedHandler struct {
+	tripped atomic.Bool
+	paused  chan struct{}
+	release chan struct{}
+}
+
+func (h *blockingTunnelOpenedHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *blockingTunnelOpenedHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "Conduit tunnel opened" && h.tripped.CompareAndSwap(false, true) {
+		close(h.paused)
+		<-h.release
+	}
+	return nil
+}
+func (h *blockingTunnelOpenedHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *blockingTunnelOpenedHandler) WithGroup(string) slog.Handler      { return h }
+
+// TestRoleTunnel_NoDoubleCountDuringOpen verifies that a concurrent tunnel
+// request arriving after the first tunnel is added to tunnelTable and before
+// HandleRPC returns does not double-count the first tunnel (pending + open == 2)
+// in OpenTunnels, and that error paths still release the pending reservation.
+func TestRoleTunnel_NoDoubleCountDuringOpen(t *testing.T) {
+	t.Run("concurrent open does not double-count", func(t *testing.T) {
+		f := newRoleFixture(t)
+		hook := &blockingTunnelOpenedHandler{
+			paused:  make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		f.role.log = slog.New(hook)
+
+		target := newEchoTarget()
+		rec := dialTarget(t, f.w, f.node, target.config)
+		var (
+			mu     sync.Mutex
+			counts []int
+		)
+		ls, _ := userSessionFor(t, f, func(_ int, req relay.HubRPCRequest) hubAnswer {
+			mu.Lock()
+			counts = append(counts, req.OpenTunnels)
+			mu.Unlock()
+			// Enforce a hub cap of 2 open tunnels per session: if the first
+			// tunnel is double-counted as 2, the second request is rejected.
+			if req.OpenTunnels >= 2 {
+				return hubAnswer{
+					status: http.StatusOK,
+					body: relay.HubRPCResponse{
+						RPC: mustMarshalRPC(t, &conduitv1.RpcResponse{
+							Status: http.StatusTooManyRequests,
+							Body:   []byte(`{"error":{"code":"too_many_tunnels"}}`),
+						}),
+					},
+				}
+			}
+			return hubAnswer{status: http.StatusOK, body: tunnelInstruction(t, rec, f.node.Internal.URL)}
+		})
+
+		callTunnel := func(reqID string) *conduitv1.RpcResponse {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			resp, err := ls.Call(ctx, &conduitv1.RpcRequest{
+				RequestId: reqID,
+				Method:    http.MethodPost,
+				Path:      "/v1/tunnels",
+				Body:      []byte(`{"agent":"agent-1","kind":"pty"}`),
+			})
+			if err != nil {
+				t.Errorf("request %s: %v", reqID, err)
+				return nil
+			}
+			return resp
+		}
+
+		firstDone := make(chan *conduitv1.RpcResponse, 1)
+		go func() {
+			firstDone <- callTunnel("t-first")
+		}()
+
+		// Wait until tunnel 1 has been committed to tunnelTable, while
+		// HandleRPC for tunnel 1 has not yet returned.
+		relaytest.Wait(t, hook.paused, "first tunnel added to table")
+
+		// Send tunnel 2 concurrently while tunnel 1's HandleRPC is still active.
+		secondResp := callTunnel("t-second")
+		close(hook.release)
+		firstResp := relaytest.Wait(t, firstDone, "first tunnel RPC answer")
+
+		if firstResp.GetStatus() != http.StatusOK {
+			t.Fatalf("first tunnel answer = %v, want 200", firstResp)
+		}
+		if secondResp.GetStatus() != http.StatusOK {
+			t.Fatalf("second tunnel answer = %v, want 200 (first tunnel was double-counted)", secondResp)
+		}
+
+		mu.Lock()
+		gotCounts := append([]int(nil), counts...)
+		mu.Unlock()
+		if len(gotCounts) != 2 || gotCounts[0] != 0 || gotCounts[1] != 1 {
+			t.Fatalf("OpenTunnels sent to hub = %v, want [0 1]", gotCounts)
+		}
+		if got := len(f.role.Tunnels()); got != 2 {
+			t.Fatalf("open tunnels = %d, want 2", got)
+		}
+	})
+
+	t.Run("error path releases pending reservation", func(t *testing.T) {
+		f := newRoleFixture(t)
+		opened := make(chan struct{}, 4)
+		rec := dialTarget(t, f.w, f.node, refusingTargetWithReason(conduit.CloseForbidden, "grant_invalid", opened))
+		var (
+			mu     sync.Mutex
+			counts []int
+		)
+		ls, _ := userSessionFor(t, f, func(_ int, req relay.HubRPCRequest) hubAnswer {
+			mu.Lock()
+			counts = append(counts, req.OpenTunnels)
+			mu.Unlock()
+			in := tunnelInstruction(t, rec, f.node.Internal.URL)
+			in.Tunnel.TargetRefusals = testTargetRefusals(t)
+			return hubAnswer{status: http.StatusOK, body: in}
+		})
+
+		resp1 := requestTunnel(t, ls)
+		if resp1.GetStatus() != http.StatusForbidden {
+			t.Fatalf("first attempt status = %d, want 403", resp1.GetStatus())
+		}
+		resp2 := requestTunnel(t, ls)
+		if resp2.GetStatus() != http.StatusForbidden {
+			t.Fatalf("second attempt status = %d, want 403", resp2.GetStatus())
+		}
+
+		mu.Lock()
+		gotCounts := append([]int(nil), counts...)
+		mu.Unlock()
+		if len(gotCounts) != 2 || gotCounts[0] != 0 || gotCounts[1] != 0 {
+			t.Fatalf("OpenTunnels sent to hub = %v, want [0 0] after error-path release", gotCounts)
+		}
+	})
+}
+
+// TestTunnelTable_CommitAndRelease verifies tunnelTable's atomic reservation
+// promotion: commit moves the count from pending to open in one critical
+// section, a subsequent release is a no-op, and uncommitted reservations are
+// freed on release.
+func TestTunnelTable_CommitAndRelease(t *testing.T) {
+	var tbl tunnelTable
+
+	n1, res1 := tbl.reserve("user-s1")
+	if n1 != 0 {
+		t.Fatalf("first reserve others = %d, want 0", n1)
+	}
+	remove1 := tbl.commit(res1, Tunnel{UserSessionID: "user-s1", UserStreamID: 1})
+
+	// Before res1.release() runs (simulating deferred release after commit),
+	// another reserve must see 1, not 2.
+	n2, res2 := tbl.reserve("user-s1")
+	if n2 != 1 {
+		t.Fatalf("reserve after commit before release = %d, want 1", n2)
+	}
+
+	// Deferred release of the already-committed reservation must be a no-op
+	// and must not decrement res2's pending count.
+	res1.release()
+	res1.release()
+
+	n3, res3 := tbl.reserve("user-s1")
+	if n3 != 2 {
+		t.Fatalf("reserve after no-op release = %d, want 2", n3)
+	}
+
+	// Release uncommitted reservations (error/abort path).
+	res2.release()
+	res3.release()
+
+	n4, res4 := tbl.reserve("user-s1")
+	if n4 != 1 {
+		t.Fatalf("reserve after releasing uncommitted reservations = %d, want 1", n4)
+	}
+	res4.release()
+
+	// Removing the committed tunnel brings the count back to 0.
+	remove1()
+	n5, res5 := tbl.reserve("user-s1")
+	if n5 != 0 {
+		t.Fatalf("reserve after remove = %d, want 0", n5)
+	}
+	res5.release()
 }
