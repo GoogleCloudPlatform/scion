@@ -2511,7 +2511,11 @@ func (s *TriggerStore) ListTestTriggerEventIDs(ctx context.Context, projectID st
 	}
 	var out map[string]bool
 	for _, row := range rows {
-		if row.Attributes["test"] == "true" {
+		if row.Attributes == "" {
+			continue
+		}
+		var attrs map[string]string
+		if json.Unmarshal([]byte(row.Attributes), &attrs) == nil && attrs["test"] == "true" {
 			if out == nil {
 				out = make(map[string]bool)
 			}
