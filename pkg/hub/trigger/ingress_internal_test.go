@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -122,4 +123,15 @@ func TestIngress_ServeHTTP_NeverSetsSenderOrTest(t *testing.T) {
 	assert.Nil(t, captured.Sender, "ServeHTTP must never populate DeliverRequest.Sender")
 	assert.Nil(t, captured.Test, "ServeHTTP must never populate DeliverRequest.Test")
 	assert.Equal(t, "198.51.100.42", captured.ClientIP)
+}
+
+func TestIngress_Deliver_NilReceiver(t *testing.T) {
+	var ing *Ingress
+	res, dErr := ing.Deliver(context.Background(), DeliverRequest{
+		EndpointID: "00000000-0000-4000-8000-000000000001",
+	})
+	assert.Empty(t, res.EventID)
+	require.NotNil(t, dErr)
+	assert.Equal(t, http.StatusNotFound, dErr.Status)
+	assert.Equal(t, apierr.ErrCodeNotFound, dErr.Code)
 }

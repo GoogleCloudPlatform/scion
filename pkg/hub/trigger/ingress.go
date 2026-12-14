@@ -720,11 +720,11 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // routing hints, verified rate limits, overflow storage + transactional dedup /
 // pending cap / enqueue, wake, counters, and receipt audit.
 func (h *Ingress) Deliver(ctx context.Context, req DeliverRequest) (DeliverResult, *DeliverError) {
-	if h.onDeliver != nil {
-		h.onDeliver(req)
-	}
 	if h == nil || (h.enabled != nil && !h.enabled()) {
 		return DeliverResult{}, &DeliverError{Status: http.StatusNotFound, Code: apierr.ErrCodeNotFound, Message: "not found"}
+	}
+	if h.onDeliver != nil {
+		h.onDeliver(req)
 	}
 	if h.store == nil || h.queueStore == nil || h.queue == nil {
 		return DeliverResult{}, &DeliverError{Status: http.StatusServiceUnavailable, Code: apierr.ErrCodeUnavailable, Message: "webhook ingress is not available"}
