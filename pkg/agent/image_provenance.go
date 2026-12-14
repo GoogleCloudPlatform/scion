@@ -197,16 +197,12 @@ func (e *AgentStateDirError) Is(target error) bool {
 // provenance file (provisioned before it was recorded); a file that exists
 // but is unusable is an *ImageProvenanceError, never a silent fallback.
 //
-// The agent dir is AgentStateDir's (strict, as for every broker caller): the
-// same directory GetAgent and ProvisionAgent use, including the effective
-// shared-workspace detection for an agent whose state is in the external
-// agents root although the request does not carry sharedWorkspace, and with
+// The agent dir is AgentStateDir's: the same directory GetAgent and
+// ProvisionAgent use from the caller's sharedWorkspace and hubProjectID, with
 // no fallback to the other agents root (ptone/scion#1799). For a
 // shared-workspace agent, an undeterminable external root is an
 // *AgentStateDirError, and so is a missing agent dir when mustExist (a
 // restart) is set.
-// See effectiveSharedWorkspace for the exception to that detection when the
-// external root is the project's own agents root.
 func ProvisionedProfile(projectPath, agentName string, sharedWorkspace bool, hubProjectID string, mustExist bool) (profile string, ok bool, err error) {
 	projectDir, err := config.GetResolvedProjectDir(projectPath)
 	if err != nil {

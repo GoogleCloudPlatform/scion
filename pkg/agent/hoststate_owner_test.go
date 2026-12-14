@@ -346,7 +346,7 @@ func TestHostStateRootFor_Layouts(t *testing.T) {
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: "bad id!", SharedWorkspace: true}, ""
 		}},
 		{"shared workspace found from a symlinked external scion-agent.json", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
-			// Stat, as effectiveSharedWorkspace checks it.
+			// Stat checks whether the target is a regular file.
 			p := l.realProject(t, l.src, "shared")
 			ext := l.external("shared", ownerHubID)
 			agentDir := filepath.Join(ext, config.DotScion, "agents", ownerAgent)
