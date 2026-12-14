@@ -3165,13 +3165,6 @@ func (r *ReadOnlyStore) IsEmailAllowListed(p0 context.Context, p1 string) (bool,
 	return r.inner.IsEmailAllowListed(p0, p1)
 }
 
-func (r *ReadOnlyStore) IsProjectMember(p0 context.Context, p1 string, p2 string) (bool, error) {
-	if r == nil || r.inner == nil {
-		return false, ErrReadOnly
-	}
-	return r.inner.IsProjectMember(p0, p1, p2)
-}
-
 func (r *ReadOnlyStore) IsProjectVisitorExcluded(p0 context.Context, p1 string, p2 string) (bool, error) {
 	if r == nil || r.inner == nil {
 		return false, ErrReadOnly
@@ -3903,13 +3896,6 @@ func (r *ReadOnlyStore) ListPendingDispatch(p0 context.Context, p1 string) ([]st
 	return r.inner.ListPendingDispatch(p0, p1)
 }
 
-func (r *ReadOnlyStore) ListPendingMessages(p0 context.Context, p1 string) ([]store.Message, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.ListPendingMessages(p0, p1)
-}
-
 func (r *ReadOnlyStore) ListPendingScheduledEvents(p0 context.Context) ([]store.ScheduledEvent, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -4527,7 +4513,7 @@ func (r *ReadOnlyStore) MarkTriggerEventFailed(_ context.Context, _ string, _ ti
 	return ErrReadOnly
 }
 
-func (r *ReadOnlyStore) MarkTriggerEventProcessed(_ context.Context, _ string, _ time.Time, _ int, _ int) error {
+func (r *ReadOnlyStore) MarkTriggerEventProcessed(_ context.Context, _ string, _ time.Time, _ int, _ int, _ ...store.EventProcessedOption) error {
 	return ErrReadOnly
 }
 
@@ -4563,6 +4549,10 @@ func (r *ReadOnlyStore) ParkTriggerFireWaiting(_ context.Context, _ string, _ st
 	return false, false, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) PatchRuntimeBroker(_ context.Context, _ string, _ store.RuntimeBrokerFieldUpdate) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) PendingSecretValueRefsInUse(_ context.Context, _ []string) (map[string]bool, error) {
 	return nil, ErrReadOnly
 }
@@ -4578,7 +4568,7 @@ func (r *ReadOnlyStore) Ping(p0 context.Context) error {
 	return r.inner.Ping(p0)
 }
 
-func (r *ReadOnlyStore) PrepareOrHoldMessage(_ context.Context, _ string, _ string, _ int, _ store.HoldQueueMode) (store.PrepareOrHoldResult, error) {
+func (r *ReadOnlyStore) PrepareOrHoldMessage(_ context.Context, _ string, _ string, _ int, _ store.HoldQueueMode, _ time.Duration) (store.PrepareOrHoldResult, error) {
 	return store.PrepareOrHoldResult{}, ErrReadOnly
 }
 
@@ -4657,6 +4647,10 @@ func (r *ReadOnlyStore) PurgeOrphanedNotifications(_ context.Context) (int, erro
 
 func (r *ReadOnlyStore) PurgeSkill(_ context.Context, _ string) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) PurgeStaleNotifications(_ context.Context, _ time.Time) (int, error) {
+	return 0, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) PutAgentSuspendScreen(_ context.Context, _ *store.AgentSuspendScreen) error {
@@ -5092,6 +5086,10 @@ func (r *ReadOnlyStore) SetAgentPinnedRuntimeTarget(_ context.Context, _ string,
 }
 
 func (r *ReadOnlyStore) SetAgentReincarnationSourceCleanup(_ context.Context, _ string, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) SetAgentReportedImageDigest(_ context.Context, _ string, _ string, _ string) error {
 	return ErrReadOnly
 }
 
