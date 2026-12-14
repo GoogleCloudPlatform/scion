@@ -126,6 +126,17 @@ export interface SourceKindRegistration {
    * kind support the `history` window (`{ messages, since }`).
    */
   supportsMessageHistory?: boolean;
+  /**
+   * Optional hub-availability probe invoked once per component connect for
+   * hub-gated source kinds. Implementations should be idempotent, silent on
+   * failure, and call `notifySourceExtensionsChanged()` when availability changes.
+   */
+  probe?: () => Promise<void>;
+  /**
+   * Optional formatter for the source label displayed on rule rows in the
+   * Rules list (defaults to `${source.kind}: ${source.id}`).
+   */
+  formatSourceLabel?: (source: { kind: string; id: string }) => string;
 }
 
 export interface SourceCardContext {
@@ -796,6 +807,35 @@ export function getCreateRedirectUrl(
   } catch (err) {
     console.error(`[triggers] createRedirect hook failed for ${sourceKind}:`, err);
     return null;
+  }
+}
+
+export const SOURCE_EXTENSIONS_CHANGED_EVENT = 'scion-trigger-source-extensions-changed';
+
+/**
+ * Notifies mounted trigger views that a hub-gated source extension's
+ * availability changed and pickers/filters should re-render.
+ */
+export function notifySourceExtensionsChanged(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(SOURCE_EXTENSIONS_CHANGED_EVENT));
+  }
+}
+
+/**
+ * Invokes the optional `probe()` hook on every registered source kind so
+ * hub-gated providers can refresh their availability on component connect.
+ * Probe rejections are caught and logged so one failing provider cannot break
+ * the Triggers page.
+ */
+export function probeRegisteredSourceKinds(): void {
+  for (const [sourceKind, entry] of sourceKinds.entries()) {
+    if (!entry.probe) continue;
+    void Promise.resolve()
+      .then(() => entry.probe?.())
+      .catch((err) => {
+        console.error(`[triggers] source kind probe failed for ${sourceKind}:`, err);
+      });
   }
 }
 

@@ -1,0 +1,76 @@
+{
+  "eventTypes": [
+    "agent.created",
+    "agent.started",
+    "agent.stalled",
+    "agent.suspended",
+    "agent.resumed",
+    "agent.stopped",
+    "agent.errored",
+    "agent.deleted"
+  ],
+  "attributes": [
+    {
+      "path": "event.attributes.agent_id",
+      "description": "UUID of the agent"
+    },
+    {
+      "path": "event.attributes.agent_slug",
+      "description": "Best-effort slug of the agent"
+    },
+    {
+      "path": "event.attributes.stage",
+      "description": "Lifecycle stage (created, started, stalled, suspended, resumed, stopped, errored, deleted)"
+    },
+    {
+      "path": "event.attributes.transition",
+      "description": "Underlying lifecycle transition name"
+    },
+    {
+      "path": "event.attributes.stop_kind",
+      "description": "Stop classification when stopping (stopped, suspended, superseded, error)"
+    },
+    {
+      "path": "event.attributes.activity",
+      "description": "Current agent activity (for example stalled)"
+    },
+    {
+      "path": "event.attributes.previous_activity",
+      "description": "Previous agent activity before the transition"
+    },
+    {
+      "path": "event.attributes.delete_mode",
+      "description": "Deletion mode on agent.deleted events"
+    },
+    {
+      "path": "event.attributes.error_code",
+      "description": "Error code on errored or launch_failed transitions"
+    },
+    {
+      "path": "event.attributes.template",
+      "description": "Best-effort agent template name"
+    },
+    {
+      "path": "event.attributes.parent_agent_id",
+      "description": "Best-effort parent agent UUID"
+    },
+    {
+      "path": "event.attributes.cause_trigger_id",
+      "description": "Trigger ID that caused this lifecycle transition, if attributed"
+    },
+    {
+      "path": "event.attributes.cause_fire_id",
+      "description": "Fire ID that caused this lifecycle transition, if attributed"
+    },
+    {
+      "path": "event.attributes.cause_depth",
+      "description": "Causal chain depth (1-3) when attributed"
+    }
+  ],
+  "lists": [
+    {
+      "path": "event.lists.labels",
+      "description": "Sorted agent labels as key=value entries"
+    }
+  ]
+}

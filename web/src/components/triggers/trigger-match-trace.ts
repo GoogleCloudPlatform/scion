@@ -105,6 +105,7 @@ export const TRIGGER_REASON_LABELS: Readonly<StepTraceOutcomeLabels> = Object.fr
     label: 'Source kind disabled',
     variant: 'warning' as const,
   }),
+  self_cause: Object.freeze({ label: 'Self cause', variant: 'neutral' as const }),
   budget_exhausted: Object.freeze({ label: 'Budget exhausted', variant: 'warning' as const }),
   compile_budget_exhausted: Object.freeze({
     label: 'Compile budget exhausted',
