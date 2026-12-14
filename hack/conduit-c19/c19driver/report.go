@@ -385,6 +385,7 @@ type Report struct {
 		RefuseAgentID              string   `json:"refuse_new_streams_agent_id,omitempty"`
 		RefuseDetail               string   `json:"refuse_new_streams_detail,omitempty"`
 		RefuseDrainedUpstreamDials int      `json:"refuse_new_streams_drained_upstream_dials,omitempty"`
+		RefuseOtherErrorAttempts   int      `json:"refuse_new_streams_other_error_attempts,omitempty"`
 		DrainedUpstreamMismatch    string   `json:"drained_upstream_mismatch,omitempty"`
 		PostDrainWork              int64    `json:"post_drain_work_succeeded"`
 		ReplacementWork            int64    `json:"post_drain_replacement_work"`
@@ -726,6 +727,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Drain.RefuseAgentID = res.DrainRefuseAgentID
 	r.Drain.RefuseDetail = res.DrainRefuseDetail
 	r.Drain.RefuseDrainedUpstreamDials = res.DrainRefuseDrainedUpstreamDials
+	r.Drain.RefuseOtherErrorAttempts = res.DrainRefuseOtherErrorAttempts
 	r.Drain.DrainedUpstreamMismatch = res.DrainedUpstreamMismatch
 	r.Drain.PostDrainWork = res.PostDrainWorkSucceeded
 	r.Drain.ReplacementWork = res.PostDrainReplacementWork

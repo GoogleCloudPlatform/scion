@@ -759,14 +759,24 @@ func ClassifyDrainRefuseError(err error, drainedUpstream string) (refused bool, 
 	return false, true, false, err.Error()
 }
 
+func pluralCount(n int, singular, plural string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, singular)
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
 func formatDrainRefuseDetail(detail string, drainedUpstreamDials, otherAttempts int) string {
 	switch {
 	case drainedUpstreamDials == 0 && otherAttempts == 0:
 		return detail
 	case otherAttempts == 0:
-		return fmt.Sprintf("%s (after %d drained-upstream dials)", detail, drainedUpstreamDials)
+		return fmt.Sprintf("%s (after %s)", detail, pluralCount(drainedUpstreamDials, "drained-upstream dial", "drained-upstream dials"))
 	default:
-		return fmt.Sprintf("%s (after %d drained-upstream dials, %d other error attempts)", detail, drainedUpstreamDials, otherAttempts)
+		return fmt.Sprintf("%s (after %s, %s)", detail,
+			pluralCount(drainedUpstreamDials, "drained-upstream dial", "drained-upstream dials"),
+			pluralCount(otherAttempts, "other error attempt", "other error attempts"),
+		)
 	}
 }
 
@@ -1652,7 +1662,14 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						}
 						pctx, pcancel := context.WithTimeout(loadCtx, rem)
 						rerr := cfg.DrainRefuseProbe(pctx, streamAgent)
+						pctxErr := pctx.Err()
 						pcancel()
+						if rerr != nil && pctxErr != nil && (errors.Is(rerr, context.DeadlineExceeded) || errors.Is(rerr, context.Canceled)) {
+							if lastDetail == "" {
+								lastDetail = rerr.Error()
+							}
+							break
+						}
 						refused, retryable, drainedHit, detail := ClassifyDrainRefuseError(rerr, effectiveDrainedUpstream)
 						lastDetail = detail
 						if rerr == nil {
@@ -1704,8 +1721,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						drainRefuseDrainedUpstreamDials = drainedUpstreamDials
 						drainRefuseOtherErrorAttempts = otherAttempts
 						drainRefuseDetail = fmt.Sprintf(
-							"inconclusive after %d drained-upstream dials and %d other error attempts (last: %s)",
-							drainedUpstreamDials, otherAttempts, lastDetail,
+							"inconclusive after %s and %s (last: %s)",
+							pluralCount(drainedUpstreamDials, "drained-upstream dial", "drained-upstream dials"),
+							pluralCount(otherAttempts, "other error attempt", "other error attempts"),
+							lastDetail,
 						)
 						mu.Unlock()
 					}
