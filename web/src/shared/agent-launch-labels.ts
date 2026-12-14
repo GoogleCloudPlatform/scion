@@ -118,6 +118,8 @@ export const LAUNCH_CODE_LABELS: Readonly<Record<string, string>> = {
   private_state_permissions:
     'broker state directories are group or world writable; run scion doctor on the broker host',
   previous_pod_unconfirmed: 'the previous agent pod has not finished terminating; retry later',
+  shared_dir_storage_unconfigured:
+    'shared directory requires a ReadWriteMany PVC, but neither server.project_storage (backend nfs) nor shared_dir_storage_class is configured; configure NFS project storage, set shared_dir_storage_class, or disable project_defaults.default_scratchpad and remove the shared directory',
 };
 
 function fallbackLabel(key: string): string {

@@ -545,7 +545,7 @@ func TestRun_SharedDirNoClassNoClaimRefused(t *testing.T) {
 
 	_, err := rt.Run(context.Background(), cfg)
 	require.Error(t, err)
-	assert.ErrorIs(t, err, errSharedDirClaimUnresolved)
+	assert.ErrorIs(t, err, ErrSharedDirClaimUnresolved)
 	assert.NotContains(t, actionVerbs(clientset, "pods"), "create")
 	assert.Empty(t, pvcWrites(clientset))
 }

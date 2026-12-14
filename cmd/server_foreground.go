@@ -4371,6 +4371,10 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	// timezone key, so the every-boot sync only seeds from defaults,
 	// SCION_SEED_*, --admin-emails (D4a), and settings.yaml.
 	bootstrapKoanf := config.LoadServerSeedBootstrapKoanfWithAdminEmails(serverConfigPath, tzScan.ProfileTimezones, splitCommaList(adminEmails))
+	k8sScratchpadDefaultDisabled := applyUnconfiguredK8sScratchpadDefault(cfg, bootstrapKoanf)
+	if k8sScratchpadDefaultDisabled {
+		slog.Info("Defaulting project_defaults.default_scratchpad to false because the Kubernetes runtime has neither shared project storage nor shared_dir_storage_class configured; configure server.project_storage (backend nfs) or shared_dir_storage_class, or enable via PUT /api/v1/admin/project-defaults")
+	}
 
 	// Resolve startup experiment override seeds (server.hub.experiments +
 	// SCION_SEED_SERVER_HUB_EXPERIMENTS) before syncing hub_settings. Unknown
@@ -4447,8 +4451,14 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	// --- Create OperationalSettings, Refresh, and apply ---
 	ops := hub.NewOperationalSettings(settingStore, bootstrapKoanf, envKoanf)
 	// The admin view shows a public URL from the file/default layers,
-	// not a seed value (ptone/scion#4826).
-	ops.SetUnseededBootstrap(config.LoadFileBootstrapKoanf(serverConfigPath))
+	// not a seed value (ptone/scion#4826). Mirror the coded Kubernetes
+	// scratchpad fallback here so superseded-key attribution classifies it
+	// as a coded default rather than SCION_SEED_*.
+	unseededBootstrap := config.LoadFileBootstrapKoanf(serverConfigPath)
+	if k8sScratchpadDefaultDisabled {
+		_ = unseededBootstrap.Set("project_defaults.default_scratchpad", false)
+	}
+	ops.SetUnseededBootstrap(unseededBootstrap)
 	// It attributes a superseded key that only the coded defaults set to
 	// them, not to settings.yaml (ptone/scion#4983).
 	ops.SetAboveSeedBootstrap(config.LoadFileOnlyKoanf(serverConfigPath))
@@ -4716,6 +4726,101 @@ func syncHubSettingsBeforeMeta(ctx context.Context, s store.HubSettingStore, hub
 
 	log.Println("Hub settings sync complete")
 	return nil
+}
+
+// applyUnconfiguredK8sScratchpadDefault sets project_defaults.default_scratchpad
+// to false in bootstrapKoanf when the operator has not explicitly configured it
+// and the configured runtime is Kubernetes with neither shared project storage
+// (e.g. NFS) nor a shared_dir_storage_class. Without this, every new project
+// automatically receives a "scratchpad" shared dir whose RWX PVC creation fails
+// deterministically on Kubernetes clusters without RWX storage.
+//
+// Because this feeds the seeded bootstrap layer, an explicit setting in
+// settings.yaml or SCION_SEED_*, an admin PUT /api/v1/admin/project-defaults
+// (origin="managed"), or later enabling NFS / shared_dir_storage_class all take
+// precedence cleanly.
+func applyUnconfiguredK8sScratchpadDefault(cfg *config.GlobalConfig, bootstrapKoanf *koanf.Koanf) bool {
+	if bootstrapKoanf == nil {
+		return false
+	}
+	if bootstrapKoanf.Exists("project_defaults.default_scratchpad") {
+		return false
+	}
+	if cfg != nil && cfg.DefaultScratchpad != nil {
+		return false
+	}
+	if hasSharedProjectStorage(cfg, bootstrapKoanf) {
+		return false
+	}
+
+	if cfg != nil && len(cfg.RuntimeBroker.Instances) > 0 {
+		hasK8s := false
+		for _, inst := range cfg.RuntimeBroker.Instances {
+			if inst.RuntimeTarget == nil {
+				return false
+			}
+			if !kubernetesRuntimeType(strings.ToLower(strings.TrimSpace(inst.RuntimeTarget.Type))) {
+				return false
+			}
+			if strings.TrimSpace(inst.RuntimeTarget.SharedDirStorageClass) != "" {
+				return false
+			}
+			hasK8s = true
+		}
+		if hasK8s {
+			return bootstrapKoanf.Set("project_defaults.default_scratchpad", false) == nil
+		}
+		return false
+	}
+
+	activeProfile := strings.TrimSpace(bootstrapKoanf.String("active_profile"))
+	if activeProfile == "" {
+		return false
+	}
+	rtName := strings.TrimSpace(bootstrapKoanf.String("profiles." + activeProfile + ".runtime"))
+	if rtName == "" {
+		return false
+	}
+	rtType := strings.TrimSpace(bootstrapKoanf.String("runtimes." + rtName + ".type"))
+	if !config.IsKubernetesRuntimeEntry(strings.ToLower(rtName), config.V1RuntimeConfig{Type: strings.ToLower(rtType)}) {
+		return false
+	}
+	profileClass := strings.TrimSpace(bootstrapKoanf.String("profiles." + activeProfile + ".shared_dir_storage_class"))
+	runtimeClass := strings.TrimSpace(bootstrapKoanf.String("runtimes." + rtName + ".shared_dir_storage_class"))
+	if profileClass != "" || runtimeClass != "" {
+		return false
+	}
+	return bootstrapKoanf.Set("project_defaults.default_scratchpad", false) == nil
+}
+
+// hasSharedProjectStorage reports whether shared project storage (such as NFS)
+// is configured for shared directories via cfg or bootstrapKoanf.
+func hasSharedProjectStorage(cfg *config.GlobalConfig, bootstrapKoanf *koanf.Koanf) bool {
+	if cfg != nil {
+		if ps, _, err := config.ResolveGlobalProjectStorage(cfg); err == nil && ps != nil {
+			if layout, lErr := config.ProjectStorageLayout(ps, config.DefaultVolumeMountBase); lErr == nil {
+				return layout.SharedDirLayout().Backend.Shared()
+			}
+		}
+	}
+	if bootstrapKoanf != nil {
+		// Unified server.project_storage places both workspaces and shared dirs
+		// on the configured backend.
+		if b := strings.TrimSpace(bootstrapKoanf.String("server.project_storage.backend")); b != "" {
+			return !strings.EqualFold(b, "local")
+		}
+		// Legacy server.shared_dir_storage governs shared dirs directly.
+		if b := strings.TrimSpace(bootstrapKoanf.String("server.shared_dir_storage.backend")); b != "" {
+			return !strings.EqualFold(b, "local")
+		}
+		// Legacy server.workspace_storage only backs shared dirs when backend is
+		// nfs; gke-shared-volume and cloudrun-volume keep shared dirs local
+		// (LegacySharedDirsLocal).
+		if b := strings.TrimSpace(bootstrapKoanf.String("server.workspace_storage.backend")); b != "" {
+			return strings.EqualFold(b, config.WorkspaceStorageBackendNFS)
+		}
+	}
+	return false
 }
 
 // resolveStartupExperimentSeeds parses, validates, and merges startup

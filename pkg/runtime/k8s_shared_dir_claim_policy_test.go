@@ -39,7 +39,7 @@ func TestSharedDirClaimPolicy_CreateSpec(t *testing.T) {
 	assert.Equal(t, "standard-rwx", *class)
 
 	class, err = sharedDirClaimPolicy{}.createSpec()
-	assert.ErrorIs(t, err, errSharedDirClaimUnresolved)
+	assert.ErrorIs(t, err, ErrSharedDirClaimUnresolved)
 	assert.Nil(t, class)
 
 	assert.Equal(t, sharedDirClaimPolicy{}, sharedDirClaimPolicyFor(nil))
@@ -82,7 +82,7 @@ func TestCreateSharedDirPVCs_NoClassNoClaimRefused(t *testing.T) {
 
 	err := rt.createSharedDirPVCs(context.Background(), "default", sharedDirClaimConfig(""))
 	require.Error(t, err)
-	assert.ErrorIs(t, err, errSharedDirClaimUnresolved)
+	assert.ErrorIs(t, err, ErrSharedDirClaimUnresolved)
 	msg := err.Error()
 	assert.Contains(t, msg, `shared dir "build-cache"`)
 	assert.Contains(t, msg, "claim default/scion-shared-myproject-build-cache does not exist")

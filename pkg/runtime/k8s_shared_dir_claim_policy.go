@@ -31,11 +31,11 @@ type sharedDirClaimPolicy struct {
 	Class string
 }
 
-// errSharedDirClaimUnresolved is returned by createSpec when no setting
+// ErrSharedDirClaimUnresolved is returned by createSpec when no setting
 // says how a new claim should be provisioned. The cluster default class
 // usually cannot provide ReadWriteMany volumes, so such a claim would stay
 // Pending and the agent pod with it.
-var errSharedDirClaimUnresolved = errors.New("no storage class is set for a new shared-dir claim")
+var ErrSharedDirClaimUnresolved = errors.New("no storage class is set for a new shared-dir claim")
 
 // sharedDirClaimPolicyFor returns the claim policy for a start's resolved
 // Kubernetes settings (settings defaults already applied to k).
@@ -47,10 +47,10 @@ func sharedDirClaimPolicyFor(k *api.KubernetesConfig) sharedDirClaimPolicy {
 }
 
 // createSpec returns the storage class a new claim is created with, or
-// errSharedDirClaimUnresolved when the policy does not allow creating one.
+// ErrSharedDirClaimUnresolved when the policy does not allow creating one.
 func (p sharedDirClaimPolicy) createSpec() (storageClassName *string, err error) {
 	if p.Class == "" {
-		return nil, errSharedDirClaimUnresolved
+		return nil, ErrSharedDirClaimUnresolved
 	}
 	class := p.Class
 	return &class, nil
@@ -70,11 +70,11 @@ func sharedDirClaimUnresolvedError(dirName, namespace, claimName string) error {
 }
 
 // sharedDirClaimUnresolved carries the refusal message and matches
-// errSharedDirClaimUnresolved with errors.Is.
+// ErrSharedDirClaimUnresolved with errors.Is.
 type sharedDirClaimUnresolved struct{ msg string }
 
 func (e *sharedDirClaimUnresolved) Error() string { return e.msg }
-func (e *sharedDirClaimUnresolved) Unwrap() error { return errSharedDirClaimUnresolved }
+func (e *sharedDirClaimUnresolved) Unwrap() error { return ErrSharedDirClaimUnresolved }
 
 // sharedDirClaimOtherProjectError is the error a start gets when a shared
 // dir's existing claim is labelled for a different project.

@@ -44,9 +44,10 @@ const (
 	// refused key and its remedy, no value or path (ptone/scion#6835).
 	gitConfigRefusedMessage = `agent git config refused: repository config sets 2 keys that are not allowed: core.editor (not on the linked-checkout allow-list), grep.threads (not on the linked-checkout allow-list): remove each from the repository's .git/config. The git-based checks (the cross-check and the submodule check) run once these are fixed and can report more.`
 	// The broker's host-networking metadata policy refusal text (ptone/scion#7521).
-	hostNetworkPolicyRefusedMessage = `Failed to start agent: GCP metadata mode "block" is not enforced under host networking, and this broker runs on a detected cloud host; configure a public or bridge-reachable hub URL (SCION_SERVER_BASE_URL) so agents run on bridge networking, and leave SCION_FORCE_HOST_NETWORK unset on the broker, or set SCION_HOST_NETWORK_BLOCK_POLICY to allow on the broker to start anyway`
-	projectStorageMessage           = `project storage share is not visible on this broker at its configured mount point: make the share (the same storage the hub uses) available in this broker's container at that path`
-	imageDigestRequiredMessage      = `Failed to create agent: the runtime requires an agent image pinned by sha256 digest: bare image "scion-gemini-cli:latest" has no registry host; configure image_registry or pass a registry-qualified image reference (e.g. registry/repo:tag or registry/repo@sha256:...)`
+	hostNetworkPolicyRefusedMessage     = `Failed to start agent: GCP metadata mode "block" is not enforced under host networking, and this broker runs on a detected cloud host; configure a public or bridge-reachable hub URL (SCION_SERVER_BASE_URL) so agents run on bridge networking, and leave SCION_FORCE_HOST_NETWORK unset on the broker, or set SCION_HOST_NETWORK_BLOCK_POLICY to allow on the broker to start anyway`
+	projectStorageMessage               = `project storage share is not visible on this broker at its configured mount point: make the share (the same storage the hub uses) available in this broker's container at that path`
+	imageDigestRequiredMessage          = `Failed to create agent: the runtime requires an agent image pinned by sha256 digest: bare image "scion-gemini-cli:latest" has no registry host; configure image_registry or pass a registry-qualified image reference (e.g. registry/repo:tag or registry/repo@sha256:...)`
+	sharedDirStorageUnconfiguredMessage = `shared directory requires a ReadWriteMany PVC, but neither server.project_storage (backend nfs) nor shared_dir_storage_class is configured; configure NFS project storage, set shared_dir_storage_class, or disable project_defaults.default_scratchpad and remove the shared directory`
 )
 
 // brokerHarnessConfigErr is a broker error answer as it reaches the hub.
@@ -78,6 +79,9 @@ var brokerRefusals = []struct {
 	// A start refused because the runtime requires a digest-pinned image and
 	// the configured reference is unpinned/unresolvable (GoogleCloudPlatform/scion#7094).
 	{name: "422 image digest required", status: http.StatusUnprocessableEntity, code: api.LaunchCodeImageDigestRequired, message: imageDigestRequiredMessage},
+	// A start refused on Kubernetes because a shared dir needs a new RWX PVC
+	// and neither NFS project storage nor shared_dir_storage_class is configured.
+	{name: "422 shared dir storage unconfigured", status: http.StatusUnprocessableEntity, code: api.LaunchCodeSharedDirStorageUnconfigured, message: sharedDirStorageUnconfiguredMessage},
 	{name: "403 policy", status: http.StatusForbidden, code: "forbidden", message: harnessPolicyMessage},
 	// A broker 400 agent_policy_refused (operator agent_policy or host-network
 	// metadata policy, ptone/scion#7521) is relayed with its public text.
@@ -119,6 +123,7 @@ func TestDispatchCreateErrorResponse_OtherBrokerErrorsStay502(t *testing.T) {
 		{name: "500 git_config_refused", err: brokerHarnessConfigErr(http.StatusInternalServerError, "git_config_refused", "boom")},
 		{name: "500 image_digest_required", err: brokerHarnessConfigErr(http.StatusInternalServerError, api.LaunchCodeImageDigestRequired, "boom")},
 		{name: "502 image_digest_required", err: brokerHarnessConfigErr(http.StatusBadGateway, api.LaunchCodeImageDigestRequired, "boom")},
+		{name: "500 shared_dir_storage_unconfigured", err: brokerHarnessConfigErr(http.StatusInternalServerError, api.LaunchCodeSharedDirStorageUnconfigured, "boom")},
 		{name: "500 agent_policy_refused", err: brokerHarnessConfigErr(http.StatusInternalServerError, api.LaunchCodeAgentPolicyRefused, "boom")},
 		{name: "500 project_storage_unavailable", err: brokerHarnessConfigErr(http.StatusInternalServerError, "project_storage_unavailable", "boom")},
 		{name: "403 without broker envelope", err: &brokerStatusError{StatusCode: http.StatusForbidden, Body: "<html>Forbidden</html>"}},

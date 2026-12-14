@@ -317,7 +317,7 @@ func (s *Server) handleProjectSharedDirByName(w http.ResponseWriter, r *http.Req
 	// every project have one (design OQ4): it cannot be undeclared.
 	if name == attachmentSharedDirName && s.defaultScratchpadEnabled() {
 		writeError(w, http.StatusConflict, ErrCodeConflict,
-			"the scratchpad shared directory is required while the hub's project default scratchpad is on; it cannot be removed", nil)
+			"the scratchpad shared directory is required while the hub's project default scratchpad is on; disable project_defaults.default_scratchpad via PUT /api/v1/admin/project-defaults first to remove it", nil)
 		return
 	}
 

@@ -230,4 +230,9 @@ const (
 	// LaunchCodePreviousPodUnconfirmed: the previous pod of an NFS-home agent
 	// has not finished terminating within the configured bound (retryable).
 	LaunchCodePreviousPodUnconfirmed = "previous_pod_unconfirmed"
+	// LaunchCodeSharedDirStorageUnconfigured: a Kubernetes agent launch
+	// requires creating a new shared-dir PersistentVolumeClaim, but neither
+	// server.project_storage (backend nfs) nor shared_dir_storage_class is
+	// configured.
+	LaunchCodeSharedDirStorageUnconfigured = "shared_dir_storage_unconfigured"
 )

@@ -1026,6 +1026,7 @@ var launchFailureText = map[string]string{
 	api.LaunchCodeRetiredProjectLayout:            "the project directory on this broker uses a retired layout; run scion doctor on the broker host",
 	api.LaunchCodePrivateStatePermissions:         "broker state directories are group or world writable; run scion doctor on the broker host",
 	api.LaunchCodePreviousPodUnconfirmed:          "the previous agent pod has not finished terminating; retry later",
+	api.LaunchCodeSharedDirStorageUnconfigured:    "shared directory requires a ReadWriteMany PVC, but neither server.project_storage (backend nfs) nor shared_dir_storage_class is configured; configure NFS project storage, set shared_dir_storage_class, or disable project_defaults.default_scratchpad and remove the shared directory",
 }
 
 // maxLaunchReasonLen bounds the runtime reason a failure message carries.
@@ -1212,6 +1213,8 @@ func classifyStartErrorCode(err error, templateSlug, op string) (code, message s
 		return ErrCodeProjectStorageUnavailable, projectShareNotMountedText(err)
 	case errors.Is(err, agent.ErrInvalidMaxDuration):
 		return api.LaunchCodeInvalidMaxDuration, launchFailureText[api.LaunchCodeInvalidMaxDuration]
+	case errors.Is(err, scionrt.ErrSharedDirClaimUnresolved):
+		return api.LaunchCodeSharedDirStorageUnconfigured, launchFailureText[api.LaunchCodeSharedDirStorageUnconfigured]
 	default:
 		return "", ""
 	}

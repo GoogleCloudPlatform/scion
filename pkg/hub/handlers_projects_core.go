@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -4153,10 +4154,29 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 		Labels                 map[string]*string `json:"labels,omitempty"`
 		Annotations            json.RawMessage    `json:"annotations,omitempty"`
 		DefaultRuntimeBrokerID string             `json:"defaultRuntimeBrokerId,omitempty"`
+		SharedDirs             json.RawMessage    `json:"sharedDirs,omitempty"`
+		SharedDirsSnake        json.RawMessage    `json:"shared_dirs,omitempty"`
 	}
 
 	if err := readJSON(r, &updates); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
+		return
+	}
+
+	isPresentNonNull := func(raw json.RawMessage) bool {
+		trimmed := bytes.TrimSpace(raw)
+		return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+	}
+	hasSharedDirs := isPresentNonNull(updates.SharedDirs)
+	hasSharedDirsSnake := isPresentNonNull(updates.SharedDirsSnake)
+	if hasSharedDirs || hasSharedDirsSnake {
+		field := "sharedDirs"
+		if !hasSharedDirs {
+			field = "shared_dirs"
+		}
+		ValidationError(w,
+			"sharedDirs cannot be modified via project PATCH; manage shared directories with POST/DELETE /api/v1/projects/{id}/shared-dirs (to remove the default scratchpad, disable project_defaults.default_scratchpad via PUT /api/v1/admin/project-defaults first)",
+			map[string]interface{}{"field": field})
 		return
 	}
 
