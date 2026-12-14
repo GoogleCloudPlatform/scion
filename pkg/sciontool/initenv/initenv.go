@@ -48,6 +48,13 @@ type Policy struct {
 	// Withheld is the effective set of environment variable names withheld
 	// from lifecycle hooks (static denylist union per-start marker keys).
 	Withheld envpolicy.Set
+
+	// StagedGitToken holds a GITHUB_TOKEN supplied via out-of-band staged
+	// environment secrets (SCION_STAGED_ENV_DIR) when PID 1's own environment
+	// does not carry GITHUB_TOKEN. StartupChildEnv never exports it
+	// automatically; only authenticating git clone commands consume it
+	// explicitly so the token never enters PID 1's environment or hooks.
+	StagedGitToken string
 }
 
 // Load reads and unsets the runtime-provided withheld-key marker from the

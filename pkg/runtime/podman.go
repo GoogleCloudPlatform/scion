@@ -102,6 +102,10 @@ type PodmanRuntime struct {
 	// Stop and Delete remove them promptly.
 	gitSSHDirs hostGitSSHTracker
 
+	// envSecretsDirs tracks host staging directories for environment-type
+	// secrets by container ID/name so Stop and Delete remove them promptly.
+	envSecretsDirs hostEnvSecretsTracker
+
 	// Rootless keep-id ID-mapped layer preparation state. On rootless multi-UID
 	// hosts (--userns=keep-id:uid=1000,gid=1000), the first container created
 	// from an image causes Podman to create ID-mapped layer copies while
@@ -643,6 +647,21 @@ func (r *PodmanRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 		}()
 	}
 
+	var hostEnvSecretsDir string
+	if stagedEnv := collectStagedEnvSecrets(config); len(stagedEnv) > 0 {
+		var err error
+		hostEnvSecretsDir, err = stageHostEnvSecretsDir(r.Name(), stagedEnv)
+		if err != nil {
+			return "", err
+		}
+		config.envSecretsHostStagingDir = hostEnvSecretsDir
+		defer func() {
+			if hostEnvSecretsDir != "" {
+				_ = os.RemoveAll(hostEnvSecretsDir)
+			}
+		}()
+	}
+
 	// Capture host.containers.internal loopback intent before
 	// filterPodmanExtraHosts may drop host.containers.internal:host-gateway on
 	// Podman < 4.7.
@@ -812,6 +831,10 @@ func (r *PodmanRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 		r.gitSSHDirs.Track(id, config.Name, hostGitSSHDir)
 		hostGitSSHDir = ""
 	}
+	if hostEnvSecretsDir != "" {
+		r.envSecretsDirs.Track(id, config.Name, hostEnvSecretsDir)
+		hostEnvSecretsDir = ""
+	}
 	reportContainerCreated(hooks, config.Name, id)
 	return id, nil
 }
@@ -824,6 +847,7 @@ var podmanContainerIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // unique per run, so ref.RunID needs no further check here.
 func (r *PodmanRuntime) Stop(ctx context.Context, ref RunRef) error {
 	defer r.gitSSHDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
+	defer r.envSecretsDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
 	args := append([]string{"stop"}, stopTimeoutArgs(ref)...)
 	out, err := runSimpleCommand(ctx, r.Command, append(args, ref.ID)...)
 	if err != nil && out != "" {
@@ -840,6 +864,7 @@ func (r *PodmanRuntime) Stop(ctx context.Context, ref RunRef) error {
 // unique per run, so ref.RunID needs no further check here.
 func (r *PodmanRuntime) Delete(ctx context.Context, ref RunRef) error {
 	r.gitSSHDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
+	r.envSecretsDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
 	removeNetnsSetupContainers(ctx, r.Command, ref.ID)
 	_, err := runSimpleCommand(ctx, r.Command, "rm", "-f", ref.ID)
 	return err

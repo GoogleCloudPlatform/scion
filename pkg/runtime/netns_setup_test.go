@@ -1085,6 +1085,9 @@ func TestBuildNetnsSetupArgs_InitFirewallSources(t *testing.T) {
 					t.Fatalf("buildCommonRunArgs() error = %v", err)
 				}
 				agentRaw, agentSet := extractEffectiveEnv(agentArgs, "SCION_INIT_FIREWALL")
+				if stagedVal, ok := collectStagedEnvSecrets(cfg)["SCION_INIT_FIREWALL"]; ok {
+					agentRaw, agentSet = stagedVal, true
+				}
 				var agentNorm string
 				var agentEmit bool
 				if agentSet {
@@ -1296,6 +1299,7 @@ exit 0
 		}
 		want := []string{
 			fmt.Sprintf(`inspect --format {{index .Config.Labels %q}} deadbeef1234`, labelGitSSHStagingDir),
+			fmt.Sprintf(`inspect --format %s deadbeef1234`, envSecretsMountInspectTemplate),
 			"ps -aq --no-trunc --filter label=scion.netns-setup=deadbeef1234",
 			"rm -f fedcba987654",
 			"rm -f deadbeef1234",
@@ -1330,6 +1334,7 @@ exit 0
 		}
 		want := []string{
 			fmt.Sprintf(`inspect --format {{index .Config.Labels %q}} %s`, labelGitSSHStagingDir, mockPodmanID),
+			fmt.Sprintf(`inspect --format %s %s`, envSecretsMountInspectTemplate, mockPodmanID),
 			"ps -aq --no-trunc --filter label=scion.netns-setup=" + mockPodmanID,
 			"rm -f 112233445566",
 			"rm -f " + mockPodmanID,

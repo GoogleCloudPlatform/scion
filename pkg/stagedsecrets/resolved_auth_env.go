@@ -86,6 +86,7 @@ var harnessStrippedEnvNames = []string{
 	EnvVar,
 	HubTokenStagedEnvVar,
 	ResolvedAuthStagedEnvVar,
+	EnvSecretsDirEnv,
 	GitSSHSourceDirEnv,
 	"PORT",
 	"SCION_TRANSPORT_TOKEN",
