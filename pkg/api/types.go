@@ -1235,6 +1235,24 @@ const EnvBrokerCapabilities = "SCION_BROKER_CAPABILITIES"
 // point before injection.
 const EnvBrokerVersion = "SCION_BROKER_VERSION"
 
+// EnvImageVersion and EnvImageRevision are baked into scion-base images at
+// build time (from the VERSION and GIT_COMMIT build args) so sciontool can
+// report the container rootfs build provenance separately from its own binary
+// version.
+const (
+	EnvImageVersion  = "SCION_IMAGE_VERSION"
+	EnvImageRevision = "SCION_IMAGE_REVISION"
+)
+
+// AgentReportedRuntime carries build provenance and capability tokens reported
+// by sciontool on an agent's initial startup status update.
+type AgentReportedRuntime struct {
+	ImageVersion     string   `json:"imageVersion,omitempty"`     // from SCION_IMAGE_VERSION
+	ImageRevision    string   `json:"imageRevision,omitempty"`    // from SCION_IMAGE_REVISION
+	SciontoolVersion string   `json:"sciontoolVersion,omitempty"` // version.Short()
+	Capabilities     []string `json:"capabilities,omitempty"`     // sorted sciontool capability tokens
+}
+
 type gitCloneContextKey struct{}
 
 // ContextWithGitClone returns a new context with the GitCloneConfig attached.

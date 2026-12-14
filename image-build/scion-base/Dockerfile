@@ -113,11 +113,13 @@ USER root
 # needed for the label to show up there too.
 ARG GIT_COMMIT
 LABEL org.opencontainers.image.revision="${GIT_COMMIT}"
+ENV SCION_IMAGE_REVISION="${GIT_COMMIT}"
 # The release next to the commit: the VERSION build arg, i.e. the git tag
 # HEAD is exactly on (empty off-tag, the same rule as the ldflags above).
 # Inherited by the same images as the revision label.
 ARG VERSION
 LABEL org.opencontainers.image.version="${VERSION}"
+ENV SCION_IMAGE_VERSION="${VERSION}"
 # Capabilities supported by the sciontool binary in this image. Brokers inspect
 # this label before running runtime-managed helpers such as `sciontool netns-setup`
 # so broker/image version skew fails with an actionable error before container start.
