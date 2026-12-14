@@ -1664,14 +1664,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						rerr := cfg.DrainRefuseProbe(pctx, streamAgent)
 						pctxErr := pctx.Err()
 						pcancel()
-						if rerr != nil && pctxErr != nil && (errors.Is(rerr, context.DeadlineExceeded) || errors.Is(rerr, context.Canceled)) {
-							if lastDetail == "" {
-								lastDetail = rerr.Error()
-							}
-							break
-						}
 						refused, retryable, drainedHit, detail := ClassifyDrainRefuseError(rerr, effectiveDrainedUpstream)
-						lastDetail = detail
 						if rerr == nil {
 							drainRefuseObserved.Store(false)
 							drainRefuseInconclusive.Store(false)
@@ -1696,8 +1689,15 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 						}
 						if drainedHit {
 							drainedUpstreamDials++
+							lastDetail = detail
+						} else if pctxErr != nil {
+							if lastDetail == "" {
+								lastDetail = detail
+							}
+							break
 						} else {
 							otherAttempts++
+							lastDetail = detail
 						}
 						if !retryable || otherAttempts >= maxOtherAttempts {
 							break

@@ -1990,11 +1990,12 @@ func TestDriver_DrainRefuseProbeDrainedUpstreamDoesNotBurnBudget(t *testing.T) {
 				probeOnce.Do(func() { close(probeRan) })
 				n := dials.Add(1)
 				if n >= 5 {
-					// Block until the probe deadline cuts off this dial so we
-					// verify a deadline-cut dial is not counted as an other
-					// error attempt.
+					// Block until the probe deadline cuts off this dial and
+					// return an unwrapped timeout error (like net.Error from
+					// conn.SetReadDeadline) to verify deadline-cut dials are
+					// never counted as other error attempts.
 					<-ctx.Done()
-					return ctx.Err()
+					return errors.New("read tcp: i/o timeout")
 				}
 				return &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-b", Err: errors.New("listener closed")}
 			},
