@@ -399,6 +399,26 @@ var catalog = []CatalogEntry{{
 	ResourceScopes:         scimSystemScope,
 	OptionalPayloadLeaves:  []PayloadLeafSchema{brokerCredentialKindLeaf, brokerSourceIPLeaf, brokerSourceIPUnparsedLeaf, scimGroupSyncOperationLeaf},
 	Destinations:           []Destination{DestinationStructuredLog},
+}, {
+	Family:                 ProjectFamily,
+	Action:                 ProjectActionGitRemoteUpdate,
+	AllowedPairs:           []PhaseOutcome{{Phase: PhaseCommit, Outcome: OutcomeSucceeded}},
+	ResourceKind:           ProjectResourceKind,
+	RequiredEnvelopeLeaves: []string{"schema_version", "event_id", "occurred_at", "family", "action", "phase", "outcome", "severity", "correlation_id", "principal", "resource"},
+	ResourceScopes: []ResourceScopeSchema{
+		{Scope: ResourceScopeProject, ProjectID: ResourceProjectIDRequired},
+	},
+	RequiredPayloadLeaves: []PayloadLeafSchema{
+		{Name: "old_remote", Type: PayloadString, MaxBytes: 512},
+		{Name: "new_remote", Type: PayloadString, MaxBytes: 512},
+		{Name: "change_kind", Type: PayloadString, MaxBytes: 32, AllowedValues: []string{"unchanged", "transport_only", "same_owner", "same_provider", "provider_changed"}},
+		{Name: "github_unbound", Type: PayloadString, MaxBytes: 5, AllowedValues: []string{"true", "false"}},
+		{Name: "reconciled_agents", Type: PayloadInt64},
+	},
+	OptionalPayloadLeaves: []PayloadLeafSchema{
+		{Name: "github_installation_id", Type: PayloadInt64},
+	},
+	Destinations: []Destination{DestinationStructuredLog},
 }}
 
 // Catalog returns a defensive snapshot of the schemas implemented in this

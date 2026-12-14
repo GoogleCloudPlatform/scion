@@ -1587,6 +1587,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/github-permissions":                        {"id": f.project},
 		"/api/v1/projects/{id}/github-extra-repos":                        {"id": f.project},
 		"/api/v1/projects/{id}/git-identity":                              {"id": f.project},
+		"/api/v1/projects/{id}/git-remote":                                {"id": f.project},
 		"/api/v1/projects/{id}/git/ssh-key":                               {"id": f.project},
 		"/api/v1/projects/{id}/git/ssh-known-hosts":                       {"id": f.project},
 		"/api/v1/projects/{id}/git/ssh-known-hosts/scan":                  {"id": f.project},

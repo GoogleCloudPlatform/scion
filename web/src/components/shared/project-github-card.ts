@@ -251,6 +251,45 @@ export class ScionProjectGithubCard extends LitElement {
       margin-bottom: 1.5rem;
     }
 
+    .remote-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.5rem 0.75rem;
+      margin-bottom: 1rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      font-size: 0.8125rem;
+    }
+
+    .remote-header-value {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: var(--scion-text-secondary);
+      min-width: 0;
+    }
+
+    .remote-header-value code {
+      font-family: var(--scion-font-mono);
+      color: var(--scion-text);
+      word-break: break-all;
+    }
+
+    .change-remote-link {
+      color: var(--scion-primary);
+      text-decoration: none;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .change-remote-link:hover {
+      text-decoration: underline;
+    }
+
     .section h2 {
       font-size: 1.125rem;
       font-weight: 600;
@@ -1177,6 +1216,27 @@ export class ScionProjectGithubCard extends LitElement {
         </div>
         <p>Automatic token management for GitHub operations via GitHub App installation tokens.</p>
 
+        ${info.remote.owner && info.remote.repo
+          ? html`
+              <div class="remote-header-row" data-testid="github-remote-header-row">
+                <span class="remote-header-value">
+                  <sl-icon name="git"></sl-icon>
+                  <code>${webHost}/${info.remote.owner}/${info.remote.repo}</code>
+                </span>
+                ${this.projectId
+                  ? html`
+                      <a
+                        class="change-remote-link"
+                        href=${`/projects/${encodeURIComponent(this.projectId)}/settings?action=change-remote`}
+                        data-testid="github-change-remote-link"
+                      >
+                        Change remote →
+                      </a>
+                    `
+                  : nothing}
+              </div>
+            `
+          : nothing}
         ${this.githubAppError
           ? html` <div class="status-message error">${this.githubAppError}</div> `
           : ''}

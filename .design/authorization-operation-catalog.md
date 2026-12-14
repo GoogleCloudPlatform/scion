@@ -3511,6 +3511,7 @@
 | Kind | Method | Pattern |
 |------|--------|---------|
 | http_route | PATCH | `/api/v1/projects/{id}` |
+| http_route | PUT | `/api/v1/projects/{id}/git-remote` |
 
 **Principals:** `user`
 

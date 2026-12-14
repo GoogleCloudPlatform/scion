@@ -74,7 +74,12 @@ func TestSCIMCatalogEntriesSnapshot(t *testing.T) {
 	entries := Catalog()
 	require.Len(t, entries, catalogEntryCount)
 	start := catalogIndex(t, entries, SCIMFamily, string(SCIMActionAuthFailure))
-	scimEntries := entries[start:]
+	var scimEntries []CatalogEntry
+	for _, e := range entries[start:] {
+		if e.Family == SCIMFamily {
+			scimEntries = append(scimEntries, e)
+		}
+	}
 	require.Len(t, scimEntries, 10)
 
 	wantActions := []string{

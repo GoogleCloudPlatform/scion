@@ -790,6 +790,7 @@ var projectOperations = []OperationSpec{
 			// handleProjectByIDInternal (handlers_projects_core.go)
 			// dispatches on r.Method: PATCH, not PUT.
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}", Method: "PATCH"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/git-remote", Method: "PUT"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser},
 		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},

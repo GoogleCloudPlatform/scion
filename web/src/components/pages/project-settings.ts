@@ -104,10 +104,18 @@ import {
 import {
   accessConstraintsEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
+  projectSshKeyEnabled,
   projectTemplateOverridesEnabled,
+  scmMultiProviderEnabled,
   tokenBudgetsEnabled,
   trajectoryCaptureEnabled,
 } from '../../utils/feature-flags.js';
+import { detectScmProvider, scmProviderIcon } from '../../shared/scm.js';
+import {
+  projectRemoteTransport,
+  resolveProjectCloneUrl,
+  type UpdateProjectGitRemoteResponse,
+} from '../../client/git-remote.js';
 import type { UsageBudgetEntry, UsageBudgetsResponse } from '../../shared/usage-budgets.js';
 import { normalizeModelAlias } from '../../shared/model-utils.js';
 import { KNOWN_HARNESS_NAMES, harnessDisplayName } from '../../shared/harness-utils.js';
@@ -133,6 +141,11 @@ import '../shared/resource-import.js';
 import '../shared/injected-skills-panel.js';
 import '../shared/pre-start-hook-list.js';
 import '../shared/token-budgets-panel.js';
+import '../shared/project-git-remote-dialog.js';
+import type {
+  ProjectRemoteUpdatedDetail,
+  ScionProjectGitRemoteDialog,
+} from '../shared/project-git-remote-dialog.js';
 import {
   fetchProjectGitHub,
   getProjectGitHubVisibility,
@@ -375,6 +388,21 @@ export class ScionPageProjectSettings extends LitElement {
    */
   @state()
   private openTransferOnLoad = false;
+
+  /**
+   * `?action=change-remote`: open the change git remote dialog once loaded.
+   * Cleared after that first open, so a reload or Back does not re-open it.
+   */
+  @state()
+  private openChangeRemoteOnLoad = false;
+
+  @state()
+  private remoteUpdatedResult: UpdateProjectGitRemoteResponse | null = null;
+
+  @state()
+  private copiedNextStepsCmd = false;
+
+  private nextStepsCopiedTimer: ReturnType<typeof setTimeout> | null = null;
 
   private pendingSecretPrefill: {
     key: string;
@@ -1037,6 +1065,122 @@ export class ScionPageProjectSettings extends LitElement {
         flex: 1;
       }
 
+      .git-remote-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+        padding: 0.625rem 0.75rem;
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+      }
+
+      .git-remote-info {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .git-remote-value {
+        font-family: var(--scion-font-mono);
+        font-size: 0.875rem;
+        color: var(--scion-text);
+        word-break: break-all;
+      }
+
+      .git-remote-badges {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+      }
+
+      .git-remote-provider-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        padding: 0.1rem 0.45rem;
+        border-radius: var(--scion-radius-full);
+        background: var(--scion-surface);
+        border: 1px solid var(--scion-border);
+        font-size: 0.75rem;
+        color: var(--scion-text-secondary);
+      }
+
+      .remote-next-steps-banner {
+        display: flex;
+        flex-direction: column;
+        gap: 0.625rem;
+        padding: 0.875rem 1rem;
+        border-radius: var(--scion-radius);
+        background: var(--scion-primary-50);
+        border: 1px solid var(--scion-primary-200);
+        color: var(--scion-text);
+      }
+
+      .next-steps-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+
+      .next-steps-title {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        font-size: 0.875rem;
+        font-weight: 600;
+        color: var(--scion-text);
+      }
+
+      .next-steps-actions {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+
+      .next-steps-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0.35rem 0.65rem;
+        border-radius: var(--scion-radius);
+        background: var(--scion-surface);
+        border: 1px solid var(--scion-border);
+        color: var(--scion-text);
+        font-size: 0.8125rem;
+        font-weight: 500;
+        text-decoration: none;
+      }
+
+      .next-steps-link:hover {
+        background: var(--scion-bg-subtle);
+        border-color: var(--scion-border-hover);
+      }
+
+      .next-steps-cmd-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 0.45rem 0.65rem;
+        border-radius: var(--scion-radius-sm);
+        background: var(--scion-surface);
+        border: 1px solid var(--scion-border);
+      }
+
+      .next-steps-cmd-row code {
+        font-family: var(--scion-font-mono);
+        font-size: 0.8125rem;
+        word-break: break-all;
+      }
+
       .config-field .field-help-success {
         color: var(--scion-success-text);
       }
@@ -1454,6 +1598,12 @@ export class ScionPageProjectSettings extends LitElement {
         params.delete('transfer');
         replaceSearch(params);
       }
+      if (params.get('action') === 'change-remote') {
+        this.activeConfigTab = 'general';
+        this.openChangeRemoteOnLoad = true;
+        params.delete('action');
+        replaceSearch(params);
+      }
       // Deep-link prefill from post-import setup checklist banner (ptone/scion#1174).
       // Deferred until loadProject() finishes and mounts the resource lists.
       const addSecret = params.get('addSecret');
@@ -1515,6 +1665,10 @@ export class ScionPageProjectSettings extends LitElement {
     }
     this.stopBrokerRelativeTimeTick?.();
     this.stopBrokerRelativeTimeTick = null;
+    if (this.nextStepsCopiedTimer !== null) {
+      clearTimeout(this.nextStepsCopiedTimer);
+      this.nextStepsCopiedTimer = null;
+    }
   }
 
   override updated(changed: PropertyValues): void {
@@ -1574,6 +1728,14 @@ export class ScionPageProjectSettings extends LitElement {
       this.loading = false;
       if (this.project && (this.pendingSecretPrefill || this.pendingEnvVarPrefill)) {
         void this.applyPendingChecklistPrefill();
+      }
+      if (
+        this.openChangeRemoteOnLoad &&
+        this.project?.gitRemote &&
+        can(this.project._capabilities, 'update')
+      ) {
+        this.openChangeRemoteOnLoad = false;
+        void this.openGitRemoteDialog();
       }
     }
   }
@@ -4019,7 +4181,8 @@ export class ScionPageProjectSettings extends LitElement {
 
           <sl-tab-panel name="general">
             <div class="config-form">
-              ${this.renderProjectNameField()} ${this.renderDefaultBranchField()}
+              ${this.renderProjectNameField()} ${this.renderGitRemoteField()}
+              ${this.renderRemoteNextStepsBanner()} ${this.renderDefaultBranchField()}
               <div
                 class="config-field ${this.isHubDefault('scion.io/default-template')
                   ? 'hub-inherited'
@@ -5140,6 +5303,232 @@ export class ScionPageProjectSettings extends LitElement {
     } finally {
       this.projectNameSaving = false;
     }
+  }
+
+  private renderGitRemoteField(): TemplateResult | typeof nothing {
+    if (!this.project?.gitRemote) return nothing;
+    const canUpdate = can(this.project._capabilities, 'update');
+    const cloneUrl = resolveProjectCloneUrl(this.project);
+    const transport = projectRemoteTransport(this.project);
+    const detectedProvider = scmMultiProviderEnabled()
+      ? detectScmProvider(cloneUrl || this.project.gitRemote)
+      : null;
+
+    return html`
+      <div class="config-field git-remote-field" data-testid="git-remote-field">
+        <label>Git Remote</label>
+        <div class="git-remote-row">
+          <div class="git-remote-info">
+            <span class="git-remote-value" data-testid="git-remote-value">
+              ${cloneUrl || this.project.gitRemote}
+            </span>
+            <div class="git-remote-badges">
+              ${detectedProvider
+                ? html`
+                    <span class="git-remote-provider-badge" data-testid="git-remote-provider-badge">
+                      <sl-icon name=${scmProviderIcon(detectedProvider.provider)}></sl-icon>
+                      ${detectedProvider.displayName}
+                    </span>
+                  `
+                : nothing}
+              <sl-badge variant="neutral" data-testid="git-remote-transport-badge">
+                ${transport.toUpperCase()}
+              </sl-badge>
+            </div>
+          </div>
+          ${canUpdate
+            ? html`
+                <sl-button
+                  variant="default"
+                  size="small"
+                  data-testid="change-remote-btn"
+                  @click=${() => void this.openGitRemoteDialog()}
+                >
+                  Change Remote…
+                </sl-button>
+              `
+            : nothing}
+        </div>
+        <span class="field-help">
+          Repository cloned for agents and bound to project credentials.
+        </span>
+      </div>
+      ${canUpdate
+        ? html`
+            <scion-project-git-remote-dialog
+              .project=${this.project}
+              @project-remote-updated=${(e: CustomEvent<ProjectRemoteUpdatedDetail>) =>
+                this.handleProjectRemoteUpdated(e)}
+            ></scion-project-git-remote-dialog>
+          `
+        : nothing}
+    `;
+  }
+
+  private renderRemoteNextStepsBanner(): TemplateResult | typeof nothing {
+    const res = this.remoteUpdatedResult;
+    if (!res || !this.projectId) return nothing;
+
+    const encodedId = encodeURIComponent(this.projectId);
+    const gh = res.githubApp;
+    const willKeepGitHubApp = gh.previouslyAssociated && !gh.willUnbind;
+    const hasActiveGitHubApp = willKeepGitHubApp || gh.newInstallationId != null;
+
+    const showGitHubLink = res.next.provider === 'github' && (!hasActiveGitHubApp || gh.willUnbind);
+    const showSshLink =
+      projectSshKeyEnabled() &&
+      res.next.transport === 'ssh' &&
+      (!res.scm.sshKeyConfigured || !res.scm.sshHostPinned);
+    const showSecretsLink =
+      scmMultiProviderEnabled() &&
+      res.next.transport === 'https' &&
+      !hasActiveGitHubApp &&
+      (res.scm.matchingSecretKeys?.length ?? 0) === 0;
+    const isLinkedWorktree =
+      res.workspace.projectType === 'linked' && res.workspace.sharingMode === 'worktree-per-agent';
+    const showLocalCmd = isLinkedWorktree || Boolean(res.workspace.localCheckoutPath);
+
+    if (!showGitHubLink && !showSshLink && !showSecretsLink && !showLocalCmd) {
+      return nothing;
+    }
+
+    const setUrlCmd = `git remote set-url origin ${res.next.cloneUrl}`;
+
+    return html`
+      <div class="remote-next-steps-banner" role="status" data-testid="remote-next-steps-banner">
+        <div class="next-steps-header">
+          <span class="next-steps-title">
+            <sl-icon name="check-circle"></sl-icon>
+            Git remote updated — Next steps
+          </span>
+          <sl-button
+            size="small"
+            variant="text"
+            data-testid="dismiss-next-steps-btn"
+            @click=${() => {
+              this.remoteUpdatedResult = null;
+            }}
+          >
+            Dismiss
+          </sl-button>
+        </div>
+
+        <div class="next-steps-actions">
+          ${showGitHubLink
+            ? html`
+                <a
+                  class="next-steps-link"
+                  href=${`/projects/${encodedId}/integrations/github`}
+                  data-testid="next-step-github-link"
+                >
+                  <sl-icon name="github"></sl-icon>
+                  Open GitHub Integration →
+                </a>
+              `
+            : nothing}
+          ${showSshLink
+            ? html`
+                <a
+                  class="next-steps-link"
+                  href=${`/projects/${encodedId}/integrations/scm`}
+                  data-testid="next-step-scm-link"
+                >
+                  <sl-icon name="key"></sl-icon>
+                  Configure SSH Key / Host Pin →
+                </a>
+              `
+            : nothing}
+          ${showSecretsLink
+            ? html`
+                <a
+                  class="next-steps-link"
+                  href=${`/projects/${encodedId}/settings?tab=secrets`}
+                  data-testid="next-step-secrets-link"
+                  @click=${() => {
+                    this.activeResourcesTab = 'secrets';
+                  }}
+                >
+                  <sl-icon name="shield-lock"></sl-icon>
+                  Manage Project Secrets →
+                </a>
+              `
+            : nothing}
+        </div>
+
+        ${showLocalCmd
+          ? html`
+              <div class="next-steps-cmd-row" data-testid="next-step-local-cmd">
+                <code>${setUrlCmd}</code>
+                <sl-button
+                  size="small"
+                  variant="default"
+                  data-testid="next-step-copy-cmd-btn"
+                  @click=${() => void this.copyNextStepsCommand(setUrlCmd)}
+                >
+                  <sl-icon
+                    slot="prefix"
+                    name=${this.copiedNextStepsCmd ? 'check' : 'copy'}
+                  ></sl-icon>
+                  ${this.copiedNextStepsCmd ? 'Copied' : 'Copy'}
+                </sl-button>
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
+  private async openGitRemoteDialog(): Promise<void> {
+    await this.updateComplete;
+    const dialog = this.shadowRoot?.querySelector<ScionProjectGitRemoteDialog>(
+      'scion-project-git-remote-dialog'
+    );
+    dialog?.show(this.project);
+  }
+
+  private handleProjectRemoteUpdated(e: CustomEvent<ProjectRemoteUpdatedDetail>): void {
+    const { response, project: returned } = e.detail;
+    if (returned) {
+      const caps = returned._capabilities ?? this.project?._capabilities;
+      this.project = caps ? { ...returned, _capabilities: caps } : returned;
+    } else if (this.project) {
+      const nextLabels: Record<string, string> = {
+        ...(this.project.labels ?? {}),
+        'scion.dev/clone-url': response.next.cloneUrl,
+      };
+      if (response.next.sourceUrl) {
+        nextLabels['scion.dev/source-url'] = response.next.sourceUrl;
+      }
+      if (response.next.defaultBranch) {
+        nextLabels[LABEL_DEFAULT_BRANCH] = response.next.defaultBranch;
+      }
+      this.project = {
+        ...this.project,
+        gitRemote: response.next.gitRemote,
+        labels: nextLabels,
+      };
+    }
+    this.defaultBranchInput = this.project?.labels?.[LABEL_DEFAULT_BRANCH] ?? '';
+    this.remoteUpdatedResult = response;
+    if (this.projectId && canAny(this.project?._capabilities, 'update', 'delete', 'manage')) {
+      void fetchProjectGitHub(this.projectId);
+    }
+  }
+
+  private async copyNextStepsCommand(cmd: string): Promise<void> {
+    const ok = await copyToClipboard(cmd);
+    if (!ok) {
+      showCopyFailedToast();
+      return;
+    }
+    this.copiedNextStepsCmd = true;
+    if (this.nextStepsCopiedTimer !== null) {
+      clearTimeout(this.nextStepsCopiedTimer);
+    }
+    this.nextStepsCopiedTimer = setTimeout(() => {
+      this.copiedNextStepsCmd = false;
+      this.nextStepsCopiedTimer = null;
+    }, 2000);
   }
 
   private renderDefaultBranchField(): TemplateResult | typeof nothing {

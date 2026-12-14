@@ -32,6 +32,8 @@ import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/di
 import { apiFetch, extractApiError, parseApiError, type ApiErrorInfo } from '../../client/api.js';
 import {
   GIT_REMOTE_INVALID,
+  cloneUrlCredentialHint,
+  deriveCloneUrl,
   displayGitRemote,
   isSSHGitRemote,
   normalizeGitRemote,
@@ -40,6 +42,8 @@ import {
   trimRemote,
   validateGitRemote,
 } from '../../client/git-remote.js';
+
+export { cloneUrlCredentialHint, deriveCloneUrl };
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
   projectApplicationsEnabled,
@@ -177,83 +181,6 @@ function templateDescription(t: ProjectTemplate): string {
     return `Git · ${GIT_WORKSPACE_MODE_LABELS[templateGitWorkspaceMode(t)].toLowerCase()}`;
   }
   return workspaceTypeLabel(type);
-}
-
-/**
- * Client-side hint for the clone-url label the create form derives from the
- * git remote: the hub accepts only plain repository URLs (no userinfo, query
- * or fragment) and answers 400 otherwise. Returns a message to show, or null.
- * An ssh:// or scp-style login (git@host:org/repo) is fine; the hub remains
- * the authority.
- */
-export function cloneUrlCredentialHint(remote: string): string | null {
-  const url = trimRemote(remote);
-  const advice =
-    ' Use a plain repository URL and configure clone authentication with project secrets or the GitHub App.';
-  if (!/^[\x21-\x7e]*$/.test(url)) {
-    return 'The repository URL must not include spaces, control or non-ASCII characters.';
-  }
-  // A leading '//' is a network-path reference (//user:pass@host/repo), not a local path.
-  const isLocalPath =
-    (url.startsWith('/') && !url.startsWith('//')) || url.startsWith('./') || url.startsWith('../');
-  if (isLocalPath) return null;
-  if (/[?#]/.test(url)) {
-    return 'The repository URL must not include a query string or fragment.' + advice;
-  }
-  if (!url.includes('@')) return null;
-  const scpLogin = /^[A-Za-z0-9._-]+$/;
-  // Mirror of util.ValidateCloneURLLabel: only an RFC 3986 scheme prefix counts.
-  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(.*)$/.exec(url);
-  let loginOnly: boolean;
-  if (scheme) {
-    const rest = scheme[2];
-    const authority = rest.split('/')[0];
-    const at = authority.indexOf('@');
-    loginOnly =
-      scheme[1].toLowerCase() === 'ssh' &&
-      rest.split('@').length === 2 &&
-      at > 0 &&
-      scpLogin.test(authority.slice(0, at));
-  } else {
-    const scp = /^([A-Za-z0-9._-]+)@([^:/@]+):(.*)$/.exec(url);
-    loginOnly = scp !== null && !scp[3].includes('@');
-  }
-  return loginOnly
-    ? null
-    : "The repository URL must not include a username, password or token ('@' is allowed only in an ssh or scp-style login)." +
-        advice;
-}
-
-/**
- * The HTTPS clone URL the create form stores as the clone-url label, derived
- * from whatever the user entered. Credentials, query, fragment, scheme and any
- * ssh/scp login are dropped (displayGitRemote), then https:// and .git are
- * added (except for Azure DevOps URLs, where .git would break the path). The
- * hub refuses a clone-url carrying userinfo, so a login such as
- * ssh://git@host/... or deploy@host:team/proj must not survive here.
- */
-export function deriveCloneUrl(remote: string): string {
-  // git+ssh:// and ssh+git:// are ssh:// (mirror of util.canonicalSSHScheme),
-  // so the login is kept as transport and dropped by displayGitRemote below.
-  const canonical = trimRemote(remote).replace(/^(git\+ssh|ssh\+git):\/\//i, 'ssh://');
-  let cloneUrl = displayGitRemote(canonical);
-  // Nothing usable after sanitizing (empty, or a '?'/'#' inside the userinfo).
-  if (!cloneUrl) return '';
-  // An ssh:// port is the ssh daemon's, not the https server's.
-  if (/^ssh:\/\//i.test(canonical)) {
-    cloneUrl = cloneUrl.replace(/^([^/]+):\d+(?=\/|$)/, '$1');
-  }
-  const lowerUrl = cloneUrl.toLowerCase();
-  const isADO =
-    lowerUrl.startsWith('dev.azure.com/') ||
-    /^[^.]+\.visualstudio\.com(\/|$)/.test(lowerUrl) ||
-    lowerUrl.includes('/_git/');
-  if (isADO) {
-    cloneUrl = cloneUrl.replace(/\.git$/, '');
-  } else if (!cloneUrl.endsWith('.git')) {
-    cloneUrl += '.git';
-  }
-  return `https://${cloneUrl}`;
 }
 
 /** The template's clone URL, used as the git remote override placeholder. */

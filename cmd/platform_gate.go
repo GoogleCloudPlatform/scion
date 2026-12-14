@@ -236,6 +236,9 @@ var windowsAllowed = map[string]bool{
 	// Workspace migration (ptone/scion#10857): pure Hub API calls, no local
 	// writes. The parent 'project' stays gated, as for project.use.
 	"project.migrate-workspace": true,
+	// Project git remote update (ptone/scion#469): pure Hub API calls, no local
+	// writes. The parent 'project' stays gated, as for project.use.
+	"project.set-remote": true,
 	// Project template bundle export, import, and offline validate (ptone/scion#1174):
 	// export/import are pure Hub API calls plus privatefs owner-only file write on
 	// export; bundle validate is read-only offline validation. The parent 'project'

@@ -180,6 +180,19 @@ func (s *Server) projectsWithGitHubTriggers(ctx context.Context, projectIDs []st
 	return has
 }
 
+// countActiveGitHubTriggers returns the number of active GitHub-sourced
+// triggers configured on projectID.
+func countActiveGitHubTriggers(ctx context.Context, st store.Store, projectID string) (int, error) {
+	if st == nil {
+		return 0, nil
+	}
+	return st.CountTriggers(ctx, store.TriggerFilter{
+		ProjectID:  projectID,
+		SourceKind: store.TriggerSourceKindGitHub,
+		Status:     store.TriggerStatusActive,
+	})
+}
+
 // associationEntriesForRouting reads associated project entries from the
 // association report cache (§8.4), falling back to a direct project scan only
 // if a cache rebuild is rate-limited.

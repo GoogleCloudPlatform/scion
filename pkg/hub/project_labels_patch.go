@@ -129,7 +129,7 @@ func validateDefaultBranchLabel(projectLabels map[string]string) *projectLabelVa
 // prior to validation do not block unrelated edits. The user-label count cap
 // (labels.MaxLabels) is enforced whenever a PATCH would exceed the cap by
 // adding user labels.
-func mergeProjectPatchLabels(stored map[string]string, patch map[string]*string) (map[string]string, *projectLabelValidationError) {
+func mergeProjectPatchLabels(stored map[string]string, patch map[string]*string, currentGitRemote string) (map[string]string, *projectLabelValidationError) {
 	if patch == nil {
 		return maps.Clone(stored), nil
 	}
@@ -186,6 +186,12 @@ func mergeProjectPatchLabels(stored map[string]string, patch map[string]*string)
 				if err := util.ValidateCloneURLLabel(val); err != nil {
 					return nil, &projectLabelValidationError{
 						message: cloneURLRefusalMessage(err),
+						details: cloneURLLabelErrorDetails(),
+					}
+				}
+				if util.NormalizeGitRemote(val) != util.NormalizeGitRemote(currentGitRemote) {
+					return nil, &projectLabelValidationError{
+						message: fmt.Sprintf("Invalid %s label: normalized remote does not match project gitRemote; use PUT /api/v1/projects/{id}/git-remote to change the project's git remote", store.LabelCloneURL),
 						details: cloneURLLabelErrorDetails(),
 					}
 				}

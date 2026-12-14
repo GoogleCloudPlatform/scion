@@ -118,6 +118,9 @@ func TestCatalogRejectsEveryUndeclaredPhaseOutcomePair(t *testing.T) {
 					if entry.Family == SCIMFamily {
 						event = validSCIMEnvelopeFixture(entry.Action)
 					}
+					if entry.Family == ProjectFamily {
+						event = validProjectGitRemoteEnvelopeFixture(t)
+					}
 					event.Family = entry.Family
 					event.Action = entry.Action
 					event.Phase = phase
@@ -1242,7 +1245,7 @@ func assertValidationErrorDoesNotRetain(t *testing.T, err error, field, rule, ca
 }
 
 // catalogEntryCount is the number of declared catalog actions.
-const catalogEntryCount = 21
+const catalogEntryCount = 22
 
 // catalogIndex returns the position of family/action in an enumerated
 // catalog snapshot, so tests do not depend on declaration order.
