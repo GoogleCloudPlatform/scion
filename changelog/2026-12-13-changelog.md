@@ -1,6 +1,6 @@
 # Release Notes (2026-12-13)
 
-This day moved notification channel secrets into the Hub secret store, which raises the downgrade floor. Artifacts can no longer be switched off, and several operator conveniences were retired. It also added agent version-skew visibility and image digest pinning, agent lifecycle triggers, in-place git remote updates for projects, Telegram direct-message chat, and portable project template bundles and Scion Applications in the web UI.
+This day's changes moved notification channel secrets into the Hub secret store, which raises the downgrade floor. Artifacts can no longer be switched off, and several operator conveniences were retired. They also added agent version-skew visibility and image digest pinning, agent lifecycle triggers, in-place git remote updates for projects, Telegram direct-message chat, and portable project template bundles and Scion Applications in the web UI.
 
 ## ⚠️ BREAKING CHANGES
 * **Downgrade floor raised to `nightly-20261214`** (#7257): Notification channel secrets now live in the Hub secret store, and older binaries can't read the migrated channels. A Hub running this release refuses to update to anything older than `nightly-20261214`.
@@ -28,7 +28,7 @@ This day moved notification channel secrets into the Hub secret store, which rai
 * **Your `~/.tmux.conf` in agent sessions** (#7161): When the Agent home has a readable `~/.tmux.conf`, agent tmux sessions load it, on every runtime. *(Contributor: ernani)*
 * **Rootless Podman keep-id support** (#7170): The Podman runtime prepares and prewarms image layers for rootless `keep-id` user namespaces. *(Contributor: ernani)*
 * **Separate relay Helm chart and conduit PKI options** (#7251, #7275, #7276, #7283): A new `scion-relay` Helm chart deploys the relay on its own, after the Hub. Conduit PKI can come from an existing secret or from Secret Manager through the CSI driver, and the relay chart has an opt-in NetworkPolicy. The Terraform relay database user now defaults to Cloud SQL IAM authentication. GKE runbooks cover migrating to the split chart, PKI rotation and IAM database cleanup.
-* **Add brokers from the web UI** (#7244): Project settings can add a Runtime Broker. An agent create or move that targets an unlinked broker now tells you how to link it, and a held agent slug returns `409 Conflict` instead of `502`.
+* **Add brokers from the web UI** (#7244): Project settings can add a Runtime Broker. Creating or moving an agent onto an unlinked broker now tells you how to link it, and a held agent slug returns `409 Conflict` instead of `502`.
 * **Orphaned broker references in `scion doctor`** (#7226): `scion doctor` reports references to Runtime Brokers that no longer exist.
 * **Pre-cutover readiness and broker hygiene** (#7258): Preflight refusals for unresolved broker ownership include short container IDs and the exact drain or convert commands to run. Heartbeats from flat Runtime Brokers no longer overwrite an agent's profile.
 * **HTML and SVG chat attachments** (#7269): `.html`, `.svg` and related markup files can be attached in chat from every upload path. They are always served as downloads and never rendered inline.
@@ -36,7 +36,7 @@ This day moved notification channel secrets into the Hub secret store, which rai
 ## 🔒 Security
 * **Permission loss closes streams with `4403`** (#7259, #7265): When a user loses permission mid-session, conduit streams and direct PTY sessions now close with `4403 forbidden` instead of `4401 authz_expired`. `4401` remains for expired authentication.
 * **Kubernetes namespace allowlist** (#7169): The Kubernetes runtime respects `kubernetes.namespace`, validates namespace names and checks them against the operator's allowlist. *(Contributor: ernani)*
-* **Proxy credentials scoped by origin** (#7153): HTTPS local-storage URLs are preserved, and `Proxy-Authorization` is sent only to its own origin. *(Contributor: ernani)*
+* **Proxy credentials scoped by origin** (#7153): HTTPS local-storage URLs are preserved, and a `Proxy-Authorization` header is sent only to the origin it was issued for. *(Contributor: ernani)*
 * **Telemetry project needs a deliverable secret** (#7233): The startup metrics dashboard derives its project only from a Hub-database secret that agents can actually receive, not from a Secret Manager entry with no database record.
 
 ## 🐛 Fixes
