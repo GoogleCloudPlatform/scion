@@ -286,8 +286,9 @@ type Relay struct {
 	log *slog.Logger
 	clk clock.Clock
 
-	// admitMu serializes SetAdmitting so the relay row's draining flag is
-	// written in the order the admission changes were made.
+	// admitMu serializes SetAdmitting with itself and with ShutdownWith's
+	// draining write so the relay row's draining flag is written in order
+	// and a racing SetAdmitting(true) cannot clear draining after shutdown.
 	admitMu sync.Mutex
 
 	mu    sync.Mutex
@@ -311,15 +312,24 @@ type Relay struct {
 	// stopped is closed when the state becomes stateStopped.
 	stopped     chan struct{}
 	stoppedOnce sync.Once
+	// servingCtx is cancelled when the relay leaves stateServing (drain,
+	// supersede, kill, or stop), aborting in-flight SetAdmitting store writes.
+	servingCtx    context.Context
+	servingCancel context.CancelFunc
 
 	fatal     chan error
 	fatalOnce sync.Once
-	// wg tracks touch goroutines and serves tracks Serve calls (including
-	// the session-row delete after the session ends). Both are only Added
-	// under mu while the state is not stopped, and only waited on after
-	// the state became stopped, so an Add never races a Wait.
+	// wg tracks background store-writing operations (touch, heartbeat,
+	// lifetimeGoAway, ingress drain marking, SetAdmitting, GoAway) and
+	// serves tracks Serve calls (including the session-row delete after
+	// the session ends). Both are only Added under mu while the state is
+	// not stopped, and only waited on after the state became stopped, so
+	// an Add never races a Wait. admits tracks Accept's discarded-admission
+	// goroutines (conduit.Config.AdmitWG), passed only for tracked Serve
+	// calls and waited on after serves.Wait().
 	wg     sync.WaitGroup
 	serves sync.WaitGroup
+	admits sync.WaitGroup
 
 	// singletonPeers is the count of other live, non-draining rows with
 	// this singleton's internal endpoint at the last check.
@@ -465,14 +475,17 @@ func New(cfg Config) (*Relay, error) {
 	} else {
 		cfg.HTTPClient = hopClientWithoutRedirects(cfg.HTTPClient)
 	}
+	servingCtx, servingCancel := context.WithCancel(context.Background())
 	return &Relay{
-		cfg:      cfg,
-		log:      cfg.Logger.With("component", "conduit-relay", "relay_instance_id", cfg.InstanceID),
-		clk:      cfg.Clock,
-		sessions: make(map[string]*entry),
-		pending:  make(map[string]*entry),
-		stopped:  make(chan struct{}),
-		fatal:    make(chan error, 1),
+		cfg:           cfg,
+		log:           cfg.Logger.With("component", "conduit-relay", "relay_instance_id", cfg.InstanceID),
+		clk:           cfg.Clock,
+		sessions:      make(map[string]*entry),
+		pending:       make(map[string]*entry),
+		stopped:       make(chan struct{}),
+		servingCtx:    servingCtx,
+		servingCancel: servingCancel,
+		fatal:         make(chan error, 1),
 	}, nil
 }
 
@@ -567,11 +580,14 @@ func (r *Relay) armHeartbeat() {
 
 func (r *Relay) heartbeat() {
 	r.mu.Lock()
-	gen, state, killed := r.gen, r.state, r.killed
-	r.mu.Unlock()
-	if killed || state == stateStopped || state == stateNew {
+	if r.killed || r.state == stateStopped || r.state == stateNew {
+		r.mu.Unlock()
 		return
 	}
+	gen := r.gen
+	r.wg.Add(1)
+	r.mu.Unlock()
+	defer r.wg.Done()
 	ctx, cancel := context.WithTimeout(context.Background(), r.cfg.HeartbeatInterval)
 	err := r.cfg.Registry.HeartbeatRelay(ctx, r.cfg.InstanceID, gen)
 	cancel()
@@ -693,6 +709,10 @@ func (r *Relay) stopLifetime(e *entry) {
 // the cap. A drain already under way is not extended (GoAway is sent
 // once per session).
 func (r *Relay) lifetimeGoAway(e *entry) {
+	if !r.trackBackground() {
+		return
+	}
+	defer r.wg.Done()
 	select {
 	case <-e.sess.Done():
 		return
@@ -758,6 +778,7 @@ func (r *Relay) reconnectAfter() time.Duration {
 // from now on, so serves and wg may be waited on). Caller holds mu.
 func (r *Relay) markStoppedLocked() {
 	r.state = stateStopped
+	r.servingCancel()
 	if r.hbTimer != nil {
 		r.hbTimer.Stop()
 	}
@@ -777,7 +798,8 @@ func (r *Relay) snapshotLocked() []*entry {
 // row), serves the session until it ends, then deletes the row (CAS,
 // retried). It blocks for the life of the session and returns why it ended.
 func (r *Relay) Serve(ctx context.Context, conn transport.Conn, p Principal) error {
-	if r.trackServe() {
+	tracked := r.trackServe()
+	if tracked {
 		defer r.serves.Done()
 	}
 	e := &entry{principal: p, readyCh: make(chan struct{})}
@@ -789,6 +811,9 @@ func (r *Relay) Serve(ctx context.Context, conn transport.Conn, p Principal) err
 	// startup: resolvePending is a no-op once the entry is registered.
 	defer r.failPending(e)
 	cfg := r.cfg.Session
+	if tracked {
+		cfg.AdmitWG = &r.admits
+	}
 	cfg.Interceptor = chainInterceptor(r.touchOnPong(e), r.cfg.Session.Interceptor)
 	cfg.StreamHandler = conduit.StreamHandlerFunc(func(_ context.Context, _ *conduitv1.StreamOpen, ps conduit.PendingStream) error {
 		return r.refuseDialerStream(e, ps)
@@ -918,6 +943,18 @@ func (r *Relay) admittedAgent(e *entry) {
 	default:
 	}
 	cb(rec.PrincipalID, slices.Clone(rec.Capabilities.RPC))
+}
+
+// trackBackground registers a background store-writing operation with wg
+// unless the relay has stopped or been killed.
+func (r *Relay) trackBackground() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state == stateStopped || r.killed {
+		return false
+	}
+	r.wg.Add(1)
+	return true
 }
 
 // trackServe registers a Serve call with serves unless the relay has
@@ -1096,6 +1133,10 @@ func (r *Relay) GoAway(ctx context.Context, sessionID string, opts conduit.GoAwa
 	if err != nil {
 		return err
 	}
+	if !r.trackBackground() {
+		return ErrNotServing
+	}
+	defer r.wg.Done()
 	r.goAway(e, opts)
 	return nil
 }
@@ -1314,6 +1355,7 @@ func (r *Relay) ShutdownWith(ctx context.Context, opts ShutdownOptions) error {
 	switch r.state {
 	case stateServing:
 		r.state = stateDraining
+		r.servingCancel()
 		if opts.CapDrain {
 			r.shutdownCap, r.shutdownCapSet = max(opts.DrainCap, 0), true
 		}
@@ -1339,10 +1381,13 @@ func (r *Relay) ShutdownWith(ctx context.Context, opts ShutdownOptions) error {
 	case <-ctx.Done():
 		return r.closeLate(ctx)
 	}
-	// No Serve, hop, or touch is registered once stopped, so waiting is safe.
+	// No Serve, hop, or background store writer is registered once stopped,
+	// so waiting is safe. admits is waited on after serves so Accept has
+	// returned for every tracked Serve before admits.Wait begins.
 	done := make(chan struct{})
 	go func() {
 		r.serves.Wait()
+		r.admits.Wait()
 		r.hops.Wait()
 		r.wg.Wait()
 		close(done)
@@ -1368,6 +1413,8 @@ func (r *Relay) drain(ctx context.Context, gen int64, entries []*entry, sent fun
 	writes.Add(2)
 	go func() {
 		defer writes.Done()
+		r.admitMu.Lock()
+		defer r.admitMu.Unlock()
 		if err := r.cfg.Registry.SetRelayDraining(dctx, r.cfg.InstanceID, gen, true); err != nil {
 			r.log.Warn("Conduit relay: marking relay draining failed", "error", err)
 		}
@@ -1561,9 +1608,11 @@ func (r *Relay) SetAdmitting(admitting bool) {
 	if changed && !admitting {
 		entries = r.snapshotLocked()
 	}
+	r.wg.Add(1)
 	r.mu.Unlock()
+	defer r.wg.Done()
 
-	ctx, cancel := context.WithTimeout(context.Background(), deleteTimeout)
+	ctx, cancel := context.WithTimeout(r.servingCtx, deleteTimeout)
 	err := r.cfg.Registry.SetRelayDraining(ctx, r.cfg.InstanceID, gen, !admitting)
 	cancel()
 	r.mu.Lock()

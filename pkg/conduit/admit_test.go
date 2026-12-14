@@ -130,7 +130,7 @@ func startAccept(t *testing.T, ctx context.Context, cfg Config, adm Admitter, wr
 		relayEnd = wrap(a)
 	}
 	r := &acceptRun{t: t, conn: b, raw: &rawPeer{t: t, conn: b}, errc: make(chan error, 1)}
-	cfg.admitWG = &r.wg
+	cfg.AdmitWG = &r.wg
 	go func() {
 		_, err := Accept(ctx, relayEnd, cfg, adm)
 		r.errc <- err
