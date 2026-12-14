@@ -593,9 +593,7 @@ func TestS3Storage_ListDelimiterAndShortPages(t *testing.T) {
 		for _, o := range res.Objects {
 			gotObjects = append(gotObjects, o.Name)
 		}
-		for _, p := range res.Prefixes {
-			gotPrefixes = append(gotPrefixes, p)
-		}
+		gotPrefixes = append(gotPrefixes, res.Prefixes...)
 		if res.NextOffset == "" {
 			break
 		}
