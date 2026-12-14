@@ -193,12 +193,23 @@ spec:
               mountPath: {{ printf "%s/settings.yaml" (include "scion-hub.scionDir" .) | quote }}
               subPath: settings.yaml
               readOnly: true
+            {{- if $relayTls.csiEnabled }}
+            - name: relay-tls-csi
+              mountPath: {{ $relayTls.certDir | quote }}
+              readOnly: true
+            {{- else }}
             - name: relay-tls
               mountPath: {{ $relayTls.certDir | quote }}
               readOnly: true
             - name: relay-tls-ca
               mountPath: {{ $relayTls.caDir | quote }}
               readOnly: true
+            {{- if $conduitCfg.peerSecretCsiEnabled }}
+            - name: conduit-peer-csi
+              mountPath: /etc/scion/conduit-csi
+              readOnly: true
+            {{- end }}
+            {{- end }}
         {{- if and $useCloudsql (not .Values.cloudsql.nativeSidecar) }}
         {{- include "scion-hub.relayCloudsqlProxyContainer" . | nindent 8 }}
         {{- end }}
@@ -212,6 +223,14 @@ spec:
             items:
               - key: settings.yaml
                 path: settings.yaml
+        {{- if $relayTls.csiEnabled }}
+        - name: relay-tls-csi
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ $relayTls.spcName | quote }}
+        {{- else }}
         - name: relay-tls
           secret:
             secretName: {{ $relayTls.secret }}
@@ -228,6 +247,15 @@ spec:
             items:
               - key: {{ $relayTls.caKey }}
                 path: ca.crt
+        {{- if $conduitCfg.peerSecretCsiEnabled }}
+        - name: conduit-peer-csi
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "scion-hub.csiSecretProviderClassName" . | quote }}
+        {{- end }}
+        {{- end }}
       {{- with $r.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

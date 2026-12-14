@@ -84,6 +84,9 @@ jobs:
       - name: Helm lint (NFS workspace values)
         run: helm lint --strict deploy/helm/scion-hub -f deploy/helm/scion-hub/ci/values-nfs-workspace.yaml
 
+      - name: Helm lint (Secret Manager CSI values)
+        run: helm lint --strict deploy/helm/scion-hub -f deploy/helm/scion-hub/ci/values-csi.yaml
+
       - name: Helm lint scion-relay (minimal values)
         run: helm lint --strict deploy/helm/scion-relay -f deploy/helm/scion-relay/ci/values-minimal.yaml
 
@@ -92,6 +95,9 @@ jobs:
 
       - name: Helm lint scion-relay (Terraform relay-gke IAM values)
         run: helm lint --strict deploy/helm/scion-relay -f deploy/helm/scion-relay/ci/values-iam.yaml
+
+      - name: Helm lint scion-relay (Secret Manager CSI values)
+        run: helm lint --strict deploy/helm/scion-relay -f deploy/helm/scion-relay/ci/values-csi.yaml
 
   helm-template:
     name: Helm Template (${{ matrix.name }})
@@ -126,6 +132,10 @@ jobs:
           - name: nfs-workspace
             values-file: ci/values-nfs-workspace.yaml
             release-name: ci-nfs
+          - name: secret-manager-csi
+            values-file: ci/values-csi.yaml
+            release-name: tfha-gke-h3
+            skip-kinds: SecretProviderClass
           - name: long-release-name
             values-file: ci/values-minimal.yaml
             # 53 characters (Helm max): fullname = 53 + "-" + "scion-hub" = 63,
@@ -145,6 +155,11 @@ jobs:
             chart-dir: deploy/helm/scion-relay
             values-file: ci/values-iam.yaml
             release-name: tfha-gke-h3-scion-relay
+          - name: relay-secret-manager-csi
+            chart-dir: deploy/helm/scion-relay
+            values-file: ci/values-csi.yaml
+            release-name: tfha-gke-h3-scion-relay
+            skip-kinds: SecretProviderClass
           - name: relay-long-release-name
             chart-dir: deploy/helm/scion-relay
             values-file: ci/values-minimal.yaml
@@ -190,11 +205,11 @@ jobs:
           fi
 
           echo "::group::Kubeconform validation"
-          kubeconform \
-            -strict \
-            -summary \
-            -output json \
-            /tmp/rendered.yaml
+          KC_ARGS=(-strict -summary -output json)
+          if [ -n "${{ matrix.skip-kinds }}" ]; then
+            KC_ARGS+=(-skip "${{ matrix.skip-kinds }}")
+          fi
+          kubeconform "${KC_ARGS[@]}" /tmp/rendered.yaml
           echo "::endgroup::"
 
   schema-validation:

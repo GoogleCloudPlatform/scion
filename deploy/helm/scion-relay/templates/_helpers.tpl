@@ -79,6 +79,46 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end }}
 
+{{/* SecretProviderClass name for GKE Secret Manager CSI mode. */}}
+{{- define "scion-relay.csiSecretProviderClassName" -}}
+{{- $tlsCsi := .Values.internalTls.csi | default dict -}}
+{{- $override := trim (toString ($tlsCsi.secretProviderClassName | default "")) -}}
+{{- if $override -}}
+{{- $override -}}
+{{- else -}}
+{{- $base := include "scion-relay.fullname" . -}}
+{{- $cand := printf "%s-conduit-csi" $base -}}
+{{- if le (len $cand) 63 -}}
+{{- $cand -}}
+{{- else -}}
+{{- $digest := sha256sum $cand | trunc 8 -}}
+{{- printf "%s-%s-conduit-csi" ($base | trunc 41 | trimSuffix "-") $digest -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/* Effective Kubernetes Secret name for SCION_SERVER_HUB_CONDUIT_PEERSECRET. */}}
+{{- define "scion-relay.peerSecretName" -}}
+{{- $peerCsi := .Values.peerSecret.csi | default dict -}}
+{{- if $peerCsi.enabled -}}
+{{- $override := trim (toString ($peerCsi.secretName | default "")) -}}
+{{- if $override -}}
+{{- $override -}}
+{{- else -}}
+{{- $base := include "scion-relay.fullname" . -}}
+{{- $cand := printf "%s-conduit-peer" $base -}}
+{{- if le (len $cand) 63 -}}
+{{- $cand -}}
+{{- else -}}
+{{- $digest := sha256sum $cand | trunc 8 -}}
+{{- printf "%s-%s-conduit-peer" ($base | trunc 40 | trimSuffix "-") $digest -}}
+{{- end -}}
+{{- end -}}
+{{- else -}}
+{{- trim (toString (.Values.peerSecret.existingSecret | default "")) -}}
+{{- end -}}
+{{- end }}
+
 {{/* .scion config directory under home. */}}
 {{- define "scion-relay.scionDir" -}}
 {{- printf "%s/.scion" (trimSuffix "/" (.Values.home | default "/home/scion")) -}}
@@ -259,16 +299,69 @@ Core render guards for scion-relay (design.md §3.2).
 {{- fail (printf "publicUrl is %s; it is required and must start with https://." (include "scion-relay.diagValue" $publicUrl)) -}}
 {{- end -}}
 {{- $tlsSecret := trim (toString (.Values.internalTls.existingSecret | default "")) -}}
+{{- $tlsCsi := .Values.internalTls.csi | default dict -}}
+{{- $tlsCsiOn := eq (toString ($tlsCsi.enabled | default false)) "true" -}}
+{{- $peerCsi := .Values.peerSecret.csi | default dict -}}
+{{- $peerCsiOn := eq (toString ($peerCsi.enabled | default false)) "true" -}}
+{{- $smResRe := "^projects/[^/\\s]+/secrets/[^/\\s]+/versions/[^/\\s]+$" -}}
+{{- $k8sNameRe := "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" -}}
+{{- if $tlsCsiOn -}}
+{{- if $tlsSecret -}}
+{{- fail "internalTls.existingSecret and internalTls.csi.enabled are mutually exclusive; omit internalTls.existingSecret when using Secret Manager CSI mode." -}}
+{{- end -}}
+{{- $certRes := trim (toString ($tlsCsi.certSecret | default "")) -}}
+{{- if or (not $certRes) (not (regexMatch $smResRe $certRes)) -}}
+{{- fail (printf "internalTls.csi.certSecret is %s; it is required in CSI mode and must match projects/<project>/secrets/<id>/versions/<version>." (include "scion-relay.diagValue" $certRes)) -}}
+{{- end -}}
+{{- $keyRes := trim (toString ($tlsCsi.keySecret | default "")) -}}
+{{- if and $keyRes (not (regexMatch $smResRe $keyRes)) -}}
+{{- fail (printf "internalTls.csi.keySecret is %s; when set it must match projects/<project>/secrets/<id>/versions/<version>." (include "scion-relay.diagValue" $keyRes)) -}}
+{{- end -}}
+{{- $caRes := trim (toString ($tlsCsi.caSecret | default "")) -}}
+{{- if or (not $caRes) (not (regexMatch $smResRe $caRes)) -}}
+{{- fail (printf "internalTls.csi.caSecret is %s; it is required in CSI mode and must match projects/<project>/secrets/<id>/versions/<version>." (include "scion-relay.diagValue" $caRes)) -}}
+{{- end -}}
+{{- else -}}
 {{- if not $tlsSecret -}}
-{{- fail "internalTls.existingSecret is required: separate Conduit Relay pods must encrypt and authenticate the internal hop." -}}
+{{- fail "internalTls.existingSecret is required (unless internalTls.csi.enabled is true): separate Conduit Relay pods must encrypt and authenticate the internal hop." -}}
+{{- end -}}
+{{- if or (trim (toString ($tlsCsi.certSecret | default ""))) (trim (toString ($tlsCsi.keySecret | default ""))) (trim (toString ($tlsCsi.caSecret | default ""))) -}}
+{{- fail "internalTls.csi.certSecret/keySecret/caSecret may only be set when internalTls.csi.enabled is true." -}}
+{{- end -}}
+{{- end -}}
+{{- $spcName := trim (toString ($tlsCsi.secretProviderClassName | default "")) -}}
+{{- if $spcName -}}
+{{- if and (not $tlsCsiOn) (not $peerCsiOn) -}}
+{{- fail "internalTls.csi.secretProviderClassName may only be set when internalTls.csi.enabled or peerSecret.csi.enabled is true." -}}
+{{- end -}}
+{{- if not (regexMatch $k8sNameRe $spcName) -}}
+{{- fail (printf "internalTls.csi.secretProviderClassName is %s; it must be a valid Kubernetes resource name." (include "scion-relay.diagValue" $spcName)) -}}
+{{- end -}}
 {{- end -}}
 {{- $serverName := trim (toString (.Values.internalTls.serverName | default "")) -}}
 {{- if not $serverName -}}
 {{- fail "internalTls.serverName is required: relay pods must verify the Hub's internal TLS certificate SAN." -}}
 {{- end -}}
 {{- $peerSecret := trim (toString (.Values.peerSecret.existingSecret | default "")) -}}
+{{- if $peerCsiOn -}}
+{{- if $peerSecret -}}
+{{- fail "peerSecret.existingSecret and peerSecret.csi.enabled are mutually exclusive; omit peerSecret.existingSecret when using Secret Manager CSI mode." -}}
+{{- end -}}
+{{- $peerRes := trim (toString ($peerCsi.secret | default "")) -}}
+{{- if or (not $peerRes) (not (regexMatch $smResRe $peerRes)) -}}
+{{- fail (printf "peerSecret.csi.secret is %s; it is required in CSI mode and must match projects/<project>/secrets/<id>/versions/<version>." (include "scion-relay.diagValue" $peerRes)) -}}
+{{- end -}}
+{{- $peerSyncName := trim (toString ($peerCsi.secretName | default "")) -}}
+{{- if and $peerSyncName (not (regexMatch $k8sNameRe $peerSyncName)) -}}
+{{- fail (printf "peerSecret.csi.secretName is %s; it must be a valid Kubernetes Secret name." (include "scion-relay.diagValue" $peerSyncName)) -}}
+{{- end -}}
+{{- else -}}
 {{- if not $peerSecret -}}
-{{- fail "peerSecret.existingSecret is required: separate Conduit Relay pods require the shared HMAC peer secret." -}}
+{{- fail "peerSecret.existingSecret is required (unless peerSecret.csi.enabled is true): separate Conduit Relay pods require the shared HMAC peer secret." -}}
+{{- end -}}
+{{- if or (trim (toString ($peerCsi.secret | default ""))) (trim (toString ($peerCsi.secretName | default ""))) -}}
+{{- fail "peerSecret.csi.secret/secretName may only be set when peerSecret.csi.enabled is true." -}}
+{{- end -}}
 {{- end -}}
 {{- if ne (toString .Values.database.driver) "postgres" -}}
 {{- fail (printf "database.driver is %s; scion-relay requires database.driver: postgres." (include "scion-relay.diagValue" .Values.database.driver)) -}}
@@ -491,11 +584,13 @@ Core render guards for scion-relay (design.md §3.2).
 {{- $root := .root -}}
 {{- $redact := .redact -}}
 {{- $tls := $root.Values.internalTls -}}
+{{- $tlsCsiOn := eq (toString (($tls.csi | default dict).enabled | default false)) "true" -}}
+{{- $caDir := ternary $tls.certDir $tls.caDir $tlsCsiOn -}}
 {{- $conduitOut := dict
     "internal_listen" (printf "0.0.0.0:%d" (int $tls.port))
     "internal_tls_cert_file" (printf "%s/tls.crt" $tls.certDir)
     "internal_tls_key_file" (printf "%s/tls.key" $tls.certDir)
-    "internal_tls_ca_file" (printf "%s/ca.crt" $tls.caDir)
+    "internal_tls_ca_file" (printf "%s/ca.crt" $caDir)
     "internal_tls_server_name" $tls.serverName
     "peer_auth" "hmac"
     "shutdown_grace" (printf "%ds" (int $root.Values.shutdownGraceSeconds)) -}}

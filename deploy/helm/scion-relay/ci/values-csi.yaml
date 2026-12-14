@@ -1,0 +1,51 @@
+# CI fixture for scion-relay in GKE Secret Manager CSI mode (Phase 4):
+# mounts tls.crt, tls.key, ca.crt via secrets-store.csi.k8s.io and syncs the
+# shared HMAC peer secret into a namespace-local Kubernetes Secret via
+# SecretProviderClass secretObjects (omitting existingSecret in both places).
+replicaCount: 2
+
+image:
+  repository: us-central1-docker.pkg.dev/example-project/scion/scion-hub-gke
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+hubId: tfha-gke-h3
+hubInternalUrl: https://tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc:9443
+publicUrl: https://hub.example.com
+
+internalTls:
+  port: 9443
+  serverName: tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc
+  allowUnverifiedImage: true
+  csi:
+    enabled: true
+    certSecret: projects/example-project/secrets/tfha-gke-h3-conduit-tls-relay/versions/latest
+    caSecret: projects/example-project/secrets/tfha-gke-h3-conduit-ca/versions/latest
+
+peerSecret:
+  key: SCION_SERVER_HUB_CONDUIT_PEERSECRET
+  checksum: 0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e
+  csi:
+    enabled: true
+    secret: projects/example-project/secrets/tfha-gke-h3-conduit-peer/versions/latest
+    secretName: tfha-gke-h3-conduit-peer
+
+observability:
+  metricsEnabled: true
+  gcpProjectId: example-project
+
+database:
+  driver: postgres
+  auth: iam
+  name: tfha-gke-h3
+  user: tfha-gke-h3-relay@example-project.iam
+  maxOpenConns: 10
+
+cloudsql:
+  enabled: true
+  instanceConnectionName: example-project:us-central1:shared-db
+  privateIp: true
+
+serviceAccount:
+  create: true
+  name: scion-relay
+  gcpServiceAccount: tfha-gke-h3-relay@example-project.iam.gserviceaccount.com

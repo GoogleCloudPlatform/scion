@@ -918,6 +918,16 @@ conduit:
   # relay) pods so rotating the peer secret triggers a rolling restart.
   peerSecretChecksum: ""
 
+  # Optional GKE Secret Manager CSI mode (provider: gcp) for the shared HMAC
+  # relay-peer secret. When enabled, renders SecretProviderClass secretObjects
+  # to project the Secret Manager peer secret into a namespace-local Kubernetes
+  # Secret consumed via SCION_SERVER_HUB_CONDUIT_PEERSECRET secretKeyRef.
+  # Mutually exclusive with conduit.existingPeerSecret and conduit.peerSecret.
+  peerSecretCsi:
+    enabled: false
+    secret: ""
+    secretName: ""
+
   internalTls:
     enabled: auto
 
@@ -952,6 +962,16 @@ conduit:
     # confirm that such an image honours internal_tls_*; an older hub would
     # serve the relay hop in plaintext. Does not bypass known-old version tags.
     allowUnverifiedImage: false
+
+    # Optional GKE Secret Manager CSI mode (provider: gcp) for internal hop TLS.
+    # When enabled, renders a SecretProviderClass and mounts tls.crt, tls.key,
+    # and ca.crt via secrets-store.csi.k8s.io instead of existingSecret/caSecret.
+    csi:
+      enabled: false
+      secretProviderClassName: ""
+      certSecret: ""
+      keySecret: ""
+      caSecret: ""
 
 # Where the hub keeps the secrets users and agents store through it, rendered
 # as server.secrets in settings.yaml (V1SecretsConfig,

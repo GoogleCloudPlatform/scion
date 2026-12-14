@@ -751,6 +751,16 @@
           "type": "string",
           "description": "Plan-time-known rotation token hash (never the secret bytes). Rendered as pod annotation scion.dev/conduit-peer-checksum to roll pods on peer-secret rotation."
         },
+        "peerSecretCsi": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional GKE Secret Manager CSI mode (provider: gcp) projecting the shared HMAC peer secret into a namespace-local Kubernetes Secret via SecretProviderClass secretObjects.",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "secret": {"type": "string"},
+            "secretName": {"type": "string"}
+          }
+        },
         "internalTls": {
           "type": "object",
           "additionalProperties": false,
@@ -762,7 +772,19 @@
             "caSecret": {"type": "string", "description": "Secret holding the CA bundle. Empty means existingSecret."},
             "caKey": {"type": "string", "description": "Key of the CA bundle in caSecret."},
             "serverName": {"type": "string", "description": "Name verified in peer certificates. Empty means <fullname>-relay.<namespace>.svc."},
-            "allowUnverifiedImage": {"type": "boolean", "description": "Explicitly allow rendering with an unverifiable hub image (image.digest or a non-version tag) when relay TLS is on or config.extra sets a non-loopback internal_listen. Default false (refused at render)."}
+            "allowUnverifiedImage": {"type": "boolean", "description": "Explicitly allow rendering with an unverifiable hub image (image.digest or a non-version tag) when relay TLS is on or config.extra sets a non-loopback internal_listen. Default false (refused at render)."},
+            "csi": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Optional GKE Secret Manager CSI mode (provider: gcp) mounting tls.crt, tls.key, and ca.crt via secrets-store.csi.k8s.io.",
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "secretProviderClassName": {"type": "string"},
+                "certSecret": {"type": "string"},
+                "keySecret": {"type": "string"},
+                "caSecret": {"type": "string"}
+              }
+            }
           }
         }
       }

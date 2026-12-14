@@ -14,13 +14,43 @@
 #     names via var.existing_secrets (and optional var.peer_secret_rotation for
 #     pod rollouts); Terraform creates zero tls_*, random_password, or
 #     kubernetes_secret_v1 resources.
+#   - mode = "secret_manager": creates (or references) Google Cloud Secret
+#     Manager secret shells (<hub>-conduit-ca, <hub>-conduit-tls-hub,
+#     <hub>-conduit-tls-relay, <hub>-conduit-peer) and grants per-secret
+#     roles/secretmanager.secretAccessor:
+#       * Hub GSA   -> ca, tls-hub, peer only
+#       * Relay GSA -> ca, tls-relay, peer only
+#     Operator populates secret versions out-of-band (or via CAS); Terraform
+#     creates zero tls_*, random_password, kubernetes_secret_v1, or
+#     google_secret_manager_secret_version resources (zero key bytes in state).
 
 locals {
   tf_mode             = var.mode == "terraform"
   existing_mode       = var.mode == "existing_secret"
+  sm_mode             = var.mode == "secret_manager"
   hub_tls_enabled     = local.tf_mode && var.enable_hop_tls
   relay_tls_enabled   = local.tf_mode && var.enable_hop_tls && var.enable_peer_secret
   peer_secret_enabled = local.tf_mode && var.enable_peer_secret
+
+  sm_hop_tls_enabled   = local.sm_mode && var.enable_hop_tls
+  sm_relay_tls_enabled = local.sm_mode && var.enable_hop_tls && var.enable_peer_secret
+  sm_peer_enabled      = local.sm_mode && var.enable_peer_secret
+  sm_create            = local.sm_mode && var.secret_manager != null ? coalesce(var.secret_manager.create_secrets, true) : false
+
+  sm_project_id            = local.sm_mode ? try(trimspace(var.secret_manager.project_id), "") : ""
+  sm_hub_sa_email          = local.sm_mode ? try(trimspace(var.secret_manager.hub_sa_email), "") : ""
+  sm_relay_sa_email        = local.sm_mode ? try(trimspace(var.secret_manager.relay_sa_email), "") : ""
+  sm_replication_locations = local.sm_mode ? coalesce(try(var.secret_manager.replication_locations, null), []) : []
+
+  sm_ca_secret_id        = local.sm_mode ? coalesce(try(trimspace(var.secret_manager.ca_secret_id), null), "${var.hub_name}-conduit-ca") : "${var.hub_name}-conduit-ca"
+  sm_hub_tls_secret_id   = local.sm_mode ? coalesce(try(trimspace(var.secret_manager.hub_tls_secret_id), null), "${var.hub_name}-conduit-tls-hub") : "${var.hub_name}-conduit-tls-hub"
+  sm_relay_tls_secret_id = local.sm_mode ? coalesce(try(trimspace(var.secret_manager.relay_tls_secret_id), null), "${var.hub_name}-conduit-tls-relay") : "${var.hub_name}-conduit-tls-relay"
+  sm_peer_secret_id      = local.sm_mode ? coalesce(try(trimspace(var.secret_manager.peer_secret_id), null), "${var.hub_name}-conduit-peer") : "${var.hub_name}-conduit-peer"
+
+  sm_ca_version        = local.sm_mode ? coalesce(try(trimspace(var.secret_manager.ca_version), null), "latest") : "latest"
+  sm_hub_tls_version   = local.sm_mode ? coalesce(try(trimspace(var.secret_manager.hub_tls_version), null), "latest") : "latest"
+  sm_relay_tls_version = local.sm_mode ? coalesce(try(trimspace(var.secret_manager.relay_tls_version), null), "latest") : "latest"
+  sm_peer_version      = local.sm_mode ? coalesce(try(trimspace(var.secret_manager.peer_version), null), "latest") : "latest"
 
   hub_tls_secret_name   = "${var.hub_name}-conduit-tls-hub"
   relay_tls_secret_name = "${var.hub_name}-conduit-tls-relay"
@@ -28,7 +58,11 @@ locals {
   peer_secret_key = (
     local.existing_mode && var.existing_secrets != null
     ? (var.existing_secrets.peer_secret_key != null ? trimspace(var.existing_secrets.peer_secret_key) : "SCION_SERVER_HUB_CONDUIT_PEERSECRET")
-    : "SCION_SERVER_HUB_CONDUIT_PEERSECRET"
+    : (
+      local.sm_mode && var.secret_manager != null
+      ? (var.secret_manager.peer_secret_key != null ? trimspace(var.secret_manager.peer_secret_key) : "SCION_SERVER_HUB_CONDUIT_PEERSECRET")
+      : "SCION_SERVER_HUB_CONDUIT_PEERSECRET"
+    )
   )
 
   # Plan-time-known hash of the rotation token (never hashes secret bytes).
@@ -214,3 +248,169 @@ resource "kubernetes_secret_v1" "peer" {
 # Automatic 60-day renewal is handled via early_renewal_hours = 1440 on both
 # leaf resources, and output "leaf_expiry_times" exposes validity_end_time for
 # external monitoring (design.md §3.5).
+
+# --- Secret Manager CSI mode (mode = "secret_manager") ---
+# Secret shells only — no google_secret_manager_secret_version resources are
+# created, so Terraform state never holds private key or peer secret bytes.
+
+resource "google_secret_manager_secret" "ca" {
+  count = local.sm_create && local.sm_hop_tls_enabled ? 1 : 0
+
+  project   = local.sm_project_id
+  secret_id = local.sm_ca_secret_id
+
+  replication {
+    dynamic "auto" {
+      for_each = length(local.sm_replication_locations) == 0 ? [1] : []
+      content {}
+    }
+
+    dynamic "user_managed" {
+      for_each = length(local.sm_replication_locations) > 0 ? [1] : []
+      content {
+        dynamic "replicas" {
+          for_each = local.sm_replication_locations
+          content {
+            location = replicas.value
+          }
+        }
+      }
+    }
+  }
+}
+
+resource "google_secret_manager_secret" "hub_tls" {
+  count = local.sm_create && local.sm_hop_tls_enabled ? 1 : 0
+
+  project   = local.sm_project_id
+  secret_id = local.sm_hub_tls_secret_id
+
+  replication {
+    dynamic "auto" {
+      for_each = length(local.sm_replication_locations) == 0 ? [1] : []
+      content {}
+    }
+
+    dynamic "user_managed" {
+      for_each = length(local.sm_replication_locations) > 0 ? [1] : []
+      content {
+        dynamic "replicas" {
+          for_each = local.sm_replication_locations
+          content {
+            location = replicas.value
+          }
+        }
+      }
+    }
+  }
+}
+
+resource "google_secret_manager_secret" "relay_tls" {
+  count = local.sm_create && local.sm_relay_tls_enabled ? 1 : 0
+
+  project   = local.sm_project_id
+  secret_id = local.sm_relay_tls_secret_id
+
+  replication {
+    dynamic "auto" {
+      for_each = length(local.sm_replication_locations) == 0 ? [1] : []
+      content {}
+    }
+
+    dynamic "user_managed" {
+      for_each = length(local.sm_replication_locations) > 0 ? [1] : []
+      content {
+        dynamic "replicas" {
+          for_each = local.sm_replication_locations
+          content {
+            location = replicas.value
+          }
+        }
+      }
+    }
+  }
+}
+
+resource "google_secret_manager_secret" "peer" {
+  count = local.sm_create && local.sm_peer_enabled ? 1 : 0
+
+  project   = local.sm_project_id
+  secret_id = local.sm_peer_secret_id
+
+  replication {
+    dynamic "auto" {
+      for_each = length(local.sm_replication_locations) == 0 ? [1] : []
+      content {}
+    }
+
+    dynamic "user_managed" {
+      for_each = length(local.sm_replication_locations) > 0 ? [1] : []
+      content {
+        dynamic "replicas" {
+          for_each = local.sm_replication_locations
+          content {
+            location = replicas.value
+          }
+        }
+      }
+    }
+  }
+}
+
+# Per-secret least-privilege IAM:
+#   Hub GSA   -> ca, tls-hub, peer only (never tls-relay)
+#   Relay GSA -> ca, tls-relay, peer only (never tls-hub)
+
+resource "google_secret_manager_secret_iam_member" "hub_reads_ca" {
+  count = local.sm_hop_tls_enabled ? 1 : 0
+
+  project   = local.sm_project_id
+  secret_id = local.sm_create ? google_secret_manager_secret.ca[0].secret_id : local.sm_ca_secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${local.sm_hub_sa_email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "hub_reads_hub_tls" {
+  count = local.sm_hop_tls_enabled ? 1 : 0
+
+  project   = local.sm_project_id
+  secret_id = local.sm_create ? google_secret_manager_secret.hub_tls[0].secret_id : local.sm_hub_tls_secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${local.sm_hub_sa_email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "hub_reads_peer" {
+  count = local.sm_peer_enabled ? 1 : 0
+
+  project   = local.sm_project_id
+  secret_id = local.sm_create ? google_secret_manager_secret.peer[0].secret_id : local.sm_peer_secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${local.sm_hub_sa_email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "relay_reads_ca" {
+  count = local.sm_relay_tls_enabled ? 1 : 0
+
+  project   = local.sm_project_id
+  secret_id = local.sm_create ? google_secret_manager_secret.ca[0].secret_id : local.sm_ca_secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${local.sm_relay_sa_email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "relay_reads_relay_tls" {
+  count = local.sm_relay_tls_enabled ? 1 : 0
+
+  project   = local.sm_project_id
+  secret_id = local.sm_create ? google_secret_manager_secret.relay_tls[0].secret_id : local.sm_relay_tls_secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${local.sm_relay_sa_email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "relay_reads_peer" {
+  count = local.sm_peer_enabled ? 1 : 0
+
+  project   = local.sm_project_id
+  secret_id = local.sm_create ? google_secret_manager_secret.peer[0].secret_id : local.sm_peer_secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${local.sm_relay_sa_email}"
+}

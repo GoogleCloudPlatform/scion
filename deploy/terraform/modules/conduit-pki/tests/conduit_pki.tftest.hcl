@@ -1,3 +1,4 @@
+mock_provider "google" {}
 mock_provider "kubernetes" {}
 mock_provider "random" {}
 mock_provider "tls" {}
@@ -334,5 +335,272 @@ run "reject_invalid_mode" {
 
   expect_failures = [
     var.mode,
+  ]
+}
+
+run "secret_manager_external_relay_creates_shells_and_least_privilege_iam" {
+  command = plan
+
+  variables {
+    mode               = "secret_manager"
+    enable_hop_tls     = true
+    enable_peer_secret = true
+    server_name        = "tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc"
+    secret_manager = {
+      project_id     = "example-project"
+      hub_sa_email   = "tfha-gke-h3-hub@example-project.iam.gserviceaccount.com"
+      relay_sa_email = "tfha-gke-h3-relay@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  # Zero key material or Kubernetes Secrets in Terraform state.
+  assert {
+    condition = (
+      length(tls_private_key.ca) == 0 &&
+      length(tls_self_signed_cert.ca) == 0 &&
+      length(tls_private_key.hub_leaf) == 0 &&
+      length(tls_cert_request.hub_leaf) == 0 &&
+      length(tls_locally_signed_cert.hub_leaf) == 0 &&
+      length(tls_private_key.relay_leaf) == 0 &&
+      length(tls_cert_request.relay_leaf) == 0 &&
+      length(tls_locally_signed_cert.relay_leaf) == 0 &&
+      length(random_password.peer) == 0 &&
+      length(kubernetes_secret_v1.hub_tls) == 0 &&
+      length(kubernetes_secret_v1.relay_tls) == 0 &&
+      length(kubernetes_secret_v1.peer) == 0
+    )
+    error_message = "secret_manager mode must create zero tls_*, random_password, or kubernetes_secret_v1 resources"
+  }
+
+  # Four Secret Manager shells with canonical <hub>-conduit-* names.
+  assert {
+    condition = (
+      length(google_secret_manager_secret.ca) == 1 &&
+      length(google_secret_manager_secret.hub_tls) == 1 &&
+      length(google_secret_manager_secret.relay_tls) == 1 &&
+      length(google_secret_manager_secret.peer) == 1 &&
+      google_secret_manager_secret.ca[0].secret_id == "tfha-gke-h3-conduit-ca" &&
+      google_secret_manager_secret.hub_tls[0].secret_id == "tfha-gke-h3-conduit-tls-hub" &&
+      google_secret_manager_secret.relay_tls[0].secret_id == "tfha-gke-h3-conduit-tls-relay" &&
+      google_secret_manager_secret.peer[0].secret_id == "tfha-gke-h3-conduit-peer"
+    )
+    error_message = "secret_manager mode must create the four <hub>-conduit-* secret shells"
+  }
+
+  # Hub GSA -> ca, tls-hub, peer only (never tls-relay).
+  assert {
+    condition = (
+      length(google_secret_manager_secret_iam_member.hub_reads_ca) == 1 &&
+      length(google_secret_manager_secret_iam_member.hub_reads_hub_tls) == 1 &&
+      length(google_secret_manager_secret_iam_member.hub_reads_peer) == 1 &&
+      google_secret_manager_secret_iam_member.hub_reads_ca[0].secret_id == "tfha-gke-h3-conduit-ca" &&
+      google_secret_manager_secret_iam_member.hub_reads_ca[0].role == "roles/secretmanager.secretAccessor" &&
+      google_secret_manager_secret_iam_member.hub_reads_ca[0].member == "serviceAccount:tfha-gke-h3-hub@example-project.iam.gserviceaccount.com" &&
+      google_secret_manager_secret_iam_member.hub_reads_hub_tls[0].secret_id == "tfha-gke-h3-conduit-tls-hub" &&
+      google_secret_manager_secret_iam_member.hub_reads_hub_tls[0].role == "roles/secretmanager.secretAccessor" &&
+      google_secret_manager_secret_iam_member.hub_reads_hub_tls[0].member == "serviceAccount:tfha-gke-h3-hub@example-project.iam.gserviceaccount.com" &&
+      google_secret_manager_secret_iam_member.hub_reads_peer[0].secret_id == "tfha-gke-h3-conduit-peer" &&
+      google_secret_manager_secret_iam_member.hub_reads_peer[0].role == "roles/secretmanager.secretAccessor" &&
+      google_secret_manager_secret_iam_member.hub_reads_peer[0].member == "serviceAccount:tfha-gke-h3-hub@example-project.iam.gserviceaccount.com"
+    )
+    error_message = "Hub GSA must receive roles/secretmanager.secretAccessor on ca, tls-hub, and peer only"
+  }
+
+  # Relay GSA -> ca, tls-relay, peer only (never tls-hub).
+  assert {
+    condition = (
+      length(google_secret_manager_secret_iam_member.relay_reads_ca) == 1 &&
+      length(google_secret_manager_secret_iam_member.relay_reads_relay_tls) == 1 &&
+      length(google_secret_manager_secret_iam_member.relay_reads_peer) == 1 &&
+      google_secret_manager_secret_iam_member.relay_reads_ca[0].secret_id == "tfha-gke-h3-conduit-ca" &&
+      google_secret_manager_secret_iam_member.relay_reads_ca[0].role == "roles/secretmanager.secretAccessor" &&
+      google_secret_manager_secret_iam_member.relay_reads_ca[0].member == "serviceAccount:tfha-gke-h3-relay@example-project.iam.gserviceaccount.com" &&
+      google_secret_manager_secret_iam_member.relay_reads_relay_tls[0].secret_id == "tfha-gke-h3-conduit-tls-relay" &&
+      google_secret_manager_secret_iam_member.relay_reads_relay_tls[0].role == "roles/secretmanager.secretAccessor" &&
+      google_secret_manager_secret_iam_member.relay_reads_relay_tls[0].member == "serviceAccount:tfha-gke-h3-relay@example-project.iam.gserviceaccount.com" &&
+      google_secret_manager_secret_iam_member.relay_reads_peer[0].secret_id == "tfha-gke-h3-conduit-peer" &&
+      google_secret_manager_secret_iam_member.relay_reads_peer[0].role == "roles/secretmanager.secretAccessor" &&
+      google_secret_manager_secret_iam_member.relay_reads_peer[0].member == "serviceAccount:tfha-gke-h3-relay@example-project.iam.gserviceaccount.com"
+    )
+    error_message = "Relay GSA must receive roles/secretmanager.secretAccessor on ca, tls-relay, and peer only"
+  }
+
+  assert {
+    condition = (
+      output.hub_tls_secret_name == null &&
+      output.relay_tls_secret_name == null &&
+      output.ca_secret_name == null &&
+      output.peer_secret_name == "tfha-gke-h3-conduit-peer" &&
+      output.peer_secret_key == "SCION_SERVER_HUB_CONDUIT_PEERSECRET" &&
+      output.peer_secret_checksum == sha256("v0") &&
+      output.secret_manager_secrets.ca_resource_name == "projects/example-project/secrets/tfha-gke-h3-conduit-ca/versions/latest" &&
+      output.secret_manager_secrets.hub_tls_resource_name == "projects/example-project/secrets/tfha-gke-h3-conduit-tls-hub/versions/latest" &&
+      output.secret_manager_secrets.relay_tls_resource_name == "projects/example-project/secrets/tfha-gke-h3-conduit-tls-relay/versions/latest" &&
+      output.secret_manager_secrets.peer_resource_name == "projects/example-project/secrets/tfha-gke-h3-conduit-peer/versions/latest"
+    )
+    error_message = "secret_manager outputs did not match expected CSI resource names and peer secret metadata"
+  }
+}
+
+run "secret_manager_reference_existing_shells_and_rotation" {
+  command = plan
+
+  variables {
+    mode                 = "secret_manager"
+    enable_hop_tls       = true
+    enable_peer_secret   = true
+    server_name          = "tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc"
+    peer_secret_rotation = "2026-12-13-csi-rot1"
+    secret_manager = {
+      project_id          = "example-project"
+      hub_sa_email        = "tfha-gke-h3-hub@example-project.iam.gserviceaccount.com"
+      relay_sa_email      = "tfha-gke-h3-relay@example-project.iam.gserviceaccount.com"
+      create_secrets      = false
+      ca_secret_id        = "custom-ca"
+      hub_tls_secret_id   = "custom-hub-tls"
+      relay_tls_secret_id = "custom-relay-tls"
+      peer_secret_id      = "custom-peer"
+      ca_version          = "2"
+      hub_tls_version     = "3"
+      relay_tls_version   = "4"
+      peer_version        = "5"
+    }
+  }
+
+  assert {
+    condition = (
+      length(google_secret_manager_secret.ca) == 0 &&
+      length(google_secret_manager_secret.hub_tls) == 0 &&
+      length(google_secret_manager_secret.relay_tls) == 0 &&
+      length(google_secret_manager_secret.peer) == 0
+    )
+    error_message = "create_secrets = false must not create Secret Manager secret shells"
+  }
+
+  assert {
+    condition = (
+      google_secret_manager_secret_iam_member.hub_reads_ca[0].secret_id == "custom-ca" &&
+      google_secret_manager_secret_iam_member.hub_reads_hub_tls[0].secret_id == "custom-hub-tls" &&
+      google_secret_manager_secret_iam_member.hub_reads_peer[0].secret_id == "custom-peer" &&
+      google_secret_manager_secret_iam_member.relay_reads_ca[0].secret_id == "custom-ca" &&
+      google_secret_manager_secret_iam_member.relay_reads_relay_tls[0].secret_id == "custom-relay-tls" &&
+      google_secret_manager_secret_iam_member.relay_reads_peer[0].secret_id == "custom-peer"
+    )
+    error_message = "IAM bindings must target the referenced custom secret IDs"
+  }
+
+  assert {
+    condition = (
+      output.peer_secret_checksum == sha256("2026-12-13-csi-rot1") &&
+      output.secret_manager_secrets.ca_resource_name == "projects/example-project/secrets/custom-ca/versions/2" &&
+      output.secret_manager_secrets.hub_tls_resource_name == "projects/example-project/secrets/custom-hub-tls/versions/3" &&
+      output.secret_manager_secrets.relay_tls_resource_name == "projects/example-project/secrets/custom-relay-tls/versions/4" &&
+      output.secret_manager_secrets.peer_resource_name == "projects/example-project/secrets/custom-peer/versions/5"
+    )
+    error_message = "rotation checksum and pinned CSI resource names must reflect inputs"
+  }
+}
+
+run "secret_manager_multi_replica_in_process_hub_only" {
+  command = plan
+
+  variables {
+    mode               = "secret_manager"
+    enable_hop_tls     = true
+    enable_peer_secret = false
+    server_name        = "tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc"
+    secret_manager = {
+      project_id   = "example-project"
+      hub_sa_email = "tfha-gke-h3-hub@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  assert {
+    condition = (
+      length(google_secret_manager_secret.ca) == 1 &&
+      length(google_secret_manager_secret.hub_tls) == 1 &&
+      length(google_secret_manager_secret.relay_tls) == 0 &&
+      length(google_secret_manager_secret.peer) == 0 &&
+      length(google_secret_manager_secret_iam_member.hub_reads_ca) == 1 &&
+      length(google_secret_manager_secret_iam_member.hub_reads_hub_tls) == 1 &&
+      length(google_secret_manager_secret_iam_member.hub_reads_peer) == 0 &&
+      length(google_secret_manager_secret_iam_member.relay_reads_ca) == 0 &&
+      length(google_secret_manager_secret_iam_member.relay_reads_relay_tls) == 0 &&
+      length(google_secret_manager_secret_iam_member.relay_reads_peer) == 0 &&
+      output.peer_secret_name == null &&
+      output.peer_secret_checksum == null &&
+      output.secret_manager_secrets.relay_tls_resource_name == null &&
+      output.secret_manager_secrets.peer_resource_name == null
+    )
+    error_message = "in_process multi-replica secret_manager mode must only create ca and hub_tls shells and Hub IAM bindings"
+  }
+}
+
+run "reject_secret_manager_missing_config" {
+  command = plan
+
+  variables {
+    mode               = "secret_manager"
+    enable_hop_tls     = true
+    enable_peer_secret = false
+    server_name        = "tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc"
+  }
+
+  expect_failures = [
+    var.secret_manager,
+  ]
+}
+
+run "reject_secret_manager_missing_relay_sa" {
+  command = plan
+
+  variables {
+    mode               = "secret_manager"
+    enable_hop_tls     = true
+    enable_peer_secret = true
+    server_name        = "tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc"
+    secret_manager = {
+      project_id   = "example-project"
+      hub_sa_email = "tfha-gke-h3-hub@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  expect_failures = [
+    var.secret_manager,
+  ]
+}
+
+run "reject_secret_manager_config_in_terraform_mode" {
+  command = plan
+
+  variables {
+    mode               = "terraform"
+    enable_hop_tls     = false
+    enable_peer_secret = false
+    secret_manager = {
+      project_id   = "example-project"
+      hub_sa_email = "tfha-gke-h3-hub@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  expect_failures = [
+    var.secret_manager,
+  ]
+}
+
+run "reject_existing_secrets_in_secret_manager_mode" {
+  command = plan
+
+  variables {
+    mode               = "secret_manager"
+    enable_hop_tls     = false
+    enable_peer_secret = false
+    existing_secrets = {
+      hub_tls_secret = "ext-hub-tls"
+    }
+  }
+
+  expect_failures = [
+    var.existing_secrets,
   ]
 }

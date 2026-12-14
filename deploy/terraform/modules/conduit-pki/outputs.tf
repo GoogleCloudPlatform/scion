@@ -34,14 +34,18 @@ output "ca_secret_name" {
 }
 
 output "peer_secret_name" {
-  description = "Name of the Kubernetes Secret holding the shared HMAC relay-peer secret, or null when external relay is disabled."
+  description = "Name of the Kubernetes Secret holding the shared HMAC relay-peer secret (including the namespace-local Secret projected by CSI secretObjects in secret_manager mode), or null when external relay is disabled."
   value = (
     local.peer_secret_enabled
     ? kubernetes_secret_v1.peer[0].metadata[0].name
     : (
       local.existing_mode && var.enable_peer_secret
       ? trimspace(var.existing_secrets.peer_secret)
-      : null
+      : (
+        local.sm_peer_enabled
+        ? local.peer_secret_name
+        : null
+      )
     )
   )
 }
@@ -77,4 +81,19 @@ output "leaf_expiry_times" {
     hub   = one(tls_locally_signed_cert.hub_leaf[*].validity_end_time)
     relay = one(tls_locally_signed_cert.relay_leaf[*].validity_end_time)
   }
+}
+
+output "secret_manager_secrets" {
+  description = "Secret Manager secret IDs and full CSI resource names (projects/<project>/secrets/<id>/versions/<ver>) when mode = \"secret_manager\", or null otherwise."
+  value = local.sm_hop_tls_enabled ? {
+    ca_secret_id        = local.sm_ca_secret_id
+    hub_tls_secret_id   = local.sm_hub_tls_secret_id
+    relay_tls_secret_id = local.sm_relay_tls_enabled ? local.sm_relay_tls_secret_id : null
+    peer_secret_id      = local.sm_peer_enabled ? local.sm_peer_secret_id : null
+
+    ca_resource_name        = "projects/${local.sm_project_id}/secrets/${local.sm_ca_secret_id}/versions/${local.sm_ca_version}"
+    hub_tls_resource_name   = "projects/${local.sm_project_id}/secrets/${local.sm_hub_tls_secret_id}/versions/${local.sm_hub_tls_version}"
+    relay_tls_resource_name = local.sm_relay_tls_enabled ? "projects/${local.sm_project_id}/secrets/${local.sm_relay_tls_secret_id}/versions/${local.sm_relay_tls_version}" : null
+    peer_resource_name      = local.sm_peer_enabled ? "projects/${local.sm_project_id}/secrets/${local.sm_peer_secret_id}/versions/${local.sm_peer_version}" : null
+  } : null
 }
