@@ -284,14 +284,14 @@ func TestIngress_SendTest_AllModes_MarkingDedupRateLimitAuditAndSecretCanary(t *
 	})
 
 	cases := []struct {
-		name           string
-		ep             *store.WebhookEndpoint
-		body           []byte
-		eventHdr       string
-		subjectHdr     string
-		wantType       string
-		wantDedupPref  string
-		wantSigMode    string
+		name          string
+		ep            *store.WebhookEndpoint
+		body          []byte
+		eventHdr      string
+		subjectHdr    string
+		wantType      string
+		wantDedupPref string
+		wantSigMode   string
 	}{
 		{
 			name:          "scion_v1",

@@ -79,8 +79,8 @@ var (
 	triggerWebhookTestSendType             string
 	triggerWebhookTestSendSubject          string
 	triggerWebhookTestSendYes              bool
-	triggerWebhookTestSendIsTTY            = util.IsTerminal
-	triggerWebhookTestSendStdin  io.Reader = os.Stdin
+	triggerWebhookTestSendIsTTY                      = util.IsTerminal
+	triggerWebhookTestSendStdin            io.Reader = os.Stdin
 )
 
 const triggerWebhookTestSendMaxPayloadFileBytes = 1024 * 1024
