@@ -25,6 +25,7 @@
  * page Endpoints, Rules, Events, and History tabs without modifying
  * `project-triggers.ts`.
  */
+import './agent-lifecycle/register.js';
 import './chat/register.js';
 import './github/register.js';
 import './jira/register.js';

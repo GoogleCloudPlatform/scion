@@ -52,11 +52,13 @@ import {
   type WebhookEndpoint,
 } from './types.js';
 import {
+  SOURCE_EXTENSIONS_CHANGED_EVENT,
   ensureExtensionLoaded,
   getEventColumns,
   getEventColumnsRegistration,
   getEventDetail,
   getRegisteredSourceKinds,
+  probeRegisteredSourceKinds,
   renderEventColumnCell,
   renderEventDetail,
   type EventColumnDef,
@@ -109,6 +111,10 @@ export class ScionTriggerEventList extends LitElement {
   private detailSeq = 0;
   private explainSeq = 0;
   private detailEventId = '';
+
+  private boundOnSourceExtensionsChanged = (): void => {
+    this.requestUpdate();
+  };
 
   static override styles = [
     resourceStyles,
@@ -221,10 +227,20 @@ export class ScionTriggerEventList extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener(SOURCE_EXTENSIONS_CHANGED_EVENT, this.boundOnSourceExtensionsChanged);
+    probeRegisteredSourceKinds();
     this.seedInitialFilter(true);
     if (this.projectId) {
       void this.loadEvents(false);
     }
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener(
+      SOURCE_EXTENSIONS_CHANGED_EVENT,
+      this.boundOnSourceExtensionsChanged
+    );
   }
 
   override willUpdate(changed: Map<string, unknown>): void {

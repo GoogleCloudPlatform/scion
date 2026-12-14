@@ -52,6 +52,7 @@ import {
   type WebhookEndpoint,
 } from './types.js';
 import {
+  SOURCE_EXTENSIONS_CHANGED_EVENT,
   ensureExtensionLoaded,
   getActionEditor,
   getCreateRedirectUrl,
@@ -59,6 +60,7 @@ import {
   getManagedRuleLink,
   getRegisteredSourceKinds,
   getSourceKind,
+  probeRegisteredSourceKinds,
   renderFormAuthoring,
   type FormAuthoringOutput,
   type ManagedRuleDetachConfig,
@@ -161,6 +163,10 @@ export class ScionTriggerList extends LitElement {
   private handledDeepLink = false;
   private dialectsRequestId = 0;
   private dialectsProjectId = '';
+
+  private boundOnSourceExtensionsChanged = (): void => {
+    this.requestUpdate();
+  };
 
   static override styles = [
     resourceStyles,
@@ -413,11 +419,21 @@ export class ScionTriggerList extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener(SOURCE_EXTENSIONS_CHANGED_EVENT, this.boundOnSourceExtensionsChanged);
+    probeRegisteredSourceKinds();
     if (this.projectId) {
       void this.loadTriggers();
       void this.loadDialects();
     }
     this.maybeOpenPendingCreate();
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener(
+      SOURCE_EXTENSIONS_CHANGED_EVENT,
+      this.boundOnSourceExtensionsChanged
+    );
   }
 
   override updated(changed: Map<string, unknown>): void {
@@ -1308,6 +1324,10 @@ export class ScionTriggerList extends LitElement {
     if (source.kind === 'webhook') {
       const found = this.endpoints.find((ep) => ep.id === source.id);
       if (found) return `webhook: ${found.name}`;
+    }
+    const reg = getSourceKind(source.kind);
+    if (reg?.formatSourceLabel) {
+      return reg.formatSourceLabel(source);
     }
     return `${source.kind}: ${source.id}`;
   }

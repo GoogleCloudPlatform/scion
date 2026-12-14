@@ -784,6 +784,7 @@ describe('scion-trigger-match-trace', () => {
       'agent_not_allowed',
       'initiator_not_authorized',
       'source_kind_disabled',
+      'self_cause',
     ] as const;
 
     for (const o of goOutcomes) {
