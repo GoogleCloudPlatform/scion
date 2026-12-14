@@ -77,6 +77,58 @@ func startFakeRelayServer(t *testing.T, relayInstanceID string) *httptest.Server
 	return srv
 }
 
+type controllableFakeRelay struct {
+	URL          string
+	dials        atomic.Int32
+	secondDialCh chan struct{}
+	secondOnce   sync.Once
+	mu           sync.Mutex
+	firstConn    *websocket.Conn
+}
+
+func (r *controllableFakeRelay) closeFirstSession() {
+	r.mu.Lock()
+	c := r.firstConn
+	r.mu.Unlock()
+	if c != nil {
+		_ = c.Close()
+	}
+}
+
+func startControllableFakeRelayServer(t *testing.T, relayInstanceID string) *controllableFakeRelay {
+	t.Helper()
+	relay := &controllableFakeRelay{secondDialCh: make(chan struct{})}
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/conduit" {
+			http.NotFound(w, r)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		n := relay.dials.Add(1)
+		if n == 1 {
+			relay.mu.Lock()
+			relay.firstConn = conn
+			relay.mu.Unlock()
+		} else if n >= 2 {
+			relay.secondOnce.Do(func() { close(relay.secondDialCh) })
+		}
+		tr := ws.New(conn, ws.Options{})
+		s, err := conduit.Accept(r.Context(), tr, conduit.Config{Clock: clock.Real()}, fakeRelayAdmitter{relayID: relayInstanceID})
+		if err != nil {
+			_ = conn.Close()
+			return
+		}
+		<-s.(conduit.LocalSession).Done()
+	}))
+	t.Cleanup(srv.Close)
+	relay.URL = srv.URL
+	return relay
+}
+
 // TestWorkloadJSONEchoesAllParameters verifies that every L6 workload parameter
 // is echoed in the JSON report's workload object.
 func TestWorkloadJSONEchoesAllParameters(t *testing.T) {

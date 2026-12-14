@@ -365,30 +365,32 @@ type Report struct {
 	} `json:"memory"`
 
 	Drain struct {
-		Expected                  bool     `json:"expected"`
-		Count4503                 int64    `json:"count_4503"`
-		RelayRestartCount         int64    `json:"relay_restart_4503"`
-		OtherCount                int64    `json:"other_4503"`
-		Reasons                   []string `json:"reasons,omitempty"`
-		OtherReasons              []string `json:"other_reasons,omitempty"`
-		TriggerTo4503MinMS        float64  `json:"trigger_to_4503_min_ms,omitempty"`
-		TriggerTo4503MaxMS        float64  `json:"trigger_to_4503_max_ms,omitempty"`
-		DeadlineMS                int64    `json:"deadline_ms,omitempty"`
-		DeadlineEvaluated         bool     `json:"deadline_evaluated"`
-		AcceptedStreamAttempted   bool     `json:"accepted_stream_attempted"`
-		AcceptedStreamEstablished bool     `json:"accepted_stream_established"`
-		AcceptedStreamFinished    bool     `json:"accepted_stream_finished"`
-		AcceptedStreamRelay       string   `json:"accepted_stream_relay,omitempty"`
-		AcceptedStreamErr         string   `json:"accepted_stream_err,omitempty"`
-		RefuseAttempted           bool     `json:"refuse_new_streams_attempted"`
-		RefuseObserved            bool     `json:"refuse_new_streams_observed"`
-		RefuseAgentID             string   `json:"refuse_new_streams_agent_id,omitempty"`
-		RefuseDetail              string   `json:"refuse_new_streams_detail,omitempty"`
-		DrainedUpstreamMismatch   string   `json:"drained_upstream_mismatch,omitempty"`
-		PostDrainWork             int64    `json:"post_drain_work_succeeded"`
-		ReplacementWork           int64    `json:"post_drain_replacement_work"`
-		ReplacementEvaluated      bool     `json:"replacement_evaluated"`
-		Reconnects                int64    `json:"session_reconnections"`
+		Expected                   bool     `json:"expected"`
+		Count4503                  int64    `json:"count_4503"`
+		RelayRestartCount          int64    `json:"relay_restart_4503"`
+		OtherCount                 int64    `json:"other_4503"`
+		Reasons                    []string `json:"reasons,omitempty"`
+		OtherReasons               []string `json:"other_reasons,omitempty"`
+		TriggerTo4503MinMS         float64  `json:"trigger_to_4503_min_ms,omitempty"`
+		TriggerTo4503MaxMS         float64  `json:"trigger_to_4503_max_ms,omitempty"`
+		DeadlineMS                 int64    `json:"deadline_ms,omitempty"`
+		DeadlineEvaluated          bool     `json:"deadline_evaluated"`
+		AcceptedStreamAttempted    bool     `json:"accepted_stream_attempted"`
+		AcceptedStreamEstablished  bool     `json:"accepted_stream_established"`
+		AcceptedStreamFinished     bool     `json:"accepted_stream_finished"`
+		AcceptedStreamRelay        string   `json:"accepted_stream_relay,omitempty"`
+		AcceptedStreamErr          string   `json:"accepted_stream_err,omitempty"`
+		RefuseAttempted            bool     `json:"refuse_new_streams_attempted"`
+		RefuseObserved             bool     `json:"refuse_new_streams_observed"`
+		RefuseAgentID              string   `json:"refuse_new_streams_agent_id,omitempty"`
+		RefuseDetail               string   `json:"refuse_new_streams_detail,omitempty"`
+		RefuseDrainedUpstreamDials int      `json:"refuse_new_streams_drained_upstream_dials,omitempty"`
+		RefuseOtherErrorAttempts   int      `json:"refuse_new_streams_other_error_attempts,omitempty"`
+		DrainedUpstreamMismatch    string   `json:"drained_upstream_mismatch,omitempty"`
+		PostDrainWork              int64    `json:"post_drain_work_succeeded"`
+		ReplacementWork            int64    `json:"post_drain_replacement_work"`
+		ReplacementEvaluated       bool     `json:"replacement_evaluated"`
+		Reconnects                 int64    `json:"session_reconnections"`
 	} `json:"drain"`
 
 	PGCheck struct {
@@ -724,6 +726,8 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 	r.Drain.RefuseObserved = res.DrainRefuseObserved
 	r.Drain.RefuseAgentID = res.DrainRefuseAgentID
 	r.Drain.RefuseDetail = res.DrainRefuseDetail
+	r.Drain.RefuseDrainedUpstreamDials = res.DrainRefuseDrainedUpstreamDials
+	r.Drain.RefuseOtherErrorAttempts = res.DrainRefuseOtherErrorAttempts
 	r.Drain.DrainedUpstreamMismatch = res.DrainedUpstreamMismatch
 	r.Drain.PostDrainWork = res.PostDrainWorkSucceeded
 	r.Drain.ReplacementWork = res.PostDrainReplacementWork
