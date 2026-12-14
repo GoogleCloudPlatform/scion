@@ -457,9 +457,19 @@ A trigger the Hub paused with status reason `repeated_errors` had 5 consecutive 
 
 A `fired` outcome resets the consecutive count once the event finishes with no `failed` or `refused` sibling. `expired` and `skipped` outcomes, per-event refusals (bot sender, stale replay), and Hub-reaped fires do not count; trigger-health refusals (author authority, source association, target standing) do count. Each pause emits one content-free notice via the trigger's notification sinks (user notice and, if configured, notify agent) regardless of `--notify-on`, rate-limited to at most one notice per sink per UTC hour bucket (`--notify-user=false` suppresses only the user sink). Resuming the trigger or saving a content edit clears `consecutiveErrorCount` and `consecutiveErrorSince`; a status-only pause preserves them for diagnostics.
 
-## Why Didn't My Rule Fire?
+## Why Didn't My Trigger Fire?
 
 Webhook events are recorded at ingress even when no trigger matches. Fire history (`scion trigger history`) shows only rules that matched or recorded a `skipped` fire (such as `rule uncertain`, `rule evaluation failed`, `rule budget exhausted`, `rule no longer compiles`, or `rule compile budget exhausted`); a silent non-match leaves **no** fire history row (non-matches are not `skipped`).
+
+No-match event traces require the `hub.trigger_no_match_trace` [experiment](/scion/reference/experiments/) (server layer, off by default; requires `hub.triggers`). When it is off, no summary is persisted at dispatch time, `noMatch` is omitted from `GET /api/v1/projects/{id}/trigger-events/{eventId}`, and `scion trigger event get` output is unchanged.
+
+When a received event matches no trigger, `scion trigger event get <event-id>` (and `noMatch` on `GET /api/v1/projects/{id}/trigger-events/{eventId}`) shows a content-free "Why nothing fired" summary of up to 5 evaluated candidate triggers—their ID, evaluated revision, rejection reason, and first failing rule element—retained for 7 days and sampled beyond 60 summaries per 10 minutes per source.
+
+- **CLI output (`scion trigger event get <event-id>`):** prints a `Why nothing fired:` block listing the evaluated candidate count (noting `(showing top N)` when truncated), each candidate's `<trigger-id> (rev <revision>): <reason>` and optional `[element #<index> <class> (<reason>)]` for the first non-passing `match.rules` element, a sampled notice when rate-limited, and the hidden-candidate count for agent callers. Pass `--json` to inspect the raw `noMatch` object.
+- **API shape (`GET /api/v1/projects/{id}/trigger-events/{eventId}`):** returns `noMatch` only for events processed with `matchCount == 0` and at least one evaluated candidate (matched events already record `rule_trace` on their fire history rows). The JSON v1 object carries `v`, `evaluated`, optional `truncated`, optional `sampled`, optional `candidates` (up to 5 entries ordered by closeness to firing — `element_false` before post-type stops, source exclusions, and `types` mismatches — capped at 2 KiB, dropping `rejected_by` then tail candidates if needed), and read-side `hiddenCount`.
+- **Content-free by construction:** summaries contain only trigger IDs, evaluated revisions, closed-set outcomes/reasons, `types.match`, and first-rejecting element index/class/reason. They **never** contain trigger names, subject or attribute values, payload content, rule expression text, or evaluation provenance.
+- **Retention and sampling:** summaries are stored on the `trigger_events` row and inherit the 7-day trigger history purge (`HistoryRetention`). Full summaries are rate-limited in-process to 60 per 10 minutes per source per Hub replica; beyond that limit, a sampled event still records `evaluated` (the count of candidates considered) with `sampled: true` and no candidate list.
+- **Agent visibility:** human callers with read access to the event see all retained candidates in the project. Agent callers see only candidates for triggers they may read (triggers the agent holds, plus triggers targeting the agent when `hub.triggers_target_agent_read` is enabled); any other candidates are omitted and reported in `hiddenCount`.
 
 To debug why an event did not fire a rule:
 
@@ -467,8 +477,6 @@ To debug why an event did not fire a rule:
 2. **Check `event.type` against `--type`:** sending `X-Scion-Event: deploy` sets `event.type` to `webhook.deploy`, which a default `webhook.received` rule does **not** match.
 3. **Check `event.subject`:** for webhook events, `event.subject` is stored prefixed as `webhook:<endpoint-id>/<subject>`, while the raw header or routing-hint value is in `event.attributes.subject`.
 4. **Preview template rendering** against the stored event with `scion trigger render <trigger-id-or-name> --event <event-id>`, or click the **Preview render** (eye) icon on the rule's row in the **Rules** tab, which renders against the latest event received on the trigger's source.
-
-Visibility into non-matching rule evaluations is tracked in `ptone/scion#9780`.
 
 ## Web UI
 
