@@ -143,8 +143,5 @@ func (svc Service) TestSendWebhookEndpoint(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	apierr.WriteJSON(w, http.StatusAccepted, trigger.IngressAcceptedResponse{
-		EventID: res.EventID,
-		Status:  res.Status,
-	})
+	apierr.WriteJSON(w, http.StatusAccepted, trigger.IngressAcceptedResponse(res))
 }

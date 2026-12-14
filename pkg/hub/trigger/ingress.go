@@ -712,10 +712,7 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteError(w, dErr.Status, dErr.Code, dErr.Message, nil)
 		return
 	}
-	apierr.WriteJSON(w, http.StatusAccepted, IngressAcceptedResponse{
-		EventID: res.EventID,
-		Status:  res.Status,
-	})
+	apierr.WriteJSON(w, http.StatusAccepted, IngressAcceptedResponse(res))
 }
 
 // Deliver executes steps 3–10 of the webhook ingress pipeline: endpoint lookup,

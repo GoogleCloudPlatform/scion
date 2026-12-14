@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -83,8 +84,10 @@ func TestWebhookEndpointTestSend_AuthzMatrix(t *testing.T) {
 
 	// Cross-project endpoint lookup -> 404.
 	t.Run("cross_project_404", func(t *testing.T) {
-		rec := doRequestWithIdentity(t, f.srv, f.ownerAuth, http.MethodPost,
+		req := authoredRequest(t, f.ownerAuth, http.MethodPost,
 			"/api/v1/projects/"+f.otherProjID+"/webhook-endpoints/"+epUnbound.ID+"/test-send", confirmBody)
+		rec := httptest.NewRecorder()
+		f.srv.handleWebhookEndpoints(rec, req, f.otherProjID, epUnbound.ID+"/test-send")
 		assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	})
 
@@ -235,8 +238,7 @@ func TestWebhookEndpointTestSend_EndToEnd_AllModes(t *testing.T) {
 			require.NotEmpty(t, accepted.EventID)
 
 			// GET /trigger-events/{id} shows attributes.test="true", test_by, remote_ip="internal".
-			evRec := doRequestWithIdentity(t, f.srv, f.ownerAuth, http.MethodGet,
-				"/api/v1/projects/"+f.projectID+"/trigger-events/"+accepted.EventID, nil)
+			evRec := f.doTriggerEvents(t, f.ownerAuth, accepted.EventID, http.MethodGet, nil)
 			require.Equal(t, http.StatusOK, evRec.Code, evRec.Body.String())
 			if tc.secret != "" {
 				assert.NotContains(t, evRec.Body.String(), tc.secret, "signing secret must never appear in stored event")
@@ -254,8 +256,7 @@ func TestWebhookEndpointTestSend_EndToEnd_AllModes(t *testing.T) {
 	// GET /trigger-fires and GET /triggers/{id}/history (R8).
 	t.Run("real_fire_and_test_badge_hydration", func(t *testing.T) {
 		require.Eventually(t, func() bool {
-			rec := doRequestWithIdentity(t, f.srv, f.ownerAuth, http.MethodGet,
-				"/api/v1/projects/"+f.projectID+"/trigger-fires?triggerId="+trResp.ID, nil)
+			rec := f.doTriggerFires(t, f.ownerAuth, "?triggerId="+trResp.ID, http.MethodGet, nil)
 			if rec.Code != http.StatusOK {
 				return false
 			}
@@ -266,8 +267,7 @@ func TestWebhookEndpointTestSend_EndToEnd_AllModes(t *testing.T) {
 			return len(firesResp.Fires) > 0
 		}, 5*time.Second, 50*time.Millisecond, "expected real fire row from test-send event")
 
-		firesRec := doRequestWithIdentity(t, f.srv, f.ownerAuth, http.MethodGet,
-			"/api/v1/projects/"+f.projectID+"/trigger-fires?triggerId="+trResp.ID, nil)
+		firesRec := f.doTriggerFires(t, f.ownerAuth, "?triggerId="+trResp.ID, http.MethodGet, nil)
 		require.Equal(t, http.StatusOK, firesRec.Code)
 		var firesResp ListTriggerFiresResponse
 		require.NoError(t, json.Unmarshal(firesRec.Body.Bytes(), &firesResp))
