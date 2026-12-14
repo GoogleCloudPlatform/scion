@@ -177,6 +177,35 @@ describe('agent_lifecycle trigger source registration (hub-gated)', () => {
     ]);
   });
 
+  it('deduplicates concurrent probes and re-probes after the first probe settles', async () => {
+    let resolveFirstFetch!: (res: Response) => void;
+    const firstFetchPromise = new Promise<Response>((resolve) => {
+      resolveFirstFetch = resolve;
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockReturnValueOnce(firstFetchPromise)
+      .mockResolvedValueOnce(jsonResponse(LIFECYCLE_PRESET_CATALOG));
+
+    const probeA = probeAgentLifecycleAvailability();
+    const probeB = probeAgentLifecycleAvailability();
+    expect(probeB).toBe(probeA);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    resolveFirstFetch(jsonResponse([]));
+    const [resA, resB] = await Promise.all([probeA, probeB]);
+    expect(resA).toEqual([]);
+    expect(resB).toEqual([]);
+    expect(isAgentLifecycleAvailable()).toBe(false);
+
+    const resAfter = await probeAgentLifecycleAvailability();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(isAgentLifecycleAvailable()).toBe(true);
+    expect(resAfter.map((p) => p.id)).toEqual(AGENT_LIFECYCLE_PRESET_IDS);
+    expect(getCachedAgentLifecyclePresets()?.map((p) => p.id)).toEqual(AGENT_LIFECYCLE_PRESET_IDS);
+  });
+
   it('appears in scion-trigger-list source picker ONLY when hub catalog returns presets', async () => {
     // 1. Hub returns empty catalog -> option absent
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {

@@ -82,13 +82,14 @@ export function probeAgentLifecycleAvailability(): Promise<AgentLifecycleTrigger
     return [...nextPresets];
   })();
 
-  inflightProbe = p.finally(() => {
-    if (inflightProbe === p) {
+  const tracked: Promise<AgentLifecycleTriggerPresetSchema[]> = p.finally(() => {
+    if (inflightProbe === tracked) {
       inflightProbe = null;
     }
   });
+  inflightProbe = tracked;
 
-  return inflightProbe;
+  return tracked;
 }
 
 /**
