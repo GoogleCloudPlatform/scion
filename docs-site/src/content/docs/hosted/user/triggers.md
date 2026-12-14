@@ -158,7 +158,7 @@ Your verified JSON request body lives under **`event.payload.<path>`**—**not**
 
 A trigger filters incoming events in two stages:
 
-1. **Event type prefilter (`--type`)** — repeatable glob/literal patterns against `event.type` (defaults to `webhook.received` for `--webhook` triggers; required for `--github` triggers).
+1. **Event type prefilter (`--type`)** — repeatable glob/literal patterns against `event.type` (defaults to `webhook.received` for `--webhook` triggers and `chat.message.text` for `--chat` triggers; required for `--github` and other source kinds).
 2. **Ordered match list (`--where` / `--where-file`)** — an optional ordered list of 1–8 **rule elements** (`match.rules`), each up to 4,096 bytes (16 KiB encoded list total).
 
 ### Ordered mixed-dialect `where` list
