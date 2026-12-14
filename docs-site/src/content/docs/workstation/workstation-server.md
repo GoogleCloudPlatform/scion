@@ -61,17 +61,37 @@ Because it runs as a background daemon, you can manage its lifecycle using:
 
 ### Starting at login
 
-`scion server install` prints a service file that runs the server in the foreground under your service manager: a systemd user unit on Linux, a launchd agent on macOS.
+To install, inspect, or remove a user-level background service (`systemd --user` on Linux or a `launchd` LaunchAgent on macOS, written with mode `0600`), use the `scripts/workstation-service/scion-service.sh` management script from the repository:
+
+```bash
+# Install, enable at login, and start immediately
+./scripts/workstation-service/scion-service.sh install
+
+# Check service file and service manager status
+./scripts/workstation-service/scion-service.sh status
+
+# Preview the rendered unit or plist without modifying disk
+./scripts/workstation-service/scion-service.sh print
+
+# Stop, disable/unload, and remove the service file
+./scripts/workstation-service/scion-service.sh uninstall
+```
+
+On Linux machines where the service should stay running after you log out, enable user lingering once with `loginctl enable-linger "$USER"`. See `scripts/workstation-service/README.md` for mode, port, `--env-file`, `--log-dir`, and `--arg` options.
+
+If you prefer to generate and install the service file manually without the script, `scion server install` prints a unit or plist to stdout:
 
 ```bash
 # Linux (systemd user service)
 scion server install > ~/.config/systemd/user/scion-server.service
+chmod 600 ~/.config/systemd/user/scion-server.service
 systemctl --user daemon-reload
-systemctl --user enable --now scion-server
+systemctl --user enable --now scion-server.service
 
 # macOS (launchd user agent)
 scion server install > ~/Library/LaunchAgents/io.scion.server.plist
-launchctl load ~/Library/LaunchAgents/io.scion.server.plist
+chmod 600 ~/Library/LaunchAgents/io.scion.server.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.scion.server.plist
 ```
 
 ### Foreground
