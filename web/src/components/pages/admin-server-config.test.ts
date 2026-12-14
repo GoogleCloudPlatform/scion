@@ -6315,6 +6315,12 @@ describe('scion-page-admin-server-config', () => {
       'server.storage.provider': { clear: (el) => (el.storageProvider = ''), expected: '' },
       'server.storage.bucket': { clear: (el) => (el.storageBucket = ''), expected: '' },
       'server.storage.local_path': { clear: (el) => (el.storageLocalPath = ''), expected: '' },
+      'server.storage.region': { clear: (el) => (el.storageRegion = ''), expected: '' },
+      'server.storage.endpoint': { clear: (el) => (el.storageEndpoint = ''), expected: '' },
+      'server.storage.force_path_style': {
+        clear: (el) => (el.storageForcePathStyle = false),
+        expected: false,
+      },
       'server.secrets.backend': { clear: (el) => (el.secretsBackend = ''), expected: '' },
       'server.secrets.gcp_project_id': {
         clear: (el) => (el.secretsGCPProjectId = ''),
@@ -7945,5 +7951,47 @@ describe('GitHub App moved out of Server Config (M2.1)', () => {
       expect(server?.github_app).toBeUndefined();
       element.remove();
     }
+  });
+});
+
+describe('S3 storage provider fields', () => {
+  let element: ScionPageAdminServerConfig;
+
+  afterEach(() => {
+    element?.remove();
+    vi.restoreAllMocks();
+  });
+
+  it('renders Region, Endpoint, and Force Path Style inputs only when provider is s3', async () => {
+    const config = makeBaseConfig();
+    (config.server as Record<string, unknown>).storage = {
+      provider: 's3',
+      bucket: 'scion-s3',
+      region: 'us-west-2',
+      endpoint: 'https://minio.internal:9000',
+      force_path_style: true,
+    };
+
+    element = await createComponent(createFetchHandler(config));
+    const el = element as unknown as Record<string, unknown>;
+    el.activeCategory = 'data';
+    await element.updateComplete;
+
+    const regionInput = query(element, 'sl-input.storage-region');
+    const endpointInput = query(element, 'sl-input.storage-endpoint');
+    const fpsSwitch = query(element, 'sl-switch.storage-force-path-style');
+    expect(regionInput).not.toBeNull();
+    expect(endpointInput).not.toBeNull();
+    expect(fpsSwitch).not.toBeNull();
+    expect(regionInput!.getAttribute('value')).toBe('us-west-2');
+    expect(endpointInput!.getAttribute('value')).toBe('https://minio.internal:9000');
+    expect(fpsSwitch!.hasAttribute('checked')).toBe(true);
+
+    // Switching away from s3 hides the S3-specific inputs
+    el.storageProvider = 'gcs';
+    await element.updateComplete;
+    expect(query(element, 'sl-input.storage-region')).toBeNull();
+    expect(query(element, 'sl-input.storage-endpoint')).toBeNull();
+    expect(query(element, 'sl-switch.storage-force-path-style')).toBeNull();
   });
 });
