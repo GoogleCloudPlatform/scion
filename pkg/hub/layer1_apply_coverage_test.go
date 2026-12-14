@@ -408,7 +408,7 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 			observe: func(_ *Server, o *OperationalSettings) any { return o.OffloadThresholdRunes() }},
 		"experiments": {section: "experiments", doc: `{"overrides":{"web.fixture_flag":true}}`,
 			observe: func(_ *Server, o *OperationalSettings) any { return o.ExperimentsSnapshot().Overrides }},
-		"artifacts": {section: "artifacts", doc: `{"enabled":false}`,
+		"artifacts": {section: "artifacts", doc: `{"max_files":42}`,
 			observe: func(_ *Server, o *OperationalSettings) any { return o.Artifacts() }},
 		"profiling": {section: "profiling", doc: `{"readiness_marks":true}`,
 			observe: func(_ *Server, o *OperationalSettings) any { return o.ReadinessMarks() }},
