@@ -49,10 +49,14 @@ publicUrl: ""
 trustedProxies: []
 
 # Conduit relay graceful shutdown budget (server.hub.conduit.shutdown_grace).
-# --role relay sets relayShutdownTimeout = shutdown_grace + 10s, so the chart
-# enforces terminationGracePeriodSeconds >= shutdownGraceSeconds + 15 (>= 5s margin).
+# --role relay sets relayShutdownTimeout = shutdown_grace + 10s, and the
+# container lifecycle.preStop hook sleeps preStopSleepSeconds inside
+# terminationGracePeriodSeconds before SIGTERM is sent, so the chart enforces
+# terminationGracePeriodSeconds >= shutdownGraceSeconds + preStopSleepSeconds + 15
+# (>= 5s margin before SIGKILL). Set preStopSleepSeconds to 0 to omit the hook.
 shutdownGraceSeconds: 25
 terminationGracePeriodSeconds: 45
+preStopSleepSeconds: 5
 
 # Optional Conduit session lifetime cap in seconds (server.hub.conduit.lifetime_cap).
 # Set to 0 or null to use the binary default (3500s).

@@ -248,15 +248,27 @@ variable "shutdown_grace_seconds" {
   }
 }
 
+variable "pre_stop_sleep_seconds" {
+  description = "Seconds the relay container lifecycle.preStop hook sleeps before SIGTERM (0 disables the hook)."
+  type        = number
+  default     = 5
+  nullable    = false
+
+  validation {
+    condition     = var.pre_stop_sleep_seconds >= 0 && floor(var.pre_stop_sleep_seconds) == var.pre_stop_sleep_seconds
+    error_message = "pre_stop_sleep_seconds must be an integer >= 0."
+  }
+}
+
 variable "termination_grace_period_seconds" {
-  description = "Kubernetes pod terminationGracePeriodSeconds (must be >= shutdown_grace_seconds + 15)."
+  description = "Kubernetes pod terminationGracePeriodSeconds (must be >= shutdown_grace_seconds + pre_stop_sleep_seconds + 15)."
   type        = number
   default     = 45
   nullable    = false
 
   validation {
-    condition     = var.termination_grace_period_seconds >= var.shutdown_grace_seconds + 15
-    error_message = "termination_grace_period_seconds must be >= shutdown_grace_seconds + 15 (>= 5s margin above relayShutdownTimeout = grace + 10s)."
+    condition     = var.termination_grace_period_seconds >= var.shutdown_grace_seconds + var.pre_stop_sleep_seconds + 15
+    error_message = "termination_grace_period_seconds must be >= shutdown_grace_seconds + pre_stop_sleep_seconds + 15 (>= 5s margin above preStop sleep plus relayShutdownTimeout = grace + 10s)."
   }
 }
 

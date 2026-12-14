@@ -505,7 +505,7 @@ func TestShutdownBudget_LameDuckBounds(t *testing.T) {
 			wantEff:   0,
 			wantClamp: 8750 * time.Millisecond,
 		},
-		// G = 35s (Helm default for terminationGracePeriodSeconds=45): S = 33s, httpDrainEnd = 24.75s, clamp = 23.75s
+		// G = 35s (45s terminationGracePeriodSeconds with preStopSleepSeconds=0; default with 5s preStop is 30s): S = 33s, httpDrainEnd = 24.75s, clamp = 23.75s
 		{
 			name:      "G=35s unset lame_duck defaults to 6s",
 			budget:    serverShutdownBudget{grace: 35 * time.Second, set: true},

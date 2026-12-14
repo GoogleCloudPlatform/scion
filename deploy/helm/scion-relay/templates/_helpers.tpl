@@ -282,6 +282,24 @@ unverified
 {{- end -}}
 {{- end }}
 
+{{- define "scion-relay.preStopSleepSeconds" -}}
+{{- $raw := index .Values "preStopSleepSeconds" -}}
+{{- $secs := 5 -}}
+{{- if and (hasKey .Values "preStopSleepSeconds") (not (kindIs "invalid" $raw)) -}}
+{{- if not (or (kindIs "int" $raw) (kindIs "int64" $raw) (kindIs "float64" $raw)) -}}
+{{- fail "preStopSleepSeconds must be a non-negative integer." -}}
+{{- end -}}
+{{- if ne (float64 (int $raw)) (float64 $raw) -}}
+{{- fail "preStopSleepSeconds must be a non-negative integer." -}}
+{{- end -}}
+{{- $secs = int $raw -}}
+{{- end -}}
+{{- if lt $secs 0 -}}
+{{- fail (printf "preStopSleepSeconds is %d; it must be >= 0." $secs) -}}
+{{- end -}}
+{{- $secs -}}
+{{- end }}
+
 {{/*
 Core render guards for scion-relay (design.md §3.2).
 */}}
@@ -388,11 +406,19 @@ Core render guards for scion-relay (design.md §3.2).
 {{- end -}}
 {{- $grace := int .Values.shutdownGraceSeconds -}}
 {{- $tgps := int .Values.terminationGracePeriodSeconds -}}
+{{- $preStop := int (include "scion-relay.preStopSleepSeconds" .) -}}
 {{- if lt $grace 1 -}}
 {{- fail (printf "shutdownGraceSeconds is %d; it must be >= 1." $grace) -}}
 {{- end -}}
-{{- if lt $tgps (add $grace 15) -}}
-{{- fail (printf "terminationGracePeriodSeconds (%d) must be >= shutdownGraceSeconds + 15 (%d) so --role relay (relayShutdownTimeout = shutdown_grace + 10s) retains at least a 5s margin before SIGKILL." $tgps (add $grace 15)) -}}
+{{- if lt $tgps 1 -}}
+{{- fail (printf "terminationGracePeriodSeconds is %d; it must be >= 1." $tgps) -}}
+{{- end -}}
+{{- if ge $preStop $tgps -}}
+{{- fail (printf "preStopSleepSeconds (%d) must be strictly less than terminationGracePeriodSeconds (%d) so the container receives SIGTERM before SIGKILL." $preStop $tgps) -}}
+{{- end -}}
+{{- $postPreStop := sub $tgps $preStop -}}
+{{- if or (lt $postPreStop 16) (gt $grace (sub $postPreStop 15)) -}}
+{{- fail (printf "terminationGracePeriodSeconds (%d) must be >= shutdownGraceSeconds (%d) + preStopSleepSeconds (%d) + 15 so --role relay (relayShutdownTimeout = shutdown_grace + 10s, after preStopSleepSeconds = %ds) retains at least a 5s margin before SIGKILL." $tgps $grace $preStop $preStop) -}}
 {{- end -}}
 {{- include "scion-relay.assertPorts" . -}}
 {{- include "scion-relay.assertExtraEnv" . -}}

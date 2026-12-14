@@ -40,10 +40,13 @@ and it is the default conduit relay instance ID. If `hub.extraEnv` already sets
 
 The hub pod runs the Hub and the Runtime Broker in one process. The chart sets the
 pod's `terminationGracePeriodSeconds` to 45 (`hub.terminationGracePeriodSeconds`)
-instead of the Kubernetes default of 30, and renders `server.hub.conduit.shutdown_grace`
-with a 10-second margin (`35s` by default, clamped to `1s` when
-`terminationGracePeriodSeconds` is 10 or less) so the whole-process shutdown budget
-fits inside the pod grace period (respecting an explicit override in `config.extra` or
+instead of the Kubernetes default of 30, adds a `lifecycle.preStop` delay of 5
+seconds (`hub.preStopSleepSeconds`, set to `0` to disable) so Kubernetes endpoint
+removal propagates before `SIGTERM` flips HTTP handlers to `503`, and renders
+`server.hub.conduit.shutdown_grace` from the remaining post-`preStop` window with a
+10-second margin (`30s` at the defaults `45` and `5`, clamped to `1s` when the
+remaining window is 10 or less) so the whole-process shutdown budget fits inside the
+pod grace period (respecting an explicit override in `config.extra` or
 `SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE` in `hub.extraEnv`). On shutdown the broker
 spends up to 10 seconds ending the agent launches in progress, and the extra time lets
 the rest of the shutdown finish before the pod is killed. See

@@ -98,6 +98,7 @@ config.existingSecret.
 {{- $nfsWs := include "scion-hub.nfsWorkspace" . | fromYaml }}
 {{- /* conduit.internalTls, validated, or empty when disabled. */}}
 {{- $relayTls := include "scion-hub.relayTls" . | fromYaml }}
+{{- $hubPreStopSecs := int (include "scion-hub.hubPreStopSleepSeconds" .) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -504,6 +505,14 @@ spec:
             periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
             failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
             timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+          {{- end }}
+          {{- if gt $hubPreStopSecs 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sleep
+                  - {{ printf "%d" $hubPreStopSecs | quote }}
           {{- end }}
           securityContext:
             {{- /*

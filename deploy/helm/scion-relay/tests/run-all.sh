@@ -108,6 +108,64 @@ else
   fail "shutdown_grace or terminationGracePeriodSeconds mismatch"
 fi
 
+lifecycle_block() {
+  awk '
+    /^          lifecycle:$/ { p=1; print; next }
+    p && /^          [^ ]/ { p=0 }
+    p { print }
+  ' "$1"
+}
+
+if lifecycle_block "${TF_OUT}" | grep -qE '^            preStop:$' \
+   && lifecycle_block "${TF_OUT}" | grep -qE '^                  - /bin/sleep$' \
+   && lifecycle_block "${TF_OUT}" | grep -qE '^                  - "5"$'; then
+  pass "default lifecycle.preStop hook sleeps 5s"
+else
+  fail "default lifecycle.preStop hook missing or mismatched"
+fi
+
+PRESTOP_ZERO_OUT="${TMP_DIR}/render-prestop-zero.yaml"
+if helm template ci-prestop-zero "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set preStopSleepSeconds=0 \
+     --namespace ci-test >"${PRESTOP_ZERO_OUT}" \
+   && kubeconform -strict -summary "${PRESTOP_ZERO_OUT}" \
+   && ! grep -q 'lifecycle:' "${PRESTOP_ZERO_OUT}" \
+   && ! grep -q 'preStop:' "${PRESTOP_ZERO_OUT}"; then
+  pass "preStopSleepSeconds=0 omits lifecycle.preStop hook"
+else
+  fail "preStopSleepSeconds=0 did not omit lifecycle.preStop hook cleanly"
+fi
+
+PRESTOP_NULL_OUT="${TMP_DIR}/render-prestop-null.yaml"
+if helm template ci-prestop-null "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set preStopSleepSeconds=null \
+     --namespace ci-test >"${PRESTOP_NULL_OUT}" \
+   && kubeconform -strict -summary "${PRESTOP_NULL_OUT}" \
+   && lifecycle_block "${PRESTOP_NULL_OUT}" | grep -qE '^            preStop:$' \
+   && lifecycle_block "${PRESTOP_NULL_OUT}" | grep -qE '^                  - /bin/sleep$' \
+   && lifecycle_block "${PRESTOP_NULL_OUT}" | grep -qE '^                  - "5"$'; then
+  pass "preStopSleepSeconds=null falls back to default 5s preStop hook"
+else
+  fail "preStopSleepSeconds=null did not fall back to default 5s preStop hook"
+fi
+
+PRESTOP_CUSTOM_OUT="${TMP_DIR}/render-prestop-custom.yaml"
+if helm template ci-prestop-custom "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set preStopSleepSeconds=10 \
+     --set terminationGracePeriodSeconds=50 \
+     --namespace ci-test >"${PRESTOP_CUSTOM_OUT}" \
+   && kubeconform -strict -summary "${PRESTOP_CUSTOM_OUT}" \
+   && lifecycle_block "${PRESTOP_CUSTOM_OUT}" | grep -qE '^            preStop:$' \
+   && lifecycle_block "${PRESTOP_CUSTOM_OUT}" | grep -qE '^                  - /bin/sleep$' \
+   && lifecycle_block "${PRESTOP_CUSTOM_OUT}" | grep -qE '^                  - "10"$'; then
+  pass "custom preStopSleepSeconds=10 with terminationGracePeriodSeconds=50 renders cleanly"
+else
+  fail "custom preStopSleepSeconds=10 failed to render"
+fi
+
 if grep -q 'metrics_enabled: true' "${TF_OUT}" && grep -q 'gcp_project_id: example-project' "${TF_OUT}"; then
   pass "observability.metrics_enabled and gcp_project_id rendered in settings.yaml"
 else
@@ -309,7 +367,16 @@ expect_fail "guard 5b: cloudsql.enabled != true" "cloudsql.enabled" --set clouds
 expect_fail "guard 6a: iam auth with non-empty password" "database.password" --set database.auth=iam --set database.password=oops
 expect_fail "guard 6b: password auth with empty password" "database.password" --set database.auth=password --set database.password=""
 expect_fail "guard 7: replicaCount < 1" "replicaCount" --set replicaCount=0
-expect_fail "guard 8: TGPS < shutdownGraceSeconds + 15" "terminationGracePeriodSeconds" --set shutdownGraceSeconds=35 --set terminationGracePeriodSeconds=45
+expect_fail "guard 8: TGPS < shutdownGraceSeconds + preStopSleepSeconds + 15" "terminationGracePeriodSeconds" --set shutdownGraceSeconds=35 --set terminationGracePeriodSeconds=45
+expect_fail "guard 8b: TGPS < shutdownGraceSeconds + preStopSleepSeconds + 15 (preStop boundary)" "terminationGracePeriodSeconds" --set shutdownGraceSeconds=26 --set terminationGracePeriodSeconds=45 --set preStopSleepSeconds=5
+expect_fail "guard 8c: negative preStopSleepSeconds rejected by schema" "preStopSleepSeconds|greater than or equal to 0|>= 0" --set preStopSleepSeconds=-1
+expect_fail "guard 8d: negative preStopSleepSeconds rejected by template guard" "preStopSleepSeconds" --skip-schema-validation --set preStopSleepSeconds=-1
+printf 'preStopSleepSeconds: -0.5\n' >"${TMP_DIR}/prestop-neg-frac.yaml"
+expect_fail "guard 8e: negative fractional preStopSleepSeconds rejected by template guard" "preStopSleepSeconds must be a non-negative integer" --skip-schema-validation -f "${TMP_DIR}/prestop-neg-frac.yaml"
+printf 'preStopSleepSeconds: 5.5\n' >"${TMP_DIR}/prestop-pos-frac.yaml"
+expect_fail "guard 8f: positive fractional preStopSleepSeconds rejected by template guard" "preStopSleepSeconds must be a non-negative integer" --skip-schema-validation -f "${TMP_DIR}/prestop-pos-frac.yaml"
+expect_fail "guard 8g: int64-overflowing preStopSleepSeconds rejected without wrap bypass" "must be strictly less than terminationGracePeriodSeconds" --set preStopSleepSeconds=9223372036854775800
+expect_fail "guard 8h: int64-overflowing shutdownGraceSeconds rejected without wrap bypass" "terminationGracePeriodSeconds" --set shutdownGraceSeconds=9223372036854775800
 expect_fail "guard 9: port collision (port == internalTls.port)" "claimed by both" --set port=9443 --set internalTls.port=9443
 expect_fail "guard 10a: credential leak in podAnnotations" "credential|private key|token" --set podAnnotations.my_password=abc
 expect_fail "guard 10b: reserved SCION_SERVER_SESSION_SECRET in extraEnv" "extraEnv may not set" --set 'extraEnv[0].name=SCION_SERVER_SESSION_SECRET' --set 'extraEnv[0].value=x'
