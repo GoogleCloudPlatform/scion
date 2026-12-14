@@ -106,7 +106,7 @@ type UpdateWebhookEndpointRequest struct {
 }
 
 // handleWebhookEndpoints routes requests under
-// /api/v1/projects/{projectId}/webhook-endpoints[/{id}[/rotate-secret]].
+// /api/v1/projects/{projectId}/webhook-endpoints[/{id}[/rotate-secret|/test-send]].
 func (s *Server) handleWebhookEndpoints(w http.ResponseWriter, r *http.Request, projectID, endpointPath string) {
 	s.requireExperiment(experiments.Triggers, func(w http.ResponseWriter, r *http.Request) {
 		identity := GetIdentityFromContext(r.Context())
@@ -143,7 +143,7 @@ func (s *Server) handleWebhookEndpoints(w http.ResponseWriter, r *http.Request, 
 			}
 		} else {
 			if idPart, actionPart, hasSlash := strings.Cut(endpointPath, "/"); hasSlash {
-				if actionPart != "rotate-secret" || idPart == "" || strings.Contains(actionPart, "/") {
+				if (actionPart != "rotate-secret" && actionPart != "test-send") || idPart == "" || strings.Contains(actionPart, "/") {
 					NotFound(w, "Webhook endpoint action")
 					return
 				}
@@ -153,7 +153,11 @@ func (s *Server) handleWebhookEndpoints(w http.ResponseWriter, r *http.Request, 
 				}
 				endpointID = idPart
 				subAction = actionPart
-				authzAction = ActionUpdate
+				if actionPart == "test-send" {
+					authzAction = ActionSend
+				} else {
+					authzAction = ActionUpdate
+				}
 			} else {
 				endpointID = endpointPath
 				switch r.Method {
@@ -181,13 +185,22 @@ func (s *Server) handleWebhookEndpoints(w http.ResponseWriter, r *http.Request, 
 		//                                             disable-only PATCH reduces authority
 		//                                             and stays at project:read)
 		// Reads (GET list/get) and DELETE (reduces authority) stay at project:read.
-		if (authoring || subAction == "rotate-secret") && !checkAgentAuthoringFloor(w, r) {
+		if (authoring || subAction == "rotate-secret" || subAction == "test-send") && !checkAgentAuthoringFloor(w, r) {
 			return
 		}
 		if authoring && !authorizeDeferredAuthoringCredential(w, r) {
 			return
 		}
-		if !s.authorizeWebhookEndpointAccess(w, r, projectID, authzAction) {
+		if subAction == "test-send" && identity.Type() == "agent" {
+			// For ActionSend, agent access is row-scoped (owner, bound, or
+			// allowProjectAgents) and decided after loading the endpoint in
+			// TestSendWebhookEndpoint. Enforce agent standing up front so
+			// suspended/stopped agents always receive 403 before lookup.
+			if s.agentStanding(r.Context(), identity.ID()) != nil {
+				writeForbidden(w, "")
+				return
+			}
+		} else if !s.authorizeWebhookEndpointAccess(w, r, projectID, authzAction) {
 			return
 		}
 
@@ -202,6 +215,10 @@ func (s *Server) handleWebhookEndpoints(w http.ResponseWriter, r *http.Request, 
 		}
 		if subAction == "rotate-secret" {
 			s.rotateWebhookEndpointSecret(w, r, projectID, endpointID)
+			return
+		}
+		if subAction == "test-send" {
+			s.triggerSvc().TestSendWebhookEndpoint(w, r, projectID, endpointID)
 			return
 		}
 		switch r.Method {

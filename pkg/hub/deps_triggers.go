@@ -213,6 +213,24 @@ func (d triggerDeps) WebhookEndpointAccessDecision(ctx context.Context, projectI
 	return d.s.webhookEndpointAccessDecision(ctx, projectID, action, ep).allowed
 }
 
+func (d triggerDeps) AuthorizeWebhookEndpointRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, ep *store.WebhookEndpoint) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.authorizeWebhookEndpointRow(w, r, projectID, action, ep)
+}
+
+func (d triggerDeps) SendWebhookTest(ctx context.Context, req trigger.TestSendRequest) (trigger.DeliverResult, *trigger.DeliverError) {
+	if d.s == nil || d.s.webhookIngress == nil {
+		return trigger.DeliverResult{}, &trigger.DeliverError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    ErrCodeUnavailable,
+			Message: "webhook ingress is not available",
+		}
+	}
+	return d.s.webhookIngress.SendTest(ctx, req)
+}
+
 func (d triggerDeps) NewTriggerRevealer(ctx context.Context) TriggerRevealer {
 	if d.s == nil || d.s.store == nil {
 		return noOpTriggerRevealer{}

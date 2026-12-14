@@ -1001,6 +1001,22 @@ func (d *fakeDeps) ResolveTriggerWebhookSource(w http.ResponseWriter, r *http.Re
 	return ep, true
 }
 
+func (d *fakeDeps) AuthorizeWebhookEndpointRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, ep *store.WebhookEndpoint) bool {
+	if !d.WebhookEndpointAccessDecision(r.Context(), projectID, action, ep) {
+		apierr.Forbidden(w)
+		return false
+	}
+	return true
+}
+
+func (d *fakeDeps) SendWebhookTest(_ context.Context, _ trigger.TestSendRequest) (trigger.DeliverResult, *trigger.DeliverError) {
+	return trigger.DeliverResult{}, &trigger.DeliverError{
+		Status:  http.StatusServiceUnavailable,
+		Code:    apierr.ErrCodeUnavailable,
+		Message: "webhook ingress is not available",
+	}
+}
+
 func (d *fakeDeps) AuthorizeTriggerNotifyAuthoring(http.ResponseWriter, *http.Request, string, string, *TriggerNotifySpec) (*store.TriggerNotifyPolicy, bool) {
 	return nil, true
 }

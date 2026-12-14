@@ -103,6 +103,7 @@
 - [webhookendpoint.update](#webhookendpointupdate) — Update a webhook endpoint's description, status (active/disabled), agent binding, auth mode, signature mode, allowProjectAgents, rate limits, body limit, or replay window. Agent callers may update only endpoints they own (and cannot modify agent binding via PATCH); bound non-owner agents receive 403 and unrelated agents receive 404. Refuses with 409 if the change would drop replay protection while active replay-protected triggers depend on the endpoint
 - [webhookendpoint.rotatesecret](#webhookendpointrotatesecret) — Rotate a webhook endpoint's HMAC signing secret, writing version n+1 before bumping secret_version and keeping version n valid for a 24h grace window. Returns the new secret once. Agent callers may rotate only endpoints they own
 - [webhookendpoint.send](#webhookendpointsend) — Send an authenticated webhook event to a hub_token-mode endpoint on POST /api/v1/hooks/{id}. Handler-internal entry point: the route itself stays exempt for the anonymous HMAC posture via isWebhookIngressRequest, while requests carrying a credential are validated by UnifiedAuthMiddleware and authorized here via webhookEndpointAccessDecision(send)
+- [webhookendpoint.testsend](#webhookendpointtestsend) — Send a hub-signed (or hub_token-authenticated) live test webhook event in-process through the real webhook ingress verifier, marked with attributes.test=true, test_by, remote_ip=internal, and a test-<uuid> delivery ID. Requires confirm:true and the webhook_endpoint.send decision
 - [webhookendpoint.delete](#webhookendpointdelete) — Delete a webhook endpoint, removing its hub-scoped internal signing secret rows and pausing dependent triggers with status_reason=source_deleted. An agent caller targeting another principal's endpoint receives the same 404 as not-found
 - [trigger.list](#triggerlist) — List triggers, trigger events, or trigger fires in a project. Agent callers see only triggers they hold, fires of triggers they hold, and events received on endpoints they own or fired by triggers they hold (scope=caller)
 - [trigger.read](#triggerread) — Read a trigger definition, a trigger's fire history, a trigger event, or the project's admitted trigger match-rule dialects. An agent caller reading an event it neither received on its own endpoint nor fired through a trigger it holds receives the same 404 as not-found
@@ -4569,6 +4570,40 @@
 ### Tests
 
 - `pkg/hub:TestWebhookIngress_HubTokenAuthMatrix`
+
+---
+
+## webhookendpoint.testsend
+
+**Domain:** webhookendpoint
+
+**Description:** Send a hub-signed (or hub_token-authenticated) live test webhook event in-process through the real webhook ingress verifier, marked with attributes.test=true, test_by, remote_ip=internal, and a test-<uuid> delivery ID. Requires confirm:true and the webhook_endpoint.send decision
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{projectId}/webhook-endpoints/{id}/test-send` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
+
+**Base Permission:** `webhook_endpoint.send`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `create-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestWebhookEndpointTestSend_AuthzMatrix`
+- `pkg/hub:TestWebhookEndpointTestSend_EndToEnd_AllModes`
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
 
 ---
 

@@ -267,6 +267,10 @@ type Deps interface {
 	StampTrigger(ctx context.Context, tx store.Store, tr *store.Trigger) error
 	WriteFixtureRootError(w http.ResponseWriter, err error) bool
 	CheckTriggerExecCapsInTx(ctx context.Context, tx store.Store, projectID string, newActions []store.TriggerAction, excludeTriggerID string) error
+
+	// --- Webhook endpoint live test send (ptone/scion#9790 P-C) ---
+	AuthorizeWebhookEndpointRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, ep *store.WebhookEndpoint) bool
+	SendWebhookTest(ctx context.Context, req trigger.TestSendRequest) (trigger.DeliverResult, *trigger.DeliverError)
 }
 
 // Service holds trigger HTTP and authoring handlers decoupled from
