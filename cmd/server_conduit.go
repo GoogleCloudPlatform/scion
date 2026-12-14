@@ -534,12 +534,38 @@ const (
 	conduitDefaultOffNoAtRestKey            = "no_at_rest_key"
 	conduitDefaultOffCloudRunInProcessRelay = "cloudrun_inprocess_relay"
 	conduitDefaultOffAdvertiseHost          = "advertise_host"
+	conduitDefaultOffNoInternalListener     = "no_internal_listener"
 	conduitDefaultOffCommandBus             = "command_bus"
 )
 
-// conduitDefaultOffReason returns the first unmet hosted HA prerequisite
-// (A-i through A-iv) when hosted HA cannot run Conduit, or "" when all
-// prerequisites hold.
+// conduitInProcessListenerAddressable reports whether an in-process hosted HA
+// relay has a statically valid, addressable internal listener configuration so
+// startConduitRelay will not deterministically fail on listener transport or
+// empty-endpoint self-check.
+func conduitInProcessListenerAddressable(c config.HubConduitConfig, podIP string) bool {
+	listen := strings.TrimSpace(c.InternalListen)
+	if listen == "" {
+		return false
+	}
+	if config.CheckRelayInternalListen("server.hub.conduit.internal_listen", listen, c.InternalTLS()) != nil {
+		return false
+	}
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return false
+	}
+	if strings.TrimSpace(c.InternalAdvertise) == "" {
+		if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+			if strings.TrimSpace(podIP) == "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// conduitDefaultOffReason returns the first unmet hosted HA prerequisite when
+// hosted HA cannot run Conduit, or "" when all prerequisites hold.
 func conduitDefaultOffReason(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEndpoint string, commandBusStarted bool) string {
 	if !hubSrv.ConduitGrantRingShared() {
 		return conduitDefaultOffNoAtRestKey
@@ -549,6 +575,9 @@ func conduitDefaultOffReason(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEn
 	}
 	if checkConduitAdvertiseHost(cfg.Hub.Conduit.InternalAdvertise, hubEndpoint) != nil {
 		return conduitDefaultOffAdvertiseHost
+	}
+	if !cfg.Hub.Conduit.ExternalRelay() && !conduitInProcessListenerAddressable(cfg.Hub.Conduit, os.Getenv("POD_IP")) {
+		return conduitDefaultOffNoInternalListener
 	}
 	if strings.EqualFold(cfg.Database.Driver, "postgres") && !commandBusStarted {
 		return conduitDefaultOffCommandBus
