@@ -44,9 +44,9 @@ type memDB struct {
 	triggerFires []memTriggerFire
 
 	// Fault injection.
-	failInsert     error
-	failQueue      error
-	failComplete   error
+	failInsert      error
+	failQueue       error
+	failComplete    error
 	failLatestFire  error
 	latestFireCalls int
 }

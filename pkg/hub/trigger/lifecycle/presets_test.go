@@ -72,12 +72,12 @@ func TestLifecyclePresets_Catalog(t *testing.T) {
 
 func TestLifecyclePresets_Compile(t *testing.T) {
 	cases := []struct {
-		name      string
-		preset    string
-		fields    map[string]any
-		wantType  string
-		wantExpr  string
-		wantForm  map[string]any
+		name     string
+		preset   string
+		fields   map[string]any
+		wantType string
+		wantExpr string
+		wantForm map[string]any
 	}{
 		{
 			name:     "stalled no filters",
