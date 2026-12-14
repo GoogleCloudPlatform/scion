@@ -27,7 +27,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
@@ -36,13 +35,13 @@ import (
 
 const testPinDigestClaude = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-func setImageDigestPinningExperiment(t *testing.T, ops *opsettings.Store, on bool) {
+func setImageDigestPinningExperiment(t *testing.T, ops *OperationalSettings, on bool) {
 	t.Helper()
 	doc := `{"overrides":{"` + experiments.ImageDigestPinning + `":false}}`
 	if on {
 		doc = `{"overrides":{"` + experiments.ImageDigestPinning + `":true}}`
 	}
-	_, err := ops.Save(context.Background(), opsettings.SectionExperiments, json.RawMessage(doc), "test")
+	_, err := ops.Update(context.Background(), "experiments", json.RawMessage(doc), "test", ops.SectionRevision("experiments"), "managed")
 	require.NoError(t, err)
 }
 
