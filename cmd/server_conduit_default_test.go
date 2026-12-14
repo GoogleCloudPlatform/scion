@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay/relaytest"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	scionplugin "github.com/GoogleCloudPlatform/scion/pkg/plugin"
@@ -113,6 +114,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 	})
 
 	t.Run("b1_hosted_HA_all_prerequisites_met_is_on", func(t *testing.T) {
+		tlsFiles := relaytest.NewHopTLSFiles(t, "relay.internal")
 		tests := []struct {
 			name           string
 			kService       string
@@ -122,6 +124,9 @@ func TestConduitDeploymentDefault(t *testing.T) {
 			haFlag         bool
 			relayMode      string
 			internalListen string
+			tlsCertFile    string
+			tlsKeyFile     string
+			tlsCAFile      string
 			advertise      string
 			busStarted     bool
 			wantExtCall    bool
@@ -131,6 +136,17 @@ func TestConduitDeploymentDefault(t *testing.T) {
 				driver:         "postgres",
 				haFlag:         true,
 				internalListen: "127.0.0.1:9810",
+				advertise:      "https://10.0.0.2:9810",
+				busStarted:     true,
+			},
+			{
+				name:           "postgres_inprocess_relay_valid_tls_files",
+				driver:         "postgres",
+				haFlag:         true,
+				internalListen: "0.0.0.0:9810",
+				tlsCertFile:    tlsFiles.CertFile,
+				tlsKeyFile:     tlsFiles.KeyFile,
+				tlsCAFile:      tlsFiles.CAFile,
 				advertise:      "https://10.0.0.2:9810",
 				busStarted:     true,
 			},
@@ -183,6 +199,9 @@ func TestConduitDeploymentDefault(t *testing.T) {
 				cfg.Auth.Mode = tt.authMode
 				cfg.Hub.Conduit.RelayMode = tt.relayMode
 				cfg.Hub.Conduit.InternalListen = tt.internalListen
+				cfg.Hub.Conduit.InternalTLSCertFile = tt.tlsCertFile
+				cfg.Hub.Conduit.InternalTLSKeyFile = tt.tlsKeyFile
+				cfg.Hub.Conduit.InternalTLSCAFile = tt.tlsCAFile
 				cfg.Hub.Conduit.InternalAdvertise = tt.advertise
 				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{SharedSigningSecret: signingSecret}, "")
 
@@ -336,6 +355,17 @@ func TestConduitDeploymentDefault(t *testing.T) {
 				tlsKeyFile:     "/nonexistent/key.pem",
 				busStarted:     true,
 				wantReason:     conduitDefaultOffNoInternalListener,
+			},
+			{
+				name:           "internal_tls_unloadable_cert_key",
+				sc:             hub.ServerConfig{SharedSigningSecret: signingSecret},
+				driver:         "postgres",
+				internalListen: "0.0.0.0:9810",
+				tlsCertFile:    "/nonexistent/cert.pem",
+				tlsKeyFile:     "/nonexistent/key.pem",
+				advertise:      "https://10.0.0.2:9810",
+				busStarted:     true,
+				wantReason:     conduitDefaultOffInternalTLS,
 			},
 			{
 				name:           "command_bus",

@@ -535,33 +535,53 @@ const (
 	conduitDefaultOffCloudRunInProcessRelay = "cloudrun_inprocess_relay"
 	conduitDefaultOffAdvertiseHost          = "advertise_host"
 	conduitDefaultOffNoInternalListener     = "no_internal_listener"
+	conduitDefaultOffInternalTLS            = "internal_tls"
 	conduitDefaultOffCommandBus             = "command_bus"
 )
 
-// conduitInProcessListenerAddressable reports whether an in-process hosted HA
+// checkConduitInProcessListenerAddressable checks that an in-process hosted HA
 // relay has a statically valid, addressable internal listener configuration so
 // startConduitRelay will not deterministically fail on listener transport or
 // empty-endpoint self-check.
-func conduitInProcessListenerAddressable(c config.HubConduitConfig, podIP string) bool {
+func checkConduitInProcessListenerAddressable(c config.HubConduitConfig, podIP string) error {
 	listen := strings.TrimSpace(c.InternalListen)
 	if listen == "" {
-		return false
+		return errors.New("server.hub.conduit.internal_listen is required for an in-process relay in hosted HA")
 	}
-	if config.CheckRelayInternalListen("server.hub.conduit.internal_listen", listen, c.InternalTLS()) != nil {
-		return false
+	if err := config.CheckRelayInternalListen("server.hub.conduit.internal_listen", listen, c.InternalTLS()); err != nil {
+		return err
 	}
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil {
-		return false
+		return fmt.Errorf("invalid server.hub.conduit.internal_listen %q: %w", listen, err)
 	}
 	if strings.TrimSpace(c.InternalAdvertise) == "" {
 		if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
 			if strings.TrimSpace(podIP) == "" {
-				return false
+				return errors.New("server.hub.conduit.internal_listen uses an unspecified host without internal_advertise or POD_IP")
 			}
 		}
 	}
-	return true
+	return nil
+}
+
+// prepareConduitInProcessRelay is the shared pre-start validation choke point
+// for in-process Conduit relays, called by both conduitDefaultOffReason
+// (hosted HA readiness) and startConduitRelay (which reuses the loaded hop TLS
+// configs so readiness and startup cannot drift). Inherently dynamic runtime
+// checks (socket bind, GCE metadata/peer-auth lookup, and the
+// owner-addressability self-check) remain runtime-only.
+func prepareConduitInProcessRelay(c config.HubConduitConfig, podIP string, requireHA bool) (hopServerTLS, hopClientTLS *tls.Config, offReason string, err error) {
+	if requireHA {
+		if err := checkConduitInProcessListenerAddressable(c, podIP); err != nil {
+			return nil, nil, conduitDefaultOffNoInternalListener, err
+		}
+	}
+	hopServerTLS, hopClientTLS, err = conduitHopTLS(c)
+	if err != nil {
+		return nil, nil, conduitDefaultOffInternalTLS, err
+	}
+	return hopServerTLS, hopClientTLS, "", nil
 }
 
 // conduitDefaultOffReason returns the first unmet hosted HA prerequisite when
@@ -576,8 +596,10 @@ func conduitDefaultOffReason(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEn
 	if checkConduitAdvertiseHost(cfg.Hub.Conduit.InternalAdvertise, hubEndpoint) != nil {
 		return conduitDefaultOffAdvertiseHost
 	}
-	if !cfg.Hub.Conduit.ExternalRelay() && !conduitInProcessListenerAddressable(cfg.Hub.Conduit, os.Getenv("POD_IP")) {
-		return conduitDefaultOffNoInternalListener
+	if !cfg.Hub.Conduit.ExternalRelay() {
+		if _, _, reason, err := prepareConduitInProcessRelay(cfg.Hub.Conduit, os.Getenv("POD_IP"), true); err != nil {
+			return reason
+		}
 	}
 	if strings.EqualFold(cfg.Database.Driver, "postgres") && !commandBusStarted {
 		return conduitDefaultOffCommandBus
@@ -725,7 +747,7 @@ func startConduitRelay(ctx context.Context, cfg *config.GlobalConfig, hubSrv *hu
 		slog.Info("Conduit relay: internal relay API not served on this node (server.hub.conduit.internal_listen is unset); requests to other relays are refused")
 	}
 
-	hopServerTLS, hopClientTLS, err := conduitHopTLS(cfg.Hub.Conduit)
+	hopServerTLS, hopClientTLS, _, err := prepareConduitInProcessRelay(cfg.Hub.Conduit, os.Getenv("POD_IP"), requireHA)
 	if err != nil {
 		return err
 	}

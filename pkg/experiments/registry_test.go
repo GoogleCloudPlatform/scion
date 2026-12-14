@@ -447,6 +447,7 @@ func TestConduitExperimentRegistered(t *testing.T) {
 		"hosted HA",
 		"HA prerequisites",
 		"internal listener",
+		"internal TLS",
 	} {
 		if !strings.Contains(e.Description, want) {
 			t.Fatalf("description must mention %q: %q", want, e.Description)
