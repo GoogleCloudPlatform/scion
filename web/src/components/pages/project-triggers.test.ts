@@ -1331,4 +1331,150 @@ describe('scion-page-project-triggers', () => {
     expect(rulesPanel?.hasAttribute('active')).toBe(true);
     el.remove();
   });
+
+  it('hides the Proposals tab when rule-proposals returns 404 (experiment off) and leaves page identical to 4-tab layout', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=proposals');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/rule-proposals')) {
+          return Promise.resolve(jsonResponse({ error: { code: 'not_found' } }, 404));
+        }
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-events')) {
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('sl-tab-group')).toBeTruthy();
+      expect(
+        el.shadowRoot?.querySelector('sl-tab-panel[name="endpoints"]')?.hasAttribute('active')
+      ).toBe(true);
+    });
+    await el.updateComplete;
+
+    const tabs = Array.from(el.shadowRoot?.querySelectorAll('sl-tab') ?? []).map((t) =>
+      t.getAttribute('panel')
+    );
+    expect(tabs).toEqual(['endpoints', 'rules', 'events', 'history']);
+    expect(el.shadowRoot?.querySelector('sl-tab-panel[name="proposals"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('scion-rule-proposal-list')).toBeNull();
+    expect(el.shadowRoot?.textContent ?? '').not.toContain('hub.rule_proposals');
+  });
+
+  it('hides the Proposals tab when rule-proposals returns 403 (user lacks trigger.create)', async () => {
+    setServerFlags({ 'hub.triggers': true });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/rule-proposals')) {
+          return Promise.resolve(jsonResponse({ error: { code: 'forbidden' } }, 403));
+        }
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-events')) {
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 30));
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('sl-tab[panel="proposals"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('scion-rule-proposal-list')).toBeNull();
+  });
+
+  it('shows the Proposals tab when rule-proposals returns 200 and refreshes Rules on approval', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=proposals');
+
+    let triggersFetchCount = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/rule-proposals')) {
+          return Promise.resolve(jsonResponse({ proposals: [], totalCount: 0 }));
+        }
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/triggers')) {
+          triggersFetchCount++;
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-events')) {
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('sl-tab[panel="proposals"]')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('scion-rule-proposal-list')).toBeTruthy();
+    });
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot?.querySelector('sl-tab-panel[name="proposals"]')?.hasAttribute('active')
+    ).toBe(true);
+    expect(el.shadowRoot?.textContent ?? '').not.toContain('hub.rule_proposals');
+
+    const beforeCount = triggersFetchCount;
+    const proposalList = el.shadowRoot?.querySelector('scion-rule-proposal-list') as HTMLElement;
+    proposalList.dispatchEvent(
+      new CustomEvent('proposal-decided', {
+        detail: { proposalId: 'prop-1', choice: 'approve' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(triggersFetchCount).toBeGreaterThan(beforeCount);
+    });
+  });
 });

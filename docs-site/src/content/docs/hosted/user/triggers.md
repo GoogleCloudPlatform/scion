@@ -487,6 +487,8 @@ When `hub.triggers` is enabled, each project displays a **Triggers** button in i
 - **Events** — browse received events filtered by endpoint, status, or time; inspect attributes, headers, `external_payload` (with download for overflow bodies), and resulting fires. When an event carries a no-match trace, its detail dialog shows a **Why nothing fired** block as evaluated at delivery time alongside an **Explain against current rules** button.
 - **History** — project-wide fire history (`GET .../trigger-fires`) filtered by trigger, status, or time, linking to the event, created agent, or `waiting` deadline (`wait_until`); notify agent-sink rows appear as `notification (agent sink)` with no event link.
 
+When `hub.rule_proposals` is also enabled, users holding `trigger.create` see a **Proposals** tab to filter and inspect rule proposals (including before/after diff summaries) and approve or reject pending proposals.
+
 Hub administrators can also inspect durable queue health (`durableQueues`) on the Admin Scheduler page.
 
 ## Trigger Presets

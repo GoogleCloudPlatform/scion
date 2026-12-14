@@ -714,3 +714,82 @@ export function fireStatusBadgeVariant(
       return 'neutral';
   }
 }
+
+export const RULE_PROPOSAL_STATUSES = [
+  'pending',
+  'approved',
+  'rejected',
+  'withdrawn',
+  'stale',
+  'expired',
+] as const;
+
+export type RuleProposalStatus = (typeof RULE_PROPOSAL_STATUSES)[number];
+
+export interface RuleProposalDiffView {
+  targetName?: string;
+  targetStatus?: string;
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+}
+
+export interface RuleProposalView {
+  id: string;
+  projectId: string;
+  consumer: string;
+  targetId?: string;
+  baseRevision?: number;
+  baseTargetDigest?: string;
+  verb: string;
+  content: string;
+  contentDigest: string;
+  proposerPrincipalKind: string;
+  proposerPrincipalId: string;
+  proposerLabel: string;
+  proposerDeleted: boolean;
+  status: string;
+  approverPrincipalKind?: string;
+  approverPrincipalId?: string;
+  decisionRef?: string;
+  decidedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  summary: string;
+  diff?: RuleProposalDiffView;
+  governsProposer?: boolean;
+  governsProposerReason?: string;
+}
+
+export interface ListRuleProposalsResponse {
+  scope?: string;
+  proposals: RuleProposalView[];
+  nextCursor?: string;
+  totalCount: number;
+  serverTime?: string;
+}
+
+export interface GetRuleProposalResponse {
+  proposal: RuleProposalView;
+}
+
+/**
+ * Returns the Shoelace badge variant for a rule proposal status.
+ */
+export function proposalStatusBadgeVariant(
+  status: string
+): 'success' | 'danger' | 'warning' | 'neutral' {
+  switch (status) {
+    case 'approved':
+      return 'success';
+    case 'pending':
+      return 'warning';
+    case 'rejected':
+    case 'expired':
+      return 'danger';
+    case 'withdrawn':
+    case 'stale':
+    default:
+      return 'neutral';
+  }
+}
