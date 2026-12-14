@@ -718,7 +718,10 @@ func TestLifecycleTriggers_E2E_RemainingFiveStages(t *testing.T) {
 		StartWrite: true,
 	}))
 	// Soft-delete ag1.
-	require.NoError(t, s.SoftDeleteAgent(ctx, ag1.ID))
+	delNow := time.Now().UTC()
+	_, err = s.FinalizeAgentDeletion(ctx, ag1.ID, store.DeletionPredicate{}, store.DeletionFinalizeSoft,
+		store.DeletionFields{DeletedAt: &delNow}, nil)
+	require.NoError(t, err)
 
 	// 2. Hard-delete a second agent to verify C6 metadata omission + project_id survival.
 	ag2 := &store.Agent{

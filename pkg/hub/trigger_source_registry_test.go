@@ -33,7 +33,6 @@ import (
 	triglifecycle "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/lifecycle"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
-	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
@@ -502,22 +501,11 @@ func TestLifecycleTriggerSourceRegistration_Presets(t *testing.T) {
 
 	// Verify every registered preset compiles and its emitted CEL parses cleanly
 	// in the real triggerrule engine.
-	celDialect, err := ruleengine.NewCELDialect(ruleengine.CELConfig{
-		Environments: []ruleengine.CELEnvironment{{
-			Env:       triggerrule.Env(),
-			Limits:    triggerrule.Stage1Limits(),
-			Cache:     triggerrule.Stage1CacheConfig(),
-			Consumers: []string{triggerrule.ConsumerName},
-		}},
-	})
+	eng, cel, err := newRuleEngine()
 	require.NoError(t, err)
-	eng, err := ruleengine.New(ruleengine.Config{
-		Dialects:  []ruleengine.Dialect{celDialect},
-		Consumers: map[string][]string{triggerrule.ConsumerName: {ruleengine.DialectCEL}},
-	})
-	require.NoError(t, err)
-	rules, err := triggerrule.New(eng)
-	require.NoError(t, err)
+	srv := &Server{rules: eng, celDialect: cel}
+	require.NoError(t, srv.registerTriggerRules())
+	rules := srv.triggerRules
 
 	catalog := reg.Presets.Catalog.List()
 	require.Len(t, catalog, 3)
@@ -533,7 +521,10 @@ func TestLifecycleTriggerSourceRegistration_Presets(t *testing.T) {
 			compiled, isCompiled := raw.(*triglifecycle.CompiledPreset)
 			require.True(t, isCompiled)
 			require.Len(t, compiled.Match.Rules, 1)
-			vErr := rules.ValidateMatchRule(compiled.Match.Rules[0].Expr)
+			vErr := rules.CompileMatch(context.Background(), triggerrule.Rule{
+				Dialect: compiled.Match.Rules[0].Dialect,
+				Expr:    compiled.Match.Rules[0].Expr,
+			})
 			require.NoError(t, vErr, "preset=%s expr=%q", p.ID, compiled.Match.Rules[0].Expr)
 		}
 	}
