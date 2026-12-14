@@ -25,7 +25,7 @@
 //
 //	GET  /internal/v1/conduit/self                       instance id (self-check probe)
 //	POST /internal/v1/conduit/sessions/{id}/rpc          RpcRequest → RpcResponse (120s cap)
-//	GET  /internal/v1/conduit/sessions/{id}/stream       one WebSocket per bridged stream
+//	GET  /internal/v1/conduit/sessions/{id}/stream       one WebSocket per bridged stream (optional ?origin=proxy|tunnel|pty log-level hint)
 //
 // Every hop carries framed conduit messages; the relay terminates and
 // re-frames on both sides and never splices raw bytes between sockets

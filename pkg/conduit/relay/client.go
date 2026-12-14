@@ -494,6 +494,9 @@ func (s *RemoteSession) openHop(ctx context.Context, open *conduitv1.StreamOpen)
 	want := s.want
 	want.Capability = string(kind)
 	u := s.sessionURL("stream")
+	if origin := streamOriginFromContext(ctx); origin != "" {
+		u += "?" + StreamOriginQueryParam + "=" + url.QueryEscape(string(origin))
+	}
 	wsURL, err := hopWebSocketURL(u)
 	if err != nil {
 		return nil, err

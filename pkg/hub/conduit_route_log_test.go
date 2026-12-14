@@ -31,11 +31,11 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/grant"
 )
 
-// Routing and ownership log fields (ptone/scion#5076): the stream open
-// lines show whether a stream was routed to a session this node holds
-// (route=local) or to another relay (route=remote), and which relay holds
-// it (owner_instance); the owning relay logs each internal stream it opens
-// at debug level.
+// Routing and ownership log fields (ptone/scion#5076, ptone/scion#5471): the
+// stream open lines show whether a stream was routed to a session this node
+// holds (route=local) or to another relay (route=remote), and which relay
+// holds it (owner_instance); the owning relay logs tunnel and PTY internal
+// stream opens at info level and keeps port-proxy internal opens at debug.
 
 // routeLogCapture collects the JSON log records written through
 // slog.Default while it is installed. Writes and reads are serialized, so
@@ -150,9 +150,9 @@ func TestConduitRouteLog_TunnelLocal(t *testing.T) {
 
 // TestConduitRouteLog_TunnelCrossNode: a tunnel to a session another
 // relay holds logs route=remote with that relay as owner_instance on the
-// node that took the request, and the owning relay logs one debug-level
+// node that took the request, and the owning relay logs one info-level
 // "Conduit internal stream opened" line per stream, with its session, the
-// stream kind and the calling peer.
+// stream kind, the calling peer, and origin=tunnel.
 func TestConduitRouteLog_TunnelCrossNode(t *testing.T) {
 	logs := captureRouteLogs(t)
 	tf := newTunnelFixture(t)
@@ -177,7 +177,8 @@ func TestConduitRouteLog_TunnelCrossNode(t *testing.T) {
 	internal := logs.waitWith(t, "Conduit internal stream opened", 1)
 	require.Len(t, internal, 1, "one line per internal stream, not per frame")
 	assert.Equal(t, "hub-b", internal[0]["relay_instance_id"], "logged by the owning relay")
-	assert.Equal(t, "DEBUG", internal[0]["level"], "the owner's line is debug")
+	assert.Equal(t, "INFO", internal[0]["level"], "the owner logs tunnel opens at info")
+	assert.Equal(t, "tunnel", internal[0]["origin"])
 	assert.Equal(t, recs[0].SessionID, internal[0]["session_id"])
 	assert.Equal(t, "STREAM_KIND_TCP", internal[0]["kind"])
 	assert.Equal(t, "hub-a", internal[0]["peer"])
@@ -190,7 +191,8 @@ func TestConduitRouteLog_TunnelCrossNode(t *testing.T) {
 	internal = logs.waitWith(t, "Conduit internal stream opened", 2)
 	require.Len(t, internal, 2, "one more line for the second stream")
 	assert.Equal(t, "STREAM_KIND_PTY", internal[1]["kind"])
-	assert.Equal(t, "DEBUG", internal[1]["level"])
+	assert.Equal(t, "INFO", internal[1]["level"])
+	assert.Equal(t, "tunnel", internal[1]["origin"])
 	assertNoCredentials(t, logs, tf.userToken)
 }
 
@@ -220,6 +222,37 @@ func TestConduitRouteLog_AgentPTY(t *testing.T) {
 	ended := logs.waitWith(t, "PTY session ended", 1)
 	assert.Equal(t, conduitRouteLocal, ended[0]["route"])
 	assert.Equal(t, "hub-a", ended[0]["owner_instance"])
+	assertNoCredentials(t, logs, f.userToken)
+}
+
+// TestConduitRouteLog_AgentPTYCrossNode: a web PTY attach routed across nodes
+// logs an info-level "Conduit internal stream opened" line with origin=pty on
+// the owning relay.
+func TestConduitRouteLog_AgentPTYCrossNode(t *testing.T) {
+	logs := captureRouteLogs(t)
+	f := newPTYConduitFixture(t)
+	f.setBrokerRow(t, attachCaps(false), "")
+	hubB := f.startPeerRelay(t, "hub-b")
+	f.startPTYAgent(t, hubB)
+
+	c, _, err := f.dialPTY(t, "")
+	require.NoError(t, err)
+	waitSpawn(t, f.spawned)
+	echoRoundTrip(t, c, "pty-cross-node")
+	require.NoError(t, c.Close())
+
+	opened := logs.waitWith(t, "Conduit PTY stream opened", 1)
+	require.Len(t, opened, 1)
+	assert.Equal(t, conduitRouteRemote, opened[0]["route"])
+	assert.Equal(t, "hub-b", opened[0]["owner_instance"])
+
+	internal := logs.waitWith(t, "Conduit internal stream opened", 1)
+	require.Len(t, internal, 1)
+	assert.Equal(t, "hub-b", internal[0]["relay_instance_id"])
+	assert.Equal(t, "INFO", internal[0]["level"], "the owner logs web PTY opens at info")
+	assert.Equal(t, "pty", internal[0]["origin"])
+	assert.Equal(t, "STREAM_KIND_PTY", internal[0]["kind"])
+	assert.Equal(t, "hub-a", internal[0]["peer"])
 	assertNoCredentials(t, logs, f.userToken)
 }
 
@@ -266,6 +299,7 @@ func TestConduitRouteLog_ProxyCrossNodeOwnerDebug(t *testing.T) {
 	internal := logs.waitWith(t, "Conduit internal stream opened", 2)
 	for _, rec := range internal {
 		assert.Equal(t, "DEBUG", rec["level"], "the owner logs proxy streams at debug")
+		assert.Equal(t, "proxy", rec["origin"])
 		assert.Equal(t, owner, rec["relay_instance_id"])
 		assert.Equal(t, sessions[0].SessionID, rec["session_id"])
 		assert.Equal(t, "STREAM_KIND_TCP", rec["kind"])

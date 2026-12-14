@@ -209,7 +209,7 @@ func (ro *Role) openTunnel(ctx context.Context, userSessionID string, accepted *
 			RelayInstanceID: owner.InstanceID,
 			RelayGeneration: owner.Generation,
 		}
-		bridge, err = relay.OpenBridge(ctx, ro.relay.PeerClient(), owner, rec, in.Want(), open)
+		bridge, err = relay.OpenBridge(relay.WithStreamOrigin(ctx, relay.StreamOriginTunnel), ro.relay.PeerClient(), owner, rec, in.Want(), open)
 		if err == nil {
 			target, ids = bridge, bridge.Target()
 		}

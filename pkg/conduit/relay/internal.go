@@ -43,6 +43,62 @@ const (
 	internalSessions   = InternalPathPrefix + "sessions/"
 )
 
+// StreamOrigin classifies the hub or relay path opening an internal stream on
+// GET /internal/v1/conduit/sessions/{id}/stream. It is sent as the
+// relay-peer-signed "origin" query parameter and read solely to choose the
+// owning relay's log level for "Conduit internal stream opened", never for
+// admission or authorization.
+type StreamOrigin string
+
+const (
+	// StreamOriginQueryParam is the query parameter carrying StreamOrigin on
+	// GET /internal/v1/conduit/sessions/{id}/stream.
+	StreamOriginQueryParam = "origin"
+
+	// StreamOriginProxy marks a port-proxy TCP stream (logged at DEBUG).
+	StreamOriginProxy StreamOrigin = "proxy"
+	// StreamOriginTunnel marks a tunnel stream (logged at INFO).
+	StreamOriginTunnel StreamOrigin = "tunnel"
+	// StreamOriginPTY marks a web PTY attach stream (logged at INFO).
+	StreamOriginPTY StreamOrigin = "pty"
+)
+
+type streamOriginCtxKey struct{}
+
+// WithStreamOrigin returns a context carrying origin as the hint sent on
+// internal stream opens dialed by RemoteSession. Values outside the closed
+// StreamOrigin set are ignored.
+func WithStreamOrigin(ctx context.Context, origin StreamOrigin) context.Context {
+	canonical, ok := canonicalStreamOrigin(string(origin))
+	if !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, streamOriginCtxKey{}, canonical)
+}
+
+func streamOriginFromContext(ctx context.Context) StreamOrigin {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(streamOriginCtxKey{}).(StreamOrigin)
+	return v
+}
+
+// canonicalStreamOrigin maps raw to one of the closed StreamOrigin constants.
+// Any other value returns ("", false) and is never echoed into logs.
+func canonicalStreamOrigin(raw string) (StreamOrigin, bool) {
+	switch StreamOrigin(raw) {
+	case StreamOriginProxy:
+		return StreamOriginProxy, true
+	case StreamOriginTunnel:
+		return StreamOriginTunnel, true
+	case StreamOriginPTY:
+		return StreamOriginPTY, true
+	default:
+		return "", false
+	}
+}
+
 // Response headers of the internal API.
 const (
 	// HeaderCloseCode carries a conduit close code when the owner could
@@ -457,13 +513,27 @@ func (r *Relay) serveStream(w http.ResponseWriter, req *http.Request, peer, sess
 		return
 	}
 	cancel() // stop the opening watcher; the stream is established
-	// One debug line per internal stream this relay opens on a session it
-	// holds, so a stream that crossed nodes is visible on the owner too.
-	// The node that took the request logs the open at info with
-	// route=remote and owner_instance; port-proxy streams are per request,
-	// so the owner's line stays at debug for every stream.
-	r.log.Debug("Conduit internal stream opened", "session_id", ls.Info().SessionID, "stream_id", st.ID(),
-		"kind", open.GetKind().String(), "peer", peer)
+	// One line per internal stream this relay opens on a session it holds, so
+	// a stream that crossed nodes is visible on the owner too. Tunnel and PTY
+	// opens log at info; port-proxy opens (per HTTP request) and missing or
+	// unrecognised origin hints fail safe to debug. Only the closed allow-list
+	// origin value is read; raw query parameters are never logged.
+	origin, hasOrigin := canonicalStreamOrigin(req.URL.Query().Get(StreamOriginQueryParam))
+	attrs := []any{
+		"session_id", ls.Info().SessionID,
+		"stream_id", st.ID(),
+		"kind", open.GetKind().String(),
+		"peer", peer,
+	}
+	if hasOrigin {
+		attrs = append(attrs, "origin", string(origin))
+	}
+	switch origin {
+	case StreamOriginTunnel, StreamOriginPTY:
+		r.log.Info("Conduit internal stream opened", attrs...)
+	default:
+		r.log.Debug("Conduit internal stream opened", attrs...)
+	}
 	splice(st, hop)
 }
 
