@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -73,25 +74,37 @@ func TestHarnessTelemetryProvisionPython(t *testing.T) {
 	runPythonUnittest(t, python, ".", "telemetry_provision_test")
 }
 
-// TestHarnessProvisionPython runs every per-harness provision_test.py
-// (harnesses/<name>/provision_test.py), one subtest per harness
-// (ptone/scion#2677). Previously only scion_harness_test ran in CI.
+// TestHarnessProvisionPython runs every per-harness Python test module
+// (harnesses/<name>/*_test.py, including provision_test.py and any sibling
+// suites such as opencode/capture_auth_test.py), one subtest per test file
+// (ptone/scion#2677, ptone/scion#10707).
 func TestHarnessProvisionPython(t *testing.T) {
 	python := requirePython(t)
 
-	files, err := filepath.Glob(filepath.Join("*", "provision_test.py"))
+	files, err := filepath.Glob(filepath.Join("*", "*_test.py"))
 	if err != nil {
-		t.Fatalf("glob */provision_test.py: %v", err)
+		t.Fatalf("glob */*_test.py: %v", err)
 	}
-	if len(files) < minProvisionTestFiles {
+	provisionCount := 0
+	for _, f := range files {
+		if filepath.Base(f) == "provision_test.py" {
+			provisionCount++
+		}
+	}
+	if provisionCount < minProvisionTestFiles {
 		t.Fatalf("found %d harnesses/*/provision_test.py files, want at least %d: discovery is broken (found: %v)",
-			len(files), minProvisionTestFiles, files)
+			provisionCount, minProvisionTestFiles, files)
 	}
 	sort.Strings(files)
 	for _, f := range files {
 		dir := filepath.Dir(f)
-		t.Run(dir, func(t *testing.T) {
-			runPythonUnittest(t, python, dir, "provision_test")
+		module := strings.TrimSuffix(filepath.Base(f), ".py")
+		subtest := dir
+		if module != "provision_test" {
+			subtest = dir + "/" + module
+		}
+		t.Run(subtest, func(t *testing.T) {
+			runPythonUnittest(t, python, dir, module)
 		})
 	}
 }
