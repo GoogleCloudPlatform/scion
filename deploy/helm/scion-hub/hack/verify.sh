@@ -790,17 +790,16 @@ done
 # --------------------------------------------------------------------------
 step "no SCION_SERVER_DATABASE_* or SCION_SERVER_OIDC_* variable is ever emitted"
 # --------------------------------------------------------------------------
-# Some of these names bind and some are discarded, and BOTH outcomes are wrong,
-# which is why the check is on the whole prefix rather than on a list of the
-# harmful ones. A name binds only if every underscore-separated segment survives
-# camelCaseFields (pkg/config/hub_config.go): SCION_SERVER_DATABASE_URL and
-# SCION_SERVER_DATABASE_DRIVER do, SCION_SERVER_DATABASE_MAX_OPEN_CONNS does not.
-# One that binds is applied AFTER settings.yaml (applyEnvOverrides, same file)
-# and wins, so the hub runs a configuration this chart never rendered and every guard in it never saw. One
-# that is discarded is dropped by k.Unmarshal with no error, yet DetectEnvOverrides
-# (pkg/config/opsettings/koanf.go) still lists it to the admin server-config
-# view as an active override - reported as applied, which is worse than silent.
-# Neither outcome raises anything at runtime, which is why it is caught here.
+# All three prefixes are rejected because SCION_SERVER_* names are resolved
+# through the server env mapping table (pkg/config/server_env_table.go), which
+# binds canonical names and legacy underscored aliases alike (for example
+# SCION_SERVER_DATABASE_URL, SCION_SERVER_DATABASE_DRIVER,
+# SCION_SERVER_DATABASE_MAXOPENCONNS, and its alias
+# SCION_SERVER_DATABASE_MAX_OPEN_CONNS). Bound Layer-0 variables are applied
+# AFTER settings.yaml (applyEnvOverrides, pkg/config/hub_config.go) and win, so
+# the hub would run a configuration this chart never rendered and every guard in
+# it never saw. Unmatched names do not bind and are warned at startup.
+# Neither outcome belongs in hub.extraEnv, which is why it is caught here.
 #
 # THE INSTRUMENT IS POINTED AT SOMETHING FIRST. These five were measured emitting
 # ok against an EMPTY render - gd-em found them by stubbing render() to produce
@@ -2516,6 +2515,9 @@ declare -A PROBE_MUTATION=(
   [hub.pdb.enabled]='--set|hub.pdb.enabled=true'
   [hub.pdb.minAvailable]='--set|hub.pdb.enabled=true|--set|hub.pdb.minAvailable=2'
   [hub.pdb.maxUnavailable]='--set|hub.pdb.enabled=true|--set|hub.pdb.maxUnavailable=2'
+  [networkPolicy.enabled]='--set|networkPolicy.enabled=true'
+  [networkPolicy.allowHttpFrom]='--set|networkPolicy.enabled=true|--set-string|networkPolicy.allowHttpFrom[0].ipBlock.cidr=10.0.0.0/8'
+  [networkPolicy.relaySelectorLabels]='--set|networkPolicy.enabled=true|--set-string|networkPolicy.relaySelectorLabels.app=probe-relay'
   [conduit.relayMode]="${_PG_IAM_PROBE_PRE}|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.existingPeerSecret=probe-peer|--set-string|conduit.relayMode=external"
   [conduit.peerAuth]='--set-string|conduit.peerAuth=hmac'
   [conduit.existingPeerSecret]='--set-string|conduit.existingPeerSecret=probe-peer-secret'
@@ -2558,7 +2560,7 @@ declare -A PROBE_MUTATION=(
   [relay.serviceAccount.name]="${_RELAY_PROBE_PRE}|--set-string|relay.serviceAccount.name=custom-relay-sa"
   [relay.serviceAccount.gcpServiceAccount]="${_RELAY_PROBE_PRE}|--set-string|relay.serviceAccount.gcpServiceAccount=probe-relay@proj.iam.gserviceaccount.com"
   [relay.serviceAccount.annotations]="${_RELAY_PROBE_PRE}|--set-string|relay.serviceAccount.annotations.probeKey=probeVal"
-  [relay.pdb.enabled]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=true"
+  [relay.pdb.enabled]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=false"
   [relay.pdb.minAvailable]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=true|--set|relay.pdb.minAvailable=2"
   [relay.pdb.maxUnavailable]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=true|--set|relay.pdb.maxUnavailable=2"
   [relay.database.auth]="${_RELAY_PROBE_PRE}|--set-string|relay.database.user=probe-relay-user|--set-string|relay.database.password=probe-relay-pw|--set-string|relay.database.auth=password"
@@ -3794,7 +3796,7 @@ done
 # --------------------------------------------------------------------------
 step "the hub ID is one input rendered twice, and the two must agree"
 # --------------------------------------------------------------------------
-# scion.io/hub-id on the pod template and server.hub.hub_id in the settings file
+# scion.dev/hub-id on the pod template and server.hub.hub_id in the settings file
 # are two renderings of hub.hubId. Until this chart rendered a settings file the
 # annotation had nothing to agree with, and deployment.yaml said so - it told the
 # reader a disagreement was legitimate. It is not legitimate now, and a paragraph
@@ -3813,14 +3815,14 @@ hubid_marker=zzmarkerhubid
 # single-permutation siblings of the loop twenty lines below, and they had the
 # RQ-3 shape: under `set -e -o pipefail` a grep that matches nothing takes the
 # script out on this line. gd-p1-rev measured it on the REAL subject rather than
-# on the apparatus - deleting `scion.io/hub-id:` from deployment.yaml, which is
+# on the apparatus - deleting `scion.dev/hub-id:` from deployment.yaml, which is
 # exactly the defect these three assertions exist to catch - and got rc 1 with
 # the output truncated and 0 occurrences of any of the three fail messages.
 # All three hand-written diagnostics were unreachable for the case they were
 # written for. The goldens catch it five sections earlier so the run still went
 # red; this is diagnostic loss, not a fail-open, and the empty string now reaches
 # the ${ann_id@Q} in the message instead of killing the run.
-ann_id="$(grep -oE 'scion\.io/hub-id: .*' "$WORK/hubid.yaml" | sed -e 's/.*: //' -e 's/"//g' | sort -u || true)"
+ann_id="$(grep -oE 'scion\.dev/hub-id: .*' "$WORK/hubid.yaml" | sed -e 's/.*: //' -e 's/"//g' | sort -u || true)"
 set_id="$(settings_block "$WORK/hubid.yaml" | sed -n 's/^    hub_id: //p' | sed 's/"//g' | sort -u || true)"
 if [[ $ann_id == "$hubid_marker" ]]; then
   pass "the pod annotation carries the supplied hub ID"
@@ -3882,7 +3884,7 @@ for name in "${PERMUTATIONS[@]}"; do
   # name: r-scion-hub-settings`, and the chart's actual ConfigMap is
   # r-scion-hub-env at line 87 and does not carry it. The name pointed the reader
   # at the wrong template, and at the one object this PR exists to add.
-  a="$(grep -oE 'scion\.io/hub-id: .*' "$WORK/$name.yaml" | sed -e 's/.*: //' -e 's/"//g' | sort -u || true)"
+  a="$(grep -oE 'scion\.dev/hub-id: .*' "$WORK/$name.yaml" | sed -e 's/.*: //' -e 's/"//g' | sort -u || true)"
   _sberr="$WORK/hubid-$name.err"
   s="$(settings_block "$WORK/$name.yaml" 2>"$_sberr" | sed -n 's/^    hub_id: //p' | sed 's/"//g' | sort -u || true)"
   if [[ -s $_sberr ]]; then

@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=495   # 445 (prior) + 9 (internalTls under config.existingSecret) + 41 (external Postgres via database.existingSecret, quoted secretKeyRef & case-insensitive SCION_SERVER_DATABASE_* guard).
+EXPECTED_TOTAL=522   # 495 (prior) + 27 (scion.dev annotations, NOTES.txt config.extra, NetworkPolicy, pdb.enabled auto).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -1159,7 +1159,7 @@ executed=$((executed + 1))
 _rt_es="$(render --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned "${RT_ON[@]}" --set conduit.internalTls.caSecret=rg-relay-ca)"
 _rt_es_fail=""
 for _want in \
-  '    scion.io/relay-tls-image-check: unverified' \
+  '    scion.dev/relay-tls-image-check: unverified' \
   '                  fieldPath: status.podIP' \
   '              containerPort: 9443' \
   '              mountPath: "/etc/scion/relay-tls"' \
@@ -1492,14 +1492,14 @@ else
     --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt","internal_tls_key_file":"/x/tls.key"}}}}'
   executed=$((executed + 1))
   _rt_xd="$(render --set conduit.internalTls.allowUnverifiedImage=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt","internal_tls_key_file":"/x/tls.key"}}}}' --show-only templates/deployment.yaml)"
-  if printf '%s\n' "$_rt_xd" | grep -qxF '    scion.io/relay-tls-image-check: unverified'; then
+  if printf '%s\n' "$_rt_xd" | grep -qxF '    scion.dev/relay-tls-image-check: unverified'; then
     echo "ok    a config.extra non-loopback relay listener on a digest with allowUnverifiedImage=true renders with the unverified annotation"
   else
     echo "FAIL  relay image gate: config.extra listener on a digest with allowUnverifiedImage=true did not render the unverified annotation"; failed=$((failed + 1))
   fi
   executed=$((executed + 1))
   _rt_dg="$(render "${RT_TAG[@]}" --set conduit.internalTls.allowUnverifiedImage=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --show-only templates/deployment.yaml)"
-  if printf '%s\n' "$_rt_dg" | grep -qxF '    scion.io/relay-tls-image-check: unverified'; then
+  if printf '%s\n' "$_rt_dg" | grep -qxF '    scion.dev/relay-tls-image-check: unverified'; then
     echo "ok    the relay wiring on an image digest with allowUnverifiedImage=true renders with the unverified annotation"
   else
     echo "FAIL  relay image gate: the relay wiring on a digest with allowUnverifiedImage=true did not render the unverified annotation"; failed=$((failed + 1))
@@ -1507,7 +1507,7 @@ else
   unset _rt_xd _rt_dg
   executed=$((executed + 1))
   _rt_latest="$(render "${RT_TAG[@]}" --set conduit.internalTls.allowUnverifiedImage=true --set-string image.tag=latest --show-only templates/deployment.yaml)"
-  if printf '%s\n' "$_rt_latest" | grep -qxF '    scion.io/relay-tls-image-check: unverified'; then
+  if printf '%s\n' "$_rt_latest" | grep -qxF '    scion.dev/relay-tls-image-check: unverified'; then
     echo "ok    an unparseable tag (latest) with allowUnverifiedImage=true is allowed and the Deployment is annotated unverified"
   else
     echo "FAIL  relay image gate: tag latest with allowUnverifiedImage=true did not render with the unverified annotation"; failed=$((failed + 1))
@@ -2093,8 +2093,8 @@ else
 fi
 for rel in t other-release t2; do
   executed=$((executed + 1))
-  got="$("$HELM" template "$rel" "$CHART" "${BASE[@]}" | grep -oE 'scion\.io/hub-id: .*' | sort -u)"
-  if [ "$got" = 'scion.io/hub-id: "ci-minimal"' ]; then
+  got="$("$HELM" template "$rel" "$CHART" "${BASE[@]}" | grep -oE 'scion\.dev/hub-id: .*' | sort -u)"
+  if [ "$got" = 'scion.dev/hub-id: "ci-minimal"' ]; then
     echo "ok    hub-id verbatim under release name '${rel}'"
   else
     echo "FAIL  hub-id under release '${rel}': ${got}"; failed=$((failed + 1))
@@ -3104,6 +3104,226 @@ else
 fi
 unset _epg_q
 unset EXT_PG
+
+echo "== scion.dev/* annotation parity, NOTES.txt config.extra, NetworkPolicy, and pdb.enabled: auto =="
+_HA_TR=(--set auth.transport.mode=iap --set auth.transport.oidcAudience=rg-aud --set auth.transport.platformAuthSa=rg@proj.iam.gserviceaccount.com)
+_NP_EXT=("${PG[@]}" "${TRANSPORT[@]}" --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set conduit.internalTls.existingSecret=rg-conduit-tls --set conduit.internalTls.allowUnverifiedImage=true --set conduit.relayMode=external --set conduit.peerAuth=hmac --set conduit.existingPeerSecret=rg-peer)
+
+reject "hub.podAnnotations setting scion.dev/hub-id" "hub.podAnnotations may not set scion.dev/hub-id" \
+  --set-string 'hub.podAnnotations.scion\.dev/hub-id=override'
+reject "relay.podAnnotations setting scion.dev/hub-id" "relay.podAnnotations may not set scion.dev/hub-id" \
+  "${_NP_EXT[@]}" --set-string 'relay.podAnnotations.scion\.dev/hub-id=override'
+
+# Both Hub and inline Relay deployments emit scion.dev/hub-id and scion.dev/relay-tls-image-check (zero scion.io/*).
+executed=$((executed + 1))
+if _ann_out="$(render "${_NP_EXT[@]}")" \
+  && [ "$(printf '%s\n' "$_ann_out" | grep -cF 'scion.dev/hub-id: "ci-minimal"')" -eq 2 ] \
+  && [ "$(printf '%s\n' "$_ann_out" | grep -cF 'scion.dev/relay-tls-image-check: unverified')" -eq 2 ] \
+  && ! printf '%s\n' "$_ann_out" | grep -qF 'scion.io/'; then
+  echo "ok    Hub and inline Relay deployments both emit scion.dev/hub-id and scion.dev/relay-tls-image-check with zero scion.io/*"
+else
+  echo "FAIL  Hub and inline Relay annotation parity failed"; failed=$((failed + 1))
+fi
+unset _ann_out
+
+# NOTES.txt must reference config.extra (never nonexistent settings.extra) and must not claim SCION_SERVER_DATABASE_MAX_OPEN_CONNS is discarded.
+executed=$((executed + 1))
+_notes_tmp="$(mktemp -d)"
+if [ -n "$_notes_tmp" ] && cp -a "$CHART" "$_notes_tmp/c" && mv "$_notes_tmp/c/templates/NOTES.txt" "$_notes_tmp/c/templates/zz-notes-probe.txt"; then
+  _notes_pg="$("$HELM" template t "$_notes_tmp/c" --debug -f "$CHART/ci/values-terraform-hub-gke.yaml" --show-only templates/zz-notes-probe.txt 2>/dev/null \
+    | sed -n '/^# Source: .*zz-notes-probe\.txt$/,$p')"
+  if printf '%s\n' "$_notes_pg" | grep -qF 'Override either through config.extra if you need a' \
+    && ! printf '%s\n' "$_notes_pg" | grep -qF 'settings.extra' \
+    && printf '%s\n' "$_notes_pg" | grep -qF 'SCION_SERVER_DATABASE_MAX_OPEN_CONNS' \
+    && ! printf '%s\n' "$_notes_pg" | grep -qF 'SCION_SERVER_DATABASE_MAX_OPEN_CONNS is discarded'; then
+    echo "ok    NOTES.txt advises config.extra and reflects server_env_table.go for SCION_SERVER_DATABASE_MAX_OPEN_CONNS"
+  else
+    echo "FAIL  NOTES.txt still contains settings.extra or stale MAX_OPEN_CONNS wording"; failed=$((failed + 1))
+  fi
+else
+  echo "FAIL  could not prepare NOTES.txt probe"; failed=$((failed + 1))
+fi
+[ -n "$_notes_tmp" ] && rm -rf "$_notes_tmp"
+unset _notes_tmp _notes_pg
+
+# pdb.enabled: auto behavior on hub.pdb and relay.pdb.
+executed=$((executed + 1))
+if _hub_pdb_1="$(render)" \
+  && printf '%s\n' "$_hub_pdb_1" | grep -qxF 'kind: Deployment' \
+  && ! printf '%s\n' "$_hub_pdb_1" | grep -qxF 'kind: PodDisruptionBudget'; then
+  echo "ok    hub.pdb.enabled=auto omits PDB when replicaCount=1"
+else
+  echo "FAIL  hub.pdb.enabled=auto unexpectedly rendered PDB (or failed) at replicaCount=1"; failed=$((failed + 1))
+fi
+unset _hub_pdb_1
+
+executed=$((executed + 1))
+if _hub_pdb_2="$(render "${_HA_TR[@]}" --set replicaCount=2 --set conduit.internalTls.enabled=false)" \
+  && printf '%s\n' "$_hub_pdb_2" | grep -qxF 'kind: PodDisruptionBudget' \
+  && printf '%s\n' "$_hub_pdb_2" | grep -qxF '  maxUnavailable: 1'; then
+  echo "ok    hub.pdb.enabled=auto renders PDB (maxUnavailable: 1) when replicaCount=2"
+else
+  echo "FAIL  hub.pdb.enabled=auto did not render PDB at replicaCount=2"; failed=$((failed + 1))
+fi
+unset _hub_pdb_2
+
+executed=$((executed + 1))
+if _hub_pdb_2_off="$(render "${_HA_TR[@]}" --set replicaCount=2 --set conduit.internalTls.enabled=false --set hub.pdb.enabled=false)" \
+  && printf '%s\n' "$_hub_pdb_2_off" | grep -qxF 'kind: Deployment' \
+  && ! printf '%s\n' "$_hub_pdb_2_off" | grep -qxF 'kind: PodDisruptionBudget'; then
+  echo "ok    hub.pdb.enabled=false suppresses PDB even when replicaCount=2"
+else
+  echo "FAIL  hub.pdb.enabled=false rendered PDB (or failed) at replicaCount=2"; failed=$((failed + 1))
+fi
+unset _hub_pdb_2_off
+
+executed=$((executed + 1))
+if _relay_pdb_auto="$(render "${_NP_EXT[@]}")" \
+  && printf '%s\n' "$_relay_pdb_auto" | grep -qxF 'kind: PodDisruptionBudget' \
+  && printf '%s\n' "$_relay_pdb_auto" | grep -qxF '  name: t-scion-hub-relay'; then
+  echo "ok    relay.pdb.enabled=auto renders relay PDB when inline relay defaults to 2 replicas"
+else
+  echo "FAIL  relay.pdb.enabled=auto did not render relay PDB at default relay.replicaCount=2"; failed=$((failed + 1))
+fi
+unset _relay_pdb_auto
+
+executed=$((executed + 1))
+if _relay_pdb_1="$(render "${_NP_EXT[@]}" --set relay.replicaCount=1)" \
+  && printf '%s\n' "$_relay_pdb_1" | grep -qxF 'kind: Deployment' \
+  && ! printf '%s\n' "$_relay_pdb_1" | grep -qxF 'kind: PodDisruptionBudget'; then
+  echo "ok    relay.pdb.enabled=auto omits relay PDB when relay.replicaCount=1"
+else
+  echo "FAIL  relay.pdb.enabled=auto rendered relay PDB (or failed) at relay.replicaCount=1"; failed=$((failed + 1))
+fi
+unset _relay_pdb_1
+
+executed=$((executed + 1))
+if _relay_pdb_off="$(render "${_NP_EXT[@]}" --set relay.pdb.enabled=false)" \
+  && printf '%s\n' "$_relay_pdb_off" | grep -qxF 'kind: Deployment' \
+  && ! printf '%s\n' "$_relay_pdb_off" | grep -qxF 'kind: PodDisruptionBudget'; then
+  echo "ok    relay.pdb.enabled=false suppresses relay PDB at relay.replicaCount=2"
+else
+  echo "FAIL  relay.pdb.enabled=false rendered relay PDB (or failed)"; failed=$((failed + 1))
+fi
+unset _relay_pdb_off
+
+reject "hub.pdb.enabled invalid string rejected by schema" "values don't meet the specifications of the schema" \
+  --set-string hub.pdb.enabled=invalid
+reject "hub.pdb.enabled invalid string rejected by template guard" 'hub.pdb.enabled is "invalid"' \
+  --skip-schema-validation --set-string hub.pdb.enabled=invalid
+
+# NetworkPolicy (opt-in, default false).
+executed=$((executed + 1))
+if _np_off="$(render)" \
+  && printf '%s\n' "$_np_off" | grep -qxF 'kind: Deployment' \
+  && ! printf '%s\n' "$_np_off" | grep -qxF 'kind: NetworkPolicy'; then
+  echo "ok    networkPolicy.enabled=false omits NetworkPolicy by default"
+else
+  echo "FAIL  NetworkPolicy rendered when networkPolicy.enabled=false (or render failed)"; failed=$((failed + 1))
+fi
+unset _np_off
+
+executed=$((executed + 1))
+if _np_http="$(render --set networkPolicy.enabled=true -s templates/networkpolicy.yaml)" \
+  && printf '%s\n' "$_np_http" | grep -qxF 'kind: NetworkPolicy' \
+  && printf '%s\n' "$_np_http" | grep -qxF '          port: 8080' \
+  && ! printf '%s\n' "$_np_http" | grep -qF 'port: 9443'; then
+  echo "ok    networkPolicy.enabled=true without relayTls allows hub.webPort (8080) and omits 9443"
+else
+  echo "FAIL  networkPolicy without relayTls did not match expected shape"; failed=$((failed + 1))
+fi
+unset _np_http
+
+executed=$((executed + 1))
+if _np_inline="$(render "${_NP_EXT[@]}" --set networkPolicy.enabled=true -s templates/networkpolicy.yaml)" \
+  && printf '%s\n' "$_np_inline" | grep -qxF 'kind: NetworkPolicy' \
+  && printf '%s\n' "$_np_inline" | grep -qxF '          port: 8080' \
+  && printf '%s\n' "$_np_inline" | grep -qxF '          port: 9443' \
+  && printf '%s\n' "$_np_inline" | grep -qxF '              app.kubernetes.io/name: scion-hub' \
+  && printf '%s\n' "$_np_inline" | grep -qxF '              app.kubernetes.io/name: scion-hub-relay'; then
+  echo "ok    networkPolicy.enabled=true with inline relay restricts TCP 9443 to Hub and inline Relay pods"
+else
+  echo "FAIL  networkPolicy with inline relay did not match expected shape"; failed=$((failed + 1))
+fi
+unset _np_inline
+
+executed=$((executed + 1))
+if _np_split="$(render "${_NP_EXT[@]}" --set relay.enabled=false --set networkPolicy.enabled=true -s templates/networkpolicy.yaml)" \
+  && printf '%s\n' "$_np_split" | grep -qxF 'kind: NetworkPolicy' \
+  && printf '%s\n' "$_np_split" | grep -qxF '          port: 9443' \
+  && printf '%s\n' "$_np_split" | grep -qxF '              app.kubernetes.io/name: scion-relay' \
+  && printf '%s\n' "$_np_split" | grep -qxF '              app.kubernetes.io/instance: "ci-minimal-scion-relay"'; then
+  echo "ok    networkPolicy.enabled=true with split relay restricts TCP 9443 to Hub and split scion-relay pods"
+else
+  echo "FAIL  networkPolicy with split relay did not match expected shape"; failed=$((failed + 1))
+fi
+unset _np_split
+
+executed=$((executed + 1))
+if _np_custom="$(render "${_NP_EXT[@]}" --set networkPolicy.enabled=true \
+  --set 'networkPolicy.allowHttpFrom[0].ipBlock.cidr=10.0.0.0/8' \
+  --set 'networkPolicy.relaySelectorLabels.app=custom-relay' \
+  -s templates/networkpolicy.yaml)" \
+  && printf '%s\n' "$_np_custom" | grep -qxF '            cidr: 10.0.0.0/8' \
+  && printf '%s\n' "$_np_custom" | grep -qxF '              app: custom-relay'; then
+  echo "ok    networkPolicy supports custom allowHttpFrom and relaySelectorLabels"
+else
+  echo "FAIL  networkPolicy custom allowHttpFrom / relaySelectorLabels failed"; failed=$((failed + 1))
+fi
+unset _np_custom
+
+executed=$((executed + 1))
+if _np_es="$(render --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=external-settings \
+  --set networkPolicy.enabled=true \
+  --set 'networkPolicy.relaySelectorLabels.app=es-relay' \
+  -s templates/networkpolicy.yaml)" \
+  && printf '%s\n' "$_np_es" | grep -qxF 'kind: NetworkPolicy' \
+  && printf '%s\n' "$_np_es" | grep -qxF '          port: 9443' \
+  && printf '%s\n' "$_np_es" | grep -qxF '              app: es-relay'; then
+  echo "ok    networkPolicy.relaySelectorLabels remains live under config.existingSecret"
+else
+  echo "FAIL  networkPolicy.relaySelectorLabels did not render 9443 under config.existingSecret"; failed=$((failed + 1))
+fi
+unset _np_es
+
+executed=$((executed + 1))
+if _np_es_ha="$(render --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=external-settings \
+  --set replicaCount=2 \
+  --set networkPolicy.enabled=true \
+  -s templates/networkpolicy.yaml)" \
+  && printf '%s\n' "$_np_es_ha" | grep -qxF 'kind: NetworkPolicy' \
+  && printf '%s\n' "$_np_es_ha" | grep -qxF '          port: 9443' \
+  && printf '%s\n' "$_np_es_ha" | grep -qxF '              app.kubernetes.io/name: scion-hub'; then
+  echo "ok    networkPolicy emits Hub-to-Hub 9443 under config.existingSecret when replicaCount > 1"
+else
+  echo "FAIL  networkPolicy omitted Hub-to-Hub 9443 under config.existingSecret at replicaCount=2"; failed=$((failed + 1))
+fi
+unset _np_es_ha
+
+reject "networkPolicy split-relay rejects non-label hub.hubId without relaySelectorLabels" \
+  "set networkPolicy.relaySelectorLabels explicitly" \
+  "${_NP_EXT[@]}" --set relay.enabled=false --set hub.hubId='bad:hub/id' --set networkPolicy.enabled=true -s templates/networkpolicy.yaml
+
+accept "networkPolicy split-relay accepts non-label hub.hubId when relaySelectorLabels is set" \
+  "${_NP_EXT[@]}" --set relay.enabled=false --set hub.hubId='bad:hub/id' --set networkPolicy.enabled=true \
+  --set 'networkPolicy.relaySelectorLabels.app=explicit-relay' -s templates/networkpolicy.yaml
+unset _NP_EXT _HA_TR
+
+reject "networkPolicy unknown key rejected by schema" "Additional property unknownField is not allowed" \
+  --set networkPolicy.unknownField=true
+reject "networkPolicy.allowHttpFrom unknown peer key rejected by schema" "Additional property ipblock is not allowed" \
+  --set networkPolicy.enabled=true --set 'networkPolicy.allowHttpFrom[0].ipblock.cidr=10.0.0.0/8'
+reject "networkPolicy.allowHttpFrom empty peer rejected by schema" "values don't meet the specifications of the schema" \
+  --set networkPolicy.enabled=true --set-json 'networkPolicy.allowHttpFrom=[{}]'
+reject "networkPolicy.allowHttpFrom combining ipBlock and podSelector rejected by schema" "values don't meet the specifications of the schema" \
+  --set networkPolicy.enabled=true --set 'networkPolicy.allowHttpFrom[0].ipBlock.cidr=10.0.0.0/8' \
+  --set 'networkPolicy.allowHttpFrom[0].podSelector.matchLabels.app=gw'
+reject "networkPolicy.allowHttpFrom embedding credential rejected" "shape of a credential" \
+  --set networkPolicy.enabled=true --set 'networkPolicy.allowHttpFrom[0].ipBlock.cidr=ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
+reject "networkPolicy.relaySelectorLabels embedding credential rejected" "shape of a credential" \
+  --set networkPolicy.enabled=true --set 'networkPolicy.relaySelectorLabels.x=ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"

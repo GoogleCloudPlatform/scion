@@ -42,12 +42,102 @@
         {"type": "string", "pattern": "^(|0|[1-9][0-9]*|(100|[1-9]?[0-9])%)$"}
       ]
     },
+    "labelSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "operator"],
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "operator": {
+                "type": "string",
+                "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "networkPolicyPeer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ipBlock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cidr"],
+          "properties": {
+            "cidr": {
+              "type": "string",
+              "minLength": 1
+            },
+            "except": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "podSelector": {
+          "$ref": "#/$defs/labelSelector"
+        },
+        "namespaceSelector": {
+          "$ref": "#/$defs/labelSelector"
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["ipBlock"],
+          "not": {
+            "anyOf": [
+              {"required": ["podSelector"]},
+              {"required": ["namespaceSelector"]}
+            ]
+          }
+        },
+        {
+          "not": {"required": ["ipBlock"]},
+          "anyOf": [
+            {"required": ["podSelector"]},
+            {"required": ["namespaceSelector"]}
+          ]
+        }
+      ]
+    },
     "pdb": {
       "type": "object",
       "additionalProperties": false,
       "required": ["enabled"],
       "properties": {
-        "enabled": {"type": "boolean"},
+        "enabled": {
+          "oneOf": [
+            {"type": "boolean"},
+            {"type": "string", "enum": ["auto"]}
+          ],
+          "description": "true, false, or \"auto\" (enabled automatically when replicaCount > 1)."
+        },
         "minAvailable": {"$ref": "#/$defs/pdbBudgetValue"},
         "maxUnavailable": {"$ref": "#/$defs/pdbBudgetValue"}
       }
@@ -159,7 +249,7 @@
           "items": {
             "type": "object"
           },
-          "description": "Extra container environment variables as Kubernetes EnvVar objects. Whether a SCION_SERVER_* name binds depends on a lookup table (camelCaseFields, pkg/config/hub_config.go): SCION_SERVER_DATABASE_URL binds, SCION_SERVER_DATABASE_MAX_OPEN_CONNS is discarded with no error, and nothing in the name says which. SCION_SERVER_DATABASE_* and SCION_SERVER_OIDC_* are rejected by the render because both outcomes are wrong here - a name that binds is applied after settings.yaml and wins, so the hub runs a configuration this chart never rendered and its guards never saw, and a name that is discarded is still reported to the admin server-config view as an active override. Configure those through config.extra."
+          "description": "Extra container environment variables as Kubernetes EnvVar objects. SCION_SERVER_* names are resolved through the server env mapping table (pkg/config/server_env_table.go), which binds canonical names and legacy underscored aliases alike (for example SCION_SERVER_DATABASE_URL, SCION_SERVER_DATABASE_MAXOPENCONNS, and SCION_SERVER_DATABASE_MAX_OPEN_CONNS). SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* and SCION_SERVER_SECRETS_* are rejected by the render because bound Layer-0 variables are applied after settings.yaml and win, so the hub runs a configuration this chart never rendered and its guards never saw. Configure those through chart values or config.extra."
         },
         "hubId": {
           "type": "string",
@@ -253,7 +343,7 @@
         },
         "podAnnotations": {
           "type": "object",
-          "description": "Free-form annotations on the hub pod. scion.io/hub-id is rejected: it is rendered from hub.hubId and a second source for the hub's identity is the divergence the explicit hub ID exists to prevent."
+          "description": "Free-form annotations on the hub pod. scion.dev/hub-id is rejected: it is rendered from hub.hubId and a second source for the hub's identity is the divergence the explicit hub ID exists to prevent."
         },
         "podLabels": {
           "type": "object",
@@ -371,6 +461,32 @@
         }
       }
     },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Opt-in Hub Ingress NetworkPolicy (networking.k8s.io/v1). Allows hub.webPort from any source (or allowHttpFrom when set) and, when conduit.internalTls is active, restricts conduit.internalTls.port to Hub and Relay pods in the release namespace.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Render a NetworkPolicy selecting hub pods. Default false."
+        },
+        "allowHttpFrom": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/networkPolicyPeer"
+          },
+          "description": "Optional list of Kubernetes NetworkPolicyPeer entries restricting TCP ingress to hub.webPort. Empty permits any source on hub.webPort."
+        },
+        "relaySelectorLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional override for Relay pod selector labels in the same namespace allowed to reach conduit.internalTls.port."
+        }
+      }
+    },
     "service": {
       "type": "object",
       "additionalProperties": false,
@@ -479,7 +595,7 @@
     "config": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The hub's own configuration, delivered as a rendered settings.yaml rather than as environment variables: whether a SCION_SERVER_* name binds is decided by a lookup table (camelCaseFields, pkg/config/hub_config.go), the ones that miss it are discarded with no error, and the ones that hit it override the rendered file and win.",
+      "description": "The hub's own configuration, delivered as a rendered settings.yaml rather than as environment variables: SCION_SERVER_* names are resolved through pkg/config/server_env_table.go (canonical names and underscored aliases), bound Layer-0 variables override the rendered file and win past chart guards, and unmatched names are ignored with a startup warning.",
       "properties": {
         "existingSecret": {
           "type": "string",
@@ -495,7 +611,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["driver"],
-      "description": "Rendered into settings.yaml in full. Setting these through the environment instead is refused: driver and url do bind as SCION_SERVER_DATABASE_DRIVER and SCION_SERVER_DATABASE_URL, are applied after the rendered file and win, and would leave the chart's HA guards reasoning about a driver the hub is not using; maxOpenConns does not bind at all, because its koanf tag contains an underscore.",
+      "description": "Rendered into settings.yaml in full. Setting these through the environment instead is refused: SCION_SERVER_DATABASE_* variables (including driver, url, maxOpenConns, and underscored aliases such as SCION_SERVER_DATABASE_MAX_OPEN_CONNS in pkg/config/server_env_table.go) bind after the rendered file and win, leaving the chart's guards reasoning about a configuration the hub is not using.",
       "allOf": [
         {
           "if": {

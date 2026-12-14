@@ -257,7 +257,7 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: scion
       annotations:
-        scion.io/hub-id: "ci-session-existing"
+        scion.dev/hub-id: "ci-session-existing"
         checksum/env-config: 5dea6cae7c1ea7088b56c4858aebeac9c610a872066bb3465184dbf939393912
         checksum/settings: ff445d5b67b72520fe80459ad6aaf00090162f9aa506ad1b377d6f8d722d762a
     spec:

@@ -146,6 +146,20 @@ run "check_relay_replicas_ha_warns_on_single_replica" {
   ]
 }
 
+run "enable_pdb_false_passes_explicit_false_for_multi_replica" {
+  command = plan
+
+  variables {
+    replicas   = 2
+    enable_pdb = false
+  }
+
+  assert {
+    condition     = output.chart_values.pdb.enabled == false
+    error_message = "enable_pdb = false with replicas > 1 must explicitly pass pdb.enabled = false to override chart default \"auto\"."
+  }
+}
+
 run "check_lifetime_cap_below_lb_timeout_warns_when_exceeded" {
   command = plan
 

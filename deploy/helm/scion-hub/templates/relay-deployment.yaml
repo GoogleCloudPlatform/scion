@@ -38,6 +38,7 @@ limitations under the License.
 {{- if not .Values.config.existingSecret }}
 {{- $_ := include "scion-hub.relayDatabaseExternalSecret" . }}
 {{- end }}
+{{- $_ := include "scion-hub.pdbBudget" (dict "pdb" ($r.pdb | default dict) "prefix" "relay.pdb" "replicas" (int (default 2 $r.replicaCount))) }}
 {{- if eq (include "scion-hub.relayEnabled" .) "true" }}
 {{- $hubId := include "scion-hub.hubId" . }}
 {{- $conduitCfg := include "scion-hub.conduitConfig" . | fromYaml }}

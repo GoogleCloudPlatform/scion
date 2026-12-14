@@ -14,9 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 {{- include "scion-hub.assertNoCredentialsInValues" . }}
-{{- $pdb := ((.Values.relay | default (dict)).pdb | default (dict)) }}
-{{- $budget := include "scion-hub.pdbBudget" (dict "pdb" $pdb "prefix" "relay.pdb") }}
-{{- if and (eq (include "scion-hub.relayEnabled" .) "true") $pdb.enabled }}
+{{- $r := .Values.relay | default (dict) }}
+{{- $pdb := $r.pdb | default (dict) }}
+{{- $replicas := int (default 2 $r.replicaCount) }}
+{{- $budget := include "scion-hub.pdbBudget" (dict "pdb" $pdb "prefix" "relay.pdb" "replicas" $replicas) }}
+{{- if and (eq (include "scion-hub.relayEnabled" .) "true") (eq (include "scion-hub.pdbEnabled" (dict "pdb" $pdb "prefix" "relay.pdb" "replicas" $replicas)) "true") }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

@@ -148,7 +148,10 @@ serviceAccount:
   annotations: {}
 
 pdb:
-  enabled: false
+  # true, false, or "auto" (the default: enabled automatically when
+  # replicaCount > 1, rendering maxUnavailable: 1 when neither minAvailable nor
+  # maxUnavailable is set).
+  enabled: auto
   minAvailable: null
   maxUnavailable: null
 

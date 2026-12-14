@@ -126,7 +126,11 @@ locals {
           pdb = {
             enabled = true
           }
-        } : {},
+          } : (var.hub_replica_count > 1 ? {
+            pdb = {
+              enabled = false
+            }
+        } : {}),
         var.public_ingress_url != null && var.public_ingress_url != "" ? {
           publicIngress = {
             url = var.public_ingress_url
@@ -287,7 +291,11 @@ locals {
           pdb = {
             enabled = true
           }
-        } : {},
+          } : (var.relay_replica_count > 1 ? {
+            pdb = {
+              enabled = false
+            }
+        } : {}),
         var.relay_db_user != null ? {
           database = {
             user = var.relay_db_user
