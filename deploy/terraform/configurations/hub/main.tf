@@ -84,6 +84,10 @@ module "agent_runtime_k8s" {
   hub_sa_unique_id = module.hub_identity.hub_sa_unique_id
   agent_sa_email   = module.hub_identity.agent_sa_email
 
+  # hub-cloudrun renders runtimes.remote.gke: false, so resolved secrets go to
+  # namespaced Kubernetes Secrets and SecretProviderClass RBAC is not needed.
+  enable_secret_provider_classes = false
+
   nfs = {
     server     = module.shared_lookup.shared.nfs.server
     share_path = module.shared_lookup.shared.nfs.share_path

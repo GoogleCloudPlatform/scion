@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=381   # 376 (prior) + 5 (S3 storage provider render + HA guards).
+EXPECTED_TOTAL=389   # 381 (prior) + 8 (RBAC serviceaccounts + GKE-gated secretproviderclasses rules + guards).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -1525,9 +1525,13 @@ reject "config.extra overriding runtimes.kubernetes.gke" "config.extra overwrite
   --set config.extra.runtimes.kubernetes.gke=false
 reject "gke false with config.existingSecret" "inline settings values (runtime.gke)" \
   --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned --set runtime.gke=false
+# rbac.create=false: with the RBAC templates rendered, scion-hub.rbacRules
+# refuses the string first (its own row is under the RBAC section below), so
+# without this the row would stop reaching the config.existingSecret refusal
+# it was written for.
 reject "gke string \"false\" with config.existingSecret, schema skipped" "inline settings values (runtime.gke)" \
   --skip-schema-validation --set agents.imageRegistry= --set auth.proxy.iap.audience= \
-  --set config.existingSecret=operator-owned --set-string runtime.gke=false
+  --set config.existingSecret=operator-owned --set rbac.create=false --set-string runtime.gke=false
 reject "gke not a boolean, schema layer" "runtime.gke" --set-string runtime.gke=false
 reject "gke not a boolean, template layer" "runtime.gke is \"false\"; it must be a boolean" \
   --skip-schema-validation --set-string runtime.gke=false
@@ -2273,6 +2277,90 @@ else
   failed=$((failed + 1))
 fi
 unset _s3_out _s3_fail _want S3 PG_S3
+
+echo "== RBAC serviceaccounts and secretproviderclasses rules =="
+reject "rbac.createServiceAccounts not a boolean, schema layer" "createServiceAccounts" \
+  --set-string rbac.createServiceAccounts=false
+reject "rbac.createServiceAccounts not a boolean, template layer" "rbac.createServiceAccounts is \"false\"; it must be a boolean" \
+  --skip-schema-validation --set-string rbac.createServiceAccounts=false
+# runtime.gke not a boolean, RBAC layer. Its schema row and its settings-guard
+# row are in the runtime.gke section above; that guard renders first (from
+# secret-settings.yaml, with the same message), so a plain --skip-schema-validation
+# render never reaches this one. Under config.existingSecret no settings document
+# is rendered and the RBAC templates render before deployment.yaml, so the first
+# refusal is scion-hub.rbacRules' own. With that check removed these rows get
+# deployment.yaml's "inline settings values (runtime.gke)" instead and fail. One
+# row per template that includes the rules, one per string spelling.
+reject "runtime.gke not a boolean, RBAC layer (Role)" "runtime.gke is \"false\"; it must be a boolean" \
+  --skip-schema-validation --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-owned --set-string runtime.gke=false
+reject "runtime.gke not a boolean, RBAC layer (ClusterRole)" "runtime.gke is \"true\"; it must be a boolean" \
+  --skip-schema-validation --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-owned --set runtime.listAllNamespaces=true --set-string runtime.gke=true
+
+executed=$((executed + 1))
+_rbac_def="$(render --show-only templates/rbac-role.yaml)"
+if ! printf '%s\n' "$_rbac_def" | grep -q '^kind: Role$'; then
+  echo "FAIL  RBAC default Role: render produced no Role, so nothing was inspected"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_rbac_def" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'verbs: ["get", "list"]' \
+  && printf '%s\n' "$_rbac_def" | grep -A2 -F 'apiGroups: ["secrets-store.csi.x-k8s.io"]' | grep -qF 'resources: ["secretproviderclasses"]' \
+  && printf '%s\n' "$_rbac_def" | grep -A2 -F 'apiGroups: ["secrets-store.csi.x-k8s.io"]' | grep -qF 'verbs: ["get", "list", "create", "delete"]'; then
+  echo "ok    default Role grants read-only serviceaccounts (get/list) and secretproviderclasses (get/list/create/delete)"
+else
+  echo "FAIL  default Role missing serviceaccounts (get/list) or secretproviderclasses (get/list/create/delete)"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_rbac_nogke="$(render --set runtime.gke=false --show-only templates/rbac-role.yaml)"
+if ! printf '%s\n' "$_rbac_nogke" | grep -q '^kind: Role$'; then
+  echo "FAIL  RBAC runtime.gke=false Role: render produced no Role, so nothing was inspected"
+  failed=$((failed + 1))
+elif ! printf '%s\n' "$_rbac_nogke" | grep -qF 'secretproviderclasses' \
+  && ! printf '%s\n' "$_rbac_nogke" | grep -qF 'secrets-store.csi.x-k8s.io' \
+  && printf '%s\n' "$_rbac_nogke" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'verbs: ["get", "list"]'; then
+  echo "ok    runtime.gke=false omits secretproviderclasses from Role while keeping read-only serviceaccounts"
+else
+  echo "FAIL  runtime.gke=false did not omit secretproviderclasses or dropped serviceaccounts"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_rbac_csa="$(render --set rbac.createServiceAccounts=true --show-only templates/rbac-role.yaml)"
+if ! printf '%s\n' "$_rbac_csa" | grep -q '^kind: Role$'; then
+  echo "FAIL  RBAC createServiceAccounts=true Role: render produced no Role, so nothing was inspected"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_rbac_csa" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'verbs: ["get", "list", "create"]' \
+  && ! printf '%s\n' "$_rbac_csa" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -Eq 'update|patch|delete'; then
+  echo "ok    rbac.createServiceAccounts=true grants get, list, create (and no update/patch/delete) on serviceaccounts"
+else
+  echo "FAIL  rbac.createServiceAccounts=true did not render expected serviceaccounts verbs"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_rbac_cr_def="$(render --set runtime.listAllNamespaces=true --show-only templates/rbac-clusterrole.yaml)"
+_rbac_cr_nogke="$(render --set runtime.listAllNamespaces=true --set runtime.gke=false --show-only templates/rbac-clusterrole.yaml)"
+_rbac_cr_csa="$(render --set runtime.listAllNamespaces=true --set rbac.createServiceAccounts=true --show-only templates/rbac-clusterrole.yaml)"
+if ! printf '%s\n' "$_rbac_cr_def" | grep -q '^kind: ClusterRole$' \
+  || ! printf '%s\n' "$_rbac_cr_nogke" | grep -q '^kind: ClusterRole$' \
+  || ! printf '%s\n' "$_rbac_cr_csa" | grep -q '^kind: ClusterRole$'; then
+  echo "FAIL  RBAC ClusterRole parity: a render produced no ClusterRole, so nothing was inspected"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_rbac_cr_def" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'verbs: ["get", "list"]' \
+  && ! printf '%s\n' "$_rbac_cr_def" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -Eq 'create|update|patch|delete' \
+  && printf '%s\n' "$_rbac_cr_def" | grep -A2 -F 'apiGroups: ["secrets-store.csi.x-k8s.io"]' | grep -qF 'resources: ["secretproviderclasses"]' \
+  && printf '%s\n' "$_rbac_cr_def" | grep -A2 -F 'apiGroups: ["secrets-store.csi.x-k8s.io"]' | grep -qF 'verbs: ["get", "list", "create", "delete"]' \
+  && ! printf '%s\n' "$_rbac_cr_nogke" | grep -qF 'secretproviderclasses' \
+  && printf '%s\n' "$_rbac_cr_csa" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'verbs: ["get", "list", "create"]' \
+  && ! printf '%s\n' "$_rbac_cr_csa" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -Eq 'update|patch|delete'; then
+  echo "ok    ClusterRole shares the same serviceaccounts and GKE-gated secretproviderclasses rules as Role"
+else
+  echo "FAIL  ClusterRole RBAC rules drifted from Role"
+  failed=$((failed + 1))
+fi
+unset _rbac_def _rbac_nogke _rbac_csa _rbac_cr_def _rbac_cr_nogke _rbac_cr_csa
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"

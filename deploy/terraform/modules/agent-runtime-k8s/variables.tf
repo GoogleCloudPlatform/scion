@@ -81,3 +81,17 @@ variable "create_hub_rbac" {
   type        = bool
   default     = true
 }
+
+variable "create_service_accounts" {
+  description = "Opt-in: grant `create` on `serviceaccounts` in the hub's namespaced Role in addition to the default read-only `get`/`list` verbs, for conventional Kubernetes ServiceAccount provisioning under GCP identity mode `assign` (create_service_accounts: true / hub.k8s_workload_identity_setup). Scion never modifies or deletes existing ServiceAccounts (no update, patch, or delete verbs are granted)."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "enable_secret_provider_classes" {
+  description = "Grant `create`, `get`, `list`, and `delete` on `secrets-store.csi.x-k8s.io/secretproviderclasses` in the hub's namespaced Role (matching Helm's `runtime.gke`, default true). Set to false when the hub runs with `gke: false` (e.g. Cloud Run hubs writing resolved secrets to namespaced Kubernetes Secrets instead of SecretProviderClass objects)."
+  type        = bool
+  default     = true
+  nullable    = false
+}

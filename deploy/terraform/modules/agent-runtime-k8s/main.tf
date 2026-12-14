@@ -8,11 +8,16 @@ resource "kubernetes_namespace" "this" {
   }
 }
 
-# Minimum RBAC from kubernetes.md L169-215, cross-checked against
-# pkg/runtime/k8s_runtime.go's actual API calls. Namespaced: hub A gets no
-# rights in hub B's namespace (a project-wide container.developer role,
-# as used in some non-Terraform deployment docs, would remove that
-# isolation).
+# Minimum RBAC in parity with deploy/helm/scion-hub's scion-hub.rbacRules:
+# pods, pods/exec, pods/log, persistentvolumeclaims, secrets, events,
+# serviceaccounts, and (when enable_secret_provider_classes is true)
+# secretproviderclasses are directly invoked by pkg/k8s/ and
+# pkg/runtime/k8s_*.go; pods/attach, pods/portforward, and configmaps are
+# included alongside them for full parity with the Helm chart's RBAC rules
+# (pkg/runtime/k8s_runtime.go currently uses SPDY SubResource("exec")).
+# Namespaced: hub A gets no rights in hub B's namespace (a project-wide
+# container.developer role, as used in some non-Terraform deployment docs,
+# would remove that isolation).
 #
 # create_hub_rbac = false skips this Role and its RoleBinding below. Only
 # hub-gke does that: its Helm chart renders its own Role/RoleBinding in this
@@ -34,9 +39,11 @@ resource "kubernetes_role" "hub" {
     verbs      = ["create", "get", "list", "watch", "delete"]
   }
 
+  # pods/exec is used by pkg/runtime/k8s_runtime.go (SPDY SubResource("exec"));
+  # pods/attach and pods/portforward are included for parity with scion-hub.rbacRules.
   rule {
     api_groups = [""]
-    resources  = ["pods/exec"]
+    resources  = ["pods/exec", "pods/attach", "pods/portforward"]
     verbs      = ["create"]
   }
 
@@ -48,20 +55,43 @@ resource "kubernetes_role" "hub" {
 
   rule {
     api_groups = [""]
-    resources  = ["secrets"]
+    resources  = ["persistentvolumeclaims"]
     verbs      = ["create", "get", "list", "delete"]
   }
 
+  # Included for parity with deploy/helm/scion-hub's scion-hub.rbacRules.
   rule {
-    api_groups = ["secrets-store.csi.x-k8s.io"]
-    resources  = ["secretproviderclasses"]
+    api_groups = [""]
+    resources  = ["configmaps"]
     verbs      = ["create", "get", "list", "delete"]
   }
 
   rule {
     api_groups = [""]
-    resources  = ["persistentvolumeclaims"]
+    resources  = ["secrets"]
     verbs      = ["create", "get", "list", "delete"]
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["events"]
+    verbs      = ["get", "list", "watch"]
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["serviceaccounts"]
+    verbs      = var.create_service_accounts ? ["get", "list", "create"] : ["get", "list"]
+  }
+
+  dynamic "rule" {
+    for_each = var.enable_secret_provider_classes ? [1] : []
+
+    content {
+      api_groups = ["secrets-store.csi.x-k8s.io"]
+      resources  = ["secretproviderclasses"]
+      verbs      = ["create", "get", "list", "delete"]
+    }
   }
 }
 

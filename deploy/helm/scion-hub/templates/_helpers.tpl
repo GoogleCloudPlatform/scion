@@ -536,8 +536,38 @@ namespaced Role and the ClusterRole, so the two cannot drift.
 persistentvolumeclaims is load-bearing: on the local workspace backend the hub
 creates a ReadWriteMany PVC per shared directory, and every project gets one by
 default. Without these verbs that path fails with a permission error.
+
+serviceaccounts defaults to read-only get/list (ResolveKubernetesIdentity,
+doctor GCP identity checks, and Workload Identity annotation discovery in
+pkg/k8s/serviceaccount_discovery.go). Opt-in rbac.createServiceAccounts adds
+create for conventional KSA provisioning (pkg/k8s/serviceaccount_create.go);
+update, patch, and delete are never granted.
+
+secretproviderclasses is gated on runtime.gke (default true), matching
+KubernetesRuntime.GKEMode (pkg/k8s/client.go, pkg/runtime/k8s_runtime.go,
+k8s_run_scope.go, resource_presence.go).
+
+Both switches must be booleans when present. Under --skip-schema-validation a
+string "false" is truthy, so a non-boolean is refused here rather than read as
+a grant (or an omission) the operator did not ask for.
 */}}
 {{- define "scion-hub.rbacRules" -}}
+{{- $rbacCfg := .Values.rbac | default (dict) }}
+{{- $createSA := false }}
+{{- if hasKey $rbacCfg "createServiceAccounts" }}
+{{- if not (kindIs "bool" $rbacCfg.createServiceAccounts) }}
+{{- fail (printf "rbac.createServiceAccounts is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" $rbacCfg.createServiceAccounts)) }}
+{{- end }}
+{{- $createSA = $rbacCfg.createServiceAccounts }}
+{{- end }}
+{{- $runtimeCfg := .Values.runtime | default (dict) }}
+{{- $gke := true }}
+{{- if hasKey $runtimeCfg "gke" }}
+{{- if not (kindIs "bool" $runtimeCfg.gke) }}
+{{- fail (printf "runtime.gke is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" $runtimeCfg.gke)) }}
+{{- end }}
+{{- $gke = $runtimeCfg.gke }}
+{{- end -}}
 - apiGroups: [""]
   resources: ["pods"]
   verbs: ["get", "list", "watch", "create", "delete"]
@@ -559,6 +589,18 @@ default. Without these verbs that path fails with a permission error.
 - apiGroups: [""]
   resources: ["events"]
   verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["serviceaccounts"]
+  {{- if $createSA }}
+  verbs: ["get", "list", "create"]
+  {{- else }}
+  verbs: ["get", "list"]
+  {{- end }}
+{{- if $gke }}
+- apiGroups: ["secrets-store.csi.x-k8s.io"]
+  resources: ["secretproviderclasses"]
+  verbs: ["get", "list", "create", "delete"]
+{{- end }}
 {{- end }}
 
 {{/*
@@ -2743,10 +2785,15 @@ which NOTES.txt and values.yaml say.
 {{- /*
 runtime.gke defaults to true, the value runtimes.kubernetes.gke had while the
 chart hardcoded it, so false was typed - the secrets.backend argument. Under
-config.existingSecret it reaches nothing. Anything other than the boolean true
-is refused, not just false: under --skip-schema-validation a string "false" is
-truthy, and the boolean check in scion-hub.settings never runs here because no
-settings document is rendered.
+config.existingSecret it is refused rather than half-honoured (same rationale
+as workspaceStorage.nfs below): runtime.gke still gates secretproviderclasses
+in RBAC, but the settings half comes from the operator's own file, and the two
+must stay aligned. Anything other than the boolean true is refused, not just
+false: under --skip-schema-validation a string "false" is truthy, and the
+boolean check in scion-hub.settings never runs here because no settings
+document is rendered. With rbac.create (the default) scion-hub.rbacRules
+refuses a non-boolean first, because the RBAC templates render before this
+check; this branch is what still catches one under rbac.create=false.
 
 workspaceStorage.nfs is refused rather than half-honoured: the chart would
 still mount the share, but the settings half would be the operator's own file,

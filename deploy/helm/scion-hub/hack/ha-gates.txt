@@ -19,12 +19,12 @@
 # Neither half is sufficient alone and the shell step names the other.
 #
 # GOLDEN DIGESTS (sha256, as walked)
-#   existing-secret.yaml     0cc440df7a2515807777971364450da0658506fbb88c4d5e543820e60503c752
-#   minimal.yaml             0ea016acc6ba226e209bd14236c037fb4874a1eebf05b504e823356b8f36c6a6
-#   session-existing.yaml    111707507f10174a661874f028562a293d1f48211ac4b406cec8d570fef146c5
-#   settings-oauth.yaml      01611356482ccf208bf277fcb62ff56eb6c6ec9df1ef2ac928f466e3fc2ce5cb
-#   settings.yaml            dac7cf2ca8cfbe6cc84b007299a4a12d957a02d544ac4f7f0f48e60a13db40cb
-#   varied.yaml              2831b688ea91b7742aee16e6121bfcac67857ec59127b0e1f96278ae315883aa
+#   existing-secret.yaml     34f19b5cf70aca8f6d6097d8e10f290cfed63e99098322d7364a7dda1b3a22fa
+#   minimal.yaml             6664f7f0808c1f51be9f8dc3327d8e80790d7b6e9e0d92642b0859e241015620
+#   session-existing.yaml    9ca9b4bd36c3f345131d98c0e4be2597aca9b32343fae39b5fdf1f7d4d666c0b
+#   settings-oauth.yaml      78a89378aae37130279fc9a34de0207fdaeebca091a67d8dace42028c07c1e9c
+#   settings.yaml            81339a13a518872db62060157f6bd971ac53ce96dc8bea8934be3f4655624349
+#   varied.yaml              1eaa88956efaf8b7a8c0442c2c92b3e02f241f601f5ee493e7d82a150ac1c925
 
 ===== existing-secret.yaml
 NO RENDERED settings.yaml: no "settings.yaml: |" block in this golden

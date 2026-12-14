@@ -402,6 +402,13 @@ rbac:
   # Optional. The namespace agent pods run in. Leave empty and set
   # runtime.namespace instead; if both are set they must agree.
   agentNamespace: ""
+  # Opt-in: grant `create` on `serviceaccounts` in addition to the default
+  # read-only `get`/`list` verbs, so the runtime broker can provision
+  # conventional Kubernetes ServiceAccounts for GCP identity mode `assign`
+  # (create_service_accounts: true / hub.k8s_workload_identity_setup).
+  # Scion never modifies or deletes existing ServiceAccounts (no update,
+  # patch, or delete verbs are granted).
+  createServiceAccounts: false
 
 runtime:
   # Namespace agent pods are created in. Defaults to the release namespace.
@@ -409,14 +416,18 @@ runtime:
   # true renders a ClusterRole/ClusterRoleBinding instead of the namespaced
   # Role/RoleBinding pair.
   listAllNamespaces: false
-  # Rendered as runtimes.kubernetes.gke in settings.yaml. true (the default)
-  # turns on the Kubernetes runtime's GKE-specific features for agent pods
-  # (GKEMode in pkg/runtime/k8s_runtime.go: Secret Manager secrets through a
-  # SecretProviderClass, GCS FUSE). false turns them off, which is what the
-  # Cloud Run hub configuration sets. When false on a GKE cluster the runtime
-  # still auto-detects GKE for Autopilot scheduling tolerance only. config.extra may not override
-  # runtimes.kubernetes.gke - set it here. Refused when set to false together
-  # with config.existingSecret, where your own file must carry it.
+  # Rendered as runtimes.kubernetes.gke in settings.yaml, and also gates the
+  # secrets-store.csi.x-k8s.io/secretproviderclasses rule in the rendered RBAC
+  # Role/ClusterRole. true (the default) turns on the Kubernetes runtime's
+  # GKE-specific features for agent pods (GKEMode in pkg/runtime/k8s_runtime.go:
+  # Secret Manager secrets through a SecretProviderClass, GCS FUSE) and grants
+  # SecretProviderClass RBAC. false turns them off and omits
+  # secretproviderclasses from RBAC, which is what the Cloud Run hub
+  # configuration sets. When false on a GKE cluster the runtime still
+  # auto-detects GKE for Autopilot scheduling tolerance only. config.extra may
+  # not override runtimes.kubernetes.gke - set it here. Refused when set to
+  # false together with config.existingSecret, where your own file must carry
+  # it.
   gke: true
 
 agents:

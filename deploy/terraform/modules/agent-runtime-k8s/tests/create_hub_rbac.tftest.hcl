@@ -23,6 +23,62 @@ run "default_creates_hub_rbac" {
     condition     = length(kubernetes_role.hub) == 1 && length(kubernetes_role_binding.hub) == 1 && output.hub_rbac_created
     error_message = "default must create the hub Role and RoleBinding."
   }
+
+  assert {
+    condition = alltrue([
+      anytrue([for r in kubernetes_role.hub[0].rule : contains(r.resources, "pods/exec") && contains(r.resources, "pods/attach") && contains(r.resources, "pods/portforward") && contains(r.verbs, "create")]),
+      anytrue([for r in kubernetes_role.hub[0].rule : contains(r.resources, "configmaps") && toset(r.verbs) == toset(["create", "get", "list", "delete"])]),
+      anytrue([for r in kubernetes_role.hub[0].rule : contains(r.resources, "events") && toset(r.verbs) == toset(["get", "list", "watch"])]),
+      anytrue([for r in kubernetes_role.hub[0].rule : contains(r.resources, "serviceaccounts") && toset(r.verbs) == toset(["get", "list"])]),
+      anytrue([for r in kubernetes_role.hub[0].rule : contains(r.api_groups, "secrets-store.csi.x-k8s.io") && contains(r.resources, "secretproviderclasses") && toset(r.verbs) == toset(["create", "get", "list", "delete"])]),
+    ])
+    error_message = "default hub Role must grant pods/{exec,attach,portforward}, configmaps, events, read-only serviceaccounts (get/list), and secretproviderclasses."
+  }
+}
+
+run "create_service_accounts_grants_create_verb" {
+  command = plan
+
+  variables {
+    create_service_accounts = true
+  }
+
+  assert {
+    condition = anytrue([
+      for r in kubernetes_role.hub[0].rule :
+      contains(r.resources, "serviceaccounts") &&
+      toset(r.verbs) == toset(["get", "list", "create"]) &&
+      !contains(r.verbs, "update") &&
+      !contains(r.verbs, "patch") &&
+      !contains(r.verbs, "delete")
+    ])
+    error_message = "create_service_accounts = true must grant get, list, and create (and never update/patch/delete) on serviceaccounts."
+  }
+}
+
+run "disable_secret_provider_classes_omits_spc_rule" {
+  command = plan
+
+  variables {
+    enable_secret_provider_classes = false
+  }
+
+  assert {
+    condition = !anytrue([
+      for r in kubernetes_role.hub[0].rule :
+      contains(r.resources, "secretproviderclasses") ||
+      contains(r.api_groups, "secrets-store.csi.x-k8s.io")
+    ])
+    error_message = "enable_secret_provider_classes = false must omit the secretproviderclasses rule."
+  }
+
+  assert {
+    condition = alltrue([
+      anytrue([for r in kubernetes_role.hub[0].rule : contains(r.resources, "events") && toset(r.verbs) == toset(["get", "list", "watch"])]),
+      anytrue([for r in kubernetes_role.hub[0].rule : contains(r.resources, "serviceaccounts") && toset(r.verbs) == toset(["get", "list"])]),
+    ])
+    error_message = "enable_secret_provider_classes = false must preserve events and read-only serviceaccounts rules."
+  }
 }
 
 run "false_creates_no_hub_rbac" {

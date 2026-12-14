@@ -412,6 +412,10 @@
         "agentNamespace": {
           "type": "string",
           "description": "Optional alias for runtime.namespace. If both are set they must agree."
+        },
+        "createServiceAccounts": {
+          "type": "boolean",
+          "description": "Opt-in: grant create on serviceaccounts in addition to read-only get and list (for conventional KSA provisioning under GCP identity mode assign). Default false."
         }
       }
     },
