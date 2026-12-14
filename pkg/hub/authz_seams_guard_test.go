@@ -74,6 +74,9 @@ var authzAgentIdentitiesCallSites = map[string][]seamCallerSite{
 		{file: "pkg/hub/firecore_authority.go", fn: "(*Server).resolveFireAgentWithStore"},
 		{file: "pkg/hub/firecore_authority.go", fn: "(*Server).agentHasProjectPermissions"},
 		{file: "pkg/hub/firecore_authority.go", fn: "(*Server).checkRecordedTriggerCreateAuthorityWithStore"},
+		// ReadOnlyView derives a dry-run AuthzService backed by dryrun.ReadOnlyStore
+		// with decision-audit emission disabled (no store writes or audit records).
+		{file: "pkg/hub/internal/authz/authz.go", fn: "(*AuthzService).ReadOnlyView"},
 	},
 }
 

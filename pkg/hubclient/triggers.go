@@ -209,6 +209,23 @@ type WebhookEndpointBoundAgent struct {
 	Name string `json:"name,omitempty"`
 }
 
+// WebhookEndpointTestSample describes one editable sample payload returned on
+// GET /webhook-endpoints/{id}.
+type WebhookEndpointTestSample struct {
+	Name    string          `json:"name"`
+	Title   string          `json:"title"`
+	Type    string          `json:"type,omitempty"`
+	Subject string          `json:"subject,omitempty"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+// WebhookEndpointTestInfo describes dry-run / live test capabilities for a
+// webhook endpoint (returned on GET /webhook-endpoints/{id} only).
+type WebhookEndpointTestInfo struct {
+	Live    bool                        `json:"live"`
+	Samples []WebhookEndpointTestSample `json:"samples"`
+}
+
 // WebhookEndpoint represents a webhook endpoint returned by GET and LIST routes.
 type WebhookEndpoint struct {
 	ID                  string                        `json:"id"`
@@ -235,6 +252,7 @@ type WebhookEndpoint struct {
 	CreatedBy           string                        `json:"createdBy,omitempty"`
 	CreatedAt           time.Time                     `json:"createdAt"`
 	UpdatedAt           time.Time                     `json:"updatedAt"`
+	Test                *WebhookEndpointTestInfo      `json:"test,omitempty"`
 }
 
 // WebhookEndpointCreated is returned once when creating a webhook endpoint.
@@ -927,9 +945,15 @@ func (s *triggerService) Render(ctx context.Context, id, eventID string) (*Trigg
 // SimulateTriggersRequest is the client-side request body for
 // POST /api/v1/projects/{projectId}/triggers/simulate.
 type SimulateTriggersRequest struct {
-	EventID       string   `json:"eventId"`
-	TriggerIDs    []string `json:"triggerIds,omitempty"`
-	IncludeValues *bool    `json:"includeValues,omitempty"`
+	EventID       string             `json:"eventId,omitempty"`
+	Source        *TriggerSourceSpec `json:"source,omitempty"`
+	Sample        string             `json:"sample,omitempty"`
+	Type          string             `json:"type,omitempty"`
+	Subject       string             `json:"subject,omitempty"`
+	Attributes    map[string]string  `json:"attributes,omitempty"`
+	Payload       json.RawMessage    `json:"payload,omitempty"`
+	TriggerIDs    []string           `json:"triggerIds,omitempty"`
+	IncludeValues *bool              `json:"includeValues,omitempty"`
 }
 
 // SimulateEventSummary describes the event evaluated by a simulate call.

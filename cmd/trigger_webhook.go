@@ -622,6 +622,97 @@ func printWebhookEndpointDetail(ep *hubclient.WebhookEndpoint) {
 	}
 	fmt.Printf("  Last Received:  %s\n", lastRecv)
 	fmt.Printf("  Created:        %s\n", clitime.Format(ep.CreatedAt, clitime.Full))
+	if sample := buildWebhookSampleCurl(ep.AuthMode, ep.SignatureMode, ep.URL); sample != "" {
+		fmt.Println("\nSample curl:")
+		for _, line := range strings.Split(sample, "\n") {
+			fmt.Printf("  %s\n", line)
+		}
+	}
+}
+
+// escapeShellDoubleQuoted escapes characters that are special inside POSIX
+// double-quoted shell strings (`\`, `"`, `$`, and “ ` “).
+func escapeShellDoubleQuoted(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(s)
+}
+
+// buildWebhookSampleCurl builds a ready-to-run sample curl command for a
+// webhook endpoint without embedding any signing secret (uses $SECRET for HMAC
+// modes and $SCION_TOKEN for hub_token). Pinned to
+// pkg/hub/trigger/testdata/webhook-sample-curl-snippets.json.
+func buildWebhookSampleCurl(authMode, signatureMode, hookURL string) string {
+	quotedURL := fmt.Sprintf(`HOOK_URL="%s"`, escapeShellDoubleQuoted(hookURL))
+	if authMode == "hub_token" {
+		return strings.Join([]string{
+			`# export SCION_TOKEN="<your-hub-token>"`,
+			quotedURL,
+			`DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
+			`EVENT=""`,
+			`SUBJECT=""`,
+			`BODY='{"status":"ok","commit":"abc1234"}'`,
+			`curl -fsS -X POST "$HOOK_URL" \`,
+			`  -H "Content-Type: application/json" \`,
+			`  -H "Authorization: Bearer ${SCION_TOKEN}" \`,
+			`  -H "X-Scion-Delivery: ${DELIVERY}" \`,
+			`  -H "X-Scion-Event: ${EVENT}" \`,
+			`  -H "X-Scion-Subject: ${SUBJECT}" \`,
+			`  --data-raw "$BODY"`,
+		}, "\n")
+	}
+	mode := signatureMode
+	if mode == "" {
+		mode = "scion_v1"
+	}
+	switch mode {
+	case "scion_v1":
+		return strings.Join([]string{
+			`# export SECRET="<your-signing-secret>"`,
+			quotedURL,
+			`TS="$(date +%s)"`,
+			`DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
+			`# X-Scion-Event: <name> sets event.type=webhook.<name> (default webhook.received rules then stop matching; use --type webhook.<name>)`,
+			`EVENT=""`,
+			`# X-Scion-Subject is stored as event.subject=webhook:<endpoint-id>/<subject>`,
+			`SUBJECT=""`,
+			`BODY='{"status":"ok","commit":"abc1234"}'`,
+			`SIG="$(printf 'v1\n%s\n%s\n%s\n%s\n%s' "$TS" "$DELIVERY" "$EVENT" "$SUBJECT" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}')"`,
+			`curl -fsS -X POST "$HOOK_URL" \`,
+			`  -H "Content-Type: application/json" \`,
+			`  -H "X-Scion-Signature: t=${TS},v1=${SIG}" \`,
+			`  -H "X-Scion-Delivery: ${DELIVERY}" \`,
+			`  -H "X-Scion-Event: ${EVENT}" \`,
+			`  -H "X-Scion-Subject: ${SUBJECT}" \`,
+			`  --data-raw "$BODY"`,
+		}, "\n")
+	case "github_v1":
+		return strings.Join([]string{
+			`# export SECRET="<your-signing-secret>"`,
+			quotedURL,
+			`DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
+			`BODY='{"action":"opened","repository":{"full_name":"org/repo"}}'`,
+			`SIG="$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}')"`,
+			`curl -fsS -X POST "$HOOK_URL" \`,
+			`  -H "Content-Type: application/json" \`,
+			`  -H "X-Hub-Signature-256: sha256=${SIG}" \`,
+			`  -H "X-GitHub-Event: issues" \`,
+			`  -H "X-GitHub-Delivery: ${DELIVERY}" \`,
+			`  --data-raw "$BODY"`,
+		}, "\n")
+	case "stripe_v1":
+		return strings.Join([]string{
+			`# export SECRET="<your-signing-secret>"`,
+			quotedURL,
+			`TS="$(date +%s)"`,
+			`BODY='{"id":"evt_123","type":"invoice.payment_succeeded","data":{"object":{"id":"in_456"}}}'`,
+			`SIG="$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}')"`,
+			`curl -fsS -X POST "$HOOK_URL" \`,
+			`  -H "Content-Type: application/json" \`,
+			`  -H "Stripe-Signature: t=${TS},v1=${SIG}" \`,
+			`  --data-raw "$BODY"`,
+		}, "\n")
+	default:
+		return ""
+	}
 }
 
 func runTriggerWebhookList(cmd *cobra.Command, args []string) error {

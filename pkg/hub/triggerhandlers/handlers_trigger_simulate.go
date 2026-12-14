@@ -15,6 +15,7 @@
 package triggerhandlers
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -30,18 +31,34 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/dryrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
+	"github.com/google/uuid"
 )
+
+// MaxSimulateRequestBodyBytes bounds the outer HTTP JSON body for
+// POST /triggers/simulate so a full 64 KiB synthetic payload plus 8 KiB
+// attributes and request envelope fits cleanly while oversized requests
+// return 413 Request Entity Too Large (test-events-and-simulate-design §3.3, R3').
+const MaxSimulateRequestBodyBytes = trigger.MaxPayloadBytes + trigger.MaxAttributesBytes + 16*1024
 
 // SimulateTriggersRequest is the request body for
 // POST /api/v1/projects/{projectId}/triggers/simulate (test-events-and-simulate-design §3.3).
+// Exactly one of EventID (stored event) or Source (synthetic event) must be provided.
 type SimulateTriggersRequest struct {
-	EventID       string   `json:"eventId"`
-	TriggerIDs    []string `json:"triggerIds,omitempty"`
-	IncludeValues *bool    `json:"includeValues,omitempty"`
+	EventID       string             `json:"eventId,omitempty"`
+	Source        *TriggerSourceSpec `json:"source,omitempty"`
+	Sample        string             `json:"sample,omitempty"`
+	Type          string             `json:"type,omitempty"`
+	Subject       string             `json:"subject,omitempty"`
+	Attributes    map[string]string  `json:"attributes,omitempty"`
+	Payload       json.RawMessage    `json:"payload,omitempty"`
+	TriggerIDs    []string           `json:"triggerIds,omitempty"`
+	IncludeValues *bool              `json:"includeValues,omitempty"`
 }
 
 // SimulateEventSummary describes the event evaluated by a simulate call.
@@ -111,6 +128,17 @@ func (svc Service) allowTriggerSimulate(ctx context.Context, projectID string) b
 	return svc.d.AllowTriggerSimulate(projectID, principalID)
 }
 
+func (svc Service) allowTriggerSimulateSynthetic(ctx context.Context, projectID string) bool {
+	if svc.d == nil {
+		return false
+	}
+	var principalID string
+	if id := svc.identityFromContext(ctx); id != nil {
+		principalID = id.ID()
+	}
+	return svc.d.AllowTriggerSimulateSynthetic(projectID, principalID)
+}
+
 // SimulateTriggers handles POST /api/v1/projects/{projectId}/triggers/simulate.
 //
 // Security invariant (dry-run side-effect-free):
@@ -128,29 +156,44 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 	}
 	ctx := r.Context()
 
-	if !svc.allowTriggerSimulate(ctx, projectID) {
-		w.Header().Set("Retry-After", "1")
-		apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeRateLimited,
-			"trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)", nil)
-		return
-	}
-
 	var req SimulateTriggersRequest
-	r.Body = http.MaxBytesReader(w, r.Body, MaxTriggerRequestBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, MaxSimulateRequestBodyBytes)
 	if err := apierr.ReadJSON(r, &req); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			apierr.WriteError(w, http.StatusRequestEntityTooLarge, apierr.ErrCodeInvalidRequest, "request body exceeds maximum size", nil)
 			return
 		}
-		apierr.ValidationError(w, "invalid JSON request body", nil)
+		apierr.WriteError(w, http.StatusBadRequest, "invalid_payload", "invalid JSON request body", nil)
 		return
 	}
 
 	eventID := strings.TrimSpace(req.EventID)
-	if eventID == "" {
-		apierr.ValidationError(w, "eventId is required", map[string]any{"field": "eventId"})
+	hasEventID := eventID != ""
+	hasSource := req.Source != nil
+	if hasEventID == hasSource {
+		if !hasEventID {
+			apierr.ValidationError(w, "either eventId or source is required", map[string]any{"field": "eventId"})
+		} else {
+			apierr.ValidationError(w, "eventId and source are mutually exclusive", map[string]any{"field": "source"})
+		}
 		return
+	}
+
+	if hasSource {
+		if !svc.allowTriggerSimulateSynthetic(ctx, projectID) {
+			w.Header().Set("Retry-After", "1")
+			apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeRateLimited,
+				"synthetic trigger simulate rate limit exceeded (1 request per 250ms per project)", nil)
+			return
+		}
+	} else {
+		if !svc.allowTriggerSimulate(ctx, projectID) {
+			w.Header().Set("Retry-After", "1")
+			apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeRateLimited,
+				"trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)", nil)
+			return
+		}
 	}
 
 	if len(req.TriggerIDs) > store.MaxTriggersPerProject {
@@ -163,6 +206,7 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 		apierr.InternalError(w)
 		return
 	}
+	roStore := dryrun.NewReadOnlyStore(st)
 
 	// Default includeValues: true for users, false for agents (§3.3, §3.5).
 	includeValues := svc.agentIdentityFromContext(ctx) == nil
@@ -170,32 +214,48 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 		includeValues = *req.IncludeValues
 	}
 
-	ev, err := st.GetTriggerEvent(ctx, eventID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+	var (
+		ev        *store.TriggerEvent
+		fireEv    *hubfire.FireEvent
+		synthetic bool
+	)
+	if hasSource {
+		synthetic = true
+		var ok bool
+		ev, fireEv, ok = svc.synthesizeSimulateEvent(w, r, projectID, roStore, &req)
+		if !ok {
+			return
+		}
+	} else {
+		var err error
+		ev, err = roStore.GetTriggerEvent(ctx, eventID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				apierr.NotFound(w, "Trigger event")
+				return
+			}
+			slog.ErrorContext(ctx, "trigger simulate: failed to load trigger event",
+				"project_id", projectID, "event_id", eventID, "error", err)
+			apierr.WriteErrorFromErr(w, err, "")
+			return
+		}
+		if ev == nil || ev.ProjectID != projectID {
 			apierr.NotFound(w, "Trigger event")
 			return
 		}
-		slog.ErrorContext(ctx, "trigger simulate: failed to load trigger event",
-			"project_id", projectID, "event_id", eventID, "error", err)
-		apierr.WriteErrorFromErr(w, err, "")
-		return
-	}
-	if ev == nil || ev.ProjectID != projectID {
-		apierr.NotFound(w, "Trigger event")
-		return
-	}
-	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, authzkernel.ActionRead, ev) {
-		return
+		if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, authzkernel.ActionRead, ev) {
+			return
+		}
+		fireEv = trigger.FireEventFromStored(ev, nil)
 	}
 
-	candidates, ok := svc.LoadSimulateCandidates(w, r, projectID, ev, req.TriggerIDs)
+	candidates, ok := svc.loadSimulateCandidatesWithStore(w, r, roStore, projectID, ev, req.TriggerIDs)
 	if !ok {
 		return
 	}
 
 	evalRes, err := trigger.Evaluate(ctx, trigger.EvalInput{
-		Event:         trigger.FireEventFromStored(ev, nil),
+		Event:         fireEv,
 		StoredEvent:   ev,
 		Triggers:      candidates,
 		Budget:        trigger.DefaultEventRuleBudget,
@@ -204,8 +264,8 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 		IncludeValues: includeValues,
 	}, trigger.EvalDeps{
 		Rules:                    svc.d.TriggerRules(),
-		Store:                    st,
-		SubjectClaims:            trigger.NewSubjectClaims(st, st, nil),
+		Store:                    roStore,
+		SubjectClaims:            trigger.NewSubjectClaims(roStore, roStore, nil),
 		Experiment:               svc.d.ExperimentEnabled,
 		SourceAuthorizer:         DryRunSourceAuthorizer(svc),
 		SourceEnricher:           DryRunSourceEnricher(svc),
@@ -216,7 +276,7 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "trigger simulate: evaluation failed",
-			"project_id", projectID, "event_id", eventID, "error", err)
+			"project_id", projectID, "event_id", eventID, "synthetic", synthetic, "error", err)
 		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
@@ -232,7 +292,7 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 		if c.Outcome == trigger.CandidateOutcomeMatched {
 			matchedCount++
 		}
-		if !rulesChanged && !c.Trigger.UpdatedAt.IsZero() && !ev.ReceivedAt.IsZero() && c.Trigger.UpdatedAt.After(ev.ReceivedAt) {
+		if !synthetic && !rulesChanged && !c.Trigger.UpdatedAt.IsZero() && !ev.ReceivedAt.IsZero() && c.Trigger.UpdatedAt.After(ev.ReceivedAt) {
 			rulesChanged = true
 		}
 		for _, el := range c.Elements {
@@ -279,9 +339,9 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 			Kind: ev.SourceKind,
 			ID:   ev.SourceID,
 		},
-		Synthetic: false,
+		Synthetic: synthetic,
 	}
-	if !ev.ReceivedAt.IsZero() {
+	if !synthetic && !ev.ReceivedAt.IsZero() {
 		ts := ev.ReceivedAt.UTC()
 		evSummary.ReceivedAt = &ts
 	}
@@ -300,7 +360,7 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 		SourceKind:     ev.SourceKind,
 		SourceID:       ev.SourceID,
 		EventID:        ev.ID,
-		Synthetic:      false,
+		Synthetic:      synthetic,
 		CandidateCount: len(evalRes.Candidates),
 		MatchedCount:   matchedCount,
 	})
@@ -315,6 +375,129 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 		resp.Candidates = []trigger.CandidateTrace{}
 	}
 	apierr.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (svc Service) synthesizeSimulateEvent(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID string,
+	roStore store.Store,
+	req *SimulateTriggersRequest,
+) (*store.TriggerEvent, *hubfire.FireEvent, bool) {
+	ctx := r.Context()
+
+	// Enforce 64 KiB raw payload bound BEFORE any JSON parse or endpoint lookup (R3').
+	rawPayload := bytes.TrimSpace(req.Payload)
+	if len(rawPayload) > trigger.MaxPayloadBytes {
+		apierr.WriteError(w, http.StatusRequestEntityTooLarge, apierr.ErrCodeInvalidRequest,
+			fmt.Sprintf("payload exceeds maximum size of %d bytes", trigger.MaxPayloadBytes), nil)
+		return nil, nil, false
+	}
+	if len(req.Attributes) > 0 {
+		attrBytes, err := json.Marshal(req.Attributes)
+		if err != nil || len(attrBytes) > trigger.MaxAttributesBytes {
+			apierr.ValidationError(w, fmt.Sprintf("attributes exceed maximum size of %d bytes", trigger.MaxAttributesBytes),
+				map[string]any{"field": "attributes"})
+			return nil, nil, false
+		}
+	}
+
+	srcKind := strings.TrimSpace(req.Source.Kind)
+	srcID := strings.TrimSpace(req.Source.ID)
+	if srcKind != store.TriggerSourceKindWebhook {
+		apierr.ValidationError(w, "synthetic simulate currently supports source.kind=webhook only",
+			map[string]any{"field": "source.kind"})
+		return nil, nil, false
+	}
+	if srcID == "" {
+		apierr.ValidationError(w, "source.id is required for webhook simulate",
+			map[string]any{"field": "source.id"})
+		return nil, nil, false
+	}
+
+	var (
+		ep  *store.WebhookEndpoint
+		err error
+	)
+	if uuid.Validate(srcID) == nil {
+		ep, err = roStore.GetWebhookEndpoint(ctx, srcID)
+		if errors.Is(err, store.ErrNotFound) {
+			ep, err = roStore.GetWebhookEndpointByName(ctx, projectID, srcID)
+		}
+	} else {
+		ep, err = roStore.GetWebhookEndpointByName(ctx, projectID, srcID)
+	}
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			apierr.NotFound(w, "Webhook endpoint")
+			return nil, nil, false
+		}
+		apierr.WriteErrorFromErr(w, err, "")
+		return nil, nil, false
+	}
+	if ep == nil || ep.ProjectID != projectID {
+		apierr.NotFound(w, "Webhook endpoint")
+		return nil, nil, false
+	}
+	if !svc.d.WebhookEndpointAccessDecision(ctx, projectID, authzkernel.ActionRead, ep) {
+		apierr.Forbidden(w)
+		return nil, nil, false
+	}
+
+	tester := trigger.WebhookTester{}
+	inst := source.Instance{
+		ProjectID:    ep.ProjectID,
+		Kind:         store.TriggerSourceKindWebhook,
+		ID:           ep.ID,
+		Name:         ep.Name,
+		MaxBodyBytes: ep.MaxBodyBytes,
+		Config:       ep,
+	}
+	fireEv, err := tester.Synthesize(ctx, inst, source.Sample{
+		Name:    req.Sample,
+		Type:    req.Type,
+		Subject: req.Subject,
+		Payload: rawPayload,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, trigger.ErrSimulatePayloadTooLarge):
+			apierr.WriteError(w, http.StatusRequestEntityTooLarge, apierr.ErrCodeInvalidRequest,
+				fmt.Sprintf("payload exceeds maximum size of %d bytes", trigger.MaxPayloadBytes), nil)
+		case errors.Is(err, trigger.ErrSimulateInvalidPayload):
+			apierr.WriteError(w, http.StatusBadRequest, "invalid_payload", "payload must be a valid JSON object", nil)
+		case errors.Is(err, trigger.ErrSimulateInvalidType):
+			apierr.ValidationError(w, "event type does not match allowed bounds or format", map[string]any{"field": "type"})
+		case errors.Is(err, trigger.ErrSimulateInvalidSubject):
+			apierr.ValidationError(w, "event subject does not match allowed bounds or format", map[string]any{"field": "subject"})
+		case errors.Is(err, trigger.ErrSimulateUnknownSample):
+			apierr.ValidationError(w, "unknown sample for endpoint", map[string]any{"field": "sample"})
+		case errors.Is(err, trigger.ErrSimulateAttributesTooLarge):
+			apierr.ValidationError(w, fmt.Sprintf("attributes exceed maximum size of %d bytes", trigger.MaxAttributesBytes),
+				map[string]any{"field": "attributes"})
+		default:
+			apierr.ValidationError(w, "failed to synthesize webhook event", nil)
+		}
+		return nil, nil, false
+	}
+
+	if err := trigger.MergeSyntheticAttributes(fireEv, req.Attributes); err != nil {
+		apierr.ValidationError(w, fmt.Sprintf("attributes exceed maximum size of %d bytes", trigger.MaxAttributesBytes),
+			map[string]any{"field": "attributes"})
+		return nil, nil, false
+	}
+
+	syntheticEv := &store.TriggerEvent{
+		ProjectID:    projectID,
+		SourceKind:   fireEv.SourceKind,
+		SourceID:     fireEv.SourceID,
+		Type:         fireEv.Type,
+		Subject:      fireEv.Subject,
+		Attributes:   fireEv.Attributes,
+		Payload:      string(fireEv.Payload),
+		PayloadBytes: fireEv.PayloadBytes,
+	}
+	return syntheticEv, fireEv, true
 }
 
 func (svc Service) LoadSimulateCandidates(
@@ -333,6 +516,26 @@ func (svc Service) LoadSimulateCandidates(
 		apierr.InternalError(w)
 		return nil, false
 	}
+	return svc.loadSimulateCandidatesWithStore(w, r, dryrun.NewReadOnlyStore(st), projectID, ev, triggerIDs)
+}
+
+func (svc Service) loadSimulateCandidatesWithStore(
+	w http.ResponseWriter,
+	r *http.Request,
+	roStore *dryrun.ReadOnlyStore,
+	projectID string,
+	ev *store.TriggerEvent,
+	triggerIDs []string,
+) ([]*store.Trigger, bool) {
+	if svc.d == nil {
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return nil, false
+	}
+	if roStore == nil {
+		apierr.InternalError(w)
+		return nil, false
+	}
+	st := roStore
 	ctx := r.Context()
 
 	if len(triggerIDs) > 0 {
@@ -344,8 +547,17 @@ func (svc Service) LoadSimulateCandidates(
 				continue
 			}
 			seen[tid] = true
-			tr, ok := svc.loadTriggerForProject(w, r, projectID, tid)
-			if !ok {
+			tr, err := roStore.GetTrigger(ctx, tid)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+					apierr.NotFound(w, "Trigger")
+					return nil, false
+				}
+				apierr.WriteErrorFromErr(w, err, "")
+				return nil, false
+			}
+			if tr.ProjectID != projectID {
+				apierr.NotFound(w, "Trigger")
 				return nil, false
 			}
 			if !svc.d.AuthorizeTriggerRow(w, r, projectID, authzkernel.ActionRead, tr) {
@@ -569,7 +781,7 @@ func (l DryRunLimitsPreviewer) PreviewLimits(
 	if l.d == nil || tr == nil {
 		return nil
 	}
-	st := l.d.Store()
+	st := dryrun.NewReadOnlyStore(l.d.Store())
 	if st == nil {
 		return nil
 	}

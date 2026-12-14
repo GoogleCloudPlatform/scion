@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -922,7 +923,23 @@ func (s *Server) getWebhookEndpoint(w http.ResponseWriter, r *http.Request, proj
 	if !s.authorizeWebhookEndpointRow(w, r, projectID, ActionRead, ep) {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.buildWebhookEndpointResponse(r.Context(), *ep))
+	resp := s.buildWebhookEndpointResponse(r.Context(), *ep)
+	tester := trigger.WebhookTester{}
+	inst := source.Instance{
+		ProjectID:    ep.ProjectID,
+		Kind:         store.TriggerSourceKindWebhook,
+		ID:           ep.ID,
+		Name:         ep.Name,
+		MaxBodyBytes: resp.MaxBodyBytes,
+		Config:       ep,
+	}
+	if samples, err := tester.Samples(r.Context(), inst); err == nil {
+		resp.Test = &triggerhandlers.WebhookEndpointTestInfo{
+			Live:    tester.Live(inst),
+			Samples: samples,
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // isWebhookEndpointDisableOnlyPatch reports whether req solely disables the

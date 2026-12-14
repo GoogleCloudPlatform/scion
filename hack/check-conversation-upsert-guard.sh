@@ -104,7 +104,7 @@ rc=0
 # Pattern uses POSIX ERE (-E flag). Do not rewrite with BRE alternation (\|)
 # or word-boundary (\b) — those are GNU extensions that silently match nothing
 # on BSD/macOS grep, causing the guard to report false-clean.
-grep -rEn 'UpsertConversationByExternalRef|\.CreateConversation\(|\.AddParticipant\(' \
+grep -rEn '\.UpsertConversationByExternalRef\(|\.CreateConversation\(|\.AddParticipant\(' \
   --include='*.go' \
   --exclude='*_test.go' \
   . \

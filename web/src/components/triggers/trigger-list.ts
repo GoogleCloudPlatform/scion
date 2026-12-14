@@ -29,6 +29,7 @@ import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
 import { DialogKeyboardController } from '../shared/dialog-keyboard.js';
+import './trigger-preview-dialog.js';
 import {
   FALLBACK_TRIGGER_DIALECTS,
   fireStatusBadgeVariant,
@@ -113,6 +114,7 @@ export class ScionTriggerList extends LitElement {
   // Create / Edit dialog state
   @state() private dialogOpen = false;
   @state() private editingTrigger: TriggerDefinition | null = null;
+  @state() private testRuleTarget: TriggerDefinition | null = null;
   @state() private saving = false;
   @state() private formError: string | null = null;
   @state() private whereRowErrors: Record<number, TriggerRuleRowError> = {};
@@ -1639,6 +1641,18 @@ export class ScionTriggerList extends LitElement {
             </div>
           `}
       ${this.renderFormDialog()} ${this.renderPreviewDialog()} ${this.renderDetachDialog()}
+      <scion-trigger-preview-dialog
+        .projectId=${this.projectId}
+        .sourceKind=${this.testRuleTarget?.source.kind ?? 'webhook'}
+        .sourceId=${this.testRuleTarget?.source.id ?? ''}
+        .triggerIds=${this.testRuleTarget ? [this.testRuleTarget.id] : []}
+        .triggerName=${this.testRuleTarget?.name ?? ''}
+        ?unsavedChanges=${Boolean(this.testRuleTarget)}
+        ?open=${Boolean(this.testRuleTarget)}
+        @preview-closed=${() => {
+          this.testRuleTarget = null;
+        }}
+      ></scion-trigger-preview-dialog>
       ${this.renderDeleteDialog()}
     `;
   }
@@ -2031,6 +2045,21 @@ export class ScionTriggerList extends LitElement {
           }}
           >Cancel</sl-button
         >
+        ${isEdit && this.editingTrigger?.source.kind === 'webhook' && this.editingTrigger.source.id
+          ? html`
+              <sl-button
+                slot="footer"
+                variant="default"
+                data-test-rule
+                @click=${() => {
+                  this.testRuleTarget = this.editingTrigger;
+                }}
+              >
+                <sl-icon slot="prefix" name="lightning-charge"></sl-icon>
+                Test rule
+              </sl-button>
+            `
+          : nothing}
         ${createRedirectUrl
           ? nothing
           : html`

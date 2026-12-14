@@ -1993,4 +1993,46 @@ describe('scion-trigger-list', () => {
     el.remove();
     unregister();
   });
+
+  it('opens Test rule preview dialog from Edit with unsaved-changes note', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/webhook-endpoints/ep-1')) {
+          return Promise.resolve(
+            jsonResponse({ id: 'ep-1', name: 'deploy-hook', test: { live: false, samples: [] } })
+          );
+        }
+        return Promise.resolve(jsonResponse({ triggers: [execTrigger], totalCount: 1 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    (el.shadowRoot?.querySelector('[data-edit-trigger="tr-exec"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    const testRuleBtn = el.shadowRoot?.querySelector('[data-test-rule]') as HTMLElement | null;
+    expect(testRuleBtn).not.toBeNull();
+    testRuleBtn!.click();
+    await el.updateComplete;
+
+    const preview = el.shadowRoot?.querySelector('scion-trigger-preview-dialog') as
+      | (HTMLElement & { open?: boolean; unsavedChanges?: boolean })
+      | null;
+    expect(preview).not.toBeNull();
+    expect(preview!.open).toBe(true);
+    expect(preview!.unsavedChanges).toBe(true);
+
+    await vi.waitFor(async () => {
+      await (preview as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+      const note = preview!.shadowRoot?.querySelector('[data-unsaved-changes-note]');
+      expect(note).not.toBeNull();
+      expect(note?.textContent).toContain('saved rule revision');
+    });
+  });
 });

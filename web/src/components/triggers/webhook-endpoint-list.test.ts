@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import './webhook-endpoint-list.js';
 import {
+  buildSampleWebhookCurlExample,
   buildScionV1CurlExample,
   buildWebhookCurlExample,
   SUPPORTED_SIGNATURE_MODES,
@@ -377,6 +378,108 @@ describe('scion-webhook-endpoint-list', () => {
     expect(values).toEqual([...SUPPORTED_SIGNATURE_MODES]);
     expect(values).toEqual(['scion_v1', 'github_v1', 'stripe_v1']);
     expect(values).not.toContain('body_only');
+  });
+
+  it('matches pkg/hub/trigger/testdata/webhook-sample-curl-snippets.json for all 4 modes and copies without secret', async () => {
+    const fixturePath = resolve(
+      process.cwd(),
+      '../pkg/hub/trigger/testdata/webhook-sample-curl-snippets.json'
+    );
+    const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
+      url: string;
+      snippets: Record<string, string[]>;
+    };
+
+    const modes: Array<{ key: string; auth: string; sig: string }> = [
+      { key: 'scion_v1', auth: 'hmac', sig: 'scion_v1' },
+      { key: 'github_v1', auth: 'hmac', sig: 'github_v1' },
+      { key: 'stripe_v1', auth: 'hmac', sig: 'stripe_v1' },
+      { key: 'hub_token', auth: 'hub_token', sig: 'scion_v1' },
+    ];
+    for (const m of modes) {
+      const want = fixture.snippets[m.key].join('\n');
+      const got = buildSampleWebhookCurlExample(m.auth, m.sig, fixture.url);
+      expect(got).toBe(want);
+      expect(got).not.toContain('whsec_');
+    }
+
+    const trickyUrl = 'https://hub.example.com/hooks/a"$(id)`uname`\\b';
+    const wantEscapedLine = 'HOOK_URL="https://hub.example.com/hooks/a\\"\\$(id)\\`uname\\`\\\\b"';
+    for (const m of modes) {
+      const got = buildSampleWebhookCurlExample(m.auth, m.sig, trickyUrl);
+      expect(got.split('\n')[1]).toBe(wantEscapedLine);
+    }
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          jsonResponse({
+            endpoints: [
+              {
+                id: 'ep-row-1',
+                projectId: 'proj-1',
+                name: 'row-hook',
+                url: 'https://hub.example/api/v1/hooks/ep-row-1',
+                auth: 'hmac',
+                signatureMode: 'scion_v1',
+                maxBodyBytes: 65536,
+                replayWindowSeconds: 300,
+                secretVersion: 1,
+                configVersion: 1,
+                status: 'active',
+                receiveCount: 0,
+                rejectCount: 0,
+                createdAt: '2026-12-01T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
+              },
+            ],
+            totalCount: 1,
+          })
+        )
+      );
+      const el = document.createElement('scion-webhook-endpoint-list') as ScionWebhookEndpointList;
+      el.projectId = 'proj-1';
+      document.body.appendChild(el);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-copy-curl-endpoint="ep-row-1"]')).not.toBeNull();
+      });
+      (el.shadowRoot?.querySelector('[data-copy-curl-endpoint="ep-row-1"]') as HTMLElement).click();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      expect(writeText.mock.calls[0][0]).toContain('# export SECRET="<your-signing-secret>"');
+      expect(writeText.mock.calls[0][0]).toContain(
+        'HOOK_URL="https://hub.example/api/v1/hooks/ep-row-1"'
+      );
+      expect(writeText.mock.calls[0][0]).not.toContain('whsec_');
+      await el.updateComplete;
+      const liveRegion = el.shadowRoot?.querySelector('[data-copy-curl-status]');
+      expect(liveRegion?.getAttribute('aria-live')).toBe('polite');
+      expect(liveRegion?.textContent).toContain('Copied sample curl');
+
+      // Clipboard rejection shows failure icon and announces error in aria-live region.
+      writeText.mockRejectedValueOnce(new Error('clipboard blocked'));
+      (el.shadowRoot?.querySelector('[data-copy-curl-endpoint="ep-row-1"]') as HTMLElement).click();
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        const btn = el.shadowRoot?.querySelector('[data-copy-curl-endpoint="ep-row-1"]');
+        expect(btn?.getAttribute('name')).toBe('exclamation-triangle');
+        expect(el.shadowRoot?.querySelector('[data-copy-curl-status]')?.textContent).toContain(
+          'Failed to copy sample curl'
+        );
+      });
+    } finally {
+      if (origClipboard) {
+        Object.defineProperty(navigator, 'clipboard', origClipboard);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).clipboard;
+      }
+    }
   });
 
   it('shows the matching portable curl snippet for github_v1 and stripe_v1 endpoints', async () => {

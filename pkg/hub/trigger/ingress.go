@@ -1209,6 +1209,46 @@ func webhookDedupKey(ep *store.WebhookEndpoint, auth HubTokenAuthResult, deliver
 	return delivery
 }
 
+// Hub-assigned webhook event attribute keys. buildWebhookTriggerEvent populates
+// these keys on live ingress events, and MergeSyntheticAttributes strips all of
+// ReservedWebhookAttributeKeys from caller-supplied dry-run attributes.
+const (
+	WebhookAttrEndpointName     = "endpoint_name"
+	WebhookAttrEvent            = "event"
+	WebhookAttrDelivery         = "delivery"
+	WebhookAttrSubject          = "subject"
+	WebhookAttrSignatureMode    = "signature_mode"
+	WebhookAttrContentType      = "content_type"
+	WebhookAttrPayloadBytes     = "payload_bytes"
+	WebhookAttrRemoteIP         = "remote_ip"
+	WebhookAttrSender           = "sender"
+	WebhookAttrRoutingHintError = "routing_hint_error"
+	WebhookAttrPayloadRef       = "payload_ref"
+	WebhookAttrTest             = "test"
+	WebhookAttrTestBy           = "test_by"
+)
+
+// ReservedWebhookAttributeKeys returns the hub-assigned webhook attribute keys
+// (live ingress keys plus hub test-delivery markers). Caller-supplied synthetic
+// attributes must never set or override any key in this set.
+func ReservedWebhookAttributeKeys() []string {
+	return []string{
+		WebhookAttrEndpointName,
+		WebhookAttrEvent,
+		WebhookAttrDelivery,
+		WebhookAttrSubject,
+		WebhookAttrSignatureMode,
+		WebhookAttrContentType,
+		WebhookAttrPayloadBytes,
+		WebhookAttrRemoteIP,
+		WebhookAttrSender,
+		WebhookAttrRoutingHintError,
+		WebhookAttrPayloadRef,
+		WebhookAttrTest,
+		WebhookAttrTestBy,
+	}
+}
+
 func buildWebhookTriggerEvent(
 	ep *store.WebhookEndpoint,
 	auth HubTokenAuthResult,
@@ -1262,23 +1302,23 @@ func buildWebhookTriggerEvent(
 	}
 	contentType := sanitizeHeaderForStorage(hdr.Get("Content-Type"), maxStoredContentTypeBytes)
 	attrs := map[string]string{
-		"endpoint_name":  ep.Name,
-		"event":          eventAttr,
-		"delivery":       delivery,
-		"subject":        subjectHdr,
-		"signature_mode": sigModeAttr,
-		"content_type":   contentType,
-		"payload_bytes":  strconv.Itoa(len(body)),
-		"remote_ip":      clientIP,
+		WebhookAttrEndpointName:  ep.Name,
+		WebhookAttrEvent:         eventAttr,
+		WebhookAttrDelivery:      delivery,
+		WebhookAttrSubject:       subjectHdr,
+		WebhookAttrSignatureMode: sigModeAttr,
+		WebhookAttrContentType:   contentType,
+		WebhookAttrPayloadBytes:  strconv.Itoa(len(body)),
+		WebhookAttrRemoteIP:      clientIP,
 	}
 	if senderAttr != "" {
-		attrs["sender"] = senderAttr
+		attrs[WebhookAttrSender] = senderAttr
 	}
 	if routingHintErr != "" {
-		attrs["routing_hint_error"] = routingHintErr
+		attrs[WebhookAttrRoutingHintError] = routingHintErr
 	}
 	if payloadRef != "" {
-		attrs["payload_ref"] = payloadRef
+		attrs[WebhookAttrPayloadRef] = payloadRef
 	}
 	attrBytes, err := json.Marshal(attrs)
 	if err != nil || len(attrBytes) > MaxAttributesBytes {

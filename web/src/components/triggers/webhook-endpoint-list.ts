@@ -31,6 +31,7 @@ import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
 import { DialogKeyboardController } from '../shared/dialog-keyboard.js';
+import './trigger-preview-dialog.js';
 import type {
   ListWebhookEndpointsResponse,
   ProjectAgentOption,
@@ -91,6 +92,13 @@ export class ScionWebhookEndpointList extends LitElement {
   // Delete confirm dialog state
   @state() private deleteTarget: WebhookEndpoint | null = null;
   @state() private deleting = false;
+
+  // Dry-run Preview dialog state
+  @state() private previewTarget: WebhookEndpoint | null = null;
+  @state() private copiedRowCurlId: string | null = null;
+  @state() private copyErrorRowCurlId: string | null = null;
+  @state() private copyStatusMessage = '';
+  private copyStatusTimer: number | null = null;
 
   static override styles = [
     resourceStyles,
@@ -190,6 +198,18 @@ export class ScionWebhookEndpointList extends LitElement {
         padding-left: 1.25rem;
         font-size: 0.875rem;
       }
+
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
     `,
   ];
 
@@ -208,6 +228,10 @@ export class ScionWebhookEndpointList extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    if (this.copyStatusTimer !== null) {
+      window.clearTimeout(this.copyStatusTimer);
+      this.copyStatusTimer = null;
+    }
     this.clearSecretState();
   }
 
@@ -591,6 +615,26 @@ export class ScionWebhookEndpointList extends LitElement {
                         </td>
                         <td class="actions-cell">
                           <sl-icon-button
+                            name="lightning-charge"
+                            label="Preview test event"
+                            data-preview-endpoint=${ep.id}
+                            @click=${() => {
+                              this.previewTarget = ep;
+                            }}
+                          ></sl-icon-button>
+                          <sl-icon-button
+                            name=${this.copiedRowCurlId === ep.id
+                              ? 'check'
+                              : this.copyErrorRowCurlId === ep.id
+                                ? 'exclamation-triangle'
+                                : 'terminal'}
+                            label=${this.copyErrorRowCurlId === ep.id
+                              ? 'Copy sample curl failed'
+                              : 'Copy sample curl'}
+                            data-copy-curl-endpoint=${ep.id}
+                            @click=${() => this.copyRowSampleCurl(ep)}
+                          ></sl-icon-button>
+                          <sl-icon-button
                             name="pencil"
                             label="Edit endpoint"
                             data-edit-endpoint=${ep.id}
@@ -632,7 +676,58 @@ export class ScionWebhookEndpointList extends LitElement {
           `}
       ${this.renderFormDialog()} ${this.renderSecretDialog()} ${this.renderRotateDialog()}
       ${this.renderDeleteDialog()}
+      <span class="sr-only" role="status" aria-live="polite" data-copy-curl-status>
+        ${this.copyStatusMessage}
+      </span>
+      <scion-trigger-preview-dialog
+        .projectId=${this.projectId}
+        sourceKind="webhook"
+        .sourceId=${this.previewTarget?.id ?? ''}
+        .sourceName=${this.previewTarget?.name ?? ''}
+        ?open=${Boolean(this.previewTarget)}
+        @preview-closed=${() => {
+          this.previewTarget = null;
+        }}
+      ></scion-trigger-preview-dialog>
     `;
+  }
+
+  private scheduleCopyStatusReset(epId: string): void {
+    if (this.copyStatusTimer !== null) {
+      window.clearTimeout(this.copyStatusTimer);
+    }
+    this.copyStatusTimer = window.setTimeout(() => {
+      if (this.copiedRowCurlId === epId) {
+        this.copiedRowCurlId = null;
+      }
+      if (this.copyErrorRowCurlId === epId) {
+        this.copyErrorRowCurlId = null;
+      }
+      this.copyStatusTimer = null;
+    }, 2000);
+  }
+
+  private async copyRowSampleCurl(ep: WebhookEndpoint): Promise<void> {
+    const snippet = buildSampleWebhookCurlExample(ep.auth, ep.signatureMode, ep.url);
+    if (!snippet) {
+      this.copiedRowCurlId = null;
+      this.copyErrorRowCurlId = ep.id;
+      this.copyStatusMessage = `Could not build sample curl for ${ep.name}`;
+      this.scheduleCopyStatusReset(ep.id);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(snippet);
+      this.copyErrorRowCurlId = null;
+      this.copiedRowCurlId = ep.id;
+      this.copyStatusMessage = `Copied sample curl for ${ep.name}`;
+      this.scheduleCopyStatusReset(ep.id);
+    } catch {
+      this.copiedRowCurlId = null;
+      this.copyErrorRowCurlId = ep.id;
+      this.copyStatusMessage = `Failed to copy sample curl for ${ep.name}`;
+      this.scheduleCopyStatusReset(ep.id);
+    }
   }
 
   private renderFormDialog() {
@@ -1010,6 +1105,11 @@ const SIGNATURE_MODE_LABELS: Record<(typeof SUPPORTED_SIGNATURE_MODES)[number], 
   stripe_v1: 'stripe_v1 (Stripe webhooks, replay protected)',
 };
 
+/** Escapes characters that are special inside POSIX double-quoted shell strings. */
+function escapeShellDoubleQuoted(value: string): string {
+  return value.replace(/[\\"$`]/g, '\\$&');
+}
+
 /**
  * Builds the scion_v1 curl + openssl sender example matching `cmd/trigger_webhook.go`
  * and `pkg/hub/trigger/signature.go` (`VerifyScionV1SignatureWithWindow`).
@@ -1018,7 +1118,7 @@ const SIGNATURE_MODE_LABELS: Record<(typeof SUPPORTED_SIGNATURE_MODES)[number], 
  */
 export function buildScionV1CurlExample(url: string, secret: string): string {
   return [
-    `HOOK_URL="${url}"`,
+    `HOOK_URL="${escapeShellDoubleQuoted(url)}"`,
     `SECRET="${secret}"`,
     `TS="$(date +%s)"`,
     `DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
@@ -1044,7 +1144,7 @@ export function buildScionV1CurlExample(url: string, secret: string): string {
  */
 export function buildGitHubV1CurlExample(url: string, secret: string): string {
   return [
-    `HOOK_URL="${url}"`,
+    `HOOK_URL="${escapeShellDoubleQuoted(url)}"`,
     `SECRET="${secret}"`,
     `DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
     `BODY='{"action":"opened","repository":{"full_name":"org/repo"}}'`,
@@ -1064,7 +1164,7 @@ export function buildGitHubV1CurlExample(url: string, secret: string): string {
  */
 export function buildStripeV1CurlExample(url: string, secret: string): string {
   return [
-    `HOOK_URL="${url}"`,
+    `HOOK_URL="${escapeShellDoubleQuoted(url)}"`,
     `SECRET="${secret}"`,
     `TS="$(date +%s)"`,
     `BODY='{"id":"evt_123","type":"invoice.payment_succeeded","data":{"object":{"id":"in_456"}}}'`,
@@ -1091,6 +1191,49 @@ export function buildWebhookCurlExample(mode: string, url: string, secret: strin
     default:
       return '';
   }
+}
+
+/**
+ * Builds the hub_token sample curl command using `$SCION_TOKEN` (no embedded token).
+ */
+export function buildHubTokenCurlExample(url: string): string {
+  return [
+    `# export SCION_TOKEN="<your-hub-token>"`,
+    `HOOK_URL="${escapeShellDoubleQuoted(url)}"`,
+    `DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
+    `EVENT=""`,
+    `SUBJECT=""`,
+    `BODY='{"status":"ok","commit":"abc1234"}'`,
+    `curl -fsS -X POST "$HOOK_URL" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -H "Authorization: Bearer \${SCION_TOKEN}" \\`,
+    `  -H "X-Scion-Delivery: \${DELIVERY}" \\`,
+    `  -H "X-Scion-Event: \${EVENT}" \\`,
+    `  -H "X-Scion-Subject: \${SUBJECT}" \\`,
+    `  --data-raw "$BODY"`,
+  ].join('\n');
+}
+
+/**
+ * Builds the sample curl command for an endpoint row without embedding any secret
+ * (`$SECRET` for HMAC modes, `$SCION_TOKEN` for `hub_token`). Pinned to
+ * `pkg/hub/trigger/testdata/webhook-sample-curl-snippets.json`.
+ */
+export function buildSampleWebhookCurlExample(
+  authMode: string,
+  signatureMode: string,
+  url: string
+): string {
+  if (authMode === 'hub_token') {
+    return buildHubTokenCurlExample(url);
+  }
+  const mode = signatureMode || 'scion_v1';
+  const creation = buildWebhookCurlExample(mode, url, '__PLACEHOLDER__');
+  if (!creation) return '';
+  const lines = creation.split('\n');
+  // Replace [HOOK_URL, SECRET="__PLACEHOLDER__", ...rest] with
+  // [# export SECRET="<your-signing-secret>", HOOK_URL, ...rest].
+  return [`# export SECRET="<your-signing-secret>"`, lines[0], ...lines.slice(2)].join('\n');
 }
 
 declare global {

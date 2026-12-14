@@ -31,6 +31,19 @@ export interface WebhookEndpointRateLimit {
   burst?: number;
 }
 
+export interface WebhookEndpointTestSample {
+  name: string;
+  title: string;
+  type?: string;
+  subject?: string;
+  payload: Record<string, unknown>;
+}
+
+export interface WebhookEndpointTestInfo {
+  live: boolean;
+  samples: WebhookEndpointTestSample[];
+}
+
 export interface WebhookEndpoint {
   id: string;
   projectId: string;
@@ -58,6 +71,7 @@ export interface WebhookEndpoint {
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
+  test?: WebhookEndpointTestInfo;
 }
 
 export interface WebhookEndpointCreated extends WebhookEndpoint {
@@ -389,7 +403,13 @@ export interface TriggerRenderResponse {
 }
 
 export interface SimulateTriggersRequest {
-  eventId: string;
+  eventId?: string;
+  source?: TriggerSourceSpec;
+  sample?: string;
+  type?: string;
+  subject?: string;
+  attributes?: Record<string, string>;
+  payload?: Record<string, unknown>;
   triggerIds?: string[];
   includeValues?: boolean;
 }

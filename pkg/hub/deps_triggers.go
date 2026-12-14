@@ -515,6 +515,91 @@ func (d triggerDeps) AllowTriggerSimulate(projectID, principalID string) bool {
 	return true
 }
 
+const triggerSimulateSyntheticPrefix = "sim_synth:"
+
+// AllowTriggerSimulateSynthetic enforces the dedicated per-project synthetic
+// simulate cap (1 request per 250ms per project replica) inside the same
+// bounded simulateLastAt map as AllowTriggerSimulate (shared entry cap, sweep,
+// and fail-closed semantics; R3').
+func (d triggerDeps) AllowTriggerSimulateSynthetic(projectID, principalID string) bool {
+	if d.s == nil {
+		return false
+	}
+	d.s.triggers.mu.Lock()
+	defer d.s.triggers.mu.Unlock()
+
+	win := d.s.triggers.simulateRateWindow
+	if win < 0 {
+		return true
+	}
+	if win == 0 {
+		win = defaultTriggerSimulateRateWindow
+	}
+	now := time.Now()
+	if d.s.triggers.simulateLastAt == nil {
+		d.s.triggers.simulateLastAt = make(map[string]triggerSimulateRateEntry)
+	}
+
+	synthKey := triggerSimulateSyntheticPrefix + projectID
+	slotKey := triggerSimulateSlotPrefix + projectID
+	if principalID != "" {
+		slotKey = triggerSimulateSlotPrefix + projectID + "\x00" + principalID
+	}
+	ceilingKey := triggerSimulateProjectCeilingPrefix + projectID
+
+	if synth, ok := d.s.triggers.simulateLastAt[synthKey]; ok && now.Sub(synth.windowStart) < win {
+		return false
+	}
+	if slot, ok := d.s.triggers.simulateLastAt[slotKey]; ok && now.Sub(slot.windowStart) < win {
+		return false
+	}
+	ceiling, ceilingExists := d.s.triggers.simulateLastAt[ceilingKey]
+	ceilingActive := ceilingExists && now.Sub(ceiling.windowStart) < win
+	if ceilingActive && ceiling.count >= maxTriggerSimulatePerProjectPerWin {
+		return false
+	}
+
+	countNeeded := func() int {
+		n := 0
+		if _, ok := d.s.triggers.simulateLastAt[synthKey]; !ok {
+			n++
+		}
+		if _, ok := d.s.triggers.simulateLastAt[slotKey]; !ok {
+			n++
+		}
+		if _, ok := d.s.triggers.simulateLastAt[ceilingKey]; !ok {
+			n++
+		}
+		return n
+	}
+
+	if needed := countNeeded(); needed > 0 && len(d.s.triggers.simulateLastAt)+needed > maxTriggerSimulateRateEntries {
+		for k, e := range d.s.triggers.simulateLastAt {
+			if now.Sub(e.windowStart) >= win {
+				delete(d.s.triggers.simulateLastAt, k)
+			}
+		}
+		ceiling, ceilingExists = d.s.triggers.simulateLastAt[ceilingKey]
+		ceilingActive = ceilingExists && now.Sub(ceiling.windowStart) < win
+		if len(d.s.triggers.simulateLastAt)+countNeeded() > maxTriggerSimulateRateEntries {
+			return false
+		}
+	}
+
+	d.s.triggers.simulateLastAt[synthKey] = triggerSimulateRateEntry{windowStart: now}
+	d.s.triggers.simulateLastAt[slotKey] = triggerSimulateRateEntry{windowStart: now}
+	if ceilingActive {
+		ceiling.count++
+		d.s.triggers.simulateLastAt[ceilingKey] = ceiling
+	} else {
+		d.s.triggers.simulateLastAt[ceilingKey] = triggerSimulateRateEntry{
+			windowStart: now,
+			count:       1,
+		}
+	}
+	return true
+}
+
 func (d triggerDeps) TriggerPreFireRefuser() trigger.PreFireRefuser {
 	if d.s == nil {
 		return nil

@@ -108,6 +108,7 @@ func TestAuthzService_WithStorePreservesWiringAndFields(t *testing.T) {
 		"DecisionAuditSampleRate": "copied by withStore",
 		"legacyDeliveryLog":       "copied by withStore",
 		"sourceResolver":          "copied by withStore",
+		"readOnly":                "copied by withStore",
 		// Per-instance synchronization / telemetry counters (intentionally not copied):
 		"backfillDone":           "atomic latch",
 		"legacyFallbackUses":     "atomic counter",
