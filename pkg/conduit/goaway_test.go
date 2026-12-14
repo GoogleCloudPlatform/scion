@@ -186,3 +186,162 @@ func TestGoAwayClosesWhenDrained(t *testing.T) {
 		}
 	})
 }
+
+// TestGoAwayEarliestDrainDeadlinePreserved verifies that outbound GoAway and
+// inbound GoAway preserve the earliest drain deadline in both directions and
+// across repeated peer GoAways.
+func TestGoAwayEarliestDrainDeadlinePreserved(t *testing.T) {
+	const writeWait = time.Second
+
+	syncPeer := func(raw *rawPeer, nonce uint64) {
+		t.Helper()
+		raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_Ping{Ping: &conduitv1.Ping{Nonce: nonce}}})
+		for {
+			f := raw.recv()
+			if p := f.GetPong(); p != nil && p.GetNonce() == nonce {
+				return
+			}
+		}
+	}
+
+	newSessionWithOpenStream := func(t *testing.T) (*session, *rawPeer, *clock.Fake) {
+		t.Helper()
+		clk := clock.NewFake(t0)
+		accepted := make(chan Stream, 4)
+		s, raw := acceptAgainstRaw(t, Config{
+			Clock:         clk,
+			WriteWait:     writeWait,
+			PingInterval:  time.Hour,
+			PongWait:      2 * time.Hour,
+			StreamHandler: acceptAll(accepted),
+		}, transport.MemoryOptions{Buffer: 64})
+		raw.send(rawOpen(1))
+		raw.recvType("stream_accept")
+		recvStream(t, accepted)
+		return s, raw, clk
+	}
+
+	assertClosesAt := func(t *testing.T, s *session, raw *rawPeer, clk *clock.Fake, deadline time.Duration, wantReason string) {
+		t.Helper()
+		clk.Advance(deadline - time.Millisecond)
+		if s.isDone() {
+			t.Fatalf("session ended before %v: %v", deadline, s.Err())
+		}
+		clk.Advance(time.Millisecond)
+		sc := raw.recvType("stream_close").GetStreamClose()
+		if sc.GetCode() != CloseRelayRestart || sc.GetReason() != wantReason {
+			t.Fatalf("stream_close = %v, want code=%d reason=%q", sc, CloseRelayRestart, wantReason)
+		}
+		err := waitDone(t, s)
+		if CodeOf(err, 0) != CloseRelayRestart {
+			t.Fatalf("session err = %v, want code %d", err, CloseRelayRestart)
+		}
+	}
+
+	t.Run("local shorter then remote longer", func(t *testing.T) {
+		s, raw, clk := newSessionWithOpenStream(t)
+		if err := s.GoAway(GoAwayOptions{
+			Code:          CloseRelayRestart,
+			Reason:        "local-short",
+			DrainDeadline: 5 * time.Second,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw.recvType("go_away")
+
+		raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_GoAway{GoAway: &conduitv1.GoAway{
+			Code:            CloseRelayRestart,
+			Reason:          "remote-long",
+			DrainDeadlineMs: 60000,
+		}}})
+		syncPeer(raw, 1)
+
+		assertClosesAt(t, s, raw, clk, 5*time.Second, "local-short")
+	})
+
+	t.Run("remote shorter then local longer", func(t *testing.T) {
+		s, raw, clk := newSessionWithOpenStream(t)
+		raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_GoAway{GoAway: &conduitv1.GoAway{
+			Code:            CloseRelayRestart,
+			Reason:          "remote-short",
+			DrainDeadlineMs: 5000,
+		}}})
+		syncPeer(raw, 1)
+
+		if err := s.GoAway(GoAwayOptions{
+			Code:          CloseRelayRestart,
+			Reason:        "local-long",
+			DrainDeadline: 60 * time.Second,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw.recvType("go_away")
+
+		// Remote backstop deadline is DrainDeadlineMs + WriteWait = 6s.
+		assertClosesAt(t, s, raw, clk, 5*time.Second+writeWait, "remote-short")
+	})
+
+	t.Run("local longer then remote shorter", func(t *testing.T) {
+		s, raw, clk := newSessionWithOpenStream(t)
+		if err := s.GoAway(GoAwayOptions{
+			Code:          CloseRelayRestart,
+			Reason:        "local-long",
+			DrainDeadline: 60 * time.Second,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw.recvType("go_away")
+
+		raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_GoAway{GoAway: &conduitv1.GoAway{
+			Code:            CloseRelayRestart,
+			Reason:          "remote-short",
+			DrainDeadlineMs: 5000,
+		}}})
+		syncPeer(raw, 1)
+
+		assertClosesAt(t, s, raw, clk, 5*time.Second+writeWait, "remote-short")
+	})
+
+	t.Run("remote longer then local shorter", func(t *testing.T) {
+		s, raw, clk := newSessionWithOpenStream(t)
+		raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_GoAway{GoAway: &conduitv1.GoAway{
+			Code:            CloseRelayRestart,
+			Reason:          "remote-long",
+			DrainDeadlineMs: 60000,
+		}}})
+		syncPeer(raw, 1)
+
+		if err := s.GoAway(GoAwayOptions{
+			Code:          CloseRelayRestart,
+			Reason:        "local-short",
+			DrainDeadline: 5 * time.Second,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw.recvType("go_away")
+
+		assertClosesAt(t, s, raw, clk, 5*time.Second, "local-short")
+	})
+
+	t.Run("repeated remote GoAway tightens and does not loosen", func(t *testing.T) {
+		s, raw, clk := newSessionWithOpenStream(t)
+		raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_GoAway{GoAway: &conduitv1.GoAway{
+			Code:            CloseRelayRestart,
+			Reason:          "remote-60s",
+			DrainDeadlineMs: 60000,
+		}}})
+		raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_GoAway{GoAway: &conduitv1.GoAway{
+			Code:            CloseRelayRestart,
+			Reason:          "remote-5s",
+			DrainDeadlineMs: 5000,
+		}}})
+		raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_GoAway{GoAway: &conduitv1.GoAway{
+			Code:            CloseRelayRestart,
+			Reason:          "remote-90s",
+			DrainDeadlineMs: 90000,
+		}}})
+		syncPeer(raw, 1)
+
+		assertClosesAt(t, s, raw, clk, 5*time.Second+writeWait, "remote-5s")
+	})
+}

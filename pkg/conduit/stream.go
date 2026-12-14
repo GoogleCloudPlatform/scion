@@ -301,7 +301,7 @@ func (st *stream) CloseWithCode(code uint32, reason string) error {
 	}
 	st.localClosed = true
 	discarded := st.discardBufferLocked()
-	alreadyEnded := st.closeSent || st.remoteErr != nil || st.failErr != nil
+	alreadyEnded := st.closeSent || st.remoteErr != nil || st.failErr != nil || st.state == StateClosed || st.state == StateFailed
 	if !alreadyEnded {
 		st.closeSent = true
 		st.state = StateDraining
@@ -331,13 +331,16 @@ func (st *stream) CloseWithCode(code uint32, reason string) error {
 }
 
 // finish moves a gracefully closed stream to its terminal state once its
-// StreamClose has been written.
+// StreamClose has been written. Terminal states are absorbing so a racing
+// non-normal close cannot be downgraded to StateClosed.
 func (st *stream) finish(code uint32) {
 	st.mu.Lock()
-	if code == CloseNormal {
-		st.state = StateClosed
-	} else {
-		st.state = StateFailed
+	if st.state != StateFailed && st.state != StateClosed {
+		if code == CloseNormal {
+			st.state = StateClosed
+		} else {
+			st.state = StateFailed
+		}
 	}
 	st.mu.Unlock()
 	st.cancel()
@@ -357,12 +360,12 @@ func (st *stream) CloseWrite() error {
 	st.writeClosed = true
 	st.cond.Broadcast()
 	st.mu.Unlock()
-	return st.s.sched.enqueueInternal(&outFrame{
+	return st.s.sched.enqueueInternalUnless(&outFrame{
 		f:        &conduitv1.Frame{Body: &conduitv1.Frame_StreamData{StreamData: &conduitv1.StreamData{StreamId: st.id, Fin: true}}},
 		class:    classData,
 		streamID: st.id,
 		size:     dataFrameOverhead,
-	})
+	}, st.dead, st.deadErr)
 }
 
 // Resizes implements Resizable.
@@ -404,11 +407,11 @@ func (st *stream) Resize(cols, rows uint16) error {
 	if err != nil {
 		return err
 	}
-	return st.s.sched.enqueueInternal(&outFrame{
+	return st.s.sched.enqueueInternalUnless(&outFrame{
 		f:     &conduitv1.Frame{Body: &conduitv1.Frame_StreamResize{StreamResize: &conduitv1.StreamResize{StreamId: st.id, Cols: uint32(cols), Rows: uint32(rows)}}},
 		class: classControl,
 		size:  24,
-	})
+	}, st.dead, st.deadErr)
 }
 
 // abort terminates the stream abortively: queued data is purged, a
@@ -464,6 +467,10 @@ func (st *stream) abort(code uint32, reason string, send bool) {
 // delivered; then reads return io.EOF (code 0) or *CloseError.
 func (st *stream) remoteClose(code uint32, reason string) {
 	st.mu.Lock()
+	if st.state == StateClosed || st.state == StateFailed {
+		st.mu.Unlock()
+		return
+	}
 	wasOpening := st.state == StateOpening
 	if code == CloseNormal && !wasOpening {
 		st.state = StateClosed
