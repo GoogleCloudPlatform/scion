@@ -1,17 +1,23 @@
 # Conduit internal hop PKI & shared HMAC peer secret.
 #
-# In mode = "terraform", provisions:
-#   - A per-hub ECDSA P-256 CA (10y validity, 90d early renewal).
-#   - Two separate ECDSA P-256 leaf certificates (1y validity, 60d early renewal):
-#       * <hub>-conduit-tls-hub   (Hub pods, always when enable_hop_tls)
-#       * <hub>-conduit-tls-relay (Relay pods, when enable_peer_secret)
-#     Separate keys limit blast radius if one workload is compromised.
-#   - A 48-character shared HMAC peer secret (<hub>-conduit-peer) with an
-#     optional rotation keeper and a plan-time-known checksum of the rotation
-#     token (never the secret bytes).
+# Supported modes:
+#   - mode = "terraform" (default): provisions:
+#       * A per-hub ECDSA P-256 CA (10y validity, 90d early renewal).
+#       * Two separate ECDSA P-256 leaf certificates (1y validity, 60d early renewal):
+#           - <hub>-conduit-tls-hub   (Hub pods, always when enable_hop_tls)
+#           - <hub>-conduit-tls-relay (Relay pods, when enable_peer_secret)
+#         Separate keys limit blast radius if one workload is compromised.
+#       * A 48-character shared HMAC peer secret (<hub>-conduit-peer) with an
+#         optional rotation keeper and a plan-time-known checksum of the rotation
+#         token (never the secret bytes).
+#   - mode = "existing_secret": operator supplies pre-existing Kubernetes Secret
+#     names via var.existing_secrets (and optional var.peer_secret_rotation for
+#     pod rollouts); Terraform creates zero tls_*, random_password, or
+#     kubernetes_secret_v1 resources.
 
 locals {
   tf_mode             = var.mode == "terraform"
+  existing_mode       = var.mode == "existing_secret"
   hub_tls_enabled     = local.tf_mode && var.enable_hop_tls
   relay_tls_enabled   = local.tf_mode && var.enable_hop_tls && var.enable_peer_secret
   peer_secret_enabled = local.tf_mode && var.enable_peer_secret
@@ -19,7 +25,11 @@ locals {
   hub_tls_secret_name   = "${var.hub_name}-conduit-tls-hub"
   relay_tls_secret_name = "${var.hub_name}-conduit-tls-relay"
   peer_secret_name      = "${var.hub_name}-conduit-peer"
-  peer_secret_key       = "SCION_SERVER_HUB_CONDUIT_PEERSECRET"
+  peer_secret_key = (
+    local.existing_mode && var.existing_secrets != null
+    ? (var.existing_secrets.peer_secret_key != null ? trimspace(var.existing_secrets.peer_secret_key) : "SCION_SERVER_HUB_CONDUIT_PEERSECRET")
+    : "SCION_SERVER_HUB_CONDUIT_PEERSECRET"
+  )
 
   # Plan-time-known hash of the rotation token (never hashes secret bytes).
   peer_secret_checksum = sha256(coalesce(var.peer_secret_rotation, "v0"))

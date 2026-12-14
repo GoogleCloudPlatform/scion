@@ -24,7 +24,9 @@ Terraform's control.
 | `cloudsql-database` | the hub's database, user and password |
 | `agent-runtime-k8s` | the agent namespace `<hub>`, the agent KSA's Workload Identity binding, and the NFS PV/PVC. With `create_hub_rbac = false`, the chart owns the hub's RBAC instead |
 | `hub-lb` | global IP (`prevent_destroy`), managed cert, HTTPS proxy and forwarding rule, HTTP->HTTPS redirect, health check (`/readyz` on 8080), backend service (IAP, Google-managed OAuth client), and IAP accessor grants (the health-check firewall rule is owned by `shared-infra` by default; optional per-hub fallback via `create_health_check_firewall = true`) |
-| `hub-gke` | namespace `<hub>-system`, the NEG Service, the session secret, the artifacts bucket and the `helm_release` (which mounts this hub's NFS export in the hub pod; see "Workspace storage") |
+| `hub-gke` | the NEG Service, the session secret, the artifacts bucket and `helm_release.hub` (which mounts this hub's NFS export in the hub pod; see "Workspace storage"). Namespace `<hub>-system` is owned at the root (`kubernetes_namespace_v1.system`, with a `moved` block) so `conduit-pki`, `hub-gke`, and `relay-gke` form an acyclic DAG |
+| `conduit-pki` | when `conduit_relay_mode = "external"` (and `iap_oauth_client_id` is set): per-hub ECDSA P-256 CA, separate Hub and Relay leaf TLS Secrets (`<hub>-conduit-tls-hub`, `<hub>-conduit-tls-relay`), and shared HMAC peer Secret (`<hub>-conduit-peer`). Also supports `mode = "existing_secret"` (creates zero key/secret resources) |
+| `relay-gke` | only when `conduit_relay_mode = "external"` and `iap_oauth_client_id` is set: `helm_release.relay` (`<hub>-scion-relay` from `deploy/helm/scion-relay`), ordered strictly after `helm_release.hub` via `boot_prerequisites.hub_release_revision` |
 | `hub-test-runner` | only with `test_runner.enabled` (off by default): service accounts `<hub>-uat` and `<hub>-issuer`, token-creator grants for the impersonators, IAP access for `<hub>-uat` on this hub's backend service, and optional alert objects. See "Test hubs (optional)" |
 
 **Front-door contract.** `hub-gke` takes exactly two values from the front
@@ -407,73 +409,155 @@ enable_hub_pdb      = true
 enable_relay_pdb    = true
 ```
 
-What Terraform and the `scion-hub` chart wire in this mode:
+What Terraform and the split charts (`deploy/helm/scion-hub` + `deploy/helm/scion-relay`) wire in this mode:
 
-- **Internal hop TLS (`<hub>-conduit-tls`):** whenever `hub_replica_count > 1`
-  or `conduit_relay_mode = "external"`, `modules/hub-gke` generates a per-hub
-  ECDSA CA (10-year validity, `early_renewal_hours = 2160` / 90 days) and leaf
-  certificate (1-year validity, `early_renewal_hours = 720` / 30 days) with SAN
-  `<hub>-scion-hub-relay.<hub>-system.svc` (`hashicorp/tls`) and mounts it into
-  both Hub and Relay pods (`conduit.internalTls`). Run `terraform apply` at
-  least once inside the 30-day leaf renewal window (daily CD covers this
-  automatically); Hub and Relay pods hot-reload rotated leaf certificates from
-  the mounted Secret without restarting. Because hop clients read `ca.crt` once
-  at startup, roll both `Deployment/<hub>-scion-hub` and
-  `Deployment/<hub>-scion-hub-relay` (`kubectl rollout restart`) after an apply
-  that replaces the 10-year CA inside its 90-day renewal window.
-- **Relay-peer authentication (`<hub>-conduit-peer`):** in `external` mode,
-  `modules/hub-gke` generates a 48-octet secret (distinct from the 64-octet
-  session secret) injected via `SCION_SERVER_HUB_CONDUIT_PEERSECRET`, sets
+- **Strict hub-before-relay upgrade ordering (`modules/relay-gke`):**
+  `modules/hub-gke` installs `scion-hub` with `relay.enabled = false` (keeping the
+  Hub Deployment, `server.database.relay_role`, and internal `ClusterIP` Service
+  `<hub>-scion-hub-relay:9443`). `modules/relay-gke` installs
+  `deploy/helm/scion-relay` as a separate release (`<hub>-scion-relay`) gated on
+  `module.hub_gke.hub_release_revision` via `boot_prerequisites`, so Hub schema
+  migrations and `relay_role` PostgreSQL grants always finish before relay pods
+  roll. Relay pods enforce `terminationGracePeriodSeconds >= shutdownGraceSeconds + 15`
+  (defaults `45s` / `25s`, guaranteeing at least a `5s` margin above `--role relay`'s
+  `relayShutdownTimeout = shutdown_grace + 10s`).
+- **Internal hop TLS (`modules/conduit-pki`):** in `mode = "terraform"` (default),
+  `conduit-pki` generates a per-hub ECDSA P-256 CA (10-year validity,
+  `early_renewal_hours = 2160` / 90 days) and **two separate leaf certificates**
+  (1-year validity, `early_renewal_hours = 1440` / 60 days) with SAN
+  `<hub>-scion-hub-relay.<hub>-system.svc` (`hashicorp/tls`):
+  `<hub>-conduit-tls-hub` for Hub pods and `<hub>-conduit-tls-relay` for Relay
+  pods. Separate keys limit blast radius if one workload is compromised.
+  `modules/conduit-pki` also supports `mode = "existing_secret"` for
+  operator-managed Kubernetes Secrets (`existing_secrets = { hub_tls_secret,
+  relay_tls_secret, ca_secret (optional), peer_secret, peer_secret_key }`), in
+  which Terraform creates zero `tls_*`, `random_password`, or
+  `kubernetes_secret_v1` resources.
+- **Relay-peer authentication (`<hub>-conduit-peer`):** `conduit-pki` generates
+  a 48-character shared HMAC secret (distinct from the 64-octet session secret)
+  injected via `SCION_SERVER_HUB_CONDUIT_PEERSECRET` (`secretKeyRef`), sets
   `conduit.peerAuth = "hmac"` so `hub-lb` stays unchanged (`ingress: proxy`
-  forwards WebSocket upgrades through the Hub to Relay pods), and renders the
-  internal `ClusterIP` Service `<hub>-scion-hub-relay:9443` (selecting Hub pods)
-  for `server.relay.hub_internal_url`.
+  forwards WebSocket upgrades through the Hub to Relay pods), and exposes a
+  plan-time-known `peer_secret_checksum` (`sha256` of `conduit_peer_secret_rotation`,
+  never the secret bytes) placed on `scion.dev/conduit-peer-checksum` on both Hub
+  and Relay pods.
 - **Fresh-DB bootstrap:** when `server.hub.conduit.relay_mode` is `external`
   and the `experiments` row in `hub_settings` has no explicit `hub.conduit`
   override yet, the Hub seeds `hub.conduit = true` during operational settings
   initialization so both Hub and `--role relay` pods boot cleanly on a brand-new
-  database without manual intervention. (On a fresh database, relay pods may
-  restart once if they query `hub_settings` in the brief window before the Hub
-  finishes seeding `hub.conduit = true`; Kubernetes restarts them and the
-  release converges within `helm_timeout`.)
+  database without manual intervention. Because `helm_release.relay` waits for
+  `helm_release.hub`, `hub_settings` is already seeded before relay pods start.
 - **Least-privilege Relay GSA (`<hub>-relay`):** `modules/hub-identity` creates
   `<hub>-relay` with only `roles/cloudsql.client`,
-  `roles/cloudsql.instanceUser` (pre-granted alongside `cloudsql.client` for
-  parity with the Hub GSA), and `roles/logging.logWriter` (bound via Workload
-  Identity to `<hub>-system/scion-relay` — no Secret Manager, GCS, or
-  `serviceAccountTokenCreator` access). Relay pods receive an isolated
-  `<hub>-scion-hub-relay-settings` Secret containing no Hub session or OAuth
-  secrets, and are probed on `/healthz`. With the default
-  `enable_relay_db_user = false` (kept default so existing hubs see zero plan
-  diff), relay pods still share the `<hub>` PostgreSQL user's password; enable
-  `enable_relay_db_user = true` below to isolate the PostgreSQL role too.
-- **Optional dedicated Relay DB user (`enable_relay_db_user = true`):**
-  requires `conduit_relay_mode = "external"`. `modules/cloudsql-database`
-  creates the Cloud SQL user `<hub>-relay` before `helm_release.hub`, and the
-  chart wires `relay.database.user = "<hub>-relay"` on relay pods plus
-  `server.database.relay_role = "<hub>-relay"` in the Hub's `settings.yaml`. On
-  startup (including a fresh first install and every future schema upgrade), Hub
-  schema migration automatically runs idempotent PostgreSQL `GRANT`s in
-  `current_schema()` giving `<hub>-relay` `CONNECT`/`USAGE` (when missing),
-  `SELECT, INSERT, UPDATE, DELETE` on `relay_instances` and `conduit_sessions`,
-  `SELECT, INSERT, UPDATE` on `conduit_principal_epochs`, and `SELECT` on
-  `hub_settings` — no manual SQL bootstrap step is required. (Note: on shared
-  Cloud SQL instances, all `BUILT_IN` users remain members of
-  `cloudsqlsuperuser`; see `../../README.md`, "Shared-infra trust domain and
-  sizing".)
-- **Disabling `enable_relay_db_user` or rolling back `external -> in_process`:**
+  `roles/cloudsql.instanceUser`, `roles/logging.logWriter`, and
+  `roles/monitoring.metricWriter` (for `scion-relay` OTel metrics export to
+  Cloud Monitoring), bound via Workload Identity to `<hub>-system/scion-relay`
+  (no Secret Manager, GCS, or `serviceAccountTokenCreator` access). Relay pods
+  receive an isolated `<hub>-scion-relay-settings` Secret containing no Hub
+  session, OAuth, GCS, or Secret Manager config, and are probed on `/healthz`.
+
+### Split-chart migration (inline `scion-hub` relay to `scion-relay`)
+
+Existing hubs deployed under the earlier inline relay layout
+(`GoogleCloudPlatform/scion#5085`, where `scion-hub` rendered
+`Deployment/<hub>-scion-hub-relay`) migrate to the split `scion-relay` chart
+in a **single `terraform apply`**:
+
+1. **State preservation (`moved` blocks):** root `moved` blocks relocate
+   `kubernetes_namespace_v1.system`, `random_password.peer[0]`, and
+   `kubernetes_secret_v1.peer[0]` in place — zero namespace recreate and no
+   unexpected peer-secret rotation.
+2. **Separate leaf Secrets:** `module.conduit_pki` creates
+   `<hub>-conduit-tls-hub` and `<hub>-conduit-tls-relay`.
+3. **Hub cut-over first:** `helm_release.hub` updates with `relay.enabled = false`,
+   `database.relayRole`, and `<hub>-conduit-tls-hub`. Hub runs `AutoMigrate` +
+   relay role grants and removes the old inline `Deployment/<hub>-scion-hub-relay`.
+4. **Relay install second:** `helm_release.relay` (`<hub>-scion-relay`) installs
+   immediately after `helm_release.hub` finishes, starting `N >= 2` relay pods
+   with `<hub>-conduit-tls-relay`.
+5. **Expected one-time cut-over window:** because `scion-hub` removes its inline
+   relay Deployment before `helm_release.relay` starts, expect a brief ~30–60s
+   relay-tier cut-over window during this one-time migration. All subsequent
+   upgrades have zero relay-tier downtime (`RollingUpdate maxUnavailable: 0,
+   maxSurge: 1`).
+6. **Rollback:** set `conduit_relay_mode = "in_process"` and apply.
+   `helm_release.relay` is destroyed and the Hub returns to in-process mode.
+
+### Rotating the Conduit peer secret and TLS certificates
+
+#### Shared HMAC peer secret (`conduit_peer_secret_rotation`)
+
+1. Set `conduit_peer_secret_rotation` in `<hub>.tfvars` to a new opaque token
+   (for example `"2026-12-13"`) and keep it there permanently.
+2. Run `terraform plan` and `terraform apply`:
+   - In `mode = "terraform"`, `random_password.peer` tracks
+     `keepers = { rotation = var.peer_secret_rotation }`, regenerates the
+     48-character secret in `<hub>-conduit-peer`, and updates
+     `scion.dev/conduit-peer-checksum` on both Hub and Relay pods so both
+     Deployments roll.
+   - In `mode = "existing_secret"`, update the operator-managed peer Secret
+     out-of-band first, then bump `peer_secret_rotation` and apply so both
+     Deployments roll to read the new value.
+3. **Do not rotate via `terraform taint` / `-replace` alone:** tainting or
+   replacing `module.conduit_pki.random_password.peer[0]` without changing
+   `conduit_peer_secret_rotation` regenerates the Kubernetes Secret **without**
+   changing `scion.dev/conduit-peer-checksum`. Hub and Relay pods will not roll
+   and will keep using the old value loaded at startup until manually restarted
+   (`kubectl -n <hub>-system rollout restart deployment/<hub>-scion-hub deployment/<hub>-scion-relay`).
+4. **Expected brief HMAC mismatch window:** because Hub rolls before Relay and
+   Conduit does not support dual active HMAC keys, expect a brief peer-auth
+   mismatch window while Hub and Relay roll sequentially.
+
+#### Internal TLS leaf and CA certificates
+
+- **Leaf rotation (zero-downtime hot reload):** leaf certificates
+  (`<hub>-conduit-tls-hub` and `<hub>-conduit-tls-relay`) renew automatically on
+  `terraform apply` inside their 60-day renewal window (`early_renewal_hours = 1440`;
+  daily CD covers this). Both Hub and Relay hot-reload rotated leaf certificates
+  from the mounted Secret (`<= 1/min`) without restarting. Monitor upcoming
+  expirations via `module.conduit_pki.leaf_expiry_times`.
+- **CA rotation (requires pod restart):** hop clients read `ca.crt` once at
+  startup. After an apply that replaces the 10-year CA inside its 90-day renewal
+  window (`early_renewal_hours = 2160`), roll both Deployments:
+  ```bash
+  kubectl -n <hub>-system rollout restart \
+    deployment/<hub>-scion-hub \
+    deployment/<hub>-scion-relay
+  ```
+
+### Dedicated Relay DB user (`CLOUD_IAM_SERVICE_ACCOUNT`) and legacy `BUILT_IN` cleanup
+
+- **Least-privilege IAM DB user (recommended):** Cloud SQL
+  `CLOUD_IAM_SERVICE_ACCOUNT` users (`<hub>-relay@<project>.iam`) carry no
+  password in Terraform state or Secret Manager and are **not** members of
+  `cloudsqlsuperuser`.
+  1. **Shared-infra prerequisite:** apply `configurations/shared-infra` with
+     `enable_iam_authentication = true` so the shared Cloud SQL PostgreSQL 16
+     instance sets `cloudsql.iam_authentication = on` (a dynamic flag on
+     PostgreSQL 16; confirm an in-place update with no instance restart on plan).
+  2. **Hub and Relay wiring:** `modules/cloudsql-database` creates the
+     `CLOUD_IAM_SERVICE_ACCOUNT` user `<hub>-relay@<project>.iam`, Hub receives
+     `server.database.relay_role = "<hub>-relay@<project>.iam"`, and
+     `scion-relay`'s `cloud-sql-proxy` sidecar runs with `--auto-iam-authn`.
+     On startup and every upgrade, Hub schema migration automatically runs
+     idempotent PostgreSQL `GRANT`s in `current_schema()` giving the relay role
+     `CONNECT`/`USAGE` (when missing), `SELECT, INSERT, UPDATE, DELETE` on
+     `relay_instances` and `conduit_sessions`, `SELECT, INSERT, UPDATE` on
+     `conduit_principal_epochs`, and `SELECT` on `hub_settings` — no manual SQL
+     bootstrap step is required.
+- **Migrating off a legacy `BUILT_IN` `<hub>-relay` user, disabling
+  `enable_relay_db_user`, or rolling back `external -> in_process`:**
   `google_sql_user.relay` sets `deletion_policy = "ABANDON"`. Once the Hub has
-  granted table/schema/database privileges to `<hub>-relay`, PostgreSQL refuses
+  granted table/schema/database privileges to a relay role, PostgreSQL refuses
   `DROP ROLE` while those grants exist (`cannot be dropped because some objects
-  depend on it`). With `ABANDON`, applying `enable_relay_db_user = false` (which
-  is also required when rolling `conduit_relay_mode` back from `"external"` to
-  `"in_process"`) updates the Helm release so pods stop using `<hub>-relay`,
-  removes `server.database.relay_role` from the Hub's `settings.yaml`, destroys
-  the `<hub>-relay-db-password` and `<hub>-relay-db-dsn` Secret Manager secrets,
-  and drops `google_sql_user.relay` from Terraform state without failing the
-  apply. The password-bearing `LOGIN` role `<hub>-relay` (with its existing
-  grants) remains in the Cloud SQL instance until you clean it up manually. To
-  remove the abandoned role after the apply completes:
+  depend on it`). With `ABANDON`, switching from `BUILT_IN` to
+  `CLOUD_IAM_SERVICE_ACCOUNT` or setting `enable_relay_db_user = false` (also
+  required when rolling `conduit_relay_mode` back from `"external"` to
+  `"in_process"`) updates the Helm releases, destroys any legacy
+  `<hub>-relay-db-password` and `<hub>-relay-db-dsn` Secret Manager secrets, and
+  drops the old `google_sql_user.relay` from Terraform state without failing the
+  apply. The abandoned `BUILT_IN` `LOGIN` role `<hub>-relay` (and its grants)
+  remains in Cloud SQL until cleaned up manually:
   1. Connect to the hub database (`<hub_name with - replaced by _>`, for example
      `tfha_gke_h3`) **as the `<hub>` PostgreSQL user** (the granting role; `DROP
      OWNED BY` cannot be used without role membership) and revoke its grants in
@@ -488,6 +572,26 @@ What Terraform and the `scion-hub` chart wire in this mode:
      ```bash
      gcloud sql users delete <hub>-relay --instance=<shared_prefix>-pg --project=<project>
      ```
+
+### Relay `NetworkPolicy`
+
+`deploy/helm/scion-relay` includes an opt-in relay-only `NetworkPolicy`
+(`networkPolicy.enabled`, default `false` in the chart):
+
+- **Relay pods only:** the policy selects only `scion-relay` pods
+  (`app.kubernetes.io/name: scion-relay`, `app.kubernetes.io/instance: <hub>-scion-relay`).
+  Hub pods are intentionally **not** policed here because GKE standalone NEGs
+  deliver GFE and GCP health-check traffic directly to Hub pod IPs.
+- **Internal hop (`:9443`) restriction:** `policyTypes: ["Ingress"]` allows TCP
+  `internalTls.port` (`9443`) **only** from pods in the same namespace
+  (`<hub>-system`) matching either Hub selector labels
+  (`app.kubernetes.io/name: scion-hub`, `app.kubernetes.io/instance: <hub>`,
+  overridable via `networkPolicy.hubSelectorLabels`) or Relay selector labels.
+- **Public port (`:8080`, `/healthz`) and Dataplane V2 kubelet probes:** no
+  pod-ingress rules are added for `:8080`, blocking pod-to-pod access to the
+  relay's public port. On GKE Autopilot (Dataplane V2), node-originated kubelet
+  `/healthz` startup and readiness probes bypass pod-to-pod `NetworkPolicy`
+  ingress restrictions; verify relay pod readiness stays green after enabling.
 
 ## Destroy
 
