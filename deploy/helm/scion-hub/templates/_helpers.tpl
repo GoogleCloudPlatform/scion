@@ -3119,6 +3119,15 @@ server.project_storage and does not satisfy this. */}}
 {{- end }}
 {{- end }}
 
+{{- /* External Conduit Relay mode requires Postgres so Hub and Relay pods share
+relay_instances, hub_settings, and LISTEN/NOTIFY revocations. Checked on the
+merged document so config.extra.server.hub.conduit.relay_mode: external cannot
+bypass the conduit.relayMode guard under SQLite. */}}
+{{- $emittedRelayMode := lower (trim (toString (dig "server" "hub" "conduit" "relay_mode" "" $doc))) }}
+{{- if and (eq $emittedRelayMode "external") (ne (lower (toString $emittedDriver)) "postgres") }}
+{{- fail (printf "rendered settings.yaml sets server.hub.conduit.relay_mode: external with server.database.driver: %s. External Conduit Relay mode requires database.driver: postgres so Hub and Relay pods share relay_instances, hub_settings, and LISTEN/NOTIFY revocations rather than isolated per-pod SQLite files." (include "scion-hub.diagValue" $emittedDriver)) }}
+{{- end }}
+
 {{- /*
 server.hub.public_url is refused outright. This is the only assertion in this
 file that guards a channel the chart itself owns, and that is exactly why it was
@@ -5270,6 +5279,14 @@ Called unconditionally from templates/deployment.yaml as well as settings.
 {{- if not (has $relayMode (list "in_process" "external")) }}
 {{- fail (printf "conduit.relayMode is %s; it must be \"in_process\" or \"external\"." (include "scion-hub.diagValue" $relayMode)) }}
 {{- end }}
+{{- $relayOn := eq (include "scion-hub.relayEnabled" .) "true" }}
+{{- $externalOrRelay := or (and (eq $relayMode "external") (not .Values.config.existingSecret)) $relayOn }}
+{{- $dbDriver := (.Values.database | default (dict)).driver }}
+{{- if and $externalOrRelay (ne (lower (toString $dbDriver)) "postgres") }}
+{{- $r := .Values.relay | default (dict) }}
+{{- $relayEnabledVal := ternary "auto" $r.enabled (eq (toString $r.enabled) "<nil>") }}
+{{- fail (printf "conduit.relayMode is %s (relay.enabled is %s) with database.driver %s: external Conduit Relay mode and embedded separate relay pods require database.driver: postgres so Hub and Relay pods share relay_instances, hub_settings, and LISTEN/NOTIFY revocations rather than isolated per-pod SQLite files. Set database.driver: postgres (with cloudsql.enabled: true and storage.provider: gcs), or use conduit.relayMode: in_process with relay.enabled: auto." (include "scion-hub.diagValue" $relayMode) (include "scion-hub.diagValue" $relayEnabledVal) (include "scion-hub.diagValue" $dbDriver)) }}
+{{- end }}
 {{- $peerAuth := trim (toString ($c.peerAuth | default "auto")) }}
 {{- if not (has $peerAuth (list "auto" "hmac" "oidc")) }}
 {{- fail (printf "conduit.peerAuth is %s; it must be \"auto\", \"hmac\" or \"oidc\"." (include "scion-hub.diagValue" $peerAuth)) }}
@@ -5351,8 +5368,7 @@ Called unconditionally from templates/deployment.yaml as well as settings.
 {{- fail "conduit.peerSecret must differ from auth.sessionSecret: the hub refuses a relay-peer secret equal to its session secret." }}
 {{- end }}
 {{- end }}
-{{- $relayOn := eq (include "scion-hub.relayEnabled" .) "true" }}
-{{- if and (or (and (eq $relayMode "external") (not .Values.config.existingSecret)) $relayOn) (eq $normPeerSecret "") (not $existingPeer) }}
+{{- if and $externalOrRelay (eq $normPeerSecret "") (not $existingPeer) }}
 {{- fail "conduit.relayMode is external (or relay is enabled), which requires a shared relay-peer secret: set conduit.existingPeerSecret (preferred), conduit.peerSecretCsi.enabled, or conduit.peerSecret." }}
 {{- end }}
 {{- $out := dict
@@ -5645,7 +5661,10 @@ settings, or Runtime Broker settings.
 {{- define "scion-hub.relaySettings" -}}
 {{- $r := .Values.relay | default (dict) }}
 {{- $rDb := $r.database | default (dict) }}
-{{- $driver := .Values.database.driver }}
+{{- $driver := (.Values.database | default (dict)).driver }}
+{{- if ne (lower (toString $driver)) "postgres" }}
+{{- fail (printf "separate Conduit Relay pods require database.driver: postgres, got %s. Relay pods must share PostgreSQL with Hub pods for relay_instances, hub_settings, and LISTEN/NOTIFY revocations rather than isolated per-pod SQLite files." (include "scion-hub.diagValue" $driver)) }}
+{{- end }}
 {{- $conduitCfg := include "scion-hub.conduitConfig" . | fromYaml }}
 {{- $relayTls := include "scion-hub.relayTls" . | fromYaml }}
 {{- if not $relayTls }}

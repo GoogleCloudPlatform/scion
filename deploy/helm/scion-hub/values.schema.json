@@ -1081,6 +1081,58 @@
       }
     },
     {
+      "description": "External Conduit Relay mode (conduit.relayMode: external) and embedded separate relay pods (relay.enabled: true) require a shared PostgreSQL database (database.driver: postgres) across Hub and Relay pods for relay_instances, hub_settings, and LISTEN/NOTIFY revocations. SQLite renders isolated per-pod files on emptyDir. Not applied under config.existingSecret, where the operator supplies settings.yaml and inline conduit/relay values are refused by scion-hub.assertConfigSource.",
+      "if": {
+        "properties": {
+          "config": {
+            "properties": {
+              "existingSecret": { "const": "" }
+            },
+            "required": ["existingSecret"]
+          }
+        },
+        "required": ["config"],
+        "anyOf": [
+          {
+            "properties": {
+              "conduit": {
+                "properties": {
+                  "relayMode": { "const": "external" }
+                },
+                "required": ["relayMode"]
+              }
+            },
+            "required": ["conduit"]
+          },
+          {
+            "properties": {
+              "relay": {
+                "properties": {
+                  "enabled": { "const": true }
+                },
+                "required": ["enabled"]
+              }
+            },
+            "required": ["relay"]
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "database": {
+            "properties": {
+              "driver": {
+                "const": "postgres",
+                "description": "conduit.relayMode: external and relay.enabled: true require database.driver: postgres so Hub and Relay pods share relay_instances, hub_settings, and LISTEN/NOTIFY revocations."
+              }
+            },
+            "required": ["driver"]
+          }
+        },
+        "required": ["database"]
+      }
+    },
+    {
       "description": "postgres implies the HA preflight, which requires a GCS bucket. Without this the install succeeds and the hub then refuses to start, so the failure is moved forward to helm template. Skipped when the settings file is supplied wholesale, since the chart is not rendering storage in that case.",
       "if": {
         "properties": {

@@ -882,11 +882,13 @@ conduit:
   # Conduit relay topology: in_process (the default; each hub replica runs its
   # own relay) or external (hubs run no relay; separate relay pods run
   # `scion server start --role relay` and hubs proxy dials to them).
-  # Selecting external requires a peer secret (conduit.existingPeerSecret or
-  # conduit.peerSecret), auto-enables conduit.internalTls (unless explicitly
-  # false), renders the internal ClusterIP Service <fullname>-relay on
-  # conduit.internalTls.port, and auto-enables the relay Deployment when
-  # relay.enabled is auto.
+  # Selecting external requires database.driver: postgres (with cloudsql.enabled:
+  # true and storage.provider: gcs) so Hub and Relay pods share relay_instances,
+  # hub_settings, and LISTEN/NOTIFY revocations, a peer secret
+  # (conduit.existingPeerSecret or conduit.peerSecret), auto-enables
+  # conduit.internalTls (unless explicitly false), renders the internal
+  # ClusterIP Service <fullname>-relay on conduit.internalTls.port, and
+  # auto-enables the relay Deployment when relay.enabled is auto.
   relayMode: in_process
 
   # Relay-peer authentication mode rendered as server.hub.conduit.peer_auth:
@@ -1341,7 +1343,10 @@ auth:
 # Separate Conduit Relay pods (`scion server start --role relay`).
 #
 # enabled accepts true, false or auto (the default: on when conduit.relayMode
-# is external, off otherwise). Relay pods hold no hub session secret, OAuth
+# is external, off otherwise). Running separate relay pods (relay.enabled: true
+# or conduit.relayMode: external) requires database.driver: postgres so Hub and
+# Relay pods share relay_instances, hub_settings, and LISTEN/NOTIFY revocations.
+# Relay pods hold no hub session secret, OAuth
 # credentials, GCS storage config or Secret Manager config; they receive their
 # own minimal settings Secret (`<fullname>-relay-settings`), the shared
 # relay-peer secret (from conduit.existingPeerSecret or conduit.peerSecret),
@@ -1422,7 +1427,7 @@ relay:
     minAvailable: ""
     maxUnavailable: ""
 
-  # Database settings for relay pods when database.driver is postgres.
+  # Database settings for relay pods (requires database.driver: postgres).
   # Empty auth/user/password inherit database.auth / database.user /
   # database.password (or derive the IAM role from
   # relay.serviceAccount.gcpServiceAccount when effective auth is iam).

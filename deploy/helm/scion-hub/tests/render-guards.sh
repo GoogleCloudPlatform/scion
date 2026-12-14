@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=376   # 366 (prior) + 10 (Secret Manager CSI mode render + guards).
+EXPECTED_TOTAL=386   # 376 (prior) + 10 (external relay / embedded relay requires postgres).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -1864,9 +1864,11 @@ else
 fi
 unset _pdb_out
 
-EXT_TLS=(--set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set conduit.internalTls.existingSecret=rg-conduit-tls --set conduit.internalTls.allowUnverifiedImage=true)
+EXT_PG=("${PG[@]}" "${TRANSPORT[@]}")
+EXT_TLS=("${EXT_PG[@]}" --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set conduit.internalTls.existingSecret=rg-conduit-tls --set conduit.internalTls.allowUnverifiedImage=true)
 reject "conduit.relayMode=external without internalTls existingSecret (auto turns TLS on)" \
   "Set conduit.internalTls.existingSecret" \
+  "${EXT_PG[@]}" \
   --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
   --set conduit.relayMode=external --set conduit.existingPeerSecret=rg-peer
 reject "conduit.relayMode=external without peerSecret or existingPeerSecret" \
@@ -1890,6 +1892,7 @@ reject "conduit.peerSecret equal to auth.sessionSecret" "must differ from auth.s
   --set-string conduit.peerSecret=shared-collision-secret-0123456789abcdef
 reject "conduit.relayMode=external with internalTls explicitly false" \
   "requires server.hub.conduit.internal_listen" \
+  "${EXT_PG[@]}" \
   --set conduit.relayMode=external --set conduit.internalTls.enabled=false \
   --set conduit.existingPeerSecret=rg-peer --set relay.enabled=false
 reject "conduit.relayMode=external with conduit.peerAuth=oidc under proxy ingress" \
@@ -1990,7 +1993,84 @@ else
   echo "FAIL  conduit.peerSecret checksum redaction (hub: $_hub_ck_a vs $_hub_ck_b; relay: $_rel_ck_a vs $_rel_ck_b vs $_rel_ck_c)"
   failed=$((failed + 1))
 fi
-unset _ps_a _ps_b _ps_c _hub_ck_a _hub_ck_b _rel_ck_a _rel_ck_b _rel_ck_c EXT_TLS EXT_BASE
+unset _ps_a _ps_b _ps_c _hub_ck_a _hub_ck_b _rel_ck_a _rel_ck_b _rel_ck_c EXT_PG EXT_TLS EXT_BASE
+
+echo "== issue #7315: external Conduit Relay and embedded relay pods require PostgreSQL =="
+_EXT_SQLITE=(
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+  --set replicaCount=1
+  --set database.driver=sqlite
+  --set conduit.existingPeerSecret=rg-peer
+  --set conduit.internalTls.existingSecret=rg-conduit-tls
+  --set conduit.internalTls.allowUnverifiedImage=true
+)
+# Schema-layer guard matcher that upholds anti-vacuity across both Helm 3.17
+# (`database.driver ... "postgres"`) and Helm 3.18+ (`/database/driver ... 'postgres'`):
+# requires BOTH the schema error wrapper AND the database.driver -> postgres failure.
+_reject_schema_postgres() {
+  local label="$1"; shift
+  executed=$((executed + 1))
+  local out
+  if out="$(render "$@")"; then
+    echo "FAIL  rendered but must reject: ${label}"; failed=$((failed + 1)); return
+  fi
+  case "$out" in
+    *'%!'*)
+      echo "FAIL  ${label}: the refusal message could not render its own value (%!)"
+      echo "        got:  $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+      failed=$((failed + 1)) ;;
+    *"values don't meet the specifications of the schema"*)
+      case "$out" in
+        *"database.driver"*postgres*|*"/database/driver"*postgres*)
+          echo "ok    rejected: ${label}" ;;
+        *)
+          echo "FAIL  ${label}: schema rejected for the WRONG property"
+          echo "        want: database.driver (or /database/driver) + postgres"
+          echo "        got:  $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+          failed=$((failed + 1)) ;;
+      esac ;;
+    *)
+      echo "FAIL  ${label}: rejected by template instead of schema"
+      echo "        got:  $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+      failed=$((failed + 1)) ;;
+  esac
+}
+_reject_schema_postgres "conduit.relayMode=external + sqlite + replicaCount=1 (schema layer)" \
+  "${_EXT_SQLITE[@]}" --set conduit.relayMode=external
+reject "conduit.relayMode=external + sqlite + replicaCount=1 (template layer)" \
+  "require database.driver: postgres" \
+  --skip-schema-validation "${_EXT_SQLITE[@]}" --set conduit.relayMode=external
+_reject_schema_postgres "conduit.relayMode=external + relay.enabled=false + sqlite (schema layer)" \
+  "${_EXT_SQLITE[@]}" --set conduit.relayMode=external --set relay.enabled=false
+reject "conduit.relayMode=external + relay.enabled=false + sqlite (template layer)" \
+  "require database.driver: postgres" \
+  --skip-schema-validation "${_EXT_SQLITE[@]}" --set conduit.relayMode=external --set relay.enabled=false
+_reject_schema_postgres "relay.enabled=true + sqlite + replicaCount=1 (schema layer)" \
+  "${_EXT_SQLITE[@]}" --set conduit.internalTls.enabled=true --set relay.enabled=true
+reject "relay.enabled=true + sqlite + replicaCount=1 (template layer)" \
+  "require database.driver: postgres" \
+  --skip-schema-validation "${_EXT_SQLITE[@]}" --set conduit.internalTls.enabled=true --set relay.enabled=true
+reject "config.extra server.hub.conduit.relay_mode=external + sqlite (merged settings guard)" \
+  "requires database.driver: postgres" \
+  --set config.extra.server.hub.conduit.relay_mode=external
+accept "conduit.relayMode=external + postgres + replicaCount=1" \
+  "${PG[@]}" "${TRANSPORT[@]}" \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --set replicaCount=1 \
+  --set conduit.relayMode=external \
+  --set conduit.existingPeerSecret=rg-peer \
+  --set conduit.internalTls.existingSecret=rg-conduit-tls \
+  --set conduit.internalTls.allowUnverifiedImage=true
+accept "config.existingSecret with default sqlite remains accepted" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=rg-existing-settings
+reject "config.existingSecret + conduit.relayMode=external still hits assertConfigSource" \
+  "inline settings values (conduit.relayMode)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=rg-existing-settings \
+  --set conduit.relayMode=external
+unset _EXT_SQLITE
+unset -f _reject_schema_postgres
 
 echo "== hub.trustedProxies =="
 executed=$((executed + 1))
@@ -2031,6 +2111,7 @@ reject "hub.extraEnv SCION_SERVER_TRUSTEDPROXIES when hub.trustedProxies is set"
 
 executed=$((executed + 1))
 _tp_rel="$(render \
+  "${PG[@]}" "${TRANSPORT[@]}" \
   --set conduit.internalTls.enabled=true \
   --set conduit.internalTls.existingSecret=relay-tls \
   --set conduit.internalTls.allowUnverifiedImage=true \
@@ -2053,7 +2134,7 @@ unset _tp_def _tp_set _tp_rel
 
 executed=$((executed + 1))
 _ha_rel="$(render \
-  "${TRANSPORT[@]}" \
+  "${PG[@]}" "${TRANSPORT[@]}" \
   --set hub.ha=true \
   --set conduit.internalTls.enabled=true \
   --set conduit.internalTls.existingSecret=relay-tls \
@@ -2073,6 +2154,7 @@ fi
 
 executed=$((executed + 1))
 _noha_rel="$(render \
+  "${PG[@]}" "${TRANSPORT[@]}" \
   --set hub.ha=false \
   --set conduit.internalTls.enabled=true \
   --set conduit.internalTls.existingSecret=relay-tls \
@@ -2181,6 +2263,7 @@ CSI_PEER_ON=(
 )
 accept "internalTls CSI mode allows omitting existingSecret" "${CSI_TLS_ON[@]}"
 accept "external relay with TLS CSI and peerSecretCsi allows omitting existingPeerSecret" \
+  "${PG[@]}" "${TRANSPORT[@]}" \
   --set conduit.relayMode=external --set relay.enabled=false "${CSI_TLS_ON[@]}" "${CSI_PEER_ON[@]}"
 reject "internalTls CSI mutually exclusive with existingSecret" "mutually exclusive" \
   "${CSI_TLS_ON[@]}" --set conduit.internalTls.existingSecret=rg-relay-cert
@@ -2206,7 +2289,7 @@ reject "peerSecretCsi unknown key rejected by schema" "Additional property unkno
   --set conduit.peerSecretCsi.unknownKey=true
 
 executed=$((executed + 1))
-_csi_out="$(render --set conduit.relayMode=external --set relay.enabled=false "${CSI_TLS_ON[@]}" "${CSI_PEER_ON[@]}")"
+_csi_out="$(render "${PG[@]}" "${TRANSPORT[@]}" --set conduit.relayMode=external --set relay.enabled=false "${CSI_TLS_ON[@]}" "${CSI_PEER_ON[@]}")"
 _csi_fail=""
 for _want in \
   'apiVersion: secrets-store.csi.x-k8s.io/v1' \
