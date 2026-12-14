@@ -529,19 +529,17 @@ func conduitInternalRelayAPIServed(cfg *config.GlobalConfig, requireHA bool) boo
 var errConduitExternalNeedsExperiment = errors.New("server.hub.conduit.relay_mode is external, which requires the hub.conduit experiment; turn it on or remove relay_mode")
 
 // Conduit deployment-default-off reasons logged when hosted HA defaults
-// hub.conduit off at startup (ptone/scion#9491).
+// hub.conduit off at startup (ptone/scion#9491, ptone/scion#9537).
 const (
 	conduitDefaultOffNoAtRestKey            = "no_at_rest_key"
 	conduitDefaultOffCloudRunInProcessRelay = "cloudrun_inprocess_relay"
 	conduitDefaultOffAdvertiseHost          = "advertise_host"
 	conduitDefaultOffCommandBus             = "command_bus"
-	conduitDefaultOffHostedHAStaged         = "hosted_ha_staged"
 )
 
-// conduitDefaultOffReason returns the concrete unmet HA prerequisite when
-// hosted HA cannot run Conduit (A-i through A-iv), or
-// conduitDefaultOffHostedHAStaged when all prerequisites hold (stage 1 keeps
-// hosted HA default-off until live gates pass).
+// conduitDefaultOffReason returns the first unmet hosted HA prerequisite
+// (A-i through A-iv) when hosted HA cannot run Conduit, or "" when all
+// prerequisites hold.
 func conduitDefaultOffReason(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEndpoint string, commandBusStarted bool) string {
 	if !hubSrv.ConduitGrantRingShared() {
 		return conduitDefaultOffNoAtRestKey
@@ -555,25 +553,35 @@ func conduitDefaultOffReason(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEn
 	if strings.EqualFold(cfg.Database.Driver, "postgres") && !commandBusStarted {
 		return conduitDefaultOffCommandBus
 	}
-	return conduitDefaultOffHostedHAStaged
+	return ""
+}
+
+// conduitHAReady reports whether a hosted HA hub satisfies all Conduit HA
+// prerequisites (A-i through A-iv) and, when not ready, returns the first
+// unmet prerequisite reason.
+func conduitHAReady(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEndpoint string, commandBusStarted bool) (bool, string) {
+	reason := conduitDefaultOffReason(cfg, hubSrv, hubEndpoint, commandBusStarted)
+	return reason == "", reason
 }
 
 // configureConduitDeploymentDefault sets the per-deployment default for
 // hub.conduit once at startup, after newCommandBus and before startConduit.
 // Outside hosted HA no deployment default is set, so the compiled default
-// (true) applies. In hosted HA (stage 1) the deployment default is false;
-// stored overrides and a malformed experiments document still take
-// precedence. When the deployment default turns hub.conduit off, one WARN
-// is logged naming the reason.
+// (true) applies. In hosted HA the deployment default is conduitHAReady:
+// true when all HA prerequisites hold, and false (with one WARN naming the
+// unmet prerequisite) when any prerequisite is missing. Stored overrides and
+// a malformed experiments document still take precedence.
 func configureConduitDeploymentDefault(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEndpoint string, commandBusStarted bool) {
 	if hubSrv == nil || !hostedHAGuardsRequired(cfg) {
 		return
 	}
-	reason := conduitDefaultOffReason(cfg, hubSrv, hubEndpoint, commandBusStarted)
-	hubSrv.SetConduitDeploymentDefault(false, reason)
-	_, explicit, malformed := hubSrv.ConduitOverrideState()
-	if !explicit && !malformed {
-		slog.Warn("Conduit disabled by hosted HA deployment default", "conduit_default_off_reason", reason)
+	ready, reason := conduitHAReady(cfg, hubSrv, hubEndpoint, commandBusStarted)
+	hubSrv.SetConduitDeploymentDefault(ready, reason)
+	if !ready {
+		_, explicit, malformed := hubSrv.ConduitOverrideState()
+		if !explicit && !malformed {
+			slog.Warn("Conduit disabled by hosted HA deployment default", "conduit_default_off_reason", reason)
+		}
 	}
 }
 

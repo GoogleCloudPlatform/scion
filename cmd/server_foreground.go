@@ -4851,8 +4851,9 @@ func seedStartupExperiments(ctx context.Context, s store.HubSettingStore, overri
 // no explicit "hub.conduit" override (true or false) has been recorded yet.
 //
 // Why: "experiments" is DB-only (KoanfPaths nil) and although "hub.conduit"
-// compiles to default-on, hosted HA deployments override it to default-off via
-// SetConduitDeploymentDefault (ptone/scion#9491). On a fresh database in
+// compiles to default-on, hosted HA deployments can override it to default-off
+// via SetConduitDeploymentDefault when HA prerequisites are unmet
+// (ptone/scion#9491, ptone/scion#9537). On a fresh database in
 // external relay mode, both Hub (errConduitExternalNeedsExperiment) and
 // --role relay (ErrExperimentOff) refuse to start before binding an HTTP
 // listener if hub.conduit is off. Seeding hub.conduit=true only when absent

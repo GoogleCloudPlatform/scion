@@ -411,9 +411,10 @@ func TestFlatCloudRunTargetExperimentRegistered(t *testing.T) {
 }
 
 // TestConduitExperimentRegistered pins the hub.conduit entry: a server-only
-// alpha experiment, compiled default on (hosted HA overrides it off at
-// startup via SetConduitDeploymentDefault), with an accurate description of
-// the paths it changes.
+// alpha experiment, compiled default on (hosted HA defaults it on when HA
+// prerequisites are met and off via SetConduitDeploymentDefault when a
+// prerequisite is missing), with an accurate description of the paths it
+// changes.
 func TestConduitExperimentRegistered(t *testing.T) {
 	e, ok := Default().Lookup("hub.conduit")
 	if !ok {
@@ -431,6 +432,9 @@ func TestConduitExperimentRegistered(t *testing.T) {
 	if strings.Contains(e.Description, "No existing connection path changes") {
 		t.Fatalf("description still carries stale text: %q", e.Description)
 	}
+	if strings.Contains(e.Description, "in hosted HA it defaults off") {
+		t.Fatalf("description still carries stage-1 hosted-HA default-off text: %q", e.Description)
+	}
 	for _, want := range []string{
 		"port proxy",
 		"PTY",
@@ -441,6 +445,7 @@ func TestConduitExperimentRegistered(t *testing.T) {
 		"hub.exec_schedules",
 		"hub.command_requests",
 		"hosted HA",
+		"HA prerequisites",
 	} {
 		if !strings.Contains(e.Description, want) {
 			t.Fatalf("description must mention %q: %q", want, e.Description)

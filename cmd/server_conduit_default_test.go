@@ -68,12 +68,13 @@ func captureConduitSlog(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// TestConduitDeploymentDefault covers Phase 5 (ptone/scion#9491) stage 1:
+// TestConduitDeploymentDefault covers ptone/scion#9491 / ptone/scion#9537 stage 2:
 //   - (a) non-HA with nothing set → on;
-//   - (b) hosted HA with nothing set → off, reason logged, hub starts;
+//   - (b1) hosted HA with all prerequisites met → on via deployment default, no WARN;
+//   - (b2) hosted HA missing any prerequisite (A-i..A-iv) → off, reason logged, hub starts;
 //   - (c) hosted HA with explicit on → A-i..A-iv checks remain fatal;
-//   - (d) explicit off → off everywhere;
-//   - (e) malformed overrides document → off.
+//   - (d) explicit off → off everywhere (even when conduitHAReady is true);
+//   - (e) malformed overrides document → off (even when conduitHAReady is true).
 func TestConduitDeploymentDefault(t *testing.T) {
 	t.Cleanup(resetServerFlags)
 	const hubEndpoint = "https://hub.example.com"
@@ -111,7 +112,99 @@ func TestConduitDeploymentDefault(t *testing.T) {
 		assert.False(t, gotRequireHA)
 	})
 
-	t.Run("b_hosted_HA_nothing_set_is_off_with_reason_logged", func(t *testing.T) {
+	t.Run("b1_hosted_HA_all_prerequisites_met_is_on", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			kService    string
+			driver      string
+			storage     string
+			authMode    string
+			haFlag      bool
+			relayMode   string
+			advertise   string
+			busStarted  bool
+			wantExtCall bool
+		}{
+			{
+				name:       "postgres_inprocess_relay",
+				driver:     "postgres",
+				haFlag:     true,
+				advertise:  "https://10.0.0.2:9810",
+				busStarted: true,
+			},
+			{
+				name:       "non_postgres_gcs_proxy_bus_not_required",
+				driver:     "sqlite",
+				storage:    "gcs",
+				authMode:   "proxy",
+				busStarted: false,
+			},
+			{
+				name:        "cloudrun_external_relay",
+				kService:    "scion-hub",
+				driver:      "postgres",
+				relayMode:   config.ConduitRelayModeExternal,
+				busStarted:  true,
+				wantExtCall: true,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				resetServerFlags()
+				hostedMode, enableHub = true, true
+				t.Setenv("K_SERVICE", tt.kService)
+				logBuf := captureConduitSlog(t)
+
+				prevRelay := startConduitRelayFn
+				prevExt := startConduitExternalFn
+				t.Cleanup(func() {
+					startConduitRelayFn = prevRelay
+					startConduitExternalFn = prevExt
+				})
+				var relayStarted, extStarted, gotRequireHA bool
+				startConduitRelayFn = func(_ context.Context, _ *config.GlobalConfig, _ *hub.Server, _ string, _ *sync.WaitGroup, _ chan<- error, requireHA bool) error {
+					relayStarted = true
+					gotRequireHA = requireHA
+					return nil
+				}
+				startConduitExternalFn = func(_ context.Context, _ *config.GlobalConfig, _ *hub.Server, _ *sync.WaitGroup, _ chan<- error) error {
+					extStarted = true
+					return nil
+				}
+
+				cfg := &config.GlobalConfig{}
+				cfg.Hub.HA = tt.haFlag
+				cfg.Database.Driver = tt.driver
+				cfg.Storage.Provider = tt.storage
+				cfg.Auth.Mode = tt.authMode
+				cfg.Hub.Conduit.RelayMode = tt.relayMode
+				cfg.Hub.Conduit.InternalAdvertise = tt.advertise
+				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{SharedSigningSecret: signingSecret}, "")
+
+				configureConduitDeploymentDefault(cfg, srv, hubEndpoint, tt.busStarted)
+
+				assert.True(t, srv.ConduitEnabled(), "hosted HA with all prerequisites met must default hub.conduit on")
+				assert.Empty(t, srv.ConduitDeploymentDefaultReason())
+				assert.NotContains(t, logBuf.String(), "conduit_default_off_reason")
+
+				ctx, cancel := context.WithCancel(context.Background())
+				var wg sync.WaitGroup
+				t.Cleanup(func() { cancel(); wg.Wait() })
+				require.NoError(t, startConduit(ctx, newTestShutdown(cancel), cfg, srv, hubEndpoint, &wg, make(chan error, 1)))
+				if tt.wantExtCall {
+					assert.True(t, extStarted, "external relay mode must start when conduitHAReady is true")
+					assert.False(t, relayStarted)
+				} else {
+					assert.True(t, relayStarted, "in-process relay must start when conduitHAReady is true")
+					assert.True(t, gotRequireHA, "hosted HA must pass requireHA=true")
+					assert.False(t, extStarted)
+				}
+			})
+		}
+	})
+
+	t.Run("b2_hosted_HA_missing_prerequisite_is_off_with_reason_logged", func(t *testing.T) {
 		tests := []struct {
 			name       string
 			sc         hub.ServerConfig
@@ -151,13 +244,6 @@ func TestConduitDeploymentDefault(t *testing.T) {
 				busStarted: false,
 				wantReason: conduitDefaultOffCommandBus,
 			},
-			{
-				name:       "hosted_ha_staged",
-				sc:         hub.ServerConfig{SharedSigningSecret: signingSecret},
-				driver:     "postgres",
-				busStarted: true,
-				wantReason: conduitDefaultOffHostedHAStaged,
-			},
 		}
 
 		for _, tt := range tests {
@@ -175,7 +261,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 
 				configureConduitDeploymentDefault(cfg, srv, hubEndpoint, tt.busStarted)
 
-				assert.False(t, srv.ConduitEnabled(), "hosted HA stage 1 must default hub.conduit off")
+				assert.False(t, srv.ConduitEnabled(), "hosted HA missing a prerequisite must default hub.conduit off")
 				assert.Equal(t, tt.wantReason, srv.ConduitDeploymentDefaultReason())
 				assert.Contains(t, logBuf.String(), "level=WARN")
 				assert.Contains(t, logBuf.String(), "conduit_default_off_reason="+tt.wantReason)
@@ -322,10 +408,11 @@ func TestConduitDeploymentDefault(t *testing.T) {
 					cfg.Hub.HA = true
 					cfg.Database.Driver = "postgres"
 				}
-				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{}, `{"overrides":{"hub.conduit":false}}`)
+				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{SharedSigningSecret: signingSecret}, `{"overrides":{"hub.conduit":false}}`)
 				configureConduitDeploymentDefault(cfg, srv, hubEndpoint, true)
 
 				assert.False(t, srv.ConduitEnabled())
+				assert.Empty(t, srv.ConduitDeploymentDefaultReason())
 				assert.NotContains(t, logBuf.String(), "conduit_default_off_reason",
 					"explicit off must not log deployment-default-off warning")
 
@@ -356,10 +443,11 @@ func TestConduitDeploymentDefault(t *testing.T) {
 				}
 				// Valid JSON so SQLite UpsertHubSetting accepts it, but schema-invalid
 				// (non-boolean override value), which OperationalSettings marks Malformed.
-				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{}, `{"overrides":{"hub.conduit":"nope"}}`)
+				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{SharedSigningSecret: signingSecret}, `{"overrides":{"hub.conduit":"nope"}}`)
 				configureConduitDeploymentDefault(cfg, srv, hubEndpoint, true)
 
 				assert.False(t, srv.ConduitEnabled(), "malformed experiments document must resolve hub.conduit off")
+				assert.Empty(t, srv.ConduitDeploymentDefaultReason())
 				assert.NotContains(t, logBuf.String(), "conduit_default_off_reason",
 					"malformed document must not log deployment-default-off warning")
 
