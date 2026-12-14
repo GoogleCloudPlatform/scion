@@ -130,11 +130,14 @@ func runMigrateStorage(cmd *cobra.Command, _ []string) error {
 		ForcePathStyle: cfg.Storage.ForcePathStyle,
 	}
 	if provider == storage.ProviderS3 {
-		if sb, sbErr := secret.NewBackend(ctx, cfg.Secrets.Backend, s, secret.GCPBackendConfig{
+		sb, sbErr := secret.NewBackend(ctx, cfg.Secrets.Backend, s, secret.GCPBackendConfig{
 			ProjectID:            cfg.Secrets.GCPProjectID,
 			CredentialsJSON:      cfg.Secrets.GCPCredentials,
 			ReplicationLocations: cfg.Secrets.GCPReplicationLocations,
-		}, hubID, nil); sbErr == nil && sb != nil {
+		}, hubID, nil)
+		if sbErr != nil {
+			_, _ = fmt.Fprintf(out, "Warning: failed to initialize secret backend (falling back to default AWS credential chain): %v\n", sbErr)
+		} else if sb != nil {
 			creds, credErr := resolveS3StorageCredentials(ctx, sb, hubID)
 			if credErr != nil {
 				return fmt.Errorf("failed to resolve S3 storage credentials: %w", credErr)

@@ -47,6 +47,7 @@ type fakeS3Server struct {
 	bucket       string
 	objects      map[string]*fakeS3Object
 	forceStatus  int
+	forceCode    string
 	deleteErrors map[string]string
 	capMaxKeys   int
 	putAttempts  int
@@ -72,9 +73,14 @@ func (f *fakeS3Server) url() string {
 }
 
 func (f *fakeS3Server) setForceStatus(code int) {
+	f.setForceError(code, "")
+}
+
+func (f *fakeS3Server) setForceError(status int, code string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.forceStatus = code
+	f.forceStatus = status
+	f.forceCode = code
 }
 
 func (f *fakeS3Server) setDeleteErrors(errs map[string]string) {
@@ -92,12 +98,16 @@ func (f *fakeS3Server) setCapMaxKeys(n int) {
 func (f *fakeS3Server) handle(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	forceStatus := f.forceStatus
+	forceCode := f.forceCode
 	f.mu.Unlock()
 
 	if forceStatus != 0 {
-		code := "Error"
-		if forceStatus == http.StatusForbidden {
-			code = "AccessDenied"
+		code := forceCode
+		if code == "" {
+			code = "Error"
+			if forceStatus == http.StatusForbidden {
+				code = "AccessDenied"
+			}
 		}
 		writeS3Error(w, forceStatus, code, "forced error")
 		return
@@ -208,11 +218,18 @@ func (f *fakeS3Server) handleCopyObject(w http.ResponseWriter, r *http.Request, 
 		writeS3Error(w, http.StatusNotFound, "NoSuchKey", "invalid copy source")
 		return
 	}
-	srcKey, err := url.PathUnescape(escapedSrcKey)
-	if err != nil {
-		writeS3Error(w, http.StatusBadRequest, "InvalidArgument", err.Error())
-		return
+	// AWS S3 decodes x-amz-copy-source form-style (literal '+' becomes space)
+	// across each '/'-delimited segment.
+	segs := strings.Split(escapedSrcKey, "/")
+	for i, seg := range segs {
+		unescaped, err := url.QueryUnescape(seg)
+		if err != nil {
+			writeS3Error(w, http.StatusBadRequest, "InvalidArgument", err.Error())
+			return
+		}
+		segs[i] = unescaped
 	}
+	srcKey := strings.Join(segs, "/")
 
 	f.mu.Lock()
 	defer f.mu.Unlock()

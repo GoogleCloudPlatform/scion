@@ -327,18 +327,27 @@ func TestS3Storage_CoreCRUDAndStreaming(t *testing.T) {
 		t.Fatalf("Download(missing) err = %v, want ErrNotFound", err)
 	}
 
-	// Copy (including special characters in key)
-	if _, err := stor.Upload(ctx, "hubs/h1/with space+plus.txt", strings.NewReader("copied!"), storage.UploadOptions{
-		ContentType: "text/plain",
-	}); err != nil {
-		t.Fatalf("Upload special key failed: %v", err)
+	// Copy (including keys with '+', space, '%', '&', '=', ';', and non-ASCII)
+	specialKeys := []struct {
+		src string
+		dst string
+	}{
+		{"hubs/h1/with space+plus.txt", "hubs/h1/copied.txt"},
+		{"hubs/h1/dir+1/a%20b&c=d;e-日本語.txt", "hubs/h1/copied-special.txt"},
 	}
-	copied, err := stor.Copy(ctx, "hubs/h1/with space+plus.txt", "hubs/h1/copied.txt")
-	if err != nil {
-		t.Fatalf("Copy failed: %v", err)
-	}
-	if copied.Name != "hubs/h1/copied.txt" || copied.Size != 7 {
-		t.Fatalf("unexpected Copy obj: %+v", copied)
+	for _, sk := range specialKeys {
+		if _, err := stor.Upload(ctx, sk.src, strings.NewReader("copied!"), storage.UploadOptions{
+			ContentType: "text/plain",
+		}); err != nil {
+			t.Fatalf("Upload special key %q failed: %v", sk.src, err)
+		}
+		copied, err := stor.Copy(ctx, sk.src, sk.dst)
+		if err != nil {
+			t.Fatalf("Copy(%q -> %q) failed: %v", sk.src, sk.dst, err)
+		}
+		if copied.Name != sk.dst || copied.Size != 7 {
+			t.Fatalf("unexpected Copy obj for %q: %+v", sk.src, copied)
+		}
 	}
 	if _, err := stor.Copy(ctx, "hubs/h1/nope", "hubs/h1/dst"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("Copy(missing) err = %v, want ErrNotFound", err)
@@ -395,6 +404,30 @@ func TestS3Storage_UploadIfGenerationMatch(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected error for non-zero IfGenerationMatch")
 	}
+
+	// HTTP 409 ConditionalRequestConflict maps to ErrPreconditionFailed,
+	// whereas unrelated HTTP 409 codes (OperationAborted, BucketNotEmpty) do not.
+	srv.setForceError(http.StatusConflict, "ConditionalRequestConflict")
+	if _, err := stor.Upload(ctx, "seg/conflict.jsonl", strings.NewReader("v1"), storage.UploadOptions{
+		IfGenerationMatch: &zero,
+		Idempotent:        true,
+	}); !errors.Is(err, storage.ErrPreconditionFailed) {
+		t.Fatalf("409 ConditionalRequestConflict err = %v, want ErrPreconditionFailed", err)
+	}
+
+	for _, otherCode := range []string{"OperationAborted", "BucketNotEmpty"} {
+		srv.setForceError(http.StatusConflict, otherCode)
+		_, err := stor.Upload(ctx, "seg/other-conflict.jsonl", strings.NewReader("v1"), storage.UploadOptions{
+			Idempotent: true,
+		})
+		if err == nil {
+			t.Fatalf("409 %s: expected error, got nil", otherCode)
+		}
+		if errors.Is(err, storage.ErrPreconditionFailed) {
+			t.Fatalf("409 %s must not map to ErrPreconditionFailed (got %v)", otherCode, err)
+		}
+	}
+	srv.setForceError(0, "")
 }
 
 func TestS3Storage_AccessDeniedMapping(t *testing.T) {

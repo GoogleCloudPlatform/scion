@@ -790,11 +790,14 @@ func (s *S3Storage) Close() error {
 	return nil
 }
 
-// escapeS3Key percent-encodes each path segment of an S3 key while preserving '/'.
+// escapeS3Key percent-encodes each path segment of an S3 key for
+// x-amz-copy-source while preserving '/'. Using QueryEscape with '+' rewritten
+// to '%20' ensures literal '+' in keys is encoded as '%2B' (matching S3's
+// form-style decoding of x-amz-copy-source) alongside spaces and reserved bytes.
 func escapeS3Key(key string) string {
 	parts := strings.Split(key, "/")
 	for i, part := range parts {
-		parts[i] = url.PathEscape(part)
+		parts[i] = strings.ReplaceAll(url.QueryEscape(part), "+", "%20")
 	}
 	return strings.Join(parts, "/")
 }
@@ -848,11 +851,8 @@ func isS3PreconditionFailed(err error) bool {
 		return false
 	}
 	var respErr *smithyhttp.ResponseError
-	if errors.As(err, &respErr) {
-		code := respErr.HTTPStatusCode()
-		if code == http.StatusPreconditionFailed || code == http.StatusConflict {
-			return true
-		}
+	if errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusPreconditionFailed {
+		return true
 	}
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
