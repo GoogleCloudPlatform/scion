@@ -704,7 +704,7 @@ func (ts *conduitTunnelSession) openTarget(ctx context.Context, rtr *router.Rout
 			// Authorization passed; the signing key set failed.
 			return fmt.Errorf("%w: %w", errConduitTunnelGrantKeys, err)
 		}
-		st, bridge, err = ts.s.openConduitTargetStream(ctx, res, &conduitv1.StreamOpen{
+		st, bridge, err = ts.s.openConduitTargetStream(relay.WithStreamOrigin(ctx, relay.StreamOriginTunnel), res, &conduitv1.StreamOpen{
 			Kind:   conduit.StreamKind(kind).Proto(),
 			Params: params,
 			Grant:  tok,

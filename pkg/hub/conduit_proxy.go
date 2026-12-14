@@ -116,7 +116,7 @@ func (s *Server) openConduitPort(ctx context.Context, identity Identity, agent *
 		if err != nil {
 			return err
 		}
-		st, bridge, err := s.openConduitTargetStream(ctx, res, &conduitv1.StreamOpen{
+		st, bridge, err := s.openConduitTargetStream(relay.WithStreamOrigin(ctx, relay.StreamOriginProxy), res, &conduitv1.StreamOpen{
 			Kind:   conduitv1.StreamKind_STREAM_KIND_TCP,
 			Params: params,
 			Grant:  tok,

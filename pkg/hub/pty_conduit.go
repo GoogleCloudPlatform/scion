@@ -661,7 +661,7 @@ func (u *agentPTYUpstream) Open(ctx context.Context, cols, rows int) error {
 		if err != nil {
 			return err
 		}
-		st, bridge, err := u.s.openConduitTargetStream(ctx, res, &conduitv1.StreamOpen{
+		st, bridge, err := u.s.openConduitTargetStream(relay.WithStreamOrigin(ctx, relay.StreamOriginPTY), res, &conduitv1.StreamOpen{
 			Kind:   conduitv1.StreamKind_STREAM_KIND_PTY,
 			Params: params,
 			Grant:  tok,
