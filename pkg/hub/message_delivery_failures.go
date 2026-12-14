@@ -93,15 +93,27 @@ var (
 	messageHoldTTL                 = 10 * time.Minute
 	defaultMessageReadyHoldTTL     = 5 * time.Minute
 	minMessageReadyHoldTTL         = 90 * time.Second
-	defaultMessageSuspendedHoldTTL = 24 * time.Hour
-	maxMessageSuspendedHoldTTL     = 48 * time.Hour
+	defaultMessageSuspendedHoldTTL = 10 * time.Minute
+	maxMessageSuspendedHoldTTL     = 15 * time.Minute
+	maxHoldBufferAge               = 10 * time.Minute
 	messageHoldMaxProofAge         = 2 * time.Minute
-	maxHeldMessagesPerAgent        = 100
+	maxHeldMessagesPerAgent        = 10
 	hubConduitDeliverRuntimes      = map[string]bool{
 		"cloudrun":           true,
 		"cloudrun-instances": true,
 	}
 )
+
+// maxHoldBufferAgeForServer returns the non-sliding episode age window for an
+// agent's held-message buffer: maxHoldBufferAge (default 10m), raised to
+// server.hub.message_ready_hold when explicitly configured above it.
+func maxHoldBufferAgeForServer(s *Server) time.Duration {
+	age := maxHoldBufferAge
+	if readyTTL := s.messageReadyHoldTTL(); readyTTL > age {
+		age = readyTTL
+	}
+	return age
+}
 
 // messageReadyHoldTTL returns the configured TTL for hold_kind=ready messages
 // (server.hub.message_ready_hold, default 5m, floor 90s; ptone/scion#10319).
@@ -371,6 +383,7 @@ func (s *Server) applyBrokerMessageFailureOutcomeWithStreak(ctx context.Context,
 	//     hold_launch_id to the new RunID) and immediately nudge redrive.
 	//   - Otherwise (deleted, stopped/error/halted, held, or cap reached),
 	//     fall through to FailUndeliveredMessage.
+	var holdQueueLimitErr error
 	isContainerNotRunning := f.Code == messageFailureCodeAwaitingSession &&
 		strings.EqualFold(strings.TrimSpace(f.Reason), messageFailureReasonContainerNotRunning)
 	if isContainerNotRunning &&
@@ -396,14 +409,21 @@ func (s *Server) applyBrokerMessageFailureOutcomeWithStreak(ctx context.Context,
 				AgentID:         agent.ID,
 				HoldTTL:         holdTTL,
 				MaxHeld:         s.heldMessagesCap(),
+				MaxBufferAge:    maxHoldBufferAgeForServer(s),
 				HoldKind:        holdKind,
 				DeliveryOutcome: outcomeJSON,
 				RebindLaunchID:  true,
 			})
 			finCancel()
 			if hErr != nil {
-				slog.Error("message-failures: hold container_not_running CAS failed",
-					"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "hold_kind", holdKind, "error", hErr)
+				if isHoldQueueLimitErr(hErr) {
+					holdQueueLimitErr = hErr
+					slog.Warn("message-failures: hold container_not_running rejected by queue limit",
+						"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "hold_kind", holdKind, "error", hErr)
+				} else {
+					slog.Error("message-failures: hold container_not_running CAS failed",
+						"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "hold_kind", holdKind, "error", hErr)
+				}
 			} else if held {
 				if s.messageLog != nil {
 					s.messageLog.Info("message held after async container_not_running flush failure",
@@ -465,13 +485,20 @@ func (s *Server) applyBrokerMessageFailureOutcomeWithStreak(ctx context.Context,
 			AgentID:         agent.ID,
 			HoldTTL:         s.messageReadyHoldTTL(),
 			MaxHeld:         s.heldMessagesCap(),
+			MaxBufferAge:    maxHoldBufferAgeForServer(s),
 			HoldKind:        store.MessageHoldKindReady,
 			DeliveryOutcome: string(outcomeBytes),
 		})
 		finCancel()
 		if hErr != nil {
-			slog.Error("message-failures: hold awaiting ready CAS failed",
-				"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "error", hErr)
+			if isHoldQueueLimitErr(hErr) {
+				holdQueueLimitErr = hErr
+				slog.Warn("message-failures: hold awaiting ready rejected by queue limit",
+					"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "error", hErr)
+			} else {
+				slog.Error("message-failures: hold awaiting ready CAS failed",
+					"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "error", hErr)
+			}
 		} else if held {
 			if s.messageLog != nil {
 				s.messageLog.Info("message held awaiting agent readiness",
@@ -502,16 +529,23 @@ func (s *Server) applyBrokerMessageFailureOutcomeWithStreak(ctx context.Context,
 		s.agentUsesConduitDelivery(ctx, agent) {
 		finCtx, finCancel := finalizationContext(ctx)
 		held, hErr := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
-			MessageID:   msg.ID,
-			AgentID:     agent.ID,
-			MaxProofAge: messageHoldMaxProofAge,
-			HoldTTL:     messageHoldTTL,
-			MaxHeld:     s.heldMessagesCap(),
+			MessageID:    msg.ID,
+			AgentID:      agent.ID,
+			MaxProofAge:  messageHoldMaxProofAge,
+			HoldTTL:      messageHoldTTL,
+			MaxHeld:      s.heldMessagesCap(),
+			MaxBufferAge: maxHoldBufferAgeForServer(s),
 		})
 		finCancel()
 		if hErr != nil {
-			slog.Error("message-failures: hold awaiting_session CAS failed",
-				"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "error", hErr)
+			if isHoldQueueLimitErr(hErr) {
+				holdQueueLimitErr = hErr
+				slog.Warn("message-failures: hold awaiting_session rejected by queue limit",
+					"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "error", hErr)
+			} else {
+				slog.Error("message-failures: hold awaiting_session CAS failed",
+					"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "error", hErr)
+			}
 		} else if held {
 			if s.messageLog != nil {
 				s.messageLog.Info("message held awaiting conduit session",
@@ -542,7 +576,13 @@ func (s *Server) applyBrokerMessageFailureOutcomeWithStreak(ctx context.Context,
 	}
 
 	reason := sanitizeFailureReason(f.Reason)
-	if isNotReady {
+	if holdQueueLimitErr != nil {
+		if errors.Is(holdQueueLimitErr, store.ErrMessageHoldAgeExceeded) {
+			reason = "agent message queue age limit exceeded"
+		} else {
+			reason = "agent message queue is full"
+		}
+	} else if isNotReady {
 		reason = "agent harness did not become ready"
 	} else if isContainerNotRunning {
 		reason = "agent container is not running"

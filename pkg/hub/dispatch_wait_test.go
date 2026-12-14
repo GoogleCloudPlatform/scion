@@ -88,9 +88,6 @@ func (f *fakeDispatchStore) FinishMessageDelivery(_ context.Context, _ string, _
 func (f *fakeDispatchStore) SweepStaleDeliveries(_ context.Context, _ time.Time, _ string) (int, error) {
 	return 0, nil
 }
-func (f *fakeDispatchStore) ListPendingMessages(_ context.Context, _ string) ([]store.Message, error) {
-	return nil, nil
-}
 func (f *fakeDispatchStore) ReapStuckDispatch(_ context.Context, _ time.Time, _ int) (int, int, error) {
 	return 0, 0, nil
 }

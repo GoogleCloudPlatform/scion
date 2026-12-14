@@ -687,6 +687,15 @@ func (s *Server) dispatchRoutedRecipient(
 		result.Error = "broker unreachable after 30s deadline"
 		return result
 	} else if err != nil {
+		if isHoldQueueLimitErr(err) {
+			qErr := s.agentMessageQueueFullError(agent, err)
+			if persisted {
+				_ = s.markFailed(ctx, msgID, qErr.Message)
+			}
+			result.Status = "error"
+			result.Error = qErr.Message
+			return result
+		}
 		var idleErr *errAgentIdleSuspending
 		if errors.As(err, &idleErr) {
 			susp := idleErr.asSuspendedAgent()

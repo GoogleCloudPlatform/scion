@@ -527,6 +527,45 @@ func TestNotificationOrphanGCHandler(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestNotificationOrphanGCHandler_PurgesStaleRetention(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	project := &store.Project{ID: api.NewUUID(), Name: "p-stale", Slug: "p-stale"}
+	require.NoError(t, s.CreateProject(ctx, project))
+	ag := &store.Agent{ID: api.NewUUID(), Slug: "ag-stale", Name: "ag-stale", ProjectID: project.ID, Phase: "running"}
+	require.NoError(t, s.CreateAgent(ctx, ag))
+
+	oldTime := time.Now().UTC().Add(-defaultNotificationRetention - time.Hour)
+	oldAckID := api.NewUUID()
+	require.NoError(t, s.CreateNotification(ctx, &store.Notification{
+		ID: oldAckID, SubscriptionID: store.CreatorFallbackSubscriptionID, AgentID: ag.ID, ProjectID: project.ID,
+		SubscriberType: store.SubscriberTypeUser, SubscriberID: "user-1", Status: "COMPLETED", Message: "old ack",
+		Acknowledged: true, CreatedAt: oldTime,
+	}))
+	oldUnackID := api.NewUUID()
+	require.NoError(t, s.CreateNotification(ctx, &store.Notification{
+		ID: oldUnackID, SubscriptionID: store.CreatorFallbackSubscriptionID, AgentID: ag.ID, ProjectID: project.ID,
+		SubscriberType: store.SubscriberTypeUser, SubscriberID: "user-1", Status: "COMPLETED", Message: "old unack",
+		Acknowledged: false, CreatedAt: oldTime,
+	}))
+	oldFailedAgentID := api.NewUUID()
+	require.NoError(t, s.CreateNotification(ctx, &store.Notification{
+		ID: oldFailedAgentID, SubscriptionID: store.CreatorFallbackSubscriptionID, AgentID: ag.ID, ProjectID: project.ID,
+		SubscriberType: store.SubscriberTypeAgent, SubscriberID: ag.ID, Status: "COMPLETED", Message: "old failed agent",
+		Dispatched: true, DispatchOutcome: store.NotificationOutcomeFailed, CreatedAt: oldTime,
+	}))
+
+	srv.notificationOrphanGCHandler()(ctx)
+
+	_, err := s.GetNotification(ctx, oldAckID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	_, err = s.GetNotification(ctx, oldFailedAgentID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	_, err = s.GetNotification(ctx, oldUnackID)
+	assert.NoError(t, err, "unacknowledged user notification must survive stale retention purge")
+}
+
 // getNotification reads the notification with the given ID.
 func getNotification(t *testing.T, env *notificationTestEnv, id string) *store.Notification {
 	t.Helper()

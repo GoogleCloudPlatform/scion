@@ -854,37 +854,6 @@ func (s *BrokerDispatchStore) backfillNonAgentDispatchStatePage(ctx context.Cont
 	return len(page), nil
 }
 
-// ListPendingMessages returns messages still pending delivery whose target agent
-// lives on the given broker (messages have no broker_id; the association is via
-// the recipient agent's runtime_broker_id).
-func (s *BrokerDispatchStore) ListPendingMessages(ctx context.Context, brokerID string) ([]store.Message, error) {
-	agents, err := s.client.Agent.Query().
-		Where(agent.RuntimeBrokerIDEQ(brokerID)).
-		All(ctx)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	if len(agents) == 0 {
-		return nil, nil
-	}
-	agentIDs := make([]string, 0, len(agents))
-	for _, a := range agents {
-		agentIDs = append(agentIDs, a.ID.String())
-	}
-	rows, err := s.client.Message.Query().
-		Where(message.RecipientIDIn(agentIDs...), message.DispatchStateEQ(store.MessageDispatchPending)).
-		Order(ent.Asc(message.FieldCreated)).
-		All(ctx)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	out := make([]store.Message, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, *entMessageToStore(r))
-	}
-	return out, nil
-}
-
 // ReapStuckDispatch re-drives or fails in_progress dispatches that have gone
 // stale. Dispatches with attempts < maxAttempts are reset to pending; those at
 // or above the limit are marked failed.

@@ -3908,8 +3908,8 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				}
 			}
 			if err := dispatchErr; err != nil {
-				if errors.Is(err, store.ErrMessageHoldCapReached) {
-					qErr := s.agentSuspendedQueueFullError(agent)
+				if isHoldQueueLimitErr(err) {
+					qErr := s.agentMessageQueueFullError(agent, err)
 					if persistedMsgID != "" {
 						if markErr := s.markFailed(ctx, persistedMsgID, qErr.Message); markErr != nil {
 							s.messageLog.Error("Failed to mark message as failed", "id", persistedMsgID, "error", markErr)
@@ -4472,8 +4472,8 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 				}
 				if holdErr != nil {
 					reason := holdErr.Error()
-					if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
-						reason = s.agentSuspendedQueueFullError(agent).Message
+					if isHoldQueueLimitErr(holdErr) {
+						reason = s.agentMessageQueueFullError(agent, holdErr).Message
 					}
 					if markErr := s.markFailed(ctx, storeMsg.ID, reason); markErr != nil {
 						s.messageLog.Error("Failed to mark set message as failed", "id", storeMsg.ID, "error", markErr)
@@ -4525,8 +4525,8 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 						heldRace, holdErr := s.holdMessageAwaitingResume(ctx, fresh, storeMsg.ID, storeMsg)
 						if holdErr != nil {
 							reason := holdErr.Error()
-							if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
-								reason = s.agentSuspendedQueueFullError(fresh).Message
+							if isHoldQueueLimitErr(holdErr) {
+								reason = s.agentMessageQueueFullError(fresh, holdErr).Message
 							}
 							if markErr := s.markFailed(ctx, storeMsg.ID, reason); markErr != nil {
 								s.messageLog.Error("Failed to mark set message as failed", "id", storeMsg.ID, "error", markErr)
@@ -4541,7 +4541,9 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 					}
 				}
 				reason := err.Error()
-				if errors.As(err, &idleErr) {
+				if isHoldQueueLimitErr(err) {
+					reason = s.agentMessageQueueFullError(agent, err).Message
+				} else if errors.As(err, &idleErr) {
 					reason = "agent is not running"
 					if dmErr := s.groupMemberDeliverableError(idleErr.asSuspendedAgent()); dmErr != nil {
 						reason = dmErr.Message
@@ -5097,8 +5099,8 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			held, holdErr := s.holdMessageAwaitingResume(ctx, mentionAgent, storeMsg.ID, storeMsg)
 			if holdErr != nil {
 				errMsg := holdErr.Error()
-				if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
-					errMsg = s.agentSuspendedQueueFullError(mentionAgent).Message
+				if isHoldQueueLimitErr(holdErr) {
+					errMsg = s.agentMessageQueueFullError(mentionAgent, holdErr).Message
 				}
 				if markErr := s.markFailed(ctx, storeMsg.ID, errMsg); markErr != nil {
 					s.messageLog.Error("Failed to mark mention message as failed", "id", storeMsg.ID, "error", markErr)
@@ -5171,8 +5173,8 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 					heldRace, holdErr := s.holdMessageAwaitingResume(ctx, fresh, storeMsg.ID, storeMsg)
 					if holdErr != nil {
 						errMsg := holdErr.Error()
-						if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
-							errMsg = s.agentSuspendedQueueFullError(fresh).Message
+						if isHoldQueueLimitErr(holdErr) {
+							errMsg = s.agentMessageQueueFullError(fresh, holdErr).Message
 						}
 						if markErr := s.markFailed(ctx, storeMsg.ID, errMsg); markErr != nil {
 							s.messageLog.Error("Failed to mark mention message as failed", "id", storeMsg.ID, "error", markErr)
@@ -5193,6 +5195,18 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 						continue
 					}
 				}
+			}
+			if isHoldQueueLimitErr(dispatchErr) {
+				errMsg := s.agentMessageQueueFullError(mentionAgent, dispatchErr).Message
+				s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New(errMsg))
+				results[i].Status = "error"
+				results[i].Error = errMsg
+				if persisted {
+					if markErr := s.markFailed(ctx, storeMsg.ID, errMsg); markErr != nil {
+						s.messageLog.Error("Failed to mark mention message as failed", "id", storeMsg.ID, "error", markErr)
+					}
+				}
+				continue
 			}
 			s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, dispatchErr)
 			if aggregateCtx.Err() != nil {

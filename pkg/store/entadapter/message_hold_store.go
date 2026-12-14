@@ -241,11 +241,9 @@ func markerLeaseActive(m *ent.AgentDeliveryHold, now time.Time) bool {
 // awaiting_session messages inside c's transaction: deletes the marker when
 // zero remain (unless an unexpired re-drive lease is held on the marker, in
 // which case HeldCount is set to 0 until ReleaseAgentRedriveLease completes),
-// updates held_count and extends hold_until to max(marker.HoldUntil, max
-// remaining awaiting_session hold_until) when a later hold episode holds rows
-// with a later deadline (RV3-O1, without ever extending individual message
-// rows' COALESCE bounds), or creates the marker when absent.
-func syncAgentDeliveryHold(ctx context.Context, c *ent.Client, agentID string, fallbackHoldUntil time.Time, launchID string, now time.Time) error {
+// updates held_count and hold_until (clamped to marker.Created + maxBufferAge
+// when maxBufferAge > 0), or creates the marker when absent.
+func syncAgentDeliveryHold(ctx context.Context, c *ent.Client, agentID string, fallbackHoldUntil time.Time, launchID string, now time.Time, maxBufferAge time.Duration) error {
 	count, err := countHeldMessages(ctx, c, agentID)
 	if err != nil {
 		return err
@@ -286,6 +284,12 @@ func syncAgentDeliveryHold(ctx context.Context, c *ent.Client, agentID string, f
 		if maxHoldUntil.After(targetHoldUntil) {
 			targetHoldUntil = maxHoldUntil
 		}
+		if maxBufferAge > 0 && (marker.HeldCount > 0 || !markerLeaseActive(marker, now)) {
+			episodeDeadline := marker.Created.Add(maxBufferAge)
+			if targetHoldUntil.After(episodeDeadline) {
+				targetHoldUntil = episodeDeadline
+			}
+		}
 		needLaunchUpdate := launchID != "" && marker.LaunchID != launchID
 		if marker.HeldCount != count || !targetHoldUntil.Equal(marker.HoldUntil) || needLaunchUpdate {
 			upd := c.AgentDeliveryHold.UpdateOneID(agentID).
@@ -302,6 +306,12 @@ func syncAgentDeliveryHold(ctx context.Context, c *ent.Client, agentID string, f
 	}
 	if maxHoldUntil.IsZero() {
 		maxHoldUntil = now
+	}
+	if maxBufferAge > 0 {
+		episodeDeadline := now.Add(maxBufferAge)
+		if maxHoldUntil.After(episodeDeadline) {
+			maxHoldUntil = episodeDeadline
+		}
 	}
 	return mapError(c.AgentDeliveryHold.Create().
 		SetID(agentID).
@@ -341,7 +351,7 @@ func (s *BrokerDispatchStore) syncHoldMarkerAfterDirectFail(ctx context.Context,
 				return err
 			}
 		}
-		return syncAgentDeliveryHold(ctx, c, row.RecipientID, time.Time{}, "", now)
+		return syncAgentDeliveryHold(ctx, c, row.RecipientID, time.Time{}, "", now, 0)
 	})
 }
 
@@ -377,7 +387,7 @@ func (s *BrokerDispatchStore) UnbindMessageDeliveryWithProof(ctx context.Context
 }
 
 // PrepareOrHoldMessage implements store.MessageHoldStore.
-func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode) (store.PrepareOrHoldResult, error) {
+func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode, maxBufferAge time.Duration) (store.PrepareOrHoldResult, error) {
 	readyOnly := queueMode == store.HoldQueueModeReadyOnly
 	agentUID, err := parseUUID(agentID)
 	if err != nil {
@@ -420,29 +430,44 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 			if err != nil {
 				return err
 			}
-			if eligible && marker.HoldUntil.After(now) {
+			if eligible {
 				heldCount, err := countHeldMessages(ctx, c, agentID)
 				if err != nil {
 					return err
 				}
-				if heldCount < maxHeld {
-					holdUntil := marker.HoldUntil
-					if msgRow.HoldUntil != nil {
-						holdUntil = *msgRow.HoldUntil
-					}
-					if holdUntil.After(now) {
-						hasReadyOrSuspendedHold, rErr := c.Message.Query().
-							Where(
-								messageDispatchAwaitingSessionLiteral(),
-								message.RecipientIDEQ(agentID),
-								message.HoldKindIn(store.MessageHoldKindReady, store.MessageHoldKindSuspended),
-							).
-							Exist(ctx)
-						if rErr != nil {
-							return mapError(rErr)
+				hasReadyOrSuspendedHold, rErr := c.Message.Query().
+					Where(
+						messageDispatchAwaitingSessionLiteral(),
+						message.RecipientIDEQ(agentID),
+						message.HoldKindIn(store.MessageHoldKindReady, store.MessageHoldKindSuspended),
+					).
+					Exist(ctx)
+				if rErr != nil {
+					return mapError(rErr)
+				}
+				shouldQueue := !readyOnly || hasReadyOrSuspendedHold || (heldCount == 0 && markerLeaseActive(marker, now))
+				if shouldQueue {
+					if maxBufferAge > 0 && (heldCount > 0 || !markerLeaseActive(marker, now)) {
+						episodeDeadline := marker.Created.Add(maxBufferAge)
+						if !episodeDeadline.After(now) {
+							return store.ErrMessageHoldAgeExceeded
 						}
-						shouldQueue := !readyOnly || hasReadyOrSuspendedHold || (heldCount == 0 && markerLeaseActive(marker, now))
-						if shouldQueue {
+					}
+					if heldCount >= maxHeld {
+						return store.ErrMessageHoldCapReached
+					}
+					if marker.HoldUntil.After(now) {
+						holdUntil := marker.HoldUntil
+						if msgRow.HoldUntil != nil {
+							holdUntil = *msgRow.HoldUntil
+						}
+						if maxBufferAge > 0 && (heldCount > 0 || !markerLeaseActive(marker, now)) {
+							episodeDeadline := marker.Created.Add(maxBufferAge)
+							if holdUntil.After(episodeDeadline) {
+								holdUntil = episodeDeadline
+							}
+						}
+						if holdUntil.After(now) {
 							targetHoldKind := store.MessageHoldKindSession
 							if readyOnly || hasReadyOrSuspendedHold {
 								targetHoldKind = store.MessageHoldKindReady
@@ -546,17 +571,6 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 			}
 		}
 
-		heldCount, err := countHeldMessages(ctx, c, p.AgentID)
-		if err != nil {
-			return err
-		}
-		if heldCount >= p.MaxHeld {
-			if isSuspendedHold {
-				return store.ErrMessageHoldCapReached
-			}
-			return nil
-		}
-
 		mq := c.Message.Query().Where(message.IDEQ(msgUID), message.RecipientIDEQ(p.AgentID))
 		if c.Driver().Dialect() == dialect.Postgres {
 			mq = mq.ForUpdate()
@@ -577,10 +591,40 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 			return mapError(err)
 		}
 
-		// COALESCE(hold_until, now + HoldTTL): never extend an existing bound.
+		marker, err := lockHoldMarker(ctx, c, p.AgentID)
+		if err != nil {
+			return err
+		}
+		heldCount, err := countHeldMessages(ctx, c, p.AgentID)
+		if err != nil {
+			return err
+		}
+		if marker != nil && p.MaxBufferAge > 0 && (heldCount > 0 || !markerLeaseActive(marker, now)) {
+			episodeDeadline := marker.Created.Add(p.MaxBufferAge)
+			if !episodeDeadline.After(now) {
+				return store.ErrMessageHoldAgeExceeded
+			}
+		}
+		if heldCount >= p.MaxHeld {
+			return store.ErrMessageHoldCapReached
+		}
+
+		// COALESCE(hold_until, now + HoldTTL): never extend an existing bound,
+		// and clamp to the non-sliding episode deadline when MaxBufferAge > 0.
 		effectiveHoldUntil := now.Add(p.HoldTTL)
 		if msgRow.HoldUntil != nil {
 			effectiveHoldUntil = *msgRow.HoldUntil
+		}
+		if p.MaxBufferAge > 0 {
+			var episodeDeadline time.Time
+			if marker != nil && (heldCount > 0 || !markerLeaseActive(marker, now)) {
+				episodeDeadline = marker.Created.Add(p.MaxBufferAge)
+			} else {
+				episodeDeadline = now.Add(p.MaxBufferAge)
+			}
+			if effectiveHoldUntil.After(episodeDeadline) {
+				effectiveHoldUntil = episodeDeadline
+			}
 		}
 		if !effectiveHoldUntil.After(now) {
 			return nil
@@ -640,7 +684,7 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 			return nil
 		}
 
-		if err := syncAgentDeliveryHold(ctx, c, p.AgentID, effectiveHoldUntil, agentRow.RunID, now); err != nil {
+		if err := syncAgentDeliveryHold(ctx, c, p.AgentID, effectiveHoldUntil, agentRow.RunID, now, p.MaxBufferAge); err != nil {
 			return err
 		}
 		held = true
@@ -696,7 +740,7 @@ func (s *BrokerDispatchStore) ClaimHeldMessages(ctx context.Context, agentID str
 				if _, err := lockAgentForHold(ctx, c, agentUID); err != nil {
 					return err
 				}
-				return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now)
+				return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now, 0)
 			}); err != nil {
 				return nil, err
 			}
@@ -749,7 +793,7 @@ func (s *BrokerDispatchStore) ClaimHeldMessages(ctx context.Context, agentID str
 			}
 			claimed = append(claimed, *entMessageToStore(fresh))
 		}
-		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now)
+		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now, 0)
 	})
 	if err != nil {
 		return nil, err
@@ -859,7 +903,7 @@ func (s *BrokerDispatchStore) ReleaseAgentRedriveLease(ctx context.Context, agen
 			Exec(ctx); err != nil {
 			return mapError(err)
 		}
-		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now)
+		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now, 0)
 	})
 }
 
@@ -930,7 +974,7 @@ func (s *BrokerDispatchStore) ReholdClaimedMessage(ctx context.Context, agentID,
 		if n != 1 {
 			return nil
 		}
-		if err := syncAgentDeliveryHold(ctx, c, agentID, *msgRow.HoldUntil, agentRow.RunID, now); err != nil {
+		if err := syncAgentDeliveryHold(ctx, c, agentID, *msgRow.HoldUntil, agentRow.RunID, now, 0); err != nil {
 			return err
 		}
 		reheld = true
@@ -1048,7 +1092,7 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesForAgent(ctx context.Context, ag
 				_ = c.AgentDeliveryHold.UpdateOneID(agentID).SetClaimOwner("").ClearClaimUntil().Exec(ctx)
 			}
 		}
-		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now)
+		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now, 0)
 	})
 	if err != nil {
 		return nil, err
@@ -1144,7 +1188,7 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadline(ctx context.Context
 			if _, ok := affectedAgents[agentID]; !ok {
 				continue
 			}
-			if err := syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now); err != nil {
+			if err := syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now, 0); err != nil {
 				return err
 			}
 		}
@@ -1218,7 +1262,7 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadlineForAgent(ctx context
 			sm.NotReachedAt = nil
 			expired = append(expired, sm)
 		}
-		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now)
+		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now, 0)
 	})
 	if err != nil {
 		return nil, err
@@ -1299,7 +1343,7 @@ func (s *BrokerDispatchStore) RebindHeldMessagesLaunch(ctx context.Context, agen
 		if rebound == 0 {
 			return nil
 		}
-		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, toLaunchID, now)
+		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, toLaunchID, now, 0)
 	})
 	if err != nil {
 		return 0, err

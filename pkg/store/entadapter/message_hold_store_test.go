@@ -128,7 +128,7 @@ func TestMessageHoldStore_ProofStampAndHoldCAS(t *testing.T) {
 		f := newHoldStoreFixture(t)
 		m := f.createDispatchedMsg(t, "secret boot prompt", 0)
 
-		prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m.ID, 100, store.HoldQueueModeAny)
+		prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m.ID, 100, store.HoldQueueModeAny, 0)
 		require.NoError(t, err)
 		assert.False(t, prep.Held)
 		assert.Equal(t, "run-initial", prep.HoldLaunchID)
@@ -302,7 +302,7 @@ func TestMessageHoldStore_PrepareOrHoldAndCap(t *testing.T) {
 
 	// Message 1 enters hold via broker report; cap = 3.
 	m1 := f.createDispatchedMsg(t, "m1", 0)
-	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 3, store.HoldQueueModeAny)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 3, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, m1.ID)
 	held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -319,22 +319,21 @@ func TestMessageHoldStore_PrepareOrHoldAndCap(t *testing.T) {
 
 	// M-01: Messages 2 and 3 arrive while marker exists -> held pre-dispatch with marker's hold_until.
 	m2 := f.createDispatchedMsg(t, "m2", 0)
-	res2, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 3, store.HoldQueueModeAny)
+	res2, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 3, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	assert.True(t, res2.Held)
 
 	m3 := f.createDispatchedMsg(t, "m3", time.Millisecond)
-	res3, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m3.ID, 3, store.HoldQueueModeAny)
+	res3, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m3.ID, 3, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	assert.True(t, res3.Held)
 
-	// AC A2-6: 4th message exceeds MaxHeld=3 -> PrepareOrHoldMessage stamps launch_id and returns Held=false;
-	// HoldMessageAwaitingSession also refuses over cap.
+	// 4th message exceeds MaxHeld=3 -> PrepareOrHoldMessage and
+	// HoldMessageAwaitingSession both reject with store.ErrMessageHoldCapReached.
 	m4 := f.createDispatchedMsg(t, "m4-over-cap", 2*time.Millisecond)
-	res4, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m4.ID, 3, store.HoldQueueModeAny)
-	require.NoError(t, err)
+	res4, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m4.ID, 3, store.HoldQueueModeAny, 0)
+	require.ErrorIs(t, err, store.ErrMessageHoldCapReached)
 	assert.False(t, res4.Held)
-	assert.Equal(t, "run-initial", res4.HoldLaunchID)
 
 	f.stampNoSession(t, m4.ID)
 	held4, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -344,7 +343,7 @@ func TestMessageHoldStore_PrepareOrHoldAndCap(t *testing.T) {
 		HoldTTL:     10 * time.Minute,
 		MaxHeld:     3,
 	})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, store.ErrMessageHoldCapReached)
 	assert.False(t, held4, "HoldMessageAwaitingSession must enforce per-agent cap")
 
 	// Claim all 3 held rows: returned in creation order, marker deleted in same tx.
@@ -366,7 +365,7 @@ func TestMessageHoldStore_COALESCENeverExtendsHoldUntil(t *testing.T) {
 	wantHoldUntil := start.Add(10 * time.Minute)
 
 	m := f.createDispatchedMsg(t, "flapping session", 0)
-	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m.ID, 100, store.HoldQueueModeAny)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, m.ID)
 
@@ -449,7 +448,7 @@ func TestMessageHoldStore_ConcurrentClaimWithReadWriteInterceptor(t *testing.T) 
 		m := f.createDispatchedMsg(t, "msg", time.Duration(i)*time.Millisecond)
 		wantIDs[i] = m.ID
 		if i == 0 {
-			_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m.ID, 100, store.HoldQueueModeAny)
+			_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m.ID, 100, store.HoldQueueModeAny, 0)
 			require.NoError(t, err)
 			f.stampNoSession(t, m.ID)
 			held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -462,7 +461,7 @@ func TestMessageHoldStore_ConcurrentClaimWithReadWriteInterceptor(t *testing.T) 
 			require.NoError(t, err)
 			require.True(t, held)
 		} else {
-			res, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m.ID, 100, store.HoldQueueModeAny)
+			res, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m.ID, 100, store.HoldQueueModeAny, 0)
 			require.NoError(t, err)
 			require.True(t, res.Held)
 		}
@@ -531,7 +530,7 @@ func TestMessageHoldStore_InterleavingPrepareAndClaim(t *testing.T) {
 	f := newHoldStoreFixture(t)
 
 	seed := f.createDispatchedMsg(t, "seed", 0)
-	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, seed.ID, 100, store.HoldQueueModeAny)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, seed.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, seed.ID)
 	held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -556,7 +555,7 @@ func TestMessageHoldStore_InterleavingPrepareAndClaim(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < dynamicSends; i++ {
 			m := f.createDispatchedMsg(t, "dyn", time.Duration(i+1)*time.Millisecond)
-			res, pErr := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m.ID, 100, store.HoldQueueModeAny)
+			res, pErr := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m.ID, 100, store.HoldQueueModeAny, 0)
 			require.NoError(t, pErr)
 			if !res.Held {
 				directMu.Lock()
@@ -611,7 +610,7 @@ func TestMessageHoldStore_ExpiryAndSweepsIgnoreAwaitingSession(t *testing.T) {
 	f := newHoldStoreFixture(t)
 
 	mHeld := f.createDispatchedMsg(t, "held", 0)
-	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mHeld.ID, 100, store.HoldQueueModeAny)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mHeld.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, mHeld.ID)
 	ok, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -629,7 +628,7 @@ func TestMessageHoldStore_ExpiryAndSweepsIgnoreAwaitingSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, store.DeliveryBound, bindRes.Result)
 
-	// M-13 / AC A2-9: stuck-pending sweep, stale-delivery sweep, and ListPendingMessages ignore awaiting_session.
+	// M-13 / AC A2-9: stuck-pending sweep and stale-delivery sweep ignore awaiting_session.
 	farFuture := f.currentTime().Add(48 * time.Hour)
 	cnt, err := f.cs.CountStuckPendingMessages(ctx, farFuture)
 	require.NoError(t, err)
@@ -717,7 +716,7 @@ func TestMessageHoldStore_RedriveLeaseExclusivityAndExpiry(t *testing.T) {
 
 	m1 := f.createDispatchedMsg(t, "lease-1", 0)
 	m2 := f.createDispatchedMsg(t, "lease-2", time.Millisecond)
-	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, m1.ID)
 	held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -725,7 +724,7 @@ func TestMessageHoldStore_RedriveLeaseExclusivityAndExpiry(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, held)
-	res2, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 100, store.HoldQueueModeAny)
+	res2, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	require.True(t, res2.Held)
 
@@ -783,7 +782,7 @@ func TestMessageHoldStore_RedriveLeaseExclusivityAndExpiry(t *testing.T) {
 
 	// Lease expiry takeover: if Replica A stalls past TTL, Replica B can take over.
 	m3 := f.createDispatchedMsg(t, "lease-3", 2*time.Millisecond)
-	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m3.ID, 100, store.HoldQueueModeAny)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m3.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, m3.ID)
 	held, err = f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -826,7 +825,7 @@ func TestMessageHoldStore_ConcurrentCapNeverExceedsMaxHeld(t *testing.T) {
 	for i := 0; i < totalSenders; i++ {
 		msgs[i] = f.createDispatchedMsg(t, "cap-race", time.Duration(i)*time.Millisecond)
 		if i%2 == 0 {
-			_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, msgs[i].ID, maxHeld, store.HoldQueueModeAny)
+			_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, msgs[i].ID, maxHeld, store.HoldQueueModeAny, 0)
 			require.NoError(t, err)
 			f.stampNoSession(t, msgs[i].ID)
 		}
@@ -854,13 +853,17 @@ func TestMessageHoldStore_ConcurrentCapNeverExceedsMaxHeld(t *testing.T) {
 				ok, hErr := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
 					MessageID: msgs[i].ID, AgentID: f.agentID, MaxProofAge: 2 * time.Minute, HoldTTL: 10 * time.Minute, MaxHeld: maxHeld,
 				})
-				assert.NoError(t, hErr)
+				if hErr != nil {
+					assert.ErrorIs(t, hErr, store.ErrMessageHoldCapReached)
+				}
 				if ok {
 					admitted.Add(1)
 				}
 			} else {
-				res, pErr := f.cs.PrepareOrHoldMessage(ctx, f.agentID, msgs[i].ID, maxHeld, store.HoldQueueModeAny)
-				assert.NoError(t, pErr)
+				res, pErr := f.cs.PrepareOrHoldMessage(ctx, f.agentID, msgs[i].ID, maxHeld, store.HoldQueueModeAny, 0)
+				if pErr != nil {
+					assert.ErrorIs(t, pErr, store.ErrMessageHoldCapReached)
+				}
 				if res.Held {
 					admitted.Add(1)
 				}
@@ -965,7 +968,7 @@ func TestMessageHoldStore_LaterEpisodeExtendsMarkerHoldUntil(t *testing.T) {
 
 	// New send m3 at T+11m MUST still queue behind m2 because marker.HoldUntil extended to T+16m!
 	m3 := f.createDispatchedMsg(t, "ep2-queued-after-ep1-deadline", 2*time.Millisecond)
-	res3, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m3.ID, 100, store.HoldQueueModeAny)
+	res3, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m3.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	require.True(t, res3.Held, "new send must keep queueing behind m2 after Episode 1 deadline passed")
 	require.NotNil(t, res3.HoldUntil)
@@ -1014,7 +1017,7 @@ func TestMessageHoldStore_HoldTimestampsNormalizedToUTC(t *testing.T) {
 	wantHoldUntil := f.currentTime().Add(10 * time.Minute)
 
 	m1 := f.createDispatchedMsg(t, "utc-1", 0)
-	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, m1.ID)
 
@@ -1030,7 +1033,7 @@ func TestMessageHoldStore_HoldTimestampsNormalizedToUTC(t *testing.T) {
 	require.True(t, held)
 
 	m2 := f.createDispatchedMsg(t, "utc-2", time.Millisecond)
-	prep2, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 100, store.HoldQueueModeAny)
+	prep2, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	require.True(t, prep2.Held)
 	require.NotNil(t, prep2.HoldUntil)
@@ -1087,7 +1090,7 @@ func TestMessageHold_ReadyKind_LifecycleAndMultiReplicaLease(t *testing.T) {
 
 	// 2. Hold a dispatched row with HoldKind=session (with proof) alongside it.
 	mSession := f.createDispatchedMsg(t, "session-dispatched", time.Millisecond)
-	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSession.ID, 0, store.HoldQueueModeAny)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSession.ID, 0, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, mSession.ID)
 	heldSess, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -1169,7 +1172,7 @@ func TestMessageHold_ReadyKind_LifecycleAndMultiReplicaLease(t *testing.T) {
 	// Kind-filtered expiry: expiring session-only rows fails only session rows
 	// and leaves mReadyStay and the hold marker intact.
 	mSessionExpireNow := f.createDispatchedMsg(t, "session-expire-by-kind", 3*time.Millisecond)
-	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSessionExpireNow.ID, 0, store.HoldQueueModeAny)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSessionExpireNow.ID, 0, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, mSessionExpireNow.ID)
 	heldSess2, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -1196,7 +1199,7 @@ func TestMessageHold_ReadyKind_LifecycleAndMultiReplicaLease(t *testing.T) {
 
 	// 4. Past-deadline expiry differentiates kind=ready vs kind=session failure reasons.
 	mSessionDeadline := f.createDispatchedMsg(t, "session-deadline", 4*time.Millisecond)
-	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSessionDeadline.ID, 0, store.HoldQueueModeAny)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSessionDeadline.ID, 0, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, mSessionDeadline.ID)
 	heldSess3, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -1236,7 +1239,7 @@ func TestMessageHold_PrepareOrHoldReadyOnly_DrainAndSessionIsolation(t *testing.
 
 	// 1. Seed a session-only hold marker (hold_kind="").
 	mSess := f.createDispatchedMsg(t, "session-only", 0)
-	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSess.ID, 0, store.HoldQueueModeAny)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSess.ID, 0, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, mSess.ID)
 	heldSess, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -1251,7 +1254,7 @@ func TestMessageHold_PrepareOrHoldReadyOnly_DrainAndSessionIsolation(t *testing.
 
 	// Exec-path caller (readyOnly) must NOT queue behind a session-only marker.
 	mExecLive := f.createDispatchedMsg(t, "exec-live", time.Millisecond)
-	prepExec, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mExecLive.ID, 100, store.HoldQueueModeReadyOnly)
+	prepExec, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mExecLive.ID, 100, store.HoldQueueModeReadyOnly, 0)
 	require.NoError(t, err)
 	assert.False(t, prepExec.Held, "exec-path send must not queue behind a session-only hold marker")
 
@@ -1292,7 +1295,7 @@ func TestMessageHold_PrepareOrHoldReadyOnly_DrainAndSessionIsolation(t *testing.
 	// Now held_count == 0 while the redrive lease is still active.
 	// A live exec-path send arriving now must queue with hold_kind="ready".
 	mReady2 := f.createDispatchedMsg(t, "ready-2-during-drain", 3*time.Millisecond)
-	prepDrain, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mReady2.ID, 100, store.HoldQueueModeReadyOnly)
+	prepDrain, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mReady2.ID, 100, store.HoldQueueModeReadyOnly, 0)
 	require.NoError(t, err)
 	assert.True(t, prepDrain.Held, "exec-path send arriving during active drain must be queued")
 	assert.Equal(t, store.MessageHoldKindReady, prepDrain.HoldKind, "queued send during active drain must have hold_kind=ready")
@@ -1341,7 +1344,7 @@ func TestMessageHold_PrepareOrHoldSessionBranch_ClearsStaleReadyHoldKind(t *test
 
 	// 2. Create a session-only hold marker on the agent.
 	mSess := f.createDispatchedMsg(t, "session-marker-seed", time.Millisecond)
-	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSess.ID, 0, store.HoldQueueModeAny)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSess.ID, 0, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, mSess.ID)
 	heldSess, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -1355,7 +1358,7 @@ func TestMessageHold_PrepareOrHoldSessionBranch_ClearsStaleReadyHoldKind(t *test
 	require.True(t, heldSess)
 
 	// 3. Re-enter m1 into the session hold via PrepareOrHoldMessage: hold_kind must be cleared to "".
-	prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny)
+	prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	assert.True(t, prep.Held)
 	assert.Equal(t, store.MessageHoldKindSession, prep.HoldKind)
@@ -1384,7 +1387,7 @@ func TestMessageHold_PrepareOrHoldMessage_RejectsExpiredExistingHoldUntil(t *tes
 
 			// 1. Hold m1 with a 1m deadline, then claim it back to dispatched (retaining hold_until = T0+1m).
 			m1 := f.createDispatchedMsg(t, "expired-hold-row", 0)
-			_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 0, store.HoldQueueModeAny)
+			_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 0, store.HoldQueueModeAny, 0)
 			require.NoError(t, err)
 			f.stampNoSession(t, m1.ID)
 			held1, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -1405,7 +1408,7 @@ func TestMessageHold_PrepareOrHoldMessage_RejectsExpiredExistingHoldUntil(t *tes
 			// 2. Advance to or past m1's hold_until, then seed an active hold marker via m2 (HoldUntil = now+10m).
 			f.advance(tc.advance)
 			m2 := f.createDispatchedMsg(t, "active-marker-row", time.Millisecond)
-			_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 0, store.HoldQueueModeAny)
+			_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 0, store.HoldQueueModeAny, 0)
 			require.NoError(t, err)
 			f.stampNoSession(t, m2.ID)
 			held2, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -1419,7 +1422,7 @@ func TestMessageHold_PrepareOrHoldMessage_RejectsExpiredExistingHoldUntil(t *tes
 			require.True(t, held2)
 
 			// 3. PrepareOrHoldMessage on m1 must NOT re-admit it to awaiting_session because m1.hold_until <= now.
-			prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny)
+			prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny, 0)
 			require.NoError(t, err)
 			assert.False(t, prep.Held, "PrepareOrHoldMessage must not admit a row whose existing hold_until <= now")
 
@@ -1441,7 +1444,7 @@ func TestMessageHold_PrepareOrHoldMessage_DoesNotOverwriteHoldLaunchIDOnAwaiting
 
 	// 1. Hold m1 under run-initial.
 	m1 := f.createDispatchedMsg(t, "held-before-restart", 0)
-	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 0, store.HoldQueueModeAny)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 0, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	f.stampNoSession(t, m1.ID)
 	held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -1464,7 +1467,7 @@ func TestMessageHold_PrepareOrHoldMessage_DoesNotOverwriteHoldLaunchIDOnAwaiting
 	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).SetRunID("run-restarted").Exec(ctx))
 
 	// 3. Call PrepareOrHoldMessage on the already-awaiting_session row.
-	prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny)
+	prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	assert.False(t, prep.Held)
 
@@ -1476,14 +1479,14 @@ func TestMessageHold_PrepareOrHoldMessage_DoesNotOverwriteHoldLaunchIDOnAwaiting
 	// Also verify a row already bound to a delivery_id (delivering) is not overwritten.
 	m2 := f.createDispatchedMsg(t, "delivering-before-restart", time.Millisecond)
 	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).SetRunID("run-initial").Exec(ctx))
-	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 0, store.HoldQueueModeAny)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 0, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	bindRes, err := f.cs.BindMessageDelivery(ctx, f.agentID, "deliv-1", []string{m2.ID}, f.currentTime())
 	require.NoError(t, err)
 	require.Equal(t, store.DeliveryBound, bindRes.Result)
 
 	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).SetRunID("run-restarted").Exec(ctx))
-	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 0, store.HoldQueueModeAny)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 0, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 
 	gotM2, err := f.cs.GetMessage(ctx, m2.ID)
@@ -1511,7 +1514,7 @@ func TestMessageHold_RenewAgentRedriveLease_RefusesExpiredLease(t *testing.T) {
 
 			m1 := f.createDispatchedMsg(t, "lease-expire-1", 0)
 			m2 := f.createDispatchedMsg(t, "lease-expire-2", time.Millisecond)
-			_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny)
+			_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny, 0)
 			require.NoError(t, err)
 			f.stampNoSession(t, m1.ID)
 			held1, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -1524,7 +1527,7 @@ func TestMessageHold_RenewAgentRedriveLease_RefusesExpiredLease(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, held1)
 
-			res2, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 100, store.HoldQueueModeAny)
+			res2, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 100, store.HoldQueueModeAny, 0)
 			require.NoError(t, err)
 			require.True(t, res2.Held)
 
@@ -1983,4 +1986,161 @@ func TestMessageHold_RebindReadySince_ScopesToStartingWindow(t *testing.T) {
 	gotUnboundReady, err := f.cs.GetMessage(ctx, mUnboundReady.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "run-new", gotUnboundReady.HoldLaunchID, "unbound ready row must be rebound")
+}
+
+func TestMessageHoldStore_CountCapEnforcedAcrossAllHoldKinds(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []string{store.MessageHoldKindSession, store.MessageHoldKindReady, store.MessageHoldKindSuspended} {
+		name := kind
+		if name == "" {
+			name = "session"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newHoldStoreFixture(t)
+			if kind == store.MessageHoldKindSuspended {
+				require.NoError(t, f.client.Agent.UpdateOneID(uuid.MustParse(f.agentID)).
+					SetPhase("suspended").Exec(ctx))
+			}
+			const capLimit = 2
+			for i := 0; i < capLimit; i++ {
+				m := f.createDispatchedMsg(t, "m", time.Duration(i)*time.Millisecond)
+				if kind == store.MessageHoldKindSession {
+					f.stampNoSession(t, m.ID)
+				}
+				held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+					MessageID:    m.ID,
+					AgentID:      f.agentID,
+					MaxProofAge:  2 * time.Minute,
+					HoldTTL:      10 * time.Minute,
+					MaxHeld:      capLimit,
+					MaxBufferAge: 10 * time.Minute,
+					HoldKind:     kind,
+				})
+				require.NoError(t, err)
+				require.True(t, held)
+			}
+
+			overflow := f.createDispatchedMsg(t, "overflow", time.Second)
+			if kind == store.MessageHoldKindSession {
+				f.stampNoSession(t, overflow.ID)
+			}
+			held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+				MessageID:    overflow.ID,
+				AgentID:      f.agentID,
+				MaxProofAge:  2 * time.Minute,
+				HoldTTL:      10 * time.Minute,
+				MaxHeld:      capLimit,
+				MaxBufferAge: 10 * time.Minute,
+				HoldKind:     kind,
+			})
+			require.ErrorIs(t, err, store.ErrMessageHoldCapReached)
+			assert.False(t, held)
+		})
+	}
+}
+
+func TestMessageHoldStore_NonSlidingBufferAgeAndDeadlineClamp(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+	start := f.currentTime()
+	const maxAge = 10 * time.Minute
+	episodeDeadline := start.Add(maxAge)
+
+	// 1. First message starts the hold episode at start.
+	m1 := f.createDispatchedMsg(t, "m1", 0)
+	held1, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:    m1.ID,
+		AgentID:      f.agentID,
+		HoldTTL:      10 * time.Minute,
+		MaxHeld:      10,
+		MaxBufferAge: maxAge,
+		HoldKind:     store.MessageHoldKindReady,
+	})
+	require.NoError(t, err)
+	require.True(t, held1)
+
+	// 2. Trickle at +6m with a 10m HoldTTL must clamp both row and marker
+	// hold_until to episodeDeadline (start + 10m), not start + 16m.
+	f.advance(6 * time.Minute)
+	m2 := f.createDispatchedMsg(t, "m2", 0)
+	held2, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:    m2.ID,
+		AgentID:      f.agentID,
+		HoldTTL:      10 * time.Minute,
+		MaxHeld:      10,
+		MaxBufferAge: maxAge,
+		HoldKind:     store.MessageHoldKindReady,
+	})
+	require.NoError(t, err)
+	require.True(t, held2)
+
+	gotM2, err := f.cs.GetMessage(ctx, m2.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotM2.HoldUntil)
+	assert.False(t, gotM2.HoldUntil.After(episodeDeadline), "row hold_until must be clamped to episode deadline")
+
+	marker, err := f.client.AgentDeliveryHold.Get(ctx, f.agentID)
+	require.NoError(t, err)
+	assert.False(t, marker.HoldUntil.After(episodeDeadline), "marker hold_until must not slide past episode deadline")
+
+	// 3. At +10m (episodeDeadline reached, before sweep runs), both
+	// HoldMessageAwaitingSession and PrepareOrHoldMessage reject immediately
+	// with ErrMessageHoldAgeExceeded.
+	f.advance(4 * time.Minute)
+	m3 := f.createDispatchedMsg(t, "m3-aged-out", 0)
+	held3, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:    m3.ID,
+		AgentID:      f.agentID,
+		HoldTTL:      10 * time.Minute,
+		MaxHeld:      10,
+		MaxBufferAge: maxAge,
+		HoldKind:     store.MessageHoldKindReady,
+	})
+	require.ErrorIs(t, err, store.ErrMessageHoldAgeExceeded)
+	assert.False(t, held3)
+
+	prep3, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m3.ID, 10, store.HoldQueueModeAny, maxAge)
+	require.ErrorIs(t, err, store.ErrMessageHoldAgeExceeded)
+	assert.False(t, prep3.Held)
+
+	// 4. Sweep expires all rows in the episode and deletes the marker.
+	expired, err := f.cs.ExpireHeldMessagesPastDeadline(ctx, "timeout", 500)
+	require.NoError(t, err)
+	assert.Len(t, expired, 2)
+	hasMarker, err := f.cs.HasAgentDeliveryHold(ctx, f.agentID)
+	require.NoError(t, err)
+	assert.False(t, hasMarker)
+
+	// 5. Draining marker edge case: heldCount == 0 with active redrive lease
+	// must not spuriously reject a fresh message even if marker.Created is old.
+	mDrain := f.createDispatchedMsg(t, "m-drain", 0)
+	heldDrain, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:    mDrain.ID,
+		AgentID:      f.agentID,
+		HoldTTL:      10 * time.Minute,
+		MaxHeld:      10,
+		MaxBufferAge: maxAge,
+		HoldKind:     store.MessageHoldKindReady,
+	})
+	require.NoError(t, err)
+	require.True(t, heldDrain)
+	acquired, err := f.cs.AcquireAgentRedriveLease(ctx, f.agentID, "owner-1", 15*time.Minute)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	claimed, err := f.cs.ClaimHeldMessages(store.WithRedriveLeaseOwner(ctx, "owner-1"), f.agentID, 64)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+
+	f.advance(11 * time.Minute)
+	mFresh := f.createDispatchedMsg(t, "m-fresh", 0)
+	heldFresh, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:    mFresh.ID,
+		AgentID:      f.agentID,
+		HoldTTL:      10 * time.Minute,
+		MaxHeld:      10,
+		MaxBufferAge: maxAge,
+		HoldKind:     store.MessageHoldKindReady,
+	})
+	require.NoError(t, err)
+	assert.True(t, heldFresh, "fresh message during zero-count active redrive lease must not be rejected by stale marker age")
 }

@@ -338,12 +338,18 @@ func (s *Server) holdDeliveryAwaitingReady(r *http.Request, agentID, runID, proj
 			AgentID:         agentID,
 			HoldTTL:         s.messageReadyHoldTTL(),
 			MaxHeld:         s.heldMessagesCap(),
+			MaxBufferAge:    maxHoldBufferAgeForServer(s),
 			HoldKind:        store.MessageHoldKindReady,
 			DeliveryOutcome: deliveryOutcome,
 		})
 		if err != nil {
-			s.messageLog.Error("message delivery: hold awaiting ready CAS failed",
-				"broker_id", brokerID, "message_id", msgID, "agent_id", agentID, "error", err)
+			if isHoldQueueLimitErr(err) {
+				s.messageLog.Warn("message delivery: hold awaiting ready rejected by queue limit",
+					"broker_id", brokerID, "message_id", msgID, "agent_id", agentID, "error", err)
+			} else {
+				s.messageLog.Error("message delivery: hold awaiting ready CAS failed",
+					"broker_id", brokerID, "message_id", msgID, "agent_id", agentID, "error", err)
+			}
 			continue
 		}
 		if held {

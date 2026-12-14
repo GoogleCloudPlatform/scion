@@ -999,6 +999,7 @@ func TestHoldA2_3_ActiveHoldQueuesAllWritersAndDemotesInterrupt(t *testing.T) {
 func TestHoldA2_3b_OrderedBatchesAndCoalescing(t *testing.T) {
 	t.Run("30_held_messages_coalesce_into_single_deliver_flush", func(t *testing.T) {
 		f := newHoldE2EFixture(t)
+		f.srv.setHeldMessagesCapForTest(50)
 		var expectedIDs []string
 		for i := 0; i < 30; i++ {
 			m := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "batch30-"+uuid.NewString()[:8], time.Now().Add(10*time.Minute))
@@ -1017,6 +1018,7 @@ func TestHoldA2_3b_OrderedBatchesAndCoalescing(t *testing.T) {
 
 	t.Run("100_held_messages_64_plus_36_waits_for_batch_1_bind", func(t *testing.T) {
 		f := newHoldE2EFixture(t)
+		f.srv.setHeldMessagesCapForTest(120)
 		var expectedIDs []string
 		for i := 0; i < 100; i++ {
 			m := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "b100", time.Now().Add(10*time.Minute))
@@ -1088,6 +1090,7 @@ func TestHoldA2_3b_OrderedBatchesAndCoalescing(t *testing.T) {
 func TestHoldA2_4_MultiReplicaClaimAndCrossReplicaSessionSweep(t *testing.T) {
 	t.Run("concurrent_replicas_and_sweep_deliver_each_row_once", func(t *testing.T) {
 		f := newHoldE2EFixture(t)
+		f.srv.setHeldMessagesCapForTest(50)
 		ctx := context.Background()
 
 		// Build a second Hub replica sharing the database, registry, and broker.
@@ -1508,8 +1511,12 @@ func TestHoldA2_6_PerAgentCapAndFlappingSessionCoalescing(t *testing.T) {
 	got5, err := f.store.GetMessage(ctx, m5.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.MessageDispatchFailed, got5.DispatchState)
+	if assert.NotNil(t, got5.DispatchFailureReason) {
+		assert.Equal(t, "agent message queue is full", *got5.DispatchFailureReason)
+	}
 
-	// 5th message via holdOrDispatch bypasses hold queue and dispatches normally to broker!
+	// 5th message via holdOrDispatch returns 409 agent_message_queue_full without
+	// falling through to out-of-order broker dispatch.
 	f.disp.resetDispatchCount(f.launched.Slug)
 	_, dmErr := f.srv.ExecuteAgentDM(ctx, &AgentDMInput{
 		SenderAgent:    f.agent,
@@ -1519,8 +1526,10 @@ func TestHoldA2_6_PerAgentCapAndFlappingSessionCoalescing(t *testing.T) {
 		Msg:            "over-cap-live-send",
 		Type:           messages.TypeInstruction,
 	})
-	require.Nil(t, dmErr)
-	assert.Equal(t, 1, f.disp.dispatchCount(f.launched.Slug), "at cap, holdOrDispatch falls through to normal broker dispatch")
+	require.NotNil(t, dmErr)
+	assert.Equal(t, http.StatusConflict, dmErr.HTTPStatus)
+	assert.Equal(t, ErrCodeAgentMessageQueueFull, dmErr.Code)
+	assert.Equal(t, 0, f.disp.dispatchCount(f.launched.Slug), "at cap, holdOrDispatch must not dispatch out of order to broker")
 
 	// Rapidly fire 25 concurrent admission notifications: singleflight coalesces cleanly.
 	f.connectDeliverSession(t, f.public.URL, true, nil)
@@ -3083,7 +3092,7 @@ type failPrepareHoldStore struct {
 	store.Store
 }
 
-func (s *failPrepareHoldStore) PrepareOrHoldMessage(_ context.Context, _, _ string, _ int, _ store.HoldQueueMode) (store.PrepareOrHoldResult, error) {
+func (s *failPrepareHoldStore) PrepareOrHoldMessage(_ context.Context, _, _ string, _ int, _ store.HoldQueueMode, _ time.Duration) (store.PrepareOrHoldResult, error) {
 	return store.PrepareOrHoldResult{}, errors.New("raw sqlite internal constraint detail xyz")
 }
 

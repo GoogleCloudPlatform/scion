@@ -83,11 +83,17 @@ func (s *Server) notificationDispatchSweepHandler() func(ctx context.Context) {
 	}
 }
 
+// defaultNotificationRetention is how long acknowledged notifications and
+// terminal-failed agent notifications are kept before PurgeStaleNotifications
+// removes them. Variable so tests can override it.
+var defaultNotificationRetention = 30 * 24 * time.Hour
+
 // notificationOrphanGCHandler returns a recurring handler that deletes
 // acknowledged notifications whose agent and subscription are both gone,
-// such as DELETED notifications persisted after an agent's hard delete.
-// Unacknowledged ones stay until acknowledged. Registered as a
-// RecurringSingleton guarded by LockNotificationOrphanGC.
+// and purges stale acknowledged / terminal-failed agent notifications older
+// than defaultNotificationRetention. Unacknowledged user notifications stay
+// until acknowledged. Registered as a RecurringSingleton guarded by
+// LockNotificationOrphanGC.
 func (s *Server) notificationOrphanGCHandler() func(ctx context.Context) {
 	return func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -96,11 +102,17 @@ func (s *Server) notificationOrphanGCHandler() func(ctx context.Context) {
 		purged, err := s.store.PurgeOrphanedNotifications(ctx)
 		if err != nil {
 			s.agentLifecycleLog.Error("notification-orphan-gc: purge failed", "error", err)
-			return
-		}
-		if purged > 0 {
+		} else if purged > 0 {
 			s.agentLifecycleLog.Info("notification-orphan-gc: purged notifications",
 				"count", purged)
+		}
+
+		stalePurged, staleErr := s.store.PurgeStaleNotifications(ctx, time.Now().Add(-defaultNotificationRetention))
+		if staleErr != nil {
+			s.agentLifecycleLog.Error("notification-orphan-gc: stale retention purge failed", "error", staleErr)
+		} else if stalePurged > 0 {
+			s.agentLifecycleLog.Info("notification-orphan-gc: purged stale notifications",
+				"count", stalePurged)
 		}
 	}
 }

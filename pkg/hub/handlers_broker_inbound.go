@@ -627,6 +627,14 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 			GatewayTimeout(w, "Broker unreachable after 30s deadline")
 			return
 		} else if err != nil {
+			if isHoldQueueLimitErr(err) {
+				qErr := s.agentMessageQueueFullError(agent, err)
+				if persisted {
+					s.markInboundFailed(r.Context(), storeMsg.ID, errors.New(qErr.Message))
+				}
+				writeError(w, qErr.HTTPStatus, qErr.Code, qErr.Message, qErr.Details)
+				return
+			}
 			var idleErr *errAgentIdleSuspending
 			if errors.As(err, &idleErr) {
 				susp := idleErr.asSuspendedAgent()

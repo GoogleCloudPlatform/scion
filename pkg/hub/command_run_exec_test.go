@@ -2043,7 +2043,7 @@ func TestCommandRunExec_GroupConversationOutcomePrivacyAndRetry(t *testing.T) {
 
 	// Transition the persisted status-only outcome row through PrepareOrHoldMessage
 	// (stamping hold_launch_id), conduit no-session proof, and awaiting_session hold.
-	prepRes, err := f.store.PrepareOrHoldMessage(ctx, f.asker.ID, gotHoldRun.OutcomeMessageID, 50, store.HoldQueueModeAny)
+	prepRes, err := f.store.PrepareOrHoldMessage(ctx, f.asker.ID, gotHoldRun.OutcomeMessageID, 50, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	require.Equal(t, f.asker.RunID, prepRes.HoldLaunchID)
 	holdDeliveryID := "hold-" + gotHoldRun.OutcomeMessageID
@@ -2366,7 +2366,7 @@ func TestCommandRunExec_D2_RetriedOutcomeResetsFailedStateForDeliveryAndHold(t *
 			DispatchState: store.MessageDispatchDispatched,
 		}
 		require.NoError(t, f.store.CreateMessage(ctx, seedMsg))
-		_, err = f.store.PrepareOrHoldMessage(ctx, f.asker.ID, seedMsg.ID, 50, store.HoldQueueModeAny)
+		_, err = f.store.PrepareOrHoldMessage(ctx, f.asker.ID, seedMsg.ID, 50, store.HoldQueueModeAny, 0)
 		require.NoError(t, err)
 		heldSeed, err := f.store.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
 			MessageID: seedMsg.ID,

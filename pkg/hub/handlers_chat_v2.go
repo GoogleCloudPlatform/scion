@@ -2534,8 +2534,8 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			})
 		}
 		if err := primaryDispatchErr; err != nil {
-			if errors.Is(err, store.ErrMessageHoldCapReached) {
-				qErr := s.agentSuspendedQueueFullError(primaryAgent)
+			if isHoldQueueLimitErr(err) {
+				qErr := s.agentMessageQueueFullError(primaryAgent, err)
 				_ = s.markFailed(ctx, storeMsg.ID, qErr.Message)
 				errText := sanitizeFailureReason(qErr.Message)
 				storeMsg.DispatchState = store.MessageDispatchFailed
@@ -2884,8 +2884,8 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 				held, holdErr := s.holdMessageAwaitingResume(ctx, mentionAgent, mentionStoreMsg.ID, mentionStoreMsg)
 				if holdErr != nil {
 					errMsg := holdErr.Error()
-					if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
-						errMsg = s.agentSuspendedQueueFullError(mentionAgent).Message
+					if isHoldQueueLimitErr(holdErr) {
+						errMsg = s.agentMessageQueueFullError(mentionAgent, holdErr).Message
 					}
 					_ = s.markFailed(ctx, mentionStoreMsg.ID, errMsg)
 					s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New(errMsg))
@@ -2953,8 +2953,8 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 							if holdErr != nil {
 								cancel()
 								errMsg := holdErr.Error()
-								if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
-									errMsg = s.agentSuspendedQueueFullError(fresh).Message
+								if isHoldQueueLimitErr(holdErr) {
+									errMsg = s.agentMessageQueueFullError(fresh, holdErr).Message
 								}
 								_ = s.markFailed(ctx, mentionStoreMsg.ID, errMsg)
 								s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New(errMsg))
@@ -2983,6 +2983,22 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 								continue
 							}
 						}
+					}
+					if isHoldQueueLimitErr(err) {
+						cancel()
+						errMsg := s.agentMessageQueueFullError(mentionAgent, err).Message
+						if mentionPersisted {
+							_ = s.markFailed(ctx, mentionStoreMsg.ID, errMsg)
+						}
+						s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New(errMsg))
+						for i, mr := range mentionResults {
+							if strings.EqualFold(mr.Slug, mentionAgent.Slug) {
+								mentionResults[i].Status = "error"
+								mentionResults[i].Error = errMsg
+								break
+							}
+						}
+						continue
 					}
 					s.messageLog.Error("Failed to dispatch mention", "slug", mentionAgent.Slug, "error", err)
 					s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, err)

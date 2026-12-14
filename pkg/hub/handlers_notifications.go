@@ -489,16 +489,29 @@ func (s *Server) handleNotificationRoutes(w http.ResponseWriter, r *http.Request
 		}
 		if caller.Token != nil && tokenBoundaryProject(caller.Token) != "" {
 			// A project token acknowledges only the notifications it may
-			// see: those of its boundary project.
-			notifs, err := s.store.GetNotifications(r.Context(), caller.Type, caller.ID, true)
-			if err != nil {
-				writeErrorFromErr(w, err, "")
-				return
-			}
-			for _, n := range scopeNotificationsForToken(s.tokenRowCheck(r.Context(), caller, permInboxWrite), notifs) {
-				if err := s.store.AcknowledgeNotification(r.Context(), n.ID); err != nil {
-					writeStoreErr(w, err, "Notification")
+			// see: those of its boundary project. Because GetNotifications is
+			// bounded per call, drain in bounded passes while full pages yield
+			// acknowledgements.
+			const (
+				maxProjectTokenAckAllPasses = 10
+				notificationPageBound       = 200
+			)
+			rowCheck := s.tokenRowCheck(r.Context(), caller, permInboxWrite)
+			for pass := 0; pass < maxProjectTokenAckAllPasses; pass++ {
+				notifs, err := s.store.GetNotifications(r.Context(), caller.Type, caller.ID, true)
+				if err != nil {
+					writeErrorFromErr(w, err, "")
 					return
+				}
+				scoped := scopeNotificationsForToken(rowCheck, notifs)
+				for _, n := range scoped {
+					if err := s.store.AcknowledgeNotification(r.Context(), n.ID); err != nil {
+						writeStoreErr(w, err, "Notification")
+						return
+					}
+				}
+				if len(scoped) == 0 || len(notifs) < notificationPageBound {
+					break
 				}
 			}
 			s.publishInboxHint(r.Context(), caller.ID, InboxHint{Category: InboxCategoryNotifications})

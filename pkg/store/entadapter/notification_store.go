@@ -448,7 +448,12 @@ func (s *NotificationStore) CreateNotification(ctx context.Context, notif *store
 	return nil
 }
 
-// GetNotifications returns notifications for a subscriber, newest first.
+// defaultNotificationListLimit bounds GetNotifications and
+// GetNotificationsByAgent so callers never load unbounded notification history.
+var defaultNotificationListLimit = 200
+
+// GetNotifications returns notifications for a subscriber, newest first,
+// capped at defaultNotificationListLimit.
 func (s *NotificationStore) GetNotifications(ctx context.Context, subscriberType, subscriberID string, onlyUnacknowledged bool) ([]store.Notification, error) {
 	query := s.client.Notification.Query().
 		Where(
@@ -458,6 +463,9 @@ func (s *NotificationStore) GetNotifications(ctx context.Context, subscriberType
 	if onlyUnacknowledged {
 		query = query.Where(notification.AcknowledgedEQ(false))
 	}
+	if defaultNotificationListLimit > 0 {
+		query = query.Limit(defaultNotificationListLimit)
+	}
 	rows, err := query.Order(notification.ByCreated(entDesc())).All(ctx)
 	if err != nil {
 		return nil, err
@@ -465,7 +473,8 @@ func (s *NotificationStore) GetNotifications(ctx context.Context, subscriberType
 	return notifsToStore(rows), nil
 }
 
-// GetNotificationsByAgent returns notifications for a subscriber filtered by agent ID, newest first.
+// GetNotificationsByAgent returns notifications for a subscriber filtered by
+// agent ID, newest first, capped at defaultNotificationListLimit.
 func (s *NotificationStore) GetNotificationsByAgent(ctx context.Context, agentID, subscriberType, subscriberID string, onlyUnacknowledged bool) ([]store.Notification, error) {
 	uid, err := parseUUID(agentID)
 	if err != nil {
@@ -479,6 +488,9 @@ func (s *NotificationStore) GetNotificationsByAgent(ctx context.Context, agentID
 		)
 	if onlyUnacknowledged {
 		query = query.Where(notification.AcknowledgedEQ(false))
+	}
+	if defaultNotificationListLimit > 0 {
+		query = query.Limit(defaultNotificationListLimit)
 	}
 	rows, err := query.Order(notification.ByCreated(entDesc())).All(ctx)
 	if err != nil {
@@ -918,6 +930,53 @@ func (s *NotificationStore) PurgeOrphanedNotifications(ctx context.Context) (int
 		if n == 0 || len(ids) < orphanPurgeBatchSize {
 			// A short batch is the last one. A batch that removed nothing
 			// would select the same rows again, so stop there as well.
+			return total, nil
+		}
+	}
+}
+
+// PurgeStaleNotifications deletes notifications created before cutoff that are
+// either acknowledged (preserving non-zero decisions_waiting high-water marks)
+// or terminal-failed agent notifications, in batches of orphanPurgeBatchSize.
+// Unacknowledged user notifications are never deleted.
+func (s *NotificationStore) PurgeStaleNotifications(ctx context.Context, cutoff time.Time) (int, error) {
+	total := 0
+	for {
+		ids, err := s.client.Notification.Query().
+			Where(
+				notification.CreatedLT(cutoff),
+				notification.Or(
+					notification.And(
+						notification.AcknowledgedEQ(true),
+						notification.Or(
+							notification.KindNEQ(store.NotificationKindDecisionsWaiting),
+							notification.ResourceIDIn("", "0"),
+						),
+					),
+					notification.And(
+						notification.SubscriberTypeEQ(store.SubscriberTypeAgent),
+						notification.DispatchedEQ(true),
+						notification.DispatchOutcomeEQ(store.NotificationOutcomeFailed),
+					),
+				),
+			).
+			Order(ent.Asc(notification.FieldID)).
+			Limit(orphanPurgeBatchSize).
+			IDs(ctx)
+		if err != nil {
+			return total, mapError(err)
+		}
+		if len(ids) == 0 {
+			return total, nil
+		}
+		n, err := s.client.Notification.Delete().
+			Where(notification.IDIn(ids...)).
+			Exec(ctx)
+		total += n
+		if err != nil {
+			return total, mapError(err)
+		}
+		if n == 0 || len(ids) < orphanPurgeBatchSize {
 			return total, nil
 		}
 	}

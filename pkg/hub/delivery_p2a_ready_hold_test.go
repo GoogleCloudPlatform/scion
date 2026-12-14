@@ -369,17 +369,14 @@ func TestExecPath_SecondSendQueuesBehindReadyHoldFIFO(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &resp1))
 		require.True(t, resp1.Held)
 
-		// With cap=1 already full, message 2 falls through to broker dispatch.
+		// With cap=1 already full, message 2 returns 409 agent_message_queue_full
+		// without falling through to out-of-order broker dispatch.
 		rec2 := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]any{
 			"message": "cap-second-overflow",
 		})
-		require.Equal(t, http.StatusOK, rec2.Code)
-		var resp2 MessageDeliveryResponse
-		require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &resp2))
-		assert.False(t, resp2.Held)
-		calls := disp.getCalls()
-		require.Len(t, calls, 1)
-		assert.Equal(t, "cap-second-overflow", calls[0].Message)
+		require.Equal(t, http.StatusConflict, rec2.Code, "body: %s", rec2.Body.String())
+		assert.Contains(t, rec2.Body.String(), ErrCodeAgentMessageQueueFull)
+		assert.Empty(t, disp.getCalls(), "overflow must not fall through to out-of-order broker dispatch")
 	})
 }
 
@@ -761,7 +758,7 @@ func TestReadyHold_ExecSendDoesNotQueueBehindSessionOnlyMarker(t *testing.T) {
 		CreatedAt:     now,
 	}
 	require.NoError(t, s.CreateMessage(ctx, mSess))
-	_, err = s.PrepareOrHoldMessage(ctx, agent.ID, mSess.ID, 0, store.HoldQueueModeAny)
+	_, err = s.PrepareOrHoldMessage(ctx, agent.ID, mSess.ID, 0, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	_, err = s.BindMessageDelivery(ctx, agent.ID, "del-sess-1", []string{mSess.ID}, now.Add(time.Minute))
 	require.NoError(t, err)
