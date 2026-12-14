@@ -466,39 +466,6 @@
       "allOf": [
         {
           "if": {
-            "properties": { "driver": { "const": "postgres" } },
-            "required": ["driver"]
-          },
-          "then": {
-            "required": ["auth", "name"],
-            "properties": {
-              "name": {
-                "minLength": 1,
-                "description": "MINLENGTH, NOT MERELY REQUIRED. values.yaml ships name as the empty string, so the key is always present and \"required\" alone is satisfied by it - the check would pass on exactly the input it exists to reject. The same applies to user and password below."
-              }
-            },
-            "description": "REQUIRED WITH NO DEFAULT, and only where it is consequential. database.auth selects between IAM and password authentication, and neither is the default: the design made the default contingent on a live IAM verification against Cloud SQL, that verification has not been run (no cluster; 403 on the service account, recorded in VALIDATION.md), and an unverified default renders identically to a verified one. Requiring it only under postgres is deliberate - sqlite has no authentication mode, so forcing a choice there would be a meaningless choice, and a meaningless required key trains operators to set required keys without reading them."
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "driver": { "const": "postgres" },
-              "auth": { "const": "password" }
-            },
-            "required": ["driver", "auth"]
-          },
-          "then": {
-            "required": ["user", "password"],
-            "properties": {
-              "user": { "minLength": 1 },
-              "password": { "minLength": 1 }
-            },
-            "description": "Under password auth both the role and the password must be supplied. Under iam they must not be needed: the role is derived from the Google service account and there is no password at all, which is the entire point of that mode."
-          }
-        },
-        {
-          "if": {
             "properties": {
               "driver": { "const": "postgres" },
               "auth": { "const": "iam" }
@@ -1084,7 +1051,97 @@
   },
   "allOf": [
     {
-      "description": "postgres requires the Cloud SQL proxy. The derived DSN points at 127.0.0.1, because that is where the proxy listens; with cloudsql.enabled false there is nothing on that port and the hub dials a closed loopback socket, which surfaces as a connection refused that names no cause. Connecting to a Postgres somewhere other than through the proxy is deliberately NOT offered rather than offered untested - this chart has never been run against one, and a database.host value nobody has exercised is a claim the chart cannot support. Adding it later is additive and breaks no existing install; shipping it wrong is not removable.",
+      "description": "cloudsql.enabled with database.driver postgres always requires database.auth, even under config.existingSecret, because database.auth is live for the Cloud SQL Auth Proxy (--auto-iam-authn vs password mode).",
+      "if": {
+        "properties": {
+          "database": {
+            "properties": {
+              "driver": {"const": "postgres"}
+            },
+            "required": ["driver"]
+          },
+          "cloudsql": {
+            "properties": {
+              "enabled": {"const": true}
+            },
+            "required": ["enabled"]
+          }
+        },
+        "required": ["database", "cloudsql"]
+      },
+      "then": {
+        "properties": {
+          "database": {
+            "required": ["auth"]
+          }
+        }
+      }
+    },
+    {
+      "description": "postgres requires database.auth and database.name when the chart renders settings.yaml. Skipped under config.existingSecret, where database.name/user/password are refused as inline settings values and the operator supplies server.database.url directly in their own Secret (database.auth is still required by the rule above whenever cloudsql.enabled is true).",
+      "if": {
+        "properties": {
+          "database": {
+            "properties": {
+              "driver": {"const": "postgres"}
+            },
+            "required": ["driver"]
+          },
+          "config": {
+            "properties": {
+              "existingSecret": {"const": ""}
+            }
+          }
+        },
+        "required": ["database"]
+      },
+      "then": {
+        "properties": {
+          "database": {
+            "required": ["auth", "name"],
+            "properties": {
+              "name": {
+                "minLength": 1,
+                "description": "MINLENGTH, NOT MERELY REQUIRED. values.yaml ships name as the empty string, so the key is always present and \"required\" alone is satisfied by it - the check would pass on exactly the input it exists to reject. The same applies to user and password below."
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "Under password auth both database.user and database.password must be supplied when the chart renders settings.yaml. Skipped under config.existingSecret, where those keys are refused as inline settings values.",
+      "if": {
+        "properties": {
+          "database": {
+            "properties": {
+              "driver": {"const": "postgres"},
+              "auth": {"const": "password"}
+            },
+            "required": ["driver", "auth"]
+          },
+          "config": {
+            "properties": {
+              "existingSecret": {"const": ""}
+            }
+          }
+        },
+        "required": ["database"]
+      },
+      "then": {
+        "properties": {
+          "database": {
+            "required": ["user", "password"],
+            "properties": {
+              "user": { "minLength": 1 },
+              "password": { "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "postgres requires the Cloud SQL proxy when the chart renders settings.yaml. The derived DSN points at 127.0.0.1, because that is where the proxy listens; with cloudsql.enabled false there is nothing on that port and the hub dials a closed loopback socket, which surfaces as a connection refused that names no cause. Connecting to a Postgres somewhere other than through the proxy is deliberately NOT offered as a chart-rendered DSN rather than offered untested - this chart has never been run against one, and a database.host value nobody has exercised is a claim the chart cannot support. Skipped when config.existingSecret is set, which is the supported path for connecting to a non-Cloud-SQL Postgres instance by supplying server.database.url directly in your own settings.yaml.",
       "if": {
         "properties": {
           "database": {

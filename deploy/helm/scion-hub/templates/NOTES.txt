@@ -77,6 +77,45 @@ CLOUD SQL
   running cost and an idle instance connection in exchange for nothing. Either
   set cloudsql.enabled: false, or set database.driver: postgres if the instance
   above is the database you meant to use.
+{{- else if .Values.config.existingSecret }}
+
+  The proxy is rendered alongside config.existingSecret ({{ .Values.config.existingSecret }}).
+  Your own settings.yaml must point server.database.url at 127.0.0.1:{{ .Values.cloudsql.port }}
+  using authentication mode {{ .Values.database.auth }}.
+{{- if eq .Values.database.auth "iam" }}
+  Under iam the proxy runs with --auto-iam-authn and obtains an OAuth token
+  from the pod's Google identity, so your DSN carries no password.
+{{- else }}
+  Under password the proxy runs without --auto-iam-authn and forwards the
+  database credentials from your own settings.yaml.
+{{- end }}
+{{ if .Values.serviceAccount.gcpServiceAccount }}
+  BEFORE THE POD CAN CONNECT:
+
+  1. Let the proxy open the instance.
+
+  gcloud projects add-iam-policy-binding {{ $csProject }} \
+    --member "serviceAccount:{{ .Values.serviceAccount.gcpServiceAccount }}" \
+    --role roles/cloudsql.client
+{{- if eq .Values.database.auth "iam" }}
+
+  2. Let that identity authenticate AS A DATABASE USER.
+
+  gcloud projects add-iam-policy-binding {{ $csProject }} \
+    --member "serviceAccount:{{ .Values.serviceAccount.gcpServiceAccount }}" \
+    --role roles/cloudsql.instanceUser
+{{- end }}
+
+  Database role, database creation and GRANT commands are not substituted here
+  under config.existingSecret because database.name and database.user are
+  refused there; apply them for the database and role named in your own
+  settings.yaml DSN.
+{{- else }}
+  serviceAccount.gcpServiceAccount is not set, so no
+  iam.gke.io/gcp-service-account annotation was rendered and there is no
+  identity here for these commands to bind. Set
+  serviceAccount.gcpServiceAccount and re-read this section.
+{{- end }}
 {{- else }}
 
   The hub reaches this instance ONLY through the proxy. The rendered DSN fixes
@@ -211,6 +250,8 @@ CLOUD SQL
   or the user in the same upgrade and the roll happens automatically - but do
   that because it suits your operations, not as a workaround.
 {{- end }}
+{{- end }}
+{{- if eq .Values.database.driver "postgres" }}
 
   THE CONNECTION BUDGET, AND THE PART OF IT WE HAVE NOT MEASURED.
 
@@ -379,6 +420,18 @@ CONFIGURATION
   actually uses. Setting it to iam while your DSN carries a password gets you a
   proxy authenticating one way and a hub the other, and the failure arrives at
   the first connection rather than at install.
+
+  conduit.internalTls.* (except conduit.internalTls.serverName, which is refused
+  below) is also live under config.existingSecret when enabled (explicitly with
+  conduit.internalTls.enabled: true, or under auto at replicaCount > 1 once you
+  supply a TLS Secret or CSI configuration): the chart mounts the TLS volumes,
+  sets POD_IP and exposes the relay-tls container port. Your own settings.yaml
+  must mirror the server.hub.conduit.internal_* keys to match:
+    internal_listen: 0.0.0.0:<port>
+    internal_tls_cert_file: /etc/scion/relay-tls/tls.crt
+    internal_tls_key_file: /etc/scion/relay-tls/tls.key
+    internal_tls_ca_file: /etc/scion/relay-tls-ca/ca.crt (or /etc/scion/relay-tls/ca.crt in CSI mode)
+    internal_tls_server_name: <SAN carried by your TLS certificate>
 
   These also write to settings.yaml and are missing on purpose: they fail the
   render outright when set alongside config.existingSecret, so they cannot go

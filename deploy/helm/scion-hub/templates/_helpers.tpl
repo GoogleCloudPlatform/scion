@@ -2593,6 +2593,13 @@ the same runtimes.kubernetes.namespace.
 {{- define "scion-hub.existingSecretTransfers" -}}
   auth.mode                          ->  server.auth.mode
   auth.mode                          ->  server.auth.proxy.provider
+  conduit.internalTls.csi.enabled    ->  server.hub.conduit.internal_tls_ca_file
+  conduit.internalTls.enabled        ->  server.hub.conduit.internal_listen
+  conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_ca_file
+  conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_cert_file
+  conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_key_file
+  conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_server_name
+  conduit.internalTls.port           ->  server.hub.conduit.internal_listen
   database.connMaxIdleTime           ->  server.database.conn_max_idle_time
   database.connMaxLifetime           ->  server.database.conn_max_lifetime
   database.maxIdleConns              ->  server.database.max_idle_conns
@@ -2618,7 +2625,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, conduit.internalTls.csi.enabled, conduit.internalTls.csi.secretProviderClassName, conduit.internalTls.csi.certSecret, conduit.internalTls.csi.keySecret, conduit.internalTls.csi.caSecret, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.serverName, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2647,13 +2654,14 @@ than from a second hand-written copy in NOTES.txt. hack/verify.sh checks that
 define against the leaves its values walk observed being refused BY NAME, so a
 leaf added here and not there - or there and not here - goes red.
 
-Two settings values are missing from the list on purpose and are covered anyway.
-storage.provider and database.driver have non-empty defaults, so neither can be
-refused on truthiness - but the only other value each can take (gcs, postgres)
-is one the chart already requires storage.bucket alongside, so any render that
-moves either of them is refused for the bucket. hack/verify.sh proves that by
-mutation rather than by argument; if a later phase makes either reachable
-without a bucket, that check goes red rather than the pair going quiet.
+Two settings values are missing from the list on purpose. storage.provider and
+database.driver have non-empty defaults (local, sqlite), so neither can be
+refused on truthiness - and when the chart renders settings.yaml, moving either
+to gcs or postgres requires storage.bucket alongside, so hack/verify.sh covers
+both via PROBE_REFUSED_BY_COMPANION on the bucket refusal. Under
+config.existingSecret, operators targeting non-Cloud-SQL Postgres may set
+database.driver: postgres with cloudsql.enabled: false (and no storage.bucket),
+supplying server.database.driver and server.database.url in their own Secret.
 
 MUST be called from a template that always renders. Calling it only from
 scion-hub.settings does not work, and does not look broken: the settings
@@ -2712,8 +2720,9 @@ operator's own file to write, and NOTES.txt says that rather than this pretendin
 to refuse it.
 
 The three below all have an empty default, which is what makes them refusable on
-truthiness. database.driver does not, and is covered by the storage.bucket
-companion instead; that pair is explained above.
+truthiness. database.driver defaults to sqlite; its behaviour under
+config.existingSecret (and why hack/verify.sh covers it via storage.bucket) is
+explained above.
 */}}
 {{- if .Values.database.name }}{{- $inline = append $inline "database.name" }}{{- end }}
 {{- if .Values.database.user }}{{- $inline = append $inline "database.user" }}{{- end }}
@@ -2782,20 +2791,19 @@ subpathRoot; change both together.
 {{- if ne (trim (toString ($conduitInline.relayMode | default "in_process"))) "in_process" }}{{- $inline = append $inline "conduit.relayMode" }}{{- end }}
 {{- if ne (trim (toString ($conduitInline.peerAuth | default "auto"))) "auto" }}{{- $inline = append $inline "conduit.peerAuth" }}{{- end }}
 {{- if toString ($conduitInline.peerSecret | default "") }}{{- $inline = append $inline "conduit.peerSecret" }}{{- end }}
+{{- /*
+conduit.internalTls.* (enabled, port, existingSecret, caSecret, caKey,
+allowUnverifiedImage, csi.*) are LIVE under config.existingSecret: they drive
+the Deployment's TLS Secret / CSI volumes, POD_IP, relay-tls containerPort,
+SecretProviderClass and image version check, which operators supplying their own
+settings.yaml (for example for non-Cloud-SQL Postgres) have no other way to
+mount. Their settings.yaml half is documented in existingSecretTransfers and
+NOTES.txt. conduit.internalTls.serverName is the one leaf that reaches ONLY
+settings.yaml (server.hub.conduit.internal_tls_server_name) and touches no
+manifest, so it stays refused here.
+*/}}
 {{- $relayInline := $conduitInline.internalTls | default (dict) }}
-{{- if eq (toString $relayInline.enabled) "true" }}{{- $inline = append $inline "conduit.internalTls.enabled" }}{{- end }}
-{{- if ne (int ($relayInline.port | default 9443)) 9443 }}{{- $inline = append $inline "conduit.internalTls.port" }}{{- end }}
-{{- range $f := list "existingSecret" "caSecret" }}
-{{- if trim (toString (index $relayInline $f | default "")) }}{{- $inline = append $inline (printf "conduit.internalTls.%s" $f) }}{{- end }}
-{{- end }}
-{{- if ne (trim (toString ($relayInline.caKey | default "ca.crt"))) "ca.crt" }}{{- $inline = append $inline "conduit.internalTls.caKey" }}{{- end }}
 {{- if trim (toString ($relayInline.serverName | default "")) }}{{- $inline = append $inline "conduit.internalTls.serverName" }}{{- end }}
-{{- if eq (toString ($relayInline.allowUnverifiedImage | default false)) "true" }}{{- $inline = append $inline "conduit.internalTls.allowUnverifiedImage" }}{{- end }}
-{{- $relayCsiInline := $relayInline.csi | default (dict) }}
-{{- if eq (toString ($relayCsiInline.enabled | default false)) "true" }}{{- $inline = append $inline "conduit.internalTls.csi.enabled" }}{{- end }}
-{{- range $f := list "secretProviderClassName" "certSecret" "keySecret" "caSecret" }}
-{{- if trim (toString (index $relayCsiInline $f | default "")) }}{{- $inline = append $inline (printf "conduit.internalTls.csi.%s" $f) }}{{- end }}
-{{- end }}
 {{- $rInline := .Values.relay | default (dict) }}
 {{- $rEnabledStr := toString (ternary "auto" $rInline.enabled (eq (toString $rInline.enabled) "<nil>")) }}
 {{- if ne $rEnabledStr "auto" }}{{- $inline = append $inline "relay.enabled" }}{{- end }}
@@ -4111,7 +4119,7 @@ driver they chose is what demands the proxy. This layer is also the one an
 operator reaches with --skip-schema-validation.
 */ -}}
 {{- if not .Values.cloudsql.enabled -}}
-{{- fail "database.driver is postgres but cloudsql.enabled is false. This chart reaches Postgres only through the Cloud SQL Auth Proxy: it renders server.database.url with the host fixed at 127.0.0.1 and the proxy is what listens there, so with the proxy off the hub would start and then fail every query with connection refused. There is no database.host key and this is deliberate - a direct-to-Postgres path needs its own TLS, credential and network-policy story, and none of it is written. Set cloudsql.enabled: true with cloudsql.instanceConnectionName, or set database.driver: sqlite." -}}
+{{- fail "database.driver is postgres but cloudsql.enabled is false. This chart reaches Postgres only through the Cloud SQL Auth Proxy: it renders server.database.url with the host fixed at 127.0.0.1 and the proxy is what listens there, so with the proxy off the hub would start and then fail every query with connection refused. There is no database.host key and this is deliberate - a direct-to-Postgres path needs its own TLS, credential and network-policy story, and none of it is written. Set cloudsql.enabled: true with cloudsql.instanceConnectionName, supply your own settings.yaml with server.database.url via config.existingSecret (which works alongside conduit.internalTls for multi-replica relay TLS), or set database.driver: sqlite." -}}
 {{- end -}}
 {{- $user := include "scion-hub.databaseUser" . | include "scion-hub.pctEncodeUserinfo" -}}
 {{- $cred := $user -}}
@@ -4825,8 +4833,13 @@ restart.
 {{- /*
 enabled is true, false or "auto" (the default). "auto" turns the relay hop on
 when replicaCount is above one: those replicas reach each other's relays, and
-the hop must be TLS. It stays off under config.existingSecret, where the
-operator's own file decides.
+the hop must be TLS. Under config.existingSecret the operator's own file
+decides, so "auto" stays off at replicaCount > 1 unless the operator supplies
+conduit.internalTls wiring values (existingSecret, caSecret, caKey, port,
+allowUnverifiedImage, or csi.*), in which case it turns on so the TLS volumes,
+POD_IP and relay-tls port are rendered (or incomplete wiring fails loudly)
+rather than silently ignored. Explicit enabled: true always turns the wiring
+on, including under config.existingSecret at any replicaCount.
 */}}
 {{- $mode := toString (ternary "auto" $c.enabled (eq (toString $c.enabled) "<nil>")) }}
 {{- if not (has $mode (list "true" "false" "auto")) }}
@@ -4838,7 +4851,8 @@ operator's own file decides.
 {{- $relayVals := .Values.relay | default (dict) }}
 {{- $relayEnStr := toString (ternary "auto" $relayVals.enabled (eq (toString $relayVals.enabled) "<nil>")) }}
 {{- $relayActive := or (eq $relayEnStr "true") (and (eq $relayEnStr "auto") (eq $relayMode "external")) }}
-{{- $on := or (eq $mode "true") (and (eq $mode "auto") (or (gt (int .Values.replicaCount) 1) (eq $relayMode "external") $relayActive) (not .Values.config.existingSecret)) }}
+{{- $esTlsConfigured := or (ne $secret "") (ne $caSecret "") (ne $caKey "ca.crt") (ne $port 9443) $allowUnverified $csiOn (ne $csiCert "") (ne $csiKey "") (ne $csiCa "") (and (not $peerCsiOn) (ne $csiSpcName "")) }}
+{{- $on := or (eq $mode "true") (and (eq $mode "auto") (or (and (not .Values.config.existingSecret) (or (gt (int .Values.replicaCount) 1) (eq $relayMode "external") $relayActive)) (and .Values.config.existingSecret (gt (int .Values.replicaCount) 1) $esTlsConfigured))) }}
 {{- if not $on }}
 {{- $inert := list }}
 {{- if $secret }}{{- $inert = append $inert "conduit.internalTls.existingSecret" }}{{- end }}

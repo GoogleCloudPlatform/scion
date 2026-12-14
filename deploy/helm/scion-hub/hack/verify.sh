@@ -2277,7 +2277,7 @@ declare -A PROBE_MUTATION=(
   # than the minimum hub release for relay TLS, and the default tag is the
   # chart's appVersion.
   [conduit.internalTls.enabled]='--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.enabled=true'
-  [conduit.internalTls.existingSecret]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.existingSecret=probe-relay'
+  [conduit.internalTls.existingSecret]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.existingSecret=probe-relay-2'
   [conduit.internalTls.port]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.port=9555'
   [conduit.internalTls.caSecret]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.caSecret=probe-relay-ca'
   [conduit.internalTls.caKey]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.caKey=probe-ca.pem'
@@ -2417,6 +2417,30 @@ declare -A PROBE_MUTATION=(
   [relay.database.maxIdleConns]="${_RELAY_PROBE_PRE}|--set|relay.database.maxIdleConns=8"
   [relay.database.connMaxLifetime]="${_RELAY_PROBE_PRE}|--set-string|relay.database.connMaxLifetime=15m"
   [relay.database.connMaxIdleTime]="${_RELAY_PROBE_PRE}|--set-string|relay.database.connMaxIdleTime=9m"
+)
+
+# Per-leaf baseline overrides for leaves whose PROBE_MUTATION turns on a feature
+# (conduit.internalTls) that is allowed under config.existingSecret and writes
+# its own settings keys. Comparing against the feature-enabled baseline instead
+# of the global off baseline isolates what THIS leaf itself moved, so manifest-
+# only leaves (existingSecret, caSecret, caKey, allowUnverifiedImage, csi.*
+# secret references) are not falsely credited with conduit.internalTls.enabled's
+# five settings keys, and conduit.internalTls.port / csi.enabled report only the
+# single settings key each actually moves.
+_TLS_PROBE_BASE='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000'
+_TLS_CSI_PROBE_BASE='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.csi.enabled=true|--set-string|conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest|--set-string|conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest'
+declare -A PROBE_BASELINE=(
+  [conduit.internalTls.existingSecret]="${_TLS_PROBE_BASE}"
+  [conduit.internalTls.port]="${_TLS_PROBE_BASE}"
+  [conduit.internalTls.caSecret]="${_TLS_PROBE_BASE}"
+  [conduit.internalTls.caKey]="${_TLS_PROBE_BASE}"
+  [conduit.internalTls.serverName]="${_TLS_PROBE_BASE}"
+  [conduit.internalTls.allowUnverifiedImage]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set-string|image.tag=nightly-20261029'
+  [conduit.internalTls.csi.enabled]="${_TLS_PROBE_BASE}"
+  [conduit.internalTls.csi.secretProviderClassName]="${_TLS_CSI_PROBE_BASE}"
+  [conduit.internalTls.csi.certSecret]="${_TLS_CSI_PROBE_BASE}"
+  [conduit.internalTls.csi.keySecret]="${_TLS_CSI_PROBE_BASE}"
+  [conduit.internalTls.csi.caSecret]="${_TLS_CSI_PROBE_BASE}"
 )
 
 # A COMPLETE OAUTH WEB CREDENTIAL, IN THE PROBE'S BASELINE AND NOT IN BASE.
@@ -2726,6 +2750,21 @@ else
     fi
     IFS='|' read -r -a mutation <<<"$spec"
 
+    _base_settings="$WORK/probe-base.settings"
+    _base_other="$WORK/probe-base.other"
+    _b_spec="${PROBE_BASELINE[$leaf]:-}"
+    if [[ -n "$_b_spec" ]]; then
+      IFS='|' read -r -a _b_args <<<"$_b_spec"
+      if ! probe_render "${_b_args[@]}" >"$WORK/probe-leaf-base.yaml"; then
+        probe_err=$((probe_err + 1)); probe_err_names+=" $leaf(baseline)"
+        continue
+      fi
+      probe_settings "$WORK/probe-leaf-base.yaml" >"$WORK/probe-leaf-base.settings" || true
+      probe_other "$WORK/probe-leaf-base.yaml" >"$WORK/probe-leaf-base.other"
+      _base_settings="$WORK/probe-leaf-base.settings"
+      _base_other="$WORK/probe-leaf-base.other"
+    fi
+
     if ! probe_render "${mutation[@]}" >"$WORK/probe-mut.yaml"; then
       probe_err=$((probe_err + 1)); probe_err_names+=" $leaf"
       continue
@@ -2734,8 +2773,8 @@ else
     probe_other "$WORK/probe-mut.yaml" >"$WORK/probe-mut.other"
 
     moved_settings=0 moved_other=0
-    cmp -s "$WORK/probe-base.settings" "$WORK/probe-mut.settings" || moved_settings=1
-    cmp -s "$WORK/probe-base.other" "$WORK/probe-mut.other" || moved_other=1
+    cmp -s "$_base_settings" "$WORK/probe-mut.settings" || moved_settings=1
+    cmp -s "$_base_other" "$WORK/probe-mut.other" || moved_other=1
 
     if [[ $moved_settings -eq 0 && $moved_other -eq 0 ]]; then
       probe_quiet=$((probe_quiet + 1)); probe_quiet_names+=" $leaf"
@@ -2787,7 +2826,7 @@ else
     fi
 
     # Not refused, so it must be documented - with the key it actually moved.
-    for key in $(diff "$WORK/probe-base.settings" "$WORK/probe-mut.settings" \
+    for key in $(diff "$_base_settings" "$WORK/probe-mut.settings" \
                    | sed -n 's/^[<>] \([^=]*\)=.*/\1/p' | sort -u); do
       printf '%s %s\n' "$leaf" "$key" >>"$WORK/probe-observed.txt"
     done

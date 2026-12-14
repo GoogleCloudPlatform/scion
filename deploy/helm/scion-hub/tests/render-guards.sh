@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=381   # 376 (prior) + 5 (S3 storage provider render + HA guards).
+EXPECTED_TOTAL=396   # 381 (prior) + 15 (conduit.internalTls under config.existingSecret, non-Cloud-SQL Postgres, and NOTES.txt Cloud SQL + existingSecret guards).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -1017,10 +1017,213 @@ reject "plaintext non-loopback internal_listen through config.extra" "which is n
   --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443"}}}}'
 reject "internalTls with config.extra conduit listener" "also sets server.hub.conduit.internal_listen" "${RT_ON[@]}" \
   --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9555"}}}}'
-reject "internalTls with config.existingSecret" "inline settings values (conduit.internalTls.enabled" \
-  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned "${RT_ON[@]}"
-reject "internalTls allowUnverifiedImage with config.existingSecret" "inline settings values (conduit.internalTls.allowUnverifiedImage)" \
-  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned --set conduit.internalTls.allowUnverifiedImage=true
+# config.existingSecret with non-Cloud-SQL Postgres and conduit.internalTls
+# (#7317): operators supplying their own settings.yaml (for example for an
+# in-cluster or external self-managed Postgres without Cloud SQL Auth Proxy)
+# must still be able to mount the relay TLS Secret/CSI volumes and open the
+# relay-tls port, while conduit.internalTls.serverName stays refused as
+# settings-only and database.driver=postgres without cloudsql.enabled stays
+# refused when the chart renders settings.yaml.
+ES_BASE=(--set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned)
+accept "internalTls enabled with config.existingSecret and non-Cloud-SQL postgres" \
+  "${ES_BASE[@]}" --set database.driver=postgres --set cloudsql.enabled=false --set replicaCount=2 \
+  "${RT_ON[@]}" --set conduit.internalTls.caSecret=rg-relay-ca --set conduit.internalTls.port=9555
+executed=$((executed + 1))
+_rt_es="$(render "${ES_BASE[@]}" --set database.driver=postgres --set cloudsql.enabled=false --set replicaCount=2 \
+  "${RT_ON[@]}" --set conduit.internalTls.caSecret=rg-relay-ca --set conduit.internalTls.port=9555)"
+_rt_es_fail=""
+for _want in \
+  '    scion.io/relay-tls-image-check: unverified' \
+  '                  fieldPath: status.podIP' \
+  '              containerPort: 9555' \
+  '              mountPath: "/etc/scion/relay-tls"' \
+  '              mountPath: "/etc/scion/relay-tls-ca"' \
+  '            secretName: operator-owned' \
+  '            secretName: rg-relay-cert' \
+  '            secretName: rg-relay-ca'; do
+  printf '%s\n' "$_rt_es" | grep -qxF -- "$_want" || _rt_es_fail="${_rt_es_fail} [missing: ${_want# *}]"
+done
+printf '%s\n' "$_rt_es" | grep -qF 'templates/secret-settings.yaml' && _rt_es_fail="${_rt_es_fail} [rendered secret-settings.yaml]"
+printf '%s\n' "$_rt_es" | grep -qF 'cloud-sql-proxy' && _rt_es_fail="${_rt_es_fail} [rendered cloud-sql-proxy]"
+if [ -z "$_rt_es_fail" ] && printf '%s\n' "$_rt_es" | grep -q '^kind: Deployment$'; then
+  echo "ok    config.existingSecret + non-Cloud-SQL postgres + internalTls mounts TLS/CA Secrets, POD_IP and custom port with no secret-settings or cloud-sql-proxy"
+else
+  echo "FAIL  config.existingSecret + internalTls shape:${_rt_es_fail:- no Deployment rendered}"
+  failed=$((failed + 1))
+fi
+unset _rt_es _rt_es_fail _want
+
+accept "internalTls auto at two replicas with existingSecret under config.existingSecret" \
+  "${ES_BASE[@]}" --set replicaCount=2 \
+  --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+executed=$((executed + 1))
+_rt_es_auto="$(render "${ES_BASE[@]}" --set replicaCount=2 \
+  --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000)"
+_rt_es_auto_fail=""
+for _want in \
+  '                  fieldPath: status.podIP' \
+  '              containerPort: 9443' \
+  '              mountPath: "/etc/scion/relay-tls"' \
+  '            secretName: rg-relay-cert'; do
+  printf '%s\n' "$_rt_es_auto" | grep -qxF -- "$_want" || _rt_es_auto_fail="${_rt_es_auto_fail} [missing: ${_want# *}]"
+done
+if [ -z "$_rt_es_auto_fail" ] && printf '%s\n' "$_rt_es_auto" | grep -q '^kind: Deployment$'; then
+  echo "ok    config.existingSecret + replicaCount=2 + internalTls auto with existingSecret wires TLS mounts, POD_IP and port 9443"
+else
+  echo "FAIL  config.existingSecret + internalTls auto shape:${_rt_es_auto_fail:- no Deployment rendered}"
+  failed=$((failed + 1))
+fi
+unset _rt_es_auto _rt_es_auto_fail _want
+
+executed=$((executed + 1))
+_rt_es_none="$(render "${ES_BASE[@]}" --set replicaCount=2 2>&1)"
+if printf '%s\n' "$_rt_es_none" | grep -q '^kind: Deployment$' && ! printf '%s\n' "$_rt_es_none" | grep -qE 'relay-tls|status\.podIP'; then
+  echo "ok    config.existingSecret + replicaCount=2 without internalTls values renders cleanly with no relay-tls wiring"
+else
+  echo "FAIL  config.existingSecret + replicaCount=2 without internalTls unexpectedly failed or rendered relay-tls wiring"
+  failed=$((failed + 1))
+fi
+unset _rt_es_none
+
+accept "internalTls CSI mode with config.existingSecret" \
+  "${ES_BASE[@]}" --set conduit.internalTls.enabled=true \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --set conduit.internalTls.csi.enabled=true \
+  --set-string conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest \
+  --set-string conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest
+reject "internalTls serverName with config.existingSecret" "inline settings values (conduit.internalTls.serverName)" \
+  "${ES_BASE[@]}" "${RT_ON[@]}" --set conduit.internalTls.serverName=custom-relay.default.svc
+reject "internalTls enabled without existingSecret under config.existingSecret" "requires conduit.internalTls.existingSecret" \
+  "${ES_BASE[@]}" --set conduit.internalTls.enabled=true
+reject "internalTls existingSecret while disabled under config.existingSecret" "set while the relay hop is off (conduit.internalTls.enabled is false" \
+  "${ES_BASE[@]}" --set conduit.internalTls.enabled=false --set conduit.internalTls.existingSecret=rg-relay-cert
+reject "internalTls port without existingSecret at two replicas under config.existingSecret" "Set conduit.internalTls.existingSecret" \
+  "${ES_BASE[@]}" --set replicaCount=2 --set conduit.internalTls.port=9555
+reject "internalTls allowUnverifiedImage without existingSecret at two replicas under config.existingSecret" "Set conduit.internalTls.existingSecret" \
+  "${ES_BASE[@]}" --set replicaCount=2 --set conduit.internalTls.allowUnverifiedImage=true
+reject "internalTls csi.secretProviderClassName without existingSecret at two replicas under config.existingSecret" "Set conduit.internalTls.existingSecret" \
+  "${ES_BASE[@]}" --set replicaCount=2 --set conduit.internalTls.csi.secretProviderClassName=custom-conduit-csi
+
+# Portable schema checks matching both xeipuuv/gojsonschema (Helm <=3.17) and
+# santhosh-tekuri/jsonschema (Helm >=3.22).
+executed=$((executed + 1))
+if _pg_no_cs="$(render --set database.driver=postgres --set cloudsql.enabled=false "${GCS[@]}" \
+  --set database.auth=iam --set database.name=scion --set serviceAccount.gcpServiceAccount=hub@my-project.iam.gserviceaccount.com)"; then
+  echo "FAIL  database.driver=postgres with cloudsql.enabled=false without config.existingSecret (schema): render succeeded unexpectedly"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_pg_no_cs" | grep -qE 'cloudsql\.enabled does not match: true|/cloudsql/enabled.*value must be true'; then
+  echo "ok    rejected: database.driver=postgres with cloudsql.enabled=false without config.existingSecret (schema)"
+else
+  echo "FAIL  database.driver=postgres with cloudsql.enabled=false without config.existingSecret (schema): wrong error"
+  printf '%s\n' "$_pg_no_cs" | head -8 | sed 's/^/        | /'
+  failed=$((failed + 1))
+fi
+unset _pg_no_cs
+
+executed=$((executed + 1))
+if _pg_es_no_auth="$(render "${ES_BASE[@]}" --set database.driver=postgres --set cloudsql.enabled=true \
+  --set cloudsql.instanceConnectionName=my-project:us-central1:db-1)"; then
+  echo "FAIL  config.existingSecret + postgres + cloudsql.enabled=true without database.auth (schema): render succeeded unexpectedly"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_pg_es_no_auth" | grep -qE "auth is required|missing property 'auth'"; then
+  echo "ok    rejected: config.existingSecret + postgres + cloudsql.enabled=true without database.auth (schema)"
+else
+  echo "FAIL  config.existingSecret + postgres + cloudsql.enabled=true without database.auth (schema): wrong error"
+  printf '%s\n' "$_pg_es_no_auth" | head -8 | sed 's/^/        | /'
+  failed=$((failed + 1))
+fi
+unset _pg_es_no_auth
+
+reject "database.driver=postgres with cloudsql.enabled=false without config.existingSecret (template names config.existingSecret)" "config.existingSecret" \
+  --skip-schema-validation --set database.driver=postgres --set cloudsql.enabled=false "${GCS[@]}" \
+  --set database.auth=iam --set database.name=scion --set serviceAccount.gcpServiceAccount=hub@my-project.iam.gserviceaccount.com
+
+executed=$((executed + 1))
+_rt_es_ntmp="$(mktemp -d)"
+if [ -n "$_rt_es_ntmp" ] && cp -r "$CHART" "$_rt_es_ntmp/c" && {
+  printf '{{- define "rg-es-notes-body" -}}\n'
+  cat "$CHART/templates/NOTES.txt"
+  printf '{{- end -}}\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: notes-probe\ndata:\n  notes: |\n{{ include "rg-es-notes-body" . | indent 4 }}\n'
+} >"$_rt_es_ntmp/c/templates/zz-notes-probe.yaml"; then
+  _rt_es_nfail=""
+  if ! _rt_es_notes="$("$HELM" template t "$_rt_es_ntmp/c" "${BASE[@]}" "${ES_BASE[@]}" "${RT_ON[@]}" \
+      --show-only templates/zz-notes-probe.yaml 2>&1)"; then
+    _rt_es_nfail=" [render failed]"
+  else
+    for _nwant in \
+      'conduit.internalTls.enabled        ->  server.hub.conduit.internal_listen' \
+      'conduit.internalTls.port           ->  server.hub.conduit.internal_listen' \
+      'conduit.internalTls.csi.enabled    ->  server.hub.conduit.internal_tls_ca_file' \
+      'internal_tls_cert_file: /etc/scion/relay-tls/tls.crt' \
+      'conduit.internalTls.serverName'; do
+      printf '%s\n' "$_rt_es_notes" | grep -qF -- "$_nwant" || _rt_es_nfail="${_rt_es_nfail} [missing: $_nwant]"
+    done
+    printf '%s\n' "$_rt_es_notes" | grep -qF 'conduit.internalTls.existingSecret,' && _rt_es_nfail="${_rt_es_nfail} [existingSecret still listed as refused]"
+  fi
+  if [ -z "$_rt_es_nfail" ]; then
+    echo "ok    NOTES.txt under config.existingSecret lists conduit.internalTls transfer keys, mount paths, and refuses only serverName"
+  else
+    echo "FAIL  NOTES.txt under config.existingSecret:${_rt_es_nfail}"
+    failed=$((failed + 1))
+  fi
+else
+  echo "FAIL  NOTES.txt under config.existingSecret: probe setup failed"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+if [ -n "$_rt_es_ntmp" ] && [ -f "$_rt_es_ntmp/c/templates/zz-notes-probe.yaml" ]; then
+  _cs_es_nfail=""
+  _cs_es_iam=""
+  _cs_es_pw=""
+  _cs_es_nocs=""
+  if ! _cs_es_iam="$("$HELM" template t "$_rt_es_ntmp/c" "${BASE[@]}" "${ES_BASE[@]}" \
+      --set database.driver=postgres --set database.auth=iam --set cloudsql.enabled=true \
+      --set cloudsql.instanceConnectionName=my-project:us-central1:db-1 \
+      --set serviceAccount.gcpServiceAccount=hub@my-project.iam.gserviceaccount.com \
+      --show-only templates/zz-notes-probe.yaml 2>&1)"; then
+    _cs_es_nfail="${_cs_es_nfail} [iam render failed]"
+  else
+    printf '%s\n' "$_cs_es_iam" | grep -qF 'roles/cloudsql.client' || _cs_es_nfail="${_cs_es_nfail} [iam missing cloudsql.client]"
+    printf '%s\n' "$_cs_es_iam" | grep -qF 'roles/cloudsql.instanceUser' || _cs_es_nfail="${_cs_es_nfail} [iam missing cloudsql.instanceUser]"
+    printf '%s\n' "$_cs_es_iam" | grep -qF 'gcloud sql databases create  --instance=' && _cs_es_nfail="${_cs_es_nfail} [iam emitted blank database name]"
+    printf '%s\n' "$_cs_es_iam" | grep -qF 'ON DATABASE ""' && _cs_es_nfail="${_cs_es_nfail} [iam emitted empty GRANT database]"
+  fi
+  if ! _cs_es_pw="$("$HELM" template t "$_rt_es_ntmp/c" "${BASE[@]}" "${ES_BASE[@]}" \
+      --set database.driver=postgres --set database.auth=password --set cloudsql.enabled=true \
+      --set cloudsql.instanceConnectionName=my-project:us-central1:db-1 \
+      --set serviceAccount.gcpServiceAccount=hub@my-project.iam.gserviceaccount.com \
+      --show-only templates/zz-notes-probe.yaml 2>&1)"; then
+    _cs_es_nfail="${_cs_es_nfail} [password render failed]"
+  else
+    printf '%s\n' "$_cs_es_pw" | grep -qF 'roles/cloudsql.client' || _cs_es_nfail="${_cs_es_nfail} [password missing cloudsql.client]"
+    printf '%s\n' "$_cs_es_pw" | grep -qF 'ROTATING THE PASSWORD REQUIRES ONE MANUAL STEP' && _cs_es_nfail="${_cs_es_nfail} [password printed chart-managed password rotation section]"
+    printf '%s\n' "$_cs_es_pw" | grep -qF 'ON DATABASE ""' && _cs_es_nfail="${_cs_es_nfail} [password emitted empty GRANT database]"
+  fi
+  if ! _cs_es_nocs="$("$HELM" template t "$_rt_es_ntmp/c" "${BASE[@]}" "${ES_BASE[@]}" \
+      --set database.driver=postgres --set cloudsql.enabled=false \
+      --show-only templates/zz-notes-probe.yaml 2>&1)"; then
+    _cs_es_nfail="${_cs_es_nfail} [cloudsql=false render failed]"
+  else
+    printf '%s\n' "$_cs_es_nocs" | grep -qF 'CLOUD SQL' && _cs_es_nfail="${_cs_es_nfail} [cloudsql=false printed CLOUD SQL section]"
+  fi
+  if [ -z "$_cs_es_nfail" ]; then
+    echo "ok    NOTES.txt renders cleanly for config.existingSecret + postgres (cloudsql iam, cloudsql password, and cloudsql disabled)"
+  else
+    echo "FAIL  NOTES.txt config.existingSecret + postgres:${_cs_es_nfail}"
+    failed=$((failed + 1))
+  fi
+else
+  echo "FAIL  NOTES.txt config.existingSecret + postgres: probe setup failed"
+  failed=$((failed + 1))
+fi
+rm -rf "$_rt_es_ntmp" >/dev/null 2>&1 || true
+unset _rt_es_ntmp _rt_es_notes _rt_es_nfail _nwant _cs_es_nfail _cs_es_iam _cs_es_pw _cs_es_nocs ES_BASE
 reject "cert without key on a non-loopback listener through config.extra" "internal_tls_cert_file and internal_tls_key_file are not both set" \
   --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt"}}}}'
 reject "cert without key on a loopback listener through config.extra" "must be set together" \

@@ -251,11 +251,16 @@ also fails `helm template`. Under `auth.mode: proxy`, an HA deployment needs
 
 ### Database: Cloud SQL through the proxy sidecar
 
-The chart reaches Postgres only through the Cloud SQL Auth Proxy, so
-`database.driver: postgres` requires `cloudsql.enabled: true` and
-`cloudsql.instanceConnectionName` (`project:region:instance`). The hub connects
-to the proxy on `127.0.0.1`. The chart builds the connection URL from the values
-below. There is no value for setting it directly.
+When the chart renders `settings.yaml`, it reaches Postgres only through the
+Cloud SQL Auth Proxy, so `database.driver: postgres` requires
+`cloudsql.enabled: true` and `cloudsql.instanceConnectionName`
+(`project:region:instance`). The hub connects to the proxy on `127.0.0.1`. The
+chart builds the connection URL from the values below; there is no
+`database.host` value. To connect to a non-Cloud-SQL PostgreSQL instance (such
+as an in-cluster or external self-managed Postgres), supply your own
+`settings.yaml` carrying `server.database.driver: postgres` and
+`server.database.url` via `config.existingSecret` with
+`database.driver: postgres` and `cloudsql.enabled: false`.
 
 - `database.auth` is required, and there is no default:
   - `iam`: the proxy authenticates as the pod's Google service account, and the
@@ -439,9 +444,12 @@ These are the chart's selector labels, and the chart's tests pin them. Labels in
 `conduit.internalTls` wires the conduit relay's internal hop between hub nodes
 over native TLS. `enabled` is `true`, `false` or `auto` (the default). `auto`
 turns it on when `replicaCount` is above one, and the render then requires
-`existingSecret`; at one replica, or under `config.existingSecret`, the chart
-renders no relay listener. Set `enabled: false` to keep a multi-replica release
-without it. When it is on, the chart:
+`existingSecret` (or `csi.enabled: true`); at one replica it renders no relay
+listener. Under `config.existingSecret`, `auto` stays off at `replicaCount > 1`
+unless you supply `conduit.internalTls` wiring values (such as `existingSecret`
+or `csi.*`), and explicit `enabled: true` always renders the TLS mounts,
+`POD_IP`, and `relay-tls` container port. Set `enabled: false` to keep a
+multi-replica release without it. When it is on, the chart:
 
 - renders `server.hub.conduit.internal_listen` on `0.0.0.0:<port>` (default
   `9443`) with `internal_tls_cert_file`, `internal_tls_key_file`,
@@ -524,9 +532,16 @@ or set `conduit.internalTls.enabled: false` first (for a listener set through
 `config.extra`, remove it or bind it to loopback).
 
 A relay listener that is not bound to loopback and has no TLS fails the render,
-including one set through `config.extra`. `conduit.internalTls` is refused
-together with `config.existingSecret`; put the same keys in your own settings
-file instead.
+including one set through `config.extra`. `conduit.internalTls` wiring
+(`enabled`, `port`, `existingSecret`, `caSecret`, `caKey`,
+`allowUnverifiedImage`, and `csi.*`) is supported alongside
+`config.existingSecret` so operators bringing their own `settings.yaml` (for
+example for non-Cloud-SQL Postgres) can mount the TLS volumes, set `POD_IP`,
+and open the `relay-tls` port; only `conduit.internalTls.serverName` is refused
+because it writes only `settings.yaml`. In that mode, mirror
+`server.hub.conduit.internal_listen`, `internal_tls_cert_file`,
+`internal_tls_key_file`, `internal_tls_ca_file`, and
+`internal_tls_server_name` in your own `settings.yaml`.
 
 ### Separate Conduit Relays and PodDisruptionBudgets
 
@@ -702,8 +717,11 @@ refuse to render, with a message naming the value, in cases including:
 - no session secret, or both `auth.sessionSecret` and `auth.existingSecret`;
 - both `image.tag` and `image.digest`;
 - an HA deployment whose settings the hub's preflight would refuse (see above);
-- `database.driver: postgres` without `cloudsql.enabled`, or without
-  `database.auth`;
+- `database.driver: postgres` without `cloudsql.enabled` (when the chart
+  renders `settings.yaml`; use `config.existingSecret` with
+  `cloudsql.enabled: false` for non-Cloud-SQL Postgres), or without
+  `database.auth` (when `cloudsql.enabled: true` or when the chart renders
+  `settings.yaml`);
 - credential-like literals in `hub.args`, `hub.extraEnv` values, pod
   annotations, pod labels, or scheduling values. Deliver credentials through
   `valueFrom.secretKeyRef` instead;

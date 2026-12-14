@@ -467,6 +467,13 @@ config:
   #
   #   auth.mode                          ->  server.auth.mode
   #   auth.mode                          ->  server.auth.proxy.provider
+  #   conduit.internalTls.csi.enabled    ->  server.hub.conduit.internal_tls_ca_file
+  #   conduit.internalTls.enabled        ->  server.hub.conduit.internal_listen
+  #   conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_ca_file
+  #   conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_cert_file
+  #   conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_key_file
+  #   conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_server_name
+  #   conduit.internalTls.port           ->  server.hub.conduit.internal_listen
   #   database.connMaxIdleTime           ->  server.database.conn_max_idle_time
   #   database.connMaxLifetime           ->  server.database.conn_max_lifetime
   #   database.maxIdleConns              ->  server.database.max_idle_conns
@@ -479,20 +486,22 @@ config:
   #   runtime.listAllNamespaces          ->  runtimes.kubernetes.list_all_namespaces
   #   runtime.namespace                  ->  runtimes.kubernetes.namespace
   #
-  # hub.hubId, hub.terminationGracePeriodSeconds, rbac.agentNamespace,
-  # runtime.namespace and runtime.listAllNamespaces are the awkward ones,
-  # because they keep HALF their effect: they still name the pod annotation,
-  # set the pod terminationGracePeriodSeconds, and shape the RBAC the chart
-  # grants. Only their settings half disappears, so the failure is a hub whose
-  # Deployment or RBAC and whose configuration disagree about its grace period
-  # or which namespace it works in - and note that two different values above
-  # write the same settings key.
+  # conduit.internalTls.{enabled,port,csi.enabled}, hub.hubId,
+  # hub.terminationGracePeriodSeconds, rbac.agentNamespace, runtime.namespace
+  # and runtime.listAllNamespaces are the awkward ones, because they keep HALF
+  # their effect: they still mount the relay TLS volumes and expose the
+  # relay-tls port, name the pod annotation, set the pod
+  # terminationGracePeriodSeconds, and shape the RBAC the chart grants. Only
+  # their settings half disappears, so the failure is a hub whose Deployment or
+  # RBAC and whose configuration disagree about its TLS mounts, grace period or
+  # which namespace it works in - and note that two different values above write
+  # the same settings key.
   #
   # The list is generated from the chart, not maintained by hand: hack/verify.sh
   # mutates every value in this file, renders, and requires each one that only
   # moves the settings document to appear here with the key it actually moved.
   # If you are reading this in a fork whose chart has drifted, run that script
-  # rather than trusting these twelve lines. The same list is printed on install by
+  # rather than trusting these lines. The same list is printed on install by
   # NOTES.txt, from a single definition in templates/_helpers.tpl.
   #
   # Not listed, because they refuse rather than go quiet: config.extra,
@@ -500,10 +509,13 @@ config:
   # secrets.backend and the secrets.gcpsm values, the database name, user and
   # password, the OAuth web client credentials, auth.proxy.iap.audience, the
   # three auth.transport values, runtime.gke set to anything but true, the
-  # workspaceStorage.nfs values, the conduit settings values and the relay
-  # settings values fail the render when set together with this
-  # (NOTES.txt prints the exact list). Your file carries runtimes.kubernetes.gke
-  # and any server.project_storage itself, and the chart mounts no share.
+  # workspaceStorage.nfs values, conduit.internalTls.serverName, the remaining
+  # conduit settings values and the relay settings values fail the render when
+  # set together with this (NOTES.txt prints the exact list). Your file carries
+  # runtimes.kubernetes.gke, server.hub.conduit.internal_* and any
+  # server.project_storage itself, and the chart mounts no NFS share (while
+  # conduit.internalTls.* other than serverName stays live to mount TLS
+  # volumes and expose the relay-tls port).
   # auth.proxy.provider is not on either list: its only legal value is its
   # default, so there is nothing an operator could set that goes quiet.
   # auth.mode carries it instead - under proxy mode the chart writes
@@ -880,12 +892,20 @@ workspaceStorage:
 #
 # enabled is true, false or "auto". "auto" (the default) turns it on when
 # replicaCount is above one, and then existingSecret is required; at one
-# replica, or under config.existingSecret, it renders no relay listener. When on,
-# the chart renders server.hub.conduit.internal_listen on 0.0.0.0:<port> with
-# the internal_tls_* files, mounts the certificate Secret and the CA, declares
-# the port on the pod (never on the Service), and sets POD_IP, from which the
-# hub advertises https://POD_IP:<port> to the other nodes. The relay itself runs
-# only with the hub.conduit experiment on.
+# replica it renders no relay listener. Under config.existingSecret, "auto"
+# stays off at replicaCount > 1 unless you supply conduit.internalTls wiring
+# values (existingSecret, caSecret, caKey, port or csi.*), and explicit
+# enabled: true always renders the TLS mounts, POD_IP and relay-tls port so
+# operators supplying their own settings.yaml (for example for non-Cloud-SQL
+# Postgres) can still wire multi-replica relay TLS; conduit.internalTls.serverName
+# remains refused under config.existingSecret because it only writes
+# settings.yaml. When on, the chart renders server.hub.conduit.internal_listen
+# on 0.0.0.0:<port> with the internal_tls_* files (unless config.existingSecret
+# is set, in which case your own settings.yaml must carry them), mounts the
+# certificate Secret and the CA, declares the port on the pod (never on the
+# Service), and sets POD_IP, from which the hub advertises https://POD_IP:<port>
+# to the other nodes. The relay itself runs only with the hub.conduit experiment
+# on.
 #
 # A non-loopback relay listener without TLS is refused at render, whether it
 # comes from here or from config.extra.
@@ -897,8 +917,7 @@ workspaceStorage:
 # digest, or a tag that is not a version (for example latest), cannot be
 # checked and is refused unless conduit.internalTls.allowUnverifiedImage is
 # true; when allowed, NOTES.txt warns and the Deployment is annotated
-# scion.io/relay-tls-image-check: unverified. Refused together with
-# config.existingSecret, where your own settings file carries these keys.
+# scion.io/relay-tls-image-check: unverified.
 conduit:
   # Conduit relay topology: in_process (the default; each hub replica runs its
   # own relay) or external (hubs run no relay; separate relay pods run
