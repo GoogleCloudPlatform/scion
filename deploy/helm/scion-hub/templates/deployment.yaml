@@ -77,6 +77,7 @@ only case this assertion has anything to say about. The Deployment always
 renders, so the check always runs.
 */}}
 {{- include "scion-hub.assertConfigSource" . }}
+{{- $extDb := include "scion-hub.databaseExternalSecret" . | fromYaml }}
 {{- /*
 Same reason, different guard. scion-hub.agentNamespace refuses a disagreeing
 rbac.agentNamespace / runtime.namespace pair, and every one of its other callers
@@ -401,6 +402,13 @@ spec:
                 secretKeyRef:
                   name: {{ $s3Cfg.existingSecret }}
                   key: {{ $s3Cfg.secretAccessKeyKey | default "AWS_SECRET_ACCESS_KEY" }}
+            {{- end }}
+            {{- if $extDb }}
+            - name: SCION_SERVER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $extDb.name | quote }}
+                  key: {{ $extDb.key | quote }}
             {{- end }}
             {{- /*
             The namespace the hub is running in, which it reads to decide where

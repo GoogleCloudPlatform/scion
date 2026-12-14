@@ -500,7 +500,11 @@
         {
           "if": {
             "properties": { "driver": { "const": "postgres" } },
-            "required": ["driver"]
+            "required": ["driver"],
+            "not": {
+              "properties": { "existingSecret": { "minLength": 1 } },
+              "required": ["existingSecret"]
+            }
           },
           "then": {
             "required": ["auth", "name"],
@@ -510,7 +514,35 @@
                 "description": "MINLENGTH, NOT MERELY REQUIRED. values.yaml ships name as the empty string, so the key is always present and \"required\" alone is satisfied by it - the check would pass on exactly the input it exists to reject. The same applies to user and password below."
               }
             },
-            "description": "REQUIRED WITH NO DEFAULT, and only where it is consequential. database.auth selects between IAM and password authentication, and neither is the default: the design made the default contingent on a live IAM verification against Cloud SQL, that verification has not been run (no cluster; 403 on the service account, recorded in VALIDATION.md), and an unverified default renders identically to a verified one. Requiring it only under postgres is deliberate - sqlite has no authentication mode, so forcing a choice there would be a meaningless choice, and a meaningless required key trains operators to set required keys without reading them."
+            "description": "REQUIRED WITH NO DEFAULT for Cloud SQL Postgres (when database.existingSecret is not set), and only where it is consequential. database.auth selects between IAM and password authentication, and neither is the default: the design made the default contingent on a live IAM verification against Cloud SQL, that verification has not been run (no cluster; 403 on the service account, recorded in VALIDATION.md), and an unverified default renders identically to a verified one. Requiring it only under postgres is deliberate - sqlite has no authentication mode, so forcing a choice there would be a meaningless choice, and a meaningless required key trains operators to set required keys without reading them."
+          }
+        },
+        {
+          "if": {
+            "properties": { "existingSecret": { "minLength": 1 } },
+            "required": ["existingSecret"]
+          },
+          "then": {
+            "not": { "required": ["auth"] },
+            "properties": {
+              "name": { "maxLength": 0 },
+              "user": { "maxLength": 0 },
+              "password": { "maxLength": 0 }
+            },
+            "description": "database.existingSecret supplies the complete PostgreSQL DSN via SCION_SERVER_DATABASE_URL secretKeyRef, so Cloud SQL DSN fields (database.auth, database.name, database.user, database.password) would be silently inert and are refused."
+          }
+        },
+        {
+          "if": {
+            "properties": { "existingSecretKey": { "minLength": 1 } },
+            "required": ["existingSecretKey"]
+          },
+          "then": {
+            "required": ["existingSecret"],
+            "properties": {
+              "existingSecret": { "minLength": 1 }
+            },
+            "description": "database.existingSecretKey requires database.existingSecret."
           }
         },
         {
@@ -557,11 +589,11 @@
         "auth": {
           "type": "string",
           "enum": ["iam", "password"],
-          "description": "REQUIRED under driver postgres, with NO DEFAULT. iam authenticates as the pod's Google service account and the DSN carries no password; password renders a Postgres role and password into the settings Secret. The absence of a default is the decision, not an oversight: the IAM path is unverified rather than known-good, defaulting to password when IAM would have worked is a silent security regression nothing would surface, and a withheld default can be added later without breaking any install while a wrong default cannot be removed without breaking every install."
+          "description": "REQUIRED under driver postgres when using Cloud SQL (cloudsql.enabled: true / database.existingSecret unset), with NO DEFAULT. iam authenticates as the pod's Google service account and the DSN carries no password; password renders a Postgres role and password into the settings Secret. The absence of a default is the decision, not an oversight: the IAM path is unverified rather than known-good, defaulting to password when IAM would have worked is a silent security regression nothing would surface, and a withheld default can be added later without breaking any install while a wrong default cannot be removed without breaking every install."
         },
         "name": {
           "type": "string",
-          "description": "The Postgres database name. Required under driver postgres."
+          "description": "The Postgres database name. Required under driver postgres when using Cloud SQL (cloudsql.enabled: true / database.existingSecret unset)."
         },
         "user": {
           "type": "string",
@@ -569,7 +601,20 @@
         },
         "password": {
           "type": "string",
-          "description": "Only under auth password, and only ever inside the settings Secret - it is interpolated into server.database.url in the rendered settings.yaml and reaches no ConfigMap, annotation or argv. Use config.existingSecret to keep it out of Helm values entirely."
+          "description": "Only under auth password, and only ever inside the settings Secret - it is interpolated into server.database.url in the rendered settings.yaml and reaches no ConfigMap, annotation or argv. Use database.existingSecret (external Postgres) or config.existingSecret to keep credentials out of Helm values entirely."
+        },
+        "existingSecret": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(|[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$",
+          "description": "Name of an existing Kubernetes Secret holding a full PostgreSQL DSN for non-Cloud-SQL external or in-cluster PostgreSQL (cloudsql.enabled: false). Injected as SCION_SERVER_DATABASE_URL via secretKeyRef. Mutually exclusive with cloudsql.enabled: true, cloudsql.instanceConnectionName, and Cloud SQL DSN fields (database.auth, database.name, database.user, database.password)."
+        },
+        "existingSecretKey": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(|[-._a-zA-Z0-9]+)$",
+          "not": { "enum": [".", ".."] },
+          "description": "Key inside database.existingSecret holding the PostgreSQL DSN. Defaults to SCION_SERVER_DATABASE_URL; refused when database.existingSecret is empty."
         },
         "relayRole": {
           "type": "string",
@@ -1098,6 +1143,33 @@
         "database": {
           "type": "object",
           "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": { "existingSecretKey": { "minLength": 1 } },
+                "required": ["existingSecretKey"]
+              },
+              "then": {
+                "required": ["existingSecret"],
+                "properties": {
+                  "existingSecret": { "minLength": 1 }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": { "existingSecret": { "minLength": 1 } },
+                "required": ["existingSecret"]
+              },
+              "then": {
+                "properties": {
+                  "auth": { "const": "" },
+                  "user": { "maxLength": 0 },
+                  "password": { "maxLength": 0 }
+                }
+              }
+            }
+          ],
           "properties": {
             "auth": {
               "type": "string",
@@ -1105,6 +1177,17 @@
             },
             "user": {"type": "string"},
             "password": {"type": "string"},
+            "existingSecret": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^(|[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$"
+            },
+            "existingSecretKey": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^(|[-._a-zA-Z0-9]+)$",
+              "not": { "enum": [".", ".."] }
+            },
             "maxOpenConns": {"type": "integer", "minimum": 2},
             "maxIdleConns": {"type": "integer", "minimum": 0},
             "connMaxLifetime": {
@@ -1122,7 +1205,7 @@
   },
   "allOf": [
     {
-      "description": "postgres requires the Cloud SQL proxy. The derived DSN points at 127.0.0.1, because that is where the proxy listens; with cloudsql.enabled false there is nothing on that port and the hub dials a closed loopback socket, which surfaces as a connection refused that names no cause. Connecting to a Postgres somewhere other than through the proxy is deliberately NOT offered rather than offered untested - this chart has never been run against one, and a database.host value nobody has exercised is a claim the chart cannot support. Adding it later is additive and breaks no existing install; shipping it wrong is not removable.",
+      "description": "postgres requires either the Cloud SQL Auth Proxy (cloudsql.enabled: true) or an external/in-cluster PostgreSQL DSN Secret (cloudsql.enabled: false with database.existingSecret). With cloudsql.enabled: false and no database.existingSecret, there is no database connection URL at all.",
       "if": {
         "properties": {
           "database": {
@@ -1138,15 +1221,171 @@
         }
       },
       "then": {
+        "anyOf": [
+          {
+            "properties": {
+              "cloudsql": {
+                "properties": {
+                  "enabled": {"const": true}
+                },
+                "required": ["enabled"]
+              }
+            },
+            "required": ["cloudsql"]
+          },
+          {
+            "properties": {
+              "cloudsql": {
+                "properties": {
+                  "enabled": {"const": false}
+                },
+                "required": ["enabled"]
+              },
+              "database": {
+                "properties": {
+                  "existingSecret": {"minLength": 1}
+                },
+                "required": ["existingSecret"]
+              }
+            },
+            "required": ["cloudsql", "database"]
+          }
+        ]
+      }
+    },
+    {
+      "description": "database.existingSecret and cloudsql.enabled are mutually exclusive: choose either a direct PostgreSQL DSN Secret or the Cloud SQL Auth Proxy sidecar, and refuse inert Cloud SQL instanceConnectionName / relay Cloud SQL DSN fields.",
+      "if": {
+        "properties": {
+          "database": {
+            "properties": {
+              "existingSecret": {"minLength": 1}
+            },
+            "required": ["existingSecret"]
+          }
+        },
+        "required": ["database"]
+      },
+      "then": {
         "properties": {
           "cloudsql": {
             "properties": {
-              "enabled": {"const": true}
+              "enabled": {"const": false},
+              "instanceConnectionName": {"maxLength": 0}
+            },
+            "required": ["enabled"]
+          },
+          "relay": {
+            "properties": {
+              "database": {
+                "properties": {
+                  "auth": {"const": ""},
+                  "user": {"maxLength": 0},
+                  "password": {"maxLength": 0}
+                }
+              }
+            }
+          }
+        },
+        "required": ["cloudsql"]
+      }
+    },
+    {
+      "description": "database.existingSecret requires database.driver: postgres when the chart renders settings.yaml (skipped under config.existingSecret, where the operator's own settings.yaml selects the driver).",
+      "if": {
+        "properties": {
+          "database": {
+            "properties": {
+              "existingSecret": {"minLength": 1}
+            },
+            "required": ["existingSecret"]
+          },
+          "config": {
+            "properties": {
+              "existingSecret": {"const": ""}
+            },
+            "required": ["existingSecret"]
+          }
+        },
+        "required": ["database", "config"]
+      },
+      "then": {
+        "properties": {
+          "database": {
+            "properties": {
+              "driver": {"const": "postgres"}
+            },
+            "required": ["driver"]
+          }
+        },
+        "required": ["database"]
+      }
+    },
+    {
+      "description": "relay.database.existingSecret and cloudsql.enabled are mutually exclusive, and cloudsql.instanceConnectionName is inert alongside it.",
+      "if": {
+        "properties": {
+          "relay": {
+            "properties": {
+              "database": {
+                "properties": {
+                  "existingSecret": {"minLength": 1}
+                },
+                "required": ["existingSecret"]
+              }
+            },
+            "required": ["database"]
+          }
+        },
+        "required": ["relay"]
+      },
+      "then": {
+        "properties": {
+          "cloudsql": {
+            "properties": {
+              "enabled": {"const": false},
+              "instanceConnectionName": {"maxLength": 0}
             },
             "required": ["enabled"]
           }
         },
         "required": ["cloudsql"]
+      }
+    },
+    {
+      "description": "relay.database.existingSecret requires database.driver: postgres when the chart renders settings.yaml.",
+      "if": {
+        "properties": {
+          "relay": {
+            "properties": {
+              "database": {
+                "properties": {
+                  "existingSecret": {"minLength": 1}
+                },
+                "required": ["existingSecret"]
+              }
+            },
+            "required": ["database"]
+          },
+          "config": {
+            "properties": {
+              "existingSecret": {"const": ""}
+            },
+            "required": ["existingSecret"]
+          }
+        },
+        "required": ["relay", "config"]
+      },
+      "then": {
+        "properties": {
+          "database": {
+            "properties": {
+              "driver": {"const": "postgres"}
+            },
+            "required": ["driver"]
+          }
+        },
+        "required": ["database"]
       }
     },
     {

@@ -42,6 +42,7 @@ limitations under the License.
 {{- $peerChecksum := trim (toString (.Values.peerSecret.checksum | default "")) }}
 {{- $otelEndpoint := trim (toString (.Values.observability.otelEndpoint | default "")) }}
 {{- $preStopSecs := int (include "scion-relay.preStopSleepSeconds" .) }}
+{{- $extDb := include "scion-relay.databaseExternalSecret" . | fromYaml }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -115,7 +116,7 @@ spec:
           volumeMounts:
             - name: scion-home
               mountPath: /scion-home
-        {{- if .Values.cloudsql.nativeSidecar }}
+        {{- if and .Values.cloudsql.enabled .Values.cloudsql.nativeSidecar }}
         {{- include "scion-relay.cloudsqlProxyContainer" . | nindent 8 }}
           restartPolicy: Always
         {{- end }}
@@ -133,6 +134,13 @@ spec:
                 secretKeyRef:
                   name: {{ include "scion-relay.peerSecretName" . }}
                   key: {{ .Values.peerSecret.key | default "SCION_SERVER_HUB_CONDUIT_PEERSECRET" }}
+            {{- if $extDb }}
+            - name: SCION_SERVER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $extDb.name | quote }}
+                  key: {{ $extDb.key | quote }}
+            {{- end }}
             {{- if $otelEndpoint }}
             - name: SCION_OTEL_ENDPOINT
               value: {{ $otelEndpoint | quote }}
@@ -233,7 +241,7 @@ spec:
               readOnly: true
             {{- end }}
             {{- end }}
-        {{- if not .Values.cloudsql.nativeSidecar }}
+        {{- if and .Values.cloudsql.enabled (not .Values.cloudsql.nativeSidecar) }}
         {{- include "scion-relay.cloudsqlProxyContainer" . | nindent 8 }}
         {{- end }}
       volumes:

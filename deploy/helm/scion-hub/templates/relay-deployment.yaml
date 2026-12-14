@@ -35,10 +35,14 @@ limitations under the License.
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" ($r.affinity | default dict) "source" "relay.affinity") }}
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" ($r.topologySpreadConstraints | default list) "source" "relay.topologySpreadConstraints") }}
 {{- include "scion-hub.assertRelayExtraEnv" . }}
+{{- if not .Values.config.existingSecret }}
+{{- $_ := include "scion-hub.relayDatabaseExternalSecret" . }}
+{{- end }}
 {{- if eq (include "scion-hub.relayEnabled" .) "true" }}
 {{- $hubId := include "scion-hub.hubId" . }}
 {{- $conduitCfg := include "scion-hub.conduitConfig" . | fromYaml }}
 {{- $relayTls := include "scion-hub.relayTls" . | fromYaml }}
+{{- $relayExtDb := include "scion-hub.relayDatabaseExternalSecret" . | fromYaml }}
 {{- if not $relayTls }}
 {{- fail "separate Conduit Relay pods require conduit.internalTls (enabled with conduit.internalTls.existingSecret)." }}
 {{- end }}
@@ -147,6 +151,13 @@ spec:
                 secretKeyRef:
                   name: {{ $conduitCfg.existingPeerSecret }}
                   key: {{ $conduitCfg.existingPeerSecretKey }}
+            {{- end }}
+            {{- if $relayExtDb }}
+            - name: SCION_SERVER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $relayExtDb.name | quote }}
+                  key: {{ $relayExtDb.key | quote }}
             {{- end }}
             {{- $userPodName := false }}
             {{- $userPodIP := false }}

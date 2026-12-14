@@ -384,8 +384,23 @@ Core render guards for scion-relay (design.md §3.2).
 {{- if ne (toString .Values.database.driver) "postgres" -}}
 {{- fail (printf "database.driver is %s; scion-relay requires database.driver: postgres." (include "scion-relay.diagValue" .Values.database.driver)) -}}
 {{- end -}}
-{{- if not .Values.cloudsql.enabled -}}
-{{- fail "cloudsql.enabled must be true: scion-relay connects to Cloud SQL PostgreSQL via the cloud-sql-proxy sidecar." -}}
+{{- $dbSecret := toString (.Values.database.existingSecret | default "") -}}
+{{- $dbSecretKey := toString (.Values.database.existingSecretKey | default "") -}}
+{{- $dbSecretNameRe := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" -}}
+{{- if and $dbSecretKey (not $dbSecret) -}}
+{{- fail "database.existingSecretKey is set but database.existingSecret is not; set database.existingSecret too, or remove database.existingSecretKey." -}}
+{{- end -}}
+{{- if $dbSecret -}}
+{{- if or (gt (len $dbSecret) 253) (not (regexMatch $dbSecretNameRe $dbSecret)) -}}
+{{- fail (printf "database.existingSecret is %s; it must be a valid Kubernetes Secret name (RFC 1123 subdomain, max 253 chars)." (include "scion-relay.diagValue" $dbSecret)) -}}
+{{- end -}}
+{{- if and $dbSecretKey (or (gt (len $dbSecretKey) 253) (eq $dbSecretKey ".") (eq $dbSecretKey "..") (not (regexMatch "^[-._a-zA-Z0-9]+$" $dbSecretKey))) -}}
+{{- fail (printf "database.existingSecretKey is %s; it must be a Secret data key such as SCION_SERVER_DATABASE_URL (max 253 chars, not '.' or '..')." (include "scion-relay.diagValue" $dbSecretKey)) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.cloudsql.enabled -}}
+{{- if $dbSecret -}}
+{{- fail "database.existingSecret and cloudsql.enabled are mutually exclusive; set cloudsql.enabled: false for external/in-cluster PostgreSQL, or omit database.existingSecret when using the Cloud SQL Auth Proxy." -}}
 {{- end -}}
 {{- if not (trim (toString (.Values.cloudsql.instanceConnectionName | default ""))) -}}
 {{- fail "cloudsql.instanceConnectionName is required when cloudsql.enabled is true." -}}
@@ -403,6 +418,21 @@ Core render guards for scion-relay (design.md §3.2).
 {{- end -}}
 {{- if and (eq $auth "password") (eq $pw "") -}}
 {{- fail "database.password is required when database.auth is \"password\"." -}}
+{{- end -}}
+{{- else -}}
+{{- if not $dbSecret -}}
+{{- fail "cloudsql.enabled is false without database.existingSecret: set database.existingSecret to a Kubernetes Secret holding the PostgreSQL DSN (injected as SCION_SERVER_DATABASE_URL), or set cloudsql.enabled: true to connect via the Cloud SQL Auth Proxy." -}}
+{{- end -}}
+{{- $inertDb := list -}}
+{{- if trim (toString (.Values.cloudsql.instanceConnectionName | default "")) -}}{{- $inertDb = append $inertDb "cloudsql.instanceConnectionName" -}}{{- end -}}
+{{- $inertAuth := trim (toString (.Values.database.auth | default "")) -}}
+{{- if and $inertAuth (ne $inertAuth "password") -}}{{- $inertDb = append $inertDb "database.auth" -}}{{- end -}}
+{{- if trim (toString (.Values.database.name | default "")) -}}{{- $inertDb = append $inertDb "database.name" -}}{{- end -}}
+{{- if trim (toString (.Values.database.user | default "")) -}}{{- $inertDb = append $inertDb "database.user" -}}{{- end -}}
+{{- if toString (.Values.database.password | default "") -}}{{- $inertDb = append $inertDb "database.password" -}}{{- end -}}
+{{- if $inertDb -}}
+{{- fail (printf "database.existingSecret is set together with Cloud SQL DSN fields (%s), which would be silently discarded; remove them when using database.existingSecret." (join ", " $inertDb)) -}}
+{{- end -}}
 {{- end -}}
 {{- $grace := int .Values.shutdownGraceSeconds -}}
 {{- $tgps := int .Values.terminationGracePeriodSeconds -}}
@@ -429,9 +459,11 @@ Core render guards for scion-relay (design.md §3.2).
 {{- define "scion-relay.assertPorts" -}}
 {{- $ports := list
     (dict "n" (int .Values.port) "name" "port")
-    (dict "n" (int .Values.internalTls.port) "name" "internalTls.port")
-    (dict "n" (int .Values.cloudsql.port) "name" "cloudsql.port")
-    (dict "n" (int .Values.cloudsql.healthCheckPort) "name" "cloudsql.healthCheckPort") -}}
+    (dict "n" (int .Values.internalTls.port) "name" "internalTls.port") -}}
+{{- if .Values.cloudsql.enabled -}}
+{{- $ports = append $ports (dict "n" (int .Values.cloudsql.port) "name" "cloudsql.port") -}}
+{{- $ports = append $ports (dict "n" (int .Values.cloudsql.healthCheckPort) "name" "cloudsql.healthCheckPort") -}}
+{{- end -}}
 {{- $seen := dict -}}
 {{- range $p := $ports -}}
 {{- $k := printf "p%d" $p.n -}}
@@ -492,6 +524,15 @@ Core render guards for scion-relay (design.md §3.2).
 {{- end -}}
 {{- else -}}
 {{- fail "database.user is required when database.auth is \"password\"." -}}
+{{- end -}}
+{{- end }}
+
+{{/* External PostgreSQL Secret ref when cloudsql.enabled is false. */}}
+{{- define "scion-relay.databaseExternalSecret" -}}
+{{- $secret := toString (.Values.database.existingSecret | default "") -}}
+{{- if $secret -}}
+{{- $key := toString (.Values.database.existingSecretKey | default "") -}}
+{{- toYaml (dict "name" $secret "key" (default "SCION_SERVER_DATABASE_URL" $key)) -}}
 {{- end -}}
 {{- end }}
 
@@ -633,14 +674,16 @@ Core render guards for scion-relay (design.md §3.2).
 {{- if $gcpProject -}}
 {{- $hubOut = set $hubOut "gcp_project_id" $gcpProject -}}
 {{- end -}}
-{{- $dbUrl := ternary (include "scion-relay.databaseUrlRedacted" $root) (include "scion-relay.databaseUrl" $root) $redact -}}
 {{- $database := dict
     "driver" $root.Values.database.driver
-    "url" $dbUrl
     "max_open_conns" (int $root.Values.database.maxOpenConns)
     "max_idle_conns" (int $root.Values.database.maxIdleConns)
     "conn_max_lifetime" $root.Values.database.connMaxLifetime
     "conn_max_idle_time" $root.Values.database.connMaxIdleTime -}}
+{{- if $root.Values.cloudsql.enabled -}}
+{{- $dbUrl := ternary (include "scion-relay.databaseUrlRedacted" $root) (include "scion-relay.databaseUrl" $root) $redact -}}
+{{- $database = set $database "url" $dbUrl -}}
+{{- end -}}
 {{- $trusted := list -}}
 {{- range $cidr := ($root.Values.trustedProxies | default list) -}}
 {{- $trusted = append $trusted (trim (toString $cidr)) -}}

@@ -103,19 +103,25 @@ observability:
   gcpProjectId: ""
   otelEndpoint: ""
 
-# PostgreSQL database configuration (always via cloud-sql-proxy sidecar).
+# PostgreSQL database configuration. By default connects via the cloud-sql-proxy
+# sidecar (cloudsql.enabled: true). For external or in-cluster PostgreSQL, set
+# cloudsql.enabled: false and set database.existingSecret to a Kubernetes Secret
+# holding the full PostgreSQL DSN (injected as SCION_SERVER_DATABASE_URL).
 database:
   driver: postgres
   auth: password
   name: ""
   user: ""
   password: ""
+  existingSecret: ""
+  existingSecretKey: ""
   maxOpenConns: 10
   maxIdleConns: 5
   connMaxLifetime: 30m
   connMaxIdleTime: 5m
 
-# Cloud SQL Auth Proxy sidecar (required for postgres).
+# Cloud SQL Auth Proxy sidecar (default true; set false with
+# database.existingSecret for external/in-cluster PostgreSQL).
 cloudsql:
   enabled: true
   instanceConnectionName: ""
