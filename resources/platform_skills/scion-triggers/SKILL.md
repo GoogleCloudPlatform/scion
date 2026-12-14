@@ -162,6 +162,7 @@ When a `dispatch_agent` trigger creates you:
   `(trigger, sink, outcome, reason)` per fixed UTC hour bucket (fires reaped
   after a Hub crash or cancelled by coalescing do not notify).
 - **Auto-pause on repeated errors:** A trigger the Hub paused with status reason `repeated_errors` had 5 consecutive `failed` or `refused` fire outcomes within 60 minutes; fix the cause, then resume it (resume clears the count). You can only resume a trigger you hold; for a trigger held by another principal, ask its owner to fix and resume it.
+- **Why nothing fired (no-match trace):** When a received event matches no trigger, `scion trigger event get <event-id>` (and `noMatch` on `GET /api/v1/projects/{id}/trigger-events/{eventId}`) shows a content-free "Why nothing fired" summary of up to 5 evaluated candidate triggers—their ID, evaluated revision, rejection reason, and first failing rule element—retained for 7 days and sampled beyond 60 summaries per 10 minutes per source. In agent mode, candidates are filtered to triggers you can read, with any others counted in `hiddenCount`.
 - **Limits — maximum event age (`--max-event-age`):** `exec` and
   `dispatch_agent` fires older than the bound (measured from Hub receipt time;
   **10 minutes** by default, matching the schedule staleness window) are
