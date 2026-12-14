@@ -326,6 +326,34 @@ describe('onboarding registry step: pre-fill', () => {
     expect(p.input).toBe('old.example/scion');
     expect(p.fromNodeEnv).toBe(false);
   });
+
+  it('uses hub imageRegistrySuggestion when provided, including empty for nightly', () => {
+    expect(
+      registryPrefill({
+        imageRegistrySource: 'default',
+        imageRegistrySaveable: '',
+        imageRegistrySuggestion: 'registry.example/stable',
+      }).input
+    ).toBe('registry.example/stable');
+
+    expect(
+      registryPrefill({
+        imageRegistrySource: 'default',
+        imageRegistrySaveable: '',
+        imageRegistrySuggestion: '',
+      }).input
+    ).toBe('');
+
+    // Saveable configured value still takes precedence over suggestion.
+    expect(
+      registryPrefill({
+        imageRegistry: 'saved.example/scion',
+        imageRegistrySource: 'hub_db',
+        imageRegistrySaveable: 'saved.example/scion',
+        imageRegistrySuggestion: 'registry.example/stable',
+      }).input
+    ).toBe('saved.example/scion');
+  });
 });
 
 describe('onboarding registry step: preview image tag', () => {

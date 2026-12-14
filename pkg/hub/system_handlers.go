@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 )
 
 // --- 2.1: System Check (Doctor) ---
@@ -541,6 +542,11 @@ type OnboardingStatus struct {
 	// save: the saved hub value, else the settings-file value, never a node
 	// env (ptone/scion#3916).
 	ImageRegistrySaveable string `json:"imageRegistrySaveable,omitempty"`
+	// ImageRegistrySuggestion is the channel-aware default image registry
+	// suggested when no registry is configured (empty for channels without
+	// published public images, such as nightly). Always serialized so the
+	// frontend can distinguish an explicit empty suggestion from an older hub.
+	ImageRegistrySuggestion string `json:"imageRegistrySuggestion"`
 	// ImageTag is the effective hub-scope image tag applied to bundled
 	// scion-* images (for example a release version like v0.4.0-preview.3),
 	// or empty when images keep their default :latest tag.
@@ -659,6 +665,7 @@ func (s *Server) computeOnboardingStatus(ctx context.Context) OnboardingStatus {
 	} else {
 		status.ImageRegistrySaveable = fileImageRegistryWithoutOps()
 	}
+	status.ImageRegistrySuggestion = config.DefaultImageRegistryForVersion(version.Version)
 	status.ImageTag = s.hubScopeImageTag()
 
 	// BuildAvailable: true only if the build script can be resolved

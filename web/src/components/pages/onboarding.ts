@@ -56,6 +56,8 @@ interface OnboardingStatus {
   imageRegistrySource?: string;
   /** The value the wizard may pre-fill and save; never a node env. */
   imageRegistrySaveable?: string;
+  /** Channel-aware default registry suggested by the hub when none is configured (empty for nightly). */
+  imageRegistrySuggestion?: string;
   /** Effective hub-scope image tag (e.g. release version), or omitted for :latest. */
   imageTag?: string;
   gitVersion?: string;
@@ -79,15 +81,19 @@ const DEFAULT_REGISTRY_SUGGESTION = 'ghcr.io/homebrew-scion';
 export function registryPrefill(
   status: Pick<
     OnboardingStatus,
-    'imageRegistry' | 'imageRegistrySource' | 'imageRegistrySaveable'
+    'imageRegistry' | 'imageRegistrySource' | 'imageRegistrySaveable' | 'imageRegistrySuggestion'
   > | null
 ): { effective: string; input: string; fromNodeEnv: boolean } {
   const effective = status?.imageRegistry ?? '';
   const reportsSaveable = status?.imageRegistrySource !== undefined;
   const saveable = reportsSaveable ? (status?.imageRegistrySaveable ?? '') : effective;
+  const suggestion =
+    status?.imageRegistrySuggestion !== undefined
+      ? status.imageRegistrySuggestion
+      : DEFAULT_REGISTRY_SUGGESTION;
   return {
     effective,
-    input: saveable || DEFAULT_REGISTRY_SUGGESTION,
+    input: saveable || suggestion,
     fromNodeEnv: status?.imageRegistrySource === 'node_env',
   };
 }

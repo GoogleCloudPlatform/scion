@@ -19,8 +19,53 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/version/update"
 	"github.com/knadh/koanf/v2"
 )
+
+// Default onboarding image registry suggestions per release channel
+// (ptone/scion#7707, Option D).
+const (
+	// DefaultPreviewImageRegistry is the public registry where preview and
+	// release-candidate container images are published.
+	DefaultPreviewImageRegistry = "ghcr.io/homebrew-scion"
+
+	// DefaultStableImageRegistry is the public registry where stable container
+	// images are published (Option A, GoogleCloudPlatform/scion#6947).
+	DefaultStableImageRegistry = "ghcr.io/homebrew-scion"
+
+	// DefaultDevImageRegistry is the registry suggested for development builds
+	// (empty, "dev", or non-release commit builds).
+	DefaultDevImageRegistry = "ghcr.io/homebrew-scion"
+)
+
+// DefaultImageRegistryForChannel returns the onboarding image registry
+// suggestion for a release channel as returned by update.DetectChannel
+// ("stable", "preview", "nightly", or "" for development builds).
+//
+// Official nightly releases do not publish container images, so "nightly"
+// returns "" (no default suggestion). Unknown non-empty channel names also
+// return "" so unrecognized channels never suggest a mismatched registry.
+func DefaultImageRegistryForChannel(channel string) string {
+	switch channel {
+	case "stable":
+		return DefaultStableImageRegistry
+	case "preview":
+		return DefaultPreviewImageRegistry
+	case "nightly":
+		return ""
+	case "":
+		return DefaultDevImageRegistry
+	default:
+		return ""
+	}
+}
+
+// DefaultImageRegistryForVersion returns the onboarding image registry
+// suggestion for the given binary version string (e.g. pkg/version.Version).
+func DefaultImageRegistryForVersion(binaryVersion string) string {
+	return DefaultImageRegistryForChannel(update.DetectChannel(binaryVersion))
+}
 
 // EnvImageRegistry is the node environment variable that overrides every
 // other image_registry source for the process that runs an agent
