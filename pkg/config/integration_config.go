@@ -572,7 +572,7 @@ func SetPluginDisabled(pluginName string, disabled bool) error {
 	defer lock.Unlock()
 
 	var raw map[string]interface{}
-	data, err := os.ReadFile(settingsPath)
+	data, err := readSettingsFileSafe(globalDir, settingsPath)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return fmt.Errorf("read settings file: %w", err)

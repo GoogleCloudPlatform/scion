@@ -696,6 +696,27 @@ server:
 	}
 }
 
+func TestSetPluginDisabled_MissingSettingsFile(t *testing.T) {
+	globalDir, _ := setupTestHome(t)
+
+	// No settings.yaml exists yet — SetPluginDisabled should create it cleanly.
+	if err := SetPluginDisabled("telegram", true); err != nil {
+		t.Fatalf("SetPluginDisabled(true) on missing file error: %v", err)
+	}
+
+	vs, err := LoadSingleFileVersioned(globalDir)
+	if err != nil {
+		t.Fatalf("LoadSingleFileVersioned() error: %v", err)
+	}
+	entry, ok := vs.Server.Plugins.Broker["telegram"]
+	if !ok {
+		t.Fatal("expected telegram plugin entry to be created in settings.yaml")
+	}
+	if !entry.Disabled {
+		t.Error("expected telegram entry.Disabled = true")
+	}
+}
+
 func TestIsSecretConfigKey(t *testing.T) {
 	for _, key := range []string{"bot_token", "webhook_secret", "public_key", "app_token", "signing_secret", "signing_key"} {
 		if !IsSecretConfigKey(key) {
