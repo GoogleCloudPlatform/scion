@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=441   # 430 (prior) + 11 (RBAC serviceaccounts & secretproviderclasses parity + guards).
+EXPECTED_TOTAL=442   # 430 (prior) + 12 (RBAC serviceaccounts & secretproviderclasses parity + guards).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2678,6 +2678,8 @@ unset _sd_def _sd_sc _sd_nfs _sd_extra_rt _sd_extra_prof _sd_override _sd_empty_
 
 
 echo "== RBAC serviceaccounts and secretproviderclasses parity =="
+reject "rbac.create not a boolean, template layer" "rbac.create is \"false\"; it must be a boolean" \
+  --skip-schema-validation --set-string rbac.create=false
 reject "rbac.createServiceAccounts not a boolean, schema layer" "Invalid type. Expected: boolean" \
   --set-string rbac.createServiceAccounts=true
 reject "rbac.createServiceAccounts not a boolean, template layer" "rbac.createServiceAccounts is \"true\"; it must be a boolean" \

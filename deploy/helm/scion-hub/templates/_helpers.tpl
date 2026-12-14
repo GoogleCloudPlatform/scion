@@ -627,11 +627,16 @@ runAsGroup: {{ int $sc.gid }}
 
 {{/*
 Validates RBAC values unconditionally, including when rbac.create is false so
-neither the template-layer boolean check nor the inert-flag refusal can be
+neither the template-layer boolean checks nor the inert-flag refusal can be
 silenced by disabling Role rendering.
 */}}
 {{- define "scion-hub.assertRbac" -}}
 {{- $rbac := .Values.rbac | default (dict) }}
+{{- if hasKey $rbac "create" }}
+{{- if not (kindIs "bool" $rbac.create) }}
+{{- fail (printf "rbac.create is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" $rbac.create)) }}
+{{- end }}
+{{- end }}
 {{- if hasKey $rbac "createServiceAccounts" }}
 {{- if not (kindIs "bool" $rbac.createServiceAccounts) }}
 {{- fail (printf "rbac.createServiceAccounts is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" $rbac.createServiceAccounts)) }}
