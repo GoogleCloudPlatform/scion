@@ -4584,7 +4584,10 @@ server.oauth.*.*.client_secret, server.oidc_login.client_secret, or
 server.hub.conduit.peer_secret). Dispatches malformed map/slice containers to
 redactAllLeavesInMap / redactSecretSlice (allLeaves: true) so individual scalar
 leaves are recorded for the value-substring backstop rather than YAML-serialized
-container lines, and replaces scalar values (including empty/null) directly.
+container lines, and replaces non-empty non-null scalar values directly. Empty
+or null scalar placeholders are left unredacted (matching redactSecretsInTree)
+so transitioning a credential from empty/null to a configured secret still
+rotates checksum/settings and rolls pods.
 */}}
 {{- define "scion-hub.redactExplicitField" -}}
 {{- $parent := .parent -}}
@@ -4602,13 +4605,14 @@ container lines, and replaces scalar values (including empty/null) directly.
 {{- include "scion-hub.redactSecretSlice" (dict "items" $rawVal "state" $state "redacted" $redacted "path" $path "out" $sliceOut "allLeaves" true) -}}
 {{- $_ := set $parent $key (get $sliceOut "value") -}}
 {{- $_ := set $seen (toJson $path) true -}}
-{{- else -}}
-{{- if not (kindIs "invalid" $rawVal) -}}
+{{- else if not (kindIs "invalid" $rawVal) -}}
+{{- $valStr := ternary $rawVal (trim (toYaml $rawVal)) (kindIs "string" $rawVal) -}}
+{{- if ne $valStr "" -}}
 {{- include "scion-hub.recordRedactedValue" (dict "value" $rawVal "state" $state) -}}
-{{- end -}}
 {{- $_ := set $parent $key $redacted -}}
 {{- $_ := set $seen (toJson $path) true -}}
 {{- $_ := set $state "marks" (add1 (int (get $state "marks"))) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

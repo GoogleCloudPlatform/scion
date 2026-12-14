@@ -73,7 +73,7 @@ BASE=("${BASE_NO_SECRET[@]}" --set auth.sessionSecret=chart-integrity-not-a-real
 # honest encoding of the hold, and bumping it would be the defeat gd-p0-dev
 # warned about. Lifting the hold is a two-line change: 26 -> 35 here, and
 # 107 -> 116 in run-all.sh, in one diff.
-EXPECTED_TOTAL=82
+EXPECTED_TOTAL=83
 
 # TOOL-PRESENCE ARM. A MISSING TOOLCHAIN MUST NOT BE REPORTED AS A BROKEN CHART.
 # Without this every helm invocation fails, every assertion fails, and the output
@@ -1443,6 +1443,45 @@ if [ "$(printf '%s\n' "$_e13_dtha" | grep -cE '^[0-9a-f]{64}$' || true)" -eq 1 ]
   pass "E13 telemetry.cloud.headers slice: rotating slice-valued headers leaves checksum/settings unchanged"
 else
   fail "E13 telemetry.cloud.headers slice: checksum/settings differed or failed (${_e13_dtha} vs ${_e13_dthb})"
+fi
+
+#    (h) Transitioning an explicit credential field from empty/null to a real
+#        secret MUST rotate checksum/settings so pods pick up the new secret.
+_e13_empty_sec="$(_e13_run_f 'config:
+  extra:
+    server:
+      oauth:
+        cli:
+          google:
+            client_id: cli-id-1
+            client_secret: ""')"
+_e13_null_sec="$(_e13_run_f 'config:
+  extra:
+    server:
+      oauth:
+        cli:
+          google:
+            client_id: cli-id-1
+            client_secret: null')"
+_e13_set_sec="$(_e13_run_f 'config:
+  extra:
+    server:
+      oauth:
+        cli:
+          google:
+            client_id: cli-id-1
+            client_secret: E13-TRANSITION-SECRET-01')"
+_e13_des="$(_e9_dig "$_e13_empty_sec")"; _e13_dns="$(_e9_dig "$_e13_null_sec")"; _e13_dss="$(_e9_dig "$_e13_set_sec")"
+if [ "$(printf '%s\n' "$_e13_des" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ] \
+   || [ "$(printf '%s\n' "$_e13_dns" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ] \
+   || [ "$(printf '%s\n' "$_e13_dss" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ]; then
+  echo "META-FAILURE: E13 empty/null-to-secret transition arms did not render 1 valid sha256 checksum/settings each." >&2
+  exit 2
+fi
+if [ "$_e13_des" != "$_e13_dss" ] && [ "$_e13_dns" != "$_e13_dss" ]; then
+  pass "E13 explicit empty/null transition: setting client_secret from empty or null rotates checksum/settings"
+else
+  fail "E13 explicit empty/null transition: checksum/settings stayed identical when moving from empty/null to secret (empty=${_e13_des} null=${_e13_dns} set=${_e13_dss})"
 fi
 
 # ---------------------------------------------------------------------------
