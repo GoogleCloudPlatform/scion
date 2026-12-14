@@ -71,7 +71,7 @@ var triggerPresetCmd = &cobra.Command{
 var triggerPresetListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List available trigger rule presets",
-	Long:  `List trigger rule presets registered on the Hub, optionally filtered by event source (for example --source github or --source jira).`,
+	Long:  `List trigger rule presets registered on the Hub, optionally filtered by event source (for example --source github, --source jira, --source chat, or --source agent_lifecycle).`,
 	RunE:  runTriggerPresetList,
 }
 
@@ -97,7 +97,12 @@ Examples:
   # Create a message trigger from a preset
   scion trigger preset apply github.command --name pr-review-cmd \
     --field command=review --field on=pull_request \
-    --agent lead --message "Handle /review command" --wake`,
+    --agent lead --message "Handle /review command" --wake
+
+  # Notify lead when a labeled agent stalls (agent_lifecycle preset)
+  scion trigger preset apply agent_lifecycle.agent_stalled --name worker-stalled \
+    --field label=team=triggers \
+    --agent lead --message 'Agent ${event.attributes.agent_slug?} (${event.attributes.agent_id}) stalled' --wake`,
 	Args: cobra.ExactArgs(1),
 	RunE: runTriggerPresetApply,
 }

@@ -133,6 +133,6 @@ func init() {
 	triggerValidateCmd.Flags().StringArrayVar(&triggerValidateTypes, "type", nil, "Event type pattern to match (repeatable; defaults to webhook.received for webhook source)")
 	triggerValidateCmd.Flags().StringArrayVar(&triggerValidateWhere, "where", nil, "Match rule expression in [<dialect>:]<expr> form (repeatable; evaluated in order)")
 	triggerValidateCmd.Flags().StringVar(&triggerValidateWhereFile, "where-file", "", "Path to JSON file containing an ordered array of {dialect, expr} match rules")
-	triggerValidateCmd.Flags().StringVar(&triggerValidateSourceKind, "source-kind", "", "Optional trigger source kind (webhook, github, chat)")
+	triggerValidateCmd.Flags().StringVar(&triggerValidateSourceKind, "source-kind", "", "Optional trigger source kind (webhook, github, chat, agent_lifecycle)")
 	triggerValidateCmd.Flags().StringVar(&triggerValidateFormat, "format", "text", "Output format: text or json")
 }

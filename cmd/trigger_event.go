@@ -479,7 +479,7 @@ func init() {
 	triggerEventCmd.AddCommand(triggerEventListCmd)
 	triggerEventCmd.AddCommand(triggerEventGetCmd)
 
-	triggerEventListCmd.Flags().StringVar(&triggerEventListSource, "source", "", "Filter by source kind (webhook or github)")
+	triggerEventListCmd.Flags().StringVar(&triggerEventListSource, "source", "", "Filter by source kind (webhook, github, chat, or agent_lifecycle)")
 	triggerEventListCmd.Flags().StringVar(&triggerEventListWebhook, "webhook", "", "Filter by webhook endpoint ID or name")
 	triggerEventListCmd.Flags().StringVar(&triggerEventListStatus, "status", "", "Filter by event status (pending, processed, or failed)")
 	triggerEventListCmd.Flags().StringVar(&triggerEventListSince, "since", "", "Filter events received at or after an RFC3339 timestamp")
