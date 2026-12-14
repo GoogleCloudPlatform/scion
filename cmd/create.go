@@ -39,11 +39,21 @@ var createCmd = &cobra.Command{
 The agent will be created from a template.
 
 The agent-name is required as the first argument. All subsequent arguments
-form the task prompt, which will be written to prompt.md. If no task
-arguments are provided, an empty prompt.md is created for later editing.
+form the task prompt, which will be written to prompt.md. For longer prompts,
+markdown files, or piped input, use --task-file <path> (or --task-file - to
+read from stdin, up to 96 KiB). If no task is provided, an empty prompt.md
+is created for later editing.
 
 The agent is provisioned but not started, even when a task is given. Run
 'scion start <agent-name>' to start it.`,
+	Example: `  # Provision an agent with an inline task
+  scion create my-agent "Fix the failing unit tests in pkg/api"
+
+  # Provision an agent using a markdown prompt file
+  scion create my-agent --task-file ./tasks/refactor.md
+
+  # Pipe a task from stdin
+  cat brief.md | scion create my-agent --task-file -`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		task := strings.TrimSpace(strings.Join(args[1:], " "))
@@ -269,7 +279,7 @@ func loadCreateInlineConfig(cmd *cobra.Command) (*api.ScionConfig, error) {
 			return nil, err
 		}
 		if err := resolveInlineConfigContent(cfg, configDir); err != nil {
-			return nil, err
+			return nil, asUsageError(err)
 		}
 	}
 	cfg, err := applyModelFlags(cmd, cfg)
@@ -346,7 +356,7 @@ func createAgentViaHubWithSecrets(hubCtx *HubContext, agentName string, task str
 		HarnessAuth:     harnessAuthFlag,
 		RuntimeBrokerID: runtimeBrokerID,
 		Profile:         profile,
-		Task:            task,
+		Task:            resolveTask(task, inlineCfg),
 		Branch:          resolveBranch(branch, inlineCfg),
 		Workspace:       workspace,
 		Labels:          parsedLabels,

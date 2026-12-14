@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -106,19 +107,32 @@ func TestApplyTaskFile(t *testing.T) {
 		_, err := applyTaskFile("", filepath.Join(t.TempDir(), "nope.md"), nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "--task-file")
+		assert.True(t, errors.Is(err, os.ErrNotExist), "want os.ErrNotExist, got %v", err)
+	})
+	t.Run("directory is rejected as non-regular file", func(t *testing.T) {
+		_, err := applyTaskFile("", t.TempDir(), nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--task-file")
+		assert.Contains(t, err.Error(), "not a regular file")
 	})
 }
 
-func TestTaskFileFlag_RegisteredOnStartAndCreate(t *testing.T) {
-	for _, c := range []string{"start", "create"} {
-		cmd := startCmd
-		if c == "create" {
-			cmd = createCmd
-		}
+func TestTaskFileFlag_RegisteredOnStartCreateAndResume(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cmd  func() *cobra.Command
+	}{
+		{"start", func() *cobra.Command { return startCmd }},
+		{"create", func() *cobra.Command { return createCmd }},
+		{"resume", func() *cobra.Command { return resumeCmd }},
+	} {
+		cmd := tc.cmd()
 		f := cmd.Flags().Lookup("task-file")
-		require.NotNil(t, f, "%s has no --task-file flag", c)
+		require.NotNil(t, f, "%s has no --task-file flag", tc.name)
 		assert.Contains(t, f.Usage, "96 KiB")
 		assert.Contains(t, f.Usage, "~/.scion/task.md")
+		assert.Contains(t, cmd.Long, "--task-file", "%s Long help should mention --task-file", tc.name)
+		assert.Contains(t, cmd.Example, "--task-file", "%s Example should demonstrate --task-file", tc.name)
 	}
 }
 
@@ -126,9 +140,11 @@ func TestTaskFileFlag_RegisteredOnStartAndCreate(t *testing.T) {
 // usage error.
 func TestTaskFileFlag_RejectsBeforeLaunch(t *testing.T) {
 	resetHubStartGlobals(t)
-	origTF, origCfg := taskFilePath, inlineConfigPath
-	t.Cleanup(func() { taskFilePath, inlineConfigPath = origTF, origCfg })
 	big := writeTaskFile(t, []byte(strings.Repeat("x", maxTaskFileBytes+1)))
+	badUTF8 := writeTaskFile(t, []byte{'o', 'k', 0xff, 0xfe})
+	emptyFile := writeTaskFile(t, []byte("  \n\t "))
+	missing := filepath.Join(t.TempDir(), "nope.md")
+	dirPath := t.TempDir()
 
 	for _, tc := range []struct {
 		name string
@@ -136,6 +152,7 @@ func TestTaskFileFlag_RejectsBeforeLaunch(t *testing.T) {
 	}{
 		{"start", func() error { return RunAgent(startCmd, []string{"agent-x"}, false) }},
 		{"create", func() error { return createCmd.RunE(createCmd, []string{"agent-x"}) }},
+		{"resume", func() error { return RunAgent(resumeCmd, []string{"agent-x"}, true) }},
 	} {
 		t.Run(tc.name+"_too_large", func(t *testing.T) {
 			taskFilePath, inlineConfigPath = big, ""
@@ -150,8 +167,128 @@ func TestTaskFileFlag_RejectsBeforeLaunch(t *testing.T) {
 			err := tc.run()
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "cannot both read from stdin")
+			var ue *usageError
+			assert.True(t, errors.As(err, &ue), "err = %T, want a usage error", err)
+		})
+		t.Run(tc.name+"_invalid_utf8", func(t *testing.T) {
+			taskFilePath, inlineConfigPath = badUTF8, ""
+			err := tc.run()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "not valid UTF-8")
+			var ue *usageError
+			assert.True(t, errors.As(err, &ue), "err = %T, want a usage error", err)
+		})
+		t.Run(tc.name+"_empty_file", func(t *testing.T) {
+			taskFilePath, inlineConfigPath = emptyFile, ""
+			err := tc.run()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "empty or whitespace only")
+			var ue *usageError
+			assert.True(t, errors.As(err, &ue), "err = %T, want a usage error", err)
+		})
+		t.Run(tc.name+"_missing_file", func(t *testing.T) {
+			taskFilePath, inlineConfigPath = missing, ""
+			err := tc.run()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "--task-file")
+			assert.True(t, errors.Is(err, os.ErrNotExist), "err = %v", err)
+			var ue *usageError
+			assert.True(t, errors.As(err, &ue), "err = %T, want a usage error", err)
+		})
+		t.Run(tc.name+"_directory", func(t *testing.T) {
+			taskFilePath, inlineConfigPath = dirPath, ""
+			err := tc.run()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "not a regular file")
+			var ue *usageError
+			assert.True(t, errors.As(err, &ue), "err = %T, want a usage error", err)
 		})
 	}
+}
+
+// Resume with --task-file (path or stdin, with or without positional prefix)
+// sends the combined task intact with resume=true.
+func TestResumeViaHub_TaskFileSentIntact(t *testing.T) {
+	t.Run("resume with --task-file path", func(t *testing.T) {
+		resetHubStartGlobals(t)
+		const projectID, agentName = "proj-resume-tf", "resume-tf-agent"
+		task, err := applyTaskFile("", writeTaskFile(t, []byte(specialCharsMarkdownTask)), nil)
+		require.NoError(t, err)
+
+		stub := newHubStartStub(t, projectID, agentName, "suspended")
+		captureStdIO(t, func() {
+			err = startAgentViaHub(nil, stub.hubCtx(t, projectID), agentName, task, true, nil)
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, stub.createCalls)
+		assert.Equal(t, true, stub.createBody["resume"])
+		assert.Equal(t, specialCharsMarkdownTask, stub.createBody["task"])
+	})
+
+	t.Run("resume with positional prefix and --task-file stdin", func(t *testing.T) {
+		resetHubStartGlobals(t)
+		const projectID, agentName = "proj-resume-stdin", "resume-stdin-agent"
+		task, err := applyTaskFile("Follow up on review:", "-", strings.NewReader(specialCharsMarkdownTask))
+		require.NoError(t, err)
+
+		stub := newHubStartStub(t, projectID, agentName, "suspended")
+		captureStdIO(t, func() {
+			err = startAgentViaHub(nil, stub.hubCtx(t, projectID), agentName, task, true, nil)
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, stub.createCalls)
+		assert.Equal(t, true, stub.createBody["resume"])
+		assert.Equal(t, "Follow up on review:\n\n"+specialCharsMarkdownTask, stub.createBody["task"])
+	})
+}
+
+// Positional arguments starting with file:// are passed literally as task text
+// and are never implicitly resolved as local file paths on start, create, or
+// resume. Use --task-file <path|-> for reading a task from a file.
+func TestPositionalFileURI_TreatedLiterallyNotResolved(t *testing.T) {
+	resetHubStartGlobals(t)
+
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+	missingConfig := filepath.Join(workDir, "missing-config.yaml")
+	missingTaskURI := "file://" + filepath.Join(workDir, "nonexistent-task.md")
+
+	commands := []struct {
+		name string
+		run  func(args []string) error
+	}{
+		{"start", func(args []string) error { return RunAgent(startCmd, args, false) }},
+		{"create", func(args []string) error { return createCmd.RunE(createCmd, args) }},
+		{"resume", func(args []string) error { return RunAgent(resumeCmd, args, true) }},
+	}
+
+	for _, c := range commands {
+		t.Run(c.name+"_missing_file_uri_not_resolved", func(t *testing.T) {
+			taskFilePath, inlineConfigPath, labelFlags = "", missingConfig, nil
+			// If positional file:// were implicitly resolved before --config,
+			// this would fail with "failed to resolve task". Instead it passes
+			// through as literal text and reaches the --config check.
+			err := c.run([]string{"good-agent", missingTaskURI})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "failed to read config file")
+			assert.NotContains(t, err.Error(), "failed to resolve task")
+		})
+
+		t.Run(c.name+"_multi_arg_file_uri_literal", func(t *testing.T) {
+			taskFilePath, inlineConfigPath, labelFlags = "", missingConfig, nil
+			err := c.run([]string{"good-agent", "file://docs/spec.md", "and", "summarize"})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "failed to read config file")
+			assert.NotContains(t, err.Error(), "cannot be combined")
+		})
+	}
+
+	t.Run("positional file:// URI combined with --task-file keeps URI literal as prefix", func(t *testing.T) {
+		existing := writeTaskFile(t, []byte("file body"))
+		got, err := applyTaskFile("file://"+existing, existing, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "file://"+existing+"\n\nfile body", got)
+	})
 }
 
 // A 64 KiB brief reaches the hub intact in the create request's task.

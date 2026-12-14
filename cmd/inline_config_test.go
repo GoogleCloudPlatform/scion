@@ -154,6 +154,7 @@ func TestResolveInlineConfigContent_FileURI(t *testing.T) {
 	// Create content files
 	promptContent := "You are a helpful assistant."
 	instructionsContent := "Follow these rules."
+	taskContent := "# Task\n\nFix `cmd/*.go` where `$HOME` and \"quotes\" & 'single' (parens) fail.\n"
 
 	if err := os.WriteFile(filepath.Join(dir, "prompt.md"), []byte(promptContent), 0644); err != nil {
 		t.Fatalf("failed to write prompt file: %v", err)
@@ -161,10 +162,14 @@ func TestResolveInlineConfigContent_FileURI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "instructions.md"), []byte(instructionsContent), 0644); err != nil {
 		t.Fatalf("failed to write instructions file: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "task.md"), []byte(taskContent), 0644); err != nil {
+		t.Fatalf("failed to write task file: %v", err)
+	}
 
 	cfg := &api.ScionConfig{
 		SystemPrompt:      "file://prompt.md",
 		AgentInstructions: "file://instructions.md",
+		Task:              "file://task.md",
 	}
 
 	if err := resolveInlineConfigContent(cfg, dir); err != nil {
@@ -177,12 +182,57 @@ func TestResolveInlineConfigContent_FileURI(t *testing.T) {
 	if cfg.AgentInstructions != instructionsContent {
 		t.Errorf("expected AgentInstructions=%q, got %q", instructionsContent, cfg.AgentInstructions)
 	}
+	if cfg.Task != taskContent {
+		t.Errorf("expected Task=%q, got %q", taskContent, cfg.Task)
+	}
+}
+
+func TestResolveInlineConfigContent_TaskAbsoluteAndMissing(t *testing.T) {
+	otherDir := t.TempDir()
+	absTaskPath := filepath.Join(otherDir, "abs-task.md")
+	expected := "Run `go test ./...` for $USER on *.go (check 'a' and \"b\")\nline 2\n"
+	if err := os.WriteFile(absTaskPath, []byte(expected), 0644); err != nil {
+		t.Fatalf("failed to write task file: %v", err)
+	}
+
+	cfg := &api.ScionConfig{
+		Task: "file://" + absTaskPath,
+	}
+	if err := resolveInlineConfigContent(cfg, t.TempDir()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Task != expected {
+		t.Errorf("expected Task=%q, got %q", expected, cfg.Task)
+	}
+
+	missingCfg := &api.ScionConfig{
+		Task: "file://does-not-exist.md",
+	}
+	if err := resolveInlineConfigContent(missingCfg, t.TempDir()); err == nil {
+		t.Fatal("expected error for missing task file URI, got nil")
+	}
+
+	// ADV-03: YAML block scalar with surrounding whitespace/newline resolves cleanly.
+	blockDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(blockDir, "block.md"), []byte("block task body"), 0o644); err != nil {
+		t.Fatalf("failed to write block task file: %v", err)
+	}
+	blockCfg := &api.ScionConfig{
+		Task: "  file://block.md\n",
+	}
+	if err := resolveInlineConfigContent(blockCfg, blockDir); err != nil {
+		t.Fatalf("unexpected error for YAML block scalar task URI: %v", err)
+	}
+	if blockCfg.Task != "block task body" {
+		t.Errorf("expected Task=%q, got %q", "block task body", blockCfg.Task)
+	}
 }
 
 func TestResolveInlineConfigContent_InlineContent(t *testing.T) {
 	cfg := &api.ScionConfig{
 		SystemPrompt:      "You are a code reviewer.",
 		AgentInstructions: "Review the code carefully.",
+		Task:              "Inspect file://README.md and fix typos.",
 	}
 
 	if err := resolveInlineConfigContent(cfg, "/tmp"); err != nil {
@@ -194,5 +244,8 @@ func TestResolveInlineConfigContent_InlineContent(t *testing.T) {
 	}
 	if cfg.AgentInstructions != "Review the code carefully." {
 		t.Errorf("expected AgentInstructions preserved, got %q", cfg.AgentInstructions)
+	}
+	if cfg.Task != "Inspect file://README.md and fix typos." {
+		t.Errorf("expected Task preserved, got %q", cfg.Task)
 	}
 }

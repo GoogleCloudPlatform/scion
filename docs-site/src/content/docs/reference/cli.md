@@ -129,11 +129,11 @@ Agents in the `created` or `provisioning` phase (the documented
 flight continue to be started or followed. Note that starting an existing
 `created` agent hands it the caller's task.
 
-**Usage:** `scion start <agent-name> [task] [flags]`
+**Usage:** `scion start <agent-name> [task...] [flags]`
 
 - **Arguments:**
     - `<agent-name>`: Unique name for the agent instance.
-    - `[task]`: (Optional) The initial instruction/task for the agent. When the target workspace is checkable locally, `scion start` prints a non-blocking warning to stderr if the prompt unambiguously references a file path that does not exist (skipped when targeting a remote workspace or broker whose filesystem differs).
+    - `[task...]`: (Optional) The initial instruction/task for the agent. For longer prompts, markdown files, or piped input, use `--task-file <path|->`. When the target workspace is checkable locally, `scion start` prints a non-blocking warning to stderr if the prompt unambiguously references a file path that does not exist (skipped when targeting a remote workspace or broker whose filesystem differs).
 - **Flags:**
     - `-b, --branch <string>`: Target branch for the agent workspace.
     - `-t, --type <string>`: Template to use (default "gemini").
@@ -231,14 +231,34 @@ carries only the JSON result. To avoid sending local values at all, store them o
 
 #### Long tasks and task files
 
-`--task-file <path>` on `scion start` and `scion create` reads the task from a
-file (`-` reads stdin). Use it for long briefs that are too big for a command
-line or a message. Any `[task]` arguments come first, followed by a blank line
-and then the file. The file must be UTF-8 text and not empty or whitespace
+`--task-file <path>` on `scion start`, `scion create`, and `scion resume` reads
+the task from a local regular file (`-` reads stdin). Use it for long briefs,
+markdown prompts with shell special characters, or piped input that are awkward
+or too big for a command line or a message:
+
+```bash
+# Read a markdown prompt from a local file
+scion start my-agent --task-file ./tasks/brief.md
+scion create my-agent --task-file ./tasks/brief.md
+scion resume my-agent --task-file ./tasks/follow-up.md
+
+# Pipe a prompt from stdin (with an optional inline prefix)
+cat review-notes.md | scion start my-agent "Address these review notes:" --task-file -
+cat follow-up.md | scion resume my-agent --task-file -
+```
+
+Any `[task...]` arguments come first, followed by a blank line and then the
+file. Non-stdin paths must be regular files (directories and FIFOs are
+rejected), and the input must be valid UTF-8 text and not empty or whitespace
 only. The whole task, arguments included, can be at most 96 KiB (98304 bytes).
 The CLI checks this before it contacts the Hub, and anything larger is
-rejected. The Hub forwards the create request to the runtime broker as JSON in
-a control channel message of at most 1 MiB. Even a task made only of characters
+rejected. In declarative `--config` files (`scion-agent.yaml`), the `task`
+field also accepts `file:///absolute/path`, `file://relative/path` (resolved
+relative to the config file), and `file://~/path` URIs, matching `system_prompt`
+and `agent_instructions`; the CLI applies the same pre-flight checks (regular
+file, UTF-8, non-empty, up to 96 KiB) and resolves the file locally before
+sending the task in the create request. The Hub forwards the create request to
+the runtime broker as JSON in a control channel message of at most 1 MiB. Even a task made only of characters
 that JSON escapes to six bytes, such as `<`, `>` and `&`, fits in that message
 with room for the rest of the request. The task goes in the create request like
 any other task. The Hub stores it with the agent, so this works for agents a
@@ -277,11 +297,11 @@ the agent. With `--format json`, `details.started` is `false`,
 as `created (not started)`, with a hint to start it, so it does not look like a
 failed start.
 
-**Usage:** `scion create <agent-name> [task] [flags]`
+**Usage:** `scion create <agent-name> [task...] [flags]`
 
 - **Arguments:**
     - `<agent-name>`: Unique name for the agent instance.
-    - `[task]`: (Optional) The task, written to `prompt.md` for when the agent starts.
+    - `[task...]`: (Optional) The task, written to `prompt.md` for when the agent starts. For longer prompts, markdown files, or piped input, use `--task-file <path|->`.
 - **Flags:**
     - `-t, --type <string>`: Template to use (a single path component, or a template ID).
     - `-i, --image <string>`: Override container image. Custom images must include a `sciontool` binary new enough to support the harness's ready strategy (for example, execution containers started with `--harness shell` require a `sciontool` that supports the `idle` ready strategy).
@@ -370,11 +390,15 @@ in the `error` phase is refused with a message pointing to its logs and to
 `scion resume --force`. An agent that is `stopping`, `starting` or `cloning` is
 refused with a message naming the transition; wait for it to finish and retry.
 
-**Usage:** `scion resume <agent-name> [task] [flags]`
+**Usage:** `scion resume <agent-name> [task...] [flags]`
 
+- **Arguments:**
+    - `<agent-name>`: Name of the existing agent to resume.
+    - `[task...]`: (Optional) Follow-up task prompt for the resumed session. For longer prompts, markdown files, or piped input, use `--task-file <path|->`.
 - **Flags:**
     - `-a, --attach`: Attach to the agent immediately.
     - `-f, --force`: Force resume an agent in the `error` phase. This attempts an in-place restart of a crashed or interrupted session, preserving the prior harness conversation state instead of starting fresh.
+    - `--task-file <path>`: Read the follow-up task from a regular file, or `-` for stdin, up to 96 KiB. Any positional `[task...]` arguments are prepended ahead of the file content. See [Long tasks and task files](#long-tasks-and-task-files).
     - `--no-wait`, `--wait-timeout <duration>`: Same as for [`scion start`](#scion-start-or-run).
     - `--send-env`: Same as for [`scion start`](#scion-start-or-run).
     - `--agent-log-level <spec>`: Same as for [`scion start`](#scion-start-or-run). Resume reuses the existing agent, so the flag is not applied and `scion resume` prints a warning; the value saved when the agent was created stays in effect.

@@ -19,11 +19,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
 
-// taskFilePath is the --task-file flag of start and create.
+// taskFilePath is the --task-file flag of start, create, and resume.
 var taskFilePath string
 
 // maxTaskFileBytes is the largest task --task-file accepts, counting any
@@ -39,13 +41,65 @@ const taskFileFlagUsage = "Read the task from a file ('-' for stdin), up to 96 K
 	"Task arguments, if any, come first. The full task is written to ~/.scion/task.md in the agent"
 
 // errTaskFileTooLarge reports a task over maxTaskFileBytes.
-var errTaskFileTooLarge = errors.New("task is over the 96 KiB (98304 bytes) limit for --task-file")
+var errTaskFileTooLarge = errors.New("task is over the 96 KiB (98304 bytes) limit")
+
+// openRegularTaskFile opens path only after confirming it is a regular file
+// both before and after open (rejecting directories, FIFOs, and device nodes
+// without blocking on open).
+func openRegularTaskFile(path string) (*os.File, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file (mode %v)", path, info.Mode().Type())
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+
+	// Re-check on the open descriptor to guard against a FIFO/device swap.
+	finfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !finfo.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s is not a regular file (mode %v)", path, finfo.Mode().Type())
+	}
+
+	return f, nil
+}
+
+// readValidatedTask reads up to maxTaskFileBytes from r and verifies that the
+// payload is valid UTF-8 and not empty or whitespace only.
+func readValidatedTask(r io.Reader, what string) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxTaskFileBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("failed to read %s: %w", what, err)
+	}
+	if len(data) > maxTaskFileBytes {
+		return "", errTaskFileTooLarge
+	}
+	if !utf8.Valid(data) {
+		return "", fmt.Errorf("%s is not valid UTF-8 text", what)
+	}
+	content := string(data)
+	if strings.TrimSpace(content) == "" {
+		return "", fmt.Errorf("%s is empty or whitespace only", what)
+	}
+	return content, nil
+}
 
 // applyTaskFile returns task with the content of the file at path
 // appended, separated by a blank line, or task unchanged when path is
-// empty. path "-" reads stdin. The file must be valid UTF-8 and not
-// empty or whitespace only, and the result must be at most
-// maxTaskFileBytes.
+// empty. path "-" reads stdin. Non-stdin paths must be regular files
+// (rejecting directories, FIFOs, and device nodes before opening). The
+// content must be valid UTF-8 and not empty or whitespace only, and the
+// result must be at most maxTaskFileBytes.
 func applyTaskFile(task, path string, stdin io.Reader) (string, error) {
 	if path == "" {
 		return task, nil
@@ -56,26 +110,16 @@ func applyTaskFile(task, path string, stdin io.Reader) (string, error) {
 		name, what = "stdin", "the input"
 		r = stdin
 	} else {
-		f, err := os.Open(path)
+		f, err := openRegularTaskFile(path)
 		if err != nil {
 			return "", fmt.Errorf("--task-file: %w", err)
 		}
 		defer func() { _ = f.Close() }()
 		r = f
 	}
-	data, err := io.ReadAll(io.LimitReader(r, maxTaskFileBytes+1))
+	content, err := readValidatedTask(r, what)
 	if err != nil {
-		return "", fmt.Errorf("--task-file: failed to read %s: %w", name, err)
-	}
-	if len(data) > maxTaskFileBytes {
-		return "", fmt.Errorf("--task-file %s: %w", name, errTaskFileTooLarge)
-	}
-	if !utf8.Valid(data) {
-		return "", fmt.Errorf("--task-file %s: %s is not valid UTF-8 text", name, what)
-	}
-	content := string(data)
-	if strings.TrimSpace(content) == "" {
-		return "", fmt.Errorf("--task-file %s: %s is empty or whitespace only", name, what)
+		return "", fmt.Errorf("--task-file %s: %w", name, err)
 	}
 	if task = strings.TrimSpace(task); task != "" {
 		content = task + "\n\n" + content
@@ -93,4 +137,79 @@ func validateTaskFileStdin() error {
 		return newUsageError("--task-file and --config cannot both read from stdin ('-')")
 	}
 	return nil
+}
+
+// resolveTaskContent resolves a declarative --config task field when it uses
+// a file:// URI, using baseDir for relative file:// URIs and os.UserHomeDir
+// for file://~/... URIs. Plain inline task strings (without a file:// prefix)
+// are returned unchanged.
+//
+// Resolved files are validated with the same pre-flight guardrails as
+// --task-file: must be a regular file (rejecting directories, FIFOs, and
+// device nodes before reading), valid UTF-8, non-empty / non-whitespace-only,
+// and at most maxTaskFileBytes (96 KiB).
+func resolveTaskContent(task, baseDir string) (string, error) {
+	trimmed := strings.TrimSpace(task)
+	if !strings.HasPrefix(trimmed, "file://") {
+		return task, nil
+	}
+
+	filePath, err := resolveTaskFilePath(trimmed, baseDir)
+	if err != nil {
+		return "", err
+	}
+
+	f, err := openRegularTaskFile(filePath)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve task: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	content, err := readValidatedTask(f, "the file")
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve task %s: %w", filePath, err)
+	}
+	return content, nil
+}
+
+// resolveTaskFilePath converts a file:// URI into a host filesystem path.
+// Supported forms:
+//   - file:///absolute/path (including RFC 8089 file:///C:/... on Windows)
+//   - file://~/path         (expanded via os.UserHomeDir)
+//   - file://relative/path  (joined with baseDir)
+func resolveTaskFilePath(uri, baseDir string) (string, error) {
+	rest := strings.TrimPrefix(uri, "file://")
+	if strings.TrimSpace(strings.TrimLeft(rest, "/")) == "" {
+		return "", fmt.Errorf("failed to resolve task: invalid file:// URI %q: missing file path", uri)
+	}
+
+	if strings.HasPrefix(uri, "file:///") {
+		absPart := strings.TrimPrefix(uri, "file:///")
+		return normalizeFileURIAbsPath(absPart, runtime.GOOS), nil
+	}
+
+	if rest == "~" || strings.HasPrefix(rest, "~/") || strings.HasPrefix(rest, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve task: failed to determine home directory for %q: %w", uri, err)
+		}
+		if rest == "~" {
+			return home, nil
+		}
+		return filepath.Join(home, filepath.FromSlash(rest[2:])), nil
+	}
+
+	return filepath.Join(baseDir, filepath.FromSlash(rest)), nil
+}
+
+// normalizeFileURIAbsPath converts the path segment after "file:///" into an
+// OS-native absolute path. On Windows, RFC 8089 drive-letter URIs such as
+// "file:///C:/dir/task.md" strip the leading slash so "C:\dir\task.md" is
+// opened instead of "\C:\dir\task.md".
+func normalizeFileURIAbsPath(absPart, goos string) string {
+	if goos == "windows" && len(absPart) >= 2 && isASCIIAlpha(absPart[0]) && absPart[1] == ':' &&
+		(len(absPart) == 2 || absPart[2] == '/' || absPart[2] == '\\') {
+		return filepath.FromSlash(absPart)
+	}
+	return "/" + absPart
 }
