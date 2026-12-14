@@ -159,7 +159,7 @@ func TestValidateStartupConfigForPreflight(t *testing.T) {
 		findings := validateStartupConfigForPreflight(cfg, true)
 		codes := findingCodes(findings)
 		assert.Contains(t, codes, serverStartupConfigCheckName+".ha_hub_id_missing")
-		assert.Contains(t, codes, serverStartupConfigCheckName+".ha_storage_gcs_required")
+		assert.Contains(t, codes, serverStartupConfigCheckName+".ha_storage_remote_required")
 		assert.Contains(t, codes, serverStartupConfigCheckName+".ha_signing_key_missing")
 		// Should not duplicate single-node advisories for checks that already blocked in HA.
 		assert.NotContains(t, codes, serverStartupConfigCheckName+".postgres_unpinned_hub_id")
@@ -354,7 +354,7 @@ func TestServerPreflight_StartupConfigAndHostedFlag(t *testing.T) {
 		var rep preflight.Report
 		require.NoError(t, json.Unmarshal([]byte(stdout), &rep))
 		assert.Equal(t, 1, rep.Blocking)
-		assert.Contains(t, findingCodes(rep.Findings), serverStartupConfigCheckName+".ha_storage_gcs_required")
+		assert.Contains(t, findingCodes(rep.Findings), serverStartupConfigCheckName+".ha_storage_remote_required")
 	})
 
 	t.Run("settings-only respects server.mode=hosted and exits 0 on advisories only", func(t *testing.T) {
@@ -488,7 +488,7 @@ func TestServerPreflight_StartupConfigAndHostedFlag(t *testing.T) {
 			var rep preflight.Report
 			require.NoError(t, json.Unmarshal([]byte(stdout), &rep))
 			assert.Equal(t, 1, rep.Blocking)
-			assert.Contains(t, findingCodes(rep.Findings), serverStartupConfigCheckName+".ha_storage_gcs_required")
+			assert.Contains(t, findingCodes(rep.Findings), serverStartupConfigCheckName+".ha_storage_remote_required")
 		})
 	})
 }
@@ -615,7 +615,7 @@ func TestServerMigrate_PreflightOnly(t *testing.T) {
 		err := runServerMigratePreflightOnly(context.Background(), cfg, "postgres://u:p@db:5432/scion", true, &out, false)
 		require.Error(t, err)
 		assert.Equal(t, 3, exitCodeFor(err))
-		assert.Contains(t, out.String(), serverStartupConfigCheckName+".ha_storage_gcs_required")
+		assert.Contains(t, out.String(), serverStartupConfigCheckName+".ha_storage_remote_required")
 	})
 
 	t.Run("redacts password when postgres connection fails", func(t *testing.T) {
@@ -718,7 +718,7 @@ func TestServerMigrate_PreflightOnly(t *testing.T) {
 		err := runServerMigrate(serverMigrateCmd, nil)
 		require.Error(t, err)
 		assert.Equal(t, 3, exitCodeFor(err))
-		assert.Contains(t, stdout.String(), serverStartupConfigCheckName+".ha_storage_gcs_required")
+		assert.Contains(t, stdout.String(), serverStartupConfigCheckName+".ha_storage_remote_required")
 	})
 
 	t.Run("isNoWriteCommand and prepareInvocation enable writesonread for server migrate --preflight-only", func(t *testing.T) {

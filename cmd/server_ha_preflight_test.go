@@ -7,6 +7,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -82,7 +83,7 @@ func TestValidateHostedHAPreflightRejectsUnsafeBackends(t *testing.T) {
 				cfg.Storage.Provider = "local"
 				cfg.Storage.Bucket = ""
 			},
-			wantErr: "requires server.storage.provider=gcs",
+			wantErr: "requires a remote object storage provider (server.storage.provider=gcs or s3)",
 		},
 		{
 			name: "missing transport",
@@ -273,14 +274,22 @@ func TestValidateHostedHAPreflightEnforcesUniversalForOAuth(t *testing.T) {
 				cfg.Storage.Provider = "local"
 				cfg.Storage.Bucket = ""
 			},
-			wantErr: "requires server.storage.provider=gcs",
+			wantErr: "requires a remote object storage provider (server.storage.provider=gcs or s3)",
 		},
 		{
 			name: "gcs without bucket",
 			mutate: func(t *testing.T, cfg *config.GlobalConfig) {
 				cfg.Storage.Bucket = ""
 			},
-			wantErr: "requires server.storage.provider=gcs",
+			wantErr: "requires a remote object storage provider (server.storage.provider=gcs or s3)",
+		},
+		{
+			name: "s3 without bucket",
+			mutate: func(t *testing.T, cfg *config.GlobalConfig) {
+				cfg.Storage.Provider = "s3"
+				cfg.Storage.Bucket = ""
+			},
+			wantErr: "requires a remote object storage provider (server.storage.provider=gcs or s3)",
 		},
 		{
 			name: "missing session secret",
@@ -377,6 +386,24 @@ func TestIsHADeployment(t *testing.T) {
 			},
 			expected: false,
 		},
+		{
+			name: "s3 + proxy triggers HA",
+			setup: func(t *testing.T, cfg *config.GlobalConfig) {
+				cfg.Database.Driver = "sqlite"
+				cfg.Storage.Provider = "s3"
+				cfg.Auth.Mode = "proxy"
+			},
+			expected: true,
+		},
+		{
+			name: "s3 without proxy is not HA",
+			setup: func(t *testing.T, cfg *config.GlobalConfig) {
+				cfg.Database.Driver = "sqlite"
+				cfg.Storage.Provider = "s3"
+				cfg.Auth.Mode = "oauth"
+			},
+			expected: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -410,7 +437,7 @@ func TestIsHADeployment(t *testing.T) {
 // Routes as of this writing:
 //  1. K_SERVICE env var set (Cloud Run)
 //  2. server.hub.ha == true (cfg.Hub.HA)
-//  3. storage.provider == "gcs" && auth.mode == "proxy"
+//  3. storage.provider in {"gcs", "s3"} && auth.mode == "proxy"
 //
 // This asserts the route SET, not the route count: each subtest is named for
 // the identity of its route, so a removal or a swap fails the replaced route's
@@ -465,10 +492,38 @@ func TestIsHADeployment_RouteInventory(t *testing.T) {
 		require.True(t, isHADeployment(cfg), "storage.provider=gcs with auth.mode=proxy must be an HA route")
 	})
 
+	t.Run("s3_plus_proxy", func(t *testing.T) {
+		cfg := baseConfig(t)
+		cfg.Storage.Provider = "s3"
+		cfg.Auth.Mode = "proxy"
+
+		require.True(t, isHADeployment(cfg), "storage.provider=s3 with auth.mode=proxy must be an HA route")
+	})
+
 	t.Run("no_route_active", func(t *testing.T) {
 		cfg := baseConfig(t)
 
 		require.False(t, isHADeployment(cfg), "no HA route active must not be detected as HA")
+	})
+}
+
+func TestValidateHostedHAPreflightAcceptsS3Provider(t *testing.T) {
+	t.Run("proxy mode", func(t *testing.T) {
+		withHostedHAGuards(t)
+		cfg := validHostedHAConfig()
+		cfg.Storage.Provider = "s3"
+		cfg.Storage.Bucket = "my-s3-bucket"
+
+		require.NoError(t, validateHostedHAPreflight(cfg))
+	})
+
+	t.Run("oauth mode", func(t *testing.T) {
+		withHostedHAGuards(t)
+		cfg := validHostedHAOAuthConfig()
+		cfg.Storage.Provider = "s3"
+		cfg.Storage.Bucket = "my-s3-bucket"
+
+		require.NoError(t, validateHostedHAPreflight(cfg))
 	})
 }
 
@@ -662,5 +717,85 @@ func TestValidateHostedBasic_SingleNodePostgresHubIDAdvisory(t *testing.T) {
 			validateHostedBasic(&cfg)
 		})
 		require.NotContains(t, logged, "single-node PostgreSQL hub has no explicit server.hub.hub_id")
+	})
+}
+
+func TestInitHubStorage_ProviderSelection(t *testing.T) {
+	t.Run("s3 fails closed in HA mode without falling back to GCS", func(t *testing.T) {
+		withHostedHAGuards(t)
+		cfg := validHostedHAConfig()
+		cfg.Storage.Provider = "s3"
+		cfg.Storage.Bucket = "my-s3-bucket"
+		storageBucket = cfg.Storage.Bucket
+
+		srv := &hub.Server{}
+		err := initHubStorage(context.Background(), srv, cfg, t.TempDir())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "failed to initialize required s3 storage")
+		require.Contains(t, err.Error(), "unsupported storage provider: s3")
+		require.Nil(t, srv.GetStorage())
+	})
+
+	t.Run("s3 falls back to local in non-HA mode", func(t *testing.T) {
+		resetServerFlags()
+		t.Cleanup(resetServerFlags)
+
+		cfg := config.DefaultGlobalConfig()
+		cfg.Storage.Provider = "s3"
+		cfg.Storage.Bucket = "my-s3-bucket"
+		storageBucket = cfg.Storage.Bucket
+
+		srv := &hub.Server{}
+		err := initHubStorage(context.Background(), srv, &cfg, t.TempDir())
+		require.NoError(t, err)
+		require.NotNil(t, srv.GetStorage())
+		require.Equal(t, storage.ProviderLocal, srv.GetStorage().Provider())
+	})
+
+	t.Run("unknown provider fails closed in HA mode", func(t *testing.T) {
+		withHostedHAGuards(t)
+		cfg := validHostedHAConfig()
+		cfg.Storage.Provider = "bogus"
+		cfg.Storage.Bucket = "my-bucket"
+		storageBucket = cfg.Storage.Bucket
+
+		srv := &hub.Server{}
+		err := initHubStorage(context.Background(), srv, cfg, t.TempDir())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), `unsupported storage provider "bogus"`)
+		require.Nil(t, srv.GetStorage())
+	})
+
+	t.Run("unknown provider falls back to local in non-HA mode", func(t *testing.T) {
+		resetServerFlags()
+		t.Cleanup(resetServerFlags)
+
+		cfg := config.DefaultGlobalConfig()
+		cfg.Storage.Provider = "bogus"
+		cfg.Storage.Bucket = "my-bucket"
+		storageBucket = cfg.Storage.Bucket
+
+		srv := &hub.Server{}
+		err := initHubStorage(context.Background(), srv, &cfg, t.TempDir())
+		require.NoError(t, err)
+		require.NotNil(t, srv.GetStorage())
+		require.Equal(t, storage.ProviderLocal, srv.GetStorage().Provider())
+	})
+
+	t.Run("local provider uses configured storageDir", func(t *testing.T) {
+		resetServerFlags()
+		t.Cleanup(resetServerFlags)
+
+		dir := t.TempDir()
+		cfg := config.DefaultGlobalConfig()
+		cfg.Storage.Provider = "local"
+		cfg.Storage.LocalPath = dir
+		storageDir = dir
+
+		srv := &hub.Server{}
+		err := initHubStorage(context.Background(), srv, &cfg, t.TempDir())
+		require.NoError(t, err)
+		require.NotNil(t, srv.GetStorage())
+		require.Equal(t, storage.ProviderLocal, srv.GetStorage().Provider())
 	})
 }

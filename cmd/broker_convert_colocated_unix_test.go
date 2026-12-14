@@ -335,6 +335,7 @@ func TestColocatedStoreTopology(t *testing.T) {
 		}(), no, brokerconvert.TopologyReplica},
 		{"cloud run service", mk("sqlite", "/x/hub.db", "local", ""), yes, brokerconvert.TopologyReplica},
 		{"gcs with proxy auth", mk("postgres", "postgres://h/db", "gcs", "proxy"), no, brokerconvert.TopologyReplica},
+		{"s3 with proxy auth", mk("postgres", "postgres://h/db", "s3", "proxy"), no, brokerconvert.TopologyReplica},
 		{"unknown driver", mk("mysql", "m://h", "local", ""), no, brokerconvert.TopologyUndetermined},
 	}
 	for _, tc := range cases {

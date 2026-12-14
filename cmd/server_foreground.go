@@ -1739,7 +1739,7 @@ func loadAndReconcileConfig(cmd *cobra.Command) (*config.GlobalConfig, error) {
 	if cfg.Storage.Bucket == "" && hostedMode {
 		if val := os.Getenv("SCION_HUB_STORAGE_BUCKET"); val != "" {
 			cfg.Storage.Bucket = val
-			if cfg.Storage.Provider == "local" || cfg.Storage.Provider == "" {
+			if p := storage.ParseProvider(cfg.Storage.Provider); p == "" || p == storage.ProviderLocal {
 				cfg.Storage.Provider = "gcs"
 			}
 		}
@@ -1748,8 +1748,10 @@ func loadAndReconcileConfig(cmd *cobra.Command) (*config.GlobalConfig, error) {
 	// Update local variables from cfg
 	storageBucket = cfg.Storage.Bucket
 	storageDir = cfg.Storage.LocalPath
-	if storageBucket != "" && (cfg.Storage.Provider == "local" || cfg.Storage.Provider == "") {
-		cfg.Storage.Provider = "gcs"
+	if storageBucket != "" {
+		if p := storage.ParseProvider(cfg.Storage.Provider); p == "" || p == storage.ProviderLocal {
+			cfg.Storage.Provider = "gcs"
+		}
 	}
 
 	return cfg, nil
@@ -1768,7 +1770,7 @@ func isHADeployment(cfg *config.GlobalConfig) bool {
 	if cfg.Hub.HA {
 		return true
 	}
-	if strings.EqualFold(cfg.Storage.Provider, "gcs") && cfg.Auth.Mode == "proxy" {
+	if storage.IsHAEligibleProvider(cfg.Storage.Provider) && cfg.Auth.Mode == "proxy" {
 		return true
 	}
 	return false
@@ -1891,7 +1893,7 @@ func validateHostedHAPreflightCore(cfg *config.GlobalConfig, signingKeyCheck fun
 
 	// --- Universal HA consistency checks (all auth modes) ---
 
-	// Require an explicitly configured hub_id so GCS prefixes, secret scopes,
+	// Require an explicitly configured hub_id so object-storage prefixes, secret scopes,
 	// and DB lookups stay pinned and portable across deployments. On Cloud Run,
 	// config.ResolveHubIDFromEnv derives a hash of K_SERVICE — shared across
 	// instances of one service, but implicit, tied to the service name, and not
@@ -1901,7 +1903,7 @@ func validateHostedHAPreflightCore(cfg *config.GlobalConfig, signingKeyCheck fun
 	if cfg.Hub.IsHubIDUnconfigured() {
 		errs = append(errs, startupPreflightError{
 			code:        "ha_hub_id_missing",
-			err:         fmt.Errorf("hosted HA deployment requires an explicit server.hub.hub_id; a derived hub ID is implicit, tied to the service name (or host), and not portable across renames or redeployments, risking mismatched GCS prefixes and secret scopes"),
+			err:         fmt.Errorf("hosted HA deployment requires an explicit server.hub.hub_id; a derived hub ID is implicit, tied to the service name (or host), and not portable across renames or redeployments, risking mismatched object-storage prefixes and secret scopes"),
 			safeMessage: "hosted HA deployment requires an explicit server.hub.hub_id",
 			remediation: "set server.hub.hub_id or SCION_SERVER_HUB_HUBID",
 		})
@@ -1924,12 +1926,12 @@ func validateHostedHAPreflightCore(cfg *config.GlobalConfig, signingKeyCheck fun
 		})
 	}
 
-	if !strings.EqualFold(cfg.Storage.Provider, "gcs") || strings.TrimSpace(cfg.Storage.Bucket) == "" {
+	if !storage.IsHAEligibleProvider(cfg.Storage.Provider) || strings.TrimSpace(cfg.Storage.Bucket) == "" {
 		errs = append(errs, startupPreflightError{
-			code:        "ha_storage_gcs_required",
-			err:         fmt.Errorf("hosted HA deployment requires server.storage.provider=gcs and server.storage.bucket; local storage is not HA-safe"),
-			safeMessage: "hosted HA deployment requires server.storage.provider=gcs and server.storage.bucket",
-			remediation: "set server.storage.provider to gcs and configure server.storage.bucket",
+			code:        "ha_storage_remote_required",
+			err:         fmt.Errorf("hosted HA deployment requires a remote object storage provider (server.storage.provider=gcs or s3) and server.storage.bucket; local storage is not HA-safe"),
+			safeMessage: "hosted HA deployment requires a remote object storage provider (server.storage.provider=gcs or s3) and server.storage.bucket",
+			remediation: "set server.storage.provider to gcs or s3 and configure server.storage.bucket",
 		})
 	}
 
@@ -4946,39 +4948,67 @@ func jsonEqual(a, b json.RawMessage) bool {
 
 // initHubStorage initializes the storage backend for the Hub server.
 // It always ensures a storage backend is configured: if the explicitly
-// configured backend (GCS or local) fails, it falls back to a local
-// filesystem storage at ~/.scion/storage so that template bootstrap
-// and other storage-dependent features still work.
+// configured backend (remote object storage or local) fails, it falls back
+// to a local filesystem storage at ~/.scion/storage in non-HA mode so that
+// template bootstrap and other storage-dependent features still work.
 func initHubStorage(ctx context.Context, hubSrv *hub.Server, cfg *config.GlobalConfig, globalDir string) error {
-	if storageBucket != "" {
-		log.Printf("Initializing GCS storage with bucket: %s", storageBucket)
-		storageCfg := storage.Config{
-			Provider: storage.ProviderGCS,
-			Bucket:   storageBucket,
+	var provider storage.Provider
+	bucket := storageBucket
+	dir := storageDir
+	if cfg != nil {
+		provider = storage.ParseProvider(cfg.Storage.Provider)
+		if bucket == "" {
+			bucket = cfg.Storage.Bucket
 		}
-		stor, err := storage.New(ctx, storageCfg)
-		if err != nil {
+		if dir == "" {
+			dir = cfg.Storage.LocalPath
+		}
+	}
+
+	switch {
+	case storage.IsRemoteObjectProvider(provider):
+		if bucket == "" {
+			err := fmt.Errorf("%s storage requires a bucket", provider)
 			if hostedHAGuardsRequired(cfg) {
-				return fmt.Errorf("failed to initialize required GCS storage: %w", err)
+				return fmt.Errorf("failed to initialize required %s storage: %w", provider, err)
 			}
-			log.Printf("Warning: failed to initialize GCS storage, falling back to local: %v", err)
+			log.Printf("Warning: %v, falling back to local", err)
 		} else {
-			hubSrv.SetStorage(stor)
-			log.Printf("GCS storage configured: gs://%s", storageBucket)
-			return nil
+			log.Printf("Initializing %s storage with bucket: %s", provider, bucket)
+			storageCfg := storage.Config{
+				Provider: provider,
+				Bucket:   bucket,
+			}
+			stor, err := storage.New(ctx, storageCfg)
+			if err != nil {
+				if hostedHAGuardsRequired(cfg) {
+					return fmt.Errorf("failed to initialize required %s storage: %w", provider, err)
+				}
+				log.Printf("Warning: failed to initialize %s storage, falling back to local: %v", provider, err)
+			} else {
+				hubSrv.SetStorage(stor)
+				log.Printf("%s storage configured: %s://%s", provider, storage.URIScheme(provider), bucket)
+				return nil
+			}
 		}
-	} else if storageDir != "" {
-		log.Printf("Initializing local storage at: %s", storageDir)
+	case provider != "" && provider != storage.ProviderLocal:
+		err := fmt.Errorf("unsupported storage provider %q", provider)
+		if hostedHAGuardsRequired(cfg) {
+			return fmt.Errorf("failed to initialize required storage: %w", err)
+		}
+		log.Printf("Warning: %v, falling back to local", err)
+	case dir != "":
+		log.Printf("Initializing local storage at: %s", dir)
 		storageCfg := storage.Config{
 			Provider:  storage.ProviderLocal,
-			LocalPath: storageDir,
+			LocalPath: dir,
 		}
 		stor, err := storage.New(ctx, storageCfg)
 		if err != nil {
 			log.Printf("Warning: failed to initialize local storage, falling back to default: %v", err)
 		} else {
 			hubSrv.SetStorage(stor)
-			log.Printf("Local storage configured: %s", storageDir)
+			log.Printf("Local storage configured: %s", dir)
 			return nil
 		}
 	}
@@ -4987,9 +5017,9 @@ func initHubStorage(ctx context.Context, hubSrv *hub.Server, cfg *config.GlobalC
 	// and other storage-dependent features work even when no explicit
 	// storage backend is configured (or the configured one failed).
 	defaultStorageDir := filepath.Join(globalDir, "storage")
-	if storageBucket == "" && storageDir == "" {
+	if bucket == "" && dir == "" {
 		log.Printf("WARNING: No storage backend configured. Using local filesystem storage at: %s", defaultStorageDir)
-		log.Printf("  For production use, configure --storage-bucket (GCS) or --storage-dir (explicit local path)")
+		log.Printf("  For production use, configure --storage-bucket (remote object storage) or --storage-dir (explicit local path)")
 	}
 	storageCfg := storage.Config{
 		Provider:  storage.ProviderLocal,
