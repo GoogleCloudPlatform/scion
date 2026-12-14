@@ -354,6 +354,12 @@ type HubServerConfig struct {
 	// default. See ValidateDefaultMessageMode for the accepted values.
 	DefaultMessageMode string `json:"defaultMessageMode,omitempty" yaml:"defaultMessageMode,omitempty" koanf:"defaultMessageMode"`
 
+	// ImageDigestsFile is server.hub.image_digests_file: path to the
+	// deploy-time JSON manifest of pinned bundled scion-* image digests
+	// (ptone/scion#6858 Phase 4). Read once at startup; overridden by
+	// SCION_IMAGE_DIGESTS_FILE. Operator-only (never API-writable).
+	ImageDigestsFile string `json:"imageDigestsFile,omitempty" yaml:"imageDigestsFile,omitempty" koanf:"imageDigestsFile"`
+
 	// InitFirewall configures the hub-wide operator-authoritative egress
 	// firewall policy sent on every broker dispatch and unioned with the
 	// broker's own policy when an agent opts into SCION_INIT_FIREWALL.

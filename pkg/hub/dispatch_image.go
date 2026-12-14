@@ -65,11 +65,18 @@ func explicitDispatchImage(ac *store.AgentAppliedConfig) string {
 // HubAgentDefaults.ImageTag); both rewrites are idempotent. With no tag
 // this is exactly the image_registry rewrite (ptone/scion#6625).
 func (d *HTTPAgentDispatcher) dispatchImageForBroker(agent *store.Agent, imageTag string) string {
+	return d.dispatchImageForBrokerWithDigests(agent, imageTag, d.dispatchImageDigests())
+}
+
+// dispatchImageForBrokerWithDigests is dispatchImageForBroker with a
+// pre-resolved deploy-time digest map (ptone/scion#6858 Phase 4) applied
+// before image_tag and image_registry.
+func (d *HTTPAgentDispatcher) dispatchImageForBrokerWithDigests(agent *store.Agent, imageTag string, imageDigests map[string]string) string {
 	image := explicitDispatchImage(agent.AppliedConfig)
 	if image == "" {
 		return ""
 	}
-	return config.RewriteImageRef(image, d.ImageRegistryFor(agentImageRegistryTarget(agent)), imageTag)
+	return config.RewriteImageRefWithDigests(image, d.ImageRegistryFor(agentImageRegistryTarget(agent)), imageTag, imageDigests)
 }
 
 // dropEchoedInlineImage keeps a configure-page echo of the live image out of

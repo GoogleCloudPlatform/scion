@@ -1141,6 +1141,13 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	// the registry rewrite qualifies the tagged name; RewriteImageRef then
 	// also retags the registry rewrite's own output form. With no tag both
 	// rewrites are byte-identical to the image_registry rewrite alone.
+	imageDigests := api.HubAgentDefaultsFromContext(ctx).ResolvedImageDigests()
+	if len(imageDigests) > 0 && resolvedImage != "" {
+		if pinned := config.RewriteImageDigest(resolvedImage, imageDigests); pinned != resolvedImage {
+			util.Debugf("image resolution: image_digests rewrite %s -> %s", resolvedImage, pinned)
+			resolvedImage = pinned
+		}
+	}
 	imageTag := api.HubAgentDefaultsFromContext(ctx).ResolvedImageTag()
 	if imageTag != "" && resolvedImage != "" {
 		if tagged := config.RewriteImageTag(resolvedImage, imageTag); tagged != resolvedImage {
@@ -1186,14 +1193,14 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			if localExists {
 				util.Debugf("image resolution: using local short-form image %s", resolvedImage)
 			} else {
-				rewritten := config.RewriteImageRef(resolvedImage, imageRegistry, imageTag)
+				rewritten := config.RewriteImageRefWithDigests(resolvedImage, imageRegistry, imageTag, imageDigests)
 				if rewritten != resolvedImage {
 					util.Debugf("image resolution: image_registry rewrite %s -> %s", resolvedImage, config.RedactImageRegistry(rewritten))
 					resolvedImage = rewritten
 				}
 			}
 		} else if imageRegistry != "" {
-			rewritten := config.RewriteImageRef(resolvedImage, imageRegistry, imageTag)
+			rewritten := config.RewriteImageRefWithDigests(resolvedImage, imageRegistry, imageTag, imageDigests)
 			if rewritten != resolvedImage {
 				util.Debugf("image resolution: image_registry rewrite %s -> %s", resolvedImage, config.RedactImageRegistry(rewritten))
 				resolvedImage = rewritten

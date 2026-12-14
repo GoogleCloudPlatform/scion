@@ -709,6 +709,72 @@ Supported by the `local-docker` and `local-podman` builders.
 that blocks that domain will fail on that layer regardless of the index settings
 above.
 
+## Deploy-Time Image Digest Pinning Manifest
+
+Release builds (`vX.Y.Z`, `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N`, `nightly-YYYYMMDD`)
+pin bundled `scion-*` `:latest` references to their release tag via `image_tag`.
+Commit-stamped deployments (or operators who want immutable digest pinning
+across Docker, Podman, Kubernetes, Cloud Run, and Substrate) can also supply a
+deploy-time JSON manifest mapping each bundled `scion-*` image name to its
+pushed `sha256` digest, gated by the `hub.image_digest_pinning` experiment
+(default `false`).
+
+### Manifest format
+
+```json
+{
+  "version": "1e823035",
+  "digests": {
+    "scion-claude": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "scion-gemini": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    "scion-codex": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "scion-base": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}
+```
+
+- `version`: build version or short commit SHA recorded with the manifest.
+- `digests`: map of single-segment lowercase image names (`^[a-z0-9][a-z0-9._-]{0,127}$`)
+  to strict OCI `sha256` digests (`^sha256:[0-9a-f]{64}$`). The Hub validates the
+  manifest at startup and refuses to start if the file is unreadable, malformed,
+  empty, or contains an invalid key or digest.
+
+### Generating the manifest from Cloud Build outputs
+
+Each `buildx build --push` step in the aggregate `cloudbuild*.yaml` configs runs
+`scripts/buildx-record-digest.sh`, emitting `<ref> sha256:<hex>` lines in
+`results.buildStepOutputs` (and `build-release-images.sh` writes the same
+per-image digests to `build-manifest.json`). Convert those pushed digests into
+the deploy-time manifest before rolling the Hub:
+
+```bash
+# Example: convert build-manifest.json into a Hub digest-pinning manifest
+jq '{
+  version: .version,
+  digests: (.images | with_entries(select(.value.digest | startswith("sha256:")) | .value = .value.digest))
+}' build-manifest.json > image-digests.json
+```
+
+### Hub configuration
+
+Point the Hub at the manifest file via either:
+
+- **Environment variable (takes precedence):** `SCION_IMAGE_DIGESTS_FILE=/etc/scion/image-digests.json`
+- **Settings file (`settings.yaml`, operator-only / startup-only):**
+  ```yaml
+  server:
+    hub:
+      image_digests_file: /etc/scion/image-digests.json
+  ```
+
+Then enable the `hub.image_digest_pinning` experiment (`scion hub experiments enable hub.image_digest_pinning`
+or `server.hub.experiments` / `SCION_SEED_SERVER_HUB_EXPERIMENTS`). While
+enabled, bundled `scion-*` image references whose tag is `:latest` or absent
+dispatch as `<registry>/<repo>@sha256:<digest>` on create, start, and restart
+(and `HubAgentDefaults.ImageDigests` carries the map to Runtime Brokers for
+template and harness-config images). Explicit non-`latest` tags, user-supplied
+`@sha256:` digests, and non-bundled images are preserved untouched.
+
 ## Authentication
 
 The orchestrator and builders assume the caller is already authenticated to the target registry (via `docker login`, `podman login`, `gcloud auth configure-docker`, etc.) and to any required cloud APIs. No login steps are performed inside the script.

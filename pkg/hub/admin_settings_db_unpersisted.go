@@ -123,6 +123,8 @@ var dbFileOnlyRequestPaths = [][]string{
 	{"server", "hub", "public_ingress"},
 	// Likewise server.hub.allowed_import_sources (never API-writable; ptone/scion#8651).
 	{"server", "hub", "allowed_import_sources"},
+	// Likewise server.hub.image_digests_file (never API-writable; ptone/scion#6858).
+	{"server", "hub", "image_digests_file"},
 	{"server", "auth", "username"},
 	{"server", "auth", "display_name"},
 	{"server", "auth", "email"},

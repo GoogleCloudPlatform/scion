@@ -313,6 +313,8 @@ func TestRemoteHubAgentDefaults_WireCompatibleWithBroker(t *testing.T) {
 			Disk:     "10Gi",
 		},
 		AutoExposePorts: func() *bool { b := true; return &b }(),
+		ImageTag:        "v0.3.0",
+		ImageDigests:    map[string]string{"scion-claude": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
 		CreateKSA:       true,
 		LimitCeilings: &api.LimitCeilings{
 			MaxTurns:      50,
@@ -346,6 +348,8 @@ func TestRemoteHubAgentDefaults_WireCompatibleWithBroker(t *testing.T) {
 		*got.HubAgentDefaults.Resources != *want.Resources ||
 		got.HubAgentDefaults.AutoExposePorts == nil ||
 		!*got.HubAgentDefaults.AutoExposePorts ||
+		got.HubAgentDefaults.ImageTag != sent.ImageTag ||
+		got.HubAgentDefaults.ImageDigests["scion-claude"] != sent.ImageDigests["scion-claude"] ||
 		!got.HubAgentDefaults.CreateKSA ||
 		got.HubAgentDefaults.LimitCeilings == nil ||
 		*got.HubAgentDefaults.LimitCeilings != *sent.LimitCeilings {

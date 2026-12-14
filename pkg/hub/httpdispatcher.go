@@ -302,6 +302,11 @@ type HTTPAgentDispatcher struct {
 	// Server.imageTagStateOf). Read at each dispatch. Nil = none.
 	imageTagProvider func(brokerID, profile string) string
 
+	// imageDigestsProvider returns the deploy-time bundled scion-* digest
+	// map when hub.image_digest_pinning is enabled and a valid manifest is
+	// loaded (ptone/scion#6858 Phase 4). Read at each dispatch. Nil = none.
+	imageDigestsProvider func() map[string]string
+
 	// Resource hash repair callbacks sync a resource's DB manifest from GCS
 	// when a hash mismatch is detected during dispatch. Nil = no repair.
 	harnessConfigRepairer func(ctx context.Context, ref HarnessConfigRepairRef) error
@@ -752,6 +757,21 @@ func (d *HTTPAgentDispatcher) ImageTagFor(brokerID, profile string) string {
 	return d.imageTagProvider(brokerID, profile)
 }
 
+// SetImageDigestsProvider registers the accessor for the deploy-time image
+// digest pinning map (ptone/scion#6858 Phase 4). It is read at each dispatch.
+func (d *HTTPAgentDispatcher) SetImageDigestsProvider(fn func() map[string]string) {
+	d.imageDigestsProvider = fn
+}
+
+// ImageDigests returns the deploy-time image digest pinning map this
+// dispatcher applies when hub.image_digest_pinning is enabled (nil = none).
+func (d *HTTPAgentDispatcher) ImageDigests() map[string]string {
+	if d.imageDigestsProvider == nil {
+		return nil
+	}
+	return d.imageDigestsProvider()
+}
+
 // SetTemplateRepairer registers a callback that syncs a template's DB manifest
 // from storage when a hash mismatch is detected during dispatch.
 func (d *HTTPAgentDispatcher) SetTemplateRepairer(fn func(ctx context.Context, ref TemplateRepairRef) error) {
@@ -1134,9 +1154,10 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 
 	// Read once, so the broker and the agent see the same set.
 	experiments := d.dispatchExperiments()
-	// image_tag, resolved once for both the explicit image and the hub
-	// defaults (ptone/scion#6625).
+	// image_tag and image_digests, resolved once for both the explicit image
+	// and the hub defaults (ptone/scion#6625, ptone/scion#6858 Phase 4).
 	imageTag := d.dispatchImageTag(agent)
+	imageDigests := d.dispatchImageDigests()
 
 	// Telemetry for this dispatch: always the separate tiers, never inline
 	// telemetry (see dispatch_telemetry.go).
@@ -1182,7 +1203,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		// Only the user's explicit image travels as Config.Image (the
 		// broker's top tier); a template-derived AppliedConfig.Image does
 		// not — see explicitDispatchImage (ptone/scion#1799).
-		image := d.dispatchImageForBroker(agent, imageTag)
+		image := d.dispatchImageForBrokerWithDigests(agent, imageTag, imageDigests)
 		req.Config = &RemoteAgentConfig{
 			Template:                  agent.Template,
 			Image:                     image,
@@ -1215,12 +1236,15 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		// or InlineConfig.Env, both of which outrank template and
 		// harness-config env at the broker) and lands at buildAgentEnv's
 		// lowest tier.
-		req.Config.HubAgentDefaults = withDispatchLimitCeilings(
-			withDispatchCreateKSA(
-				withDispatchImageTag(remoteHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), experiments, tel.wireTelemetry()), imageTag),
-				d.shouldCreateKSA(ctx, agent, experiments),
+		req.Config.HubAgentDefaults = withDispatchImageDigests(
+			withDispatchLimitCeilings(
+				withDispatchCreateKSA(
+					withDispatchImageTag(remoteHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), experiments, tel.wireTelemetry()), imageTag),
+					d.shouldCreateKSA(ctx, agent, experiments),
+				),
+				d.agentLimitCeilings(),
 			),
-			d.agentLimitCeilings(),
+			imageDigests,
 		)
 		req.Config.TelemetryPolicy = tel.telemetryPolicy()
 
@@ -4795,23 +4819,27 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	// who is dispatching this start (ptone/scion#1994), so the resolved set
 	// for a given agent is the same whether the creator, an admin, or a
 	// project owner starts it.
-	// image_tag, resolved once for both the explicit image and the hub
-	// defaults (ptone/scion#6625).
+	// image_tag and image_digests, resolved once for both the explicit image
+	// and the hub defaults (ptone/scion#6625, ptone/scion#6858 Phase 4).
 	imageTag := d.dispatchImageTag(agent)
+	imageDigests := d.dispatchImageDigests()
 	extras := StartExtras{
 		HubEndpoint:          d.effectiveAgentHubEndpoint(),
 		UserID:               agent.OwnerID,
 		ProvisionCredentials: d.resolveProvisionCredentials(ctx, agent, "DispatchAgentStart"),
 		Workspace:            startEnv.workspace,
-		HubAgentDefaults: withDispatchLimitCeilings(
-			withDispatchCreateKSA(
-				withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
-				d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+		HubAgentDefaults: withDispatchImageDigests(
+			withDispatchLimitCeilings(
+				withDispatchCreateKSA(
+					withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
+					d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+				),
+				d.agentLimitCeilings(),
 			),
-			d.agentLimitCeilings(),
+			imageDigests,
 		),
 		TelemetryPolicy:             tel.telemetryPolicy(),
-		Image:                       d.dispatchImageForBroker(agent, imageTag),
+		Image:                       d.dispatchImageForBrokerWithDigests(agent, imageTag, imageDigests),
 		TemplateName:                agent.Template,
 		PreviousProjectIDs:          d.previousProjectIDs(ctx, projectInfo),
 		NoAuth:                      launchesWithoutCredentials(agent),
@@ -5150,23 +5178,27 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	if priorStatus == nil {
 		priorStatus = dispatchPriorStatus(agent)
 	}
-	// image_tag, resolved once for both the explicit image and the hub
-	// defaults (ptone/scion#6625).
+	// image_tag and image_digests, resolved once for both the explicit image
+	// and the hub defaults (ptone/scion#6625, ptone/scion#6858 Phase 4).
 	imageTag := d.dispatchImageTag(agent)
+	imageDigests := d.dispatchImageDigests()
 	extras := StartExtras{
 		HubEndpoint:          d.effectiveAgentHubEndpoint(),
 		UserID:               agent.OwnerID,
 		ProvisionCredentials: d.resolveProvisionCredentials(ctx, agent, "DispatchAgentRestart"),
 		Workspace:            startEnv.workspace,
-		HubAgentDefaults: withDispatchLimitCeilings(
-			withDispatchCreateKSA(
-				withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
-				d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+		HubAgentDefaults: withDispatchImageDigests(
+			withDispatchLimitCeilings(
+				withDispatchCreateKSA(
+					withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
+					d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+				),
+				d.agentLimitCeilings(),
 			),
-			d.agentLimitCeilings(),
+			imageDigests,
 		),
 		TelemetryPolicy:             tel.telemetryPolicy(),
-		Image:                       d.dispatchImageForBroker(agent, imageTag),
+		Image:                       d.dispatchImageForBrokerWithDigests(agent, imageTag, imageDigests),
 		SharedWorkspace:             projectInfo.sharedWorkspace,
 		TemplateName:                agent.Template,
 		ProjectPath:                 projectInfo.projectPath,

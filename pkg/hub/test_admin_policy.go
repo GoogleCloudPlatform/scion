@@ -473,6 +473,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ArtifactArchive:                      testAdminPolicyDeny,
 	experiments.ImageTagSetting:                      testAdminPolicyDeny,
 	experiments.ImageTagVersionDefault:               testAdminPolicyDeny,
+	experiments.ImageDigestPinning:                   testAdminPolicyDeny,
 	experiments.IdleSuspend:                          testAdminPolicyDeny,
 	experiments.NativeSuspend:                        testAdminPolicyDeny,
 	experiments.SubstrateSnapshots:                   testAdminPolicyDeny,

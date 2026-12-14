@@ -2190,6 +2190,11 @@ type V1ServerHubConfig struct {
 	// create request, its template nor its parent agent sets one ("" =
 	// "project"; one of none, lineage, branch, project). Read at startup.
 	DefaultMessageMode string `json:"default_message_mode,omitempty" yaml:"default_message_mode,omitempty" koanf:"default_message_mode"`
+	// ImageDigestsFile is server.hub.image_digests_file (HubImageDigestsFileKey):
+	// path to a deploy-time JSON manifest of pinned bundled scion-* image
+	// digests (ptone/scion#6858 Phase 4). Overridden by SCION_IMAGE_DIGESTS_FILE.
+	// Operator-only (file/env): read once at startup and never API-writable.
+	ImageDigestsFile string `json:"image_digests_file,omitempty" yaml:"image_digests_file,omitempty" koanf:"image_digests_file"`
 	// InitFirewall configures the hub-wide operator-authoritative egress
 	// firewall policy sent on every broker dispatch and unioned with the
 	// broker's own policy when an agent opts into SCION_INIT_FIREWALL. Read
@@ -5204,6 +5209,7 @@ var settingsExcludedEnvVars = []string{
 	"SCION_HUB_RUN",
 	EnvImageRegistry,
 	EnvImageTag,
+	EnvImageDigestsFile,
 }
 
 // isSettingsExcludedEnv reports whether name is in settingsExcludedEnvVars.
@@ -5789,6 +5795,7 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 			}
 		}
 		gc.Hub.DefaultMessageMode = v1.Hub.DefaultMessageMode
+		gc.Hub.ImageDigestsFile = v1.Hub.ImageDigestsFile
 		if v1.Hub.InitFirewall != nil {
 			gc.Hub.InitFirewall = &InitFirewallConfig{
 				AllowDomains: append([]string(nil), v1.Hub.InitFirewall.AllowDomains...),
@@ -6432,6 +6439,7 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 		}
 	}
 	v1Hub.DefaultMessageMode = gc.Hub.DefaultMessageMode
+	v1Hub.ImageDigestsFile = gc.Hub.ImageDigestsFile
 	if gc.Hub.InitFirewall != nil {
 		v1Hub.InitFirewall = &V1InitFirewallConfig{
 			AllowDomains: append([]string(nil), gc.Hub.InitFirewall.AllowDomains...),

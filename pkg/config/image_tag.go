@@ -60,6 +60,16 @@ import (
 // ImageTagFromEnv.
 const EnvImageTag = "SCION_IMAGE_TAG"
 
+// EnvImageDigestsFile is the hub process environment variable naming the
+// deploy-time JSON manifest of pinned bundled scion-* image digests
+// (ptone/scion#6858 Phase 4). It overrides server.hub.image_digests_file and
+// is excluded from the settings env mappers (settingsExcludedEnvVars).
+const EnvImageDigestsFile = "SCION_IMAGE_DIGESTS_FILE"
+
+// HubImageDigestsFileKey is the settings path of the deploy-time image digest
+// pinning manifest file (server.hub.image_digests_file).
+const HubImageDigestsFileKey = "server.hub.image_digests_file"
+
 // ImageTagVersion is the image_tag value that selects the binary's own
 // version.
 const ImageTagVersion = "version"
@@ -76,6 +86,15 @@ const ImageTagSettingPattern = `^(version|[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$`
 
 // imageTagPattern is the docker tag grammar.
 var imageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+
+// imageDigestPattern is the strict OCI sha256 digest grammar accepted by
+// deploy-time image digest pinning manifests.
+var imageDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// IsValidImageDigest reports whether d matches ^sha256:[0-9a-f]{64}$.
+func IsValidImageDigest(d string) bool {
+	return imageDigestPattern.MatchString(d)
+}
 
 // releaseVersionPattern is the release version grammar: vX.Y.Z,
 // vX.Y.Z-preview.N, vX.Y.Z-rc.N or nightly-YYYYMMDD, the tag forms the
@@ -96,6 +115,12 @@ func ReleaseImageTag(v string) (string, bool) {
 // reader of that variable.
 func ImageTagFromEnv() string {
 	return strings.TrimSpace(os.Getenv(EnvImageTag))
+}
+
+// ImageDigestsFileFromEnv returns this process's SCION_IMAGE_DIGESTS_FILE.
+// It is the only reader of that variable.
+func ImageDigestsFileFromEnv() string {
+	return strings.TrimSpace(os.Getenv(EnvImageDigestsFile))
 }
 
 // ImageTagLayers holds one value per image_tag layer, in the same order as
@@ -188,6 +213,64 @@ func RewriteImageRef(image, registry, tag string) string {
 		}
 	}
 	return RewriteImageRegistry(RewriteImageTag(image, tag), registry)
+}
+
+// RewriteImageDigest pins a short-form bundled scion-* image reference whose
+// tag is "latest" or absent to <prefix><name>@<digest> using digests. It
+// leaves unchanged: an empty image or empty digests map, a reference that
+// already carries a digest (@), a fully qualified reference (first path
+// component with "." or ":"), an image whose name does not start with
+// "scion-", an explicit non-latest tag, and an image not present in digests
+// (or with an invalid digest value).
+func RewriteImageDigest(image string, digests map[string]string) string {
+	if len(digests) == 0 || image == "" || strings.Contains(image, "@") {
+		return image
+	}
+	if firstSlash := strings.Index(image, "/"); firstSlash >= 0 && strings.ContainsAny(image[:firstSlash], ".:") {
+		return image
+	}
+	return pinBasenameDigest(image, digests)
+}
+
+// RewriteImageRefWithDigests applies deploy-time digest pinning (when digests
+// has a valid entry for the bundled scion-* image), image_tag, and
+// image_registry. A bundled scion-* image whose tag is "latest" or absent
+// (either in short form or in the registry rewrite's own <registry>/<name>
+// output form) is rewritten to <registry>/<name>@sha256:<digest> when present
+// in digests; otherwise it falls back to RewriteImageRef(image, registry, tag).
+// When digests is empty, the result is byte-identical to RewriteImageRef.
+func RewriteImageRefWithDigests(image, registry, tag string, digests map[string]string) string {
+	if len(digests) > 0 && image != "" {
+		if reg := strings.TrimRight(registry, "/"); reg != "" && strings.HasPrefix(image, reg+"/") {
+			if rest := image[len(reg)+1:]; rest != "" && !strings.Contains(rest, "/") && !strings.Contains(rest, "@") {
+				if pinned := pinBasenameDigest(rest, digests); pinned != rest {
+					return reg + "/" + pinned
+				}
+			}
+		} else if pinned := RewriteImageDigest(image, digests); pinned != image {
+			return RewriteImageRegistry(pinned, registry)
+		}
+	}
+	return RewriteImageRef(image, registry, tag)
+}
+
+// pinBasenameDigest rewrites image (whose last path component is name[:tag])
+// to prefix+name+"@"+digest when name starts with "scion-", tag is "latest"
+// or absent, and digests[name] is a valid sha256 digest.
+func pinBasenameDigest(image string, digests map[string]string) string {
+	prefix, base := "", image
+	if i := strings.LastIndex(image, "/"); i >= 0 {
+		prefix, base = image[:i+1], image[i+1:]
+	}
+	name, current, hasTag := strings.Cut(base, ":")
+	if !strings.HasPrefix(name, "scion-") || (hasTag && current != ImageTagLatest) {
+		return image
+	}
+	digest, ok := digests[name]
+	if !ok || !IsValidImageDigest(digest) {
+		return image
+	}
+	return prefix + name + "@" + digest
 }
 
 // ImageBasename returns the last path component (e.g. "scion-claude:latest")

@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 
@@ -120,6 +121,21 @@ func withDispatchImageTag(h *RemoteHubAgentDefaults, tag string) *RemoteHubAgent
 	return h
 }
 
+// withDispatchImageDigests returns h with the hub's deploy-time image digest
+// map set (ptone/scion#6858 Phase 4), allocating the wire value when the hub
+// has no other default to send. An empty map returns h unchanged, keeping
+// file-mode and experiment-off wire payloads byte-identical.
+func withDispatchImageDigests(h *RemoteHubAgentDefaults, digests map[string]string) *RemoteHubAgentDefaults {
+	if len(digests) == 0 {
+		return h
+	}
+	if h == nil {
+		h = &RemoteHubAgentDefaults{}
+	}
+	h.ImageDigests = maps.Clone(digests)
+	return h
+}
+
 // withDispatchCreateKSA returns h with CreateKSA set when createKSA is true
 // (ptone/scion#7966), allocating the wire value when the hub has no other
 // default to send. When createKSA is false it returns h unchanged, keeping
@@ -181,6 +197,11 @@ func (d *HTTPAgentDispatcher) shouldCreateKSA(ctx context.Context, agent *store.
 // dispatchImageTag is the image_tag for agent's broker and profile.
 func (d *HTTPAgentDispatcher) dispatchImageTag(agent *store.Agent) string {
 	return d.ImageTagFor(agentImageRegistryTarget(agent))
+}
+
+// dispatchImageDigests is the deploy-time image digest map for this dispatch.
+func (d *HTTPAgentDispatcher) dispatchImageDigests() map[string]string {
+	return d.ImageDigests()
 }
 
 // hubAgentDefaults returns the hub's operational agent_defaults, or the zero
