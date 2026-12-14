@@ -174,10 +174,11 @@ Capabilities and operational requirements vary by mode. APIs and configuration c
 
 This is not an officially supported Google product. This project is not eligible for the [Google Open Source Software Vulnerability Rewards Program](https://bughunters.google.com/open-source-security).
 
+Scion is an open-source agent orchestration project and is not affiliated with the [SCION](https://www.scion.org/) network technology project.
+
 ## License
 
 Apache License, Version 2.0. See [LICENSE](LICENSE).
 
 ---
 
-<sub>Scion is an open-source agent orchestration project and is not affiliated with the [SCION](https://www.scion.org/) network technology project.</sub>
