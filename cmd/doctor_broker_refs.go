@@ -70,7 +70,16 @@ func fetchDoctorHubInventory(client hubclient.Client) *doctorHubInventory {
 func checkDoctorBrokerReferences(hubEP string, hubConnected bool, client hubclient.Client) scionruntime.CheckResult {
 	var inv *doctorHubInventory
 	if hubEP != "" && hubConnected && client != nil {
-		inv = fetchDoctorHubInventory(client)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		inv = &doctorHubInventory{}
+		inv.brokers, inv.brokersTruncated, inv.brokersErr = listAllDoctorBrokers(ctx, client)
+		if inv.brokersErr == nil && !inv.brokersTruncated {
+			inv.agents, inv.agentsTruncated, inv.agentsErr = listAllDoctorAgents(ctx, client)
+			if inv.agentsErr == nil {
+				inv.projects, inv.projectsTruncated, inv.projectsErr = listAllDoctorProjects(ctx, client)
+			}
+		}
 	}
 	return checkDoctorBrokerReferencesWithInventory(hubEP, hubConnected, client, inv)
 }
