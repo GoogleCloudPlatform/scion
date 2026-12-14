@@ -158,6 +158,9 @@ type AgentLaunchReportInfo struct {
 	// WorkspacePlacement is where the launch's start placed the agent's
 	// workspace (api.WorkspacePlacementExport or WorkspacePlacementLocal).
 	WorkspacePlacement string `json:"workspacePlacement,omitempty"`
+	// ResolvedImageDigest is the sha256 image digest resolved or inspected by
+	// the runtime when launching the agent.
+	ResolvedImageDigest string `json:"resolvedImageDigest,omitempty"`
 	// The broker's effective configuration of the start (WP1 slice 3
 	// addendum v13 section 5): the template content hash, the harness and
 	// the effective model Start resolved, the harness-config revision, and

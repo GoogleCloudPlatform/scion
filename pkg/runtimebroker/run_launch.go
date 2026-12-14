@@ -538,6 +538,7 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 
 			HarnessConfigSource: sr.info.HarnessConfigSource,
 			WorkspacePlacement:  sr.info.WorkspacePlacement,
+			ResolvedImageDigest: sr.info.ResolvedImageDigest,
 
 			TemplateHash:          sr.info.TemplateHash,
 			Harness:               sr.info.Harness,

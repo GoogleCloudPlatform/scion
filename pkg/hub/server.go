@@ -2443,6 +2443,10 @@ type RemoteAgentInfo struct {
 	// where the start this answers placed the agent's workspace. Empty
 	// when no start resolved it (provision-only, older brokers).
 	WorkspacePlacement string `json:"workspacePlacement,omitempty"`
+	// ResolvedImageDigest mirrors runtimebroker.AgentResponse.ResolvedImageDigest:
+	// the sha256 image digest resolved or inspected by the runtime when
+	// launching the agent. Empty when unavailable or from older brokers.
+	ResolvedImageDigest string `json:"resolvedImageDigest,omitempty"`
 	// The broker's effective configuration (runtimebroker.AgentResponse,
 	// WP1 slice 3): untrusted broker strings, validated by
 	// brokerEffectiveConfigOf before the hub records them.

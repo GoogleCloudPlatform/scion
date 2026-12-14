@@ -913,8 +913,21 @@ type AgentInfo struct {
 	// WorkspacePlacementLocal. Empty when this info did not come from a
 	// start that resolved the workspace (a listing, or an agent found
 	// already running).
-	WorkspacePlacement string   `json:"workspacePlacement,omitempty"`
-	Warnings           []string `json:"warnings,omitempty"`
+	WorkspacePlacement string `json:"workspacePlacement,omitempty"`
+	// ResolvedImageDigest is the sha256 image digest resolved or inspected by
+	// the runtime when launching this agent (e.g. "sha256:..."). Empty when
+	// unavailable.
+	ResolvedImageDigest string `json:"resolvedImageDigest,omitempty"`
+	// ReportedRuntime carries build provenance and capability tokens reported
+	// by sciontool on the current run's initial startup status update.
+	ReportedRuntime *AgentReportedRuntime `json:"reportedRuntime,omitempty"`
+	// ReportedImageDigest is the resolved sha256 image digest recorded on the
+	// Hub for the current run.
+	ReportedImageDigest string `json:"reportedImageDigest,omitempty"`
+	// StartupWarnings holds non-fatal startup warnings reported by sciontool
+	// for the current run.
+	StartupWarnings []string `json:"startupWarnings,omitempty"`
+	Warnings        []string `json:"warnings,omitempty"`
 	// HubOnlyEnvWarnings carries only the warnings for broker-local values
 	// of hub-only env keys (TZ) that the broker dropped for a hub-dispatched
 	// agent. They are also included in Warnings; this field lets the broker

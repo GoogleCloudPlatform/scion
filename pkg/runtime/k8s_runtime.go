@@ -4581,8 +4581,10 @@ func (r *KubernetesRuntime) List(ctx context.Context, labelFilter map[string]str
 		}
 
 		// Try to get more detail from container status
+		var resolvedImageDigest string
 		for _, cs := range p.Status.ContainerStatuses {
 			if cs.Name == agentContainerName {
+				resolvedImageDigest = ExtractSHA256Digest(cs.ImageID)
 				if cs.State.Waiting != nil {
 					status = fmt.Sprintf("%s (%s)", p.Status.Phase, cs.State.Waiting.Reason)
 				} else if cs.State.Terminated != nil {
@@ -4671,6 +4673,9 @@ func (r *KubernetesRuntime) List(ctx context.Context, labelFilter map[string]str
 		info.ExitCode = exitCode
 		info.ExitReason = exitReason
 		info.Runtime = r.Name()
+		if resolvedImageDigest != "" {
+			info.ResolvedImageDigest = resolvedImageDigest
+		}
 		agents = append(agents, info)
 		if agentStatus == string(state.PhaseStopped) || agentStatus == string(state.PhaseError) || exitReason != "" {
 			reportedPods[p.UID] = true

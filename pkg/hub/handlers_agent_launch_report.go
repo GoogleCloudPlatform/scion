@@ -21,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -188,6 +189,21 @@ func (s *Server) handleAgentLaunchReport(w http.ResponseWriter, r *http.Request,
 				"agent_id", agentID, "error", err)
 		} else {
 			updated.WorkspacePlacement = req.Agent.WorkspacePlacement
+		}
+	}
+	if sr.State == store.LaunchReportStateSucceeded && answer.HTTPStatus == 0 && answer.Result == store.LaunchReportResultApplied &&
+		req.Agent != nil {
+		if clean := versionskew.SanitizeImageDigest(req.Agent.ResolvedImageDigest); clean != "" {
+			digestRunID := req.Agent.RunID
+			if digestRunID == "" {
+				digestRunID = updated.RunID
+			}
+			if err := s.store.SetAgentReportedImageDigest(ctx, agentID, digestRunID, clean); err != nil {
+				s.agentLifecycleLog.Warn("launch report: failed to record the agent's reported image digest",
+					"agent_id", agentID, "error", err)
+			} else {
+				updated.ReportedImageDigest = clean
+			}
 		}
 	}
 
