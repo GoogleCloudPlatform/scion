@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret/ciphertest"
@@ -35,71 +36,71 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// notifTestSecretStore is a minimal in-memory store.Store implementing
-// SecretStore for notification secret end-to-end hub tests.
+// notifTestSecretStore is a minimal in-memory secret store backed by
+// hubstorefakes.HookStore (zero store.Store embeds) for notification secret
+// end-to-end hub tests.
 type notifTestSecretStore struct {
-	store.Store
+	hook    *hubstorefakes.HookStore
 	secrets map[string]*store.Secret
 }
 
 func newNotifTestSecretStore() *notifTestSecretStore {
-	return &notifTestSecretStore{secrets: make(map[string]*store.Secret)}
+	m := &notifTestSecretStore{secrets: make(map[string]*store.Secret)}
+	m.hook = &hubstorefakes.HookStore{
+		OnGetSecret: func(_ context.Context, key, scope, scopeID string) (*store.Secret, error) {
+			s, ok := m.secrets[notifSecKey(scope, scopeID, key)]
+			if !ok {
+				return nil, store.ErrNotFound
+			}
+			cp := *s
+			return &cp, nil
+		},
+		OnGetSecretValue: func(_ context.Context, key, scope, scopeID string) (string, error) {
+			s, ok := m.secrets[notifSecKey(scope, scopeID, key)]
+			if !ok {
+				return "", store.ErrNotFound
+			}
+			return s.EncryptedValue, nil
+		},
+		OnUpsertSecret: func(_ context.Context, s *store.Secret) (bool, error) {
+			k := notifSecKey(s.Scope, s.ScopeID, s.Key)
+			existing, ok := m.secrets[k]
+			cp := *s
+			if ok {
+				cp.Version = existing.Version + 1
+				s.Version = cp.Version
+				m.secrets[k] = &cp
+				return false, nil
+			}
+			if cp.Version == 0 {
+				cp.Version = 1
+			}
+			s.Version = cp.Version
+			m.secrets[k] = &cp
+			return true, nil
+		},
+		OnDeleteSecret: func(_ context.Context, key, scope, scopeID string) error {
+			k := notifSecKey(scope, scopeID, key)
+			if _, ok := m.secrets[k]; !ok {
+				return store.ErrNotFound
+			}
+			delete(m.secrets, k)
+			return nil
+		},
+		OnGetEncryptionPolicy: func(_ context.Context) (*store.EncryptionPolicy, error) {
+			return nil, store.ErrNotFound
+		},
+		OnListRuntimeBrokers: func(_ context.Context, _ store.RuntimeBrokerFilter, _ store.ListOptions) (*store.ListResult[store.RuntimeBroker], error) {
+			return &store.ListResult[store.RuntimeBroker]{}, nil
+		},
+	}
+	return m
 }
+
+func (m *notifTestSecretStore) asStore() store.Store { return m.hook }
 
 func notifSecKey(scope, scopeID, key string) string {
 	return scope + "|" + scopeID + "|" + key
-}
-
-func (m *notifTestSecretStore) GetSecret(_ context.Context, key, scope, scopeID string) (*store.Secret, error) {
-	s, ok := m.secrets[notifSecKey(scope, scopeID, key)]
-	if !ok {
-		return nil, store.ErrNotFound
-	}
-	cp := *s
-	return &cp, nil
-}
-
-func (m *notifTestSecretStore) GetSecretValue(_ context.Context, key, scope, scopeID string) (string, error) {
-	s, ok := m.secrets[notifSecKey(scope, scopeID, key)]
-	if !ok {
-		return "", store.ErrNotFound
-	}
-	return s.EncryptedValue, nil
-}
-
-func (m *notifTestSecretStore) UpsertSecret(_ context.Context, s *store.Secret) (bool, error) {
-	k := notifSecKey(s.Scope, s.ScopeID, s.Key)
-	existing, ok := m.secrets[k]
-	cp := *s
-	if ok {
-		cp.Version = existing.Version + 1
-		s.Version = cp.Version
-		m.secrets[k] = &cp
-		return false, nil
-	}
-	if cp.Version == 0 {
-		cp.Version = 1
-	}
-	s.Version = cp.Version
-	m.secrets[k] = &cp
-	return true, nil
-}
-
-func (m *notifTestSecretStore) DeleteSecret(_ context.Context, key, scope, scopeID string) error {
-	k := notifSecKey(scope, scopeID, key)
-	if _, ok := m.secrets[k]; !ok {
-		return store.ErrNotFound
-	}
-	delete(m.secrets, k)
-	return nil
-}
-
-func (m *notifTestSecretStore) GetEncryptionPolicy(_ context.Context) (*store.EncryptionPolicy, error) {
-	return nil, store.ErrNotFound
-}
-
-func (m *notifTestSecretStore) ListRuntimeBrokers(_ context.Context, _ store.RuntimeBrokerFilter, _ store.ListOptions) (*store.ListResult[store.RuntimeBroker], error) {
-	return &store.ListResult[store.RuntimeBroker]{}, nil
 }
 
 func TestNotifSecrets_DBPutGetApplyRotateDelete_LocalBackend(t *testing.T) {
@@ -107,11 +108,11 @@ func TestNotifSecrets_DBPutGetApplyRotateDelete_LocalBackend(t *testing.T) {
 	ctx := context.Background()
 
 	secStore := newNotifTestSecretStore()
-	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore)
+	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore.asStore())
 	cipher := ciphertest.Cipher(t, ciphertest.Ring{Active: "k1", IDs: []string{"k1"}})
 	srv.cipher = cipher
 	srv.hubID = "hub-test-1"
-	srv.secretBackend = secret.NewLocalBackendWithCipher(secStore, srv.hubID, cipher)
+	srv.secretBackend = secret.NewLocalBackendWithCipher(secStore.asStore(), srv.hubID, cipher)
 	ops.server = srv
 
 	// 1. PUT all 5 channel types + an unknown fail-closed key.
@@ -253,7 +254,7 @@ func TestNotifSecrets_DBPutGetApplyRotateDelete_LocalBackend(t *testing.T) {
 
 	// Orphaned secrets from the 4 deleted channels + cleared unknown_key must be deleted.
 	assert.Len(t, secStore.secrets, 1)
-	hs := notifsecrets.HubSecretStore{Backend: srv.secretBackend, Store: secStore, HubID: srv.hubID}
+	hs := notifsecrets.HubSecretStore{Backend: srv.secretBackend, Store: secStore.asStore(), HubID: srv.hubID}
 	val, err := notifsecrets.LoadParam(ctx, hs, slackID, "webhook_url")
 	require.NoError(t, err)
 	assert.Equal(t, "https://hooks.slack.com/services/SLACK-SECRET-1", val)
@@ -305,7 +306,7 @@ func TestNotifSecrets_DBPutGetApplyRotateDelete_LocalBackend(t *testing.T) {
 	assert.NotSame(t, prevReg, srv.currentChannelRegistry(), "rotation must rebuild ChannelRegistry")
 
 	// Simulated second HA replica polling hub_settings.
-	replicaSrv, _, _ := newTestDBServerWithStore(t, secStore)
+	replicaSrv, _, _ := newTestDBServerWithStore(t, secStore.asStore())
 	replicaSrv.cipher = cipher
 	replicaSrv.hubID = srv.hubID
 	replicaSrv.secretBackend = srv.secretBackend
@@ -347,7 +348,7 @@ func TestNotifSecrets_DBPutGetApplyRotateDelete_LocalBackend(t *testing.T) {
 func TestNotifSecrets_DBPutGetApply_NilSecretBackendFallback(t *testing.T) {
 	setTempScionHome(t)
 	secStore := newNotifTestSecretStore()
-	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore)
+	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore.asStore())
 	srv.hubID = "hub-bare-1"
 	srv.secretBackend = nil // explicitly exercise bare DB store fallback
 	ops.server = srv
@@ -385,11 +386,11 @@ func TestNotifSecrets_ApplySnapshot_MissingSecretSkipsChannelWithoutCrashing(t *
 	ctx := context.Background()
 
 	secStore := newNotifTestSecretStore()
-	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore)
+	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore.asStore())
 	cipher := ciphertest.Cipher(t, ciphertest.Ring{Active: "k1", IDs: []string{"k1"}})
 	srv.cipher = cipher
 	srv.hubID = "hub-skip-1"
-	srv.secretBackend = secret.NewLocalBackendWithCipher(secStore, srv.hubID, cipher)
+	srv.secretBackend = secret.NewLocalBackendWithCipher(secStore.asStore(), srv.hubID, cipher)
 	ops.server = srv
 
 	putBody := `{
@@ -406,10 +407,10 @@ func TestNotifSecrets_ApplySnapshot_MissingSecretSkipsChannelWithoutCrashing(t *
 	require.Equal(t, http.StatusOK, rr.Code)
 
 	// Delete ch-broken's secret directly from the backend and re-apply on a fresh server.
-	hs := notifsecrets.HubSecretStore{Backend: srv.secretBackend, Store: secStore, HubID: srv.hubID}
+	hs := notifsecrets.HubSecretStore{Backend: srv.secretBackend, Store: secStore.asStore(), HubID: srv.hubID}
 	require.NoError(t, notifsecrets.DeleteParam(ctx, hs, "ch-broken", "webhook_url"))
 
-	srv2, _, _ := newTestDBServerWithStore(t, secStore)
+	srv2, _, _ := newTestDBServerWithStore(t, secStore.asStore())
 	srv2.cipher = cipher
 	srv2.hubID = srv.hubID
 	srv2.secretBackend = srv.secretBackend
@@ -458,11 +459,11 @@ func TestNotifSecrets_ApplySnapshot_TransientErrorRetriesOnSameSnapshot(t *testi
 	ctx := context.Background()
 
 	secStore := newNotifTestSecretStore()
-	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore)
+	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore.asStore())
 	cipher := ciphertest.Cipher(t, ciphertest.Ring{Active: "k1", IDs: []string{"k1"}})
 	srv.cipher = cipher
 	srv.hubID = "hub-retry-1"
-	realBackend := secret.NewLocalBackendWithCipher(secStore, srv.hubID, cipher)
+	realBackend := secret.NewLocalBackendWithCipher(secStore.asStore(), srv.hubID, cipher)
 	srv.secretBackend = realBackend
 	ops.server = srv
 
@@ -485,7 +486,7 @@ func TestNotifSecrets_ApplySnapshot_TransientErrorRetriesOnSameSnapshot(t *testi
 		remainingFails: 1,
 		failErr:        errors.New("transient secret backend outage"),
 	}
-	srv2, _, _ := newTestDBServerWithStore(t, secStore)
+	srv2, _, _ := newTestDBServerWithStore(t, secStore.asStore())
 	srv2.cipher = cipher
 	srv2.hubID = srv.hubID
 	srv2.secretBackend = flaky
@@ -520,11 +521,11 @@ func TestNotifSecrets_RefreshAndApplyResult_RetriesTransientSecretErrorOnUnchang
 	ctx := context.Background()
 
 	secStore := newNotifTestSecretStore()
-	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore)
+	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore.asStore())
 	cipher := ciphertest.Cipher(t, ciphertest.Ring{Active: "k1", IDs: []string{"k1"}})
 	srv.cipher = cipher
 	srv.hubID = "hub-poll-retry-1"
-	realBackend := secret.NewLocalBackendWithCipher(secStore, srv.hubID, cipher)
+	realBackend := secret.NewLocalBackendWithCipher(secStore.asStore(), srv.hubID, cipher)
 	srv.secretBackend = realBackend
 	ops.server = srv
 
@@ -546,7 +547,7 @@ func TestNotifSecrets_RefreshAndApplyResult_RetriesTransientSecretErrorOnUnchang
 		remainingFails: 1,
 		failErr:        errors.New("transient secret backend outage"),
 	}
-	replicaSrv, _, _ := newTestDBServerWithStore(t, secStore)
+	replicaSrv, _, _ := newTestDBServerWithStore(t, secStore.asStore())
 	replicaSrv.cipher = cipher
 	replicaSrv.hubID = srv.hubID
 	replicaSrv.secretBackend = flaky
@@ -584,11 +585,11 @@ func TestNotifSecrets_DBPut_PlansAgainstLiveRowNotStaleCache(t *testing.T) {
 	ctx := context.Background()
 
 	secStore := newNotifTestSecretStore()
-	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore)
+	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore.asStore())
 	cipher := ciphertest.Cipher(t, ciphertest.Ring{Active: "k1", IDs: []string{"k1"}})
 	srv.cipher = cipher
 	srv.hubID = "hub-live-row-1"
-	srv.secretBackend = secret.NewLocalBackendWithCipher(secStore, srv.hubID, cipher)
+	srv.secretBackend = secret.NewLocalBackendWithCipher(secStore.asStore(), srv.hubID, cipher)
 	ops.server = srv
 
 	// Initial PUT writes channel ch-a (rev 1) and populates ops cache.
@@ -599,7 +600,7 @@ func TestNotifSecrets_DBPut_PlansAgainstLiveRowNotStaleCache(t *testing.T) {
 
 	// Simulate another HA replica writing ch-b directly to fakeStore + secret store
 	// WITHOUT refreshing ops (so ops.Snapshot() is stale and only knows ch-a).
-	hs := notifsecrets.HubSecretStore{Backend: srv.secretBackend, Store: secStore, HubID: srv.hubID}
+	hs := notifsecrets.HubSecretStore{Backend: srv.secretBackend, Store: secStore.asStore(), HubID: srv.hubID}
 	verB, err := notifsecrets.SetParam(ctx, hs, "ch-b", "slack", "webhook_url", "https://hooks.slack.com/services/B1", "other-admin", 0)
 	require.NoError(t, err)
 	liveDoc := opsettings.NotificationsSettings{
