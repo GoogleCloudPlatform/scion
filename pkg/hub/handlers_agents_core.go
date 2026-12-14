@@ -7547,6 +7547,9 @@ func (s *Server) handleAgentExec(w http.ResponseWriter, r *http.Request, id stri
 		if writeBrokerOutcomeUnknown(w, err) {
 			return
 		}
+		if writeBrokerRoutedUnavailable(w, err) {
+			return
+		}
 		RuntimeError(w, "Failed to execute command on runtime broker: "+err.Error())
 		return
 	}

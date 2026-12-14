@@ -149,7 +149,26 @@ const (
 	brokerRPCPathConduitRouted        = "conduit_routed"
 	brokerRPCPathLegacyControlChannel = "legacy_control_channel"
 	brokerRPCPathDirectHTTP           = "direct_http"
+	brokerRPCPathUnavailable          = "unavailable"
 )
+
+// brokerFallbackSessionUnavailable reports whether a Conduit fallback reason
+// indicates the broker has no eligible or reachable Conduit session (for
+// example while draining or reconnecting after GoAway). When neither a legacy
+// control channel nor a direct HTTP endpoint is available, callers return
+// errBrokerRoutedUnavailable (503 unavailable with Retry-After) instead of
+// falling through to an empty HTTP endpoint.
+func brokerFallbackSessionUnavailable(reason string) bool {
+	switch reason {
+	case brokerRPCFallbackNoSession,
+		brokerRPCFallbackNoEligibleDraining,
+		brokerRPCFallbackDrainingRefusal,
+		brokerRPCFallbackOwnerUnreachable:
+		return true
+	default:
+		return false
+	}
+}
 
 // defaultDrainingNoEligibleLogInterval bounds duplicate Info logs for
 // no_eligible_draining per (broker_id, session_id) while the OTel counter
@@ -720,13 +739,21 @@ func writeBrokerOutcomeUnknown(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// writeBrokerRoutedUnavailable writes 503 unavailable for an idempotent
-// broker request whose request budget was exhausted, and reports whether
-// it did.
+// brokerRoutedUnavailableRetryAfter is the Retry-After value (in seconds)
+// sent on 503 unavailable when a routed broker request cannot reach any
+// Conduit session (matching relay.DefaultReconnectWindow, 5s).
+const brokerRoutedUnavailableRetryAfter = "5"
+
+// writeBrokerRoutedUnavailable writes 503 unavailable with Retry-After for a
+// routed broker request that could not reach any broker session (either after
+// exhausting retries on an idempotent request or when no Conduit session is
+// available and the broker has no fallback transport), and reports whether it
+// did.
 func writeBrokerRoutedUnavailable(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, errBrokerRoutedUnavailable) {
 		return false
 	}
+	w.Header().Set("Retry-After", brokerRoutedUnavailableRetryAfter)
 	writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
 		"The runtime broker could not be reached over any of its sessions; retry later", nil)
 	return true

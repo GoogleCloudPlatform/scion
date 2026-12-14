@@ -2059,6 +2059,9 @@ func (s *Server) handleHarnessConfigDeleteLocalImage(w http.ResponseWriter, r *h
 			return
 		}
 		if err := brokerClient.DeleteImage(ctx, broker.ID, broker.Endpoint, image); err != nil {
+			if writeBrokerRoutedUnavailable(w, err) {
+				return
+			}
 			writeError(w, http.StatusInternalServerError, "remove_failed", fmt.Sprintf("Failed to remove image on broker %s: %v", broker.Name, err), nil)
 			return
 		}
@@ -2134,6 +2137,9 @@ func (s *Server) handleHarnessConfigPullImage(w http.ResponseWriter, r *http.Req
 			return
 		}
 		if err := brokerClient.PullImage(ctx, broker.ID, broker.Endpoint, pullImage); err != nil {
+			if writeBrokerRoutedUnavailable(w, err) {
+				return
+			}
 			writeError(w, http.StatusInternalServerError, "pull_failed", fmt.Sprintf("Failed to pull image on broker %s: %v", broker.Name, err), nil)
 			return
 		}
