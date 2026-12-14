@@ -59,6 +59,13 @@ variable "max_connections" {
   default     = 200
 }
 
+variable "enable_iam_authentication" {
+  description = "Enable Cloud SQL IAM database authentication (sets database flag cloudsql.iam_authentication = on). Required for CLOUD_IAM_SERVICE_ACCOUNT database users such as separate Conduit Relay pods."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
 variable "deletion_protection" {
   description = "Terraform + GCP deletion protection on the instance. This is shared infra: leave true except when intentionally tearing down the whole stack."
   type        = bool

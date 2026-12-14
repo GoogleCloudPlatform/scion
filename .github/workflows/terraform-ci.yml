@@ -37,6 +37,7 @@ on:
       - 'deploy/helm/scion-hub/ci/values-terraform-hub-gke-multi.yaml'
       - 'deploy/helm/scion-hub/ci/values-terraform-hub-gke-external.yaml'
       - 'deploy/helm/scion-relay/ci/values-terraform-relay-gke.yaml'
+      - 'deploy/helm/scion-relay/ci/values-iam.yaml'
       - '.github/workflows/terraform-ci.yml'
   pull_request:
     paths:
@@ -46,6 +47,7 @@ on:
       - 'deploy/helm/scion-hub/ci/values-terraform-hub-gke-multi.yaml'
       - 'deploy/helm/scion-hub/ci/values-terraform-hub-gke-external.yaml'
       - 'deploy/helm/scion-relay/ci/values-terraform-relay-gke.yaml'
+      - 'deploy/helm/scion-relay/ci/values-iam.yaml'
       - '.github/workflows/terraform-ci.yml'
 
 # One run per PR: a new push cancels the superseded run. Outside pull_request the

@@ -29,15 +29,16 @@ module "network" {
 module "cloudsql_instance" {
   source = "../../modules/cloudsql-instance"
 
-  project_id          = var.project_id
-  region              = var.region
-  name_prefix         = var.name_prefix
-  network_id          = module.network.network_id
-  psa_connection      = module.network.psa_connection
-  tier                = var.sql_tier
-  availability_type   = var.sql_availability_type
-  max_connections     = var.sql_max_connections
-  deletion_protection = var.deletion_protection
+  project_id                = var.project_id
+  region                    = var.region
+  name_prefix               = var.name_prefix
+  network_id                = module.network.network_id
+  psa_connection            = module.network.psa_connection
+  tier                      = var.sql_tier
+  availability_type         = var.sql_availability_type
+  max_connections           = var.sql_max_connections
+  enable_iam_authentication = var.sql_enable_iam_authentication
+  deletion_protection       = var.deletion_protection
 }
 
 module "filestore" {

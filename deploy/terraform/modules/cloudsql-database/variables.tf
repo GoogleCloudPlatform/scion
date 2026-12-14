@@ -41,8 +41,35 @@ variable "password_rotation" {
 }
 
 variable "enable_relay_user" {
-  description = "Optional dedicated Cloud SQL user \"<hub_name>-relay\" (plus Secret Manager password and DSN secrets) for separate Conduit Relay pods (--role relay). Default false creates nothing so existing single-binary / in-process hubs see zero plan diff. Cloud SQL BUILT_IN users do not automatically receive table-level privileges on tables created by \"<hub_name>\"; configure server.database.relay_role = \"<hub_name>-relay\" on the Hub (wired automatically by the scion-hub Helm chart when relay.database.user is set) so Hub schema migration applies the least-privilege PostgreSQL table grants automatically. Sets deletion_policy = \"ABANDON\" on google_sql_user.relay because PostgreSQL refuses DROP ROLE while those grants exist; revoke the grants and drop the role manually if retiring it permanently (see configurations/hub-gke/README.md)."
+  description = "Optional dedicated Cloud SQL user for separate Conduit Relay pods (--role relay). Default false creates nothing so existing single-binary / in-process hubs see zero plan diff. By default (relay_user_type = \"CLOUD_IAM_SERVICE_ACCOUNT\"), provisions a least-privilege IAM database user (<relay_sa_email> without .gserviceaccount.com) with no password, no Secret Manager secrets, and no cloudsqlsuperuser membership. Configure server.database.relay_role on the Hub (wired automatically via database.relayRole) so Hub schema migration applies the least-privilege PostgreSQL table grants automatically. Sets deletion_policy = \"ABANDON\" on google_sql_user.relay because PostgreSQL refuses DROP ROLE while those grants exist; revoke the grants and drop the role manually if retiring it permanently (see configurations/hub-gke/README.md)."
   type        = bool
   default     = false
   nullable    = false
+}
+
+variable "relay_user_type" {
+  description = "Cloud SQL user type for google_sql_user.relay when enable_relay_user is true: \"CLOUD_IAM_SERVICE_ACCOUNT\" (default, least-privilege IAM user with no password or Secret Manager secrets) or \"BUILT_IN\" (legacy password user)."
+  type        = string
+  default     = "CLOUD_IAM_SERVICE_ACCOUNT"
+  nullable    = false
+
+  validation {
+    condition     = contains(["CLOUD_IAM_SERVICE_ACCOUNT", "BUILT_IN"], var.relay_user_type)
+    error_message = "relay_user_type must be \"CLOUD_IAM_SERVICE_ACCOUNT\" or \"BUILT_IN\"."
+  }
+}
+
+variable "relay_sa_email" {
+  description = "Google Service Account email for the Conduit Relay Cloud SQL IAM user (required when enable_relay_user is true and relay_user_type is \"CLOUD_IAM_SERVICE_ACCOUNT\"). The PostgreSQL role name is trimsuffix(relay_sa_email, \".gserviceaccount.com\")."
+  type        = string
+  default     = null
+
+  validation {
+    condition = (
+      !var.enable_relay_user ||
+      var.relay_user_type != "CLOUD_IAM_SERVICE_ACCOUNT" ||
+      (var.relay_sa_email != null && can(regex("^[^@]+@[^@]+\\.iam\\.gserviceaccount\\.com$", var.relay_sa_email)))
+    )
+    error_message = "relay_sa_email must be a valid *.iam.gserviceaccount.com email when enable_relay_user is true and relay_user_type is \"CLOUD_IAM_SERVICE_ACCOUNT\"."
+  }
 }

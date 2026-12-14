@@ -81,7 +81,7 @@ locals {
         enabled = true
       }
     } : {},
-    var.db_password_rotation != "" ? {
+    var.db_auth == "password" && var.db_password_rotation != "" ? {
       podAnnotations = {
         "scion.dev/db-password-rotation" = var.db_password_rotation
       }

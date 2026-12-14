@@ -99,6 +99,11 @@ locals {
 
   external_relay = var.conduit_relay_mode == "external"
 
+  # Effective DB auth mode for separate relay pods: uses var.relay_db_auth
+  # (default "iam") when a dedicated relay DB user is enabled, or "password"
+  # when reusing the Hub's BUILT_IN <hub_name> user.
+  relay_effective_db_auth = var.enable_relay_db_user ? var.relay_db_auth : "password"
+
   # Single source of truth for the internal Conduit hop TLS server_name, matching
   # scion-hub's _helpers.tpl (<fullname>-relay.<namespace>.svc). Passed identically
   # to conduit-pki (leaf SANs), hub-gke (conduit.internalTls.serverName), and
@@ -146,6 +151,8 @@ module "cloudsql_database" {
   sql_connection_name = module.shared_lookup.shared.sql.connection_name
   password_rotation   = var.db_password_rotation
   enable_relay_user   = var.enable_relay_db_user
+  relay_user_type     = var.relay_db_auth == "iam" ? "CLOUD_IAM_SERVICE_ACCOUNT" : "BUILT_IN"
+  relay_sa_email      = var.enable_relay_db_user && var.relay_db_auth == "iam" ? module.hub_identity.relay_sa_email : null
 }
 
 module "agent_runtime_k8s" {
@@ -390,10 +397,10 @@ module "relay_gke" {
 
   sql_connection_name  = module.shared_lookup.shared.sql.connection_name
   db_name              = module.cloudsql_database.db_name
-  db_auth              = "password"
+  db_auth              = local.relay_effective_db_auth
   db_user              = var.enable_relay_db_user ? module.cloudsql_database.relay_db_user : module.cloudsql_database.db_user
-  db_password          = var.enable_relay_db_user ? module.cloudsql_database.relay_db_password : module.cloudsql_database.db_password
-  db_password_rotation = var.db_password_rotation
+  db_password          = local.relay_effective_db_auth == "iam" ? null : (var.enable_relay_db_user ? module.cloudsql_database.relay_db_password : module.cloudsql_database.db_password)
+  db_password_rotation = local.relay_effective_db_auth == "iam" ? "" : var.db_password_rotation
 
   hub_replica_count      = var.hub_replica_count
   hub_db_max_open_conns  = try(module.hub_gke.chart_values.database.maxOpenConns, 25)
@@ -402,12 +409,18 @@ module "relay_gke" {
 
   # Strict hub-before-relay ordering: helm_release.relay waits for
   # helm_release.hub (which runs AutoMigrate + ApplyRelayRoleGrants before
-  # /readyz returns 200) plus the relay GSA's Workload Identity & IAM grants.
-  boot_prerequisites = {
-    hub_release_revision    = tostring(module.hub_gke.hub_release_revision)
-    relay_workload_identity = module.hub_identity.relay_workload_identity_member
-    relay_iam_grants        = join(",", module.hub_identity.relay_iam_grants)
-  }
+  # /readyz returns 200) plus the relay GSA's Workload Identity, IAM grants,
+  # and dedicated Cloud SQL user (when enabled).
+  boot_prerequisites = merge(
+    {
+      hub_release_revision    = tostring(module.hub_gke.hub_release_revision)
+      relay_workload_identity = module.hub_identity.relay_workload_identity_member
+      relay_iam_grants        = join(",", module.hub_identity.relay_iam_grants)
+    },
+    var.enable_relay_db_user ? {
+      relay_db_user = module.cloudsql_database.relay_db_user
+    } : {},
+  )
 }
 
 # Optional test-runner identities, off by default. The backend service name

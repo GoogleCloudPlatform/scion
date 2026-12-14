@@ -26,6 +26,14 @@ resource "google_sql_database_instance" "this" {
       value = tostring(var.max_connections)
     }
 
+    dynamic "database_flags" {
+      for_each = var.enable_iam_authentication ? [1] : []
+      content {
+        name  = "cloudsql.iam_authentication"
+        value = "on"
+      }
+    }
+
     backup_configuration {
       enabled                        = true
       point_in_time_recovery_enabled = true

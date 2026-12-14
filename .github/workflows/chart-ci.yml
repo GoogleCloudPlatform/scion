@@ -90,6 +90,9 @@ jobs:
       - name: Helm lint scion-relay (Terraform relay-gke values)
         run: helm lint --strict deploy/helm/scion-relay -f deploy/helm/scion-relay/ci/values-terraform-relay-gke.yaml
 
+      - name: Helm lint scion-relay (Terraform relay-gke IAM values)
+        run: helm lint --strict deploy/helm/scion-relay -f deploy/helm/scion-relay/ci/values-iam.yaml
+
   helm-template:
     name: Helm Template (${{ matrix.name }})
     if: ${{ (github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion' }}
@@ -137,6 +140,10 @@ jobs:
           - name: terraform-relay-gke
             chart-dir: deploy/helm/scion-relay
             values-file: ci/values-terraform-relay-gke.yaml
+            release-name: tfha-gke-h3-scion-relay
+          - name: terraform-relay-gke-iam
+            chart-dir: deploy/helm/scion-relay
+            values-file: ci/values-iam.yaml
             release-name: tfha-gke-h3-scion-relay
           - name: relay-long-release-name
             chart-dir: deploy/helm/scion-relay

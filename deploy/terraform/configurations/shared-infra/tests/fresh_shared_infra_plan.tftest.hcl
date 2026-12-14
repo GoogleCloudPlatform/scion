@@ -55,6 +55,15 @@ run "fresh_shared_infra_plans_clean" {
     error_message = "the Cloud SQL instance's settings.availability_type must be REGIONAL by default — if this disagrees with var.sql_availability_type's default, the value stopped flowing through module.cloudsql_instance."
   }
 
+  # IAM DB authentication is enabled by default on the shared PostgreSQL instance.
+  assert {
+    condition = (
+      var.sql_enable_iam_authentication == true &&
+      module.cloudsql_instance.database_flags["cloudsql.iam_authentication"] == "on"
+    )
+    error_message = "shared-infra must enable cloudsql.iam_authentication = on on the shared Cloud SQL instance by default."
+  }
+
   # Opt-in: no audit config by default.
   assert {
     condition     = length(google_project_iam_audit_config.iamcredentials) == 0

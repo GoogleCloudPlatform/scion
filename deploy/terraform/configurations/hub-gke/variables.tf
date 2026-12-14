@@ -253,7 +253,7 @@ variable "enable_relay_pdb" {
 }
 
 variable "enable_relay_db_user" {
-  description = "Create a dedicated Cloud SQL user \"<hub_name>-relay\" and wire it to separate Conduit Relay pods when conduit_relay_mode is \"external\". The chart also sets server.database.relay_role on the Hub so Hub schema migration applies the least-privilege PostgreSQL table grants automatically on first boot and every upgrade. google_sql_user.relay sets deletion_policy = \"ABANDON\" so turning enable_relay_db_user off (including rolling conduit_relay_mode back to \"in_process\") or destroying the hub does not fail on PostgreSQL's DROP ROLE privilege check; see README.md for the optional REVOKE + DROP ROLE cleanup. Default false reuses the hub's <hub_name> DB user so existing hubs see zero plan diff."
+  description = "Create a dedicated Cloud SQL user (CLOUD_IAM_SERVICE_ACCOUNT by default when relay_db_auth = \"iam\", or legacy BUILT_IN \"<hub_name>-relay\" when relay_db_auth = \"password\") and wire it to separate Conduit Relay pods when conduit_relay_mode is \"external\". The chart also sets server.database.relay_role on the Hub so Hub schema migration applies the least-privilege PostgreSQL table grants automatically on first boot and every upgrade. google_sql_user.relay sets deletion_policy = \"ABANDON\" so turning enable_relay_db_user off (including rolling conduit_relay_mode back to \"in_process\") or destroying the hub does not fail on PostgreSQL's DROP ROLE privilege check; see README.md for the optional REVOKE + DROP ROLE cleanup. Default false reuses the hub's <hub_name> DB user so existing hubs see zero plan diff."
   type        = bool
   default     = false
   nullable    = false
@@ -261,6 +261,18 @@ variable "enable_relay_db_user" {
   validation {
     condition     = !var.enable_relay_db_user || var.conduit_relay_mode == "external"
     error_message = "enable_relay_db_user = true requires conduit_relay_mode = \"external\" (in_process mode runs no separate relay pods, so a dedicated relay DB user and secrets would go unused)."
+  }
+}
+
+variable "relay_db_auth" {
+  description = "Database authentication mode for separate Conduit Relay pods when enable_relay_db_user is true: \"iam\" (default, CLOUD_IAM_SERVICE_ACCOUNT with --auto-iam-authn and zero password/Secret Manager material) or \"password\" (legacy BUILT_IN password user). Requires cloudsql.iam_authentication = on on the shared Cloud SQL instance in \"iam\" mode (enabled by default in configurations/shared-infra)."
+  type        = string
+  default     = "iam"
+  nullable    = false
+
+  validation {
+    condition     = contains(["iam", "password"], var.relay_db_auth)
+    error_message = "relay_db_auth must be \"iam\" or \"password\"."
   }
 }
 

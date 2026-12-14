@@ -800,24 +800,26 @@ run "external_relay_ha_plans_clean_with_least_privilege_identity" {
 
   assert {
     condition = (
+      var.relay_db_auth == "iam" &&
       module.hub_identity.relay_workload_identity_member == "serviceAccount:tfha-test-project.svc.id.goog[tfha-gke-h3-system/scion-relay]" &&
       length(module.hub_identity.relay_iam_grants) == 4 &&
-      module.cloudsql_database.relay_db_user == "tfha-gke-h3-relay" &&
+      nonsensitive(module.cloudsql_database.relay_db_password) == null &&
+      module.cloudsql_database.relay_password_secret_id == null &&
+      module.cloudsql_database.relay_dsn_secret_id == null &&
       output.chart_values.replicaCount == 2 &&
       output.chart_values.hub.pdb.enabled == true &&
       output.chart_values.conduit.relayMode == "external" &&
       output.chart_values.conduit.peerAuth == "hmac" &&
       output.chart_values.conduit.internalTls.existingSecret == "tfha-gke-h3-conduit-tls-hub" &&
-      output.chart_values.database.relayRole == "tfha-gke-h3-relay" &&
       output.chart_values.relay.enabled == false &&
       length(module.relay_gke) == 1 &&
       output.relay_release_name == "tfha-gke-h3-scion-relay" &&
       output.relay_chart_values.replicaCount == 2 &&
       output.relay_chart_values.pdb.enabled == true &&
-      output.relay_chart_values.database.user == "tfha-gke-h3-relay" &&
+      output.relay_chart_values.database.auth == "iam" &&
       output.relay_chart_values.internalTls.existingSecret == "tfha-gke-h3-conduit-tls-relay"
     )
-    error_message = "external relay HA plan must wire conduit-pki (2 distinct leaves), hub-gke (relay.enabled=false + database.relayRole), and relay-gke (<hub>-scion-relay)."
+    error_message = "external relay HA plan must wire conduit-pki (2 distinct leaves), hub-gke (relay.enabled=false), IAM cloudsql-database (no password/secrets), and relay-gke (<hub>-scion-relay with database.auth=iam)."
   }
 
   # Four names agree: conduit-pki Hub & Relay leaf SANs, Hub internalTls.serverName,
@@ -834,16 +836,20 @@ run "external_relay_ha_plans_clean_with_least_privilege_identity" {
     error_message = "conduit-pki leaf SANs, Hub serverName, Relay serverName, and Relay hubInternalUrl must all agree on conduit_server_name."
   }
 
-  # Hub-before-relay ordering via boot_prerequisites.hub_release_revision.
+  # Hub-before-relay ordering via boot_prerequisites.hub_release_revision and relay_db_user.
   assert {
-    condition     = contains(module.relay_gke[0].boot_prerequisites_keys, "hub_release_revision")
-    error_message = "relay-gke boot_prerequisites must carry hub_release_revision for strict hub-before-relay ordering."
+    condition = (
+      contains(module.relay_gke[0].boot_prerequisites_keys, "hub_release_revision") &&
+      contains(module.relay_gke[0].boot_prerequisites_keys, "relay_db_user")
+    )
+    error_message = "relay-gke boot_prerequisites must carry hub_release_revision and relay_db_user for strict hub-before-relay ordering."
   }
 }
 
 # Against the MOCK providers only (Terraform 1.9 has no override_during = plan,
-# so computed GSA emails resolve only at apply time; targeted to exclude
-# google_compute_global_address, whose prevent_destroy blocks test teardown).
+# so computed GSA emails and the derived CLOUD_IAM_SERVICE_ACCOUNT DB role name
+# resolve only at apply time; targeted to exclude google_compute_global_address,
+# whose prevent_destroy blocks test teardown).
 run "external_relay_ha_outputs_pass_through" {
   command = apply
 
@@ -880,11 +886,73 @@ run "external_relay_ha_outputs_pass_through" {
   assert {
     condition = (
       output.relay_sa_email == "tfha-gke-h3-relay@tfha-test-project.iam.gserviceaccount.com" &&
+      module.cloudsql_database.relay_db_user == "tfha-gke-h3-relay@tfha-test-project.iam" &&
+      nonsensitive(module.cloudsql_database.relay_db_password) == null &&
+      output.chart_values.database.relayRole == "tfha-gke-h3-relay@tfha-test-project.iam" &&
+      output.relay_chart_values.database.auth == "iam" &&
+      output.relay_chart_values.database.user == "tfha-gke-h3-relay@tfha-test-project.iam" &&
       output.relay_chart_values.serviceAccount.gcpServiceAccount == "tfha-gke-h3-relay@tfha-test-project.iam.gserviceaccount.com" &&
       output.relay_chart_values.serviceAccount.name == "scion-relay"
     )
-    error_message = "external relay HA apply must pass the computed <hub>-relay GSA email through to output.relay_sa_email and relay_chart_values.serviceAccount.gcpServiceAccount."
+    error_message = "external relay HA IAM apply must wire <hub>-relay@<project>.iam to cloudsql-database, Hub database.relayRole, and Relay database.user with database.auth=iam and zero password/secrets."
   }
+}
+
+run "external_relay_ha_legacy_password_auth_fallback" {
+  command = plan
+
+  variables {
+    hub_replica_count    = 2
+    conduit_relay_mode   = "external"
+    relay_replica_count  = 2
+    enable_hub_pdb       = true
+    enable_relay_pdb     = true
+    enable_relay_db_user = true
+    relay_db_auth        = "password"
+  }
+
+  assert {
+    condition = (
+      module.cloudsql_database.relay_db_user == "tfha-gke-h3-relay" &&
+      module.cloudsql_database.relay_password_secret_id == "tfha-gke-h3-relay-db-password" &&
+      module.cloudsql_database.relay_dsn_secret_id == "tfha-gke-h3-relay-db-dsn" &&
+      output.chart_values.database.relayRole == "tfha-gke-h3-relay" &&
+      output.relay_chart_values.database.auth == "password" &&
+      output.relay_chart_values.database.user == "tfha-gke-h3-relay"
+    )
+    error_message = "relay_db_auth = \"password\" must preserve the legacy BUILT_IN <hub>-relay user, secrets, Hub database.relayRole, and Relay password auth."
+  }
+}
+
+run "external_relay_without_dedicated_db_user_reuses_hub_password_auth" {
+  command = plan
+
+  variables {
+    hub_replica_count    = 2
+    conduit_relay_mode   = "external"
+    relay_replica_count  = 2
+    enable_relay_db_user = false
+  }
+
+  assert {
+    condition = (
+      module.cloudsql_database.relay_db_user == null &&
+      !contains(keys(output.chart_values.database), "relayRole") &&
+      output.relay_chart_values.database.auth == "password" &&
+      output.relay_chart_values.database.user == "tfha-gke-h3"
+    )
+    error_message = "external relay with enable_relay_db_user = false must reuse the Hub's BUILT_IN user with database.auth = \"password\" and omit database.relayRole."
+  }
+}
+
+run "invalid_relay_db_auth_is_rejected" {
+  command = plan
+
+  variables {
+    relay_db_auth = "oidc"
+  }
+
+  expect_failures = [var.relay_db_auth]
 }
 
 run "relay_db_user_without_external_mode_is_rejected" {

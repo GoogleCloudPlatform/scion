@@ -18,7 +18,15 @@ output "availability_type" {
   value       = google_sql_database_instance.this.settings[0].availability_type
 }
 
+output "database_flags" {
+  description = "Map of Cloud SQL database flags configured on the instance (name => value), for tftest coverage of cloudsql.iam_authentication."
+  value = {
+    for f in google_sql_database_instance.this.settings[0].database_flags : f.name => f.value
+  }
+}
+
 output "instance" {
   description = "The google_sql_database_instance resource, used as a depends_on handle by gke-autopilot, whose cluster is created after the services that attach to the VPC (see configurations/shared-infra/main.tf)."
   value       = google_sql_database_instance.this
+  sensitive   = true
 }
