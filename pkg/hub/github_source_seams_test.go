@@ -68,6 +68,8 @@ func TestServerGitHubSourceSeams_ReadinessParity(t *testing.T) {
 		assert.Equal(t, want.HasWebhookSecret, got.HasWebhookSecret, label+": HasWebhookSecret")
 		assert.Equal(t, want.MissingEvents, got.MissingEvents, label+": MissingEvents")
 		assert.Equal(t, want.MissingPermissions, got.MissingPermissions, label+": MissingPermissions")
+		assert.Equal(t, want.OptionalMissingEvents, got.OptionalMissingEvents, label+": OptionalMissingEvents")
+		assert.Equal(t, want.OptionalMissingPermissions, got.OptionalMissingPermissions, label+": OptionalMissingPermissions")
 		assert.Equal(t, want.AppSlug, got.AppSlug, label+": AppSlug")
 		assert.Equal(t, want.Error, got.Error, label+": Error")
 	}

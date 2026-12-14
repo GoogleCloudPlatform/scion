@@ -47,6 +47,13 @@ var githubTriggersRequiredEvents = []string{
 	"pull_request_review_comment",
 }
 
+// githubTriggersOptionalEvents lists optional GitHub App webhook events
+// supported by the normalizer (D-S3-9 / G2b). Sorted for deterministic output.
+var githubTriggersOptionalEvents = []string{
+	"check_suite",
+	"push",
+}
+
 type githubRequiredPermission struct {
 	name  string
 	level string
@@ -61,18 +68,27 @@ var githubTriggersRequiredPermissions = []githubRequiredPermission{
 	{name: "pull_requests", level: "write"},
 }
 
+// githubTriggersOptionalPermissions lists optional GitHub App permissions
+// paired with optional webhook event families (check_suite <-> checks:read).
+// Sorted by name for deterministic output.
+var githubTriggersOptionalPermissions = []githubRequiredPermission{
+	{name: "checks", level: "read"},
+}
+
 // GitHubTriggersReadiness reports whether the configured GitHub App has the
 // webhook settings, subscribed events, and permissions required for GitHub
 // triggers (§10.1, §10.2).
 type GitHubTriggersReadiness struct {
-	Ready              bool       `json:"ready"`
-	WebhooksEnabled    bool       `json:"webhooks_enabled"`
-	HasWebhookSecret   bool       `json:"has_webhook_secret"`
-	MissingEvents      []string   `json:"missing_events"`
-	MissingPermissions []string   `json:"missing_permissions"`
-	AppSlug            string     `json:"app_slug"`
-	CheckedAt          *time.Time `json:"checked_at,omitempty"`
-	Error              string     `json:"error,omitempty"`
+	Ready                      bool       `json:"ready"`
+	WebhooksEnabled            bool       `json:"webhooks_enabled"`
+	HasWebhookSecret           bool       `json:"has_webhook_secret"`
+	MissingEvents              []string   `json:"missing_events"`
+	MissingPermissions         []string   `json:"missing_permissions"`
+	OptionalMissingEvents      []string   `json:"optional_missing_events,omitempty"`
+	OptionalMissingPermissions []string   `json:"optional_missing_permissions,omitempty"`
+	AppSlug                    string     `json:"app_slug"`
+	CheckedAt                  *time.Time `json:"checked_at,omitempty"`
+	Error                      string     `json:"error,omitempty"`
 }
 
 // GitHubTriggersProjectReadiness is the project-scoped readiness view (§10.2):
@@ -585,6 +601,29 @@ func githubPermissionSatisfies(appLevel, requiredLevel string) bool {
 	}
 }
 
+// computeGitHubOptionalMissing computes unsubscribed optional webhook event
+// families and missing optional permissions from a cached GitHub App identity.
+func computeGitHubOptionalMissing(id *githubapp.AppIdentity) (missingEvents, missingPerms []string) {
+	if id == nil {
+		return nil, nil
+	}
+	eventSet := make(map[string]bool, len(id.Events))
+	for _, ev := range id.Events {
+		eventSet[ev] = true
+	}
+	for _, optEv := range githubTriggersOptionalEvents {
+		if !eventSet[optEv] {
+			missingEvents = append(missingEvents, optEv)
+		}
+	}
+	for _, optPerm := range githubTriggersOptionalPermissions {
+		if !githubPermissionSatisfies(id.Permissions[optPerm.name], optPerm.level) {
+			missingPerms = append(missingPerms, optPerm.name+":"+optPerm.level)
+		}
+	}
+	return missingEvents, missingPerms
+}
+
 const githubAppNotConfiguredError = "GitHub App is not configured."
 
 // computeGitHubTriggersReadiness evaluates Stage 3 trigger readiness from the
@@ -618,6 +657,7 @@ func (s *Server) computeGitHubTriggersReadiness(ctx context.Context, cfg GitHubA
 			}
 		}
 	}
+	optMissingEvents, optMissingPerms := computeGitHubOptionalMissing(id)
 
 	ready := cfg.WebhooksEnabled &&
 		hasWebhookSecret &&
@@ -633,14 +673,16 @@ func (s *Server) computeGitHubTriggersReadiness(ctx context.Context, cfg GitHubA
 	}
 
 	return GitHubTriggersReadiness{
-		Ready:              ready,
-		WebhooksEnabled:    cfg.WebhooksEnabled,
-		HasWebhookSecret:   hasWebhookSecret,
-		MissingEvents:      missingEvents,
-		MissingPermissions: missingPerms,
-		AppSlug:            appSlug,
-		CheckedAt:          checkedAtPtr,
-		Error:              lastErr,
+		Ready:                      ready,
+		WebhooksEnabled:            cfg.WebhooksEnabled,
+		HasWebhookSecret:           hasWebhookSecret,
+		MissingEvents:              missingEvents,
+		MissingPermissions:         missingPerms,
+		OptionalMissingEvents:      optMissingEvents,
+		OptionalMissingPermissions: optMissingPerms,
+		AppSlug:                    appSlug,
+		CheckedAt:                  checkedAtPtr,
+		Error:                      lastErr,
 	}
 }
 
@@ -650,11 +692,13 @@ func (s *Server) GitHubTriggersProjectReadiness(ctx context.Context) GitHubTrigg
 	cfg, _, hasWebhookSecret := s.githubAppCredentialPresence(ctx)
 	full := s.computeGitHubTriggersReadiness(ctx, cfg, hasWebhookSecret)
 	return GitHubTriggersProjectReadiness{
-		Ready:              full.Ready,
-		MissingEvents:      full.MissingEvents,
-		MissingPermissions: full.MissingPermissions,
-		AppSlug:            full.AppSlug,
-		CheckedAt:          full.CheckedAt,
-		Error:              full.Error,
+		Ready:                      full.Ready,
+		MissingEvents:              full.MissingEvents,
+		MissingPermissions:         full.MissingPermissions,
+		OptionalMissingEvents:      full.OptionalMissingEvents,
+		OptionalMissingPermissions: full.OptionalMissingPermissions,
+		AppSlug:                    full.AppSlug,
+		CheckedAt:                  full.CheckedAt,
+		Error:                      full.Error,
 	}
 }

@@ -20,10 +20,12 @@ import "time"
 // project members see overall readiness and missing App items without hub-level
 // webhook configuration fields.
 type GitHubTriggersProjectReadiness struct {
-	Ready              bool       `json:"ready"`
-	MissingEvents      []string   `json:"missing_events"`
-	MissingPermissions []string   `json:"missing_permissions"`
-	AppSlug            string     `json:"app_slug,omitempty"`
-	CheckedAt          *time.Time `json:"checked_at,omitempty"`
-	Error              string     `json:"error,omitempty"`
+	Ready                      bool       `json:"ready"`
+	MissingEvents              []string   `json:"missing_events"`
+	MissingPermissions         []string   `json:"missing_permissions"`
+	OptionalMissingEvents      []string   `json:"optional_missing_events,omitempty"`
+	OptionalMissingPermissions []string   `json:"optional_missing_permissions,omitempty"`
+	AppSlug                    string     `json:"app_slug,omitempty"`
+	CheckedAt                  *time.Time `json:"checked_at,omitempty"`
+	Error                      string     `json:"error,omitempty"`
 }

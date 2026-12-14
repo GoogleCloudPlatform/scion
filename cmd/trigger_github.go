@@ -217,6 +217,12 @@ func printTriggerGitHubStatus(out *triggerGitHubStatusOutput) {
 	if len(out.Readiness.MissingPermissions) > 0 {
 		fmt.Printf("  Missing Permissions: %s\n", formatTriggerQuotedList(out.Readiness.MissingPermissions))
 	}
+	if len(out.Readiness.OptionalMissingEvents) > 0 {
+		fmt.Printf("  Optional events not subscribed: %s\n", formatTriggerQuotedList(out.Readiness.OptionalMissingEvents))
+	}
+	if len(out.Readiness.OptionalMissingPermissions) > 0 {
+		fmt.Printf("  Optional permissions missing:   %s\n", formatTriggerQuotedList(out.Readiness.OptionalMissingPermissions))
+	}
 	if out.Readiness.CheckedAt != nil && !out.Readiness.CheckedAt.IsZero() {
 		fmt.Printf("  Checked At:          %s\n", clitime.Format(*out.Readiness.CheckedAt, clitime.Full))
 	}

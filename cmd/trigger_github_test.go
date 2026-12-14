@@ -147,12 +147,14 @@ func TestTriggerGitHubStatus_NonAdminAdminAndSanitisation(t *testing.T) {
 					UnmatchedCommandReply: true,
 					UnmatchedCommandText:  "Try /help\x1b[31mRED\x1b[0m\u202eevil",
 					Readiness: hubclient.GitHubTriggersProjectReadiness{
-						Ready:              false,
-						MissingEvents:      []string{"issue_comment"},
-						MissingPermissions: []string{"issues:write"},
-						AppSlug:            "scion-bot\x1b[2J",
-						CheckedAt:          &checkedAt,
-						Error:              "stale\x7ferror",
+						Ready:                      false,
+						MissingEvents:              []string{"issue_comment"},
+						MissingPermissions:         []string{"issues:write"},
+						OptionalMissingEvents:      []string{"check_suite", "push"},
+						OptionalMissingPermissions: []string{"checks:read"},
+						AppSlug:                    "scion-bot\x1b[2J",
+						CheckedAt:                  &checkedAt,
+						Error:                      "stale\x7ferror",
 					},
 					Routing: hubclient.ProjectGitHubTriggerRoutingView{
 						PrimaryProject: nil,
@@ -199,6 +201,8 @@ func TestTriggerGitHubStatus_NonAdminAdminAndSanitisation(t *testing.T) {
 		assert.Contains(t, out, "Status:              not ready")
 		assert.Contains(t, out, `Missing Events:      ["issue_comment"]`)
 		assert.Contains(t, out, `Missing Permissions: ["issues:write"]`)
+		assert.Contains(t, out, `Optional events not subscribed: ["check_suite","push"]`)
+		assert.Contains(t, out, `Optional permissions missing:   ["checks:read"]`)
 		assert.Contains(t, out, "Installation ID:     4201")
 		assert.Contains(t, out, "repo_not_accessible")
 		assert.Contains(t, out, "stale_primary")
@@ -223,6 +227,8 @@ func TestTriggerGitHubStatus_NonAdminAdminAndSanitisation(t *testing.T) {
 		var decoded triggerGitHubStatusOutput
 		require.NoError(t, json.Unmarshal([]byte(jsonOut), &decoded))
 		assert.Equal(t, "stale_primary", decoded.Routing.Status)
+		assert.Equal(t, []string{"check_suite", "push"}, decoded.Readiness.OptionalMissingEvents)
+		assert.Equal(t, []string{"checks:read"}, decoded.Readiness.OptionalMissingPermissions)
 		assert.Nil(t, decoded.App)
 	})
 

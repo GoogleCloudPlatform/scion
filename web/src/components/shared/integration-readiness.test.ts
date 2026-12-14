@@ -77,7 +77,45 @@ describe('scion-integration-readiness', () => {
     expect(
       el.shadowRoot!.querySelector('[data-testid="integration-readiness-missing-permissions"]')
     ).toBeNull();
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="integration-readiness-optional-missing-events"]')
+    ).toBeNull();
+    expect(
+      el.shadowRoot!.querySelector(
+        '[data-testid="integration-readiness-optional-missing-permissions"]'
+      )
+    ).toBeNull();
     expect(el.shadowRoot!.querySelector('[data-testid="integration-readiness-error"]')).toBeNull();
+  });
+
+  it('renders optional missing events and permissions while remaining ready', async () => {
+    const el = await mount({
+      readiness: {
+        ready: true,
+        missing_events: [],
+        missing_permissions: [],
+        optional_missing_events: ['check_suite', 'push'],
+        optional_missing_permissions: ['checks:read'],
+      },
+    });
+    const block = el.shadowRoot!.querySelector('[data-testid="integration-readiness-block"]')!;
+    expect(block.getAttribute('data-state')).toBe('ready');
+    const badge = el.shadowRoot!.querySelector('[data-testid="integration-readiness-badge"]')!;
+    expect(badge.getAttribute('variant')).toBe('success');
+    expect(badge.textContent?.trim()).toBe('Ready');
+
+    const optEvents = el.shadowRoot!.querySelector(
+      '[data-testid="integration-readiness-optional-missing-events"]'
+    )!;
+    expect(optEvents.textContent).toContain('Optional events not subscribed');
+    expect(optEvents.textContent).toContain('check_suite');
+    expect(optEvents.textContent).toContain('push');
+
+    const optPerms = el.shadowRoot!.querySelector(
+      '[data-testid="integration-readiness-optional-missing-permissions"]'
+    )!;
+    expect(optPerms.textContent).toContain('Optional permissions missing');
+    expect(optPerms.textContent).toContain('checks:read');
   });
 
   it('renders missing events and missing permissions in full block mode', async () => {

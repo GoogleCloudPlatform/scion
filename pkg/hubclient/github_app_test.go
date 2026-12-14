@@ -133,12 +133,14 @@ func TestGitHubAppService_GetConfig(t *testing.T) {
 			HasPrivateKey:    true,
 			HasWebhookSecret: true,
 			Triggers: &GitHubTriggersReadiness{
-				Ready:              false,
-				WebhooksEnabled:    true,
-				HasWebhookSecret:   true,
-				MissingEvents:      []string{"issue_comment"},
-				MissingPermissions: []string{"issues:write"},
-				AppSlug:            "scion-bot",
+				Ready:                      false,
+				WebhooksEnabled:            true,
+				HasWebhookSecret:           true,
+				MissingEvents:              []string{"issue_comment"},
+				MissingPermissions:         []string{"issues:write"},
+				OptionalMissingEvents:      []string{"check_suite", "push"},
+				OptionalMissingPermissions: []string{"checks:read"},
+				AppSlug:                    "scion-bot",
 			},
 		})
 	}))
@@ -159,5 +161,7 @@ func TestGitHubAppService_GetConfig(t *testing.T) {
 	assert.False(t, cfg.Triggers.Ready)
 	assert.Equal(t, []string{"issue_comment"}, cfg.Triggers.MissingEvents)
 	assert.Equal(t, []string{"issues:write"}, cfg.Triggers.MissingPermissions)
+	assert.Equal(t, []string{"check_suite", "push"}, cfg.Triggers.OptionalMissingEvents)
+	assert.Equal(t, []string{"checks:read"}, cfg.Triggers.OptionalMissingPermissions)
 	assert.Equal(t, "scion-bot", cfg.Triggers.AppSlug)
 }

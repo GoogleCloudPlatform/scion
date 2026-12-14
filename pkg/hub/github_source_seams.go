@@ -203,15 +203,24 @@ func (s *Server) GitHubSourceReadiness() source.Readiness {
 		CheckFunc: func(ctx context.Context) (source.Report, error) {
 			cfg, _, hasWebhookSecret := s.githubAppCredentialPresence(ctx)
 			full := s.computeGitHubTriggersReadiness(ctx, cfg, hasWebhookSecret)
+			var optEvents, optPerms []string
+			if len(full.OptionalMissingEvents) > 0 {
+				optEvents = append([]string{}, full.OptionalMissingEvents...)
+			}
+			if len(full.OptionalMissingPermissions) > 0 {
+				optPerms = append([]string{}, full.OptionalMissingPermissions...)
+			}
 			return source.Report{
-				Ready:              full.Ready,
-				WebhooksEnabled:    full.WebhooksEnabled,
-				HasWebhookSecret:   full.HasWebhookSecret,
-				MissingEvents:      append([]string{}, full.MissingEvents...),
-				MissingPermissions: append([]string{}, full.MissingPermissions...),
-				AppSlug:            full.AppSlug,
-				CheckedAt:          full.CheckedAt,
-				Error:              full.Error,
+				Ready:                      full.Ready,
+				WebhooksEnabled:            full.WebhooksEnabled,
+				HasWebhookSecret:           full.HasWebhookSecret,
+				MissingEvents:              append([]string{}, full.MissingEvents...),
+				MissingPermissions:         append([]string{}, full.MissingPermissions...),
+				OptionalMissingEvents:      optEvents,
+				OptionalMissingPermissions: optPerms,
+				AppSlug:                    full.AppSlug,
+				CheckedAt:                  full.CheckedAt,
+				Error:                      full.Error,
 			}, nil
 		},
 	}

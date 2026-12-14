@@ -307,14 +307,16 @@ type ProviderAction interface {
 // Report summarizes whether a provider integration is configured with the
 // webhook settings, event subscriptions, and permissions required for triggers.
 type Report struct {
-	Ready              bool       `json:"ready"`
-	WebhooksEnabled    bool       `json:"webhooks_enabled"`
-	HasWebhookSecret   bool       `json:"has_webhook_secret"`
-	MissingEvents      []string   `json:"missing_events"`
-	MissingPermissions []string   `json:"missing_permissions"`
-	AppSlug            string     `json:"app_slug"`
-	CheckedAt          *time.Time `json:"checked_at,omitempty"`
-	Error              string     `json:"error,omitempty"`
+	Ready                      bool       `json:"ready"`
+	WebhooksEnabled            bool       `json:"webhooks_enabled"`
+	HasWebhookSecret           bool       `json:"has_webhook_secret"`
+	MissingEvents              []string   `json:"missing_events"`
+	MissingPermissions         []string   `json:"missing_permissions"`
+	OptionalMissingEvents      []string   `json:"optional_missing_events,omitempty"`
+	OptionalMissingPermissions []string   `json:"optional_missing_permissions,omitempty"`
+	AppSlug                    string     `json:"app_slug"`
+	CheckedAt                  *time.Time `json:"checked_at,omitempty"`
+	Error                      string     `json:"error,omitempty"`
 }
 
 // Readiness reports whether a provider app integration is ready to deliver

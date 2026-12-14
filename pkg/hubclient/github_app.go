@@ -61,14 +61,16 @@ type githubAppService struct {
 // GitHubTriggersReadiness reports the admin-level GitHub App readiness for
 // triggers returned under GET /api/v1/github-app.
 type GitHubTriggersReadiness struct {
-	Ready              bool       `json:"ready"`
-	WebhooksEnabled    bool       `json:"webhooks_enabled"`
-	HasWebhookSecret   bool       `json:"has_webhook_secret"`
-	MissingEvents      []string   `json:"missing_events"`
-	MissingPermissions []string   `json:"missing_permissions"`
-	AppSlug            string     `json:"app_slug"`
-	CheckedAt          *time.Time `json:"checked_at,omitempty"`
-	Error              string     `json:"error,omitempty"`
+	Ready                      bool       `json:"ready"`
+	WebhooksEnabled            bool       `json:"webhooks_enabled"`
+	HasWebhookSecret           bool       `json:"has_webhook_secret"`
+	MissingEvents              []string   `json:"missing_events"`
+	MissingPermissions         []string   `json:"missing_permissions"`
+	OptionalMissingEvents      []string   `json:"optional_missing_events,omitempty"`
+	OptionalMissingPermissions []string   `json:"optional_missing_permissions,omitempty"`
+	AppSlug                    string     `json:"app_slug"`
+	CheckedAt                  *time.Time `json:"checked_at,omitempty"`
+	Error                      string     `json:"error,omitempty"`
 }
 
 // GitHubAppConfig is the administrative response payload for GET /api/v1/github-app.
