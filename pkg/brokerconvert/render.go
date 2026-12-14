@@ -175,7 +175,11 @@ func WriteHuman(w io.Writer, p *Plan, opts HumanOptions) error {
 		count(s.ProfilesInScope, "profile"), s.MappedProfiles, count(s.Instances, "proposed instance"),
 		count(s.BlockingFindings, "blocking finding"), count(s.NoticeFindings, "notice finding"))
 	if p.Agents != nil || p.Projects != nil {
-		fmt.Fprintf(&b, ", %s, %s", count(s.Agents, "bound agent"), count(s.Projects, "providing project"))
+		fmt.Fprintf(&b, ", %s", count(s.Agents, "bound agent"))
+		if s.AdoptableAgents > 0 {
+			fmt.Fprintf(&b, ", %s", count(s.AdoptableAgents, "adoptable suspended agent"))
+		}
+		fmt.Fprintf(&b, ", %s", count(s.Projects, "providing project"))
 	}
 	b.WriteString(".\n")
 	var verdict []string
@@ -243,11 +247,17 @@ func writeAgents(b *strings.Builder, s *AgentsSection) {
 	if s.Note != "" {
 		fmt.Fprintf(b, "     (%s)\n", s.Note)
 	}
-	if len(s.Items) == 0 && s.Note == "" {
+	if len(s.Items) == 0 && len(s.Adoptable) == 0 && s.Note == "" {
 		b.WriteString("     (none)\n")
 	}
 	for _, a := range s.Items {
 		fmt.Fprintf(b, "     %s  %s  project %s  phase %s  %s\n", a.ID, a.Name, a.Project, a.Phase, refText(a.ProfileRef))
+	}
+	if len(s.Adoptable) > 0 {
+		b.WriteString("     Adoptable (suspended — will be adopted in place on --apply):\n")
+		for _, a := range s.Adoptable {
+			fmt.Fprintf(b, "       %s  %s  project %s  phase %s  target %s\n", a.ID, a.Name, a.Project, a.Phase, refText(a.ProfileRef))
+		}
 	}
 	if s.TerminalCount > 0 {
 		fmt.Fprintf(b, "     (%s in a terminal phase not listed)\n", count(s.TerminalCount, "agent"))

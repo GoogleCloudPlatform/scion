@@ -196,10 +196,14 @@ func colocatedQ7Input(ctx context.Context, cfg *config.GlobalConfig, j *brokerco
 		return in
 	}
 	legacyID := j.LegacyBrokerID
+	adoptedIDs := make([]string, 0, len(j.AdoptedAgents))
+	for _, a := range j.AdoptedAgents {
+		adoptedIDs = append(adoptedIDs, a.AgentID)
+	}
 	if in.Topology == brokerconvert.TopologySingleSQLite {
 		dsn := cfg.Database.URL
 		in.LegacyStore = func() (brokerconvert.LegacyStoreFacts, error) {
-			return legacyStoreSQLite(ctx, dsn, legacyID)
+			return legacyStoreSQLite(ctx, dsn, legacyID, adoptedIDs...)
 		}
 	}
 	if in.Topology == brokerconvert.TopologySingleExternal {

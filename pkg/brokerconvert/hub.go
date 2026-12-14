@@ -176,31 +176,41 @@ func collectAgents(ctx context.Context, client hubclient.Client, brokerID string
 			if a.AppliedConfig != nil {
 				profile = a.AppliedConfig.Profile
 			}
-			sec.Items = append(sec.Items, AgentEntry{
+			entry := AgentEntry{
 				ID:         a.ID,
 				Name:       a.Name,
+				Slug:       a.Slug,
 				ProjectID:  a.ProjectID,
 				Project:    a.Project,
 				Phase:      a.Phase,
 				ProfileRef: p.refFor(profile),
-			})
+			}
+			if isAdoptablePhase(a.Phase) {
+				sec.Adoptable = append(sec.Adoptable, entry)
+			} else {
+				sec.Items = append(sec.Items, entry)
+			}
 		}
 		if resp.Page.NextCursor == "" || resp.Page.NextCursor == opts.Page.Cursor {
 			break
 		}
 		opts.Page.Cursor = resp.Page.NextCursor
 	}
-	sort.Slice(sec.Items, func(i, j int) bool {
-		a, b := sec.Items[i], sec.Items[j]
-		if a.Project != b.Project {
-			return a.Project < b.Project
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.ID < b.ID
-	})
-	return sec, len(sec.Items), sec.Note == ""
+	sortAgentEntries := func(items []AgentEntry) {
+		sort.Slice(items, func(i, j int) bool {
+			a, b := items[i], items[j]
+			if a.Project != b.Project {
+				return a.Project < b.Project
+			}
+			if a.Name != b.Name {
+				return a.Name < b.Name
+			}
+			return a.ID < b.ID
+		})
+	}
+	sortAgentEntries(sec.Items)
+	sortAgentEntries(sec.Adoptable)
+	return sec, len(sec.Items) + len(sec.Adoptable), sec.Note == ""
 }
 
 func collectProjects(ctx context.Context, client hubclient.Client, brokers hubclient.RuntimeBrokerService, brokerID string, p *Plan) *ProjectsSection {

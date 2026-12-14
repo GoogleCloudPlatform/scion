@@ -192,6 +192,10 @@ type Allocation struct {
 // Runtime Broker.
 type AgentsSection struct {
 	Items []AgentEntry `json:"items"`
+	// Adoptable lists suspended agents that will be adopted in place onto the
+	// target flat Runtime Broker instance during `convert --apply`
+	// (ptone/scion#11760).
+	Adoptable []AgentEntry `json:"adoptable,omitempty"`
 	// TerminalCount is the number of bound agents in a terminal phase
 	// (stopped, error, halted), which are not listed.
 	TerminalCount int `json:"terminalCount"`
@@ -203,6 +207,7 @@ type AgentsSection struct {
 type AgentEntry struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
+	Slug      string `json:"slug,omitempty"`
 	ProjectID string `json:"projectId,omitempty"`
 	Project   string `json:"project,omitempty"`
 	Phase     string `json:"phase,omitempty"`
@@ -245,6 +250,7 @@ type Summary struct {
 	NoticeFindings   int    `json:"noticeFindings"`
 	DecisionRequired bool   `json:"decisionRequired"`
 	Agents           int    `json:"agents"`
+	AdoptableAgents  int    `json:"adoptableAgents,omitempty"`
 	Projects         int    `json:"projects"`
 }
 
@@ -403,6 +409,7 @@ func (p *Plan) summarize() {
 	}
 	if p.Agents != nil {
 		s.Agents = len(p.Agents.Items)
+		s.AdoptableAgents = len(p.Agents.Adoptable)
 	}
 	if p.Projects != nil {
 		s.Projects = len(p.Projects.Items)

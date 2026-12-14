@@ -60,6 +60,24 @@ type Env struct {
 	// deregistered (or confirmed absent) and before its directory is
 	// moved aside. An error stops the rollback before that move.
 	BeforeMove func(globalDir, key string) error
+	// SeedOwnership seeds an active OwnershipRecord (Runs: []) and slug
+	// reservation in the flat instance's OwnershipStore for an adopted
+	// suspended agent (ptone/scion#11760).
+	SeedOwnership func(brokerID, projectID, agentID, slug string) error
+	// CheckAdoptedNotResumed reports whether an adopted agent already has
+	// recorded Runs (or left OwnershipStateActive) in the flat instance's
+	// OwnershipStore, refusing rollback if true.
+	CheckAdoptedNotResumed func(brokerID, projectID, agentID string) (hasRuns bool, err error)
+	// RemoveAdoptedOwnership removes a seeded OwnershipRecord and slug
+	// reservation from the flat instance's OwnershipStore on rollback.
+	RemoveAdoptedOwnership func(brokerID, projectID, agentID string) error
+	// CleanupAdoptedContainers removes exited legacy containers for the
+	// adopted suspended agents on a Docker/Podman target instance.
+	CleanupAdoptedContainers func(ctx context.Context, inst config.V1RuntimeBrokerInstanceConfig, adoptedAgentIDs map[string]bool) error
+	// CheckAdoptionRuntime verifies before any write that inst's runtime
+	// supports in-place adoption (local Docker/Podman without native
+	// runtime.Suspender). Optional; if nil, only inst.TargetType is checked.
+	CheckAdoptionRuntime func(inst config.V1RuntimeBrokerInstanceConfig) error
 	// Now is the clock.
 	Now func() time.Time
 }
@@ -126,18 +144,36 @@ func Apply(ctx context.Context, env *Env, in ApplyInput) (*Report, error) {
 	}
 	r := &run{ctx: ctx, env: env, j: st.j}
 	legacyID := st.plan.LegacyBrokerID
-	// P-3 and P-4.
-	if ref := r.drainedAndStopped(legacyID); ref != nil {
+	// P-3 and P-4: refuse active/blocking agents; collect adoptable suspended agents.
+	adoptable, ref := r.drainedAndStoppedCollect(legacyID)
+	if ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	projects, ref := r.applyPrechecks(st)
 	if ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
+	if ref := r.applyPrecheckAdoption(st, adoptable); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
 	if ref := r.applyBegin(st); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
+	if ref := r.recordAdoptedAgents(st, adoptable); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
 	if ref := r.applyRegister(st); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
+	if ref := r.populateAdoptedTargets(st); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
+	// Journaled in-place adoption of suspended agents (while legacy broker is
+	// stopped, after registration + capacity carry-over, before settings switch).
+	if ref := r.applyAdoptLocal(st); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
+	if ref := r.applyAdoptHub(); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	// Step 2: the settings.
@@ -394,48 +430,84 @@ func refused(mode string, j *Journal, ref *Refusal) (*Report, error) {
 	return rep, ref
 }
 
-// drainedAndStopped is P-3 (no non-terminal agent on the legacy row) and
+// drainedAndStopped is P-3 (no active/blocking agent on the legacy row) and
 // P-4 (the server is not running, and the legacy row is not online with a
 // recent heartbeat).
 func (r *run) drainedAndStopped(legacyID string) *Refusal {
+	_, ref := r.drainedAndStoppedCollect(legacyID)
+	return ref
+}
+
+// drainedAndStoppedCollect runs P-4 and P-3, returning any adoptable suspended
+// agents bound to legacyID.
+func (r *run) drainedAndStoppedCollect(legacyID string) ([]AgentEntry, *Refusal) {
 	if r.env.ServerRunning != nil && r.env.ServerRunning(r.ctx) {
-		return refuse(RefuseServerRunning)
+		return nil, refuse(RefuseServerRunning)
 	}
 	row, err := r.env.Client.RuntimeBrokers().Get(r.ctx, legacyID)
 	if err == nil && row == nil {
 		err = errEmptyResponse
 	}
 	if err != nil {
-		return refuseHub(RefuseHubRequest, err)
+		return nil, refuseHub(RefuseHubRequest, err)
 	}
 	if strings.EqualFold(row.Status, "online") && r.env.now().Sub(row.LastHeartbeat) < recentHeartbeat {
-		return refuse(RefuseServerRunning)
+		return nil, refuse(RefuseServerRunning)
 	}
-	return r.drained(legacyID, RefuseNotDrained)
+	return r.drainedCollect(legacyID, RefuseNotDrained)
 }
 
-// drained refuses with code when a non-terminal agent is bound to brokerID.
+// drained refuses with code when an active/blocking agent is bound to brokerID.
 func (r *run) drained(brokerID, code string) *Refusal {
+	_, ref := r.drainedCollect(brokerID, code)
+	return ref
+}
+
+// drainedCollect refuses with code when an active/blocking agent is bound to
+// brokerID, and returns adoptable suspended agents bound to brokerID.
+func (r *run) drainedCollect(brokerID, code string) ([]AgentEntry, *Refusal) {
 	opts := &hubclient.ListAgentsOptions{RuntimeBrokerID: brokerID}
 	var blocking []AgentEntry
+	var adoptable []AgentEntry
 	seen := map[string]bool{}
 	for page := 0; ; page++ {
 		if page == maxAgentPages {
-			return refuse(RefuseHubRequest)
+			return nil, refuse(RefuseHubRequest)
 		}
 		resp, err := r.env.Client.Agents().List(r.ctx, opts)
 		if err == nil && resp == nil {
 			err = errEmptyResponse
 		}
 		if err != nil {
-			return refuseHub(RefuseHubRequest, err)
+			return nil, refuseHub(RefuseHubRequest, err)
 		}
 		for _, a := range resp.Agents {
 			if seen[a.ID] || isTerminalPhase(a.Phase) {
 				continue
 			}
 			seen[a.ID] = true
-			blocking = append(blocking, AgentEntry{ID: a.ID, Name: a.Name, ProjectID: a.ProjectID, Project: a.Project, Phase: a.Phase})
+			profile := ""
+			if a.AppliedConfig != nil {
+				profile = a.AppliedConfig.Profile
+			}
+			slug := a.Slug
+			if slug == "" {
+				slug = a.Name
+			}
+			entry := AgentEntry{
+				ID:         a.ID,
+				Name:       a.Name,
+				Slug:       slug,
+				ProjectID:  a.ProjectID,
+				Project:    a.Project,
+				Phase:      a.Phase,
+				ProfileRef: ProfileRef{Profile: profile},
+			}
+			if isAdoptablePhase(a.Phase) {
+				adoptable = append(adoptable, entry)
+			} else {
+				blocking = append(blocking, entry)
+			}
 		}
 		if resp.Page.NextCursor == "" || resp.Page.NextCursor == opts.Page.Cursor {
 			break
@@ -445,9 +517,9 @@ func (r *run) drained(brokerID, code string) *Refusal {
 	if len(blocking) > 0 {
 		ref := refuse(code)
 		ref.Agents = blocking
-		return ref
+		return nil, ref
 	}
-	return nil
+	return adoptable, nil
 }
 
 // checkNames is P-6: no existing row has a planned instance's name or

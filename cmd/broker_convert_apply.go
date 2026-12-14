@@ -26,8 +26,11 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerconvert"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerhost"
+	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 )
 
 // convertApplyTimeout bounds one --apply, --status or --rollback run.
@@ -206,6 +209,45 @@ func newConvertEnv() (*brokerconvert.Env, *config.Settings, error) {
 		RemoveInstances: func(expected []config.V1RuntimeBrokerInstanceConfig) error {
 			return config.RemoveRuntimeBrokerInstances(globalDir, expected)
 		},
+		SeedOwnership: func(brokerID, projectID, agentID, slug string) error {
+			dir, err := runtimebroker.DefaultStateDir(brokerID)
+			if err != nil {
+				return err
+			}
+			return runtimebroker.NewOwnershipStore(dir, brokerID).SeedAdopted(projectID, agentID, slug)
+		},
+		CheckAdoptedNotResumed: func(brokerID, projectID, agentID string) (bool, error) {
+			dir, err := runtimebroker.DefaultStateDir(brokerID)
+			if err != nil {
+				return false, err
+			}
+			rec, ok, err := runtimebroker.NewOwnershipStore(dir, brokerID).Get(projectID, agentID)
+			if err != nil || !ok {
+				return false, err
+			}
+			return len(rec.Runs) > 0 || rec.State != runtimebroker.OwnershipStateActive, nil
+		},
+		RemoveAdoptedOwnership: func(brokerID, projectID, agentID string) error {
+			dir, err := runtimebroker.DefaultStateDir(brokerID)
+			if err != nil {
+				return err
+			}
+			return runtimebroker.NewOwnershipStore(dir, brokerID).RemoveAdopted(projectID, agentID)
+		},
+		CheckAdoptionRuntime: func(inst config.V1RuntimeBrokerInstanceConfig) error {
+			rt, err := resolveConvertAdoptionRuntime(inst)
+			if err != nil {
+				return err
+			}
+			return brokerconvert.CheckRuntimeSupportsAdoption(rt)
+		},
+		CleanupAdoptedContainers: func(ctx context.Context, inst config.V1RuntimeBrokerInstanceConfig, adoptedAgentIDs map[string]bool) error {
+			rt, err := resolveConvertAdoptionRuntime(inst)
+			if err != nil {
+				return err
+			}
+			return brokerconvert.CleanupAdoptedExitedContainers(ctx, rt, adoptedAgentIDs)
+		},
 		Now: time.Now,
 	}
 	client, err := convertHubClient(settings)
@@ -224,6 +266,23 @@ func newConvertEnv() (*brokerconvert.Env, *config.Settings, error) {
 		convertEnvHook(env)
 	}
 	return env, settings, nil
+}
+
+// resolveConvertAdoptionRuntime constructs the local container runtime for
+// in-place adoption of suspended agents. Non-local or native-Suspender
+// runtimes are refused with brokerconvert.ErrAdoptionUnsupported.
+func resolveConvertAdoptionRuntime(inst config.V1RuntimeBrokerInstanceConfig) (runtime.Runtime, error) {
+	if inst.RuntimeTarget == nil {
+		return nil, brokerconvert.ErrAdoptionUnsupported
+	}
+	switch inst.RuntimeTarget.Type {
+	case brokeridentity.TargetTypeDocker:
+		return runtime.NewDockerRuntime(), nil
+	case "podman":
+		return runtime.NewPodmanRuntime(""), nil
+	default:
+		return nil, brokerconvert.ErrAdoptionUnsupported
+	}
 }
 
 // useColocatedRegister installs the co-located Register seam on a

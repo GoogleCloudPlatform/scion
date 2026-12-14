@@ -183,6 +183,62 @@ func (h *applyHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(map[string]any{"projects": ps})
+	case p == rb+"/"+applyLegacyID+"/conversion-adoption/apply" && r.Method == http.MethodPost:
+		var body hubclient.ConversionAdoptionRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		var remaining []map[string]any
+		adopted := []string{}
+		already := []string{}
+		want := map[string]bool{}
+		for _, id := range body.AgentIDs {
+			want[id] = true
+		}
+		for _, ag := range h.agents[applyLegacyID] {
+			id, _ := ag["id"].(string)
+			if want[id] {
+				h.agents[body.FlatBrokerID] = append(h.agents[body.FlatBrokerID], ag)
+				adopted = append(adopted, id)
+				continue
+			}
+			remaining = append(remaining, ag)
+		}
+		h.agents[applyLegacyID] = remaining
+		for _, ag := range h.agents[body.FlatBrokerID] {
+			id, _ := ag["id"].(string)
+			if want[id] && !contains(adopted, id) {
+				already = append(already, id)
+			}
+		}
+		h.order = append(h.order, "adopt-apply")
+		reply(hubclient.ConversionAdoptionApplyResponse{Adopted: adopted, AlreadyPinned: already})
+	case p == rb+"/"+applyLegacyID+"/conversion-adoption/rollback" && r.Method == http.MethodPost:
+		var body hubclient.ConversionAdoptionRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		var remaining []map[string]any
+		reverted := []string{}
+		already := []string{}
+		want := map[string]bool{}
+		for _, id := range body.AgentIDs {
+			want[id] = true
+		}
+		for _, ag := range h.agents[body.FlatBrokerID] {
+			id, _ := ag["id"].(string)
+			if want[id] {
+				h.agents[applyLegacyID] = append(h.agents[applyLegacyID], ag)
+				reverted = append(reverted, id)
+				continue
+			}
+			remaining = append(remaining, ag)
+		}
+		h.agents[body.FlatBrokerID] = remaining
+		for _, ag := range h.agents[applyLegacyID] {
+			id, _ := ag["id"].(string)
+			if want[id] && !contains(reverted, id) {
+				already = append(already, id)
+			}
+		}
+		h.order = append(h.order, "adopt-rollback")
+		reply(hubclient.ConversionAdoptionRollbackResponse{Reverted: reverted, AlreadyUnpinned: already})
 	case p == rb+"/"+applyInstanceID && r.Method == http.MethodGet:
 		if h.instance == nil {
 			notFound()
