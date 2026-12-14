@@ -33,8 +33,9 @@ func TestTriggerValidateCmd_ValidAndInvalidRule(t *testing.T) {
 	const projectID = "11111111-1111-1111-1111-111111111111"
 
 	var (
-		gotReq   hubclient.ValidateTriggerMatchRequest
-		failNext bool
+		gotReq       hubclient.ValidateTriggerMatchRequest
+		failNext     bool
+		nextWarnings []hubclient.TriggerLintWarning
 	)
 
 	mux := http.NewServeMux()
@@ -49,6 +50,7 @@ func TestTriggerValidateCmd_ValidAndInvalidRule(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(hubclient.ValidateTriggerMatchResponse{
 			Valid:     true,
 			RuleCount: len(gotReq.Match.Rules),
+			Warnings:  nextWarnings,
 		})
 	})
 
@@ -166,6 +168,49 @@ func TestTriggerValidateCmd_ValidAndInvalidRule(t *testing.T) {
 		require.NoError(t, runErr)
 		require.Len(t, gotReq.Match.Rules, 1)
 		assert.Equal(t, "true", gotReq.Match.Rules[0].Expr)
+	})
+
+	t.Run("warnings_printed_to_stderr_and_preserved_in_json", func(t *testing.T) {
+		failNext = false
+		nextWarnings = []hubclient.TriggerLintWarning{{
+			Slot:    "match",
+			Code:    "optional_event_unsubscribed",
+			Message: `GitHub App is not subscribed to optional webhook event "push"`,
+		}}
+		t.Cleanup(func() { nextWarnings = nil })
+
+		triggerValidateTypes = []string{"github.push"}
+		triggerValidateWhere = nil
+		triggerValidateWhereFile = ""
+		triggerValidateSourceKind = "github"
+		triggerValidateFormat = "text"
+
+		var runErr error
+		var stdout, stderr string
+		stderr = captureStderr(t, func() {
+			stdout = captureStdout(t, func() {
+				runErr = runTriggerValidate(triggerValidateCmd, nil)
+			})
+		})
+		require.NoError(t, runErr)
+		assert.Contains(t, stdout, "Match rules valid (0 rules).")
+		assert.NotContains(t, stdout, "Warning:")
+		assert.Contains(t, stderr, `Warning: GitHub App is not subscribed to optional webhook event "push"`)
+
+		triggerValidateFormat = "json"
+		var jsonOut, jsonErr string
+		jsonErr = captureStderr(t, func() {
+			jsonOut = captureStdout(t, func() {
+				runErr = runTriggerValidate(triggerValidateCmd, nil)
+			})
+		})
+		require.NoError(t, runErr)
+		assert.Empty(t, jsonErr)
+		var decoded hubclient.ValidateTriggerMatchResponse
+		require.NoError(t, json.Unmarshal([]byte(jsonOut), &decoded))
+		assert.True(t, decoded.Valid)
+		require.Len(t, decoded.Warnings, 1)
+		assert.Equal(t, "optional_event_unsubscribed", decoded.Warnings[0].Code)
 	})
 }
 

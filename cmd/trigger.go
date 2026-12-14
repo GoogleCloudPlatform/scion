@@ -930,7 +930,18 @@ func runTriggerCreate(cmd *cobra.Command, args []string) error {
 	}
 	printTriggerActionsSummary(effectiveTriggerActions(created))
 	fmt.Printf("  Status:  %s\n", triggerStatusLabel(created.Status, created.StatusReason))
+	printTriggerAuthoringWarnings(created.Warnings)
 	return nil
+}
+
+func printTriggerAuthoringWarnings(warnings []hubclient.TriggerLintWarning) {
+	for _, w := range warnings {
+		msg := strings.TrimSpace(w.Message)
+		if msg == "" {
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", triggerTerminalText(msg, false))
+	}
 }
 
 func runTriggerList(cmd *cobra.Command, args []string) error {

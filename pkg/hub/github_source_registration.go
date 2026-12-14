@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,6 +30,7 @@ import (
 	triggithub "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
 
 func init() {
@@ -66,6 +68,7 @@ func registerGitHubTriggerSource() {
 			ValidateSourceChangeWithoutActions: validateGitHubTriggerSourceChangeWithoutActions,
 			AuthorizeResume:                    authorizeGitHubTriggerResume,
 			SourceLimitMessage:                 githubTriggerSourceLimitMessage,
+			AuthoringWarnings:                  githubTriggerAuthoringWarnings,
 		},
 		AckComment: &TriggerSourceAckCommentHook{
 			ParsePayload:       parseGitHubAckCommentPayload,
@@ -335,6 +338,78 @@ func authorizeGitHubTriggerResume(w http.ResponseWriter, r *http.Request, srv *S
 
 func githubTriggerSourceLimitMessage() string {
 	return fmt.Sprintf("GitHub trigger source has reached the maximum of %d active triggers", store.MaxActiveTriggersPerSource)
+}
+
+// matchTypesTargetGitHubFamily reports whether any pattern in matchTypes can
+// match events belonging to the given GitHub webhook event family (for example
+// "push" or "check_suite"), using triggerrule.MatchTypes for both exact/prefix
+// patterns (e.g. "github.push", "github.*") and sub-action patterns (e.g.
+// "github.push.*", "github.check_suite.completed").
+func matchTypesTargetGitHubFamily(matchTypes []string, family string) bool {
+	eventType := store.TriggerSourceKindGitHub + "." + family
+	if triggerrule.MatchTypes(matchTypes, eventType) {
+		return true
+	}
+	familyWildcard := []string{eventType + ".*"}
+	for _, p := range matchTypes {
+		if triggerrule.MatchTypes(familyWildcard, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// githubTriggerAuthoringWarnings emits non-blocking advisory warnings when a
+// GitHub trigger's match.types target an optional webhook event family (push or
+// check_suite) whose event subscription or paired permission (checks:read) is
+// absent from the Hub's cached GitHub App identity. It reads ONLY the in-memory
+// identity snapshot and never triggers a synchronous GET /app; when the cache
+// is empty or errored, no warning is emitted.
+func githubTriggerAuthoringWarnings(srv *Server, matchTypes []string) []TriggerLintWarning {
+	if srv == nil || len(matchTypes) == 0 {
+		return nil
+	}
+	srv.mu.RLock()
+	appID := srv.config.GitHubAppConfig.AppID
+	srv.mu.RUnlock()
+	if appID == 0 {
+		return nil
+	}
+	id, _, lastErr := srv.githubAppIdentity.snapshot(appID)
+	if id == nil || lastErr != "" {
+		return nil
+	}
+
+	optMissingEvents, optMissingPerms := computeGitHubOptionalMissing(id)
+	if len(optMissingEvents) == 0 && len(optMissingPerms) == 0 {
+		return nil
+	}
+
+	var warnings []TriggerLintWarning
+	if matchTypesTargetGitHubFamily(matchTypes, triggithub.EventPush) && slices.Contains(optMissingEvents, triggithub.EventPush) {
+		warnings = append(warnings, TriggerLintWarning{
+			Slot:    "match",
+			Code:    "optional_event_unsubscribed",
+			Message: `GitHub App is not subscribed to optional webhook event "push"; triggers matching github.push* will not receive deliveries until Push events are subscribed on the App.`,
+		})
+	}
+	if matchTypesTargetGitHubFamily(matchTypes, triggithub.EventCheckSuite) {
+		if slices.Contains(optMissingEvents, triggithub.EventCheckSuite) {
+			warnings = append(warnings, TriggerLintWarning{
+				Slot:    "match",
+				Code:    "optional_event_unsubscribed",
+				Message: `GitHub App is not subscribed to optional webhook event "check_suite"; triggers matching github.check_suite* (including ci_completed) will not receive deliveries until Check suites events are subscribed on the App.`,
+			})
+		}
+		if slices.Contains(optMissingPerms, "checks:read") {
+			warnings = append(warnings, TriggerLintWarning{
+				Slot:    "match",
+				Code:    "optional_permission_missing",
+				Message: `GitHub App is missing optional permission "checks:read"; triggers matching github.check_suite* (including ci_completed) will not receive deliveries until Checks: read permission is granted on the App.`,
+			})
+		}
+	}
+	return warnings
 }
 
 func authorizeGitHubAckCommentAuthoring(w http.ResponseWriter, r *http.Request, srv *Server, projectID string) bool {

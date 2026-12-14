@@ -2035,4 +2035,126 @@ describe('scion-trigger-list', () => {
       expect(note?.textContent).toContain('saved rule revision');
     });
   });
+
+  it('renders non-blocking authoring warnings returned on trigger save', async () => {
+    const warnMsg =
+      'GitHub App is not subscribed to optional webhook event "push"; triggers matching github.push* will not receive deliveries until Push events are subscribed on the App.';
+    let created = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'POST' && url.endsWith('/triggers')) {
+        created = true;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'tr-warn-1',
+              projectId: 'proj-warn',
+              name: 'gh-push-warn',
+              source: { kind: 'webhook', id: 'ep-1' },
+              match: { types: ['webhook.received'], rules: [] },
+              action: { type: 'message', agentId: 'ag-1', message: 'hi' },
+              actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
+              subject: { mode: 'new' },
+              status: 'active',
+              revision: 1,
+              authorizationRevision: 1,
+              fireCount: 0,
+              errorCount: 0,
+              warnings: [{ slot: 'match', code: 'optional_event_unsubscribed', message: warnMsg }],
+              createdAt: '2026-12-14T00:00:00Z',
+              updatedAt: '2026-12-14T00:00:00Z',
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url.includes('/webhook-endpoints')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              endpoints: [
+                {
+                  id: 'ep-1',
+                  projectId: 'proj-warn',
+                  name: 'ep-one',
+                  url: 'https://example.test/h',
+                  auth: 'hmac',
+                  signatureMode: 'hmac_sha256',
+                  maxBodyBytes: 65536,
+                  replayWindowSeconds: 300,
+                  secretVersion: 1,
+                  configVersion: 1,
+                  status: 'active',
+                  receiveCount: 0,
+                  rejectCount: 0,
+                  createdAt: '2026-12-14T00:00:00Z',
+                  updatedAt: '2026-12-14T00:00:00Z',
+                },
+              ],
+              totalCount: 1,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url.includes('/agents')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ agents: [{ id: 'ag-1', name: 'worker-1' }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.includes('/triggers')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              triggers: [],
+              totalCount: 0,
+              _capabilities: { actions: ['create', 'update', 'delete'] },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      );
+    });
+
+    const el = document.createElement('scion-trigger-list') as unknown as {
+      projectId: string;
+      updateComplete: Promise<boolean>;
+      shadowRoot: ShadowRoot | null;
+      remove: () => void;
+      formName: string;
+      formSourceKind: string;
+      formSourceId: string;
+      formTypes: string[];
+      formActions: Array<{ type: string; agentId: string; message: string }>;
+      submitTriggerForm: () => Promise<void>;
+    };
+    el.projectId = 'proj-warn';
+    document.body.appendChild(el as unknown as Node);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-create-trigger]')).toBeTruthy();
+    });
+
+    el.formName = 'gh-push-warn';
+    el.formSourceKind = 'webhook';
+    el.formSourceId = 'ep-1';
+    el.formTypes = ['webhook.received'];
+    el.formActions = [{ type: 'message', agentId: 'ag-1', message: 'hi' }];
+    await el.submitTriggerForm();
+    await el.updateComplete;
+
+    expect(created).toBe(true);
+    const alert = el.shadowRoot?.querySelector('[data-testid="trigger-save-warnings"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain(warnMsg);
+
+    el.remove();
+  });
 });

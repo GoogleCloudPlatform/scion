@@ -261,6 +261,7 @@ type Deps interface {
 	ValidateTriggerSourceChangeWithoutActions(w http.ResponseWriter, r *http.Request, sourceKind, oldSourceKind string, tr *store.Trigger, oldActions []store.TriggerAction) bool
 	AuthorizeTriggerSourceResume(w http.ResponseWriter, r *http.Request, sourceKind, projectID string, tr *store.Trigger) bool
 	TriggerSourceLimitMessage(sourceKind string) string
+	TriggerSourceAuthoringWarnings(sourceKind string, matchTypes []string) []TriggerLintWarning
 	NewInitiatorAttribution(ctx context.Context) store.InitiatorAttribution
 	NewTriggerAudit(ctx context.Context, mutationType, triggerID string) *store.MutationAuditRecord
 	InvalidateTriggerRuleCache(projectID, triggerID string, revision int64)

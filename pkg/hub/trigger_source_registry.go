@@ -80,6 +80,10 @@ type TriggerSourceAuthoringHooks struct {
 	// SourceLimitMessage returns the active-trigger-limit error message for this
 	// source kind. When nil, a default message is formatted from DisplayName.
 	SourceLimitMessage func() string
+	// AuthoringWarnings returns non-blocking advisory warnings for the given
+	// match event types using only cached in-memory state (must never perform
+	// outbound network or store I/O so dry-run validate stays side-effect-free).
+	AuthoringWarnings func(srv *Server, matchTypes []string) []TriggerLintWarning
 }
 
 // TriggerSourceAckCommentHook encapsulates provider-specific dispatch_agent
@@ -191,7 +195,8 @@ func authoringHooksEqual(a, b *TriggerSourceAuthoringHooks) bool {
 		hubFuncPtrEqual(a.ReauthorizeStored, b.ReauthorizeStored) &&
 		hubFuncPtrEqual(a.ValidateSourceChangeWithoutActions, b.ValidateSourceChangeWithoutActions) &&
 		hubFuncPtrEqual(a.AuthorizeResume, b.AuthorizeResume) &&
-		hubFuncPtrEqual(a.SourceLimitMessage, b.SourceLimitMessage)
+		hubFuncPtrEqual(a.SourceLimitMessage, b.SourceLimitMessage) &&
+		hubFuncPtrEqual(a.AuthoringWarnings, b.AuthoringWarnings)
 }
 
 func ackCommentHookEqual(a, b *TriggerSourceAckCommentHook) bool {

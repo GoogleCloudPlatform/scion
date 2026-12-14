@@ -34,6 +34,7 @@ import { formatRelative } from '../../../utils/time.js';
 import { resourceStyles } from '../../shared/resource-styles.js';
 import { DialogKeyboardController } from '../../shared/dialog-keyboard.js';
 import {
+  extractTriggerWarningMessages,
   getTriggerActions,
   type ProjectAgentOption,
   type TriggerActionSpec,
@@ -101,6 +102,7 @@ export class ScionGithubEventAutomations extends LitElement {
   compileDebounceMs = 300;
 
   @state() private error: string | null = null;
+  @state() private saveWarnings: string[] = [];
 
   // Add / Edit dialog state
   @state() private dialogOpen = false;
@@ -719,6 +721,7 @@ export class ScionGithubEventAutomations extends LitElement {
 
     this.saving = true;
     this.saveError = null;
+    this.saveWarnings = [];
     try {
       const basePath = `/api/v1/projects/${encodeURIComponent(this.projectId)}/triggers`;
       let url = basePath;
@@ -761,6 +764,13 @@ export class ScionGithubEventAutomations extends LitElement {
             : await extractApiError(res, `HTTP ${res.status}`);
         return;
       }
+      let savedBody: unknown = null;
+      try {
+        savedBody = (await res.json()) as unknown;
+      } catch {
+        // Empty or non-JSON success body
+      }
+      this.saveWarnings = extractTriggerWarningMessages(savedBody);
       this.closeDialog();
       this.emitTriggersChanged();
     } catch (err) {
@@ -1544,6 +1554,30 @@ export class ScionGithubEventAutomations extends LitElement {
               <sl-alert variant="danger" open style="margin-bottom: 1rem;">
                 <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
                 ${this.error}
+              </sl-alert>
+            `
+          : nothing}
+        ${this.saveWarnings.length > 0
+          ? html`
+              <sl-alert
+                variant="warning"
+                open
+                closable
+                data-testid="github-automation-save-warnings"
+                style="margin-bottom: 1rem;"
+                @sl-after-hide=${(e: Event) => {
+                  if (e.target !== e.currentTarget) return;
+                  this.saveWarnings = [];
+                }}
+              >
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                ${this.saveWarnings.length === 1
+                  ? this.saveWarnings[0]
+                  : html`
+                      <ul style="margin: 0; padding-left: 1.25rem;">
+                        ${this.saveWarnings.map((w) => html`<li>${w}</li>`)}
+                      </ul>
+                    `}
               </sl-alert>
             `
           : nothing}

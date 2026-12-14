@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -196,4 +197,44 @@ func TestWriteAndValidateTriggerMatch_DefaultTypesBySourceKind(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 		assert.Contains(t, rec.Body.String(), "match.types must contain at least 1 entry")
 	})
+}
+
+func TestValidateTriggerMatch_IncludesSourceAuthoringWarnings(t *testing.T) {
+	registerTriggerTestSourceKinds(t)
+
+	re, trRules := newTestTriggerRuleEngine(t)
+	var gotKind string
+	var gotTypes []string
+	deps := &fakeDeps{
+		ruleEngine: re,
+		trigRules:  trRules,
+		authoringWarningsFn: func(sourceKind string, matchTypes []string) []TriggerLintWarning {
+			gotKind = sourceKind
+			gotTypes = append([]string(nil), matchTypes...)
+			return []TriggerLintWarning{{
+				Slot:    "match",
+				Code:    "optional_event_unsubscribed",
+				Message: `GitHub App is not subscribed to optional webhook event "push"`,
+			}}
+		},
+	}
+	svc := New(deps)
+
+	body := `{"sourceKind":"github","match":{"types":["github.push"],"rules":[{"dialect":"cel","expr":"event.type == 'github.push'"}]}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers/validate", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	svc.ValidateTriggerMatch(rec, req, "proj-1")
+
+	require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+	assert.Equal(t, store.TriggerSourceKindGitHub, gotKind)
+	assert.Equal(t, []string{"github.push"}, gotTypes)
+
+	var resp ValidateTriggerMatchResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.True(t, resp.Valid)
+	assert.Equal(t, 1, resp.RuleCount)
+	require.Len(t, resp.Warnings, 1)
+	assert.Equal(t, "match", resp.Warnings[0].Slot)
+	assert.Equal(t, "optional_event_unsubscribed", resp.Warnings[0].Code)
+	assert.Contains(t, resp.Warnings[0].Message, `"push"`)
 }

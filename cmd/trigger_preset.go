@@ -828,6 +828,7 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 	}
 
 	printCreatedPresetTrigger(created)
+	printTriggerAuthoringWarnings(created.Warnings)
 	return nil
 }
 

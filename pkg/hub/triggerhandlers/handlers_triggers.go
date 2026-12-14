@@ -1094,7 +1094,9 @@ func (svc Service) CreateTrigger(w http.ResponseWriter, r *http.Request, project
 
 	setTriggerETag(w, tr.Revision)
 	resp := BuildTriggerResponse(svc.d.NewTriggerRevealer(ctx), *tr)
-	resp.Warnings = svc.LintStoredTriggerRules(ctx, *tr)
+	warnings := svc.LintStoredTriggerRules(ctx, *tr)
+	warnings = append(warnings, svc.d.TriggerSourceAuthoringWarnings(tr.SourceKind, tr.MatchTypes)...)
+	resp.Warnings = warnings
 	apierr.WriteJSON(w, http.StatusCreated, resp)
 }
 
@@ -1607,7 +1609,11 @@ func (svc Service) UpdateTrigger(w http.ResponseWriter, r *http.Request, project
 
 	setTriggerETag(w, updated.Revision)
 	resp := BuildTriggerResponse(svc.d.NewTriggerRevealer(ctx), *updated)
-	resp.Warnings = svc.LintStoredTriggerRules(ctx, *updated)
+	warnings := svc.LintStoredTriggerRules(ctx, *updated)
+	if req.Match != nil {
+		warnings = append(warnings, svc.d.TriggerSourceAuthoringWarnings(updated.SourceKind, updated.MatchTypes)...)
+	}
+	resp.Warnings = warnings
 	apierr.WriteJSON(w, http.StatusOK, resp)
 }
 

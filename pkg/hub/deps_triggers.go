@@ -988,6 +988,16 @@ func (d triggerDeps) TriggerSourceLimitMessage(sourceKind string) string {
 	return ""
 }
 
+func (d triggerDeps) TriggerSourceAuthoringWarnings(sourceKind string, matchTypes []string) []TriggerLintWarning {
+	if d.s == nil {
+		return nil
+	}
+	if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Authoring != nil && reg.Authoring.AuthoringWarnings != nil {
+		return reg.Authoring.AuthoringWarnings(d.s, matchTypes)
+	}
+	return nil
+}
+
 func (d triggerDeps) NewInitiatorAttribution(ctx context.Context) store.InitiatorAttribution {
 	if d.s == nil {
 		return store.InitiatorAttribution{}
