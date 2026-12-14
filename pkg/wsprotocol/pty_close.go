@@ -64,15 +64,24 @@ const (
 	ClosePTYProtocolError = 4400
 	// ClosePTYAuthRequired (4401): credentials or authorization no longer
 	// valid. Sent on the Conduit agent path when the stream authorization
-	// re-check closes a user's PTY stream (authz_expired, from
-	// pkg/hub/conduit_stream_authz.go), passed through by ptyLeafCloseCode
-	// in pkg/hub/pty_conduit.go. A failure before the stream opens surfaces
-	// as HTTP 401 on the handshake or preflight instead. Terminal.
+	// re-check finds the principal is no longer active or the stream's
+	// authorization interval expires unrenewed (authz_expired, from
+	// pkg/hub/conduit_stream_authz.go, passed through by ptyLeafCloseCode
+	// in pkg/hub/pty_conduit.go), and on the Runtime Broker path when a
+	// user access token stops validating during a session re-check
+	// (authz_expired, errPTYCredentialEnded in pkg/hub/pty_handlers.go). A
+	// failure before the stream opens surfaces as HTTP 401 on the handshake
+	// or preflight instead. Terminal.
 	ClosePTYAuthRequired = 4401
 	// ClosePTYForbidden (4403): attach not permitted. Sent on the Conduit
 	// agent path when the Hub refuses the stream open (forbidden, in
-	// ptyAgentOpenError, pkg/hub/pty_conduit.go) or the relay refuses it
-	// (conduit CloseForbidden, passed through by ptyLeafCloseCode). A refusal
+	// ptyAgentOpenError, pkg/hub/pty_conduit.go), when the relay refuses it
+	// (conduit CloseForbidden, passed through by ptyLeafCloseCode), or when
+	// the stream authorization re-check finds an active principal lost
+	// permission (forbidden, from pkg/hub/conduit_stream_authz.go), and on
+	// the Runtime Broker path when a user access token still validates but
+	// loses agent.attach during a session re-check (forbidden,
+	// errPTYCredentialForbidden in pkg/hub/pty_handlers.go). A refusal
 	// before the upgrade surfaces as HTTP 403 instead. Terminal.
 	ClosePTYForbidden = 4403
 	// ClosePTYAgentNotFound (4404): the broker cannot find the agent or its

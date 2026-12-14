@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/internal/conduittest"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport/ws"
 	sconduit "github.com/GoogleCloudPlatform/scion/pkg/sciontool/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -555,7 +556,7 @@ func TestConduitHA_2796_C16b_ActiveAuthzCrossNode(t *testing.T) {
 	//    from Hub B (mirrors conduit_authz_postgres_test.go waitListening so
 	//    the fast-path test never races initial LISTEN setup). With AuthzClock
 	//    frozen (so sweep cannot fire), revoking u1 via Hub B API must close
-	//    u1 with 4401 authz_expired via trigger=notify, while u2 stays open.
+	//    u1 with 4403 forbidden via trigger=notify, while u2 stays open.
 	listenCh, unsubListen := env.HubA.Events.Subscribe(conduitAuthzChangedSubject)
 	probeMarker := conduitAuthzMatch{AgentID: "listen-probe-" + uuid.NewString()}
 	require.NoError(t, pollUntil(10*time.Second, func() error {
@@ -576,8 +577,8 @@ func TestConduitHA_2796_C16b_ActiveAuthzCrossNode(t *testing.T) {
 	deleteBindingOnHubB(u1BindID)
 	ce1 := haPTYReadClose(t, c1, closeBound)
 	assert.LessOrEqual(t, time.Since(revokeStart), closeBound)
-	assert.Equal(t, wsprotocol.ClosePTYAuthRequired, ce1.Code)
-	assert.Equal(t, conduitReasonAuthzExpired, ce1.Text)
+	assert.Equal(t, wsprotocol.ClosePTYForbidden, ce1.Code)
+	assert.Equal(t, relay.ReasonForbidden, ce1.Text)
 	metrics.waitCount(t, conduitAuthzTriggerNotify+"/"+conduitAuthzOutcomeClosed+"/pty", 1, 10*time.Second)
 	haWaitFakePTYClosed(t, pty1)
 
@@ -586,7 +587,7 @@ func TestConduitHA_2796_C16b_ActiveAuthzCrossNode(t *testing.T) {
 	// 3. Missed notification: block Hub A's Postgres LISTEN, revoke u2 through
 	//    Hub B, and advance AuthzClock by one recheckInterval (200ms, far
 	//    below authzMax=5s). The periodic sweep on Hub A must close u2 with
-	//    4401 authz_expired and record trigger=sweep.
+	//    4403 forbidden and record trigger=sweep.
 	unblock := env.BlockLISTEN(t, env.HubA)
 	defer unblock()
 
@@ -595,8 +596,8 @@ func TestConduitHA_2796_C16b_ActiveAuthzCrossNode(t *testing.T) {
 	authzClk.Advance(recheckInterval)
 	ce2 := haPTYReadClose(t, c2, closeBound)
 	assert.LessOrEqual(t, time.Since(sweepStart), closeBound)
-	assert.Equal(t, wsprotocol.ClosePTYAuthRequired, ce2.Code)
-	assert.Equal(t, conduitReasonAuthzExpired, ce2.Text)
+	assert.Equal(t, wsprotocol.ClosePTYForbidden, ce2.Code)
+	assert.Equal(t, relay.ReasonForbidden, ce2.Text)
 	metrics.waitCount(t, conduitAuthzTriggerSweep+"/"+conduitAuthzOutcomeClosed+"/pty", 1, 10*time.Second)
 	haWaitFakePTYClosed(t, pty2)
 
@@ -604,7 +605,7 @@ func TestConduitHA_2796_C16b_ActiveAuthzCrossNode(t *testing.T) {
 	//    (AuthzRecheckInterval=10m >> UserStreamAuthzMax=5s) and Hub A's
 	//    Postgres LISTEN blocked, revoking permission through Hub B must NOT
 	//    close the PTY before the authorization interval, and MUST close it
-	//    with 4401 authz_expired (trigger=interval) once AuthzClock reaches
+	//    with 4403 forbidden (trigger=interval) once AuthzClock reaches
 	//    authzMax.
 	t.Run("interval_deny", func(t *testing.T) {
 		const (
@@ -703,11 +704,11 @@ func TestConduitHA_2796_C16b_ActiveAuthzCrossNode(t *testing.T) {
 		imetrics.mu.Unlock()
 
 		// Advance past UserStreamAuthzMax: interval-deny must close the stream
-		// with 4401 authz_expired and record trigger=interval.
+		// with 4403 forbidden and record trigger=interval.
 		clk.Advance(time.Millisecond)
 		ce3 := haPTYReadClose(t, c3, closeBound)
-		assert.Equal(t, wsprotocol.ClosePTYAuthRequired, ce3.Code)
-		assert.Equal(t, conduitReasonAuthzExpired, ce3.Text)
+		assert.Equal(t, wsprotocol.ClosePTYForbidden, ce3.Code)
+		assert.Equal(t, relay.ReasonForbidden, ce3.Text)
 		imetrics.waitCount(t, conduitAuthzTriggerInterval+"/"+conduitAuthzOutcomeClosed+"/pty", 1, 10*time.Second)
 		haWaitFakePTYClosed(t, pty3)
 

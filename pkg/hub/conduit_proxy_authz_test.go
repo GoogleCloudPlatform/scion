@@ -33,7 +33,7 @@ import (
 
 // TestConduitProxyRevocationClosesWebSocket (R2 and R9, unit tier): a
 // WebSocket proxied over a conduit TCP stream is closed when its user
-// loses port access. The client receives 4401 authz_expired in the close
+// loses port access. The client receives 4403 forbidden in the close
 // frame, the agent-side socket is closed, the stream leaves the re-check
 // table, and the agent's conduit session is untouched: it is not closed
 // or re-established, and serves the next permitted request.
@@ -94,8 +94,8 @@ func TestConduitProxyRevocationClosesWebSocket(t *testing.T) {
 	_, _, err = c.ReadMessage()
 	var ce *websocket.CloseError
 	require.ErrorAs(t, err, &ce)
-	assert.Equal(t, 4401, ce.Code)
-	assert.Equal(t, "authz_expired", ce.Text)
+	assert.Equal(t, 4403, ce.Code)
+	assert.Equal(t, "forbidden", ce.Text)
 	select {
 	case <-targetClosed:
 	case <-time.After(10 * time.Second):

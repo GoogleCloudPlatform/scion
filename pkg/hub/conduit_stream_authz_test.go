@@ -703,6 +703,54 @@ func TestConduitStreamAuthz_UntrackStopsDeadline(t *testing.T) {
 	assert.Zero(t, r.count())
 }
 
+// TestConduitStreamAuthz_ForbiddenCloses4403: an active principal that
+// loses permission (conduitAuthzForbidden) closes with 4403 forbidden on
+// every trigger (notify, resync, sweep, interval), while an inactive
+// principal (conduitAuthzDenied) and an unrenewed deadline expiry
+// (interval + conduitAuthzUnavailable) close with 4401 authz_expired.
+func TestConduitStreamAuthz_ForbiddenCloses4403(t *testing.T) {
+	for _, trigger := range []string{
+		conduitAuthzTriggerNotify,
+		conduitAuthzTriggerResync,
+		conduitAuthzTriggerSweep,
+		conduitAuthzTriggerInterval,
+	} {
+		t.Run("forbidden/"+trigger, func(t *testing.T) {
+			f := newDeadlineFixture(t, -1, time.Hour)
+			st, c, r := f.trackRenewable("u1", 1)
+			f.check.set("u1", conduitAuthzForbidden)
+			if trigger == conduitAuthzTriggerInterval {
+				f.clk.Advance(time.Hour)
+			} else {
+				f.a.Recheck(context.Background(), trigger, conduitAuthzMatch{UserID: "u1"})
+			}
+			assert.Equal(t, []string{"4403 forbidden"}, c.list())
+			assert.Equal(t, []string{trigger + "/closed/pty"}, f.rec.metricList())
+			assert.Zero(t, r.count())
+			assert.Zero(t, f.a.Len())
+			assert.True(t, st.closed)
+		})
+	}
+
+	t.Run("denied_inactive_closes_4401", func(t *testing.T) {
+		f := newDeadlineFixture(t, -1, time.Hour)
+		_, c, _ := f.trackRenewable("u1", 1)
+		f.check.set("u1", conduitAuthzDenied)
+		f.a.Recheck(context.Background(), conduitAuthzTriggerNotify, conduitAuthzMatch{UserID: "u1"})
+		assert.Equal(t, []string{"4401 authz_expired"}, c.list())
+		assert.Equal(t, []string{"notify/closed/pty"}, f.rec.metricList())
+	})
+
+	t.Run("interval_unavailable_expires_4401", func(t *testing.T) {
+		f := newDeadlineFixture(t, -1, time.Hour)
+		_, c, _ := f.trackRenewable("u1", 1)
+		f.check.set("u1", conduitAuthzUnavailable)
+		f.clk.Advance(time.Hour)
+		assert.Equal(t, []string{"4401 authz_expired"}, c.list())
+		assert.Equal(t, []string{"interval/expired_unavailable/pty"}, f.rec.metricList())
+	})
+}
+
 // TestConduitStreamAuthz_DeadlineDisabled: a negative interval (test hook)
 // gives streams no deadline.
 func TestConduitStreamAuthz_DeadlineDisabled(t *testing.T) {
@@ -719,7 +767,7 @@ func TestConduitStreamAuthz_DeadlineDisabled(t *testing.T) {
 // the deadline where it was.
 func TestConduitStreamAuthz_IntervalCheckBeforeDeadlineIsNoop(t *testing.T) {
 	for name, v := range map[string]conduitAuthzVerdict{
-		"allowed": conduitAuthzAllowed, "denied": conduitAuthzDenied, "unavailable": conduitAuthzUnavailable,
+		"allowed": conduitAuthzAllowed, "denied": conduitAuthzDenied, "forbidden": conduitAuthzForbidden, "unavailable": conduitAuthzUnavailable,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newDeadlineFixture(t, -1, time.Hour)

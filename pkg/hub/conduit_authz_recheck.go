@@ -384,16 +384,17 @@ type conduitUserStreamAuthz struct {
 // (conduitUserStatus), every action conduitStreamActions requires, for ssh
 // that disable_ssh is off, and for tcp the agent-local target port.
 //
-// It returns conduitAuthzAllowed, conduitAuthzDenied or
-// conduitAuthzUnavailable, the re-check's reason, and the cause: a deny by
-// the user-status rule wraps errConduitPrincipalInactive, a user lookup
-// that failed wraps errConduitUserStatusUnavailable, an authorization
-// decision that could not be evaluated wraps errConduitAuthzUnavailable,
-// and a policy deny is the error of the check that denied.
+// It returns conduitAuthzAllowed, conduitAuthzDenied,
+// conduitAuthzForbidden or conduitAuthzUnavailable, the re-check's reason,
+// and the cause: a deny by the user-status rule returns conduitAuthzDenied
+// wrapping errConduitPrincipalInactive, a user lookup that failed wraps
+// errConduitUserStatusUnavailable, an authorization decision that could
+// not be evaluated wraps errConduitAuthzUnavailable, and a policy deny
+// returns conduitAuthzForbidden with the error of the check that denied.
 func (s *Server) authorizeConduitUserStream(ctx context.Context, req conduitUserStreamAuthz) (conduitAuthzVerdict, string, error) {
 	ident, ok := req.Identity.(UserIdentity)
 	if !ok || isNilIdentity(req.Identity) {
-		return conduitAuthzDenied, "identity may not open streams", fmt.Errorf("%w: identity may not open streams", errConduitForbidden)
+		return conduitAuthzForbidden, "identity may not open streams", fmt.Errorf("%w: identity may not open streams", errConduitForbidden)
 	}
 	// Fail closed when a hub user token request reaches here with an
 	// identity that carries no session generation: an entry point that did
@@ -420,7 +421,7 @@ func (s *Server) authorizeConduitUserStream(ctx context.Context, req conduitUser
 
 	actions := conduitStreamActions(req.Kind, req.ViaTunnel)
 	if len(actions) == 0 {
-		return conduitAuthzDenied, "unknown stream kind", fmt.Errorf("%w: unknown stream kind %q", errConduitForbidden, req.Kind)
+		return conduitAuthzForbidden, "unknown stream kind", fmt.Errorf("%w: unknown stream kind %q", errConduitForbidden, req.Kind)
 	}
 	authorize := s.authorizeConduitAction
 	if hook := s.conduitAuthorizeActionTestHook; hook != nil {
@@ -434,16 +435,16 @@ func (s *Server) authorizeConduitUserStream(ctx context.Context, req conduitUser
 			if req.ConfirmDeny != nil && !req.ConfirmDeny() {
 				return conduitAuthzUnavailable, "authorization lookup failed", fmt.Errorf("%w: deny not confirmed: %w", errConduitAuthzUnavailable, err)
 			}
-			return conduitAuthzDenied, "permission no longer held", err
+			return conduitAuthzForbidden, "permission no longer held", err
 		}
 	}
 	// An agent started before disable_ssh was set may still serve ssh.
 	if req.Kind == grant.StreamKindSSH && s.config.ConduitPolicy.DisableSSH {
-		return conduitAuthzDenied, "ssh disabled", fmt.Errorf("%w: ssh is disabled by server.hub.conduit.disable_ssh", errConduitForbidden)
+		return conduitAuthzForbidden, "ssh disabled", fmt.Errorf("%w: ssh is disabled by server.hub.conduit.disable_ssh", errConduitForbidden)
 	}
 	if req.Kind == grant.StreamKindTCP && !req.DeferTCPTarget {
 		if err := s.authorizeConduitTCPTarget(req.Agent, req.Port); err != nil {
-			return conduitAuthzDenied, "port no longer an authorized target", err
+			return conduitAuthzForbidden, "port no longer an authorized target", err
 		}
 	}
 	return conduitAuthzAllowed, "", nil

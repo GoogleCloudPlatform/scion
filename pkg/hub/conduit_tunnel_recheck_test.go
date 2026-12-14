@@ -118,7 +118,7 @@ var tunnelRemovals = []struct {
 }
 
 // TestConduitTunnelRecheck_ActionRemovedClosesOnNotify: removing either
-// required action of a tunnel stream through the API closes it with 4401
+// required action of a tunnel stream through the API closes it with 4403
 // on the notify path; another user's tunnel stream stays open.
 func TestConduitTunnelRecheck_ActionRemovedClosesOnNotify(t *testing.T) {
 	for _, tc := range tunnelRemovals {
@@ -129,7 +129,7 @@ func TestConduitTunnelRecheck_ActionRemovedClosesOnNotify(t *testing.T) {
 
 			f.deleteBinding(t, tc.binding(f, f.u1.ID()))
 
-			assert.Equal(t, "4401 authz_expired", w.waitClosed(t))
+			assert.Equal(t, "4403 forbidden", w.waitClosed(t))
 			f.metrics.wait(t, "notify/closed/"+tc.kind, 1)
 			kept.assertOpen(t)
 			assert.Equal(t, 1, f.a.Len())
@@ -138,7 +138,7 @@ func TestConduitTunnelRecheck_ActionRemovedClosesOnNotify(t *testing.T) {
 }
 
 // TestConduitTunnelRecheck_ActionRemovedClosesOnSweep: a removal that
-// publishes no event closes the tunnel stream with 4401 at the sweep, one
+// publishes no event closes the tunnel stream with 4403 at the sweep, one
 // re-check interval later on the fake clock.
 func TestConduitTunnelRecheck_ActionRemovedClosesOnSweep(t *testing.T) {
 	for _, tc := range tunnelRemovals {
@@ -150,7 +150,7 @@ func TestConduitTunnelRecheck_ActionRemovedClosesOnSweep(t *testing.T) {
 			f.clk.Advance(59 * time.Second)
 			w.assertOpen(t)
 			f.clk.Advance(time.Second)
-			assert.Equal(t, "4401 authz_expired", w.waitClosed(t))
+			assert.Equal(t, "4403 forbidden", w.waitClosed(t))
 			f.metrics.wait(t, "sweep/closed/"+tc.kind, 1)
 		})
 	}
@@ -158,7 +158,7 @@ func TestConduitTunnelRecheck_ActionRemovedClosesOnSweep(t *testing.T) {
 
 // TestConduitTunnelRecheck_RenewalRefusedWithoutEitherAction: at the
 // stream's authorization deadline, a tunnel stream missing either required
-// action is closed with 4401 instead of renewed; a stream holding both is
+// action is closed with 4403 instead of renewed; a stream holding both is
 // renewed.
 func TestConduitTunnelRecheck_RenewalRefusedWithoutEitherAction(t *testing.T) {
 	for _, tc := range tunnelRemovals {
@@ -169,7 +169,7 @@ func TestConduitTunnelRecheck_RenewalRefusedWithoutEitherAction(t *testing.T) {
 			require.NoError(t, f.store.DeleteRoleBinding(context.Background(), tc.binding(f, f.u1.ID())))
 
 			f.clk.Advance(f.a.cfg.UserStreamAuthzMax)
-			assert.Equal(t, "4401 authz_expired", w.waitClosed(t))
+			assert.Equal(t, "4403 forbidden", w.waitClosed(t))
 			f.metrics.wait(t, "interval/closed/"+tc.kind, 1)
 			f.metrics.wait(t, "interval/renewed/"+tc.kind, 1)
 			kept.assertOpen(t)
@@ -302,7 +302,7 @@ func TestConduitTunnelRecheck_StoreFaultDefers(t *testing.T) {
 
 			tc.fault(fs, false) // recovered
 			f.clk.Advance(60 * time.Second)
-			assert.Equal(t, "4401 authz_expired", w.waitClosed(t))
+			assert.Equal(t, "4403 forbidden", w.waitClosed(t))
 		})
 	}
 }
@@ -366,7 +366,7 @@ func TestConduitTunnelRecheck_TunnelActionFaultDefers(t *testing.T) {
 
 		fs.failGetAgent.Store(false) // recovered
 		f.a.Recheck(ctx, conduitAuthzTriggerNotify, conduitAuthzMatch{})
-		assert.Equal(t, "4401 authz_expired", w.waitClosed(t))
+		assert.Equal(t, "4403 forbidden", w.waitClosed(t))
 	})
 
 	t.Run("authz lookup fails", func(t *testing.T) {
@@ -394,6 +394,6 @@ func TestConduitTunnelRecheck_TunnelActionFaultDefers(t *testing.T) {
 
 		bs.armed.Store(false) // recovered
 		f.a.Recheck(ctx, conduitAuthzTriggerNotify, conduitAuthzMatch{})
-		assert.Equal(t, "4401 authz_expired", w.waitClosed(t))
+		assert.Equal(t, "4403 forbidden", w.waitClosed(t))
 	})
 }
