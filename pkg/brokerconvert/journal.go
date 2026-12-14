@@ -156,8 +156,36 @@ type MovedItem struct {
 	ItemStatus
 }
 
+// AdoptedAgentItem records one suspended agent adopted in place during
+// conversion (ptone/scion#11760), with per-step progress so --apply is
+// crash-resumable/idempotent and --rollback knows the exact adopted set.
+type AdoptedAgentItem struct {
+	AgentID               string     `json:"agentId"`
+	ProjectID             string     `json:"projectId"`
+	Slug                  string     `json:"slug"`
+	Name                  string     `json:"name,omitempty"`
+	TargetInstanceKey     string     `json:"targetInstanceKey"`
+	FlatBrokerID          string     `json:"flatBrokerId,omitempty"`
+	FlatRuntimeTargetID   string     `json:"flatRuntimeTargetId,omitempty"`
+	FlatRuntimeTargetType string     `json:"flatRuntimeTargetType,omitempty"`
+	LegacyBrokerID        string     `json:"legacyBrokerId"`
+	OwnershipSeeded       ItemStatus `json:"ownershipSeeded"`
+	ContainerCleaned      ItemStatus `json:"containerCleaned"`
+	HubRepinned           ItemStatus `json:"hubRepinned"`
+}
+
+// RollbackAdoptedItem is the rollback of one adopted suspended agent.
+type RollbackAdoptedItem struct {
+	AgentID          string     `json:"agentId"`
+	ProjectID        string     `json:"projectId"`
+	FlatBrokerID     string     `json:"flatBrokerId"`
+	HubReverted      ItemStatus `json:"hubReverted"`
+	OwnershipRemoved ItemStatus `json:"ownershipRemoved"`
+}
+
 // RollbackRecord is the rollback part of the journal.
 type RollbackRecord struct {
+	Adopted    []RollbackAdoptedItem `json:"adopted,omitempty"`
 	Projects   []RollbackProjectItem `json:"projects"`
 	Deregister []DeregisterItem      `json:"deregister"`
 	Settings   ItemStatus            `json:"settings"`
@@ -185,11 +213,12 @@ type Journal struct {
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
 
-	Register []RegisterItem  `json:"register"`
-	Settings ItemStatus      `json:"settings"`
-	Projects []ProjectItem   `json:"projects"`
-	Switch   ItemStatus      `json:"switch"`
-	Rollback *RollbackRecord `json:"rollback,omitempty"`
+	Register      []RegisterItem     `json:"register"`
+	AdoptedAgents []AdoptedAgentItem `json:"adoptedAgents,omitempty"`
+	Settings      ItemStatus         `json:"settings"`
+	Projects      []ProjectItem      `json:"projects"`
+	Switch        ItemStatus         `json:"switch"`
+	Rollback      *RollbackRecord    `json:"rollback,omitempty"`
 
 	// StopRecheckAt is the time of a co-located apply's drained re-check
 	// immediately before the server stop (the stopped phase's time bound).
@@ -245,6 +274,11 @@ func (j *Journal) HasStarted() bool {
 			return true
 		}
 	}
+	for _, it := range j.AdoptedAgents {
+		if it.OwnershipSeeded.State == StepStarted || it.ContainerCleaned.State == StepStarted || it.HubRepinned.State == StepStarted {
+			return true
+		}
+	}
 	for _, it := range j.Projects {
 		if it.State == StepStarted {
 			return true
@@ -253,6 +287,11 @@ func (j *Journal) HasStarted() bool {
 	if r := j.Rollback; r != nil {
 		if r.Settings.State == StepStarted {
 			return true
+		}
+		for _, it := range r.Adopted {
+			if it.HubReverted.State == StepStarted || it.OwnershipRemoved.State == StepStarted {
+				return true
+			}
 		}
 		for _, it := range r.Projects {
 			if it.State == StepStarted {

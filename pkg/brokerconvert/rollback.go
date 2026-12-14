@@ -100,28 +100,47 @@ func (r *run) rollbackHub() ([]string, *Refusal) {
 	if ref != nil {
 		return nil, ref
 	}
-	// 1. No flat instance may have a non-terminal agent.
+	// 1. No flat instance may have a non-terminal agent other than journaled
+	// adopted agents that are still suspended and have never been resumed.
+	adoptedSet := make(map[string]bool, len(j.AdoptedAgents))
+	for _, a := range j.AdoptedAgents {
+		adoptedSet[a.AgentID] = true
+	}
 	var blocking []AgentEntry
+	var resumed []AgentEntry
 	seenAgents := map[string]bool{}
 	for _, it := range j.Register {
 		if it.BrokerID == "" {
 			continue
 		}
-		if ref := r.drained(it.BrokerID, RefuseInstanceDrained); ref != nil {
-			if ref.Code != RefuseInstanceDrained {
-				return nil, ref
-			}
-			for _, a := range ref.Agents {
-				if !seenAgents[a.ID] {
-					seenAgents[a.ID] = true
-					blocking = append(blocking, a)
-				}
+		bAgents, rAgents, ref := r.checkFlatInstanceForRollback(it.BrokerID, adoptedSet)
+		if ref != nil {
+			return nil, ref
+		}
+		for _, a := range bAgents {
+			if !seenAgents[a.ID] {
+				seenAgents[a.ID] = true
+				blocking = append(blocking, a)
 			}
 		}
+		for _, a := range rAgents {
+			if !seenAgents[a.ID] {
+				seenAgents[a.ID] = true
+				resumed = append(resumed, a)
+			}
+		}
+	}
+	if len(resumed) > 0 {
+		ref := refuse(RefuseAdoptedAgentResumed)
+		ref.Agents = resumed
+		return nil, ref
 	}
 	if len(blocking) > 0 {
 		ref := refuse(RefuseInstanceDrained)
 		ref.Agents = blocking
+		return nil, ref
+	}
+	if ref := r.checkAdoptedRollbackSafe(); ref != nil {
 		return nil, ref
 	}
 
@@ -129,8 +148,15 @@ func (r *run) rollbackHub() ([]string, *Refusal) {
 		j.Rollback = newRollbackRecord(j)
 	}
 	ensureDeregisterItems(j)
+	ensureRollbackAdoptedItems(j)
 	j.State = JournalRollingBack
 	if ref := r.save(); ref != nil {
+		return nil, ref
+	}
+
+	// 1b. Revert Hub placement of journaled adopted agents back to unpinned
+	// legacyID before removing project links or deregistering the flat row.
+	if ref := r.rollbackAdoptedHub(); ref != nil {
 		return nil, ref
 	}
 
@@ -150,6 +176,10 @@ func (r *run) rollbackHub() ([]string, *Refusal) {
 // rollbackLocal is the local part of a rollback: section 8.1 steps 4 to 6.
 func (r *run) rollbackLocal() *Refusal {
 	j := r.j
+	// 3b. Clean up seeded OwnershipStore entries for adopted agents.
+	if ref := r.rollbackAdoptedLocal(); ref != nil {
+		return ref
+	}
 	// 4. Remove the instances key, only while it equals what apply wrote.
 	if ref := r.removeSettings(); ref != nil {
 		return ref
@@ -222,14 +252,104 @@ func ensureDeregisterItems(j *Journal) {
 	}
 }
 
+// checkFlatInstanceForRollback inspects agents on a flat instance during
+// rollback: non-adopted non-terminal agents block with RefuseInstanceDrained;
+// adopted agents that are no longer suspended block with
+// RefuseAdoptedAgentResumed; adopted agents still suspended are permitted so
+// rollbackAdoptedHub can revert them.
+func (r *run) checkFlatInstanceForRollback(brokerID string, adoptedSet map[string]bool) (blocking, resumed []AgentEntry, ref *Refusal) {
+	opts := &hubclient.ListAgentsOptions{RuntimeBrokerID: brokerID}
+	seen := map[string]bool{}
+	for page := 0; ; page++ {
+		if page == maxAgentPages {
+			return nil, nil, refuse(RefuseHubRequest)
+		}
+		resp, err := r.env.Client.Agents().List(r.ctx, opts)
+		if err == nil && resp == nil {
+			err = errEmptyResponse
+		}
+		if err != nil {
+			return nil, nil, refuseHub(RefuseHubRequest, err)
+		}
+		for _, a := range resp.Agents {
+			if seen[a.ID] || isTerminalPhase(a.Phase) {
+				continue
+			}
+			seen[a.ID] = true
+			entry := AgentEntry{ID: a.ID, Name: a.Name, Slug: a.Slug, ProjectID: a.ProjectID, Project: a.Project, Phase: a.Phase}
+			if adoptedSet[a.ID] {
+				if isAdoptablePhase(a.Phase) {
+					continue
+				}
+				resumed = append(resumed, entry)
+			} else {
+				blocking = append(blocking, entry)
+			}
+		}
+		if resp.Page.NextCursor == "" || resp.Page.NextCursor == opts.Page.Cursor {
+			break
+		}
+		opts.Page.Cursor = resp.Page.NextCursor
+	}
+	return blocking, resumed, nil
+}
+
+// ensureRollbackAdoptedItems adds rollback items for any journaled adopted
+// agent not yet listed in j.Rollback.Adopted.
+func ensureRollbackAdoptedItems(j *Journal) {
+	listed := map[string]bool{}
+	for _, it := range j.Rollback.Adopted {
+		listed[it.AgentID] = true
+	}
+	for _, a := range j.AdoptedAgents {
+		if listed[a.AgentID] {
+			continue
+		}
+		hubState := StepPending
+		if a.HubRepinned.State == StepPending {
+			hubState = StepDone
+		}
+		ownState := StepPending
+		if a.OwnershipSeeded.State == StepPending {
+			ownState = StepDone
+		}
+		j.Rollback.Adopted = append(j.Rollback.Adopted, RollbackAdoptedItem{
+			AgentID:          a.AgentID,
+			ProjectID:        a.ProjectID,
+			FlatBrokerID:     a.FlatBrokerID,
+			HubReverted:      ItemStatus{State: hubState},
+			OwnershipRemoved: ItemStatus{State: ownState},
+		})
+		listed[a.AgentID] = true
+	}
+}
+
 // newRollbackRecord lists the rollback items for the apply items the
 // journal marks started or done (section 8.2).
 func newRollbackRecord(j *Journal) *RollbackRecord {
 	rb := &RollbackRecord{
+		Adopted:    []RollbackAdoptedItem{},
 		Projects:   []RollbackProjectItem{},
 		Deregister: []DeregisterItem{},
 		Moved:      []MovedItem{},
 		Settings:   ItemStatus{State: StepPending},
+	}
+	for _, a := range j.AdoptedAgents {
+		hubState := StepPending
+		if a.HubRepinned.State == StepPending {
+			hubState = StepDone
+		}
+		ownState := StepPending
+		if a.OwnershipSeeded.State == StepPending {
+			ownState = StepDone
+		}
+		rb.Adopted = append(rb.Adopted, RollbackAdoptedItem{
+			AgentID:          a.AgentID,
+			ProjectID:        a.ProjectID,
+			FlatBrokerID:     a.FlatBrokerID,
+			HubReverted:      ItemStatus{State: hubState},
+			OwnershipRemoved: ItemStatus{State: ownState},
+		})
 	}
 	for _, p := range j.Projects {
 		if p.State != StepPending {

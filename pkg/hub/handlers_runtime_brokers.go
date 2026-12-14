@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/convertadopt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -301,6 +302,17 @@ func (s *Server) handleRuntimeBrokerRoutes(w http.ResponseWriter, r *http.Reques
 	// The legacy Runtime Broker's conversion plan (read-only).
 	if subPath == "conversion-plan" {
 		s.handleBrokerConversionPlan(w, r, brokerID)
+		return
+	}
+
+	// Journaled in-place adoption of suspended agents during conversion
+	// (ptone/scion#11760).
+	if subPath == "conversion-adoption/apply" {
+		convertadopt.NewHandlers(convertAdoptDeps{s: s}).HandleApply(w, r, brokerID)
+		return
+	}
+	if subPath == "conversion-adoption/rollback" {
+		convertadopt.NewHandlers(convertAdoptDeps{s: s}).HandleRollback(w, r, brokerID)
 		return
 	}
 
@@ -2684,4 +2696,28 @@ func heartbeatMayApplyActivity(curActivity, hbActivity, initRunID string) bool {
 		return true
 	}
 	return initRunID != ""
+}
+
+// convertAdoptDeps implements convertadopt.Deps over *Server without adding
+// top-level (*Server) methods.
+type convertAdoptDeps struct {
+	s *Server
+}
+
+func (d convertAdoptDeps) Store() store.Store { return d.s.store }
+
+func (d convertAdoptDeps) RequireSessionCredential(w http.ResponseWriter, r *http.Request) (string, bool) {
+	actor, ok := d.s.requireSessionCredentialFor(w, r.Context(), authzop.ReasonGovernancePending)
+	if !ok {
+		return "", false
+	}
+	return actor.ID(), true
+}
+
+func (d convertAdoptDeps) TestAdminPolicyRefuses(ctx context.Context) bool {
+	return d.s.testAdminPolicyRefuses(ctx, "handlers_runtime_brokers.go:TestAdminPolicyRefuses")
+}
+
+func (d convertAdoptDeps) AuthorizeBrokerUpdate(w http.ResponseWriter, r *http.Request, broker *store.RuntimeBroker) bool {
+	return d.s.authorize(w, r, brokerResource(broker), ActionUpdate)
 }

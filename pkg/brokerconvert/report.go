@@ -81,6 +81,13 @@ const (
 	RefuseStopRecheckMissing  = "stop_recheck_missing"
 	RefuseStopRecheckExpired  = "stop_recheck_expired"
 	RefuseCredentialsCleanup  = "credentials_cleanup_failed"
+
+	// In-place adoption of suspended agents (ptone/scion#11760).
+	RefuseAdoptionUnsupported     = "adoption_unsupported"
+	RefuseAdoptedContainerRunning = "adopted_container_running"
+	RefuseAdoptedAgentResumed     = "adopted_agent_resumed"
+	RefuseOwnershipSeed           = "ownership_seed_failed"
+	RefuseContainerCleanup        = "container_cleanup_failed"
 )
 
 var refusalTexts = map[string]string{
@@ -126,6 +133,12 @@ var refusalTexts = map[string]string{
 	RefuseStopRecheckMissing:  "the journal has no record of the drained re-check before the stop; start the server and run 'convert --apply' again to repeat the running phase",
 	RefuseStopRecheckExpired:  "the server was stopped more than 30 minutes after the drained re-check; start the server and run 'convert --apply' again to repeat the running phase",
 	RefuseCredentialsCleanup:  "an instance credentials file could not be removed; nothing past it was removed; fix the cause and run again",
+
+	RefuseAdoptionUnsupported:     "in-place adoption of suspended agents is only supported on local container runtimes (docker, podman) without native suspend; drain or stop the suspended agents before converting",
+	RefuseAdoptedContainerRunning: "an adopted suspended agent still has a running container on this host; stop it before running 'convert --apply' again",
+	RefuseAdoptedAgentResumed:     "rollback refused: one or more adopted agents have already been resumed or started on the flat Runtime Broker instance",
+	RefuseOwnershipSeed:           "seeding the flat Runtime Broker ownership record for an adopted agent failed; fix the cause and run again",
+	RefuseContainerCleanup:        "removing an exited legacy container for an adopted agent failed; fix the cause and run again",
 }
 
 // RefusalText returns the fixed text for a refusal code.
@@ -240,18 +253,31 @@ type ProjectLine struct {
 	State      StepState `json:"state"`
 }
 
+// AdoptedAgentLine is one adopted suspended agent in a report.
+type AdoptedAgentLine struct {
+	AgentID           string    `json:"agentId"`
+	ProjectID         string    `json:"projectId"`
+	Slug              string    `json:"slug"`
+	TargetInstanceKey string    `json:"targetInstanceKey"`
+	FlatBrokerID      string    `json:"flatBrokerId,omitempty"`
+	OwnershipSeeded   StepState `json:"ownershipSeeded"`
+	ContainerCleaned  StepState `json:"containerCleaned"`
+	HubRepinned       StepState `json:"hubRepinned"`
+}
+
 // Report is the outcome of --apply, --status or --rollback.
 type Report struct {
-	Mode           string         `json:"mode"`
-	RunID          string         `json:"runId,omitempty"`
-	PlanDigest     string         `json:"planDigest,omitempty"`
-	LegacyBrokerID string         `json:"legacyBrokerId,omitempty"`
-	State          JournalState   `json:"state,omitempty"`
-	HostMode       string         `json:"hostMode,omitempty"`
-	Instances      []InstanceLine `json:"instances"`
-	Settings       StepState      `json:"settings,omitempty"`
-	Projects       []ProjectLine  `json:"projects"`
-	Switch         StepState      `json:"switch,omitempty"`
+	Mode           string             `json:"mode"`
+	RunID          string             `json:"runId,omitempty"`
+	PlanDigest     string             `json:"planDigest,omitempty"`
+	LegacyBrokerID string             `json:"legacyBrokerId,omitempty"`
+	State          JournalState       `json:"state,omitempty"`
+	HostMode       string             `json:"hostMode,omitempty"`
+	Instances      []InstanceLine     `json:"instances"`
+	AdoptedAgents  []AdoptedAgentLine `json:"adoptedAgents,omitempty"`
+	Settings       StepState          `json:"settings,omitempty"`
+	Projects       []ProjectLine      `json:"projects"`
+	Switch         StepState          `json:"switch,omitempty"`
 	// Switched is true once every instance row reports online (--status).
 	Switched bool     `json:"switched,omitempty"`
 	Notes    []string `json:"notes"`
@@ -268,6 +294,18 @@ func reportFrom(mode string, j *Journal) *Report {
 	r.HostMode = j.HostMode
 	for _, it := range j.Register {
 		r.Instances = append(r.Instances, InstanceLine{Key: it.Key, Name: it.Name, BrokerID: it.BrokerID, RuntimeTargetID: it.RuntimeTargetID, State: it.State})
+	}
+	for _, a := range j.AdoptedAgents {
+		r.AdoptedAgents = append(r.AdoptedAgents, AdoptedAgentLine{
+			AgentID:           a.AgentID,
+			ProjectID:         a.ProjectID,
+			Slug:              a.Slug,
+			TargetInstanceKey: a.TargetInstanceKey,
+			FlatBrokerID:      a.FlatBrokerID,
+			OwnershipSeeded:   a.OwnershipSeeded.State,
+			ContainerCleaned:  a.ContainerCleaned.State,
+			HubRepinned:       a.HubRepinned.State,
+		})
 	}
 	r.Settings = j.Settings.State
 	for _, p := range j.Projects {
@@ -308,6 +346,13 @@ func WriteReportHuman(w io.Writer, r *Report) error {
 				}
 			}
 			b.WriteString("\n")
+		}
+	}
+	if len(r.AdoptedAgents) > 0 {
+		b.WriteString("Adopted suspended agents:\n")
+		for _, a := range r.AdoptedAgents {
+			fmt.Fprintf(&b, "  %s (%s) -> %s: ownership=%s, container=%s, hub=%s\n",
+				a.AgentID, a.Slug, a.TargetInstanceKey, a.OwnershipSeeded, a.ContainerCleaned, a.HubRepinned)
 		}
 	}
 	if r.Settings != "" {

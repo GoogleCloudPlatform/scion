@@ -386,6 +386,34 @@ func TestLegacyStoreSQLite(t *testing.T) {
 	assert.Empty(t, facts.Agents)
 }
 
+func TestLegacyStoreSQLite_ToleratesSuspendedAndRejectsWokenAdopted(t *testing.T) {
+	h := newPreflightHub(t)
+	pid := h.project(t, &store.Project{Slug: "p-sus"})
+	flatID := uuid.NewString()
+	require.NoError(t, h.store.CreateRuntimeBroker(context.Background(), &store.RuntimeBroker{
+		ID: flatID, Name: "flat-1", Slug: "flat-1", Status: store.BrokerStatusOffline,
+	}))
+
+	h.agent(t, &store.Agent{Slug: "sus-legacy", ProjectID: pid, RuntimeBrokerID: h.brokerID, Phase: "suspended"}, "")
+	h.agent(t, &store.Agent{Slug: "stopped-legacy", ProjectID: pid, RuntimeBrokerID: h.brokerID, Phase: "stopped"}, "")
+	adoptedStillSuspended := h.agent(t, &store.Agent{Slug: "sus-flat", ProjectID: pid, RuntimeBrokerID: flatID, Phase: "suspended"}, "")
+	adoptedWokeUp := h.agent(t, &store.Agent{Slug: "woke-flat", ProjectID: pid, RuntimeBrokerID: flatID, Phase: "running"}, "")
+
+	// Suspended on legacy + adopted still suspended => clean (0 blocking).
+	facts, err := legacyStoreSQLite(context.Background(), h.dbPath, h.brokerID, adoptedStillSuspended)
+	require.NoError(t, err)
+	assert.True(t, facts.RowPresent)
+	assert.Empty(t, facts.Agents)
+
+	// An adopted agent that auto-woke to running between ColocatedRunning and
+	// server stop must be reported as blocking.
+	facts, err = legacyStoreSQLite(context.Background(), h.dbPath, h.brokerID, adoptedStillSuspended, adoptedWokeUp)
+	require.NoError(t, err)
+	assert.True(t, facts.RowPresent)
+	require.Len(t, facts.Agents, 1)
+	assert.Equal(t, adoptedWokeUp, facts.Agents[0].ID)
+}
+
 func writeInstanceCreds(t *testing.T, globalDir, key string, names ...string) string {
 	t.Helper()
 	dir := brokerregistration.InstanceCredentialsDir(globalDir, key)

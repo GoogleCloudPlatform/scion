@@ -316,15 +316,23 @@ func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, er
 	}
 	r := &run{ctx: ctx, env: env, j: st.j}
 	legacyID := st.plan.LegacyBrokerID
-	// P-3 (the legacy Runtime Broker is drained); the server is up.
-	if ref := r.drained(legacyID, RefuseNotDrained); ref != nil {
+	// P-3 (the legacy Runtime Broker has no active/blocking agents; suspended
+	// agents are collected for adoption); the server is up.
+	adoptable, ref := r.drainedCollect(legacyID, RefuseNotDrained)
+	if ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	projects, ref := r.applyPrechecks(st)
 	if ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
+	if ref := r.applyPrecheckAdoption(st, adoptable); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
 	if ref := r.applyBegin(st); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
+	if ref := r.recordAdoptedAgents(st, adoptable); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	// Each instance pre-registered over HTTP keeps a credentials file the
@@ -337,11 +345,18 @@ func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, er
 	if ref := r.applyRegister(st); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
+	if ref := r.populateAdoptedTargets(st); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
 	// Drained re-check before step 3 (section 4.6).
 	if ref := r.drained(legacyID, RefuseNotDrained); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	if ref := r.repointProjects(st.plan, in.LegacyDefaultProfile, projects); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
+	// Hub CAS repin for adopted suspended agents while the co-located Hub is up.
+	if ref := r.applyAdoptHub(); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	// The re-check immediately before the stop (Q7 (c)); its time starts
@@ -391,6 +406,11 @@ func colocatedStopped(ctx context.Context, env *Env, ce *ColocatedEnv, in ApplyI
 		if ref := r.save(); ref != nil {
 			return refused(ModeApply, r.j, ref)
 		}
+	}
+	// Complete host-local adoption steps (OwnershipStore seeding + targeted
+	// exited-container cleanup) while the co-located server is stopped.
+	if ref := r.applyAdoptLocal(st); ref != nil {
+		return refused(ModeApply, r.j, ref)
 	}
 	// Step 2: the settings.
 	if ref := r.writeSettings(st.insts); ref != nil {

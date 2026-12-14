@@ -301,7 +301,7 @@ func colocatedStoreTopology(cfg *config.GlobalConfig, isCloudRunService func() b
 // created; no migration) inside one read-only snapshot. An agent with no
 // phase counts as non-terminal. Any error is returned as a constant text.
 // Only IDs, names, project IDs and phases are read; no other column.
-func legacyStoreSQLite(ctx context.Context, dsn, legacyID string) (brokerconvert.LegacyStoreFacts, error) {
+func legacyStoreSQLite(ctx context.Context, dsn, legacyID string, adoptedIDs ...string) (brokerconvert.LegacyStoreFacts, error) {
 	var facts brokerconvert.LegacyStoreFacts
 	client, err := entc.OpenSQLiteReadOnly(preflightSQLiteDSN(dsn))
 	if err != nil {
@@ -330,7 +330,12 @@ func legacyStoreSQLite(ctx context.Context, dsn, legacyID string) (brokerconvert
 			entagent.DeletedAtIsNil(),
 			entagent.Or(
 				entagent.PhaseIsNil(),
-				entagent.PhaseNotIn(string(state.PhaseStopped), string(state.PhaseError), string(state.PhaseHalted)),
+				entagent.PhaseNotIn(
+					string(state.PhaseStopped),
+					string(state.PhaseError),
+					string(state.PhaseHalted),
+					string(state.PhaseSuspended),
+				),
 			),
 		).
 		Select(entagent.FieldID, entagent.FieldName, entagent.FieldProjectID, entagent.FieldPhase).
@@ -338,8 +343,50 @@ func legacyStoreSQLite(ctx context.Context, dsn, legacyID string) (brokerconvert
 	if err != nil {
 		return facts, errStoreUnreadable
 	}
+	seen := make(map[string]bool, len(rows))
 	for _, a := range rows {
-		facts.Agents = append(facts.Agents, brokerconvert.AgentEntry{ID: a.ID.String(), Name: a.Name, ProjectID: a.ProjectID.String(), Phase: a.Phase})
+		id := a.ID.String()
+		seen[id] = true
+		facts.Agents = append(facts.Agents, brokerconvert.AgentEntry{ID: id, Name: a.Name, ProjectID: a.ProjectID.String(), Phase: a.Phase})
+	}
+	// Also reject any journaled adopted agent that auto-woke to an active
+	// phase between ColocatedRunning and `scion server stop`.
+	if len(adoptedIDs) > 0 {
+		adoptedUUIDs := make([]uuid.UUID, 0, len(adoptedIDs))
+		for _, raw := range adoptedIDs {
+			if uid, perr := uuid.Parse(raw); perr == nil {
+				adoptedUUIDs = append(adoptedUUIDs, uid)
+			}
+		}
+		if len(adoptedUUIDs) > 0 {
+			wokeRows, werr := tx.Client().Agent.Query().
+				Where(
+					entagent.IDIn(adoptedUUIDs...),
+					entagent.DeletedAtIsNil(),
+					entagent.Or(
+						entagent.PhaseIsNil(),
+						entagent.PhaseNotIn(
+							string(state.PhaseStopped),
+							string(state.PhaseError),
+							string(state.PhaseHalted),
+							string(state.PhaseSuspended),
+						),
+					),
+				).
+				Select(entagent.FieldID, entagent.FieldName, entagent.FieldProjectID, entagent.FieldPhase).
+				All(ctx)
+			if werr != nil {
+				return facts, errStoreUnreadable
+			}
+			for _, a := range wokeRows {
+				id := a.ID.String()
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				facts.Agents = append(facts.Agents, brokerconvert.AgentEntry{ID: id, Name: a.Name, ProjectID: a.ProjectID.String(), Phase: a.Phase})
+			}
+		}
 	}
 	return facts, nil
 }
