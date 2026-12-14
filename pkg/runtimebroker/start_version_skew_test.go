@@ -255,3 +255,92 @@ func TestDroppedNonHubAuthToken_WarnsAndSurfacesInAgentResponse(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildStartContext_BrokerEnvSpoofResistanceAllOperations(t *testing.T) {
+	ops := []struct {
+		name string
+		op   startOperation
+	}{
+		{name: "create", op: opCreate},
+		{name: "start", op: opHTTPStart},
+		{name: "restart", op: opHTTPRestart},
+	}
+
+	versionCases := []struct {
+		name       string
+		setVersion string
+		setCommit  string
+	}{
+		{name: "explicit_version", setVersion: "v0.14.0-broker", setCommit: ""},
+		{name: "empty_version_and_commit", setVersion: "", setCommit: ""},
+	}
+
+	for _, vc := range versionCases {
+		for _, oc := range ops {
+			t.Run(vc.name+"/"+oc.name, func(t *testing.T) {
+				clearSCIONEnv(t)
+				origVer, origCommit := version.Version, version.Commit
+				version.Version = vc.setVersion
+				version.Commit = vc.setCommit
+				t.Cleanup(func() {
+					version.Version = origVer
+					version.Commit = origCommit
+				})
+
+				cfg := DefaultServerConfig()
+				cfg.StateDir = t.TempDir()
+				srv := newTestServerForStartContext(t, cfg)
+
+				in := startContextInputs{
+					Name:        "agent-spoof-" + oc.name,
+					ProjectPath: t.TempDir(),
+					Operation:   oc.op,
+					HubEndpoint: "https://hub.example",
+					AgentToken:  "fake.hub.token",
+					// Deliberately omit HubCapabilities so git-token-remote must
+					// NOT be advertised even when caller tries to spoof it.
+					ResolvedEnv: map[string]string{
+						api.EnvBrokerCapabilities: api.BrokerImageCapGitTokenRemote + ",spoof-resolved",
+						api.EnvBrokerVersion:      "v9.9.9-spoof-resolved",
+					},
+					Config: &CreateAgentConfig{
+						Env: []string{
+							api.EnvBrokerCapabilities + "=" + api.BrokerImageCapGitTokenRemote + ",spoof-config",
+							api.EnvBrokerVersion + "=v9.9.9-spoof-config",
+						},
+					},
+					HTTPRequest: httptest.NewRequest(http.MethodPost, "/api/v1/agents", nil),
+				}
+
+				sc, err := srv.buildStartContext(context.Background(), in)
+				if err != nil {
+					t.Fatalf("buildStartContext: %v", err)
+				}
+
+				gotCaps := sc.Opts.Env[api.EnvBrokerCapabilities]
+				if strings.Contains(gotCaps, "spoof") {
+					t.Errorf("caller-supplied %s leaked into container env: %q", api.EnvBrokerCapabilities, gotCaps)
+				}
+				if api.HasEnvCapability(gotCaps, api.BrokerImageCapGitTokenRemote) {
+					t.Errorf("caller-spoofed %s bypassed hub-capability gate: %q", api.BrokerImageCapGitTokenRemote, gotCaps)
+				}
+				if !api.HasEnvCapability(gotCaps, api.BrokerImageCapNetnsSetup) {
+					t.Errorf("%s = %q, want %q present", api.EnvBrokerCapabilities, gotCaps, api.BrokerImageCapNetnsSetup)
+				}
+
+				gotVer := sc.Opts.Env[api.EnvBrokerVersion]
+				if strings.Contains(gotVer, "spoof") {
+					t.Errorf("caller-supplied %s leaked into container env: %q", api.EnvBrokerVersion, gotVer)
+				}
+				wantVer := version.Short()
+				if wantVer == "" {
+					if _, present := sc.Opts.Env[api.EnvBrokerVersion]; present {
+						t.Errorf("expected %s to be absent when version.Short() is empty, got %q", api.EnvBrokerVersion, gotVer)
+					}
+				} else if gotVer != wantVer {
+					t.Errorf("%s = %q, want %q", api.EnvBrokerVersion, gotVer, wantVer)
+				}
+			})
+		}
+	}
+}
