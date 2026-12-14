@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -165,7 +166,7 @@ func (s *noMatchTestStore) HasPendingTriggerFiresForEvent(_ context.Context, _ s
 	return false, nil
 }
 
-func newTestNoMatchDispatcher(t *testing.T, st *noMatchTestStore, core *noMatchTestCore, nowFn func() time.Time) *Dispatcher {
+func newTestNoMatchDispatcher(t *testing.T, st store.TriggerStore, core *noMatchTestCore, nowFn func() time.Time) *Dispatcher {
 	t.Helper()
 	celEng, err := celengine.New(triggerrule.Env(), triggerrule.Stage1Limits(), triggerrule.Stage1CacheConfig())
 	require.NoError(t, err)
@@ -573,4 +574,113 @@ func TestDispatcher_NoMatchMetrics_RecordsTotalAndSampled(t *testing.T) {
 	require.True(t, res.Done)
 	assert.Equal(t, 3, metrics.total[store.TriggerSourceKindWebhook])
 	assert.Equal(t, 1, metrics.sampled[store.TriggerSourceKindWebhook])
+}
+
+type failingMarkNoMatchStore struct {
+	*noMatchTestStore
+	markErr     error
+	markCalls   int
+	lastSummary []byte
+}
+
+func (s *failingMarkNoMatchStore) MarkTriggerEventProcessed(_ context.Context, _ string, _ time.Time, _, _ int, opts ...store.EventProcessedOption) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.markCalls++
+	s.lastSummary = nil
+	for _, opt := range opts {
+		if len(opt.NoMatchSummary) > 0 {
+			s.lastSummary = append([]byte(nil), opt.NoMatchSummary...)
+		}
+	}
+	return s.markErr
+}
+
+func TestDispatcher_NoMatchMetrics_NotRecordedWhenMarkFails(t *testing.T) {
+	now := time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name     string
+		markErr  error
+		sampled  bool
+		wantErr  bool
+		wantDone bool
+	}{
+		{
+			name:     "non_sampled_store_error",
+			markErr:  errors.New("db write failed"),
+			sampled:  false,
+			wantErr:  true,
+			wantDone: false,
+		},
+		{
+			name:     "sampled_store_error",
+			markErr:  errors.New("db write failed"),
+			sampled:  true,
+			wantErr:  true,
+			wantDone: false,
+		},
+		{
+			name:     "err_not_found",
+			markErr:  store.ErrNotFound,
+			sampled:  false,
+			wantErr:  false,
+			wantDone: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			baseStore := newNoMatchTestStore()
+			baseStore.triggers = []store.Trigger{
+				{
+					ID:            "trig-1",
+					ProjectID:     "proj-1",
+					Name:          "t1",
+					SourceKind:    store.TriggerSourceKindWebhook,
+					SourceID:      "ep-1",
+					MatchTypes:    []string{"other.event"},
+					ActionType:    store.TriggerActionMessage,
+					ActionPayload: `{"agent_id":"a-1","message":"hi"}`,
+					Status:        store.TriggerStatusActive,
+					CreatedAt:     now,
+				},
+			}
+			wrappedStore := &failingMarkNoMatchStore{
+				noMatchTestStore: baseStore,
+				markErr:          tc.markErr,
+			}
+			core := &noMatchTestCore{exps: map[string]bool{
+				experiments.Triggers:            true,
+				experiments.TriggerNoMatchTrace: true,
+			}}
+			metrics := newSpyNoMatchMetrics()
+			disp := newTestNoMatchDispatcher(t, wrappedStore, core, func() time.Time { return now })
+			disp.metrics = metrics
+			if tc.sampled {
+				disp.noMatchLimiter = newNoMatchLimiter(1, DefaultNoMatchSummaryWindow, DefaultNoMatchLimiterMaxEntries)
+				require.True(t, disp.noMatchLimiter.Allow("proj-1", store.TriggerSourceKindWebhook, "ep-1", now))
+			}
+
+			ev := makeNoMatchWebhookEvent("ev-"+tc.name, "ep-1", "webhook.received", `{}`, now)
+			res := enqueueAndHandleNoMatchEvent(t, disp, baseStore, ev)
+			if tc.wantErr {
+				assert.Error(t, res.Err)
+			} else {
+				assert.NoError(t, res.Err)
+			}
+			assert.Equal(t, tc.wantDone, res.Done)
+
+			// Confirm the no-match summary was built and passed to MarkTriggerEventProcessed.
+			require.Equal(t, 1, wrappedStore.markCalls)
+			require.NotEmpty(t, wrappedStore.lastSummary)
+			var summary NoMatchSummary
+			require.NoError(t, json.Unmarshal(wrappedStore.lastSummary, &summary))
+			assert.Equal(t, tc.sampled, summary.Sampled)
+
+			// Counters must remain zero when MarkTriggerEventProcessed does not succeed.
+			assert.Equal(t, 0, metrics.total[store.TriggerSourceKindWebhook])
+			assert.Equal(t, 0, metrics.sampled[store.TriggerSourceKindWebhook])
+		})
+	}
 }
