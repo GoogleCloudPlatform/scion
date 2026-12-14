@@ -1240,12 +1240,11 @@ func (p *MessageBrokerProxy) logUserMessageDelivered(projectID, topic string, st
 
 // resolveUserMessageConversation resolves or creates the conversation of a
 // user message before it is stored (Phase 5 dual-write), sets
-// storeMsg.ConversationID, logs the routing classification and runs the
-// DEF-3 consistency check. Broadcasts are skipped: they are ephemeral and
-// belong to no conversation. It reports false when the message must not be
-// stored (conversation resolution failed). deliverToUser and a
-// sending handler that stores the message itself (ptone/scion#4596,
-// decision D2) share it.
+// storeMsg.ConversationID, and logs the routing classification. Broadcasts
+// are skipped: they are ephemeral and belong to no conversation. It reports
+// false when the message must not be stored (conversation resolution failed).
+// deliverToUser and a sending handler that stores the message itself
+// (ptone/scion#4596, decision D2) share it.
 func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context, projectID string, storeMsg *store.Message, msg *messages.StructuredMessage) bool {
 	if msg.Broadcasted {
 		return true
@@ -1320,8 +1319,7 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 		// ComputeDivergenceMatch would take both sides from the same input
 		// fields in the same request, so the verdict is tautological (DEF-139,
 		// [^72]/[^73]). Counting it as a "match" would inflate the board with
-		// confirmations that confirm nothing. CheckConversationConsistency
-		// below is the independent check and runs on every path regardless.
+		// confirmations that confirm nothing.
 		messaging.LogDerivedRouting(p.log, storeMsg.ID, storeMsg.ConversationID)
 
 	default:
@@ -1342,17 +1340,6 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 			Reason:     reason,
 		})
 	}
-	// DEF-3: Independent consistency check against prior messages, run off
-	// the delivery path with its own deadline.
-	messaging.GoConsistencyCheck(messaging.ConsistencyInput{
-		Store: p.store, Log: p.log, MessageID: storeMsg.ID, ConversationID: storeMsg.ConversationID,
-		SenderID: msg.SenderID, RecipientID: msg.RecipientID,
-	}, func(ctx context.Context, in messaging.ConsistencyInput) {
-		if consistent := messaging.CheckConversationConsistency(ctx, in.Store, in.MessageID, in.ConversationID, in.ThreadID, in.SenderID, in.RecipientID, in.Log); !consistent {
-			in.Log.Warn("DEF-3: conversation consistency mismatch (user message from broker)",
-				"message_id", in.MessageID, "conversation_id", in.ConversationID)
-		}
-	})
 	return true
 }
 
@@ -1569,17 +1556,6 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 			NewRouting: messaging.NewRoutingStr(convID),
 			Match:      match,
 			Reason:     reason,
-		})
-		// DEF-3: Independent consistency check against prior messages, run
-		// off the delivery path with its own deadline.
-		messaging.GoConsistencyCheck(messaging.ConsistencyInput{
-			Store: p.store, Log: p.log, MessageID: storeMsg.ID, ConversationID: convID,
-			SenderID: msg.SenderID, RecipientID: agent.ID,
-		}, func(ctx context.Context, in messaging.ConsistencyInput) {
-			if consistent := messaging.CheckConversationConsistency(ctx, in.Store, in.MessageID, in.ConversationID, in.ThreadID, in.SenderID, in.RecipientID, in.Log); !consistent {
-				in.Log.Warn("DEF-3: conversation consistency mismatch (agent message from broker)",
-					"message_id", in.MessageID, "conversation_id", in.ConversationID, "agent_id", in.RecipientID)
-			}
 		})
 	}
 	if err := p.store.CreateMessage(ctx, storeMsg); err != nil {

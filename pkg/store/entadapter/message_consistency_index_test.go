@@ -33,15 +33,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Indexes that serve the conversation consistency check's lookups
-// (messaging.CheckConversationConsistency).
+// Indexes that serve sender/recipient pair message lookups (for example,
+// mention deduplication in recentDuplicateMention).
 const (
 	messageSenderRecipientCreatedIDIndex = "message_sender_id_recipient_id_created_id"
 )
 
 // TestMessagesConsistencyIndexes_AutoMigrate pins that AutoMigrate creates
-// the consistency check's indexes, with their columns in order, on a fresh
-// database and on an existing database that predates them. It runs on
+// the sender/recipient pair index, with its columns in order, on a fresh
+// database and on an existing database that predates it. It runs on
 // SQLite and, under -tags integration with SCION_TEST_POSTGRES_URL set, on
 // Postgres.
 func TestMessagesConsistencyIndexes_AutoMigrate(t *testing.T) {
@@ -63,20 +63,16 @@ func TestMessagesConsistencyIndexes_AutoMigrate(t *testing.T) {
 }
 
 // TestListMessages_ConsistencyCheckLookupsUseIndexes pins the SQLite plans
-// of the consistency check's lookups, with the filters and options the
-// check sends (divergence.go, CheckConversationConsistency):
+// of sender/recipient pair lookups with SkipTotalCount:
 //
-//   - DM pair, each direction: SenderID + RecipientID, Limit 25,
+//   - Pair, each direction: SenderID + RecipientID, Limit 25,
 //     SkipTotalCount. The (sender_id, recipient_id, created, id) index
 //     serves the filter and the ORDER BY created, id, so the read stops
 //     after limit+1 rows however many messages either side has.
-//   - Thread: ThreadID, Limit 50, SkipTotalCount. The (thread_id, created,
-//     id) index serves it; (thread_id, channel, created, id) matches the
-//     filter but not the order, because the check sets no channel.
 //
 // Neither lookup may scan the table, sort in a temporary B-tree, or run a
 // COUNT. The plans are logged, together with the plans the same queries get
-// without the new indexes.
+// without the pair index.
 func TestListMessages_ConsistencyCheckLookupsUseIndexes(t *testing.T) {
 	enttest.SkipOnPostgres(t, "inspects SQLite EXPLAIN QUERY PLAN output")
 	ctx := context.Background()

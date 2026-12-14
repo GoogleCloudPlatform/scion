@@ -647,8 +647,6 @@ The response returns process uptime and real-time divergence counters, along wit
   "caveats": {
     "scope": "per_replica_since_boot",
     "scope_detail": "These counters live in process memory and reset when the replica restarts. They reflect only this replica's traffic, identified by hub_id.",
-    "mismatch_composition": "The mismatches count conflates two unrelated signals: routing-key disagreement (ComputeDivergenceMatch) and prior-message conversation_id inconsistency (CheckConversationConsistency). This board cannot separate them.",
-    "consistency_check_fails_open": "CheckConversationConsistency returns true (no mismatch increment) on ListMessages query errors, on empty resolved conversation IDs, and when insufficient data prevents lookup. A low mismatch count does not imply agreement — it is equally consistent with agreement, query errors, or insufficient lookup data.",
     "not_go_no_go": "This board is NOT the Tranche G go/no-go input. The offline recomputation report is the artifact that answers the go/no-go question.",
     "counter_snapshot": "All counters are read independently via separate atomic loads and may not correspond to a single instant. comparisons is computed as matches + mismatches from those independent reads, so the triple is arithmetically consistent but not a true snapshot. Ratios derived from these values (e.g. mismatch rate, fallback percentage) are approximate."
   }
@@ -658,7 +656,7 @@ The response returns process uptime and real-time divergence counters, along wit
 ### Metrics Definitions
 
 - **matches**: Number of times dual-routing matches (routing-key agreement).
-- **mismatches**: Number of times disagreement is detected (routing-key disagreement or prior conversation consistency mismatches).
+- **mismatches**: Number of times routing-key disagreement is detected.
 - **comparisons**: Arithmetic sum of `matches` + `mismatches` (internally consistent but approximate).
 - **fallbacks**: Number of read-path fallback attempts to old routing configurations during the switch.
 

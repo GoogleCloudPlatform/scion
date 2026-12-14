@@ -15,16 +15,12 @@
 package messaging
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
-
-	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -61,16 +57,6 @@ type DivergenceCounter struct {
 	// propagated onto StructuredMessage by P-3. These are NOT caller
 	// assertions and must not be counted as explicit routes.
 	derivedRoutes atomic.Int64
-
-	// Consistency check counters (CheckConversationConsistency).
-	// These track the independent, non-tautological consistency check that
-	// queries prior persisted messages — unlike the routing-key comparison
-	// (matches/mismatches above) which compares values derived from the same
-	// input fields and cannot disagree under normal conditions.
-	consistencyChecks     atomic.Int64 // total invocations that reached comparison
-	consistencyMismatches atomic.Int64 // invocations where prior messages disagree
-	consistencySkipped    atomic.Int64 // not run: every slot busy, or the same lookup already running
-	consistencyTimeouts   atomic.Int64 // ran but hit ConsistencyCheckTimeout and failed open
 }
 
 // Inc increments the appropriate counter.
@@ -116,37 +102,6 @@ func (c *DivergenceCounter) IncDerivedRouting() { c.derivedRoutes.Add(1) }
 
 // DerivedRoutes returns the total number of derived-routed messages.
 func (c *DivergenceCounter) DerivedRoutes() int64 { return c.derivedRoutes.Load() }
-
-// IncConsistency increments the consistency check counter and, when
-// consistent is false, also increments the consistency mismatch counter.
-func (c *DivergenceCounter) IncConsistency(consistent bool) {
-	c.consistencyChecks.Add(1)
-	if !consistent {
-		c.consistencyMismatches.Add(1)
-	}
-}
-
-// ConsistencyChecks returns the total consistency check invocations
-// that reached comparison (excludes fail-open early returns).
-func (c *DivergenceCounter) ConsistencyChecks() int64 { return c.consistencyChecks.Load() }
-
-// ConsistencyMismatches returns the total consistency check mismatches.
-func (c *DivergenceCounter) ConsistencyMismatches() int64 { return c.consistencyMismatches.Load() }
-
-// IncConsistencySkipped counts a consistency check that was not run because
-// the runner had no free slot or the same lookup was already in flight.
-func (c *DivergenceCounter) IncConsistencySkipped() { c.consistencySkipped.Add(1) }
-
-// ConsistencySkipped returns the number of consistency checks not run.
-func (c *DivergenceCounter) ConsistencySkipped() int64 { return c.consistencySkipped.Load() }
-
-// IncConsistencyTimeout counts a consistency check whose lookup hit its
-// deadline; the check failed open.
-func (c *DivergenceCounter) IncConsistencyTimeout() { c.consistencyTimeouts.Add(1) }
-
-// ConsistencyTimeouts returns the number of consistency checks that hit
-// their deadline and failed open.
-func (c *DivergenceCounter) ConsistencyTimeouts() int64 { return c.consistencyTimeouts.Load() }
 
 // DivergenceMetrics is the package-level counter for divergence events.
 // Exported so that metrics collectors can read it.
@@ -312,9 +267,6 @@ func NewRoutingStr(convID string) string {
 // onto a pre-existing conversation whose external_ref differs from what
 // the thread_id alone would produce.
 //
-// For the independent, non-tautological divergence check, see
-// CheckConversationConsistency, which queries prior persisted messages.
-//
 // Parameters:
 //   - oldRouting: the old-model routing key (from OldRoutingFromMessage)
 //   - actualExternalRef: the external_ref read from the DB via ConversationResult
@@ -388,122 +340,4 @@ func OldRoutingFromMessage(senderID, recipientID, threadID string) string {
 	parts := []string{senderID, recipientID}
 	sort.Strings(parts)
 	return fmt.Sprintf("sender-recipient:%s", strings.Join(parts, ":"))
-}
-
-// ---------------------------------------------------------------------------
-// Independent conversation consistency check (DEF-3)
-// ---------------------------------------------------------------------------
-
-// MessageQueryStore defines the subset of store methods needed by
-// CheckConversationConsistency. Decoupled from the full store.Store to allow
-// unit testing with mocks.
-type MessageQueryStore interface {
-	ListMessages(ctx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error)
-}
-
-// CheckConversationConsistency is an independent divergence check that verifies
-// the resolvedConvID is consistent with prior messages in the same logical
-// conversation. Unlike ComputeDivergenceMatch (which compares routing keys
-// derived from the same input fields), this function queries actual persisted
-// messages and compares their conversation_id — providing a truly independent
-// source of truth.
-//
-// For direct messages (empty threadID with both senderID and recipientID
-// present), it looks up up to 25 prior messages in each direction and checks
-// whether any have a conversation_id that differs from resolvedConvID.
-// For thread messages (non-empty threadID) or messages lacking a DM principal
-// pair, conversation_id is authoritative and no prior-message query is issued;
-// the check returns true immediately.
-//
-// Returns true if all prior messages agree (or no prior messages exist),
-// false if a mismatch is detected. It fails open (returns true) when a lookup
-// errors or the lookups together exceed ConsistencyCheckTimeout. The message
-// path runs it through GoConsistencyCheck, off the request.
-func CheckConversationConsistency(
-	ctx context.Context,
-	msgStore MessageQueryStore,
-	messageID string,
-	resolvedConvID string,
-	threadID string,
-	senderID string,
-	recipientID string,
-	log *slog.Logger,
-) bool {
-	if resolvedConvID == "" {
-		return true // nothing to compare against
-	}
-
-	// A hard deadline for all lookups together, whatever the caller's
-	// context allows. A lookup that hits it fails open like any other
-	// query error, and is counted as a timeout. The count keys on the
-	// context, not on the error: a driver cut short by the deadline does not
-	// always return an error wrapping context.DeadlineExceeded.
-	ctx, cancel := context.WithTimeout(ctx, ConsistencyCheckTimeout)
-	defer cancel()
-	failOpen := func() bool {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			DivergenceMetrics.IncConsistencyTimeout()
-		}
-		return true
-	}
-
-	var messages []store.Message
-
-	// Every lookup below reads only Items, so each one passes SkipTotalCount:
-	// otherwise the store runs a COUNT of the matching messages per call.
-	if senderID != "" && recipientID != "" && threadID == "" {
-		// Look up prior DM messages between the same two principals.
-		// Query both directions: sender→recipient and recipient→sender.
-		dmOpts := store.ListOptions{Limit: 25, SkipTotalCount: true}
-		result1, err := msgStore.ListMessages(ctx, store.MessageFilter{
-			SenderID:    senderID,
-			RecipientID: recipientID,
-		}, dmOpts)
-		if err != nil {
-			log.Warn("conversation consistency check: failed to query by sender/recipient",
-				"sender_id", senderID, "recipient_id", recipientID, "error", err)
-			return failOpen()
-		}
-		result2, err := msgStore.ListMessages(ctx, store.MessageFilter{
-			SenderID:    recipientID,
-			RecipientID: senderID,
-		}, dmOpts)
-		if err != nil {
-			log.Warn("conversation consistency check: failed to query reverse direction",
-				"sender_id", recipientID, "recipient_id", senderID, "error", err)
-			return failOpen()
-		}
-		if result1 != nil {
-			messages = append(messages, result1.Items...)
-		}
-		if result2 != nil {
-			messages = append(messages, result2.Items...)
-		}
-	} else {
-		// Thread messages key directly on conversation_id (and messages missing
-		// a sender/recipient pair have no DM lookup key); querying by
-		// resolvedConvID cannot detect a mismatch against resolvedConvID, so
-		// skip the query.
-		return true
-	}
-
-	for _, msg := range messages {
-		if msg.ID == messageID {
-			continue // skip the current message
-		}
-		if msg.ConversationID != "" && msg.ConversationID != resolvedConvID {
-			log.Warn("conversation consistency check: MISMATCH",
-				"message_id", messageID,
-				"resolved_conv_id", resolvedConvID,
-				"prior_message_id", msg.ID,
-				"prior_conv_id", msg.ConversationID,
-				"thread_id", threadID,
-			)
-			DivergenceMetrics.IncConsistency(false)
-			return false
-		}
-	}
-
-	DivergenceMetrics.IncConsistency(true)
-	return true
 }

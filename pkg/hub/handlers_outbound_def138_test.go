@@ -513,9 +513,8 @@ func TestDEF138_AC1_AuthorisedDirectConversation(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// AC-12: An agent replying WITHOUT the conversation field produces a
-// consistency mismatch in the DEF-139 counters.
-// This validates the adoption signal.
+// AC-12: An agent replying WITHOUT the conversation field derives a DM
+// conversation rather than matching the inbound group conversation.
 // ---------------------------------------------------------------------------
 
 func TestDEF138_AC12_MissingConversationField_ProducesMismatch(t *testing.T) {
@@ -564,8 +563,7 @@ func TestDEF138_AC12_MissingConversationField_ProducesMismatch(t *testing.T) {
 	for _, m := range msgs.Items {
 		if m.Msg == "reply without conv" {
 			require.NotEqual(t, created.ID, m.ConversationID,
-				"reply without conversation_id should land in a different (DM) conversation, "+
-					"producing the mismatch signal that DEF-139 can detect")
+				"reply without conversation_id should land in a different (DM) conversation")
 			// Verify it IS a direct conversation.
 			if m.ConversationID != "" {
 				conv, err := s.GetConversation(ctx, m.ConversationID)
