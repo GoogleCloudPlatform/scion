@@ -118,7 +118,6 @@ pkg/hub/conduit_relay_ops_test.go | 1
 pkg/hub/conduit_stream_recheck_test.go | 3
 pkg/hub/conduit_tunnel_recheck_test.go | 1
 pkg/hub/conduit_tunnel_test.go | 3
-pkg/hub/consistency_check_offpath_test.go | 1
 pkg/hub/content_url_settings_test.go | 1
 pkg/hub/conversion_plan_test.go | 1
 pkg/hub/create_bootstrap_managed_delete_won_test.go | 1

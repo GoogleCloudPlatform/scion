@@ -491,17 +491,6 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 				Match:      match,
 				Reason:     reason,
 			})
-			// DEF-3: Independent consistency check against prior messages, run
-			// off the request path with its own deadline.
-			messaging.GoConsistencyCheck(messaging.ConsistencyInput{
-				Store: s.store, Log: log, MessageID: storeMsg.ID, ConversationID: convID,
-				SenderID: senderUserID, RecipientID: agent.ID,
-			}, func(ctx context.Context, in messaging.ConsistencyInput) {
-				if consistent := messaging.CheckConversationConsistency(ctx, in.Store, in.MessageID, in.ConversationID, in.ThreadID, in.SenderID, in.RecipientID, in.Log); !consistent {
-					in.Log.Warn("DEF-3: conversation consistency mismatch (inbound broker)",
-						"message_id", in.MessageID, "conversation_id", in.ConversationID, "agent_id", in.RecipientID)
-				}
-			})
 		}
 		if err := s.store.CreateMessage(r.Context(), storeMsg); err != nil {
 			return err

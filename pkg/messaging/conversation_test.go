@@ -1578,8 +1578,6 @@ func TestDEF140_UnknownChannelResolvesConversationSuccessfully(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // DEF-140: validSurfaces ↔ schema cross-check (source-scanning)
-//
-// Precedent: pkg/hub/consistency_check_guard_test.go (DEF-139 structural guard).
 // ---------------------------------------------------------------------------
 
 // surfaceSchemaRelPath is the path from the repo root to the ent schema file

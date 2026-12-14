@@ -33,9 +33,6 @@ import (
 // counter and puts the previous counter back when the test ends.
 func resetDivergenceMetrics(t *testing.T) {
 	t.Helper()
-	// Let background consistency checks from earlier tests finish before the
-	// counter is swapped, so none of them lands in this test's counter.
-	messaging.ConsistencyCheckRunner.Wait()
 	prev := messaging.DivergenceMetrics
 	t.Cleanup(func() { messaging.DivergenceMetrics = prev })
 	messaging.DivergenceMetrics = &messaging.DivergenceCounter{}
@@ -56,10 +53,6 @@ func TestHandleAdminMessagingDivergence_GET(t *testing.T) {
 	messaging.DivergenceMetrics.IncExplicitRouting() // 3 explicit routes
 	messaging.DivergenceMetrics.IncDerivedRouting()  // 1 derived route
 	messaging.DivergenceMetrics.IncDerivedRouting()  // 2 derived routes
-
-	messaging.DivergenceMetrics.IncConsistencySkipped() // 1 skipped check
-	messaging.DivergenceMetrics.IncConsistencyTimeout() // 1 timed-out check
-	messaging.DivergenceMetrics.IncConsistencyTimeout() // 2 timed-out checks
 
 	srv := &Server{
 		startTime: time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC),
@@ -102,21 +95,6 @@ func TestHandleAdminMessagingDivergence_GET(t *testing.T) {
 	if resp.Comparisons != resp.Matches+resp.Mismatches {
 		t.Errorf("comparisons (%d) != matches (%d) + mismatches (%d)",
 			resp.Comparisons, resp.Matches, resp.Mismatches)
-	}
-
-	// Consistency check counters should be present (zero at this point since
-	// no check ran; only the skip and timeout counters were seeded above).
-	if resp.ConsistencyChecks != 0 {
-		t.Errorf("expected consistency_checks=0, got %d", resp.ConsistencyChecks)
-	}
-	if resp.ConsistencyMismatches != 0 {
-		t.Errorf("expected consistency_mismatches=0, got %d", resp.ConsistencyMismatches)
-	}
-	if resp.ConsistencySkipped != 1 {
-		t.Errorf("expected consistency_skipped=1, got %d", resp.ConsistencySkipped)
-	}
-	if resp.ConsistencyTimeouts != 2 {
-		t.Errorf("expected consistency_timeouts=2, got %d", resp.ConsistencyTimeouts)
 	}
 
 	// DEF-138: explicit routing counter.
@@ -186,10 +164,6 @@ func TestHandleAdminMessagingDivergence_CaveatKeysPresent(t *testing.T) {
 		"scope",
 		"scope_detail",
 		"routing_key_tautology",
-		"mismatch_composition",
-		"consistency_check_fails_open",
-		"unbackfilled_blind_spot",
-		"sampling_window",
 		"not_go_no_go",
 		"counter_snapshot",
 		"explicit_routing_adoption",
@@ -200,6 +174,28 @@ func TestHandleAdminMessagingDivergence_CaveatKeysPresent(t *testing.T) {
 			t.Errorf("caveats missing required key %q", key)
 		} else if val == "" {
 			t.Errorf("caveat %q is present but empty", key)
+		}
+	}
+
+	// Retired conversation consistency check fields and caveats must not appear.
+	for _, key := range []string{
+		"consistency_checks",
+		"consistency_mismatches",
+		"consistency_skipped",
+		"consistency_timeouts",
+	} {
+		if _, present := raw[key]; present {
+			t.Errorf("response must not include retired consistency check field %q", key)
+		}
+	}
+	for _, key := range []string{
+		"mismatch_composition",
+		"consistency_check_fails_open",
+		"unbackfilled_blind_spot",
+		"sampling_window",
+	} {
+		if _, present := caveats[key]; present {
+			t.Errorf("caveats must not include retired consistency check key %q", key)
 		}
 	}
 }
