@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/knadh/koanf/v2"
 	yamlv3 "gopkg.in/yaml.v3"
 )
 
@@ -63,7 +64,18 @@ type GitHubAppConfigResponse struct {
 	ExtraReposPolicy          string                   `json:"extra_repos_policy,omitempty"`
 	RateLimit                 *githubapp.RateLimitInfo `json:"rate_limit,omitempty"`
 	Triggers                  *GitHubTriggersReadiness `json:"triggers,omitempty"`
+	// FieldSources reports the active provenance of each non-secret field
+	// ("app_id", "api_base_url", "installation_url", "webhooks_enabled"):
+	// "database", "env", "file", or "default".
+	FieldSources map[string]string `json:"field_sources,omitempty"`
 }
+
+const (
+	githubAppFieldSourceDatabase = "database"
+	githubAppFieldSourceEnv      = "env"
+	githubAppFieldSourceFile     = "file"
+	githubAppFieldSourceDefault  = "default"
+)
 
 const githubAppHealthCheckName = "github-app-health-check"
 
@@ -143,6 +155,7 @@ func (s *Server) handleGetGitHubApp(w http.ResponseWriter, r *http.Request) {
 		ExtraReposPolicy:          config.NormalizeGitHubExtraReposPolicy(cfg.ExtraReposPolicy),
 		RateLimit:                 rateLimit,
 		Triggers:                  triggers,
+		FieldSources:              githubAppFieldSources(s, cfg),
 	})
 }
 
@@ -252,7 +265,7 @@ func (s *Server) handleUpdateGitHubApp(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("Failed to persist GitHub App config to settings.yaml (in-memory config updated successfully)", "error", err)
 	}
 
-	_, keyStatus := s.githubAppPrivateKeyStatus(ctx)
+	cfg, keyStatus := s.githubAppPrivateKeyStatus(ctx)
 	hasPrivateKey := keyStatus.hasPrivateKey
 	hasWebhookSecret := cfg.WebhookSecret != ""
 	if !hasWebhookSecret {
@@ -274,7 +287,93 @@ func (s *Server) handleUpdateGitHubApp(w http.ResponseWriter, r *http.Request) {
 		WebhookURL:                githubAppWebhookURL(s.HubEndpointFor(HubEndpointForWebhooks)),
 		SetupURL:                  githubAppSetupURL(s.HubEndpoints()),
 		ExtraReposPolicy:          config.NormalizeGitHubExtraReposPolicy(cfg.ExtraReposPolicy),
+		FieldSources:              githubAppFieldSources(s, cfg),
 	})
+}
+
+// githubAppFieldSources computes the active provenance ("database", "env",
+// "file", or "default") for each non-secret GitHub App field returned by
+// GET/PUT /api/v1/github-app. Secret values are never inspected or exposed.
+func githubAppFieldSources(s *Server, cfg GitHubAppServerConfig) map[string]string {
+	ops := s.GetOperationalSettings()
+	var (
+		inDB       bool
+		snap       Layer1Snapshot
+		bootK      *koanf.Koanf
+		aboveSeedK *koanf.Koanf
+		unseededK  *koanf.Koanf
+		opsEnvK    *koanf.Koanf
+	)
+	if ops != nil {
+		snap = ops.Snapshot()
+		ops.mu.RLock()
+		_, inDB = ops.cache["github_app"]
+		bootK = ops.bootstrapKoanf
+		aboveSeedK = ops.aboveSeedKoanf
+		unseededK = ops.unseededKoanf
+		opsEnvK = ops.envKoanf
+		ops.mu.RUnlock()
+	}
+
+	// When a persisted github_app DB row has a non-zero app_id, ApplySnapshot
+	// owns all four fields from the DB row; cleared optional URLs stay empty
+	// ("default") and do not fall back to startup layers.
+	if inDB && snap.GitHubAppID != 0 {
+		apiBaseSource := githubAppFieldSourceDefault
+		if cfg.APIBaseURL != "" {
+			apiBaseSource = githubAppFieldSourceDatabase
+		}
+		installURLSource := githubAppFieldSourceDefault
+		if cfg.InstallationURL != "" {
+			installURLSource = githubAppFieldSourceDatabase
+		}
+		return map[string]string{
+			"app_id":           githubAppFieldSourceDatabase,
+			"api_base_url":     apiBaseSource,
+			"installation_url": installURLSource,
+			"webhooks_enabled": githubAppFieldSourceDatabase,
+		}
+	}
+
+	// Fallback / bootstrap / file-only mode: attribute each active field via
+	// the koanf layers with precedence server_env > yaml > seed_env.
+	serverEnvK := config.LoadEnvKoanf()
+	seedEnvK := config.LoadSeedEnvKoanf()
+
+	resolveStartup := func(key string, hasNonZeroValue bool) string {
+		kp := "server.github_app." + key
+		inServerEnv := (serverEnvK != nil && serverEnvK.Exists(kp)) || (opsEnvK != nil && opsEnvK.Exists(kp))
+		inAboveSeed := (aboveSeedK != nil && aboveSeedK.Exists(kp)) || (unseededK != nil && unseededK.Exists(kp))
+		inSeedEnv := seedEnvK != nil && seedEnvK.Exists(kp)
+		inBoot := bootK != nil && bootK.Exists(kp)
+
+		if !hasNonZeroValue && key != "webhooks_enabled" {
+			return githubAppFieldSourceDefault
+		}
+		if !hasNonZeroValue && !inServerEnv && !inAboveSeed && !inSeedEnv && !inBoot {
+			return githubAppFieldSourceDefault
+		}
+		if inServerEnv {
+			return githubAppFieldSourceEnv
+		}
+		if inAboveSeed {
+			return githubAppFieldSourceFile
+		}
+		if inSeedEnv {
+			return githubAppFieldSourceEnv
+		}
+		if inBoot || hasNonZeroValue {
+			return githubAppFieldSourceFile
+		}
+		return githubAppFieldSourceDefault
+	}
+
+	return map[string]string{
+		"app_id":           resolveStartup("app_id", cfg.AppID != 0),
+		"api_base_url":     resolveStartup("api_base_url", cfg.APIBaseURL != ""),
+		"installation_url": resolveStartup("installation_url", cfg.InstallationURL != ""),
+		"webhooks_enabled": resolveStartup("webhooks_enabled", cfg.WebhooksEnabled),
+	}
 }
 
 // githubAppWebhookURL returns the externally reachable GitHub App webhook URL

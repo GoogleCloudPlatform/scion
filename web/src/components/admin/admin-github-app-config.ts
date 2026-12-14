@@ -41,6 +41,8 @@ interface RateLimitInfo {
   reset: string;
 }
 
+type GitHubAppFieldSource = 'database' | 'env' | 'file' | 'default';
+
 interface GitHubAppConfigData {
   configured: boolean;
   app_id: number;
@@ -52,6 +54,7 @@ interface GitHubAppConfigData {
   has_webhook_secret: boolean;
   installation_url?: string;
   rate_limit?: RateLimitInfo;
+  field_sources?: Record<string, GitHubAppFieldSource>;
 }
 
 interface SectionMeta {
@@ -92,6 +95,8 @@ export class ScionAdminGitHubAppConfig extends LitElement {
   @state() private githubAppError: string | null = null;
   @state() private githubAppSaveError: SettingsSaveError | null = null;
   @state() private githubAppSuccess: string | null = null;
+  @state() private githubAppFallbackNotice: string | null = null;
+  @state() private githubAppFieldSources: Record<string, GitHubAppFieldSource> = {};
   @state() private githubAppRateLimit: RateLimitInfo | null = null;
 
   // Server-config metadata for section origin/revision and Reset to bootstrap
@@ -201,6 +206,11 @@ export class ScionAdminGitHubAppConfig extends LitElement {
       color: var(--scion-success-text, #166534);
     }
 
+    .field-source {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted, #64748b);
+    }
+
     .status-message {
       font-size: 0.875rem;
       padding: 0.75rem 1rem;
@@ -224,6 +234,9 @@ export class ScionAdminGitHubAppConfig extends LitElement {
       background: var(--scion-warning-bg, #fefce8);
       color: var(--scion-warning-text, #854d0e);
       border: 1px solid var(--scion-warning-border, #fde047);
+    }
+
+    .form-field .status-message.warning {
       margin-top: 0.5rem;
       margin-bottom: 0;
     }
@@ -294,12 +307,25 @@ export class ScionAdminGitHubAppConfig extends LitElement {
       : nothing}`;
   }
 
+  private renderFieldSource(koanfKey: string) {
+    if (!koanfKey.startsWith('server.github_app.')) return nothing;
+    const field = koanfKey.slice('server.github_app.'.length);
+    const source = this.githubAppFieldSources[field];
+    if (source !== 'env' && source !== 'file') return nothing;
+    const label = source === 'env' ? 'From environment variable' : 'From settings.yaml';
+    return html`<span class="field-source" data-field-source=${field} data-source=${source}
+      >${label}</span
+    >`;
+  }
+
   private renderFieldValue(
     koanfKey: string,
     _displayValue: string,
     editableTemplate: ReturnType<typeof html>
   ) {
-    return html`${editableTemplate}${this.renderFieldErrors(koanfKey)}`;
+    return html`${editableTemplate}${this.renderFieldSource(koanfKey)}${this.renderFieldErrors(
+      koanfKey
+    )}`;
   }
 
   private renderSectionMeta() {
@@ -347,6 +373,7 @@ export class ScionAdminGitHubAppConfig extends LitElement {
         this.githubAppSaveError = null;
         this.githubAppError = null;
         this.githubAppSuccess = null;
+        this.githubAppFallbackNotice = null;
         this.githubAppPrivateKey = '';
         this.githubAppWebhookSecret = '';
         void this.loadGitHubAppConfig(false);
@@ -380,26 +407,107 @@ export class ScionAdminGitHubAppConfig extends LitElement {
     }
   }
 
+  private applyGitHubAppConfigData(
+    data: GitHubAppConfigData,
+    saved: boolean,
+    isPutResponse = false
+  ): void {
+    this.githubAppConfigured = data.configured;
+    this.githubAppId = data.app_id;
+    this.githubAppApiBaseUrl = data.api_base_url || '';
+    this.githubAppWebhooksEnabled = data.webhooks_enabled;
+    this.githubAppHasPrivateKey = data.has_private_key;
+    this.githubAppPrivateKeySource = data.private_key_source || '';
+    this.githubAppPrivateKeyOverridesSecret = Boolean(data.private_key_overrides_secret);
+    this.githubAppHasWebhookSecret = data.has_webhook_secret;
+    this.githubAppInstallationUrl = data.installation_url || '';
+    if (!isPutResponse || data.rate_limit !== undefined) {
+      this.githubAppRateLimit = data.rate_limit || null;
+    }
+    this.githubAppFieldSources = data.field_sources ?? {};
+    this.githubAppPrivateKey = '';
+    this.githubAppWebhookSecret = '';
+    this.githubAppLoaded = true;
+    this.notifyConfigChanged(saved);
+  }
+
+  private buildFallbackNotice(
+    submitted: {
+      app_id: number;
+      api_base_url: string;
+      installation_url: string;
+      webhooks_enabled: boolean;
+    },
+    effective: GitHubAppConfigData
+  ): string | null {
+    const sources = effective.field_sources;
+    if (!sources) return null;
+
+    const candidates: Array<{
+      key: 'app_id' | 'api_base_url' | 'installation_url' | 'webhooks_enabled';
+      label: string;
+      reverted: boolean;
+    }> = [
+      {
+        key: 'app_id',
+        label: 'App ID',
+        reverted: (effective.app_id || 0) !== submitted.app_id,
+      },
+      {
+        key: 'api_base_url',
+        label: 'API Base URL',
+        reverted: (effective.api_base_url || '') !== submitted.api_base_url,
+      },
+      {
+        key: 'installation_url',
+        label: 'Public Installation URL',
+        reverted: (effective.installation_url || '') !== submitted.installation_url,
+      },
+      {
+        key: 'webhooks_enabled',
+        label: 'Webhooks',
+        reverted: Boolean(effective.webhooks_enabled) !== submitted.webhooks_enabled,
+      },
+    ];
+
+    const fallenBack = candidates
+      .filter((c) => c.reverted && (sources[c.key] === 'file' || sources[c.key] === 'env'))
+      .map((c) => ({
+        label: c.label,
+        source: sources[c.key] as 'file' | 'env',
+      }));
+
+    if (fallenBack.length === 0) return null;
+
+    const sourceName = (s: 'file' | 'env') =>
+      s === 'env' ? 'environment variable' : 'settings.yaml';
+    const formatList = (items: string[]) => {
+      if (items.length === 1) return items[0];
+      if (items.length === 2) return `${items[0]} and ${items[1]}`;
+      return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+    };
+
+    const uniqueSources = new Set(fallenBack.map((f) => f.source));
+    if (uniqueSources.size === 1) {
+      const onlySource = fallenBack[0].source;
+      const names = formatList(fallenBack.map((f) => f.label));
+      const noun = fallenBack.length === 1 ? 'the value' : 'values';
+      const pronoun = fallenBack.length === 1 ? 'it' : 'them';
+      const origin = onlySource === 'env' ? 'an environment variable' : 'settings.yaml';
+      return `Saved, but ${names} fell back to ${noun} from ${origin}. Remove ${pronoun} there to clear permanently.`;
+    }
+
+    const described = formatList(fallenBack.map((f) => `${f.label} (${sourceName(f.source)})`));
+    return `Saved, but ${described} fell back to startup configuration. Remove them there to clear permanently.`;
+  }
+
   async loadGitHubAppConfig(saved = false): Promise<void> {
     try {
       const res = await apiFetch('/api/v1/github-app');
       if (res.ok) {
         this.githubAppError = null;
         const data = (await res.json()) as GitHubAppConfigData;
-        this.githubAppConfigured = data.configured;
-        this.githubAppId = data.app_id;
-        this.githubAppApiBaseUrl = data.api_base_url || '';
-        this.githubAppWebhooksEnabled = data.webhooks_enabled;
-        this.githubAppHasPrivateKey = data.has_private_key;
-        this.githubAppPrivateKeySource = data.private_key_source || '';
-        this.githubAppPrivateKeyOverridesSecret = Boolean(data.private_key_overrides_secret);
-        this.githubAppHasWebhookSecret = data.has_webhook_secret;
-        this.githubAppInstallationUrl = data.installation_url || '';
-        this.githubAppRateLimit = data.rate_limit || null;
-        this.githubAppPrivateKey = '';
-        this.githubAppWebhookSecret = '';
-        this.githubAppLoaded = true;
-        this.notifyConfigChanged(saved);
+        this.applyGitHubAppConfigData(data, saved, false);
       } else {
         this.githubAppLoaded = false;
         this.githubAppError = await extractApiError(res, 'Failed to load GitHub App configuration');
@@ -416,16 +524,18 @@ export class ScionAdminGitHubAppConfig extends LitElement {
     this.githubAppError = null;
     this.githubAppSaveError = null;
     this.githubAppSuccess = null;
+    this.githubAppFallbackNotice = null;
 
     try {
-      // Every non-secret field is sent so a cleared one goes as an explicit
-      // clear (0 or "").
-      const payload: Record<string, unknown> = {
+      const submitted = {
         app_id: this.githubAppId || 0,
         api_base_url: this.githubAppApiBaseUrl,
         webhooks_enabled: this.githubAppWebhooksEnabled,
         installation_url: this.githubAppInstallationUrl,
       };
+      // Every non-secret field is sent so a cleared one goes as an explicit
+      // clear (0 or "").
+      const payload: Record<string, unknown> = { ...submitted };
 
       if (this.githubAppPrivateKey.trim()) {
         payload.private_key = this.githubAppPrivateKey.trim();
@@ -455,8 +565,15 @@ export class ScionAdminGitHubAppConfig extends LitElement {
         return;
       }
 
-      this.githubAppSuccess = 'GitHub App configuration saved successfully.';
-      await Promise.all([this.loadGitHubAppConfig(true), this.loadServerConfigMeta()]);
+      const data = (await res.json()) as GitHubAppConfigData;
+      this.applyGitHubAppConfigData(data, true, true);
+      const fallbackNotice = this.buildFallbackNotice(submitted, data);
+      if (fallbackNotice) {
+        this.githubAppFallbackNotice = fallbackNotice;
+      } else {
+        this.githubAppSuccess = 'GitHub App configuration saved successfully.';
+      }
+      await this.loadServerConfigMeta();
     } catch {
       this.githubAppError = 'Failed to save GitHub App configuration';
     } finally {
@@ -468,6 +585,7 @@ export class ScionAdminGitHubAppConfig extends LitElement {
     this.resetting = true;
     this.githubAppError = null;
     this.githubAppSuccess = null;
+    this.githubAppFallbackNotice = null;
     try {
       const resp = await apiFetch('/api/v1/admin/server-config/sections/github_app', {
         method: 'DELETE',
@@ -533,6 +651,11 @@ export class ScionAdminGitHubAppConfig extends LitElement {
         : nothing}
       ${this.githubAppSuccess
         ? html`<div class="status-message success">${this.githubAppSuccess}</div>`
+        : nothing}
+      ${this.githubAppFallbackNotice
+        ? html`<div class="status-message warning" role="status" data-github-app-fallback-notice>
+            ${this.githubAppFallbackNotice}
+          </div>`
         : nothing}
 
       <div class="section">

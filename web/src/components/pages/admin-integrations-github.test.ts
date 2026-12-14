@@ -743,6 +743,174 @@ describe('scion-admin-github-app-config', () => {
     );
     expect(query(element, 'sl-button[data-action="reset-github-app"]')).toBeNull();
   });
+
+  it('renders per-field provenance hints for file and env sources even without hub.config.read', async () => {
+    element = await mount((url) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.includes('/api/v1/admin/server-config')) {
+        return jsonResponse({ error: 'forbidden' }, 403);
+      }
+      return jsonResponse({
+        ...LOADED_APP,
+        field_sources: {
+          app_id: 'file',
+          api_base_url: 'env',
+          installation_url: 'default',
+          webhooks_enabled: 'database',
+        },
+      });
+    });
+
+    const appIdSource = query(element, '[data-field-source="app_id"]');
+    expect(appIdSource?.textContent?.trim()).toBe('From settings.yaml');
+    const apiBaseSource = query(element, '[data-field-source="api_base_url"]');
+    expect(apiBaseSource?.textContent?.trim()).toBe('From environment variable');
+    expect(query(element, '[data-field-source="installation_url"]')).toBeNull();
+    expect(query(element, '[data-field-source="webhooks_enabled"]')).toBeNull();
+  });
+
+  it('shows a fallback notice instead of success when clearing app_id reverts to settings.yaml', async () => {
+    element = await mount((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.includes('/api/v1/admin/server-config')) {
+        return jsonResponse({ settings_tier: 'db' });
+      }
+      if (init?.method === 'PUT') {
+        return jsonResponse({
+          ...LOADED_APP,
+          app_id: 123,
+          api_base_url: 'https://ghe.example.com/api/v3',
+          webhooks_enabled: true,
+          installation_url: '',
+          field_sources: {
+            app_id: 'file',
+            api_base_url: 'file',
+            webhooks_enabled: 'file',
+            installation_url: 'default',
+          },
+        });
+      }
+      return jsonResponse({
+        ...LOADED_APP,
+        field_sources: {
+          app_id: 'database',
+          api_base_url: 'database',
+          webhooks_enabled: 'database',
+          installation_url: 'database',
+        },
+      });
+    });
+
+    const el = element as unknown as Record<string, unknown>;
+    el.githubAppId = 0;
+    el.githubAppApiBaseUrl = '';
+    el.githubAppWebhooksEnabled = false;
+    el.githubAppInstallationUrl = '';
+    await element.updateComplete;
+
+    saveButton(element).click();
+    await vi.waitFor(() => {
+      expect(query(element!, '[data-github-app-fallback-notice]')).not.toBeNull();
+    });
+
+    expect(query(element, '.status-message.success')).toBeNull();
+    const notice = query(element, '[data-github-app-fallback-notice]')?.textContent ?? '';
+    expect(notice).toContain('App ID');
+    expect(notice).toContain('API Base URL');
+    expect(notice).toContain('Webhooks');
+    expect(notice).toContain('settings.yaml');
+    expect(query(element, '[data-field-source="app_id"]')?.textContent?.trim()).toBe(
+      'From settings.yaml'
+    );
+  });
+
+  it('shows a fallback notice naming environment variable when clearing app_id reverts to env', async () => {
+    element = await mount((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.includes('/api/v1/admin/server-config')) {
+        return jsonResponse({ settings_tier: 'db' });
+      }
+      if (init?.method === 'PUT') {
+        return jsonResponse({
+          ...LOADED_APP,
+          app_id: 456,
+          api_base_url: '',
+          webhooks_enabled: false,
+          installation_url: '',
+          field_sources: {
+            app_id: 'env',
+            api_base_url: 'default',
+            webhooks_enabled: 'default',
+            installation_url: 'default',
+          },
+        });
+      }
+      return jsonResponse({
+        ...LOADED_APP,
+        api_base_url: '',
+        webhooks_enabled: false,
+        installation_url: '',
+      });
+    });
+
+    const el = element as unknown as Record<string, unknown>;
+    el.githubAppId = 0;
+    await element.updateComplete;
+
+    saveButton(element).click();
+    await vi.waitFor(() => {
+      expect(query(element!, '[data-github-app-fallback-notice]')).not.toBeNull();
+    });
+
+    expect(query(element, '.status-message.success')).toBeNull();
+    const notice = query(element, '[data-github-app-fallback-notice]')?.textContent ?? '';
+    expect(notice).toContain('App ID');
+    expect(notice).toContain('environment variable');
+    expect(query(element, '[data-field-source="app_id"]')?.textContent?.trim()).toBe(
+      'From environment variable'
+    );
+  });
+
+  it('shows success and no fallback notice when clearing api_base_url or installation_url with non-zero app_id', async () => {
+    element = await mount((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.includes('/api/v1/admin/server-config')) {
+        return jsonResponse({ settings_tier: 'db' });
+      }
+      if (init?.method === 'PUT') {
+        return jsonResponse({
+          ...LOADED_APP,
+          app_id: 123,
+          api_base_url: '',
+          installation_url: '',
+          webhooks_enabled: true,
+          field_sources: {
+            app_id: 'database',
+            api_base_url: 'default',
+            installation_url: 'default',
+            webhooks_enabled: 'database',
+          },
+        });
+      }
+      return jsonResponse(LOADED_APP);
+    });
+
+    const el = element as unknown as Record<string, unknown>;
+    el.githubAppApiBaseUrl = '';
+    el.githubAppInstallationUrl = '';
+    await element.updateComplete;
+
+    saveButton(element).click();
+    await vi.waitFor(() => {
+      expect(query(element!, '.status-message.success')).not.toBeNull();
+    });
+
+    expect(query(element, '.status-message.success')?.textContent).toContain(
+      'GitHub App configuration saved successfully.'
+    );
+    expect(query(element, '[data-github-app-fallback-notice]')).toBeNull();
+    expect(query(element, '.field-source')).toBeNull();
+  });
 });
 
 describe('scion-admin-github-installations', () => {
