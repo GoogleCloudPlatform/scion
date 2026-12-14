@@ -164,7 +164,7 @@ variable "nfs" {
 }
 
 variable "hub_run_as_uid" {
-  description = "uid the hub process runs as (the chart's hub.securityContext.runAsUser, also rendered as the workspace share's uid). The NFS export must be owned by this uid, because the hub writes workspaces that agents later read. Single-source with agent-runtime-k8s's nfs_uid in the calling configuration."
+  description = "uid the hub process runs as (the chart's hub.securityContext.runAsUser, also rendered as the workspace share's uid). The NFS export must be owned by this uid, because the hub writes workspaces that agents later read. Single-source with agent-runtime-k8s's nfs_uid in the calling configuration. The hub-gke image pre-creates /home/scion/.scion as 1000:1000 (mode 0755); any other uid requires an image where <home>/.scion is pre-created, owned by this uid, and non-group/world-writable (0755 or 0700) so scionfs.PolicyPrivateState succeeds."
   type        = number
   default     = 1000
   nullable    = false

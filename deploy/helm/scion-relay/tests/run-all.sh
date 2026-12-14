@@ -126,6 +126,23 @@ else
   fail "relay-settings and relay-tls Secret volumes missing defaultMode: 0440"
 fi
 
+# Issue #7309: no uid-0 emptyDir shadowing /home/scion/.scion (breaks scionfs.PolicyPrivateState).
+# Extract the relay Deployment only so cloud-sql-proxy checks stay scoped.
+RELAY_DEP="${TMP_DIR}/relay-dep-only.yaml"
+awk '/^---$/{if(doc ~ /kind: Deployment/) print doc; doc=""; next} {doc = doc $0 "\n"} END{if(doc ~ /kind: Deployment/) print doc}' "${TF_OUT}" >"${RELAY_DEP}"
+if ! grep -qE 'name: scion-home$' "${RELAY_DEP}" \
+   && ! grep -qF 'emptyDir:' "${RELAY_DEP}" \
+   && ! grep -qF 'mountPath: "/home/scion/.scion"' "${RELAY_DEP}" \
+   && ! grep -qF 'mountPath: "/home/scion"' "${RELAY_DEP}" \
+   && grep -qF 'mountPath: "/home/scion/.scion/settings.yaml"' "${RELAY_DEP}" \
+   && grep -qF 'subPath: settings.yaml' "${RELAY_DEP}" \
+   && grep -A2 -F 'mountPath: "/home/scion/.scion/settings.yaml"' "${RELAY_DEP}" | grep -qE 'readOnly: *true' \
+   && ! awk '/^        - name: relay$/{in_r=1; next} in_r && /^        - name: |^      volumes:/{in_r=0} in_r' "${RELAY_DEP}" | grep -qE 'readOnlyRootFilesystem: *true'; then
+  pass "relay Deployment omits scion-home emptyDir over /home/scion/.scion, keeps rootfs writable, and mounts settings.yaml subPath read-only"
+else
+  fail "relay Deployment must not mount scion-home emptyDir over /home/scion/.scion (breaks scionfs.PolicyPrivateState)"
+fi
+
 # Settings isolation: no hub session secret, OAuth, GCS, or Secret Manager backend.
 if grep -qE 'session_secret|oauth|storage:|gcpsm|secret_manager' "${TF_OUT}"; then
   fail "relay settings leaked hub-only config keys"

@@ -177,8 +177,14 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           volumeMounts:
-            - name: scion-home
-              mountPath: {{ include "scion-relay.scionDir" . | quote }}
+            {{- /*
+            Deliberately omit an emptyDir over $HOME/.scion: kubelet creates
+            emptyDir roots owned by uid 0 (0777, or 2775 with fsGroup), which
+            fails scionfs.PolicyPrivateState ownership/mode checks. The hub-gke
+            image pre-creates /home/scion/.scion (1000:1000, 0755) on the
+            writable container rootfs, and this subPath mount places only
+            settings.yaml inside it while leaving the directory untouched.
+            */}}
             - name: relay-settings
               mountPath: {{ printf "%s/settings.yaml" (include "scion-relay.scionDir" .) | quote }}
               subPath: settings.yaml
@@ -204,8 +210,6 @@ spec:
         {{- include "scion-relay.cloudsqlProxyContainer" . | nindent 8 }}
         {{- end }}
       volumes:
-        - name: scion-home
-          emptyDir: {}
         - name: relay-settings
           secret:
             secretName: {{ include "scion-relay.settingsSecretName" . }}

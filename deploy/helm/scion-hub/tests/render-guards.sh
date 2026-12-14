@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=376   # 366 (prior) + 10 (Secret Manager CSI mode render + guards).
+EXPECTED_TOTAL=378   # 376 (prior) + 2 (no uid-0 emptyDir shadowing $HOME/.scion in hub and relay Deployments).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2231,6 +2231,65 @@ else
   failed=$((failed + 1))
 fi
 unset _csi_out _csi_fail _want CSI_TLS_ON CSI_PEER_ON
+
+echo "== scion-home emptyDir must not shadow \$HOME/.scion (scionfs.PolicyPrivateState) =="
+# Issue #7309: kubelet creates an emptyDir root owned by uid 0 (mode 0777 or
+# 2775 with fsGroup), which scionfs.PolicyPrivateState refuses on $HOME/.scion
+# (RequireOwnedByCurrentUser, RejectGroupWorldWritable). Both hub and relay
+# Deployments must leave $HOME/.scion on the hub-gke image's writable rootfs
+# (pre-created 1000:1000, mode 0755) and mount only settings.yaml via subPath.
+executed=$((executed + 1))
+_sh_hub_def="$(render --show-only templates/deployment.yaml)"
+_sh_hub_custom="$(render --set-string hub.home=/srv/hub --show-only templates/deployment.yaml)"
+_sh_hub_fail=""
+for _pair in "default:/home/scion:${_sh_hub_def}" "custom:/srv/hub:${_sh_hub_custom}"; do
+  _lbl="${_pair%%:*}"
+  _rest="${_pair#*:}"
+  _home="${_rest%%:*}"
+  _doc="${_rest#*:}"
+  printf '%s\n' "$_doc" | grep -qE 'name: scion-home$' && _sh_hub_fail="${_sh_hub_fail} [${_lbl}: scion-home present]"
+  printf '%s\n' "$_doc" | grep -qF 'emptyDir:' && _sh_hub_fail="${_sh_hub_fail} [${_lbl}: emptyDir present]"
+  printf '%s\n' "$_doc" | grep -qF "mountPath: \"${_home}/.scion\"" && _sh_hub_fail="${_sh_hub_fail} [${_lbl}: shadows ${_home}/.scion]"
+  printf '%s\n' "$_doc" | grep -qF "mountPath: \"${_home}\"" && _sh_hub_fail="${_sh_hub_fail} [${_lbl}: shadows ${_home}]"
+  printf '%s\n' "$_doc" | grep -qF "mountPath: \"${_home}/.scion/settings.yaml\"" || _sh_hub_fail="${_sh_hub_fail} [${_lbl}: missing settings.yaml mount]"
+  printf '%s\n' "$_doc" | grep -qF 'subPath: settings.yaml' || _sh_hub_fail="${_sh_hub_fail} [${_lbl}: missing settings.yaml subPath]"
+  printf '%s\n' "$_doc" | grep -A2 -F "mountPath: \"${_home}/.scion/settings.yaml\"" | grep -qE 'readOnly: *true' || _sh_hub_fail="${_sh_hub_fail} [${_lbl}: settings.yaml not readOnly]"
+  printf '%s\n' "$_doc" | awk '/^        - name: hub$/{in_c=1; next} in_c && /^        - name: |^      volumes:/{in_c=0} in_c' | grep -qE 'readOnlyRootFilesystem: *true' && _sh_hub_fail="${_sh_hub_fail} [${_lbl}: hub sets readOnlyRootFilesystem]"
+done
+if [ -z "$_sh_hub_fail" ]; then
+  echo "ok    hub Deployment omits scion-home emptyDir over \$HOME/.scion (default and custom hub.home) and keeps settings.yaml subPath read-only"
+else
+  echo "FAIL  hub Deployment scion-home check:${_sh_hub_fail}"
+  failed=$((failed + 1))
+fi
+unset _sh_hub_def _sh_hub_custom _sh_hub_fail _pair _lbl _rest _home _doc
+
+executed=$((executed + 1))
+_sh_relay="$(render --set conduit.relayMode=external \
+  --set conduit.peerAuth=hmac \
+  --set conduit.existingPeerSecret=rg-peer \
+  --set conduit.internalTls.enabled=true \
+  --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --show-only templates/relay-deployment.yaml)"
+_sh_relay_fail=""
+printf '%s\n' "$_sh_relay" | grep -qE '^kind: Deployment$' || _sh_relay_fail="${_sh_relay_fail} [relay Deployment not rendered]"
+printf '%s\n' "$_sh_relay" | grep -qE 'name: scion-home$' && _sh_relay_fail="${_sh_relay_fail} [scion-home present]"
+printf '%s\n' "$_sh_relay" | grep -qF 'emptyDir:' && _sh_relay_fail="${_sh_relay_fail} [emptyDir present]"
+printf '%s\n' "$_sh_relay" | grep -qF 'mountPath: "/home/scion/.scion"' && _sh_relay_fail="${_sh_relay_fail} [shadows /home/scion/.scion]"
+printf '%s\n' "$_sh_relay" | grep -qF 'mountPath: "/home/scion"' && _sh_relay_fail="${_sh_relay_fail} [shadows /home/scion]"
+printf '%s\n' "$_sh_relay" | grep -qF 'mountPath: "/home/scion/.scion/settings.yaml"' || _sh_relay_fail="${_sh_relay_fail} [missing relay settings.yaml mount]"
+printf '%s\n' "$_sh_relay" | grep -qF 'subPath: settings.yaml' || _sh_relay_fail="${_sh_relay_fail} [missing relay settings.yaml subPath]"
+printf '%s\n' "$_sh_relay" | grep -A2 -F 'mountPath: "/home/scion/.scion/settings.yaml"' | grep -qE 'readOnly: *true' || _sh_relay_fail="${_sh_relay_fail} [relay settings.yaml not readOnly]"
+printf '%s\n' "$_sh_relay" | awk '/^        - name: relay$/{in_c=1; next} in_c && /^        - name: |^      volumes:/{in_c=0} in_c' | grep -qE 'readOnlyRootFilesystem: *true' && _sh_relay_fail="${_sh_relay_fail} [relay sets readOnlyRootFilesystem]"
+if [ -z "$_sh_relay_fail" ]; then
+  echo "ok    separate relay Deployment omits scion-home emptyDir over \$HOME/.scion and keeps relay-settings subPath read-only"
+else
+  echo "FAIL  separate relay Deployment scion-home check:${_sh_relay_fail}"
+  failed=$((failed + 1))
+fi
+unset _sh_relay _sh_relay_fail
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"

@@ -356,15 +356,11 @@ spec:
               cpu: 500m
               memory: 1Gi
           volumeMounts:
-            - name: scion-home
-              mountPath: "/srv/hub/.scion"
             - name: settings
               mountPath: "/srv/hub/.scion/settings.yaml"
               subPath: settings.yaml
               readOnly: true
       volumes:
-        - name: scion-home
-          emptyDir: {}
         - name: settings
           secret:
             secretName: scion-scion-hub-settings

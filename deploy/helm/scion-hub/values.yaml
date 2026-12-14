@@ -48,15 +48,18 @@ updateStrategy:
   # false in the unsafe direction, which is why it is corrected here rather than
   # quietly deleted.
   #
-  # MEASURED on the rendered deployment: two volumes are mounted, scion-home (an
-  # emptyDir, at /home/scion/.scion) and settings (the read-only Secret). And the
-  # hub does not need a --db to have a database - loadGlobalConfigFromSettings
+  # MEASURED on the rendered deployment: one volume is mounted by default,
+  # settings (the read-only Secret at /home/scion/.scion/settings.yaml), into
+  # the hub-gke image's pre-created /home/scion/.scion directory (1000:1000,
+  # mode 0755) on the container's writable rootfs. And the hub does not need a
+  # --db to have a database - loadGlobalConfigFromSettings
   # (pkg/config/hub_config.go) defaults an empty server.database.url to
   # filepath.Join(globalDir, "hub.db"), which for this chart's home directory
   # is /home/scion/.scion/hub.db. The default install therefore keeps a SQLite
-  # file inside an emptyDir.
+  # file on the container's ephemeral writable layer.
   #
-  # WHAT FOLLOWS FROM THAT. An emptyDir is per-pod and dies with the pod, so the
+  # WHAT FOLLOWS FROM THAT. The container's writable layer is per-pod and dies
+  # with the pod, so the
   # hub's state does not survive a restart under either strategy - that is a
   # property of this release, stated at replicaCount and at database.driver, not
   # of this field. What this field decides is whether a SECOND pod exists at the
@@ -187,8 +190,12 @@ hub:
   # The hub's home directory, and the only lever on where it keeps state:
   # settings.yaml, storage/, templates/ and scion-token all live in
   # <home>/.scion. There is no SCION_HOME and no config-path flag; the path is
-  # the process home directory plus /.scion and nothing else moves it. Must be
-  # a directory the container's uid can write.
+  # the process home directory plus /.scion and nothing else moves it. Because
+  # the chart deliberately mounts no emptyDir over <home>/.scion, <home>/.scion
+  # must be pre-created in the container image, owned by the running UID
+  # (hub.securityContext.runAsUser), and non-group/world-writable (0755 or 0700)
+  # so scionfs.PolicyPrivateState succeeds. The hub-gke image pre-creates
+  # /home/scion/.scion as 1000:1000 (mode 0755).
   home: /home/scion
 
   # Port the web frontend and the hub API listen on, and the port every probe
@@ -290,9 +297,11 @@ hub:
     # runAsUser and runAsGroup remain configurable because they must match the
     # owner of the workspace share (workspaceStorage.nfs renders its uid and gid
     # from these two values). Zero is rejected: it contradicts runAsNonRoot
-    # rather than overriding it. The hub-gke image assumes 1000:1000; any other
-    # uid needs a writable HOME and a passwd entry for that uid, which ssh
-    # requires.
+    # rather than overriding it. The hub-gke image assumes 1000:1000 and
+    # pre-creates /home/scion/.scion owned by 1000:1000 (mode 0755); any other
+    # uid needs a custom image with <home>/.scion pre-created, owned by that
+    # uid, and non-group/world-writable (0755 or 0700) for
+    # scionfs.PolicyPrivateState, plus a writable HOME and passwd entry for ssh.
     runAsUser: 1000
     runAsGroup: 1000
 

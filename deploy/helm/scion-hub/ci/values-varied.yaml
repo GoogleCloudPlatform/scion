@@ -43,9 +43,10 @@ hub:
   name: CI Varied Hub
   baseUrl: https://ci-varied.example.com
 
-  # Deliberately not /home/scion. hack/verify.sh derives the state-directory
-  # mountPath, the settings-file subPath mountPath and the HOME variable from
-  # this value per permutation, and asserts all three moved together.
+  # Deliberately not /home/scion. hack/verify.sh derives the settings-file
+  # subPath mountPath and the HOME variable from this value per permutation,
+  # asserts both moved together, and asserts no volume shadows <home>/.scion or
+  # <home>.
   home: /srv/hub
 
   # Not 8080. The containerPort and all three probe ports are derived from it,

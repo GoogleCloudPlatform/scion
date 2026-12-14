@@ -478,32 +478,29 @@ spec:
           {{- end }}
           volumeMounts:
             {{- /*
-            The hub's state directory, writable. It is not a config directory:
-            storage/, templates/ and scion-token are all created in it at
-            runtime, so mounting the config over the whole directory - the
-            shortcut this shape exists to avoid - breaks the hub for reasons
-            that have nothing to do with configuration.
+            The one file in $HOME/.scion that the hub may not write.
 
-            emptyDir and not a PVC because none of it is data worth keeping. In
-            the hosted deployment the blob store is GCS, the database is Cloud
-            SQL and the workspace share is Filestore; what is left here is
-            scratch that is correct to lose with the pod.
-            */}}
-            - name: scion-home
-              mountPath: {{ include "scion-hub.scionDir" . | quote }}
-            {{- /*
-            The one file in that directory that the hub may not write.
+            Deliberately NO emptyDir volume over $HOME/.scion (or $HOME):
+            kubelet creates an emptyDir root owned by uid 0 (mode 0777, or 2775
+            with fsGroup), which scionfs.PolicyPrivateState rejects on startup
+            (RequireOwnedByCurrentUser, RejectGroupWorldWritable) when the hub
+            initialises or locks $HOME/.scion. Instead, the hub-gke image
+            pre-creates /home/scion/.scion owned by 1000:1000 (mode 0755) on the
+            container's writable rootfs (which has the same per-pod ephemeral
+            lifecycle for scratch state like storage/, templates/, and
+            scion-token), and this subPath mount places only the read-only
+            settings.yaml file inside it while preserving the directory's
+            1000:1000 ownership and 0755 mode.
 
-            subPath, so a single file lands inside the writable directory rather
-            than replacing it. Read-only on purpose: the hub rewrites
-            settings.yaml at runtime, and on a multi-replica deployment those
-            writes are pod-local while syncHubSettings re-seeds shared database
-            state from whatever the local file says - so a pod that successfully
-            writes here can push its own divergence into truth the other pods
-            then read. Every write path to this file is soft (a warning, or a
-            500 to one caller, with the server continuing), so refusing the
-            write costs a log line and prevents the divergence. Tracked as
-            ptone/scion#1091; see NOTES.txt before making this writable.
+            Read-only on purpose: the hub rewrites settings.yaml at runtime,
+            and on a multi-replica deployment those writes are pod-local while
+            syncHubSettings re-seeds shared database state from whatever the
+            local file says - so a pod that successfully writes here can push
+            its own divergence into truth the other pods then read. Every write
+            path to this file is soft (a warning, or a 500 to one caller, with
+            the server continuing), so refusing the write costs a log line and
+            prevents the divergence. Tracked as ptone/scion#1091; see NOTES.txt
+            before making this writable.
             */}}
             - name: settings
               mountPath: {{ printf "%s/settings.yaml" (include "scion-hub.scionDir" .) | quote }}
@@ -566,8 +563,6 @@ spec:
         {{- include "scion-hub.cloudsqlProxyContainer" . | nindent 8 }}
         {{- end }}
       volumes:
-        - name: scion-home
-          emptyDir: {}
         - name: settings
           secret:
             secretName: {{ include "scion-hub.settingsSecretName" . }}

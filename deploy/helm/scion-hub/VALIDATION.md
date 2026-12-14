@@ -283,8 +283,8 @@ local `~/.scion` directories only in the `else` arm of an explicit
 every replica converges on the same DB + storage state". And
 `config.InitGlobal`, called from `runServerStart` (`cmd/server_foreground.go`), which *does* run in
 hosted mode and *would* create both directories, is reached only
-`if os.Stat(globalDir)` reports the directory missing — and the chart mounts an
-`emptyDir` at exactly that path, so it never fires.
+`if os.Stat(globalDir)` reports the directory missing — and the `hub-gke` image
+pre-creates that directory (`1000:1000`, mode `0755`), so it never fires.
 
 That second mechanism is the chart changing which startup branch the hub takes,
 which is why it is written down rather than assumed.

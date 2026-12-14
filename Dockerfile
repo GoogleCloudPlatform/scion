@@ -87,9 +87,10 @@ ENTRYPOINT ["/usr/local/bin/scion"]
 # config.InitGlobal only when that directory does not exist, so a server
 # started from this image WITHOUT a volume at ~/.scion (e.g. a bare
 # `docker run ... server start`) skips InitGlobal and does not create
-# settings.yaml or the global templates there. Under the chart this makes no
-# difference: the chart mounts an emptyDir at that path, so the directory
-# exists at startup either way, and the chart supplies settings.yaml.
+# settings.yaml or the global templates there. Under the chart, no emptyDir is
+# mounted over ~/.scion (kubelet creates emptyDir roots owned by uid 0, which
+# scionfs.PolicyPrivateState rejects); this pre-created 1000:1000 directory is
+# used directly and the chart supplies settings.yaml via subPath.
 #
 # Why the chown: `mkdir -p /home/scion/.scion` runs as root, so without it
 # ~/.scion would be root-owned and not writable by uid 1000. (`useradd -m`
@@ -99,7 +100,8 @@ ENTRYPOINT ["/usr/local/bin/scion"]
 FROM runtime AS hub-gke
 RUN useradd -u 1000 -m -d /home/scion scion \
  && mkdir -p /home/scion/.scion \
- && chown -R 1000:1000 /home/scion
+ && chown -R 1000:1000 /home/scion \
+ && chmod 0755 /home/scion/.scion
 # ARGs are stage-scoped in Docker; re-declare them here for OCI labels.
 ARG GIT_COMMIT=""
 ARG VERSION=""

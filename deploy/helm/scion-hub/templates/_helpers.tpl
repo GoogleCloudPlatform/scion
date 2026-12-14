@@ -694,10 +694,10 @@ the mechanism was sound and only the justification was invented:
 
   - THE SUBJECT IS WHAT THIS CHART RENDERS, NOT WHAT THE PROJECT IS BUILDING
     TOWARD. Every wrong answer below came from substituting the second for the
-    first. What it renders by default: an emptyDir at the hub's state
-    directory, a read-only settings.yaml projected into it, and no --db on argv.
-    Both volumes are pod-local and one of them cannot be written, so replicas
-    share no mutable volume. workspaceStorage.nfs adds one - the NFS share -
+    first. What it renders by default: a read-only settings.yaml projected into
+    the hub's pre-created state directory on the container's writable rootfs,
+    and no --db on argv. The container rootfs is pod-local and the mounted
+    settings Secret cannot be written, so replicas share no mutable volume. workspaceStorage.nfs adds one - the NFS share -
     and the "stated harm" bullet below says what that changes and what it
     does not.
   - isHADeployment IS TRUE HERE AND WAS FALSE AT PHASE 0, BY TWO INDEPENDENT
@@ -1491,14 +1491,18 @@ Exactly one list is.
        has the key, and is still not found.
      - THE GLOBAL settings.yaml IS THIS CHART'S, AND IT CARRIES A server KEY.
        That is the whole transition, and it is why the flag is inert here rather
-       than merely discouraged. The chart mounts an emptyDir at $HOME/.scion and
-       lands its rendered settings.yaml into it as a subPath, so the file
-       GetGlobalDir() resolves to is the file this chart wrote.
-     - THE HUB DOES NOT SEED ONE OVER THE TOP, AND THE REASON IS THE MOUNT. The
-       seeding call is guarded in runServerStart (cmd/server_foreground.go) by
-       os.Stat(globalDir) / os.IsNotExist, so config.InitGlobal fires only
-       when $HOME/.scion is ABSENT. The emptyDir makes the directory exist before
-       the process starts, so the guard takes the else branch and the embedded
+       than merely discouraged. The hub-gke image pre-creates $HOME/.scion
+       (1000:1000, mode 0755) on the writable container rootfs (deliberately
+       without an emptyDir over it, because kubelet creates emptyDir roots owned
+       by uid 0 which scionfs rejects) and the chart lands its rendered
+       settings.yaml into it as a subPath, so the file GetGlobalDir() resolves
+       to is the file this chart wrote.
+     - THE HUB DOES NOT SEED ONE OVER THE TOP, AND THE REASON IS THE IMAGE
+       DIRECTORY. The seeding call is guarded in runServerStart
+       (cmd/server_foreground.go) by os.Stat(globalDir) / os.IsNotExist, so
+       config.InitGlobal fires only when $HOME/.scion is ABSENT. Because
+       $HOME/.scion already exists before the process starts, the guard takes
+       the else branch and the embedded
        defaults in pkg/config/embeds/default_settings.yaml - schema_version,
        active_profile, default_template, default_harness_config, image_registry,
        cli, runtimes, profiles, AND NO server KEY - are never materialised. The
@@ -2352,8 +2356,10 @@ The hub's state directory: hub.home plus /.scion.
 Not configurable independently, and there is no lever that separates the config
 file from the rest of it. The path is os.UserHomeDir() + "/.scion", hardcoded -
 there is no SCION_HOME and no config-path flag - and settings.yaml, storage/,
-templates/ and scion-token all live in it. That is why the directory is backed
-by a writable emptyDir and only the one file inside it is read-only.
+templates/ and scion-token all live in it. That is why the container rootfs
+stays writable (with $HOME/.scion pre-created by hub-gke as 1000:1000, 0755,
+deliberately without an emptyDir over it) and only settings.yaml inside it is
+mounted read-only via subPath.
 */}}
 {{- define "scion-hub.scionDir" -}}
 {{- printf "%s/.scion" (trimSuffix "/" .Values.hub.home) }}

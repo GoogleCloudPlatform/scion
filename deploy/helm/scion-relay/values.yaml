@@ -32,7 +32,12 @@ image:
 # Hub identity (rendered on pod annotation scion.dev/hub-id).
 hubId: ""
 
-# Home directory inside the relay container; settings.yaml mounts at <home>/.scion/settings.yaml.
+# Home directory inside the relay container; settings.yaml mounts at
+# <home>/.scion/settings.yaml via subPath. Because the chart deliberately mounts
+# no emptyDir over <home>/.scion, <home>/.scion must be pre-created in the
+# container image, owned by securityContext.runAsUser, and non-group/world-
+# writable (0755 or 0700) so scionfs.PolicyPrivateState succeeds. The hub-gke
+# image pre-creates /home/scion/.scion as 1000:1000 (mode 0755).
 home: /home/scion
 
 # Public HTTP port serving /healthz probes (and /api/v1/conduit when direct-dialed).

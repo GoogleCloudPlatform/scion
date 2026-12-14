@@ -2993,11 +2993,16 @@ for name in "${PERMUTATIONS[@]}"; do
   home="${HUB_HOME[$name]:-}"
   [[ -n "$home" ]] || continue
   scion_dir="$home/.scion"
-  if grep -qF "mountPath: \"$scion_dir\"" "$f"; then
-    pass "$name mounts a volume at $scion_dir"
-  else
-    fail "$name does not mount $scion_dir - hub.home is $home, so that is where the hub will look"
+  # Deliberately NO volume mounted over $scion_dir (or $home): kubelet creates
+  # emptyDir roots owned by uid 0 (mode 0777 or 2775 with fsGroup), which
+  # scionfs.PolicyPrivateState rejects on startup. The hub-gke image pre-creates
+  # $scion_dir owned by 1000:1000 (0755) on the writable container rootfs and
+  # only settings.yaml is mounted inside it via subPath.
+  if grep -qF "mountPath: \"$scion_dir\"" "$f" || grep -qF "mountPath: \"$home\"" "$f"; then
+    fail "$name mounts a volume directly over $scion_dir or $home - a kubelet-created uid-0 mount breaks scionfs.PolicyPrivateState"
     grep -nF 'mountPath:' "$f" || true
+  else
+    pass "$name does not shadow $scion_dir or $home with a volume mount"
   fi
   if grep -qF "HOME: \"$home\"" "$f"; then
     pass "$name sets HOME to $home"
@@ -3015,49 +3020,27 @@ for name in "${PERMUTATIONS[@]}"; do
   else
     fail "$name does not project the settings file 0444 - 0600 would be unreadable to a non-root uid, and a decimal 444 is group-writable"
   fi
-  # The directory must NOT be read-only: storage/, templates/ and scion-token
-  # are created in it at runtime. A read-only mount here breaks the hub for
-  # reasons that have nothing to do with configuration.
-  #
-  # Read by list item and not by line window. readOnly sits at an unknown offset
-  # inside the item, so a window narrow enough to stay inside it (-A2) cannot
-  # reach the key it is looking for, and a window wide enough to reach it runs
-  # into the NEXT item - which is the settings mount, and which IS readOnly. A
-  # wider window here does not strengthen the check, it inverts it.
-  #
-  # Both directions are asserted from the same extractor: the state directory
-  # must not carry readOnly, the settings file must. An extractor that returned
-  # nothing would satisfy the first on its own; it fails the second.
+  # Issue #7309: scion-home emptyDir must stay absent (kubelet creates uid-0
+  # emptyDir roots that fail scionfs.PolicyPrivateState ownership/mode checks).
+  # The hub container must also leave its rootfs writable so $HOME/.scion (pre-
+  # created 1000:1000 mode 0755 in hub-gke) accepts runtime writes while only
+  # settings.yaml is mounted read-only.
   mapfile -t home_items < <(yaml_list_items "$f" scion-home)
-  if [[ "${#home_items[@]}" -eq 2 ]]; then
-    pass "$name refers to the scion-home volume exactly twice, as a mount and as a volume"
+  if [[ "${#home_items[@]}" -eq 0 ]]; then
+    pass "$name declares no scion-home volume or mount"
   else
-    fail "$name has ${#home_items[@]} scion-home list items, expected 2 (one volumeMount, one volume) - the read-only check below selects items by that name and passes vacuously against a rename"
+    fail "$name has ${#home_items[@]} scion-home list items, expected 0 (no emptyDir over $scion_dir)"
   fi
-  # THE STATE DIRECTORY IS AN emptyDir, ASSERTED BECAUSE A COMMENT DEPENDS ON IT.
-  # values.yaml's updateStrategy paragraph used to say this chart "mounts no
-  # volumes, so replicas share no mutable state at all" and concluded that the
-  # strategy choice carries no data consequence. It mounts this one, and with no
-  # server.database.url the hub puts its SQLite file inside it
-  # (loadGlobalConfigFromSettings, pkg/config/hub_config.go), so RollingUpdate's two-pod window has two
-  # divergent hub.db files. The corrected paragraph rests on this volume being an
-  # emptyDir; if Phase 4 makes it a PVC the paragraph changes again, and this is
-  # what will say so.
-  #
-  # CONTROL, 2026-08-17: the obvious mutation - edit emptyDir out of one golden -
-  # is caught by the golden-diff step first and never reaches here, so it proves
-  # nothing about THIS assertion. Mutating templates/deployment.yaml to render a
-  # persistentVolumeClaim and regenerating the goldens does reach it: 5 failures,
-  # one per permutation, 254/254 executed.
-  if [[ "${#home_items[@]}" -gt 0 ]] && printf '%s\n' "${home_items[@]}" | grep -qF 'emptyDir'; then
-    pass "$name backs the hub's state directory with an emptyDir"
+  if grep -qF 'emptyDir' "$f"; then
+    fail "$name declares an emptyDir volume; mounting emptyDir over $scion_dir breaks scionfs.PolicyPrivateState on Kubernetes"
   else
-    fail "$name does not back the hub's state directory with an emptyDir. If that is deliberate, the updateStrategy paragraph in values.yaml and the same sentence in values.schema.json both reason from it and must be rewritten in this diff."
+    pass "$name declares no emptyDir volume over the hub's state directory"
   fi
-  if [[ "${#home_items[@]}" -gt 0 ]] && printf '%s\n' "${home_items[@]}" | grep -qE 'readOnly: *true'; then
-    fail "$name mounts the hub's state directory read-only; only settings.yaml may be read-only"
+  hub_container="$(yaml_list_items "$f" hub)"
+  if [[ -n "$hub_container" ]] && ! grep -qE 'readOnlyRootFilesystem: *true' <<<"$hub_container"; then
+    pass "$name leaves the hub container rootfs writable for $scion_dir"
   else
-    pass "$name leaves the hub's state directory writable"
+    fail "$name sets readOnlyRootFilesystem: true on the hub container (or hub container item missing); $scion_dir on the image rootfs must stay writable"
   fi
   settings_mount="$(yaml_list_items "$f" settings | grep -F 'subPath: settings.yaml' || true)"
   if [[ -n "$settings_mount" ]] && grep -qE 'readOnly: *true' <<<"$settings_mount"; then

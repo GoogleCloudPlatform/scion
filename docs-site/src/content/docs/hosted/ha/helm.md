@@ -153,8 +153,9 @@ kubectl create secret generic scion-hub-session \
 
 This is the smallest set of values that renders. It keeps the default
 `database.driver: sqlite` and `storage.provider: local`, so the hub database and
-blobs are stored in an `emptyDir` in the pod and **are lost whenever the pod is
-replaced**. Use it to try the chart out, not to run a deployment.
+blobs are stored on the container's ephemeral writable rootfs under
+`/home/scion/.scion` and **are lost whenever the pod is replaced**. Use it to
+try the chart out, not to run a deployment.
 
 With the default `auth.mode: proxy` and a placeholder audience, the hub refuses
 every request until IAP is in front of it. To try the chart out without IAP, use
