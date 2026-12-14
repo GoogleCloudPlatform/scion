@@ -30,8 +30,12 @@ const (
 	// MaxTriggerEventFactsBytes is the maximum byte size of a persisted
 	// trigger_events.facts JSON snapshot (64 KiB; triggers-arch O4 FINAL ruling).
 	MaxTriggerEventFactsBytes = 64 * 1024
-	MaxTriggerActions         = 8
-	MaxTriggerActionsBytes    = 64 * 1024
+	// MaxTriggerEventNoMatchSummaryBytes is the hard write-size cap for a
+	// persisted trigger_events.no_match_summary JSON v1 document (2 KiB;
+	// ptone/scion#9780).
+	MaxTriggerEventNoMatchSummaryBytes = 2 * 1024
+	MaxTriggerActions                  = 8
+	MaxTriggerActionsBytes             = 64 * 1024
 )
 
 // WebhookEndpoint auth modes, signature modes, statuses, bound lifetimes,
@@ -433,30 +437,31 @@ type TriggerFieldMask struct {
 
 // TriggerEvent represents a durable inbox event record (§4.3).
 type TriggerEvent struct {
-	ID           string              `json:"id"`
-	ProjectID    string              `json:"projectId"`
-	SourceKind   string              `json:"sourceKind"`
-	SourceID     string              `json:"sourceId"`
-	Type         string              `json:"type"`
-	Subject      string              `json:"subject"`
-	DedupKey     string              `json:"dedupKey"`
-	BodySHA256   string              `json:"bodySha256,omitempty"`
-	OccurredAt   time.Time           `json:"occurredAt"`
-	ReceivedAt   time.Time           `json:"receivedAt"`
-	Attributes   map[string]string   `json:"attributes"`
-	Lists        map[string][]string `json:"lists,omitempty"`
-	Headers      map[string]string   `json:"headers"`
-	Payload      string              `json:"payload,omitempty"`
-	PayloadRef   string              `json:"payloadRef,omitempty"`
-	PayloadBytes int                 `json:"payloadBytes"`
-	Facts        string              `json:"facts,omitempty"`
-	Origin       string              `json:"origin,omitempty"`
-	Status       string              `json:"status"`
-	MatchCount   int                 `json:"matchCount"`
-	FireCount    int                 `json:"fireCount"`
-	Error        string              `json:"error,omitempty"`
-	ProcessedAt  *time.Time          `json:"processedAt,omitempty"`
-	CreatedAt    time.Time           `json:"createdAt"`
+	ID             string              `json:"id"`
+	ProjectID      string              `json:"projectId"`
+	SourceKind     string              `json:"sourceKind"`
+	SourceID       string              `json:"sourceId"`
+	Type           string              `json:"type"`
+	Subject        string              `json:"subject"`
+	DedupKey       string              `json:"dedupKey"`
+	BodySHA256     string              `json:"bodySha256,omitempty"`
+	OccurredAt     time.Time           `json:"occurredAt"`
+	ReceivedAt     time.Time           `json:"receivedAt"`
+	Attributes     map[string]string   `json:"attributes"`
+	Lists          map[string][]string `json:"lists,omitempty"`
+	Headers        map[string]string   `json:"headers"`
+	Payload        string              `json:"payload,omitempty"`
+	PayloadRef     string              `json:"payloadRef,omitempty"`
+	PayloadBytes   int                 `json:"payloadBytes"`
+	Facts          string              `json:"facts,omitempty"`
+	Origin         string              `json:"origin,omitempty"`
+	Status         string              `json:"status"`
+	MatchCount     int                 `json:"matchCount"`
+	FireCount      int                 `json:"fireCount"`
+	NoMatchSummary string              `json:"noMatchSummary,omitempty"`
+	Error          string              `json:"error,omitempty"`
+	ProcessedAt    *time.Time          `json:"processedAt,omitempty"`
+	CreatedAt      time.Time           `json:"createdAt"`
 }
 
 // TriggerEventFilter selects trigger events in ListTriggerEvents.
@@ -549,6 +554,14 @@ type FireCounterOption struct {
 	NeutralForAutoPause bool
 }
 
+// EventProcessedOption configures optional fields written by
+// MarkTriggerEventProcessed in the same UPDATE (ptone/scion#9780).
+type EventProcessedOption struct {
+	// NoMatchSummary is an optional content-free JSON v1 no-match summary
+	// (<= MaxTriggerEventNoMatchSummaryBytes) persisted only when matchCount == 0.
+	NoMatchSummary []byte
+}
+
 // TriggerStore manages webhook endpoints, triggers, trigger events, and
 // trigger fires (ptone/scion#7961).
 type TriggerStore interface {
@@ -636,7 +649,7 @@ type TriggerStore interface {
 	// never modifies payload, type, subject, headers, dedup_key, or body_sha256.
 	// It is a no-op once the event is no longer pending.
 	UpdateTriggerEventAttributes(ctx context.Context, id string, attributes map[string]string, lists map[string][]string) error
-	MarkTriggerEventProcessed(ctx context.Context, id string, processedAt time.Time, matchCount, fireCount int) error
+	MarkTriggerEventProcessed(ctx context.Context, id string, processedAt time.Time, matchCount, fireCount int, opts ...EventProcessedOption) error
 	MarkTriggerEventFailed(ctx context.Context, id string, processedAt time.Time, errMsg string) error
 	ReconcileOrphanedPendingTriggerEvents(ctx context.Context, queueKind string, olderThan, now time.Time, errMsg string, limit int) (int, error)
 

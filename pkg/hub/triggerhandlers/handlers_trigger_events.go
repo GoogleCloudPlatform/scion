@@ -15,6 +15,8 @@
 package triggerhandlers
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -201,7 +203,48 @@ func (svc Service) GetTriggerEvent(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 
-	apierr.WriteJSON(w, http.StatusOK, BuildTriggerEventDetailResponse(*ev))
+	detail := BuildTriggerEventDetailResponse(*ev)
+	if svc.d.ExperimentEnabled(experiments.TriggerNoMatchTrace) && ev.NoMatchSummary != "" {
+		detail.NoMatch = svc.buildTriggerEventNoMatch(ctx, st, projectID, ev)
+	}
+
+	apierr.WriteJSON(w, http.StatusOK, detail)
+}
+
+func (svc Service) buildTriggerEventNoMatch(ctx context.Context, st store.Store, projectID string, ev *store.TriggerEvent) *trigger.NoMatchSummary {
+	var summary trigger.NoMatchSummary
+	if err := json.Unmarshal([]byte(ev.NoMatchSummary), &summary); err != nil {
+		svc.Logger().Warn("trigger: ignoring corrupt no_match_summary on event",
+			"eventID", ev.ID, "projectID", projectID, "error", err)
+		return nil
+	}
+	// HiddenCount is strictly read-side; never trust a stored value.
+	summary.HiddenCount = 0
+	if !svc.isAgentCaller(ctx) || len(summary.Candidates) == 0 {
+		return &summary
+	}
+
+	visible := make([]trigger.NoMatchCandidate, 0, len(summary.Candidates))
+	hidden := 0
+	for _, cand := range summary.Candidates {
+		if cand.TriggerID == "" {
+			hidden++
+			continue
+		}
+		tr, err := st.GetTrigger(ctx, cand.TriggerID)
+		if err != nil || tr == nil || tr.ProjectID != projectID {
+			hidden++
+			continue
+		}
+		if svc.d.TriggerTargetReadDecision(ctx, projectID, tr) {
+			visible = append(visible, cand)
+		} else {
+			hidden++
+		}
+	}
+	summary.Candidates = visible
+	summary.HiddenCount = hidden
+	return &summary
 }
 
 // StreamTriggerEventPayload streams the raw JSON payload for ev under the

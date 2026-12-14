@@ -1068,6 +1068,27 @@ func TestTriggerFireReclaimExperimentRegistered(t *testing.T) {
 	}
 }
 
+// TestTriggerNoMatchTraceExperimentRegistered pins hub.trigger_no_match_trace
+// (ptone/scion#9780): server-layer only, alpha, default off, and requires hub.triggers.
+func TestTriggerNoMatchTraceExperimentRegistered(t *testing.T) {
+	e, ok := Default().Lookup(TriggerNoMatchTrace)
+	if !ok {
+		t.Fatalf("%s is not registered", TriggerNoMatchTrace)
+	}
+	if e.Default {
+		t.Fatalf("%s must default to off", TriggerNoMatchTrace)
+	}
+	if e.Stage != StageAlpha {
+		t.Fatalf("%s must be alpha, got %q", TriggerNoMatchTrace, e.Stage)
+	}
+	if len(e.Layers) != 1 || e.Layers[0] != LayerServer {
+		t.Fatalf("%s must be server-layer only, got %v", TriggerNoMatchTrace, e.Layers)
+	}
+	if !strings.Contains(e.Description, "hub.triggers") {
+		t.Fatalf("description must name hub.triggers: %q", e.Description)
+	}
+}
+
 // TestMessagePoliciesExperimentRegistered pins hub.message_policies
 // (ptone/scion#8047): server+web layers and ships off by default.
 func TestMessagePoliciesExperimentRegistered(t *testing.T) {

@@ -112,6 +112,26 @@ func (_u *TriggerEventUpdate) AddFireCount(v int) *TriggerEventUpdate {
 	return _u
 }
 
+// SetNoMatchSummary sets the "no_match_summary" field.
+func (_u *TriggerEventUpdate) SetNoMatchSummary(v string) *TriggerEventUpdate {
+	_u.mutation.SetNoMatchSummary(v)
+	return _u
+}
+
+// SetNillableNoMatchSummary sets the "no_match_summary" field if the given value is not nil.
+func (_u *TriggerEventUpdate) SetNillableNoMatchSummary(v *string) *TriggerEventUpdate {
+	if v != nil {
+		_u.SetNoMatchSummary(*v)
+	}
+	return _u
+}
+
+// ClearNoMatchSummary clears the value of the "no_match_summary" field.
+func (_u *TriggerEventUpdate) ClearNoMatchSummary() *TriggerEventUpdate {
+	_u.mutation.ClearNoMatchSummary()
+	return _u
+}
+
 // SetError sets the "error" field.
 func (_u *TriggerEventUpdate) SetError(v string) *TriggerEventUpdate {
 	_u.mutation.SetError(v)
@@ -213,6 +233,12 @@ func (_u *TriggerEventUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if value, ok := _u.mutation.AddedFireCount(); ok {
 		_spec.AddField(triggerevent.FieldFireCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.NoMatchSummary(); ok {
+		_spec.SetField(triggerevent.FieldNoMatchSummary, field.TypeString, value)
+	}
+	if _u.mutation.NoMatchSummaryCleared() {
+		_spec.ClearField(triggerevent.FieldNoMatchSummary, field.TypeString)
 	}
 	if value, ok := _u.mutation.Error(); ok {
 		_spec.SetField(triggerevent.FieldError, field.TypeString, value)
@@ -327,6 +353,26 @@ func (_u *TriggerEventUpdateOne) SetNillableFireCount(v *int) *TriggerEventUpdat
 // AddFireCount adds value to the "fire_count" field.
 func (_u *TriggerEventUpdateOne) AddFireCount(v int) *TriggerEventUpdateOne {
 	_u.mutation.AddFireCount(v)
+	return _u
+}
+
+// SetNoMatchSummary sets the "no_match_summary" field.
+func (_u *TriggerEventUpdateOne) SetNoMatchSummary(v string) *TriggerEventUpdateOne {
+	_u.mutation.SetNoMatchSummary(v)
+	return _u
+}
+
+// SetNillableNoMatchSummary sets the "no_match_summary" field if the given value is not nil.
+func (_u *TriggerEventUpdateOne) SetNillableNoMatchSummary(v *string) *TriggerEventUpdateOne {
+	if v != nil {
+		_u.SetNoMatchSummary(*v)
+	}
+	return _u
+}
+
+// ClearNoMatchSummary clears the value of the "no_match_summary" field.
+func (_u *TriggerEventUpdateOne) ClearNoMatchSummary() *TriggerEventUpdateOne {
+	_u.mutation.ClearNoMatchSummary()
 	return _u
 }
 
@@ -461,6 +507,12 @@ func (_u *TriggerEventUpdateOne) sqlSave(ctx context.Context) (_node *TriggerEve
 	}
 	if value, ok := _u.mutation.AddedFireCount(); ok {
 		_spec.AddField(triggerevent.FieldFireCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.NoMatchSummary(); ok {
+		_spec.SetField(triggerevent.FieldNoMatchSummary, field.TypeString, value)
+	}
+	if _u.mutation.NoMatchSummaryCleared() {
+		_spec.ClearField(triggerevent.FieldNoMatchSummary, field.TypeString)
 	}
 	if value, ok := _u.mutation.Error(); ok {
 		_spec.SetField(triggerevent.FieldError, field.TypeString, value)

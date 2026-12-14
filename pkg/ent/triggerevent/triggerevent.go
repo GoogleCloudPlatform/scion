@@ -54,6 +54,8 @@ const (
 	FieldMatchCount = "match_count"
 	// FieldFireCount holds the string denoting the fire_count field in the database.
 	FieldFireCount = "fire_count"
+	// FieldNoMatchSummary holds the string denoting the no_match_summary field in the database.
+	FieldNoMatchSummary = "no_match_summary"
 	// FieldError holds the string denoting the error field in the database.
 	FieldError = "error"
 	// FieldProcessedAt holds the string denoting the processed_at field in the database.
@@ -87,6 +89,7 @@ var Columns = []string{
 	FieldStatus,
 	FieldMatchCount,
 	FieldFireCount,
+	FieldNoMatchSummary,
 	FieldError,
 	FieldProcessedAt,
 	FieldCreated,
@@ -249,6 +252,11 @@ func ByMatchCount(opts ...sql.OrderTermOption) OrderOption {
 // ByFireCount orders the results by the fire_count field.
 func ByFireCount(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldFireCount, opts...).ToFunc()
+}
+
+// ByNoMatchSummary orders the results by the no_match_summary field.
+func ByNoMatchSummary(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldNoMatchSummary, opts...).ToFunc()
 }
 
 // ByError orders the results by the error field.

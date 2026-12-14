@@ -5108,7 +5108,7 @@ func init() {
 	// triggerevent.DefaultFireCount holds the default value on creation for the fire_count field.
 	triggerevent.DefaultFireCount = triggereventDescFireCount.Default.(int)
 	// triggereventDescCreated is the schema descriptor for created field.
-	triggereventDescCreated := triggereventFields[23].Descriptor()
+	triggereventDescCreated := triggereventFields[24].Descriptor()
 	// triggerevent.DefaultCreated holds the default value on creation for the created field.
 	triggerevent.DefaultCreated = triggereventDescCreated.Default.(func() time.Time)
 	// triggereventDescID is the schema descriptor for id field.

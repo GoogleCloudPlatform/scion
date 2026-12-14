@@ -784,6 +784,13 @@ const TriggerFireReclaim = "hub.trigger_fire_reclaim"
 // triggers they hold.
 const TriggersTargetAgentRead = "hub.triggers_target_agent_read"
 
+// TriggerNoMatchTrace gates persisting a content-free no-match summary on
+// trigger_events rows that matched no trigger, exposing it as noMatch on
+// GET /api/v1/projects/{id}/trigger-events/{eventId} (filtered to readable
+// triggers for agent callers), and printing it in `scion trigger event get`
+// (ptone/scion#9780). Server-layer only, default off, and requires hub.triggers.
+const TriggerNoMatchTrace = "hub.trigger_no_match_trace"
+
 // MessagePolicies gates project-scoped message admission policies
 // (ptone/scion#8047): /api/v1/projects/{id}/message-policies[/{policyId}[/test|/decisions]],
 // scion message-policy create|update|list|get|delete|test|decisions, and the outbound
@@ -1771,6 +1778,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#11609",
+		Owner:       "triggers",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        TriggerNoMatchTrace,
+		Title:       "Trigger no-match event trace",
+		Description: "Persists a content-free no-match summary on trigger events that match no trigger, surfaces it as noMatch on GET trigger-events/{id} (filtered to readable triggers for agent callers), and prints it in scion trigger event get. Server-layer only, default off, and requires hub.triggers.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#9780",
 		Owner:       "triggers",
 		ReviewBy:    "2027-06-30",
 	},

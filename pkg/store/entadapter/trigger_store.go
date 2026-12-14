@@ -2346,31 +2346,36 @@ func unmarshalStringListMap(raw string) map[string][]string {
 }
 
 func entTriggerEventToStore(e *ent.TriggerEvent) *store.TriggerEvent {
+	var noMatchSummary string
+	if e.NoMatchSummary != nil {
+		noMatchSummary = *e.NoMatchSummary
+	}
 	return &store.TriggerEvent{
-		ID:           e.ID.String(),
-		ProjectID:    e.ProjectID.String(),
-		SourceKind:   e.SourceKind,
-		SourceID:     e.SourceID,
-		Type:         e.Type,
-		Subject:      e.Subject,
-		DedupKey:     e.DedupKey,
-		BodySHA256:   e.BodySha256,
-		OccurredAt:   e.OccurredAt,
-		ReceivedAt:   e.ReceivedAt,
-		Attributes:   unmarshalStringMap(e.Attributes),
-		Lists:        unmarshalStringListMap(e.Lists),
-		Headers:      unmarshalStringMap(e.Headers),
-		Payload:      e.Payload,
-		PayloadRef:   e.PayloadRef,
-		PayloadBytes: e.PayloadBytes,
-		Facts:        e.Facts,
-		Origin:       e.Origin,
-		Status:       e.Status,
-		MatchCount:   e.MatchCount,
-		FireCount:    e.FireCount,
-		Error:        e.Error,
-		ProcessedAt:  e.ProcessedAt,
-		CreatedAt:    e.Created,
+		ID:             e.ID.String(),
+		ProjectID:      e.ProjectID.String(),
+		SourceKind:     e.SourceKind,
+		SourceID:       e.SourceID,
+		Type:           e.Type,
+		Subject:        e.Subject,
+		DedupKey:       e.DedupKey,
+		BodySHA256:     e.BodySha256,
+		OccurredAt:     e.OccurredAt,
+		ReceivedAt:     e.ReceivedAt,
+		Attributes:     unmarshalStringMap(e.Attributes),
+		Lists:          unmarshalStringListMap(e.Lists),
+		Headers:        unmarshalStringMap(e.Headers),
+		Payload:        e.Payload,
+		PayloadRef:     e.PayloadRef,
+		PayloadBytes:   e.PayloadBytes,
+		Facts:          e.Facts,
+		Origin:         e.Origin,
+		Status:         e.Status,
+		MatchCount:     e.MatchCount,
+		FireCount:      e.FireCount,
+		NoMatchSummary: noMatchSummary,
+		Error:          e.Error,
+		ProcessedAt:    e.ProcessedAt,
+		CreatedAt:      e.Created,
 	}
 }
 
@@ -2801,19 +2806,31 @@ func (s *TriggerStore) UpdateTriggerEventAttributes(ctx context.Context, id stri
 	return nil
 }
 
-func (s *TriggerStore) MarkTriggerEventProcessed(ctx context.Context, id string, processedAt time.Time, matchCount, fireCount int) error {
+func (s *TriggerStore) MarkTriggerEventProcessed(ctx context.Context, id string, processedAt time.Time, matchCount, fireCount int, opts ...store.EventProcessedOption) error {
+	var summary []byte
+	for _, opt := range opts {
+		if len(opt.NoMatchSummary) > 0 {
+			summary = opt.NoMatchSummary
+		}
+	}
+	if len(summary) > store.MaxTriggerEventNoMatchSummaryBytes {
+		return store.ErrInvalidInput
+	}
 	uid, err := parseUUID(id)
 	if err != nil {
 		return err
 	}
-	affected, err := s.client.TriggerEvent.Update().
+	u := s.client.TriggerEvent.Update().
 		Where(triggerevent.IDEQ(uid), triggerevent.StatusEQ(store.TriggerEventStatusPending)).
 		SetStatus(store.TriggerEventStatusProcessed).
 		SetProcessedAt(processedAt.UTC()).
 		SetMatchCount(matchCount).
 		SetFireCount(fireCount).
-		ClearError().
-		Save(ctx)
+		ClearError()
+	if len(summary) > 0 {
+		u.SetNoMatchSummary(string(summary))
+	}
+	affected, err := u.Save(ctx)
 	if err != nil {
 		return mapError(err)
 	}

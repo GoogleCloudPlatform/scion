@@ -5134,6 +5134,7 @@ var (
 		{Name: "status", Type: field.TypeString, Default: "pending"},
 		{Name: "match_count", Type: field.TypeInt, Default: 0},
 		{Name: "fire_count", Type: field.TypeInt, Default: 0},
+		{Name: "no_match_summary", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "error", Type: field.TypeString, Nullable: true},
 		{Name: "processed_at", Type: field.TypeTime, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
@@ -5165,7 +5166,7 @@ var (
 			{
 				Name:    "triggerevent_status_created",
 				Unique:  false,
-				Columns: []*schema.Column{TriggerEventsColumns[18], TriggerEventsColumns[23]},
+				Columns: []*schema.Column{TriggerEventsColumns[18], TriggerEventsColumns[24]},
 			},
 			{
 				Name:    "triggerevent_project_id_payload_ref",

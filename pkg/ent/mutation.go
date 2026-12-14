@@ -153155,6 +153155,7 @@ type TriggerEventMutation struct {
 	addmatch_count   *int
 	fire_count       *int
 	addfire_count    *int
+	no_match_summary *string
 	error            *string
 	processed_at     *time.Time
 	created          *time.Time
@@ -154048,6 +154049,55 @@ func (m *TriggerEventMutation) ResetFireCount() {
 	m.addfire_count = nil
 }
 
+// SetNoMatchSummary sets the "no_match_summary" field.
+func (m *TriggerEventMutation) SetNoMatchSummary(s string) {
+	m.no_match_summary = &s
+}
+
+// NoMatchSummary returns the value of the "no_match_summary" field in the mutation.
+func (m *TriggerEventMutation) NoMatchSummary() (r string, exists bool) {
+	v := m.no_match_summary
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNoMatchSummary returns the old "no_match_summary" field's value of the TriggerEvent entity.
+// If the TriggerEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerEventMutation) OldNoMatchSummary(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNoMatchSummary is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNoMatchSummary requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNoMatchSummary: %w", err)
+	}
+	return oldValue.NoMatchSummary, nil
+}
+
+// ClearNoMatchSummary clears the value of the "no_match_summary" field.
+func (m *TriggerEventMutation) ClearNoMatchSummary() {
+	m.no_match_summary = nil
+	m.clearedFields[triggerevent.FieldNoMatchSummary] = struct{}{}
+}
+
+// NoMatchSummaryCleared returns if the "no_match_summary" field was cleared in this mutation.
+func (m *TriggerEventMutation) NoMatchSummaryCleared() bool {
+	_, ok := m.clearedFields[triggerevent.FieldNoMatchSummary]
+	return ok
+}
+
+// ResetNoMatchSummary resets all changes to the "no_match_summary" field.
+func (m *TriggerEventMutation) ResetNoMatchSummary() {
+	m.no_match_summary = nil
+	delete(m.clearedFields, triggerevent.FieldNoMatchSummary)
+}
+
 // SetError sets the "error" field.
 func (m *TriggerEventMutation) SetError(s string) {
 	m.error = &s
@@ -154216,7 +154266,7 @@ func (m *TriggerEventMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerEventMutation) Fields() []string {
-	fields := make([]string, 0, 23)
+	fields := make([]string, 0, 24)
 	if m.project_id != nil {
 		fields = append(fields, triggerevent.FieldProjectID)
 	}
@@ -154277,6 +154327,9 @@ func (m *TriggerEventMutation) Fields() []string {
 	if m.fire_count != nil {
 		fields = append(fields, triggerevent.FieldFireCount)
 	}
+	if m.no_match_summary != nil {
+		fields = append(fields, triggerevent.FieldNoMatchSummary)
+	}
 	if m.error != nil {
 		fields = append(fields, triggerevent.FieldError)
 	}
@@ -154334,6 +154387,8 @@ func (m *TriggerEventMutation) Field(name string) (ent.Value, bool) {
 		return m.MatchCount()
 	case triggerevent.FieldFireCount:
 		return m.FireCount()
+	case triggerevent.FieldNoMatchSummary:
+		return m.NoMatchSummary()
 	case triggerevent.FieldError:
 		return m.Error()
 	case triggerevent.FieldProcessedAt:
@@ -154389,6 +154444,8 @@ func (m *TriggerEventMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldMatchCount(ctx)
 	case triggerevent.FieldFireCount:
 		return m.OldFireCount(ctx)
+	case triggerevent.FieldNoMatchSummary:
+		return m.OldNoMatchSummary(ctx)
 	case triggerevent.FieldError:
 		return m.OldError(ctx)
 	case triggerevent.FieldProcessedAt:
@@ -154544,6 +154601,13 @@ func (m *TriggerEventMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetFireCount(v)
 		return nil
+	case triggerevent.FieldNoMatchSummary:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNoMatchSummary(v)
+		return nil
 	case triggerevent.FieldError:
 		v, ok := value.(string)
 		if !ok {
@@ -154634,6 +154698,9 @@ func (m *TriggerEventMutation) AddField(name string, value ent.Value) error {
 // mutation.
 func (m *TriggerEventMutation) ClearedFields() []string {
 	var fields []string
+	if m.FieldCleared(triggerevent.FieldNoMatchSummary) {
+		fields = append(fields, triggerevent.FieldNoMatchSummary)
+	}
 	if m.FieldCleared(triggerevent.FieldError) {
 		fields = append(fields, triggerevent.FieldError)
 	}
@@ -154654,6 +154721,9 @@ func (m *TriggerEventMutation) FieldCleared(name string) bool {
 // error if the field is not defined in the schema.
 func (m *TriggerEventMutation) ClearField(name string) error {
 	switch name {
+	case triggerevent.FieldNoMatchSummary:
+		m.ClearNoMatchSummary()
+		return nil
 	case triggerevent.FieldError:
 		m.ClearError()
 		return nil
@@ -154727,6 +154797,9 @@ func (m *TriggerEventMutation) ResetField(name string) error {
 		return nil
 	case triggerevent.FieldFireCount:
 		m.ResetFireCount()
+		return nil
+	case triggerevent.FieldNoMatchSummary:
+		m.ResetNoMatchSummary()
 		return nil
 	case triggerevent.FieldError:
 		m.ResetError()

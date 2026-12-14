@@ -58,6 +58,8 @@ type TriggerEvent struct {
 	MatchCount int `json:"match_count,omitempty"`
 	// FireCount holds the value of the "fire_count" field.
 	FireCount int `json:"fire_count,omitempty"`
+	// NoMatchSummary holds the value of the "no_match_summary" field.
+	NoMatchSummary *string `json:"no_match_summary,omitempty"`
 	// Error holds the value of the "error" field.
 	Error string `json:"error,omitempty"`
 	// ProcessedAt holds the value of the "processed_at" field.
@@ -74,7 +76,7 @@ func (*TriggerEvent) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case triggerevent.FieldPayloadBytes, triggerevent.FieldMatchCount, triggerevent.FieldFireCount:
 			values[i] = new(sql.NullInt64)
-		case triggerevent.FieldSourceKind, triggerevent.FieldSourceID, triggerevent.FieldType, triggerevent.FieldSubject, triggerevent.FieldDedupKey, triggerevent.FieldBodySha256, triggerevent.FieldAttributes, triggerevent.FieldLists, triggerevent.FieldHeaders, triggerevent.FieldPayload, triggerevent.FieldPayloadRef, triggerevent.FieldFacts, triggerevent.FieldOrigin, triggerevent.FieldStatus, triggerevent.FieldError:
+		case triggerevent.FieldSourceKind, triggerevent.FieldSourceID, triggerevent.FieldType, triggerevent.FieldSubject, triggerevent.FieldDedupKey, triggerevent.FieldBodySha256, triggerevent.FieldAttributes, triggerevent.FieldLists, triggerevent.FieldHeaders, triggerevent.FieldPayload, triggerevent.FieldPayloadRef, triggerevent.FieldFacts, triggerevent.FieldOrigin, triggerevent.FieldStatus, triggerevent.FieldNoMatchSummary, triggerevent.FieldError:
 			values[i] = new(sql.NullString)
 		case triggerevent.FieldOccurredAt, triggerevent.FieldReceivedAt, triggerevent.FieldProcessedAt, triggerevent.FieldCreated:
 			values[i] = new(sql.NullTime)
@@ -221,6 +223,13 @@ func (_m *TriggerEvent) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.FireCount = int(value.Int64)
 			}
+		case triggerevent.FieldNoMatchSummary:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field no_match_summary", values[i])
+			} else if value.Valid {
+				_m.NoMatchSummary = new(string)
+				*_m.NoMatchSummary = value.String
+			}
 		case triggerevent.FieldError:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field error", values[i])
@@ -335,6 +344,11 @@ func (_m *TriggerEvent) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("fire_count=")
 	builder.WriteString(fmt.Sprintf("%v", _m.FireCount))
+	builder.WriteString(", ")
+	if v := _m.NoMatchSummary; v != nil {
+		builder.WriteString("no_match_summary=")
+		builder.WriteString(*v)
+	}
 	builder.WriteString(", ")
 	builder.WriteString("error=")
 	builder.WriteString(_m.Error)

@@ -155,6 +155,11 @@ func FireCount(v int) predicate.TriggerEvent {
 	return predicate.TriggerEvent(sql.FieldEQ(FieldFireCount, v))
 }
 
+// NoMatchSummary applies equality check predicate on the "no_match_summary" field. It's identical to NoMatchSummaryEQ.
+func NoMatchSummary(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldEQ(FieldNoMatchSummary, v))
+}
+
 // Error applies equality check predicate on the "error" field. It's identical to ErrorEQ.
 func Error(v string) predicate.TriggerEvent {
 	return predicate.TriggerEvent(sql.FieldEQ(FieldError, v))
@@ -1318,6 +1323,81 @@ func FireCountLT(v int) predicate.TriggerEvent {
 // FireCountLTE applies the LTE predicate on the "fire_count" field.
 func FireCountLTE(v int) predicate.TriggerEvent {
 	return predicate.TriggerEvent(sql.FieldLTE(FieldFireCount, v))
+}
+
+// NoMatchSummaryEQ applies the EQ predicate on the "no_match_summary" field.
+func NoMatchSummaryEQ(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldEQ(FieldNoMatchSummary, v))
+}
+
+// NoMatchSummaryNEQ applies the NEQ predicate on the "no_match_summary" field.
+func NoMatchSummaryNEQ(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldNEQ(FieldNoMatchSummary, v))
+}
+
+// NoMatchSummaryIn applies the In predicate on the "no_match_summary" field.
+func NoMatchSummaryIn(vs ...string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldIn(FieldNoMatchSummary, vs...))
+}
+
+// NoMatchSummaryNotIn applies the NotIn predicate on the "no_match_summary" field.
+func NoMatchSummaryNotIn(vs ...string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldNotIn(FieldNoMatchSummary, vs...))
+}
+
+// NoMatchSummaryGT applies the GT predicate on the "no_match_summary" field.
+func NoMatchSummaryGT(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldGT(FieldNoMatchSummary, v))
+}
+
+// NoMatchSummaryGTE applies the GTE predicate on the "no_match_summary" field.
+func NoMatchSummaryGTE(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldGTE(FieldNoMatchSummary, v))
+}
+
+// NoMatchSummaryLT applies the LT predicate on the "no_match_summary" field.
+func NoMatchSummaryLT(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldLT(FieldNoMatchSummary, v))
+}
+
+// NoMatchSummaryLTE applies the LTE predicate on the "no_match_summary" field.
+func NoMatchSummaryLTE(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldLTE(FieldNoMatchSummary, v))
+}
+
+// NoMatchSummaryContains applies the Contains predicate on the "no_match_summary" field.
+func NoMatchSummaryContains(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldContains(FieldNoMatchSummary, v))
+}
+
+// NoMatchSummaryHasPrefix applies the HasPrefix predicate on the "no_match_summary" field.
+func NoMatchSummaryHasPrefix(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldHasPrefix(FieldNoMatchSummary, v))
+}
+
+// NoMatchSummaryHasSuffix applies the HasSuffix predicate on the "no_match_summary" field.
+func NoMatchSummaryHasSuffix(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldHasSuffix(FieldNoMatchSummary, v))
+}
+
+// NoMatchSummaryIsNil applies the IsNil predicate on the "no_match_summary" field.
+func NoMatchSummaryIsNil() predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldIsNull(FieldNoMatchSummary))
+}
+
+// NoMatchSummaryNotNil applies the NotNil predicate on the "no_match_summary" field.
+func NoMatchSummaryNotNil() predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldNotNull(FieldNoMatchSummary))
+}
+
+// NoMatchSummaryEqualFold applies the EqualFold predicate on the "no_match_summary" field.
+func NoMatchSummaryEqualFold(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldEqualFold(FieldNoMatchSummary, v))
+}
+
+// NoMatchSummaryContainsFold applies the ContainsFold predicate on the "no_match_summary" field.
+func NoMatchSummaryContainsFold(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldContainsFold(FieldNoMatchSummary, v))
 }
 
 // ErrorEQ applies the EQ predicate on the "error" field.

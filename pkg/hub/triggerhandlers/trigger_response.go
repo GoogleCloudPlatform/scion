@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -348,9 +349,10 @@ type ListTriggerEventsResponse struct {
 // including allow-listed headers and the raw JSON payload (§4.3, §10.1).
 type TriggerEventDetailResponse struct {
 	TriggerEventSummaryResponse
-	Headers map[string]string `json:"headers,omitempty"`
-	Payload json.RawMessage   `json:"payload,omitempty"`
-	Facts   json.RawMessage   `json:"facts,omitempty"`
+	Headers map[string]string       `json:"headers,omitempty"`
+	Payload json.RawMessage         `json:"payload,omitempty"`
+	Facts   json.RawMessage         `json:"facts,omitempty"`
+	NoMatch *trigger.NoMatchSummary `json:"noMatch,omitempty"`
 }
 
 // BuildTriggerActionSpecRaw decodes a stored trigger action payload without

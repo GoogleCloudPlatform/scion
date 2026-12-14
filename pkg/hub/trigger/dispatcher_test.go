@@ -476,7 +476,16 @@ func (m *memTriggerStore) UpdateTriggerEventAttributes(_ context.Context, id str
 	}
 	return nil
 }
-func (m *memTriggerStore) MarkTriggerEventProcessed(_ context.Context, id string, processedAt time.Time, matchCount, fireCount int) error {
+func (m *memTriggerStore) MarkTriggerEventProcessed(_ context.Context, id string, processedAt time.Time, matchCount, fireCount int, opts ...store.EventProcessedOption) error {
+	var summary []byte
+	for _, opt := range opts {
+		if len(opt.NoMatchSummary) > 0 {
+			summary = opt.NoMatchSummary
+		}
+	}
+	if len(summary) > store.MaxTriggerEventNoMatchSummaryBytes {
+		return store.ErrInvalidInput
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ev, ok := m.events[id]
@@ -491,6 +500,9 @@ func (m *memTriggerStore) MarkTriggerEventProcessed(_ context.Context, id string
 	ev.ProcessedAt = &t
 	ev.MatchCount = matchCount
 	ev.FireCount = fireCount
+	if len(summary) > 0 {
+		ev.NoMatchSummary = string(summary)
+	}
 	ev.Error = ""
 	return nil
 }

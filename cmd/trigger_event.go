@@ -319,6 +319,10 @@ func runTriggerEventGet(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Fires:        %d\n", detail.FireCount)
 	fmt.Printf("Payload Size: %d bytes\n", detail.PayloadBytes)
 
+	if detail.NoMatch != nil {
+		printTriggerEventNoMatch(detail.NoMatch)
+	}
+
 	if len(detail.Attributes) == 0 {
 		fmt.Println("Attributes:   (none)")
 	} else {
@@ -372,6 +376,44 @@ func runTriggerEventGet(cmd *cobra.Command, args []string) error {
 		fmt.Println(formatTriggerEventPayload(detail.Payload, "  "))
 	}
 	return nil
+}
+
+func printTriggerEventNoMatch(nm *hubclient.TriggerEventNoMatch) {
+	if nm == nil {
+		return
+	}
+	fmt.Println("Why nothing fired:")
+	if nm.Sampled {
+		fmt.Printf("  (sampled: per-source trace limit reached; %d candidate(s) evaluated)\n", nm.Evaluated)
+		return
+	}
+	if nm.Truncated {
+		fmt.Printf("  Evaluated %d candidate(s) (showing top %d):\n", nm.Evaluated, len(nm.Candidates))
+	} else {
+		fmt.Printf("  Evaluated %d candidate(s):\n", nm.Evaluated)
+	}
+	for _, c := range nm.Candidates {
+		reason := c.Reason
+		if reason == "" {
+			reason = c.Outcome
+		}
+		line := fmt.Sprintf("  - %s (rev %d): %s",
+			triggerTerminalText(c.TriggerID, false),
+			c.Revision,
+			triggerTerminalText(reason, false),
+		)
+		if c.RejectedBy != nil {
+			rej := fmt.Sprintf("element #%d %s", c.RejectedBy.Index, triggerTerminalText(c.RejectedBy.Class, false))
+			if c.RejectedBy.Reason != "" {
+				rej += " (" + triggerTerminalText(c.RejectedBy.Reason, false) + ")"
+			}
+			line += " [" + rej + "]"
+		}
+		fmt.Println(line)
+	}
+	if nm.HiddenCount > 0 {
+		fmt.Printf("  (%d additional candidate(s) hidden from this agent)\n", nm.HiddenCount)
+	}
 }
 
 // streamTerminalSafeJSON copies a JSON stream to w in bounded chunks while
