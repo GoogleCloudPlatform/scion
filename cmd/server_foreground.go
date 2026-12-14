@@ -1672,7 +1672,7 @@ func loadAndReconcileConfig(cmd *cobra.Command) (*config.GlobalConfig, error) {
 		applyWorkstationDefaults(cmd)
 		cfg.RuntimeBroker.Enabled = enableRuntimeBroker
 		cfg.Auth.Enabled = enableDevAuth
-		if !cmd.Flags().Changed("storage-bucket") {
+		if !cmd.Flags().Changed("storage-bucket") && !cmd.Flags().Changed("storage-provider") {
 			cfg.Storage.Provider = "local"
 		}
 		cfg.Secrets.Backend = "local"
@@ -1719,6 +1719,9 @@ func loadAndReconcileConfig(cmd *cobra.Command) (*config.GlobalConfig, error) {
 	if cmd.Flags().Changed("dev-auth") {
 		cfg.Auth.Enabled = enableDevAuth
 	}
+	if cmd.Flags().Changed("storage-provider") {
+		cfg.Storage.Provider = storageProvider
+	}
 	if cmd.Flags().Changed("storage-bucket") {
 		cfg.Storage.Bucket = storageBucket
 	}
@@ -1746,6 +1749,7 @@ func loadAndReconcileConfig(cmd *cobra.Command) (*config.GlobalConfig, error) {
 	}
 
 	// Update local variables from cfg
+	storageProvider = cfg.Storage.Provider
 	storageBucket = cfg.Storage.Bucket
 	storageDir = cfg.Storage.LocalPath
 	if storageBucket != "" {
@@ -4178,7 +4182,7 @@ func initHubServer(ctx context.Context, cfg *config.GlobalConfig, s store.Store,
 	hubID := hubSrv.HubID()
 	log.Printf("Hub instance ID: %s", hubID)
 	if hubID != "" && storageBucket != "" {
-		slog.Info("storage: using hub-scoped GCS paths", "hub_id", hubID, "prefix", "hubs/"+hubID+"/")
+		slog.Info("storage: using hub-scoped object storage paths", "hub_id", hubID, "prefix", "hubs/"+hubID+"/")
 	}
 	if storageBucket != "" && cfg.Hub.IsHubIDUnconfigured() {
 		slog.Warn("storage: hub_id was auto-generated from hostname; "+
@@ -4946,27 +4950,89 @@ func jsonEqual(a, b json.RawMessage) bool {
 	return reflect.DeepEqual(aVal, bVal)
 }
 
+const (
+	s3AccessKeySecretName = "S3_ACCESS_KEY_ID"
+	s3SecretAccessKeyName = "S3_SECRET_ACCESS_KEY"
+)
+
+var errHalfConfiguredS3Credentials = errors.New("S3 static credentials in SecretBackend are half-configured: both S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY must be set and non-empty")
+
+func lookupHubSecretValue(ctx context.Context, sb secret.SecretBackend, hubID, name string) (string, bool, error) {
+	sv, err := sb.Get(ctx, name, store.ScopeHub, hubID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return sv.Value, true, nil
+}
+
+// resolveS3StorageCredentials resolves optional static S3 credentials from the
+// Hub SecretBackend (store.ScopeHub). If both S3_ACCESS_KEY_ID and
+// S3_SECRET_ACCESS_KEY are set and non-empty, they are returned. If only one is
+// present (or either is blank), it fails closed with
+// errHalfConfiguredS3Credentials rather than silently falling through to
+// ambient IAM credentials. If neither is found, (nil, nil) is returned so the
+// AWS SDK v2 default credential chain runs.
+func resolveS3StorageCredentials(ctx context.Context, sb secret.SecretBackend, hubID string) (*storage.Credentials, error) {
+	if sb == nil || hubID == "" {
+		return nil, nil
+	}
+	accessKey, hasAccessKey, err := lookupHubSecretValue(ctx, sb, hubID, s3AccessKeySecretName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve %s from SecretBackend: %w", s3AccessKeySecretName, err)
+	}
+	secretKey, hasSecretKey, err := lookupHubSecretValue(ctx, sb, hubID, s3SecretAccessKeyName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve %s from SecretBackend: %w", s3SecretAccessKeyName, err)
+	}
+	if !hasAccessKey && !hasSecretKey {
+		return nil, nil
+	}
+	if !hasAccessKey || !hasSecretKey || strings.TrimSpace(accessKey) == "" || strings.TrimSpace(secretKey) == "" {
+		return nil, errHalfConfiguredS3Credentials
+	}
+	return &storage.Credentials{
+		AccessKeyID:     accessKey,
+		SecretAccessKey: secretKey,
+	}, nil
+}
+
 // initHubStorage initializes the storage backend for the Hub server.
 // It always ensures a storage backend is configured: if the explicitly
-// configured backend (remote object storage or local) fails, it falls back
-// to a local filesystem storage at ~/.scion/storage in non-HA mode so that
-// template bootstrap and other storage-dependent features still work.
+// configured remote provider fails or lacks a bucket in non-HA mode, it falls
+// back first to the explicitly configured local directory (--storage-dir /
+// cfg.Storage.LocalPath), and then to ~/.scion/storage.
 func initHubStorage(ctx context.Context, hubSrv *hub.Server, cfg *config.GlobalConfig, globalDir string) error {
-	var provider storage.Provider
+	provider := storage.ParseProvider(storageProvider)
 	bucket := storageBucket
 	dir := storageDir
+	var region, endpoint string
+	var forcePathStyle bool
+	var hubID string
+	if hubSrv != nil {
+		hubID = hubSrv.HubID()
+	}
 	if cfg != nil {
-		provider = storage.ParseProvider(cfg.Storage.Provider)
+		if provider == "" {
+			provider = storage.ParseProvider(cfg.Storage.Provider)
+		}
 		if bucket == "" {
 			bucket = cfg.Storage.Bucket
 		}
 		if dir == "" {
 			dir = cfg.Storage.LocalPath
 		}
+		region = cfg.Storage.Region
+		endpoint = cfg.Storage.Endpoint
+		forcePathStyle = cfg.Storage.ForcePathStyle
+		if hubID == "" {
+			hubID = cfg.Hub.ResolveHubID()
+		}
 	}
 
-	switch {
-	case storage.IsRemoteObjectProvider(provider):
+	if storage.IsRemoteObjectProvider(provider) {
 		if bucket == "" {
 			err := fmt.Errorf("%s storage requires a bucket", provider)
 			if hostedHAGuardsRequired(cfg) {
@@ -4976,28 +5042,62 @@ func initHubStorage(ctx context.Context, hubSrv *hub.Server, cfg *config.GlobalC
 		} else {
 			log.Printf("Initializing %s storage with bucket: %s", provider, bucket)
 			storageCfg := storage.Config{
-				Provider: provider,
-				Bucket:   bucket,
+				Provider:       provider,
+				Bucket:         bucket,
+				Region:         region,
+				Endpoint:       endpoint,
+				ForcePathStyle: forcePathStyle,
 			}
-			stor, err := storage.New(ctx, storageCfg)
-			if err != nil {
-				if hostedHAGuardsRequired(cfg) {
-					return fmt.Errorf("failed to initialize required %s storage: %w", provider, err)
+			var credErr error
+			if provider == storage.ProviderS3 {
+				if hostedMode && endpoint != "" {
+					if u, parseErr := url.Parse(endpoint); parseErr == nil && strings.EqualFold(u.Scheme, "http") {
+						slog.Warn("storage: S3 endpoint uses unencrypted http:// in hosted mode",
+							"provider", provider, "bucket", bucket, "endpoint_host", u.Host)
+					}
 				}
-				log.Printf("Warning: failed to initialize %s storage, falling back to local: %v", provider, err)
+				var sb secret.SecretBackend
+				if hubSrv != nil {
+					sb = hubSrv.GetSecretBackend()
+				}
+				creds, err := resolveS3StorageCredentials(ctx, sb, hubID)
+				if err != nil {
+					if errors.Is(err, errHalfConfiguredS3Credentials) {
+						return fmt.Errorf("failed to initialize %s storage: %w", provider, err)
+					}
+					credErr = err
+				} else {
+					storageCfg.Credentials = creds
+				}
+			}
+			if credErr != nil {
+				if hostedHAGuardsRequired(cfg) {
+					return fmt.Errorf("failed to initialize required %s storage: %w", provider, credErr)
+				}
+				log.Printf("Warning: failed to resolve %s storage credentials, falling back to local: %v", provider, credErr)
 			} else {
-				hubSrv.SetStorage(stor)
-				log.Printf("%s storage configured: %s://%s", provider, storage.URIScheme(provider), bucket)
-				return nil
+				stor, err := storage.New(ctx, storageCfg)
+				if err != nil {
+					if hostedHAGuardsRequired(cfg) {
+						return fmt.Errorf("failed to initialize required %s storage: %w", provider, err)
+					}
+					log.Printf("Warning: failed to initialize %s storage, falling back to local: %v", provider, err)
+				} else {
+					hubSrv.SetStorage(stor)
+					log.Printf("%s storage configured: %s://%s", provider, storage.URIScheme(provider), bucket)
+					return nil
+				}
 			}
 		}
-	case provider != "" && provider != storage.ProviderLocal:
+	} else if provider != "" && provider != storage.ProviderLocal {
 		err := fmt.Errorf("unsupported storage provider %q", provider)
 		if hostedHAGuardsRequired(cfg) {
 			return fmt.Errorf("failed to initialize required storage: %w", err)
 		}
 		log.Printf("Warning: %v, falling back to local", err)
-	case dir != "":
+	}
+
+	if dir != "" {
 		log.Printf("Initializing local storage at: %s", dir)
 		storageCfg := storage.Config{
 			Provider:  storage.ProviderLocal,

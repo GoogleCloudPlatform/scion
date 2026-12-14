@@ -3119,9 +3119,12 @@
       "type": "object",
       "description": "Unified storage configuration.",
       "properties": {
-        "provider": { "type": "string", "enum": ["local", "gcs"], "default": "local", "x-env-var": "SCION_SERVER_STORAGE_PROVIDER" },
-        "bucket": { "type": "string", "description": "GCS bucket name.", "x-env-var": "SCION_SERVER_STORAGE_BUCKET" },
-        "local_path": { "type": "string", "x-env-var": "SCION_SERVER_STORAGE_LOCALPATH" }
+        "provider": { "type": "string", "enum": ["local", "gcs", "s3"], "default": "local", "x-env-var": "SCION_SERVER_STORAGE_PROVIDER" },
+        "bucket": { "type": "string", "description": "Object storage bucket name (GCS or S3).", "x-env-var": "SCION_SERVER_STORAGE_BUCKET" },
+        "local_path": { "type": "string", "x-env-var": "SCION_SERVER_STORAGE_LOCALPATH" },
+        "region": { "type": "string", "description": "Cloud region for S3-compatible object storage.", "x-env-var": "SCION_SERVER_STORAGE_REGION" },
+        "endpoint": { "type": "string", "description": "Custom endpoint URL for S3-compatible object storage.", "x-env-var": "SCION_SERVER_STORAGE_ENDPOINT" },
+        "force_path_style": { "type": "boolean", "default": false, "description": "Force path-style addressing for S3-compatible object storage.", "x-env-var": "SCION_SERVER_STORAGE_FORCEPATHSTYLE" }
       }
     },
     "serverProjectStorage": {

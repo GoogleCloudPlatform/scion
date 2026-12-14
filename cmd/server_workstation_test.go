@@ -47,6 +47,7 @@ func resetServerFlags() {
 	hubPort = 9810
 	runtimeBrokerPort = 9800
 	webPort = 8080
+	storageProvider = ""
 	storageBucket = ""
 	storageDir = ""
 	serverConfigPath = ""

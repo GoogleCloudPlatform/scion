@@ -2823,9 +2823,12 @@ type V1OAuthProviderConfig struct {
 
 // V1StorageConfig holds storage settings.
 type V1StorageConfig struct {
-	Provider  string `json:"provider,omitempty" yaml:"provider,omitempty" koanf:"provider"`
-	Bucket    string `json:"bucket,omitempty" yaml:"bucket,omitempty" koanf:"bucket"`
-	LocalPath string `json:"local_path,omitempty" yaml:"local_path,omitempty" koanf:"local_path"`
+	Provider       string `json:"provider,omitempty" yaml:"provider,omitempty" koanf:"provider"`
+	Bucket         string `json:"bucket,omitempty" yaml:"bucket,omitempty" koanf:"bucket"`
+	LocalPath      string `json:"local_path,omitempty" yaml:"local_path,omitempty" koanf:"local_path"`
+	Region         string `json:"region,omitempty" yaml:"region,omitempty" koanf:"region"`
+	Endpoint       string `json:"endpoint,omitempty" yaml:"endpoint,omitempty" koanf:"endpoint"`
+	ForcePathStyle bool   `json:"force_path_style,omitempty" yaml:"force_path_style,omitempty" koanf:"force_path_style"`
 }
 
 // V1WorkspaceStorageConfig selects the workspace storage backend.
@@ -6062,6 +6065,15 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		if v1.Storage.LocalPath != "" {
 			gc.Storage.LocalPath = v1.Storage.LocalPath
 		}
+		if v1.Storage.Region != "" {
+			gc.Storage.Region = v1.Storage.Region
+		}
+		if v1.Storage.Endpoint != "" {
+			gc.Storage.Endpoint = v1.Storage.Endpoint
+		}
+		if v1.Storage.ForcePathStyle {
+			gc.Storage.ForcePathStyle = true
+		}
 	}
 
 	// Secrets config
@@ -6646,9 +6658,12 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 
 	// Storage config
 	v1.Storage = &V1StorageConfig{
-		Provider:  gc.Storage.Provider,
-		Bucket:    gc.Storage.Bucket,
-		LocalPath: gc.Storage.LocalPath,
+		Provider:       gc.Storage.Provider,
+		Bucket:         gc.Storage.Bucket,
+		LocalPath:      gc.Storage.LocalPath,
+		Region:         gc.Storage.Region,
+		Endpoint:       gc.Storage.Endpoint,
+		ForcePathStyle: gc.Storage.ForcePathStyle,
 	}
 
 	// Secrets config

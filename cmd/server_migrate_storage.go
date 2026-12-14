@@ -23,6 +23,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
@@ -122,8 +123,24 @@ func runMigrateStorage(cmd *cobra.Command, _ []string) error {
 	provider := storage.ParseProvider(cfg.Storage.Provider)
 	_, _ = fmt.Fprintf(out, "Initializing storage: %s://%s\n", storage.URIScheme(provider), bucket)
 	storageCfg := storage.Config{
-		Provider: provider,
-		Bucket:   bucket,
+		Provider:       provider,
+		Bucket:         bucket,
+		Region:         cfg.Storage.Region,
+		Endpoint:       cfg.Storage.Endpoint,
+		ForcePathStyle: cfg.Storage.ForcePathStyle,
+	}
+	if provider == storage.ProviderS3 {
+		if sb, sbErr := secret.NewBackend(ctx, cfg.Secrets.Backend, s, secret.GCPBackendConfig{
+			ProjectID:            cfg.Secrets.GCPProjectID,
+			CredentialsJSON:      cfg.Secrets.GCPCredentials,
+			ReplicationLocations: cfg.Secrets.GCPReplicationLocations,
+		}, hubID, nil); sbErr == nil && sb != nil {
+			creds, credErr := resolveS3StorageCredentials(ctx, sb, hubID)
+			if credErr != nil {
+				return fmt.Errorf("failed to resolve S3 storage credentials: %w", credErr)
+			}
+			storageCfg.Credentials = creds
+		}
 	}
 	if provider == storage.ProviderLocal {
 		storageCfg.LocalPath = cfg.Storage.LocalPath
