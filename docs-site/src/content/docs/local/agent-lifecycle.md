@@ -72,13 +72,15 @@ Suspending an agent also preserves a terminal or error-bearing activity (`comple
 ### Resuming an agent
 
 ```bash
-scion resume <agent-name> [task]
+scion resume <agent-name> [task...]
+scion resume <agent-name> --task-file ./follow-up.md
 ```
 
 `resume` re-launches the container and continues the prior harness conversation
 by passing the harness-specific resume flag (`--continue` for Claude Code,
-`--resume` for Gemini CLI, and so on). Any `[task]` arguments you supply are
-appended to the resumed session as a new prompt, if the harness supports it.
+`--resume` for Gemini CLI, and so on). Any `[task...]` arguments or
+`--task-file <path|->` content you supply are appended to the resumed session
+as a new prompt, if the harness supports it.
 
 When a suspended agent is woken by an incoming message (via `--wake` or
 auto-wake), harnesses that use a `task_flag` start promptless and receive the
@@ -90,6 +92,7 @@ CLI resume behavior.
 | Flag | Description |
 | :--- | :--- |
 | `-a, --attach` | Attach to the agent's session immediately after resuming. |
+| `--task-file <path>` | Read the follow-up prompt from a regular file, or `-` for stdin, up to 96 KiB. See [Long tasks and task files](/scion/reference/cli/#long-tasks-and-task-files). |
 
 ### What survives suspend and resume
 

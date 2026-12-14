@@ -143,16 +143,19 @@ func resetHubStartGlobals(t *testing.T) {
 	origTemplate, origImage, origBroker := templateName, agentImage, runtimeBrokerID
 	origHC, origHA, origLabels, origSkills := harnessConfigFlag, harnessAuthFlag, labelFlags, skillFlags
 	origRole, origMM, origFormat := agentRoleFlag, messageModeFlag, outputFormat
+	origTF, origCfg := taskFilePath, inlineConfigPath
 	t.Cleanup(func() {
 		noAuth, attach, forceResume = origNoAuth, origAttach, origForce
 		templateName, agentImage, runtimeBrokerID = origTemplate, origImage, origBroker
 		harnessConfigFlag, harnessAuthFlag, labelFlags, skillFlags = origHC, origHA, origLabels, origSkills
 		agentRoleFlag, messageModeFlag, outputFormat = origRole, origMM, origFormat
+		taskFilePath, inlineConfigPath = origTF, origCfg
 	})
 	noAuth, attach, forceResume = false, false, false
 	templateName, agentImage, runtimeBrokerID = "", "", ""
 	harnessConfigFlag, harnessAuthFlag, labelFlags, skillFlags = "", "", nil, nil
 	agentRoleFlag, messageModeFlag, outputFormat = "", "", ""
+	taskFilePath, inlineConfigPath = "", ""
 }
 
 // newFlagCmd builds a throwaway command carrying the start flags the warning

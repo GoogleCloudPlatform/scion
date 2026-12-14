@@ -28,14 +28,25 @@ var startCmd = &cobra.Command{
 The agent will be created from a template and run in a detached container.
 
 The agent-name is required as the first argument. All subsequent arguments
-form the task prompt. The task is optional — if none is given, the agent
-starts interactively or uses its template's built-in prompt.
+form the task prompt. For longer prompts, markdown files, or piped input,
+use --task-file <path> (or --task-file - to read from stdin, up to 96 KiB);
+any positional task arguments are prepended ahead of the file content.
+The task is optional — if none is given, the agent starts interactively or
+uses its template's built-in prompt.
 
 If an agent with that name already exists in a suspended, stopped, or halted
 phase, start refuses to reuse it (409 agent_exists_resumable); run
 'scion resume <agent-name>' instead, delete it, or use another name.
 Agents in the created or provisioning phase (such as after 'scion create')
 or with a launch already in flight continue to be started or followed.`,
+	Example: `  # Start an agent with an inline task
+  scion start my-agent "Fix the failing unit tests in pkg/api"
+
+  # Start an agent from a markdown prompt file
+  scion start my-agent --task-file ./tasks/brief.md
+
+  # Pipe a task from stdin with a short inline prefix
+  cat brief.md | scion start my-agent "Focus on security:" --task-file -`,
 	Args:              cobra.MinimumNArgs(1),
 	ValidArgsFunction: getAgentNames,
 	RunE: func(cmd *cobra.Command, args []string) error {

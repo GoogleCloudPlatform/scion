@@ -93,6 +93,14 @@ In the repository, give the agent a name and a task:
 scion start my-first-agent "Write a python script that prints Hello World"
 ```
 
+For longer briefs, markdown prompts, or piped input, pass `--task-file <path>` (or `--task-file -` for stdin, up to 96 KiB):
+
+```bash
+scion start my-first-agent --task-file ./tasks/brief.md
+```
+
+See [Long tasks and task files](/scion/reference/cli/#long-tasks-and-task-files) for details (`scion create` and `scion resume` accept `--task-file` as well).
+
 The agent runs in the background in its own container. It works in a git worktree of your
 checkout at `.scion/agents/my-first-agent/workspace`, on its own branch `my-first-agent`, so your
 working directory stays clean. It starts from your current commit: commits you have not pushed are
