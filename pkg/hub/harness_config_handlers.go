@@ -402,7 +402,7 @@ func (s *Server) createHarnessConfig(w http.ResponseWriter, r *http.Request) {
 	stor := s.GetStorage()
 	if stor != nil {
 		hc.StorageBucket = stor.Bucket()
-		hc.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+		hc.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 	}
 
 	if hc.Scope == store.HarnessConfigScopeProject && hc.ScopeID != "" {
@@ -1614,7 +1614,7 @@ func (s *Server) handleHarnessConfigClone(w http.ResponseWriter, r *http.Request
 	stor := s.GetStorage()
 	if stor != nil {
 		clone.StorageBucket = stor.Bucket()
-		clone.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+		clone.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 	}
 
 	// A clone with files is created through the commit path, which copies

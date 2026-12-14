@@ -625,7 +625,7 @@ func (s *Server) importProjectHarnessConfigs(
 		storagePath := s.harnessConfigBlobStoragePath(newHC)
 		newHC.StoragePath = storagePath
 		newHC.StorageBucket = stor.Bucket()
-		newHC.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+		newHC.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 
 		prefix := phc.Entry.Path + "/"
 		nextFiles := make([]store.TemplateFile, 0, len(phc.Files))
@@ -728,7 +728,7 @@ func (s *Server) importProjectTemplates(
 		storagePath := s.templateBlobStoragePath(newTmpl)
 		newTmpl.StoragePath = storagePath
 		newTmpl.StorageBucket = stor.Bucket()
-		newTmpl.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+		newTmpl.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 
 		prefix := pt.Entry.Path + "/"
 		nextFiles := make([]store.TemplateFile, 0, len(pt.Files))
@@ -841,7 +841,7 @@ func (s *Server) importProjectSkills(
 			UpdatedBy:     callerID,
 			StoragePath:   storagePath,
 			StorageBucket: stor.Bucket(),
-			StorageURI:    storage.StorageURIForPath(stor.Bucket(), storagePath),
+			StorageURI:    storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath),
 			ManagedBy:     managedBy,
 		}
 		if err := s.store.CreateSkill(ctx, newSkill); err != nil {

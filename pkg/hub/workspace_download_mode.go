@@ -18,18 +18,18 @@ import "github.com/GoogleCloudPlatform/scion/pkg/storage"
 
 // SetWorkspaceStorage gives the dispatcher the hub's storage source
 // (Server.GetStorage). buildCreateRequestFor sets the create request's
-// WorkspaceDownloadMode to signed URLs only while that storage is GCS, the
-// one backend the broker-self workspace download serves. Nil means the hub
-// has no storage, and the mode is never set.
+// WorkspaceDownloadMode to signed URLs only while that storage supports
+// remote signed URLs (e.g., GCS or S3), which the broker-self workspace
+// download serves. Nil means the hub has no storage, and the mode is never set.
 func (d *HTTPAgentDispatcher) SetWorkspaceStorage(source func() storage.Storage) {
 	d.workspaceStorage = source
 }
 
-// workspaceStorageIsGCS reports whether the hub's current storage is GCS.
-func (d *HTTPAgentDispatcher) workspaceStorageIsGCS() bool {
+// workspaceStorageSupportsSignedURLs reports whether the hub's current storage
+// supports remote HTTP(S) signed URLs usable by remote brokers.
+func (d *HTTPAgentDispatcher) workspaceStorageSupportsSignedURLs() bool {
 	if d.workspaceStorage == nil {
 		return false
 	}
-	stor := d.workspaceStorage()
-	return stor != nil && stor.Provider() == storage.ProviderGCS
+	return storage.SupportsRemoteSignedURLs(d.workspaceStorage())
 }

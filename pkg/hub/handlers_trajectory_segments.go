@@ -932,7 +932,7 @@ func (s *Server) buildTrajectoryUploadInstruction(
 	ttl := s.trajectoryUploadURLTTLDuration()
 	expiresAt := now.Add(ttl)
 
-	if stor.Provider() == storage.ProviderGCS {
+	if storage.SupportsRemoteSignedURLs(stor) {
 		zero := int64(0)
 		signed, err := stor.GenerateSignedURL(ctx, seg.ObjectPath, storage.SignedURLOptions{
 			Method:             http.MethodPut,
@@ -960,11 +960,12 @@ func (s *Server) buildTrajectoryUploadInstruction(
 				ExpiresAt: exp.UTC().Format(time.RFC3339),
 			}, nil
 		}
-		// Fallback for GCS without signBlob (e.g. Workload Identity without
-		// iam.serviceAccounts.signBlob): route through the Hub-proxied PUT
-		// endpoint, which enforces IfGenerationMatch=0 on GCS directly.
-		slog.WarnContext(ctx, "trajectory segment prepare: GCS signed URL unavailable; falling back to Hub-proxied PUT",
-			"agent_id", seg.AgentID, "segment_id", seg.ID, "error", err)
+		// Fallback when signed PUT URLs cannot be minted (e.g. GCS Workload
+		// Identity without iam.serviceAccounts.signBlob or missing S3 signing
+		// credentials): route through the Hub-proxied PUT endpoint, which
+		// enforces IfGenerationMatch=0 on object storage directly.
+		slog.WarnContext(ctx, "trajectory segment prepare: object storage signed URL unavailable; falling back to Hub-proxied PUT",
+			"provider", stor.Provider(), "agent_id", seg.AgentID, "segment_id", seg.ID, "error", err)
 	}
 
 	sigQuery, err := s.signTrajectoryUploadURL(seg.AgentID, seg.ID, seg.CompressedSize, seg.CompressedSHA256, expiresAt)

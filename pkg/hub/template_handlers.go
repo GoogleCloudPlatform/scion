@@ -601,7 +601,7 @@ func (s *Server) createTemplateV2(w http.ResponseWriter, r *http.Request) {
 	stor := s.GetStorage()
 	if stor != nil {
 		template.StorageBucket = stor.Bucket()
-		template.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+		template.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 	}
 
 	// Refuse overwriting an app-managed template slug in the same project.
@@ -1385,7 +1385,7 @@ func (s *Server) handleTemplateClone(w http.ResponseWriter, r *http.Request, id 
 	stor := s.GetStorage()
 	if stor != nil {
 		clone.StorageBucket = stor.Bucket()
-		clone.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+		clone.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 	}
 
 	// Create the clone through the commit path, which copies the files and

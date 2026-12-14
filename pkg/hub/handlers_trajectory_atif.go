@@ -939,7 +939,7 @@ func (s *Server) buildTrajectoryATIFDownloadURL(
 	expiresAt := now.Add(ttl)
 	disposition := fmt.Sprintf("attachment; filename=%q", basename)
 
-	if !forceHubProxy && stor.Provider() == storage.ProviderGCS {
+	if !forceHubProxy && storage.SupportsRemoteSignedURLs(stor) {
 		signed, err := stor.GenerateSignedURL(ctx, objectPath, storage.SignedURLOptions{
 			Method:                     http.MethodGet,
 			Expires:                    ttl,
@@ -953,8 +953,8 @@ func (s *Server) buildTrajectoryATIFDownloadURL(
 			}
 			return signed.URL, exp, nil
 		}
-		slog.WarnContext(ctx, "trajectory ATIF download: GCS signed GET unavailable; falling back to Hub-proxied HMAC URL",
-			"agent_id", agentID, "run_id", runID, "session_id", sessionID, "error", err)
+		slog.WarnContext(ctx, "trajectory ATIF download: object storage signed GET unavailable; falling back to Hub-proxied HMAC URL",
+			"provider", stor.Provider(), "agent_id", agentID, "run_id", runID, "session_id", sessionID, "error", err)
 	}
 
 	sigQuery, err := s.signTrajectoryDownloadURL(agentID, atifDownloadHMACTarget(runID, sessionID), trajectoryDownloadKindATIF, objectPath, expiresAt)

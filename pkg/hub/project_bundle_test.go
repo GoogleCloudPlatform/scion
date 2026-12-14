@@ -100,7 +100,7 @@ func seedProjectWithTemplate(t *testing.T, srv *Server, s store.Store, projectSl
 	storagePath := srv.templateBlobStoragePath(tmpl)
 	tmpl.StoragePath = storagePath
 	tmpl.StorageBucket = stor.Bucket()
-	tmpl.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+	tmpl.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 
 	var manifest []store.TemplateFile
 	written := make(map[string]bool)
@@ -883,7 +883,7 @@ func seedHarnessConfigOnProject(t *testing.T, srv *Server, projectID, slug strin
 	storagePath := srv.harnessConfigBlobStoragePath(hc)
 	hc.StoragePath = storagePath
 	hc.StorageBucket = stor.Bucket()
-	hc.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+	hc.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 
 	var manifest []store.TemplateFile
 	written := make(map[string]bool)
@@ -934,7 +934,7 @@ func seedSkillOnProject(t *testing.T, srv *Server, s store.Store, projectID, slu
 			CreatedBy:     DevUserID,
 			StoragePath:   storagePath,
 			StorageBucket: stor.Bucket(),
-			StorageURI:    storage.StorageURIForPath(stor.Bucket(), storagePath),
+			StorageURI:    storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath),
 		}
 		require.NoError(t, s.CreateSkill(ctx, sk))
 	} else {

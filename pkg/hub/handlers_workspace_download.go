@@ -117,7 +117,7 @@ func (s *Server) handleWorkspaceDownload(w http.ResponseWriter, r *http.Request,
 	}
 
 	stor := s.GetStorage()
-	if stor == nil || stor.Provider() != storage.ProviderGCS {
+	if !storage.SupportsRemoteSignedURLs(stor) {
 		writeError(w, http.StatusConflict, ErrCodeWorkspaceDownloadUnsupported, workspaceDownloadUnsupportedMessage, nil)
 		return
 	}

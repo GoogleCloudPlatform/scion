@@ -226,7 +226,7 @@ func (s *Server) migrateResourceKind(ctx context.Context, kind storage.ResourceK
 		}
 
 		namespacedPath := storage.ResourceStoragePath(hubID, res.kind, res.scope, res.scopeID, res.slug)
-		namespacedURI := storage.ResourceStorageURI(hubID, stor.Bucket(), res.kind, res.scope, res.scopeID, res.slug)
+		namespacedURI := storage.ResourceStorageURI(storageProviderOf(stor), hubID, stor.Bucket(), res.kind, res.scope, res.scopeID, res.slug)
 
 		if dryRun {
 			fileCount := s.countStorageObjects(ctx, stor, res.storagePath)

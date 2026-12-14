@@ -190,7 +190,7 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request, a
 	stor := s.GetStorage()
 	storageURI := ""
 	if stor != nil {
-		storageURI = storage.WorkspaceStorageURI(s.HubID(), stor.Bucket(), agent.ProjectID, agentID)
+		storageURI = storage.WorkspaceStorageURI(stor.Provider(), s.HubID(), stor.Bucket(), agent.ProjectID, agentID)
 	}
 
 	// TODO: Fetch last sync info from storage metadata
@@ -861,12 +861,12 @@ func (e *brokerError) Error() string {
 }
 
 // workspaceDownloadBucket returns the bucket a broker should download a
-// workspace upload in stor from, or "" when stor is not GCS: a broker
-// cannot read the hub's local storage, so it is then left to the broker's
-// own bucket setting and its explicit refusal when it has none
-// (ptone/scion#3422).
+// workspace upload in stor from, or "" when stor does not support remote
+// signed URLs: a broker cannot read the hub's local storage, so it is then
+// left to the broker's own bucket setting and its explicit refusal when it has
+// none (ptone/scion#3422).
 func workspaceDownloadBucket(stor storage.Storage) string {
-	if stor == nil || stor.Provider() != storage.ProviderGCS {
+	if !storage.SupportsRemoteSignedURLs(stor) {
 		return ""
 	}
 	return stor.Bucket()

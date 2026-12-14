@@ -516,7 +516,7 @@ func (s *Server) commitTemplateFiles(ctx context.Context, tmpl *store.Template, 
 			bucket = stor.Bucket()
 		}
 		tmpl.StorageBucket = bucket
-		tmpl.StorageURI = storage.StorageURIForPath(bucket, base)
+		tmpl.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), bucket, base)
 	}
 	if opts.create {
 		err = s.store.CreateTemplate(ctx, tmpl)

@@ -1223,7 +1223,7 @@ func (s *Server) upgradeProjectHarnessConfigs(
 			storagePath := s.harnessConfigBlobStoragePath(target)
 			target.StoragePath = storagePath
 			target.StorageBucket = stor.Bucket()
-			target.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+			target.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 		}
 
 		prefix := phc.Entry.Path + "/"
@@ -1345,7 +1345,7 @@ func (s *Server) upgradeProjectTemplates(
 			storagePath := s.templateBlobStoragePath(target)
 			target.StoragePath = storagePath
 			target.StorageBucket = stor.Bucket()
-			target.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+			target.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 		}
 
 		prefix := pt.Entry.Path + "/"
@@ -1460,7 +1460,7 @@ func (s *Server) upgradeProjectSkills(
 				UpdatedBy:     callerID,
 				StoragePath:   storagePath,
 				StorageBucket: stor.Bucket(),
-				StorageURI:    storage.StorageURIForPath(stor.Bucket(), storagePath),
+				StorageURI:    storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath),
 				ManagedBy:     store.ManagedByApp,
 			}
 			if err := s.store.CreateSkill(ctx, skill); err != nil {

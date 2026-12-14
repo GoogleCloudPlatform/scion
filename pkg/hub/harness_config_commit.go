@@ -434,7 +434,7 @@ func (s *Server) commitHarnessConfigFiles(ctx context.Context, hc *store.Harness
 			bucket = stor.Bucket()
 		}
 		hc.StorageBucket = bucket
-		hc.StorageURI = storage.StorageURIForPath(bucket, base)
+		hc.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), bucket, base)
 	}
 	if opts.create {
 		err = s.store.CreateHarnessConfig(ctx, hc)

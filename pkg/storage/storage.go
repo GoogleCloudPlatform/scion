@@ -353,8 +353,8 @@ func ResourceRootPaths(hubID string, kind ResourceKind) []string {
 }
 
 // ResourceStorageURI returns the full bucket URI for a file-based resource.
-func ResourceStorageURI(hubID, bucket string, kind ResourceKind, scope, scopeID, slug string) string {
-	return StorageURIForPath(bucket, ResourceStoragePath(hubID, kind, scope, scopeID, slug))
+func ResourceStorageURI(provider Provider, hubID, bucket string, kind ResourceKind, scope, scopeID, slug string) string {
+	return StorageURIForPath(provider, bucket, ResourceStoragePath(hubID, kind, scope, scopeID, slug))
 }
 
 // StorageURIForPath returns the full bucket URI for an already-computed
@@ -363,8 +363,8 @@ func ResourceStorageURI(hubID, bucket string, kind ResourceKind, scope, scopeID,
 // as (hubID, kind, scope, scopeID, slug) should use ResourceStorageURI (or
 // one of its per-kind wrappers) instead, so the URI format stays defined in
 // this one place either way.
-func StorageURIForPath(bucket, path string) string {
-	return "gs://" + bucket + "/" + strings.TrimRight(path, "/") + "/"
+func StorageURIForPath(provider Provider, bucket, path string) string {
+	return URIScheme(provider) + "://" + bucket + "/" + strings.TrimRight(path, "/") + "/"
 }
 
 // TemplateStoragePath returns the storage path for a template.
@@ -374,8 +374,8 @@ func TemplateStoragePath(hubID, scope, scopeID, templateSlug string) string {
 }
 
 // TemplateStorageURI returns the full storage URI for a template.
-func TemplateStorageURI(hubID, bucket, scope, scopeID, templateSlug string) string {
-	return ResourceStorageURI(hubID, bucket, ResourceKindTemplate, scope, scopeID, templateSlug)
+func TemplateStorageURI(provider Provider, hubID, bucket, scope, scopeID, templateSlug string) string {
+	return ResourceStorageURI(provider, hubID, bucket, ResourceKindTemplate, scope, scopeID, templateSlug)
 }
 
 // SkillStoragePath returns the storage path for a skill.
@@ -385,8 +385,8 @@ func SkillStoragePath(hubID, scope, scopeID, slug string) string {
 }
 
 // SkillStorageURI returns the full storage URI for a skill.
-func SkillStorageURI(hubID, bucket, scope, scopeID, slug string) string {
-	return ResourceStorageURI(hubID, bucket, ResourceKindSkill, scope, scopeID, slug)
+func SkillStorageURI(provider Provider, hubID, bucket, scope, scopeID, slug string) string {
+	return ResourceStorageURI(provider, hubID, bucket, ResourceKindSkill, scope, scopeID, slug)
 }
 
 // HarnessConfigStoragePath returns the storage path for a harness config.
@@ -396,8 +396,8 @@ func HarnessConfigStoragePath(hubID, scope, scopeID, slug string) string {
 }
 
 // HarnessConfigStorageURI returns the full storage URI for a harness config.
-func HarnessConfigStorageURI(hubID, bucket, scope, scopeID, slug string) string {
-	return ResourceStorageURI(hubID, bucket, ResourceKindHarnessConfig, scope, scopeID, slug)
+func HarnessConfigStorageURI(provider Provider, hubID, bucket, scope, scopeID, slug string) string {
+	return ResourceStorageURI(provider, hubID, bucket, ResourceKindHarnessConfig, scope, scopeID, slug)
 }
 
 // WorkspaceStoragePath returns the storage path for an agent's workspace.
@@ -407,9 +407,9 @@ func WorkspaceStoragePath(hubID, projectID, agentID string) string {
 }
 
 // WorkspaceStorageURI returns the full storage URI for an agent's workspace.
-func WorkspaceStorageURI(hubID, bucket, projectID, agentID string) string {
+func WorkspaceStorageURI(provider Provider, hubID, bucket, projectID, agentID string) string {
 	path := WorkspaceStoragePath(hubID, projectID, agentID)
-	return "gs://" + bucket + "/" + path + "/"
+	return URIScheme(provider) + "://" + bucket + "/" + path + "/"
 }
 
 // Move-bundle root names under a reincarnation's staging prefix.

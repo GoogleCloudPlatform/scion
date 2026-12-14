@@ -184,6 +184,28 @@ func TestWorkspaceDownloadBucket(t *testing.T) {
 	gcs := newMockStorage("hub-bucket")
 	gcs.provider = storage.ProviderGCS
 	require.Equal(t, "hub-bucket", workspaceDownloadBucket(gcs))
-	require.Empty(t, workspaceDownloadBucket(newMockStorage("local-bucket")), "local storage is not downloadable by a broker")
+	require.True(t, isMoveBundleStorageSupported(gcs))
+	require.Equal(t, storage.ProviderGCS, storageProviderOf(gcs))
+
+	s3 := newMockStorage("s3-bucket")
+	s3.provider = storage.ProviderS3
+	require.Equal(t, "s3-bucket", workspaceDownloadBucket(s3))
+	require.True(t, isMoveBundleStorageSupported(s3))
+	require.Equal(t, storage.ProviderS3, storageProviderOf(s3))
+
+	local := newMockStorage("local-bucket")
+	require.Empty(t, workspaceDownloadBucket(local), "local storage is not downloadable by a broker")
+	require.False(t, isMoveBundleStorageSupported(local))
+	require.Equal(t, storage.ProviderLocal, storageProviderOf(local))
+
 	require.Empty(t, workspaceDownloadBucket(nil))
+	require.False(t, isMoveBundleStorageSupported(nil))
+	require.Equal(t, storage.ProviderLocal, storageProviderOf(nil))
+
+	d := &HTTPAgentDispatcher{}
+	require.False(t, d.workspaceStorageSupportsSignedURLs())
+	d.SetWorkspaceStorage(func() storage.Storage { return s3 })
+	require.True(t, d.workspaceStorageSupportsSignedURLs())
+	d.SetWorkspaceStorage(func() storage.Storage { return local })
+	require.False(t, d.workspaceStorageSupportsSignedURLs())
 }
