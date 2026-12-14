@@ -150,6 +150,9 @@ When a `dispatch_agent` trigger creates you:
   scion trigger render <trigger-id-or-name> --event <event-id>
   ```
 
+- **Dry-run simulate triggers:** evaluate rules against a stored event (`--event <id>`) or synthetic webhook payload (`--endpoint <id|name>`, optional `--sample`, `--payload-file`, `--type`, `--subject`, repeatable `--trigger`) with no side effects using `scion trigger simulate`.
+- **Send a live test webhook:** send a real signed delivery marked `test=true` (shown with a `TEST` badge in events and history, counting toward rate limits and deduplication) through an active endpoint you can send to with `scion trigger webhook test-send <endpoint-id-or-name> --yes` (pass `--yes` in non-interactive sessions or with `--payload-file -`).
+
 - **`exec` actions and `SCION_TRIGGER_CONTEXT`:** if a command runs inside your
   container from an `exec` trigger, `SCION_TRIGGER_CONTEXT` contains untrusted,
   sender-influenced JSON. Always parse it with `jq` or a JSON parser—never
