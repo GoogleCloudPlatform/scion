@@ -2453,7 +2453,8 @@ func TestHTTPAgentDispatcher_DispatchAgentStart_AppliesBrokerResponse(t *testing
 	mockClient := &mockRuntimeBrokerClient{
 		startReturnResp: &RemoteAgentResponse{
 			Agent: &RemoteAgentInfo{
-				ID:              "container-abc",
+				ID:              tid("agent-1"),
+				ContainerID:     "container-abc",
 				Name:            "test-agent",
 				Phase:           string(state.PhaseRunning),
 				ContainerStatus: "Up 10 seconds",
@@ -2494,6 +2495,65 @@ func TestHTTPAgentDispatcher_DispatchAgentStart_AppliesBrokerResponse(t *testing
 	if agent.RuntimeState != "container:container-abc" {
 		t.Errorf("expected runtimeState 'container:container-abc', got '%s'", agent.RuntimeState)
 	}
+}
+
+func TestApplyBrokerResponse_RuntimeStateUsesContainerID(t *testing.T) {
+	ctx := context.Background()
+	d := &HTTPAgentDispatcher{log: slog.Default()}
+
+	t.Run("with_broker_runtime_state", func(t *testing.T) {
+		a := &store.Agent{ID: "agent-uuid-1", Name: "a1"}
+		d.applyBrokerResponse(ctx, a, &RemoteAgentResponse{
+			Agent: &RemoteAgentInfo{
+				ID:           "agent-uuid-1",
+				ContainerID:  "ctr-real-1",
+				RuntimeState: "home_persistent=true",
+			},
+		})
+		if a.RuntimeState != "container:ctr-real-1;home_persistent=true" {
+			t.Errorf("expected RuntimeState %q, got %q", "container:ctr-real-1;home_persistent=true", a.RuntimeState)
+		}
+	})
+
+	t.Run("without_broker_runtime_state", func(t *testing.T) {
+		a := &store.Agent{ID: "agent-uuid-2", Name: "a2"}
+		d.applyBrokerResponse(ctx, a, &RemoteAgentResponse{
+			Agent: &RemoteAgentInfo{
+				ID:          "agent-uuid-2",
+				ContainerID: "ctr-real-2",
+			},
+		})
+		if a.RuntimeState != "container:ctr-real-2" {
+			t.Errorf("expected RuntimeState %q, got %q", "container:ctr-real-2", a.RuntimeState)
+		}
+	})
+
+	t.Run("empty_container_id_with_runtime_state", func(t *testing.T) {
+		a := &store.Agent{ID: "agent-uuid-3", Name: "a3"}
+		d.applyBrokerResponse(ctx, a, &RemoteAgentResponse{
+			Agent: &RemoteAgentInfo{
+				ID:           "agent-uuid-3",
+				ContainerID:  "",
+				RuntimeState: "home_persistent=false",
+			},
+		})
+		if a.RuntimeState != "home_persistent=false" {
+			t.Errorf("expected RuntimeState %q, got %q", "home_persistent=false", a.RuntimeState)
+		}
+	})
+
+	t.Run("empty_container_id_without_runtime_state", func(t *testing.T) {
+		a := &store.Agent{ID: "agent-uuid-4", Name: "a4"}
+		d.applyBrokerResponse(ctx, a, &RemoteAgentResponse{
+			Agent: &RemoteAgentInfo{
+				ID:          "agent-uuid-4",
+				ContainerID: "",
+			},
+		})
+		if a.RuntimeState != "" {
+			t.Errorf("expected empty RuntimeState, got %q", a.RuntimeState)
+		}
+	})
 }
 
 func TestHTTPAgentDispatcher_DispatchAgentCreate_PropagatesGitClone(t *testing.T) {

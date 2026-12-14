@@ -850,7 +850,8 @@ func TestExecContainer_HomePersistent(t *testing.T) {
 	a := &store.Agent{ID: ephemeralAgent.ID, Name: ephemeralAgent.Name}
 	d.applyBrokerResponse(ctx, a, &RemoteAgentResponse{
 		Agent: &RemoteAgentInfo{
-			ID:           "ctr-99",
+			ID:           ephemeralAgent.ID,
+			ContainerID:  "ctr-99",
 			RuntimeState: "home_persistent=false",
 		},
 	})
@@ -903,7 +904,7 @@ func TestAgentLaunchReport_SucceededRecordsHomePersistentRuntimeState(t *testing
 		a, launchID := newLaunchingAgent("lr-hp-ok", "")
 		rec := postLaunchReport(t, srv, "broker-1", a.ID, "broker-1", AgentLaunchReport{
 			LaunchID: launchID, InstanceID: "i1", State: "succeeded",
-			Agent: &RemoteAgentInfo{ID: "ctr-async-1", RuntimeState: "home_persistent=false"},
+			Agent: &RemoteAgentInfo{ID: a.ID, ContainerID: "ctr-async-1", RuntimeState: "home_persistent=false"},
 		})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		got, err := s.GetAgent(ctx, a.ID)
@@ -911,12 +912,24 @@ func TestAgentLaunchReport_SucceededRecordsHomePersistentRuntimeState(t *testing
 		assert.Equal(t, "container:ctr-async-1;home_persistent=false", got.RuntimeState)
 	})
 
+	t.Run("empty_container_id_omits_container_prefix", func(t *testing.T) {
+		a, launchID := newLaunchingAgent("lr-hp-no-cid", "")
+		rec := postLaunchReport(t, srv, "broker-1", a.ID, "broker-1", AgentLaunchReport{
+			LaunchID: launchID, InstanceID: "i1", State: "succeeded",
+			Agent: &RemoteAgentInfo{ID: a.ID, ContainerID: "", RuntimeState: "home_persistent=true"},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "home_persistent=true", got.RuntimeState)
+	})
+
 	t.Run("oversized_runtime_state_leaves_stored_unchanged", func(t *testing.T) {
 		a, launchID := newLaunchingAgent("lr-hp-big", "container:prior;home_persistent=true")
 		oversized := "home_persistent=false;" + string(bytes.Repeat([]byte("a"), maxBrokerRuntimeStateBytes))
 		rec := postLaunchReport(t, srv, "broker-1", a.ID, "broker-1", AgentLaunchReport{
 			LaunchID: launchID, InstanceID: "i1", State: "succeeded",
-			Agent: &RemoteAgentInfo{ID: "ctr-async-2", RuntimeState: oversized},
+			Agent: &RemoteAgentInfo{ID: a.ID, ContainerID: "ctr-async-2", RuntimeState: oversized},
 		})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		got, err := s.GetAgent(ctx, a.ID)
@@ -928,7 +941,7 @@ func TestAgentLaunchReport_SucceededRecordsHomePersistentRuntimeState(t *testing
 		a, launchID := newLaunchingAgent("lr-hp-ctrl", "container:prior;home_persistent=true")
 		rec := postLaunchReport(t, srv, "broker-1", a.ID, "broker-1", AgentLaunchReport{
 			LaunchID: launchID, InstanceID: "i1", State: "succeeded",
-			Agent: &RemoteAgentInfo{ID: "ctr-async-3", RuntimeState: "home_persistent=false\ninjected"},
+			Agent: &RemoteAgentInfo{ID: a.ID, ContainerID: "ctr-async-3", RuntimeState: "home_persistent=false\ninjected"},
 		})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		got, err := s.GetAgent(ctx, a.ID)
