@@ -83,17 +83,6 @@ func inboxReviewsErrorCategory(ctx context.Context, err error) InboxCategory {
 }
 
 func (s *Server) inboxReviewsCategory(ctx context.Context, v inboxViewer, previews int, _ string) InboxCategory {
-	if !s.artifactsConfig().Enabled {
-		return InboxCategory{
-			State:             InboxStateDisabled,
-			Count:             0,
-			Capped:            false,
-			CountsTowardTotal: false,
-			Href:              inboxReviewsHref,
-			Previews:          []any{},
-		}
-	}
-
 	if !requestCredentialBindsIdentity(ctx) {
 		return InboxCategory{
 			State:             InboxStateUnavailable,

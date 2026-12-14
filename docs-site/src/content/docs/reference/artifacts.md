@@ -3,10 +3,6 @@ title: Artifacts
 description: The scion artifact command and the /api/v1/artifacts routes for publishing files with stable references.
 ---
 
-:::caution[Experimental]
-Artifacts are enabled by default on the Hub. When the hub's `artifacts` operational settings section is disabled (`artifacts.enabled: false`), every `/api/v1/artifacts` route answers `404`. An admin can configure `artifacts` operational settings under **Admin → Operations Settings → Artifacts**.
-:::
-
 An **artifact** is a published file or folder (a *bundle*) with a stable reference, `scion://artifact/<id>`, that works from any runtime broker, in any project the reader can access, and in the web UI. The hub stores the bytes, so a reader never needs access to the publisher's filesystem or shared directories.
 
 This page covers what is available today: publishing files and folders, versions, fetching, reviews, the web pages, artifact references in messages, share links, grants, expiry and deletion.

@@ -42,13 +42,12 @@ func TestServerConfigDB_ArtifactsRoundTripAndMerge(t *testing.T) {
 	// (2) PUT sets initial overrides and hot-reloads ops.Artifacts() immediately.
 	putRR := httptest.NewRecorder()
 	srv.handlePutServerConfigDB(putRR, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
-		`{"artifacts":{"default_retention_days":30,"gc_grace_hours":48,"enabled":false},"expected_revisions":{"artifacts":0}}`), ops)
+		`{"artifacts":{"default_retention_days":30,"gc_grace_hours":48},"expected_revisions":{"artifacts":0}}`), ops)
 	require.Equal(t, http.StatusOK, putRR.Code, putRR.Body.String())
 
 	live := ops.Artifacts()
 	assert.Equal(t, 30, live.DefaultRetentionDays)
 	assert.Equal(t, 48, live.GCGraceHours)
-	assert.False(t, live.Enabled)
 
 	getRR = httptest.NewRecorder()
 	srv.handleGetServerConfigDB(getRR, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""), ops)
@@ -60,8 +59,6 @@ func TestServerConfigDB_ArtifactsRoundTripAndMerge(t *testing.T) {
 	assert.Equal(t, 30, *getResp.Artifacts.DefaultRetentionDays)
 	require.NotNil(t, getResp.Artifacts.GCGraceHours)
 	assert.Equal(t, 48, *getResp.Artifacts.GCGraceHours)
-	require.NotNil(t, getResp.Artifacts.Enabled)
-	assert.False(t, *getResp.Artifacts.Enabled)
 	assert.Nil(t, getResp.Artifacts.MaxFiles)
 	assert.Equal(t, "db", getResp.SectionMeta["artifacts"].Source)
 	rev1 := getResp.SectionMeta["artifacts"].Revision
@@ -76,7 +73,6 @@ func TestServerConfigDB_ArtifactsRoundTripAndMerge(t *testing.T) {
 	live = ops.Artifacts()
 	assert.Equal(t, 30, live.DefaultRetentionDays)
 	assert.Equal(t, 48, live.GCGraceHours)
-	assert.False(t, live.Enabled)
 	assert.Equal(t, 50, live.MaxFiles)
 	assert.Equal(t, 24, live.LinkDefaultTTLHours)
 
@@ -199,6 +195,11 @@ func TestServerConfigDB_ArtifactsValidation(t *testing.T) {
 			body:     `{"artifacts":{"default_retention_days":30,"bogus":1}}`,
 			wantCode: "unpersisted_keys_rejected",
 		},
+		{
+			name:     "retired enabled key rejected",
+			body:     `{"artifacts":{"enabled":false}}`,
+			wantCode: "unpersisted_keys_rejected",
+		},
 	}
 
 	for _, tc := range invalidCases {
@@ -229,7 +230,7 @@ func TestServerConfigDB_ArtifactsTokenAndWorkstationClassification(t *testing.T)
 	assert.Empty(t, tokenRefusedServerConfigKeys([]byte(`{"artifacts":null}`)))
 
 	// Hosted bootstrap check must not classify artifacts as Layer-0 or unclassified.
-	l0, u, err := srv.hostedBootstrapChanges(context.Background(), ops, []byte(`{"artifacts":{"default_retention_days":14,"enabled":false}}`))
+	l0, u, err := srv.hostedBootstrapChanges(context.Background(), ops, []byte(`{"artifacts":{"default_retention_days":14}}`))
 	require.NoError(t, err)
 	assert.Empty(t, l0)
 	assert.Empty(t, u)
@@ -237,4 +238,26 @@ func TestServerConfigDB_ArtifactsTokenAndWorkstationClassification(t *testing.T)
 	// Workstation file routing must keep artifacts in DB, never settings.yaml.
 	assert.False(t, isWorkstationFileLeaf([]string{"artifacts", "default_retention_days"}))
 	assert.False(t, isWorkstationFileLeaf([]string{"artifacts"}))
+}
+
+func TestServerConfigDB_ArtifactsLegacyEnabledIgnoredAndPruned(t *testing.T) {
+	srv, fakeStore, ops := newTestDBServer(t)
+	fakeStore.seed("artifacts", json.RawMessage(`{"enabled":false,"max_files":50}`))
+	_, err := ops.Refresh(context.Background())
+	require.NoError(t, err)
+
+	// Legacy enabled=false is ignored; sibling fields are preserved.
+	assert.Equal(t, 50, ops.Artifacts().MaxFiles)
+
+	// Saving another artifacts field succeeds and prunes the retired enabled key.
+	putRR := httptest.NewRecorder()
+	srv.handlePutServerConfigDB(putRR, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+		`{"artifacts":{"default_retention_days":14},"expected_revisions":{"artifacts":1}}`), ops)
+	require.Equal(t, http.StatusOK, putRR.Code, putRR.Body.String())
+
+	row, err := fakeStore.GetHubSetting(context.Background(), "artifacts")
+	require.NoError(t, err)
+	assert.NotContains(t, string(row.Value), `"enabled"`)
+	assert.Equal(t, 50, ops.Artifacts().MaxFiles)
+	assert.Equal(t, 14, ops.Artifacts().DefaultRetentionDays)
 }

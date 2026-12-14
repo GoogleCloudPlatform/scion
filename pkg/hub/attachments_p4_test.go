@@ -108,21 +108,6 @@ func TestAttachmentArtifacts_DefaultOnWhereverReady(t *testing.T) {
 	assert.True(t, f.srv.experimentEnabled(name))
 }
 
-// TestAttachmentArtifacts_DefaultOffWhenSectionDisabled: with the artifacts
-// settings section off the service is not ready, so uploads do not go to the
-// artifact service even though hub.attachment_artifacts defaults on.
-func TestAttachmentArtifacts_DefaultOffWhenSectionDisabled(t *testing.T) {
-	srv, _ := testServer(t)
-	srv.SetHubID("ready-hub")
-	installLocalArtifactService(t, srv)
-	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
-	require.False(t, srv.attachmentArtifactsReady())
-	exp, _ := srv.experimentRegistry().Lookup(experiments.AttachmentArtifacts)
-	assert.True(t, srv.experimentEnabled(experiments.AttachmentArtifacts))
-	assert.True(t, srv.experimentDefault(exp))
-	assert.False(t, srv.attachmentUploadsToArtifacts(context.Background()))
-}
-
 // installLocalArtifactService installs an artifact store and local blob
 // storage on srv, as a workstation hub runs them, without touching the
 // experiment.

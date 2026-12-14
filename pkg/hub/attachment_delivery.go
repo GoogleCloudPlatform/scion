@@ -575,7 +575,7 @@ func (s *Server) noteMessageAttachments(ctx context.Context, items []store.Messa
 			}
 		}
 	}
-	if len(attIDs) > 0 && s.artifactsConfig().Enabled {
+	if len(attIDs) > 0 {
 		published := svc.PublishedFromAttachments(ctx, attIDs)
 		if len(published) > 0 {
 			for i := range items {

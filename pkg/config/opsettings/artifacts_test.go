@@ -25,7 +25,6 @@ func TestArtifactsResolve_AbsentFieldsTakeDefaults(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 	want := ArtifactsConfig{
-		Enabled:              true,
 		MaxFileBytes:         32 << 20,
 		MaxBundleBytes:       256 << 20,
 		MaxFiles:             200,
@@ -50,8 +49,8 @@ func TestArtifactsResolve_AbsentFieldsTakeDefaults(t *testing.T) {
 
 func TestParseArtifactsDoc(t *testing.T) {
 	malformed := MalformedArtifactsConfig()
-	if malformed.Enabled || malformed.RemoteImagesEnabled || !malformed.Malformed {
-		t.Fatalf("MalformedArtifactsConfig() = %+v, want disabled (remote images too) and malformed", malformed)
+	if malformed.RemoteImagesEnabled || !malformed.Malformed {
+		t.Fatalf("MalformedArtifactsConfig() = %+v, want remote images disabled and malformed", malformed)
 	}
 
 	tests := []struct {
@@ -63,9 +62,18 @@ func TestParseArtifactsDoc(t *testing.T) {
 		{name: "empty object", raw: `{}`, want: DefaultArtifactsConfig()},
 		{
 			name: "every field set",
-			raw:  `{"enabled":false,"max_file_bytes":1024,"max_bundle_bytes":4096,"max_files":3,"default_retention_days":30,"link_default_ttl_hours":24,"link_max_ttl_hours":48,"gc_grace_hours":72,"remote_images_enabled":false,"remote_image_max_count":3,"remote_image_max_bytes":512,"remote_image_fetch_timeout_s":3,"remote_image_total_budget_s":9}`,
-			want: ArtifactsConfig{Enabled: false, MaxFileBytes: 1024, MaxBundleBytes: 4096, MaxFiles: 3, DefaultRetentionDays: 30, LinkDefaultTTLHours: 24, LinkMaxTTLHours: 48, GCGraceHours: 72,
+			raw:  `{"max_file_bytes":1024,"max_bundle_bytes":4096,"max_files":3,"default_retention_days":30,"link_default_ttl_hours":24,"link_max_ttl_hours":48,"gc_grace_hours":72,"remote_images_enabled":false,"remote_image_max_count":3,"remote_image_max_bytes":512,"remote_image_fetch_timeout_s":3,"remote_image_total_budget_s":9}`,
+			want: ArtifactsConfig{MaxFileBytes: 1024, MaxBundleBytes: 4096, MaxFiles: 3, DefaultRetentionDays: 30, LinkDefaultTTLHours: 24, LinkMaxTTLHours: 48, GCGraceHours: 72,
 				RemoteImagesEnabled: false, RemoteImageMaxCount: 3, RemoteImageMaxBytes: 512, RemoteImageFetchTimeoutS: 3, RemoteImageTotalBudgetS: 9},
+		},
+		{
+			name: "legacy enabled false is ignored",
+			raw:  `{"enabled":false,"max_files":10}`,
+			want: func() ArtifactsConfig {
+				c := DefaultArtifactsConfig()
+				c.MaxFiles, c.RemoteImageMaxCount = 10, 10
+				return c
+			}(),
 		},
 		{
 			name: "file limit equal to bundle limit",
@@ -96,10 +104,9 @@ func TestParseArtifactsDoc(t *testing.T) {
 				return c
 			}(),
 		},
-		{name: "invalid JSON", raw: `{"enabled":`, want: malformed, wantErr: true},
+		{name: "invalid JSON", raw: `{"max_files":`, want: malformed, wantErr: true},
 		{name: "not an object", raw: `[1,2]`, want: malformed, wantErr: true},
 		{name: "wrong type", raw: `{"max_files":"many"}`, want: malformed, wantErr: true},
-		{name: "enabled wrong type", raw: `{"enabled":"yes"}`, want: malformed, wantErr: true},
 		{name: "zero file limit", raw: `{"max_file_bytes":0}`, want: malformed, wantErr: true},
 		{name: "negative bundle limit", raw: `{"max_bundle_bytes":-1}`, want: malformed, wantErr: true},
 		{name: "zero max files", raw: `{"max_files":0}`, want: malformed, wantErr: true},
@@ -109,7 +116,7 @@ func TestParseArtifactsDoc(t *testing.T) {
 		{name: "file limit above bundle limit", raw: `{"max_file_bytes":2048,"max_bundle_bytes":1024}`, want: malformed, wantErr: true},
 		{name: "default TTL above max TTL", raw: `{"link_default_ttl_hours":800}`, want: malformed, wantErr: true},
 		{name: "remote images enabled wrong type", raw: `{"remote_images_enabled":"yes"}`, want: malformed, wantErr: true},
-		{name: "malformed doc with enabled true stays disabled", raw: `{"enabled":true,"max_files":-5}`, want: malformed, wantErr: true},
+		{name: "malformed doc with legacy enabled stays malformed", raw: `{"enabled":true,"max_files":-5}`, want: malformed, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -127,7 +134,7 @@ func TestParseArtifactsDoc(t *testing.T) {
 func TestArtifactsSchema(t *testing.T) {
 	valid := []string{
 		`{}`,
-		`{"enabled":true,"max_file_bytes":1,"max_bundle_bytes":1,"max_files":1,"default_retention_days":0,"link_default_ttl_hours":1,"link_max_ttl_hours":1}`,
+		`{"max_file_bytes":1,"max_bundle_bytes":1,"max_files":1,"default_retention_days":0,"link_default_ttl_hours":1,"link_max_ttl_hours":1}`,
 	}
 	for _, doc := range valid {
 		if errs := Validate("artifacts", json.RawMessage(doc)); len(errs) != 0 {
@@ -139,6 +146,8 @@ func TestArtifactsSchema(t *testing.T) {
 		`{"max_files":-1}`,
 		`{"default_retention_days":-1}`,
 		`{"link_max_ttl_hours":0}`,
+		`{"enabled":false}`,
+		`{"enabled":true}`,
 		`{"enabled":"yes"}`,
 		`{"remote_image_max_count":0}`,
 		`{"remote_image_max_bytes":0}`,
@@ -169,8 +178,8 @@ func TestParseArtifactsDocRemoteImageValues(t *testing.T) {
 		{"remote budget above the cap", `{"remote_image_total_budget_s":61}`},
 	} {
 		got, err := ParseArtifactsDoc(json.RawMessage(tc.raw))
-		if err != nil || got.Malformed || !got.Enabled {
-			t.Errorf("%s: service disabled: %+v, %v", tc.name, got, err)
+		if err != nil || got.Malformed {
+			t.Errorf("%s: unexpected error or malformed: %+v, %v", tc.name, got, err)
 		}
 		if got.RemoteImagesEnabled || got.RemoteImagesInvalid == "" {
 			t.Errorf("%s: remote images still on: %+v", tc.name, got)
@@ -217,6 +226,26 @@ func TestArtifactsGCGrace(t *testing.T) {
 	for _, raw := range []string{`{"gc_grace_hours": 23}`, `{"gc_grace_hours": 0}`, `{"gc_grace_hours": -5}`} {
 		if c, err := ParseArtifactsDoc([]byte(raw)); err == nil || !c.Malformed {
 			t.Errorf("%s accepted: %+v", raw, c)
+		}
+	}
+}
+
+func TestHasLegacyArtifactsEnabledFalse(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want bool
+	}{
+		{`{"enabled":false}`, true},
+		{`{"enabled":false,"max_files":10}`, true},
+		{`{"enabled":true}`, false},
+		{`{"enabled":null}`, false},
+		{`{"enabled":"false"}`, false},
+		{`{}`, false},
+		{`not json`, false},
+	}
+	for _, tt := range tests {
+		if got := HasLegacyArtifactsEnabledFalse(json.RawMessage(tt.raw)); got != tt.want {
+			t.Errorf("HasLegacyArtifactsEnabledFalse(%s) = %v, want %v", tt.raw, got, tt.want)
 		}
 	}
 }

@@ -393,7 +393,7 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 		"`scion artifact share`, `scion artifact grants`, `scion artifact delete`, and `scion artifact transfer` fail with",
 		`command "scion artifact <subcmd>" is not available in agent mode`,
 		"If its `Scopes:` line lacks `project:artifact:read`, that is the cause",
-		"If `scion artifact` still returns `route not found`, artifacts are disabled on this Hub",
+		"If `scion artifact` still returns `route not found`, this is an older Hub where artifacts are disabled",
 	} {
 		if !strings.Contains(content, want) {
 			t.Errorf("embedded scion-artifacts/SKILL.md does not contain %q", want)

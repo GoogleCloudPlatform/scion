@@ -791,23 +791,6 @@ func agentHasAnyScope(agent AgentIdentity, scopes []string) bool {
 	return false
 }
 
-// artifactsGuard is the artifacts.Guard the hub mounts the artifact service
-// with. The artifacts settings section's enabled switch (false also when the
-// section is malformed) is checked first, per request, so every artifact route
-// (including the share-link route) answers 404 while artifacts are disabled,
-// before any authentication outcome is visible. Then the route goes through
-// the declarative route guard for its routeMetadataTable row.
-func (s *Server) artifactsGuard(pattern string, handler http.Handler) http.Handler {
-	guarded := s.guarded(pattern, handler.ServeHTTP)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.artifactsConfig().Enabled {
-			NotFound(w, "route")
-			return
-		}
-		guarded(w, r)
-	})
-}
-
 // isArtifactViewRequest reports whether r is a read of the artifact view
 // route (artifacts.RouteView); see isArtifactCapabilityRequest.
 func isArtifactViewRequest(r *http.Request) bool {

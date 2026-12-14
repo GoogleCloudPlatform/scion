@@ -300,25 +300,17 @@ func TestUserMeInboxSummary_ReviewsTokenScoping(t *testing.T) {
 }
 
 // TestUserMeInboxSummary_ReviewsDisabledAndError verifies AC4:
-// - artifacts.enabled=false -> reviews state:"disabled", count:0, excluded from total
 // - artifact store missing/failing -> reviews state:"error", HTTP 200, other categories intact
 func TestUserMeInboxSummary_ReviewsDisabledAndError(t *testing.T) {
 	srv, s := testServer(t)
 	setServerExperimentDefault(t, srv, experiments.InboxDashboard, true)
-	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	u := &store.User{
 		ID: tid("rev-ac4-user"), Email: "ac4@test.com", DisplayName: "AC4",
 		Role: store.UserRoleMember, Status: "active", Created: time.Now().UTC(),
 	}
 	require.NoError(t, s.CreateUser(context.Background(), u))
 
-	// Disabled when artifacts.enabled is false.
-	resp := decodeInboxSummary(t, doRequestAsUser(t, srv, u, http.MethodGet, userMeInboxSummaryPath, nil))
-	assert.Equal(t, InboxStateDisabled, resp.Categories[InboxCategoryReviews].State)
-	assert.Equal(t, 0, resp.Categories[InboxCategoryReviews].Count)
-	assert.False(t, resp.Categories[InboxCategoryReviews].CountsTowardTotal)
-
-	// Error isolation when artifacts are enabled but artifact store is not configured.
+	// Error isolation when artifact store is not configured.
 	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.InboxDashboard:        true,
 		experiments.ArtifactsReviewDrafts: false,

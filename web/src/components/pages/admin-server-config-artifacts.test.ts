@@ -31,7 +31,6 @@ type ConfigHost = HTMLElement & {
 };
 
 const ARTIFACT_FIELD_KEYS = [
-  'enabled',
   'default_retention_days',
   'gc_grace_hours',
   'link_default_ttl_hours',
@@ -93,9 +92,8 @@ describe('admin server config Artifacts panel', () => {
     expect(el.shadowRoot!.querySelector('[data-section="artifacts"]')).toBeNull();
   });
 
-  it('renders all 13 artifact settings fields and forward-only retention notice', async () => {
+  it('renders all 12 artifact settings fields and forward-only retention notice', async () => {
     const el = await mount({
-      enabled: true,
       default_retention_days: 30,
       gc_grace_hours: 48,
       link_default_ttl_hours: 24,
@@ -120,6 +118,7 @@ describe('admin server config Artifacts panel', () => {
     for (const key of ARTIFACT_FIELD_KEYS) {
       expect(section!.querySelector(`[data-field="artifacts.${key}"]`)).not.toBeNull();
     }
+    expect(section!.querySelector('[data-field="artifacts.enabled"]')).toBeNull();
 
     const retention = section!.querySelector('[data-field="artifacts.default_retention_days"]')!;
     expect(retention.getAttribute('label')).toBe('Default Retention (days)');
@@ -142,7 +141,7 @@ describe('admin server config Artifacts panel', () => {
       {
         default_retention_days: 30,
         gc_grace_hours: 48,
-        enabled: true,
+        remote_images_enabled: true,
       },
       { artifacts: 5 }
     );
@@ -151,7 +150,7 @@ describe('admin server config Artifacts panel', () => {
       ...el.artifactsSettings,
       default_retention_days: '0',
       gc_grace_hours: '',
-      enabled: 'false',
+      remote_images_enabled: 'false',
       max_files: '100',
     };
 
@@ -162,7 +161,7 @@ describe('admin server config Artifacts panel', () => {
     expect(body.artifacts).toEqual({
       default_retention_days: 0,
       gc_grace_hours: null,
-      enabled: false,
+      remote_images_enabled: false,
       max_files: 100,
     });
     expect(body.expected_revisions).toEqual({ artifacts: 5 });

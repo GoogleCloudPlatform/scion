@@ -160,12 +160,9 @@ func TestArtifactsListMine(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, agentList(tok1), "agent with a narrowed chain")
 
-	// No mine: 400. Settings disabled: 404 like every artifact route.
+	// No mine: 400.
 	rec := userArtifactRequest(t, srv, user, http.MethodGet, "/api/v1/artifacts", nil)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
-	rec = userArtifactRequest(t, srv, user, http.MethodGet, artifactListPath, nil)
-	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 }
 
 // TestArtifactsListUserAccessTokensAreBounded: a user access token lists

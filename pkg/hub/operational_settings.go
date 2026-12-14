@@ -366,6 +366,9 @@ type OperationalSettings struct {
 	// remoteImagesWarnedRev is the artifacts revision whose invalid remote
 	// image setting was last logged.
 	remoteImagesWarnedRev atomic.Int64
+	// legacyArtifactsEnabledWarnedRev is the artifacts revision whose retired
+	// enabled=false override was last logged.
+	legacyArtifactsEnabledWarnedRev atomic.Int64
 
 	// Event publisher for cross-replica propagation: LISTEN/NOTIFY on
 	// postgres, in-process channel on SQLite; nil until SetEventPublisher.
@@ -648,6 +651,11 @@ func (o *OperationalSettings) refresh(ctx context.Context) (changed []string, re
 					"error", err,
 				)
 			}
+		}
+		if row.Section == "artifacts" && !malformed && opsettings.HasLegacyArtifactsEnabledFalse(row.Value) &&
+			o.legacyArtifactsEnabledWarnedRev.Swap(row.Revision) != row.Revision {
+			slog.Warn("artifacts settings: ignoring retired enabled=false override; artifacts are always enabled and the key will be pruned on the next save",
+				"revision", row.Revision)
 		}
 		experimentsOverrides, malformed := experimentsOverridesFor(row.Section, row.Value, malformed)
 		o.cache[row.Section] = sectionState{
@@ -2959,8 +2967,8 @@ func (o *OperationalSettings) validateAgentLimitsCrossSection(section string, do
 
 // Artifacts returns the resolved artifact service settings (the
 // "artifacts" section). It returns opsettings.DefaultArtifactsConfig when
-// the section is absent, and fails closed (opsettings.MalformedArtifactsConfig:
-// service disabled, compiled-default limits) when the stored document is
+// the section is absent, and falls back to opsettings.MalformedArtifactsConfig
+// (compiled-default limits, remote images off) when the stored document is
 // unreadable or holds an invalid value.
 //
 // Hot-reloadable: reads from the DB-backed cache.

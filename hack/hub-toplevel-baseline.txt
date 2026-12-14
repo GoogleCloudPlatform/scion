@@ -120,12 +120,12 @@ pkg/hub/app_upgrade_executor.go | 19
 pkg/hub/applied_config_env_cleanup.go | 0
 pkg/hub/applied_config_explicit_edits.go | 0
 pkg/hub/artifacts_grant_notify.go | 1
-pkg/hub/artifacts_host.go | 8
+pkg/hub/artifacts_host.go | 7
 pkg/hub/artifacts_recipient.go | 0
 pkg/hub/artifacts_review.go | 14
 pkg/hub/artifacts_review_request_notify.go | 1
 pkg/hub/artifacts_review_summary.go | 3
-pkg/hub/artifacts_store.go | 20
+pkg/hub/artifacts_store.go | 19
 pkg/hub/artifacts_subject_user.go | 1
 pkg/hub/artifacts_succession.go | 0
 pkg/hub/artifacts_transfer.go | 7

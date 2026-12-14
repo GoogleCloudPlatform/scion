@@ -173,10 +173,9 @@ func artifactRefsDisabled(dropped int) string {
 }
 
 // artifactRefsActive reports whether messages may carry artifact references
-// on this hub: the artifacts settings section is enabled and an artifact
-// store is installed.
+// on this hub: an artifact store is installed.
 func (s *Server) artifactRefsActive() bool {
-	return s.artifactsConfig().Enabled && s.ArtifactStore() != nil
+	return s.ArtifactStore() != nil
 }
 
 // resolveArtifactRefs resolves refs for the caller of ctx with the artifact

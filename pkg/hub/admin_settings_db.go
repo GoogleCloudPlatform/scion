@@ -4274,6 +4274,14 @@ func mergeArtifactsSectionOnCurrent(ctx context.Context, ops *OperationalSetting
 				// Stored row is malformed; start from empty so an admin save
 				// can overwrite and repair it.
 				base = map[string]json.RawMessage{}
+			} else {
+				// Prune the retired "enabled" key so saving any remaining
+				// artifacts field succeeds against additionalProperties: false.
+				for k := range base {
+					if strings.EqualFold(k, "enabled") {
+						delete(base, k)
+					}
+				}
 			}
 		}
 	case errors.Is(err, store.ErrNotFound):

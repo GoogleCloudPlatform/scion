@@ -81,7 +81,7 @@ func TestUserMeInboxSummary_AuthAndValidation(t *testing.T) {
 	f := newChatFixture(t)
 	setServerExperimentDefault(t, f.srv, experiments.Decisions, false)
 	setInboxDashboardExperiment(t, f.srv, true)
-	f.srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
+	enableArtifactsForTest(t, f.srv)
 	ctx := context.Background()
 
 	memberUser, err := f.s.GetUser(ctx, f.member)
@@ -194,13 +194,16 @@ func TestUserMeInboxSummary_AuthAndValidation(t *testing.T) {
 		_, hasAgentIDs := rawResp.Categories[otherKey]["agentIds"]
 		assert.False(t, hasAgentIDs, "category %s must omit agentIds", otherKey)
 	}
-	for _, disabledKey := range []string{InboxCategoryDecisions, InboxCategoryReviews} {
-		cat := sessResp.Categories[disabledKey]
-		assert.Equal(t, InboxStateDisabled, cat.State, "category %s", disabledKey)
-		assert.Equal(t, 0, cat.Count, "category %s", disabledKey)
-		assert.False(t, cat.CountsTowardTotal, "disabled category %s must not count toward total", disabledKey)
-		assert.Empty(t, cat.Previews, "category %s", disabledKey)
-	}
+	decCat := sessResp.Categories[InboxCategoryDecisions]
+	assert.Equal(t, InboxStateDisabled, decCat.State, "category %s", InboxCategoryDecisions)
+	assert.Equal(t, 0, decCat.Count, "category %s", InboxCategoryDecisions)
+	assert.False(t, decCat.CountsTowardTotal, "disabled category %s must not count toward total", InboxCategoryDecisions)
+	assert.Empty(t, decCat.Previews, "category %s", InboxCategoryDecisions)
+
+	revCat := sessResp.Categories[InboxCategoryReviews]
+	assert.Equal(t, InboxStateOK, revCat.State, "category %s", InboxCategoryReviews)
+	assert.Equal(t, 0, revCat.Count, "category %s", InboxCategoryReviews)
+	assert.Empty(t, revCat.Previews, "category %s", InboxCategoryReviews)
 
 	// 9. Query parameter validation.
 	for _, bad := range []string{
@@ -817,6 +820,7 @@ func TestUserMeInboxSummary_PendingSecretApproveRejectHints(t *testing.T) {
 func TestUserMeInboxSummary_WaitingCategory(t *testing.T) {
 	f := newChatFixture(t)
 	setInboxDashboardExperiment(t, f.srv, true)
+	enableArtifactsForTest(t, f.srv)
 	ctx := context.Background()
 
 	memberUser, err := f.s.GetUser(ctx, f.member)
@@ -1243,6 +1247,7 @@ func TestUserMeInboxSummary_WaitingStatusHints(t *testing.T) {
 func TestUserMeInboxSummary_WaitingSQLScopeWindowNotStarvedByUnreadable(t *testing.T) {
 	f := newChatFixture(t)
 	setInboxDashboardExperiment(t, f.srv, true)
+	enableArtifactsForTest(t, f.srv)
 	ctx := context.Background()
 
 	memberUser, err := f.s.GetUser(ctx, f.member)

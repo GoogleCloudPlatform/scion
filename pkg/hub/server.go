@@ -9503,10 +9503,10 @@ func (s *Server) registerRoutes() {
 	// the route-authz manifest lint read registrations from this file;
 	// TestArtifactRoutesMatchService pins them to artifacts.RoutePatterns().
 	artifactsHandler := s.artifactsHandler()
-	s.mux.Handle("/api/v1/artifacts", s.artifactsGuard("/api/v1/artifacts", artifactsHandler))
-	s.mux.Handle("/api/v1/artifacts/", s.artifactsGuard("/api/v1/artifacts/", artifactsHandler))
-	s.mux.Handle("/api/v1/artifacts/shared/", s.artifactsGuard("/api/v1/artifacts/shared/", artifactsHandler))
-	s.mux.Handle("/api/v1/artifacts/view/", s.artifactsGuard("/api/v1/artifacts/view/", artifactsHandler))
+	s.mux.HandleFunc("/api/v1/artifacts", s.guarded("/api/v1/artifacts", artifactsHandler.ServeHTTP))
+	s.mux.HandleFunc("/api/v1/artifacts/", s.guarded("/api/v1/artifacts/", artifactsHandler.ServeHTTP))
+	s.mux.HandleFunc("/api/v1/artifacts/shared/", s.guarded("/api/v1/artifacts/shared/", artifactsHandler.ServeHTTP))
+	s.mux.HandleFunc("/api/v1/artifacts/view/", s.guarded("/api/v1/artifacts/view/", artifactsHandler.ServeHTTP))
 	// Page view of an agent's exposed port (hub.port_view experiment,
 	// checked per request in the handler).
 	s.mux.HandleFunc("/api/v1/portview/", s.guarded("/api/v1/portview/", s.handlePortView))

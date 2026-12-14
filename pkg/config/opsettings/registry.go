@@ -767,7 +767,7 @@ func compileSchemas() {
 		// expressible here: writes are refused by validateCrossField, and a
 		// stored document that breaks them is handled by Resolve (an invalid
 		// remote image value turns remote images off; any other invalid
-		// value disables the service).
+		// value falls back to compiled defaults with remote images off).
 		// profiling schema is hand-written -- it is runtime/API-owned state
 		// with no $defs in settings-v1.schema.json (like messaging).
 		"profiling": {
@@ -795,7 +795,6 @@ func compileSchemas() {
 		"artifacts": {
 			"type": "object",
 			"properties": map[string]interface{}{
-				"enabled":                      map[string]interface{}{"type": "boolean"},
 				"max_file_bytes":               map[string]interface{}{"type": "integer", "minimum": 1},
 				"max_bundle_bytes":             map[string]interface{}{"type": "integer", "minimum": 1},
 				"max_files":                    map[string]interface{}{"type": "integer", "minimum": 1},

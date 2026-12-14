@@ -328,9 +328,6 @@ type FederationSettings struct {
 // compiled default (see the ArtifactsDefault* constants). Read it through
 // Resolve, never field by field, so every reader gets the same validation.
 type ArtifactsSettings struct {
-	// Enabled is the hub's operational switch for the artifact service.
-	// Default true.
-	Enabled *bool `json:"enabled,omitempty"`
 	// MaxFileBytes caps the size of one file in an artifact version.
 	MaxFileBytes *int64 `json:"max_file_bytes,omitempty"`
 	// MaxBundleBytes caps the total size of the files in one version.
@@ -369,7 +366,6 @@ type ArtifactsSettings struct {
 
 // Compiled defaults for ArtifactsSettings.
 const (
-	ArtifactsDefaultEnabled               = true
 	ArtifactsDefaultMaxFileBytes    int64 = 32 << 20  // 32 MiB
 	ArtifactsDefaultMaxBundleBytes  int64 = 256 << 20 // 256 MiB
 	ArtifactsDefaultMaxFiles              = 200
@@ -397,7 +393,6 @@ const (
 // ArtifactsConfig is the resolved artifact service configuration: every
 // field holds its effective value.
 type ArtifactsConfig struct {
-	Enabled              bool
 	MaxFileBytes         int64
 	MaxBundleBytes       int64
 	MaxFiles             int
@@ -415,7 +410,7 @@ type ArtifactsConfig struct {
 	// invalid; remote images are then off and the rest of the service runs.
 	RemoteImagesInvalid string
 	// Malformed is true when the stored document could not be used. The
-	// service is then disabled and the limits are the compiled defaults.
+	// limits are then the compiled defaults and remote images are off.
 	Malformed bool
 }
 
@@ -423,7 +418,6 @@ type ArtifactsConfig struct {
 // section is absent.
 func DefaultArtifactsConfig() ArtifactsConfig {
 	return ArtifactsConfig{
-		Enabled:              ArtifactsDefaultEnabled,
 		MaxFileBytes:         ArtifactsDefaultMaxFileBytes,
 		MaxBundleBytes:       ArtifactsDefaultMaxBundleBytes,
 		MaxFiles:             ArtifactsDefaultMaxFiles,
@@ -440,11 +434,11 @@ func DefaultArtifactsConfig() ArtifactsConfig {
 	}
 }
 
-// MalformedArtifactsConfig returns the fail-closed configuration: the
-// service disabled, the limits at their compiled defaults.
+// MalformedArtifactsConfig returns the fail-safe configuration when the
+// stored document is unreadable or invalid: compiled-default limits, remote
+// images off, and Malformed set.
 func MalformedArtifactsConfig() ArtifactsConfig {
 	c := DefaultArtifactsConfig()
-	c.Enabled = false
 	c.RemoteImagesEnabled = false
 	c.Malformed = true
 	return c
@@ -453,8 +447,8 @@ func MalformedArtifactsConfig() ArtifactsConfig {
 // Resolve applies compiled defaults to omitted fields and validates the
 // result. An invalid service value makes the whole section unusable: it
 // returns MalformedArtifactsConfig and an error naming the problem, so the
-// service fails closed rather than running with a limit nobody set. An
-// invalid remote image value only turns remote images off
+// service falls back to compiled-default limits rather than running with a
+// limit nobody set. An invalid remote image value only turns remote images off
 // (RemoteImagesEnabled false, RemoteImagesInvalid set).
 //
 // Omitted remote image caps default to the smaller of their compiled
@@ -470,9 +464,6 @@ func MalformedArtifactsConfig() ArtifactsConfig {
 // ArtifactsMaxRemoteImageTotalBudgetS.
 func (a ArtifactsSettings) Resolve() (ArtifactsConfig, error) {
 	c := DefaultArtifactsConfig()
-	if a.Enabled != nil {
-		c.Enabled = *a.Enabled
-	}
 	if a.MaxFileBytes != nil {
 		c.MaxFileBytes = *a.MaxFileBytes
 	}
@@ -571,7 +562,8 @@ func (a ArtifactsSettings) Resolve() (ArtifactsConfig, error) {
 
 // ParseArtifactsDoc parses and resolves a stored artifacts document. Bytes
 // that are not valid JSON, do not unmarshal into ArtifactsSettings, or fail
-// Resolve yield MalformedArtifactsConfig and an error.
+// Resolve yield MalformedArtifactsConfig and an error. A legacy "enabled" key
+// from an older hub is ignored.
 func ParseArtifactsDoc(raw json.RawMessage) (ArtifactsConfig, error) {
 	if !json.Valid(raw) {
 		return MalformedArtifactsConfig(), fmt.Errorf("artifacts settings: invalid JSON")
@@ -581,6 +573,18 @@ func ParseArtifactsDoc(raw json.RawMessage) (ArtifactsConfig, error) {
 		return MalformedArtifactsConfig(), fmt.Errorf("artifacts settings: %w", err)
 	}
 	return doc.Resolve()
+}
+
+// HasLegacyArtifactsEnabledFalse reports whether a stored artifacts JSON
+// document carries the retired "enabled" key set to false.
+func HasLegacyArtifactsEnabledFalse(raw json.RawMessage) bool {
+	var legacy struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return false
+	}
+	return legacy.Enabled != nil && !*legacy.Enabled
 }
 
 // ProjectDefaultsSettings holds Layer-1 project creation defaults.

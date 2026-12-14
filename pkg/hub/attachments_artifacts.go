@@ -38,13 +38,9 @@ import (
 // holds no read decision of its own.
 
 // attachmentArtifactsReady reports whether attachments stored as artifacts
-// can be served: the artifacts settings section is enabled and the
-// artifact store and storage are installed.
+// can be served: the artifact store and storage are installed.
 // While it is false, stored attachments answer as unknown ids.
 func (s *Server) attachmentArtifactsReady() bool {
-	if !s.artifactsConfig().Enabled {
-		return false
-	}
 	b := s.artifactBackend()
 	return b.Store != nil && b.Blobs != nil && b.HubID != ""
 }

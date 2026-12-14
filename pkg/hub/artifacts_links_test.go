@@ -125,13 +125,6 @@ func TestArtifactsShareLinkOnRoutes(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, revoked.Code)
 	assert.Equal(t, unknown.Body.String(), revoked.Body.String())
 	assert.Equal(t, http.StatusNotFound, anonymous(srv, http.MethodGet, loc).Code)
-
-	// Settings off: 404 before anything else.
-	rec = userArtifactRequest(t, srv, owner, http.MethodPost, links, nil)
-	require.Equal(t, http.StatusCreated, rec.Code)
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
-	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
-	assert.Equal(t, http.StatusNotFound, anonymous(srv, http.MethodGet, created.URL).Code, "settings off")
 }
 
 // TestArtifactsShareLinkTTLFromSettings: the settings section's link

@@ -225,10 +225,10 @@ func TestDecisionPrompt_ArtifactRefs_SendHistoryAndProjectView(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, recordedAfterDrop[dropAllResp.MessageID], "omitting --artifact on --update attaches no refs")
 
-	// 7. With artifacts disabled via operational settings, sending a decision
-	//    prompt with artifact metadata still succeeds and returns the disabled warning.
+	// 7. Without an artifact store configured, sending a decision prompt with
+	//    artifact metadata still succeeds and returns the disabled warning.
 	setServerExperimentDefault(t, f.srv, experiments.Decisions, true)
-	f.srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
+	f.srv.SetArtifactStore(nil)
 	rrOff := sendDecisionWithCred(OutboundMessageRequest{
 		ConversationRef: topicConvRef,
 		Msg:             "Second check",
