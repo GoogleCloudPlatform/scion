@@ -28,10 +28,15 @@ import (
 )
 
 func TestDockerCheckMissingLabels(t *testing.T) {
+	t.Setenv("DOCKER_CONTEXT", "")
+	r := &DockerRuntime{Command: filepath.Join(t.TempDir(), "no-docker")}
 	cfg := RunConfig{Image: "sha256:" + strings.Repeat("a", 64), RunDeadline: time.Now().Add(time.Minute)}
-	_, err := (&DockerRuntime{}).RunDockerCheck(t.Context(), cfg)
-	if err == nil || !strings.Contains(err.Error(), "incomplete local Docker check") {
-		t.Fatalf("missing labels accepted: %v", err)
+	for _, labels := range []map[string]string{nil, {}, {api.LabelAgentID: "agent"}, {api.LabelRunID: "run"}} {
+		cfg.Labels = labels
+		id, err := r.RunDockerCheck(t.Context(), cfg)
+		if id != "" || err == nil || !strings.Contains(err.Error(), "incomplete local Docker check") {
+			t.Fatalf("expected rejection before launch for labels %v, got %v", labels, err)
+		}
 	}
 }
 

@@ -215,6 +215,11 @@ agent_policy:
 		InlineConfig: &api.ScionConfig{Image: image, MaxDuration: "2m"},
 	}
 	mgr := NewManager(&runtime.DockerRuntime{Command: filepath.Join(project, "no-docker")})
+	missing := opts
+	missing.InlineConfig = nil
+	if _, err := mgr.Start(t.Context(), missing); err == nil || !strings.Contains(err.Error(), "incompatible Docker check launch") {
+		t.Fatalf("missing inline config: %v", err)
+	}
 	for _, limit := range []string{"999ms", "1m"} {
 		ctx := api.ContextWithHubAgentDefaults(t.Context(), &api.HubAgentDefaults{LimitCeilings: &api.LimitCeilings{MaxDuration: limit}})
 		_, err := mgr.Start(ctx, opts)

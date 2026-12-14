@@ -75,7 +75,8 @@ func (m *AgentManager) startDockerCheck(ctx context.Context, opts api.StartOptio
 	check := opts.DockerCheck
 	if !ok || check == nil || (opts.Template != "" && opts.Template != "default") || opts.TemplateContentHash != "" || !opts.BrokerMode || opts.HostedMode || !opts.FreshProvision || opts.Resume || opts.Detached == nil || !*opts.Detached ||
 		check.AgentID == "" || check.BrokerID == "" || opts.RunID == "" || opts.HubProjectID == "" || opts.Profile == "" ||
-		opts.HarnessConfigPath == "" || opts.HarnessConfigContentHash != check.HarnessConfigHash || !opts.InlineConfig.IsDockerCheckConfig() || opts.InlineConfig.Image != opts.Image ||
+		opts.HarnessConfigPath == "" || opts.HarnessConfigContentHash != check.HarnessConfigHash ||
+		opts.InlineConfig == nil || !opts.InlineConfig.IsDockerCheckConfig() || opts.InlineConfig.Image != opts.Image ||
 		opts.Workspace != "" || opts.SharedWorkspace || opts.Task != "" || opts.GitSSH != nil || opts.HostCredentialFiles ||
 		len(opts.ResolvedSecrets)+len(opts.HomeFiles)+len(opts.Env) != 0 || opts.HubIssuedToken != "" {
 		return nil, errors.New("incompatible Docker check launch")

@@ -2388,7 +2388,7 @@ func (s *Server) createAgentInProject(
 			return
 		}
 		c := req.Config
-		if !c.IsDockerCheckConfig() || !transfer.IsContentHash(c.Image) {
+		if c == nil || !c.IsDockerCheckConfig() || !transfer.IsContentHash(c.Image) {
 			ValidationError(w, "Docker check config must contain only a pinned image and max_duration of at least one second", nil)
 			return
 		}

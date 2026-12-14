@@ -224,7 +224,7 @@ func (s *Server) validateDockerCheck(in startContextInputs, vs *config.Versioned
 		effectiveGCPMetadataMode(false, c, in.ResolvedEnv) != store.GCPMetadataModeBlock {
 		return refuse("Docker checks cannot request alternate access, a workspace or runtime overrides")
 	}
-	if cfg := in.InlineConfig; !cfg.IsDockerCheckConfig() || cfg.Image != c.Image {
+	if cfg := in.InlineConfig; cfg == nil || !cfg.IsDockerCheckConfig() || cfg.Image != c.Image {
 		return refuse("Docker check config must contain only the pinned image and max_duration of at least one second")
 	}
 	return nil

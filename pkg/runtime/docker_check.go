@@ -52,7 +52,7 @@ func (r *DockerRuntime) RunDockerCheck(ctx context.Context, cfg RunConfig) (id s
 		return "", err
 	}
 	if r.Host != "" || daemonLocalityEnv("DOCKER_CONTEXT") != "" || !strings.HasPrefix(cfg.Image, "sha256:") || len(cfg.Image) != 71 || !containerIDPattern.MatchString(cfg.Image[7:]) ||
-		cfg.Labels[api.LabelRunID] == "" || cfg.Labels[api.LabelAgentID] == "" || !cfg.RunDeadline.After(time.Now()) {
+		cfg.Labels == nil || cfg.Labels[api.LabelRunID] == "" || cfg.Labels[api.LabelAgentID] == "" || !cfg.RunDeadline.After(time.Now()) {
 		return "", errors.New("incomplete local Docker check")
 	}
 	ctx, cancel := context.WithDeadline(ctx, cfg.RunDeadline)
