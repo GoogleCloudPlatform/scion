@@ -1346,8 +1346,11 @@ func TestTriggerCreateHelp_RegexAndCELAuthorGuidance(t *testing.T) {
 	assert.Contains(t, help, `skipped ("rule evaluation failed")`)
 	assert.Contains(t, help, "system_one:<json>")
 	assert.Contains(t, help, "event.source_kind")
+	assert.Contains(t, help, "trigger_chat")
+	assert.Contains(t, help, "event.message.body")
 	assert.Contains(t, help, "payload_paths")
 	assert.Contains(t, help, "scion-triggers")
+	assert.NotContains(t, help, "Unlike CEL")
 
 	whereFlag := triggerCreateCmd.Flags().Lookup("where")
 	require.NotNil(t, whereFlag)
@@ -1367,8 +1370,9 @@ func TestTriggerCreateHelp_ExampleCompilesAndEvaluatesOnWebhookEvent(t *testing.
 	help := triggerCreateCmd.Long
 
 	// Every --where example in triggerCreateCmd.Long must compile under env v3.
-	allWhereMatches := regexp.MustCompile(`--where '([^']+)'`).FindAllStringSubmatch(help, -1)
-	require.GreaterOrEqual(t, len(allWhereMatches), 2, "expected repeatable --where '<cel>' example in triggerCreateCmd.Long")
+	whereRe := regexp.MustCompile(`--where '([^']+)'`)
+	allWhereIndices := whereRe.FindAllStringSubmatchIndex(help, -1)
+	require.GreaterOrEqual(t, len(allWhereIndices), 2, "expected repeatable --where '<cel>' example in triggerCreateCmd.Long")
 
 	// Scope webhook-event evaluation to the webhook example block (ignoring chat-source examples).
 	webhookBlock := help
@@ -1391,12 +1395,19 @@ func TestTriggerCreateHelp_ExampleCompilesAndEvaluatesOnWebhookEvent(t *testing.
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	s1Env := trigger.SystemOneContentEnv()
 	celCount, s1Count := 0, 0
-	for i, m := range allWhereMatches {
-		parsed := parseTriggerWhereArg(m[1])
+	for i, loc := range allWhereIndices {
+		parsed := parseTriggerWhereArg(help[loc[2]:loc[3]])
 		if parsed.Dialect == triggerDialectSystemOne {
 			s1Count++
+			blockStart := strings.LastIndex(help[:loc[0]], "\n\n")
+			if blockStart < 0 {
+				blockStart = 0
+			}
+			s1Env := trigger.SystemOneContentEnv()
+			if strings.Contains(help[blockStart:loc[0]], "--chat ") {
+				s1Env = trigger.SystemOneChatContentEnv()
+			}
 			env, err := systemonespec.ParseEnvelope([]byte(parsed.Expr))
 			require.NoError(t, err, "help example --where %d ParseEnvelope", i)
 			require.NoError(t, systemonespec.ValidateInputs(env.Inputs, s1Env), "help example --where %d ValidateInputs", i)

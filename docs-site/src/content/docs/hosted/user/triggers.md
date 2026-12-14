@@ -204,7 +204,7 @@ Guard optional fields with `has(...)` (for example `has(event.payload) && has(ev
 
 When the `hub.system_one` [experiment](/scion/reference/experiments/) is enabled and the project has allowlisted at least one System One provider instance (`scion project system-one add <name>`), human project members can include `system_one` rule elements alongside CEL guards in `match.rules`. When no enabled System One instance is allowlisted for the project, the trigger editor explains why and points project admins to **Project Settings → System One instances** (or `scion project system-one add <instance>`), while non-admin members are prompted to ask a project admin. Agent callers are refused at authoring (`agent_not_allowed`), and the authoring user's recorded authority is checked before any model egress (revoked, de-roled, removed, or deleted authors record a `refused` fire with zero provider calls).
 
-A `system_one` element selects inputs strictly from the **trigger content environment v1** (32 KiB combined total; `on_oversize: reject`; `payload_paths` supports up to 8 dotted paths on `event.payload`, for example `pull_request.title`):
+On non-chat triggers (`webhook`, `github`, `jira`, etc.), a `system_one` element selects inputs strictly from the generic **`trigger` content environment v1** (32 KiB combined total; `on_oversize: reject`; `payload_paths` supports up to 8 dotted paths on `event.payload`, for example `pull_request.title`):
 
 | Input field | Kind | Max bytes | Trust grade | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -212,7 +212,21 @@ A `system_one` element selects inputs strictly from the **trigger content enviro
 | `event.source_kind` | `text` | 32 B | `trusted` | Hub-set source kind (`webhook`, `github`, `jira`, `chat`) |
 | `event.subject` | `text` | 256 B | `untrusted` | Event subject string |
 | `event.attributes` | `json` | 8,192 B | `untrusted` | Flat transport metadata map; includes the hub-set client IP (`remote_ip`) and sender metadata (for example `sender: agent:<id>` on `hub_token` endpoints). **When this field is selected, these values are sent to the external model provider.** |
-| `event.payload` | `json` | 24,576 B | `untrusted` | Inline JSON payload (use `payload_paths` to send only the needed subtrees; for `--chat` triggers, pass `"inputs": ["event.payload"], "payload_paths": ["body"]` because `event.message.*` is CEL-only) |
+| `event.payload` | `json` | 24,576 B | `untrusted` | Inline JSON payload (use `payload_paths` to send only the needed subtrees; `"inputs": ["event.payload"], "payload_paths": ["body"]` remains the portable form for non-chat or mixed-source rules) |
+
+On `--chat` triggers, a `system_one` element sees the chat-scoped **`trigger_chat` content environment v1** (32 KiB combined total; superset of `trigger`), mirroring the `trigger_chat` CEL field names verbatim. All five generic `trigger` fields remain available on `--chat` triggers; untrusted display names (such as `event.actor.attributes.name` and conversation names) are intentionally omitted, and naming a chat-only field (such as `event.message.body`) on a non-chat trigger fails validation:
+
+| Input field | Kind | Max bytes | Trust grade | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `event.message.body` | `text` | 16,384 B | `untrusted` | Chat message body text (up to 16 KiB) |
+| `event.message.kind` | `text` | 32 B | `trusted` | Chat message kind (for example `text`, `reaction`) |
+| `event.message.type` | `text` | 32 B | `trusted` | Chat message type (for example `message`) |
+| `event.message.context.conversation.id` | `text` | 64 B | `trusted` | Bound conversation ID |
+| `event.message.context.conversation.kind` | `text` | 32 B | `trusted` | Conversation kind (for example `group`) |
+| `event.actor.kind` | `text` | 32 B | `trusted` | Sender kind (for example `user`, `agent`) |
+| `event.actor.id` | `text` | 64 B | `trusted` | Sender ID |
+| `event.actor.slug` | `text` | 128 B | `trusted` | Sender slug |
+| `event.message.context.mentions` | `json` | 2,048 B | `trusted` | Mentioned IDs only (`{"agent_ids":[...],"user_ids":[...]}`) |
 
 A `system_one:<json>` `--where` value **must be a strict JSON envelope** (plain prose is rejected; unknown fields and duplicate keys fail compilation):
 
@@ -234,13 +248,23 @@ A `system_one:<json>` `--where` value **must be a strict JSON envelope** (plain 
 }
 ```
 
-Pass the envelope inline with `--where`:
+Pass the envelope inline with `--where` on a webhook trigger:
 
 ```bash
 scion trigger create --name triage-outages \
   --webhook <endpoint-id> \
   --where 'system_one:{"inputs":["event.payload"],"payload_paths":["body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug or outage?"}],"output":{"question":"needs_triage"}}}' \
   --action message --agent oncall --message 'Possible outage: ${event.subject}'
+```
+
+On a `--chat` trigger, put a cheap CEL guard before the `system_one:` element and select `event.message.body` directly from `trigger_chat`:
+
+```bash
+scion trigger create --name triage-chat --chat <conversation-id> \
+  --where 'event.message.kind == "text" && event.actor.kind == "user"' \
+  --where 'system_one:{"inputs":["event.message.body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug or outage?"}],"output":{"question":"needs_triage"}}}' \
+  --action message --agent oncall \
+  --message 'Triage chat message in ${event.subject}' --wake
 ```
 
 - **Envelope fields:** `inputs` (required), `spec` (required), and optional `payload_paths` (up to 8 dotted paths into `event.payload`), `dialect` (`"system_one"`), `params`, `on_oversize` (`"reject"` default; `"truncate"` is not supported for JSON fields), `timeout`.

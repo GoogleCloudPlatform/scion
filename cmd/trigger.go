@@ -151,12 +151,17 @@ Ordered Match Rules & CEL Guidance:
 
   System One (system_one:<json>): must be a JSON envelope (prose is rejected)
   with inputs, optional payload_paths, and spec (version 1, binary or choice
-  questions, output; binding optional). Unlike CEL (which sees event.message.*
-  on --chat triggers), system_one sees only the generic trigger content
-  environment: event.type, event.source_kind, event.subject, event.attributes,
-  and event.payload (for --chat bodies, use
-  "inputs":["event.payload"],"payload_paths":["body"]). Dry-run validate first
-  with ` + "`scion trigger validate --where ...`" + ` before submitting. See the
+  questions, output; binding optional). On non-chat triggers, system_one sees
+  the generic trigger content environment v1: event.type, event.source_kind,
+  event.subject, event.attributes, and event.payload. On --chat triggers,
+  system_one sees the chat-scoped trigger_chat content environment v1 (a
+  superset of trigger), adding event.message.body, event.message.kind,
+  event.message.type, event.message.context.conversation.id,
+  event.message.context.conversation.kind, event.message.context.mentions,
+  event.actor.id, event.actor.kind, and event.actor.slug. Using
+  "inputs":["event.payload"],"payload_paths":["body"] remains available as the
+  portable form for non-chat or mixed-source rules. Dry-run validate first with
+  ` + "`scion trigger validate --where ...`" + ` before submitting. See the
   scion-triggers skill for the full schema and chat trigger guidance.
 
 Examples:
@@ -186,7 +191,7 @@ Examples:
   # Combine a cheap CEL guard with a system_one JSON envelope on a bound chat conversation
   scion trigger create --name chat-triage --chat <conversation-id> \
     --where 'event.message.kind == "text" && event.actor.kind == "user"' \
-    --where 'system_one:{"inputs":["event.payload"],"payload_paths":["body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug?"}],"output":{"question":"needs_triage"}}}' \
+    --where 'system_one:{"inputs":["event.message.body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug?"}],"output":{"question":"needs_triage"}}}' \
     --agent lead --message "Triage matching chat message" --wake
 
   # Notify agent "lead" whenever a worker agent in this project stalls (agent_lifecycle source)
