@@ -132,6 +132,7 @@ digests with `STUB_HEX`). Cases:
 - dry runs.
 
 shellcheck: not installed in the sandbox, so NOT RUN.
+Follow-up: the pinned shellcheck 0.9.0 lint ran on 2026-11-07; the CI shellcheck job on GoogleCloudPlatform/scion#4655 failed on SC2004 and SC2178/SC2128; fix commit 35597e2a in GoogleCloudPlatform/scion#4655 cleared them.
 
 ## Review
 

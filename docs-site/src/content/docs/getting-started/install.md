@@ -39,6 +39,8 @@ build of `scion` pulls the images tagged with its own version, so agents run ima
 binary. Chat plugins such as Telegram
 and Discord are not included; their setup guides explain how to install them.
 
+The tap follows the preview channel only: stable releases are published on [GitHub Releases](https://github.com/GoogleCloudPlatform/scion/releases), not to Homebrew.
+
 :::note[Which image tag agents use]
 A release build of `scion` (`vX.Y.Z`, `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N` as Homebrew installs, or
 `nightly-YYYYMMDD`) uses its own version as the tag of the bundled `scion-*` images whose tag is
