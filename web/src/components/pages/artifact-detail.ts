@@ -2185,13 +2185,13 @@ export class ScionPageArtifactDetail extends LitElement {
   /**
    * Where a delete returns to: the Artifacts list when the page was opened
    * from it (ptone/scion#6847) or the home project was deleted, the home
-   * project otherwise.
+   * project's Files section otherwise.
    */
   private get backTargetHref(): string {
     if (this.data?.scopeDeleted || this.origin === 'artifacts') {
       return '/artifacts';
     }
-    return `/projects/${encodeURIComponent(this.homeProject)}`;
+    return `/projects/${encodeURIComponent(this.homeProject)}#files`;
   }
 
   /** Ancestor breadcrumb trail (Projects / {project} or Artifacts). */
@@ -2205,7 +2205,7 @@ export class ScionPageArtifactDetail extends LitElement {
     }
     const resolved = this.projectNamed?.id === id ? this.projectNamed : projectLabelNow(id);
     const project: Named = allowPending ? resolved : { id: resolved.id, label: resolved.label };
-    return projectTrail(project);
+    return projectTrail(project, 'files');
   }
 
   /** Loaded breadcrumb trail, adding the version crumb on `/v/:seq`. */

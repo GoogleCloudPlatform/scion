@@ -409,7 +409,7 @@ describe('artifact page', () => {
     const el = await mount(true); // URL project is p-1; scopeRef is p-1 too
     expect(projectCrumb(el)).toEqual([
       ['Projects', '/projects'],
-      ['p-1', '/projects/p-1'],
+      ['p-1', '/projects/p-1#files'],
       ['Design', undefined],
     ]);
     document.body.innerHTML = '';
@@ -420,7 +420,7 @@ describe('artifact page', () => {
     const el2 = await mount(true);
     expect(projectCrumb(el2)).toEqual([
       ['Projects', '/projects'],
-      ['home-project', '/projects/home-project'],
+      ['home-project', '/projects/home-project#files'],
       ['Design', undefined],
     ]);
   });
@@ -2476,7 +2476,7 @@ describe('artifact page: refresh, origin and version labels', () => {
     >('scion-detail-header > scion-breadcrumb[slot="back"]')!;
     expect(bc.crumbs.map((c) => [c.label, c.href])).toEqual([
       ['Projects', '/projects'],
-      ['p-1', '/projects/p-1'],
+      ['p-1', '/projects/p-1#files'],
       ['Design', undefined],
     ]);
     const nav = onNav();
@@ -2489,7 +2489,7 @@ describe('artifact page: refresh, origin and version labels', () => {
       ) as HTMLElement;
       confirm.click();
       await settle(el);
-      expect(nav.paths).toEqual(['/projects/p-1']);
+      expect(nav.paths).toEqual(['/projects/p-1#files']);
     } finally {
       nav.stop();
     }
