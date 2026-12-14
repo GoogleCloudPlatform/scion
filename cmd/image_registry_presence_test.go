@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 )
@@ -165,6 +166,51 @@ func TestPromptImageRegistryFrom(t *testing.T) {
 		assert.Contains(t, out.String(), defaultImageRegistrySuggestion)
 		assert.NotContains(t, out.String(), "Image registry path [")
 	})
+
+	t.Run("channel-aware default suggestion by version", func(t *testing.T) {
+		origVersion := version.Version
+		t.Cleanup(func() { version.Version = origVersion })
+
+		cases := []struct {
+			name    string
+			version string
+			want    string
+		}{
+			{name: "stable", version: "v0.4.0", want: config.DefaultStableImageRegistry},
+			{name: "preview", version: "v0.4.0-preview.6", want: config.DefaultPreviewImageRegistry},
+			{name: "rc", version: "v0.4.0-rc.1", want: config.DefaultPreviewImageRegistry},
+			{name: "nightly", version: "nightly-20261214", want: ""},
+			{name: "dev", version: "", want: config.DefaultDevImageRegistry},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				version.Version = tc.version
+				var out bytes.Buffer
+				got := promptImageRegistryFrom(strings.NewReader("\n"), &out, true)
+				assert.Equal(t, tc.want, got)
+				if tc.want != "" {
+					assert.Contains(t, out.String(), tc.want)
+					assert.Contains(t, out.String(), "Image registry path ["+tc.want+"]")
+				} else {
+					assert.NotContains(t, out.String(), defaultImageRegistrySuggestion)
+					assert.Contains(t, out.String(), "Image registry path (or 'skip' to leave unset):")
+				}
+			})
+		}
+	})
+}
+
+func TestBrokerRegistryMissingError_NightlyOmitsPublicRegistryHint(t *testing.T) {
+	origVersion := version.Version
+	t.Cleanup(func() { version.Version = origVersion })
+	version.Version = "nightly-20261214"
+	t.Setenv(config.EnvMaintenanceImageRegistry, "")
+
+	msg := brokerRegistryMissingError().Error()
+	assert.NotContains(t, msg, defaultImageRegistrySuggestion)
+	assert.Contains(t, msg, "localhost/scion")
+	assert.Contains(t, msg, "build-release-images.sh")
 }
 
 func TestInitImageRegistryFlagHelpMentionsDefaultSuggestion(t *testing.T) {

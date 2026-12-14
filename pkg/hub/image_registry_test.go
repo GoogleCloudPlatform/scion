@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -651,6 +652,44 @@ func TestOnboardingStatus_ImageRegistrySaveableIsNeverNodeEnv(t *testing.T) {
 	doc, origin, _ := registryRow(t, fake, "endpoints")
 	assert.Equal(t, "managed", origin)
 	assert.Equal(t, "e.example", doc["image_registry"])
+}
+
+func TestOnboardingStatus_ImageRegistrySuggestionByChannel(t *testing.T) {
+	tempSettingsHome(t)
+	srv, _, _ := newTestDBServer(t)
+
+	origVersion := version.Version
+	t.Cleanup(func() { version.Version = origVersion })
+
+	cases := []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{name: "stable", version: "v0.4.0", want: config.DefaultStableImageRegistry},
+		{name: "preview", version: "v0.4.0-preview.6", want: config.DefaultPreviewImageRegistry},
+		{name: "rc", version: "v0.4.0-rc.1", want: config.DefaultPreviewImageRegistry},
+		{name: "nightly", version: "nightly-20261214", want: ""},
+		{name: "dev empty", version: "", want: config.DefaultDevImageRegistry},
+		{name: "dev literal", version: "dev", want: config.DefaultDevImageRegistry},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			version.Version = tc.version
+			status := srv.computeOnboardingStatus(context.Background())
+			assert.Equal(t, tc.want, status.ImageRegistrySuggestion)
+
+			// Verify JSON always includes imageRegistrySuggestion (even when empty).
+			raw, err := json.Marshal(status)
+			require.NoError(t, err)
+			var m map[string]any
+			require.NoError(t, json.Unmarshal(raw, &m))
+			gotVal, present := m["imageRegistrySuggestion"]
+			assert.True(t, present, "imageRegistrySuggestion must be serialized even when empty")
+			assert.Equal(t, tc.want, gotVal)
+		})
+	}
 }
 
 // Without operational settings, imageRegistryFor reads the settings file's

@@ -433,3 +433,43 @@ func TestRedactImageRegistry(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultImageRegistryForChannel(t *testing.T) {
+	tests := []struct {
+		channel string
+		want    string
+	}{
+		{channel: "stable", want: DefaultStableImageRegistry},
+		{channel: "preview", want: DefaultPreviewImageRegistry},
+		{channel: "nightly", want: ""},
+		{channel: "", want: DefaultDevImageRegistry},
+		{channel: "unknown", want: ""},
+	}
+	for _, tc := range tests {
+		if got := DefaultImageRegistryForChannel(tc.channel); got != tc.want {
+			t.Errorf("DefaultImageRegistryForChannel(%q) = %q, want %q", tc.channel, got, tc.want)
+		}
+	}
+}
+
+func TestDefaultImageRegistryForVersion(t *testing.T) {
+	tests := []struct {
+		version string
+		want    string
+	}{
+		{version: "v0.4.0", want: DefaultStableImageRegistry},
+		{version: "v1.2.3", want: DefaultStableImageRegistry},
+		{version: "v0.4.0-preview.6", want: DefaultPreviewImageRegistry},
+		{version: "v0.4.0-rc.1", want: DefaultPreviewImageRegistry},
+		{version: "nightly-20261214", want: ""},
+		{version: "nightly-20261214.2", want: ""},
+		{version: "", want: DefaultDevImageRegistry},
+		{version: "dev", want: DefaultDevImageRegistry},
+		{version: "abc12345", want: DefaultDevImageRegistry},
+	}
+	for _, tc := range tests {
+		if got := DefaultImageRegistryForVersion(tc.version); got != tc.want {
+			t.Errorf("DefaultImageRegistryForVersion(%q) = %q, want %q", tc.version, got, tc.want)
+		}
+	}
+}

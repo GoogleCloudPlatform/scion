@@ -213,6 +213,39 @@ published and tested as a preview. If it fails, publish another preview before p
   every artifact the stable release requires that only preview builds produced (such as
   version-tagged container images).
 
+### Promote checklist
+
+Around `promote-stable.sh` for a stable release, the release manager checks:
+
+1. **Release notes.** The doc-lead page for `vX.Y.Z` is merged before the tag is pushed (see
+   [Release notes page for rc and stable tags](#release-notes-page-for-rc-and-stable-tags)). A
+   stable's notes run from the previous stable, or from `v0.3.0-preview.1` when there is none (see
+   [Release notes](#release-notes)).
+2. **Downgrade floor.** Check `DowngradeFloor` in
+   [`pkg/version/downgrade_floor.go`](../pkg/version/downgrade_floor.go) at the promoted commit. If
+   it moved within the range the notes cover, say so in the notes.
+3. **The tested preview.** The script tags the highest preview's exact commit and refuses if the
+   release-branch head has moved past it. The Friday weekly run moves the branch and tags the next
+   preview in one push when a newer CI-passed nightly exists, after which the script promotes that
+   newer preview. Promote before the next weekly run, or test and promote the newer preview, and
+   check the `Preview tag` line at the confirmation prompt.
+4. **After the tag.** In the release run, confirm the `stable` branch moved to the tag's commit and
+   the `stable` entry in [`LATEST.json`](#version-manifest) was merged to `main`. Both are best
+   effort: a failed channel-branch push or `LATEST.json` merge only warns, and the `LATEST.json` job
+   fails if it cannot push its branch or open its pull request. Confirm `publish-homebrew` retagged
+   (or built) and verified the stable images at `ghcr.io/homebrew-scion` while leaving the
+   preview-only tap formula untouched (see [Homebrew publishing](#homebrew-publishing)). Publish the
+   images to the dev registry with `--channel-tag stable` (see
+   [stage 2a](#publish-release-images-to-the-dev-registry-stage-2a)).
+5. **The next line.** By default, `promote-stable.sh` creates `release/vX.(Y+1)` in the same atomic
+   push; do not run `cut-preview.sh` afterward. If you instead promoted with `--no-next-branch` (for
+   example for a major-version bump), `cut-preview.sh` cuts the next line from the local `main`
+   HEAD, not from a CI-passed nightly. It fetches but does not pull, so a stale checkout would cut
+   the line from old code: first update the local `main` to `origin/main`
+   (`git pull --ff-only origin main`) and confirm that `git rev-parse HEAD` equals
+   `git rev-parse origin/main`, confirm that this commit is green and holds no unreleasable change,
+   and check the `Base commit` line at the confirmation prompt.
+
 ### Release notes page for rc and stable tags
 
 The body of every preview, rc and stable release links to `/release-notes/<slug>/` (see
@@ -563,8 +596,10 @@ secret the workflow fails in its first step.
 
 ### Homebrew publishing
 
-The `homebrew-scion` tap formula (`brew install homebrew-scion/scion/scion`) follows the preview
-channel only, while `ghcr.io/homebrew-scion` publishes release-tagged container images for
+The [`homebrew-scion`](https://github.com/homebrew-scion) organization holds the tap,
+[`homebrew-scion/homebrew-scion`](https://github.com/homebrew-scion/homebrew-scion), and the images
+at `ghcr.io/homebrew-scion`. The tap formula (`brew install homebrew-scion/scion/scion`) follows the
+preview channel only, while `ghcr.io/homebrew-scion` publishes release-tagged container images for
 **stable** (`vX.Y.Z`), **release-candidate** (`vX.Y.Z-rc.N`), and **preview** (`vX.Y.Z-preview.N`)
 releases (never `nightly-*`). After `build-release.yml` publishes any of those releases, its
 `publish-homebrew` job calls

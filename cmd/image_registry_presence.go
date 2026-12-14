@@ -51,9 +51,11 @@ func brokerRegistryMissingError() error {
 		"  Option 2: the " + config.EnvImageRegistry + " environment variable: in a shell,\n" +
 		"            export " + config.EnvImageRegistry + "=<your-registry>; for a service, add\n" +
 		"            " + config.EnvImageRegistry + "=<your-registry> to its environment file\n" +
-		"            (such as hub.env for a hub run by systemd)\n\n" +
-		"For public release images, use " + defaultImageRegistrySuggestion + ".\n" +
-		"For images in this host's local image store, use localhost/scion.\n" +
+		"            (such as hub.env for a hub run by systemd)\n\n"
+	if suggestion := imageRegistrySuggestionForBuild(); suggestion != "" {
+		msg += "For public release images, use " + suggestion + ".\n"
+	}
+	msg += "For images in this host's local image store, use localhost/scion.\n" +
 		"Then start or restart the server or broker.\n\n"
 	if maintenanceOnlyRegistrySet() {
 		msg += maintenanceRegistryOnlyNote + ".\n\n"

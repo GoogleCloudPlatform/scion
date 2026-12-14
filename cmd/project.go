@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/spf13/cobra"
 )
 
@@ -114,7 +115,9 @@ With --global, it initializes in the user's home folder.`,
 			} else if !remoteHub {
 				fmt.Println()
 				fmt.Println("Note: image_registry is not configured. Agents cannot start without it.")
-				fmt.Printf("  Public images: scion config set --global image_registry %s\n", defaultImageRegistrySuggestion)
+				if suggestion := imageRegistrySuggestionForBuild(); suggestion != "" {
+					fmt.Printf("  Public images: scion config set --global image_registry %s\n", suggestion)
+				}
 				fmt.Println("  Custom images: build and push first (see image-build/README.md), then run:")
 				fmt.Println("                 scion config set --global image_registry <your-registry>")
 			}
@@ -464,14 +467,19 @@ func resolveInitImageRegistry(flag, fileValue, envValue string, prompt func() st
 	return prompt(), ""
 }
 
-// defaultImageRegistrySuggestion is the public registry suggested by
-// 'scion init --machine' when no registry is configured, matching
-// DEFAULT_REGISTRY_SUGGESTION in the web onboarding wizard.
-const defaultImageRegistrySuggestion = "ghcr.io/homebrew-scion"
+// defaultImageRegistrySuggestion is the public registry named in static CLI
+// help text, matching config.DefaultPreviewImageRegistry.
+const defaultImageRegistrySuggestion = config.DefaultPreviewImageRegistry
+
+// imageRegistrySuggestionForBuild returns the channel-aware default image
+// registry suggestion for the current binary's version.
+func imageRegistrySuggestionForBuild() string {
+	return config.DefaultImageRegistryForVersion(version.Version)
+}
 
 // promptImageRegistry prompts the user for their container image registry path.
-// Returns the entered value (defaulting to defaultImageRegistrySuggestion on
-// bare Enter in an interactive terminal) or empty string if skipped or
+// Returns the entered value (defaulting to the build's channel suggestion on
+// bare Enter in an interactive terminal, if any) or empty string if skipped or
 // non-interactive.
 func promptImageRegistry() string {
 	if nonInteractive {
@@ -481,10 +489,18 @@ func promptImageRegistry() string {
 }
 
 func promptImageRegistryFrom(in io.Reader, out io.Writer, isTTY bool) string {
+	return promptImageRegistryFromWithSuggestion(in, out, isTTY, imageRegistrySuggestionForBuild())
+}
+
+func promptImageRegistryFromWithSuggestion(in io.Reader, out io.Writer, isTTY bool, suggestion string) string {
 	_, _ = fmt.Fprintln(out)
 	_, _ = fmt.Fprintln(out, "Scion runs agents in containers and needs a container image registry.")
 	_, _ = fmt.Fprintln(out)
-	_, _ = fmt.Fprintf(out, "  Public images:   %s (release builds pull :<version>)\n", defaultImageRegistrySuggestion)
+	if suggestion != "" {
+		_, _ = fmt.Fprintf(out, "  Public images:   %s (release builds pull :<version>)\n", suggestion)
+	} else {
+		_, _ = fmt.Fprintln(out, "  Public images:   not published for this build channel (build locally or set image_tag: latest)")
+	}
 	_, _ = fmt.Fprintln(out, "  Custom registry: build and push images — see image-build/README.md")
 	_, _ = fmt.Fprintln(out, "  Local images:    localhost/scion")
 	_, _ = fmt.Fprintln(out)
@@ -494,7 +510,11 @@ func promptImageRegistryFrom(in io.Reader, out io.Writer, isTTY bool) string {
 	}
 
 	reader := bufio.NewReader(in)
-	_, _ = fmt.Fprintf(out, "Image registry path [%s] (or 'skip' to leave unset): ", defaultImageRegistrySuggestion)
+	if suggestion != "" {
+		_, _ = fmt.Fprintf(out, "Image registry path [%s] (or 'skip' to leave unset): ", suggestion)
+	} else {
+		_, _ = fmt.Fprint(out, "Image registry path (or 'skip' to leave unset): ")
+	}
 	input, err := reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return ""
@@ -504,7 +524,7 @@ func promptImageRegistryFrom(in io.Reader, out io.Writer, isTTY bool) string {
 		if errors.Is(err, io.EOF) {
 			return ""
 		}
-		return defaultImageRegistrySuggestion
+		return suggestion
 	}
 	if strings.EqualFold(trimmed, "skip") {
 		return ""
