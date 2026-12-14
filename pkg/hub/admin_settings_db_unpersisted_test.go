@@ -229,6 +229,7 @@ var serverConfigNonWritableProperties = map[string]string{
 	"agent_defaults.default_max_agent_role":          "read-only through DB server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"agent_defaults.default_agent_role":              "read-only through DB server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"agent_defaults.default_installation_agent_role": "read-only through DB server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
+	"notifications.secret_versions":                  "DB-only secret-store version map maintained server-side on PUT; never accepted in request bodies or returned on GET (ptone/scion#387)",
 }
 
 // schemaPropertyPath is one property extracted from a section's JSON schema.

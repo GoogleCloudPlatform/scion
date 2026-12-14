@@ -29,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -99,6 +100,74 @@ func newTestDBServer(t *testing.T) (*Server, *fakeHubSettingStore, *OperationalS
 	return newTestDBServerWithStore(t, nil)
 }
 
+// memHubSecretStore is a minimal thread-safe in-memory store.SecretStore
+// (no store.Store embed) backing LocalBackend for newTestDBServer tests.
+type memHubSecretStore struct {
+	store.SecretStore
+	mu      sync.Mutex
+	secrets map[string]*store.Secret
+}
+
+func newMemHubSecretStore() *memHubSecretStore {
+	return &memHubSecretStore{secrets: make(map[string]*store.Secret)}
+}
+
+func memHubSecKey(scope, scopeID, key string) string {
+	return scope + "|" + scopeID + "|" + key
+}
+
+func (m *memHubSecretStore) GetSecret(_ context.Context, key, scope, scopeID string) (*store.Secret, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.secrets[memHubSecKey(scope, scopeID, key)]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	cp := *s
+	return &cp, nil
+}
+
+func (m *memHubSecretStore) GetSecretValue(_ context.Context, key, scope, scopeID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.secrets[memHubSecKey(scope, scopeID, key)]
+	if !ok {
+		return "", store.ErrNotFound
+	}
+	return s.EncryptedValue, nil
+}
+
+func (m *memHubSecretStore) UpsertSecret(_ context.Context, s *store.Secret) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := memHubSecKey(s.Scope, s.ScopeID, s.Key)
+	existing, ok := m.secrets[k]
+	cp := *s
+	if ok {
+		cp.Version = existing.Version + 1
+		s.Version = cp.Version
+		m.secrets[k] = &cp
+		return false, nil
+	}
+	if cp.Version == 0 {
+		cp.Version = 1
+	}
+	s.Version = cp.Version
+	m.secrets[k] = &cp
+	return true, nil
+}
+
+func (m *memHubSecretStore) DeleteSecret(_ context.Context, key, scope, scopeID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := memHubSecKey(scope, scopeID, key)
+	if _, ok := m.secrets[k]; !ok {
+		return store.ErrNotFound
+	}
+	delete(m.secrets, k)
+	return nil
+}
+
 // newTestDBServerWithStore is newTestDBServer with st as the server's store,
 // set when the server is built.
 func newTestDBServerWithStore(t *testing.T, st store.Store) (*Server, *fakeHubSettingStore, *OperationalSettings) {
@@ -109,10 +178,13 @@ func newTestDBServerWithStore(t *testing.T, st store.Store) (*Server, *fakeHubSe
 
 	ops := NewOperationalSettings(fakeStore, fileK, envK)
 
+	const testHubID = "test-hub"
 	srv := &Server{
-		dbDriver:    "postgres",
-		maintenance: NewMaintenanceState(false, ""),
-		store:       st,
+		dbDriver:      "postgres",
+		hubID:         testHubID,
+		maintenance:   NewMaintenanceState(false, ""),
+		store:         st,
+		secretBackend: secret.NewLocalBackend(newMemHubSecretStore(), testHubID, "test-shared-secret"),
 	}
 	srv.SetOperationalSettings(ops)
 
