@@ -4356,6 +4356,103 @@ to the real cluster; this define does the deciding and nothing else.
 {{- end }}
 
 {{- /*
+scion-hub.redactSettingsCredentials - recursive credential leaf redactor for
+scion-hub.settingsChecksum.
+
+Walks the parsed settings.yaml tree in place (maps and slices) and replaces
+every credential-bearing scalar leaf (and scalar list elements under a secret
+key) with the checksum redaction marker while recording each original value
+(for the value-based leak backstop) and counting every replacement (for the
+marker-count integrity check).
+
+Why recursive key-name + path-context + PEM matching instead of a static path
+allowlist:
+  - config.extra is an open merge surface into settings.yaml (values.yaml
+    explicitly instructs operators to configure server.oauth.cli,
+    server.oauth.device, server.oidc_login, etc. through config.extra).
+  - A static path allowlist silently fails open for any secret-bearing key
+    placed under config.extra, notification_channels[*].params, or
+    plugins.broker.*.config, turning checksum/settings into an offline
+    secret-confirmation oracle for principals with pod read access.
+  - Matching on the normalized final segment (same camelCase/separator
+    normalization as scion-hub.assertNoCredentialName) covers every x-sensitive
+    secret leaf in settings-v1.schema.json (server.oauth.{web,cli,device}.*.client_secret,
+    server.oidc_login.client_secret, server.hub.conduit.peer_secret,
+    server.auth.dev_token, server.broker.broker_token,
+    server.github_app.private_key, server.github_app.webhook_secret,
+    server.secrets.gcp_credentials, managed_agents.google.api_key) as well as
+    arbitrary secret keys in opaque maps (broker plugins) and inline PEM
+    private keys under any key name.
+  - Path context additionally redacts all scalar leaves under
+    notification_channels[*].params (including webhook params.url and
+    params.headers such as Authorization=Bearer ..., slack/discord
+    params.webhook_url, email params.password, teams params.app_secret), while
+    leaving non-secret channel fields (id, type, filter_types,
+    filter_urgent_only) unredacted so changing them still rolls pods.
+  - Non-secret siblings stay untouched so rotating them still rolls pods:
+    client_id, public_key, *_file/*_path, max_tokens, token_lifetime,
+    server.secrets (map), use_host_credentials (bool), server.broker.instances[*].key,
+    and server.database.url (whose password is redacted separately below while
+    preserving the username).
+*/}}
+{{- define "scion-hub.redactSettingsCredentials" -}}
+{{- $node := .node }}
+{{- $state := .state }}
+{{- $redacted := .redacted }}
+{{- $path := .path | default "" }}
+{{- $inNotifParams := or (eq $path "server.notification-channels.params") (hasPrefix "server.notification-channels.params." $path) (hasSuffix ".notification-channels.params" $path) (contains ".notification-channels.params." $path) }}
+{{- if kindIs "map" $node }}
+{{- range $k, $v := $node }}
+{{- $camel := regexReplaceAll "([A-Z]+)([A-Z][a-z])" (regexReplaceAll "([a-z0-9])([A-Z])" (toString $k) "${1}-${2}") "${1}-${2}" }}
+{{- $seg := lower (regexReplaceAll "[^A-Za-z0-9]+" $camel "-") | trimAll "-" }}
+{{- $childPath := ternary $seg (printf "%s.%s" $path $seg) (eq $path "") }}
+{{- $isSecretKey := or $inNotifParams (regexMatch "(^|-)(secret|password|passwd|passphrase|token|apikey|api-key|private-key|signing-key|encryption-key|master-key|access-key|secret-key|auth-key|client-key|bearer|credential|credentials|pat|authorization|auth-header|webhook-url)$" $seg) }}
+{{- if kindIs "map" $v }}
+{{- $_ := include "scion-hub.redactSettingsCredentials" (dict "node" $v "state" $state "redacted" $redacted "path" $childPath) }}
+{{- else if kindIs "slice" $v }}
+{{- $newSlice := list }}
+{{- $sliceChanged := false }}
+{{- range $item := $v }}
+{{- if or (kindIs "map" $item) (kindIs "slice" $item) }}
+{{- $_ := include "scion-hub.redactSettingsCredentials" (dict "node" $item "state" $state "redacted" $redacted "path" $childPath) }}
+{{- $newSlice = append $newSlice $item }}
+{{- else if not (or (kindIs "bool" $item) (kindIs "invalid" $item)) }}
+{{- $itemStr := toString $item }}
+{{- if or $isSecretKey (regexMatch "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----" $itemStr) }}
+{{- $_ := set $state "rendered" (append (get $state "rendered") $itemStr) }}
+{{- $newSlice = append $newSlice $redacted }}
+{{- $_ := set $state "marks" (add1 (get $state "marks")) }}
+{{- $sliceChanged = true }}
+{{- else }}
+{{- $newSlice = append $newSlice $item }}
+{{- end }}
+{{- else }}
+{{- $newSlice = append $newSlice $item }}
+{{- end }}
+{{- end }}
+{{- if $sliceChanged }}
+{{- $_ := set $node $k $newSlice }}
+{{- end }}
+{{- else if not (or (kindIs "bool" $v) (kindIs "invalid" $v)) }}
+{{- $valStr := toString $v }}
+{{- $isPemKey := regexMatch "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----" $valStr }}
+{{- if or $isSecretKey $isPemKey }}
+{{- $_ := set $state "rendered" (append (get $state "rendered") $valStr) }}
+{{- $_ := set $node $k $redacted }}
+{{- $_ := set $state "marks" (add1 (get $state "marks")) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- else if kindIs "slice" $node }}
+{{- range $item := $node }}
+{{- if or (kindIs "map" $item) (kindIs "slice" $item) }}
+{{- $_ := include "scion-hub.redactSettingsCredentials" (dict "node" $item "state" $state "redacted" $redacted "path" $path) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /*
 scion-hub.settingsChecksum - ADOPTED FROM PHASE 3, NOT WRITTEN HERE.
 
 Provenance, because a reader who does not know this will "simplify" it. Author
@@ -4388,21 +4485,10 @@ paragraph that justifies it, both marked PHASE 2 DELTA below.
 {{- fail "scion-hub.settingsChecksum parsed the settings Secret but the document has no top-level server key. Every settings document the chart renders has one, so this means the projection is operating on an empty or unexpected document - and a digest of an empty document is a constant, which would silently stop rolling pods on every future settings change. Failing instead." }}
 {{- end }}
 {{- $redacted := "[redacted-from-checksum]" }}
-{{- $marks := 0 }}
-{{- $rendered := list }}
-{{- range $provider, $entry := (dig "server" "oauth" "web" (dict) $doc) }}
-{{- if hasKey $entry "client_secret" }}
-{{- $rendered = append $rendered (toString (get $entry "client_secret")) }}
-{{- $_ := set $entry "client_secret" $redacted }}
-{{- $marks = add1 $marks }}
-{{- end }}
-{{- end }}
-{{- $conduitDoc := dig "server" "hub" "conduit" (dict) $doc }}
-{{- if and (kindIs "map" $conduitDoc) (hasKey $conduitDoc "peer_secret") }}
-{{- $rendered = append $rendered (toString (get $conduitDoc "peer_secret")) }}
-{{- $_ := set $conduitDoc "peer_secret" $redacted }}
-{{- $marks = add1 $marks }}
-{{- end }}
+{{- $redactState := dict "marks" 0 "rendered" (list) }}
+{{- $_ := include "scion-hub.redactSettingsCredentials" (dict "node" $doc "state" $redactState "redacted" $redacted "path" "") }}
+{{- $marks := get $redactState "marks" }}
+{{- $rendered := get $redactState "rendered" }}
 {{- $db := dig "server" "database" (dict) $doc }}
 {{- if hasKey $db "url" }}
 {{- $was := toString (get $db "url") }}

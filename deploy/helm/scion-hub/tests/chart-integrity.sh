@@ -73,7 +73,7 @@ BASE=("${BASE_NO_SECRET[@]}" --set auth.sessionSecret=chart-integrity-not-a-real
 # honest encoding of the hold, and bumping it would be the defeat gd-p0-dev
 # warned about. Lifting the hold is a two-line change: 26 -> 35 here, and
 # 107 -> 116 in run-all.sh, in one diff.
-EXPECTED_TOTAL=56
+EXPECTED_TOTAL=73
 
 # TOOL-PRESENCE ARM. A MISSING TOOLCHAIN MUST NOT BE REPORTED AS A BROKEN CHART.
 # Without this every helm invocation fails, every assertion fails, and the output
@@ -1099,6 +1099,326 @@ else
   fail "a plain nodeSelector/toleration no longer renders. The credential guard has been widened into legitimate operator input, which is worse than the hole it closed: the hole leaked a value the operator chose to put there, this rejects a value they must set, with no override."
 fi
 rm -f "$_e12_vals"
+
+# ---------------------------------------------------------------------------
+# E13. config.extra secret redaction in checksum/settings (#7314).
+# ---------------------------------------------------------------------------
+#
+# values.yaml instructs operators to configure server.oauth.cli and
+# server.oauth.device through config.extra, and operators may also configure
+# server.oidc_login, server.github_app, server.auth.dev_token,
+# server.broker.broker_token, notification_channels[*].params, or plugin
+# configs there. Every secret leaf under config.extra must be redacted from
+# checksum/settings (leaving the annotation invariant across secret rotations),
+# while non-secret siblings (client_id, private_key_path, etc.) must still
+# move checksum/settings so configuration changes continue to roll pods.
+_e13_check_pair() {
+  # $1 = label, $2 = secret key path, $3 = non-secret sibling key path,
+  # $4 = secret value A, $5 = secret value B
+  local _lbl="$1" _skey="$2" _nkey="$3" _sa="$4" _sb="$5"
+  local _rA _rB _rC _dA _dB _dC _ina _inb _xa _xb _c
+  _rA="$("$HELM" template t "$CHART" "${BASE[@]}" --set-string "${_nkey}=e13-nonsecret-1" --set-string "${_skey}=${_sa}" 2>&1)"
+  _rB="$("$HELM" template t "$CHART" "${BASE[@]}" --set-string "${_nkey}=e13-nonsecret-1" --set-string "${_skey}=${_sb}" 2>&1)"
+  _rC="$("$HELM" template t "$CHART" "${BASE[@]}" --set-string "${_nkey}=e13-nonsecret-2" --set-string "${_skey}=${_sa}" 2>&1)"
+  _dA="$(_e9_dig "$_rA")"; _dB="$(_e9_dig "$_rB")"; _dC="$(_e9_dig "$_rC")"
+  for _c in "$(printf '%s\n' "$_dA" | grep -c . || true)" \
+            "$(printf '%s\n' "$_dB" | grep -c . || true)" \
+            "$(printf '%s\n' "$_dC" | grep -c . || true)"; do
+    if [ "$_c" -ne 1 ]; then
+      echo "META-FAILURE: E13 (${_lbl}) rendered ${_c} checksum/settings annotations, expected exactly 1." >&2
+      exit 2
+    fi
+  done
+  _ina="$(printf '%s\n' "$_rA" | grep -cF -- "$_sa" || true)"
+  _inb="$(printf '%s\n' "$_rB" | grep -cF -- "$_sb" || true)"
+  _xa="$(printf '%s\n' "$_rA" | grep -cF -- "$_sb" || true)"
+  _xb="$(printf '%s\n' "$_rB" | grep -cF -- "$_sa" || true)"
+  if [ "$_ina" -ne 1 ] || [ "$_inb" -ne 1 ] || [ "$_xa" -ne 0 ] || [ "$_xb" -ne 0 ]; then
+    echo "META-FAILURE: E13 (${_lbl}) arms did not land distinct secret values in the rendered Secret (A:own=${_ina} B:own=${_inb} A:other=${_xa} B:other=${_xb})." >&2
+    exit 2
+  fi
+  if [ "$_dA" = "$_dB" ]; then
+    pass "checksum/settings is unchanged by rotating ${_lbl} secret via config.extra"
+  else
+    fail "checksum/settings CHANGED when only ${_lbl} secret changed (${_dA} -> ${_dB}). See scion-hub.redactSettingsCredentials."
+  fi
+  if [ "$_dA" != "$_dC" ]; then
+    pass "checksum/settings still moves when ${_lbl} non-secret sibling changes via config.extra"
+  else
+    fail "checksum/settings did NOT move when ${_lbl} non-secret sibling changed. Redaction is too broad."
+  fi
+}
+
+_e13_check_pair "server.oauth.cli.google" \
+  "config.extra.server.oauth.cli.google.client_secret" \
+  "config.extra.server.oauth.cli.google.client_id" \
+  "E13-CLI-SECRET-AAAA-1234" "E13-CLI-SECRET-BBBB-5678"
+
+_e13_check_pair "server.oauth.device.google" \
+  "config.extra.server.oauth.device.google.client_secret" \
+  "config.extra.server.oauth.device.google.client_id" \
+  "E13-DEV-SECRET-AAAA-1234" "E13-DEV-SECRET-BBBB-5678"
+
+_e13_check_pair "server.oidc_login" \
+  "config.extra.server.oidc_login.client_secret" \
+  "config.extra.server.oidc_login.client_id" \
+  "E13-OIDC-SECRET-AAAA-1234" "E13-OIDC-SECRET-BBBB-5678"
+
+# Nested map/slice secrets in config.extra: webhook_secret, dev_token,
+# broker_token, plugins.broker.*.config.password, and scalar slices under a
+# secret key must all be redacted, while non-secret private_key_path must still
+# move the digest.
+_e13_misc_A="$("$HELM" template t "$CHART" "${BASE[@]}" \
+  --set-string config.extra.server.github_app.private_key_path=/etc/keys/key-a.pem \
+  --set-string config.extra.server.github_app.webhook_secret=E13-WHSEC-AAAA-1234 \
+  --set-string config.extra.server.auth.dev_token=E13-DEVTOK-AAAA-1234 \
+  --set-string config.extra.server.broker.broker_token=E13-BRKTOK-AAAA-1234 \
+  --set-string 'config.extra.server.plugins.broker.nats.config.password=E13-NATS-AAAA-1234' \
+  --set-string 'config.extra.server.plugins.broker.custom.config.api_token[0]=E13-SLICETOK-AAAA-1234' \
+  --set-string 'config.extra.server.plugins.broker.custom.config.api_token[1]=E13-SLICETOK-AAAA-5678' 2>&1)"
+_e13_misc_B="$("$HELM" template t "$CHART" "${BASE[@]}" \
+  --set-string config.extra.server.github_app.private_key_path=/etc/keys/key-a.pem \
+  --set-string config.extra.server.github_app.webhook_secret=E13-WHSEC-BBBB-5678 \
+  --set-string config.extra.server.auth.dev_token=E13-DEVTOK-BBBB-5678 \
+  --set-string config.extra.server.broker.broker_token=E13-BRKTOK-BBBB-5678 \
+  --set-string 'config.extra.server.plugins.broker.nats.config.password=E13-NATS-BBBB-5678' \
+  --set-string 'config.extra.server.plugins.broker.custom.config.api_token[0]=E13-SLICETOK-BBBB-1234' \
+  --set-string 'config.extra.server.plugins.broker.custom.config.api_token[1]=E13-SLICETOK-BBBB-5678' 2>&1)"
+_e13_misc_C="$("$HELM" template t "$CHART" "${BASE[@]}" \
+  --set-string config.extra.server.github_app.private_key_path=/etc/keys/key-b.pem \
+  --set-string config.extra.server.github_app.webhook_secret=E13-WHSEC-AAAA-1234 \
+  --set-string config.extra.server.auth.dev_token=E13-DEVTOK-AAAA-1234 \
+  --set-string config.extra.server.broker.broker_token=E13-BRKTOK-AAAA-1234 \
+  --set-string 'config.extra.server.plugins.broker.nats.config.password=E13-NATS-AAAA-1234' \
+  --set-string 'config.extra.server.plugins.broker.custom.config.api_token[0]=E13-SLICETOK-AAAA-1234' \
+  --set-string 'config.extra.server.plugins.broker.custom.config.api_token[1]=E13-SLICETOK-AAAA-5678' 2>&1)"
+_e13_dmA="$(_e9_dig "$_e13_misc_A")"; _e13_dmB="$(_e9_dig "$_e13_misc_B")"; _e13_dmC="$(_e9_dig "$_e13_misc_C")"
+for _e13_mc in "$(printf '%s\n' "$_e13_dmA" | grep -c . || true)" \
+               "$(printf '%s\n' "$_e13_dmB" | grep -c . || true)" \
+               "$(printf '%s\n' "$_e13_dmC" | grep -c . || true)"; do
+  if [ "$_e13_mc" -ne 1 ]; then
+    echo "META-FAILURE: E13 (nested config.extra secrets) rendered ${_e13_mc} checksum/settings annotations, expected exactly 1." >&2
+    exit 2
+  fi
+done
+# Arm 0b: prove every planted A/B secret and key-a.pem/key-b.pem landed in the Secret.
+for _e13_tok in E13-WHSEC-AAAA-1234 E13-DEVTOK-AAAA-1234 E13-BRKTOK-AAAA-1234 E13-NATS-AAAA-1234 E13-SLICETOK-AAAA-1234 E13-SLICETOK-AAAA-5678 /etc/keys/key-a.pem; do
+  if [ "$(printf '%s\n' "$_e13_misc_A" | grep -cF -- "$_e13_tok" || true)" -ne 1 ]; then
+    echo "META-FAILURE: E13 (nested config.extra secrets) arm A missing planted value ${_e13_tok}." >&2
+    exit 2
+  fi
+done
+for _e13_tok in E13-WHSEC-BBBB-5678 E13-DEVTOK-BBBB-5678 E13-BRKTOK-BBBB-5678 E13-NATS-BBBB-5678 E13-SLICETOK-BBBB-1234 E13-SLICETOK-BBBB-5678; do
+  if [ "$(printf '%s\n' "$_e13_misc_B" | grep -cF -- "$_e13_tok" || true)" -ne 1 ] || [ "$(printf '%s\n' "$_e13_misc_A" | grep -cF -- "$_e13_tok" || true)" -ne 0 ]; then
+    echo "META-FAILURE: E13 (nested config.extra secrets) arm B/A mismatch for planted value ${_e13_tok}." >&2
+    exit 2
+  fi
+done
+if [ "$(printf '%s\n' "$_e13_misc_C" | grep -cF -- '/etc/keys/key-b.pem' || true)" -ne 1 ]; then
+  echo "META-FAILURE: E13 (nested config.extra secrets) arm C missing /etc/keys/key-b.pem." >&2
+  exit 2
+fi
+if [ "$_e13_dmA" = "$_e13_dmB" ]; then
+  pass "checksum/settings is unchanged by rotating nested map/slice secrets in config.extra"
+else
+  fail "checksum/settings CHANGED when rotating nested map/slice secrets in config.extra (${_e13_dmA} -> ${_e13_dmB})."
+fi
+if [ "$_e13_dmA" != "$_e13_dmC" ]; then
+  pass "checksum/settings still moves when non-secret private_key_path changes in config.extra"
+else
+  fail "checksum/settings did NOT move when non-secret private_key_path changed in config.extra."
+fi
+
+# Real notification_channels shapes (pkg/hub/channels_webhook.go,
+# channels_slack.go): webhook params.url and params.headers (Authorization=Bearer ...)
+# plus slack params.webhook_url must all be redacted, while non-secret channel
+# fields (filter_urgent_only / type) still move checksum/settings.
+_e13_nc_A="$("$HELM" template t "$CHART" "${BASE[@]}" \
+  --set-string 'config.extra.server.notification_channels[0].id=wh1' \
+  --set-string 'config.extra.server.notification_channels[0].type=webhook' \
+  --set 'config.extra.server.notification_channels[0].filter_urgent_only=false' \
+  --set-string 'config.extra.server.notification_channels[0].params.url=https://hooks.example.invalid/wh/E13-WHURL-AAAA-1234' \
+  --set-string 'config.extra.server.notification_channels[0].params.headers=Authorization=Bearer E13-WHHDR-AAAA-1234' \
+  --set-string 'config.extra.server.notification_channels[1].id=sl1' \
+  --set-string 'config.extra.server.notification_channels[1].type=slack' \
+  --set-string 'config.extra.server.notification_channels[1].params.webhook_url=https://hooks.slack.invalid/services/T0/B0/E13-SLK-AAAA-1234' 2>&1)"
+_e13_nc_B="$("$HELM" template t "$CHART" "${BASE[@]}" \
+  --set-string 'config.extra.server.notification_channels[0].id=wh1' \
+  --set-string 'config.extra.server.notification_channels[0].type=webhook' \
+  --set 'config.extra.server.notification_channels[0].filter_urgent_only=false' \
+  --set-string 'config.extra.server.notification_channels[0].params.url=https://hooks.example.invalid/wh/E13-WHURL-BBBB-5678' \
+  --set-string 'config.extra.server.notification_channels[0].params.headers=Authorization=Bearer E13-WHHDR-BBBB-5678' \
+  --set-string 'config.extra.server.notification_channels[1].id=sl1' \
+  --set-string 'config.extra.server.notification_channels[1].type=slack' \
+  --set-string 'config.extra.server.notification_channels[1].params.webhook_url=https://hooks.slack.invalid/services/T0/B0/E13-SLK-BBBB-5678' 2>&1)"
+_e13_nc_C="$("$HELM" template t "$CHART" "${BASE[@]}" \
+  --set-string 'config.extra.server.notification_channels[0].id=wh1' \
+  --set-string 'config.extra.server.notification_channels[0].type=webhook' \
+  --set 'config.extra.server.notification_channels[0].filter_urgent_only=true' \
+  --set-string 'config.extra.server.notification_channels[0].params.url=https://hooks.example.invalid/wh/E13-WHURL-AAAA-1234' \
+  --set-string 'config.extra.server.notification_channels[0].params.headers=Authorization=Bearer E13-WHHDR-AAAA-1234' \
+  --set-string 'config.extra.server.notification_channels[1].id=sl1' \
+  --set-string 'config.extra.server.notification_channels[1].type=slack' \
+  --set-string 'config.extra.server.notification_channels[1].params.webhook_url=https://hooks.slack.invalid/services/T0/B0/E13-SLK-AAAA-1234' 2>&1)"
+_e13_dncA="$(_e9_dig "$_e13_nc_A")"; _e13_dncB="$(_e9_dig "$_e13_nc_B")"; _e13_dncC="$(_e9_dig "$_e13_nc_C")"
+for _e13_ncc in "$(printf '%s\n' "$_e13_dncA" | grep -c . || true)" \
+                "$(printf '%s\n' "$_e13_dncB" | grep -c . || true)" \
+                "$(printf '%s\n' "$_e13_dncC" | grep -c . || true)"; do
+  if [ "$_e13_ncc" -ne 1 ]; then
+    echo "META-FAILURE: E13 (notification_channels) rendered ${_e13_ncc} checksum/settings annotations, expected exactly 1." >&2
+    exit 2
+  fi
+done
+for _e13_tok in E13-WHURL-AAAA-1234 E13-WHHDR-AAAA-1234 E13-SLK-AAAA-1234; do
+  if [ "$(printf '%s\n' "$_e13_nc_A" | grep -cF -- "$_e13_tok" || true)" -ne 1 ] || [ "$(printf '%s\n' "$_e13_nc_B" | grep -cF -- "$_e13_tok" || true)" -ne 0 ]; then
+    echo "META-FAILURE: E13 (notification_channels) arm A/B mismatch for ${_e13_tok}." >&2
+    exit 2
+  fi
+done
+for _e13_tok in E13-WHURL-BBBB-5678 E13-WHHDR-BBBB-5678 E13-SLK-BBBB-5678; do
+  if [ "$(printf '%s\n' "$_e13_nc_B" | grep -cF -- "$_e13_tok" || true)" -ne 1 ] || [ "$(printf '%s\n' "$_e13_nc_A" | grep -cF -- "$_e13_tok" || true)" -ne 0 ]; then
+    echo "META-FAILURE: E13 (notification_channels) arm B/A mismatch for ${_e13_tok}." >&2
+    exit 2
+  fi
+done
+if [ "$_e13_dncA" = "$_e13_dncB" ]; then
+  pass "checksum/settings is unchanged by rotating notification_channels webhook url/headers and slack webhook_url"
+else
+  fail "checksum/settings CHANGED when rotating notification_channels params (${_e13_dncA} -> ${_e13_dncB})."
+fi
+if [ "$_e13_dncA" != "$_e13_dncC" ]; then
+  pass "checksum/settings still moves when non-secret notification_channels filter_urgent_only changes"
+else
+  fail "checksum/settings did NOT move when non-secret notification_channels filter_urgent_only changed."
+fi
+
+# Short (<12 char) secret in config.extra: must render cleanly without colliding
+# with ordinary settings text ("default") and must still be redacted.
+_e13_short_A="$("$HELM" template t "$CHART" "${BASE[@]}" \
+  --set-string config.extra.server.oauth.cli.google.client_id=e13-short-cid \
+  --set-string config.extra.server.oauth.cli.google.client_secret=def 2>&1)"
+_e13_short_B="$("$HELM" template t "$CHART" "${BASE[@]}" \
+  --set-string config.extra.server.oauth.cli.google.client_id=e13-short-cid \
+  --set-string config.extra.server.oauth.cli.google.client_secret=ghi 2>&1)"
+if printf '%s\n' "$_e13_short_A" | grep -qE '^Error:'; then
+  fail "short (<12 char) config.extra client_secret was REFUSED: $(printf '%s\n' "$_e13_short_A" | head -1)"
+else
+  pass "short (<12 char) config.extra client_secret renders without false backstop refusal"
+fi
+_e13_dsA="$(_e9_dig "$_e13_short_A")"; _e13_dsB="$(_e9_dig "$_e13_short_B")"
+if [ "$(printf '%s\n' "$_e13_dsA" | grep -c . || true)" -ne 1 ] || [ "$(printf '%s\n' "$_e13_dsB" | grep -c . || true)" -ne 1 ]; then
+  echo "META-FAILURE: E13 (short config.extra secret) did not render exactly one checksum/settings per arm." >&2
+  exit 2
+fi
+if [ "$_e13_dsA" = "$_e13_dsB" ]; then
+  pass "two different short (<12 char) config.extra client secrets produce one checksum/settings"
+else
+  fail "checksum/settings differs between two short config.extra secrets (${_e13_dsA} -> ${_e13_dsB})."
+fi
+
+# Combined redaction: simultaneous auth.oauth.web + config.extra (cli + oidc_login)
+# + database.auth=password must agree on marker counts and backstops, remain
+# invariant across rotating all four secrets, and still move when database.user
+# (non-secret DSN username) changes.
+_e13_comb_A="$("$HELM" template t "$CHART" -f "$_e9_fx" \
+  --set database.auth=password --set-string database.user=e13userA --set-string database.password=E13-DBPASS-AAAA-1234 \
+  --set-string auth.oauth.web.google.clientSecret=E13-WEBSEC-AAAA-1234 \
+  --set-string config.extra.server.oauth.cli.google.client_id=e13-comb-cli \
+  --set-string config.extra.server.oauth.cli.google.client_secret=E13-CLISEC-AAAA-1234 \
+  --set-string config.extra.server.oidc_login.client_id=e13-comb-oidc \
+  --set-string config.extra.server.oidc_login.client_secret=E13-OIDCSEC-AAAA-1234 2>&1)"
+_e13_comb_B="$("$HELM" template t "$CHART" -f "$_e9_fx" \
+  --set database.auth=password --set-string database.user=e13userA --set-string database.password=E13-DBPASS-BBBB-5678 \
+  --set-string auth.oauth.web.google.clientSecret=E13-WEBSEC-BBBB-5678 \
+  --set-string config.extra.server.oauth.cli.google.client_id=e13-comb-cli \
+  --set-string config.extra.server.oauth.cli.google.client_secret=E13-CLISEC-BBBB-5678 \
+  --set-string config.extra.server.oidc_login.client_id=e13-comb-oidc \
+  --set-string config.extra.server.oidc_login.client_secret=E13-OIDCSEC-BBBB-5678 2>&1)"
+_e13_comb_C="$("$HELM" template t "$CHART" -f "$_e9_fx" \
+  --set database.auth=password --set-string database.user=e13userB --set-string database.password=E13-DBPASS-AAAA-1234 \
+  --set-string auth.oauth.web.google.clientSecret=E13-WEBSEC-AAAA-1234 \
+  --set-string config.extra.server.oauth.cli.google.client_id=e13-comb-cli \
+  --set-string config.extra.server.oauth.cli.google.client_secret=E13-CLISEC-AAAA-1234 \
+  --set-string config.extra.server.oidc_login.client_id=e13-comb-oidc \
+  --set-string config.extra.server.oidc_login.client_secret=E13-OIDCSEC-AAAA-1234 2>&1)"
+_e13_dcbA="$(_e9_dig "$_e13_comb_A")"; _e13_dcbB="$(_e9_dig "$_e13_comb_B")"; _e13_dcbC="$(_e9_dig "$_e13_comb_C")"
+for _e13_cc in "$(printf '%s\n' "$_e13_dcbA" | grep -c . || true)" \
+               "$(printf '%s\n' "$_e13_dcbB" | grep -c . || true)" \
+               "$(printf '%s\n' "$_e13_dcbC" | grep -c . || true)"; do
+  if [ "$_e13_cc" -ne 1 ]; then
+    echo "META-FAILURE: E13 (combined redaction) rendered ${_e13_cc} checksum/settings annotations, expected exactly 1." >&2
+    exit 2
+  fi
+done
+for _e13_tok in E13-DBPASS-AAAA-1234 E13-WEBSEC-AAAA-1234 E13-CLISEC-AAAA-1234 E13-OIDCSEC-AAAA-1234; do
+  if [ "$(printf '%s\n' "$_e13_comb_A" | grep -cF -- "$_e13_tok" || true)" -ne 1 ] || [ "$(printf '%s\n' "$_e13_comb_B" | grep -cF -- "$_e13_tok" || true)" -ne 0 ]; then
+    echo "META-FAILURE: E13 (combined redaction) arm A/B mismatch for ${_e13_tok}." >&2
+    exit 2
+  fi
+done
+for _e13_tok in E13-DBPASS-BBBB-5678 E13-WEBSEC-BBBB-5678 E13-CLISEC-BBBB-5678 E13-OIDCSEC-BBBB-5678; do
+  if [ "$(printf '%s\n' "$_e13_comb_B" | grep -cF -- "$_e13_tok" || true)" -ne 1 ] || [ "$(printf '%s\n' "$_e13_comb_A" | grep -cF -- "$_e13_tok" || true)" -ne 0 ]; then
+    echo "META-FAILURE: E13 (combined redaction) arm B/A mismatch for ${_e13_tok}." >&2
+    exit 2
+  fi
+done
+if [ "$_e13_dcbA" = "$_e13_dcbB" ]; then
+  pass "checksum/settings is unchanged by simultaneous auth.oauth.web + config.extra + database.password rotation"
+else
+  fail "checksum/settings CHANGED during simultaneous rotation (${_e13_dcbA} -> ${_e13_dcbB})."
+fi
+if [ "$_e13_dcbA" != "$_e13_dcbC" ]; then
+  pass "checksum/settings still moves when database.user changes alongside redacted secrets"
+else
+  fail "checksum/settings did NOT move when database.user changed alongside redacted secrets."
+fi
+
+# NOTES.txt must also emit the rotation restart reminder when OAuth CLI/Device
+# or OIDC login credentials, or any other secret leaf, are supplied via config.extra,
+# and omit it when config.extra holds only non-secret settings.
+_e13_notes="$(mktemp)"
+_e11_render "$_e13_notes" "${BASE[@]}" \
+  --set-string config.extra.server.oauth.cli.google.client_id=e13-cli-id \
+  --set-string config.extra.server.oauth.cli.google.client_secret=e13-cli-secret-value
+if [ ! -s "$_e13_notes" ] || ! grep -qF 'SCHEMA_VERSION IS LOAD-BEARING' "$_e13_notes"; then
+  echo "META-FAILURE: E13 NOTES probe (OAuth CLI) rendered nothing usable." >&2
+  rm -f "$_e13_notes"
+  exit 2
+fi
+if grep -qF 'ROTATING AN OAUTH CLIENT SECRET' "$_e13_notes"; then
+  pass "NOTES.txt prints the rotation restart reminder when OAuth CLI credentials are set via config.extra"
+else
+  fail "NOTES.txt omits the rotation restart reminder when OAuth CLI credentials are set via config.extra."
+fi
+
+_e13_notes_extra="$(mktemp)"
+_e11_render "$_e13_notes_extra" "${BASE[@]}" \
+  --set-string config.extra.server.github_app.webhook_secret=e13-whsec-notes-value
+if [ ! -s "$_e13_notes_extra" ] || ! grep -qF 'SCHEMA_VERSION IS LOAD-BEARING' "$_e13_notes_extra"; then
+  echo "META-FAILURE: E13 NOTES probe (non-OAuth config.extra secret) rendered nothing usable." >&2
+  rm -f "$_e13_notes" "$_e13_notes_extra"
+  exit 2
+fi
+if grep -qF 'ROTATING CREDENTIALS IN config.extra' "$_e13_notes_extra"; then
+  pass "NOTES.txt prints the config.extra credential rotation restart reminder for non-OAuth config.extra secrets"
+else
+  fail "NOTES.txt omits the config.extra credential rotation restart reminder for non-OAuth config.extra secrets."
+fi
+
+_e13_notes_plain="$(mktemp)"
+_e11_render "$_e13_notes_plain" "${BASE[@]}" \
+  --set-string config.extra.server.log_level=debug
+if [ ! -s "$_e13_notes_plain" ] || ! grep -qF 'SCHEMA_VERSION IS LOAD-BEARING' "$_e13_notes_plain"; then
+  echo "META-FAILURE: E13 NOTES probe (plain config.extra) rendered nothing usable." >&2
+  rm -f "$_e13_notes" "$_e13_notes_extra" "$_e13_notes_plain"
+  exit 2
+fi
+if grep -qF 'ROTATING CREDENTIALS IN config.extra' "$_e13_notes_plain"; then
+  fail "NOTES.txt prints the config.extra credential rotation reminder when config.extra holds only non-secret settings."
+else
+  pass "NOTES.txt omits the config.extra credential rotation reminder when config.extra holds only non-secret settings"
+fi
+rm -f "$_e13_notes" "$_e13_notes_extra" "$_e13_notes_plain"
 
 # ---------------------------------------------------------------------------
 # Fail closed.

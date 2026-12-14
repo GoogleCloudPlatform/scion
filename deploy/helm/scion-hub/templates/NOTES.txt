@@ -205,7 +205,7 @@ CLOUD SQL
   offline. The digest is therefore taken over a projection with the credential
   removed, and a change that touches nothing but the credential no longer moves
   it. Everything else still rolls the pods on its own: host, port, database
-  name, pool sizes, config.extra.
+  name, pool sizes, non-secret config.extra.
 
   If you would rather not hold the step in your head, rotate the database name
   or the user in the same upgrade and the roll happens automatically - but do
@@ -466,6 +466,33 @@ THE SETTINGS FILE IS READ-ONLY. THIS IS DELIBERATE.
 {{- $oauthConfigured = true }}
 {{- end }}
 {{- end }}
+{{- $extraServer := dig "extra" "server" (dict) (.Values.config | default (dict)) }}
+{{- if kindIs "map" $extraServer }}
+{{- $extraOauth := dig "oauth" (dict) $extraServer }}
+{{- if kindIs "map" $extraOauth }}
+{{- range $flow, $providers := $extraOauth }}
+{{- if kindIs "map" $providers }}
+{{- range $provider, $creds := $providers }}
+{{- if and (kindIs "map" $creds) (or (dig "client_id" "" $creds) (dig "client_secret" "" $creds) (dig "clientId" "" $creds) (dig "clientSecret" "" $creds)) }}
+{{- $oauthConfigured = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $extraOidcLogin := dig "oidc_login" (dict) $extraServer }}
+{{- if and (kindIs "map" $extraOidcLogin) (or (dig "client_id" "" $extraOidcLogin) (dig "client_secret" "" $extraOidcLogin) (dig "clientId" "" $extraOidcLogin) (dig "clientSecret" "" $extraOidcLogin)) }}
+{{- $oauthConfigured = true }}
+{{- end }}
+{{- end }}
+{{- $extra := (.Values.config | default (dict)).extra | default (dict) }}
+{{- $extraSecretCount := 0 }}
+{{- if and (kindIs "map" $extra) (gt (len $extra) 0) }}
+{{- $extraCopy := deepCopy $extra }}
+{{- $extraState := dict "marks" 0 "rendered" (list) }}
+{{- $_ := include "scion-hub.redactSettingsCredentials" (dict "node" $extraCopy "state" $extraState "redacted" "[redacted-from-checksum]" "path" "") }}
+{{- $extraSecretCount = get $extraState "marks" }}
+{{- end }}
 {{- if $oauthConfigured }}
 
 ROTATING AN OAUTH CLIENT SECRET REQUIRES A RESTART YOU HAVE TO RUN YOURSELF
@@ -495,6 +522,22 @@ ROTATING AN OAUTH CLIENT SECRET REQUIRES A RESTART YOU HAVE TO RUN YOURSELF
   healthy - /readyz passes, the pod is Ready, and Kubernetes reports no
   event. The failure is at the OAuth token exchange, which is an HTTP 401
   from the provider, logged but not surfaced.
+{{- else if gt (int $extraSecretCount) 0 }}
+
+ROTATING CREDENTIALS IN config.extra REQUIRES A RESTART YOU HAVE TO RUN YOURSELF
+
+  This release sets credential-bearing fields under config.extra, so this
+  applies to you. A helm upgrade that rotates those credentials rewrites the
+  settings Secret and reports success - and every running pod keeps using the
+  old values until something restarts them. If you rotated because an old
+  secret leaked, it is still live at that point.
+
+  The pods do NOT roll automatically. checksum/settings is deliberately
+  blind to credential changes so pod annotations do not act as an offline
+  verification oracle for secrets readable by anyone with pod read access.
+  Follow any upgrade that rotates credentials in config.extra with:
+
+    kubectl rollout restart deploy/{{ include "scion-hub.fullname" . }} -n {{ .Release.Namespace }}
 {{- end }}
 
 SCHEMA_VERSION IS LOAD-BEARING
