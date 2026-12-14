@@ -263,3 +263,35 @@ variable "enable_relay_db_user" {
     error_message = "enable_relay_db_user = true requires conduit_relay_mode = \"external\" (in_process mode runs no separate relay pods, so a dedicated relay DB user and secrets would go unused)."
   }
 }
+
+variable "conduit_peer_secret_rotation" {
+  description = "Opaque rotation token for the shared HMAC Conduit peer secret. Changing this value rotates the peer secret and updates scion.dev/conduit-peer-checksum on both Hub and Relay pods."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "relay_image_digest" {
+  description = "Optional image digest override for separate Conduit Relay pods (defaults to var.hub_image_digest so Hub and Relay stay pinned to the same image)."
+  type        = string
+  default     = null
+}
+
+variable "allow_relay_version_skew" {
+  description = "Acknowledge an intentional image digest difference between Hub and Relay pods."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "max_connections_budget" {
+  description = "Per-hub PostgreSQL connection budget checked by relay-gke's connection_budget check (hub_replica_count * hub_db_max_open_conns + relay_replica_count * (relay_db_max_open_conns + 1))."
+  type        = number
+  default     = 100
+  nullable    = false
+
+  validation {
+    condition     = var.max_connections_budget >= 1 && floor(var.max_connections_budget) == var.max_connections_budget
+    error_message = "max_connections_budget must be an integer >= 1."
+  }
+}

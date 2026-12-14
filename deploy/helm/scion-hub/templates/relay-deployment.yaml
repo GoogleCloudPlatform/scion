@@ -20,6 +20,9 @@ limitations under the License.
 {{- if hasKey $podAnnotations "scion.dev/hub-id" }}
 {{- fail "relay.podAnnotations may not set scion.dev/hub-id: it is rendered from hub.hubId." }}
 {{- end }}
+{{- if hasKey $podAnnotations "scion.dev/conduit-peer-checksum" }}
+{{- fail "relay.podAnnotations may not set scion.dev/conduit-peer-checksum: it is rendered from conduit.peerSecretChecksum." }}
+{{- end }}
 {{- range $k := keys (include "scion-hub.relaySelectorLabels" . | fromYaml) }}
 {{- if hasKey $podLabels $k }}
 {{- fail (printf "relay.podLabels may not set %s: it is an immutable selector label." $k) }}
@@ -79,6 +82,10 @@ spec:
       annotations:
         scion.dev/hub-id: {{ $hubId | quote }}
         checksum/relay-settings: {{ include "scion-hub.relaySettingsChecksum" . }}
+        {{- $peerChecksum := trim (toString ((.Values.conduit | default dict).peerSecretChecksum | default "")) }}
+        {{- if $peerChecksum }}
+        scion.dev/conduit-peer-checksum: {{ $peerChecksum | quote }}
+        {{- end }}
         {{- with $podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

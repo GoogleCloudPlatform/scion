@@ -126,6 +126,26 @@ output "relay_sa_email" {
   value       = module.hub_identity.relay_sa_email
 }
 
+output "relay_chart_values" {
+  description = "Every non-secret value handed to the scion-relay chart (modules/relay-gke), or null unless conduit_relay_mode is \"external\" and iap_oauth_client_id is set."
+  value       = one(module.relay_gke[*].chart_values)
+}
+
+output "relay_release_name" {
+  description = "Helm release name of the separate Conduit Relay deployment (<hub>-scion-relay), or null unless external relay is installed."
+  value       = one(module.relay_gke[*].release_name)
+}
+
+output "hub_release_revision" {
+  description = "Helm release revision of helm_release.hub, or null when hub_installed is false."
+  value       = module.hub_gke.hub_release_revision
+}
+
+output "conduit_server_name" {
+  description = "Single-source-of-truth internal Conduit TLS server_name shared by conduit-pki, hub-gke, and relay-gke in external relay mode (null in in_process mode)."
+  value       = local.external_relay ? local.conduit_server_name : null
+}
+
 output "health_check_firewall" {
   description = "Health-check firewall rule serving this hub: shared-infra's <shared_prefix>-allow-lb-hc (verified at plan time) by default, or the opt-in per-hub <hub_name>-hub-allow-lb-hc."
   value       = length(data.http.shared_health_check) == 1 ? "${var.shared_prefix}-allow-lb-hc" : "${var.hub_name}-hub-allow-lb-hc"

@@ -1,0 +1,248 @@
+{{/*
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+{{- include "scion-relay.assertGuards" . }}
+{{- $podAnnotations := .Values.podAnnotations | default dict }}
+{{- $podLabels := .Values.podLabels | default dict }}
+{{- range $reserved := list "scion.dev/hub-id" "checksum/relay-settings" "scion.dev/conduit-peer-checksum" }}
+{{- if hasKey $podAnnotations $reserved }}
+{{- fail (printf "podAnnotations may not set %s: it is managed by the chart." $reserved) }}
+{{- end }}
+{{- end }}
+{{- range $k := keys (include "scion-relay.selectorLabels" . | fromYaml) }}
+{{- if hasKey $podLabels $k }}
+{{- fail (printf "podLabels may not set %s: it is an immutable selector label." $k) }}
+{{- end }}
+{{- end }}
+{{- $probes := .Values.probes | default dict }}
+{{- $startup := $probes.startup | default dict }}
+{{- $readiness := $probes.readiness | default dict }}
+{{- $liveness := $probes.liveness | default dict }}
+{{- $startupEnabled := ternary true $startup.enabled (eq (toString $startup.enabled) "<nil>") }}
+{{- if and $liveness.enabled (not $startupEnabled) }}
+{{- fail "probes.liveness.enabled is true while probes.startup.enabled is false; enable the startup probe so liveness does not kill relay pods while waiting on database readiness." }}
+{{- end }}
+{{- $imageCheck := include "scion-relay.relayImageCheck" . }}
+{{- $tls := .Values.internalTls }}
+{{- $caSecret := default $tls.existingSecret (trim (toString ($tls.caSecret | default ""))) }}
+{{- $peerChecksum := trim (toString (.Values.peerSecret.checksum | default "")) }}
+{{- $otelEndpoint := trim (toString (.Values.observability.otelEndpoint | default "")) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "scion-relay.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "scion-relay.labels" . | nindent 4 }}
+  {{- if eq $imageCheck "unverified" }}
+  annotations:
+    scion.dev/relay-tls-image-check: unverified
+  {{- end }}
+spec:
+  replicas: {{ int .Values.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "scion-relay.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "scion-relay.labels" . | nindent 8 }}
+        {{- with $podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        scion.dev/hub-id: {{ include "scion-relay.hubId" . | quote }}
+        checksum/relay-settings: {{ include "scion-relay.settingsChecksum" . }}
+        {{- if $peerChecksum }}
+        scion.dev/conduit-peer-checksum: {{ $peerChecksum | quote }}
+        {{- end }}
+        {{- with $podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "scion-relay.serviceAccountName" . }}
+      terminationGracePeriodSeconds: {{ int .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "scion-relay.nonRootSecurityContext" . | nindent 8 }}
+        fsGroup: {{ int .Values.securityContext.runAsGroup }}
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if .Values.cloudsql.nativeSidecar }}
+      initContainers:
+        {{- include "scion-relay.cloudsqlProxyContainer" . | nindent 8 }}
+          restartPolicy: Always
+      {{- end }}
+      containers:
+        - name: relay
+          image: {{ include "scion-relay.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            {{- include "scion-relay.args" . | nindent 12 }}
+          env:
+            - name: HOME
+              value: {{ .Values.home | quote }}
+            - name: SCION_SERVER_HUB_CONDUIT_PEERSECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.peerSecret.existingSecret }}
+                  key: {{ .Values.peerSecret.key | default "SCION_SERVER_HUB_CONDUIT_PEERSECRET" }}
+            {{- if $otelEndpoint }}
+            - name: SCION_OTEL_ENDPOINT
+              value: {{ $otelEndpoint | quote }}
+            {{- end }}
+            {{- $userPodName := false }}
+            {{- $userPodIP := false }}
+            {{- range $entry := (.Values.extraEnv | default list) }}
+            {{- if eq (toString (dig "name" "" $entry)) "POD_NAME" }}{{- $userPodName = true }}{{- end }}
+            {{- if eq (toString (dig "name" "" $entry)) "POD_IP" }}{{- $userPodIP = true }}{{- end }}
+            {{- end }}
+            {{- if not $userPodName }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            {{- if not $userPodIP }}
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ int .Values.port }}
+              protocol: TCP
+            - name: relay-tls
+              containerPort: {{ int $tls.port }}
+              protocol: TCP
+          {{- if $startupEnabled }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: {{ int (default 5 $startup.periodSeconds) }}
+            failureThreshold: {{ int (default 60 $startup.failureThreshold) }}
+            timeoutSeconds: {{ int (default 3 $startup.timeoutSeconds) }}
+          {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: {{ int (default 10 $readiness.periodSeconds) }}
+            timeoutSeconds: {{ int (default 3 $readiness.timeoutSeconds) }}
+            failureThreshold: {{ int (default 3 $readiness.failureThreshold) }}
+          {{- if $liveness.enabled }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: {{ int (default 15 $liveness.periodSeconds) }}
+            failureThreshold: {{ int (default 3 $liveness.failureThreshold) }}
+            timeoutSeconds: {{ int (default 3 $liveness.timeoutSeconds) }}
+          {{- end }}
+          securityContext:
+            {{- include "scion-relay.nonRootSecurityContext" . | nindent 12 }}
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: scion-home
+              mountPath: {{ include "scion-relay.scionDir" . | quote }}
+            - name: relay-settings
+              mountPath: {{ printf "%s/settings.yaml" (include "scion-relay.scionDir" .) | quote }}
+              subPath: settings.yaml
+              readOnly: true
+            - name: relay-tls
+              mountPath: {{ $tls.certDir | quote }}
+              readOnly: true
+            - name: relay-tls-ca
+              mountPath: {{ $tls.caDir | quote }}
+              readOnly: true
+        {{- if not .Values.cloudsql.nativeSidecar }}
+        {{- include "scion-relay.cloudsqlProxyContainer" . | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: scion-home
+          emptyDir: {}
+        - name: relay-settings
+          secret:
+            secretName: {{ include "scion-relay.settingsSecretName" . }}
+            defaultMode: 0440
+            items:
+              - key: settings.yaml
+                path: settings.yaml
+        - name: relay-tls
+          secret:
+            secretName: {{ $tls.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        - name: relay-tls-ca
+          secret:
+            secretName: {{ $caSecret }}
+            defaultMode: 0444
+            items:
+              - key: {{ $tls.caKey | default "ca.crt" }}
+                path: ca.crt
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml .Values.topologySpreadConstraints | nindent 8 }}
+      {{- else }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "scion-relay.selectorLabels" . | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "scion-relay.selectorLabels" . | nindent 14 }}
+      {{- end }}

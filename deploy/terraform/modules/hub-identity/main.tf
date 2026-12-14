@@ -204,6 +204,14 @@ resource "google_project_iam_member" "relay_logging_log_writer" {
   member  = "serviceAccount:${google_service_account.relay[0].email}"
 }
 
+resource "google_project_iam_member" "relay_monitoring_metric_writer" {
+  count = var.enable_relay_identity ? 1 : 0
+
+  project = var.project_id
+  role    = "roles/monitoring.metricWriter"
+  member  = "serviceAccount:${google_service_account.relay[0].email}"
+}
+
 resource "google_service_account_iam_member" "relay_workload_identity_user" {
   count = var.enable_relay_identity && var.relay_workload_identity_ksa != null ? 1 : 0
 

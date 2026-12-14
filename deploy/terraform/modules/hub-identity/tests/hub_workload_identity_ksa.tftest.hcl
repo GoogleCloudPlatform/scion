@@ -105,8 +105,8 @@ run "enable_relay_identity_grants_least_privilege_only" {
   }
 
   assert {
-    condition     = length(output.relay_iam_grants) == 3
-    error_message = "relay GSA must receive exactly 3 project roles (cloudsql.client, cloudsql.instanceUser, logging.logWriter)."
+    condition     = length(output.relay_iam_grants) == 4 && google_project_iam_member.relay_monitoring_metric_writer[0].role == "roles/monitoring.metricWriter"
+    error_message = "relay GSA must receive exactly 4 project roles (cloudsql.client, cloudsql.instanceUser, logging.logWriter, monitoring.metricWriter)."
   }
 
   assert {

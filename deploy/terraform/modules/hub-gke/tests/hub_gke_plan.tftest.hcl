@@ -541,7 +541,6 @@ run "multi_replica_in_process_provisions_conduit_tls_only" {
       output.chart_values.replicaCount == 2 &&
       output.chart_values.hub.pdb.enabled == true &&
       length(kubernetes_secret_v1.conduit_tls) == 1 &&
-      length(kubernetes_secret_v1.conduit_peer) == 0 &&
       output.chart_values.conduit.internalTls.enabled == true &&
       output.chart_values.conduit.internalTls.existingSecret == "tfha-gke-h3-conduit-tls" &&
       output.chart_values.conduit.internalTls.serverName == "tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc" &&
@@ -584,35 +583,31 @@ run "external_relay_ha_provisions_tls_peer_secret_and_relay_values" {
       export  = "/example-export/tfha-gke-h3"
       pv_name = "tfha-gke-h3-nfs"
     }
-    hub_replica_count   = 2
-    conduit_relay_mode  = "external"
-    relay_replica_count = 3
-    enable_hub_pdb      = true
-    enable_relay_pdb    = true
-    relay_sa_email      = "tfha-gke-h3-relay@example-project.iam.gserviceaccount.com"
-    relay_db_user       = "tfha-gke-h3-relay"
-    relay_db_password   = "placeholder-not-a-real-relay-password"
+    hub_replica_count            = 2
+    conduit_relay_mode           = "external"
+    relay_replica_count          = 3
+    enable_hub_pdb               = true
+    enable_relay_pdb             = true
+    relay_sa_email               = "tfha-gke-h3-relay@example-project.iam.gserviceaccount.com"
+    relay_db_user                = "tfha-gke-h3-relay"
+    conduit_tls_secret_name      = "tfha-gke-h3-conduit-tls-hub"
+    conduit_peer_secret_name     = "tfha-gke-h3-conduit-peer"
+    conduit_peer_secret_checksum = "0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e"
   }
 
   assert {
     condition = (
-      length(kubernetes_secret_v1.conduit_tls) == 1 &&
-      length(kubernetes_secret_v1.conduit_peer) == 1 &&
-      random_password.conduit_peer[0].length == 48 &&
+      length(kubernetes_secret_v1.conduit_tls) == 0 &&
       random_password.session[0].length == 64 &&
       output.chart_values.conduit.relayMode == "external" &&
       output.chart_values.conduit.peerAuth == "hmac" &&
       output.chart_values.conduit.existingPeerSecret == "tfha-gke-h3-conduit-peer" &&
-      output.chart_values.relay.enabled == true &&
-      output.chart_values.relay.replicaCount == 3 &&
-      output.chart_values.relay.pdb.enabled == true &&
-      output.chart_values.relay.serviceAccount.name == "scion-relay" &&
-      output.chart_values.relay.serviceAccount.gcpServiceAccount == "tfha-gke-h3-relay@example-project.iam.gserviceaccount.com" &&
-      output.chart_values.relay.database.user == "tfha-gke-h3-relay" &&
-      !contains(keys(output.chart_values.relay.database), "password") &&
-      output.chart_values.relay.podAnnotations["scion.dev/db-password-rotation"] == "2026-10-06"
+      output.chart_values.conduit.peerSecretChecksum == "0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e" &&
+      output.chart_values.conduit.internalTls.existingSecret == "tfha-gke-h3-conduit-tls-hub" &&
+      output.chart_values.database.relayRole == "tfha-gke-h3-relay" &&
+      output.chart_values.relay.enabled == false
     )
-    error_message = "external relay mode must provision TLS + peer secrets and wire conduit/relay chart_values without leaking relay_db_password in plain values."
+    error_message = "external relay mode with split chart must wire conduit-pki secrets, database.relayRole, and relay.enabled=false without creating inline TLS/peer secrets."
   }
 
   assert {
@@ -623,15 +618,6 @@ run "external_relay_ha_provisions_tls_peer_secret_and_relay_values" {
           for k, v in yamldecode(file("${path.module}/../../../helm/scion-hub/ci/values-terraform-hub-gke-external.yaml")).database :
           k => v if k != "password"
         }
-        relay = merge(
-          yamldecode(file("${path.module}/../../../helm/scion-hub/ci/values-terraform-hub-gke-external.yaml")).relay,
-          {
-            database = {
-              for k, v in yamldecode(file("${path.module}/../../../helm/scion-hub/ci/values-terraform-hub-gke-external.yaml")).relay.database :
-              k => v if k != "password"
-            }
-          },
-        )
       },
     ))
     error_message = "deploy/helm/scion-hub/ci/values-terraform-hub-gke-external.yaml no longer matches chart_values; update the fixture with the module."
