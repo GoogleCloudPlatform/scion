@@ -5616,11 +5616,27 @@ func messageDispatchDeadline(dl time.Time, now time.Time) time.Time {
 	if rem <= 0 {
 		return dl
 	}
+	if messageDispatchWaitTimeout > 0 && rem > messageDispatchWaitTimeout {
+		rem = messageDispatchWaitTimeout
+		dl = now.Add(rem)
+	}
 	margin := rem / 5
 	if margin > messageDispatchMaxClockSkewMargin {
 		margin = messageDispatchMaxClockSkewMargin
 	}
 	return dl.Add(-margin)
+}
+
+// dispatchClockNow returns the shared database clock via store.DBNow when
+// available so cross-node broker_dispatch deadlines are anchored to one clock
+// across HA hub replicas, falling back to fallback when DBNow is unavailable.
+func dispatchClockNow(ctx context.Context, st store.Store, fallback time.Time) time.Time {
+	if st != nil {
+		if dbNow, err := st.DBNow(ctx); err == nil && !dbNow.IsZero() {
+			return dbNow
+		}
+	}
+	return fallback
 }
 
 // deferredMessage forwards a message to the hub replica that owns the target
@@ -5644,6 +5660,17 @@ func (d *HTTPAgentDispatcher) deferredMessage(
 		return fmt.Errorf("cross-node message dispatch not available: events or command bus not configured")
 	}
 
+	// Compute the bounded relative remaining budget on the originating hub's
+	// own clock, capped by messageDispatchWaitTimeout (the waiter's rolling
+	// window) and reduced by a small safety margin.
+	localNow := time.Now()
+	effectiveDL := localNow.Add(messageDispatchWaitTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(effectiveDL) {
+		effectiveDL = dl
+	}
+	adjusted := messageDispatchDeadline(effectiveDL, localNow)
+	remaining := adjusted.Sub(localNow)
+
 	// Derive MessageID strictly from ctx (matching the local broker wire path).
 	msgID := dispatchMessageIDFromContext(ctx)
 	args := &MessageDispatchArgs{
@@ -5651,6 +5678,11 @@ func (d *HTTPAgentDispatcher) deferredMessage(
 		Message:       message,
 		Interrupt:     interrupt,
 		StructuredMsg: structuredMsg,
+	}
+	if remaining > 0 {
+		if ms := remaining.Milliseconds(); ms > 0 {
+			args.TimeoutMS = ms
+		}
 	}
 	if structuredMsg != nil {
 		args.StoredMessageID = structuredMsg.StoredMessageID
@@ -5669,26 +5701,21 @@ func (d *HTTPAgentDispatcher) deferredMessage(
 	// 1. Subscribe BEFORE writing intent so we don't miss the completion event.
 	eventCh, unsub := d.events.Subscribe("broker.dispatch." + dispatchID + ".done")
 
-	// 2. Insert the durable intent row, always bounded by a deadline: the
-	//    caller's deadline minus a bounded clock-skew margin, or
-	//    now + messageDispatchWaitTimeout when the caller ctx has no deadline.
+	// 2. Insert the durable intent row, anchored to the shared DB clock when
+	//    available so clock skew between hub replicas does not shift
+	//    deadline_at, and always bounded by the waiter's rolling window.
+	anchorNow := dispatchClockNow(ctx, d.store, localNow)
+	deadlineAt := anchorNow.Add(remaining)
 	dispatch := &store.BrokerDispatch{
-		ID:        dispatchID,
-		BrokerID:  agent.RuntimeBrokerID,
-		AgentID:   agent.ID,
-		AgentSlug: agent.Slug,
-		ProjectID: agent.ProjectID,
-		Op:        brokerDispatchOpMessage,
-		Args:      argsJSON,
+		ID:         dispatchID,
+		BrokerID:   agent.RuntimeBrokerID,
+		AgentID:    agent.ID,
+		AgentSlug:  agent.Slug,
+		ProjectID:  agent.ProjectID,
+		Op:         brokerDispatchOpMessage,
+		Args:       argsJSON,
+		DeadlineAt: &deadlineAt,
 	}
-	now := time.Now()
-	var adjusted time.Time
-	if dl, ok := ctx.Deadline(); ok {
-		adjusted = messageDispatchDeadline(dl, now)
-	} else {
-		adjusted = now.Add(messageDispatchWaitTimeout)
-	}
-	dispatch.DeadlineAt = &adjusted
 	setBrokerDispatchInitiator(ctx, dispatch)
 	if err := d.store.InsertBrokerDispatch(ctx, dispatch); err != nil {
 		unsub()

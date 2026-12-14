@@ -969,13 +969,62 @@ func (s *Server) execDispatchCreate(ctx context.Context, d store.BrokerDispatch)
 //     (no duplicate delivery).
 //   - If the row was already moved to failed, deferred, or awaiting_session
 //     (e.g. caller timed out and marked it failed), this skips dispatch.
-func (s *Server) execDispatchMessage(ctx context.Context, d store.BrokerDispatch) (string, error) {
-	if d.DeadlineAt != nil && time.Now().After(*d.DeadlineAt) {
-		return "", fmt.Errorf("message dispatch expired before execution: %w", ErrBrokerTimeout)
+//
+// resolveMessageDispatchTimeout computes the local relative timeout for an
+// incoming forwarded "message" broker_dispatch row, returning (timeout, ok).
+// It returns ok=false when deadlineAt has already passed relative to refNow.
+//
+// Clock-skew tolerance and waiter-window capping:
+//   - Both sides anchor broker_dispatch.deadline_at to store.DBNow when
+//     available, eliminating forward and backward wall-clock skew between HA
+//     hub replicas.
+//   - The owning hub passes the returned relative duration to
+//     context.WithTimeout rather than passing the remote DeadlineAt to
+//     context.WithDeadline, so skew between the owning hub's local clock and
+//     the DB/originator clock cannot shorten or stretch the broker send.
+//   - Even against a mixed-version originator with a skewed or uncapped
+//     DeadlineAt, the returned timeout is clamped to both timeoutMS (when
+//     positive) and maxWindow (messageDispatchWaitTimeout).
+func resolveMessageDispatchTimeout(deadlineAt *time.Time, timeoutMS int64, refNow time.Time, maxWindow time.Duration) (time.Duration, bool) {
+	var rem time.Duration
+	hasBound := false
+
+	if deadlineAt != nil {
+		rem = deadlineAt.Sub(refNow)
+		if rem <= 0 {
+			return 0, false
+		}
+		hasBound = true
 	}
+
+	if timeoutMS > 0 {
+		rel := time.Duration(timeoutMS) * time.Millisecond
+		if !hasBound || rel < rem {
+			rem = rel
+			hasBound = true
+		}
+	}
+
+	if maxWindow > 0 && (!hasBound || rem > maxWindow) {
+		rem = maxWindow
+		hasBound = true
+	}
+
+	if !hasBound {
+		return 0, true
+	}
+	return rem, true
+}
+
+func (s *Server) execDispatchMessage(ctx context.Context, d store.BrokerDispatch) (string, error) {
 	args, err := UnmarshalMessageArgs(d.Args)
 	if err != nil {
 		return "", fmt.Errorf("unmarshal message args: %w", err)
+	}
+	refNow := dispatchClockNow(ctx, s.store, time.Now())
+	rem, ok := resolveMessageDispatchTimeout(d.DeadlineAt, args.TimeoutMS, refNow, messageDispatchWaitTimeout)
+	if !ok {
+		return "", fmt.Errorf("message dispatch expired before execution: %w", ErrBrokerTimeout)
 	}
 	agent, err := s.resolveDispatchAgent(ctx, d)
 	if err != nil {
@@ -1015,9 +1064,9 @@ func (s *Server) execDispatchMessage(ctx context.Context, d store.BrokerDispatch
 	if args.MessageID != "" {
 		dispatchCtx = withDispatchMessageID(dispatchCtx, args.MessageID)
 	}
-	if d.DeadlineAt != nil {
+	if rem > 0 {
 		var cancel context.CancelFunc
-		dispatchCtx, cancel = context.WithDeadline(dispatchCtx, *d.DeadlineAt)
+		dispatchCtx, cancel = context.WithTimeout(dispatchCtx, rem)
 		defer cancel()
 	}
 

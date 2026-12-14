@@ -187,6 +187,11 @@ type MessageDispatchArgs struct {
 	StructuredMsg   *messages.StructuredMessage    `json:"structuredMsg,omitempty"`
 	StoredMessageID string                         `json:"storedMessageId,omitempty"`
 	AttachmentPlan  []messages.AttachmentPlanEntry `json:"attachmentPlan,omitempty"`
+	// TimeoutMS is the bounded relative remaining budget (in milliseconds)
+	// computed by the originating hub at enqueue time, already capped by the
+	// waiter's rolling window. Optional so mixed-version HA hubs that only
+	// populate broker_dispatch.deadline_at remain wire-compatible.
+	TimeoutMS int64 `json:"timeoutMs,omitempty"`
 }
 
 // RehydratedStructuredMessage returns a copy of a.StructuredMsg with the

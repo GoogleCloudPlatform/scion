@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -1019,4 +1020,417 @@ func TestEnqueueReconcileBroker_ConcurrentMessagesAndBrokerIsolation(t *testing.
 	close(xReleaseCh)
 	srv.brokerWork.closeAdmission()
 	assert.Equal(t, 0, srv.brokerWork.wait(ctx, 5*time.Second), "shutdown must join all tracked reconcile drains")
+}
+
+// TestMessageDispatchDeadline_CappedByWaiterWindow verifies that both
+// messageDispatchDeadline and deferredMessage cap the forwarded deadline and
+// relative TimeoutMS by messageDispatchWaitTimeout even when the caller context
+// carries a much longer deadline.
+func TestMessageDispatchDeadline_CappedByWaiterWindow(t *testing.T) {
+	now := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	assert.Equal(t, now.Add(89*time.Second), messageDispatchDeadline(now.Add(5*time.Minute), now),
+		"caller deadline beyond 90s rolling window must be capped at 90s minus 1s margin")
+	assert.Equal(t, now.Add(89*time.Second), messageDispatchDeadline(now.Add(90*time.Second), now))
+
+	origTimeout := messageDispatchWaitTimeout
+	messageDispatchWaitTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { messageDispatchWaitTimeout = origTimeout })
+
+	assert.Equal(t, now.Add(80*time.Millisecond), messageDispatchDeadline(now.Add(5*time.Minute), now),
+		"caller deadline beyond shortened rolling window must be capped to window minus 20% margin")
+
+	ctx := context.Background()
+	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
+	proj := &store.Project{ID: uuid.NewString(), Name: "p", Slug: "p-" + uuid.NewString()[:8], OwnerID: uuid.NewString()}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+	brokerID := uuid.NewString()
+	require.NoError(t, cs.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID: brokerID, Name: "b", Slug: "b-" + uuid.NewString()[:8], Status: store.BrokerStatusOnline,
+	}))
+	ag := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "a-" + uuid.NewString()[:8],
+		Name:            "a",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		Phase:           string(state.PhaseRunning),
+	}
+	require.NoError(t, cs.CreateAgent(ctx, ag))
+
+	events := NewChannelEventPublisher()
+	defer events.Close()
+
+	fc := &forwardTriggerClient{returnErr: errMessageForward}
+	disp := NewHTTPAgentDispatcherWithClient(cs, fc, false, slog.Default())
+	disp.SetCrossNodeDeps(events, NoopCommandBus{})
+
+	longCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
+	before := time.Now()
+	err := disp.DispatchAgentMessage(longCtx, ag, "long-deadline-caller", false, nil)
+	require.ErrorIs(t, err, ErrBrokerTimeout)
+
+	pending, err := cs.ListPendingDispatch(ctx, brokerID)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.NotNil(t, pending[0].DeadlineAt)
+	assert.True(t, pending[0].DeadlineAt.Before(before.Add(time.Second)),
+		"forwarded DeadlineAt (%v) must be capped by waiter window (~100ms), not 5m caller deadline", *pending[0].DeadlineAt)
+
+	gotArgs, err := UnmarshalMessageArgs(pending[0].Args)
+	require.NoError(t, err)
+	assert.Greater(t, gotArgs.TimeoutMS, int64(0), "forwarded args must carry relative TimeoutMS")
+	assert.LessOrEqual(t, gotArgs.TimeoutMS, messageDispatchWaitTimeout.Milliseconds(),
+		"forwarded TimeoutMS must be capped by waiter window")
+}
+
+// TestResolveMessageDispatchTimeout_WindowCapAndClockSkew verifies the owner's
+// relative timeout resolution against expired deadlines, forward clock skew,
+// mixed-version rows without TimeoutMS, and nil DeadlineAt.
+func TestResolveMessageDispatchTimeout_WindowCapAndClockSkew(t *testing.T) {
+	refNow := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	const maxWin = 90 * time.Second
+
+	t.Run("normal_within_window", func(t *testing.T) {
+		dl := refNow.Add(25 * time.Second)
+		rem, ok := resolveMessageDispatchTimeout(&dl, 29000, refNow, maxWin)
+		require.True(t, ok)
+		assert.Equal(t, 25*time.Second, rem)
+	})
+
+	t.Run("expired_deadline_rejected", func(t *testing.T) {
+		dl := refNow.Add(-time.Millisecond)
+		_, ok := resolveMessageDispatchTimeout(&dl, 29000, refNow, maxWin)
+		assert.False(t, ok)
+
+		exact := refNow
+		_, ok = resolveMessageDispatchTimeout(&exact, 29000, refNow, maxWin)
+		assert.False(t, ok)
+	})
+
+	t.Run("forward_skew_clamped_by_timeout_ms", func(t *testing.T) {
+		dl := refNow.Add(5 * time.Minute)
+		rem, ok := resolveMessageDispatchTimeout(&dl, 29000, refNow, maxWin)
+		require.True(t, ok)
+		assert.Equal(t, 29*time.Second, rem)
+	})
+
+	t.Run("mixed_version_forward_skew_clamped_by_max_window", func(t *testing.T) {
+		dl := refNow.Add(5 * time.Minute)
+		rem, ok := resolveMessageDispatchTimeout(&dl, 0, refNow, maxWin)
+		require.True(t, ok)
+		assert.Equal(t, maxWin, rem)
+	})
+
+	t.Run("nil_deadline_bounded_by_timeout_ms_and_max_window", func(t *testing.T) {
+		rem, ok := resolveMessageDispatchTimeout(nil, 29000, refNow, maxWin)
+		require.True(t, ok)
+		assert.Equal(t, 29*time.Second, rem)
+
+		rem, ok = resolveMessageDispatchTimeout(nil, 300000, refNow, maxWin)
+		require.True(t, ok)
+		assert.Equal(t, maxWin, rem)
+
+		rem, ok = resolveMessageDispatchTimeout(nil, 0, refNow, maxWin)
+		require.True(t, ok)
+		assert.Equal(t, maxWin, rem)
+	})
+}
+
+// TestExecDispatchMessage_ClockSkewTolerance verifies end-to-end that
+// forwarded message dispatch tolerates both backward and forward clock skew
+// between hub replicas (anchoring broker_dispatch.deadline_at to store.DBNow
+// and applying a relative context.WithTimeout on the owning hub), and clamps
+// mixed-version skewed DeadlineAt rows to messageDispatchWaitTimeout.
+func TestExecDispatchMessage_ClockSkewTolerance(t *testing.T) {
+	ctx := context.Background()
+	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "p", Slug: "p-" + uuid.NewString()[:8], OwnerID: uuid.NewString()}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+	brokerID := uuid.NewString()
+	require.NoError(t, cs.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID: brokerID, Name: "b", Slug: "b-" + uuid.NewString()[:8], Status: store.BrokerStatusOnline,
+	}))
+	ag := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "a-" + uuid.NewString()[:8],
+		Name:            "a",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		Phase:           string(state.PhaseRunning),
+	}
+	require.NoError(t, cs.CreateAgent(ctx, ag))
+
+	runSkewCase := func(t *testing.T, dbOffset time.Duration, insertLegacySkewed bool) {
+		t.Helper()
+		var pinnedDBNow atomic.Int64
+		pinnedDBNow.Store(time.Now().Add(dbOffset).UnixNano())
+
+		fault := &storeFaultSwitch{}
+		fault.Arm()
+		skewedStore := &hubstorefakes.HookStore{
+			Store: cs,
+			Fault: fault,
+			OnDBNow: func(_ context.Context) (time.Time, error) {
+				return time.Unix(0, pinnedDBNow.Load()).UTC(), nil
+			},
+		}
+
+		var (
+			gotCalls    atomic.Int32
+			gotDeadline time.Time
+			hasDeadline bool
+		)
+		ownerDisp := &reconcileTestDispatcher{
+			onDispatch: func(dctx context.Context, _ *store.Agent, _ string, _ bool, _ *messages.StructuredMessage) error {
+				gotCalls.Add(1)
+				gotDeadline, hasDeadline = dctx.Deadline()
+				return nil
+			},
+		}
+		ownerSrv := &Server{
+			store:             skewedStore,
+			instanceID:        "hub-owner",
+			agentLifecycleLog: slog.Default(),
+		}
+		ownerSrv.SetDispatcher(ownerDisp)
+		ownerSrv.execDispatch = ownerSrv.executeDispatch
+
+		var dID string
+		if insertLegacySkewed {
+			// Simulate an older hub replica whose wall clock is 5m ahead of
+			// DBNow and that did not populate TimeoutMS.
+			argsJSON, err := MarshalDispatchArgs(&MessageDispatchArgs{Message: "legacy-skewed"})
+			require.NoError(t, err)
+			dl := time.Unix(0, pinnedDBNow.Load()).UTC().Add(5 * time.Minute)
+			dID = uuid.NewString()
+			require.NoError(t, cs.InsertBrokerDispatch(ctx, &store.BrokerDispatch{
+				ID:         dID,
+				BrokerID:   brokerID,
+				AgentID:    ag.ID,
+				AgentSlug:  ag.Slug,
+				ProjectID:  proj.ID,
+				Op:         brokerDispatchOpMessage,
+				Args:       argsJSON,
+				DeadlineAt: &dl,
+			}))
+		} else {
+			// Run the originating hub's deferredMessage path with a 30s caller
+			// deadline against the skewed DB clock. Use a short wait timeout
+			// only after insertion? Better: cancel waiter via a separate
+			// goroutine or insert directly via deferredMessage with a 30s
+			// deadline while owner completes it concurrently.
+			events := NewChannelEventPublisher()
+			defer events.Close()
+			ownerSrv.events = events
+
+			fc := &forwardTriggerClient{returnErr: errMessageForward}
+			originDisp := NewHTTPAgentDispatcherWithClient(skewedStore, fc, false, slog.Default())
+			originDisp.SetCrossNodeDeps(events, NoopCommandBus{})
+
+			callerCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+
+			doneCh := make(chan error, 1)
+			go func() {
+				doneCh <- originDisp.DispatchAgentMessage(callerCtx, ag, "skewed-msg", false, nil)
+			}()
+
+			require.Eventually(t, func() bool {
+				pending, perr := cs.ListPendingDispatch(ctx, brokerID)
+				if perr != nil || len(pending) == 0 {
+					return false
+				}
+				dID = pending[0].ID
+				return true
+			}, 3*time.Second, 10*time.Millisecond, "originating hub must insert broker_dispatch row")
+
+			// Advance shared DB clock by 50ms to simulate transit latency,
+			// then reconcile on the owning hub.
+			pinnedDBNow.Store(time.Unix(0, pinnedDBNow.Load()).Add(50 * time.Millisecond).UnixNano())
+			beforeExec := time.Now()
+			ownerSrv.reconcileBroker(ctx, brokerID)
+
+			select {
+			case err := <-doneCh:
+				require.NoError(t, err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("originating waiter did not observe dispatch completion")
+			}
+
+			require.Equal(t, int32(1), gotCalls.Load(), "owning hub must deliver under clock skew")
+			require.True(t, hasDeadline, "dispatchCtx must carry a bounded local deadline")
+			// Expected local deadline is ~beforeExec + 29s (30s minus 1s margin),
+			// NOT shifted by the +/-5m clock skew.
+			assert.WithinDuration(t, beforeExec.Add(29*time.Second), gotDeadline, 3*time.Second,
+				"owner dispatchCtx deadline must reflect relative ~29s budget on owner local clock")
+			return
+		}
+
+		beforeExec := time.Now()
+		ownerSrv.reconcileBroker(ctx, brokerID)
+		require.Equal(t, int32(1), gotCalls.Load())
+		require.True(t, hasDeadline)
+		assert.WithinDuration(t, beforeExec.Add(messageDispatchWaitTimeout), gotDeadline, 3*time.Second,
+			"mixed-version forward-skewed DeadlineAt must be clamped to waiter window")
+		row, err := cs.GetBrokerDispatch(ctx, dID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStateDone, row.State)
+	}
+
+	t.Run("backward_skew_owner_ahead_of_db", func(t *testing.T) {
+		// DB clock is 5m behind local wall clock: d.DeadlineAt is 4m31s in the
+		// past on the owner's local clock, yet must NOT be falsely rejected.
+		runSkewCase(t, -5*time.Minute, false)
+	})
+
+	t.Run("forward_skew_owner_behind_db", func(t *testing.T) {
+		// DB clock is 5m ahead of local wall clock: d.DeadlineAt is 5m29s in
+		// the future on the owner's local clock, yet dispatchCtx must stay ~29s.
+		runSkewCase(t, 5*time.Minute, false)
+	})
+
+	t.Run("mixed_version_forward_skew_clamped_to_waiter_window", func(t *testing.T) {
+		runSkewCase(t, 0, true)
+	})
+}
+
+// TestExecDispatchMessage_HeldAgentRefusedOnRedrive directly tests the
+// owner-side agentHeld check in execDispatchMessage when a message is
+// re-driven (claimed from awaiting_session with the redrive-lease marker
+// active) for an agent that also has an active store.AgentHold. The owning hub
+// must refuse delivery, scrub broker_dispatch.args, and surface
+// *errAgentIdleSuspending (mapped to HTTP 409 on the originating hub).
+func TestExecDispatchMessage_HeldAgentRefusedOnRedrive(t *testing.T) {
+	ctx := context.Background()
+	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "p", Slug: "p-" + uuid.NewString()[:8], OwnerID: uuid.NewString()}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+	brokerID := uuid.NewString()
+	require.NoError(t, cs.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID: brokerID, Name: "b", Slug: "b-" + uuid.NewString()[:8], Status: store.BrokerStatusOnline,
+	}))
+	ag := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "a-" + uuid.NewString()[:8],
+		Name:            "a",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		Runtime:         "cloudrun",
+		Phase:           string(state.PhaseRunning),
+	}
+	require.NoError(t, cs.CreateAgent(ctx, ag))
+	_, err := cs.SetAgentRunID(ctx, ag.ID, uuid.NewString(), nil)
+	require.NoError(t, err)
+
+	msgID := uuid.NewString()
+	require.NoError(t, cs.CreateMessage(ctx, &store.Message{
+		ID:            msgID,
+		ProjectID:     proj.ID,
+		Sender:        "user:u1",
+		SenderID:      proj.OwnerID,
+		Recipient:     "agent:" + ag.Slug,
+		RecipientID:   ag.ID,
+		Msg:           "redrive to held agent",
+		Type:          messages.TypeInstruction,
+		AgentID:       ag.ID,
+		DispatchState: store.MessageDispatchDispatched,
+	}))
+
+	// Put the message through the hold/re-drive lifecycle so it is a genuine
+	// re-driven message with the redrive-lease marker present.
+	delID := "del-" + uuid.NewString()[:8]
+	bindRes, err := cs.BindMessageDelivery(ctx, ag.ID, delID, []string{msgID}, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, store.DeliveryBound, bindRes.Result)
+	require.NoError(t, cs.UnbindMessageDeliveryWithProof(ctx, delID, []string{msgID}, store.MessageNotReachedNoSession))
+
+	heldMsg, err := cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:   msgID,
+		AgentID:     ag.ID,
+		MaxProofAge: 2 * time.Minute,
+		HoldTTL:     10 * time.Minute,
+		MaxHeld:     100,
+	})
+	require.NoError(t, err)
+	require.True(t, heldMsg)
+
+	acquired, err := cs.AcquireAgentRedriveLease(ctx, ag.ID, "hub-redrive", 2*time.Minute)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	t.Cleanup(func() { _ = cs.ReleaseAgentRedriveLease(ctx, ag.ID, "hub-redrive") })
+
+	claimed, err := cs.ClaimHeldMessages(store.WithRedriveLeaseOwner(ctx, "hub-redrive"), ag.ID, 64)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+
+	// Place an active agent hold on the target agent while it is still running.
+	_, err = cs.CreateAgentHolds(ctx, []*store.AgentHold{{
+		AgentID:           ag.ID,
+		ProjectID:         proj.ID,
+		Cause:             store.AgentHoldCauseOwnerAccessEnded,
+		RootPrincipalType: store.AgentHoldRootUser,
+		RootPrincipalID:   proj.OwnerID,
+		Trigger:           store.MembershipLossTriggerMemberRemove,
+		ActorKind:         "system",
+		ActorID:           "hub",
+		CorrelationID:     "test-redrive-held",
+	}})
+	require.NoError(t, err)
+	hasHold, err := cs.HasActiveAgentHold(ctx, ag.ID)
+	require.NoError(t, err)
+	require.True(t, hasHold)
+
+	var dispatches atomic.Int32
+	ownerDisp := &reconcileTestDispatcher{
+		onMessage: func(*store.Agent, string) error {
+			dispatches.Add(1)
+			return nil
+		},
+	}
+	ownerSrv := &Server{
+		store:             cs,
+		instanceID:        "hub-owner",
+		agentLifecycleLog: slog.Default(),
+	}
+	ownerSrv.SetDispatcher(ownerDisp)
+	ownerSrv.execDispatch = ownerSrv.executeDispatch
+
+	argsJSON, err := MarshalDispatchArgs(&MessageDispatchArgs{
+		MessageID:       msgID,
+		Message:         "redrive to held agent",
+		StoredMessageID: msgID,
+		TimeoutMS:       29000,
+	})
+	require.NoError(t, err)
+	dl := time.Now().Add(29 * time.Second)
+	dID := uuid.NewString()
+	require.NoError(t, cs.InsertBrokerDispatch(ctx, &store.BrokerDispatch{
+		ID:         dID,
+		BrokerID:   brokerID,
+		AgentID:    ag.ID,
+		AgentSlug:  ag.Slug,
+		ProjectID:  proj.ID,
+		Op:         brokerDispatchOpMessage,
+		Args:       argsJSON,
+		DeadlineAt: &dl,
+	}))
+
+	ownerSrv.reconcileBroker(ctx, brokerID)
+
+	assert.Equal(t, int32(0), dispatches.Load(), "held agent must never be delivered to during re-drive")
+	dRow, err := cs.GetBrokerDispatch(ctx, dID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DispatchStateFailed, dRow.State)
+	assert.Empty(t, dRow.Args, "failed message broker_dispatch.args must be scrubbed")
+
+	derr := dispatchFailureError(dRow)
+	var heldErr *errAgentIdleSuspending
+	require.ErrorAs(t, derr, &heldErr, "held refusal must round-trip as *errAgentIdleSuspending for HTTP 409 mapping")
+	require.NotNil(t, heldErr.agent)
+	assert.Equal(t, ag.ID, heldErr.agent.ID)
+	assert.Equal(t, string(state.PhaseSuspended), heldErr.agent.Phase)
 }
