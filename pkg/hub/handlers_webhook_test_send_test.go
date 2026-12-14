@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -261,27 +262,42 @@ func TestWebhookEndpointTestSend_EndToEnd_AllModes(t *testing.T) {
 	// Verify real fire execution and test:true hydration on both
 	// GET /trigger-fires and GET /triggers/{id}/history (R8).
 	t.Run("real_fire_and_test_badge_hydration", func(t *testing.T) {
-		require.Eventually(t, func() bool {
-			rec := f.doTriggerFires(t, f.ownerAuth, "?triggerId="+trResp.ID, http.MethodGet, nil)
-			if rec.Code != http.StatusOK {
-				return false
-			}
-			var firesResp ListTriggerFiresResponse
-			if err := json.Unmarshal(rec.Body.Bytes(), &firesResp); err != nil {
-				return false
-			}
-			return len(firesResp.Fires) > 0
-		}, 5*time.Second, 50*time.Millisecond, "expected real fire row from test-send event")
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Store:   f.store,
+			Core:    serverTriggerCore{srv: f.srv},
+			Rules:   f.srv.TriggerRules(),
+			Metrics: serverTriggerMetrics{srv: f.srv},
+		})
+		require.NoError(t, err)
+		dqStore := f.store.(store.DurableQueueStore)
+		now := time.Now().UTC()
+		rows, err := dqStore.ClaimDurableItems(ctx, trigger.EventQueueKind, "test-send-owner", now, now.Add(time.Minute), 20, 0)
+		require.NoError(t, err)
+		require.NotEmpty(t, rows, "expected queued trigger event(s) from test-send")
+		for _, r := range rows {
+			res := disp.HandleItem(ctx, durablequeue.Item{
+				Seq:       r.Seq,
+				Kind:      r.Kind,
+				DedupKey:  r.DedupKey,
+				ProjectID: r.ProjectID,
+				Payload:   []byte(r.Payload),
+				Attempts:  r.Attempts,
+			}, nil)
+			require.True(t, res.Done, "dispatcher HandleItem err=%v", res.Err)
+			ok, cErr := dqStore.CompleteDurableItem(ctx, r.Seq, "test-send-owner")
+			require.NoError(t, cErr)
+			require.True(t, ok)
+		}
 
 		firesRec := f.doTriggerFires(t, f.ownerAuth, "?triggerId="+trResp.ID, http.MethodGet, nil)
-		require.Equal(t, http.StatusOK, firesRec.Code)
+		require.Equal(t, http.StatusOK, firesRec.Code, firesRec.Body.String())
 		var firesResp ListTriggerFiresResponse
 		require.NoError(t, json.Unmarshal(firesRec.Body.Bytes(), &firesResp))
-		require.NotEmpty(t, firesResp.Fires)
+		require.NotEmpty(t, firesResp.Fires, "expected real fire row from test-send event")
 		assert.True(t, firesResp.Fires[0].Test, "fire response must carry test=true for a test-send event")
 
 		histRec := f.doTrigger(t, f.ownerAuth, trResp.ID+"/history", http.MethodGet, nil)
-		require.Equal(t, http.StatusOK, histRec.Code)
+		require.Equal(t, http.StatusOK, histRec.Code, histRec.Body.String())
 		var histResp ListTriggerFiresResponse
 		require.NoError(t, json.Unmarshal(histRec.Body.Bytes(), &histResp))
 		require.NotEmpty(t, histResp.Fires)
