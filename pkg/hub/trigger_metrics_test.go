@@ -236,6 +236,8 @@ func TestServerTriggerMetrics_BareServerNilSafe(t *testing.T) {
 		m.ObserveQueue(trigger.EventQueueKind, 1, 0, time.Second)
 		m.RecordIngressEvent(store.TriggerSourceKindWebhook, trigger.IngressResultAccepted)
 		m.RecordTriggerFire(store.TriggerActionMessage, store.TriggerFireStatusFired, "")
+		m.RecordNoMatchEvent(store.TriggerSourceKindWebhook, false)
+		m.RecordNoMatchEvent(store.TriggerSourceKindWebhook, true)
 		m.RecordReaperRun(1, time.Now(), nil)
 	})
 }
@@ -381,4 +383,47 @@ func TestOTelTriggerMetrics_SourceDeliveriesProviderPostsAndSubjectClaims(t *tes
 	}
 	assert.Equal(t, int64(1), gotClaims[SubjectClaimStateActive])
 	assert.Equal(t, int64(1), gotClaims[SubjectClaimStateReleased])
+}
+
+func TestOTelTriggerMetrics_NoMatchCountersAndCardinality(t *testing.T) {
+	rec, snap, reader := newTestOTelTriggerMetrics(t)
+
+	rec.RecordNoMatchEvent(store.TriggerSourceKindWebhook, false)
+	rec.RecordNoMatchEvent(store.TriggerSourceKindWebhook, true)
+	rec.RecordNoMatchEvent("custom-unregistered-source-uuid", true)
+
+	// Dual-written snapshot with bounded source_kind labels.
+	s := snap.GetSnapshot()
+	assert.Equal(t, int64(2), s.NoMatchEvents[store.TriggerSourceKindWebhook])
+	assert.Equal(t, int64(1), s.NoMatchSampled[store.TriggerSourceKindWebhook])
+	assert.Equal(t, int64(1), s.NoMatchEvents[triggerMetricLabelOther])
+	assert.Equal(t, int64(1), s.NoMatchSampled[triggerMetricLabelOther])
+	_, hasRaw := s.NoMatchEvents["custom-unregistered-source-uuid"]
+	assert.False(t, hasRaw)
+
+	// OTel instruments use the exact required names and only source_kind.
+	collected := collectTriggerMetrics(t, reader)
+	for _, tc := range []struct {
+		name        string
+		wantWebhook int64
+		wantOther   int64
+	}{
+		{MetricTriggerEventsNoMatchTotal, 2, 1},
+		{MetricTriggerEventsNoMatchSampledTotal, 1, 1},
+	} {
+		m, ok := collected[tc.name]
+		require.True(t, ok, "expected OTel instrument %q", tc.name)
+		sum, ok := m.Data.(metricdata.Sum[int64])
+		require.True(t, ok, "expected Sum[int64] for %q", tc.name)
+		assert.True(t, sum.IsMonotonic)
+		got := make(map[string]int64)
+		for _, dp := range sum.DataPoints {
+			attrs := dp.Attributes.ToSlice()
+			require.Len(t, attrs, 1)
+			assert.Equal(t, "source_kind", string(attrs[0].Key))
+			got[attrs[0].Value.AsString()] = dp.Value
+		}
+		assert.Equal(t, tc.wantWebhook, got[store.TriggerSourceKindWebhook], tc.name)
+		assert.Equal(t, tc.wantOther, got[triggerMetricLabelOther], tc.name)
+	}
 }

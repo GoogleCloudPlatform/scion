@@ -114,6 +114,11 @@ func TestTriggerNoMatchTrace_WebhookE2E(t *testing.T) {
 	require.NoError(t, res.Err)
 	require.True(t, res.Done)
 
+	// No-match total counter incremented for webhook; sampled remained 0.
+	snap := f.srv.TriggerSnapshotMetrics().GetSnapshot()
+	assert.Equal(t, int64(1), snap.NoMatchEvents[store.TriggerSourceKindWebhook])
+	assert.Equal(t, int64(0), snap.NoMatchSampled[store.TriggerSourceKindWebhook])
+
 	// 1. User sees both candidates, ordered element_false before types, content-free.
 	userRec := f.doTriggerEvents(t, f.ownerAuth, evID, http.MethodGet, nil)
 	require.Equal(t, http.StatusOK, userRec.Code, userRec.Body.String())

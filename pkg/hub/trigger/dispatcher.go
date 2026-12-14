@@ -225,6 +225,13 @@ type DispatcherMetrics interface {
 	RecordTriggerFire(actionType, status, skipReason string)
 }
 
+// NoMatchMetrics is an optional interface that DispatcherMetrics implementations
+// may satisfy to observe persisted no-match event summaries and rate-limit
+// sampling with bounded source_kind labels (ptone/scion#9780 P2).
+type NoMatchMetrics interface {
+	RecordNoMatchEvent(sourceKind string, sampled bool)
+}
+
 // Core is the narrow capability interface package hub/trigger consumes from
 // package hub without importing package hub (Stage 1 §11 D-S1-1(c)).
 type Core interface {
@@ -527,6 +534,15 @@ func (d *Dispatcher) recordFireMetric(actionType, status, errMsg string) {
 		skipReason = NormalizeFireSkipReason(errMsg)
 	}
 	d.metrics.RecordTriggerFire(actionType, status, skipReason)
+}
+
+func (d *Dispatcher) recordNoMatchMetric(sourceKind string, sampled bool) {
+	if d == nil || d.metrics == nil {
+		return
+	}
+	if nm, ok := d.metrics.(NoMatchMetrics); ok {
+		nm.RecordNoMatchEvent(sourceKind, sampled)
+	}
 }
 
 // RuleCompileMissStats returns a point-in-time snapshot of per-dialect rule
@@ -1549,6 +1565,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 	}
 	processedAt := d.now().UTC()
 	var processedOpts []store.EventProcessedOption
+	var noMatchSampled bool
 	if matchCount == 0 && len(evalRes.Candidates) > 0 &&
 		d.core != nil &&
 		d.core.Experiment(experiments.Triggers) &&
@@ -1561,6 +1578,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			}
 			summary, _ = builder(evalRes.Candidates, DefaultNoMatchCandidateLimit, DefaultNoMatchSummaryCapBytes)
 		} else {
+			noMatchSampled = true
 			summary = BuildSampledNoMatchSummary(len(evalRes.Candidates))
 		}
 		if len(summary) > store.MaxTriggerEventNoMatchSummaryBytes {
@@ -1570,10 +1588,13 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			processedOpts = []store.EventProcessedOption{{NoMatchSummary: summary}}
 		}
 	}
-	if err := d.store.MarkTriggerEventProcessed(ctx, ev.ID, processedAt, matchCount, fireCount, processedOpts...); err != nil &&
-		!errors.Is(err, store.ErrNotFound) {
-		d.logger.Warn("trigger: failed to mark event processed", "eventID", ev.ID, "error", err)
+	markErr := d.store.MarkTriggerEventProcessed(ctx, ev.ID, processedAt, matchCount, fireCount, processedOpts...)
+	if markErr != nil && !errors.Is(markErr, store.ErrNotFound) {
+		d.logger.Warn("trigger: failed to mark event processed", "eventID", ev.ID, "error", markErr)
 		return durablequeue.Result{Err: errors.New("trigger: mark event processed failed")}
+	}
+	if markErr == nil && len(processedOpts) > 0 {
+		d.recordNoMatchMetric(ev.SourceKind, noMatchSampled)
 	}
 	return durablequeue.Result{Done: true}
 }

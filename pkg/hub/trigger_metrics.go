@@ -304,6 +304,7 @@ type TriggerMetricsRecorder interface {
 	trigger.IngressMetrics
 	trigger.IngressPayloadMetrics
 	trigger.DispatcherMetrics
+	trigger.NoMatchMetrics
 	source.RouteMetrics
 	trigger.SubjectClaimsMetrics
 	RecordProviderActionPost(kind, status string)
@@ -357,6 +358,8 @@ type TriggerSnapshotMetrics struct {
 	sourceDeliveries    map[string]map[string]int64
 	providerActionPosts map[string]map[string]int64
 	chatEvents          map[string]map[string]int64
+	noMatchEvents       map[string]int64
+	noMatchSampled      map[string]int64
 	subjectClaims       map[string]int64
 	reaperReaped        int64
 	reaperRuns          map[string]int64
@@ -379,6 +382,8 @@ func NewTriggerSnapshotMetrics() *TriggerSnapshotMetrics {
 		sourceDeliveries:    make(map[string]map[string]int64),
 		providerActionPosts: make(map[string]map[string]int64),
 		chatEvents:          make(map[string]map[string]int64),
+		noMatchEvents:       make(map[string]int64),
+		noMatchSampled:      make(map[string]int64),
 		subjectClaims:       make(map[string]int64),
 		reaperRuns:          make(map[string]int64),
 	}
@@ -553,6 +558,19 @@ func (m *TriggerSnapshotMetrics) RecordChatEvent(origin, kind string) {
 	byKind[k]++
 }
 
+// RecordNoMatchEvent implements trigger.NoMatchMetrics for
+// trigger_events_no_match_total{source_kind} and
+// trigger_events_no_match_sampled_total{source_kind}.
+func (m *TriggerSnapshotMetrics) RecordNoMatchEvent(sourceKind string, sampled bool) {
+	sk := normalizeTriggerSourceKindLabel(sourceKind)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.noMatchEvents[sk]++
+	if sampled {
+		m.noMatchSampled[sk]++
+	}
+}
+
 // RecordSubjectClaim implements trigger.SubjectClaimsMetrics.
 // The counter is per-process, so crash-recovery reaping, abandoned-claim
 // takeover, and DB cascades are not counted.
@@ -625,6 +643,8 @@ type TriggerMetricsSnapshot struct {
 	SourceDeliveries    map[string]map[string]int64                     `json:"sourceDeliveries,omitempty"`
 	ProviderActionPosts map[string]map[string]int64                     `json:"providerActionPosts,omitempty"`
 	ChatEvents          map[string]map[string]int64                     `json:"chatEvents,omitempty"`
+	NoMatchEvents       map[string]int64                                `json:"noMatchEvents,omitempty"`
+	NoMatchSampled      map[string]int64                                `json:"noMatchSampled,omitempty"`
 	SubjectClaims       map[string]int64                                `json:"subjectClaims,omitempty"`
 	Reaper              TriggerReaperMetricsSnapshot                    `json:"reaper"`
 }
@@ -760,6 +780,18 @@ func (m *TriggerSnapshotMetrics) GetSnapshot() *TriggerMetricsSnapshot {
 			snap.ChatEvents[o] = cp
 		}
 	}
+	if len(m.noMatchEvents) > 0 {
+		snap.NoMatchEvents = make(map[string]int64, len(m.noMatchEvents))
+		for sk, v := range m.noMatchEvents {
+			snap.NoMatchEvents[sk] = v
+		}
+	}
+	if len(m.noMatchSampled) > 0 {
+		snap.NoMatchSampled = make(map[string]int64, len(m.noMatchSampled))
+		for sk, v := range m.noMatchSampled {
+			snap.NoMatchSampled[sk] = v
+		}
+	}
 	if len(m.subjectClaims) > 0 {
 		snap.SubjectClaims = make(map[string]int64, len(m.subjectClaims))
 		for st, v := range m.subjectClaims {
@@ -863,6 +895,12 @@ func (m serverTriggerMetrics) ObserveIngressPayloadBytes(sourceKind string, byte
 func (m serverTriggerMetrics) RecordTriggerFire(actionType, status, skipReason string) {
 	if rec := m.recorder(); rec != nil {
 		rec.RecordTriggerFire(actionType, status, skipReason)
+	}
+}
+
+func (m serverTriggerMetrics) RecordNoMatchEvent(sourceKind string, sampled bool) {
+	if rec := m.recorder(); rec != nil {
+		rec.RecordNoMatchEvent(sourceKind, sampled)
 	}
 }
 

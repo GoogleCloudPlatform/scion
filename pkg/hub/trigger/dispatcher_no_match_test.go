@@ -475,3 +475,102 @@ func TestDispatcher_NoMatchSummary_DropsOversizeWithoutBlockingProcessing(t *tes
 	assert.Equal(t, 0, got.MatchCount)
 	assert.Empty(t, got.NoMatchSummary, "oversize summary must be dropped rather than failing MarkTriggerEventProcessed")
 }
+
+type spyNoMatchMetrics struct {
+	mu      sync.Mutex
+	total   map[string]int
+	sampled map[string]int
+}
+
+func newSpyNoMatchMetrics() *spyNoMatchMetrics {
+	return &spyNoMatchMetrics{
+		total:   make(map[string]int),
+		sampled: make(map[string]int),
+	}
+}
+
+func (s *spyNoMatchMetrics) RecordTriggerFire(_, _, _ string) {}
+
+func (s *spyNoMatchMetrics) RecordNoMatchEvent(sourceKind string, sampled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.total[sourceKind]++
+	if sampled {
+		s.sampled[sourceKind]++
+	}
+}
+
+func TestDispatcher_NoMatchMetrics_RecordsTotalAndSampled(t *testing.T) {
+	now := time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)
+	st := newNoMatchTestStore()
+	st.triggers = []store.Trigger{
+		{
+			ID:            "trig-1",
+			ProjectID:     "proj-1",
+			Name:          "t1",
+			SourceKind:    store.TriggerSourceKindWebhook,
+			SourceID:      "ep-1",
+			MatchTypes:    []string{"other.event"},
+			ActionType:    store.TriggerActionMessage,
+			ActionPayload: `{"agent_id":"a-1","message":"hi"}`,
+			Status:        store.TriggerStatusActive,
+			CreatedAt:     now,
+		},
+	}
+	core := &noMatchTestCore{exps: map[string]bool{
+		experiments.Triggers:            true,
+		experiments.TriggerNoMatchTrace: true,
+	}}
+	metrics := newSpyNoMatchMetrics()
+	disp := newTestNoMatchDispatcher(t, st, core, func() time.Time { return now })
+	disp.metrics = metrics
+	disp.noMatchLimiter = newNoMatchLimiter(2, DefaultNoMatchSummaryWindow, DefaultNoMatchLimiterMaxEntries)
+
+	// Two non-sampled no-match events.
+	for i := 0; i < 2; i++ {
+		ev := makeNoMatchWebhookEvent(fmt.Sprintf("ev-ok-%d", i), "ep-1", "webhook.received", `{}`, now)
+		res := enqueueAndHandleNoMatchEvent(t, disp, st, ev)
+		require.NoError(t, res.Err)
+		require.True(t, res.Done)
+	}
+	assert.Equal(t, 2, metrics.total[store.TriggerSourceKindWebhook])
+	assert.Equal(t, 0, metrics.sampled[store.TriggerSourceKindWebhook])
+
+	// 3rd event hits the limiter -> increments both total and sampled.
+	evSampled := makeNoMatchWebhookEvent("ev-sampled", "ep-1", "webhook.received", `{}`, now)
+	res := enqueueAndHandleNoMatchEvent(t, disp, st, evSampled)
+	require.NoError(t, res.Err)
+	require.True(t, res.Done)
+	assert.Equal(t, 3, metrics.total[store.TriggerSourceKindWebhook])
+	assert.Equal(t, 1, metrics.sampled[store.TriggerSourceKindWebhook])
+
+	// Matched event does not increment no-match counters.
+	evMatch := makeNoMatchWebhookEvent("ev-match", "ep-1", "other.event", `{}`, now)
+	res = enqueueAndHandleNoMatchEvent(t, disp, st, evMatch)
+	require.NoError(t, res.Err)
+	require.True(t, res.Done)
+	assert.Equal(t, 3, metrics.total[store.TriggerSourceKindWebhook])
+	assert.Equal(t, 1, metrics.sampled[store.TriggerSourceKindWebhook])
+
+	// Oversize-dropped summary is not persisted and must not increment counters.
+	disp.noMatchLimiter = newNoMatchLimiter(5, DefaultNoMatchSummaryWindow, DefaultNoMatchLimiterMaxEntries)
+	disp.noMatchSummaryFn = func(_ []CandidateTrace, _, _ int) ([]byte, bool) {
+		return bytes.Repeat([]byte("x"), store.MaxTriggerEventNoMatchSummaryBytes+1), true
+	}
+	evOversize := makeNoMatchWebhookEvent("ev-oversize-m", "ep-1", "webhook.received", `{}`, now)
+	res = enqueueAndHandleNoMatchEvent(t, disp, st, evOversize)
+	require.NoError(t, res.Err)
+	require.True(t, res.Done)
+	assert.Equal(t, 3, metrics.total[store.TriggerSourceKindWebhook])
+	assert.Equal(t, 1, metrics.sampled[store.TriggerSourceKindWebhook])
+
+	// Flag off does not increment counters.
+	disp.noMatchSummaryFn = BuildNoMatchSummary
+	core.exps[experiments.TriggerNoMatchTrace] = false
+	evFlagOff := makeNoMatchWebhookEvent("ev-flag-off", "ep-1", "webhook.received", `{}`, now)
+	res = enqueueAndHandleNoMatchEvent(t, disp, st, evFlagOff)
+	require.NoError(t, res.Err)
+	require.True(t, res.Done)
+	assert.Equal(t, 3, metrics.total[store.TriggerSourceKindWebhook])
+	assert.Equal(t, 1, metrics.sampled[store.TriggerSourceKindWebhook])
+}
