@@ -147,7 +147,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean" },
+        "enabled": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "string", "enum": ["auto"] }
+          ]
+        },
         "minAvailable": { "type": ["integer", "string", "null"] },
         "maxUnavailable": { "type": ["integer", "string", "null"] }
       }

@@ -277,7 +277,7 @@ variable "relay_db_auth" {
 }
 
 variable "conduit_peer_secret_rotation" {
-  description = "Opaque rotation token for the shared HMAC Conduit peer secret. Changing this value rotates the peer secret and updates scion.dev/conduit-peer-checksum on both Hub and Relay pods."
+  description = "Opaque rotation token for the shared HMAC Conduit peer secret. Changing this value rotates the peer secret and updates scion.io/conduit-peer-checksum on both Hub and Relay pods."
   type        = string
   default     = ""
   nullable    = false

@@ -17,11 +17,11 @@ limitations under the License.
 {{- $r := .Values.relay | default (dict) }}
 {{- $podAnnotations := $r.podAnnotations | default dict }}
 {{- $podLabels := $r.podLabels | default dict }}
-{{- if hasKey $podAnnotations "scion.dev/hub-id" }}
-{{- fail "relay.podAnnotations may not set scion.dev/hub-id: it is rendered from hub.hubId." }}
+{{- if hasKey $podAnnotations "scion.io/hub-id" }}
+{{- fail "relay.podAnnotations may not set scion.io/hub-id: it is rendered from hub.hubId." }}
 {{- end }}
-{{- if hasKey $podAnnotations "scion.dev/conduit-peer-checksum" }}
-{{- fail "relay.podAnnotations may not set scion.dev/conduit-peer-checksum: it is rendered from conduit.peerSecretChecksum." }}
+{{- if hasKey $podAnnotations "scion.io/conduit-peer-checksum" }}
+{{- fail "relay.podAnnotations may not set scion.io/conduit-peer-checksum: it is rendered from conduit.peerSecretChecksum." }}
 {{- end }}
 {{- range $k := keys (include "scion-hub.relaySelectorLabels" . | fromYaml) }}
 {{- if hasKey $podLabels $k }}
@@ -61,7 +61,7 @@ metadata:
     {{- include "scion-hub.relayLabels" . | nindent 4 }}
   {{- if eq (include "scion-hub.relayImageCheck" .) "unverified" }}
   annotations:
-    scion.dev/relay-tls-image-check: unverified
+    scion.io/relay-tls-image-check: unverified
   {{- end }}
 spec:
   replicas: {{ int (default 2 $r.replicaCount) }}
@@ -80,11 +80,11 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
-        scion.dev/hub-id: {{ $hubId | quote }}
+        scion.io/hub-id: {{ $hubId | quote }}
         checksum/relay-settings: {{ include "scion-hub.relaySettingsChecksum" . }}
         {{- $peerChecksum := trim (toString ((.Values.conduit | default dict).peerSecretChecksum | default "")) }}
         {{- if $peerChecksum }}
-        scion.dev/conduit-peer-checksum: {{ $peerChecksum | quote }}
+        scion.io/conduit-peer-checksum: {{ $peerChecksum | quote }}
         {{- end }}
         {{- with $podAnnotations }}
         {{- toYaml . | nindent 8 }}

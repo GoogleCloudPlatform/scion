@@ -90,16 +90,25 @@ fi
 
 echo "=== 4. Rendered manifest invariants ==="
 TF_OUT="${TMP_DIR}/render-tfha-gke-h3-scion-relay.yaml"
+MIN_OUT="${TMP_DIR}/render-ci-minimal.yaml"
 if grep -q 'maxUnavailable: 0' "${TF_OUT}" && grep -q 'maxSurge: 1' "${TF_OUT}"; then
   pass "RollingUpdate maxUnavailable: 0, maxSurge: 1"
 else
   fail "RollingUpdate strategy missing maxUnavailable: 0 / maxSurge: 1"
 fi
 
-if grep -q 'scion.dev/conduit-peer-checksum: "0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e"' "${TF_OUT}"; then
-  pass "pod annotation scion.dev/conduit-peer-checksum rendered"
+if grep -q 'scion.io/conduit-peer-checksum: "0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e"' "${TF_OUT}"; then
+  pass "pod annotation scion.io/conduit-peer-checksum rendered"
 else
-  fail "pod annotation scion.dev/conduit-peer-checksum missing"
+  fail "pod annotation scion.io/conduit-peer-checksum missing"
+fi
+
+if grep -q 'scion.io/hub-id: "tfha-gke-h3"' "${TF_OUT}" \
+   && grep -q 'scion.io/relay-tls-image-check: unverified' "${TF_OUT}" \
+   && ! grep -qE 'scion\.dev/(hub-id|conduit-peer-checksum|relay-tls-image-check)' "${TF_OUT}" "${MIN_OUT}"; then
+  pass "annotations use scion.io/* namespace with zero scion.dev/* drift"
+else
+  fail "annotations missing scion.io/* or still contain stale scion.dev/*"
 fi
 
 if grep -q 'shutdown_grace: 25s' "${TF_OUT}" && grep -q 'terminationGracePeriodSeconds: 45' "${TF_OUT}"; then
@@ -152,6 +161,23 @@ if grep -q -- '--auto-iam-authn' "${MIN_OUT}"; then
   pass "IAM auth passes --auto-iam-authn to cloud-sql-proxy"
 else
   fail "IAM auth missing --auto-iam-authn"
+fi
+
+# PDB auto-enables when replicaCount > 1, omits at replicaCount=1, respects explicit false/true.
+PDB_ONE_OUT="${TMP_DIR}/render-pdb-one.yaml"
+PDB_OFF_OUT="${TMP_DIR}/render-pdb-off.yaml"
+PDB_ON_ONE_OUT="${TMP_DIR}/render-pdb-on-one.yaml"
+helm template ci-pdb-one "${CHART_DIR}" -f "${CHART_DIR}/ci/values-minimal.yaml" --set replicaCount=1 --namespace ci-test >"${PDB_ONE_OUT}"
+helm template ci-pdb-off "${CHART_DIR}" -f "${CHART_DIR}/ci/values-minimal.yaml" --set replicaCount=2 --set pdb.enabled=false --namespace ci-test >"${PDB_OFF_OUT}"
+helm template ci-pdb-on-one "${CHART_DIR}" -f "${CHART_DIR}/ci/values-minimal.yaml" --set replicaCount=1 --set pdb.enabled=true --namespace ci-test >"${PDB_ON_ONE_OUT}"
+if grep -q '^kind: PodDisruptionBudget$' "${MIN_OUT}" \
+   && grep -q '^  maxUnavailable: 1$' "${MIN_OUT}" \
+   && ! grep -q '^kind: PodDisruptionBudget$' "${PDB_ONE_OUT}" \
+   && ! grep -q '^kind: PodDisruptionBudget$' "${PDB_OFF_OUT}" \
+   && grep -q '^kind: PodDisruptionBudget$' "${PDB_ON_ONE_OUT}"; then
+  pass "pdb.enabled=auto renders PDB at replicaCount=2, omits at 1, respects explicit false/true"
+else
+  fail "pdb.enabled=auto behavior mismatch"
 fi
 
 # NetworkPolicy is opt-in (default false).
@@ -279,6 +305,8 @@ expect_fail "guard 10a: credential leak in podAnnotations" "credential|private k
 expect_fail "guard 10b: reserved SCION_SERVER_SESSION_SECRET in extraEnv" "extraEnv may not set" --set 'extraEnv[0].name=SCION_SERVER_SESSION_SECRET' --set 'extraEnv[0].value=x'
 expect_fail "guard 10c: token in peerSecret.checksum" "inline token" --set peerSecret.checksum=ghp_1234567890abcdef
 expect_fail "guard 10d: mid-string token in args" "inline token" --set 'args[0]=--flag=ghp_1234567890abcdef'
+expect_fail "guard 10e: reserved scion.io/hub-id in podAnnotations" "podAnnotations may not set scion.io/hub-id" --set-string 'podAnnotations.scion\.io/hub-id=other'
+expect_fail "guard 10f: reserved scion.io/conduit-peer-checksum in podAnnotations" "podAnnotations may not set scion.io/conduit-peer-checksum" --set-string 'podAnnotations.scion\.io/conduit-peer-checksum=abc'
 expect_fail "guard 11a: known-old image tag < 0.2.0" "below the minimum relay TLS release" --set image.tag=0.1.0
 expect_fail "guard 11b: digest without allowUnverifiedImage" "allowUnverifiedImage" --set image.digest=sha256:feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface --set internalTls.allowUnverifiedImage=false
 expect_fail "guard liveness without startup" "probes.liveness.enabled" --set probes.startup.enabled=false --set probes.liveness.enabled=true

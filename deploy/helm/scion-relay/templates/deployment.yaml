@@ -16,7 +16,7 @@ limitations under the License.
 {{- include "scion-relay.assertGuards" . }}
 {{- $podAnnotations := .Values.podAnnotations | default dict }}
 {{- $podLabels := .Values.podLabels | default dict }}
-{{- range $reserved := list "scion.dev/hub-id" "checksum/relay-settings" "scion.dev/conduit-peer-checksum" }}
+{{- range $reserved := list "scion.io/hub-id" "checksum/relay-settings" "scion.io/conduit-peer-checksum" }}
 {{- if hasKey $podAnnotations $reserved }}
 {{- fail (printf "podAnnotations may not set %s: it is managed by the chart." $reserved) }}
 {{- end }}
@@ -50,7 +50,7 @@ metadata:
     {{- include "scion-relay.labels" . | nindent 4 }}
   {{- if eq $imageCheck "unverified" }}
   annotations:
-    scion.dev/relay-tls-image-check: unverified
+    scion.io/relay-tls-image-check: unverified
   {{- end }}
 spec:
   replicas: {{ int .Values.replicaCount }}
@@ -70,10 +70,10 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
-        scion.dev/hub-id: {{ include "scion-relay.hubId" . | quote }}
+        scion.io/hub-id: {{ include "scion-relay.hubId" . | quote }}
         checksum/relay-settings: {{ include "scion-relay.settingsChecksum" . }}
         {{- if $peerChecksum }}
-        scion.dev/conduit-peer-checksum: {{ $peerChecksum | quote }}
+        scion.io/conduit-peer-checksum: {{ $peerChecksum | quote }}
         {{- end }}
         {{- with $podAnnotations }}
         {{- toYaml . | nindent 8 }}

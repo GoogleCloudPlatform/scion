@@ -76,9 +76,11 @@ locals {
         } : {},
       )
     },
-    var.enable_pdb ? {
+    # Emit pdb explicitly when enabled OR when replicas > 1 so enable_pdb = false
+    # overrides the chart's "auto" PDB default at >= 2 replicas.
+    var.enable_pdb || var.replicas > 1 ? {
       pdb = {
-        enabled = true
+        enabled = var.enable_pdb
       }
     } : {},
     var.db_auth == "password" && var.db_password_rotation != "" ? {

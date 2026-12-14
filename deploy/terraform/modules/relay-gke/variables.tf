@@ -126,7 +126,7 @@ variable "peer_secret_key" {
 }
 
 variable "peer_secret_checksum" {
-  description = "Plan-time-known rotation token hash placed on pod annotation scion.dev/conduit-peer-checksum."
+  description = "Plan-time-known rotation token hash placed on pod annotation scion.io/conduit-peer-checksum."
   type        = string
   default     = ""
   nullable    = false

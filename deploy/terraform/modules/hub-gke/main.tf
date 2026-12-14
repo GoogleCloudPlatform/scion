@@ -122,9 +122,11 @@ locals {
             enabled = true
           }
         } : {},
-        var.enable_hub_pdb ? {
+        # Emit hub.pdb explicitly when enabled OR when hub_replica_count > 1 so
+        # enable_hub_pdb = false overrides the chart's "auto" PDB default at >= 2 replicas.
+        var.enable_hub_pdb || var.hub_replica_count > 1 ? {
           pdb = {
-            enabled = true
+            enabled = var.enable_hub_pdb
           }
         } : {},
         var.public_ingress_url != null && var.public_ingress_url != "" ? {
@@ -283,9 +285,11 @@ locals {
             } : {},
           )
         },
-        var.enable_relay_pdb ? {
+        # Emit relay.pdb explicitly when enabled OR when relay_replica_count > 1 so
+        # enable_relay_pdb = false overrides the chart's "auto" PDB default at >= 2 replicas.
+        var.enable_relay_pdb || var.relay_replica_count > 1 ? {
           pdb = {
-            enabled = true
+            enabled = var.enable_relay_pdb
           }
         } : {},
         var.relay_db_user != null ? {

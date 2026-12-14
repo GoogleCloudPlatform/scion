@@ -29,7 +29,7 @@ image:
   pullPolicy: IfNotPresent
   pullSecrets: []
 
-# Hub identity (rendered on pod annotation scion.dev/hub-id).
+# Hub identity (rendered on pod annotation scion.io/hub-id).
 hubId: ""
 
 # Home directory inside the relay container; settings.yaml mounts at <home>/.scion/settings.yaml.
@@ -83,7 +83,7 @@ peerSecret:
   existingSecret: ""
   key: SCION_SERVER_HUB_CONDUIT_PEERSECRET
   # Plan-time-known rotation token hash (never the secret bytes). Placed on
-  # pod annotation scion.dev/conduit-peer-checksum to trigger rolling restarts.
+  # pod annotation scion.io/conduit-peer-checksum to trigger rolling restarts.
   checksum: ""
   # Optional GKE Secret Manager CSI mode (provider: gcp). When enabled, uses
   # SecretProviderClass secretObjects to project the Secret Manager peer secret
@@ -137,8 +137,10 @@ serviceAccount:
   gcpServiceAccount: ""
   annotations: {}
 
+# PodDisruptionBudget; enabled accepts true, false, or auto (default: enabled
+# automatically when replicaCount > 1, disabled at replicaCount == 1).
 pdb:
-  enabled: false
+  enabled: auto
   minAvailable: null
   maxUnavailable: null
 

@@ -286,7 +286,7 @@ NO_RENDERED_SETTINGS=(existing-secret)
 # SCION_SERVER_MAINTENANCE_MESSAGE, -1 extraEnv acceptance check for
 # SCION_SERVER_ADMIN_MODE, +2 rejection checks for hub.adminMode and
 # hub.maintenanceMessage).
-EXPECTED_TOTAL=384
+EXPECTED_TOTAL=386
 
 failures=0
 assertions=0
@@ -779,17 +779,15 @@ done
 # --------------------------------------------------------------------------
 step "no SCION_SERVER_DATABASE_* or SCION_SERVER_OIDC_* variable is ever emitted"
 # --------------------------------------------------------------------------
-# Some of these names bind and some are discarded, and BOTH outcomes are wrong,
-# which is why the check is on the whole prefix rather than on a list of the
-# harmful ones. A name binds only if every underscore-separated segment survives
-# camelCaseFields (pkg/config/hub_config.go): SCION_SERVER_DATABASE_URL and
-# SCION_SERVER_DATABASE_DRIVER do, SCION_SERVER_DATABASE_MAX_OPEN_CONNS does not.
-# One that binds is applied AFTER settings.yaml (applyEnvOverrides, same file)
-# and wins, so the hub runs a configuration this chart never rendered and every guard in it never saw. One
-# that is discarded is dropped by k.Unmarshal with no error, yet DetectEnvOverrides
-# (pkg/config/opsettings/koanf.go) still lists it to the admin server-config
-# view as an active override - reported as applied, which is worse than silent.
-# Neither outcome raises anything at runtime, which is why it is caught here.
+# SCION_SERVER_* variables are resolved through pkg/config/server_env_table.go
+# (via envKeyToConfigKey in pkg/config/hub_config.go) and applied AFTER
+# settings.yaml is loaded. Both canonical names (SCION_SERVER_DATABASE_URL,
+# SCION_SERVER_DATABASE_DRIVER, SCION_SERVER_DATABASE_MAXOPENCONNS) and legacy
+# underscored aliases (SCION_SERVER_DATABASE_MAX_OPEN_CONNS) bind and override
+# the rendered file, so the hub runs a configuration this chart never rendered
+# and every guard in it never saw. Unknown or misspelled names fail to bind and
+# only warn at startup. Keeping all database and OIDC settings out of the
+# environment avoids both hazards.
 #
 # THE INSTRUMENT IS POINTED AT SOMETHING FIRST. These five were measured emitting
 # ok against an EMPTY render - gd-em found them by stubbing render() to produce
@@ -2360,6 +2358,10 @@ declare -A PROBE_MUTATION=(
   [hub.pdb.enabled]='--set|hub.pdb.enabled=true'
   [hub.pdb.minAvailable]='--set|hub.pdb.enabled=true|--set|hub.pdb.minAvailable=2'
   [hub.pdb.maxUnavailable]='--set|hub.pdb.enabled=true|--set|hub.pdb.maxUnavailable=2'
+  [networkPolicy.enabled]='--set|networkPolicy.enabled=true'
+  [networkPolicy.ingressFrom]='--set|networkPolicy.enabled=true|--set-string|networkPolicy.ingressFrom[0].ipBlock.cidr=130.211.0.0/22'
+  [networkPolicy.internalPort]='--set|networkPolicy.enabled=true|--set|networkPolicy.internalPort=9445'
+  [networkPolicy.relaySelectorLabels]='--set|networkPolicy.enabled=true|--set-string|networkPolicy.relaySelectorLabels.app=custom-relay'
   [conduit.relayMode]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.existingPeerSecret=probe-peer|--set-string|conduit.relayMode=external'
   [conduit.peerAuth]='--set-string|conduit.peerAuth=hmac'
   [conduit.existingPeerSecret]='--set-string|conduit.existingPeerSecret=probe-peer-secret'
@@ -2401,7 +2403,7 @@ declare -A PROBE_MUTATION=(
   [relay.serviceAccount.name]="${_RELAY_PROBE_PRE}|--set-string|relay.serviceAccount.name=custom-relay-sa"
   [relay.serviceAccount.gcpServiceAccount]="${_RELAY_PROBE_PRE}|--set-string|relay.serviceAccount.gcpServiceAccount=probe-relay@proj.iam.gserviceaccount.com"
   [relay.serviceAccount.annotations]="${_RELAY_PROBE_PRE}|--set-string|relay.serviceAccount.annotations.probeKey=probeVal"
-  [relay.pdb.enabled]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=true"
+  [relay.pdb.enabled]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=false"
   [relay.pdb.minAvailable]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=true|--set|relay.pdb.minAvailable=2"
   [relay.pdb.maxUnavailable]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=true|--set|relay.pdb.maxUnavailable=2"
   [relay.database.auth]="${_RELAY_PROBE_PRE}|--set-string|database.driver=postgres|--set-string|database.auth=iam|--set-string|database.name=probe-db|--set-string|serviceAccount.gcpServiceAccount=probe@proj.iam.gserviceaccount.com|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|relay.database.user=probe-relay-user|--set-string|relay.database.password=probe-relay-pw|--set-string|relay.database.auth=password"
@@ -3761,7 +3763,7 @@ _ps_bad="$(_pipe_unguarded "$_self" | wc -l || true)"
 #
 # So: bump this number in the diff that adds the assignment. That is the same
 # contract every other pinned count in this suite carries.
-PIPE_SITES_EXPECTED=45   # 44, plus tfkc in the terraform hub-gke combination fixtures step (|| true fallback) = 45.
+PIPE_SITES_EXPECTED=47   # 45, plus npkc and nphakc in the Hub NetworkPolicy kubeconform step (|| true fallback) = 47.
 if [[ "$_ps_total" -ne "$PIPE_SITES_EXPECTED" ]]; then
   meta_failure "the pipeline-assignment sweep found $_ps_total sites in $_self, pinned at $PIPE_SITES_EXPECTED. If you added an assignment-from-a-pipeline, give it a || fallback and bump PIPE_SITES_EXPECTED in the same diff. If you did not, the pattern has stopped matching and the zero below would mean nothing."
 else
@@ -5333,13 +5335,47 @@ _tf_ext_hub_sec="$("$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace tfha-gk
 _tf_ext_hub_dep="$("$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace tfha-gke-h3-system \
   --values "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" -s templates/deployment.yaml 2>&1)"
 if grep -qE '^[[:space:]]+relay_role: tfha-gke-h3-relay$' <<<"$_tf_ext_hub_sec" \
-  && grep -qF 'scion.dev/conduit-peer-checksum: "0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e"' <<<"$_tf_ext_hub_dep" \
+  && grep -qF 'scion.io/conduit-peer-checksum: "0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e"' <<<"$_tf_ext_hub_dep" \
   && ! grep -qF '# Source: scion-hub/templates/relay-deployment.yaml' "$WORK/terraform-hub-gke-external.yaml"; then
   pass "terraform-hub-gke-external renders server.database.relay_role and conduit-peer-checksum on Hub with relay.enabled=false"
 else
   fail "terraform-hub-gke-external missing server.database.relay_role / conduit-peer-checksum or unexpectedly rendered inline relay"
 fi
 unset _tf_ext_hub_sec _tf_ext_hub_dep
+
+# --------------------------------------------------------------------------
+step "Hub NetworkPolicy renders and validates under kubeconform -strict"
+# --------------------------------------------------------------------------
+if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
+  --values "$CHART_DIR/ci/values-minimal.yaml" \
+  --set networkPolicy.enabled=true >"$WORK/netpol-basic.yaml" 2>"$WORK/netpol-basic.err"; then
+  npkc="$("$KUBECONFORM" "${KC_FLAGS[@]}" -strict -summary <"$WORK/netpol-basic.yaml" 2>&1 || true)"
+  if grep -qF "failed downloading schema" <<<"$npkc"; then
+    meta_failure "kubeconform could not retrieve a schema while validating netpol-basic: $npkc"
+  elif grep -qF "Valid: 9, Invalid: 0, Errors: 0, Skipped: 0" <<<"$npkc"; then
+    pass "template + kubeconform networkPolicy.enabled=true (basic) validated 9 documents, none skipped"
+  else
+    fail "kubeconform netpol-basic: wanted 9 valid, got '$npkc'"
+  fi
+else
+  fail "template netpol-basic: $(head -3 "$WORK/netpol-basic.err" | tr '\n' ' ')"
+fi
+if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace tfha-gke-h3-system \
+  --values "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+  --set networkPolicy.enabled=true \
+  --set-string 'networkPolicy.ingressFrom[0].ipBlock.cidr=130.211.0.0/22' \
+  --set-string 'networkPolicy.relaySelectorLabels.app=custom-relay' >"$WORK/netpol-ha.yaml" 2>"$WORK/netpol-ha.err"; then
+  nphakc="$("$KUBECONFORM" "${KC_FLAGS[@]}" -strict -summary <"$WORK/netpol-ha.yaml" 2>&1 || true)"
+  if grep -qF "failed downloading schema" <<<"$nphakc"; then
+    meta_failure "kubeconform could not retrieve a schema while validating netpol-ha: $nphakc"
+  elif grep -qF "Valid: 10, Invalid: 0, Errors: 0, Skipped: 0" <<<"$nphakc"; then
+    pass "template + kubeconform networkPolicy.enabled=true (external relay + ingressFrom + relaySelectorLabels) validated 10 documents, none skipped"
+  else
+    fail "kubeconform netpol-ha: wanted 10 valid, got '$nphakc'"
+  fi
+else
+  fail "template netpol-ha: $(head -3 "$WORK/netpol-ha.err" | tr '\n' ' ')"
+fi
 
 # --------------------------------------------------------------------------
 printf '\n'

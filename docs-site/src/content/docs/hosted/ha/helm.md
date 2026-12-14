@@ -31,6 +31,15 @@ The chart renders:
 - A `Secret` holding the hub's `settings.yaml`, mounted read-only (unless
   `config.existingSecret` is set), and a `ConfigMap` with the hub's environment.
 - A `Secret` holding the session secret, only when you set `auth.sessionSecret`.
+- A `PodDisruptionBudget` for Hub pods (`hub.pdb.enabled: auto`, rendered
+  automatically with `maxUnavailable: 1` when `replicaCount > 1`, or set
+  explicitly to `true`/`false`), and a matching `PodDisruptionBudget` for inline
+  Conduit Relay pods (`relay.pdb.enabled: auto`) when separate relay pods are
+  enabled with `relay.replicaCount > 1`.
+- An opt-in `NetworkPolicy` (`networkPolicy.enabled: false` by default) that
+  controls ingress to `hub.webPort` (`networkPolicy.ingressFrom`) and restricts
+  the internal Conduit relay port (`conduit.internalTls.port`, default `9443`)
+  to same-namespace Hub and Relay pods.
 
 The hub container's environment includes `POD_NAME`, set from the pod's own name.
 The hub prefixes its per-replica instance ID with it, so metric and trace legends
@@ -563,11 +572,13 @@ hub pods into a separate `Deployment` running `scion server start --role relay`
   replicas (`replicaCount: 2`) and 2 Relay replicas (`relay.replicaCount: 2`)
   for zone-level HA, keeping `(replicaCount × database.maxOpenConns) + (relay.replicaCount × relay.database.maxOpenConns)`
   plus sidecar/listener overhead comfortably below your PostgreSQL
-  `max_connections` limit. Enable `hub.pdb.enabled: true` and
-  `relay.pdb.enabled: true` (both default to `maxUnavailable: 1` when neither
-  `minAvailable` nor `maxUnavailable` is set, so voluntary node drains keep
-  `N - 1` pods serving without wedging single-replica test releases) alongside
-  `hub.topologySpreadConstraints` / `relay.topologySpreadConstraints`.
+  `max_connections` limit. `hub.pdb.enabled` and `relay.pdb.enabled` both
+  default to `auto` (automatically enabled when their replica count is greater
+  than 1, defaulting to `maxUnavailable: 1` when neither `minAvailable` nor
+  `maxUnavailable` is set, so voluntary node drains keep `N - 1` pods serving
+  without wedging single-replica test releases; set `true` or `false` to
+  override explicitly) alongside `hub.topologySpreadConstraints` /
+  `relay.topologySpreadConstraints` and opt-in `networkPolicy.enabled: true`.
 - **First-install and upgrade order:** on a brand-new database with
   `conduit.relayMode: external`, the Hub runs schema migrations, applies any
   `server.database.relay_role` PostgreSQL grants, and seeds `hub.conduit: true`

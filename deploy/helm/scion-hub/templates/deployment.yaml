@@ -19,8 +19,8 @@ limitations under the License.
 {{- if hasKey $podAnnotations "scion.io/hub-id" }}
 {{- fail "hub.podAnnotations may not set scion.io/hub-id: it is rendered from hub.hubId and a second source for the hub's identity is exactly the divergence the explicit hub ID exists to prevent." }}
 {{- end }}
-{{- if hasKey $podAnnotations "scion.dev/conduit-peer-checksum" }}
-{{- fail "hub.podAnnotations may not set scion.dev/conduit-peer-checksum: it is rendered from conduit.peerSecretChecksum." }}
+{{- if hasKey $podAnnotations "scion.io/conduit-peer-checksum" }}
+{{- fail "hub.podAnnotations may not set scion.io/conduit-peer-checksum: it is rendered from conduit.peerSecretChecksum." }}
 {{- end }}
 {{- range $k := keys (include "scion-hub.selectorLabels" . | fromYaml) }}
 {{- if hasKey $podLabels $k }}
@@ -52,7 +52,7 @@ carries operator-supplied text into the pod spec, add a call beside these.
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" (.Values.hub.tolerations | default list) "source" "hub.tolerations") }}
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" (.Values.hub.affinity | default dict) "source" "hub.affinity") }}
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" (.Values.hub.topologySpreadConstraints | default list) "source" "hub.topologySpreadConstraints") }}
-{{- $_ := include "scion-hub.pdbBudget" (dict "pdb" (.Values.hub.pdb | default dict) "prefix" "hub.pdb") }}
+{{- $_ := include "scion-hub.pdbBudget" (dict "pdb" (.Values.hub.pdb | default dict) "replicas" .Values.replicaCount "prefix" "hub.pdb") }}
 {{- $conduitCfg := include "scion-hub.conduitConfig" . | fromYaml }}
 {{- $strategy := include "scion-hub.updateStrategyType" . }}
 {{- include "scion-hub.assertExtraEnv" . }}
@@ -231,7 +231,7 @@ spec:
         {{- end }}
         {{- $peerChecksum := trim (toString ((.Values.conduit | default dict).peerSecretChecksum | default "")) }}
         {{- if $peerChecksum }}
-        scion.dev/conduit-peer-checksum: {{ $peerChecksum | quote }}
+        scion.io/conduit-peer-checksum: {{ $peerChecksum | quote }}
         {{- end }}
         {{- with $podAnnotations }}
         {{- toYaml . | nindent 8 }}

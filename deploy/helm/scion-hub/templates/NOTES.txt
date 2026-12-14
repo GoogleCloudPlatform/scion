@@ -267,7 +267,7 @@ CLOUD SQL
       pkg/hub/events_postgres.go), capped at server.database.event_pool_max_conns
       (default 4), and the Postgres command bus's pool (NewPostgresCommandBus,
       pkg/hub/command_bus.go), capped at server.database.command_bus_max_conns
-      (default 2). Override either through settings.extra if you need a
+      (default 2). Override either through config.extra if you need a
       different cap.
     - One dedicated LISTEN connection each, outside those pools, held open for
       the process lifetime (PostgresEventPublisher.runListener and
@@ -395,15 +395,15 @@ CONFIGURATION
   Mounted read-only at {{ include "scion-hub.scionDir" . }}/settings.yaml.
 
   Configuration is a file and not environment variables, and that is not a style
-  choice. A SCION_SERVER_ name binds only if every underscore-separated segment
-  is a plain lowercase word or is listed in camelCaseFields
-  (pkg/config/hub_config.go), so SCION_SERVER_DATABASE_URL binds and
-  SCION_SERVER_DATABASE_MAX_OPEN_CONNS is discarded with no error - and the
-  discarded one is still listed to the admin server-config view as an active
-  override, so it is reported as applied. The ones that DO bind are worse: they
-  are applied after settings.yaml is read and win, so the hub runs a
-  configuration this chart never rendered and its guards never saw. Use
-  config.extra, which lands in the file.
+  choice. SCION_SERVER_* names are resolved through the hub's env mapping table
+  (pkg/config/server_env_table.go via envKeyToConfigKey in
+  pkg/config/hub_config.go) and applied AFTER settings.yaml is read, so both
+  canonical names (e.g. SCION_SERVER_DATABASE_URL,
+  SCION_SERVER_DATABASE_MAXOPENCONNS) and legacy underscored aliases (e.g.
+  SCION_SERVER_DATABASE_MAX_OPEN_CONNS) bind and override the rendered file,
+  causing the hub to run a configuration this chart never rendered and its
+  guards never saw; misspelled or unknown names fail to bind and only warn at
+  startup. Use chart values or config.extra, which land in settings.yaml.
 
 THE SETTINGS FILE IS READ-ONLY. THIS IS DELIBERATE.
 

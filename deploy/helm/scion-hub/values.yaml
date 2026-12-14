@@ -198,16 +198,15 @@ hub:
   # Extra environment variables for the hub container, as a list of Kubernetes
   # EnvVar objects.
   #
-  # This is an escape hatch and a sharp one. Whether a SCION_SERVER_* name binds
-  # is decided by a lookup table and nothing in the name tells you which way it
-  # went; one that misses is dropped without an error, a warning or a log line,
-  # so a variable set here that looks like it should work may do nothing at all
-  # and give you no way to tell.
-  # SCION_SERVER_DATABASE_* and SCION_SERVER_OIDC_* are rejected outright,
-  # and NOT because they are unreachable - some of them bind. That is the
-  # problem: a bound one is applied after settings.yaml is read and wins, so the
-  # hub runs a configuration this chart did not render and this chart's guards
-  # did not see. Configure those through config.extra, which lands in
+  # This is an escape hatch and a sharp one. The hub resolves SCION_SERVER_*
+  # names through its env mapping table (pkg/config/server_env_table.go) and
+  # applies them AFTER settings.yaml is loaded, so both canonical names and
+  # legacy underscored aliases bind and override the rendered file. Unknown or
+  # misspelled names fail to bind and only log a startup warning.
+  # SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* and SCION_SERVER_SECRETS_* are
+  # rejected outright because bound values win over settings.yaml, leaving the
+  # hub running a configuration this chart never rendered and its guards never
+  # saw. Configure those through chart values or config.extra, which land in
   # settings.yaml, where they are read and where the guards can see them.
   #
   # Do not put secret material in a literal "value". It lives in the Deployment
@@ -296,7 +295,8 @@ hub:
     runAsUser: 1000
     runAsGroup: 1000
 
-  # scion.io/hub-id is rendered by the chart and is rejected here.
+  # scion.io/hub-id and scion.io/conduit-peer-checksum are rendered by the chart
+  # and are rejected here.
   podAnnotations: {}
   # Extra labels on the hub pod, for organisations that mandate cost-allocation
   # or network-policy labels. Selector labels are rejected: a Deployment's
@@ -312,14 +312,16 @@ hub:
   tolerations: []
   affinity: {}
   topologySpreadConstraints: []
-  # Optional PodDisruptionBudget for the hub Deployment (policy/v1).
+  # PodDisruptionBudget for the hub Deployment (policy/v1).
+  # enabled accepts true, false, or auto (the default: enabled automatically
+  # when replicaCount > 1, disabled at replicaCount == 1).
   # Set either minAvailable or maxUnavailable (an integer >= 0 or a percentage
-  # string such as "50%"); when both are empty and enabled is true, the chart
-  # renders maxUnavailable: 1 (so a single-replica release never deadlocks
-  # voluntary node drains, while >= 2 replicas keep N-1 pods available). Setting
-  # both fails the render.
+  # string such as "50%"); when both are empty and enabled resolves to true,
+  # the chart renders maxUnavailable: 1 (so a single-replica release with an
+  # explicit opt-in never deadlocks voluntary node drains, while >= 2 replicas
+  # keep N-1 pods available). Setting both fails the render.
   pdb:
-    enabled: false
+    enabled: auto
     minAvailable: ""
     maxUnavailable: ""
   # Seconds the kubelet waits after SIGTERM before it kills the pod. This pod
@@ -383,6 +385,26 @@ probes:
     failureThreshold: 6
     timeoutSeconds: 3
 
+# Opt-in Kubernetes NetworkPolicy (networking.k8s.io/v1, Ingress) for Hub pods.
+# Disabled by default for backwards compatibility with existing releases and
+# clusters without a NetworkPolicy controller. When enabled:
+#   - Allows TCP hub.webPort (default 8080) from networkPolicy.ingressFrom
+#     peers (Kubernetes NetworkPolicyPeer entries: podSelector,
+#     namespaceSelector, ipBlock); when ingressFrom is empty, allows TCP
+#     hub.webPort from any source so LB/NEG, ingress, and agent traffic are not
+#     blocked while undeclared ports and :9443 remain restricted.
+#   - When conduit.internalTls is active, config.existingSecret is used with
+#     replicaCount > 1, config.extra sets a non-loopback conduit internal_listen,
+#     or internalPort / relaySelectorLabels is set, locks down the internal
+#     Conduit relay port (networkPolicy.internalPort, else conduit.internalTls.port
+#     or the non-loopback internal_listen port, default 9443) to Hub peer pods
+#     and Relay pods in the same namespace.
+networkPolicy:
+  enabled: false
+  ingressFrom: []
+  internalPort: null
+  relaySelectorLabels: {}
+
 service:
   # Always ClusterIP. The ingress path this chart targets is container-native
   # load balancing through a network endpoint group, which requires it, so the
@@ -437,16 +459,15 @@ agents:
 
 # The hub's own configuration - the contents of settings.yaml.
 #
-# WHY THIS IS A FILE AND NOT ENVIRONMENT VARIABLES. There is no strict-env mode
-# and no unknown-variable warning, so a variable that does not bind produces no
-# error, no log line and no way to tell it did nothing.
-# Whether a name binds at all depends on a lookup table (camelCaseFields,
-# pkg/config/hub_config.go), so SCION_SERVER_DATABASE_URL works and
-# SCION_SERVER_DATABASE_MAX_OPEN_CONNS does not, and neither of them says which.
-# The ones that bind are applied on top of settings.yaml and win, which puts the
-# hub's real configuration out of reach of everything this chart can check. So
-# configuration goes in the file, and the chart emits exactly the three
-# environment variables that are known to work.
+# WHY THIS IS A FILE AND NOT ENVIRONMENT VARIABLES. The hub resolves
+# SCION_SERVER_* names through pkg/config/server_env_table.go (canonical names
+# and legacy underscored aliases alike, including SCION_SERVER_DATABASE_URL,
+# SCION_SERVER_DATABASE_MAXOPENCONNS and SCION_SERVER_DATABASE_MAX_OPEN_CONNS)
+# and applies them on top of settings.yaml, where they win and put the hub's
+# real configuration out of reach of everything this chart can check. Unknown
+# or misspelled names fail to bind and only warn at startup. So configuration
+# goes in settings.yaml, and the chart emits only the minimal process
+# environment variables read directly with os.Getenv.
 config:
   # Supply your own Secret holding a settings.yaml key instead of having the
   # chart render one. Mutually exclusive with every value that feeds the
@@ -647,12 +668,13 @@ database:
   # rather than by URL structure would be silent for exactly those passwords.
   password: ""
 
-  # Connection pool. Rendered into settings.yaml, and not settable by
-  # environment variable here: SCION_SERVER_DATABASE_MAX_OPEN_CONNS is discarded
-  # by the loader with no error - the koanf tag is max_open_conns and the
-  # underscores become dots before anything can rejoin them - while the names in
-  # this block that DO bind would override the rendered file and win. See the
-  # configuration-intake section of templates/_helpers.tpl.
+  # Connection pool. Rendered into settings.yaml rather than passed via
+  # hub.extraEnv: SCION_SERVER_DATABASE_* variables (including both canonical
+  # SCION_SERVER_DATABASE_MAXOPENCONNS and legacy alias
+  # SCION_SERVER_DATABASE_MAX_OPEN_CONNS, per pkg/config/server_env_table.go)
+  # bind after settings.yaml and override the rendered file past the chart's
+  # guards, so hub.extraEnv refuses them. See the configuration-intake section
+  # of templates/_helpers.tpl.
   #
   # Keep maxOpenConns comfortably above the number of background workers, and
   # the total across replicas below the Cloud SQL tier's connection limit. The
@@ -914,7 +936,7 @@ conduit:
   peerSecret: ""
 
   # Plan-time-known rotation token hash (never the secret bytes). When non-empty,
-  # rendered as pod annotation scion.dev/conduit-peer-checksum on Hub (and inline
+  # rendered as pod annotation scion.io/conduit-peer-checksum on Hub (and inline
   # relay) pods so rotating the peer secret triggers a rolling restart.
   peerSecretChecksum: ""
 
@@ -1415,10 +1437,11 @@ relay:
     gcpServiceAccount: ""
     annotations: {}
 
-  # Optional PodDisruptionBudget for the relay Deployment; defaults to
-  # maxUnavailable: 1 when enabled with neither budget set.
+  # PodDisruptionBudget for the relay Deployment; enabled accepts true, false,
+  # or auto (the default: enabled automatically when relay.replicaCount > 1),
+  # and defaults to maxUnavailable: 1 when active with neither budget set.
   pdb:
-    enabled: false
+    enabled: auto
     minAvailable: ""
     maxUnavailable: ""
 

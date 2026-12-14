@@ -733,3 +733,17 @@ run "nfs_homes_options_while_local_rejected" {
 
   expect_failures = [var.nfs_homes_options]
 }
+
+run "multi_replica_with_enable_hub_pdb_false_emits_explicit_false" {
+  command = plan
+
+  variables {
+    hub_replica_count = 2
+    enable_hub_pdb    = false
+  }
+
+  assert {
+    condition     = output.chart_values.hub.pdb.enabled == false
+    error_message = "hub_replica_count > 1 with enable_hub_pdb = false must emit hub.pdb.enabled = false to override the chart's auto PDB default."
+  }
+}

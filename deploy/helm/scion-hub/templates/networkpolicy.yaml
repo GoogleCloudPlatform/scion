@@ -1,0 +1,100 @@
+{{/*
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+{{- include "scion-hub.assertNoCredentialsInValues" . }}
+{{- $np := .Values.networkPolicy | default (dict) }}
+{{- if $np.enabled }}
+{{- $relayTls := include "scion-hub.relayTls" . | fromYaml }}
+{{- $extraListen := "" }}
+{{- $extraDoc := .Values.config.extra | default (dict) }}
+{{- if kindIs "map" $extraDoc }}
+{{- $extraServer := index $extraDoc "server" }}
+{{- if kindIs "map" $extraServer }}
+{{- $extraHub := index $extraServer "hub" }}
+{{- if kindIs "map" $extraHub }}
+{{- $extraConduit := index $extraHub "conduit" }}
+{{- if kindIs "map" $extraConduit }}
+{{- $extraListen = trim (toString (index $extraConduit "internal_listen" | default "")) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $extraNonLoopback := and $extraListen (not (include "scion-hub.isLoopbackListen" $extraListen)) }}
+{{- $extraPort := 0 }}
+{{- if $extraNonLoopback }}
+{{- $m := regexFind ":[0-9]+$" $extraListen }}
+{{- if $m }}
+{{- $extraPort = int (trimPrefix ":" $m) }}
+{{- end }}
+{{- end }}
+{{- $explicitInternalPort := 0 }}
+{{- if and (hasKey $np "internalPort") (not (kindIs "invalid" $np.internalPort)) }}
+{{- $explicitInternalPort = int $np.internalPort }}
+{{- end }}
+{{- $existingSecretHa := and .Values.config.existingSecret (gt (int .Values.replicaCount) 1) }}
+{{- $needInternalRule := or $relayTls $np.relaySelectorLabels $existingSecretHa $extraNonLoopback (gt $explicitInternalPort 0) }}
+{{- $relayPort := int (default 9443 (((.Values.conduit | default (dict)).internalTls | default (dict)).port)) }}
+{{- if gt $explicitInternalPort 0 }}
+{{- $relayPort = $explicitInternalPort }}
+{{- else if $relayTls }}
+{{- $relayPort = int $relayTls.port }}
+{{- else if gt $extraPort 0 }}
+{{- $relayPort = $extraPort }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "scion-hub.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "scion-hub.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "scion-hub.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    {{- if $np.ingressFrom }}
+    - from:
+        {{- toYaml $np.ingressFrom | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ int .Values.hub.webPort }}
+    {{- else }}
+    - ports:
+        - protocol: TCP
+          port: {{ int .Values.hub.webPort }}
+    {{- end }}
+    {{- if $needInternalRule }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "scion-hub.selectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "scion-hub.relaySelectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- if $np.relaySelectorLabels }}
+              {{- toYaml $np.relaySelectorLabels | nindent 14 }}
+              {{- else }}
+              app.kubernetes.io/name: scion-relay
+              {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $relayPort }}
+    {{- end }}
+{{- end }}

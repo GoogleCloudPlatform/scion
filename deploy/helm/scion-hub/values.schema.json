@@ -47,7 +47,13 @@
       "additionalProperties": false,
       "required": ["enabled"],
       "properties": {
-        "enabled": {"type": "boolean"},
+        "enabled": {
+          "oneOf": [
+            {"type": "boolean"},
+            {"type": "string", "enum": ["auto"]}
+          ],
+          "description": "true, false, or auto (enabled automatically when replicaCount > 1)."
+        },
         "minAvailable": {"$ref": "#/$defs/pdbBudgetValue"},
         "maxUnavailable": {"$ref": "#/$defs/pdbBudgetValue"}
       }
@@ -159,7 +165,7 @@
           "items": {
             "type": "object"
           },
-          "description": "Extra container environment variables as Kubernetes EnvVar objects. Whether a SCION_SERVER_* name binds depends on a lookup table (camelCaseFields, pkg/config/hub_config.go): SCION_SERVER_DATABASE_URL binds, SCION_SERVER_DATABASE_MAX_OPEN_CONNS is discarded with no error, and nothing in the name says which. SCION_SERVER_DATABASE_* and SCION_SERVER_OIDC_* are rejected by the render because both outcomes are wrong here - a name that binds is applied after settings.yaml and wins, so the hub runs a configuration this chart never rendered and its guards never saw, and a name that is discarded is still reported to the admin server-config view as an active override. Configure those through config.extra."
+          "description": "Extra container environment variables as Kubernetes EnvVar objects. The hub resolves SCION_SERVER_* names through pkg/config/server_env_table.go (applied AFTER settings.yaml in loadGlobalConfigFromSettings, pkg/config/hub_config.go), so both canonical names (e.g. SCION_SERVER_DATABASE_URL, SCION_SERVER_DATABASE_MAXOPENCONNS) and legacy underscored aliases (e.g. SCION_SERVER_DATABASE_MAX_OPEN_CONNS) bind and override settings.yaml, bypassing the chart's guards; unknown or misspelled names fail to bind and only warn at startup. SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* and SCION_SERVER_SECRETS_* are rejected by the render. Configure those through chart values or config.extra."
         },
         "hubId": {
           "type": "string",
@@ -251,7 +257,7 @@
         },
         "podAnnotations": {
           "type": "object",
-          "description": "Free-form annotations on the hub pod. scion.io/hub-id is rejected: it is rendered from hub.hubId and a second source for the hub's identity is the divergence the explicit hub ID exists to prevent."
+          "description": "Free-form annotations on the hub pod. scion.io/hub-id and scion.io/conduit-peer-checksum are rejected: they are rendered from hub.hubId and conduit.peerSecretChecksum."
         },
         "podLabels": {
           "type": "object",
@@ -364,6 +370,37 @@
         }
       }
     },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Opt-in Ingress NetworkPolicy for Hub pods. Default disabled for backwards compatibility; when enabled, restricts the internal Conduit relay port (when relay TLS is active, config.existingSecret runs with replicaCount > 1, config.extra sets a non-loopback internal_listen, or internalPort / relaySelectorLabels is set) to Hub and Relay pods in the same namespace and controls ingress to hub.webPort.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "ingressFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Optional list of Kubernetes NetworkPolicyPeer objects allowed to reach hub.webPort. When empty, allows TCP hub.webPort from any source."
+        },
+        "internalPort": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Optional explicit TCP port for the internal Conduit relay ingress rule (useful under config.existingSecret with a custom internal_listen port). When null, defaults to conduit.internalTls.port, the port in config.extra.server.hub.conduit.internal_listen, or 9443."
+        },
+        "relaySelectorLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional override for separate scion-relay pod selector labels in the same namespace allowed to reach the internal Conduit relay port. Defaults to app.kubernetes.io/name: scion-relay when empty."
+        }
+      }
+    },
     "service": {
       "type": "object",
       "additionalProperties": false,
@@ -446,7 +483,7 @@
     "config": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The hub's own configuration, delivered as a rendered settings.yaml rather than as environment variables: whether a SCION_SERVER_* name binds is decided by a lookup table (camelCaseFields, pkg/config/hub_config.go), the ones that miss it are discarded with no error, and the ones that hit it override the rendered file and win.",
+      "description": "The hub's own configuration, delivered as a rendered settings.yaml rather than as environment variables: SCION_SERVER_* names are resolved through pkg/config/server_env_table.go and applied after settings.yaml, where bound values override the rendered file and bypass the chart's guards, while misspelled names fail to bind and only warn at startup.",
       "properties": {
         "existingSecret": {
           "type": "string",
@@ -462,7 +499,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["driver"],
-      "description": "Rendered into settings.yaml in full. Setting these through the environment instead is refused: driver and url do bind as SCION_SERVER_DATABASE_DRIVER and SCION_SERVER_DATABASE_URL, are applied after the rendered file and win, and would leave the chart's HA guards reasoning about a driver the hub is not using; maxOpenConns does not bind at all, because its koanf tag contains an underscore.",
+      "description": "Rendered into settings.yaml in full. Setting these through hub.extraEnv is refused: SCION_SERVER_DATABASE_* variables (both canonical names such as SCION_SERVER_DATABASE_DRIVER, SCION_SERVER_DATABASE_URL, SCION_SERVER_DATABASE_MAXOPENCONNS and legacy underscored aliases such as SCION_SERVER_DATABASE_MAX_OPEN_CONNS) resolve through pkg/config/server_env_table.go, apply after settings.yaml, and win over the rendered file, leaving the chart's Cloud SQL, GCS, and HA guards reasoning about settings the hub is not using.",
       "allOf": [
         {
           "if": {
@@ -749,7 +786,7 @@
         },
         "peerSecretChecksum": {
           "type": "string",
-          "description": "Plan-time-known rotation token hash (never the secret bytes). Rendered as pod annotation scion.dev/conduit-peer-checksum to roll pods on peer-secret rotation."
+          "description": "Plan-time-known rotation token hash (never the secret bytes). Rendered as pod annotation scion.io/conduit-peer-checksum to roll pods on peer-secret rotation."
         },
         "peerSecretCsi": {
           "type": "object",

@@ -439,7 +439,7 @@ What Terraform and the split charts (`deploy/helm/scion-hub` + `deploy/helm/scio
   `conduit.peerAuth = "hmac"` so `hub-lb` stays unchanged (`ingress: proxy`
   forwards WebSocket upgrades through the Hub to Relay pods), and exposes a
   plan-time-known `peer_secret_checksum` (`sha256` of `conduit_peer_secret_rotation`,
-  never the secret bytes) placed on `scion.dev/conduit-peer-checksum` on both Hub
+  never the secret bytes) placed on `scion.io/conduit-peer-checksum` on both Hub
   and Relay pods.
 - **Fresh-DB bootstrap:** when `server.hub.conduit.relay_mode` is `external`
   and the `experiments` row in `hub_settings` has no explicit `hub.conduit`
@@ -493,7 +493,7 @@ in a **single `terraform apply`**:
    - In `mode = "terraform"`, `random_password.peer` tracks
      `keepers = { rotation = var.peer_secret_rotation }`, regenerates the
      48-character secret in `<hub>-conduit-peer`, and updates
-     `scion.dev/conduit-peer-checksum` on both Hub and Relay pods so both
+     `scion.io/conduit-peer-checksum` on both Hub and Relay pods so both
      Deployments roll.
    - In `mode = "existing_secret"`, update the operator-managed peer Secret
      out-of-band first, then bump `peer_secret_rotation` and apply so both
@@ -501,7 +501,7 @@ in a **single `terraform apply`**:
 3. **Do not rotate via `terraform taint` / `-replace` alone:** tainting or
    replacing `module.conduit_pki.random_password.peer[0]` without changing
    `conduit_peer_secret_rotation` regenerates the Kubernetes Secret **without**
-   changing `scion.dev/conduit-peer-checksum`. Hub and Relay pods will not roll
+   changing `scion.io/conduit-peer-checksum`. Hub and Relay pods will not roll
    and will keep using the old value loaded at startup until manually restarted
    (`kubectl -n <hub>-system rollout restart deployment/<hub>-scion-hub deployment/<hub>-scion-relay`).
 4. **Expected brief HMAC mismatch window:** because Hub rolls before Relay and

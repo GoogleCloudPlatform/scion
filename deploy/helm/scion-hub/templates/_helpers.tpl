@@ -2302,39 +2302,23 @@ The hub is configured by a settings.yaml file, not by SCION_SERVER_* environment
 variables. That is not a style preference.
 
 THE RULE, MEASURED. On the path this chart uses, loadGlobalConfigFromSettings
-calls applyEnvOverrides (pkg/config/hub_config.go), which maps each name
-through envKeyToConfigKey: lowercase, split on "_", replace any segment that
-has an entry in the camelCaseFields table (var camelCaseFields), join with ".".
-So a SCION_SERVER_ name binds if and only if EVERY underscore-separated segment
-is either a plain lowercase word matching its koanf tag or has a table entry.
-Anything else produces a key that matches no field, and the k.Unmarshal in
-applyEnvOverrides is called without ErrorUnused, so it is discarded with no error, no warning and no
-log line.
+(pkg/config/hub_config.go) loads SCION_SERVER_* variables through
+envKeyToConfigKey, which resolves every schema-backed Layer-0 server setting
+through the SCION_SERVER_* env mapping table (pkg/config/server_env_table.go):
+both the canonical collapsed name (SCION_SERVER_DATABASE_MAXOPENCONNS,
+SCION_SERVER_DATABASE_URL, SCION_SERVER_DATABASE_DRIVER) and legacy underscored
+aliases (SCION_SERVER_DATABASE_MAX_OPEN_CONNS, SCION_SERVER_DATABASE_MAX_IDLE_CONNS)
+bind and are applied AFTER settings.yaml is loaded, so they win over the file
+this chart renders.
 
-Worked both ways, because the reachable half is the part that was wrong here for
-three phases:
-
-  SCION_SERVER_DATABASE_DRIVER  -> database.driver   BINDS
-  SCION_SERVER_DATABASE_URL     -> database.url      BINDS
-  SCION_SERVER_OIDC_ENABLED     -> oidc.enabled      BINDS
-  SCION_SERVER_DATABASE_MAX_OPEN_CONNS -> database.max.open.conns  discarded
-                                   (koanf tag is max_open_conns; the underscores
-                                    became dots before anything could rejoin them)
-  SCION_SERVER_OIDC_ISSUER_URL  -> oidc.issuer.url   discarded, same reason
-                                   (OIDCProviderConfig.IssuerURL, koanf issuer_url)
-  SCION_SERVER_OIDC_ISSUERURL   -> oidc.issuerurl    discarded, DIFFERENT reason
-                                   (OIDCLoginConfig.IssuerURL is koanf issuerUrl
-                                    and "issuerurl" has no camelCaseFields entry)
-
-Two failure modes, one symptom. TestEnvKeyToConfigKey has DATABASE_DRIVER as an
-explicit passing sub-case, so "the database keyspace binds under no spelling" was
-one `go test` away from being checked at any point.
-
-AND A DISCARDED VARIABLE IS NOT SILENT DOWNSTREAM - IT IS REPORTED AS APPLIED.
-DetectEnvOverrides (pkg/config/opsettings/koanf.go) is `envKoanf.Keys()`: it
-returns every SCION_SERVER_ name in the environment, having never asked whether
-any of them reached a field. So the admin server-config view lists a dropped
-variable as an active override. Worse than silence.
+That puts the hub's live configuration out of reach of every guard in this chart:
+setting SCION_SERVER_DATABASE_DRIVER=postgres in hub.extraEnv bypasses the chart's
+Cloud SQL, GCS, and HA checks, and setting SCION_SERVER_SECRETS_BACKEND=gcpsm
+bypasses the Secret Manager project guard. Meanwhile, misspelled or unknown
+SCION_SERVER_* names (or settings-file-only keys in ServerEnvFileOnlyKeys) do not
+bind (unmatched names log a startup warning via WarnUnmatchedSettingsEnv and are
+dropped by k.Unmarshal). Both outcomes are wrong here; configure these settings in
+the rendered settings.yaml (via chart values or config.extra) instead.
 */}}
 
 {{/* Name of the Secret holding the rendered settings.yaml. */}}
@@ -2455,7 +2439,7 @@ hack/verify.sh pins both cases.
 {{- range $entry := .Values.hub.extraEnv }}
 {{- $name := toString (dig "name" "" $entry) }}
 {{- if regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS)_" $name }}
-{{- fail (printf "hub.extraEnv may not set %s (SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* and SCION_SERVER_SECRETS_* are refused). Some of these names bind and some are discarded, and both outcomes are wrong here. If it binds - SCION_SERVER_DATABASE_DRIVER and SCION_SERVER_DATABASE_URL both do - applyEnvOverrides applies it AFTER settings.yaml is loaded (pkg/config/hub_config.go) and it wins, so the hub runs a configuration this chart did not render and this chart's guards did not see: set the driver to postgres this way and the chart's Cloud SQL, GCS, and effective-HA checks never run, leaving the hub with an unvalidated database configuration at startup. If it is discarded - anything whose koanf tag contains an underscore, such as SCION_SERVER_DATABASE_MAX_OPEN_CONNS - k.Unmarshal drops it with no error, and DetectEnvOverrides (pkg/config/opsettings/koanf.go) still lists it to the admin server-config view as an active override, so it is reported as applied. Configure the database through the rendered settings.yaml at server.database instead. The same holds for SCION_SERVER_SECRETS_BACKEND, which binds to server.secrets.backend after settings.yaml and can select gcpsm with no project, a hub that only logs the backend error and runs with no secret backend; configure it through secrets.backend and secrets.gcpsm, which render server.secrets." $name) }}
+{{- fail (printf "hub.extraEnv may not set %s (SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* and SCION_SERVER_SECRETS_* are refused). The hub resolves SCION_SERVER_* names through its env mapping table (pkg/config/server_env_table.go, applied AFTER settings.yaml in loadGlobalConfigFromSettings, pkg/config/hub_config.go), so canonical names (such as SCION_SERVER_DATABASE_DRIVER, SCION_SERVER_DATABASE_URL, SCION_SERVER_DATABASE_MAXOPENCONNS) and legacy underscored aliases (such as SCION_SERVER_DATABASE_MAX_OPEN_CONNS) bind and override the rendered settings.yaml, bypassing this chart's Cloud SQL, GCS, Secret Manager, and HA guards; unknown or misspelled names fail to bind and only warn at startup. Configure the database through database.* or config.extra (server.database), OIDC through config.extra, and the secret backend through secrets.backend and secrets.gcpsm (server.secrets)." $name) }}
 {{- end }}
 {{- /*
 TWO NAMES THAT REACH THE SETTINGS DOCUMENT THROUGH THE KOANF ENV LAYER, refused
@@ -2834,7 +2818,8 @@ subpathRoot; change both together.
 {{- if trim (toString ($rSa.gcpServiceAccount | default "")) }}{{- $inline = append $inline "relay.serviceAccount.gcpServiceAccount" }}{{- end }}
 {{- if $rSa.annotations }}{{- $inline = append $inline "relay.serviceAccount.annotations" }}{{- end }}
 {{- $rPdb := $rInline.pdb | default (dict) }}
-{{- if $rPdb.enabled }}{{- $inline = append $inline "relay.pdb.enabled" }}{{- end }}
+{{- $rPdbEnabledStr := toString (ternary "auto" $rPdb.enabled (eq (toString $rPdb.enabled) "<nil>")) }}
+{{- if ne $rPdbEnabledStr "auto" }}{{- $inline = append $inline "relay.pdb.enabled" }}{{- end }}
 {{- if ne (trim (toString ($rPdb.minAvailable | default ""))) "" }}{{- $inline = append $inline "relay.pdb.minAvailable" }}{{- end }}
 {{- if ne (trim (toString ($rPdb.maxUnavailable | default ""))) "" }}{{- $inline = append $inline "relay.pdb.maxUnavailable" }}{{- end }}
 {{- $rDb := $rInline.database | default (dict) }}
@@ -3365,7 +3350,7 @@ struct, so the misspelling is silent there too.
 {{- if kindIs "map" $creds }}
 {{- range $key, $_ := $creds }}
 {{- if or (eq $key "clientId") (eq $key "clientSecret") }}
-{{- fail (printf "rendered settings.yaml sets server.oauth.%s.%s.%s. That spelling binds nothing in a settings file and fails silently: settings.yaml reads client_id and client_secret (V1OAuthProviderConfig, pkg/config/settings_v1.go), while clientId and clientSecret are the SCION_SERVER_* environment mapper's spelling (camelCaseFields, pkg/config/hub_config.go). yaml.v3 drops the unknown key with no error, so the credential is simply absent and the hub starts and refuses every login. Rename it to %s. If you reached this through config.extra, that is the only way to reach it - the chart's own render emits snake_case." $clientType $provider $key (ternary "client_id" "client_secret" (eq $key "clientId"))) }}
+{{- fail (printf "rendered settings.yaml sets server.oauth.%s.%s.%s. That spelling binds nothing in a settings file and fails silently: settings.yaml reads client_id and client_secret (V1OAuthProviderConfig, pkg/config/settings_v1.go), while clientId and clientSecret are GlobalConfig's koanf tags (OAuthProviderConfig, pkg/config/hub_config.go). yaml.v3 drops the unknown key with no error, so the credential is simply absent and the hub starts and refuses every login. Rename it to %s. If you reached this through config.extra, that is the only way to reach it - the chart's own render emits snake_case." $clientType $provider $key (ternary "client_id" "client_secret" (eq $key "clientId"))) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -3452,10 +3437,9 @@ disabledCategories are empty so default renders stay byte-identical.
 {{- end }}
 
 {{- /*
-server.database. The key is url, not dsn. Pool settings are here now because they
-are reachable no other way - SCION_SERVER_DATABASE_MAXOPENCONNS and its siblings
-have snake_case koanf tags with no camelCase entry, so mapper #1 produces
-database.max.open.conns and the variable never binds.
+server.database. The key is url, not dsn. Pool settings are rendered in
+settings.yaml (rather than SCION_SERVER_DATABASE_* env vars) so all database
+configuration lives in one audited file and stays visible to the chart's guards.
 */}}
 {{- $database := dict "driver" $driver
     "max_open_conns" (int .Values.database.maxOpenConns)
@@ -3503,7 +3487,7 @@ it is two different schemas that happen to describe the same field. settings.yam
 binds through V1OAuthProviderConfig (pkg/config/settings_v1.go), whose yaml
 tags are client_id and client_secret. The SCION_SERVER_* env mapper binds through
 OAuthProviderConfig (pkg/config/hub_config.go), whose koanf tags are clientId
-and clientSecret, reached via camelCaseFields["clientid"]. Same value, same hub,
+and clientSecret, reached via pkg/config/server_env_table.go. Same value, same hub,
 two spellings, selected by channel.
 
 MEASURED, BOTH SPELLINGS, ON A REAL LOAD. Written into a settings.yaml on disk
@@ -5200,16 +5184,34 @@ POD DISRUPTION BUDGET AND SEPARATE CONDUIT RELAY ROLE.
 */}}
 
 {{/*
+Resolves whether a PodDisruptionBudget should render. Expects dict:
+  pdb (map), replicas (int), prefix ("hub.pdb" or "relay.pdb").
+pdb.enabled accepts true, false, or "auto" (enabled automatically when
+replicas > 1). Returns "true" when active, else "".
+*/}}
+{{- define "scion-hub.pdbEnabled" -}}
+{{- $pdb := .pdb | default (dict) }}
+{{- $prefix := .prefix }}
+{{- $replicas := int (.replicas | default 1) }}
+{{- $mode := toString (ternary "auto" $pdb.enabled (eq (toString $pdb.enabled) "<nil>")) }}
+{{- if not (has $mode (list "true" "false" "auto")) }}
+{{- fail (printf "%s.enabled is %s; it must be true, false or \"auto\"." $prefix (include "scion-hub.diagValue" $mode)) }}
+{{- end }}
+{{- if or (eq $mode "true") (and (eq $mode "auto") (gt $replicas 1)) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
 Validates and renders the budget field (minAvailable or maxUnavailable) for a
-PodDisruptionBudget. Expects dict: pdb (map), prefix ("hub.pdb" or "relay.pdb").
-When enabled is false, checks that neither minAvailable nor maxUnavailable was
-set inertly? No: under enabled=false, minAvailable/maxUnavailable are allowed to
-stay unset; we validate both-set and format whenever enabled is true (and
-refuse malformed values even when disabled).
+PodDisruptionBudget. Expects dict: pdb (map), replicas (int), prefix ("hub.pdb" or "relay.pdb").
+Validates enabled, both-set, and budget format whenever called (even when disabled).
 */}}
 {{- define "scion-hub.pdbBudget" -}}
 {{- $pdb := .pdb | default (dict) }}
 {{- $prefix := .prefix }}
+{{- $replicas := int (.replicas | default 1) }}
+{{- $pdbOn := eq (include "scion-hub.pdbEnabled" (dict "pdb" $pdb "replicas" $replicas "prefix" $prefix)) "true" }}
 {{- $minRaw := trim (toString (ternary "" $pdb.minAvailable (eq (toString $pdb.minAvailable) "<nil>"))) }}
 {{- $maxRaw := trim (toString (ternary "" $pdb.maxUnavailable (eq (toString $pdb.maxUnavailable) "<nil>"))) }}
 {{- $validBudget := "^(0|[1-9][0-9]*|(100|[1-9]?[0-9])%)$" }}
@@ -5222,7 +5224,7 @@ refuse malformed values even when disabled).
 {{- if and $minRaw $maxRaw }}
 {{- fail (printf "%s.minAvailable and %s.maxUnavailable are both set; Kubernetes PodDisruptionBudget accepts one or the other, never both." $prefix $prefix) }}
 {{- end }}
-{{- if $pdb.enabled }}
+{{- if $pdbOn }}
 {{- if $maxRaw }}
 {{- if regexMatch "^[0-9]+$" $maxRaw }}
 maxUnavailable: {{ int $maxRaw }}

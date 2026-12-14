@@ -201,3 +201,17 @@ run "reject_insufficient_shutdown_margin" {
     var.termination_grace_period_seconds,
   ]
 }
+
+run "multi_replica_with_enable_pdb_false_emits_explicit_false" {
+  command = plan
+
+  variables {
+    replicas   = 3
+    enable_pdb = false
+  }
+
+  assert {
+    condition     = output.chart_values.pdb.enabled == false
+    error_message = "replicas > 1 with enable_pdb = false must emit pdb.enabled = false to override the chart's auto PDB default."
+  }
+}

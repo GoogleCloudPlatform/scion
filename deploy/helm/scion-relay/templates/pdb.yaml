@@ -14,8 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 {{- include "scion-relay.assertGuards" . }}
+{{- $pdbOn := eq (include "scion-relay.pdbEnabled" .) "true" }}
 {{- $budget := include "scion-relay.pdbBudget" . }}
-{{- if .Values.pdb.enabled }}
+{{- if $pdbOn }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

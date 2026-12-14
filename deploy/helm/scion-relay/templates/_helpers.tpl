@@ -634,9 +634,22 @@ Core render guards for scion-relay (design.md §3.2).
 {{- include "scion-relay.settingsDoc" (dict "root" . "redact" true) | sha256sum -}}
 {{- end }}
 
+{{/* Resolves whether a PodDisruptionBudget should render (true, false, or "auto" when replicaCount > 1). */}}
+{{- define "scion-relay.pdbEnabled" -}}
+{{- $pdb := .Values.pdb | default dict -}}
+{{- $mode := toString (ternary "auto" $pdb.enabled (eq (toString $pdb.enabled) "<nil>")) -}}
+{{- if not (has $mode (list "true" "false" "auto")) -}}
+{{- fail (printf "pdb.enabled is %s; it must be true, false or \"auto\"." (include "scion-relay.diagValue" $mode)) -}}
+{{- end -}}
+{{- if or (eq $mode "true") (and (eq $mode "auto") (gt (int .Values.replicaCount) 1)) -}}
+true
+{{- end -}}
+{{- end }}
+
 {{/* PodDisruptionBudget budget validation and rendering. */}}
 {{- define "scion-relay.pdbBudget" -}}
 {{- $pdb := .Values.pdb | default dict -}}
+{{- $pdbOn := eq (include "scion-relay.pdbEnabled" .) "true" -}}
 {{- $minRaw := trim (toString (ternary "" $pdb.minAvailable (eq (toString $pdb.minAvailable) "<nil>"))) -}}
 {{- $maxRaw := trim (toString (ternary "" $pdb.maxUnavailable (eq (toString $pdb.maxUnavailable) "<nil>"))) -}}
 {{- $validBudget := "^(0|[1-9][0-9]*|(100|[1-9]?[0-9])%)$" -}}
@@ -649,7 +662,7 @@ Core render guards for scion-relay (design.md §3.2).
 {{- if and $minRaw $maxRaw -}}
 {{- fail "pdb.minAvailable and pdb.maxUnavailable are both set; Kubernetes PodDisruptionBudget accepts one or the other, never both." -}}
 {{- end -}}
-{{- if $pdb.enabled -}}
+{{- if $pdbOn -}}
 {{- if $maxRaw -}}
 {{- if regexMatch "^[0-9]+$" $maxRaw }}
 maxUnavailable: {{ int $maxRaw }}

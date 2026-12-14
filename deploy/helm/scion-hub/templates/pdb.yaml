@@ -15,8 +15,9 @@ limitations under the License.
 */}}
 {{- include "scion-hub.assertNoCredentialsInValues" . }}
 {{- $pdb := .Values.hub.pdb | default (dict) }}
-{{- $budget := include "scion-hub.pdbBudget" (dict "pdb" $pdb "prefix" "hub.pdb") }}
-{{- if $pdb.enabled }}
+{{- $pdbOn := eq (include "scion-hub.pdbEnabled" (dict "pdb" $pdb "replicas" .Values.replicaCount "prefix" "hub.pdb")) "true" }}
+{{- $budget := include "scion-hub.pdbBudget" (dict "pdb" $pdb "replicas" .Values.replicaCount "prefix" "hub.pdb") }}
+{{- if $pdbOn }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

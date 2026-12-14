@@ -177,11 +177,15 @@ allowed_paths=(
   "^pkg/telemetrycontract/trajectory_notice.go$"
 
   # --- deploy/helm/ ---
-  # Helm chart templates and values: uses scion.io/hub-id pod annotation for
-  # hub identity. Golden test files mirror the rendered output.
+  # Helm chart templates and values: uses scion.io/* pod/deployment annotations
+  # (hub-id, conduit-peer-checksum, relay-tls-image-check) consistently across
+  # scion-hub and scion-relay (#7318). Golden test files mirror the rendered output.
   "^deploy/helm/scion-hub/templates/deployment.yaml$"
+  "^deploy/helm/scion-hub/templates/relay-deployment.yaml$"
   "^deploy/helm/scion-hub/values.yaml$"
   "^deploy/helm/scion-hub/golden/.*\.yaml$"
+  "^deploy/helm/scion-relay/templates/deployment.yaml$"
+  "^deploy/helm/scion-relay/values.yaml$"
 )
 
 # Build a combined regex from the allowlist: join with | for grep -E.
