@@ -191,7 +191,7 @@ func TestBuildCreateTriggerRequest(t *testing.T) {
 		triggerWebhookRef = ""
 		_, err = buildCreateTriggerRequest()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "one of --webhook, --github, or --chat is required")
+		assert.Contains(t, err.Error(), "one of --webhook, --github, --chat, or --lifecycle is required")
 
 		resetFlags()
 		triggerAgent = ""
@@ -212,7 +212,7 @@ func TestBuildCreateTriggerRequest(t *testing.T) {
 		triggerWebhookRef = "deploys"
 		_, err := buildCreateTriggerRequest()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "--webhook, --github, and --chat are mutually exclusive")
+		assert.Contains(t, err.Error(), "--webhook, --github, --chat, and --lifecycle are mutually exclusive")
 
 		resetFlags()
 		triggerGitHubSource = true

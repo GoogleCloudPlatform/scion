@@ -493,11 +493,11 @@ Hub administrators can also inspect durable queue health (`durableQueues`) on th
 
 ## Trigger Presets
 
-Trigger presets compile validated event types, CEL match rules, and subject policies from structured `--field key=value` inputs. GitHub presets require `hub.github_triggers` (and `hub.triggers`); Jira presets require `hub.jira_integration` and `hub.jira_triggers` (and `hub.triggers`).
+Trigger presets compile validated event types, CEL match rules, and subject policies from structured `--field key=value` inputs. GitHub presets require `hub.github_triggers` (and `hub.triggers`); Jira presets require `hub.jira_integration` and `hub.jira_triggers` (and `hub.triggers`); agent lifecycle presets require `hub.lifecycle_triggers` (and `hub.triggers`).
 
 | Command | Description |
 | :--- | :--- |
-| `scion trigger preset list [--source github\|jira]` | List available server-defined trigger presets. |
+| `scion trigger preset list [--source github\|jira\|chat\|agent_lifecycle]` | List available server-defined trigger presets. |
 | `scion trigger preset show <id>` | Inspect a preset's description, supported action kinds, and field schema (types, defaults, enums). |
 | `scion trigger preset apply <id>` | Compile a preset on the Hub and create a trigger (or preview with `--dry-run`). |
 
@@ -520,6 +520,14 @@ Built-in Jira presets (see [Jira presets](#jira-presets) for full field schemas 
 | `jira.status_changed` | Jira issue transitioned to a specific target status |
 | `jira.label_added` | Specific label added to a Jira issue |
 | `jira.issue_created` | New Jira issue created with a specific issue type |
+
+Built-in agent lifecycle presets (see [Agent Lifecycle Event Triggers](#agent-lifecycle-event-triggers) for fields and examples):
+
+| Preset ID | Matches |
+| :--- | :--- |
+| `agent_lifecycle.agent_stalled` | Agent in this project transitioned to `stalled` (`agent.stalled`) |
+| `agent_lifecycle.agent_errored` | Agent in this project stopped with an error or failed to launch (`agent.errored`) |
+| `agent_lifecycle.agent_stopped` | Agent in this project stopped, was superseded, or halted (`agent.stopped`) |
 
 Use `--dry-run` to inspect the compiled CEL rules before creating a trigger, and pass `--strict` to fail if your field values widen eligibility beyond trusted defaults (author associations outside `OWNER`, `MEMBER`, `COLLABORATOR`, or enabling `include_forks` / `allow_bots` with a `dispatch-agent` action):
 
@@ -700,6 +708,74 @@ To reduce exposure:
 - Prefer the `jira.asa_mentioned` preset over broad issue-update rules so agents run only when explicitly invoked.
 - Assign the minimum **access level** (`read` vs `read_write`) needed on the project's Jira link (and isolate sensitive Jira projects with a dedicated Atlassian service account; see [Trust-boundary planning](/scion/hosted/single-node/jira/#trust-boundary-planning)).
 :::
+
+## Agent Lifecycle Event Triggers
+
+The built-in `agent_lifecycle` trigger source lets triggers react to durable, at-least-once, content-free agent lifecycle transitions within the **same project**. It works with or without the Cloud Logging telemetry pipeline.
+
+### Prerequisites and enable order
+
+1. Ensure the Hub has a stable producer namespace: a pinned `server.hub.hub_id` (`SCION_SERVER_HUB_HUBID`) or a single-process SQLite Hub.
+2. Enable `hub.triggers` first, then enable `hub.lifecycle_triggers` (alpha, off by default; see [Experiments](/scion/reference/experiments/#server-experiments-with-notes)).
+3. While `hub.lifecycle_triggers` is off, `GET /api/v1/trigger-presets?source=agent_lifecycle` returns `200 []`, `POST /api/v1/trigger-presets/compile` refuses `agent_lifecycle.*` preset IDs with `400 unknown_preset`, and authoring `source.kind=agent_lifecycle` triggers is rejected.
+
+:::note[Interaction with `hub.lifecycle_events` and drainer delivery]
+- **Trigger-only mode (`hub.lifecycle_events` off, `hub.lifecycle_triggers` on):** the observer writes trigger-only outbox rows with empty telemetry payloads and the drainer runs with `DiscardSink` even when a telemetry sink is wired at startup. Zero telemetry or analytics-export items are emitted, and any pre-existing telemetry payload backlog in `agent_lifecycle_outbox` is **not** exported to Cloud Logging while `hub.lifecycle_events` is off.
+- **Tee-before-Sink ordering:** when both `hub.lifecycle_events` and `hub.lifecycle_triggers` are on, the drainer executes the trigger Tee before `Sink.Emit`. Transient Tee errors (including a full project trigger queue) retry the row under its lease before telemetry delivery for that row; permanent Tee errors are counted and never block telemetry delivery.
+:::
+
+### Operational stages
+
+Every `agent_lifecycle` trigger event has `event.source.kind == "agent_lifecycle"`, `event.source.id == <project_id>`, `event.type == "agent.<stage>"`, `event.subject == "agent:<agent_id>"`, and empty `event.payload`.
+
+| Stage | `event.type` | Derived from | Attributed? |
+| :--- | :--- | :--- | :--- |
+| `created` | `agent.created` | `created` transition | Never |
+| `started` | `agent.started` | `started` where effective prior phase is not `suspended` (includes restarts from `stopped`, and two-step starts without a recorded prior phase) | Yes |
+| `resumed` | `agent.resumed` | `started` where effective prior phase is `suspended` (including async `suspended → starting → running` via `LaunchPriorPhase`) | Yes |
+| `suspended` | `agent.suspended` | `stopped` with `stop_kind == "suspended"` | Yes |
+| `stopped` | `agent.stopped` | `stopped` with `stop_kind ∈ {"stopped", "superseded"}`, and `halted` (`transition == "halted"`) | Yes |
+| `errored` | `agent.errored` | `stopped` with `stop_kind == "error"`, and `launch_failed` | Yes |
+| `stalled` | `agent.stalled` | `activity_changed` entering `activity == "stalled"` | Yes |
+| `deleted` | `agent.deleted` | `deleted` (any `delete_mode`: `soft`, `hard`, `create_rolled_back`, `project_deleted`, `purged`) | Never |
+
+### Closed-set attributes and lists
+
+`agent_lifecycle` events are strictly content-free: agent display names, status messages, environment variables, configuration values, and other principal names are never included.
+
+- **`event.attributes`:** `agent_id`, `stage`, and (when applicable) `transition`, `stop_kind`, `activity`, `previous_activity`, `delete_mode`, `error_code`, `cause_trigger_id`, `cause_fire_id`, `cause_depth`, plus best-effort tee-time metadata `agent_slug`, `template`, and `parent_agent_id` (readable for soft-deleted agents; omitted when the row is already hard-deleted or purged).
+- **`event.lists.labels`:** sorted `key=value` label strings resolved best-effort from the agent row at tee time (omitted when the agent has no labels or is no longer present).
+
+### Same-project boundary and loop protection
+
+- **Same-project only:** `source.id` is always canonicalized to the project's ID (and any other value is rejected at create, update, or resume). Cross-project triggers never match or fire.
+- **Causal attribution & self-skip:** when an agent transitions into an attributed stage (all stages except `created` and `deleted`), the observer checks the most recent `fired` trigger targeting that agent within the last 10 minutes and stamps `cause_trigger_id`, `cause_fire_id`, and `cause_depth` (`parent_depth + 1`).
+  - A candidate trigger whose ID equals `event.attributes["cause_trigger_id"]` is neutrally skipped (`self_cause`, not counted as an error).
+  - Outbox rows with `cause_depth > 3` are skipped by the trigger tee while telemetry delivery continues unaffected.
+  - Per-trigger rate limits, concurrency limits, and repeated-error auto-pause apply as usual.
+
+### Authoring with CLI and presets
+
+```bash
+# List built-in agent_lifecycle presets
+scion trigger preset list --source agent_lifecycle
+
+# Preview and apply a preset with optional agent_slug and label (key=value) filters
+scion trigger preset apply agent_lifecycle.agent_stalled \
+  --name worker-stalled \
+  --field label=team=triggers \
+  --agent lead \
+  --message 'Agent ${event.attributes.agent_slug?} (${event.attributes.agent_id}) stalled' \
+  --wake
+
+# Author a custom agent_lifecycle trigger directly with --lifecycle
+scion trigger create --name worker-resumed --lifecycle \
+  --type agent.resumed \
+  --where 'event.attributes["stage"] == "resumed" && has(event.attributes.agent_slug) && event.attributes["agent_slug"] == "worker-1"' \
+  --agent lead \
+  --message 'Agent ${event.attributes.agent_slug?} resumed' \
+  --wake
+```
 
 ## Agent Rule Proposals
 

@@ -46,6 +46,7 @@ var (
 	triggerWebhookRef        string
 	triggerGitHubSource      bool
 	triggerChatRef           string
+	triggerLifecycleSource   bool
 	triggerIncludeAgentMsgs  bool
 	triggerMatchTypes        []string
 	triggerWhereRules        []string
@@ -117,7 +118,7 @@ var triggerCmd = &cobra.Command{
 var triggerCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Create an event trigger",
-	Long: `Create an event trigger attached to a webhook endpoint (--webhook), the project's GitHub App source (--github), or a bound chat conversation (--chat). Requires --name, one of --webhook, --github, or --chat, and an action such as --agent and --message (--github also requires at least one --type).
+	Long: `Create an event trigger attached to a webhook endpoint (--webhook), the project's GitHub App source (--github), a bound chat conversation (--chat), or the project's agent lifecycle source (--lifecycle). Requires --name, one of --webhook, --github, --chat, or --lifecycle, and an action such as --agent and --message (--github and --lifecycle also require at least one --type).
 
 Ordered Match Rules & CEL Guidance:
   --where [<dialect>:]<expr> is repeatable (1-8 elements, <= 4096 bytes each;
@@ -186,7 +187,12 @@ Examples:
   scion trigger create --name chat-triage --chat <conversation-id> \
     --where 'event.message.kind == "text" && event.actor.kind == "user"' \
     --where 'system_one:{"inputs":["event.payload"],"payload_paths":["body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug?"}],"output":{"question":"needs_triage"}}}' \
-    --agent lead --message "Triage matching chat message" --wake`,
+    --agent lead --message "Triage matching chat message" --wake
+
+  # Notify agent "lead" whenever a worker agent in this project stalls (agent_lifecycle source)
+  scion trigger create --name worker-stalled --lifecycle --type agent.stalled \
+    --where 'event.attributes["stage"] == "stalled" && has(event.lists.labels) && "team=triggers" in event.lists.labels' \
+    --agent lead --message 'Agent ${event.attributes.agent_slug?} (${event.attributes.agent_id}) stalled' --wake`,
 	RunE: runTriggerCreate,
 }
 
@@ -588,14 +594,20 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 	if chatRef != "" {
 		sourceCount++
 	}
+	if triggerLifecycleSource {
+		sourceCount++
+	}
 	if sourceCount > 1 {
-		return nil, nil, newUsageError("--webhook, --github, and --chat are mutually exclusive")
+		return nil, nil, newUsageError("--webhook, --github, --chat, and --lifecycle are mutually exclusive")
 	}
 	if sourceCount == 0 {
-		return nil, nil, newUsageError("one of --webhook, --github, or --chat is required")
+		return nil, nil, newUsageError("one of --webhook, --github, --chat, or --lifecycle is required")
 	}
 	if triggerGitHubSource && len(triggerMatchTypes) == 0 {
 		return nil, nil, newUsageError("--type is required when --github is set")
+	}
+	if triggerLifecycleSource && len(triggerMatchTypes) == 0 {
+		return nil, nil, newUsageError("--type is required when --lifecycle is set")
 	}
 
 	var (
@@ -765,6 +777,11 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 		source = hubclient.TriggerSourceSpec{
 			Kind: "chat",
 			ID:   chatRef,
+		}
+	} else if triggerLifecycleSource {
+		source = hubclient.TriggerSourceSpec{
+			Kind: "agent_lifecycle",
+			ID:   "",
 		}
 	}
 
@@ -1385,11 +1402,12 @@ func init() {
 
 	triggerCreateCmd.Flags().StringVar(&triggerName, "name", "", "Trigger name (required)")
 	triggerCreateCmd.Flags().StringVar(&triggerDescription, "description", "", "Optional trigger description")
-	triggerCreateCmd.Flags().StringVar(&triggerWebhookRef, "webhook", "", "Webhook endpoint ID or name (mutually exclusive with --github and --chat)")
-	triggerCreateCmd.Flags().BoolVar(&triggerGitHubSource, "github", false, "Attach to the project's GitHub App source (mutually exclusive with --webhook and --chat)")
-	triggerCreateCmd.Flags().StringVar(&triggerChatRef, "chat", "", "Bound conversation UUID (or conv:<uuid>) to watch for chat trigger events (mutually exclusive with --webhook and --github; never binds implicitly)")
+	triggerCreateCmd.Flags().StringVar(&triggerWebhookRef, "webhook", "", "Webhook endpoint ID or name (mutually exclusive with --github, --chat, and --lifecycle)")
+	triggerCreateCmd.Flags().BoolVar(&triggerGitHubSource, "github", false, "Attach to the project's GitHub App source (mutually exclusive with --webhook, --chat, and --lifecycle)")
+	triggerCreateCmd.Flags().StringVar(&triggerChatRef, "chat", "", "Bound conversation UUID (or conv:<uuid>) to watch for chat trigger events (mutually exclusive with --webhook, --github, and --lifecycle; never binds implicitly)")
+	triggerCreateCmd.Flags().BoolVar(&triggerLifecycleSource, "lifecycle", false, "Attach to the project's agent_lifecycle source (mutually exclusive with --webhook, --github, and --chat; requires --type)")
 	triggerCreateCmd.Flags().BoolVar(&triggerIncludeAgentMsgs, "include-agent-messages", false, "Opt in to matching agent-sent messages for --chat triggers (default false)")
-	triggerCreateCmd.Flags().StringSliceVar(&triggerMatchTypes, "type", nil, "Event type pattern to match (repeatable; default webhook.received for --webhook, chat.message.text for --chat; required for --github)")
+	triggerCreateCmd.Flags().StringSliceVar(&triggerMatchTypes, "type", nil, "Event type pattern to match (repeatable; default webhook.received for --webhook, chat.message.text for --chat; required for --github and --lifecycle)")
 	triggerCreateCmd.Flags().StringArrayVar(&triggerWhereRules, "where", nil, "Ordered match rule [<dialect>:]<expr> (repeatable, 1-8 rules, <= 4096B each; put cheap CEL guards first; run matches() on event.attributes.<k> or one event.payload.<field>, not whole payload)")
 	triggerCreateCmd.Flags().StringVar(&triggerWhereFile, "where-file", "", "Path to JSON file containing an ordered array of {dialect, expr} match rules")
 	bindGroupedTriggerActionFlags(
@@ -1413,7 +1431,7 @@ func init() {
 	triggerCreateCmd.Flags().StringVar(&triggerNotifyAgent, "notify-agent", "", "Agent ID or name to message on trigger failure")
 	triggerCreateCmd.Flags().StringSliceVar(&triggerNotifyOn, "notify-on", nil, "Comma-separated outcomes to notify on (failed,refused,expired[,skipped])")
 
-	triggerListCmd.Flags().StringVar(&triggerListSource, "source", "", "Filter by source kind (webhook, github, or chat)")
+	triggerListCmd.Flags().StringVar(&triggerListSource, "source", "", "Filter by source kind (webhook, github, chat, or agent_lifecycle)")
 	triggerListCmd.Flags().StringVar(&triggerListWebhook, "webhook", "", "Filter by webhook endpoint ID or name")
 	triggerListCmd.Flags().StringVar(&triggerListStatus, "status", "", "Filter by status (active or paused)")
 

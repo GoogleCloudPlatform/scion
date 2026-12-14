@@ -20,17 +20,21 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	triglifecycle "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/lifecycle"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
 
 func testDummyAuthorizerA(context.Context, *Server, *store.TriggerEvent) (bool, error) {
@@ -223,7 +227,7 @@ func TestLifecycleTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 	assert.NotNil(t, reg.Authoring.ReauthorizeStored)
 	assert.NotNil(t, reg.Authoring.AuthorizeResume)
 	assert.NotNil(t, reg.Authoring.SourceLimitMessage)
-	assert.Nil(t, reg.Presets, "presets are deferred to P2")
+	assert.NotNil(t, reg.Presets, "agent_lifecycle presets are registered")
 }
 
 func TestTriggerSourceEventSink_ValidationErrors(t *testing.T) {
@@ -459,4 +463,70 @@ func TestLifecycleTriggerSourceAuthorization_FailClosed(t *testing.T) {
 		rec := httptest.NewRecorder()
 		assert.True(t, authorizeLifecycleTriggerResume(rec, req, srv, projID, &store.Trigger{SourceID: projID}))
 	})
+}
+
+func TestLifecycleTriggerSourceRegistration_Presets(t *testing.T) {
+	reg, ok := LookupTriggerSourceHub(store.TriggerSourceKindAgentLifecycle)
+	require.True(t, ok, "agent_lifecycle hub registration must exist")
+	require.NotNil(t, reg.Presets, "agent_lifecycle must register a PresetProvider")
+	require.NotNil(t, reg.Presets.Catalog)
+	require.NotNil(t, reg.Presets.Compile)
+
+	// C1: pin triglifecycle.IsValidAgentSlug and MaxAgentSlugBytes against
+	// pkg/api.Slugify and pkg/api.MaxSlugLength so the leaf validator never
+	// drifts from canonical agent slug validation.
+	assert.Equal(t, api.MaxSlugLength, triglifecycle.MaxAgentSlugBytes)
+	slugCorpus := []string{
+		"",
+		"a",
+		"0",
+		"worker-1",
+		"lead-dev-01",
+		strings.Repeat("a", api.MaxSlugLength),
+		strings.Repeat("a", api.MaxSlugLength+1),
+		"Worker-1",
+		"worker_1",
+		"worker.1",
+		"worker--1",
+		"-worker",
+		"worker-",
+		"worker 1",
+		"café",
+		"a\nb",
+	}
+	for _, s := range slugCorpus {
+		wantCanonical := s != "" && len(s) <= api.MaxSlugLength && api.Slugify(s) == s
+		assert.Equal(t, wantCanonical, triglifecycle.IsValidAgentSlug(s), "slug parity mismatch for %q", s)
+	}
+
+	// Verify every registered preset compiles and its emitted CEL parses cleanly
+	// in the real triggerrule engine.
+	eng, cel, err := newRuleEngine()
+	require.NoError(t, err)
+	srv := &Server{rules: eng, celDialect: cel}
+	require.NoError(t, srv.registerSystemOneRules())
+	require.NoError(t, srv.registerTriggerRules())
+	rules := srv.triggerRules
+
+	catalog := reg.Presets.Catalog.List()
+	require.Len(t, catalog, 3)
+	for _, p := range catalog {
+		for _, fields := range []map[string]any{
+			nil,
+			{"agent_slug": "worker-1"},
+			{"label": "team=triggers"},
+			{"agent_slug": "worker-1", "label": `note=a"b\c`},
+		} {
+			raw, cErr := reg.Presets.Compile(p.ID, fields)
+			require.Nil(t, cErr, "preset=%s fields=%v", p.ID, fields)
+			compiled, isCompiled := raw.(*triglifecycle.CompiledPreset)
+			require.True(t, isCompiled)
+			require.Len(t, compiled.Match.Rules, 1)
+			vErr := rules.CompileMatch(context.Background(), triggerrule.Rule{
+				Dialect: compiled.Match.Rules[0].Dialect,
+				Expr:    compiled.Match.Rules[0].Expr,
+			})
+			require.NoError(t, vErr, "preset=%s expr=%q", p.ID, compiled.Match.Rules[0].Expr)
+		}
+	}
 }

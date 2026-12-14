@@ -44,10 +44,11 @@ type memDB struct {
 	triggerFires []memTriggerFire
 
 	// Fault injection.
-	failInsert     error
-	failQueue      error
-	failComplete   error
-	failLatestFire error
+	failInsert      error
+	failQueue       error
+	failComplete    error
+	failLatestFire  error
+	latestFireCalls int
 }
 
 type memTriggerFire struct {
@@ -213,6 +214,7 @@ func (t *memTx) EnqueueDurableItem(ctx context.Context, row store.DurableQueueRo
 func (t *memTx) AfterCommit(f func()) { t.hooks = append(t.hooks, f) }
 
 func (t *memTx) LatestTriggerFireForAgent(_ context.Context, agentID string, since time.Time) (*store.TriggerFireAttribution, error) {
+	t.db.latestFireCalls++
 	if t.db.failLatestFire != nil {
 		return nil, t.db.failLatestFire
 	}

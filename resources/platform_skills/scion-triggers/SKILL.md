@@ -405,6 +405,51 @@ GitHub App source (`--github` with `--type github.<event>`, or via
 <!-- /github-app-triggers -->
 <!-- scion:end-experiment -->
 
+## Agent lifecycle triggers (`--lifecycle`)
+
+Use `--lifecycle` (or `agent_lifecycle.*` presets) to react to durable,
+content-free agent lifecycle transitions in the **same project** (if the Hub
+rejects `agent_lifecycle` as a source kind, it is not enabled on this Hub).
+
+- **Stages (`event.type: "agent.<stage>"`, `event.subject: "agent:<agent_id>"`):**
+  `created`, `started` (includes restarts from `stopped`), `resumed` (after
+  `suspended`), `suspended`, `stopped` (includes `superseded` and `halted`),
+  `errored` (`stop_kind=error` or `launch_failed`), `stalled`, `deleted` (any
+  `delete_mode`).
+- **Closed-set facts:** `event.attributes` carries `agent_id`, `stage`, and when
+  present `transition`, `stop_kind`, `activity`, `previous_activity`,
+  `delete_mode`, `error_code`, `cause_trigger_id`, `cause_fire_id`,
+  `cause_depth`, `agent_slug`, `template`, and `parent_agent_id`;
+  `event.lists.labels` carries sorted `key=value` label strings. No display
+  names, status messages, env vars, or config values are included.
+- **Same-project & loop protection:** `source.id` is always bound to the current
+  project. Attributed transitions (all except `created` and `deleted`) carry a
+  10-minute causal stamp: a trigger never fires on transitions it caused
+  (`self_cause` skip), and causal chains stop at depth 3.
+- **Built-in presets** (optional `--field agent_slug=<slug>` and
+  `--field label=<key=value>`):
+  - `agent_lifecycle.agent_stalled` (`agent.stalled`)
+  - `agent_lifecycle.agent_errored` (`agent.errored`)
+  - `agent_lifecycle.agent_stopped` (`agent.stopped`)
+
+```bash
+# Apply a built-in preset with a label filter and content-free message template
+scion trigger preset apply agent_lifecycle.agent_stalled \
+  --name worker-stalled \
+  --field label=team=triggers \
+  --agent lead \
+  --message 'Agent ${event.attributes.agent_slug?} (${event.attributes.agent_id}) stalled' \
+  --wake
+
+# Author a custom lifecycle trigger with CEL over attributes and labels
+scion trigger create --name worker-errored --lifecycle \
+  --type agent.errored \
+  --where 'event.attributes["stage"] == "errored" && has(event.lists.labels) && "team=triggers" in event.lists.labels' \
+  --agent lead \
+  --message 'Agent ${event.attributes.agent_slug?} (${event.attributes.agent_id}) errored' \
+  --wake
+```
+
 ## Gotchas
 
 - **One-time secret in transcript:** creating or rotating a webhook endpoint in
