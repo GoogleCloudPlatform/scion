@@ -24,11 +24,16 @@ import (
 )
 
 // Trigger stage names emitted by the agent_lifecycle trigger source
-// (ptone/scion#8606 P1).
+// (ptone/scion#8606).
 const (
-	TriggerStageStopped = "stopped"
-	TriggerStageErrored = "errored"
-	TriggerStageStalled = "stalled"
+	TriggerStageCreated   = "created"
+	TriggerStageStarted   = "started"
+	TriggerStageResumed   = "resumed"
+	TriggerStageSuspended = "suspended"
+	TriggerStageStopped   = "stopped"
+	TriggerStageErrored   = "errored"
+	TriggerStageStalled   = "stalled"
+	TriggerStageDeleted   = "deleted"
 )
 
 // AttributionWindow is the lookback window used when attributing a lifecycle
@@ -66,15 +71,24 @@ type TriggerExt struct {
 	Cause            *TriggerCause `json:"cause,omitempty"`
 }
 
-// DeriveTriggerStage maps a planned lifecycle transition (and the prior row
-// phase) to its P1 trigger stage, or "" when the transition does not produce a
-// trigger event in P1.
-func DeriveTriggerStage(p Planned, _ string) string {
+// DeriveTriggerStage maps a planned lifecycle transition (and the effective
+// prior row phase) to its operational trigger stage, or "" when the transition
+// does not produce a trigger event.
+func DeriveTriggerStage(p Planned, beforePhase string) string {
 	switch p.Transition {
+	case telemetrycontract.TransitionCreated:
+		return TriggerStageCreated
+	case telemetrycontract.TransitionStarted:
+		if beforePhase == string(state.PhaseSuspended) {
+			return TriggerStageResumed
+		}
+		return TriggerStageStarted
 	case telemetrycontract.TransitionStopped:
 		switch p.StopKind {
 		case telemetrycontract.StopKindStopped, telemetrycontract.StopKindSuperseded:
 			return TriggerStageStopped
+		case telemetrycontract.StopKindSuspended:
+			return TriggerStageSuspended
 		case telemetrycontract.StopKindError:
 			return TriggerStageErrored
 		default:
@@ -89,6 +103,8 @@ func DeriveTriggerStage(p Planned, _ string) string {
 			return TriggerStageStalled
 		}
 		return ""
+	case telemetrycontract.TransitionDeleted:
+		return TriggerStageDeleted
 	default:
 		return ""
 	}

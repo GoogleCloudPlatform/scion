@@ -60,12 +60,41 @@ func TestDeriveTriggerStage_Exhaustive(t *testing.T) {
 		string(state.ActivityIdle),
 	}
 
-	wantStage := func(tr, stopKind, activity string) string {
+	allDeleteModes := []string{
+		"",
+		tc.DeleteModeSoft,
+		tc.DeleteModeHard,
+		tc.DeleteModeCreateRolledBack,
+		tc.DeleteModeProjectDeleted,
+		tc.DeleteModePurged,
+	}
+	allPhases := []string{
+		"",
+		string(state.PhaseCreated),
+		string(state.PhaseProvisioning),
+		string(state.PhaseStarting),
+		string(state.PhaseRunning),
+		string(state.PhaseSuspended),
+		string(state.PhaseStopped),
+		string(state.PhaseError),
+		string(state.PhaseHalted),
+	}
+
+	wantStage := func(tr, stopKind, activity, prevPhase string) string {
 		switch tr {
+		case tc.TransitionCreated:
+			return TriggerStageCreated
+		case tc.TransitionStarted:
+			if prevPhase == string(state.PhaseSuspended) {
+				return TriggerStageResumed
+			}
+			return TriggerStageStarted
 		case tc.TransitionStopped:
 			switch stopKind {
 			case tc.StopKindStopped, tc.StopKindSuperseded:
 				return TriggerStageStopped
+			case tc.StopKindSuspended:
+				return TriggerStageSuspended
 			case tc.StopKindError:
 				return TriggerStageErrored
 			default:
@@ -80,6 +109,8 @@ func TestDeriveTriggerStage_Exhaustive(t *testing.T) {
 				return TriggerStageStalled
 			}
 			return ""
+		case tc.TransitionDeleted:
+			return TriggerStageDeleted
 		default:
 			return ""
 		}
@@ -88,16 +119,19 @@ func TestDeriveTriggerStage_Exhaustive(t *testing.T) {
 	for _, tr := range allTransitions {
 		for _, sk := range allStopKinds {
 			for _, act := range allActivities {
-				for _, prevPhase := range []string{"", string(state.PhaseRunning), string(state.PhaseSuspended)} {
-					got := DeriveTriggerStage(Planned{
-						Transition: tr,
-						StopKind:   sk,
-						Activity:   act,
-					}, prevPhase)
-					want := wantStage(tr, sk, act)
-					if got != want {
-						t.Errorf("DeriveTriggerStage(tr=%q, stop_kind=%q, activity=%q, prevPhase=%q) = %q, want %q",
-							tr, sk, act, prevPhase, got, want)
+				for _, dm := range allDeleteModes {
+					for _, prevPhase := range allPhases {
+						got := DeriveTriggerStage(Planned{
+							Transition: tr,
+							StopKind:   sk,
+							Activity:   act,
+							DeleteMode: dm,
+						}, prevPhase)
+						want := wantStage(tr, sk, act, prevPhase)
+						if got != want {
+							t.Errorf("DeriveTriggerStage(tr=%q, stop_kind=%q, activity=%q, delete_mode=%q, prevPhase=%q) = %q, want %q",
+								tr, sk, act, dm, prevPhase, got, want)
+						}
 					}
 				}
 			}
@@ -191,9 +225,23 @@ func TestObserverTriggerExt_FlagOffVsOnAndAttribution(t *testing.T) {
 			t.Errorf("row[%d] payload drifted when flag on:\noff=%s\non=%s", i, offRows[i].Payload, onRows[i].Payload)
 		}
 	}
-	// created (idx 0) and started (idx 1) have no P1 stage -> empty trigger_ext.
-	if len(onRows[0].TriggerExt) != 0 || len(onRows[1].TriggerExt) != 0 {
-		t.Errorf("created/started should have empty trigger_ext in P1: %q / %q", onRows[0].TriggerExt, onRows[1].TriggerExt)
+	// created (idx 0) is never attributed; started (idx 1) and stopped (idx 2) are attributed.
+	extCreated, err := UnmarshalTriggerExt(onRows[0].TriggerExt)
+	if err != nil {
+		t.Fatalf("UnmarshalTriggerExt created: %v", err)
+	}
+	if extCreated.Version != 1 || extCreated.Stage != TriggerStageCreated || extCreated.Transition != tc.TransitionCreated || extCreated.Cause != nil {
+		t.Errorf("unexpected created TriggerExt: %+v", extCreated)
+	}
+	extStarted, err := UnmarshalTriggerExt(onRows[1].TriggerExt)
+	if err != nil {
+		t.Fatalf("UnmarshalTriggerExt started: %v", err)
+	}
+	if extStarted.Version != 1 || extStarted.Stage != TriggerStageStarted || extStarted.Transition != tc.TransitionStarted {
+		t.Errorf("unexpected started TriggerExt: %+v", extStarted)
+	}
+	if extStarted.Cause == nil || extStarted.Cause.TriggerID != "trig-1" || extStarted.Cause.FireID != "fire-1" || extStarted.Cause.Depth != 3 {
+		t.Errorf("unexpected started Cause: %+v", extStarted.Cause)
 	}
 	ext, err := UnmarshalTriggerExt(onRows[2].TriggerExt)
 	if err != nil {
@@ -218,8 +266,9 @@ func TestObserverTriggerExt_FlagOffVsOnAndAttribution(t *testing.T) {
 	if extNoCause.Stage != TriggerStageStopped || extNoCause.Cause != nil {
 		t.Errorf("expected stage=stopped with nil Cause on attribution error, got %+v", extNoCause)
 	}
-	if got := errCounters.Get(telemetryemit.MetricBuildFailures, "trigger_attribution"); got != 1 {
-		t.Errorf("trigger_attribution build failure count = %d, want 1", got)
+	// Attribution is queried on started and stopped (2 writes), never on created.
+	if got := errCounters.Get(telemetryemit.MetricBuildFailures, "trigger_attribution"); got != 2 {
+		t.Errorf("trigger_attribution build failure count = %d, want 2", got)
 	}
 }
 
@@ -385,10 +434,11 @@ func TestObserverTriggerOnly_TelemetryDisabled(t *testing.T) {
 		}
 	}
 
-	// Outbox has 1 pre-existing backlog row + 3 trigger-only rows (stalled, stopped, errored).
+	// Outbox has 1 pre-existing backlog row + 7 trigger-only rows:
+	// a1 (created, started, stalled, stopped) + a2 (created, started, errored).
 	seqs := db.sortedSeqs()
-	if len(seqs) != 4 {
-		t.Fatalf("outbox row count = %d, want 4 (1 backlog + 3 trigger-only)", len(seqs))
+	if len(seqs) != 8 {
+		t.Fatalf("outbox row count = %d, want 8 (1 backlog + 7 trigger-only)", len(seqs))
 	}
 	var gotStages []string
 	for _, s := range seqs[1:] {
@@ -405,13 +455,22 @@ func TestObserverTriggerOnly_TelemetryDisabled(t *testing.T) {
 		}
 		gotStages = append(gotStages, ext.Stage)
 	}
-	wantStages := []string{TriggerStageStalled, TriggerStageStopped, TriggerStageErrored}
-	if len(gotStages) != len(wantStages) || gotStages[0] != wantStages[0] || gotStages[1] != wantStages[1] || gotStages[2] != wantStages[2] {
+	wantStages := []string{
+		TriggerStageCreated, TriggerStageStarted, TriggerStageStalled, TriggerStageStopped,
+		TriggerStageCreated, TriggerStageStarted, TriggerStageErrored,
+	}
+	if len(gotStages) != len(wantStages) {
 		t.Errorf("trigger-only stages = %v, want %v", gotStages, wantStages)
+	} else {
+		for i := range wantStages {
+			if gotStages[i] != wantStages[i] {
+				t.Errorf("trigger-only stages[%d] = %q, want %q (all=%v)", i, gotStages[i], wantStages[i], gotStages)
+			}
+		}
 	}
 
 	// Draining with a non-nil MemorySink delivers only the pre-existing backlog row
-	// to the sink while teeing all 3 trigger-only rows.
+	// to the sink while teeing all 7 trigger-only rows.
 	sink := telemetryemit.NewMemorySink()
 	teeStages := 0
 	d, err := NewDrainer(DrainerConfig{
@@ -433,11 +492,11 @@ func TestObserverTriggerOnly_TelemetryDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DrainOnce: %v", err)
 	}
-	if res.Delivered != 4 || res.Remaining != 0 {
-		t.Fatalf("DrainOnce = %+v, want delivered=4 remaining=0", res)
+	if res.Delivered != 8 || res.Remaining != 0 {
+		t.Fatalf("DrainOnce = %+v, want delivered=8 remaining=0", res)
 	}
-	if teeStages != 3 {
-		t.Errorf("tee saw %d trigger-only rows, want 3", teeStages)
+	if teeStages != 7 {
+		t.Errorf("tee saw %d trigger-only rows, want 7", teeStages)
 	}
 	if len(sink.Delivered()) != 1 {
 		t.Errorf("sink delivered %d rows, want 1 (only the pre-existing telemetry backlog row)", len(sink.Delivered()))
@@ -616,4 +675,307 @@ func seedValidRow(t *testing.T, db *memDB, eventID string, at time.Time) {
 		CreatedAt:          at,
 		NextAttemptAt:      at,
 	}
+}
+
+func TestObserverTriggerExt_CreatedAndDeletedNeverAttributed(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+	recentFire := []memTriggerFire{{
+		AgentID:     baseAgent().ID,
+		TriggerID:   "tr-recent",
+		FireID:      "fire-recent",
+		ParentDepth: 1,
+		FinishedAt:  now.Add(-2 * time.Minute),
+	}}
+
+	newObs := func(t *testing.T, telemetryOn bool) *Observer {
+		t.Helper()
+		seq := 0
+		obs, err := NewObserver(ObserverConfig{
+			HubID:                    "hub-a",
+			ProducerBuild:            "v0.0.0-test",
+			Now:                      func() time.Time { return now },
+			NewEventID:               func() string { seq++; return "00000000-0000-4000-8000-00000000010" + string(rune('0'+seq)) },
+			TelemetryEnabled:         func() bool { return telemetryOn },
+			LifecycleTriggersEnabled: func() bool { return true },
+		})
+		if err != nil {
+			t.Fatalf("NewObserver: %v", err)
+		}
+		return obs
+	}
+
+	t.Run("created never queries attribution", func(t *testing.T) {
+		for _, telemetryOn := range []bool{true, false} {
+			db := newMemDB()
+			db.triggerFires = recentFire
+			obs := newObs(t, telemetryOn)
+			a := baseAgent()
+			if err := db.observe(ctx, obs, store.AgentWrite{
+				Op: store.AgentWriteCreate, After: clone(a), Now: now,
+			}); err != nil {
+				t.Fatalf("create (telemetry=%v): %v", telemetryOn, err)
+			}
+			if db.latestFireCalls != 0 {
+				t.Fatalf("telemetry=%v: created called LatestTriggerFireForAgent %d times, want 0", telemetryOn, db.latestFireCalls)
+			}
+			rows := db.rows()
+			if len(rows) != 1 {
+				t.Fatalf("telemetry=%v: got %d rows, want 1", telemetryOn, len(rows))
+			}
+			ext, err := UnmarshalTriggerExt(rows[0].TriggerExt)
+			if err != nil {
+				t.Fatalf("UnmarshalTriggerExt: %v", err)
+			}
+			if ext.Stage != TriggerStageCreated || ext.Cause != nil || ext.ProjectID != a.ProjectID {
+				t.Fatalf("telemetry=%v: got ext=%+v, want stage=created cause=nil project_id=%s", telemetryOn, ext, a.ProjectID)
+			}
+		}
+	})
+
+	t.Run("deleted soft/hard/project_deleted/purged never queries attribution", func(t *testing.T) {
+		modes := []struct {
+			name     string
+			op       store.AgentWriteOp
+			softDel  bool
+			wantMode string
+		}{
+			{"soft", store.AgentWriteSoftDelete, true, tc.DeleteModeSoft},
+			{"hard", store.AgentWriteHardDelete, false, tc.DeleteModeHard},
+			{"project_deleted", store.AgentWriteProjectDelete, false, tc.DeleteModeProjectDeleted},
+		}
+		for _, m := range modes {
+			db := newMemDB()
+			db.triggerFires = recentFire
+			obs := newObs(t, false)
+			created := baseAgent()
+			if err := db.observe(ctx, obs, store.AgentWrite{
+				Op: store.AgentWriteCreate, After: clone(created), Now: now,
+			}); err != nil {
+				t.Fatalf("%s create: %v", m.name, err)
+			}
+			var after *store.Agent
+			if m.softDel {
+				cp := clone(created)
+				cp.DeletedAt = now.Add(time.Second)
+				after = cp
+			}
+			if err := db.observe(ctx, obs, store.AgentWrite{
+				Op: m.op, Before: clone(created), After: after, Now: now.Add(time.Second),
+			}); err != nil {
+				t.Fatalf("%s delete: %v", m.name, err)
+			}
+			if db.latestFireCalls != 0 {
+				t.Fatalf("%s: LatestTriggerFireForAgent called %d times, want 0", m.name, db.latestFireCalls)
+			}
+			rows := db.rows()
+			if len(rows) != 2 {
+				t.Fatalf("%s: got %d rows, want 2", m.name, len(rows))
+			}
+			ext, err := UnmarshalTriggerExt(rows[1].TriggerExt)
+			if err != nil {
+				t.Fatalf("%s UnmarshalTriggerExt: %v", m.name, err)
+			}
+			if ext.Stage != TriggerStageDeleted || ext.DeleteMode != m.wantMode || ext.Cause != nil || ext.ProjectID != created.ProjectID {
+				t.Fatalf("%s: got ext=%+v, want stage=deleted mode=%s cause=nil project_id=%s", m.name, ext, m.wantMode, created.ProjectID)
+			}
+		}
+
+		// Purged (unobserved prior soft-delete): BeforeLive=false, HasAfter=false, cursor LastDeleted=false.
+		db := newMemDB()
+		db.triggerFires = recentFire
+		obs := newObs(t, false)
+		live := baseAgent()
+		if err := db.observe(ctx, obs, store.AgentWrite{
+			Op: store.AgentWriteCreate, After: clone(live), Now: now,
+		}); err != nil {
+			t.Fatalf("purge seed create: %v", err)
+		}
+		alreadyDeleted := clone(live)
+		alreadyDeleted.DeletedAt = now.Add(time.Second)
+		if err := db.observe(ctx, obs, store.AgentWrite{
+			Op: store.AgentWritePurge, Before: alreadyDeleted, After: nil, Now: now.Add(2 * time.Second),
+		}); err != nil {
+			t.Fatalf("purge: %v", err)
+		}
+		if db.latestFireCalls != 0 {
+			t.Fatalf("purged: LatestTriggerFireForAgent called %d times, want 0", db.latestFireCalls)
+		}
+		rows := db.rows()
+		if len(rows) != 2 {
+			t.Fatalf("purged: got %d rows, want 2", len(rows))
+		}
+		ext, err := UnmarshalTriggerExt(rows[1].TriggerExt)
+		if err != nil {
+			t.Fatalf("purged UnmarshalTriggerExt: %v", err)
+		}
+		if ext.Stage != TriggerStageDeleted || ext.DeleteMode != tc.DeleteModePurged || ext.Cause != nil || ext.ProjectID != live.ProjectID {
+			t.Fatalf("purged: got ext=%+v, want stage=deleted mode=purged cause=nil project_id=%s", ext, live.ProjectID)
+		}
+	})
+
+	t.Run("create_rolled_back double emission attributes errored but not deleted", func(t *testing.T) {
+		db := newMemDB()
+		db.triggerFires = recentFire
+		obs := newObs(t, true)
+		created := baseAgent()
+		if err := db.observe(ctx, obs, store.AgentWrite{
+			Op: store.AgentWriteCreate, After: clone(created), Now: now,
+		}); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		rollbackCtx := WithCause(ctx, CauseCreateRolledBack, "broker_dispatch")
+		if err := db.observe(rollbackCtx, obs, store.AgentWrite{
+			Op: store.AgentWriteHardDelete, Before: clone(created), After: nil, Now: now.Add(time.Second),
+		}); err != nil {
+			t.Fatalf("create_rolled_back delete: %v", err)
+		}
+		if db.latestFireCalls != 1 {
+			t.Fatalf("create_rolled_back: LatestTriggerFireForAgent called %d times, want 1 (for errored only)", db.latestFireCalls)
+		}
+		var sawErrored, sawDeleted bool
+		for _, r := range db.rows()[1:] {
+			ext, err := UnmarshalTriggerExt(r.TriggerExt)
+			if err != nil {
+				t.Fatalf("UnmarshalTriggerExt: %v", err)
+			}
+			switch ext.Stage {
+			case TriggerStageErrored:
+				sawErrored = true
+				if ext.Cause == nil || ext.Cause.TriggerID != "tr-recent" || ext.Cause.Depth != 2 {
+					t.Fatalf("errored cause = %+v, want tr-recent depth 2", ext.Cause)
+				}
+			case TriggerStageDeleted:
+				sawDeleted = true
+				if ext.Cause != nil {
+					t.Fatalf("deleted cause = %+v, want nil (C3)", ext.Cause)
+				}
+				if ext.DeleteMode != tc.DeleteModeCreateRolledBack {
+					t.Fatalf("deleted mode = %q, want %q", ext.DeleteMode, tc.DeleteModeCreateRolledBack)
+				}
+			}
+		}
+		if !sawErrored || !sawDeleted {
+			t.Fatalf("create_rolled_back double emission: sawErrored=%v sawDeleted=%v, want both true", sawErrored, sawDeleted)
+		}
+	})
+}
+
+func TestObserverTriggerExt_StartedVsResumedAndSuspended(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
+
+	newObs := func(t *testing.T, telemetryOn bool) *Observer {
+		t.Helper()
+		seq := 0
+		obs, err := NewObserver(ObserverConfig{
+			HubID:                    "hub-a",
+			ProducerBuild:            "v0.0.0-test",
+			Now:                      func() time.Time { return now },
+			NewEventID:               func() string { seq++; return "00000000-0000-4000-8000-00000000020" + string(rune('0'+seq)) },
+			TelemetryEnabled:         func() bool { return telemetryOn },
+			LifecycleTriggersEnabled: func() bool { return true },
+		})
+		if err != nil {
+			t.Fatalf("NewObserver: %v", err)
+		}
+		return obs
+	}
+
+	// Q1-A four-way verification:
+	// 1. direct suspended -> running => resumed
+	// 2. async suspended -> starting (LaunchPriorPhase=suspended) -> running => resumed
+	// 3. stopped -> starting (LaunchPriorPhase=stopped) -> running => started
+	// 4. starting (empty LaunchPriorPhase) -> running => started
+	cases := []struct {
+		name             string
+		beforePhase      string
+		launchPriorPhase string
+		wantStage        string
+	}{
+		{"direct suspended to running", string(state.PhaseSuspended), "", TriggerStageResumed},
+		{"async suspended via starting to running", string(state.PhaseStarting), string(state.PhaseSuspended), TriggerStageResumed},
+		{"stopped via starting to running", string(state.PhaseStarting), string(state.PhaseStopped), TriggerStageStarted},
+		{"starting with empty prior to running", string(state.PhaseStarting), "", TriggerStageStarted},
+		{"initial created to running", string(state.PhaseCreated), "", TriggerStageStarted},
+		{"restart stopped to running", string(state.PhaseStopped), "", TriggerStageStarted},
+	}
+
+	for _, tcCase := range cases {
+		t.Run(tcCase.name, func(t *testing.T) {
+			for _, telemetryOn := range []bool{true, false} {
+				db := newMemDB()
+				obs := newObs(t, telemetryOn)
+				before := baseAgent()
+				before.Phase = tcCase.beforePhase
+				before.LaunchPriorPhase = tcCase.launchPriorPhase
+				before.RunID = "run-prev"
+				after := clone(before)
+				after.Phase = string(state.PhaseRunning)
+				after.RunID = "run-next"
+				after.LaunchPriorPhase = ""
+
+				if err := db.observe(ctx, obs, store.AgentWrite{
+					Op: store.AgentWriteStatus, Before: before, After: after, Now: now,
+					Hints: store.AgentWriteHints{StartWrite: true},
+				}); err != nil {
+					t.Fatalf("ObserveAgentWrite: %v", err)
+				}
+				var stages []string
+				for _, r := range db.rows() {
+					ext, err := UnmarshalTriggerExt(r.TriggerExt)
+					if err != nil {
+						t.Fatalf("UnmarshalTriggerExt: %v", err)
+					}
+					if ext.Stage != "" {
+						stages = append(stages, ext.Stage)
+					}
+				}
+				if len(stages) != 1 || stages[0] != tcCase.wantStage {
+					t.Fatalf("telemetry=%v: got stages=%v, want [%s]", telemetryOn, stages, tcCase.wantStage)
+				}
+			}
+		})
+	}
+
+	t.Run("suspended from running emits stage=suspended", func(t *testing.T) {
+		for _, telemetryOn := range []bool{true, false} {
+			db := newMemDB()
+			obs := newObs(t, telemetryOn)
+			created := baseAgent()
+			if err := db.observe(ctx, obs, store.AgentWrite{
+				Op: store.AgentWriteCreate, After: clone(created), Now: now,
+			}); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			running := clone(created)
+			running.Phase = string(state.PhaseRunning)
+			running.RunID = "run-1"
+			if err := db.observe(ctx, obs, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: clone(created), After: clone(running), Now: now.Add(time.Second),
+				Hints: store.AgentWriteHints{StartWrite: true},
+			}); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			suspended := clone(running)
+			suspended.Phase = string(state.PhaseSuspended)
+			if err := db.observe(ctx, obs, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: clone(running), After: clone(suspended), Now: now.Add(2 * time.Second),
+			}); err != nil {
+				t.Fatalf("suspend: %v", err)
+			}
+			rows := db.rows()
+			if len(rows) != 3 {
+				t.Fatalf("telemetry=%v: got %d rows, want 3 (created, started, suspended)", telemetryOn, len(rows))
+			}
+			ext, err := UnmarshalTriggerExt(rows[2].TriggerExt)
+			if err != nil {
+				t.Fatalf("UnmarshalTriggerExt: %v", err)
+			}
+			if ext.Stage != TriggerStageSuspended || ext.StopKind != tc.StopKindSuspended {
+				t.Fatalf("telemetry=%v: got ext=%+v, want stage=suspended stop_kind=suspended", telemetryOn, ext)
+			}
+		}
+	})
 }

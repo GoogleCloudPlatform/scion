@@ -266,16 +266,24 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 	transitions := make([]string, 0, len(plan.Events))
 	var resyncCauses []string
 	emittedStalledTrigger := false
+	effectiveBeforePhase := facts.BeforePhase
+	if effectiveBeforePhase == string(state.PhaseStarting) && before != nil && before.row.LaunchPriorPhase != "" {
+		effectiveBeforePhase = before.row.LaunchPriorPhase
+	}
 	buildTriggerExt := func(p Planned, rs *rowState) []byte {
 		if !triggersOn {
 			return nil
 		}
-		stage := DeriveTriggerStage(p, facts.BeforePhase)
+		stage := DeriveTriggerStage(p, effectiveBeforePhase)
 		if stage == "" {
 			return nil
 		}
 		if stage == TriggerStageStalled {
 			emittedStalledTrigger = true
+		}
+		var triggerCause *TriggerCause
+		if stage != TriggerStageCreated && stage != TriggerStageDeleted {
+			triggerCause = lookupCause()
 		}
 		ext := TriggerExt{
 			Version:          TriggerExtVersion,
@@ -287,7 +295,7 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 			PreviousActivity: p.PreviousActivity,
 			DeleteMode:       p.DeleteMode,
 			ErrorCode:        p.ErrorCode,
-			Cause:            lookupCause(),
+			Cause:            triggerCause,
 		}
 		encoded, mErr := MarshalTriggerExt(ext)
 		if mErr != nil {
