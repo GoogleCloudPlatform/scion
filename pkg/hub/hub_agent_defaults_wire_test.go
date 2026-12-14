@@ -245,14 +245,18 @@ func TestDispatch_HubAgentDefaults_ProviderInstalledByServer(t *testing.T) {
 // two derived UUIDs, is stable across runs.
 //
 // Golden updated: buildCreateRequest always writes the
-// SCION_METADATA_MODE_SOURCE=hub marker into resolvedEnv/envClassifications.
-// This fixed input has no GCP identity configured, so SCION_METADATA_MODE
-// itself is absent and the broker applies its runtime default ("block" on
-// every runtime except Kubernetes, "passthrough" on Kubernetes). This is an
-// intended change to the payload, not an incidental one.
+// SCION_METADATA_MODE_SOURCE=hub marker into resolvedEnv/envClassifications,
+// and stamps hubCapabilities and hubVersion onto every create request
+// (ptone/scion#6858). This fixed input has no GCP identity configured, so
+// SCION_METADATA_MODE itself is absent and the broker applies its runtime
+// default ("block" on every runtime except Kubernetes, "passthrough" on
+// Kubernetes). This is an intended change to the payload, not an incidental
+// one.
 func TestDispatch_FileMode_RequestJSONUnchanged(t *testing.T) {
 	const preChangeGolden = `{"config":{},"envClassifications":{` +
-		`"SCION_METADATA_MODE_SOURCE":"plain"},"id":"8de2cea5-95b0-5ee2-a75a-c4d168aff6a7",` +
+		`"SCION_METADATA_MODE_SOURCE":"plain"},"hubCapabilities":[` +
+		`"env_classifications","git_token_remote"],` +
+		`"id":"8de2cea5-95b0-5ee2-a75a-c4d168aff6a7",` +
 		`"name":"test-agent","projectId":"","resolvedEnv":{` +
 		`"SCION_METADATA_MODE_SOURCE":"hub"},"slug":"test-agent",` +
 		`"userId":"b88f5d8f-14e6-5a0a-8f6c-6b720a0f672c"}`
@@ -277,6 +281,10 @@ func TestDispatch_FileMode_RequestJSONUnchanged(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	delete(m, "requestId")
+	if gotVer, _ := m["hubVersion"].(string); gotVer != hubBuildToken() {
+		t.Errorf("hubVersion = %q, want %q", gotVer, hubBuildToken())
+	}
+	delete(m, "hubVersion")
 	// json.Marshal of a map sorts keys, so the normalised form is stable
 	// regardless of struct field order.
 	norm, err := json.Marshal(m)
