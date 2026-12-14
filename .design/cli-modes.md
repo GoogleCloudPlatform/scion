@@ -158,7 +158,7 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `admin pricing import` | Y | - (hub-admin pricing configuration operation, ptone/scion#9266) |
 | `agent acknowledge-mounts` | Y | - (hub-admin operator acknowledgement for unverified bind-mount holds; Hub rejects agent identities, ptone/scion#7171) |
 | `attach` | Y | - |
-| `artifact list` | Y | Y (`--requested` is empty for agents; `--drafts` returns only the caller's own drafts, ptone/scion#9309) |
+| `artifact list` | Y | Y (`--requested` is empty for agents; `--drafts` returns only the caller's own drafts, ptone/scion#9309; `--owner` narrows only to caller-readable artifacts, ptone/scion#5549) |
 | `artifact drafts` (`list`, `pull`, `rm`) | Y | Y (caller's own saved review drafts only; `pull` writes a private file via `privatefs`, no push, ptone/scion#8473) |
 | `artifact request-review` | Y | Y (owning-agent bounded requests, `--delegator` agent-only, and `--withdraw` for own requests, ptone/scion#5548) |
 | `artifact review-requests` | Y | Y (list review requests on an artifact; publishers see all, others see their own, ptone/scion#9307) |

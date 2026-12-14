@@ -1070,4 +1070,45 @@ describe('artifacts list page unified filter box', () => {
     expect(box.value).toBe('project:web-app');
     expect(listUrls(m)[0].get('q')).toBe('project:web-app');
   });
+
+  it('supports owner:agent:<id> in the filter box, migrates ?owner=agent:<id>, and suggests agent owners', async () => {
+    const agentItem = item(1, { ownerKind: 'agent', ownerRef: 'agent-42' });
+    const m = mockFetch({
+      '': { artifacts: [agentItem] },
+      'q=owner%3Aagent%3Aagent-42': { artifacts: [agentItem] },
+    });
+    const el = await mountWithDialect('?owner=agent:agent-42');
+    const box = el.shadowRoot!.querySelector('scion-filter-box') as HTMLElement & {
+      value: string;
+      valueSuggestions?: (key: string) => string[];
+    };
+    expect(box.value).toBe('owner:agent:agent-42');
+    const paramsAfterMount = new URLSearchParams(window.location.search);
+    expect(paramsAfterMount.get('q')).toBe('owner:agent:agent-42');
+    expect(paramsAfterMount.get('owner')).toBeNull();
+    expect(listUrls(m)[0].get('q')).toBe('owner:agent:agent-42');
+    expect(box.valueSuggestions?.('owner')).toEqual(['agent:agent-42']);
+
+    // Filter box parses owner:agent:<id> as a structured server term via the artifacts schema.
+    const schema = getViewSchema('artifacts') as ViewSchema;
+    expect(schema.keys.some((k) => k.name === 'owner')).toBe(true);
+    box.dispatchEvent(
+      new CustomEvent('filter-commit', {
+        detail: {
+          value: 'owner:agent:agent-99',
+          query: {
+            mode: 'structured',
+            terms: [
+              { key: 'owner', values: ['agent:agent-99'], negate: false, offset: 0, length: 20 },
+            ],
+          },
+          serverQ: 'owner:agent:agent-99',
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await settle(el);
+    expect(listUrls(m).at(-1)!.get('q')).toBe('owner:agent:agent-99');
+  });
 });

@@ -37,6 +37,13 @@ var Artifacts = filterquery.Schema{
 			Exec:        filterquery.ExecServer,
 			MultiValued: false,
 		},
+		{
+			Name:        "owner",
+			Help:        "Agent owner (agent:<id>)",
+			Kind:        filterquery.KindRef,
+			Exec:        filterquery.ExecServer,
+			MultiValued: false,
+		},
 	},
 }
 
@@ -52,6 +59,13 @@ var ProjectArtifacts = filterquery.Schema{
 			Exec:        filterquery.ExecServer,
 			Enum:        []string{"shared", "reviewed", "requested", "draft"},
 			MultiValued: true,
+		},
+		{
+			Name:        "owner",
+			Help:        "Agent owner (agent:<id>)",
+			Kind:        filterquery.KindRef,
+			Exec:        filterquery.ExecServer,
+			MultiValued: false,
 		},
 	},
 }

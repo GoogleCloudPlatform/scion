@@ -68,6 +68,7 @@ Text search matches artifact **title** or **key** (case-insensitive substring).
 | --- | --- | --- | --- | --- | --- |
 | `is` | flag_set | `reviewed`, `requested`, `draft`, `mine`, `shared` (`mine` and `shared` are mutually exclusive) | server | `is:reviewed`, `is:requested`, `is:draft`, `is:mine`, `-is:shared` | Artifact state or access |
 | `project` | ref | Project slug or UUID | server | `project:web-app`, `-project:archive` | Home project slug or ID |
+| `owner` | ref | Agent owner (`agent:<id>`) | server | `owner:agent:<id>`, `-owner:agent:<id>` | Agent owner (`agent:<id>`) |
 
 ### `artifacts-project` (Project artifacts list)
 
@@ -76,6 +77,7 @@ Text search matches artifact **title** or **key** (case-insensitive substring).
 | Key | Kind | Values | Execution | Example | Description |
 | --- | --- | --- | --- | --- | --- |
 | `is` | flag_set | `shared`, `reviewed`, `requested`, `draft` | server | `is:shared`, `is:reviewed`, `is:requested`, `is:draft`, `-is:shared` | Artifact state or shared with this project |
+| `owner` | ref | Agent owner (`agent:<id>`) | server | `owner:agent:<id>`, `-owner:agent:<id>` | Agent owner (`agent:<id>`) |
 
 ### `decisions` (Project Decisions page)
 

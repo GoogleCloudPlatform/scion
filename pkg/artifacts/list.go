@@ -17,6 +17,7 @@ package artifacts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -115,6 +116,8 @@ type listParams struct {
 	requested      bool
 	drafts         bool
 	ownedOnly      bool
+	ownerKind      string
+	ownerRef       string
 	scope          string
 	sharedOnly     bool
 	limit          int
@@ -146,6 +149,9 @@ func (p listParams) binding() string {
 		v.Set("drafts", "true")
 	}
 	v.Set("owned", strconv.FormatBool(p.ownedOnly))
+	if p.ownerKind != "" || p.ownerRef != "" {
+		v.Set("owner", p.ownerKind+":"+p.ownerRef)
+	}
 	if p.scope != "" {
 		v.Set("scope", p.scope)
 	}
@@ -198,12 +204,19 @@ func parseListParams(q url.Values) (listParams, string) {
 	default:
 		return p, "drafts must be 1 or 0"
 	}
-	switch q.Get("owner") {
-	case "":
-	case "me":
+	switch rawOwner := q.Get("owner"); {
+	case rawOwner == "":
+	case rawOwner == "me":
 		p.ownedOnly = true
+	case strings.HasPrefix(rawOwner, PrincipalKindAgent+":"):
+		id, ok := parseOwnerAgentID(rawOwner)
+		if !ok {
+			return p, "owner must be me or agent:<id>"
+		}
+		p.ownerKind = PrincipalKindAgent
+		p.ownerRef = id
 	default:
-		return p, "owner must be me"
+		return p, "owner must be me or agent:<id>"
 	}
 	p.scope = q.Get("scope")
 	if !utf8.ValidString(p.scope) || strings.ContainsRune(p.scope, 0) || len(p.scope) > maxScopeLength {
@@ -260,6 +273,10 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if vErr := schema.Validate(parsed); vErr != nil {
+			writeInvalidFilterQuery(w, vErr)
+			return
+		}
+		if vErr := validateArtifactFilterQuery(parsed); vErr != nil {
 			writeInvalidFilterQuery(w, vErr)
 			return
 		}
@@ -331,6 +348,7 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
 	reviewDraftsEnabled := s.featureEnabled(ctx, FeatureReviewDrafts)
 	items, next, err := s.collect(ctx, host, b, CandidateQuery{
 		PrincipalKind: kind, PrincipalRef: ref, ScopeRefs: scopes, OwnedOnly: ownedOnly,
+		OwnerKind: p.ownerKind, OwnerRef: p.ownerRef,
 		ReviewOnLatest: p.reviewOnLatest, RequestedOnly: p.requested,
 		ReviewRequestsEnabled: reviewRequestsEnabled, DraftsOnly: p.drafts,
 		ReviewDraftsEnabled: reviewDraftsEnabled, HomeScope: p.scope, ScopeShares: scopeShares,
@@ -467,6 +485,9 @@ func filterQueryToArtifactStoreTerms(ctx context.Context, host Host, q filterque
 					}
 					projectCache[lower] = resolved
 					vals[i] = resolved
+				} else if key == "owner" {
+					id, _ := parseOwnerAgentID(v)
+					vals[i] = PrincipalKindAgent + ":" + id
 				} else {
 					vals[i] = lower
 				}
@@ -491,6 +512,37 @@ func filterQueryToArtifactStoreTerms(ctx context.Context, host Host, q filterque
 		qt.Terms = terms
 	}
 	return qt, nil
+}
+
+func parseOwnerAgentID(raw string) (string, bool) {
+	prefix := PrincipalKindAgent + ":"
+	if len(raw) <= len(prefix) || !strings.EqualFold(raw[:len(prefix)], prefix) {
+		return "", false
+	}
+	id := raw[len(prefix):]
+	if id == "" || !utf8.ValidString(id) || strings.ContainsRune(id, 0) || len(id) > maxScopeLength || strings.ContainsAny(id, " \t\r\n") {
+		return "", false
+	}
+	return id, true
+}
+
+func validateArtifactFilterQuery(q filterquery.Query) *filterquery.Error {
+	for _, t := range q.Terms {
+		if !strings.EqualFold(t.Key, "owner") {
+			continue
+		}
+		for _, v := range t.Values {
+			if _, ok := parseOwnerAgentID(v); !ok {
+				return &filterquery.Error{
+					Code:    filterquery.ErrCodeValue,
+					Message: fmt.Sprintf("invalid value %q for owner (expected agent:<id>)", v),
+					Offset:  t.Offset,
+					Length:  t.Length,
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func resolveProjectValue(ctx context.Context, resolver ScopeResolver, hasResolver bool, val string) (string, error) {

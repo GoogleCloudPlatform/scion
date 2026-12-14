@@ -1339,6 +1339,10 @@ func (s *sqlStore) writeCandidateFilters(b *strings.Builder, args *[]any, q Cand
 	b.WriteString(" AND " + notAttachmentScope("a.scope_kind"))
 	b.WriteString(" AND a.deleted_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)")
 	*args = append(*args, now)
+	if q.OwnerKind != "" || q.OwnerRef != "" {
+		b.WriteString(" AND a.owner_kind = ? AND a.owner_ref = ?")
+		*args = append(*args, q.OwnerKind, q.OwnerRef)
+	}
 	if q.ReviewOnLatest {
 		b.WriteString(" AND v.kind = ?")
 		*args = append(*args, VersionKindReview)
@@ -1443,6 +1447,10 @@ func (s *sqlStore) writeQueryTermsFilters(b *strings.Builder, args *[]any, q Can
 			for _, v := range term.Values {
 				*args = append(*args, v)
 			}
+		case "owner":
+			if err := s.writeOwnerTermFilter(b, args, term); err != nil {
+				return err
+			}
 		case "is":
 			if err := s.writeIsTermFilter(b, args, q, now, term); err != nil {
 				return err
@@ -1451,6 +1459,33 @@ func (s *sqlStore) writeQueryTermsFilters(b *strings.Builder, args *[]any, q Can
 			return fmt.Errorf("artifacts: unsupported filter field %q", term.Field)
 		}
 	}
+	return nil
+}
+
+func (s *sqlStore) writeOwnerTermFilter(b *strings.Builder, args *[]any, term QueryTerm) error {
+	if term.Negate {
+		for _, v := range term.Values {
+			kind, ref, ok := strings.Cut(v, ":")
+			if !ok || kind != PrincipalKindAgent || ref == "" {
+				return fmt.Errorf("artifacts: unsupported owner filter value %q", v)
+			}
+			b.WriteString(" AND NOT (a.owner_kind = ? AND a.owner_ref = ?)")
+			*args = append(*args, kind, ref)
+		}
+		return nil
+	}
+	clauses := make([]string, 0, len(term.Values))
+	clauseArgs := make([]any, 0, 2*len(term.Values))
+	for _, v := range term.Values {
+		kind, ref, ok := strings.Cut(v, ":")
+		if !ok || kind != PrincipalKindAgent || ref == "" {
+			return fmt.Errorf("artifacts: unsupported owner filter value %q", v)
+		}
+		clauses = append(clauses, "(a.owner_kind = ? AND a.owner_ref = ?)")
+		clauseArgs = append(clauseArgs, kind, ref)
+	}
+	b.WriteString(" AND (" + strings.Join(clauses, " OR ") + ")")
+	*args = append(*args, clauseArgs...)
 	return nil
 }
 
