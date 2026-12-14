@@ -375,7 +375,10 @@ func TestShutdownWaitsForAbandonAdmission(t *testing.T) {
 	}()
 
 	select {
-	case <-serveDone:
+	case err := <-serveDone:
+		if err == nil {
+			t.Fatal("expected Serve error after Welcome write failure")
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after Welcome write failure")
 	}
@@ -404,7 +407,9 @@ func TestShutdownWaitsForAbandonAdmission(t *testing.T) {
 		gotErr = <-shutdownErr
 	}
 	w.SetFault(nil)
-	<-dialDone
+	if err := <-dialDone; err == nil {
+		t.Fatal("expected Dial error after Welcome write failure")
+	}
 
 	if early {
 		t.Errorf("Shutdown returned (%v) while AbandonAdmission DeleteSessionCAS was still in flight", gotErr)
