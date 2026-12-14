@@ -121,7 +121,7 @@ func newRaceSyncCreateServer(t *testing.T) (*Server, store.Store, *store.Project
 func syncRunningAnswer(req *RemoteCreateAgentRequest) *RemoteAgentResponse {
 	return &RemoteAgentResponse{
 		Agent: &RemoteAgentInfo{
-			ID: "container-" + req.Slug, Slug: req.Slug, Name: req.Name,
+			ID: req.ID, ContainerID: "container-" + req.Slug, Slug: req.Slug, Name: req.Name,
 			Phase: string(state.PhaseRunning), ContainerStatus: "Up 1 second",
 			RunID: req.RunID,
 		},

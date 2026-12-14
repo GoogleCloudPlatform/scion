@@ -1835,10 +1835,10 @@ func (d *HTTPAgentDispatcher) applyBrokerResponse(ctx context.Context, agent *st
 			agent.Activity = resp.Agent.Activity
 		}
 		agent.ContainerStatus = resp.Agent.ContainerStatus
-		if merged, ok := mergeBrokerRuntimeState(resp.Agent.ID, resp.Agent.RuntimeState); ok {
+		if merged, ok := mergeBrokerRuntimeState(resp.Agent.ContainerID, resp.Agent.RuntimeState); ok {
 			agent.RuntimeState = merged
-		} else if resp.Agent.ID != "" {
-			agent.RuntimeState = "container:" + resp.Agent.ID
+		} else if resp.Agent.ContainerID != "" {
+			agent.RuntimeState = "container:" + resp.Agent.ContainerID
 		}
 		applyBrokerAgentConfig(agent, resp.Agent)
 		d.recordWorkspacePlacement(ctx, agent, resp.Agent.WorkspacePlacement)
