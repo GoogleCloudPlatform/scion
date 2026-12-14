@@ -870,7 +870,7 @@ func TestLifecycleTriggers_E2E_PresetsCompileAndFire(t *testing.T) {
 			"subject": compiled["subject"],
 			"action": map[string]any{
 				"type":    "message",
-				"agentId": f.targetAgentID,
+				"agentId": f.targetAgent.ID,
 				"message": "preset fired",
 				"wake":    true,
 			},

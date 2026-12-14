@@ -227,7 +227,7 @@ func TestLifecycleTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 	assert.NotNil(t, reg.Authoring.ReauthorizeStored)
 	assert.NotNil(t, reg.Authoring.AuthorizeResume)
 	assert.NotNil(t, reg.Authoring.SourceLimitMessage)
-	assert.Nil(t, reg.Presets, "presets are deferred to P2")
+	assert.NotNil(t, reg.Presets, "agent_lifecycle presets are registered")
 }
 
 func TestTriggerSourceEventSink_ValidationErrors(t *testing.T) {
@@ -504,6 +504,7 @@ func TestLifecycleTriggerSourceRegistration_Presets(t *testing.T) {
 	eng, cel, err := newRuleEngine()
 	require.NoError(t, err)
 	srv := &Server{rules: eng, celDialect: cel}
+	require.NoError(t, srv.registerSystemOneRules())
 	require.NoError(t, srv.registerTriggerRules())
 	rules := srv.triggerRules
 
