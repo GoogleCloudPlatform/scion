@@ -273,7 +273,7 @@ variable "nfs_homes_options" {
 }
 
 variable "agent_runtime_gke_mode" {
-  description = "The chart's runtime.gke, rendered as runtimes.kubernetes.gke in the hub's settings.yaml: true turns on the Kubernetes runtime's GKE-specific features for agent pods (SecretProviderClass, GCS FUSE); false writes resolved secrets into namespaced Kubernetes Secrets instead, matching hub-identity (which grants <hub>-agent no Secret Manager roles) and the chart's RBAC (which omits secretproviderclasses). GKE Autopilot scheduling tolerances stay active via auto-detection."
+  description = "The chart's runtime.gke, rendered as runtimes.kubernetes.gke in the hub's settings.yaml: true turns on the Kubernetes runtime's GKE-specific features for agent pods (SecretProviderClass, GCS FUSE) and includes secretproviderclasses in the chart's RBAC; false writes resolved secrets into namespaced Kubernetes Secrets instead, matching hub-identity (which grants <hub>-agent no Secret Manager roles) and omitting secretproviderclasses from the chart's RBAC. GKE Autopilot scheduling tolerances stay active via auto-detection."
   type        = bool
   default     = false
   nullable    = false

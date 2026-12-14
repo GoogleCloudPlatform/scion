@@ -626,14 +626,63 @@ runAsGroup: {{ int $sc.gid }}
 {{- end }}
 
 {{/*
+Validates RBAC values unconditionally, including when rbac.create is false so
+neither the template-layer boolean check nor the inert-flag refusal can be
+silenced by disabling Role rendering.
+*/}}
+{{- define "scion-hub.assertRbac" -}}
+{{- $rbac := .Values.rbac | default (dict) }}
+{{- if hasKey $rbac "createServiceAccounts" }}
+{{- if not (kindIs "bool" $rbac.createServiceAccounts) }}
+{{- fail (printf "rbac.createServiceAccounts is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" $rbac.createServiceAccounts)) }}
+{{- end }}
+{{- if and $rbac.createServiceAccounts (not $rbac.create) }}
+{{- fail "rbac.createServiceAccounts is true while rbac.create is false: the chart renders no Role or ClusterRole when rbac.create is false, so ServiceAccount creation RBAC would reach nothing. Set rbac.create=true, or leave rbac.createServiceAccounts=false and grant create on serviceaccounts on your external Role." }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
 Permissions the hub needs to run agent pods. One definition, shared by the
 namespaced Role and the ClusterRole, so the two cannot drift.
 
 persistentvolumeclaims is load-bearing: on the local workspace backend the hub
 creates a ReadWriteMany PVC per shared directory, and every project gets one by
 default. Without these verbs that path fails with a permission error.
+
+serviceaccounts grants read-only get/list by default for broker heartbeat
+annotation discovery (pkg/k8s/serviceaccount_discovery.go) and resolved
+identity reporting (pkg/runtime/k8s_identity.go). create is opt-in via
+rbac.createServiceAccounts for brokers with create_service_accounts: true
+(pkg/k8s/serviceaccount_create.go never updates, patches, or deletes existing
+ServiceAccounts).
+
+secretproviderclasses (secrets-store.csi.x-k8s.io) is gated on runtime.gke:
+when true (default), GKEMode creates/lists/gets/deletes per-agent
+SecretProviderClass objects; when false, resolved secrets use Kubernetes
+Secrets instead and the CRD rule is omitted.
 */}}
 {{- define "scion-hub.rbacRules" -}}
+{{- /*
+Run assertConfigSource first so config.existingSecret + non-boolean runtime.gke
+under --skip-schema-validation always fails with the config-source refusal
+regardless of Helm's template evaluation order.
+*/}}
+{{- include "scion-hub.assertConfigSource" . }}
+{{- include "scion-hub.assertRbac" . }}
+{{- $runtime := .Values.runtime | default (dict) }}
+{{- $gke := true }}
+{{- if hasKey $runtime "gke" }}
+{{- if not (kindIs "bool" $runtime.gke) }}
+{{- fail (printf "runtime.gke is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" $runtime.gke)) }}
+{{- end }}
+{{- $gke = $runtime.gke }}
+{{- end }}
+{{- $rbac := .Values.rbac | default (dict) }}
+{{- $createSA := false }}
+{{- if hasKey $rbac "createServiceAccounts" }}
+{{- $createSA = $rbac.createServiceAccounts }}
+{{- end -}}
 - apiGroups: [""]
   resources: ["pods"]
   verbs: ["get", "list", "watch", "create", "delete"]
@@ -655,6 +704,14 @@ default. Without these verbs that path fails with a permission error.
 - apiGroups: [""]
   resources: ["events"]
   verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["serviceaccounts"]
+  verbs: {{ if $createSA }}["get", "list", "create"]{{ else }}["get", "list"]{{ end }}
+{{- if $gke }}
+- apiGroups: ["secrets-store.csi.x-k8s.io"]
+  resources: ["secretproviderclasses"]
+  verbs: ["get", "list", "create", "delete"]
+{{- end }}
 {{- end }}
 
 {{/*
@@ -2839,10 +2896,13 @@ which NOTES.txt and values.yaml say.
 {{- /*
 runtime.gke defaults to true, the value runtimes.kubernetes.gke had while the
 chart hardcoded it, so false was typed - the secrets.backend argument. Under
-config.existingSecret it reaches nothing. Anything other than the boolean true
-is refused, not just false: under --skip-schema-validation a string "false" is
-truthy, and the boolean check in scion-hub.settings never runs here because no
-settings document is rendered.
+config.existingSecret it is refused rather than half-honoured: the chart would
+still gate the secretproviderclasses RBAC rule on it while the operator's own
+settings.yaml controls runtimes.kubernetes.gke, splitting the two. Anything
+other than the boolean true is refused, not just false: under
+--skip-schema-validation a string "false" is truthy, and neither
+scion-hub.settings nor scion-hub.rbacRules (when rbac.create is false) runs its
+boolean check here.
 
 workspaceStorage.nfs is refused rather than half-honoured: the chart would
 still mount the share, but the settings half would be the operator's own file,

@@ -413,6 +413,12 @@ rbac:
   # Optional. The namespace agent pods run in. Leave empty and set
   # runtime.namespace instead; if both are set they must agree.
   agentNamespace: ""
+  # Opt-in. Grants "create" on serviceaccounts (in addition to the default
+  # read-only "get" and "list") for brokers with create_service_accounts: true.
+  # Scion never updates, patches, or deletes existing ServiceAccounts. Because
+  # Workload Identity authorizes by (pool, namespace, KSA) member, enable only
+  # for namespaces dedicated to Scion agents (avoid with runtime.listAllNamespaces).
+  createServiceAccounts: false
 
 runtime:
   # Namespace agent pods are created in. Defaults to the release namespace.
@@ -420,14 +426,17 @@ runtime:
   # true renders a ClusterRole/ClusterRoleBinding instead of the namespaced
   # Role/RoleBinding pair.
   listAllNamespaces: false
-  # Rendered as runtimes.kubernetes.gke in settings.yaml. true (the default)
-  # turns on the Kubernetes runtime's GKE-specific features for agent pods
-  # (GKEMode in pkg/runtime/k8s_runtime.go: Secret Manager secrets through a
-  # SecretProviderClass, GCS FUSE). false turns them off, which is what the
-  # Cloud Run hub configuration sets. When false on a GKE cluster the runtime
-  # still auto-detects GKE for Autopilot scheduling tolerance only. config.extra may not override
-  # runtimes.kubernetes.gke - set it here. Refused when set to false together
-  # with config.existingSecret, where your own file must carry it.
+  # Rendered as runtimes.kubernetes.gke in settings.yaml, and gates the
+  # secretproviderclasses (secrets-store.csi.x-k8s.io) RBAC rule. true (the
+  # default) turns on the Kubernetes runtime's GKE-specific features for agent
+  # pods (GKEMode in pkg/runtime/k8s_runtime.go: Secret Manager secrets through
+  # a SecretProviderClass, GCS FUSE) and grants secretproviderclasses RBAC.
+  # false turns them off and omits the secretproviderclasses rule, which is what
+  # the Cloud Run hub configuration sets. When false on a GKE cluster the
+  # runtime still auto-detects GKE for Autopilot scheduling tolerance only.
+  # config.extra may not override runtimes.kubernetes.gke - set it here. Refused
+  # when set to false together with config.existingSecret, where your own file
+  # must carry it.
   gke: true
   # StorageClass for Kubernetes ReadWriteMany shared-directory PVCs (including
   # the default scratchpad). Rendered as

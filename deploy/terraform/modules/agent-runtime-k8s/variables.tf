@@ -80,4 +80,17 @@ variable "create_hub_rbac" {
   description = "Create the hub's namespaced Role and RoleBinding (subjects: the hub GSA's email and numeric unique_id). Default true, which is what every Cloud Run hub needs and leaves its plan unchanged. hub-gke passes false: its Helm chart grants the hub pod's own Kubernetes service account in this namespace (rbac.create with runtime.namespace), and a second Role here would be an unused grant to identities the pod never presents."
   type        = bool
   default     = true
+  nullable    = false
+}
+
+variable "allow_service_account_create" {
+  description = "Grant the hub Role \"create\" on Kubernetes ServiceAccounts in addition to read-only \"get\" and \"list\" (for opt-in broker create_service_accounts = true). Default false: Workload Identity authorizes by namespace/KSA name, so ServiceAccount creation stays opt-in for dedicated agent namespaces. Scion never updates, patches, or deletes existing ServiceAccounts."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = var.create_hub_rbac || !var.allow_service_account_create
+    error_message = "allow_service_account_create = true requires create_hub_rbac = true: when create_hub_rbac is false this module creates no hub Role, so ServiceAccount creation RBAC must be configured on the chart (rbac.createServiceAccounts) instead."
+  }
 }

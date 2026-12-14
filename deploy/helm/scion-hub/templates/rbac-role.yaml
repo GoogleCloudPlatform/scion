@@ -13,6 +13,12 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */}}
+{{- /*
+   Deliberately OUTSIDE the create guard so rbac.createServiceAccounts is still
+   validated (both type and inert-flag refusal) when rbac.create is false or
+   runtime.listAllNamespaces is true.
+*/}}
+{{- include "scion-hub.assertRbac" . }}
 {{- if and .Values.rbac.create (not .Values.runtime.listAllNamespaces) }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
