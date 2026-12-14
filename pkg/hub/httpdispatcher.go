@@ -1058,6 +1058,8 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		// A resume after a re-link reaches the broker as a create: the
 		// earlier agent row went with the earlier project (ptone/scion#4476).
 		PreviousProjectIDs: d.previousProjectIDs(ctx, projectInfo),
+		HubVersion:         hubBuildToken(),
+		HubCapabilities:    api.CurrentHubCapabilities(),
 	}
 	req.projectGitRemote = projectInfo.gitRemote
 	// The single setter of the expected runtime target on create-shaped
@@ -4796,6 +4798,8 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
 		GitHubInstallationID:        startEnv.githubInstallationID,
 		GitSSH:                      startEnv.gitSSH,
+		HubVersion:                  hubBuildToken(),
+		HubCapabilities:             api.CurrentHubCapabilities(),
 	}
 	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
 	extras.Profile = dispatchProfile(agent)
@@ -5152,6 +5156,8 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
 		GitHubInstallationID:        startEnv.githubInstallationID,
 		GitSSH:                      startEnv.gitSSH,
+		HubVersion:                  hubBuildToken(),
+		HubCapabilities:             api.CurrentHubCapabilities(),
 	}
 	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
 	extras.Profile = dispatchProfile(agent)

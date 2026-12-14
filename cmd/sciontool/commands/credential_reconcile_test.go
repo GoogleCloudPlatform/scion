@@ -68,6 +68,7 @@ func restartPopulatedWorkspace(t *testing.T, gitconfig [][2]string, cloneURL, to
 	t.Setenv("SCION_WORKSPACE_PATH", workspace)
 	t.Setenv("SCION_GITHUB_APP_ENABLED", "")
 	t.Setenv("GITHUB_TOKEN", tokenRemoteTestToken)
+	t.Setenv(api.EnvBrokerCapabilities, api.BrokerImageCapGitTokenRemote)
 	t.Setenv(api.EnvGitTokenRemote, tokenRemote)
 	err := gitCloneWorkspace(os.Getuid(), os.Getgid(), agentHome, false)
 	if _, statErr := os.Stat(filepath.Join(workspace, "README.md")); statErr != nil {

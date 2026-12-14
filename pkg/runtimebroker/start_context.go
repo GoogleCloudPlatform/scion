@@ -44,6 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
@@ -110,7 +111,17 @@ type startContext struct {
 	// Compared the same way as AssignSelection
 	// (rejectCloudRunIdentityRuntimeChange).
 	CloudRunSelection *dispatchProfileSelection
+
+	// Warnings holds client-safe broker warnings produced while building the
+	// start context (such as a dropped non-hub-issued SCION_AUTH_TOKEN).
+	// Callers append these to AgentResponse.Warnings.
+	Warnings []string
 }
+
+const (
+	hubVersionSkewAuthTokenMessage = "Hub did not send env classifications (version skew); upgrade Hub to a version that classifies SCION_AUTH_TOKEN"
+	ignoredNonHubAuthTokenWarning  = "Ignored non-hub-issued SCION_AUTH_TOKEN from agent config environment"
+)
 
 // startContextInputs captures the handler-specific fields that vary across
 // createAgent, startAgent, and restartAgent. Each handler populates this from
@@ -195,6 +206,10 @@ type startContextInputs struct {
 	ResolvedEnv        map[string]string
 	EnvClassifications map[string]api.EnvKind
 	ResolvedSecrets    []api.ResolvedSecret
+
+	// Hub peer identity / capabilities (additive; empty from older Hubs).
+	HubVersion      string
+	HubCapabilities []string
 
 	// Behavior
 	NoAuth bool
@@ -868,10 +883,18 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	// another remote. Likewise the in-container clone URL and depth are set
 	// only from GitClone (after refusedCloneURL for the URL), so an env entry
 	// cannot start an unchecked clone or leak SCION_GIT_DEPTH into a non-clone
-	// workspace.
+	// workspace. Broker capability and version env vars are broker-owned and
+	// stripped here before broker injection so caller/template/Hub env cannot
+	// spoof an older or newer broker to bypass fail-closed reconciliation.
 	// Their classifications go too: a value set below is classified again
 	// there, and one that is not set leaves no stale entry.
-	for _, key := range []string{api.EnvGitTokenRemote, "SCION_GIT_CLONE_URL", "SCION_GIT_DEPTH"} {
+	for _, key := range []string{
+		api.EnvGitTokenRemote,
+		api.EnvBrokerCapabilities,
+		api.EnvBrokerVersion,
+		"SCION_GIT_CLONE_URL",
+		"SCION_GIT_DEPTH",
+	} {
 		delete(env, key)
 		delete(envCls, key)
 	}
@@ -904,9 +927,24 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	if hubIssuedToken == "" && in.EnvClassifications["SCION_AUTH_TOKEN"] == api.EnvKindSecretBootstrap {
 		hubIssuedToken = in.ResolvedEnv["SCION_AUTH_TOKEN"]
 	}
+	if hubIssuedToken == "" && !in.NoAuth && in.EnvClassifications == nil &&
+		!api.HasCapability(in.HubCapabilities, api.HubCapEnvClassifications) &&
+		in.ResolvedEnv["SCION_AUTH_TOKEN"] != "" {
+		// Names no token value.
+		s.agentLifecycleLog.Warn("Refusing start due to hub version skew: SCION_AUTH_TOKEN arrived without env classifications",
+			"agent_id", in.AgentID, "hub_version", in.HubVersion)
+		span.SetStatus(codes.Error, "hub version skew: missing env classifications for SCION_AUTH_TOKEN")
+		return nil, &startContextError{
+			Status:  http.StatusPreconditionFailed,
+			Code:    ErrCodeHubVersionSkew,
+			Message: hubVersionSkewAuthTokenMessage,
+		}
+	}
+	var startWarnings []string
 	if v, ok := env["SCION_AUTH_TOKEN"]; ok && v != hubIssuedToken {
 		// Names no value.
-		s.agentLifecycleLog.Info("SCION_AUTH_TOKEN in the start env is not the hub-issued token; dropped", "agent_id", in.AgentID)
+		s.agentLifecycleLog.Warn("SCION_AUTH_TOKEN in the start env is not the hub-issued token; dropped", "agent_id", in.AgentID)
+		startWarnings = append(startWarnings, ignoredNonHubAuthTokenWarning)
 	}
 	delete(env, "SCION_AUTH_TOKEN")
 	if envCls != nil {
@@ -1620,6 +1658,28 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		}
 	}
 
+	// --- Broker-owned capability & version env vars (Hop B: Broker -> Image) ---
+	// Caller-supplied values were stripped at the security choke point above.
+	// Advertise git-token-remote only when the Hub itself was capable (or sent
+	// a non-empty TokenRemote) or on local non-Hub starts, so an older Hub
+	// omitting both HubCapGitTokenRemote and TokenRemote does not cause
+	// sciontool to strip existing working git credentials.
+	isLocalNonHub := hubEndpoint == "" && hubConn == nil
+	hubSentTokenRemote := env[api.EnvGitTokenRemote] != "" ||
+		(in.Config != nil && in.Config.GitClone != nil && in.Config.GitClone.TokenRemote != "") ||
+		(in.Config != nil && in.Config.SharedWorkspaceClone != nil && in.Config.SharedWorkspaceClone.TokenRemote != "")
+	brokerCaps := make([]string, 0, 2)
+	if isLocalNonHub || api.HasCapability(in.HubCapabilities, api.HubCapGitTokenRemote) || hubSentTokenRemote {
+		brokerCaps = append(brokerCaps, api.BrokerImageCapGitTokenRemote)
+	}
+	brokerCaps = append(brokerCaps, api.BrokerImageCapNetnsSetup)
+	env[api.EnvBrokerCapabilities] = strings.Join(brokerCaps, ",")
+	classifyBrokerEnv(api.EnvBrokerCapabilities, api.EnvKindPlain)
+	if v := version.Short(); v != "" {
+		env[api.EnvBrokerVersion] = v
+		classifyBrokerEnv(api.EnvBrokerVersion, api.EnvKindPlain)
+	}
+
 	// --- Empty-per-agent mode (design #2703) ---
 	// The hub sends the canonical "empty-per-agent" on create and start (or
 	// pre-resolves it into resolvedEnv, already merged into env above). The
@@ -1790,6 +1850,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		RuntimeType:                 dispatchRuntimeType,
 		EnvClassifications:          envCls,
 		ProvisionedWorktreeRepoRoot: provisionedWorktreeRoot,
+		Warnings:                    startWarnings,
 	}
 	if resolvedKSAName != "" {
 		sel := assignIdentity.Selection

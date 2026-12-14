@@ -1875,6 +1875,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		CreatorName:                 req.CreatorName,
 		ResolvedEnv:                 req.ResolvedEnv,
 		EnvClassifications:          req.EnvClassifications,
+		HubVersion:                  req.HubVersion,
+		HubCapabilities:             req.HubCapabilities,
 		ResolvedSecrets:             req.ResolvedSecrets,
 		NoAuth:                      req.NoAuth,
 		Attach:                      req.Attach,
@@ -2492,6 +2494,9 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if (bootstrapSkipsExistingWorkspace(req) || bootstrapSkipped.skipped) && resp.Agent != nil {
 		resp.Agent.Warnings = append(resp.Agent.Warnings, bootstrapSkippedWarning)
+	}
+	if len(sc.Warnings) > 0 && resp.Agent != nil {
+		resp.Agent.Warnings = append(resp.Agent.Warnings, sc.Warnings...)
 	}
 
 	writeJSON(w, http.StatusCreated, resp)
@@ -4079,6 +4084,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		HarnessConfigHash  string                 `json:"harnessConfigHash"`
 		ResolvedEnv        map[string]string      `json:"resolvedEnv"`
 		EnvClassifications map[string]api.EnvKind `json:"envClassifications,omitempty"`
+		HubVersion         string                 `json:"hubVersion,omitempty"`
+		HubCapabilities    []string               `json:"hubCapabilities,omitempty"`
 		ResolvedSecrets    []api.ResolvedSecret   `json:"resolvedSecrets,omitempty"`
 		InlineConfig       *api.ScionConfig       `json:"inlineConfig,omitempty"`
 		SharedDirs         []api.SharedDir        `json:"sharedDirs,omitempty"`
@@ -4372,6 +4379,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		HubEndpoint:                 startReq.HubEndpoint,
 		ResolvedEnv:                 startReq.ResolvedEnv,
 		EnvClassifications:          startReq.EnvClassifications,
+		HubVersion:                  startReq.HubVersion,
+		HubCapabilities:             startReq.HubCapabilities,
 		ResolvedSecrets:             startReq.ResolvedSecrets,
 		NoAuth:                      startReq.NoAuth,
 		SharedDirs:                  startReq.SharedDirs,
@@ -4775,6 +4784,9 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	s.forceHeartbeatAll("start", id)
 
 	agentResp := AgentInfoToResponse(*agentInfo)
+	if len(sc.Warnings) > 0 {
+		agentResp.Warnings = append(agentResp.Warnings, sc.Warnings...)
+	}
 	writeJSON(w, http.StatusAccepted, CreateAgentResponse{
 		Agent:   &agentResp,
 		Created: false,
@@ -5335,6 +5347,8 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	var restartReq struct {
 		ResolvedEnv        map[string]string      `json:"resolvedEnv"`
 		EnvClassifications map[string]api.EnvKind `json:"envClassifications,omitempty"`
+		HubVersion         string                 `json:"hubVersion,omitempty"`
+		HubCapabilities    []string               `json:"hubCapabilities,omitempty"`
 		// HubEndpoint, UserID, ProvisionCredentials, and PreResolvedSkills
 		// mirror the same fields on the start path (#1960): they let a
 		// re-provision reached via restart resolve required skills exactly
@@ -5559,6 +5573,8 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		HubEndpoint:                 restartReq.HubEndpoint,
 		ResolvedEnv:                 restartReq.ResolvedEnv,
 		EnvClassifications:          restartReq.EnvClassifications,
+		HubVersion:                  restartReq.HubVersion,
+		HubCapabilities:             restartReq.HubCapabilities,
 		ResolvedSecrets:             restartReq.ResolvedSecrets,
 		NoAuth:                      restartReq.NoAuth,
 		RunID:                       restartReq.RunID,
@@ -5982,6 +5998,9 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	s.forceHeartbeatAll("restart", id)
 
 	agentResp := AgentInfoToResponse(*agentInfo)
+	if len(sc.Warnings) > 0 {
+		agentResp.Warnings = append(agentResp.Warnings, sc.Warnings...)
+	}
 	writeJSON(w, http.StatusAccepted, CreateAgentResponse{
 		Agent:   &agentResp,
 		Created: false,

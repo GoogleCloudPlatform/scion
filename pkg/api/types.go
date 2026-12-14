@@ -1223,6 +1223,18 @@ func (p ProvisionGitSSH) LogValue() slog.Value {
 // the clone.
 const EnvGitTokenRemote = "SCION_GIT_TOKEN_REMOTE"
 
+// EnvBrokerCapabilities is the broker-owned container environment variable
+// listing comma-separated capability tokens advertised by the Runtime Broker
+// to sciontool inside the agent container. Caller-supplied values are stripped
+// at the broker start choke point before injection.
+const EnvBrokerCapabilities = "SCION_BROKER_CAPABILITIES"
+
+// EnvBrokerVersion is the broker-owned container environment variable carrying
+// the Runtime Broker's build version token (bounded version.Short()) to
+// sciontool. Caller-supplied values are stripped at the broker start choke
+// point before injection.
+const EnvBrokerVersion = "SCION_BROKER_VERSION"
+
 type gitCloneContextKey struct{}
 
 // ContextWithGitClone returns a new context with the GitCloneConfig attached.

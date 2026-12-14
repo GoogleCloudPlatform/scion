@@ -3353,7 +3353,7 @@ const (
 	ImageSciontoolCapabilitiesLabel = "scion.sciontool.capabilities"
 	// SciontoolCapNetnsSetup advertises that the image's sciontool supports
 	// the `sciontool netns-setup` sidecar subcommand.
-	SciontoolCapNetnsSetup = "netns-setup"
+	SciontoolCapNetnsSetup = api.ImageCapNetnsSetup
 )
 
 // ErrImageLacksNetnsSetup is returned when Docker or rootful Podman requires

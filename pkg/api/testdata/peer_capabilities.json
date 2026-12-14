@@ -1,0 +1,13 @@
+{
+  "hub_to_broker": [
+    "env_classifications",
+    "git_token_remote"
+  ],
+  "broker_to_image": [
+    "git-token-remote",
+    "netns-setup"
+  ],
+  "image_to_broker": [
+    "netns-setup"
+  ]
+}

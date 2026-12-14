@@ -195,8 +195,115 @@ func TestDispatchStartAndRestartClassifyIssuedCredential(t *testing.T) {
 
 			require.NotNil(t, extras.EnvClassifications, "no classifications sent")
 			assert.Equal(t, api.EnvKindSecretBootstrap, extras.EnvClassifications[startCredentialEnvKey])
+			assert.Equal(t, api.CurrentHubCapabilities(), extras.HubCapabilities)
+			assert.Equal(t, hubBuildToken(), extras.HubVersion)
 		})
 	}
+}
+
+func TestApplyStartExtras_HubVersionAndCapabilities(t *testing.T) {
+	payload := map[string]interface{}{}
+	applyStartExtras(payload, StartExtras{})
+	_, hasVer := payload["hubVersion"]
+	_, hasCaps := payload["hubCapabilities"]
+	assert.False(t, hasVer, "empty hubVersion must be omitted")
+	assert.False(t, hasCaps, "empty hubCapabilities must be omitted")
+
+	payload = map[string]interface{}{}
+	caps := api.CurrentHubCapabilities()
+	applyStartExtras(payload, StartExtras{HubVersion: "v1.2.3", HubCapabilities: caps})
+	assert.Equal(t, "v1.2.3", payload["hubVersion"])
+	assert.Equal(t, caps, payload["hubCapabilities"])
+}
+
+func TestBrokerHTTPTransport_CreateStartRestartSendHubCapabilities(t *testing.T) {
+	wantCaps := api.CurrentHubCapabilities()
+	const wantVer = "v0.9.0-test"
+
+	for _, op := range []string{"create", "start", "restart"} {
+		t.Run(op, func(t *testing.T) {
+			var gotBody []byte
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotBody, _ = io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer srv.Close()
+
+			transport := newBrokerHTTPTransport(false, nil)
+			extras := credentialStartExtras()
+			extras.HubVersion = wantVer
+			extras.HubCapabilities = wantCaps
+
+			var err error
+			switch op {
+			case "create":
+				_, err = transport.CreateAgent(context.Background(), "broker-1", srv.URL, &RemoteCreateAgentRequest{
+					Name:            "agent-1",
+					HubVersion:      wantVer,
+					HubCapabilities: wantCaps,
+				})
+			case "start":
+				_, err = transport.StartAgent(context.Background(), "broker-1", srv.URL, "agent-1", "project-id-1",
+					"", "", "", "", "", "", credentialResolvedEnv(), nil, nil, nil, false, false, extras)
+			case "restart":
+				_, err = transport.RestartAgent(context.Background(), "broker-1", srv.URL, "agent-1", "project-id-1",
+					credentialResolvedEnv(), extras)
+			}
+			require.NoError(t, err)
+
+			var wire struct {
+				HubVersion      string   `json:"hubVersion"`
+				HubCapabilities []string `json:"hubCapabilities"`
+			}
+			require.NoError(t, json.Unmarshal(gotBody, &wire), "body: %s", gotBody)
+			assert.Equal(t, wantVer, wire.HubVersion)
+			assert.Equal(t, wantCaps, wire.HubCapabilities)
+		})
+	}
+}
+
+func TestControlChannelBrokerClient_CreateStartRestartSendHubCapabilities(t *testing.T) {
+	runOverHubTunnels(t, func(t *testing.T, tr hubTunnelTransport) {
+		wantCaps := api.CurrentHubCapabilities()
+		const wantVer = "v0.9.0-test"
+
+		for _, op := range []string{"create", "start", "restart"} {
+			t.Run(op, func(t *testing.T) {
+				tunnel := &mockControlChannelTunnel{connected: true, body: []byte("{}")}
+				client := &ControlChannelBrokerClient{manager: tr.wrap(t, tunnel), signer: &mockBrokerSigner{}}
+				extras := credentialStartExtras()
+				extras.HubVersion = wantVer
+				extras.HubCapabilities = wantCaps
+
+				var err error
+				switch op {
+				case "create":
+					_, err = client.CreateAgent(context.Background(), "broker-1", "unused", &RemoteCreateAgentRequest{
+						Name:            "agent-1",
+						HubVersion:      wantVer,
+						HubCapabilities: wantCaps,
+					})
+				case "start":
+					_, err = client.StartAgent(context.Background(), "broker-1", "unused", "agent-1", "project-id-1",
+						"", "", "", "", "", "", credentialResolvedEnv(), nil, nil, nil, false, false, extras)
+				case "restart":
+					_, err = client.RestartAgent(context.Background(), "broker-1", "unused", "agent-1", "project-id-1",
+						credentialResolvedEnv(), extras)
+				}
+				require.NoError(t, err)
+				require.NotNil(t, tunnel.lastRequest)
+
+				var wire struct {
+					HubVersion      string   `json:"hubVersion"`
+					HubCapabilities []string `json:"hubCapabilities"`
+				}
+				require.NoError(t, json.Unmarshal(tunnel.lastRequest.Body, &wire), "body: %s", tunnel.lastRequest.Body)
+				assert.Equal(t, wantVer, wire.HubVersion)
+				assert.Equal(t, wantCaps, wire.HubCapabilities)
+			})
+		}
+	})
 }
 
 // TestSetStartEnvToken_NilClassifications: classifying the credential into

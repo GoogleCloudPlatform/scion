@@ -1322,6 +1322,13 @@ type StartExtras struct {
 	// GitSSH carries the project's verified SSH key and pinned known_hosts for
 	// an SSH project remote (wire key git_ssh; design §3.9.3). Nil sends nothing.
 	GitSSH *api.ProvisionGitSSH
+	// HubVersion carries the Hub's build version token (wire key hubVersion,
+	// bounded version.Short()) for skew observability. Empty sends nothing.
+	HubVersion string
+	// HubCapabilities carries the sorted list of Hub -> Broker dispatch
+	// capability tokens supported by this Hub (wire key hubCapabilities,
+	// pkg/api/capabilities.go). Empty sends nothing.
+	HubCapabilities []string
 }
 
 // applyStartExtras writes extras onto payload as flat top-level wire keys.
@@ -1461,6 +1468,12 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	}
 	if extras.InitFirewall != nil {
 		payload["initFirewall"] = extras.InitFirewall
+	}
+	if extras.HubVersion != "" {
+		payload["hubVersion"] = extras.HubVersion
+	}
+	if len(extras.HubCapabilities) > 0 {
+		payload["hubCapabilities"] = extras.HubCapabilities
 	}
 }
 
@@ -2177,6 +2190,12 @@ type RemoteCreateAgentRequest struct {
 	// known_hosts lines when dispatching an SSH-remote project with
 	// git.project_ssh_key enabled (design §3.9.3). Omitted when nil.
 	GitSSH *api.ProvisionGitSSH `json:"git_ssh,omitempty"`
+	// HubVersion carries the Hub's build version token (bounded
+	// version.Short()) for skew observability.
+	HubVersion string `json:"hubVersion,omitempty"`
+	// HubCapabilities carries the sorted list of Hub -> Broker dispatch
+	// capability tokens supported by this Hub (pkg/api/capabilities.go).
+	HubCapabilities []string `json:"hubCapabilities,omitempty"`
 }
 
 // ResolvedSecret represents a secret resolved by the Hub for projection into an agent container.

@@ -395,6 +395,13 @@ type CreateAgentRequest struct {
 	// api.EnvKind for three-state semantics (present, absent, nil).
 	EnvClassifications map[string]api.EnvKind `json:"envClassifications,omitempty"`
 
+	// HubVersion carries the Hub's build version token (bounded
+	// version.Short()) for skew observability.
+	HubVersion string `json:"hubVersion,omitempty"`
+	// HubCapabilities carries the sorted list of Hub -> Broker dispatch
+	// capability tokens supported by the dispatching Hub.
+	HubCapabilities []string `json:"hubCapabilities,omitempty"`
+
 	// ResolvedSecrets contains type-aware secrets resolved by the Hub.
 	// These are projected into the agent container based on their type
 	// (environment variable or file).
