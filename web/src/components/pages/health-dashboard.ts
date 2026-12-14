@@ -111,6 +111,35 @@ export interface HealthSummary {
    * the summary; null when the hub could not list them.
    */
   schedules?: HealthSummarySchedules | null;
+  /**
+   * Caller-scoped running agents whose reported image or sciontool build differs
+   * from the expected hub or broker build (ptone/scion#6858). Absent when
+   * hub.agent_version_skew_visibility is off or an older hub served the summary.
+   */
+  agent_version_skew?: HealthSummaryAgentVersionSkew | null;
+}
+
+export interface HealthSummaryAgentVersionSkew {
+  unavailable?: boolean;
+  items: HealthAgentVersionSkew[];
+  total: number;
+  truncated: boolean;
+  scan_limited: boolean;
+}
+
+export interface HealthAgentVersionSkew {
+  agent_id: string;
+  agent_name: string;
+  agent_slug: string;
+  project_id: string;
+  project_slug: string;
+  broker_id?: string;
+  expected_version: string;
+  expected_source: string;
+  image_version?: string;
+  image_revision?: string;
+  sciontool_version?: string;
+  mismatched_fields: string[];
 }
 
 /** Shown when the summary is a 503: the serving hub cannot read the database. */

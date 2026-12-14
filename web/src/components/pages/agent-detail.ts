@@ -608,6 +608,46 @@ export class ScionPageAgentDetail extends LitElement {
         font-size: inherit;
         margin-top: 0;
       }
+
+      /* ---- Startup warnings banner ---- */
+      .agent-startup-warnings-banner {
+        background: var(--sl-color-warning-50);
+        border: 1px solid var(--sl-color-warning-200);
+        border-radius: var(--scion-radius-lg);
+        padding: 1rem 1.25rem;
+        margin-bottom: 1.5rem;
+        display: flex;
+        align-items: flex-start;
+        gap: 0.75rem;
+      }
+      .agent-startup-warnings-banner sl-icon {
+        color: var(--sl-color-warning-600);
+        font-size: 1.25rem;
+        flex-shrink: 0;
+        margin-top: 0.125rem;
+      }
+      .agent-startup-warnings-banner .warning-content {
+        flex: 1;
+        min-width: 0;
+      }
+      .agent-startup-warnings-banner .warning-title {
+        font-weight: 600;
+        color: var(--sl-color-warning-700);
+        margin-bottom: 0.25rem;
+      }
+      .agent-startup-warnings-banner .warning-list {
+        margin: 0;
+        padding-left: 1.25rem;
+        font-size: 0.875rem;
+        color: var(--sl-color-warning-700);
+      }
+      .agent-startup-warnings-banner .warning-list li {
+        margin-bottom: 0.25rem;
+        word-break: break-word;
+      }
+      .agent-startup-warnings-banner .warning-list li:last-child {
+        margin-bottom: 0;
+      }
       .agent-launch-banner {
         background: var(--sl-color-primary-50, #eff6ff);
         border: 1px solid var(--sl-color-primary-200, #bfdbfe);
@@ -2298,6 +2338,34 @@ export class ScionPageAgentDetail extends LitElement {
     `;
   }
 
+  /**
+   * Render non-fatal startup warnings reported by sciontool for the active run
+   * (ptone/scion#6858). Hidden when startupWarnings is absent or empty.
+   */
+  private renderStartupWarningsBanner(): TemplateResult | typeof nothing {
+    const warnings = this.agent?.startupWarnings;
+    if (!warnings || warnings.length === 0) {
+      return nothing;
+    }
+    return html`
+      <div
+        class="agent-startup-warnings-banner"
+        role="status"
+        data-testid="startup-warnings-banner"
+      >
+        <sl-icon name="exclamation-triangle"></sl-icon>
+        <div class="warning-content">
+          <div class="warning-title">
+            ${warnings.length === 1 ? 'Startup Warning' : `Startup Warnings (${warnings.length})`}
+          </div>
+          <ul class="warning-list">
+            ${warnings.map((w) => html`<li>${w}</li>`)}
+          </ul>
+        </div>
+      </div>
+    `;
+  }
+
   override render() {
     if (this.deleted) {
       return this.renderDeletedState();
@@ -2315,6 +2383,7 @@ export class ScionPageAgentDetail extends LitElement {
 
     return html`
       ${this.renderHeader()} ${this.renderDeletionBanner()} ${this.renderStateBanner()}
+      ${this.renderStartupWarningsBanner()}
 
       <sl-tab-group @sl-tab-show=${this.handleTabShow}>
         <sl-tab slot="nav" panel="status">Status</sl-tab>
