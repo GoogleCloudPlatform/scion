@@ -84,8 +84,8 @@ export interface HealthBrokerSelf {
   status: string;
   /**
    * Check name to result, e.g. { runtime: 'unavailable' }. The hub keeps
-   * only fixed words (healthy, degraded, unhealthy, available,
-   * unavailable, unknown), never free text from the broker.
+   * only fixed words (healthy, ok, degraded, unhealthy, available,
+   * unavailable, warning, unknown), never free text from the broker.
    */
   checks?: Record<string, string>;
 }
@@ -185,52 +185,69 @@ export function storageCell(b: HealthSummaryBroker): {
   return { text: s.backend, tone: 'plain' };
 }
 
-/** Check results that mean the check passed. */
-const PASSING_CHECK_VALUES = new Set(['available', 'healthy']);
+/** Check results that do not count as a failing cause (passing, or neutral unknown). */
+const NON_FAILING_CHECK_VALUES = new Set(['available', 'healthy', 'ok', 'unknown']);
+
+/** Operator hint shown when the broker's on-disk layout check is degraded. */
+const LAYOUT_DEGRADED_HINT = 'Run scion doctor on the broker host';
 
 /**
  * The failing checks of a health report as "name value" phrases, sorted by
- * name, e.g. ["runtime unavailable"].
+ * name, e.g. ["runtime unavailable"]. Passing values ("available", "healthy",
+ * "ok") and neutral "unknown" are excluded.
  */
 export function healthCauses(h: HealthBrokerSelf | null | undefined): string[] {
   return Object.entries(h?.checks ?? {})
-    .filter(([, v]) => !PASSING_CHECK_VALUES.has(v))
+    .filter(([, v]) => !NON_FAILING_CHECK_VALUES.has(v))
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, v]) => `${k} ${v}`);
 }
 
 /**
- * Health cell text, tone and detail. Null health is "not reported"
- * (neutral, never healthy). A degraded or unhealthy report names its
- * cause, e.g. "degraded: runtime unavailable". For a broker that is not
- * online the report is stale: it is shown greyed as "last reported".
- * `title` lists every check, or is undefined when there are none.
+ * Health cell text, tone and detail. Null or "unknown" health is "not
+ * reported" (neutral, never healthy or unhealthy). A degraded or unhealthy
+ * report names its cause, e.g. "degraded: runtime unavailable". For a broker
+ * that is not online the report is stale: it is shown greyed as "last
+ * reported". `title` lists every check (plus the layout remediation hint
+ * when `checks.layout` is "degraded"), or is undefined when there are none.
  */
 export function healthCell(b: HealthSummaryBroker): {
   text: string;
   tone: 'ok' | 'bad' | 'warn' | 'neutral' | 'muted';
   stale: boolean;
   title: string | undefined;
+  hint: string | undefined;
 } {
   const h = b.health;
   if (!h || !h.status) {
-    return { text: 'not reported', tone: 'muted', stale: false, title: undefined };
+    return {
+      text: 'not reported',
+      tone: 'muted',
+      stale: false,
+      title: undefined,
+      hint: undefined,
+    };
+  }
+  const checks = Object.entries(h.checks ?? {})
+    .sort(([a], [c]) => a.localeCompare(c))
+    .map(([k, v]) => `${k}: ${v === 'unknown' ? 'not reported' : v}`);
+  const hint = h.checks?.layout === 'degraded' ? LAYOUT_DEGRADED_HINT : undefined;
+  const titleLines = hint ? [...checks, hint] : checks;
+  const title = titleLines.length > 0 ? titleLines.join('\n') : undefined;
+  if (h.status === 'unknown') {
+    return { text: 'not reported', tone: 'muted', stale: false, title, hint };
   }
   const causes = healthCauses(h);
   const text =
     healthIsProblem(h) && causes.length > 0 ? `${h.status}: ${causes.join(', ')}` : h.status;
-  const checks = Object.entries(h.checks ?? {})
-    .sort(([a], [c]) => a.localeCompare(c))
-    .map(([k, v]) => `${k}: ${v}`);
-  const title = checks.length > 0 ? checks.join('\n') : undefined;
   if (b.status !== 'online') {
-    return { text: `last reported: ${text}`, tone: 'muted', stale: true, title };
+    return { text: `last reported: ${text}`, tone: 'muted', stale: true, title, hint };
   }
   let tone: 'ok' | 'bad' | 'warn' | 'neutral' = 'neutral';
   if (h.status === 'healthy') tone = 'ok';
   else if (h.status === 'degraded') tone = 'warn';
   else if (h.status === 'unhealthy') tone = 'bad';
-  return { text, tone, stale: false, title };
+  return { text, tone, stale: false, title, hint };
 }
 
 function statusTone(status: string): 'ok' | 'bad' | 'warn' | 'neutral' {
@@ -350,6 +367,16 @@ export class ScionHealthBrokerTable extends LitElement {
 
     .muted {
       color: var(--scion-text-muted);
+    }
+
+    .health-hint {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      margin-top: 0.25rem;
+    }
+
+    .health-hint code {
+      font-family: var(--scion-font-mono);
     }
 
     /* Read by screen readers, not shown: the Agents cell's "4 / 1" spelled out. */
@@ -480,6 +507,9 @@ export class ScionHealthBrokerTable extends LitElement {
           ${health.tone === 'muted'
             ? html`<span class="muted${health.stale ? ' stale' : ''}">${health.text}</span>`
             : html`<span class="pill tone-${health.tone}">${health.text}</span>`}
+          ${health.hint
+            ? html`<div class="health-hint">Run <code>scion doctor</code> on the broker host</div>`
+            : nothing}
         </td>
         <td class="storage">
           ${storage.tone === 'plain'

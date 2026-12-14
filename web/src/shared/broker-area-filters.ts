@@ -41,13 +41,13 @@ export interface BrokerHealthInfo {
   checks?: Record<string, string>;
 }
 
-/** Check results that count as passing. */
-const PASSING_CHECKS = new Set(['healthy', 'available']);
+/** Check results that do not count as failing (passing, or neutral unknown). */
+const NON_FAILING_CHECKS = new Set(['healthy', 'available', 'ok', 'unknown']);
 
 /** The names of a health report's failing checks, sorted. */
 export function failingChecks(health: BrokerHealthInfo | null | undefined): string[] {
   return Object.entries(health?.checks ?? {})
-    .filter(([, result]) => !PASSING_CHECKS.has(result))
+    .filter(([, result]) => !NON_FAILING_CHECKS.has(result))
     .map(([name]) => name)
     .sort();
 }

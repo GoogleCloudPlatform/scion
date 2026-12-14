@@ -281,7 +281,85 @@ describe('scion-health-broker-table health', () => {
 
   it('shows a degraded report without failing checks as its status alone', () => {
     expect(healthCell(broker({ health: { status: 'degraded' } })).text).toBe('degraded');
-    expect(healthCauses({ status: 'healthy', checks: { nfs_mounts: 'healthy' } })).toEqual([]);
+    expect(
+      healthCauses({ status: 'healthy', checks: { nfs_mounts: 'healthy', layout: 'ok' } })
+    ).toEqual([]);
+  });
+
+  it('does not treat unknown check values or unknown status as unhealthy', async () => {
+    expect(
+      healthCauses({
+        status: 'degraded',
+        checks: { docker: 'available', layout: 'unknown', runtime: 'unavailable' },
+      })
+    ).toEqual(['runtime unavailable']);
+    expect(healthCauses({ status: 'healthy', checks: { layout: 'unknown' } })).toEqual([]);
+    expect(
+      brokerHasProblem(broker({ health: { status: 'healthy', checks: { layout: 'unknown' } } }))
+    ).toBe(false);
+    expect(brokerHasProblem(broker({ health: { status: 'unknown' } }))).toBe(false);
+
+    const root = await mount(
+      list([
+        broker({
+          id: 'u1',
+          name: 'alpha',
+          health: { status: 'healthy', checks: { docker: 'available', layout: 'unknown' } },
+        }),
+        broker({
+          id: 'u2',
+          name: 'beta',
+          health: { status: 'unknown', checks: { layout: 'unknown' } },
+        }),
+      ])
+    );
+    const [r1, r2] = rows(root);
+    expect(cell(r1!, 'health')).toBe('healthy');
+    expect(r1!.querySelector('td.health .tone-ok')).not.toBeNull();
+    expect(r1!.querySelector('td.health .health-hint')).toBeNull();
+    expect(r1!.querySelector('td.health')?.getAttribute('title')).toBe(
+      'docker: available\nlayout: not reported'
+    );
+
+    expect(cell(r2!, 'health')).toBe('not reported');
+    expect(r2!.querySelector('td.health .muted')).not.toBeNull();
+    expect(r2!.querySelector('td.health .tone-warn')).toBeNull();
+    expect(r2!.querySelector('td.health .tone-bad')).toBeNull();
+  });
+
+  it('shows a scion doctor hint when the layout check is degraded', async () => {
+    const root = await mount(
+      list([
+        broker({
+          id: 'd1',
+          name: 'alpha',
+          health: { status: 'degraded', checks: { docker: 'available', layout: 'degraded' } },
+        }),
+        broker({
+          id: 'ok1',
+          name: 'beta',
+          health: { status: 'healthy', checks: { docker: 'available', layout: 'ok' } },
+        }),
+      ])
+    );
+    const [rDegraded, rOk] = rows(root);
+    expect(rDegraded!.dataset.brokerId).toBe('d1');
+    expect(rDegraded!.querySelector('td.health .tone-warn')?.textContent?.trim()).toBe(
+      'degraded: layout degraded'
+    );
+    expect(rDegraded!.querySelector('td.health .health-hint')?.textContent).toMatch(
+      /Run\s+scion doctor\s+on the broker host/
+    );
+    expect(rDegraded!.querySelector('td.health')?.getAttribute('title')).toContain(
+      'Run scion doctor on the broker host'
+    );
+
+    expect(rOk!.dataset.brokerId).toBe('ok1');
+    expect(cell(rOk!, 'health')).toBe('healthy');
+    expect(rOk!.querySelector('td.health .health-hint')).toBeNull();
+    expect(rOk!.querySelector('td.health')?.getAttribute('title')).toBe(
+      'docker: available\nlayout: ok'
+    );
   });
 
   it('counts a degraded or unhealthy report as a problem, not a missing one', () => {

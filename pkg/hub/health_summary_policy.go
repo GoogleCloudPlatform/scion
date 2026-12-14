@@ -481,7 +481,7 @@ func brokerFailingChecksExcept(h *HealthBrokerSelf, skipCommandPath bool) string
 		if skipCommandPath && (k == brokerCheckControlChannel || k == brokerCheckConduit) {
 			continue
 		}
-		if v != HealthStatusHealthy && v != "available" {
+		if v != HealthStatusHealthy && v != api.BrokerHealthAvailable && v != api.BrokerHealthOK && v != api.BrokerHealthUnknown {
 			parts = append(parts, k+": "+v)
 		}
 	}
