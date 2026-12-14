@@ -112,7 +112,7 @@ func TestAgentVersionSkewAttention_NilUnavailableAndScanLimited(t *testing.T) {
 }
 
 func TestDeriveHealthSummaryStatus_AgentVersionSkewDoesNotDegradeStatus(t *testing.T) {
-	r := healthySummaryResponse()
+	r := healthyPolicyResp()
 	r.AgentVersionSkew = &HealthSummaryAgentVersionSkew{
 		Items: []HealthAgentVersionSkew{
 			{
