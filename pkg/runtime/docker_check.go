@@ -61,7 +61,7 @@ func (r *DockerRuntime) RunDockerCheck(ctx context.Context, cfg RunConfig) (id s
 	defer stop()
 	// Require the same local Docker endpoint used by other broker checks.
 	if local, err := dockerDaemonLocal(ctx, r.Command); err != nil || !local {
-		return "", errors.New("Docker check requires a local Docker daemon")
+		return "", errors.New("a Docker check requires a local daemon")
 	}
 	hooks := cfg.launchHooks()
 	if err := hooks.checkpoint(ctx, CheckpointStepLaunching); err != nil {
@@ -99,12 +99,12 @@ func (r *DockerRuntime) RunDockerCheck(ctx context.Context, cfg RunConfig) (id s
 		ids, listErr := r.checkCommand(cleanup, "ps", "--all", "--quiet", "--no-trunc", "--filter", "label="+LabelDockerCheck+"="+labels[LabelDockerCheck])
 		id = strings.TrimSpace(string(ids))
 		if listErr != nil || id != "" && (len(id) != 64 || !containerIDPattern.MatchString(id)) {
-			return "", errors.New("Docker check create outcome unknown")
+			return "", errors.New("unknown outcome creating the Docker check")
 		}
 		if id == "" {
-			return "", errors.New("Docker check create failed")
+			return "", errors.New("failed to create the Docker check")
 		}
-		createErr = errors.New("Docker check create reply unavailable")
+		createErr = errors.New("missing reply to Docker check creation")
 	}
 	reportContainerCreated(hooks, cfg.Name, id)
 	defer func(handle string) {
@@ -114,26 +114,26 @@ func (r *DockerRuntime) RunDockerCheck(ctx context.Context, cfg RunConfig) (id s
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
 		if _, removeErr := r.checkCommand(cleanup, "rm", "--force", "--volumes", handle); removeErr != nil {
-			err = errors.Join(err, errors.New("Docker check removal unconfirmed"))
+			err = errors.Join(err, errors.New("unconfirmed Docker check removal"))
 		}
 	}(id)
 	if createErr != nil {
-		return "", errors.New("Docker check create failed")
+		return "", errors.New("failed to create the Docker check")
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if !r.checkMatches(ctx, id, cfg, labels, false) {
-		return "", errors.New("Docker check refused before start")
+		return "", errors.New("refused Docker check before start")
 	}
 	if err := hooks.checkpoint(ctx, CheckpointStepLaunching); err != nil {
 		return "", err
 	}
 	if _, err := r.checkCommand(ctx, "start", id); err != nil {
-		return "", errors.New("Docker check start failed")
+		return "", errors.New("failed to start the Docker check")
 	}
 	if !r.checkMatches(ctx, id, cfg, labels, true) {
-		return "", errors.New("Docker check live inspection failed")
+		return "", errors.New("failed to verify the running Docker check")
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err

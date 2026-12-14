@@ -690,14 +690,14 @@ func mapEmbedFileToHomePath(homeDir, configDir, fileName string) string {
 // local revision and validation. Never follow sidecars or re-open by path.
 func LoadDockerCheckHarness(dirPath, pin string) (*HarnessConfigDir, string, error) {
 	const name = "config.yaml"
-	invalid := errors.New("Docker check requires a single pinned config.yaml")
+	invalid := errors.New("a Docker check requires a single pinned config.yaml")
 	root, err := scionfs.Open(dirPath, scionfs.Options{
 		Policy: scionfs.PolicyProjectReadOnly, MaxReadBytes: maxHarnessConfigFileBytes,
 	})
 	if err != nil {
 		return nil, "", invalid
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	entries, err := root.ReadDir(".")
 	if err != nil || len(entries) != 1 || entries[0].Name() != name || !entries[0].Type().IsRegular() {
 		return nil, "", invalid
@@ -706,7 +706,7 @@ func LoadDockerCheckHarness(dirPath, pin string) (*HarnessConfigDir, string, err
 	if err != nil {
 		return nil, "", invalid
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, maxHarnessConfigFileBytes+1))
 	if err != nil || len(data) > maxHarnessConfigFileBytes {
 		return nil, "", invalid

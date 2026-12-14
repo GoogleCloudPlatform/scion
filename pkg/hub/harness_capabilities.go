@@ -336,7 +336,7 @@ func setAgentListCapabilities(agents []AgentWithCapabilities) {
 		if capsByKey == nil {
 			capsByKey = make(map[listCapsKey]api.HarnessAdvancedCapabilities)
 		}
-		key := listCapsKey{harness: resolved, named: agentNamesHarness(&agents[i].Agent), check: agents[i].Agent.IsDockerCheck()}
+		key := listCapsKey{harness: resolved, named: agentNamesHarness(&agents[i].Agent), check: agents[i].IsDockerCheck()}
 		caps, ok := capsByKey[key]
 		if !ok {
 			caps = agentHarnessCapabilities(&agents[i].Agent, resolved)

@@ -31,11 +31,11 @@ func TestDockerCheckCapabilities(t *testing.T) {
 		agents := make([]AgentWithCapabilities, 2)
 		for i := range agents {
 			agents[i].ResolvedHarness = "pi"
-			agents[i].Agent.AppliedConfig = &store.AgentAppliedConfig{HarnessConfig: "pi", DockerCheck: (i == 0) == first}
+			agents[i].AppliedConfig = &store.AgentAppliedConfig{HarnessConfig: "pi", DockerCheck: (i == 0) == first}
 		}
 		setAgentListCapabilities(agents)
 		for _, a := range agents {
-			if (a.HarnessCapabilities.Resume.Support == api.SupportNo) != a.Agent.IsDockerCheck() {
+			if (a.HarnessCapabilities.Resume.Support == api.SupportNo) != a.IsDockerCheck() {
 				t.Fatal("single-use status crossed the list capability cache")
 			}
 		}

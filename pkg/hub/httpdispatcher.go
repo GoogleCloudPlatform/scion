@@ -1097,7 +1097,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	// Use the authenticated broker transport and the ordinary run journal.
 	if ac := agent.AppliedConfig; ac != nil && ac.DockerCheck {
 		if !validDockerCheckLaunch(ac) || len(req.SharedDirs)+len(req.HomeFiles) > 0 {
-			return nil, errors.New("Docker checks require readonly access without workspace, metadata or additional files")
+			return nil, errors.New("restricted Docker checks require readonly access without workspace, metadata or additional files")
 		}
 		req.Config = &RemoteAgentConfig{
 			DockerCheck: true, AgentRole: ac.AgentRole, Profile: ac.Profile, Image: ac.Image,
@@ -2753,7 +2753,7 @@ func (d *HTTPAgentDispatcher) dispatchProvision(ctx context.Context, agent *stor
 
 func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.Context, agent *store.Agent, callerName string, reprovision bool, expectNFSWorkspace, moveReincarnationID, workspaceSource string, reset ReprovisionOptions) (err error) {
 	if agent.IsDockerCheck() {
-		return errors.New("Docker checks cannot be provisioned separately")
+		return errors.New("restricted Docker checks cannot be provisioned separately")
 	}
 	// sent is set at the send boundary below. Every error returned once it
 	// is set is marked errProvisionSent (provisionSent), except a deferred
@@ -3046,7 +3046,7 @@ func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.C
 	return nil
 }
 
-var errDockerCheckEnv = errors.New("Docker checks do not support environment gathering or submission")
+var errDockerCheckEnv = errors.New("environment gathering and submission are disabled for Docker checks")
 
 // DispatchAgentCreateWithGather creates an agent with env-gather support.
 // If the broker returns 202 with env requirements, it returns the requirements
@@ -5616,7 +5616,7 @@ func (d *HTTPAgentDispatcher) SetAttachmentIssuer(i AttachmentIssuer) {
 // DispatchAgentMessage sends a message to an agent on the runtime broker.
 func (d *HTTPAgentDispatcher) DispatchAgentMessage(ctx context.Context, agent *store.Agent, message string, interrupt bool, structuredMsg *messages.StructuredMessage) error {
 	if agent.IsDockerCheck() {
-		return errors.New("Docker checks do not accept messages")
+		return errors.New("cannot send messages to Docker checks")
 	}
 	if err := requireRuntimeBrokerAssigned(agent); err != nil {
 		return err
@@ -5948,7 +5948,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentLogs(ctx context.Context, agent *stor
 // DispatchAgentExec executes a command in an agent on the runtime broker.
 func (d *HTTPAgentDispatcher) DispatchAgentExec(ctx context.Context, agent *store.Agent, command []string, timeout int) (string, int, error) {
 	if agent.IsDockerCheck() {
-		return "", 0, errors.New("Docker checks do not support exec")
+		return "", 0, errors.New("exec is disabled for Docker checks")
 	}
 	if err := requireRuntimeBrokerAssigned(agent); err != nil {
 		return "", 0, err

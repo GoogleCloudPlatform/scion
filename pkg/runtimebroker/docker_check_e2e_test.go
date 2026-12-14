@@ -44,12 +44,18 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/google/uuid"
 	"github.com/knadh/koanf/v2"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // The Hub, broker, manager and runtime use their production request paths.
 // The only container engine available to either server is a local fixture.
 func TestDockerCheckHTTP(t *testing.T) {
+	t.Run("managed", func(t *testing.T) { testDockerCheckHTTP(t, false) })
+	t.Run("linked", func(t *testing.T) { testDockerCheckHTTP(t, true) })
+}
+
+func testDockerCheckHTTP(t *testing.T, linked bool) {
 	testutil.ScrubHubEnv(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -151,7 +157,16 @@ profiles:
 		Labels: map[string]string{store.LabelWorkspaceMode: string(store.SharingModeEmptyPerAgent)}}
 	p.Annotations = map[string]string{"scion.io/default-template": "unavailable"}
 	require.NoError(t, st.CreateProject(ctx, p))
-	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{ProjectID: p.ID, BrokerID: br.ID, BrokerName: br.Name, Status: store.BrokerStatusOnline}))
+	provider := &store.ProjectProvider{ProjectID: p.ID, BrokerID: br.ID, BrokerName: br.Name, Status: store.BrokerStatusOnline}
+	projectDir, ok := config.ConfinedProjectConfigRoot(p.Slug, p.ID)
+	require.True(t, ok)
+	if linked {
+		projectDir = filepath.Join(dir, "linked")
+		provider.LocalPath = projectDir
+		require.NoError(t, os.MkdirAll(filepath.Join(projectDir, ".scion"), 0700))
+	}
+	markers := filepath.Join(projectDir, ".scion", "launch-markers")
+	require.NoError(t, st.AddProjectProvider(ctx, provider))
 	require.NoError(t, st.CreateHarnessConfig(ctx, hc))
 	srv.SetEmbeddedBrokerID(br.ID)
 	disp := hub.NewHTTPAgentDispatcher(st, false, nil)
@@ -172,12 +187,17 @@ profiles:
 		require.Equal(t, want, rec.Code, "%s %s", method, route)
 		return rec.Body.Bytes()
 	}
-	create := func(name string, want int) *store.Agent {
+	launch := func(name string, want int) {
 		t.Helper()
 		body := do(http.MethodPost, "projects/"+p.ID+"/agents", hub.CreateAgentRequest{Name: name, DockerCheck: true,
 			Profile: "checks", RuntimeBrokerID: br.ID, HarnessConfig: "check", AgentRole: "readonly", MessageMode: "owner",
 			Config: &api.ScionConfig{Image: image, MaxDuration: "2m"}}, want)
 		require.NotContains(t, string(body), id)
+		assert.NoDirExists(t, markers)
+	}
+	create := func(name string, want int) *store.Agent {
+		t.Helper()
+		launch(name, want)
 		a, err := st.GetAgentBySlug(ctx, p.ID, name)
 		require.NoError(t, err)
 		return a
@@ -255,6 +275,19 @@ profiles:
 	}
 	do(http.MethodDelete, path, nil, http.StatusNoContent)
 	require.NoFileExists(t, filepath.Join(dir, "state"))
+	// A check has no project files to clean up, even if Docker refuses
+	// to create its container and a previous owner's files share its name.
+	keep := filepath.Join(projectDir, ".scion", "agents", "failed", "keep")
+	require.NoError(t, os.MkdirAll(filepath.Dir(keep), 0700))
+	require.NoError(t, os.WriteFile(keep, []byte("previous"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "refuse"), nil, 0600))
+	launch("failed", http.StatusBadGateway)
+	require.FileExists(t, filepath.Join(dir, "refused"))
+	data, err := os.ReadFile(keep)
+	require.NoError(t, err)
+	require.Equal(t, "previous", string(data))
+	require.NoError(t, os.Remove(filepath.Join(dir, "refuse")))
+
 	wrongRun.Store(true)
 	pending := create("unconfirmed", http.StatusGatewayTimeout)
 	require.Nil(t, pending.EffectiveConfig)
@@ -270,7 +303,7 @@ profiles:
 		require.NoError(t, err)
 		require.Equal(t, pending.RunID, after.RunID)
 		require.Equal(t, pending.StartClaimID, after.StartClaimID)
-		require.Equal(t, int32(2), creates.Load(), "environment submission reached the broker")
+		require.Equal(t, int32(3), creates.Load(), "environment submission reached the broker")
 		require.Nil(t, after.EffectiveConfig)
 		require.FileExists(t, filepath.Join(dir, "state"))
 	}
@@ -284,6 +317,7 @@ printf '%s\n' "$1" >> calls
 case "$1" in
   create)
     test ! -e state
+    if test -f refuse; then : > refused; exit 1; fi
     shift
     : > labels
     while test "$#" -gt 1; do

@@ -1857,9 +1857,9 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	// The registration lets a delete or stop of the agent on this broker
 	// cancel the create, instead of it running on (for example, blocked in
 	// skill resolution) and failing minutes later. Synchronous creates
-	// (including ProvisionOnly and Reprovision) take the name's launch marker
-	// further down (takeName), superseding any earlier marker on shared
-	// storage; an async create hands the registration over to its launch
+	// that provision files take the name's launch marker further down
+	// (takeName), superseding any earlier marker on shared storage.
+	// An async create hands the registration over to its launch
 	// (beginAsyncLaunch).
 	// A create, ProvisionOnly included, is refused while a purge of the
 	// agent's retained files runs here (ptone/scion#4744), and registered
@@ -2088,8 +2088,9 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Every synchronous create (full start, ProvisionOnly, and Reprovision)
-	// takes the name's launch marker before provisioning anything, as an async
+	// Docker checks participate in cancellation and supersession but never
+	// provision project files or own a launch marker. Other synchronous
+	// creates take the name's marker before provisioning anything, as an async
 	// launch does (runLaunch). This runs after the GCS workspace download
 	// above, so that download's own path validation is still the first thing
 	// to touch the project directory. On a full start the marker lets failure
@@ -2097,7 +2098,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	// by that name; on ProvisionOnly/Reprovision it supersedes any earlier
 	// start's marker on shared storage so a stale failure cannot remove the
 	// newly provisioned files (ptone/scion#2632).
-	if ss != nil {
+	if ss != nil && !isCheck {
 		ownedAbandon.markWriting()
 		if err := ss.takeName(opts); err != nil {
 			s.agentLifecycleLog.Warn("Agent create failed before start",
@@ -2107,11 +2108,13 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			RuntimeError(w, runtimeOpError(opCreateAgent, err).Error())
 			return
 		}
+	}
+	if ss != nil {
 		// Last check before provisioning or start: for a full start, from
 		// bind on the request ending no longer ends the create, so a create
 		// whose caller has already gone (or that a stop, delete or newer
 		// start reached) since the check after buildStartContext must not
-		// proceed. finish removes the marker takeName wrote.
+		// proceed. finish removes any marker takeName wrote.
 		if testHookSyncCreateBeforeBind != nil {
 			testHookSyncCreateBeforeBind(req)
 		}
@@ -2396,14 +2399,14 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		// its start was blocked and the name was reused); its files must
 		// survive this start's failure. ownsName is a fresh read of the
 		// name's marker, taken right before the removal. Subject to that
-		// guard, this covers every Start failure, including a skill
+		// guard, this covers every provisioning failure, including a skill
 		// resolution failure above (#2546). It covers broker files only,
 		// not the hub's agent record.
 		// The files must also still be this run's (ptone/scion#2675): a
 		// newer run recorded in the host state file owns them otherwise,
 		// and an owner that cannot be determined keeps them
 		// (ptone/scion#4771).
-		if opts.ProjectPath != "" {
+		if !isCheck && opts.ProjectPath != "" {
 			// The ownership checks and the removal run under the
 			// process-wide workspace lock on the agent's files.
 			func() {
@@ -2998,7 +3001,7 @@ func (s *Server) hydrateHarnessConfig(ctx context.Context, cfg *CreateAgentConfi
 				return "", wrapResourceMetaErr(metaErr, "harness-config")
 			}
 			if cfg.DockerCheck && (currentHC == nil || currentHC.ID != cfg.HarnessConfigID || currentHC.ContentHash != cfg.HarnessConfigHash) {
-				return "", errors.New("Docker check requires pinned harness-config metadata")
+				return "", errors.New("a Docker check requires pinned harness-config metadata")
 			}
 			if currentHC != nil && currentHC.ContentHash != cfg.HarnessConfigHash {
 				s.agentLifecycleLog.Info("harness-config content hash changed since dispatch; using current version",

@@ -28,7 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
-var errDockerCheckProfile = errors.New("Docker check profiles require a restricted launch through the workstation Hub")
+var errDockerCheckProfile = errors.New("use the workstation Hub to launch a restricted Docker check profile")
 
 // Project settings can select a profile but cannot reserve or release a
 // check name. Compare both views even when launching an existing home.
@@ -86,12 +86,12 @@ func (m *AgentManager) startDockerCheck(ctx context.Context, opts api.StartOptio
 	// template pipeline can consult project defaults and fetch remote files.
 	settings, _, err := config.LoadGlobalSettingsWithOverlayFor(ctx)
 	if err != nil || settings == nil {
-		return nil, errors.New("Docker check operator settings unavailable")
+		return nil, errors.New("cannot load operator settings for the Docker check")
 	}
 	profile := opts.Profile
 	p := settings.Profiles[profile]
 	if p.DockerCheck == nil || p.DockerCheck.ImageID != opts.Image || p.DockerCheck.HarnessConfigHash != check.HarnessConfigHash || p.DefaultHarnessConfig != opts.HarnessConfig {
-		return nil, errors.New("Docker check profile changed during resolution")
+		return nil, errors.New("the Docker check profile changed during resolution")
 	}
 	hc, revision, err := config.LoadDockerCheckHarness(opts.HarnessConfigPath, check.HarnessConfigHash)
 	if err != nil || !dockerCheckHarness(hc.Config, opts.Image) {
@@ -104,7 +104,7 @@ func (m *AgentManager) startDockerCheck(ctx context.Context, opts api.StartOptio
 	clamped := clampDockerCheckDuration(&c, api.HubAgentDefaultsFromContext(ctx))
 	d, err := c.ParseMaxDuration()
 	if err != nil || d < time.Second {
-		return nil, errors.New("Docker check requires max_duration of at least one second")
+		return nil, errors.New("a Docker check requires max_duration of at least one second")
 	}
 	deadline := time.Now().UTC().Add(d)
 	slug := api.Slugify(opts.Name)
@@ -129,7 +129,7 @@ func (m *AgentManager) startDockerCheck(ctx context.Context, opts api.StartOptio
 		return nil, err
 	}
 	if cfg.Image != opts.Image {
-		return nil, errors.New("Docker check must use the pinned image")
+		return nil, errors.New("a Docker check must use the pinned image")
 	}
 	id, err := docker.RunDockerCheck(ctx, cfg)
 	if err != nil {

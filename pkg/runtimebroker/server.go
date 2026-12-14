@@ -3127,7 +3127,7 @@ func (s *Server) LookupAgent(ctx context.Context, slug, projectID string) (*Agen
 	}
 
 	if scionrt.IncludesDockerCheck(agents) {
-		return nil, errors.New("Docker checks do not support terminal attachment")
+		return nil, errors.New("terminal attachment is disabled for Docker checks")
 	}
 	ag, err := uniqueAgentEntry(slug, agents)
 	if err != nil {

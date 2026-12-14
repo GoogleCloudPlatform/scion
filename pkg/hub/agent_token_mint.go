@@ -266,7 +266,7 @@ func (s *Server) SignAgentToken(grant AgentTokenGrant, runID string) (string, *s
 	return tokenService.SignAgentToken(grant, runID)
 }
 
-var errDockerCheckCredentials = errors.New("Docker checks cannot receive credentials")
+var errDockerCheckCredentials = errors.New("cannot issue credentials to Docker checks")
 
 // authorizeAgentTokenAt calls gen.AuthorizeAgentToken for the named site.
 // On error it writes the agent_token_issue_denied audit record synchronously

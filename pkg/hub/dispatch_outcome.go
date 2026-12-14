@@ -31,7 +31,7 @@ var errBrokerConnectionLost = errors.New("broker connection lost")
 
 // An inconsistent successful reply may still have left a live container.
 // Retain the original run for reconciliation, just as on a lost response.
-var errDockerCheckUnconfirmed = errors.New("Docker check launch identity unconfirmed")
+var errDockerCheckUnconfirmed = errors.New("unconfirmed Docker check launch identity")
 
 // brokerTransportError is a transport error with a fixed text, the text the
 // transport always returned, that also matches its sentinel (errors.Is), so

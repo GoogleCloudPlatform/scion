@@ -97,7 +97,7 @@ func fixedImageRegistry(registry string) imageRegistryResolver {
 // that profile and the target broker.
 func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Agent, project *store.Project, resolveRegistry imageRegistryResolver, resolveTag imageTagResolver, patch *reincarnatePatch, targetBroker *store.RuntimeBroker) (*store.AgentAppliedConfig, []string, error) {
 	if agent.IsDockerCheck() {
-		return nil, nil, fmt.Errorf("Docker checks cannot be rebuilt")
+		return nil, nil, fmt.Errorf("restricted Docker checks cannot be rebuilt")
 	}
 	old := agent.AppliedConfig
 	if old == nil {
