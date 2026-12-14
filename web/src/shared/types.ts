@@ -1218,6 +1218,17 @@ export interface AgentAuthority {
 export type AgentSuspendPolicy = 'auto' | 'never';
 
 /**
+ * Build provenance and capability tokens reported by an agent container's
+ * sciontool on initial startup (ptone/scion#6858).
+ */
+export interface AgentReportedRuntime {
+  imageVersion?: string;
+  imageRevision?: string;
+  sciontoolVersion?: string;
+  capabilities?: string[];
+}
+
+/**
  * Agent information from the Hub API
  */
 export interface Agent {
@@ -1316,6 +1327,11 @@ export interface Agent {
   connectionState?: string;
   // Most recent completed reincarnation timestamp (single-agent GET and full-view list responses).
   lastReincarnatedAt?: string;
+
+  // Startup provenance & non-fatal warnings reported for the active run (ptone/scion#6858)
+  reportedRuntime?: AgentReportedRuntime;
+  reportedImageDigest?: string;
+  startupWarnings?: string[];
 
   // Cloud Logging capability (from hub)
   cloudLogging?: boolean;

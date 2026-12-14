@@ -223,6 +223,23 @@ describe('scion-health-attention', () => {
     expect(li.querySelector('a')?.getAttribute('href')).toBe('/brokers/b%203');
   });
 
+  it('renders an agent_image_version_mismatch item as a warning linked to the agent (ptone/scion#6858)', async () => {
+    const root = await mount([
+      {
+        severity: 'warning',
+        kind: 'agent_image_version_mismatch',
+        subject: { type: 'agent', id: 'ag-skew-1', name: 'worker-1', project_id: 'p-ops' },
+        message: 'Agent ops / worker-1 runs image v0.11.0 (expected hub v0.12.0)',
+      },
+    ]);
+    const li = root.querySelector('li[data-kind="agent_image_version_mismatch"]')!;
+    expect(li.className).toBe('sev-warning');
+    expect(li.textContent).toContain(
+      'Agent ops / worker-1 runs image v0.11.0 (expected hub v0.12.0)'
+    );
+    expect(li.querySelector('a')?.getAttribute('href')).toBe('/agents/ag-skew-1');
+  });
+
   it('shows Nothing needs attention for an empty list', async () => {
     const root = await mount([]);
     expect(root.querySelector('ul')).toBeNull();

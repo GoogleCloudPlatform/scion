@@ -71,6 +71,11 @@ type HealthSummary struct {
 	// delivery failures the caller may read; nil when the hub could not list
 	// them or predates readiness streak reporting.
 	ReadinessStreaks *HealthSummaryReadinessStreaks `json:"readiness_streaks"`
+	// AgentVersionSkew lists active running agents whose reported image or
+	// sciontool build mismatches the hub or broker version when
+	// hub.agent_version_skew_visibility is enabled; nil when the experiment
+	// is off or the hub predates version-skew visibility.
+	AgentVersionSkew *HealthSummaryAgentVersionSkew `json:"agent_version_skew,omitempty"`
 
 	// Raw is the response body exactly as the hub sent it, so callers can
 	// pass the summary through without dropping fields this client does
@@ -99,6 +104,11 @@ const HealthAttentionIntegrationVersionIncompatible = "integration_version_incom
 // running agent with repeated consecutive not_ready delivery failures.
 // It mirrors hub.HealthAttentionAgentReadiness.
 const HealthAttentionAgentReadiness = "agent_readiness"
+
+// HealthAttentionAgentImageSkew is the attention item kind for an active
+// running agent whose reported image or sciontool build differs from the
+// expected hub or broker build. It mirrors hub.HealthAttentionAgentImageSkew.
+const HealthAttentionAgentImageSkew = "agent_image_version_mismatch"
 
 // HealthAttentionItem is one entry of the "Needs attention" list.
 type HealthAttentionItem struct {
@@ -474,6 +484,34 @@ type HealthReadinessStreak struct {
 	FirstFailureAt *time.Time `json:"first_failure_at"`
 	LastFailureAt  *time.Time `json:"last_failure_at"`
 	Remedy         string     `json:"remedy"`
+}
+
+// HealthSummaryAgentVersionSkew is the caller-scoped agent version skew
+// section of the health summary: active running agents whose reported image
+// or sciontool build differs from the expected hub or broker build.
+type HealthSummaryAgentVersionSkew struct {
+	Unavailable bool                     `json:"unavailable,omitempty"`
+	Items       []HealthAgentVersionSkew `json:"items"`
+	Total       int                      `json:"total"`
+	Truncated   bool                     `json:"truncated"`
+	ScanLimited bool                     `json:"scan_limited"`
+}
+
+// HealthAgentVersionSkew is one active running agent whose reported runtime
+// build differs from the expected build.
+type HealthAgentVersionSkew struct {
+	AgentID          string   `json:"agent_id"`
+	AgentName        string   `json:"agent_name"`
+	AgentSlug        string   `json:"agent_slug"`
+	ProjectID        string   `json:"project_id"`
+	ProjectSlug      string   `json:"project_slug"`
+	BrokerID         string   `json:"broker_id,omitempty"`
+	ExpectedVersion  string   `json:"expected_version"`
+	ExpectedSource   string   `json:"expected_source"`
+	ImageVersion     string   `json:"image_version,omitempty"`
+	ImageRevision    string   `json:"image_revision,omitempty"`
+	SciontoolVersion string   `json:"sciontool_version,omitempty"`
+	MismatchedFields []string `json:"mismatched_fields"`
 }
 
 // HealthSummary fetches GET /api/v1/admin/health/summary. A 403 (caller

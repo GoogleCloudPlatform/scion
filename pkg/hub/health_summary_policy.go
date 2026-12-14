@@ -22,6 +22,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -92,6 +93,12 @@ const HealthAttentionIntegrationVersionIncompatible = "integration_version_incom
 // running agent with repeated consecutive not_ready delivery failures
 // (ptone/scion#11451). Mirrored as hubclient.HealthAttentionAgentReadiness.
 const HealthAttentionAgentReadiness = "agent_readiness"
+
+// HealthAttentionAgentImageSkew is the attention item kind for an active
+// running agent whose reported image or sciontool build differs from the
+// expected hub or broker build (ptone/scion#6858). Mirrored as
+// hubclient.HealthAttentionAgentImageSkew.
+const HealthAttentionAgentImageSkew = "agent_image_version_mismatch"
 
 // Attention subject types.
 const (
@@ -345,6 +352,7 @@ func deriveHealthSummaryStatus(resp *HealthSummaryResponse) (string, []HealthAtt
 	}
 
 	items = append(items, readinessStreakAttention(resp.ReadinessStreaks)...)
+	items = append(items, agentVersionSkewAttention(resp.AgentVersionSkew)...)
 	items = append(items, scheduleAttention(resp.Schedules)...)
 	items = append(items, triggerAttention(resp.Triggers)...)
 
@@ -572,4 +580,100 @@ func pluralCount(n int, one, many string) string {
 		return "1 " + one
 	}
 	return strconv.Itoa(n) + " " + many
+}
+
+// agentVersionSkewAttention returns warning attention items for running agents
+// whose reported image or sciontool build differs from the expected hub or
+// broker build when hub.agent_version_skew_visibility is enabled (sec != nil).
+// The section is caller-scoped and warning-only: it never degrades overall
+// health status.
+func agentVersionSkewAttention(sec *HealthSummaryAgentVersionSkew) []HealthAttentionItem {
+	if sec == nil {
+		return nil
+	}
+	if sec.Unavailable {
+		return []HealthAttentionItem{{
+			Severity: HealthAttentionWarning,
+			Kind:     HealthAttentionAgentImageSkew,
+			Subject:  HealthAttentionSubject{Type: HealthSubjectAgents},
+			Message:  "Agent version skew data not available",
+		}}
+	}
+	out := make([]HealthAttentionItem, 0, len(sec.Items)+1)
+	for _, it := range sec.Items {
+		label := it.AgentSlug
+		if label == "" {
+			label = it.AgentName
+		}
+		if label == "" {
+			label = it.AgentID
+		}
+		if it.ProjectSlug != "" {
+			label = it.ProjectSlug + " / " + label
+		}
+		expectedSource := it.ExpectedSource
+		if expectedSource == "" {
+			expectedSource = versionskew.ExpectedSourceHub
+		}
+		reported := formatAgentSkewReported(it)
+		msg := fmt.Sprintf("Agent %s runs %s (expected %s %s)", label, reported, expectedSource, it.ExpectedVersion)
+		out = append(out, HealthAttentionItem{
+			Severity: HealthAttentionWarning,
+			Kind:     HealthAttentionAgentImageSkew,
+			Subject: HealthAttentionSubject{
+				Type:      HealthSubjectAgent,
+				ID:        it.AgentID,
+				Name:      it.AgentName,
+				ProjectID: it.ProjectID,
+			},
+			Message: msg,
+		})
+	}
+	more := sec.Total - len(sec.Items)
+	msg := ""
+	switch {
+	case more > 0 && sec.ScanLimited:
+		msg = "At least " + pluralCount(more, "more agent has", "more agents have") + " an image or sciontool version mismatch"
+	case more > 0:
+		msg = pluralCount(more, "more agent has", "more agents have") + " an image or sciontool version mismatch"
+	case sec.ScanLimited:
+		msg = "More agents may have an image or sciontool version mismatch"
+	}
+	if msg != "" {
+		out = append(out, HealthAttentionItem{
+			Severity: HealthAttentionWarning,
+			Kind:     HealthAttentionAgentImageSkew,
+			Subject:  HealthAttentionSubject{Type: HealthSubjectAgents},
+			Message:  msg,
+		})
+	}
+	return out
+}
+
+func formatAgentSkewReported(it HealthAgentVersionSkew) string {
+	parts := make([]string, 0, len(it.MismatchedFields))
+	for _, field := range it.MismatchedFields {
+		switch field {
+		case versionskew.MismatchFieldImageVersion:
+			if it.ImageVersion != "" {
+				parts = append(parts, "image "+it.ImageVersion)
+			}
+		case versionskew.MismatchFieldImageRevision:
+			if it.ImageRevision != "" {
+				rev := it.ImageRevision
+				if len(rev) > 8 {
+					rev = rev[:8]
+				}
+				parts = append(parts, "image revision "+rev)
+			}
+		case versionskew.MismatchFieldSciontoolVersion:
+			if it.SciontoolVersion != "" {
+				parts = append(parts, "sciontool "+it.SciontoolVersion)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "a mismatched build"
+	}
+	return strings.Join(parts, ", ")
 }
