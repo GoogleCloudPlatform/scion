@@ -134,11 +134,51 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end }}
 
-{{/* Non-root securityContext shared by pod and containers. */}}
+{{/* Non-root securityContext shared by pod and containers.
+     runAsUser is omitted when null/unset so kubelet evaluates runAsNonRoot: true
+     against the container image's USER directive instead of overriding USER root. */}}
 {{- define "scion-relay.nonRootSecurityContext" -}}
+{{- $sc := .Values.securityContext | default (dict) }}
+{{- $rawUid := get $sc "runAsUser" }}
+{{- $hasUid := and (hasKey $sc "runAsUser") (not (kindIs "invalid" $rawUid)) }}
+{{- $uid := 0 }}
+{{- if $hasUid }}
+{{- $uidIsNum := or (kindIs "int" $rawUid) (kindIs "int64" $rawUid) (kindIs "uint" $rawUid) (kindIs "uint64" $rawUid) (kindIs "float64" $rawUid) }}
+{{- if not $uidIsNum }}
+{{- fail (printf "securityContext.runAsUser must be a positive integer (>= 1) or null, got %s." (include "scion-relay.diagValue" $rawUid)) }}
+{{- end }}
+{{- if ne (float64 (int $rawUid)) (float64 $rawUid) }}
+{{- fail (printf "securityContext.runAsUser must be a positive integer (>= 1) or null, got %s." (include "scion-relay.diagValue" $rawUid)) }}
+{{- end }}
+{{- $uid = int $rawUid }}
+{{- if eq $uid 0 }}
+{{- fail "securityContext.runAsUser may not be 0: the relay always runs with runAsNonRoot, so uid 0 would fail pod admission rather than grant root." }}
+{{- end }}
+{{- if lt $uid 0 }}
+{{- fail (printf "securityContext.runAsUser must be a positive integer (>= 1), got %d." $uid) }}
+{{- end }}
+{{- end }}
+{{- $rawGid := get $sc "runAsGroup" }}
+{{- $gidPresent := and (hasKey $sc "runAsGroup") (not (kindIs "invalid" $rawGid)) }}
+{{- $gidIsNum := and $gidPresent (or (kindIs "int" $rawGid) (kindIs "int64" $rawGid) (kindIs "uint" $rawGid) (kindIs "uint64" $rawGid) (kindIs "float64" $rawGid)) }}
+{{- if not $gidIsNum }}
+{{- fail (printf "securityContext.runAsGroup must be a positive integer (>= 1), got %s." (include "scion-relay.diagValue" $rawGid)) }}
+{{- end }}
+{{- if ne (float64 (int $rawGid)) (float64 $rawGid) }}
+{{- fail (printf "securityContext.runAsGroup must be a positive integer (>= 1), got %s." (include "scion-relay.diagValue" $rawGid)) }}
+{{- end }}
+{{- $gid := int $rawGid }}
+{{- if eq $gid 0 }}
+{{- fail "securityContext.runAsGroup may not be 0: the relay always runs non-root." }}
+{{- end }}
+{{- if lt $gid 0 }}
+{{- fail (printf "securityContext.runAsGroup must be a positive integer (>= 1), got %d." $gid) }}
+{{- end -}}
 runAsNonRoot: true
-runAsUser: {{ int .Values.securityContext.runAsUser }}
-runAsGroup: {{ int .Values.securityContext.runAsGroup }}
+{{- if $hasUid }}
+runAsUser: {{ $uid }}
+{{- end }}
+runAsGroup: {{ $gid }}
 {{- end }}
 
 {{/* Relay container image reference (digest takes precedence over tag). */}}

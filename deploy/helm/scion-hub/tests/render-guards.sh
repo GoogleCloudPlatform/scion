@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=376   # 366 (prior) + 10 (Secret Manager CSI mode render + guards).
+EXPECTED_TOTAL=384   # 380 (prior) + 4 (helper-layer bool/negative/string runAsUser & NFS secret-settings runAsUser=0 guards).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -135,6 +135,31 @@ reject() {
        echo "        want: ${want}"
        echo "        got:  $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
        failed=$((failed + 1)) ;;
+  esac
+}
+
+# reject_re <label> <extended regex the message MUST match> <helm args...>
+reject_re() {
+  local label="$1" want="$2"; shift 2
+  executed=$((executed + 1))
+  local out
+  if out="$(render "$@")"; then
+    echo "FAIL  rendered but must reject: ${label}"; failed=$((failed + 1)); return
+  fi
+  case "$out" in
+    *'%!'*)
+       echo "FAIL  ${label}: the refusal message could not render its own value (%!)"
+       echo "        got:  $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+       failed=$((failed + 1)) ;;
+    *)
+       if printf '%s' "$out" | grep -qiE "$want"; then
+         echo "ok    rejected: ${label}"
+       else
+         echo "FAIL  ${label}: rejected with the WRONG message"
+         echo "        want regex: ${want}"
+         echo "        got:  $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+         failed=$((failed + 1))
+       fi ;;
   esac
 }
 
@@ -634,12 +659,59 @@ echo "== two-layer guards: ONE CASE PER LAYER =="
 # the helper stands alone. Asserting only the outcome would let either layer be
 # deleted with the row still green - which is how a real two-layer guard once got
 # "corrected" into a schema-only one here.
-reject "runAsUser 0, schema layer"   "greater than or equal to 1" --set hub.securityContext.runAsUser=0
-reject "runAsGroup 0, schema layer"  "greater than or equal to 1" --set hub.securityContext.runAsGroup=0
+reject_re "runAsUser 0, schema layer"   "greater than or equal to 1|must be >= 1|minimum: got 0" --set hub.securityContext.runAsUser=0
+reject_re "runAsGroup 0, schema layer"  "greater than or equal to 1|must be >= 1|minimum: got 0" --set hub.securityContext.runAsGroup=0
 reject "runAsUser 0, helper layer"   "runAsUser may not be 0"     --skip-schema-validation --set hub.securityContext.runAsUser=0
 reject "runAsGroup 0, helper layer"  "runAsGroup may not be 0"    --skip-schema-validation --set hub.securityContext.runAsGroup=0
+reject "runAsUser true, helper layer" "must be a positive integer" --skip-schema-validation --set hub.securityContext.runAsUser=true
+reject "runAsUser -1, helper layer"   "must be a positive integer" --skip-schema-validation --set hub.securityContext.runAsUser=-1
+reject "runAsUser abc, helper layer"  "must be a positive integer" --skip-schema-validation --set hub.securityContext.runAsUser=abc
 reject "image.repository empty, schema layer" "String length must be greater than or equal to 1" --set image.repository=""
 reject "image.repository empty, helper layer" "image.repository is required" --skip-schema-validation --set image.repository=""
+
+# Default render MUST omit runAsUser so kubelet evaluates runAsNonRoot: true
+# against the container image's USER metadata (rejecting USER root images
+# instead of silently overriding them to uid 1000).
+executed=$((executed + 1))
+_sc_def="$(render)"
+if printf '%s\n' "$_sc_def" | grep -qE '^kind: Deployment$' \
+  && [[ $(printf '%s\n' "$_sc_def" | grep -cE '^[[:space:]]+runAsNonRoot: true$') -eq 2 ]] \
+  && [[ $(printf '%s\n' "$_sc_def" | grep -cE '^[[:space:]]+runAsGroup: 1000$') -eq 2 ]] \
+  && ! printf '%s\n' "$_sc_def" | grep -qE '^[[:space:]]+runAsUser:'; then
+  echo "ok    default securityContext sets runAsNonRoot: true and runAsGroup: 1000 and omits runAsUser"
+else
+  echo "FAIL  default securityContext must set runAsNonRoot: true and runAsGroup: 1000 twice and omit runAsUser"
+  failed=$((failed + 1))
+fi
+unset _sc_def
+
+# Explicit null deletes the key in Helm; schema and template must both accept it
+# and omit runAsUser from the rendered Deployment.
+executed=$((executed + 1))
+_sc_null="$(render --set hub.securityContext.runAsUser=null)"
+if printf '%s\n' "$_sc_null" | grep -qE '^kind: Deployment$' \
+  && [[ $(printf '%s\n' "$_sc_null" | grep -cE '^[[:space:]]+runAsNonRoot: true$') -eq 2 ]] \
+  && ! printf '%s\n' "$_sc_null" | grep -qE '^[[:space:]]+runAsUser:'; then
+  echo "ok    explicit hub.securityContext.runAsUser=null passes schema and omits runAsUser"
+else
+  echo "FAIL  explicit hub.securityContext.runAsUser=null did not render without runAsUser"
+  failed=$((failed + 1))
+fi
+unset _sc_null
+
+# Explicit positive runAsUser renders on both pod and hub container securityContext.
+executed=$((executed + 1))
+_sc_uid="$(render --set hub.securityContext.runAsUser=2001)"
+if printf '%s\n' "$_sc_uid" | grep -qE '^kind: Deployment$' \
+  && [[ $(printf '%s\n' "$_sc_uid" | grep -cE '^[[:space:]]+runAsNonRoot: true$') -eq 2 ]] \
+  && [[ $(printf '%s\n' "$_sc_uid" | grep -cE '^[[:space:]]+runAsUser: 2001$') -eq 2 ]] \
+  && [[ $(printf '%s\n' "$_sc_uid" | grep -cE '^[[:space:]]+runAsGroup: 1000$') -eq 2 ]]; then
+  echo "ok    explicit hub.securityContext.runAsUser=2001 renders runAsUser: 2001 on pod and container"
+else
+  echo "FAIL  explicit hub.securityContext.runAsUser=2001 did not render runAsUser: 2001 twice"
+  failed=$((failed + 1))
+fi
+unset _sc_uid
 
 echo "== startup budget: A PRODUCT, WHICH NO PER-FIELD SCHEMA BOUND CAN EXPRESS =="
 # Every one of these rendered clean with the schema FULLY ACTIVE before the
@@ -1423,6 +1495,22 @@ reject "negative homesOptions.stopGraceSeconds (template guard)" "workspaceStora
 reject "homes: nfs with config.existingSecret" "workspaceStorage.nfs.homes" \
   --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned "${NFS[@]}" --set-string workspaceStorage.nfs.homes=nfs
 accept "the minimal enabled set" "${NFS[@]}"
+# With default hub.securityContext.runAsUser: null, server.project_storage.nfs.uid
+# must default to 1000 (matching hub-gke's USER 1000:1000), not int(nil)=0.
+executed=$((executed + 1))
+_nf_def="$(render "${NFS[@]}")"
+if printf '%s\n' "$_nf_def" | grep -qE '^kind: Deployment$' \
+  && printf '%s\n' "$_nf_def" | grep -qE '^          uid: 1000$' \
+  && printf '%s\n' "$_nf_def" | grep -qE '^          gid: 1000$' \
+  && ! printf '%s\n' "$_nf_def" | grep -qE '^[[:space:]]+runAsUser:'; then
+  echo "ok    NFS with default runAsUser: null renders settings uid: 1000 / gid: 1000 and omits pod runAsUser"
+else
+  echo "FAIL  NFS with default runAsUser: null must render settings uid: 1000 / gid: 1000 and omit pod runAsUser"
+  failed=$((failed + 1))
+fi
+unset _nf_def
+reject "NFS secret-settings rejects runAsUser=0 under --skip-schema-validation" "runAsUser may not be 0" \
+  --show-only templates/secret-settings.yaml --skip-schema-validation "${NFS[@]}" --set hub.securityContext.runAsUser=0
 accept "homes: nfs with pvName" "${NFS[@]}" --set-string workspaceStorage.nfs.homes=nfs
 
 # THE POSITIVE SHAPE, and the one assertion the runtime owner asked for: the hub

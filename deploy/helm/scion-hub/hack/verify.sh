@@ -2326,6 +2326,7 @@ declare -A PROBE_MUTATION=(
   [hub.extraEnv]='--set-string|hub.extraEnv[0].name=PROBE_ONE|--set-string|hub.extraEnv[0].value=x'
   [hub.home]='--set-string|hub.home=/probe/home'
   [hub.hubId]='--set-string|hub.hubId=probe-two'
+  [hub.securityContext.runAsUser]='--set|hub.securityContext.runAsUser=2001'
   [hub.tolerations]='--set-string|hub.tolerations[0].key=probe|--set-string|hub.tolerations[0].operator=Exists'
   [image.digest]='--set-string|image.digest=sha256:abababababababababababababababababababababababababababababababab'
   [image.pullPolicy]='--set-string|image.pullPolicy=Never'

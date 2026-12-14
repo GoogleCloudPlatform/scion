@@ -127,17 +127,17 @@ run "client_id_set_installs_the_hub" {
   assert {
     condition = (
       length(keys(output.chart_values.workspaceStorage.nfs)) == 7 &&
-      jsonencode(keys(output.chart_values.hub.securityContext)) == jsonencode(["runAsGroup", "runAsUser"])
+      jsonencode(keys(output.chart_values.hub.securityContext)) == jsonencode(["runAsGroup"])
     )
-    error_message = "workspaceStorage.nfs must carry exactly the seven chart keys, and hub.securityContext only runAsUser and runAsGroup."
+    error_message = "workspaceStorage.nfs must carry exactly the seven chart keys, and hub.securityContext must omit runAsUser by default (only runAsGroup)."
   }
 
   assert {
     condition = (
-      output.chart_values.hub.securityContext.runAsUser == 1000 &&
+      !contains(keys(output.chart_values.hub.securityContext), "runAsUser") &&
       output.chart_values.hub.securityContext.runAsGroup == 1000
     )
-    error_message = "hub.securityContext.runAsUser/runAsGroup must default to 1000."
+    error_message = "hub.securityContext must omit runAsUser by default (so kubelet enforces runAsNonRoot against image USER) and default runAsGroup to 1000."
   }
 
   assert {

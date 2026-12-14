@@ -164,14 +164,14 @@ variable "nfs" {
 }
 
 variable "hub_run_as_uid" {
-  description = "uid the hub process runs as (the chart's hub.securityContext.runAsUser, also rendered as the workspace share's uid). The NFS export must be owned by this uid, because the hub writes workspaces that agents later read. Single-source with agent-runtime-k8s's nfs_uid in the calling configuration."
+  description = "Optional explicit uid the hub process runs as (the chart's hub.securityContext.runAsUser, also rendered as the workspace share's uid). Defaults to null (omitted from hub.securityContext) so kubelet enforces runAsNonRoot against the hub-gke image's numeric USER 1000:1000 and rejects root images, while workspaceStorage.nfs defaults uid to 1000. Set a positive integer only when the NFS export requires a non-default uid. Single-source with agent-runtime-k8s's nfs_uid in the calling configuration."
   type        = number
-  default     = 1000
-  nullable    = false
+  default     = null
+  nullable    = true
 
   validation {
-    condition     = var.hub_run_as_uid > 0
-    error_message = "hub_run_as_uid must be greater than 0: the chart refuses root (hub.securityContext.runAsUser 0) because the hub always runs with runAsNonRoot."
+    condition     = var.hub_run_as_uid == null ? true : (var.hub_run_as_uid > 0 && floor(var.hub_run_as_uid) == var.hub_run_as_uid)
+    error_message = "hub_run_as_uid must be null or a positive integer (>= 1): the chart refuses root (hub.securityContext.runAsUser 0) because the hub always runs with runAsNonRoot."
   }
 }
 

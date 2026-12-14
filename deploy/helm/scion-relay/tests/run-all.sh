@@ -120,6 +120,42 @@ else
   fail "trusted_proxies: [] missing"
 fi
 
+# Non-root securityContext: omit runAsUser by default so kubelet enforces runAsNonRoot against image USER.
+if grep -q 'runAsNonRoot: true' "${TF_OUT}" \
+   && grep -q 'runAsGroup: 1000' "${TF_OUT}" \
+   && ! grep -q 'runAsUser:' "${TF_OUT}"; then
+  pass "default render sets runAsNonRoot: true and runAsGroup: 1000 and omits runAsUser"
+else
+  fail "default render must set runAsNonRoot: true and runAsGroup: 1000 and omit runAsUser"
+fi
+
+UID_OUT="${TMP_DIR}/render-explicit-uid.yaml"
+if helm template ci-uid "${CHART_DIR}" -f "${CHART_DIR}/ci/values-minimal.yaml" --set securityContext.runAsUser=2001 --namespace ci-test >"${UID_OUT}" \
+   && kubeconform -strict -summary "${UID_OUT}" \
+   && [[ $(grep -c 'runAsUser: 2001' "${UID_OUT}") -eq 3 ]]; then
+  pass "explicit securityContext.runAsUser=2001 renders on pod, proxy, and relay containers"
+else
+  fail "explicit securityContext.runAsUser=2001 did not render as expected"
+fi
+
+NULL_UID_OUT="${TMP_DIR}/render-null-uid.yaml"
+if helm template ci-null-uid "${CHART_DIR}" -f "${CHART_DIR}/ci/values-minimal.yaml" --set securityContext.runAsUser=null --namespace ci-test >"${NULL_UID_OUT}" \
+   && kubeconform -strict -summary "${NULL_UID_OUT}" \
+   && grep -q 'runAsNonRoot: true' "${NULL_UID_OUT}" \
+   && ! grep -q 'runAsUser:' "${NULL_UID_OUT}"; then
+  pass "explicit securityContext.runAsUser=null passes schema and omits runAsUser"
+else
+  fail "explicit securityContext.runAsUser=null did not pass schema or still rendered runAsUser"
+fi
+
+expect_fail "guard securityContext.runAsUser=0 (schema layer)" "greater than or equal to 1|must be >= 1|minimum: got 0" --set securityContext.runAsUser=0
+expect_fail "guard securityContext.runAsGroup=0 (schema layer)" "greater than or equal to 1|must be >= 1|minimum: got 0" --set securityContext.runAsGroup=0
+expect_fail "guard securityContext.runAsUser=0 (helper layer)" "runAsUser may not be 0" --skip-schema-validation --set securityContext.runAsUser=0
+expect_fail "guard securityContext.runAsGroup=0 (helper layer)" "runAsGroup may not be 0" --skip-schema-validation --set securityContext.runAsGroup=0
+expect_fail "guard securityContext.runAsUser=-1 (helper layer)" "must be a positive integer" --skip-schema-validation --set securityContext.runAsUser=-1
+expect_fail "guard securityContext.runAsUser=abc (helper layer)" "must be a positive integer" --skip-schema-validation --set securityContext.runAsUser=abc
+expect_fail "guard securityContext.runAsUser=true (helper layer)" "must be a positive integer" --skip-schema-validation --set securityContext.runAsUser=true
+
 if [[ $(grep -c 'defaultMode: 0440' "${TF_OUT}") -ge 2 ]]; then
   pass "relay-settings and relay-tls Secret volumes use defaultMode: 0440"
 else

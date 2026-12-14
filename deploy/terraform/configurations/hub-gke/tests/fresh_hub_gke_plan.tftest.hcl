@@ -295,10 +295,10 @@ run "fresh_gke_hub_plans_clean" {
     condition = (
       module.agent_runtime_k8s.nfs_owner.uid == 1000 &&
       module.agent_runtime_k8s.nfs_owner.gid == 1000 &&
-      output.chart_values.hub.securityContext.runAsUser == 1000 &&
+      !contains(keys(output.chart_values.hub.securityContext), "runAsUser") &&
       output.chart_values.hub.securityContext.runAsGroup == 1000
     )
-    error_message = "by default the export owner and the hub's runAsUser/runAsGroup must both be 1000:1000."
+    error_message = "by default the export owner must be 1000:1000, runAsUser must be omitted so kubelet enforces runAsNonRoot against image USER 1000:1000, and runAsGroup must be 1000."
   }
 
   # RBAC is owned by the chart, not agent-runtime-k8s.

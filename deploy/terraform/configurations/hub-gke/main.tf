@@ -342,7 +342,10 @@ module "hub_gke" {
 
   # The hub runs as the uid/gid agent_runtime_k8s chowns the export to, from
   # the same two variables, because the hub writes workspaces agents read.
-  hub_run_as_uid = var.nfs_uid
+  # When nfs_uid is the default 1000, omit hub_run_as_uid (null) so the chart
+  # omits runAsUser and kubelet enforces runAsNonRoot against hub-gke's
+  # USER 1000:1000 (workspaceStorage.nfs defaults uid to 1000 when null).
+  hub_run_as_uid = var.nfs_uid == 1000 ? null : var.nfs_uid
   hub_run_as_gid = var.nfs_gid
 
   hub_replica_count            = var.hub_replica_count

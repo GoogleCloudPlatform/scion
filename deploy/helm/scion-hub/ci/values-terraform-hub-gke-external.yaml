@@ -38,7 +38,6 @@ hub:
     - admin@example.com
   webPort: 8080
   securityContext:
-    runAsUser: 1000
     runAsGroup: 1000
   podAnnotations:
     scion.dev/db-password-rotation: "2026-10-06"

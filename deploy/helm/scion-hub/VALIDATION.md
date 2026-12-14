@@ -171,12 +171,17 @@ verified at authoring time.
 
 #### A root image fails pod admission
 
-The chart sets `runAsNonRoot: true` on the pod and on the hub container and
-exposes no value that can turn it off. The static half of that is verified: the
-field is a literal in the template, `hub.securityContext` rejects unknown
+The chart sets `runAsNonRoot: true` on the pod and on the hub container, omits
+`runAsUser` by default (`hub.securityContext.runAsUser: null`), and exposes no
+value that can turn `runAsNonRoot` off. Omitting `runAsUser` is required for
+kubelet to inspect the image's `USER` directive (an explicit non-zero
+`runAsUser` overrides `USER root` and bypasses admission rejection). The static
+half of that is verified: `runAsNonRoot: true` is a literal in the template,
+`runAsUser` is omitted by default, `hub.securityContext` rejects unknown
 properties so it cannot be reintroduced as an override, and `runAsUser: 0` fails
 the render. What could not be verified is the half that matters — that the
-kubelet actually refuses the pod.
+kubelet actually refuses the pod when `hub.securityContext.runAsUser` is left
+`null`.
 
 Point the chart at a root image on purpose, for example the published
 `scion-hub-dev` artifact, and install it.
@@ -191,8 +196,9 @@ running as root while looking healthy.
 
 Then run the same install with a hub image built from the root `Dockerfile` with
 `--target hub-gke` and confirm the pod schedules and `/readyz` returns 200.
-Confirm the files it creates on the workspace share are owned by
-`hub.securityContext.runAsUser` and `runAsGroup`, not by uid 0.
+Confirm the files it creates on the workspace share are owned by the hub's
+effective UID (`1000` from `hub-gke` when `hub.securityContext.runAsUser` is
+`null`, or the explicit `runAsUser`) and `runAsGroup`, not by uid 0.
 
 That positive direction is stated more precisely in the image and storage
 checks below, which were relocated separately. Run them as a pair with this one.
@@ -219,9 +225,10 @@ exist outside a cluster.
 
 - [ ] With the Filestore share mounted, make the hub write to it (start it, or
       `touch` a file under the mounted path as the hub's uid) and confirm
-      `ls -n` on the share shows the new files owned by the numeric
-      `hub.securityContext.runAsUser` / `runAsGroup` (rendered as the settings
-      `nfs.uid` / `nfs.gid`) -- not `0:0`, and not `root:root`.
+      `ls -n` on the share shows the new files owned by the numeric hub UID
+      (`1000` from `hub-gke` when `hub.securityContext.runAsUser` is `null`, or
+      the explicit `hub.securityContext.runAsUser`) / `runAsGroup` (rendered as
+      the settings `nfs.uid` / `nfs.gid`) -- not `0:0`, and not `root:root`.
 
 ### Configuration intake (`settings.yaml`)
 
@@ -549,14 +556,16 @@ whether migration raced the tunnel on the way there.
 Two properties of the rendered proxy container are asserted by the manifest and
 have never been observed in a running pod:
 
-- **The proxy runs as uid 1000, not 65532.** The upstream image declares
-  `USER 65532`, but this pod sets `runAsUser` at pod level from
-  `hub.securityContext.runAsUser`, and a pod-level `runAsUser` is inherited by
-  every container — it can be overridden, not unset. So the rendered spec puts
-  the proxy on the hub's uid. This is **expected** to be harmless: the proxy
-  writes nothing, opens no uid-owned files, and needs a socket and the metadata
-  server. It is **not verified**, and it is the sort of thing that is obvious in
-  hindsight either way.
+- **The proxy's runtime UID depends on `hub.securityContext.runAsUser`.** The
+  upstream image declares `USER 65532`. By default (`runAsUser: null`), the pod
+  omits `runAsUser`, so the proxy runs as its image's `USER 65532` (with primary
+  group `hub.securityContext.runAsGroup`, `1000` by default). When an operator
+  explicitly sets `hub.securityContext.runAsUser` (for example, `2001` to match
+  a custom workspace share), the pod-level `runAsUser` is inherited by every
+  container — it can be overridden, not unset — so the proxy runs as that UID
+  instead of `65532`. Both paths are **expected** to be harmless (the proxy
+  writes nothing, opens no uid-owned files, and needs only a socket and the
+  metadata server), and **not verified** on a live cluster.
 - **`readOnlyRootFilesystem: true` is survivable for the proxy.** It is set on
   the proxy container and deliberately not on the hub container, which writes
   its state directory. Whether the proxy genuinely writes nothing to its root

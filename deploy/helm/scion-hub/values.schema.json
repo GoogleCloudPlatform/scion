@@ -236,11 +236,11 @@
         "securityContext": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["runAsUser", "runAsGroup"],
-          "description": "runAsNonRoot is deliberately not a property here. The chart always sets it true, on both the pod and the hub container, and additionalProperties is false so it cannot be reintroduced as an override. Zero is rejected for runAsUser and runAsGroup because it contradicts that.",
+          "required": ["runAsGroup"],
+          "description": "runAsNonRoot is deliberately not a property here. The chart always sets it true, on both the pod and the hub container, and additionalProperties is false so it cannot be reintroduced as an override. runAsUser defaults to null (omitted from the rendered securityContext) so kubelet enforces runAsNonRoot against the container image's USER directive instead of silently overriding a root image; setting a positive integer overrides the UID across the pod. Zero is rejected for runAsUser and runAsGroup.",
           "properties": {
             "runAsUser": {
-              "type": "integer",
+              "type": ["integer", "null"],
               "minimum": 1
             },
             "runAsGroup": {

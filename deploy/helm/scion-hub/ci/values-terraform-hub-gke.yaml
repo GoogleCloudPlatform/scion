@@ -44,9 +44,9 @@ hub:
   adminEmails:
     - admin@example.com
   webPort: 8080
-  # Also the workspace share's uid/gid (workspaceStorage.nfs).
+  # runAsUser is omitted by default so kubelet enforces runAsNonRoot against
+  # hub-gke's USER 1000:1000; runAsGroup sets the primary GID and NFS gid.
   securityContext:
-    runAsUser: 1000
     runAsGroup: 1000
   podAnnotations:
     scion.dev/db-password-rotation: "2026-10-06"

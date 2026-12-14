@@ -335,11 +335,17 @@ THE IMAGE
   without the embedded web UI, so --enable-web has nothing to serve. There is no
   published hub-gke image yet; you build it (see image-build/README.md).
 
-  The chart sets runAsNonRoot on the pod and on the hub container and offers no
-  way to turn it off, so a root image fails admission with a clear message
-  instead of running. The consequence it spares you - root-owned files in a
-  workspace share that agents cannot write - applies once workspaceStorage.nfs
-  mounts the share{{ if (include "scion-hub.nfsWorkspace" .) }}, which this release does{{ else }}, which this release does not{{ end }}.
+  The chart sets runAsNonRoot on the pod and on its containers (hub, and any
+  Cloud SQL Auth Proxy sidecar or inline relay container) and offers no way to
+  turn it off.{{ if kindIs "invalid" .Values.hub.securityContext.runAsUser }} Because hub.securityContext.runAsUser is unset (null),
+  kubelet inspects the image's own USER directive, so a root image fails pod
+  admission with CreateContainerConfigError instead of running.{{ else }} NOTE: hub.securityContext.runAsUser is explicitly set
+  to {{ int .Values.hub.securityContext.runAsUser }} on this release, which overrides the image's USER directive (including
+  a USER root image) and bypasses kubelet's image-USER admission check; leave
+  hub.securityContext.runAsUser null unless your workspace share requires a
+  custom UID.{{ end }} The consequence runAsNonRoot spares you - root-owned
+  files in a workspace share that agents cannot write - applies once
+  workspaceStorage.nfs mounts the share{{ if (include "scion-hub.nfsWorkspace" .) }}, which this release does{{ else }}, which this release does not{{ end }}.
 {{ if not .Values.image.digest }}
   Pin the image by digest (image.digest) rather than by tag. A tag can be
   repointed underneath a running cluster; a digest cannot. This release uses a
@@ -530,8 +536,9 @@ WHAT THIS RELEASE DOES NOT YET DO
   workspaceStorage.nfs.pvName is not set, so agent pods mount the share inline,
   one NFS volume per directory by server path, with no NFS mount options. The
   agent runtime creates each directory first through the hub pod's mount of the
-  export, so the export must be writable by hub.securityContext.runAsUser and
-  runAsGroup (writes not mapped to an anonymous user that cannot write).
+  export, so the export must be writable by the hub's effective UID
+  ({{ if kindIs "invalid" .Values.hub.securityContext.runAsUser }}1000 from the hub-gke image{{ else }}hub.securityContext.runAsUser={{ int .Values.hub.securityContext.runAsUser }}{{ end }}) and hub.securityContext.runAsGroup
+  (writes not mapped to an anonymous user that cannot write).
 {{- end }}
 {{- end }}
 

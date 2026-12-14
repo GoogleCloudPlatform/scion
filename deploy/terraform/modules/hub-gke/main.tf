@@ -95,13 +95,18 @@ locals {
           baseUrl     = var.public_url
           adminEmails = var.admin_emails
           webPort     = var.port
-          # Only these two keys: the chart's other hub.securityContext settings
-          # are fixed in its templates, and Helm merges this map with the
-          # chart's defaults.
-          securityContext = {
-            runAsUser  = var.hub_run_as_uid
-            runAsGroup = var.hub_run_as_gid
-          }
+          # Only runAsGroup (plus runAsUser when explicitly set): the chart's
+          # runAsNonRoot is fixed in its templates, and omitting runAsUser by
+          # default lets kubelet enforce runAsNonRoot against the image's USER
+          # directive instead of overriding USER root.
+          securityContext = merge(
+            {
+              runAsGroup = var.hub_run_as_gid
+            },
+            var.hub_run_as_uid != null ? {
+              runAsUser = var.hub_run_as_uid
+            } : {},
+          )
         },
         var.db_password_rotation == "" ? {} : {
           podAnnotations = {

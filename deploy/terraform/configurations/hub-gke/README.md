@@ -244,11 +244,14 @@ switch to a two-phase apply (NEG Service first, then everything else).
   check and the chart's probes use `/readyz`, so a hub whose mount fails never
   becomes ready. If the pod stays unready, check the pod's events for a mount
   error and the `/readyz` response for its reason.
-- `nfs_uid`/`nfs_gid` set both the owner of the export (the
-  `agent-runtime-k8s` init Job chowns it) and the hub's
-  `hub.securityContext.runAsUser`/`runAsGroup`, which the chart also renders as
-  the share's uid/gid. They come from one place because the hub writes
-  workspaces that agents later read. The hub-gke image assumes 1000:1000.
+- `nfs_uid`/`nfs_gid` set the owner of the export (the `agent-runtime-k8s` init
+  Job chowns it) and the hub's group (`hub.securityContext.runAsGroup`). When
+  `nfs_uid` is the default `1000`, `hub.securityContext.runAsUser` is omitted so
+  kubelet enforces `runAsNonRoot` against `hub-gke`'s `USER 1000:1000` (and
+  `workspaceStorage.nfs` defaults `uid` to `1000`); non-default `nfs_uid` values
+  set `hub.securityContext.runAsUser` explicitly. They come from one place
+  because the hub writes workspaces that agents later read. The hub-gke image
+  assumes 1000:1000.
 - The module also accepts an empty `nfs.pv_name`. Agent pods then mount the
   share inline (one NFS volume per directory, by server path, with no NFS
   mount options), and the agent runtime in the hub pod must create every

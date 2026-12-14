@@ -289,7 +289,6 @@ spec:
       terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1000
         runAsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
@@ -321,7 +320,6 @@ spec:
             timeoutSeconds: 5
           securityContext:
             runAsNonRoot: true
-            runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -381,7 +379,6 @@ spec:
             failureThreshold: 3
           securityContext:
             runAsNonRoot: true
-            runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
             capabilities:

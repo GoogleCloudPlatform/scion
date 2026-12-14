@@ -153,8 +153,13 @@ networkPolicy:
   # app.kubernetes.io/instance: <hubId> when empty.
   hubSelectorLabels: {}
 
+# runAsNonRoot is always true (not configurable). runAsUser defaults to null
+# (omitted from the rendered securityContext) so kubelet inspects the image's
+# USER directive and rejects root images with CreateContainerConfigError instead
+# of silently overriding USER root; set a positive integer only when an explicit
+# UID override is required. Zero is rejected for both runAsUser and runAsGroup.
 securityContext:
-  runAsUser: 1000
+  runAsUser: null
   runAsGroup: 1000
 
 probes:

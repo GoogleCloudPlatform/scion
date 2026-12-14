@@ -70,7 +70,8 @@ ENTRYPOINT ["/usr/local/bin/scion"]
 #
 # The same image as the runtime stage, except that it runs as uid/gid 1000 with
 # a writable HOME. The scion-hub Helm chart (deploy/helm/scion-hub) sets
-# runAsNonRoot and runAsUser 1000, and Kubernetes refuses to start a
+# runAsNonRoot: true and leaves runAsUser unset by default (null), so
+# Kubernetes inspects the image's numeric USER 1000:1000 and refuses to start a
 # runAsNonRoot container whose image user is root. ENTRYPOINT is inherited.
 #
 # Deliberately absent: ENV KUBECONFIG. pkg/k8s/client.go tries kubeconfig

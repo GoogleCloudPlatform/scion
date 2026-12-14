@@ -167,7 +167,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "runAsUser": { "type": "integer", "minimum": 1 },
+        "runAsUser": { "type": ["integer", "null"], "minimum": 1 },
         "runAsGroup": { "type": "integer", "minimum": 1 }
       }
     },
