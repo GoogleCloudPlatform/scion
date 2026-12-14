@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -130,10 +131,11 @@ func TestWebhookEndpointTestSend_AuthzMatrix(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
 		// Agent without ScopeAgentNotify (readonly) -> 403.
-		roAuth := NewAuthenticatedAgent(&store.Agent{
-			ID:        f.agentA.ID,
+		roAuth := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: f.agentA.ID},
 			ProjectID: f.projectID,
-		}, []AgentTokenScope{ScopeProjectRead})
+			Scopes:    []AgentTokenScope{ScopeProjectRead},
+		}}
 		rec = f.doWebhookEndpoint(t, roAuth, epOwnedByA.ID+"/test-send", http.MethodPost, confirmBody)
 		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
@@ -146,7 +148,11 @@ func TestWebhookEndpointTestSend_AuthzMatrix(t *testing.T) {
 			Phase:     "running",
 		}
 		require.NoError(t, f.store.CreateAgent(ctx, otherAgent))
-		otherAuth := NewAuthenticatedAgent(otherAgent, []AgentTokenScope{ScopeProjectRead, ScopeAgentNotify})
+		otherAuth := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: otherAgent.ID},
+			ProjectID: f.otherProjID,
+			Scopes:    []AgentTokenScope{ScopeProjectRead, ScopeAgentNotify},
+		}}
 		rec = f.doWebhookEndpoint(t, otherAuth, epAllowProj.ID+"/test-send", http.MethodPost, confirmBody)
 		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	})
