@@ -127,11 +127,9 @@ func TestProjectVisitor_NotMember_DirectRoleChecks(t *testing.T) {
 	roles, err := activeDirectProjectRoles(ctx, f.st, f.srv.authzService, true, f.visitor.ID, f.projectID)
 	require.NoError(t, err)
 	assert.Empty(t, roles, "a project-visitor binding yields no membership role")
-	assert.False(t, f.srv.isActiveMember(ctx, f.visitor.ID, f.projectID))
 	assert.False(t, f.srv.isProjectOwner(ctx, f.visitor.ID, f.projectID))
 	assert.False(t, f.srv.authzService.IsProjectOwnerOrAdmin(ctx, f.visitor.ID, f.projectID))
 
-	assert.True(t, f.srv.isActiveMember(ctx, f.member.ID, f.projectID))
 	assert.True(t, f.srv.isProjectOwner(ctx, f.owner.ID, f.projectID))
 }
 
@@ -162,9 +160,6 @@ func TestProjectVisitor_NotMember_MemberLists(t *testing.T) {
 	assert.True(t, ids[f.member.ID])
 	assert.True(t, ids[f.owner.ID])
 
-	ok, err := f.st.IsProjectMember(ctx, f.projectID, f.visitor.ID)
-	require.NoError(t, err)
-	assert.False(t, ok)
 	_, err = f.st.GetProjectMembership(ctx, f.projectID, f.visitor.ID)
 	assert.ErrorIs(t, err, store.ErrNotFound)
 

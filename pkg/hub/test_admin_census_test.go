@@ -107,7 +107,7 @@ func censusAuthorityReadMethods(t *testing.T) map[string]bool {
 		"ListAllRoleBindings", "GetRoleBinding", "CountAllRoleBindings",
 		"GetEffectiveGroups", "GetEffectiveGroupsForUsers", "GetEffectiveGroupsForAgent", "GetUserGroups", "GetParentGroups",
 		"GetGroupMembers", "GetGroupMembership", "CountGroupMembersByRole",
-		"GetProjectMembership", "ListProjectMembers", "IsProjectMember",
+		"GetProjectMembership", "ListProjectMembers",
 	} {
 		_, ok := st.MethodByName(name)
 		require.True(t, ok, "store.Store has no method %s", name)

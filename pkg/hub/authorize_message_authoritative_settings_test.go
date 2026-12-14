@@ -575,49 +575,6 @@ func TestAuthoritativeSettings_CacheStaleDoesNotOverrideStore(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Test: EvaluateCrossProjectReadAccess uses authoritative read.
-// ---------------------------------------------------------------------------
-
-func TestAuthoritativeSettings_ReadAccessUsesAuthoritativeRead(t *testing.T) {
-	f := crossProjectSetup(t)
-	ctx := context.Background()
-
-	sharedSettingStore := newFakeHubSettingStore()
-	sharedSettingStore.seed("messaging", json.RawMessage(`{"cross_project_messaging_enabled": true}`))
-	ops := NewOperationalSettings(sharedSettingStore, emptyKoanf(), emptyKoanf())
-	if _, err := ops.Refresh(ctx); err != nil {
-		t.Fatalf("ops refresh: %v", err)
-	}
-	f.srv.SetOperationalSettings(ops)
-
-	_, err := f.store.UpdateProjectMessagingPolicy(ctx, f.projectB, store.CrossProjectInboundAny, 1)
-	require_NoError(t, err)
-
-	reader := msgAuthzAgent(t, f.store, "read-reader", f.projectA, store.MessageModeHub,
-		[]string{f.ownerA.ID})
-	peer := msgAuthzAgent(t, f.store, "read-peer", f.projectB, store.MessageModeHub,
-		[]string{f.ownerB.ID})
-
-	// Verify read access allowed when enabled.
-	allowed, reason := f.srv.EvaluateCrossProjectReadAccess(ctx, reader, peer)
-	if !allowed {
-		t.Fatalf("expected read access allowed: %s", reason)
-	}
-
-	// Disable in store without cache refresh.
-	sharedSettingStore.seed("messaging", json.RawMessage(`{"cross_project_messaging_enabled": false}`))
-
-	// Read access should be denied immediately.
-	allowed, reason = f.srv.EvaluateCrossProjectReadAccess(ctx, reader, peer)
-	if allowed {
-		t.Fatal("expected read access denied after store disable, even with stale cache")
-	}
-	if reason != "cross_project_disabled" {
-		t.Fatalf("expected reason cross_project_disabled, got %s", reason)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Test helpers: failing store implementations
 // ---------------------------------------------------------------------------
 

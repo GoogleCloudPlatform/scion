@@ -412,34 +412,6 @@ func TestCrossProjectAuth_InboundMembers_OriginIsMember(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Cross-project read access tests
-// ---------------------------------------------------------------------------
-
-func TestCrossProjectReadAccess_BothHubMode(t *testing.T) {
-	srv, s, projectA, projectB, ownerA, ownerB, _, _ := cpmSetup(t)
-	ctx := context.Background()
-
-	hubAgentA := msgAuthzAgent(t, s, "cpm-read-hub-a", projectA, store.MessageModeHub, []string{ownerA.ID})
-	hubAgentB := msgAuthzAgent(t, s, "cpm-read-hub-b", projectB, store.MessageModeHub, []string{ownerB.ID})
-
-	allowed, reason := srv.EvaluateCrossProjectReadAccess(ctx, hubAgentA, hubAgentB)
-	require.True(t, allowed, "hub-mode pair should have read access: %s", reason)
-}
-
-func TestCrossProjectReadAccess_Disabled(t *testing.T) {
-	srv, s, projectA, projectB, ownerA, ownerB, _, _ := cpmSetup(t)
-	ctx := context.Background()
-
-	disableCPM(t, srv)
-
-	hubAgentA := msgAuthzAgent(t, s, "cpm-read-dis-a", projectA, store.MessageModeHub, []string{ownerA.ID})
-	hubAgentB := msgAuthzAgent(t, s, "cpm-read-dis-b", projectB, store.MessageModeHub, []string{ownerB.ID})
-
-	allowed, _ := srv.EvaluateCrossProjectReadAccess(ctx, hubAgentA, hubAgentB)
-	require.False(t, allowed, "read access should be denied when hub switch is off")
-}
-
-// ---------------------------------------------------------------------------
 // One-way policy: send succeeds, reply denied
 // ---------------------------------------------------------------------------
 

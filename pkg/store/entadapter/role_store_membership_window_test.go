@@ -72,10 +72,6 @@ func TestGetProjectMembership_ExpiredBindingNotFound(t *testing.T) {
 	members, err := env.roleStore.ListProjectMembers(ctx, env.projectID)
 	require.NoError(t, err)
 	assert.Empty(t, members)
-
-	ok, err := env.roleStore.IsProjectMember(ctx, env.projectID, env.userID)
-	require.NoError(t, err)
-	assert.False(t, ok)
 }
 
 func TestGetProjectMembership_FutureNotBeforeNotFound(t *testing.T) {
@@ -89,10 +85,6 @@ func TestGetProjectMembership_FutureNotBeforeNotFound(t *testing.T) {
 	members, err := env.roleStore.ListProjectMembers(ctx, env.projectID)
 	require.NoError(t, err)
 	assert.Empty(t, members)
-
-	ok, err := env.roleStore.IsProjectMember(ctx, env.projectID, env.userID)
-	require.NoError(t, err)
-	assert.False(t, ok)
 }
 
 func TestGetProjectMembership_UnboundedAndInWindowBindingsCount(t *testing.T) {
@@ -114,10 +106,6 @@ func TestGetProjectMembership_UnboundedAndInWindowBindingsCount(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, members, 1)
 			assert.Equal(t, env.userID, members[0].UserID)
-
-			ok, err := env.roleStore.IsProjectMember(ctx, env.projectID, env.userID)
-			require.NoError(t, err)
-			assert.True(t, ok)
 		})
 	}
 }
@@ -184,10 +172,6 @@ func TestGetProjectMembership_BoundaryInstantsMatchKernel(t *testing.T) {
 			members, err := env.roleStore.ListProjectMembers(ctx, env.projectID)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, len(members) == 1)
-
-			ok, err := env.roleStore.IsProjectMember(ctx, env.projectID, env.userID)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, ok)
 		})
 	}
 }

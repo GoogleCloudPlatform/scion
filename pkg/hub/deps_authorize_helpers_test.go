@@ -55,11 +55,6 @@ func (s *Server) evaluateSameProjectModes(sender, target *store.Agent) MessageDe
 	return svc.EvaluateSameProjectModes(sender, target)
 }
 
-func (s *Server) isActiveMember(ctx context.Context, userID, projectID string) bool {
-	svc := s.authorizeSvc()
-	return svc.IsActiveMember(ctx, userID, projectID)
-}
-
 func (s *Server) hasCatalogWideListAccess(ctx context.Context, identity Identity, resourceType, permissionID string) bool {
 	svc := s.authorizeSvc()
 	return svc.HasCatalogWideListAccess(ctx, identity, resourceType, permissionID)
