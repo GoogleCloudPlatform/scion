@@ -47,6 +47,20 @@ func (_c *AgentLifecycleOutboxCreate) SetPayload(v string) *AgentLifecycleOutbox
 	return _c
 }
 
+// SetTriggerExt sets the "trigger_ext" field.
+func (_c *AgentLifecycleOutboxCreate) SetTriggerExt(v string) *AgentLifecycleOutboxCreate {
+	_c.mutation.SetTriggerExt(v)
+	return _c
+}
+
+// SetNillableTriggerExt sets the "trigger_ext" field if the given value is not nil.
+func (_c *AgentLifecycleOutboxCreate) SetNillableTriggerExt(v *string) *AgentLifecycleOutboxCreate {
+	if v != nil {
+		_c.SetTriggerExt(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *AgentLifecycleOutboxCreate) SetCreatedAt(v time.Time) *AgentLifecycleOutboxCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -274,6 +288,10 @@ func (_c *AgentLifecycleOutboxCreate) createSpec() (*AgentLifecycleOutbox, *sqlg
 		_spec.SetField(agentlifecycleoutbox.FieldPayload, field.TypeString, value)
 		_node.Payload = value
 	}
+	if value, ok := _c.mutation.TriggerExt(); ok {
+		_spec.SetField(agentlifecycleoutbox.FieldTriggerExt, field.TypeString, value)
+		_node.TriggerExt = &value
+	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(agentlifecycleoutbox.FieldCreatedAt, field.TypeTime, value)
 		_node.CreatedAt = value
@@ -472,6 +490,9 @@ func (u *AgentLifecycleOutboxUpsertOne) UpdateNewValues() *AgentLifecycleOutboxU
 		}
 		if _, exists := u.create.mutation.Payload(); exists {
 			s.SetIgnore(agentlifecycleoutbox.FieldPayload)
+		}
+		if _, exists := u.create.mutation.TriggerExt(); exists {
+			s.SetIgnore(agentlifecycleoutbox.FieldTriggerExt)
 		}
 		if _, exists := u.create.mutation.CreatedAt(); exists {
 			s.SetIgnore(agentlifecycleoutbox.FieldCreatedAt)
@@ -805,6 +826,9 @@ func (u *AgentLifecycleOutboxUpsertBulk) UpdateNewValues() *AgentLifecycleOutbox
 			}
 			if _, exists := b.mutation.Payload(); exists {
 				s.SetIgnore(agentlifecycleoutbox.FieldPayload)
+			}
+			if _, exists := b.mutation.TriggerExt(); exists {
+				s.SetIgnore(agentlifecycleoutbox.FieldTriggerExt)
 			}
 			if _, exists := b.mutation.CreatedAt(); exists {
 				s.SetIgnore(agentlifecycleoutbox.FieldCreatedAt)

@@ -480,6 +480,15 @@ const ContentHashV2 = "hub.content_hash_v2"
 // are still delivered.
 const LifecycleEvents = "hub.lifecycle_events"
 
+// LifecycleTriggers gates the built-in agent_lifecycle trigger source
+// (ptone/scion#8606). Requires hub.triggers and a stable hub ID (pinned
+// server.hub.hub_id or single-process SQLite). With it on, the lifecycle
+// outbox drainer tees staged transitions into the trigger event inbox (and
+// runs with a discard sink when no telemetry sink is configured). Turning it
+// off removes the tee on the next reconcile while pending rows still drain to
+// any configured telemetry sink.
+const LifecycleTriggers = "hub.lifecycle_triggers"
+
 // SkillContentHashV2 gates the skill content hash v2 transition
 // (ptone/scion#5935). Skill hash v2 is transfer.ComputeContentHashV2 over a
 // skill's files (paths, normalised modes and per-file hashes); v1
@@ -1174,6 +1183,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#5900",
 		Owner:       "telemetry",
 		ReviewBy:    "2027-03-31",
+	},
+	{
+		Name:        LifecycleTriggers,
+		Title:       "Agent lifecycle trigger source",
+		Description: "Enables the built-in agent_lifecycle trigger source kind, authoring triggers with source.kind=agent_lifecycle, and teeing staged agent lifecycle transitions from the lifecycle outbox into the trigger inbox. Requires hub.triggers and a stable hub ID (pinned server.hub.hub_id or single-process SQLite). Works with or without a telemetry sink. Turning it off removes the tee on the next reconcile while pending outbox rows still drain to any configured telemetry sink.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#8606",
+		Owner:       "triggers",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        MessageDeliveryStatus,

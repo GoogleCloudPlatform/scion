@@ -30,6 +30,7 @@ type LifecycleOutboxRow struct {
 	AgentID            string
 	TransitionRevision int64
 	Payload            []byte
+	TriggerExt         []byte
 	CreatedAt          time.Time
 	Attempts           int
 	PermanentFailures  int

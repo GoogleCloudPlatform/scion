@@ -3958,8 +3958,13 @@ func (s *AgentStore) MarkStalledAgents(ctx context.Context, cutoffs store.StallC
 		return nil, err
 	}
 
+	obs := s.lifecycle.load()
 	updated := make([]store.Agent, 0, len(candidates))
 	for _, a := range candidates {
+		var before *store.Agent
+		if obs != nil {
+			before = entAgentToStore(a)
+		}
 		prevActivity := a.Activity
 		noHookSinceStart := stalledWithoutHookSinceStart(a)
 		upd := tx.Agent.UpdateOneID(a.ID).
@@ -3980,7 +3985,18 @@ func (s *AgentStore) MarkStalledAgents(ctx context.Context, cutoffs store.StallC
 		}
 		a.ActivitySince = &now
 		a.Updated = now
-		updated = append(updated, *entAgentToStore(a))
+		after := entAgentToStore(a)
+		if obs != nil {
+			if err := observeAgentWrite(ctx, obs, tx.Client(), tx, store.AgentWrite{
+				Op:     store.AgentWriteStatus,
+				Before: before,
+				After:  after,
+				Now:    now,
+			}); err != nil {
+				return nil, err
+			}
+		}
+		updated = append(updated, *after)
 	}
 
 	if err := tx.Commit(); err != nil {

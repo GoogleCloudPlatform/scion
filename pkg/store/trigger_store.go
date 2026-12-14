@@ -82,10 +82,11 @@ const (
 // Trigger source kinds, rule dialects, action types, subject modes, statuses,
 // and system pause reasons (§4.2, §5.6).
 const (
-	TriggerSourceKindWebhook = "webhook"
-	TriggerSourceKindGitHub  = "github"
-	TriggerSourceKindJira    = "jira"
-	TriggerSourceKindChat    = "chat"
+	TriggerSourceKindWebhook        = "webhook"
+	TriggerSourceKindGitHub         = "github"
+	TriggerSourceKindJira           = "jira"
+	TriggerSourceKindChat           = "chat"
+	TriggerSourceKindAgentLifecycle = "agent_lifecycle"
 
 	TriggerDialectCEL = "cel"
 

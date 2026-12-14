@@ -186,6 +186,9 @@ func (_u *AgentLifecycleOutboxUpdate) sqlSave(ctx context.Context) (_node int, e
 			}
 		}
 	}
+	if _u.mutation.TriggerExtCleared() {
+		_spec.ClearField(agentlifecycleoutbox.FieldTriggerExt, field.TypeString)
+	}
 	if value, ok := _u.mutation.Attempts(); ok {
 		_spec.SetField(agentlifecycleoutbox.FieldAttempts, field.TypeInt, value)
 	}
@@ -420,6 +423,9 @@ func (_u *AgentLifecycleOutboxUpdateOne) sqlSave(ctx context.Context) (_node *Ag
 				ps[i](selector)
 			}
 		}
+	}
+	if _u.mutation.TriggerExtCleared() {
+		_spec.ClearField(agentlifecycleoutbox.FieldTriggerExt, field.TypeString)
 	}
 	if value, ok := _u.mutation.Attempts(); ok {
 		_spec.SetField(agentlifecycleoutbox.FieldAttempts, field.TypeInt, value)

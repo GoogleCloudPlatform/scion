@@ -75,6 +75,11 @@ func Payload(v string) predicate.AgentLifecycleOutbox {
 	return predicate.AgentLifecycleOutbox(sql.FieldEQ(FieldPayload, v))
 }
 
+// TriggerExt applies equality check predicate on the "trigger_ext" field. It's identical to TriggerExtEQ.
+func TriggerExt(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldEQ(FieldTriggerExt, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.AgentLifecycleOutbox {
 	return predicate.AgentLifecycleOutbox(sql.FieldEQ(FieldCreatedAt, v))
@@ -318,6 +323,81 @@ func PayloadEqualFold(v string) predicate.AgentLifecycleOutbox {
 // PayloadContainsFold applies the ContainsFold predicate on the "payload" field.
 func PayloadContainsFold(v string) predicate.AgentLifecycleOutbox {
 	return predicate.AgentLifecycleOutbox(sql.FieldContainsFold(FieldPayload, v))
+}
+
+// TriggerExtEQ applies the EQ predicate on the "trigger_ext" field.
+func TriggerExtEQ(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldEQ(FieldTriggerExt, v))
+}
+
+// TriggerExtNEQ applies the NEQ predicate on the "trigger_ext" field.
+func TriggerExtNEQ(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldNEQ(FieldTriggerExt, v))
+}
+
+// TriggerExtIn applies the In predicate on the "trigger_ext" field.
+func TriggerExtIn(vs ...string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldIn(FieldTriggerExt, vs...))
+}
+
+// TriggerExtNotIn applies the NotIn predicate on the "trigger_ext" field.
+func TriggerExtNotIn(vs ...string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldNotIn(FieldTriggerExt, vs...))
+}
+
+// TriggerExtGT applies the GT predicate on the "trigger_ext" field.
+func TriggerExtGT(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldGT(FieldTriggerExt, v))
+}
+
+// TriggerExtGTE applies the GTE predicate on the "trigger_ext" field.
+func TriggerExtGTE(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldGTE(FieldTriggerExt, v))
+}
+
+// TriggerExtLT applies the LT predicate on the "trigger_ext" field.
+func TriggerExtLT(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldLT(FieldTriggerExt, v))
+}
+
+// TriggerExtLTE applies the LTE predicate on the "trigger_ext" field.
+func TriggerExtLTE(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldLTE(FieldTriggerExt, v))
+}
+
+// TriggerExtContains applies the Contains predicate on the "trigger_ext" field.
+func TriggerExtContains(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldContains(FieldTriggerExt, v))
+}
+
+// TriggerExtHasPrefix applies the HasPrefix predicate on the "trigger_ext" field.
+func TriggerExtHasPrefix(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldHasPrefix(FieldTriggerExt, v))
+}
+
+// TriggerExtHasSuffix applies the HasSuffix predicate on the "trigger_ext" field.
+func TriggerExtHasSuffix(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldHasSuffix(FieldTriggerExt, v))
+}
+
+// TriggerExtIsNil applies the IsNil predicate on the "trigger_ext" field.
+func TriggerExtIsNil() predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldIsNull(FieldTriggerExt))
+}
+
+// TriggerExtNotNil applies the NotNil predicate on the "trigger_ext" field.
+func TriggerExtNotNil() predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldNotNull(FieldTriggerExt))
+}
+
+// TriggerExtEqualFold applies the EqualFold predicate on the "trigger_ext" field.
+func TriggerExtEqualFold(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldEqualFold(FieldTriggerExt, v))
+}
+
+// TriggerExtContainsFold applies the ContainsFold predicate on the "trigger_ext" field.
+func TriggerExtContainsFold(v string) predicate.AgentLifecycleOutbox {
+	return predicate.AgentLifecycleOutbox(sql.FieldContainsFold(FieldTriggerExt, v))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.

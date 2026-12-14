@@ -128,7 +128,13 @@ func TestGitHubTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 	// jira_source_registration.go). Chat registration does not alter GitHub's
 	// policy, ordering relative to webhook, or hooks.
 	assert.Equal(t,
-		[]string{store.TriggerSourceKindWebhook, store.TriggerSourceKindChat, store.TriggerSourceKindGitHub, store.TriggerSourceKindJira},
+		[]string{
+			store.TriggerSourceKindWebhook,
+			store.TriggerSourceKindChat,
+			store.TriggerSourceKindGitHub,
+			store.TriggerSourceKindJira,
+			store.TriggerSourceKindAgentLifecycle,
+		},
 		trigger.SupportedAuthoringSourceKinds(),
 	)
 
@@ -189,6 +195,35 @@ func TestGitHubTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 	assert.NotNil(t, reg.Presets.Catalog)
 	assert.NotNil(t, reg.Presets.Compile)
 	assert.NotNil(t, reg.SettingsHandler)
+}
+
+func TestLifecycleTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
+	assert.NotPanics(t, registerLifecycleTriggerSource)
+
+	policy, ok := trigger.LookupSourceKind(store.TriggerSourceKindAgentLifecycle)
+	require.True(t, ok)
+	assert.Equal(t, experiments.LifecycleTriggers, policy.ExperimentName)
+	assert.Equal(t, []string{experiments.Triggers, experiments.LifecycleTriggers}, policy.RequiredExperiments)
+	assert.True(t, policy.RequiresAssociationAuth)
+	assert.False(t, policy.MatchesAnySourceID)
+	assert.True(t, policy.ReplayProtected)
+	assert.True(t, policy.AuthoringSupported)
+	assert.Equal(t, store.TriggerSourceKindAgentLifecycle, policy.MetricsLabel)
+	assert.Equal(t, "Agent lifecycle", policy.DisplayName)
+	assert.Equal(t, "Agent", policy.FrameSourceLabel)
+	assert.True(t, policy.AgentCallerSelfTargetOnly)
+
+	reg, ok := LookupTriggerSourceHub(store.TriggerSourceKindAgentLifecycle)
+	require.True(t, ok)
+	assert.NotNil(t, reg.Authorizer)
+	require.NotNil(t, reg.Authoring)
+	assert.NotNil(t, reg.Authoring.ValidateCreate)
+	assert.NotNil(t, reg.Authoring.AuthorizeCreate)
+	assert.NotNil(t, reg.Authoring.ValidateAndAuthorizeUpdate)
+	assert.NotNil(t, reg.Authoring.ReauthorizeStored)
+	assert.NotNil(t, reg.Authoring.AuthorizeResume)
+	assert.NotNil(t, reg.Authoring.SourceLimitMessage)
+	assert.Nil(t, reg.Presets, "presets are deferred to P2")
 }
 
 func TestTriggerSourceEventSink_ValidationErrors(t *testing.T) {
@@ -318,5 +353,110 @@ func TestServerTriggerCore_AuthorizeEventSourceFailsClosedWithoutAuthorizer(t *t
 		allowed, err := core.AuthorizeEventSource(ctx, &store.TriggerEvent{SourceKind: "x-test"})
 		require.NoError(t, err)
 		assert.True(t, allowed, "source kind without RequiresAssociationAuth should allow when no Authorizer is registered")
+	})
+}
+
+func TestLifecycleTriggerSourceAuthorization_FailClosed(t *testing.T) {
+	ctx := context.Background()
+	srv := &Server{}
+	var active []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		if e.Name == experiments.Triggers || e.Name == experiments.LifecycleTriggers {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+
+	const projID = "11111111-1111-4111-8111-111111111111"
+	const otherProjID = "22222222-2222-4222-8222-222222222222"
+
+	t.Run("authorizeLifecycleEventSource fails closed on nil event", func(t *testing.T) {
+		allowed, authErr := authorizeLifecycleEventSource(ctx, srv, nil)
+		require.NoError(t, authErr)
+		assert.False(t, allowed)
+	})
+
+	t.Run("authorizeLifecycleEventSource enforces same project", func(t *testing.T) {
+		allowed, authErr := authorizeLifecycleEventSource(ctx, srv, &store.TriggerEvent{
+			SourceKind: store.TriggerSourceKindAgentLifecycle,
+			ProjectID:  "",
+			SourceID:   "",
+		})
+		require.NoError(t, authErr)
+		assert.False(t, allowed)
+
+		allowed, authErr = authorizeLifecycleEventSource(ctx, srv, &store.TriggerEvent{
+			SourceKind: store.TriggerSourceKindAgentLifecycle,
+			ProjectID:  projID,
+			SourceID:   otherProjID,
+		})
+		require.NoError(t, authErr)
+		assert.False(t, allowed)
+
+		allowed, authErr = authorizeLifecycleEventSource(ctx, srv, &store.TriggerEvent{
+			SourceKind: store.TriggerSourceKindAgentLifecycle,
+			ProjectID:  projID,
+			SourceID:   projID,
+		})
+		require.NoError(t, authErr)
+		assert.True(t, allowed)
+	})
+
+	t.Run("authorizeLifecycleTriggerSource rejects empty projectID", func(t *testing.T) {
+		for _, badProj := range []string{"", "   "} {
+			rec := httptest.NewRecorder()
+			resolved, ok := authorizeLifecycleTriggerSource(rec, srv, badProj, "")
+			assert.False(t, ok)
+			assert.Empty(t, resolved)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Contains(t, rec.Body.String(), "project is required for agent_lifecycle triggers")
+		}
+	})
+
+	t.Run("reauthorizeLifecycleTriggerStored rejects nil or empty stored source_id", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/projects/"+projID+"/triggers/t1", nil)
+		for _, tc := range []struct {
+			name string
+			tr   *store.Trigger
+		}{
+			{name: "nil trigger", tr: nil},
+			{name: "empty source_id", tr: &store.Trigger{SourceID: ""}},
+			{name: "whitespace source_id", tr: &store.Trigger{SourceID: "   "}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				assert.False(t, reauthorizeLifecycleTriggerStored(rec, req, srv, projID, tc.tr))
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+				assert.Contains(t, rec.Body.String(), "source.id for agent_lifecycle triggers must match the project ID")
+			})
+		}
+
+		rec := httptest.NewRecorder()
+		assert.True(t, reauthorizeLifecycleTriggerStored(rec, req, srv, projID, &store.Trigger{SourceID: projID}))
+	})
+
+	t.Run("authorizeLifecycleTriggerResume rejects nil or empty stored source_id", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projID+"/triggers/t1/resume", nil)
+		for _, tc := range []struct {
+			name string
+			tr   *store.Trigger
+		}{
+			{name: "nil trigger", tr: nil},
+			{name: "empty source_id", tr: &store.Trigger{SourceID: ""}},
+			{name: "whitespace source_id", tr: &store.Trigger{SourceID: "   "}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				assert.False(t, authorizeLifecycleTriggerResume(rec, req, srv, projID, tc.tr))
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+				assert.Contains(t, rec.Body.String(), "source.id for agent_lifecycle triggers must match the project ID")
+			})
+		}
+
+		rec := httptest.NewRecorder()
+		assert.True(t, authorizeLifecycleTriggerResume(rec, req, srv, projID, &store.Trigger{SourceID: projID}))
 	})
 }

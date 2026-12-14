@@ -32,15 +32,20 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
 
 	"entgo.io/ent/dialect"
+	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	triglifecycle "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/lifecycle"
 	"github.com/GoogleCloudPlatform/scion/pkg/lifecycleevents"
+	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -74,6 +79,10 @@ type lifecycleEventsRuntime struct {
 	// exportOnly: observer is installed without a Cloud Logging sink because
 	// tokenomics.analytics_export is enabled (outbox writes are skipped).
 	exportOnly bool
+	// drainerHasTee: the running drainer has the agent_lifecycle trigger tee wired.
+	drainerHasTee bool
+	// drainerTriggerOnly: the running drainer uses DiscardSink (no telemetry sink).
+	drainerTriggerOnly bool
 	// testInstalled: the observer was installed by the test hook, so the
 	// experiment reconcile leaves it alone.
 	testInstalled bool
@@ -126,25 +135,37 @@ func (s *Server) lifecycleObserverState(enabled bool) string {
 // reads as zero activity). rt.mu is held. It returns the resulting state.
 func (s *Server) installObserverLocked(ls lifecycleEventStore) (string, error) {
 	rt := &s.lifecycleEvents
-	wantExport := s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
+	wantTelemetry := s.experimentEnabled(experiments.LifecycleEvents)
+	wantTriggers := lifecycleTriggersEnabled(s)
+	wantExport := wantTelemetry && s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
 	state := s.lifecycleObserverState(true)
-	if state == telemetryemit.ObserverStateEnabled && rt.sink == nil && !wantExport {
-		// Without a sink (and without analytics export enabled) no drainer
-		// runs, so nothing would deliver or trim the outbox (max_rows/max_age):
-		// refuse rather than grow it.
+	if state == telemetryemit.ObserverStateEnabled && rt.sink == nil && !wantExport && !wantTriggers {
+		// Without a sink (and without analytics export or lifecycle triggers
+		// enabled) no drainer runs, so nothing would deliver or trim the
+		// outbox (max_rows/max_age): refuse rather than grow it.
 		state = telemetryemit.ObserverStateDisabledNoSink
 	}
-	exportOnly := rt.sink == nil && wantExport
+	exportOnly := rt.sink == nil && wantExport && !wantTriggers
 	switch state {
 	case telemetryemit.ObserverStateEnabled:
+		telemetryEnabled := func() bool {
+			rt.mu.Lock()
+			ti := rt.testInstalled
+			rt.mu.Unlock()
+			return ti || s.experimentEnabled(experiments.LifecycleEvents)
+		}
 		obs, err := lifecycleevents.NewObserver(lifecycleevents.ObserverConfig{
-			HubID:                  s.HubID(),
-			ProducerBuild:          version.Short(),
-			Counters:               rt.countersOrNop(),
-			Logger:                 logging.Subsystem("hub.lifecycle-events"),
-			OnEnqueued:             s.wakeLifecycleDrainer,
-			DisableOutbox:          exportOnly,
-			AnalyticsExportEnabled: func() bool { return s.experimentEnabled(experiments.TokenomicsAnalyticsExport) },
+			HubID:            s.HubID(),
+			ProducerBuild:    version.Short(),
+			Counters:         rt.countersOrNop(),
+			Logger:           logging.Subsystem("hub.lifecycle-events"),
+			OnEnqueued:       s.wakeLifecycleDrainer,
+			DisableOutbox:    exportOnly,
+			TelemetryEnabled: telemetryEnabled,
+			AnalyticsExportEnabled: func() bool {
+				return telemetryEnabled() && s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
+			},
+			LifecycleTriggersEnabled: func() bool { return lifecycleTriggersEnabled(s) },
 		})
 		if err != nil {
 			return "", err
@@ -159,8 +180,15 @@ func (s *Server) installObserverLocked(ls lifecycleEventStore) (string, error) {
 		ls.SetAgentWriteObserver(nil)
 	default:
 		if state != rt.state {
-			slog.Warn("hub.lifecycle_events requires a pinned hub ID; lifecycle observer not installed",
-				"hub_id", s.HubID(), "hub_id_source", s.config.HubIDSource, "state", state)
+			msg := "hub.lifecycle_events requires a pinned hub ID; lifecycle observer not installed"
+			if wantTriggers && !wantTelemetry {
+				msg = "hub.lifecycle_triggers requires a pinned hub ID; lifecycle observer not installed"
+			} else if wantTriggers {
+				msg = "hub.lifecycle_events and hub.lifecycle_triggers require a pinned hub ID; lifecycle observer not installed"
+			}
+			slog.Warn(msg,
+				"hub_id", s.HubID(), "hub_id_source", s.config.HubIDSource, "state", state,
+				"lifecycle_events", wantTelemetry, "lifecycle_triggers", wantTriggers)
 		}
 		rt.exportOnly = false
 		ls.SetAgentWriteObserver(nil)
@@ -244,14 +272,16 @@ func (s *Server) reconcileLifecycleEvents(ctx context.Context) {
 func (s *Server) reconcileLocked(ctx context.Context, ls lifecycleEventStore) {
 	rt := &s.lifecycleEvents
 	ctx = s.lifecycleContext(ctx)
-	want := s.experimentEnabled(experiments.LifecycleEvents)
-	wantExport := s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
-	wantExportOnly := rt.sink == nil && wantExport
+	wantTelemetry := s.experimentEnabled(experiments.LifecycleEvents)
+	wantTriggers := lifecycleTriggersEnabled(s)
+	want := wantTelemetry || wantTriggers
+	wantExport := wantTelemetry && s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
+	wantExportOnly := rt.sink == nil && wantExport && !wantTriggers
 	installed := ls.AgentWriteObserverInstalled()
 	switch {
 	case rt.testInstalled && installed:
 		// The test hook owns the observer.
-	case want && (!installed || rt.exportOnly != wantExportOnly || (rt.sink == nil && !wantExport)):
+	case want && (!installed || rt.exportOnly != wantExportOnly || (rt.sink == nil && !wantExport && !wantTriggers)):
 		if _, err := s.installObserverLocked(ls); err != nil {
 			slog.Warn("hub.lifecycle_events: observer not installed", "error", err)
 		}
@@ -278,8 +308,11 @@ func (s *Server) reconcileLocked(ctx context.Context, ls lifecycleEventStore) {
 func (s *Server) ensureDrainerLocked(ctx context.Context, ls lifecycleEventStore) {
 	rt := &s.lifecycleEvents
 	installed := ls.AgentWriteObserverInstalled()
+	wantTelemetry := rt.testInstalled || s.experimentEnabled(experiments.LifecycleEvents)
+	wantTriggers := lifecycleTriggersEnabled(s)
+	wantTriggerOnly := wantTriggers && (rt.sink == nil || !wantTelemetry)
 	if rt.drainer != nil {
-		if installed != rt.backlogOnly {
+		if installed != rt.backlogOnly && rt.drainerHasTee == wantTriggers && rt.drainerTriggerOnly == wantTriggerOnly {
 			return // the right kind already runs
 		}
 		// Replace it. The old drainer is cancelled and not awaited (its
@@ -287,6 +320,7 @@ func (s *Server) ensureDrainerLocked(ctx context.Context, ls lifecycleEventStore
 		// since rows are leased.
 		rt.cancel()
 		rt.drainer, rt.cancel, rt.done = nil, nil, nil
+		rt.drainerHasTee, rt.drainerTriggerOnly = false, false
 	}
 	if !installed {
 		has, err := ls.LifecycleOutboxHasRows(ctx)
@@ -300,7 +334,7 @@ func (s *Server) ensureDrainerLocked(ctx context.Context, ls lifecycleEventStore
 			return
 		}
 	}
-	if rt.sink == nil {
+	if rt.sink == nil && !wantTriggers {
 		if !rt.exportOnly {
 			slog.Warn("lifecycle events: no sink configured; outbox rows are kept and not delivered")
 		} else if has, err := ls.LifecycleOutboxHasRows(ctx); err == nil && has {
@@ -315,9 +349,24 @@ func (s *Server) ensureDrainerLocked(ctx context.Context, ls lifecycleEventStore
 // startDrainerLocked starts a drainer. rt.mu is held.
 func (s *Server) startDrainerLocked(ctx context.Context, ls lifecycleEventStore, backlogOnly bool) {
 	rt := &s.lifecycleEvents
+	wantTelemetry := rt.testInstalled || s.experimentEnabled(experiments.LifecycleEvents)
+	wantTriggers := lifecycleTriggersEnabled(s)
+	sink := rt.sink
+	triggerOnly := false
+	if wantTriggers && (sink == nil || !wantTelemetry) {
+		sink = telemetryemit.DiscardSink{}
+		triggerOnly = true
+	}
+	var tee func(context.Context, store.LifecycleOutboxRow) error
+	if wantTriggers {
+		tee = func(tctx context.Context, row store.LifecycleOutboxRow) error {
+			return emitLifecycleTriggerEvent(tctx, s, row)
+		}
+	}
 	d, err := lifecycleevents.NewDrainer(lifecycleevents.DrainerConfig{
 		Store:         ls,
-		Sink:          rt.sink,
+		Sink:          sink,
+		Tee:           tee,
 		Counters:      rt.countersOrNop(),
 		Logger:        logging.Subsystem("hub.lifecycle-events"),
 		ExitWhenEmpty: backlogOnly,
@@ -330,6 +379,7 @@ func (s *Server) startDrainerLocked(ctx context.Context, ls lifecycleEventStore,
 	dctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	rt.drainer, rt.cancel, rt.done, rt.backlogOnly = d, cancel, done, backlogOnly
+	rt.drainerHasTee, rt.drainerTriggerOnly = wantTriggers, triggerOnly
 	counters := rt.countersOrNop()
 	if backlogOnly {
 		counters.DrainerState(telemetryemit.DrainerStateBacklogOnly)
@@ -349,13 +399,127 @@ func (s *Server) startDrainerLocked(ctx context.Context, ls lifecycleEventStore,
 			return // replaced or stopped already
 		}
 		rt.drainer, rt.cancel, rt.done = nil, nil, nil
+		rt.drainerHasTee, rt.drainerTriggerOnly = false, false
 		counters.DrainerState(telemetryemit.DrainerStateIdleDisabled)
 		// No successor on a cancelled server context: a shutdown in
 		// progress must not loop final passes (wp1s2 review r1 O1).
-		if rt.started && ctx.Err() == nil && ls.AgentWriteObserverInstalled() && rt.sink != nil {
+		if rt.started && ctx.Err() == nil && ls.AgentWriteObserverInstalled() && (rt.sink != nil || lifecycleTriggersEnabled(s)) {
 			s.startDrainerLocked(ctx, ls, false)
 		}
 	}()
+}
+
+// emitLifecycleTriggerEvent is the drainer Tee callback that projects a staged
+// outbox row into a content-free agent_lifecycle trigger event and enqueues it
+// into the trigger durable queue (ptone/scion#8606 P1).
+func emitLifecycleTriggerEvent(ctx context.Context, s *Server, row store.LifecycleOutboxRow) error {
+	if s == nil || s.store == nil || len(row.TriggerExt) == 0 {
+		return nil
+	}
+	ext, err := triglifecycle.ParseTriggerExt(row.TriggerExt)
+	if err != nil {
+		return telemetryemit.Permanent(telemetryemit.ReasonTee, err)
+	}
+	if ext.Stage == "" || (ext.Cause != nil && ext.Cause.Depth > triglifecycle.MaxCauseDepth) {
+		return nil
+	}
+
+	// C6: one best-effort GetAgent at tee time; omit metadata on ErrNotFound.
+	var proj *triglifecycle.AgentProjection
+	if ag, aErr := s.store.GetAgent(ctx, row.AgentID); aErr == nil && ag != nil {
+		var parentID string
+		if n := len(ag.Ancestry); n > 1 {
+			parentID = ag.Ancestry[n-1]
+		}
+		proj = &triglifecycle.AgentProjection{
+			Slug:          ag.Slug,
+			Template:      ag.Template,
+			ParentAgentID: parentID,
+			Labels:        ag.Labels,
+		}
+	} else if aErr != nil && !errors.Is(aErr, store.ErrNotFound) && !errors.Is(aErr, store.ErrInvalidInput) {
+		slog.InfoContext(ctx, "trigger.lifecycle.agent_lookup_failed",
+			"agent_id", row.AgentID, "event_id", row.EventID, "error", aErr)
+	}
+
+	built, emit, err := triglifecycle.BuildEvent(triglifecycle.BuildInput{
+		EventID:    row.EventID,
+		AgentID:    row.AgentID,
+		CreatedAt:  row.CreatedAt,
+		Payload:    row.Payload,
+		TriggerExt: row.TriggerExt,
+		Agent:      proj,
+	})
+	if err != nil {
+		return telemetryemit.Permanent(telemetryemit.ReasonTee, err)
+	}
+	if !emit {
+		return nil
+	}
+
+	now := time.Now().UTC()
+	storeEv := store.TriggerEvent{
+		ID:           uuid.NewString(),
+		ProjectID:    built.ProjectID,
+		SourceKind:   store.TriggerSourceKindAgentLifecycle,
+		SourceID:     built.SourceID,
+		Type:         built.Type,
+		Subject:      built.Subject,
+		DedupKey:     built.DedupKey,
+		OccurredAt:   built.OccurredAt,
+		ReceivedAt:   now,
+		Attributes:   built.Attributes,
+		Lists:        built.Lists,
+		Headers:      map[string]string{},
+		Payload:      "",
+		PayloadBytes: 0,
+		Facts:        "",
+		Origin:       string(rulefacts.OriginSystem),
+		Status:       store.TriggerEventStatusPending,
+		CreatedAt:    now,
+	}
+
+	queue := s.TriggerEventQueue()
+	if queue == nil {
+		if cErr := s.store.CreateTriggerEvent(ctx, &storeEv); cErr != nil {
+			if errors.Is(cErr, store.ErrAlreadyExists) {
+				return nil
+			}
+			if errors.Is(cErr, store.ErrInvalidInput) {
+				return telemetryemit.Permanent(telemetryemit.ReasonTee, cErr)
+			}
+			return telemetryemit.Transient(telemetryemit.ReasonTee, cErr)
+		}
+		return nil
+	}
+
+	txErr := s.store.WithTx(ctx, func(tx store.Store) error {
+		if lErr := tx.LockTriggerQuota(ctx, built.ProjectID); lErr != nil {
+			return lErr
+		}
+		if txCounter, ok := tx.(store.DurableQueuePendingCounter); ok {
+			pending, cErr := txCounter.CountDurableQueuePending(ctx, trigger.EventQueueKind, built.ProjectID)
+			if cErr != nil {
+				return cErr
+			}
+			if pending >= trigger.MaxPendingEventsPerProject {
+				return errSourceProjectQueueFull
+			}
+		}
+		_, enqErr := trigger.EnqueueEvent(ctx, tx, tx, queue, &storeEv)
+		return enqErr
+	})
+	if txErr != nil {
+		if errors.Is(txErr, store.ErrAlreadyExists) {
+			return nil
+		}
+		if errors.Is(txErr, store.ErrInvalidInput) {
+			return telemetryemit.Permanent(telemetryemit.ReasonTee, txErr)
+		}
+		return telemetryemit.Transient(telemetryemit.ReasonTee, txErr)
+	}
+	queue.Wake(trigger.EventQueueKind)
+	return nil
 }
 
 // stopLifecycleEvents stops the drainer and waits for its bounded final

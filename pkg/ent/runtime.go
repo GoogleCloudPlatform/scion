@@ -731,19 +731,19 @@ func init() {
 	agentlifecycleoutboxFields := schema.AgentLifecycleOutbox{}.Fields()
 	_ = agentlifecycleoutboxFields
 	// agentlifecycleoutboxDescAttempts is the schema descriptor for attempts field.
-	agentlifecycleoutboxDescAttempts := agentlifecycleoutboxFields[6].Descriptor()
+	agentlifecycleoutboxDescAttempts := agentlifecycleoutboxFields[7].Descriptor()
 	// agentlifecycleoutbox.DefaultAttempts holds the default value on creation for the attempts field.
 	agentlifecycleoutbox.DefaultAttempts = agentlifecycleoutboxDescAttempts.Default.(int)
 	// agentlifecycleoutboxDescPermanentFailures is the schema descriptor for permanent_failures field.
-	agentlifecycleoutboxDescPermanentFailures := agentlifecycleoutboxFields[7].Descriptor()
+	agentlifecycleoutboxDescPermanentFailures := agentlifecycleoutboxFields[8].Descriptor()
 	// agentlifecycleoutbox.DefaultPermanentFailures holds the default value on creation for the permanent_failures field.
 	agentlifecycleoutbox.DefaultPermanentFailures = agentlifecycleoutboxDescPermanentFailures.Default.(int)
 	// agentlifecycleoutboxDescLeaseOwner is the schema descriptor for lease_owner field.
-	agentlifecycleoutboxDescLeaseOwner := agentlifecycleoutboxFields[9].Descriptor()
+	agentlifecycleoutboxDescLeaseOwner := agentlifecycleoutboxFields[10].Descriptor()
 	// agentlifecycleoutbox.DefaultLeaseOwner holds the default value on creation for the lease_owner field.
 	agentlifecycleoutbox.DefaultLeaseOwner = agentlifecycleoutboxDescLeaseOwner.Default.(string)
 	// agentlifecycleoutboxDescLastError is the schema descriptor for last_error field.
-	agentlifecycleoutboxDescLastError := agentlifecycleoutboxFields[11].Descriptor()
+	agentlifecycleoutboxDescLastError := agentlifecycleoutboxFields[12].Descriptor()
 	// agentlifecycleoutbox.DefaultLastError holds the default value on creation for the last_error field.
 	agentlifecycleoutbox.DefaultLastError = agentlifecycleoutboxDescLastError.Default.(string)
 	// agentlifecycleoutbox.LastErrorValidator is a validator for the "last_error" field. It is called by the builders before save.

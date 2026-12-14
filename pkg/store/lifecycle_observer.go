@@ -203,9 +203,22 @@ type LifecycleTx interface {
 	// transaction as the agent write and outbox insert. Returns ErrDuplicate
 	// when (kind, dedup_key) already exists without aborting the transaction.
 	EnqueueDurableItem(ctx context.Context, row DurableQueueRow) (int64, error)
+	// LatestTriggerFireForAgent returns the most recent fired trigger fire
+	// targeting agentID with finished_at >= since, along with its parent
+	// event's cause_depth (0 when absent). Returns nil, nil when none exists.
+	LatestTriggerFireForAgent(ctx context.Context, agentID string, since time.Time) (*TriggerFireAttribution, error)
 	// AfterCommit runs f once the writer's transaction has committed, and
 	// never if it rolls back.
 	AfterCommit(f func())
+}
+
+// TriggerFireAttribution is the causal anchor returned by
+// LifecycleTx.LatestTriggerFireForAgent for loop protection on agent lifecycle
+// trigger events (ptone/scion#8606).
+type TriggerFireAttribution struct {
+	TriggerID   string
+	FireID      string
+	ParentDepth int
 }
 
 // LifecycleCursor is one agent's lifecycle sequencing state (design 4):

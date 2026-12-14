@@ -53,6 +53,7 @@ leaf        trajectoryrepair
 leaf        trigger/chat            # imports trigger/source
 leaf        trigger/github          # imports trigger/source
 leaf        trigger/jira            # imports trigger/source
+leaf        trigger/lifecycle       # imports trigger/source
 leaf        trigger/source          # imports hubfire
 leaf        unitdrift               # imported by maintenance
 leaf        versionskew

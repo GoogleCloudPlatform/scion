@@ -467,6 +467,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.SecretRotation:                       testAdminPolicyDeny,
 	experiments.ContentHashV2:                        testAdminPolicyDeny,
 	experiments.LifecycleEvents:                      testAdminPolicyDeny,
+	experiments.LifecycleTriggers:                    testAdminPolicyDeny,
 	experiments.ArtifactReviewEditor:                 testAdminPolicyDeny,
 	experiments.ArtifactManageAccess:                 testAdminPolicyDeny,
 	experiments.SkillContentHashV2:                   testAdminPolicyDeny,

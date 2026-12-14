@@ -22,11 +22,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
+	"github.com/google/uuid"
 )
 
 // TriggerSourceAuthorizer performs fire-time association authorization for a
@@ -404,4 +406,134 @@ func (s *Server) handleProjectTriggerSourcesRoutes(w http.ResponseWriter, r *htt
 		return
 	}
 	reg.SettingsHandler(s, w, r, projectID)
+}
+
+func init() {
+	registerLifecycleTriggerSource()
+}
+
+// registerLifecycleTriggerSource registers the built-in agent_lifecycle source
+// kind's SourceKindPolicy and hub-layer hooks (ptone/scion#8606 P1).
+func registerLifecycleTriggerSource() {
+	trigger.RegisterSourceKind(store.TriggerSourceKindAgentLifecycle, trigger.SourceKindPolicy{
+		ExperimentName:            experiments.LifecycleTriggers,
+		RequiredExperiments:       []string{experiments.Triggers, experiments.LifecycleTriggers},
+		RequiresAssociationAuth:   true,
+		MatchesAnySourceID:        false,
+		ReplayProtected:           true,
+		MetricsLabel:              store.TriggerSourceKindAgentLifecycle,
+		AuthoringSupported:        true,
+		DisplayName:               "Agent lifecycle",
+		FrameSourceLabel:          "Agent",
+		AgentCallerSelfTargetOnly: true,
+	})
+
+	RegisterTriggerSourceHub(store.TriggerSourceKindAgentLifecycle, TriggerSourceHubRegistration{
+		Authorizer: authorizeLifecycleEventSource,
+		Authoring: &TriggerSourceAuthoringHooks{
+			ValidateCreate:             validateLifecycleTriggerCreate,
+			AuthorizeCreate:            authorizeLifecycleTriggerCreate,
+			ValidateAndAuthorizeUpdate: validateAndAuthorizeLifecycleTriggerUpdate,
+			ReauthorizeStored:          reauthorizeLifecycleTriggerStored,
+			AuthorizeResume:            authorizeLifecycleTriggerResume,
+			SourceLimitMessage:         lifecycleTriggerSourceLimitMessage,
+		},
+	})
+}
+
+func lifecycleTriggersEnabled(s *Server) bool {
+	if s == nil {
+		return false
+	}
+	return s.experimentEnabled(experiments.Triggers) && s.experimentEnabled(experiments.LifecycleTriggers)
+}
+
+// authorizeLifecycleEventSource enforces Decision 1 (same_project_only): an
+// agent_lifecycle event is authorized only while hub.lifecycle_triggers (and
+// hub.triggers) is enabled and ev.SourceID == ev.ProjectID.
+func authorizeLifecycleEventSource(_ context.Context, srv *Server, ev *store.TriggerEvent) (bool, error) {
+	if ev == nil {
+		return false, nil
+	}
+	if ev.SourceKind != store.TriggerSourceKindAgentLifecycle {
+		return true, nil
+	}
+	if srv == nil || !lifecycleTriggersEnabled(srv) {
+		return false, nil
+	}
+	projID := strings.TrimSpace(ev.ProjectID)
+	return projID != "" && ev.SourceID == projID, nil
+}
+
+func validateLifecycleTriggerCreate(w http.ResponseWriter, _ *http.Request, _ *Server, reqSourceID string) bool {
+	id := strings.TrimSpace(reqSourceID)
+	if id != "" {
+		if _, err := uuid.Parse(id); err != nil {
+			ValidationError(w, "source.id for agent_lifecycle triggers must match the project ID or be omitted", nil)
+			return false
+		}
+	}
+	return true
+}
+
+func authorizeLifecycleTriggerSource(w http.ResponseWriter, srv *Server, projectID, reqSourceID string) (string, bool) {
+	if !lifecycleTriggersEnabled(srv) {
+		ValidationError(w, "Agent lifecycle triggers require the "+experiments.LifecycleTriggers+" experiment to be enabled", nil)
+		return "", false
+	}
+	projID := strings.TrimSpace(projectID)
+	if projID == "" {
+		ValidationError(w, "project is required for agent_lifecycle triggers", nil)
+		return "", false
+	}
+	id := strings.TrimSpace(reqSourceID)
+	if id == "" || id == projID {
+		return projID, true
+	}
+	ValidationError(w, "source.id for agent_lifecycle triggers must match the project ID or be omitted", nil)
+	return "", false
+}
+
+func authorizeLifecycleTriggerCreate(w http.ResponseWriter, _ *http.Request, srv *Server, project *store.Project, reqSourceID string) (string, bool) {
+	if project == nil || strings.TrimSpace(project.ID) == "" {
+		ValidationError(w, "project is required for agent_lifecycle triggers", nil)
+		return "", false
+	}
+	return authorizeLifecycleTriggerSource(w, srv, project.ID, reqSourceID)
+}
+
+func validateAndAuthorizeLifecycleTriggerUpdate(
+	w http.ResponseWriter,
+	_ *http.Request,
+	srv *Server,
+	projectID, oldSourceKind, reqSourceID string,
+	matchTypesProvided bool,
+) (string, bool) {
+	if oldSourceKind != store.TriggerSourceKindAgentLifecycle && !matchTypesProvided {
+		ValidationError(w, "match.types is required when changing source.kind to agent_lifecycle", nil)
+		return "", false
+	}
+	return authorizeLifecycleTriggerSource(w, srv, projectID, reqSourceID)
+}
+
+func reauthorizeLifecycleTriggerStored(w http.ResponseWriter, _ *http.Request, srv *Server, projectID string, tr *store.Trigger) bool {
+	if tr == nil || strings.TrimSpace(tr.SourceID) == "" {
+		ValidationError(w, "source.id for agent_lifecycle triggers must match the project ID", nil)
+		return false
+	}
+	_, ok := authorizeLifecycleTriggerSource(w, srv, projectID, tr.SourceID)
+	return ok
+}
+
+func authorizeLifecycleTriggerResume(w http.ResponseWriter, _ *http.Request, srv *Server, projectID string, tr *store.Trigger) bool {
+	if tr == nil || strings.TrimSpace(tr.SourceID) == "" {
+		ValidationError(w, "source.id for agent_lifecycle triggers must match the project ID", nil)
+		return false
+	}
+	_, ok := authorizeLifecycleTriggerSource(w, srv, projectID, tr.SourceID)
+	return ok
+}
+
+func lifecycleTriggerSourceLimitMessage() string {
+	return fmt.Sprintf("Agent lifecycle trigger source has reached the maximum of %d active triggers", store.MaxActiveTriggersPerSource)
 }

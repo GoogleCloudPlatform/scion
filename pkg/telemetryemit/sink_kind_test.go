@@ -31,6 +31,8 @@ func TestKindOf(t *testing.T) {
 		want string
 	}{
 		{"nil", nil, SinkKindNone},
+		{"discard value", DiscardSink{}, SinkKindNone},
+		{"discard pointer", &DiscardSink{}, SinkKindNone},
 		{"cloud logging", &CloudLoggingSink{}, SinkKindCloudLogging},
 		{"stdout", NewStdoutSink(io.Discard), SinkKindStdout},
 		{"memory", NewMemorySink(), "other"},

@@ -27,8 +27,10 @@ package entadapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -42,6 +44,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentlifecyclecursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentlifecycleoutbox"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/triggerevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/triggerfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -368,13 +372,17 @@ func (l *lifecycleTx) InsertLifecycleOutbox(ctx context.Context, rows []store.Li
 		if err != nil {
 			return err
 		}
-		builders = append(builders, l.client.AgentLifecycleOutbox.Create().
+		b := l.client.AgentLifecycleOutbox.Create().
 			SetEventID(r.EventID).
 			SetAgentID(uid).
 			SetTransitionRevision(r.TransitionRevision).
 			SetPayload(string(r.Payload)).
 			SetCreatedAt(r.CreatedAt).
-			SetNextAttemptAt(r.NextAttemptAt))
+			SetNextAttemptAt(r.NextAttemptAt)
+		if len(r.TriggerExt) > 0 {
+			b.SetTriggerExt(string(r.TriggerExt))
+		}
+		builders = append(builders, b)
 	}
 	_, err := l.client.AgentLifecycleOutbox.CreateBulk(builders...).Save(ctx)
 	return mapError(err)
@@ -386,6 +394,54 @@ func (l *lifecycleTx) InsertLifecycleOutbox(ctx context.Context, rows []store.Li
 func (l *lifecycleTx) EnqueueDurableItem(ctx context.Context, row store.DurableQueueRow) (int64, error) {
 	dq := &DurableQueueStore{client: l.client, inTx: true}
 	return dq.EnqueueDurableItem(ctx, dq, row)
+}
+
+// LatestTriggerFireForAgent implements store.LifecycleTx: returns the most
+// recent fired trigger fire targeting agentID with finished_at >= since, along
+// with its parent event's cause_depth (0 when absent).
+func (l *lifecycleTx) LatestTriggerFireForAgent(ctx context.Context, agentID string, since time.Time) (*store.TriggerFireAttribution, error) {
+	uid, err := parseUUID(agentID)
+	if err != nil {
+		return nil, err
+	}
+	fire, err := l.client.TriggerFire.Query().
+		Where(
+			triggerfire.TargetAgentIDEQ(uid),
+			triggerfire.StatusEQ(store.TriggerFireStatusFired),
+			triggerfire.FinishedAtNotNil(),
+			triggerfire.FinishedAtGTE(since.UTC()),
+		).
+		Order(ent.Desc(triggerfire.FieldFinishedAt), ent.Desc(triggerfire.FieldID)).
+		Limit(1).
+		Only(ctx)
+	if ent.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, mapError(err)
+	}
+	parentDepth := 0
+	ev, evErr := l.client.TriggerEvent.Query().
+		Where(triggerevent.IDEQ(fire.EventID)).
+		Select(triggerevent.FieldAttributes).
+		Only(ctx)
+	if evErr == nil && ev != nil && ev.Attributes != "" {
+		var attrs map[string]string
+		if json.Unmarshal([]byte(ev.Attributes), &attrs) == nil {
+			if raw := attrs["cause_depth"]; raw != "" {
+				if n, convErr := strconv.Atoi(raw); convErr == nil && n > 0 {
+					parentDepth = n
+				}
+			}
+		}
+	} else if evErr != nil && !ent.IsNotFound(evErr) {
+		return nil, mapError(evErr)
+	}
+	return &store.TriggerFireAttribution{
+		TriggerID:   fire.TriggerID.String(),
+		FireID:      fire.ID.String(),
+		ParentDepth: parentDepth,
+	}, nil
 }
 
 // AfterCommit implements store.LifecycleTx: f runs after the writer's
@@ -425,12 +481,17 @@ func outboxUnleased(now time.Time) predicate.AgentLifecycleOutbox {
 }
 
 func entOutboxToStore(r *ent.AgentLifecycleOutbox) store.LifecycleOutboxRow {
+	var triggerExt []byte
+	if r.TriggerExt != nil {
+		triggerExt = []byte(*r.TriggerExt)
+	}
 	return store.LifecycleOutboxRow{
 		Seq:                r.ID,
 		EventID:            r.EventID,
 		AgentID:            r.AgentID.String(),
 		TransitionRevision: r.TransitionRevision,
 		Payload:            []byte(r.Payload),
+		TriggerExt:         triggerExt,
 		CreatedAt:          r.CreatedAt,
 		Attempts:           r.Attempts,
 		PermanentFailures:  r.PermanentFailures,

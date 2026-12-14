@@ -21654,6 +21654,7 @@ type AgentLifecycleOutboxMutation struct {
 	transition_revision    *int64
 	addtransition_revision *int64
 	payload                *string
+	trigger_ext            *string
 	created_at             *time.Time
 	attempts               *int
 	addattempts            *int
@@ -21935,6 +21936,55 @@ func (m *AgentLifecycleOutboxMutation) OldPayload(ctx context.Context) (v string
 // ResetPayload resets all changes to the "payload" field.
 func (m *AgentLifecycleOutboxMutation) ResetPayload() {
 	m.payload = nil
+}
+
+// SetTriggerExt sets the "trigger_ext" field.
+func (m *AgentLifecycleOutboxMutation) SetTriggerExt(s string) {
+	m.trigger_ext = &s
+}
+
+// TriggerExt returns the value of the "trigger_ext" field in the mutation.
+func (m *AgentLifecycleOutboxMutation) TriggerExt() (r string, exists bool) {
+	v := m.trigger_ext
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTriggerExt returns the old "trigger_ext" field's value of the AgentLifecycleOutbox entity.
+// If the AgentLifecycleOutbox object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentLifecycleOutboxMutation) OldTriggerExt(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTriggerExt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTriggerExt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTriggerExt: %w", err)
+	}
+	return oldValue.TriggerExt, nil
+}
+
+// ClearTriggerExt clears the value of the "trigger_ext" field.
+func (m *AgentLifecycleOutboxMutation) ClearTriggerExt() {
+	m.trigger_ext = nil
+	m.clearedFields[agentlifecycleoutbox.FieldTriggerExt] = struct{}{}
+}
+
+// TriggerExtCleared returns if the "trigger_ext" field was cleared in this mutation.
+func (m *AgentLifecycleOutboxMutation) TriggerExtCleared() bool {
+	_, ok := m.clearedFields[agentlifecycleoutbox.FieldTriggerExt]
+	return ok
+}
+
+// ResetTriggerExt resets all changes to the "trigger_ext" field.
+func (m *AgentLifecycleOutboxMutation) ResetTriggerExt() {
+	m.trigger_ext = nil
+	delete(m.clearedFields, agentlifecycleoutbox.FieldTriggerExt)
 }
 
 // SetCreatedAt sets the "created_at" field.
@@ -22276,7 +22326,7 @@ func (m *AgentLifecycleOutboxMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentLifecycleOutboxMutation) Fields() []string {
-	fields := make([]string, 0, 11)
+	fields := make([]string, 0, 12)
 	if m.event_id != nil {
 		fields = append(fields, agentlifecycleoutbox.FieldEventID)
 	}
@@ -22288,6 +22338,9 @@ func (m *AgentLifecycleOutboxMutation) Fields() []string {
 	}
 	if m.payload != nil {
 		fields = append(fields, agentlifecycleoutbox.FieldPayload)
+	}
+	if m.trigger_ext != nil {
+		fields = append(fields, agentlifecycleoutbox.FieldTriggerExt)
 	}
 	if m.created_at != nil {
 		fields = append(fields, agentlifecycleoutbox.FieldCreatedAt)
@@ -22326,6 +22379,8 @@ func (m *AgentLifecycleOutboxMutation) Field(name string) (ent.Value, bool) {
 		return m.TransitionRevision()
 	case agentlifecycleoutbox.FieldPayload:
 		return m.Payload()
+	case agentlifecycleoutbox.FieldTriggerExt:
+		return m.TriggerExt()
 	case agentlifecycleoutbox.FieldCreatedAt:
 		return m.CreatedAt()
 	case agentlifecycleoutbox.FieldAttempts:
@@ -22357,6 +22412,8 @@ func (m *AgentLifecycleOutboxMutation) OldField(ctx context.Context, name string
 		return m.OldTransitionRevision(ctx)
 	case agentlifecycleoutbox.FieldPayload:
 		return m.OldPayload(ctx)
+	case agentlifecycleoutbox.FieldTriggerExt:
+		return m.OldTriggerExt(ctx)
 	case agentlifecycleoutbox.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	case agentlifecycleoutbox.FieldAttempts:
@@ -22407,6 +22464,13 @@ func (m *AgentLifecycleOutboxMutation) SetField(name string, value ent.Value) er
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPayload(v)
+		return nil
+	case agentlifecycleoutbox.FieldTriggerExt:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTriggerExt(v)
 		return nil
 	case agentlifecycleoutbox.FieldCreatedAt:
 		v, ok := value.(time.Time)
@@ -22526,6 +22590,9 @@ func (m *AgentLifecycleOutboxMutation) AddField(name string, value ent.Value) er
 // mutation.
 func (m *AgentLifecycleOutboxMutation) ClearedFields() []string {
 	var fields []string
+	if m.FieldCleared(agentlifecycleoutbox.FieldTriggerExt) {
+		fields = append(fields, agentlifecycleoutbox.FieldTriggerExt)
+	}
 	if m.FieldCleared(agentlifecycleoutbox.FieldLeaseUntil) {
 		fields = append(fields, agentlifecycleoutbox.FieldLeaseUntil)
 	}
@@ -22543,6 +22610,9 @@ func (m *AgentLifecycleOutboxMutation) FieldCleared(name string) bool {
 // error if the field is not defined in the schema.
 func (m *AgentLifecycleOutboxMutation) ClearField(name string) error {
 	switch name {
+	case agentlifecycleoutbox.FieldTriggerExt:
+		m.ClearTriggerExt()
+		return nil
 	case agentlifecycleoutbox.FieldLeaseUntil:
 		m.ClearLeaseUntil()
 		return nil
@@ -22565,6 +22635,9 @@ func (m *AgentLifecycleOutboxMutation) ResetField(name string) error {
 		return nil
 	case agentlifecycleoutbox.FieldPayload:
 		m.ResetPayload()
+		return nil
+	case agentlifecycleoutbox.FieldTriggerExt:
+		m.ResetTriggerExt()
 		return nil
 	case agentlifecycleoutbox.FieldCreatedAt:
 		m.ResetCreatedAt()

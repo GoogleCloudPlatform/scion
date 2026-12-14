@@ -51,6 +51,13 @@ func (AgentLifecycleOutbox) Fields() []ent.Field {
 		// payload is the exact serialized event; retries send these bytes.
 		field.Text("payload").
 			Immutable(),
+		// trigger_ext carries optional trigger-sidecar metadata (stage, causal
+		// attribution) written when hub.lifecycle_triggers is enabled. Empty
+		// or nil means telemetry-only; the drainer tee skips it.
+		field.Text("trigger_ext").
+			Optional().
+			Nillable().
+			Immutable(),
 		field.Time("created_at").
 			Immutable(),
 		field.Int("attempts").
