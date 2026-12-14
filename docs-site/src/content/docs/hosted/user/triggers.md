@@ -828,7 +828,7 @@ When the `hub.rule_proposals` [experiment](/scion/reference/experiments/) is ena
 ## Testing Triggers
 
 - **Dry-run simulation (`scion trigger simulate` and Web UI Preview / Test rule):** evaluates rules against a stored trigger event or synthetic webhook payload with **no side effects**—no event is stored, no actions execute, no model/provider calls run, and rate or concurrency limits are not charged.
-- **Live test send (`scion trigger webhook test-send` and Web UI Send Live Test):** sends a **real, signed delivery** through the endpoint's normal ingress verifier and trigger dispatcher after explicit confirmation (or `--yes` when non-TTY or reading `--payload-file -`). The Hub marks the event with `attributes.test=true`, `test_by`, `remote_ip=internal`, and a `test-<uuid>` delivery ID; the event and resulting fires display a **TEST** badge in event lists and trigger history, and the delivery counts toward rate limits, pending-queue caps, and deduplication like any live event.
+- **Live test send (`scion trigger webhook test-send` and Web UI Send Live Test):** sends a **real, signed delivery** through the endpoint's normal ingress verifier and trigger dispatcher after explicit confirmation (or `--yes` when non-TTY or reading `--payload-file -`). The Hub marks the event with `attributes.test=true`, `test_by`, `remote_ip=internal`, and a `test-<uuid>` delivery ID; the event and resulting fires display a **TEST** badge in event lists and trigger history, and the delivery counts toward rate limits and pending-queue caps; it is never deduplicated, because each test send gets a unique delivery ID.
 
 ## Security Notes
 
