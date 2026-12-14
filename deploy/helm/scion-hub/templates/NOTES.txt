@@ -550,13 +550,13 @@ WHAT THIS RELEASE DOES NOT YET DO
   writes make isHADeployment (cmd/server_foreground.go) true on their own:
 
     hub.extraEnv setting K_SERVICE
-    server.hub.ha: true (explicit hub.ha: true, or auto when replicaCount > 1 or database.driver: postgres with storage.provider: gcs)
-    storage.provider: gcs with auth.mode: proxy
+    server.hub.ha: true (explicit hub.ha: true, or auto when replicaCount > 1 or database.driver: postgres with storage.provider: gcs or s3)
+    storage.provider: gcs or s3 with auth.mode: proxy
 
   Any one of them runs validateHostedHAPreflight, whose error aborts startup
   rather than degrading: the caller is `if err := validateHostedHAPreflight(cfg)`
   and it log.Fatalf's. The chart supplies the hub ID, the postgres driver, gcs
-  storage, the bucket and the database URL in settings.yaml, and the durable
+  or s3 storage, the bucket and the database URL in settings.yaml, and the durable
   session secret by environment variable from auth.sessionSecret or
   auth.existingSecret, which it already requires.
 {{- if eq (toString ($auth.mode | default "")) "proxy" }}

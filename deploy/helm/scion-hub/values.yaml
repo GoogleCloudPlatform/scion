@@ -750,15 +750,36 @@ storage:
   # NFS export such as Filestore, configured under workspaceStorage below.
   #
   # local keeps blobs in the hub's home directory, which no other replica can
-  # read. gcs is required for a multi-replica or hosted deployment and is
-  # checked by the HA preflight.
+  # read. A remote object storage provider (gcs or s3) is required for a
+  # multi-replica or hosted HA deployment and is checked by the HA preflight.
   provider: local
 
   # Required when database.driver is postgres, and the schema enforces that.
-  # The preflight checks provider and bucket separately, so a gcs provider with
-  # no bucket fails at hub startup rather than at install; requiring it here
-  # moves that failure to helm template.
+  # The preflight checks provider and bucket separately, so a gcs or s3 provider
+  # with no bucket fails at hub startup rather than at install; requiring it
+  # here moves that failure to helm template.
   bucket: ""
+
+  # Cloud region for S3-compatible object storage (e.g. us-east-1, auto).
+  # Rendered as server.storage.region in settings.yaml when provider is s3.
+  region: ""
+
+  # Custom endpoint URL for S3-compatible object storage (e.g. MinIO,
+  # Cloudflare R2, Ceph RGW). Rendered as server.storage.endpoint when provider
+  # is s3.
+  endpoint: ""
+
+  # Force path-style addressing for S3-compatible object storage. Rendered as
+  # server.storage.force_path_style when provider is s3 and true.
+  forcePathStyle: false
+
+  # S3 credential injection options. Static S3 keys are never rendered into
+  # settings.yaml; prefer IRSA / workload identity, or reference an existing
+  # Kubernetes Secret containing AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+  s3:
+    existingSecret: ""
+    accessKeyIdKey: "AWS_ACCESS_KEY_ID"
+    secretAccessKeyKey: "AWS_SECRET_ACCESS_KEY"
 
 # The shared workspace share that agent pods mount, rendered as
 # server.project_storage in settings.yaml. NOT the hub's blob store (storage,
