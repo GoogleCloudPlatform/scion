@@ -673,6 +673,10 @@ Persistence settings for the Hub.
 | `relay_role` | string | `""` | PostgreSQL only. Optional role name (for example `"my-hub-relay"`) to which Hub schema migration grants the minimum privileges required by separate conduit relays (`scion server --role relay`): `CONNECT` on `current_database()` and `USAGE` on `current_schema()` when missing, `SELECT/INSERT/UPDATE/DELETE` on `relay_instances` and `conduit_sessions`, `SELECT/INSERT/UPDATE` on `conduit_principal_epochs`, and `SELECT` on `hub_settings`. Startup fails if the named role does not exist. Ignored on SQLite and on `--role relay`. Env: `SCION_SERVER_DATABASE_RELAYROLE`. |
 | `tx_diagnostics` | object | see below | Transaction-hold and lock-wait diagnostics. See [Transaction diagnostics](#transaction-diagnostics). Settings file only. |
 
+:::caution[Multiple non-hosted Hubs sharing a database]
+Running multiple non-hosted (workstation) Hub processes against the same database — or on the same compute node — is unsupported. In non-hosted mode, `hub_id` is derived from the host and persisted locally for workstation stability, so multiple processes sharing a host or database resolve the same Hub instance ID and conflate per-Hub state, logs, and metrics. For multi-instance Hub deployments backed by a shared PostgreSQL database, use [HA hosted](/scion/hosted/ha/overview/) mode with an explicit `server.hub.hub_id`.
+:::
+
 #### Transaction diagnostics
 
 The Hub measures how long each database transaction and connection checkout holds its connection, and how long each request waits to get one. SQLite runs one writer at a time, and the Hub's SQLite pool has a single connection, so one slow holder makes every other database request wait behind it. These diagnostics name the holder and the waiters.

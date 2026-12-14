@@ -15,6 +15,10 @@ This enables you to:
 
 With no Hub configured, agent commands fail with a pointer to `scion server start`; when this server is configured but not running, they say `Local scion server is not running. Start it with 'scion server start'.` Nothing starts the server for you.
 
+:::note[Single Hub per host and database]
+Workstation (non-hosted) mode supports a single Hub instance per compute node and database. Running multiple non-hosted Hub processes on the same host or against the same database is unsupported because their host-derived Hub instance IDs collide and conflate per-Hub state, logs, and metrics. For multi-instance Hub deployments sharing a database, see [HA hosted](/scion/hosted/ha/overview/) and [Database (`server.database`)](/scion/reference/server-config/#database-serverdatabase).
+:::
+
 ## Starting the Server
 
 To start the workstation server, use the `server start` command. By default, the server runs as a persistent background **daemon**, freeing up your terminal:
