@@ -909,7 +909,17 @@ export class ScionTriggerEventList extends LitElement {
                           <td title=${formatInstantWithZone(ev.receivedAt)}>
                             ${formatRelative(ev.receivedAt)}
                           </td>
-                          <td class="mono">${ev.type}</td>
+                          <td class="mono">
+                            ${ev.type}
+                            ${ev.attributes?.['test'] === 'true'
+                              ? html`<sl-badge
+                                  variant="warning"
+                                  data-test-event-badge=${ev.id}
+                                  style="margin-left: 0.375rem;"
+                                  >TEST</sl-badge
+                                >`
+                              : nothing}
+                          </td>
                           <td>
                             <span class="mono">${ev.source.kind}</span>
                             <div class="muted">
@@ -1040,7 +1050,17 @@ export class ScionTriggerEventList extends LitElement {
                     <table class="kv-table">
                       <tr>
                         <td class="muted">Event ID</td>
-                        <td class="mono">${ev.id}</td>
+                        <td class="mono">
+                          ${ev.id}
+                          ${ev.attributes?.['test'] === 'true'
+                            ? html`<sl-badge
+                                variant="warning"
+                                data-detail-test-event-badge
+                                style="margin-left: 0.375rem;"
+                                >TEST</sl-badge
+                              >`
+                            : nothing}
+                        </td>
                       </tr>
                       <tr>
                         <td class="muted">Received</td>

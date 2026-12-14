@@ -35,8 +35,13 @@ import { apiFetch, extractApiError } from '../../client/api.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import './trigger-match-trace.js';
 import type {
+  ListTriggerFiresResponse,
   SimulateTriggersRequest,
   SimulateTriggersResponse,
+  TestSendWebhookEndpointRequest,
+  TestSendWebhookEndpointResponse,
+  TriggerEventDetail,
+  TriggerFire,
   WebhookEndpoint,
   WebhookEndpointTestSample,
 } from './types.js';
@@ -72,6 +77,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
   open = false;
 
   @state() private loadingSamples = false;
+  @state() private liveSupported = false;
   @state() private samples: WebhookEndpointTestSample[] = [];
   @state() private selectedSample = '';
   @state() private eventType = '';
@@ -81,8 +87,17 @@ export class ScionTriggerPreviewDialog extends LitElement {
   @state() private rateLimited = false;
   @state() private error: string | null = null;
   @state() private result: SimulateTriggersResponse | null = null;
+  @state() private confirmingLive = false;
+  @state() private confirmEffects: string[] = [];
+  @state() private sendingLive = false;
+  @state() private liveEventId = '';
+  @state() private liveEvent: TriggerEventDetail | null = null;
+  @state() private liveFires: TriggerFire[] = [];
+  @state() private livePolling = false;
 
   private loadSamplesToken = 0;
+  private livePollToken = 0;
+  private livePollTimer: number | null = null;
   private rateLimitTimer: number | null = null;
 
   static override styles = [
@@ -128,6 +143,40 @@ export class ScionTriggerPreviewDialog extends LitElement {
         color: var(--scion-text-muted);
       }
 
+      .confirm-panel,
+      .live-result-panel {
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        padding: 0.75rem 0.875rem;
+        background: var(--scion-surface);
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+      }
+
+      .confirm-panel-title,
+      .live-result-header {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        font-weight: 600;
+        font-size: 0.875rem;
+      }
+
+      .confirm-effects-list,
+      .live-fires-list {
+        margin: 0;
+        padding-left: 1.25rem;
+        font-size: 0.8125rem;
+      }
+
+      .confirm-actions {
+        display: flex;
+        gap: 0.5rem;
+        justify-content: flex-end;
+        margin-top: 0.25rem;
+      }
+
       sl-textarea::part(textarea) {
         font-family: var(--scion-font-mono);
         font-size: 0.8125rem;
@@ -138,6 +187,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.loadSamplesToken++;
+    this.stopLivePolling();
     if (this.rateLimitTimer !== null) {
       window.clearTimeout(this.rateLimitTimer);
       this.rateLimitTimer = null;
@@ -145,19 +195,41 @@ export class ScionTriggerPreviewDialog extends LitElement {
     this.rateLimited = false;
   }
 
+  private stopLivePolling(): void {
+    this.livePollToken++;
+    if (this.livePollTimer !== null) {
+      window.clearTimeout(this.livePollTimer);
+      this.livePollTimer = null;
+    }
+    this.livePolling = false;
+  }
+
+  private resetLiveState(): void {
+    this.stopLivePolling();
+    this.confirmingLive = false;
+    this.confirmEffects = [];
+    this.sendingLive = false;
+    this.liveEventId = '';
+    this.liveEvent = null;
+    this.liveFires = [];
+  }
+
   protected override updated(changed: PropertyValues): void {
     if (changed.has('open')) {
       if (this.open) {
         this.error = null;
         this.result = null;
+        this.resetLiveState();
         void this.loadSamples();
       } else {
         this.loadSamplesToken++;
         this.loadingSamples = false;
+        this.resetLiveState();
       }
     } else if (this.open && (changed.has('sourceId') || changed.has('projectId'))) {
       this.error = null;
       this.result = null;
+      this.resetLiveState();
       void this.loadSamples();
     }
   }
@@ -187,6 +259,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
       }
       const ep = (await res.json()) as WebhookEndpoint;
       if (token !== this.loadSamplesToken || !this.open) return;
+      this.liveSupported = Boolean(ep.test?.live);
       const samples = ep.test?.samples ?? [];
       this.samples = samples;
       if (samples.length > 0) {
@@ -226,27 +299,34 @@ export class ScionTriggerPreviewDialog extends LitElement {
     }
   }
 
-  private async runPreview(): Promise<void> {
-    this.error = null;
-    this.result = null;
-
+  private parseCurrentPayload(): Record<string, unknown> | null {
     const trimmed = this.payloadText.trim();
     const byteLen = new TextEncoder().encode(trimmed).length;
     if (byteLen > MAX_DRY_RUN_PAYLOAD_BYTES) {
       this.error = `Payload exceeds maximum size of ${MAX_DRY_RUN_PAYLOAD_BYTES} bytes.`;
-      return;
+      return null;
     }
-
     let parsed: unknown;
     try {
       parsed = JSON.parse(trimmed || '{}');
     } catch {
       this.error = 'Payload must be valid JSON.';
-      return;
+      return null;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       this.error = 'Payload must be a JSON object ({ ... }).';
-      return;
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  }
+
+  private async runPreview(): Promise<SimulateTriggersResponse | null> {
+    this.error = null;
+    this.result = null;
+
+    const parsed = this.parseCurrentPayload();
+    if (!parsed) {
+      return null;
     }
 
     const reqBody: SimulateTriggersRequest = {
@@ -254,7 +334,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
         kind: this.sourceKind || 'webhook',
         id: this.sourceId,
       },
-      payload: parsed as Record<string, unknown>,
+      payload: parsed,
     };
     if (this.selectedSample) {
       reqBody.sample = this.selectedSample;
@@ -290,16 +370,125 @@ export class ScionTriggerPreviewDialog extends LitElement {
             this.rateLimited = false;
             this.rateLimitTimer = null;
           }, 1000);
-          return;
+          return null;
         }
         this.error = await extractApiError(res, 'Dry-run preview failed');
-        return;
+        return null;
       }
-      this.result = (await res.json()) as SimulateTriggersResponse;
+      const sim = (await res.json()) as SimulateTriggersResponse;
+      this.result = sim;
+      return sim;
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Dry-run preview failed';
+      return null;
     } finally {
       this.running = false;
+    }
+  }
+
+  private async startLiveSendConfirm(): Promise<void> {
+    this.resetLiveState();
+    const sim = await this.runPreview();
+    if (!sim) {
+      return;
+    }
+    const effects: string[] = [];
+    for (const c of sim.candidates ?? []) {
+      if (c.outcome !== 'matched') continue;
+      if (c.actions && c.actions.length > 0) {
+        for (const a of c.actions) {
+          const desc = a.note ? `${a.note} (${c.trigger.name})` : `${a.type} (${c.trigger.name})`;
+          effects.push(desc);
+        }
+      } else {
+        effects.push(`fire trigger ${c.trigger.name}`);
+      }
+    }
+    this.confirmEffects = effects;
+    this.confirmingLive = true;
+  }
+
+  private async confirmAndSendLive(): Promise<void> {
+    this.error = null;
+    const parsed = this.parseCurrentPayload();
+    if (!parsed) {
+      return;
+    }
+
+    const reqBody: TestSendWebhookEndpointRequest = {
+      payload: parsed,
+      confirm: true,
+    };
+    if (this.selectedSample) {
+      reqBody.sample = this.selectedSample;
+    }
+    if (this.eventType.trim()) {
+      reqBody.type = this.eventType.trim();
+    }
+    if (this.eventSubject.trim()) {
+      reqBody.subject = this.eventSubject.trim();
+    }
+
+    this.sendingLive = true;
+    try {
+      const res = await apiFetch(
+        `/api/v1/projects/${encodeURIComponent(this.projectId)}/webhook-endpoints/${encodeURIComponent(this.sourceId)}/test-send`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(reqBody),
+        }
+      );
+      if (!res.ok) {
+        this.error = await extractApiError(res, 'Live test send failed');
+        return;
+      }
+      const accepted = (await res.json()) as TestSendWebhookEndpointResponse;
+      this.confirmingLive = false;
+      this.liveEventId = accepted.eventId;
+      void this.pollLiveResult(accepted.eventId, 0);
+    } catch (err) {
+      this.error = err instanceof Error ? err.message : 'Live test send failed';
+    } finally {
+      this.sendingLive = false;
+    }
+  }
+
+  private async pollLiveResult(eventId: string, attempt: number): Promise<void> {
+    const token = attempt === 0 ? ++this.livePollToken : this.livePollToken;
+    if (!this.open || !this.projectId || !eventId) {
+      return;
+    }
+    this.livePolling = true;
+    try {
+      const base = `/api/v1/projects/${encodeURIComponent(this.projectId)}`;
+      const [evRes, firesRes] = await Promise.all([
+        apiFetch(`${base}/trigger-events/${encodeURIComponent(eventId)}`),
+        apiFetch(`${base}/trigger-fires?eventId=${encodeURIComponent(eventId)}&limit=50`),
+      ]);
+      if (token !== this.livePollToken || !this.open) return;
+      if (evRes.ok) {
+        this.liveEvent = (await evRes.json()) as TriggerEventDetail;
+      }
+      if (firesRes.ok) {
+        const data = (await firesRes.json()) as ListTriggerFiresResponse;
+        this.liveFires = Array.isArray(data.fires) ? data.fires : [];
+      }
+      const settled =
+        this.liveEvent &&
+        (this.liveEvent.status === 'processed' || this.liveEvent.status === 'failed');
+      if (!settled && attempt < 5) {
+        this.livePollTimer = window.setTimeout(() => {
+          this.livePollTimer = null;
+          void this.pollLiveResult(eventId, attempt + 1);
+        }, 1000);
+        return;
+      }
+    } catch {
+      // Non-fatal; keep whatever state was fetched.
+    }
+    if (token === this.livePollToken) {
+      this.livePolling = false;
     }
   }
 
@@ -407,6 +596,88 @@ export class ScionTriggerPreviewDialog extends LitElement {
                 </sl-alert>
               `
             : nothing}
+          ${this.confirmingLive
+            ? html`
+                <div class="confirm-panel" data-live-confirm-panel>
+                  <div class="confirm-panel-title">
+                    <sl-icon name="exclamation-triangle"></sl-icon>
+                    <span>Confirm live test send</span>
+                  </div>
+                  <div class="hint">
+                    This sends a real signed delivery marked as TEST through the endpoint and
+                    executes matching triggers:
+                  </div>
+                  ${this.confirmEffects.length > 0
+                    ? html`
+                        <ul class="confirm-effects-list" data-live-confirm-effects>
+                          ${this.confirmEffects.map((eff) => html`<li>${eff}</li>`)}
+                        </ul>
+                      `
+                    : html`
+                        <div class="hint" data-live-confirm-no-matches>
+                          No triggers currently match; the event will still be recorded as a TEST
+                          event.
+                        </div>
+                      `}
+                  <div class="confirm-actions">
+                    <sl-button
+                      size="small"
+                      variant="default"
+                      data-cancel-live-send
+                      ?disabled=${this.sendingLive}
+                      @click=${() => {
+                        this.confirmingLive = false;
+                      }}
+                    >
+                      Cancel
+                    </sl-button>
+                    <sl-button
+                      size="small"
+                      variant="warning"
+                      ?loading=${this.sendingLive}
+                      ?disabled=${this.sendingLive}
+                      data-confirm-live-send
+                      @click=${() => this.confirmAndSendLive()}
+                    >
+                      <sl-icon slot="prefix" name="send"></sl-icon>
+                      Confirm &amp; Send
+                    </sl-button>
+                  </div>
+                </div>
+              `
+            : nothing}
+          ${this.liveEventId
+            ? html`
+                <div class="live-result-panel" data-live-send-result>
+                  <div class="live-result-header">
+                    <sl-badge variant="warning">TEST</sl-badge>
+                    <span>Live test event queued</span>
+                    <code class="mono">${this.liveEventId.slice(0, 8)}</code>
+                    ${this.liveEvent
+                      ? html`<sl-badge variant="neutral">${this.liveEvent.status}</sl-badge>`
+                      : nothing}
+                    ${this.livePolling ? html`<sl-spinner></sl-spinner>` : nothing}
+                  </div>
+                  ${this.liveFires.length > 0
+                    ? html`
+                        <ul class="live-fires-list" data-live-send-fires>
+                          ${this.liveFires.map(
+                            (f) => html`
+                              <li>
+                                <span class="mono">${f.actionType || 'action'}</span> —
+                                <strong>${f.status}</strong>
+                                ${f.error ? html` (${f.error})` : nothing}
+                              </li>
+                            `
+                          )}
+                        </ul>
+                      `
+                    : this.liveEvent && this.liveEvent.status === 'processed'
+                      ? html`<div class="hint">Processed with 0 fires.</div>`
+                      : nothing}
+                </div>
+              `
+            : nothing}
           ${this.result
             ? html`
                 <div class="trace-section" data-preview-result>
@@ -424,13 +695,34 @@ export class ScionTriggerPreviewDialog extends LitElement {
         <sl-button slot="footer" variant="default" @click=${() => this.emitClose()}>
           Close
         </sl-button>
+        ${this.liveSupported && this.triggerIds.length === 0
+          ? html`
+              <sl-button
+                slot="footer"
+                variant="warning"
+                ?loading=${this.running && !this.confirmingLive}
+                ?disabled=${this.running ||
+                this.sendingLive ||
+                this.loadingSamples ||
+                this.rateLimited}
+                data-send-live-test
+                @click=${() => this.startLiveSendConfirm()}
+              >
+                <sl-icon slot="prefix" name="send"></sl-icon>
+                Send Live Test
+              </sl-button>
+            `
+          : nothing}
         <sl-button
           slot="footer"
           variant="primary"
           ?loading=${this.running}
-          ?disabled=${this.running || this.loadingSamples || this.rateLimited}
+          ?disabled=${this.running || this.sendingLive || this.loadingSamples || this.rateLimited}
           data-run-preview
-          @click=${() => this.runPreview()}
+          @click=${() => {
+            this.confirmingLive = false;
+            void this.runPreview();
+          }}
         >
           <sl-icon slot="prefix" name="lightning-charge"></sl-icon>
           Run Preview

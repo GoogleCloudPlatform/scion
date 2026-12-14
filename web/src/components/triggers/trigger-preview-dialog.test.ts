@@ -351,4 +351,156 @@ describe('scion-trigger-preview-dialog', () => {
     const typeInput = el.shadowRoot?.querySelector('[data-preview-type]') as HTMLInputElement;
     expect(typeInput?.value).toBe('webhook.second');
   });
+
+  it('runs dry-run confirm flow, posts confirm:true to test-send, and polls live result with TEST badge', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    mockedApiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const rawBody = typeof init?.body === 'string' ? init.body : undefined;
+      const body: unknown = rawBody ? JSON.parse(rawBody) : undefined;
+      calls.push({ url, method, body });
+
+      if (method === 'GET' && url.includes('/webhook-endpoints/ep-live')) {
+        return Promise.resolve(
+          jsonResponse({
+            id: 'ep-live',
+            test: {
+              live: true,
+              samples: [
+                {
+                  name: 'generic',
+                  title: 'Generic JSON',
+                  type: 'webhook.received',
+                  payload: { status: 'ok' },
+                },
+              ],
+            },
+          })
+        );
+      }
+      if (method === 'POST' && url.includes('/triggers/simulate')) {
+        return Promise.resolve(
+          jsonResponse({
+            event: {
+              type: 'webhook.received',
+              source: { kind: 'webhook', id: 'ep-live' },
+              synthetic: true,
+            },
+            candidates: [
+              {
+                trigger: { id: 'tr-1', name: 'Deploy Rule', revision: 1, status: 'active' },
+                types: { match: true },
+                outcome: 'matched',
+                actions: [
+                  {
+                    index: 0,
+                    type: 'dispatch_agent',
+                    validate: 'ok',
+                    authority: 'ok',
+                    note: 'would create agent from template default',
+                  },
+                ],
+              },
+            ],
+            budgetUsedMs: 2,
+          })
+        );
+      }
+      if (method === 'POST' && url.includes('/webhook-endpoints/ep-live/test-send')) {
+        return Promise.resolve(jsonResponse({ eventId: 'ev-live-9790', status: 'queued' }, 202));
+      }
+      if (method === 'GET' && url.includes('/trigger-events/ev-live-9790')) {
+        return Promise.resolve(
+          jsonResponse({
+            id: 'ev-live-9790',
+            projectId: 'proj-1',
+            source: { kind: 'webhook', id: 'ep-live' },
+            type: 'webhook.received',
+            subject: 'webhook:ep-live',
+            dedupKey: 'test-uuid',
+            attributes: { test: 'true', test_by: 'user:u1', remote_ip: 'internal' },
+            payloadBytes: 15,
+            status: 'processed',
+            matchCount: 1,
+            fireCount: 1,
+            occurredAt: '2026-12-14T16:00:00Z',
+            receivedAt: '2026-12-14T16:00:00Z',
+            createdAt: '2026-12-14T16:00:00Z',
+          })
+        );
+      }
+      if (method === 'GET' && url.includes('/trigger-fires?eventId=ev-live-9790')) {
+        return Promise.resolve(
+          jsonResponse({
+            fires: [
+              {
+                id: 'fire-live-1',
+                triggerId: 'tr-1',
+                eventId: 'ev-live-9790',
+                projectId: 'proj-1',
+                actionType: 'dispatch_agent',
+                status: 'fired',
+                test: true,
+                startedAt: '2026-12-14T16:00:00Z',
+              },
+            ],
+            totalCount: 1,
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    el.sourceId = 'ep-live';
+    el.open = true;
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector('[data-send-live-test]')).not.toBeNull();
+    });
+
+    // Click Send Live Test -> runs simulate and shows confirm panel with concrete effects.
+    (el.shadowRoot?.querySelector('[data-send-live-test]') as HTMLElement).click();
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector('[data-live-confirm-panel]')).not.toBeNull();
+    });
+    const confirmText =
+      el.shadowRoot?.querySelector('[data-live-confirm-effects]')?.textContent ?? '';
+    expect(confirmText).toContain('would create agent from template default (Deploy Rule)');
+    expect(calls.some((c) => c.url.includes('/test-send'))).toBe(false);
+
+    // Click Confirm & Send -> posts confirm:true and polls event + fires.
+    (el.shadowRoot?.querySelector('[data-confirm-live-send]') as HTMLElement).click();
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector('[data-live-send-fires]')).not.toBeNull();
+    });
+
+    const testSendCall = calls.find((c) => c.url.includes('/test-send'));
+    expect(testSendCall?.method).toBe('POST');
+    expect((testSendCall?.body as Record<string, unknown>)?.['confirm']).toBe(true);
+    const liveResultText =
+      el.shadowRoot?.querySelector('[data-live-send-result]')?.textContent ?? '';
+    expect(liveResultText).toContain('TEST');
+    expect(liveResultText).toContain('dispatch_agent');
+    expect(liveResultText).toContain('fired');
+    // ptone directive: zero experiment-flag text in DOM.
+    expect(el.shadowRoot?.textContent ?? '').not.toContain('hub.triggers');
+  });
+
+  it('hides Send Live Test button when ep.test.live is false or in rule-editor mode', async () => {
+    mockedApiFetch.mockResolvedValueOnce(
+      jsonResponse({
+        id: 'ep-nolive',
+        test: { live: false, samples: [] },
+      })
+    );
+    el.sourceId = 'ep-nolive';
+    el.open = true;
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect(mockedApiFetch).toHaveBeenCalledTimes(1);
+    });
+    expect(el.shadowRoot?.querySelector('[data-send-live-test]')).toBeNull();
+  });
 });
