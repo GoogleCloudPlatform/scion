@@ -531,3 +531,135 @@ func TestExtractSeedDoc_FailClosedOnBackendError(t *testing.T) {
 	assert.NotContains(t, err.Error(), secretVal)
 	assert.NotContains(t, logBuf.String(), secretVal)
 }
+
+func TestMigrateStoredChannels_NeverOverwritesWithMaskedPlaceholder(t *testing.T) {
+	ctx := context.Background()
+	const hubID = "hub-masked-mig"
+	const realSecret = "https://hooks.slack.com/services/T1/B1/REALMIGSECRET"
+
+	fb := newFakeGCPBackend(hubID)
+	hs := HubSecretStore{Backend: fb, HubID: hubID}
+
+	// Pre-populate real secret at version 2 (two writes) for existing-slack.
+	_, err := SetParam(ctx, hs, "existing-slack", "slack", "webhook_url", "v1-old", "admin", 0)
+	require.NoError(t, err)
+	ver, err := SetParam(ctx, hs, "existing-slack", "slack", "webhook_url", realSecret, "admin", 1)
+	require.NoError(t, err)
+	require.Equal(t, 2, ver)
+	setsBefore := fb.setCalls
+
+	// Row contains masked placeholders for both existing-slack (missing from
+	// SecretVersions) and orphan-slack (missing from SecretBackend entirely).
+	raw, err := json.Marshal(opsettings.NotificationsSettings{
+		NotificationChannels: []config.V1NotificationChannelConfig{
+			{
+				ID:   "existing-slack",
+				Type: "slack",
+				Params: map[string]string{
+					"channel":     "#ops",
+					"webhook_url": MaskedValue,
+				},
+			},
+			{
+				ID:   "orphan-slack",
+				Type: "slack",
+				Params: map[string]string{
+					"channel":     "#orphan",
+					"webhook_url": MaskedValue,
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	st := newMemHubSettingStore()
+	st.rows["notifications"] = &store.HubSetting{
+		Section:  "notifications",
+		Value:    raw,
+		Revision: 3,
+		Origin:   opsettings.OriginManaged,
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	migrated, err := MigrateStoredChannels(ctx, st, hs, logger)
+	require.NoError(t, err)
+	assert.True(t, migrated)
+	assert.Equal(t, setsBefore, fb.setCalls, "masked placeholder must never trigger SecretBackend.Set")
+
+	// Real secret must remain intact.
+	got, err := LoadParam(ctx, hs, "existing-slack", "webhook_url")
+	require.NoError(t, err)
+	assert.Equal(t, realSecret, got)
+
+	// Orphan channel must not have had "********" written to SecretBackend.
+	_, err = LoadParam(ctx, hs, "orphan-slack", "webhook_url")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	var after opsettings.NotificationsSettings
+	require.NoError(t, json.Unmarshal(st.rows["notifications"].Value, &after))
+	assert.Equal(t, 2, after.SecretVersions["existing-slack"]["webhook_url"])
+	assert.Empty(t, after.SecretVersions["orphan-slack"], "must not fabricate a version when no secret exists")
+	assert.NotContains(t, after.NotificationChannels[0].Params, "webhook_url")
+	assert.NotContains(t, after.NotificationChannels[1].Params, "webhook_url")
+	assert.Contains(t, logBuf.String(), "orphan-slack")
+	assert.NotContains(t, logBuf.String(), realSecret)
+}
+
+func TestExtractSeedDoc_NeverOverwritesWithMaskedPlaceholder(t *testing.T) {
+	ctx := context.Background()
+	const hubID = "hub-masked-seed"
+	const realSecret = "https://hooks.slack.com/services/T1/B1/REALSEEDSECRET"
+
+	fb := newFakeGCPBackend(hubID)
+	hs := HubSecretStore{Backend: fb, HubID: hubID}
+
+	ver, err := SetParam(ctx, hs, "seed-0-slack", "slack", "webhook_url", realSecret, "seed", 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, ver)
+	setsBefore := fb.setCalls
+
+	raw, err := json.Marshal(opsettings.NotificationsSettings{
+		NotificationChannels: []config.V1NotificationChannelConfig{
+			{
+				Type: "slack",
+				Params: map[string]string{
+					"channel":     "#ops",
+					"webhook_url": MaskedValue,
+				},
+			},
+			{
+				Type: "discord",
+				Params: map[string]string{
+					"username":    "bot",
+					"webhook_url": MaskedValue,
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	out, err := ExtractSeedDoc(ctx, hs, raw, nil, logger)
+	require.NoError(t, err)
+	assert.Equal(t, setsBefore, fb.setCalls, "masked placeholder must never trigger SecretBackend.Set")
+
+	got, err := LoadParam(ctx, hs, "seed-0-slack", "webhook_url")
+	require.NoError(t, err)
+	assert.Equal(t, realSecret, got)
+
+	_, err = LoadParam(ctx, hs, "seed-1-discord", "webhook_url")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	var parsed opsettings.NotificationsSettings
+	require.NoError(t, json.Unmarshal(out, &parsed))
+	assert.Equal(t, 1, parsed.SecretVersions["seed-0-slack"]["webhook_url"])
+	assert.Empty(t, parsed.SecretVersions["seed-1-discord"], "must not fabricate a version when no secret exists")
+	assert.NotContains(t, parsed.NotificationChannels[0].Params, "webhook_url")
+	assert.NotContains(t, parsed.NotificationChannels[1].Params, "webhook_url")
+	assert.Contains(t, logBuf.String(), "seed-1-discord")
+	assert.NotContains(t, logBuf.String(), realSecret)
+}

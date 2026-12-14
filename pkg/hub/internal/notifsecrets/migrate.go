@@ -132,8 +132,25 @@ func migrateStoredChannelsOnce(ctx context.Context, settingStore store.HubSettin
 			if v == "" {
 				continue
 			}
-			if v == MaskedValue && versions[cp.ID][k] > 0 {
-				// Already stored in the secret backend; strip placeholder only.
+			if v == MaskedValue {
+				ver := versions[cp.ID][k]
+				if ver <= 0 {
+					if foundVer, ok := lookupSecretVersion(ctx, hs, cp.ID, k); ok {
+						ver = foundVer
+					}
+				}
+				if ver > 0 {
+					if versions[cp.ID] == nil {
+						versions[cp.ID] = make(map[string]int)
+					}
+					versions[cp.ID][k] = ver
+				} else {
+					log.Warn("notification channel migration: skipping masked placeholder with no stored secret",
+						"channel_id", cp.ID,
+						"channel_type", cp.Type,
+						"param_key", k,
+					)
+				}
 				continue
 			}
 
@@ -265,6 +282,27 @@ func ExtractSeedDoc(ctx context.Context, hs HubSecretStore, bootstrapDoc json.Ra
 				continue
 			}
 			if v == "" {
+				continue
+			}
+			if v == MaskedValue {
+				ver := existingDoc.SecretVersions[cp.ID][k]
+				if ver <= 0 {
+					if foundVer, ok := lookupSecretVersion(ctx, hs, cp.ID, k); ok {
+						ver = foundVer
+					}
+				}
+				if ver > 0 {
+					if versions[cp.ID] == nil {
+						versions[cp.ID] = make(map[string]int)
+					}
+					versions[cp.ID][k] = ver
+				} else {
+					log.Warn("notification channel seed extraction: skipping masked placeholder with no stored secret",
+						"channel_id", cp.ID,
+						"channel_type", cp.Type,
+						"param_key", k,
+					)
+				}
 				continue
 			}
 
@@ -408,19 +446,37 @@ func channelsNeedMigration(channels []config.V1NotificationChannelConfig) bool {
 	return false
 }
 
-func currentSecretVersion(ctx context.Context, hs HubSecretStore, channelID, paramKey string) int {
+func lookupSecretVersion(ctx context.Context, hs HubSecretStore, channelID, paramKey string) (int, bool) {
 	key, err := SecretKey(channelID, paramKey)
 	if err != nil {
-		return 1
+		return 0, false
 	}
 	if hs.Backend != nil {
-		if meta, err := hs.Backend.GetMeta(ctx, key, store.ScopeHub, hs.HubID); err == nil && meta != nil && meta.Version > 0 {
-			return meta.Version
+		meta, err := hs.Backend.GetMeta(ctx, key, store.ScopeHub, hs.HubID)
+		if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
+			return 0, false
 		}
-	} else if hs.Store != nil {
-		if sec, err := hs.Store.GetSecret(ctx, key, store.ScopeHub, hs.HubID); err == nil && sec != nil && sec.Version > 0 {
-			return sec.Version
+		if meta.Version > 0 {
+			return meta.Version, true
 		}
+		return 1, true
+	}
+	if hs.Store != nil {
+		sec, err := hs.Store.GetSecret(ctx, key, store.ScopeHub, hs.HubID)
+		if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
+			return 0, false
+		}
+		if sec.Version > 0 {
+			return sec.Version, true
+		}
+		return 1, true
+	}
+	return 0, false
+}
+
+func currentSecretVersion(ctx context.Context, hs HubSecretStore, channelID, paramKey string) int {
+	if ver, ok := lookupSecretVersion(ctx, hs, channelID, paramKey); ok {
+		return ver
 	}
 	return 1
 }
