@@ -33,16 +33,18 @@ const (
 	MetricDurableQueueLeased    = "scion.hub.durablequeue.leased"
 	MetricDurableQueueOldestAge = "scion.hub.durablequeue.oldest_age"
 
-	MetricTriggerEvents              = "scion.hub.trigger.events"
-	MetricTriggerEventPayloadBytes   = "scion.hub.trigger.event.payload_bytes"
-	MetricTriggerFires               = "scion.hub.trigger.fires"
-	MetricTriggerSourceDeliveries    = "scion.hub.trigger.source.deliveries"
-	MetricTriggerProviderActionPosts = "scion.hub.trigger.provider_action.posts"
-	MetricTriggerChatEventsTotal     = "trigger_chat_events_total"
-	MetricTriggerSubjectClaims       = "scion.hub.trigger.subject_claims"
-	MetricTriggerReaperReaped        = "scion.hub.trigger.reaper.reaped"
-	MetricTriggerReaperRuns          = "scion.hub.trigger.reaper.runs"
-	MetricTriggerReaperLastRun       = "scion.hub.trigger.reaper.last_run"
+	MetricTriggerEvents                    = "scion.hub.trigger.events"
+	MetricTriggerEventPayloadBytes         = "scion.hub.trigger.event.payload_bytes"
+	MetricTriggerFires                     = "scion.hub.trigger.fires"
+	MetricTriggerSourceDeliveries          = "scion.hub.trigger.source.deliveries"
+	MetricTriggerProviderActionPosts       = "scion.hub.trigger.provider_action.posts"
+	MetricTriggerChatEventsTotal           = "trigger_chat_events_total"
+	MetricTriggerEventsNoMatchTotal        = "trigger_events_no_match_total"
+	MetricTriggerEventsNoMatchSampledTotal = "trigger_events_no_match_sampled_total"
+	MetricTriggerSubjectClaims             = "scion.hub.trigger.subject_claims"
+	MetricTriggerReaperReaped              = "scion.hub.trigger.reaper.reaped"
+	MetricTriggerReaperRuns                = "scion.hub.trigger.reaper.runs"
+	MetricTriggerReaperLastRun             = "scion.hub.trigger.reaper.last_run"
 )
 
 // OTelTriggerMetrics implements TriggerMetricsRecorder using OpenTelemetry
@@ -60,6 +62,8 @@ type OTelTriggerMetrics struct {
 	sourceDeliveries    metric.Int64Counter
 	providerActionPosts metric.Int64Counter
 	chatEvents          metric.Int64Counter
+	noMatchEvents       metric.Int64Counter
+	noMatchSampled      metric.Int64Counter
 	subjectClaims       metric.Int64UpDownCounter
 
 	reaperReaped  metric.Int64Counter
@@ -142,6 +146,18 @@ func NewOTelTriggerMetrics(mp metric.MeterProvider, snap *TriggerSnapshotMetrics
 		metric.WithDescription("Persisted chat trigger events by origin and kind"),
 	); err != nil {
 		return nil, fmt.Errorf("creating %s counter: %w", MetricTriggerChatEventsTotal, err)
+	}
+	if r.noMatchEvents, err = m.Int64Counter(MetricTriggerEventsNoMatchTotal,
+		metric.WithUnit("{event}"),
+		metric.WithDescription("Trigger events with persisted no-match summaries by source_kind"),
+	); err != nil {
+		return nil, fmt.Errorf("creating %s counter: %w", MetricTriggerEventsNoMatchTotal, err)
+	}
+	if r.noMatchSampled, err = m.Int64Counter(MetricTriggerEventsNoMatchSampledTotal,
+		metric.WithUnit("{event}"),
+		metric.WithDescription("Trigger events whose no-match summary was rate-limit sampled by source_kind"),
+	); err != nil {
+		return nil, fmt.Errorf("creating %s counter: %w", MetricTriggerEventsNoMatchSampledTotal, err)
 	}
 	if r.subjectClaims, err = m.Int64UpDownCounter(MetricTriggerSubjectClaims,
 		metric.WithUnit("{claim}"),
@@ -281,6 +297,21 @@ func (r *OTelTriggerMetrics) RecordTriggerFire(actionType, status, skipReason st
 	))
 	if r.snap != nil {
 		r.snap.RecordTriggerFire(actionType, status, skipReason)
+	}
+}
+
+// RecordNoMatchEvent implements trigger.NoMatchMetrics.
+func (r *OTelTriggerMetrics) RecordNoMatchEvent(sourceKind string, sampled bool) {
+	attrs := metric.WithAttributes(
+		attribute.String("source_kind", normalizeTriggerSourceKindLabel(sourceKind)),
+	)
+	ctx := context.Background()
+	r.noMatchEvents.Add(ctx, 1, attrs)
+	if sampled {
+		r.noMatchSampled.Add(ctx, 1, attrs)
+	}
+	if r.snap != nil {
+		r.snap.RecordNoMatchEvent(sourceKind, sampled)
 	}
 }
 

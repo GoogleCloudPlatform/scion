@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { setServerFlags } from '../../utils/feature-flags.js';
 import { clearSourceExtensionsForTests, registerSourceKind } from './source-extensions.js';
@@ -838,5 +840,429 @@ describe('scion-trigger-event-list', () => {
       el.removeEventListener('view-event-fires', onView);
       document.removeEventListener('nav-click', onNav);
     }
+  });
+
+  it('omits Why nothing fired block when noMatch is absent (byte-identical render)', async () => {
+    setServerFlags({ 'hub.triggers': true });
+
+    const ev = {
+      id: 'ev-plain',
+      projectId: 'proj-1',
+      source: { kind: 'webhook', id: 'ep-1' },
+      type: 'webhook.received',
+      subject: 'webhook:ep-1',
+      dedupKey: 'deliv-plain',
+      occurredAt: '2026-11-20T10:00:00Z',
+      receivedAt: '2026-11-20T10:00:00Z',
+      payloadBytes: 10,
+      status: 'processed',
+      matchCount: 0,
+      fireCount: 0,
+      createdAt: '2026-11-20T10:00:00Z',
+    };
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/trigger-events/ev-plain')) {
+        return Promise.resolve(jsonResponse(ev));
+      }
+      if (url.includes('/trigger-fires?eventId=ev-plain')) {
+        return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+      }
+      return Promise.resolve(jsonResponse({ events: [ev], totalCount: 1 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-event-row]')).toHaveLength(1);
+    });
+
+    await el.openEventDetail('ev-plain');
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-event-nomatch-section]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-nomatch-explain-btn]')).toBeNull();
+    expect(el.shadowRoot?.textContent).not.toContain('Why nothing fired');
+    expect(el.shadowRoot?.textContent).not.toContain('Explain against current rules');
+  });
+
+  it('renders Why nothing fired candidates with resolved link, plain id, rev, reason, rejected_by, truncated and hiddenCount', async () => {
+    setServerFlags({ 'hub.triggers': true });
+
+    const ev = {
+      id: 'ev-nm-1',
+      projectId: 'proj-1',
+      source: { kind: 'webhook', id: 'ep-1' },
+      type: 'webhook.received',
+      subject: 'webhook:ep-1',
+      dedupKey: 'deliv-nm-1',
+      occurredAt: '2026-11-20T10:00:00Z',
+      receivedAt: '2026-11-20T10:00:00Z',
+      payloadBytes: 12,
+      status: 'processed',
+      matchCount: 0,
+      fireCount: 0,
+      createdAt: '2026-11-20T10:00:00Z',
+      noMatch: {
+        v: 1,
+        evaluated: 7,
+        truncated: true,
+        candidates: [
+          {
+            trigger_id: 'tr-resolved',
+            revision: 4,
+            outcome: 'no_match',
+            reason: 'element_false',
+            types: { match: true },
+            rejected_by: { i: 2, class: 'false', reason: 'eval_failed' },
+          },
+          {
+            trigger_id: 'tr-unresolved',
+            revision: 1,
+            outcome: 'skipped',
+            reason: 'agent_messages_excluded',
+            types: { match: true },
+          },
+        ],
+        hiddenCount: 2,
+      },
+    };
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/trigger-events/ev-nm-1')) {
+        return Promise.resolve(jsonResponse(ev));
+      }
+      if (url.includes('/trigger-fires?eventId=ev-nm-1')) {
+        return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+      }
+      return Promise.resolve(jsonResponse({ events: [ev], totalCount: 1 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    el.triggers = [
+      {
+        id: 'tr-resolved',
+        projectId: 'proj-1',
+        name: 'Deploy gate',
+        source: { kind: 'webhook', id: 'ep-1' },
+        match: { rules: [] },
+        subject: {},
+        status: 'active',
+        revision: 4,
+        authorizationRevision: 1,
+        fireCount: 0,
+        errorCount: 0,
+        createdAt: '2026-11-20T09:00:00Z',
+        updatedAt: '2026-11-20T09:00:00Z',
+      },
+    ];
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-event-row]')).toHaveLength(1);
+    });
+
+    await el.openEventDetail('ev-nm-1');
+    await el.updateComplete;
+
+    const section = el.shadowRoot?.querySelector('[data-event-nomatch-section]');
+    expect(section).toBeTruthy();
+    expect(section?.textContent).toContain('Why nothing fired');
+    expect(section?.querySelector('[data-nomatch-summary]')?.textContent?.trim()).toBe(
+      'Evaluated 7 candidates (showing top 2)'
+    );
+
+    // Candidate 0: resolved trigger renders as a safe link to ?tab=rules
+    const row0 = section?.querySelector('[data-nomatch-candidate="tr-resolved"]');
+    expect(row0).toBeTruthy();
+    const link = row0?.querySelector(
+      '[data-nomatch-trigger-link="tr-resolved"]'
+    ) as HTMLAnchorElement | null;
+    expect(link).toBeTruthy();
+    expect(link?.getAttribute('href')).toBe('/projects/proj-1/triggers?tab=rules');
+    expect(link?.textContent?.trim()).toBe('tr-resolved');
+    expect(row0?.querySelector('[data-nomatch-rev]')?.textContent?.trim()).toBe('rev 4');
+    expect(row0?.textContent).toContain('No match');
+    expect(row0?.textContent).toContain('Rule false');
+    expect(
+      row0?.querySelector('[data-nomatch-rejected-by]')?.textContent?.replace(/\s+/g, ' ').trim()
+    ).toBe('rejected at element #2 (False, Evaluation failed)');
+
+    // Candidate 1: unresolved trigger renders as plain text, not a link
+    const row1 = section?.querySelector('[data-nomatch-candidate="tr-unresolved"]');
+    expect(row1).toBeTruthy();
+    expect(row1?.querySelector('a')).toBeNull();
+    expect(row1?.querySelector('[data-nomatch-trigger-id]')?.textContent?.trim()).toBe(
+      'tr-unresolved'
+    );
+    expect(row1?.querySelector('[data-nomatch-rev]')?.textContent?.trim()).toBe('rev 1');
+    expect(row1?.textContent).toContain('Skipped');
+    expect(row1?.textContent).toContain('Agent messages excluded');
+    expect(row1?.querySelector('[data-nomatch-rejected-by]')).toBeNull();
+
+    // Hidden count
+    expect(section?.querySelector('[data-nomatch-hidden]')?.textContent?.trim()).toBe(
+      '2 additional candidates hidden'
+    );
+
+    // Clicking the resolved trigger link dispatches inspect-trigger and closes the dialog
+    const inspected: string[] = [];
+    el.addEventListener('inspect-trigger', (e: Event) => {
+      e.preventDefault();
+      inspected.push((e as CustomEvent<{ triggerId: string }>).detail.triggerId);
+    });
+    link?.click();
+    await el.updateComplete;
+    expect(inspected).toEqual(['tr-resolved']);
+    expect(el.shadowRoot?.querySelector('[data-event-detail-dialog]')?.hasAttribute('open')).toBe(
+      false
+    );
+  });
+
+  it('renders sampled line when noMatch.sampled is true', async () => {
+    setServerFlags({ 'hub.triggers': true });
+
+    const ev = {
+      id: 'ev-sampled',
+      projectId: 'proj-1',
+      source: { kind: 'webhook', id: 'ep-1' },
+      type: 'webhook.received',
+      subject: 'webhook:ep-1',
+      dedupKey: 'deliv-sampled',
+      occurredAt: '2026-11-20T10:00:00Z',
+      receivedAt: '2026-11-20T10:00:00Z',
+      payloadBytes: 12,
+      status: 'processed',
+      matchCount: 0,
+      fireCount: 0,
+      createdAt: '2026-11-20T10:00:00Z',
+      noMatch: {
+        v: 1,
+        evaluated: 9,
+        sampled: true,
+      },
+    };
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/trigger-events/ev-sampled')) {
+        return Promise.resolve(jsonResponse(ev));
+      }
+      if (url.includes('/trigger-fires?eventId=ev-sampled')) {
+        return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+      }
+      return Promise.resolve(jsonResponse({ events: [ev], totalCount: 1 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-event-row]')).toHaveLength(1);
+    });
+
+    await el.openEventDetail('ev-sampled');
+    await el.updateComplete;
+
+    const section = el.shadowRoot?.querySelector('[data-event-nomatch-section]');
+    expect(section).toBeTruthy();
+    expect(section?.querySelector('[data-nomatch-sampled]')?.textContent?.trim()).toBe(
+      'sampled: rate limit reached after 9 evaluated candidates'
+    );
+    expect(section?.querySelector('[data-nomatch-candidate]')).toBeNull();
+    expect(section?.querySelector('[data-nomatch-hidden]')).toBeNull();
+  });
+
+  it('wires Explain against current rules button to simulate endpoint with delivery-time note', async () => {
+    setServerFlags({ 'hub.triggers': true });
+
+    const ev = {
+      id: 'ev-exp',
+      projectId: 'proj-1',
+      source: { kind: 'webhook', id: 'ep-1' },
+      type: 'webhook.received',
+      subject: 'webhook:ep-1',
+      dedupKey: 'deliv-exp',
+      occurredAt: '2026-11-20T10:00:00Z',
+      receivedAt: '2026-11-20T10:00:00Z',
+      payloadBytes: 12,
+      status: 'processed',
+      matchCount: 0,
+      fireCount: 0,
+      createdAt: '2026-11-20T10:00:00Z',
+      noMatch: {
+        v: 1,
+        evaluated: 1,
+        candidates: [
+          {
+            trigger_id: 'tr-1',
+            revision: 2,
+            outcome: 'no_match',
+            reason: 'types',
+            types: { match: false },
+          },
+        ],
+      },
+    };
+
+    let simulateBody = '';
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/triggers/simulate')) {
+        simulateBody = typeof init?.body === 'string' ? init.body : '';
+        return Promise.resolve(
+          jsonResponse({
+            event: {
+              id: 'ev-exp',
+              type: 'webhook.received',
+              source: { kind: 'webhook', id: 'ep-1' },
+              synthetic: false,
+            },
+            candidates: [
+              {
+                trigger: { id: 'tr-1', name: 'Live rule', revision: 5, status: 'active' },
+                types: { match: true },
+                elements: [{ i: 0, dialect: 'cel', class: 'matched', duration_ms: 1 }],
+                unexecuted: [],
+                matched_through: '1/1',
+                decided_dialect: 'cel',
+                outcome: 'matched',
+              },
+            ],
+            notes: [],
+            budgetUsedMs: 2,
+          })
+        );
+      }
+      if (url.includes('/trigger-events/ev-exp')) {
+        return Promise.resolve(jsonResponse(ev));
+      }
+      if (url.includes('/trigger-fires?eventId=ev-exp')) {
+        return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+      }
+      return Promise.resolve(jsonResponse({ events: [ev], totalCount: 1 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-event-row]')).toHaveLength(1);
+    });
+
+    await el.openEventDetail('ev-exp');
+    await el.updateComplete;
+
+    const note = el.shadowRoot?.querySelector('[data-nomatch-explain-note]');
+    expect(note?.textContent?.trim()).toBe(
+      'evaluated against current rules; the block above is as evaluated at delivery time'
+    );
+
+    const btn = el.shadowRoot?.querySelector('[data-nomatch-explain-btn]') as HTMLElement;
+    expect(btn).toBeTruthy();
+    expect(btn.textContent).toContain('Explain against current rules');
+
+    btn.click();
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector('scion-trigger-match-trace')).toBeTruthy();
+    });
+    expect(JSON.parse(simulateBody)).toEqual({ eventId: 'ev-exp' });
+  });
+
+  it('maps unknown noMatch tokens to unknown without leaking raw text', async () => {
+    setServerFlags({ 'hub.triggers': true });
+
+    const ev = {
+      id: 'ev-unk',
+      projectId: 'proj-1',
+      source: { kind: 'webhook', id: 'ep-1' },
+      type: 'webhook.received',
+      subject: 'webhook:ep-1',
+      dedupKey: 'deliv-unk',
+      occurredAt: '2026-11-20T10:00:00Z',
+      receivedAt: '2026-11-20T10:00:00Z',
+      payloadBytes: 12,
+      status: 'processed',
+      matchCount: 0,
+      fireCount: 0,
+      createdAt: '2026-11-20T10:00:00Z',
+      noMatch: {
+        v: 1,
+        evaluated: 1,
+        candidates: [
+          {
+            trigger_id: 'tr-unk',
+            revision: 1,
+            outcome: 'evil_outcome_token',
+            reason: 'evil_reason_token',
+            types: { match: true },
+            rejected_by: { i: 0, class: 'evil_class_token', reason: 'evil_rej_reason' },
+          },
+        ],
+      },
+    };
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/trigger-events/ev-unk')) {
+        return Promise.resolve(jsonResponse(ev));
+      }
+      if (url.includes('/trigger-fires?eventId=ev-unk')) {
+        return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+      }
+      return Promise.resolve(jsonResponse({ events: [ev], totalCount: 1 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-event-row]')).toHaveLength(1);
+    });
+
+    await el.openEventDetail('ev-unk');
+    await el.updateComplete;
+
+    const section = el.shadowRoot?.querySelector('[data-event-nomatch-section]');
+    expect(section).toBeTruthy();
+    const htmlStr = section?.innerHTML ?? '';
+    expect(htmlStr).not.toContain('evil_outcome_token');
+    expect(htmlStr).not.toContain('evil_reason_token');
+    expect(htmlStr).not.toContain('evil_class_token');
+    expect(htmlStr).not.toContain('evil_rej_reason');
+    expect(section?.querySelector('[data-token-kind="nomatch-outcome"]')?.textContent?.trim()).toBe(
+      'unknown'
+    );
+    expect(section?.querySelector('[data-token-kind="nomatch-reason"]')?.textContent?.trim()).toBe(
+      'unknown'
+    );
+    expect(
+      section?.querySelector('[data-nomatch-rejected-by]')?.textContent?.replace(/\s+/g, ' ').trim()
+    ).toBe('rejected at element #0 (unknown, unknown)');
+  });
+
+  it('contains zero trigger_no_match_trace flag text across web/src', () => {
+    const srcRoot = resolve(import.meta.dirname, '..', '..');
+    const hits: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        const st = statSync(full);
+        if (st.isDirectory()) {
+          walk(full);
+        } else if (!entry.endsWith('.test.ts') && /\.(ts|tsx|js|mjs|css|html)$/.test(entry)) {
+          const text = readFileSync(full, 'utf8');
+          if (text.includes('trigger_no_match_trace')) {
+            hits.push(full);
+          }
+        }
+      }
+    };
+    walk(srcRoot);
+    expect(hits).toEqual([]);
   });
 });

@@ -768,8 +768,16 @@ describe('scion-trigger-match-trace', () => {
     expect(el.shadowRoot?.innerHTML).not.toContain('evil_unmapped_enrichment_status');
   });
 
-  it('pins all 4 Go outcomes and all 13 Go reasons (including paused and types) to closed labels in the DOM', async () => {
+  it('pins all 4 Go outcomes, 6 element classes, 15 candidate reasons, and 8 element reasons to closed labels', async () => {
     const goOutcomes = ['matched', 'no_match', 'skipped', 'undetermined'] as const;
+    const goElementClasses = [
+      'matched',
+      'false',
+      'uncertain',
+      'failed',
+      'budget',
+      'not_evaluated',
+    ] as const;
     const goReasons = [
       'types',
       'element_false',
@@ -785,13 +793,30 @@ describe('scion-trigger-match-trace', () => {
       'initiator_not_authorized',
       'source_kind_disabled',
       'self_cause',
+      'agent_messages_excluded',
+    ] as const;
+    const goElementReasons = [
+      'budget_exhausted',
+      'compile_budget_exhausted',
+      'corrupt_rules',
+      'uncertain',
+      'eval_failed',
+      'compile_error',
+      'unsupported_dialect',
+      'not_evaluated',
     ] as const;
 
     for (const o of goOutcomes) {
       expect(Object.prototype.hasOwnProperty.call(TRIGGER_OUTCOME_LABELS, o), o).toBe(true);
     }
+    for (const c of goElementClasses) {
+      expect(Object.prototype.hasOwnProperty.call(TRIGGER_OUTCOME_LABELS, c), c).toBe(true);
+    }
     for (const r of goReasons) {
       expect(Object.prototype.hasOwnProperty.call(TRIGGER_REASON_LABELS, r), r).toBe(true);
+    }
+    for (const er of goElementReasons) {
+      expect(Object.prototype.hasOwnProperty.call(TRIGGER_REASON_LABELS, er), er).toBe(true);
     }
 
     const el = await mountTrace({

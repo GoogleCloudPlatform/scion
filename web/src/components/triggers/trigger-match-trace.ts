@@ -106,6 +106,10 @@ export const TRIGGER_REASON_LABELS: Readonly<StepTraceOutcomeLabels> = Object.fr
     variant: 'warning' as const,
   }),
   self_cause: Object.freeze({ label: 'Self cause', variant: 'neutral' as const }),
+  agent_messages_excluded: Object.freeze({
+    label: 'Agent messages excluded',
+    variant: 'neutral' as const,
+  }),
   budget_exhausted: Object.freeze({ label: 'Budget exhausted', variant: 'warning' as const }),
   compile_budget_exhausted: Object.freeze({
     label: 'Compile budget exhausted',

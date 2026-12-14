@@ -254,11 +254,36 @@ export interface TriggerEventSummary {
   createdAt: string;
 }
 
+export interface TriggerEventNoMatchRejectedBy {
+  i: number;
+  class: string;
+  reason?: string;
+}
+
+export interface TriggerEventNoMatchCandidate {
+  trigger_id: string;
+  revision: number;
+  outcome: string;
+  reason?: string;
+  types: CandidateTypesResult;
+  rejected_by?: TriggerEventNoMatchRejectedBy;
+}
+
+export interface TriggerEventNoMatch {
+  v: number;
+  evaluated: number;
+  truncated?: boolean;
+  sampled?: boolean;
+  candidates?: TriggerEventNoMatchCandidate[];
+  hiddenCount?: number;
+}
+
 export interface TriggerEventDetail extends TriggerEventSummary {
   headers?: Record<string, string>;
   payload?: unknown;
   payloadTruncated?: boolean;
   payloadRef?: string;
+  noMatch?: TriggerEventNoMatch;
 }
 
 export interface ListTriggerEventsResponse {

@@ -433,6 +433,17 @@ export class ScionPageProjectTriggers extends LitElement {
     tabGroup?.show?.('history');
   }
 
+  private handleInspectTrigger(): void {
+    this.activeTab = 'rules';
+    if (this.projectId) {
+      pushUrl(`/projects/${encodeURIComponent(this.projectId)}/triggers?tab=rules`);
+    }
+    const tabGroup = this.shadowRoot?.querySelector('sl-tab-group') as
+      | (HTMLElement & { show?: (panel: string) => void })
+      | null;
+    tabGroup?.show?.('rules');
+  }
+
   private handleTriggersRefresh(): void {
     const ruleList = this.shadowRoot?.querySelector(
       'scion-trigger-list'
@@ -606,6 +617,7 @@ export class ScionPageProjectTriggers extends LitElement {
             <scion-trigger-event-list
               .projectId=${this.projectId}
               .endpoints=${this.endpoints}
+              .triggers=${this.triggers}
               .initialQuery=${this.eventsQuery}
               @filter-query-change=${(e: CustomEvent<{ value: string }>) => {
                 this.eventsQuery = e.detail.value;
@@ -616,6 +628,10 @@ export class ScionPageProjectTriggers extends LitElement {
               @view-event-fires=${(e: CustomEvent<{ eventId: string }>) => {
                 e.preventDefault();
                 this.handleViewEventFires(e.detail.eventId);
+              }}
+              @inspect-trigger=${(e: CustomEvent<{ triggerId: string }>) => {
+                e.preventDefault();
+                this.handleInspectTrigger();
               }}
             ></scion-trigger-event-list>
           </div>

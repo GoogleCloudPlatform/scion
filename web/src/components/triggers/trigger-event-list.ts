@@ -33,6 +33,8 @@ import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box
 import { formatFilterResultCount } from '../shared/filter-box/filter-count.js';
 import { setSingleKeyInQuery, type Query } from '../../shared/filter-query/index.js';
 import './trigger-match-trace.js';
+import { TRIGGER_OUTCOME_LABELS, TRIGGER_REASON_LABELS } from './trigger-match-trace.js';
+import { resolveOutcome, type StepTraceOutcomeLabels } from '../shared/step-trace.js';
 import {
   TRIGGER_EVENTS_FILTER_SCHEMA,
   buildEventValueSuggestions,
@@ -46,7 +48,9 @@ import {
   type ListTriggerEventsResponse,
   type ListTriggerFiresResponse,
   type SimulateTriggersResponse,
+  type TriggerDefinition,
   type TriggerEventDetail,
+  type TriggerEventNoMatch,
   type TriggerEventSummary,
   type TriggerFire,
   type WebhookEndpoint,
@@ -74,6 +78,9 @@ export class ScionTriggerEventList extends LitElement {
 
   @property({ type: Array })
   endpoints: WebhookEndpoint[] = [];
+
+  @property({ type: Array })
+  triggers: TriggerDefinition[] = [];
 
   @property({ type: String })
   initialSourceKind = '';
@@ -221,6 +228,85 @@ export class ScionTriggerEventList extends LitElement {
 
       .explain-header .detail-title {
         margin-bottom: 0;
+      }
+
+      .nomatch-box {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        padding: 0.625rem 0.75rem;
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+      }
+
+      .nomatch-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+      }
+
+      .nomatch-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.375rem 0.5rem;
+        padding: 0.375rem 0.5rem;
+        background: var(--scion-surface);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius-sm);
+        font-size: 0.8125rem;
+      }
+
+      .nomatch-trigger-link {
+        color: var(--scion-primary);
+        text-decoration: none;
+      }
+
+      .nomatch-trigger-link:hover {
+        text-decoration: underline;
+      }
+
+      .nomatch-chip {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.125rem 0.5rem;
+        font-size: 0.75rem;
+        font-weight: 600;
+        border-radius: var(--scion-radius-sm);
+        background: var(--scion-badge-neutral-bg);
+        color: var(--scion-badge-neutral-text);
+      }
+
+      .nomatch-chip[data-variant='primary'] {
+        background: var(--scion-badge-primary-bg);
+        color: var(--scion-badge-primary-text);
+      }
+
+      .nomatch-chip[data-variant='success'] {
+        background: var(--scion-badge-success-bg);
+        color: var(--scion-badge-success-text);
+      }
+
+      .nomatch-chip[data-variant='warning'] {
+        background: var(--scion-badge-warning-bg);
+        color: var(--scion-badge-warning-text);
+      }
+
+      .nomatch-chip[data-variant='danger'] {
+        background: var(--scion-badge-danger-bg);
+        color: var(--scion-badge-danger-text);
+      }
+
+      .nomatch-explain-bar {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem 0.75rem;
+        padding-top: 0.25rem;
       }
     `,
   ];
@@ -509,6 +595,160 @@ export class ScionTriggerEventList extends LitElement {
 
   private eventFiresHref(eventId: string): string {
     return `/projects/${encodeURIComponent(this.projectId)}/triggers?tab=history&eventId=${encodeURIComponent(eventId)}`;
+  }
+
+  private rulesTabHref(): string {
+    return `/projects/${encodeURIComponent(this.projectId)}/triggers?tab=rules`;
+  }
+
+  private handleInspectTriggerClick(e: MouseEvent, triggerId: string): void {
+    e.stopPropagation();
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    this.detailOpen = false;
+    const custom = new CustomEvent<{ triggerId: string }>('inspect-trigger', {
+      detail: { triggerId },
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    this.dispatchEvent(custom);
+    if (!custom.defaultPrevented) {
+      navigateTo(this.rulesTabHref());
+    }
+  }
+
+  private renderNoMatchChip(
+    rawToken: unknown,
+    labels: Readonly<StepTraceOutcomeLabels>,
+    kind: string
+  ) {
+    const resolved = resolveOutcome(rawToken, labels);
+    const tokenAttr = resolved.known && resolved.token ? resolved.token : 'unknown';
+    return html`
+      <span
+        class="nomatch-chip"
+        data-variant=${resolved.variant}
+        data-token-kind=${kind}
+        data-token-value=${tokenAttr}
+        ?data-unknown-token=${!resolved.known}
+        >${resolved.label}</span
+      >
+    `;
+  }
+
+  private renderNoMatchBlock(ev: TriggerEventDetail, noMatch: TriggerEventNoMatch) {
+    const candidates = Array.isArray(noMatch.candidates) ? noMatch.candidates : [];
+    const hiddenCount =
+      typeof noMatch.hiddenCount === 'number' && noMatch.hiddenCount > 0 ? noMatch.hiddenCount : 0;
+
+    return html`
+      <div class="detail-section" data-event-nomatch-section>
+        <div class="detail-title">Why nothing fired</div>
+        <div class="nomatch-box">
+          ${noMatch.sampled
+            ? html`
+                <div class="muted" data-nomatch-sampled>
+                  sampled: rate limit reached after ${noMatch.evaluated} evaluated candidates
+                </div>
+              `
+            : html`
+                <div class="muted" data-nomatch-summary>
+                  ${noMatch.truncated
+                    ? `Evaluated ${noMatch.evaluated} candidates (showing top ${candidates.length})`
+                    : `Evaluated ${noMatch.evaluated} ${noMatch.evaluated === 1 ? 'candidate' : 'candidates'}`}
+                </div>
+                ${candidates.length > 0
+                  ? html`
+                      <ul class="nomatch-list">
+                        ${candidates.map((cand) => {
+                          const resolvedTrigger = this.triggers.find(
+                            (t) => t.id === cand.trigger_id
+                          );
+                          const rejClass = cand.rejected_by
+                            ? resolveOutcome(cand.rejected_by.class, TRIGGER_OUTCOME_LABELS)
+                            : null;
+                          const rejReason =
+                            cand.rejected_by && cand.rejected_by.reason
+                              ? resolveOutcome(cand.rejected_by.reason, TRIGGER_REASON_LABELS)
+                              : null;
+
+                          return html`
+                            <li class="nomatch-row" data-nomatch-candidate=${cand.trigger_id}>
+                              ${resolvedTrigger
+                                ? html`
+                                    <a
+                                      class="mono nomatch-trigger-link"
+                                      href=${this.rulesTabHref()}
+                                      title=${resolvedTrigger.name}
+                                      data-nomatch-trigger-link=${cand.trigger_id}
+                                      @click=${(e: MouseEvent) =>
+                                        this.handleInspectTriggerClick(e, resolvedTrigger.id)}
+                                      >${cand.trigger_id}</a
+                                    >
+                                  `
+                                : html`
+                                    <span class="mono" data-nomatch-trigger-id
+                                      >${cand.trigger_id}</span
+                                    >
+                                  `}
+                              <span class="muted mono" data-nomatch-rev>rev ${cand.revision}</span>
+                              ${this.renderNoMatchChip(
+                                cand.outcome,
+                                TRIGGER_OUTCOME_LABELS,
+                                'nomatch-outcome'
+                              )}
+                              ${cand.reason
+                                ? this.renderNoMatchChip(
+                                    cand.reason,
+                                    TRIGGER_REASON_LABELS,
+                                    'nomatch-reason'
+                                  )
+                                : nothing}
+                              ${cand.rejected_by && rejClass
+                                ? html`
+                                    <span class="muted" data-nomatch-rejected-by>
+                                      rejected at element #${cand.rejected_by.i}
+                                      (${rejReason
+                                        ? `${rejClass.label}, ${rejReason.label}`
+                                        : rejClass.label})
+                                    </span>
+                                  `
+                                : nothing}
+                            </li>
+                          `;
+                        })}
+                      </ul>
+                    `
+                  : nothing}
+              `}
+          ${hiddenCount > 0
+            ? html`
+                <div class="muted" data-nomatch-hidden>
+                  ${hiddenCount} additional ${hiddenCount === 1 ? 'candidate' : 'candidates'} hidden
+                </div>
+              `
+            : nothing}
+          <div class="nomatch-explain-bar">
+            <sl-button
+              size="small"
+              variant="default"
+              ?loading=${this.explainLoading}
+              data-nomatch-explain-btn
+              @click=${() => void this.explainEvent(ev.id)}
+            >
+              <sl-icon slot="prefix" name="search"></sl-icon>
+              Explain against current rules
+            </sl-button>
+            <span class="muted" data-nomatch-explain-note>
+              evaluated against current rules; the block above is as evaluated at delivery time
+            </span>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   private handleViewFiresClick(e: MouseEvent, eventId: string): void {
@@ -905,6 +1145,7 @@ ${this.formatPayload(ev.payload)}</pre
                         `}
                   </div>
 
+                  ${ev.noMatch ? this.renderNoMatchBlock(ev, ev.noMatch) : nothing}
                   ${canExplain
                     ? html`
                         <div class="detail-section" data-event-explain-section>
