@@ -170,9 +170,23 @@ type triggerMatchRuleKey struct {
 	expr    string
 }
 
+// DefaultMatchTypeForSourceKind returns the default match event type when
+// match.types is omitted for the given trigger source kind, or "" when the
+// source kind requires explicit match.types.
+func DefaultMatchTypeForSourceKind(sourceKind string) string {
+	switch strings.TrimSpace(sourceKind) {
+	case store.TriggerSourceKindWebhook:
+		return DefaultWebhookMatchType
+	case store.TriggerSourceKindChat:
+		return DefaultChatMatchType
+	default:
+		return ""
+	}
+}
+
 // TriggerMatchValidationOpts configures authoring-time trigger match rule validation.
 type TriggerMatchValidationOpts struct {
-	DefaultTypes          bool
+	DefaultType           string
 	ExplicitScalarDialect bool
 	// SourceKind identifies the trigger's source kind (e.g. "chat", "webhook")
 	// so non-CEL rules compile against the matching content environment
@@ -768,7 +782,7 @@ func (svc Service) WriteAndValidateTriggerMatch(
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return nil, nil, false
 	}
-	defaultTypes := opts.DefaultTypes
+	defaultType := strings.TrimSpace(opts.DefaultType)
 	explicitScalarDialect := opts.ExplicitScalarDialect
 	isAgent := svc.isAgentCaller(ctx)
 	compileCtx := ctx
@@ -780,11 +794,11 @@ func (svc Service) WriteAndValidateTriggerMatch(
 		types = spec.Types
 	}
 	if len(types) == 0 {
-		if !defaultTypes {
+		if defaultType == "" {
 			apierr.ValidationError(w, "match.types must contain at least 1 entry", nil)
 			return nil, nil, false
 		}
-		types = []string{DefaultWebhookMatchType}
+		types = []string{defaultType}
 	}
 	if err := triggerrule.ValidateMatchTypes(types); err != nil {
 		apierr.ValidationError(w, err.Error(), nil)
@@ -1261,18 +1275,19 @@ func (svc Service) ValidateTriggerMatchSubmissionOnly(
 	ctx context.Context,
 	spec *TriggerMatchSpec,
 	sourceKind string,
-	defaultTypes bool,
+	defaultType string,
 ) (int, bool) {
 	var types []string
 	if spec != nil {
 		types = spec.Types
 	}
 	if len(types) == 0 {
-		if !defaultTypes {
+		trimmedDefault := strings.TrimSpace(defaultType)
+		if trimmedDefault == "" {
 			apierr.ValidationError(w, "match.types must contain at least 1 entry", nil)
 			return 0, false
 		}
-		types = []string{DefaultWebhookMatchType}
+		types = []string{trimmedDefault}
 	}
 	if err := triggerrule.ValidateMatchTypes(types); err != nil {
 		apierr.ValidationError(w, err.Error(), nil)

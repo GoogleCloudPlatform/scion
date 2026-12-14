@@ -617,9 +617,9 @@ func (s *Server) validateTriggerMatchSubmissionOnly(
 	ctx context.Context,
 	spec *TriggerMatchSpec,
 	sourceKind string,
-	defaultTypes bool,
+	defaultType string,
 ) bool {
-	_, ok := s.triggerSvc().ValidateTriggerMatchSubmissionOnly(w, ctx, spec, sourceKind, defaultTypes)
+	_, ok := s.triggerSvc().ValidateTriggerMatchSubmissionOnly(w, ctx, spec, sourceKind, defaultType)
 	return ok
 }
 
@@ -696,7 +696,7 @@ func (s *Server) validateTriggerCreateProposalSubmission(w http.ResponseWriter, 
 		BadRequest(w, "source.id is required")
 		return false
 	}
-	if !s.validateTriggerMatchSubmissionOnly(w, ctx, req.Match, sourceKind, sourceKind == store.TriggerSourceKindWebhook) {
+	if !s.validateTriggerMatchSubmissionOnly(w, ctx, req.Match, sourceKind, triggerhandlers.DefaultMatchTypeForSourceKind(sourceKind)) {
 		return false
 	}
 	if req.Match != nil && len(req.Match.Form) > 0 {
@@ -800,7 +800,7 @@ func (s *Server) validateTriggerUpdateProposalSubmission(w http.ResponseWriter, 
 			}
 			merged.Rules = proposalTriggerRulesToSpecs(existingRules)
 		}
-		if !s.validateTriggerMatchSubmissionOnly(w, ctx, &merged, effectiveSourceKind, false) {
+		if !s.validateTriggerMatchSubmissionOnly(w, ctx, &merged, effectiveSourceKind, "") {
 			return false
 		}
 		if req.Match.Form.Set {
@@ -818,7 +818,7 @@ func (s *Server) validateTriggerUpdateProposalSubmission(w http.ResponseWriter, 
 		if !s.validateTriggerMatchSubmissionOnly(w, ctx, &TriggerMatchSpec{
 			Types: tr.MatchTypes,
 			Rules: proposalTriggerRulesToSpecs(existingRules),
-		}, effectiveSourceKind, false) {
+		}, effectiveSourceKind, "") {
 			return false
 		}
 	}

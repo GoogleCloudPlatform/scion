@@ -149,6 +149,110 @@ func TestTriggerValidate_ChatSystemOneEnv(t *testing.T) {
 		require.Equal(t, http.StatusAccepted, rec.Code, "body=%s", rec.Body.String())
 	})
 
+	t.Run("chat_source_omitted_types_defaults_in_validate_create_and_proposal", func(t *testing.T) {
+		f := setupTriggersTestFixture(t)
+		f.srv.SetTriggerSimulateRateWindow(-1)
+		t.Cleanup(func() { f.srv.SetTriggerSimulateRateWindow(0) })
+
+		cur := f.srv.experimentRegistry()
+		active := make([]experiments.Experiment, 0, len(cur.All()))
+		for _, e := range cur.All() {
+			switch e.Name {
+			case experiments.Triggers, experiments.ChatTriggers, experiments.RuleProposals, experiments.SystemOne:
+				e.Default = true
+			}
+			active = append(active, e)
+		}
+		reg, err := experiments.NewRegistry(active, cur.Retired())
+		require.NoError(t, err)
+		f.srv.setExperimentRegistry(reg)
+
+		// 1. Dry-run validate with sourceKind=chat and empty types -> 200 OK.
+		valRec := f.doTrigger(t, f.agentAAuth, "validate", http.MethodPost, triggerhandlers.ValidateTriggerMatchRequest{
+			SourceKind: store.TriggerSourceKindChat,
+			Match: &triggerhandlers.TriggerMatchSpec{
+				Rules: []triggerhandlers.TriggerMatchRuleSpec{
+					{Dialect: "system_one", Expr: chatBodyS1},
+				},
+			},
+		})
+		require.Equal(t, http.StatusOK, valRec.Code, "validate body=%s", valRec.Body.String())
+		var valResp triggerhandlers.ValidateTriggerMatchResponse
+		require.NoError(t, json.Unmarshal(valRec.Body.Bytes(), &valResp))
+		assert.True(t, valResp.Valid)
+		assert.Equal(t, 1, valResp.RuleCount)
+
+		// 2. Direct create with source.kind=chat and empty types -> 201 Created
+		//    with match.types defaulted to ["chat.message.text"].
+		now := time.Now().UTC()
+		conv := &store.Conversation{
+			ID:          uuid.NewString(),
+			Kind:        "group",
+			Surface:     "native",
+			ExternalRef: "thread:" + f.projectID + ":" + uuid.NewString(),
+			ProjectID:   &f.projectID,
+			DriftState:  "active",
+		}
+		require.NoError(t, f.store.CreateConversation(t.Context(), conv))
+		require.NoError(t, f.store.AddParticipant(t.Context(), &store.ConversationParticipant{
+			ID:             uuid.NewString(),
+			ConversationID: conv.ID,
+			PrincipalKind:  "user",
+			PrincipalID:    f.owner.ID,
+			Role:           "member",
+			JoinedAt:       now,
+		}))
+		require.NoError(t, f.store.CreateChatTriggerBinding(t.Context(), &store.ChatTriggerBinding{
+			ID:             uuid.NewString(),
+			ProjectID:      f.projectID,
+			ConversationID: conv.ID,
+			BoundBy:        f.owner.ID,
+			CreatedAt:      now,
+		}))
+
+		createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+			Name: "chat-default-type-create",
+			Source: TriggerSourceSpec{
+				Kind: store.TriggerSourceKindChat,
+				ID:   conv.ID,
+			},
+			Match: &TriggerMatchSpec{
+				Rules: []TriggerMatchRuleSpec{
+					{Dialect: "cel", Expr: `event.message.kind == "text"`},
+				},
+			},
+			Action: TriggerActionSpec{
+				Type:    store.TriggerActionMessage,
+				AgentID: f.targetAgent.ID,
+				Message: "Chat default type created",
+			},
+		})
+		require.Equal(t, http.StatusCreated, createRec.Code, "create body=%s", createRec.Body.String())
+		var created TriggerResponse
+		require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+		assert.Equal(t, []string{triggerhandlers.DefaultChatMatchType}, created.Match.Types)
+
+		// 3. Agent create proposal with source.kind=chat and empty types -> 202 Accepted.
+		propRec := f.doTrigger(t, f.agentAAuth, "", http.MethodPost, CreateTriggerRequest{
+			Name: "chat-default-type-proposal",
+			Source: TriggerSourceSpec{
+				Kind: store.TriggerSourceKindChat,
+				ID:   conv.ID,
+			},
+			Match: &TriggerMatchSpec{
+				Rules: []TriggerMatchRuleSpec{
+					{Dialect: "system_one", Expr: chatBodyS1},
+				},
+			},
+			Action: TriggerActionSpec{
+				Type:    store.TriggerActionMessage,
+				AgentID: f.agentA.ID,
+				Message: "Chat default type proposal",
+			},
+		})
+		require.Equal(t, http.StatusAccepted, propRec.Code, "proposal body=%s", propRec.Body.String())
+	})
+
 	genericPayloadS1 := `{"inputs":["event.payload"],"spec":{"version":1,"questions":[{"id":"q1","type":"binary","instructions":"Is this payload relevant?"}],"output":{"question":"q1"}}}`
 
 	seedChatS1Trigger := func(t *testing.T, f *triggersTestFixture, name string) string {

@@ -173,3 +173,10 @@ func TestTriggerValidateCmd_AgentAndWindowsAllowed(t *testing.T) {
 	assert.True(t, agentAllowed["trigger.validate"], "trigger.validate must be allowed in agent mode")
 	assert.True(t, windowsAllowed["trigger.validate"], "trigger.validate must be allowed on Windows")
 }
+
+func TestTriggerValidateCmd_TypeFlagHelp(t *testing.T) {
+	f := triggerValidateCmd.Flags().Lookup("type")
+	require.NotNil(t, f, "--type flag must exist on trigger validate")
+	assert.Contains(t, f.Usage, "webhook.received for webhook")
+	assert.Contains(t, f.Usage, "chat.message.text for chat")
+}

@@ -21,7 +21,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
-	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // ValidateTriggerMatchRequest is the request body for
@@ -97,8 +96,11 @@ func (svc Service) ValidateTriggerMatch(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	defaultTypes := sourceKind == "" || sourceKind == store.TriggerSourceKindWebhook
-	ruleCount, ok := svc.ValidateTriggerMatchSubmissionOnly(w, r.Context(), req.Match, sourceKind, defaultTypes)
+	defaultType := DefaultMatchTypeForSourceKind(sourceKind)
+	if sourceKind == "" {
+		defaultType = DefaultWebhookMatchType
+	}
+	ruleCount, ok := svc.ValidateTriggerMatchSubmissionOnly(w, r.Context(), req.Match, sourceKind, defaultType)
 	if !ok {
 		return
 	}

@@ -674,7 +674,8 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 		}
 
 		matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, nil, TriggerMatchValidationOpts{
-			DefaultTypes: true,
+			DefaultType: defaultWebhookMatchType,
+			SourceKind:  store.TriggerSourceKindWebhook,
 		})
 		if !ok {
 			return
