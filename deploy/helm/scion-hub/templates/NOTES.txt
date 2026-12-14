@@ -205,7 +205,7 @@ CLOUD SQL
   offline. The digest is therefore taken over a projection with the credential
   removed, and a change that touches nothing but the credential no longer moves
   it. Everything else still rolls the pods on its own: host, port, database
-  name, pool sizes, config.extra.
+  name, pool sizes, non-credential config.extra.
 
   If you would rather not hold the step in your head, rotate the database name
   or the user in the same upgrade and the roll happens automatically - but do
@@ -464,6 +464,30 @@ THE SETTINGS FILE IS READ-ONLY. THIS IS DELIBERATE.
 {{- range $provider, $creds := $web }}
 {{- if or $creds.clientId $creds.clientSecret }}
 {{- $oauthConfigured = true }}
+{{- end }}
+{{- end }}
+{{- if and (not $oauthConfigured) (not .Values.config.existingSecret) }}
+{{- $extra := .Values.config.extra | default (dict) }}
+{{- if kindIs "map" $extra }}
+{{- $extraServer := get $extra "server" }}
+{{- if kindIs "map" $extraServer }}
+{{- $extraOauth := get $extraServer "oauth" }}
+{{- if kindIs "map" $extraOauth }}
+{{- range $clientType, $providers := $extraOauth }}
+{{- if kindIs "map" $providers }}
+{{- range $provider, $creds := $providers }}
+{{- if and (kindIs "map" $creds) (or (get $creds "client_id") (get $creds "client_secret")) }}
+{{- $oauthConfigured = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $extraOidc := get $extraServer "oidc_login" }}
+{{- if and (kindIs "map" $extraOidc) (or (get $extraOidc "client_id") (get $extraOidc "client_secret")) }}
+{{- $oauthConfigured = true }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if $oauthConfigured }}
