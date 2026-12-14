@@ -516,6 +516,7 @@
 - [broker.material.read](#brokermaterialread) — Read a runtime broker's environment variables (sensitive values masked) and secret metadata. A user needs broker.read on the broker and, beyond it, the owner relationship or broker.update; the broker reads its own material
 - [broker.material.write](#brokermaterialwrite) — Set, patch or delete a runtime broker's environment variables and secrets. A user needs an interactive session and broker.update on the broker; the broker writes its own material
 - [broker.update](#brokerupdate) — Update a runtime broker's name, labels or host service account. A user needs an interactive session and broker.update on the broker
+- [broker.conversion.adopt](#brokerconversionadopt) — CAS-repin suspended agents from a legacy Runtime Broker to a flat Runtime Broker (or revert on rollback) during conversion. Requires an interactive session and broker.update on both the legacy and target flat brokers
 - [broker.delete](#brokerdelete) — Deregister a runtime broker: unlink it from every project, clear project defaults that name it, and remove its credentials. A user needs an interactive session and broker.delete on the broker
 - [broker.heartbeat](#brokerheartbeat) — Record a broker heartbeat: broker liveness and the state of the agents it runs. The broker sends its own; a user needs an interactive session and broker.update on the broker from a role binding (the owner relationship does not apply)
 - [broker.agent.launchreport](#brokeragentlaunchreport) — Record a broker's launch report for an agent it runs
@@ -19547,6 +19548,41 @@
 
 ### Tests
 
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+
+---
+
+## broker.conversion.adopt
+
+**Domain:** broker
+
+**Description:** CAS-repin suspended agents from a legacy Runtime Broker to a flat Runtime Broker (or revert on rollback) during conversion. Requires an interactive session and broker.update on both the legacy and target flat brokers
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/runtime-brokers/{id}/conversion-adoption/apply` |
+| http_route | POST | `/api/v1/runtime-brokers/{id}/conversion-adoption/rollback` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `GOV_PENDING`)
+
+**Base Permission:** `broker.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `conflict`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub/convertadopt:TestHandlers_Authz`
 - `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
 
 ---

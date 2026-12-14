@@ -159,6 +159,9 @@ var (
 	// ErrOwnershipSlugPending is a slug still reserved by an agent whose
 	// delete has not yet confirmed that all its objects are gone.
 	ErrOwnershipSlugPending = errors.New("agent slug is still reserved by an earlier delete whose cleanup is unconfirmed")
+	// ErrOwnershipHasRuns is returned when removing a seeded adopted ownership
+	// record for an agent that has already recorded runs on this instance.
+	ErrOwnershipHasRuns = errors.New("agent has recorded runs on this Runtime Broker instance")
 )
 
 // OwnershipAgentKey and OwnershipSlugKey are the ownership keys compared
@@ -457,6 +460,96 @@ func (s *OwnershipStore) beginRun(projectID, agentID, slug, runID string) (began
 		}
 	}
 	return beganRun{created: created, revision: rec.Revision}, nil
+}
+
+// SeedAdopted idempotently seeds an active OwnershipRecord (with no runs) and
+// slug reservation for a suspended agent adopted in place during
+// `scion runtime-broker convert --apply` (ptone/scion#11760). This allows a
+// subsequent `opStart` resume (create=false) on the flat instance to pass the
+// ownership check without returning ErrOwnershipNotRecorded.
+func (s *OwnershipStore) SeedAdopted(projectID, agentID, slug string) error {
+	if _, err := s.slugPath(projectID, slug); err != nil {
+		return err
+	}
+	l := s.keyLock(projectID, agentID)
+	l.Lock()
+	defer l.Unlock()
+	rec, ok, err := s.read(projectID, agentID)
+	if err != nil {
+		return err
+	}
+	s.slugMu.Lock()
+	defer s.slugMu.Unlock()
+	holder, err := s.SlugHolder(projectID, slug)
+	if err != nil {
+		return err
+	}
+	if holder != "" && holder != agentID {
+		if held, found, _ := s.readFile(projectID, holder); found && held.State != OwnershipStateActive {
+			return fmt.Errorf("%w: slug %q in project %q on Runtime Broker instance %s: the delete of agent %s has not yet confirmed that all its objects are gone",
+				ErrOwnershipSlugPending, slug, projectID, s.brokerID, holder)
+		}
+		return &slugHeldError{projectID: projectID, slug: slug, holder: holder}
+	}
+	if ok {
+		if rec.State != OwnershipStateActive {
+			return fmt.Errorf("%w: agent %q is %s", ErrOwnershipStateOrder, agentID, rec.State)
+		}
+		if rec.AgentSlug != slug {
+			return fmt.Errorf("%w: agent %q is recorded with slug %q, not %q", ErrOwnershipKeyInvalid, agentID, rec.AgentSlug, slug)
+		}
+		if holder == "" {
+			sp, _ := s.slugPath(projectID, slug)
+			if err := writeOwnershipFile(sp, []byte(agentID+"\n")); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	rec = &OwnershipRecord{
+		SchemaVersion:   ownershipSchemaVersion,
+		Revision:        1,
+		RuntimeBrokerID: s.brokerID,
+		ProjectID:       projectID,
+		AgentID:         agentID,
+		AgentSlug:       slug,
+		State:           OwnershipStateActive,
+		Runs:            []OwnedRun{},
+		UpdatedAt:       s.now().UTC(),
+	}
+	p, _ := s.recordPath(projectID, agentID)
+	if err := writeOwnershipFile(p, mustJSON(rec)); err != nil {
+		return err
+	}
+	if holder == "" {
+		sp, _ := s.slugPath(projectID, slug)
+		if err := writeOwnershipFile(sp, []byte(agentID+"\n")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RemoveAdopted removes a seeded adoption OwnershipRecord and its slug
+// reservation during `scion runtime-broker convert --rollback`. It is
+// idempotent when the record is already absent, and refuses with
+// ErrOwnershipHasRuns if the agent has already recorded runs (or left the
+// active state) on this instance.
+func (s *OwnershipStore) RemoveAdopted(projectID, agentID string) error {
+	l := s.keyLock(projectID, agentID)
+	l.Lock()
+	defer l.Unlock()
+	rec, ok, err := s.read(projectID, agentID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	if rec.State != OwnershipStateActive || len(rec.Runs) > 0 {
+		return fmt.Errorf("%w: agent %q in project %q (state=%s, runs=%d)", ErrOwnershipHasRuns, agentID, projectID, rec.State, len(rec.Runs))
+	}
+	return s.removeRecordAndSlug(rec, false)
 }
 
 // AddResource records an object a run created. It is refused once the run
