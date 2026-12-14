@@ -692,7 +692,37 @@ func (svc Service) buildTriggerFireResponsesWithFacts(ctx context.Context, fires
 		}
 	}
 	out := make([]TriggerFireResponse, len(fires))
-	eventsByID := make(map[string]*store.TriggerEvent)
+	var testEventIDs map[string]bool
+	if ms, ok := st.(store.TriggerEventTestMarkerStore); ok && len(fires) > 0 {
+		byProject := make(map[string][]string)
+		seen := make(map[string]struct{}, len(fires))
+		for i := range fires {
+			if fires[i].EventID == "" || fires[i].ProjectID == "" {
+				continue
+			}
+			if _, dup := seen[fires[i].EventID]; dup {
+				continue
+			}
+			seen[fires[i].EventID] = struct{}{}
+			byProject[fires[i].ProjectID] = append(byProject[fires[i].ProjectID], fires[i].EventID)
+		}
+		for projID, ids := range byProject {
+			if marked, err := ms.ListTestTriggerEventIDs(ctx, projID, ids); err != nil {
+				slog.WarnContext(ctx, "trigger fire response: test event batch lookup failed", "error", err)
+			} else if len(marked) > 0 {
+				if testEventIDs == nil {
+					testEventIDs = make(map[string]bool, len(marked))
+				}
+				for id := range marked {
+					testEventIDs[id] = true
+				}
+			}
+		}
+	}
+	var eventsByID map[string]*store.TriggerEvent
+	if hydrateChatFacts {
+		eventsByID = make(map[string]*store.TriggerEvent)
+	}
 	warnedInvalidFacts := false
 	for i := range fires {
 		var runPtr *store.ScheduledExecRun
@@ -701,7 +731,10 @@ func (svc Service) buildTriggerFireResponsesWithFacts(ctx context.Context, fires
 			runPtr = &runCopy
 		}
 		resp := buildTriggerFireResponseWithRun(fires[i], runPtr)
-		if fires[i].EventID != "" && st != nil {
+		if testEventIDs[fires[i].EventID] {
+			resp.Test = true
+		}
+		if hydrateChatFacts && fires[i].EventID != "" && st != nil {
 			ev, cached := eventsByID[fires[i].EventID]
 			if !cached {
 				if loaded, err := st.GetTriggerEvent(ctx, fires[i].EventID); err == nil {
@@ -713,8 +746,7 @@ func (svc Service) buildTriggerFireResponsesWithFacts(ctx context.Context, fires
 				if ev.Attributes[trigger.WebhookAttrTest] == "true" {
 					resp.Test = true
 				}
-				if hydrateChatFacts &&
-					ev.SourceKind == store.TriggerSourceKindChat && ev.Facts != "" &&
+				if ev.SourceKind == store.TriggerSourceKindChat && ev.Facts != "" &&
 					svc.d.TriggerEventAccessDecision(ctx, fires[i].ProjectID, authzkernel.ActionRead, ev) {
 					resp.Facts = validatedTriggerChatFactsJSON(*ev, !warnedInvalidFacts)
 					if resp.Facts == nil {
