@@ -203,7 +203,8 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		IfRunID: "run-err-1",
 	}))
 
-	// Wait for outbox drainer to tee all 3 staged events.
+	// Wait for outbox drainer to tee all staged events:
+	// canary (created, started, stalled, stopped) + agErr (created, started, errored) = 7.
 	var evs []store.TriggerEvent
 	require.Eventually(t, func() bool {
 		res, lErr := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
@@ -214,7 +215,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 			return false
 		}
 		evs = res.Items
-		return len(evs) == 3
+		return len(evs) == 7
 	}, 5*time.Second, 25*time.Millisecond)
 
 	typesSeen := map[string]store.TriggerEvent{}
@@ -321,6 +322,7 @@ func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
 		IfRunID: "run-to-1",
 	}))
 
+	// Expect 3 trigger-only events: created, started, stopped.
 	require.Eventually(t, func() bool {
 		st, err := ls.LifecycleOutboxStats(ctx)
 		if err != nil || st.Pending != 0 {
@@ -330,7 +332,7 @@ func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
 			ProjectID:  f.projectID,
 			SourceKind: store.TriggerSourceKindAgentLifecycle,
 		}, store.ListOptions{Limit: 10})
-		return err == nil && len(evs.Items) == 1 && evs.Items[0].Type == "agent.stopped"
+		return err == nil && len(evs.Items) == 3
 	}, 5*time.Second, 25*time.Millisecond)
 
 	// A3: redelivering the exact same outbox row via emitLifecycleTriggerEvent
@@ -340,9 +342,17 @@ func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
 		SourceKind: store.TriggerSourceKindAgentLifecycle,
 	}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	require.Len(t, evsBefore.Items, 1)
+	require.Len(t, evsBefore.Items, 3)
+	var stopEv *store.TriggerEvent
+	for i := range evsBefore.Items {
+		if evsBefore.Items[i].Type == "agent.stopped" {
+			stopEv = &evsBefore.Items[i]
+			break
+		}
+	}
+	require.NotNil(t, stopEv, "expected agent.stopped event")
 	dupRow := store.LifecycleOutboxRow{
-		EventID:    evsBefore.Items[0].DedupKey,
+		EventID:    stopEv.DedupKey,
 		AgentID:    ag.ID,
 		CreatedAt:  time.Now().UTC(),
 		TriggerExt: []byte(`{"v":1,"stage":"stopped","project_id":"` + f.projectID + `","transition":"stopped","stop_kind":"stopped"}`),
@@ -353,7 +363,7 @@ func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
 		SourceKind: store.TriggerSourceKindAgentLifecycle,
 	}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	assert.Len(t, evsAfter.Items, 1, "A3: redelivery must yield exactly one trigger_events row")
+	assert.Len(t, evsAfter.Items, 3, "A3: redelivery must not create a duplicate event")
 }
 
 func TestLifecycleTriggers_E2E_CrossProjectRefusedAndSourceIDEnforced(t *testing.T) {
@@ -492,7 +502,7 @@ func TestLifecycleTriggers_E2E_TriggerOnlyWithConfiguredSinkEmitsZeroTelemetry(t
 			return false
 		}
 		evs = res.Items
-		return len(evs) == 3
+		return len(evs) == 7
 	}, 5*time.Second, 25*time.Millisecond)
 
 	seenTypes := map[string]bool{}
@@ -606,5 +616,377 @@ func TestLifecycleTriggers_E2E_DepthCapSkipsTeeKeepsTelemetry(t *testing.T) {
 		SourceKind: store.TriggerSourceKindAgentLifecycle,
 	}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	assert.Empty(t, evs.Items, "depth-4 row must not emit a trigger event while telemetry still delivers")
+	for _, ev := range evs.Items {
+		assert.NotEqual(t, "agent.stopped", ev.Type, "depth-4 stopped row must not emit a trigger event while telemetry still delivers")
+	}
+}
+
+func TestLifecycleTriggers_E2E_RemainingFiveStages(t *testing.T) {
+	ctx := context.Background()
+	f := setupTriggersTestFixture(t)
+	srv := f.srv
+	s := f.store
+	ls, ok := s.(lifecycleEventStore)
+	require.True(t, ok)
+
+	srv.config.HubIDPinned = true
+	srv.SetLifecycleEventsSink(nil, telemetryemit.NewMemoryCounters())
+	setLifecycleExperimentsForTest(t, srv, map[string]bool{
+		experiments.Triggers:          true,
+		experiments.LifecycleEvents:   false,
+		experiments.LifecycleTriggers: true,
+	})
+	_ = srv.startLifecycleEvents(ctx)
+	t.Cleanup(func() { srv.stopLifecycleEvents(ctx) })
+
+	// Seed a recent trigger fire for ag1 BEFORE transitions so we can verify
+	// that created & deleted remain unattributed while started/suspended/resumed are attributed.
+	ag1ID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	parentEvID := uuid.NewString()
+	require.NoError(t, s.CreateTriggerEvent(ctx, &store.TriggerEvent{
+		ID:         parentEvID,
+		ProjectID:  f.projectID,
+		SourceKind: store.TriggerSourceKindWebhook,
+		SourceID:   f.projectID,
+		Type:       "webhook.test",
+		Subject:    "agent:" + ag1ID,
+		DedupKey:   "p2-parent-" + parentEvID,
+		OccurredAt: now,
+		ReceivedAt: now,
+		Status:     store.TriggerEventStatusPending,
+		CreatedAt:  now,
+	}))
+	fin := now
+	claimed, _, err := s.ClaimTriggerFire(ctx, &store.TriggerFire{
+		ID:            uuid.NewString(),
+		ProjectID:     f.projectID,
+		TriggerID:     uuid.NewString(),
+		EventID:       parentEvID,
+		Subject:       "agent:" + ag1ID,
+		ActionType:    store.TriggerActionMessage,
+		ActionIndex:   0,
+		Status:        store.TriggerFireStatusFired,
+		TargetAgentID: ag1ID,
+		LeaseUntil:    now.Add(time.Minute),
+		StartedAt:     now.Add(-time.Second),
+		FinishedAt:    &fin,
+		CreatedAt:     now.Add(-time.Second),
+	})
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	// 1. Create -> Start -> Suspend -> Resume -> Stop -> Restart -> Soft-Delete.
+	ag1 := &store.Agent{
+		ID:        ag1ID,
+		Slug:      "lifecycle-p2-worker",
+		Name:      "Lifecycle P2 Worker",
+		Template:  "developer",
+		Labels:    map[string]string{"team": "triggers"},
+		ProjectID: f.projectID,
+		Phase:     string(state.PhaseCreated),
+		RunID:     "run-p2-1",
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag1))
+	_, err = s.SetAgentRunID(ctx, ag1.ID, "run-p2-1", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag1.ID, store.AgentStatusUpdate{
+		Phase:      string(state.PhaseRunning),
+		Activity:   string(state.ActivityWorking),
+		StartWrite: true,
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag1.ID, store.AgentStatusUpdate{
+		Phase:   string(state.PhaseSuspended),
+		IfRunID: "run-p2-1",
+	}))
+	_, err = s.SetAgentRunID(ctx, ag1.ID, "run-p2-2", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag1.ID, store.AgentStatusUpdate{
+		Phase:      string(state.PhaseRunning),
+		Activity:   string(state.ActivityWorking),
+		StartWrite: true,
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag1.ID, store.AgentStatusUpdate{
+		Phase:   string(state.PhaseStopped),
+		IfRunID: "run-p2-2",
+	}))
+	_, err = s.SetAgentRunID(ctx, ag1.ID, "run-p2-3", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag1.ID, store.AgentStatusUpdate{
+		Phase:      string(state.PhaseRunning),
+		Activity:   string(state.ActivityWorking),
+		StartWrite: true,
+	}))
+	// Soft-delete ag1.
+	require.NoError(t, s.SoftDeleteAgent(ctx, ag1.ID))
+
+	// 2. Hard-delete a second agent to verify C6 metadata omission + project_id survival.
+	ag2 := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "hard-delete-worker",
+		Name:      "Hard Delete Worker",
+		ProjectID: f.projectID,
+		Phase:     string(state.PhaseCreated),
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag2))
+	require.NoError(t, s.DeleteAgent(ctx, ag2.ID))
+
+	// Expect:
+	// ag1: created, started (initial), suspended, resumed, stopped, started (restart), deleted (soft) = 7
+	// ag2: created, deleted (hard) = 2
+	// Total = 9.
+	var evs []store.TriggerEvent
+	require.Eventually(t, func() bool {
+		st, stErr := ls.LifecycleOutboxStats(ctx)
+		if stErr != nil || st.Pending != 0 {
+			return false
+		}
+		res, lErr := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
+			ProjectID:  f.projectID,
+			SourceKind: store.TriggerSourceKindAgentLifecycle,
+		}, store.ListOptions{Limit: 30})
+		if lErr != nil {
+			return false
+		}
+		evs = res.Items
+		return len(evs) == 9
+	}, 5*time.Second, 25*time.Millisecond)
+
+	counts := map[string]int{}
+	var softDelEv, hardDelEv, ag1CreatedEv, ag1ResumedEv, ag1SuspendedEv *store.TriggerEvent
+	for i := range evs {
+		ev := &evs[i]
+		counts[ev.Type]++
+		if ev.Attributes["agent_id"] == ag1.ID {
+			switch ev.Type {
+			case "agent.created":
+				ag1CreatedEv = ev
+			case "agent.resumed":
+				ag1ResumedEv = ev
+			case "agent.suspended":
+				ag1SuspendedEv = ev
+			case "agent.deleted":
+				softDelEv = ev
+			}
+		} else if ev.Attributes["agent_id"] == ag2.ID && ev.Type == "agent.deleted" {
+			hardDelEv = ev
+		}
+	}
+
+	assert.Equal(t, 2, counts["agent.created"])
+	assert.Equal(t, 2, counts["agent.started"], "Q-C: initial start + restart from stopped both emit agent.started")
+	assert.Equal(t, 1, counts["agent.suspended"])
+	assert.Equal(t, 1, counts["agent.resumed"], "start after PhaseSuspended emits agent.resumed")
+	assert.Equal(t, 1, counts["agent.stopped"])
+	assert.Equal(t, 2, counts["agent.deleted"])
+
+	require.NotNil(t, ag1CreatedEv)
+	assert.Empty(t, ag1CreatedEv.Attributes["cause_trigger_id"], "created must never be attributed")
+	require.NotNil(t, ag1SuspendedEv)
+	assert.Equal(t, "suspended", ag1SuspendedEv.Attributes["stop_kind"])
+	assert.NotEmpty(t, ag1SuspendedEv.Attributes["cause_trigger_id"])
+	require.NotNil(t, ag1ResumedEv)
+	assert.NotEmpty(t, ag1ResumedEv.Attributes["cause_trigger_id"])
+
+	require.NotNil(t, softDelEv)
+	assert.Equal(t, "soft", softDelEv.Attributes["delete_mode"])
+	assert.Empty(t, softDelEv.Attributes["cause_trigger_id"], "deleted must never be attributed")
+	assert.Equal(t, "lifecycle-p2-worker", softDelEv.Attributes["agent_slug"], "soft-deleted row remains readable at tee time")
+	assert.Equal(t, []string{"team=triggers"}, softDelEv.Lists["labels"])
+
+	require.NotNil(t, hardDelEv)
+	assert.Equal(t, "hard", hardDelEv.Attributes["delete_mode"])
+	assert.Equal(t, f.projectID, hardDelEv.SourceID, "hard-deleted row preserves project_id via TriggerExt")
+	assert.Empty(t, hardDelEv.Attributes["cause_trigger_id"], "deleted must never be attributed")
+	assert.Empty(t, hardDelEv.Attributes["agent_slug"], "C6: hard-deleted row omits agent metadata on ErrNotFound")
+}
+
+func TestLifecycleTriggers_E2E_PresetsCompileAndFire(t *testing.T) {
+	ctx := context.Background()
+	f := setupTriggersTestFixture(t)
+	srv := f.srv
+	s := f.store
+	ls, ok := s.(lifecycleEventStore)
+	require.True(t, ok)
+
+	srv.config.HubIDPinned = true
+	srv.SetLifecycleEventsSink(nil, telemetryemit.NewMemoryCounters())
+
+	// C2: When hub.lifecycle_triggers is OFF (with another preset source like chat ON
+	// so the shared /api/v1/trigger-presets route is active), listing ?source=agent_lifecycle
+	// returns 200 [] and compiling an agent_lifecycle preset is refused with 400 unknown_preset.
+	setLifecycleExperimentsForTest(t, srv, map[string]bool{
+		experiments.Triggers:          true,
+		experiments.ChatTriggers:      true,
+		experiments.LifecycleTriggers: false,
+	})
+
+	listOffRec := doRequestAsUser(t, srv, f.owner, http.MethodGet, "/api/v1/trigger-presets?source=agent_lifecycle", nil)
+	require.Equal(t, http.StatusOK, listOffRec.Code, listOffRec.Body.String())
+	var offPresets []map[string]any
+	require.NoError(t, json.Unmarshal(listOffRec.Body.Bytes(), &offPresets))
+	assert.Empty(t, offPresets, "C2: disabled agent_lifecycle source must return 200 []")
+
+	compileOffRec := doRequestAsUser(t, srv, f.owner, http.MethodPost, "/api/v1/trigger-presets/compile", map[string]any{
+		"preset": "agent_lifecycle.agent_stalled",
+	})
+	require.Equal(t, http.StatusBadRequest, compileOffRec.Code, compileOffRec.Body.String())
+	assert.Contains(t, compileOffRec.Body.String(), "unknown_preset")
+
+	// Enable hub.lifecycle_triggers and verify listing + compiling + live matching.
+	setLifecycleExperimentsForTest(t, srv, map[string]bool{
+		experiments.Triggers:          true,
+		experiments.LifecycleEvents:   false,
+		experiments.LifecycleTriggers: true,
+	})
+	_ = srv.startLifecycleEvents(ctx)
+	t.Cleanup(func() { srv.stopLifecycleEvents(ctx) })
+
+	listOnRec := doRequestAsUser(t, srv, f.owner, http.MethodGet, "/api/v1/trigger-presets?source=agent_lifecycle", nil)
+	require.Equal(t, http.StatusOK, listOnRec.Code, listOnRec.Body.String())
+	var onPresets []map[string]any
+	require.NoError(t, json.Unmarshal(listOnRec.Body.Bytes(), &onPresets))
+	require.Len(t, onPresets, 3)
+
+	// Helper to compile a preset and create a trigger from it.
+	createFromPreset := func(name, presetID string, fields map[string]any) *store.Trigger {
+		t.Helper()
+		cRec := doRequestAsUser(t, srv, f.owner, http.MethodPost, "/api/v1/trigger-presets/compile", map[string]any{
+			"preset": presetID,
+			"fields": fields,
+		})
+		require.Equal(t, http.StatusOK, cRec.Code, cRec.Body.String())
+		var compiled map[string]any
+		require.NoError(t, json.Unmarshal(cRec.Body.Bytes(), &compiled))
+		matchMap, _ := compiled["match"].(map[string]any)
+		matchMap["form"] = compiled["form"]
+		createRec := doRequestAsUser(t, srv, f.owner, http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers", map[string]any{
+			"name":    name,
+			"source":  map[string]any{"kind": store.TriggerSourceKindAgentLifecycle},
+			"match":   matchMap,
+			"subject": compiled["subject"],
+			"action": map[string]any{
+				"type":    "message",
+				"agentId": f.targetAgentID,
+				"message": "preset fired",
+				"wake":    true,
+			},
+		})
+		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+		var resp struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &resp))
+		trObj, err := s.GetTrigger(ctx, resp.ID)
+		require.NoError(t, err)
+		return trObj
+	}
+
+	trStalledFiltered := createFromPreset("stalled-filtered", "agent_lifecycle.agent_stalled", map[string]any{
+		"agent_slug": "alpha-worker",
+		"label":      "team=triggers",
+	})
+	trErroredAll := createFromPreset("errored-all", "agent_lifecycle.agent_errored", nil)
+	trStoppedLabel := createFromPreset("stopped-label", "agent_lifecycle.agent_stopped", map[string]any{
+		"label": "team=triggers",
+	})
+
+	// Drive alpha-worker (matching slug + label) through stalled -> stopped,
+	// and beta-worker (different slug, no label) through errored.
+	alpha := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "alpha-worker",
+		Name:      "Alpha",
+		Labels:    map[string]string{"team": "triggers"},
+		ProjectID: f.projectID,
+		Phase:     string(state.PhaseCreated),
+		RunID:     "run-alpha-1",
+	}
+	require.NoError(t, s.CreateAgent(ctx, alpha))
+	_, err := s.SetAgentRunID(ctx, alpha.ID, "run-alpha-1", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, alpha.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking), StartWrite: true,
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, alpha.ID, store.AgentStatusUpdate{
+		Activity: string(state.ActivityStalled),
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, alpha.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseStopped), IfRunID: "run-alpha-1",
+	}))
+
+	beta := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "beta-worker",
+		Name:      "Beta",
+		ProjectID: f.projectID,
+		Phase:     string(state.PhaseCreated),
+		RunID:     "run-beta-1",
+	}
+	require.NoError(t, s.CreateAgent(ctx, beta))
+	_, err = s.SetAgentRunID(ctx, beta.ID, "run-beta-1", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, beta.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking), StartWrite: true,
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, beta.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseError), IfRunID: "run-beta-1",
+	}))
+
+	var evs []store.TriggerEvent
+	require.Eventually(t, func() bool {
+		st, stErr := ls.LifecycleOutboxStats(ctx)
+		if stErr != nil || st.Pending != 0 {
+			return false
+		}
+		res, lErr := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
+			ProjectID:  f.projectID,
+			SourceKind: store.TriggerSourceKindAgentLifecycle,
+		}, store.ListOptions{Limit: 30})
+		if lErr != nil {
+			return false
+		}
+		evs = res.Items
+		return len(evs) == 7
+	}, 5*time.Second, 25*time.Millisecond)
+
+	evalOne := func(ev *store.TriggerEvent, tr *store.Trigger) trigger.CandidateOutcome {
+		t.Helper()
+		res, eErr := trigger.Evaluate(ctx, trigger.EvalInput{
+			Event:       trigger.FireEventFromStored(ev, nil),
+			StoredEvent: ev,
+			Triggers:    []*store.Trigger{tr},
+			Mode:        trigger.EvalDryRun,
+		}, trigger.EvalDeps{
+			Rules:            srv.triggerRules,
+			Experiment:       srv.experimentEnabled,
+			SourceAuthorizer: serverTriggerCore{srv: srv},
+		})
+		require.NoError(t, eErr)
+		require.Len(t, res.Candidates, 1)
+		return res.Candidates[0].Outcome
+	}
+
+	var alphaStalled, alphaStopped, betaErrored *store.TriggerEvent
+	for i := range evs {
+		ev := &evs[i]
+		switch {
+		case ev.Attributes["agent_id"] == alpha.ID && ev.Type == "agent.stalled":
+			alphaStalled = ev
+		case ev.Attributes["agent_id"] == alpha.ID && ev.Type == "agent.stopped":
+			alphaStopped = ev
+		case ev.Attributes["agent_id"] == beta.ID && ev.Type == "agent.errored":
+			betaErrored = ev
+		}
+	}
+	require.NotNil(t, alphaStalled)
+	require.NotNil(t, alphaStopped)
+	require.NotNil(t, betaErrored)
+
+	assert.Equal(t, trigger.CandidateOutcomeMatched, evalOne(alphaStalled, trStalledFiltered))
+	assert.Equal(t, trigger.CandidateOutcomeNoMatch, evalOne(alphaStopped, trStalledFiltered))
+	assert.Equal(t, trigger.CandidateOutcomeMatched, evalOne(betaErrored, trErroredAll))
+	assert.Equal(t, trigger.CandidateOutcomeNoMatch, evalOne(alphaStalled, trErroredAll))
+	assert.Equal(t, trigger.CandidateOutcomeMatched, evalOne(alphaStopped, trStoppedLabel))
+	assert.Equal(t, trigger.CandidateOutcomeNoMatch, evalOne(betaErrored, trStoppedLabel))
 }

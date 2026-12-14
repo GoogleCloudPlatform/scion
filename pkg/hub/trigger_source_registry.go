@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -25,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	triglifecycle "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/lifecycle"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
@@ -438,7 +440,39 @@ func registerLifecycleTriggerSource() {
 			AuthorizeResume:            authorizeLifecycleTriggerResume,
 			SourceLimitMessage:         lifecycleTriggerSourceLimitMessage,
 		},
+		Presets: &TriggerSourcePresetProvider{
+			Catalog: &triglifecycle.PresetCatalog{},
+			Compile: compileLifecycleTriggerPreset,
+		},
 	})
+}
+
+func compileLifecycleTriggerPreset(presetID string, fields map[string]any) (any, *TriggerPresetCompileError) {
+	compiled, err := triglifecycle.CompilePreset(triglifecycle.CompilePresetRequest{
+		Preset: presetID,
+		Fields: fields,
+	})
+	if err != nil {
+		var cErr *triglifecycle.PresetCompileError
+		if errors.As(err, &cErr) {
+			fieldErrs := make([]TriggerPresetFieldError, len(cErr.Fields))
+			for i, f := range cErr.Fields {
+				fieldErrs[i] = TriggerPresetFieldError{
+					Field:   f.Field,
+					Code:    f.Code,
+					Message: f.Message,
+				}
+			}
+			return nil, &TriggerPresetCompileError{
+				Message: cErr.Message,
+				Fields:  fieldErrs,
+			}
+		}
+		return nil, &TriggerPresetCompileError{
+			Message: "preset compilation failed",
+		}
+	}
+	return compiled, nil
 }
 
 func lifecycleTriggersEnabled(s *Server) bool {
