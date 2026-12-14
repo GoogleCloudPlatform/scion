@@ -5172,6 +5172,13 @@ func GetAgent(ctx context.Context, agentName string, templateName string, agentI
 	// Not for an agent-scoped workspace on a shared Layout: the agent's
 	// directory on the share is managed by the NFS workspace code (the leaf
 	// helpers and RemoveNFSAgentFiles), never cleared from here.
+	//
+	// The check-then-act window between isWorkspaceEmptyDir and removeAll is
+	// bounded and accepted here: this branch only runs on broker-local
+	// workspaces during FreshProvision (sharedAgentWorkspace == ""),
+	// removeAll is already os.OpenRoot-confined and symlink-safe via
+	// projectAgentFilesGuard, and an empty->non-empty write after the check
+	// is equivalent to a write between GetAgent returning and container start.
 	if gitClone := api.GitCloneFromContext(ctx); gitClone != nil && api.IsFreshProvisionFromContext(ctx) && sharedAgentWorkspace == "" && agentWorkspace != "" {
 		empty, err := isWorkspaceEmptyDir(agentWorkspace)
 		if err != nil {

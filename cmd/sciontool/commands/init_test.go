@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/user"
@@ -20,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -274,24 +277,44 @@ func TestGitCloneWorkspace_WorkspaceExists(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	empty, err := isWorkspaceEmpty(tmpDir)
+	empty, preExisting, err := inspectEmptyWorkspace(tmpDir)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if empty {
-		t.Error("expected non-empty workspace to return false for isWorkspaceEmpty")
+		t.Error("expected non-empty workspace to return false for inspectEmptyWorkspace")
+	}
+	if preExisting != nil {
+		t.Errorf("expected nil preExisting map for non-empty workspace, got %v", preExisting)
 	}
 }
 
-func TestIsWorkspaceEmpty(t *testing.T) {
-	assertEmpty := func(t *testing.T, path string, want bool) {
+func TestInspectEmptyWorkspace(t *testing.T) {
+	assertEmpty := func(t *testing.T, path string, want bool, wantPreExisting ...string) {
 		t.Helper()
-		got, err := isWorkspaceEmpty(path)
+		got, preExisting, err := inspectEmptyWorkspace(path)
 		if err != nil {
-			t.Fatalf("isWorkspaceEmpty(%q) unexpected error: %v", path, err)
+			t.Fatalf("inspectEmptyWorkspace(%q) unexpected error: %v", path, err)
 		}
 		if got != want {
-			t.Errorf("isWorkspaceEmpty(%q) = %v, want %v", path, got, want)
+			t.Errorf("inspectEmptyWorkspace(%q) = %v, want %v", path, got, want)
+		}
+		if !want {
+			if preExisting != nil {
+				t.Errorf("inspectEmptyWorkspace(%q) preExisting = %v, want nil when non-empty", path, preExisting)
+			}
+			return
+		}
+		if preExisting == nil {
+			t.Fatalf("inspectEmptyWorkspace(%q) preExisting = nil, want non-nil map when empty", path)
+		}
+		if len(preExisting) != len(wantPreExisting) {
+			t.Errorf("inspectEmptyWorkspace(%q) preExisting = %v, want keys %v", path, preExisting, wantPreExisting)
+		}
+		for _, name := range wantPreExisting {
+			if _, ok := preExisting[name]; !ok {
+				t.Errorf("inspectEmptyWorkspace(%q) missing pre-existing key %q in %v", path, name, preExisting)
+			}
 		}
 	}
 
@@ -312,7 +335,7 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 	t.Run("directory with only .scion marker", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion"), 0755)
-		assertEmpty(t, tmpDir, true)
+		assertEmpty(t, tmpDir, true, ".scion")
 	})
 
 	// A workspace whose only entry is an exact-name ".agents" SYMLINK is
@@ -330,14 +353,14 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 	t.Run("directory with only .scion-volumes", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion-volumes"), 0755)
-		assertEmpty(t, tmpDir, true)
+		assertEmpty(t, tmpDir, true, ".scion-volumes")
 	})
 
 	t.Run("directory with .scion and .scion-volumes", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion"), 0755)
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion-volumes"), 0755)
-		assertEmpty(t, tmpDir, true)
+		assertEmpty(t, tmpDir, true, ".scion", ".scion-volumes")
 	})
 
 	t.Run("cased marker name on a case-sensitive filesystem is content", func(t *testing.T) {
@@ -365,7 +388,7 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 	t.Run("directory with only .agents marker", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".agents"), 0755)
-		assertEmpty(t, tmpDir, true)
+		assertEmpty(t, tmpDir, true, ".agents")
 	})
 
 	t.Run("directory with all provisioning markers", func(t *testing.T) {
@@ -373,7 +396,7 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion"), 0755)
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion-volumes"), 0755)
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".agents"), 0755)
-		assertEmpty(t, tmpDir, true)
+		assertEmpty(t, tmpDir, true, ".scion", ".scion-volumes", ".agents")
 	})
 
 	t.Run("directory with .agents and real content", func(t *testing.T) {
@@ -388,7 +411,7 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 		if err := os.WriteFile(filePath, []byte("content"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		empty, err := isWorkspaceEmpty(filePath)
+		empty, preExisting, err := inspectEmptyWorkspace(filePath)
 		if err == nil {
 			t.Fatal("expected error for non-directory path")
 		}
@@ -397,6 +420,9 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 		}
 		if empty {
 			t.Error("expected empty=false on read error")
+		}
+		if preExisting != nil {
+			t.Errorf("expected preExisting=nil on read error, got %v", preExisting)
 		}
 	})
 
@@ -413,7 +439,7 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 
-		empty, err := isWorkspaceEmpty(dir)
+		empty, preExisting, err := inspectEmptyWorkspace(dir)
 		if err == nil {
 			t.Fatal("expected error for unreadable directory")
 		}
@@ -422,6 +448,9 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 		}
 		if empty {
 			t.Error("expected empty=false on read error")
+		}
+		if preExisting != nil {
+			t.Errorf("expected preExisting=nil on read error, got %v", preExisting)
 		}
 	})
 }
@@ -479,6 +508,116 @@ func TestGitCloneWorkspace_ReadErrorFailsClosed(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "inspect workspace") {
 			t.Errorf("expected workspace inspection error, got: %v", err)
+		}
+	})
+}
+
+func TestGitCloneWorkspace_RechecksBeforeGitInit(t *testing.T) {
+	setupStatusHook := func(t *testing.T, onStatus func()) *atomic.Int32 {
+		t.Helper()
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 && onStatus != nil {
+				onStatus()
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(srv.Close)
+		t.Setenv("SCION_HUB_ENDPOINT", srv.URL)
+		t.Setenv("SCION_HUB_URL", "")
+		t.Setenv("SCION_AUTH_TOKEN", "recheck-test-token")
+		t.Setenv("SCION_AGENT_ID", "recheck-test-agent")
+		return &calls
+	}
+
+	t.Run("content created during UpdateStatus skips git init and preserves content", func(t *testing.T) {
+		wsDir := t.TempDir()
+		agentHome := t.TempDir()
+		const content = "created during hub status RPC"
+		calls := setupStatusHook(t, func() {
+			_ = os.WriteFile(filepath.Join(wsDir, "concurrent.txt"), []byte(content), 0644)
+		})
+
+		t.Setenv("SCION_GIT_CLONE_URL", "https://example.invalid/repo.git")
+		t.Setenv("SCION_WORKSPACE_PATH", wsDir)
+
+		if err := gitCloneWorkspace(0, 0, agentHome, false); err != nil {
+			t.Fatalf("expected gitCloneWorkspace to skip clone cleanly, got: %v", err)
+		}
+		if calls.Load() == 0 {
+			t.Fatal("expected Hub UpdateStatus to be invoked before the pre-git-init re-check")
+		}
+		got, err := os.ReadFile(filepath.Join(wsDir, "concurrent.txt"))
+		if err != nil || string(got) != content {
+			t.Errorf("concurrent.txt = (%q, %v), want (%q, nil)", got, err, content)
+		}
+		if _, err := os.Stat(filepath.Join(wsDir, ".git")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("expected .git not to be created when workspace became populated, stat err=%v", err)
+		}
+	})
+
+	t.Run("workspace becomes unreadable during UpdateStatus fails closed before git init", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("running as root; chmod 000 does not block ReadDir")
+		}
+		wsDir := filepath.Join(t.TempDir(), "workspace")
+		if err := os.MkdirAll(wsDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(wsDir, 0o755) })
+
+		calls := setupStatusHook(t, func() {
+			_ = os.Chmod(wsDir, 0o000)
+		})
+
+		t.Setenv("SCION_GIT_CLONE_URL", "https://example.invalid/repo.git")
+		t.Setenv("SCION_WORKSPACE_PATH", wsDir)
+
+		err := gitCloneWorkspace(0, 0, t.TempDir(), false)
+		if calls.Load() == 0 {
+			t.Fatal("expected Hub UpdateStatus to be invoked before the pre-git-init re-check")
+		}
+		if err == nil {
+			t.Fatal("expected gitCloneWorkspace to fail closed when workspace becomes unreadable during UpdateStatus")
+		}
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("expected fs.ErrPermission, got: %v", err)
+		}
+		if !strings.Contains(err.Error(), "inspect workspace") {
+			t.Errorf("expected workspace inspection error, got: %v", err)
+		}
+		_ = os.Chmod(wsDir, 0o755)
+		if _, statErr := os.Stat(filepath.Join(wsDir, ".git")); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("expected .git not to be created after re-check failure, stat err=%v", statErr)
+		}
+	})
+
+	t.Run("marker directory created during UpdateStatus survives failed clone cleanup", func(t *testing.T) {
+		wsDir := t.TempDir()
+		agentHome := t.TempDir()
+		missingRepo := filepath.Join(t.TempDir(), "does-not-exist.git")
+
+		calls := setupStatusHook(t, func() {
+			markerDir := filepath.Join(wsDir, ".agents")
+			_ = os.MkdirAll(markerDir, 0755)
+			_ = os.WriteFile(filepath.Join(markerDir, "marker.txt"), []byte("keep"), 0644)
+		})
+
+		t.Setenv("SCION_GIT_CLONE_URL", missingRepo)
+		t.Setenv("SCION_WORKSPACE_PATH", wsDir)
+
+		err := gitCloneWorkspace(0, 0, agentHome, false)
+		if calls.Load() == 0 {
+			t.Fatal("expected Hub UpdateStatus to be invoked before the pre-git-init re-check")
+		}
+		if err == nil {
+			t.Fatal("expected gitCloneWorkspace to fail fetching missing repo")
+		}
+		if got, readErr := os.ReadFile(filepath.Join(wsDir, ".agents", "marker.txt")); readErr != nil || string(got) != "keep" {
+			t.Errorf("expected .agents/marker.txt created during UpdateStatus to survive cleanup, got (%q, %v)", got, readErr)
+		}
+		if _, statErr := os.Stat(filepath.Join(wsDir, ".git")); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("expected .git from failed clone attempt to be cleaned up, stat err=%v", statErr)
 		}
 	})
 }
@@ -1745,29 +1884,6 @@ func TestParseCapSetUID(t *testing.T) {
 // as a failure — the ECHILD race is one way that happens, but it is not
 // the only one, so this cleanup path is tested independently of the race.
 
-func TestPreExistingWorkspaceEntries(t *testing.T) {
-	t.Run("nonexistent directory returns empty set", func(t *testing.T) {
-		got := preExistingWorkspaceEntries("/nonexistent/path/12345")
-		if len(got) != 0 {
-			t.Errorf("expected empty set, got %v", got)
-		}
-	})
-
-	t.Run("captures marker directories present before clone", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(tmpDir, ".scion-volumes"), 0755); err != nil {
-			t.Fatal(err)
-		}
-		got := preExistingWorkspaceEntries(tmpDir)
-		if _, ok := got[".scion-volumes"]; !ok {
-			t.Errorf("expected .scion-volumes to be captured, got %v", got)
-		}
-		if len(got) != 1 {
-			t.Errorf("expected exactly 1 entry, got %v", got)
-		}
-	})
-}
-
 func TestCleanFailedCloneAttempt(t *testing.T) {
 	t.Run("removes everything not in the pre-existing set", func(t *testing.T) {
 		tmpDir := t.TempDir()
@@ -1775,7 +1891,10 @@ func TestCleanFailedCloneAttempt(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(tmpDir, ".scion-volumes"), 0755); err != nil {
 			t.Fatal(err)
 		}
-		preExisting := preExistingWorkspaceEntries(tmpDir)
+		empty, preExisting, err := inspectEmptyWorkspace(tmpDir)
+		if err != nil || !empty {
+			t.Fatalf("inspectEmptyWorkspace(%q) = (%v, %v, %v), want (true, ..., nil)", tmpDir, empty, preExisting, err)
+		}
 
 		// Simulate what a clone attempt wrote: a real .git dir plus checked
 		// out working-tree files (the leftover-files scenario from a git
@@ -1792,7 +1911,7 @@ func TestCleanFailedCloneAttempt(t *testing.T) {
 
 		cleanFailedCloneAttempt(tmpDir, preExisting)
 
-		if empty, err := isWorkspaceEmpty(tmpDir); err != nil || !empty {
+		if empty, _, err := inspectEmptyWorkspace(tmpDir); err != nil || !empty {
 			entries, _ := os.ReadDir(tmpDir)
 			names := make([]string, len(entries))
 			for i, e := range entries {
@@ -1811,7 +1930,7 @@ func TestCleanFailedCloneAttempt(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(tmpDir, "keep-me.txt"), []byte("pre-existing"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		preExisting := preExistingWorkspaceEntries(tmpDir)
+		preExisting := map[string]struct{}{"keep-me.txt": {}}
 
 		if err := os.MkdirAll(filepath.Join(tmpDir, ".git"), 0755); err != nil {
 			t.Fatal(err)
@@ -1890,9 +2009,9 @@ func TestGitCloneWorkspace_LateFailureCleansUpWholeWorkspace_RetrySucceeds(t *te
 
 	// The whole attempt must be cleaned up — not just .git/ — so the
 	// workspace is cloneable again. Before this fix, checked-out files from
-	// the (successful) checkout step would remain, and isWorkspaceEmpty
+	// the (successful) checkout step would remain, and inspectEmptyWorkspace
 	// would see them and skip cloning on retry forever.
-	if empty, err := isWorkspaceEmpty(workspacePath); err != nil || !empty {
+	if empty, _, err := inspectEmptyWorkspace(workspacePath); err != nil || !empty {
 		entries, _ := os.ReadDir(workspacePath)
 		names := make([]string, len(entries))
 		for i, e := range entries {
