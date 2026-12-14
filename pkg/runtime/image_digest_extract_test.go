@@ -36,6 +36,9 @@ func TestExtractSHA256Digest(t *testing.T) {
 		{"empty", "", ""},
 		{"tag only", "us-docker.pkg.dev/proj/repo/scion-claude:latest", ""},
 		{"short hex", "sha256:1234", ""},
+		{"65-char hex", "sha256:" + hex64 + "a", ""},
+		{"embedded 65-char hex", "docker-pullable://us-docker.pkg.dev/proj/repo/scion-claude@sha256:" + hex64 + "0", ""},
+		{"trailing letter", "sha256:" + hex64 + "z", ""},
 		{"uppercase hex", "sha256:" + strings.Repeat("A", 64), ""},
 		{"omni-image sentinel", "omni-image", ""},
 	}

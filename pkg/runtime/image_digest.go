@@ -104,7 +104,7 @@ func (e *ImageDigestError) PublicMessage() string { return e.publicMsg }
 var (
 	sha256DigestRE   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	bareSHA256HexRE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	embeddedSHA256RE = regexp.MustCompile(`sha256:[0-9a-f]{64}`)
+	embeddedSHA256RE = regexp.MustCompile(`\bsha256:[0-9a-f]{64}\b`)
 )
 
 // ExtractSHA256Digest extracts a canonical "sha256:<64-lowercase-hex>" digest
