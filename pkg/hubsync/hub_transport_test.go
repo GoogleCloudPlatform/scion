@@ -67,8 +67,10 @@ func clearHubSyncAuthEnv(t *testing.T) {
 		"SCION_AGENT_ID", "SCION_LAUNCH_ID", "SCION_HOST_UID", "SCION_CLI_MODE",
 		"SCION_HUB_ENDPOINT", "SCION_HUB_URL",
 		transportauth.EnvTransportMode, transportauth.EnvTransportToken,
-		transportauth.EnvTransportTokenFile, transportauth.EnvTransportAudience,
-		transportauth.EnvHubOIDCAudience, transportauth.EnvMetadataMode,
+		transportauth.EnvTransportTokenFile, transportauth.EnvTransportTokenCmd,
+		transportauth.EnvTransportSA, transportauth.EnvTransportIAPMethod,
+		transportauth.EnvTransportAudience, transportauth.EnvHubOIDCAudience,
+		transportauth.EnvMetadataMode,
 	} {
 		t.Setenv(v, "")
 	}
@@ -387,4 +389,84 @@ func TestSelectHubCredential_PriorityOrderAndSources(t *testing.T) {
 			}
 		})
 	}
+}
+
+type hubSyncStaticAccess struct{ tok string }
+
+func (a hubSyncStaticAccess) AccessToken() (string, error) { return a.tok, nil }
+
+func TestResolveHubTransport_IAMSignJWTAndCommandHelper(t *testing.T) {
+	origAccess := transportauth.DefaultAccessTokenProvider
+	transportauth.DefaultAccessTokenProvider = func() (transportauth.AccessTokenProvider, error) {
+		return hubSyncStaticAccess{tok: "adc-access"}, nil
+	}
+	t.Cleanup(func() { transportauth.DefaultAccessTokenProvider = origAccess })
+
+	const endpoint = "https://scion-hub-my-hub-iap-proxy-xyz-uc.a.run.app"
+
+	t.Run("env SCION_TRANSPORT_SA defaults signjwt audience to endpoint", func(t *testing.T) {
+		clearHubSyncAuthEnv(t)
+		t.Setenv(transportauth.EnvTransportMode, "iap")
+		t.Setenv(transportauth.EnvTransportSA, "scion-cli@proj.iam.gserviceaccount.com")
+
+		src, mode, err := ResolveHubTransport(nil, endpoint+"/")
+		if err != nil {
+			t.Fatalf("ResolveHubTransport: %v", err)
+		}
+		if mode != transportauth.HeaderProxyAuthorization {
+			t.Fatalf("mode = %v, want HeaderProxyAuthorization", mode)
+		}
+		signSrc, ok := src.(*transportauth.IAMSignJWTSource)
+		if !ok {
+			t.Fatalf("src = %T, want *transportauth.IAMSignJWTSource", src)
+		}
+		if signSrc.Audience() != endpoint {
+			t.Fatalf("Audience() = %q, want %q", signSrc.Audience(), endpoint)
+		}
+	})
+
+	t.Run("context.yaml transport service_account and transport_command", func(t *testing.T) {
+		clearHubSyncAuthEnv(t)
+		if err := config.UpdateCLIContext(func(c *config.CLIContext) error {
+			if err := c.AddHub("cr", endpoint); err != nil {
+				return err
+			}
+			c.Hubs["cr"].Transport = &config.HubTransportConfig{
+				Mode:           "iap",
+				ServiceAccount: "scion-cli@proj.iam.gserviceaccount.com",
+			}
+			if err := c.AddHub("cmdhub", "https://cmd-hub.example.test"); err != nil {
+				return err
+			}
+			c.Hubs["cmdhub"].Transport = &config.HubTransportConfig{
+				Mode:             "iap",
+				TransportCommand: "gcloud auth print-identity-token --include-email",
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("UpdateCLIContext: %v", err)
+		}
+
+		src, mode, err := ResolveHubTransport(nil, endpoint)
+		if err != nil {
+			t.Fatalf("ResolveHubTransport(cr): %v", err)
+		}
+		if mode != transportauth.HeaderProxyAuthorization {
+			t.Fatalf("mode = %v, want HeaderProxyAuthorization", mode)
+		}
+		if _, ok := src.(*transportauth.IAMSignJWTSource); !ok {
+			t.Fatalf("src = %T, want *transportauth.IAMSignJWTSource", src)
+		}
+
+		cmdSrc, cmdMode, err := ResolveHubTransport(nil, "https://cmd-hub.example.test")
+		if err != nil {
+			t.Fatalf("ResolveHubTransport(cmdhub): %v", err)
+		}
+		if cmdMode != transportauth.HeaderProxyAuthorization {
+			t.Fatalf("cmdMode = %v, want HeaderProxyAuthorization", cmdMode)
+		}
+		if _, ok := cmdSrc.(*transportauth.CommandSource); !ok {
+			t.Fatalf("cmdSrc = %T, want *transportauth.CommandSource", cmdSrc)
+		}
+	})
 }

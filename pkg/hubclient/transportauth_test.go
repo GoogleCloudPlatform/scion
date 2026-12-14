@@ -328,3 +328,59 @@ func TestAutoDetection_PrefersRefreshedFile(t *testing.T) {
 		t.Error("client did not send the refreshed transport credential from the file")
 	}
 }
+
+type staticHubClientAccess struct{ tok string }
+
+func (a staticHubClientAccess) AccessToken() (string, error) { return a.tok, nil }
+
+// TestAutoDetection_FromEnv_SignJWTDefaultEndpointAndFailClosedErrors verifies
+// that hubclient.New passes baseURL for SCION_TRANSPORT_SA signJwt default
+// audience, defaults mode to Proxy-Authorization, and surfaces explicit
+// SCION_TRANSPORT_* configuration errors fail-closed.
+func TestAutoDetection_FromEnv_SignJWTDefaultEndpointAndFailClosedErrors(t *testing.T) {
+	origAccess := transportauth.DefaultAccessTokenProvider
+	transportauth.DefaultAccessTokenProvider = func() (transportauth.AccessTokenProvider, error) {
+		return staticHubClientAccess{tok: "adc-access"}, nil
+	}
+	t.Cleanup(func() { transportauth.DefaultAccessTokenProvider = origAccess })
+
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("HOME", t.TempDir())
+		for _, k := range []string{
+			transportauth.EnvTransportToken,
+			transportauth.EnvTransportTokenFile,
+			transportauth.EnvTransportTokenCmd,
+			transportauth.EnvTransportSA,
+			transportauth.EnvTransportIAPMethod,
+			transportauth.EnvTransportAudience,
+			transportauth.EnvHubOIDCAudience,
+			transportauth.EnvTransportMode,
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	t.Run("invalid SCION_TRANSPORT_TOKEN_CMD returns error from New", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv(transportauth.EnvTransportTokenCmd, `gcloud "unclosed`)
+
+		_, err := New("https://hub.example.com")
+		if err == nil {
+			t.Fatal("expected error for invalid SCION_TRANSPORT_TOKEN_CMD, got nil")
+		}
+	})
+
+	t.Run("SCION_TRANSPORT_SA without audience or mode succeeds and defaults to Proxy-Authorization", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv(transportauth.EnvTransportSA, "cli@proj.iam.gserviceaccount.com")
+
+		c, err := New("https://hub-proxy.a.run.app")
+		if err != nil {
+			t.Fatalf("New with SCION_TRANSPORT_SA failed: %v", err)
+		}
+		if c == nil {
+			t.Fatal("expected non-nil client")
+		}
+	})
+}

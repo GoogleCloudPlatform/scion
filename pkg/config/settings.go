@@ -81,8 +81,26 @@ type BucketConfig struct {
 type HubTransportConfig struct {
 	// Mode is the transport auth mode: "iap" or "cloudrun_invoker".
 	Mode string `json:"mode,omitempty" yaml:"mode,omitempty" koanf:"mode"`
-	// Audience is the OIDC audience (typically the IAP OAuth client ID).
+	// Audience is the OIDC/JWT audience (Cloud Run service URL for IAP signjwt,
+	// or OAuth client ID for Load Balancer / custom OAuth IAP idtoken).
 	Audience string `json:"audience,omitempty" yaml:"audience,omitempty" koanf:"audience"`
+	// ServiceAccount is the GCP service account email used to mint in-memory
+	// transport tokens via IAM Credentials (signJwt or generateIdToken).
+	ServiceAccount string `json:"service_account,omitempty" yaml:"service_account,omitempty" koanf:"service_account"`
+	// IAPMethod selects the IAM Credentials method: "signjwt" or "idtoken".
+	// Empty auto-infers from Mode and Audience.
+	IAPMethod string `json:"iap_method,omitempty" yaml:"iap_method,omitempty" koanf:"iap_method"`
+	// TransportCommand is an optional credential helper command executed
+	// directly (without a shell) whose stdout returns the transport token.
+	TransportCommand string `json:"transport_command,omitempty" yaml:"transport_command,omitempty" koanf:"transport_command"`
+}
+
+// HasConfig reports whether any transport field is set.
+func (c *HubTransportConfig) HasConfig() bool {
+	if c == nil {
+		return false
+	}
+	return c.Mode != "" || c.Audience != "" || c.ServiceAccount != "" || c.IAPMethod != "" || c.TransportCommand != ""
 }
 
 type HubClientConfig struct {

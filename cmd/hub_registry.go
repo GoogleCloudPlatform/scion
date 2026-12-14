@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"text/tabwriter"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/credentials"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/spf13/cobra"
 )
 
@@ -35,10 +37,15 @@ import (
 // keyed by the hub's endpoint, so renaming a hub never touches them.
 
 var (
-	hubAddUse        bool
-	hubListCheck     bool
-	hubRemoveLogout  bool
-	hubRegistryForce bool
+	hubAddUse               bool
+	hubAddTransport         string
+	hubAddTransportSA       string
+	hubAddTransportAudience string
+	hubAddIAPMethod         string
+	hubAddTokenCmd          string
+	hubListCheck            bool
+	hubRemoveLogout         bool
+	hubRegistryForce        bool
 )
 
 // hubHealthTimeout bounds the health check of 'hub add' and 'hub list
@@ -59,7 +66,8 @@ warning), so hubs can be added offline.
 
 Example:
   scion hub add prod https://hub.example.com
-  scion hub add prod https://hub.example.com --use`,
+  scion hub add prod https://hub.example.com --use
+  scion hub add prod https://my-proxy-xyz.a.run.app --use --transport iap --transport-sa cli@my-proj.iam.gserviceaccount.com`,
 	Args: cobra.ExactArgs(2),
 	RunE: runHubAdd,
 }
@@ -105,6 +113,11 @@ without logging in; --logout removes it too.`,
 
 func init() {
 	hubAddCmd.Flags().BoolVar(&hubAddUse, "use", false, "Also make the hub the current hub")
+	hubAddCmd.Flags().StringVar(&hubAddTransport, "transport", "", `Transport auth mode: "iap" or "cloudrun_invoker"`)
+	hubAddCmd.Flags().StringVar(&hubAddTransportSA, "transport-sa", "", "Service account email for IAM Credentials transport auth (signJwt or generateIdToken)")
+	hubAddCmd.Flags().StringVar(&hubAddTransportAudience, "transport-audience", "", "OIDC/JWT audience for transport auth (defaults to hub URL for IAP signjwt)")
+	hubAddCmd.Flags().StringVar(&hubAddIAPMethod, "iap-method", "", `IAP token method: "signjwt" (Cloud Run Direct IAP) or "idtoken" (Load Balancer / custom OAuth IAP); auto-inferred when omitted`)
+	hubAddCmd.Flags().StringVar(&hubAddTokenCmd, "token-cmd", "", "Credential helper command (executed directly without a shell) returning the transport token on stdout")
 	hubListCmd.Flags().BoolVar(&hubListCheck, "check", false, "Check whether each hub responds and accepts the CLI's credential")
 	hubRemoveCmd.Flags().BoolVar(&hubRemoveLogout, "logout", false, "Also remove the stored login for the hub")
 	for _, c := range []*cobra.Command{hubAddCmd, hubRenameCmd, hubRemoveCmd} {
@@ -275,19 +288,84 @@ type hubAddJSON struct {
 	Auth      string `json:"auth"`
 }
 
+func buildHubAddTransport(mode, sa, audience, iapMethod, tokenCmd string) (*config.HubTransportConfig, error) {
+	mode = strings.TrimSpace(mode)
+	sa = strings.TrimSpace(sa)
+	audience = strings.TrimSpace(audience)
+	iapMethod = strings.TrimSpace(iapMethod)
+	tokenCmd = strings.TrimSpace(tokenCmd)
+
+	if mode == "" && sa == "" && audience == "" && iapMethod == "" && tokenCmd == "" {
+		return nil, nil
+	}
+	if mode == "" {
+		mode = "iap"
+	}
+	if mode != "iap" && mode != "cloudrun_invoker" {
+		return nil, fmt.Errorf("invalid --transport %q: must be \"iap\" or \"cloudrun_invoker\"", mode)
+	}
+	if tokenCmd != "" {
+		if _, err := transportauth.ParseCommandArgs(tokenCmd); err != nil {
+			return nil, fmt.Errorf("invalid --token-cmd: %w", err)
+		}
+		if sa != "" || iapMethod != "" || audience != "" {
+			return nil, errors.New("--token-cmd cannot be combined with --transport-sa, --iap-method, or --transport-audience")
+		}
+		return &config.HubTransportConfig{Mode: mode, TransportCommand: tokenCmd}, nil
+	}
+	if audience != "" {
+		if err := transportauth.ValidateTokenAudience(audience); err != nil {
+			return nil, fmt.Errorf("invalid --transport-audience: %w", err)
+		}
+	}
+	if iapMethod != "" {
+		resolved, err := transportauth.ResolveIAPMethod(mode, iapMethod, audience)
+		if err != nil {
+			return nil, err
+		}
+		iapMethod = resolved
+	}
+	if sa != "" {
+		if err := transportauth.ValidateTargetServiceAccount(sa); err != nil {
+			return nil, fmt.Errorf("invalid --transport-sa %q: must be a service account email", sa)
+		}
+		resolved, err := transportauth.ResolveIAPMethod(mode, iapMethod, audience)
+		if err != nil {
+			return nil, err
+		}
+		if resolved == transportauth.IAPMethodIDToken && audience == "" {
+			return nil, errors.New("transport idtoken requires --transport-audience (OAuth client ID)")
+		}
+	}
+	return &config.HubTransportConfig{
+		Mode:           mode,
+		Audience:       audience,
+		ServiceAccount: sa,
+		IAPMethod:      iapMethod,
+	}, nil
+}
+
 func runHubAdd(cmd *cobra.Command, args []string) error {
 	if err := checkHubRegistryAvailable(); err != nil {
 		return err
 	}
-	return hubAdd(cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], args[1], hubAddUse)
+	transportCfg, err := buildHubAddTransport(hubAddTransport, hubAddTransportSA, hubAddTransportAudience, hubAddIAPMethod, hubAddTokenCmd)
+	if err != nil {
+		return asUsageError(err)
+	}
+	return hubAdd(cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], args[1], hubAddUse, transportCfg)
 }
 
-func hubAdd(out, stderr io.Writer, name, url string, use bool) error {
+func hubAdd(out, stderr io.Writer, name, url string, use bool, transportCfg *config.HubTransportConfig) error {
 	var endpoint string
 	var current bool
 	err := updateHubRegistry(func(c *config.CLIContext) error {
 		if err := c.AddHub(name, url); err != nil {
 			return err
+		}
+		if transportCfg.HasConfig() {
+			t := *transportCfg
+			c.Hubs[name].Transport = &t
 		}
 		endpoint = c.Hubs[name].Endpoint
 		if use {

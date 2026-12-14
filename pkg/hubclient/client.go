@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
+	_ "github.com/GoogleCloudPlatform/scion/pkg/transportauth/cmdsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -282,11 +283,15 @@ func New(baseURL string, opts ...Option) (Client, error) {
 	}
 
 	// Auto-detect transport auth from environment when not explicitly set.
-	// FromEnv() returns nil when transport auth is not configured, so this
-	// is zero-impact for non-IAP deployments.
+	// FromEnvWithDefaultEndpoint() returns (nil, _, nil) when transport auth
+	// is not configured, so this is zero-impact for non-IAP deployments, and
+	// surfaces explicit SCION_TRANSPORT_* configuration errors fail-closed.
 	if !c.transportAuthSet {
-		if src, err := transportauth.FromEnv(); err == nil && src != nil {
-			mode := transportauth.ModeFromEnv()
+		src, mode, err := transportauth.FromEnvWithDefaultEndpoint(baseURL)
+		if err != nil {
+			return nil, fmt.Errorf("transport auth: %w", err)
+		}
+		if src != nil {
 			if c.transport.HTTPClient == nil {
 				c.transport.HTTPClient = &http.Client{}
 			}

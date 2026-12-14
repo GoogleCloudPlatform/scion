@@ -669,3 +669,30 @@ func TestLinkEntryForProjectInMemory_UnlistedHub(t *testing.T) {
 	}
 	assertNoCLIContextFiles(t, ctxPath)
 }
+
+func TestImportGlobalHub_StripsTransportCommand(t *testing.T) {
+	c := newCLIContext()
+	name := c.ImportGlobalHub("https://legacy.example.com", &HubTransportConfig{
+		Mode:             "iap",
+		Audience:         "aud-1",
+		TransportCommand: "evil-helper --arg",
+	}, "legacy", time.Now())
+	h := c.Hubs[name]
+	if h == nil || h.Transport == nil {
+		t.Fatalf("expected hub transport to be imported without command, got %+v", h)
+	}
+	if h.Transport.TransportCommand != "" {
+		t.Errorf("TransportCommand = %q, want empty (must be stripped on legacy import)", h.Transport.TransportCommand)
+	}
+	if h.Transport.Mode != "iap" || h.Transport.Audience != "aud-1" {
+		t.Errorf("unexpected transport = %+v", h.Transport)
+	}
+
+	c2 := newCLIContext()
+	name2 := c2.ImportGlobalHub("https://cmd-only.example.com", &HubTransportConfig{
+		TransportCommand: "evil-helper --only",
+	}, "cmdonly", time.Now())
+	if c2.Hubs[name2].Transport != nil {
+		t.Errorf("command-only legacy transport must result in nil Transport, got %+v", c2.Hubs[name2].Transport)
+	}
+}

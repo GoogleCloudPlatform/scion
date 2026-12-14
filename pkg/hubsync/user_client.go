@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth/adcsource"
+	_ "github.com/GoogleCloudPlatform/scion/pkg/transportauth/cmdsource"
 )
 
 // HubTransportADCSource builds a transport token source from Application
@@ -44,10 +45,17 @@ func HubTransportSettings(settings *config.Settings, endpoint string) *transport
 		return nil
 	}
 	_, h := c.HubByEndpoint(endpoint)
-	if h == nil || h.Transport == nil || (h.Transport.Mode == "" && h.Transport.Audience == "") {
+	if h == nil || !h.Transport.HasConfig() {
 		return nil
 	}
-	return &transportauth.TransportSettings{Mode: h.Transport.Mode, Audience: h.Transport.Audience}
+	return &transportauth.TransportSettings{
+		Mode:           h.Transport.Mode,
+		Audience:       h.Transport.Audience,
+		Endpoint:       endpoint,
+		ServiceAccount: h.Transport.ServiceAccount,
+		IAPMethod:      h.Transport.IAPMethod,
+		TokenCommand:   h.Transport.TransportCommand,
+	}
 }
 
 func isAgentContextDisabled(settings *config.Settings) bool {
@@ -66,7 +74,13 @@ func isAgentContextDisabled(settings *config.Settings) bool {
 // hubs.<name>.transport entry in ~/.scion/context.yaml is used, preferring
 // ADC over GCE metadata (transportauth.FromSettingsPreferADC).
 func ResolveHubTransport(settings *config.Settings, endpoint string) (transportauth.TokenSource, transportauth.HeaderMode, error) {
-	return transportauth.FromSettingsPreferADC(HubTransportSettings(settings, endpoint), HubTransportADCSource)
+	ts := HubTransportSettings(settings, endpoint)
+	if ts == nil && endpoint != "" {
+		ts = &transportauth.TransportSettings{Endpoint: endpoint}
+	} else if ts != nil && ts.Endpoint == "" {
+		ts.Endpoint = endpoint
+	}
+	return transportauth.FromSettingsPreferADC(ts, HubTransportADCSource)
 }
 
 // CheckUserHubTransport applies the hub transport rule

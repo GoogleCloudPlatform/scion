@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -175,4 +176,49 @@ func TestADCSource_RefreshWithinMargin(t *testing.T) {
 
 func TestADCSource_ImplementsTokenSource(t *testing.T) {
 	var _ transportauth.TokenSource = (*ADCSource)(nil)
+}
+
+func TestADCAccessTokenProvider(t *testing.T) {
+	assert.NotNil(t, transportauth.DefaultAccessTokenProvider, "adcsource init must register DefaultAccessTokenProvider")
+
+	orig := defaultAccessTokenSourceFunc
+	t.Cleanup(func() { defaultAccessTokenSourceFunc = orig })
+
+	t.Run("success", func(t *testing.T) {
+		var gotScopes []string
+		var gotHTTPClient *http.Client
+		defaultAccessTokenSourceFunc = func(ctx context.Context, scopes ...string) (oauth2.TokenSource, error) {
+			gotScopes = scopes
+			gotHTTPClient, _ = ctx.Value(oauth2.HTTPClient).(*http.Client)
+			return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "adc-access-123"}), nil
+		}
+		prov, err := NewAccessTokenProvider()
+		require.NoError(t, err)
+		assert.Equal(t, []string{cloudPlatformScope}, gotScopes)
+		require.NotNil(t, gotHTTPClient, "ADC context must carry a bounded oauth2.HTTPClient")
+		assert.Equal(t, defaultADCHTTPTimeout, gotHTTPClient.Timeout)
+		tok, err := prov.AccessToken()
+		require.NoError(t, err)
+		assert.Equal(t, "adc-access-123", tok)
+	})
+
+	t.Run("empty access token fails", func(t *testing.T) {
+		defaultAccessTokenSourceFunc = func(_ context.Context, _ ...string) (oauth2.TokenSource, error) {
+			return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: ""}), nil
+		}
+		prov, err := NewAccessTokenProvider()
+		require.NoError(t, err)
+		_, err = prov.AccessToken()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "empty access token")
+	})
+
+	t.Run("ADC unavailable fails", func(t *testing.T) {
+		defaultAccessTokenSourceFunc = func(_ context.Context, _ ...string) (oauth2.TokenSource, error) {
+			return nil, fmt.Errorf("could not find default credentials")
+		}
+		_, err := NewAccessTokenProvider()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "ADC access token not available")
+	})
 }

@@ -17,6 +17,7 @@ package cmd
 import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
+	_ "github.com/GoogleCloudPlatform/scion/pkg/transportauth/cmdsource"
 )
 
 // hubTransportSettings returns the transport-layer auth settings (IAP,
@@ -32,11 +33,22 @@ func hubTransportSettings(endpoint string) *transportauth.TransportSettings {
 	return hubsync.HubTransportSettings(nil, endpoint)
 }
 
+func hubTransportSettingsWithEndpoint(endpoint string) *transportauth.TransportSettings {
+	ts := hubTransportSettings(endpoint)
+	if ts == nil && endpoint != "" {
+		return &transportauth.TransportSettings{Endpoint: endpoint}
+	}
+	if ts != nil && ts.Endpoint == "" {
+		ts.Endpoint = endpoint
+	}
+	return ts
+}
+
 // resolveEffectiveHubTransport resolves transport-layer auth (IAP, Cloud Run
 // invoker) for the effective hub at endpoint. Environment variables
 // (SCION_TRANSPORT_*) take precedence; otherwise the hub's hubs.<name>.transport
 // entry in ~/.scion/context.yaml is used via ADC
 // (transportauth.FromSettingsPreferADC).
 func resolveEffectiveHubTransport(endpoint string) (transportauth.TokenSource, transportauth.HeaderMode, error) {
-	return transportauth.FromSettingsPreferADC(hubTransportSettings(endpoint), hubsync.HubTransportADCSource)
+	return transportauth.FromSettingsPreferADC(hubTransportSettingsWithEndpoint(endpoint), hubsync.HubTransportADCSource)
 }

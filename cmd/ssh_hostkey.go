@@ -80,7 +80,7 @@ const sshScopedTokenHint = "the user access token may lack the project:read and 
 // sshTransportResolver resolves transport-layer auth (for example IAP) for
 // the hub requests; tests replace it.
 var sshTransportResolver = func() (transportauth.TokenSource, transportauth.HeaderMode, error) {
-	return tunnelTransportSource(hubTransportSettings(invocationHubEndpoint()))
+	return tunnelTransportSource(hubTransportSettingsWithEndpoint(invocationHubEndpoint()))
 }
 
 // newSSHHubConn builds the hub access for endpoint with a user token.
