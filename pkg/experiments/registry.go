@@ -653,6 +653,13 @@ const SubstrateSnapshots = "hub.substrate_snapshots"
 // never-suspend controls while off.
 const NeverSuspend = "lifecycle.never_suspend"
 
+// AgentVersionSkewVisibility gates projecting the caller-scoped
+// agent_version_skew section and agent_image_version_mismatch attention items
+// in GET /api/v1/admin/health/summary (and scion doctor; ptone/scion#6858).
+// Ships default-on; turning it off omits agent_version_skew and its attention
+// items without affecting agent startup reporting or persistence.
+const AgentVersionSkewVisibility = "hub.agent_version_skew_visibility"
+
 // ImageTagVersionDefault gates the version default of image_tag
 // (ptone/scion#6625): while it is on and image_tag is unset, a release
 // build of the hub (vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N) applies its
@@ -2034,6 +2041,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#11442",
 		Owner:       "auth",
 		ReviewBy:    "2027-03-09",
+	},
+	{
+		Name:        AgentVersionSkewVisibility,
+		Title:       "Agent version skew visibility",
+		Description: "Surfaces active running agents whose reported image or sciontool build differs from the Hub or broker version in the health summary and scion doctor (ptone/scion#6858). While off, agent_version_skew and agent_image_version_mismatch attention items are omitted.",
+		Default:     true,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#6858",
+		Owner:       "version-skew-owner",
+		ReviewBy:    "2027-06-14",
 	},
 }
 

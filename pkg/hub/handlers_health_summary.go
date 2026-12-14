@@ -24,6 +24,8 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
@@ -93,11 +95,25 @@ type HealthSummaryResponse struct {
 	// listed. See health_summary_readiness.go.
 	ReadinessStreaks *HealthSummaryReadinessStreaks `json:"readiness_streaks"`
 
+	// AgentVersionSkew lists active running agents whose reported image or
+	// sciontool build mismatches the fleet hub version (or their broker's
+	// version) when hub.agent_version_skew_visibility is enabled; omitted
+	// when the experiment is off. See pkg/hub/versionskew/health_summary.go.
+	AgentVersionSkew *HealthSummaryAgentVersionSkew `json:"agent_version_skew,omitempty"`
+
 	// Links holds operator-configured links for the Health page. It is
 	// omitted when no link is configured. The route requires
 	// hub.health.read, so only those callers receive it.
 	Links *HealthSummaryLinks `json:"links,omitempty"`
 }
+
+// HealthSummaryAgentVersionSkew aliases versionskew.HealthSummaryAgentVersionSkew
+// for the health summary wire response.
+type HealthSummaryAgentVersionSkew = versionskew.HealthSummaryAgentVersionSkew
+
+// HealthAgentVersionSkew aliases versionskew.HealthAgentVersionSkew for one
+// skewed running agent in the health summary.
+type HealthAgentVersionSkew = versionskew.HealthAgentVersionSkew
 
 // HealthSummaryLinks holds the operator-configured Health page links.
 type HealthSummaryLinks struct {
@@ -442,6 +458,7 @@ func (s *Server) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		Schedules:           s.healthSummaryScheduleSection(r),
 		Triggers:            s.healthSummaryTriggerSection(r),
 		ReadinessStreaks:    s.healthSummaryReadinessStreakSection(r),
+		AgentVersionSkew:    healthSummaryAgentVersionSkewSection(s, r, hubSummary.Version, brokerList),
 		Links:               s.healthSummaryLinks(),
 	}
 	// The policy sees the full integration list, so the status does not
@@ -771,4 +788,43 @@ const healthSummaryUnavailableMessage = "Health data not available (database unr
 // never the store error.
 func writeHealthSummaryUnavailable(w http.ResponseWriter) {
 	writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, healthSummaryUnavailableMessage, nil)
+}
+
+// healthSummaryAgentVersionSkewSection builds the caller-scoped
+// agent_version_skew section when hub.agent_version_skew_visibility is enabled.
+// Returns nil when the experiment is off (omitted from JSON), or a section
+// with Unavailable=true when enabled and the store read fails.
+func healthSummaryAgentVersionSkewSection(s *Server, r *http.Request, hubVersion string, brokers HealthSummaryBrokers) *HealthSummaryAgentVersionSkew {
+	if !s.experimentEnabled(experiments.AgentVersionSkewVisibility) {
+		return nil
+	}
+	ctx := r.Context()
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil || GetAgentIdentityFromContext(ctx) != nil || identity.Type() == "agent" {
+		return &HealthSummaryAgentVersionSkew{Items: []HealthAgentVersionSkew{}}
+	}
+	brokerVersions := make(map[string]string, len(brokers.Items))
+	for _, b := range brokers.Items {
+		if b.ID != "" && b.Version != "" {
+			brokerVersions[b.ID] = b.Version
+		}
+	}
+	sec, err := versionskew.BuildHealthSummary(ctx, versionskew.HealthSummaryInput{
+		HubVersion:     hubVersion,
+		BrokerVersions: brokerVersions,
+		ListRunningAgents: func(ctx context.Context, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
+			return s.store.ListAgents(ctx, store.AgentFilter{Phase: string(state.PhaseRunning)}, opts)
+		},
+		FilterReadable: func(ctx context.Context, agents []store.Agent) ([]store.Agent, error) {
+			return s.readableAgentRows(ctx, identity, agents)
+		},
+		ResolveProjectSlugs: func(ctx context.Context, projectIDs []string) map[string]string {
+			return s.healthSummaryProjectSlugs(ctx, projectIDs)
+		},
+	})
+	if err != nil {
+		slog.Error("health summary: failed to list running agents for version skew", "error", err)
+		return &HealthSummaryAgentVersionSkew{Unavailable: true}
+	}
+	return sec
 }
