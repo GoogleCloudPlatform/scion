@@ -138,7 +138,7 @@ func TestNewServer_ImageDigestsFileValidation(t *testing.T) {
 		cfg.ImageDigestsFile = p
 		srv, err := New(cfg, createTestStore(t))
 		require.NoError(t, err)
-		t.Cleanup(func() { _ = srv.Close() })
+		t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 		require.NotNil(t, srv.config.ImageDigestManifest)
 		assert.Equal(t, testPinDigestClaude, srv.config.ImageDigestManifest.Digests["scion-claude"])
 	})
