@@ -258,6 +258,7 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `sync` | Y | - |
 | `templates` (`list`, `show`, `create`, `clone`, `delete`, `update-default`, `import`, `import-url`, `update`, `sync`, `push`, `pull`, `status`) | Y | Y (`import-url` and `update` are project-scoped for `full`-role agents; Hub enforces create-only on `import-url` and forbids `--url` override on `update`, ptone/scion#7836) |
 | `template` (`list`, `show`, `clone`, `delete`, `import`, `import-url`, `update`, `sync`, `push`, `pull`, `status`) | Y | Y (singular alias parity with `templates`) |
+| `trigger webhook test-send` | Y | Y (Hub-side `webhook_endpoint.send` decision is sole authority: same-project, good standing, `ScopeAgentNotify`, and owner/bound/`allowProjectAgents`; `--yes` required when non-TTY, ptone/scion#9790) |
 | `tunnel` | Y | - |
 | `tunnel status` | Y | - |
 | `usage` | Y | Y (defaults to the agent's own project; `--user` and `--all` are human-mode only; Hub enforces project/agent scope) |

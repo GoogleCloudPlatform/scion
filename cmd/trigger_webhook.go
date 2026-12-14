@@ -15,9 +15,13 @@
 package cmd
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strconv"
@@ -27,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
@@ -69,7 +74,16 @@ var (
 	triggerWebhookUpdateBurst              int
 	triggerWebhookUpdateMaxBody            string
 	triggerWebhookUpdateReplayWindow       int
+	triggerWebhookTestSendSample           string
+	triggerWebhookTestSendPayloadFile      string
+	triggerWebhookTestSendType             string
+	triggerWebhookTestSendSubject          string
+	triggerWebhookTestSendYes              bool
+	triggerWebhookTestSendIsTTY            = util.IsTerminal
+	triggerWebhookTestSendStdin  io.Reader = os.Stdin
 )
+
+const triggerWebhookTestSendMaxPayloadFileBytes = 1024 * 1024
 
 const defaultToSelfWebhookMessage = "Webhook event received."
 
@@ -1014,6 +1028,130 @@ func runTriggerWebhookRotateSecret(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+var triggerWebhookTestSendCmd = &cobra.Command{
+	Use:   "test-send <endpoint-id-or-name>",
+	Short: "Send a signed live test event through a webhook endpoint",
+	Long: `Send a live test webhook event through the endpoint's real ingress verifier
+and trigger dispatcher.
+
+The Hub signs the delivery with the endpoint's current secret (or uses your
+authenticated Hub identity on hub_token endpoints), marks the event with
+attributes.test=true, test_by, remote_ip=internal, and a test-<uuid> delivery
+ID, and executes matching triggers for real.
+
+In non-interactive mode (without a TTY), --yes is required.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runTriggerWebhookTestSend,
+}
+
+func runTriggerWebhookTestSend(cmd *cobra.Command, args []string) error {
+	var rawPayload json.RawMessage
+	if pf := strings.TrimSpace(triggerWebhookTestSendPayloadFile); pf != "" {
+		var (
+			data []byte
+			rErr error
+		)
+		if pf == "-" {
+			data, rErr = io.ReadAll(io.LimitReader(triggerWebhookTestSendStdin, triggerWebhookTestSendMaxPayloadFileBytes+1))
+		} else {
+			f, oErr := os.Open(pf)
+			if oErr != nil {
+				return fmt.Errorf("failed to open --payload-file %q: %w", pf, oErr)
+			}
+			data, rErr = io.ReadAll(io.LimitReader(f, triggerWebhookTestSendMaxPayloadFileBytes+1))
+			_ = f.Close()
+		}
+		if rErr != nil {
+			return fmt.Errorf("failed to read --payload-file: %w", rErr)
+		}
+		trimmed := bytes.TrimSpace(data)
+		if len(trimmed) > triggerWebhookTestSendMaxPayloadFileBytes {
+			return newUsageError("payload exceeds maximum size of %d bytes", triggerWebhookTestSendMaxPayloadFileBytes)
+		}
+		if len(trimmed) == 0 || !json.Valid(trimmed) || trimmed[0] != '{' {
+			return newUsageError("payload must be a valid JSON object")
+		}
+		rawPayload = json.RawMessage(trimmed)
+	}
+
+	if !triggerWebhookTestSendYes && !triggerWebhookTestSendIsTTY() {
+		return newUsageError("--yes is required in non-interactive mode to send a live test event")
+	}
+
+	hubCtx, projectID, ctx, cancel, err := triggerHubContextFn()
+	if err != nil {
+		return err
+	}
+	defer cancel()
+
+	fullID, err := resolveWebhookEndpointIDOrName(ctx, hubCtx, projectID, args[0])
+	if err != nil {
+		return err
+	}
+
+	if !triggerWebhookTestSendYes {
+		// Interactive confirmation: preview matched triggers first when payload fits dry-run cap.
+		if len(rawPayload) <= triggerSimulateMaxPayloadFileBytes {
+			simReq := &hubclient.SimulateTriggersRequest{
+				Source:  &hubclient.TriggerSourceSpec{Kind: "webhook", ID: fullID},
+				Sample:  strings.TrimSpace(triggerWebhookTestSendSample),
+				Type:    strings.TrimSpace(triggerWebhookTestSendType),
+				Subject: strings.TrimSpace(triggerWebhookTestSendSubject),
+				Payload: rawPayload,
+			}
+			if simResp, sErr := hubCtx.Client.Triggers(projectID).Simulate(ctx, simReq); sErr == nil && simResp != nil {
+				matched := 0
+				for _, c := range simResp.Candidates {
+					if c.Outcome == "matched" {
+						matched++
+					}
+				}
+				fmt.Fprintf(os.Stderr, "Dry-run preview: %d of %d trigger(s) would match.\n", matched, len(simResp.Candidates))
+				for _, c := range simResp.Candidates {
+					if c.Outcome != "matched" {
+						continue
+					}
+					for _, a := range c.Actions {
+						if a.Note != "" {
+							fmt.Fprintf(os.Stderr, "  - %s: %s\n", triggerTerminalText(c.Trigger.Name, false), triggerTerminalText(a.Note, false))
+						} else {
+							fmt.Fprintf(os.Stderr, "  - %s (%s)\n", triggerTerminalText(c.Trigger.Name, false), triggerTerminalText(a.Type, false))
+						}
+					}
+				}
+			}
+		}
+		fmt.Fprintf(os.Stderr, "Send live test event to webhook endpoint %s? [y/N]: ", triggerTerminalText(args[0], false))
+		reader := bufio.NewReader(triggerWebhookTestSendStdin)
+		line, _ := reader.ReadString('\n')
+		ans := strings.ToLower(strings.TrimSpace(line))
+		if ans != "y" && ans != "yes" {
+			fmt.Fprintln(os.Stderr, "Aborted.")
+			return nil
+		}
+	}
+
+	resp, err := hubCtx.Client.WebhookEndpoints(projectID).TestSend(ctx, fullID, &hubclient.TestSendWebhookEndpointRequest{
+		Sample:  strings.TrimSpace(triggerWebhookTestSendSample),
+		Type:    strings.TrimSpace(triggerWebhookTestSendType),
+		Subject: strings.TrimSpace(triggerWebhookTestSendSubject),
+		Payload: rawPayload,
+		Confirm: true,
+	})
+	if err != nil {
+		return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to send live test webhook event: %w", err))
+	}
+
+	if isTriggerJSONOutput() {
+		return outputTriggerJSON(resp)
+	}
+
+	fmt.Printf("Live test event sent (TEST):\n")
+	fmt.Printf("  Event ID: %s\n", triggerTerminalText(resp.EventID, false))
+	fmt.Printf("  Status:   %s\n", triggerTerminalText(resp.Status, false))
+	return nil
+}
+
 func bindTriggerWebhookUpdateFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&triggerWebhookUpdateDescription, "description", "", "Updated endpoint description")
 	cmd.Flags().StringVar(&triggerWebhookUpdateStatus, "status", "", "Updated endpoint status (active or disabled)")
@@ -1041,6 +1179,7 @@ func init() {
 	triggerWebhookCmd.AddCommand(triggerWebhookDisableCmd)
 	triggerWebhookCmd.AddCommand(triggerWebhookEnableCmd)
 	triggerWebhookCmd.AddCommand(triggerWebhookRotateSecretCmd)
+	triggerWebhookCmd.AddCommand(triggerWebhookTestSendCmd)
 	triggerWebhookCmd.AddCommand(triggerWebhookDeleteCmd)
 
 	triggerWebhookCreateCmd.Flags().StringVar(&triggerWebhookName, "name", "", "Webhook endpoint name (required)")
@@ -1065,6 +1204,12 @@ func init() {
 
 	triggerWebhookListCmd.Flags().StringVar(&triggerWebhookListStatus, "status", "", "Filter by status (active or disabled)")
 	triggerWebhookListCmd.Flags().StringVar(&triggerWebhookListBound, "bound", "", "Filter by bound agent ID or name")
+
+	triggerWebhookTestSendCmd.Flags().StringVar(&triggerWebhookTestSendSample, "sample", "", "Sample payload name to send")
+	triggerWebhookTestSendCmd.Flags().StringVar(&triggerWebhookTestSendPayloadFile, "payload-file", "", "Path to a JSON object payload file (use - for stdin)")
+	triggerWebhookTestSendCmd.Flags().StringVar(&triggerWebhookTestSendType, "type", "", "Override event type (e.g. deploy.finished)")
+	triggerWebhookTestSendCmd.Flags().StringVar(&triggerWebhookTestSendSubject, "subject", "", "Override event subject")
+	triggerWebhookTestSendCmd.Flags().BoolVarP(&triggerWebhookTestSendYes, "yes", "y", false, "Confirm sending a live test event without an interactive prompt (required when non-TTY)")
 
 	bindTriggerWebhookUpdateFlags(triggerWebhookUpdateCmd)
 }

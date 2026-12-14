@@ -1185,6 +1185,9 @@ func runTriggerHistory(cmd *cobra.Command, args []string) error {
 		if len(shortEvent) > 8 {
 			shortEvent = shortEvent[:8]
 		}
+		if fire.Test {
+			shortEvent += " [TEST]"
+		}
 		actionCol := fmt.Sprintf("#%d", fire.ActionIndex)
 		if fire.ActionType != "" {
 			actionCol = fmt.Sprintf("#%d:%s", fire.ActionIndex, fire.ActionType)

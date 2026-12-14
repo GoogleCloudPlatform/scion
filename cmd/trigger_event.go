@@ -219,10 +219,14 @@ func runTriggerEventList(cmd *cobra.Command, args []string) error {
 		if subj == "" {
 			subj = "-"
 		}
+		evType := ev.Type
+		if ev.Attributes["test"] == "true" {
+			evType += " [TEST]"
+		}
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
 			triggerTerminalText(shortID, false),
 			triggerTerminalText(formatTriggerSource(ev.Source, 8), false),
-			triggerTerminalText(ev.Type, false),
+			triggerTerminalText(evType, false),
 			triggerTerminalText(subj, false),
 			triggerTerminalText(ev.Status, false),
 			ev.MatchCount,
