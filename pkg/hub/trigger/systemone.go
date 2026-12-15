@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
@@ -69,6 +70,41 @@ const (
 	SystemOneMaxActorIDBytes          = 64
 	SystemOneMaxActorSlugBytes        = 128
 	SystemOneMaxMentionsBytes         = 2048
+
+	// Agent-lifecycle-scoped System One content environment ("trigger_agent") v1
+	// field names and bounds, mirroring rulefacts ScopeTriggerAgent CEL paths
+	// verbatim (ptone/scion#11882). All values are hub-derived and trusted;
+	// event.cause.depth is serialized as canonical base-10 text (default "0")
+	// because spec.FieldKind has only text and json.
+	SystemOneFieldAgentID               = "event.agent.id"
+	SystemOneFieldAgentSlug             = "event.agent.slug"
+	SystemOneFieldAgentTemplate         = "event.agent.template"
+	SystemOneFieldAgentParentID         = "event.agent.parent_id"
+	SystemOneFieldAgentStage            = "event.agent.stage"
+	SystemOneFieldAgentTransition       = "event.agent.transition"
+	SystemOneFieldAgentActivity         = "event.agent.activity"
+	SystemOneFieldAgentPreviousActivity = "event.agent.previous_activity"
+	SystemOneFieldAgentStopKind         = "event.agent.stop_kind"
+	SystemOneFieldAgentErrorCode        = "event.agent.error_code"
+	SystemOneFieldAgentDeleteMode       = "event.agent.delete_mode"
+	SystemOneFieldCauseDepth            = "event.cause.depth"
+	SystemOneFieldCauseFireID           = "event.cause.fire_id"
+	SystemOneFieldCauseTriggerID        = "event.cause.trigger_id"
+
+	SystemOneMaxAgentIDBytes               = 128
+	SystemOneMaxAgentSlugBytes             = 128
+	SystemOneMaxAgentTemplateBytes         = 128
+	SystemOneMaxAgentParentIDBytes         = 128
+	SystemOneMaxAgentStageBytes            = 32
+	SystemOneMaxAgentTransitionBytes       = 32
+	SystemOneMaxAgentActivityBytes         = 32
+	SystemOneMaxAgentPreviousActivityBytes = 32
+	SystemOneMaxAgentStopKindBytes         = 32
+	SystemOneMaxAgentErrorCodeBytes        = 32
+	SystemOneMaxAgentDeleteModeBytes       = 32
+	SystemOneMaxCauseDepthBytes            = 8
+	SystemOneMaxCauseFireIDBytes           = 128
+	SystemOneMaxCauseTriggerIDBytes        = 128
 
 	ErrFireAgentSystemOneNotAllow = "agent not allowed to evaluate system_one rules"
 	AuditReasonAgentNotAllowed    = "agent_not_allowed"
@@ -199,15 +235,54 @@ func SystemOneChatContentEnv() spec.ContentEnvironment {
 	}
 }
 
+// SystemOneAgentContentEnv returns the v1 System One ContentEnvironment for
+// agent_lifecycle-sourced triggers ("trigger_agent", owned by consumer
+// "trigger"). It is a superset of SystemOneContentEnv() adding curated,
+// bounded, hub-derived agent and cause fields whose names mirror the rulefacts
+// ScopeTriggerAgent CEL paths verbatim (ptone/scion#11882).
+func SystemOneAgentContentEnv() spec.ContentEnvironment {
+	base := SystemOneContentEnv()
+	agentFields := []spec.FieldDecl{
+		{Name: SystemOneFieldAgentID, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentIDBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldAgentSlug, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentSlugBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldAgentTemplate, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentTemplateBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldAgentParentID, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentParentIDBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldAgentStage, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentStageBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldAgentTransition, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentTransitionBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldAgentActivity, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentActivityBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldAgentPreviousActivity, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentPreviousActivityBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldAgentStopKind, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentStopKindBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldAgentErrorCode, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentErrorCodeBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldAgentDeleteMode, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxAgentDeleteModeBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldCauseDepth, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxCauseDepthBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldCauseFireID, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxCauseFireIDBytes, Trust: spec.TrustTrusted},
+		{Name: SystemOneFieldCauseTriggerID, Kind: spec.FieldKindText, MaxBytes: SystemOneMaxCauseTriggerIDBytes, Trust: spec.TrustTrusted},
+	}
+	fields := make([]spec.FieldDecl, 0, len(base.Fields)+len(agentFields))
+	fields = append(fields, base.Fields...)
+	fields = append(fields, agentFields...)
+	return spec.ContentEnvironment{
+		Name:          triggerrule.AgentEnvironmentName,
+		Version:       SystemOneEnvVersion,
+		Fields:        fields,
+		MaxTotalBytes: SystemOneEnvMaxTotalBytes,
+	}
+}
+
 // SystemOneContentEnvFor returns the System One ContentEnvironment for
 // sourceKind using triggerrule.EnvironmentNameForSourceKind as the single
-// source-kind predicate: SystemOneChatContentEnv() for chat triggers and
+// source-kind predicate: SystemOneChatContentEnv() for chat triggers,
+// SystemOneAgentContentEnv() for agent_lifecycle triggers, and
 // SystemOneContentEnv() for all other sources.
 func SystemOneContentEnvFor(sourceKind string) spec.ContentEnvironment {
-	if triggerrule.EnvironmentNameForSourceKind(sourceKind) == triggerrule.ChatEnvironmentName {
+	switch triggerrule.EnvironmentNameForSourceKind(sourceKind) {
+	case triggerrule.ChatEnvironmentName:
 		return SystemOneChatContentEnv()
+	case triggerrule.AgentEnvironmentName:
+		return SystemOneAgentContentEnv()
+	default:
+		return SystemOneContentEnv()
 	}
-	return SystemOneContentEnv()
 }
 
 // BuildSystemOneInput constructs the bounded, once-per-event systemone.Input
@@ -257,8 +332,11 @@ func BuildSystemOneInput(ev hubfire.FireEvent) systemone.Input {
 			})
 		}
 	}
-	if triggerrule.EnvironmentNameForSourceKind(ev.SourceKind) == triggerrule.ChatEnvironmentName {
+	switch triggerrule.EnvironmentNameForSourceKind(ev.SourceKind) {
+	case triggerrule.ChatEnvironmentName:
 		fields = appendChatSystemOneFields(fields, ev)
+	case triggerrule.AgentEnvironmentName:
+		fields = appendAgentSystemOneFields(fields, ev)
 	}
 	return systemone.Input{Fields: fields}
 }
@@ -347,6 +425,37 @@ func appendChatSystemOneFields(fields []provider.InputField, ev hubfire.FireEven
 	return fields
 }
 
+var systemOneAgentStringFields = []struct {
+	attrKey   string
+	fieldName string
+	maxBytes  int
+}{
+	{attrKey: "agent_id", fieldName: SystemOneFieldAgentID, maxBytes: SystemOneMaxAgentIDBytes},
+	{attrKey: "agent_slug", fieldName: SystemOneFieldAgentSlug, maxBytes: SystemOneMaxAgentSlugBytes},
+	{attrKey: "template", fieldName: SystemOneFieldAgentTemplate, maxBytes: SystemOneMaxAgentTemplateBytes},
+	{attrKey: "parent_agent_id", fieldName: SystemOneFieldAgentParentID, maxBytes: SystemOneMaxAgentParentIDBytes},
+	{attrKey: "stage", fieldName: SystemOneFieldAgentStage, maxBytes: SystemOneMaxAgentStageBytes},
+	{attrKey: "transition", fieldName: SystemOneFieldAgentTransition, maxBytes: SystemOneMaxAgentTransitionBytes},
+	{attrKey: "activity", fieldName: SystemOneFieldAgentActivity, maxBytes: SystemOneMaxAgentActivityBytes},
+	{attrKey: "previous_activity", fieldName: SystemOneFieldAgentPreviousActivity, maxBytes: SystemOneMaxAgentPreviousActivityBytes},
+	{attrKey: "stop_kind", fieldName: SystemOneFieldAgentStopKind, maxBytes: SystemOneMaxAgentStopKindBytes},
+	{attrKey: "error_code", fieldName: SystemOneFieldAgentErrorCode, maxBytes: SystemOneMaxAgentErrorCodeBytes},
+	{attrKey: "delete_mode", fieldName: SystemOneFieldAgentDeleteMode, maxBytes: SystemOneMaxAgentDeleteModeBytes},
+	{attrKey: "cause_fire_id", fieldName: SystemOneFieldCauseFireID, maxBytes: SystemOneMaxCauseFireIDBytes},
+	{attrKey: "cause_trigger_id", fieldName: SystemOneFieldCauseTriggerID, maxBytes: SystemOneMaxCauseTriggerIDBytes},
+}
+
+func appendAgentSystemOneFields(fields []provider.InputField, ev hubfire.FireEvent) []provider.InputField {
+	for _, specField := range systemOneAgentStringFields {
+		if v := strings.TrimSpace(ev.Attributes[specField.attrKey]); v != "" {
+			fields = appendBoundedTriggerField(fields, "agent_lifecycle", ev.ID, specField.fieldName, spec.FieldKindText, v, specField.maxBytes, spec.TrustTrusted)
+		}
+	}
+	depthStr := strconv.FormatInt(rulefacts.ParseCauseDepth(ev.Attributes["cause_depth"]), 10)
+	fields = appendBoundedTriggerField(fields, "agent_lifecycle", ev.ID, SystemOneFieldCauseDepth, spec.FieldKindText, depthStr, SystemOneMaxCauseDepthBytes, spec.TrustTrusted)
+	return fields
+}
+
 func appendBoundedChatField(
 	fields []provider.InputField,
 	eventID string,
@@ -356,8 +465,21 @@ func appendBoundedChatField(
 	maxBytes int,
 	trust spec.TrustLabel,
 ) []provider.InputField {
+	return appendBoundedTriggerField(fields, "chat", eventID, name, kind, value, maxBytes, trust)
+}
+
+func appendBoundedTriggerField(
+	fields []provider.InputField,
+	scopeLabel string,
+	eventID string,
+	name string,
+	kind spec.FieldKind,
+	value string,
+	maxBytes int,
+	trust spec.TrustLabel,
+) []provider.InputField {
 	if len(value) > maxBytes {
-		slog.Warn("trigger: chat system_one input field exceeds max_bytes; omitting field",
+		slog.Warn("trigger: "+scopeLabel+" system_one input field exceeds max_bytes; omitting field",
 			"event_id", eventID,
 			"field", name,
 			"bytes", len(value),
