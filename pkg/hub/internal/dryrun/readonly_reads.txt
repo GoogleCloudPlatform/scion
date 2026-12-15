@@ -56,7 +56,6 @@ GetActiveHubPreStartHook
 GetActiveProjectPreStartHook
 GetActiveProjectWorkspaceMigration
 GetActiveReservation
-GetActiveSecrets
 GetActiveTriggerSubjectClaim
 GetAgent
 GetAgentBySlug
@@ -194,6 +193,9 @@ GetSchedule
 GetScheduledEvent
 GetScheduledExecRun
 GetScheduledExecRunOutput
+# GetSecret: metadata read (ID/Scope/ScopeID/SecretType) required by authz
+# material-association checks under ReadOnlyView; value is only the encrypted
+# blob; plaintext is GetSecretValue (forbidden).
 GetSecret
 GetSecretRequest
 GetSecretRequestsByIDs
