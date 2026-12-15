@@ -17,17 +17,20 @@
 // in pkg/hub/internal/dryrun/readonly_reads.txt.
 //
 // Exit codes:
-//   - 0: generation succeeded
+//   - 0: generation succeeded (or -check confirmed output is up to date)
+//   - 1: -check detected drift between generated output and -out
 //   - 3: load, validation, or generation error
 package main
 
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"go/format"
 	"go/types"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -44,6 +47,10 @@ const (
 	defaultRecv    = "ReadOnlyStore"
 	defaultErrName = "ErrReadOnly"
 
+	driftHint = "readonly_store_gen.go is out of date (store.Store changed). Decide read vs write for the new method(s) in pkg/hub/internal/dryrun/readonly_reads.txt (unlisted = write/refuse), then run 'make gen-readonly-store' and commit."
+
+	exitOK        = 0
+	exitDrift     = 1
 	exitLoadError = 3
 )
 
@@ -56,6 +63,7 @@ type config struct {
 	recvType  string
 	errName   string
 	dir       string
+	check     bool
 }
 
 func main() {
@@ -68,18 +76,41 @@ func main() {
 	flag.StringVar(&cfg.recvType, "recv", defaultRecv, "receiver struct type name")
 	flag.StringVar(&cfg.errName, "err", defaultErrName, "error variable returned by refused write methods")
 	flag.StringVar(&cfg.dir, "dir", "", "working directory for go/packages loader (default: current directory)")
+	flag.BoolVar(&cfg.check, "check", false, "verify generated output matches existing -out file without writing")
 	flag.Parse()
 
+	os.Exit(run(cfg, os.Stderr))
+}
+
+func run(cfg config, stderr io.Writer) int {
 	src, err := generate(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "genreadonlystore: %v\n", err)
-		os.Exit(exitLoadError)
+		fmt.Fprintf(stderr, "genreadonlystore: %v\n", err)
+		return exitLoadError
+	}
+
+	if cfg.check {
+		existing, err := os.ReadFile(cfg.outPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintln(stderr, driftHint)
+				return exitDrift
+			}
+			fmt.Fprintf(stderr, "genreadonlystore: read %s: %v\n", cfg.outPath, err)
+			return exitLoadError
+		}
+		if !bytes.Equal(existing, src) {
+			fmt.Fprintln(stderr, driftHint)
+			return exitDrift
+		}
+		return exitOK
 	}
 
 	if err := os.WriteFile(cfg.outPath, src, 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "genreadonlystore: write %s: %v\n", cfg.outPath, err)
-		os.Exit(exitLoadError)
+		fmt.Fprintf(stderr, "genreadonlystore: write %s: %v\n", cfg.outPath, err)
+		return exitLoadError
 	}
+	return exitOK
 }
 
 func parseReadList(path string) (map[string]bool, error) {
