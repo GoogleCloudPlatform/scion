@@ -187,6 +187,51 @@ func TestCheckCloneHostAllowed_HostAndURLForms(t *testing.T) {
 			mustNotLease: "super-secret-token",
 		},
 		{
+			name:     "ambiguous multi-at https userinfo targeting allowed host",
+			url:      "https://user@evil.example@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "ambiguous multi-at https userinfo with password",
+			url:      "https://user:pass@evil.example@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "ambiguous percent-encoded at in https userinfo",
+			url:      "https://user%40evil.example@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "percent-encoded at in https host",
+			url:      "https://github.com%40evil.example/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "ambiguous multi-at ssh userinfo targeting allowed host",
+			url:      "ssh://user@evil.example@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "ambiguous percent-encoded at in ssh userinfo",
+			url:      "ssh://user%40evil.example@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "ambiguous multi-at scp userinfo targeting allowed host",
+			url:      "git@evil.example@github.com:acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "ambiguous percent-encoded at in scp userinfo",
+			url:      "git%40evil.example@github.com:acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "ambiguous multi-at git scheme userinfo",
+			url:      "git://user@evil.example@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
 			name:     "scp lookalike host",
 			url:      "git@evil-github.com:acme/repo.git",
 			wantHost: "evil-github.com",

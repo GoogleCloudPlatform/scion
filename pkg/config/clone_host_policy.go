@@ -377,7 +377,15 @@ func parseCloneURLTarget(raw string) (cloneURLTarget, bool) {
 		default:
 			return cloneURLTarget{}, false
 		}
-		if u.User != nil && strings.HasPrefix(u.User.Username(), "-") {
+		if u.User != nil {
+			if strings.HasPrefix(u.User.Username(), "-") || strings.Contains(u.User.Username(), "@") {
+				return cloneURLTarget{}, false
+			}
+			if pw, hasPW := u.User.Password(); hasPW && strings.Contains(pw, "@") {
+				return cloneURLTarget{}, false
+			}
+		}
+		if hasAmbiguousSchemeAuthority(raw) {
 			return cloneURLTarget{}, false
 		}
 		hostname := u.Hostname()
@@ -429,7 +437,7 @@ func parseCloneURLTarget(raw string) (cloneURLTarget, bool) {
 	}
 	if at := strings.LastIndex(hostPart, "@"); at >= 0 {
 		user := hostPart[:at]
-		if user == "" || strings.HasPrefix(user, "-") || strings.ContainsAny(user, "@:") {
+		if user == "" || strings.HasPrefix(user, "-") || strings.ContainsAny(user, "@:") || strings.Contains(strings.ToLower(user), "%40") {
 			return cloneURLTarget{}, false
 		}
 		hostPart = hostPart[at+1:]
@@ -478,6 +486,23 @@ func rawPathFromSchemeURL(raw string) string {
 		return ""
 	}
 	return rest[slash:]
+}
+
+// hasAmbiguousSchemeAuthority reports whether the authority segment of a
+// scheme:// URL contains more than one '@' or any percent-encoded '@' (%40).
+// Go's net/url splits authority on the last '@' whereas git's URL parser
+// splits on the first '@' (and decodes %40 in ssh:// userinfo before invoking
+// ssh), so rejecting multi-'@' / '%40' authorities prevents parser
+// differentials.
+func hasAmbiguousSchemeAuthority(raw string) bool {
+	_, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return false
+	}
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	return strings.Count(rest, "@") > 1 || strings.Contains(strings.ToLower(rest), "%40")
 }
 
 func normalizeCloneRepoPath(decodedPath, rawSub, rawPath string) (string, bool) {
