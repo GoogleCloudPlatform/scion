@@ -597,3 +597,40 @@ func readLimitsFile(t *testing.T, path string) LimitsState {
 	require.NoError(t, err)
 	return ls
 }
+
+func TestLimitsHandler_SubagentEventsNotCounted(t *testing.T) {
+	scrubHubEnv(t)
+	tmpDir := t.TempDir()
+	limitsPath := filepath.Join(tmpDir, "agent-limits.json")
+	require.NoError(t, InitLimitsFile(limitsPath, 5, 10, 0, 0))
+
+	h := &LimitsHandler{
+		maxTurns:        5,
+		maxModelCalls:   10,
+		limitsPath:      limitsPath,
+		triggerFilePath: filepath.Join(tmpDir, "limits-exceeded"),
+		statusHandler:   &StatusHandler{StatusPath: filepath.Join(tmpDir, "agent-info.json")},
+	}
+
+	// Antigravity subagent Stop and PostInvocation must not count against parent limits.
+	require.NoError(t, h.Handle(antigravityEvent(t, "Stop", antigravitySubConvID, antigravityRootConvID, nil)))
+	require.NoError(t, h.Handle(antigravityEvent(t, "PostInvocation", antigravitySubConvID, antigravityRootConvID, nil)))
+
+	// Codex subagent Stop must not count either.
+	require.NoError(t, h.Handle(codexSubagentEvent(t, "Stop")))
+
+	ls := readLimitsFile(t, limitsPath)
+	assert.Equal(t, 0, ls.TurnCount, "subagent Stop must not increment turn_count")
+	assert.Equal(t, 0, ls.ModelCallCount, "subagent PostInvocation must not increment model_call_count")
+
+	// Parent Antigravity Stop (both with rootConversationId == conversationId and legacy omitted)
+	// and PostInvocation must count normally.
+	require.NoError(t, h.Handle(antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, nil)))
+	require.NoError(t, h.Handle(antigravityEvent(t, "PostInvocation", antigravityRootConvID, antigravityRootConvID, nil)))
+	require.NoError(t, h.Handle(antigravityEvent(t, "Stop", antigravityRootConvID, "", nil)))
+	require.NoError(t, h.Handle(antigravityEvent(t, "PostInvocation", antigravityRootConvID, "", nil)))
+
+	ls = readLimitsFile(t, limitsPath)
+	assert.Equal(t, 2, ls.TurnCount, "parent Stop must increment turn_count")
+	assert.Equal(t, 2, ls.ModelCallCount, "parent PostInvocation must increment model_call_count")
+}
