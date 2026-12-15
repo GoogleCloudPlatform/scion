@@ -479,7 +479,7 @@ While the `hub.artifacts_review_drafts` [experiment](/scion/reference/experiment
 
 While the `hub.artifacts_review_mentions` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is on (alpha, off by default), `@mentions` inside Markdown artifact review comments notify readable mentioned users and agents when the review is finalized:
 
-- **Pre-submit check (`POST /api/v1/artifacts/{id}/mentions/check`):** Checks each mentioned principal's read access on the artifact and same-project grant-at-submit eligibility before the review is submitted. Requires review write access on the artifact and is rate-limited per principal (`404` while `hub.artifacts_review_mentions` is off).
+- **Pre-submit check (`POST /api/v1/artifacts/{id}/mentions/check`):** Checks each mentioned principal's read access on the artifact and same-project grant-at-submit eligibility before the review is submitted. Requires review write access on the artifact and is rate-limited per principal (`404` while both `hub.artifacts_review_mentions` and `hub.artifacts_html_reviews` are off).
 - **Finalize options:** On a review finalize, `grants` optionally applies explicit grant-at-submit selections (for callers with manage/share permission on a project-scoped artifact and same-project targets) before mention notifications are evaluated. Setting `suppress_mention_notifications: true` (alias `skipMentionNotifications: true`) suppresses mention notifications only — the artifact owner still receives the normal review notice.
 
 ### Review requests

@@ -45,7 +45,7 @@ The Scion Web Dashboard provides a built-in terminal interface for agents that f
 
 ## Customizing Your Session
 
-Each agent's `tmux` behavior is controlled by a `.tmux.conf` file in its Agent home directory (`~/.tmux.conf`), seeded from your project's template. Whenever `$HOME/.tmux.conf` exists as a readable regular file, Scion explicitly loads it with `tmux -f "$HOME/.tmux.conf"` across every runtime (taking precedence over `/etc/tmux.conf` and XDG tmux configs). If `$HOME/.tmux.conf` exists as an unreadable or non-regular file (for example a directory or broken symlink), Scion falls back cleanly to `-f /dev/null` so agent startup is not disrupted.
+Each agent's `tmux` behavior is controlled by a `.tmux.conf` file in its Agent home directory (`~/.tmux.conf`), seeded from your project's template. Whenever `$HOME/.tmux.conf` exists as a readable regular file, Scion explicitly loads it with `tmux -f "$HOME/.tmux.conf"` across every runtime (taking precedence over `/etc/tmux.conf` and XDG tmux configs). If `$HOME/.tmux.conf` exists as an unreadable or non-regular entry (such as a directory or FIFO), Scion passes `-f /dev/null` so agent startup is not disrupted; if `$HOME/.tmux.conf` is absent (or a broken symlink), tmux falls back cleanly to its default lookup chain.
 
 ### Changing Settings for New Agents
 
