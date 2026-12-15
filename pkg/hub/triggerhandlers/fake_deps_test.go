@@ -831,7 +831,7 @@ func (d *fakeDeps) Authorize(w http.ResponseWriter, r *http.Request, resource au
 		apierr.Unauthorized(w)
 		return false
 	}
-	dec := d.authz.CheckAccess(r.Context(), identity, resource, action)
+	dec := d.Authz().CheckAccess(r.Context(), identity, resource, action)
 	if !dec.Allowed {
 		apierr.Forbidden(w)
 		return false

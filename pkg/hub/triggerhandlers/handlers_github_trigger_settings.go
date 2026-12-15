@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -79,6 +80,45 @@ type ProjectGitHubTriggerRoutingView struct {
 	IsPrimary      bool                            `json:"is_primary"`
 	OtherProjects  []string                        `json:"other_projects"`
 	Status         string                          `json:"status,omitempty"`
+	Redacted       bool                            `json:"redacted,omitempty"`
+}
+
+// isNonUserIdentity reports whether id is a non-nil authenticated identity
+// that does not implement principal.UserIdentity (covering
+// principal.AgentIdentity, *authz.DelegatedAgentIdentity, broker/service
+// identities, and any future non-user principal kind). A nil identity returns
+// false so unauthenticated callers still receive 401 from Authorize.
+func isNonUserIdentity(id principal.Identity) bool {
+	if principal.IsNilIdentity(id) {
+		return false
+	}
+	_, isUser := id.(principal.UserIdentity)
+	return !isUser
+}
+
+// shouldRedactGitHubTriggerRouting reports whether cross-project routing
+// identifiers must be redacted for id. Fails closed: redact iff id is NOT a
+// non-nil principal.UserIdentity.
+func shouldRedactGitHubTriggerRouting(id principal.Identity) bool {
+	if principal.IsNilIdentity(id) {
+		return true
+	}
+	_, isUser := id.(principal.UserIdentity)
+	return !isUser
+}
+
+// redactGitHubTriggerRoutingForAgent strips cross-project identifiers
+// (primary_project and other_projects) uniformly to nil and marks
+// redacted=true for non-user callers while preserving own-project routing
+// state (is_primary, status). Returns a fresh value without mutating v.
+func redactGitHubTriggerRoutingForAgent(v ProjectGitHubTriggerRoutingView) ProjectGitHubTriggerRoutingView {
+	return ProjectGitHubTriggerRoutingView{
+		PrimaryProject: nil,
+		IsPrimary:      v.IsPrimary,
+		OtherProjects:  nil,
+		Status:         v.Status,
+		Redacted:       true,
+	}
 }
 
 // ProjectGitHubTriggerSettingsResponse is the response payload for
@@ -191,7 +231,7 @@ func (svc Service) HandleProjectGitHubTriggerSettings(w http.ResponseWriter, r *
 	}
 
 	ctx := r.Context()
-	if svc.agentIdentityFromContext(ctx) != nil {
+	if r.Method == http.MethodPut && isNonUserIdentity(svc.identityFromContext(ctx)) {
 		apierr.Forbidden(w)
 		return
 	}
@@ -236,12 +276,19 @@ func (svc Service) HandleGetProjectGitHubTriggerSettings(w http.ResponseWriter, 
 		apierr.InternalError(w)
 		return
 	}
+	if shouldRedactGitHubTriggerRouting(svc.identityFromContext(r.Context())) {
+		resp.Routing = redactGitHubTriggerRoutingForAgent(resp.Routing)
+	}
 	apierr.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (svc Service) HandlePutProjectGitHubTriggerSettings(w http.ResponseWriter, r *http.Request, project *store.Project) {
 	if svc.d == nil {
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return
+	}
+	if isNonUserIdentity(svc.identityFromContext(r.Context())) {
+		apierr.Forbidden(w)
 		return
 	}
 	if !svc.d.Authorize(w, r, GithubTriggerResource(project), authzkernel.Action(permissions.ActionConfigure)) {

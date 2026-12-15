@@ -19,12 +19,14 @@ package triggerhandlers
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -137,20 +139,79 @@ func TestProjectGitHubTriggerSettings_GatingAndAuthz(t *testing.T) {
 	rr = doTriggerReq(t, deps, svc, outsiderAuth, http.MethodPut, path, validPut)
 	assert.Equal(t, http.StatusForbidden, rr.Code)
 
-	// 5. Agent credentials are refused on both GET and PUT.
+	// 5. Same-project agent with ScopeProjectRead gets redacted 200 on GET;
+	// PUT (including malformed JSON and missing project) is refused 403 before
+	// store lookup or body parsing.
+	agentID := hubtestutil.TID("ght-agent")
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "ght-agent",
+		Name:      "ght-agent",
+		ProjectID: projID,
+		Phase:     "running",
+		OwnerID:   owner.ID,
+		CreatedBy: owner.ID,
+		Ancestry:  []string{owner.ID},
+	}))
 	agentAuth := &fakeAgentIdentity{
-		id:        hubtestutil.TID("ght-agent"),
+		id:        agentID,
 		projectID: projID,
 		scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
 		ancestry:  []string{owner.ID},
 	}
 	rr = doTriggerReq(t, deps, svc, agentAuth, http.MethodGet, path, nil)
-	assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var agentResp ProjectGitHubTriggerSettingsResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &agentResp))
+	assert.Nil(t, agentResp.Routing.PrimaryProject)
+	assert.Nil(t, agentResp.Routing.OtherProjects)
+	assert.True(t, agentResp.Routing.Redacted)
+
 	rr = doTriggerReq(t, deps, svc, agentAuth, http.MethodPut, path, validPut)
 	assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	rr = doTriggerRawReq(t, deps, svc, agentAuth, http.MethodPut, path, []byte(`{bad-json`))
+	assert.Equal(t, http.StatusForbidden, rr.Code, "agent PUT with malformed JSON must return 403 before body parsing: %s", rr.Body.String())
 
-	// 6. Non-existent project returns 404 to a caller with system-wide read/configure.
+	// 5b. Delegated-agent identity is refused 403 on PUT (including malformed JSON
+	// and direct HandlePutProjectGitHubTriggerSettings call) and fails closed
+	// (403 from Authorize) on GET; if a direct handler GET response is built,
+	// shouldRedactGitHubTriggerRouting marks it redacted.
+	delegatedAuth := authz.NewDelegatedAgentIdentity(
+		&store.AgentDelegatedCredential{
+			ID:                        hubtestutil.TID("ght-adt-cred"),
+			ExchangeAgentCredentialID: hubtestutil.TID("ght-adt-exch"),
+			CeilingPermissionIDs:      []string{"project.read", "github_trigger.configure"},
+		},
+		&store.AgentDelegationGrant{
+			ID:                hubtestutil.TID("ght-adt-grant"),
+			AgentID:           agentAuth.id,
+			AgentProjectID:    projID,
+			IssuerUserID:      owner.ID,
+			BoundaryKind:      string(principal.BoundaryKindProject),
+			BoundaryProjectID: projID,
+		},
+	)
+	rr = doTriggerReq(t, deps, svc, delegatedAuth, http.MethodPut, path, validPut)
+	assert.Equal(t, http.StatusForbidden, rr.Code, "delegated-agent PUT must be 403: %s", rr.Body.String())
+	rr = doTriggerRawReq(t, deps, svc, delegatedAuth, http.MethodPut, path, []byte(`{bad-json`))
+	assert.Equal(t, http.StatusForbidden, rr.Code, "delegated-agent PUT with malformed JSON must be 403 before body parsing: %s", rr.Body.String())
+	rr = doTriggerReq(t, deps, svc, delegatedAuth, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusForbidden, rr.Code, "delegated-agent GET must fail closed: %s", rr.Body.String())
+
+	// Direct HandlePutProjectGitHubTriggerSettings call with delegated-agent identity also fails closed 403 before ReadJSON.
+	storedProj, err := s.GetProject(ctx, projID)
+	require.NoError(t, err)
+	directReq := deps.env.Request(http.MethodPut, path, nil, delegatedAuth)
+	directReq.Body = io.NopCloser(strings.NewReader(`{bad-json`))
+	directRR := httptest.NewRecorder()
+	svc.HandlePutProjectGitHubTriggerSettings(directRR, directReq, storedProj)
+	assert.Equal(t, http.StatusForbidden, directRR.Code, "direct HandlePutProjectGitHubTriggerSettings must deny delegated-agent 403 before ReadJSON")
+
+	// 6. Non-existent project returns 404 to a caller with system-wide read/configure,
+	// while agent PUT on a non-existent project still returns uniform 403.
 	missingPath := "/api/v1/projects/" + hubtestutil.TID("missing-proj") + "/trigger-sources/github"
+	rr = doTriggerReq(t, deps, svc, agentAuth, http.MethodPut, missingPath, validPut)
+	assert.Equal(t, http.StatusForbidden, rr.Code, "agent PUT on missing project must return uniform 403")
 	rr = doTriggerReq(t, deps, svc, superAuth, http.MethodGet, missingPath, nil)
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 	rr = doTriggerReq(t, deps, svc, superAuth, http.MethodPut, missingPath, validPut)

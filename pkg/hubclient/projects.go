@@ -959,6 +959,7 @@ type ProjectGitHubTriggerRoutingView struct {
 	IsPrimary      bool                            `json:"is_primary"`
 	OtherProjects  []string                        `json:"other_projects"`
 	Status         string                          `json:"status,omitempty"`
+	Redacted       bool                            `json:"redacted,omitempty"`
 }
 
 // ProjectGitHubTriggerSettings is the response payload of
