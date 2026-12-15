@@ -2330,4 +2330,51 @@ func TestExecute_PreCommitTimeoutBoundsMoveWithoutCancellingReincarnation(t *tes
 				res.Migration.State, res.Migration.ErrorCode, res.Migration.ErrorDetail)
 		}
 	})
+
+	t.Run("stalled post-commit batch reincarnation is bounded by ReincarnateBatchTimeout", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		ag := store.Agent{
+			ID:        uuid.New().String(),
+			Slug:      "agent-stuck",
+			ProjectID: proj.ID,
+			Phase:     "running",
+			Runtime:   "kubernetes",
+			StartedAt: time.Now().UTC().Add(-time.Hour),
+		}
+		ms.agents[ag.ID] = &ag
+		reinc := &slowReincarnator{delay: 5 * time.Second}
+
+		svc := NewService(Deps{
+			Projects:   ms,
+			Agents:     ms,
+			Migrations: ms,
+			ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+				return paths, nil
+			},
+			Reincarnator:             reinc,
+			SupportedRunningRuntimes: map[string]bool{"kubernetes": true},
+			ExecutePreCommitTimeout:  5 * time.Second,
+			ReincarnateBatchTimeout:  80 * time.Millisecond,
+			SyncExecution:            false,
+		})
+
+		if _, err := svc.Start(ctx, proj, "user-1", Request{
+			TargetMode:    string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    DefaultPreserveAs,
+			Reincarnate:   ReincarnateScopeRunning,
+		}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		shutCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := svc.Shutdown(shutCtx); err != nil {
+			t.Fatalf("Shutdown timed out — post-commit batch reincarnation was not bounded by ReincarnateBatchTimeout: %v", err)
+		}
+		if reinc.calls.Load() != 1 {
+			t.Fatalf("reincarnator calls = %d, want 1", reinc.calls.Load())
+		}
+	})
 }

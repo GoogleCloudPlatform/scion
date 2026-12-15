@@ -60,7 +60,10 @@ const (
 	// DefaultExecutePreCommitTimeout bounds the pre-commit migration phases
 	// (claimed -> moving -> committing / rollback) without cutting off
 	// legitimate post-commit step 5 batch reincarnations.
-	DefaultExecutePreCommitTimeout = 2 * time.Minute
+	DefaultExecutePreCommitTimeout = 5 * time.Minute
+	// DefaultReincarnateBatchTimeout is the upper ceiling on a single
+	// post-commit batch reincarnation run (per-agent timeout is 10m).
+	DefaultReincarnateBatchTimeout = 60 * time.Minute
 )
 
 // Actions accepted by POST /api/v1/projects/{id}/workspace-migrations/{mid}/resolve.
@@ -335,6 +338,9 @@ type Deps struct {
 	// (claimed -> moving -> committing / rollback); defaults to
 	// DefaultExecutePreCommitTimeout when <= 0.
 	ExecutePreCommitTimeout time.Duration
+	// ReincarnateBatchTimeout caps a single post-commit batch reincarnation
+	// run; defaults to DefaultReincarnateBatchTimeout (60m) when <= 0.
+	ReincarnateBatchTimeout time.Duration
 	// SyncExecution runs Execute synchronously inside Start (intended for tests).
 	SyncExecution bool
 	// SyncExecutionFn optionally overrides SyncExecution dynamically.

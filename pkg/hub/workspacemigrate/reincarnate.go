@@ -77,6 +77,13 @@ func (s *Service) reincarnateStaleAfter() time.Duration {
 	return DefaultReincarnateStaleAfter
 }
 
+func (s *Service) reincarnateBatchTimeout() time.Duration {
+	if s.deps.ReincarnateBatchTimeout > 0 {
+		return s.deps.ReincarnateBatchTimeout
+	}
+	return DefaultReincarnateBatchTimeout
+}
+
 func migrationCommitCutoff(mig *store.ProjectWorkspaceMigration) time.Time {
 	if mig.CompletedAt != nil && !mig.CompletedAt.IsZero() {
 		return mig.CompletedAt.UTC()
@@ -202,6 +209,9 @@ func (s *Service) ReincarnateBatch(ctx context.Context, project *store.Project, 
 // completed_with_warnings) from the latest outcome per agent across all
 // recorded reincarnations.
 func (s *Service) runReincarnating(ctx context.Context, mig *store.ProjectWorkspaceMigration, scope string) {
+	ctx, cancelBatchCeiling := context.WithTimeout(ctx, s.reincarnateBatchTimeout())
+	defer cancelBatchCeiling()
+
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("workspace migration: panic in batch reincarnation orchestrator",
