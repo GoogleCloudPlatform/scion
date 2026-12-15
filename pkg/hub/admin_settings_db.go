@@ -1593,12 +1593,14 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// value kept from the row counts.
 	var defaultUserRoleSent bool
 	var newDefaultUserRole string
+	var accessLockoutWarning string
 	if doc, ok := sectionDocs["access"]; ok {
 		fp := sectionBodyPresence("access", rawBody)
 		domainsSent := fp.has("authorized_domains") && !echoedRunning[authorizedDomainsKey]
 		adminsSent := fp.has("admin_emails")
+		modeSent := fp.has("user_access_mode")
 		defaultRoleSent := fp.has("default_user_role")
-		if adminsSent || domainsSent || defaultRoleSent {
+		if adminsSent || domainsSent || modeSent || defaultRoleSent {
 			var merged opsettings.AccessSettings
 			if err := json.Unmarshal(doc, &merged); err != nil {
 				slog.Error("PUT server-config: failed to decode access document", "error", err)
@@ -1619,11 +1621,18 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				defaultUserRoleSent = true
 				newDefaultUserRole = merged.DefaultUserRole
 			}
+			if modeSent || domainsSent {
+				domains, _ := s.accessListsAfterDBSave(merged, false)
+				if rejectDomainRestrictedEmptyDomains(w, merged.UserAccessMode, domains) {
+					return
+				}
+			}
 			if adminsSent || domainsSent {
 				domains, admins := s.accessListsAfterDBSave(merged, false)
 				if s.rejectAuthorizedDomainsLockout(r.Context(), w, updatedBy, domains, admins) {
 					return
 				}
+				accessLockoutWarning = otherAdminLockoutWarning(r.Context(), s.store, updatedBy, domains, admins)
 			}
 		}
 	}
@@ -1978,6 +1987,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// schema — Kubernetes quantity check), naming the offending key so a bad
 	// value is rejected here instead of failing every agent start later.
 	var saveWarnings []string
+	if accessLockoutWarning != "" {
+		saveWarnings = append(saveWarnings, accessLockoutWarning)
+	}
 	// runtimes and profiles are written below in one transaction that
 	// compares the revision of an omitted section the save checks used.
 	var placement placementPair
