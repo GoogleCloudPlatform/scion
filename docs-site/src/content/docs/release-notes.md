@@ -19,6 +19,13 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## System One: `gemini-decision-2` model catalog support
+
+The `gemini_decisions` System One provider adapter now lists `gemini-decision-2` (`Gemini Decision 2`, 256 Ki input token limit) in its static model catalog (`KnownModels`) ahead of `gemini-decision-1`, and CLI help and documentation now recommend `gemini-decision-2` for new instances.
+
+- **Migration from `gemini-decision-1`:** `gemini-decision-1` remains supported and unchanged. To move an existing setup to `gemini-decision-2`, register a new instance with `--adapter gemini_decisions --model gemini-decision-2` (or select **Gemini Decision 2** in **Admin → System One**), add it to target project allowlists (`scion project system-one add`), and switch project default instances or policies when ready.
+- **Multi-question batching (`hub.system_one_batching`):** `gemini-decision-2` is not yet batch-attested and executes singleton under `hub.system_one_batching` while `gemini-decision-1` retains its existing `n=16` batching attestation.
+
 ## Experiments graduated: `hub.artifacts` and `hub.artifact_sponsor_review_grant`
 
 Artifacts (`hub.artifacts`, previously default-ON) and automatic sponsor review access (`hub.artifact_sponsor_review_grant`, previously default-OFF) have graduated to permanent behavior and are no longer experiment toggles.

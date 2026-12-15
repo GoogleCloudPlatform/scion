@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	// AdapterName is the registered System One adapter identifier for Gemini Decision 1.
+	// AdapterName is the registered System One adapter identifier for Gemini Decisions.
 	AdapterName = "gemini_decisions"
 
 	// AdapterVersion is the adapter version string recorded in provenance.
@@ -60,11 +60,16 @@ const (
 	// gemini_decisions (vendor ceiling 1,000; PV3 brief §5.1).
 	MaxQuestionsPerRequest = 64
 
-	// MaxInputTokens is the documented Gemini Decision 1 context limit covering
-	// input and all questions (PV3 brief §1, §5.1).
+	// MaxInputTokens is the documented Gemini Decisions context limit covering
+	// input and all questions (256 Ki tokens for gemini-decision-1 and
+	// gemini-decision-2; PV3 brief §1, §5.1).
 	MaxInputTokens = 262144
 
-	// KnownModelGeminiDecision1 is the primary documented Gemini Decisions model
+	// KnownModelGeminiDecision2 is the recommended documented Gemini Decisions
+	// model identifier (ai.google.dev gemini-api/docs/models/gemini-decision-2).
+	KnownModelGeminiDecision2 = "gemini-decision-2"
+
+	// KnownModelGeminiDecision1 is the earlier documented Gemini Decisions model
 	// identifier (ai.google.dev gemini-api/docs/models/gemini-decision-1).
 	KnownModelGeminiDecision1 = "gemini-decision-1"
 
@@ -84,9 +89,10 @@ var confidenceMetricDecl = provider.MetricDecl{
 }
 
 // Adapter implements provider.Adapter, provider.EndpointDefaulter, and
-// provider.InstanceValidator for Gemini Decision 1 (v1beta). ModelLister is
-// intentionally not implemented because model listing support for
-// gemini-decision-1 is undocumented (PV3 brief §5.1, U-G1).
+// provider.InstanceValidator for Gemini Decisions (v1beta; gemini-decision-2,
+// gemini-decision-1). ModelLister is intentionally not implemented because
+// model listing support for Gemini Decisions models is undocumented
+// (PV3 brief §5.1, U-G1).
 type Adapter struct{}
 
 var (
@@ -121,7 +127,7 @@ func (a *Adapter) BatchAttestations() []provider.BatchAttestation {
 	}
 }
 
-// New constructs a Gemini Decision 1 provider Adapter.
+// New constructs a Gemini Decisions provider Adapter.
 func New() *Adapter {
 	return &Adapter{}
 }
@@ -155,10 +161,15 @@ func (a *Adapter) AllowedSecretNames() []string {
 }
 
 // KnownModels returns a defensive copy of the static, provider-documented model
-// catalog for Gemini Decisions (ai.google.dev gemini-api/docs/models/gemini-decision-1).
+// catalog for Gemini Decisions (gemini-decision-2, gemini-decision-1).
 // It performs no I/O and requires no credentials.
 func (a *Adapter) KnownModels() []provider.ModelDecl {
 	return []provider.ModelDecl{
+		{
+			ID:          KnownModelGeminiDecision2,
+			DisplayName: "Gemini Decision 2",
+			Source:      provider.ModelSourceProviderDoc,
+		},
 		{
 			ID:          KnownModelGeminiDecision1,
 			DisplayName: "Gemini Decision 1",
@@ -190,7 +201,7 @@ func (a *Adapter) ValidateInstance(inst provider.InstanceView) error {
 	return nil
 }
 
-// Capabilities returns a static, defensive copy of the Gemini Decision 1
+// Capabilities returns a static, defensive copy of the Gemini Decisions
 // capability declaration (PV3 brief §5.1).
 func (a *Adapter) Capabilities(_ provider.InstanceView) (provider.Capabilities, error) {
 	return provider.Capabilities{
@@ -231,7 +242,7 @@ func (a *Adapter) Capabilities(_ provider.InstanceView) (provider.Capabilities, 
 }
 
 // Validate checks inst and rule against the portable v1 grammar and Gemini
-// Decision 1 capability bounds.
+// Decisions capability bounds.
 func (a *Adapter) Validate(inst provider.InstanceView, rule provider.RuleSpec) error {
 	caps, err := a.Capabilities(inst)
 	if err != nil {
@@ -367,7 +378,7 @@ func init() {
 	provider.MustRegister(New())
 }
 
-// Register registers the Gemini Decision 1 adapter into r.
+// Register registers the Gemini Decisions adapter into r.
 func Register(r *provider.Registry) error {
 	return r.Register(New())
 }

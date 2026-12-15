@@ -49,6 +49,11 @@ func TestDefaultRegistry_RegistersGeminiDecisionsWithoutModelLister(t *testing.T
 	known := catalog.KnownModels()
 	require.Equal(t, []provider.ModelDecl{
 		{
+			ID:          geminidecisions.KnownModelGeminiDecision2,
+			DisplayName: "Gemini Decision 2",
+			Source:      provider.ModelSourceProviderDoc,
+		},
+		{
 			ID:          geminidecisions.KnownModelGeminiDecision1,
 			DisplayName: "Gemini Decision 1",
 			Source:      provider.ModelSourceProviderDoc,
@@ -56,7 +61,7 @@ func TestDefaultRegistry_RegistersGeminiDecisionsWithoutModelLister(t *testing.T
 	}, known)
 	// KnownModels returns a defensive copy.
 	known[0].ID = "mutated"
-	assert.Equal(t, geminidecisions.KnownModelGeminiDecision1, catalog.KnownModels()[0].ID)
+	assert.Equal(t, geminidecisions.KnownModelGeminiDecision2, catalog.KnownModels()[0].ID)
 
 	defaulter, isDefaulter := got.(provider.EndpointDefaulter)
 	require.True(t, isDefaulter, "gemini_decisions must implement optional provider.EndpointDefaulter")
@@ -69,6 +74,7 @@ func TestDefaultRegistry_RegistersGeminiDecisionsWithoutModelLister(t *testing.T
 
 	validator, isValidator := got.(provider.InstanceValidator)
 	require.True(t, isValidator, "gemini_decisions must implement optional provider.InstanceValidator")
+	require.NoError(t, validator.ValidateInstance(provider.InstanceView{Name: "gem-prod", Model: "gemini-decision-2"}))
 	require.NoError(t, validator.ValidateInstance(provider.InstanceView{Name: "gem-prod", Model: "gemini-decision-1"}))
 	for _, badInst := range []provider.InstanceView{
 		{Name: "gem-prod", Model: ""},
@@ -84,7 +90,7 @@ func TestDefaultRegistry_RegistersGeminiDecisionsWithoutModelLister(t *testing.T
 		assert.Equal(t, provider.FailInvalidRequest, pe.Reason)
 	}
 
-	caps, err := got.Capabilities(provider.InstanceView{Name: "gem-prod", Model: "gemini-decision-1"})
+	caps, err := got.Capabilities(provider.InstanceView{Name: "gem-prod", Model: "gemini-decision-2"})
 	require.NoError(t, err)
 	assert.True(t, caps.SideEffectFree)
 	assert.True(t, caps.ReturnsDistribution)
