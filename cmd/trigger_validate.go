@@ -125,6 +125,7 @@ func runTriggerValidate(cmd *cobra.Command, args []string) error {
 	} else {
 		fmt.Printf("Match rules valid (%d rules).\n", resp.RuleCount)
 	}
+	printTriggerAuthoringWarnings(resp.Warnings)
 	return nil
 }
 

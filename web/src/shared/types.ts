@@ -304,6 +304,8 @@ export interface ProjectGitHubInfo {
     ready: boolean;
     missing_events: string[];
     missing_permissions: string[];
+    optional_missing_events?: string[];
+    optional_missing_permissions?: string[];
     app_slug?: string;
     checked_at?: string;
     error?: string;

@@ -825,6 +825,11 @@ func TestTriggerService_Validate(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(ValidateTriggerMatchResponse{
 			Valid:     true,
 			RuleCount: 1,
+			Warnings: []TriggerLintWarning{{
+				Slot:    "match",
+				Code:    "optional_event_unsubscribed",
+				Message: `GitHub App is not subscribed to optional webhook event "push"`,
+			}},
 		})
 	}))
 	defer srv.Close()
@@ -845,4 +850,6 @@ func TestTriggerService_Validate(t *testing.T) {
 	assert.Equal(t, "webhook", gotReq.SourceKind)
 	assert.True(t, resp.Valid)
 	assert.Equal(t, 1, resp.RuleCount)
+	require.Len(t, resp.Warnings, 1)
+	assert.Equal(t, "optional_event_unsubscribed", resp.Warnings[0].Code)
 }

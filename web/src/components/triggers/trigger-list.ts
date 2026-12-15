@@ -32,6 +32,7 @@ import { DialogKeyboardController } from '../shared/dialog-keyboard.js';
 import './trigger-preview-dialog.js';
 import {
   FALLBACK_TRIGGER_DIALECTS,
+  extractTriggerWarningMessages,
   fireStatusBadgeVariant,
   formatRedactedExecSummary,
   getTriggerActions,
@@ -109,6 +110,7 @@ export class ScionTriggerList extends LitElement {
     FALLBACK_TRIGGER_DIALECTS;
   @state() private loading = true;
   @state() private error: string | null = null;
+  @state() private saveWarnings: string[] = [];
   @state() private expandedIds = new Set<string>();
 
   // Create / Edit dialog state
@@ -1112,6 +1114,7 @@ export class ScionTriggerList extends LitElement {
 
     this.saving = true;
     this.formError = null;
+    this.saveWarnings = [];
     this.whereRowErrors = {};
     this.subjectError = null;
     try {
@@ -1142,6 +1145,13 @@ export class ScionTriggerList extends LitElement {
         this.formError = await extractApiError(res, `HTTP ${res.status}`);
         return;
       }
+      let savedBody: unknown = null;
+      try {
+        savedBody = (await res.json()) as unknown;
+      } catch {
+        // Empty or non-JSON success body
+      }
+      this.saveWarnings = extractTriggerWarningMessages(savedBody);
       this.dialogOpen = false;
       this.editingTrigger = null;
       await this.loadTriggers();
@@ -1416,6 +1426,30 @@ export class ScionTriggerList extends LitElement {
             <sl-alert variant="danger" open style="margin-bottom: 1rem;">
               <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
               ${this.error}
+            </sl-alert>
+          `
+        : nothing}
+      ${this.saveWarnings.length > 0
+        ? html`
+            <sl-alert
+              variant="warning"
+              open
+              closable
+              data-testid="trigger-save-warnings"
+              style="margin-bottom: 1rem;"
+              @sl-after-hide=${(e: Event) => {
+                if (e.target !== e.currentTarget) return;
+                this.saveWarnings = [];
+              }}
+            >
+              <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+              ${this.saveWarnings.length === 1
+                ? this.saveWarnings[0]
+                : html`
+                    <ul style="margin: 0; padding-left: 1.25rem;">
+                      ${this.saveWarnings.map((w) => html`<li>${w}</li>`)}
+                    </ul>
+                  `}
             </sl-alert>
           `
         : nothing}

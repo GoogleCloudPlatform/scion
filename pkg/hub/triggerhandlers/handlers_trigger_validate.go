@@ -34,8 +34,9 @@ type ValidateTriggerMatchRequest struct {
 // ValidateTriggerMatchResponse is the closed-shape, content-free 200 OK body
 // for POST /api/v1/projects/{projectId}/triggers/validate.
 type ValidateTriggerMatchResponse struct {
-	Valid     bool `json:"valid"`
-	RuleCount int  `json:"ruleCount"`
+	Valid     bool                 `json:"valid"`
+	RuleCount int                  `json:"ruleCount"`
+	Warnings  []TriggerLintWarning `json:"warnings,omitempty"`
 }
 
 // ValidateTriggerMatch handles POST /api/v1/projects/{projectId}/triggers/validate.
@@ -105,8 +106,20 @@ func (svc Service) ValidateTriggerMatch(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	var warnings []TriggerLintWarning
+	if sourceKind != "" {
+		var resolvedTypes []string
+		if req.Match != nil && len(req.Match.Types) > 0 {
+			resolvedTypes = req.Match.Types
+		} else if trimmedDefault := strings.TrimSpace(defaultType); trimmedDefault != "" {
+			resolvedTypes = []string{trimmedDefault}
+		}
+		warnings = svc.d.TriggerSourceAuthoringWarnings(sourceKind, resolvedTypes)
+	}
+
 	apierr.WriteJSON(w, http.StatusOK, ValidateTriggerMatchResponse{
 		Valid:     true,
 		RuleCount: ruleCount,
+		Warnings:  warnings,
 	})
 }

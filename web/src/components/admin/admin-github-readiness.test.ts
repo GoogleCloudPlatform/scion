@@ -156,6 +156,39 @@ describe('scion-admin-github-readiness', () => {
     expect(meta?.textContent).toContain('Last checked:');
   });
 
+  it('passes optional missing events and permissions through to scion-integration-readiness when ready', async () => {
+    enableGitHubTriggers();
+    const { el } = await mountWithTriggers({
+      ready: true,
+      webhooks_enabled: true,
+      has_webhook_secret: true,
+      missing_events: [],
+      missing_permissions: [],
+      optional_missing_events: ['check_suite', 'push'],
+      optional_missing_permissions: ['checks:read'],
+      app_slug: 'scion-bot',
+    });
+    element = el;
+
+    await vi.waitFor(() => {
+      expect(query(el, 'scion-integration-readiness')).not.toBeNull();
+    });
+
+    const renderer = query(el, 'scion-integration-readiness') as ScionIntegrationReadiness;
+    await renderer.updateComplete;
+
+    expect(
+      renderer.shadowRoot?.querySelector(
+        '[data-testid="integration-readiness-optional-missing-events"]'
+      )?.textContent
+    ).toContain('push');
+    expect(
+      renderer.shadowRoot?.querySelector(
+        '[data-testid="integration-readiness-optional-missing-permissions"]'
+      )?.textContent
+    ).toContain('checks:read');
+  });
+
   it('renders missing state with missing events, permissions, and admin hints', async () => {
     enableGitHubTriggers();
     const { el } = await mountWithTriggers({

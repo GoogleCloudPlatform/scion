@@ -1087,8 +1087,9 @@ type ValidateTriggerMatchRequest struct {
 
 // ValidateTriggerMatchResponse is the response body of POST /triggers/validate.
 type ValidateTriggerMatchResponse struct {
-	Valid     bool `json:"valid"`
-	RuleCount int  `json:"ruleCount"`
+	Valid     bool                 `json:"valid"`
+	RuleCount int                  `json:"ruleCount"`
+	Warnings  []TriggerLintWarning `json:"warnings,omitempty"`
 }
 
 func (s *triggerService) Validate(ctx context.Context, req *ValidateTriggerMatchRequest) (*ValidateTriggerMatchResponse, error) {

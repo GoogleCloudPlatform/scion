@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	triggithub "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
@@ -68,6 +69,8 @@ func TestServerGitHubSourceSeams_ReadinessParity(t *testing.T) {
 		assert.Equal(t, want.HasWebhookSecret, got.HasWebhookSecret, label+": HasWebhookSecret")
 		assert.Equal(t, want.MissingEvents, got.MissingEvents, label+": MissingEvents")
 		assert.Equal(t, want.MissingPermissions, got.MissingPermissions, label+": MissingPermissions")
+		assert.Equal(t, want.OptionalMissingEvents, got.OptionalMissingEvents, label+": OptionalMissingEvents")
+		assert.Equal(t, want.OptionalMissingPermissions, got.OptionalMissingPermissions, label+": OptionalMissingPermissions")
 		assert.Equal(t, want.AppSlug, got.AppSlug, label+": AppSlug")
 		assert.Equal(t, want.Error, got.Error, label+": Error")
 	}
@@ -582,4 +585,179 @@ func TestServerGitHubSourceSeams_ResolverMinterIdentityAndPresetsParity(t *testi
 	assert.NotEmpty(t, match.Types)
 	assert.NotEmpty(t, match.Rules)
 	assert.Equal(t, triggithub.ActionKindDispatchAgent, suggested.Type)
+}
+
+func TestGitHubTriggerAuthoringWarnings_CachedOnlyAndEndToEnd(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	setGitHubTriggersExperiment(t, srv, true)
+	srv.SetTriggerSimulateRateWindow(-1)
+	t.Cleanup(func() { srv.SetTriggerSimulateRateWindow(0) })
+
+	var appFetches atomic.Int32
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/app" {
+			appFetches.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 9901, "slug": "warn-app"})
+	}))
+	t.Cleanup(gh.Close)
+
+	const appID int64 = 9901
+	const instID int64 = 9902
+	srv.mu.Lock()
+	srv.config.GitHubAppConfig = GitHubAppServerConfig{
+		AppID:           appID,
+		PrivateKey:      generateTestGitHubAppKey(t),
+		APIBaseURL:      gh.URL,
+		WebhooksEnabled: true,
+		WebhookSecret:   "whsec",
+	}
+	srv.mu.Unlock()
+
+	admin := createAssocAdmin(t, st, "warn-admin")
+	createAssocInstallation(t, st, instID, "acme", "acme/widgets")
+	remote := gh.URL + "/acme/widgets"
+	proj := createAssocProject(t, st, "warn-proj", remote, "nobody", ptrInt64(instID))
+	setAdminBinding(t, st, proj, instID, normalizedRemoteForTest(remote), admin.ID)
+	targetAgent := &store.Agent{
+		ID:        tid("agent-gh-warn-1"),
+		Name:      "warn-agent",
+		Slug:      "warn-agent",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+	}
+	require.NoError(t, st.CreateAgent(ctx, targetAgent))
+
+	setCachedIdentity := func(events []string, perms map[string]string, lastErr string) {
+		srv.githubAppIdentity.mu.Lock()
+		srv.githubAppIdentity.appID = appID
+		srv.githubAppIdentity.checkedAt = time.Now().UTC()
+		srv.githubAppIdentity.lastErr = lastErr
+		if lastErr == "" && events != nil {
+			srv.githubAppIdentity.identity = &githubapp.AppIdentity{
+				AppID:       appID,
+				Slug:        "warn-app",
+				Events:      events,
+				Permissions: perms,
+			}
+		} else {
+			srv.githubAppIdentity.identity = nil
+		}
+		srv.githubAppIdentity.mu.Unlock()
+	}
+
+	// W7(a) part 1: empty cache -> validate & create for github.push emit NO warning and make ZERO GET /app calls.
+	valRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers/validate", map[string]any{
+		"sourceKind": "github",
+		"match":      map[string]any{"types": []string{"github.push"}},
+	})
+	require.Equal(t, http.StatusOK, valRec.Code, valRec.Body.String())
+	var valResp ValidateTriggerMatchResponse
+	require.NoError(t, json.Unmarshal(valRec.Body.Bytes(), &valResp))
+	assert.True(t, valResp.Valid)
+	assert.Empty(t, valResp.Warnings)
+	assert.Zero(t, appFetches.Load(), "validate must never trigger GET /app")
+
+	createRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", map[string]any{
+		"name":   "gh-push-empty-cache",
+		"source": map[string]any{"kind": "github"},
+		"match":  map[string]any{"types": []string{"github.push"}},
+		"action": map[string]any{"type": "message", "agentId": targetAgent.ID, "message": "hi"},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var createResp TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &createResp))
+	assert.Empty(t, createResp.Warnings)
+	assert.Zero(t, appFetches.Load(), "create must never trigger GET /app")
+
+	// Errored cache -> NO warning and ZERO GET /app calls.
+	setCachedIdentity(nil, nil, "Failed to fetch GitHub App metadata from GitHub.")
+	assert.Empty(t, githubTriggerAuthoringWarnings(srv, []string{"github.push", "github.check_suite"}))
+	assert.Zero(t, appFetches.Load())
+
+	// W7(a) part 2: cached identity missing push -> one warning with exact code & message on validate & create.
+	setCachedIdentity(
+		[]string{"issue_comment", "issues", "pull_request", "pull_request_review", "pull_request_review_comment"},
+		map[string]string{"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write"},
+		"",
+	)
+	valRec2 := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers/validate", map[string]any{
+		"sourceKind": "github",
+		"match":      map[string]any{"types": []string{"github.push"}},
+	})
+	require.Equal(t, http.StatusOK, valRec2.Code, valRec2.Body.String())
+	var valResp2 ValidateTriggerMatchResponse
+	require.NoError(t, json.Unmarshal(valRec2.Body.Bytes(), &valResp2))
+	require.Len(t, valResp2.Warnings, 1)
+	assert.Equal(t, "match", valResp2.Warnings[0].Slot)
+	assert.Equal(t, "optional_event_unsubscribed", valResp2.Warnings[0].Code)
+	assert.Equal(t, `GitHub App is not subscribed to optional webhook event "push"; triggers matching github.push* will not receive deliveries until Push events are subscribed on the App.`, valResp2.Warnings[0].Message)
+	assert.Zero(t, appFetches.Load())
+
+	createRec2 := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", map[string]any{
+		"name":   "gh-push-missing",
+		"source": map[string]any{"kind": "github"},
+		"match":  map[string]any{"types": []string{"github.push"}},
+		"action": map[string]any{"type": "message", "agentId": targetAgent.ID, "message": "hi"},
+	})
+	require.Equal(t, http.StatusCreated, createRec2.Code, createRec2.Body.String())
+	var createResp2 TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec2.Body.Bytes(), &createResp2))
+	require.Len(t, createResp2.Warnings, 1)
+	assert.Equal(t, "match", createResp2.Warnings[0].Slot)
+	assert.Equal(t, "optional_event_unsubscribed", createResp2.Warnings[0].Code)
+	assert.Contains(t, createResp2.Warnings[0].Message, `"push"`)
+	assert.Zero(t, appFetches.Load())
+
+	// Non-optional event family emits no warning.
+	assert.Empty(t, githubTriggerAuthoringWarnings(srv, []string{"github.pull_request.opened"}))
+	// Wildcard/sub-action patterns match push & check_suite via triggerrule.MatchTypes.
+	assert.Len(t, githubTriggerAuthoringWarnings(srv, []string{"github.push.*"}), 1)
+	assert.Len(t, githubTriggerAuthoringWarnings(srv, []string{"github.*"}), 3)
+
+	// W7(b): ci_completed preset compiled & created when check_suite IS subscribed
+	// but checks:read permission is missing -> optional_permission_missing ONLY.
+	setCachedIdentity(
+		[]string{"issue_comment", "issues", "pull_request", "pull_request_review", "pull_request_review_comment", "check_suite", "push"},
+		map[string]string{"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write"},
+		"",
+	)
+	compiledCI, err := triggithub.CompilePreset(triggithub.CompilePresetRequest{
+		Preset: triggithub.PresetCICompleted,
+		Fields: map[string]any{
+			"pr":          "acme/widgets#42",
+			"conclusions": []any{"failure"},
+			"apps_any":    []any{"github-actions"},
+		},
+	})
+	require.NoError(t, err)
+	ciCreateRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", map[string]any{
+		"name":   "gh-ci-completed-missing-perm",
+		"source": map[string]any{"kind": "github"},
+		"match": map[string]any{
+			"types": compiledCI.Match.Types,
+			"rules": compiledCI.Match.Rules,
+		},
+		"action": map[string]any{"type": "message", "agentId": targetAgent.ID, "message": "ci failed"},
+	})
+	require.Equal(t, http.StatusCreated, ciCreateRec.Code, ciCreateRec.Body.String())
+	var ciResp TriggerResponse
+	require.NoError(t, json.Unmarshal(ciCreateRec.Body.Bytes(), &ciResp))
+	require.Len(t, ciResp.Warnings, 1)
+	assert.Equal(t, "match", ciResp.Warnings[0].Slot)
+	assert.Equal(t, "optional_permission_missing", ciResp.Warnings[0].Code)
+	assert.Contains(t, ciResp.Warnings[0].Message, `"checks:read"`)
+	assert.Contains(t, ciResp.Warnings[0].Message, "including ci_completed")
+	assert.Zero(t, appFetches.Load())
+
+	// When checks:read is also granted -> zero warnings.
+	setCachedIdentity(
+		[]string{"issue_comment", "issues", "pull_request", "pull_request_review", "pull_request_review_comment", "check_suite", "push"},
+		map[string]string{"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "checks": "read"},
+		"",
+	)
+	assert.Empty(t, githubTriggerAuthoringWarnings(srv, []string{"github.push", "github.check_suite"}))
+	assert.Zero(t, appFetches.Load())
 }

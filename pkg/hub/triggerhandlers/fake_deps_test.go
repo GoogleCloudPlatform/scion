@@ -88,6 +88,7 @@ type fakeDeps struct {
 
 	// Optional overrides for specific tests.
 	readinessFn          func(ctx context.Context) firepayload.GitHubTriggersProjectReadiness
+	authoringWarningsFn  func(sourceKind string, matchTypes []string) []TriggerLintWarning
 	ownerRepoFn          func(remote string) string
 	isCandidateFn        func(installationID int64, proj *store.Project, repo string) bool
 	applyRoutingFn       func(candidates []store.Project, routing map[string]store.GitHubTriggerRoute, repo string) ([]store.Project, []string, string, bool)
@@ -1112,6 +1113,13 @@ func (d *fakeDeps) AuthorizeTriggerSourceResume(http.ResponseWriter, *http.Reque
 
 func (d *fakeDeps) TriggerSourceLimitMessage(sourceKind string) string {
 	return "trigger limit exceeded for source " + sourceKind
+}
+
+func (d *fakeDeps) TriggerSourceAuthoringWarnings(sourceKind string, matchTypes []string) []TriggerLintWarning {
+	if d.authoringWarningsFn != nil {
+		return d.authoringWarningsFn(sourceKind, matchTypes)
+	}
+	return nil
 }
 
 func (d *fakeDeps) NewInitiatorAttribution(ctx context.Context) store.InitiatorAttribution {

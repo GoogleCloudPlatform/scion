@@ -32,6 +32,8 @@ export interface IntegrationReadiness {
   ready: boolean;
   missing_events?: string[] | null;
   missing_permissions?: string[] | null;
+  optional_missing_events?: string[] | null;
+  optional_missing_permissions?: string[] | null;
   error?: string | null;
 }
 
@@ -267,6 +269,8 @@ export class ScionIntegrationReadiness extends LitElement {
     state: IntegrationReadinessState,
     missingEvents: string[],
     missingPermissions: string[],
+    optionalMissingEvents: string[],
+    optionalMissingPermissions: string[],
     errorText: string
   ): TemplateResult {
     const badgeVariant = state === 'ready' ? 'success' : state === 'error' ? 'danger' : 'warning';
@@ -324,6 +328,36 @@ export class ScionIntegrationReadiness extends LitElement {
                 : nothing}
             `
           : nothing}
+        ${state !== 'error' && optionalMissingEvents.length > 0
+          ? html`
+              <div
+                class="missing-group"
+                data-testid="integration-readiness-optional-missing-events"
+              >
+                <span class="missing-heading">Optional events not subscribed</span>
+                <ul class="missing-list">
+                  ${optionalMissingEvents.map(
+                    (ev) => html`<li class="missing-item"><code>${ev}</code></li>`
+                  )}
+                </ul>
+              </div>
+            `
+          : nothing}
+        ${state !== 'error' && optionalMissingPermissions.length > 0
+          ? html`
+              <div
+                class="missing-group"
+                data-testid="integration-readiness-optional-missing-permissions"
+              >
+                <span class="missing-heading">Optional permissions missing</span>
+                <ul class="missing-list">
+                  ${optionalMissingPermissions.map(
+                    (perm) => html`<li class="missing-item"><code>${perm}</code></li>`
+                  )}
+                </ul>
+              </div>
+            `
+          : nothing}
       </div>
     `;
   }
@@ -340,11 +374,24 @@ export class ScionIntegrationReadiness extends LitElement {
     const missingPermissions = Array.isArray(this.readiness.missing_permissions)
       ? this.readiness.missing_permissions
       : [];
+    const optionalMissingEvents = Array.isArray(this.readiness.optional_missing_events)
+      ? this.readiness.optional_missing_events
+      : [];
+    const optionalMissingPermissions = Array.isArray(this.readiness.optional_missing_permissions)
+      ? this.readiness.optional_missing_permissions
+      : [];
     const errorText = (this.readiness.error ?? '').trim();
 
     return this.compact
       ? this.renderCompact(state, missingEvents, missingPermissions, errorText)
-      : this.renderBlock(state, missingEvents, missingPermissions, errorText);
+      : this.renderBlock(
+          state,
+          missingEvents,
+          missingPermissions,
+          optionalMissingEvents,
+          optionalMissingPermissions,
+          errorText
+        );
   }
 }
 

@@ -876,6 +876,14 @@ func TestHandleGetGitHubApp_TriggersReadiness(t *testing.T) {
 		if !reflect.DeepEqual(resp.Triggers.MissingPermissions, wantMissingPerms) {
 			t.Errorf("missing_permissions = %v, want %v", resp.Triggers.MissingPermissions, wantMissingPerms)
 		}
+		wantOptMissingEvents := []string{"check_suite", "push"}
+		if !reflect.DeepEqual(resp.Triggers.OptionalMissingEvents, wantOptMissingEvents) {
+			t.Errorf("optional_missing_events = %v, want %v", resp.Triggers.OptionalMissingEvents, wantOptMissingEvents)
+		}
+		wantOptMissingPerms := []string{"checks:read"}
+		if !reflect.DeepEqual(resp.Triggers.OptionalMissingPermissions, wantOptMissingPerms) {
+			t.Errorf("optional_missing_permissions = %v, want %v", resp.Triggers.OptionalMissingPermissions, wantOptMissingPerms)
+		}
 		if resp.Triggers.CheckedAt == nil || resp.Triggers.CheckedAt.IsZero() {
 			t.Errorf("expected non-zero checked_at after fetch, got %v", resp.Triggers.CheckedAt)
 		}
@@ -914,6 +922,141 @@ func TestHandleGetGitHubApp_TriggersReadiness(t *testing.T) {
 		}
 		if _, has := projMap["checked_at"]; !has {
 			t.Errorf("project readiness must include checked_at after fetch: %s", string(projJSON))
+		}
+		if !reflect.DeepEqual(projView.OptionalMissingEvents, wantOptMissingEvents) {
+			t.Errorf("project optional_missing_events = %v, want %v", projView.OptionalMissingEvents, wantOptMissingEvents)
+		}
+		if !reflect.DeepEqual(projView.OptionalMissingPermissions, wantOptMissingPerms) {
+			t.Errorf("project optional_missing_permissions = %v, want %v", projView.OptionalMissingPermissions, wantOptMissingPerms)
+		}
+	})
+
+	t.Run("optional_events_and_permissions_surface_without_blocking_ready", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			events          []string
+			permissions     map[string]string
+			wantOptEvents   []string
+			wantOptPerms    []string
+			wantEventsInRaw bool
+			wantPermsInRaw  bool
+		}{
+			{
+				name: "missing_all_optional_still_ready",
+				events: []string{
+					"issue_comment", "issues", "pull_request",
+					"pull_request_review", "pull_request_review_comment",
+				},
+				permissions: map[string]string{
+					"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write",
+				},
+				wantOptEvents:   []string{"check_suite", "push"},
+				wantOptPerms:    []string{"checks:read"},
+				wantEventsInRaw: true,
+				wantPermsInRaw:  true,
+			},
+			{
+				name: "check_suite_subscribed_but_checks_read_missing",
+				events: []string{
+					"issue_comment", "issues", "pull_request",
+					"pull_request_review", "pull_request_review_comment",
+					"check_suite", "push",
+				},
+				permissions: map[string]string{
+					"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write",
+				},
+				wantOptEvents:   nil,
+				wantOptPerms:    []string{"checks:read"},
+				wantEventsInRaw: false,
+				wantPermsInRaw:  true,
+			},
+			{
+				name: "all_optional_satisfied_with_checks_write",
+				events: []string{
+					"issue_comment", "issues", "pull_request",
+					"pull_request_review", "pull_request_review_comment",
+					"check_suite", "push",
+				},
+				permissions: map[string]string{
+					"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write",
+					"checks": "write",
+				},
+				wantOptEvents:   nil,
+				wantOptPerms:    nil,
+				wantEventsInRaw: false,
+				wantPermsInRaw:  false,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mockGH := newMockAppEndpoint(t, http.StatusOK, map[string]any{
+					"id":          42,
+					"slug":        "opt-app",
+					"events":      tc.events,
+					"permissions": tc.permissions,
+				})
+				srv, _ := testServer(t)
+				setGitHubTriggersExperiment(t, srv, true)
+				srv.mu.Lock()
+				srv.config.GitHubAppConfig = GitHubAppServerConfig{
+					AppID:           42,
+					PrivateKey:      testGitHubAppPrivateKeyPEM(t),
+					WebhookSecret:   "whsec",
+					WebhooksEnabled: true,
+					APIBaseURL:      mockGH.server.URL,
+				}
+				srv.mu.Unlock()
+
+				rec := doRequest(t, srv, http.MethodGet, "/api/v1/github-app", nil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET /api/v1/github-app: %d %s", rec.Code, rec.Body.String())
+				}
+				var resp GitHubAppConfigResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatalf("unmarshal: %v", err)
+				}
+				if resp.Triggers == nil || !resp.Triggers.Ready {
+					t.Fatalf("expected ready=true, got %+v", resp.Triggers)
+				}
+				if !reflect.DeepEqual(resp.Triggers.OptionalMissingEvents, tc.wantOptEvents) {
+					t.Errorf("optional_missing_events = %v, want %v", resp.Triggers.OptionalMissingEvents, tc.wantOptEvents)
+				}
+				if !reflect.DeepEqual(resp.Triggers.OptionalMissingPermissions, tc.wantOptPerms) {
+					t.Errorf("optional_missing_permissions = %v, want %v", resp.Triggers.OptionalMissingPermissions, tc.wantOptPerms)
+				}
+
+				projView := srv.GitHubTriggersProjectReadiness(context.Background())
+				if !projView.Ready {
+					t.Errorf("expected project ready=true, got %+v", projView)
+				}
+				if !reflect.DeepEqual(projView.OptionalMissingEvents, tc.wantOptEvents) {
+					t.Errorf("project optional_missing_events = %v, want %v", projView.OptionalMissingEvents, tc.wantOptEvents)
+				}
+				if !reflect.DeepEqual(projView.OptionalMissingPermissions, tc.wantOptPerms) {
+					t.Errorf("project optional_missing_permissions = %v, want %v", projView.OptionalMissingPermissions, tc.wantOptPerms)
+				}
+				projJSON, err := json.Marshal(projView)
+				if err != nil {
+					t.Fatalf("marshal project readiness: %v", err)
+				}
+				var projMap map[string]any
+				if err := json.Unmarshal(projJSON, &projMap); err != nil {
+					t.Fatalf("unmarshal project readiness: %v", err)
+				}
+				if _, has := projMap["webhooks_enabled"]; has {
+					t.Errorf("project readiness must omit webhooks_enabled: %s", string(projJSON))
+				}
+				if _, has := projMap["has_webhook_secret"]; has {
+					t.Errorf("project readiness must omit has_webhook_secret: %s", string(projJSON))
+				}
+				_, hasOptEvents := projMap["optional_missing_events"]
+				if hasOptEvents != tc.wantEventsInRaw {
+					t.Errorf("project JSON optional_missing_events present=%v, want %v: %s", hasOptEvents, tc.wantEventsInRaw, string(projJSON))
+				}
+				_, hasOptPerms := projMap["optional_missing_permissions"]
+				if hasOptPerms != tc.wantPermsInRaw {
+					t.Errorf("project JSON optional_missing_permissions present=%v, want %v: %s", hasOptPerms, tc.wantPermsInRaw, string(projJSON))
+				}
+			})
 		}
 	})
 

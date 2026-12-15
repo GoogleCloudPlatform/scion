@@ -208,6 +208,41 @@ export interface TriggerNotifySpec {
   agentName?: string;
 }
 
+export interface TriggerLintWarning {
+  slot: string;
+  element?: number;
+  code: string;
+  line?: number;
+  column?: number;
+  message: string;
+}
+
+/**
+ * Extracts non-empty advisory warning messages from a trigger create/update
+ * response body. Returns an empty list when no warnings are present.
+ */
+export function extractTriggerWarningMessages(body: unknown): string[] {
+  if (!body || typeof body !== 'object') return [];
+  const raw = (body as { warnings?: unknown }).warnings;
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim() !== '') {
+      out.push(item.trim());
+    } else if (
+      item &&
+      typeof item === 'object' &&
+      typeof (item as { message?: unknown }).message === 'string'
+    ) {
+      const msg = (item as { message: string }).message.trim();
+      if (msg !== '') {
+        out.push(msg);
+      }
+    }
+  }
+  return out;
+}
+
 export interface TriggerDefinition {
   id: string;
   projectId: string;
@@ -233,6 +268,7 @@ export interface TriggerDefinition {
   lastFireError?: string;
   fireCount: number;
   errorCount: number;
+  warnings?: TriggerLintWarning[];
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
