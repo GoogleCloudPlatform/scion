@@ -4843,9 +4843,8 @@ describe('project-detail — agent list window', () => {
       });
 
       const el = await createComponent(projectId);
-      const trashButtons = (): number =>
-        el.shadowRoot?.querySelectorAll('sl-icon[name="trash"]').length ?? 0;
-      expect(trashButtons()).toBe(3);
+      const actionMenus = (): number => el.shadowRoot?.querySelectorAll('.agent-more').length ?? 0;
+      expect(actionMenus()).toBe(3);
 
       const page = el as unknown as {
         handleAgentAction(id: string, action: string, event?: MouseEvent): Promise<void>;
@@ -4867,7 +4866,7 @@ describe('project-detail — agent list window', () => {
         .map((b) => b.shadowRoot?.querySelector('.badge')?.textContent?.trim())
         .filter(Boolean);
       expect(labels).toEqual(['Deleting…']);
-      expect(trashButtons()).toBe(2);
+      expect(actionMenus()).toBe(2);
 
       (
         stateManager as unknown as { handleUpdate(u: { subject: string; data: unknown }): void }
@@ -4883,10 +4882,10 @@ describe('project-detail — agent list window', () => {
       ).handleUpdate({ subject, data });
     const waitMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-    /** Badge labels and icon counts inside table rows only (list view). */
+    /** Badge labels and action menu counts inside table rows only (list view). */
     async function rowState(
       el: TestEl
-    ): Promise<{ badges: string[]; banners: string[]; icons: (n: string) => number }> {
+    ): Promise<{ badges: string[]; banners: string[]; menus: number }> {
       const rows = [...(el.shadowRoot?.querySelectorAll('tbody tr') ?? [])];
       const badges = rows.flatMap((r) => [
         ...(r.querySelectorAll('scion-deletion-badge') as NodeListOf<
@@ -4907,8 +4906,7 @@ describe('project-detail — agent list window', () => {
         banners: banners
           .map((b) => b.shadowRoot?.querySelector('.title')?.textContent?.trim() ?? '')
           .filter(Boolean),
-        icons: (n: string) =>
-          rows.reduce((sum, r) => sum + r.querySelectorAll(`sl-icon[name="${n}"]`).length, 0),
+        menus: rows.reduce((sum, r) => sum + r.querySelectorAll('.agent-more').length, 0),
       };
     }
 
@@ -4930,8 +4928,7 @@ describe('project-detail — agent list window', () => {
       );
       const el = await createComponent(projectId);
       let st = await rowState(el);
-      expect(st.icons('trash')).toBe(3);
-      expect(st.icons('stop-circle')).toBe(3);
+      expect(st.menus).toBe(3);
 
       sseUpdate('agent.a-1.status', {
         deletion: {
@@ -4946,8 +4943,7 @@ describe('project-detail — agent list window', () => {
       await el.updateComplete;
       st = await rowState(el);
       expect(st.badges).toEqual(['Deleting…']);
-      expect(st.icons('trash')).toBe(2);
-      expect(st.icons('stop-circle')).toBe(2);
+      expect(st.menus).toBe(2);
     });
 
     it('paged list: the lease timer watches agentWindow.items and flips the row to Delete interrupted', async () => {
@@ -5005,7 +5001,7 @@ describe('project-detail — agent list window', () => {
       }
       expect(st.badges).toEqual([]);
       expect(st.banners).toEqual(['Delete interrupted']);
-      expect(st.icons('trash')).toBe(internals(el).agentWindow.items.length);
+      expect(st.menus).toBe(internals(el).agentWindow.items.length);
     });
   });
 
@@ -5209,6 +5205,56 @@ describe('project-detail — agent list window', () => {
       expect(showToast).toHaveBeenCalledWith(START_BLOCKED_BY_DELETE_MESSAGE);
     });
 
+    it.each(['grid', 'list'] as const)(
+      'dismisses stale actions after a live phase change in %s',
+      async (view) => {
+        const projectId = 'row-change';
+        const { el, mutations } = await mountProject(
+          projectId,
+          [
+            makeAgent(0, { projectId, _capabilities: lifecycleCaps }),
+            makeAgent(1, { projectId, _capabilities: { actions: ['read'] } }),
+          ],
+          view
+        );
+        const root = el.shadowRoot!;
+        expect(root.querySelectorAll('.agent-more')).toHaveLength(1);
+        expect(root.querySelectorAll('.agent-message')).toHaveLength(1);
+        root.querySelector<HTMLButtonElement>('.agent-more')!.click();
+        await el.updateComplete;
+        expect(root.querySelector('[data-action="suspend"]')).toBeTruthy();
+        sseUpdate('agent.a-0.status', { phase: 'suspended' });
+        await vi.waitFor(() =>
+          expect(root.querySelector('.agent-play[title="Resume"]')).toBeTruthy()
+        );
+        expect(root.querySelector('.agent-menu')).toBeNull();
+        expect(mutations).toEqual([]);
+      }
+    );
+
+    it('retains recovery actions without granting deletion or messaging', async () => {
+      const projectId = 'row-recovery';
+      const { el } = await mountProject(
+        projectId,
+        [
+          makeAgent(0, {
+            projectId,
+            phase: 'error',
+            messageMode: 'none',
+            _capabilities: { actions: ['lifecycle'] },
+          }),
+        ],
+        'list'
+      );
+      const root = el.shadowRoot!;
+      expect(root.querySelector('.agent-play[title="Start"]')).toBeTruthy();
+      expect(root.querySelector('.agent-message')).toBeNull();
+      root.querySelector<HTMLButtonElement>('.agent-more')!.click();
+      await el.updateComplete;
+      expect(root.querySelector('[data-action="force-resume"]')).toBeTruthy();
+      expect(root.querySelector('[data-action="delete"]')).toBeNull();
+    });
+
     it('a persisted stopping filter is restored (review nit 6)', async () => {
       const projectId = 'p2-filter-persisted';
       localStorage.setItem(`scion-filter-project-agents-phase-${projectId}`, 'stopping');
@@ -5283,8 +5329,8 @@ describe('project-detail — agent list window', () => {
       return badge?.shadowRoot?.querySelector('.badge')?.textContent?.trim() ?? '';
     }
 
-    function icons(row: Element | null, name: string): number {
-      return row?.querySelectorAll(`sl-icon[name="${name}"]`).length ?? 0;
+    function menus(row: Element | null): number {
+      return row?.querySelectorAll('.agent-more').length ?? 0;
     }
 
     interface StateRow {
@@ -5341,8 +5387,11 @@ describe('project-detail — agent list window', () => {
         const rowsBefore = win.items.length;
         const statsBefore = { ...internals(el).agentStats };
         const requestsBefore = requests.length;
-        expect(icons(rowOf(el, id), 'trash')).toBe(1);
-        expect(icons(rowOf(el, id), 'stop-circle')).toBe(1);
+        const row = rowOf(el, id)!;
+        row.querySelector<HTMLButtonElement>('.agent-more')!.click();
+        await el.updateComplete;
+        expect(row.querySelector('[data-action="delete"]')).toBeTruthy();
+        expect(row.querySelector('[data-action="stop"]')).toBeTruthy();
 
         await (
           el as unknown as {
@@ -5355,9 +5404,8 @@ describe('project-detail — agent list window', () => {
         expect(win.items).toHaveLength(rowsBefore);
         expect(win.items.find((a) => a.id === id)?.deletion?.state).toBe('deleting');
         expect(await badgeText(rowOf(el, id))).toBe('Deleting…');
-        expect(icons(rowOf(el, id), 'trash')).toBe(0);
-        expect(icons(rowOf(el, id), 'stop-circle')).toBe(0);
-        expect(icons(rowOf(el, win.items[1].id), 'trash')).toBe(1);
+        expect(menus(rowOf(el, id))).toBe(0);
+        expect(menus(rowOf(el, win.items[1].id))).toBe(1);
         expect(win.updatesAvailable).toBe(false);
         expect(internals(el).agentStats).toEqual(statsBefore);
         await settle(el);

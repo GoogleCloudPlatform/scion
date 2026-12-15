@@ -122,7 +122,10 @@ describe('runAgentDelete', () => {
     });
     expect(out).toEqual({ kind: 'deleted', forced: false });
     expect(calls).toEqual([{ url: '/api/v1/agents/a1', method: 'DELETE' }]);
-    expect(showConfirm).toHaveBeenCalledWith('Are you sure you want to delete agent "alpha"?');
+    expect(showConfirm).toHaveBeenCalledWith('Are you sure you want to delete agent "alpha"?', {
+      confirmText: 'Delete',
+      focusCancel: true,
+    });
     expect(busy).toEqual([true, false]);
     expect(applyDeleteAccepted).not.toHaveBeenCalled();
   });

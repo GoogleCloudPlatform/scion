@@ -36,6 +36,7 @@ export interface ConfirmOptions {
   title?: string;
   /** Label for the confirm button. Default: "Confirm". */
   confirmText?: string;
+  focusCancel?: boolean;
   /** Label for the cancel button. Default: "Cancel". */
   cancelText?: string;
   /** Variant for the confirm button. Default: 'danger' (destructive actions). */
@@ -71,6 +72,7 @@ export function showConfirm(message: string, options?: ConfirmOptions): Promise<
     // Build the message content. Newlines are preserved via CSS white-space.
     const body = document.createElement('div');
     body.style.whiteSpace = 'pre-line';
+    body.style.overflowWrap = 'anywhere';
     body.textContent = message;
     dialog.appendChild(body);
 
@@ -81,6 +83,12 @@ export function showConfirm(message: string, options?: ConfirmOptions): Promise<
     cancelBtn.textContent = cancelText;
     cancelBtn.addEventListener('click', () => cleanup(false));
     dialog.appendChild(cancelBtn);
+    if (options?.focusCancel) {
+      dialog.addEventListener('sl-initial-focus', (event) => {
+        event.preventDefault();
+        cancelBtn.focus();
+      });
+    }
 
     // Confirm button
     const confirmBtn = document.createElement('sl-button');

@@ -35,9 +35,6 @@ import type {
 } from '../../shared/types.js';
 import {
   can,
-  canLifecycle,
-  canMessageAgent,
-  isTerminalAvailable,
   isAgentRunning,
   RESUME_BEST_EFFORT_CONFIRM_MESSAGE,
   lifecycleActionRequestInit,
@@ -61,7 +58,6 @@ import {
   neverSuspendBadge,
   neverSuspendBadgeStyles,
   resolveSuspendAction,
-  showSuspendAction,
 } from '../../shared/never-suspend.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { showPendingSecretsStartHint } from '../../client/pending-secrets.js';
@@ -142,13 +138,12 @@ import '../shared/view-toggle.js';
 import '../shared/agent-tree-view.js';
 import type { ScionAgentTreeView } from '../shared/agent-tree-view.js';
 import { GraphPaletteController } from '../shared/palette/graph-palette-controller.js';
-import '../shared/quick-message-dialog.js';
-import { getDenialMessage, MESSAGE_MODE_DISPLAY } from '../../shared/message-mode.js';
+import { MESSAGE_MODE_DISPLAY } from '../../shared/message-mode.js';
 import type { DeletionInfo } from '../../shared/types.js';
 import { showToast } from '../../utils/toast.js';
 import { stopAllNotices, type StopAllResult } from '../../utils/stop-all.js';
 import { showConfirm } from '../shared/confirm-dialog.js';
-import { terminalHref } from '../../client/open-terminal.js';
+import { AgentListControls, agentListStyles } from '../shared/agent-list-controls.js';
 import { formatRelative } from '../../utils/time.js';
 
 /** The fit value of the global page's sorted first request: the largest set loaded in one request. */
@@ -308,15 +303,6 @@ export class ScionPageAgents extends LitElement {
 
   private visibleColumnsLoaded = false;
 
-  @state()
-  private quickMessageAgentId = '';
-
-  @state()
-  private quickMessageAgentName = '';
-
-  @state()
-  private quickMessageOpen = false;
-
   /**
    * Whether an agents load (a fit request or a drain) is in flight.
    * Ref-counted, so an older load finishing cannot clear it while a newer
@@ -364,7 +350,13 @@ export class ScionPageAgents extends LitElement {
   /** Only the latest `loadAgents` call clears `loading` or sets `error`. */
   private loadAgentsSeq = 0;
 
+  private readonly controls: AgentListControls = new AgentListControls(
+    this,
+    (id, action, event) => void this.handleAgentAction(id, action, event)
+  );
+
   static override styles = [
+    agentListStyles,
     listPageStyles,
     neverSuspendBadgeStyles,
     css`
@@ -510,8 +502,6 @@ export class ScionPageAgents extends LitElement {
       }
 
       .agent-actions {
-        display: flex;
-        gap: 0.5rem;
         margin-top: 1rem;
         padding-top: 1rem;
         border-top: 1px solid var(--scion-border, #e2e8f0);
@@ -540,41 +530,7 @@ export class ScionPageAgents extends LitElement {
       }
 
       /* Table-specific: inline action buttons */
-      .table-actions {
-        display: flex;
-        gap: 0.375rem;
-        justify-content: flex-end;
-      }
 
-      /* Color-coded hover effects for action buttons (skip disabled) */
-      .action-btn-danger:not([disabled])::part(base):hover {
-        background: var(--scion-action-hover-danger-bg, rgba(239, 68, 68, 0.1));
-        border-color: var(--scion-danger-400, #f87171);
-        color: var(--scion-danger-600, #dc2626);
-      }
-
-      .action-btn-warning:not([disabled])::part(base):hover {
-        background: var(--scion-action-hover-warning-bg, rgba(245, 158, 11, 0.1));
-        border-color: var(--scion-warning-400, #fbbf24);
-        color: var(--scion-warning-600, #d97706);
-      }
-
-      .action-btn-success:not([disabled])::part(base):hover {
-        background: var(--scion-action-hover-success-bg, rgba(34, 197, 94, 0.1));
-        border-color: var(--scion-success-400, #4ade80);
-        color: var(--scion-success-600, #16a34a);
-      }
-
-      .action-btn-primary:not([disabled])::part(base):hover {
-        background: var(--scion-action-hover-primary-bg, rgba(59, 130, 246, 0.1));
-        border-color: var(--scion-primary-400, #60a5fa);
-        color: var(--scion-primary-600, #2563eb);
-      }
-
-      /* On a narrow phone the buttons wrap onto a second row rather than
-         run past the screen edge. overflow: hidden only clips the active
-         button's background to the rounded corners; the buttons wrap, so
-         none is cut off. */
       .scope-toggle {
         display: inline-flex;
         flex-wrap: wrap;
@@ -1679,6 +1635,9 @@ export class ScionPageAgents extends LitElement {
             storageKey="scion-view-agents"
             @view-change=${this.onViewChange}
           ></scion-view-toggle>
+          ${this.viewMode !== 'graph'
+            ? this.controls.renderOptions(this.viewMode === 'list')
+            : nothing}
           ${can(this.scopeCapabilities, 'stop_all') && this.hasRunningAgents()
             ? html`
                 <sl-button
@@ -1709,15 +1668,7 @@ export class ScionPageAgents extends LitElement {
 
       ${this.renderFilterBar()}
       ${this.loading ? this.renderLoading() : this.error ? this.renderError() : this.renderAgents()}
-
-      <scion-quick-message-dialog
-        agentId=${this.quickMessageAgentId}
-        agentName=${this.quickMessageAgentName}
-        ?open=${this.quickMessageOpen}
-        @sl-request-close=${() => {
-          this.quickMessageOpen = false;
-        }}
-      ></scion-quick-message-dialog>
+      ${this.controls.renderDialog()}
     `;
   }
 
@@ -1746,6 +1697,9 @@ export class ScionPageAgents extends LitElement {
   }
 
   private renderFilterBar() {
+    const waiting =
+      getActiveSingleKeyValue(this.filterQueryText, 'activity', AGENTS_FILTER_SCHEMA) ===
+      'waiting_for_input';
     const activePhase = getActiveSingleKeyValue(
       this.filterQueryText,
       'phase',
@@ -1791,6 +1745,17 @@ export class ScionPageAgents extends LitElement {
             @click=${() => onPhaseClick('error')}
           >
             Error
+          </button>
+        </div>
+        <div class="scope-toggle">
+          <button
+            type="button"
+            aria-pressed=${String(waiting)}
+            class=${waiting ? 'active' : ''}
+            title="Filter agents waiting for input from a user or parent agent"
+            @click=${() => this.setChipInQuery('activity', waiting ? '' : 'waiting_for_input')}
+          >
+            Waiting
           </button>
         </div>
         <scion-filter-box
@@ -2160,185 +2125,6 @@ export class ScionPageAgents extends LitElement {
     `;
   }
 
-  private renderActionButtons(agent: Agent) {
-    const isLoading = this.actionLoading[agent.id] || false;
-    // While the hub is deleting, hide every lifecycle action and Delete.
-    const deleting = this.deletionLease.isDeleting(agent);
-    const lifecycleOk = canLifecycle(agent._capabilities) && !deleting;
-
-    return html`
-      ${agent.messageMode === 'none'
-        ? nothing
-        : agent._messageability?.canMessage === false
-          ? html`
-              <sl-tooltip content="${getDenialMessage(agent._messageability.reason, agent.name)}">
-                <span style="display: inline-flex">
-                  <sl-button
-                    class="action-btn-primary"
-                    variant="default"
-                    size="small"
-                    outline
-                    disabled
-                    aria-label="Message"
-                  >
-                    <sl-icon slot="prefix" name="chat-dots"></sl-icon>
-                  </sl-button>
-                </span>
-              </sl-tooltip>
-            `
-          : canMessageAgent(agent._capabilities)
-            ? html`
-                <sl-tooltip content="Message">
-                  <span style="display: inline-flex">
-                    <sl-button
-                      class="action-btn-primary"
-                      variant="default"
-                      size="small"
-                      outline
-                      @click=${() => {
-                        this.quickMessageAgentId = agent.id;
-                        this.quickMessageAgentName = agent.name;
-                        this.quickMessageOpen = true;
-                      }}
-                      aria-label="Message"
-                    >
-                      <sl-icon slot="prefix" name="chat-dots"></sl-icon>
-                    </sl-button>
-                  </span>
-                </sl-tooltip>
-              `
-            : nothing}
-      ${can(agent._capabilities, 'attach')
-        ? html`
-            <sl-tooltip content="Terminal">
-              <span style="display: inline-flex">
-                <sl-button
-                  class="action-btn-primary"
-                  variant="primary"
-                  size="small"
-                  href=${terminalHref(agent.id)}
-                  ?disabled=${!isTerminalAvailable(agent)}
-                  aria-label="Terminal"
-                >
-                  <sl-icon slot="prefix" name="terminal"></sl-icon>
-                </sl-button>
-              </span>
-            </sl-tooltip>
-          `
-        : nothing}
-      ${isAgentRunning(agent)
-        ? lifecycleOk
-          ? html`
-              ${showSuspendAction(agent)
-                ? html`
-                    <sl-tooltip
-                      content=${isNeverSuspendActive(agent) ? 'Force suspend' : 'Suspend'}
-                    >
-                      <sl-button
-                        class="action-btn-warning"
-                        variant="warning"
-                        size="small"
-                        outline
-                        ?loading=${isLoading}
-                        ?disabled=${isLoading}
-                        @click=${() => this.handleAgentAction(agent.id, 'suspend')}
-                        aria-label=${isNeverSuspendActive(agent) ? 'Force suspend' : 'Suspend'}
-                      >
-                        <sl-icon slot="prefix" name="pause-circle"></sl-icon>
-                      </sl-button>
-                    </sl-tooltip>
-                  `
-                : nothing}
-              <sl-tooltip content="Stop">
-                <sl-button
-                  class="action-btn-danger"
-                  variant="danger"
-                  size="small"
-                  outline
-                  ?loading=${isLoading}
-                  ?disabled=${isLoading}
-                  @click=${() => this.handleAgentAction(agent.id, 'stop')}
-                  aria-label="Stop"
-                >
-                  <sl-icon slot="prefix" name="stop-circle"></sl-icon>
-                </sl-button>
-              </sl-tooltip>
-            `
-          : nothing
-        : agent.phase === 'suspended'
-          ? lifecycleOk
-            ? html`
-                <sl-tooltip content="Resume">
-                  <sl-button
-                    class="action-btn-success"
-                    variant="success"
-                    size="small"
-                    outline
-                    ?loading=${isLoading}
-                    ?disabled=${isLoading}
-                    @click=${() => this.handleAgentAction(agent.id, 'resume')}
-                    aria-label="Resume"
-                  >
-                    <sl-icon slot="prefix" name="play-circle"></sl-icon>
-                  </sl-button>
-                </sl-tooltip>
-              `
-            : nothing
-          : lifecycleOk
-            ? html`
-                ${agent.phase === 'error'
-                  ? html`
-                      <sl-tooltip content="Resume (best effort)">
-                        <sl-button
-                          size="small"
-                          outline
-                          ?loading=${isLoading}
-                          ?disabled=${isLoading}
-                          @click=${() => this.handleAgentAction(agent.id, 'force-resume')}
-                          aria-label="Resume (best effort)"
-                        >
-                          <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
-                        </sl-button>
-                      </sl-tooltip>
-                    `
-                  : nothing}
-                <sl-tooltip content="Start">
-                  <sl-button
-                    class="action-btn-success"
-                    variant="success"
-                    size="small"
-                    outline
-                    ?loading=${isLoading}
-                    ?disabled=${isLoading}
-                    @click=${() => this.handleAgentAction(agent.id, 'start')}
-                    aria-label="Start"
-                  >
-                    <sl-icon slot="prefix" name="play-circle"></sl-icon>
-                  </sl-button>
-                </sl-tooltip>
-              `
-            : nothing}
-      ${can(agent._capabilities, 'delete') && !deleting
-        ? html`
-            <sl-tooltip content="Delete">
-              <sl-button
-                class="action-btn-danger"
-                variant="default"
-                size="small"
-                outline
-                ?loading=${isLoading}
-                ?disabled=${isLoading}
-                @click=${(e: MouseEvent) => this.handleAgentAction(agent.id, 'delete', e)}
-                aria-label="Delete"
-              >
-                <sl-icon slot="prefix" name="trash"></sl-icon>
-              </sl-button>
-            </sl-tooltip>
-          `
-        : nothing}
-    `;
-  }
-
   /**
    * The badge shows only a live delete; a failed one (abandoned included)
    * shows the failure banner instead (ptone/scion#2483 phase 2).
@@ -2448,7 +2234,13 @@ export class ScionPageAgents extends LitElement {
             </div>`
           : ''}
 
-        <div class="agent-actions">${this.renderActionButtons(agent)}</div>
+        <div class="agent-actions ${this.controls.actionClass}">
+          ${this.controls.renderActions(
+            agent,
+            !!this.actionLoading[agent.id],
+            this.deletionLease.isDeleting(agent)
+          )}
+        </div>
       </div>
     `;
   }
@@ -2462,7 +2254,7 @@ export class ScionPageAgents extends LitElement {
       ? AGENT_COLUMNS.filter((col) => this.visibleColumns.has(col.id))
       : AGENT_COLUMNS;
     return html`
-      <div class="resource-table-container">
+      <div class="resource-table-container ${this.controls.tableClass}">
         <table>
           <thead>
             <tr>
@@ -2622,7 +2414,7 @@ export class ScionPageAgents extends LitElement {
         `;
       case 'project':
         return html`
-          <td>
+          <td class="agent-project">
             ${agent.project
               ? html`<a href="/projects/${agent.projectId}" class="project-link"
                   >${agent.project}</a
@@ -2631,7 +2423,7 @@ export class ScionPageAgents extends LitElement {
           </td>
         `;
       case 'template':
-        return html`<td class="hide-mobile">${agent.template}</td>`;
+        return html`<td class="hide-mobile" data-label="Template">${agent.template}</td>`;
       case 'status':
         return html`
           <td>
@@ -2645,13 +2437,13 @@ export class ScionPageAgents extends LitElement {
         `;
       case 'traits':
         return html`
-          <td class="hide-mobile" data-testid="traits-cell">
+          <td class="hide-mobile" data-label="Traits" data-testid="traits-cell">
             ${this.renderTraitsCell(agent, neverSuspendOn)}
           </td>
         `;
       case 'updated':
         return html`
-          <td class="hide-mobile">
+          <td class="hide-mobile" data-label="Updated">
             ${(agent.lastActivityEvent && !agent.lastActivityEvent.startsWith('0001')) ||
             agent.updated
               ? this.formatRelativeTime(
@@ -2669,14 +2461,20 @@ export class ScionPageAgents extends LitElement {
         `;
       case 'task':
         return html`
-          <td class="hide-mobile">
+          <td class="agent-task-column" ?data-empty=${!agent.taskSummary}>
             <span class="task-cell">${agent.taskSummary || '\u2014'}</span>
           </td>
         `;
       case 'actions':
         return html`
           <td class="actions-cell">
-            <span class="table-actions"> ${this.renderActionButtons(agent)} </span>
+            <span class="table-actions ${this.controls.actionClass}">
+              ${this.controls.renderActions(
+                agent,
+                !!this.actionLoading[agent.id],
+                this.deletionLease.isDeleting(agent)
+              )}
+            </span>
           </td>
         `;
     }

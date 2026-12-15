@@ -699,10 +699,12 @@ describe('Never-suspend project detail (scion-page-project-detail)', () => {
     document.body.appendChild(el);
 
     await vi.waitFor(() => {
-      expect(el.shadowRoot?.querySelector('[data-testid="agent-row-suspend"]')).not.toBeNull();
+      expect(el.shadowRoot?.querySelector('.agent-more')).not.toBeNull();
     });
 
-    (el.shadowRoot!.querySelector('[data-testid="agent-row-suspend"]') as HTMLElement).click();
+    (el.shadowRoot!.querySelector('.agent-more') as HTMLButtonElement).click();
+    await el.updateComplete;
+    (el.shadowRoot!.querySelector('[data-action="suspend"]') as HTMLButtonElement).click();
 
     await vi.waitFor(() => {
       expect(confirmMock).toHaveBeenCalledTimes(1);

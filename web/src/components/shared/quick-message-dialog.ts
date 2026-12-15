@@ -95,6 +95,9 @@ export class ScionQuickMessageDialog extends LitElement {
         margin-inline-start: auto;
       }
 
+      sl-dialog::part(title) {
+        overflow-wrap: anywhere;
+      }
       .open-dm sl-icon {
         font-size: 1rem;
       }
@@ -189,7 +192,7 @@ export class ScionQuickMessageDialog extends LitElement {
         return;
       }
 
-      // Success — close dialog
+      this.dispatchEvent(new CustomEvent('message-sent'));
       this.close();
     } catch (err) {
       this.sendError = err instanceof Error ? err.message : 'Failed to send message';

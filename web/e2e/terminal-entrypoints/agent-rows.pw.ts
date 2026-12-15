@@ -1,0 +1,102 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { test, expect } from '@playwright/test';
+import { agentA, agentB, defaultAgents, projectId, setup } from './fixtures.js';
+
+for (const path of ['/agents', '/projects/' + projectId]) {
+  test('agent actions on ' + path, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript(() => {
+      localStorage.setItem('scion-view-agents', 'list');
+      localStorage.setItem('scion-view-project-agents', 'list');
+    });
+    const agents = [
+      { ...defaultAgents[agentA], activity: 'waiting_for_input' },
+      { ...defaultAgents[agentB], phase: 'suspended', name: 'beta'.repeat(16) },
+    ].map((a) => ({ ...a, _capabilities: { actions: ['attach', 'lifecycle', 'delete'] } }));
+    await setup(page, { agents: Object.fromEntries(agents.map((a) => [a.id, a])) });
+    const requests: string[] = [];
+    await page.route('**/api/v1/agents/*/message', (route) => {
+      requests.push(route.request().url());
+      return route.fulfill({ json: {} });
+    });
+    await page.goto(path, { waitUntil: 'domcontentloaded' });
+    const more = page.locator('.agent-more[data-agent-id="' + agentA + '"]');
+    await expect(page.locator('.agent-play[title="Resume"]')).toHaveCount(1);
+    await more.scrollIntoViewIfNeeded();
+    await more.click();
+    const menu = page.locator('.agent-menu');
+    await expect(menu.locator('[data-action="suspend"]')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(menu.locator('[data-action="stop"]')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(more).toBeFocused();
+    await more.click();
+    await page.evaluate(() => window.dispatchEvent(new Event('scroll')));
+    await expect(menu).toHaveCount(0);
+    await more.click();
+    await menu.locator('[data-action="delete"]').click();
+    const cancel = page.locator('body > sl-dialog sl-button').first();
+    await expect(cancel.locator('button')).toBeFocused();
+    await cancel.click();
+    await expect(page.locator('body > sl-dialog')).toHaveCount(0);
+    const msg = page.getByRole('button', { name: 'Message alpha-agent', exact: true });
+    await msg.click();
+    const input = page.locator('scion-quick-message-dialog textarea');
+    await input.focus();
+    await page.keyboard.press('Escape');
+    await expect(msg).toBeFocused();
+    await msg.click();
+    await input.fill('checking in');
+    await input.press('Enter');
+    await expect(msg).toBeFocused();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain(agentA);
+    await page.getByRole('button', { name: 'Waiting', exact: true }).click();
+    await expect(
+      page.locator('button[aria-pressed="true"]').filter({ hasText: 'Waiting' })
+    ).toHaveCount(1);
+    await page.getByRole('button', { name: 'Waiting', exact: true }).click();
+    await page.locator('.agent-options sl-button').click();
+    const colors = page.locator('.agent-options [value="colors"]');
+    const compact = page.locator('.agent-options [value="compact"]');
+    await colors.click();
+    await expect(page.locator('.row-tools.colored')).toHaveCount(0);
+    await compact.click();
+    await expect(page.locator('.agent-list.compact')).toHaveCount(0);
+    await colors.click();
+    await compact.click();
+    await page.keyboard.press('Escape');
+    for (const width of [1280, 1024, 900, 760, 390, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      await more.scrollIntoViewIfNeeded();
+      await expect
+        .poll(() => page.locator('.agent-list').evaluate((e) => e.scrollWidth - e.clientWidth))
+        .toBeLessThanOrEqual(1);
+      await expect
+        .poll(() =>
+          page
+            .locator('.filter-bar .scope-toggle')
+            .first()
+            .evaluate((e) => e.scrollWidth - e.clientWidth)
+        )
+        .toBeLessThanOrEqual(1);
+    }
+    expect(errors).toEqual([]);
+  });
+}
