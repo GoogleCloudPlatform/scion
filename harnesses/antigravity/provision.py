@@ -702,6 +702,8 @@ def _generate_hooks_json(home: str) -> None:
         home_stat = os.stat(home)
         target_uid, target_gid = home_stat.st_uid, home_stat.st_gid
         if target_uid != 0:
+            gemini_dir = os.path.dirname(config_dir)
+            os.lchown(gemini_dir, target_uid, target_gid)
             os.lchown(config_dir, target_uid, target_gid)
             os.lchown(hooks_path, target_uid, target_gid)
     except (OSError, PermissionError) as exc:

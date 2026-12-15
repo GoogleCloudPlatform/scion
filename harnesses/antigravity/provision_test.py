@@ -2280,6 +2280,32 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
             ).stdout
             self.assertEqual(status, "")
 
+    def test_generate_hooks_json_lchowns_gemini_dir_config_dir_and_hooks_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_stat = unittest.mock.Mock(st_uid=1000, st_gid=1001)
+            real_stat = os.stat
+
+            def stat_side_effect(path: Any, *args: Any, **kwargs: Any) -> Any:
+                if path == tmp:
+                    return fake_stat
+                return real_stat(path, *args, **kwargs)
+
+            with unittest.mock.patch("os.stat", side_effect=stat_side_effect), \
+                    unittest.mock.patch("os.lchown") as mock_lchown:
+                provision._generate_hooks_json(tmp)
+
+            gemini_dir = os.path.join(tmp, ".gemini")
+            config_dir = os.path.join(gemini_dir, "config")
+            hooks_path = os.path.join(config_dir, "hooks.json")
+            self.assertEqual(
+                mock_lchown.call_args_list,
+                [
+                    unittest.mock.call(gemini_dir, 1000, 1001),
+                    unittest.mock.call(config_dir, 1000, 1001),
+                    unittest.mock.call(hooks_path, 1000, 1001),
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
