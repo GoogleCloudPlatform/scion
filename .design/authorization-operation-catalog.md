@@ -194,7 +194,7 @@
 - [project.jira.bindings.write](#projectjirabindingswrite) — Bind or unbind a Jira Cloud project on a Scion project with access proof (project.update or hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
 - [project.jira.verify](#projectjiraverify) — Re-prove a Scion project's Jira project bindings with its assigned Atlassian service account (project.update or hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
 - [project.members.assignableroles](#projectmembersassignableroles) — List the roles the caller may assign in a project
-- [project.triggersources.github.read](#projecttriggersourcesgithubread) — Read a project's GitHub trigger source settings, readiness, and repository routing status
+- [project.triggersources.github.read](#projecttriggersourcesgithubread) — Read a project's GitHub trigger source settings, readiness, and repository routing status (redacted routing for non-user identities)
 - [project.triggersources.github.update](#projecttriggersourcesgithubupdate) — Update a project's GitHub trigger source unmatched-command reply settings
 - [project.triggersources.jira.read](#projecttriggersourcesjiraread) — Read a project's Jira trigger source settings (triggers_enabled and link presence); requires hub.jira_triggers, hub.jira_integration, and hub.triggers; refuses agent identities
 - [project.triggersources.jira.update](#projecttriggersourcesjiraupdate) — Toggle triggers_enabled on a project's Jira link; requires hub.jira_triggers, hub.jira_integration, and hub.triggers; refuses agent identities
@@ -7944,7 +7944,7 @@
 
 **Domain:** project
 
-**Description:** Read a project's GitHub trigger source settings, readiness, and repository routing status
+**Description:** Read a project's GitHub trigger source settings, readiness, and repository routing status (redacted routing for non-user identities)
 
 ### Entry Points
 
@@ -7952,9 +7952,9 @@
 |------|--------|---------|
 | http_route | GET | `/api/v1/projects/{id}/trigger-sources/github` |
 
-**Principals:** `user`
+**Principals:** `user`, `agent`
 
-**Credentials:** `session_jwt`, `scoped_uat`
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
@@ -7969,6 +7969,7 @@
 ### Tests
 
 - `pkg/hub:TestProjectGitHubTriggerSettings_ScopedTokens`
+- `pkg/hub:TestProjectGitHubTriggerSettings_AgentJWT`
 
 ---
 
