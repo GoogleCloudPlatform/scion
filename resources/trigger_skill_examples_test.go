@@ -110,24 +110,36 @@ func TestScionTriggersSkill_ExamplesValidateAgainstHubValidators(t *testing.T) {
 	celCount, s1Count := 0, 0
 	for i, loc := range whereIndices {
 		arg := content[loc[2]:loc[3]]
+		cmdStart := strings.LastIndex(content[:loc[0]], "scion trigger ")
+		if cmdStart < 0 {
+			cmdStart = strings.LastIndex(content[:loc[0]], "```")
+			if cmdStart < 0 {
+				cmdStart = 0
+			}
+		}
+		cmdPrefix := content[cmdStart:loc[0]]
+		isLifecycleCmd := strings.Contains(cmdPrefix, "--lifecycle")
+
 		if strings.HasPrefix(arg, "system_one:") {
 			s1Count++
-			// Select the chat content environment when the enclosing bash command uses --chat.
-			blockStart := strings.LastIndex(content[:loc[0]], "```")
-			if blockStart < 0 {
-				blockStart = 0
-			}
+			// Select the chat or agent_lifecycle content environment when the enclosing bash command uses --chat or --lifecycle.
 			s1Env := trigger.SystemOneContentEnv()
-			if strings.Contains(content[blockStart:loc[0]], "--chat ") {
+			if strings.Contains(cmdPrefix, "--chat ") {
 				s1Env = trigger.SystemOneChatContentEnv()
+			} else if isLifecycleCmd {
+				s1Env = trigger.SystemOneAgentContentEnv()
 			}
 			validateTriggerSystemOneEnvelopeInEnv(t, "SKILL.md --where system_one #"+string(rune('1'+i)), []byte(strings.TrimPrefix(arg, "system_one:")), s1Env)
 			continue
 		}
 		celCount++
 		expr := strings.TrimPrefix(arg, "cel:")
-		if err := rules.CompileMatch(ctx, triggerrule.Rule{Dialect: "cel", Expr: expr}); err != nil {
-			t.Fatalf("SKILL.md --where CEL #%d (%q) failed to compile: %v", i+1, expr, err)
+		var compileOpts []triggerrule.CompileOption
+		if isLifecycleCmd {
+			compileOpts = append(compileOpts, triggerrule.WithCompileSourceKind(triggerrule.SourceKindAgentLifecycle))
+		}
+		if err := rules.CompileMatch(ctx, triggerrule.Rule{Dialect: "cel", Expr: expr}, compileOpts...); err != nil {
+			t.Fatalf("SKILL.md --where CEL #%d (%q) failed to compile (lifecycle=%v): %v", i+1, expr, isLifecycleCmd, err)
 		}
 	}
 	if celCount < 1 || s1Count < 1 {
