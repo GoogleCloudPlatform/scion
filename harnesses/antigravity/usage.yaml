@@ -1,14 +1,13 @@
 # Live Track 1 usage metering capability for antigravity.
-# PostInvocation hooks report calls without error/failed-attempt status (dialect.yaml
-# maps no PostInvocation error field); sciontool's read-only SQLite protobuf tailer
-# decodes ~/.gemini/antigravity-cli/conversations/*.db for tokens (input, output
-# inclusive of reasoning, cache_read, cache_write, reasoning).
-# Verified against agy 1.5.18, 1.5.20, and 1.5.31; unknown versions or malformed rows degrade to calls-only
-# with schema_drift_detected=true.
+# Native OTLP/HTTP protobuf logs (antigravity.gen_ai.usage); input is exclusive
+# of cache_read, output is inclusive of thinking_output_tokens (reasoning), and
+# terminal failed invocations emit ERROR records (counts_failed_calls: true).
+# Verified against agy 1.5.31. Offline Track 2 broker crash harvest remains on
+# agydecode (SQLite, verified against agy 1.5.18, 1.5.20, and 1.5.31).
 schema_version: 1
 usage:
   live:
-    source: sqlite_native
+    source: native
     token_types:
       - input
       - output
@@ -16,4 +15,4 @@ usage:
       - cache_write
       - reasoning
     not_applicable_token_types: []
-    counts_failed_calls: false
+    counts_failed_calls: true

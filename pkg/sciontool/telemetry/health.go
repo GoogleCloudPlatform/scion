@@ -159,6 +159,7 @@ var usageCapabilityTable = map[string]struct {
 		[]string{"calls", "input", "output", "cache_read", "reasoning"}, telemetrycontract.UsageGranularityRequest,
 	},
 	"native/copilot":            {[]string{"calls", "input", "output", "cache_read", "cache_write"}, telemetrycontract.UsageGranularityInterval},
+	"native/antigravity":        {[]string{"calls", "input", "output", "cache_read", "cache_write", "reasoning"}, telemetrycontract.UsageGranularityRequest},
 	"hooks/antigravity":         {[]string{"calls"}, telemetrycontract.UsageGranularityInvocation},
 	"sqlite_native/antigravity": {[]string{"calls", "input", "output", "cache_read", "cache_write", "reasoning"}, telemetrycontract.UsageGranularityRequest},
 }

@@ -733,6 +733,136 @@ func (grokBuildUsageRule) MatchLog(_, eventName string, record *logspb.LogRecord
 	return increment, true, malformed
 }
 
+// antigravityUsageEventName is Antigravity's per-invocation native OTLP log
+// event (scope "antigravity.language_server", carried in event.name and body).
+// Verified against live captures of agy 1.5.31 exporting uncompressed
+// application/x-protobuf over OTLP/HTTP to a local receiver (see
+// loadAntigravityUsageFixture in usage_antigravity_test.go).
+//
+// Like codex, gemini-cli, and grok-build, this rule does not gate on
+// instrumentation scope: it is filtered to SCION_HARNESS=antigravity at
+// construction and "antigravity.gen_ai.usage" is namespaced. Sibling events
+// (antigravity.step.completed, antigravity.hook, antigravity.tool.execution,
+// antigravity.execution.completed) are deliberately not matched.
+//
+// Per-invocation granularity: each settled model invocation emits one
+// antigravity.gen_ai.usage record. Internal retries that recover emit one INFO
+// record with antigravity.retries > 0 and the recovered tokens; terminal
+// failures emit one ERROR record with error.type (e.g. "generator_error") and
+// antigravity.retry_reason, and zero tokens.
+//
+// Token mapping (verified against agy 1.5.31):
+//   - input = gen_ai.usage.input_tokens (already exclusive of cache_read)
+//   - output = gen_ai.usage.output_tokens (already inclusive of thinking_output_tokens)
+//   - cache_read = gen_ai.usage.cache_read.input_tokens
+//   - cache_write = gen_ai.usage.cache_creation.input_tokens
+//   - reasoning = antigravity.usage.thinking_output_tokens (informational subset of output)
+//
+// Model resolution: prefer gen_ai.response.model (concrete model ID on
+// success), falling back verbatim to gen_ai.request.model (e.g. internal
+// MODEL_PLACEHOLDER_* enum on error when no response arrived).
+const antigravityUsageEventName = "antigravity.gen_ai.usage"
+
+// AntigravityVerifiedVersions lists the Antigravity (`agy`) CLI versions whose
+// native OTLP log schema and token semantics have been verified against live
+// captures and pinned by testdata/usage/antigravity-*.pb.json fixtures.
+//
+// See docs-site/src/content/docs/contributing/harness-cli-version-bump.md for
+// the bump and re-verification process.
+var AntigravityVerifiedVersions = []string{
+	"1.5.31",
+}
+
+// matchAntigravityVerifiedVersion extracts the version token from raw (using
+// the same strict token extraction as matchGrokBuildVerifiedVersion) and
+// reports whether it matches an entry in AntigravityVerifiedVersions exactly.
+// Empty or unparseable inputs return ("", false).
+func matchAntigravityVerifiedVersion(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	m := grokVersionTokenRe.FindStringSubmatch(s)
+	if len(m) != 2 {
+		return "", false
+	}
+	return m[1], slices.Contains(AntigravityVerifiedVersions, m[1])
+}
+
+func isAntigravityError(record *logspb.LogRecord) bool {
+	if record == nil {
+		return false
+	}
+	if record.GetSeverityNumber() >= logspb.SeverityNumber_SEVERITY_NUMBER_ERROR {
+		return true
+	}
+	return strings.TrimSpace(logAttrString(record.Attributes, "error.type")) != ""
+}
+
+func antigravityModel(attrs []*commonpb.KeyValue) string {
+	if m := logAttrString(attrs, "gen_ai.response.model"); m != "" {
+		return m
+	}
+	return logAttrString(attrs, "gen_ai.request.model")
+}
+
+type antigravityUsageRule struct{}
+
+func (antigravityUsageRule) Harness() string { return "antigravity" }
+
+func (antigravityUsageRule) MatchLog(_, eventName string, record *logspb.LogRecord) (usageIncrement, bool, error) {
+	if record == nil || eventName != antigravityUsageEventName {
+		return usageIncrement{}, false, nil
+	}
+	model := antigravityModel(record.Attributes)
+	if isAntigravityError(record) {
+		return usageIncrement{
+			Model:  model,
+			Status: telemetrycontract.StatusError,
+			Calls:  1,
+		}, true, nil
+	}
+
+	input, inputErr := logAttrInt(record.Attributes, "gen_ai.usage.input_tokens")
+	output, outputErr := logAttrInt(record.Attributes, "gen_ai.usage.output_tokens")
+	cacheRead, cacheReadErr := logAttrInt(record.Attributes, "gen_ai.usage.cache_read.input_tokens")
+	cacheWrite, cacheWriteErr := logAttrInt(record.Attributes, "gen_ai.usage.cache_creation.input_tokens")
+	reasoning, reasoningErr := logAttrInt(record.Attributes, "antigravity.usage.thinking_output_tokens")
+
+	var malformed error
+	for _, err := range []error{inputErr, outputErr, cacheReadErr, cacheWriteErr, reasoningErr} {
+		if err != nil && malformed == nil {
+			malformed = fmt.Errorf("antigravity.gen_ai.usage: %w", err)
+		}
+	}
+
+	increment := usageIncrement{
+		Model:  model,
+		Status: telemetrycontract.StatusSuccess,
+		Calls:  1,
+	}
+	if malformed == nil {
+		tokens := make(map[string]int64, 5)
+		if input > 0 {
+			tokens[telemetrycontract.TokenTypeInput] = input
+		}
+		if output > 0 {
+			tokens[telemetrycontract.TokenTypeOutput] = output
+		}
+		if cacheRead > 0 {
+			tokens[telemetrycontract.TokenTypeCacheRead] = cacheRead
+		}
+		if cacheWrite > 0 {
+			tokens[telemetrycontract.TokenTypeCacheWrite] = cacheWrite
+		}
+		if reasoning > 0 {
+			tokens[telemetrycontract.TokenTypeReasoning] = reasoning
+		}
+		increment.Tokens = tokens
+	}
+	return increment, true, malformed
+}
+
 // usageRuleFactories lists a constructor for every rule this build knows
 // about. rulesForHarness calls each factory fresh and filters to the active
 // harness, so an unrelated harness (or none) gets an empty, no-op deriver.
@@ -747,6 +877,7 @@ var usageRuleFactories = []func() usageRule{
 	func() usageRule { return geminiCLIUsageRule{} },
 	func() usageRule { return newCopilotUsageRule() },
 	func() usageRule { return grokBuildUsageRule{} },
+	func() usageRule { return antigravityUsageRule{} },
 }
 
 func rulesForHarness(harness string) []usageRule {
@@ -1136,6 +1267,26 @@ func (d *UsageDeriver) warnIfUnverifiedGrokVersion(rawVersion string) {
 	})
 }
 
+// warnIfUnverifiedAntigravityVersion logs a one-time operator warning when a
+// recognized antigravity OTLP record reports a parseable CLI version outside
+// AntigravityVerifiedVersions. Empty or unparseable versions are ignored
+// silently so missing metadata never produces false-positive warnings or burns
+// the sync.Once guard.
+func (d *UsageDeriver) warnIfUnverifiedAntigravityVersion(rawVersion string) {
+	ver, ok := matchAntigravityVerifiedVersion(rawVersion)
+	if ver == "" || ok {
+		return
+	}
+	d.unverifiedVersionWarnOnce.Do(func() {
+		slog.Warn(
+			"antigravity CLI version differs from verified usage-decoding versions; usage reporting may silently degrade or miscount tokens — see docs-site/src/content/docs/contributing/harness-cli-version-bump.md",
+			"harness", "antigravity",
+			"installed_version", ver,
+			"verified_versions", strings.Join(AntigravityVerifiedVersions, ","),
+		)
+	})
+}
+
 // observeRecord is observe with the record's resource attributes, which
 // the analytics event reads the harness version from.
 func (d *UsageDeriver) observeRecord(ctx context.Context, scopeName string, resourceAttrs []*commonpb.KeyValue, record *logspb.LogRecord) bool {
@@ -1152,8 +1303,11 @@ func (d *UsageDeriver) observeRecord(ctx context.Context, scopeName string, reso
 		d.logRecognized.Add(1)
 		if v := harnessVersionFromAttrs(record.GetAttributes(), resourceAttrs); v != "" {
 			d.lastHarnessVersion.Store(v)
-			if rule.Harness() == "grok-build" {
+			switch rule.Harness() {
+			case "grok-build":
 				d.warnIfUnverifiedGrokVersion(v)
+			case "antigravity":
+				d.warnIfUnverifiedAntigravityVersion(v)
 			}
 		}
 		if err != nil {

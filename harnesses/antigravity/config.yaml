@@ -75,8 +75,8 @@ capabilities:
     max_model_calls: { support: "yes" }
     max_duration: { support: "yes" }
   telemetry:
-    enabled: { support: "no", reason: "AGY has no native OTEL integration" }
-    native_emitter: { support: "no" }
+    enabled: { support: "yes" }
+    native_emitter: { support: "yes" }
   prompts:
     system_prompt: { support: "partial", reason: "System prompt is downgraded to GEMINI.md preamble" }
     agent_instructions: { support: "yes" }

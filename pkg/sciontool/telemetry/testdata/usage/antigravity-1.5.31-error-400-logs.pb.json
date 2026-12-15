@@ -1,0 +1,689 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "antigravity.ide.name",
+            "value": {
+              "stringValue": "antigravity"
+            }
+          },
+          {
+            "key": "antigravity.surface",
+            "value": {
+              "stringValue": "cli"
+            }
+          },
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "antigravity"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "1.5.31"
+            }
+          }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": {
+            "name": "antigravity.language_server",
+            "version": "1.5.31"
+          },
+          "logRecords": [
+            {
+              "timeUnixNano": "1797365460543466706",
+              "observedTimeUnixNano": "1797365460543489324",
+              "severityNumber": "SEVERITY_NUMBER_INFO",
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "antigravity.step.completed"
+              },
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "antigravity.step.completed"
+                  }
+                },
+                {
+                  "key": "antigravity.step.type",
+                  "value": {
+                    "stringValue": "CORTEX_STEP_TYPE_USER_INPUT"
+                  }
+                },
+                {
+                  "key": "antigravity.step.status",
+                  "value": {
+                    "stringValue": "CORTEX_STEP_STATUS_DONE"
+                  }
+                },
+                {
+                  "key": "antigravity.step.index",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "antigravity.duration_ms",
+                  "value": {
+                    "intValue": "24"
+                  }
+                },
+                {
+                  "key": "antigravity.is_tool_call",
+                  "value": {
+                    "boolValue": false
+                  }
+                },
+                {
+                  "key": "antigravity.step.source",
+                  "value": {
+                    "stringValue": "CORTEX_STEP_SOURCE_USER_EXPLICIT"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory.type",
+                  "value": {
+                    "stringValue": "CORTEX_TRAJECTORY_TYPE_CASCADE"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000002"
+                  }
+                },
+                {
+                  "key": "antigravity.execution_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000003"
+                  }
+                }
+              ],
+              "traceId": "3Zh5jBgZ1s4UmtBFPGjKdA==",
+              "spanId": "wKmi3nHCtv8="
+            },
+            {
+              "timeUnixNano": "1797365460548250901",
+              "observedTimeUnixNano": "1797365460548536534",
+              "severityNumber": "SEVERITY_NUMBER_INFO",
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "antigravity.hook"
+              },
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "antigravity.hook"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.type",
+                  "value": {
+                    "stringValue": "pre_invocation"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.source",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.outcome",
+                  "value": {
+                    "stringValue": "success"
+                  }
+                },
+                {
+                  "key": "antigravity.duration_ms",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.name",
+                  "value": {
+                    "stringValue": "message_delivery"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000002"
+                  }
+                },
+                {
+                  "key": "antigravity.execution_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000003"
+                  }
+                }
+              ],
+              "traceId": "3Zh5jBgZ1s4UmtBFPGjKdA==",
+              "spanId": "TTs1H61HZt0="
+            },
+            {
+              "timeUnixNano": "1797365460548277407",
+              "observedTimeUnixNano": "1797365460548854130",
+              "severityNumber": "SEVERITY_NUMBER_INFO",
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "antigravity.hook"
+              },
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "antigravity.hook"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.type",
+                  "value": {
+                    "stringValue": "pre_invocation"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.source",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.outcome",
+                  "value": {
+                    "stringValue": "success"
+                  }
+                },
+                {
+                  "key": "antigravity.duration_ms",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.name",
+                  "value": {
+                    "stringValue": "context_summary"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000002"
+                  }
+                },
+                {
+                  "key": "antigravity.execution_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000003"
+                  }
+                }
+              ],
+              "traceId": "3Zh5jBgZ1s4UmtBFPGjKdA==",
+              "spanId": "TTs1H61HZt0="
+            },
+            {
+              "timeUnixNano": "1797365460556636921",
+              "observedTimeUnixNano": "1797365460556660880",
+              "severityNumber": "SEVERITY_NUMBER_ERROR",
+              "severityText": "ERROR",
+              "body": {
+                "stringValue": "antigravity.gen_ai.usage"
+              },
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "antigravity.gen_ai.usage"
+                  }
+                },
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "antigravity.generator.index",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000002"
+                  }
+                },
+                {
+                  "key": "antigravity.execution_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000003"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "MODEL_PLACEHOLDER_M36"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.model",
+                  "value": {
+                    "stringValue": "MODEL_PLACEHOLDER_M36"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.cache_read.input_tokens",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.cache_creation.input_tokens",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "antigravity.usage.thinking_output_tokens",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "antigravity.usage.response_output_tokens",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "gen_ai.server.time_to_first_token_ms",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "generator_error"
+                  }
+                },
+                {
+                  "key": "antigravity.retry_reason",
+                  "value": {
+                    "stringValue": "RETRY_REASON_NON_RECOVERABLE"
+                  }
+                }
+              ],
+              "traceId": "3Zh5jBgZ1s4UmtBFPGjKdA==",
+              "spanId": "ZhIVyRJUWj0="
+            },
+            {
+              "timeUnixNano": "1797365460555463538",
+              "observedTimeUnixNano": "1797365460556743441",
+              "severityNumber": "SEVERITY_NUMBER_INFO",
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "antigravity.hook"
+              },
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "antigravity.hook"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.type",
+                  "value": {
+                    "stringValue": "stop"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.source",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.outcome",
+                  "value": {
+                    "stringValue": "success"
+                  }
+                },
+                {
+                  "key": "antigravity.duration_ms",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.name",
+                  "value": {
+                    "stringValue": "swarm_park_guard"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000002"
+                  }
+                },
+                {
+                  "key": "antigravity.execution_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000003"
+                  }
+                }
+              ],
+              "traceId": "3Zh5jBgZ1s4UmtBFPGjKdA==",
+              "spanId": "TTs1H61HZt0="
+            },
+            {
+              "timeUnixNano": "1797365460555419236",
+              "observedTimeUnixNano": "1797365460556766179",
+              "severityNumber": "SEVERITY_NUMBER_INFO",
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "antigravity.hook"
+              },
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "antigravity.hook"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.type",
+                  "value": {
+                    "stringValue": "stop"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.source",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.outcome",
+                  "value": {
+                    "stringValue": "success"
+                  }
+                },
+                {
+                  "key": "antigravity.duration_ms",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.name",
+                  "value": {
+                    "stringValue": "goal_stop"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000002"
+                  }
+                },
+                {
+                  "key": "antigravity.execution_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000003"
+                  }
+                }
+              ],
+              "traceId": "3Zh5jBgZ1s4UmtBFPGjKdA==",
+              "spanId": "TTs1H61HZt0="
+            },
+            {
+              "timeUnixNano": "1797365460555438468",
+              "observedTimeUnixNano": "1797365460556783605",
+              "severityNumber": "SEVERITY_NUMBER_INFO",
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "antigravity.hook"
+              },
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "antigravity.hook"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.type",
+                  "value": {
+                    "stringValue": "stop"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.source",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.outcome",
+                  "value": {
+                    "stringValue": "success"
+                  }
+                },
+                {
+                  "key": "antigravity.duration_ms",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "antigravity.hook.name",
+                  "value": {
+                    "stringValue": "idle_subagent_guard"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000002"
+                  }
+                },
+                {
+                  "key": "antigravity.execution_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000003"
+                  }
+                }
+              ],
+              "traceId": "3Zh5jBgZ1s4UmtBFPGjKdA==",
+              "spanId": "TTs1H61HZt0="
+            },
+            {
+              "timeUnixNano": "1797365460557071193",
+              "observedTimeUnixNano": "1797365460557080052",
+              "severityNumber": "SEVERITY_NUMBER_INFO",
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "antigravity.step.completed"
+              },
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "antigravity.step.completed"
+                  }
+                },
+                {
+                  "key": "antigravity.step.type",
+                  "value": {
+                    "stringValue": "CORTEX_STEP_TYPE_ERROR_MESSAGE"
+                  }
+                },
+                {
+                  "key": "antigravity.step.status",
+                  "value": {
+                    "stringValue": "CORTEX_STEP_STATUS_DONE"
+                  }
+                },
+                {
+                  "key": "antigravity.step.index",
+                  "value": {
+                    "intValue": "1"
+                  }
+                },
+                {
+                  "key": "antigravity.duration_ms",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "antigravity.is_tool_call",
+                  "value": {
+                    "boolValue": false
+                  }
+                },
+                {
+                  "key": "antigravity.step.source",
+                  "value": {
+                    "stringValue": "CORTEX_STEP_SOURCE_SYSTEM"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory.type",
+                  "value": {
+                    "stringValue": "CORTEX_TRAJECTORY_TYPE_CASCADE"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000002"
+                  }
+                }
+              ],
+              "traceId": "lbrO08mQW/vfYlUSvQBQhQ==",
+              "spanId": "znBn3P6xBo0="
+            },
+            {
+              "timeUnixNano": "1797365460558849584",
+              "observedTimeUnixNano": "1797365460558849584",
+              "severityNumber": "SEVERITY_NUMBER_ERROR",
+              "severityText": "ERROR",
+              "body": {
+                "stringValue": "antigravity.execution.completed"
+              },
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "antigravity.execution.completed"
+                  }
+                },
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "invoke_agent"
+                  }
+                },
+                {
+                  "key": "antigravity.termination_reason",
+                  "value": {
+                    "stringValue": "EXECUTOR_TERMINATION_REASON_ERROR"
+                  }
+                },
+                {
+                  "key": "antigravity.generator_invocations",
+                  "value": {
+                    "intValue": "1"
+                  }
+                },
+                {
+                  "key": "antigravity.last_step_index",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "antigravity.duration_ms",
+                  "value": {
+                    "intValue": "39"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "antigravity.trajectory_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000002"
+                  }
+                },
+                {
+                  "key": "antigravity.execution_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000003"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "EXECUTOR_TERMINATION_REASON_ERROR"
+                  }
+                }
+              ],
+              "traceId": "3Zh5jBgZ1s4UmtBFPGjKdA==",
+              "spanId": "TTs1H61HZt0="
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

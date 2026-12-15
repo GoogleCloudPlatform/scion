@@ -278,6 +278,7 @@ the Antigravity bundle's `capture_auth.py` (which can also extract the token fro
 - **Instructions**: `agent_instructions` and `system_prompt` are projected into `~/.gemini/GEMINI.md` (system prompt *prepended*).
 - **MCP**: `~/.gemini/config/mcp_config.json`.
 - **Hooks**: Antigravity ships a hook dialect (`dialect.yaml`) mapping `agy` events to Scion lifecycle events. Hooks fire **project-locally** (wired via `/workspace/.agents/hooks.json`).
+- **OpenTelemetry**: When telemetry or Hub usage metering is enabled (`agy >= 1.5.31`), Scion sets `ANTIGRAVITY_OTEL_ENABLED=true`, `ANTIGRAVITY_OTEL_LOGS_EXPORTER=otlp`, `ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, `ANTIGRAVITY_OTEL_EXPORTER_OTLP_COMPRESSION=none`, and standard `OTEL_*` env vars pointing at sciontool's local OTLP/HTTP receiver (port `4318`), deriving canonical usage from `antigravity.gen_ai.usage` log events. In metering/loopback-only mode, `ANTIGRAVITY_OTEL_TRACES_EXPORTER=none` disables trace export to avoid language-server startup spans. For local debugging only, `SCION_ANTIGRAVITY_OTEL_ENDPOINT` overrides the endpoint and bypasses sciontool's redaction and identity stamping.
 - **Runtime**: requires gnome-keyring and D-Bus in the container (provided by the base image); a generated wrapper script bootstraps the keyring and injects the token before launching `agy`.
 - **Model selection**: the harness-config declares `model: medium` in `config.yaml`, resolved through `model_aliases` (`small` / `medium` → `gemini-4-hydrogen`; `large` / `extra-large` → `gemini-4-neon`), paired with per-alias thinking levels in `model-alias-thinking-levels.yaml` (`small: 25`, `medium: 50`, `large: 50`, `extra-large: 75`). Precedence is explicit `--model` (passed on `agy` argv or via `SCION_MODEL`) > template/profile model > harness default (`model: medium` in `config.yaml`, falling back to `model_aliases.medium` and then `Gemini 3.8 Flash (Medium)` if absent). The resolved model is passed to `agy` via `--model` on argv (by the Runtime Broker, with `agy-wrapper.sh` injecting `--model` as a fallback when caller argv omits it). `settings.json` is not given a `"model"` key, leaving any display label in `settings.json` untouched. The legacy `AGY_MODEL` environment variable is no longer read.
 
@@ -299,7 +300,6 @@ Before ptone/scion#2673 the cut points were 50 and 75 (0–49 `low`, 50–74 `me
 
 ### Known Limitations
 - **System Prompt**: approximated via `GEMINI.md` (no native override).
-- **No OpenTelemetry**: `agy` has no native OTLP export; enterprise mode explicitly disables telemetry.
 - **Hooks fire project-locally only**.
 - **Runtime dependencies**: requires gnome-keyring/D-Bus and the `jq` tool inside the container.
 - **Large `read_file` outputs can stall a turn**: reading a very large file or step output in a single `read_file` call can stall the active turn while the agent remains `running`. Read large files in parts using line-range parameters (`StartLine`/`EndLine`) or shell slicing (`head`, `tail`, `sed -n`) rather than loading the entire file in one call.
@@ -427,7 +427,7 @@ The following table summarizes the capabilities supported by each agent harness 
 | **Enqueue** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? |
 | **Hooks** | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ |
 | Support | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ? |
-| **OpenTelemetry** | ✅ | ✅  | ❌ | ✅  | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| **OpenTelemetry** | ✅ | ✅  | ❌ | ✅  | ✅ | ❌ | ✅ | ✅ | ❌ | ❌ |
 | **MCP** | ✅ | ✅ | ✅ | ◐ | ✅ | ✅ | ✅ | ✅ | ◐ | ◐ |
 | **System Prompt Override** | ✅ | ✅ | ❌ | ❌ | ◐ | ◐ | ◐ | ✅ | ◐ | ◐ |
 | **Auth: API Key** | ✅ | ✅ | ✅ | ✅ | ✅¹ | ✅ | ❌ | ✅ | ✅ | ✅ |

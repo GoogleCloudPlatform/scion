@@ -39,15 +39,17 @@ class TelemetryProvisionTest(unittest.TestCase):
             (bundle / 'inputs').mkdir(parents=True)
             if well_known_gcp_credentials:
                 (home / '.scion' / 'telemetry-gcp-credentials.json').write_text('{}')
+            ws = home / 'workspace'
+            ws.mkdir(parents=True)
             spec = importlib.util.spec_from_file_location('provision', ROOT / harness / 'provision.py')
             module = importlib.util.module_from_spec(spec)
-            with patch.dict(os.environ, {'HOME': tmp}, clear=False):
+            with patch.dict(os.environ, {'HOME': tmp, 'SCION_WORKSPACE_PATH': str(ws)}, clear=False):
                 spec.loader.exec_module(module)
                 ctx = module.scion_harness.ProvisionContext(harness, {
                     'harness_bundle_dir': str(bundle),
                     'harness_config': {'no_auth': {'behavior': 'allow'}},
                     # Never fall back to the real /workspace (ptone/scion#2993).
-                    'agent_workspace': str(home / 'workspace'),
+                    'agent_workspace': str(ws),
                 })
                 telemetry = {'enabled': enabled}
                 if provider is not None or cloud_endpoint is not None or cloud_headers is not None or cloud_ca_file is not None:
@@ -314,6 +316,50 @@ class TelemetryProvisionTest(unittest.TestCase):
         self.assertNotIn('OTEL_EXPORTER_OTLP_HEADERS', env)
         self.assertNotIn('OTEL_EXPORTER_OTLP_CERTIFICATE', env)
 
+    def test_antigravity_default_custom_and_disabled(self):
+        for enabled, port in ((True, 4318), (True, 14318), (False, 14318)):
+            with self.subTest(enabled=enabled, port=port):
+                env, _ = self._invoke('antigravity', enabled, port, port_env_key='SCION_OTEL_HTTP_PORT')
+                if enabled:
+                    self.assertEqual(env['ANTIGRAVITY_OTEL_ENABLED'], 'true')
+                    self.assertEqual(env['ANTIGRAVITY_OTEL_LOGS_EXPORTER'], 'otlp')
+                    self.assertEqual(env['ANTIGRAVITY_OTEL_TRACES_EXPORTER'], 'otlp')
+                    self.assertEqual(env['ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT'], f'http://127.0.0.1:{port}')
+                    self.assertEqual(env['ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL'], 'http/protobuf')
+                    self.assertEqual(env['ANTIGRAVITY_OTEL_EXPORTER_OTLP_COMPRESSION'], 'none')
+                    self.assertEqual(env['OTEL_EXPORTER_OTLP_ENDPOINT'], f'http://127.0.0.1:{port}')
+                    self.assertEqual(env['OTEL_EXPORTER_OTLP_PROTOCOL'], 'http/protobuf')
+                    self.assertEqual(env['OTEL_EXPORTER_OTLP_COMPRESSION'], 'none')
+                    self.assertEqual(env['OTEL_LOGS_EXPORTER'], 'otlp')
+                    self.assertEqual(env['OTEL_TRACES_EXPORTER'], 'otlp')
+                else:
+                    self.assertNotIn('ANTIGRAVITY_OTEL_ENABLED', env)
+                self.assertNotIn('OTEL_EXPORTER_OTLP_HEADERS', env)
+                self.assertNotIn('OTEL_EXPORTER_OTLP_CERTIFICATE', env)
+
+    def test_antigravity_sets_usage_source_native_only_when_enabled(self):
+        enabled_env, _ = self._invoke('antigravity', True, 14318, port_env_key='SCION_OTEL_HTTP_PORT')
+        self.assertEqual(enabled_env['SCION_USAGE_SOURCE'], 'native')
+        disabled_env, _ = self._invoke('antigravity', False, 14318, port_env_key='SCION_OTEL_HTTP_PORT')
+        self.assertNotIn('SCION_USAGE_SOURCE', disabled_env)
+
+    def test_antigravity_never_reaches_cloud_endpoint(self):
+        env, _ = self._invoke(
+            'antigravity', True, 14318, port_env_key='SCION_OTEL_HTTP_PORT',
+            cloud_endpoint='https://generic.invalid/v1',
+            cloud_headers={'authorization': 'Bearer cloud-token'},
+            cloud_ca_file='/cloud/ca.pem',
+            extra_env={
+                'SCION_OTEL_ENDPOINT': 'cloudtrace.googleapis.com:443',
+                'SCION_OTEL_HEADERS': json.dumps({'authorization': 'Bearer env-token'}),
+                'SCION_OTEL_CA_FILE': '/env/ca.pem',
+            },
+        )
+        self.assertEqual(env['ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT'], 'http://127.0.0.1:14318')
+        self.assertEqual(env['OTEL_EXPORTER_OTLP_ENDPOINT'], 'http://127.0.0.1:14318')
+        self.assertNotIn('OTEL_EXPORTER_OTLP_HEADERS', env)
+        self.assertNotIn('OTEL_EXPORTER_OTLP_CERTIFICATE', env)
+
     def test_installed_codex_0154_loads_generated_config(self):
         binary = shutil.which('codex')
         if not binary or subprocess.run([binary, '--version'], capture_output=True, text=True).stdout.strip() != 'codex-cli 0.154.0':
@@ -344,6 +390,7 @@ class TelemetryProvisionTest(unittest.TestCase):
             codex_env, codex_config = self._invoke('codex', True, 14317)
             copilot_env, _ = self._invoke('copilot', True, 14318, port_env_key='SCION_OTEL_HTTP_PORT')
             grok_env, _ = self._invoke('grok-build', True, 14317)
+            agy_env, _ = self._invoke('antigravity', True, 14318, port_env_key='SCION_OTEL_HTTP_PORT')
         self.assertEqual(claude_env['OTEL_EXPORTER_OTLP_ENDPOINT'], 'http://127.0.0.1:14317')
         self.assertEqual(gemini_env['GEMINI_TELEMETRY_OTLP_ENDPOINT'], 'http://127.0.0.1:14317')
         self.assertEqual(gemini_config['otlpEndpoint'], 'http://127.0.0.1:14317')
@@ -352,6 +399,8 @@ class TelemetryProvisionTest(unittest.TestCase):
         self.assertIn('http://127.0.0.1:14317', codex_config)
         self.assertEqual(copilot_env['OTEL_EXPORTER_OTLP_ENDPOINT'], 'http://127.0.0.1:14318')
         self.assertEqual(grok_env['OTEL_EXPORTER_OTLP_ENDPOINT'], 'http://127.0.0.1:14317')
+        self.assertEqual(agy_env['ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT'], 'http://127.0.0.1:14318')
+        self.assertEqual(agy_env['OTEL_EXPORTER_OTLP_ENDPOINT'], 'http://127.0.0.1:14318')
 
     def _invoke_with_env(self, harness, telemetry_config, port,
                          port_env_key='SCION_OTEL_GRPC_PORT',
@@ -363,9 +412,11 @@ class TelemetryProvisionTest(unittest.TestCase):
             (bundle / 'inputs').mkdir(parents=True)
             if well_known_gcp_credentials:
                 (home / '.scion' / 'telemetry-gcp-credentials.json').write_text('{}')
+            ws = home / 'workspace'
+            ws.mkdir(parents=True)
             spec = importlib.util.spec_from_file_location('provision', ROOT / harness / 'provision.py')
             module = importlib.util.module_from_spec(spec)
-            env_patch = {'HOME': tmp}
+            env_patch = {'HOME': tmp, 'SCION_WORKSPACE_PATH': str(ws)}
             if process_env:
                 env_patch.update(process_env)
             with patch.dict(os.environ, env_patch, clear=False):
@@ -378,7 +429,7 @@ class TelemetryProvisionTest(unittest.TestCase):
                 ctx = module.scion_harness.ProvisionContext(harness, {
                     'harness_bundle_dir': str(bundle),
                     'harness_config': {'no_auth': {'behavior': 'allow'}},
-                    'agent_workspace': str(home / 'workspace'),
+                    'agent_workspace': str(ws),
                 })
                 source_env = {port_env_key: str(port)}
                 source_env.update(extra_staged_env or {})
@@ -451,6 +502,20 @@ class TelemetryProvisionTest(unittest.TestCase):
         self.assertEqual(copilot_env['OTEL_TRACES_EXPORTER'], 'none')
         self.assertEqual(copilot_env['SCION_USAGE_SOURCE'], 'native')
 
+        agy_env, _ = self._invoke_with_env(
+            'antigravity', None, 14318, port_env_key='SCION_OTEL_HTTP_PORT',
+            process_env=metering_env,
+        )
+        self.assertEqual(agy_env['SCION_NATIVE_TELEMETRY_POLICY'], 'metering')
+        self.assertEqual(agy_env['ANTIGRAVITY_OTEL_ENABLED'], 'true')
+        self.assertEqual(agy_env['ANTIGRAVITY_OTEL_LOGS_EXPORTER'], 'otlp')
+        self.assertEqual(agy_env['ANTIGRAVITY_OTEL_TRACES_EXPORTER'], 'none')
+        self.assertEqual(agy_env['ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT'], 'http://127.0.0.1:14318')
+        self.assertEqual(agy_env['ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL'], 'http/protobuf')
+        self.assertEqual(agy_env['ANTIGRAVITY_OTEL_EXPORTER_OTLP_COMPRESSION'], 'none')
+        self.assertEqual(agy_env['OTEL_TRACES_EXPORTER'], 'none')
+        self.assertEqual(agy_env['SCION_USAGE_SOURCE'], 'native')
+
         # grok-build has no native usage rule in sciontool yet; stays off.
         grok_env, _ = self._invoke_with_env(
             'grok-build', None, 14317, process_env=metering_env,
@@ -472,6 +537,7 @@ class TelemetryProvisionTest(unittest.TestCase):
                 ('codex', 'SCION_OTEL_GRPC_PORT', 4317),
                 ('gemini-cli', 'SCION_OTEL_GRPC_PORT', 4317),
                 ('copilot', 'SCION_OTEL_HTTP_PORT', 4318),
+                ('antigravity', 'SCION_OTEL_HTTP_PORT', 4318),
             ):
                 with self.subTest(tel_cfg=tel_cfg, harness=harness):
                     env, _ = self._invoke_with_env(
@@ -500,6 +566,7 @@ class TelemetryProvisionTest(unittest.TestCase):
                 ('codex', 'SCION_OTEL_GRPC_PORT', 4317),
                 ('gemini-cli', 'SCION_OTEL_GRPC_PORT', 4317),
                 ('copilot', 'SCION_OTEL_HTTP_PORT', 4318),
+                ('antigravity', 'SCION_OTEL_HTTP_PORT', 4318),
             ):
                 with self.subTest(scenario=name, harness=harness):
                     env, _ = self._invoke_with_env(
@@ -522,6 +589,7 @@ class TelemetryProvisionTest(unittest.TestCase):
                 ('codex', 'SCION_OTEL_GRPC_PORT', 4317),
                 ('gemini-cli', 'SCION_OTEL_GRPC_PORT', 4317),
                 ('copilot', 'SCION_OTEL_HTTP_PORT', 4318),
+                ('antigravity', 'SCION_OTEL_HTTP_PORT', 4318),
             ):
                 with self.subTest(flag=flag, harness=harness):
                     env, _ = self._invoke_with_env(
@@ -575,6 +643,7 @@ class TelemetryProvisionTest(unittest.TestCase):
                 ('codex', 'SCION_OTEL_GRPC_PORT', 4317),
                 ('gemini-cli', 'SCION_OTEL_GRPC_PORT', 4317),
                 ('copilot', 'SCION_OTEL_HTTP_PORT', 4318),
+                ('antigravity', 'SCION_OTEL_HTTP_PORT', 4318),
             ):
                 with self.subTest(case=name, harness=harness):
                     env, cfg = self._invoke_with_env(
@@ -592,6 +661,8 @@ class TelemetryProvisionTest(unittest.TestCase):
                         self.assertFalse(cfg['enabled'])
                     elif harness == 'copilot':
                         self.assertNotIn('COPILOT_OTEL_ENABLED', env)
+                    elif harness == 'antigravity':
+                        self.assertNotIn('ANTIGRAVITY_OTEL_ENABLED', env)
 
 
 if __name__ == '__main__':
