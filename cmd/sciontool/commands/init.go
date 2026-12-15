@@ -349,6 +349,15 @@ func reportInitFailure(agentHome string, cause error) {
 	reportInitFailureWithExitCodeAndOwner(agentHome, 0, 0, cause, nil)
 }
 
+// reportInitFailureLocalOnly records an init failure in local agent-info.json
+// without attempting a direct Hub HTTP report. Used when the Hub host itself
+// cannot be resolved, where a direct Hub call would only stall on retries;
+// the broker heartbeat relays agent-info.json to the Hub.
+func reportInitFailureLocalOnly(agentHome string, uid, gid int, cause error) {
+	statusHandler := newInitStatusHandler(agentHome, uid, gid)
+	_ = statusHandler.UpdatePhaseAndMessage(state.PhaseError, "", cause.Error())
+}
+
 // reportInitFailureWithExitCodeAndOwner is reportInitFailure that also
 // transfers ownership of agent-info.json (and its lock file) to uid:gid when
 // running as root and sends the harness exit code to the Hub when exitCode is
@@ -1036,6 +1045,16 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// can use it without data races or startup race conditions.
 	hubClient := hub.NewClient()
 	logHubOperatingMode(hubClient)
+	if hubClient != nil && hubClient.IsConfigured() {
+		resolveCtx, resolveCancel := context.WithTimeout(context.Background(), hubResolveTimeout)
+		resolveErr := checkHubHostResolvable(resolveCtx, hubClient.HubURL())
+		resolveCancel()
+		if resolveErr != nil {
+			log.Error("%v", resolveErr)
+			reportInitFailureLocalOnly(agentHome, targetUID, targetGID, resolveErr)
+			return 1
+		}
+	}
 
 	// Start GCP metadata server if configured. This runs before the git
 	// clone, pre-start hooks, sidecar services and the harness, so that
