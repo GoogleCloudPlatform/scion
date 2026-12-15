@@ -1190,6 +1190,9 @@ func (s *Server) processClaimedHeldRow(
 			}
 		}
 	}
+	// Note: store.Message does not persist caller RE-to reply-context metadata,
+	// so held TypeReply rows re-drive without reply_context and keep IsReply
+	// false rather than emitting type "reply" with empty reply_context.
 	sm.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
 		MessageID:     row.ID,
 		ConvResult:    convRes,

@@ -335,12 +335,18 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		createdAt = now
 	}
 
+	var canonicalRecipient string
+	if in.RecipientKind != "" && in.RecipientID != "" {
+		canonicalRecipient = in.RecipientKind + ":" + in.RecipientID
+	}
+
 	msgInput := rulefacts.MessageInput{
 		ID:              in.MessageID,
 		CreatedAt:       createdAt.UTC(),
 		Type:            msgType,
 		Sender:          canonicalSender,
 		SenderID:        in.SenderID,
+		Recipient:       canonicalRecipient,
 		HasChoices:      in.HasChoices,
 		Urgent:          in.Urgent,
 		AttachmentCount: in.AttachmentCount,

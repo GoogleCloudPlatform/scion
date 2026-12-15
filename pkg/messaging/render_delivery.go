@@ -66,6 +66,13 @@ type RenderDeliveryInput struct {
 	// carries this value.
 	ReplyToID string
 
+	// IsReply, when true, sets the rendered envelope's "type" to "reply"
+	// even when ReplyToID is empty (for example, external bridge replies
+	// carrying reply_context without a Hub parent message ID). Ignored when
+	// IsMention is true so secondary mention deliveries retain type "mention"
+	// unless ReplyToID is set.
+	IsReply bool
+
 	// Plan is this recipient's attachment plan (ptone/scion#4596): each
 	// deliverable entry's inbox path is listed in the envelope's
 	// attachments (or, for a plain message, as an "Attachment:" line), and
@@ -160,7 +167,8 @@ func RenderDeliveryText(in RenderDeliveryInput) string {
 		Plain:         in.Msg.Plain,
 		FirstDelivery: in.FirstDelivery,
 	}
-	return FormatNewDelivery(msg, addrs, convInfo, opts, in.IsMention, in.ReplyToID != "")
+	isReply := in.ReplyToID != "" || (in.IsReply && !in.IsMention)
+	return FormatNewDelivery(msg, addrs, convInfo, opts, in.IsMention, isReply)
 }
 
 // AppendArtifactFetchHints appends one line per artifact reference in md to

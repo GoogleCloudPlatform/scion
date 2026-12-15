@@ -440,7 +440,8 @@ func FromMessage(in MessageInput, conv *ConversationInfo, deliv DeliveryInfo) (F
 	kind, intent, ev := mapLegacyType(in.Type, systemCategory, hasAddressee)
 
 	// Human-to-human replies are inform, not request (envelope_compat.go:246-249).
-	if in.Type == "reply" && !strings.HasPrefix(in.Recipient, "agent:") {
+	if in.Type == "reply" && !strings.HasPrefix(in.Recipient, "agent:") &&
+		(in.RecipientEnd == nil || in.RecipientEnd.Kind != EndKindAgent) {
 		intent = IntentInform
 	}
 

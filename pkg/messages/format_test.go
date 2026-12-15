@@ -457,3 +457,30 @@ func TestFormatForDelivery_IncludesMessageIDWhenStoredMessageIDSet(t *testing.T)
 		t.Fatalf("expected message_id omitted when StoredMessageID is empty, got:\n%s", noID)
 	}
 }
+
+func TestFormatForDelivery_ForwardsReplyContext(t *testing.T) {
+	msg := &StructuredMessage{
+		Version:   Version,
+		Timestamp: "2026-12-15T10:00:00Z",
+		Sender:    "user:alice@example.com",
+		Recipient: "agent:dev",
+		Msg:       "yes, go ahead",
+		Type:      TypeReply,
+		Channel:   "telegram",
+		Metadata: map[string]string{
+			"RE-to":            "agent:dev: Should I deploy the fix?",
+			"telegram_chat_id": "-200",
+		},
+	}
+
+	result := FormatForDelivery(msg)
+	if !strings.Contains(result, `"type": "reply"`) {
+		t.Errorf("expected type reply in legacy delivery, got:\n%s", result)
+	}
+	if !strings.Contains(result, `"RE-to": "agent:dev: Should I deploy the fix?"`) {
+		t.Errorf("expected RE-to metadata to be forwarded in legacy delivery, got:\n%s", result)
+	}
+	if strings.Contains(result, "telegram_chat_id") {
+		t.Errorf("non-allowlisted telegram_chat_id must still be filtered out, got:\n%s", result)
+	}
+}

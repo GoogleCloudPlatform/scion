@@ -1573,6 +1573,7 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 		ConvResult:    convResult,
 		Msg:           msg,
 		CreatedAt:     storeMsg.CreatedAt,
+		IsReply:       msg.Type == messages.TypeReply && strings.TrimSpace(msg.Metadata["RE-to"]) != "",
 		FirstDelivery: isFirstDeliveryForAgent(ctx, p.store, agent, storeMsg.ID),
 	})
 

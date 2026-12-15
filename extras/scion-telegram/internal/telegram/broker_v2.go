@@ -2492,19 +2492,20 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	targets, isAll := resolveTargetAgents(tgMsg, botUsername, effectiveDefault, agents)
 
 	// Fallback 1: reply-to-bot-message — extract the agent from the replied-to message.
-	if len(targets) == 0 && tgMsg.ReplyToMessage != nil {
+	if len(targets) == 0 && tgMsg.ReplyToMessage != nil && !isForumTopicStub(tgMsg) {
 		replyFromID := int64(0)
 		if tgMsg.ReplyToMessage.From != nil {
 			replyFromID = tgMsg.ReplyToMessage.From.ID
 		}
 		b.log.Debug("Fallback1: checking reply-to message", "reply_from_id", replyFromID, "bot_id", botID)
-		replyText := tgMsg.ReplyToMessage.Text
+		replyBody := tgMessageTextOrCaption(tgMsg.ReplyToMessage)
+		replyText := replyBody
 		if len([]rune(replyText)) > 100 {
 			replyText = string([]rune(replyText)[:100])
 		}
 		b.log.Debug("Fallback1: reply-to message text sample", "text_prefix", replyText)
 		if b.isReplyToBot(tgMsg) {
-			slug := extractAgentFromBotMessage(tgMsg.ReplyToMessage.Text)
+			slug := extractAgentFromBotMessage(replyBody)
 			b.log.Debug("Fallback1: extractAgentFromBotMessage result", "slug", slug)
 			if slug != "" {
 				// Trust the extracted slug — it came from a message the bot sent.
@@ -2516,7 +2517,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	}
 
 	// Fallback 2: most recent conversation context for this user+project.
-	if len(targets) == 0 && tgMsg.ReplyToMessage != nil {
+	if len(targets) == 0 && tgMsg.ReplyToMessage != nil && !isForumTopicStub(tgMsg) {
 		b.log.Debug("Fallback1: failed - trying conversation context")
 		if b.isReplyToBot(tgMsg) {
 			if tgMsg.From != nil {
@@ -2750,10 +2751,15 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 		return
 	}
 
-	// Determine message type: multi-agent @mentions (not @all) use group-set.
+	replyContext := b.formatReplyContext(tgMsg)
+
+	// Determine message type: multi-agent @mentions (not @all) use group-set;
+	// explicit replies carrying reply context use reply.
 	msgType := messages.TypeInstruction
 	if !isAll && len(targets) > 1 {
 		msgType = messages.TypeGroupSet
+	} else if replyContext != "" {
+		msgType = messages.TypeReply
 	}
 
 	// Build the recipients group string for group messages.
@@ -2808,6 +2814,10 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 
 		if resolvedMentionsJSON != "" {
 			msg.Metadata["resolved_mentions"] = resolvedMentionsJSON
+		}
+
+		if replyContext != "" {
+			msg.Metadata["RE-to"] = replyContext
 		}
 
 		if isEcho(msg) {
@@ -2892,6 +2902,10 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 
 			if resolvedMentionsJSON != "" {
 				mentionMsg.Metadata["resolved_mentions"] = resolvedMentionsJSON
+			}
+
+			if replyContext != "" {
+				mentionMsg.Metadata["RE-to"] = replyContext
 			}
 
 			b.log.Debug("Delivering mention notification",
@@ -3499,14 +3513,17 @@ func defaultAgentApplies(tgMsg *TGMessage, botUsername, effectiveDefault string)
 }
 
 // isReplyToBot reports whether the message replies to a message the bot
-// sent.
+// sent (excluding Telegram's implicit forum topic creation stubs).
 func (b *TelegramBrokerV2) isReplyToBot(tgMsg *TGMessage) bool {
-	if tgMsg.ReplyToMessage == nil || tgMsg.ReplyToMessage.From == nil {
+	if tgMsg == nil || tgMsg.ReplyToMessage == nil || tgMsg.ReplyToMessage.From == nil {
+		return false
+	}
+	if isForumTopicStub(tgMsg) {
 		return false
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	return b.botInfo != nil && tgMsg.ReplyToMessage.From.ID == b.botInfo.ID
+	return b.botInfo != nil && b.botInfo.ID != 0 && tgMsg.ReplyToMessage.From.ID == b.botInfo.ID
 }
 
 // agentListSuppressKey returns the repeated-reply suppression key for an

@@ -114,6 +114,7 @@ const (
 // but are included here for completeness — callers may set them as metadata
 // instead of (or in addition to) the top-level fields.
 var deliveryMetadataAllowlist = map[string]bool{
+	"RE-to":            true,
 	"mention_source":   true,
 	"mention_position": true,
 	"channel":          true,

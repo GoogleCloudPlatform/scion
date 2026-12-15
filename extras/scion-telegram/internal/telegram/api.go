@@ -125,24 +125,42 @@ type TGFile struct {
 	FilePath string `json:"file_path"`
 }
 
+// TGTextQuote represents a quoted part of a replied-to message (Telegram Bot API 7.0+).
+type TGTextQuote struct {
+	Text     string `json:"text"`
+	Position int    `json:"position"`
+	IsManual bool   `json:"is_manual,omitempty"`
+}
+
+// TGForumTopicCreated represents a service message about a new forum topic
+// created in a supergroup chat.
+type TGForumTopicCreated struct {
+	Name              string `json:"name"`
+	IconColor         int    `json:"icon_color,omitempty"`
+	IconCustomEmojiID string `json:"icon_custom_emoji_id,omitempty"`
+}
+
 // TGMessage represents a Telegram message.
 type TGMessage struct {
-	MessageID       int64           `json:"message_id"`
-	MessageThreadID int64           `json:"message_thread_id,omitempty"`
-	From            *TGUser         `json:"from,omitempty"`
-	Chat            TGChat          `json:"chat"`
-	Date            int64           `json:"date"`
-	Text            string          `json:"text"`
-	Caption         string          `json:"caption,omitempty"`
-	Entities        []MessageEntity `json:"entities,omitempty"`
-	ReplyToMessage  *TGMessage      `json:"reply_to_message,omitempty"`
-	MigrateToChatID int64           `json:"migrate_to_chat_id,omitempty"`
-	Photo           []PhotoSize     `json:"photo,omitempty"`
-	Document        *TGDocument     `json:"document,omitempty"`
-	Audio           *TGAudio        `json:"audio,omitempty"`
-	Video           *TGVideo        `json:"video,omitempty"`
-	Sticker         *TGSticker      `json:"sticker,omitempty"`
-	Animation       *TGAnimation    `json:"animation,omitempty"`
+	MessageID         int64                `json:"message_id"`
+	MessageThreadID   int64                `json:"message_thread_id,omitempty"`
+	IsTopicMessage    bool                 `json:"is_topic_message,omitempty"`
+	From              *TGUser              `json:"from,omitempty"`
+	Chat              TGChat               `json:"chat"`
+	Date              int64                `json:"date"`
+	Text              string               `json:"text"`
+	Caption           string               `json:"caption,omitempty"`
+	Entities          []MessageEntity      `json:"entities,omitempty"`
+	ReplyToMessage    *TGMessage           `json:"reply_to_message,omitempty"`
+	Quote             *TGTextQuote         `json:"quote,omitempty"`
+	ForumTopicCreated *TGForumTopicCreated `json:"forum_topic_created,omitempty"`
+	MigrateToChatID   int64                `json:"migrate_to_chat_id,omitempty"`
+	Photo             []PhotoSize          `json:"photo,omitempty"`
+	Document          *TGDocument          `json:"document,omitempty"`
+	Audio             *TGAudio             `json:"audio,omitempty"`
+	Video             *TGVideo             `json:"video,omitempty"`
+	Sticker           *TGSticker           `json:"sticker,omitempty"`
+	Animation         *TGAnimation         `json:"animation,omitempty"`
 }
 
 // MessageEntity represents a special entity in a Telegram message (e.g. @mentions, commands).

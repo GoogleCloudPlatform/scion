@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
@@ -943,4 +944,99 @@ func TestChatTriggerDeleteTopic_PurgesBindingsEventsFiresAndRefusesAuth(t *testi
 	remFires, err = s.ListTriggerFires(ctx, store.TriggerFireFilter{ProjectID: projA.ID, TriggerID: tr3.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	assert.Empty(t, remFires.Items)
+}
+
+func TestEmitChatTriggerEvent_ReplyIntentPreservesRequestForAgentRecipient(t *testing.T) {
+	t.Parallel()
+	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	groupConv := &store.Conversation{
+		ID:          uuid.NewString(),
+		ProjectID:   &projA.ID,
+		Kind:        "group",
+		Surface:     "telegram",
+		ExternalRef: "thread:" + projA.ID + ":reply-intent-test",
+		DisplayName: "reply-intent-test",
+		CreatedAt:   now,
+	}
+	require.NoError(t, s.CreateConversation(ctx, groupConv))
+	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
+		ID:             uuid.NewString(),
+		ProjectID:      projA.ID,
+		ConversationID: groupConv.ID,
+		BoundBy:        owner.ID,
+		CreatedAt:      now,
+	}))
+
+	targetAgent := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "reviewer",
+		Name:      "Reviewer",
+		ProjectID: projA.ID,
+		Phase:     "running",
+	}
+	require.NoError(t, s.CreateAgent(ctx, targetAgent))
+
+	agentReplyMsgID := uuid.NewString()
+	srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID:       projA.ID,
+		ConversationID:  groupConv.ID,
+		MessageID:       agentReplyMsgID,
+		CreatedAt:       now,
+		MessageType:     messages.TypeReply,
+		Body:            "yes, looks good",
+		SenderKind:      "user",
+		SenderID:        owner.ID,
+		SenderSlug:      owner.Email,
+		SenderName:      owner.DisplayName,
+		SenderProjectID: projA.ID,
+		IsBridgeSender:  true,
+		RecipientKind:   "agent",
+		RecipientID:     targetAgent.ID,
+		RecipientAgent:  targetAgent,
+		DeliverySurface: "group_post",
+		DeliveryVia:     "explicit",
+	})
+
+	humanReplyMsgID := uuid.NewString()
+	srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID:       projA.ID,
+		ConversationID:  groupConv.ID,
+		MessageID:       humanReplyMsgID,
+		CreatedAt:       now,
+		MessageType:     messages.TypeReply,
+		Body:            "fyi to the room",
+		SenderKind:      "user",
+		SenderID:        owner.ID,
+		SenderSlug:      owner.Email,
+		SenderName:      owner.DisplayName,
+		SenderProjectID: projA.ID,
+		DeliverySurface: "web_chat",
+		DeliveryVia:     "explicit",
+	})
+
+	evs, err := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
+		ProjectID:  projA.ID,
+		SourceKind: store.TriggerSourceKindChat,
+		SourceID:   groupConv.ID,
+	}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, evs.Items, 2)
+
+	intentsByBody := make(map[string]any, 2)
+	for _, ev := range evs.Items {
+		snap, err := rulefacts.UnmarshalTriggerChatSnapshot([]byte(ev.Facts), store.MaxTriggerEventFactsBytes)
+		require.NoError(t, err)
+		body, ok := snap["message"].ObjectField("body")
+		require.True(t, ok)
+		intent, ok := snap["message"].ObjectField("intent")
+		require.True(t, ok)
+		intentsByBody[body.(string)] = intent
+	}
+	assert.Equal(t, "request", intentsByBody["yes, looks good"],
+		"agent-addressed TypeReply in a bound group conversation must keep intent=request")
+	assert.Equal(t, "inform", intentsByBody["fyi to the room"],
+		"human-addressed TypeReply must map to intent=inform")
 }
