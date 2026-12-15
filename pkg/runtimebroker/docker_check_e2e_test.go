@@ -232,16 +232,18 @@ profiles:
 		for _, tc := range []struct {
 			method, suffix string
 			body           any
+			want           int
 		}{
-			{http.MethodPatch, "", map[string]string{"name": "replacement"}},
-			{http.MethodPatch, "/labels", hub.PatchAgentLabelsRequest{Set: map[string]string{"test": "value"}}},
-			{http.MethodPost, "/" + api.AgentActionSetMessageMode, hub.SetMessageModeRequest{Mode: "project"}},
-			{http.MethodPost, "/reset-auth", nil},
-			{http.MethodPost, "/exec", map[string]any{"command": []string{"unused"}}},
-			{http.MethodPost, "/message", map[string]string{"message": "fixture"}},
+			{http.MethodPatch, "", map[string]string{"name": "replacement"}, http.StatusConflict},
+			{http.MethodPatch, "/labels", hub.PatchAgentLabelsRequest{Set: map[string]string{"test": "value"}}, http.StatusConflict},
+			{http.MethodPost, "/" + api.AgentActionSetMessageMode, hub.SetMessageModeRequest{Mode: "project"}, http.StatusConflict},
+			{http.MethodPost, "/reset-auth", nil, http.StatusConflict},
+			{http.MethodPost, "/exec", map[string]any{"command": []string{"unused"}}, http.StatusConflict},
+			// Every message path answers a check with the shared 422 refusal.
+			{http.MethodPost, "/message", map[string]string{"message": "fixture"}, http.StatusUnprocessableEntity},
 		} {
-			resp := do(tc.method, route+tc.suffix, tc.body, http.StatusConflict)
-			require.Contains(t, string(resp), "Docker checks")
+			resp := do(tc.method, route+tc.suffix, tc.body, tc.want)
+			require.Contains(t, string(resp), "Docker check")
 		}
 	}
 	do(http.MethodGet, path+"/pty", nil, http.StatusConflict)

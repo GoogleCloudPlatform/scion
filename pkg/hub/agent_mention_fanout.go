@@ -466,6 +466,14 @@ func (s *Server) deliverAgentMentionCopy(ctx, aggregateCtx context.Context, in a
 			AgentPhase: target.Phase, SuspendReason: target.SuspendReason}
 	}
 
+	// A Docker check is refused before any conversation or attachment
+	// addressee is written for it. ExecuteAgentDM gives the same answer.
+	if target.IsDockerCheck() {
+		s.mentionPairLimiter.Release(in.Sender.ID, target.ID)
+		return mentionCopyOutcome{Status: "error", Error: notMessageableError(target).Message,
+			AgentPhase: target.Phase, SuspendReason: target.SuspendReason}
+	}
+
 	// When message policies are enabled, verify the pre-effect derived
 	// admission and Seam A facts fingerprint BEFORE resolving/creating a DM
 	// conversation or recording an attachment addressee, so a refused copy

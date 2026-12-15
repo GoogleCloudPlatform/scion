@@ -2574,8 +2574,10 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	}
 	resolvedAgent = agent
 	messaging.RecordStep(ctx, "agent_loaded")
+	// A Docker check is refused here, before the mentions and chat reference
+	// below can write anything for it.
 	if agent.IsDockerCheck() {
-		Conflict(w, "Docker checks do not accept messages")
+		WriteAgentDMError(w, notMessageableError(agent))
 		return
 	}
 
@@ -2833,10 +2835,10 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// migrating recipient, or when a wake finds another start in progress.
 	deferDelivery := reincarnationInFlight(agent)
 
-	// Shell execution containers refuse all message delivery, including from
-	// the owner and with --wake (ptone/scion#8812 §3.4 S5).
-	if isShellAgent(agent) {
-		WriteAgentDMError(w, shellAgentNotMessageableError(agent))
+	// Shell execution containers (ptone/scion#8812 §3.4 S5) and Docker checks
+	// refuse all message delivery, including from the owner and with --wake.
+	if agentNotMessageable(agent) {
+		WriteAgentDMError(w, notMessageableError(agent))
 		return
 	}
 
@@ -4177,6 +4179,12 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	// The anchor's message endpoint refuses a Docker check, so a group send
+	// through it is refused too, before any row names the check.
+	if anchorAgent.IsDockerCheck() {
+		WriteAgentDMError(w, notMessageableError(anchorAgent))
+		return
+	}
 	projectID := anchorAgent.ProjectID
 
 	// Phase 5 D2: Reject cross-project group/broadcast/plugin forwarding
@@ -4253,6 +4261,13 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 					Status:    "unauthorized",
 					Error:     "message delivery denied",
 				}
+				continue
+			}
+
+			// A Docker check member fails without a stored row, like a held
+			// member. A shell member keeps its failed history row below.
+			if agent.IsDockerCheck() {
+				results[i] = GroupMessageRecipientResult{Recipient: recipStr, Status: "failed", Error: notMessageableError(agent).Message}
 				continue
 			}
 
