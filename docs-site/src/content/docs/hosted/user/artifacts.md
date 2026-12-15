@@ -182,6 +182,14 @@ When the `hub.artifacts_review_drafts` [experiment](/scion/reference/experiments
 - **Resuming, discarding, and newer versions:** While you have a saved draft, a private **Draft** badge appears beside the header action button (which changes from **Review** to **Resume draft**), in the header **Version** menu, and on the drafted version's row in the **History** tab. Entering Review mode resumes your saved draft directly; in the graphical view, resumed suggestions are read-only, though they can still be edited in **Source** view. To start over instead, choose **Discard draft** from the **Draft** badge menu or the **Version** menu. If a newer version was published while you had a draft, resuming opens a dialog offering **Move my review to vN** (opens Review mode on the current version with your earlier text kept read-only alongside it; nothing is overwritten until you edit), **Download draft**, or **Discard draft**.
 - **Privacy and retention:** Your draft's content (body, note, marks, carried text, and base version) is strictly private to you — the artifact owner, project admins, and other reviewers can never read or modify it, and saving or discarding a draft sends no notifications. When a publisher has an open review request assigned to you, the publisher sees only that a requested reviewer has a review in draft (never your draft content); unsolicited reviewers who were not asked stay completely invisible. Artifacts with your saved draft show a **Review in draft** badge in the list and detail header, can be filtered with the **My drafts** chip (`is:draft` / `drafts=1`) or `scion artifact list --drafts`, are stored on the Hub (never in browser storage), expire 30 days after your last save, and are deleted if the artifact is deleted. See [Artifacts — Review drafts](/scion/reference/artifacts/#review-drafts).
 
+#### Review @mentions (experimental)
+
+When the `hub.artifacts_review_mentions` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is on (alpha, off by default), you can `@mention` users and agents inside Markdown artifact review comments:
+
+- **Autocomplete:** Typing `@` in a review comment dialog opens autocomplete for users and agents.
+- **Pre-submit check and access grants:** Before submitting your review, the dialog checks who will be notified (`POST /api/v1/artifacts/{id}/mentions/check`). If you mention someone who does not yet have read access to the artifact and you have permission to share it, you can grant them access as part of submitting the review.
+- **Notifications and opt-out:** When the review is submitted, readable mentioned users and agents receive a mention notification. You can opt out of mention notifications at submit time (**Send without notifying**); the artifact owner still receives the normal review summary notice.
+
 ### Review from the CLI
 
 ```bash

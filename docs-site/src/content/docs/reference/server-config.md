@@ -102,6 +102,7 @@ Controls the central Hub API server.
 | `message_ready_hold` | duration | `"5m"` | Maximum time the Hub holds a message addressed to an agent that is still starting or resuming (`hold_kind=ready`) before expiring it to `failed` (`agent did not become ready`). Minimum `90s`; shorter positive values are raised to `90s`. An unparsable duration logs a warning and falls back to the default (`5m`). Startup-only: restart required to change. Env: `SCION_SERVER_HUB_MESSAGEREADYHOLD`. |
 | `uploads` | object | | Web upload limits (see [Uploads](#uploads-serverhubuploads)). |
 | `init_firewall` | object | | Hub-wide operator-authoritative egress firewall policy sealed onto every broker dispatch and unioned with `server.broker.init_firewall` when an agent opts into `SCION_INIT_FIREWALL` (see [Hub Init Firewall](#hub-init-firewall-serverhubinit_firewall)). Startup-only: restart required to change. |
+| `image_digests_file` | string | | Path to a deploy-time JSON manifest (max 1 MiB) mapping bundled `scion-*` image names to immutable `sha256` digests: `{"version": "<release>", "digests": {"scion-claude": "sha256:<64-hex>", ...}}`. Every key must be a lowercase single-segment OCI image name (`^[a-z0-9][a-z0-9._-]{0,127}$`), every digest must match `^sha256:[0-9a-f]{64}$`, and `digests` must be non-empty; an unreadable or invalid file fails Hub startup. When the [`hub.image_digest_pinning`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled, the Hub pins bundled `scion-*` images whose tag is `latest` or absent to `@sha256:<digest>` on create, start, and restart dispatch (explicit non-`latest` tags, user-supplied digests, and non-bundled images are untouched). Layer-0 operator-only: read once at startup, never API-writable (refused by `PUT /api/v1/admin/server-config` and omitted from `GET`). Overridden by `SCION_IMAGE_DIGESTS_FILE`. |
 
 #### Public ingress (`server.hub.public_ingress`)
 
@@ -1775,6 +1776,15 @@ The Runtime Broker applies the same rule from its side: `scion runtime-broker re
 Notification channels deliver agent messages to external systems. Configure them
 under `server.hub.notification_channels` as a list of channel objects. Each object
 has a `type`, a `params` map, and optional filters.
+
+Sensitive channel parameters (such as webhook URLs, SMTP passwords, or tokens)
+are stored in the Hub secret store as Hub-scoped internal secrets rather than kept
+in plain text in `hub_settings`. On startup the Hub automatically migrates any
+existing plain-text channel secrets into the secret store, and seeding from
+`settings.yaml` extracts secrets the same way. Run `scion server preflight`
+(check `settings.notification_secrets`) to inspect read-only whether any stored
+channel still holds unmigrated plain-text parameters without printing secret
+values.
 
 ```yaml
 server:

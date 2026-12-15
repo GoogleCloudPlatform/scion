@@ -475,6 +475,13 @@ While the `hub.artifacts_review_drafts` [experiment](/scion/reference/experiment
 - **Retention.** Unused drafts are kept for 30 days from their last save (`updated_at`), then removed by the Hub's 10-minute maintenance pass whether or not `hub.artifacts_review_drafts` is enabled. Deleting or expiring an artifact deletes all of its saved review drafts in the same transaction.
 - **Listing and CLI.** `GET /api/v1/artifacts/review-drafts` returns `{"drafts": [{"artifactId", "title", "scopeRef", "currentSeq", "rev", "base", "entry", "hasCarried", "savedAt", "createdAt"}, ...]}` ordered newest save first. It carries metadata only (never draft bodies, notes, or carried text), includes only the caller's own drafts, and omits any artifact that is missing, expired, unreadable, or no longer reviewable by the caller so no titles or metadata leak. From the CLI (human and agent modes), `scion artifact drafts` (or `scion artifact drafts list`) lists your drafts, `scion artifact drafts pull <ref> [--out <path>] [--force]` writes your draft body to a private local file (refusing to overwrite without `--force`), and `scion artifact drafts rm <ref> [--rev <n>]` deletes your draft.
 
+### Review @mentions
+
+While the `hub.artifacts_review_mentions` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is on (alpha, off by default), `@mentions` inside Markdown artifact review comments notify readable mentioned users and agents when the review is finalized:
+
+- **Pre-submit check (`POST /api/v1/artifacts/{id}/mentions/check`):** Checks each mentioned principal's read access on the artifact and same-project grant-at-submit eligibility before the review is submitted. Requires review write access on the artifact and is rate-limited per principal (`404` while both `hub.artifacts_review_mentions` and `hub.artifacts_html_reviews` are off).
+- **Finalize options:** On a review finalize, `grants` optionally applies explicit grant-at-submit selections (for callers with manage/share permission on a project-scoped artifact and same-project targets) before mention notifications are evaluated. Setting `suppress_mention_notifications: true` (alias `skipMentionNotifications: true`) suppresses mention notifications only — the artifact owner still receives the normal review notice.
+
 ### Review requests
 
 While the `hub.artifacts_review_requests` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is on (alpha, off by default), publishers can create, list, remind, and withdraw durable review requests, and reviewers can dismiss or fulfil them:
