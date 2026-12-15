@@ -63,6 +63,46 @@ func TestDefaultRegistry_RegistersGeminiDecisionsWithoutModelLister(t *testing.T
 	known[0].ID = "mutated"
 	assert.Equal(t, geminidecisions.KnownModelGeminiDecision2, catalog.KnownModels()[0].ID)
 
+	attester, isAttester := got.(provider.BatchAttester)
+	require.True(t, isAttester, "gemini_decisions must implement provider.BatchAttester")
+	assert.Equal(t, []provider.BatchAttestation{
+		{
+			Key: provider.BatchAttestationKey{
+				Adapter:        geminidecisions.AdapterName,
+				AdapterVersion: geminidecisions.AdapterVersion,
+				Model:          geminidecisions.KnownModelGeminiDecision2,
+				Endpoint:       geminidecisions.DefaultEndpoint,
+			},
+			MaxQuestions:   16,
+			ManifestSHA256: geminidecisions.BatchAttestationManifestGeminiDecision2,
+		},
+		{
+			Key: provider.BatchAttestationKey{
+				Adapter:        geminidecisions.AdapterName,
+				AdapterVersion: geminidecisions.AdapterVersion,
+				Model:          geminidecisions.KnownModelGeminiDecision1,
+				Endpoint:       geminidecisions.DefaultEndpoint,
+			},
+			MaxQuestions:   16,
+			ManifestSHA256: geminidecisions.BatchAttestationManifestGeminiDecision1,
+		},
+	}, attester.BatchAttestations())
+	for _, model := range []string{geminidecisions.KnownModelGeminiDecision2, geminidecisions.KnownModelGeminiDecision1} {
+		rec, matched := provider.LookupBatchAttestation(got, provider.InstanceView{
+			Name:     "gem-prod",
+			Model:    model,
+			Endpoint: geminidecisions.DefaultEndpoint,
+		})
+		require.True(t, matched, "expected batch attestation match for %s", model)
+		assert.Equal(t, 16, rec.MaxQuestions)
+	}
+	_, unattested := provider.LookupBatchAttestation(got, provider.InstanceView{
+		Name:     "gem-prod",
+		Model:    "gemini-decision-99",
+		Endpoint: geminidecisions.DefaultEndpoint,
+	})
+	assert.False(t, unattested, "unattested model must not match BatchAttestations")
+
 	defaulter, isDefaulter := got.(provider.EndpointDefaulter)
 	require.True(t, isDefaulter, "gemini_decisions must implement optional provider.EndpointDefaulter")
 	assert.Equal(t, geminidecisions.DefaultEndpoint, defaulter.DefaultEndpoint())

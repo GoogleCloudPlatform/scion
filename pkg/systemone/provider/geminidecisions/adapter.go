@@ -73,6 +73,11 @@ const (
 	// identifier (ai.google.dev gemini-api/docs/models/gemini-decision-1).
 	KnownModelGeminiDecision1 = "gemini-decision-1"
 
+	// BatchAttestationManifestGeminiDecision2 is the verified benchmark report
+	// MANIFEST.sha256 for Gemini Decision 2 multi-question batching at n=16
+	// (ptone/scion#11932).
+	BatchAttestationManifestGeminiDecision2 = "9bccb72bba44be86ebd86537ac67580088405bffdc9c8dd225a751710cce3cfa"
+
 	// BatchAttestationManifestGeminiDecision1 is the verified benchmark report
 	// MANIFEST.sha256 for Gemini Decision 1 multi-question batching at n=16
 	// (A2.1 §9.4, ptone/scion#10061).
@@ -106,14 +111,24 @@ var (
 )
 
 // BatchAttestations declares the benchmark-attested multi-question batching
-// configurations for Gemini Decision 1 (A2.1 §9.4, 4a–4c).
+// configurations for Gemini Decisions (A2.1 §9.4, 4a–4c).
 //
-// Residual (4c): Gemini Decision 1 omits a served model version in responses
-// (provenance records model_unreported), so attestation is keyed on the
-// configured alias "gemini-decision-1" and re-attestation is required on any
-// adapter-version or configured-model change.
+// Residual (4c): Gemini Decisions omits a served model version in responses
+// (provenance records model_unreported), so each attestation is keyed on its
+// configured alias ("gemini-decision-2", "gemini-decision-1") and
+// re-attestation is required on any adapter-version or configured-model change.
 func (a *Adapter) BatchAttestations() []provider.BatchAttestation {
 	return []provider.BatchAttestation{
+		{
+			Key: provider.BatchAttestationKey{
+				Adapter:        AdapterName,
+				AdapterVersion: AdapterVersion,
+				Model:          KnownModelGeminiDecision2,
+				Endpoint:       DefaultEndpoint,
+			},
+			MaxQuestions:   16,
+			ManifestSHA256: BatchAttestationManifestGeminiDecision2,
+		},
 		{
 			Key: provider.BatchAttestationKey{
 				Adapter:        AdapterName,
