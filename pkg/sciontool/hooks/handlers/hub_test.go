@@ -894,6 +894,15 @@ func TestHubHandler_WaitingDefaultMessage(t *testing.T) {
 			},
 			wantMessage: "Waiting for plan approval",
 		},
+		{
+			name: "antigravity ask_question",
+			event: hooks.Event{
+				Name:    hooks.EventToolStart,
+				Dialect: "antigravity",
+				Data:    hooks.EventData{ToolName: "ask_question"},
+			},
+			wantMessage: "Waiting on parent",
+		},
 	}
 
 	for _, tt := range tests {

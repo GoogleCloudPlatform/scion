@@ -58,7 +58,7 @@ func heldQuestionSubagentEvents() []heldQuestionEvent {
 func requireSubagentQuestion(t *testing.T, event *hooks.Event) {
 	t.Helper()
 	require.True(t, isSubagentEvent(event), "a sub-agent event")
-	require.True(t, isClaudeUserWaitTool(event) || event.Name == hooks.EventNotification, "a question event")
+	require.True(t, isUserWaitTool(event) || event.Name == hooks.EventNotification, "a question event")
 }
 
 // A sub-agent's question leaves blocked, completed, limits_exceeded and

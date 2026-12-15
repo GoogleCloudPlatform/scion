@@ -443,8 +443,9 @@ func (h *StatusHandler) Handle(event *hooks.Event) error {
 
 	// Tool-start events require special handling for sticky states.
 	if event.Name == hooks.EventToolStart {
-		// Claude-specific: ExitPlanMode and AskUserQuestion set waiting_for_input (sticky).
-		if isClaudeUserWaitTool(event) {
+		// Harness user-wait tools (Claude ExitPlanMode/AskUserQuestion,
+		// Antigravity ask_question) set waiting_for_input (sticky).
+		if isUserWaitTool(event) {
 			// A sub-agent's question is a harness prompt inside the
 			// parent's session, not a status the parent set. Record it as
 			// notification-set and owned by the sub-agent, so the
@@ -1518,21 +1519,31 @@ func subagentID(event *hooks.Event) string {
 	return id
 }
 
-// isClaudeUserWaitTool reports whether a claude tool-start is for a tool that
-// asks the user (ExitPlanMode, AskUserQuestion) and so sets waiting_for_input.
-func isClaudeUserWaitTool(event *hooks.Event) bool {
-	return event.Name == hooks.EventToolStart && event.Dialect == "claude" &&
-		(event.Data.ToolName == "ExitPlanMode" || event.Data.ToolName == "AskUserQuestion")
+// isUserWaitTool reports whether a tool-start event is for a harness tool that
+// asks the user (Claude's ExitPlanMode/AskUserQuestion, Antigravity's
+// ask_question) and so sets waiting_for_input.
+func isUserWaitTool(event *hooks.Event) bool {
+	if event.Name != hooks.EventToolStart {
+		return false
+	}
+	switch event.Dialect {
+	case "claude":
+		return event.Data.ToolName == "ExitPlanMode" || event.Data.ToolName == "AskUserQuestion"
+	case "antigravity":
+		return event.Data.ToolName == "ask_question"
+	default:
+		return false
+	}
 }
 
 // isHeldSubagentEvent reports whether an event is a sub-agent's new-work or
 // tool-start event that must not clear a status the parent agent holds. A
-// sub-agent's ExitPlanMode or AskUserQuestion tool-start is excluded: the
-// user is being asked, so it still sets waiting_for_input (recorded as
-// notification-set, see Handle), unless the agent holds blocked, completed,
-// limits_exceeded or crashed (see setWaitingFromNotificationFor).
+// sub-agent's user-wait tool-start (e.g. ExitPlanMode, AskUserQuestion) is
+// excluded: the user is being asked, so it still sets waiting_for_input
+// (recorded as notification-set, see Handle), unless the agent holds blocked,
+// completed, limits_exceeded or crashed (see setWaitingFromNotificationFor).
 func isHeldSubagentEvent(event *hooks.Event) bool {
-	if !isSubagentEvent(event) || isClaudeUserWaitTool(event) {
+	if !isSubagentEvent(event) || isUserWaitTool(event) {
 		return false
 	}
 	return isNewWorkEvent(event.Name) || event.Name == hooks.EventToolStart

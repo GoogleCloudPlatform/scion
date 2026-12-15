@@ -499,6 +499,7 @@ def _read_agy_token(ctx: scion_harness.ProvisionContext) -> str:
 # protobuf response schemas (for example, PostToolUse rejects "decision" with
 # `unknown field "decision"`).
 _HOOK_FALLBACK_RESPONSES: dict[str, dict[str, Any]] = {
+    "SessionStart": {},
     "PreInvocation": {},
     "PostInvocation": {},
     "PreToolUse": {"decision": "allow"},
@@ -824,6 +825,7 @@ def _generate_hooks_json(home: str) -> None:
         ]
 
     scion_hooks: dict[str, Any] = {
+        "SessionStart": _simple_hook("SessionStart"),
         "PreInvocation": _simple_hook("PreInvocation"),
         "PostInvocation": _simple_hook("PostInvocation"),
         "PreToolUse": _tool_hook("PreToolUse"),
