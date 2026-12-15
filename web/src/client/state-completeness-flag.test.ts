@@ -24,7 +24,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { StateManager } from './state.js';
-import type { Agent } from '../shared/types.js';
+import type { Agent, Project } from '../shared/types.js';
 
 /** Stand-in for EventSource, which happy-dom does not implement; setScope opens one. */
 class FakeEventSource extends EventTarget {
@@ -159,4 +159,27 @@ describe('completeness flag: cleared only by an actual scope change', () => {
 
     expect(sm.isAgentSetComplete('full')).toBe(true);
   });
+});
+
+it('publishes only complete dashboard counts and forgets them across scopes', () => {
+  const sm = new StateManager();
+  sm.setScope({ type: 'dashboard' });
+  const changed = vi.fn();
+  sm.addEventListener('dashboard-counts', changed);
+  const project = { id: 'p' } as Project;
+  sm.seedProjects([project]);
+  expect(sm.dashboardCounts).toEqual({});
+  sm.markAgentSetComplete('full');
+  expect(sm.dashboardCounts).toEqual({ agents: 0, running: 0 });
+  sm.seedProjects([project], true);
+  expect(sm.dashboardCounts).toEqual({ projects: 1, agents: 0, running: 0 });
+  expect(changed).toHaveBeenCalledTimes(2);
+  sm.seedAgents([
+    { id: 'a', phase: 'running' },
+    { id: 'b', phase: 'stopped' },
+  ] as Agent[]);
+  expect(sm.dashboardCounts).toEqual({ projects: 1, agents: 2, running: 1 });
+  sm.setScope({ type: 'brokers-list' });
+  expect(sm.dashboardCounts).toEqual({});
+  sm.disconnect();
 });

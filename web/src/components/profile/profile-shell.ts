@@ -87,6 +87,7 @@ export class ScionProfileShell extends LitElement {
 
     :host {
       display: flex;
+      flex-direction: column;
       height: var(--scion-app-height, 100dvh);
       background: var(--scion-bg, #f8fafc);
       touch-action: manipulation;
@@ -95,9 +96,7 @@ export class ScionProfileShell extends LitElement {
     .sidebar {
       display: flex;
       flex-shrink: 0;
-      position: sticky;
-      top: 0;
-      height: var(--scion-app-height, 100dvh);
+      min-height: 0;
       /* Landscape on a notched phone (the page uses viewport-fit=cover):
          the nav moves clear of the notch, and the sidebar paints the nav's
          surface under the gap. 0 elsewhere. */
@@ -105,18 +104,12 @@ export class ScionProfileShell extends LitElement {
       background: var(--scion-surface, #ffffff);
     }
 
-    /* The sidebar sits between the header and the left edge and takes the
-       left inset itself, so the header does not repeat it. */
     scion-header {
-      --scion-header-inset-left: 0px;
+      flex-shrink: 0;
     }
-
     @media (max-width: 768px) {
       .sidebar {
         display: none;
-      }
-      scion-header {
-        --scion-header-inset-left: env(safe-area-inset-left, 0px);
       }
     }
 
@@ -130,6 +123,9 @@ export class ScionProfileShell extends LitElement {
       --size: calc(280px + env(safe-area-inset-left, 0px));
     }
 
+    .mobile-drawer::part(body) {
+      padding: 0;
+    }
     .mobile-drawer::part(panel) {
       background: var(--scion-surface, #ffffff);
       padding-left: env(safe-area-inset-left, 0px);
@@ -147,7 +143,7 @@ export class ScionProfileShell extends LitElement {
     .main {
       flex: 1;
       display: flex;
-      flex-direction: column;
+      min-height: 0;
       min-width: 0;
     }
 
@@ -241,42 +237,43 @@ export class ScionProfileShell extends LitElement {
     const pageTitle = this.getPageTitle();
 
     return html`
-      <aside class="sidebar">
-        <scion-profile-nav
-          .user=${this.user}
-          .currentPath=${this.currentPath}
-          ?collapsed=${this._sidebarCollapsed}
-          @sidebar-toggle=${(): void => this.handleSidebarToggle()}
-        ></scion-profile-nav>
-      </aside>
-
-      <sl-drawer
-        class="mobile-drawer"
-        ?open=${this._drawerOpen}
-        placement="start"
-        @sl-hide=${(e: Event): void => {
-          if (e.target !== e.currentTarget) return;
-          this.handleDrawerClose();
-        }}
-      >
-        <scion-profile-nav
-          .user=${this.user}
-          .currentPath=${this.currentPath}
-          .hideCollapse=${true}
-        ></scion-profile-nav>
-      </sl-drawer>
+      ${keyed(this.currentPath, renderTestHubBanner(this._testHubBanner.status))}
+      ${renderViewAsMemberBanner(this.user)}
+      <scion-header
+        .user=${this.user}
+        .currentPath=${this.currentPath}
+        .pageTitle=${pageTitle}
+        .showMobileMenu=${true}
+        .railCollapsed=${this._sidebarCollapsed}
+        @sidebar-toggle=${(): void => this.handleSidebarToggle()}
+        @mobile-menu-toggle=${(): void => this.handleMobileMenuToggle()}
+        @logout=${(): void => this.handleLogout()}
+      ></scion-header>
 
       <main class="main">
-        ${keyed(this.currentPath, renderTestHubBanner(this._testHubBanner.status))}
-        ${renderViewAsMemberBanner(this.user)}
-        <scion-header
-          .user=${this.user}
-          .currentPath=${this.currentPath}
-          .pageTitle=${pageTitle}
-          ?showMobileMenu=${true}
-          @mobile-menu-toggle=${(): void => this.handleMobileMenuToggle()}
-          @logout=${(): void => this.handleLogout()}
-        ></scion-header>
+        <aside class="sidebar">
+          <scion-profile-nav
+            .user=${this.user}
+            .currentPath=${this.currentPath}
+            ?collapsed=${this._sidebarCollapsed}
+          ></scion-profile-nav>
+        </aside>
+
+        <sl-drawer
+          class="mobile-drawer"
+          ?open=${this._drawerOpen}
+          placement="start"
+          @sl-hide=${(e: Event): void => {
+            if (e.target !== e.currentTarget) return;
+            this.handleDrawerClose();
+          }}
+        >
+          <scion-profile-nav
+            .user=${this.user}
+            .currentPath=${this.currentPath}
+            .drawer=${true}
+          ></scion-profile-nav>
+        </sl-drawer>
 
         <div class="content">
           <div class="content-inner">

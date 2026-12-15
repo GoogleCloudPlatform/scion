@@ -762,10 +762,10 @@ for (const shell of [
         const content = await deepBoxRetrying(page, shell.tag, '.content');
         expect(content.paddingRight, 'content padding-right = right inset').toBe(LANDSCAPE.right);
         expect(content.paddingLeft, 'content padding-left stays usual').toBe(24);
-        // The header sits right of the sidebar, which already clears the
-        // notch: the left inset is not applied a second time.
+        // The full-width header clears the notch independently of the sidebar.
         const header = await deepBoxRetrying(page, shell.tag, 'scion-header');
-        expect(header.paddingLeft, 'header padding-left stays usual').toBe(24);
+        expect(header.left).toBe(0);
+        expect(header.paddingLeft, 'header clears the notch').toBe(LANDSCAPE.left);
         expect(header.paddingRight, 'header padding-right = right inset').toBe(LANDSCAPE.right);
       }).toPass({ timeout: 5_000 });
       await assertDocumentStill(page);

@@ -1436,7 +1436,7 @@ describe('mode switcher: Console label and distinct icon', () => {
     expect(directText).toBe('Console');
   });
 
-  it('keeps the left-nav Home item named Home with the house icon', async () => {
+  it('names the left-nav landing page Overview with the house icon', async () => {
     await import('./nav.js');
     const nav = document.createElement('scion-nav');
     nav.user = TEST_USER;
@@ -1445,7 +1445,7 @@ describe('mode switcher: Console label and distinct icon', () => {
     await nav.updateComplete;
 
     const homeLink = nav.shadowRoot?.querySelector('a.nav-link[href="/"]');
-    expect(homeLink?.querySelector('.nav-link-text')?.textContent?.trim()).toBe('Home');
+    expect(homeLink?.querySelector('.nav-link-text')?.textContent?.trim()).toBe('Overview');
     expect(homeLink?.querySelector('sl-icon')?.getAttribute('name')).toBe('house');
   });
 });
@@ -2172,4 +2172,42 @@ describe('lazy notification tray loading (ptone/scion#10290)', () => {
       expect(trayEl?.shadowRoot?.querySelector('[role="dialog"]')).not.toBeNull();
     });
   });
+});
+
+describe('shared frame', () => {
+  it('keeps a single account menu and an initial when the profile image fails', async () => {
+    const el = await mountHeader({ user: { ...TEST_USER, avatar: '/photo' } });
+    const root = el.shadowRoot!;
+    expect(root.querySelectorAll('.user-trigger')).toHaveLength(1);
+    const img = root.querySelector<HTMLImageElement>('.user-trigger img')!;
+    img.dispatchEvent(new Event('error'));
+    expect(img.hidden).toBe(true);
+    expect(root.querySelector('.user-trigger')?.textContent?.trim()).toBe('U');
+    expect(root.querySelector('sl-menu-item[value="logout"]')).not.toBeNull();
+  });
+  it('moves the desktop collapse action to the header', async () => {
+    const el = await mountHeader({ currentPath: '/agents' });
+    el.showMobileMenu = true;
+    const toggle = vi.fn();
+    el.addEventListener('sidebar-toggle', toggle);
+    await el.updateComplete;
+    const button = el.shadowRoot!.querySelector('button.mobile-menu-btn') as HTMLButtonElement;
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    button.click();
+    expect(toggle).toHaveBeenCalledOnce();
+    el.railCollapsed = true;
+    await el.updateComplete;
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
+it('switches theme from the header outside the account menu', async () => {
+  const el = await mountHeader();
+  const button = el.shadowRoot!.querySelector<HTMLElement>('.header-right > sl-icon-button')!;
+  const before = button.getAttribute('name');
+  expect(el.shadowRoot!.querySelector('[value="theme"]')).toBeNull();
+  button.click();
+  await el.updateComplete;
+  expect(button.getAttribute('name')).toBe(before === 'moon' ? 'sun' : 'moon');
+  button.click();
 });

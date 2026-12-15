@@ -31,7 +31,7 @@
 
 import { LitElement, html, css } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
-import { customElement, property } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 
 import '../shared/header.js';
 import type { User } from '../../shared/types.js';
@@ -199,6 +199,12 @@ export class ScionChatShell extends LitElement {
     }
 
     /* Three-panel layout */
+    @media (min-width: 769px) {
+      .content[data-rail-hidden] {
+        --chat-rail-display: none;
+        --chat-inset-left: env(safe-area-inset-left, 0px);
+      }
+    }
     .content {
       flex: 1;
       overflow: hidden;
@@ -219,6 +225,11 @@ export class ScionChatShell extends LitElement {
    */
   override connectedCallback(): void {
     super.connectedCallback();
+    try {
+      this.railCollapsed = localStorage.getItem('scion-chat-rail-collapsed') === 'true';
+    } catch {
+      /* Storage is optional. */
+    }
     enterAppFrame();
     window.addEventListener('scion:access-denied', this._accessDeniedHandler as EventListener);
     this.addEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
@@ -337,6 +348,21 @@ export class ScionChatShell extends LitElement {
     showAccessDeniedToast(detail);
   }
 
+  @state() private railCollapsed = false;
+
+  private toggleRail(): void {
+    if (window.matchMedia('(max-width: 768px)').matches) {
+      this.querySelector('scion-page-chat')?.toggleConversationList();
+    } else {
+      this.railCollapsed = !this.railCollapsed;
+      try {
+        localStorage.setItem('scion-chat-rail-collapsed', String(this.railCollapsed));
+      } catch {
+        /* Storage is optional. */
+      }
+    }
+  }
+
   override render() {
     return html`
       <main class="main">
@@ -346,11 +372,14 @@ export class ScionChatShell extends LitElement {
           .user=${this.user}
           .currentPath=${this.currentPath}
           .pageTitle=${'Chat'}
-          ?showMobileMenu=${false}
+          .showMobileMenu=${true}
+          railLabel="conversations"
+          .railCollapsed=${this.railCollapsed}
+          @mobile-menu-toggle=${this.toggleRail}
           @logout=${(): void => this.handleLogout()}
         ></scion-header>
 
-        <div class="content">
+        <div class="content" ?data-rail-hidden=${this.railCollapsed}>
           <slot></slot>
         </div>
       </main>

@@ -686,7 +686,9 @@ export class ScionChatComposer extends LitElement {
     }
 
     .footer-row {
-      margin-top: 0.375rem;
+      /* Leave space for the draft and a message row above the keyboard.
+         tightSavings() reads this margin even when the footer is hidden. */
+      margin-top: calc(0.375rem - 0.25rem * var(--scion-chat-kb-open, 0));
       display: flex;
       position: var(--scion-chat-tight-position, static);
       visibility: var(--scion-chat-tight-visibility, visible);

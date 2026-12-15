@@ -864,7 +864,7 @@ test.describe('touch', () => {
           .querySelector('scion-chat-shell')!
           .shadowRoot!.querySelector('scion-header')!;
         const logo = header.shadowRoot!.querySelector('.logo') as HTMLElement;
-        const title = header.shadowRoot!.querySelector('.logo-text h1') as HTMLElement;
+        const title = header.shadowRoot!.querySelector('.logo-text strong') as HTMLElement;
         const paletteButtons = header.shadowRoot!.querySelectorAll('.palette-button').length;
         const modeDropdown = header.shadowRoot!.querySelector(
           '.compact-mode-dropdown'
@@ -901,6 +901,7 @@ test.describe('touch', () => {
           // node that overflows its box but isn't actually clipped (no
           // ellipsis/hidden) renders past the box's edge without changing
           // the box's own reported height at all.
+          menu: rectOf(header.shadowRoot!.querySelector<HTMLElement>('.mobile-menu-btn')!),
           logo: rectOf(logo),
           titleClips:
             title.scrollWidth <= title.clientWidth ||
@@ -919,7 +920,8 @@ test.describe('touch', () => {
       expect(geometry.titleClips).toBe(true);
       expect(geometry.paletteButtons).toBe(0);
       expect(geometry.logo.right).toBeLessThanOrEqual(geometry.modeDropdown.left);
-      for (const rect of [geometry.modeDropdown, geometry.userDropdown]) {
+      expect(geometry.menu.right).toBeLessThanOrEqual(geometry.logo.left);
+      for (const rect of [geometry.menu, geometry.modeDropdown, geometry.userDropdown]) {
         expect(rect.left).toBeGreaterThanOrEqual(0);
         expect(rect.right).toBeLessThanOrEqual(geometry.innerWidth);
       }

@@ -35,6 +35,7 @@ import { performLogout } from '../utils/auth.js';
 import { setDocumentTitle, PAGE_TITLE_EVENT } from '../client/page-title.js';
 import type { PageTitleDetail } from '../client/page-title.js';
 import { onCurrentUserUpdated } from '../client/current-user.js';
+import { apiFetch } from '../client/api.js';
 import { stateManager } from '../client/state.js';
 import { enterAppFrame, exitAppFrame } from './shared/app-frame.js';
 import {
@@ -76,7 +77,7 @@ function loadViewAsMemberBanner(): Promise<ViewAsMemberBannerModule> {
  * Page title configuration
  */
 const PAGE_TITLES: Record<string, string> = {
-  '/': 'Home',
+  '/': 'Overview',
   '/projects': 'Projects',
   '/agents': 'Agents',
   '/terminals': 'Terminals',
@@ -158,6 +159,7 @@ export class ScionApp extends LitElement {
 
     :host {
       display: flex;
+      flex-direction: column;
       height: var(--scion-app-height, 100dvh);
       background: var(--scion-bg, #f8fafc);
       touch-action: manipulation;
@@ -194,9 +196,7 @@ export class ScionApp extends LitElement {
     .sidebar {
       display: flex;
       flex-shrink: 0;
-      position: sticky;
-      top: 0;
-      height: var(--scion-app-height, 100dvh);
+      min-height: 0;
       /* Landscape on a notched phone (the page uses viewport-fit=cover):
          the nav moves clear of the notch and the home indicator, and the
          sidebar paints the nav's surface under the gaps. 0 elsewhere. */
@@ -206,18 +206,12 @@ export class ScionApp extends LitElement {
       background: var(--scion-surface, #ffffff);
     }
 
-    /* The sidebar sits between the header and the left edge and takes the
-       left inset itself, so the header does not repeat it. */
     scion-header {
-      --scion-header-inset-left: 0px;
+      flex-shrink: 0;
     }
-
     @media (max-width: 768px) {
       .sidebar {
         display: none;
-      }
-      scion-header {
-        --scion-header-inset-left: env(safe-area-inset-left, 0px);
       }
     }
 
@@ -234,6 +228,9 @@ export class ScionApp extends LitElement {
       --size: calc(280px + env(safe-area-inset-left, 0px));
     }
 
+    .mobile-drawer::part(body) {
+      padding: 0;
+    }
     .mobile-drawer::part(panel) {
       background: var(--scion-surface, #ffffff);
       padding-left: env(safe-area-inset-left, 0px);
@@ -252,7 +249,7 @@ export class ScionApp extends LitElement {
     .main {
       flex: 1;
       display: flex;
-      flex-direction: column;
+      min-height: 0;
       min-width: 0; /* Prevent flex overflow */
     }
 
@@ -329,11 +326,25 @@ export class ScionApp extends LitElement {
     }
   `;
 
+  @state() private version = '';
+
+  private async loadVersion(): Promise<void> {
+    try {
+      const res = await apiFetch('/healthz', { authErrors: 'caller' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { scionVersion?: string };
+      if (typeof data.scionVersion === 'string') this.version = data.scionVersion;
+    } catch {
+      // A missing health endpoint should not block navigation.
+    }
+  }
+
   private _unsubscribeCurrentUser: (() => void) | null = null;
 
   override connectedCallback(): void {
     super.connectedCallback();
     enterAppFrame();
+    if (this.user && !this.version) void this.loadVersion();
     this._ssePaused = stateManager.isSsePaused;
     stateManager.addEventListener('sse-paused', this._ssePausedHandler);
     window.addEventListener('scion:access-denied', this._accessDeniedHandler as EventListener);
@@ -409,66 +420,68 @@ export class ScionApp extends LitElement {
     const pageTitle = this.getPageTitle();
 
     return html`
-      <!-- Desktop Sidebar -->
-      <aside class="sidebar">
-        <scion-nav
-          .user=${this.user}
-          .currentPath=${this.currentPath}
-          ?collapsed=${this._sidebarCollapsed}
-          @sidebar-toggle=${(): void => this.handleSidebarToggle()}
-        ></scion-nav>
-      </aside>
-
-      <!-- Mobile Drawer -->
-      <sl-drawer
-        class="mobile-drawer"
-        ?open=${this._drawerOpen}
-        placement="start"
-        @sl-hide=${(e: Event): void => {
-          if (e.target !== e.currentTarget) return;
-          this.handleDrawerClose();
-        }}
-      >
-        <scion-nav
-          .user=${this.user}
-          .currentPath=${this.currentPath}
-          .hideCollapse=${true}
-          @nav-click=${(): void => this.handleNavClick()}
-        ></scion-nav>
-      </sl-drawer>
-
-      <!-- Main Content -->
-      <main class="main">
-        <!-- Test-hub banner: keyed on the path, so every navigation renders
+      <!-- Test-hub banner: keyed on the path, so every navigation renders
              a fresh element even if the previous one was removed. -->
-        ${keyed(this.currentPath, renderTestHubBanner(this._testHubBanner.status))}
-        ${this.user?.viewAsMember && this._viewAsMemberBanner
-          ? html`<style>
-                ${this._viewAsMemberBanner.viewAsMemberBannerStyles.cssText}</style
-              >${this._viewAsMemberBanner.renderViewAsMemberBanner(this.user)}`
-          : nothing}
-        ${renderTestIdentityChip(this.user)}
-        ${this._ssePaused
-          ? html`<div class="sse-paused-banner" role="status" aria-live="polite">
-              <span>Live updates paused (stream limit reached). Refreshing every 60s.</span>
-              <button
-                type="button"
-                class="sse-paused-resume"
-                @click=${(): void => stateManager.resumeSseFromPause()}
-              >
-                Resume
-              </button>
-            </div>`
-          : nothing}
-        <scion-header
-          .user=${this.user}
-          .currentPath=${this.currentPath}
-          .pageTitle=${pageTitle}
-          ?showMobileMenu=${true}
-          @mobile-menu-toggle=${(): void => this.handleMobileMenuToggle()}
-          @logout=${(): void => this.handleLogout()}
-        ></scion-header>
+      ${keyed(this.currentPath, renderTestHubBanner(this._testHubBanner.status))}
+      ${this.user?.viewAsMember && this._viewAsMemberBanner
+        ? html`<style>
+              ${this._viewAsMemberBanner.viewAsMemberBannerStyles.cssText}</style
+            >${this._viewAsMemberBanner.renderViewAsMemberBanner(this.user)}`
+        : nothing}
+      ${renderTestIdentityChip(this.user)}
+      ${this._ssePaused
+        ? html`<div class="sse-paused-banner" role="status" aria-live="polite">
+            <span>Live updates paused (stream limit reached). Refreshing every 60s.</span>
+            <button
+              type="button"
+              class="sse-paused-resume"
+              @click=${(): void => stateManager.resumeSseFromPause()}
+            >
+              Resume
+            </button>
+          </div>`
+        : nothing}
+      <scion-header
+        .user=${this.user}
+        .currentPath=${this.currentPath}
+        .pageTitle=${pageTitle}
+        .showMobileMenu=${true}
+        .railCollapsed=${this._sidebarCollapsed}
+        @sidebar-toggle=${(): void => this.handleSidebarToggle()}
+        @mobile-menu-toggle=${(): void => this.handleMobileMenuToggle()}
+        @logout=${(): void => this.handleLogout()}
+      ></scion-header>
 
+      <main class="main">
+        <aside class="sidebar">
+          <scion-nav
+            .version=${this.version}
+            .user=${this.user}
+            .currentPath=${this.currentPath}
+            ?collapsed=${this._sidebarCollapsed}
+          ></scion-nav>
+        </aside>
+
+        <!-- Mobile Drawer -->
+        <sl-drawer
+          class="mobile-drawer"
+          ?open=${this._drawerOpen}
+          placement="start"
+          @sl-hide=${(e: Event): void => {
+            if (e.target !== e.currentTarget) return;
+            this.handleDrawerClose();
+          }}
+        >
+          <scion-nav
+            .version=${this.version}
+            .user=${this.user}
+            .currentPath=${this.currentPath}
+            .drawer=${true}
+            @nav-click=${(): void => this.handleNavClick()}
+          ></scion-nav>
+        </sl-drawer>
+
+        <!-- Main Content -->
         <div class="content">
           <div class="content-inner">
             <slot></slot>

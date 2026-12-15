@@ -3069,6 +3069,18 @@ test.describe('>12 retained sessions', () => {
 // ---------------------------------------------------------------------------
 
 test.describe('production icon and title verification', () => {
+  test('toggling the sessions rail keeps the terminal attached', async ({ page }) => {
+    const socket = await setup(page);
+    await page.goto(`/terminals/${agent}`);
+    await expect.poll(() => socket.attaches).toBe(1);
+    const rail = page.locator('.terminal-rail');
+    await page.getByRole('button', { name: 'Collapse sessions' }).click();
+    await expect(rail).toBeHidden();
+    await page.getByRole('button', { name: 'Expand sessions' }).click();
+    await expect(rail).toBeVisible();
+    expect(socket.attaches).toBe(1);
+  });
+
   test('Terminals mode label renders in header', async ({ page }) => {
     const socket = await setup(page);
     await page.goto(`/terminals/${agent}`);

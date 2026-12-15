@@ -321,6 +321,7 @@ export class ScionChatDecisions extends LitElement {
     }
 
     .title {
+      font-size: var(--chat-fs-base, 0.9375rem);
       font-weight: 600;
       color: var(--scion-text, #1e293b);
       white-space: nowrap;

@@ -200,8 +200,7 @@ describe('app shell', () => {
     const banner = bannerIn(shell.shadowRoot)!;
     expect(banner.textContent?.trim()).toBe(TEST_HUB_MEMBER_TEXT);
     expect(banner.hasAttribute('closable')).toBe(false);
-    const main = shell.shadowRoot!.querySelector('main')!;
-    expect(main.firstElementChild).toBe(banner);
+    expect(shell.shadowRoot!.firstElementChild).toBe(banner);
     expect(banner.nextElementSibling?.tagName.toLowerCase()).toBe('scion-header');
     expect(
       fetchMock.mock.calls.filter(([u]) => urlOf(u).endsWith(TEST_INFRA_STATUS_URL))
@@ -333,7 +332,7 @@ describe('chat and profile shells', () => {
     ['scion-chat-shell', '/chat', '/chat/agent-1'],
     ['scion-profile-shell', '/profile/settings', '/profile/tokens'],
   ] as const)(
-    '%s: banner first in main, back after removal and a path change',
+    '%s: banner first above the header, back after removal and a path change',
     async (tag, first, second) => {
       stubHub(MEMBER);
       const shell = document.createElement(tag) as HTMLElement & {
@@ -348,7 +347,10 @@ describe('chat and profile shells', () => {
       const banner = bannerIn(shell.shadowRoot)!;
       expect(banner.textContent?.trim()).toBe(TEST_HUB_MEMBER_TEXT);
       expect(banner.hasAttribute('closable')).toBe(false);
-      expect(shell.shadowRoot!.querySelector('main')!.firstElementChild).toBe(banner);
+      const frame =
+        tag === 'scion-chat-shell' ? shell.shadowRoot!.querySelector('main')! : shell.shadowRoot!;
+      expect(frame.firstElementChild).toBe(banner);
+      expect(banner.nextElementSibling?.tagName.toLowerCase()).toBe('scion-header');
 
       banner.remove();
       shell.currentPath = second;

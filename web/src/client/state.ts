@@ -25,6 +25,7 @@
  * See web-frontend-design.md §4.4 and §12.2.
  */
 
+import { isAgentRunning } from '../shared/types.js';
 import { SSEClient } from './sse-client.js';
 import type { SSEUpdateEvent } from './sse-client.js';
 import { shouldApplyAcceptedDeletion } from '../shared/agent-deletion.js';
@@ -516,6 +517,7 @@ export type StateEventType =
   | 'agents-updated'
   | 'agents-changed'
   | 'agents-resync'
+  | 'dashboard-counts'
   | 'projects-updated'
   | 'brokers-updated'
   | 'connected'
@@ -671,6 +673,19 @@ export class StateManager extends EventTarget {
    * label commits and partial seeds never clear it.
    */
   private completeFlag: 'full' | 'compact' | null = null;
+  private completeProjects = false;
+
+  /** Never count a filtered response, single project seed or partial agent page. */
+  get dashboardCounts(): { projects?: number; agents?: number; running?: number } {
+    if (this.state.scope?.type !== 'dashboard') return {};
+    const counts = this.completeProjects ? { projects: this.state.projects.size } : {};
+    if (!this.completeFlag) return counts;
+    let running = 0;
+    for (const agent of this.state.agents.values()) {
+      if (isAgentRunning(agent)) running++;
+    }
+    return { ...counts, agents: this.state.agents.size, running };
+  }
 
   private sseClient = new SSEClient('/events', { kind: 'view' });
   private ssePaused = false;
@@ -818,6 +833,7 @@ export class StateManager extends EventTarget {
     this.pendingRestoredIds.clear();
     this.seedEpochs.clear();
     this.completeFlag = null;
+    this.completeProjects = false;
     this.generation++;
     this.sawDisconnectThisGeneration = false;
     // `sseClient.connect()` below tears the previous connection down
@@ -1667,6 +1683,7 @@ export class StateManager extends EventTarget {
     } else if (this.completeFlag !== 'full') {
       this.completeFlag = 'compact';
     }
+    this.notify('dashboard-counts');
   }
 
   /**
@@ -1784,11 +1801,15 @@ export class StateManager extends EventTarget {
 
   /**
    * Seed the projects map with full objects from a REST API response.
-   * Does not trigger notifications.
+   * Only an unfiltered dashboard list can establish a sidebar total.
    */
-  seedProjects(projects: Project[]): void {
+  seedProjects(projects: Project[], complete = false): void {
     for (const project of projects) {
       this.state.projects.set(project.id, project);
+    }
+    if (complete && this.state.scope?.type === 'dashboard') {
+      this.completeProjects = projects.length === this.state.projects.size;
+      this.notify('dashboard-counts');
     }
   }
 

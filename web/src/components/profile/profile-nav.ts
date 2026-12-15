@@ -138,7 +138,7 @@ export class ScionProfileNav extends LitElement {
   collapsed = false;
 
   @property({ type: Boolean })
-  hideCollapse = false;
+  drawer = false;
 
   @state()
   private githubAppUrl: string | null = null;
@@ -483,10 +483,8 @@ export class ScionProfileNav extends LitElement {
     }
 
     .nav-section-title {
-      font-size: 0.6875rem;
+      font-size: 0.75rem;
       font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
       color: var(--scion-text-muted, #64748b);
       margin-bottom: 0.5rem;
       padding: 0 0.75rem;
@@ -523,13 +521,22 @@ export class ScionProfileNav extends LitElement {
       background: var(--scion-bg-subtle, #f1f5f9);
     }
 
-    .nav-link.active {
-      background: var(--scion-primary, #3b82f6);
-      color: var(--scion-primary-text, #ffffff);
+    :host(:not([collapsed])) .nav-link {
+      margin-left: -0.75rem;
+      padding-left: 1.5rem;
+      border-radius: 0 var(--scion-radius-full) var(--scion-radius-full) 0;
     }
-
+    .nav-link:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: -2px;
+    }
+    .nav-link.active {
+      background: color-mix(in srgb, var(--scion-primary) 15%, transparent);
+      color: var(--scion-text);
+      font-weight: 600;
+    }
     .nav-link.active:hover {
-      background: var(--scion-primary-hover, #2563eb);
+      background: color-mix(in srgb, var(--scion-primary) 22%, transparent);
     }
 
     .nav-link sl-icon {
@@ -570,12 +577,6 @@ export class ScionProfileNav extends LitElement {
 
     .decisions-nav-badge {
       margin-left: auto;
-    }
-
-    .nav-link.active .decisions-nav-badge::part(base) {
-      background: color-mix(in srgb, var(--scion-primary-text, #ffffff) 22%, transparent);
-      color: var(--scion-primary-text, #ffffff);
-      border-color: color-mix(in srgb, var(--scion-primary-text, #ffffff) 45%, transparent);
     }
 
     :host([collapsed]) .decisions-nav-badge {
@@ -691,53 +692,6 @@ export class ScionProfileNav extends LitElement {
     }
 
     :host([collapsed]) .nav-link-external .external-icon {
-      opacity: 0;
-      width: 0;
-      pointer-events: none;
-    }
-
-    /* Collapse toggle */
-    .collapse-toggle {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.75rem;
-      margin: 0.5rem;
-      padding: 0.5rem;
-      border: 1px solid var(--scion-border, #e2e8f0);
-      border-radius: var(--scion-radius, 0.5rem);
-      background: transparent;
-      color: var(--scion-text-muted, #64748b);
-      cursor: pointer;
-      font-size: 0.875rem;
-      font-weight: 500;
-      transition: all 0.15s ease;
-    }
-
-    .collapse-toggle:hover {
-      background: var(--scion-bg-subtle, #f1f5f9);
-      color: var(--scion-text, #1e293b);
-    }
-
-    .collapse-toggle sl-icon {
-      font-size: 1.125rem;
-      flex-shrink: 0;
-      transition: transform var(--scion-transition-normal, 250ms ease);
-    }
-
-    :host([collapsed]) .collapse-toggle sl-icon {
-      transform: rotate(180deg);
-    }
-
-    .collapse-toggle-text {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      opacity: 1;
-      transition: opacity var(--scion-transition-normal, 250ms ease);
-    }
-
-    :host([collapsed]) .collapse-toggle-text {
       opacity: 0;
       width: 0;
       pointer-events: none;
@@ -947,13 +901,15 @@ export class ScionProfileNav extends LitElement {
 
   override render(): TemplateResult {
     return html`
-      <div class="logo">
-        ${renderSidebarBrand({
-          collapsed: this.collapsed,
-          subtitleFallback: 'Profile & Settings',
-          alwaysShowSubtitle: true,
-        })}
-      </div>
+      ${this.drawer
+        ? html`<div class="logo">
+            ${renderSidebarBrand({
+              collapsed: this.collapsed,
+              subtitleFallback: 'Profile & Settings',
+              alwaysShowSubtitle: true,
+            })}
+          </div>`
+        : nothing}
 
       <a href="/" class="return-link" aria-label="Return to Hub" title="Return to Hub">
         <sl-icon name="arrow-left-circle"></sl-icon>
@@ -1126,19 +1082,6 @@ export class ScionProfileNav extends LitElement {
       </nav>
 
       ${renderAttribution('sidebar-attribution')}
-      ${this.hideCollapse
-        ? ''
-        : html`
-            <button
-              class="collapse-toggle"
-              @click=${(): void => this.handleCollapseToggle()}
-              aria-label=${this.collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              title=${this.collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            >
-              <sl-icon name="chevron-left"></sl-icon>
-              <span class="collapse-toggle-text">Collapse</span>
-            </button>
-          `}
     `;
   }
 
@@ -1223,15 +1166,6 @@ export class ScionProfileNav extends LitElement {
         <span class="role-badge ${role}" tabindex="0">${info.label}</span>
       </sl-tooltip>
     `;
-  }
-
-  private handleCollapseToggle(): void {
-    this.dispatchEvent(
-      new CustomEvent('sidebar-toggle', {
-        bubbles: true,
-        composed: true,
-      })
-    );
   }
 
   private isInboxActive(): boolean {

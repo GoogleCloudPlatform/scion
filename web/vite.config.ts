@@ -16,7 +16,25 @@
 
 import { defineConfig, type Plugin } from 'vite';
 import { readFileSync } from 'fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'path';
+
+// Ship the license from the installed font package alongside the font.
+// Files in public/ would require a new root-level route in the Hub.
+function googleSansLicensePlugin(): Plugin {
+    return {
+        name: 'google-sans-license',
+        apply: 'build',
+        buildStart() {
+            const license = createRequire(import.meta.url).resolve('@fontsource-variable/google-sans/LICENSE');
+            this.emitFile({
+                type: 'asset',
+                fileName: 'assets/google-sans-LICENSE.txt',
+                source: readFileSync(license),
+            });
+        },
+    };
+}
 
 /**
  * When running behind the Scion hub proxy, the proxy strips the
@@ -209,7 +227,7 @@ export default defineConfig({
     base: proxyBase || '/',
     // SPA mode: serve index.html for all unmatched routes (history API fallback)
     appType: 'spa',
-    plugins: [proxyPrefixRestorePlugin(), mockApiPlugin()],
+    plugins: [proxyPrefixRestorePlugin(), mockApiPlugin(), googleSansLicensePlugin()],
     build: {
         outDir: 'dist/client',
         emptyOutDir: true,

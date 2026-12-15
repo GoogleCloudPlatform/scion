@@ -17,20 +17,9 @@
 /**
  * Header Component
  *
- * Provides the top header bar with page title, user menu, and actions.
- *
- * Three-tier responsive layout:
- *
- *   Wide (>1100px):     3-column grid -- title | segmented mode switch
- *                      (with labels) | inline actions + user section.
- *                      This is the original pre-redesign layout.
- *
- *   Medium (<=1100px):  2-column grid -- title | icon-only mode segments
- *                      + user dropdown.  Mode visibility preserved,
- *                      user actions consolidated into a single dropdown.
- *
- *   Narrow (<=768px):  2-column grid -- hamburger + title | mode dropdown
- *                      + user dropdown.  Fully collapsed for mobile.
+ * The brand, rail control and account menu stay in the same order in
+ * Console, Profile, Chat and Terminals. The mode switch uses labels above
+ * 1100px, icons at medium widths and a dropdown at 768px and below.
  *
  * The notification tray is always present in the DOM with a hidden
  * trigger; it is opened programmatically from either the inline bell
@@ -195,13 +184,19 @@ export class ScionHeader extends LitElement {
    * Page title to display
    */
   @property({ type: String })
-  pageTitle = 'Home';
+  pageTitle = 'Overview';
 
   /**
-   * Whether to show the mobile menu button
+   * Whether the current view has a rail or drawer to toggle
    */
   @property({ type: Boolean })
   showMobileMenu = false;
+
+  @property({ type: Boolean })
+  railCollapsed = false;
+
+  @property()
+  railLabel = 'sidebar';
 
   @state()
   private isDark = false;
@@ -266,24 +261,6 @@ export class ScionHeader extends LitElement {
       object-fit: contain;
     }
 
-    .chat-brand-badge {
-      font-size: 0.75rem;
-      font-weight: 600;
-      color: var(--scion-text-muted, #64748b);
-      padding: 0.125rem 0.5rem;
-      border-radius: var(--scion-radius-full, 9999px);
-      background: var(--scion-bg-subtle, #f1f5f9);
-      border: 1px solid var(--scion-border, #e2e8f0);
-      line-height: 1.4;
-      white-space: nowrap;
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* Grid: three-tier responsive                                         */
-    /*   Wide  (>1100px):  3-col -- title | mode-switch | actions+user      */
-    /*   Medium (<=1100):  2-col -- title | segments(icon-only)+user-dd     */
-    /*   Narrow (<=768):  2-col -- title | mode-dd + user-dd               */
-    /* ------------------------------------------------------------------ */
     :host {
       display: grid;
       /* The actions column gets a max-content floor so it can never be sized
@@ -323,7 +300,7 @@ export class ScionHeader extends LitElement {
     }
 
     .mobile-menu-btn {
-      display: none;
+      display: flex;
       padding: 0.5rem;
       background: transparent;
       border: none;
@@ -337,23 +314,14 @@ export class ScionHeader extends LitElement {
     }
 
     .page-title {
-      font-size: 1.125rem;
-      font-weight: 600;
-      color: var(--scion-text, #1e293b);
-      margin: 0;
-      /* Absorb the narrowing here. A long page title truncates rather than
-         holding the header open and forcing the columns to collide. */
-      min-width: 0;
+      position: absolute;
+      width: 1px;
+      height: 1px;
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      clip-path: inset(50%);
     }
-
-    /*
-     * On the chat view the logo stands in for the page title, so it is sized
-     * to sit inline within the 60px header rather than as a sidebar block.
-     */
     .logo {
+      overflow: hidden;
       display: flex;
       align-items: center;
       gap: 0.5rem;
@@ -363,6 +331,14 @@ export class ScionHeader extends LitElement {
       min-width: 0;
     }
 
+    .logo small {
+      display: block;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--scion-text-muted);
+      font-size: 0.75rem;
+    }
     .logo-icon {
       font-size: 1.5rem;
       line-height: 1;
@@ -372,15 +348,9 @@ export class ScionHeader extends LitElement {
       min-width: 0;
     }
 
-    .logo-text h1 {
-      margin: 0;
+    .logo-text strong {
+      display: block;
       font-size: 1.125rem;
-      font-weight: 700;
-      color: var(--scion-text, #1e293b);
-      /* Truncates with an ellipsis rather than wrapping onto a second line
-         (which grows the header's height) once both dropdowns leave it
-         less room than its own text needs. */
-      min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -408,6 +378,7 @@ export class ScionHeader extends LitElement {
     }
 
     .mode-switch button {
+      font-family: inherit;
       display: inline-flex;
       align-items: center;
       gap: 0.375rem;
@@ -570,134 +541,10 @@ export class ScionHeader extends LitElement {
       }
     }
 
-    /* ------------------------------------------------------------------ */
-    /* Wide-only: inline header actions + user section (visible >1100px)     */
-    /* ------------------------------------------------------------------ */
     .wide-right {
       display: flex;
-      align-items: center;
-      gap: 0.75rem;
     }
 
-    .header-actions {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-    }
-
-    .user-section {
-      display: flex;
-      align-items: center;
-      gap: 0.75rem;
-    }
-
-    .user-buttons {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-    }
-
-    .profile-link {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.5rem;
-      padding: 0.5rem 1rem;
-      border-radius: var(--scion-radius, 0.5rem);
-      background: var(--scion-bg-subtle, #f1f5f9);
-      color: var(--scion-text, #1e293b);
-      text-decoration: none;
-      font-size: 0.875rem;
-      font-weight: 500;
-      border: 1px solid var(--scion-border, #e2e8f0);
-      transition:
-        background 0.15s ease,
-        border-color 0.15s ease;
-    }
-
-    .profile-link:hover {
-      background: var(--scion-border, #e2e8f0);
-      border-color: var(--scion-text-muted, #64748b);
-    }
-
-    .sign-out-button {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.5rem;
-      padding: 0.5rem 1rem;
-      border-radius: var(--scion-radius, 0.5rem);
-      background: transparent;
-      color: var(--scion-text-muted, #64748b);
-      font-size: 0.875rem;
-      font-weight: 500;
-      border: 1px solid var(--scion-border, #e2e8f0);
-      cursor: pointer;
-      transition:
-        background 0.15s ease,
-        color 0.15s ease,
-        border-color 0.15s ease;
-    }
-
-    .sign-out-button:hover {
-      background: var(--scion-bg-subtle, #f1f5f9);
-      color: var(--scion-text, #1e293b);
-      border-color: var(--scion-text-muted, #64748b);
-    }
-
-    .theme-switch {
-      display: flex;
-      align-items: center;
-      gap: 0.375rem;
-    }
-
-    .theme-switch sl-icon {
-      font-size: 0.9rem;
-      color: var(--scion-text-muted, #64748b);
-      transition: color 0.2s ease;
-    }
-
-    .theme-switch sl-icon.active-icon {
-      color: var(--scion-primary, #3b82f6);
-    }
-
-    .toggle-track {
-      position: relative;
-      width: 36px;
-      height: 20px;
-      background: var(--scion-border, #e2e8f0);
-      border-radius: var(--scion-radius-full, 9999px);
-      cursor: pointer;
-      transition: background 0.2s ease;
-      border: none;
-      padding: 0;
-    }
-
-    .toggle-track:hover {
-      background: var(--scion-text-muted, #94a3b8);
-    }
-
-    .toggle-track.dark {
-      background: var(--scion-primary, #3b82f6);
-    }
-
-    .toggle-knob {
-      position: absolute;
-      top: 2px;
-      left: 2px;
-      width: 16px;
-      height: 16px;
-      background: white;
-      border-radius: 50%;
-      transition: transform 0.2s ease;
-      pointer-events: none;
-    }
-
-    .toggle-track.dark .toggle-knob {
-      transform: translateX(16px);
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* Compact-only: mode segments / dropdown + user dropdown (<=1100px)     */
-    /* ------------------------------------------------------------------ */
     .compact-right {
       display: none;
       align-items: center;
@@ -753,35 +600,38 @@ export class ScionHeader extends LitElement {
     }
 
     /* ------------------------------------------------------------------ */
-    /* User/account dropdown trigger (compact tiers)                       */
+    /* Account menu */
     /* ------------------------------------------------------------------ */
+
     .user-trigger {
       position: relative;
-      display: inline-flex;
-      align-items: center;
-      gap: 0.25rem;
-      padding: 0.375rem 0.5rem;
-      border: 1px solid var(--scion-border, #e2e8f0);
-      border-radius: calc(var(--scion-radius, 0.5rem) * 0.75);
-      background: transparent;
-      color: var(--scion-text-muted, #64748b);
+      display: grid;
+      place-items: center;
+      width: 2.25rem;
+      height: 2.25rem;
+      padding: 0;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-full, 9999px);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text);
+      font: inherit;
+      font-size: 0.875rem;
+      font-weight: 600;
       cursor: pointer;
-      transition:
-        background 0.15s ease,
-        border-color 0.15s ease;
     }
-
-    .user-trigger:hover {
-      background: var(--scion-bg-subtle, #f1f5f9);
-      border-color: var(--scion-text-muted, #64748b);
+    .user-trigger img {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: inherit;
     }
-
-    .user-trigger sl-icon {
-      font-size: 1.125rem;
-    }
-
-    .user-trigger .caret {
-      font-size: 0.75rem;
+    .account-name {
+      padding: 0.5rem 1rem;
+      max-width: 14rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     /* Small red dot indicating unread messages or notifications */
@@ -922,8 +772,17 @@ export class ScionHeader extends LitElement {
     /* Tier 3: Narrow/mobile (<=768px) -- full dropdown                    */
     /* ================================================================== */
     @media (max-width: 768px) {
-      .mobile-menu-btn {
-        display: flex;
+      .header-right {
+        gap: 0.25rem;
+      }
+      .header-brand-logo {
+        max-width: 100%;
+      }
+      .header-left {
+        gap: 0.375rem;
+      }
+      :host {
+        grid-template-columns: minmax(0, 1fr) auto;
       }
 
       .compact-mode-segments {
@@ -941,6 +800,8 @@ export class ScionHeader extends LitElement {
   // =========================================================================
 
   override render(): TemplateResult {
+    const brand = getBranding();
+    const subtitle = brand?.subtitle ? html`<small>${brand.subtitle}</small>` : nothing;
     return html`
       <div class="header-left">
         ${this.showMobileMenu
@@ -948,33 +809,25 @@ export class ScionHeader extends LitElement {
               <button
                 class="mobile-menu-btn"
                 @click=${(): void => this.handleMobileMenuClick()}
-                aria-label="Open navigation menu"
+                aria-expanded=${this.mobile.matches ? nothing : String(!this.railCollapsed)}
+                aria-label=${this.menuLabel()}
+                title=${this.menuLabel()}
               >
                 <sl-icon name="list" style="font-size: 1.25rem;"></sl-icon>
               </button>
             `
           : ''}
-        ${this.isChatView()
-          ? (() => {
-              const b = getBranding();
-              const hasLogo = Boolean(b?.logoLight || b?.logoDark);
-              return html`
-                <div class="logo">
-                  ${hasLogo
-                    ? html`
-                        ${renderBrandLogoImages('header-brand-logo')}
-                        <span class="chat-brand-badge">Chat</span>
-                      `
-                    : html`
-                        <div class="logo-icon">${renderCompactBrandMark()}</div>
-                        <div class="logo-text">
-                          <h1>${getBrandName()} Chat</h1>
-                        </div>
-                      `}
-                </div>
-              `;
-            })()
-          : html`<h1 class="page-title">${this.pageTitle}</h1>`}
+        <div class="logo">
+          ${brand?.logoLight || brand?.logoDark
+            ? html`<div class="brand-logo-wrap">
+                ${renderBrandLogoImages('header-brand-logo')}${subtitle}
+              </div>`
+            : html`<div class="logo-icon">${renderCompactBrandMark()}</div>
+                <div class="logo-text"><strong>${getBrandName()}</strong>${subtitle}</div>`}
+        </div>
+        ${this.isChatView() || this.isTerminalView()
+          ? html`<h1 class="page-title">${this.pageTitle}</h1>`
+          : nothing}
       </div>
 
       <!-- Wide center column: segmented mode switch with labels (>1100px) -->
@@ -982,84 +835,45 @@ export class ScionHeader extends LitElement {
 
       <div class="header-right">
         ${this.renderPaletteButton()}
-        <!-- Wide layout (>1100px): inline actions + user section -->
-        <div class="wide-right">
+        <!-- Wide layout (>1100px): notification bell -->
+        <div class="wide-right header-actions">
           ${this.user
             ? html`
-                <div class="header-actions">
-                  <sl-tooltip content="Notifications">
-                    <span class="icon-badge-wrapper">
-                      <sl-icon-button
-                        name="bell"
-                        label="Notifications"
-                        @click=${(): void => this.openNotificationTray()}
-                      ></sl-icon-button>
-                      ${this.notificationCount > 0
-                        ? html`<span class="trigger-badge">${this.notificationCount}</span>`
-                        : nothing}
-                    </span>
-                  </sl-tooltip>
-                  <sl-tooltip content="Help">
+                <sl-tooltip content="Notifications">
+                  <span class="icon-badge-wrapper">
                     <sl-icon-button
-                      name="question-circle"
-                      label="Help"
-                      @click=${(): void => {
-                        openInNewTab(DOCS_URL, 'noopener,noreferrer');
-                      }}
+                      name="bell"
+                      label="Notifications"
+                      @click=${(): void => this.openNotificationTray()}
                     ></sl-icon-button>
-                  </sl-tooltip>
-                  <div class="theme-switch">
-                    <sl-icon name="sun" class=${this.isDark ? '' : 'active-icon'}></sl-icon>
-                    <button
-                      class="toggle-track ${this.isDark ? 'dark' : ''}"
-                      @click=${(): void => this.toggleTheme()}
-                      aria-label="Toggle dark mode"
-                    >
-                      <span class="toggle-knob"></span>
-                    </button>
-                    <sl-icon name="moon" class=${this.isDark ? 'active-icon' : ''}></sl-icon>
-                  </div>
-                </div>
-                <div class="user-section">
-                  <div class="user-buttons">
-                    <a
-                      href="/profile"
-                      class="profile-link"
-                      @click=${(e: Event): void => this.handleProfileClick(e)}
-                    >
-                      <sl-icon name="person"></sl-icon>
-                      Profile
-                    </a>
-                    <button class="sign-out-button" @click=${(): void => this.handleLogout()}>
-                      <sl-icon name="box-arrow-right"></sl-icon>
-                      Sign out
-                    </button>
-                  </div>
-                </div>
+                    ${this.notificationCount > 0
+                      ? html`<span class="trigger-badge">${this.notificationCount}</span>`
+                      : nothing}
+                  </span>
+                </sl-tooltip>
               `
-            : html`
-                <a href="/auth/login" class="sign-in-link">
-                  <sl-icon name="box-arrow-in-right"></sl-icon>
-                  Sign in
-                </a>
-              `}
+            : nothing}
         </div>
-
-        <!-- Compact layout (<=1100px): mode segments/dropdown + user dropdown -->
+        <!-- Compact layout (<=1100px): mode segments/dropdown -->
         <div class="compact-right">
           <div class="compact-mode-segments">
             ${this.renderModeSwitch('.compact-mode-segments')}
           </div>
           <div class="compact-mode-dropdown">${this.renderModeDropdown()}</div>
-          ${this.user
-            ? this.renderUserDropdown()
-            : html`
-                <a href="/auth/login" class="sign-in-link">
-                  <sl-icon name="box-arrow-in-right"></sl-icon>
-                  Sign in
-                </a>
-              `}
         </div>
+        <sl-icon-button
+          name=${this.isDark ? 'sun' : 'moon'}
+          label=${this.isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+          @click=${this.toggleTheme}
+        ></sl-icon-button>
+        ${this.user
+          ? this.renderUserDropdown()
+          : html`
+              <a href="/auth/login" class="sign-in-link">
+                <sl-icon name="box-arrow-in-right"></sl-icon>
+                Sign in
+              </a>
+            `}
 
         <!-- Tray components: triggers hidden, panels open programmatically -->
         <div class="tray-container">
@@ -1420,34 +1234,49 @@ export class ScionHeader extends LitElement {
   }
 
   // =========================================================================
-  // User/account dropdown -- compact tiers
+  // Account menu shared by all widths
   // =========================================================================
 
   /**
-   * Dropdown consolidating notifications, profile, help, theme, and
-   * sign-out into a single compact trigger button (person icon).
+   * Dropdown consolidating notifications, profile, help, and
+   * sign-out into a single avatar button.
    */
   private renderUserDropdown(): TemplateResult {
-    const hasUnread = this.notificationCount > 0;
+    const hasUnread = !this.wide.matches && this.notificationCount > 0;
 
     return html`
       <sl-dropdown class="user-dropdown">
         <button slot="trigger" class="user-trigger" aria-label="Account menu">
-          <sl-icon name="person"></sl-icon>
-          <sl-icon class="caret" name="chevron-down"></sl-icon>
+          ${(this.user?.name || this.user?.email || '?').trim().slice(0, 1).toUpperCase()}
+          ${this.user?.avatar
+            ? html`<img
+                src=${this.user.avatar}
+                alt=""
+                referrerpolicy="no-referrer"
+                @error=${(e: Event) => {
+                  (e.currentTarget as HTMLImageElement).hidden = true;
+                }}
+                @load=${(e: Event) => {
+                  (e.currentTarget as HTMLImageElement).hidden = false;
+                }}
+              />`
+            : nothing}
           ${hasUnread ? html`<span class="trigger-badge"></span>` : ''}
         </button>
         <sl-menu
           @sl-select=${(e: CustomEvent<{ item: { value: string } }>): void =>
             this.handleUserMenuSelect(e)}
         >
-          <sl-menu-item value="notifications">
-            <sl-icon slot="prefix" name="bell"></sl-icon>
-            Notifications
-            ${this.notificationCount > 0
-              ? html`<span slot="suffix" class="count-badge">${this.notificationCount}</span>`
-              : ''}
-          </sl-menu-item>
+          <div class="account-name">${this.user?.name || this.user?.email}</div>
+          ${this.wide.matches
+            ? nothing
+            : html`<sl-menu-item value="notifications">
+                <sl-icon slot="prefix" name="bell"></sl-icon>
+                Notifications
+                ${this.notificationCount > 0
+                  ? html`<span slot="suffix" class="count-badge">${this.notificationCount}</span>`
+                  : ''}
+              </sl-menu-item>`}
 
           <sl-divider></sl-divider>
 
@@ -1459,11 +1288,6 @@ export class ScionHeader extends LitElement {
             <sl-icon slot="prefix" name="question-circle"></sl-icon>
             Help
           </sl-menu-item>
-          <sl-menu-item value="theme">
-            <sl-icon slot="prefix" name=${this.isDark ? 'sun' : 'moon'}></sl-icon>
-            ${this.isDark ? 'Light Mode' : 'Dark Mode'}
-          </sl-menu-item>
-
           <sl-divider></sl-divider>
 
           <sl-menu-item value="logout">
@@ -1498,10 +1322,6 @@ export class ScionHeader extends LitElement {
 
       case 'help':
         openInNewTab(DOCS_URL, 'noopener,noreferrer');
-        break;
-
-      case 'theme':
-        this.toggleTheme();
         break;
 
       case 'logout':
@@ -1622,9 +1442,7 @@ export class ScionHeader extends LitElement {
   // =========================================================================
 
   /**
-   * Whether the header is rendering above the chat view. The chat view has no
-   * sidebar of its own, so the header carries the Scion logo there in place of
-   * the page title.
+   * Whether the header is rendering above the chat view.
    */
   private isChatView(): boolean {
     const path = this.currentPath || window.location.pathname;
@@ -1724,6 +1542,8 @@ export class ScionHeader extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.wide.addEventListener?.('change', this.onBreakpoint);
+    this.mobile.addEventListener?.('change', this.onBreakpoint);
     const saved = localStorage.getItem('scion-theme');
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
     this.isDark = saved ? saved === 'dark' : prefersDark;
@@ -1779,6 +1599,8 @@ export class ScionHeader extends LitElement {
   private unsubscribeCurrentUser: (() => void) | null = null;
 
   override disconnectedCallback(): void {
+    this.wide.removeEventListener?.('change', this.onBreakpoint);
+    this.mobile.removeEventListener?.('change', this.onBreakpoint);
     super.disconnectedCallback();
     this.unsubscribeCurrentUser?.();
     this.unsubscribeCurrentUser = null;
@@ -1958,28 +1780,31 @@ export class ScionHeader extends LitElement {
   }
 
   /**
-   * Handle profile link click with client-side navigation (wide layout).
-   */
-  private handleProfileClick(e: Event): void {
-    e.preventDefault();
-    this.dispatchEvent(
-      new CustomEvent('nav-click', {
-        detail: { path: '/profile' },
-        bubbles: true,
-        composed: true,
-      })
-    );
-  }
-
-  /**
    * Handle mobile menu button click
    */
+  private readonly wide = window.matchMedia('(min-width: 1101px)');
+  private readonly mobile = window.matchMedia('(max-width: 768px)');
+  private readonly onBreakpoint = (): void => this.requestUpdate();
+
+  private menuLabel(): string {
+    return this.mobile.matches
+      ? this.railLabel === 'sidebar'
+        ? 'Open navigation menu'
+        : 'Toggle ' + this.railLabel
+      : `${this.railCollapsed ? 'Expand' : 'Collapse'} ${this.railLabel}`;
+  }
+
   private handleMobileMenuClick(): void {
     this.dispatchEvent(
-      new CustomEvent('mobile-menu-toggle', {
-        bubbles: true,
-        composed: true,
-      })
+      new CustomEvent(
+        this.railLabel === 'sidebar' && !this.mobile.matches
+          ? 'sidebar-toggle'
+          : 'mobile-menu-toggle',
+        {
+          bubbles: true,
+          composed: true,
+        }
+      )
     );
   }
 

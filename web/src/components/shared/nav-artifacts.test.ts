@@ -33,7 +33,7 @@ async function mount(): Promise<ScionNav> {
 function managementLinks(el: ScionNav): string[] {
   const sections = Array.from(el.shadowRoot!.querySelectorAll('.nav-section'));
   const management = sections.find(
-    (s) => s.querySelector('.nav-section-title')?.textContent === 'Management'
+    (s) => s.querySelector('.nav-section-title')?.textContent === 'Orchestration'
   )!;
   return Array.from(management.querySelectorAll('a.nav-link')).map((a) => a.getAttribute('href')!);
 }

@@ -200,9 +200,43 @@ test.describe('app-shell routes on a notched phone in landscape (844x390)', () =
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: INSETS });
     await page.goto('/agents', { waitUntil: 'domcontentloaded' });
-    const toggle = page.locator('aside.sidebar scion-nav .collapse-toggle');
+    const toggle = page.locator('scion-header .mobile-menu-btn');
     await expect(toggle).toBeVisible({ timeout: 10_000 });
     const box = (await toggle.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(INSETS.left);
+    await toggle.click();
+    await expect(page.locator('aside.sidebar scion-nav')).toHaveAttribute('collapsed', '');
     expect(box.y + box.height, 'above the bottom inset').toBeLessThanOrEqual(390 - INSETS.bottom);
   });
+});
+
+test('desktop account menu opens on a visible Profile action with the keyboard', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1440', 'Desktop account layout');
+  await openChatRail(page, listMocks);
+  const header = page.locator('scion-header');
+  const trigger = header.getByRole('button', { name: 'Account menu' });
+  await trigger.press('ArrowDown');
+  const profile = header.locator('sl-menu-item[value="profile"]');
+  await expect(profile).toBeVisible();
+  await expect(profile).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+});
+
+test('conversation rail retains its desktop preference without hiding the mobile list', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-1440', 'Resize the desktop shell');
+  await openChatRail(page);
+  const rail = page.locator('.v2-rail');
+  await page.getByRole('button', { name: 'Collapse conversations' }).click();
+  await expect(rail).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(rail).toHaveCSS('display', 'flex');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(rail).toBeHidden();
+  await page.getByRole('button', { name: 'Expand conversations' }).click();
+  await expect(rail).toBeVisible();
 });
