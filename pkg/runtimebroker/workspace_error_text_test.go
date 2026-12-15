@@ -352,33 +352,26 @@ func TestGCSBootstrapError_ClientRefusalsUnchanged(t *testing.T) {
 const pinnedWorkspaceStorageUnconfiguredText = "Cannot download the uploaded workspace: the create request names no storage bucket and this runtime broker has no storage bucket configured. " +
 	"Update the hub so it sends the workspace bucket, or configure the broker's storage bucket (storage.bucket or --storage-bucket)."
 
-// fakeWorkspaceTransfers replaces the workspace handlers' GCS calls.
-type fakeWorkspaceTransfers struct {
-	toErr, fromErr, manifestErr error
-}
-
-// installWorkspaceTransfers substitutes f's errors for srv's GCS upload,
-// download and manifest upload.
-func installWorkspaceTransfers(srv *Server, f fakeWorkspaceTransfers) {
-	srv.setWorkspaceUploader(func(context.Context, string, string, string) error { return f.toErr })
-	srv.SetWorkspaceDownloader(func(context.Context, string, string, string) error { return f.fromErr })
-	srv.setManifestUploader(func(context.Context, string, string, *transfer.Manifest) error { return f.manifestErr })
-}
-
-// installFailingWorkspaceTransfers fails the test if srv reaches any GCS
-// call.
+// installFailingWorkspaceTransfers fails the test if srv reaches any workspace
+// transfer call.
 func installFailingWorkspaceTransfers(t *testing.T, srv *Server) {
 	t.Helper()
-	srv.setWorkspaceUploader(func(context.Context, string, string, string) error {
-		t.Error("unexpected GCS upload")
-		return nil
-	})
+	srv.signedUpload = signedUploadSettings{
+		requestBatch: func(context.Context, signedUploadTarget, *api.WorkspaceUploadRequest) (*api.WorkspaceUploadResponse, error) {
+			t.Error("unexpected signed workspace upload")
+			return nil, errors.New("unexpected")
+		},
+		sleep: noSleep,
+	}
+	srv.signedDownload = signedDownloadSettings{
+		fetchPage: func(context.Context, CreateAgentRequest, string) (*api.WorkspaceDownloadResponse, error) {
+			t.Error("unexpected signed workspace download")
+			return nil, errors.New("unexpected")
+		},
+		sleep: noSleep,
+	}
 	srv.SetWorkspaceDownloader(func(context.Context, string, string, string) error {
 		t.Error("unexpected GCS download")
-		return nil
-	})
-	srv.setManifestUploader(func(context.Context, string, string, *transfer.Manifest) error {
-		t.Error("unexpected manifest upload")
 		return nil
 	})
 }
@@ -481,23 +474,21 @@ func TestWorkspaceHandlerErrors_FixedText(t *testing.T) {
 			},
 		},
 		{
-			name: "upload/gcs", op: opUploadWorkspace, wantText: "Failed to upload workspace to GCS",
+			name: "upload/signed-upload", op: opUploadWorkspace, wantText: "Failed to upload workspace",
 			logKey: "agent_slug", logValue: slug,
 			run: func(t *testing.T) (*httptest.ResponseRecorder, *syncBuffer, string) {
-				srv, _ := agentServer(t, nil)
+				srv, ws := agentServer(t, nil)
+				if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("hello"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 				logs := captureLifecycleJSONLog(srv)
-				installWorkspaceTransfers(srv, fakeWorkspaceTransfers{toErr: gcsErr})
-				return upload(srv), logs, bootstrapDetail
-			},
-		},
-		{
-			name: "upload/manifest-upload", op: opUploadManifest, wantText: "Failed to upload manifest",
-			logKey: "agent_slug", logValue: slug,
-			run: func(t *testing.T) (*httptest.ResponseRecorder, *syncBuffer, string) {
-				srv, _ := agentServer(t, nil)
-				logs := captureLifecycleJSONLog(srv)
-				installWorkspaceTransfers(srv, fakeWorkspaceTransfers{manifestErr: gcsErr})
-				return upload(srv), logs, bootstrapDetail
+				srv.signedUpload = signedUploadSettings{
+					requestBatch: func(context.Context, signedUploadTarget, *api.WorkspaceUploadRequest) (*api.WorkspaceUploadResponse, error) {
+						return nil, &apiclient.APIError{StatusCode: http.StatusBadGateway, Message: bootstrapDetail}
+					},
+					sleep: noSleep,
+				}
+				return upload(srv), logs, "endpoint_502"
 			},
 		},
 		{

@@ -143,6 +143,10 @@ func (m *mockRuntimeBrokerService) WorkspaceDownload(ctx context.Context, broker
 	return fn(ctx, brokerID, agentID, req)
 }
 
+func (m *mockRuntimeBrokerService) WorkspaceUpload(ctx context.Context, brokerID, agentID string, req *api.WorkspaceUploadRequest) (*api.WorkspaceUploadResponse, error) {
+	return nil, &apiclient.APIError{StatusCode: http.StatusNotFound}
+}
+
 func (m *mockRuntimeBrokerService) getHeartbeatCalls() []mockHeartbeatCall {
 	m.mu.Lock()
 	defer m.mu.Unlock()

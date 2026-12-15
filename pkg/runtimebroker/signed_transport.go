@@ -154,6 +154,7 @@ func transportClass(err error) string {
 	)
 	switch {
 	case errors.Is(err, hubclient.ErrWorkspaceDownloadDecode),
+		errors.Is(err, hubclient.ErrWorkspaceUploadDecode),
 		errors.Is(err, hubclient.ErrMoveBundleURLDecode):
 		return signedClassDecode
 	case errors.Is(err, context.Canceled):

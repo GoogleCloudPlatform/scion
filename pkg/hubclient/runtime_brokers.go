@@ -97,6 +97,14 @@ type RuntimeBrokerService interface {
 	// and the error code only; the response body never reaches error text,
 	// because a 200 body holds signed URLs.
 	WorkspaceDownload(ctx context.Context, brokerID, agentID string, req *api.WorkspaceDownloadRequest) (*api.WorkspaceDownloadResponse, error)
+
+	// WorkspaceUpload requests one batch of signed PUT URLs for uploading a
+	// running agent's workspace files (POST
+	// /api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-upload). It is
+	// sent exactly once (no transport retry): the caller owns the retry
+	// budget. A non-200 answer carries only the status and error code so
+	// signed URLs or response bodies never reach error text.
+	WorkspaceUpload(ctx context.Context, brokerID, agentID string, req *api.WorkspaceUploadRequest) (*api.WorkspaceUploadResponse, error)
 }
 
 // AgentLaunchReport is the broker->hub launch report wire type (design §3.2).
@@ -888,3 +896,32 @@ func (s *runtimeBrokerService) WorkspaceDownload(ctx context.Context, brokerID, 
 // that does not decode. It is fixed text: a decode error could quote the
 // body, which holds signed URLs.
 var ErrWorkspaceDownloadDecode = errors.New("workspace download page did not decode")
+
+// WorkspaceUpload requests one batch of signed PUT URLs for uploading workspace
+// files. See the RuntimeBrokerService doc comment.
+func (s *runtimeBrokerService) WorkspaceUpload(ctx context.Context, brokerID, agentID string, req *api.WorkspaceUploadRequest) (*api.WorkspaceUploadResponse, error) {
+	path := "/api/v1/runtime-brokers/" + url.PathEscape(brokerID) + "/agents/" + url.PathEscape(agentID) + "/workspace-upload"
+	resp, err := s.c.postNoRetry(ctx, path, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		var body struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body)
+		return nil, &apiclient.APIError{StatusCode: resp.StatusCode, Code: body.Error.Code, Message: "workspace upload request refused"}
+	}
+	var out api.WorkspaceUploadResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxWorkspaceDownloadPageBytes)).Decode(&out); err != nil {
+		return nil, ErrWorkspaceUploadDecode
+	}
+	return &out, nil
+}
+
+// ErrWorkspaceUploadDecode is returned for a 200 workspace upload batch
+// response that does not decode. Fixed text so signed URLs never leak.
+var ErrWorkspaceUploadDecode = errors.New("workspace upload response did not decode")

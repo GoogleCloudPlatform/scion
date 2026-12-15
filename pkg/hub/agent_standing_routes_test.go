@@ -745,6 +745,13 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 				return "/api/v1/runtime-brokers/" + f.brokerID + "/agents/" + f.agentA.ID + "/workspace-download"
 			},
 		},
+		"POST /api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-upload": {
+			reason: "broker-only workspace upload; refuses agent tokens",
+			method: http.MethodPost,
+			path: func(f *standingCoverageFixture) string {
+				return "/api/v1/runtime-brokers/" + f.brokerID + "/agents/" + f.agentA.ID + "/workspace-upload"
+			},
+		},
 		"POST /api/v1/runtime-brokers/{id}/agents/{agentId}/move-bundle/{rid}/upload-url": {
 			reason: "broker-only move-bundle upload URL; refuses agent tokens",
 			method: http.MethodPost,

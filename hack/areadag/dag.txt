@@ -79,6 +79,7 @@ area        trigger                 # imports apierr, hubfire, trigger/source
 area        triggerhandlers internal/authz trigger
 area        webchat
 area        workspacemigrate
+area        workspacesync
 
 testsupport internal/authz/authztest internal/authz
 testsupport internal/hubstorefakes

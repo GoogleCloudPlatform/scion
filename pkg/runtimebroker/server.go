@@ -56,7 +56,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/templatecache"
-	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth/adcsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -374,6 +373,9 @@ type Server struct {
 	// client, page source and timing (tests only; zero values mean the
 	// defaults, see signedDownloadSettings).
 	signedDownload signedDownloadSettings
+	// signedUpload overrides the signed-URL workspace upload's object client,
+	// batch requester and timing (tests only; zero values mean the defaults).
+	signedUpload signedUploadSettings
 
 	// moveBundle overrides the move-bundle export/import endpoints' object
 	// client, Hub URL fetchers, scratch dir and timing (tests only; zero
@@ -390,13 +392,11 @@ type Server struct {
 
 	version string
 
-	// Workspace transfer and project delete steps, like workspaceDownload:
-	// each replaces its real implementation when set (see the setters in
-	// workspace_handlers.go), per Server, so tests can fake one without
-	// racing parallel tests. Guarded by mu.
-	workspaceUpload func(ctx context.Context, localPath, bucket, prefix string) error
-	manifestUpload  func(ctx context.Context, bucket, storagePath string, manifest *transfer.Manifest) error
-	projectPathAbs  func(path string) (string, error)
+	// Project delete step, like workspaceDownload: replaces its real
+	// implementation when set (see the setter in workspace_handlers.go),
+	// per Server, so tests can fake it without racing parallel tests.
+	// Guarded by mu.
+	projectPathAbs func(path string) (string, error)
 	// projectConfigsRemove, when set (tests), replaces
 	// removeProjectConfigsSubtree for a project delete's project-configs
 	// entry (removeProjectConfigs).
