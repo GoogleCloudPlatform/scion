@@ -12,7 +12,6 @@ provisioner:
     - pre-start
   required_image_tools:
     - python3
-    - jq
 
 config_dir: .gemini/antigravity-cli
 skills_dir: .gemini/antigravity-cli/skills

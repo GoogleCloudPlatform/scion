@@ -493,7 +493,7 @@ def _read_agy_token(ctx: scion_harness.ProvisionContext) -> str:
 # ---- Native functions below: keyring, hooks, onboarding, MCP ----
 
 # Fallback JSON emitted on stdout when a generated hook runs outside a Scion
-# container (where `sciontool`, `jq`, or `$HOME/.scion/harness/dialect.yaml` is
+# container (where `sciontool` or `$HOME/.scion/harness/dialect.yaml` is
 # unavailable). Must stay aligned with `responses:` in
 # harnesses/antigravity/dialect.yaml: Antigravity enforces strict per-event
 # protobuf response schemas (for example, PostToolUse rejects "decision" with
@@ -522,10 +522,9 @@ def _build_hook_command(event: str) -> str:
         sort_keys=True,
     )
     return (
-        f"if command -v sciontool >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 "
+        f"if command -v sciontool >/dev/null 2>&1 "
         f'&& [ -n "${{HOME:-}}" ] && [ -f "$HOME/.scion/harness/dialect.yaml" ]; then '
-        f"jq --arg ev {event} '. + {{\"hook_event_name\": $ev}}' "
-        f"| sciontool hook --dialect=antigravity; "
+        f"sciontool hook --dialect=antigravity; "
         f"else cat >/dev/null; printf '%s\\n' {shlex.quote(fallback)}; fi"
     )
 
