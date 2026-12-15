@@ -204,7 +204,7 @@ func Normalize(eventName, deliveryID string, payload []byte, opts Options) (Resu
 	case EventPush:
 		pushRef, occurredAt, pushCommitsTruncated, err = normalizePush(root, repoMap, defaultBranch, opts, attrs, lists)
 	case EventCheckSuite:
-		number, checkSuiteHeadBranch, checkSuiteHeadSHA, occurredAt, err = normalizeCheckSuite(root, attrs, lists)
+		number, checkSuiteHeadBranch, checkSuiteHeadSHA, occurredAt, err = normalizeCheckSuite(root, repoFullName, attrs, lists)
 	}
 	if err != nil {
 		return base, err
@@ -909,6 +909,7 @@ func normalizePush(
 
 func normalizeCheckSuite(
 	root map[string]any,
+	repoFullName string,
 	attrs map[string]string,
 	lists map[string][]string,
 ) (int64, string, string, time.Time, error) {
@@ -963,6 +964,8 @@ func normalizeCheckSuite(
 
 	if htmlURL := optCleanString(csMap, "html_url"); htmlURL != "" {
 		attrs["html_url"] = htmlURL
+	} else if owner, repo, ok := parseOwnerRepo(repoFullName); ok && isGitHubRepoSegment(owner) && isGitHubRepoSegment(repo) && isGitSHAHex(attrs["head_sha"]) {
+		attrs["html_url"] = "https://github.com/" + repoFullName + "/commit/" + attrs["head_sha"] + "/checks"
 	}
 
 	prNumbers := []string{}
@@ -1557,6 +1560,20 @@ func parseOwnerRepo(fullName string) (owner, repo string, ok bool) {
 		return "", "", false
 	}
 	return owner, repo, true
+}
+
+func isGitHubRepoSegment(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func allPrintable(s string) bool {

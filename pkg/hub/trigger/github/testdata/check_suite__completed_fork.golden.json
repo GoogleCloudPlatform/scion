@@ -11,7 +11,7 @@
   "sender_login": "github-actions[bot]",
   "sender_id": 41898282,
   "sender_type": "Bot",
-  "payload_bytes": 992,
+  "payload_bytes": 886,
   "truncated": false,
   "attributes": {
     "action": "completed",
@@ -55,7 +55,6 @@
       "created_at": "2026-05-01T10:12:00Z",
       "head_branch": "fork-patch-1",
       "head_sha": "99887766554433221100ffeeddccbbaa99887766",
-      "html_url": "https://github.com/octo-org/octo-repo/commit/99887766554433221100ffeeddccbbaa99887766/checks",
       "id": 22001101,
       "latest_check_runs_count": 2,
       "node_id": "CS_kwDOA1B2C38AAAABT7f9GB",

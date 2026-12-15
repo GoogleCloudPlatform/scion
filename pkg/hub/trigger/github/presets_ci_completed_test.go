@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -256,4 +257,53 @@ func TestCICompletedPreset_AppsAnySlugAndAbsent(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 86400, maxAge.Form.Fields["max_event_age_seconds"])
 	})
+}
+
+func TestCICompletedPreset_RendersSynthesizedCheckSuiteHTMLURL(t *testing.T) {
+	compiled, err := CompilePreset(CompilePresetRequest{
+		Preset: PresetCICompleted,
+		Fields: map[string]any{
+			"pr": "octo-org/octo-repo#11896",
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, compiled.SuggestedAction)
+
+	raw, err := os.ReadFile(filepath.Join("testdata", "check_suite__completed_no_html_url.payload.json"))
+	require.NoError(t, err)
+
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	res, err := Normalize(EventCheckSuite, "00000000-0000-4000-8000-no-html-url-render", raw, Options{
+		AppSlug:    "octo-app",
+		ReceivedAt: fixedNow,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Handled)
+
+	vars := triggertemplate.MapVars{
+		"event.type":    res.Type,
+		"event.subject": res.Subject,
+	}
+	for k, v := range res.Attributes {
+		vars["event.attributes."+k] = v
+	}
+
+	const wantURL = "https://github.com/octo-org/octo-repo/commit/c0ffee1234567890abcdef1234567890abcdef12/checks"
+
+	reuseTmpl, err := triggertemplate.Parse(compiled.SuggestedAction.ReuseMessage, triggertemplate.SlotMessage)
+	require.NoError(t, err)
+	renderedReuse, _, err := reuseTmpl.Render(vars, compiled.SuggestedAction.UntrustedVars)
+	require.NoError(t, err)
+	assert.Contains(t, renderedReuse, wantURL)
+	assert.True(t, strings.HasSuffix(renderedReuse, wantURL), "reuse message %q should end with synthesized checks URL", renderedReuse)
+	assert.False(t, strings.HasSuffix(renderedReuse, " "), "reuse message %q must not have a trailing space", renderedReuse)
+
+	taskTmpl, err := triggertemplate.Parse(compiled.SuggestedAction.Task, triggertemplate.SlotTask)
+	require.NoError(t, err)
+	renderedTask, _, err := taskTmpl.Render(vars, compiled.SuggestedAction.UntrustedVars)
+	require.NoError(t, err)
+	assert.Contains(t, renderedTask, wantURL)
+	assert.Contains(t, renderedTask, "Check suite URL: "+wantURL+"\n")
+	assert.NotContains(t, renderedTask, "Check suite URL: \n")
+	assert.NotContains(t, renderedTask, "Check suite URL:\n")
 }
