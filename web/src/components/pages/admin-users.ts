@@ -446,6 +446,9 @@ export class ScionPageAdminUsers extends LitElement {
   /** Counts deletion panel sessions: each open, close and page removal starts a new one. */
   private deletionPanelSession = 0;
 
+  /** Monotonic counter so stale /api/v1/users responses cannot overwrite a newer sort or filter fetch. */
+  private loadUsersSeq = 0;
+
   static override styles = [
     keyboardSafeDialogStyles,
     invitedStatusTagStyles,
@@ -1104,6 +1107,7 @@ export class ScionPageAdminUsers extends LitElement {
   }
 
   private async loadUsers(cursor?: string): Promise<void> {
+    const seq = ++this.loadUsersSeq;
     this.loading = true;
     this.error = null;
 
@@ -1125,6 +1129,7 @@ export class ScionPageAdminUsers extends LitElement {
       }
 
       const response = await apiFetch(`/api/v1/users?${params.toString()}`);
+      if (seq !== this.loadUsersSeq) return;
 
       if (!response.ok) {
         throw new Error(
@@ -1137,15 +1142,19 @@ export class ScionPageAdminUsers extends LitElement {
         nextCursor?: string;
         totalCount?: number;
       };
+      if (seq !== this.loadUsersSeq) return;
       const users: AdminUser[] = Array.isArray(data) ? (data as AdminUser[]) : data.users || [];
       this.users = users;
       this.nextCursor = (data as { nextCursor?: string }).nextCursor || null;
       this.totalCount = (data as { totalCount?: number }).totalCount ?? users.length;
     } catch (err) {
+      if (seq !== this.loadUsersSeq) return;
       console.error('Failed to load users:', err);
       this.error = err instanceof Error ? err.message : 'Failed to load users';
     } finally {
-      this.loading = false;
+      if (seq === this.loadUsersSeq) {
+        this.loading = false;
+      }
     }
   }
 

@@ -39,6 +39,26 @@ func sortOpt(dir string) sql.OrderTermOption {
 	return sql.OrderDesc()
 }
 
+// userNameSortOrder orders users by their displayed name — trimmed display_name
+// when non-empty, falling back to email — case-insensitively and consistently
+// across SQLite and PostgreSQL. Name sort defaults to ascending unless "desc"
+// is requested.
+func userNameSortOrder(dir string) user.OrderOption {
+	dirSQL := "ASC"
+	if dir == "desc" {
+		dirSQL = "DESC"
+	}
+	return func(s *sql.Selector) {
+		expr := fmt.Sprintf(
+			"LOWER(COALESCE(NULLIF(TRIM(%s), ''), %s)) %s",
+			s.C(user.FieldDisplayName),
+			s.C(user.FieldEmail),
+			dirSQL,
+		)
+		s.OrderExpr(sql.Raw(expr))
+	}
+}
+
 // UserStore implements store.UserStore using Ent ORM.
 type UserStore struct {
 	client *ent.Client
@@ -742,12 +762,9 @@ func (s *UserStore) ListUsers(ctx context.Context, filter store.UserFilter, opts
 	var order user.OrderOption
 	switch opts.SortBy {
 	case "name":
-		// Name defaults to ascending unless an explicit direction is given.
-		if opts.SortDir == "desc" {
-			order = user.ByDisplayName(sql.OrderDesc())
-		} else {
-			order = user.ByDisplayName(sql.OrderAsc())
-		}
+		// Sort by displayed name (display_name falling back to email),
+		// case-insensitively, defaulting to ascending.
+		order = userNameSortOrder(opts.SortDir)
 	case "lastSeen":
 		// Never-seen users (last_seen IS NULL) sort last in both directions.
 		// Postgres would otherwise put NULLs first under DESC (SQLite puts
