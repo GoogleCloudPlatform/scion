@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -2773,27 +2775,102 @@ func ApplyMaintenanceFromSnapshot(s *Server, snap Layer1Snapshot) {
 	s.maintenance.Set(snap.AdminMode, snap.MaintenanceMessage)
 }
 
-// ProjectDefaultScratchpad returns whether the default scratchpad shared
-// dir is enabled for new projects. Returns true (compiled default) when
-// the project_defaults section is absent from the DB.
-func (o *OperationalSettings) ProjectDefaultScratchpad() bool {
+// ProjectDefaultScratchpadOverride returns the explicitly configured
+// project_defaults.default_scratchpad value and true when present, or
+// (false, false) when absent, omitted, or unparseable.
+//
+// When the project_defaults DB section exists (for example after an admin
+// clears the override with PUT {"default_scratchpad": null}), the DB row is
+// authoritative and bootstrap settings.yaml is not consulted. When no DB row
+// exists yet, bootstrapKoanf's project_defaults.default_scratchpad is honored
+// if explicitly set.
+func (o *OperationalSettings) ProjectDefaultScratchpadOverride() (bool, bool) {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
 
-	state, ok := o.cache["project_defaults"]
-	if !ok {
-		return true // compiled default: ON
+	if state, ok := o.cache["project_defaults"]; ok {
+		if state.Malformed {
+			return false, false
+		}
+		var pd opsettings.ProjectDefaultsSettings
+		if err := json.Unmarshal(state.Value, &pd); err != nil {
+			return false, false
+		}
+		if pd.DefaultScratchpad != nil {
+			return *pd.DefaultScratchpad, true
+		}
+		return false, false
 	}
 
-	var pd opsettings.ProjectDefaultsSettings
-	if err := json.Unmarshal(state.Value, &pd); err != nil {
-		return true // parse error → fall back to compiled default
+	if o.bootstrapKoanf != nil && o.bootstrapKoanf.Exists("project_defaults.default_scratchpad") {
+		switch raw := o.bootstrapKoanf.Get("project_defaults.default_scratchpad").(type) {
+		case bool:
+			return raw, true
+		case string:
+			if parsed, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
+				return parsed, true
+			}
+		}
 	}
+	return false, false
+}
 
-	if pd.DefaultScratchpad != nil {
-		return *pd.DefaultScratchpad
+// defaultScratchpadRuntimeDecision inspects OperationalSettings' resolved
+// runtimes, profiles, active_profile, and (when checkBootstrapStorage is true)
+// bootstrap project storage settings to determine whether default_scratchpad
+// should default to enabled when no explicit override is set. Returns
+// (false, true) when no runtime config is present.
+func (o *OperationalSettings) defaultScratchpadRuntimeDecision(checkBootstrapStorage bool) (decided bool, enabled bool) {
+	o.mu.RLock()
+	dbSections := make(map[string]json.RawMessage, 2)
+	for _, sec := range []string{"runtimes", "profiles"} {
+		if st, ok := o.cache[sec]; ok && !st.Malformed {
+			dbSections[sec] = st.Value
+		}
 	}
-	return true // field omitted in doc → compiled default
+	boot := o.bootstrapKoanf
+	o.mu.RUnlock()
+
+	if checkBootstrapStorage && bootstrapKoanfSharesSharedDirs(boot) {
+		return true, true
+	}
+	sections, _ := config.OverlayMapSections(dbSections, boot)
+	var activeProfile string
+	if boot != nil {
+		activeProfile = strings.TrimSpace(boot.String("active_profile"))
+	}
+	return runtimeConfigSupportsDefaultScratchpad(activeProfile, sections.Profiles, sections.Runtimes)
+}
+
+// ProjectDefaultScratchpad returns whether the default scratchpad shared
+// dir is enabled for new projects. When project_defaults.default_scratchpad
+// is explicitly set, that value is returned; otherwise it defaults to false
+// when the active runtime is Kubernetes without shared project storage (NFS)
+// and without shared_dir_storage_class, and true otherwise.
+func (o *OperationalSettings) ProjectDefaultScratchpad() bool {
+	if val, explicit := o.ProjectDefaultScratchpadOverride(); explicit {
+		return val
+	}
+	if decided, enabled := o.defaultScratchpadRuntimeDecision(true); decided {
+		return enabled
+	}
+	return true // compiled default: ON
+}
+
+func bootstrapKoanfSharesSharedDirs(boot *koanf.Koanf) bool {
+	if boot == nil {
+		return false
+	}
+	if backend := strings.TrimSpace(boot.String("server.project_storage.backend")); projectfs.Backend(backend).Shared() {
+		return true
+	}
+	if strings.TrimSpace(boot.String("server.shared_dir_storage.backend")) == config.WorkspaceStorageBackendNFS {
+		return true
+	}
+	if strings.TrimSpace(boot.String("server.workspace_storage.backend")) == config.WorkspaceStorageBackendNFS {
+		return true
+	}
+	return false
 }
 
 // OffloadThresholdRunes returns the rune-count threshold above which an

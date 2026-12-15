@@ -18,8 +18,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -96,20 +99,135 @@ func (s *Server) handleGetProjectDefaults(w http.ResponseWriter) {
 }
 
 // defaultScratchpadEnabled reports the hub's project_defaults
-// default_scratchpad: the operational settings when present, else the
-// server config, else the compiled default (true). While it is on, every
-// project's scratchpad shared dir is a Required Mount.
+// default_scratchpad: the explicit operational-settings or settings.yaml
+// value when present, else a runtime/storage-aware default (false when the
+// active runtime is Kubernetes without shared project storage or
+// shared_dir_storage_class, true otherwise). While it is on, every project's
+// scratchpad shared dir is a Required Mount.
 func (s *Server) defaultScratchpadEnabled() bool {
 	if ops := s.GetOperationalSettings(); ops != nil {
-		return ops.ProjectDefaultScratchpad()
+		if val, explicit := ops.ProjectDefaultScratchpadOverride(); explicit {
+			return val
+		}
+		return defaultScratchpadWhenUnset(s, ops)
 	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.config.DefaultScratchpad != nil {
+	explicit := s.config.DefaultScratchpad
+	s.mu.RUnlock()
+	if explicit != nil {
 		// No OperationalSettings: read from settings.yaml via ApplySnapshot.
-		return *s.config.DefaultScratchpad
+		return *explicit
+	}
+	return defaultScratchpadWhenUnset(s, nil)
+}
+
+func defaultScratchpadWhenUnset(s *Server, ops *OperationalSettings) bool {
+	var (
+		projectStorage *config.V1ProjectStorageConfig
+		startup        *config.V1ServerConfig
+	)
+	if s != nil {
+		s.mu.RLock()
+		projectStorage = s.config.ProjectStorageConfig
+		startup = s.config.StartupServerSettings
+		s.mu.RUnlock()
+	}
+	if projectStorageSharesSharedDirs(projectStorage) {
+		return true
+	}
+	if startup != nil && startup.Broker != nil && len(startup.Broker.Instances) > 0 {
+		return flatBrokerInstancesSupportDefaultScratchpad(startup.Broker.Instances)
+	}
+	if ops != nil {
+		if decided, enabled := ops.defaultScratchpadRuntimeDecision(projectStorage == nil); decided {
+			return enabled
+		}
 	}
 	return true
+}
+
+func projectStorageSharesSharedDirs(ps *config.V1ProjectStorageConfig) bool {
+	if ps == nil {
+		return false
+	}
+	if ps.LegacySharedDirsNFS != nil {
+		return true
+	}
+	if ps.LegacySharedDirsLocal {
+		return false
+	}
+	return projectfs.Backend(ps.EffectiveBackend()).Shared()
+}
+
+func isK8sRuntimeForSharedDirs(rtType string) bool {
+	switch strings.ToLower(strings.TrimSpace(rtType)) {
+	case "kubernetes", "k8s":
+		return true
+	default:
+		return false
+	}
+}
+
+func flatBrokerInstancesSupportDefaultScratchpad(instances []config.V1RuntimeBrokerInstanceConfig) bool {
+	if len(instances) == 0 {
+		return true
+	}
+	for _, inst := range instances {
+		if inst.RuntimeTarget == nil || !isK8sRuntimeForSharedDirs(inst.RuntimeTarget.Type) {
+			return true
+		}
+	}
+	for _, inst := range instances {
+		if inst.RuntimeTarget != nil && strings.TrimSpace(inst.RuntimeTarget.SharedDirStorageClass) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func runtimeConfigSupportsDefaultScratchpad(activeProfile string, profiles map[string]config.V1ProfileConfig, runtimes map[string]config.V1RuntimeConfig) (decided bool, enabled bool) {
+	if activeProfile != "" {
+		if prof, ok := profiles[activeProfile]; ok {
+			rtName := strings.TrimSpace(prof.Runtime)
+			rt := runtimes[rtName]
+			rtType := strings.TrimSpace(rt.Type)
+			if rtType == "" {
+				rtType = rtName
+			}
+			if rtType != "" {
+				if isK8sRuntimeForSharedDirs(rtType) {
+					hasSC := strings.TrimSpace(prof.SharedDirStorageClass) != "" || strings.TrimSpace(rt.SharedDirStorageClass) != ""
+					return true, hasSC
+				}
+				return true, true
+			}
+		}
+	}
+	if len(runtimes) == 0 {
+		return false, true
+	}
+	for name, rt := range runtimes {
+		rtType := strings.TrimSpace(rt.Type)
+		if rtType == "" {
+			rtType = name
+		}
+		if !isK8sRuntimeForSharedDirs(rtType) {
+			return true, true
+		}
+	}
+	for _, rt := range runtimes {
+		if strings.TrimSpace(rt.SharedDirStorageClass) != "" {
+			return true, true
+		}
+	}
+	for _, prof := range profiles {
+		if strings.TrimSpace(prof.SharedDirStorageClass) != "" {
+			if _, ok := runtimes[strings.TrimSpace(prof.Runtime)]; ok {
+				return true, true
+			}
+		}
+	}
+	return true, false
 }
 
 // handlePutProjectDefaults accepts a partial update to the project_defaults
@@ -205,7 +323,7 @@ func (s *Server) handlePutProjectDefaults(w http.ResponseWriter, r *http.Request
 		}
 
 		// Read back the applied state.
-		enabled := ops.ProjectDefaultScratchpad()
+		enabled := s.defaultScratchpadEnabled()
 		writeJSON(w, http.StatusOK, projectDefaultsResponse{
 			ProjectDefaultsSettings: opsettings.ProjectDefaultsSettings{
 				DefaultScratchpad: &enabled,

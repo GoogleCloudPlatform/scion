@@ -2465,6 +2465,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeImageLacksNetnsSetup, launchFailureText[api.LaunchCodeImageLacksNetnsSetup], nil)
 		case errors.Is(err, agent.ErrInvalidMaxDuration):
 			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeInvalidMaxDuration, launchFailureText[api.LaunchCodeInvalidMaxDuration], nil)
+		case errors.Is(err, scionrt.ErrSharedDirClaimUnresolved):
+			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeSharedDirStorageUnconfigured, launchFailureText[api.LaunchCodeSharedDirStorageUnconfigured], nil)
 		default:
 			writeCreateRuntimeError(w, err)
 		}
@@ -4766,6 +4768,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeImageLacksNetnsSetup, launchFailureText[api.LaunchCodeImageLacksNetnsSetup], details)
 		case errors.Is(err, agent.ErrInvalidMaxDuration):
 			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeInvalidMaxDuration, launchFailureText[api.LaunchCodeInvalidMaxDuration], details)
+		case errors.Is(err, scionrt.ErrSharedDirClaimUnresolved):
+			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeSharedDirStorageUnconfigured, launchFailureText[api.LaunchCodeSharedDirStorageUnconfigured], details)
 		case errors.Is(err, config.ErrHarnessConfigNotFound), errors.Is(err, config.ErrTemplateNotFound):
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, notFoundMessage("start agent", err, opts.TemplateName), details)
 		default:
@@ -5959,6 +5963,10 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		}
 		if errors.Is(err, agent.ErrInvalidMaxDuration) {
 			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeInvalidMaxDuration, launchFailureText[api.LaunchCodeInvalidMaxDuration], details)
+			return
+		}
+		if errors.Is(err, scionrt.ErrSharedDirClaimUnresolved) {
+			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeSharedDirStorageUnconfigured, launchFailureText[api.LaunchCodeSharedDirStorageUnconfigured], details)
 			return
 		}
 		if errors.Is(err, agent.ErrContainerNameInUse) {

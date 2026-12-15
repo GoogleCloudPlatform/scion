@@ -1026,6 +1026,7 @@ var launchFailureText = map[string]string{
 	api.LaunchCodeRetiredProjectLayout:            "the project directory on this broker uses a retired layout; run scion doctor on the broker host",
 	api.LaunchCodePrivateStatePermissions:         "broker state directories are group or world writable; run scion doctor on the broker host",
 	api.LaunchCodePreviousPodUnconfirmed:          "the previous agent pod has not finished terminating; retry later",
+	api.LaunchCodeSharedDirStorageUnconfigured:    "shared directory storage is not configured: set shared_dir_storage_class to a ReadWriteMany storage class, configure NFS project storage, or disable default_scratchpad and remove the project's shared directories",
 }
 
 // maxLaunchReasonLen bounds the runtime reason a failure message carries.
@@ -1163,6 +1164,9 @@ func classifyStartErrorCode(err error, templateSlug, op string) (code, message s
 	}
 	if !errors.As(err, new(*scionrt.LaunchFailure)) && errors.Is(err, scionrt.ErrUnsupportedVolumeType) {
 		return api.LaunchCodeUnsupportedVolumeType, launchFailureText[api.LaunchCodeUnsupportedVolumeType]
+	}
+	if !errors.As(err, new(*scionrt.LaunchFailure)) && errors.Is(err, scionrt.ErrSharedDirClaimUnresolved) {
+		return api.LaunchCodeSharedDirStorageUnconfigured, launchFailureText[api.LaunchCodeSharedDirStorageUnconfigured]
 	}
 	var skillErr *agent.SkillResolutionError
 	switch {

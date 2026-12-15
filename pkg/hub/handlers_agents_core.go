@@ -8057,7 +8057,8 @@ func relayWorkspaceStorageUnconfigured(w http.ResponseWriter, err error) bool {
 
 // relayBrokerRefusal writes a broker refusal of a dispatch -- 422
 // harness_config_unusable, 422 storage_migration_required, 422
-// git_config_refused, 422 image_digest_required, 403 forbidden,
+// git_config_refused, 422 image_digest_required, 422
+// shared_dir_storage_unconfigured, 403 forbidden,
 // 400 validation_error, 404 not_found, 409 conflict or 503
 // project_storage_unavailable -- with the broker's status, code and message
 // instead of the generic 502, and reports whether it did. For any other error
@@ -8121,6 +8122,13 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 		// carries only the fixed reason, credential-redacted image reference,
 		// and remediation — never broker paths, credentials, or raw upstream
 		// error text.
+	case se.StatusCode == http.StatusUnprocessableEntity && code == api.LaunchCodeSharedDirStorageUnconfigured:
+		// The Kubernetes runtime refused to create a shared-dir PVC without
+		// NFS project storage or shared_dir_storage_class. Answer with the
+		// hub's own fixed, path-free text so an untrusted or older broker
+		// cannot leak namespaces or claim names through this code.
+		writeError(w, se.StatusCode, code, sharedDirStorageUnconfiguredRefusalMessage, nil)
+		return true
 	case se.StatusCode == http.StatusServiceUnavailable && code == projectStorageUnavailableErrorCode:
 		// The broker does not see the project storage share. Its message is
 		// relayed only when it is one of the known path-free texts; a broker
@@ -8154,6 +8162,22 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 	}
 	writeError(w, se.StatusCode, code, msg, nil)
 	return true
+}
+
+// sharedDirStorageUnconfiguredRefusalMessage is the hub's fixed, path-free
+// text for a broker's 422 shared_dir_storage_unconfigured refusal.
+const sharedDirStorageUnconfiguredRefusalMessage = "shared directory storage is not configured: set shared_dir_storage_class to a ReadWriteMany storage class, configure NFS project storage, or disable default_scratchpad and remove the project's shared directories"
+
+// brokerSharedDirStorageRefusal reports whether err carries a runtime broker's
+// 422 shared_dir_storage_unconfigured refusal and returns its status, code,
+// and the hub's fixed client-safe message.
+func brokerSharedDirStorageRefusal(err error) (status int, code, message string, ok bool) {
+	var se *brokerStatusError
+	if !errors.As(err, &se) || se == nil || se.StatusCode != http.StatusUnprocessableEntity ||
+		se.brokerErrorCode() != api.LaunchCodeSharedDirStorageUnconfigured {
+		return 0, "", "", false
+	}
+	return se.StatusCode, api.LaunchCodeSharedDirStorageUnconfigured, sharedDirStorageUnconfiguredRefusalMessage, true
 }
 
 // projectStorageRefusalFallback is the hub's text for a broker's 503

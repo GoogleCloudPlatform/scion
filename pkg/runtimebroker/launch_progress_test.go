@@ -696,6 +696,7 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 		{api.LaunchCodePrivateStatePermissions, api.LaunchStepLaunching, "", "broker state directories are group or world writable; run scion doctor on the broker host"},
 		{api.LaunchCodePreviousPodUnconfirmed, api.LaunchStepPreClean, "", "the previous agent pod has not finished terminating; retry later"},
 		{api.LaunchCodePreviousPodUnconfirmed, api.LaunchStepPodCreate, "", "the previous agent pod has not finished terminating; retry later"},
+		{api.LaunchCodeSharedDirStorageUnconfigured, api.LaunchStepLaunching, "", "shared directory storage is not configured: set shared_dir_storage_class to a ReadWriteMany storage class, configure NFS project storage, or disable default_scratchpad and remove the project's shared directories"},
 		// A reason that is not an enum (free text) is never reported.
 		{api.LaunchCodeCrashLoop, api.LaunchStepContainerStart, "back-off restarting ns-secret/agent-secret-pod", "the agent container keeps crashing on start"},
 	} {
@@ -825,6 +826,17 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 		}
 		if strings.Contains(msg, "/var/secret/broker") {
 			t.Fatalf("message %q leaked host path", msg)
+		}
+	})
+	t.Run("shared_dir_storage_unconfigured sentinel classifies cleanly without leaking namespace or claim", func(t *testing.T) {
+		err := fmt.Errorf("failed to create shared dir PVCs: %w (claim ns-secret/scion-shared-secret-scratchpad)", scionrt.ErrSharedDirClaimUnresolved)
+		code, step, msg := classifyStartError(context.Background(), err, "", api.LaunchStepLaunching, store.LaunchKindCreate)
+		wantMsg := launchFailureText[api.LaunchCodeSharedDirStorageUnconfigured]
+		if code != api.LaunchCodeSharedDirStorageUnconfigured || step != api.LaunchStepLaunching || msg != wantMsg {
+			t.Fatalf("got (%q, %q, %q), want (%q, %q, %q)", code, step, msg, api.LaunchCodeSharedDirStorageUnconfigured, api.LaunchStepLaunching, wantMsg)
+		}
+		if strings.Contains(msg, "ns-secret") || strings.Contains(msg, "scion-shared-secret") {
+			t.Fatalf("message %q leaked namespace or claim name", msg)
 		}
 	})
 }

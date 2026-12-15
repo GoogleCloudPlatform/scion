@@ -83,6 +83,11 @@ func TestCreateSharedDirPVCs_NoClassNoClaimRefused(t *testing.T) {
 	err := rt.createSharedDirPVCs(context.Background(), "default", sharedDirClaimConfig(""))
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errSharedDirClaimUnresolved)
+	assert.ErrorIs(t, err, ErrSharedDirClaimUnresolved)
+	var lf *LaunchFailure
+	require.ErrorAs(t, err, &lf)
+	assert.Equal(t, api.LaunchCodeSharedDirStorageUnconfigured, lf.Code)
+	assert.Equal(t, api.LaunchStepLaunching, lf.Step)
 	msg := err.Error()
 	assert.Contains(t, msg, `shared dir "build-cache"`)
 	assert.Contains(t, msg, "claim default/scion-shared-myproject-build-cache does not exist")

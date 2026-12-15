@@ -31,11 +31,15 @@ type sharedDirClaimPolicy struct {
 	Class string
 }
 
-// errSharedDirClaimUnresolved is returned by createSpec when no setting
+// ErrSharedDirClaimUnresolved is returned by createSpec when no setting
 // says how a new claim should be provisioned. The cluster default class
 // usually cannot provide ReadWriteMany volumes, so such a claim would stay
 // Pending and the agent pod with it.
-var errSharedDirClaimUnresolved = errors.New("no storage class is set for a new shared-dir claim")
+var ErrSharedDirClaimUnresolved = errors.New("no storage class is set for a new shared-dir claim")
+
+// errSharedDirClaimUnresolved aliases ErrSharedDirClaimUnresolved for
+// package-internal callers and tests.
+var errSharedDirClaimUnresolved = ErrSharedDirClaimUnresolved
 
 // sharedDirClaimPolicyFor returns the claim policy for a start's resolved
 // Kubernetes settings (settings defaults already applied to k).
@@ -47,34 +51,42 @@ func sharedDirClaimPolicyFor(k *api.KubernetesConfig) sharedDirClaimPolicy {
 }
 
 // createSpec returns the storage class a new claim is created with, or
-// errSharedDirClaimUnresolved when the policy does not allow creating one.
+// ErrSharedDirClaimUnresolved when the policy does not allow creating one.
 func (p sharedDirClaimPolicy) createSpec() (storageClassName *string, err error) {
 	if p.Class == "" {
-		return nil, errSharedDirClaimUnresolved
+		return nil, ErrSharedDirClaimUnresolved
 	}
 	class := p.Class
 	return &class, nil
 }
 
 // sharedDirClaimUnresolvedError is the error a start gets when a shared
-// dir's claim does not exist and createSpec refuses to create it.
+// dir's claim does not exist and createSpec refuses to create it. It wraps
+// the detailed broker-log error in a LaunchFailure so async launches report
+// api.LaunchCodeSharedDirStorageUnconfigured with fixed client-safe text,
+// while errors.Is(err, ErrSharedDirClaimUnresolved) continues to match.
 func sharedDirClaimUnresolvedError(dirName, namespace, claimName string) error {
-	return &sharedDirClaimUnresolved{msg: fmt.Sprintf("shared dir %q: claim %s/%s does not exist and no shared_dir_storage_class is set, "+
-		"so it would get the cluster default storage class, which usually cannot provide ReadWriteMany volumes; "+
-		"no claim was created. Fix one of: configure server.project_storage backend nfs "+
-		"(one share for all projects; recommended), or set shared_dir_storage_class to a ReadWriteMany class "+
-		"(on the runtime or profile entry in settings.yaml, a broker instance's runtime_target, or the agent's kubernetes block). "+
-		"If the cluster default class already supports ReadWriteMany: set shared_dir_storage_class to that class, "+
-		"or configure server.project_storage backend nfs.",
-		dirName, namespace, claimName)}
+	return newLaunchFailure(
+		api.LaunchCodeSharedDirStorageUnconfigured,
+		api.LaunchStepLaunching,
+		"",
+		&sharedDirClaimUnresolved{msg: fmt.Sprintf("shared dir %q: claim %s/%s does not exist and no shared_dir_storage_class is set, "+
+			"so it would get the cluster default storage class, which usually cannot provide ReadWriteMany volumes; "+
+			"no claim was created. Fix one of: configure server.project_storage backend nfs "+
+			"(one share for all projects; recommended), or set shared_dir_storage_class to a ReadWriteMany class "+
+			"(on the runtime or profile entry in settings.yaml, a broker instance's runtime_target, or the agent's kubernetes block). "+
+			"If the cluster default class already supports ReadWriteMany: set shared_dir_storage_class to that class, "+
+			"or configure server.project_storage backend nfs.",
+			dirName, namespace, claimName)},
+	)
 }
 
 // sharedDirClaimUnresolved carries the refusal message and matches
-// errSharedDirClaimUnresolved with errors.Is.
+// ErrSharedDirClaimUnresolved with errors.Is.
 type sharedDirClaimUnresolved struct{ msg string }
 
 func (e *sharedDirClaimUnresolved) Error() string { return e.msg }
-func (e *sharedDirClaimUnresolved) Unwrap() error { return errSharedDirClaimUnresolved }
+func (e *sharedDirClaimUnresolved) Unwrap() error { return ErrSharedDirClaimUnresolved }
 
 // sharedDirClaimOtherProjectError is the error a start gets when a shared
 // dir's existing claim is labelled for a different project.

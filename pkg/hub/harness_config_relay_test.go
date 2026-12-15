@@ -47,6 +47,7 @@ const (
 	hostNetworkPolicyRefusedMessage = `Failed to start agent: GCP metadata mode "block" is not enforced under host networking, and this broker runs on a detected cloud host; configure a public or bridge-reachable hub URL (SCION_SERVER_BASE_URL) so agents run on bridge networking, and leave SCION_FORCE_HOST_NETWORK unset on the broker, or set SCION_HOST_NETWORK_BLOCK_POLICY to allow on the broker to start anyway`
 	projectStorageMessage           = `project storage share is not visible on this broker at its configured mount point: make the share (the same storage the hub uses) available in this broker's container at that path`
 	imageDigestRequiredMessage      = `Failed to create agent: the runtime requires an agent image pinned by sha256 digest: bare image "scion-gemini-cli:latest" has no registry host; configure image_registry or pass a registry-qualified image reference (e.g. registry/repo:tag or registry/repo@sha256:...)`
+	sharedDirUnconfiguredMessage    = `shared directory storage is not configured: set shared_dir_storage_class to a ReadWriteMany storage class, configure NFS project storage, or disable default_scratchpad and remove the project's shared directories`
 )
 
 // brokerHarnessConfigErr is a broker error answer as it reaches the hub.
@@ -78,6 +79,9 @@ var brokerRefusals = []struct {
 	// A start refused because the runtime requires a digest-pinned image and
 	// the configured reference is unpinned/unresolvable (GoogleCloudPlatform/scion#7094).
 	{name: "422 image digest required", status: http.StatusUnprocessableEntity, code: api.LaunchCodeImageDigestRequired, message: imageDigestRequiredMessage},
+	// A Kubernetes start refused because a shared dir requires a new PVC and
+	// neither NFS nor shared_dir_storage_class is configured (GoogleCloudPlatform/scion#7311).
+	{name: "422 shared dir storage unconfigured", status: http.StatusUnprocessableEntity, code: api.LaunchCodeSharedDirStorageUnconfigured, message: sharedDirUnconfiguredMessage},
 	{name: "403 policy", status: http.StatusForbidden, code: "forbidden", message: harnessPolicyMessage},
 	// A broker 400 agent_policy_refused (operator agent_policy or host-network
 	// metadata policy, ptone/scion#7521) is relayed with its public text.
@@ -119,6 +123,8 @@ func TestDispatchCreateErrorResponse_OtherBrokerErrorsStay502(t *testing.T) {
 		{name: "500 git_config_refused", err: brokerHarnessConfigErr(http.StatusInternalServerError, "git_config_refused", "boom")},
 		{name: "500 image_digest_required", err: brokerHarnessConfigErr(http.StatusInternalServerError, api.LaunchCodeImageDigestRequired, "boom")},
 		{name: "502 image_digest_required", err: brokerHarnessConfigErr(http.StatusBadGateway, api.LaunchCodeImageDigestRequired, "boom")},
+		{name: "500 shared_dir_storage_unconfigured", err: brokerHarnessConfigErr(http.StatusInternalServerError, api.LaunchCodeSharedDirStorageUnconfigured, "boom")},
+		{name: "502 shared_dir_storage_unconfigured", err: brokerHarnessConfigErr(http.StatusBadGateway, api.LaunchCodeSharedDirStorageUnconfigured, "boom")},
 		{name: "500 agent_policy_refused", err: brokerHarnessConfigErr(http.StatusInternalServerError, api.LaunchCodeAgentPolicyRefused, "boom")},
 		{name: "500 project_storage_unavailable", err: brokerHarnessConfigErr(http.StatusInternalServerError, "project_storage_unavailable", "boom")},
 		{name: "403 without broker envelope", err: &brokerStatusError{StatusCode: http.StatusForbidden, Body: "<html>Forbidden</html>"}},
@@ -378,4 +384,22 @@ func TestDispatchCreateErrorResponse_RelaysBrokerLayoutRefusal(t *testing.T) {
 		assert.Equal(t, msg, resp.Error.Message)
 		assert.Equal(t, map[string]any{"experiment": experiments.BrokerLayoutRepair}, resp.Error.Details)
 	})
+}
+
+func TestDispatchCreateErrorResponse_SharedDirStorageMessageFixed(t *testing.T) {
+	leakingErr := brokerHarnessConfigErr(
+		http.StatusUnprocessableEntity,
+		api.LaunchCodeSharedDirStorageUnconfigured,
+		"shared dir scratchpad claim ns-secret/scion-shared-secret has no StorageClass",
+	)
+	w := httptest.NewRecorder()
+	dispatchCreateErrorResponse(w, leakingErr, "")
+	assertBrokerRefusalRelayed(t, w, http.StatusUnprocessableEntity, api.LaunchCodeSharedDirStorageUnconfigured, sharedDirUnconfiguredMessage)
+	assert.NotContains(t, w.Body.String(), "ns-secret")
+	assert.NotContains(t, w.Body.String(), "scion-shared-secret")
+
+	recorded := dispatchFailureText(leakingErr)
+	assert.Equal(t, api.LaunchCodeSharedDirStorageUnconfigured+": "+sharedDirUnconfiguredMessage, recorded)
+	assert.NotContains(t, recorded, "ns-secret")
+	assert.NotContains(t, recorded, "scion-shared-secret")
 }

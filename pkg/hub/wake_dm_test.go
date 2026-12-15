@@ -182,6 +182,35 @@ func TestWakeAgentForDM_Suspended_DispatchStartFails(t *testing.T) {
 	assert.Contains(t, dmErr.Message, "container crashed")
 }
 
+func TestWakeAgentForDM_Suspended_SharedDirStorageUnconfigured(t *testing.T) {
+	srv, _, _, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+
+	body, err := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"code":    api.LaunchCodeSharedDirStorageUnconfigured,
+			"message": "ns-secret/scion-shared-secret has no StorageClass",
+		},
+	})
+	require.NoError(t, err)
+
+	disp := &wakeTrackingDispatcher{
+		startReturnErr: &brokerStatusError{
+			StatusCode: http.StatusUnprocessableEntity,
+			Body:       string(body),
+		},
+	}
+	srv.SetDispatcher(disp)
+
+	result, dmErr := srv.wakeAgentForDM(context.Background(), target)
+	assert.Nil(t, result)
+	require.NotNil(t, dmErr)
+	assert.Equal(t, api.LaunchCodeSharedDirStorageUnconfigured, dmErr.Code)
+	assert.Equal(t, http.StatusUnprocessableEntity, dmErr.HTTPStatus)
+	assert.Equal(t, sharedDirStorageUnconfiguredRefusalMessage, dmErr.Message)
+	assert.NotContains(t, dmErr.Message, "ns-secret")
+	assert.NotContains(t, dmErr.Message, "scion-shared-secret")
+}
+
 func TestWakeAgentForDM_Suspended_ReadinessTimeout(t *testing.T) {
 	srv, s, _, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
 

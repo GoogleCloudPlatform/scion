@@ -17,27 +17,12 @@ package hub
 import "github.com/GoogleCloudPlatform/scion/pkg/api"
 
 // defaultProjectSharedDirs returns the hub-configured default shared dirs
-// for new projects. Returns a scratchpad shared dir when enabled (the
-// compiled default), or nil when the operator has explicitly disabled it.
+// for new projects. Returns a scratchpad shared dir when default_scratchpad
+// is enabled (defaultScratchpadEnabled), or nil when disabled.
 //
-// Thread-safe: reads from OperationalSettings under its internal lock,
-// or from s.config.DefaultScratchpad under s.mu.
+// Thread-safe: delegates to defaultScratchpadEnabled.
 func (s *Server) defaultProjectSharedDirs() []api.SharedDir {
-	enabled := true // compiled default: ON
-
-	if ops := s.GetOperationalSettings(); ops != nil {
-		enabled = ops.ProjectDefaultScratchpad()
-	} else {
-		s.mu.RLock()
-		if s.config.DefaultScratchpad != nil {
-			// No OperationalSettings: read from settings.yaml via ApplySnapshot.
-			enabled = *s.config.DefaultScratchpad
-		}
-		s.mu.RUnlock()
-	}
-	// No OperationalSettings and no settings.yaml override → compiled default (ON) applies.
-
-	if !enabled {
+	if !s.defaultScratchpadEnabled() {
 		return nil
 	}
 	return []api.SharedDir{{Name: "scratchpad"}}
