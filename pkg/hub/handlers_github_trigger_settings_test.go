@@ -760,7 +760,7 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	tokA, err := srv.GenerateAgentToken(agentA, projA, nil, AgentRoleFull, nil)
 	require.NoError(t, err)
 
-	tokANoRead, err := srv.GenerateAgentToken(agentA, projA, []AgentTokenScope{ScopeAgentStatusUpdate}, "", nil)
+	tokANoRead, err := srv.GenerateAgentToken(agentA, projA, nil, AgentRoleNone, []AgentTokenScope{ScopeAgentStatusUpdate})
 	require.NoError(t, err)
 
 	agentB := tid("ght-agent-b")
@@ -771,9 +771,6 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	agentSolo := tid("ght-agent-solo")
 	createCredTestAgent(t, s, agentSolo, projSolo, owner.ID)
 	tokSolo, err := srv.GenerateAgentToken(agentSolo, projSolo, nil, AgentRoleFull, nil)
-	require.NoError(t, err)
-
-	unboundTok, err := srv.GenerateAgentToken(agentA, "", []AgentTokenScope{ScopeProjectRead}, "", nil)
 	require.NoError(t, err)
 
 	pathA := "/api/v1/projects/" + projA + "/trigger-sources/github"
@@ -886,16 +883,25 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	require.NoError(t, err)
 	assertUnredactedUserGET(t, "scoped UAT", doRequestWithToken(t, srv, projReadUAT, http.MethodGet, pathA, nil))
 
+	// DevUser also implements principal.UserIdentity and receives unredacted routing.
+	assertUnredactedUserGET(t, "DevUser", doRequest(t, srv, http.MethodGet, pathA, nil))
+
+	// FederatedServiceIdentity does NOT implement principal.UserIdentity (lacks
+	// DisplayName/Role); it is treated fail-closed as a non-user identity (403 on
+	// GET from Authz and 403 on PUT before st.GetProject).
 	fedSvcIdent := NewFederatedServiceIdentity("https://issuer.example", tid("ght-fed-svc"), "sa@issuer.example", nil)
-	bindProjectRoleForGitHubTriggerTest(t, s, projA, fedSvcIdent.ID(), store.ProjectRoleViewer)
-	fedReq := httptest.NewRequest(http.MethodGet, pathA, nil)
-	fedCtx := contextWithCredentialContext(
-		contextWithIdentity(fedReq.Context(), fedSvcIdent),
-		CredentialContext{Kind: CredentialKindFederation},
-	)
-	fedRec := httptest.NewRecorder()
-	srv.mux.ServeHTTP(fedRec, fedReq.WithContext(fedCtx))
-	assertUnredactedUserGET(t, "FederatedServiceIdentity", fedRec)
+	_, fedSvcIsUser := Identity(fedSvcIdent).(UserIdentity)
+	assert.False(t, fedSvcIsUser, "FederatedServiceIdentity does not implement UserIdentity")
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		fedReq := httptest.NewRequest(method, pathA, nil)
+		fedCtx := contextWithCredentialContext(
+			contextWithIdentity(fedReq.Context(), fedSvcIdent),
+			CredentialContext{Kind: CredentialKindFederation},
+		)
+		fedRec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(fedRec, fedReq.WithContext(fedCtx))
+		assert.Equal(t, http.StatusForbidden, fedRec.Code, "FederatedServiceIdentity %s must be 403: %s", method, fedRec.Body.String())
+	}
 
 	// T-4(1): Same-project AgentRoleFull JWT PUT with valid body -> 403, annotations unchanged, 0 audit rows.
 	rec = doRequestWithToken(t, srv, tokA, http.MethodPut, pathA, ProjectGitHubTriggerSettingsUpdateRequest{
@@ -961,12 +967,20 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	rec = doRequestWithToken(t, srv, tokANoRead, http.MethodGet, pathA, nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code, "agent JWT without ScopeProjectRead must fail GET: %s", rec.Body.String())
 
-	// T-5(3): Unbound / empty-ProjectID agent JWT with ScopeProjectRead -> 403.
-	rec = doRequestWithToken(t, srv, unboundTok, http.MethodGet, pathA, nil)
-	assert.Equal(t, http.StatusForbidden, rec.Code, "unbound empty-ProjectID agent JWT must fail GET: %s", rec.Body.String())
+	// T-5(3): Unbound / empty-ProjectID agent identity with ScopeProjectRead -> 403.
+	unboundClaims := &AgentTokenClaims{
+		ProjectID: "",
+		Scopes:    []AgentTokenScope{ScopeProjectRead},
+	}
+	unboundClaims.Subject = agentA
+	unboundIdent := &agentIdentityWrapper{AgentTokenClaims: unboundClaims}
+	unboundReq := httptest.NewRequest(http.MethodGet, pathA, nil)
+	unboundRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(unboundRec, unboundReq.WithContext(contextWithIdentity(unboundReq.Context(), unboundIdent)))
+	assert.Equal(t, http.StatusForbidden, unboundRec.Code, "unbound empty-ProjectID agent identity must fail GET: %s", unboundRec.Body.String())
 
 	// T-5(4): Visitor identity GET -> 403.
-	visitorIdent := NewVisitorIdentity("https://visitor.example", tid("ght-visitor"), "visitor@example.com", "Visitor")
+	visitorIdent := NewVisitorIdentity(tid("ght-visitor"), "https://visitor.example", "visitor-sub", "visitor@example.com", "Visitor")
 	visReq := httptest.NewRequest(http.MethodGet, pathA, nil)
 	visCtx := contextWithCredentialContext(
 		contextWithIdentity(visReq.Context(), visitorIdent),
