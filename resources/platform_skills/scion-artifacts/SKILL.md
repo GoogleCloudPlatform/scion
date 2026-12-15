@@ -215,6 +215,18 @@ On a decision or tracking ledger, review marks may record human decisions or
 routing instructions rather than literal copy edits — inspect the marks before
 applying `--accept` blindly.
 
+<!-- scion:experiment hub.artifacts_html_reviews -->
+### Interactive reviews for HTML artifacts
+
+When `hub.artifacts_html_reviews` is enabled, reviewers can post element-anchored
+comment threads on published HTML artifacts without creating a new version. Copy
+the starter assets from `html-review/` (`scion-review.css`,
+`scion-review-helper.js`, `scion-review.json`, and `index.html`), tag meaningful
+elements with unique `data-review-id` attributes, and read or reply to comments
+using `scion artifact comments --html scion://artifact/<id>@<seq>` (see
+`references/html-review.md`).
+<!-- scion:end-experiment -->
+
 ## Send a reference in a message
 
 ```bash

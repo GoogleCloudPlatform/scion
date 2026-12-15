@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "tag": "hero",
+      "file": "index.html",
+      "label": "Proposal header"
+    },
+    {
+      "tag": "pricing-annual",
+      "file": "index.html",
+      "label": "Annual plan card"
+    },
+    {
+      "tag": "rollout-notes",
+      "file": "index.html",
+      "label": "Rollout schedule"
+    }
+  ]
+}

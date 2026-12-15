@@ -1,0 +1,122 @@
+/* Scion HTML Review Starter Stylesheet (inert offline-capable defaults) */
+:root {
+  --scion-surface: #ffffff;
+  --scion-surface-subtle: #f7f9fc;
+  --scion-text: #1d2330;
+  --scion-text-secondary: #5b6475;
+  --scion-divider: #d8dde6;
+  --scion-accent: #0e7490;
+  --scion-selection-fill: #e0f2f7;
+  --scion-space-1: 4px;
+  --scion-space-2: 8px;
+  --scion-space-3: 16px;
+  --scion-space-4: 24px;
+  --scion-space-5: 32px;
+  --scion-radius: 8px;
+  --scion-font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-scion-theme="light"]) {
+    --scion-surface: #12161d;
+    --scion-surface-subtle: #1a202b;
+    --scion-text: #e4e8ef;
+    --scion-text-secondary: #9aa4b5;
+    --scion-divider: #2c3442;
+    --scion-accent: #22d3ee;
+    --scion-selection-fill: #10303a;
+    color-scheme: dark;
+  }
+}
+
+:root[data-scion-theme="dark"] {
+  --scion-surface: #12161d;
+  --scion-surface-subtle: #1a202b;
+  --scion-text: #e4e8ef;
+  --scion-text-secondary: #9aa4b5;
+  --scion-divider: #2c3442;
+  --scion-accent: #22d3ee;
+  --scion-selection-fill: #10303a;
+  color-scheme: dark;
+}
+
+:root[data-scion-theme="light"] {
+  --scion-surface: #ffffff;
+  --scion-surface-subtle: #f7f9fc;
+  --scion-text: #1d2330;
+  --scion-text-secondary: #5b6475;
+  --scion-divider: #d8dde6;
+  --scion-accent: #0e7490;
+  --scion-selection-fill: #e0f2f7;
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--scion-surface);
+  color: var(--scion-text);
+  font-family: var(--scion-font-sans);
+  line-height: 1.5;
+  padding: var(--scion-space-5) var(--scion-space-3);
+}
+
+main {
+  max-width: 780px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--scion-space-4);
+}
+
+h1, h2, h3 {
+  margin: 0 0 var(--scion-space-2) 0;
+  line-height: 1.25;
+}
+
+p {
+  margin: 0 0 var(--scion-space-2) 0;
+}
+
+.muted {
+  color: var(--scion-text-secondary);
+}
+
+.card {
+  background: var(--scion-surface-subtle);
+  border: 1px solid var(--scion-divider);
+  border-radius: var(--scion-radius);
+  padding: var(--scion-space-4);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--scion-space-3);
+}
+
+.badge {
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 2px var(--scion-space-2);
+  border-radius: 999px;
+  background: var(--scion-selection-fill);
+  color: var(--scion-accent);
+  border: 1px solid var(--scion-accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--scion-accent);
+  outline-offset: 2px;
+}
+
+html[data-scion-review-armed="true"] [data-review-id] {
+  cursor: crosshair;
+}
