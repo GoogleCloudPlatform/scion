@@ -4469,6 +4469,237 @@ to the real cluster; this define does the deciding and nothing else.
 {{- end }}
 
 {{- /*
+Helper to record a single redacted leaf's value into $state.rendered for the
+value-substring backstop in scion-hub.settingsChecksum.
+
+Strings are recorded directly; multiline strings also record each trimmed
+non-empty line so the substring backstop still catches an unredacted multiline
+secret even after YAML block-scalar indentation changes line prefixes. Numeric
+scalars (decoded by fromYaml as float64, which toString formats in scientific
+notation for values >= 1e6) are recorded using `trim (toYaml $v)` so they match
+the exact decimal form `toYaml $doc` emits into $projection.
+*/}}
+{{- define "scion-hub.recordRedactedValue" -}}
+{{- $v := .value -}}
+{{- $state := .state -}}
+{{- $valStr := ternary $v (trim (toYaml $v)) (kindIs "string" $v) -}}
+{{- if ne $valStr "" -}}
+{{- $_ := set $state "rendered" (append (get $state "rendered") $valStr) -}}
+{{- if contains "\n" $valStr -}}
+{{- range $ln := splitList "\n" $valStr -}}
+{{- $t := trim $ln -}}
+{{- if ne $t "" -}}
+{{- $_ := set $state "rendered" (append (get $state "rendered") $t) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- /*
+Helper to replace every non-empty, non-bool scalar inside a slice (recursing
+into nested slices/maps) with $redacted when the enclosing map key names secret
+material. When .allLeaves is true (used for fail-closed subtrees such as
+non-allowlisted notification_channels[*].params values or telemetry.cloud.headers),
+every non-empty non-bool leaf inside nested maps/slices is redacted regardless
+of key name. Writes the replacement slice back into .out.value so the caller
+can store it on the parent map (Sprig's `set` mutates maps, not slices).
+*/}}
+{{- define "scion-hub.redactSecretSlice" -}}
+{{- $items := .items -}}
+{{- $state := .state -}}
+{{- $redacted := .redacted -}}
+{{- $path := .path -}}
+{{- $out := .out -}}
+{{- $allLeaves := .allLeaves | default false -}}
+{{- $newItems := list -}}
+{{- range $i, $item := $items -}}
+{{- $itemPath := append $path (printf "i:%d" $i) -}}
+{{- if kindIs "map" $item -}}
+{{- if $allLeaves -}}
+{{- include "scion-hub.redactAllLeavesInMap" (dict "node" $item "state" $state "redacted" $redacted "path" $itemPath) -}}
+{{- else -}}
+{{- include "scion-hub.redactSecretsInTree" (dict "node" $item "state" $state "redacted" $redacted "path" $itemPath) -}}
+{{- end -}}
+{{- $newItems = append $newItems $item -}}
+{{- else if kindIs "slice" $item -}}
+{{- $subOut := dict -}}
+{{- include "scion-hub.redactSecretSlice" (dict "items" $item "state" $state "redacted" $redacted "path" $itemPath "out" $subOut "allLeaves" $allLeaves) -}}
+{{- $newItems = append $newItems (get $subOut "value") -}}
+{{- else if and (not (kindIs "invalid" $item)) (not (kindIs "bool" $item)) -}}
+{{- $valStr := ternary $item (trim (toYaml $item)) (kindIs "string" $item) -}}
+{{- if ne $valStr "" -}}
+{{- include "scion-hub.recordRedactedValue" (dict "value" $item "state" $state) -}}
+{{- $newItems = append $newItems $redacted -}}
+{{- $_ := set $state "marks" (add1 (int (get $state "marks"))) -}}
+{{- else -}}
+{{- $newItems = append $newItems $item -}}
+{{- end -}}
+{{- else -}}
+{{- $newItems = append $newItems $item -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $out "value" $newItems -}}
+{{- end }}
+
+{{- /*
+Helper to redact every non-empty, non-bool leaf inside a fail-closed map
+subtree (such as telemetry.cloud.headers or a non-allowlisted
+notification_channels[*].params map value), recording the map's typed path in
+$state.seen so the general recursive pass skips the already-redacted subtree.
+*/}}
+{{- define "scion-hub.redactAllLeavesInMap" -}}
+{{- $node := .node -}}
+{{- $state := .state -}}
+{{- $redacted := .redacted -}}
+{{- $path := .path -}}
+{{- $seen := get $state "seen" -}}
+{{- if kindIs "map" $node -}}
+{{- $_ := set $seen (toJson $path) true -}}
+{{- range $k, $v := $node -}}
+{{- $childPath := append $path (printf "k:%s" (toString $k)) -}}
+{{- if kindIs "map" $v -}}
+{{- include "scion-hub.redactAllLeavesInMap" (dict "node" $v "state" $state "redacted" $redacted "path" $childPath) -}}
+{{- else if kindIs "slice" $v -}}
+{{- $sliceOut := dict -}}
+{{- include "scion-hub.redactSecretSlice" (dict "items" $v "state" $state "redacted" $redacted "path" $childPath "out" $sliceOut "allLeaves" true) -}}
+{{- $_ := set $node $k (get $sliceOut "value") -}}
+{{- $_ := set $seen (toJson $childPath) true -}}
+{{- else if and (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
+{{- $valStr := ternary $v (trim (toYaml $v)) (kindIs "string" $v) -}}
+{{- if ne $valStr "" -}}
+{{- include "scion-hub.recordRedactedValue" (dict "value" $v "state" $state) -}}
+{{- $_ := set $node $k $redacted -}}
+{{- $_ := set $seen (toJson $childPath) true -}}
+{{- $_ := set $state "marks" (add1 (int (get $state "marks"))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- /*
+Helper to redact a known explicit-path credential field (such as
+server.oauth.*.*.client_secret, server.oidc_login.client_secret, or
+server.hub.conduit.peer_secret). Dispatches malformed map/slice containers to
+redactAllLeavesInMap / redactSecretSlice (allLeaves: true) so individual scalar
+leaves are recorded for the value-substring backstop rather than YAML-serialized
+container lines, and replaces non-empty non-null scalar values directly. Empty
+or null scalar placeholders are left unredacted (matching redactSecretsInTree)
+so transitioning a credential from empty/null to a configured secret still
+rotates checksum/settings and rolls pods.
+*/}}
+{{- define "scion-hub.redactExplicitField" -}}
+{{- $parent := .parent -}}
+{{- $key := .key -}}
+{{- $path := .path -}}
+{{- $state := .state -}}
+{{- $redacted := .redacted -}}
+{{- $seen := get $state "seen" -}}
+{{- if and (kindIs "map" $parent) (hasKey $parent $key) -}}
+{{- $rawVal := get $parent $key -}}
+{{- if kindIs "map" $rawVal -}}
+{{- include "scion-hub.redactAllLeavesInMap" (dict "node" $rawVal "state" $state "redacted" $redacted "path" $path) -}}
+{{- else if kindIs "slice" $rawVal -}}
+{{- $sliceOut := dict -}}
+{{- include "scion-hub.redactSecretSlice" (dict "items" $rawVal "state" $state "redacted" $redacted "path" $path "out" $sliceOut "allLeaves" true) -}}
+{{- $_ := set $parent $key (get $sliceOut "value") -}}
+{{- $_ := set $seen (toJson $path) true -}}
+{{- else if not (kindIs "invalid" $rawVal) -}}
+{{- $valStr := ternary $rawVal (trim (toYaml $rawVal)) (kindIs "string" $rawVal) -}}
+{{- if ne $valStr "" -}}
+{{- include "scion-hub.recordRedactedValue" (dict "value" $rawVal "state" $state) -}}
+{{- $_ := set $parent $key $redacted -}}
+{{- $_ := set $seen (toJson $path) true -}}
+{{- $_ := set $state "marks" (add1 (int (get $state "marks"))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- /*
+Recursive credential-leaf redactor for scion-hub.settingsChecksum.
+
+Walks any parsed settings subtree in place and replaces every scalar leaf (and
+any non-empty scalar items inside a secret-named slice) whose key names secret
+material with the caller's redaction marker, recording the pre-redaction values
+and incrementing the redaction counter in $state so the dual-proof checks
+(marker-count balance + value-substring backstop) apply uniformly to every
+redacted leaf - whether chart-rendered or supplied via config.extra.
+
+Matching uses the same segment-normalised trailing-word rule as
+scion-hub.assertNoCredentialName (plus explicit credential key spellings such as
+private_key, api_key, gcp_credentials, webhook_url, authorization, and
+auth_header): a trailing credential noun says what the leaf IS (client_secret,
+webhook_secret, peer_secret, password, dev_token, broker_token, private_key,
+api_key, gcp_credentials), while a non-trailing noun or plural scalar says what
+the leaf is ABOUT (client_id, max_tokens, token_max_expiry_days, token_audience,
+secret_names, private_key_path, dev_token_file, credentials_file,
+use_host_credentials) and stays visible to checksum/settings so non-secret
+config changes still roll pods. Plural secret-noun keys (secrets, passwords,
+passphrases, tokens, private_keys, api_keys, signing_keys, etc.) redact only
+when their value is a slice of scalars (not maps, booleans, or integer counts).
+
+Booleans (such as use_host_credentials) are never redacted because they are
+configuration toggles, not secret material. Strings and numeric scalars (which
+Helm's `--set` produces for all-digit secrets like `123456789012`) ARE redacted
+when matched by a secret key name. Empty string leaves are skipped so an
+explicitly blank placeholder does not inflate the redaction count or collide
+with the substring backstop.
+
+Paths already handled by an explicit-path pass above are tracked in $seen by
+the JSON-encoded list of typed segments (["k:server","k:oauth",...] / "i:0"),
+which is injective over arbitrary map keys (including keys containing dots or
+brackets) so two distinct leaves can never collide in $seen.
+*/}}
+{{- define "scion-hub.redactSecretsInTree" -}}
+{{- $node := .node -}}
+{{- $state := .state -}}
+{{- $redacted := .redacted -}}
+{{- $path := .path | default (list) -}}
+{{- $seen := get $state "seen" -}}
+{{- if kindIs "map" $node -}}
+{{- range $k, $v := $node -}}
+{{- $kStr := toString $k -}}
+{{- $childPath := append $path (printf "k:%s" $kStr) -}}
+{{- $pathKey := toJson $childPath -}}
+{{- $camel := regexReplaceAll "([A-Z]+)([A-Z][a-z])" (regexReplaceAll "([a-z0-9])([A-Z])" $kStr "${1}-${2}") "${1}-${2}" -}}
+{{- $seg := lower (regexReplaceAll "[^A-Za-z0-9]+" $camel "-") | trimAll "-" -}}
+{{- $isSecretKey := or (regexMatch "(^|-)(secret|password|passwd|passphrase|token|credential|credentials|apikey|pat|authorization)$" $seg) (regexMatch "(^|-)(private|api|signing|ssh|access|secret|encryption|master|hmac)-key$" $seg) (regexMatch "(^|-)(auth-header|webhook-url)$" $seg) -}}
+{{- $isSecretListKey := or $isSecretKey (regexMatch "(^|-)(secrets|passwords|passphrases|tokens|apikeys|pats)$" $seg) (regexMatch "(^|-)(private|api|signing|ssh|access|secret|encryption|master|hmac)-keys$" $seg) -}}
+{{- if kindIs "map" $v -}}
+{{- if not (hasKey $seen $pathKey) -}}
+{{- include "scion-hub.redactSecretsInTree" (dict "node" $v "state" $state "redacted" $redacted "path" $childPath) -}}
+{{- end -}}
+{{- else if kindIs "slice" $v -}}
+{{- if and (not (hasKey $seen $pathKey)) $isSecretListKey -}}
+{{- $sliceOut := dict -}}
+{{- include "scion-hub.redactSecretSlice" (dict "items" $v "state" $state "redacted" $redacted "path" $childPath "out" $sliceOut) -}}
+{{- $_ := set $node $k (get $sliceOut "value") -}}
+{{- else if not (hasKey $seen $pathKey) -}}
+{{- include "scion-hub.redactSecretsInTree" (dict "node" $v "state" $state "redacted" $redacted "path" $childPath) -}}
+{{- end -}}
+{{- else if and (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
+{{- if and (not (hasKey $seen $pathKey)) $isSecretKey -}}
+{{- $valStr := ternary $v (trim (toYaml $v)) (kindIs "string" $v) -}}
+{{- if ne $valStr "" -}}
+{{- include "scion-hub.recordRedactedValue" (dict "value" $v "state" $state) -}}
+{{- $_ := set $node $k $redacted -}}
+{{- $_ := set $state "marks" (add1 (int (get $state "marks"))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- else if kindIs "slice" $node -}}
+{{- range $i, $item := $node -}}
+{{- if or (kindIs "map" $item) (kindIs "slice" $item) -}}
+{{- include "scion-hub.redactSecretsInTree" (dict "node" $item "state" $state "redacted" $redacted "path" (append $path (printf "i:%d" $i))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- /*
 scion-hub.settingsChecksum - ADOPTED FROM PHASE 3, NOT WRITTEN HERE.
 
 Provenance, because a reader who does not know this will "simplify" it. Author
@@ -4501,23 +4732,114 @@ paragraph that justifies it, both marked PHASE 2 DELTA below.
 {{- fail "scion-hub.settingsChecksum parsed the settings Secret but the document has no top-level server key. Every settings document the chart renders has one, so this means the projection is operating on an empty or unexpected document - and a digest of an empty document is a constant, which would silently stop rolling pods on every future settings change. Failing instead." }}
 {{- end }}
 {{- $redacted := "[redacted-from-checksum]" }}
-{{- $marks := 0 }}
-{{- $rendered := list }}
-{{- range $provider, $entry := (dig "server" "oauth" "web" (dict) $doc) }}
-{{- if hasKey $entry "client_secret" }}
-{{- $rendered = append $rendered (toString (get $entry "client_secret")) }}
-{{- $_ := set $entry "client_secret" $redacted }}
-{{- $marks = add1 $marks }}
+{{- $seen := dict }}
+{{- $state := dict "marks" 0 "rendered" (list) "seen" $seen }}
+{{- /* Redact known OAuth client types (web, cli, device), OIDC login,
+conduit peer_secret, notification channel params (fail-closed per
+pkg/config/notification_params.go), telemetry.cloud.headers (all non-empty
+entries, matching pkg/hub/admin_settings_mask.go), and recursively any
+secret/password/token/private_key leaves (including under config.extra).
+Explicit paths run first and record their JSON-encoded typed path in $seen so
+the recursive walk neither double-counts them nor suffers dot/bracket path
+collisions. */}}
+{{- $serverDoc := get $doc "server" }}
+{{- if kindIs "map" $serverDoc }}
+{{- $oauthDoc := get $serverDoc "oauth" }}
+{{- if kindIs "map" $oauthDoc }}
+{{- range $clientType, $providers := $oauthDoc }}
+{{- if kindIs "map" $providers }}
+{{- range $provider, $entry := $providers }}
+{{- include "scion-hub.redactExplicitField" (dict "parent" $entry "key" "client_secret" "path" (list "k:server" "k:oauth" (printf "k:%s" (toString $clientType)) (printf "k:%s" (toString $provider)) "k:client_secret") "state" $state "redacted" $redacted) }}
 {{- end }}
 {{- end }}
-{{- $conduitDoc := dig "server" "hub" "conduit" (dict) $doc }}
-{{- if and (kindIs "map" $conduitDoc) (hasKey $conduitDoc "peer_secret") }}
-{{- $rendered = append $rendered (toString (get $conduitDoc "peer_secret")) }}
-{{- $_ := set $conduitDoc "peer_secret" $redacted }}
-{{- $marks = add1 $marks }}
 {{- end }}
-{{- $db := dig "server" "database" (dict) $doc }}
-{{- if hasKey $db "url" }}
+{{- end }}
+{{- $oidcLogin := get $serverDoc "oidc_login" }}
+{{- include "scion-hub.redactExplicitField" (dict "parent" $oidcLogin "key" "client_secret" "path" (list "k:server" "k:oidc_login" "k:client_secret") "state" $state "redacted" $redacted) }}
+{{- $hubDoc := get $serverDoc "hub" }}
+{{- if kindIs "map" $hubDoc }}
+{{- $conduitDoc := get $hubDoc "conduit" }}
+{{- include "scion-hub.redactExplicitField" (dict "parent" $conduitDoc "key" "peer_secret" "path" (list "k:server" "k:hub" "k:conduit" "k:peer_secret") "state" $state "redacted" $redacted) }}
+{{- end }}
+{{- /* Notification channel params: fail-closed allowlist mirroring
+pkg/config/notification_params.go (nonSensitiveNotificationParams). Any param
+key not explicitly allowlisted for the channel type (including url, headers,
+webhook_url, tokens, passwords, and unknown channel types) is redacted. */}}
+{{- $notifAllowed := dict
+    "webhook" (list "method")
+    "slack" (list "channel" "mention_on_urgent")
+    "discord" (list "mention_on_urgent" "username" "avatar_url")
+    "teams" (list "app_id" "tenant_id" "conversation_id" "service_url")
+    "email" (list "host" "port" "from" "to" "username") }}
+{{- $notifChannels := get $serverDoc "notification_channels" }}
+{{- if kindIs "slice" $notifChannels }}
+{{- range $ci, $ch := $notifChannels }}
+{{- if kindIs "map" $ch }}
+{{- $chType := get $ch "type" | default "" | toString }}
+{{- $allowedKeys := get $notifAllowed $chType | default (list) }}
+{{- $params := get $ch "params" }}
+{{- if kindIs "map" $params }}
+{{- range $pk, $pv := $params }}
+{{- $pkStr := toString $pk }}
+{{- if not (has $pkStr $allowedKeys) }}
+{{- $paramPath := list "k:server" "k:notification_channels" (printf "i:%d" $ci) "k:params" (printf "k:%s" $pkStr) }}
+{{- if kindIs "map" $pv }}
+{{- include "scion-hub.redactAllLeavesInMap" (dict "node" $pv "state" $state "redacted" $redacted "path" $paramPath) }}
+{{- else if kindIs "slice" $pv }}
+{{- $sliceOut := dict }}
+{{- include "scion-hub.redactSecretSlice" (dict "items" $pv "state" $state "redacted" $redacted "path" $paramPath "out" $sliceOut "allLeaves" true) }}
+{{- $_ := set $params $pk (get $sliceOut "value") }}
+{{- $_ := set $seen (toJson $paramPath) true }}
+{{- else if and (not (kindIs "invalid" $pv)) (not (kindIs "bool" $pv)) }}
+{{- $pvStr := ternary $pv (trim (toYaml $pv)) (kindIs "string" $pv) }}
+{{- if ne $pvStr "" }}
+{{- include "scion-hub.recordRedactedValue" (dict "value" $pv "state" $state) }}
+{{- $_ := set $params $pk $redacted }}
+{{- $_ := set $seen (toJson $paramPath) true }}
+{{- $_ := set $state "marks" (add1 (int (get $state "marks"))) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* Telemetry cloud OTLP export headers: every non-empty header value is
+redacted (matching pkg/hub/admin_settings_mask.go maskedTelemetry), because
+OTLP SaaS vendors use header names such as X-Honeycomb-Team that do not end
+in token/secret/api-key. */}}
+{{- $telemetryDoc := get $doc "telemetry" }}
+{{- if kindIs "map" $telemetryDoc }}
+{{- $telemetryCloud := get $telemetryDoc "cloud" }}
+{{- if kindIs "map" $telemetryCloud }}
+{{- $telemetryHeaders := get $telemetryCloud "headers" }}
+{{- $telemetryHeadersPath := list "k:telemetry" "k:cloud" "k:headers" }}
+{{- if kindIs "map" $telemetryHeaders }}
+{{- include "scion-hub.redactAllLeavesInMap" (dict "node" $telemetryHeaders "state" $state "redacted" $redacted "path" $telemetryHeadersPath) }}
+{{- else if kindIs "slice" $telemetryHeaders }}
+{{- $sliceOut := dict }}
+{{- include "scion-hub.redactSecretSlice" (dict "items" $telemetryHeaders "state" $state "redacted" $redacted "path" $telemetryHeadersPath "out" $sliceOut "allLeaves" true) }}
+{{- $_ := set $telemetryCloud "headers" (get $sliceOut "value") }}
+{{- $_ := set $seen (toJson $telemetryHeadersPath) true }}
+{{- else if and (not (kindIs "invalid" $telemetryHeaders)) (not (kindIs "bool" $telemetryHeaders)) }}
+{{- $thStr := ternary $telemetryHeaders (trim (toYaml $telemetryHeaders)) (kindIs "string" $telemetryHeaders) }}
+{{- if ne $thStr "" }}
+{{- include "scion-hub.recordRedactedValue" (dict "value" $telemetryHeaders "state" $state) }}
+{{- $_ := set $telemetryCloud "headers" $redacted }}
+{{- $_ := set $seen (toJson $telemetryHeadersPath) true }}
+{{- $_ := set $state "marks" (add1 (int (get $state "marks"))) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- include "scion-hub.redactSecretsInTree" (dict "node" $doc "state" $state "redacted" $redacted "path" (list)) }}
+{{- $marks := int (get $state "marks") }}
+{{- $rendered := get $state "rendered" }}
+{{- if kindIs "map" $serverDoc }}
+{{- $db := get $serverDoc "database" }}
+{{- if and (kindIs "map" $db) (hasKey $db "url") }}
 {{- $was := toString (get $db "url") }}
 {{- /*
 PHASE 2 DELTA. THE USERNAME IS CAPTURED AND RE-EMITTED; only the password is
@@ -4542,6 +4864,7 @@ except the one part that must never be digested.
 {{- if ne $now $was }}
 {{- $_ := set $db "url" $now }}
 {{- $marks = add1 $marks }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- $projection := toYaml $doc }}

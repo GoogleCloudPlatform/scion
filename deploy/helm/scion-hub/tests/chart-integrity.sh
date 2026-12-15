@@ -73,7 +73,7 @@ BASE=("${BASE_NO_SECRET[@]}" --set auth.sessionSecret=chart-integrity-not-a-real
 # honest encoding of the hold, and bumping it would be the defeat gd-p0-dev
 # warned about. Lifting the hold is a two-line change: 26 -> 35 here, and
 # 107 -> 116 in run-all.sh, in one diff.
-EXPECTED_TOTAL=56
+EXPECTED_TOTAL=83
 
 # TOOL-PRESENCE ARM. A MISSING TOOLCHAIN MUST NOT BE REPORTED AS A BROKEN CHART.
 # Without this every helm invocation fails, every assertion fails, and the output
@@ -1099,6 +1099,390 @@ else
   fail "a plain nodeSelector/toleration no longer renders. The credential guard has been widened into legitimate operator input, which is worse than the hole it closed: the hole leaked a value the operator chose to put there, this rejects a value they must set, with no override."
 fi
 rm -f "$_e12_vals"
+
+# ---------------------------------------------------------------------------
+# E13. config.extra secret redaction in checksum/settings (#7314).
+# ---------------------------------------------------------------------------
+#
+# E9 pins auth.oauth.web.*.clientSecret, which the chart models directly.
+# values.yaml instructs operators to configure server.oauth.cli and
+# server.oauth.device through config.extra, and operators may also supply
+# server.oidc_login.client_secret, server.github_app.{webhook_secret,private_key},
+# server.notification_channels[*].params, telemetry.cloud.headers, or other
+# secret-bearing leaves through config.extra.
+#
+# Every arm below mirrors E9's non-vacuity contract (Arm 0a: exactly one
+# 64-hex checksum/settings annotation; Arm 0b: every planted secret value lands
+# in the rendered Secret in opposite directions) and pairs every secret
+# invariance assertion with a non-secret sensitivity control proving that
+# mutating the sibling non-secret field (client_id, private_key_path, channel
+# method, endpoint, or boolean toggle) STILL rotates checksum/settings.
+_e13_check_pair() {
+  # $1=label  $2=space-sep secretA list  $3=space-sep secretB list  $4=renderA  $5=renderB  $6=renderC(non-secret diff)  $7=non-secret field desc
+  local _lbl="$1" _sA="$2" _sB="$3" _rA="$4" _rB="$5" _rC="$6" _ns="$7"
+  local _dA _dB _dC _cA _cB _cC _s _inA _inB _xA _xB
+  _dA="$(_e9_dig "$_rA")"; _dB="$(_e9_dig "$_rB")"; _dC="$(_e9_dig "$_rC")"
+  _cA="$(printf '%s\n' "$_dA" | grep -cE '^[0-9a-f]{64}$' || true)"
+  _cB="$(printf '%s\n' "$_dB" | grep -cE '^[0-9a-f]{64}$' || true)"
+  _cC="$(printf '%s\n' "$_dC" | grep -cE '^[0-9a-f]{64}$' || true)"
+  if [ "$_cA" -ne 1 ] || [ "$_cB" -ne 1 ] || [ "$_cC" -ne 1 ]; then
+    echo "META-FAILURE: E13 (${_lbl}) did not render 1 valid sha256 checksum/settings per arm (got A=${_cA} B=${_cB} C=${_cC})." >&2
+    exit 2
+  fi
+  for _s in $_sA; do
+    _inA="$(printf '%s\n' "$_rA" | grep -cF -- "$_s" || true)"
+    _xB="$(printf '%s\n' "$_rB" | grep -cF -- "$_s" || true)"
+    if [ "$_inA" -ne 1 ] || [ "$_xB" -ne 0 ]; then
+      echo "META-FAILURE: E13 (${_lbl}) arm A secret '${_s}' did not land distinctly in the rendered Secret (A=${_inA} B=${_xB})." >&2
+      exit 2
+    fi
+  done
+  for _s in $_sB; do
+    _inB="$(printf '%s\n' "$_rB" | grep -cF -- "$_s" || true)"
+    _xA="$(printf '%s\n' "$_rA" | grep -cF -- "$_s" || true)"
+    if [ "$_inB" -ne 1 ] || [ "$_xA" -ne 0 ]; then
+      echo "META-FAILURE: E13 (${_lbl}) arm B secret '${_s}' did not land distinctly in the rendered Secret (B=${_inB} A=${_xA})." >&2
+      exit 2
+    fi
+  done
+  if [ "$_dA" = "$_dB" ]; then
+    pass "E13 (${_lbl}): rotating secret leaves checksum/settings unchanged"
+  else
+    fail "E13 (${_lbl}): checksum/settings CHANGED when only the secret changed (${_dA} -> ${_dB})"
+  fi
+  if [ "$_dA" != "$_dC" ]; then
+    pass "E13 (${_lbl}): mutating non-secret ${_ns} rotates checksum/settings"
+  else
+    fail "E13 (${_lbl}): checksum/settings did NOT move when non-secret ${_ns} changed (${_dA})"
+  fi
+}
+
+_e13_run() { "$HELM" template t "$CHART" "${BASE[@]}" "$@" 2>&1; }
+
+# 1. server.oauth.cli.google.{client_secret, client_id}
+_e13_check_pair "oauth.cli" \
+  "E13-CLI-SECRET-ALPHA-01" "E13-CLI-SECRET-BRAVO-02" \
+  "$(_e13_run --set-string config.extra.server.oauth.cli.google.client_id=cli-id-1 --set-string config.extra.server.oauth.cli.google.client_secret=E13-CLI-SECRET-ALPHA-01)" \
+  "$(_e13_run --set-string config.extra.server.oauth.cli.google.client_id=cli-id-1 --set-string config.extra.server.oauth.cli.google.client_secret=E13-CLI-SECRET-BRAVO-02)" \
+  "$(_e13_run --set-string config.extra.server.oauth.cli.google.client_id=cli-id-2 --set-string config.extra.server.oauth.cli.google.client_secret=E13-CLI-SECRET-ALPHA-01)" \
+  "client_id"
+
+# 2. server.oauth.device.github.{client_secret, client_id}
+_e13_check_pair "oauth.device" \
+  "E13-DEV-SECRET-ALPHA-01" "E13-DEV-SECRET-BRAVO-02" \
+  "$(_e13_run --set-string config.extra.server.oauth.device.github.client_id=dev-id-1 --set-string config.extra.server.oauth.device.github.client_secret=E13-DEV-SECRET-ALPHA-01)" \
+  "$(_e13_run --set-string config.extra.server.oauth.device.github.client_id=dev-id-1 --set-string config.extra.server.oauth.device.github.client_secret=E13-DEV-SECRET-BRAVO-02)" \
+  "$(_e13_run --set-string config.extra.server.oauth.device.github.client_id=dev-id-2 --set-string config.extra.server.oauth.device.github.client_secret=E13-DEV-SECRET-ALPHA-01)" \
+  "client_id"
+
+# 3. server.oidc_login.{client_secret, client_id}
+_e13_check_pair "oidc_login" \
+  "E13-OIDC-SECRET-ALPHA-01" "E13-OIDC-SECRET-BRAVO-02" \
+  "$(_e13_run --set-string config.extra.server.oidc_login.client_id=oidc-id-1 --set-string config.extra.server.oidc_login.client_secret=E13-OIDC-SECRET-ALPHA-01)" \
+  "$(_e13_run --set-string config.extra.server.oidc_login.client_id=oidc-id-1 --set-string config.extra.server.oidc_login.client_secret=E13-OIDC-SECRET-BRAVO-02)" \
+  "$(_e13_run --set-string config.extra.server.oidc_login.client_id=oidc-id-2 --set-string config.extra.server.oidc_login.client_secret=E13-OIDC-SECRET-ALPHA-01)" \
+  "client_id"
+
+# 4. server.github_app.{webhook_secret, private_key} vs non-secret private_key_path
+#    Verify both secrets independently so Arm 0b confirms each landed in the rendered Secret.
+_e13_check_pair "github_app.webhook_secret" \
+  "E13-GHAPP-WHSEC-ALPHA-01" "E13-GHAPP-WHSEC-BRAVO-02" \
+  "$(_e13_run --set-string config.extra.server.github_app.webhook_secret=E13-GHAPP-WHSEC-ALPHA-01 --set-string config.extra.server.github_app.private_key_path=/etc/scion/a.pem)" \
+  "$(_e13_run --set-string config.extra.server.github_app.webhook_secret=E13-GHAPP-WHSEC-BRAVO-02 --set-string config.extra.server.github_app.private_key_path=/etc/scion/a.pem)" \
+  "$(_e13_run --set-string config.extra.server.github_app.webhook_secret=E13-GHAPP-WHSEC-ALPHA-01 --set-string config.extra.server.github_app.private_key_path=/etc/scion/b.pem)" \
+  "private_key_path"
+
+_e13_check_pair "github_app.private_key" \
+  "E13-GHAPP-PKEY-ALPHA-01" "E13-GHAPP-PKEY-BRAVO-02" \
+  "$(_e13_run --set-string config.extra.server.github_app.private_key=E13-GHAPP-PKEY-ALPHA-01 --set-string config.extra.server.github_app.app_slug=scion-app-a)" \
+  "$(_e13_run --set-string config.extra.server.github_app.private_key=E13-GHAPP-PKEY-BRAVO-02 --set-string config.extra.server.github_app.app_slug=scion-app-a)" \
+  "$(_e13_run --set-string config.extra.server.github_app.private_key=E13-GHAPP-PKEY-ALPHA-01 --set-string config.extra.server.github_app.app_slug=scion-app-b)" \
+  "app_slug"
+
+# 5. Real Scion notification_channels[*].params (fail-closed url & headers vs allowlisted method)
+_e13_check_pair "notification_channels.webhook" \
+  "E13-HOOK-URL-ALPHA-01 E13-HDR-ALPHA-01" "E13-HOOK-URL-BRAVO-02 E13-HDR-BRAVO-02" \
+  "$(_e13_run --set-string 'config.extra.server.notification_channels[0].type=webhook' --set-string 'config.extra.server.notification_channels[0].params.method=POST' --set-string 'config.extra.server.notification_channels[0].params.url=https://hooks.example.invalid/E13-HOOK-URL-ALPHA-01' --set-string 'config.extra.server.notification_channels[0].params.headers=Authorization=Bearer E13-HDR-ALPHA-01')" \
+  "$(_e13_run --set-string 'config.extra.server.notification_channels[0].type=webhook' --set-string 'config.extra.server.notification_channels[0].params.method=POST' --set-string 'config.extra.server.notification_channels[0].params.url=https://hooks.example.invalid/E13-HOOK-URL-BRAVO-02' --set-string 'config.extra.server.notification_channels[0].params.headers=Authorization=Bearer E13-HDR-BRAVO-02')" \
+  "$(_e13_run --set-string 'config.extra.server.notification_channels[0].type=webhook' --set-string 'config.extra.server.notification_channels[0].params.method=PUT' --set-string 'config.extra.server.notification_channels[0].params.url=https://hooks.example.invalid/E13-HOOK-URL-ALPHA-01' --set-string 'config.extra.server.notification_channels[0].params.headers=Authorization=Bearer E13-HDR-ALPHA-01')" \
+  "params.method"
+
+# 6. Real Scion telemetry.cloud.headers (vendor header names like X-Honeycomb-Team) vs non-secret endpoint
+_e13_check_pair "telemetry.cloud.headers" \
+  "E13-OTLP-HDR-ALPHA-01" "E13-OTLP-HDR-BRAVO-02" \
+  "$(_e13_run --set-string config.extra.telemetry.cloud.endpoint=api.honeycomb.invalid:443 --set-string 'config.extra.telemetry.cloud.headers.X-Honeycomb-Team=E13-OTLP-HDR-ALPHA-01')" \
+  "$(_e13_run --set-string config.extra.telemetry.cloud.endpoint=api.honeycomb.invalid:443 --set-string 'config.extra.telemetry.cloud.headers.X-Honeycomb-Team=E13-OTLP-HDR-BRAVO-02')" \
+  "$(_e13_run --set-string config.extra.telemetry.cloud.endpoint=otlp.example.invalid:443 --set-string 'config.extra.telemetry.cloud.headers.X-Honeycomb-Team=E13-OTLP-HDR-ALPHA-01')" \
+  "telemetry.cloud.endpoint"
+
+# 7. Recursive secret/password/token leaves including slice-of-secrets and dotted-key collision resistance
+_e13_run_f() {
+  local _f _out
+  _f="$(mktemp)"
+  printf '%s\n' "$1" >"$_f"
+  _out="$("$HELM" template t "$CHART" "${BASE[@]}" -f "$_f" 2>&1)" || true
+  rm -f "$_f"
+  printf '%s\n' "$_out"
+}
+_e13_check_pair "config.extra recursive+slice+dotted+hmac" \
+  "E13-COLLIDE-EXPLICIT-1 E13-COLLIDE-DOT-ALPHA1 E13-SLICE-SEC-ALPHA-01 E13-CUSTOM-PASS-ALPHA-01 E13-HMAC-KEY-ALPHA-01" \
+  "E13-COLLIDE-EXPLICIT-2 E13-COLLIDE-DOT-BRAVO2 E13-SLICE-SEC-BRAVO-02 E13-CUSTOM-PASS-BRAVO-02 E13-HMAC-KEY-BRAVO-02" \
+  "$(_e13_run_f 'config:
+  extra:
+    server:
+      oauth:
+        cli:
+          google:
+            client_secret: E13-COLLIDE-EXPLICIT-1
+      "oauth.cli.google.client_secret": E13-COLLIDE-DOT-ALPHA1
+      plugins:
+        broker:
+          slack:
+            config:
+              hmac_key: E13-HMAC-KEY-ALPHA-01
+      custom:
+        label: alpha
+        webhook_secret:
+          - E13-SLICE-SEC-ALPHA-01
+        db_password: E13-CUSTOM-PASS-ALPHA-01')" \
+  "$(_e13_run_f 'config:
+  extra:
+    server:
+      oauth:
+        cli:
+          google:
+            client_secret: E13-COLLIDE-EXPLICIT-2
+      "oauth.cli.google.client_secret": E13-COLLIDE-DOT-BRAVO2
+      plugins:
+        broker:
+          slack:
+            config:
+              hmac_key: E13-HMAC-KEY-BRAVO-02
+      custom:
+        label: alpha
+        webhook_secret:
+          - E13-SLICE-SEC-BRAVO-02
+        db_password: E13-CUSTOM-PASS-BRAVO-02')" \
+  "$(_e13_run_f 'config:
+  extra:
+    server:
+      oauth:
+        cli:
+          google:
+            client_secret: E13-COLLIDE-EXPLICIT-1
+      "oauth.cli.google.client_secret": E13-COLLIDE-DOT-ALPHA1
+      plugins:
+        broker:
+          slack:
+            config:
+              hmac_key: E13-HMAC-KEY-ALPHA-01
+      custom:
+        label: bravo
+        webhook_secret:
+          - E13-SLICE-SEC-ALPHA-01
+        db_password: E13-CUSTOM-PASS-ALPHA-01')" \
+  "custom.label"
+
+# 8. Dual-proof preservation on config.extra secrets:
+#    (a) Substring backstop fires when a >=12-char redacted secret (including
+#        numeric, multiline, and malformed-map explicit secrets) is duplicated
+#        into an unredacted field.
+_e13_dup="$(_e13_run \
+  --set-string config.extra.server.oauth.cli.google.client_secret=E13-DUP-SECRET-VALUE-99 \
+  --set-string config.extra.server.custom.leaked_copy=E13-DUP-SECRET-VALUE-99)"
+if printf '%s\n' "$_e13_dup" | grep -qF 'STILL present in the digest input'; then
+  pass "E13 dual-proof: value-substring backstop rejects redacted config.extra secret leaked into non-secret field"
+else
+  fail "E13 dual-proof: value-substring backstop did NOT reject a redacted config.extra secret duplicated into a non-secret key"
+fi
+
+_e13_num_ok="$(_e13_run_f 'config:
+  extra:
+    server:
+      custom:
+        api_key: 987654321098')"
+if [ "$(_e9_dig "$_e13_num_ok" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ]; then
+  echo "META-FAILURE: E13 numeric-secret control (api_key=987654321098 without leaked_copy) did not render cleanly." >&2
+  exit 2
+fi
+_e13_dup_num="$(_e13_run_f 'config:
+  extra:
+    server:
+      custom:
+        api_key: 987654321098
+        leaked_copy: 987654321098')"
+if printf '%s\n' "$_e13_dup_num" | grep -qF 'STILL present in the digest input'; then
+  pass "E13 dual-proof: value-substring backstop rejects numeric secret (>=1e6) leaked into non-secret field"
+else
+  fail "E13 dual-proof: value-substring backstop did NOT reject numeric secret leaked into non-secret field"
+fi
+
+_e13_dup_ml="$(_e13_run_f 'config:
+  extra:
+    server:
+      custom:
+        private_key: |
+          E13-ML-LINE-ONE-1234
+          E13-ML-LINE-TWO-5678
+        leaked_copy: |
+          E13-ML-LINE-ONE-1234
+          E13-ML-LINE-TWO-5678')"
+if printf '%s\n' "$_e13_dup_ml" | grep -qF 'STILL present in the digest input'; then
+  pass "E13 dual-proof: value-substring backstop rejects multiline secret leaked into non-secret field"
+else
+  fail "E13 dual-proof: value-substring backstop did NOT reject multiline secret leaked into non-secret field"
+fi
+
+_e13_dup_map="$(_e13_run \
+  --set-string config.extra.server.oauth.cli.google.client_secret.nested=E13-MAP-LEAF-LEAK-99 \
+  --set-string config.extra.server.custom.leaked_copy=E13-MAP-LEAF-LEAK-99)"
+if printf '%s\n' "$_e13_dup_map" | grep -qF 'STILL present in the digest input'; then
+  pass "E13 dual-proof: value-substring backstop rejects leaf of map-valued explicit secret leaked into non-secret field"
+else
+  fail "E13 dual-proof: value-substring backstop did NOT reject leaf of map-valued explicit secret leaked into non-secret field"
+fi
+
+#    (b) Marker-count proof rejects literal marker text injected in a non-secret
+#        config.extra field (count mismatch: 0 redactions performed, 1 marker).
+_e13_marker="$(_e13_run --set-string 'config.extra.server.custom.note=[redacted-from-checksum]')"
+if printf '%s\n' "$_e13_marker" | grep -qF 'performed 0 redactions but the projection carries 1 redaction markers'; then
+  pass "E13 dual-proof: marker-count check rejects literal marker text in config.extra"
+else
+  fail "E13 dual-proof: marker-count check did NOT reject literal marker text in config.extra"
+fi
+
+#    (c) Sub-floor (<12 chars) config.extra secret renders without false refusal
+#        and stays redacted across both explicit and recursive paths.
+_e13_short_a="$(_e13_run --set-string config.extra.server.oauth.cli.google.client_secret=def --set-string config.extra.server.custom.api_token=abc)"
+_e13_short_b="$(_e13_run --set-string config.extra.server.oauth.cli.google.client_secret=ghi --set-string config.extra.server.custom.api_token=xyz)"
+_e13_dsa="$(_e9_dig "$_e13_short_a")"; _e13_dsb="$(_e9_dig "$_e13_short_b")"
+if [ "$(printf '%s\n' "$_e13_short_a" | grep -cF -- 'client_secret: def' || true)" -ne 1 ] \
+   || [ "$(printf '%s\n' "$_e13_short_b" | grep -cF -- 'client_secret: ghi' || true)" -ne 1 ] \
+   || [ "$(printf '%s\n' "$_e13_short_a" | grep -cF -- 'api_token: abc' || true)" -ne 1 ] \
+   || [ "$(printf '%s\n' "$_e13_short_b" | grep -cF -- 'api_token: xyz' || true)" -ne 1 ]; then
+  echo "META-FAILURE: E13 sub-floor arms did not land distinct short secrets in the rendered Secret." >&2
+  exit 2
+fi
+if [ "$(printf '%s\n' "$_e13_dsa" | grep -cE '^[0-9a-f]{64}$' || true)" -eq 1 ] && [ "$_e13_dsa" = "$_e13_dsb" ]; then
+  pass "E13 sub-floor: short config.extra secrets render without false refusal and stay redacted"
+else
+  fail "E13 sub-floor: short config.extra secrets failed to render or were not redacted (${_e13_dsa} vs ${_e13_dsb})"
+fi
+
+#    (d) Non-secret boolean keys (use_host_credentials) remain visible to the digest.
+_e13_bool_t="$(_e13_run --set config.extra.use_host_credentials=true)"
+_e13_bool_f="$(_e13_run --set config.extra.use_host_credentials=false)"
+_e13_dbt="$(_e9_dig "$_e13_bool_t")"; _e13_dbf="$(_e9_dig "$_e13_bool_f")"
+if [ "$(printf '%s\n' "$_e13_dbt" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ] || [ "$(printf '%s\n' "$_e13_dbf" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ]; then
+  echo "META-FAILURE: E13 boolean control did not render 1 valid sha256 checksum/settings per arm." >&2
+  exit 2
+fi
+if [ "$_e13_dbt" != "$_e13_dbf" ]; then
+  pass "E13 non-secret boolean: toggling config.extra.use_host_credentials rotates checksum/settings"
+else
+  fail "E13 non-secret boolean: toggling config.extra.use_host_credentials did NOT move checksum/settings (${_e13_dbt})"
+fi
+
+#    (e) NOTES.txt prints the OAuth rotation restart notice when OAuth/OIDC
+#        credentials are configured via config.extra (not only auth.oauth.web).
+_e13_notes="$(mktemp)"
+_e11_render "$_e13_notes" "${BASE[@]}" \
+  --set-string config.extra.server.oauth.cli.google.client_id=e13-cli-id \
+  --set-string config.extra.server.oauth.cli.google.client_secret=e13-cli-secret-val
+if [ ! -s "$_e13_notes" ] || ! grep -qF 'SCHEMA_VERSION IS LOAD-BEARING' "$_e13_notes"; then
+  echo "META-FAILURE: E13 NOTES probe rendered nothing usable." >&2
+  rm -f "$_e13_notes"
+  exit 2
+fi
+if grep -qF 'ROTATING AN OAUTH CLIENT SECRET' "$_e13_notes"; then
+  pass "E13 NOTES.txt prints OAuth rotation restart notice when configured via config.extra"
+else
+  fail "E13 NOTES.txt omitted OAuth rotation restart notice when server.oauth.cli was set via config.extra"
+fi
+rm -f "$_e13_notes"
+
+#    (f) Valid null telemetry / telemetry.cloud values render cleanly without
+#        tripping Sprig dig type assertions.
+_e13_tel_null="$(_e13_run_f 'config:
+  extra:
+    telemetry: null')"
+_e13_tel_cloud_null="$(_e13_run_f 'config:
+  extra:
+    telemetry:
+      enabled: false
+      cloud: null')"
+_e13_dtn="$(_e9_dig "$_e13_tel_null")"; _e13_dtcn="$(_e9_dig "$_e13_tel_cloud_null")"
+if [ "$(printf '%s\n' "$_e13_dtn" | grep -cE '^[0-9a-f]{64}$' || true)" -eq 1 ] \
+   && [ "$(printf '%s\n' "$_e13_dtcn" | grep -cE '^[0-9a-f]{64}$' || true)" -eq 1 ]; then
+  pass "E13 null-safe traversal: config.extra.telemetry=null and telemetry.cloud=null render cleanly"
+else
+  fail "E13 null-safe traversal: config.extra.telemetry=null or telemetry.cloud=null failed to render cleanly"
+fi
+
+#    (g) Malformed slice-valued telemetry.cloud.headers is redacted (parity with
+#        notification_channels and redactExplicitField).
+_e13_th_a="$(_e13_run_f 'config:
+  extra:
+    telemetry:
+      cloud:
+        headers:
+          - X-Honeycomb-Team=E13-TH-SLICE-ALPHA-01')"
+_e13_th_b="$(_e13_run_f 'config:
+  extra:
+    telemetry:
+      cloud:
+        headers:
+          - X-Honeycomb-Team=E13-TH-SLICE-BRAVO-02')"
+_e13_dtha="$(_e9_dig "$_e13_th_a")"; _e13_dthb="$(_e9_dig "$_e13_th_b")"
+if [ "$(printf '%s\n' "$_e13_th_a" | grep -cF -- 'E13-TH-SLICE-ALPHA-01' || true)" -ne 1 ] \
+   || [ "$(printf '%s\n' "$_e13_th_b" | grep -cF -- 'E13-TH-SLICE-BRAVO-02' || true)" -ne 1 ]; then
+  echo "META-FAILURE: E13 telemetry.cloud.headers slice arms did not land distinct secrets." >&2
+  exit 2
+fi
+if [ "$(printf '%s\n' "$_e13_dtha" | grep -cE '^[0-9a-f]{64}$' || true)" -eq 1 ] && [ "$_e13_dtha" = "$_e13_dthb" ]; then
+  pass "E13 telemetry.cloud.headers slice: rotating slice-valued headers leaves checksum/settings unchanged"
+else
+  fail "E13 telemetry.cloud.headers slice: checksum/settings differed or failed (${_e13_dtha} vs ${_e13_dthb})"
+fi
+
+#    (h) Transitioning an explicit credential field from empty/null to a real
+#        secret MUST rotate checksum/settings so pods pick up the new secret.
+_e13_empty_sec="$(_e13_run_f 'config:
+  extra:
+    server:
+      oauth:
+        cli:
+          google:
+            client_id: cli-id-1
+            client_secret: ""')"
+_e13_null_sec="$(_e13_run_f 'config:
+  extra:
+    server:
+      oauth:
+        cli:
+          google:
+            client_id: cli-id-1
+            client_secret: null')"
+_e13_set_sec="$(_e13_run_f 'config:
+  extra:
+    server:
+      oauth:
+        cli:
+          google:
+            client_id: cli-id-1
+            client_secret: E13-TRANSITION-SECRET-01')"
+_e13_des="$(_e9_dig "$_e13_empty_sec")"; _e13_dns="$(_e9_dig "$_e13_null_sec")"; _e13_dss="$(_e9_dig "$_e13_set_sec")"
+if [ "$(printf '%s\n' "$_e13_des" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ] \
+   || [ "$(printf '%s\n' "$_e13_dns" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ] \
+   || [ "$(printf '%s\n' "$_e13_dss" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ]; then
+  echo "META-FAILURE: E13 empty/null-to-secret transition arms did not render 1 valid sha256 checksum/settings each." >&2
+  exit 2
+fi
+if [ "$_e13_des" != "$_e13_dss" ] && [ "$_e13_dns" != "$_e13_dss" ]; then
+  pass "E13 explicit empty/null transition: setting client_secret from empty or null rotates checksum/settings"
+else
+  fail "E13 explicit empty/null transition: checksum/settings stayed identical when moving from empty/null to secret (empty=${_e13_des} null=${_e13_dns} set=${_e13_dss})"
+fi
 
 # ---------------------------------------------------------------------------
 # Fail closed.

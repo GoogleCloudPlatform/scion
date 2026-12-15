@@ -1225,16 +1225,21 @@ auth:
   # optional.
   #
   # TWO LIMITS, STATED RATHER THAN LEFT TO BE DISCOVERED. First, the projection
-  # redacts BY PATH, so a credential written to a path the helper does not know
-  # about would still be digested; a value-based backstop re-checks the finished
-  # projection for the credentials it just redacted and for any
+  # redacts known credential paths (OAuth web/cli/device, oidc_login, conduit
+  # peer_secret, notification channel params, telemetry.cloud.headers, and
+  # database.url passwords) plus recursively any secret/password/token/private_key
+  # leaf (including under config.extra). A credential written under an arbitrary
+  # non-secret key name outside those surfaces would still be digested unless a
+  # value-based backstop catches it; the helper re-checks the finished
+  # projection for every credential it redacted and for any
   # scheme://user:password@host URL, and fails the render rather than publishing
-  # one. Path to act, value to prove - the two fail in opposite directions and
-  # neither alone is sufficient. Second, because the digest is now taken over a
-  # re-serialised projection rather than over the raw rendered Secret, its value
-  # differs from the pre-fix value for every fixture, so the first upgrade
-  # across this change rolls the pods once. The chart is unreleased, so that
-  # roll costs nothing; it is called out here so it is not read as a regression.
+  # one. Path/key-name to act, value to prove - the two fail in opposite
+  # directions and neither alone is sufficient. Second, because the digest is
+  # now taken over a re-serialised projection rather than over the raw rendered
+  # Secret, its value differs from the pre-fix value for every fixture, so the
+  # first upgrade across this change rolls the pods once. The chart is
+  # unreleased, so that roll costs nothing; it is called out here so it is not
+  # read as a regression.
   #
   # The session secret is treated differently rather than consistently, and it
   # has no annotation at all: env is equally unrefreshable, but a restart IS a
@@ -1300,7 +1305,8 @@ auth:
   # credential being inside the digest - and that same side effect was the
   # verification oracle. The two were one mechanism and they are gone together.
   #
-  # So after any upgrade that changes a value under auth.oauth:
+  # So after any upgrade that changes a client secret under auth.oauth (or
+  # server.oauth.cli / server.oauth.device / server.oidc_login in config.extra):
   #
   #   kubectl rollout restart deploy/<release>-scion-hub
   #
