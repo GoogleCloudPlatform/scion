@@ -990,7 +990,6 @@ import json, sys
 p = '{settings_path}'
 with open(p) as f: d = json.load(f)
 d['gcp'] = {{'project': '$_gcp_project', 'location': '$_gcp_location'}}
-d['enableTelemetry'] = False
 with open(p, 'w') as f: json.dump(d, f, indent=2); f.write('\\n')
 print('agy-wrapper: patched settings.json with gcp config', file=sys.stderr)
 "
