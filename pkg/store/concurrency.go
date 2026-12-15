@@ -460,6 +460,12 @@ const (
 	// pg_try_advisory_xact_lock so at most one Hub replica sweeps per tick.
 	LockUserPresenceSweep AdvisoryLockKey = 0x5C100054
 
+	// LockAgentEODShutoff guards the periodic end-of-day automatic agent
+	// shut-off singleton ("agent-eod-shutoff", GoogleCloudPlatform/scion#4789),
+	// ensuring at most one replica evaluates the daily fire window and stops
+	// eligible running agents per local calendar day.
+	LockAgentEODShutoff AdvisoryLockKey = 0x5C100055
+
 	// LockJiraHealthCheck guards the periodic Jira Cloud health sweep (Phase A4)
 	// and serializes site-change / disconnect operational-settings writes
 	// against the sweep (ptone/scion#10054, §3.3).

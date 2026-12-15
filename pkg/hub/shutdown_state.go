@@ -219,6 +219,7 @@ func (s *Server) haltDispatchProducers() {
 	s.commandRuns.work.closeAdmission()
 	s.haltScheduledSendSweeper()
 	s.haltAutoSuspendWorker()
+	s.haltEODShutoffWorker()
 }
 
 // ShuttingDown reports whether BeginShutdown has run.
