@@ -7792,6 +7792,19 @@ func writeSettingsFileAtomic(lock *SettingsLock, path string, data []byte) error
 		defer func() { _ = d.Close() }()
 
 		leaf := filepath.Base(path)
+		if err := guardSettingsFileWriteWithReader(data, func() []byte {
+			if b, rerr := d.ReadFile(leaf); rerr == nil {
+				return b
+			}
+			if alt := GetSettingsPath(dir); alt != "" && filepath.Base(alt) != leaf {
+				if b, rerr := d.ReadFile(filepath.Base(alt)); rerr == nil {
+					return b
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 		mode := fs.FileMode(0o644)
 		if info, statErr := d.Lstat(leaf); statErr == nil {
 			if scionfs.IsSymlinkOrReparse(info.Mode()) {
@@ -7823,6 +7836,11 @@ func writeSettingsFileAtomic(lock *SettingsLock, path string, data []byte) error
 
 	target, err := resolveSettingsWriteTarget(path)
 	if err != nil {
+		return err
+	}
+	if err := guardSettingsFileWriteWithReader(data, func() []byte {
+		return readExistingSettingsForGuard(target)
+	}); err != nil {
 		return err
 	}
 	err = writeFileAtomic(target, data)
@@ -8746,6 +8764,11 @@ func migrateSettingsFileLocked(lock *SettingsLock, dir string, dryRun bool) (*Mi
 // once renamed the original away before writing.
 func replaceSettingsFileByName(lock *SettingsLock, path string, data []byte) error {
 	if err := lock.checkFor(path); err != nil {
+		return err
+	}
+	if err := guardSettingsFileWriteWithReader(data, func() []byte {
+		return readExistingSettingsForGuard(path)
+	}); err != nil {
 		return err
 	}
 	return writeFileAtomicMode(path, data, 0644)

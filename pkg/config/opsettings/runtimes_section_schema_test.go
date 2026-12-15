@@ -17,7 +17,12 @@ package opsettings
 import (
 	"encoding/json"
 	"os"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 // TestRuntimesSectionSchema_KubernetesFieldTypes pins the JSON types of the
@@ -72,5 +77,70 @@ func TestRuntimesSectionSchema_KubernetesValuesAreTypeOnly(t *testing.T) {
 	bad := json.RawMessage(`{"gke": {"type": "kubernetes", "node_selector": ["a"]}}`)
 	if errs := Validate("runtimes", bad); len(errs) == 0 {
 		t.Error("a node_selector that is not an object passed the section schema")
+	}
+}
+
+// TestRuntimesSectionSchema_RejectsUnknownKey checks that the runtimes
+// section refuses any key V1RuntimeConfig has no field for and names it.
+func TestRuntimesSectionSchema_RejectsUnknownKey(t *testing.T) {
+	errs := Validate("runtimes", json.RawMessage(`{"gke": {"type": "kubernetes", "resources": {"limits": {"memory": "16Gi"}}}}`))
+	if len(errs) == 0 {
+		t.Fatal("runtimes.gke.resources passed validation; want a schema error")
+	}
+	var msgs []string
+	for _, e := range errs {
+		msgs = append(msgs, e.Error())
+	}
+	if joined := strings.Join(msgs, "; "); !strings.Contains(joined, "resources") {
+		t.Errorf("validation error does not name resources: %s", joined)
+	}
+}
+
+// TestRuntimesSectionSchema_MatchesRuntimeConfig pins the runtimes section
+// schema's property set to V1RuntimeConfig's JSON field names, and its
+// additionalProperties to false. A schema-only key would be accepted and
+// then dropped on decode; a struct-only key could not be saved.
+func TestRuntimesSectionSchema_MatchesRuntimeConfig(t *testing.T) {
+	sec, ok := rawSchemas["runtimes"]
+	if !ok {
+		t.Fatal("no runtimes section schema")
+	}
+	entry, ok := sec["additionalProperties"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("runtimes section has no per-runtime schema: %v", sec["additionalProperties"])
+	}
+	if ap, ok := entry["additionalProperties"].(bool); !ok || ap {
+		t.Errorf("per-runtime schema additionalProperties = %v, want false", entry["additionalProperties"])
+	}
+	props, _ := entry["properties"].(map[string]interface{})
+	var schemaKeys []string
+	for k := range props {
+		schemaKeys = append(schemaKeys, k)
+	}
+	sort.Strings(schemaKeys)
+
+	var structKeys []string
+	typ := reflect.TypeOf(config.V1RuntimeConfig{})
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		if f.Anonymous {
+			t.Fatalf("V1RuntimeConfig embeds %s; this test does not handle embedded fields", f.Name)
+		}
+		if !f.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		structKeys = append(structKeys, name)
+	}
+	sort.Strings(structKeys)
+
+	if !reflect.DeepEqual(schemaKeys, structKeys) {
+		t.Errorf("runtimes section schema properties differ from V1RuntimeConfig fields:\n  schema: %v\n  struct: %v", schemaKeys, structKeys)
 	}
 }

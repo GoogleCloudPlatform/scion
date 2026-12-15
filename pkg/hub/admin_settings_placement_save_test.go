@@ -164,10 +164,12 @@ func TestPutSettingsTouchedBadPlacementRefusedBySaveCheck(t *testing.T) {
 	requireNoPlacementRow(t, fake, "runtimes")
 }
 
-// A save that does not send a stored runtime key that is not a runtime
-// setting (kept by the merge, ptone/scion#6580) passes, keeps the key and
-// warns, also for keys nested in a kept member (a toleration with a key
-// the toleration type does not model, a cloudrun sub-key).
+// A stored runtime-entry key that is not a runtime setting (future_field) is
+// refused by the closed runtimes section schema (additionalProperties: false)
+// unless the admin removes it by sending null; a profiles-only save still
+// reads the stored runtimes and passes, and keys nested in kept valid members
+// (a toleration with a key the toleration type does not model, a cloudrun
+// sub-key) survive when the stray top-level key is cleared with null.
 func TestPutSettingsKeptRuntimeKeyNotSentPasses(t *testing.T) {
 	tempSettingsHome(t)
 	srv, fake, ops := newTestDBServer(t)
@@ -175,16 +177,21 @@ func TestPutSettingsKeptRuntimeKeyNotSentPasses(t *testing.T) {
 		`"tolerations":[{"key":"a","operator":"Exists","tolerationSeconds":5}],"cloudrun":{"extra":"kept"}}}`
 	seedPlacement(t, fake, ops, map[string]string{"runtimes": stored})
 
-	rr := putServerConfigDB(t, srv, ops, `{"runtimes":{"k8s":{"type":"kubernetes","namespace":"agents","node_selector":{"scion.dev/pool":"agents"}}}}`)
+	// A profiles-only save reads the same stored runtimes and passes.
+	rr := putServerConfigDB(t, srv, ops, `{"profiles":{"fast":{"runtime":"k8s","runtime_class_name":"gvisor"}}}`)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	assert.Contains(t, rr.Body.String(), "runtimes.k8s.future_field")
-	requirePlacementRow(t, fake, "runtimes", 2,
-		`{"k8s":{"type":"kubernetes","namespace":"agents","node_selector":{"scion.dev/pool":"agents"},"future_field":{"x":1},`+
-			`"tolerations":[{"key":"a","operator":"Exists","tolerationSeconds":5}],"cloudrun":{"extra":"kept"}}}`)
 
-	// A profiles-only save reads the same stored runtimes and passes too.
-	rr = putServerConfigDB(t, srv, ops, `{"profiles":{"fast":{"runtime":"k8s","runtime_class_name":"gvisor"}}}`)
+	// Saving runtimes without clearing the stored stray key is refused by the schema.
+	rr = putServerConfigDB(t, srv, ops, `{"runtimes":{"k8s":{"type":"kubernetes","namespace":"agents","node_selector":{"scion.dev/pool":"agents"}}}}`)
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), "future_field")
+
+	// Sending null for the stored stray key removes it while keeping nested keys in untouched valid members.
+	rr = putServerConfigDB(t, srv, ops, `{"runtimes":{"k8s":{"type":"kubernetes","namespace":"agents","node_selector":{"scion.dev/pool":"agents"},"future_field":null}}}`)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	requirePlacementRow(t, fake, "runtimes", 2,
+		`{"k8s":{"type":"kubernetes","namespace":"agents","node_selector":{"scion.dev/pool":"agents"},`+
+			`"tolerations":[{"key":"a","operator":"Exists","tolerationSeconds":5}],"cloudrun":{"extra":"kept"}}}`)
 }
 
 // racingProfilesStore changes the profiles row (another writer) just

@@ -883,6 +883,9 @@ func compileSchemas() {
 					},
 					"priority_class_name":         map[string]interface{}{"type": "string"}, // name rule: config.RuntimeSaveChecks
 					"cloudrun":                    map[string]interface{}{"type": "object"},
+					"cloudrun_instances":          map[string]interface{}{"type": "object"},
+					"cloudrun_sandbox":            map[string]interface{}{"type": "object"},
+					"substrate":                   map[string]interface{}{"type": "object"},
 					"shared_dir_storage_class":    map[string]interface{}{"type": "string"},
 					"shared_dir_size":             map[string]interface{}{"type": "string"},
 					"safe_to_evict":               map[string]interface{}{"type": "boolean"},
@@ -916,6 +919,11 @@ func compileSchemas() {
 					// ServiceAccounts for Hub-minted GSAs (ptone/scion#7966).
 					"create_service_accounts": map[string]interface{}{"type": "boolean"},
 				},
+				// Each property is a V1RuntimeConfig field (pinned by
+				// TestRuntimesSectionSchema_MatchesRuntimeConfig). A key the
+				// struct has no field for must be rejected instead of silently
+				// stored with no effect.
+				"additionalProperties": false,
 			},
 		},
 		// profiles: map-of-objects — keys are profile names, values are
