@@ -279,7 +279,7 @@ func colocatedStoreTopology(cfg *config.GlobalConfig, isCloudRunService func() b
 	if isCloudRunService == nil {
 		isCloudRunService = cloudrunenv.IsService
 	}
-	if isCloudRunService() || cfg.Hub.HA || (storage.IsHAEligibleProvider(cfg.Storage.Provider) && cfg.Auth.Mode == "proxy") {
+	if isCloudRunService() || cfg.Hub.HA || (storage.IsRemoteObjectProvider(resolveStorageProvider(cfg.Storage)) && cfg.Auth.Mode == "proxy") {
 		return brokerconvert.TopologyReplica
 	}
 	switch strings.ToLower(cfg.Database.Driver) {

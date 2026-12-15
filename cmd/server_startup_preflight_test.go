@@ -357,6 +357,70 @@ func TestServerPreflight_StartupConfigAndHostedFlag(t *testing.T) {
 		assert.Contains(t, findingCodes(rep.Findings), serverStartupConfigCheckName+".ha_storage_remote_required")
 	})
 
+	t.Run("settings-only hosted HA with bucket set and provider unset passes", func(t *testing.T) {
+		clearStartupPreflightEnv(t)
+		origOpen := openPreflightClient
+		openPreflightClient = func(driver, dsn string) (*ent.Client, error) {
+			t.Fatalf("settings-only must not open database")
+			return nil, nil
+		}
+		t.Cleanup(func() { openPreflightClient = origOpen })
+
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		dir := filepath.Join(home, ".scion")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(
+			"schema_version: \"1\"\nserver:\n  mode: hosted\n  database:\n    driver: postgres\n    url: postgres://u:p@db.example.com:5432/scion\n  storage:\n    bucket: scion-ha-bucket\n  hub:\n    ha: true\n    hub_id: ha-1\n    public_url: https://hub.example.com\n  trusted_proxies:\n    - 127.0.0.1\n",
+		), 0o600))
+		t.Setenv("SCION_SERVER_SESSION_SECRET", "durable-secret")
+
+		stdout, stderr, err := runPreflightForTest(t, preflightOptions{
+			settingsOnly: true,
+			configPath:   dir,
+			format:       "json",
+		})
+		require.NoError(t, err, "stderr: %s", stderr)
+
+		var rep preflight.Report
+		require.NoError(t, json.Unmarshal([]byte(stdout), &rep))
+		assert.Equal(t, 0, rep.Blocking)
+		assert.NotContains(t, findingCodes(rep.Findings), serverStartupConfigCheckName+".ha_storage_remote_required")
+	})
+
+	t.Run("settings-only hosted proxy auth with bucket set and provider unset detects HA", func(t *testing.T) {
+		clearStartupPreflightEnv(t)
+		origOpen := openPreflightClient
+		openPreflightClient = func(driver, dsn string) (*ent.Client, error) {
+			t.Fatalf("settings-only must not open database")
+			return nil, nil
+		}
+		t.Cleanup(func() { openPreflightClient = origOpen })
+
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		dir := filepath.Join(home, ".scion")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(
+			"schema_version: \"1\"\nserver:\n  mode: hosted\n  database:\n    driver: sqlite\n    url: /var/lib/scion/hub.db\n  storage:\n    bucket: scion-ha-bucket\n  auth:\n    mode: proxy\n  hub:\n    hub_id: ha-1\n    public_url: https://hub.example.com\n  trusted_proxies:\n    - 127.0.0.1\n",
+		), 0o600))
+		t.Setenv("SCION_SERVER_SESSION_SECRET", "durable-secret")
+
+		stdout, _, err := runPreflightForTest(t, preflightOptions{
+			settingsOnly: true,
+			configPath:   dir,
+			format:       "json",
+		})
+		require.Error(t, err)
+		assert.Equal(t, 3, exitCodeFor(err))
+
+		var rep preflight.Report
+		require.NoError(t, json.Unmarshal([]byte(stdout), &rep))
+		codes := findingCodes(rep.Findings)
+		assert.Contains(t, codes, serverStartupConfigCheckName+".ha_database_driver")
+		assert.NotContains(t, codes, serverStartupConfigCheckName+".ha_storage_remote_required")
+	})
+
 	t.Run("settings-only respects server.mode=hosted and exits 0 on advisories only", func(t *testing.T) {
 		clearStartupPreflightEnv(t)
 		origOpen := openPreflightClient

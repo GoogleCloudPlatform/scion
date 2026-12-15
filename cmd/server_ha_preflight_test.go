@@ -408,6 +408,34 @@ func TestIsHADeployment(t *testing.T) {
 			},
 			expected: false,
 		},
+		{
+			name: "bucket with default local provider + proxy triggers HA",
+			setup: func(t *testing.T, cfg *config.GlobalConfig) {
+				cfg.Database.Driver = "sqlite"
+				cfg.Storage.Bucket = "scion-ha-bucket"
+				cfg.Auth.Mode = "proxy"
+			},
+			expected: true,
+		},
+		{
+			name: "bucket with unset provider + proxy triggers HA",
+			setup: func(t *testing.T, cfg *config.GlobalConfig) {
+				cfg.Database.Driver = "sqlite"
+				cfg.Storage.Provider = ""
+				cfg.Storage.Bucket = "scion-ha-bucket"
+				cfg.Auth.Mode = "proxy"
+			},
+			expected: true,
+		},
+		{
+			name: "bucket with default local provider without proxy is not HA",
+			setup: func(t *testing.T, cfg *config.GlobalConfig) {
+				cfg.Database.Driver = "sqlite"
+				cfg.Storage.Bucket = "scion-ha-bucket"
+				cfg.Auth.Mode = "oauth"
+			},
+			expected: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -526,6 +554,24 @@ func TestValidateHostedHAPreflightAcceptsS3Provider(t *testing.T) {
 		cfg := validHostedHAOAuthConfig()
 		cfg.Storage.Provider = "s3"
 		cfg.Storage.Bucket = "my-s3-bucket"
+
+		require.NoError(t, validateHostedHAPreflight(cfg))
+	})
+}
+
+func TestValidateHostedHAPreflightAcceptsBucketWithUnsetOrDefaultLocalProvider(t *testing.T) {
+	t.Run("default local provider with bucket set", func(t *testing.T) {
+		withHostedHAGuards(t)
+		cfg := validHostedHAConfig()
+		cfg.Storage.Provider = "local"
+
+		require.NoError(t, validateHostedHAPreflight(cfg))
+	})
+
+	t.Run("empty provider with bucket set", func(t *testing.T) {
+		withHostedHAGuards(t)
+		cfg := validHostedHAConfig()
+		cfg.Storage.Provider = ""
 
 		require.NoError(t, validateHostedHAPreflight(cfg))
 	})
