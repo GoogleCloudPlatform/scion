@@ -15,453 +15,61 @@
 package dryrun
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// allowedReadMethods is the explicit allow-list of store.Store methods that
-// ReadOnlyStore may forward to its underlying store. Every store.Store method
-// NOT in this set (other than no-op Close) MUST fail closed with ErrReadOnly
-// without touching the underlying store.
-var allowedReadMethods = map[string]bool{
-	"CheckUsageHourlyConsistency":                      true,
-	"CountAccessConstraints":                           true,
-	"CountActiveAgentDelegationGrants":                 true,
-	"CountActiveReservations":                          true,
-	"CountActiveReservationsByScope":                   true,
-	"CountAgentDecisionsByAgentIDs":                    true,
-	"CountAgents":                                      true,
-	"CountAgentsByPhaseIDs":                            true,
-	"CountAllRoleBindings":                             true,
-	"CountBoundWebhookEndpoints":                       true,
-	"CountBrokerDispatchHealth":                        true,
-	"CountDistinctAgentsByProject":                     true,
-	"CountGCPServiceAccounts":                          true,
-	"CountGroupMembersByRole":                          true,
-	"CountLiveTestAdminUsers":                          true,
-	"CountLiveTestAdminUsersByDelegation":              true,
-	"CountLiveTestFixtureUsers":                        true,
-	"CountLiveTestFixtureUsersByDelegation":            true,
-	"CountNeverSuspendAgents":                          true,
-	"CountNeverSuspendAgentsInProject":                 true,
-	"CountOpenUsageBudgetStates":                       true,
-	"CountPendingRuleProposalsByProposer":              true,
-	"CountPendingTriggerEvents":                        true,
-	"CountRecentTriggerFires":                          true,
-	"CountRunningNeverSuspendAgents":                   true,
-	"CountRuntimeOrphans":                              true,
-	"CountSessionMetrics":                              true,
-	"CountStaleMetersByProject":                        true,
-	"CountStuckPendingMessages":                        true,
-	"CountThreadGroups":                                true,
-	"CountTrajectoryRunSegments":                       true,
-	"CountTriggerActionFiresSince":                     true,
-	"CountTriggerFiresSince":                           true,
-	"CountTriggers":                                    true,
-	"CountUnbackfilledMessages":                        true,
-	"CountUnreachableUnbackfilledMessages":             true,
-	"CountUsageActiveAgents":                           true,
-	"CountUserAccessTokens":                            true,
-	"CountWebhookEndpoints":                            true,
-	"ExistingTriggerEventPayloadRefs":                  true,
-	"FindEmbeddedBroker":                               true,
-	"FindInterpretedReplay":                            true,
-	"FindOrphanedAgents":                               true,
-	"GetAccessConstraint":                              true,
-	"GetActionRunOutput":                               true,
-	"GetActiveAgentServiceAccountAssignments":          true,
-	"GetActiveHubPreStartHook":                         true,
-	"GetActiveProjectPreStartHook":                     true,
-	"GetActiveProjectWorkspaceMigration":               true,
-	"GetActiveReservation":                             true,
-	"GetActiveSecrets":                                 true,
-	"GetActiveTriggerSubjectClaim":                     true,
-	"GetAgent":                                         true,
-	"GetAgentBySlug":                                   true,
-	"GetAgentCredentialByID":                           true,
-	"GetAgentCredentialByJTIHash":                      true,
-	"GetAgentDecisionVersions":                         true,
-	"GetAgentDelegatedCredential":                      true,
-	"GetAgentDelegatedCredentialByKeyHash":             true,
-	"GetAgentDelegationGrant":                          true,
-	"GetAgentReincarnation":                            true,
-	"GetAgentRunState":                                 true,
-	"GetAgentSessionMetrics":                           true,
-	"GetAgentSuspendScreen":                            true,
-	"GetAgentsByIDs":                                   true,
-	"GetAgentsByIDsIncludingDeleted":                   true,
-	"GetAllowListEntry":                                true,
-	"GetAppSnapshot":                                   true,
-	"GetBrokerDispatch":                                true,
-	"GetBrokerProjects":                                true,
-	"GetBrokerSettings":                                true,
-	"GetChatTriggerBinding":                            true,
-	"GetChatTriggerBindingByConversation":              true,
-	"GetCommandRequest":                                true,
-	"GetCommandRequestByMessageID":                     true,
-	"GetCommandRequestsByIDs":                          true,
-	"GetCommandRun":                                    true,
-	"GetCommandRunByOutcomeMessageID":                  true,
-	"GetCommandRunByRequestID":                         true,
-	"GetCommandRunsByRequestIDs":                       true,
-	"GetConversation":                                  true,
-	"GetConversationByExternalRef":                     true,
-	"GetConversationsByExternalRefs":                   true,
-	"GetConversationsForPrincipal":                     true,
-	"GetConversationsForPrincipalFiltered":             true,
-	"GetDeactivatedDelegationEdgesForDelegate":         true,
-	"GetDecision":                                      true,
-	"GetDecisionAnswersByResponseMessageIDs":           true,
-	"GetDecisionRowsByIDs":                             true,
-	"GetDecisionsByMessageIDs":                         true,
-	"GetDelegationAdoption":                            true,
-	"GetDelegationEdge":                                true,
-	"GetDelegationEdgesForDelegate":                    true,
-	"GetDelegationEdgesForDelegator":                   true,
-	"GetDirectParentGroupIDs":                          true,
-	"GetEffectiveGroupMemberUserIDs":                   true,
-	"GetEffectiveGroups":                               true,
-	"GetEffectiveGroupsForAgent":                       true,
-	"GetEffectiveGroupsForUsers":                       true,
-	"GetEncryptionMigration":                           true,
-	"GetEncryptionPolicy":                              true,
-	"GetEntitlementBinding":                            true,
-	"GetEnvVar":                                        true,
-	"GetExternalIdentitiesByUserID":                    true,
-	"GetExternalIdentity":                              true,
-	"GetFederatedUserByEmail":                          true,
-	"GetFederatedUserBySubject":                        true,
-	"GetFederationSubjectsByUserIDs":                   true,
-	"GetGCPServiceAccount":                             true,
-	"GetGitHubInstallation":                            true,
-	"GetGroup":                                         true,
-	"GetGroupByProjectID":                              true,
-	"GetGroupBySCIMExternalID":                         true,
-	"GetGroupBySlug":                                   true,
-	"GetGroupMembers":                                  true,
-	"GetGroupMembership":                               true,
-	"GetGroupsByIDs":                                   true,
-	"GetHarnessConfig":                                 true,
-	"GetHarnessConfigBySlug":                           true,
-	"GetHubPreStartHook":                               true,
-	"GetHubSetting":                                    true,
-	"GetInstallationForRepository":                     true,
-	"GetInviteCode":                                    true,
-	"GetInviteCodeByHash":                              true,
-	"GetInviteStats":                                   true,
-	"GetJiraProjectBinding":                            true,
-	"GetJiraProjectLink":                               true,
-	"GetJiraServiceAccount":                            true,
-	"GetJiraServiceAccountByAccountID":                 true,
-	"GetJiraServiceAccountByName":                      true,
-	"GetLastNotification":                              true,
-	"GetLastNotificationStatus":                        true,
-	"GetLatestProjectWorkspaceMigration":               true,
-	"GetLegacyRuntimeBrokerByName":                     true,
-	"GetLifecycleHook":                                 true,
-	"GetLimitDefinition":                               true,
-	"GetLimitDefinitionByName":                         true,
-	"GetMaintenanceOperation":                          true,
-	"GetMaintenanceRun":                                true,
-	"GetMessage":                                       true,
-	"GetMessagePolicy":                                 true,
-	"GetMessagePolicyByName":                           true,
-	"GetMessagesByIDs":                                 true,
-	"GetMeterHealth":                                   true,
-	"GetNotification":                                  true,
-	"GetNotificationSubscription":                      true,
-	"GetNotificationSubscriptions":                     true,
-	"GetNotificationSubscriptionsByProject":            true,
-	"GetNotificationSubscriptionsByProjectScope":       true,
-	"GetNotifications":                                 true,
-	"GetNotificationsByAgent":                          true,
-	"GetOpenUsageGroupChargingEpisode":                 true,
-	"GetParentGroups":                                  true,
-	"GetPendingAgentReincarnation":                     true,
-	"GetPendingSecret":                                 true,
-	"GetPinnedHash":                                    true,
-	"GetPricingAlias":                                  true,
-	"GetPricingConfigRevision":                         true,
-	"GetPricingOverride":                               true,
-	"GetProject":                                       true,
-	"GetProjectAppBinding":                             true,
-	"GetProjectBySlug":                                 true,
-	"GetProjectBySlugCaseInsensitive":                  true,
-	"GetProjectGitSSHKey":                              true,
-	"GetProjectMembership":                             true,
-	"GetProjectPreStartHook":                           true,
-	"GetProjectProvider":                               true,
-	"GetProjectProviders":                              true,
-	"GetProjectSyncState":                              true,
-	"GetProjectSystemOneInstances":                     true,
-	"GetProjectVisitorRule":                            true,
-	"GetProjectWorkspaceMigration":                     true,
-	"GetProjectsByGitRemote":                           true,
-	"GetReadinessStreak":                               true,
-	"GetRecoveryObservations":                          true,
-	"GetRoleBinding":                                   true,
-	"GetRoleDefinition":                                true,
-	"GetRoleDefinitionByName":                          true,
-	"GetRoleDefinitionsByIDs":                          true,
-	"GetRuleProposal":                                  true,
-	"GetRunAttribution":                                true,
-	"GetRunUsageSourceSummary":                         true,
-	"GetRuntimeBroker":                                 true,
-	"GetRuntimeBrokerByName":                           true,
-	"GetSchedule":                                      true,
-	"GetScheduledEvent":                                true,
-	"GetScheduledExecRun":                              true,
-	"GetScheduledExecRunOutput":                        true,
-	"GetSecret":                                        true,
-	"GetSecretRequest":                                 true,
-	"GetSecretRequestsByIDs":                           true,
-	"GetSecretRequestsByMessageID":                     true,
-	"GetSkill":                                         true,
-	"GetSkillBySlug":                                   true,
-	"GetSkillRegistry":                                 true,
-	"GetSkillRegistryByName":                           true,
-	"GetSkillVersion":                                  true,
-	"GetSkillVersionByNumber":                          true,
-	"GetSubscriptionTemplate":                          true,
-	"GetSubscriptionsForSubscriber":                    true,
-	"GetSystemOneInstance":                             true,
-	"GetSystemOneInstanceByName":                       true,
-	"GetTemplate":                                      true,
-	"GetTemplateBySlug":                                true,
-	"GetTestIdentityDelegation":                        true,
-	"GetTestInfraBinding":                              true,
-	"GetThreadGroup":                                   true,
-	"GetThreadGroupIDForConversation":                  true,
-	"GetTrajectorySegment":                             true,
-	"GetTrajectorySegmentByIdentity":                   true,
-	"GetTrajectorySegmentForGeneration":                true,
-	"GetTrigger":                                       true,
-	"GetTriggerByName":                                 true,
-	"GetTriggerEvent":                                  true,
-	"GetTriggerEventByBodySHA256":                      true,
-	"GetTriggerEventByDedupKey":                        true,
-	"GetTriggerFire":                                   true,
-	"GetUndispatchedAgentNotifications":                true,
-	"GetUploadSession":                                 true,
-	"GetUsageAnalyticsExportState":                     true,
-	"GetUsageBudgetState":                              true,
-	"GetUsageBudgetStateByID":                          true,
-	"GetUsageCloudLoggingForwarderState":               true,
-	"GetUsageGroupSeedEpisode":                         true,
-	"GetUsageHourlyCoverageStart":                      true,
-	"GetUsageRetentionState":                           true,
-	"GetUsageScopeCoverage":                            true,
-	"GetUser":                                          true,
-	"GetUserAccessToken":                               true,
-	"GetUserAccessTokenByHash":                         true,
-	"GetUserByEmail":                                   true,
-	"GetUserBySCIMExternalID":                          true,
-	"GetUserDeletion":                                  true,
-	"GetUserDeletionByUser":                            true,
-	"GetUserExecContainer":                             true,
-	"GetUserGroups":                                    true,
-	"GetUserTerminalWorkspace":                         true,
-	"GetUsersByIDs":                                    true,
-	"GetWebhookEndpoint":                               true,
-	"GetWebhookEndpointByName":                         true,
-	"HasActionRunOutput":                               true,
-	"HasActionRunOutputs":                              true,
-	"HasActiveAgentHold":                               true,
-	"HasActiveProjectWorkspaceMigrations":              true,
-	"HasActiveReservation":                             true,
-	"HasAgentCredentialForRun":                         true,
-	"HasAgentDeliveryHold":                             true,
-	"HasCompletedBrokerDispatchSince":                  true,
-	"HasLiveTriggerFireForSubject":                     true,
-	"HasLiveTriggerFireForSubjectExcluding":            true,
-	"HasOutstandingBrokerDispatch":                     true,
-	"HasPendingDecisionIndexWork":                      true,
-	"HasPendingTriggerFiresForEvent":                   true,
-	"HasUsageEventsForRun":                             true,
-	"IsEmailAllowListed":                               true,
-	"IsProjectVisitorExcluded":                         true,
-	"IsUserInvitedOrActive":                            true,
-	"ListAbandonedIdleSuspendClaims":                   true,
-	"ListAccessConstraints":                            true,
-	"ListAccessConstraintsFiltered":                    true,
-	"ListActiveAgentDelegatedCredentials":              true,
-	"ListActiveAgentHolds":                             true,
-	"ListActiveAgentHoldsByProject":                    true,
-	"ListActiveProjectVisitorRules":                    true,
-	"ListActiveReservations":                           true,
-	"ListActiveReservationsByScopeType":                true,
-	"ListActiveZonePrefixedSchedules":                  true,
-	"ListAddressees":                                   true,
-	"ListAgentCommandRequests":                         true,
-	"ListAgentDecisions":                               true,
-	"ListAgentDelegationGrants":                        true,
-	"ListAgentDeliveryHoldAgentIDs":                    true,
-	"ListAgentIdentityKeys":                            true,
-	"ListAgentMembers":                                 true,
-	"ListAgentReincarnations":                          true,
-	"ListAgentReincarnationsPage":                      true,
-	"ListAgentSecretRequests":                          true,
-	"ListAgentSessionMetricsByAgent":                   true,
-	"ListAgentSessionMetricsByProject":                 true,
-	"ListAgents":                                       true,
-	"ListAgentsWithStaleNonTerminalReincarnationState": true,
-	"ListAgentsWithStartClaim":                         true,
-	"ListAllDelegationEdgesForDelegate":                true,
-	"ListAllJiraProjectBindings":                       true,
-	"ListAllRoleBindings":                              true,
-	"ListAllowListEntries":                             true,
-	"ListAllowListEntriesWithInvites":                  true,
-	"ListAppSnapshots":                                 true,
-	"ListBrokerTargetInventory":                        true,
-	"ListChatTriggerBindings":                          true,
-	"ListCommandRunsPendingOutcomeDelivery":            true,
-	"ListCommittedTrajectoryRuns":                      true,
-	"ListCommittedTrajectorySegments":                  true,
-	"ListConstraintHistory":                            true,
-	"ListConstraintsForScope":                          true,
-	"ListConversationFeed":                             true,
-	"ListConversations":                                true,
-	"ListDecisionAnswers":                              true,
-	"ListDecisionAnswersForProjects":                   true,
-	"ListDecisionAnswersPerProject":                    true,
-	"ListDecisionFacets":                               true,
-	"ListDelegationAdoptions":                          true,
-	"ListDelegationDescendants":                        true,
-	"ListDueSchedules":                                 true,
-	"ListEmailDomains":                                 true,
-	"ListEntitlementBindings":                          true,
-	"ListEntitlementBindingsForSubject":                true,
-	"ListEnvVars":                                      true,
-	"ListExpiredCommandRuns":                           true,
-	"ListExpiredIdleSuspendClaims":                     true,
-	"ListExpiredProjectWorkspaceMigrations":            true,
-	"ListExpiredScheduledExecRuns":                     true,
-	"ListExpiredTestFixtureUsers":                      true,
-	"ListExpiredUploadSessions":                        true,
-	"ListFederatedWorkloads":                           true,
-	"ListFiringScheduledEvents":                        true,
-	"ListFixtureRootedResources":                       true,
-	"ListFixtureRoots":                                 true,
-	"ListGCPServiceAccounts":                           true,
-	"ListGitHubInstallations":                          true,
-	"ListGroups":                                       true,
-	"ListHarnessConfigs":                               true,
-	"ListHeldDeletionAgents":                           true,
-	"ListHubInstances":                                 true,
-	"ListHubPreStartHooks":                             true,
-	"ListHubSettings":                                  true,
-	"ListIdleSuspendCandidates":                        true,
-	"ListIncompleteUsageGroupSeedEpisodes":             true,
-	"ListInviteCodes":                                  true,
-	"ListIssuanceStampedGrants":                        true,
-	"ListJiraProjectBindings":                          true,
-	"ListJiraProjectBindingsByCloud":                   true,
-	"ListJiraProjectBindingsForJiraProject":            true,
-	"ListJiraProjectLinks":                             true,
-	"ListJiraProjectLinksByASA":                        true,
-	"ListJiraServiceAccounts":                          true,
-	"ListLifecycleHooks":                               true,
-	"ListLimitDefinitions":                             true,
-	"ListMaintenanceOperations":                        true,
-	"ListMaintenanceRuns":                              true,
-	"ListMessagePolicies":                              true,
-	"ListMessagePolicyDecisions":                       true,
-	"ListMessages":                                     true,
-	"ListMeterHealthByAgent":                           true,
-	"ListMutationAudits":                               true,
-	"ListNeverSuspendAgents":                           true,
-	"ListOpenCommandRequests":                          true,
-	"ListOpenPrompts":                                  true,
-	"ListOpenSecretRequests":                           true,
-	"ListOpenUsageBudgetStatesByLimit":                 true,
-	"ListOpenUsageBudgetStatesForUser":                 true,
-	"ListOrphanChatTriggerBindingConversationIDs":      true,
-	"ListOrphanedBoundWebhookEndpoints":                true,
-	"ListParkedNotificationSubscribers":                true,
-	"ListParticipants":                                 true,
-	"ListPendingDispatch":                              true,
-	"ListPendingScheduledEvents":                       true,
-	"ListPendingSecretScopeIDs":                        true,
-	"ListPendingSecretsByOwner":                        true,
-	"ListPinnedHashes":                                 true,
-	"ListPricingAliases":                               true,
-	"ListPricingOverrides":                             true,
-	"ListProgenyEnvVars":                               true,
-	"ListProgenySecrets":                               true,
-	"ListProgenySkillInjections":                       true,
-	"ListProjectAppBindings":                           true,
-	"ListProjectDecisionAgents":                        true,
-	"ListProjectDecisionAgentsForProjects":             true,
-	"ListProjectMembers":                               true,
-	"ListProjectPreStartHooks":                         true,
-	"ListProjectSummaries":                             true,
-	"ListProjectSyncStates":                            true,
-	"ListProjectVisitorRules":                          true,
-	"ListProjects":                                     true,
-	"ListReadinessStreaks":                             true,
-	"ListResolvedCommandRequests":                      true,
-	"ListResolvedSecretRequests":                       true,
-	"ListRoleBindingsForPrincipal":                     true,
-	"ListRoleBindingsForPrincipals":                    true,
-	"ListRoleBindingsForScope":                         true,
-	"ListRoleDefinitions":                              true,
-	"ListRuleProposals":                                true,
-	"ListRunAttributionsByAgent":                       true,
-	"ListRuntimeBrokers":                               true,
-	"ListRuntimeOrphans":                               true,
-	"ListScheduledEvents":                              true,
-	"ListScheduledExecRunsByEvent":                     true,
-	"ListScheduledExecRunsByFire":                      true,
-	"ListSchedules":                                    true,
-	"ListSecrets":                                      true,
-	"ListSkillInjections":                              true,
-	"ListSkillRegistries":                              true,
-	"ListSkillVersions":                                true,
-	"ListSkills":                                       true,
-	"ListSoftDeletedAgentsBefore":                      true,
-	"ListStaleNonTerminalAgentReincarnations":          true,
-	"ListStuckPendingMessageIDs":                       true,
-	"ListSubscriptionTemplates":                        true,
-	"ListSystemOneInstanceProjects":                    true,
-	"ListSystemOneInstances":                           true,
-	"ListTemplates":                                    true,
-	"ListTestAdminUsers":                               true,
-	"ListTestFixtureUsers":                             true,
-	"ListTestFixtureUsersByDelegation":                 true,
-	"ListTestIdentityDelegations":                      true,
-	"ListThreadGroups":                                 true,
-	"ListTrajectorySegmentsForManifestRepair":          true,
-	"ListTriggerEvents":                                true,
-	"ListTriggerFires":                                 true,
-	"ListTriggers":                                     true,
-	"ListUnadmittedScheduledEvents":                    true,
-	"ListUsageBudgetStatesForScope":                    true,
-	"ListUsageEventsForExport":                         true,
-	"ListUsageGroupSeedEpisodesOverlapping":            true,
-	"ListUsageRollupsDailyByAgent":                     true,
-	"ListUserAccessTokens":                             true,
-	"ListUserDeletionAgents":                           true,
-	"ListUserDeletionAgentsForAgent":                   true,
-	"ListUserDeletionsByState":                         true,
-	"ListUsers":                                        true,
-	"ListVisitorRoleBindings":                          true,
-	"ListWaitingFiresForTarget":                        true,
-	"ListWebhookEndpoints":                             true,
-	"Ping":                                             true,
-	"ProjectsWithDecisions":                            true,
-	"ProjectsWithTriggersBySourceKind":                 true,
-	"ProjectsWithUnsettledDecisions":                   true,
-	"StoreClock":                                       true,
-	"SumTrajectoryRunRawBytes":                         true,
-	"SumTriggerEventOverflowBytes":                     true,
-	"SumUsageGroupRollupWindow":                        true,
-	"SumUsageScopeCounterWindow":                       true,
-	"SumUsageScopeCounterWindowByPrefix":               true,
-	"WouldCreateCycle":                                 true,
+// loadAllowedReadMethods loads the single-source-of-truth read allow-list from
+// readonly_reads.txt (shared with hack/genreadonlystore). Every store.Store
+// method NOT in this set (other than structural no-op Close) MUST fail closed
+// with ErrReadOnly without touching the underlying store.
+func loadAllowedReadMethods(t *testing.T) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile("readonly_reads.txt")
+	if err != nil {
+		t.Fatalf("read readonly_reads.txt: %v", err)
+	}
+	reads := make(map[string]bool)
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	lineNum := 0
+	var prev string
+	for scanner.Scan() {
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if line == "Close" || line == "WithTx" {
+			t.Fatalf("readonly_reads.txt:%d: structural method %q must not be listed", lineNum, line)
+		}
+		if reads[line] {
+			t.Fatalf("readonly_reads.txt:%d: duplicate entry %q", lineNum, line)
+		}
+		if prev != "" && line < prev {
+			t.Fatalf("readonly_reads.txt:%d: %q is out of sorted order (after %q)", lineNum, line, prev)
+		}
+		prev = line
+		reads[line] = true
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("scan readonly_reads.txt: %v", err)
+	}
+	if len(reads) == 0 {
+		t.Fatal("readonly_reads.txt contains no read methods")
+	}
+	return reads
 }
 
 func TestReadOnlyStore_DoesNotEmbedStore(t *testing.T) {
@@ -471,6 +79,25 @@ func TestReadOnlyStore_DoesNotEmbedStore(t *testing.T) {
 		if f.Anonymous {
 			t.Fatalf("ReadOnlyStore must not embed %s (field %s)", f.Type, f.Name)
 		}
+	}
+}
+
+func TestReadOnlyStore_MethodCountMatchesInterface(t *testing.T) {
+	storeIface := reflect.TypeOf((*store.Store)(nil)).Elem()
+	roType := reflect.TypeOf((*ReadOnlyStore)(nil))
+
+	matched := 0
+	for i := 0; i < roType.NumMethod(); i++ {
+		m := roType.Method(i)
+		if _, ok := storeIface.MethodByName(m.Name); ok {
+			matched++
+		}
+	}
+	if storeIface.NumMethod() == 0 {
+		t.Fatal("store.Store has 0 methods")
+	}
+	if matched != storeIface.NumMethod() {
+		t.Fatalf("ReadOnlyStore implements %d store.Store methods, want %d", matched, storeIface.NumMethod())
 	}
 }
 
@@ -510,6 +137,7 @@ func zeroArgsForMethod(mt reflect.Type, ctxType reflect.Type) []reflect.Value {
 }
 
 func TestReadOnlyStore_WriteMethodsFailClosed(t *testing.T) {
+	allowedReadMethods := loadAllowedReadMethods(t)
 	storeIface := reflect.TypeOf((*store.Store)(nil)).Elem()
 	inner := &failOnCallStore{}
 	roWithInner := &ReadOnlyStore{inner: inner}
@@ -519,7 +147,7 @@ func TestReadOnlyStore_WriteMethodsFailClosed(t *testing.T) {
 	// Every allow-listed method must exist on store.Store (no stale entries).
 	for name := range allowedReadMethods {
 		if _, ok := storeIface.MethodByName(name); !ok {
-			t.Errorf("allowedReadMethods contains %q which is not on store.Store", name)
+			t.Errorf("readonly_reads.txt contains %q which is not on store.Store", name)
 		}
 	}
 
@@ -606,5 +234,118 @@ func TestReadOnlyStore_WriteMethodsFailClosed(t *testing.T) {
 	}
 	if checkedReads != len(allowedReadMethods) {
 		t.Fatalf("checked %d allow-listed reads, want %d", checkedReads, len(allowedReadMethods))
+	}
+}
+
+// countingReadFake overrides representative read methods (standard, variadic,
+// struct-returning, error-only) to verify exact single-call delegation and
+// argument/return passthrough at runtime.
+type countingReadFake struct {
+	store.Store
+	calls        map[string]int
+	variadicArgs []string
+}
+
+func (f *countingReadFake) GetAgent(_ context.Context, id string) (*store.Agent, error) {
+	f.calls["GetAgent"]++
+	return &store.Agent{ID: id}, nil
+}
+
+func (f *countingReadFake) CountTriggerFiresSince(_ context.Context, _ string, _ time.Time, statuses ...string) (int, error) {
+	f.calls["CountTriggerFiresSince"]++
+	f.variadicArgs = append([]string(nil), statuses...)
+	return len(statuses), nil
+}
+
+func (f *countingReadFake) StoreClock(_ context.Context) (time.Time, error) {
+	f.calls["StoreClock"]++
+	return time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC), nil
+}
+
+func (f *countingReadFake) Ping(_ context.Context) error {
+	f.calls["Ping"]++
+	return nil
+}
+
+func TestReadOnlyStore_ReadsForwardOnce(t *testing.T) {
+	allowedReadMethods := loadAllowedReadMethods(t)
+
+	// 1. Runtime single-call + argument/return passthrough check through a counting fake.
+	fake := &countingReadFake{calls: make(map[string]int)}
+	ro := NewReadOnlyStore(fake)
+	ctx := context.Background()
+
+	ag, err := ro.GetAgent(ctx, "agent-42")
+	if err != nil || ag == nil || ag.ID != "agent-42" {
+		t.Fatalf("GetAgent = (%v, %v), want (&Agent{ID: agent-42}, nil)", ag, err)
+	}
+	n, err := ro.CountTriggerFiresSince(ctx, "trig-1", time.Time{}, "fired", "completed")
+	if err != nil || n != 2 || !reflect.DeepEqual(fake.variadicArgs, []string{"fired", "completed"}) {
+		t.Fatalf("CountTriggerFiresSince = (%d, %v, args=%v), want (2, nil, [fired completed])", n, err, fake.variadicArgs)
+	}
+	clk, err := ro.StoreClock(ctx)
+	if err != nil || clk.Year() != 2026 {
+		t.Fatalf("StoreClock = (%v, %v), want (2026-12-15, nil)", clk, err)
+	}
+	if err := ro.Ping(ctx); err != nil {
+		t.Fatalf("Ping = %v, want nil", err)
+	}
+	for _, m := range []string{"GetAgent", "CountTriggerFiresSince", "StoreClock", "Ping"} {
+		if fake.calls[m] != 1 {
+			t.Errorf("%s delegated %d times, want 1", m, fake.calls[m])
+		}
+	}
+
+	// 2. AST single-delegate verification for EVERY listed read method in readonly_store_gen.go.
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "readonly_store_gen.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse readonly_store_gen.go: %v", err)
+	}
+
+	verified := make(map[string]bool, len(allowedReadMethods))
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || fn.Body == nil {
+			continue
+		}
+		name := fn.Name.Name
+		if !allowedReadMethods[name] {
+			continue
+		}
+		verified[name] = true
+
+		delegateCalls := 0
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.ForStmt, *ast.RangeStmt:
+				t.Errorf("read method %s must not contain loops", name)
+			case *ast.CallExpr:
+				sel, ok := node.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				innerSel, ok := sel.X.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				recvIdent, ok := innerSel.X.(*ast.Ident)
+				if !ok || recvIdent.Name != "r" || innerSel.Sel.Name != "inner" {
+					return true
+				}
+				delegateCalls++
+				if sel.Sel.Name != name {
+					t.Errorf("read method %s delegates to r.inner.%s instead of r.inner.%s", name, sel.Sel.Name, name)
+				}
+			}
+			return true
+		})
+		if delegateCalls != 1 {
+			t.Errorf("read method %s has %d r.inner delegate calls, want 1", name, delegateCalls)
+		}
+	}
+
+	if len(verified) != len(allowedReadMethods) {
+		t.Fatalf("verified %d listed reads in readonly_store_gen.go, want %d", len(verified), len(allowedReadMethods))
 	}
 }
