@@ -156,6 +156,7 @@ flight continue to be started or followed. Note that starting an existing
     - `--wait-timeout <duration>`: How long to wait for the agent to start (for example `10m`); must not be negative. The default is the Hub's remaining launch budget plus 30 seconds, or 5 minutes when the Hub does not advertise one. Raise it if the Hub's launch timeout has been raised.
     - `--wait-ready`: After the agent is running, also wait until its harness accepts input (its activity is no longer `initializing`, shown as "starting"). `--wait-timeout`, if set, bounds the whole wait; otherwise the readiness wait is limited to 2 minutes. Prints `Agent '<name>' is ready.` when it is; JSON output adds `"ready": true|false` to `details`. If the agent is not ready in time the command exits with status 3 and the agent is left running. If the agent reports a harness error (`harness_error`: the harness is up but its model calls fail) or leaves the running phase while waiting, the command exits with status 1 and prints the agent's reason. Cannot be combined with `--no-wait`.
     - `--send-env`: Allow sending values from your local environment that the Hub asks for to provision the agent (see [Environment values from the local environment](#environment-values-from-the-local-environment)). Required when no confirmation prompt can be shown.
+    - `--skill <uri>`: Skill URI to add to the agent's template skills (repeatable; duplicate skills are validated and removed).
     - `--source-tag <tag|atespace/tag>`: Substrate snapshot tag (`<tag>` or `<atespace>/<tag>`) to fork a fresh agent actor from instead of the default base image. Requires the `hub.substrate_snapshots` [experiment](/scion/reference/experiments/). Overrides `substrate.source_tag` from `--config` or the template.
 
 `start` waits for the agent to reach `running` when the Hub
@@ -316,6 +317,7 @@ failed start.
     - `--harness-auth <string>`: Override auth method for the harness (`api-key`, `oauth-token`, `auth-file`, `vertex-ai`).
     - `--broker <string>`: Preferred runtime broker ID or name.
     - `--label <key=value>`: Label for the agent (repeatable).
+    - `--skill <uri>`: Skill URI to add to the agent's template skills (repeatable; duplicate skills are validated and removed).
     - `--role <string>`: Agent role for Hub API access (`none`, `readonly`, `baseline`, `full`).
     - `--message-mode <mode>`: Set the agent's initial message mode (`none`, `owner`, `direct`, `tree`, `project`, or `hub`). See [Message Authorization & Modes](/scion/hosted/user/messaging/#message-authorization--modes).
     - `--service-account <string>`: GCP service account to assign: its id, email or display name. An email matches the project's own account before a hub-wide one; a display name that matches more than one account returns `identity_ambiguous` with the candidates' ids, and you retry with an id.
@@ -1267,9 +1269,20 @@ Manages the Scion workspace (Project). `scion projects` is an alias of the group
 - `scion project list` (alias `ls`): List the projects on all registered hubs, each with its hub, merged with the project directories on this machine (a linked directory shows its local path; an unlinked one shows hub `-`). Columns: `CURRENT HUB PROJECT NAME LOCAL PATH LAST USED`; `CURRENT` marks the project selected with `scion use`. Offline unless `--refresh` is given.
     - Flags: `--hub <hub>` (only that hub's projects; a nickname or URL), `--refresh` (fetch the project list of each logged-in hub, or of `--hub`, first; hubs that are not logged in or do not answer keep their cached rows and are named in one `Warning: not refreshed:` line), `--local` (list the project directories on this machine instead, with their type, agent count, status and workspace path; cannot be combined with `--hub` or `--refresh`).
     - Scripts that parse `scion project list` should use `scion project list --local`, which keeps the earlier output, JSON included.
+- `scion project export <project>` (experimental: needs the `project.template_bundles` [experiment](/scion/reference/experiments/)): Export a project as a portable template bundle (`.scion-project.tgz` archive, written `0600`) or inspect its exportable items. For projects bound to a Scion Application, `--app-mode` chooses whether to export an application reference (`reference`, default) or inline the application's files (`inline`). See [Project Template Bundles](/scion/hosted/user/project-template-bundles/).
+    - Flags: `-o, --output <path>` (default `./<name>-<version>.scion-project.tgz`), `--list` (list exportable and excluded items without downloading), `--include <id>` (repeatable), `--exclude <id>` (repeatable), `--name <string>`, `--version <string>`, `--description <string>`, `--manifest-only` (print only `scion-project.yaml` without creating an archive), `--app-mode <reference|inline>`.
+    - Human-mode only (not available in agent mode). Available on Windows.
 - `scion project import <file|url>` (experimental: needs the `project.template_bundles` [experiment](/scion/reference/experiments/)): Import a portable project template bundle from a local `.scion-project.tgz` file or a remote URL (for example a GitHub or GitLab bundle directory or an allowlisted archive URL) as a new project (or Hub project template with `--as-template`) on the Hub. Always performs a dry-run preview first to display the import plan (resolved name, slug, source commit for remote SCM URLs, items, conflicts, executable/instruction content, setup checklist, and warnings); for remote SCM URLs, pins both the content digest (`expectedDigest`) and resolved commit SHA (`expectedSourceCommit`) from the dry run on the real import request so the source cannot change between preview and apply.
     - Flags: `--name <string>`, `--slug <string>`, `--as-template` (requires hub `project.clone` permission), `--git-remote <url>`, `--workspace-mode <mode>`, `--include <id>` (repeatable), `--exclude <id>` (repeatable), `--on-conflict <fail|skip|rename>` (default `fail`), `--dry-run`, `-y, --yes`, `--bind-app` (requires `project.applications`; supports local directories on workstation Hubs).
     - Human-mode only (not available in agent mode). Available on Windows.
+- `scion project app` (experimental: needs the `project.applications` [experiment](/scion/reference/experiments/)): Inspect and manage the Scion Application bound to the current project. See [Project Template Bundles — Scion Applications](/scion/hosted/user/project-template-bundles/#scion-applications-experimental).
+    - `show`: Display the bound application's source kind and URL, ref, pinned commit, snapshot digest, read-only mount path (`/scion-volumes/<mount>`), `PATH` append setting, apply state, revision, latest-version check status (`up to date` or `update available` with check timestamp when available), and snapshot file summary (`--format json` for JSON).
+    - `upgrade`: Upgrade the bound application to a newer commit or ref. Previews the diff plan before applying.
+        - Flags: `--ref <ref>` (target git branch, tag, or commit SHA; defaults to the binding's tracked ref), `--dry-run`, `--acknowledge-executable-content`, `-y, --yes`, `--resolve <item-id>=<action>` (repeatable conflict resolution, e.g. `template/foo=rename:foo-app`).
+    - `rollback`: Roll back the bound application to a retained snapshot.
+        - Flags: `--to-digest <digest>` (retained snapshot digest; defaults to the most recent history entry), `--dry-run`, `--acknowledge-executable-content`, `-y, --yes`.
+    - `detach`: Detach the bound application from the current project (`-y, --yes` to skip confirmation).
+    - `sync`: Re-snapshot a workstation-local Scion Application from disk (`-w, --watch`, `--dry-run`, `-y, --yes`, `--debounce <duration>`, `--poll-interval <duration>`).
 - `scion project leave <project>` (experimental: needs the `hub.project_self_leave` [experiment](/scion/reference/experiments/)): Remove your own direct roles on a Hub project (`POST /api/v1/projects/{id}/leave`): owner, admin, member, viewer, or a custom role. `<project>` is required (a name, slug or ID); the current project is never used by default.
     - The command first asks the Hub for a dry run (`dryRun: true`) and prints what leaving changes: the roles removed; whether you keep access through a group or your hub role; your agents in the project (by name and phase) when you keep no access; and how many of your access tokens limited to the project are revoked.
     - When you keep no access and have agents in the project, those agents are stopped and put on hold, and stay on hold if you are added back (see [Agent Suspension When a Member Leaves a Project](/scion/reference/agent-suspension/)). On a terminal you choose: delete them first, keep them on hold, or cancel. With `-y`, or without a terminal, pass `--delete-agents` or `--keep-agents`; without one of them the command exits with a usage error and changes nothing. `--delete-agents` deletes the listed agents one by one before leaving and waits for each delete as `scion delete` does: a delete the Hub has accepted counts only once it is confirmed, and a waiting line is printed on stderr meanwhile. It stops at the first delete that fails, does not take effect, or cannot be confirmed (for example when the wait ends), so the project is not left; the error names the agents already deleted. An agent already gone counts as deleted. When the Hub cannot list all your agents, `--delete-agents` refuses and deletes nothing.
@@ -2184,6 +2197,25 @@ Manages Scion server components (Hub and Broker).
         - `--checkpoint <string>`: Resume from this pagination cursor (project-scoped).
         - `--db <string>`: Database DSN (overrides configuration/environment DSN).
         - `-c, --config <path>`: Path to server configuration file.
+- `scion server attribution-report`: Read-only scan of messages reporting conversation attribution completeness: total messages examined, already attributed, backfillable, non-UUID principals (permanently unattributable without a federated identity link table), and otherwise unresolvable counts. A non-zero non-UUID principal or unresolvable count means the conversation read switch cannot be safely enabled.
+    - Flags:
+        - `--project <string>`: Report for a specific project ID (default: all).
+        - `--db <string>`: Database DSN (overrides config/env).
+        - `-c, --config <path>`: Path to server configuration file.
+- `scion server migrate-dm-keys`: Scan direct conversations and migrate legacy `external_ref` keys (`dm:<uuidA>:<uuidB>`) to the kind-encoded format (`dm:<kind>:<uuid>:<kind>:<uuid>`). Runs in **dry-run** mode by default (reports what would change without rewriting rows, though schema migration still runs); pass `--execute` to apply changes. Idempotent and safe to re-run.
+    - Flags:
+        - `--execute`: Apply changes (default: dry-run).
+        - `--batch-size <int>`: Conversations per batch (`0` = default `100`).
+        - `--db <string>`: Database DSN (overrides config/env).
+        - `-c, --config <path>`: Path to server configuration file.
+- `scion server preflight`: Read-only check of the Hub's stored database state and server configuration against the current binary (opens the database read-only in a single snapshot transaction, runs no migrations, and writes no files). Checks include `settings.notification_secrets`, which inspects `hub_settings["notifications"]` and emits a non-blocking warning (`settings.notification_secrets.plaintext_params`) if any notification channel still holds unmigrated plain-text sensitive parameters, without printing secret values. Exits `0` when no finding blocks, `3` when at least one finding blocks, and `1` if the preflight could not run.
+    - Flags:
+        - `-c, --config <path>`: Path to the server configuration file the Hub was started with.
+        - `--db <dsn>`: Database DSN for a manual run (ignored with `--colocated-broker-id`).
+        - `--colocated-broker-id <id>`: Legacy co-located Runtime Broker ID for executor-invoked runs (reads DSN from `SCION_PREFLIGHT_DB`).
+        - `--settings-only`: Run only settings checks that require no database.
+        - `--hosted`: Validate startup config as a hosted deployment (overrides `server.mode` / `SCION_SERVER_MODE`).
+        - `--format json`: Print the preflight report as JSON.
 - `scion server keys status`: Inspect the server's keyring file (`server.keyring_file`), database encryption policy and migration, and run a fresh encryption audit (`audit.scope: "fresh"`) against the local database (read-only), printing the same report as `GET /api/v1/admin/keys/status` without starting services or requiring the `server.secret_rotation` experiment. When the configured keyring would drop an encryption reader key still needed by stored secret values (or the database encryption policy) while the stored-value backend migration (`secret-hub-id-migration`) is not marked complete, prints a clear warning (on stdout in text mode, or stderr with `--format json`). Exits `0` whenever it produces a report (including a `NOT READY` report), `1` (`keysExitFailure`) when the operation fails (for example the database could not be opened or read, or the audit failed), and `2` (`keysExitInvalid`) on invalid configuration or an unmet precondition.
     - Flags: `--config <path>` (server settings file), `--keyring-file <path>`, `--keyring-file-allow-world-readable`, `--db <dsn>`, `--no-store` (report the keyring only; do not open the database), `--format json`.
 - `scion server keys check`: Validate the keyring file and configuration (`server.keyring_file`) without starting services. When a Hub database is configured and present (or passed with `--db`; skip with `--no-store`), opens it read-only and refuses with exit `2` if the encryption keyring would drop a reader key still needed by stored secret values (or the database encryption policy) while the stored-value backend migration (`secret-hub-id-migration`) is not marked complete. Exits `0` when valid, `1` (`keysExitFailure`) when the database cannot be opened or read, and `2` (`keysExitInvalid`) on invalid configuration or an unmet precondition.
@@ -2337,7 +2369,9 @@ available inside agent containers.
 
 - **General**: Git and tmux on this machine.
 - **Hub Health**: Hub reachability (`/healthz`), authentication, where the Hub credential came
-  from (`hub-credential`, see the credential sources below), unmapped GCP service accounts of
+  from (`hub-credential`, see the credential sources below), orphaned Runtime Broker references
+  (agents and projects whose `runtimeBrokerId` or `defaultRuntimeBrokerId` points to a Runtime
+  Broker that no longer exists, with remediation commands), unmapped GCP service accounts of
   the linked project, and checks of this machine's settings (NFS mounts, Kubernetes profiles,
   `flat-placement-preflight` for existing agents pinned to flat Kubernetes Runtime Brokers in
   `server.broker.instances` whose stored pod placement disagrees with their instance's
@@ -2364,7 +2398,10 @@ available inside agent containers.
   failed restart attempts; see [Message-Bus Plugin Supervision](/scion/hosted/user/external-channels/#message-bus-plugin-supervision)),
   then one line each for the Hub fleet, runtime brokers, agents, dispatch and integrations
   (`N total: H healthy, D degraded, U unhealthy, K unknown`, plus per-integration lines under
-  `--verbose`), a `readiness-streaks` line when active running agents you can read reach `>=3`
+  `--verbose`), an `agent-version-skew` line when the `hub.agent_version_skew_visibility`
+  [experiment](/scion/reference/experiments/#server-experiments-with-notes) is enabled and active
+  running agents report an image or `sciontool` build that differs from the Hub or Runtime Broker
+  version (with per-agent details under `--verbose`), a `readiness-streaks` line when active running agents you can read reach `>=3`
   consecutive `not_ready` delivery failures (with per-agent reason, timestamp, and remedy details
   under `--verbose`), the service account check when it cannot run, and the test identity settings
   when any is on. Doctor shows the summary as the Hub computed it and does not recompute the status.

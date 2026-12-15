@@ -65,7 +65,7 @@ Edit the generated `SKILL.md`, add any supporting files, then [publish](#publish
 
 ## Referencing skills from an agent
 
-Skills are consumed by declaring them in the `skills:` list of a `scion-agent.yaml` (in a template or an agent config). Each entry references a skill by URI and is resolved at provision time:
+Skills are consumed by declaring them in the `skills:` list of a `scion-agent.yaml` (in a template or an agent config), or by attaching them at agent creation time with repeatable `--skill <uri>` flags on `scion create` / `scion start` or the **Skills** tab in the Web Dashboard's agent creation form (duplicate skills are validated and removed). Each entry references a skill by URI and is resolved at provision time:
 
 ```yaml
 # scion-agent.yaml

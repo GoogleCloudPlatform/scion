@@ -70,6 +70,8 @@ Bundle archives are written with owner-only permissions (`0600` on Unix; owner-o
 - Use repeatable `--include <id>` to whitelist specific item IDs (only listed items are exported).
 - Use repeatable `--exclude <id>` to omit specific items from the default (or included) set.
 - Use `--manifest-only` to print the generated `scion-project.yaml` manifest to stdout for inspection or diffing without creating a `.tgz` archive (combine with `-o FILE` to save it to disk).
+- For projects bound to a Scion Application, use `--app-mode reference` (the default) to export a lightweight reference to the application source rather than embedding its files, or `--app-mode inline` to bundle the application's files directly into the archive.
+- In the Web Dashboard (when `project.template_bundles` is enabled), **Settings → Project Templates** and the project settings page also provide an export wizard and an import panel (supporting both file uploads and remote URLs, with a post-import checklist banner for remaining secrets and environment variables).
 
 ```bash
 # Export everything except the pre-start hook
@@ -146,6 +148,18 @@ On workstation Hubs, shadowing is permitted and reported as a warning rather tha
 ### Post-Import Setup Checklist
 
 Secrets and sensitive environment variables are never stored in a bundle. After import, the CLI prints a **setup checklist** listing every required secret, declaration-only environment variable, and unmet requirement that you should configure before starting agents in the new project.
+
+## Scion Applications (Experimental)
+
+When the `project.applications` [experiment](/scion/reference/experiments/) is enabled, a project imported with `--bind-app` (or imported from a reference-mode bundle) stays bound to its upstream Scion Application source so you can track and apply updates over time:
+
+- **Web UI:** Project Detail displays an application binding card with an update-available badge, a diff dialog that previews each change before applying, and **Upgrade**, **Rollback**, and **Detach** actions.
+- **CLI (`scion project app`):**
+  - `scion project app show` — inspect the binding's source URL, tracked ref, pinned commit, snapshot digest, read-only mount path, apply state, and latest-version check (`up to date` or `update available`).
+  - `scion project app upgrade [--ref <ref>] [--dry-run] [--resolve <item-id>=<action>] [--acknowledge-executable-content] [-y]` — preview and apply an upgrade to a newer commit or ref.
+  - `scion project app rollback [--to-digest <digest>] [--dry-run] [--acknowledge-executable-content] [-y]` — roll back to a retained snapshot (defaults to the most recent history entry).
+  - `scion project app detach [-y]` — detach the application binding from the project.
+  - `scion project app sync [-w|--watch]` — re-snapshot a workstation-local application from disk.
 
 ## See Also
 
