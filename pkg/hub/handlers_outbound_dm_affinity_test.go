@@ -143,7 +143,9 @@ func TestDMReplyChannel_NewestUserMessageWins(t *testing.T) {
 // A telegram message in another conversation must not influence this DM.
 func TestDMReplyChannel_OtherConversationIgnored(t *testing.T) {
 	srv, s, _, project, agent, user, dmConv := dmAffinitySetup(t)
-	other := &store.Conversation{ID: api.NewUUID(), ProjectID: &project.ID, Kind: "direct", Surface: "native", DriftState: "active"}
+	otherKey, err := messages.DMConversationKey("agent", api.NewUUID(), "user", user.ID)
+	require.NoError(t, err)
+	other := &store.Conversation{ID: api.NewUUID(), ProjectID: &project.ID, Kind: "direct", Surface: "native", ExternalRef: otherKey, DriftState: "active"}
 	require.NoError(t, s.CreateConversation(context.Background(), other))
 	seedUserDMMessage(t, s, project, agent, user, other.ID, "telegram", time.Now().Add(-time.Minute))
 	assert.Equal(t, "web", replyChannel(t, srv, s, project.ID, agent.ID, dmConv.ID, "dm reply"))
