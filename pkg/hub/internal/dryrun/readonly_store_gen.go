@@ -1629,11 +1629,8 @@ func (r *ReadOnlyStore) GetActiveReservation(p0 context.Context, p1 string, p2 s
 	return r.inner.GetActiveReservation(p0, p1, p2)
 }
 
-func (r *ReadOnlyStore) GetActiveSecrets(p0 context.Context, p1 string) ([]*store.BrokerSecret, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetActiveSecrets(p0, p1)
+func (r *ReadOnlyStore) GetActiveSecrets(_ context.Context, _ string) ([]*store.BrokerSecret, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetActiveTriggerSubjectClaim(p0 context.Context, p1 string, p2 int, p3 string) (*store.TriggerSubjectClaim, error) {

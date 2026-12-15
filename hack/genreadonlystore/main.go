@@ -47,7 +47,7 @@ const (
 	defaultRecv    = "ReadOnlyStore"
 	defaultErrName = "ErrReadOnly"
 
-	driftHint = "readonly_store_gen.go is out of date (store.Store changed). Decide read vs write for the new method(s) in pkg/hub/internal/dryrun/readonly_reads.txt (unlisted = write/refuse), then run 'make gen-readonly-store' and commit."
+	driftHint = "readonly_store_gen.go is out of date (store.Store, readonly_reads.txt, or the generated file changed). Decide read vs write for any new method(s) in pkg/hub/internal/dryrun/readonly_reads.txt (unlisted = write/refuse), then run 'make gen-readonly-store' and commit."
 
 	exitOK        = 0
 	exitDrift     = 1
@@ -123,6 +123,7 @@ func parseReadList(path string) (map[string]bool, error) {
 	reads := make(map[string]bool)
 	scanner := bufio.NewScanner(f)
 	lineNum := 0
+	var prev string
 	for scanner.Scan() {
 		lineNum++
 		line := strings.TrimSpace(scanner.Text())
@@ -135,6 +136,10 @@ func parseReadList(path string) (map[string]bool, error) {
 		if reads[line] {
 			return nil, fmt.Errorf("%s:%d: duplicate method %q in read list", path, lineNum, line)
 		}
+		if prev != "" && line < prev {
+			return nil, fmt.Errorf("%s:%d: %q is out of sorted order (after %q)", path, lineNum, line, prev)
+		}
+		prev = line
 		reads[line] = true
 	}
 	if err := scanner.Err(); err != nil {
@@ -145,7 +150,7 @@ func parseReadList(path string) (map[string]bool, error) {
 
 func loadInterface(pkgPath, ifaceName, dir string) (*types.Interface, error) {
 	pcfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedTypes | packages.NeedImports | packages.NeedSyntax,
+		Mode: packages.NeedName | packages.NeedTypes | packages.NeedImports,
 		Dir:  dir,
 	}
 	pkgs, err := packages.Load(pcfg, pkgPath)

@@ -155,6 +155,7 @@ func TestReadOnlyStore_WriteMethodsFailClosed(t *testing.T) {
 	for _, forbidden := range []string{
 		"GetProjectForUpdate",
 		"CountActiveSCIMTokens",
+		"GetActiveSecrets",
 		"GetSecretValue",
 		"GetBrokerSecret",
 		"GetJoinToken",
@@ -265,6 +266,53 @@ func (f *countingReadFake) StoreClock(_ context.Context) (time.Time, error) {
 func (f *countingReadFake) Ping(_ context.Context) error {
 	f.calls["Ping"]++
 	return nil
+}
+
+func (f *countingReadFake) GetSecret(_ context.Context, key, scope, scopeID string) (*store.Secret, error) {
+	f.calls["GetSecret"]++
+	return &store.Secret{
+		ID:         "sec-1",
+		Key:        key,
+		Scope:      scope,
+		ScopeID:    scopeID,
+		SecretType: store.SecretTypeEnvironment,
+	}, nil
+}
+
+func (f *countingReadFake) GetActiveSecrets(_ context.Context, _ string) ([]*store.BrokerSecret, error) {
+	f.calls["GetActiveSecrets"]++
+	return []*store.BrokerSecret{{BrokerID: "broker-1"}}, nil
+}
+
+// TestReadOnlyStore_SecretReadsPolicy pins the secret-read policy under dry-run:
+// GetSecret forwards metadata reads required by authz material-association checks
+// under ReadOnlyView, while GetActiveSecrets fails closed with ErrReadOnly.
+func TestReadOnlyStore_SecretReadsPolicy(t *testing.T) {
+	fake := &countingReadFake{calls: make(map[string]int)}
+	ro := NewReadOnlyStore(fake)
+	ctx := context.Background()
+
+	sec, err := ro.GetSecret(ctx, "API_KEY", store.ScopeProject, "proj-1")
+	if err != nil {
+		t.Fatalf("GetSecret returned unexpected error: %v", err)
+	}
+	if sec == nil || sec.ID != "sec-1" || sec.Scope != store.ScopeProject || sec.ScopeID != "proj-1" || sec.SecretType != store.SecretTypeEnvironment {
+		t.Fatalf("GetSecret returned unexpected metadata: %+v", sec)
+	}
+	if fake.calls["GetSecret"] != 1 {
+		t.Fatalf("GetSecret delegated %d times, want 1", fake.calls["GetSecret"])
+	}
+
+	active, err := ro.GetActiveSecrets(ctx, "broker-1")
+	if !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("GetActiveSecrets error = %v, want ErrReadOnly", err)
+	}
+	if active != nil {
+		t.Fatalf("GetActiveSecrets result = %v, want nil", active)
+	}
+	if fake.calls["GetActiveSecrets"] != 0 {
+		t.Fatalf("GetActiveSecrets delegated %d times, want 0", fake.calls["GetActiveSecrets"])
+	}
 }
 
 func TestReadOnlyStore_ReadsForwardOnce(t *testing.T) {
