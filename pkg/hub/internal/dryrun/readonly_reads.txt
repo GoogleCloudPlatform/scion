@@ -103,6 +103,7 @@ GetEffectiveGroupsForUsers
 GetEncryptionMigration
 GetEncryptionPolicy
 GetEntitlementBinding
+# GetEnvVar: metadata read required by authz under ReadOnlyView in materialAssociationRecord (authz_material_association.go).
 GetEnvVar
 GetExternalIdentitiesByUserID
 GetExternalIdentity
@@ -227,6 +228,10 @@ GetUsageHourlyCoverageStart
 GetUsageRetentionState
 GetUsageScopeCoverage
 GetUser
+# GetUserAccessToken: metadata read required by authz under ReadOnlyView:
+# uatSourceEffectCeiling (authz_effect_ceiling.go) resolves the token record for
+# the effect ceiling; hash-bearing siblings GetUserAccessTokenByHash and
+# ListUserAccessTokens have no dry-run caller and are refused.
 GetUserAccessToken
 GetUserByEmail
 GetUserBySCIMExternalID
@@ -304,6 +309,7 @@ ListDueSchedules
 ListEmailDomains
 ListEntitlementBindings
 ListEntitlementBindingsForSubject
+# ListEnvVars: metadata read required by authz under ReadOnlyView in OwnerUnsharedRowNames (authz_delivery_census.go).
 ListEnvVars
 ListExpiredCommandRuns
 ListExpiredIdleSuspendClaims
@@ -359,6 +365,7 @@ ListPendingSecretsByOwner
 ListPinnedHashes
 ListPricingAliases
 ListPricingOverrides
+# ListProgenyEnvVars: metadata read required by authz under ReadOnlyView in Sources (authz_relationship_rules.go).
 ListProgenyEnvVars
 ListProgenySecrets
 ListProgenySkillInjections
