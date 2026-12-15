@@ -173,9 +173,10 @@ func (s *Server) artifactsHandler() http.Handler {
 		return isSameProjectMentionTarget(ctx, s, projectID, kind, ref)
 	})
 	htmlCoord := artifacthtml.NewCoordinator(artifacthtml.NoticeDeps{
-		ArtifactStore:  s.ArtifactStore,
-		FeatureEnabled: func() bool { return s.experimentEnabled(experiments.ArtifactsHTMLReviews) },
-		ActorLabel:     s.reviewerLabel,
+		ArtifactStore:    s.ArtifactStore,
+		FeatureEnabled:   func() bool { return s.experimentEnabled(experiments.ArtifactsHTMLReviews) },
+		CanRecipientRead: svc.PrincipalCanRead,
+		ActorLabel:       s.reviewerLabel,
 		DeliverUserNotice: func(ctx context.Context, p artifacthtml.OwnerNoticePayload) error {
 			return deliverHTMLOwnerUserNotice(ctx, s, p)
 		},

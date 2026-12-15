@@ -56,6 +56,7 @@ type OwnerNoticePayload struct {
 type NoticeDeps struct {
 	ArtifactStore      func() artifacts.Store
 	FeatureEnabled     func() bool
+	CanRecipientRead   func(ctx context.Context, artifactID, recipientKind, recipientRef string) (bool, error)
 	ActorLabel         func(ctx context.Context, kind, ref string) string
 	DeliverUserNotice  func(ctx context.Context, p OwnerNoticePayload) error
 	DeliverAgentNotice func(ctx context.Context, p OwnerNoticePayload) error
@@ -125,6 +126,23 @@ func (c *Coordinator) deliverOne(ctx context.Context, st artifacts.Store, n arti
 		next := now.Add(time.Minute)
 		_ = st.CompleteHTMLNotice(ctx, n.DeliveryID, n.LeaseToken, artifacts.HTMLNoticeStatePending, &next)
 		return
+	}
+	// SEC-4: Recheck artifact activity and recipient read authority without admin bypass.
+	if art, err := st.GetArtifact(ctx, n.ArtifactID); err != nil || art == nil || art.DeletedAt != nil {
+		_ = st.CompleteHTMLNotice(ctx, n.DeliveryID, n.LeaseToken, artifacts.HTMLNoticeStateSuppressed, nil)
+		return
+	}
+	if c.deps.CanRecipientRead != nil {
+		canRead, err := c.deps.CanRecipientRead(ctx, n.ArtifactID, n.RecipientKind, n.RecipientRef)
+		if err != nil {
+			next := now.Add(15 * time.Second)
+			_ = st.CompleteHTMLNotice(ctx, n.DeliveryID, n.LeaseToken, artifacts.HTMLNoticeStatePending, &next)
+			return
+		}
+		if !canRead {
+			_ = st.CompleteHTMLNotice(ctx, n.DeliveryID, n.LeaseToken, artifacts.HTMLNoticeStateSuppressed, nil)
+			return
+		}
 	}
 
 	actorLabel := ""

@@ -3748,6 +3748,7 @@ func isCompressBypassPath(path string) bool {
 	}
 	for _, suffix := range []string{
 		"/stream",
+		"/html-discussion/changes",
 		"/token/refresh",
 		"/refresh-token",
 		"/jira-token",

@@ -32,7 +32,8 @@
       "assets/markdown-",
       "assets/artifacts-",
       "assets/artifact-publish-dialog-",
-      "assets/dialog-keyboard-"
+      "assets/dialog-keyboard-",
+      "assets/review-note-dialog-"
     ]
   },
   "$comment-requiredStrings": "Marker strings of the review editor's safety and input modules (ptone/scion#5914), each a literal that occurs in exactly one source file, its module (artifact-review/bundle-markers.test.ts checks this): safe-render.ts's schema renderers (the Symbol that tags every renderer it replaces, raw HTML's included), its image placeholder and its link renderer; the paste plugin; the suggest-mode policy; the tracking plugin. The build drops plugin code nothing uses, so this proves these modules are in the production chunks, which the unit tests (run on the source) cannot.",
@@ -93,6 +94,10 @@
         {
           "path": "src/components/artifact-review/review-editor-loader.ts",
           "reason": "The lazy loader itself (a single-flight import of the editor chunk, no editor code); the artifact page must reach it statically."
+        },
+        {
+          "path": "src/components/artifact-review/html-review-loader.ts",
+          "reason": "The lazy loader for the HTML review panel and bridge (no Milkdown or editor code); the artifact page must reach it statically."
         }
       ]
     },

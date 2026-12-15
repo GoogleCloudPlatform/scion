@@ -25,6 +25,8 @@ import (
 	"unicode/utf8"
 
 	xhtml "golang.org/x/net/html"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/util/plaintext"
 )
 
 const (
@@ -215,6 +217,10 @@ func validateHTMLIndex(ctx context.Context, b backend, rawBytes []byte, htmlFile
 		if !validHTMLTargetLabel(t.Label) {
 			continue
 		}
+		t.Label = plaintext.Clean(t.Label, MaxHTMLReviewLabelRunes)
+		if t.Label == "" {
+			continue
+		}
 		f, ok := htmlFiles[t.File]
 		if !ok {
 			continue
@@ -238,18 +244,20 @@ func validateHTMLIndex(ctx context.Context, b backend, rawBytes []byte, htmlFile
 	tagFileCounts := make(map[string]map[string]int)
 	var totalRead int64
 	for path, f := range filesToParse {
-		if f.Size <= 0 || f.Size > maxHTMLReviewParseFileBytes {
+		if f.Size <= 0 {
 			continue
 		}
-		if totalRead+f.Size > maxHTMLReviewParseTotalBytes {
-			continue
+		if f.Size > maxHTMLReviewParseFileBytes || totalRead+f.Size > maxHTMLReviewParseTotalBytes {
+			// SEC-5: on per-file or per-version byte-budget overflow, discard
+			// partial results and fall back to page-level review (cached by versionID).
+			return emptyHTMLIndex(), nil
 		}
 		data, err := readBoundedBlob(ctx, b, f.SHA256, maxHTMLReviewParseFileBytes)
 		if err != nil {
 			return nil, err
 		}
-		if int64(len(data)) > maxHTMLReviewParseFileBytes {
-			continue
+		if int64(len(data)) > maxHTMLReviewParseFileBytes || totalRead+int64(len(data)) > maxHTMLReviewParseTotalBytes {
+			return emptyHTMLIndex(), nil
 		}
 		totalRead += int64(len(data))
 		counts := scanHTMLReviewIDs(data)

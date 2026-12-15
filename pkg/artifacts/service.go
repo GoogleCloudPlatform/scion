@@ -727,7 +727,56 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleMentionsCheck(w, r, id)
-	case len(segs) >= 2 && segs[1] == htmlDiscussionSegment:
+	case len(segs) == 2 && segs[1] == htmlDiscussionSegment:
+		if !isRead(r.Method) {
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, nil)
+	case len(segs) == 3 && segs[1] == htmlDiscussionSegment && segs[2] == "comments":
+		if !isRead(r.Method) {
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 3 && segs[1] == htmlDiscussionSegment && segs[2] == "changes":
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w, http.MethodGet)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 3 && segs[1] == htmlDiscussionSegment && segs[2] == "pending":
+		switch {
+		case isRead(r.Method):
+			s.handleHTMLDiscussion(w, r, id, segs[2:])
+		case r.Method == http.MethodPost:
+			s.handleHTMLDiscussion(w, r, id, segs[2:])
+		default:
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPost)
+		}
+	case len(segs) == 4 && segs[1] == htmlDiscussionSegment && segs[2] == "pending" && segs[3] == "discard":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 4 && segs[1] == htmlDiscussionSegment && segs[2] == "pending":
+		if r.Method != http.MethodPut && r.Method != http.MethodDelete {
+			writeMethodNotAllowed(w, http.MethodPut, http.MethodDelete)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 3 && segs[1] == htmlDiscussionSegment && segs[2] == "submit":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 4 && segs[1] == htmlDiscussionSegment && segs[2] == "threads":
+		if !isRead(r.Method) {
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+			return
+		}
 		s.handleHTMLDiscussion(w, r, id, segs[2:])
 	case len(segs) == 2 && segs[1] == "versions":
 		switch {

@@ -146,6 +146,10 @@ func (s *Service) handleMentionsCheck(w http.ResponseWriter, r *http.Request, id
 	if !ok {
 		return
 	}
+	if !s.featureEnabled(ctx, FeatureReviewMentions) && len(req.Handles) > 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "raw mention handles require Markdown review mentions; use typed principals for HTML reviews")
+		return
+	}
 
 	authority, err := s.adminAuthorityWith(ctx, a, func() ([]Grant, error) {
 		return b.store.ListGrants(ctx, a.ID)

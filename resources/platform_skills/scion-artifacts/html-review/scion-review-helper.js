@@ -269,7 +269,7 @@
     if (!msg || typeof msg !== "object" || msg.type !== PROTOCOL + ":bootstrap") {
       return;
     }
-    if (!e.ports || !e.ports[0] || typeof msg.mountId !== "string" || !msg.mountId) {
+    if (!e.ports || e.ports.length !== 1 || typeof msg.mountId !== "string" || !msg.mountId) {
       return;
     }
     teardownPort();

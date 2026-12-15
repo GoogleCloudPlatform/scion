@@ -382,6 +382,15 @@ func TestHTMLDiscussionFourFlagCombinations(t *testing.T) {
 				}
 			}
 
+			// SEC-1: In html-only mode, raw handles must be rejected with 400.
+			if tc.htmlOn && !tc.mentionsOn {
+				hrec := f.do(&agentA, http.MethodPost, "/api/v1/artifacts/"+artID+"/mentions/check",
+					[]byte(`{"handles":["alice"]}`), map[string]string{"Content-Type": "application/json"})
+				if hrec.Code != http.StatusBadRequest {
+					t.Fatalf("html-only raw handles status = %d, want 400 (body: %s)", hrec.Code, hrec.Body.String())
+				}
+			}
+
 			// 2. Check GET /html-discussion.
 			rec2 := f.do(&agentA, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion", nil, nil)
 			if rec2.Code != tc.wantHTMLDiscussion {
@@ -440,11 +449,11 @@ func TestHTMLDiscussionPhase1GuardsAndAuth(t *testing.T) {
 		t.Fatalf("multi-item submit status = %d, want 400 (body: %s)", multiRec.Code, multiRec.Body.String())
 	}
 
-	// Tag association rejected in Phase 1.
+	// Tag association is not mounted in Phase 1 (404).
 	tagRec := f.do(&agentA, http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+uuid.NewString()+"/tag",
 		[]byte(`{}`), map[string]string{"Content-Type": "application/json"})
-	if tagRec.Code != http.StatusBadRequest {
-		t.Fatalf("tag association status = %d, want 400", tagRec.Code)
+	if tagRec.Code != http.StatusNotFound {
+		t.Fatalf("tag association status = %d, want 404", tagRec.Code)
 	}
 }
 

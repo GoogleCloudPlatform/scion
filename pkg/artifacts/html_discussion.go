@@ -31,6 +31,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/util/plaintext"
 )
 
 const (
@@ -60,6 +62,7 @@ type HTMLDiscussionCommitEvent struct {
 // GET /api/v1/artifacts/{id}/html-discussion/changes?after=R.
 type HTMLChangesStreamRequest struct {
 	Artifact      *Artifact
+	PrincipalKey  string
 	AfterRevision int64
 	InitialRev    int64
 	InitialSeq    int
@@ -345,9 +348,33 @@ func (s *Service) resolveReadyHTMLVersion(w http.ResponseWriter, r *http.Request
 	return v, files, true
 }
 
+func (s *Service) readableHTMLArtifact(w http.ResponseWriter, r *http.Request, id string) (backend, *Artifact, bool) {
+	b, a, ok := s.readableArtifact(w, r, id)
+	if !ok {
+		return b, nil, false
+	}
+	if a.ScopeKind != ScopeKindProject || a.ScopeRef == "" {
+		writeNotFound(w)
+		return b, nil, false
+	}
+	return b, a, true
+}
+
+func (s *Service) writableHTMLArtifact(w http.ResponseWriter, r *http.Request, id string) (backend, *Artifact, writeAccess, bool) {
+	b, a, access, ok := s.writableArtifact(w, r, id)
+	if !ok {
+		return b, nil, accessNone, false
+	}
+	if a.ScopeKind != ScopeKindProject || a.ScopeRef == "" {
+		writeNotFound(w)
+		return b, nil, accessNone, false
+	}
+	return b, a, access, true
+}
+
 func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
-	b, a, ok := s.readableArtifact(w, r, id)
+	b, a, ok := s.readableHTMLArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -488,7 +515,7 @@ func (s *Service) handleGetHTMLThread(w http.ResponseWriter, r *http.Request, id
 		writeNotFound(w)
 		return
 	}
-	b, a, ok := s.readableArtifact(w, r, id)
+	b, a, ok := s.readableHTMLArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -568,7 +595,7 @@ func (s *Service) handleGetHTMLThread(w http.ResponseWriter, r *http.Request, id
 
 func (s *Service) handleGetHTMLCommentsByIDs(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
-	b, a, ok := s.readableArtifact(w, r, id)
+	b, a, ok := s.readableHTMLArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -645,7 +672,7 @@ func (s *Service) handleGetHTMLCommentsByIDs(w http.ResponseWriter, r *http.Requ
 
 func (s *Service) handleListHTMLPending(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
-	b, a, access, ok := s.writableArtifact(w, r, id)
+	b, a, access, ok := s.writableHTMLArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -692,7 +719,7 @@ type createHTMLPendingRequest struct {
 
 func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
-	b, a, access, ok := s.writableArtifact(w, r, id)
+	b, a, access, ok := s.writableHTMLArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -701,7 +728,7 @@ func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request
 		return
 	}
 	kind, ref, _, _ := s.host.Principal(ctx)
-	if !s.chargePrincipal(w, LimitHTMLDiscussionWrite, kind, ref) {
+	if !s.chargePrincipal(w, LimitHTMLDiscussionPending, kind, ref) {
 		return
 	}
 
@@ -760,16 +787,16 @@ func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusBadRequest, "unknown_target", "anchor tag and file do not match a validated target in this version")
 			return
 		}
-		excerpt := strings.TrimSpace(req.Anchor.Excerpt)
-		if !utf8.ValidString(excerpt) || strings.ContainsRune(excerpt, 0) || utf8.RuneCountInString(excerpt) > maxHTMLAnchorExcerptRunes {
+		if !utf8.ValidString(req.Anchor.Excerpt) || strings.ContainsRune(req.Anchor.Excerpt, 0) || utf8.RuneCountInString(req.Anchor.Excerpt) > maxHTMLAnchorExcerptRunes {
 			writeError(w, http.StatusBadRequest, "invalid_anchor", "anchor excerpt is invalid or too long")
 			return
 		}
+		excerpt := plaintext.Clean(req.Anchor.Excerpt, maxHTMLAnchorExcerptRunes)
 		clean := HTMLAnchor{
 			Kind:    "element",
 			File:    target.File,
 			Tag:     target.Tag,
-			Label:   target.Label,
+			Label:   plaintext.Clean(target.Label, MaxHTMLReviewLabelRunes),
 			Excerpt: excerpt,
 		}
 		initAnchor = clean
@@ -823,7 +850,7 @@ func (s *Service) handleUpdateHTMLPending(w http.ResponseWriter, r *http.Request
 		writeNotFound(w)
 		return
 	}
-	b, a, access, ok := s.writableArtifact(w, r, id)
+	b, a, access, ok := s.writableHTMLArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -832,7 +859,7 @@ func (s *Service) handleUpdateHTMLPending(w http.ResponseWriter, r *http.Request
 		return
 	}
 	kind, ref, _, _ := s.host.Principal(ctx)
-	if !s.chargePrincipal(w, LimitHTMLDiscussionWrite, kind, ref) {
+	if !s.chargePrincipal(w, LimitHTMLDiscussionPending, kind, ref) {
 		return
 	}
 
@@ -872,7 +899,7 @@ func (s *Service) handleDeleteHTMLPending(w http.ResponseWriter, r *http.Request
 		writeNotFound(w)
 		return
 	}
-	b, a, access, ok := s.writableArtifact(w, r, id)
+	b, a, access, ok := s.writableHTMLArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -881,7 +908,7 @@ func (s *Service) handleDeleteHTMLPending(w http.ResponseWriter, r *http.Request
 		return
 	}
 	kind, ref, _, _ := s.host.Principal(ctx)
-	if !s.chargePrincipal(w, LimitHTMLDiscussionWrite, kind, ref) {
+	if !s.chargePrincipal(w, LimitHTMLDiscussionPending, kind, ref) {
 		return
 	}
 
@@ -922,7 +949,7 @@ func (s *Service) handleDeleteHTMLPending(w http.ResponseWriter, r *http.Request
 
 func (s *Service) handleDiscardHTMLPending(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
-	b, a, access, ok := s.writableArtifact(w, r, id)
+	b, a, access, ok := s.writableHTMLArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -931,7 +958,7 @@ func (s *Service) handleDiscardHTMLPending(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	kind, ref, _, _ := s.host.Principal(ctx)
-	if !s.chargePrincipal(w, LimitHTMLDiscussionWrite, kind, ref) {
+	if !s.chargePrincipal(w, LimitHTMLDiscussionPending, kind, ref) {
 		return
 	}
 
@@ -972,7 +999,7 @@ type submitHTMLDiscussionRequest struct {
 
 func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
-	b, a, access, ok := s.writableArtifact(w, r, id)
+	b, a, access, ok := s.writableHTMLArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -981,7 +1008,7 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	kind, ref, _, _ := s.host.Principal(ctx)
-	if !s.chargePrincipal(w, LimitHTMLDiscussionWrite, kind, ref) {
+	if !s.chargePrincipal(w, LimitHTMLDiscussionSubmit, kind, ref) {
 		return
 	}
 
@@ -1071,7 +1098,7 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 
 func (s *Service) handleHTMLChanges(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
-	b, a, ok := s.readableArtifact(w, r, id)
+	b, a, ok := s.readableHTMLArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -1129,8 +1156,10 @@ func (s *Service) handleHTMLChanges(w http.ResponseWriter, r *http.Request, id s
 		return curBackend.store.GetHTMLDiscussionRevision(rctx, a.ID)
 	}
 
+	pKind, pRef, _, _ := s.host.Principal(ctx)
 	handler(w, r, HTMLChangesStreamRequest{
 		Artifact:      a,
+		PrincipalKey:  PrincipalRef(pKind, pRef),
 		AfterRevision: afterRev,
 		InitialRev:    rev,
 		InitialSeq:    currentSeq,

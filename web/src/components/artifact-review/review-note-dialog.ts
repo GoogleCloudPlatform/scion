@@ -41,6 +41,20 @@ function loadMentionAutocomplete(): Promise<unknown> {
   return mentionAutocompletePromise;
 }
 
+export interface HTMLNoteRequest {
+  title: string;
+  targetBadge?: string | undefined;
+  context?: string | undefined;
+  quote?: string | undefined;
+  note: string;
+  editing?: boolean | undefined;
+}
+
+export interface HTMLNoteResult {
+  body: string;
+  mentions: Array<{ kind: 'agent' | 'user'; ref: string; slug: string }>;
+}
+
 @customElement('scion-review-note-dialog')
 export class ScionReviewNoteDialog extends LitElement {
   private readonly dialogKeyboard = new DialogKeyboardController(this);
@@ -53,14 +67,17 @@ export class ScionReviewNoteDialog extends LitElement {
   @property({ attribute: false }) members: MentionMember[] = [];
 
   @state() private req: NoteRequest | null = null;
+  @state() private htmlReq: HTMLNoteRequest | null = null;
   @state() private open = false;
   @state() private value = '';
   @state() private mentionAutocompleteReady = false;
+  private acceptedMentions: Array<{ kind: 'agent' | 'user'; ref: string; slug: string }> = [];
 
   @query('textarea') private textarea?: HTMLTextAreaElement;
   @query('scion-mention-autocomplete') private autocomplete?: ScionMentionAutocomplete;
 
   private resolve: ((note: string | null) => void) | null = null;
+  private resolveHTML: ((result: HTMLNoteResult | null) => void) | null = null;
 
   static override styles = [
     keyboardSafeDialogStyles,
@@ -173,6 +190,8 @@ export class ScionReviewNoteDialog extends LitElement {
       this.ensureMentionAutocomplete();
     }
     this.finish(null);
+    this.htmlReq = null;
+    this.acceptedMentions = [];
     this.req = req;
     this.value = req.note;
     this.open = true;
@@ -181,13 +200,39 @@ export class ScionReviewNoteDialog extends LitElement {
     });
   }
 
+  /** Opens the dialog for an HTML pending item with target context. */
+  askHTML(req: HTMLNoteRequest): Promise<HTMLNoteResult | null> {
+    if (this.mentionsEnabled) {
+      this.ensureMentionAutocomplete();
+    }
+    this.finish(null);
+    this.req = null;
+    this.htmlReq = req;
+    this.acceptedMentions = [];
+    this.value = req.note;
+    this.open = true;
+    return new Promise((resolve) => {
+      this.resolveHTML = resolve;
+    });
+  }
+
   private finish(note: string | null): void {
     this.autocomplete?.dismiss?.();
     const r = this.resolve;
+    const rHTML = this.resolveHTML;
     this.resolve = null;
+    this.resolveHTML = null;
     this.open = false;
     this.dialogKeyboard.stop();
     r?.(note);
+    if (rHTML) {
+      if (note === null) {
+        rHTML(null);
+      } else {
+        const surviving = this.acceptedMentions.filter((m) => note.includes(`@${m.slug}`));
+        rHTML({ body: note, mentions: surviving });
+      }
+    }
   }
 
   private onKeydown(e: KeyboardEvent): void {
@@ -232,7 +277,10 @@ export class ScionReviewNoteDialog extends LitElement {
   private onMentionAccept = (e: CustomEvent<MentionAcceptDetail>): void => {
     const ta = this.textarea;
     if (!ta) return;
-    const { slug, triggerStart } = e.detail;
+    const { slug, triggerStart, principal } = e.detail;
+    if (principal) {
+      this.acceptedMentions.push({ kind: principal.kind, ref: principal.ref, slug });
+    }
     const cursorPos = ta.selectionStart ?? this.value.length;
     const before = this.value.slice(0, triggerStart);
     const after = this.value.slice(cursorPos);
@@ -288,8 +336,11 @@ export class ScionReviewNoteDialog extends LitElement {
 
   override render(): TemplateResult {
     const req = this.req;
-    const editing = !!req && req.number > 0;
-    const label = editing ? `Edit comment ${req.number}` : 'Add comment';
+    const hreq = this.htmlReq;
+    const editing = hreq ? Boolean(hreq.editing) : !!req && req.number > 0;
+    const label = hreq ? hreq.title : editing ? `Edit comment ${req!.number}` : 'Add comment';
+    const quote = hreq ? hreq.quote : req?.quote;
+    const context = hreq ? hreq.context : req?.context;
     return html`<sl-dialog
       label=${label}
       ?open=${this.open}
@@ -298,10 +349,13 @@ export class ScionReviewNoteDialog extends LitElement {
       @sl-after-show=${this.onAfterShow}
       @sl-request-close=${this.onRequestClose}
     >
-      ${req?.quote
-        ? html`<div class="quote">${req.quote}</div>`
-        : req?.context
-          ? html`<div class="context">${req.context}</div>`
+      ${hreq?.targetBadge
+        ? html`<div class="context"><strong>${hreq.targetBadge}</strong></div>`
+        : nothing}
+      ${quote
+        ? html`<div class="quote">${quote}</div>`
+        : context
+          ? html`<div class="context">${context}</div>`
           : nothing}
       <textarea
         aria-label="Note"

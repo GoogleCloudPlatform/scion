@@ -36,26 +36,37 @@ const (
 	// DefaultReauthInterval is how often an idle SSE watcher rechecks read
 	// authorization and experiment enablement.
 	DefaultReauthInterval = 15 * time.Second
+
+	// DefaultMaxConnectionAge caps a single SSE stream's lifetime (SEC-3).
+	DefaultMaxConnectionAge = 30 * time.Minute
+
+	// MaxStreamsPerPrincipal caps concurrent GET /html-discussion/changes SSE
+	// streams per authenticated principal per Hub replica (SEC-3).
+	MaxStreamsPerPrincipal = 6
 )
 
 // Coordinator coalesces per-artifact live SSE watchers and dispatches owner
 // notices after HTML discussion commits.
 type Coordinator struct {
-	deps           NoticeDeps
-	pollInterval   time.Duration
-	reauthInterval time.Duration
+	deps             NoticeDeps
+	pollInterval     time.Duration
+	reauthInterval   time.Duration
+	maxConnectionAge time.Duration
 
-	mu       sync.Mutex
-	watchers map[string]map[chan struct{}]struct{}
+	mu               sync.Mutex
+	watchers         map[string]map[chan struct{}]struct{}
+	principalStreams map[string]int
 }
 
 // NewCoordinator constructs a Coordinator with default intervals.
 func NewCoordinator(deps NoticeDeps) *Coordinator {
 	return &Coordinator{
-		deps:           deps,
-		pollInterval:   DefaultPollInterval,
-		reauthInterval: DefaultReauthInterval,
-		watchers:       make(map[string]map[chan struct{}]struct{}),
+		deps:             deps,
+		pollInterval:     DefaultPollInterval,
+		reauthInterval:   DefaultReauthInterval,
+		maxConnectionAge: DefaultMaxConnectionAge,
+		watchers:         make(map[string]map[chan struct{}]struct{}),
+		principalStreams: make(map[string]int),
 	}
 }
 
@@ -123,6 +134,32 @@ type sseChangePayload struct {
 	CurrentSeq int   `json:"currentSeq"`
 }
 
+func (c *Coordinator) acquireStreamSlot(principalKey string) bool {
+	if principalKey == "" {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.principalStreams[principalKey] >= MaxStreamsPerPrincipal {
+		return false
+	}
+	c.principalStreams[principalKey]++
+	return true
+}
+
+func (c *Coordinator) releaseStreamSlot(principalKey string) {
+	if principalKey == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.principalStreams[principalKey] <= 1 {
+		delete(c.principalStreams, principalKey)
+	} else {
+		c.principalStreams[principalKey]--
+	}
+}
+
 // ServeChanges implements GET /api/v1/artifacts/{id}/html-discussion/changes?after=R.
 func (c *Coordinator) ServeChanges(w http.ResponseWriter, r *http.Request, req artifacts.HTMLChangesStreamRequest) {
 	flusher, ok := w.(http.Flusher)
@@ -130,12 +167,20 @@ func (c *Coordinator) ServeChanges(w http.ResponseWriter, r *http.Request, req a
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
 		return
 	}
+	if !c.acquireStreamSlot(req.PrincipalKey) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":"rate_limited","message":"too many concurrent HTML discussion streams"}}`))
+		return
+	}
+	defer c.releaseStreamSlot(req.PrincipalKey)
 
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
 
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache, no-store")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
@@ -180,12 +225,15 @@ func (c *Coordinator) ServeChanges(w http.ResponseWriter, r *http.Request, req a
 	c.mu.Lock()
 	pollDur := c.pollInterval
 	reauthDur := c.reauthInterval
+	maxAge := c.maxConnectionAge
 	c.mu.Unlock()
 
 	pollTicker := time.NewTicker(pollDur)
 	defer pollTicker.Stop()
 	reauthTicker := time.NewTicker(reauthDur)
 	defer reauthTicker.Stop()
+	ageTimer := time.NewTimer(maxAge)
+	defer ageTimer.Stop()
 
 	checkAndEmit := func() bool {
 		allowed, err := req.Reauthorize(ctx)
@@ -231,6 +279,8 @@ func (c *Coordinator) ServeChanges(w http.ResponseWriter, r *http.Request, req a
 			if !checkAndEmit() {
 				return
 			}
+		case <-ageTimer.C:
+			return
 		case <-reauthTicker.C:
 			allowed, err := req.Reauthorize(ctx)
 			if err != nil || !allowed {
