@@ -63,7 +63,6 @@ import {
 import { ACCOUNT_TEARDOWN_EVENT } from '../../utils/auth.js';
 import {
   ARTIFACT_MANAGE_ACCESS_FLAG,
-  ARTIFACT_REVIEW_EDITOR_FLAG,
   ARTIFACTS_OPEN_REVIEW_CHECK_FLAG,
   ARTIFACTS_REVIEW_DRAFTS_FLAG,
   ARTIFACTS_REVIEW_MENTIONS_FLAG,
@@ -389,12 +388,6 @@ export function describeMarks(c: CriticCounts): string {
 /** Viewports at least this wide show comment notes in a margin. */
 export const WIDE_NOTES_QUERY = '(min-width: 1100px)';
 
-/**
- * Viewports at least this wide show comment notes in a margin in Review
- * mode, where the preview takes half the page.
- */
-export const WIDE_REVIEW_NOTES_QUERY = '(min-width: 1400px)';
-
 /** Where the graphical review page remembers the chosen view. */
 export const REVIEW_VIEW_KEY = 'scion:artifact-review-view';
 
@@ -710,12 +703,6 @@ export class ScionPageArtifactDetail extends LitElement {
   /** The version a failed Edit publish left pending; the next attempt resumes it. */
   private editPending: PendingPublish | null = null;
   @state() private reviewing = false;
-  /**
-   * Whether the current review opened in the graphical review page. Set
-   * when the review starts, so the page keeps its layout (and Save keeps
-   * taking the editor's text) even if the experiment changes mid-review.
-   */
-  @state() private reviewGraphical = false;
   @state() private reviewText = '';
   @state() private reviewNote = '';
   @state() private reviewBusy = false;
@@ -723,22 +710,14 @@ export class ScionPageArtifactDetail extends LitElement {
   /** How a review's marks are shown in its preview. */
   @state() private criticView: Exclude<CriticView, 'off'> = 'marks';
   private reviewPending: PendingPublish | null = null;
-  /** Review text shown in the live preview, updated after typing pauses. */
-  @state() private reviewPreview = '';
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
   /** Why the last toolbar action did not apply; cleared by the next edit. */
   @state() private reviewHint: string | null = null;
   /** The viewport is wide enough for comment notes in a margin. */
   @state() private wideViewport = false;
-  /** The viewport is wide enough for margin notes in the split Review pane. */
-  @state() private wideReviewViewport = false;
   private wideQuery: MediaQueryList | null = null;
-  private wideReviewQuery: MediaQueryList | null = null;
   private onWideChange = (e: MediaQueryListEvent): void => {
     this.wideViewport = e.matches;
-  };
-  private onWideReviewChange = (e: MediaQueryListEvent): void => {
-    this.wideReviewViewport = e.matches;
   };
   /**
    * The reviewer's text of a review the hub discarded as stale, shown
@@ -760,7 +739,7 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private stickyInset = 0;
   private stickyObserver: ResizeObserver | null = null;
   private stickyObserved: HTMLElement | null = null;
-  /** The view of the graphical review page (experiment web.artifact_review_editor). */
+  /** The active view of the review page (Graphical or Source). */
   @state() private reviewView: ReviewView = 'graphical';
   /** The editor chunk: not requested, loading, loaded, or failed. */
   @state() private editorLoad: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
@@ -1094,36 +1073,6 @@ export class ScionPageArtifactDetail extends LitElement {
         align-items: center;
         gap: 0.5rem;
       }
-      .review-toolbar {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        flex-wrap: wrap;
-        padding: 0.5rem 0;
-      }
-      .review-toolbar .counts {
-        font-size: 0.8125rem;
-        color: var(--sl-color-neutral-600);
-        margin-left: 0.25rem;
-      }
-      .review-toolbar .spacer {
-        flex: 1;
-      }
-      .review-toolbar .label {
-        font-size: 0.8125rem;
-        color: var(--sl-color-neutral-600);
-      }
-      .review-panes {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        gap: 0.75rem;
-        align-items: start;
-      }
-      @media (max-width: 900px) {
-        .review-panes {
-          grid-template-columns: minmax(0, 1fr);
-        }
-      }
       .discarded-review {
         margin-bottom: 0.75rem;
       }
@@ -1134,9 +1083,6 @@ export class ScionPageArtifactDetail extends LitElement {
         font-family: var(--scion-font-mono, monospace);
         font-size: 0.75rem;
         margin: 0 0 0.5rem;
-      }
-      .review-toolbar .hint {
-        color: var(--sl-color-warning-700, #b45309);
       }
       sl-badge.kind-review::part(base) {
         background: var(--scion-review-note-bg, #ede9fe);
@@ -1171,7 +1117,7 @@ export class ScionPageArtifactDetail extends LitElement {
       sl-alert {
         margin-bottom: 0.75rem;
       }
-      /* Graphical review page (experiment web.artifact_review_editor). */
+      /* Graphical review page. */
       sl-badge.reviewing::part(base) {
         background: var(--sl-color-violet-100, #ede9fe);
         color: var(--sl-color-violet-700, #6d28d9);
@@ -1580,9 +1526,6 @@ export class ScionPageArtifactDetail extends LitElement {
       this.wideQuery = window.matchMedia(WIDE_NOTES_QUERY);
       this.wideViewport = this.wideQuery.matches;
       this.wideQuery.addEventListener?.('change', this.onWideChange);
-      this.wideReviewQuery = window.matchMedia(WIDE_REVIEW_NOTES_QUERY);
-      this.wideReviewViewport = this.wideReviewQuery.matches;
-      this.wideReviewQuery.addEventListener?.('change', this.onWideReviewChange);
       this.standaloneQuery = window.matchMedia(STANDALONE_DISPLAY_QUERY);
       this.standaloneQuery.addEventListener?.('change', this.onStandaloneChange);
     }
@@ -1707,7 +1650,7 @@ export class ScionPageArtifactDetail extends LitElement {
       ) {
         this.openStandaloneRaw(version.seq, this.entry);
       }
-      if (gen === this.loadGen && this.graphicalReview && this.canReview && !this.preloaded) {
+      if (gen === this.loadGen && this.canReview && !this.preloaded) {
         this.preloaded = true;
         preloadReviewEditor();
       }
@@ -1905,8 +1848,6 @@ export class ScionPageArtifactDetail extends LitElement {
     this.clearHint();
     this.wideQuery?.removeEventListener?.('change', this.onWideChange);
     this.wideQuery = null;
-    this.wideReviewQuery?.removeEventListener?.('change', this.onWideReviewChange);
-    this.wideReviewQuery = null;
     this.standaloneQuery?.removeEventListener?.('change', this.onStandaloneChange);
     this.standaloneQuery = null;
     this.stickyObserver?.disconnect();
@@ -2517,7 +2458,6 @@ export class ScionPageArtifactDetail extends LitElement {
     this.reviewing = false;
     this.reviewText = '';
     this.reviewNote = '';
-    this.reviewPreview = '';
     this.discardedReview = null;
     this.carriedReview = null;
     this.savedDraft = null;
@@ -2632,7 +2572,6 @@ export class ScionPageArtifactDetail extends LitElement {
   }): void {
     this.disposeDraftController();
     this.reviewText = init.body;
-    this.reviewPreview = this.reviewText;
     this.reviewHint = null;
     this.reviewNotice = null;
     this.reviewNoticeVariant = 'warning';
@@ -2650,10 +2589,8 @@ export class ScionPageArtifactDetail extends LitElement {
     this.reviewError = null;
     this.draftCancelOpen = false;
     this.staleDraft = null;
-    this.criticView = 'marks';
     this.reviewing = true;
     this.reviewBaseSeq = v?.seq ?? null;
-    this.reviewGraphical = this.graphicalReview;
     if (this.reviewDraftsEnabled && v && this.artifactId) {
       this.draftController = new ReviewDraftController({
         artifactId: this.artifactId,
@@ -2685,14 +2622,12 @@ export class ScionPageArtifactDetail extends LitElement {
       });
       this.draftSnapshot = this.draftController.getSnapshot();
     }
-    if (this.reviewGraphical) {
-      this.clearHint();
-      this.reviewView = storedReviewView();
-      this.reviewSize = null;
-      this.largeConfirmed = false;
-      this.releaseChoice();
-      void this.sizeReview(this.reviewText, ++this.reviewRuns);
-    }
+    this.clearHint();
+    this.reviewView = storedReviewView();
+    this.reviewSize = null;
+    this.largeConfirmed = false;
+    this.releaseChoice();
+    void this.sizeReview(this.reviewText, ++this.reviewRuns);
   }
 
   /**
@@ -2809,11 +2744,6 @@ export class ScionPageArtifactDetail extends LitElement {
     } else if (this.reviewSize === 'too-large') {
       this.setReviewSize(bytes > LARGE_REVIEW_BYTES ? 'large' : 'normal', text);
     }
-  }
-
-  /** The graphical review page is on (experiment web.artifact_review_editor). */
-  private get graphicalReview(): boolean {
-    return isFeatureEnabled(ARTIFACT_REVIEW_EDITOR_FLAG);
   }
 
   /** Artifact review @mentions are on (experiment hub.artifacts_review_mentions). */
@@ -2983,8 +2913,7 @@ export class ScionPageArtifactDetail extends LitElement {
 
   private async saveDraftNow(): Promise<void> {
     if (!this.draftController) return;
-    if (this.reviewGraphical && this.reviewView === 'graphical' && !this.takeGraphicalText())
-      return;
+    if (this.reviewView === 'graphical' && !this.takeGraphicalText()) return;
     this.draftController.notifyChange();
     await this.draftController.saveNow();
   }
@@ -2995,8 +2924,7 @@ export class ScionPageArtifactDetail extends LitElement {
     const v = this.data?.version;
     const f = this.entry;
     if (!v || !f) return;
-    if (this.reviewGraphical && this.reviewView === 'graphical' && !this.takeGraphicalText())
-      return;
+    if (this.reviewView === 'graphical' && !this.takeGraphicalText()) return;
     this.reviewBusy = true;
     this.reviewError = null;
     const draftCtrl = this.reviewDraftsEnabled ? this.draftController : null;
@@ -3165,11 +3093,9 @@ export class ScionPageArtifactDetail extends LitElement {
     // A size or confirmation still pending is for the text being
     // discarded: drop it, and keep the graphical editor hidden until the
     // reloaded text is sized.
-    if (this.reviewGraphical) {
-      this.reviewRuns++;
-      this.reviewSize = null;
-      this.releaseChoice();
-    }
+    this.reviewRuns++;
+    this.reviewSize = null;
+    this.releaseChoice();
     await this.load();
     if (!this.reviewing) return;
     // discarded is the buffer of the review just refused. After a second
@@ -3184,16 +3110,13 @@ export class ScionPageArtifactDetail extends LitElement {
       return;
     }
     this.reviewText = lfText(this.text);
-    this.reviewPreview = this.reviewText;
     this.discardedReview = discarded;
     // The review restarted on the current version: the heartbeat follows.
     this.heartbeat?.rebase();
     // The current version may be larger: size it as a new review does.
-    if (this.reviewGraphical) {
-      this.reviewSize = null;
-      this.largeConfirmed = false;
-      void this.sizeReview(this.reviewText, ++this.reviewRuns);
-    }
+    this.reviewSize = null;
+    this.largeConfirmed = false;
+    void this.sizeReview(this.reviewText, ++this.reviewRuns);
   }
 
   /**
@@ -3239,8 +3162,7 @@ export class ScionPageArtifactDetail extends LitElement {
       this.closeReviewMode();
       return;
     }
-    if (this.reviewGraphical && this.reviewView === 'graphical' && !this.takeGraphicalText())
-      return;
+    if (this.reviewView === 'graphical' && !this.takeGraphicalText()) return;
     if (this.draftController.hasUnsavedChanges) {
       this.draftCancelOpen = true;
       return;
@@ -3292,15 +3214,12 @@ export class ScionPageArtifactDetail extends LitElement {
       if (loaded) {
         this.reviewText = loaded.body;
         this.reviewNote = loaded.note;
-        this.reviewPreview = loaded.body;
         this.reviewBaseSeq = loaded.base;
         this.carriedReview = loaded.carried
           ? { base: loaded.carried.base, body: loaded.carried.body, entry: loaded.entry }
           : null;
         this.savedDraft = loaded;
-        if (this.reviewGraphical) {
-          this.refreshReviewSize(loaded.body);
-        }
+        this.refreshReviewSize(loaded.body);
       }
     } catch (err) {
       showToast(
@@ -3315,7 +3234,7 @@ export class ScionPageArtifactDetail extends LitElement {
   private downloadCurrentReview = (): void => {
     const v = this.data?.version;
     if (!v) return;
-    if (this.reviewGraphical && this.reviewView === 'graphical') {
+    if (this.reviewView === 'graphical') {
       const ed = this.graphicalEditor;
       const flushed = ed?.flush();
       if (flushed !== null && flushed !== undefined) this.reviewText = flushed;
@@ -3478,8 +3397,7 @@ export class ScionPageArtifactDetail extends LitElement {
   private async moveCurrentReviewToLatest(): Promise<void> {
     const v = this.data?.version;
     if (!v || this.reviewBusy) return;
-    if (this.reviewGraphical && this.reviewView === 'graphical' && !this.takeGraphicalText())
-      return;
+    if (this.reviewView === 'graphical' && !this.takeGraphicalText()) return;
     const oldBase = v.seq;
     const oldEntry = v.entryPath;
     const draftCtrl = this.draftController;
@@ -3575,7 +3493,7 @@ export class ScionPageArtifactDetail extends LitElement {
     await copyWithToast(this.discardedReview);
   }
 
-  /** Records an edit of the review text; the preview follows after a pause. */
+  /** Records an edit of the review text; size thresholds refresh after a pause. */
   private onReviewInput(text: string): void {
     this.reviewText = text;
     this.reviewHint = null;
@@ -3583,8 +3501,7 @@ export class ScionPageArtifactDetail extends LitElement {
     if (this.previewTimer) clearTimeout(this.previewTimer);
     this.previewTimer = setTimeout(() => {
       this.previewTimer = null;
-      this.reviewPreview = this.reviewText;
-      if (this.reviewGraphical) this.refreshReviewSize(this.reviewText);
+      this.refreshReviewSize(this.reviewText);
     }, REVIEW_PREVIEW_DELAY_MS);
   }
 
@@ -3706,9 +3623,7 @@ export class ScionPageArtifactDetail extends LitElement {
       ${this.editing
         ? this.renderEditor()
         : this.reviewing
-          ? this.reviewGraphical
-            ? this.renderGraphicalReview()
-            : this.renderReview()
+          ? this.renderGraphicalReview()
           : html`${this.renderReviewNotice()}${this.renderReviewerRequestBanner()}${this.renderReviewBanner()}${this.renderReviewRequestsPanel()}${this.renderTabs()}`}
       <scion-artifact-publish-dialog
         .artifactId=${this.artifactId}
@@ -4033,7 +3948,7 @@ export class ScionPageArtifactDetail extends LitElement {
             </sl-badge>`
           : nothing}
         ${a.ownerDeleted ? ownerDeletedBadge(a.ownerKind) : nothing}
-        ${this.reviewing && this.reviewGraphical
+        ${this.reviewing
           ? html`<sl-badge class="reviewing" pill>
               <sl-icon name="chat-text"></sl-icon>&nbsp;Reviewing
             </sl-badge>`
@@ -5237,7 +5152,7 @@ export class ScionPageArtifactDetail extends LitElement {
     const idx = ((index % edits.length) + edits.length) % edits.length;
     this.activeOutOfMarkIndex = idx;
     const edit = edits[idx];
-    if (this.reviewGraphical && this.reviewView === 'graphical') {
+    if (this.reviewView === 'graphical') {
       this.graphicalEditor?.revealOutOfMarkEdit(idx);
     } else {
       this.reviewEditor?.revealRange(edit.sourceFrom, edit.sourceTo, idx);
@@ -5247,8 +5162,7 @@ export class ScionPageArtifactDetail extends LitElement {
   /** Reverts a single out-of-mark edit while preserving all marks and comments. */
   private revertSingleOutOfMarkEdit(edit: OutOfMarkEdit): void {
     const before = this.reviewText;
-    if (this.reviewGraphical && this.reviewView === 'graphical' && !this.takeGraphicalText())
-      return;
+    if (this.reviewView === 'graphical' && !this.takeGraphicalText()) return;
     let target: OutOfMarkEdit | undefined = edit;
     if (this.reviewText !== before) {
       const freshEdits = findOutOfMarkEdits(this.reviewText, this.reviewBaseline);
@@ -5265,8 +5179,7 @@ export class ScionPageArtifactDetail extends LitElement {
           (e) => e.kind === edit.kind && e.expected === edit.expected && e.actual === edit.actual
         );
       if (!target) {
-        this.reviewPreview = this.reviewText;
-        if (this.reviewGraphical) this.refreshReviewSize(this.reviewText);
+        this.refreshReviewSize(this.reviewText);
         this.draftController?.notifyChange();
         if (freshEdits.length === 0) {
           this.activeOutOfMarkIndex = 0;
@@ -5278,8 +5191,7 @@ export class ScionPageArtifactDetail extends LitElement {
     }
     const next = revertOutOfMarkEdit(this.reviewText, target);
     this.reviewText = next;
-    this.reviewPreview = next;
-    if (this.reviewGraphical) this.refreshReviewSize(next);
+    this.refreshReviewSize(next);
     this.draftController?.notifyChange();
     const remaining = findOutOfMarkEdits(next, this.reviewBaseline);
     if (remaining.length === 0) {
@@ -5293,8 +5205,7 @@ export class ScionPageArtifactDetail extends LitElement {
   private revertAllOutOfMark(edits: readonly OutOfMarkEdit[]): void {
     if (edits.length === 0) return;
     const before = this.reviewText;
-    if (this.reviewGraphical && this.reviewView === 'graphical' && !this.takeGraphicalText())
-      return;
+    if (this.reviewView === 'graphical' && !this.takeGraphicalText()) return;
     const freshEdits =
       this.reviewText !== before ? findOutOfMarkEdits(this.reviewText, this.reviewBaseline) : edits;
     const next =
@@ -5302,8 +5213,7 @@ export class ScionPageArtifactDetail extends LitElement {
         ? revertAllOutOfMarkEdits(this.reviewText, freshEdits)
         : this.reviewText;
     this.reviewText = next;
-    this.reviewPreview = next;
-    if (this.reviewGraphical) this.refreshReviewSize(next);
+    this.refreshReviewSize(next);
     this.activeOutOfMarkIndex = 0;
     this.draftController?.notifyChange();
   }
@@ -5365,10 +5275,8 @@ export class ScionPageArtifactDetail extends LitElement {
   }
 
   /**
-   * Review on the graphical review page (experiment
-   * web.artifact_review_editor): one wide editor with a Graphical and
-   * Source toggle. Source is today's code editor and tool buttons; saving
-   * is today's Save review.
+   * Review page: one wide editor with a Graphical and Source toggle.
+   * Source is the CriticMarkup code editor and tool buttons.
    */
   private renderGraphicalReview(): TemplateResult | typeof nothing {
     const v = this.data?.version;
@@ -5609,143 +5517,6 @@ export class ScionPageArtifactDetail extends LitElement {
           </sl-alert>`
         : nothing}
       ${this.renderCarriedReview()} ${this.renderDiscarded()}
-      ${this.renderReviewFooter(marks, marksOnly)}
-    `;
-  }
-
-  private renderReview(): TemplateResult | typeof nothing {
-    const v = this.data?.version;
-    const f = this.entry;
-    if (!v || !f) return nothing;
-    const counts = countCritic(this.reviewText);
-    const marks = counts.suggestions + counts.comments + counts.highlights;
-    const outOfMarkEdits = findOutOfMarkEdits(this.reviewText, this.reviewBaseline);
-    const marksOnly = outOfMarkEdits.length === 0;
-    const activeOomIdx =
-      outOfMarkEdits.length === 0
-        ? -1
-        : Math.max(0, Math.min(this.activeOutOfMarkIndex, outOfMarkEdits.length - 1));
-    const p = countCritic(this.reviewPreview);
-    const previewMarks = p.suggestions + p.comments + p.highlights;
-    const ref = this.data!.artifact.ref;
-    return html`
-      <div class="edit-bar">
-        Reviewing ${f.path}, based on v${v.seq}.
-        ${this.reviewDraftsEnabled ? 'Submit Review' : 'Save review'} publishes a new version as a
-        review; v${v.seq} stays as it is.
-      </div>
-      <div class="review-toolbar">
-        <sl-tooltip content="Comment on the selection">
-          <sl-button size="small" @click=${(): void => this.applyTool('comment')}>
-            <sl-icon slot="prefix" name="chat-text"></sl-icon>
-            Comment
-          </sl-button>
-        </sl-tooltip>
-        <sl-tooltip content="Suggest a replacement for the selection">
-          <sl-button size="small" @click=${(): void => this.applyTool('suggest')}>
-            <sl-icon slot="prefix" name="arrow-left-right"></sl-icon>
-            Suggest
-          </sl-button>
-        </sl-tooltip>
-        <sl-tooltip content="Suggest an insertion after the selection">
-          <sl-button size="small" @click=${(): void => this.applyTool('insert')}>
-            <sl-icon slot="prefix" name="plus-circle"></sl-icon>
-            Insert
-          </sl-button>
-        </sl-tooltip>
-        <sl-tooltip content="Suggest deleting the selection">
-          <sl-button size="small" @click=${(): void => this.applyTool('delete')}>
-            <sl-icon slot="prefix" name="dash-circle"></sl-icon>
-            Delete
-          </sl-button>
-        </sl-tooltip>
-        <span class="counts">
-          ${this.reviewHint
-            ? html`<span class="hint">${this.reviewHint}</span>`
-            : marks === 0
-              ? 'Select text and choose Comment or Suggest.'
-              : html`${counts.suggestions}
-                ${counts.suggestions === 1 ? 'suggestion' : 'suggestions'} · ${counts.comments}
-                ${counts.comments === 1 ? 'comment' : 'comments'}`}
-        </span>
-        <span class="spacer"></span>
-        ${this.renderDraftStatus()}
-        <span class="label">Preview</span>
-        ${this.renderCriticToggle()}
-        <sl-dropdown placement="bottom-end" distance="4">
-          <sl-icon-button
-            slot="trigger"
-            name="question-circle"
-            label="About reviews"
-          ></sl-icon-button>
-          <div class="help-panel">
-            Select text and choose a toolbar action. Marks are
-            <a
-              href="https://github.com/CriticMarkup/CriticMarkup-toolkit"
-              target="_blank"
-              rel="noopener noreferrer"
-              >CriticMarkup</a
-            >: a review may change nothing outside them. The owner reads your review next and
-            publishes the resolved text. An agent reads it with
-            <code>scion artifact get ${ref} --clean</code> (without the marks) or without
-            <code>--clean</code> (with them).
-          </div>
-        </sl-dropdown>
-      </div>
-      ${this.renderOutOfMarkAlert(outOfMarkEdits)}
-      ${this.reviewError
-        ? html`<sl-alert variant="danger" open>
-            <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-            ${this.reviewError}
-            ${this.staleReviewError
-              ? html`<div class="stale-review-actions">
-                  <sl-button
-                    size="small"
-                    variant="primary"
-                    class="move-review-btn"
-                    ?loading=${this.reviewBusy}
-                    @click=${(): void => void this.moveCurrentReviewToLatest()}
-                  >
-                    Move my review to the current version
-                  </sl-button>
-                </div>`
-              : nothing}
-          </sl-alert>`
-        : nothing}
-      ${this.renderCarriedReview()} ${this.renderDiscarded()}
-      <div class="review-panes">
-        <scion-code-editor
-          class="review-editor"
-          .content=${this.reviewText}
-          .language=${getLanguageFromPath(f.path)}
-          .outOfMarkEdits=${outOfMarkEdits}
-          .activeOutOfMarkIndex=${activeOomIdx}
-          @review-select-unmarked=${(e: CustomEvent<{ index: number }>): void => {
-            this.activeOutOfMarkIndex = e.detail.index;
-          }}
-          @review-revert-unmarked=${(
-            e: CustomEvent<{ edit: OutOfMarkEdit; index: number }>
-          ): void => {
-            this.revertSingleOutOfMarkEdit(e.detail.edit);
-          }}
-          @content-changed=${(e: CustomEvent<{ content: string }>): void =>
-            this.onReviewInput(e.detail.content)}
-        ></scion-code-editor>
-        <scion-artifact-markdown-frame
-          .content=${this.reviewPreview}
-          .artifactId=${this.artifactId}
-          .seq=${v.seq}
-          .entryPath=${f.path}
-          .files=${v.files}
-          .critic=${this.criticView}
-          .marginNotes=${this.wideReviewViewport}
-          .noteAuthor=${'You'}
-          .sideNote=${this.criticView === 'marks' && previewMarks === 0
-            ? 'No comments or suggestions yet.'
-            : this.criticSideNote(v.seq)}
-          .sideNoteEmpty=${this.criticView === 'marks'}
-        ></scion-artifact-markdown-frame>
-      </div>
       ${this.renderReviewFooter(marks, marksOnly)}
     `;
   }

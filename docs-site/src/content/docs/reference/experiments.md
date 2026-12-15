@@ -41,7 +41,7 @@ Fresh hubs (ephemeral test hubs, CI, or new deployments) can seed initial experi
 
 ## For agents
 
-An agent can see which experiments are on with `scion whoami --full`, which reads `GET /api/v1/experiments` live (see [`scion whoami`](/scion/reference/cli/#scion-whoami)). That includes server-checked experiments with a web layer such as `web.decisions` (and web-only experiments such as `web.artifact_review_editor`, the graphical review editor for Markdown artifacts, and `web.artifact_manage_access`, the unified Manage access dialog on the artifact page; see [Artifacts](/scion/reference/artifacts/#web-pages)). The environment variable `SCION_HUB_EXPERIMENTS` covers only the experiments dispatched to agents (currently `hub.conduit`, `hub.conduit_deliver`, `hub.exec_schedules` and `hub.command_requests`), fixed when the agent starts; it is not the list of enabled experiments.
+An agent can see which experiments are on with `scion whoami --full`, which reads `GET /api/v1/experiments` live (see [`scion whoami`](/scion/reference/cli/#scion-whoami)). That includes server-checked experiments with a web layer such as `web.decisions` (and web-only experiments such as `web.artifact_manage_access`, the unified Manage access dialog on the artifact page; see [Artifacts](/scion/reference/artifacts/#web-pages)). The environment variable `SCION_HUB_EXPERIMENTS` covers only the experiments dispatched to agents (currently `hub.conduit`, `hub.conduit_deliver`, `hub.exec_schedules` and `hub.command_requests`), fixed when the agent starts; it is not the list of enabled experiments.
 
 ## Server experiments with notes
 

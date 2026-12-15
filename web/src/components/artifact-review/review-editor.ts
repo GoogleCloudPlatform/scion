@@ -15,8 +15,8 @@
  */
 
 /**
- * <scion-review-editor>: the graphical view of a Markdown review
- * (experiment web.artifact_review_editor). It shows the rendered document
+ * <scion-review-editor>: the graphical view of a Markdown review.
+ * It shows the rendered document
  * with its CriticMarkup marks inline; typing, deleting and replacing are
  * recorded as suggestions, and Comment adds a note. The page owns the text
  * and the save: this element reports the text with review-change and

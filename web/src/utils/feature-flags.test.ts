@@ -100,11 +100,7 @@ describe('feature-flags: starred messages flag removed', () => {
 });
 
 describe('feature-flags: batch-1 default-on experiments', () => {
-  const defaultOnBatch = [
-    'hub.user_delete_force_cascade',
-    'web.artifact_manage_access',
-    'web.artifact_review_editor',
-  ] as const;
+  const defaultOnBatch = ['hub.user_delete_force_cascade', 'web.artifact_manage_access'] as const;
 
   for (const name of defaultOnBatch) {
     it(`${name} defaults ON (in DEFAULT_ON_FLAGS) and can be disabled by the server`, () => {
@@ -113,6 +109,25 @@ describe('feature-flags: batch-1 default-on experiments', () => {
       expect(isFeatureEnabled(name)).toBe(false);
     });
   }
+});
+
+describe('feature-flags: artifact_review_editor flag removed', () => {
+  it('does not export ARTIFACT_REVIEW_EDITOR_FLAG', () => {
+    type HasFlag = 'ARTIFACT_REVIEW_EDITOR_FLAG' extends keyof typeof featureFlagExports
+      ? true
+      : false;
+    const hasFlag: HasFlag = false;
+    expect(hasFlag).toBe(false);
+    expect(
+      (featureFlagExports as Record<string, unknown>).ARTIFACT_REVIEW_EDITOR_FLAG
+    ).toBeUndefined();
+  });
+
+  // The one allowed reference to the retired name outside compiledRetired
+  // (see the experiment-removal checklist).
+  it('the retired name resolves OFF by default (not in DEFAULT_ON_FLAGS)', () => {
+    expect(isFeatureEnabled('web.artifact_review_editor')).toBe(false);
+  });
 });
 
 describe('feature-flags: sse_hidden_tab_close flag removed', () => {

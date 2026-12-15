@@ -1275,13 +1275,14 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
       expect.soft(before.canReview, 'canReview').toBe(true);
       expect.soft(before.canPublish, 'canPublish').toBe(false);
       await headerControl(page, 'Review').click();
+      await page.locator(AO.reviewSourceToggle).click();
       const editor = page.locator(AO.reviewEditor);
       await expect(editor).toBeVisible();
       await editor.click();
       await page.keyboard.press('Control+End');
       // insertText: one input, so editor auto-closing does not double braces.
       await page.keyboard.insertText(REVIEW_MARK);
-      await expect(page.locator(AO.reviewCounts), 'one comment mark').toContainText('1 comment');
+      await expect(saveReviewButton(page), 'save review enabled after mark').toBeEnabled();
       const created = page.waitForResponse(
         (q) =>
           q.request().method() === 'POST' &&

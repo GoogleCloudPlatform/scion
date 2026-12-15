@@ -17,9 +17,8 @@
 /**
  * Fixtures of the review editor suite: a project, artifacts published
  * through the hub API as the dev-auth admin, and the experiments the suite
- * needs (web.artifact_review_editor and, for the zip
- * download, hub.artifact_archive), switched on for the suite's throwaway
- * hub only and reset afterwards.
+ * needs (for the zip download, hub.artifact_archive), switched on for the
+ * suite's throwaway hub only and reset afterwards.
  */
 
 import { createHash } from 'node:crypto';
@@ -34,7 +33,7 @@ import type { HubState } from '../harness/hub.js';
 import { solidPng } from '../artifacts-access/render-fixtures.js';
 import { stateFile } from './state.js';
 
-export const EXPERIMENTS = ['web.artifact_review_editor', 'hub.artifact_archive'] as const;
+export const EXPERIMENTS = ['hub.artifact_archive'] as const;
 
 export function hub(): HubState {
   const state = readHubState(stateFile());

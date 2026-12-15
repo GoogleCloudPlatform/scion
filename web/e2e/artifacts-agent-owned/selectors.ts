@@ -51,9 +51,9 @@ export const AO_SELECTORS = {
   ownerGone: `${AA.headerMeta} .owner-gone`,
   /** Review on latest badge in the header (artifact-detail.ts renderHeader). */
   reviewOnLatest: 'scion-page-artifact-detail scion-detail-header sl-badge[variant="warning"]',
-  /** Review editor (artifact-detail.ts renderReview). */
+  /** Review editor (artifact-detail.ts renderGraphicalReview). */
+  reviewSourceToggle: 'scion-page-artifact-detail .view-toggle sl-radio-button[value="source"]',
   reviewEditor: 'scion-page-artifact-detail scion-code-editor.review-editor .cm-content',
-  reviewCounts: 'scion-page-artifact-detail .review-toolbar .counts',
   reviewFooterButton: 'scion-page-artifact-detail .edit-footer sl-button',
   /** Delete confirmation (shared/artifact-delete-dialog.ts). */
   deleteDialog: 'scion-artifact-delete-dialog sl-dialog[open]',

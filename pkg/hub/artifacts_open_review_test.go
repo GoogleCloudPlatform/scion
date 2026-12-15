@@ -195,7 +195,7 @@ func TestArtifactHostFeatureEnabledFailsClosed(t *testing.T) {
 	ctx := context.Background()
 	assert.False(t, h.FeatureEnabled(ctx, "hub.not_registered"), "an unknown name is off")
 	assert.False(t, h.FeatureEnabled(ctx, ""), "an empty name is off")
-	assert.False(t, h.FeatureEnabled(ctx, experiments.ArtifactReviewEditor), "a web-only experiment is off for the hub")
+	assert.False(t, h.FeatureEnabled(ctx, experiments.ArtifactManageAccess), "a web-only experiment is off for the hub")
 	setOpenReviewCheckForTest(t, srv, false)
 	assert.False(t, h.FeatureEnabled(ctx, artifacts.FeatureOpenReviewCheck))
 	setOpenReviewCheckForTest(t, srv, true)
