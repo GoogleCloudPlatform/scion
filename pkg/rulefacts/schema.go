@@ -129,6 +129,12 @@ const (
 
 	// ScopeTriggerChat is the post-persist conversation-trigger scope (a2a-equivalent per ptone Q1).
 	ScopeTriggerChat Scope = "trigger_chat"
+
+	// ScopeTriggerAgent is the agent_lifecycle trigger scope exposing typed
+	// event.agent.* and event.cause.* facts hydrated from hub-derived attributes
+	// (ptone/scion#11882). Kept outside AllScopes/ScopesAll so message-facts
+	// declarations never leak into agent_lifecycle triggers.
+	ScopeTriggerAgent Scope = "trigger_agent"
 )
 
 // AllScopes lists the four canonical contract scopes in deterministic order.
@@ -142,7 +148,7 @@ var AllScopes = []Scope{
 // Valid reports whether s is a recognized scope.
 func (s Scope) Valid() bool {
 	switch s {
-	case ScopePolicyOut, ScopePolicyIn, ScopePolicyA2A, ScopeTriggerChat:
+	case ScopePolicyOut, ScopePolicyIn, ScopePolicyA2A, ScopeTriggerChat, ScopeTriggerAgent:
 		return true
 	default:
 		return false
@@ -160,6 +166,8 @@ func (s Scope) Bit() ScopeSet {
 		return ScopeBitPolicyA2A
 	case ScopeTriggerChat:
 		return ScopeBitTriggerChat
+	case ScopeTriggerAgent:
+		return ScopeBitTriggerAgent
 	default:
 		return 0
 	}
@@ -173,11 +181,12 @@ const (
 	ScopeBitPolicyIn
 	ScopeBitPolicyA2A
 	ScopeBitTriggerChat
+	ScopeBitTriggerAgent
 
 	// ScopesPolicy covers the three directional message-policy scopes.
 	ScopesPolicy = ScopeBitPolicyOut | ScopeBitPolicyIn | ScopeBitPolicyA2A
 
-	// ScopesAll covers all four canonical scopes (policy_out, policy_in, policy_a2a, trigger_chat).
+	// ScopesAll covers all four message-facts scopes (policy_out, policy_in, policy_a2a, trigger_chat).
 	ScopesAll = ScopesPolicy | ScopeBitTriggerChat
 )
 
@@ -194,6 +203,9 @@ func (s ScopeSet) Scopes() []Scope {
 		if s.Has(sc) {
 			out = append(out, sc)
 		}
+	}
+	if s.Has(ScopeTriggerAgent) {
+		out = append(out, ScopeTriggerAgent)
 	}
 	return out
 }
@@ -633,6 +645,25 @@ func buildSchema() Registry {
 		{Path: "delivery.copy", Type: TypeBool(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:delivery", Visible: ScopesAll, Since: 1},
 		{Path: "delivery.cross_project", Type: TypeBool(), Grade: GradeAuthority, IdentityRef: IdentityRefOppositeEnd, Producer: "hub:delivery", Visible: a2aAndTrigger, Since: 1},
 		{Path: "delivery.delegated", Type: TypeBool(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:delivery", Visible: ScopesAll, Since: 1},
+
+		// agent.* and cause.* (agent_lifecycle trigger scope only; ptone/scion#11882)
+		{Path: "agent", Type: TypeObject("Agent"), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.id", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.slug", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.template", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.parent_id", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.stage", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.transition", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.activity", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.previous_activity", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.stop_kind", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.error_code", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "agent.delete_mode", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+
+		{Path: "cause", Type: TypeObject("Cause"), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "cause.depth", Type: TypeInt(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "cause.fire_id", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
+		{Path: "cause.trigger_id", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:lifecycle_event", Visible: ScopeBitTriggerAgent, Since: 1},
 	}...)
 
 	byPath := make(map[string]Field, len(fields))

@@ -46,7 +46,7 @@ func Declarations(scope Scope, outer Naming) []celengine.Variable {
 	}
 	switch outer {
 	case NamingTrigger:
-		if scope != ScopeTriggerChat {
+		if scope != ScopeTriggerChat && scope != ScopeTriggerAgent {
 			return nil
 		}
 		return []celengine.Variable{
