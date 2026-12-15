@@ -235,6 +235,15 @@ func (svc Service) HandleProjectGitHubTriggerSettings(w http.ResponseWriter, r *
 		apierr.Forbidden(w)
 		return
 	}
+	if r.Method == http.MethodGet {
+		if !svc.checkAgentReadScope(w, r) {
+			return
+		}
+		if agent := svc.agentIdentityFromContext(ctx); agent != nil && agent.ProjectID() != projectID {
+			apierr.Forbidden(w)
+			return
+		}
+	}
 	if svc.d.RefuseVisitor(w, svc.identityFromContext(ctx)) {
 		return
 	}

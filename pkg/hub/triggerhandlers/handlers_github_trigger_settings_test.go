@@ -23,10 +23,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtest"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -216,6 +219,95 @@ func TestProjectGitHubTriggerSettings_GatingAndAuthz(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 	rr = doTriggerReq(t, deps, svc, superAuth, http.MethodPut, missingPath, validPut)
 	assert.Equal(t, http.StatusNotFound, rr.Code)
+}
+
+func TestProjectGitHubTriggerSettings_AgentGetPreLookupGuards(t *testing.T) {
+	var getProjectCalls atomic.Int64
+	deps := newTestDeps(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+		h.OnGetProject = func(ctx context.Context, id string) (*store.Project, error) {
+			getProjectCalls.Add(1)
+			return h.Store.GetProject(ctx, id)
+		}
+	}))
+	svc := New(deps)
+	s := deps.Store()
+	deps.setGitHubTriggersExperiment(true)
+	ctx := context.Background()
+
+	owner, _ := createUserForTriggerTest(t, s, "ght-prelookup-owner", store.UserRoleMember)
+	projA := hubtestutil.TID("ght-prelookup-proj-a")
+	projB := hubtestutil.TID("ght-prelookup-proj-b")
+	for _, p := range []*store.Project{
+		{ID: projA, Name: "prelookup-a", Slug: "prelookup-a", Created: time.Now().UTC(), Updated: time.Now().UTC()},
+		{ID: projB, Name: "prelookup-b", Slug: "prelookup-b", Created: time.Now().UTC(), Updated: time.Now().UTC()},
+	} {
+		require.NoError(t, s.CreateProject(ctx, p))
+		bindProjectRoleForTriggerTest(t, s, p.ID, owner.ID, store.ProjectRoleOwner)
+	}
+
+	agentID := hubtestutil.TID("ght-prelookup-agent-a")
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "ght-prelookup-agent-a",
+		Name:      "ght-prelookup-agent-a",
+		ProjectID: projA,
+		Phase:     "running",
+		OwnerID:   owner.ID,
+		CreatedBy: owner.ID,
+		Ancestry:  []string{owner.ID},
+	}))
+
+	agentWithRead := &fakeAgentIdentity{
+		id:        agentID,
+		projectID: projA,
+		scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
+		ancestry:  []string{owner.ID},
+	}
+	agentNoRead := &fakeAgentIdentity{
+		id:        agentID,
+		projectID: projA,
+		scopes:    []principal.AgentTokenScope{principal.ScopeAgentStatusUpdate},
+		ancestry:  []string{owner.ID},
+	}
+
+	pathA := "/api/v1/projects/" + projA + "/trigger-sources/github"
+	pathB := "/api/v1/projects/" + projB + "/trigger-sources/github"
+	missingPath := "/api/v1/projects/" + hubtestutil.TID("ght-prelookup-missing") + "/trigger-sources/github"
+
+	t.Run("non-existent project UUID returns 403 before GetProject", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		rr := doTriggerReq(t, deps, svc, agentWithRead, http.MethodGet, missingPath, nil)
+		assert.Equal(t, http.StatusForbidden, rr.Code, "expected 403 not 404: %s", rr.Body.String())
+		assert.Zero(t, getProjectCalls.Load(), "GetProject must not be called for foreign/missing UUID")
+	})
+
+	t.Run("existing foreign project returns 403 before GetProject", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		rr := doTriggerReq(t, deps, svc, agentWithRead, http.MethodGet, pathB, nil)
+		assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		assert.Zero(t, getProjectCalls.Load(), "GetProject must not be called for foreign project")
+	})
+
+	t.Run("missing ScopeProjectRead on own project returns 403 before GetProject", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		rr := doTriggerReq(t, deps, svc, agentNoRead, http.MethodGet, pathA, nil)
+		assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		assert.Zero(t, getProjectCalls.Load(), "GetProject must not be called when ScopeProjectRead is missing")
+	})
+
+	t.Run("missing ScopeProjectRead on non-existent project returns 403 before GetProject", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		rr := doTriggerReq(t, deps, svc, agentNoRead, http.MethodGet, missingPath, nil)
+		assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		assert.Zero(t, getProjectCalls.Load(), "GetProject must not be called when ScopeProjectRead is missing")
+	})
+
+	t.Run("positive control same-project agent with ScopeProjectRead returns 200 and calls GetProject", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		rr := doTriggerReq(t, deps, svc, agentWithRead, http.MethodGet, pathA, nil)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.GreaterOrEqual(t, getProjectCalls.Load(), int64(1), "GetProject counter hook must observe same-project read")
+	})
 }
 
 func TestProjectGitHubTriggerSettings_RoundTripValidationAndAudit(t *testing.T) {

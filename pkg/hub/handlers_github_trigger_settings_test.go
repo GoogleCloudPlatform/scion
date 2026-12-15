@@ -986,6 +986,11 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	rec = doRequestWithToken(t, srv, tokB, http.MethodGet, pathA, nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code, "cross-project agent JWT must fail GET: %s", rec.Body.String())
 
+	// T-5(1b): Agent JWT GET on a non-existent project UUID -> uniform 403 (not 404).
+	rec = doRequestWithToken(t, srv, tokA, http.MethodGet, missingPath, nil)
+	t.Logf("agent JWT GET non-existent project %s -> HTTP %d", missingPath, rec.Code)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "agent JWT GET on non-existent project must return 403 not 404: %s", rec.Body.String())
+
 	// T-5(2): Same-project agent JWT without ScopeProjectRead -> 403.
 	rec = doRequestWithToken(t, srv, tokANoRead, http.MethodGet, pathA, nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code, "agent JWT without ScopeProjectRead must fail GET: %s", rec.Body.String())
