@@ -126,6 +126,42 @@ else
   fail "relay-settings and relay-tls Secret volumes missing defaultMode: 0440"
 fi
 
+# scion-home ownership (#7309): init-scion-home creates a 0700 non-root state
+# subdir inside the emptyDir (clearing setgid from fsGroup) and relay mounts it
+# via subPath: state instead of mounting the uid-0 emptyDir root over ~/.scion.
+INIT_BLK="$(awk '/^      initContainers:$/{in_init=1;next} /^      containers:$/{in_init=0;f=0} in_init && /^        - name: init-scion-home$/{f=1} in_init && /^        - name: / && !/^        - name: init-scion-home$/{f=0} f' "${TF_OUT}")"
+MAIN_BLK="$(awk '/^      containers:$/{f=1;next} /^      volumes:$/{f=0} f' "${TF_OUT}")"
+if grep -qF -- '- name: init-scion-home' <<<"${INIT_BLK}" \
+   && grep -qF 'mkdir -p /scion-home/state && chmod 0700 /scion-home/state && chmod g-s /scion-home/state' <<<"${INIT_BLK}" \
+   && grep -qF 'runAsNonRoot: true' <<<"${INIT_BLK}" \
+   && grep -qF 'allowPrivilegeEscalation: false' <<<"${INIT_BLK}" \
+   && grep -qF 'readOnlyRootFilesystem: true' <<<"${INIT_BLK}" \
+   && grep -qF -- '- ALL' <<<"${INIT_BLK}" \
+   && grep -qF 'mountPath: /scion-home' <<<"${INIT_BLK}" \
+   && ! grep -qE 'relay-settings|relay-tls|conduit-peer' <<<"${INIT_BLK}"; then
+  pass "init-scion-home prepares non-root 0700 /scion-home/state without mounting secrets"
+else
+  fail "init-scion-home missing expected non-root setup or unexpectedly references secrets"
+fi
+
+if grep -A2 -F 'mountPath: "/home/scion/.scion"' <<<"${MAIN_BLK}" | grep -qF 'subPath: state'; then
+  pass "relay container mounts scion-home with subPath: state at /home/scion/.scion"
+else
+  fail "relay container does not mount scion-home with subPath: state at /home/scion/.scion"
+fi
+
+CUSTOM_HOME_OUT="${TMP_DIR}/render-custom-home.yaml"
+if helm template ci-custom-home "${CHART_DIR}" -f "${CHART_DIR}/ci/values-minimal.yaml" --set home=/srv/relay --set cloudsql.nativeSidecar=false --namespace ci-test >"${CUSTOM_HOME_OUT}" \
+   && kubeconform -strict -summary "${CUSTOM_HOME_OUT}" \
+   && grep -A2 -F 'mountPath: "/srv/relay/.scion"' "${CUSTOM_HOME_OUT}" | grep -qF 'subPath: state' \
+   && awk '/^      initContainers:$/{f=1;next} /^      containers:$/{f=0} f' "${CUSTOM_HOME_OUT}" | grep -qF -- '- name: init-scion-home' \
+   && ! awk '/^      initContainers:$/{f=1;next} /^      containers:$/{f=0} f' "${CUSTOM_HOME_OUT}" | grep -qF -- '- name: cloud-sql-proxy' \
+   && awk '/^      containers:$/{f=1;next} /^      volumes:$/{f=0} f' "${CUSTOM_HOME_OUT}" | grep -qF -- '- name: cloud-sql-proxy'; then
+  pass "custom home (/srv/relay) mounts subPath: state and nativeSidecar=false keeps init-scion-home in initContainers while moving proxy to containers"
+else
+  fail "custom home or nativeSidecar=false initContainer placement failed"
+fi
+
 # Settings isolation: no hub session secret, OAuth, GCS, or Secret Manager backend.
 if grep -qE 'session_secret|oauth|storage:|gcpsm|secret_manager' "${TF_OUT}"; then
   fail "relay settings leaked hub-only config keys"

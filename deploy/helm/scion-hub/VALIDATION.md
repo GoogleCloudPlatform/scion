@@ -590,8 +590,8 @@ the chart renders the proxy as an ordinary sidecar.
 
 **That path has never been run on a cluster, and it is the only path this phase
 made newly reachable.** What is asserted about it is asserted from rendered YAML
-only: that the proxy appears as an ordinary container, that no `initContainers`
-block is emitted, and that `NOTES.txt` prints the crash-loop warning. The
+only: that the proxy appears as an ordinary container rather than in `initContainers`,
+and that `NOTES.txt` prints the crash-loop warning. The
 behavioural claim behind those — that the hub loses the startup race to the
 tunnel some number of times, logs `connection refused`, and then **recovers on
 its own** — is reasoning about a race, not an observation of one. Nobody here has

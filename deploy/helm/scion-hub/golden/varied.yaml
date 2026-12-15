@@ -280,6 +280,31 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: init-scion-home
+          image: "us-docker.pkg.dev/scion-ci/scion/scion-hub@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - mkdir -p /scion-home/state && chmod 0700 /scion-home/state && chmod g-s /scion-home/state
+          securityContext:
+            runAsNonRoot: true
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: scion-home
+              mountPath: /scion-home
       containers:
         - name: hub
           image: "us-docker.pkg.dev/scion-ci/scion/scion-hub@sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -355,6 +380,7 @@ spec:
           volumeMounts:
             - name: scion-home
               mountPath: "/srv/hub/.scion"
+              subPath: state
             - name: settings
               mountPath: "/srv/hub/.scion/settings.yaml"
               subPath: settings.yaml
