@@ -361,9 +361,9 @@ func TestTriggerAgent_EquivalenceLiveSimulateAndSynthetic(t *testing.T) {
 			assert.Equal(t, tc.wantMatch, liveMatched, "live dispatch mismatch (outcome=%s)", liveRes.Candidates[0].Outcome)
 
 			// Path 2: HTTP `trigger simulate --event <id>` (POST /triggers/simulate).
-			simRec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, map[string]any{
-				"event_id":    evID,
-				"trigger_ids": []string{tr.ID},
+			simRec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, triggerhandlers.SimulateTriggersRequest{
+				EventID:    evID,
+				TriggerIDs: []string{tr.ID},
 			})
 			require.Equal(t, http.StatusOK, simRec.Code, "simulate body=%s", simRec.Body.String())
 			var simResp struct {
