@@ -372,11 +372,11 @@ func TestRealTmuxTwoLineInitRunGatesOnMarkerAndSettle(t *testing.T) {
 
 // TestReadySpecFromEmbeddedConfig checks the reader chain for every built-in
 // harness: the embedded config's ReadySpec, written to the init-run file,
-// gives the readiness mode of the legacy hard-coded table (hook for claude,
-// gemini-cli and grok-build; settle with 8s for the rest), except that
-// copilot is now settle too, with the legacy timings.
+// gives the expected readiness mode (hook for claude, gemini-cli, grok-build
+// and pi; settle with 8s for the rest), including copilot as settle with the
+// legacy timings.
 func TestReadySpecFromEmbeddedConfig(t *testing.T) {
-	legacyHook := map[string]bool{"claude": true, "gemini-cli": true, "grok-build": true}
+	legacyHook := map[string]bool{"claude": true, "gemini-cli": true, "grok-build": true, "pi": true}
 	names := harness.AllHarnessNames()
 	if len(names) < 9 {
 		t.Fatalf("AllHarnessNames() = %v, want the nine bundles", names)
