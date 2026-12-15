@@ -472,6 +472,34 @@ func TestAntigravityDialect_SessionStartAndRichFields(t *testing.T) {
 		}
 	})
 
+	t.Run("all six events parse via native hookEventName and legacy hook_event_name", func(t *testing.T) {
+		cases := []struct {
+			rawEvent  string
+			wantEvent string
+		}{
+			{"SessionStart", hooks.EventSessionStart},
+			{"PreInvocation", hooks.EventModelStart},
+			{"PostInvocation", hooks.EventModelEnd},
+			{"PreToolUse", hooks.EventToolStart},
+			{"PostToolUse", hooks.EventToolEnd},
+			{"Stop", hooks.EventAgentEnd},
+		}
+		for _, field := range []string{"hookEventName", "hook_event_name"} {
+			for _, tc := range cases {
+				event, err := md.Parse(map[string]interface{}{
+					field:            tc.rawEvent,
+					"conversationId": "conv-all-6",
+				})
+				if err != nil {
+					t.Fatalf("Parse(%s=%s): %v", field, tc.rawEvent, err)
+				}
+				if event.Name != tc.wantEvent {
+					t.Errorf("Parse(%s=%s) Name = %q, want %q", field, tc.rawEvent, event.Name, tc.wantEvent)
+				}
+			}
+		}
+	})
+
 	t.Run("hookEventName takes precedence over hook_event_name", func(t *testing.T) {
 		event, err := md.Parse(map[string]interface{}{
 			"hookEventName":   "SessionStart",

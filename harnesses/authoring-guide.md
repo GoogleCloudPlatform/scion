@@ -931,7 +931,7 @@ Three wiring patterns, by how configurable your tool is:
    `sciontool hook --dialect=codex`.
 3. **Generated at provision time** — when hook config must contain runtime
    values or live in the workspace, write it from provision.py (antigravity
-   generates `/workspace/.agents/hooks.json` wiring events through `jq` into
+   generates `/workspace/.agents/hooks.json` wiring events directly into
    `sciontool hook --dialect=antigravity`).
 
 `sciontool` has built-in dialects for `claude`, `gemini`, and `codex`. For any

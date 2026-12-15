@@ -2093,14 +2093,9 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
             commands = self._extract_event_commands(hooks_data)
             self.assertEqual(set(commands.keys()), set(expected.keys()))
 
-            # Construct a PATH that has cat and a stub jq, plus a staged
-            # dialect.yaml, while strictly excluding sciontool — simulating
-            # host agy CLI without depending on host jq being installed.
+            # Construct a PATH that has cat plus a staged dialect.yaml while
+            # strictly excluding sciontool — simulating host agy CLI.
             host_bin = self._make_clean_bin_dir(tmp, ("cat",))
-            stub_jq = os.path.join(host_bin, "jq")
-            with open(stub_jq, "w", encoding="utf-8") as f:
-                f.write("#!/bin/sh\necho 'jq should not run without sciontool' >&2\nexit 99\n")
-            os.chmod(stub_jq, 0o755)
             dialect_dir = os.path.join(tmp, ".scion", "harness")
             os.makedirs(dialect_dir, exist_ok=True)
             with open(os.path.join(dialect_dir, "dialect.yaml"), "w", encoding="utf-8") as f:
@@ -2116,6 +2111,7 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
 
             for event, cmd in commands.items():
                 with self.subTest(event=event):
+                    self.assertNotIn("jq", cmd)
                     res = subprocess.run(
                         ["/bin/sh", "-c", cmd],
                         input=large_payload,
@@ -2131,7 +2127,7 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
                     if event != "PreToolUse":
                         self.assertNotIn("decision", parsed)
 
-    def test_generated_hooks_without_jq_degrade_gracefully(self) -> None:
+    def test_generated_hooks_without_dialect_yaml_degrade_gracefully_even_with_sciontool(self) -> None:
         expected = self._parse_dialect_responses()
         with tempfile.TemporaryDirectory() as tmp:
             ws = os.path.join(tmp, "workspace")
@@ -2143,51 +2139,13 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
                 hooks_data = json.load(f)
             commands = self._extract_event_commands(hooks_data)
 
-            # PATH with cat and a fake sciontool + dialect.yaml, but NO jq.
-            no_jq_bin = self._make_clean_bin_dir(tmp, ("cat",))
-            fake_sciontool = os.path.join(no_jq_bin, "sciontool")
-            with open(fake_sciontool, "w", encoding="utf-8") as f:
-                f.write("#!/bin/sh\necho 'should not run' >&2\nexit 99\n")
-            os.chmod(fake_sciontool, 0o755)
-            dialect_dir = os.path.join(tmp, ".scion", "harness")
-            os.makedirs(dialect_dir, exist_ok=True)
-            with open(os.path.join(dialect_dir, "dialect.yaml"), "w", encoding="utf-8") as f:
-                f.write("dialect: antigravity\n")
-
-            for event, cmd in commands.items():
-                with self.subTest(event=event):
-                    res = subprocess.run(
-                        ["/bin/sh", "-c", cmd],
-                        input='{"conversationId":"conv-no-jq"}\n',
-                        env={"PATH": no_jq_bin, "HOME": tmp},
-                        capture_output=True,
-                        text=True,
-                        timeout=10,
-                    )
-                    self.assertEqual(res.returncode, 0, res.stderr)
-                    self.assertEqual(res.stderr, "")
-                    self.assertEqual(json.loads(res.stdout), expected[event])
-
-    def test_generated_hooks_without_dialect_yaml_degrade_gracefully_even_with_sciontool_and_jq(self) -> None:
-        expected = self._parse_dialect_responses()
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "workspace")
-            os.makedirs(ws)
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
-
-            with open(os.path.join(ws, ".agents", "hooks.json"), encoding="utf-8") as f:
-                hooks_data = json.load(f)
-            commands = self._extract_event_commands(hooks_data)
-
-            # Simulate a developer host that has BOTH sciontool and jq on PATH
+            # Simulate a developer host that has sciontool on PATH
             # but no $HOME/.scion/harness/dialect.yaml (nor container HOME).
             host_bin = self._make_clean_bin_dir(tmp, ("cat",))
-            for tool in ("sciontool", "jq"):
-                stub = os.path.join(host_bin, tool)
-                with open(stub, "w", encoding="utf-8") as f:
-                    f.write(f"#!/bin/sh\necho '{tool} should not run without dialect.yaml' >&2\nexit 99\n")
-                os.chmod(stub, 0o755)
+            stub = os.path.join(host_bin, "sciontool")
+            with open(stub, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\necho 'sciontool should not run without dialect.yaml' >&2\nexit 99\n")
+            os.chmod(stub, 0o755)
 
             for label, env in (
                 ("missing_dialect_yaml", {"PATH": host_bin, "HOME": tmp}),
@@ -2207,9 +2165,7 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
                         self.assertEqual(res.stderr, "")
                         self.assertEqual(json.loads(res.stdout), expected[event])
 
-    def test_generated_hooks_with_sciontool_pipe_injected_event_payload(self) -> None:
-        if shutil.which("jq") is None:
-            self.skipTest("jq not found on PATH")
+    def test_generated_hooks_with_sciontool_pass_stdin_directly_without_jq(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = os.path.join(tmp, "workspace")
             os.makedirs(ws)
@@ -2225,7 +2181,9 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
             with open(os.path.join(dialect_dir, "dialect.yaml"), "w", encoding="utf-8") as f:
                 f.write("dialect: antigravity\n")
 
-            container_bin = self._make_clean_bin_dir(tmp, ("cat", "jq"))
+            # PATH contains cat and fake sciontool, and NO jq — proving hooks
+            # run directly into sciontool without any jq dependency.
+            container_bin = self._make_clean_bin_dir(tmp, ("cat",))
             capture_args = os.path.join(tmp, "sciontool-args.txt")
             capture_stdin = os.path.join(tmp, "sciontool-stdin.json")
             fake_sciontool = os.path.join(container_bin, "sciontool")
@@ -2238,9 +2196,14 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
                 )
             os.chmod(fake_sciontool, 0o755)
 
-            sample_input = {"conversationId": "conv-container-1", "toolCall": {"name": "Bash"}}
             for event, cmd in commands.items():
+                sample_input = {
+                    "hookEventName": event,
+                    "conversationId": "conv-container-1",
+                    "toolCall": {"name": "Bash"},
+                }
                 with self.subTest(event=event):
+                    self.assertNotIn("jq", cmd)
                     res = subprocess.run(
                         ["/bin/sh", "-c", cmd],
                         input=json.dumps(sample_input),
@@ -2256,9 +2219,8 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
                         self.assertEqual(f.read().strip(), "hook --dialect=antigravity")
                     with open(capture_stdin, encoding="utf-8") as f:
                         piped = json.load(f)
-                    self.assertEqual(piped["hook_event_name"], event)
-                    self.assertEqual(piped["conversationId"], "conv-container-1")
-                    self.assertEqual(piped["toolCall"], {"name": "Bash"})
+                    self.assertEqual(piped, sample_input)
+                    self.assertNotIn("hook_event_name", piped)
 
     def test_existing_user_hooks_json_preserved_when_merging_scion_hooks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
