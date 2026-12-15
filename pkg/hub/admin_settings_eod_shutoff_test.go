@@ -340,3 +340,16 @@ func TestApplySnapshot_AutoShutoffFailSafeOnInvalidOrIncomplete(t *testing.T) {
 	assert.Equal(t, []string{"proj-a", "proj-b"}, srv.config.AutoShutoffExemptProjects)
 	srv.mu.RUnlock()
 }
+
+func TestNormalizeAutoShutoffExemptInRaw_NonStringElements(t *testing.T) {
+	raw := map[string]any{
+		"server": map[string]any{
+			"hub": map[string]any{
+				"auto_shutoff_exempt_projects": []any{"proj-a", 42, "42", nil, "proj-b"},
+			},
+		},
+	}
+	normalizeAutoShutoffExemptInRaw(raw)
+	hub := raw["server"].(map[string]any)["hub"].(map[string]any)
+	assert.Equal(t, []string{"proj-a", "42", "proj-b"}, hub["auto_shutoff_exempt_projects"])
+}
