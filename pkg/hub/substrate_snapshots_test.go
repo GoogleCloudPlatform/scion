@@ -340,6 +340,28 @@ func TestSubstrateSnapshots_DispatchStateTransitionAndErrors(t *testing.T) {
 	// for intent_stop_backstop to kill the still-running agent (P0-2).
 	_, _, err = s.SwapRunIntent(ctx, agent.ID, store.RunIntentRunning)
 	require.NoError(t, err)
+
+	// A Docker check is refused before its run intent changes or the broker
+	// is called. The ordinary agent is restored for the cases below.
+	check, err := s.GetAgent(ctx, agent.ID)
+	require.NoError(t, err)
+	ordinary := check.AppliedConfig
+	check.AppliedConfig = &store.AgentAppliedConfig{DockerCheck: true}
+	require.NoError(t, s.UpdateAgent(ctx, check))
+	for _, refused := range []*httptest.ResponseRecorder{
+		doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agent.ID+"/snapshot-tag", SnapshotTagRequest{Name: "warm-v1"}),
+		doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agent.ID+"/revert", nil),
+	} {
+		requireAPIError(t, refused, http.StatusConflict, ErrCodeConflict)
+		assert.Contains(t, refused.Body.String(), "Docker checks")
+	}
+	check, err = s.GetAgent(ctx, agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.RunIntentRunning, check.RunIntent, "a refused check must keep its run intent")
+	assert.Empty(t, broker.recordedCalls(), "a refused check must not reach the broker")
+	check.AppliedConfig = ordinary
+	require.NoError(t, s.UpdateAgent(ctx, check))
+
 	broker.setReply(http.StatusConflict, `{"error":{"code":"conflict","message":"tag already exists"}}`)
 	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agent.ID+"/snapshot-tag", SnapshotTagRequest{Name: "warm-v1"})
 	requireAPIError(t, rec, http.StatusConflict, ErrCodeConflict)

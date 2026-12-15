@@ -83,6 +83,12 @@ func (h *Handlers) HandleSnapshotTag(w http.ResponseWriter, r *http.Request, id 
 		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
+	// Refuse before the run intent changes. A check keeps its intent until
+	// it stops, and its broker cannot snapshot it.
+	if agent.IsDockerCheck() {
+		apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict, "Docker checks cannot be snapshot-tagged", nil)
+		return
+	}
 	if h.deps.DeleteStopNoop(agent) {
 		apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict, "Agent is being deleted and cannot be snapshot-tagged", nil)
 		return
@@ -209,6 +215,10 @@ func (h *Handlers) HandleRevert(w http.ResponseWriter, r *http.Request, id strin
 	agent, err := h.deps.GetAgent(ctx, id)
 	if err != nil {
 		apierr.WriteErrorFromErr(w, err, "")
+		return
+	}
+	if agent.IsDockerCheck() {
+		apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict, "Docker checks cannot be reverted", nil)
 		return
 	}
 	if h.deps.DeleteStopNoop(agent) {
