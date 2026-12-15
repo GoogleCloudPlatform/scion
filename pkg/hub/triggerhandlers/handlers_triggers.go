@@ -1191,7 +1191,7 @@ func (svc Service) CreateTriggerCore(
 		}
 	}
 	explicitSubjectDialect := req.Subject != nil && strings.TrimSpace(req.Subject.Dialect) != ""
-	subjectDialect, subjectRule, subjectMode, coalesceSeconds, ok := svc.WriteAndValidateTriggerSubject(w, ctx, req.Subject, explicitSubjectDialect)
+	subjectDialect, subjectRule, subjectMode, coalesceSeconds, ok := svc.WriteAndValidateTriggerSubject(w, ctx, sourceKind, req.Subject, explicitSubjectDialect)
 	if !ok {
 		return nil, false
 	}
@@ -1836,7 +1836,7 @@ func (svc Service) UpdateTriggerCore(
 			fields.CoalesceWindowSeconds = true
 		}
 		explicitSubjectDialect := req.Subject.Dialect != nil && strings.TrimSpace(*req.Subject.Dialect) != ""
-		subjectDialect, subjectRule, subjectMode, coalesceSeconds, ok := svc.WriteAndValidateTriggerSubject(w, ctx, &merged, explicitSubjectDialect)
+		subjectDialect, subjectRule, subjectMode, coalesceSeconds, ok := svc.WriteAndValidateTriggerSubject(w, ctx, tr.SourceKind, &merged, explicitSubjectDialect)
 		if !ok {
 			return nil, false
 		}
@@ -1990,7 +1990,7 @@ func (svc Service) UpdateTriggerCore(
 			}
 		}
 		if req.Subject == nil {
-			if _, _, _, _, ok := svc.WriteAndValidateTriggerSubject(w, ctx, &TriggerSubjectSpec{
+			if _, _, _, _, ok := svc.WriteAndValidateTriggerSubject(w, ctx, tr.SourceKind, &TriggerSubjectSpec{
 				Dialect:        tr.SubjectDialect,
 				Expr:           tr.SubjectRule,
 				Mode:           tr.SubjectMode,
@@ -2512,7 +2512,7 @@ func (svc Service) ResumeTriggerCore(
 	}); !ok {
 		return nil, false
 	}
-	if _, _, _, _, ok := svc.WriteAndValidateTriggerSubject(w, ctx, &TriggerSubjectSpec{
+	if _, _, _, _, ok := svc.WriteAndValidateTriggerSubject(w, ctx, tr.SourceKind, &TriggerSubjectSpec{
 		Dialect:        tr.SubjectDialect,
 		Expr:           tr.SubjectRule,
 		Mode:           tr.SubjectMode,

@@ -9,6 +9,64 @@
     "agent.errored",
     "agent.deleted"
   ],
+  "facts": [
+    {
+      "path": "event.agent.activity",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.agent.delete_mode",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.agent.error_code",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.agent.id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.agent.parent_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.agent.previous_activity",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.agent.slug",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.agent.stage",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.agent.stop_kind",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.agent.template",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.agent.transition",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.cause.depth",
+      "description": "int (authority)"
+    },
+    {
+      "path": "event.cause.fire_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.cause.trigger_id",
+      "description": "string (authority)"
+    }
+  ],
   "attributes": [
     {
       "path": "event.attributes.agent_id",

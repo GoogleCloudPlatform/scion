@@ -244,6 +244,21 @@ func TestSchema_IdentityCarrierCensus(t *testing.T) {
 		"conversation.project_id":            {wantRef: rulefacts.IdentityRefNone},
 		"delivery.surface":                   {wantRef: rulefacts.IdentityRefNone},
 		"delivery.via":                       {wantRef: rulefacts.IdentityRefNone},
+
+		// agent_lifecycle trigger-only fields (ScopeTriggerAgent; absent in policy_out/policy_in):
+		"agent.id":                {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"agent.slug":              {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"agent.template":          {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"agent.parent_id":         {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"agent.stage":             {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"agent.transition":        {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"agent.activity":          {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"agent.previous_activity": {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"agent.stop_kind":         {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"agent.error_code":        {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"agent.delete_mode":       {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"cause.fire_id":           {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
+		"cause.trigger_id":        {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
 	}
 
 	seen := make(map[string]bool)

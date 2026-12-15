@@ -271,7 +271,7 @@ func (svc Service) CompileTriggerMatchRuleForSource(ctx context.Context, sourceK
 	return ErrTriggerRuleEngineNotInitialized
 }
 
-func (svc Service) CompileTriggerSubjectRule(ctx context.Context, dialect, expr string) error {
+func (svc Service) CompileTriggerSubjectRuleForSource(ctx context.Context, sourceKind, dialect, expr string) error {
 	if svc.d == nil {
 		return ErrTriggerRuleEngineNotInitialized
 	}
@@ -279,7 +279,7 @@ func (svc Service) CompileTriggerSubjectRule(ctx context.Context, dialect, expr 
 		return trRules.CompileSubject(ctx, triggerrule.Rule{
 			Dialect: dialect,
 			Expr:    expr,
-		})
+		}, triggerrule.WithCompileSourceKind(sourceKind))
 	}
 	if rules := svc.d.RuleEngine(); rules != nil {
 		d := strings.TrimSpace(dialect)
@@ -1140,9 +1140,10 @@ func parseTriggerCoalesceWindow(raw string) (int, error) {
 }
 
 // WriteAndValidateTriggerSubject normalizes and compiles a trigger's subject
-// block at authoring time (create, PATCH, or resume). When explicitDialect is
-// true, an empty expr is refused as a malformed request.
-func (svc Service) WriteAndValidateTriggerSubject(w http.ResponseWriter, ctx context.Context, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
+// block at authoring time (create, PATCH, source change, or resume) in the
+// source-scoped environment for sourceKind. When explicitDialect is true, an
+// empty expr is refused as a malformed request.
+func (svc Service) WriteAndValidateTriggerSubject(w http.ResponseWriter, ctx context.Context, sourceKind string, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
 	if svc.d == nil {
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return "", "", "", 0, false
@@ -1185,7 +1186,7 @@ func (svc Service) WriteAndValidateTriggerSubject(w http.ResponseWriter, ctx con
 		apierr.ValidationError(w, err.Error(), nil)
 		return "", "", "", 0, false
 	}
-	if err := svc.CompileTriggerSubjectRule(ctx, dialect, expr); err != nil {
+	if err := svc.CompileTriggerSubjectRuleForSource(ctx, sourceKind, dialect, expr); err != nil {
 		WriteTriggerRuleError(w, "subject", err)
 		return "", "", "", 0, false
 	}
@@ -1385,7 +1386,7 @@ func (svc Service) ValidateTriggerMatchSubmissionOnly(
 
 		switch elem.Dialect {
 		case ruleengine.DialectCEL:
-			if err := svc.CompileTriggerMatchRule(ctx, ruleengine.DialectCEL, elem.Expr); err != nil {
+			if err := svc.CompileTriggerMatchRuleForSource(ctx, sourceKind, ruleengine.DialectCEL, elem.Expr); err != nil {
 				var ce *celengine.CompileError
 				if errors.As(err, &ce) {
 					failures = append(failures, TriggerElementFailure{

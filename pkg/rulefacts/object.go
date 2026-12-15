@@ -431,7 +431,7 @@ func (t CELType) toScopedCELType(scope Scope) celengine.Type {
 	}
 }
 
-var allSchemaRoots = []string{"message", "sender", "recipient", "conversation", "mentions", "delivery"}
+var allSchemaRoots = []string{"message", "sender", "recipient", "conversation", "mentions", "delivery", "agent", "cause"}
 
 // TypeSet derives per-scope declared CEL object types directly from Schema
 // for all canonical scopes (policy_out, policy_in, policy_a2a, trigger_chat;
@@ -579,7 +579,11 @@ func FormatCompileError(scope Scope, err error) error {
 	if f, ok := Schema.Lookup(lookupPath); ok {
 		if !f.Visible.Has(scope) || (f.Content != nil && f.Content.ContentOnly) {
 			cp := *ce
-			cp.Message = fmt.Sprintf("%s is not visible in %s (%s)", ce.Path, scope, invisibleFieldReason(f, scope))
+			if f.Visible == ScopeBitTriggerAgent && scope != ScopeTriggerAgent {
+				cp.Message = fmt.Sprintf("%s is only available on agent_lifecycle triggers (%s)", ce.Path, ScopeTriggerAgent)
+			} else {
+				cp.Message = fmt.Sprintf("%s is not visible in %s (%s)", ce.Path, scope, invisibleFieldReason(f, scope))
+			}
 			return &cp
 		}
 		return err
@@ -602,10 +606,18 @@ func FormatCompileError(scope Scope, err error) error {
 // `event.message.context.conversation.*` in ScopeTriggerChat) to its canonical
 // Schema path. Paths already in canonical form are returned unchanged.
 func canonicalSchemaPath(scope Scope, path string) string {
-	if scope != ScopeTriggerChat {
+	if scope != ScopeTriggerChat && scope != ScopeTriggerAgent {
 		return path
 	}
 	switch {
+	case path == "event.agent":
+		return "agent"
+	case strings.HasPrefix(path, "event.agent."):
+		return "agent." + strings.TrimPrefix(path, "event.agent.")
+	case path == "event.cause":
+		return "cause"
+	case strings.HasPrefix(path, "event.cause."):
+		return "cause." + strings.TrimPrefix(path, "event.cause.")
 	case strings.HasPrefix(path, "event.message.context.conversation."):
 		return "conversation." + strings.TrimPrefix(path, "event.message.context.conversation.")
 	case strings.HasPrefix(path, "event.message.context.mentions."):

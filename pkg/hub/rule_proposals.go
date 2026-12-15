@@ -706,7 +706,7 @@ func (s *Server) validateTriggerCreateProposalSubmission(w http.ResponseWriter, 
 		}
 	}
 	explicitSubjectDialect := req.Subject != nil && strings.TrimSpace(req.Subject.Dialect) != ""
-	if _, _, _, _, ok := s.writeAndValidateTriggerSubject(w, ctx, req.Subject, explicitSubjectDialect); !ok {
+	if _, _, _, _, ok := s.writeAndValidateTriggerSubject(w, ctx, sourceKind, req.Subject, explicitSubjectDialect); !ok {
 		return false
 	}
 	var scalarAction *TriggerActionSpec
@@ -842,7 +842,7 @@ func (s *Server) validateTriggerUpdateProposalSubmission(w http.ResponseWriter, 
 			merged.CoalesceWindow = *req.Subject.CoalesceWindow
 		}
 		explicitSubjectDialect := req.Subject.Dialect != nil && strings.TrimSpace(*req.Subject.Dialect) != ""
-		if _, _, _, _, ok := s.writeAndValidateTriggerSubject(w, ctx, &merged, explicitSubjectDialect); !ok {
+		if _, _, _, _, ok := s.writeAndValidateTriggerSubject(w, ctx, effectiveSourceKind, &merged, explicitSubjectDialect); !ok {
 			return false
 		}
 	}

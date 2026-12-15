@@ -1188,7 +1188,7 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 			assert.NoError(t, err)
 
 			assert.ErrorIs(t, tc.svc.CompileTriggerMatchRule(devCtx, ruleengine.DialectCEL, "true"), triggerhandlers.ErrTriggerRuleEngineNotInitialized)
-			assert.ErrorIs(t, tc.svc.CompileTriggerSubjectRule(devCtx, ruleengine.DialectCEL, `"s"`), triggerhandlers.ErrTriggerRuleEngineNotInitialized)
+			assert.ErrorIs(t, tc.svc.CompileTriggerSubjectRuleForSource(devCtx, "", ruleengine.DialectCEL, `"s"`), triggerhandlers.ErrTriggerRuleEngineNotInitialized)
 			assert.Nil(t, tc.svc.LintStoredTriggerRules(devCtx, store.Trigger{ID: "tr-1"}))
 
 			wAuthz := httptest.NewRecorder()
@@ -1214,7 +1214,7 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 			assert.Equal(t, http.StatusServiceUnavailable, wMatch.Code)
 
 			wSubj := httptest.NewRecorder()
-			_, _, _, _, okSubj := tc.svc.WriteAndValidateTriggerSubject(wSubj, devCtx, nil, false)
+			_, _, _, _, okSubj := tc.svc.WriteAndValidateTriggerSubject(wSubj, devCtx, "", nil, false)
 			assert.False(t, okSubj)
 			assert.Equal(t, http.StatusServiceUnavailable, wSubj.Code)
 		})
@@ -1230,7 +1230,7 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, wMatch.Code)
 
 		wSubj := httptest.NewRecorder()
-		_, _, _, _, okSubj := nilSrv.writeAndValidateTriggerSubject(wSubj, devCtx, nil, false)
+		_, _, _, _, okSubj := nilSrv.writeAndValidateTriggerSubject(wSubj, devCtx, "", nil, false)
 		assert.False(t, okSubj)
 		assert.Equal(t, http.StatusInternalServerError, wSubj.Code)
 	})

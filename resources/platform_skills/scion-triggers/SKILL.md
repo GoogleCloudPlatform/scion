@@ -428,12 +428,18 @@ rejects `agent_lifecycle` as a source kind, it is not enabled on this Hub).
   `suspended`), `suspended`, `stopped` (includes `superseded` and `halted`),
   `errored` (`stop_kind=error` or `launch_failed`), `stalled`, `deleted` (any
   `delete_mode`).
-- **Closed-set facts:** `event.attributes` carries `agent_id`, `stage`, and when
-  present `transition`, `stop_kind`, `activity`, `previous_activity`,
-  `delete_mode`, `error_code`, `cause_trigger_id`, `cause_fire_id`,
-  `cause_depth`, `agent_slug`, `template`, and `parent_agent_id`;
-  `event.lists.labels` carries sorted `key=value` label strings. No display
-  names, status messages, env vars, or config values are included.
+- **Closed-set facts:** on `--lifecycle` triggers, CEL and System One rules
+  compile in the `trigger_agent` v1 scope exposing typed `event.agent.*`
+  (`id`, `slug`, `template`, `parent_id`, `stage`, `transition`, `activity`,
+  `previous_activity`, `stop_kind`, `error_code`, `delete_mode` — strings) and
+  `event.cause.*` (`depth` — `int`, `0` when absent; `fire_id`, `trigger_id` —
+  strings), hydrated directly from `event.attributes`. The same keys remain on
+  `event.attributes` (`agent_id`, `stage`, `transition`, `stop_kind`,
+  `activity`, `previous_activity`, `delete_mode`, `error_code`,
+  `cause_trigger_id`, `cause_fire_id`, `cause_depth`, `agent_slug`, `template`,
+  `parent_agent_id`), and `event.lists.labels` carries sorted `key=value` label
+  strings. No display names, status messages, env vars, or config values are
+  included.
 - **Same-project & loop protection:** `source.id` is always bound to the current
   project. Attributed transitions (all except `created` and `deleted`) carry a
   10-minute causal stamp: a trigger never fires on transitions it caused
@@ -451,6 +457,14 @@ scion trigger preset apply agent_lifecycle.agent_stalled \
   --field label=team=triggers \
   --agent lead \
   --message 'Agent ${event.attributes.agent_slug?} (${event.attributes.agent_id}) stalled' \
+  --wake
+
+# Author a custom lifecycle trigger with typed event.agent.* / event.cause.* facts
+scion trigger create --name worker-stopped --lifecycle \
+  --type agent.stopped \
+  --where 'event.agent.stage == "stopped" && event.cause.depth < 2' \
+  --agent lead \
+  --message 'Agent ${event.attributes.agent_slug?} (${event.attributes.agent_id}) stopped' \
   --wake
 
 # Author a custom lifecycle trigger with CEL over attributes and labels

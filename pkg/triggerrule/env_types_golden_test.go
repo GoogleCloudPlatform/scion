@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/stretchr/testify/require"
 )
@@ -45,8 +46,7 @@ type triggerEnvGoldenEntry struct {
 	Types        []triggerEnvGoldenType `json:"types"`
 }
 
-func currentTriggerEnvGoldenEntry() triggerEnvGoldenEntry {
-	env := triggerrule.Env()
+func triggerEnvGoldenEntryFor(env celengine.Environment) triggerEnvGoldenEntry {
 	decls := make([]triggerEnvGoldenDecl, 0, len(env.Variables))
 	for _, v := range env.Variables {
 		decls = append(decls, triggerEnvGoldenDecl{Name: v.Name, Type: v.Type.String()})
@@ -67,15 +67,13 @@ func currentTriggerEnvGoldenEntry() triggerEnvGoldenEntry {
 	}
 }
 
-// TestTriggerEnvTypesVersionGolden enforces R4 Amendment A1 §A1.2 & A2 §A2.2:
-// the trigger env-types golden is APPEND-ONLY keyed by "trigger@v<version>".
-// Any change to trigger.Env() declarations or types without bumping
-// EnvironmentVersion fails both normal and update runs.
+// TestTriggerEnvTypesVersionGolden enforces R4 Amendment A1 §A1.2, A2 §A2.2,
+// and #11882 G2: the trigger env-types golden is APPEND-ONLY keyed by
+// "<env_name>@v<version>" across both triggerrule.Env() and triggerrule.AgentEnv().
+// Any change to an environment's declarations or types without bumping its
+// version fails both normal and update runs.
 func TestTriggerEnvTypesVersionGolden(t *testing.T) {
 	path := filepath.Join("testdata", "env_types_versions.golden.json")
-	cur := currentTriggerEnvGoldenEntry()
-	key := fmt.Sprintf("%s@v%d", cur.EnvName, cur.Version)
-
 	stored := map[string]triggerEnvGoldenEntry{}
 	if data, err := os.ReadFile(path); err == nil {
 		require.NoError(t, json.Unmarshal(data, &stored))
@@ -83,23 +81,31 @@ func TestTriggerEnvTypesVersionGolden(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	if existing, exists := stored[key]; exists {
-		wantJSON, err := json.MarshalIndent(existing, "", "  ")
-		require.NoError(t, err)
-		gotJSON, err := json.MarshalIndent(cur, "", "  ")
-		require.NoError(t, err)
-		require.Equal(t, string(wantJSON), string(gotJSON),
-			"trigger env %s changed without bumping EnvironmentVersion (append-only golden)", key)
-		return
+	updated := false
+	for _, env := range []celengine.Environment{triggerrule.Env(), triggerrule.AgentEnv()} {
+		cur := triggerEnvGoldenEntryFor(env)
+		key := fmt.Sprintf("%s@v%d", cur.EnvName, cur.Version)
+		if existing, exists := stored[key]; exists {
+			wantJSON, err := json.MarshalIndent(existing, "", "  ")
+			require.NoError(t, err)
+			gotJSON, err := json.MarshalIndent(cur, "", "  ")
+			require.NoError(t, err)
+			require.Equal(t, string(wantJSON), string(gotJSON),
+				"trigger env %s changed without bumping version (append-only golden)", key)
+			continue
+		}
+		if !*updateTriggerGoldens {
+			t.Fatalf("missing entry %q in %s; run with -update-trigger-goldens to append", key, path)
+		}
+		stored[key] = cur
+		updated = true
 	}
 
-	if !*updateTriggerGoldens {
-		t.Fatalf("missing entry %q in %s; run with -update-trigger-goldens to append", key, path)
+	if updated {
+		out, err := json.MarshalIndent(stored, "", "  ")
+		require.NoError(t, err)
+		out = append(out, '\n')
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, out, 0o644))
 	}
-	stored[key] = cur
-	out, err := json.MarshalIndent(stored, "", "  ")
-	require.NoError(t, err)
-	out = append(out, '\n')
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, out, 0o644))
 }

@@ -133,10 +133,11 @@ func TestRules_EnvRefSelectionAndInvalidate(t *testing.T) {
 	assert.True(t, res.Matched)
 	assert.Equal(t, []string{triggerrule.EnvironmentName}, rec.compiledEnvs)
 
-	// (*Rules).Invalidate must cover both "trigger" and "trigger_chat".
+	// (*Rules).Invalidate must cover "trigger", "trigger_chat", and "trigger_agent".
 	rules.Invalidate("system_one", celengine.CacheScope{ProjectID: "proj-1", ID: "tr-1", Revision: 1})
 	assert.Equal(t, []string{
 		triggerrule.EnvironmentName,
 		triggerrule.ChatEnvironmentName,
+		triggerrule.AgentEnvironmentName,
 	}, rec.invalidatedEnvs)
 }

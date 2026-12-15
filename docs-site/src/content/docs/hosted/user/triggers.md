@@ -763,12 +763,32 @@ Every `agent_lifecycle` trigger event has `event.source.kind == "agent_lifecycle
 | `stalled` | `agent.stalled` | `activity_changed` entering `activity == "stalled"` | Yes |
 | `deleted` | `agent.deleted` | `deleted` (any `delete_mode`: `soft`, `hard`, `create_rolled_back`, `project_deleted`, `purged`) | Never |
 
-### Closed-set attributes and lists
+### Closed-set attributes, typed facts, and lists
 
 `agent_lifecycle` events are strictly content-free: agent display names, status messages, environment variables, configuration values, and other principal names are never included.
 
+On `agent_lifecycle` triggers, CEL and System One rules run in the scoped `trigger_agent` v1 environment, which exposes typed `event.agent.*` and `event.cause.*` facts hydrated directly from `event.attributes` (the `event.attributes.*` keys remain available and byte-stable):
+
+| Attribute key (`event.attributes.*`) | Typed fact (`trigger_agent`) | CEL type | System One (`trigger_agent` v1) |
+| :--- | :--- | :--- | :--- |
+| `agent_id` | `event.agent.id` | `string` | `text` (≤128 B, trusted) |
+| `agent_slug` | `event.agent.slug` | `string` | `text` (≤128 B, trusted) |
+| `template` | `event.agent.template` | `string` | `text` (≤128 B, trusted) |
+| `parent_agent_id` | `event.agent.parent_id` | `string` | `text` (≤128 B, trusted) |
+| `stage` | `event.agent.stage` | `string` | `text` (≤32 B, trusted) |
+| `transition` | `event.agent.transition` | `string` | `text` (≤32 B, trusted) |
+| `activity` | `event.agent.activity` | `string` | `text` (≤32 B, trusted) |
+| `previous_activity` | `event.agent.previous_activity` | `string` | `text` (≤32 B, trusted) |
+| `stop_kind` | `event.agent.stop_kind` | `string` | `text` (≤32 B, trusted) |
+| `error_code` | `event.agent.error_code` | `string` | `text` (≤32 B, trusted) |
+| `delete_mode` | `event.agent.delete_mode` | `string` | `text` (≤32 B, trusted) |
+| `cause_depth` | `event.cause.depth` | `int` (`0` if absent/invalid) | `text` (≤8 B canonical int, `"0"` if absent/invalid, trusted) |
+| `cause_fire_id` | `event.cause.fire_id` | `string` | `text` (≤128 B, trusted) |
+| `cause_trigger_id` | `event.cause.trigger_id` | `string` | `text` (≤128 B, trusted) |
+
 - **`event.attributes`:** `agent_id`, `stage`, and (when applicable) `transition`, `stop_kind`, `activity`, `previous_activity`, `delete_mode`, `error_code`, `cause_trigger_id`, `cause_fire_id`, `cause_depth`, plus best-effort tee-time metadata `agent_slug`, `template`, and `parent_agent_id` (readable for soft-deleted agents; omitted when the row is already hard-deleted or purged).
 - **`event.lists.labels`:** sorted `key=value` label strings resolved best-effort from the agent row at tee time (omitted when the agent has no labels or is no longer present).
+- **`event.agent.*` and `event.cause.*` visibility:** available only on `agent_lifecycle` triggers; referencing them on webhook, GitHub, Jira, or chat triggers fails compilation.
 
 ### Same-project boundary and loop protection
 
@@ -792,7 +812,15 @@ scion trigger preset apply agent_lifecycle.agent_stalled \
   --message 'Agent ${event.attributes.agent_slug?} (${event.attributes.agent_id}) stalled' \
   --wake
 
-# Author a custom agent_lifecycle trigger directly with --lifecycle
+# Author a custom agent_lifecycle trigger directly with --lifecycle (typed facts)
+scion trigger create --name worker-stopped --lifecycle \
+  --type agent.stopped \
+  --where 'event.agent.stage == "stopped" && event.cause.depth < 2' \
+  --agent lead \
+  --message 'Agent ${event.attributes.agent_slug?} stopped' \
+  --wake
+
+# Author a custom agent_lifecycle trigger using event.attributes
 scion trigger create --name worker-resumed --lifecycle \
   --type agent.resumed \
   --where 'event.attributes["stage"] == "resumed" && has(event.attributes.agent_slug) && event.attributes["agent_slug"] == "worker-1"' \

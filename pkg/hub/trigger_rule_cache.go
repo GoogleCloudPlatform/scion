@@ -46,6 +46,17 @@ func (s *Server) registerTriggerRules() error {
 	if err := s.celDialect.RegisterEnvironment(celEng); err != nil {
 		return fmt.Errorf("register trigger CEL environment: %w", err)
 	}
+	agentCELEng, err := celengine.New(
+		triggerrule.AgentEnv(),
+		triggerrule.Stage1Limits(),
+		triggerrule.Stage1CacheConfig(),
+	)
+	if err != nil {
+		return fmt.Errorf("create trigger agent CEL engine: %w", err)
+	}
+	if err := s.celDialect.RegisterEnvironment(agentCELEng); err != nil {
+		return fmt.Errorf("register trigger agent CEL environment: %w", err)
+	}
 	if err := s.rules.AllowConsumerDialects(
 		triggerrule.ConsumerName,
 		ruleengine.Grant(ruleengine.DialectCEL),
@@ -66,6 +77,13 @@ func (s *Server) registerTriggerRules() error {
 		trigger.SystemOneChatContentEnv(),
 	); err != nil {
 		return fmt.Errorf("register trigger chat system_one content environment: %w", err)
+	}
+	if err := systemone.RegisterConsumerEnvironment(
+		s.rules,
+		triggerrule.ConsumerName,
+		trigger.SystemOneAgentContentEnv(),
+	); err != nil {
+		return fmt.Errorf("register trigger agent system_one content environment: %w", err)
 	}
 	trRules, err := triggerrule.New(s.rules)
 	if err != nil {
