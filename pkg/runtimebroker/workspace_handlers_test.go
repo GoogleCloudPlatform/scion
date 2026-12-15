@@ -173,18 +173,6 @@ func TestWorkspaceApplyValidation(t *testing.T) {
 			wantStatus: http.StatusBadRequest,
 			wantCode:   ErrCodeValidationError,
 		},
-		{
-			name:       "missing storagePath",
-			body:       WorkspaceApplyRequest{Slug: "test-agent"},
-			wantStatus: http.StatusBadRequest,
-			wantCode:   ErrCodeValidationError,
-		},
-		{
-			name:       "missing bucket when not configured",
-			body:       WorkspaceApplyRequest{Slug: "test-agent", StoragePath: "workspaces/g/a"},
-			wantStatus: http.StatusBadRequest,
-			wantCode:   ErrCodeValidationError,
-		},
 	}
 
 	for _, tt := range tests {

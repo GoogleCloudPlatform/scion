@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -510,13 +511,18 @@ func TestWorkspaceHandlerErrors_FixedText(t *testing.T) {
 			},
 		},
 		{
-			name: "apply/gcs", op: opDownloadWorkspace, wantText: "Failed to download workspace from GCS",
+			name: "apply/signed-download", op: opDownloadWorkspace, wantText: "Failed to download workspace from GCS",
 			logKey: "agent_slug", logValue: slug,
 			run: func(t *testing.T) (*httptest.ResponseRecorder, *syncBuffer, string) {
 				srv, _ := agentServer(t, nil)
 				logs := captureLifecycleJSONLog(srv)
-				installWorkspaceTransfers(srv, fakeWorkspaceTransfers{fromErr: gcsErr})
-				return apply(srv), logs, bootstrapDetail
+				srv.signedDownload = signedDownloadSettings{
+					fetchPage: func(context.Context, CreateAgentRequest, string) (*api.WorkspaceDownloadResponse, error) {
+						return nil, &apiclient.APIError{StatusCode: http.StatusBadGateway, Message: bootstrapDetail}
+					},
+					sleep: noSleep,
+				}
+				return apply(srv), logs, "endpoint_502"
 			},
 		},
 	}
