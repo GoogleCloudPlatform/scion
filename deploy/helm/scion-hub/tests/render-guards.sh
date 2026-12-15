@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=403   # 401 (prior) + 2 (relay-deployment init-scion-home + subPath: state ownership checks).
+EXPECTED_TOTAL=417   # 403 (prior) + 14 (external Conduit Relay / relay.enabled requires database.driver=postgres guards).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -1632,7 +1632,7 @@ reject "NFS standalone settings render rejects negative runAsUser, helper layer"
 # External relay Deployment uses scion-hub.nonRootPodSecurityContext on pod and
 # scion-hub.nonRootSecurityContext on container: verify ONLY the relay Deployment
 # document for both default (runAsUser: null) and explicit override.
-_SC_REL_ARGS=(--set relay.enabled=true --set-string conduit.existingPeerSecret=rg-peer
+_SC_REL_ARGS=("${PG[@]}" "${TRANSPORT[@]}" --set relay.enabled=true --set-string conduit.existingPeerSecret=rg-peer
   --set conduit.internalTls.enabled=true --set-string conduit.internalTls.existingSecret=rg-relay
   --set conduit.internalTls.allowUnverifiedImage=true
   --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000)
@@ -1645,10 +1645,10 @@ _sc_rel_ctr_gid="$(printf '%s\n' "$_sc_rel" | grep -cE '^            runAsGroup:
 if ! printf '%s\n' "$_sc_rel" | grep -qE '^  name: t-scion-hub-relay$'; then
   echo "FAIL  relay default securityContext: render produced no relay Deployment"
   failed=$((failed + 1))
-elif [ "$_sc_rel_pod_nr" -eq 1 ] && [ "$_sc_rel_ctr_nr" -eq 2 ] \
-  && [ "$_sc_rel_pod_gid" -eq 0 ] && [ "$_sc_rel_ctr_gid" -eq 2 ] \
+elif [ "$_sc_rel_pod_nr" -eq 1 ] && [ "$_sc_rel_ctr_nr" -eq 3 ] \
+  && [ "$_sc_rel_pod_gid" -eq 0 ] && [ "$_sc_rel_ctr_gid" -eq 3 ] \
   && ! printf '%s\n' "$_sc_rel" | grep -qE 'runAsUser:'; then
-  echo "ok    relay Deployment default sets runAsNonRoot on pod+containers (init-scion-home + relay), omits runAsUser & pod runAsGroup, keeps container runAsGroup: 1000"
+  echo "ok    relay Deployment default sets runAsNonRoot on pod+containers (init-scion-home + proxy + relay), omits runAsUser & pod runAsGroup, keeps container runAsGroup: 1000"
 else
   echo "FAIL  relay Deployment default securityContext: pod_nr=${_sc_rel_pod_nr} ctr_nr=${_sc_rel_ctr_nr} pod_gid=${_sc_rel_pod_gid} ctr_gid=${_sc_rel_ctr_gid}"
   failed=$((failed + 1))
@@ -1662,10 +1662,10 @@ _sc_rel_exp_gid="$(printf '%s\n' "$_sc_rel_exp" | grep -cE '^[[:space:]]+runAsGr
 if ! printf '%s\n' "$_sc_rel_exp" | grep -qE '^  name: t-scion-hub-relay$'; then
   echo "FAIL  relay explicit securityContext: render produced no relay Deployment"
   failed=$((failed + 1))
-elif [ "$_sc_rel_exp_uid" -eq 3 ] && [ "$_sc_rel_exp_gid" -eq 3 ]; then
-  echo "ok    relay Deployment explicit runAsUser=2001 renders runAsUser and runAsGroup on pod, init-scion-home, and relay"
+elif [ "$_sc_rel_exp_uid" -eq 4 ] && [ "$_sc_rel_exp_gid" -eq 4 ]; then
+  echo "ok    relay Deployment explicit runAsUser=2001 renders runAsUser and runAsGroup on pod, init-scion-home, proxy, and relay"
 else
-  echo "FAIL  relay Deployment explicit runAsUser=2001: expected 3 uid and 3 gid lines, got uid=${_sc_rel_exp_uid} gid=${_sc_rel_exp_gid}"
+  echo "FAIL  relay Deployment explicit runAsUser=2001: expected 4 uid and 4 gid lines, got uid=${_sc_rel_exp_uid} gid=${_sc_rel_exp_gid}"
   failed=$((failed + 1))
 fi
 unset _sc_rel_exp _sc_rel_exp_uid _sc_rel_exp_gid _SC_REL_ARGS
@@ -2050,9 +2050,74 @@ else
 fi
 unset _pdb_out
 
-EXT_TLS=(--set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set conduit.internalTls.existingSecret=rg-conduit-tls --set conduit.internalTls.allowUnverifiedImage=true)
+EXT_TLS_SQLITE=(--set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set conduit.internalTls.existingSecret=rg-conduit-tls --set conduit.internalTls.allowUnverifiedImage=true)
+EXT_TLS=("${PG[@]}" "${TRANSPORT[@]}" "${EXT_TLS_SQLITE[@]}")
+
+# External Conduit Relay (conduit.relayMode=external or relay.enabled=true)
+# requires a shared PostgreSQL database across Hub and Relay pods even at
+# replicaCount=1. Two layers per case (schema + --skip-schema-validation),
+# plus config.extra and config.existingSecret interaction checks.
+reject "conduit.relayMode=external with database.driver=sqlite, schema layer" \
+  'database.driver does not match: "postgres"' \
+  "${EXT_TLS_SQLITE[@]}" --set replicaCount=1 --set database.driver=sqlite \
+  --set conduit.relayMode=external --set conduit.existingPeerSecret=rg-peer
+reject "conduit.relayMode=external with database.driver=sqlite and config.existingSecret=null, schema layer" \
+  'database.driver does not match: "postgres"' \
+  "${EXT_TLS_SQLITE[@]}" --set replicaCount=1 --set config.existingSecret=null --set database.driver=sqlite \
+  --set conduit.relayMode=external --set conduit.existingPeerSecret=rg-peer
+reject "conduit.relayMode=external with database.driver=sqlite, template layer" \
+  "requires a shared PostgreSQL database" \
+  --skip-schema-validation "${EXT_TLS_SQLITE[@]}" --set replicaCount=1 --set database.driver=sqlite \
+  --set conduit.relayMode=external --set conduit.existingPeerSecret=rg-peer
+reject "conduit.relayMode=external + relay.enabled=false with sqlite, schema layer" \
+  'database.driver does not match: "postgres"' \
+  "${EXT_TLS_SQLITE[@]}" --set replicaCount=1 --set database.driver=sqlite \
+  --set conduit.relayMode=external --set relay.enabled=false --set conduit.existingPeerSecret=rg-peer
+reject "conduit.relayMode=external + relay.enabled=false with sqlite, template layer" \
+  "requires a shared PostgreSQL database" \
+  --skip-schema-validation "${EXT_TLS_SQLITE[@]}" --set replicaCount=1 --set database.driver=sqlite \
+  --set conduit.relayMode=external --set relay.enabled=false --set conduit.existingPeerSecret=rg-peer
+reject "relay.enabled=true (in_process) with database.driver=sqlite, schema layer" \
+  'database.driver does not match: "postgres"' \
+  "${EXT_TLS_SQLITE[@]}" --set replicaCount=1 --set database.driver=sqlite \
+  --set conduit.internalTls.enabled=true --set relay.enabled=true --set conduit.existingPeerSecret=rg-peer
+reject "relay.enabled=true (in_process) with database.driver=sqlite, template layer" \
+  "requires a shared PostgreSQL database" \
+  --skip-schema-validation "${EXT_TLS_SQLITE[@]}" --set replicaCount=1 --set database.driver=sqlite \
+  --set conduit.internalTls.enabled=true --set relay.enabled=true --set conduit.existingPeerSecret=rg-peer
+reject "config.extra server.hub.conduit.relay_mode=external with sqlite" \
+  "requires a shared PostgreSQL database" \
+  --set database.driver=sqlite --set config.extra.server.hub.conduit.relay_mode=external
+accept "conduit.relayMode=external at replicaCount=1 with database.driver=postgres" \
+  "${EXT_TLS[@]}" --set replicaCount=1 --set conduit.relayMode=external --set conduit.existingPeerSecret=rg-peer
+accept "relay.enabled=true (in_process) at replicaCount=1 with database.driver=postgres" \
+  "${EXT_TLS[@]}" --set replicaCount=1 --set conduit.internalTls.enabled=true \
+  --set relay.enabled=true --set conduit.existingPeerSecret=rg-peer
+accept "config.existingSecret with default sqlite driver is not blocked by external relay guard" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-pg-settings
+accept "config.existingSecret with postgres + cloudsql (schema skipped) is not blocked" \
+  --skip-schema-validation \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-pg-settings \
+  --set database.driver=postgres --set database.auth=iam \
+  --set cloudsql.enabled=true --set cloudsql.instanceConnectionName=my-project:us-central1:db-1 \
+  --set serviceAccount.gcpServiceAccount=hub@my-project.iam.gserviceaccount.com \
+  --set storage.provider=gcs
+reject "config.existingSecret + conduit.relayMode=external still refused by assertConfigSource" \
+  "inline settings values (conduit.relayMode)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-pg-settings \
+  --set conduit.relayMode=external
+reject "config.existingSecret + relay.enabled=true still refused by assertConfigSource" \
+  "inline settings values (relay.enabled)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-pg-settings \
+  --set relay.enabled=true
+
 reject "conduit.relayMode=external without internalTls existingSecret (auto turns TLS on)" \
   "Set conduit.internalTls.existingSecret" \
+  "${PG[@]}" "${TRANSPORT[@]}" \
   --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
   --set conduit.relayMode=external --set conduit.existingPeerSecret=rg-peer
 reject "conduit.relayMode=external without peerSecret or existingPeerSecret" \
@@ -2076,6 +2141,7 @@ reject "conduit.peerSecret equal to auth.sessionSecret" "must differ from auth.s
   --set-string conduit.peerSecret=shared-collision-secret-0123456789abcdef
 reject "conduit.relayMode=external with internalTls explicitly false" \
   "requires server.hub.conduit.internal_listen" \
+  "${PG[@]}" "${TRANSPORT[@]}" \
   --set conduit.relayMode=external --set conduit.internalTls.enabled=false \
   --set conduit.existingPeerSecret=rg-peer --set relay.enabled=false
 reject "conduit.relayMode=external with conduit.peerAuth=oidc under proxy ingress" \
@@ -2214,7 +2280,7 @@ else
   echo "FAIL  conduit.peerSecret checksum redaction (hub: $_hub_ck_a vs $_hub_ck_b; relay: $_rel_ck_a vs $_rel_ck_b vs $_rel_ck_c)"
   failed=$((failed + 1))
 fi
-unset _ps_a _ps_b _ps_c _hub_ck_a _hub_ck_b _rel_ck_a _rel_ck_b _rel_ck_c EXT_TLS EXT_BASE
+unset _ps_a _ps_b _ps_c _hub_ck_a _hub_ck_b _rel_ck_a _rel_ck_b _rel_ck_c EXT_TLS EXT_TLS_SQLITE EXT_BASE
 
 echo "== hub.trustedProxies =="
 executed=$((executed + 1))
@@ -2255,6 +2321,7 @@ reject "hub.extraEnv SCION_SERVER_TRUSTEDPROXIES when hub.trustedProxies is set"
 
 executed=$((executed + 1))
 _tp_rel="$(render \
+  "${PG[@]}" "${TRANSPORT[@]}" \
   --set conduit.internalTls.enabled=true \
   --set conduit.internalTls.existingSecret=relay-tls \
   --set conduit.internalTls.allowUnverifiedImage=true \
@@ -2277,7 +2344,7 @@ unset _tp_def _tp_set _tp_rel
 
 executed=$((executed + 1))
 _ha_rel="$(render \
-  "${TRANSPORT[@]}" \
+  "${PG[@]}" "${TRANSPORT[@]}" \
   --set hub.ha=true \
   --set conduit.internalTls.enabled=true \
   --set conduit.internalTls.existingSecret=relay-tls \
@@ -2297,6 +2364,7 @@ fi
 
 executed=$((executed + 1))
 _noha_rel="$(render \
+  "${PG[@]}" "${TRANSPORT[@]}" \
   --set hub.ha=false \
   --set conduit.internalTls.enabled=true \
   --set conduit.internalTls.existingSecret=relay-tls \
@@ -2405,6 +2473,7 @@ CSI_PEER_ON=(
 )
 accept "internalTls CSI mode allows omitting existingSecret" "${CSI_TLS_ON[@]}"
 accept "external relay with TLS CSI and peerSecretCsi allows omitting existingPeerSecret" \
+  "${PG[@]}" "${TRANSPORT[@]}" \
   --set conduit.relayMode=external --set relay.enabled=false "${CSI_TLS_ON[@]}" "${CSI_PEER_ON[@]}"
 reject "internalTls CSI mutually exclusive with existingSecret" "mutually exclusive" \
   "${CSI_TLS_ON[@]}" --set conduit.internalTls.existingSecret=rg-relay-cert
@@ -2430,7 +2499,7 @@ reject "peerSecretCsi unknown key rejected by schema" "Additional property unkno
   --set conduit.peerSecretCsi.unknownKey=true
 
 executed=$((executed + 1))
-_csi_out="$(render --set conduit.relayMode=external --set relay.enabled=false "${CSI_TLS_ON[@]}" "${CSI_PEER_ON[@]}")"
+_csi_out="$(render "${PG[@]}" "${TRANSPORT[@]}" --set conduit.relayMode=external --set relay.enabled=false "${CSI_TLS_ON[@]}" "${CSI_PEER_ON[@]}")"
 _csi_fail=""
 for _want in \
   'apiVersion: secrets-store.csi.x-k8s.io/v1' \

@@ -2248,7 +2248,9 @@ PROBE_PY
 # missing entry here does not produce a wrong answer - it produces a render
 # failure or a leaf that moves nothing, both of which are counted and reported
 # below.
-_RELAY_PROBE_PRE='--set|relay.enabled=true|--set-string|conduit.existingPeerSecret=probe-peer|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000'
+_PG_IAM_PROBE_PRE='--set-string|database.driver=postgres|--set-string|database.auth=iam|--set-string|database.name=probe-db|--set-string|serviceAccount.gcpServiceAccount=probe@proj.iam.gserviceaccount.com|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt'
+_RELAY_TLS_PROBE_PRE='--set|relay.enabled=true|--set-string|conduit.existingPeerSecret=probe-peer|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000'
+_RELAY_PROBE_PRE="${_PG_IAM_PROBE_PRE}|${_RELAY_TLS_PROBE_PRE}"
 declare -A PROBE_MUTATION=(
   [auth.requireStableSigningKey]='--set|auth.requireStableSigningKey=false'
   [auth.sessionSecret]='--set-string|auth.sessionSecret=probe-other-session-secret'
@@ -2380,7 +2382,7 @@ declare -A PROBE_MUTATION=(
   [hub.pdb.enabled]='--set|hub.pdb.enabled=true'
   [hub.pdb.minAvailable]='--set|hub.pdb.enabled=true|--set|hub.pdb.minAvailable=2'
   [hub.pdb.maxUnavailable]='--set|hub.pdb.enabled=true|--set|hub.pdb.maxUnavailable=2'
-  [conduit.relayMode]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.existingPeerSecret=probe-peer|--set-string|conduit.relayMode=external'
+  [conduit.relayMode]="${_PG_IAM_PROBE_PRE}|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.existingPeerSecret=probe-peer|--set-string|conduit.relayMode=external"
   [conduit.peerAuth]='--set-string|conduit.peerAuth=hmac'
   [conduit.existingPeerSecret]='--set-string|conduit.existingPeerSecret=probe-peer-secret'
   [conduit.existingPeerSecretKey]='--set-string|conduit.existingPeerSecret=probe-peer-secret|--set-string|conduit.existingPeerSecretKey=OTHER_PEER_KEY'
@@ -2388,7 +2390,7 @@ declare -A PROBE_MUTATION=(
   [conduit.peerSecretCsi.enabled]='--set-string|conduit.peerSecretCsi.secret=projects/p/secrets/peer/versions/latest|--set|conduit.peerSecretCsi.enabled=true'
   [conduit.peerSecretCsi.secret]='--set|conduit.peerSecretCsi.enabled=true|--set-string|conduit.peerSecretCsi.secret=projects/p/secrets/peer-probe/versions/latest'
   [conduit.peerSecretCsi.secretName]='--set|conduit.peerSecretCsi.enabled=true|--set-string|conduit.peerSecretCsi.secret=projects/p/secrets/peer/versions/latest|--set-string|conduit.peerSecretCsi.secretName=probe-conduit-peer-sync'
-  [relay.enabled]='--set-string|conduit.existingPeerSecret=probe-peer|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|relay.enabled=true'
+  [relay.enabled]="${_PG_IAM_PROBE_PRE}|--set-string|conduit.existingPeerSecret=probe-peer|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|relay.enabled=true"
   [relay.replicaCount]="${_RELAY_PROBE_PRE}|--set|relay.replicaCount=3"
   [relay.port]="${_RELAY_PROBE_PRE}|--set|relay.port=8088"
   [relay.publicUrl]="${_RELAY_PROBE_PRE}|--set-string|relay.publicUrl=https://relay.example.com"
@@ -2424,9 +2426,9 @@ declare -A PROBE_MUTATION=(
   [relay.pdb.enabled]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=true"
   [relay.pdb.minAvailable]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=true|--set|relay.pdb.minAvailable=2"
   [relay.pdb.maxUnavailable]="${_RELAY_PROBE_PRE}|--set|relay.pdb.enabled=true|--set|relay.pdb.maxUnavailable=2"
-  [relay.database.auth]="${_RELAY_PROBE_PRE}|--set-string|database.driver=postgres|--set-string|database.auth=iam|--set-string|database.name=probe-db|--set-string|serviceAccount.gcpServiceAccount=probe@proj.iam.gserviceaccount.com|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|relay.database.user=probe-relay-user|--set-string|relay.database.password=probe-relay-pw|--set-string|relay.database.auth=password"
-  [relay.database.user]="${_RELAY_PROBE_PRE}|--set-string|database.driver=postgres|--set-string|database.auth=iam|--set-string|database.name=probe-db|--set-string|serviceAccount.gcpServiceAccount=probe@proj.iam.gserviceaccount.com|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|relay.database.user=probe-relay-user"
-  [relay.database.password]="${_RELAY_PROBE_PRE}|--set-string|database.driver=postgres|--set-string|database.auth=password|--set-string|database.name=probe-db|--set-string|database.user=probe-user|--set-string|database.password=probe-pw|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|relay.database.password=probe-relay-pw"
+  [relay.database.auth]="${_RELAY_PROBE_PRE}|--set-string|relay.database.user=probe-relay-user|--set-string|relay.database.password=probe-relay-pw|--set-string|relay.database.auth=password"
+  [relay.database.user]="${_RELAY_PROBE_PRE}|--set-string|relay.database.user=probe-relay-user"
+  [relay.database.password]="${_RELAY_TLS_PROBE_PRE}|--set-string|database.driver=postgres|--set-string|database.auth=password|--set-string|database.name=probe-db|--set-string|database.user=probe-user|--set-string|database.password=probe-pw|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|relay.database.password=probe-relay-pw"
   [relay.database.maxOpenConns]="${_RELAY_PROBE_PRE}|--set|relay.database.maxOpenConns=15"
   [relay.database.maxIdleConns]="${_RELAY_PROBE_PRE}|--set|relay.database.maxIdleConns=8"
   [relay.database.connMaxLifetime]="${_RELAY_PROBE_PRE}|--set-string|relay.database.connMaxLifetime=15m"
