@@ -245,9 +245,10 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Shell execution containers cannot receive inbound bridge messages (S5).
-	if isShellAgent(agent) {
-		WriteAgentDMError(w, shellAgentNotMessageableError(agent))
+	// Shell execution containers (S5) and Docker checks cannot receive inbound
+	// bridge messages.
+	if agentNotMessageable(agent) {
+		WriteAgentDMError(w, notMessageableError(agent))
 		return
 	}
 

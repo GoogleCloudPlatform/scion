@@ -575,8 +575,8 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	wakeStillInitializing := false
 	holdSuspended := false
 	holdStarting := false
-	if isShellAgent(input.TargetAgent) {
-		return nil, shellAgentNotMessageableError(input.TargetAgent)
+	if agentNotMessageable(input.TargetAgent) {
+		return nil, notMessageableError(input.TargetAgent)
 	}
 	if !deferred {
 		held, holdErr := s.agentHeld(ctx, input.TargetAgent.ID)

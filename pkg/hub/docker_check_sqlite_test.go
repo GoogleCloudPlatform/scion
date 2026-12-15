@@ -17,16 +17,24 @@
 package hub
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
 )
 
@@ -285,4 +293,182 @@ func TestDockerCheckCreateAdmission(t *testing.T) {
 	broker.Capabilities.EmptyPerAgentWorkspace = true
 	require.NoError(t, st.UpdateRuntimeBroker(t.Context(), broker))
 	check(project.ID, owner, http.StatusBadRequest, "synced harness-config")
+}
+
+// Every message path refuses a Docker check before it stores, holds or
+// dispatches anything, as it refuses a shell execution container.
+func TestDockerCheckRefusesMessages(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	project, broker := seedShellTestProjectAndBroker(t, s)
+	owner := seedShellTestUser(t, s, "owner-check-msg@test.com", "Owner Check Msg")
+	bindProjectRole(t, s, project.ID, owner.ID, "project-owner")
+	seed := func(slug string, phase state.Phase, check bool) *store.Agent {
+		t.Helper()
+		a := &store.Agent{
+			ID: api.NewUUID(), Slug: slug, Name: slug, ProjectID: project.ID,
+			RuntimeBrokerID: broker.ID, OwnerID: owner.ID, CreatedBy: owner.ID,
+			Ancestry: []string{owner.ID}, Phase: string(phase), Activity: string(state.ActivityIdle),
+			MessageMode:   store.MessageModeProject,
+			AppliedConfig: &store.AgentAppliedConfig{HarnessConfig: "claude", DockerCheck: check},
+		}
+		require.NoError(t, s.CreateAgent(ctx, a))
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		require.Equal(t, check, got.IsDockerCheck())
+		return got
+	}
+	normal := seed("msg-normal", state.PhaseRunning, false)
+	check := seed("msg-check", state.PhaseRunning, true)
+	requireRefusal := func(t *testing.T, dmErr *AgentDMError) {
+		t.Helper()
+		require.NotNil(t, dmErr)
+		require.Equal(t, ErrCodeAgentNotMessageable, dmErr.Code)
+		require.Contains(t, dmErr.Message, "Docker check")
+	}
+	disp := &recordingBroadcastDispatcher{}
+	srv.SetDispatcher(disp)
+
+	require.Nil(t, validateAgentDeliverable(normal))
+	requireRefusal(t, validateAgentDeliverable(check))
+	requireRefusal(t, srv.validateAgentDeliverable(check))
+
+	// Hold queues accept a suspended or starting agent but never a check.
+	for _, phase := range []state.Phase{state.PhaseSuspended, state.PhaseStarting} {
+		other := seed("msg-normal-"+string(phase), phase, false)
+		held := seed("msg-check-"+string(phase), phase, true)
+		canQueue := srv.canQueueForSuspendedAgent
+		if phase == state.PhaseStarting {
+			canQueue = func(ctx context.Context, a *store.Agent) bool { return canQueueForStartingAgent(ctx, srv, a) }
+		}
+		require.True(t, canQueue(ctx, other), phase)
+		require.False(t, canQueue(ctx, held), phase)
+		if phase == state.PhaseSuspended {
+			_, dmErr := srv.wakeAgentForDMAuthorized(ctx, held, nil)
+			requireRefusal(t, dmErr)
+		}
+	}
+
+	_, dmErr := srv.ExecuteAgentDM(ctx, &AgentDMInput{
+		ProjectID:   project.ID,
+		SenderAgent: normal,
+		SenderIdentity: &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: normal.ID},
+			ProjectID: project.ID,
+			Ancestry:  []string{owner.ID, normal.ID},
+			Scopes:    []AgentTokenScope{ScopeProjectRead},
+		}},
+		TargetAgent: check,
+		Msg:         "agent dm to check",
+		Type:        messages.TypeInstruction,
+	})
+	requireRefusal(t, dmErr)
+
+	ownerIdent := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "session")
+	payload, err := json.Marshal(MessageEventPayload{AgentID: check.ID, Message: "scheduled hi"})
+	require.NoError(t, err)
+	for _, caller := range []messageAuthoringCaller{messageAuthoringCallerSchedule, messageAuthoringCallerTrigger} {
+		_, err := srv.validateMessageAuthoringTarget(ctx, ownerIdent, project.ID, caller, string(payload), check.ID, check.Slug)
+		var authErr *messageAuthoringError
+		require.ErrorAs(t, err, &authErr)
+		require.Equal(t, ErrCodeAgentNotMessageable, authErr.code)
+	}
+	_, refusal, err := (&messageAction{srv: srv}).Authorize(ctx, hubfire.FireRequest{
+		ProjectID: project.ID,
+		Payload:   string(payload),
+		FireAt:    time.Now(),
+		Authority: hubfire.RecordedAuthority{FireID: "check-fire"},
+	}, FireAuthority{Ceiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, PrincipalKind: "user", PrincipalID: owner.ID}, ownerIdent)
+	require.NoError(t, err)
+	require.NotNil(t, refusal)
+	require.Contains(t, refusal.Reason, "Docker check")
+
+	err = dispatchWithBrokerRetry(ctx, srv.deliveryMarker(), nil, disp, check, "must not paste", false, nil)
+	var notMessageable *errAgentNotMessageable
+	require.ErrorAs(t, err, &notMessageable)
+	require.True(t, isPreDispatchDeliveryError(err))
+
+	userCtx := contextWithIdentity(ctx, ownerIdent)
+	mention := messages.NewInstruction("user:"+owner.Email, "agent:"+normal.Slug, "hello @"+check.Slug)
+	mention.SenderID = owner.ID
+	results := srv.processMentions(userCtx, []string{check.Slug}, normal, mention, "")
+	require.Len(t, results, 1)
+	require.Equal(t, "skipped", results[0].Status)
+	require.Contains(t, results[0].Error, "Docker check")
+
+	_, sendErr := srv.sendAgentRouted(userCtx, "topic:"+project.ID, project.ID, ownerIdent, "hello", owner.Email,
+		[]*store.Agent{check}, nil, nil, nil, time.Now(), "", nil, chatSendOptions{})
+	require.NotNil(t, sendErr)
+	require.Equal(t, ErrCodeAgentNotMessageable, sendErr.Code)
+
+	postBroker := func(path string, payload any) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Scion-Plugin-Name", "test-plugin")
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "slack")))
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		return rec
+	}
+	inbound := func(recipient string) *messages.StructuredMessage {
+		return &messages.StructuredMessage{
+			Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339), Channel: "slack",
+			Sender: "user:" + owner.Email, Recipient: recipient, Msg: "hello from slack", Type: messages.TypeInstruction,
+		}
+	}
+	rec := postBroker("/api/v1/broker/inbound", inboundMessageRequest{
+		Surface: "slack",
+		Topic:   "scion.project." + project.ID + ".agent." + check.Slug + ".messages",
+		Message: inbound("agent:" + check.Slug),
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), ErrCodeAgentNotMessageable)
+	rec = postBroker("/api/v1/broker/inbound/routed", routedInboundRequest{
+		Surface: "slack", ProjectID: project.ID, DefaultAgent: check.Slug, Message: inbound(""),
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), routedStatusNotMessageable)
+
+	require.Empty(t, disp.deliveredSlugs)
+	rows, err := s.ListMessages(ctx, store.MessageFilter{AgentID: check.ID}, store.ListOptions{})
+	require.NoError(t, err)
+	require.Empty(t, rows.Items)
+}
+
+// A pub/sub message to a Docker check is refused before it is stored, and an
+// agent sender is told why.
+func TestDockerCheckBrokerDeliveryRefused(t *testing.T) {
+	s := newBrokerTestStore(t)
+	projectID := setupBrokerTestProject(t, s)
+	sender := setupBrokerTestAgent(t, s, projectID, "check-sender", "running")
+	target := setupBrokerTestAgent(t, s, projectID, "check-target", "running")
+	target.AppliedConfig = &store.AgentAppliedConfig{DockerCheck: true}
+	require.NoError(t, s.UpdateAgent(context.Background(), target))
+
+	events := NewChannelEventPublisher()
+	defer events.Close()
+	bus := eventbus.NewInProcessEventBus(slog.Default())
+	defer func() { _ = bus.Close() }()
+	dispatcher := &brokerMockDispatcher{}
+	proxy := NewMessageBrokerProxy(bus, s, events, func() AgentDispatcher { return dispatcher }, slog.Default())
+
+	msg := messages.NewInstruction("agent:"+sender.Slug, "agent:"+target.Slug, "hello check")
+	msg.SenderID = sender.ID
+	msg.RecipientID = target.ID
+	proxy.deliverToAgent(context.Background(), projectID, target.Slug, msg)
+
+	var notices []brokerDispatchedMsg
+	for _, d := range dispatcher.getMessages() {
+		require.NotEqual(t, target.Slug, d.agentSlug)
+		notices = append(notices, d)
+	}
+	require.Len(t, notices, 1)
+	require.Equal(t, sender.Slug, notices[0].agentSlug)
+	require.Contains(t, notices[0].msg, "Docker check")
+	rows, err := s.ListMessages(context.Background(), store.MessageFilter{AgentID: target.ID}, store.ListOptions{})
+	require.NoError(t, err)
+	require.Empty(t, rows.Items)
 }

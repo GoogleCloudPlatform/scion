@@ -575,8 +575,8 @@ func (s *Server) validateMessageAuthoringTarget(
 		}
 	}
 
-	if isShellAgent(agent) {
-		dmErr := shellAgentNotMessageableError(agent)
+	if agentNotMessageable(agent) {
+		dmErr := notMessageableError(agent)
 		return "", &messageAuthoringError{
 			httpStatus: dmErr.HTTPStatus,
 			code:       dmErr.Code,

@@ -349,9 +349,10 @@ func (a *messageAction) Authorize(
 		return nil, &FireRefusal{Reason: err.Error()}, nil
 	}
 
-	// Shell execution containers cannot receive messages (ptone/scion#8812 §3.4 S5).
-	if isShellAgent(agent) {
-		return nil, &FireRefusal{Reason: shellAgentNotMessageableError(agent).Message}, nil
+	// Shell execution containers (ptone/scion#8812 §3.4 S5) and Docker checks
+	// cannot receive messages.
+	if agentNotMessageable(agent) {
+		return nil, &FireRefusal{Reason: notMessageableError(agent).Message}, nil
 	}
 
 	// Migration gate (design agent-reincarnate §3.7, R3 p2a-r1 review).

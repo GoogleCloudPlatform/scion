@@ -4879,9 +4879,9 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			results[i].Error = "message delivery denied"
 			continue
 		}
-		if isShellAgent(mentionAgent) {
+		if agentNotMessageable(mentionAgent) {
 			results[i].Status = "skipped"
-			results[i].Error = shellAgentNotMessageableError(mentionAgent).Message
+			results[i].Error = notMessageableError(mentionAgent).Message
 			continue
 		}
 

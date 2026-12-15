@@ -305,11 +305,11 @@ func (s *Server) holdMessageAwaitingReady(
 
 // canQueueForSuspendedAgent reports whether a message addressed to agent should
 // be durably queued with hold_kind=suspended until resume (ptone/scion#8363).
-// Deleted, deleting, reincarnating, shell, and governance-held (AgentHold)
-// agents never queue messages.
+// Deleted, deleting, reincarnating, shell, Docker check, and governance-held
+// (AgentHold) agents never queue messages.
 func (s *Server) canQueueForSuspendedAgent(ctx context.Context, agent *store.Agent) bool {
 	if s == nil || agent == nil || !agent.DeletedAt.IsZero() ||
-		agent.DeletionHoldsRow(time.Now()) || reincarnationInFlight(agent) || isShellAgent(agent) {
+		agent.DeletionHoldsRow(time.Now()) || reincarnationInFlight(agent) || agentNotMessageable(agent) {
 		return false
 	}
 	if state.Phase(agent.Phase) != state.PhaseSuspended && !s.isHubAutoSuspending(agent) {
@@ -321,11 +321,11 @@ func (s *Server) canQueueForSuspendedAgent(ctx context.Context, agent *store.Age
 // canQueueForStartingAgent reports whether a message addressed to agent should
 // be durably held with hold_kind=ready until the agent finishes starting and
 // becomes ready to accept input (ptone/scion#11698).
-// Deleted, deleting, reincarnating, shell, idle-suspending, and governance-held
-// (AgentHold) agents never queue messages.
+// Deleted, deleting, reincarnating, shell, Docker check, idle-suspending, and
+// governance-held (AgentHold) agents never queue messages.
 func canQueueForStartingAgent(ctx context.Context, s *Server, agent *store.Agent) bool {
 	if s == nil || agent == nil || !agent.DeletedAt.IsZero() ||
-		agent.DeletionHoldsRow(time.Now()) || reincarnationInFlight(agent) || isShellAgent(agent) ||
+		agent.DeletionHoldsRow(time.Now()) || reincarnationInFlight(agent) || agentNotMessageable(agent) ||
 		s.isHubAutoSuspending(agent) {
 		return false
 	}
