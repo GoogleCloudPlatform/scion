@@ -635,6 +635,38 @@ run "hub_pdb_with_single_replica_is_rejected" {
   expect_failures = [var.enable_hub_pdb]
 }
 
+run "hub_pdb_explicitly_false_for_multi_replica_when_disabled" {
+  command = plan
+
+  variables {
+    hub_replica_count = 2
+    enable_hub_pdb    = false
+  }
+
+  assert {
+    condition     = output.chart_values.hub.pdb.enabled == false
+    error_message = "enable_hub_pdb = false with hub_replica_count > 1 must explicitly pass hub.pdb.enabled = false to override chart default \"auto\"."
+  }
+}
+
+run "inline_relay_pdb_explicitly_false_for_multi_replica_when_disabled" {
+  command = plan
+
+  variables {
+    hub_replica_count   = 2
+    conduit_relay_mode  = "external"
+    manage_inline_relay = true
+    relay_replica_count = 2
+    enable_hub_pdb      = false
+    enable_relay_pdb    = false
+  }
+
+  assert {
+    condition     = output.chart_values.hub.pdb.enabled == false && output.chart_values.relay.pdb.enabled == false
+    error_message = "enable_relay_pdb = false with inline relay_replica_count > 1 must explicitly pass relay.pdb.enabled = false to override chart default \"auto\"."
+  }
+}
+
 run "relay_pdb_without_external_mode_is_rejected" {
   command = plan
 

@@ -16,8 +16,8 @@ limitations under the License.
 {{- $hubId := include "scion-hub.hubId" . }}
 {{- $podAnnotations := .Values.hub.podAnnotations | default dict }}
 {{- $podLabels := .Values.hub.podLabels | default dict }}
-{{- if hasKey $podAnnotations "scion.io/hub-id" }}
-{{- fail "hub.podAnnotations may not set scion.io/hub-id: it is rendered from hub.hubId and a second source for the hub's identity is exactly the divergence the explicit hub ID exists to prevent." }}
+{{- if hasKey $podAnnotations "scion.dev/hub-id" }}
+{{- fail "hub.podAnnotations may not set scion.dev/hub-id: it is rendered from hub.hubId and a second source for the hub's identity is exactly the divergence the explicit hub ID exists to prevent." }}
 {{- end }}
 {{- if hasKey $podAnnotations "scion.dev/conduit-peer-checksum" }}
 {{- fail "hub.podAnnotations may not set scion.dev/conduit-peer-checksum: it is rendered from conduit.peerSecretChecksum." }}
@@ -52,7 +52,7 @@ carries operator-supplied text into the pod spec, add a call beside these.
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" (.Values.hub.tolerations | default list) "source" "hub.tolerations") }}
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" (.Values.hub.affinity | default dict) "source" "hub.affinity") }}
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" (.Values.hub.topologySpreadConstraints | default list) "source" "hub.topologySpreadConstraints") }}
-{{- $_ := include "scion-hub.pdbBudget" (dict "pdb" (.Values.hub.pdb | default dict) "prefix" "hub.pdb") }}
+{{- $_ := include "scion-hub.pdbBudget" (dict "pdb" (.Values.hub.pdb | default dict) "prefix" "hub.pdb" "replicas" .Values.replicaCount) }}
 {{- $conduitCfg := include "scion-hub.conduitConfig" . | fromYaml }}
 {{- $strategy := include "scion-hub.updateStrategyType" . }}
 {{- include "scion-hub.assertExtraEnv" . }}
@@ -116,7 +116,7 @@ metadata:
   */}}
   {{- if eq (include "scion-hub.relayImageCheck" .) "unverified" }}
   annotations:
-    scion.io/relay-tls-image-check: unverified
+    scion.dev/relay-tls-image-check: unverified
   {{- end }}
 spec:
   replicas: {{ .Values.replicaCount }}
@@ -170,12 +170,12 @@ spec:
         The prefix is deliberate. This repository has two pod-annotation
         conventions: agent pods use a bare "scion.<name>" form (see
         pkg/runtime/k8s_runtime.go), and this is the domain-qualified
-        "scion.io/<name>" form that the rest of the project's Kubernetes
-        metadata uses. Domain-qualified is the correct one and is what later
-        additions here should follow; the bare form on agent pods is not a
-        precedent to copy.
+        "scion.dev/<name>" form that the project's Kubernetes metadata uses
+        (enforced by hack/check-annotation-prefix.sh). Domain-qualified is the
+        correct one and is what later additions here should follow; the bare
+        form on agent pods is not a precedent to copy.
         */}}
-        scion.io/hub-id: {{ $hubId | quote }}
+        scion.dev/hub-id: {{ $hubId | quote }}
         {{- /*
         envFrom is resolved once, when the container starts. Unlike a mounted
         ConfigMap the kubelet never refreshes it, so without this a helm upgrade

@@ -275,7 +275,7 @@ spec:
         app.kubernetes.io/part-of: scion
         team: platform
       annotations:
-        scion.io/hub-id: "ci-varied"
+        scion.dev/hub-id: "ci-varied"
         checksum/env-config: 14944c83819b7d8576cd6593e78529e9a0acccfbdb6a0095cf28efb662fd1b85
         checksum/settings: 7e2d9aedc133f1301c2193e0a955788b069804186ccaceae30cd8e0aff24624d
     spec:

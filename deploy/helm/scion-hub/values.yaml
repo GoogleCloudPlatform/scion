@@ -198,17 +198,16 @@ hub:
   # Extra environment variables for the hub container, as a list of Kubernetes
   # EnvVar objects.
   #
-  # This is an escape hatch and a sharp one. Whether a SCION_SERVER_* name binds
-  # is decided by a lookup table and nothing in the name tells you which way it
-  # went; one that misses is dropped without an error, a warning or a log line,
-  # so a variable set here that looks like it should work may do nothing at all
-  # and give you no way to tell.
-  # SCION_SERVER_DATABASE_* and SCION_SERVER_OIDC_* are rejected outright,
-  # and NOT because they are unreachable - some of them bind. That is the
-  # problem: a bound one is applied after settings.yaml is read and wins, so the
-  # hub runs a configuration this chart did not render and this chart's guards
-  # did not see. Configure those through config.extra, which lands in
-  # settings.yaml, where they are read and where the guards can see them.
+  # This is an escape hatch and a sharp one. SCION_SERVER_* names are resolved
+  # through the server env mapping table (pkg/config/server_env_table.go), which
+  # binds canonical names and legacy underscored aliases alike; unmatched names
+  # are ignored at load time with a startup warning.
+  # SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_*, and SCION_SERVER_SECRETS_* are
+  # rejected outright because bound Layer-0 variables are applied after
+  # settings.yaml is read and win, so the hub runs a configuration this chart
+  # did not render and this chart's guards did not see. Configure those through
+  # config.extra, which lands in settings.yaml, where they are read and where
+  # the guards can see them.
   #
   # Do not put secret material in a literal "value". It lives in the Deployment
   # object, which is readable by more people than the Secret would be. The render
@@ -307,7 +306,7 @@ hub:
     runAsUser: null
     runAsGroup: 1000
 
-  # scion.io/hub-id is rendered by the chart and is rejected here.
+  # scion.dev/hub-id is rendered by the chart and is rejected here.
   podAnnotations: {}
   # Extra labels on the hub pod, for organisations that mandate cost-allocation
   # or network-policy labels. Selector labels are rejected: a Deployment's
@@ -323,14 +322,16 @@ hub:
   tolerations: []
   affinity: {}
   topologySpreadConstraints: []
-  # Optional PodDisruptionBudget for the hub Deployment (policy/v1).
-  # Set either minAvailable or maxUnavailable (an integer >= 0 or a percentage
-  # string such as "50%"); when both are empty and enabled is true, the chart
-  # renders maxUnavailable: 1 (so a single-replica release never deadlocks
-  # voluntary node drains, while >= 2 replicas keep N-1 pods available). Setting
-  # both fails the render.
+  # PodDisruptionBudget for the hub Deployment (policy/v1).
+  # enabled accepts true, false or "auto" (the default: enabled automatically
+  # when replicaCount > 1, disabled at 1 replica so single-replica releases
+  # never deadlock voluntary node drains). Set either minAvailable or
+  # maxUnavailable (an integer >= 0 or a percentage string such as "50%"); when
+  # both are empty and the PDB is enabled, the chart renders maxUnavailable: 1
+  # (keeping N-1 pods available for >= 2 replicas). Setting both fails the
+  # render.
   pdb:
-    enabled: false
+    enabled: auto
     minAvailable: ""
     maxUnavailable: ""
   # Seconds the kubelet waits after initiating pod termination before sending
@@ -405,6 +406,37 @@ probes:
     failureThreshold: 6
     timeoutSeconds: 3
 
+# Opt-in Hub-only Ingress NetworkPolicy (networking.k8s.io/v1).
+# Disabled by default so clusters using standalone NEGs or custom ingress CNIs
+# can opt in deliberately. Selects Hub pods only (inline Relay pods are not
+# policed by this template; split scion-relay releases provide their own
+# networkPolicy.enabled). When enabled:
+#   - Allows TCP ingress to hub.webPort (default 8080) from any source by
+#     default (so GKE standalone NEG / GFE / GCP health-check traffic reaches
+#     Hub pod IPs), or restricted to networkPolicy.allowHttpFrom peers when
+#     non-empty.
+#   - When conduit.internalTls is active (or under config.existingSecret with
+#     replicaCount > 1, or when config.extra configures a non-loopback
+#     server.hub.conduit.internal_listen), restricts TCP ingress on
+#     conduit.internalTls.port (default 9443) strictly to Hub pods (and Relay
+#     pods in the same namespace: inline relay pods when relay is enabled, split
+#     scion-relay pods when conduit.relayMode is external, or explicit
+#     networkPolicy.relaySelectorLabels).
+networkPolicy:
+  enabled: false
+  # Optional list of Kubernetes NetworkPolicyPeer objects restricting ingress
+  # to hub.webPort (8080). Empty (default) permits ingress to hub.webPort from
+  # any source (required for GKE standalone NEG / GFE traffic when no explicit
+  # CIDR list is configured).
+  allowHttpFrom: []
+  # Optional override for Relay pod selector labels in the same namespace
+  # allowed to reach conduit.internalTls.port (9443). When empty, defaults to
+  # the inline relay selector labels (when relay is enabled) or the split
+  # scion-relay chart labels (app.kubernetes.io/name: scion-relay,
+  # app.kubernetes.io/instance: <hubId>-scion-relay) when conduit.relayMode is
+  # external.
+  relaySelectorLabels: {}
+
 service:
   # Always ClusterIP. The ingress path this chart targets is container-native
   # load balancing through a network endpoint group, which requires it, so the
@@ -478,16 +510,16 @@ agents:
 
 # The hub's own configuration - the contents of settings.yaml.
 #
-# WHY THIS IS A FILE AND NOT ENVIRONMENT VARIABLES. There is no strict-env mode
-# and no unknown-variable warning, so a variable that does not bind produces no
-# error, no log line and no way to tell it did nothing.
-# Whether a name binds at all depends on a lookup table (camelCaseFields,
-# pkg/config/hub_config.go), so SCION_SERVER_DATABASE_URL works and
-# SCION_SERVER_DATABASE_MAX_OPEN_CONNS does not, and neither of them says which.
-# The ones that bind are applied on top of settings.yaml and win, which puts the
-# hub's real configuration out of reach of everything this chart can check. So
-# configuration goes in the file, and the chart emits exactly the three
-# environment variables that are known to work.
+# WHY THIS IS A FILE AND NOT ENVIRONMENT VARIABLES. SCION_SERVER_* variables
+# are resolved through the server env mapping table
+# (pkg/config/server_env_table.go), which binds both canonical collapsed names
+# and legacy underscored aliases (for example SCION_SERVER_DATABASE_URL,
+# SCION_SERVER_DATABASE_MAXOPENCONNS, and its alias
+# SCION_SERVER_DATABASE_MAX_OPEN_CONNS). Bound Layer-0 variables are applied on
+# top of settings.yaml and win, which puts the hub's real configuration out of
+# reach of everything this chart can check; unmatched names are ignored at load
+# time with a startup warning. So configuration goes in the file, and the chart
+# emits only the small set of direct os.Getenv variables in configmap-env.yaml.
 config:
   # Supply your own Secret holding a settings.yaml key instead of having the
   # chart render one. Mutually exclusive with every value that feeds the
@@ -729,10 +761,11 @@ database:
   existingSecretKey: ""
 
   # Connection pool. Rendered into settings.yaml, and not settable by
-  # environment variable here: SCION_SERVER_DATABASE_MAX_OPEN_CONNS is discarded
-  # by the loader with no error - the koanf tag is max_open_conns and the
-  # underscores become dots before anything can rejoin them - while the names in
-  # this block that DO bind would override the rendered file and win. See the
+  # environment variable here: SCION_SERVER_DATABASE_* variables (including
+  # SCION_SERVER_DATABASE_MAXOPENCONNS and its alias
+  # SCION_SERVER_DATABASE_MAX_OPEN_CONNS in pkg/config/server_env_table.go) bind
+  # after settings.yaml and override the rendered file, bypassing chart guards,
+  # so hub.extraEnv rejects the entire SCION_SERVER_DATABASE_* prefix. See the
   # configuration-intake section of templates/_helpers.tpl.
   #
   # Keep maxOpenConns comfortably above the number of background workers, and
@@ -988,7 +1021,7 @@ workspaceStorage:
 # digest, or a tag that is not a version (for example latest), cannot be
 # checked and is refused unless conduit.internalTls.allowUnverifiedImage is
 # true; when allowed, NOTES.txt warns and the Deployment is annotated
-# scion.io/relay-tls-image-check: unverified. Under config.existingSecret, only
+# scion.dev/relay-tls-image-check: unverified. Under config.existingSecret, only
 # conduit.internalTls.serverName is refused (it affects only settings.yaml);
 # the pod-mount, port, CSI, and image-check values remain live.
 conduit:
@@ -1546,10 +1579,12 @@ relay:
     gcpServiceAccount: ""
     annotations: {}
 
-  # Optional PodDisruptionBudget for the relay Deployment; defaults to
-  # maxUnavailable: 1 when enabled with neither budget set.
+  # PodDisruptionBudget for the relay Deployment; enabled accepts true, false
+  # or "auto" (the default: enabled automatically when relay.replicaCount > 1,
+  # rendering maxUnavailable: 1 when neither minAvailable nor maxUnavailable is
+  # set).
   pdb:
-    enabled: false
+    enabled: auto
     minAvailable: ""
     maxUnavailable: ""
 

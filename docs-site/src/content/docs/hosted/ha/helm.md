@@ -541,7 +541,7 @@ not a version (such as `latest`), cannot be checked and fails the render unless
 you explicitly acknowledge it with `conduit.internalTls.allowUnverifiedImage:
 true` (this does not bypass known-old version tags). When acknowledged,
 `NOTES.txt` still prints a warning and the Deployment is annotated
-`scion.io/relay-tls-image-check: unverified`. Check such an image yourself.
+`scion.dev/relay-tls-image-check: unverified`. Check such an image yourself.
 The floor is `nightly-20261029` for a nightly tag and `v0.3.0-preview.5` for a
 release tag. The chart's `appVersion` (the default image tag) is below the
 floor, so with relay TLS on (the default above one replica), set `image.tag` to
@@ -594,11 +594,21 @@ hub pods into a separate `Deployment` running `scion server start --role relay`
   replicas (`replicaCount: 2`) and 2 Relay replicas (`relay.replicaCount: 2`)
   for zone-level HA, keeping `(replicaCount × database.maxOpenConns) + (relay.replicaCount × relay.database.maxOpenConns)`
   plus sidecar/listener overhead comfortably below your PostgreSQL
-  `max_connections` limit. Enable `hub.pdb.enabled: true` and
-  `relay.pdb.enabled: true` (both default to `maxUnavailable: 1` when neither
-  `minAvailable` nor `maxUnavailable` is set, so voluntary node drains keep
-  `N - 1` pods serving without wedging single-replica test releases) alongside
+  `max_connections` limit. `hub.pdb.enabled` and `relay.pdb.enabled` default to
+  `"auto"` (automatically rendering a `PodDisruptionBudget` with
+  `maxUnavailable: 1` whenever the corresponding `replicaCount > 1`, and
+  omitting it at 1 replica so single-replica releases never wedge voluntary
+  node drains; set `true` or `false` to override) alongside
   `hub.topologySpreadConstraints` / `relay.topologySpreadConstraints`.
+- **Optional Hub `NetworkPolicy`:** set `networkPolicy.enabled: true`
+  (default `false`) to render an ingress `NetworkPolicy` selecting Hub pods
+  only that permits TCP `hub.webPort` (`8080`, optionally restricted via
+  `networkPolicy.allowHttpFrom`) and, when `conduit.internalTls` is active (or
+  under `config.existingSecret` with `replicaCount > 1`), restricts TCP
+  `conduit.internalTls.port` (`9443`) to Hub and Relay pods in the release
+  namespace (overridable via `networkPolicy.relaySelectorLabels`). Inline Relay
+  pods are not policed by this template; split `scion-relay` releases expose
+  their own `networkPolicy.enabled`.
 - **First-install and upgrade order:** on a brand-new database with
   `conduit.relayMode: external`, the Hub runs schema migrations, applies any
   `server.database.relay_role` PostgreSQL grants, and seeds `hub.conduit: true`

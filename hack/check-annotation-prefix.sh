@@ -175,13 +175,6 @@ allowed_paths=(
   # pkg/hub/project_settings_handlers.go) so pkg/hub and pkg/store/entadapter
   # share one key constant and policy resolver. No new key is introduced.
   "^pkg/telemetrycontract/trajectory_notice.go$"
-
-  # --- deploy/helm/ ---
-  # Helm chart templates and values: uses scion.io/hub-id pod annotation for
-  # hub identity. Golden test files mirror the rendered output.
-  "^deploy/helm/scion-hub/templates/deployment.yaml$"
-  "^deploy/helm/scion-hub/values.yaml$"
-  "^deploy/helm/scion-hub/golden/.*\.yaml$"
 )
 
 # Build a combined regex from the allowlist: join with | for grep -E.

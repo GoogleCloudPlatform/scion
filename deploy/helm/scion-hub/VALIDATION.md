@@ -76,7 +76,7 @@ signed-in user gets a session with no IAP in the request path.
 ### 16. `hub_id` is identical across replicas and stable across upgrade
 
     kubectl get pods -l app.kubernetes.io/name=scion-hub \
-      -o jsonpath='{range .items[*]}{.metadata.annotations.scion\.io/hub-id}{"\n"}{end}'
+      -o jsonpath='{range .items[*]}{.metadata.annotations.scion\.dev/hub-id}{"\n"}{end}'
 
 Pass: every pod prints the same value, it equals the `hub.hubId` you supplied,
 and it is unchanged after `helm upgrade`. Confirm the hub agrees with the

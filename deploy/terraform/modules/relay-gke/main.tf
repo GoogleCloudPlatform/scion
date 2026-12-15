@@ -81,7 +81,11 @@ locals {
       pdb = {
         enabled = true
       }
-    } : {},
+      } : (var.replicas > 1 ? {
+        pdb = {
+          enabled = false
+        }
+    } : {}),
     var.db_auth == "password" && var.db_password_rotation != "" ? {
       podAnnotations = {
         "scion.dev/db-password-rotation" = var.db_password_rotation

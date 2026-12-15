@@ -354,6 +354,32 @@ fi
 expect_fail "schema: unknown key under internalTls.csi rejected" "additionalProperties|not allowed" --set internalTls.csi.unknownField=true
 expect_fail "schema: unknown key under peerSecret.csi rejected" "additionalProperties|not allowed" --set peerSecret.csi.unknownField=true
 
+echo "=== 4d. PodDisruptionBudget auto defaults ==="
+if grep -q '^kind: PodDisruptionBudget$' "${MIN_OUT}" && grep -q 'maxUnavailable: 1' "${MIN_OUT}"; then
+  pass "pdb.enabled=auto renders PDB (maxUnavailable: 1) by default at replicaCount=2"
+else
+  fail "pdb.enabled=auto did not render PDB at default replicaCount=2"
+fi
+
+PDB_ONE_OUT="${TMP_DIR}/render-pdb-one.yaml"
+if helm template ci-pdb-one "${CHART_DIR}" -f "${CHART_DIR}/ci/values-minimal.yaml" --set replicaCount=1 --namespace ci-test >"${PDB_ONE_OUT}" \
+   && ! grep -q '^kind: PodDisruptionBudget$' "${PDB_ONE_OUT}"; then
+  pass "pdb.enabled=auto omits PDB when replicaCount=1"
+else
+  fail "pdb.enabled=auto rendered PDB when replicaCount=1"
+fi
+
+PDB_OFF_OUT="${TMP_DIR}/render-pdb-off.yaml"
+if helm template ci-pdb-off "${CHART_DIR}" -f "${CHART_DIR}/ci/values-minimal.yaml" --set pdb.enabled=false --namespace ci-test >"${PDB_OFF_OUT}" \
+   && ! grep -q '^kind: PodDisruptionBudget$' "${PDB_OFF_OUT}"; then
+  pass "pdb.enabled=false suppresses PDB at replicaCount=2"
+else
+  fail "pdb.enabled=false rendered PDB at replicaCount=2"
+fi
+
+expect_fail "schema: invalid pdb.enabled string rejected" "does not match|not valid|must be" --set-string pdb.enabled=invalid
+expect_fail "guard: invalid pdb.enabled string rejected with --skip-schema-validation" 'pdb.enabled is "invalid"' --skip-schema-validation --set-string pdb.enabled=invalid -s templates/deployment.yaml
+
 echo "=== 5. Render guards (design.md §3.2) ==="
 expect_fail "guard 1a: missing hubInternalUrl" "hubInternalUrl" --set hubInternalUrl=""
 expect_fail "guard 1b: non-https hubInternalUrl" "hubInternalUrl" --set hubInternalUrl="http://hub:9443"
