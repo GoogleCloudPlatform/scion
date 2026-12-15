@@ -2389,7 +2389,7 @@ func (s *Server) createAgentInProject(
 		}
 		c := req.Config
 		if c == nil || !c.IsDockerCheckConfig() || !transfer.IsContentHash(c.Image) {
-			ValidationError(w, "Docker check config must contain only a pinned image and max_duration of at least one second", nil)
+			ValidationError(w, "Docker check config must contain only a pinned image and max_duration from one second to one hour", nil)
 			return
 		}
 		// Refuse before deriving configuration can provision shared storage.

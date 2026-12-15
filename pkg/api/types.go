@@ -711,15 +711,20 @@ func (c *ScionConfig) ParseMaxDuration() (time.Duration, error) {
 	return ParseDuration(c.MaxDuration)
 }
 
-// IsDockerCheckConfig admits only an image and at least one second. Both
-// sides of the dispatch reject new inline fields until explicitly reviewed.
-// The caller also verifies the image ID against its own trust boundary.
+// MaxDockerCheckDuration bounds every restricted Docker check, including when
+// no Hub limit ceiling applies. Operator ceilings can only shorten it.
+const MaxDockerCheckDuration = time.Hour
+
+// IsDockerCheckConfig admits only an image and a duration from one second to
+// MaxDockerCheckDuration. Both sides of the dispatch reject new inline fields
+// until explicitly reviewed. The caller also verifies the image ID against its
+// own trust boundary.
 func (c *ScionConfig) IsDockerCheckConfig() bool {
 	if c == nil {
 		return false
 	}
 	d, err := c.ParseMaxDuration()
-	return err == nil && d >= time.Second && c.Image != "" && reflect.DeepEqual(*c, ScionConfig{Image: c.Image, MaxDuration: c.MaxDuration})
+	return err == nil && d >= time.Second && d <= MaxDockerCheckDuration && c.Image != "" && reflect.DeepEqual(*c, ScionConfig{Image: c.Image, MaxDuration: c.MaxDuration})
 }
 
 func (c *ScionConfig) IsDetached() bool {

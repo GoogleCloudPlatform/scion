@@ -503,6 +503,7 @@ profiles:
 			i.ResolvedSecrets = []api.ResolvedSecret{{Name: "fixture"}}
 		}},
 		{"unbounded", func(i *startContextInputs, _ *runtimeResolution) { i.InlineConfig.MaxDuration = "0" }},
+		{"over an hour", func(i *startContextInputs, _ *runtimeResolution) { i.InlineConfig.MaxDuration = "1h0m1s" }},
 		{"metadata", func(i *startContextInputs, _ *runtimeResolution) {
 			i.Config.GCPIdentity = &GCPIdentityConfig{MetadataMode: "passthrough"}
 		}},

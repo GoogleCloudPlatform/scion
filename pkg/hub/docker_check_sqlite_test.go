@@ -275,6 +275,8 @@ func TestDockerCheckCreateAdmission(t *testing.T) {
 	pin := req.Config
 	req.Config = nil
 	check(project.ID, owner, http.StatusBadRequest, "pinned image")
+	req.Config = &api.ScionConfig{Image: pin.Image, MaxDuration: "1h0m1s"}
+	check(project.ID, owner, http.StatusBadRequest, "one hour")
 	req.Config = pin
 	check(project.ID, owner, http.StatusBadRequest, "per-agent workspaces")
 	project.Labels = map[string]string{store.LabelWorkspaceMode: string(store.SharingModeEmptyPerAgent)}

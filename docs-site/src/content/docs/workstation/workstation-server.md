@@ -201,7 +201,7 @@ Enable [`broker.docker_check`](/scion/reference/experiments/#server-experiments-
 
 ### Launch and verify a check
 
-Send an authenticated `POST /api/v1/projects/{projectId}/agents` to the workstation Hub. Supply a fresh agent name, the embedded broker ID, the synced harness-config name and the pinned image ID. Set `max_duration` to at least one second. The same minimum applies after operator limits. Allow enough time for container creation and inspection.
+Send an authenticated `POST /api/v1/projects/{projectId}/agents` to the workstation Hub. Supply a fresh agent name, the embedded broker ID, the synced harness-config name and the pinned image ID. Set `max_duration` from one second to one hour. Operator limits can shorten it. A check is refused if they leave less than one second. Allow enough time for container creation and inspection.
 
 Omit `template` or send `default` as a placeholder. Checks skip template resolution, project defaults and Hub startup hooks. A project with an active pre-start hook cannot launch checks. Checks accept no custom prompts, models, plugins, skills, credentials or telemetry settings. The container user is fixed at `1000:1000`.
 

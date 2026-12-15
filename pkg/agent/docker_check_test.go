@@ -34,7 +34,12 @@ func TestDockerCheckConfigAndHarness(t *testing.T) {
 	if !c.IsDockerCheckConfig() || (*api.ScionConfig)(nil).IsDockerCheckConfig() || !dockerCheckHarness(h, image) {
 		t.Fatal("unexpected inline config or harness decision")
 	}
+	if longest := (api.ScionConfig{Image: image, MaxDuration: "1h"}); !longest.IsDockerCheckConfig() {
+		t.Fatal("one-hour check refused")
+	}
 	for _, mutate := range []func(*api.ScionConfig){
+		func(c *api.ScionConfig) { c.MaxDuration = "1h0m1s" },
+		func(c *api.ScionConfig) { c.MaxDuration = "2000000h" },
 		func(c *api.ScionConfig) { c.User = "other" },
 		func(c *api.ScionConfig) { c.SystemPrompt = "test" },
 		func(c *api.ScionConfig) { c.AgentInstructions = "another.md" },
