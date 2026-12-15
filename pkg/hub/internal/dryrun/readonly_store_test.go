@@ -298,9 +298,40 @@ func (f *countingReadFake) GetActiveSecrets(_ context.Context, _ string) ([]*sto
 	return []*store.BrokerSecret{{BrokerID: "broker-1"}}, nil
 }
 
-// TestReadOnlyStore_SecretReadsPolicy pins the secret-read policy under dry-run:
-// GetSecret forwards metadata reads required by authz material-association checks
-// under ReadOnlyView, while GetActiveSecrets fails closed with ErrReadOnly.
+func (f *countingReadFake) GetUserAccessToken(_ context.Context, id string) (*store.UserAccessToken, error) {
+	f.calls["GetUserAccessToken"]++
+	return &store.UserAccessToken{ID: id}, nil
+}
+
+func (f *countingReadFake) GetSkillRegistry(_ context.Context, id string) (*store.SkillRegistry, error) {
+	f.calls["GetSkillRegistry"]++
+	return &store.SkillRegistry{ID: id}, nil
+}
+
+func (f *countingReadFake) GetUserAccessTokenByHash(_ context.Context, _ string) (*store.UserAccessToken, error) {
+	f.calls["GetUserAccessTokenByHash"]++
+	return &store.UserAccessToken{ID: "uat-hash"}, nil
+}
+
+func (f *countingReadFake) GetAgentDelegatedCredentialByKeyHash(_ context.Context, _ string) (*store.AgentDelegatedCredential, error) {
+	f.calls["GetAgentDelegatedCredentialByKeyHash"]++
+	return &store.AgentDelegatedCredential{ID: "adc-hash"}, nil
+}
+
+func (f *countingReadFake) GetInviteCodeByHash(_ context.Context, _ string) (*store.InviteCode, error) {
+	f.calls["GetInviteCodeByHash"]++
+	return &store.InviteCode{ID: "inv-hash"}, nil
+}
+
+func (f *countingReadFake) GetPendingSecret(_ context.Context, id string) (*store.PendingSecret, error) {
+	f.calls["GetPendingSecret"]++
+	return &store.PendingSecret{ID: id}, nil
+}
+
+// TestReadOnlyStore_SecretReadsPolicy pins the read policy under dry-run:
+// GetSecret and GetUserAccessToken forward metadata reads required by authz
+// under ReadOnlyView, while GetActiveSecrets and representative de-listed
+// credential/invite/pending-secret/registry reads fail closed with ErrReadOnly.
 func TestReadOnlyStore_SecretReadsPolicy(t *testing.T) {
 	fake := &countingReadFake{calls: make(map[string]int)}
 	ro := NewReadOnlyStore(fake)
@@ -317,6 +348,17 @@ func TestReadOnlyStore_SecretReadsPolicy(t *testing.T) {
 		t.Fatalf("GetSecret delegated %d times, want 1", fake.calls["GetSecret"])
 	}
 
+	uat, err := ro.GetUserAccessToken(ctx, "uat-1")
+	if err != nil {
+		t.Fatalf("GetUserAccessToken returned unexpected error: %v", err)
+	}
+	if uat == nil || uat.ID != "uat-1" {
+		t.Fatalf("GetUserAccessToken returned unexpected record: %+v", uat)
+	}
+	if fake.calls["GetUserAccessToken"] != 1 {
+		t.Fatalf("GetUserAccessToken delegated %d times, want 1", fake.calls["GetUserAccessToken"])
+	}
+
 	active, err := ro.GetActiveSecrets(ctx, "broker-1")
 	if !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("GetActiveSecrets error = %v, want ErrReadOnly", err)
@@ -326,6 +368,22 @@ func TestReadOnlyStore_SecretReadsPolicy(t *testing.T) {
 	}
 	if fake.calls["GetActiveSecrets"] != 0 {
 		t.Fatalf("GetActiveSecrets delegated %d times, want 0", fake.calls["GetActiveSecrets"])
+	}
+
+	if reg, err := ro.GetSkillRegistry(ctx, "reg-1"); !errors.Is(err, ErrReadOnly) || reg != nil || fake.calls["GetSkillRegistry"] != 0 {
+		t.Fatalf("GetSkillRegistry = (%v, %v, calls=%d), want (nil, ErrReadOnly, 0)", reg, err, fake.calls["GetSkillRegistry"])
+	}
+	if tok, err := ro.GetUserAccessTokenByHash(ctx, "hash-1"); !errors.Is(err, ErrReadOnly) || tok != nil || fake.calls["GetUserAccessTokenByHash"] != 0 {
+		t.Fatalf("GetUserAccessTokenByHash = (%v, %v, calls=%d), want (nil, ErrReadOnly, 0)", tok, err, fake.calls["GetUserAccessTokenByHash"])
+	}
+	if adc, err := ro.GetAgentDelegatedCredentialByKeyHash(ctx, "hash-1"); !errors.Is(err, ErrReadOnly) || adc != nil || fake.calls["GetAgentDelegatedCredentialByKeyHash"] != 0 {
+		t.Fatalf("GetAgentDelegatedCredentialByKeyHash = (%v, %v, calls=%d), want (nil, ErrReadOnly, 0)", adc, err, fake.calls["GetAgentDelegatedCredentialByKeyHash"])
+	}
+	if inv, err := ro.GetInviteCodeByHash(ctx, "hash-1"); !errors.Is(err, ErrReadOnly) || inv != nil || fake.calls["GetInviteCodeByHash"] != 0 {
+		t.Fatalf("GetInviteCodeByHash = (%v, %v, calls=%d), want (nil, ErrReadOnly, 0)", inv, err, fake.calls["GetInviteCodeByHash"])
+	}
+	if ps, err := ro.GetPendingSecret(ctx, "ps-1"); !errors.Is(err, ErrReadOnly) || ps != nil || fake.calls["GetPendingSecret"] != 0 {
+		t.Fatalf("GetPendingSecret = (%v, %v, calls=%d), want (nil, ErrReadOnly, 0)", ps, err, fake.calls["GetPendingSecret"])
 	}
 }
 
