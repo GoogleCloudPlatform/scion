@@ -214,7 +214,16 @@ func TestBrandingSettings_PutLiveReloadPublicAndMaintenance(t *testing.T) {
 }
 
 func TestBrandingSettings_PaletteModeValidationAndPublicDelivery(t *testing.T) {
+	tempSettingsHome(t)
 	srv, _ := testServerWithOps(t, nil)
+	ops := srv.GetOperationalSettings()
+	ops.SetEventPublisher(NewChannelEventPublisher())
+	propCtx, stopProp := context.WithCancel(context.Background())
+	ops.StartPropagation(propCtx, srv)
+	t.Cleanup(func() {
+		stopProp()
+		ops.StopPropagation()
+	})
 
 	// Invalid palette_mode returns 422 Unprocessable Entity.
 	badMode := json.RawMessage(`{
