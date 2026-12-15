@@ -44,28 +44,95 @@ func (s *Service) launchWorker(fn func(context.Context)) {
 	}()
 }
 
+var (
+	errLeaseLost         = errors.New("workspace migration lease lost")
+	errLeaseVerifyFailed = errors.New("workspace migration lease verification failed")
+)
+
+// verifyLeaseOwned confirms mig is still owned by its lease token by renewing
+// its lease in the store. Called inside WithProvisionLock immediately before
+// mutating disk state so a worker that waited on the lock after losing its
+// lease never executes Move, FinalizeMove, or Rollback.
+func (s *Service) verifyLeaseOwned(ctx context.Context, mig *store.ProjectWorkspaceMigration) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	renewed, err := s.deps.Migrations.RenewProjectWorkspaceMigrationLease(
+		ctx, mig.ID, mig.LeaseOwner, s.now().Add(s.leaseTTL()),
+	)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errLeaseVerifyFailed, err)
+	}
+	if !renewed {
+		slog.Warn("workspace migration: lease lost before disk mutation; aborting worker",
+			"migration_id", mig.ID, "project_id", mig.ProjectID, "owner", mig.LeaseOwner)
+		return errLeaseLost
+	}
+	return nil
+}
+
 // withLeaseRenewal returns a child context and a stop function that
 // periodically renews migID's lease for leaseToken while the worker executes.
-// If renewal fails because another execution took over the lease, the child
-// context is cancelled to fence the stale worker.
-func (s *Service) withLeaseRenewal(parent context.Context, migID, leaseToken string) (context.Context, func()) {
+// If renewal fails because another execution took over the lease, or if the
+// last confirmed local lease expiry deadline passes during renewal errors, the
+// child context is cancelled to fence the stale worker.
+func (s *Service) withLeaseRenewal(parent context.Context, migID, leaseToken string, initialExpiry *time.Time) (context.Context, func()) {
 	workCtx, cancel := context.WithCancel(parent)
 	interval := s.leaseRenewInterval()
+	now := s.now()
+	deadline := now.Add(s.leaseTTL())
+	if initialExpiry != nil && !initialExpiry.IsZero() {
+		deadline = initialExpiry.UTC()
+	}
 	done := make(chan struct{})
+
+	remaining := deadline.Sub(now)
+	if remaining <= 0 {
+		slog.Warn("workspace migration: local lease deadline already expired; cancelling worker",
+			"migration_id", migID, "owner", leaseToken)
+		cancel()
+		close(done)
+		return workCtx, func() { cancel() }
+	}
 
 	go func() {
 		defer close(done)
+		expiryTimer := time.NewTimer(remaining)
+		defer expiryTimer.Stop()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+
 		for {
 			select {
 			case <-workCtx.Done():
 				return
+			case <-expiryTimer.C:
+				slog.Warn("workspace migration: local lease deadline expired; cancelling worker",
+					"migration_id", migID, "owner", leaseToken)
+				cancel()
+				return
 			case <-ticker.C:
-				exp := s.now().Add(s.leaseTTL())
-				renewed, err := s.deps.Migrations.RenewProjectWorkspaceMigrationLease(workCtx, migID, leaseToken, exp)
+				tickNow := s.now()
+				rem := deadline.Sub(tickNow)
+				if rem <= 0 {
+					slog.Warn("workspace migration: local lease deadline expired; cancelling worker",
+						"migration_id", migID, "owner", leaseToken)
+					cancel()
+					return
+				}
+				exp := tickNow.Add(s.leaseTTL())
+				renewCtx, cancelRenew := context.WithTimeout(workCtx, rem)
+				renewed, err := s.deps.Migrations.RenewProjectWorkspaceMigrationLease(renewCtx, migID, leaseToken, exp)
+				renewTimedOut := errors.Is(renewCtx.Err(), context.DeadlineExceeded) && workCtx.Err() == nil
+				cancelRenew()
 				if err != nil {
 					if workCtx.Err() != nil {
+						return
+					}
+					if renewTimedOut || !s.now().Before(deadline) {
+						slog.Warn("workspace migration: local lease deadline expired during renewal error; cancelling worker",
+							"migration_id", migID, "owner", leaseToken, "error", err)
+						cancel()
 						return
 					}
 					slog.Warn("workspace migration: lease renewal error", "migration_id", migID, "owner", leaseToken, "error", err)
@@ -76,6 +143,21 @@ func (s *Service) withLeaseRenewal(parent context.Context, migID, leaseToken str
 					cancel()
 					return
 				}
+				deadline = exp
+				nextRem := deadline.Sub(s.now())
+				if nextRem <= 0 {
+					slog.Warn("workspace migration: local lease deadline expired after renewal; cancelling worker",
+						"migration_id", migID, "owner", leaseToken)
+					cancel()
+					return
+				}
+				if !expiryTimer.Stop() {
+					select {
+					case <-expiryTimer.C:
+					default:
+					}
+				}
+				expiryTimer.Reset(nextRem)
 			}
 		}
 	}()
@@ -110,12 +192,13 @@ func (s *Service) escalateNeedsAttention(ctx context.Context, mig *store.Project
 // Returns the number of expired rows acquired and processed.
 func (s *Service) Reconcile(ctx context.Context) (int, error) {
 	now := s.now()
-	expired, err := s.deps.Migrations.ListExpiredProjectWorkspaceMigrations(ctx, now)
+	expired, err := s.deps.Migrations.ListExpiredProjectWorkspaceMigrations(ctx, now, s.reconcileBatchLimit())
 	if err != nil {
 		return 0, fmt.Errorf("list expired workspace migrations: %w", err)
 	}
 
 	processed := 0
+	rowTimeout := s.reconcileRowTimeout()
 	for _, row := range expired {
 		if ctx.Err() != nil {
 			return processed, ctx.Err()
@@ -132,7 +215,9 @@ func (s *Service) Reconcile(ctx context.Context) (int, error) {
 			// Another replica holds a live lease or beat us to takeover.
 			continue
 		}
-		s.resume(ctx, acquired)
+		rowCtx, cancelRow := context.WithTimeout(ctx, rowTimeout)
+		s.resume(rowCtx, acquired)
+		cancelRow()
 		processed++
 	}
 	return processed, nil
@@ -141,7 +226,7 @@ func (s *Service) Reconcile(ctx context.Context) (int, error) {
 // resume deterministically finishes or rolls back a migration row whose lease
 // has been acquired by this replica.
 func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigration) {
-	workCtx, stopRenew := s.withLeaseRenewal(ctx, mig.ID, mig.LeaseOwner)
+	workCtx, stopRenew := s.withLeaseRenewal(ctx, mig.ID, mig.LeaseOwner, mig.LeaseExpiresAt)
 	defer stopRenew()
 	ctx = workCtx
 
@@ -196,6 +281,9 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 			// localFinalizeMarker was already removed) still rolls forward.
 			errMoveStateChanged := errors.New("workspace move state changed before provision lock acquired")
 			finalizeFn := func(lockCtx context.Context) error {
+				if lErr := s.verifyLeaseOwned(lockCtx, mig); lErr != nil {
+					return lErr
+				}
 				rechecked, rErr := s.mover().InspectMoveState(lockCtx, paths)
 				if rErr != nil {
 					return rErr
@@ -214,6 +302,14 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 			if errors.Is(finErr, errMoveStateChanged) {
 				slog.Warn("workspace migration reconciler: disk state changed before provision lock entry; aborting resume",
 					"migration_id", mig.ID, "project_id", mig.ProjectID)
+				return
+			}
+			if errors.Is(finErr, errLeaseLost) {
+				return
+			}
+			if errors.Is(finErr, errLeaseVerifyFailed) {
+				slog.Warn("workspace migration reconciler: lease verification failed before finalize; leaving for next sweep",
+					"migration_id", mig.ID, "project_id", mig.ProjectID, "error", finErr)
 				return
 			}
 			if finErr != nil {
@@ -379,7 +475,7 @@ func (s *Service) Resolve(ctx context.Context, project *store.Project, migration
 		return acquired, nil
 	}
 
-	workCtx, stopRenew := s.withLeaseRenewal(rbBaseCtx, acquired.ID, acquired.LeaseOwner)
+	workCtx, stopRenew := s.withLeaseRenewal(rbBaseCtx, acquired.ID, acquired.LeaseOwner, acquired.LeaseExpiresAt)
 	defer stopRenew()
 	s.rollback(workCtx, project, acquired, paths, priorCode, errors.New(priorCause))
 

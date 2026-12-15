@@ -164,7 +164,7 @@ func (s *Service) ReincarnateBatch(ctx context.Context, project *store.Project, 
 	}
 
 	if s.syncExecution() {
-		workCtx, stopRenew := s.withLeaseRenewal(ctx, mig.ID, mig.LeaseOwner)
+		workCtx, stopRenew := s.withLeaseRenewal(ctx, mig.ID, mig.LeaseOwner, mig.LeaseExpiresAt)
 		defer stopRenew()
 		s.runReincarnating(workCtx, mig, scope)
 		if fresh, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && fresh != nil {
@@ -181,7 +181,7 @@ func (s *Service) ReincarnateBatch(ctx context.Context, project *store.Project, 
 	s.launchWorker(func(shutdownCtx context.Context) {
 		baseCtx, cancel := deriveWorkerContext(ctx, shutdownCtx)
 		defer cancel()
-		workCtx, stopRenew := s.withLeaseRenewal(baseCtx, workerMig.ID, workerMig.LeaseOwner)
+		workCtx, stopRenew := s.withLeaseRenewal(baseCtx, workerMig.ID, workerMig.LeaseOwner, workerMig.LeaseExpiresAt)
 		defer stopRenew()
 		s.runReincarnating(workCtx, workerMig, scope)
 	})

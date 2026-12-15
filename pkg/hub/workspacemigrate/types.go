@@ -50,6 +50,17 @@ const (
 
 	DefaultLeaseTTL           = 30 * time.Second
 	DefaultLeaseRenewInterval = 10 * time.Second
+
+	// DefaultReconcileBatchLimit caps expired migration rows fetched per
+	// Reconcile sweep.
+	DefaultReconcileBatchLimit = 50
+	// DefaultReconcileRowTimeout bounds how long Reconcile spends resuming one
+	// expired migration row so a stalled row does not starve remaining rows.
+	DefaultReconcileRowTimeout = 15 * time.Second
+	// DefaultExecutePreCommitTimeout bounds the pre-commit migration phases
+	// (claimed -> moving -> committing / rollback) without cutting off
+	// legitimate post-commit step 5 batch reincarnations.
+	DefaultExecutePreCommitTimeout = 2 * time.Minute
 )
 
 // Actions accepted by POST /api/v1/projects/{id}/workspace-migrations/{mid}/resolve.
@@ -314,6 +325,16 @@ type Deps struct {
 	// LeaseRenewInterval is how often an active worker renews its lease;
 	// defaults to DefaultLeaseRenewInterval (clamped below LeaseTTL).
 	LeaseRenewInterval time.Duration
+	// ReconcileBatchLimit caps expired rows fetched per Reconcile sweep;
+	// defaults to DefaultReconcileBatchLimit when <= 0.
+	ReconcileBatchLimit int
+	// ReconcileRowTimeout bounds per-row resume execution in Reconcile;
+	// defaults to DefaultReconcileRowTimeout when <= 0.
+	ReconcileRowTimeout time.Duration
+	// ExecutePreCommitTimeout bounds the pre-commit phases of execute
+	// (claimed -> moving -> committing / rollback); defaults to
+	// DefaultExecutePreCommitTimeout when <= 0.
+	ExecutePreCommitTimeout time.Duration
 	// SyncExecution runs Execute synchronously inside Start (intended for tests).
 	SyncExecution bool
 	// SyncExecutionFn optionally overrides SyncExecution dynamically.

@@ -202,9 +202,12 @@ func (m *memMigrationStore) HasActiveProjectWorkspaceMigrations(_ context.Contex
 	return false, nil
 }
 
-func (m *memMigrationStore) ListExpiredProjectWorkspaceMigrations(_ context.Context, now time.Time) ([]*store.ProjectWorkspaceMigration, error) {
+func (m *memMigrationStore) ListExpiredProjectWorkspaceMigrations(_ context.Context, now time.Time, limit int) ([]*store.ProjectWorkspaceMigration, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if limit <= 0 {
+		limit = DefaultReconcileBatchLimit
+	}
 	var out []*store.ProjectWorkspaceMigration
 	for _, id := range m.order {
 		mig := m.migrations[id]
@@ -214,6 +217,9 @@ func (m *memMigrationStore) ListExpiredProjectWorkspaceMigrations(_ context.Cont
 		if mig.LeaseExpiresAt == nil || !mig.LeaseExpiresAt.After(now) {
 			cp := *mig
 			out = append(out, &cp)
+			if len(out) >= limit {
+				break
+			}
 		}
 	}
 	return out, nil

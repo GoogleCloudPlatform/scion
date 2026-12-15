@@ -3530,11 +3530,11 @@ func (r *ReadOnlyStore) ListExpiredIdleSuspendClaims(p0 context.Context, p1 int)
 	return r.inner.ListExpiredIdleSuspendClaims(p0, p1)
 }
 
-func (r *ReadOnlyStore) ListExpiredProjectWorkspaceMigrations(p0 context.Context, p1 time.Time) ([]*store.ProjectWorkspaceMigration, error) {
+func (r *ReadOnlyStore) ListExpiredProjectWorkspaceMigrations(p0 context.Context, p1 time.Time, p2 int) ([]*store.ProjectWorkspaceMigration, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
 	}
-	return r.inner.ListExpiredProjectWorkspaceMigrations(p0, p1)
+	return r.inner.ListExpiredProjectWorkspaceMigrations(p0, p1, p2)
 }
 
 func (r *ReadOnlyStore) ListExpiredScheduledExecRuns(p0 context.Context, p1 time.Time, p2 int) ([]store.ScheduledExecRun, error) {
