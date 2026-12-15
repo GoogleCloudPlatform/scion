@@ -1508,6 +1508,8 @@ func writeSharedCloneSourceRefused(w http.ResponseWriter, err error) bool {
 	switch {
 	case errors.Is(err, provision.ErrHostCloneURLRefused):
 		writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidRequest, provision.ErrHostCloneURLRefused.Error(), nil)
+	case errors.Is(err, config.ErrCloneHostNotAllowed):
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidRequest, err.Error(), nil)
 	case errors.Is(err, errSSHCloneURLUnsupported):
 		writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidRequest, errSSHCloneURLUnsupported.Error(), nil)
 	case errors.Is(err, errSSHCloneURLProjectSecretHTTPSOnly):
@@ -1538,7 +1540,11 @@ func (s *Server) provisionSharedWorkspace(ctx context.Context, project *store.Pr
 	// rewritten) unless it is an https, ssh or git URL.
 	cloneCfg := sharedWorkspaceCloneConfig(project)
 	if cloneCfg != nil {
-		if err := provision.CheckHostCloneURL(cloneCfg.URL); err != nil {
+		cloneURL := cloneCfg.URL
+		if err := provision.CheckHostCloneURL(cloneURL); err != nil {
+			return err
+		}
+		if err := config.CheckCloneHostAllowed(cloneURL, s.config.AllowedCloneHosts); err != nil {
 			return err
 		}
 	}
@@ -1835,6 +1841,9 @@ func (s *Server) cloneSharedWorkspaceProject(ctx context.Context, project *store
 	localFixture := localCloneFixtureAllowed(cloneURL)
 	if !localFixture {
 		if err := provision.CheckHostCloneURL(cloneURL); err != nil {
+			return err
+		}
+		if err := config.CheckCloneHostAllowed(cloneURL, s.config.AllowedCloneHosts); err != nil {
 			return err
 		}
 	}

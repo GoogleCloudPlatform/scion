@@ -356,6 +356,11 @@ type ServerConfig struct {
 	// https://github.com that template and harness-config imports may fetch
 	// on a hosted Hub.
 	AllowedImportSources []string
+	// AllowedCloneHosts is server.hub.allowed_clone_hosts, normalized
+	// (config.NormalizeAllowedCloneHosts): optional allow-list of Git hosts
+	// (and optionally owner prefixes) the Hub may clone from at project create.
+	// Empty preserves default behaviour (all https, ssh, and git hosts allowed).
+	AllowedCloneHosts []string
 	// ImportFetchMaxConcurrent caps concurrent remote import fetches hub-wide
 	// (server.hub.import_fetch_max_concurrent). Zero or negative uses
 	// DefaultImportFetchMaxConcurrent; values above MaxImportFetchMaxConcurrent

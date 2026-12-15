@@ -1879,6 +1879,11 @@
           "items": { "type": "string" },
           "description": "Sources, beyond https://github.com URLs, that a hosted Hub may fetch on its own host when it imports or discovers templates and harness-configs (import, discover, harness-config reimport). Each entry is an https:// URL prefix (no username, password, port other than 443, query or fragment) or a Google Cloud Storage prefix, gs://<bucket>/<prefix> or :gcs:<bucket>/<prefix>. Entries match on whole path segments. Plain http, the rclone local backend, other rclone backends and rclone connection strings with inline options can never be allowed. HTTP downloads reach public addresses only; redirects are blocked on allowlisted non-GitHub https:// sources. Unset, a hosted Hub fetches only https://github.com URLs. Workstation hubs are exempt. The Hub fails to start with an invalid entry. Read once at startup. Settable only in the settings file (no environment variable): the server-config API refuses this key in every mode."
         },
+        "allowed_clone_hosts": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional allow-list of Git hosts (and optionally owner/group prefixes) that the Hub may clone from at project create. Each entry is host[:port] or host[:port]/owner (for example 'github.com', 'github.com/my-org', or 'ghe.corp.internal:8443'). Unset or empty preserves default behaviour (any https, ssh, or git host). Host matching is exact and case-insensitive across https://, ssh://, git://, and scp-style URLs; bare host entries match scheme default ports only (443, 22, 9418), and owner prefixes match on whole path segments. The Hub fails to start on an invalid entry. Read once at startup. Settable only in the settings file (no environment variable): the server-config API refuses this key in every mode."
+        },
         "import_fetch_max_concurrent": {
           "type": "integer",
           "minimum": 0,
