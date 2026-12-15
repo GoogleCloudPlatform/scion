@@ -4129,7 +4129,6 @@ export class ScionPageAdminServerConfig extends LitElement {
       truncated = loadError === null && cursor !== '';
     } catch {
       loadError = 'Could not load the project list. Existing exemptions are preserved.';
-      truncated = false;
     }
     if (!this.isConnected) return;
     collected.sort((a, b) => formatHubProjectLabel(a).localeCompare(formatHubProjectLabel(b)));
@@ -8467,13 +8466,12 @@ export class ScionPageAdminServerConfig extends LitElement {
                         let isUnknown = false;
                         if (project) {
                           chipLabel = formatHubProjectLabel(project);
+                        } else if (!this.availableProjectsLoaded) {
+                          chipLabel = id;
                         } else if (this.availableProjectsError) {
                           chipLabel = `${id} (project list unavailable)`;
                           isUnknown = true;
-                        } else if (
-                          !this.availableProjectsLoaded ||
-                          this.availableProjectsTruncated
-                        ) {
+                        } else if (this.availableProjectsTruncated) {
                           chipLabel = id;
                           isUnknown = true;
                         } else {

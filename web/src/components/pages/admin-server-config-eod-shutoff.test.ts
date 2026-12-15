@@ -203,7 +203,9 @@ async function createPage(
 }> {
   const mock = makeFetchHandler(config, opts);
   vi.stubGlobal('fetch', vi.fn(mock.handler));
-  const el = document.createElement('scion-page-admin-operations-settings') as PageElement;
+  const el = document.createElement(
+    'scion-page-admin-operations-settings'
+  ) as unknown as PageElement;
   document.body.appendChild(el);
   element = el;
   await vi.waitFor(() => {
@@ -384,6 +386,31 @@ describe('Admin Operations Settings — Automatic End-of-Day Agent Shut-off', ()
     expect(norm(tags[0].textContent)).toBe('Gamma Core (gamma-core)');
     expect(tags[1].getAttribute('data-unknown-exempt-project')).toBe('proj-deleted-99');
     expect(norm(tags[1].textContent)).toBe('proj-deleted-99 (not found)');
+  });
+
+  it('keeps exempt project tags neutral without warning flash while projects are still loading', async () => {
+    const { el } = await createPage(
+      makeConfig({
+        server: {
+          hub: {
+            port: 9810,
+            auto_shutoff_enabled: true,
+            auto_shutoff_time: '18:00',
+            auto_shutoff_timezone: 'UTC',
+            auto_shutoff_exempt_projects: ['proj-deleted-99'],
+          },
+        },
+      })
+    );
+
+    el.availableProjectsLoaded = false;
+    await el.updateComplete;
+
+    const tags = getExemptTags(el);
+    expect(tags).toHaveLength(1);
+    expect(tags[0].getAttribute('variant')).toBe('neutral');
+    expect(tags[0].hasAttribute('data-unknown-exempt-project')).toBe(false);
+    expect(norm(tags[0].textContent)).toBe('proj-deleted-99');
   });
 
   it('handles mid-pagination HTTP error without false 2,000-project truncation or deleted mislabel and supports retry', async () => {
