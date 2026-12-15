@@ -120,7 +120,7 @@ func runMigrateStorage(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("unsupported database driver: %s", cfg.Database.Driver)
 	}
 
-	provider := storage.ParseProvider(cfg.Storage.Provider)
+	provider := resolveStorageProvider(cfg.Storage)
 	_, _ = fmt.Fprintf(out, "Initializing storage: %s://%s\n", storage.URIScheme(provider), bucket)
 	storageCfg := storage.Config{
 		Provider:       provider,
