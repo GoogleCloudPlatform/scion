@@ -85,7 +85,7 @@ func main() {
 func run(cfg config, stderr io.Writer) int {
 	src, err := generate(cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "genreadonlystore: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "genreadonlystore: %v\n", err)
 		return exitLoadError
 	}
 
@@ -93,21 +93,21 @@ func run(cfg config, stderr io.Writer) int {
 		existing, err := os.ReadFile(cfg.outPath)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				fmt.Fprintln(stderr, driftHint)
+				_, _ = fmt.Fprintln(stderr, driftHint)
 				return exitDrift
 			}
-			fmt.Fprintf(stderr, "genreadonlystore: read %s: %v\n", cfg.outPath, err)
+			_, _ = fmt.Fprintf(stderr, "genreadonlystore: read %s: %v\n", cfg.outPath, err)
 			return exitLoadError
 		}
 		if !bytes.Equal(existing, src) {
-			fmt.Fprintln(stderr, driftHint)
+			_, _ = fmt.Fprintln(stderr, driftHint)
 			return exitDrift
 		}
 		return exitOK
 	}
 
 	if err := os.WriteFile(cfg.outPath, src, 0o644); err != nil {
-		fmt.Fprintf(stderr, "genreadonlystore: write %s: %v\n", cfg.outPath, err)
+		_, _ = fmt.Fprintf(stderr, "genreadonlystore: write %s: %v\n", cfg.outPath, err)
 		return exitLoadError
 	}
 	return exitOK
@@ -118,7 +118,7 @@ func parseReadList(path string) (map[string]bool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open reads list %s: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	reads := make(map[string]bool)
 	scanner := bufio.NewScanner(f)
