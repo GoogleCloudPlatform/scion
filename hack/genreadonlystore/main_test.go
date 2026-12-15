@@ -234,6 +234,31 @@ type Store interface {
 	}
 }
 
+func TestGenerate_UnsortedReadListFails(t *testing.T) {
+	dir := writeTempModule(t, map[string]string{
+		"synthstore/store.go": `package synthstore
+type Store interface {
+	GetA() error
+	GetZ() error
+}
+`,
+		"reads.txt": "GetZ\nGetA\n",
+	})
+
+	_, err := generate(config{
+		pkgPath:   "example.com/synth/synthstore",
+		ifaceName: "Store",
+		readsPath: filepath.Join(dir, "reads.txt"),
+		outPkg:    "dryrun",
+		recvType:  "ReadOnlyStore",
+		errName:   "ErrReadOnly",
+		dir:       dir,
+	})
+	if err == nil || !strings.Contains(err.Error(), "sorted order") {
+		t.Fatalf("expected sorted-order error, got: %v", err)
+	}
+}
+
 func TestGenerate_StructuralEntryInReadListFails(t *testing.T) {
 	for _, name := range []string{"Close", "WithTx"} {
 		t.Run(name, func(t *testing.T) {
