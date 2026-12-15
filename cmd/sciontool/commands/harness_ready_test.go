@@ -377,8 +377,8 @@ func firstJSONLLine(t *testing.T, path string) []byte {
 // fixture (harnesses/pi/scion-bridge.test.mjs pins it to the bridge's real
 // output).
 //
-// The copilot, opencode, muse-code and pi cases check the dialect mapping
-// only, not delivery gating: those harnesses use ready strategy delay (the
+// The copilot, opencode and muse-code cases check the dialect mapping only,
+// not delivery gating: those harnesses use ready strategy delay (the
 // strategies are hook and delay, pkg/agent/state/state.go), so the runtime
 // ignores their marker.
 func TestProcessHookData_DialectSessionStartReadiness(t *testing.T) {
@@ -411,6 +411,7 @@ func TestProcessHookData_DialectSessionStartReadiness(t *testing.T) {
 		{"pi session_start bridge payload", "pi", "harnesses/pi/dialect.yaml", func(t *testing.T) []byte {
 			return firstJSONLLine(t, repoPath(t, "pkg/sciontool/hooks/dialects/testdata/pi/bridge-payloads.jsonl"))
 		}, true},
+		{"pi session_start reload", "pi", "harnesses/pi/dialect.yaml", raw(`{"hook_event_name":"session_start","reason":"reload"}`), false},
 	}
 
 	for _, c := range cases {

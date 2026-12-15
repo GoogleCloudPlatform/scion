@@ -33,18 +33,15 @@ config_dir: .pi/agent
 skills_dir: .pi/agent/skills
 # pi cancels the running turn on Escape.
 interrupt_key: Escape
-# Readiness and message delivery; see the authoring guide. These match the
-# repo-wide defaults pinned by the embedded-bundle tests. The bridge's
-# session_start already writes the ready marker (see the pi row in
-# TestProcessHookData_DialectSessionStartReadiness). What remains for a
-# hook-based ready (strategy: hook, settle: 1.5s, timeout: 90s): switch the
-# strategy here, update the legacy-table tests and check it against a live
-# pi (Scion already classifies /reload as in place). pi treats Enter while
-# busy as a steering message, so extra_submits may need lowering once tested
-# against a live pi.
+# Readiness and message delivery; see the authoring guide. The bridge's
+# session_start writes the ready marker (see the pi rows in
+# TestProcessHookData_DialectSessionStartReadiness; Scion classifies /reload
+# as in place). pi treats Enter while busy as a steering message, so
+# extra_submits may need lowering once tested against a live pi.
 ready:
-  strategy: delay
-  settle: 8s
+  strategy: hook
+  settle: 1.5s
+  timeout: 90s
 delivery:
   submit_keys: [Enter]
   extra_submits: 2
