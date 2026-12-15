@@ -204,7 +204,7 @@ func Normalize(eventName, deliveryID string, payload []byte, opts Options) (Resu
 	case EventPush:
 		pushRef, occurredAt, pushCommitsTruncated, err = normalizePush(root, repoMap, defaultBranch, opts, attrs, lists)
 	case EventCheckSuite:
-		number, checkSuiteHeadBranch, checkSuiteHeadSHA, occurredAt, err = normalizeCheckSuite(root, attrs, lists)
+		number, checkSuiteHeadBranch, checkSuiteHeadSHA, occurredAt, err = normalizeCheckSuite(root, repoFullName, attrs, lists)
 	}
 	if err != nil {
 		return base, err
@@ -909,6 +909,7 @@ func normalizePush(
 
 func normalizeCheckSuite(
 	root map[string]any,
+	repoFullName string,
 	attrs map[string]string,
 	lists map[string][]string,
 ) (int64, string, string, time.Time, error) {
@@ -963,6 +964,8 @@ func normalizeCheckSuite(
 
 	if htmlURL := optCleanString(csMap, "html_url"); htmlURL != "" {
 		attrs["html_url"] = htmlURL
+	} else if _, _, ok := parseOwnerRepo(repoFullName); ok && isGitSHAHex(attrs["head_sha"]) {
+		attrs["html_url"] = "https://github.com/" + repoFullName + "/commit/" + attrs["head_sha"] + "/checks"
 	}
 
 	prNumbers := []string{}

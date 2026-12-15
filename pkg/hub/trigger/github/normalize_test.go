@@ -2230,4 +2230,99 @@ func TestNormalize_CheckSuite(t *testing.T) {
 		assert.Equal(t, "true", resMissingTS.Attributes["stale"])
 		assert.Equal(t, baseNow, resMissingTS.OccurredAt)
 	})
+
+	t.Run("html_url_synthesized_when_absent_or_empty_and_preserved_when_present", func(t *testing.T) {
+		sha1 := "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+		sha256Hex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+		makeWithCS := func(csOverrides map[string]any) []byte {
+			cs := map[string]any{
+				"id":            22001100,
+				"head_branch":   "feat/ci",
+				"head_sha":      sha1,
+				"status":        "completed",
+				"conclusion":    "success",
+				"pull_requests": []map[string]any{{"number": 42}},
+				"app":           map[string]any{"id": 15368, "slug": "github-actions"},
+				"updated_at":    freshTS,
+			}
+			for k, v := range csOverrides {
+				cs[k] = v
+			}
+			b, err := json.Marshal(map[string]any{
+				"action":      "completed",
+				"check_suite": cs,
+				"repository": map[string]any{
+					"id":             1296269,
+					"full_name":      "octo-org/octo-repo",
+					"name":           "octo-repo",
+					"private":        false,
+					"default_branch": "main",
+					"html_url":       "https://github.com/octo-org/octo-repo",
+					"owner":          map[string]any{"id": 100, "login": "octo-org", "type": "Organization"},
+				},
+				"sender":       map[string]any{"id": 41898282, "login": "github-actions[bot]", "type": "Bot"},
+				"installation": map[string]any{"id": 987654},
+			})
+			require.NoError(t, err)
+			return b
+		}
+
+		// Absent check_suite.html_url (real GitHub payload) synthesizes the commit checks URL.
+		resAbsent, err := Normalize(EventCheckSuite, "d-cs-no-url", makeWithCS(nil), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, "https://github.com/octo-org/octo-repo/commit/"+sha1+"/checks", resAbsent.Attributes["html_url"])
+
+		// Empty string check_suite.html_url also triggers the fallback.
+		resEmpty, err := Normalize(EventCheckSuite, "d-cs-empty-url", makeWithCS(map[string]any{"html_url": ""}), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, "https://github.com/octo-org/octo-repo/commit/"+sha1+"/checks", resEmpty.Attributes["html_url"])
+
+		// 64-char SHA-256 hex head_sha is also accepted by isGitSHAHex.
+		resSHA256, err := Normalize(EventCheckSuite, "d-cs-sha256", makeWithCS(map[string]any{"head_sha": sha256Hex}), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, "https://github.com/octo-org/octo-repo/commit/"+sha256Hex+"/checks", resSHA256.Attributes["html_url"])
+
+		// Explicit check_suite.html_url wins over synthesis.
+		explicit := "https://github.com/octo-org/octo-repo/runs/999"
+		resExplicit, err := Normalize(EventCheckSuite, "d-cs-explicit-url", makeWithCS(map[string]any{"html_url": explicit}), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, explicit, resExplicit.Attributes["html_url"])
+
+		// Non-hex or wrong-length head_sha suppresses synthesis (html_url stays absent).
+		for _, badSHA := range []string{
+			"not-a-hex-sha",
+			"deadbeef",
+			"A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2",
+			"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1bz",
+			"../../../../etc/passwd000000000000000000",
+		} {
+			resBad, err := Normalize(EventCheckSuite, "d-cs-bad-sha", makeWithCS(map[string]any{"head_sha": badSHA}), Options{ReceivedAt: baseNow})
+			require.NoError(t, err, "head_sha=%q", badSHA)
+			assert.NotContains(t, resBad.Attributes, "html_url", "head_sha=%q must not synthesize html_url", badSHA)
+		}
+
+		// Malformed repoFullName passed to normalizeCheckSuite suppresses synthesis.
+		for _, badRepo := range []string{
+			"",
+			"noslash",
+			"a/b/c",
+			"../octo-repo",
+			"octo-org/..",
+			"octo-org/repo with space",
+		} {
+			root := map[string]any{
+				"check_suite": map[string]any{
+					"head_sha":   sha1,
+					"status":     "completed",
+					"conclusion": "success",
+				},
+			}
+			attrs := map[string]string{}
+			lists := map[string][]string{}
+			_, _, _, _, err := normalizeCheckSuite(root, badRepo, attrs, lists)
+			require.NoError(t, err, "repo=%q", badRepo)
+			assert.NotContains(t, attrs, "html_url", "repo=%q must not synthesize html_url", badRepo)
+		}
+	})
 }
