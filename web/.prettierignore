@@ -12,3 +12,4 @@ test-results/
 *.generated.*
 e2e-perf/budgets/fixture-schema.json
 src/components/triggers/chat/field-palette.json
+src/components/triggers/agent-lifecycle/field-palette.json

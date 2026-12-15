@@ -145,6 +145,7 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 		filepath.Join("..", "..", "docs-site", "src", "content", "docs", "hosted", "user", "triggers.md"),
 		filepath.Join("..", "..", "docs-site", "src", "content", "docs", "hosted", "user", "github-triggers.md"),
 		filepath.Join("..", "..", "docs-site", "src", "content", "docs", "hosted", "user", "chat-content-routing.md"),
+		filepath.Join("..", "..", "resources", "platform_skills", "scion-triggers", "SKILL.md"),
 	}
 
 	celFenceRe := regexp.MustCompile("(?s)```(?:cel|text)\\n(.*?)\\n```")
@@ -153,6 +154,7 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 
 	compiled := 0
 	celCompiled := 0
+	lifecycleTypedCompiled := 0
 	systemOneSeen := 0
 	for _, p := range docPaths {
 		raw, rErr := os.ReadFile(p)
@@ -187,14 +189,22 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 			if expr == "" {
 				continue
 			}
-			if rawJSON, ok := strings.CutPrefix(expr, "system_one:"); ok {
-				blockStart := strings.LastIndex(content[:loc[0]], "```")
-				if blockStart < 0 {
-					blockStart = 0
+			cmdStart := strings.LastIndex(content[:loc[0]], "scion trigger ")
+			if cmdStart < 0 {
+				cmdStart = strings.LastIndex(content[:loc[0]], "```")
+				if cmdStart < 0 {
+					cmdStart = 0
 				}
+			}
+			cmdPrefix := content[cmdStart:loc[0]]
+			isLifecycleCmd := strings.Contains(cmdPrefix, "--lifecycle")
+
+			if rawJSON, ok := strings.CutPrefix(expr, "system_one:"); ok {
 				s1Env := trigger.SystemOneContentEnv()
-				if strings.Contains(content[blockStart:loc[0]], "--chat ") {
+				if strings.Contains(cmdPrefix, "--chat ") {
 					s1Env = trigger.SystemOneChatContentEnv()
+				} else if isLifecycleCmd {
+					s1Env = trigger.SystemOneAgentContentEnv()
 				}
 				env, pErr := systemonespec.ParseEnvelope([]byte(rawJSON))
 				if assert.NoError(t, pErr, "doc %s --where system_one example failed ParseEnvelope: %s", filepath.Base(p), expr) {
@@ -205,8 +215,19 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 				systemOneSeen++
 				continue
 			}
-			cErr := rules.CompileMatch(context.Background(), triggerrule.Rule{Dialect: ruleengine.DialectCEL, Expr: expr})
-			assert.NoError(t, cErr, "doc %s --where example failed v3 compile: %s", filepath.Base(p), expr)
+			var compileOpts []triggerrule.CompileOption
+			if isLifecycleCmd {
+				compileOpts = append(compileOpts, triggerrule.WithCompileSourceKind(triggerrule.SourceKindAgentLifecycle))
+			}
+			cErr := rules.CompileMatch(context.Background(), triggerrule.Rule{Dialect: ruleengine.DialectCEL, Expr: expr}, compileOpts...)
+			assert.NoError(t, cErr, "doc %s --where example failed compile (lifecycle=%v): %s", filepath.Base(p), isLifecycleCmd, expr)
+			if isLifecycleCmd && (strings.Contains(expr, "event.agent.") || strings.Contains(expr, "event.cause.")) {
+				// G10: verify the typed lifecycle example genuinely requires the --lifecycle
+				// flag (fails if compiled under default trigger v3).
+				v3Err := rules.CompileMatch(context.Background(), triggerrule.Rule{Dialect: ruleengine.DialectCEL, Expr: expr})
+				assert.Error(t, v3Err, "typed lifecycle doc example %q must fail under default trigger v3", expr)
+				lifecycleTypedCompiled++
+			}
 			compiled++
 			celCompiled++
 		}
@@ -222,6 +243,7 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 		}
 	}
 	require.GreaterOrEqual(t, celCompiled, 7, "expected at least 7 documented CEL examples (including double-quoted --where) to be verified under v3")
+	require.GreaterOrEqual(t, lifecycleTypedCompiled, 2, "expected at least 2 typed --lifecycle CEL examples (triggers.md + SKILL.md) to be verified under trigger_agent")
 	require.GreaterOrEqual(t, systemOneSeen, 1, "expected at least 1 documented system_one: --where example to be validated")
 	require.GreaterOrEqual(t, compiled, celCompiled+systemOneSeen)
 }

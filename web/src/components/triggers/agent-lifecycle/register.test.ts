@@ -316,4 +316,24 @@ describe('agent_lifecycle trigger source registration (hub-gated)', () => {
     };
     expect(cols.map((c) => c.render(ev))).toEqual(['worker-alpha', 'stalled', 'activity_changed']);
   });
+
+  it('exposes typed event.agent.* and event.cause.* facts alongside attributes and lists in fieldPalette', () => {
+    resetAgentLifecycleAvailabilityForTests({ available: true, presets: LIFECYCLE_PRESET_CATALOG });
+    const reg = getSourceKind(AGENT_LIFECYCLE_SOURCE_KIND);
+    expect(reg?.fieldPalette).toEqual(agentLifecycleFieldPalette);
+
+    const factPaths = (reg?.fieldPalette?.facts ?? []).map((f) => f.path);
+    expect(factPaths).toContain('event.agent.id');
+    expect(factPaths).toContain('event.agent.slug');
+    expect(factPaths).toContain('event.agent.stage');
+    expect(factPaths).toContain('event.cause.depth');
+    expect(factPaths).toContain('event.cause.fire_id');
+    expect(factPaths).toContain('event.cause.trigger_id');
+    expect(factPaths).toHaveLength(14);
+
+    // Existing attributes, eventTypes, and lists are preserved.
+    expect(reg?.fieldPalette?.eventTypes).toHaveLength(8);
+    expect(reg?.fieldPalette?.attributes).toHaveLength(14);
+    expect(reg?.fieldPalette?.lists?.map((l) => l.path)).toEqual(['event.lists.labels']);
+  });
 });
