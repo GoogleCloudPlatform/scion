@@ -289,7 +289,6 @@ spec:
             - mkdir -p /scion-home/state && chmod 0700 /scion-home/state && chmod g-s /scion-home/state
           securityContext:
             runAsNonRoot: true
-            runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

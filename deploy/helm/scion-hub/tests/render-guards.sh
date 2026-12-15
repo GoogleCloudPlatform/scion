@@ -673,10 +673,10 @@ _sc_def_ctr_gid="$(printf '%s\n' "$_sc_def" | grep -cE '^            runAsGroup:
 if ! printf '%s\n' "$_sc_def" | grep -qE '^kind: Deployment$'; then
   echo "FAIL  default securityContext omission: render produced no Deployment"
   failed=$((failed + 1))
-elif [ "$_sc_def_pod_nonroot" -eq 1 ] && [ "$_sc_def_ctr_nonroot" -eq 1 ] \
-  && [ "$_sc_def_pod_gid" -eq 0 ] && [ "$_sc_def_ctr_gid" -eq 1 ] \
+elif [ "$_sc_def_pod_nonroot" -eq 1 ] && [ "$_sc_def_ctr_nonroot" -eq 2 ] \
+  && [ "$_sc_def_pod_gid" -eq 0 ] && [ "$_sc_def_ctr_gid" -eq 2 ] \
   && ! printf '%s\n' "$_sc_def" | grep -qE 'runAsUser:'; then
-  echo "ok    default render sets runAsNonRoot on pod+container, omits runAsUser & pod runAsGroup, keeps container runAsGroup: 1000"
+  echo "ok    default render sets runAsNonRoot on pod+containers (init-scion-home + hub), omits runAsUser & pod runAsGroup, keeps container runAsGroup: 1000"
 else
   echo "FAIL  default render securityContext shape wrong (pod_nonroot=${_sc_def_pod_nonroot} ctr_nonroot=${_sc_def_ctr_nonroot} pod_gid=${_sc_def_pod_gid} ctr_gid=${_sc_def_ctr_gid})"
   failed=$((failed + 1))
@@ -695,10 +695,10 @@ _sc_exp_ctr_gid="$(printf '%s\n' "$_sc_exp" | grep -cE '^            runAsGroup:
 if ! printf '%s\n' "$_sc_exp" | grep -qE '^kind: Deployment$'; then
   echo "FAIL  explicit runAsUser override: render produced no Deployment"
   failed=$((failed + 1))
-elif [ "$_sc_exp_pod_uid" -eq 1 ] && [ "$_sc_exp_ctr_uid" -eq 1 ] \
-  && [ "$_sc_exp_pod_gid" -eq 1 ] && [ "$_sc_exp_ctr_gid" -eq 1 ] \
+elif [ "$_sc_exp_pod_uid" -eq 1 ] && [ "$_sc_exp_ctr_uid" -eq 2 ] \
+  && [ "$_sc_exp_pod_gid" -eq 1 ] && [ "$_sc_exp_ctr_gid" -eq 2 ] \
   && printf '%s\n' "$_sc_exp" | grep -qE 'runAsNonRoot: true'; then
-  echo "ok    explicit runAsUser=2001, runAsGroup=2002 renders both fields on pod and container"
+  echo "ok    explicit runAsUser=2001, runAsGroup=2002 renders both fields on pod and containers (init-scion-home + hub)"
 else
   echo "FAIL  explicit runAsUser=2001, runAsGroup=2002: pod_uid=${_sc_exp_pod_uid} ctr_uid=${_sc_exp_ctr_uid} pod_gid=${_sc_exp_pod_gid} ctr_gid=${_sc_exp_ctr_gid}"
   failed=$((failed + 1))
@@ -716,7 +716,7 @@ if ! printf '%s\n' "$_sc_null" | grep -qE '^kind: Deployment$'; then
   echo "FAIL  explicit runAsUser=null: render produced no Deployment"
   failed=$((failed + 1))
 elif printf '%s\n' "$_sc_null" | grep -qE 'runAsNonRoot: true' \
-  && [ "$_sc_null_pod_gid" -eq 0 ] && [ "$_sc_null_ctr_gid" -eq 1 ] \
+  && [ "$_sc_null_pod_gid" -eq 0 ] && [ "$_sc_null_ctr_gid" -eq 2 ] \
   && ! printf '%s\n' "$_sc_null" | grep -qE 'runAsUser:'; then
   echo "ok    explicit hub.securityContext.runAsUser=null matches default pod/container securityContext shape"
 else
@@ -733,10 +733,10 @@ _sc_big_cnt="$(printf '%s\n' "$_sc_big" | grep -cE '^[[:space:]]+runAsUser: 1000
 if ! printf '%s\n' "$_sc_big" | grep -qE '^kind: Deployment$'; then
   echo "FAIL  large runAsUser=1000000: render produced no Deployment"
   failed=$((failed + 1))
-elif [ "$_sc_big_cnt" -eq 2 ]; then
-  echo "ok    large hub.securityContext.runAsUser=1000000 renders as plain decimal on pod and container"
+elif [ "$_sc_big_cnt" -eq 3 ]; then
+  echo "ok    large hub.securityContext.runAsUser=1000000 renders as plain decimal on pod, init-scion-home, and hub"
 else
-  echo "FAIL  large hub.securityContext.runAsUser=1000000: expected 2 decimal lines, got ${_sc_big_cnt}"
+  echo "FAIL  large hub.securityContext.runAsUser=1000000: expected 3 decimal lines, got ${_sc_big_cnt}"
   failed=$((failed + 1))
 fi
 unset _sc_big _sc_big_cnt
@@ -843,10 +843,10 @@ _sc_cs_def_ctr_gid="$(printf '%s\n' "$_sc_cs_def" | grep -cE '^            runAs
 if ! printf '%s\n' "$_sc_cs_def" | grep -qE 'name: cloud-sql-proxy'; then
   echo "FAIL  cloudsql default securityContext: render produced no cloud-sql-proxy container"
   failed=$((failed + 1))
-elif [ "$_sc_cs_def_nr" -eq 3 ] && [ "$_sc_cs_def_pod_gid" -eq 0 ] \
-  && [ "$_sc_cs_def_ctr_gid" -eq 2 ] \
+elif [ "$_sc_cs_def_nr" -eq 4 ] && [ "$_sc_cs_def_pod_gid" -eq 0 ] \
+  && [ "$_sc_cs_def_ctr_gid" -eq 3 ] \
   && ! printf '%s\n' "$_sc_cs_def" | grep -qE 'runAsUser:'; then
-  echo "ok    cloudsql default render omits runAsUser & pod runAsGroup, sets container runAsGroup: 1000 on proxy + hub"
+  echo "ok    cloudsql default render omits runAsUser & pod runAsGroup, sets container runAsGroup: 1000 on init-scion-home + proxy + hub"
 else
   echo "FAIL  cloudsql default securityContext: nr=${_sc_cs_def_nr} pod_gid=${_sc_cs_def_pod_gid} ctr_gid=${_sc_cs_def_ctr_gid}"
   failed=$((failed + 1))
@@ -860,10 +860,10 @@ _sc_cs_exp_gid="$(printf '%s\n' "$_sc_cs_exp" | grep -cE '^[[:space:]]+runAsGrou
 if ! printf '%s\n' "$_sc_cs_exp" | grep -qE 'name: cloud-sql-proxy'; then
   echo "FAIL  cloudsql explicit securityContext: render produced no cloud-sql-proxy container"
   failed=$((failed + 1))
-elif [ "$_sc_cs_exp_uid" -eq 3 ] && [ "$_sc_cs_exp_gid" -eq 3 ]; then
-  echo "ok    cloudsql explicit runAsUser=2001 sets runAsUser and runAsGroup on pod, proxy, and hub"
+elif [ "$_sc_cs_exp_uid" -eq 4 ] && [ "$_sc_cs_exp_gid" -eq 4 ]; then
+  echo "ok    cloudsql explicit runAsUser=2001 sets runAsUser and runAsGroup on pod, init-scion-home, proxy, and hub"
 else
-  echo "FAIL  cloudsql explicit runAsUser=2001: expected 3 uid and 3 gid lines, got uid=${_sc_cs_exp_uid} gid=${_sc_cs_exp_gid}"
+  echo "FAIL  cloudsql explicit runAsUser=2001: expected 4 uid and 4 gid lines, got uid=${_sc_cs_exp_uid} gid=${_sc_cs_exp_gid}"
   failed=$((failed + 1))
 fi
 unset _sc_cs_exp _sc_cs_exp_uid _sc_cs_exp_gid
@@ -1645,10 +1645,10 @@ _sc_rel_ctr_gid="$(printf '%s\n' "$_sc_rel" | grep -cE '^            runAsGroup:
 if ! printf '%s\n' "$_sc_rel" | grep -qE '^  name: t-scion-hub-relay$'; then
   echo "FAIL  relay default securityContext: render produced no relay Deployment"
   failed=$((failed + 1))
-elif [ "$_sc_rel_pod_nr" -eq 1 ] && [ "$_sc_rel_ctr_nr" -eq 1 ] \
-  && [ "$_sc_rel_pod_gid" -eq 0 ] && [ "$_sc_rel_ctr_gid" -eq 1 ] \
+elif [ "$_sc_rel_pod_nr" -eq 1 ] && [ "$_sc_rel_ctr_nr" -eq 2 ] \
+  && [ "$_sc_rel_pod_gid" -eq 0 ] && [ "$_sc_rel_ctr_gid" -eq 2 ] \
   && ! printf '%s\n' "$_sc_rel" | grep -qE 'runAsUser:'; then
-  echo "ok    relay Deployment default sets runAsNonRoot on pod+container, omits runAsUser & pod runAsGroup, keeps container runAsGroup: 1000"
+  echo "ok    relay Deployment default sets runAsNonRoot on pod+containers (init-scion-home + relay), omits runAsUser & pod runAsGroup, keeps container runAsGroup: 1000"
 else
   echo "FAIL  relay Deployment default securityContext: pod_nr=${_sc_rel_pod_nr} ctr_nr=${_sc_rel_ctr_nr} pod_gid=${_sc_rel_pod_gid} ctr_gid=${_sc_rel_ctr_gid}"
   failed=$((failed + 1))
@@ -1662,10 +1662,10 @@ _sc_rel_exp_gid="$(printf '%s\n' "$_sc_rel_exp" | grep -cE '^[[:space:]]+runAsGr
 if ! printf '%s\n' "$_sc_rel_exp" | grep -qE '^  name: t-scion-hub-relay$'; then
   echo "FAIL  relay explicit securityContext: render produced no relay Deployment"
   failed=$((failed + 1))
-elif [ "$_sc_rel_exp_uid" -eq 2 ] && [ "$_sc_rel_exp_gid" -eq 2 ]; then
-  echo "ok    relay Deployment explicit runAsUser=2001 renders runAsUser and runAsGroup on pod and container"
+elif [ "$_sc_rel_exp_uid" -eq 3 ] && [ "$_sc_rel_exp_gid" -eq 3 ]; then
+  echo "ok    relay Deployment explicit runAsUser=2001 renders runAsUser and runAsGroup on pod, init-scion-home, and relay"
 else
-  echo "FAIL  relay Deployment explicit runAsUser=2001: expected 2 uid and 2 gid lines, got uid=${_sc_rel_exp_uid} gid=${_sc_rel_exp_gid}"
+  echo "FAIL  relay Deployment explicit runAsUser=2001: expected 3 uid and 3 gid lines, got uid=${_sc_rel_exp_uid} gid=${_sc_rel_exp_gid}"
   failed=$((failed + 1))
 fi
 unset _sc_rel_exp _sc_rel_exp_uid _sc_rel_exp_gid _SC_REL_ARGS
