@@ -109,7 +109,6 @@ async function mount(path = `/projects/p-1/artifacts/${ID}`): Promise<ScionPageA
     'hub.artifacts': true,
     'hub.artifacts_open_review_check': false,
     'hub.artifacts_review_drafts': false,
-    'web.artifact_review_editor': false,
     'web.artifact_manage_access': false,
   };
   window.history.replaceState({}, '', path);

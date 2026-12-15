@@ -189,10 +189,10 @@ async function mount(
   _flag = true,
   path = `/projects/p-1/artifacts/${ID}`
 ): Promise<ScionPageArtifactDetail> {
+  window.localStorage.setItem('scion:artifact-review-view', 'source');
   window.__SCION_FEATURES__ = {
     'hub.artifacts_open_review_check': false,
     'hub.artifacts_review_drafts': false,
-    'web.artifact_review_editor': false,
     'web.artifact_manage_access': false,
   };
   const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
@@ -1548,17 +1548,6 @@ describe('artifact page', () => {
     const save = (): HTMLElement & { disabled: boolean } =>
       button(el, '.edit-footer sl-button', 'Save review') as HTMLElement & { disabled: boolean };
     expect(save().hasAttribute('disabled')).toBe(true);
-    // Empty state: the hint replaces the counts and the preview margin
-    // shows the placeholder.
-    expect(el.shadowRoot!.querySelector('.review-toolbar .counts')!.textContent).toContain(
-      'Select text and choose Comment or Suggest.'
-    );
-    const reviewFrame = el.shadowRoot!.querySelector(
-      '.review-panes scion-artifact-markdown-frame'
-    ) as HTMLElement & { sideNote: string; noteAuthor: string; sideNoteEmpty: boolean };
-    expect(reviewFrame.sideNote).toBe('No comments or suggestions yet.');
-    expect(reviewFrame.sideNoteEmpty).toBe(true);
-    expect(reviewFrame.noteAuthor).toBe('You');
     const editor = el.shadowRoot!.querySelector('scion-code-editor.review-editor')!;
     // An edit outside marks is flagged and cannot be saved.
     editor.dispatchEvent(
@@ -1837,24 +1826,6 @@ describe('artifact page', () => {
     expect(el.shadowRoot!.querySelector('.error-state')).not.toBeNull();
   });
 
-  it('shows the margin placeholder only while the review has no marks at all', async () => {
-    mockFetch(artifact('plan.md', 'text/markdown'), 'We ship in Q3.\n');
-    const el = await mount(true);
-    button(el, '.header-actions sl-button', 'Review')!.click();
-    await el.updateComplete;
-    const frame = el.shadowRoot!.querySelector(
-      '.review-panes scion-artifact-markdown-frame'
-    ) as HTMLElement & { sideNote: string };
-    expect(frame.sideNote).toBe('No comments or suggestions yet.');
-    // A suggestion without any comment: no placeholder.
-    el.shadowRoot!.querySelector('scion-code-editor.review-editor')!.dispatchEvent(
-      new CustomEvent('content-changed', { detail: { content: 'We {~~ship~>launch~~} in Q3.\n' } })
-    );
-    await new Promise((r) => setTimeout(r, 300));
-    await el.updateComplete;
-    expect(frame.sideNote).toBe('');
-  });
-
   it('clears the pending preview update on Cancel', async () => {
     mockFetch(artifact('plan.md', 'text/markdown'), 'We ship in Q3.\n');
     const el = await mount(true);
@@ -1947,7 +1918,7 @@ describe('artifact page', () => {
     ).toContain('Publishing after a review resolves it and clears the badge.');
   });
 
-  it('lays notes out in a margin from 1100px on the page and from 1400px in the Review pane', async () => {
+  it('lays notes out in a margin from 1100px on the page', async () => {
     for (const width of [1000, 1200, 1500]) {
       vi.stubGlobal('matchMedia', (q: string) => ({
         matches: Number(/min-width: (\d+)px/.exec(q)?.[1] ?? Infinity) <= width,
@@ -1960,36 +1931,9 @@ describe('artifact page', () => {
         marginNotes: boolean;
       };
       expect(page.marginNotes, `page at ${width}`).toBe(width >= 1100);
-      button(el, '.header-actions sl-button', 'Review')!.click();
-      await el.updateComplete;
-      const pane = el.shadowRoot!.querySelector(
-        '.review-panes scion-artifact-markdown-frame'
-      ) as HTMLElement & { marginNotes: boolean };
-      expect(pane.marginNotes, `review pane at ${width}`).toBe(width >= 1400);
       document.body.innerHTML = '';
       vi.unstubAllGlobals();
     }
-  });
-
-  it('updates the Review preview after typing pauses, the counts at once', async () => {
-    mockFetch(artifact('plan.md', 'text/markdown'), 'We ship in Q3.\n');
-    const el = await mount(true);
-    button(el, '.header-actions sl-button', 'Review')!.click();
-    await el.updateComplete;
-    el.shadowRoot!.querySelector('scion-code-editor.review-editor')!.dispatchEvent(
-      new CustomEvent('content-changed', { detail: { content: MARKED } })
-    );
-    await el.updateComplete;
-    const frame = el.shadowRoot!.querySelector(
-      '.review-panes scion-artifact-markdown-frame'
-    ) as HTMLElement & { content: string };
-    expect(
-      el.shadowRoot!.querySelector('.review-toolbar .counts')!.textContent!.replace(/\s+/g, ' ')
-    ).toContain('1 suggestion · 1 comment');
-    expect(frame.content).toBe('We ship in Q3.\n');
-    await new Promise((r) => setTimeout(r, 300));
-    await el.updateComplete;
-    expect(frame.content).toBe(MARKED);
   });
 
   it('applies toolbar marks to plain text and refuses a selection inside a mark', async () => {
@@ -2012,7 +1956,7 @@ describe('artifact page', () => {
       to: 7,
       text: 'ship',
     });
-    button(el, '.review-toolbar sl-button', 'Comment')!.click();
+    button(el, '.g-toolbar sl-button', 'Comment')!.click();
     await el.updateComplete;
     expect(replaced).toEqual([[3, 7, '{==ship==}{>>comment<<}', 16, 23]]);
     // Inside an existing mark: refused with a hint, nothing inserted.
@@ -2025,10 +1969,10 @@ describe('artifact page', () => {
       to: 10,
       text: 'ship',
     });
-    button(el, '.review-toolbar sl-button', 'Suggest')!.click();
+    button(el, '.g-toolbar sl-button', 'Suggest')!.click();
     await el.updateComplete;
     expect(replaced).toHaveLength(1);
-    expect(el.shadowRoot!.querySelector('.review-toolbar .hint')!.textContent).toContain(
+    expect(el.shadowRoot!.querySelector('.hint-strip .hint-text')!.textContent).toContain(
       'inside or across a mark'
     );
   });
@@ -2069,7 +2013,7 @@ describe('artifact page', () => {
     );
     const at = editor.content.indexOf('Q3');
     select(at, at + 2);
-    button(el, '.review-toolbar sl-button', 'Comment')!.click();
+    button(el, '.g-toolbar sl-button', 'Comment')!.click();
     await el.updateComplete;
     expect(replaced).toHaveLength(1);
   });
@@ -2082,10 +2026,10 @@ describe('artifact page', () => {
     const { editor, replaced, select } = stubEditor(el);
     const at = editor.content.indexOf('++');
     select(at, at + 2);
-    button(el, '.review-toolbar sl-button', 'Insert')!.click();
+    button(el, '.g-toolbar sl-button', 'Insert')!.click();
     await el.updateComplete;
     expect(replaced).toHaveLength(0);
-    expect(el.shadowRoot!.querySelector('.review-toolbar .hint')!.textContent).toContain(
+    expect(el.shadowRoot!.querySelector('.hint-strip .hint-text')!.textContent).toContain(
       'unclosed'
     );
   });
@@ -2099,7 +2043,7 @@ describe('artifact page', () => {
     // The editor holds text whose change event has not reached the page.
     editor.content = '{\n{\n{++-';
     select(5, 7);
-    button(el, '.review-toolbar sl-button', 'Insert')!.click();
+    button(el, '.g-toolbar sl-button', 'Insert')!.click();
     await el.updateComplete;
     expect(replaced).toHaveLength(0);
   });
@@ -2270,10 +2214,10 @@ describe('artifact page: refresh, origin and version labels', () => {
 
   /** Mounts the page as user u-1, so a version by u-1 shows as "You". */
   async function mountAs(path = `/projects/p-1/artifacts/${ID}`): Promise<ScionPageArtifactDetail> {
+    window.localStorage.setItem('scion:artifact-review-view', 'source');
     window.__SCION_FEATURES__ = {
       'hub.artifacts_open_review_check': false,
       'hub.artifacts_review_drafts': false,
-      'web.artifact_review_editor': false,
       'web.artifact_manage_access': false,
     };
     const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;

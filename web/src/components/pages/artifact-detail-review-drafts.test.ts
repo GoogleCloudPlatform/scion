@@ -34,7 +34,6 @@ import type { ScionPageArtifactDetail } from './artifact-detail.js';
 import type { ArtifactResponse, ReviewDraft } from '../../client/artifacts.js';
 import { ACCOUNT_TEARDOWN_EVENT } from '../../utils/auth.js';
 import {
-  ARTIFACT_REVIEW_EDITOR_FLAG,
   ARTIFACTS_REVIEW_DRAFTS_FLAG,
   resetServerFlagStateForTests,
 } from '../../utils/feature-flags.js';
@@ -298,11 +297,11 @@ async function mountPage(): Promise<ScionPageArtifactDetail> {
 describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    window.localStorage.setItem('scion:artifact-review-view', 'source');
     window.sessionStorage.clear();
     resetServerFlagStateForTests();
     window.__SCION_FEATURES__ = {
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
-      [ARTIFACT_REVIEW_EDITOR_FLAG]: false,
     };
   });
 
@@ -316,7 +315,6 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
   it('makes no draft requests and keeps the legacy footer when the experiment is off (A6)', async () => {
     window.__SCION_FEATURES__ = {
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: false,
-      [ARTIFACT_REVIEW_EDITOR_FLAG]: false,
     };
     const state: DraftServerState = { draft: null, currentSeq: 1, requests: [] };
     mockHub(state);
@@ -340,7 +338,7 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
     findButton(el, '.header-actions sl-button', 'Review')!.click();
     await settle(el);
 
-    const status = el.shadowRoot!.querySelector('.review-toolbar .draft-status');
+    const status = el.shadowRoot!.querySelector('.g-toolbar .draft-status');
     expect(status?.getAttribute('aria-live')).toBe('polite');
     expect(status?.textContent?.trim()).toBe('');
 
@@ -643,6 +641,7 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
   });
 
   it('drops the buffer and cancels draft activity on sign-out (ACCOUNT_TEARDOWN_EVENT) and writes nothing to browser storage (C8)', async () => {
+    window.localStorage.clear();
     const lsSpy = vi.spyOn(Storage.prototype, 'setItem');
     const idbOpen = vi.fn();
     const cachesOpen = vi.fn();
@@ -665,8 +664,14 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
       findButton(el, '.header-actions sl-button', 'Review')!.click();
       await settle(el);
 
-      el.shadowRoot!.querySelector('scion-code-editor.review-editor')!.dispatchEvent(
-        new CustomEvent('content-changed', { detail: { content: MARKED_TEXT } })
+      const editor = el.shadowRoot!.querySelector<FakeReviewEditor>('scion-review-editor')!;
+      editor.content = MARKED_TEXT;
+      editor.dispatchEvent(
+        new CustomEvent('review-change', {
+          detail: { text: MARKED_TEXT, blur: false },
+          bubbles: true,
+          composed: true,
+        })
       );
       await el.updateComplete;
       findButton(el, '.edit-footer sl-button', 'Save Draft')!.click();
@@ -676,7 +681,7 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
       window.dispatchEvent(new CustomEvent(ACCOUNT_TEARDOWN_EVENT));
       await el.updateComplete;
 
-      expect(el.shadowRoot!.querySelector('scion-code-editor.review-editor')).toBeNull();
+      expect(el.shadowRoot!.querySelector('scion-review-editor')).toBeNull();
       const unload = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
       window.dispatchEvent(unload);
       expect(unload.defaultPrevented).toBe(false);
@@ -783,8 +788,8 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
   });
 
   it('renders the polite draft status line in the graphical .g-toolbar layout too', async () => {
+    window.localStorage.removeItem('scion:artifact-review-view');
     window.__SCION_FEATURES__ = {
-      [ARTIFACT_REVIEW_EDITOR_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
     const state: DraftServerState = {
@@ -818,11 +823,11 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
 describe('ScionPageArtifactDetail review drafts (Phase 3)', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    window.localStorage.setItem('scion:artifact-review-view', 'source');
     window.sessionStorage.clear();
     resetServerFlagStateForTests();
     window.__SCION_FEATURES__ = {
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
-      [ARTIFACT_REVIEW_EDITOR_FLAG]: false,
     };
   });
 
@@ -944,8 +949,8 @@ describe('ScionPageArtifactDetail review drafts (Phase 3)', () => {
   });
 
   it('resumes byte-exact from the History chip menu with no replace prompt and passes baseContent in graphical view', async () => {
+    window.localStorage.removeItem('scion:artifact-review-view');
     window.__SCION_FEATURES__ = {
-      [ARTIFACT_REVIEW_EDITOR_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
     const state: DraftServerState = {
@@ -995,8 +1000,8 @@ describe('ScionPageArtifactDetail review drafts (Phase 3)', () => {
   });
 
   it('clears baseContent on 409 conflict load when loaded.base differs from the viewed version and keeps it when base matches', async () => {
+    window.localStorage.removeItem('scion:artifact-review-view');
     window.__SCION_FEATURES__ = {
-      [ARTIFACT_REVIEW_EDITOR_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
     const state: DraftServerState = {

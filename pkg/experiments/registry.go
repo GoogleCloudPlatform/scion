@@ -532,12 +532,6 @@ const TemplateConfigValidation = "hub.template_config_validation"
 // made from the agent-create path.
 const TemplateDriftWarning = "hub.template_drift_warning"
 
-// ArtifactReviewEditor gates the graphical review editor for Markdown
-// artifacts (ptone/scion#5913). It is web-only: every save goes through the
-// unchanged review publish, and the hub's review checks are the same
-// whether or not it is on.
-const ArtifactReviewEditor = "web.artifact_review_editor"
-
 // ArtifactManageAccess gates the Manage access button and dialog on the
 // artifact page (ptone/scion#7107). It is web-only: the dialog calls the
 // existing grant, link and expiry routes, which decide every change the
@@ -1456,17 +1450,6 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-02-27",
 	},
 	{
-		Name:        ArtifactReviewEditor,
-		Title:       "Graphical review editor",
-		Description: "Opens a Markdown artifact review in a graphical editor that shows marks inline, records typing, deleting and replacing as suggestions, and has a Graphical and Source toggle. Needs the page script policy (ptone/scion#5912). Web only; the hub saves and checks reviews the same way whether or not it is on.",
-		Default:     true,
-		Layers:      []Layer{LayerWeb},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#5913",
-		Owner:       "artifacts",
-		ReviewBy:    "2027-01-21",
-	},
-	{
 		Name:        ArtifactManageAccess,
 		Title:       "Manage access dialog",
 		Description: "Replaces Share, Grant review access and Retention… on the artifact page with one Manage access button and dialog for review access, link sharing and retention. Web only; the hub decides every change the same way whether or not it is on.",
@@ -2113,6 +2096,8 @@ var compiledRetired = []string{
 	"hub.artifact_sponsor_review_grant",
 	// Graduated: flat Runtime Brokers are always on (ptone/scion#11760).
 	"hub.flat_runtime_brokers",
+	// Graduated: graphical artifact review editor is always on (ptone/scion#5920).
+	"web.artifact_review_editor",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way

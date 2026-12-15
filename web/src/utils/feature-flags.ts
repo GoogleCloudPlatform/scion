@@ -66,7 +66,6 @@ const DEFAULT_ON_FLAGS = new Set([
   'lifecycle.never_suspend',
   'web.agent_edit',
   'web.artifact_manage_access',
-  'web.artifact_review_editor',
   'web.decisions',
   'web.inbox_dashboard',
   'web.native_chat',
@@ -331,15 +330,6 @@ export const ARTIFACTS_REVIEW_REQUESTS_FLAG = 'hub.artifacts_review_requests';
  * routes, which the hub decides. Default ON.
  */
 export const ARTIFACT_MANAGE_ACCESS_FLAG = 'web.artifact_manage_access';
-
-/**
- * Graphical review editor (ptone/scion#5913): a Markdown artifact review
- * opens in a graphical editor with marks inline, where typing is recorded
- * as suggestions, with a Graphical and Source toggle. Presentation only:
- * every save goes through the unchanged review publish, which the hub
- * checks. Default ON.
- */
-export const ARTIFACT_REVIEW_EDITOR_FLAG = 'web.artifact_review_editor';
 
 /**
  * Feature flag for attachments stored via the artifact backend, including

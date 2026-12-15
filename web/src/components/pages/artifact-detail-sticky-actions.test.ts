@@ -28,7 +28,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type { ArtifactResponse, ReviewDraft } from '../../client/artifacts.js';
 import {
-  ARTIFACT_REVIEW_EDITOR_FLAG,
   ARTIFACTS_REVIEW_DRAFTS_FLAG,
   resetServerFlagStateForTests,
 } from '../../utils/feature-flags.js';
@@ -244,7 +243,6 @@ function findButton(
 
 async function mountAndStartReview(draftsEnabled: boolean): Promise<ScionPageArtifactDetail> {
   window.__SCION_FEATURES__ = {
-    [ARTIFACT_REVIEW_EDITOR_FLAG]: true,
     [ARTIFACTS_REVIEW_DRAFTS_FLAG]: draftsEnabled,
   };
   const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;

@@ -15,9 +15,8 @@
  */
 
 /**
- * The artifact page with the graphical review editor experiment
- * (web.artifact_review_editor) off and on. The editor itself is replaced
- * by a stand-in element: these tests cover the page's wiring, not the
+ * The artifact page's graphical review editor wiring. The editor itself is
+ * replaced by a stand-in element: these tests cover the page's wiring, not the
  * editor (see components/artifact-review).
  */
 
@@ -199,11 +198,10 @@ async function settle(el: ScionPageArtifactDetail, n = 20): Promise<void> {
   }
 }
 
-async function mount(editorFlag: boolean): Promise<ScionPageArtifactDetail> {
+async function mount(): Promise<ScionPageArtifactDetail> {
   window.__SCION_FEATURES__ = {
     'hub.artifacts_open_review_check': false,
     'hub.artifacts_review_drafts': false,
-    'web.artifact_review_editor': editorFlag,
   };
   const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
   el.pageData = { path: `/projects/p-1/artifacts/${ID}` } as ScionPageArtifactDetail['pageData'];
@@ -271,23 +269,9 @@ describe('artifact page: graphical review editor experiment', () => {
     resetPrincipalNames();
   });
 
-  it('with the experiment off, Review is the side-by-side page and the editor never loads', async () => {
+  it('reading keeps the isolated preview frame', async () => {
     mockFetch();
-    const el = await mount(false);
-    await startReview(el);
-    expect($(el, '.review-panes scion-artifact-markdown-frame')).not.toBeNull();
-    expect($(el, '.review-panes scion-code-editor.review-editor')).not.toBeNull();
-    expect($(el, 'scion-review-editor')).toBeNull();
-    expect($(el, '.g-toolbar')).toBeNull();
-    expect($(el, '.g-sticky')).toBeNull();
-    expect($(el, 'sl-badge.reviewing')).toBeNull();
-    expect(loader.load).not.toHaveBeenCalled();
-    expect(loader.preload).not.toHaveBeenCalled();
-  });
-
-  it('with the experiment on, reading keeps the isolated preview frame', async () => {
-    mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     expect($(el, 'scion-artifact-markdown-frame')).not.toBeNull();
     expect($(el, 'scion-review-editor')).toBeNull();
     // The editor chunk is fetched ahead of time, but nothing renders it.
@@ -297,7 +281,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('opens Review in the graphical view: one wide editor, no side preview', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     expect(loader.load).toHaveBeenCalledTimes(1);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
@@ -321,7 +305,7 @@ describe('artifact page: graphical review editor experiment', () => {
     mockFetch();
     let release: () => void = () => {};
     loader.load.mockImplementation(() => new Promise<void>((r) => (release = r)));
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     expect($(el, '.g-work .skeleton')).not.toBeNull();
     expect($(el, 'scion-review-editor')).toBeNull();
@@ -335,7 +319,7 @@ describe('artifact page: graphical review editor experiment', () => {
     mockFetch();
     loader.load.mockImplementation(() => Promise.reject(new Error('chunk gone')));
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     spy.mockRestore();
     expect($(el, 'scion-review-editor')).toBeNull();
@@ -348,7 +332,7 @@ describe('artifact page: graphical review editor experiment', () => {
     const large = 'é'.repeat(LARGE_REVIEW_BYTES / 2) + 'a';
     expect(new TextEncoder().encode(large).length).toBe(LARGE_REVIEW_BYTES + 1);
     mockFetch(large);
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     expect(loader.load).not.toHaveBeenCalled();
     expect($(el, 'scion-review-editor')).toBeNull();
@@ -382,7 +366,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('a document too large for the graphical view cannot switch to it', async () => {
     const huge = 'a'.repeat(MAX_GRAPHICAL_BYTES) + '\n';
     mockFetch(huge);
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     expect(loader.load).not.toHaveBeenCalled();
     expect($(el, '.g-work scion-code-editor.review-editor')).not.toBeNull();
@@ -402,7 +386,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('counts top-level blocks too: over the soft limit opens the source view', async () => {
     mockFetch('p\n\n'.repeat(LARGE_REVIEW_BLOCKS + 1));
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     expect(loader.load).not.toHaveBeenCalled();
     expect($(el, '.hint-strip')!.textContent).toContain('This document is large');
@@ -412,7 +396,7 @@ describe('artifact page: graphical review editor experiment', () => {
     const edge = 'a'.repeat(LARGE_REVIEW_BYTES - 1) + '\n';
     expect(new TextEncoder().encode(edge).length).toBe(LARGE_REVIEW_BYTES);
     mockFetch(edge);
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     expect(loader.load).toHaveBeenCalledTimes(1);
     expect($<FakeReviewEditor>(el, 'scion-review-editor')!.content).toBe(edge);
@@ -422,7 +406,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('a large document opens in the source view without the notice when the reviewer chose it', async () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     mockFetch('a'.repeat(LARGE_REVIEW_BYTES + 1));
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     expect($(el, '.g-work scion-code-editor.review-editor')).not.toBeNull();
     expect($(el, '.hint-strip')).toBeNull();
@@ -441,7 +425,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('text that grows past the soft limit in the Source view asks before the graphical view opens', async () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     expect($(el, '.g-work scion-code-editor.review-editor')).not.toBeNull();
     const large = TEXT + '{++' + 'x'.repeat(LARGE_REVIEW_BYTES) + '++}';
@@ -462,7 +446,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('text that grows past the ceiling in the Source view cannot open the graphical view', async () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     expect($(el, 'sl-radio-button[value="graphical"]')!.hasAttribute('disabled')).toBe(false);
     await typeSource(el, TEXT + '{++' + 'x'.repeat(MAX_GRAPHICAL_BYTES) + '++}');
@@ -479,7 +463,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('the toggle follows the text as it is edited in the Source view', async () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const graphical = (): HTMLElement => $(el, 'sl-radio-button[value="graphical"]')!;
     expect(graphical().hasAttribute('disabled')).toBe(false);
@@ -498,7 +482,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('a confirmation answered after the review was left and started again does nothing', async () => {
     mockFetch('é'.repeat(LARGE_REVIEW_BYTES / 2) + 'a');
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     confirm.defer = true;
     await chooseView(el, 'graphical');
@@ -527,7 +511,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('two quick choices of the graphical view ask once', async () => {
     mockFetch('é'.repeat(LARGE_REVIEW_BYTES / 2) + 'a');
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     blocks.defer = true;
     await chooseView(el, 'graphical');
@@ -543,7 +527,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('text edited while it is sized is sized again', async () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     blocks.defer = true;
     await chooseView(el, 'graphical');
@@ -559,7 +543,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('over the block ceiling with few bytes, the graphical view does not open when chosen', async () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const many = overBlockCeiling();
     expect(new TextEncoder().encode(many).length).toBeLessThan(LARGE_REVIEW_BYTES);
@@ -581,7 +565,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('text changed while the confirmation is open is sized again before anything opens', async () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     await typeSource(el, TEXT + '{++' + 'x'.repeat(LARGE_REVIEW_BYTES) + '++}');
     confirm.defer = true;
@@ -635,7 +619,7 @@ describe('artifact page: graphical review editor experiment', () => {
         );
       },
     });
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     await typeSource(el, 'We {++really ++}ship in Q3.\n');
     blocks.defer = true;
@@ -685,7 +669,7 @@ describe('artifact page: graphical review editor experiment', () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     blocks.defer = true;
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     expect(graphicalButton(el).hasAttribute('disabled')).toBe(true);
     expect(toggleTip(el)).toBe('Checking the document size...');
@@ -703,7 +687,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('a choice still pending does not hold back the next review', async () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     blocks.defer = true;
     await chooseView(el, 'graphical');
@@ -722,7 +706,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('a too-large size from the block count stays until the blocks are counted again', async () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const many = overBlockCeiling();
     await typeSource(el, many);
@@ -762,7 +746,7 @@ describe('artifact page: graphical review editor experiment', () => {
         hold = true;
       }),
     });
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     await typeSource(el, 'We {++really ++}ship in Q3.\n');
     byText(el, '.edit-footer sl-button', 'Save review')!.click();
@@ -806,7 +790,7 @@ describe('artifact page: graphical review editor experiment', () => {
         hold = true;
       }),
     });
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     await typeSource(el, 'We {++really ++}ship in Q3.\n');
     blocks.defer = true;
@@ -831,7 +815,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('still large after an edit while the confirmation is open, it asks again', async () => {
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const large = TEXT + '{++' + 'x'.repeat(LARGE_REVIEW_BYTES) + '++}';
     await typeSource(el, large);
@@ -875,7 +859,7 @@ describe('artifact page: graphical review editor experiment', () => {
         );
       },
     });
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.next = 'We {++really ++}ship in Q3.\n';
@@ -902,7 +886,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('toggles to the source view with the editor text, and remembers the choice', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.next = 'We {++really ++}ship in Q3.\n';
@@ -930,7 +914,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('shows refusal hints with Open Source view, and takes edits from review-change', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.dispatchEvent(
@@ -969,7 +953,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('keeps the hint on a review-change sent by focus leaving the editor, and takes its text (ptone/scion#6952)', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.dispatchEvent(
@@ -1000,7 +984,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('keeps one live region mounted, and the earlier-review hint has no Source pointer', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const region = $(el, '.hint-region')!;
     expect(region.getAttribute('role')).toBe('status');
@@ -1021,7 +1005,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('pins the review tools and the hint strip in one sticky block, with one toolbar', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const sticky = $(el, '.g-sticky')!;
     expect(sticky).not.toBeNull();
@@ -1067,7 +1051,7 @@ describe('artifact page: graphical review editor experiment', () => {
       }
     );
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const sticky = $(el, '.g-sticky')!;
     const watching = observers.filter((o) => o.live && o.targets.includes(sticky));
@@ -1088,7 +1072,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('shows the moved-comment hint with Open Source view', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.dispatchEvent(
@@ -1103,7 +1087,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('passes baseContent across Source -> graphical round-trips with no read-only hint', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     expect(editor.baseContent).toBe(TEXT);
@@ -1119,7 +1103,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('shows the unmarked-source fallback hint with Open Source view', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.dispatchEvent(
@@ -1140,7 +1124,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('Ctrl+Alt+M comments in the source view', async () => {
     mockFetch();
     window.localStorage.setItem('scion:artifact-review-view', 'source');
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const apply = vi.spyOn(el as unknown as { applyTool: (t: string) => void }, 'applyTool');
     $(el, '.graphical-review')!.dispatchEvent(
@@ -1149,33 +1133,9 @@ describe('artifact page: graphical review editor experiment', () => {
     expect(apply).toHaveBeenCalledWith('comment');
   });
 
-  it('keeps the graphical review, and Save takes its text, if the experiment turns off mid-review', async () => {
-    mockFetch();
-    const el = await mount(true);
-    await startReview(el);
-    const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
-    editor.next = 'We {++really ++}ship in Q3.\n';
-    window.__SCION_FEATURES__ = {
-      'hub.artifacts_open_review_check': false,
-      'hub.artifacts_review_drafts': false,
-      'web.artifact_review_editor': false,
-    };
-    el.requestUpdate();
-    await settle(el);
-    // The layout of the review that is open does not change.
-    expect($(el, 'scion-review-editor')).toBe(editor);
-    expect($(el, 'sl-badge.reviewing')).not.toBeNull();
-    await (el as unknown as { saveReview(): Promise<void> }).saveReview();
-    await settle(el);
-    expect((el as unknown as { reviewText: string }).reviewText).toBe(
-      'We {++really ++}ship in Q3.\n'
-    );
-    expect(writes.length).toBeGreaterThan(0);
-  });
-
   it('stops Save and the switch to Source when the editor cannot write its text', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.dispatchEvent(
@@ -1201,7 +1161,7 @@ describe('artifact page: graphical review editor experiment', () => {
 
   it('asks to finish typing when Save comes while an input method composition runs', async () => {
     mockFetch();
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.unwritable = true;
@@ -1215,7 +1175,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('shows 1-of-N jump controls, per-flag revert, and revert-all while preserving marks (#7506)', async () => {
     const base = 'Line one.\nLine two.\nLine three.\n';
     mockFetch(base);
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
 
@@ -1300,7 +1260,7 @@ describe('artifact page: graphical review editor experiment', () => {
       },
     });
 
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     const reviewed = 'We {++really ++}ship in Q3.{>>important note<<}\n';
@@ -1328,7 +1288,7 @@ describe('artifact page: graphical review editor experiment', () => {
   it('recomputes revert offsets when graphical flush() returns unflushed marks before an out-of-mark edit (#7506)', async () => {
     const base = 'Line one.\nLine two.\nLine three.\n';
     mockFetch(base);
-    const el = await mount(true);
+    const el = await mount();
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
 

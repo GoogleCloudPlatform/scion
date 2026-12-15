@@ -214,9 +214,7 @@ function dismissWakeDialog(
 }
 
 async function mountAndEnterReview(): Promise<ScionPageArtifactDetail> {
-  window.__SCION_FEATURES__ = {
-    'web.artifact_review_editor': false,
-  };
+  localStorage.setItem('scion:artifact-review-view', 'source');
   const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
   el.pageData = {
     path: `/projects/${PROJECT_ID}/artifacts/${ARTIFACT_ID}`,
