@@ -8,7 +8,6 @@
     "status": "completed",
     "conclusion": "failure",
     "url": "https://api.github.com/repos/octo-org/octo-repo/check-suites/22001101",
-    "html_url": "https://github.com/octo-org/octo-repo/commit/99887766554433221100ffeeddccbbaa99887766/checks",
     "before": "00112233445566778899aabbccddeeff00112233",
     "after": "99887766554433221100ffeeddccbbaa99887766",
     "pull_requests": [],
