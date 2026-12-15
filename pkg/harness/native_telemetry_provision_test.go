@@ -23,7 +23,7 @@ func TestNativeTelemetryProvisionedChildEnv(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 unavailable")
 	}
-	for _, harnessName := range []string{"claude", "claude-gcp", "gemini-cli", "gemini-cli-gcp", "codex"} {
+	for _, harnessName := range []string{"claude", "claude-gcp", "gemini-cli", "gemini-cli-gcp", "codex", "antigravity"} {
 		for _, enabled := range []bool{true, false} {
 			bundleHarnessName := harnessName
 			switch harnessName {
@@ -63,20 +63,29 @@ func TestNativeTelemetryProvisionedChildEnv(t *testing.T) {
 					}
 					telemetry["cloud"] = map[string]any{"provider": provider}
 				}
-				input, _ := json.Marshal(map[string]any{"telemetry": telemetry, "env": map[string]string{"SCION_OTEL_GRPC_PORT": "14317"}})
+				portEnv := map[string]string{"SCION_OTEL_GRPC_PORT": "14317"}
+				if bundleHarnessName == "antigravity" {
+					portEnv = map[string]string{"SCION_OTEL_HTTP_PORT": "14318"}
+				}
+				input, _ := json.Marshal(map[string]any{"telemetry": telemetry, "env": portEnv})
 				if err := os.WriteFile(filepath.Join(bundle, "inputs", "telemetry.json"), input, 0644); err != nil {
+					t.Fatal(err)
+				}
+				ws := filepath.Join(home, "workspace")
+				if err := os.MkdirAll(ws, 0755); err != nil {
 					t.Fatal(err)
 				}
 				manifest, _ := json.Marshal(map[string]any{
 					"harness_bundle_dir": bundle,
 					"harness_config":     map[string]any{"no_auth": map[string]string{"behavior": "allow"}},
+					"agent_workspace":    ws,
 				})
 				manifestPath := filepath.Join(bundle, "manifest.json")
 				if err := os.WriteFile(manifestPath, manifest, 0644); err != nil {
 					t.Fatal(err)
 				}
 				cmd := exec.Command(python, filepath.Join(bundle, "provision.py"), "--manifest", manifestPath)
-				cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "PYTHONDONTWRITEBYTECODE=1"}
+				cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "PYTHONDONTWRITEBYTECODE=1", "SCION_WORKSPACE_PATH=" + ws}
 				if output, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("provision: %v: %s", err, output)
 				}
@@ -143,8 +152,22 @@ func TestNativeTelemetryProvisionedChildEnv(t *testing.T) {
 						t.Fatalf("secret metric exporter started child: code=%d err=%v", code, err)
 					}
 				}
+				if harnessName == "antigravity" && enabled {
+					for _, want := range []string{
+						"ANTIGRAVITY_OTEL_ENABLED=true\n",
+						"ANTIGRAVITY_OTEL_LOGS_EXPORTER=otlp\n",
+						"ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:14318\n",
+						"ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\n",
+						"ANTIGRAVITY_OTEL_EXPORTER_OTLP_COMPRESSION=none\n",
+						"SCION_USAGE_SOURCE=native\n",
+					} {
+						if !strings.Contains(string(child), want) {
+							t.Fatalf("antigravity child missing %q", want)
+						}
+					}
+				}
 				for key, value := range overlay {
-					if key == "CODEX_HOME" || strings.HasPrefix(key, "OTEL_") || strings.HasPrefix(key, "GEMINI_TELEMETRY_") || key == "CLAUDE_CODE_ENABLE_TELEMETRY" {
+					if key == "CODEX_HOME" || strings.HasPrefix(key, "OTEL_") || strings.HasPrefix(key, "GEMINI_TELEMETRY_") || strings.HasPrefix(key, "ANTIGRAVITY_OTEL_") || key == "CLAUDE_CODE_ENABLE_TELEMETRY" {
 						if !strings.Contains(string(child), key+"="+value+"\n") {
 							t.Fatalf("child missing generated %s", key)
 						}

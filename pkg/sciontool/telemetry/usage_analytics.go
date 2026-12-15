@@ -973,9 +973,46 @@ func grokBuildObservation(eventName string, attrs []*commonpb.KeyValue) UsageObs
 	return obs
 }
 
+// antigravityObservation: gen_ai.usage.input_tokens is already exclusive of
+// cache_read (reported), and gen_ai.usage.output_tokens is already inclusive
+// of antigravity.usage.thinking_output_tokens (reasoning overlaps output).
+func antigravityObservation(record *logspb.LogRecord, attrs []*commonpb.KeyValue) UsageObservation {
+	if isAntigravityError(record) {
+		obs := errorObservation("antigravity.gen_ai.usage")
+		obs.SessionID = logAttrString(attrs, "gen_ai.conversation.id")
+		return obs
+	}
+	keys := []string{
+		"gen_ai.usage.input_tokens",
+		"gen_ai.usage.output_tokens",
+		"gen_ai.usage.cache_read.input_tokens",
+		"gen_ai.usage.cache_creation.input_tokens",
+		"antigravity.usage.thinking_output_tokens",
+	}
+	fields := make([]tokenField, len(keys))
+	for i, k := range keys {
+		fields[i] = readTokenField(attrs, k)
+	}
+	return UsageObservation{
+		SourceKind:              "antigravity.gen_ai.usage",
+		SessionID:               logAttrString(attrs, "gen_ai.conversation.id"),
+		Status:                  telemetrycontract.StatusSuccess,
+		Calls:                   1,
+		Input:                   fields[0].ptr(),
+		Output:                  fields[1].ptr(),
+		CacheRead:               fields[2].ptr(),
+		CacheWrite:              fields[3].ptr(),
+		Reasoning:               fields[4].ptr(),
+		ReasoningOverlapsOutput: true,
+		InputDerivation:         telemetrycontract.InputDerivationReported,
+		TokenStatus:             tokenStatusOf(fields...),
+		MalformedFields:         malformedNames(keys, fields),
+	}
+}
+
 // harnessVersionFromAttrs reads the harness version a native source
 // reports: codex's app.version attribute, else the resource's
-// service.version (Claude Code, Grok Build).
+// service.version (Claude Code, Grok Build, Antigravity).
 func harnessVersionFromAttrs(recordAttrs, resourceAttrs []*commonpb.KeyValue) string {
 	if v := logAttrString(recordAttrs, "app.version"); v != "" {
 		return v
@@ -1005,6 +1042,8 @@ func logObservation(harness, scopeName, eventName string, record *logspb.LogReco
 		obs = geminiObservation(eventName, attrs)
 	case "grok-build":
 		obs = grokBuildObservation(eventName, attrs)
+	case "antigravity":
+		obs = antigravityObservation(record, attrs)
 	default:
 		obs = UsageObservation{SourceKind: harness + "." + eventName, Status: inc.Status, Calls: inc.Calls, TokenStatus: telemetrycontract.TokenStatusNotReported}
 	}

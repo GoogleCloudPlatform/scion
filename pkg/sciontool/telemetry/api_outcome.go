@@ -58,8 +58,9 @@ var apiOutcomeStatusAttrs = []string{"status_code", "http.response.status_code",
 
 // apiOutcomeMessageAttrs are the attributes a failure's text is read from,
 // in order: codex and gemini_cli set error.message, claude_code error,
-// grok-build error_category.
-var apiOutcomeMessageAttrs = []string{"error.message", "error", "error_category"}
+// grok-build error_category, and antigravity antigravity.retry_reason /
+// error.type.
+var apiOutcomeMessageAttrs = []string{"error.message", "error", "error_category", "antigravity.retry_reason", "error.type"}
 
 // apiOutcomeRetryAfterAttrs are the attributes a retry-after hint is read
 // from, in order.

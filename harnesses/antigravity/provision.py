@@ -256,23 +256,87 @@ def _has_disk_oauth_token(ctx: scion_harness.ProvisionContext) -> bool:
     return os.path.isfile(path)
 
 
-def _select_usage_source() -> str:
-    """Select the Track 1 live usage source for Antigravity.
+# ---------------------------------------------------------------------------
+# Telemetry – native OTel export
+# ---------------------------------------------------------------------------
+#
+# Antigravity's native OTel export (agy >= 1.5.31) always targets sciontool's
+# local OTLP/HTTP receiver (port 4318, http/protobuf, uncompressed).
+# ANTIGRAVITY_OTEL_ENABLED=true is required to activate export, and
+# ANTIGRAVITY_OTEL_* takes precedence over standard OTEL_* env vars.
+# Setting ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf and
+# ANTIGRAVITY_OTEL_EXPORTER_OTLP_COMPRESSION=none explicitly guards against
+# inherited OTEL_* settings that sciontool's receiver rejects.
+# In metering/loopback-only mode, ANTIGRAVITY_OTEL_TRACES_EXPORTER=none avoids
+# ~30 language-server startup spans per CLI invocation while keeping
+# antigravity.gen_ai.usage log export active.
 
-    Prefers ``sqlite_native`` (PostInvocation owns calls; the in-process
-    sciontool SQLite tailer emits canonical tokens) when the container's
-    sciontool advertises ``sqlite_native`` in ``SCION_USAGE_SOURCES_SUPPORTED``.
-    Falls back to ``hooks`` (calls-only) for older sciontool binaries that do
-    not recognize ``sqlite_native`` so call metering keeps working unchanged.
+_DEFAULT_OTEL_HTTP_PORT = "4318"
+_DEFAULT_OTEL_PROTOCOL = "http/protobuf"
+
+
+def _resolve_otel_endpoint(env: dict[str, str] | None) -> str:
+    """Resolve the OTLP/HTTP endpoint Antigravity's native exporter targets.
+
+    Always the local sciontool receiver, unless SCION_ANTIGRAVITY_OTEL_ENDPOINT
+    is set (local-debugging escape hatch only; bypasses sciontool's redaction
+    and identity stamping). The generic SCION_OTEL_ENDPOINT and
+    telemetry.cloud.endpoint are deliberately not honored here.
     """
-    supported = {
-        item.strip()
-        for item in os.environ.get("SCION_USAGE_SOURCES_SUPPORTED", "").split(",")
-        if item.strip()
+    env = env or {}
+    override = (
+        env.get("SCION_ANTIGRAVITY_OTEL_ENDPOINT")
+        or os.environ.get("SCION_ANTIGRAVITY_OTEL_ENDPOINT")
+        or ""
+    ).strip()
+    if override:
+        return override
+    port = str(
+        env.get("SCION_OTEL_HTTP_PORT")
+        or os.environ.get("SCION_OTEL_HTTP_PORT")
+        or _DEFAULT_OTEL_HTTP_PORT
+    )
+    if not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise scion_harness.ProvisionError("invalid local telemetry HTTP port")
+    return f"http://127.0.0.1:{port}"
+
+
+def _resolve_otel_protocol(env: dict[str, str] | None) -> str:
+    """Resolve the OTLP protocol (http/protobuf unless debug-overridden)."""
+    env = env or {}
+    override = (
+        env.get("SCION_ANTIGRAVITY_OTEL_PROTOCOL")
+        or os.environ.get("SCION_ANTIGRAVITY_OTEL_PROTOCOL")
+        or ""
+    ).strip()
+    if override:
+        return override
+    return _DEFAULT_OTEL_PROTOCOL
+
+
+def _build_telemetry_env(
+    env: dict[str, str] | None,
+    *,
+    loopback_only: bool = False,
+) -> dict[str, str]:
+    """Build env vars that direct Antigravity's native OTel emitter to sciontool."""
+    endpoint = _resolve_otel_endpoint(env)
+    protocol = _resolve_otel_protocol(env)
+    traces_exporter = "none" if loopback_only else "otlp"
+    otel_env = {
+        "ANTIGRAVITY_OTEL_ENABLED": "true",
+        "ANTIGRAVITY_OTEL_LOGS_EXPORTER": "otlp",
+        "ANTIGRAVITY_OTEL_TRACES_EXPORTER": traces_exporter,
+        "ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT": endpoint,
+        "ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL": protocol,
+        "ANTIGRAVITY_OTEL_EXPORTER_OTLP_COMPRESSION": "none",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint,
+        "OTEL_EXPORTER_OTLP_PROTOCOL": protocol,
+        "OTEL_EXPORTER_OTLP_COMPRESSION": "none",
+        "OTEL_LOGS_EXPORTER": "otlp",
+        "OTEL_TRACES_EXPORTER": traces_exporter,
     }
-    if "sqlite_native" in supported:
-        return "sqlite_native"
-    return "hooks"
+    return otel_env
 
 
 def _resolve_location(ctx: scion_harness.ProvisionContext) -> str:
@@ -325,13 +389,26 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
 
     has_token = False
     is_adc = False
-    # Antigravity has no native OTel integration (config.yaml's
-    # capabilities.telemetry.native_emitter is "no"). Prefer sqlite_native
-    # (PostInvocation hooks own calls; sciontool's read-only SQLite tailer
-    # emits canonical tokens with drift fallback to calls_only) when the
-    # container's sciontool advertises sqlite_native support, and fall back
-    # to hooks (calls-only) on older sciontool binaries.
-    env_overlay: dict[str, str] = {"SCION_USAGE_SOURCE": _select_usage_source()}
+    env_overlay: dict[str, str] = {}
+
+    # --- Telemetry: inject native OTel env vars when enabled ----------------
+    tel = scion_harness.resolve_native_telemetry(ctx)
+    tel_source_env = tel.source_env or None
+
+    if tel.enabled:
+        otel_env = _build_telemetry_env(tel_source_env, loopback_only=tel.loopback_only)
+        env_overlay.update(otel_env)
+        ctx.info(f"telemetry: injected {len(otel_env)} OTel env var(s)")
+    # SCION_NATIVE_TELEMETRY_POLICY lets the env guard (hooks/envoverlay.go)
+    # protect the ANTIGRAVITY_OTEL_* and OTEL_* vars above from being
+    # overridden at runtime.
+    env_overlay["SCION_NATIVE_TELEMETRY_POLICY"] = tel.policy
+    if tel.enabled:
+        # Antigravity's usage (gen_ai.api.calls / scion.usage.tokens) is
+        # derived by sciontool's receiver from native antigravity.gen_ai.usage
+        # OTLP log events (agy >= 1.5.31).
+        env_overlay["SCION_USAGE_SOURCE"] = "native"
+    # --- end telemetry ----------------------------------------------------
 
     if method == "vertex-ai":
         # vertex-ai is now the ADC path: validate version and wire ADC environment.

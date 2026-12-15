@@ -34,7 +34,7 @@
       "container_harness": "antigravity",
       "stale_harness": "",
       "fixture": "claude",
-      "want_usage": "unknown",
+      "want_usage": "unmatched",
       "stale_usage": "unknown"
     },
     {

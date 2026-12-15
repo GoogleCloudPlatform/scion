@@ -321,12 +321,14 @@ func TestValidateNativeTelemetryEnv(t *testing.T) {
 		{"copilot alias", []string{"COPILOT_OTEL_EXPORTER_TYPE=file"}, nil, true},
 		{"grok telemetry alias", []string{"GROK_TELEMETRY_ENABLED=false"}, nil, true},
 		{"grok external otel alias", []string{"GROK_EXTERNAL_OTEL=false"}, nil, true},
+		{"antigravity otel alias", []string{"ANTIGRAVITY_OTEL_ENABLED=false"}, nil, true},
 		{"claude disabled", []string{"CLAUDE_CODE_ENABLE_TELEMETRY=0"}, nil, true},
 		{"codex redirect", []string{"CODEX_HOME=/tmp/other"}, nil, true},
 		{"secret override", nil, map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://external.invalid"}, true},
 		{"secret alias", nil, map[string]string{"GEMINI_TELEMETRY_TARGET": "gcp"}, true},
 		{"secret copilot alias", nil, map[string]string{"COPILOT_OTEL_ENABLED": "false"}, true},
 		{"secret grok alias", nil, map[string]string{"GROK_TELEMETRY_ENABLED": "false"}, true},
+		{"secret antigravity alias", nil, map[string]string{"ANTIGRAVITY_OTEL_ENABLED": "false"}, true},
 		{"marker", []string{NativeTelemetryPolicyKey + "=disabled"}, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -354,6 +356,9 @@ func TestValidateNativeTelemetryEnv(t *testing.T) {
 	}
 	if err := ValidateNativeTelemetryEnv("disabled", []string{"GROK_EXTERNAL_OTEL=true"}, nil, nil); err == nil {
 		t.Fatal("disabled policy accepted inherited GROK_EXTERNAL_OTEL")
+	}
+	if err := ValidateNativeTelemetryEnv("disabled", []string{"ANTIGRAVITY_OTEL_ENABLED=true"}, nil, nil); err == nil {
+		t.Fatal("disabled policy accepted inherited ANTIGRAVITY_OTEL_ENABLED")
 	}
 }
 

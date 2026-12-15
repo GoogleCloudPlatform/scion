@@ -140,6 +140,22 @@ func TestAPIOutcomeFromRecord(t *testing.T) {
 	if o.Status != 429 || o.RetryAfter != "45000ms" {
 		t.Errorf("429 retry_after_ms record = %+v", o)
 	}
+
+	// Antigravity error records carry antigravity.retry_reason and error.type
+	// rather than error.message; antigravity.retry_reason wins when both are set.
+	o = apiOutcomeFromRecord(&logspb.LogRecord{Attributes: []*commonpb.KeyValue{
+		str("error.type", "generator_error"),
+		str("antigravity.retry_reason", "RETRY_REASON_NON_RECOVERABLE"),
+	}}, failure, received)
+	if o.OK || o.Message != "RETRY_REASON_NON_RECOVERABLE" {
+		t.Errorf("antigravity retry_reason record = %+v", o)
+	}
+	o = apiOutcomeFromRecord(&logspb.LogRecord{Attributes: []*commonpb.KeyValue{
+		str("error.type", "generator_error"),
+	}}, failure, received)
+	if o.OK || o.Message != "generator_error" {
+		t.Errorf("antigravity error.type fallback record = %+v", o)
+	}
 }
 
 func TestProviderErrorMessage(t *testing.T) {

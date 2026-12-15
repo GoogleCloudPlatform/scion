@@ -109,6 +109,7 @@ def _invoke(
     env_vars: list[str],
     explicit_type: str = "",
     harness_config: dict[str, Any] | None = None,
+    telemetry_input: dict[str, Any] | None = None,
 ) -> dict:
     bundle = os.path.join(home, ".scion", "harness")
     os.makedirs(os.path.join(bundle, "inputs"), exist_ok=True)
@@ -117,6 +118,9 @@ def _invoke(
         candidates["explicit_type"] = explicit_type
     with open(os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8") as f:
         json.dump(candidates, f)
+    if telemetry_input is not None:
+        with open(os.path.join(bundle, "inputs", "telemetry.json"), "w", encoding="utf-8") as f:
+            json.dump(telemetry_input, f)
 
     # _generate_hooks_json (provision.py) writes .agents/hooks.json under
     # SCION_WORKSPACE_PATH (default "/workspace" -- the real repo checkout)
@@ -141,88 +145,106 @@ def _invoke(
 
 
 class AntigravityProvisionTest(unittest.TestCase):
-    # Antigravity has no native OTel integration
-    # (config.yaml's capabilities.telemetry.native_emitter is "no"), so
-    # every auth method must declare the hooks usage source: it is the only
-    # one that exists for this harness. This is the D10 opt-in, made
-    # allowed by the fixture-backed mapping in
-    # pkg/sciontool/hooks/dialects/testdata/antigravity/ (design §9,
-    # ptone/scion#2053 phase 3d). Antigravity's PostInvocation carries no
-    # usage/token fields (see that fixture's README), so this is
-    # calls-only.
+    # Antigravity (agy >= 1.5.31) uses native OTLP/HTTP protobuf log export
+    # (antigravity.gen_ai.usage) when telemetry or Hub metering is enabled.
+    # When telemetry is disabled, SCION_USAGE_SOURCE is omitted and
+    # SCION_NATIVE_TELEMETRY_POLICY is "disabled".
 
-    def test_api_key_auth_declares_hooks_usage_source(self) -> None:
-        # Without SCION_USAGE_SOURCES_SUPPORTED (older sciontool binary),
-        # provision.py keeps backward compatibility by declaring "hooks".
+    _SCRUB_TELEMETRY = {
+        "SCION_USAGE_HUB_INGEST": "",
+        "SCION_NATIVE_METERING_SUPPORTED": "",
+        "SCION_TELEMETRY_ENABLED": "",
+        "SCION_ANTIGRAVITY_OTEL_ENDPOINT": "",
+        "SCION_ANTIGRAVITY_OTEL_PROTOCOL": "",
+        "SCION_OTEL_HTTP_PORT": "",
+    }
+
+    def test_api_key_auth_without_telemetry_omits_usage_source(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with unittest.mock.patch.dict(
                 os.environ,
                 {
+                    **self._SCRUB_TELEMETRY,
                     "GEMINI_API_KEY": "test-key",
                     "GOOGLE_CLOUD_PROJECT": "",
                     "GOOGLE_CLOUD_LOCATION": "",
                     "GOOGLE_CLOUD_REGION": "",
                     "AGY_TOKEN": "",
-                    "SCION_USAGE_SOURCES_SUPPORTED": "",
                 },
             ):
                 env = _invoke(tmp, env_vars=["GEMINI_API_KEY"])
-        self.assertEqual(env["SCION_USAGE_SOURCE"], "hooks")
+        self.assertEqual(env["SCION_NATIVE_TELEMETRY_POLICY"], "disabled")
+        self.assertNotIn("SCION_USAGE_SOURCE", env)
+        self.assertNotIn("ANTIGRAVITY_OTEL_ENABLED", env)
 
-    def test_vertex_ai_auth_also_declares_hooks_usage_source(self) -> None:
+    def test_vertex_ai_auth_with_telemetry_enabled_declares_native_usage_source(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with unittest.mock.patch.object(
                 provision,
                 "_probe_agy_version",
-                return_value=provision._AgyVersionProbe((1, 2, 12), "ok", ""),
+                return_value=provision._AgyVersionProbe((1, 5, 31), "ok", ""),
             ):
                 with unittest.mock.patch.dict(
                     os.environ,
                     {
+                        **self._SCRUB_TELEMETRY,
                         "GOOGLE_CLOUD_PROJECT": "proj-1",
                         "GOOGLE_CLOUD_REGION": "us-central1",
-                        "SCION_USAGE_SOURCES_SUPPORTED": "",
                     },
                 ):
                     env = _invoke(
                         tmp,
                         env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"],
                         explicit_type="vertex-ai",
+                        telemetry_input={
+                            "telemetry": {"enabled": True},
+                            "env": {"SCION_OTEL_HTTP_PORT": "14318"},
+                        },
                     )
-        self.assertEqual(env["SCION_USAGE_SOURCE"], "hooks")
+        self.assertEqual(env["SCION_NATIVE_TELEMETRY_POLICY"], "enabled")
+        self.assertEqual(env["SCION_USAGE_SOURCE"], "native")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_ENABLED"], "true")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_LOGS_EXPORTER"], "otlp")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_TRACES_EXPORTER"], "otlp")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT"], "http://127.0.0.1:14318")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL"], "http/protobuf")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_EXPORTER_OTLP_COMPRESSION"], "none")
         self.assertEqual(env.get("AGY_ADC_AUTH"), "true")
 
-    def test_no_auth_still_declares_hooks_usage_source(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with unittest.mock.patch.dict(os.environ, {"SCION_USAGE_SOURCES_SUPPORTED": ""}):
-                env = _invoke(tmp, env_vars=[], explicit_type="none")
-        self.assertEqual(env["SCION_USAGE_SOURCE"], "hooks")
-
-    def test_declares_sqlite_native_when_sciontool_supports_it(self) -> None:
-        # When sciontool advertises sqlite_native in SCION_USAGE_SOURCES_SUPPORTED,
-        # provision.py flips SCION_USAGE_SOURCE to sqlite_native across auth modes.
+    def test_metering_mode_disables_traces_exporter_and_enables_native_usage(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with unittest.mock.patch.dict(
                 os.environ,
                 {
-                    "GEMINI_API_KEY": "test-key",
-                    "GOOGLE_CLOUD_PROJECT": "",
-                    "GOOGLE_CLOUD_LOCATION": "",
-                    "GOOGLE_CLOUD_REGION": "",
-                    "AGY_TOKEN": "",
-                    "SCION_USAGE_SOURCES_SUPPORTED": "native,hooks,sqlite_native",
+                    **self._SCRUB_TELEMETRY,
+                    "SCION_USAGE_HUB_INGEST": "1",
+                    "SCION_NATIVE_METERING_SUPPORTED": "1",
                 },
             ):
-                env = _invoke(tmp, env_vars=["GEMINI_API_KEY"])
-        self.assertEqual(env["SCION_USAGE_SOURCE"], "sqlite_native")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            with unittest.mock.patch.dict(
-                os.environ,
-                {"SCION_USAGE_SOURCES_SUPPORTED": "native,hooks,sqlite_native"},
-            ):
                 env = _invoke(tmp, env_vars=[], explicit_type="none")
-        self.assertEqual(env["SCION_USAGE_SOURCE"], "sqlite_native")
+        self.assertEqual(env["SCION_NATIVE_TELEMETRY_POLICY"], "metering")
+        self.assertEqual(env["SCION_USAGE_SOURCE"], "native")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_ENABLED"], "true")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_LOGS_EXPORTER"], "otlp")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_TRACES_EXPORTER"], "none")
+        self.assertEqual(env["OTEL_TRACES_EXPORTER"], "none")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT"], "http://127.0.0.1:4318")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL"], "http/protobuf")
+        self.assertEqual(env["ANTIGRAVITY_OTEL_EXPORTER_OTLP_COMPRESSION"], "none")
+
+    def test_invalid_otel_http_port_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.dict(os.environ, self._SCRUB_TELEMETRY):
+                with self.assertRaises(scion_harness.ProvisionError):
+                    _invoke(
+                        tmp,
+                        env_vars=[],
+                        explicit_type="none",
+                        telemetry_input={
+                            "telemetry": {"enabled": True},
+                            "env": {"SCION_OTEL_HTTP_PORT": "not-a-port"},
+                        },
+                    )
 
 
 class VertexLocationPrecedenceTest(unittest.TestCase):
