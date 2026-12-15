@@ -42,6 +42,7 @@ const (
 	MaxTriggerDescriptionLen   = 1024
 	MaxTriggerRequestBodyBytes = 64 * 1024
 	DefaultWebhookMatchType    = "webhook.received"
+	DefaultChatMatchType       = "chat.message.text"
 
 	TriggerMessageOfflineStart    = "start"
 	TriggerReuseWakePermission    = "agent.lifecycle"
@@ -1170,10 +1171,9 @@ func (svc Service) CreateTriggerCore(
 		return nil, false
 	}
 
-	defaultTypes := sourceKind == store.TriggerSourceKindWebhook
 	explicitMatchDialect := req.Match != nil && req.Match.Rules == nil && strings.TrimSpace(req.Match.Dialect) != ""
 	matchTypes, matchRules, ok := svc.WriteAndValidateTriggerMatch(w, ctx, projectID, req.Match, TriggerMatchValidationOpts{
-		DefaultTypes:          defaultTypes,
+		DefaultType:           DefaultMatchTypeForSourceKind(sourceKind),
 		ExplicitScalarDialect: explicitMatchDialect,
 		SourceKind:            sourceKind,
 	})

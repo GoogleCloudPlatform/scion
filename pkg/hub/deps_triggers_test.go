@@ -1209,7 +1209,7 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 			assert.NotNil(t, tc.svc.AuthorizeNewOrChangedTriggerMatchElement(devCtx, "proj-1", 1, store.TriggerMatchRule{Dialect: triggerDialectSystemOne}, true))
 
 			wMatch := httptest.NewRecorder()
-			_, _, okMatch := tc.svc.WriteAndValidateTriggerMatch(wMatch, devCtx, "proj-1", nil, TriggerMatchValidationOpts{DefaultTypes: true})
+			_, _, okMatch := tc.svc.WriteAndValidateTriggerMatch(wMatch, devCtx, "proj-1", nil, TriggerMatchValidationOpts{DefaultType: defaultWebhookMatchType})
 			assert.False(t, okMatch)
 			assert.Equal(t, http.StatusServiceUnavailable, wMatch.Code)
 
@@ -1225,7 +1225,7 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 		assert.ErrorIs(t, nilSrv.compileTriggerMatchRule(devCtx, ruleengine.DialectCEL, "true"), triggerhandlers.ErrTriggerRuleEngineNotInitialized)
 
 		wMatch := httptest.NewRecorder()
-		_, _, okMatch := nilSrv.writeAndValidateTriggerMatch(wMatch, devCtx, "proj-1", nil, TriggerMatchValidationOpts{DefaultTypes: true})
+		_, _, okMatch := nilSrv.writeAndValidateTriggerMatch(wMatch, devCtx, "proj-1", nil, TriggerMatchValidationOpts{DefaultType: defaultWebhookMatchType})
 		assert.False(t, okMatch)
 		assert.Equal(t, http.StatusInternalServerError, wMatch.Code)
 
