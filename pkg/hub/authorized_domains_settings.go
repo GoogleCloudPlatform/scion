@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // authorizedDomainsKey is the koanf path of the sign-in domain list.
@@ -37,6 +39,13 @@ const authorizedDomainsPinnedReason = "Saved; a deployment setting on this Hub p
 // It names no domain or email.
 const authorizedDomainsLockoutMessage = "This authorized_domains list would refuse sign-in for your account. " +
 	"Include your email domain, or add your email to admin_emails."
+
+// domainRestrictedEmptyDomainsMessage is the message of the save-time refusal
+// when server.auth.user_access_mode is domain_restricted and
+// server.auth.authorized_domains has no non-blank entries (ptone/scion#6798).
+// It names the field and no domain or email.
+const domainRestrictedEmptyDomainsMessage = "server.auth.authorized_domains cannot be empty when server.auth.user_access_mode is domain_restricted. " +
+	"Add at least one allowed domain, or choose a different user_access_mode."
 
 // authorizedDomainsForSnapshot returns the authorized domain list the hub
 // runs with for snap. Domains come solely from the snapshot (which already
@@ -185,19 +194,110 @@ func (s *Server) rejectAuthorizedDomainsLockout(ctx context.Context, w http.Resp
 	return true
 }
 
-// rejectFileAccessLockout runs the lockout check for a file-mode
-// server-config save (handlePutServerConfig) and writes the 422 when it
-// refuses. It returns true when the request was refused.
-func (s *Server) rejectFileAccessLockout(w http.ResponseWriter, r *http.Request, rawBody []byte, req *ServerConfigUpdateRequest) bool {
+// isDomainRestrictedWithoutDomains reports whether mode is domain_restricted
+// and domains has no non-blank entries (ptone/scion#6798).
+func isDomainRestrictedWithoutDomains(mode string, domains []string) bool {
+	if strings.TrimSpace(mode) != "domain_restricted" {
+		return false
+	}
+	for _, d := range domains {
+		if strings.TrimSpace(d) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// rejectDomainRestrictedEmptyDomains writes a 422 naming
+// server.auth.authorized_domains and returns true when mode is
+// domain_restricted and domains is empty (ptone/scion#6798).
+func rejectDomainRestrictedEmptyDomains(w http.ResponseWriter, mode string, domains []string) bool {
+	if !isDomainRestrictedWithoutDomains(mode, domains) {
+		return false
+	}
+	writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, domainRestrictedEmptyDomainsMessage,
+		map[string]interface{}{"field": authorizedDomainsKey})
+	return true
+}
+
+// otherAdminLockoutWarning reports an advisory warning when the access lists a
+// save leaves in effect would refuse sign-in for one or more active human
+// administrators other than callerEmail (ptone/scion#6798). It names no emails
+// or domains, and returns "" when no other administrator is affected or when
+// the user store is unavailable.
+func otherAdminLockoutWarning(ctx context.Context, st store.Store, callerEmail string, domains, admins []string) string {
+	if st == nil || len(domains) == 0 {
+		return ""
+	}
+	callerNorm := strings.ToLower(strings.TrimSpace(callerEmail))
+	seen := make(map[string]struct{})
+	lockedOut := 0
+	cursor := ""
+	const maxPages = 20
+	for range maxPages {
+		res, err := st.ListUsers(ctx, store.UserFilter{
+			Role:   store.UserRoleAdmin,
+			Status: store.UserStatusActive,
+		}, store.ListOptions{
+			Limit:          200,
+			Cursor:         cursor,
+			SkipTotalCount: true,
+		})
+		if err != nil {
+			slog.Warn("access settings save: failed to check other administrators for lockout", "error", err)
+			return ""
+		}
+		for _, u := range res.Items {
+			if u.Kind != "" && u.Kind != store.UserKindHuman {
+				continue
+			}
+			if isReservedTestIdentityEmail(u.Email) {
+				continue
+			}
+			e := strings.ToLower(strings.TrimSpace(u.Email))
+			if e == "" || e == callerNorm {
+				continue
+			}
+			if _, dup := seen[e]; dup {
+				continue
+			}
+			seen[e] = struct{}{}
+			if authorizedDomainsLockout(e, domains, admins) {
+				lockedOut++
+			}
+		}
+		if res.NextCursor == "" || res.NextCursor == cursor {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	if lockedOut == 0 {
+		return ""
+	}
+	if lockedOut == 1 {
+		return "These access settings would refuse sign-in for 1 other administrator. " +
+			"Include their email domain in server.auth.authorized_domains, or add their email to server.hub.admin_emails."
+	}
+	return fmt.Sprintf("These access settings would refuse sign-in for %d other administrators. "+
+		"Include their email domains in server.auth.authorized_domains, or add their emails to server.hub.admin_emails.", lockedOut)
+}
+
+// rejectFileAccessLockout runs the save-time access checks for a file-mode
+// server-config save (handlePutServerConfig), writes the 422 when it refuses,
+// and returns any advisory warning about other administrators along with
+// whether the request was refused.
+func (s *Server) rejectFileAccessLockout(w http.ResponseWriter, r *http.Request, rawBody []byte, req *ServerConfigUpdateRequest) (string, bool) {
 	top, err := parseFieldPresence(rawBody)
 	if err != nil {
-		return false // the typed decode reports malformed bodies
+		return "", false // the typed decode reports malformed bodies
 	}
 	serverFP := top.nestedPresence("server")
-	domainsSent := serverFP.nestedPresence("auth").has("authorized_domains")
+	authFP := serverFP.nestedPresence("auth")
+	domainsSent := authFP.has("authorized_domains")
+	modeSent := authFP.has("user_access_mode")
 	adminsSent := serverFP.nestedPresence("hub").has("admin_emails")
-	if !adminsSent && !domainsSent {
-		return false
+	if !adminsSent && !domainsSent && !modeSent {
+		return "", false
 	}
 	var sentDomains, sentAdmins []string
 	if req.Server != nil && req.Server.Auth != nil {
@@ -206,12 +306,28 @@ func (s *Server) rejectFileAccessLockout(w http.ResponseWriter, r *http.Request,
 	if req.Server != nil && req.Server.Hub != nil {
 		sentAdmins = req.Server.Hub.AdminEmails
 	}
+	mode := s.UserAccessMode()
+	if modeSent {
+		mode = ""
+		if req.Server != nil && req.Server.Auth != nil {
+			mode = req.Server.Auth.UserAccessMode
+		}
+	}
 	email := ""
 	if caller := GetUserIdentityFromContext(r.Context()); caller != nil {
 		email = caller.Email()
 	}
 	domains, admins := s.accessListsAfterFileSave(domainsSent, sentDomains, adminsSent, sentAdmins, false)
-	return s.rejectAuthorizedDomainsLockout(r.Context(), w, email, domains, admins)
+	if (modeSent || domainsSent) && rejectDomainRestrictedEmptyDomains(w, mode, domains) {
+		return "", true
+	}
+	if adminsSent || domainsSent {
+		if s.rejectAuthorizedDomainsLockout(r.Context(), w, email, domains, admins) {
+			return "", true
+		}
+		return otherAdminLockoutWarning(r.Context(), s.store, email, domains, admins), false
+	}
+	return "", false
 }
 
 // rejectAccessResetLockout runs the lockout check for a reset of the access
@@ -250,5 +366,8 @@ func (s *Server) rejectAccessResetLockout(ctx context.Context, w http.ResponseWr
 		email = caller.Email()
 	}
 	domains, admins := s.accessListsAfterDBSave(boot, false)
+	if rejectDomainRestrictedEmptyDomains(w, boot.UserAccessMode, domains) {
+		return true
+	}
 	return s.rejectAuthorizedDomainsLockout(ctx, w, email, domains, admins)
 }

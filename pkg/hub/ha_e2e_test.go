@@ -671,7 +671,7 @@ func TestHA_AC9_PollBackstopOnListenDisruption(t *testing.T) {
 	}()
 
 	// PUT on A.
-	body := `{"server":{"hub":{"admin_emails":["ac9@test.com"]},"auth":{"user_access_mode":"domain_restricted"}}}`
+	body := `{"server":{"hub":{"admin_emails":["ac9@test.com"]},"auth":{"user_access_mode":"domain_restricted","authorized_domains":["e2e.test"]}}}`
 	rr := httptest.NewRecorder()
 	srvA.handlePutServerConfigDB(rr, adminReq(http.MethodPut, "/api/v1/admin/server-config", body), opsA)
 	require.Equal(t, http.StatusOK, rr.Code)

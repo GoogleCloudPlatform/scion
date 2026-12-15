@@ -659,3 +659,161 @@ func TestRejectAccessResetLockout_NilOpsRefuses(t *testing.T) {
 		t.Errorf("status = %d, want 400: %s", rr.Code, rr.Body.String())
 	}
 }
+
+// assertDomainRestrictedEmptyRefusal checks a 422 naming
+// server.auth.authorized_domains when user_access_mode is domain_restricted
+// with an empty domain allow-list (ptone/scion#6798).
+func assertDomainRestrictedEmptyRefusal(t *testing.T, rr *httptest.ResponseRecorder) {
+	t.Helper()
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Error struct {
+			Code    string         `json:"code"`
+			Message string         `json:"message"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %s: %v", rr.Body.String(), err)
+	}
+	if body.Error.Code != ErrCodeValidationError ||
+		body.Error.Details["field"] != authorizedDomainsKey ||
+		body.Error.Message != domainRestrictedEmptyDomainsMessage {
+		t.Errorf("refusal = %+v", body.Error)
+	}
+	if !strings.Contains(body.Error.Message, authorizedDomainsKey) {
+		t.Errorf("message %q does not name %q", body.Error.Message, authorizedDomainsKey)
+	}
+}
+
+func TestIsDomainRestrictedWithoutDomains(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    string
+		domains []string
+		want    bool
+	}{
+		{"domain_restricted with nil domains", "domain_restricted", nil, true},
+		{"domain_restricted with empty domains", "domain_restricted", []string{}, true},
+		{"domain_restricted with blank-only domains", "domain_restricted", []string{"", "  "}, true},
+		{"domain_restricted with a domain", "domain_restricted", []string{"example.com"}, false},
+		{"open with nil domains", "open", nil, false},
+		{"invite_only with nil domains", "invite_only", nil, false},
+		{"empty mode with nil domains", "", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isDomainRestrictedWithoutDomains(tc.mode, tc.domains); got != tc.want {
+				t.Errorf("isDomainRestrictedWithoutDomains(%q, %v) = %v, want %v", tc.mode, tc.domains, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPutServerConfigDB_DomainRestrictedEmptyDomains(t *testing.T) {
+	t.Run("setting domain_restricted without authorized_domains is refused, nothing written", func(t *testing.T) {
+		srv, fakeStore, ops := newDomainsDBServer(t, nil, nil, nil)
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"user_access_mode":"domain_restricted"}}}`)
+		assertDomainRestrictedEmptyRefusal(t, rr)
+		if !accessRowAbsent(t, fakeStore) {
+			t.Error("access row written on refusal")
+		}
+	})
+	t.Run("setting domain_restricted with empty authorized_domains is refused even when caller is in admin_emails", func(t *testing.T) {
+		srv, fakeStore, ops := newDomainsDBServer(t, nil, nil, nil)
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"admin_emails":["admin@example.com"]},"auth":{"user_access_mode":"domain_restricted","authorized_domains":[]}}}`)
+		assertDomainRestrictedEmptyRefusal(t, rr)
+		if !accessRowAbsent(t, fakeStore) {
+			t.Error("access row written on refusal")
+		}
+	})
+	t.Run("setting domain_restricted with blank-only authorized_domains is refused", func(t *testing.T) {
+		srv, fakeStore, ops := newDomainsDBServer(t, nil, nil, nil)
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"user_access_mode":"domain_restricted","authorized_domains":["  "]}}}`)
+		assertDomainRestrictedEmptyRefusal(t, rr)
+		if !accessRowAbsent(t, fakeStore) {
+			t.Error("access row written on refusal")
+		}
+	})
+	t.Run("clearing authorized_domains while stored mode is domain_restricted is refused, row kept", func(t *testing.T) {
+		srv, fakeStore, ops := newDomainsDBServer(t, nil, nil, nil)
+		saveAccess(t, ops, `{"user_access_mode":"domain_restricted","authorized_domains":["example.com"]}`)
+		applyOps(srv, ops)
+		before, _ := fakeStore.GetHubSetting(context.Background(), "access")
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"authorized_domains":[]}}}`)
+		assertDomainRestrictedEmptyRefusal(t, rr)
+		after, _ := fakeStore.GetHubSetting(context.Background(), "access")
+		if after.Revision != before.Revision || string(after.Value) != string(before.Value) {
+			t.Errorf("access row changed on refusal: %s rev %d -> %s rev %d", before.Value, before.Revision, after.Value, after.Revision)
+		}
+	})
+	for _, tc := range []struct {
+		name, seed, body string
+	}{
+		{"domain_restricted with non-empty authorized_domains", "", `{"server":{"auth":{"user_access_mode":"domain_restricted","authorized_domains":["example.com"]}}}`},
+		{"domain_restricted keeping stored authorized_domains", `{"authorized_domains":["example.com"]}`, `{"server":{"auth":{"user_access_mode":"domain_restricted"}}}`},
+		{"switching to open while clearing authorized_domains", `{"user_access_mode":"domain_restricted","authorized_domains":["example.com"]}`, `{"server":{"auth":{"user_access_mode":"open","authorized_domains":[]}}}`},
+		{"unrelated admin_emails update on legacy empty domain_restricted row", `{"user_access_mode":"domain_restricted"}`, `{"server":{"hub":{"admin_emails":["admin@example.com"]}}}`},
+	} {
+		t.Run("allowed: "+tc.name, func(t *testing.T) {
+			srv, _, ops := newDomainsDBServer(t, nil, nil, nil)
+			if tc.seed != "" {
+				saveAccess(t, ops, tc.seed)
+				applyOps(srv, ops)
+			}
+			rr := putServerConfigDB(t, srv, ops, tc.body)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if _, hasWarnings := resp["warnings"]; hasWarnings {
+				t.Errorf("unexpected warnings on normal save: %v", resp["warnings"])
+			}
+		})
+	}
+}
+
+func TestPutServerConfigFile_DomainRestrictedEmptyDomains(t *testing.T) {
+	t.Run("setting domain_restricted without authorized_domains is refused, settings.yaml untouched", func(t *testing.T) {
+		srv, path := newDomainsFileServer(t, nil)
+		before, _ := os.ReadFile(path)
+		rr := putServerConfigFile(t, srv, `{"server":{"auth":{"user_access_mode":"domain_restricted"}}}`)
+		assertDomainRestrictedEmptyRefusal(t, rr)
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Errorf("settings.yaml changed on refusal:\n%s", after)
+		}
+	})
+	t.Run("clearing authorized_domains while running mode is domain_restricted is refused", func(t *testing.T) {
+		srv, path := newDomainsFileServer(t, []string{"example.com"})
+		srv.config.UserAccessMode = "domain_restricted"
+		before, _ := os.ReadFile(path)
+		rr := putServerConfigFile(t, srv, `{"server":{"auth":{"authorized_domains":[]}}}`)
+		assertDomainRestrictedEmptyRefusal(t, rr)
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Errorf("settings.yaml changed on refusal:\n%s", after)
+		}
+	})
+	t.Run("domain_restricted with non-empty authorized_domains saves normally", func(t *testing.T) {
+		srv, _ := newDomainsFileServer(t, nil)
+		rr := putServerConfigFile(t, srv, `{"server":{"auth":{"user_access_mode":"domain_restricted","authorized_domains":["example.com"]}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+	})
+}
+
+func TestResetAccessSection_DomainRestrictedEmptyDomains(t *testing.T) {
+	bootK := newFileKoanf(t, map[string]any{"server.auth.user_access_mode": "domain_restricted"})
+	srv, fakeStore, ops := newDomainsDBServer(t, nil, bootK, nil)
+	saveAccess(t, ops, `{"user_access_mode":"domain_restricted","authorized_domains":["example.com"]}`)
+	applyOps(srv, ops)
+	rr := resetAccessSection(srv)
+	assertDomainRestrictedEmptyRefusal(t, rr)
+	if accessRowAbsent(t, fakeStore) {
+		t.Fatal("access row deleted on refusal")
+	}
+}

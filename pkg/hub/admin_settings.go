@@ -730,7 +730,8 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	// (ptone/scion#6000). In file mode (one node) a domain list
 	// SCION_SERVER_* sets stays in effect after the reload, so sending it
 	// alone is not checked.
-	if s.rejectFileAccessLockout(w, r, rawBody, &req) {
+	accessLockoutWarning, accessRefused := s.rejectFileAccessLockout(w, r, rawBody, &req)
+	if accessRefused {
 		return
 	}
 
@@ -1026,6 +1027,9 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	saveWarnings = append(saveWarnings, resourceQuantityWarnings(qWarnings)...)
 	saveWarnings = append(saveWarnings, runtimeMergeWarnings...)
+	if accessLockoutWarning != "" {
+		saveWarnings = append(saveWarnings, accessLockoutWarning)
+	}
 
 	// A change to the content host in effect is recorded before the write,
 	// as in database mode; if the record cannot be written, nothing is
