@@ -972,3 +972,128 @@ func sessionStartStep(t *testing.T, sh *StatusHandler, hh *HubHandler, sent func
 	}
 	return sent()[before:], readAgentInfoMap(t, sh.StatusPath)
 }
+
+func TestHubHandler_AntigravitySubagentIsolation(t *testing.T) {
+	t.Run("subagent events skip hub updates while parent holds sticky state", func(t *testing.T) {
+		for _, raw := range []string{"PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"} {
+			t.Run(raw, func(t *testing.T) {
+				sh, hh, sent := claudeHubSetup(t)
+				parentHeldHold(t, sh, "ask_user")
+
+				got, info := parentHeldStep(t, sh, hh, sent, antigravityEvent(t, raw, antigravitySubConvID, antigravityRootConvID, nil))
+				if len(got) != 0 {
+					t.Errorf("subagent %s sent unexpected hub updates: %v", raw, got)
+				}
+				if info["activity"] != "waiting_for_input" {
+					t.Errorf("subagent %s overwrote activity to %v", raw, info["activity"])
+				}
+			})
+		}
+	})
+
+	t.Run("subagent PreToolUse does not clear unmarked waiting_for_input while parent PreToolUse does", func(t *testing.T) {
+		sh, hh, sent := claudeHubSetup(t)
+		parentHeldHold(t, sh, "waiting_for_input")
+
+		got, info := parentHeldStep(t, sh, hh, sent, antigravityEvent(t, "PreToolUse", antigravitySubConvID, antigravityRootConvID, nil))
+		if len(got) != 0 {
+			t.Errorf("subagent PreToolUse sent unexpected hub updates: %v", got)
+		}
+		if info["activity"] != "waiting_for_input" {
+			t.Errorf("subagent PreToolUse overwrote activity to %v", info["activity"])
+		}
+
+		got, info = parentHeldStep(t, sh, hh, sent, antigravityEvent(t, "PreToolUse", antigravityRootConvID, antigravityRootConvID, nil))
+		if len(got) != 1 || got[0] != "executing" {
+			t.Errorf("parent PreToolUse hub updates = %v, want [executing]", got)
+		}
+		if info["activity"] != "executing" {
+			t.Errorf("parent PreToolUse activity = %v, want executing", info["activity"])
+		}
+	})
+
+	t.Run("subagent error stop sends no harness_error to hub while parent error stop does", func(t *testing.T) {
+		sh, hh, sent := claudeHubSetup(t)
+		parentHeldHold(t, sh, "blocked")
+
+		subErr := antigravityEvent(t, "Stop", antigravitySubConvID, antigravityRootConvID, map[string]interface{}{
+			"terminationReason": "ERROR",
+			"error":             "Error 400, Message: FAILED_PRECONDITION",
+			"fullyIdle":         true,
+		})
+		got, info := parentHeldStep(t, sh, hh, sent, subErr)
+		if len(got) != 0 {
+			t.Errorf("subagent error Stop sent unexpected hub updates: %v", got)
+		}
+		if info["activity"] != "blocked" {
+			t.Errorf("subagent error Stop overwrote blocked activity to %v", info["activity"])
+		}
+
+		parentErr := antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{
+			"terminationReason": "ERROR",
+			"error":             "Error 400, Message: FAILED_PRECONDITION",
+			"fullyIdle":         true,
+		})
+		got, info = parentHeldStep(t, sh, hh, sent, parentErr)
+		if len(got) != 1 || got[0] != "harness_error" {
+			t.Errorf("parent error Stop hub updates = %v, want [harness_error]", got)
+		}
+		if info["activity"] != "harness_error" {
+			t.Errorf("parent error Stop activity = %v, want harness_error", info["activity"])
+		}
+	})
+
+	t.Run("parent stop fullyIdle releases subagent wait and reports working to hub", func(t *testing.T) {
+		sh, hh, sent := claudeHubSetup(t)
+		if err := sh.setWaitingFromNotificationFor(antigravitySubConvID); err != nil {
+			t.Fatalf("setWaitingFromNotificationFor: %v", err)
+		}
+
+		parentNotIdle := antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{
+			"fullyIdle": false,
+		})
+		got, info := parentHeldStep(t, sh, hh, sent, parentNotIdle)
+		if len(got) != 0 {
+			t.Errorf("parent Stop (fullyIdle=false) sent unexpected hub updates: %v", got)
+		}
+		if info["activity"] != "waiting_for_input" {
+			t.Errorf("parent Stop (fullyIdle=false) activity = %v, want waiting_for_input", info["activity"])
+		}
+
+		parentFullyIdle := antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{
+			"fullyIdle": true,
+		})
+		got, info = parentHeldStep(t, sh, hh, sent, parentFullyIdle)
+		if len(got) != 1 || got[0] != "working" {
+			t.Errorf("parent Stop (fullyIdle=true) hub updates = %v, want [working]", got)
+		}
+		if info["activity"] != "working" {
+			t.Errorf("parent Stop (fullyIdle=true) activity = %v, want working", info["activity"])
+		}
+	})
+
+	t.Run("legacy parent events without rootConversationId report normally", func(t *testing.T) {
+		sh, hh, sent := claudeHubSetup(t)
+		parentHeldHold(t, sh, "working")
+
+		steps := []struct {
+			raw  string
+			want string
+		}{
+			{"PreInvocation", "thinking"},
+			{"PreToolUse", "executing"},
+			{"PostToolUse", "thinking"},
+			{"PostInvocation", "working"},
+			{"Stop", "working"},
+		}
+		for _, tc := range steps {
+			got, info := parentHeldStep(t, sh, hh, sent, antigravityEvent(t, tc.raw, antigravityRootConvID, "", nil))
+			if len(got) != 1 || got[0] != tc.want {
+				t.Errorf("legacy parent %s hub updates = %v, want [%s]", tc.raw, got, tc.want)
+			}
+			if info["activity"] != tc.want {
+				t.Errorf("legacy parent %s activity = %v, want %s", tc.raw, info["activity"], tc.want)
+			}
+		}
+	})
+}

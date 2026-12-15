@@ -15,6 +15,8 @@ import (
 
 	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks/dialects"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1344,5 +1346,249 @@ func TestStatusHandler_ClearsDetailMessageOnStartResumeAndActivityTransition(t *
 		require.NoError(t, h.UpdatePhaseAndMessage(state.PhaseRunning, state.ActivityIdle, authLost))
 		require.NoError(t, h.UpdatePhase(state.PhaseRunning, state.ActivityInitializing, ""))
 		assert.Empty(t, detailMessage(readAgentInfoMap(t, statusPath)))
+	})
+}
+
+const (
+	antigravityRootConvID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	antigravitySubConvID  = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+)
+
+func loadAntigravityDialect(t *testing.T) *dialects.MappingDialect {
+	t.Helper()
+	specPath := testutil.HarnessDialectPath(t, "antigravity")
+	md, err := dialects.LoadMappingDialect(specPath)
+	require.NoError(t, err, "LoadMappingDialect(%s)", specPath)
+	require.Equal(t, "antigravity", md.Name())
+	return md
+}
+
+func antigravityEvent(t *testing.T, hookEventName, convID, rootConvID string, extra map[string]interface{}) *hooks.Event {
+	t.Helper()
+	payload := map[string]interface{}{
+		"hook_event_name": hookEventName,
+		"conversationId":  convID,
+		"modelName":       "gemini-3.1-pro-low",
+	}
+	if rootConvID != "" {
+		payload["rootConversationId"] = rootConvID
+	}
+	switch hookEventName {
+	case "PreToolUse", "PostToolUse":
+		payload["toolCall"] = map[string]interface{}{
+			"name": "run_command",
+			"args": map[string]interface{}{"CommandLine": "ls"},
+		}
+		payload["stepIdx"] = 2
+	case "PreInvocation", "PostInvocation":
+		payload["invocationNum"] = 0
+		payload["initialNumSteps"] = 1
+	case "Stop":
+		payload["terminationReason"] = "NO_TOOL_CALL"
+		payload["executionNum"] = 0
+	}
+	for k, v := range extra {
+		payload[k] = v
+	}
+	event, err := loadAntigravityDialect(t).Parse(payload)
+	require.NoError(t, err)
+	require.Equal(t, "antigravity", event.Dialect)
+	return event
+}
+
+func TestAntigravitySubagent_Classification(t *testing.T) {
+	hookEvents := map[string]string{
+		"PreToolUse":     hooks.EventToolStart,
+		"PostToolUse":    hooks.EventToolEnd,
+		"PreInvocation":  hooks.EventModelStart,
+		"PostInvocation": hooks.EventModelEnd,
+		"Stop":           hooks.EventAgentEnd,
+	}
+
+	for raw, wantName := range hookEvents {
+		t.Run(raw, func(t *testing.T) {
+			sub := antigravityEvent(t, raw, antigravitySubConvID, antigravityRootConvID, nil)
+			assert.Equal(t, wantName, sub.Name)
+			assert.True(t, isSubagentEvent(sub), "subagent %s should be classified as subagent", raw)
+			assert.Equal(t, antigravitySubConvID, subagentID(sub))
+
+			parent := antigravityEvent(t, raw, antigravityRootConvID, antigravityRootConvID, nil)
+			assert.Equal(t, wantName, parent.Name)
+			assert.False(t, isSubagentEvent(parent), "parent %s (root == conv) must not be subagent", raw)
+			assert.Empty(t, subagentID(parent))
+
+			// Backward compatibility (agy < 1.5.22): rootConversationId omitted.
+			legacy := antigravityEvent(t, raw, antigravityRootConvID, "", nil)
+			assert.Equal(t, wantName, legacy.Name)
+			assert.False(t, isSubagentEvent(legacy), "legacy %s without rootConversationId must not be subagent", raw)
+			assert.Empty(t, subagentID(legacy))
+		})
+	}
+
+	t.Run("non-string rootConversationId", func(t *testing.T) {
+		ev := antigravityEvent(t, "PreToolUse", antigravitySubConvID, "", nil)
+		ev.Data.Raw["rootConversationId"] = 42
+		assert.False(t, isSubagentEvent(ev))
+		assert.Empty(t, subagentID(ev))
+	})
+
+	t.Run("empty conversationId with rootConversationId", func(t *testing.T) {
+		ev := antigravityEvent(t, "PreToolUse", "", antigravityRootConvID, nil)
+		assert.False(t, isSubagentEvent(ev))
+		assert.Empty(t, subagentID(ev))
+	})
+}
+
+func TestAntigravitySubagent_StickyActivitiesKept(t *testing.T) {
+	heldActivities := []state.Activity{
+		state.ActivityWaitingForInput,
+		state.ActivityBlocked,
+		state.ActivityIdle,
+		state.ActivityCompleted,
+		state.ActivityHarnessError,
+		state.ActivityQuotaExhausted,
+		state.ActivityLimitsExceeded,
+		state.ActivityCrashed,
+	}
+	subEvents := []string{"PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}
+
+	for _, held := range heldActivities {
+		for _, raw := range subEvents {
+			t.Run(string(held)+"/"+raw, func(t *testing.T) {
+				statusPath := filepath.Join(t.TempDir(), "agent-info.json")
+				h := &StatusHandler{StatusPath: statusPath}
+				if held == state.ActivityWaitingForInput {
+					require.NoError(t, h.UpdateActivityWithSource(state.ActivityWaitingForInput, "", ActivitySourceAskUser))
+				} else {
+					require.NoError(t, h.UpdateActivity(held, ""))
+				}
+
+				require.NoError(t, h.Handle(antigravityEvent(t, raw, antigravitySubConvID, antigravityRootConvID, nil)))
+
+				info := readAgentInfoMap(t, statusPath)
+				assert.Equal(t, string(held), info["activity"], "subagent %s must not overwrite %s", raw, held)
+				assert.NotContains(t, info, "toolName")
+				if held == state.ActivityWaitingForInput {
+					assert.Equal(t, ActivitySourceAskUser, info[activitySourceKey])
+					assert.NotContains(t, info, askUserTurnEndedKey, "subagent %s must not arm askUserTurnEnded", raw)
+				}
+			})
+		}
+	}
+}
+
+func TestAntigravitySubagent_ErrorStopDoesNotSetHarnessFailure(t *testing.T) {
+	t.Run("subagent error stop ignored", func(t *testing.T) {
+		statusPath := filepath.Join(t.TempDir(), "agent-info.json")
+		h := &StatusHandler{StatusPath: statusPath}
+		require.NoError(t, h.UpdatePhase(state.PhaseRunning, state.ActivityThinking, ""))
+
+		subErr := antigravityEvent(t, "Stop", antigravitySubConvID, antigravityRootConvID, map[string]interface{}{
+			"terminationReason": "ERROR",
+			"error":             "Error 429, RESOURCE_EXHAUSTED: quota exceeded",
+			"fullyIdle":         true,
+		})
+		assert.False(t, isTurnEndError(subErr))
+		require.NoError(t, h.Handle(subErr))
+
+		info := readAgentInfoMap(t, statusPath)
+		assert.Equal(t, string(state.ActivityWorking), info["activity"])
+		assert.Empty(t, detailMessage(info))
+	})
+
+	t.Run("parent error stop sets harness_error", func(t *testing.T) {
+		statusPath := filepath.Join(t.TempDir(), "agent-info.json")
+		h := &StatusHandler{StatusPath: statusPath}
+		require.NoError(t, h.UpdatePhase(state.PhaseRunning, state.ActivityThinking, ""))
+
+		parentErr := antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{
+			"terminationReason": "ERROR",
+			"error":             "Error 400, Message: FAILED_PRECONDITION",
+			"fullyIdle":         true,
+		})
+		assert.True(t, isTurnEndError(parentErr))
+		require.NoError(t, h.Handle(parentErr))
+
+		info := readAgentInfoMap(t, statusPath)
+		assert.Equal(t, string(state.ActivityHarnessError), info["activity"])
+		assert.Contains(t, detailMessage(info), "FAILED_PRECONDITION")
+	})
+
+	t.Run("legacy parent error stop without rootConversationId sets harness_error", func(t *testing.T) {
+		statusPath := filepath.Join(t.TempDir(), "agent-info.json")
+		h := &StatusHandler{StatusPath: statusPath}
+		require.NoError(t, h.UpdatePhase(state.PhaseRunning, state.ActivityThinking, ""))
+
+		legacyErr := antigravityEvent(t, "Stop", antigravityRootConvID, "", map[string]interface{}{
+			"terminationReason": "ERROR",
+			"error":             "Error 400, Message: FAILED_PRECONDITION",
+			"fullyIdle":         true,
+		})
+		assert.True(t, isTurnEndError(legacyErr))
+		require.NoError(t, h.Handle(legacyErr))
+
+		info := readAgentInfoMap(t, statusPath)
+		assert.Equal(t, string(state.ActivityHarnessError), info["activity"])
+	})
+}
+
+func TestAntigravityStop_FullyIdleReportsNoBackgroundWork(t *testing.T) {
+	parentFullyIdle := antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{
+		"fullyIdle": true,
+	})
+	parentNotIdle := antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{
+		"fullyIdle": false,
+	})
+	parentOmitted := antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, nil)
+	parentNonBool := antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{
+		"fullyIdle": "true",
+	})
+	legacyFullyIdle := antigravityEvent(t, "Stop", antigravityRootConvID, "", map[string]interface{}{
+		"fullyIdle": true,
+	})
+	subFullyIdle := antigravityEvent(t, "Stop", antigravitySubConvID, antigravityRootConvID, map[string]interface{}{
+		"fullyIdle": true,
+	})
+
+	assert.True(t, reportsNoBackgroundWork(parentFullyIdle))
+	assert.True(t, reportsNoBackgroundWork(legacyFullyIdle))
+	assert.False(t, reportsNoBackgroundWork(parentNotIdle))
+	assert.False(t, reportsNoBackgroundWork(parentOmitted))
+	assert.False(t, reportsNoBackgroundWork(parentNonBool))
+	assert.False(t, reportsNoBackgroundWork(subFullyIdle))
+
+	t.Run("parent fullyIdle true drops stale subagent wait owners", func(t *testing.T) {
+		statusPath := filepath.Join(t.TempDir(), "agent-info.json")
+		h := &StatusHandler{StatusPath: statusPath}
+		require.NoError(t, h.setWaitingFromNotificationFor(antigravitySubConvID))
+
+		require.NoError(t, h.Handle(parentFullyIdle))
+		info := readAgentInfoMap(t, statusPath)
+		assert.Equal(t, string(state.ActivityWorking), info["activity"])
+		assert.NotContains(t, info, notificationWaitAgentsKey)
+		assert.NotContains(t, info, activitySourceKey)
+	})
+
+	t.Run("parent fullyIdle false keeps subagent wait owners", func(t *testing.T) {
+		statusPath := filepath.Join(t.TempDir(), "agent-info.json")
+		h := &StatusHandler{StatusPath: statusPath}
+		require.NoError(t, h.setWaitingFromNotificationFor(antigravitySubConvID))
+
+		require.NoError(t, h.Handle(parentNotIdle))
+		info := readAgentInfoMap(t, statusPath)
+		assert.Equal(t, string(state.ActivityWaitingForInput), info["activity"])
+		assert.Equal(t, []interface{}{antigravitySubConvID}, info[notificationWaitAgentsKey])
+	})
+
+	t.Run("subagent fullyIdle true does not drop sibling wait owners", func(t *testing.T) {
+		statusPath := filepath.Join(t.TempDir(), "agent-info.json")
+		h := &StatusHandler{StatusPath: statusPath}
+		const siblingID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+		require.NoError(t, h.setWaitingFromNotificationFor(siblingID))
+
+		require.NoError(t, h.Handle(subFullyIdle))
+		info := readAgentInfoMap(t, statusPath)
+		assert.Equal(t, string(state.ActivityWaitingForInput), info["activity"])
+		assert.Equal(t, []interface{}{siblingID}, info[notificationWaitAgentsKey])
 	})
 }

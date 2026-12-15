@@ -699,23 +699,30 @@ func (h *StatusHandler) endTurnWithNoBackgroundWork(activity state.Activity, ses
 	})
 }
 
-// reportsNoBackgroundWork reports whether event is the claude parent's Stop
-// and its background_tasks field is present and an empty array. Claude Code
-// documents that field as the in-flight background work of the session
-// (running, pending or backgrounded tasks, sub-agents included), with an
-// empty array when nothing is in flight. The rule relies only on that
-// documented meaning of the empty array; it assumes no mapping from a list
-// entry to a sub-agent's agent_id. A missing field (older versions and other
-// dialects), a value that is not an array, or a non-empty list of any task
-// type keeps the behaviour that infers running sub-agents from their start
-// and end events. A SubagentStop's list is not used: it may still list the
-// sub-agent that is stopping.
+// reportsNoBackgroundWork reports whether event is a parent Stop that
+// explicitly reports no background work is in flight:
+//   - claude: background_tasks is present and an empty array (running, pending
+//     or backgrounded tasks, sub-agents included).
+//   - antigravity: fullyIdle is present and true (no background commands or
+//     subagents remain active).
+//
+// A missing field (older versions and other dialects), a wrong type, or a
+// non-idle value keeps the behaviour that infers running sub-agents from their
+// start and end events. A sub-agent's own Stop is never used.
 func reportsNoBackgroundWork(event *hooks.Event) bool {
-	if event.Name != hooks.EventAgentEnd || event.Dialect != "claude" || isSubagentEvent(event) {
+	if event.Name != hooks.EventAgentEnd || isSubagentEvent(event) {
 		return false
 	}
-	tasks, ok := event.Data.Raw["background_tasks"].([]interface{})
-	return ok && len(tasks) == 0
+	switch event.Dialect {
+	case "claude":
+		tasks, ok := event.Data.Raw["background_tasks"].([]interface{})
+		return ok && len(tasks) == 0
+	case "antigravity":
+		fullyIdle, ok := event.Data.Raw["fullyIdle"].(bool)
+		return ok && fullyIdle
+	default:
+		return false
+	}
 }
 
 // releaseNotificationWaitOwner removes owner from the owner list of a
@@ -1494,28 +1501,53 @@ func isNewWorkEvent(name string) bool {
 	return false
 }
 
-// isSubagentEvent reports whether a codex or claude hook event came from a
-// sub-agent rather than the parent agent. Both harnesses send the parent
-// session's session_id on a sub-agent's hook events and name the child only
-// in agent_id. An event whose agent_id is set and differs from session_id is
-// therefore a sub-agent's. Other dialects are not checked, so their handling
-// is unchanged.
+// isSubagentEvent reports whether a codex, claude, or antigravity hook event
+// came from a sub-agent rather than the parent agent:
+//   - codex and claude send the parent session's session_id on a sub-agent's
+//     hook events and name the child in agent_id; an event whose agent_id is
+//     set and differs from session_id is a sub-agent's.
+//   - antigravity (agy >= 1.5.22) sends rootConversationId on every hook
+//     payload (equal to conversationId in a top-level conversation, and equal
+//     to the top-level conversation's ID inside any subagent); an event whose
+//     rootConversationId is non-empty and differs from conversationId is a
+//     sub-agent's. When rootConversationId is omitted (older agy), events are
+//     treated as parent events.
+//
+// Other dialects are not checked, so their handling is unchanged.
 func isSubagentEvent(event *hooks.Event) bool {
-	if event.Dialect != "codex" && event.Dialect != "claude" {
-		return false
-	}
-	agentID, _ := event.Data.Raw["agent_id"].(string)
-	return agentID != "" && agentID != event.Data.SessionID
+	return subagentID(event) != ""
 }
 
-// subagentID returns the agent_id of a sub-agent's event, or "" for any other
-// event.
+// subagentID returns the sub-agent identifier of a sub-agent's event
+// (agent_id for codex/claude, conversationId for antigravity), or "" for any
+// other event.
 func subagentID(event *hooks.Event) string {
-	if !isSubagentEvent(event) {
+	if event == nil {
 		return ""
 	}
-	id, _ := event.Data.Raw["agent_id"].(string)
-	return id
+	switch event.Dialect {
+	case "codex", "claude":
+		agentID, _ := event.Data.Raw["agent_id"].(string)
+		if agentID != "" && agentID != event.Data.SessionID {
+			return agentID
+		}
+		return ""
+	case "antigravity":
+		rootID, _ := event.Data.Raw["rootConversationId"].(string)
+		if rootID == "" {
+			return ""
+		}
+		convID, _ := event.Data.Raw["conversationId"].(string)
+		if convID == "" {
+			convID = event.Data.SessionID
+		}
+		if convID == "" || convID == rootID {
+			return ""
+		}
+		return convID
+	default:
+		return ""
+	}
 }
 
 // isClaudeUserWaitTool reports whether a claude tool-start is for a tool that

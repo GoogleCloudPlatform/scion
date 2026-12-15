@@ -104,8 +104,10 @@ func NewLimitsHandlerWithPath(maxTurns, maxModelCalls int, limitsPath string) *L
 // Handle processes a hook event and increments the appropriate counter.
 // On agent-end: increments turn count, checks max_turns.
 // On model-end: increments model call count, checks max_model_calls.
+// Sub-agent events are ignored so child turns and model calls do not count
+// against the parent agent's limits.
 func (h *LimitsHandler) Handle(event *hooks.Event) error {
-	if h == nil {
+	if h == nil || isSubagentEvent(event) {
 		return nil
 	}
 
