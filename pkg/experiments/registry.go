@@ -2046,7 +2046,7 @@ var compiled = []Experiment{
 	{
 		Name:        DockerCheck,
 		Title:       "Restricted Docker checks",
-		Description: "Lets a workstation Runtime Broker start a pinned, offline check without a shell, host mounts or an agent credential. Requires an explicit Docker check profile and a fresh create request.",
+		Description: "Lets the embedded Runtime Broker of a workstation-mode Hub start a pinned, offline check without a shell, host mounts or an agent credential. Requires an explicit Docker check profile and a fresh create request.",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,

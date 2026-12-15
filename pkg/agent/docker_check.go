@@ -28,7 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
-var errDockerCheckProfile = errors.New("use the workstation Hub to launch a restricted Docker check profile")
+var errDockerCheckProfile = errors.New("restricted Docker check profiles can only be launched through the Hub")
 
 // Project settings can select a profile but cannot reserve or release a
 // check name. Compare both views even when launching an existing home.

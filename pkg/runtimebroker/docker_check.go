@@ -194,7 +194,7 @@ func (s *Server) validateDockerCheck(in startContextInputs, vs *config.Versioned
 	// discovery. A check cannot depend on a forced or late-bound runtime.
 	docker, ok := s.currentRuntime().(*runtime.DockerRuntime)
 	if !ok || docker == nil || docker.Host != "" || s.config.ForceRuntime != "" || !s.config.WorkstationMode || s.config.StorageLayout.Backend.Shared() || s.isFlat() || in.Operation != opCreate {
-		return refuse("Docker checks require the primary local workstation Docker runtime")
+		return refuse("Docker checks require workstation mode, local storage and the broker's primary local Docker runtime")
 	}
 	for _, id := range []string{s.config.BrokerID, in.AgentID, in.RunID, in.ProjectID} {
 		if len(id) != 36 || uuid.Validate(id) != nil {

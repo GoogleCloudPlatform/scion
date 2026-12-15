@@ -175,11 +175,11 @@ To set the address agents use to reach the Hub, set `server.broker.container_hub
 
 ## Restricted Docker checks
 
-A project administrator can launch one fixed executable on a workstation's embedded Runtime Broker. This alpha experiment covers launch, identity, stop and deletion. It has no task transport, report channel or interactive access. Existing profiles keep their usual behavior.
+A project administrator can launch one fixed executable on the embedded Runtime Broker of a Hub in workstation mode. This alpha experiment covers launch, identity, stop and deletion. It has no task transport, report channel or interactive access. Existing profiles keep their usual behavior.
 
-### Configure the workstation
+### Configure the server
 
-Use local Hub storage, local project storage and Docker as the workstation broker's primary runtime. The broker refuses auxiliary and forced runtime placement because deadline recovery requires Docker at startup. Use a project with per-agent workspaces, no shared directories and no pre-start hooks.
+Use local Hub storage, local project storage and Docker as the embedded broker's primary runtime. The broker refuses auxiliary and forced runtime placement because deadline recovery requires Docker at startup. Use a project with per-agent workspaces, no shared directories and no pre-start hooks.
 
 Supply a reviewed, shell-free image that runs `/check` directly as UID and GID 1000. Load it into the daemon first. Docker must report no inherited environment, labels, volumes or extra arguments. The executable must stay running through the second inspection. A process that exits first fails admission. The operator is responsible for the image contents, including which tools the executable can use. Scion checks the image ID and launch settings.
 
@@ -201,7 +201,7 @@ Enable [`broker.docker_check`](/scion/reference/experiments/#server-experiments-
 
 ### Launch and verify a check
 
-Send an authenticated `POST /api/v1/projects/{projectId}/agents` to the workstation Hub. Supply a fresh agent name, the embedded broker ID, the synced harness-config name and the pinned image ID. Set `max_duration` from one second to one hour. Operator limits can shorten it. A check is refused if they leave less than one second. Allow enough time for container creation and inspection.
+Send an authenticated `POST /api/v1/projects/{projectId}/agents` to the Hub. Supply a fresh agent name, the embedded broker ID, the synced harness-config name and the pinned image ID. Set `max_duration` from one second to one hour. Operator limits can shorten it. A check is refused if they leave less than one second. Allow enough time for container creation and inspection.
 
 Omit `template` or send `default` as a placeholder. Checks skip template resolution, project defaults and Hub startup hooks. A project with an active pre-start hook cannot launch checks. Checks accept no custom prompts, models, plugins, skills, credentials or telemetry settings. The container user is fixed at `1000:1000`.
 
