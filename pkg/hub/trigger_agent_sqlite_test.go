@@ -125,14 +125,14 @@ func TestTriggerAgent_EquivalenceLiveSimulateAndSynthetic(t *testing.T) {
 		MatchTypes:  []string{"agent.stopped"},
 		MatchRules:  []store.TriggerMatchRule{{Dialect: ruleengine.DialectCEL, Expr: `event.agent.stage == "stopped" && event.cause.depth < 2`}},
 		SubjectMode: store.TriggerSubjectModeReuse,
-		Action: store.TriggerAction{
-			Type:    store.TriggerActionMessage,
-			AgentID: f.agentA.ID,
-			Message: "Agent stopped",
+		Actions: []store.TriggerAction{
+			{
+				Type:    store.TriggerActionMessage,
+				Payload: `{"target":"` + f.agentA.ID + `","body":"Agent stopped"}`,
+			},
 		},
 		Revision:  1,
 		CreatedBy: f.owner.ID,
-		UpdatedBy: f.owner.ID,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -191,21 +191,23 @@ func TestTriggerAgent_EquivalenceLiveSimulateAndSynthetic(t *testing.T) {
 				Facts:      "", // pre-Q2-A and Q2-A rows keep Facts empty
 				Status:     store.TriggerEventStatusPending,
 			}
-			_, err := f.store.CreateTriggerEvent(ctx, storedEv)
-			require.NoError(t, err)
+			require.NoError(t, f.store.CreateTriggerEvent(ctx, storedEv))
 
-			// Path 1: Live evaluation engine (same EvaluateEvent used by Dispatcher).
-			liveRes, err := trigger.EvaluateEvent(ctx, trigger.EvalInput{
-				Event:      storedEv,
-				Candidates: []*store.Trigger{tr},
-				Rules:      f.srv.TriggerRules(),
-				DryRun:     false,
-				Now:        func() time.Time { return now },
+			// Path 1: Live evaluation engine (same trigger.Evaluate used by Dispatcher).
+			liveRes, err := trigger.Evaluate(ctx, trigger.EvalInput{
+				Event:       trigger.FireEventFromStored(storedEv, nil),
+				StoredEvent: storedEv,
+				Triggers:    []*store.Trigger{tr},
+				Mode:        trigger.EvalLive,
+			}, trigger.EvalDeps{
+				Rules: f.srv.TriggerRules(),
+				Store: f.store,
+				Now:   func() time.Time { return now },
 			})
 			require.NoError(t, err)
 			require.Len(t, liveRes.Candidates, 1)
-			liveMatched := liveRes.Candidates[0].Outcome == trigger.CandidateOutcomeWouldFire
-			assert.Equal(t, tc.wantMatch, liveMatched, "live dispatch mismatch")
+			liveMatched := liveRes.Candidates[0].Outcome == trigger.CandidateOutcomeMatched
+			assert.Equal(t, tc.wantMatch, liveMatched, "live dispatch mismatch (outcome=%s)", liveRes.Candidates[0].Outcome)
 
 			// Path 2: HTTP `trigger simulate --event <id>` (POST /triggers/simulate).
 			simRec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, map[string]any{
@@ -220,8 +222,8 @@ func TestTriggerAgent_EquivalenceLiveSimulateAndSynthetic(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(simRec.Body.Bytes(), &simResp))
 			require.Len(t, simResp.Candidates, 1)
-			simMatched := simResp.Candidates[0].Outcome == trigger.CandidateOutcomeWouldFire
-			assert.Equal(t, tc.wantMatch, simMatched, "simulate --event mismatch")
+			simMatched := simResp.Candidates[0].Outcome == trigger.CandidateOutcomeMatched
+			assert.Equal(t, tc.wantMatch, simMatched, "simulate --event mismatch (outcome=%s)", simResp.Candidates[0].Outcome)
 
 			// Path 3: Synthetic in-memory input (no DB row).
 			synthEv := hubfire.FireEvent{
