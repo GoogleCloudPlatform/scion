@@ -1535,6 +1535,28 @@ var projectOperations = []OperationSpec{
 		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
 	},
 	{
+		ID:          "webhookendpoint.testsend",
+		Domain:      "webhookendpoint",
+		Description: "Send a hub-signed (or hub_token-authenticated) live test webhook event in-process through the real webhook ingress verifier, marked with attributes.test=true, test_by, remote_ip=internal, and a test-<uuid> delivery ID. Requires confirm:true and the webhook_endpoint.send decision",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{projectId}/webhook-endpoints/{id}/test-send", Method: "POST"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
+		ResourceResolver: "project-from-url",
+		BasePermission:   "webhook_endpoint.send",
+		Effects:          []SecurityEffect{EffectCreateResource},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestWebhookEndpointTestSend_AuthzMatrix"},
+			{Package: "pkg/hub", Function: "TestWebhookEndpointTestSend_EndToEnd_AllModes"},
+			{Package: "pkg/hub", Function: "TestBearerDispositionMatrix_CatalogEntryPoints"},
+		},
+		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
+	},
+	{
 		ID:          "webhookendpoint.delete",
 		Domain:      "webhookendpoint",
 		Description: "Delete a webhook endpoint, removing its hub-scoped internal signing secret rows and pausing dependent triggers with status_reason=source_deleted. An agent caller targeting another principal's endpoint receives the same 404 as not-found",

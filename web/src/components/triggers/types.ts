@@ -357,6 +357,7 @@ export interface TriggerFire {
   historyIncluded?: number;
   historyBytes?: number;
   historyTruncated?: boolean;
+  test?: boolean;
   startedAt: string;
   finishedAt?: string;
 }
@@ -812,4 +813,17 @@ export function proposalStatusBadgeVariant(
     default:
       return 'neutral';
   }
+}
+
+export interface TestSendWebhookEndpointRequest {
+  sample?: string;
+  type?: string;
+  subject?: string;
+  payload?: Record<string, unknown>;
+  confirm: boolean;
+}
+
+export interface TestSendWebhookEndpointResponse {
+  eventId: string;
+  status: string;
 }

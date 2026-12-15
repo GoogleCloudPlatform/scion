@@ -1265,4 +1265,62 @@ describe('scion-trigger-event-list', () => {
     walk(srcRoot);
     expect(hits).toEqual([]);
   });
+
+  it('renders a TEST badge on events with attributes.test="true" and omits it on normal events', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          events: [
+            {
+              id: 'ev-test-1',
+              projectId: 'proj-1',
+              source: { kind: 'webhook', id: 'ep-1' },
+              type: 'webhook.received',
+              subject: 'webhook:ep-1',
+              dedupKey: 'test-1234',
+              attributes: { test: 'true', test_by: 'user:u1', remote_ip: 'internal' },
+              payloadBytes: 12,
+              status: 'processed',
+              matchCount: 1,
+              fireCount: 1,
+              occurredAt: '2026-12-14T16:00:00Z',
+              receivedAt: '2026-12-14T16:00:00Z',
+              createdAt: '2026-12-14T16:00:00Z',
+            },
+            {
+              id: 'ev-real-2',
+              projectId: 'proj-1',
+              source: { kind: 'webhook', id: 'ep-1' },
+              type: 'webhook.deploy',
+              subject: 'webhook:ep-1',
+              dedupKey: 'real-5678',
+              attributes: {},
+              payloadBytes: 12,
+              status: 'processed',
+              matchCount: 0,
+              fireCount: 0,
+              occurredAt: '2026-12-14T16:00:00Z',
+              receivedAt: '2026-12-14T16:00:00Z',
+              createdAt: '2026-12-14T16:00:00Z',
+            },
+          ],
+          totalCount: 2,
+        })
+      )
+    );
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector('[data-event-row="ev-test-1"]')).not.toBeNull();
+    });
+
+    const testBadge = el.shadowRoot?.querySelector('[data-test-event-badge="ev-test-1"]');
+    expect(testBadge).not.toBeNull();
+    expect(testBadge?.textContent?.trim()).toBe('TEST');
+    expect(el.shadowRoot?.querySelector('[data-test-event-badge="ev-real-2"]')).toBeNull();
+  });
 });

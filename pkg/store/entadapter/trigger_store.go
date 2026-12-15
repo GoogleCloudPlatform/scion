@@ -2480,6 +2480,54 @@ func (s *TriggerStore) GetTriggerEvent(ctx context.Context, id string) (*store.T
 	return entTriggerEventToStore(e), nil
 }
 
+// Compile-time pin that *TriggerStore satisfies store.TriggerEventTestMarkerStore (R8a).
+var _ store.TriggerEventTestMarkerStore = (*TriggerStore)(nil)
+
+// ListTestTriggerEventIDs returns the subset of eventIDs in projectID whose
+// attributes["test"] == "true" in a single query (store.TriggerEventTestMarkerStore).
+func (s *TriggerStore) ListTestTriggerEventIDs(ctx context.Context, projectID string, eventIDs []string) (map[string]bool, error) {
+	if projectID == "" || len(eventIDs) == 0 {
+		return nil, nil
+	}
+	projUID, err := parseGetID(projectID)
+	if err != nil {
+		return nil, err
+	}
+	uids := make([]uuid.UUID, 0, len(eventIDs))
+	for _, raw := range eventIDs {
+		if u, pErr := uuid.Parse(raw); pErr == nil {
+			uids = append(uids, u)
+		}
+	}
+	if len(uids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.client.TriggerEvent.Query().
+		Where(
+			triggerevent.ProjectIDEQ(projUID),
+			triggerevent.IDIn(uids...),
+		).
+		Select(triggerevent.FieldID, triggerevent.FieldAttributes).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	var out map[string]bool
+	for _, row := range rows {
+		if row.Attributes == "" {
+			continue
+		}
+		var attrs map[string]string
+		if json.Unmarshal([]byte(row.Attributes), &attrs) == nil && attrs["test"] == "true" {
+			if out == nil {
+				out = make(map[string]bool)
+			}
+			out[row.ID.String()] = true
+		}
+	}
+	return out, nil
+}
+
 func (s *TriggerStore) GetTriggerEventByDedupKey(ctx context.Context, sourceKind, sourceID, dedupKey string) (*store.TriggerEvent, error) {
 	if sourceKind == "" || sourceID == "" || dedupKey == "" {
 		return nil, store.ErrNotFound

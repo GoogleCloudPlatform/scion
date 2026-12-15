@@ -1680,6 +1680,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{projectId}/webhook-endpoints":                    {"projectId": f.project},
 		"/api/v1/projects/{projectId}/webhook-endpoints/{id}":               {"projectId": f.project, "id": f.webhookEndpoint},
 		"/api/v1/projects/{projectId}/webhook-endpoints/{id}/rotate-secret": {"projectId": f.project, "id": f.webhookEndpoint},
+		"/api/v1/projects/{projectId}/webhook-endpoints/{id}/test-send":     {"projectId": f.project, "id": f.webhookEndpoint},
 		"/api/v1/projects/{projectId}/triggers":                             {"projectId": f.project},
 		"/api/v1/projects/{projectId}/triggers/dialects":                    {"projectId": f.project},
 		"/api/v1/projects/{projectId}/triggers/validate":                    {"projectId": f.project},
@@ -1967,8 +1968,9 @@ func bodyOverrides(f idFixtures) map[overrideKey]map[string]interface{} {
 		{"skill.resolve.github.public", "/api/v1/skills/resolve"}:       {"skills": []map[string]string{{"uri": "gh://li-invalid"}}},
 		// Webhook endpoint and trigger authoring writes: valid bodies so the
 		// positive probes exercise real creates and updates (201 / 200).
-		{"webhookendpoint.create", "/api/v1/projects/{projectId}/webhook-endpoints"}:      {"name": "li-webhook-created"},
-		{"webhookendpoint.update", "/api/v1/projects/{projectId}/webhook-endpoints/{id}"}: {"description": "li-webhook-updated"},
+		{"webhookendpoint.create", "/api/v1/projects/{projectId}/webhook-endpoints"}:                  {"name": "li-webhook-created"},
+		{"webhookendpoint.update", "/api/v1/projects/{projectId}/webhook-endpoints/{id}"}:             {"description": "li-webhook-updated"},
+		{"webhookendpoint.testsend", "/api/v1/projects/{projectId}/webhook-endpoints/{id}/test-send"}: {"confirm": true},
 		{"trigger.create", "/api/v1/projects/{projectId}/triggers"}: {
 			"name":   "li-trigger-created",
 			"source": map[string]interface{}{"kind": "webhook", "id": f.webhookEndpoint},

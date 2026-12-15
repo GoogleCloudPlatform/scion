@@ -47,6 +47,11 @@ type WebhookEndpointService interface {
 
 	// RotateSecret rotates a webhook endpoint's signing secret, returning the new secret once.
 	RotateSecret(ctx context.Context, id string) (*WebhookEndpointRotated, error)
+
+	// TestSend sends a hub-signed (or hub_token-authenticated) live test event
+	// through the endpoint's real ingress verifier (requires Confirm: true).
+	TestSend(ctx context.Context, id string, req *TestSendWebhookEndpointRequest) (*TestSendWebhookEndpointResponse, error)
+
 	// Delete deletes a webhook endpoint and pauses its active dependent triggers.
 	Delete(ctx context.Context, id string) error
 }
@@ -268,6 +273,22 @@ type WebhookEndpointRotated struct {
 	WebhookEndpoint
 	Secret             string    `json:"secret"`
 	GraceWindowExpires time.Time `json:"graceWindowExpires,omitzero"`
+}
+
+// TestSendWebhookEndpointRequest is the request body for
+// POST /api/v1/projects/{projectId}/webhook-endpoints/{id}/test-send.
+type TestSendWebhookEndpointRequest struct {
+	Sample  string          `json:"sample,omitempty"`
+	Type    string          `json:"type,omitempty"`
+	Subject string          `json:"subject,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+	Confirm bool            `json:"confirm"`
+}
+
+// TestSendWebhookEndpointResponse is the 202 Accepted response from test-send.
+type TestSendWebhookEndpointResponse struct {
+	EventID string `json:"eventId"`
+	Status  string `json:"status"`
 }
 
 // ListWebhookEndpointsOptions configures webhook endpoint listing.
@@ -605,8 +626,10 @@ type TriggerFire struct {
 	HistoryIncluded  int               `json:"historyIncluded,omitempty"`
 	HistoryBytes     int               `json:"historyBytes,omitempty"`
 	HistoryTruncated bool              `json:"historyTruncated,omitempty"`
-	StartedAt        time.Time         `json:"startedAt"`
-	FinishedAt       *time.Time        `json:"finishedAt,omitempty"`
+	// Test is an informational badge only; an absent Test must not be treated as proof of a real delivery.
+	Test       bool       `json:"test,omitempty"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 }
 
 // ListTriggerFiresOptions configures trigger fire history listing.
@@ -752,6 +775,14 @@ func (s *webhookEndpointService) RotateSecret(ctx context.Context, id string) (*
 		return nil, err
 	}
 	return apiclient.DecodeRequired[WebhookEndpointRotated](resp)
+}
+
+func (s *webhookEndpointService) TestSend(ctx context.Context, id string, req *TestSendWebhookEndpointRequest) (*TestSendWebhookEndpointResponse, error) {
+	resp, err := s.c.post(ctx, s.basePath()+"/"+url.PathEscape(id)+"/test-send", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[TestSendWebhookEndpointResponse](resp)
 }
 
 func (s *webhookEndpointService) Delete(ctx context.Context, id string) error {

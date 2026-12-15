@@ -152,6 +152,7 @@ var windowsAllowed = map[string]bool{
 	"trigger.webhook.disable":       true,
 	"trigger.webhook.enable":        true,
 	"trigger.webhook.rotate-secret": true,
+	"trigger.webhook.test-send":     true,
 	"trigger.webhook.delete":        true,
 	"trigger.preset":                true,
 	"trigger.preset.list":           true,

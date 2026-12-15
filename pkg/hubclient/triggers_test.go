@@ -727,6 +727,37 @@ func TestWebhookEndpointService_UpdateAndRotateSecret(t *testing.T) {
 	assert.True(t, rotated.GraceWindowExpires.After(now))
 }
 
+func TestWebhookEndpointService_TestSend(t *testing.T) {
+	var gotBody TestSendWebhookEndpointRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/api/v1/projects/proj-1/webhook-endpoints/ep-1/test-send", r.URL.Path)
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&gotBody))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(TestSendWebhookEndpointResponse{
+			EventID: "ev-9790",
+			Status:  "queued",
+		})
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+	resp, err := c.WebhookEndpoints("proj-1").TestSend(context.Background(), "ep-1", &TestSendWebhookEndpointRequest{
+		Sample:  "generic",
+		Type:    "deploy",
+		Subject: "svc/a",
+		Payload: json.RawMessage(`{"ok":true}`),
+		Confirm: true,
+	})
+	require.NoError(t, err)
+	assert.True(t, gotBody.Confirm)
+	assert.Equal(t, "generic", gotBody.Sample)
+	assert.Equal(t, "ev-9790", resp.EventID)
+	assert.Equal(t, "queued", resp.Status)
+}
+
 func TestTriggerService_Simulate(t *testing.T) {
 	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	mux := http.NewServeMux()

@@ -863,4 +863,50 @@ describe('scion-trigger-fire-list', () => {
     await filterBox.updateComplete;
     expect((filterBox as unknown as { notice: string }).notice).not.toBe('');
   });
+
+  it('renders a TEST badge on fires with test=true and omits it on normal fires', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          fires: [
+            {
+              id: 'fire-test-1',
+              triggerId: 'tr-1',
+              eventId: 'ev-test-1111',
+              projectId: 'proj-1',
+              actionType: 'message',
+              status: 'fired',
+              test: true,
+              startedAt: '2026-12-14T16:00:00Z',
+            },
+            {
+              id: 'fire-real-2',
+              triggerId: 'tr-1',
+              eventId: 'ev-real-2222',
+              projectId: 'proj-1',
+              actionType: 'message',
+              status: 'fired',
+              test: false,
+              startedAt: '2026-12-14T16:00:00Z',
+            },
+          ],
+          totalCount: 2,
+        })
+      )
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector('[data-fire-row="fire-test-1"]')).not.toBeNull();
+    });
+
+    const badge = el.shadowRoot?.querySelector('[data-test-fire-badge="fire-test-1"]');
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent?.trim()).toBe('TEST');
+    expect(el.shadowRoot?.querySelector('[data-test-fire-badge="fire-real-2"]')).toBeNull();
+  });
 });

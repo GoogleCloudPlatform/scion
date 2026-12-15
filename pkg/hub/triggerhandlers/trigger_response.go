@@ -308,8 +308,10 @@ type TriggerFireResponse struct {
 	HistoryIncluded  int                      `json:"historyIncluded,omitempty"`
 	HistoryBytes     int                      `json:"historyBytes,omitempty"`
 	HistoryTruncated bool                     `json:"historyTruncated,omitempty"`
-	StartedAt        time.Time                `json:"startedAt"`
-	FinishedAt       *time.Time               `json:"finishedAt,omitempty"`
+	// Test is an informational badge only; an absent Test must not be treated as proof of a real delivery.
+	Test       bool       `json:"test,omitempty"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 }
 
 // ListTriggerFiresResponse is the paginated response of GET /triggers/{id}/history
@@ -691,6 +693,39 @@ func (svc Service) buildTriggerFireResponsesWithFacts(ctx context.Context, fires
 		}
 	}
 	out := make([]TriggerFireResponse, len(fires))
+	// Hydrate TriggerFireResponse.Test via a single batch lookup when the store
+	// implements store.TriggerEventTestMarkerStore (avoiding N+1 GetTriggerEvent
+	// calls on non-chat trigger history). An absent Test (e.g. if the optional
+	// batch lookup errors or is not implemented by a test fake) is informational
+	// only — it controls UI/CLI TEST badge display and never gates authorization
+	// or security decisions.
+	var testEventIDs map[string]bool
+	if ms, ok := st.(store.TriggerEventTestMarkerStore); ok && len(fires) > 0 {
+		byProject := make(map[string][]string)
+		seen := make(map[string]struct{}, len(fires))
+		for i := range fires {
+			if fires[i].EventID == "" || fires[i].ProjectID == "" {
+				continue
+			}
+			if _, dup := seen[fires[i].EventID]; dup {
+				continue
+			}
+			seen[fires[i].EventID] = struct{}{}
+			byProject[fires[i].ProjectID] = append(byProject[fires[i].ProjectID], fires[i].EventID)
+		}
+		for projID, ids := range byProject {
+			if marked, err := ms.ListTestTriggerEventIDs(ctx, projID, ids); err != nil {
+				slog.WarnContext(ctx, "trigger fire response: test event batch lookup failed", "error", err)
+			} else if len(marked) > 0 {
+				if testEventIDs == nil {
+					testEventIDs = make(map[string]bool, len(marked))
+				}
+				for id := range marked {
+					testEventIDs[id] = true
+				}
+			}
+		}
+	}
 	var eventsByID map[string]*store.TriggerEvent
 	if hydrateChatFacts {
 		eventsByID = make(map[string]*store.TriggerEvent)
@@ -703,6 +738,9 @@ func (svc Service) buildTriggerFireResponsesWithFacts(ctx context.Context, fires
 			runPtr = &runCopy
 		}
 		resp := buildTriggerFireResponseWithRun(fires[i], runPtr)
+		if testEventIDs[fires[i].EventID] {
+			resp.Test = true
+		}
 		if hydrateChatFacts && fires[i].EventID != "" && st != nil {
 			ev, cached := eventsByID[fires[i].EventID]
 			if !cached {
@@ -711,12 +749,16 @@ func (svc Service) buildTriggerFireResponsesWithFacts(ctx context.Context, fires
 				}
 				eventsByID[fires[i].EventID] = ev
 			}
-			if ev != nil && ev.ProjectID == fires[i].ProjectID &&
-				ev.SourceKind == store.TriggerSourceKindChat && ev.Facts != "" &&
-				svc.d.TriggerEventAccessDecision(ctx, fires[i].ProjectID, authzkernel.ActionRead, ev) {
-				resp.Facts = validatedTriggerChatFactsJSON(*ev, !warnedInvalidFacts)
-				if resp.Facts == nil {
-					warnedInvalidFacts = true
+			if ev != nil && ev.ProjectID == fires[i].ProjectID {
+				if ev.Attributes[trigger.WebhookAttrTest] == "true" {
+					resp.Test = true
+				}
+				if ev.SourceKind == store.TriggerSourceKindChat && ev.Facts != "" &&
+					svc.d.TriggerEventAccessDecision(ctx, fires[i].ProjectID, authzkernel.ActionRead, ev) {
+					resp.Facts = validatedTriggerChatFactsJSON(*ev, !warnedInvalidFacts)
+					if resp.Facts == nil {
+						warnedInvalidFacts = true
+					}
 				}
 			}
 		}

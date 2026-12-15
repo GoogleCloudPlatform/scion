@@ -825,6 +825,11 @@ When the `hub.rule_proposals` [experiment](/scion/reference/experiments/) is ena
   - **CLI inspection and actions:** list proposals with `scion rule proposals list`, inspect with `scion rule proposals show <id>`, approve/reject as a user with `scion rule proposals approve <id>` / `reject <id>`, or withdraw as the proposing agent with `scion rule proposals withdraw <id>`.
 - **Reading triggers that message you (`hub.triggers_target_agent_read`):** By default, agent callers can only read triggers they hold. When the server-layer `hub.triggers_target_agent_read` [experiment](/scion/reference/experiments/) is enabled (off by default; requires `hub.triggers`), an agent in the same project that is the stored `agentId` target of at least one `message` action on a trigger can run `scion trigger get` and `scion trigger history` read-only on that trigger even when another principal holds it (for example after a human approves a rule proposal). Mutations, `list`, `render`, `simulate`, and trigger events remain restricted to triggers the agent holds.
 
+## Testing Triggers
+
+- **Dry-run simulation (`scion trigger simulate` and Web UI Preview / Test rule):** evaluates rules against a stored trigger event or synthetic webhook payload with **no side effects**—no event is stored, no actions execute, no model/provider calls run, and rate or concurrency limits are not charged.
+- **Live test send (`scion trigger webhook test-send` and Web UI Send Live Test):** sends a **real, signed delivery** through the endpoint's normal ingress verifier and trigger dispatcher after explicit confirmation (or `--yes` when non-TTY or reading `--payload-file -`). The Hub marks the event with `attributes.test=true`, `test_by`, `remote_ip=internal`, and a `test-<uuid>` delivery ID; the event and resulting fires display a **TEST** badge in event lists and trigger history, and the delivery counts toward rate limits and pending-queue caps; it is never deduplicated, because each test send gets a unique delivery ID.
+
 ## Security Notes
 
 - **Anyone with `trigger.read` can read event bodies** sent to any webhook endpoint in the project. Do not send unencrypted secrets or sensitive personal data in webhook payloads unless every project reader is authorized to see them.

@@ -719,3 +719,11 @@ type TriggerStore interface {
 	ReleaseTerminalTriggerSubjectClaims(ctx context.Context, now time.Time) (int, error)
 	PurgeOldTriggerSubjectClaims(ctx context.Context, olderThan time.Time) (int, error)
 }
+
+// TriggerEventTestMarkerStore is an optional batch-lookup extension for
+// TriggerStore that identifies which of a page's trigger event IDs carry
+// attributes["test"] == "true" in a single query, avoiding N+1
+// GetTriggerEvent lookups when rendering trigger fire history.
+type TriggerEventTestMarkerStore interface {
+	ListTestTriggerEventIDs(ctx context.Context, projectID string, eventIDs []string) (map[string]bool, error)
+}

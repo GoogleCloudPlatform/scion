@@ -135,14 +135,14 @@ func (WebhookTester) Samples(_ context.Context, inst source.Instance) ([]source.
 	return out, nil
 }
 
-// Synthesize builds a normalised dry-run FireEvent for the webhook endpoint
-// without enqueuing or persisting anything.
-func (WebhookTester) Synthesize(_ context.Context, inst source.Instance, s source.Sample) (*hubfire.FireEvent, error) {
-	ep, err := webhookEndpointFromInstance(inst)
-	if err != nil {
-		return nil, err
+// ResolveWebhookTestInput validates and resolves the raw JSON body and optional
+// event/subject headers for a webhook dry-run or live test send against ep,
+// enforcing maxBodyBytes (64 KiB for dry-run simulate; EffectiveMaxBodyBytes
+// for live test-send).
+func ResolveWebhookTestInput(ep *store.WebhookEndpoint, s source.Sample, maxBodyBytes int) ([]byte, string, string, error) {
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = MaxPayloadBytes
 	}
-
 	defs := webhookSamplesForEndpoint(ep)
 	var matchedDef *webhookSampleDef
 	if name := strings.TrimSpace(s.Name); name != "" {
@@ -153,7 +153,7 @@ func (WebhookTester) Synthesize(_ context.Context, inst source.Instance, s sourc
 			}
 		}
 		if matchedDef == nil {
-			return nil, fmt.Errorf("%w: %q", ErrSimulateUnknownSample, name)
+			return nil, "", "", fmt.Errorf("%w: %q", ErrSimulateUnknownSample, name)
 		}
 	} else if len(bytes.TrimSpace(s.Payload)) == 0 && len(defs) > 0 {
 		matchedDef = &defs[0]
@@ -167,12 +167,12 @@ func (WebhookTester) Synthesize(_ context.Context, inst source.Instance, s sourc
 		body = []byte(`{}`)
 	}
 
-	// Enforce 64 KiB dry-run payload cap on raw length BEFORE any JSON parse (R3').
-	if len(body) > MaxPayloadBytes {
-		return nil, ErrSimulatePayloadTooLarge
+	// Enforce body cap on raw length BEFORE any JSON parse (R3').
+	if len(body) > maxBodyBytes {
+		return nil, "", "", ErrSimulatePayloadTooLarge
 	}
 	if !json.Valid(body) || body[0] != '{' {
-		return nil, ErrSimulateInvalidPayload
+		return nil, "", "", ErrSimulateInvalidPayload
 	}
 
 	eventHdr := strings.TrimSpace(s.Type)
@@ -181,7 +181,7 @@ func (WebhookTester) Synthesize(_ context.Context, inst source.Instance, s sourc
 		if eventHdr == "received" {
 			eventHdr = ""
 		} else if len(eventHdr) > MaxEventBytes || !eventNamePattern.MatchString(eventHdr) {
-			return nil, ErrSimulateInvalidType
+			return nil, "", "", ErrSimulateInvalidType
 		}
 	} else if matchedDef != nil && matchedDef.defaultEvent != "" {
 		eventHdr = matchedDef.defaultEvent
@@ -190,8 +190,24 @@ func (WebhookTester) Synthesize(_ context.Context, inst source.Instance, s sourc
 	subjectHdr := strings.TrimSpace(s.Subject)
 	if subjectHdr != "" {
 		if len(subjectHdr) > MaxSubjectBytes || !isPrintableString(subjectHdr) {
-			return nil, ErrSimulateInvalidSubject
+			return nil, "", "", ErrSimulateInvalidSubject
 		}
+	}
+
+	return body, eventHdr, subjectHdr, nil
+}
+
+// Synthesize builds a normalised dry-run FireEvent for the webhook endpoint
+// without enqueuing or persisting anything.
+func (WebhookTester) Synthesize(_ context.Context, inst source.Instance, s source.Sample) (*hubfire.FireEvent, error) {
+	ep, err := webhookEndpointFromInstance(inst)
+	if err != nil {
+		return nil, err
+	}
+
+	body, eventHdr, subjectHdr, err := ResolveWebhookTestInput(ep, s, MaxPayloadBytes)
+	if err != nil {
+		return nil, err
 	}
 
 	sigMode := effectiveWebhookSigMode(ep)
@@ -234,6 +250,7 @@ func (WebhookTester) Synthesize(_ context.Context, inst source.Instance, s sourc
 		false, // dry run never uses overflow storage
 		time.Time{},
 		func() string { return "" },
+		nil,
 	)
 	if !attrOK {
 		return nil, ErrSimulateAttributesTooLarge
@@ -246,9 +263,13 @@ func (WebhookTester) Synthesize(_ context.Context, inst source.Instance, s sourc
 }
 
 // Live reports whether live test delivery is supported for inst.
-// Returns false in P10-B (flipped to true in P10-C once live send lands).
-func (WebhookTester) Live(_ source.Instance) bool {
-	return false
+// Active webhook endpoints support in-process signed live test delivery.
+func (WebhookTester) Live(inst source.Instance) bool {
+	ep, err := webhookEndpointFromInstance(inst)
+	if err != nil {
+		return false
+	}
+	return ep.Status == store.WebhookEndpointStatusActive
 }
 
 // MergeSyntheticAttributes merges optional caller-supplied attributes into ev
@@ -258,8 +279,9 @@ func MergeSyntheticAttributes(ev *hubfire.FireEvent, extra map[string]string) er
 	if ev == nil || len(extra) == 0 {
 		return nil
 	}
-	reserved := make(map[string]struct{}, len(ReservedWebhookAttributeKeys()))
-	for _, k := range ReservedWebhookAttributeKeys() {
+	reservedKeys := ReservedWebhookAttributeKeys()
+	reserved := make(map[string]struct{}, len(reservedKeys))
+	for _, k := range reservedKeys {
 		reserved[k] = struct{}{}
 	}
 	merged := make(map[string]string, len(ev.Attributes)+len(extra))

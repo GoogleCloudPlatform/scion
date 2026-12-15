@@ -803,6 +803,14 @@ export class ScionTriggerFireList extends LitElement {
                                   >
                                     ${fire.eventId.slice(0, 8)}
                                   </button>
+                                  ${fire.test
+                                    ? html`<sl-badge
+                                        variant="warning"
+                                        data-test-fire-badge=${fire.id}
+                                        style="margin-left: 0.375rem;"
+                                        >TEST</sl-badge
+                                      >`
+                                    : nothing}
                                 `}
                           </td>
                           <td>${this.renderStatusDetails(fire)}</td>

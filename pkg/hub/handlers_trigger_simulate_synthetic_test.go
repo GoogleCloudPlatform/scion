@@ -110,7 +110,7 @@ func TestTriggerSimulate_SyntheticWebhook(t *testing.T) {
 		var got WebhookEndpointResponse
 		require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &got))
 		require.NotNil(t, got.Test, "GET /webhook-endpoints/{id} must populate test info")
-		assert.False(t, got.Test.Live, "live must be false in P10-B")
+		assert.True(t, got.Test.Live, "live must be true for active webhook endpoints")
 		require.NotEmpty(t, got.Test.Samples)
 		assert.Equal(t, "generic", got.Test.Samples[0].Name)
 
