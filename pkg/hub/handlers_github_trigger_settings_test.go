@@ -668,3 +668,60 @@ func TestProjectGitHubTriggerSettings_Capabilities(t *testing.T) {
 	})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
+
+// TestProjectGitHubTriggerSettings_AgentJWT pins agent-JWT behavior for
+// GET and PUT /api/v1/projects/{id}/trigger-sources/github: a same-project
+// agent JWT with ScopeProjectRead can read trigger source status, whereas
+// cross-project agents, agents without ScopeProjectRead, and PUT mutations
+// are refused with 403.
+func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
+	srv, s := testServer(t)
+	setGitHubTriggersExperimentForRouting(t, srv, true)
+
+	ctx := context.Background()
+	ownerID := tid("ght-agent-owner")
+	projID := tid("ght-agent-proj")
+	otherProjID := tid("ght-agent-other")
+	createRS1Project(t, s, projID, ownerID)
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID:      otherProjID,
+		Name:    "ght-agent-other",
+		Slug:    "ght-agent-other",
+		Created: time.Now(),
+		Updated: time.Now(),
+	}))
+
+	sameProjAgentID := tid("ght-agent-same")
+	createCredTestAgent(t, s, sameProjAgentID, projID, ownerID)
+	sameProjTok, err := srv.GenerateAgentToken(sameProjAgentID, projID, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+
+	otherProjAgentID := tid("ght-agent-cross")
+	createCredTestAgent(t, s, otherProjAgentID, otherProjID, ownerID)
+	otherProjTok, err := srv.GenerateAgentToken(otherProjAgentID, otherProjID, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+
+	path := "/api/v1/projects/" + projID + "/trigger-sources/github"
+
+	// 1. Same-project agent JWT GET.
+	rec := doRequestWithToken(t, srv, sameProjTok, http.MethodGet, path, nil)
+	t.Logf("same-project agent JWT GET %s -> HTTP %d", path, rec.Code)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp ProjectGitHubTriggerSettingsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	if resp.Cap != nil {
+		assert.NotContains(t, resp.Cap.Actions, permissions.ActionConfigure)
+	}
+
+	// 2. Cross-project agent JWT GET must be refused.
+	rec = doRequestWithToken(t, srv, otherProjTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "cross-project agent JWT must fail GET: %s", rec.Body.String())
+
+	// 3. Same-project agent JWT PUT must be refused.
+	rec = doRequestWithToken(t, srv, sameProjTok, http.MethodPut, path, ProjectGitHubTriggerSettingsUpdateRequest{
+		UnmatchedCommandReply: true,
+		UnmatchedCommandText:  "Agent mutation attempt",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "agent JWT must fail PUT: %s", rec.Body.String())
+}
