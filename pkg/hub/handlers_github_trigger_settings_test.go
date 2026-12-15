@@ -862,7 +862,8 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	assert.Empty(t, respB.Warnings)
 
 	// T-2: User-kind identities (session user, project-boundary scoped UAT, and
-	// FederatedServiceIdentity) still receive unredacted routing with redacted absent.
+	// DevUser) still receive unredacted routing with redacted absent;
+	// FederatedServiceIdentity does not implement UserIdentity and is refused 403.
 	assertUnredactedUserGET := func(t *testing.T, label string, rec *httptest.ResponseRecorder) {
 		t.Helper()
 		require.Equal(t, http.StatusOK, rec.Code, "%s GET: %s", label, rec.Body.String())

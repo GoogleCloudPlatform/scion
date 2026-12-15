@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtest"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
@@ -201,14 +202,19 @@ func TestProjectGitHubTriggerSettings_GatingAndAuthz(t *testing.T) {
 	rr = doTriggerReq(t, deps, svc, delegatedAuth, http.MethodGet, path, nil)
 	assert.Equal(t, http.StatusForbidden, rr.Code, "delegated-agent GET must fail closed: %s", rr.Body.String())
 
-	// Direct HandlePutProjectGitHubTriggerSettings call with delegated-agent identity also fails closed 403 before ReadJSON.
+	// Direct HandlePutProjectGitHubTriggerSettings call with delegated-agent identity
+	// using an allow-all Authorize fake so only the inner non-user deny can produce
+	// the 403 before ReadJSON.
 	storedProj, err := s.GetProject(ctx, projID)
 	require.NoError(t, err)
+	allowDeps := &allowAllAuthorizeDeps{fakeDeps: deps}
+	allowSvc := New(allowDeps)
 	directReq := deps.env.Request(http.MethodPut, path, nil, delegatedAuth)
 	directReq.Body = io.NopCloser(strings.NewReader(`{bad-json`))
 	directRR := httptest.NewRecorder()
-	svc.HandlePutProjectGitHubTriggerSettings(directRR, directReq, storedProj)
+	allowSvc.HandlePutProjectGitHubTriggerSettings(directRR, directReq, storedProj)
 	assert.Equal(t, http.StatusForbidden, directRR.Code, "direct HandlePutProjectGitHubTriggerSettings must deny delegated-agent 403 before ReadJSON")
+	assert.Zero(t, allowDeps.authorizeCalls.Load(), "inner non-user PUT deny must short-circuit before Authorize")
 
 	// 6. Non-existent project returns 404 to a caller with system-wide read/configure,
 	// while agent PUT on a non-existent project still returns uniform 403.
@@ -422,4 +428,17 @@ func TestProjectGitHubTriggerSettings_RoundTripValidationAndAudit(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, 2, total)
 	require.Len(t, audits, 2)
+}
+
+// allowAllAuthorizeDeps wraps fakeDeps with an Authorize implementation that
+// always allows, so direct-call unit tests can pin inner handler guards
+// independently of AuthzService decisions.
+type allowAllAuthorizeDeps struct {
+	*fakeDeps
+	authorizeCalls atomic.Int64
+}
+
+func (d *allowAllAuthorizeDeps) Authorize(_ http.ResponseWriter, _ *http.Request, _ authzkernel.Resource, _ authzkernel.Action) bool {
+	d.authorizeCalls.Add(1)
+	return true
 }
