@@ -713,7 +713,7 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 		}) == agentAuthoringFlipHandled {
 			return
 		}
-		subjectDialect, subjectRule, subjectMode, _, ok := s.writeAndValidateTriggerSubject(w, ctx, nil, false)
+		subjectDialect, subjectRule, subjectMode, _, ok := s.writeAndValidateTriggerSubject(w, ctx, store.TriggerSourceKindWebhook, nil, false)
 		if !ok {
 			return
 		}

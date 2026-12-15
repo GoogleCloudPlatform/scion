@@ -271,10 +271,6 @@ func (svc Service) CompileTriggerMatchRuleForSource(ctx context.Context, sourceK
 	return ErrTriggerRuleEngineNotInitialized
 }
 
-func (svc Service) CompileTriggerSubjectRule(ctx context.Context, dialect, expr string) error {
-	return svc.CompileTriggerSubjectRuleForSource(ctx, "", dialect, expr)
-}
-
 func (svc Service) CompileTriggerSubjectRuleForSource(ctx context.Context, sourceKind, dialect, expr string) error {
 	if svc.d == nil {
 		return ErrTriggerRuleEngineNotInitialized
@@ -1144,15 +1140,10 @@ func parseTriggerCoalesceWindow(raw string) (int, error) {
 }
 
 // WriteAndValidateTriggerSubject normalizes and compiles a trigger's subject
-// block at authoring time (create, PATCH, or resume). When explicitDialect is
-// true, an empty expr is refused as a malformed request.
-func (svc Service) WriteAndValidateTriggerSubject(w http.ResponseWriter, ctx context.Context, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
-	return svc.WriteAndValidateTriggerSubjectForSource(w, ctx, "", spec, explicitDialect)
-}
-
-// WriteAndValidateTriggerSubjectForSource is like WriteAndValidateTriggerSubject
-// but compiles the subject rule in the source-scoped environment for sourceKind.
-func (svc Service) WriteAndValidateTriggerSubjectForSource(w http.ResponseWriter, ctx context.Context, sourceKind string, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
+// block at authoring time (create, PATCH, source change, or resume) in the
+// source-scoped environment for sourceKind. When explicitDialect is true, an
+// empty expr is refused as a malformed request.
+func (svc Service) WriteAndValidateTriggerSubject(w http.ResponseWriter, ctx context.Context, sourceKind string, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
 	if svc.d == nil {
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return "", "", "", 0, false

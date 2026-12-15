@@ -1134,8 +1134,8 @@ func (s *Server) writeAndValidateTriggerMatch(
 	return s.triggerSvc().WriteAndValidateTriggerMatch(w, ctx, projectID, spec, opts)
 }
 
-func (s *Server) writeAndValidateTriggerSubject(w http.ResponseWriter, ctx context.Context, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
-	return s.triggerSvc().WriteAndValidateTriggerSubject(w, ctx, spec, explicitDialect)
+func (s *Server) writeAndValidateTriggerSubject(w http.ResponseWriter, ctx context.Context, sourceKind string, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
+	return s.triggerSvc().WriteAndValidateTriggerSubject(w, ctx, sourceKind, spec, explicitDialect)
 }
 
 // --- P2b forwarders ---
