@@ -4035,7 +4035,7 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 	// and generate reply previews using a single batch query.
 	var messageExtensions map[string]*WebChatMessageExt
 	var replyPreviews map[string]chatReplyPreview
-	var refMsgs map[string]*store.Message
+	var visibleRefMsgs map[string]*store.Message
 	// extsKnown records that the extension rows were read, so
 	// messageExtensions tells which messages are soft-deleted.
 	extsKnown := false
@@ -4072,10 +4072,10 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 					slog.Warn("chat v2 reply preview extension lookup failed", "key", key, "error", replyExtsErr)
 				}
 
-				var refErr error
-				refMsgs, refErr = s.store.GetMessagesByIDs(ctx, replyToIDs)
+				refMsgs, refErr := s.store.GetMessagesByIDs(ctx, replyToIDs)
 				if refErr == nil {
 					replyPreviews = make(map[string]chatReplyPreview, len(replyToIDs))
+					visibleRefMsgs = make(map[string]*store.Message, len(replyToIDs))
 					// A reply target that no longer exists (removed by
 					// chat retention or any other hard delete) gets a
 					// preview marked unavailable, so the client can show
@@ -4096,6 +4096,7 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 						if !sameConversation(refMsg, historyConvID) {
 							continue
 						}
+						visibleRefMsgs[id] = refMsg
 						content := refMsg.Msg
 						// If the referenced message is deleted, show
 						// "[deleted]" instead of leaking the original text.
@@ -4148,7 +4149,7 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 
 	s.noteMessageReactions(ctx, GetIdentityFromContext(ctx), result.Items)
 
-	deletedAgents := chatHistoryDeletedAgentIDs(ctx, s.store, result.Items, refMsgs)
+	deletedAgents := chatHistoryDeletedAgentIDs(ctx, s.store, result.Items, visibleRefMsgs)
 	var deletedAgentIDs []string
 	if len(deletedAgents) > 0 {
 		deletedAgentIDs = make([]string, 0, len(deletedAgents))
@@ -4157,7 +4158,7 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 		}
 		slices.Sort(deletedAgentIDs)
 		for id, preview := range replyPreviews {
-			if refMsg := refMsgs[id]; refMsg != nil && strings.HasPrefix(refMsg.Sender, "agent:") && deletedAgents[refMsg.SenderID] {
+			if refMsg := visibleRefMsgs[id]; refMsg != nil && strings.HasPrefix(refMsg.Sender, "agent:") && deletedAgents[refMsg.SenderID] {
 				preview.SenderDeleted = true
 				replyPreviews[id] = preview
 			}

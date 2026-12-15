@@ -285,7 +285,8 @@ describe('chat deleted agent sender rendering and context menu', () => {
 
     const filteredActions = internals.filteredMenuActions(goneMsg);
     const byId = new Map(filteredActions.map((a) => [a.id, a]));
-    expect(byId.get('show-in-conversation')?.disabled).toBeUndefined();
+    expect(byId.get('jump')).toBeDefined();
+    expect(byId.get('jump')?.disabled).toBeUndefined();
     expect(byId.get('reply')?.disabled).toBe(true);
     expect(byId.get('open-graph')?.disabled).toBe(true);
     expect(byId.get('copy-text')?.disabled).toBeUndefined();

@@ -5469,7 +5469,65 @@ func TestChatV2_History_DeletedAgentIDs(t *testing.T) {
 		Channel:        "web",
 		CreatedAt:      baseTime.Add(4 * time.Second),
 	}
-	for _, m := range []*store.Message{msgLive, msgSoftDel, msgMissing, msgHumanReplyToDeleted, msgHumanReplyToLive} {
+	// Cross-conversation reply target: a legacy or tampered replyToId pointing
+	// to a deleted agent's message in a different conversation must not leak
+	// that foreign agent's ID into DeletedAgentIDs or ReplyPreviews.
+	foreignDeletedAgent := &store.Agent{
+		ID:        tid("agent-foreign-del"),
+		Slug:      "foreign-gone-bot",
+		Name:      "foreign-gone-bot",
+		ProjectID: proj.ID,
+		Phase:     "stopped",
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	if err := s.CreateAgent(ctx, foreignDeletedAgent); err != nil {
+		t.Fatalf("CreateAgent(foreignDeletedAgent): %v", err)
+	}
+	if err := s.DeleteAgent(ctx, foreignDeletedAgent.ID); err != nil {
+		t.Fatalf("DeleteAgent(foreignDeletedAgent): %v", err)
+	}
+	otherTopicID := tid("topic-other-conv")
+	if err := wcs.CreateTopic(ctx, WebChatTopic{
+		ID:        otherTopicID,
+		ProjectID: proj.ID,
+		Name:      "private",
+		CreatedBy: "dev",
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("CreateTopic(other): %v", err)
+	}
+	setTopicConversationID(t, db, s, otherTopicID, proj.ID)
+	otherConvID := topicConversationID(t, wcs, otherTopicID)
+
+	msgForeignDel := &store.Message{
+		ID:             tid("msg-foreign-del"),
+		ProjectID:      proj.ID,
+		ConversationID: otherConvID,
+		Sender:         "agent:" + foreignDeletedAgent.Slug,
+		SenderID:       foreignDeletedAgent.ID,
+		Recipient:      "user:dev",
+		RecipientID:    DevUserID,
+		Msg:            "secret from another conversation",
+		Type:           "assistant-reply",
+		Channel:        "web",
+		AgentID:        foreignDeletedAgent.ID,
+		CreatedAt:      baseTime.Add(5 * time.Second),
+	}
+	msgHumanReplyToForeign := &store.Message{
+		ID:             tid("msg-human-reply-foreign"),
+		ProjectID:      proj.ID,
+		ConversationID: convID,
+		Sender:         "user:dev",
+		SenderID:       DevUserID,
+		Recipient:      "user:dev",
+		RecipientID:    DevUserID,
+		Msg:            "tampered cross-conversation reply",
+		Type:           "chat",
+		Channel:        "web",
+		CreatedAt:      baseTime.Add(6 * time.Second),
+	}
+	for _, m := range []*store.Message{msgLive, msgSoftDel, msgMissing, msgHumanReplyToDeleted, msgHumanReplyToLive, msgForeignDel, msgHumanReplyToForeign} {
 		if err := s.CreateMessage(ctx, m); err != nil {
 			t.Fatalf("CreateMessage(%s): %v", m.ID, err)
 		}
@@ -5479,6 +5537,9 @@ func TestChatV2_History_DeletedAgentIDs(t *testing.T) {
 	}
 	if err := wcs.SetMessageReplyTo(ctx, msgHumanReplyToLive.ID, msgLive.ID); err != nil {
 		t.Fatalf("SetMessageReplyTo(live): %v", err)
+	}
+	if err := wcs.SetMessageReplyTo(ctx, msgHumanReplyToForeign.ID, msgForeignDel.ID); err != nil {
+		t.Fatalf("SetMessageReplyTo(foreign): %v", err)
 	}
 
 	rec := doRequest(t, srv, http.MethodGet, "/api/v1/chat/conversations/"+topicID+"/messages", nil)
@@ -5495,6 +5556,12 @@ func TestChatV2_History_DeletedAgentIDs(t *testing.T) {
 	slices.Sort(wantDeleted)
 	if !slices.Equal(resp.DeletedAgentIDs, wantDeleted) {
 		t.Errorf("DeletedAgentIDs = %v, want %v", resp.DeletedAgentIDs, wantDeleted)
+	}
+	if slices.Contains(resp.DeletedAgentIDs, foreignDeletedAgent.ID) {
+		t.Errorf("cross-conversation deleted agent %s leaked into DeletedAgentIDs", foreignDeletedAgent.ID)
+	}
+	if _, leaked := resp.ReplyPreviews[msgForeignDel.ID]; leaked {
+		t.Errorf("cross-conversation reply preview %s must not be emitted", msgForeignDel.ID)
 	}
 	if slices.Contains(resp.DeletedAgentIDs, liveAgent.ID) {
 		t.Errorf("live agent %s must not appear in DeletedAgentIDs", liveAgent.ID)
