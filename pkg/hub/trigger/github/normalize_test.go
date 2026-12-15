@@ -2235,7 +2235,7 @@ func TestNormalize_CheckSuite(t *testing.T) {
 		sha1 := "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
 		sha256Hex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-		makeWithCS := func(csOverrides map[string]any) []byte {
+		makeWithRepoAndCS := func(repoFullName string, csOverrides map[string]any) []byte {
 			cs := map[string]any{
 				"id":            22001100,
 				"head_branch":   "feat/ci",
@@ -2254,7 +2254,7 @@ func TestNormalize_CheckSuite(t *testing.T) {
 				"check_suite": cs,
 				"repository": map[string]any{
 					"id":             1296269,
-					"full_name":      "octo-org/octo-repo",
+					"full_name":      repoFullName,
 					"name":           "octo-repo",
 					"private":        false,
 					"default_branch": "main",
@@ -2266,6 +2266,9 @@ func TestNormalize_CheckSuite(t *testing.T) {
 			})
 			require.NoError(t, err)
 			return b
+		}
+		makeWithCS := func(csOverrides map[string]any) []byte {
+			return makeWithRepoAndCS("octo-org/octo-repo", csOverrides)
 		}
 
 		// Absent check_suite.html_url (real GitHub payload) synthesizes the commit checks URL.
@@ -2324,5 +2327,25 @@ func TestNormalize_CheckSuite(t *testing.T) {
 			require.NoError(t, err, "repo=%q", badRepo)
 			assert.NotContains(t, attrs, "html_url", "repo=%q must not synthesize html_url", badRepo)
 		}
+
+		// Owner or repo segments containing characters outside [A-Za-z0-9._-]
+		// (e.g. '?', '%', '#', '\') pass parseOwnerRepo but must suppress
+		// html_url synthesis.
+		for _, unsafeRepo := range []string{
+			"octo-org/octo-repo?x=1",
+			"octo-org/octo-repo%2fname",
+			"octo-org/octo-repo#frag",
+			`octo\org/octo-repo`,
+		} {
+			resUnsafe, err := Normalize(EventCheckSuite, "d-cs-unsafe-repo", makeWithRepoAndCS(unsafeRepo, nil), Options{ReceivedAt: baseNow})
+			require.NoError(t, err, "repo=%q", unsafeRepo)
+			assert.NotContains(t, resUnsafe.Attributes, "html_url", "repo=%q must not synthesize html_url", unsafeRepo)
+		}
+
+		// Owner and repo segments containing '.', '_' and '-' still synthesize html_url.
+		validPunctRepo := "octo.org_1-a/octo.repo_2-b"
+		resPunct, err := Normalize(EventCheckSuite, "d-cs-punct-repo", makeWithRepoAndCS(validPunctRepo, nil), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, "https://github.com/"+validPunctRepo+"/commit/"+sha1+"/checks", resPunct.Attributes["html_url"])
 	})
 }

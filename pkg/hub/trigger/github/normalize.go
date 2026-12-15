@@ -964,7 +964,7 @@ func normalizeCheckSuite(
 
 	if htmlURL := optCleanString(csMap, "html_url"); htmlURL != "" {
 		attrs["html_url"] = htmlURL
-	} else if _, _, ok := parseOwnerRepo(repoFullName); ok && isGitSHAHex(attrs["head_sha"]) {
+	} else if owner, repo, ok := parseOwnerRepo(repoFullName); ok && isGitHubRepoSegment(owner) && isGitHubRepoSegment(repo) && isGitSHAHex(attrs["head_sha"]) {
 		attrs["html_url"] = "https://github.com/" + repoFullName + "/commit/" + attrs["head_sha"] + "/checks"
 	}
 
@@ -1560,6 +1560,20 @@ func parseOwnerRepo(fullName string) (owner, repo string, ok bool) {
 		return "", "", false
 	}
 	return owner, repo, true
+}
+
+func isGitHubRepoSegment(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func allPrintable(s string) bool {
