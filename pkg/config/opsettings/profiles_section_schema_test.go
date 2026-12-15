@@ -54,6 +54,27 @@ func TestProfilesSectionSchema_RejectsUnknownKey(t *testing.T) {
 	}
 }
 
+// TestProfilesSectionSchema_DockerCheckPins checks that a stored profile can
+// carry Docker check pins, with the same rules as settings.yaml.
+func TestProfilesSectionSchema_DockerCheckPins(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	profile := func(pins string) json.RawMessage {
+		return json.RawMessage(`{"checks": {"runtime": "docker", "docker_check": ` + pins + `}}`)
+	}
+	if errs := Validate("profiles", profile(`{"image_id": "`+digest+`", "harness_config_hash": "`+digest+`"}`)); len(errs) != 0 {
+		t.Fatalf("valid docker_check pins rejected: %v", errs)
+	}
+	for name, pins := range map[string]string{
+		"missing hash": `{"image_id": "` + digest + `"}`,
+		"short digest": `{"image_id": "sha256:abc", "harness_config_hash": "` + digest + `"}`,
+		"unknown key":  `{"image_id": "` + digest + `", "harness_config_hash": "` + digest + `", "env": {}}`,
+	} {
+		if errs := Validate("profiles", profile(pins)); len(errs) == 0 {
+			t.Errorf("%s: docker_check passed validation; want a schema error", name)
+		}
+	}
+}
+
 // TestProfilesSectionSchema_KubernetesBlockServiceAccount checks the
 // kubernetes_block_service_account field, which V1ProfileConfig has and the
 // section schema now lists, with the same rule as settings-v1.schema.json.

@@ -968,6 +968,18 @@ func compileSchemas() {
 					"tolerations":          map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}},
 					"runtime_class_name":   map[string]interface{}{"type": "string"},
 					"substrate_source_tag": map[string]interface{}{"type": "string"},
+
+					// Operator pins for a profile reserved for restricted
+					// Docker checks; the same rules as settings-v1.schema.json.
+					"docker_check": map[string]interface{}{
+						"type":     "object",
+						"required": []string{"image_id", "harness_config_hash"},
+						"properties": map[string]interface{}{
+							"image_id":            map[string]interface{}{"type": "string", "pattern": `^sha256:[0-9a-f]{64}$`},
+							"harness_config_hash": map[string]interface{}{"type": "string", "pattern": `^sha256:[0-9a-f]{64}$`},
+						},
+						"additionalProperties": false,
+					},
 				},
 				// Each property is a V1ProfileConfig field (pinned by
 				// TestProfilesSectionSchema_MatchesProfileConfig). A key the
