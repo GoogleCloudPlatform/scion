@@ -109,6 +109,7 @@ func OverlayMapSections(dbSections map[string]json.RawMessage, bootstrap *koanf.
 			if v == nil {
 				v = map[string]HarnessConfigEntry{}
 			}
+			applyHarnessConfigMapAuthTypeDefaults(v)
 			out.HarnessConfigs = v
 		}
 	} else {
@@ -145,6 +146,7 @@ func HarnessConfigsFromBootstrapKoanf(k *koanf.Koanf) map[string]HarnessConfigEn
 	if !bootstrapSection(k, "harness_configs", &v) {
 		return nil
 	}
+	applyHarnessConfigMapAuthTypeDefaults(v)
 	return v
 }
 

@@ -221,6 +221,7 @@ func declaredConfig(name string, hcDir *config.HarnessConfigDir, settings *confi
 	if entry.Harness == "" {
 		entry.Harness = name
 	}
+	config.ApplyHarnessAuthTypeDefaults(&entry)
 	return entry
 }
 

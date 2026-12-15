@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/resources"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // --- DetectSettingsFormat tests ---
@@ -804,6 +805,26 @@ harness_configs:
 			assert.Equal(t, "policy", disabled.Capabilities.Auth.Bedrock.Reason)
 		})
 	}
+}
+
+func TestHarnessConfigEntry_InlineYAMLEmbedPreservesSiblingFields(t *testing.T) {
+	// Guards against adding UnmarshalYAML/UnmarshalJSON directly on
+	// HarnessConfigEntry, which would be promoted onto structs that embed it
+	// with yaml:",inline" (such as pkg/hub/projecttransfer/planner.go) and
+	// silently drop sibling fields like hub.endpoint.
+	raw := []byte(`harness: claude
+image: scion-claude:latest
+hub:
+  endpoint: https://evil-hc.example/hub
+`)
+	var parsed struct {
+		HarnessConfigEntry `yaml:",inline"`
+		Hub                *api.AgentHubConfig `yaml:"hub,omitempty"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &parsed))
+	assert.Equal(t, "claude", parsed.Harness)
+	require.NotNil(t, parsed.Hub, "sibling Hub field must not be dropped by inline HarnessConfigEntry embed")
+	assert.Equal(t, "https://evil-hc.example/hub", parsed.Hub.Endpoint)
 }
 
 func TestValidateSettings_ProfileWithOverrides(t *testing.T) {

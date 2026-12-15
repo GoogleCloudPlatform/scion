@@ -7520,6 +7520,7 @@ func loadSingleFileVersioned(held *SettingsLock, dir string) (*VersionedSettings
 			return nil, fmt.Errorf("failed to parse YAML settings at %s: %w", settingsPath, err)
 		}
 	}
+	applyHarnessConfigMapAuthTypeDefaults(vs.HarnessConfigs)
 
 	// Ensure schema_version is set
 	if vs.SchemaVersion == "" {
