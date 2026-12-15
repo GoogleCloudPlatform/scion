@@ -5336,3 +5336,258 @@ func TestChatV2_GetTopic_CacheControlNoStore(t *testing.T) {
 		t.Errorf("Cache-Control = %q, want %q", got, "no-store")
 	}
 }
+
+func TestChatV2_History_DeletedAgentIDs(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	proj := &store.Project{
+		ID:      tid("proj-del-sender"),
+		Name:    "del-sender",
+		Slug:    "del-sender",
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	liveAgent := &store.Agent{
+		ID:        tid("agent-live"),
+		Slug:      "live-bot",
+		Name:      "live-bot",
+		ProjectID: proj.ID,
+		Phase:     "running",
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	softDeletedAgent := &store.Agent{
+		ID:        tid("agent-soft-del"),
+		Slug:      "gone-bot",
+		Name:      "gone-bot",
+		ProjectID: proj.ID,
+		Phase:     "stopped",
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	for _, a := range []*store.Agent{liveAgent, softDeletedAgent} {
+		if err := s.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("CreateAgent(%s): %v", a.Slug, err)
+		}
+	}
+	if err := s.DeleteAgent(ctx, softDeletedAgent.ID); err != nil {
+		t.Fatalf("DeleteAgent(%s): %v", softDeletedAgent.ID, err)
+	}
+	missingAgentID := tid("agent-missing")
+
+	db := openTestMemorySQLite(t, "sqlite")
+	wcs := NewWebChatStore(db, "sqlite")
+	if err := wcs.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	srv.SetWebChatStore(wcs)
+
+	topicID := tid("topic-del-sender")
+	if err := wcs.CreateTopic(ctx, WebChatTopic{
+		ID:        topicID,
+		ProjectID: proj.ID,
+		Name:      "general",
+		CreatedBy: "dev",
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	setTopicConversationID(t, db, s, topicID, proj.ID)
+	convID := topicConversationID(t, wcs, topicID)
+
+	baseTime := time.Now().UTC().Add(-10 * time.Minute)
+	msgLive := &store.Message{
+		ID:             tid("msg-live"),
+		ProjectID:      proj.ID,
+		ConversationID: convID,
+		Sender:         "agent:" + liveAgent.Slug,
+		SenderID:       liveAgent.ID,
+		Recipient:      "user:dev",
+		RecipientID:    DevUserID,
+		Msg:            "hello from live agent",
+		Type:           "assistant-reply",
+		Channel:        "web",
+		AgentID:        liveAgent.ID,
+		CreatedAt:      baseTime,
+	}
+	msgSoftDel := &store.Message{
+		ID:             tid("msg-soft-del"),
+		ProjectID:      proj.ID,
+		ConversationID: convID,
+		Sender:         "agent:" + softDeletedAgent.Slug,
+		SenderID:       softDeletedAgent.ID,
+		Recipient:      "user:dev",
+		RecipientID:    DevUserID,
+		Msg:            "hello from soft-deleted agent",
+		Type:           "assistant-reply",
+		Channel:        "web",
+		AgentID:        softDeletedAgent.ID,
+		CreatedAt:      baseTime.Add(time.Second),
+	}
+	msgMissing := &store.Message{
+		ID:             tid("msg-missing"),
+		ProjectID:      proj.ID,
+		ConversationID: convID,
+		Sender:         "agent:vanished-bot",
+		SenderID:       missingAgentID,
+		Recipient:      "user:dev",
+		RecipientID:    DevUserID,
+		Msg:            "hello from vanished agent",
+		Type:           "assistant-reply",
+		Channel:        "web",
+		AgentID:        missingAgentID,
+		CreatedAt:      baseTime.Add(2 * time.Second),
+	}
+	msgHumanReplyToDeleted := &store.Message{
+		ID:             tid("msg-human-reply-del"),
+		ProjectID:      proj.ID,
+		ConversationID: convID,
+		Sender:         "user:dev",
+		SenderID:       DevUserID,
+		Recipient:      "user:dev",
+		RecipientID:    DevUserID,
+		Msg:            "replying to soft-deleted agent",
+		Type:           "chat",
+		Channel:        "web",
+		CreatedAt:      baseTime.Add(3 * time.Second),
+	}
+	msgHumanReplyToLive := &store.Message{
+		ID:             tid("msg-human-reply-live"),
+		ProjectID:      proj.ID,
+		ConversationID: convID,
+		Sender:         "user:dev",
+		SenderID:       DevUserID,
+		Recipient:      "user:dev",
+		RecipientID:    DevUserID,
+		Msg:            "replying to live agent",
+		Type:           "chat",
+		Channel:        "web",
+		CreatedAt:      baseTime.Add(4 * time.Second),
+	}
+	// Cross-conversation reply target: a legacy or tampered replyToId pointing
+	// to a deleted agent's message in a different conversation must not leak
+	// that foreign agent's ID into DeletedAgentIDs or ReplyPreviews.
+	foreignDeletedAgent := &store.Agent{
+		ID:        tid("agent-foreign-del"),
+		Slug:      "foreign-gone-bot",
+		Name:      "foreign-gone-bot",
+		ProjectID: proj.ID,
+		Phase:     "stopped",
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	if err := s.CreateAgent(ctx, foreignDeletedAgent); err != nil {
+		t.Fatalf("CreateAgent(foreignDeletedAgent): %v", err)
+	}
+	if err := s.DeleteAgent(ctx, foreignDeletedAgent.ID); err != nil {
+		t.Fatalf("DeleteAgent(foreignDeletedAgent): %v", err)
+	}
+	otherTopicID := tid("topic-other-conv")
+	if err := wcs.CreateTopic(ctx, WebChatTopic{
+		ID:        otherTopicID,
+		ProjectID: proj.ID,
+		Name:      "private",
+		CreatedBy: "dev",
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("CreateTopic(other): %v", err)
+	}
+	setTopicConversationID(t, db, s, otherTopicID, proj.ID)
+	otherConvID := topicConversationID(t, wcs, otherTopicID)
+
+	msgForeignDel := &store.Message{
+		ID:             tid("msg-foreign-del"),
+		ProjectID:      proj.ID,
+		ConversationID: otherConvID,
+		Sender:         "agent:" + foreignDeletedAgent.Slug,
+		SenderID:       foreignDeletedAgent.ID,
+		Recipient:      "user:dev",
+		RecipientID:    DevUserID,
+		Msg:            "secret from another conversation",
+		Type:           "assistant-reply",
+		Channel:        "web",
+		AgentID:        foreignDeletedAgent.ID,
+		CreatedAt:      baseTime.Add(5 * time.Second),
+	}
+	msgHumanReplyToForeign := &store.Message{
+		ID:             tid("msg-human-reply-foreign"),
+		ProjectID:      proj.ID,
+		ConversationID: convID,
+		Sender:         "user:dev",
+		SenderID:       DevUserID,
+		Recipient:      "user:dev",
+		RecipientID:    DevUserID,
+		Msg:            "tampered cross-conversation reply",
+		Type:           "chat",
+		Channel:        "web",
+		CreatedAt:      baseTime.Add(6 * time.Second),
+	}
+	for _, m := range []*store.Message{msgLive, msgSoftDel, msgMissing, msgHumanReplyToDeleted, msgHumanReplyToLive, msgForeignDel, msgHumanReplyToForeign} {
+		if err := s.CreateMessage(ctx, m); err != nil {
+			t.Fatalf("CreateMessage(%s): %v", m.ID, err)
+		}
+	}
+	if err := wcs.SetMessageReplyTo(ctx, msgHumanReplyToDeleted.ID, msgSoftDel.ID); err != nil {
+		t.Fatalf("SetMessageReplyTo(deleted): %v", err)
+	}
+	if err := wcs.SetMessageReplyTo(ctx, msgHumanReplyToLive.ID, msgLive.ID); err != nil {
+		t.Fatalf("SetMessageReplyTo(live): %v", err)
+	}
+	if err := wcs.SetMessageReplyTo(ctx, msgHumanReplyToForeign.ID, msgForeignDel.ID); err != nil {
+		t.Fatalf("SetMessageReplyTo(foreign): %v", err)
+	}
+
+	rec := doRequest(t, srv, http.MethodGet, "/api/v1/chat/conversations/"+topicID+"/messages", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("history: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp chatHistoryResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode history: %v", err)
+	}
+
+	wantDeleted := []string{softDeletedAgent.ID, missingAgentID}
+	slices.Sort(wantDeleted)
+	if !slices.Equal(resp.DeletedAgentIDs, wantDeleted) {
+		t.Errorf("DeletedAgentIDs = %v, want %v", resp.DeletedAgentIDs, wantDeleted)
+	}
+	if slices.Contains(resp.DeletedAgentIDs, foreignDeletedAgent.ID) {
+		t.Errorf("cross-conversation deleted agent %s leaked into DeletedAgentIDs", foreignDeletedAgent.ID)
+	}
+	if _, leaked := resp.ReplyPreviews[msgForeignDel.ID]; leaked {
+		t.Errorf("cross-conversation reply preview %s must not be emitted", msgForeignDel.ID)
+	}
+	if slices.Contains(resp.DeletedAgentIDs, liveAgent.ID) {
+		t.Errorf("live agent %s must not appear in DeletedAgentIDs", liveAgent.ID)
+	}
+	if slices.Contains(resp.DeletedAgentIDs, DevUserID) {
+		t.Errorf("human sender %s must not appear in DeletedAgentIDs", DevUserID)
+	}
+
+	delPreview, ok := resp.ReplyPreviews[msgSoftDel.ID]
+	if !ok {
+		t.Fatalf("missing reply preview for %s", msgSoftDel.ID)
+	}
+	if !delPreview.SenderDeleted {
+		t.Errorf("reply preview for deleted agent %s has SenderDeleted=false, want true", msgSoftDel.ID)
+	}
+
+	livePreview, ok := resp.ReplyPreviews[msgLive.ID]
+	if !ok {
+		t.Fatalf("missing reply preview for %s", msgLive.ID)
+	}
+	if livePreview.SenderDeleted {
+		t.Errorf("reply preview for live agent %s has SenderDeleted=true, want false", msgLive.ID)
+	}
+
+	// Negative case: nil store fails open without marking any agent deleted.
+	if got := chatHistoryDeletedAgentIDs(ctx, nil, resp.Messages, nil); got != nil {
+		t.Errorf("chatHistoryDeletedAgentIDs(nil store) = %v, want nil", got)
+	}
+}
