@@ -864,6 +864,26 @@ func (_u *TriggerUpdate) SetUpdated(v time.Time) *TriggerUpdate {
 	return _u
 }
 
+// SetRulesUpdatedAt sets the "rules_updated_at" field.
+func (_u *TriggerUpdate) SetRulesUpdatedAt(v time.Time) *TriggerUpdate {
+	_u.mutation.SetRulesUpdatedAt(v)
+	return _u
+}
+
+// SetNillableRulesUpdatedAt sets the "rules_updated_at" field if the given value is not nil.
+func (_u *TriggerUpdate) SetNillableRulesUpdatedAt(v *time.Time) *TriggerUpdate {
+	if v != nil {
+		_u.SetRulesUpdatedAt(*v)
+	}
+	return _u
+}
+
+// ClearRulesUpdatedAt clears the value of the "rules_updated_at" field.
+func (_u *TriggerUpdate) ClearRulesUpdatedAt() *TriggerUpdate {
+	_u.mutation.ClearRulesUpdatedAt()
+	return _u
+}
+
 // Mutation returns the TriggerMutation object of the builder.
 func (_u *TriggerUpdate) Mutation() *TriggerMutation {
 	return _u.mutation
@@ -1170,6 +1190,12 @@ func (_u *TriggerUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(trigger.FieldUpdated, field.TypeTime, value)
+	}
+	if value, ok := _u.mutation.RulesUpdatedAt(); ok {
+		_spec.SetField(trigger.FieldRulesUpdatedAt, field.TypeTime, value)
+	}
+	if _u.mutation.RulesUpdatedAtCleared() {
+		_spec.ClearField(trigger.FieldRulesUpdatedAt, field.TypeTime)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -2026,6 +2052,26 @@ func (_u *TriggerUpdateOne) SetUpdated(v time.Time) *TriggerUpdateOne {
 	return _u
 }
 
+// SetRulesUpdatedAt sets the "rules_updated_at" field.
+func (_u *TriggerUpdateOne) SetRulesUpdatedAt(v time.Time) *TriggerUpdateOne {
+	_u.mutation.SetRulesUpdatedAt(v)
+	return _u
+}
+
+// SetNillableRulesUpdatedAt sets the "rules_updated_at" field if the given value is not nil.
+func (_u *TriggerUpdateOne) SetNillableRulesUpdatedAt(v *time.Time) *TriggerUpdateOne {
+	if v != nil {
+		_u.SetRulesUpdatedAt(*v)
+	}
+	return _u
+}
+
+// ClearRulesUpdatedAt clears the value of the "rules_updated_at" field.
+func (_u *TriggerUpdateOne) ClearRulesUpdatedAt() *TriggerUpdateOne {
+	_u.mutation.ClearRulesUpdatedAt()
+	return _u
+}
+
 // Mutation returns the TriggerMutation object of the builder.
 func (_u *TriggerUpdateOne) Mutation() *TriggerMutation {
 	return _u.mutation
@@ -2362,6 +2408,12 @@ func (_u *TriggerUpdateOne) sqlSave(ctx context.Context) (_node *Trigger, err er
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(trigger.FieldUpdated, field.TypeTime, value)
+	}
+	if value, ok := _u.mutation.RulesUpdatedAt(); ok {
+		_spec.SetField(trigger.FieldRulesUpdatedAt, field.TypeTime, value)
+	}
+	if _u.mutation.RulesUpdatedAtCleared() {
+		_spec.ClearField(trigger.FieldRulesUpdatedAt, field.TypeTime)
 	}
 	_node = &Trigger{config: _u.config}
 	_spec.Assign = _node.assignValues

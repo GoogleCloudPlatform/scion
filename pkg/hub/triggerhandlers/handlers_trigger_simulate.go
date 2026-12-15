@@ -292,8 +292,14 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 		if c.Outcome == trigger.CandidateOutcomeMatched {
 			matchedCount++
 		}
-		if !synthetic && !rulesChanged && !c.Trigger.UpdatedAt.IsZero() && !ev.ReceivedAt.IsZero() && c.Trigger.UpdatedAt.After(ev.ReceivedAt) {
-			rulesChanged = true
+		if !synthetic && !rulesChanged && !ev.ReceivedAt.IsZero() {
+			rulesAt := c.Trigger.CreatedAt
+			if c.Trigger.RulesUpdatedAt != nil && !c.Trigger.RulesUpdatedAt.IsZero() {
+				rulesAt = *c.Trigger.RulesUpdatedAt
+			}
+			if !rulesAt.IsZero() && rulesAt.After(ev.ReceivedAt) {
+				rulesChanged = true
+			}
 		}
 		for _, el := range c.Elements {
 			if el.Class == triggerrule.MatchClassNotEvaluated {

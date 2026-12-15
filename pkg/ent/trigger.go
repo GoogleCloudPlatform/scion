@@ -117,8 +117,10 @@ type Trigger struct {
 	// Created holds the value of the "created" field.
 	Created time.Time `json:"created,omitempty"`
 	// Updated holds the value of the "updated" field.
-	Updated      time.Time `json:"updated,omitempty"`
-	selectValues sql.SelectValues
+	Updated time.Time `json:"updated,omitempty"`
+	// Timestamp of last rule/config/status mutation (tracks revision bumps; untouched by fire counters)
+	RulesUpdatedAt *time.Time `json:"rules_updated_at,omitempty"`
+	selectValues   sql.SelectValues
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -134,7 +136,7 @@ func (*Trigger) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullInt64)
 		case trigger.FieldInitiatorPrincipalKind, trigger.FieldInitiatorPrincipalID, trigger.FieldInitiatorCredentialKind, trigger.FieldInitiatorCredentialID, trigger.FieldInitiatorCredentialSnapshot, trigger.FieldAuthorityCeilingKind, trigger.FieldAuthorityCeilingPermissionIds, trigger.FieldAuthorityCeilingBoundaryKind, trigger.FieldAuthorityCeilingBoundaryProjectID, trigger.FieldName, trigger.FieldDescription, trigger.FieldSourceKind, trigger.FieldSourceID, trigger.FieldMatchTypes, trigger.FieldMatchDialect, trigger.FieldMatchRule, trigger.FieldMatchRules, trigger.FieldMatchForm, trigger.FieldActionType, trigger.FieldActionPayload, trigger.FieldActions, trigger.FieldSubjectDialect, trigger.FieldSubjectRule, trigger.FieldSubjectMode, trigger.FieldNotify, trigger.FieldStatus, trigger.FieldStatusReason, trigger.FieldLastFireStatus, trigger.FieldLastFireError, trigger.FieldCreatedBy:
 			values[i] = new(sql.NullString)
-		case trigger.FieldAuthorityCeilingSourceExpiresAt, trigger.FieldLastFireAt, trigger.FieldConsecutiveErrorSince, trigger.FieldCreated, trigger.FieldUpdated:
+		case trigger.FieldAuthorityCeilingSourceExpiresAt, trigger.FieldLastFireAt, trigger.FieldConsecutiveErrorSince, trigger.FieldCreated, trigger.FieldUpdated, trigger.FieldRulesUpdatedAt:
 			values[i] = new(sql.NullTime)
 		case trigger.FieldID, trigger.FieldProjectID:
 			values[i] = new(uuid.UUID)
@@ -472,6 +474,13 @@ func (_m *Trigger) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.Updated = value.Time
 			}
+		case trigger.FieldRulesUpdatedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field rules_updated_at", values[i])
+			} else if value.Valid {
+				_m.RulesUpdatedAt = new(time.Time)
+				*_m.RulesUpdatedAt = value.Time
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -683,6 +692,11 @@ func (_m *Trigger) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("updated=")
 	builder.WriteString(_m.Updated.Format(time.ANSIC))
+	builder.WriteString(", ")
+	if v := _m.RulesUpdatedAt; v != nil {
+		builder.WriteString("rules_updated_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteByte(')')
 	return builder.String()
 }

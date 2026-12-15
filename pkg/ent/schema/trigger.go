@@ -124,6 +124,10 @@ func (Trigger) Fields() []ent.Field {
 		field.Time("updated").
 			Default(time.Now).
 			UpdateDefault(time.Now),
+		field.Time("rules_updated_at").
+			Optional().
+			Nillable().
+			Comment("Timestamp of last rule/config/status mutation (tracks revision bumps; untouched by fire counters)"),
 	}
 }
 

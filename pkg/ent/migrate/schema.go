@@ -5081,6 +5081,7 @@ var (
 		{Name: "created_by", Type: field.TypeString, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
 		{Name: "updated", Type: field.TypeTime},
+		{Name: "rules_updated_at", Type: field.TypeTime, Nullable: true},
 	}
 	// TriggersTable holds the schema information for the "triggers" table.
 	TriggersTable = &schema.Table{

@@ -628,13 +628,14 @@ func (s *TriggerStore) DeleteWebhookEndpoint(ctx context.Context, projectID, id 
 				depIDs = append(depIDs, d.ID)
 				pausedTriggerIDs = append(pausedTriggerIDs, d.ID.String())
 			}
-			now := time.Now().UTC()
+			now := time.Now().UTC().Truncate(time.Microsecond)
 			if _, uErr := client.Trigger.Update().
 				Where(trigger.IDIn(depIDs...)).
 				SetStatus(store.TriggerStatusPaused).
 				SetStatusReason(store.TriggerStatusReasonSourceDeleted).
 				AddRevision(1).
 				SetUpdated(now).
+				SetRulesUpdatedAt(now).
 				Save(ctx); uErr != nil {
 				return mapError(uErr)
 			}
@@ -758,6 +759,7 @@ func (s *TriggerStore) DeleteWebhookEndpointForBoundAgent(ctx context.Context, p
 				SetStatusReason(store.TriggerStatusReasonSourceDeleted).
 				AddRevision(1).
 				SetUpdated(now).
+				SetRulesUpdatedAt(now).
 				Save(ctx); uErr != nil {
 				return mapError(uErr)
 			}
@@ -1211,6 +1213,7 @@ func entTriggerToStore(e *ent.Trigger) *store.Trigger {
 		CreatedBy:               e.CreatedBy,
 		CreatedAt:               e.Created,
 		UpdatedAt:               e.Updated,
+		RulesUpdatedAt:          e.RulesUpdatedAt,
 		Fixture:                 fixtureProvenanceFromColumns(e.FixtureRootID, e.FixtureIssuerID),
 	}
 	tr.InitiatorAttribution = initiatorAttributionFromColumns(
@@ -1441,6 +1444,10 @@ func (s *TriggerStore) CreateTrigger(ctx context.Context, tr *store.Trigger) err
 	if !tr.UpdatedAt.IsZero() {
 		updatedAt = tr.UpdatedAt.UTC()
 	}
+	rulesUpdatedAt := createdAt.Truncate(time.Microsecond)
+	if tr.RulesUpdatedAt != nil && !tr.RulesUpdatedAt.IsZero() {
+		rulesUpdatedAt = tr.RulesUpdatedAt.UTC().Truncate(time.Microsecond)
+	}
 
 	create := s.client.Trigger.Create().
 		SetID(uid).
@@ -1470,7 +1477,8 @@ func (s *TriggerStore) CreateTrigger(ctx context.Context, tr *store.Trigger) err
 		SetErrorCount(tr.ErrorCount).
 		SetConsecutiveErrorCount(tr.ConsecutiveErrorCount).
 		SetCreated(createdAt).
-		SetUpdated(updatedAt)
+		SetUpdated(updatedAt).
+		SetRulesUpdatedAt(rulesUpdatedAt)
 
 	if tr.ConsecutiveErrorSince != nil {
 		create.SetConsecutiveErrorSince(tr.ConsecutiveErrorSince.UTC().Truncate(time.Microsecond))
@@ -1515,6 +1523,7 @@ func (s *TriggerStore) CreateTrigger(ctx context.Context, tr *store.Trigger) err
 	}
 	tr.CreatedAt = created.Created
 	tr.UpdatedAt = created.Updated
+	tr.RulesUpdatedAt = created.RulesUpdatedAt
 	tr.Status = created.Status
 	tr.Revision = created.Revision
 	tr.MatchDialect = created.MatchDialect
@@ -1692,8 +1701,8 @@ func (s *TriggerStore) UpdateTrigger(
 		}
 	}
 
-	now := time.Now().UTC()
-	update := s.client.Trigger.Update().Where(trigger.IDEQ(uid)).AddRevision(1).SetUpdated(now)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	update := s.client.Trigger.Update().Where(trigger.IDEQ(uid)).AddRevision(1).SetUpdated(now).SetRulesUpdatedAt(now)
 	if expectedRevision > 0 {
 		update = update.Where(trigger.RevisionEQ(expectedRevision))
 	}
@@ -1830,6 +1839,7 @@ func (s *TriggerStore) UpdateTrigger(
 		return mapError(err)
 	}
 	tr.UpdatedAt = updated.Updated
+	tr.RulesUpdatedAt = updated.RulesUpdatedAt
 	tr.Status = updated.Status
 	tr.StatusReason = updated.StatusReason
 	tr.Revision = updated.Revision
@@ -1858,7 +1868,8 @@ func (s *TriggerStore) UpdateTriggerStatus(ctx context.Context, id, status, reas
 	if expectedRevision < 0 {
 		return 0, fmt.Errorf("%w: expected revision must be non-negative", store.ErrInvalidInput)
 	}
-	update := s.client.Trigger.Update().Where(trigger.IDEQ(uid)).SetStatus(status).AddRevision(1).SetUpdated(time.Now().UTC())
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	update := s.client.Trigger.Update().Where(trigger.IDEQ(uid)).SetStatus(status).AddRevision(1).SetUpdated(now).SetRulesUpdatedAt(now)
 	if expectedRevision > 0 {
 		update = update.Where(trigger.RevisionEQ(expectedRevision))
 	}

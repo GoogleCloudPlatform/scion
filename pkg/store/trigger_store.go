@@ -379,6 +379,7 @@ type Trigger struct {
 	CreatedBy               string               `json:"createdBy,omitempty"`
 	CreatedAt               time.Time            `json:"createdAt"`
 	UpdatedAt               time.Time            `json:"updatedAt"`
+	RulesUpdatedAt          *time.Time           `json:"rulesUpdatedAt,omitempty"`
 
 	InitiatorAttribution `json:"-"`
 	AuthorityCeiling     EffectCeiling     `json:"-"`
