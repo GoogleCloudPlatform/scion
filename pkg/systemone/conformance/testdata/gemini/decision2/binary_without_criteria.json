@@ -1,0 +1,81 @@
+{
+  "fixture_id": "D2-G1",
+  "description": "Gemini Decision 2 live-captured binary (noul) probe without criteria.",
+  "adapter": "gemini_decisions",
+  "provenance": {
+    "notice": "recorded from live API and scrubbed",
+    "sources": [
+      "https://generativelanguage.googleapis.com/v1beta/decisions (model=gemini-decision-2)"
+    ]
+  },
+  "invoke_cases": [
+    {
+      "name": "binary_without_criteria",
+      "model": "gemini-decision-2",
+      "request": {
+        "rule": {
+          "version": 1,
+          "form": "portable",
+          "binding": {},
+          "questions": [
+            {
+              "id": "is_damaged",
+              "type": "binary",
+              "instructions": "Does `probe.text` describe physical damage to a delivered item?"
+            }
+          ]
+        },
+        "input": [
+          {
+            "name": "probe.text",
+            "kind": "text",
+            "value": "Synthetic sample: the shipping box arrived crushed and the monitor screen is cracked.",
+            "trust": "untrusted"
+          }
+        ]
+      },
+      "expected_path": "/v1beta/decisions",
+      "mock_response": {
+        "status_code": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "raw_body": "{\"answers\":{\"is_damaged\":{\"confidence\":0.9820618642027071,\"noul\":0.9820618642027071,\"type\":\"noul\"}},\"usage\":{\"total_tokens\":96,\"total_input_tokens\":96,\"input_tokens_by_modality\":[{\"modality\":\"text\",\"tokens\":96}],\"total_output_tokens\":0}}"
+      },
+      "expect_result": {
+        "resolved_model": "",
+        "http_status": 200,
+        "usage": {
+          "input_tokens": 96,
+          "output_tokens": 0
+        },
+        "notes": [
+          "model_unreported"
+        ],
+        "answers": {
+          "is_damaged": {
+            "primitive": "binary",
+            "status": "answered",
+            "bool": true,
+            "distribution": {
+              "false": 0.017938135797292865,
+              "true": 0.9820618642027071
+            },
+            "native_metrics": {
+              "gemini.confidence": {
+                "value": 0.9820618642027071,
+                "unit": "fraction",
+                "min": 0,
+                "max": 1,
+                "source": "provider-doc"
+              }
+            },
+            "notes": [
+              "clamped_0.01_0.99"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

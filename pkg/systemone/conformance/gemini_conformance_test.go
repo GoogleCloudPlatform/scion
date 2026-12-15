@@ -223,9 +223,7 @@ func TestGeminiConformance_CapabilitiesAndUntrustedInputIsolation(t *testing.T) 
 func TestGeminiConformance_RecordedDecision2Fixtures(t *testing.T) {
 	matches, err := filepath.Glob(filepath.FromSlash("testdata/gemini/decision2/*.json"))
 	require.NoError(t, err)
-	if len(matches) == 0 {
-		t.Skip("no recorded gemini-decision-2 fixtures present yet under testdata/gemini/decision2/")
-	}
+	require.GreaterOrEqual(t, len(matches), 5, "expected recorded gemini-decision-2 fixtures under testdata/gemini/decision2/")
 
 	adapter, ok := provider.Lookup(geminidecisions.AdapterName)
 	require.True(t, ok, "gemini_decisions adapter must be registered in provider.DefaultRegistry()")

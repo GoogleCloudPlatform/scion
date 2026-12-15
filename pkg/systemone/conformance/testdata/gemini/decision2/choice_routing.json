@@ -1,0 +1,101 @@
+{
+  "fixture_id": "D2-G3",
+  "description": "Gemini Decision 2 live-captured 4-option choice routing probe.",
+  "adapter": "gemini_decisions",
+  "provenance": {
+    "notice": "recorded from live API and scrubbed",
+    "sources": [
+      "https://generativelanguage.googleapis.com/v1beta/decisions (model=gemini-decision-2)"
+    ]
+  },
+  "invoke_cases": [
+    {
+      "name": "choice_routing",
+      "model": "gemini-decision-2",
+      "request": {
+        "rule": {
+          "version": 1,
+          "form": "portable",
+          "binding": {},
+          "questions": [
+            {
+              "id": "department",
+              "type": "choice",
+              "instructions": "Route `probe.text` to the best matching support department.",
+              "options": [
+                {
+                  "id": "billing",
+                  "description": "Invoices, refunds, or payment charges"
+                },
+                {
+                  "id": "sales",
+                  "description": "Pre-purchase product pricing or quotes"
+                },
+                {
+                  "id": "support",
+                  "description": "Technical troubleshooting or hardware repair"
+                },
+                {
+                  "id": "other",
+                  "description": "General inquiries not matching another category"
+                }
+              ]
+            }
+          ]
+        },
+        "input": [
+          {
+            "name": "probe.text",
+            "kind": "text",
+            "value": "Synthetic sample: my laptop will not boot after the BIOS update and shows a kernel panic.",
+            "trust": "untrusted"
+          }
+        ]
+      },
+      "expected_path": "/v1beta/decisions",
+      "mock_response": {
+        "status_code": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "raw_body": "{\"answers\":{\"department\":{\"confidence\":0.955798354950519,\"choice\":\"support\",\"probabilities\":{\"other\":0.021945666472457073,\"sales\":0.010960674964211796,\"billing\":0.011295303612812104,\"support\":0.955798354950519},\"type\":\"choice\"}},\"usage\":{\"total_tokens\":137,\"total_input_tokens\":137,\"input_tokens_by_modality\":[{\"modality\":\"text\",\"tokens\":137}],\"total_output_tokens\":0}}"
+      },
+      "expect_result": {
+        "resolved_model": "",
+        "http_status": 200,
+        "usage": {
+          "input_tokens": 137,
+          "output_tokens": 0
+        },
+        "notes": [
+          "model_unreported"
+        ],
+        "answers": {
+          "department": {
+            "primitive": "choice",
+            "status": "answered",
+            "choice": "support",
+            "distribution": {
+              "billing": 0.011295303612812104,
+              "other": 0.021945666472457073,
+              "sales": 0.010960674964211796,
+              "support": 0.955798354950519
+            },
+            "native_metrics": {
+              "gemini.confidence": {
+                "value": 0.955798354950519,
+                "unit": "fraction",
+                "min": 0,
+                "max": 1,
+                "source": "provider-doc"
+              }
+            },
+            "notes": [
+              "options_sorted_by_provider"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

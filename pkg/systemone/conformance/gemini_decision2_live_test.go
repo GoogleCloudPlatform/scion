@@ -99,7 +99,9 @@ func TestGeminiDecision2Live_WireVerificationAndFixtureCapture(t *testing.T) {
 				pe, ok := provider.AsProviderError(err)
 				require.True(t, ok, "expected ProviderError for bad API key, got %T: %s", err, conformance.ScrubSecretText(err.Error(), apiKey))
 				t.Logf("[%s] ProviderError reason=%s http_status=%d retryable=%v", probe.Name, pe.Reason, pe.HTTPStatus, pe.Retryable)
-				assert.Equal(t, provider.FailAuth, pe.Reason)
+				// Google's Generative Language API returns HTTP 400 (INVALID_ARGUMENT)
+				// for syntactically invalid API keys and HTTP 401/403 for unauthorized keys.
+				assert.Contains(t, []provider.FailReason{provider.FailAuth, provider.FailInvalidRequest}, pe.Reason)
 
 			case conformance.GeminiProbeKindBadModel:
 				client, rec := newRecordingLiveClient(apiKey)
