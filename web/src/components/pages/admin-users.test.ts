@@ -2610,3 +2610,269 @@ describe('admin-users avatar error fallback', () => {
     expect(img?.getAttribute('src')).toBe(workingUrl);
   });
 });
+
+describe('scion-page-admin-users — sorting', () => {
+  let element: (HTMLElement & { updateComplete: Promise<boolean> }) | undefined;
+
+  beforeAll(async () => {
+    vi.stubGlobal('fetch', vi.fn(createFetchHandler([])));
+    mod = await import('./admin-users.js');
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = undefined;
+    vi.restoreAllMocks();
+    clearAdminStatus();
+  });
+
+  function userListRequests(): URL[] {
+    return vi
+      .mocked(fetch)
+      .mock.calls.map(([url]) => new URL(requestUrl(url), 'http://localhost'))
+      .filter((u) => u.pathname === '/api/v1/users');
+  }
+
+  function renderedNames(el: HTMLElement): string[] {
+    return queryAll(el, 'tbody .user-name').map((node) => node.textContent?.trim() ?? '');
+  }
+
+  function sortHeaders(el: HTMLElement): { userHeader: HTMLElement; createdHeader: HTMLElement } {
+    const headers = queryAll(el, 'thead th.sortable');
+    expect(headers).toHaveLength(2);
+    return { userHeader: headers[0], createdHeader: headers[1] };
+  }
+
+  function createSortingFetchHandler(users: AdminUser[]) {
+    return (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const path = requestUrl(url);
+      if (path.includes('/api/v1/users') && (init?.method ?? 'GET') === 'GET') {
+        const params = new URL(path, 'http://localhost').searchParams;
+        const role = params.get('role');
+        const status = params.get('status');
+        const sort = params.get('sort') ?? 'created';
+        const dir = params.get('dir') ?? (sort === 'name' ? 'asc' : 'desc');
+
+        let filtered = [...users];
+        if (role) {
+          filtered = filtered.filter((u) => u.role === role);
+          if (!status) {
+            filtered = filtered.filter((u) => u.status !== 'invited');
+          }
+        }
+        if (status) {
+          filtered = filtered.filter((u) => u.status === status);
+        }
+
+        filtered.sort((a, b) => {
+          if (sort === 'name') {
+            const ka = (a.displayName?.trim() || a.email).toLowerCase();
+            const kb = (b.displayName?.trim() || b.email).toLowerCase();
+            const cmp = ka.localeCompare(kb);
+            if (cmp !== 0) return dir === 'desc' ? -cmp : cmp;
+            return a.id.localeCompare(b.id);
+          }
+          const cmp = a.created.localeCompare(b.created);
+          if (cmp !== 0) return dir === 'asc' ? cmp : -cmp;
+          return a.id.localeCompare(b.id);
+        });
+
+        return Promise.resolve(
+          jsonResponse({
+            users: filtered,
+            totalCount: filtered.length,
+            _capabilities: { actions: ['list'] },
+          })
+        );
+      }
+      return createFetchHandler(users)(url, init);
+    };
+  }
+
+  it('re-fetches with updated sort and dir on header clicks and renders in returned order', async () => {
+    const users = [
+      makeUser({
+        id: 'u-1',
+        displayName: 'alice',
+        email: 'z@example.com',
+        created: '2026-01-01T00:00:00Z',
+      }),
+      makeUser({
+        id: 'u-2',
+        displayName: '',
+        email: 'bob@example.com',
+        status: 'invited',
+        created: '2026-01-03T00:00:00Z',
+      }),
+      makeUser({
+        id: 'u-3',
+        displayName: 'Charlie',
+        email: 'a@example.com',
+        created: '2026-01-02T00:00:00Z',
+      }),
+    ];
+
+    clearAdminStatus();
+    vi.stubGlobal('fetch', vi.fn(createSortingFetchHandler(users)));
+    element = document.createElement('scion-page-admin-users') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+    await element.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await element.updateComplete;
+
+    // Initial load: sort=name&dir=asc
+    expect(userListRequests().at(-1)?.searchParams.get('sort')).toBe('name');
+    expect(userListRequests().at(-1)?.searchParams.get('dir')).toBe('asc');
+    expect(renderedNames(element)).toEqual(['alice', 'bob@example.com', 'Charlie']);
+
+    // Click User header -> sort=name&dir=desc
+    sortHeaders(element).userHeader.click();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await element.updateComplete;
+
+    expect(userListRequests().at(-1)?.searchParams.get('sort')).toBe('name');
+    expect(userListRequests().at(-1)?.searchParams.get('dir')).toBe('desc');
+    expect(renderedNames(element)).toEqual(['Charlie', 'bob@example.com', 'alice']);
+
+    // Click Created header -> sort=created&dir=desc
+    sortHeaders(element).createdHeader.click();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await element.updateComplete;
+
+    expect(userListRequests().at(-1)?.searchParams.get('sort')).toBe('created');
+    expect(userListRequests().at(-1)?.searchParams.get('dir')).toBe('desc');
+    expect(renderedNames(element)).toEqual(['bob@example.com', 'Charlie', 'alice']);
+
+    // Click Created header again -> sort=created&dir=asc
+    sortHeaders(element).createdHeader.click();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await element.updateComplete;
+
+    expect(userListRequests().at(-1)?.searchParams.get('sort')).toBe('created');
+    expect(userListRequests().at(-1)?.searchParams.get('dir')).toBe('asc');
+    expect(renderedNames(element)).toEqual(['alice', 'Charlie', 'bob@example.com']);
+  });
+
+  it('preserves active sort and dir across status and role filter changes', async () => {
+    const users = [
+      makeUser({ id: 'u-1', displayName: 'Alice', role: 'admin', status: 'active' }),
+      makeUser({ id: 'u-2', displayName: 'Bob', role: 'member', status: 'active' }),
+      makeUser({ id: 'u-3', displayName: 'Zoe', role: 'admin', status: 'suspended' }),
+    ];
+
+    clearAdminStatus();
+    vi.stubGlobal('fetch', vi.fn(createSortingFetchHandler(users)));
+    element = document.createElement('scion-page-admin-users') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+    await element.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await element.updateComplete;
+
+    // Toggle to name desc
+    sortHeaders(element).userHeader.click();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await element.updateComplete;
+    expect(renderedNames(element)).toEqual(['Zoe', 'Bob', 'Alice']);
+
+    // Apply role filter = admin -> must retain sort=name&dir=desc
+    const roleSelect = element.shadowRoot?.querySelector<HTMLElement & { value: string }>(
+      'sl-select.role-filter'
+    );
+    expect(roleSelect).not.toBeNull();
+    roleSelect!.value = 'admin';
+    roleSelect!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await element.updateComplete;
+
+    const afterRole = userListRequests().at(-1);
+    expect(afterRole?.searchParams.get('role')).toBe('admin');
+    expect(afterRole?.searchParams.get('sort')).toBe('name');
+    expect(afterRole?.searchParams.get('dir')).toBe('desc');
+    expect(renderedNames(element)).toEqual(['Zoe', 'Alice']);
+
+    // Apply status filter = active -> must retain sort=name&dir=desc and role=admin
+    const statusSelect = element.shadowRoot?.querySelector<HTMLElement & { value: string }>(
+      '.users-toolbar-left sl-select:not(.role-filter)'
+    );
+    expect(statusSelect).not.toBeNull();
+    statusSelect!.value = 'active';
+    statusSelect!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await element.updateComplete;
+
+    const afterStatus = userListRequests().at(-1);
+    expect(afterStatus?.searchParams.get('status')).toBe('active');
+    expect(afterStatus?.searchParams.get('role')).toBe('admin');
+    expect(afterStatus?.searchParams.get('sort')).toBe('name');
+    expect(afterStatus?.searchParams.get('dir')).toBe('desc');
+    expect(renderedNames(element)).toEqual(['Alice']);
+  });
+
+  it('ignores a stale user-list response that resolves after a newer sort request', async () => {
+    const ascUsers = [
+      makeUser({ id: 'u-1', displayName: 'Alice', email: 'alice@example.com' }),
+      makeUser({ id: 'u-2', displayName: 'Zoe', email: 'zoe@example.com' }),
+    ];
+    const descUsers = [...ascUsers].reverse();
+
+    let resolveFirst!: (res: Response) => void;
+    let listCallCount = 0;
+    const base = createFetchHandler(ascUsers);
+
+    clearAdminStatus();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const path = requestUrl(url);
+        if (path.includes('/api/v1/users') && (init?.method ?? 'GET') === 'GET') {
+          listCallCount++;
+          if (listCallCount === 1) {
+            return new Promise<Response>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          return Promise.resolve(
+            jsonResponse({
+              users: descUsers,
+              totalCount: descUsers.length,
+              _capabilities: { actions: ['list'] },
+            })
+          );
+        }
+        return base(url, init);
+      })
+    );
+
+    element = document.createElement('scion-page-admin-users') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+    await element.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Trigger a newer sort request before the initial request finishes.
+    (element as unknown as { toggleSort: (f: 'name' | 'created') => void }).toggleSort('name');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await element.updateComplete;
+
+    expect(listCallCount).toBe(2);
+    expect(renderedNames(element)).toEqual(['Zoe', 'Alice']);
+
+    // Now the stale initial response arrives; it must not overwrite the newer sort order.
+    resolveFirst(
+      jsonResponse({
+        users: ascUsers,
+        totalCount: ascUsers.length,
+        _capabilities: { actions: ['list'] },
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await element.updateComplete;
+
+    expect(renderedNames(element)).toEqual(['Zoe', 'Alice']);
+  });
+});
