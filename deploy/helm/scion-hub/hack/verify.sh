@@ -2338,6 +2338,12 @@ declare -A PROBE_MUTATION=(
   [serviceAccount.gcpServiceAccount]='--set-string|serviceAccount.gcpServiceAccount=probe@proj.iam.gserviceaccount.com'
   [storage.bucket]='--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt'
   [storage.provider]='--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt'
+  [storage.region]='--set-string|storage.provider=s3|--set-string|storage.bucket=probe-bkt|--set-string|storage.region=us-west-2'
+  [storage.endpoint]='--set-string|storage.provider=s3|--set-string|storage.bucket=probe-bkt|--set-string|storage.endpoint=https://minio.internal:9000'
+  [storage.forcePathStyle]='--set-string|storage.provider=s3|--set-string|storage.bucket=probe-bkt|--set|storage.forcePathStyle=true'
+  [storage.s3.existingSecret]='--set-string|storage.provider=s3|--set-string|storage.bucket=probe-bkt|--set-string|storage.s3.existingSecret=probe-s3-creds'
+  [storage.s3.accessKeyIdKey]='--set-string|storage.provider=s3|--set-string|storage.bucket=probe-bkt|--set-string|storage.s3.existingSecret=probe-s3-creds|--set-string|storage.s3.accessKeyIdKey=CUSTOM_AK'
+  [storage.s3.secretAccessKeyKey]='--set-string|storage.provider=s3|--set-string|storage.bucket=probe-bkt|--set-string|storage.s3.existingSecret=probe-s3-creds|--set-string|storage.s3.secretAccessKeyKey=CUSTOM_SK'
   [updateStrategy.type]='--set-string|updateStrategy.type=RollingUpdate'
   # THE NFS LEAVES ALL CARRY THE SAME PREAMBLE, for the Cloud SQL reason above:
   # with enabled false every other field is refused as inert, and enabled

@@ -356,6 +356,19 @@ spec:
                   name: {{ $conduitCfg.existingPeerSecret }}
                   key: {{ $conduitCfg.existingPeerSecretKey }}
             {{- end }}
+            {{- $s3Cfg := .Values.storage.s3 | default (dict) }}
+            {{- if and (eq (lower (toString .Values.storage.provider)) "s3") $s3Cfg.existingSecret }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s3Cfg.existingSecret }}
+                  key: {{ $s3Cfg.accessKeyIdKey | default "AWS_ACCESS_KEY_ID" }}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s3Cfg.existingSecret }}
+                  key: {{ $s3Cfg.secretAccessKeyKey | default "AWS_SECRET_ACCESS_KEY" }}
+            {{- end }}
             {{- /*
             The namespace the hub is running in, which it reads to decide where
             to create agent pods when no namespace is configured. There is no

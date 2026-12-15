@@ -1919,9 +1919,12 @@ type SecretsConfig struct {
 
 // StorageConfig holds storage settings.
 type StorageConfig struct {
-	Provider  string `json:"provider" yaml:"provider" koanf:"provider"`
-	Bucket    string `json:"bucket" yaml:"bucket" koanf:"bucket"`
-	LocalPath string `json:"localPath" yaml:"localPath" koanf:"localPath"`
+	Provider       string `json:"provider" yaml:"provider" koanf:"provider"`
+	Bucket         string `json:"bucket" yaml:"bucket" koanf:"bucket"`
+	LocalPath      string `json:"localPath" yaml:"localPath" koanf:"localPath"`
+	Region         string `json:"region,omitempty" yaml:"region,omitempty" koanf:"region"`
+	Endpoint       string `json:"endpoint,omitempty" yaml:"endpoint,omitempty" koanf:"endpoint"`
+	ForcePathStyle bool   `json:"forcePathStyle,omitempty" yaml:"forcePathStyle,omitempty" koanf:"forcePathStyle"`
 }
 
 // MCPServerConfig holds settings for the Scion MCP server listener (server.mcp).
@@ -2503,9 +2506,12 @@ func loadGlobalConfigLegacy(configPath string, topLevel map[string]interface{}) 
 		"oidcLogin.clientId":     "",
 		"oidcLogin.clientSecret": "",
 		// Storage defaults
-		"storage.provider":  defaults.Storage.Provider,
-		"storage.bucket":    defaults.Storage.Bucket,
-		"storage.localPath": defaults.Storage.LocalPath,
+		"storage.provider":       defaults.Storage.Provider,
+		"storage.bucket":         defaults.Storage.Bucket,
+		"storage.localPath":      defaults.Storage.LocalPath,
+		"storage.region":         defaults.Storage.Region,
+		"storage.endpoint":       defaults.Storage.Endpoint,
+		"storage.forcePathStyle": defaults.Storage.ForcePathStyle,
 		// Secrets backend defaults
 		"secrets.backend":        defaults.Secrets.Backend,
 		"secrets.gcpProjectId":   defaults.Secrets.GCPProjectID,

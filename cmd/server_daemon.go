@@ -120,6 +120,9 @@ func buildDaemonStartArgs(cmd *cobra.Command) []string {
 	if cmd.Flags().Changed("db") {
 		daemonArgs = append(daemonArgs, fmt.Sprintf("--db=%s", dbURL))
 	}
+	if cmd.Flags().Changed("storage-provider") {
+		daemonArgs = append(daemonArgs, fmt.Sprintf("--storage-provider=%s", storageProvider))
+	}
 	if cmd.Flags().Changed("storage-bucket") {
 		daemonArgs = append(daemonArgs, fmt.Sprintf("--storage-bucket=%s", storageBucket))
 	}

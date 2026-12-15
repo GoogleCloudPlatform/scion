@@ -2,12 +2,16 @@ package cmd
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -720,9 +724,48 @@ func TestValidateHostedBasic_SingleNodePostgresHubIDAdvisory(t *testing.T) {
 	})
 }
 
+type stubSecretBackend struct {
+	secret.SecretBackend
+	values map[string]string
+}
+
+func (b *stubSecretBackend) Get(_ context.Context, name, scope, scopeID string) (*secret.SecretWithValue, error) {
+	if scope != store.ScopeHub {
+		return nil, store.ErrNotFound
+	}
+	v, ok := b.values[scopeID+"/"+name]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return &secret.SecretWithValue{
+		SecretMeta: secret.SecretMeta{Name: name, Scope: scope, ScopeID: scopeID},
+		Value:      v,
+	}, nil
+}
+
 func TestInitHubStorage_ProviderSelection(t *testing.T) {
-	t.Run("s3 fails closed in HA mode without falling back to GCS", func(t *testing.T) {
+	t.Run("s3 initializes successfully in HA mode with custom endpoint", func(t *testing.T) {
 		withHostedHAGuards(t)
+		cfg := validHostedHAConfig()
+		cfg.Storage.Provider = "s3"
+		cfg.Storage.Bucket = "my-s3-bucket"
+		cfg.Storage.Endpoint = "https://minio.internal:9000"
+		cfg.Storage.ForcePathStyle = true
+		storageBucket = cfg.Storage.Bucket
+
+		srv := &hub.Server{}
+		err := initHubStorage(context.Background(), srv, cfg, t.TempDir())
+		require.NoError(t, err)
+		require.NotNil(t, srv.GetStorage())
+		require.Equal(t, storage.ProviderS3, srv.GetStorage().Provider())
+		require.Equal(t, "my-s3-bucket", srv.GetStorage().Bucket())
+	})
+
+	t.Run("s3 fails closed in HA mode when region and endpoint are unset", func(t *testing.T) {
+		withHostedHAGuards(t)
+		t.Setenv("AWS_REGION", "")
+		t.Setenv("AWS_DEFAULT_REGION", "")
+		t.Setenv("AWS_CONFIG_FILE", "/nonexistent-aws-config")
 		cfg := validHostedHAConfig()
 		cfg.Storage.Provider = "s3"
 		cfg.Storage.Bucket = "my-s3-bucket"
@@ -732,24 +775,103 @@ func TestInitHubStorage_ProviderSelection(t *testing.T) {
 		err := initHubStorage(context.Background(), srv, cfg, t.TempDir())
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "failed to initialize required s3 storage")
-		require.Contains(t, err.Error(), "unsupported storage provider: s3")
 		require.Nil(t, srv.GetStorage())
 	})
 
-	t.Run("s3 falls back to local in non-HA mode", func(t *testing.T) {
+	t.Run("s3 init failure falls back to configured storageDir in non-HA mode", func(t *testing.T) {
 		resetServerFlags()
 		t.Cleanup(resetServerFlags)
+		t.Setenv("AWS_REGION", "")
+		t.Setenv("AWS_DEFAULT_REGION", "")
+		t.Setenv("AWS_CONFIG_FILE", "/nonexistent-aws-config")
 
+		explicitDir := t.TempDir()
 		cfg := config.DefaultGlobalConfig()
 		cfg.Storage.Provider = "s3"
 		cfg.Storage.Bucket = "my-s3-bucket"
+		cfg.Storage.LocalPath = explicitDir
 		storageBucket = cfg.Storage.Bucket
+		storageDir = explicitDir
 
 		srv := &hub.Server{}
 		err := initHubStorage(context.Background(), srv, &cfg, t.TempDir())
 		require.NoError(t, err)
 		require.NotNil(t, srv.GetStorage())
 		require.Equal(t, storage.ProviderLocal, srv.GetStorage().Provider())
+		_, err = srv.GetStorage().Upload(context.Background(), "fallback-probe.txt", strings.NewReader("ok"), storage.UploadOptions{})
+		require.NoError(t, err)
+		_, statErr := os.Stat(filepath.Join(explicitDir, "fallback-probe.txt"))
+		require.NoError(t, statErr, "expected fallback storage to write under explicit storageDir")
+	})
+
+	t.Run("remote provider with empty bucket falls back to configured storageDir before default in non-HA mode", func(t *testing.T) {
+		resetServerFlags()
+		t.Cleanup(resetServerFlags)
+
+		explicitDir := t.TempDir()
+		cfg := config.DefaultGlobalConfig()
+		cfg.Storage.Provider = "gcs"
+		cfg.Storage.Bucket = ""
+		cfg.Storage.LocalPath = explicitDir
+		storageDir = explicitDir
+
+		srv := &hub.Server{}
+		err := initHubStorage(context.Background(), srv, &cfg, t.TempDir())
+		require.NoError(t, err)
+		require.NotNil(t, srv.GetStorage())
+		require.Equal(t, storage.ProviderLocal, srv.GetStorage().Provider())
+		_, err = srv.GetStorage().Upload(context.Background(), "fallback-probe.txt", strings.NewReader("ok"), storage.UploadOptions{})
+		require.NoError(t, err)
+		_, statErr := os.Stat(filepath.Join(explicitDir, "fallback-probe.txt"))
+		require.NoError(t, statErr, "expected fallback storage to write under explicit storageDir")
+	})
+
+	t.Run("s3 SecretBackend credentials resolve when both set and fail closed when half-configured", func(t *testing.T) {
+		ctx := context.Background()
+
+		// Neither set -> (nil, nil) (falls through to AWS SDK default chain)
+		creds, err := resolveS3StorageCredentials(ctx, &stubSecretBackend{values: map[string]string{}}, "hub-1")
+		require.NoError(t, err)
+		require.Nil(t, creds)
+
+		// Both set -> static credentials returned
+		both := &stubSecretBackend{values: map[string]string{
+			"hub-1/S3_ACCESS_KEY_ID":     "AKIA-TEST",
+			"hub-1/S3_SECRET_ACCESS_KEY": "SECRET-TEST",
+		}}
+		creds, err = resolveS3StorageCredentials(ctx, both, "hub-1")
+		require.NoError(t, err)
+		require.NotNil(t, creds)
+		require.Equal(t, "AKIA-TEST", creds.AccessKeyID)
+		require.Equal(t, "SECRET-TEST", creds.SecretAccessKey)
+
+		// Only access key set -> fail closed
+		onlyID := &stubSecretBackend{values: map[string]string{
+			"hub-1/S3_ACCESS_KEY_ID": "AKIA-ONLY",
+		}}
+		_, err = resolveS3StorageCredentials(ctx, onlyID, "hub-1")
+		require.ErrorIs(t, err, errHalfConfiguredS3Credentials)
+
+		// Only secret key set -> fail closed
+		onlySecret := &stubSecretBackend{values: map[string]string{
+			"hub-1/S3_SECRET_ACCESS_KEY": "SECRET-ONLY",
+		}}
+		_, err = resolveS3StorageCredentials(ctx, onlySecret, "hub-1")
+		require.ErrorIs(t, err, errHalfConfiguredS3Credentials)
+
+		// Half-configured fails closed in initHubStorage even in non-HA mode
+		resetServerFlags()
+		t.Cleanup(resetServerFlags)
+		cfg := config.DefaultGlobalConfig()
+		cfg.Hub.HubID = "hub-1"
+		cfg.Storage.Provider = "s3"
+		cfg.Storage.Bucket = "my-s3-bucket"
+		cfg.Storage.Region = "us-east-1"
+		srv := &hub.Server{}
+		srv.SetSecretBackend(onlyID)
+		err = initHubStorage(ctx, srv, &cfg, t.TempDir())
+		require.ErrorIs(t, err, errHalfConfiguredS3Credentials)
+		require.Nil(t, srv.GetStorage())
 	})
 
 	t.Run("unknown provider fails closed in HA mode", func(t *testing.T) {

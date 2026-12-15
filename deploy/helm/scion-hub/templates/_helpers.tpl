@@ -2618,7 +2618,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, conduit.internalTls.csi.enabled, conduit.internalTls.csi.secretProviderClassName, conduit.internalTls.csi.certSecret, conduit.internalTls.csi.keySecret, conduit.internalTls.csi.caSecret, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, conduit.internalTls.csi.enabled, conduit.internalTls.csi.secretProviderClassName, conduit.internalTls.csi.certSecret, conduit.internalTls.csi.keySecret, conduit.internalTls.csi.caSecret, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2667,6 +2667,9 @@ it; keep that call.
 {{- $inline := list }}
 {{- if .Values.config.extra }}{{- $inline = append $inline "config.extra" }}{{- end }}
 {{- if .Values.storage.bucket }}{{- $inline = append $inline "storage.bucket" }}{{- end }}
+{{- if .Values.storage.region }}{{- $inline = append $inline "storage.region" }}{{- end }}
+{{- if .Values.storage.endpoint }}{{- $inline = append $inline "storage.endpoint" }}{{- end }}
+{{- if .Values.storage.forcePathStyle }}{{- $inline = append $inline "storage.forcePathStyle" }}{{- end }}
 {{- if .Values.agents.imageRegistry }}{{- $inline = append $inline "agents.imageRegistry" }}{{- end }}
 {{- if .Values.hub.adminEmails }}{{- $inline = append $inline "hub.adminEmails" }}{{- end }}
 {{- if .Values.hub.trustedProxies }}{{- $inline = append $inline "hub.trustedProxies" }}{{- end }}
@@ -2888,7 +2891,7 @@ file verbatim and checks it against the hub function.
 {{- define "scion-hub.effectiveHA" -}}
 {{- if and (hasKey .Values.hub "ha") (not (kindIs "invalid" .Values.hub.ha)) -}}
 {{- if .Values.hub.ha }}true{{- end -}}
-{{- else if or (gt (int .Values.replicaCount) 1) (and (eq (lower (toString .Values.database.driver)) "postgres") (eq (lower (toString .Values.storage.provider)) "gcs")) -}}
+{{- else if or (gt (int .Values.replicaCount) 1) (and (eq (lower (toString .Values.database.driver)) "postgres") (has (lower (toString .Values.storage.provider)) (list "gcs" "s3"))) -}}
 true
 {{- end -}}
 {{- end }}
@@ -2907,8 +2910,9 @@ true
 {{- $routes = append $routes "server.hub.ha is true (cmd/server_foreground.go, isHADeployment: cfg.Hub.HA)" }}
 {{- end }}
 {{- $auth := .Values.auth | default (dict) }}
-{{- if and (eq (lower (toString .Values.storage.provider)) "gcs") (eq (toString $auth.mode) "proxy") }}
-{{- $routes = append $routes "storage.provider is gcs and auth.mode is proxy (cmd/server_foreground.go, isHADeployment: strings.EqualFold(cfg.Storage.Provider, \"gcs\") && cfg.Auth.Mode == \"proxy\")" }}
+{{- $storageProvider := lower (toString .Values.storage.provider) }}
+{{- if and (has $storageProvider (list "gcs" "s3")) (eq (toString $auth.mode) "proxy") }}
+{{- $routes = append $routes (printf "storage.provider is %s and auth.mode is proxy (cmd/server_foreground.go, isHADeployment: storage.IsHAEligibleProvider(cfg.Storage.Provider) && cfg.Auth.Mode == \"proxy\")" $storageProvider) }}
 {{- end }}
 {{- end }}
 {{- join " and " $routes }}
@@ -3107,12 +3111,12 @@ diverge. */}}
 {{- fail (printf "rendered settings.yaml has server.database.driver: %s but database.driver is %s. Overriding the driver through config.extra bypasses the schema rules that depend on it, including the requirement for a GCS bucket under Postgres." (include "scion-hub.diagValue" $emittedDriver) (include "scion-hub.diagValue" $root.Values.database.driver)) }}
 {{- end }}
 
-{{- /* HA preflight block 1, part 3: hub blob storage. GCS, and not the
-Filestore share - workspace storage is a different subsystem under
-server.project_storage and does not satisfy this. */}}
+{{- /* HA preflight block 1, part 3: hub blob storage. Remote object storage
+(gcs or s3), and not the Filestore share - workspace storage is a different
+subsystem under server.project_storage and does not satisfy this. */}}
 {{- if eq (lower (toString $emittedDriver)) "postgres" }}
-{{- if ne (lower (toString (dig "server" "storage" "provider" "" $doc))) "gcs" }}
-{{- fail (printf "rendered settings.yaml must set server.storage.provider: gcs under Postgres, got %s. Local blob storage is not HA-safe and the hub refuses to start. This is the hub's own blob store; the Filestore workspace share does not satisfy it." (include "scion-hub.diagValue" (dig "server" "storage" "provider" "" $doc))) }}
+{{- if not (has (lower (toString (dig "server" "storage" "provider" "" $doc))) (list "gcs" "s3")) }}
+{{- fail (printf "rendered settings.yaml must set server.storage.provider to gcs or s3 under Postgres, got %s. Local blob storage is not HA-safe and the hub refuses to start. This is the hub's own blob store; the Filestore workspace share does not satisfy it." (include "scion-hub.diagValue" (dig "server" "storage" "provider" "" $doc))) }}
 {{- end }}
 {{- if not (dig "server" "storage" "bucket" "" $doc) }}
 {{- fail "rendered settings.yaml must set a non-empty server.storage.bucket under Postgres" }}
@@ -3487,12 +3491,24 @@ HA preflight as configured.
 
 {{- /* server.storage: the HUB'S BLOB STORE. Not the Filestore workspace share. */}}
 {{- $storage := dict "provider" .Values.storage.provider }}
-{{- if eq (lower (toString .Values.storage.provider)) "gcs" }}
+{{- $storageProvider := lower (toString .Values.storage.provider) }}
+{{- if has $storageProvider (list "gcs" "s3") }}
 {{- $bucket := .Values.storage.bucket }}
 {{- if not $bucket }}
-{{- fail "storage.bucket is required when storage.provider is gcs: a GCS storage provider cannot function without a bucket name." }}
+{{- fail (printf "storage.bucket is required when storage.provider is %s: a remote object storage provider cannot function without a bucket name." $storageProvider) }}
 {{- end }}
 {{- $storage = set $storage "bucket" $bucket }}
+{{- end }}
+{{- if eq $storageProvider "s3" }}
+{{- if .Values.storage.region }}
+{{- $storage = set $storage "region" .Values.storage.region }}
+{{- end }}
+{{- if .Values.storage.endpoint }}
+{{- $storage = set $storage "endpoint" .Values.storage.endpoint }}
+{{- end }}
+{{- if .Values.storage.forcePathStyle }}
+{{- $storage = set $storage "force_path_style" true }}
+{{- end }}
 {{- end }}
 
 {{- /*

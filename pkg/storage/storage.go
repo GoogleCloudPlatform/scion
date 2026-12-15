@@ -56,6 +56,8 @@ type Config struct {
 	Region string `json:"region,omitempty" yaml:"region,omitempty"`
 	// Endpoint is a custom endpoint URL (for S3-compatible storage).
 	Endpoint string `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	// ForcePathStyle forces path-style addressing (for S3-compatible storage such as MinIO or Ceph).
+	ForcePathStyle bool `json:"forcePathStyle,omitempty" yaml:"forcePathStyle,omitempty"`
 	// Credentials contains provider-specific credentials.
 	Credentials *Credentials `json:"credentials,omitempty" yaml:"credentials,omitempty"`
 	// LocalPath is the base path for local storage provider.
@@ -266,6 +268,9 @@ func New(ctx context.Context, cfg Config) (Storage, error) {
 	case ProviderLocal:
 		return NewLocal(cfg)
 	default:
+		if fn, ok := lookupProvider(cfg.Provider); ok {
+			return fn(ctx, cfg)
+		}
 		return nil, errors.New("unsupported storage provider: " + string(cfg.Provider))
 	}
 }

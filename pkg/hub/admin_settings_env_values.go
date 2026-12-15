@@ -342,17 +342,20 @@ func equalDurationStrings(a, b any) bool {
 // normalizes, so they are left to the loader's precedence (a documented
 // limitation).
 var startupOverriddenServerKeys = map[string]bool{
-	"server.hub.host":           true,
-	"server.hub.port":           true,
-	"server.broker.enabled":     true,
-	"server.broker.port":        true,
-	"server.broker.host":        true,
-	"server.auth.dev_mode":      true,
-	"server.storage.provider":   true,
-	"server.storage.bucket":     true,
-	"server.storage.local_path": true,
-	"server.secrets.backend":    true,
-	"server.database.url":       true,
+	"server.hub.host":                 true,
+	"server.hub.port":                 true,
+	"server.broker.enabled":           true,
+	"server.broker.port":              true,
+	"server.broker.host":              true,
+	"server.auth.dev_mode":            true,
+	"server.storage.provider":         true,
+	"server.storage.bucket":           true,
+	"server.storage.local_path":       true,
+	"server.storage.region":           true,
+	"server.storage.endpoint":         true,
+	"server.storage.force_path_style": true,
+	"server.secrets.backend":          true,
+	"server.database.url":             true,
 }
 
 // startupEnvInEffect reports, for a key in startupOverriddenServerKeys,

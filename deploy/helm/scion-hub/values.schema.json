@@ -636,12 +636,43 @@
       "properties": {
         "provider": {
           "type": "string",
-          "enum": ["local", "gcs"],
-          "description": "local keeps blobs in the hub's home directory, which no other replica can read. gcs is required for postgres."
+          "enum": ["local", "gcs", "s3"],
+          "description": "local keeps blobs in the hub's home directory, which no other replica can read. gcs or s3 is required for postgres."
         },
         "bucket": {
           "type": "string",
-          "description": "GCS bucket name, no gs:// prefix. Required when database.driver is postgres."
+          "description": "Object storage bucket name (GCS or S3, no scheme prefix). Required when database.driver is postgres."
+        },
+        "region": {
+          "type": "string",
+          "description": "Cloud region for S3-compatible object storage."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "Custom endpoint URL for S3-compatible object storage (e.g. MinIO, Cloudflare R2, Ceph)."
+        },
+        "forcePathStyle": {
+          "type": "boolean",
+          "description": "Force path-style addressing for S3-compatible object storage."
+        },
+        "s3": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional Kubernetes Secret reference for S3 static credentials (injected as AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY env vars, never into settings.yaml).",
+          "properties": {
+            "existingSecret": {
+              "type": "string",
+              "description": "Name of an existing Kubernetes Secret holding S3 credentials."
+            },
+            "accessKeyIdKey": {
+              "type": "string",
+              "description": "Key in existingSecret for AWS_ACCESS_KEY_ID."
+            },
+            "secretAccessKeyKey": {
+              "type": "string",
+              "description": "Key in existingSecret for AWS_SECRET_ACCESS_KEY."
+            }
+          }
         }
       }
     },
@@ -1081,7 +1112,7 @@
       }
     },
     {
-      "description": "postgres implies the HA preflight, which requires a GCS bucket. Without this the install succeeds and the hub then refuses to start, so the failure is moved forward to helm template. Skipped when the settings file is supplied wholesale, since the chart is not rendering storage in that case.",
+      "description": "postgres implies the HA preflight, which requires a remote object storage bucket (gcs or s3). Without this the install succeeds and the hub then refuses to start, so the failure is moved forward to helm template. Skipped when the settings file is supplied wholesale, since the chart is not rendering storage in that case.",
       "if": {
         "properties": {
           "database": {
@@ -1106,7 +1137,7 @@
                 "minLength": 1,
                 "description": "Required because database.driver is postgres."
               },
-              "provider": {"const": "gcs"}
+              "provider": {"enum": ["gcs", "s3"]}
             }
           }
         }
@@ -1184,7 +1215,7 @@
             }
           },
           {
-            "properties": { "storage": { "properties": { "provider": { "const": "gcs" } }, "required": ["provider"] } },
+            "properties": { "storage": { "properties": { "provider": { "enum": ["gcs", "s3"] } }, "required": ["provider"] } },
             "required": ["storage"]
           }
         ]

@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=376   # 366 (prior) + 10 (Secret Manager CSI mode render + guards).
+EXPECTED_TOTAL=381   # 376 (prior) + 5 (S3 storage provider render + HA guards).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2231,6 +2231,48 @@ else
   failed=$((failed + 1))
 fi
 unset _csi_out _csi_fail _want CSI_TLS_ON CSI_PEER_ON
+
+echo "== S3-compatible object storage =="
+S3=(--set storage.provider=s3 --set storage.bucket=b)
+PG_S3=(--set database.driver=postgres "${S3[@]}" "${CLOUDSQL_SET[@]}")
+reject "s3 storage without bucket" "storage.bucket is required when storage.provider is s3" \
+  --set storage.provider=s3 --set auth.mode=oauth "${OAUTH_WEB[@]}"
+reject "r3-s3: s3 storage with proxy auth, no transport" "storage.provider is s3 and auth.mode is proxy" \
+  "${S3[@]}"
+accept "r3-s3 + transport" "${S3[@]}" "${TRANSPORT[@]}"
+accept "postgres + s3 under oauth, no IAP or transport values" \
+  "${PG_S3[@]}" --set auth.mode=oauth "${OAUTH_WEB[@]}"
+
+executed=$((executed + 1))
+_s3_out=$(helm template s3-check "$CHART" "${BASE[@]}" \
+  --set auth.mode=oauth "${OAUTH_WEB[@]}" \
+  --set storage.provider=s3 \
+  --set storage.bucket=scion-s3-bkt \
+  --set storage.region=us-west-2 \
+  --set storage.endpoint=https://minio.internal:9000 \
+  --set storage.forcePathStyle=true \
+  --set storage.s3.existingSecret=my-s3-secret 2>&1) || _s3_out=""
+_s3_fail=""
+for _want in \
+  '        provider: s3' \
+  '        bucket: scion-s3-bkt' \
+  '        region: us-west-2' \
+  '        endpoint: https://minio.internal:9000' \
+  '        force_path_style: true' \
+  '            - name: AWS_ACCESS_KEY_ID' \
+  '                  name: my-s3-secret' \
+  '                  key: AWS_ACCESS_KEY_ID' \
+  '            - name: AWS_SECRET_ACCESS_KEY' \
+  '                  key: AWS_SECRET_ACCESS_KEY'; do
+  printf '%s\n' "$_s3_out" | grep -qxF -- "$_want" || _s3_fail="${_s3_fail} [missing: ${_want# *}]"
+done
+if [ -z "$_s3_fail" ]; then
+  echo "ok    S3 storage renders settings.yaml fields and secretKeyRef env vars"
+else
+  echo "FAIL  S3 storage render shape:${_s3_fail}"
+  failed=$((failed + 1))
+fi
+unset _s3_out _s3_fail _want S3 PG_S3
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"

@@ -332,6 +332,9 @@ interface V1StorageConfig {
   provider?: string;
   bucket?: string;
   local_path?: string;
+  region?: string;
+  endpoint?: string;
+  force_path_style?: boolean;
 }
 
 interface V1SecretsConfig {
@@ -2128,6 +2131,9 @@ export class ScionPageAdminServerConfig extends LitElement {
   @state() private storageProvider = '';
   @state() private storageBucket = '';
   @state() private storageLocalPath = '';
+  @state() private storageRegion = '';
+  @state() private storageEndpoint = '';
+  @state() private storageForcePathStyle = false;
 
   // Secrets
   @state() private secretsBackend = '';
@@ -3517,6 +3523,9 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.storageProvider = storageBlock.provider || '';
     this.storageBucket = storageBlock.bucket || '';
     this.storageLocalPath = storageBlock.local_path || '';
+    this.storageRegion = storageBlock.region || '';
+    this.storageEndpoint = storageBlock.endpoint || '';
+    this.storageForcePathStyle = storageBlock.force_path_style || false;
 
     // Secrets
     const secretsBlock = srv.secrets ?? {};
@@ -4544,6 +4553,10 @@ export class ScionPageAdminServerConfig extends LitElement {
     if (ok('server.storage.provider')) storage.provider = this.storageProvider || '';
     if (ok('server.storage.bucket')) storage.bucket = this.storageBucket || '';
     if (ok('server.storage.local_path')) storage.local_path = this.storageLocalPath || '';
+    if (ok('server.storage.region')) storage.region = this.storageRegion || '';
+    if (ok('server.storage.endpoint')) storage.endpoint = this.storageEndpoint || '';
+    if (ok('server.storage.force_path_style'))
+      storage.force_path_style = this.storageForcePathStyle;
     if (Object.keys(storage).length > 0) server.storage = storage;
 
     const secrets: Record<string, unknown> = {};
@@ -4780,6 +4793,10 @@ export class ScionPageAdminServerConfig extends LitElement {
     if (ok('server.storage.provider')) storage.provider = this.storageProvider || '';
     if (ok('server.storage.bucket')) storage.bucket = this.storageBucket || '';
     if (ok('server.storage.local_path')) storage.local_path = this.storageLocalPath || '';
+    if (ok('server.storage.region')) storage.region = this.storageRegion || '';
+    if (ok('server.storage.endpoint')) storage.endpoint = this.storageEndpoint || '';
+    if (ok('server.storage.force_path_style'))
+      storage.force_path_style = this.storageForcePathStyle;
     server.storage = storage;
 
     // Secrets
@@ -9676,6 +9693,7 @@ export class ScionPageAdminServerConfig extends LitElement {
               >
                 <sl-option value="local">Local</sl-option>
                 <sl-option value="gcs">Google Cloud Storage</sl-option>
+                <sl-option value="s3">S3-Compatible</sl-option>
               </sl-select>`
             )}
           </div>
@@ -9692,6 +9710,54 @@ export class ScionPageAdminServerConfig extends LitElement {
               ></sl-input>`
             )}
           </div>
+          ${this.storageProvider === 's3'
+            ? html`
+                <div class="form-field">
+                  <label>Region</label>
+                  ${this.renderFieldValue(
+                    'server.storage.region',
+                    this.storageRegion || '—',
+                    html`<sl-input
+                      class="storage-region"
+                      value=${this.storageRegion}
+                      placeholder="us-east-1"
+                      @sl-input=${(e: Event) => {
+                        this.storageRegion = (e.target as HTMLInputElement).value;
+                      }}
+                    ></sl-input>`
+                  )}
+                </div>
+                <div class="form-field">
+                  <label>Endpoint</label>
+                  ${this.renderFieldValue(
+                    'server.storage.endpoint',
+                    this.storageEndpoint || '—',
+                    html`<sl-input
+                      class="storage-endpoint"
+                      value=${this.storageEndpoint}
+                      placeholder="https://minio.internal:9000"
+                      @sl-input=${(e: Event) => {
+                        this.storageEndpoint = (e.target as HTMLInputElement).value;
+                      }}
+                    ></sl-input>`
+                  )}
+                </div>
+                <div class="form-field full-width">
+                  ${this.renderFieldValue(
+                    'server.storage.force_path_style',
+                    this.storageForcePathStyle ? 'Enabled' : 'Disabled',
+                    html`<sl-switch
+                      class="storage-force-path-style"
+                      ?checked=${this.storageForcePathStyle}
+                      @sl-change=${(e: Event) => {
+                        this.storageForcePathStyle = (e.target as HTMLInputElement).checked;
+                      }}
+                      >Force Path Style</sl-switch
+                    >`
+                  )}
+                </div>
+              `
+            : ''}
           <div class="form-field full-width">
             <label>Local Path</label>
             ${this.renderFieldValue(
