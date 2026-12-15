@@ -115,12 +115,24 @@ func collectAdditionalPropertyKeys(unit *jsonschema.OutputUnit, out map[string]b
 // Pre-existing hand-edited stray keys survive unrelated edits, while any
 // write attempting to introduce a new invalid key is rejected before disk I/O.
 func guardSettingsFileWriteAgainst(existing, data []byte) error {
+	return guardSettingsFileWriteWithReader(data, func() []byte { return existing })
+}
+
+// guardSettingsFileWriteWithReader refuses a v1 settings file write that
+// introduces any key rejected by settings-v1.schema.json
+// (additionalProperties: false), calling readExisting only when data actually
+// contains invalid keys.
+func guardSettingsFileWriteWithReader(data []byte, readExisting func() []byte) error {
 	if version, _ := DetectSettingsFormat(data); version != "1" {
 		return nil
 	}
 	newInvalid := invalidSettingsKeysV1(data)
 	if len(newInvalid) == 0 {
 		return nil
+	}
+	var existing []byte
+	if readExisting != nil {
+		existing = readExisting()
 	}
 	existingSet := map[string]bool{}
 	for _, k := range invalidSettingsKeysV1(existing) {
@@ -136,22 +148,6 @@ func guardSettingsFileWriteAgainst(existing, data []byte) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", ErrInvalidSettingsKeys, strings.Join(introduced, ", "))
-}
-
-// guardSettingsFileWriteWithReader runs guardSettingsFileWriteAgainst, calling
-// readExisting only when data actually contains invalid keys.
-func guardSettingsFileWriteWithReader(data []byte, readExisting func() []byte) error {
-	if version, _ := DetectSettingsFormat(data); version != "1" {
-		return nil
-	}
-	if len(invalidSettingsKeysV1(data)) == 0 {
-		return nil
-	}
-	var existing []byte
-	if readExisting != nil {
-		existing = readExisting()
-	}
-	return guardSettingsFileWriteAgainst(existing, data)
 }
 
 // readExistingSettingsForGuard reads the current settings file at target (or

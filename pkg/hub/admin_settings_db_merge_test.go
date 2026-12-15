@@ -121,14 +121,17 @@ func TestMergeSectionOnCurrent_SeededRowCarriesForward(t *testing.T) {
 func TestMergeSectionOnCurrent_KeepsUnmodelledKeyWhenSchemaAllows(t *testing.T) {
 	_, fakeStore, ops := newTestDBServer(t)
 	// runtimes allows any top-level key (a map of runtime entries) and
-	// has no section-level key mapping, so nothing the body sends applies.
-	fakeStore.seedWithOrigin("runtimes", json.RawMessage(`{"local":{"type":"docker"},"future_runtime":{"type":"x","new_leaf":1}}`), "managed")
+	// has no section-level key mapping, so nothing the body sends applies:
+	// an arbitrary runtime entry whose value satisfies the entry schema
+	// (future_runtime) survives, while an entry carrying an unknown field
+	// (bad_runtime.new_leaf) fails the closed entry schema and is dropped.
+	fakeStore.seedWithOrigin("runtimes", json.RawMessage(`{"local":{"type":"docker"},"future_runtime":{"type":"x"},"bad_runtime":{"type":"x","new_leaf":1}}`), "managed")
 	fp, err := parseFieldPresence([]byte(`{"local": null}`))
 	require.NoError(t, err)
 
 	doc, rev, err := mergeSectionOnCurrent(context.Background(), ops, "runtimes", json.RawMessage(`{}`), fp)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"local":{"type":"docker"},"future_runtime":{"type":"x","new_leaf":1}}`, string(doc))
+	assert.JSONEq(t, `{"local":{"type":"docker"},"future_runtime":{"type":"x"}}`, string(doc))
 	assert.Equal(t, int64(1), rev)
 
 	// The schema rule itself: extra keys survive unless the object schema
