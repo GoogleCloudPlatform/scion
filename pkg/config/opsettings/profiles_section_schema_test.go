@@ -65,9 +65,10 @@ func TestProfilesSectionSchema_DockerCheckPins(t *testing.T) {
 		t.Fatalf("valid docker_check pins rejected: %v", errs)
 	}
 	for name, pins := range map[string]string{
-		"missing hash": `{"image_id": "` + digest + `"}`,
-		"short digest": `{"image_id": "sha256:abc", "harness_config_hash": "` + digest + `"}`,
-		"unknown key":  `{"image_id": "` + digest + `", "harness_config_hash": "` + digest + `", "env": {}}`,
+		"missing hash":     `{"image_id": "` + digest + `"}`,
+		"missing image_id": `{"harness_config_hash": "` + digest + `"}`,
+		"short digest":     `{"image_id": "sha256:abc", "harness_config_hash": "` + digest + `"}`,
+		"unknown key":      `{"image_id": "` + digest + `", "harness_config_hash": "` + digest + `", "env": {}}`,
 	} {
 		if errs := Validate("profiles", profile(pins)); len(errs) == 0 {
 			t.Errorf("%s: docker_check passed validation; want a schema error", name)

@@ -769,6 +769,38 @@ func TestConvert_ProfilesInScope(t *testing.T) {
 	}
 }
 
+// A profile reserved for restricted Docker checks has no flat instance
+// counterpart: it is blocked, never converted into an ordinary Docker
+// instance without its pins, and an ordinary profile on the same runtime
+// entry still converts.
+func TestConvert_DockerCheckProfileBlocked(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	vs := &VersionedSettings{
+		Runtimes: map[string]V1RuntimeConfig{"local": {Type: "docker"}},
+		Profiles: map[string]V1ProfileConfig{
+			"check": {Runtime: "local", DockerCheck: &DockerCheckProfile{ImageID: digest, HarnessConfigHash: digest}},
+			"plain": {Runtime: "local"},
+		},
+	}
+	got := ConvertProfilesToInstances(ProfileConversionInput{Settings: vs})
+	if !reflect.DeepEqual(got.ProfileMap, map[string]string{"plain": "docker"}) {
+		t.Fatalf("only the ordinary profile may convert, got profile map %v", got.ProfileMap)
+	}
+	found := 0
+	for _, fd := range got.Findings {
+		if fd.Path != "profiles.check.docker_check" {
+			continue
+		}
+		found++
+		if fd.Code != ConversionUnsupportedFlatTargetType || fd.Severity != ConversionSeverityBlocking || !strings.Contains(fd.Message, "legacy Runtime Broker") {
+			t.Errorf("finding %+v: want a blocking unsupported_flat_target_type finding", fd)
+		}
+	}
+	if found != 1 {
+		t.Fatalf("want one finding for profiles.check.docker_check, got %d: %+v", found, got.Findings)
+	}
+}
+
 // Instance keys are a function of the target scope only, are always valid
 // instance keys, and differ for scopes that make the same key-safe text.
 func TestConversionKey_ValidAndDistinct(t *testing.T) {

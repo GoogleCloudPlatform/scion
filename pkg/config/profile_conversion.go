@@ -360,6 +360,13 @@ func foldProfile(st *convState, vs *VersionedSettings, configured func(string) b
 			ok = false
 		}
 	}
+	if prof.DockerCheck != nil {
+		// Only the embedded broker of a workstation-mode Hub runs restricted
+		// Docker checks, so a flat instance would drop the operator's pins.
+		st.add(ConversionUnsupportedFlatTargetType, ConversionSeverityBlocking, pp+"docker_check",
+			fmt.Sprintf("profile %s is reserved for restricted Docker checks, which have no flat Runtime Broker target; keep profile %s on its legacy Runtime Broker", name, name), name)
+		ok = false
+	}
 	if rt.ListAllNamespaces {
 		st.add(ConversionFlatTargetScopeViolation, ConversionSeverityBlocking, rp+"list_all_namespaces",
 			fmt.Sprintf("runtime entry %s lists agents in every namespace, but a flat Kubernetes Runtime Broker instance is one cluster and namespace; declare one instance per namespace", rtKey), name)
