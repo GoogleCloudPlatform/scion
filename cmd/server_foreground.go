@@ -1742,21 +1742,19 @@ func loadAndReconcileConfig(cmd *cobra.Command) (*config.GlobalConfig, error) {
 	if cfg.Storage.Bucket == "" && hostedMode {
 		if val := os.Getenv("SCION_HUB_STORAGE_BUCKET"); val != "" {
 			cfg.Storage.Bucket = val
-			if p := storage.ParseProvider(cfg.Storage.Provider); p == "" || p == storage.ProviderLocal {
-				cfg.Storage.Provider = "gcs"
-			}
 		}
+	}
+
+	// Resolve the effective storage provider once, after all overrides and
+	// fallbacks, before syncing package-level state from cfg.
+	if resolved := resolveStorageProvider(cfg.Storage); resolved != "" {
+		cfg.Storage.Provider = string(resolved)
 	}
 
 	// Update local variables from cfg
 	storageProvider = cfg.Storage.Provider
 	storageBucket = cfg.Storage.Bucket
 	storageDir = cfg.Storage.LocalPath
-	if storageBucket != "" {
-		if p := storage.ParseProvider(cfg.Storage.Provider); p == "" || p == storage.ProviderLocal {
-			cfg.Storage.Provider = "gcs"
-		}
-	}
 
 	return cfg, nil
 }
@@ -5000,43 +4998,58 @@ func resolveS3StorageCredentials(ctx context.Context, sb secret.SecretBackend, h
 	}, nil
 }
 
+// resolveStorageProvider returns the effective storage provider for sc.
+// When a bucket is configured and the provider is unset or still at the
+// default "local", it defaults to GCS.
+func resolveStorageProvider(sc config.StorageConfig) storage.Provider {
+	p := storage.ParseProvider(sc.Provider)
+	if strings.TrimSpace(sc.Bucket) != "" && (p == "" || p == storage.ProviderLocal) {
+		return storage.ProviderGCS
+	}
+	return p
+}
+
 // initHubStorage initializes the storage backend for the Hub server.
-// It always ensures a storage backend is configured: if the explicitly
-// configured remote provider fails or lacks a bucket in non-HA mode, it falls
-// back first to the explicitly configured local directory (--storage-dir /
-// cfg.Storage.LocalPath), and then to ~/.scion/storage.
+// In hosted mode with a bucket configured (or in hosted HA mode), remote
+// storage failures fail closed rather than falling back to local storage.
+// In non-hosted mode, if the configured remote provider fails or lacks a
+// bucket, it logs a warning and falls back first to the explicitly configured
+// local directory (--storage-dir / cfg.Storage.LocalPath), and then to
+// ~/.scion/storage.
 func initHubStorage(ctx context.Context, hubSrv *hub.Server, cfg *config.GlobalConfig, globalDir string) error {
-	provider := storage.ParseProvider(storageProvider)
-	bucket := storageBucket
-	dir := storageDir
-	var region, endpoint string
-	var forcePathStyle bool
+	var sc config.StorageConfig
 	var hubID string
 	if hubSrv != nil {
 		hubID = hubSrv.HubID()
 	}
 	if cfg != nil {
-		if provider == "" {
-			provider = storage.ParseProvider(cfg.Storage.Provider)
-		}
-		if bucket == "" {
-			bucket = cfg.Storage.Bucket
-		}
-		if dir == "" {
-			dir = cfg.Storage.LocalPath
-		}
-		region = cfg.Storage.Region
-		endpoint = cfg.Storage.Endpoint
-		forcePathStyle = cfg.Storage.ForcePathStyle
+		sc = cfg.Storage
 		if hubID == "" {
 			hubID = cfg.Hub.ResolveHubID()
 		}
 	}
+	if sc.Provider == "" {
+		sc.Provider = storageProvider
+	}
+	if sc.Bucket == "" {
+		sc.Bucket = storageBucket
+	}
+	if sc.LocalPath == "" {
+		sc.LocalPath = storageDir
+	}
+
+	provider := resolveStorageProvider(sc)
+	bucket := strings.TrimSpace(sc.Bucket)
+	dir := sc.LocalPath
+	region := sc.Region
+	endpoint := sc.Endpoint
+	forcePathStyle := sc.ForcePathStyle
+	failClosed := hostedHAGuardsRequired(cfg) || (hostedMode && bucket != "")
 
 	if storage.IsRemoteObjectProvider(provider) {
 		if bucket == "" {
 			err := fmt.Errorf("%s storage requires a bucket", provider)
-			if hostedHAGuardsRequired(cfg) {
+			if failClosed {
 				return fmt.Errorf("failed to initialize required %s storage: %w", provider, err)
 			}
 			log.Printf("Warning: %v, falling back to local", err)
@@ -5072,14 +5085,14 @@ func initHubStorage(ctx context.Context, hubSrv *hub.Server, cfg *config.GlobalC
 				}
 			}
 			if credErr != nil {
-				if hostedHAGuardsRequired(cfg) {
+				if failClosed {
 					return fmt.Errorf("failed to initialize required %s storage: %w", provider, credErr)
 				}
 				log.Printf("Warning: failed to resolve %s storage credentials, falling back to local: %v", provider, credErr)
 			} else {
 				stor, err := storage.New(ctx, storageCfg)
 				if err != nil {
-					if hostedHAGuardsRequired(cfg) {
+					if failClosed {
 						return fmt.Errorf("failed to initialize required %s storage: %w", provider, err)
 					}
 					log.Printf("Warning: failed to initialize %s storage, falling back to local: %v", provider, err)
@@ -5092,13 +5105,22 @@ func initHubStorage(ctx context.Context, hubSrv *hub.Server, cfg *config.GlobalC
 		}
 	} else if provider != "" && provider != storage.ProviderLocal {
 		err := fmt.Errorf("unsupported storage provider %q", provider)
-		if hostedHAGuardsRequired(cfg) {
+		if failClosed {
 			return fmt.Errorf("failed to initialize required storage: %w", err)
 		}
 		log.Printf("Warning: %v, falling back to local", err)
 	}
 
+	if failClosed && bucket != "" {
+		return fmt.Errorf("refusing to fall back to local storage in hosted mode with bucket %q configured (provider=%q)", bucket, provider)
+	}
+
 	if dir != "" {
+		if bucket != "" {
+			slog.Warn("storage: bucket is configured but falling back to local storage",
+				"bucket", bucket, "provider", provider, "local_path", dir)
+			log.Printf("WARNING: storage bucket %q is configured (provider=%q), but falling back to local filesystem storage at: %s", bucket, provider, dir)
+		}
 		log.Printf("Initializing local storage at: %s", dir)
 		storageCfg := storage.Config{
 			Provider:  storage.ProviderLocal,
@@ -5118,7 +5140,11 @@ func initHubStorage(ctx context.Context, hubSrv *hub.Server, cfg *config.GlobalC
 	// and other storage-dependent features work even when no explicit
 	// storage backend is configured (or the configured one failed).
 	defaultStorageDir := filepath.Join(globalDir, "storage")
-	if bucket == "" && dir == "" {
+	if bucket != "" {
+		slog.Warn("storage: bucket is configured but falling back to local storage",
+			"bucket", bucket, "provider", provider, "local_path", defaultStorageDir)
+		log.Printf("WARNING: storage bucket %q is configured (provider=%q), but falling back to local filesystem storage at: %s", bucket, provider, defaultStorageDir)
+	} else if dir == "" {
 		log.Printf("WARNING: No storage backend configured. Using local filesystem storage at: %s", defaultStorageDir)
 		log.Printf("  For production use, configure --storage-bucket (remote object storage) or --storage-dir (explicit local path)")
 	}
