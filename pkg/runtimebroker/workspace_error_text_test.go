@@ -33,7 +33,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
-	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
 
 // Tests for ptone/scion#3496: a failed GCS workspace bootstrap (create) or
@@ -400,7 +399,6 @@ func unreadableSubdir(t *testing.T, dir string) string {
 // the cause reaches the broker log with the agent or project.
 func TestWorkspaceHandlerErrors_FixedText(t *testing.T) {
 	const slug = "agent-3496"
-	gcsErr := errors.New(bootstrapDetail)
 
 	// agentServer returns a server whose agent slug resolves (through the
 	// WorktreeBase fallback) to a real workspace directory, or, when
