@@ -11,3 +11,4 @@ test-results/
 # includes src/shared/filter-query/schemas.generated.json)
 *.generated.*
 e2e-perf/budgets/fixture-schema.json
+src/components/triggers/chat/field-palette.json
