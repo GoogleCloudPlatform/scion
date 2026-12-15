@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -760,8 +761,13 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	tokA, err := srv.GenerateAgentToken(agentA, projA, nil, AgentRoleFull, nil)
 	require.NoError(t, err)
 
-	tokANoRead, err := srv.GenerateAgentToken(agentA, projA, nil, AgentRoleNone, []AgentTokenScope{ScopeAgentStatusUpdate})
+	tokANoRead, credNoRead, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
+		AgentID:   agentA,
+		ProjectID: projA,
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+	}, "")
 	require.NoError(t, err)
+	require.NoError(t, s.CreateAgentCredential(ctx, credNoRead))
 
 	agentB := tid("ght-agent-b")
 	createCredTestAgent(t, s, agentB, projB, owner.ID)
@@ -926,7 +932,7 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	badReq.Header.Set("Authorization", "Bearer "+tokA)
 	badReq.Header.Set("Content-Type", "application/json")
 	badRec := httptest.NewRecorder()
-	srv.mux.ServeHTTP(badRec, badReq)
+	srv.Handler().ServeHTTP(badRec, badReq)
 	assert.Equal(t, http.StatusForbidden, badRec.Code, "agent PUT with malformed JSON must return 403 before body parsing: %s", badRec.Body.String())
 
 	// T-4(3): Same-project agent JWT PUT on non-existent project ID -> uniform 403 (not 404).
@@ -937,6 +943,23 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code, "agent PUT on missing project must return uniform 403: %s", rec.Body.String())
 
 	// T-4(4): Delegated-agent credential (scion_adt_...) GET and PUT through full HTTP mux -> 403.
+	curReg := srv.experimentRegistry()
+	var expList []experiments.Experiment
+	for _, e := range curReg.All() {
+		if e.Name == experiments.AgentDelegation {
+			e.Default = true
+		}
+		expList = append(expList, e)
+	}
+	nextReg, err := experiments.NewRegistry(expList, curReg.Retired())
+	require.NoError(t, err)
+	srv.setExperimentRegistry(nextReg)
+	require.True(t, srv.experimentEnabled(experiments.AgentDelegation))
+
+	tokAClaims, err := srv.agentTokenService.ValidateAgentToken(tokA)
+	require.NoError(t, err)
+	tokACred, err := s.GetAgentCredentialByJTIHash(ctx, hashJTI(tokAClaims.ID))
+	require.NoError(t, err)
 	grant := &store.AgentDelegationGrant{
 		AgentID: agentA, AgentProjectID: projA, IssuerUserID: owner.ID,
 		BoundaryKind: "project", BoundaryProjectID: projA, CeilingVersion: 1,
@@ -949,8 +972,8 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.CreateAgentDelegatedCredential(ctx, &store.AgentDelegatedCredential{
 		GrantID: grant.ID, AgentID: agentA, KeyHash: adtHash, Prefix: delegatedCredentialPrefix,
-		Audience: "scion-hub", CeilingPermissionIDs: []string{"project.read", "github_trigger.configure"},
-		ExchangeAgentCredentialID: tid("ght-adt-exch"), ExpiresAt: time.Now().Add(30 * time.Minute),
+		Audience: srv.agentDelegationAudience(), CeilingPermissionIDs: []string{"project.read", "github_trigger.configure"},
+		ExchangeAgentCredentialID: tokACred.ID, ExpiresAt: time.Now().Add(30 * time.Minute),
 	}))
 	rec = doRequestWithToken(t, srv, adtToken, http.MethodGet, pathA, nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code, "delegated-agent GET must be 403: %s", rec.Body.String())

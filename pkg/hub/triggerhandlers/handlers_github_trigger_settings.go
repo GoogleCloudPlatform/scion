@@ -268,6 +268,9 @@ func (svc Service) HandleGetProjectGitHubTriggerSettings(w http.ResponseWriter, 
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
+	if !svc.checkAgentReadScope(w, r) {
+		return
+	}
 	if !svc.d.Authorize(w, r, authz.ProjectResource(project), authzkernel.ActionRead) {
 		return
 	}
