@@ -236,16 +236,18 @@
         "securityContext": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["runAsUser", "runAsGroup"],
-          "description": "runAsNonRoot is deliberately not a property here. The chart always sets it true, on both the pod and the hub container, and additionalProperties is false so it cannot be reintroduced as an override. Zero is rejected for runAsUser and runAsGroup because it contradicts that.",
+          "required": ["runAsGroup"],
+          "description": "runAsNonRoot is deliberately not a property here. The chart always sets it true, on both the pod and every container, and additionalProperties is false so it cannot be reintroduced as an override. runAsUser defaults to null (omitted from pod and container securityContexts, with runAsGroup emitted at container level so containerd does not reject the pod sandbox for setting runAsGroup without runAsUser) so kubelet validates each image's own USER directive against runAsNonRoot and rejects USER root images at admission; setting a positive integer explicitly emits both runAsUser and runAsGroup on pod and container securityContexts and overrides the container UID. Zero is rejected for runAsUser and runAsGroup because it contradicts runAsNonRoot.",
           "properties": {
             "runAsUser": {
-              "type": "integer",
-              "minimum": 1
+              "type": ["integer", "null"],
+              "minimum": 1,
+              "maximum": 2147483647
             },
             "runAsGroup": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 2147483647
             }
           }
         },

@@ -253,7 +253,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext:
-        {{- include "scion-hub.nonRootSecurityContext" . | nindent 8 }}
+        {{- include "scion-hub.nonRootPodSecurityContext" . | nindent 8 }}
         seccompProfile:
           type: RuntimeDefault
       {{- /*

@@ -287,13 +287,24 @@ hub:
     # runAsNonRoot turns that silent outcome into a pod that fails admission and
     # says why.
     #
+    # runAsUser is null by default so kubelet enforces runAsNonRoot against the
+    # image's own USER metadata: a hub-gke image (USER 1000:1000) is admitted
+    # and runs as uid 1000, while a root image (USER root / unset USER) fails
+    # admission with CreateContainerConfigError instead of being silently
+    # overridden to uid 1000. While runAsUser is null, runAsGroup is emitted at
+    # the container level only (not on pod spec.securityContext), because
+    # containerd rejects pod sandboxes that set runAsGroup without runAsUser.
+    #
     # runAsUser and runAsGroup remain configurable because they must match the
-    # owner of the workspace share (workspaceStorage.nfs renders its uid and gid
-    # from these two values). Zero is rejected: it contradicts runAsNonRoot
-    # rather than overriding it. The hub-gke image assumes 1000:1000; any other
-    # uid needs a writable HOME and a passwd entry for that uid, which ssh
-    # requires.
-    runAsUser: 1000
+    # owner of the workspace share (workspaceStorage.nfs renders its uid from
+    # runAsUser when set, or 1000 when null, and gid from runAsGroup). Zero is
+    # rejected: it contradicts runAsNonRoot rather than overriding it. Setting
+    # an explicit non-zero runAsUser emits both runAsUser and runAsGroup at pod
+    # and container level, overrides the image's USER (including on the Cloud
+    # SQL proxy sidecar), and disables image-USER root rejection; the hub-gke
+    # image assumes 1000:1000, and any other uid needs a writable HOME and a
+    # passwd entry for that uid, which ssh requires.
+    runAsUser: null
     runAsGroup: 1000
 
   # scion.io/hub-id is rendered by the chart and is rejected here.
@@ -727,15 +738,16 @@ cloudsql:
     # It is the multi-arch index digest, so it resolves on amd64 and arm64
     # alike.
     #
-    # THE IMAGE DECLARES USER 65532 AND THE PROXY DOES NOT RUN AS IT. This pod
-    # sets runAsUser at pod level from hub.securityContext.runAsUser (1000 by
-    # default), and a pod-level runAsUser is inherited by every container and
-    # cannot be unset for one of them - only overridden. So the proxy runs as
-    # 1000. It satisfies runAsNonRoot either way, which is why no per-container
-    # exemption is needed, but the reason is the pod's uid and not the image's.
-    # An earlier draft of this comment said the opposite; it was reading the
-    # image and not the rendered pod. What actually happens at runtime is
-    # UNVERIFIED - see VALIDATION.md section 7.4.
+    # The proxy image declares USER 65532. With hub.securityContext.runAsUser
+    # left null (the default), no pod- or container-level runAsUser is set and
+    # the proxy runs as 65532 with runAsNonRoot: true and runAsGroup 1000. When
+    # hub.securityContext.runAsUser is explicitly set (for example to match a
+    # custom NFS export owner, or via Terraform's hub-gke module), that
+    # pod-level runAsUser is inherited by every container and cannot be unset
+    # for one of them - only overridden - so the proxy runs as the hub's uid.
+    # It satisfies runAsNonRoot either way. What actually happens at runtime
+    # against a live Cloud SQL instance is UNVERIFIED - see VALIDATION.md
+    # section 7.4.
     digest: sha256:825d5e4ce70d38bd0006c9eea15a6a2e2983e87b31ac6924d33e2dba56eafc9f
     pullPolicy: IfNotPresent
 
@@ -799,8 +811,10 @@ workspaceStorage:
     # The mount is an inline nfs volume. GKE Autopilot allows the nfs volume
     # type ("Container isolation" in the GKE Autopilot security documentation).
     #
-    # The export must be writable by hub.securityContext.runAsUser and
-    # runAsGroup, which the chart also renders as the share's uid and gid.
+    # The export must be writable by the hub's effective uid
+    # (hub.securityContext.runAsUser when set, or 1000 from the hub-gke image
+    # when null) and hub.securityContext.runAsGroup, which the chart also
+    # renders as the share's uid and gid.
     enabled: false
 
     # REQUIRED when enabled. The NFS server address, for example a Filestore
@@ -838,8 +852,9 @@ workspaceStorage:
     # create it. Left empty, agent pods mount the share inline (one NFS volume
     # per directory, by server path, with no mount options), and the agent
     # runtime must create each directory first through the hub pod's mount of
-    # the export, so the export must be writable by the hub's runAsUser and
-    # runAsGroup.
+    # the export, so the export must be writable by the hub's effective uid
+    # (hub.securityContext.runAsUser when set, or 1000 from hub-gke when null)
+    # and hub.securityContext.runAsGroup.
     pvName: ""
 
     # Relative directory on the share under which project trees live, rendered

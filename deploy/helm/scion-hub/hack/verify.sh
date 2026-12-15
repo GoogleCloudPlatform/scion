@@ -2292,6 +2292,7 @@ declare -A PROBE_MUTATION=(
   # hub.hubClass: test to render at all (the render guard), so it carries it.
   [hub.hubClass]='--set-string|hub.hubClass=test'
   [hub.ha]='--set|hub.ha=true'
+  [hub.securityContext.runAsUser]='--set|hub.securityContext.runAsUser=1000'
   [hub.testIdentities.enabled]='--set-string|hub.hubClass=test|--set|hub.testIdentities.enabled=true'
   # gcpsm needs its project to render at all, and the project is refused under
   # local, so the three secrets leaves each carry the backend and project.
