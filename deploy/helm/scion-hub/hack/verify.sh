@@ -2424,7 +2424,7 @@ declare -A PROBE_MUTATION=(
   # than the minimum hub release for relay TLS, and the default tag is the
   # chart's appVersion.
   [conduit.internalTls.enabled]='--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.enabled=true'
-  [conduit.internalTls.existingSecret]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.existingSecret=probe-relay'
+  [conduit.internalTls.existingSecret]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay-a|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.existingSecret=probe-relay-b'
   [conduit.internalTls.port]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.port=9555'
   [conduit.internalTls.caSecret]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.caSecret=probe-relay-ca'
   [conduit.internalTls.caKey]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.caKey=probe-ca.pem'
@@ -2432,9 +2432,9 @@ declare -A PROBE_MUTATION=(
   [conduit.internalTls.allowUnverifiedImage]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.allowUnverifiedImage=true'
   [conduit.internalTls.csi.enabled]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest|--set-string|conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest|--set|conduit.internalTls.csi.enabled=true'
   [conduit.internalTls.csi.secretProviderClassName]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.csi.enabled=true|--set-string|conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest|--set-string|conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest|--set-string|conduit.internalTls.csi.secretProviderClassName=probe-conduit-csi'
-  [conduit.internalTls.csi.certSecret]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.csi.enabled=true|--set-string|conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest|--set-string|conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls-probe/versions/latest'
+  [conduit.internalTls.csi.certSecret]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.csi.enabled=true|--set-string|conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls-base/versions/latest|--set-string|conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest|--set-string|conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls-probe/versions/latest'
   [conduit.internalTls.csi.keySecret]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.csi.enabled=true|--set-string|conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest|--set-string|conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest|--set-string|conduit.internalTls.csi.keySecret=projects/p/secrets/hub-key-probe/versions/latest'
-  [conduit.internalTls.csi.caSecret]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.csi.enabled=true|--set-string|conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest|--set-string|conduit.internalTls.csi.caSecret=projects/p/secrets/ca-probe/versions/latest'
+  [conduit.internalTls.csi.caSecret]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.csi.enabled=true|--set-string|conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest|--set-string|conduit.internalTls.csi.caSecret=projects/p/secrets/ca-base/versions/latest|--set-string|conduit.internalTls.csi.caSecret=projects/p/secrets/ca-probe/versions/latest'
   # hub.hubClass is an enum ("" or test). hub.testIdentities.enabled=true needs
   # hub.hubClass: test to render at all (the render guard), so it carries it.
   [hub.hubClass]='--set-string|hub.hubClass=test'
@@ -2460,6 +2460,8 @@ declare -A PROBE_MUTATION=(
   # The one leaf that cannot use the iam preamble: under iam the schema and the
   # template both refuse a password, and the DSN has nowhere to put one.
   [database.password]='--set-string|database.driver=postgres|--set-string|database.auth=password|--set-string|database.name=probe-db|--set-string|database.user=probe-user|--set-string|database.password=probe-pw|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|database.password=probe-pw2'
+  [database.existingSecret]='--set-string|database.driver=postgres|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|database.existingSecret=probe-db-secret'
+  [database.existingSecretKey]='--set-string|database.driver=postgres|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|database.existingSecret=probe-db-secret|--set-string|database.existingSecretKey=PROBE_DSN'
   [cloudsql.instanceConnectionName]='--set-string|database.driver=postgres|--set-string|database.auth=iam|--set-string|database.name=probe-db|--set-string|serviceAccount.gcpServiceAccount=probe@proj.iam.gserviceaccount.com|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|cloudsql.instanceConnectionName=other-project:us-west1:db-2'
   [cloudsql.nativeSidecar]='--set-string|database.driver=postgres|--set-string|database.auth=iam|--set-string|database.name=probe-db|--set-string|serviceAccount.gcpServiceAccount=probe@proj.iam.gserviceaccount.com|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set|cloudsql.nativeSidecar=false'
   [cloudsql.privateIp]='--set-string|database.driver=postgres|--set-string|database.auth=iam|--set-string|database.name=probe-db|--set-string|serviceAccount.gcpServiceAccount=probe@proj.iam.gserviceaccount.com|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set|cloudsql.privateIp=true'
@@ -2562,10 +2564,21 @@ declare -A PROBE_MUTATION=(
   [relay.database.auth]="${_RELAY_PROBE_PRE}|--set-string|relay.database.user=probe-relay-user|--set-string|relay.database.password=probe-relay-pw|--set-string|relay.database.auth=password"
   [relay.database.user]="${_RELAY_PROBE_PRE}|--set-string|relay.database.user=probe-relay-user"
   [relay.database.password]="${_RELAY_TLS_PROBE_PRE}|--set-string|database.driver=postgres|--set-string|database.auth=password|--set-string|database.name=probe-db|--set-string|database.user=probe-user|--set-string|database.password=probe-pw|--set|cloudsql.enabled=true|--set-string|cloudsql.instanceConnectionName=my-project:us-central1:db-1|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|relay.database.password=probe-relay-pw"
+  [relay.database.existingSecret]="${_RELAY_TLS_PROBE_PRE}|--set-string|database.driver=postgres|--set-string|database.existingSecret=probe-db-secret|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|relay.database.existingSecret=probe-relay-db-secret"
+  [relay.database.existingSecretKey]="${_RELAY_TLS_PROBE_PRE}|--set-string|database.driver=postgres|--set-string|database.existingSecret=probe-db-secret|--set-string|storage.provider=gcs|--set-string|storage.bucket=probe-bkt|--set-string|relay.database.existingSecret=probe-relay-db-secret|--set-string|relay.database.existingSecretKey=PROBE_RELAY_DSN"
   [relay.database.maxOpenConns]="${_RELAY_PROBE_PRE}|--set|relay.database.maxOpenConns=15"
   [relay.database.maxIdleConns]="${_RELAY_PROBE_PRE}|--set|relay.database.maxIdleConns=8"
   [relay.database.connMaxLifetime]="${_RELAY_PROBE_PRE}|--set-string|relay.database.connMaxLifetime=15m"
   [relay.database.connMaxIdleTime]="${_RELAY_PROBE_PRE}|--set-string|relay.database.connMaxIdleTime=9m"
+)
+
+# For non-refused leaves whose PROBE_MUTATION preamble is not renderable on its
+# own when the trailing leaf is dropped (mode switches / unverified-image gate),
+# name the paired renderable baseline so only the leaf's own settings delta is
+# attributed to it (never the preamble's settings keys).
+declare -A PROBE_PREAMBLE_BASE=(
+  [conduit.internalTls.allowUnverifiedImage]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set-string|image.tag=v0.3.0-preview.5'
+  [conduit.internalTls.csi.enabled]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000'
 )
 
 # A COMPLETE OAUTH WEB CREDENTIAL, IN THE PROBE'S BASELINE AND NOT IN BASE.
@@ -2935,11 +2948,39 @@ else
       esac
     fi
 
-    # Not refused, so it must be documented - with the key it actually moved.
-    for key in $(diff "$WORK/probe-base.settings" "$WORK/probe-mut.settings" \
-                   | sed -n 's/^[<>] \([^=]*\)=.*/\1/p' | sort -u); do
+    # Not refused under config.existingSecret. When the mutation carries a
+    # preamble before its trailing override of $leaf, isolate $leaf's own
+    # settings delta against that preamble (or PROBE_PREAMBLE_BASE[$leaf] when
+    # dropping $leaf alone is unrenderable) so preamble keys are never
+    # misattributed to a leaf that only moves the Deployment/SecretProviderClass.
+    _base_settings="$WORK/probe-base.settings"
+    if [[ ${#mutation[@]} -gt 2 ]]; then
+      if [[ -n "${PROBE_PREAMBLE_BASE[$leaf]:-}" ]]; then
+        IFS='|' read -r -a _pre_mut <<<"${PROBE_PREAMBLE_BASE[$leaf]}"
+      else
+        _pre_mut=("${mutation[@]:0:$((${#mutation[@]}-2))}")
+      fi
+      if probe_render "${_pre_mut[@]}" >"$WORK/probe-pre.yaml"; then
+        probe_settings "$WORK/probe-pre.yaml" >"$WORK/probe-pre.settings" || true
+        _base_settings="$WORK/probe-pre.settings"
+      fi
+    fi
+    : >"$WORK/probe-leaf-keys.txt"
+    diff "$_base_settings" "$WORK/probe-mut.settings" \
+      | sed -n 's/^[<>] \([^=]*\)=.*/\1/p' | sort -u >"$WORK/probe-leaf-keys.txt" || true
+    if [[ ! -s "$WORK/probe-leaf-keys.txt" ]]; then
+      _live_rc=0
+      probe_leaf_live_under_es "$leaf" "" "${mutation[@]}" || _live_rc=$?
+      case "$_live_rc" in
+        0) probe_live_named+=" $leaf"; continue ;;
+        1) probe_misrefused+=" $leaf(not refused; INERT)"; continue ;;
+        *) meta_failure "could not determine whether [$leaf] is still live under config.existingSecret after isolating preamble settings delta. Spec: ${mutation[*]}" ;;
+      esac
+    fi
+    while IFS= read -r key; do
+      [[ -z "$key" ]] && continue
       printf '%s %s\n' "$leaf" "$key" >>"$WORK/probe-observed.txt"
-    done
+    done <"$WORK/probe-leaf-keys.txt"
   done <"$WORK/probe-leaves.txt"
 
   # The declared list, read from the one definition NOTES.txt renders.

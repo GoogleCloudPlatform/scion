@@ -2618,7 +2618,7 @@ hack/verify.sh pins both cases.
 {{- end }}
 {{- range $entry := .Values.hub.extraEnv }}
 {{- $name := toString (dig "name" "" $entry) }}
-{{- if regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS)_" $name }}
+{{- if regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS)_" (upper $name) }}
 {{- fail (printf "hub.extraEnv may not set %s (SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* and SCION_SERVER_SECRETS_* are refused). Some of these names bind and some are discarded, and both outcomes are wrong here. If it binds - SCION_SERVER_DATABASE_DRIVER and SCION_SERVER_DATABASE_URL both do - applyEnvOverrides applies it AFTER settings.yaml is loaded (pkg/config/hub_config.go) and it wins, so the hub runs a configuration this chart did not render and this chart's guards did not see: set the driver to postgres this way and the chart's Cloud SQL, GCS, and effective-HA checks never run, leaving the hub with an unvalidated database configuration at startup. If it is discarded - anything whose koanf tag contains an underscore, such as SCION_SERVER_DATABASE_MAX_OPEN_CONNS - k.Unmarshal drops it with no error, and DetectEnvOverrides (pkg/config/opsettings/koanf.go) still lists it to the admin server-config view as an active override, so it is reported as applied. Configure the database through the rendered settings.yaml at server.database instead. The same holds for SCION_SERVER_SECRETS_BACKEND, which binds to server.secrets.backend after settings.yaml and can select gcpsm with no project, a hub that only logs the backend error and runs with no secret backend; configure it through secrets.backend and secrets.gcpsm, which render server.secrets." $name) }}
 {{- end }}
 {{- /*
@@ -2757,6 +2757,13 @@ the same runtimes.kubernetes.namespace.
 {{- define "scion-hub.existingSecretTransfers" -}}
   auth.mode                          ->  server.auth.mode
   auth.mode                          ->  server.auth.proxy.provider
+  conduit.internalTls.csi.enabled    ->  server.hub.conduit.internal_tls_ca_file
+  conduit.internalTls.enabled        ->  server.hub.conduit.internal_listen
+  conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_ca_file
+  conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_cert_file
+  conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_key_file
+  conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_server_name
+  conduit.internalTls.port           ->  server.hub.conduit.internal_listen
   database.connMaxIdleTime           ->  server.database.conn_max_idle_time
   database.connMaxLifetime           ->  server.database.conn_max_lifetime
   database.maxIdleConns              ->  server.database.max_idle_conns
@@ -2783,7 +2790,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, runtime.sharedDirStorageClass, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, conduit.internalTls.csi.enabled, conduit.internalTls.csi.secretProviderClassName, conduit.internalTls.csi.certSecret, conduit.internalTls.csi.keySecret, conduit.internalTls.csi.caSecret, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.preStopSleepSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, runtime.sharedDirStorageClass, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.serverName, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.preStopSleepSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.existingSecret, relay.database.existingSecretKey, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2951,20 +2958,16 @@ subpathRoot; change both together.
 {{- if ne (trim (toString ($conduitInline.relayMode | default "in_process"))) "in_process" }}{{- $inline = append $inline "conduit.relayMode" }}{{- end }}
 {{- if ne (trim (toString ($conduitInline.peerAuth | default "auto"))) "auto" }}{{- $inline = append $inline "conduit.peerAuth" }}{{- end }}
 {{- if toString ($conduitInline.peerSecret | default "") }}{{- $inline = append $inline "conduit.peerSecret" }}{{- end }}
+{{- /*
+conduit.internalTls pod-mount, port, CSI, and image-check values remain live
+under config.existingSecret: they mount the TLS Secret or SecretProviderClass
+onto Hub pods, expose containerPort relay-tls, inject POD_IP, and run the
+minimum hub-image check. Only conduit.internalTls.serverName writes exclusively
+to settings.yaml (server.hub.conduit.internal_tls_server_name) and is inert
+here, so only it is refused.
+*/}}
 {{- $relayInline := $conduitInline.internalTls | default (dict) }}
-{{- if eq (toString $relayInline.enabled) "true" }}{{- $inline = append $inline "conduit.internalTls.enabled" }}{{- end }}
-{{- if ne (int ($relayInline.port | default 9443)) 9443 }}{{- $inline = append $inline "conduit.internalTls.port" }}{{- end }}
-{{- range $f := list "existingSecret" "caSecret" }}
-{{- if trim (toString (index $relayInline $f | default "")) }}{{- $inline = append $inline (printf "conduit.internalTls.%s" $f) }}{{- end }}
-{{- end }}
-{{- if ne (trim (toString ($relayInline.caKey | default "ca.crt"))) "ca.crt" }}{{- $inline = append $inline "conduit.internalTls.caKey" }}{{- end }}
 {{- if trim (toString ($relayInline.serverName | default "")) }}{{- $inline = append $inline "conduit.internalTls.serverName" }}{{- end }}
-{{- if eq (toString ($relayInline.allowUnverifiedImage | default false)) "true" }}{{- $inline = append $inline "conduit.internalTls.allowUnverifiedImage" }}{{- end }}
-{{- $relayCsiInline := $relayInline.csi | default (dict) }}
-{{- if eq (toString ($relayCsiInline.enabled | default false)) "true" }}{{- $inline = append $inline "conduit.internalTls.csi.enabled" }}{{- end }}
-{{- range $f := list "secretProviderClassName" "certSecret" "keySecret" "caSecret" }}
-{{- if trim (toString (index $relayCsiInline $f | default "")) }}{{- $inline = append $inline (printf "conduit.internalTls.csi.%s" $f) }}{{- end }}
-{{- end }}
 {{- $rInline := .Values.relay | default (dict) }}
 {{- $rEnabledStr := toString (ternary "auto" $rInline.enabled (eq (toString $rInline.enabled) "<nil>")) }}
 {{- if ne $rEnabledStr "auto" }}{{- $inline = append $inline "relay.enabled" }}{{- end }}
@@ -3023,6 +3026,8 @@ subpathRoot; change both together.
 {{- if trim (toString ($rDb.auth | default "")) }}{{- $inline = append $inline "relay.database.auth" }}{{- end }}
 {{- if trim (toString ($rDb.user | default "")) }}{{- $inline = append $inline "relay.database.user" }}{{- end }}
 {{- if toString ($rDb.password | default "") }}{{- $inline = append $inline "relay.database.password" }}{{- end }}
+{{- if toString ($rDb.existingSecret | default "") }}{{- $inline = append $inline "relay.database.existingSecret" }}{{- end }}
+{{- if toString ($rDb.existingSecretKey | default "") }}{{- $inline = append $inline "relay.database.existingSecretKey" }}{{- end }}
 {{- if ne (int ($rDb.maxOpenConns | default 10)) 10 }}{{- $inline = append $inline "relay.database.maxOpenConns" }}{{- end }}
 {{- if ne (int ($rDb.maxIdleConns | default 5)) 5 }}{{- $inline = append $inline "relay.database.maxIdleConns" }}{{- end }}
 {{- if ne (trim (toString ($rDb.connMaxLifetime | default "30m"))) "30m" }}{{- $inline = append $inline "relay.database.connMaxLifetime" }}{{- end }}
@@ -3289,6 +3294,10 @@ diverge. */}}
 {{- if ne $emittedDriver $root.Values.database.driver }}
 {{- fail (printf "rendered settings.yaml has server.database.driver: %s but database.driver is %s. Overriding the driver through config.extra bypasses the schema rules that depend on it, including the requirement for a GCS bucket under Postgres." (include "scion-hub.diagValue" $emittedDriver) (include "scion-hub.diagValue" $root.Values.database.driver)) }}
 {{- end }}
+{{- $emittedDb := dig "server" "database" (dict) $doc }}
+{{- if and (toString ($root.Values.database.existingSecret | default "")) (kindIs "map" $emittedDb) (hasKey $emittedDb "url") }}
+{{- fail "database.existingSecret is set and config.extra also sets server.database.url. With database.existingSecret the chart injects SCION_SERVER_DATABASE_URL via secretKeyRef; remove server.database.url from config.extra so there is a single source for the database DSN." }}
+{{- end }}
 
 {{- /* HA preflight block 1, part 3: hub blob storage. Remote object storage
 (gcs or s3), and not the Filestore share - workspace storage is a different
@@ -3310,7 +3319,7 @@ server.hub.conduit.relay_mode: external alongside database.driver: sqlite. */}}
 {{- if kindIs "map" $conduitDoc }}
 {{- if eq (lower (trim (toString (dig "relay_mode" "" $conduitDoc)))) "external" }}
 {{- if ne (toString $emittedDriver) "postgres" }}
-{{- fail (printf "rendered settings.yaml sets server.hub.conduit.relay_mode: external with server.database.driver: %s. External Conduit Relay requires a shared PostgreSQL database across Hub and Relay pods (relay_instances, hub_settings, and Postgres LISTEN/NOTIFY revocations), whereas SQLite is an isolated per-pod file on emptyDir. Set database.driver: postgres (with cloudsql.enabled: true and storage.provider: gcs or s3), or remove server.hub.conduit.relay_mode from config.extra." (include "scion-hub.diagValue" $emittedDriver)) }}
+{{- fail (printf "rendered settings.yaml sets server.hub.conduit.relay_mode: external with server.database.driver: %s. External Conduit Relay requires a shared PostgreSQL database across Hub and Relay pods (relay_instances, hub_settings, and Postgres LISTEN/NOTIFY revocations), whereas SQLite is an isolated per-pod file on emptyDir. Set database.driver: postgres (with cloudsql.enabled: true or database.existingSecret, and storage.provider: gcs or s3), or remove server.hub.conduit.relay_mode from config.extra." (include "scion-hub.diagValue" $emittedDriver)) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -3667,16 +3676,25 @@ pod annotation. Only under postgres: a sqlite hub has no URL and rendering an
 empty one would make server.database.url present-but-blank, which reads to the
 HA preflight as configured.
 */}}
+{{- $extDb := include "scion-hub.databaseExternalSecret" . | fromYaml }}
 {{- if eq $driver "postgres" }}
+{{- if not $extDb }}
 {{- $database = set $database "url" (include "scion-hub.databaseUrl" .) }}
+{{- end }}
 {{- $conduitForDb := include "scion-hub.conduitConfig" . | fromYaml }}
 {{- $relayOnForDb := eq (include "scion-hub.relayEnabled" .) "true" }}
 {{- if or (eq (toString $conduitForDb.relayMode) "external") $relayOnForDb }}
-{{- $hubDbUser := include "scion-hub.databaseUser" . }}
 {{- $explicitRelayRole := trim (toString (.Values.database.relayRole | default "")) }}
+{{- if $extDb }}
+{{- if $explicitRelayRole }}
+{{- $database = set $database "relay_role" $explicitRelayRole }}
+{{- end }}
+{{- else }}
+{{- $hubDbUser := include "scion-hub.databaseUser" . }}
 {{- $relayDbUser := ternary $explicitRelayRole (include "scion-hub.relayDatabaseUser" .) (ne $explicitRelayRole "") }}
 {{- if and $relayDbUser (ne $relayDbUser $hubDbUser) }}
 {{- $database = set $database "relay_role" $relayDbUser }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -4360,24 +4378,61 @@ no colon. The proxy mints an OAuth token per connection with --auto-iam-authn.
 Under auth: password the credential is here, and this string only ever exists
 inside the settings Secret.
 */}}
+{{/*
+Validates database.existingSecret and database.existingSecretKey for
+non-Cloud-SQL external or in-cluster PostgreSQL (cloudsql.enabled: false).
+Returns a YAML map {name, key} when database.existingSecret is set, else empty.
+Called unconditionally from templates/deployment.yaml as well as settings.
+*/}}
+{{- define "scion-hub.databaseExternalSecret" -}}
+{{- $db := .Values.database | default (dict) }}
+{{- $secret := toString ($db.existingSecret | default "") }}
+{{- $key := toString ($db.existingSecretKey | default "") }}
+{{- $k8sNameRe := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" }}
+{{- if and $key (not $secret) }}
+{{- fail "database.existingSecretKey is set but database.existingSecret is not. Set database.existingSecret too, or remove database.existingSecretKey." }}
+{{- end }}
+{{- if $secret }}
+{{- if or (gt (len $secret) 253) (not (regexMatch $k8sNameRe $secret)) }}
+{{- fail (printf "database.existingSecret is %s; it must be a Kubernetes Secret name (RFC 1123 subdomain: lower-case letters, digits, '-' and '.', max 253 chars)." (include "scion-hub.diagValue" $secret)) }}
+{{- end }}
+{{- if and $key (or (gt (len $key) 253) (eq $key ".") (eq $key "..") (not (regexMatch "^[-._a-zA-Z0-9]+$" $key))) }}
+{{- fail (printf "database.existingSecretKey is %s; it must be a Secret data key such as SCION_SERVER_DATABASE_URL (max 253 chars, not '.' or '..')." (include "scion-hub.diagValue" $key)) }}
+{{- end }}
+{{- if .Values.cloudsql.enabled }}
+{{- fail "database.existingSecret and cloudsql.enabled are mutually exclusive. Set cloudsql.enabled: false to use an external/in-cluster PostgreSQL DSN from database.existingSecret, or remove database.existingSecret to connect through the Cloud SQL Auth Proxy." }}
+{{- end }}
+{{- if and (not .Values.config.existingSecret) (ne (toString ($db.driver | default "")) "postgres") }}
+{{- fail (printf "database.existingSecret is set while database.driver is %s. External database DSN injection applies only to PostgreSQL; set database.driver: postgres (with cloudsql.enabled: false) or remove database.existingSecret." (include "scion-hub.diagValue" $db.driver)) }}
+{{- end }}
+{{- $colliding := list }}
+{{- if trim (toString (.Values.cloudsql.instanceConnectionName | default "")) }}{{- $colliding = append $colliding "cloudsql.instanceConnectionName" }}{{- end }}
+{{- if trim (toString ($db.auth | default "")) }}{{- $colliding = append $colliding "database.auth" }}{{- end }}
+{{- if trim (toString ($db.name | default "")) }}{{- $colliding = append $colliding "database.name" }}{{- end }}
+{{- if trim (toString ($db.user | default "")) }}{{- $colliding = append $colliding "database.user" }}{{- end }}
+{{- if toString ($db.password | default "") }}{{- $colliding = append $colliding "database.password" }}{{- end }}
+{{- if $colliding }}
+{{- fail (printf "database.existingSecret is set together with Cloud SQL DSN fields (%s). Under database.existingSecret the full PostgreSQL DSN comes from that Kubernetes Secret via SCION_SERVER_DATABASE_URL, so those fields would be silently discarded. Remove them, or unset database.existingSecret and enable cloudsql.enabled: true." (join ", " $colliding)) }}
+{{- end }}
+{{- toYaml (dict "name" $secret "key" (default "SCION_SERVER_DATABASE_URL" $key)) }}
+{{- end }}
+{{- end }}
+
 {{- define "scion-hub.databaseUrl" -}}
 {{- /*
 THE HOST IN THIS URL IS A CONSTANT, so the thing that makes it true has to be
 checked before it is written. 127.0.0.1 is correct only because the Auth Proxy
-is in this pod listening on it; with cloudsql.enabled false the chart would emit
-a DSN pointing at a loopback port nothing binds, the hub would come up, and the
-first database call would fail with connection refused - a runtime mystery
-manufactured at template time.
+is in this pod listening on it; with cloudsql.enabled false and no
+database.existingSecret the chart would emit a DSN pointing at a loopback port
+nothing binds, the hub would come up, and the first database call would fail
+with connection refused - a runtime mystery manufactured at template time.
 
 The schema refuses this too. It is checked in both places on purpose and this
-layer is not redundant: the schema can only say WHICH key is wrong, and its
-message for a conditional is "(root): Must validate "then" as "if" was valid -
-cloudsql.enabled does not match: true", which does not tell an operator that the
-driver they chose is what demands the proxy. This layer is also the one an
-operator reaches with --skip-schema-validation.
+layer is not redundant: the schema can only say WHICH key is wrong, and this
+layer is also the one an operator reaches with --skip-schema-validation.
 */ -}}
 {{- if not .Values.cloudsql.enabled -}}
-{{- fail "database.driver is postgres but cloudsql.enabled is false. This chart reaches Postgres only through the Cloud SQL Auth Proxy: it renders server.database.url with the host fixed at 127.0.0.1 and the proxy is what listens there, so with the proxy off the hub would start and then fail every query with connection refused. There is no database.host key and this is deliberate - a direct-to-Postgres path needs its own TLS, credential and network-policy story, and none of it is written. Set cloudsql.enabled: true with cloudsql.instanceConnectionName, or set database.driver: sqlite." -}}
+{{- fail "database.driver is postgres and cloudsql.enabled is false, which requires database.existingSecret (a Kubernetes Secret holding the full PostgreSQL DSN, injected as SCION_SERVER_DATABASE_URL). Either set database.existingSecret for external/in-cluster PostgreSQL, set cloudsql.enabled: true with cloudsql.instanceConnectionName for Cloud SQL, or set database.driver: sqlite." -}}
 {{- end -}}
 {{- $user := include "scion-hub.databaseUser" . | include "scion-hub.pctEncodeUserinfo" -}}
 {{- $cred := $user -}}
@@ -5417,9 +5472,12 @@ restart.
 {{- $k8sNameRe := "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }}
 {{- /*
 enabled is true, false or "auto" (the default). "auto" turns the relay hop on
-when replicaCount is above one: those replicas reach each other's relays, and
-the hop must be TLS. It stays off under config.existingSecret, where the
-operator's own file decides.
+when replicaCount is above one (or external relay is active): those replicas
+reach each other's relays, and the hop must be TLS. Under config.existingSecret,
+"auto" stays off unless the operator provides a TLS volume source
+(existingSecret or csi.enabled), while explicit enabled: true always turns the
+pod volume mount, port, POD_IP env var, and image version check on so operators
+bringing their own settings.yaml can still mount TLS credentials onto Hub pods.
 */}}
 {{- $mode := toString (ternary "auto" $c.enabled (eq (toString $c.enabled) "<nil>")) }}
 {{- if not (has $mode (list "true" "false" "auto")) }}
@@ -5431,7 +5489,8 @@ operator's own file decides.
 {{- $relayVals := .Values.relay | default (dict) }}
 {{- $relayEnStr := toString (ternary "auto" $relayVals.enabled (eq (toString $relayVals.enabled) "<nil>")) }}
 {{- $relayActive := or (eq $relayEnStr "true") (and (eq $relayEnStr "auto") (eq $relayMode "external")) }}
-{{- $on := or (eq $mode "true") (and (eq $mode "auto") (or (gt (int .Values.replicaCount) 1) (eq $relayMode "external") $relayActive) (not .Values.config.existingSecret)) }}
+{{- $tlsSourceSet := or (ne $secret "") $csiOn }}
+{{- $on := or (eq $mode "true") (and (eq $mode "auto") (or (gt (int .Values.replicaCount) 1) (eq $relayMode "external") $relayActive) (or (not .Values.config.existingSecret) $tlsSourceSet)) }}
 {{- if not $on }}
 {{- $inert := list }}
 {{- if $secret }}{{- $inert = append $inert "conduit.internalTls.existingSecret" }}{{- end }}
@@ -5462,9 +5521,9 @@ operator's own file decides.
 {{- $extraNonLoopback := and $extraListen (not (include "scion-hub.isLoopbackListen" $extraListen)) }}
 {{- if not $extraNonLoopback }}{{- $inert = append $inert "conduit.internalTls.allowUnverifiedImage" }}{{- end }}
 {{- end }}
-{{- /* Under "auto" the values may be set ahead of a scale-up, so only an explicit false refuses them. */}}
-{{- if and $inert (eq $mode "false") }}
-{{- fail (printf "%s set while the relay hop is off (conduit.internalTls.enabled is %s, replicaCount is %d). The chart renders no relay listener in that case, so the value would reach nothing. Set conduit.internalTls.enabled: true, or remove it." (join " and " $inert) $mode (int .Values.replicaCount)) }}
+{{- /* Under "auto" at replicaCount == 1 the values may be pre-staged ahead of a scale-up. Refuse them when explicitly disabled, OR when config.existingSecret + auto is already above one replica without a TLS source (existingSecret / csi.enabled), where secondary TLS fields would otherwise be silently dropped. */}}
+{{- if and $inert (or (eq $mode "false") (and (eq $mode "auto") .Values.config.existingSecret (gt (int .Values.replicaCount) 1))) }}
+{{- fail (printf "%s set while the relay hop is off (conduit.internalTls.enabled is %s, replicaCount is %d). The chart renders no relay listener in that case, so the value would reach nothing. Set conduit.internalTls.existingSecret (or conduit.internalTls.csi.enabled: true), set conduit.internalTls.enabled: true, or remove it." (join " and " $inert) $mode (int .Values.replicaCount)) }}
 {{- end }}
 {{- if and $csiSpcName $peerCsiOn (not (regexMatch $k8sNameRe $csiSpcName)) }}
 {{- fail (printf "conduit.internalTls.csi.secretProviderClassName is %s; it must be a valid Kubernetes resource name." (include "scion-hub.diagValue" $csiSpcName)) }}
@@ -5889,7 +5948,7 @@ Called unconditionally from templates/deployment.yaml as well as settings.
 {{- if and (or (and (eq $relayMode "external") (not .Values.config.existingSecret)) $relayOn) (ne (toString ($rawDriver | default "")) "postgres") }}
 {{- $rMap := .Values.relay | default (dict) }}
 {{- $rEnabledRaw := ternary "auto" (index $rMap "enabled") (eq (toString (index $rMap "enabled")) "<nil>") }}
-{{- fail (printf "conduit.relayMode is %s (relay.enabled is %s) with database.driver %s, which is unsupported: external Conduit Relay requires a shared PostgreSQL database across Hub and Relay pods (relay_instances, hub_settings, and Postgres LISTEN/NOTIFY revocations), whereas SQLite is an isolated per-pod file on emptyDir. Set database.driver: postgres (with cloudsql.enabled: true and storage.provider: gcs or s3), or keep conduit.relayMode: in_process with relay.enabled: auto/false." (include "scion-hub.diagValue" $relayMode) (include "scion-hub.diagValue" $rEnabledRaw) (include "scion-hub.diagValue" $rawDriver)) }}
+{{- fail (printf "conduit.relayMode is %s (relay.enabled is %s) with database.driver %s, which is unsupported: external Conduit Relay requires a shared PostgreSQL database across Hub and Relay pods (relay_instances, hub_settings, and Postgres LISTEN/NOTIFY revocations), whereas SQLite is an isolated per-pod file on emptyDir. Set database.driver: postgres (with cloudsql.enabled: true or database.existingSecret, and storage.provider: gcs or s3), or keep conduit.relayMode: in_process with relay.enabled: auto/false." (include "scion-hub.diagValue" $relayMode) (include "scion-hub.diagValue" $rEnabledRaw) (include "scion-hub.diagValue" $rawDriver)) }}
 {{- end }}
 {{- if and (eq $relayMode "external") (not .Values.config.existingSecret) }}
 {{- if eq $peerAuth "auto" }}
@@ -6146,10 +6205,61 @@ CLI arguments for `scion server start --role relay`.
 {{- end -}}
 {{- end }}
 
+{{/*
+Validates relay.database.existingSecret / existingSecretKey for inline --role
+relay pods under non-Cloud-SQL Postgres (cloudsql.enabled: false). When unset,
+inherits database.existingSecret when database.driver is postgres and
+cloudsql.enabled is false. Returns a YAML map {name, key} or empty.
+*/}}
+{{- define "scion-hub.relayDatabaseExternalSecret" -}}
+{{- $rDb := ((.Values.relay | default (dict)).database | default (dict)) }}
+{{- $rSecret := toString ($rDb.existingSecret | default "") }}
+{{- $rKey := toString ($rDb.existingSecretKey | default "") }}
+{{- $k8sNameRe := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" }}
+{{- if and $rKey (not $rSecret) }}
+{{- fail "relay.database.existingSecretKey is set but relay.database.existingSecret is not. Set relay.database.existingSecret too, or remove relay.database.existingSecretKey." }}
+{{- end }}
+{{- if $rSecret }}
+{{- if or (gt (len $rSecret) 253) (not (regexMatch $k8sNameRe $rSecret)) }}
+{{- fail (printf "relay.database.existingSecret is %s; it must be a Kubernetes Secret name (RFC 1123 subdomain: lower-case letters, digits, '-' and '.', max 253 chars)." (include "scion-hub.diagValue" $rSecret)) }}
+{{- end }}
+{{- if and $rKey (or (gt (len $rKey) 253) (eq $rKey ".") (eq $rKey "..") (not (regexMatch "^[-._a-zA-Z0-9]+$" $rKey))) }}
+{{- fail (printf "relay.database.existingSecretKey is %s; it must be a Secret data key such as SCION_SERVER_DATABASE_URL (max 253 chars, not '.' or '..')." (include "scion-hub.diagValue" $rKey)) }}
+{{- end }}
+{{- if .Values.cloudsql.enabled }}
+{{- fail "relay.database.existingSecret and cloudsql.enabled are mutually exclusive. Set cloudsql.enabled: false for external/in-cluster PostgreSQL, or remove relay.database.existingSecret when using the Cloud SQL Auth Proxy." }}
+{{- end }}
+{{- if ne (toString (.Values.database.driver | default "")) "postgres" }}
+{{- fail (printf "relay.database.existingSecret is set while database.driver is %s; set database.driver: postgres (with cloudsql.enabled: false) or remove relay.database.existingSecret." (include "scion-hub.diagValue" .Values.database.driver)) }}
+{{- end }}
+{{- $colliding := list }}
+{{- if trim (toString (.Values.cloudsql.instanceConnectionName | default "")) }}{{- $colliding = append $colliding "cloudsql.instanceConnectionName" }}{{- end }}
+{{- if trim (toString ($rDb.auth | default "")) }}{{- $colliding = append $colliding "relay.database.auth" }}{{- end }}
+{{- if trim (toString ($rDb.user | default "")) }}{{- $colliding = append $colliding "relay.database.user" }}{{- end }}
+{{- if toString ($rDb.password | default "") }}{{- $colliding = append $colliding "relay.database.password" }}{{- end }}
+{{- if $colliding }}
+{{- fail (printf "relay.database.existingSecret is set together with Cloud SQL relay DSN fields (%s). Under relay.database.existingSecret the relay PostgreSQL DSN comes from that Secret via SCION_SERVER_DATABASE_URL, so those fields would be silently discarded." (join ", " $colliding)) }}
+{{- end }}
+{{- toYaml (dict "name" $rSecret "key" (default "SCION_SERVER_DATABASE_URL" $rKey)) }}
+{{- else if and (eq (toString (.Values.database.driver | default "")) "postgres") (not .Values.cloudsql.enabled) }}
+{{- $inherited := include "scion-hub.databaseExternalSecret" . }}
+{{- if $inherited }}
+{{- $colliding := list }}
+{{- if trim (toString ($rDb.auth | default "")) }}{{- $colliding = append $colliding "relay.database.auth" }}{{- end }}
+{{- if trim (toString ($rDb.user | default "")) }}{{- $colliding = append $colliding "relay.database.user" }}{{- end }}
+{{- if toString ($rDb.password | default "") }}{{- $colliding = append $colliding "relay.database.password" }}{{- end }}
+{{- if $colliding }}
+{{- fail (printf "database.existingSecret is set together with Cloud SQL relay DSN fields (%s). Under database.existingSecret the relay PostgreSQL DSN is inherited from that Secret via SCION_SERVER_DATABASE_URL (or override with relay.database.existingSecret), so those fields would be silently discarded." (join ", " $colliding)) }}
+{{- end }}
+{{- $inherited }}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{/* Derived server.database.url for --role relay pods under postgres. */}}
 {{- define "scion-hub.relayDatabaseUrl" -}}
 {{- if not .Values.cloudsql.enabled -}}
-{{- fail "database.driver is postgres on relay pods, which requires cloudsql.enabled: true." -}}
+{{- fail "database.driver is postgres on relay pods with cloudsql.enabled: false, which requires database.existingSecret or relay.database.existingSecret (or set cloudsql.enabled: true)." -}}
 {{- end -}}
 {{- $auth := include "scion-hub.relayDatabaseAuth" . -}}
 {{- if not (has $auth (list "iam" "password")) -}}
@@ -6328,11 +6438,14 @@ settings, or Runtime Broker settings.
 {{- end }}
 {{- $database := dict
     "driver" $driver
-    "url" (include "scion-hub.relayDatabaseUrl" .)
     "max_open_conns" (int ($rDb.maxOpenConns | default 10))
     "max_idle_conns" (int ($rDb.maxIdleConns | default 5))
     "conn_max_lifetime" ($rDb.connMaxLifetime | default "30m")
     "conn_max_idle_time" ($rDb.connMaxIdleTime | default "5m") }}
+{{- $relayExtDb := include "scion-hub.relayDatabaseExternalSecret" . | fromYaml }}
+{{- if not $relayExtDb }}
+{{- $database = set $database "url" (include "scion-hub.relayDatabaseUrl" .) }}
+{{- end }}
 {{- $trusted := list }}
 {{- range $cidr := ($r.trustedProxies | default (list)) }}
 {{- $cs := trim (toString $cidr) }}

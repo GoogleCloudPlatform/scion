@@ -319,6 +319,62 @@ CLOUD SQL
 {{- end }}
 {{- end }}
 {{- end }}
+{{- $extDbNotes := include "scion-hub.databaseExternalSecret" . | fromYaml }}
+{{- if $extDbNotes }}
+{{- $relayExtDbNotes := dict }}
+{{- if eq (include "scion-hub.relayEnabled" .) "true" }}
+{{- $relayExtDbNotes = include "scion-hub.relayDatabaseExternalSecret" . | fromYaml }}
+{{- end }}
+
+EXTERNAL POSTGRESQL
+
+  Secret:  {{ $extDbNotes.name }} (key {{ $extDbNotes.key }})
+  Injected into the hub container as SCION_SERVER_DATABASE_URL via secretKeyRef.
+{{- if $relayExtDbNotes }}
+  Relay:   {{ $relayExtDbNotes.name }} (key {{ $relayExtDbNotes.key }})
+{{- end }}
+  No Cloud SQL Auth Proxy sidecar is rendered (cloudsql.enabled is false).
+{{- if not .Values.config.existingSecret }}
+  server.database.url is omitted from settings.yaml so the Secret env var is the
+  single source of truth for the connection string.
+{{- end }}
+
+  Ensure the DSN uses TLS (for example sslmode=require or sslmode=verify-full)
+  when dialing PostgreSQL over the network, that the target database already
+  exists, and that the role has privileges to run AutoMigrate (on PostgreSQL 15+,
+  GRANT ALL ON SCHEMA public TO "<role>").
+
+  ROTATING THE DSN REQUIRES A RESTART: Kubernetes resolves secretKeyRef env vars
+  at container start and does not refresh them in running pods. After updating
+  {{ $extDbNotes.name }}{{ if and $relayExtDbNotes (ne $relayExtDbNotes.name $extDbNotes.name) }} or {{ $relayExtDbNotes.name }}{{ end }}, run:
+
+    kubectl rollout restart deploy/{{ $fullName }} -n {{ .Release.Namespace }}
+{{- if $relayExtDbNotes }}
+    kubectl rollout restart deploy/{{ include "scion-hub.relayFullname" . }} -n {{ .Release.Namespace }}
+{{- end }}
+{{ if .Values.config.existingSecret }}
+  Connection budget: size PostgreSQL max_connections above R * (M + S), where
+  R = replicaCount ({{ .Values.replicaCount }}), M = server.database.max_open_conns
+  from your settings.yaml (database.maxOpenConns is inert under config.existingSecret),
+  and S is per-replica overhead (structural ceiling S_max = 8 with default event
+  and command-bus pool caps).
+{{- else if $relayExtDbNotes }}
+  {{- $relayReplicas := int (default 2 (.Values.relay | default dict).replicaCount) }}
+  {{- $relayMaxConns := int (default 10 (((.Values.relay | default dict).database | default dict).maxOpenConns)) }}
+  Connection budget: size PostgreSQL max_connections above R_hub * (M_hub + S) +
+  R_relay * (M_relay + 1), where R_hub = replicaCount ({{ .Values.replicaCount }}),
+  M_hub = database.maxOpenConns ({{ .Values.database.maxOpenConns }}),
+  R_relay = relay.replicaCount ({{ $relayReplicas }}),
+  M_relay = relay.database.maxOpenConns ({{ $relayMaxConns }}) plus 1 dedicated
+  LISTEN connection per relay pod, and S is per-hub-replica overhead (structural
+  ceiling S_max = 8 with default event and command-bus pool caps).
+{{- else }}
+  Connection budget: size PostgreSQL max_connections above R * (M + S), where
+  R = replicaCount ({{ .Values.replicaCount }}), M = database.maxOpenConns ({{ .Values.database.maxOpenConns }}),
+  and S is per-replica overhead (structural ceiling S_max = 8 with default event
+  and command-bus pool caps).
+{{- end }}
+{{- end }}
 
 THE IMAGE
 
@@ -372,6 +428,20 @@ CONFIGURATION
   config.existingSecret: they configure the proxy sidecar, which the chart does
   render. What YOUR settings.yaml must then match is the DSN the proxy expects -
   127.0.0.1 and cloudsql.port - because nothing here writes it for you.
+
+  conduit.internalTls pod-mount values (enabled, port, existingSecret, caSecret,
+  caKey, allowUnverifiedImage, and csi.*) also remain live under
+  config.existingSecret: when enabled (explicitly, or via auto at replicaCount > 1
+  when existingSecret or csi.enabled is set), the chart mounts the TLS files at
+  /etc/scion/relay-tls/tls.crt, /etc/scion/relay-tls/tls.key, and
+  /etc/scion/relay-tls-ca/ca.crt (or /etc/scion/relay-tls/ca.crt in CSI mode),
+  exposes containerPort conduit.internalTls.port, and injects POD_IP. Your own
+  settings.yaml must carry the server.hub.conduit.internal_* keys pointing at
+  those paths (conduit.internalTls.serverName is refused as inert here).
+
+  database.existingSecret and database.existingSecretKey likewise remain live
+  under config.existingSecret, injecting SCION_SERVER_DATABASE_URL via
+  secretKeyRef.
 
   database.auth is the one value that is half of each, so it is worth a
   sentence. It is LIVE for the proxy - iam is what adds --auto-iam-authn - and

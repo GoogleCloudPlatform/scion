@@ -96,12 +96,37 @@
     "database": {
       "type": "object",
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": { "existingSecretKey": { "minLength": 1 } },
+            "required": ["existingSecretKey"]
+          },
+          "then": {
+            "required": ["existingSecret"],
+            "properties": {
+              "existingSecret": { "minLength": 1 }
+            }
+          }
+        }
+      ],
       "properties": {
         "driver": { "type": "string" },
         "auth": { "type": "string", "enum": ["iam", "password"] },
         "name": { "type": "string" },
         "user": { "type": "string" },
         "password": { "type": "string" },
+        "existingSecret": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(|[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$"
+        },
+        "existingSecretKey": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(|[-._a-zA-Z0-9]+)$",
+          "not": { "enum": [".", ".."] }
+        },
         "maxOpenConns": { "type": "integer", "minimum": 1 },
         "maxIdleConns": { "type": "integer", "minimum": 0 },
         "connMaxLifetime": { "type": "string", "minLength": 1 },

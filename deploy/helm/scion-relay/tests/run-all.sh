@@ -404,6 +404,128 @@ expect_fail "guard csi: peerSecret.csi.enabled requires secret" "peerSecret.csi.
   --set peerSecret.existingSecret="" \
   --set peerSecret.csi.enabled=true
 
+echo "=== 6. External / in-cluster PostgreSQL (cloudsql.enabled=false + database.existingSecret) ==="
+EXT_PG_OUT="${TMP_DIR}/render-ext-pg.yaml"
+if helm template ci-ext-pg "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set cloudsql.enabled=false \
+     --set cloudsql.instanceConnectionName="" \
+     --set database.auth=password \
+     --set database.name="" \
+     --set database.user="" \
+     --set database.password="" \
+     --set database.existingSecret=relay-pg-dsn \
+     --set database.existingSecretKey=RELAY_PG_URL \
+     --namespace ci-test >"${EXT_PG_OUT}" \
+   && kubeconform -strict -summary "${EXT_PG_OUT}"; then
+  pass "external Postgres render + kubeconform -strict"
+else
+  fail "external Postgres render + kubeconform -strict"
+fi
+
+EXT_PG_SECRET="${TMP_DIR}/render-ext-pg-secret.yaml"
+awk '/^---$/{if(doc ~ /kind: Secret/) print doc; doc=""; next} {doc = doc $0 "\n"} END{if(doc ~ /kind: Secret/) print doc}' "${EXT_PG_OUT}" >"${EXT_PG_SECRET}"
+if grep -q 'name: SCION_SERVER_DATABASE_URL' "${EXT_PG_OUT}" \
+   && grep -q 'name: "relay-pg-dsn"' "${EXT_PG_OUT}" \
+   && grep -q 'key: "RELAY_PG_URL"' "${EXT_PG_OUT}" \
+   && grep -q 'driver: postgres' "${EXT_PG_SECRET}" \
+   && ! grep -q 'cloud-sql-proxy' "${EXT_PG_OUT}" \
+   && ! grep -qE '^[[:space:]]+url:' "${EXT_PG_SECRET}"; then
+  pass "external Postgres injects SCION_SERVER_DATABASE_URL secretKeyRef and omits cloud-sql-proxy and settings url"
+else
+  fail "external Postgres manifest did not match expected secretKeyRef / no-proxy shape"
+fi
+
+# Numeric/boolean Secret name and key must be YAML-quoted so kubeconform/K8s parse them as strings.
+EXT_PG_NUM_OUT="${TMP_DIR}/render-ext-pg-num.yaml"
+if helm template ci-ext-pg-num "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set cloudsql.enabled=false \
+     --set cloudsql.instanceConnectionName="" \
+     --set database.auth=password \
+     --set database.name="" \
+     --set database.user="" \
+     --set database.password="" \
+     --set-string database.existingSecret=123456 \
+     --set-string database.existingSecretKey=true \
+     --namespace ci-test >"${EXT_PG_NUM_OUT}" \
+   && kubeconform -strict -summary "${EXT_PG_NUM_OUT}" \
+   && grep -q 'name: "123456"' "${EXT_PG_NUM_OUT}" \
+   && grep -q 'key: "true"' "${EXT_PG_NUM_OUT}"; then
+  pass "external Postgres YAML-quotes numeric/boolean secretKeyRef name and key (kubeconform -strict)"
+else
+  fail "external Postgres failed quoting/kubeconform for numeric/boolean secretKeyRef"
+fi
+
+# When cloudsql.enabled is false, cloudsql ports are not active so port 5432 does not collide.
+if helm template ci-ext-pg-port "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set cloudsql.enabled=false \
+     --set cloudsql.instanceConnectionName="" \
+     --set database.auth=password \
+     --set database.name="" \
+     --set database.user="" \
+     --set database.password="" \
+     --set database.existingSecret=relay-pg-dsn \
+     --set port=5432 \
+     --namespace ci-test >/dev/null 2>"${TMP_DIR}/ext-port.err"; then
+  pass "external Postgres ignores cloudsql.port in pod port-collision check"
+else
+  fail "external Postgres falsely flagged cloudsql.port collision: $(head -n 2 "${TMP_DIR}/ext-port.err")"
+fi
+
+expect_fail "guard ext-pg: database.existingSecret mutually exclusive with cloudsql.enabled=true" "mutually exclusive" \
+  --set database.existingSecret=relay-pg-dsn
+expect_fail "guard ext-pg: database.existingSecretKey requires database.existingSecret" "existingSecret" \
+  --set database.existingSecretKey=RELAY_PG_URL
+expect_fail "guard ext-pg: inert Cloud SQL fields refused alongside database.existingSecret" "silently discarded" \
+  --set cloudsql.enabled=false \
+  --set database.existingSecret=relay-pg-dsn
+expect_fail "guard ext-pg: inert database.auth=iam refused alongside database.existingSecret" "database.auth" \
+  --set cloudsql.enabled=false \
+  --set cloudsql.instanceConnectionName="" \
+  --set database.auth=iam \
+  --set database.name="" \
+  --set database.user="" \
+  --set database.password="" \
+  --set database.existingSecret=relay-pg-dsn
+expect_fail "guard ext-pg: invalid Kubernetes Secret name rejected (schema)" "pattern|existingSecret" \
+  --set cloudsql.enabled=false \
+  --set cloudsql.instanceConnectionName="" \
+  --set database.auth=password \
+  --set database.name="" \
+  --set database.user="" \
+  --set database.password="" \
+  --set database.existingSecret=BAD_SECRET
+expect_fail "guard ext-pg: invalid Kubernetes Secret name rejected (template)" "valid Kubernetes Secret name" \
+  --skip-schema-validation \
+  --set cloudsql.enabled=false \
+  --set cloudsql.instanceConnectionName="" \
+  --set database.auth=password \
+  --set database.name="" \
+  --set database.user="" \
+  --set database.password="" \
+  --set database.existingSecret=a..b
+expect_fail "guard ext-pg: invalid Secret key rejected (schema)" "pattern|existingSecretKey" \
+  --set cloudsql.enabled=false \
+  --set cloudsql.instanceConnectionName="" \
+  --set database.auth=password \
+  --set database.name="" \
+  --set database.user="" \
+  --set database.password="" \
+  --set database.existingSecret=relay-pg-dsn \
+  --set database.existingSecretKey=bad/key
+expect_fail "guard ext-pg: dot-dot Secret key rejected (template)" "Secret data key" \
+  --skip-schema-validation \
+  --set cloudsql.enabled=false \
+  --set cloudsql.instanceConnectionName="" \
+  --set database.auth=password \
+  --set database.name="" \
+  --set database.user="" \
+  --set database.password="" \
+  --set database.existingSecret=relay-pg-dsn \
+  --set database.existingSecretKey=..
+
 echo "=== Summary: ${PASS} passed, ${FAIL} failed ==="
 if [[ "${FAIL}" -gt 0 ]]; then
   exit 1

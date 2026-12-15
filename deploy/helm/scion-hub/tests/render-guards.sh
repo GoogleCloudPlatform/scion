@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=445   # 430 (prior) + 15 (RBAC serviceaccounts & secretproviderclasses parity + guards).
+EXPECTED_TOTAL=495   # 445 (prior) + 9 (internalTls under config.existingSecret) + 41 (external Postgres via database.existingSecret, quoted secretKeyRef & case-insensitive SCION_SERVER_DATABASE_* guard).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -1153,10 +1153,93 @@ reject "plaintext non-loopback internal_listen through config.extra" "which is n
   --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443"}}}}'
 reject "internalTls with config.extra conduit listener" "also sets server.hub.conduit.internal_listen" "${RT_ON[@]}" \
   --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9555"}}}}'
-reject "internalTls with config.existingSecret" "inline settings values (conduit.internalTls.enabled" \
+accept "internalTls with config.existingSecret (Secret mount + allowUnverifiedImage)" \
   --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned "${RT_ON[@]}"
-reject "internalTls allowUnverifiedImage with config.existingSecret" "inline settings values (conduit.internalTls.allowUnverifiedImage)" \
-  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned --set conduit.internalTls.allowUnverifiedImage=true
+executed=$((executed + 1))
+_rt_es="$(render --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned "${RT_ON[@]}" --set conduit.internalTls.caSecret=rg-relay-ca)"
+_rt_es_fail=""
+for _want in \
+  '    scion.io/relay-tls-image-check: unverified' \
+  '                  fieldPath: status.podIP' \
+  '              containerPort: 9443' \
+  '              mountPath: "/etc/scion/relay-tls"' \
+  '              mountPath: "/etc/scion/relay-tls-ca"' \
+  '            secretName: operator-owned' \
+  '            secretName: rg-relay-cert' \
+  '            secretName: rg-relay-ca'; do
+  printf '%s\n' "$_rt_es" | grep -qxF -- "$_want" || _rt_es_fail="${_rt_es_fail} [missing: ${_want# *}]"
+done
+printf '%s\n' "$_rt_es" | grep -q 'secret-settings.yaml' && _rt_es_fail="${_rt_es_fail} [rendered secret-settings.yaml]"
+if [ -z "$_rt_es_fail" ] && printf '%s\n' "$_rt_es" | grep -q '^kind: Deployment$'; then
+  echo "ok    config.existingSecret + conduit.internalTls mounts TLS Secrets, exposes relay-tls port, sets POD_IP, and omits settings Secret"
+else
+  echo "FAIL  config.existingSecret + conduit.internalTls shape:${_rt_es_fail:- no Deployment rendered}"
+  failed=$((failed + 1))
+fi
+unset _rt_es _rt_es_fail _want
+accept "internalTls auto at two replicas with config.existingSecret and existingSecret" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set replicaCount=2 --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+executed=$((executed + 1))
+_rt_es_auto_on="$(render --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set replicaCount=2 --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --show-only templates/deployment.yaml)"
+_rt_es_auto_off="$(render --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set replicaCount=2 --show-only templates/deployment.yaml)"
+if printf '%s\n' "$_rt_es_auto_on" | grep -q 'secretName: rg-relay-cert' \
+   && printf '%s\n' "$_rt_es_auto_on" | grep -q 'containerPort: 9443' \
+   && printf '%s\n' "$_rt_es_auto_on" | grep -q 'fieldPath: status.podIP' \
+   && ! printf '%s\n' "$_rt_es_auto_off" | grep -q 'containerPort: 9443' \
+   && ! printf '%s\n' "$_rt_es_auto_off" | grep -q 'fieldPath: status.podIP'; then
+  echo "ok    internalTls auto at two replicas under config.existingSecret activates with existingSecret and stays off without TLS source"
+else
+  echo "FAIL  internalTls auto at two replicas under config.existingSecret render shape mismatch"
+  failed=$((failed + 1))
+fi
+unset _rt_es_auto_on _rt_es_auto_off
+accept "internalTls auto at two replicas with config.existingSecret and no TLS source" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set replicaCount=2
+reject "internalTls auto at two replicas with config.existingSecret and partial caSecret only" \
+  "set while the relay hop is off" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set replicaCount=2 --set conduit.internalTls.caSecret=rg-relay-ca
+accept "internalTls CSI with config.existingSecret" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set conduit.internalTls.enabled=true --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --set conduit.internalTls.csi.enabled=true \
+  --set-string conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest \
+  --set-string conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest
+executed=$((executed + 1))
+_rt_es_csi="$(render --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set conduit.internalTls.enabled=true --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --set conduit.internalTls.csi.enabled=true \
+  --set-string conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest \
+  --set-string conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest)"
+if printf '%s\n' "$_rt_es_csi" | grep -q '^kind: SecretProviderClass$' \
+   && printf '%s\n' "$_rt_es_csi" | grep -q 'driver: secrets-store.csi.k8s.io' \
+   && printf '%s\n' "$_rt_es_csi" | grep -q 'secretName: operator-owned' \
+   && ! printf '%s\n' "$_rt_es_csi" | grep -q 'secret-settings.yaml'; then
+  echo "ok    config.existingSecret + conduit.internalTls.csi renders SecretProviderClass and CSI volume mount"
+else
+  echo "FAIL  config.existingSecret + conduit.internalTls.csi shape"
+  failed=$((failed + 1))
+fi
+unset _rt_es_csi
+reject "internalTls serverName with config.existingSecret" "inline settings values (conduit.internalTls.serverName)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  "${RT_ON[@]}" --set conduit.internalTls.serverName=custom-relay.default.svc
+reject "internalTls enabled without Secret/CSI under config.existingSecret" "requires conduit.internalTls.existingSecret" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set conduit.internalTls.enabled=true
+reject "internalTls existingSecret while disabled under config.existingSecret" "set while the relay hop is off (conduit.internalTls.enabled is false" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set conduit.internalTls.enabled=false --set conduit.internalTls.existingSecret=rg-relay-cert
 reject "cert without key on a non-loopback listener through config.extra" "internal_tls_cert_file and internal_tls_key_file are not both set" \
   --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt"}}}}'
 reject "cert without key on a loopback listener through config.extra" "must be set together" \
@@ -2676,7 +2759,6 @@ else
 fi
 unset _sd_def _sd_sc _sd_nfs _sd_extra_rt _sd_extra_prof _sd_override _sd_empty_pd _sd_false_sc
 
-
 echo "== RBAC serviceaccounts and secretproviderclasses parity =="
 reject "rbac.create not a boolean, template layer" "rbac.create is \"false\"; it must be a boolean" \
   --skip-schema-validation --set-string rbac.create=false
@@ -2775,6 +2857,253 @@ else
   failed=$((failed + 1))
 fi
 unset _rbac_def _rbac_nogke _rbac_csa _rbac_null _rbac_cr _rbac_cr_nogke
+
+echo "== external / in-cluster PostgreSQL (database.existingSecret) =="
+EXT_PG=(
+  --set database.driver=postgres
+  --set database.existingSecret=rg-pg-dsn
+  --set cloudsql.enabled=false
+  "${GCS[@]}"
+  "${TRANSPORT[@]}"
+)
+accept "external Postgres via database.existingSecret with cloudsql.enabled=false" "${EXT_PG[@]}"
+executed=$((executed + 1))
+_epg_out="$(render "${EXT_PG[@]}" --show-only templates/deployment.yaml --show-only templates/secret-settings.yaml)"
+_epg_d="$(mktemp -d)"
+cp -a "$CHART" "$_epg_d/c"
+mv "$_epg_d/c/templates/NOTES.txt" "$_epg_d/c/templates/zz-notes-probe.txt"
+_epg_notes="$("$HELM" template t "$_epg_d/c" "${BASE[@]}" "${EXT_PG[@]}" --debug --show-only templates/zz-notes-probe.txt 2>/dev/null \
+  | sed -n '/^# Source: .*zz-notes-probe\.txt$/,$p')"
+rm -rf "$_epg_d"
+_epg_fail=""
+for _want in \
+  '            - name: SCION_SERVER_DATABASE_URL' \
+  '                  name: "rg-pg-dsn"' \
+  '                  key: "SCION_SERVER_DATABASE_URL"' \
+  '        driver: postgres'; do
+  printf '%s\n' "$_epg_out" | grep -qxF -- "$_want" || _epg_fail="${_epg_fail} [missing: ${_want# *}]"
+done
+printf '%s\n' "$_epg_out" | grep -q 'cloud-sql-proxy' && _epg_fail="${_epg_fail} [rendered cloud-sql-proxy]"
+printf '%s\n' "$_epg_out" | grep -qE '^        url:' && _epg_fail="${_epg_fail} [rendered server.database.url in settings]"
+printf '%s\n' "$_epg_notes" | grep -qF 'SCHEMA_VERSION IS LOAD-BEARING' || _epg_fail="${_epg_fail} [NOTES probe empty]"
+printf '%s\n' "$_epg_notes" | grep -qF 'EXTERNAL POSTGRESQL' || _epg_fail="${_epg_fail} [NOTES missing EXTERNAL POSTGRESQL]"
+printf '%s\n' "$_epg_notes" | grep -qF 'CLOUD SQL' && _epg_fail="${_epg_fail} [NOTES printed CLOUD SQL]"
+if [ -z "$_epg_fail" ]; then
+  echo "ok    external Postgres injects SCION_SERVER_DATABASE_URL secretKeyRef, omits cloud-sql-proxy and settings url, and prints EXTERNAL POSTGRESQL NOTES"
+else
+  echo "FAIL  external Postgres shape:${_epg_fail}"
+  failed=$((failed + 1))
+fi
+unset _epg_out _epg_d _epg_notes _epg_fail _want
+
+accept "external Postgres with custom database.existingSecretKey" \
+  "${EXT_PG[@]}" --set database.existingSecretKey=CUSTOM_PG_DSN
+executed=$((executed + 1))
+_epg_key="$(render "${EXT_PG[@]}" --set database.existingSecretKey=CUSTOM_PG_DSN --show-only templates/deployment.yaml)"
+if printf '%s\n' "$_epg_key" | grep -qxF -- '                  key: "CUSTOM_PG_DSN"'; then
+  echo "ok    database.existingSecretKey overrides secretKeyRef key"
+else
+  echo "FAIL  database.existingSecretKey did not reach secretKeyRef"
+  failed=$((failed + 1))
+fi
+unset _epg_key
+
+accept "external Postgres + multi-replica internalTls (no Cloud SQL)" \
+  "${EXT_PG[@]}" --set replicaCount=2 \
+  --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+accept "external Postgres + inline external relay inheriting database.existingSecret" \
+  "${EXT_PG[@]}" --set conduit.relayMode=external --set relay.enabled=true \
+  --set conduit.existingPeerSecret=rg-peer \
+  --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+accept "external Postgres + dedicated relay.database.existingSecret + database.relayRole" \
+  "${EXT_PG[@]}" --set conduit.relayMode=external --set relay.enabled=true \
+  --set database.relayRole=scion_relay \
+  --set relay.database.existingSecret=rg-relay-pg \
+  --set relay.database.existingSecretKey=RELAY_DSN \
+  --set conduit.existingPeerSecret=rg-peer \
+  --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+executed=$((executed + 1))
+_epg_rel="$(render "${EXT_PG[@]}" --set conduit.relayMode=external --set relay.enabled=true \
+  --set database.relayRole=scion_relay \
+  --set relay.database.existingSecret=rg-relay-pg \
+  --set relay.database.existingSecretKey=RELAY_DSN \
+  --set conduit.existingPeerSecret=rg-peer \
+  --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000)"
+_epg_rel_fail=""
+for _want in \
+  '        relay_role: scion_relay' \
+  '                  name: "rg-relay-pg"' \
+  '                  key: "RELAY_DSN"'; do
+  printf '%s\n' "$_epg_rel" | grep -qxF -- "$_want" || _epg_rel_fail="${_epg_rel_fail} [missing: ${_want# *}]"
+done
+printf '%s\n' "$_epg_rel" | grep -q 'cloud-sql-proxy' && _epg_rel_fail="${_epg_rel_fail} [rendered cloud-sql-proxy]"
+printf '%s\n' "$_epg_rel" | grep -qE '^        url:' && _epg_rel_fail="${_epg_rel_fail} [rendered server.database.url]"
+if [ -z "$_epg_rel_fail" ]; then
+  echo "ok    external Postgres inline relay sets relay_role on Hub, injects relay SCION_SERVER_DATABASE_URL, and omits cloud-sql-proxy"
+else
+  echo "FAIL  external Postgres inline relay shape:${_epg_rel_fail}"
+  failed=$((failed + 1))
+fi
+unset _epg_rel _epg_rel_fail _want
+
+accept "database.existingSecret alongside config.existingSecret" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-owned \
+  --set database.existingSecret=rg-pg-dsn
+
+reject "postgres with cloudsql.enabled=false and no existingSecret, schema layer" \
+  "existingSecret" \
+  --set database.driver=postgres --set database.auth=password --set database.name=scion \
+  --set database.user=u --set database.password=pw --set cloudsql.enabled=false "${GCS[@]}" "${TRANSPORT[@]}"
+reject "postgres with cloudsql.enabled=false and no existingSecret, template layer" \
+  "which requires database.existingSecret" \
+  --skip-schema-validation --set database.driver=postgres --set database.auth=password --set database.name=scion \
+  --set database.user=u --set database.password=pw --set cloudsql.enabled=false "${GCS[@]}" "${TRANSPORT[@]}"
+
+reject "database.existingSecret mutually exclusive with cloudsql.enabled=true, schema layer" \
+  "cloudsql.enabled" \
+  "${EXT_PG[@]}" --set cloudsql.enabled=true --set cloudsql.instanceConnectionName=my-project:us-central1:db-1
+reject "database.existingSecret mutually exclusive with cloudsql.enabled=true, template layer" \
+  "database.existingSecret and cloudsql.enabled are mutually exclusive" \
+  --skip-schema-validation "${EXT_PG[@]}" --set cloudsql.enabled=true --set cloudsql.instanceConnectionName=my-project:us-central1:db-1
+
+reject "database.existingSecret with sqlite driver, schema layer" \
+  "database.driver" \
+  --set database.driver=sqlite --set database.existingSecret=rg-pg-dsn
+reject "database.existingSecret with sqlite driver, template layer" \
+  "External database DSN injection applies only to PostgreSQL" \
+  --skip-schema-validation --set database.driver=sqlite --set database.existingSecret=rg-pg-dsn
+
+reject "database.existingSecretKey without database.existingSecret, schema layer" \
+  "existingSecret" \
+  --set database.existingSecretKey=CUSTOM_KEY
+reject "database.existingSecretKey without database.existingSecret, template layer" \
+  "database.existingSecretKey is set but database.existingSecret is not" \
+  --skip-schema-validation --set database.existingSecretKey=CUSTOM_KEY
+
+reject "database.existingSecret with database.auth, schema layer" \
+  "database" \
+  "${EXT_PG[@]}" --set database.auth=password
+reject "database.existingSecret with database.name/user/password, template layer" \
+  "database.existingSecret is set together with Cloud SQL DSN fields" \
+  --skip-schema-validation "${EXT_PG[@]}" --set database.name=scion --set database.user=u --set database.password=pw
+
+reject "database.existingSecret with config.extra server.database.url" \
+  "config.extra also sets server.database.url" \
+  "${EXT_PG[@]}" --set-json 'config.extra={"server":{"database":{"url":"postgres://pg.db.svc:5432/scion"}}}'
+reject "database.existingSecret with config.extra empty server.database.url" \
+  "config.extra also sets server.database.url" \
+  "${EXT_PG[@]}" --set-json 'config.extra={"server":{"database":{"url":""}}}'
+reject "database.existingSecret with cloudsql.instanceConnectionName, schema layer" \
+  "instanceConnectionName" \
+  "${EXT_PG[@]}" --set cloudsql.instanceConnectionName=my-project:us-central1:db-1
+reject "database.existingSecret with cloudsql.instanceConnectionName, template layer" \
+  "cloudsql.instanceConnectionName" \
+  --skip-schema-validation "${EXT_PG[@]}" --set cloudsql.instanceConnectionName=my-project:us-central1:db-1
+reject "hub.extraEnv mixed-case SCION_SERVER_database_url refused" \
+  "SCION_SERVER_DATABASE_*" \
+  "${EXT_PG[@]}" --set-json 'hub.extraEnv=[{"name":"SCION_SERVER_database_url","valueFrom":{"secretKeyRef":{"name":"other","key":"url"}}}]'
+
+reject "database.existingSecret invalid Kubernetes Secret name, schema layer" \
+  "pattern" \
+  "${EXT_PG[@]}" --set database.existingSecret=BAD_SECRET_NAME
+reject "database.existingSecret invalid Kubernetes Secret name, template layer" \
+  "must be a Kubernetes Secret name" \
+  --skip-schema-validation "${EXT_PG[@]}" --set database.existingSecret=a..b
+reject "database.existingSecret whitespace-only rejected, schema layer" \
+  "pattern" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set-string 'database.existingSecret=   '
+reject "database.existingSecret whitespace-only rejected, template layer" \
+  "must be a Kubernetes Secret name" \
+  --skip-schema-validation --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set-string 'database.existingSecret=   '
+reject "database.existingSecretKey invalid Secret data key, schema layer" \
+  "pattern" \
+  "${EXT_PG[@]}" --set database.existingSecretKey=bad/key
+reject "database.existingSecretKey dot-dot rejected, template layer" \
+  "must be a Secret data key" \
+  --skip-schema-validation "${EXT_PG[@]}" --set database.existingSecretKey=..
+
+reject "relay.database.existingSecret mutually exclusive with cloudsql.enabled=true, schema layer" \
+  "cloudsql.enabled" \
+  "${PG[@]}" "${TRANSPORT[@]}" --set relay.database.existingSecret=rg-relay-pg
+reject "relay.database.existingSecret mutually exclusive with cloudsql.enabled=true, template layer" \
+  "relay.database.existingSecret and cloudsql.enabled are mutually exclusive" \
+  --skip-schema-validation "${PG[@]}" "${TRANSPORT[@]}" --set relay.database.existingSecret=rg-relay-pg
+reject "relay.database.existingSecretKey without relay.database.existingSecret, schema layer" \
+  "existingSecret" \
+  "${EXT_PG[@]}" --set relay.database.existingSecretKey=RELAY_DSN
+reject "relay.database.existingSecret with relay.database.user, template layer" \
+  "relay.database.existingSecret is set together with Cloud SQL relay DSN fields" \
+  --skip-schema-validation "${EXT_PG[@]}" --set relay.database.existingSecret=rg-relay-pg --set relay.database.user=ruser
+reject "inherited database.existingSecret with relay.database.user, schema layer" \
+  "relay.database.user" \
+  "${EXT_PG[@]}" --set relay.database.user=ruser
+reject "inherited database.existingSecret with relay.database.user, template layer" \
+  "database.existingSecret is set together with Cloud SQL relay DSN fields" \
+  --skip-schema-validation "${EXT_PG[@]}" --set relay.database.user=ruser
+reject "relay.database.existingSecret with sqlite driver, schema layer" \
+  "database.driver" \
+  --set database.driver=sqlite --set relay.database.existingSecret=rg-relay-pg
+reject "relay.database.existingSecret with config.existingSecret" \
+  "inline settings values (relay.database.existingSecret)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-owned --set relay.database.existingSecret=rg-relay-pg
+reject "relay.database.existingSecretKey with config.existingSecret" \
+  "inline settings values (relay.database.existingSecretKey)" \
+  --skip-schema-validation \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-owned --set relay.database.existingSecretKey=RELAY_DSN
+executed=$((executed + 1))
+_epg_long_d="$(mktemp -d)"
+cp -a "$CHART" "$_epg_long_d/c"
+mv "$_epg_long_d/c/templates/NOTES.txt" "$_epg_long_d/c/templates/zz-notes-probe.txt"
+_epg_long_rel="aaaaaaaaa-bbbbbbbbb-ccccccccc-ddddddddd-eeeeeeeee-fff"
+_epg_long_dep="$("$HELM" template "$_epg_long_rel" "$CHART" "${BASE[@]}" "${EXT_PG[@]}" \
+  --set conduit.relayMode=external --set relay.enabled=true \
+  --set conduit.existingPeerSecret=rg-peer --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --show-only templates/relay-deployment.yaml 2>&1 \
+  | awk '/^metadata:/{m=1;next} m && /^  name: /{print $2; exit}')"
+_epg_long_notes="$("$HELM" template "$_epg_long_rel" "$_epg_long_d/c" "${BASE[@]}" "${EXT_PG[@]}" \
+  --set conduit.relayMode=external --set relay.enabled=true \
+  --set conduit.existingPeerSecret=rg-peer --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --debug --show-only templates/zz-notes-probe.txt 2>/dev/null \
+  | sed -n '/^# Source: .*zz-notes-probe\.txt$/,$p')"
+rm -rf "$_epg_long_d"
+if [ -n "$_epg_long_dep" ] && printf '%s\n' "$_epg_long_notes" | grep -qF "kubectl rollout restart deploy/${_epg_long_dep} "; then
+  echo "ok    external Postgres NOTES uses hashed scion-hub.relayFullname (${_epg_long_dep}) for long release names"
+else
+  echo "FAIL  external Postgres NOTES relay restart command did not match Deployment name '${_epg_long_dep}'"
+  failed=$((failed + 1))
+fi
+unset _epg_long_d _epg_long_rel _epg_long_dep _epg_long_notes
+executed=$((executed + 1))
+_epg_q="$(render "${EXT_PG[@]}" --set-string database.existingSecret=123456 --set-string database.existingSecretKey=true --show-only templates/deployment.yaml)"
+if printf '%s\n' "$_epg_q" | grep -qxF -- '                  name: "123456"' \
+   && printf '%s\n' "$_epg_q" | grep -qxF -- '                  key: "true"'; then
+  echo "ok    numeric/boolean database.existingSecret and existingSecretKey are YAML-quoted in secretKeyRef"
+else
+  echo "FAIL  numeric/boolean database.existingSecret / existingSecretKey were not quoted in secretKeyRef"
+  failed=$((failed + 1))
+fi
+unset _epg_q
+unset EXT_PG
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"

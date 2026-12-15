@@ -508,6 +508,13 @@ config:
   #
   #   auth.mode                          ->  server.auth.mode
   #   auth.mode                          ->  server.auth.proxy.provider
+  #   conduit.internalTls.csi.enabled    ->  server.hub.conduit.internal_tls_ca_file
+  #   conduit.internalTls.enabled        ->  server.hub.conduit.internal_listen
+  #   conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_ca_file
+  #   conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_cert_file
+  #   conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_key_file
+  #   conduit.internalTls.enabled        ->  server.hub.conduit.internal_tls_server_name
+  #   conduit.internalTls.port           ->  server.hub.conduit.internal_listen
   #   database.connMaxIdleTime           ->  server.database.conn_max_idle_time
   #   database.connMaxLifetime           ->  server.database.conn_max_lifetime
   #   database.maxIdleConns              ->  server.database.max_idle_conns
@@ -522,20 +529,27 @@ config:
   #   runtime.namespace                  ->  runtimes.kubernetes.namespace
   #
   # hub.hubId, hub.preStopSleepSeconds, hub.terminationGracePeriodSeconds,
-  # rbac.agentNamespace, runtime.namespace and runtime.listAllNamespaces are
-  # the awkward ones, because they keep HALF their effect: they still name the
-  # pod annotation, configure the pod's preStop hook and
-  # terminationGracePeriodSeconds, and shape the RBAC the chart grants. Only
-  # their settings half disappears, so the failure is a hub whose Deployment or
-  # RBAC and whose configuration disagree about its grace period or which
-  # namespace it works in - and note that two pairs of values above write the
-  # same settings key.
+  # rbac.agentNamespace, runtime.namespace, runtime.listAllNamespaces and
+  # conduit.internalTls.* (enabled, port, csi.enabled) are the awkward ones,
+  # because they keep HALF their effect: they still name the pod annotation,
+  # configure the pod's preStop hook and terminationGracePeriodSeconds, shape
+  # the RBAC the chart grants, or mount the internal TLS volumes and expose the
+  # relay-tls port. Only their settings half disappears, so the failure is a hub
+  # whose Deployment or RBAC and whose configuration disagree about its grace
+  # period, TLS mount paths/port, or which namespace it works in - and note that
+  # two pairs of values above write the same settings key.
+  #
+  # Pod-mount and env-injection values that do not write to settings.yaml at
+  # all remain fully live under config.existingSecret: conduit.internalTls
+  # volume values (existingSecret, caSecret, caKey, allowUnverifiedImage,
+  # csi.secretProviderClassName, csi.certSecret, csi.keySecret, csi.caSecret)
+  # and database.existingSecret / database.existingSecretKey.
   #
   # The list is generated from the chart, not maintained by hand: hack/verify.sh
   # mutates every value in this file, renders, and requires each one that only
   # moves the settings document to appear here with the key it actually moved.
   # If you are reading this in a fork whose chart has drifted, run that script
-  # rather than trusting these fourteen lines. The same list is printed on install by
+  # rather than trusting these lines. The same list is printed on install by
   # NOTES.txt, from a single definition in templates/_helpers.tpl.
   #
   # Not listed, because they refuse rather than go quiet: config.extra,
@@ -543,9 +557,10 @@ config:
   # secrets.backend and the secrets.gcpsm values, the database name, user and
   # password, the OAuth web client credentials, auth.proxy.iap.audience, the
   # three auth.transport values, runtime.gke set to anything but true,
-  # runtime.sharedDirStorageClass, the workspaceStorage.nfs values, the conduit
-  # settings values and the relay settings values fail the render when set
-  # together with this (NOTES.txt prints the exact list). Your file carries
+  # runtime.sharedDirStorageClass, the workspaceStorage.nfs values,
+  # conduit.relayMode/peerAuth/peerSecret, conduit.internalTls.serverName and
+  # the relay settings values fail the render when set together with this
+  # (NOTES.txt prints the exact list). Your file carries
   # runtimes.kubernetes.gke, runtimes.kubernetes.shared_dir_storage_class and
   # any server.project_storage itself, and the chart mounts no share.
   # auth.proxy.provider is not on either list: its only legal value is its
@@ -592,14 +607,20 @@ database:
   # the preflight gate by gate on the settings.yaml this chart renders
   # (hack/ha-gates.txt).
   #
-  # The connection URL is not set here and cannot be. It is DERIVED, from
-  # database.auth, database.user, database.name and the proxy's listen port -
-  # see the cloudsql block below and scion-hub.databaseUrl. Under password auth
-  # it carries the password, so it exists only inside the settings Secret and
-  # never as a value you could accidentally echo.
+  # Under Cloud SQL (cloudsql.enabled: true), the connection URL is DERIVED
+  # from database.auth, database.user, database.name and the proxy's listen
+  # port - see the cloudsql block below and scion-hub.databaseUrl. Under
+  # password auth it carries the password, so it exists only inside the
+  # settings Secret and never as a value you could accidentally echo.
+  #
+  # For non-Cloud-SQL external or in-cluster PostgreSQL (cloudsql.enabled:
+  # false), set database.existingSecret to a Kubernetes Secret holding the full
+  # PostgreSQL DSN. The chart injects it as SCION_SERVER_DATABASE_URL via
+  # secretKeyRef and omits server.database.url from settings.yaml.
   driver: sqlite
 
-  # REQUIRED when driver is postgres, and deliberately not given a value here.
+  # REQUIRED when driver is postgres with Cloud SQL (cloudsql.enabled: true /
+  # database.existingSecret unset), and deliberately not given a value here.
   #
   # iam       the proxy authenticates as the pod's Google service account and
   #           the DSN carries NO password at all.
@@ -626,7 +647,8 @@ database:
   #   auth: iam
   #
 
-  # The Postgres database and role. Both REQUIRED when driver is postgres.
+  # The Postgres database and role. Both REQUIRED when driver is postgres with
+  # Cloud SQL (cloudsql.enabled: true / database.existingSecret unset).
   #
   # Under auth: iam the user is the Google service account with the trailing
   # ".gserviceaccount.com" REMOVED - Cloud SQL registers the IAM principal
@@ -690,6 +712,21 @@ database:
   # percent-encodes, because a projection that redacted by matching the value
   # rather than by URL structure would be silent for exactly those passwords.
   password: ""
+
+  # External / in-cluster PostgreSQL DSN Secret (when database.driver is
+  # postgres and cloudsql.enabled is false, or alongside config.existingSecret).
+  # Name of a Kubernetes Secret you manage holding the full PostgreSQL DSN
+  # (for example postgres://user:pass@postgres.db.svc:5432/scion?sslmode=require).
+  # Injected into the hub container as SCION_SERVER_DATABASE_URL via
+  # secretKeyRef so the DSN never passes through Helm values or release storage.
+  # Mutually exclusive with cloudsql.enabled: true and with the Cloud SQL DSN
+  # fields (database.auth, database.name, database.user, database.password).
+  # Rotating the DSN in this Secret requires `kubectl rollout restart`.
+  existingSecret: ""
+
+  # Key inside database.existingSecret holding the PostgreSQL DSN. Defaults to
+  # SCION_SERVER_DATABASE_URL; refused when database.existingSecret is empty.
+  existingSecretKey: ""
 
   # Connection pool. Rendered into settings.yaml, and not settable by
   # environment variable here: SCION_SERVER_DATABASE_MAX_OPEN_CONNS is discarded
@@ -927,13 +964,19 @@ workspaceStorage:
 # The conduit relay's internal hop between hub nodes, over native TLS.
 #
 # enabled is true, false or "auto". "auto" (the default) turns it on when
-# replicaCount is above one, and then existingSecret is required; at one
-# replica, or under config.existingSecret, it renders no relay listener. When on,
-# the chart renders server.hub.conduit.internal_listen on 0.0.0.0:<port> with
-# the internal_tls_* files, mounts the certificate Secret and the CA, declares
-# the port on the pod (never on the Service), and sets POD_IP, from which the
-# hub advertises https://POD_IP:<port> to the other nodes. The relay itself runs
-# only with the hub.conduit experiment on.
+# replicaCount is above one (or conduit.relayMode is external), and then
+# existingSecret (or csi.enabled) is required; at one replica it renders no
+# relay listener. Under config.existingSecret, "auto" stays off unless
+# existingSecret or csi.enabled is set (or enabled: true is explicit), so
+# operators bringing their own settings.yaml can still mount a TLS Secret or
+# CSI SecretProviderClass onto Hub pods while carrying server.hub.conduit.* in
+# their own settings.yaml. When on, the chart renders
+# server.hub.conduit.internal_listen on 0.0.0.0:<port> with the internal_tls_*
+# files (unless config.existingSecret is set), mounts the certificate Secret
+# (or CSI SecretProviderClass) and the CA, declares the port on the pod (never
+# on the Service unless external relay is active), and sets POD_IP, from which
+# the hub advertises https://POD_IP:<port> to the other nodes. The relay itself
+# runs only with the hub.conduit experiment on.
 #
 # A non-loopback relay listener without TLS is refused at render, whether it
 # comes from here or from config.extra.
@@ -945,8 +988,9 @@ workspaceStorage:
 # digest, or a tag that is not a version (for example latest), cannot be
 # checked and is refused unless conduit.internalTls.allowUnverifiedImage is
 # true; when allowed, NOTES.txt warns and the Deployment is annotated
-# scion.io/relay-tls-image-check: unverified. Refused together with
-# config.existingSecret, where your own settings file carries these keys.
+# scion.io/relay-tls-image-check: unverified. Under config.existingSecret, only
+# conduit.internalTls.serverName is refused (it affects only settings.yaml);
+# the pod-mount, port, CSI, and image-check values remain live.
 conduit:
   # Conduit relay topology: in_process (the default; each hub replica runs its
   # own relay) or external (hubs run no relay; separate relay pods run
@@ -1510,16 +1554,22 @@ relay:
     maxUnavailable: ""
 
   # Database settings for relay pods when database.driver is postgres.
-  # Empty auth/user/password inherit database.auth / database.user /
-  # database.password (or derive the IAM role from
-  # relay.serviceAccount.gcpServiceAccount when effective auth is iam).
+  # Under Cloud SQL (cloudsql.enabled: true), empty auth/user/password inherit
+  # database.auth / database.user / database.password (or derive the IAM role
+  # from relay.serviceAccount.gcpServiceAccount when effective auth is iam).
   # When the effective relay database user differs from the hub's database
   # user, the chart also renders server.database.relay_role on the hub so
   # schema migration grants that role least-privilege PostgreSQL permissions.
+  # Under non-Cloud-SQL Postgres (cloudsql.enabled: false), set
+  # relay.database.existingSecret (optional; inherits database.existingSecret
+  # when empty) to inject a dedicated relay PostgreSQL DSN via
+  # SCION_SERVER_DATABASE_URL secretKeyRef.
   database:
     auth: ""
     user: ""
     password: ""
+    existingSecret: ""
+    existingSecretKey: ""
     maxOpenConns: 10
     maxIdleConns: 5
     connMaxLifetime: 30m
