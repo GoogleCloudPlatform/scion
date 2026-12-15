@@ -19,9 +19,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"golang.org/x/net/http/httpproxy"
 )
 
 // hubResolveTimeout bounds the startup DNS lookup for the configured Hub host.
@@ -34,26 +38,38 @@ var lookupHubHost = func(ctx context.Context, host string) ([]string, error) {
 }
 
 // checkHubHostResolvable verifies that hubURL names a valid host and, when
-// that host is not an IP literal, that it resolves through the container's
-// resolver. Returns a concise, secret-free error suitable for agent-info.json
-// and container logs when resolution fails.
+// that host is not an IP literal and is not routed through an HTTP/HTTPS
+// proxy, that it does not fail with a definitive not-found (NXDOMAIN) answer
+// from the container's resolver. Transient resolver errors (timeouts,
+// SERVFAIL, temporary failures) are logged and left to the Hub client's
+// normal retry loop. Returns a concise, secret-free error suitable for
+// agent-info.json and container logs on definitive failure.
 func checkHubHostResolvable(ctx context.Context, hubURL string) error {
 	u, err := url.Parse(strings.TrimSpace(hubURL))
 	if err != nil || u.Hostname() == "" {
 		return errors.New("agent cannot resolve hub address: invalid hub endpoint URL")
 	}
+	// When an HTTP/HTTPS proxy applies to the Hub URL (honoring NO_PROXY),
+	// the proxy resolves the Hub hostname rather than the container.
+	if proxyURL, proxyErr := httpproxy.FromEnvironment().ProxyFunc()(u); proxyErr == nil && proxyURL != nil {
+		return nil
+	}
 	host := u.Hostname()
-	if net.ParseIP(host) != nil {
+	if _, err := netip.ParseAddr(host); err == nil {
 		return nil
 	}
 	addrs, err := lookupHubHost(ctx, host)
 	if err != nil {
-		reason := err.Error()
 		var dnsErr *net.DNSError
-		if errors.As(err, &dnsErr) && dnsErr.Err != "" {
-			reason = dnsErr.Err
+		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+			reason := dnsErr.Err
+			if reason == "" {
+				reason = "no such host"
+			}
+			return fmt.Errorf("agent cannot resolve hub address %q: %s", host, reason)
 		}
-		return fmt.Errorf("agent cannot resolve hub address %q: %s", host, reason)
+		log.Warn("Hub address lookup for %q failed transiently (%v); continuing startup", host, err)
+		return nil
 	}
 	if len(addrs) == 0 {
 		return fmt.Errorf("agent cannot resolve hub address %q: no addresses returned", host)

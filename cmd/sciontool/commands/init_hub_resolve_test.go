@@ -30,7 +30,15 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 )
 
+func clearProxyEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+}
+
 func TestRunInit_UnresolvableHubHost_FailsWithClearError(t *testing.T) {
+	clearProxyEnv(t)
 	f := newRunInitStagedFixture(t)
 	if err := os.MkdirAll(filepath.Dir(f.tokenPath), 0o700); err != nil {
 		t.Fatal(err)
@@ -38,6 +46,17 @@ func TestRunInit_UnresolvableHubHost_FailsWithClearError(t *testing.T) {
 	if err := os.WriteFile(f.tokenPath, []byte("test-agent-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
+	origLookup := lookupHubHost
+	lookupHubHost = func(_ context.Context, host string) ([]string, error) {
+		return nil, &net.DNSError{
+			Err:        "no such host",
+			Name:       host,
+			Server:     "127.0.0.11:53",
+			IsNotFound: true,
+		}
+	}
+	t.Cleanup(func() { lookupHubHost = origLookup })
 
 	t.Cleanup(hub.SetHubTestSandboxed())
 	t.Setenv(hub.EnvHubEndpoint, "https://hub.unresolvable.invalid:8443")
@@ -79,7 +98,77 @@ func TestRunInit_UnresolvableHubHost_FailsWithClearError(t *testing.T) {
 	}
 }
 
+func TestRunInit_ProxiedHubHost_SkipsDirectLookupAndStartsChild(t *testing.T) {
+	clearProxyEnv(t)
+	f := newRunInitStagedFixture(t)
+	if err := os.MkdirAll(filepath.Dir(f.tokenPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.tokenPath, []byte("test-agent-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origLookup := lookupHubHost
+	lookupHubHost = func(_ context.Context, host string) ([]string, error) {
+		t.Errorf("lookupHubHost unexpectedly called for proxied hub %q", host)
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	t.Cleanup(func() { lookupHubHost = origLookup })
+
+	t.Cleanup(hub.SetHubTestSandboxed())
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+	t.Setenv(hub.EnvHubEndpoint, "https://hub.unresolvable.invalid:8443")
+	t.Setenv(hub.EnvHubURL, "")
+	t.Setenv(hub.EnvAgentID, "agent-dns-proxy")
+
+	childMarker := filepath.Join(t.TempDir(), "child-ran")
+	got := f.run(t, `touch "$2"`, childMarker)
+	if got != 0 {
+		t.Fatalf("RunInit() = %d, want 0 when hub is routed via HTTPS_PROXY (log: %s)", got, f.readLog())
+	}
+	if _, err := os.Stat(childMarker); err != nil {
+		t.Fatalf("expected child command to run when hub is routed via proxy: %v", err)
+	}
+}
+
+func TestRunInit_TransientDNSError_ContinuesStartup(t *testing.T) {
+	clearProxyEnv(t)
+	f := newRunInitStagedFixture(t)
+	if err := os.MkdirAll(filepath.Dir(f.tokenPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.tokenPath, []byte("test-agent-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origLookup := lookupHubHost
+	lookupHubHost = func(_ context.Context, host string) ([]string, error) {
+		return nil, &net.DNSError{
+			Err:         "server misbehaving",
+			Name:        host,
+			Server:      "127.0.0.11:53",
+			IsTemporary: true,
+		}
+	}
+	t.Cleanup(func() { lookupHubHost = origLookup })
+
+	t.Cleanup(hub.SetHubTestSandboxed())
+	t.Setenv(hub.EnvHubEndpoint, "https://hub.example.test:8443")
+	t.Setenv(hub.EnvHubURL, "")
+	t.Setenv(hub.EnvAgentID, "agent-dns-transient")
+
+	childMarker := filepath.Join(t.TempDir(), "child-ran")
+	got := f.run(t, `touch "$2"`, childMarker)
+	if got != 0 {
+		t.Fatalf("RunInit() = %d, want 0 on transient DNS failure (log: %s)", got, f.readLog())
+	}
+	if _, err := os.Stat(childMarker); err != nil {
+		t.Fatalf("expected child command to run on transient DNS failure: %v", err)
+	}
+}
+
 func TestRunInit_ResolvableHubHost_StartsChild(t *testing.T) {
+	clearProxyEnv(t)
 	f := newRunInitStagedFixture(t)
 	if err := os.MkdirAll(filepath.Dir(f.tokenPath), 0o700); err != nil {
 		t.Fatal(err)
@@ -115,6 +204,7 @@ func TestRunInit_ResolvableHubHost_StartsChild(t *testing.T) {
 }
 
 func TestRunInit_LocalMode_SkipsHubResolution(t *testing.T) {
+	clearProxyEnv(t)
 	f := newRunInitStagedFixture(t)
 
 	origLookup := lookupHubHost
@@ -137,6 +227,7 @@ func TestCheckHubHostResolvable(t *testing.T) {
 	tests := []struct {
 		name           string
 		hubURL         string
+		env            map[string]string
 		lookupAddrs    []string
 		lookupErr      error
 		wantLookupHost string
@@ -150,6 +241,29 @@ func TestCheckHubHostResolvable(t *testing.T) {
 		{
 			name:   "ipv6 literal skips lookup",
 			hubURL: "http://[::1]:9810",
+		},
+		{
+			name:   "zoned ipv6 literal skips lookup",
+			hubURL: "http://[fe80::1%25eth0]:9810",
+		},
+		{
+			name:   "https proxy skips direct lookup",
+			hubURL: "https://hub.unresolvable.invalid:8443",
+			env:    map[string]string{"HTTPS_PROXY": "http://127.0.0.1:3128"},
+		},
+		{
+			name:   "http proxy skips direct lookup for http hub",
+			hubURL: "http://hub.unresolvable.invalid:8080",
+			env:    map[string]string{"HTTP_PROXY": "http://proxy.internal:3128"},
+		},
+		{
+			name:           "no_proxy bypasses proxy and checks hub host",
+			hubURL:         "https://hub.unresolvable.invalid:8443",
+			env:            map[string]string{"HTTPS_PROXY": "http://127.0.0.1:3128", "NO_PROXY": "hub.unresolvable.invalid"},
+			lookupErr:      &net.DNSError{Err: "no such host", Name: "hub.unresolvable.invalid", Server: "127.0.0.11:53", IsNotFound: true},
+			wantLookupHost: "hub.unresolvable.invalid",
+			wantErrSubstr:  []string{"agent cannot resolve hub address", "hub.unresolvable.invalid", "no such host"},
+			forbidSubstr:   "127.0.0.11",
 		},
 		{
 			name:          "empty url rejected",
@@ -167,19 +281,30 @@ func TestCheckHubHostResolvable(t *testing.T) {
 			wantErrSubstr: []string{"agent cannot resolve hub address", "invalid hub endpoint URL"},
 		},
 		{
-			name:           "dns error unwraps reason without resolver IP",
+			name:           "nxdomain fails fast without resolver IP",
 			hubURL:         "https://hub.internal.test:443",
-			lookupErr:      &net.DNSError{Err: "no such host", Name: "hub.internal.test", Server: "127.0.0.11:53"},
+			lookupErr:      &net.DNSError{Err: "no such host", Name: "hub.internal.test", Server: "127.0.0.11:53", IsNotFound: true},
 			wantLookupHost: "hub.internal.test",
 			wantErrSubstr:  []string{"agent cannot resolve hub address", "hub.internal.test", "no such host"},
 			forbidSubstr:   "127.0.0.11",
 		},
 		{
-			name:           "generic lookup error preserved",
+			name:           "transient temporary dns error tolerated",
 			hubURL:         "https://hub.internal.test",
-			lookupErr:      errors.New("i/o timeout"),
+			lookupErr:      &net.DNSError{Err: "server misbehaving", Name: "hub.internal.test", IsTemporary: true},
 			wantLookupHost: "hub.internal.test",
-			wantErrSubstr:  []string{"agent cannot resolve hub address", "hub.internal.test", "i/o timeout"},
+		},
+		{
+			name:           "dns timeout error tolerated",
+			hubURL:         "https://hub.internal.test",
+			lookupErr:      &net.DNSError{Err: "i/o timeout", Name: "hub.internal.test", IsTimeout: true},
+			wantLookupHost: "hub.internal.test",
+		},
+		{
+			name:           "context deadline exceeded tolerated",
+			hubURL:         "https://hub.internal.test",
+			lookupErr:      context.DeadlineExceeded,
+			wantLookupHost: "hub.internal.test",
 		},
 		{
 			name:           "empty address list rejected",
@@ -198,6 +323,11 @@ func TestCheckHubHostResolvable(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			clearProxyEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+
 			origLookup := lookupHubHost
 			var calledHost string
 			called := false
