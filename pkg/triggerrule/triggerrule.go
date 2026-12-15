@@ -42,19 +42,28 @@ import (
 
 // Trigger rule consumer and environment identifiers.
 const (
-	ConsumerName        = "trigger"
-	EnvironmentName     = "trigger"
-	ChatEnvironmentName = "trigger_chat"
-	EnvironmentVersion  = 3
-	// SourceKindChat matches store.TriggerSourceKindChat without importing pkg/store
-	// so pkg/triggerrule remains a leaf package (see TestLeafImports).
-	SourceKindChat = "chat"
+	ConsumerName            = "trigger"
+	EnvironmentName         = "trigger"
+	ChatEnvironmentName     = "trigger_chat"
+	AgentEnvironmentName    = "trigger_agent"
+	EnvironmentVersion      = 3
+	AgentEnvironmentVersion = 1
+	// SourceKindChat and SourceKindAgentLifecycle match store.TriggerSourceKind*
+	// without importing pkg/store so pkg/triggerrule remains a leaf package
+	// (see TestLeafImports).
+	SourceKindChat           = "chat"
+	SourceKindAgentLifecycle = "agent_lifecycle"
 )
 
 // EventObjectTypeName is the declared CEL object type name for the top-level
 // `event` root in trigger env v3 (R4 Amendment A2: "trigger.Event", keeping
 // "trigger_chat.Event" intact for nested event.message.event).
 var EventObjectTypeName = rulefacts.EnvTypeName(EnvironmentName, "Event")
+
+// AgentEventObjectTypeName is the declared CEL object type name for the
+// top-level `event` root in the agent_lifecycle CEL environment
+// ("trigger_agent.Event", ptone/scion#11882).
+var AgentEventObjectTypeName = rulefacts.EnvTypeName(AgentEnvironmentName, "Event")
 
 // Stage 1 trigger rule limits (§7.2, §4.2, §4.4, §8.1; mixed-rule-arrays §2.1, §6).
 const (
@@ -465,6 +474,49 @@ func Env() celengine.Environment {
 	}
 }
 
+// AgentEnv returns the agent_lifecycle trigger CEL Environment (Version 1,
+// ptone/scion#11882): `event` is declared as `trigger_agent.Event`, which is a
+// strict superset of `trigger.Event` v3 carrying every v3 field verbatim plus
+// `agent` (trigger_agent.Agent) and `cause` (trigger_agent.Cause) derived from
+// rulefacts.TypeSet(ScopeTriggerAgent).
+func AgentEnv() celengine.Environment {
+	base := Env()
+	var baseEventFields map[string]celengine.Type
+	types := make([]celengine.ObjectTypeDecl, 0, len(base.Types)+len(rulefacts.TypeSet(rulefacts.ScopeTriggerAgent)))
+	for _, td := range base.Types {
+		if td.Name == EventObjectTypeName {
+			baseEventFields = td.Fields
+			continue
+		}
+		types = append(types, td)
+	}
+	types = append(types, rulefacts.TypeSet(rulefacts.ScopeTriggerAgent)...)
+
+	agentEventFields := make(map[string]celengine.Type, len(baseEventFields)+2)
+	maps.Copy(agentEventFields, baseEventFields)
+	agentEventFields["agent"] = celengine.Object(rulefacts.ScopedTypeName(rulefacts.ScopeTriggerAgent, "Agent"))
+	agentEventFields["cause"] = celengine.Object(rulefacts.ScopedTypeName(rulefacts.ScopeTriggerAgent, "Cause"))
+
+	types = append(types, celengine.ObjectTypeDecl{
+		Name:   AgentEventObjectTypeName,
+		Fields: agentEventFields,
+	})
+	slices.SortFunc(types, func(a, b celengine.ObjectTypeDecl) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return celengine.Environment{
+		Name:    AgentEnvironmentName,
+		Version: AgentEnvironmentVersion,
+		Types:   types,
+		Variables: []celengine.Variable{
+			{Name: "event", Type: celengine.Object(AgentEventObjectTypeName)},
+			{Name: "trigger", Type: celengine.Map(celengine.String(), celengine.Dyn())},
+		},
+		Extensions: []celengine.Extension{celengine.ExtensionStrings},
+		Macros:     celengine.MacrosStandard,
+	}
+}
+
 // Stage1Limits returns the Stage 1 CEL engine ceiling Limits for triggers.
 func Stage1Limits() celengine.Limits {
 	return celengine.DefaultLimits()
@@ -511,14 +563,18 @@ func New(engine *ruleengine.Engine) (*Rules, error) {
 }
 
 // NewDefault builds a standalone *Rules backed by a new *ruleengine.Engine with
-// the Stage 1 CEL dialect registered over Env(), Stage1Limits(), and
-// Stage1CacheConfig().
+// the Stage 1 CEL dialect registered over Env() and AgentEnv(), Stage1Limits(),
+// and Stage1CacheConfig().
 func NewDefault() (*Rules, error) {
 	celEng, err := celengine.New(Env(), Stage1Limits(), Stage1CacheConfig())
 	if err != nil {
 		return nil, err
 	}
-	celDialect, err := ruleengine.NewCELDialect(celEng)
+	agentCELEng, err := celengine.New(AgentEnv(), Stage1Limits(), Stage1CacheConfig())
+	if err != nil {
+		return nil, err
+	}
+	celDialect, err := ruleengine.NewCELDialect(celEng, agentCELEng)
 	if err != nil {
 		return nil, err
 	}
@@ -559,20 +615,34 @@ func applyCompileOpts(opts []CompileOption) compileConfig {
 	return cfg
 }
 
-// EnvironmentNameForSourceKind returns the System One content environment name
-// for a trigger with sourceKind: ChatEnvironmentName ("trigger_chat") for chat
-// triggers, and EnvironmentName ("trigger") otherwise.
+// EnvironmentNameForSourceKind returns the scoped trigger environment name for
+// sourceKind: ChatEnvironmentName ("trigger_chat") for chat triggers,
+// AgentEnvironmentName ("trigger_agent") for agent_lifecycle triggers, and
+// EnvironmentName ("trigger") otherwise.
 func EnvironmentNameForSourceKind(sourceKind string) string {
-	if strings.TrimSpace(sourceKind) == SourceKindChat {
+	switch strings.TrimSpace(sourceKind) {
+	case SourceKindChat:
 		return ChatEnvironmentName
+	case SourceKindAgentLifecycle:
+		return AgentEnvironmentName
+	default:
+		return EnvironmentName
 	}
-	return EnvironmentName
+}
+
+func formatScopeForSourceKind(sourceKind string) rulefacts.Scope {
+	if strings.TrimSpace(sourceKind) == SourceKindAgentLifecycle {
+		return rulefacts.ScopeTriggerAgent
+	}
+	return rulefacts.ScopeTriggerChat
 }
 
 func envRefFor(dialect, sourceKind string, maxRuleBytes int) ruleengine.EnvironmentRef {
 	envName := EnvironmentName
 	if dialect != ruleengine.DialectCEL {
 		envName = EnvironmentNameForSourceKind(sourceKind)
+	} else if strings.TrimSpace(sourceKind) == SourceKindAgentLifecycle {
+		envName = AgentEnvironmentName
 	}
 	return ruleengine.EnvironmentRef{
 		Consumer:     ConsumerName,
@@ -602,7 +672,7 @@ func (r *Rules) CompileMatch(ctx context.Context, rule Rule, opts ...CompileOpti
 	cfg := applyCompileOpts(opts)
 	_, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindFilter, matchEnvRefFor(dialect, cfg.sourceKind))
 	if err != nil && dialect == ruleengine.DialectCEL {
-		return rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
+		return rulefacts.FormatCompileError(formatScopeForSourceKind(cfg.sourceKind), err)
 	}
 	return err
 }
@@ -621,7 +691,7 @@ func (r *Rules) CompileSubject(ctx context.Context, rule Rule, opts ...CompileOp
 	cfg := applyCompileOpts(opts)
 	_, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindSubject, subjectEnvRefFor(dialect, cfg.sourceKind))
 	if err != nil && dialect == ruleengine.DialectCEL {
-		return rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
+		return rulefacts.FormatCompileError(formatScopeForSourceKind(cfg.sourceKind), err)
 	}
 	return err
 }
@@ -641,7 +711,7 @@ func (r *Rules) LintMatch(ctx context.Context, rule Rule, opts ...CompileOption)
 	cfg := applyCompileOpts(opts)
 	compiled, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindFilter, matchEnvRefFor(dialect, cfg.sourceKind))
 	if err != nil {
-		return nil, rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
+		return nil, rulefacts.FormatCompileError(formatScopeForSourceKind(cfg.sourceKind), err)
 	}
 	prog, ok := compiled.Rep().(celengine.Program)
 	if !ok {
@@ -663,7 +733,7 @@ func (r *Rules) LintSubject(ctx context.Context, rule Rule, opts ...CompileOptio
 	cfg := applyCompileOpts(opts)
 	compiled, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindSubject, subjectEnvRefFor(dialect, cfg.sourceKind))
 	if err != nil {
-		return nil, rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
+		return nil, rulefacts.FormatCompileError(formatScopeForSourceKind(cfg.sourceKind), err)
 	}
 	prog, ok := compiled.Rep().(celengine.Program)
 	if !ok {
@@ -672,14 +742,15 @@ func (r *Rules) LintSubject(ctx context.Context, rule Rule, opts ...CompileOptio
 	return prog.LintDynOnDeclaredObject(), nil
 }
 
-// Invalidate removes cached compiled programs for scope in dialect across both
-// the generic trigger environment and the chat-scoped trigger environment.
+// Invalidate removes cached compiled programs for scope in dialect across the
+// generic, chat-scoped, and agent_lifecycle-scoped trigger environments.
 func (r *Rules) Invalidate(dialect string, scope celengine.CacheScope) {
 	if scope.Consumer == "" {
 		scope.Consumer = ConsumerName
 	}
 	r.engine.Invalidate(dialect, EnvironmentName, scope)
 	r.engine.Invalidate(dialect, ChatEnvironmentName, scope)
+	r.engine.Invalidate(dialect, AgentEnvironmentName, scope)
 }
 
 // IsRegisteredDialect reports whether dialect is registered on the underlying
@@ -762,6 +833,14 @@ func NewEventActivation(ev hubfire.FireEvent) (Activation, error) {
 		}
 	}
 
+	eventTypeName := EventObjectTypeName
+	if strings.TrimSpace(ev.SourceKind) == SourceKindAgentLifecycle {
+		agentObj, causeObj := rulefacts.HydrateTriggerAgentObjects(attrs)
+		eventFields["agent"] = agentObj
+		eventFields["cause"] = causeObj
+		eventTypeName = AgentEventObjectTypeName
+	}
+
 	var tr hubfire.FireTriggerRef
 	if ev.Trigger != nil {
 		tr = *ev.Trigger
@@ -770,7 +849,7 @@ func NewEventActivation(ev hubfire.FireEvent) (Activation, error) {
 		eventID:    ev.ID,
 		projectID:  ev.ProjectID,
 		sourceKind: ev.SourceKind,
-		eventObj:   rulefacts.NewObject(EventObjectTypeName, eventFields),
+		eventObj:   rulefacts.NewObject(eventTypeName, eventFields),
 	}.WithTrigger(tr), nil
 }
 
