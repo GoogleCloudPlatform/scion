@@ -154,7 +154,7 @@ func (s *Service) handleMentionsCheck(w http.ResponseWriter, r *http.Request, id
 		writeGrantsReadFailed(w, r, err)
 		return
 	}
-	callerCanGrant := authority != ""
+	callerCanGrant := authority != "" && s.featureEnabled(ctx, FeatureReviewMentions)
 
 	s.mu.RLock()
 	checker := s.mentionsChecker
@@ -234,7 +234,7 @@ func (s *Service) validateFinalizeGrants(
 		return nil, nil, "", true
 	}
 	ctx := r.Context()
-	if !s.featureEnabled(ctx, FeatureReviewMentions) && !s.featureEnabled(ctx, FeatureHTMLReviews) {
+	if !s.featureEnabled(ctx, FeatureReviewMentions) {
 		writeError(w, http.StatusNotFound, "experiment_disabled", "artifact review mentions are not enabled")
 		return nil, nil, "", false
 	}

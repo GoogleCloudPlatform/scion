@@ -95,6 +95,13 @@ type Service struct {
 	// sameProjectTargetChecker, when set, verifies whether a grant-at-submit
 	// target is caller-readable, active/non-deleted, and belongs to projectID.
 	sameProjectTargetChecker func(ctx context.Context, projectID, kind, ref string) (bool, error)
+	// htmlDiscussionCommitHook, when set, is notified after a non-replayed
+	// HTML discussion submit commits.
+	htmlDiscussionCommitHook func(context.Context, HTMLDiscussionCommitEvent)
+	// htmlChangesHandler, when set, serves GET /api/v1/artifacts/{id}/html-discussion/changes.
+	htmlChangesHandler func(http.ResponseWriter, *http.Request, HTMLChangesStreamRequest)
+	// htmlIndexCache caches validated scion-review.json indices by immutable version ID.
+	htmlIndexCache *htmlIndexCache
 
 	// htmlNotice remembers, by entry digest, whether an HTML entry
 	// references remote images (see entryHasRemoteImages).
@@ -211,7 +218,10 @@ const (
 // NewService returns a service that identifies and authorizes callers
 // through host.
 func NewService(host Host) *Service {
-	return &Service{host: host}
+	return &Service{
+		host:           host,
+		htmlIndexCache: newHTMLIndexCache(),
+	}
 }
 
 // ReviewNotice describes a review version that was just finalized, for the
@@ -717,6 +727,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleMentionsCheck(w, r, id)
+	case len(segs) >= 2 && segs[1] == htmlDiscussionSegment:
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
 	case len(segs) == 2 && segs[1] == "versions":
 		switch {
 		case isRead(r.Method):

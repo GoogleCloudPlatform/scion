@@ -88,6 +88,7 @@ var migrations = []migration{
 	{name: migrationReviewRequests, sqlite: sqliteReviewRequests, postgres: postgresReviewRequests},
 	{name: migrationSourceAttachmentIndex, sqlite: sqliteSourceAttachmentIndex, postgres: postgresSourceAttachmentIndex},
 	{name: migrationLinkEncryptedToken, sqlite: sqliteLinkEncryptedToken, postgres: postgresLinkEncryptedToken},
+	{name: migrationHTMLDiscussion, sqlite: sqliteHTMLDiscussion, postgres: postgresHTMLDiscussion},
 }
 
 const ledgerSQLite = `CREATE TABLE IF NOT EXISTS artifact_migrations (

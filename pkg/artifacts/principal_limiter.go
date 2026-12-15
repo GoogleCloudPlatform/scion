@@ -61,6 +61,9 @@ const (
 	// LimitMentionsCheck covers POST /api/v1/artifacts/{id}/mentions/check
 	// (ptone/scion#5114): 60/m per principal (burst 20), 2400/m global.
 	LimitMentionsCheck LimitFamily = "mentions_check"
+	// LimitHTMLDiscussionWrite covers HTML discussion pending & submit writes
+	// (ptone/scion#11659): 60/m per principal (burst 20), 2400/m global.
+	LimitHTMLDiscussionWrite LimitFamily = "html_discussion_write"
 )
 
 // familyLimit is one family's rates: a principal's sustained rate and
@@ -93,6 +96,7 @@ var principalFamilyLimits = map[LimitFamily]familyLimit{
 	LimitLinkReveal:           {perPeriod: 30, burst: 10, globalPerPeriod: 600, period: time.Hour},
 	LimitLinkExtend:           {perPeriod: 30, burst: 10, globalPerPeriod: 600, period: time.Hour},
 	LimitMentionsCheck:        {perPeriod: 60, burst: 20, globalPerPeriod: 2400, period: time.Minute},
+	LimitHTMLDiscussionWrite:  {perPeriod: 60, burst: 20, globalPerPeriod: 2400, period: time.Minute},
 }
 
 // principalMaxClients caps the principals one family tracks at once. As

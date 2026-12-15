@@ -289,6 +289,15 @@ export function agentSecretsEnabled(): boolean {
 }
 
 /**
+ * Interactive reviews for HTML artifacts (ptone/scion#11659): enables the
+ * HTML review toolbar, discussion gutter, sandboxed iframe bridge, private
+ * pending comments, and atomic submission on HTML artifacts. Presentation
+ * only: the hub checks the experiment on every html-discussion route.
+ * Default OFF.
+ */
+export const ARTIFACTS_HTML_REVIEWS_FLAG = 'hub.artifacts_html_reviews';
+
+/**
  * Open review check (ptone/scion#6849): Review mode on the artifact page
  * reports that a review is open, and an edit publish the hub refuses with
  * 409 review_open shows a dialog with Wait and Publish anyway. Presentation
