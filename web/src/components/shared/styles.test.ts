@@ -103,6 +103,55 @@ function extractSlTextareaOpeningTags(source: string): string[] {
   return tags;
 }
 
+/**
+ * Extract every `static [override] styles = ...;` initializer expression in a
+ * file without stopping on `;` inside CSS template literals or strings.
+ */
+function extractStaticStylesInitializers(source: string): string[] {
+  const results: string[] = [];
+  const re = /\bstatic\s+(?:override\s+)?styles\s*=/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source)) !== null) {
+    let i = match.index + match[0].length;
+    let quote: string | null = null;
+    let depth = 0;
+    const start = i;
+    while (i < source.length) {
+      const ch = source[i];
+      if (quote !== null) {
+        if (ch === '\\' && i + 1 < source.length) {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i++;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        i++;
+        continue;
+      }
+      if (ch === '[' || ch === '(' || ch === '{') {
+        depth++;
+        i++;
+        continue;
+      }
+      if ((ch === ']' || ch === ')' || ch === '}') && depth > 0) {
+        depth--;
+        i++;
+        continue;
+      }
+      if (ch === ';' && depth === 0) {
+        break;
+      }
+      i++;
+    }
+    results.push(source.slice(start, i));
+  }
+  return results;
+}
+
 /** Components with bespoke desktop+mobile composer cap rules instead of `autoResizeTextareaStyles`. */
 const BESPOKE_BOUNDED_COMPONENTS = new Map<string, [string, () => Promise<unknown>]>([
   [
@@ -139,6 +188,35 @@ describe('autoResizeTextareaStyles (#650)', () => {
     expect(tags[0]).toContain('resize="auto"');
   });
 
+  it('extracts static styles initializers past CSS semicolons and ignores unused imports', () => {
+    const unusedImport = `
+      import { autoResizeTextareaStyles } from './styles.js';
+      export class Unused {
+        static override styles = css\`div { color: red; }\`;
+      }
+    `;
+    expect(
+      extractStaticStylesInitializers(unusedImport).some((s) =>
+        s.includes('autoResizeTextareaStyles')
+      )
+    ).toBe(false);
+
+    const usedAfterCss = `
+      import { autoResizeTextareaStyles } from './styles.js';
+      export class Helper {
+        static override styles = css\`span { color: blue; }\`;
+      }
+      export class Used {
+        static override styles = [css\`div { color: red; }\`, autoResizeTextareaStyles];
+      }
+    `;
+    expect(
+      extractStaticStylesInitializers(usedAfterCss).some((s) =>
+        s.includes('autoResizeTextareaStyles')
+      )
+    ).toBe(true);
+  });
+
   it('covers every component rendering an auto-resizing <sl-textarea> and rejects .resize= bindings', async () => {
     const missing: string[] = [];
     const propertyBound: string[] = [];
@@ -156,11 +234,17 @@ describe('autoResizeTextareaStyles (#650)', () => {
       }
 
       const hasAutoResize = slTextareas.some((tag) =>
-        /(?:^|\s)resize=(?:"auto"|'auto'|\$\{)/.test(tag)
+        /(?:^|\s)resize\s*=\s*(?:"auto"|'auto'|\$\{)/.test(tag)
       );
       if (!hasAutoResize) continue;
 
-      if (text.includes('autoResizeTextareaStyles')) continue;
+      if (
+        extractStaticStylesInitializers(text).some((init) =>
+          init.includes('autoResizeTextareaStyles')
+        )
+      ) {
+        continue;
+      }
 
       const bespoke = BESPOKE_BOUNDED_COMPONENTS.get(rel);
       if (!bespoke) {
