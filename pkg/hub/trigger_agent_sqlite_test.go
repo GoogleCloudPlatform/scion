@@ -82,15 +82,165 @@ func TestTriggerValidateEndpoint_TriggerAgentScope(t *testing.T) {
 		Mode:    store.TriggerSubjectModeReuse,
 	}
 	wOK := httptest.NewRecorder()
-	_, _, _, _, ok := f.srv.triggerSvc().WriteAndValidateTriggerSubjectForSource(wOK, ctx, store.TriggerSourceKindAgentLifecycle, subjSpec, true)
+	_, _, _, _, ok := f.srv.triggerSvc().WriteAndValidateTriggerSubject(wOK, ctx, store.TriggerSourceKindAgentLifecycle, subjSpec, true)
 	require.True(t, ok, "subject validate failed for agent_lifecycle: %s", wOK.Body.String())
 
 	wBad := httptest.NewRecorder()
-	_, _, _, _, ok = f.srv.triggerSvc().WriteAndValidateTriggerSubjectForSource(wBad, ctx, store.TriggerSourceKindWebhook, subjSpec, true)
+	_, _, _, _, ok = f.srv.triggerSvc().WriteAndValidateTriggerSubject(wBad, ctx, store.TriggerSourceKindWebhook, subjSpec, true)
 	require.False(t, ok)
 	assert.Equal(t, http.StatusBadRequest, wBad.Code)
 	assert.Contains(t, wBad.Body.String(), "event.agent is only available on agent_lifecycle triggers (trigger_agent)")
 	assert.NotContains(t, wBad.Body.String(), "trigger_chat")
+}
+
+// TestTriggerSubjectAuthoring_TriggerAgentHTTP verifies G8 (ptone/scion#11882)
+// through the HTTP trigger endpoints: create, PATCH (post-merge source kind),
+// source-change (new source kind), and resume (stored source kind).
+func TestTriggerSubjectAuthoring_TriggerAgentHTTP(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	setTriggerValidateExperiments(t, f.srv, map[string]bool{
+		experiments.Triggers:          true,
+		experiments.LifecycleTriggers: true,
+	})
+	ep := f.mustCreateEndpoint(t, f.ownerAuth, "ep-agent-subj")
+	const wantG4 = "event.agent is only available on agent_lifecycle triggers (trigger_agent)"
+
+	// 1. Create agent_lifecycle trigger with subject using event.agent.slug -> 201 Created.
+	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, map[string]any{
+		"name": "lifecycle-with-agent-subject",
+		"source": map[string]any{
+			"kind": store.TriggerSourceKindAgentLifecycle,
+		},
+		"match": map[string]any{
+			"types": []string{"agent.stopped"},
+			"rules": []map[string]any{
+				{"dialect": ruleengine.DialectCEL, "expr": `event.agent.stage == "stopped"`},
+			},
+		},
+		"subject": map[string]any{
+			"dialect": ruleengine.DialectCEL,
+			"expr":    `event.agent.slug`,
+			"mode":    store.TriggerSubjectModeSkip,
+		},
+		"action": map[string]any{
+			"type":    store.TriggerActionMessage,
+			"agentId": f.targetAgent.ID,
+			"message": "Agent stopped",
+		},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, "create lifecycle subject body=%s", createRec.Body.String())
+	var created struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+	require.NotEmpty(t, created.ID)
+
+	// 2. PATCH agent_lifecycle trigger updating subject -> 200 OK.
+	patchRec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodPatch, map[string]any{
+		"subject": map[string]any{
+			"dialect": ruleengine.DialectCEL,
+			"expr":    `"agent:" + event.agent.slug`,
+		},
+	})
+	require.Equal(t, http.StatusOK, patchRec.Code, "patch lifecycle subject body=%s", patchRec.Body.String())
+
+	// 3. Pause then resume agent_lifecycle trigger (stored kind) -> 200 OK.
+	pauseRec := f.doTrigger(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil)
+	require.Equal(t, http.StatusOK, pauseRec.Code, "pause body=%s", pauseRec.Body.String())
+	resumeRec := f.doTrigger(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil)
+	require.Equal(t, http.StatusOK, resumeRec.Code, "resume body=%s", resumeRec.Body.String())
+
+	// 4. PATCH changing source from agent_lifecycle -> webhook without updating subject
+	// re-validates the stored subject against the NEW source kind -> 400 with G4 message.
+	sourceChangeRec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodPatch, map[string]any{
+		"source": map[string]any{
+			"kind": store.TriggerSourceKindWebhook,
+			"id":   ep.ID,
+		},
+		"match": map[string]any{
+			"types": []string{"webhook.event"},
+			"rules": []map[string]any{
+				{"dialect": ruleengine.DialectCEL, "expr": `true`},
+			},
+		},
+	})
+	require.Equal(t, http.StatusBadRequest, sourceChangeRec.Code, "source-change body=%s", sourceChangeRec.Body.String())
+	assert.Contains(t, sourceChangeRec.Body.String(), wantG4)
+	assert.NotContains(t, sourceChangeRec.Body.String(), "trigger_chat")
+
+	// 5. Create webhook trigger with subject event.agent.slug -> 400 with G4 message.
+	webhookBadCreate := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, map[string]any{
+		"name": "webhook-with-agent-subject",
+		"source": map[string]any{
+			"kind": store.TriggerSourceKindWebhook,
+			"id":   ep.ID,
+		},
+		"match": map[string]any{
+			"types": []string{"webhook.event"},
+		},
+		"subject": map[string]any{
+			"dialect": ruleengine.DialectCEL,
+			"expr":    `event.agent.slug`,
+			"mode":    store.TriggerSubjectModeSkip,
+		},
+		"action": map[string]any{
+			"type":    store.TriggerActionMessage,
+			"agentId": f.targetAgent.ID,
+			"message": "Webhook fired",
+		},
+	})
+	require.Equal(t, http.StatusBadRequest, webhookBadCreate.Code, "webhook create body=%s", webhookBadCreate.Body.String())
+	assert.Contains(t, webhookBadCreate.Body.String(), wantG4)
+	assert.NotContains(t, webhookBadCreate.Body.String(), "trigger_chat")
+
+	// 6. Create valid webhook trigger, then PATCH subject to event.agent.slug -> 400 with G4 message;
+	// PATCH source to agent_lifecycle AND subject to event.agent.slug together -> 200 OK (post-merge source kind).
+	webhookOK := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, map[string]any{
+		"name": "webhook-valid",
+		"source": map[string]any{
+			"kind": store.TriggerSourceKindWebhook,
+			"id":   ep.ID,
+		},
+		"match": map[string]any{
+			"types": []string{"webhook.event"},
+		},
+		"action": map[string]any{
+			"type":    store.TriggerActionMessage,
+			"agentId": f.targetAgent.ID,
+			"message": "Webhook fired",
+		},
+	})
+	require.Equal(t, http.StatusCreated, webhookOK.Code, "webhook valid create body=%s", webhookOK.Body.String())
+	var whCreated struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(webhookOK.Body.Bytes(), &whCreated))
+
+	whPatchBad := f.doTrigger(t, f.ownerAuth, whCreated.ID, http.MethodPatch, map[string]any{
+		"subject": map[string]any{
+			"dialect": ruleengine.DialectCEL,
+			"expr":    `event.agent.slug`,
+			"mode":    store.TriggerSubjectModeSkip,
+		},
+	})
+	require.Equal(t, http.StatusBadRequest, whPatchBad.Code, "webhook patch bad body=%s", whPatchBad.Body.String())
+	assert.Contains(t, whPatchBad.Body.String(), wantG4)
+	assert.NotContains(t, whPatchBad.Body.String(), "trigger_chat")
+
+	whPatchPostMergeOK := f.doTrigger(t, f.ownerAuth, whCreated.ID, http.MethodPatch, map[string]any{
+		"source": map[string]any{
+			"kind": store.TriggerSourceKindAgentLifecycle,
+		},
+		"match": map[string]any{
+			"types": []string{"agent.stopped"},
+		},
+		"subject": map[string]any{
+			"dialect": ruleengine.DialectCEL,
+			"expr":    `event.agent.slug`,
+			"mode":    store.TriggerSubjectModeSkip,
+		},
+	})
+	require.Equal(t, http.StatusOK, whPatchPostMergeOK.Code, "webhook->lifecycle post-merge patch body=%s", whPatchPostMergeOK.Body.String())
 }
 
 // TestTriggerAgent_EquivalenceLiveSimulateAndSynthetic verifies G11 (ptone/scion#11882):
@@ -200,9 +350,10 @@ func TestTriggerAgent_EquivalenceLiveSimulateAndSynthetic(t *testing.T) {
 				Triggers:    []*store.Trigger{tr},
 				Mode:        trigger.EvalLive,
 			}, trigger.EvalDeps{
-				Rules: f.srv.TriggerRules(),
-				Store: f.store,
-				Now:   func() time.Time { return now },
+				Rules:            f.srv.TriggerRules(),
+				Store:            f.store,
+				Now:              func() time.Time { return now },
+				SourceAuthorizer: serverTriggerCore{srv: f.srv},
 			})
 			require.NoError(t, err)
 			require.Len(t, liveRes.Candidates, 1)
