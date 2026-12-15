@@ -167,13 +167,9 @@ func formatReplyContext(tgMsg *TGMessage, botInfo *BotUser) string {
 // reply/quote context for tgMsg.
 func (b *TelegramBrokerV2) formatReplyContext(tgMsg *TGMessage) string {
 	b.mu.RLock()
-	var botCopy *BotUser
-	if b.botInfo != nil {
-		c := *b.botInfo
-		botCopy = &c
-	}
+	botInfo := b.botInfo
 	b.mu.RUnlock()
-	return formatReplyContext(tgMsg, botCopy)
+	return formatReplyContext(tgMsg, botInfo)
 }
 
 // extractBotReplySenderAndBody extracts the originating agent identity and
@@ -314,7 +310,7 @@ func sanitizeReplyText(s string) string {
 		if r == utf8.RuneError && size == 1 {
 			continue
 		}
-		if unicode.IsSpace(r) || r == '\u2028' || r == '\u2029' {
+		if unicode.IsSpace(r) {
 			if !inSpace {
 				b.WriteByte(' ')
 				inSpace = true
