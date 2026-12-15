@@ -122,12 +122,6 @@ def _invoke(
         with open(os.path.join(bundle, "inputs", "telemetry.json"), "w", encoding="utf-8") as f:
             json.dump(telemetry_input, f)
 
-    # _generate_hooks_json (provision.py) writes .agents/hooks.json under
-    # SCION_WORKSPACE_PATH (default "/workspace" -- the real repo checkout)
-    # and chowns it. Without pinning this to a tempdir subdirectory, every
-    # test run would write into the real workspace instead of its own
-    # sandbox -- a live repo checkout, potentially shared, and (inside an
-    # antigravity agent) the real hook wiring.
     ws = os.path.join(home, "workspace")
     os.makedirs(ws, exist_ok=True)
 
@@ -139,8 +133,10 @@ def _invoke(
         with open(env_path, "r", encoding="utf-8") as f:
             env = json.load(f)
 
-    hooks_path = os.path.join(ws, ".agents", "hooks.json")
+    hooks_path = os.path.join(home, ".gemini", "config", "hooks.json")
     assert os.path.isfile(hooks_path), f"expected {hooks_path} to exist (hooks.json wiring)"
+    ws_hooks_path = os.path.join(ws, ".agents", "hooks.json")
+    assert not os.path.exists(ws_hooks_path), f"unexpected workspace hooks file at {ws_hooks_path}"
     return env
 
 
@@ -1999,8 +1995,8 @@ class AgyVersionProbeTest(unittest.TestCase):
 
 
 class HooksFallbackAndExecutionTest(unittest.TestCase):
-    """Verify generated .agents/hooks.json degrades cleanly outside containers
-    and preserves user-defined hook groups (GoogleCloudPlatform/scion#1842).
+    """Verify generated ~/.gemini/config/hooks.json degrades cleanly outside
+    containers and preserves user-defined hook groups (GoogleCloudPlatform/scion#1842).
     """
 
     @staticmethod
@@ -2082,12 +2078,9 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
     def test_generated_hooks_without_sciontool_emit_schema_valid_json_and_drain_stdin(self) -> None:
         expected = self._parse_dialect_responses()
         with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "workspace")
-            os.makedirs(ws)
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
+            provision._generate_hooks_json(tmp)
 
-            with open(os.path.join(ws, ".agents", "hooks.json"), encoding="utf-8") as f:
+            with open(os.path.join(tmp, ".gemini", "config", "hooks.json"), encoding="utf-8") as f:
                 hooks_data = json.load(f)
 
             commands = self._extract_event_commands(hooks_data)
@@ -2130,12 +2123,9 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
     def test_generated_hooks_without_dialect_yaml_degrade_gracefully_even_with_sciontool(self) -> None:
         expected = self._parse_dialect_responses()
         with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "workspace")
-            os.makedirs(ws)
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
+            provision._generate_hooks_json(tmp)
 
-            with open(os.path.join(ws, ".agents", "hooks.json"), encoding="utf-8") as f:
+            with open(os.path.join(tmp, ".gemini", "config", "hooks.json"), encoding="utf-8") as f:
                 hooks_data = json.load(f)
             commands = self._extract_event_commands(hooks_data)
 
@@ -2167,12 +2157,9 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
 
     def test_generated_hooks_with_sciontool_pass_stdin_directly_without_jq(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "workspace")
-            os.makedirs(ws)
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
+            provision._generate_hooks_json(tmp)
 
-            with open(os.path.join(ws, ".agents", "hooks.json"), encoding="utf-8") as f:
+            with open(os.path.join(tmp, ".gemini", "config", "hooks.json"), encoding="utf-8") as f:
                 hooks_data = json.load(f)
             commands = self._extract_event_commands(hooks_data)
 
@@ -2224,9 +2211,8 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
 
     def test_existing_user_hooks_json_preserved_when_merging_scion_hooks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "workspace")
-            agents_dir = os.path.join(ws, ".agents")
-            os.makedirs(agents_dir)
+            config_dir = os.path.join(tmp, ".gemini", "config")
+            os.makedirs(config_dir)
             user_hooks = {
                 "PreToolUse": [
                     {
@@ -2235,12 +2221,11 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
                     }
                 ]
             }
-            hooks_path = os.path.join(agents_dir, "hooks.json")
+            hooks_path = os.path.join(config_dir, "hooks.json")
             with open(hooks_path, "w", encoding="utf-8") as f:
                 json.dump({"user-hooks": user_hooks}, f)
 
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
+            provision._generate_hooks_json(tmp)
 
             with open(hooks_path, encoding="utf-8") as f:
                 merged = json.load(f)
@@ -2250,269 +2235,50 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
 
     def test_malformed_existing_hooks_json_replaced_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "workspace")
-            agents_dir = os.path.join(ws, ".agents")
-            os.makedirs(agents_dir)
-            hooks_path = os.path.join(agents_dir, "hooks.json")
+            config_dir = os.path.join(tmp, ".gemini", "config")
+            os.makedirs(config_dir)
+            hooks_path = os.path.join(config_dir, "hooks.json")
             with open(hooks_path, "w", encoding="utf-8") as f:
                 f.write("{not valid json")
 
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
+            provision._generate_hooks_json(tmp)
 
             with open(hooks_path, encoding="utf-8") as f:
                 data = json.load(f)
 
             self.assertEqual(list(data.keys()), ["scion-hooks"])
 
-
-class HooksGitExcludeTest(unittest.TestCase):
-    """Verify _generate_hooks_json excludes /.agents/hooks.json via git's local
-    info/exclude without touching tracked .gitignore (GoogleCloudPlatform/scion#1842).
-    """
-
-    @staticmethod
-    def _git(cwd: str, *args: str) -> str:
-        env = dict(os.environ)
-        env["GIT_CONFIG_GLOBAL"] = os.devnull
-        env["GIT_CONFIG_SYSTEM"] = os.devnull
-        res = subprocess.run(
-            ["git", *args],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return res.stdout
-
-    def test_standard_git_repo_excludes_hooks_json_and_stays_clean(self) -> None:
+    def test_generate_hooks_json_does_not_touch_workspace_or_git_exclude(self) -> None:
         if shutil.which("git") is None:
             self.skipTest("git not found on PATH")
         with tempfile.TemporaryDirectory() as tmp:
             ws = os.path.join(tmp, "repo")
             os.makedirs(ws)
-            self._git(ws, "init")
-
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
-
+            env = dict(os.environ)
+            env["GIT_CONFIG_GLOBAL"] = os.devnull
+            env["GIT_CONFIG_SYSTEM"] = os.devnull
+            subprocess.run(["git", "init"], cwd=ws, env=env, capture_output=True, text=True, check=True)
             exclude_path = os.path.join(ws, ".git", "info", "exclude")
             with open(exclude_path, encoding="utf-8") as f:
-                lines = [line.strip() for line in f.read().splitlines()]
-            self.assertIn("/.agents/hooks.json", lines)
-            self.assertFalse(os.path.exists(os.path.join(ws, ".gitignore")))
-            self.assertEqual(self._git(ws, "status", "--porcelain"), "")
-
-            # Other user files under .agents/ must remain visible to git while
-            # hooks.json stays hidden.
-            with open(os.path.join(ws, ".agents", "custom.txt"), "w", encoding="utf-8") as f:
-                f.write("keep visible\n")
-            status = self._git(ws, "status", "--porcelain", "-uall")
-            self.assertIn(".agents/custom.txt", status)
-            self.assertNotIn(".agents/hooks.json", status)
-
-    def test_git_worktree_excludes_hooks_json_in_common_git_dir(self) -> None:
-        if shutil.which("git") is None:
-            self.skipTest("git not found on PATH")
-        with tempfile.TemporaryDirectory() as tmp:
-            main_repo = os.path.join(tmp, "main-repo")
-            wt_dir = os.path.join(tmp, "agent-wt")
-            os.makedirs(main_repo)
-            self._git(main_repo, "init")
-            self._git(main_repo, "config", "user.email", "test@example.com")
-            self._git(main_repo, "config", "user.name", "Test User")
-            with open(os.path.join(main_repo, "README.md"), "w", encoding="utf-8") as f:
-                f.write("hello\n")
-            self._git(main_repo, "add", "README.md")
-            self._git(main_repo, "commit", "-m", "initial")
-            self._git(main_repo, "worktree", "add", "-b", "agent-branch", wt_dir)
-
-            # Confirm .git in the worktree is a regular file with gitdir:.
-            self.assertTrue(os.path.isfile(os.path.join(wt_dir, ".git")))
-
-            with env_vars(SCION_WORKSPACE_PATH=wt_dir):
-                provision._generate_hooks_json(tmp)
-
-            common_exclude = os.path.join(main_repo, ".git", "info", "exclude")
-            with open(common_exclude, encoding="utf-8") as f:
-                lines = [line.strip() for line in f.read().splitlines()]
-            self.assertIn("/.agents/hooks.json", lines)
-            self.assertEqual(self._git(wt_dir, "status", "--porcelain"), "")
-
-    def test_git_exclude_is_idempotent_and_handles_missing_trailing_newline(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "repo")
-            info_dir = os.path.join(ws, ".git", "info")
-            os.makedirs(info_dir)
-            exclude_path = os.path.join(info_dir, "exclude")
-            with open(exclude_path, "w", encoding="utf-8") as f:
-                f.write("*.tmp")
+                exclude_before = f.read()
 
             with env_vars(SCION_WORKSPACE_PATH=ws):
                 provision._generate_hooks_json(tmp)
-                provision._generate_hooks_json(tmp)
 
+            hooks_path = os.path.join(tmp, ".gemini", "config", "hooks.json")
+            self.assertTrue(os.path.isfile(hooks_path))
+            self.assertFalse(os.path.exists(os.path.join(ws, ".agents")))
             with open(exclude_path, encoding="utf-8") as f:
-                content = f.read()
-            self.assertEqual(content, "*.tmp\n/.agents/hooks.json\n")
-
-    def test_git_exclude_does_not_duplicate_unanchored_entry(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "repo")
-            info_dir = os.path.join(ws, ".git", "info")
-            os.makedirs(info_dir)
-            exclude_path = os.path.join(info_dir, "exclude")
-            with open(exclude_path, "w", encoding="utf-8") as f:
-                f.write(".agents/hooks.json\n")
-
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
-
-            with open(exclude_path, encoding="utf-8") as f:
-                self.assertEqual(f.read(), ".agents/hooks.json\n")
-
-    def test_non_git_workspace_graceful_noop(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "plain-workspace")
-            os.makedirs(ws)
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
-            self.assertTrue(os.path.isfile(os.path.join(ws, ".agents", "hooks.json")))
-            self.assertFalse(os.path.exists(os.path.join(ws, ".git")))
-
-    def test_readonly_git_exclude_does_not_fail_provisioning(self) -> None:
-        if os.geteuid() == 0:
-            self.skipTest("root ignores chmod 0o555 read-only directories")
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "repo")
-            info_dir = os.path.join(ws, ".git", "info")
-            os.makedirs(info_dir)
-            os.chmod(info_dir, 0o555)
-            try:
-                with env_vars(SCION_WORKSPACE_PATH=ws):
-                    provision._generate_hooks_json(tmp)
-                self.assertTrue(os.path.isfile(os.path.join(ws, ".agents", "hooks.json")))
-                self.assertFalse(os.path.exists(os.path.join(info_dir, "exclude")))
-            finally:
-                os.chmod(info_dir, 0o755)
-
-    def test_symlinked_git_paths_and_bogus_gitdir_are_refused(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            # 1. Symlinked .git directory
-            outside1 = os.path.join(tmp, "outside1")
-            os.makedirs(outside1)
-            ws1 = os.path.join(tmp, "ws1")
-            os.makedirs(ws1)
-            os.symlink(outside1, os.path.join(ws1, ".git"))
-            with env_vars(SCION_WORKSPACE_PATH=ws1):
-                provision._generate_hooks_json(tmp)
-            self.assertEqual(os.listdir(outside1), [])
-
-            # 2. Symlinked .git/info directory
-            outside2 = os.path.join(tmp, "outside2")
-            os.makedirs(outside2)
-            ws2 = os.path.join(tmp, "ws2")
-            os.makedirs(os.path.join(ws2, ".git"))
-            os.symlink(outside2, os.path.join(ws2, ".git", "info"))
-            with env_vars(SCION_WORKSPACE_PATH=ws2):
-                provision._generate_hooks_json(tmp)
-            self.assertEqual(os.listdir(outside2), [])
-
-            # 3. Symlinked .git/info/exclude file
-            sentinel = os.path.join(tmp, "sentinel.txt")
-            with open(sentinel, "w", encoding="utf-8") as f:
-                f.write("untouched\n")
-            ws3 = os.path.join(tmp, "ws3")
-            os.makedirs(os.path.join(ws3, ".git", "info"))
-            os.symlink(sentinel, os.path.join(ws3, ".git", "info", "exclude"))
-            with env_vars(SCION_WORKSPACE_PATH=ws3):
-                provision._generate_hooks_json(tmp)
-            with open(sentinel, encoding="utf-8") as f:
-                self.assertEqual(f.read(), "untouched\n")
-
-            # 4. Crafted .git file pointing gitdir: at a non-git directory
-            outside4 = os.path.join(tmp, "outside4")
-            os.makedirs(outside4)
-            ws4 = os.path.join(tmp, "ws4")
-            os.makedirs(ws4)
-            with open(os.path.join(ws4, ".git"), "w", encoding="utf-8") as f:
-                f.write(f"gitdir: {outside4}\n")
-            with env_vars(SCION_WORKSPACE_PATH=ws4):
-                provision._generate_hooks_json(tmp)
-            self.assertEqual(os.listdir(outside4), [])
-
-    def test_failed_hooks_write_does_not_modify_git_exclude(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "repo")
-            info_dir = os.path.join(ws, ".git", "info")
-            os.makedirs(info_dir)
-            sentinel_dir = os.path.join(tmp, "sentinel-agents")
-            os.makedirs(sentinel_dir)
-            os.symlink(sentinel_dir, os.path.join(ws, ".agents"))
-
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
-
-            self.assertEqual(os.listdir(sentinel_dir), [])
-            self.assertFalse(os.path.exists(os.path.join(info_dir, "exclude")))
-
-    def test_oversized_git_exclude_is_left_untouched_without_failing_provisioning(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "repo")
-            info_dir = os.path.join(ws, ".git", "info")
-            os.makedirs(info_dir)
-            exclude_path = os.path.join(info_dir, "exclude")
-            oversized = b"x" * (provision._GIT_EXCLUDE_MAX_BYTES + 16) + b"\n"
-            with open(exclude_path, "wb") as f:
-                f.write(oversized)
-
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
-
-            self.assertTrue(os.path.isfile(os.path.join(ws, ".agents", "hooks.json")))
-            with open(exclude_path, "rb") as f:
-                self.assertEqual(f.read(), oversized)
-
-    def test_embedded_nul_bytes_in_git_metadata_warn_without_crashing(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            # 1. NUL byte in .git file's gitdir: line
-            ws1 = os.path.join(tmp, "ws-nul-gitdir")
-            os.makedirs(ws1)
-            with open(os.path.join(ws1, ".git"), "wb") as f:
-                f.write(b"gitdir: /tmp/bad\x00path\n")
-            with env_vars(SCION_WORKSPACE_PATH=ws1):
-                provision._generate_hooks_json(tmp)
-            self.assertTrue(os.path.isfile(os.path.join(ws1, ".agents", "hooks.json")))
-
-            # 2. NUL byte in worktree commondir file
-            ws2 = os.path.join(tmp, "ws-nul-commondir")
-            os.makedirs(ws2)
-            fake_gitdir = os.path.join(tmp, "wt-gitdir")
-            os.makedirs(fake_gitdir)
-            with open(os.path.join(fake_gitdir, "commondir"), "wb") as f:
-                f.write(b"../..\x00bad\n")
-            with open(os.path.join(ws2, ".git"), "w", encoding="utf-8") as f:
-                f.write(f"gitdir: {fake_gitdir}\n")
-            with env_vars(SCION_WORKSPACE_PATH=ws2):
-                provision._generate_hooks_json(tmp)
-            self.assertTrue(os.path.isfile(os.path.join(ws2, ".agents", "hooks.json")))
-
-    def test_leading_space_in_git_exclude_does_not_suppress_append(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = os.path.join(tmp, "repo")
-            info_dir = os.path.join(ws, ".git", "info")
-            os.makedirs(info_dir)
-            exclude_path = os.path.join(info_dir, "exclude")
-            # In gitignore syntax a leading space is literal, not whitespace.
-            with open(exclude_path, "w", encoding="utf-8") as f:
-                f.write(" /.agents/hooks.json\n")
-
-            with env_vars(SCION_WORKSPACE_PATH=ws):
-                provision._generate_hooks_json(tmp)
-
-            with open(exclude_path, encoding="utf-8") as f:
-                self.assertEqual(f.read(), " /.agents/hooks.json\n/.agents/hooks.json\n")
+                self.assertEqual(f.read(), exclude_before)
+            status = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=ws,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            self.assertEqual(status, "")
 
 
 if __name__ == "__main__":

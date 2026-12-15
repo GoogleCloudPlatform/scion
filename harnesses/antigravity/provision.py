@@ -6,7 +6,7 @@ by `sciontool harness provision --manifest ...`. Responsibilities:
 
   1. Resolve auth from staged candidates (GEMINI_API_KEY or GOOGLE_API_KEY).
   2. Copy staged instructions to GEMINI.md (AGY's native instructions file).
-  3. Generate .agents/hooks.json wiring AGY hook events to sciontool.
+  3. Generate ~/.gemini/config/hooks.json wiring AGY hook events to sciontool.
   4. Write outputs/env.json and outputs/resolved-auth.json.
 
 Stdlib-only — no external dependencies (beyond the staged scion_harness lib).
@@ -583,10 +583,7 @@ _HOOK_FALLBACK_RESPONSES: dict[str, dict[str, Any]] = {
     "PostToolUse": {},
     "Stop": {},
 }
-_HOOKS_GIT_EXCLUDE_PATTERN = "/.agents/hooks.json"
 _HOOKS_JSON_MAX_BYTES = 1024 * 1024
-_GIT_EXCLUDE_MAX_BYTES = 1024 * 1024
-_GIT_META_MAX_BYTES = 4096
 
 
 def _build_hook_command(event: str) -> str:
@@ -619,25 +616,14 @@ def _read_bounded_fd(fd: int, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-def _write_all_fd(fd: int, data: bytes) -> None:
-    """Write all bytes to an open file descriptor."""
-    view = memoryview(data)
-    written = 0
-    while written < len(view):
-        n = os.write(fd, view[written:])
-        if n <= 0:
-            raise OSError("short write to file descriptor")
-        written += n
+def _read_existing_hooks_json(config_dir: str) -> dict[str, Any]:
+    """Read existing ~/.gemini/config/hooks.json without following symlinks.
 
-
-def _read_existing_hooks_json(agents_dir: str) -> dict[str, Any]:
-    """Read existing .agents/hooks.json without following symlinks.
-
-    Raises OSError if agents_dir itself is a symlink or cannot be opened as a
+    Raises OSError if config_dir itself is a symlink or cannot be opened as a
     directory. Returns {} when hooks.json does not exist, is not a regular
     file, exceeds the size cap, or does not contain a JSON object.
     """
-    dir_fd = os.open(agents_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    dir_fd = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
             fd = os.open(
@@ -665,217 +651,8 @@ def _read_existing_hooks_json(agents_dir: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _is_real_git_dir(dir_fd: int) -> bool:
-    """Return True if dir_fd looks like a real git repository directory."""
-    try:
-        head_st = os.lstat("HEAD", dir_fd=dir_fd)
-        objects_st = os.lstat("objects", dir_fd=dir_fd)
-    except OSError:
-        return False
-    return stat.S_ISREG(head_st.st_mode) and stat.S_ISDIR(objects_st.st_mode)
-
-
-def _open_common_git_dir_fd(workspace_path: str) -> int | None:
-    """Open the repository's common git directory without following symlinks.
-
-    Supports both standard `.git/` directories and git worktree/submodule
-    `.git` files (`gitdir: ...`, following `commondir` when present).
-    Returns None when workspace_path has no `.git` entry. Raises OSError on
-    symlinked or invalid git metadata paths.
-    """
-    ws_fd = os.open(workspace_path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        try:
-            dotgit_st = os.lstat(".git", dir_fd=ws_fd)
-        except FileNotFoundError:
-            return None
-
-        if stat.S_ISLNK(dotgit_st.st_mode):
-            raise OSError("refusing to follow symlinked .git")
-
-        if stat.S_ISDIR(dotgit_st.st_mode):
-            return os.open(
-                ".git",
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                dir_fd=ws_fd,
-            )
-
-        if not stat.S_ISREG(dotgit_st.st_mode):
-            return None
-
-        dotgit_fd = os.open(
-            ".git",
-            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-            dir_fd=ws_fd,
-        )
-        try:
-            if not stat.S_ISREG(os.fstat(dotgit_fd).st_mode):
-                return None
-            raw = _read_bounded_fd(dotgit_fd, _GIT_META_MAX_BYTES)
-        finally:
-            os.close(dotgit_fd)
-    finally:
-        os.close(ws_fd)
-
-    if len(raw) > _GIT_META_MAX_BYTES:
-        raise OSError(".git file exceeds metadata size limit")
-
-    raw_gitdir = ""
-    for line in raw.decode("utf-8", errors="replace").splitlines():
-        if line.startswith("gitdir:"):
-            raw_gitdir = line[len("gitdir:"):].strip()
-            break
-    if not raw_gitdir:
-        return None
-    if "\x00" in raw_gitdir:
-        raise OSError(".git file contains embedded NUL byte")
-
-    gitdir_path = (
-        raw_gitdir
-        if os.path.isabs(raw_gitdir)
-        else os.path.normpath(os.path.join(workspace_path, raw_gitdir))
-    )
-    gitdir_fd = os.open(gitdir_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    common_fd = gitdir_fd
-    try:
-        try:
-            commondir_fd = os.open(
-                "commondir",
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                dir_fd=gitdir_fd,
-            )
-        except FileNotFoundError:
-            commondir_fd = -1
-
-        if commondir_fd >= 0:
-            try:
-                if stat.S_ISREG(os.fstat(commondir_fd).st_mode):
-                    raw_common = _read_bounded_fd(commondir_fd, _GIT_META_MAX_BYTES)
-                else:
-                    raw_common = b""
-            finally:
-                os.close(commondir_fd)
-
-            if len(raw_common) > _GIT_META_MAX_BYTES:
-                raise OSError("commondir file exceeds metadata size limit")
-            common_rel = raw_common.decode("utf-8", errors="replace").strip()
-            if "\x00" in common_rel:
-                raise OSError("commondir file contains embedded NUL byte")
-            if common_rel:
-                common_path = (
-                    common_rel
-                    if os.path.isabs(common_rel)
-                    else os.path.normpath(os.path.join(gitdir_path, common_rel))
-                )
-                common_fd = os.open(
-                    common_path,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                )
-                os.close(gitdir_fd)
-
-        if not _is_real_git_dir(common_fd):
-            raise OSError("refusing gitdir target that is not a git repository")
-        return common_fd
-    except BaseException:
-        os.close(common_fd)
-        raise
-
-
-def _ensure_git_exclude(
-    workspace_path: str,
-    pattern: str = _HOOKS_GIT_EXCLUDE_PATTERN,
-) -> bool:
-    """Ensure pattern is listed in the workspace repository's local info/exclude.
-
-    Returns True if the pattern was appended, False if already present or if
-    workspace_path is not a git repository. Never modifies tracked .gitignore
-    and never follows symlinks at .git, info, or exclude.
-    """
-    common_fd = _open_common_git_dir_fd(workspace_path)
-    if common_fd is None:
-        return False
-
-    try:
-        git_stat = os.fstat(common_fd)
-        target_uid, target_gid = git_stat.st_uid, git_stat.st_gid
-
-        created_info = False
-        try:
-            info_fd = os.open(
-                "info",
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                dir_fd=common_fd,
-            )
-        except FileNotFoundError:
-            try:
-                os.mkdir("info", 0o755, dir_fd=common_fd)
-                created_info = True
-            except FileExistsError:
-                pass
-            info_fd = os.open(
-                "info",
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                dir_fd=common_fd,
-            )
-
-        try:
-            if created_info and target_uid != 0:
-                try:
-                    os.fchown(info_fd, target_uid, target_gid)
-                except OSError:
-                    pass
-
-            created_exclude = False
-            try:
-                ex_fd = os.open(
-                    "exclude",
-                    os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    0o644,
-                    dir_fd=info_fd,
-                )
-                created_exclude = True
-            except FileExistsError:
-                ex_fd = os.open(
-                    "exclude",
-                    os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    dir_fd=info_fd,
-                )
-
-            try:
-                ex_stat = os.fstat(ex_fd)
-                if not stat.S_ISREG(ex_stat.st_mode):
-                    raise OSError("git info/exclude is not a regular file")
-                if created_exclude and target_uid != 0:
-                    try:
-                        os.fchown(ex_fd, target_uid, target_gid)
-                    except OSError:
-                        pass
-
-                os.lseek(ex_fd, 0, os.SEEK_SET)
-                raw = _read_bounded_fd(ex_fd, _GIT_EXCLUDE_MAX_BYTES)
-                if len(raw) > _GIT_EXCLUDE_MAX_BYTES:
-                    raise OSError("git info/exclude exceeds size limit")
-
-                norm_pattern = pattern.rstrip(" \t\r")
-                accepted = {norm_pattern, norm_pattern.lstrip("/")}
-                for line in raw.decode("utf-8", errors="replace").splitlines():
-                    if line.rstrip(" \t\r") in accepted:
-                        return False
-                needs_newline = len(raw) > 0 and not raw.endswith(b"\n")
-
-                entry = (b"\n" if needs_newline else b"") + pattern.encode("utf-8") + b"\n"
-                _write_all_fd(ex_fd, entry)
-                return True
-            finally:
-                os.close(ex_fd)
-        finally:
-            os.close(info_fd)
-    finally:
-        os.close(common_fd)
-
-
 def _generate_hooks_json(home: str) -> None:
-    """Generate .agents/hooks.json wiring AGY events to sciontool."""
+    """Generate ~/.gemini/config/hooks.json wiring AGY events to sciontool."""
 
     def _simple_hook(event: str) -> list[dict[str, Any]]:
         return [
@@ -909,46 +686,28 @@ def _generate_hooks_json(home: str) -> None:
         "Stop": _simple_hook("Stop"),
     }
 
-    # AGY only fires project-local hooks. The global path
-    # (~/.gemini/antigravity-cli/hooks.json) loads but never executes.
-    workspace_path = os.environ.get("SCION_WORKSPACE_PATH", "/workspace")
-    agents_dir = os.path.join(workspace_path, ".agents")
+    config_dir = os.path.join(home, ".gemini", "config")
     try:
-        os.makedirs(agents_dir, exist_ok=True)
-        hooks_data = _read_existing_hooks_json(agents_dir)
+        os.makedirs(config_dir, exist_ok=True)
+        hooks_data = _read_existing_hooks_json(config_dir)
         hooks_data["scion-hooks"] = scion_hooks
-        hooks_path = os.path.join(agents_dir, "hooks.json")
+        hooks_path = os.path.join(config_dir, "hooks.json")
         scion_harness.atomic_write_json(hooks_path, hooks_data)
         print(
             f"antigravity provision: generated hooks.json at {hooks_path}",
             file=sys.stderr,
         )
-        # Fix ownership — provisioner runs as root but workspace is owned
-        # by the scion user. Without this, the broker (non-root) cannot
-        # delete root-owned files, blocking agent deletion.
-        ws_stat = os.stat(workspace_path)
-        target_uid, target_gid = ws_stat.st_uid, ws_stat.st_gid
+        # Fix ownership — provisioner runs as root while home is owned by
+        # the agent user.
+        home_stat = os.stat(home)
+        target_uid, target_gid = home_stat.st_uid, home_stat.st_gid
         if target_uid != 0:
-            os.lchown(agents_dir, target_uid, target_gid)
+            os.lchown(config_dir, target_uid, target_gid)
             os.lchown(hooks_path, target_uid, target_gid)
     except (OSError, PermissionError) as exc:
         print(
             f"antigravity provision: warning: could not write hooks.json "
-            f"to {agents_dir}: {exc}",
-            file=sys.stderr,
-        )
-        return
-
-    try:
-        if _ensure_git_exclude(workspace_path, _HOOKS_GIT_EXCLUDE_PATTERN):
-            print(
-                f"antigravity provision: added {_HOOKS_GIT_EXCLUDE_PATTERN} to git info/exclude",
-                file=sys.stderr,
-            )
-    except (OSError, PermissionError) as exc:
-        print(
-            f"antigravity provision: warning: could not update git info/exclude "
-            f"for {workspace_path}: {exc}",
+            f"to {config_dir}: {exc}",
             file=sys.stderr,
         )
 
