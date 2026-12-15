@@ -3764,20 +3764,23 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "project.triggersources.github.read",
 		Domain:      "project",
-		Description: "Read a project's GitHub trigger source settings, readiness, and repository routing status",
+		Description: "Read a project's GitHub trigger source settings, readiness, and repository routing status (redacted routing for non-user identities)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/trigger-sources/github", Method: "GET"},
 		},
-		Principals:       []PrincipalKind{PrincipalUser},
-		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
 		ResourceResolver: "project-from-url",
 		BasePermission:   "project.read",
 		Effects:          []SecurityEffect{EffectReadOne},
 		DelegationKind:   DelegationNone,
 		AuthorityEval:    AuthorityEvalNone,
 		DenialCodes:      []DenialCode{DenialForbidden},
-		TestRefs:         []TestRef{{Package: "pkg/hub", Function: "TestProjectGitHubTriggerSettings_ScopedTokens"}},
-		Bearer:           AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestProjectGitHubTriggerSettings_ScopedTokens"},
+			{Package: "pkg/hub", Function: "TestProjectGitHubTriggerSettings_AgentJWT"},
+		},
+		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
 	},
 	{
 		ID:          "project.triggersources.github.update",

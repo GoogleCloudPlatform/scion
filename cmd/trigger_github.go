@@ -277,23 +277,29 @@ func printTriggerGitHubStatus(out *triggerGitHubStatusOutput) {
 	} else {
 		fmt.Printf("  Status:              %s\n", triggerTerminalText(routingStatus, false))
 	}
-	if out.Routing.PrimaryProject != nil {
-		label := formatProjectRef(out.Routing.PrimaryProject.Name, out.Routing.PrimaryProject.ID)
-		if out.Routing.IsPrimary {
-			label += " (this project)"
-		}
-		fmt.Printf("  Primary Project:     %s\n", label)
+	if out.Routing.Redacted {
+		fmt.Printf("  Is Primary:          %t\n", out.Routing.IsPrimary)
+		fmt.Printf("  Primary Project:     routing details hidden for agents\n")
+		fmt.Printf("  Other Projects:      routing details hidden for agents\n")
 	} else {
-		fmt.Printf("  Primary Project:     none\n")
-	}
-	if len(out.Routing.OtherProjects) > 0 {
-		sanitized := make([]string, len(out.Routing.OtherProjects))
-		for i, name := range out.Routing.OtherProjects {
-			sanitized[i] = triggerTerminalText(name, false)
+		if out.Routing.PrimaryProject != nil {
+			label := formatProjectRef(out.Routing.PrimaryProject.Name, out.Routing.PrimaryProject.ID)
+			if out.Routing.IsPrimary {
+				label += " (this project)"
+			}
+			fmt.Printf("  Primary Project:     %s\n", label)
+		} else {
+			fmt.Printf("  Primary Project:     none\n")
 		}
-		fmt.Printf("  Other Projects:      %s\n", strings.Join(sanitized, ", "))
-	} else {
-		fmt.Printf("  Other Projects:      none\n")
+		if len(out.Routing.OtherProjects) > 0 {
+			sanitized := make([]string, len(out.Routing.OtherProjects))
+			for i, name := range out.Routing.OtherProjects {
+				sanitized[i] = triggerTerminalText(name, false)
+			}
+			fmt.Printf("  Other Projects:      %s\n", strings.Join(sanitized, ", "))
+		} else {
+			fmt.Printf("  Other Projects:      none\n")
+		}
 	}
 	if len(out.Warnings) > 0 {
 		fmt.Printf("  Warnings:            %s\n", formatTriggerQuotedList(out.Warnings))

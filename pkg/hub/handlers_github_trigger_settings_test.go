@@ -26,11 +26,13 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -667,4 +669,357 @@ func TestProjectGitHubTriggerSettings_Capabilities(t *testing.T) {
 		UnmatchedCommandText:  "Attempt by test_super_admin",
 	})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+// TestProjectGitHubTriggerSettings_AgentJWT pins agent-JWT, delegated-agent,
+// and user-kind behavior for GET and PUT /api/v1/projects/{id}/trigger-sources/github:
+//   - T-1: same-project agent JWT with ScopeProjectRead gets 200 with uniformly
+//     redacted routing (primary_project=null, other_projects=null, redacted=true),
+//     preserved is_primary/status/readiness/warnings, no configure capability,
+//     and zero mutation audit rows.
+//   - T-2: user session, scoped UAT, and FederatedServiceIdentity receive full
+//     unredacted routing with redacted omitted.
+//   - T-4: agent PUT (valid body, malformed JSON, missing project) and
+//     delegated-agent GET/PUT are refused with 403.
+//   - T-5: cross-project agent, agent lacking ScopeProjectRead, unbound
+//     empty-ProjectID agent, and visitor are refused with 403 on GET.
+//   - T-6(1): GET /api/v1/github-app stays admin-gated (403 for agents).
+func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
+	srv, s := testServer(t)
+	setGitHubTriggersExperimentForRouting(t, srv, true)
+
+	ctx := context.Background()
+
+	// Configure a mock GitHub App identity endpoint so readiness is populated
+	// and we can verify hub-admin webhook booleans are never leaked.
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(privKey),
+	}))
+	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": 99,
+			"slug": "scion-triggers-bot",
+			"events": ["issue_comment", "issues", "pull_request", "pull_request_review", "pull_request_review_comment"],
+			"permissions": {"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write"}
+		}`))
+	}))
+	t.Cleanup(mockGH.Close)
+
+	srv.mu.Lock()
+	srv.config.GitHubAppConfig = GitHubAppServerConfig{
+		AppID:           99,
+		PrivateKey:      keyPEM,
+		APIBaseURL:      mockGH.URL,
+		WebhooksEnabled: true,
+		WebhookSecret:   "whsec-test-secret",
+	}
+	srv.mu.Unlock()
+
+	super := createSystemUserForGitHubTriggerTest(t, s, "ght-agent-super", store.SystemRoleSuperAdmin)
+	owner := createUserForGitHubTriggerTest(t, s, "ght-agent-owner", store.UserRoleMember)
+	instID := int64(7101)
+	soloInstID := int64(7102)
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: instID,
+		AccountLogin:   "Acme",
+		AccountType:    "Organization",
+		AppID:          99,
+		Repositories:   []string{"Acme/Widgets"},
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: soloInstID,
+		AccountLogin:   "SoloOrg",
+		AccountType:    "Organization",
+		AppID:          99,
+		Repositories:   []string{"SoloOrg/OnlyRepo"},
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+
+	webHost := srv.githubAppWebHost()
+	projA := tid("ght-agent-proj-a")
+	projB := tid("ght-agent-proj-b")
+	projC := tid("ght-agent-proj-c")
+	projSolo := tid("ght-agent-proj-solo")
+
+	for _, p := range []*store.Project{
+		{ID: projA, Name: "alpha-secret-a", Slug: "alpha-secret-a", OwnerID: owner.ID, CreatedBy: owner.ID, GitRemote: "https://" + webHost + "/Acme/Widgets.git", GitHubInstallationID: &instID, Created: time.Now(), Updated: time.Now()},
+		{ID: projB, Name: "bravo-sibling-b", Slug: "bravo-sibling-b", OwnerID: owner.ID, CreatedBy: owner.ID, GitRemote: "https://" + webHost + "/acme/widgets.git", GitHubInstallationID: &instID, Created: time.Now(), Updated: time.Now()},
+		{ID: projC, Name: "charlie-sibling-c", Slug: "charlie-sibling-c", OwnerID: owner.ID, CreatedBy: owner.ID, GitRemote: "https://" + webHost + "/acme/widgets", GitHubInstallationID: &instID, Created: time.Now(), Updated: time.Now()},
+		{ID: projSolo, Name: "solo-proj", Slug: "solo-proj", OwnerID: owner.ID, CreatedBy: owner.ID, GitRemote: "https://" + webHost + "/SoloOrg/OnlyRepo.git", GitHubInstallationID: &soloInstID, Created: time.Now(), Updated: time.Now()},
+	} {
+		require.NoError(t, s.CreateProject(ctx, p))
+		bindProjectRoleForGitHubTriggerTest(t, s, p.ID, owner.ID, store.ProjectRoleOwner)
+	}
+
+	agentA := tid("ght-agent-a")
+	createCredTestAgent(t, s, agentA, projA, owner.ID)
+	tokA, err := srv.GenerateAgentToken(agentA, projA, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+
+	tokANoRead, credNoRead, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
+		AgentID:   agentA,
+		ProjectID: projA,
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+	}, "")
+	require.NoError(t, err)
+	require.NoError(t, s.CreateAgentCredential(ctx, credNoRead))
+
+	agentB := tid("ght-agent-b")
+	createCredTestAgent(t, s, agentB, projB, owner.ID)
+	tokB, err := srv.GenerateAgentToken(agentB, projB, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+
+	agentSolo := tid("ght-agent-solo")
+	createCredTestAgent(t, s, agentSolo, projSolo, owner.ID)
+	tokSolo, err := srv.GenerateAgentToken(agentSolo, projSolo, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+
+	pathA := "/api/v1/projects/" + projA + "/trigger-sources/github"
+	pathB := "/api/v1/projects/" + projB + "/trigger-sources/github"
+	pathSolo := "/api/v1/projects/" + projSolo + "/trigger-sources/github"
+
+	assertRedactedRoutingJSON := func(t *testing.T, raw []byte, wantIsPrimary bool, wantStatus string, forbiddenSubstrings ...string) ProjectGitHubTriggerSettingsResponse {
+		t.Helper()
+		var rawMap map[string]any
+		require.NoError(t, json.Unmarshal(raw, &rawMap))
+		readinessMap, ok := rawMap["readiness"].(map[string]any)
+		require.True(t, ok, "readiness must be present")
+		assert.NotContains(t, readinessMap, "webhooks_enabled")
+		assert.NotContains(t, readinessMap, "has_webhook_secret")
+
+		routingMap, ok := rawMap["routing"].(map[string]any)
+		require.True(t, ok, "routing must be present")
+		vPrimary, hasPrimary := routingMap["primary_project"]
+		assert.True(t, hasPrimary, "primary_project key must be present")
+		assert.Nil(t, vPrimary, "primary_project must be null")
+		vOther, hasOther := routingMap["other_projects"]
+		assert.True(t, hasOther, "other_projects key must be present")
+		assert.Nil(t, vOther, "other_projects must be null")
+		assert.Equal(t, true, routingMap["redacted"])
+
+		bodyStr := string(raw)
+		for _, sub := range forbiddenSubstrings {
+			assert.NotContains(t, bodyStr, sub, "redacted agent GET body must not leak %q", sub)
+		}
+
+		var resp ProjectGitHubTriggerSettingsResponse
+		require.NoError(t, json.Unmarshal(raw, &resp))
+		assert.Nil(t, resp.Routing.PrimaryProject)
+		assert.Nil(t, resp.Routing.OtherProjects)
+		assert.True(t, resp.Routing.Redacted)
+		assert.Equal(t, wantIsPrimary, resp.Routing.IsPrimary)
+		assert.Equal(t, wantStatus, resp.Routing.Status)
+		assert.Equal(t, "scion-triggers-bot", resp.Readiness.AppSlug)
+		assert.True(t, resp.Cap == nil || !slices.Contains(resp.Cap.Actions, permissions.ActionConfigure),
+			"_capabilities must not advertise configure for agents")
+		return resp
+	}
+
+	// T-1(a): Same-project agent JWT GET with no primary configured -> 200, redacted, multi_project_repo warning, 0 audits.
+	rec := doRequestWithToken(t, srv, tokA, http.MethodGet, pathA, nil)
+	t.Logf("same-project agent JWT GET %s -> HTTP %d", pathA, rec.Code)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	respA := assertRedactedRoutingJSON(t, rec.Body.Bytes(), false, GitHubTriggerRoutingStatusNone,
+		"bravo-sibling-b", "charlie-sibling-c", projB, projC)
+	assert.Equal(t, []string{WarningGitHubTriggersMultiProjectRepo}, respA.Warnings)
+
+	_, auditTotal, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: githubTriggerSettingsAuditMutation,
+		TargetID:     projA,
+	})
+	require.NoError(t, err)
+	assert.Zero(t, auditTotal, "agent GET must write zero mutation audit records")
+
+	// T-1(b): Uniform null even on a solo project with zero siblings (no existence inference).
+	rec = doRequestWithToken(t, srv, tokSolo, http.MethodGet, pathSolo, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	_ = assertRedactedRoutingJSON(t, rec.Body.Bytes(), false, GitHubTriggerRoutingStatusNone)
+
+	// Set projB as active primary via HTTP route.
+	rec = doRequestAsUser(t, srv, super, http.MethodPut, "/api/v1/github-app/repo-routing/Acme/Widgets", GitHubRepoRoutingPutRequest{
+		InstallationID:   instID,
+		PrimaryProjectID: projB,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// T-1(c): Foreign primary (projA agent) -> is_primary=false, status=ok, primary_project=null, other_projects=null, redacted=true.
+	rec = doRequestWithToken(t, srv, tokA, http.MethodGet, pathA, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	respA = assertRedactedRoutingJSON(t, rec.Body.Bytes(), false, GitHubTriggerRoutingStatusOK,
+		"bravo-sibling-b", "charlie-sibling-c", projB, projC)
+	assert.Empty(t, respA.Warnings)
+
+	// T-1(d): Own primary (projB agent) -> is_primary=true, status=ok, primary_project=null, other_projects=null, redacted=true.
+	rec = doRequestWithToken(t, srv, tokB, http.MethodGet, pathB, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	respB := assertRedactedRoutingJSON(t, rec.Body.Bytes(), true, GitHubTriggerRoutingStatusOK,
+		"alpha-secret-a", "charlie-sibling-c", projA, projC)
+	assert.Empty(t, respB.Warnings)
+
+	// T-2: User-kind identities (session user, project-boundary scoped UAT, and
+	// DevUser) still receive unredacted routing with redacted absent;
+	// FederatedServiceIdentity does not implement UserIdentity and is refused 403.
+	assertUnredactedUserGET := func(t *testing.T, label string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		require.Equal(t, http.StatusOK, rec.Code, "%s GET: %s", label, rec.Body.String())
+		var rawMap map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rawMap))
+		routingMap, ok := rawMap["routing"].(map[string]any)
+		require.True(t, ok)
+		assert.NotContains(t, routingMap, "redacted", "%s must not set redacted", label)
+
+		var resp ProjectGitHubTriggerSettingsResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Routing.PrimaryProject, "%s must see primary_project", label)
+		assert.Equal(t, projB, resp.Routing.PrimaryProject.ID)
+		assert.Equal(t, "bravo-sibling-b", resp.Routing.PrimaryProject.Name)
+		assert.Equal(t, []string{"bravo-sibling-b", "charlie-sibling-c"}, resp.Routing.OtherProjects)
+		assert.False(t, resp.Routing.Redacted)
+	}
+
+	assertUnredactedUserGET(t, "session user", doRawTriggerSettingsAsUser(t, srv, owner, http.MethodGet, pathA, nil))
+
+	projReadUAT, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(owner.ID), CreateTokenParams{
+		UserID: owner.ID, Name: "ght-agent-uat-" + tid("tok"), Boundary: projectBoundary(projA), Scopes: []string{"project:read"},
+	})
+	require.NoError(t, err)
+	assertUnredactedUserGET(t, "scoped UAT", doRequestWithToken(t, srv, projReadUAT, http.MethodGet, pathA, nil))
+
+	// DevUser also implements principal.UserIdentity and receives unredacted routing.
+	assertUnredactedUserGET(t, "DevUser", doRequest(t, srv, http.MethodGet, pathA, nil))
+
+	// FederatedServiceIdentity does NOT implement principal.UserIdentity (lacks
+	// DisplayName/Role); it is treated fail-closed as a non-user identity (403 on
+	// GET from Authz and 403 on PUT before st.GetProject).
+	fedSvcIdent := NewFederatedServiceIdentity("https://issuer.example", tid("ght-fed-svc"), "sa@issuer.example", nil)
+	_, fedSvcIsUser := Identity(fedSvcIdent).(UserIdentity)
+	assert.False(t, fedSvcIsUser, "FederatedServiceIdentity does not implement UserIdentity")
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		fedReq := httptest.NewRequest(method, pathA, nil)
+		fedCtx := contextWithCredentialContext(
+			contextWithIdentity(fedReq.Context(), fedSvcIdent),
+			CredentialContext{Kind: CredentialKindFederation},
+		)
+		fedRec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(fedRec, fedReq.WithContext(fedCtx))
+		assert.Equal(t, http.StatusForbidden, fedRec.Code, "FederatedServiceIdentity %s must be 403: %s", method, fedRec.Body.String())
+	}
+
+	// T-4(1): Same-project AgentRoleFull JWT PUT with valid body -> 403, annotations unchanged, 0 audit rows.
+	rec = doRequestWithToken(t, srv, tokA, http.MethodPut, pathA, ProjectGitHubTriggerSettingsUpdateRequest{
+		UnmatchedCommandReply: true,
+		UnmatchedCommandText:  "Agent mutation attempt",
+	})
+	t.Logf("same-project agent JWT PUT %s -> HTTP %d", pathA, rec.Code)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "agent JWT must fail PUT: %s", rec.Body.String())
+
+	storedA, err := s.GetProject(ctx, projA)
+	require.NoError(t, err)
+	assert.Empty(t, storedA.Annotations, "agent PUT must not mutate project annotations")
+	_, auditTotal, err = s.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: githubTriggerSettingsAuditMutation,
+		TargetID:     projA,
+	})
+	require.NoError(t, err)
+	assert.Zero(t, auditTotal, "refused agent PUT must write zero mutation audit records")
+
+	// T-4(2): Same-project agent JWT PUT with malformed JSON -> 403 (deny precedes body parsing, not 400).
+	badReq := httptest.NewRequest(http.MethodPut, pathA, strings.NewReader(`{bad-json`))
+	badReq.Header.Set("Authorization", "Bearer "+tokA)
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(badRec, badReq)
+	assert.Equal(t, http.StatusForbidden, badRec.Code, "agent PUT with malformed JSON must return 403 before body parsing: %s", badRec.Body.String())
+
+	// T-4(3): Same-project agent JWT PUT on non-existent project ID -> uniform 403 (not 404).
+	missingPath := "/api/v1/projects/" + tid("ght-agent-missing") + "/trigger-sources/github"
+	rec = doRequestWithToken(t, srv, tokA, http.MethodPut, missingPath, ProjectGitHubTriggerSettingsUpdateRequest{
+		UnmatchedCommandReply: true,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "agent PUT on missing project must return uniform 403: %s", rec.Body.String())
+
+	// T-4(4): Delegated-agent credential (scion_adt_...) GET and PUT through full HTTP mux -> 403.
+	curReg := srv.experimentRegistry()
+	var expList []experiments.Experiment
+	for _, e := range curReg.All() {
+		if e.Name == experiments.AgentDelegation {
+			e.Default = true
+		}
+		expList = append(expList, e)
+	}
+	nextReg, err := experiments.NewRegistry(expList, curReg.Retired())
+	require.NoError(t, err)
+	srv.setExperimentRegistry(nextReg)
+	require.True(t, srv.experimentEnabled(experiments.AgentDelegation))
+
+	tokAClaims, err := srv.agentTokenService.ValidateAgentToken(tokA)
+	require.NoError(t, err)
+	tokACred, err := s.GetAgentCredentialByJTIHash(ctx, hashJTI(tokAClaims.ID))
+	require.NoError(t, err)
+	grant := &store.AgentDelegationGrant{
+		AgentID: agentA, AgentProjectID: projA, IssuerUserID: owner.ID,
+		BoundaryKind: "project", BoundaryProjectID: projA, CeilingVersion: 1,
+		CeilingPermissionIDs: []string{"project.read", "github_trigger.configure"},
+		Name:                 "ght-adt-grant", MaxCredentialTTLSeconds: agentDelegationCredentialDefaultTTL,
+		ExpiresAt: time.Now().Add(time.Hour), IssuanceAuditID: tid("ght-adt-audit"),
+	}
+	require.NoError(t, s.CreateAgentDelegationGrant(ctx, grant))
+	adtToken, adtHash, err := newDelegatedCredentialToken()
+	require.NoError(t, err)
+	require.NoError(t, s.CreateAgentDelegatedCredential(ctx, &store.AgentDelegatedCredential{
+		GrantID: grant.ID, AgentID: agentA, KeyHash: adtHash, Prefix: delegatedCredentialPrefix,
+		Audience: srv.agentDelegationAudience(), CeilingPermissionIDs: []string{"project.read", "github_trigger.configure"},
+		ExchangeAgentCredentialID: tokACred.ID, ExpiresAt: time.Now().Add(30 * time.Minute),
+	}))
+	rec = doRequestWithToken(t, srv, adtToken, http.MethodGet, pathA, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "delegated-agent GET must be 403: %s", rec.Body.String())
+	rec = doRequestWithToken(t, srv, adtToken, http.MethodPut, pathA, ProjectGitHubTriggerSettingsUpdateRequest{
+		UnmatchedCommandReply: true,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "delegated-agent PUT must be 403: %s", rec.Body.String())
+
+	// T-5(1): Cross-project agent JWT GET -> 403.
+	rec = doRequestWithToken(t, srv, tokB, http.MethodGet, pathA, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "cross-project agent JWT must fail GET: %s", rec.Body.String())
+
+	// T-5(1b): Agent JWT GET on a non-existent project UUID -> uniform 403 (not 404).
+	rec = doRequestWithToken(t, srv, tokA, http.MethodGet, missingPath, nil)
+	t.Logf("agent JWT GET non-existent project %s -> HTTP %d", missingPath, rec.Code)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "agent JWT GET on non-existent project must return 403 not 404: %s", rec.Body.String())
+
+	// T-5(2): Same-project agent JWT without ScopeProjectRead -> 403.
+	rec = doRequestWithToken(t, srv, tokANoRead, http.MethodGet, pathA, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "agent JWT without ScopeProjectRead must fail GET: %s", rec.Body.String())
+
+	// T-5(3): Unbound / empty-ProjectID agent identity with ScopeProjectRead -> 403.
+	unboundClaims := &AgentTokenClaims{
+		ProjectID: "",
+		Scopes:    []AgentTokenScope{ScopeProjectRead},
+	}
+	unboundClaims.Subject = agentA
+	unboundIdent := &agentIdentityWrapper{AgentTokenClaims: unboundClaims}
+	unboundReq := httptest.NewRequest(http.MethodGet, pathA, nil)
+	unboundRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(unboundRec, unboundReq.WithContext(contextWithIdentity(unboundReq.Context(), unboundIdent)))
+	assert.Equal(t, http.StatusForbidden, unboundRec.Code, "unbound empty-ProjectID agent identity must fail GET: %s", unboundRec.Body.String())
+
+	// T-5(4): Visitor identity GET -> 403.
+	visitorIdent := NewVisitorIdentity(tid("ght-visitor"), "https://visitor.example", "visitor-sub", "visitor@example.com", "Visitor")
+	visReq := httptest.NewRequest(http.MethodGet, pathA, nil)
+	visCtx := contextWithCredentialContext(
+		contextWithIdentity(visReq.Context(), visitorIdent),
+		CredentialContext{Kind: CredentialKindFederation},
+	)
+	visRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(visRec, visReq.WithContext(visCtx))
+	assert.Equal(t, http.StatusForbidden, visRec.Code, "visitor identity must fail GET: %s", visRec.Body.String())
+
+	// T-6(1): GET /api/v1/github-app stays admin-gated (403 for AgentRoleFull).
+	rec = doRequestWithToken(t, srv, tokA, http.MethodGet, "/api/v1/github-app", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "agent JWT must fail admin GET /api/v1/github-app: %s", rec.Body.String())
 }

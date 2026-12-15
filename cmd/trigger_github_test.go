@@ -42,9 +42,14 @@ func TestTriggerGitHubCLIModesAndWindowsGate(t *testing.T) {
 		"trigger.github.primary.unset",
 	}
 
+	agentAllowedPaths := map[string]bool{
+		"trigger.github":        true,
+		"trigger.github.status": true,
+	}
+
 	for _, path := range allPaths {
 		assert.True(t, windowsAllowed[path], "windowsAllowed[%q]", path)
-		assert.False(t, agentAllowed[path], "agentAllowed[%q] must be false (human-mode only)", path)
+		assert.Equal(t, agentAllowedPaths[path], agentAllowed[path], "agentAllowed[%q]", path)
 		assert.NotNil(t, resolveCommandPath(rootCmd, path), "rootCmd must contain %q", path)
 	}
 
@@ -60,19 +65,29 @@ func TestTriggerGitHubCLIModesAndWindowsGate(t *testing.T) {
 		assert.Contains(t, humanRemaining, path, "human mode must include %s", path)
 	}
 
-	// Agent mode strips all trigger.github.* subcommands (design rev 1.11 §9.5).
+	// Agent mode retains trigger.github and trigger.github.status (ptone/scion#11898),
+	// while stripping settings and primary (list/set/unset).
 	agentRoot := &cobra.Command{Use: "scion"}
 	agentRoot.AddCommand(cloneCommandShape(realTrigger))
 	applyModeRestrictions(agentRoot, ModeAgent)
 	agentRemaining := collectCommandNames(agentRoot)
 	for _, path := range allPaths {
-		assert.NotContains(t, agentRemaining, path, "agent mode must exclude %s", path)
-		assert.Nil(t, resolveCommandPath(agentRoot, path), "agent mode tree must not resolve %s", path)
+		if agentAllowedPaths[path] {
+			assert.Contains(t, agentRemaining, path, "agent mode must include %s", path)
+			assert.NotNil(t, resolveCommandPath(agentRoot, path), "agent mode tree must resolve %s", path)
+		} else {
+			assert.NotContains(t, agentRemaining, path, "agent mode must exclude %s", path)
+			assert.Nil(t, resolveCommandPath(agentRoot, path), "agent mode tree must not resolve %s", path)
+		}
 	}
 	found, rem, err := agentRoot.Find([]string{"trigger", "github", "status"})
 	require.NoError(t, err)
-	assert.Equal(t, "trigger", found.Name(), "trigger github status must not match a subcommand in agent mode")
-	assert.Equal(t, []string{"github", "status"}, rem)
+	assert.Equal(t, "status", found.Name(), "trigger github status must resolve in agent mode")
+	assert.Empty(t, rem)
+	found, rem, err = agentRoot.Find([]string{"trigger", "github", "settings"})
+	require.NoError(t, err)
+	assert.Equal(t, "github", found.Name(), "trigger github settings must not match a subcommand in agent mode")
+	assert.Equal(t, []string{"settings"}, rem)
 
 	// Windows platform gate allows all GitHub trigger subcommands.
 	winTree, ran := gateTestTree(t)
@@ -288,6 +303,69 @@ func TestTriggerGitHubStatus_NonAdminAdminAndSanitisation(t *testing.T) {
 		assert.Contains(t, out, "Webhook Secret:      configured")
 		assert.Contains(t, out, "Primary Project:     alpha (proj-gh-1) (this project)")
 		assert.Contains(t, out, "Other Projects:      beta")
+	})
+
+	t.Run("agent caller handles 403 on admin config and prints redacted routing notice", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+projectID+"/trigger-sources/github":
+				_ = json.NewEncoder(w).Encode(hubclient.ProjectGitHubTriggerSettings{
+					Readiness: hubclient.GitHubTriggersProjectReadiness{
+						Ready:   true,
+						AppSlug: "scion-app",
+					},
+					Routing: hubclient.ProjectGitHubTriggerRoutingView{
+						PrimaryProject: nil,
+						IsPrimary:      true,
+						OtherProjects:  nil,
+						Status:         "ok",
+						Redacted:       true,
+					},
+					Warnings: []string{},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+projectID:
+				_ = json.NewEncoder(w).Encode(hubclient.Project{
+					ID:                   projectID,
+					Name:                 "alpha",
+					GitRemote:            "https://github.com/acme/widgets.git",
+					GitHubInstallationID: &instID,
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/github-app":
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]any{"code": "forbidden", "message": "hub admin required"},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		withStubTriggerGitHubContexts(t, srv.URL, projectID, hubsync.CredentialKindAgentToken)
+		outputJSONFlag = false
+		outputFormat = ""
+
+		out := captureStdout(t, func() {
+			require.NoError(t, runTriggerGitHubStatus(triggerGitHubStatusCmd, nil))
+		})
+		assert.Contains(t, out, "Status:              ready")
+		assert.Contains(t, out, "Is Primary:          true")
+		assert.Contains(t, out, "routing details hidden for agents")
+		assert.NotContains(t, out, "App ID:")
+
+		outputJSONFlag = true
+		jsonOut := captureStdout(t, func() {
+			require.NoError(t, runTriggerGitHubStatus(triggerGitHubStatusCmd, nil))
+		})
+		var decoded triggerGitHubStatusOutput
+		require.NoError(t, json.Unmarshal([]byte(jsonOut), &decoded))
+		assert.Nil(t, decoded.App)
+		assert.True(t, decoded.Routing.Redacted)
+		assert.True(t, decoded.Routing.IsPrimary)
+		assert.Nil(t, decoded.Routing.PrimaryProject)
+		assert.Nil(t, decoded.Routing.OtherProjects)
+		assert.Equal(t, "ok", decoded.Routing.Status)
 	})
 
 	t.Run("transient 5xx on admin GET /api/v1/github-app degrades cleanly", func(t *testing.T) {

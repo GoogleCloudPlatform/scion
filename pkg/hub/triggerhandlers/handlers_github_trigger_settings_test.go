@@ -19,12 +19,18 @@ package triggerhandlers
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtest"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -137,24 +143,177 @@ func TestProjectGitHubTriggerSettings_GatingAndAuthz(t *testing.T) {
 	rr = doTriggerReq(t, deps, svc, outsiderAuth, http.MethodPut, path, validPut)
 	assert.Equal(t, http.StatusForbidden, rr.Code)
 
-	// 5. Agent credentials are refused on both GET and PUT.
+	// 5. Same-project agent with ScopeProjectRead gets redacted 200 on GET;
+	// PUT (including malformed JSON and missing project) is refused 403 before
+	// store lookup or body parsing.
+	agentID := hubtestutil.TID("ght-agent")
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "ght-agent",
+		Name:      "ght-agent",
+		ProjectID: projID,
+		Phase:     "running",
+		OwnerID:   owner.ID,
+		CreatedBy: owner.ID,
+		Ancestry:  []string{owner.ID},
+	}))
 	agentAuth := &fakeAgentIdentity{
-		id:        hubtestutil.TID("ght-agent"),
+		id:        agentID,
 		projectID: projID,
 		scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
 		ancestry:  []string{owner.ID},
 	}
 	rr = doTriggerReq(t, deps, svc, agentAuth, http.MethodGet, path, nil)
-	assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var agentResp ProjectGitHubTriggerSettingsResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &agentResp))
+	assert.Nil(t, agentResp.Routing.PrimaryProject)
+	assert.Nil(t, agentResp.Routing.OtherProjects)
+	assert.True(t, agentResp.Routing.Redacted)
+
 	rr = doTriggerReq(t, deps, svc, agentAuth, http.MethodPut, path, validPut)
 	assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	rr = doTriggerRawReq(t, deps, svc, agentAuth, http.MethodPut, path, []byte(`{bad-json`))
+	assert.Equal(t, http.StatusForbidden, rr.Code, "agent PUT with malformed JSON must return 403 before body parsing: %s", rr.Body.String())
 
-	// 6. Non-existent project returns 404 to a caller with system-wide read/configure.
+	// 5b. Delegated-agent identity is refused 403 on PUT (including malformed JSON
+	// and direct HandlePutProjectGitHubTriggerSettings call) and fails closed
+	// (403 from Authorize) on GET; if a direct handler GET response is built,
+	// shouldRedactGitHubTriggerRouting marks it redacted.
+	delegatedAuth := authz.NewDelegatedAgentIdentity(
+		&store.AgentDelegatedCredential{
+			ID:                        hubtestutil.TID("ght-adt-cred"),
+			ExchangeAgentCredentialID: hubtestutil.TID("ght-adt-exch"),
+			CeilingPermissionIDs:      []string{"project.read", "github_trigger.configure"},
+		},
+		&store.AgentDelegationGrant{
+			ID:                hubtestutil.TID("ght-adt-grant"),
+			AgentID:           agentAuth.id,
+			AgentProjectID:    projID,
+			IssuerUserID:      owner.ID,
+			BoundaryKind:      string(principal.BoundaryKindProject),
+			BoundaryProjectID: projID,
+		},
+	)
+	rr = doTriggerReq(t, deps, svc, delegatedAuth, http.MethodPut, path, validPut)
+	assert.Equal(t, http.StatusForbidden, rr.Code, "delegated-agent PUT must be 403: %s", rr.Body.String())
+	rr = doTriggerRawReq(t, deps, svc, delegatedAuth, http.MethodPut, path, []byte(`{bad-json`))
+	assert.Equal(t, http.StatusForbidden, rr.Code, "delegated-agent PUT with malformed JSON must be 403 before body parsing: %s", rr.Body.String())
+	rr = doTriggerReq(t, deps, svc, delegatedAuth, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusForbidden, rr.Code, "delegated-agent GET must fail closed: %s", rr.Body.String())
+
+	// Direct HandlePutProjectGitHubTriggerSettings call with delegated-agent identity
+	// using an allow-all Authorize fake so only the inner non-user deny can produce
+	// the 403 before ReadJSON.
+	storedProj, err := s.GetProject(ctx, projID)
+	require.NoError(t, err)
+	allowDeps := &allowAllAuthorizeDeps{fakeDeps: deps}
+	allowSvc := New(allowDeps)
+	directReq := deps.env.Request(http.MethodPut, path, nil, delegatedAuth)
+	directReq.Body = io.NopCloser(strings.NewReader(`{bad-json`))
+	directRR := httptest.NewRecorder()
+	allowSvc.HandlePutProjectGitHubTriggerSettings(directRR, directReq, storedProj)
+	assert.Equal(t, http.StatusForbidden, directRR.Code, "direct HandlePutProjectGitHubTriggerSettings must deny delegated-agent 403 before ReadJSON")
+	assert.Zero(t, allowDeps.authorizeCalls.Load(), "inner non-user PUT deny must short-circuit before Authorize")
+
+	// 6. Non-existent project returns 404 to a caller with system-wide read/configure,
+	// while agent PUT on a non-existent project still returns uniform 403.
 	missingPath := "/api/v1/projects/" + hubtestutil.TID("missing-proj") + "/trigger-sources/github"
+	rr = doTriggerReq(t, deps, svc, agentAuth, http.MethodPut, missingPath, validPut)
+	assert.Equal(t, http.StatusForbidden, rr.Code, "agent PUT on missing project must return uniform 403")
 	rr = doTriggerReq(t, deps, svc, superAuth, http.MethodGet, missingPath, nil)
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 	rr = doTriggerReq(t, deps, svc, superAuth, http.MethodPut, missingPath, validPut)
 	assert.Equal(t, http.StatusNotFound, rr.Code)
+}
+
+func TestProjectGitHubTriggerSettings_AgentGetPreLookupGuards(t *testing.T) {
+	var getProjectCalls atomic.Int64
+	deps := newTestDeps(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+		h.OnGetProject = func(ctx context.Context, id string) (*store.Project, error) {
+			getProjectCalls.Add(1)
+			return h.Store.GetProject(ctx, id)
+		}
+	}))
+	svc := New(deps)
+	s := deps.Store()
+	deps.setGitHubTriggersExperiment(true)
+	ctx := context.Background()
+
+	owner, _ := createUserForTriggerTest(t, s, "ght-prelookup-owner", store.UserRoleMember)
+	projA := hubtestutil.TID("ght-prelookup-proj-a")
+	projB := hubtestutil.TID("ght-prelookup-proj-b")
+	for _, p := range []*store.Project{
+		{ID: projA, Name: "prelookup-a", Slug: "prelookup-a", Created: time.Now().UTC(), Updated: time.Now().UTC()},
+		{ID: projB, Name: "prelookup-b", Slug: "prelookup-b", Created: time.Now().UTC(), Updated: time.Now().UTC()},
+	} {
+		require.NoError(t, s.CreateProject(ctx, p))
+		bindProjectRoleForTriggerTest(t, s, p.ID, owner.ID, store.ProjectRoleOwner)
+	}
+
+	agentID := hubtestutil.TID("ght-prelookup-agent-a")
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "ght-prelookup-agent-a",
+		Name:      "ght-prelookup-agent-a",
+		ProjectID: projA,
+		Phase:     "running",
+		OwnerID:   owner.ID,
+		CreatedBy: owner.ID,
+		Ancestry:  []string{owner.ID},
+	}))
+
+	agentWithRead := &fakeAgentIdentity{
+		id:        agentID,
+		projectID: projA,
+		scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
+		ancestry:  []string{owner.ID},
+	}
+	agentNoRead := &fakeAgentIdentity{
+		id:        agentID,
+		projectID: projA,
+		scopes:    []principal.AgentTokenScope{principal.ScopeAgentStatusUpdate},
+		ancestry:  []string{owner.ID},
+	}
+
+	pathA := "/api/v1/projects/" + projA + "/trigger-sources/github"
+	pathB := "/api/v1/projects/" + projB + "/trigger-sources/github"
+	missingPath := "/api/v1/projects/" + hubtestutil.TID("ght-prelookup-missing") + "/trigger-sources/github"
+
+	t.Run("non-existent project UUID returns 403 before GetProject", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		rr := doTriggerReq(t, deps, svc, agentWithRead, http.MethodGet, missingPath, nil)
+		assert.Equal(t, http.StatusForbidden, rr.Code, "expected 403 not 404: %s", rr.Body.String())
+		assert.Zero(t, getProjectCalls.Load(), "GetProject must not be called for foreign/missing UUID")
+	})
+
+	t.Run("existing foreign project returns 403 before GetProject", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		rr := doTriggerReq(t, deps, svc, agentWithRead, http.MethodGet, pathB, nil)
+		assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		assert.Zero(t, getProjectCalls.Load(), "GetProject must not be called for foreign project")
+	})
+
+	t.Run("missing ScopeProjectRead on own project returns 403 before GetProject", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		rr := doTriggerReq(t, deps, svc, agentNoRead, http.MethodGet, pathA, nil)
+		assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		assert.Zero(t, getProjectCalls.Load(), "GetProject must not be called when ScopeProjectRead is missing")
+	})
+
+	t.Run("missing ScopeProjectRead on non-existent project returns 403 before GetProject", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		rr := doTriggerReq(t, deps, svc, agentNoRead, http.MethodGet, missingPath, nil)
+		assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		assert.Zero(t, getProjectCalls.Load(), "GetProject must not be called when ScopeProjectRead is missing")
+	})
+
+	t.Run("positive control same-project agent with ScopeProjectRead returns 200 and calls GetProject", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		rr := doTriggerReq(t, deps, svc, agentWithRead, http.MethodGet, pathA, nil)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.GreaterOrEqual(t, getProjectCalls.Load(), int64(1), "GetProject counter hook must observe same-project read")
+	})
 }
 
 func TestProjectGitHubTriggerSettings_RoundTripValidationAndAudit(t *testing.T) {
@@ -269,4 +428,17 @@ func TestProjectGitHubTriggerSettings_RoundTripValidationAndAudit(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, 2, total)
 	require.Len(t, audits, 2)
+}
+
+// allowAllAuthorizeDeps wraps fakeDeps with an Authorize implementation that
+// always allows, so direct-call unit tests can pin inner handler guards
+// independently of AuthzService decisions.
+type allowAllAuthorizeDeps struct {
+	*fakeDeps
+	authorizeCalls atomic.Int64
+}
+
+func (d *allowAllAuthorizeDeps) Authorize(_ http.ResponseWriter, _ *http.Request, _ authzkernel.Resource, _ authzkernel.Action) bool {
+	d.authorizeCalls.Add(1)
+	return true
 }
