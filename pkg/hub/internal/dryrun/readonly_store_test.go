@@ -163,6 +163,20 @@ func TestReadOnlyStore_WriteMethodsFailClosed(t *testing.T) {
 		"GetSCIMToken",
 		"GetSCIMTokenByHash",
 		"ListSCIMTokens",
+		// De-listed uncalled credential/invite/pending-secret/registry reads (#11931).
+		"GetAgentCredentialByID",
+		"GetAgentCredentialByJTIHash",
+		"GetAgentDelegatedCredential",
+		"GetAgentDelegatedCredentialByKeyHash",
+		"GetInviteCode",
+		"GetInviteCodeByHash",
+		"GetPendingSecret",
+		"GetSkillRegistry",
+		"GetSkillRegistryByName",
+		"GetUserAccessTokenByHash",
+		"ListActiveAgentDelegatedCredentials",
+		"ListSkillRegistries",
+		"ListUserAccessTokens",
 	} {
 		if allowedReadMethods[forbidden] {
 			t.Fatalf("%s must not be allow-listed in ReadOnlyStore", forbidden)

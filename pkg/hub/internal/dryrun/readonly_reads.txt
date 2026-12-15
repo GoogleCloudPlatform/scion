@@ -59,11 +59,7 @@ GetActiveReservation
 GetActiveTriggerSubjectClaim
 GetAgent
 GetAgentBySlug
-GetAgentCredentialByID
-GetAgentCredentialByJTIHash
 GetAgentDecisionVersions
-GetAgentDelegatedCredential
-GetAgentDelegatedCredentialByKeyHash
 GetAgentDelegationGrant
 GetAgentReincarnation
 GetAgentRunState
@@ -127,8 +123,6 @@ GetHarnessConfigBySlug
 GetHubPreStartHook
 GetHubSetting
 GetInstallationForRepository
-GetInviteCode
-GetInviteCodeByHash
 GetInviteStats
 GetJiraProjectBinding
 GetJiraProjectLink
@@ -159,7 +153,6 @@ GetNotificationsByAgent
 GetOpenUsageGroupChargingEpisode
 GetParentGroups
 GetPendingAgentReincarnation
-GetPendingSecret
 GetPinnedHash
 GetPricingAlias
 GetPricingConfigRevision
@@ -202,8 +195,6 @@ GetSecretRequestsByIDs
 GetSecretRequestsByMessageID
 GetSkill
 GetSkillBySlug
-GetSkillRegistry
-GetSkillRegistryByName
 GetSkillVersion
 GetSkillVersionByNumber
 GetSubscriptionTemplate
@@ -237,7 +228,6 @@ GetUsageRetentionState
 GetUsageScopeCoverage
 GetUser
 GetUserAccessToken
-GetUserAccessTokenByHash
 GetUserByEmail
 GetUserBySCIMExternalID
 GetUserDeletion
@@ -268,7 +258,6 @@ IsUserInvitedOrActive
 ListAbandonedIdleSuspendClaims
 ListAccessConstraints
 ListAccessConstraintsFiltered
-ListActiveAgentDelegatedCredentials
 ListActiveAgentHolds
 ListActiveAgentHoldsByProject
 ListActiveProjectVisitorRules
@@ -399,7 +388,6 @@ ListScheduledExecRunsByFire
 ListSchedules
 ListSecrets
 ListSkillInjections
-ListSkillRegistries
 ListSkillVersions
 ListSkills
 ListSoftDeletedAgentsBefore
@@ -423,7 +411,6 @@ ListUsageBudgetStatesForScope
 ListUsageEventsForExport
 ListUsageGroupSeedEpisodesOverlapping
 ListUsageRollupsDailyByAgent
-ListUserAccessTokens
 ListUserDeletionAgents
 ListUserDeletionAgentsForAgent
 ListUserDeletionsByState
