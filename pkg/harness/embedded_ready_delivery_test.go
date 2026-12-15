@@ -83,6 +83,7 @@ func TestEmbeddedHarnessConfigs_ValuesMatchLegacyTable(t *testing.T) {
 		"claude":     true,
 		"gemini-cli": true,
 		"grok-build": true,
+		"pi":         true,
 	}
 	wantHook := api.ReadySpec{Strategy: "hook", Settle: 1500 * time.Millisecond, Timeout: 90 * time.Second}
 	wantDelay := api.ReadySpec{Strategy: "delay", Settle: 8 * time.Second}

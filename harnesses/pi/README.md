@@ -199,9 +199,10 @@ SCIONTOOL_BIN=/path/to/sciontool node --test scion-bridge.test.mjs
   session-start source. Scion classifies `reload` as an in-place restart,
   like `clear` and `compact`: it has no readiness effect and keeps the
   current status (it releases only a notification-set wait). `new`,
-  `resume` and `fork` are new sessions: no readiness effect under
-  `ready: delay`, but a completed or waiting status (including an agent-set
-  `ask_user`/`blocked`/`idle`) is replaced by working until the next run settles.
+  `resume` and `fork` are new sessions: they qualify as readiness events (the
+  current run's marker is already written once startup settles) and replace a
+  completed or waiting status (including an agent-set
+  `ask_user`/`blocked`/`idle`) with working until the next run settles.
 - **Synchronous bridge calls:** the bridge runs `sciontool` with
   `execFileSync`, so pi's event loop (and its TUI) waits for each call: up to
   5 s per hook event (session start, human/RPC input, each tool start and
@@ -215,6 +216,7 @@ SCIONTOOL_BIN=/path/to/sciontool node --test scion-bridge.test.mjs
   provider.
 - **Not verified against a live pi:** terminal paste/Enter delivery, Escape
   interrupt, `agent_settled` fidelity, OAuth refresh.
-  `ready` uses the repo-default `delay 8s` and `extra_submits: 2`; hook-based
-  readiness and fewer extra Enters (pi steers on Enter while busy) are
-  follow-ups once tested against a live pi.
+  `ready` uses `hook` (`settle: 1.5s`, `timeout: 90s`, driven by the bridge's
+  `session_start` event) and `delivery` uses `extra_submits: 2`; live
+  verification of hook readiness and lowering `extra_submits` (pi steers on
+  Enter while busy) remain to be checked against a live pi.
