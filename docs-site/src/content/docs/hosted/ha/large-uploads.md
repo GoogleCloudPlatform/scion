@@ -17,7 +17,7 @@ This feature is gated by the `hub.large_uploads` experiment (off by default) and
 
 2. **Chat attachments additionally require artifact storage with `Composer` support.**
    - Enable `hub.attachment_artifacts` (and ensure artifact storage is configured). While `hub.attachment_artifacts` is off or unready, starting a large chat upload returns `409` (`artifact_attachments_required`).
-   - The Hub's configured blob store must implement `storage.Composer` — **GCS** (`gcs`) or **local storage** (`local`). A backend without compose support returns `501` (`large_uploads_unsupported_storage`).
+   - The Hub's configured blob store must implement `storage.Composer` — **GCS** (`gcs`), **S3** (`s3`), or **local storage** (`local`). A backend without compose support returns `501` (`large_uploads_unsupported_storage`).
    - Workspace and shared-directory uploads stage directly on the target filesystem (NFS or local disk) and do not require a blob store. Remote-broker-only linked projects continue to return `409`.
 
 While `hub.large_uploads` is off, all `.../uploads` routes answer `404` (`experiment_disabled`) and the Web UI keeps its existing single-request multipart upload path. Turning `hub.large_uploads` off mid-flight fails in-flight sessions on their next request with `404` (`experiment_disabled`), while already completed files remain intact and the sweeper cleans up abandoned staging.
@@ -80,6 +80,7 @@ Every non-final chunk (`offset + contentLength < declaredSize`) must be at least
   - `condition.matches_prefix = ["uploads-staging/"]`
 
   The 8-day age strictly exceeds the 7-day maximum `server.hub.uploads.session_max_lifetime` (with headroom for GCS lifecycle evaluation lag) so early parts of a live, long-running upload session are never deleted before finalize; the Hub's `upload-session-sweep` job remains the primary cleanup for normal expirations and aborts. If you manage your GCS artifacts bucket outside the Scion Terraform modules, add an equivalent lifecycle rule so orphaned staging objects are reclaimed even if a Hub is offline. No bucket CORS configuration and no Cloud Run memory or GKE ephemeral-storage bump are needed.
+- **S3 bucket lifecycle rule (backstop):** on S3-compatible buckets (`server.storage.provider: s3`), configure a bucket lifecycle rule to abort incomplete multipart uploads (for example after 7 days) and expire objects under `uploads-staging/` after **8 days**, and keep `server.hub.uploads.chunk_bytes` at `>= 5 MiB` (default `8 MiB`) so non-final chunks compose server-side via zero-copy `UploadPartCopy` (see [S3-Compatible Object Storage](/scion/hosted/ha/object-storage-s3/#operational-notes)).
 
 ## Mixed-version rollout note
 

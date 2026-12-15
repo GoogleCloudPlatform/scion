@@ -56,8 +56,8 @@ func TestS3Storage_OptionalInterfacesNotImplemented(t *testing.T) {
 	if _, ok := stor.(storage.GenerationDeleter); ok {
 		t.Fatal("S3Storage must NOT implement storage.GenerationDeleter")
 	}
-	if _, ok := stor.(storage.Composer); ok {
-		t.Fatal("S3Storage must NOT implement storage.Composer")
+	if _, ok := stor.(storage.Composer); !ok {
+		t.Fatal("S3Storage must implement storage.Composer")
 	}
 }
 
@@ -928,5 +928,70 @@ func TestS3Storage_LiveSmoke(t *testing.T) {
 	_ = rc.Close()
 	if string(got) != "live-ok" {
 		t.Fatalf("live Download got %q, want live-ok", string(got))
+	}
+
+	prefix := fmt.Sprintf("scion-smoke-test/compose-%d", time.Now().UnixNano())
+	defer func() { _ = stor.DeletePrefix(ctx, prefix+"/") }()
+
+	// 1. Single-source Compose (CopyObject with MetadataDirective: REPLACE).
+	singleSrc := prefix + "/single-src"
+	singleDst := prefix + "/single-dst"
+	if _, err := stor.Upload(ctx, singleSrc, strings.NewReader("single-part-body"), storage.UploadOptions{
+		ContentType: "application/octet-stream",
+	}); err != nil {
+		t.Fatalf("live Upload singleSrc failed: %v", err)
+	}
+	singleObj, err := stor.Compose(ctx, singleDst, []string{singleSrc}, storage.UploadOptions{
+		ContentType: "text/plain",
+		Metadata:    map[string]string{"origin": "live-smoke"},
+	})
+	if err != nil {
+		t.Fatalf("live Compose single-source failed: %v", err)
+	}
+	if singleObj.Size != int64(len("single-part-body")) || singleObj.ContentType != "text/plain" {
+		t.Fatalf("live Compose single-source obj = %+v", singleObj)
+	}
+
+	// 2. Multi-source < 5 MiB Compose (PutObject fallback).
+	smallA := prefix + "/small-a"
+	smallB := prefix + "/small-b"
+	smallDst := prefix + "/small-dst"
+	if _, err := stor.Upload(ctx, smallA, strings.NewReader("hello-"), storage.UploadOptions{}); err != nil {
+		t.Fatalf("live Upload smallA failed: %v", err)
+	}
+	if _, err := stor.Upload(ctx, smallB, strings.NewReader("world"), storage.UploadOptions{}); err != nil {
+		t.Fatalf("live Upload smallB failed: %v", err)
+	}
+	smallObj, err := stor.Compose(ctx, smallDst, []string{smallA, smallB}, storage.UploadOptions{
+		ContentType: "text/plain",
+	})
+	if err != nil {
+		t.Fatalf("live Compose <5MiB failed: %v", err)
+	}
+	if smallObj.Size != int64(len("hello-world")) {
+		t.Fatalf("live Compose <5MiB size = %d, want %d", smallObj.Size, len("hello-world"))
+	}
+
+	// 3. Multi-source >= 5 MiB Compose (multipart UploadPartCopy with small tail).
+	mpA := prefix + "/mp-a"
+	mpB := prefix + "/mp-b"
+	mpDst := prefix + "/mp-dst"
+	partA := bytes.Repeat([]byte("A"), int(s3MinMultipartPartSize))
+	partB := []byte("tail-bytes")
+	if _, err := stor.Upload(ctx, mpA, bytes.NewReader(partA), storage.UploadOptions{}); err != nil {
+		t.Fatalf("live Upload mpA failed: %v", err)
+	}
+	if _, err := stor.Upload(ctx, mpB, bytes.NewReader(partB), storage.UploadOptions{}); err != nil {
+		t.Fatalf("live Upload mpB failed: %v", err)
+	}
+	mpObj, err := stor.Compose(ctx, mpDst, []string{mpA, mpB}, storage.UploadOptions{
+		ContentType: "application/octet-stream",
+	})
+	if err != nil {
+		t.Fatalf("live Compose >=5MiB failed: %v", err)
+	}
+	wantMPSize := int64(len(partA) + len(partB))
+	if mpObj.Size != wantMPSize {
+		t.Fatalf("live Compose >=5MiB size = %d, want %d", mpObj.Size, wantMPSize)
 	}
 }

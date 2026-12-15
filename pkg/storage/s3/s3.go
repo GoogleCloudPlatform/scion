@@ -54,9 +54,9 @@ var (
 	uploadSpoolTempDir      = ""
 )
 
-// S3Storage implements storage.Storage using an S3-compatible object store.
-// It intentionally does NOT implement storage.GenerationDeleter or
-// storage.Composer.
+// S3Storage implements storage.Storage and storage.Composer using an
+// S3-compatible object store. It intentionally does NOT implement
+// storage.GenerationDeleter.
 type S3Storage struct {
 	client        *s3.Client
 	presignClient *s3.PresignClient
