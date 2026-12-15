@@ -358,16 +358,12 @@ func parseCloneURLTarget(raw string) (cloneURLTarget, bool) {
 	}
 
 	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" || u.Opaque != "" {
-			return cloneURLTarget{}, false
-		}
-		// Require lowercase scheme as written (git treats schemes case-sensitively).
-		if !strings.HasPrefix(raw, u.Scheme+"://") {
+		scheme, rest, hasScheme := strings.Cut(raw, "://")
+		if !hasScheme {
 			return cloneURLTarget{}, false
 		}
 		var defaultPort int
-		switch u.Scheme {
+		switch scheme {
 		case "https":
 			defaultPort = 443
 		case "ssh":
@@ -377,40 +373,21 @@ func parseCloneURLTarget(raw string) (cloneURLTarget, bool) {
 		default:
 			return cloneURLTarget{}, false
 		}
-		if u.User != nil {
-			if strings.HasPrefix(u.User.Username(), "-") || strings.Contains(u.User.Username(), "@") {
-				return cloneURLTarget{}, false
-			}
-			if pw, hasPW := u.User.Password(); hasPW && strings.Contains(pw, "@") {
-				return cloneURLTarget{}, false
-			}
+		authority := rest
+		if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+			authority = rest[:end]
 		}
-		if hasAmbiguousSchemeAuthority(raw) {
+		normHost, isIP6, explicitPort, ok := parseCloneSchemeAuthority(scheme, authority)
+		if !ok {
 			return cloneURLTarget{}, false
 		}
-		hostname := u.Hostname()
-		if hostname == "" || strings.HasPrefix(hostname, "-") {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || u.Opaque != "" || u.Scheme != scheme {
 			return cloneURLTarget{}, false
-		}
-		var normHost string
-		var isIP6 bool
-		if ip := net.ParseIP(hostname); ip != nil && ip.To4() == nil {
-			normHost = strings.ToLower(ip.String())
-			isIP6 = true
-		} else {
-			h, ok := normalizeCloneHost(hostname)
-			if !ok {
-				return cloneURLTarget{}, false
-			}
-			normHost = h
 		}
 		port := defaultPort
-		if portStr := u.Port(); portStr != "" {
-			p, err := parseCloneTCPPort(portStr)
-			if err != nil {
-				return cloneURLTarget{}, false
-			}
-			port = p
+		if explicitPort != 0 {
+			port = explicitPort
 		}
 		rawPath := u.RawPath
 		if rawPath == "" {
@@ -435,12 +412,15 @@ func parseCloneURLTarget(raw string) (cloneURLTarget, bool) {
 	if !ok || pathPart == "" {
 		return cloneURLTarget{}, false
 	}
-	if at := strings.LastIndex(hostPart, "@"); at >= 0 {
-		user := hostPart[:at]
-		if user == "" || strings.HasPrefix(user, "-") || strings.ContainsAny(user, "@:") || strings.Contains(strings.ToLower(user), "%40") {
+	if strings.Contains(hostPart, "@") {
+		if strings.Count(hostPart, "@") != 1 {
 			return cloneURLTarget{}, false
 		}
-		hostPart = hostPart[at+1:]
+		user, hostOnly, _ := strings.Cut(hostPart, "@")
+		if !isValidCloneUserToken(user) {
+			return cloneURLTarget{}, false
+		}
+		hostPart = hostOnly
 	}
 	var normHost string
 	var isIP6 bool
@@ -488,21 +468,79 @@ func rawPathFromSchemeURL(raw string) string {
 	return rest[slash:]
 }
 
-// hasAmbiguousSchemeAuthority reports whether the authority segment of a
-// scheme:// URL contains more than one '@' or any percent-encoded '@' (%40).
-// Go's net/url splits authority on the last '@' whereas git's URL parser
-// splits on the first '@' (and decodes %40 in ssh:// userinfo before invoking
-// ssh), so rejecting multi-'@' / '%40' authorities prevents parser
-// differentials.
-func hasAmbiguousSchemeAuthority(raw string) bool {
-	_, rest, ok := strings.Cut(raw, "://")
-	if !ok {
+// parseCloneSchemeAuthority positively validates a scheme:// URL authority
+// ([userinfo@]host[:port]). It accepts only:
+//   - at most one '@' separating optional userinfo from host[:port]
+//   - userinfo consisting solely of [A-Za-z0-9._~-] (not starting with '-'),
+//     plus an optional ':password' of the same character set for https://
+//   - host = DNS hostname (ASCII LDH, optional single trailing '.') or IPv4 or
+//     bracketed IPv6 literal
+//   - optional port = decimal TCP port 1..65535 without leading zeros
+//
+// Any percent-encoding, control characters, whitespace, backslashes, extra '@',
+// empty userinfo, empty port, or other characters are rejected, closing
+// Go-vs-git authority parser differentials.
+func parseCloneSchemeAuthority(scheme, authority string) (host string, isIP6 bool, port int, ok bool) {
+	if authority == "" {
+		return "", false, 0, false
+	}
+	hostPort := authority
+	if strings.Contains(authority, "@") {
+		if strings.Count(authority, "@") != 1 {
+			return "", false, 0, false
+		}
+		userinfo, hp, _ := strings.Cut(authority, "@")
+		if !isValidCloneSchemeUserinfo(scheme, userinfo) {
+			return "", false, 0, false
+		}
+		hostPort = hp
+	}
+	h, v6, p, err := parseCloneAllowlistHostPort(hostPort)
+	if err != nil {
+		return "", false, 0, false
+	}
+	return h, v6, p, true
+}
+
+func isCloneUserChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') ||
+		(c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') ||
+		c == '.' || c == '_' || c == '~' || c == '-'
+}
+
+func isValidCloneUserToken(s string) bool {
+	if s == "" || s[0] == '-' {
 		return false
 	}
-	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
-		rest = rest[:end]
+	for i := 0; i < len(s); i++ {
+		if !isCloneUserChar(s[i]) {
+			return false
+		}
 	}
-	return strings.Count(rest, "@") > 1 || strings.Contains(strings.ToLower(rest), "%40")
+	return true
+}
+
+func isValidCloneSchemeUserinfo(scheme, userinfo string) bool {
+	if userinfo == "" {
+		return false
+	}
+	if scheme == "https" {
+		user, pass, hasColon := strings.Cut(userinfo, ":")
+		if !isValidCloneUserToken(user) {
+			return false
+		}
+		if hasColon {
+			for i := 0; i < len(pass); i++ {
+				if !isCloneUserChar(pass[i]) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	// ssh:// and git:// allow only a single login token (no ':').
+	return isValidCloneUserToken(userinfo)
 }
 
 func normalizeCloneRepoPath(decodedPath, rawSub, rawPath string) (string, bool) {

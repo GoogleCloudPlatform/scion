@@ -232,6 +232,96 @@ func TestCheckCloneHostAllowed_HostAndURLForms(t *testing.T) {
 			wantHost: "",
 		},
 		{
+			name:     "percent-encoded slash lowercase in ssh userinfo",
+			url:      "ssh://evil.example%2f@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "percent-encoded slash uppercase in ssh userinfo",
+			url:      "ssh://evil.example%2F@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "port plus percent-encoded slash in ssh userinfo",
+			url:      "ssh://evil.example:2222%2f@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "percent-encoded colon and slash in ssh userinfo",
+			url:      "ssh://evil.example%3a2222%2f@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "percent-encoded newline in ssh userinfo",
+			url:      "ssh://evil.example%0a@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "percent-encoded crlf in https userinfo",
+			url:      "https://user%0d%0a@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "percent-encoded null in https userinfo",
+			url:      "https://user%00@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "percent-encoded slash in git scheme userinfo",
+			url:      "git://evil.example%2f@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "percent-encoded backslash in https userinfo",
+			url:      "https://evil.example%5c@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "double-encoded at in https userinfo",
+			url:      "https://user%2540evil.example@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "percent-encoded char in scp userinfo",
+			url:      "evil%2f@github.com:acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "space in authority",
+			url:      "https://user name@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "bare at with empty userinfo",
+			url:      "https://@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "empty username with password",
+			url:      "https://:token@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "extra colon in https userinfo",
+			url:      "https://user:pass:extra@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "colon in ssh userinfo",
+			url:      "ssh://user:pass@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "empty port in https authority",
+			url:      "https://github.com:/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "empty port in ssh authority",
+			url:      "ssh://git@github.com:/acme/repo.git",
+			wantHost: "",
+		},
+		{
 			name:     "scp lookalike host",
 			url:      "git@evil-github.com:acme/repo.git",
 			wantHost: "evil-github.com",
