@@ -149,7 +149,14 @@ test.describe('app-shell routes fit a phone', () => {
   test('every agent status filter is on screen', async ({ page }) => {
     await openChatRail(page, listMocks);
     await page.goto('/agents', { waitUntil: 'domcontentloaded' });
-    const group = page.locator('.filter-bar .scope-toggle');
+    // Waiting filters activity independently of the lifecycle phase.
+    const filters = page.locator('.filter-bar');
+    const waiting = filters.getByRole('button', { name: 'Waiting', exact: true });
+    await expect(waiting).toBeVisible();
+    await expect(waiting).toBeInViewport({ ratio: 1 });
+    const group = filters.locator('.scope-toggle').filter({
+      has: page.getByRole('button', { name: 'Running', exact: true }),
+    });
     await expect(group).toBeVisible({ timeout: 10_000 });
     // Every button is wholly visible: inside the group's box (which clips
     // its corners) and the screen, with nothing hidden behind a scroll.
