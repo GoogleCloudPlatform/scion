@@ -24,6 +24,7 @@
 
 import { LitElement, html, css } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
+import { autoResizeTextareaStyles } from '../../shared/styles.js';
 import type { TriggerActionSpec } from '../types.js';
 import '../action-editor.js';
 import { GITHUB_COMMENT_DEFAULT_TARGET, createDefaultGitHubCommentAction } from './types.js';
@@ -46,36 +47,39 @@ export class ScionGithubCommentEditor extends LitElement {
   @property({ type: Number })
   actionIndex = 0;
 
-  static override styles = css`
-    :host {
-      display: block;
-    }
+  static override styles = [
+    autoResizeTextareaStyles,
+    css`
+      :host {
+        display: block;
+      }
 
-    .comment-fields {
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }
+      .comment-fields {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
 
-    .target-row {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 0.75rem;
-      align-items: end;
-    }
+      .target-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0.75rem;
+        align-items: end;
+      }
 
-    .checkbox-group {
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-      padding-bottom: 0.25rem;
-    }
+      .checkbox-group {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        padding-bottom: 0.25rem;
+      }
 
-    .help-text {
-      font-size: 0.75rem;
-      color: var(--scion-text-muted);
-    }
-  `;
+      .help-text {
+        font-size: 0.75rem;
+        color: var(--scion-text-muted);
+      }
+    `,
+  ];
 
   private updateAction(patch: Partial<TriggerActionSpec>): void {
     if (this.readonly) return;

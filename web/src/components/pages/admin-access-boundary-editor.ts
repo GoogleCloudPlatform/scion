@@ -40,6 +40,7 @@ import { current } from '../../client/crumbs.js';
 import { addLeaveGuard, navigateTo } from '../../client/navigation.js';
 import * as accessBoundariesApi from '../../client/access-boundaries-api.js';
 import type { Crumb } from '../shared/breadcrumb.js';
+import { autoResizeTextareaStyles } from '../shared/styles.js';
 import '../shared/breadcrumb.js';
 import type {
   ConstraintSubject,
@@ -117,141 +118,144 @@ export class ScionPageAdminAccessBoundaryEditor extends LitElement {
   /** Removes the router leave guard added on connect. */
   private removeLeaveGuard: (() => void) | null = null;
 
-  static override styles = css`
-    :host {
-      display: block;
-    }
-
-    .editor-page {
-      max-width: 56rem;
-      margin: 0 auto;
-      padding: 1rem 1.5rem 3rem;
-    }
-
-    .editor-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 0.5rem;
-    }
-
-    .editor-title {
-      font-size: 1.5rem;
-      font-weight: 700;
-      color: var(--scion-text, #1e293b);
-      margin: 0;
-    }
-
-    .step-content {
-      padding: 1.5rem 0;
-    }
-
-    .step-title {
-      font-size: 1.125rem;
-      font-weight: 600;
-      color: var(--scion-text, #1e293b);
-      margin: 0 0 0.25rem 0;
-    }
-
-    .step-description {
-      font-size: 0.875rem;
-      color: var(--scion-text-muted, #64748b);
-      margin: 0 0 1.25rem 0;
-    }
-
-    .step-body {
-      margin-bottom: 1.5rem;
-    }
-
-    .step-navigation {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding-top: 1rem;
-      border-top: 1px solid var(--scion-border, #e2e8f0);
-    }
-
-    .nav-left,
-    .nav-right {
-      display: flex;
-      gap: 0.5rem;
-    }
-
-    .loading-state,
-    .error-state {
-      text-align: center;
-      padding: 4rem 2rem;
-      color: var(--scion-text-muted, #64748b);
-    }
-
-    .error-state {
-      color: var(--sl-color-danger-600, #dc2626);
-    }
-
-    .form-field {
-      margin-bottom: 1rem;
-    }
-
-    .char-count {
-      font-size: 0.75rem;
-      color: var(--scion-text-muted, #64748b);
-      text-align: right;
-      margin-top: 0.25rem;
-    }
-
-    .field-error {
-      font-size: 0.75rem;
-      color: var(--sl-color-danger-600, #dc2626);
-      margin-top: 0.25rem;
-    }
-
-    /* Responsive: mobile */
-    @media (max-width: 768px) {
-      .editor-page {
-        padding: 0.5rem 0.75rem 2rem;
+  static override styles = [
+    autoResizeTextareaStyles,
+    css`
+      :host {
+        display: block;
       }
 
-      .editor-title {
-        font-size: 1.25rem;
+      .editor-page {
+        max-width: 56rem;
+        margin: 0 auto;
+        padding: 1rem 1.5rem 3rem;
       }
 
       .editor-header {
-        flex-direction: column;
-        gap: 0.5rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 0.5rem;
+      }
+
+      .editor-title {
+        font-size: 1.5rem;
+        font-weight: 700;
+        color: var(--scion-text, #1e293b);
+        margin: 0;
+      }
+
+      .step-content {
+        padding: 1.5rem 0;
+      }
+
+      .step-title {
+        font-size: 1.125rem;
+        font-weight: 600;
+        color: var(--scion-text, #1e293b);
+        margin: 0 0 0.25rem 0;
+      }
+
+      .step-description {
+        font-size: 0.875rem;
+        color: var(--scion-text-muted, #64748b);
+        margin: 0 0 1.25rem 0;
+      }
+
+      .step-body {
+        margin-bottom: 1.5rem;
       }
 
       .step-navigation {
-        flex-direction: column;
-        gap: 0.75rem;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-top: 1rem;
+        border-top: 1px solid var(--scion-border, #e2e8f0);
       }
 
       .nav-left,
       .nav-right {
-        width: 100%;
-        justify-content: stretch;
+        display: flex;
+        gap: 0.5rem;
       }
 
-      .nav-left sl-button,
-      .nav-right sl-button {
-        flex: 1;
+      .loading-state,
+      .error-state {
+        text-align: center;
+        padding: 4rem 2rem;
+        color: var(--scion-text-muted, #64748b);
       }
-    }
 
-    /* Forced colors */
-    @media (forced-colors: active) {
+      .error-state {
+        color: var(--sl-color-danger-600, #dc2626);
+      }
+
+      .form-field {
+        margin-bottom: 1rem;
+      }
+
+      .char-count {
+        font-size: 0.75rem;
+        color: var(--scion-text-muted, #64748b);
+        text-align: right;
+        margin-top: 0.25rem;
+      }
+
       .field-error {
-        color: LinkText;
-        font-weight: bold;
+        font-size: 0.75rem;
+        color: var(--sl-color-danger-600, #dc2626);
+        margin-top: 0.25rem;
       }
-    }
 
-    /* Reduced motion */
-    @media (prefers-reduced-motion: reduce) {
-      * {
-        transition: none !important;
+      /* Responsive: mobile */
+      @media (max-width: 768px) {
+        .editor-page {
+          padding: 0.5rem 0.75rem 2rem;
+        }
+
+        .editor-title {
+          font-size: 1.25rem;
+        }
+
+        .editor-header {
+          flex-direction: column;
+          gap: 0.5rem;
+        }
+
+        .step-navigation {
+          flex-direction: column;
+          gap: 0.75rem;
+        }
+
+        .nav-left,
+        .nav-right {
+          width: 100%;
+          justify-content: stretch;
+        }
+
+        .nav-left sl-button,
+        .nav-right sl-button {
+          flex: 1;
+        }
       }
-    }
-  `;
+
+      /* Forced colors */
+      @media (forced-colors: active) {
+        .field-error {
+          color: LinkText;
+          font-weight: bold;
+        }
+      }
+
+      /* Reduced motion */
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+    `,
+  ];
 
   override connectedCallback(): void {
     super.connectedCallback();

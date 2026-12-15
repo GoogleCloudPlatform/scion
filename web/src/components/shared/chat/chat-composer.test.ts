@@ -25,6 +25,7 @@
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
+import { cssDeclaration, elementStyleRules } from '../../pages/__fixtures__/css-rules.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -1878,5 +1879,53 @@ describe('composer — attachment filename deduplication (#10709)', () => {
     ]);
 
     expect(uploadedFileNamesFromCall(0)).toEqual(['report.pdf', 'diagram.png']);
+  });
+});
+
+describe('composer - textarea max-height and vertical scrolling (#650)', () => {
+  it('caps desktop composer textarea height and enables vertical scrolling', () => {
+    const rules = elementStyleRules('scion-chat-composer');
+    const desktopTextarea = rules.get('sl-textarea::part(textarea)');
+    expect(desktopTextarea).toBeDefined();
+    expect(cssDeclaration(desktopTextarea, 'max-height')).toBeTruthy();
+    expect(cssDeclaration(desktopTextarea, 'overflow-y')).toBe('auto');
+
+    const desktopAdjuster = rules.get('sl-textarea::part(textarea-adjuster)');
+    expect(cssDeclaration(desktopAdjuster, 'max-height')).toBeTruthy();
+  });
+
+  it('preserves mobile/coarse-pointer composer cap and adjuster cap', () => {
+    const rules = elementStyleRules('scion-chat-composer');
+    const mobile = '@media (max-width: 768px), (pointer: coarse)';
+    const mobileTextarea = rules.get(`${mobile} sl-textarea::part(textarea)`);
+    expect(cssDeclaration(mobileTextarea, 'max-height')).toContain('--composer-field-cap');
+    expect(cssDeclaration(mobileTextarea, 'overflow-y')).toBe('auto');
+
+    const mobileLh = rules.get(`${mobile} @supports (height: 1lh) sl-textarea::part(textarea)`);
+    expect(cssDeclaration(mobileLh, 'max-height')).toContain('1lh');
+
+    const mobileAdjuster = rules.get(`${mobile} sl-textarea::part(textarea-adjuster)`);
+    expect(cssDeclaration(mobileAdjuster, 'max-height')).toContain('--composer-field-cap');
+  });
+
+  it('renders an inner textarea and adjuster part when holding long multi-line text', async () => {
+    const el = createComposer();
+    el.editMessage = {
+      messageId: 'msg-long',
+      content: Array.from({ length: 80 }, (_, i) => `log line ${i + 1}: detail`).join('\n'),
+    };
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const slTextarea = el.shadowRoot?.querySelector('sl-textarea') as
+      | (HTMLElement & { updateComplete?: Promise<unknown> })
+      | null;
+    expect(slTextarea).not.toBeNull();
+    await slTextarea?.updateComplete;
+
+    const innerTextarea = slTextarea?.shadowRoot?.querySelector('textarea[part="textarea"]');
+    const adjuster = slTextarea?.shadowRoot?.querySelector('[part="textarea-adjuster"]');
+    expect(innerTextarea).not.toBeNull();
+    expect(adjuster).not.toBeNull();
   });
 });

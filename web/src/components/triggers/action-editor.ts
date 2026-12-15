@@ -28,6 +28,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
+import { autoResizeTextareaStyles } from '../shared/styles.js';
 import {
   formatRedactedExecSummary,
   splitAgentRef,
@@ -174,139 +175,142 @@ export class ScionTriggerActionEditor extends LitElement {
   private loadedActionEditors = new WeakSet<object>();
   private failedRenderNotified = new WeakSet<ActionEditorRegistration>();
 
-  static override styles = css`
-    :host {
-      display: block;
-    }
+  static override styles = [
+    autoResizeTextareaStyles,
+    css`
+      :host {
+        display: block;
+      }
 
-    .actions-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 0.5rem;
-    }
+      .actions-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 0.5rem;
+      }
 
-    .actions-label {
-      font-size: 0.875rem;
-      font-weight: 600;
-      color: var(--scion-text);
-    }
+      .actions-label {
+        font-size: 0.875rem;
+        font-weight: 600;
+        color: var(--scion-text);
+      }
 
-    .action-list {
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }
+      .action-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
 
-    .action-card {
-      padding: 0.75rem;
-      background: var(--scion-bg-subtle);
-      border: 1px solid var(--scion-border);
-      border-radius: var(--scion-radius);
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }
+      .action-card {
+        padding: 0.75rem;
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
 
-    .action-card-top {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-    }
+      .action-card-top {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
 
-    .effective-role-row {
-      display: flex;
-      align-items: center;
-      gap: 0.375rem;
-      font-size: 0.8125rem;
-      color: var(--scion-text-muted);
-    }
+      .effective-role-row {
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted);
+      }
 
-    .effective-role-label {
-      font-weight: 500;
-      color: var(--scion-text);
-    }
+      .effective-role-label {
+        font-weight: 500;
+        color: var(--scion-text);
+      }
 
-    .effective-role-value {
-      font-family: var(--scion-font-mono);
-    }
+      .effective-role-value {
+        font-family: var(--scion-font-mono);
+      }
 
-    .order-badge {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 1.5rem;
-      height: 1.5rem;
-      padding: 0 0.375rem;
-      font-size: 0.75rem;
-      font-weight: 600;
-      font-family: var(--scion-font-mono);
-      color: var(--scion-text-muted);
-      background: var(--scion-surface);
-      border: 1px solid var(--scion-border);
-      border-radius: var(--scion-radius-sm);
-    }
+      .order-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 1.5rem;
+        height: 1.5rem;
+        padding: 0 0.375rem;
+        font-size: 0.75rem;
+        font-weight: 600;
+        font-family: var(--scion-font-mono);
+        color: var(--scion-text-muted);
+        background: var(--scion-surface);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius-sm);
+      }
 
-    .row-actions {
-      display: flex;
-      align-items: center;
-      gap: 0.25rem;
-      margin-left: auto;
-    }
+      .row-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.25rem;
+        margin-left: auto;
+      }
 
-    .field-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 0.75rem;
-    }
+      .field-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0.75rem;
+      }
 
-    .toggles-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 1rem;
-      align-items: center;
-    }
+      .toggles-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+        align-items: center;
+      }
 
-    .help-text {
-      font-size: 0.75rem;
-      color: var(--scion-text-muted);
-    }
+      .help-text {
+        font-size: 0.75rem;
+        color: var(--scion-text-muted);
+      }
 
-    .labels-editor {
-      display: flex;
-      flex-direction: column;
-      gap: 0.375rem;
-    }
+      .labels-editor {
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+      }
 
-    .labels-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 0.8125rem;
-      font-weight: 500;
-      color: var(--scion-text);
-    }
+      .labels-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 0.8125rem;
+        font-weight: 500;
+        color: var(--scion-text);
+      }
 
-    .label-pair {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-    }
+      .label-pair {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
 
-    .label-pair sl-input {
-      flex: 1;
-    }
+      .label-pair sl-input {
+        flex: 1;
+      }
 
-    .redacted-box {
-      padding: 0.625rem 0.75rem;
-      background: var(--scion-surface);
-      border: 1px solid var(--scion-border);
-      border-radius: var(--scion-radius-sm);
-      font-family: var(--scion-font-mono);
-      font-size: 0.8125rem;
-      color: var(--scion-text-muted);
-    }
-  `;
+      .redacted-box {
+        padding: 0.625rem 0.75rem;
+        background: var(--scion-surface);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius-sm);
+        font-family: var(--scion-font-mono);
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted);
+      }
+    `,
+  ];
 
   private emitActions(next: TriggerActionSpec[]): void {
     this.actions = next;

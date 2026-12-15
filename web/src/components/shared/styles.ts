@@ -92,3 +92,36 @@ export const specTextareaStyles = css`
     border-color: var(--sl-color-danger-500);
   }
 `;
+
+/**
+ * Caps auto-resizing `<sl-textarea resize="auto">` controls at a comfortable
+ * viewport-relative height and restores vertical scrolling.
+ *
+ * Shoelace's `.textarea--resize-auto .textarea__control` sets `overflow-y:
+ * hidden` and writes an inline `height: <scrollHeight>px` while
+ * `.textarea__size-adjuster` mirrors `clientHeight` inside the same grid cell.
+ * Bounding both parts with `max-height` stops unbounded expansion without
+ * fighting inline height updates, and `overflow-y: auto` enables a visible
+ * scrollbar and wheel/trackpad/keyboard scrolling once content exceeds the cap.
+ *
+ * Implementation notes:
+ * - Consumers must set `resize="auto"` as an HTML attribute (not `.resize=`),
+ *   because Shoelace's `SlTextarea.resize` property does not reflect to an
+ *   attribute.
+ * - `textarea-adjuster` is an undocumented Shoelace shadow part (present in
+ *   Shoelace 2.x and guarded by DOM canary assertions in component tests).
+ * - Inside mobile dialogs managed by `DialogKeyboardController`, the cap
+ *   scales against `--scion-dialog-vv-height` so the textarea stays inside
+ *   the visible dialog body above the software keyboard, falling back to
+ *   `40vh` everywhere else.
+ */
+export const autoResizeTextareaStyles = css`
+  sl-textarea[resize='auto']::part(textarea),
+  sl-textarea[resize='auto']::part(textarea-adjuster) {
+    max-height: min(calc(var(--scion-dialog-vv-height, 100vh) * 0.4), 20rem);
+  }
+
+  sl-textarea[resize='auto']::part(textarea) {
+    overflow-y: auto;
+  }
+`;

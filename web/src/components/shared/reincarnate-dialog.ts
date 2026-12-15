@@ -29,6 +29,7 @@ import {
   REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH,
 } from '../../shared/agent-reincarnate.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
+import { autoResizeTextareaStyles } from './styles.js';
 
 export type ReincarnateChoiceMode = 'now' | 'prepare';
 
@@ -61,6 +62,7 @@ export class ScionReincarnateDialog extends LitElement {
 
   static override styles = [
     keyboardSafeDialogStyles,
+    autoResizeTextareaStyles,
     css`
       :host {
         display: contents;

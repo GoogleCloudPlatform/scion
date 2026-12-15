@@ -21,6 +21,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import { cssDeclaration, elementStyleRules } from '../pages/__fixtures__/css-rules.js';
 
 import type { AgentEditability, AgentFieldEditState } from '../../shared/types.js';
 import type { ScionAgentConfigForm } from './agent-config-form.js';
@@ -604,5 +605,35 @@ describe('scion-agent-config-form limitCeilings', () => {
     expect(durField.querySelector('[data-testid="limit-ceiling"]')?.textContent).toContain(
       'Hub ceiling: 2h.'
     );
+  });
+});
+
+describe('scion-agent-config-form auto-resize textarea scrollability (#650)', () => {
+  it('caps auto-resizing prompt and task textareas and enables vertical scrolling', () => {
+    const rules = elementStyleRules('scion-agent-config-form');
+    const textareaRule = rules.get("sl-textarea[resize='auto']::part(textarea)");
+    expect(textareaRule).toBeDefined();
+    expect(cssDeclaration(textareaRule, 'max-height')).toBeTruthy();
+    expect(cssDeclaration(textareaRule, 'overflow-y')).toBe('auto');
+
+    const adjusterRule = rules.get("sl-textarea[resize='auto']::part(textarea-adjuster)");
+    expect(cssDeclaration(adjusterRule, 'max-height')).toBeTruthy();
+  });
+
+  it('renders prompt textareas with resize="auto"', async () => {
+    const el = await mount({
+      mode: 'create',
+      fieldKeys: null,
+      harnessCapabilities: {
+        prompts: {
+          system_prompt: { support: 'yes' },
+          agent_instructions: { support: 'yes' },
+        },
+      },
+    });
+    const sysPrompt = field(el, 'config.system_prompt').querySelector('sl-textarea');
+    expect(sysPrompt?.getAttribute('resize')).toBe('auto');
+    const instructions = field(el, 'config.agent_instructions').querySelector('sl-textarea');
+    expect(instructions?.getAttribute('resize')).toBe('auto');
   });
 });

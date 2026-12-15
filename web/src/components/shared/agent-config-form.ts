@@ -98,6 +98,7 @@ import {
   renderAssignStatusHelp,
   renderServiceAccountOption,
 } from './gcp-sa-picker-options.js';
+import { autoResizeTextareaStyles } from './styles.js';
 import type { EnvEntry } from './env-editor.js';
 import type { MCPServersChangeDetail } from './mcp-servers-editor.js';
 import type { ScionSecretValueField, SecretValueChangeDetail } from './secret-value-field.js';
@@ -2863,308 +2864,311 @@ export class ScionAgentConfigForm extends LitElement {
       : nothing}`;
   }
 
-  static override styles = css`
-    ${assignStatusStyles}
-    :host {
-      display: block;
-    }
-    sl-tab-group {
-      --indicator-color: var(--scion-primary, #3b82f6);
-    }
-    sl-tab::part(base) {
-      padding-inline: var(--sl-spacing-x-small, 0.5rem);
-    }
-    sl-tab-group::part(body) {
-      padding-top: 1.25rem;
-    }
-    .summary {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-      margin-bottom: 1rem;
-    }
-    .chip {
-      font-size: var(--sl-font-size-small);
-      padding: 0.125rem 0.625rem;
-      border-radius: var(--sl-border-radius-pill);
-      border: 1px solid var(--sl-color-neutral-300);
-      background: var(--sl-color-neutral-50);
-    }
-    .chip-now,
-    .chip-immediate {
-      border-color: var(--sl-color-success-300);
-      background: var(--sl-color-success-50);
-    }
-    .chip-held,
-    .chip-reincarnate {
-      border-color: var(--sl-color-warning-300);
-      background: var(--sl-color-warning-50);
-    }
-    .group {
-      margin-bottom: 1.25rem;
-    }
-    .group h3 {
-      font-size: var(--sl-font-size-medium);
-      margin: 0 0 0.75rem;
-      display: flex;
-      align-items: center;
-      gap: 0.375rem;
-    }
-    .field {
-      margin-bottom: 1rem;
-    }
-    .label {
-      display: flex;
-      align-items: center;
-      gap: 0.375rem;
-      font-weight: var(--sl-font-weight-semibold);
-      margin-bottom: 0.25rem;
-    }
-    .edited {
-      font-size: var(--sl-font-size-x-small);
-      font-weight: normal;
-      color: var(--sl-color-primary-600);
-    }
-    .row {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-    }
-    .row sl-input,
-    .row sl-select:not(.alias),
-    .row sl-textarea,
-    .row sl-range {
-      flex: 1 1 auto;
-      max-width: 28rem;
-    }
-    .row sl-select.alias {
-      width: 9rem;
-    }
-    .range-value {
-      min-width: 2rem;
-      text-align: right;
-      font-variant-numeric: tabular-nums;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 0.5rem 1rem;
-      max-width: 36rem;
-    }
-    .sub {
-      display: flex;
-      flex-direction: column;
-      gap: 0.125rem;
-    }
-    .sub-label {
-      font-size: var(--sl-font-size-small);
-      color: var(--sl-color-neutral-700);
-    }
-    .auto-expose-sub {
-      margin-top: 0.5rem;
-    }
-    .label-row {
-      display: flex;
-      gap: 0.5rem;
-      margin-bottom: 0.5rem;
-      align-items: center;
-    }
-    .label-row sl-input {
-      flex: 1;
-    }
-    .skills-help {
-      margin: 0 0 0.75rem;
-    }
-    .skill-row-group {
-      margin-bottom: 0.75rem;
-    }
-    .skill-row {
-      display: flex;
-      gap: 0.5rem;
-      align-items: flex-end;
-    }
-    .skill-row sl-input {
-      flex: 1;
-    }
-    .skill-row-error {
-      margin-top: 0.25rem;
-      font-size: var(--sl-font-size-small);
-      color: var(--sl-color-danger-600);
-    }
-    .status,
-    .hint,
-    .inherited,
-    .override-note {
-      margin-top: 0.25rem;
-      font-size: var(--sl-font-size-small);
-      color: var(--sl-color-neutral-600);
-    }
-    .status {
-      display: flex;
-      flex-direction: column;
-      gap: 0.125rem;
-    }
-    .status.locked {
-      flex-direction: row;
-      align-items: center;
-      gap: 0.375rem;
-    }
-    .clear-note,
-    .unlimited-note,
-    .override-note,
-    .not-saveable {
-      color: var(--sl-color-warning-700, #b45309);
-    }
-    .subhead {
-      font-size: var(--sl-font-size-small);
-      font-weight: var(--sl-font-weight-semibold);
-      color: var(--sl-color-neutral-700);
-      margin: 0.5rem 0 0.75rem;
-    }
-    .env-readonly {
-      font-size: var(--sl-font-size-small);
-      display: flex;
-      flex-direction: column;
-      gap: 0.125rem;
-    }
-    scion-timezone-picker {
-      flex: 1 1 auto;
-      max-width: 28rem;
-    }
-    .secrets-editor {
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }
-    .secrets-intro {
-      margin-top: 0;
-    }
-    .secret-row {
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-      padding: 0.75rem;
-      border: 1px solid var(--scion-border, var(--sl-color-neutral-200));
-      border-radius: var(--scion-radius, var(--sl-border-radius-medium));
-      background: var(--scion-bg-subtle, var(--sl-color-neutral-50));
-    }
-    .secret-row-top {
-      display: grid;
-      grid-template-columns: 1fr 9.5rem auto;
-      gap: 0.5rem;
-      align-items: end;
-    }
-    .type-label-with-help {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.35rem;
-    }
-    .type-help-icon {
-      font-size: 0.875rem;
-      color: var(--scion-text-muted);
-      cursor: help;
-      vertical-align: middle;
-    }
-    .secret-type-tooltip {
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-      text-align: left;
-      max-width: 24rem;
-      line-height: 1.4;
-    }
-    .secret-type-tooltip code {
-      font-family: var(--scion-font-mono);
-      font-size: 0.9em;
-    }
-    .secret-row-value {
-      display: flex;
-      align-items: flex-start;
-    }
-    .secret-row-value scion-secret-value-field {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-    .secret-remove-btn {
-      flex-shrink: 0;
-    }
-    .secrets-footer {
-      display: flex;
-      align-items: center;
-      gap: 0.75rem;
-    }
+  static override styles = [
+    autoResizeTextareaStyles,
+    css`
+      ${assignStatusStyles}
+      :host {
+        display: block;
+      }
+      sl-tab-group {
+        --indicator-color: var(--scion-primary, #3b82f6);
+      }
+      sl-tab::part(base) {
+        padding-inline: var(--sl-spacing-x-small, 0.5rem);
+      }
+      sl-tab-group::part(body) {
+        padding-top: 1.25rem;
+      }
+      .summary {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-bottom: 1rem;
+      }
+      .chip {
+        font-size: var(--sl-font-size-small);
+        padding: 0.125rem 0.625rem;
+        border-radius: var(--sl-border-radius-pill);
+        border: 1px solid var(--sl-color-neutral-300);
+        background: var(--sl-color-neutral-50);
+      }
+      .chip-now,
+      .chip-immediate {
+        border-color: var(--sl-color-success-300);
+        background: var(--sl-color-success-50);
+      }
+      .chip-held,
+      .chip-reincarnate {
+        border-color: var(--sl-color-warning-300);
+        background: var(--sl-color-warning-50);
+      }
+      .group {
+        margin-bottom: 1.25rem;
+      }
+      .group h3 {
+        font-size: var(--sl-font-size-medium);
+        margin: 0 0 0.75rem;
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+      }
+      .field {
+        margin-bottom: 1rem;
+      }
+      .label {
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+        font-weight: var(--sl-font-weight-semibold);
+        margin-bottom: 0.25rem;
+      }
+      .edited {
+        font-size: var(--sl-font-size-x-small);
+        font-weight: normal;
+        color: var(--sl-color-primary-600);
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+      .row sl-input,
+      .row sl-select:not(.alias),
+      .row sl-textarea,
+      .row sl-range {
+        flex: 1 1 auto;
+        max-width: 28rem;
+      }
+      .row sl-select.alias {
+        width: 9rem;
+      }
+      .range-value {
+        min-width: 2rem;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0.5rem 1rem;
+        max-width: 36rem;
+      }
+      .sub {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+      }
+      .sub-label {
+        font-size: var(--sl-font-size-small);
+        color: var(--sl-color-neutral-700);
+      }
+      .auto-expose-sub {
+        margin-top: 0.5rem;
+      }
+      .label-row {
+        display: flex;
+        gap: 0.5rem;
+        margin-bottom: 0.5rem;
+        align-items: center;
+      }
+      .label-row sl-input {
+        flex: 1;
+      }
+      .skills-help {
+        margin: 0 0 0.75rem;
+      }
+      .skill-row-group {
+        margin-bottom: 0.75rem;
+      }
+      .skill-row {
+        display: flex;
+        gap: 0.5rem;
+        align-items: flex-end;
+      }
+      .skill-row sl-input {
+        flex: 1;
+      }
+      .skill-row-error {
+        margin-top: 0.25rem;
+        font-size: var(--sl-font-size-small);
+        color: var(--sl-color-danger-600);
+      }
+      .status,
+      .hint,
+      .inherited,
+      .override-note {
+        margin-top: 0.25rem;
+        font-size: var(--sl-font-size-small);
+        color: var(--sl-color-neutral-600);
+      }
+      .status {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+      }
+      .status.locked {
+        flex-direction: row;
+        align-items: center;
+        gap: 0.375rem;
+      }
+      .clear-note,
+      .unlimited-note,
+      .override-note,
+      .not-saveable {
+        color: var(--sl-color-warning-700, #b45309);
+      }
+      .subhead {
+        font-size: var(--sl-font-size-small);
+        font-weight: var(--sl-font-weight-semibold);
+        color: var(--sl-color-neutral-700);
+        margin: 0.5rem 0 0.75rem;
+      }
+      .env-readonly {
+        font-size: var(--sl-font-size-small);
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+      }
+      scion-timezone-picker {
+        flex: 1 1 auto;
+        max-width: 28rem;
+      }
+      .secrets-editor {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+      .secrets-intro {
+        margin-top: 0;
+      }
+      .secret-row {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        padding: 0.75rem;
+        border: 1px solid var(--scion-border, var(--sl-color-neutral-200));
+        border-radius: var(--scion-radius, var(--sl-border-radius-medium));
+        background: var(--scion-bg-subtle, var(--sl-color-neutral-50));
+      }
+      .secret-row-top {
+        display: grid;
+        grid-template-columns: 1fr 9.5rem auto;
+        gap: 0.5rem;
+        align-items: end;
+      }
+      .type-label-with-help {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+      }
+      .type-help-icon {
+        font-size: 0.875rem;
+        color: var(--scion-text-muted);
+        cursor: help;
+        vertical-align: middle;
+      }
+      .secret-type-tooltip {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        text-align: left;
+        max-width: 24rem;
+        line-height: 1.4;
+      }
+      .secret-type-tooltip code {
+        font-family: var(--scion-font-mono);
+        font-size: 0.9em;
+      }
+      .secret-row-value {
+        display: flex;
+        align-items: flex-start;
+      }
+      .secret-row-value scion-secret-value-field {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .secret-remove-btn {
+        flex-shrink: 0;
+      }
+      .secrets-footer {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+      }
 
-    /* ---- Edit mode: card sections, as on the agent and project settings pages ---- */
-    .group.card {
-      background: var(--scion-surface, #ffffff);
-      border: 1px solid var(--scion-border, #e2e8f0);
-      border-radius: var(--scion-radius-lg, 0.75rem);
-      padding: 1.5rem;
-      margin-bottom: 1.5rem;
-    }
-    .group.card h3 {
-      font-size: 1.125rem;
-      font-weight: 600;
-      color: var(--scion-text, #1e293b);
-      margin: 0 0 1.25rem;
-      padding-bottom: 0.75rem;
-      border-bottom: 1px solid var(--scion-border, #e2e8f0);
-    }
-    /* Short fields pair up on wide screens; long ones take the full row;
+      /* ---- Edit mode: card sections, as on the agent and project settings pages ---- */
+      .group.card {
+        background: var(--scion-surface, #ffffff);
+        border: 1px solid var(--scion-border, #e2e8f0);
+        border-radius: var(--scion-radius-lg, 0.75rem);
+        padding: 1.5rem;
+        margin-bottom: 1.5rem;
+      }
+      .group.card h3 {
+        font-size: 1.125rem;
+        font-weight: 600;
+        color: var(--scion-text, #1e293b);
+        margin: 0 0 1.25rem;
+        padding-bottom: 0.75rem;
+        border-bottom: 1px solid var(--scion-border, #e2e8f0);
+      }
+      /* Short fields pair up on wide screens; long ones take the full row;
        narrow screens get one column. Each column's minimum is half the row
        less 1.5rem: with the 2rem gap, three columns can never fit, and the
        0.5rem left over keeps two columns from dropping to one when the
        width rounds by a subpixel (fractional widths, 125%/150% scaling). */
-    .group.card .fields {
-      display: grid;
-      grid-template-columns: repeat(
-        auto-fit,
-        minmax(max(min(100%, 22rem), calc(50% - 1.5rem)), 1fr)
-      );
-      gap: 1.25rem 2rem;
-      align-items: start;
-    }
-    .group.card .field {
-      margin-bottom: 0;
-      min-width: 0;
-    }
-    .group.card .field[data-control='textarea'],
-    .group.card .field[data-control='env'],
-    .group.card .field[data-control='labels'],
-    .group.card .field[data-control='resources'],
-    .group.card .field[data-control='suspend-policy'],
-    .group.card .field[data-key^='gcp_identity'],
-    .group.card .subhead {
-      grid-column: 1 / -1;
-    }
-    .group.card .subhead {
-      margin: 0.25rem 0 0;
-    }
-    .group.card .label {
-      font-size: 0.875rem;
-      color: var(--scion-text, #1e293b);
-    }
-    .group.card .row sl-input,
-    .group.card .row sl-select:not(.alias),
-    .group.card .row sl-textarea,
-    .group.card .row sl-range,
-    .group.card scion-timezone-picker {
-      max-width: none;
-    }
-    .group.card .field[data-control='textarea'] .row {
-      align-items: flex-start;
-    }
-    .group.card .grid {
-      max-width: none;
-    }
-    .group.card .status,
-    .group.card .hint,
-    .group.card .inherited,
-    .group.card .sub-label,
-    .group.card .env-readonly {
-      color: var(--scion-text-muted, #64748b);
-    }
-  `;
+      .group.card .fields {
+        display: grid;
+        grid-template-columns: repeat(
+          auto-fit,
+          minmax(max(min(100%, 22rem), calc(50% - 1.5rem)), 1fr)
+        );
+        gap: 1.25rem 2rem;
+        align-items: start;
+      }
+      .group.card .field {
+        margin-bottom: 0;
+        min-width: 0;
+      }
+      .group.card .field[data-control='textarea'],
+      .group.card .field[data-control='env'],
+      .group.card .field[data-control='labels'],
+      .group.card .field[data-control='resources'],
+      .group.card .field[data-control='suspend-policy'],
+      .group.card .field[data-key^='gcp_identity'],
+      .group.card .subhead {
+        grid-column: 1 / -1;
+      }
+      .group.card .subhead {
+        margin: 0.25rem 0 0;
+      }
+      .group.card .label {
+        font-size: 0.875rem;
+        color: var(--scion-text, #1e293b);
+      }
+      .group.card .row sl-input,
+      .group.card .row sl-select:not(.alias),
+      .group.card .row sl-textarea,
+      .group.card .row sl-range,
+      .group.card scion-timezone-picker {
+        max-width: none;
+      }
+      .group.card .field[data-control='textarea'] .row {
+        align-items: flex-start;
+      }
+      .group.card .grid {
+        max-width: none;
+      }
+      .group.card .status,
+      .group.card .hint,
+      .group.card .inherited,
+      .group.card .sub-label,
+      .group.card .env-readonly {
+        color: var(--scion-text-muted, #64748b);
+      }
+    `,
+  ];
 }
 
 /** The value of a touched count limit: null clears, 0 is Unlimited. */

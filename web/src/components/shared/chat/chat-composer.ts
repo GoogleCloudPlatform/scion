@@ -479,6 +479,15 @@ export class ScionChatComposer extends LitElement {
     sl-textarea::part(textarea) {
       resize: none;
       color: var(--scion-text, #1e293b);
+      /* Bound desktop composer growth so long drafts or pasted logs scroll
+         inside the field rather than expanding past the viewport; also
+         overrides Shoelace's overflow-y: hidden for resize="auto". */
+      max-height: min(40vh, 20rem);
+      overflow-y: auto;
+    }
+
+    sl-textarea::part(textarea-adjuster) {
+      max-height: min(40vh, 20rem);
     }
 
     @supports (field-sizing: content) {
@@ -510,17 +519,22 @@ export class ScionChatComposer extends LitElement {
        The overflow also overrides Shoelace's own overflow-y: hidden for
        resize="auto". */
     @media (max-width: 768px), (pointer: coarse) {
-      sl-textarea::part(textarea) {
+      sl-textarea::part(textarea),
+      sl-textarea::part(textarea-adjuster) {
         --composer-field-cap: var(
           --composer-field-room,
           calc(var(--scion-app-height, 100dvh) * 0.15 + 2.65rem)
         );
         max-height: max(2.4em, var(--composer-field-cap));
+      }
+
+      sl-textarea::part(textarea) {
         overflow-y: auto;
       }
 
       @supports (height: 1lh) {
-        sl-textarea::part(textarea) {
+        sl-textarea::part(textarea),
+        sl-textarea::part(textarea-adjuster) {
           max-height: max(calc(1lh + 1em), var(--composer-field-cap));
         }
       }
