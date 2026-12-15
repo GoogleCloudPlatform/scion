@@ -242,6 +242,7 @@ export default defineConfig({
 								{ label: 'Managed Agents', slug: 'hosted/single-node/managed-agents' },
 								{ label: 'Skill Registry & Federation', slug: 'hosted/single-node/skill-registry' },
 								{ label: 'Multi-Broker Setup', slug: 'hosted/ha/multi-broker' },
+								{ label: 'S3-Compatible Object Storage', slug: 'hosted/ha/object-storage-s3' },
 								{ label: 'Shared Project Storage', slug: 'hosted/ha/shared-project-storage' },
 								{ label: 'Identity & Access (RBAC)', slug: 'hosted/ha/permissions' },
 								{ label: 'SCIM Provisioning', slug: 'hosted/single-node/scim' },
