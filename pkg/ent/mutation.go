@@ -149774,6 +149774,7 @@ type TriggerMutation struct {
 	created_by                            *string
 	created                               *time.Time
 	updated                               *time.Time
+	rules_updated_at                      *time.Time
 	clearedFields                         map[string]struct{}
 	done                                  bool
 	oldValue                              func(context.Context) (*Trigger, error)
@@ -152166,6 +152167,55 @@ func (m *TriggerMutation) ResetUpdated() {
 	m.updated = nil
 }
 
+// SetRulesUpdatedAt sets the "rules_updated_at" field.
+func (m *TriggerMutation) SetRulesUpdatedAt(t time.Time) {
+	m.rules_updated_at = &t
+}
+
+// RulesUpdatedAt returns the value of the "rules_updated_at" field in the mutation.
+func (m *TriggerMutation) RulesUpdatedAt() (r time.Time, exists bool) {
+	v := m.rules_updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRulesUpdatedAt returns the old "rules_updated_at" field's value of the Trigger entity.
+// If the Trigger object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerMutation) OldRulesUpdatedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRulesUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRulesUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRulesUpdatedAt: %w", err)
+	}
+	return oldValue.RulesUpdatedAt, nil
+}
+
+// ClearRulesUpdatedAt clears the value of the "rules_updated_at" field.
+func (m *TriggerMutation) ClearRulesUpdatedAt() {
+	m.rules_updated_at = nil
+	m.clearedFields[trigger.FieldRulesUpdatedAt] = struct{}{}
+}
+
+// RulesUpdatedAtCleared returns if the "rules_updated_at" field was cleared in this mutation.
+func (m *TriggerMutation) RulesUpdatedAtCleared() bool {
+	_, ok := m.clearedFields[trigger.FieldRulesUpdatedAt]
+	return ok
+}
+
+// ResetRulesUpdatedAt resets all changes to the "rules_updated_at" field.
+func (m *TriggerMutation) ResetRulesUpdatedAt() {
+	m.rules_updated_at = nil
+	delete(m.clearedFields, trigger.FieldRulesUpdatedAt)
+}
+
 // Where appends a list predicates to the TriggerMutation builder.
 func (m *TriggerMutation) Where(ps ...predicate.Trigger) {
 	m.predicates = append(m.predicates, ps...)
@@ -152200,7 +152250,7 @@ func (m *TriggerMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerMutation) Fields() []string {
-	fields := make([]string, 0, 50)
+	fields := make([]string, 0, 51)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, trigger.FieldInitiatorPrincipalKind)
 	}
@@ -152351,6 +152401,9 @@ func (m *TriggerMutation) Fields() []string {
 	if m.updated != nil {
 		fields = append(fields, trigger.FieldUpdated)
 	}
+	if m.rules_updated_at != nil {
+		fields = append(fields, trigger.FieldRulesUpdatedAt)
+	}
 	return fields
 }
 
@@ -152459,6 +152512,8 @@ func (m *TriggerMutation) Field(name string) (ent.Value, bool) {
 		return m.Created()
 	case trigger.FieldUpdated:
 		return m.Updated()
+	case trigger.FieldRulesUpdatedAt:
+		return m.RulesUpdatedAt()
 	}
 	return nil, false
 }
@@ -152568,6 +152623,8 @@ func (m *TriggerMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldCreated(ctx)
 	case trigger.FieldUpdated:
 		return m.OldUpdated(ctx)
+	case trigger.FieldRulesUpdatedAt:
+		return m.OldRulesUpdatedAt(ctx)
 	}
 	return nil, fmt.Errorf("unknown Trigger field %s", name)
 }
@@ -152927,6 +152984,13 @@ func (m *TriggerMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetUpdated(v)
 		return nil
+	case trigger.FieldRulesUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRulesUpdatedAt(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Trigger field %s", name)
 }
@@ -153152,6 +153216,9 @@ func (m *TriggerMutation) ClearedFields() []string {
 	if m.FieldCleared(trigger.FieldCreatedBy) {
 		fields = append(fields, trigger.FieldCreatedBy)
 	}
+	if m.FieldCleared(trigger.FieldRulesUpdatedAt) {
+		fields = append(fields, trigger.FieldRulesUpdatedAt)
+	}
 	return fields
 }
 
@@ -153225,6 +153292,9 @@ func (m *TriggerMutation) ClearField(name string) error {
 		return nil
 	case trigger.FieldCreatedBy:
 		m.ClearCreatedBy()
+		return nil
+	case trigger.FieldRulesUpdatedAt:
+		m.ClearRulesUpdatedAt()
 		return nil
 	}
 	return fmt.Errorf("unknown Trigger nullable field %s", name)
@@ -153383,6 +153453,9 @@ func (m *TriggerMutation) ResetField(name string) error {
 		return nil
 	case trigger.FieldUpdated:
 		m.ResetUpdated()
+		return nil
+	case trigger.FieldRulesUpdatedAt:
+		m.ResetRulesUpdatedAt()
 		return nil
 	}
 	return fmt.Errorf("unknown Trigger field %s", name)

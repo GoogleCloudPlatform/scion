@@ -142,11 +142,13 @@ func FireEventFromStored(ev *store.TriggerEvent, tr *hubfire.FireTriggerRef) *hu
 
 // CandidateTriggerRef identifies one candidate trigger in a CandidateTrace.
 type CandidateTriggerRef struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Revision  int       `json:"revision"`
-	Status    string    `json:"status"`
-	UpdatedAt time.Time `json:"-"`
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	Revision       int        `json:"revision"`
+	Status         string     `json:"status"`
+	CreatedAt      time.Time  `json:"-"`
+	UpdatedAt      time.Time  `json:"-"`
+	RulesUpdatedAt *time.Time `json:"-"`
 }
 
 // CandidateTypesResult reports whether match_types prefiltering matched the event type.
@@ -388,11 +390,13 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			}
 			results = append(results, CandidateTrace{
 				Trigger: CandidateTriggerRef{
-					ID:        tr.ID,
-					Name:      tr.Name,
-					Revision:  tr.AuthorizationRevision,
-					Status:    tr.Status,
-					UpdatedAt: tr.UpdatedAt,
+					ID:             tr.ID,
+					Name:           tr.Name,
+					Revision:       tr.AuthorizationRevision,
+					Status:         tr.Status,
+					CreatedAt:      tr.CreatedAt,
+					UpdatedAt:      tr.UpdatedAt,
+					RulesUpdatedAt: tr.RulesUpdatedAt,
 				},
 				Outcome:        CandidateOutcomeSkipped,
 				Reason:         CandidateReasonSourceKindDisabled,
@@ -457,11 +461,13 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 
 		cand := CandidateTrace{
 			Trigger: CandidateTriggerRef{
-				ID:        tr.ID,
-				Name:      tr.Name,
-				Revision:  tr.AuthorizationRevision,
-				Status:    tr.Status,
-				UpdatedAt: tr.UpdatedAt,
+				ID:             tr.ID,
+				Name:           tr.Name,
+				Revision:       tr.AuthorizationRevision,
+				Status:         tr.Status,
+				CreatedAt:      tr.CreatedAt,
+				UpdatedAt:      tr.UpdatedAt,
+				RulesUpdatedAt: tr.RulesUpdatedAt,
 			},
 			MatchedThrough: "0/0",
 			TriggerObj:     tr,

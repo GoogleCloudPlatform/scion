@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -53,6 +54,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -2417,5 +2420,169 @@ func TestTriggerSimulate_RateLimitByProjectAndPrincipal(t *testing.T) {
 		assert.Contains(t, rec11.Body.String(), ErrCodeRateLimited)
 		assert.Contains(t, rec11.Body.String(), "trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
 		assert.NotContains(t, rec11.Body.String(), eleventh.ID(), "429 ceiling response must not contain principal ID")
+	})
+}
+
+func TestSimulateTriggers_RulesUpdatedAtNote(t *testing.T) {
+	ctx := context.Background()
+	entClient := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(entClient)
+	srv, s := testServerWithStore(t, cs)
+	f := setupTriggersTestFixtureOnServer(t, srv, s)
+	f.srv.SetTriggerSimulateRateWindow(-1)
+	t.Cleanup(func() {
+		f.srv.SetTriggerSimulateRateWindow(0)
+	})
+
+	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{
+		Name: "sim-rules-ts-hook",
+	})
+	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
+	var ep WebhookEndpointCreatedResponse
+	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+
+	const rulesChangedNote = "rules changed since this event; trace reflects current rules"
+	now := time.Now().UTC().Truncate(time.Second)
+	t0 := now.Add(-10 * time.Minute) // trigger created
+	t1 := now.Add(-5 * time.Minute)  // event received after trigger creation
+	tOld := now.Add(-20 * time.Minute)
+
+	createTriggerAt := func(t *testing.T, name string, createdAt time.Time) *store.Trigger {
+		t.Helper()
+		tr := &store.Trigger{
+			ID:             api.NewUUID(),
+			ProjectID:      f.projectID,
+			Name:           name,
+			SourceKind:     store.TriggerSourceKindWebhook,
+			SourceID:       ep.ID,
+			MatchTypes:     []string{"webhook.received"},
+			MatchRules:     []store.TriggerMatchRule{{Dialect: "cel", Expr: `event.payload.ok == true`}},
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  fmt.Sprintf(`{"agentId":%q,"message":"hi"}`, f.targetAgent.ID),
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         store.TriggerStatusActive,
+			CreatedAt:      createdAt,
+			UpdatedAt:      createdAt,
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+				InitiatorPrincipalID:    f.owner.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+				AttributionVersion:      1,
+				AuthorizationRevision:   1,
+			},
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, tr))
+		return tr
+	}
+
+	createEventAt := func(t *testing.T, dedup string, receivedAt time.Time) *store.TriggerEvent {
+		t.Helper()
+		ev := &store.TriggerEvent{
+			ID:           api.NewUUID(),
+			ProjectID:    f.projectID,
+			SourceKind:   store.TriggerSourceKindWebhook,
+			SourceID:     ep.ID,
+			Type:         "webhook.received",
+			Subject:      "svc/test",
+			DedupKey:     dedup,
+			OccurredAt:   receivedAt,
+			ReceivedAt:   receivedAt,
+			Attributes:   map[string]string{"endpoint_name": ep.Name},
+			Payload:      `{"ok":true}`,
+			PayloadBytes: 11,
+			Status:       store.TriggerEventStatusProcessed,
+			CreatedAt:    receivedAt,
+		}
+		require.NoError(t, f.store.CreateTriggerEvent(ctx, ev))
+		return ev
+	}
+
+	simulate := func(t *testing.T, eventID string, triggerIDs []string) SimulateTriggersResponse {
+		t.Helper()
+		rec := f.doTrigger(t, f.memberAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			EventID:    eventID,
+			TriggerIDs: triggerIDs,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp SimulateTriggersResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp
+	}
+
+	t.Run("fire_then_simulate_no_rules_changed_note", func(t *testing.T) {
+		tr := createTriggerAt(t, "sim-fire-no-note", t0)
+		ev := createEventAt(t, "sim-fire-ev", t1)
+
+		// Advance UpdatedAt past ev.ReceivedAt via both RecordTriggerFire and FlushTriggerEventCounters.
+		require.NoError(t, f.store.RecordTriggerFire(ctx, tr.ID, now, store.TriggerFireStatusFired, ""))
+		fire := &store.TriggerFire{
+			ID:          api.NewUUID(),
+			ProjectID:   f.projectID,
+			TriggerID:   tr.ID,
+			EventID:     ev.ID,
+			Subject:     ev.Subject,
+			ActionType:  store.TriggerActionMessage,
+			ActionIndex: 0,
+			Status:      store.TriggerFireStatusFiring,
+			LeaseUntil:  now.Add(time.Minute),
+			StartedAt:   now,
+		}
+		claimed, _, err := f.store.ClaimTriggerFire(ctx, fire)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		_, err = f.store.FinishTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "res", "", "", now)
+		require.NoError(t, err)
+		require.NoError(t, f.store.FlushTriggerEventCounters(ctx, tr.ID, ev.ID, now, store.TriggerFireStatusFired, ""))
+
+		got, err := f.store.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		require.True(t, got.UpdatedAt.After(ev.ReceivedAt), "precondition: fire must advance UpdatedAt past event ReceivedAt")
+		require.NotNil(t, got.RulesUpdatedAt)
+		require.True(t, got.RulesUpdatedAt.UTC().Equal(t0), "precondition: fire must not change RulesUpdatedAt")
+
+		resp := simulate(t, ev.ID, []string{tr.ID})
+		assert.NotContains(t, resp.Notes, rulesChangedNote)
+	})
+
+	t.Run("edit_rules_then_simulate_emits_rules_changed_note", func(t *testing.T) {
+		tr := createTriggerAt(t, "sim-edit-with-note", t0)
+		ev := createEventAt(t, "sim-edit-ev", t1)
+
+		tr.MatchRules = []store.TriggerMatchRule{{Dialect: "cel", Expr: `event.payload.ok == false`}}
+		require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{MatchRules: true}, tr.Revision, nil))
+
+		got, err := f.store.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		require.NotNil(t, got.RulesUpdatedAt)
+		require.True(t, got.RulesUpdatedAt.After(ev.ReceivedAt), "precondition: edit must advance RulesUpdatedAt past event ReceivedAt")
+
+		resp := simulate(t, ev.ID, []string{tr.ID})
+		assert.Contains(t, resp.Notes, rulesChangedNote)
+	})
+
+	t.Run("pre_migration_null_rules_updated_at_falls_back_to_created_at", func(t *testing.T) {
+		tr := createTriggerAt(t, "sim-pre-mig-null", t0)
+		evAfterCreate := createEventAt(t, "sim-pre-mig-after", t1)
+		evBeforeCreate := createEventAt(t, "sim-pre-mig-before", tOld)
+
+		// Simulate a pre-migration row via ent client (ClearRulesUpdatedAt), then fire to bump UpdatedAt > t1.
+		require.NoError(t, entClient.Trigger.UpdateOneID(uuid.MustParse(tr.ID)).
+			ClearRulesUpdatedAt().
+			Exec(ctx))
+		require.NoError(t, f.store.RecordTriggerFire(ctx, tr.ID, now, store.TriggerFireStatusFired, ""))
+
+		got, err := f.store.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		require.Nil(t, got.RulesUpdatedAt, "precondition: pre-migration row has nil RulesUpdatedAt")
+		require.True(t, got.UpdatedAt.After(evAfterCreate.ReceivedAt), "precondition: UpdatedAt advanced past t1")
+
+		// Event received after CreatedAt -> no false positive despite UpdatedAt > t1.
+		respAfter := simulate(t, evAfterCreate.ID, []string{tr.ID})
+		assert.NotContains(t, respAfter.Notes, rulesChangedNote)
+
+		// Event received before CreatedAt -> fallback to CreatedAt emits the drift note.
+		respBefore := simulate(t, evBeforeCreate.ID, []string{tr.ID})
+		assert.Contains(t, respBefore.Notes, rulesChangedNote)
 	})
 }

@@ -114,6 +114,8 @@ const (
 	FieldCreated = "created"
 	// FieldUpdated holds the string denoting the updated field in the database.
 	FieldUpdated = "updated"
+	// FieldRulesUpdatedAt holds the string denoting the rules_updated_at field in the database.
+	FieldRulesUpdatedAt = "rules_updated_at"
 	// Table holds the table name of the trigger in the database.
 	Table = "triggers"
 )
@@ -171,6 +173,7 @@ var Columns = []string{
 	FieldCreatedBy,
 	FieldCreated,
 	FieldUpdated,
+	FieldRulesUpdatedAt,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -504,4 +507,9 @@ func ByCreated(opts ...sql.OrderTermOption) OrderOption {
 // ByUpdated orders the results by the updated field.
 func ByUpdated(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUpdated, opts...).ToFunc()
+}
+
+// ByRulesUpdatedAt orders the results by the rules_updated_at field.
+func ByRulesUpdatedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRulesUpdatedAt, opts...).ToFunc()
 }

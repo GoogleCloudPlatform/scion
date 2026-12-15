@@ -692,6 +692,20 @@ func (_c *TriggerCreate) SetNillableUpdated(v *time.Time) *TriggerCreate {
 	return _c
 }
 
+// SetRulesUpdatedAt sets the "rules_updated_at" field.
+func (_c *TriggerCreate) SetRulesUpdatedAt(v time.Time) *TriggerCreate {
+	_c.mutation.SetRulesUpdatedAt(v)
+	return _c
+}
+
+// SetNillableRulesUpdatedAt sets the "rules_updated_at" field if the given value is not nil.
+func (_c *TriggerCreate) SetNillableRulesUpdatedAt(v *time.Time) *TriggerCreate {
+	if v != nil {
+		_c.SetRulesUpdatedAt(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *TriggerCreate) SetID(v uuid.UUID) *TriggerCreate {
 	_c.mutation.SetID(v)
@@ -1193,6 +1207,10 @@ func (_c *TriggerCreate) createSpec() (*Trigger, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Updated(); ok {
 		_spec.SetField(trigger.FieldUpdated, field.TypeTime, value)
 		_node.Updated = value
+	}
+	if value, ok := _c.mutation.RulesUpdatedAt(); ok {
+		_spec.SetField(trigger.FieldRulesUpdatedAt, field.TypeTime, value)
+		_node.RulesUpdatedAt = &value
 	}
 	return _node, _spec
 }
@@ -1981,6 +1999,24 @@ func (u *TriggerUpsert) SetUpdated(v time.Time) *TriggerUpsert {
 // UpdateUpdated sets the "updated" field to the value that was provided on create.
 func (u *TriggerUpsert) UpdateUpdated() *TriggerUpsert {
 	u.SetExcluded(trigger.FieldUpdated)
+	return u
+}
+
+// SetRulesUpdatedAt sets the "rules_updated_at" field.
+func (u *TriggerUpsert) SetRulesUpdatedAt(v time.Time) *TriggerUpsert {
+	u.Set(trigger.FieldRulesUpdatedAt, v)
+	return u
+}
+
+// UpdateRulesUpdatedAt sets the "rules_updated_at" field to the value that was provided on create.
+func (u *TriggerUpsert) UpdateRulesUpdatedAt() *TriggerUpsert {
+	u.SetExcluded(trigger.FieldRulesUpdatedAt)
+	return u
+}
+
+// ClearRulesUpdatedAt clears the value of the "rules_updated_at" field.
+func (u *TriggerUpsert) ClearRulesUpdatedAt() *TriggerUpsert {
+	u.SetNull(trigger.FieldRulesUpdatedAt)
 	return u
 }
 
@@ -2899,6 +2935,27 @@ func (u *TriggerUpsertOne) SetUpdated(v time.Time) *TriggerUpsertOne {
 func (u *TriggerUpsertOne) UpdateUpdated() *TriggerUpsertOne {
 	return u.Update(func(s *TriggerUpsert) {
 		s.UpdateUpdated()
+	})
+}
+
+// SetRulesUpdatedAt sets the "rules_updated_at" field.
+func (u *TriggerUpsertOne) SetRulesUpdatedAt(v time.Time) *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetRulesUpdatedAt(v)
+	})
+}
+
+// UpdateRulesUpdatedAt sets the "rules_updated_at" field to the value that was provided on create.
+func (u *TriggerUpsertOne) UpdateRulesUpdatedAt() *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateRulesUpdatedAt()
+	})
+}
+
+// ClearRulesUpdatedAt clears the value of the "rules_updated_at" field.
+func (u *TriggerUpsertOne) ClearRulesUpdatedAt() *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.ClearRulesUpdatedAt()
 	})
 }
 
@@ -3984,6 +4041,27 @@ func (u *TriggerUpsertBulk) SetUpdated(v time.Time) *TriggerUpsertBulk {
 func (u *TriggerUpsertBulk) UpdateUpdated() *TriggerUpsertBulk {
 	return u.Update(func(s *TriggerUpsert) {
 		s.UpdateUpdated()
+	})
+}
+
+// SetRulesUpdatedAt sets the "rules_updated_at" field.
+func (u *TriggerUpsertBulk) SetRulesUpdatedAt(v time.Time) *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetRulesUpdatedAt(v)
+	})
+}
+
+// UpdateRulesUpdatedAt sets the "rules_updated_at" field to the value that was provided on create.
+func (u *TriggerUpsertBulk) UpdateRulesUpdatedAt() *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateRulesUpdatedAt()
+	})
+}
+
+// ClearRulesUpdatedAt clears the value of the "rules_updated_at" field.
+func (u *TriggerUpsertBulk) ClearRulesUpdatedAt() *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.ClearRulesUpdatedAt()
 	})
 }
 

@@ -305,6 +305,11 @@ func Updated(v time.Time) predicate.Trigger {
 	return predicate.Trigger(sql.FieldEQ(FieldUpdated, v))
 }
 
+// RulesUpdatedAt applies equality check predicate on the "rules_updated_at" field. It's identical to RulesUpdatedAtEQ.
+func RulesUpdatedAt(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldRulesUpdatedAt, v))
+}
+
 // InitiatorPrincipalKindEQ applies the EQ predicate on the "initiator_principal_kind" field.
 func InitiatorPrincipalKindEQ(v string) predicate.Trigger {
 	return predicate.Trigger(sql.FieldEQ(FieldInitiatorPrincipalKind, v))
@@ -3223,6 +3228,56 @@ func UpdatedLT(v time.Time) predicate.Trigger {
 // UpdatedLTE applies the LTE predicate on the "updated" field.
 func UpdatedLTE(v time.Time) predicate.Trigger {
 	return predicate.Trigger(sql.FieldLTE(FieldUpdated, v))
+}
+
+// RulesUpdatedAtEQ applies the EQ predicate on the "rules_updated_at" field.
+func RulesUpdatedAtEQ(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldRulesUpdatedAt, v))
+}
+
+// RulesUpdatedAtNEQ applies the NEQ predicate on the "rules_updated_at" field.
+func RulesUpdatedAtNEQ(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNEQ(FieldRulesUpdatedAt, v))
+}
+
+// RulesUpdatedAtIn applies the In predicate on the "rules_updated_at" field.
+func RulesUpdatedAtIn(vs ...time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldIn(FieldRulesUpdatedAt, vs...))
+}
+
+// RulesUpdatedAtNotIn applies the NotIn predicate on the "rules_updated_at" field.
+func RulesUpdatedAtNotIn(vs ...time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNotIn(FieldRulesUpdatedAt, vs...))
+}
+
+// RulesUpdatedAtGT applies the GT predicate on the "rules_updated_at" field.
+func RulesUpdatedAtGT(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldGT(FieldRulesUpdatedAt, v))
+}
+
+// RulesUpdatedAtGTE applies the GTE predicate on the "rules_updated_at" field.
+func RulesUpdatedAtGTE(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldGTE(FieldRulesUpdatedAt, v))
+}
+
+// RulesUpdatedAtLT applies the LT predicate on the "rules_updated_at" field.
+func RulesUpdatedAtLT(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldLT(FieldRulesUpdatedAt, v))
+}
+
+// RulesUpdatedAtLTE applies the LTE predicate on the "rules_updated_at" field.
+func RulesUpdatedAtLTE(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldLTE(FieldRulesUpdatedAt, v))
+}
+
+// RulesUpdatedAtIsNil applies the IsNil predicate on the "rules_updated_at" field.
+func RulesUpdatedAtIsNil() predicate.Trigger {
+	return predicate.Trigger(sql.FieldIsNull(FieldRulesUpdatedAt))
+}
+
+// RulesUpdatedAtNotNil applies the NotNil predicate on the "rules_updated_at" field.
+func RulesUpdatedAtNotNil() predicate.Trigger {
+	return predicate.Trigger(sql.FieldNotNull(FieldRulesUpdatedAt))
 }
 
 // And groups predicates with the AND operator between them.
