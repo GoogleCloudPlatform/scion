@@ -666,5 +666,78 @@ func TestBuildBootstrapForSubstrate_CodexAuthFileAndSuppressedSecretFiles(t *tes
 		if v, exists := envOAuth["ANTHROPIC_API_KEY"]; exists {
 			t.Errorf("env[ANTHROPIC_API_KEY] = %q, want suppressed when CLAUDE_CODE_OAUTH_TOKEN is in env_secret_files", v)
 		}
+
+		// Case 3: Bedrock bearer token + region suppress ANTHROPIC_API_KEY placeholder.
+		envBedrock := buildBootstrapEnvForSubstrate(RunConfig{
+			UnixUsername: "scion",
+			Harness:      claudeCS,
+			ResolvedAuth: &api.ResolvedAuth{
+				Method: "container-script",
+				EnvVars: map[string]string{
+					"AWS_BEARER_TOKEN_BEDROCK": "placeholder-bedrock-tok",
+					"AWS_REGION":               "us-east-1",
+				},
+			},
+		}, claudeSC)
+		if v, exists := envBedrock["ANTHROPIC_API_KEY"]; exists {
+			t.Errorf("env[ANTHROPIC_API_KEY] = %q, want suppressed when Bedrock auth is present", v)
+		}
+
+		// Case 4: Falsy CLAUDE_CODE_USE_BEDROCK=0 / false does NOT suppress ANTHROPIC_API_KEY placeholder.
+		for _, falsy := range []string{"0", "false", "FALSE"} {
+			envFalsy := buildBootstrapEnvForSubstrate(RunConfig{
+				UnixUsername: "scion",
+				Harness:      claudeCS,
+				Env:          []string{"CLAUDE_CODE_USE_BEDROCK=" + falsy},
+			}, claudeSC)
+			if envFalsy["ANTHROPIC_API_KEY"] == "" {
+				t.Errorf("CLAUDE_CODE_USE_BEDROCK=%q suppressed ANTHROPIC_API_KEY placeholder on claudeCS", falsy)
+			}
+			// Fallback path (nil harness -> hasCompetingFallbackAuth).
+			envFallbackFalsy := buildBootstrapEnvForSubstrate(RunConfig{
+				UnixUsername: "scion",
+				Env:          []string{"CLAUDE_CODE_USE_BEDROCK=" + falsy},
+			}, claudeSC)
+			if envFallbackFalsy["ANTHROPIC_API_KEY"] == "" {
+				t.Errorf("CLAUDE_CODE_USE_BEDROCK=%q suppressed ANTHROPIC_API_KEY placeholder on fallback path", falsy)
+			}
+		}
+
+		// Case 5: Fallback path requires Bedrock to be active (truthy flag or token + region).
+		for _, truthy := range []string{"1", "true", "TRUE"} {
+			envTruthy := buildBootstrapEnvForSubstrate(RunConfig{
+				UnixUsername: "scion",
+				Env:          []string{"CLAUDE_CODE_USE_BEDROCK=" + truthy},
+			}, claudeSC)
+			if v, exists := envTruthy["ANTHROPIC_API_KEY"]; exists {
+				t.Errorf("CLAUDE_CODE_USE_BEDROCK=%q: env[ANTHROPIC_API_KEY] = %q, want suppressed", truthy, v)
+			}
+		}
+		envStrayToken := buildBootstrapEnvForSubstrate(RunConfig{
+			UnixUsername: "scion",
+			Env:          []string{"AWS_BEARER_TOKEN_BEDROCK=placeholder-bedrock-tok"},
+		}, claudeSC)
+		if envStrayToken["ANTHROPIC_API_KEY"] == "" {
+			t.Errorf("stray AWS_BEARER_TOKEN_BEDROCK without region suppressed ANTHROPIC_API_KEY placeholder on fallback path")
+		}
+
+		// Case 6: Staged AWS_BEARER_TOKEN_BEDROCK + plain AWS_REGION suppress placeholder on fallback path.
+		bedrockHome := t.TempDir()
+		bedrockInputs := filepath.Join(bedrockHome, ".scion", "harness", "inputs")
+		if err := os.MkdirAll(bedrockInputs, 0o700); err != nil {
+			t.Fatalf("mkdir inputs: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(bedrockInputs, "auth-candidates.json"),
+			[]byte(`{"env_secret_files":{"AWS_BEARER_TOKEN_BEDROCK":"$HOME/.scion/harness/secrets/AWS_BEARER_TOKEN_BEDROCK"}}`), 0o600); err != nil {
+			t.Fatalf("write auth-candidates.json: %v", err)
+		}
+		envStagedBedrock := buildBootstrapEnvForSubstrate(RunConfig{
+			UnixUsername: "scion",
+			HomeDir:      bedrockHome,
+			Env:          []string{"AWS_REGION=us-east-1"},
+		}, claudeSC)
+		if v, exists := envStagedBedrock["ANTHROPIC_API_KEY"]; exists {
+			t.Errorf("staged AWS_BEARER_TOKEN_BEDROCK + AWS_REGION: env[ANTHROPIC_API_KEY] = %q, want suppressed", v)
+		}
 	})
 }

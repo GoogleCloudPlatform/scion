@@ -30,7 +30,7 @@ This script's job:
   1. Determine which auth method Claude Code will use, honoring an explicit
      selection if present and otherwise applying the same precedence as the
      compiled harness:
-         ANTHROPIC_API_KEY > CLAUDE_CODE_OAUTH_TOKEN > auth-file > vertex-ai.
+         ANTHROPIC_API_KEY > AWS_BEARER_TOKEN_BEDROCK > CLAUDE_CODE_OAUTH_TOKEN > auth-file > vertex-ai.
   2. For api-key auth, pre-approve the key by writing the last 20 chars of the
      API key as a fingerprint in .claude.json's customApiKeyResponses so
      Claude Code does not prompt for confirmation.
@@ -45,7 +45,7 @@ This script's job:
   7. Write outputs/resolved-auth.json describing the chosen method.
   8. Write outputs/env.json with env vars to project into the harness process
      (e.g. ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_MODEL,
-     CLAUDE_CODE_EFFORT_LEVEL, or Vertex AI vars).
+     CLAUDE_CODE_EFFORT_LEVEL, Bedrock vars, or Vertex AI vars).
 
 The script is intentionally stdlib-only so it works on any container image
 that ships python3 (declared in config.yaml's required_image_tools).
@@ -117,10 +117,19 @@ SKIP_PERMISSIONS_ENV = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"
 # Documented at https://code.claude.com/docs/en/env-vars.
 DISABLE_FEEDBACK_SURVEY_ENV = "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY"
 
+# Bedrock region discovery names (non-secret; AWS_REGION wins over
+# AWS_DEFAULT_REGION, matching standard AWS SDK precedence).
+_BEDROCK_REGION_KEYS = ("AWS_REGION", "AWS_DEFAULT_REGION")
+_BEDROCK_DISCOVERY_KEYS = frozenset(_BEDROCK_REGION_KEYS)
+
 AUTH = scion_harness.AuthSpec(
     harness="claude",
     methods=[
         scion_harness.env_method("api-key", any_of=["ANTHROPIC_API_KEY"]),
+        scion_harness.env_method("bedrock",
+                                 all_of=["AWS_BEARER_TOKEN_BEDROCK"],
+                                 any_of=list(_BEDROCK_REGION_KEYS),
+                                 hint="provide AWS_BEARER_TOKEN_BEDROCK + AWS_REGION/AWS_DEFAULT_REGION for AWS Bedrock"),
         scion_harness.env_method("oauth-token", any_of=["CLAUDE_CODE_OAUTH_TOKEN"],
                                  hint="set CLAUDE_CODE_OAUTH_TOKEN (generate with `claude setup-token`)"),
         scion_harness.file_method("auth-file", path=CLAUDE_AUTH_FILE, secret_key="CLAUDE_AUTH"),
@@ -279,6 +288,30 @@ def _read_vertex(ctx: scion_harness.ProvisionContext, name: str) -> str:
     if name not in _VERTEX_DISCOVERY_KEYS:
         raise ValueError(f"{name} is not a Vertex AI discovery name")
     return ctx.read_secret(name, env_fallback=name in ctx.env_keys)
+
+
+def _read_bedrock(ctx: scion_harness.ProvisionContext, name: str) -> str:
+    """Read a Bedrock non-secret discovery value ("" when unset).
+
+    Order: a staged secret file, then the process env for auth candidate
+    names. Only names in _BEDROCK_DISCOVERY_KEYS are accepted, so
+    AWS_BEARER_TOKEN_BEDROCK (or any other credential) cannot take the
+    process-env fallback through this helper.
+    """
+    if name not in _BEDROCK_DISCOVERY_KEYS:
+        raise ValueError(f"{name} is not a Bedrock discovery name")
+    return ctx.read_secret(name, env_fallback=name in ctx.env_keys)
+
+
+def _warn_bedrock_region_conflict(ctx: scion_harness.ProvisionContext) -> None:
+    """Warn once when AWS_REGION and AWS_DEFAULT_REGION are both active and differ."""
+    region = _read_bedrock(ctx, "AWS_REGION")
+    default_region = _read_bedrock(ctx, "AWS_DEFAULT_REGION")
+    if region and default_region and region != default_region:
+        ctx.warn(
+            f"AWS_REGION={region!r} and AWS_DEFAULT_REGION={default_region!r} "
+            "differ; using AWS_REGION"
+        )
 
 
 def _apply_api_key_approval(ctx: scion_harness.ProvisionContext, api_key: str) -> None:
@@ -515,6 +548,16 @@ def _build_env_overlay(ctx: scion_harness.ProvisionContext, auth: scion_harness.
     """Build the env vars overlay for outputs/env.json."""
     if auth.method == "api-key" and auth.env_key:
         env = {auth.env_key: _resolve(ctx, auth.env_key)}
+    elif auth.method == "bedrock":
+        region_key = auth.env_key or "AWS_REGION"
+        _warn_bedrock_region_conflict(ctx)
+        env = {
+            "CLAUDE_CODE_USE_BEDROCK": "1",
+            "AWS_BEARER_TOKEN_BEDROCK": _resolve(ctx, "AWS_BEARER_TOKEN_BEDROCK"),
+        }
+        region = _read_bedrock(ctx, region_key)
+        if region:
+            env["AWS_REGION"] = region
     elif auth.method == "oauth-token":
         env = {"CLAUDE_CODE_OAUTH_TOKEN": _resolve(ctx, "CLAUDE_CODE_OAUTH_TOKEN")}
     elif auth.method == "vertex-ai":
@@ -1794,6 +1837,8 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
     extra: dict[str, Any] | None = None
     if auth.method == "vertex-ai":
         extra = {"vertex_ai": True}
+    elif auth.method == "bedrock":
+        extra = {"bedrock": True}
     ctx.write_outputs(auth, env=env, extra=extra)
     ctx.info(f"method={auth.method} model={model} effort={effort or '<claude default>'}")
 

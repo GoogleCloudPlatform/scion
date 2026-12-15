@@ -650,3 +650,45 @@ func TestReservedAgentEnvName_ResolvedAuthStagedMarker(t *testing.T) {
 		t.Error("cloudrun: control: an ordinary resolved-auth entry is not staged")
 	}
 }
+
+func TestSplitResolvedAuthEnv_BedrockTokenStagedRegionPlain(t *testing.T) {
+	const canaryToken = "placeholder-canary-bedrock-token-247"
+	ra := &api.ResolvedAuth{
+		Method: "container-script",
+		EnvVars: map[string]string{
+			"SCION_HARNESS_SELECTED_AUTH": "bedrock",
+			"CLAUDE_CODE_USE_BEDROCK":     "1",
+			"AWS_REGION":                  "us-east-1",
+			"AWS_DEFAULT_REGION":          "us-west-2",
+			"AWS_BEARER_TOKEN_BEDROCK":    canaryToken,
+		},
+	}
+	plain, staged := splitResolvedAuthEnv(ra, nil)
+	plainMap := make(map[string]string, len(plain))
+	for _, entry := range plain {
+		k, v, _ := strings.Cut(entry, "=")
+		plainMap[k] = v
+		if strings.Contains(entry, canaryToken) {
+			t.Errorf("Bedrock bearer token leaked into plain env entry %q", k)
+		}
+	}
+	for k, want := range map[string]string{
+		"SCION_HARNESS_SELECTED_AUTH": "bedrock",
+		"CLAUDE_CODE_USE_BEDROCK":     "1",
+		"AWS_REGION":                  "us-east-1",
+		"AWS_DEFAULT_REGION":          "us-west-2",
+	} {
+		if plainMap[k] != want {
+			t.Errorf("plain[%s] = %q, want %q", k, plainMap[k], want)
+		}
+	}
+	if _, leaked := plainMap["AWS_BEARER_TOKEN_BEDROCK"]; leaked {
+		t.Error("AWS_BEARER_TOKEN_BEDROCK must not be emitted in plain env")
+	}
+	if staged["AWS_BEARER_TOKEN_BEDROCK"] != canaryToken {
+		t.Error("AWS_BEARER_TOKEN_BEDROCK was not routed to staged blob")
+	}
+	if len(staged) != 1 {
+		t.Errorf("staged keys = %v, want only AWS_BEARER_TOKEN_BEDROCK", slices.Sorted(maps.Keys(staged)))
+	}
+}

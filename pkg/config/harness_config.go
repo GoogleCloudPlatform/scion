@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -368,6 +369,87 @@ func harnessConfigDirName(entry HarnessConfigEntry, dirName string) (string, err
 		return "", fmt.Errorf("invalid name in config.yaml: %q contains path components or separators", entry.Name)
 	}
 	return entry.Name, nil
+}
+
+// UnmarshalYAML decodes a HarnessConfigEntry and fills in built-in defaults
+// for auth types whose capability or autodetect entries cannot be written into
+// bundled config.yaml files without breaking pre-#3698 schema validation
+// (TestHarnessConfigs_ValidateAgainstPre3698Schema, ptone/scion#5196).
+func (e *HarnessConfigEntry) UnmarshalYAML(value *yaml.Node) error {
+	type plain HarnessConfigEntry
+	if err := value.Decode((*plain)(e)); err != nil {
+		return err
+	}
+	applyHarnessAuthTypeDefaults(e)
+	return nil
+}
+
+// UnmarshalJSON mirrors UnmarshalYAML so JSON-decoded settings and overlay
+// sections apply the same inferred capability and autodetect defaults.
+func (e *HarnessConfigEntry) UnmarshalJSON(data []byte) error {
+	type plain HarnessConfigEntry
+	if err := json.Unmarshal(data, (*plain)(e)); err != nil {
+		return err
+	}
+	applyHarnessAuthTypeDefaults(e)
+	return nil
+}
+
+// applyHarnessConfigMapAuthTypeDefaults applies applyHarnessAuthTypeDefaults
+// to every entry in a decoded harness_configs map (used after koanf/mapstructure
+// decode, which does not invoke UnmarshalYAML or UnmarshalJSON).
+func applyHarnessConfigMapAuthTypeDefaults(configs map[string]HarnessConfigEntry) {
+	for name, entry := range configs {
+		applyHarnessAuthTypeDefaults(&entry)
+		configs[name] = entry
+	}
+}
+
+// applyHarnessAuthTypeDefaults fills in capability and autodetect entries
+// implied by auth types declared in auth.types that cannot live in bundled
+// config.yaml without failing pre-#3698 schema validation.
+//
+// When auth.types declares "bedrock":
+//   - capabilities.auth.bedrock defaults to support: "yes" when capabilities is
+//     present and capabilities.auth.bedrock.support is unset (an explicit "no"
+//     or "partial" in config.yaml is preserved);
+//   - auth.autodetect.env gets AWS_BEARER_TOKEN_BEDROCK -> "bedrock" when
+//     AWS_BEARER_TOKEN_BEDROCK is listed in bedrock's required_env and that key
+//     is not already mapped. CLAUDE_CODE_USE_BEDROCK is intentionally excluded
+//     (matching CLAUDE_CODE_USE_VERTEX) so falsy values like "0" or "false"
+//     never falsely trigger Bedrock auto-detection or get classified as secrets.
+func applyHarnessAuthTypeDefaults(e *HarnessConfigEntry) {
+	if e == nil || e.Auth == nil {
+		return
+	}
+	bedrockType, hasBedrock := e.Auth.Types["bedrock"]
+	if !hasBedrock {
+		return
+	}
+	if e.Capabilities != nil && e.Capabilities.Auth.Bedrock.Support == "" {
+		e.Capabilities.Auth.Bedrock = api.CapabilityField{Support: api.SupportYes}
+	}
+	hasBearerToken := false
+	for _, req := range bedrockType.RequiredEnv {
+		for _, k := range req.AnyOf {
+			if k == "AWS_BEARER_TOKEN_BEDROCK" {
+				hasBearerToken = true
+				break
+			}
+		}
+		if hasBearerToken {
+			break
+		}
+	}
+	if !hasBearerToken {
+		return
+	}
+	if e.Auth.Autodetect.Env == nil {
+		e.Auth.Autodetect.Env = make(map[string]string)
+	}
+	if _, exists := e.Auth.Autodetect.Env["AWS_BEARER_TOKEN_BEDROCK"]; !exists {
+		e.Auth.Autodetect.Env["AWS_BEARER_TOKEN_BEDROCK"] = "bedrock"
+	}
 }
 
 // ParseHarnessConfigYAML unmarshals raw config.yaml bytes into a

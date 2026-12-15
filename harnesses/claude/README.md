@@ -22,6 +22,7 @@ scion harness-config install https://github.com/GoogleCloudPlatform/scion/harnes
 | Mode | Env / File | Notes |
 |------|-----------|-------|
 | `api-key` (default) | `ANTHROPIC_API_KEY` | Direct API access |
+| `bedrock` | `AWS_BEARER_TOKEN_BEDROCK` + `AWS_REGION` | AWS Bedrock API token (`AWS_DEFAULT_REGION` also accepted; sets `CLAUDE_CODE_USE_BEDROCK=1`) |
 | `oauth-token` | `CLAUDE_CODE_OAUTH_TOKEN` | Generate with `claude setup-token` |
 | `auth-file` | `~/.claude/.credentials.json` | Claude native credentials file |
 | `vertex-ai` | `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_REGION` | Vertex AI with ADC or service account |

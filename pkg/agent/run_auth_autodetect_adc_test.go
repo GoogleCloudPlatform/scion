@@ -145,3 +145,69 @@ func TestAutoDetectAuthSelectedType_OtherFileEnvPairsUnchanged(t *testing.T) {
 		})
 	}
 }
+
+// TestAutoDetectAuthSelectedType_BedrockBeatsAuthFileAndVertexFile verifies
+// that AWS_BEARER_TOKEN_BEDROCK wins over ambient workstation CLAUDE_AUTH and
+// gcloud-adc on the agent-runtime path, while CLAUDE_CODE_USE_BEDROCK=0 never
+// falsely triggers Bedrock auto-detection.
+func TestAutoDetectAuthSelectedType_BedrockBeatsAuthFileAndVertexFile(t *testing.T) {
+	claudeAuth := api.ResolvedSecret{Name: "CLAUDE_AUTH", Type: "file", Target: "/home/scion/.claude/.credentials.json"}
+	adc := api.ResolvedSecret{Name: "gcloud-adc", Type: "file", Target: "/home/scion/.config/gcloud/application_default_credentials.json"}
+	cases := []struct {
+		name string
+		opts *api.StartOptions
+		want string
+	}{
+		{
+			name: "bedrock beats CLAUDE_AUTH",
+			opts: &api.StartOptions{
+				BrokerMode:      true,
+				Env:             map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "tok", "AWS_REGION": "us-east-1"},
+				ResolvedSecrets: []api.ResolvedSecret{claudeAuth},
+			},
+			want: "bedrock",
+		},
+		{
+			name: "bedrock beats gcloud-adc",
+			opts: &api.StartOptions{
+				BrokerMode:      true,
+				Env:             map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "tok", "AWS_REGION": "us-east-1"},
+				ResolvedSecrets: []api.ResolvedSecret{adc},
+			},
+			want: "bedrock",
+		},
+		{
+			name: "bedrock as env secret beats CLAUDE_AUTH and gcloud-adc",
+			opts: &api.StartOptions{
+				BrokerMode: true,
+				Env:        map[string]string{"AWS_REGION": "us-east-1"},
+				ResolvedSecrets: []api.ResolvedSecret{
+					claudeAuth,
+					adc,
+					{Name: "AWS_BEARER_TOKEN_BEDROCK", Type: "environment"},
+				},
+			},
+			want: "bedrock",
+		},
+		{
+			name: "falsy CLAUDE_CODE_USE_BEDROCK=0 with oauth-token selects oauth-token",
+			opts: &api.StartOptions{
+				BrokerMode: true,
+				Env: map[string]string{
+					"CLAUDE_CODE_USE_BEDROCK": "0",
+					"CLAUDE_CODE_OAUTH_TOKEN": "oauth-tok",
+				},
+			},
+			want: "oauth-token",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := &api.AuthConfig{}
+			autoDetectAuthSelectedType(auth, embeddedHarnessAuthMeta(t, "claude"), tc.opts)
+			if auth.SelectedType != tc.want {
+				t.Errorf("SelectedType = %q, want %q", auth.SelectedType, tc.want)
+			}
+		})
+	}
+}

@@ -4145,6 +4145,7 @@ export class ScionPageProjectSettings extends LitElement {
                   <sl-option value="oauth-token">OAuth Token</sl-option>
                   <sl-option value="auth-file">Harness credential file</sl-option>
                   <sl-option value="vertex-ai">Vertex Model Garden</sl-option>
+                  <sl-option value="bedrock">AWS Bedrock</sl-option>
                   <sl-option value="none">No Authentication</sl-option>
                 </sl-select>
                 <span class="field-help"

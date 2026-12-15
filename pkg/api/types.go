@@ -819,7 +819,7 @@ type AgentInfo struct {
 	// template-bundled, broker-local, builtin, unresolved). Provenance only;
 	// Start always sets it, so empty means an older broker (ptone/scion#620).
 	HarnessConfigSource string `json:"harnessConfigSource,omitempty"`
-	HarnessAuth         string `json:"harnessAuth,omitempty"` // Resolved harness auth method (api-key, oauth-token, auth-file, vertex-ai)
+	HarnessAuth         string `json:"harnessAuth,omitempty"` // Resolved harness auth method (api-key, oauth-token, auth-file, vertex-ai, bedrock)
 	// Harness and Model are the resolved harness name and effective model
 	// (set by Start and populated in Hub list responses from the stored
 	// agent config).
@@ -1843,7 +1843,7 @@ type StartOptions struct {
 	HarnessConfigPath        string // Resolved local dir for the harness-config (set when hydrated from the Hub); bypasses on-disk FindHarnessConfigDir lookup
 	HarnessConfigID          string // Hub harness-config record ID of the hydrated HarnessConfigPath (set with it by the broker); empty otherwise
 	HarnessConfigContentHash string // Hub-level harness-config content hash applied to this agent (for agent-info.json)
-	HarnessAuth              string // Late-binding override for auth_selected_type (api-key, oauth-token, auth-file, vertex-ai)
+	HarnessAuth              string // Late-binding override for auth_selected_type (api-key, oauth-token, auth-file, vertex-ai, bedrock)
 	Image                    string
 	SourceTag                string // Explicit Substrate Tag ref override ("<tag>" or "<atespace>/<tag>") for fresh actor launch
 	ProjectPath              string

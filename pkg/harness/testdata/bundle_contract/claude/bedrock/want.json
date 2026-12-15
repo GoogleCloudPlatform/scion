@@ -1,0 +1,13 @@
+{
+  "exit_code": 0,
+  "resolved_auth": {
+    "method": "bedrock",
+    "harness": "claude",
+    "bedrock": true
+  },
+  "env": {
+    "CLAUDE_CODE_USE_BEDROCK": "1",
+    "AWS_BEARER_TOKEN_BEDROCK": "test-bedrock-token-value",
+    "AWS_REGION": "us-east-1"
+  }
+}

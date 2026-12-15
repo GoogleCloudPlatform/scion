@@ -83,7 +83,8 @@ func addVertexAIHost(add func(string), cfg RunConfig, env map[string]string) err
 	if cfg.ResolvedAuth != nil {
 		resolvedFiles = cfg.ResolvedAuth.Files
 	}
-	host, ok, err := harness.ResolveVertexAIHost(harnessName, env, resolvedFiles)
+	stagedEnv, _, _ := collectPresentAuthCredentials(cfg, nil)
+	host, ok, err := harness.ResolveVertexAIHostWithStaged(harnessName, env, stagedEnv, resolvedFiles)
 	if err != nil {
 		return err
 	}

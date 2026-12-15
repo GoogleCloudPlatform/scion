@@ -5085,6 +5085,7 @@ func unmarshalVersionedSettings(k *koanf.Koanf, settings *VersionedSettings) err
 		err = unmarshalSkippingBadSettings(k, settings)
 	}
 	if err == nil {
+		applyHarnessConfigMapAuthTypeDefaults(settings.HarnessConfigs)
 		warnUnknownLocalExperiments(settings.LocalExperiments)
 	}
 	return err

@@ -49,7 +49,7 @@
     },
     "default_harness_auth": {
       "type": "string",
-      "enum": ["", "api-key", "oauth-token", "auth-file", "vertex-ai", "none"],
+      "enum": ["", "api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock", "none"],
       "description": "Default authentication type for new agents. Applied when no explicit auth type is set at the agent, harness-config, or profile level.",
       "x-env-var": "SCION_DEFAULT_HARNESS_AUTH",
       "x-scope": "any",
@@ -973,8 +973,8 @@
         },
         "auth_selected_type": {
           "type": "string",
-          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "none"],
-          "description": "Authentication mechanism to use (e.g., api-key, oauth-token, vertex-ai, auth-file, none)."
+          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock", "none"],
+          "description": "Authentication mechanism to use (e.g., api-key, oauth-token, vertex-ai, bedrock, auth-file, none)."
         },
         "secrets": {
           "type": "array",
@@ -1361,7 +1361,8 @@
             "api_key": { "$ref": "#/$defs/capabilityField" },
             "auth_file": { "$ref": "#/$defs/capabilityField" },
             "oauth_token": { "$ref": "#/$defs/capabilityField" },
-            "vertex_ai": { "$ref": "#/$defs/capabilityField" }
+            "vertex_ai": { "$ref": "#/$defs/capabilityField" },
+            "bedrock": { "$ref": "#/$defs/capabilityField" }
           },
           "additionalProperties": false
         },
@@ -1385,7 +1386,7 @@
       "properties": {
         "default_type": {
           "type": "string",
-          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai"]
+          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock"]
         },
         "types": {
           "type": "object",
@@ -1444,14 +1445,14 @@
           "type": "object",
           "additionalProperties": {
             "type": "string",
-            "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai"]
+            "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock"]
           }
         },
         "files": {
           "type": "object",
           "additionalProperties": {
             "type": "string",
-            "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai"]
+            "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock"]
           }
         }
       },
@@ -1607,7 +1608,7 @@
         "resources": { "$ref": "#/$defs/resourceSpec" },
         "auth_selected_type": {
           "type": "string",
-          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai"]
+          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock"]
         }
       },
       "additionalProperties": false

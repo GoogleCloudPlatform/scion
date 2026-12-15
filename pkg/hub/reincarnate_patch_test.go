@@ -1022,4 +1022,19 @@ func TestReincarnatePatch_UnsupportedHarnessAuthRefused(t *testing.T) {
 	// A value the harness supports is accepted.
 	rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{DryRun: true, HarnessAuth: "api-key"})
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Bedrock is refused for codex (which does not declare bedrock support).
+	rec = reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{DryRun: true, HarnessAuth: "bedrock"})
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "harnessAuth is not supported by harness codex")
+
+	// Bedrock is accepted for claude.
+	t.Run("claude accepts bedrock", func(t *testing.T) {
+		claudeAgent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
+			a.Name = "Reincarnate Claude Agent"
+			a.AppliedConfig.InlineConfig = &api.ScionConfig{Harness: "claude"}
+		})
+		rec := reincarnateAsDev(t, srv, claudeAgent.ID, ReincarnateAgentRequest{DryRun: true, HarnessAuth: "bedrock"})
+		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
 }
