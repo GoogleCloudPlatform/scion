@@ -462,6 +462,8 @@ func normalizeAutoShutoffExemptInRaw(raw map[string]any) {
 		for _, elem := range v {
 			if s, ok := elem.(string); ok {
 				ids = append(ids, s)
+			} else if elem != nil {
+				ids = append(ids, fmt.Sprint(elem))
 			}
 		}
 	default:
