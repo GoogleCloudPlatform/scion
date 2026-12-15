@@ -4035,6 +4035,7 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 	// and generate reply previews using a single batch query.
 	var messageExtensions map[string]*WebChatMessageExt
 	var replyPreviews map[string]chatReplyPreview
+	var refMsgs map[string]*store.Message
 	// extsKnown records that the extension rows were read, so
 	// messageExtensions tells which messages are soft-deleted.
 	extsKnown := false
@@ -4071,8 +4072,9 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 					slog.Warn("chat v2 reply preview extension lookup failed", "key", key, "error", replyExtsErr)
 				}
 
-				refMsgs, err := s.store.GetMessagesByIDs(ctx, replyToIDs)
-				if err == nil {
+				var refErr error
+				refMsgs, refErr = s.store.GetMessagesByIDs(ctx, replyToIDs)
+				if refErr == nil {
 					replyPreviews = make(map[string]chatReplyPreview, len(replyToIDs))
 					// A reply target that no longer exists (removed by
 					// chat retention or any other hard delete) gets a
@@ -4146,6 +4148,22 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 
 	s.noteMessageReactions(ctx, GetIdentityFromContext(ctx), result.Items)
 
+	deletedAgents := chatHistoryDeletedAgentIDs(ctx, s.store, result.Items, refMsgs)
+	var deletedAgentIDs []string
+	if len(deletedAgents) > 0 {
+		deletedAgentIDs = make([]string, 0, len(deletedAgents))
+		for id := range deletedAgents {
+			deletedAgentIDs = append(deletedAgentIDs, id)
+		}
+		slices.Sort(deletedAgentIDs)
+		for id, preview := range replyPreviews {
+			if refMsg := refMsgs[id]; refMsg != nil && strings.HasPrefix(refMsg.Sender, "agent:") && deletedAgents[refMsg.SenderID] {
+				preview.SenderDeleted = true
+				replyPreviews[id] = preview
+			}
+		}
+	}
+
 	resp := chatHistoryResponse{
 		Messages:                    result.Items,
 		NextCursor:                  result.NextCursor,
@@ -4156,9 +4174,64 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 		MessageArtifactsUnavailable: messageArtifactsUnavailable,
 		MessageExtensions:           messageExtensions,
 		ReplyPreviews:               replyPreviews,
+		DeletedAgentIDs:             deletedAgentIDs,
 	}
 	s.addDecisionHistoryViews(ctx, &resp)
 	return resp
+}
+
+// chatHistoryDeletedAgentIDs returns the set of agent sender IDs referenced by
+// items or refMsgs whose agent record is deleted (soft-deleted or absent).
+// On a store read failure it logs a warning and returns nil so a transient
+// error never mislabels live agents as deleted.
+func chatHistoryDeletedAgentIDs(
+	ctx context.Context,
+	st store.Store,
+	items []store.Message,
+	refMsgs map[string]*store.Message,
+) map[string]bool {
+	if st == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var ids []string
+	add := func(sender, senderID string) {
+		if senderID == "" || !strings.HasPrefix(sender, "agent:") {
+			return
+		}
+		if _, ok := seen[senderID]; ok {
+			return
+		}
+		seen[senderID] = struct{}{}
+		ids = append(ids, senderID)
+	}
+	for i := range items {
+		add(items[i].Sender, items[i].SenderID)
+	}
+	for _, refMsg := range refMsgs {
+		if refMsg != nil {
+			add(refMsg.Sender, refMsg.SenderID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	agents, err := st.GetAgentsByIDsIncludingDeleted(ctx, ids)
+	if err != nil {
+		slog.Warn("chat history: batched sender-agent read failed",
+			"agents", len(ids), "error", err)
+		return nil
+	}
+	deleted := make(map[string]bool)
+	for _, id := range ids {
+		if agentPeerDeleted(agents[id]) {
+			deleted[id] = true
+		}
+	}
+	if len(deleted) == 0 {
+		return nil
+	}
+	return deleted
 }
 
 // ---------------------------------------------------------------------------
@@ -7341,6 +7414,11 @@ type chatHistoryResponse struct {
 	MessageArtifactsUnavailable []string                      `json:"messageArtifactsUnavailable,omitempty"`
 	MessageExtensions           map[string]*WebChatMessageExt `json:"messageExtensions,omitempty"` // Phase-3: keyed by message ID
 	ReplyPreviews               map[string]chatReplyPreview   `json:"replyPreviews,omitempty"`     // Phase-3: keyed by reply-to message ID
+	// DeletedAgentIDs lists the unique agent sender IDs referenced by this
+	// page's messages or reply previews whose agent record is soft-deleted
+	// or absent. Omitted when none of the page's agent senders are deleted
+	// or when the batched agent lookup fails.
+	DeletedAgentIDs []string `json:"deletedAgentIds,omitempty"`
 	// Retention marks where the conversation's history now starts because
 	// of the hub's chat retention policy (hub.chat_retention). Set only on
 	// the oldest page (no nextCursor); see chatHistoryRetentionMarker.
@@ -7375,6 +7453,9 @@ type chatReplyPreview struct {
 	// (for example removed by chat retention). SenderName is then empty
 	// and Content is chatReplyUnavailablePreview.
 	Unavailable bool `json:"unavailable,omitempty"`
+	// SenderDeleted is true when the replied-to message was authored by an
+	// agent that has since been deleted (soft-deleted or absent).
+	SenderDeleted bool `json:"senderDeleted,omitempty"`
 }
 
 // chatReplyUnavailablePreview is the content of a reply preview whose

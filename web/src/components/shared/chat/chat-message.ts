@@ -134,6 +134,9 @@ import { copyToClipboard, showCopyFailedToast } from '../../../utils/clipboard.j
 /** Tooltip shown on a failed message whose target agent was deleted. */
 export const DELETED_AGENT_TOOLTIP = 'Mention a live agent with @ to resend.';
 
+/** Tooltip shown on a message sender name when the authoring agent was deleted. */
+export const DELETED_SENDER_TOOLTIP = 'Agent deleted';
+
 /**
  * Whether a failed message's reason/code indicates an unreachable deleted agent.
  * Matches both explicit `agent_unreachable` codes and history rows without a code.
@@ -306,6 +309,8 @@ export interface ReplyPreviewInfo {
   senderName: string;
   content: string;
   unavailable?: boolean;
+  /** True when the replied-to message was authored by an agent that has since been deleted. */
+  senderDeleted?: boolean;
 }
 
 /** The largest box an inline image thumbnail is drawn in, in CSS px. */
@@ -1658,6 +1663,10 @@ export class ScionChatMessage extends LitElement {
   @property()
   senderName = '';
 
+  /** True when this message was authored by an agent that has since been deleted. */
+  @property({ type: Boolean })
+  senderDeleted = false;
+
   /** Timestamp string. */
   @property()
   timestamp = '';
@@ -2108,6 +2117,15 @@ export class ScionChatMessage extends LitElement {
       font-size: var(--chat-fs-base);
       font-weight: 600;
       color: var(--scion-text, #1e293b);
+    }
+
+    .sender-name.deleted {
+      color: var(--scion-text-muted, #64748b);
+      opacity: 0.7;
+    }
+
+    .avatar.deleted {
+      opacity: 0.5;
     }
 
     .msg-time {
@@ -3047,6 +3065,11 @@ export class ScionChatMessage extends LitElement {
       font-weight: 600;
       color: var(--scion-primary-hover, #2563eb);
       white-space: nowrap;
+    }
+
+    .reply-preview .reply-sender.deleted {
+      color: var(--scion-text-muted, #64748b);
+      opacity: 0.75;
     }
 
     .reply-preview .reply-content {
@@ -4725,7 +4748,7 @@ export class ScionChatMessage extends LitElement {
   /** Render the reply preview block above the bubble content. */
   private renderReplyPreview() {
     if (!this.replyPreview) return nothing;
-    const { messageId, senderName, content, unavailable } = this.replyPreview;
+    const { messageId, senderName, content, unavailable, senderDeleted } = this.replyPreview;
     if (unavailable) {
       // The quoted message is gone: a muted quote with nothing to jump to.
       return html`
@@ -4736,7 +4759,11 @@ export class ScionChatMessage extends LitElement {
     }
     return html`
       <div class="reply-preview" @click=${() => this.handleScrollToMessage(messageId)}>
-        <span class="reply-sender">${senderName}</span>
+        <span
+          class="reply-sender${senderDeleted ? ' deleted' : ''}"
+          title=${senderDeleted ? DELETED_SENDER_TOOLTIP : nothing}
+          >${senderName}</span
+        >
         <span class="reply-content">${content}</span>
       </div>
     `;
@@ -4785,11 +4812,18 @@ export class ScionChatMessage extends LitElement {
         ${this.showHeader && this.fromAgent
           ? html`
               <div class="agent-header-row">
-                <div class="avatar" style="background: ${this.getAvatarColor()}">
+                <div
+                  class="avatar${this.senderDeleted ? ' deleted' : ''}"
+                  style="background: ${this.getAvatarColor()}"
+                >
                   ${this.getInitials()}
                 </div>
                 <div class="bubble-header">
-                  <span class="sender-name">${this.senderName || this.sender}</span>
+                  <span
+                    class="sender-name${this.senderDeleted ? ' deleted' : ''}"
+                    title=${this.senderDeleted ? DELETED_SENDER_TOOLTIP : nothing}
+                    >${this.senderName || this.sender}</span
+                  >
                   ${this.senderProjectSlug
                     ? html`<span class="cross-project-label">${this.senderProjectSlug}</span>`
                     : nothing}
@@ -4872,7 +4906,8 @@ export class ScionChatMessage extends LitElement {
   private renderActionsButton(): TemplateResult | typeof nothing {
     if (!this.actionsEnabled) return nothing;
     const who = this.senderName || this.sender;
-    const label = `More actions, message from ${who}, ${this.formatTime()}`;
+    const whoLabel = this.senderDeleted ? `${who} (deleted)` : who;
+    const label = `More actions, message from ${whoLabel}, ${this.formatTime()}`;
     const active = this.actionsTabIndex === 0;
     return html`<button
       type="button"

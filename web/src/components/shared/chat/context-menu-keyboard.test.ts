@@ -239,4 +239,38 @@ describe('shared popup menu', () => {
     expect(reacted).toEqual(['👍']);
     expect(closed).toBe(true);
   });
+
+  it('renders a non-interactive notice above items without disrupting keyboard focus', () => {
+    const host = document.createElement('div');
+    const opener = document.createElement('button');
+    document.body.append(opener, host);
+    opener.focus();
+
+    const focus = new MenuFocus();
+    const actions: MenuAction[] = [
+      { id: 'reply', label: 'Reply', disabled: true, run: () => {} },
+      { id: 'copy', label: 'Copy text', run: () => {} },
+    ];
+
+    focus.opened();
+    render(
+      renderMenu(actions, {
+        label: 'Message actions, gone-bot (Agent deleted)',
+        notice: 'Agent deleted',
+        focus,
+        close: () => {},
+      }),
+      host
+    );
+
+    const menu = host.querySelector<HTMLElement>('[role="menu"]')!;
+    const notice = menu.querySelector<HTMLElement>('.context-menu-notice');
+    expect(notice?.textContent?.trim()).toBe('Agent deleted');
+    expect(notice?.getAttribute('role')).toBe('presentation');
+
+    focus.afterRender(menu);
+    expect(document.activeElement?.textContent?.trim()).toBe('Reply');
+    key(menu, 'ArrowDown');
+    expect(document.activeElement?.textContent?.trim()).toBe('Copy text');
+  });
 });

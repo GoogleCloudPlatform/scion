@@ -137,6 +137,8 @@ export interface MenuOptions {
   focus: MenuFocus;
   /** Close the menu (the host clears its open state). */
   close: () => void;
+  /** Optional non-interactive status line rendered above the menu items (desktop). */
+  notice?: string;
   /** Optional 4x3 quick-reaction grid rendered below the menu items (desktop). */
   quickReactions?: readonly ActionSheetReaction[];
   /** Called when a quick-reaction emoji is chosen from the desktop menu. */
@@ -280,6 +282,9 @@ export function renderMenu(actions: MenuAction[], opts: MenuOptions): TemplateRe
       @click=${(e: Event): void => e.stopPropagation()}
       @keydown=${(e: KeyboardEvent): void => handleMenuKeydown(e, opts)}
     >
+      ${opts.notice
+        ? html`<div class="context-menu-notice" role="presentation">${opts.notice}</div>`
+        : nothing}
       ${renderMenuRows(actions, () => opts.focus.restoreIfLost())}
       ${reactions
         ? html`

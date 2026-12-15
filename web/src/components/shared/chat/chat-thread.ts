@@ -309,6 +309,8 @@ interface HistoryWindow extends DecisionHistoryMaps {
     { messageId: string; replyToId?: string; editedAt?: string; deletedAt?: string }
   >;
   replyPreviews?: Record<string, ReplyPreviewInfo>;
+  /** Agent sender IDs on this page whose agent record has been deleted. */
+  deletedAgentIds?: string[];
   /** On the oldest page only: where the retention policy cut the history. */
   retention?: HistoryRetention;
 }
@@ -617,6 +619,7 @@ interface AgentMenuTarget {
   displayName: string;
   projectId: string;
   canAttach: boolean;
+  deleted?: boolean;
 }
 
 /**
@@ -1200,6 +1203,8 @@ export class ScionChatThread extends LitElement {
 
   /** Reply previews keyed by reply-to message ID. */
   private v2ReplyPreviewMap = new Map<string, ReplyPreviewInfo>();
+  /** Agent sender IDs reported as deleted by hub history responses. */
+  private v2DeletedAgentIds = new Set<string>();
 
   /** Bound listener for v2 SSE message-edited events. */
   private _v2EditHandler = this.handleV2MessageEdited.bind(this);
@@ -1325,6 +1330,23 @@ export class ScionChatThread extends LitElement {
 
   /** Bound listener for v2 SSE read-state events (DM "seen" receipts). */
   private _v2ReadStateHandler = this.handleV2ReadStateEvent.bind(this);
+
+  /** Bound listener for SSE agents-updated events (picks up live agent deletions). */
+  private _v2AgentsUpdatedHandler = (): void => {
+    const deleted =
+      typeof stateManager.getDeletedAgentIds === 'function'
+        ? stateManager.getDeletedAgentIds()
+        : null;
+    if (!deleted || deleted.size === 0) return;
+    let changed = false;
+    for (const id of deleted) {
+      if (!this.v2DeletedAgentIds.has(id)) {
+        this.v2DeletedAgentIds.add(id);
+        changed = true;
+      }
+    }
+    if (changed) this.requestUpdate();
+  };
 
   // ---- DM read receipt ("seen") state ----
 
@@ -2000,6 +2022,15 @@ export class ScionChatThread extends LitElement {
         padding: 0.25rem 0;
       }
 
+      .context-menu-notice {
+        padding: 0.375rem 0.75rem;
+        font-size: var(--chat-fs-sm);
+        color: var(--scion-text-muted, #64748b);
+        border-bottom: 1px solid var(--scion-border, #e2e8f0);
+        white-space: nowrap;
+        user-select: none;
+      }
+
       .context-menu-item {
         display: flex;
         align-items: center;
@@ -2268,6 +2299,7 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
     stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
+    stateManager.removeEventListener('agents-updated', this._v2AgentsUpdatedHandler);
     this.unsubscribeDecisionUpdated();
 
     // Clear read-receipt state — it belongs to the conversation we just left.
@@ -2289,6 +2321,7 @@ export class ScionChatThread extends LitElement {
     // Clear message state
     this._pendingIdempotencyKeys.clear();
     this.messageMap.clear();
+    this.v2DeletedAgentIds.clear();
     this.reactionsStore.clear();
     this.canonicalConversationId = '';
     this._artifactRefsUnavailable.clear();
@@ -2375,6 +2408,7 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
     stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
+    stateManager.removeEventListener('agents-updated', this._v2AgentsUpdatedHandler);
     this.unsubscribeDecisionUpdated();
     this.clearSeenState();
     // Clean up typing timers
@@ -2462,6 +2496,28 @@ export class ScionChatThread extends LitElement {
       changed = true;
     }
     if (changed) this.requestUpdate();
+  }
+
+  /** Merge hub-reported deleted agent sender IDs from a history page. */
+  private mergeDeletedAgentIds(ids: readonly string[] | undefined): void {
+    if (!ids || ids.length === 0) return;
+    let changed = false;
+    for (const id of ids) {
+      if (id && !this.v2DeletedAgentIds.has(id)) {
+        this.v2DeletedAgentIds.add(id);
+        changed = true;
+      }
+    }
+    if (changed) this.requestUpdate();
+  }
+
+  /** Whether `msg` was authored by an agent known to be deleted (hub history or live SSE). */
+  private isSenderAgentDeleted(msg: Message): boolean {
+    if (!this.isSenderAgent(msg) || !msg.senderId) return false;
+    if (this.v2DeletedAgentIds.has(msg.senderId)) return true;
+    return typeof stateManager.getDeletedAgentIds === 'function'
+      ? stateManager.getDeletedAgentIds().has(msg.senderId)
+      : false;
   }
 
   /** Check if a message sender is an agent (v2 multi-sender). */
@@ -2569,6 +2625,7 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
     stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
+    stateManager.removeEventListener('agents-updated', this._v2AgentsUpdatedHandler);
     this.unsubscribeDecisionUpdated();
   }
 
@@ -2951,6 +3008,7 @@ export class ScionChatThread extends LitElement {
           { messageId: string; replyToId?: string; editedAt?: string; deletedAt?: string }
         >;
         replyPreviews?: Record<string, ReplyPreviewInfo>;
+        deletedAgentIds?: string[];
         retention?: HistoryRetention;
         canPost?: boolean;
         _capabilities?: ChatCapabilities;
@@ -2997,6 +3055,7 @@ export class ScionChatThread extends LitElement {
           this.v2ReplyPreviewMap.set(msgId, preview);
         }
       }
+      this.mergeDeletedAgentIds(data?.deletedAgentIds);
 
       if (this.filtered) {
         // The starred-only variant says whether older starred messages
@@ -3039,6 +3098,7 @@ export class ScionChatThread extends LitElement {
     stateManager.addEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.addEventListener('chat-message-deleted', this._v2DeleteHandler);
     stateManager.addEventListener('chat-message-reactions', this._v2ReactionsHandler);
+    stateManager.addEventListener('agents-updated', this._v2AgentsUpdatedHandler);
     this.unsubscribeDecisionUpdated();
     this._unsubscribeDecisionUpdated = subscribeMessageActionUpdated<Partial<DecisionUpdatedEvent>>(
       'decision',
@@ -3544,6 +3604,7 @@ export class ScionChatThread extends LitElement {
         { messageId: string; replyToId?: string; editedAt?: string; deletedAt?: string }
       >;
       replyPreviews?: Record<string, ReplyPreviewInfo>;
+      deletedAgentIds?: string[];
     } & DecisionHistoryMaps;
     // See fetchHistoryV2: re-checked once the body has been read.
     if (currentId !== this.fetchId) return;
@@ -3574,6 +3635,7 @@ export class ScionChatThread extends LitElement {
         this.v2ReplyPreviewMap.set(msgId, preview);
       }
     }
+    this.mergeDeletedAgentIds(data?.deletedAgentIds);
 
     this.mergeMessages(items);
     this.scheduleStarLoad();
@@ -5352,6 +5414,7 @@ export class ScionChatThread extends LitElement {
     this.deactivateUnreadAnchor();
     if (this.viewingAroundMessage) {
       this.messageMap.clear();
+      this.v2DeletedAgentIds.clear();
       this.messages = [];
       this.v2AttachmentMap.clear();
       this.v2ArtifactMap.clear();
@@ -5770,6 +5833,7 @@ export class ScionChatThread extends LitElement {
       const items = data.items ?? data.messages ?? [];
       applyDecisionHistoryMaps(items, data);
       this.messageMap.clear();
+      this.v2DeletedAgentIds.clear();
       this.v2AttachmentMap.clear();
       this.v2MessageExtMap.clear();
       this.v2ReplyPreviewMap.clear();
@@ -5790,6 +5854,7 @@ export class ScionChatThread extends LitElement {
       for (const [msgId, preview] of Object.entries(data.replyPreviews ?? {})) {
         this.v2ReplyPreviewMap.set(msgId, preview);
       }
+      this.mergeDeletedAgentIds(data.deletedAgentIds);
 
       this.nextCursor = data.nextCursor || null;
       this.hasOlderMessages = this.nextCursor !== null;
@@ -6007,12 +6072,14 @@ export class ScionChatThread extends LitElement {
     const member = msg.senderId ? this.agentMembers.find((m) => m.id === msg.senderId) : undefined;
     const senderSlug = msg.sender.startsWith('agent:') ? msg.sender.slice(6) : '';
     const slug = senderSlug || (member?.slug || '').trim();
+    const deleted = this.isSenderAgentDeleted(msg);
     return {
       id: msg.senderId || '',
       slug,
       displayName: this.getSenderDisplayName(msg) || msg.sender,
       projectId: this.resolveAgentActionProjectId(msg),
-      canAttach: Boolean(msg.senderId && member?.canAttach === true),
+      canAttach: !deleted && Boolean(msg.senderId && member?.canAttach === true),
+      deleted,
     };
   }
 
@@ -6095,14 +6162,22 @@ export class ScionChatThread extends LitElement {
     if (this.filtered) return this.filteredMenuActions(msg);
     const isOwnMessage = msg.senderId === (this._currentUserId || this.currentUserId);
     const canEditDelete = isOwnMessage && !this.hasAgentReplyAfter(msg);
+    const senderDeleted = this.isSenderAgentDeleted(msg);
     const actions: MenuAction[] = [
-      { id: 'reply', label: 'Reply', icon: 'reply', run: () => this.handleContextMenuReply() },
+      {
+        id: 'reply',
+        label: 'Reply',
+        icon: 'reply',
+        ...(senderDeleted ? { disabled: true } : {}),
+        run: () => this.handleContextMenuReply(),
+      },
     ];
     if ((this.isDM || this.canPost) && this.replyAllTargets(msg).length > 0) {
       actions.push({
         id: 'reply-all',
         label: 'Reply all',
         icon: 'reply-all',
+        ...(senderDeleted ? { disabled: true } : {}),
         run: () => this.handleContextMenuReplyAll(msg),
       });
     }
@@ -6513,6 +6588,7 @@ export class ScionChatThread extends LitElement {
         id: 'reply',
         label: 'Reply',
         icon: 'reply',
+        ...(this.isSenderAgentDeleted(msg) ? { disabled: true } : {}),
         run: (): void => {
           this.closeContextMenu();
           this.exitFilter({ messageId: msg.id, highlight: true, action: 'reply' }, true);
@@ -6524,6 +6600,7 @@ export class ScionChatThread extends LitElement {
         id: 'reply-all',
         label: 'Reply all',
         icon: 'reply-all',
+        ...(this.isSenderAgentDeleted(msg) ? { disabled: true } : {}),
         run: (): void => {
           this.closeContextMenu();
           this.exitFilter({ messageId: msg.id, highlight: true, action: 'reply-all' }, true);
@@ -6584,6 +6661,7 @@ export class ScionChatThread extends LitElement {
   private activeContextMenu(): {
     label: string;
     heading: string;
+    notice?: string;
     actions: MenuAction[];
     quickReactions?: ActionSheetReaction[];
   } | null {
@@ -6601,12 +6679,26 @@ export class ScionChatThread extends LitElement {
     if (this.contextMenuMessage) {
       const msg = this.contextMenuMessage;
       const sender = this.getSenderDisplayName(msg) || msg.sender;
+      const senderDeleted = this.isSenderAgentDeleted(msg);
       const quickReactions = this.canReactToMessage(msg)
         ? this.quickReactionsForMessage(msg)
         : undefined;
+      const label = senderDeleted
+        ? sender
+          ? `Message actions, ${sender} (Agent deleted)`
+          : 'Message actions, Agent deleted'
+        : sender
+          ? `Message actions, ${sender}`
+          : 'Message actions';
+      const heading = senderDeleted
+        ? sender
+          ? `${sender} — Agent deleted`
+          : 'Agent deleted'
+        : sender;
       return {
-        label: sender ? `Message actions, ${sender}` : 'Message actions',
-        heading: sender,
+        label,
+        heading,
+        ...(senderDeleted ? { notice: 'Agent deleted' } : {}),
         actions: this.messageMenuActions(msg),
         ...(quickReactions ? { quickReactions } : {}),
       };
@@ -6643,6 +6735,7 @@ export class ScionChatThread extends LitElement {
         label: menu.label,
         focus: this._menuFocus,
         close: () => this.closeContextMenu(),
+        ...(menu.notice ? { notice: menu.notice } : {}),
         ...(menu.quickReactions && this.contextMenuMessage
           ? {
               quickReactions: menu.quickReactions,
@@ -6694,11 +6787,13 @@ export class ScionChatThread extends LitElement {
     includeSetDefault = !this.filtered
   ): MenuAction[] {
     const actions: MenuAction[] = [];
+    const disabled = target.deleted === true;
     if (includeSetDefault && !this.isDM && target.slug && !this.isDefaultAgentTarget(target)) {
       actions.push({
         id: 'set-default-agent',
         label: 'Make this agent thread default',
         icon: 'robot',
+        ...(disabled ? { disabled: true } : {}),
         run: () => void this.handleSetDefaultAgent(target.slug),
       });
     }
@@ -6707,6 +6802,7 @@ export class ScionChatThread extends LitElement {
         id: 'open-terminal',
         label: 'Open terminal',
         icon: 'terminal',
+        ...(disabled ? { disabled: true } : {}),
         run: () => this.handleOpenAgentTerminal(target.id),
       });
     }
@@ -6715,6 +6811,7 @@ export class ScionChatThread extends LitElement {
         id: 'open-graph',
         label: 'Open in graph',
         icon: 'diagram-3',
+        ...(disabled ? { disabled: true } : {}),
         run: () => this.handleOpenAgentGraph(target.id, target.projectId),
       });
     }
@@ -8422,9 +8519,19 @@ export class ScionChatThread extends LitElement {
 
       // Phase-3: Get extension data for this message.
       const ext = this.v2MessageExtMap.get(msg.id);
-      const replyPreview = ext?.replyToId
+      const rawReplyPreview = ext?.replyToId
         ? (this.v2ReplyPreviewMap.get(ext.replyToId) ?? null)
         : null;
+      const replyPreview =
+        rawReplyPreview && !rawReplyPreview.senderDeleted && ext?.replyToId
+          ? (() => {
+              const refMsg = this.messageMap.get(ext.replyToId);
+              return refMsg && this.isSenderAgentDeleted(refMsg)
+                ? { ...rawReplyPreview, senderDeleted: true }
+                : rawReplyPreview;
+            })()
+          : rawReplyPreview;
+      const senderDeleted = this.isSenderAgentDeleted(msg);
       rows.push({
         key: `msg:${msg.id}`,
         tpl: html`
@@ -8447,6 +8554,7 @@ export class ScionChatThread extends LitElement {
             senderName=${senderDisplayName}
             ?fromAgent=${isFromAgent}
             ?senderIsAgent=${isAgentSender}
+            ?senderDeleted=${senderDeleted}
             agentSlug=${isFromAgent ? senderDisplayName : ''}
             timestamp=${msg.createdAt}
             .showHeader=${showHeader}
