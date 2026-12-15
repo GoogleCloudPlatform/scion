@@ -132,7 +132,7 @@ export AWS_SECRET_ACCESS_KEY="<minio-secret-key>"
 ```
 
 :::tip[Presigned URLs and network reachability]
-The Hub issues SigV4 presigned GET/PUT URLs derived from `server.storage.endpoint` for direct workspace downloads, artifact access, and agent move bundles. Remote Runtime Brokers and browsers that follow presigned URLs must be able to reach that endpoint hostname and trust its TLS certificate.
+The Hub issues SigV4 presigned GET/PUT URLs derived from `server.storage.endpoint` for direct workspace transfers (`scion sync to|from` and create-time workspace bootstrap), artifact access, and agent move bundles. Remote Runtime Brokers and browsers that follow presigned URLs must be able to reach that endpoint hostname and trust its TLS certificate. Runtime Brokers do not need object-storage credentials or `storage.bucket` configuration — only the Hub holds S3 credentials.
 :::
 
 ### Cloudflare R2
@@ -238,6 +238,7 @@ storage:
 
 - **Checksum compatibility:** The S3 backend configures `aws-sdk-go-v2` with `RequestChecksumCalculationWhenRequired` and `ResponseChecksumValidationWhenRequired` so `PutObject` and `DeleteObjects` work with MinIO, Cloudflare R2, and Ceph RGW without CRC32 trailer errors.
 - **Presigned URL expiry:** SigV4 presigned URLs default to 15 minutes and accept expiries up to 7 days.
+- **Workspace sync (`scion sync to|from`):** Running-agent workspace upload and apply use Hub-issued SigV4 presigned PUT/GET URLs identically on `s3` (AWS S3, MinIO, Cloudflare R2) and `gcs`. Runtime Brokers require no object-storage credentials or bucket configuration.
 - **Storage migration:** `scion server migrate-storage` supports `s3` using the same `server.storage.*` settings and credential resolution (Hub `SecretBackend`, falling back to the AWS SDK default chain).
 - **Chunked chat attachments (`storage.Composer`):** The `s3` backend implements `storage.Composer` for resumable chunked chat attachments (`hub.large_uploads` + `hub.attachment_artifacts`; see [Large File Uploads](/scion/hosted/ha/large-uploads/)). Keep `server.hub.uploads.chunk_bytes` at `>= 5 MiB` (default `8 MiB`) on S3 backends so every non-final chunk is composed 100% server-side via zero-copy `UploadPartCopy` (smaller non-final chunks are transparently coalesced through the Hub with a bounded `4 MiB` RAM spool). Add an S3 bucket lifecycle rule that aborts incomplete multipart uploads (for example after 7 days) and expires objects under `uploads-staging/` after **8 days** as a crash backstop alongside the Hub's `upload-session-sweep` job.
 - **Capability differences from GCS:** The `s3` backend intentionally does not implement `storage.GenerationDeleter` because S3 object versioning is not assumed.
