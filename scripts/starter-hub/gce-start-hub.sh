@@ -15,10 +15,10 @@
 
 # scripts/starter-hub/gce-start-hub.sh - Build and start Scion Hub on GCE with Caddy Reverse Proxy
 #
-# Usage: scripts/starter-hub/gce-start-hub.sh [--full] [--no-tls] [--reset-db]
-#            [--branch <branch>] [--insecure-health-check]
+# Usage: scripts/starter-hub/gce-start-hub.sh [--full] [--no-tls] [--no-plugins]
+#            [--reset-db] [--branch <branch>] [--insecure-health-check]
 #
-#   Default (fast): pull → build → restart → health check
+#   Default (fast): pull → build (web, scion, broker plugins) → restart → health check
 #   --full:         Also uploads config files, installs Caddy, updates systemd/Caddy.
 #                   The settings.yaml it writes sets image_registry to
 #                   IMAGE_REGISTRY (default localhost/scion, see hub-config.sh);
@@ -39,6 +39,8 @@
 #                   skipped; the on-VM check still runs. gce-certs.sh is not
 #                   run in this mode, so nothing creates a DNS record for the
 #                   terminator's name.
+#   --no-plugins:   Skip building and installing broker plugin binaries
+#                   (env: SKIP_PLUGINS=true).
 #   --reset-db:     Deletes the hub database before starting (works in both modes)
 #   --branch <b>:   Checkout and build from a specific branch (default: current branch)
 #   --insecure-health-check:
@@ -57,8 +59,9 @@ DOMAIN="${HUB_DOMAIN}"
 RESET_DB=false
 FULL_DEPLOY=false
 BRANCH=""
+SKIP_PLUGINS="${SKIP_PLUGINS:-false}"
 HEALTH_CHECK_INSECURE="${HEALTH_CHECK_INSECURE:-false}"
-USAGE="Usage: $0 [--full] [--no-tls] [--reset-db] [--branch <branch>] [--insecure-health-check]"
+USAGE="Usage: $0 [--full] [--no-tls] [--no-plugins] [--reset-db] [--branch <branch>] [--insecure-health-check]"
 
 # --- Timing & Reporting Helpers ---
 
@@ -115,6 +118,10 @@ while [[ $# -gt 0 ]]; do
             SKIP_TLS=true
             shift
             ;;
+        --no-plugins)
+            SKIP_PLUGINS=true
+            shift
+            ;;
         --insecure-health-check)
             HEALTH_CHECK_INSECURE=true
             shift
@@ -134,6 +141,11 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ "${SKIP_PLUGINS}" != "true" && "${SKIP_PLUGINS}" != "false" ]]; then
+    echo "Error: SKIP_PLUGINS must be 'true' or 'false' (got '${SKIP_PLUGINS}')." >&2
+    exit 1
+fi
 
 # Public base URL (SCION_SERVER_BASE_URL in the unit): the OAuth redirect
 # base and the URL dispatched to agents.
@@ -365,14 +377,12 @@ if $FULL_DEPLOY; then
     # Place uploaded config files
     echo ""
     echo "==> Placing config files..."
-    MERGED_SETTINGS=""
     cleanup_uploaded_settings() {
         sudo rm -f /tmp/scion-settings.yaml /tmp/scion-merge-settings.py
         if [ -n "${MERGED_SETTINGS:-}" ]; then
             sudo rm -f "$MERGED_SETTINGS"
         fi
     }
-    trap cleanup_uploaded_settings EXIT
     sudo mkdir -p /home/scion/.scion
     sudo chown scion:scion /home/scion/.scion
     '"${PLACE_HUB_ENV}"'
@@ -604,7 +614,21 @@ gcloud compute ssh "${SSH_TARGET}" --zone="${ZONE}" --command '
     FULL_DEPLOY='"${FULL_DEPLOY}"'
     ENABLE_GKE='"${ENABLE_GKE}"'
     SKIP_TLS='"${SKIP_TLS}"'
+    SKIP_PLUGINS='"${SKIP_PLUGINS}"'
     REMOTE_START=$SECONDS
+
+    MERGED_SETTINGS=""
+    PLUGIN_BUILD_DIR=""
+    cleanup_remote_temp() {
+        if declare -F cleanup_uploaded_settings >/dev/null 2>&1; then
+            cleanup_uploaded_settings
+        fi
+        if [ -n "${PLUGIN_BUILD_DIR:-}" ]; then
+            sudo -u scion rm -rf -- "${PLUGIN_BUILD_DIR}"
+            PLUGIN_BUILD_DIR=""
+        fi
+    }
+    trap cleanup_remote_temp EXIT
 
     '"${FULL_REMOTE_COMMANDS}"'
 
@@ -639,6 +663,31 @@ gcloud compute ssh "${SSH_TARGET}" --zone="${ZONE}" --command '
     sudo -u scion sh -c "cd /home/scion/scion && /usr/local/go/bin/go build -o scion ./cmd/scion"
     echo "  -> Binary build took $(( SECONDS - BUILD_START ))s"
 
+    # Build canonical broker plugins as non-root scion user (matching build-release.yml)
+    BUILT_PLUGINS=()
+    if [ "$SKIP_PLUGINS" = "true" ]; then
+        echo ""
+        echo "==> Skipping broker plugin builds (--no-plugins)"
+    else
+        echo ""
+        echo "==> Building broker plugins..."
+        PLUGINS_START=$SECONDS
+        PLUGIN_BUILD_DIR=$(sudo -u scion mktemp -d /home/scion/.scion-plugin-build.XXXXXX)
+        for plugin in telegram discord slack teams; do
+            if ! sudo -u scion test -f "/home/scion/scion/extras/scion-${plugin}/go.mod" || \
+               ! sudo -u scion test -d "/home/scion/scion/extras/scion-${plugin}/cmd/scion-plugin-${plugin}"; then
+                echo "  -> Skipping scion-plugin-${plugin} (module not present in checkout)"
+                continue
+            fi
+            PLUGIN_START=$SECONDS
+            echo "  -> Building scion-plugin-${plugin}..."
+            sudo -u scion sh -c '\''cd "/home/scion/scion/extras/scion-$1" && CGO_ENABLED=0 /usr/local/go/bin/go build -o "$2/scion-plugin-$1" "./cmd/scion-plugin-$1"'\'' _ "$plugin" "$PLUGIN_BUILD_DIR"
+            BUILT_PLUGINS+=("$plugin")
+            echo "     built scion-plugin-${plugin} ($(( SECONDS - PLUGIN_START ))s)"
+        done
+        echo "  -> Broker plugin builds took $(( SECONDS - PLUGINS_START ))s (${#BUILT_PLUGINS[@]} built)"
+    fi
+
     # Configure GKE credentials if full deploy with GKE enabled
     if [ "$FULL_DEPLOY" = "true" ] && [ "$ENABLE_GKE" = "true" ]; then
         echo ""
@@ -665,6 +714,102 @@ gcloud compute ssh "${SSH_TARGET}" --zone="${ZONE}" --command '
     echo "  -> Installing binary..."
     sudo install -o root -g root -m 0755 /home/scion/scion/scion /usr/local/bin/scion
     sudo rm -f /home/scion/scion/scion
+
+    # Install broker plugins atomically as root:root 0755 (not writable by the
+    # scion service user). Opens both the staging directory and staged binary
+    # with O_NOFOLLOW and verifies ownership and regular-file type on the open
+    # file descriptors before streaming to a root-owned temp file in
+    # /usr/local/bin and replacing atomically (TOCTOU-safe).
+    if (( ${#BUILT_PLUGINS[@]} > 0 )); then
+        echo "  -> Installing broker plugins..."
+        for plugin in "${BUILT_PLUGINS[@]}"; do
+            sudo python3 -I - "${PLUGIN_BUILD_DIR}" "scion-plugin-${plugin}" "/usr/local/bin/scion-plugin-${plugin}" <<'\''SCION_INSTALL_PLUGIN_PY_EOF'\''
+import errno
+import os
+import pwd
+import shutil
+import stat
+import sys
+import tempfile
+
+stage_dir, bin_name, dest = sys.argv[1:4]
+
+
+def die(msg: str) -> None:
+    print(f"Error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+if os.geteuid() == 0:
+    try:
+        expected_uid = pwd.getpwnam("scion").pw_uid
+    except KeyError:
+        die("unknown user: scion")
+else:
+    expected_uid = int(os.environ.get("SCION_TEST_PLUGIN_UID", str(os.geteuid())))
+
+dir_fd = -1
+src_fd = -1
+dest_dir_fd = -1
+tmp_path = None
+try:
+    dir_fd = os.open(stage_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    dir_st = os.fstat(dir_fd)
+    if not stat.S_ISDIR(dir_st.st_mode) or dir_st.st_uid != expected_uid:
+        die(f"staging directory {stage_dir} must be a directory owned by uid {expected_uid}")
+
+    src_fd = os.open(bin_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    st = os.fstat(src_fd)
+    if not stat.S_ISREG(st.st_mode):
+        die(f"staged plugin binary {stage_dir}/{bin_name} must be a regular file")
+    if st.st_uid != expected_uid:
+        die(f"staged plugin binary {stage_dir}/{bin_name} must be owned by uid {expected_uid}, got {st.st_uid}")
+
+    dest_dir = os.path.dirname(dest) or "/"
+    with os.fdopen(src_fd, "rb") as src_file:
+        src_fd = -1
+        with tempfile.NamedTemporaryFile(
+            dir=dest_dir, prefix=f".{bin_name}.", delete=False
+        ) as tmp_file:
+            tmp_path = tmp_file.name
+            shutil.copyfileobj(src_file, tmp_file)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+            if os.geteuid() == 0:
+                os.fchown(tmp_file.fileno(), 0, 0)
+            os.fchmod(tmp_file.fileno(), 0o755)
+    os.replace(tmp_path, dest)
+    tmp_path = None
+    dest_dir_fd = os.open(dest_dir, os.O_RDONLY | os.O_DIRECTORY)
+    os.fsync(dest_dir_fd)
+except OSError as exc:
+    if exc.errno == errno.ELOOP:
+        die(f"staged plugin path must not be a symlink: {stage_dir}/{bin_name}")
+    die(f"failed to install {stage_dir}/{bin_name} to {dest}: {exc}")
+finally:
+    if dest_dir_fd >= 0:
+        os.close(dest_dir_fd)
+    if src_fd >= 0:
+        os.close(src_fd)
+    if dir_fd >= 0:
+        os.close(dir_fd)
+    if tmp_path is not None:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+SCION_INSTALL_PLUGIN_PY_EOF
+            echo "     installed /usr/local/bin/scion-plugin-${plugin}"
+            if sudo -u scion test -e "/home/scion/.scion/plugins/broker/scion-plugin-${plugin}" || \
+               sudo -u scion test -L "/home/scion/.scion/plugins/broker/scion-plugin-${plugin}"; then
+                echo "  -> WARNING: /home/scion/.scion/plugins/broker/scion-plugin-${plugin} exists and takes precedence over /usr/local/bin/scion-plugin-${plugin}; remove or update it to use the newly deployed binary."
+            fi
+        done
+    fi
+    if [ -n "${PLUGIN_BUILD_DIR:-}" ]; then
+        sudo -u scion rm -rf -- "${PLUGIN_BUILD_DIR}"
+        PLUGIN_BUILD_DIR=""
+    fi
 
     '"${FULL_POST_INSTALL_COMMANDS}"'
 
