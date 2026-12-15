@@ -23,10 +23,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -745,4 +747,94 @@ func TestHealthStats_ConnectedBrokersMultiPage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, count)
 	assert.Greater(t, counting.calls, 1, "count should span more than one page")
+}
+
+// TestHandleHealthSummary_HubStorageBackend verifies that the authenticated
+// health summary reports provider, bucket, and hub-scoped prefix for each
+// storage backend and never leaks local paths or credentials.
+func TestHandleHealthSummary_HubStorageBackend(t *testing.T) {
+	t.Run("unconfigured storage omits hub.storage", func(t *testing.T) {
+		srv, _ := testServer(t)
+		srv.SetStorage(nil)
+		tickHubInstance(t, srv)
+
+		rr := doRequest(t, srv, http.MethodGet, "/api/v1/admin/health/summary", nil)
+		require.Equal(t, http.StatusOK, rr.Code)
+
+		var resp HealthSummaryResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		assert.Nil(t, resp.Hub.Storage)
+	})
+
+	cases := []struct {
+		name       string
+		provider   storage.Provider
+		bucket     string
+		hubID      string
+		wantPrefix string
+	}{
+		{
+			name:       "local with hub_id",
+			provider:   storage.ProviderLocal,
+			bucket:     "local",
+			hubID:      "hub-local-1",
+			wantPrefix: "hubs/hub-local-1/",
+		},
+		{
+			name:       "gcs with hub_id",
+			provider:   storage.ProviderGCS,
+			bucket:     "scion-prod-bucket",
+			hubID:      "hub-gcs-1",
+			wantPrefix: "hubs/hub-gcs-1/",
+		},
+		{
+			name:       "s3 with hub_id",
+			provider:   storage.ProviderS3,
+			bucket:     "scion-s3-bucket",
+			hubID:      "hub-s3-1",
+			wantPrefix: "hubs/hub-s3-1/",
+		},
+		{
+			name:       "gcs without hub_id omits prefix",
+			provider:   storage.ProviderGCS,
+			bucket:     "scion-legacy-bucket",
+			hubID:      "",
+			wantPrefix: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := testServer(t)
+			srv.hubID = tc.hubID
+			if tc.provider == storage.ProviderLocal {
+				localDir := filepath.Join(t.TempDir(), "private-host-storage-dir")
+				loc, err := storage.NewLocal(storage.Config{
+					Provider:  storage.ProviderLocal,
+					Bucket:    tc.bucket,
+					LocalPath: localDir,
+				})
+				require.NoError(t, err)
+				srv.SetStorage(loc)
+			} else {
+				srv.SetStorage(&stubHealthStorage{provider: tc.provider, bucket: tc.bucket})
+			}
+			tickHubInstance(t, srv)
+
+			rr := doRequest(t, srv, http.MethodGet, "/api/v1/admin/health/summary", nil)
+			require.Equal(t, http.StatusOK, rr.Code)
+
+			var resp HealthSummaryResponse
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+			require.NotNil(t, resp.Hub.Storage)
+			assert.Equal(t, string(tc.provider), resp.Hub.Storage.Provider)
+			assert.Equal(t, tc.bucket, resp.Hub.Storage.Bucket)
+			assert.Equal(t, tc.wantPrefix, resp.Hub.Storage.Prefix)
+
+			body := rr.Body.String()
+			assert.NotContains(t, body, "private-host-storage-dir", "health summary must not expose local filesystem paths")
+			assert.NotContains(t, body, "secretAccessKey")
+			assert.NotContains(t, body, "serviceAccountJson")
+		})
+	}
 }

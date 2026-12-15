@@ -1390,9 +1390,6 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 	// Initialize OTel logging
 	ctx := context.Background()
 	logProvider, logCleanup, otelErr := logging.InitOTelLogging(ctx, logging.OTelConfig{})
-	if otelErr != nil {
-		log.Printf("Warning: failed to initialize OTel logging: %v", otelErr)
-	}
 	if logCleanup != nil {
 		cleanups = append(cleanups, logCleanup)
 	}
@@ -1414,6 +1411,7 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 		}
 	}
 	var cloudHandler slog.Handler
+	var cloudErr error
 	if cloudLoggingEnabled {
 		logLevel := logging.ResolveLogLeveler(enableDebug)
 		logCfg := logging.CloudLoggingConfig{
@@ -1421,10 +1419,10 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 			HubName:   hubName,
 			HubID:     hubID,
 		}
-		ch, cloudLogCleanup, cloudErr := logging.NewCloudHandler(ctx, logCfg, logLevel)
-		if cloudErr != nil {
-			log.Printf("Warning: failed to initialize Cloud Logging: %v", cloudErr)
-		} else {
+		var ch *logging.CloudHandler
+		var cloudLogCleanup func()
+		ch, cloudLogCleanup, cloudErr = logging.NewCloudHandler(ctx, logCfg, logLevel)
+		if cloudErr == nil {
 			// Wrap with resilient handler for circuit breaker protection.
 			resilientHandler, resilientCleanup := logging.NewResilientCloudHandler(
 				ch, logging.ResilientCloudHandlerConfig{},
@@ -1433,11 +1431,21 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 			lifecycleCloudHandler = resilientHandler
 			cleanups = append(cleanups, cloudLogCleanup)
 			cleanups = append(cleanups, resilientCleanup)
-			log.Printf("Cloud Logging enabled with circuit breaker (logId=%s, project=%s)", logging.FormatLogID(), logging.FormatProjectID())
 		}
 	}
 
+	// Install the structured slog default (which also bridges standard-library
+	// log output via slog.SetDefault) before emitting the first startup log
+	// lines so early logs reach structured stdout and Cloud Logging.
 	logging.SetupWithOTel(component, hubName, enableDebug, useGCP, logProvider, cloudHandler)
+	if otelErr != nil {
+		log.Printf("Warning: failed to initialize OTel logging: %v", otelErr)
+	}
+	if cloudErr != nil {
+		log.Printf("Warning: failed to initialize Cloud Logging: %v", cloudErr)
+	} else if cloudHandler != nil {
+		log.Printf("Cloud Logging enabled with circuit breaker (logId=%s, project=%s)", logging.FormatLogID(), logging.FormatProjectID())
+	}
 
 	// Initialize request logger
 	reqLogCfg := logging.RequestLoggerConfig{
@@ -5159,6 +5167,7 @@ func initHubStorage(ctx context.Context, hubSrv *hub.Server, cfg *config.GlobalC
 		return nil
 	}
 	hubSrv.SetStorage(stor)
+	log.Printf("Local storage configured: %s", defaultStorageDir)
 	return nil
 }
 

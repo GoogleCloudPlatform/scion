@@ -1240,3 +1240,57 @@ func TestRenderDoctorHealthSummary_AgentVersionSkew(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderDoctorHealthSummary_HubStorage(t *testing.T) {
+	cases := []struct {
+		name        string
+		storage     *hubclient.HealthSummaryStorage
+		wantContain string
+		wantAbsent  string
+	}{
+		{
+			name:        "nil storage omits storage suffix",
+			storage:     nil,
+			wantContain: "fleet healthy: 2 live instance(s)",
+			wantAbsent:  "; storage ",
+		},
+		{
+			name: "gcs with bucket and prefix",
+			storage: &hubclient.HealthSummaryStorage{
+				Provider: "gcs",
+				Bucket:   "scion-prod-bucket",
+				Prefix:   "hubs/h1/",
+			},
+			wantContain: "; storage gcs (bucket scion-prod-bucket, prefix hubs/h1/)",
+		},
+		{
+			name: "s3 with bucket only",
+			storage: &hubclient.HealthSummaryStorage{
+				Provider: "s3",
+				Bucket:   "scion-s3-bucket",
+			},
+			wantContain: "; storage s3 (bucket scion-s3-bucket)",
+		},
+		{
+			name: "local provider only",
+			storage: &hubclient.HealthSummaryStorage{
+				Provider: "local",
+			},
+			wantContain: "; storage local",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := degradedSummary()
+			s.Hub.Storage = tc.storage
+
+			rendered := renderDoctorHealthSummary(&s, false)
+			hubLine := findCheck(t, rendered, "hub")
+			assert.Contains(t, hubLine.Message, tc.wantContain)
+			if tc.wantAbsent != "" {
+				assert.NotContains(t, hubLine.Message, tc.wantAbsent)
+			}
+		})
+	}
+}

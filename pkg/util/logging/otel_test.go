@@ -5,9 +5,16 @@ Copyright 2025 The Scion Authors.
 package logging
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	stdlog "log"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
+
+	gcplog "cloud.google.com/go/logging"
 )
 
 func TestNewMultiHandler(t *testing.T) {
@@ -241,4 +248,70 @@ func unwrapLevelFilter(t *testing.T, h slog.Handler) slog.Handler {
 		t.Fatalf("expected the default handler to be a *levelFilter, got %T", h)
 	}
 	return lf.inner
+}
+
+func TestSetupWithOTel_StdLogReachesStructuredAndCloudLogger(t *testing.T) {
+	t.Setenv("K_SERVICE", "")
+
+	stdoutFile, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatalf("create temp stdout: %v", err)
+	}
+	prevStdout := os.Stdout
+	prevSlog, prevOut, prevFlags := slog.Default(), stdlog.Writer(), stdlog.Flags()
+	t.Cleanup(func() {
+		os.Stdout = prevStdout
+		slog.SetDefault(prevSlog)
+		stdlog.SetOutput(prevOut)
+		stdlog.SetFlags(prevFlags)
+		_ = stdoutFile.Close()
+	})
+
+	var cloudEntries []gcplog.Entry
+	cloudHandler := &CloudHandler{
+		component: "scion-hub",
+		level:     slog.LevelInfo,
+		logHook: func(e gcplog.Entry) {
+			cloudEntries = append(cloudEntries, e)
+		},
+	}
+
+	os.Stdout = stdoutFile
+	SetupWithOTel("scion-hub", "test-hub", false, true, nil, cloudHandler)
+
+	const marker = "gcs storage configured: gs://test-bucket"
+	stdlog.Printf("%s", marker)
+	os.Stdout = prevStdout
+
+	out, err := os.ReadFile(stdoutFile.Name())
+	if err != nil {
+		t.Fatalf("read stdout file: %v", err)
+	}
+	var foundStdout bool
+	for _, line := range bytes.Split(bytes.TrimSpace(out), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatalf("stdout line is not valid JSON: %s (%v)", line, err)
+		}
+		if msg, _ := rec["message"].(string); msg == marker {
+			foundStdout = true
+		}
+	}
+	if !foundStdout {
+		t.Fatalf("expected structured stdout JSON record with message %q; got:\n%s", marker, out)
+	}
+
+	if len(cloudEntries) != 1 {
+		t.Fatalf("expected 1 Cloud Logging entry from std log.Printf, got %d", len(cloudEntries))
+	}
+	payload, ok := cloudEntries[0].Payload.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map payload on Cloud Logging entry, got %T", cloudEntries[0].Payload)
+	}
+	if got, _ := payload["message"].(string); got != marker {
+		t.Errorf("Cloud Logging payload message = %q, want %q", got, marker)
+	}
 }
