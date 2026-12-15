@@ -117,11 +117,11 @@ func TestTriggerAgent_EquivalenceLiveSimulateAndSynthetic(t *testing.T) {
 	// Author an active agent_lifecycle trigger using typed event.agent.stage and event.cause.depth.
 	tr := &store.Trigger{
 		ID:          uuid.NewString(),
-		ProjectID:   f.projectA.ID,
+		ProjectID:   f.projectID,
 		Name:        "stopped-low-depth",
 		Status:      store.TriggerStatusActive,
 		SourceKind:  store.TriggerSourceKindAgentLifecycle,
-		SourceID:    f.projectA.ID,
+		SourceID:    f.projectID,
 		MatchTypes:  []string{"agent.stopped"},
 		MatchRules:  []store.TriggerMatchRule{{Dialect: ruleengine.DialectCEL, Expr: `event.agent.stage == "stopped" && event.cause.depth < 2`}},
 		SubjectMode: store.TriggerSubjectModeReuse,
@@ -179,9 +179,9 @@ func TestTriggerAgent_EquivalenceLiveSimulateAndSynthetic(t *testing.T) {
 			evID := uuid.NewString()
 			storedEv := &store.TriggerEvent{
 				ID:         evID,
-				ProjectID:  f.projectA.ID,
+				ProjectID:  f.projectID,
 				SourceKind: store.TriggerSourceKindAgentLifecycle,
-				SourceID:   f.projectA.ID,
+				SourceID:   f.projectID,
 				Type:       "agent.stopped",
 				Subject:    "agent:" + f.agentA.ID,
 				DedupKey:   "dedup-" + evID,
@@ -226,9 +226,9 @@ func TestTriggerAgent_EquivalenceLiveSimulateAndSynthetic(t *testing.T) {
 			// Path 3: Synthetic in-memory input (no DB row).
 			synthEv := hubfire.FireEvent{
 				ID:         "synth-" + evID,
-				ProjectID:  f.projectA.ID,
+				ProjectID:  f.projectID,
 				SourceKind: store.TriggerSourceKindAgentLifecycle,
-				SourceID:   f.projectA.ID,
+				SourceID:   f.projectID,
 				Type:       "agent.stopped",
 				Subject:    "agent:" + f.agentA.ID,
 				OccurredAt: now,
@@ -238,7 +238,7 @@ func TestTriggerAgent_EquivalenceLiveSimulateAndSynthetic(t *testing.T) {
 			act, err := triggerrule.NewEventActivation(synthEv)
 			require.NoError(t, err)
 			synthRes, _, err := f.srv.TriggerRules().MatchAllWithTrace(ctx, celengine.CacheScope{
-				ProjectID: f.projectA.ID,
+				ProjectID: f.projectID,
 				ID:        tr.ID,
 				Revision:  int64(tr.Revision),
 			}, []triggerrule.Rule{
