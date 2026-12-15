@@ -417,7 +417,7 @@ rbac:
   # read-only "get" and "list") for brokers with create_service_accounts: true.
   # Scion never updates, patches, or deletes existing ServiceAccounts. Because
   # Workload Identity authorizes by (pool, namespace, KSA) member, enable only
-  # for namespaces dedicated to Scion agents (avoid with runtime.listAllNamespaces).
+  # for namespaces dedicated to Scion agents (refused with runtime.listAllNamespaces).
   createServiceAccounts: false
 
 runtime:

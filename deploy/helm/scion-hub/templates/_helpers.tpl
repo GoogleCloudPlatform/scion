@@ -632,9 +632,15 @@ silenced by disabling Role rendering.
 */}}
 {{- define "scion-hub.assertRbac" -}}
 {{- $rbac := .Values.rbac | default (dict) }}
+{{- $runtime := .Values.runtime | default (dict) }}
 {{- if hasKey $rbac "create" }}
 {{- if not (kindIs "bool" $rbac.create) }}
 {{- fail (printf "rbac.create is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" $rbac.create)) }}
+{{- end }}
+{{- end }}
+{{- if hasKey $runtime "listAllNamespaces" }}
+{{- if not (kindIs "bool" $runtime.listAllNamespaces) }}
+{{- fail (printf "runtime.listAllNamespaces is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" $runtime.listAllNamespaces)) }}
 {{- end }}
 {{- end }}
 {{- if hasKey $rbac "createServiceAccounts" }}
@@ -643,6 +649,9 @@ silenced by disabling Role rendering.
 {{- end }}
 {{- if and $rbac.createServiceAccounts (not $rbac.create) }}
 {{- fail "rbac.createServiceAccounts is true while rbac.create is false: the chart renders no Role or ClusterRole when rbac.create is false, so ServiceAccount creation RBAC would reach nothing. Set rbac.create=true, or leave rbac.createServiceAccounts=false and grant create on serviceaccounts on your external Role." }}
+{{- end }}
+{{- if and $rbac.createServiceAccounts $runtime.listAllNamespaces }}
+{{- fail "rbac.createServiceAccounts is true while runtime.listAllNamespaces is true: granting cluster-wide create on serviceaccounts across all namespaces is refused. Scope the hub to a dedicated agent namespace (runtime.listAllNamespaces=false) or leave rbac.createServiceAccounts=false." }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -692,7 +701,7 @@ regardless of Helm's template evaluation order.
   resources: ["pods"]
   verbs: ["get", "list", "watch", "create", "delete"]
 - apiGroups: [""]
-  resources: ["pods/exec", "pods/attach", "pods/portforward"]
+  resources: ["pods/exec"]
   verbs: ["create"]
 - apiGroups: [""]
   resources: ["pods/log"]
@@ -700,9 +709,6 @@ regardless of Helm's template evaluation order.
 - apiGroups: [""]
   resources: ["persistentvolumeclaims"]
   verbs: ["create", "get", "list", "delete"]
-- apiGroups: [""]
-  resources: ["configmaps"]
-  verbs: ["get", "list", "create", "delete"]
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["get", "list", "create", "delete"]

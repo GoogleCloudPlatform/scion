@@ -36,7 +36,7 @@ resource "kubernetes_role" "hub" {
 
   rule {
     api_groups = [""]
-    resources  = ["pods/exec", "pods/attach", "pods/portforward"]
+    resources  = ["pods/exec"]
     verbs      = ["create"]
   }
 
@@ -50,12 +50,6 @@ resource "kubernetes_role" "hub" {
     api_groups = [""]
     resources  = ["persistentvolumeclaims"]
     verbs      = ["create", "get", "list", "delete"]
-  }
-
-  rule {
-    api_groups = [""]
-    resources  = ["configmaps"]
-    verbs      = ["get", "list", "create", "delete"]
   }
 
   rule {

@@ -25,8 +25,8 @@ run "default_creates_hub_rbac" {
   }
 
   assert {
-    condition     = length(kubernetes_role.hub[0].rule) == 9
-    error_message = "hub Role must carry all 9 aligned RBAC rules."
+    condition     = length(kubernetes_role.hub[0].rule) == 8
+    error_message = "hub Role must carry all 8 aligned RBAC rules."
   }
 
   assert {
@@ -35,8 +35,8 @@ run "default_creates_hub_rbac" {
   }
 
   assert {
-    condition     = length([for r in kubernetes_role.hub[0].rule : r if toset(r.api_groups) == toset([""]) && toset(r.resources) == toset(["pods/exec", "pods/attach", "pods/portforward"]) && toset(r.verbs) == toset(["create"])]) == 1
-    error_message = "hub Role must grant create on pods/exec, pods/attach, and pods/portforward."
+    condition     = length([for r in kubernetes_role.hub[0].rule : r if toset(r.api_groups) == toset([""]) && toset(r.resources) == toset(["pods/exec"]) && toset(r.verbs) == toset(["create"])]) == 1
+    error_message = "hub Role must grant create on pods/exec only (not pods/attach or pods/portforward)."
   }
 
   assert {
@@ -55,8 +55,8 @@ run "default_creates_hub_rbac" {
   }
 
   assert {
-    condition     = length([for r in kubernetes_role.hub[0].rule : r if toset(r.api_groups) == toset([""]) && toset(r.resources) == toset(["configmaps"]) && toset(r.verbs) == toset(["get", "list", "create", "delete"])]) == 1
-    error_message = "hub Role must grant get/list/create/delete on configmaps."
+    condition     = length([for r in kubernetes_role.hub[0].rule : r if length(setintersection(toset(r.resources), toset(["configmaps", "pods/attach", "pods/portforward"]))) > 0]) == 0
+    error_message = "hub Role must not grant unused configmaps, pods/attach, or pods/portforward resources."
   }
 
   assert {
