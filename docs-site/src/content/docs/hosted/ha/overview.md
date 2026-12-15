@@ -5,7 +5,7 @@ description: What the HA hosted tier provides, when to use it, and how it differ
 
 **HA hosted** is the durable, always-on [hosted](/scion/choosing-a-mode/) availability tier. Its
 control plane — the **Hub** — is **replicated across multiple instances behind a load balancer**,
-backed by an **external managed database (Cloud SQL Postgres)** and **object storage (GCS)**, with
+backed by an **external managed database (Cloud SQL Postgres)** and **object storage (GCS or S3-compatible)**, with
 stateless proxy/hosted brokers. It survives node loss and redeploys without downtime, at the cost
 of running and paying for that external infrastructure.
 
@@ -34,7 +34,7 @@ HA hosted is more to run and pay for than [Single-node](/scion/hosted/single-nod
 provision and operate:
 
 - An external managed database (Cloud SQL Postgres).
-- Object storage (GCS) for durable artifacts.
+- Object storage (GCS or [S3-compatible](/scion/hosted/ha/object-storage-s3/)) for durable artifacts.
 - Load-balanced Hub replicas (e.g. Cloud Run with min-instances ≥ 2), with shared [project storage](/scion/reference/server-config/#project-storage-serverproject_storage).
 - Stateless proxy/hosted brokers, and typically identity providers, IAP, RBAC, and observability.
 
@@ -79,4 +79,5 @@ The HA admin surface is the fullest of any mode:
 - [Kubernetes Runtime](/scion/hosted/ha/kubernetes/) — running agents on Kubernetes.
 - [Identity & Access (RBAC)](/scion/hosted/ha/permissions/) and [Proxy Auth (IAP)](/scion/hosted/ha/auth-proxy-iap/).
 - [Lifecycle Hooks](/scion/hosted/ha/lifecycle-hooks/) and [Multi-Broker Setup](/scion/hosted/ha/multi-broker/).
+- [S3-Compatible Object Storage](/scion/hosted/ha/object-storage-s3/) — configuring AWS S3, MinIO, or Cloudflare R2 for Hub object storage.
 - [Connecting to a Hub](/scion/hosted/user/hosted-user/) — the shared user-facing journey.

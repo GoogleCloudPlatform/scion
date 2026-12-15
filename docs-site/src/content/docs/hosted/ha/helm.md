@@ -243,7 +243,7 @@ refused, because the values would have no effect.
 ## 5. HA hosted values
 
 The hub treats a deployment as HA when `database.driver` is `postgres`, or when
-`storage.provider` is `gcs` and `auth.mode` is `proxy`. On an HA deployment the
+`storage.provider` is `gcs` or `s3` and `auth.mode` is `proxy`. On an HA deployment the
 hub runs its hosted HA preflight before serving anything. The chart checks the
 same conditions at render time, so a configuration the preflight would refuse
 also fails `helm template`. Under `auth.mode: proxy`, an HA deployment needs
@@ -265,7 +265,7 @@ below. There is no value for setting it directly.
   - `password`: requires `database.user` and `database.password`. The password is
     written only into the settings Secret.
 - `database.name` is required.
-- `storage.provider: gcs` with a `storage.bucket` is required under Postgres.
+- `storage.provider: gcs` or `s3` with a `storage.bucket` is required under Postgres.
 - The proxy runs as a native sidecar (`cloudsql.nativeSidecar: true`), which
   needs Kubernetes 1.29 or later. On older clusters, set it to `false`. The proxy
   then starts unordered alongside the hub, so the hub can crash-loop for the
@@ -275,6 +275,29 @@ below. There is no value for setting it directly.
 The chart grants no IAM. The Google service account named in
 `serviceAccount.gcpServiceAccount` needs the Cloud SQL, GCS, and (with `gcpsm`)
 Secret Manager roles your deployment uses. Granting them is the operator's job.
+
+### Object storage (GCS or S3-compatible)
+
+`storage.provider` selects the Hub's blob store: `local` (default, single-pod
+only), `gcs`, or `s3`. When `storage.provider` is `gcs` or `s3`, `storage.bucket`
+is required.
+
+For S3-compatible object storage (AWS S3, MinIO, Cloudflare R2), the chart also
+exposes:
+
+- `storage.region`: rendered as `server.storage.region` (for example `us-west-2`
+  or `auto`).
+- `storage.endpoint`: custom endpoint URL rendered as `server.storage.endpoint`.
+- `storage.forcePathStyle`: when `true`, renders `server.storage.force_path_style: true`.
+- `storage.s3.existingSecret`: optional Kubernetes `Secret` name whose keys
+  (`storage.s3.accessKeyIdKey`, default `AWS_ACCESS_KEY_ID`, and
+  `storage.s3.secretAccessKeyKey`, default `AWS_SECRET_ACCESS_KEY`) are injected
+  into the Hub container as environment variables — static S3 keys are never
+  rendered into `settings.yaml`. Leave empty when authenticating with IRSA or
+  workload identity.
+
+See [S3-Compatible Object Storage](/scion/hosted/ha/object-storage-s3/) for
+complete AWS S3, MinIO, and Cloudflare R2 Helm examples.
 
 ### Secrets backend
 
@@ -553,7 +576,7 @@ hub pods into a separate `Deployment` running `scion server start --role relay`
   `ServiceAccount` (`relay.serviceAccount.gcpServiceAccount`), optional
   `PodDisruptionBudget` (`relay.pdb`), and isolated settings `Secret`
   (`<fullname>-relay-settings`) carrying no hub session secret, OAuth
-  credentials, GCS storage config, or Secret Manager config. When
+  credentials, object storage config, or Secret Manager config. When
   `relay.database.user` (or IAM-derived relay user) differs from the Hub's
   `database.user`, the chart automatically sets `server.database.relay_role` in
   the Hub's `settings.yaml` so Hub schema migration grants that PostgreSQL role
