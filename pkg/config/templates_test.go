@@ -20,11 +20,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
 
 func TestCreateTemplate(t *testing.T) {
@@ -1962,6 +1964,104 @@ func TestFriendlyTemplateName(t *testing.T) {
 			result := FriendlyTemplateName(tt.input)
 			if result != tt.expected {
 				t.Errorf("FriendlyTemplateName(%q) = %q, want %q", tt.input, result, tt.expected)
+			}
+		})
+	}
+}
+
+// templateHashPattern is the test-only reference regex matching a content hash
+// in any ASCII letter case, with or without the "sha256:" prefix.
+var templateHashPattern = regexp.MustCompile(`^(?:[sS][hH][aA]256:)?[0-9a-fA-F]{64}$`)
+
+func TestIsTemplateHashName(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	tests := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{name: "simple name", in: "claude"},
+		{name: "hyphenated name", in: "my-template"},
+		{name: "bare digest", in: digest, want: true},
+		{name: "uppercase digest", in: strings.ToUpper(digest), want: true},
+		{name: "prefixed digest", in: "sha256:" + digest, want: true},
+		{name: "case-insensitive ASCII prefix", in: "SHA256:" + digest, want: true},
+		{name: "mixed-case ASCII prefix", in: "sHa256:" + digest, want: true},
+		{name: "non-sha256 7-byte ASCII prefix", in: "sha512:" + digest},
+		{name: "wrong separator in 7-byte ASCII prefix", in: "sha256-" + digest},
+		{name: "Unicode long s is not an ASCII prefix", in: "ſha256:" + digest},
+		{name: "prefixed invalid digest character", in: "sha256:" + strings.Repeat("a", 63) + "g"},
+		{name: "uppercase prefixed invalid digest character", in: "SHA256:" + strings.Repeat("a", 63) + "g"},
+		{name: "invalid digest character", in: strings.Repeat("a", 63) + "g"},
+		{name: "hex boundary before 0", in: strings.Repeat("a", 63) + "/"},
+		{name: "hex boundary after 9", in: strings.Repeat("a", 63) + ":"},
+		{name: "hex boundary before A", in: strings.Repeat("a", 63) + "@"},
+		{name: "hex boundary after F", in: strings.Repeat("a", 63) + "G"},
+		{name: "hex boundary before a", in: strings.Repeat("a", 63) + "`"},
+		{name: "hex boundary after f", in: strings.Repeat("a", 63) + "g"},
+		{name: "wrong length", in: digest[:63]},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := isTemplateHashName(tt.in)
+			if got != tt.want {
+				t.Fatalf("isTemplateHashName(%q) = %v, want %v", tt.in, got, tt.want)
+			}
+			if wantRegex := templateHashPattern.MatchString(tt.in); got != wantRegex {
+				t.Fatalf("isTemplateHashName(%q) = %v, regex says %v", tt.in, got, wantRegex)
+			}
+		})
+	}
+}
+
+func FuzzIsTemplateHashName(f *testing.F) {
+	digest := strings.Repeat("0f", 32)
+	for _, seed := range []string{
+		"",
+		"claude",
+		digest,
+		"sha256:" + digest,
+		"SHA256:" + strings.ToUpper(digest),
+		"ſha256:" + digest,
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if got, want := isTemplateHashName(s), templateHashPattern.MatchString(s); got != want {
+			t.Fatalf("isTemplateHashName(%q) = %v, regex says %v", s, got, want)
+		}
+	})
+}
+
+func BenchmarkIsTemplateHashName(b *testing.B) {
+	digest := strings.Repeat("0f", 32)
+	inputs := []struct {
+		name  string
+		value string
+	}{
+		{name: "simple-name", value: "my-template"},
+		{name: "bare-hash", value: digest},
+		{name: "prefixed", value: "sha256:" + digest},
+		{name: "uppercase-prefixed", value: "SHA256:" + digest},
+	}
+	methods := []struct {
+		name  string
+		check func(string) bool
+	}{
+		{name: "optimized", check: isTemplateHashName},
+		{name: "previous", check: func(s string) bool {
+			return transfer.IsContentHash(s) || templateHashPattern.MatchString(s)
+		}},
+	}
+	for _, input := range inputs {
+		b.Run(input.name, func(b *testing.B) {
+			for _, method := range methods {
+				b.Run(method.name, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						_ = method.check(input.value)
+					}
+				})
 			}
 		})
 	}
