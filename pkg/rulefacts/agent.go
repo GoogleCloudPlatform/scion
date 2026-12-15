@@ -49,19 +49,30 @@ var TriggerCauseStringAttributeMapping = []struct {
 	{AttrKey: "cause_trigger_id", FieldName: "trigger_id"},
 }
 
+// MaxCauseDepth is the inclusive upper bound on ParseCauseDepth so its decimal
+// representation ("99999999", 8 bytes) always fits the System One
+// event.cause.depth field cap (MaxBytes: 8) and CEL and System One observe the
+// same clamped value.
+const MaxCauseDepth int64 = 99_999_999
+
 // ParseCauseDepth parses a causal chain depth attribute string into a
-// non-negative int64. It is total and never fails: absent, empty, negative,
-// non-numeric, or overflowing inputs return 0.
+// non-negative int64 clamped to [0, MaxCauseDepth]. It is total and never
+// fails: absent, empty, leading-sign ("+5", "-1"), non-numeric, or
+// overflowing inputs return 0; values above MaxCauseDepth clamp to
+// MaxCauseDepth so CEL and System One observe one consistent value.
 func ParseCauseDepth(raw string) int64 {
 	s := strings.TrimSpace(raw)
-	if s == "" {
+	if s == "" || s[0] == '+' {
 		return 0
 	}
-	n, err := strconv.Atoi(s)
+	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil || n < 0 {
 		return 0
 	}
-	return int64(n)
+	if n > MaxCauseDepth {
+		return MaxCauseDepth
+	}
+	return n
 }
 
 // HydrateTriggerAgentObjects projects hub-derived agent_lifecycle event

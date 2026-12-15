@@ -595,10 +595,13 @@ type compileConfig struct {
 	sourceKind string
 }
 
-// WithCompileSourceKind selects the content environment for sourceKind when
-// compiling non-CEL trigger rules (for example System One elements on chat
-// triggers compile against ChatEnvironmentName "trigger_chat"). CEL rules
-// always compile against EnvironmentName ("trigger").
+// WithCompileSourceKind selects the scoped environment for sourceKind when
+// compiling trigger rules: non-CEL rules compile against
+// EnvironmentNameForSourceKind(sourceKind) (for example System One elements on
+// chat triggers compile against ChatEnvironmentName "trigger_chat" and on
+// agent_lifecycle triggers against AgentEnvironmentName "trigger_agent"); CEL
+// rules compile against AgentEnvironmentName ("trigger_agent") for
+// agent_lifecycle triggers and EnvironmentName ("trigger") otherwise.
 func WithCompileSourceKind(sourceKind string) CompileOption {
 	return func(c *compileConfig) {
 		c.sourceKind = sourceKind
@@ -648,6 +651,33 @@ func envRefFor(dialect, sourceKind string, maxRuleBytes int) ruleengine.Environm
 		Consumer:     ConsumerName,
 		Name:         envName,
 		MaxRuleBytes: maxRuleBytes,
+	}
+}
+
+func envVersionForName(envName string) int {
+	if envName == AgentEnvironmentName {
+		return AgentEnvironmentVersion
+	}
+	return EnvironmentVersion
+}
+
+func matchChainElementSource(
+	rawDialect string,
+	sourceKind string,
+	scope celengine.CacheScope,
+	expr string,
+	compileTracker *ruleengine.BudgetTracker,
+	onMiss func(string),
+) *ruleengine.ChainElementSource {
+	envRef := matchEnvRefFor(rawDialect, sourceKind)
+	return &ruleengine.ChainElementSource{
+		Expr:          expr,
+		Scope:         scope,
+		Kind:          ruleengine.KindFilter,
+		EnvRef:        envRef,
+		EnvVersion:    envVersionForName(envRef.Name),
+		CompileBudget: compileTracker,
+		OnCompileMiss: onMiss,
 	}
 }
 
@@ -1382,15 +1412,7 @@ func (r *Rules) MatchAllWithTrace(
 			Index:   through,
 			Dialect: rawDialect,
 			Kind:    ruleengine.KindFilter,
-			Source: &ruleengine.ChainElementSource{
-				Expr:          elem.Expr,
-				Scope:         scope,
-				Kind:          ruleengine.KindFilter,
-				EnvRef:        matchEnvRefFor(rawDialect, effectiveSourceKind(cfg, act)),
-				EnvVersion:    EnvironmentVersion,
-				CompileBudget: cfg.compileTracker,
-				OnCompileMiss: onMiss,
-			},
+			Source:  matchChainElementSource(rawDialect, effectiveSourceKind(cfg, act), scope, elem.Expr, cfg.compileTracker, onMiss),
 		})
 	}
 

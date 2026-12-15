@@ -215,4 +215,22 @@ func TestBuildSystemOneInput_AgentLifecycleHydrationAndCaps(t *testing.T) {
 		_, hasDepth := got["event.cause.depth"]
 		assert.False(t, hasDepth)
 	})
+
+	t.Run("huge_cause_depth_clamped_to_8_bytes_not_omitted", func(t *testing.T) {
+		ev := hubfire.FireEvent{
+			ID:         "ev-s1-huge-depth",
+			ProjectID:  "proj-1",
+			SourceKind: store.TriggerSourceKindAgentLifecycle,
+			Type:       "agent.stopped",
+			Attributes: map[string]string{
+				"agent_id":    "ag-4",
+				"cause_depth": "100000000", // 9 bytes raw; must clamp to "99999999" (8 bytes)
+			},
+		}
+		got := fieldMap(trigger.BuildSystemOneInput(ev).Fields)
+		f, ok := got["event.cause.depth"]
+		require.True(t, ok, "clamped event.cause.depth must not be omitted")
+		assert.Equal(t, "99999999", f.Value)
+		assert.LessOrEqual(t, len(f.Value), trigger.SystemOneMaxCauseDepthBytes)
+	})
 }
