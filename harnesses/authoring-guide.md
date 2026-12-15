@@ -978,7 +978,7 @@ example only failed ones); counting it would make `max_model_calls` count
 failures. Use `failed: true` on dedicated failure events (such as
 `PostToolUseFailure`) so telemetry counts them as failed even when the
 payload has no `success` field and an empty `error` string.
-Extractable fields include `prompt`, `tool_name`, `tool_input`,
+Extractable fields include `prompt`, `tool_name`, `tool_call_id`, `tool_input`,
 `tool_output`, `message`, `session_id`, `success`, `error`, `file_path`,
 and the token fields `input_tokens` (→ `input`), `output_tokens`
 (→ `output`), `cached_tokens` (→ `cache_read`), `cache_write_tokens` (→

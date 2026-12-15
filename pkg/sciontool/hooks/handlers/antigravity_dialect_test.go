@@ -594,6 +594,230 @@ func TestAntigravityDialect_SessionStartAndRichFields(t *testing.T) {
 	})
 }
 
+// TestAntigravityDialect_ConcurrentSameToolCorrelation verifies that concurrent
+// Antigravity calls to the same tool (e.g. parallel read_file) correlate via
+// toolCall.id (agy >= 1.5.4) without colliding, while older payloads omitting
+// toolCall.id still pair via toolName.
+func TestAntigravityDialect_ConcurrentSameToolCorrelation(t *testing.T) {
+	specPath := testutil.HarnessDialectPath(t, "antigravity")
+	md, err := dialects.LoadMappingDialect(specPath)
+	if err != nil {
+		t.Fatalf("LoadMappingDialect(%s): %v", specPath, err)
+	}
+
+	t.Run("parallel read_file calls with distinct toolCall.id correlate out of order", func(t *testing.T) {
+		scrubTelemetryEnv(t)
+		t.Setenv("SCION_HARNESS", "antigravity")
+
+		exporter := tracetest.NewInMemoryExporter()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+		defer func() { _ = tp.Shutdown(context.Background()) }()
+
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		defer func() { _ = mp.Shutdown(context.Background()) }()
+
+		h := NewTelemetryHandler(tp, nil, nil, mp)
+
+		payloads := []map[string]interface{}{
+			{
+				"hookEventName":  "PreToolUse",
+				"conversationId": "conv-parallel-1",
+				"toolCall": map[string]interface{}{
+					"id":   "call-alpha",
+					"name": "read_file",
+					"args": map[string]interface{}{"Path": "/workspace/alpha.txt"},
+				},
+			},
+			{
+				"hookEventName":  "PreToolUse",
+				"conversationId": "conv-parallel-1",
+				"toolCall": map[string]interface{}{
+					"id":   "call-beta",
+					"name": "read_file",
+					"args": map[string]interface{}{"Path": "/workspace/beta.txt"},
+				},
+			},
+			// call-beta finishes first
+			{
+				"hookEventName":  "PostToolUse",
+				"conversationId": "conv-parallel-1",
+				"error":          "",
+				"result":         "contents of beta",
+				"toolCall": map[string]interface{}{
+					"id":   "call-beta",
+					"name": "read_file",
+					"args": map[string]interface{}{"Path": "/workspace/beta.txt"},
+				},
+			},
+			// call-alpha finishes second with an error
+			{
+				"hookEventName":  "PostToolUse",
+				"conversationId": "conv-parallel-1",
+				"error":          "permission denied",
+				"result":         "",
+				"toolCall": map[string]interface{}{
+					"id":   "call-alpha",
+					"name": "read_file",
+					"args": map[string]interface{}{"Path": "/workspace/alpha.txt"},
+				},
+			},
+		}
+
+		for i, payload := range payloads {
+			ev, err := md.Parse(payload)
+			if err != nil {
+				t.Fatalf("Parse(payloads[%d]): %v", i, err)
+			}
+			if err := h.Handle(ev); err != nil {
+				t.Fatalf("Handle(payloads[%d]): %v", i, err)
+			}
+		}
+
+		// No spans should remain leaked in spanStore.
+		h.Flush()
+
+		spans := exporter.GetSpans()
+		if len(spans) != 2 {
+			t.Fatalf("span count = %d, want 2 paired spans (no leaked or unpaired fallback spans)", len(spans))
+		}
+
+		byCallID := make(map[string]tracetest.SpanStub, len(spans))
+		for _, sp := range spans {
+			if sp.Name != "agent.tool.call" {
+				t.Errorf("span name = %q, want agent.tool.call (unpaired fallback indicates span collision)", sp.Name)
+			}
+			attrs := make(map[string]string, len(sp.Attributes))
+			hasDuration := false
+			for _, a := range sp.Attributes {
+				if a.Key == "duration_ms" {
+					hasDuration = true
+					continue
+				}
+				attrs[string(a.Key)] = a.Value.AsString()
+			}
+			if !hasDuration {
+				t.Errorf("span %q missing duration_ms attribute", sp.Name)
+			}
+			callID := attrs["tool_call_id"]
+			if callID == "" {
+				t.Errorf("span %q missing tool_call_id attribute", sp.Name)
+				continue
+			}
+			byCallID[callID] = sp
+		}
+
+		assertSpanAttrs := func(callID, wantPath, wantOutput, wantErr string) {
+			t.Helper()
+			sp, ok := byCallID[callID]
+			if !ok {
+				t.Fatalf("missing span for tool_call_id=%q", callID)
+			}
+			attrs := make(map[string]string, len(sp.Attributes))
+			for _, a := range sp.Attributes {
+				attrs[string(a.Key)] = a.Value.AsString()
+			}
+			if attrs["tool_name"] != "read_file" {
+				t.Errorf("%s tool_name = %q, want read_file", callID, attrs["tool_name"])
+			}
+			if attrs["file_path"] != wantPath {
+				t.Errorf("%s file_path = %q, want %q", callID, attrs["file_path"], wantPath)
+			}
+			if attrs["tool_output"] != wantOutput {
+				t.Errorf("%s tool_output = %q, want %q", callID, attrs["tool_output"], wantOutput)
+			}
+			if attrs["error"] != wantErr {
+				t.Errorf("%s error = %q, want %q", callID, attrs["error"], wantErr)
+			}
+		}
+
+		assertSpanAttrs("call-beta", "/workspace/beta.txt", "contents of beta", "")
+		assertSpanAttrs("call-alpha", "/workspace/alpha.txt", "", "permission denied")
+
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(context.Background(), &rm); err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if got := sumInt64Counter(rm, "agent.tool.calls"); got != 2 {
+			t.Errorf("agent.tool.calls = %d, want 2", got)
+		}
+		durations := float64HistogramDataPoints(rm, "agent.tool.duration")
+		var durationCount uint64
+		for _, dp := range durations {
+			durationCount += dp.Count
+		}
+		if durationCount != 2 {
+			t.Errorf("agent.tool.duration count = %d, want 2 (both calls paired)", durationCount)
+		}
+	})
+
+	t.Run("omitted toolCall.id falls back to toolName pairing", func(t *testing.T) {
+		scrubTelemetryEnv(t)
+		t.Setenv("SCION_HARNESS", "antigravity")
+
+		exporter := tracetest.NewInMemoryExporter()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+		defer func() { _ = tp.Shutdown(context.Background()) }()
+
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		defer func() { _ = mp.Shutdown(context.Background()) }()
+
+		h := NewTelemetryHandler(tp, nil, nil, mp)
+
+		for _, payload := range []map[string]interface{}{
+			{
+				"hook_event_name": "PreToolUse",
+				"conversationId":  "conv-legacy-1",
+				"toolCall": map[string]interface{}{
+					"name": "run_command",
+					"args": map[string]interface{}{"CommandLine": "echo hi"},
+				},
+			},
+			{
+				"hook_event_name": "PostToolUse",
+				"conversationId":  "conv-legacy-1",
+				"error":           "",
+				"result":          "hi",
+				"toolCall": map[string]interface{}{
+					"name": "run_command",
+					"args": map[string]interface{}{"CommandLine": "echo hi"},
+				},
+			},
+		} {
+			ev, err := md.Parse(payload)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if err := h.Handle(ev); err != nil {
+				t.Fatalf("Handle: %v", err)
+			}
+		}
+
+		h.Flush()
+
+		spans := exporter.GetSpans()
+		if len(spans) != 1 {
+			t.Fatalf("span count = %d, want 1 paired span", len(spans))
+		}
+		if spans[0].Name != "agent.tool.call" {
+			t.Errorf("span name = %q, want agent.tool.call", spans[0].Name)
+		}
+		hasDuration := false
+		for _, a := range spans[0].Attributes {
+			if a.Key == "duration_ms" {
+				hasDuration = true
+			}
+			if a.Key == "tool_call_id" {
+				t.Errorf("unexpected tool_call_id attribute %q when payload omitted toolCall.id", a.Value.AsString())
+			}
+		}
+		if !hasDuration {
+			t.Error("paired fallback span missing duration_ms attribute")
+		}
+	})
+}
+
 // sumInt64Counter sums every data point of the named Sum metric across all
 // scope metrics in rm.
 func sumInt64Counter(rm metricdata.ResourceMetrics, name string) int64 {
