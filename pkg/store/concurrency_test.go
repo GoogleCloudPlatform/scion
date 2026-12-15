@@ -132,6 +132,7 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockSCIMTokenIssuance,
 		LockChatSearchTrigramIndex,
 		LockMaintenanceClaimReaper,
+		LockAgentEODShutoff,
 		LockJiraHealthCheck,
 	}
 
@@ -268,6 +269,7 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockSCIMTokenIssuance", LockSCIMTokenIssuance},
 		{"LockChatSearchTrigramIndex", LockChatSearchTrigramIndex},
 		{"LockMaintenanceClaimReaper", LockMaintenanceClaimReaper},
+		{"LockAgentEODShutoff", LockAgentEODShutoff},
 		{"LockPendingSecretOwnerWrite", LockPendingSecretOwnerWrite},
 		{"LockScheduledEventQuota", LockScheduledEventQuota},
 		{"LockScheduledExecOverlap", LockScheduledExecOverlap},

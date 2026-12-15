@@ -240,6 +240,23 @@ type HubServerConfig struct {
 	// (minimum 5 minutes).
 	IdleSuspendAfter time.Duration `json:"idleSuspendAfter" yaml:"idleSuspendAfter" koanf:"idleSuspendAfter"`
 
+	// AutoShutoffEnabled controls whether running agents are automatically
+	// stopped once per local day at AutoShutoffTime in AutoShutoffTimezone.
+	// Stop-only (agents do not auto-wake). Default: false.
+	AutoShutoffEnabled bool `json:"autoShutoffEnabled" yaml:"autoShutoffEnabled" koanf:"autoShutoffEnabled"`
+
+	// AutoShutoffTime is the local 24-hour HH:MM time (00:00..23:59) at which
+	// automatic end-of-day agent shut-off runs.
+	AutoShutoffTime string `json:"autoShutoffTime" yaml:"autoShutoffTime" koanf:"autoShutoffTime"`
+
+	// AutoShutoffTimezone is the portable IANA timezone name (e.g.
+	// "America/Edmonton", "UTC") for AutoShutoffTime.
+	AutoShutoffTimezone string `json:"autoShutoffTimezone" yaml:"autoShutoffTimezone" koanf:"autoShutoffTimezone"`
+
+	// AutoShutoffExemptProjects lists project IDs exempted from automatic
+	// end-of-day agent shut-off.
+	AutoShutoffExemptProjects []string `json:"autoShutoffExemptProjects" yaml:"autoShutoffExemptProjects" koanf:"autoShutoffExemptProjects"`
+
 	// BackgroundLivenessCapLocal caps how long a low-CPU post-startup
 	// background process keeps a local-runtime agent (docker, podman,
 	// container) from auto-suspending after its last activity/CPU work.
@@ -3137,6 +3154,14 @@ var corsListKoanfKeys = []string{
 	"server.broker.cors.allowed_headers",
 }
 
+// alwaysNormalizeListKoanfKeys lists koanf list settings whose string values
+// are always normalized with parseCommaSeparatedList (split on commas, trimmed,
+// empty entries dropped) even when no comma is present.
+var alwaysNormalizeListKoanfKeys = append(
+	append([]string(nil), corsListKoanfKeys...),
+	"server.hub.auto_shutoff_exempt_projects",
+)
+
 // commaSplitBaseKoanfKeys lists non-CORS koanf paths that represent list values
 // and may arrive as comma-separated strings from environment variables.
 var commaSplitBaseKoanfKeys = []string{
@@ -3151,9 +3176,9 @@ var commaSplitBaseKoanfKeys = []string{
 
 // commaSplitKoanfKeys lists all koanf paths that represent list values and may
 // arrive as comma-separated strings from environment variables. Built from
-// commaSplitBaseKoanfKeys and corsListKoanfKeys so the CORS keys are defined
-// in one place and cannot drift.
-var commaSplitKoanfKeys = append(append([]string(nil), commaSplitBaseKoanfKeys...), corsListKoanfKeys...)
+// commaSplitBaseKoanfKeys and alwaysNormalizeListKoanfKeys so the keys are
+// defined in one place and cannot drift.
+var commaSplitKoanfKeys = append(append([]string(nil), commaSplitBaseKoanfKeys...), alwaysNormalizeListKoanfKeys...)
 
 // envListConfigKeys are the GlobalConfig koanf keys (as mapped by
 // envKeyToConfigKey) of list settings whose SCION_SERVER_* env var holds a
@@ -3173,7 +3198,7 @@ var envListConfigKeys = []string{
 // list fields must be slices for correct JSON serialization by ExtractSectionFromKoanf.
 func splitCommaSeparatedKoanfKeys(k *koanf.Koanf) {
 	splitKoanfListKeys(k, commaSplitBaseKoanfKeys)
-	splitKoanfListKeysWithMode(k, corsListKoanfKeys, true)
+	splitKoanfListKeysWithMode(k, alwaysNormalizeListKoanfKeys, true)
 }
 
 // splitKoanfListKeys replaces a string value of each listed key with the
@@ -3347,6 +3372,7 @@ func normalizeListSettings(gc *GlobalConfig) {
 	// CORS lists are, so a comma-separated env value or file entry works.
 	// ParseTrustedProxies checks the result at startup.
 	gc.TrustedProxies = normalizeCORSList(gc.TrustedProxies)
+	gc.Hub.AutoShutoffExemptProjects = normalizeCORSList(gc.Hub.AutoShutoffExemptProjects)
 }
 
 // normalizeCORSList splits every item on commas, trims it and drops empty
