@@ -458,6 +458,7 @@ func TestAgentAllowedList(t *testing.T) {
 		"harness-config.sync", "harness-config.push", "harness-config.pull",
 		"harness-config.delete", "harness-config.reset", "harness-config.upgrade",
 		"trigger", "trigger.create", "trigger.list", "trigger.delete", "trigger.pause", "trigger.resume",
+		"trigger.github", "trigger.github.status",
 		"trigger.webhook", "trigger.webhook.create", "trigger.webhook.list", "trigger.webhook.delete",
 	}
 	for _, path := range expectedAllowed {
@@ -476,6 +477,8 @@ func TestAgentAllowedList(t *testing.T) {
 		"hub.test-identity.delegate", "hub.users", "hub.users.invite", "hub.allow-list",
 		"messages.read",
 		"shared-dir.create", "shared-dir.remove",
+		"trigger.github.settings", "trigger.github.primary",
+		"trigger.github.primary.list", "trigger.github.primary.set", "trigger.github.primary.unset",
 	}
 	for _, path := range notAllowed {
 		assert.False(t, agentAllowed[path], "agentAllowed should NOT contain %s", path)

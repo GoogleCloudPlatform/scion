@@ -258,6 +258,10 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `sync` | Y | - |
 | `templates` (`list`, `show`, `create`, `clone`, `delete`, `update-default`, `import`, `import-url`, `update`, `sync`, `push`, `pull`, `status`) | Y | Y (`import-url` and `update` are project-scoped for `full`-role agents; Hub enforces create-only on `import-url` and forbids `--url` override on `update`, ptone/scion#7836) |
 | `template` (`list`, `show`, `clone`, `delete`, `import`, `import-url`, `update`, `sync`, `push`, `pull`, `status`) | Y | Y (singular alias parity with `templates`) |
+| `trigger github` | Y | Y (status only; routing details redacted for agents, ptone/scion#11898) |
+| `trigger github status` | Y | Y (redacted routing view for agents, ptone/scion#11898) |
+| `trigger github settings` | Y | - (mutating project GitHub trigger settings; Hub refuses agents 403, ptone/scion#11898) |
+| `trigger github primary` (`list`, `set`, `unset`) | Y | - (hub-admin primary repository routing, ptone/scion#11898) |
 | `trigger webhook test-send` | Y | Y (Hub-side `webhook_endpoint.send` decision is sole authority: same-project, good standing, `ScopeAgentNotify`, and owner/bound/`allowProjectAgents`; `--yes` required when non-TTY, ptone/scion#9790) |
 | `tunnel` | Y | - |
 | `tunnel status` | Y | - |

@@ -348,6 +348,14 @@ var agentAllowed = map[string]bool{
 	// trigger.chat.bind and trigger.chat.unbind are human-only (API refuses agents 403).
 	"trigger.chat":          true,
 	"trigger.chat.bindings": true,
+	// Read-only GitHub trigger source status for the project (ptone/scion#11898,
+	// ptone decision trigger_github_status_v2 = get_only_redacted). The Hub
+	// redacts cross-project routing details for agent identities.
+	// trigger.github.settings and trigger.github.primary (list/set/unset) are
+	// deliberately absent: mutating GitHub trigger settings or primary repo
+	// routing is a human/admin operation (API refuses agents 403).
+	"trigger.github":        true,
+	"trigger.github.status": true,
 	// trigger.github (status, settings, primary.*) are deliberately absent
 	// (ptone/scion#8092, Stage 3 rev 1.11 §9.5): human-mode only, as the
 	// project GitHub trigger settings route denies agent identities.
