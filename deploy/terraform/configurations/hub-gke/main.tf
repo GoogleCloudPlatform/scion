@@ -316,9 +316,10 @@ module "hub_gke" {
   port              = local.hub_port
   neg_zones         = local.neg_zones
 
-  # hub-identity grants <hub>-agent no Secret Manager roles, and the chart's
-  # RBAC omits SecretProviderClass: resolved secrets go through namespaced
-  # Kubernetes Secrets instead (Autopilot tolerances stay auto-detected).
+  # hub-identity grants <hub>-agent no Secret Manager roles, and with
+  # runtime.gke = false the chart's RBAC omits SecretProviderClass: resolved
+  # secrets go through namespaced Kubernetes Secrets instead (Autopilot
+  # tolerances stay auto-detected).
   agent_runtime_gke_mode = false
 
   db_name              = module.cloudsql_database.db_name

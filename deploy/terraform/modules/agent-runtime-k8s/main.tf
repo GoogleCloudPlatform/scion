@@ -8,11 +8,11 @@ resource "kubernetes_namespace" "this" {
   }
 }
 
-# Minimum RBAC from kubernetes.md L169-215, cross-checked against
-# pkg/runtime/k8s_runtime.go's actual API calls. Namespaced: hub A gets no
-# rights in hub B's namespace (a project-wide container.developer role,
-# as used in some non-Terraform deployment docs, would remove that
-# isolation).
+# Minimum RBAC aligned with deploy/helm/scion-hub/templates/_helpers.tpl
+# (scion-hub.rbacRules) and cross-checked against pkg/k8s/ and pkg/runtime/'s
+# actual Kubernetes API calls. Namespaced: hub A gets no rights in hub B's
+# namespace (a project-wide container.developer role, as used in some
+# non-Terraform deployment docs, would remove that isolation).
 #
 # create_hub_rbac = false skips this Role and its RoleBinding below. Only
 # hub-gke does that: its Helm chart renders its own Role/RoleBinding in this
@@ -48,19 +48,31 @@ resource "kubernetes_role" "hub" {
 
   rule {
     api_groups = [""]
-    resources  = ["secrets"]
-    verbs      = ["create", "get", "list", "delete"]
-  }
-
-  rule {
-    api_groups = ["secrets-store.csi.x-k8s.io"]
-    resources  = ["secretproviderclasses"]
+    resources  = ["persistentvolumeclaims"]
     verbs      = ["create", "get", "list", "delete"]
   }
 
   rule {
     api_groups = [""]
-    resources  = ["persistentvolumeclaims"]
+    resources  = ["secrets"]
+    verbs      = ["create", "get", "list", "delete"]
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["events"]
+    verbs      = ["get", "list", "watch"]
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["serviceaccounts"]
+    verbs      = var.allow_service_account_create ? ["get", "list", "create"] : ["get", "list"]
+  }
+
+  rule {
+    api_groups = ["secrets-store.csi.x-k8s.io"]
+    resources  = ["secretproviderclasses"]
     verbs      = ["create", "get", "list", "delete"]
   }
 }

@@ -407,6 +407,22 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["create"],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "create": { "const": false } },
+            "required": ["create"]
+          },
+          "then": {
+            "properties": {
+              "createServiceAccounts": {
+                "const": false,
+                "description": "REFUSED when rbac.create is false rather than silently ignored: no Role or ClusterRole is rendered when rbac.create is false."
+              }
+            }
+          }
+        }
+      ],
       "properties": {
         "create": {
           "type": "boolean"
@@ -414,6 +430,10 @@
         "agentNamespace": {
           "type": "string",
           "description": "Optional alias for runtime.namespace. If both are set they must agree."
+        },
+        "createServiceAccounts": {
+          "type": "boolean",
+          "description": "Opt-in. Grants create on serviceaccounts in addition to the default read-only get and list (for brokers with create_service_accounts: true). Scion never updates, patches, or deletes existing ServiceAccounts. Refused when rbac.create is false or runtime.listAllNamespaces is true."
         }
       }
     },
@@ -431,7 +451,7 @@
         },
         "gke": {
           "type": "boolean",
-          "description": "Rendered as runtimes.kubernetes.gke. Default true. config.extra may not override it; false is refused alongside config.existingSecret."
+          "description": "Rendered as runtimes.kubernetes.gke and gates the secretproviderclasses (secrets-store.csi.x-k8s.io) RBAC rule. Default true. config.extra may not override it; false is refused alongside config.existingSecret."
         },
         "sharedDirStorageClass": {
           "type": "string",
@@ -1392,6 +1412,38 @@
         "required": [
           "database"
         ]
+      }
+    },
+    {
+      "description": "rbac.createServiceAccounts=true is refused alongside runtime.listAllNamespaces=true: ServiceAccount creation RBAC is restricted to a single dedicated agent namespace and is not rendered on a ClusterRole.",
+      "if": {
+        "properties": {
+          "runtime": {
+            "properties": {
+              "listAllNamespaces": {
+                "const": true
+              }
+            },
+            "required": [
+              "listAllNamespaces"
+            ]
+          }
+        },
+        "required": [
+          "runtime"
+        ]
+      },
+      "then": {
+        "properties": {
+          "rbac": {
+            "properties": {
+              "createServiceAccounts": {
+                "const": false,
+                "description": "REFUSED when runtime.listAllNamespaces is true: ServiceAccount creation is only permitted on a namespaced Role."
+              }
+            }
+          }
+        }
       }
     }
   ]
