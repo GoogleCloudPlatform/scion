@@ -440,6 +440,19 @@ func TestDockerCheckRefusesMessages(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), ErrCodeAgentNotMessageable)
 	require.Contains(t, rec.Body.String(), "Docker check")
+	// A chat integration's reference resolves a conversation for the
+	// recipient. The check is refused before that conversation exists.
+	const threadRef = "C0CHECK:1.1"
+	asIntegration := func(c context.Context) context.Context {
+		return contextWithIdentity(contextWithBrokerIdentity(c, NewBrokerIdentity("test-broker")), ownerIdent)
+	}
+	ref := postAgentMessageAs(t, srv, asIntegration, check, externalRefMessage(check, "slack", threadRef, ""))
+	require.Equal(t, http.StatusUnprocessableEntity, ref.status, ref.body)
+	require.Contains(t, ref.body, ErrCodeAgentNotMessageable)
+	threadKey, err := deriveBrokerInboundThreadKey(project.ID, threadRef)
+	require.NoError(t, err)
+	_, err = s.GetConversationByExternalRef(ctx, "slack", threadKey)
+	require.ErrorIs(t, err, store.ErrNotFound)
 	groupSend := func(anchor *store.Agent) *httptest.ResponseRecorder {
 		return doRequestAsUser(t, srv, owner, http.MethodPost, "/api/v1/agents/"+anchor.ID+"/message", MessageRequest{
 			StructuredMessage: &messages.StructuredMessage{
@@ -490,6 +503,57 @@ func TestDockerCheckRefusesMessages(t *testing.T) {
 	rows, err := s.ListMessages(ctx, store.MessageFilter{AgentID: check.ID}, store.ListOptions{})
 	require.NoError(t, err)
 	require.Empty(t, rows.Items)
+}
+
+// A chat DM with a Docker check is refused before anything is stored, live
+// or scheduled, even when the message mentions another agent.
+func TestDockerCheckRefusesChatDMs(t *testing.T) {
+	f := newScheduledSendFixture(t)
+	ctx := context.Background()
+	check := &store.Agent{
+		ID: tid("chat-check"), ProjectID: f.project.ID, Name: "chat-check", Slug: "chat-check",
+		Phase: "running", OwnerID: f.bob.ID, CreatedBy: f.bob.ID,
+		AppliedConfig: &store.AgentAppliedConfig{DockerCheck: true},
+	}
+	require.NoError(t, f.store.CreateAgent(ctx, check))
+
+	// The same DM to an ordinary agent is accepted.
+	ordinary := doRequestAsUser(t, f.srv, f.bob, http.MethodPost,
+		"/api/v1/chat/conversations/"+scheduledDMKey(t, "agent", f.agent.ID, "user", f.bob.ID)+"/messages",
+		map[string]string{"content": "hello"})
+	require.Equal(t, http.StatusCreated, ordinary.Code, ordinary.Body.String())
+	delivered := len(f.dispatcher.getMessages())
+
+	key := scheduledDMKey(t, "agent", check.ID, "user", f.bob.ID)
+	content := "@" + f.agent.Slug + " hello"
+	requireRefused := func(rec *httptest.ResponseRecorder) {
+		t.Helper()
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), ErrCodeAgentNotMessageable)
+		require.Contains(t, rec.Body.String(), "Docker check")
+	}
+	requireRefused(doRequestAsUser(t, f.srv, f.bob, http.MethodPost,
+		"/api/v1/chat/conversations/"+key+"/messages", map[string]string{"content": content}))
+	user := NewAuthenticatedUser(f.bob.ID, f.bob.Email, f.bob.DisplayName, f.bob.Role, scheduledSendClientType)
+	direct := httptest.NewRecorder()
+	writeChatSendOutcome(direct)(f.srv.sendChatMessage(ctx, user, key, chatSendInput{Content: content}))
+	requireRefused(direct)
+	requireRefused(doRequestAsUser(t, f.srv, f.bob, http.MethodPost, scheduledConversationPath(key), map[string]any{
+		"content": content, "fire_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+	}))
+
+	require.Empty(t, f.threadMessages(t, key))
+	_, err := f.store.GetConversationByExternalRef(ctx, "native", key)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	dms, err := f.wcs.ListDMs(ctx, f.bob.ID)
+	require.NoError(t, err)
+	for _, dm := range dms {
+		require.NotEqual(t, key, dm.ConversationKey)
+	}
+	n, err := f.sms.CountActiveScheduledMessages(ctx, f.bob.ID)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.Len(t, f.dispatcher.getMessages(), delivered)
 }
 
 // A pub/sub message to a Docker check is refused before it is stored, and an
