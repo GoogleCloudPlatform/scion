@@ -32,6 +32,7 @@ publicUrl: https://tfha-gke-h3.example.com
 
 shutdownGraceSeconds: 25
 terminationGracePeriodSeconds: 45
+preStopSleepSeconds: 5
 lifetimeCapSeconds: 3500
 
 internalTls:

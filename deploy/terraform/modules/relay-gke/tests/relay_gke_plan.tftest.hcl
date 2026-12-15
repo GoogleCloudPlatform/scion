@@ -201,3 +201,69 @@ run "reject_insufficient_shutdown_margin" {
     var.termination_grace_period_seconds,
   ]
 }
+
+run "reject_insufficient_shutdown_margin_with_prestop" {
+  command = plan
+
+  variables {
+    shutdown_grace_seconds           = 26
+    termination_grace_period_seconds = 45
+  }
+
+  expect_failures = [
+    var.termination_grace_period_seconds,
+  ]
+}
+
+run "pre_stop_sleep_seconds_zero_allows_tighter_grace_and_reaches_chart" {
+  command = plan
+
+  variables {
+    pre_stop_sleep_seconds           = 0
+    shutdown_grace_seconds           = 30
+    termination_grace_period_seconds = 45
+  }
+
+  assert {
+    condition     = output.chart_values.preStopSleepSeconds == 0
+    error_message = "preStopSleepSeconds must be passed through to chart_values when set to 0."
+  }
+}
+
+run "reject_custom_pre_stop_exceeding_margin" {
+  command = plan
+
+  variables {
+    pre_stop_sleep_seconds           = 10
+    shutdown_grace_seconds           = 25
+    termination_grace_period_seconds = 45
+  }
+
+  expect_failures = [
+    var.termination_grace_period_seconds,
+  ]
+}
+
+run "reject_negative_pre_stop_sleep_seconds" {
+  command = plan
+
+  variables {
+    pre_stop_sleep_seconds = -1
+  }
+
+  expect_failures = [
+    var.pre_stop_sleep_seconds,
+  ]
+}
+
+run "reject_fractional_pre_stop_sleep_seconds" {
+  command = plan
+
+  variables {
+    pre_stop_sleep_seconds = 2.5
+  }
+
+  expect_failures = [
+    var.pre_stop_sleep_seconds,
+  ]
+}

@@ -52,6 +52,7 @@ limitations under the License.
 {{- fail "relay.probes.liveness.enabled is true while relay.probes.startup.enabled is false; enable the startup probe so liveness does not kill relay pods while waiting on database readiness." }}
 {{- end }}
 {{- $useCloudsql := and (eq .Values.database.driver "postgres") .Values.cloudsql.enabled }}
+{{- $relayPreStopSecs := int (include "scion-hub.relayPreStopSleepSeconds" .) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -198,6 +199,14 @@ spec:
             periodSeconds: {{ int (default 15 $liveness.periodSeconds) }}
             failureThreshold: {{ int (default 3 $liveness.failureThreshold) }}
             timeoutSeconds: {{ int (default 3 $liveness.timeoutSeconds) }}
+          {{- end }}
+          {{- if gt $relayPreStopSecs 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sleep
+                  - {{ printf "%d" $relayPreStopSecs | quote }}
           {{- end }}
           securityContext:
             {{- include "scion-hub.nonRootSecurityContext" . | nindent 12 }}

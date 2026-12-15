@@ -418,8 +418,9 @@ What Terraform and the split charts (`deploy/helm/scion-hub` + `deploy/helm/scio
   `deploy/helm/scion-relay` as a separate release (`<hub>-scion-relay`) gated on
   `module.hub_gke.hub_release_revision` via `boot_prerequisites`, so Hub schema
   migrations and `relay_role` PostgreSQL grants always finish before relay pods
-  roll. Relay pods enforce `terminationGracePeriodSeconds >= shutdownGraceSeconds + 15`
-  (defaults `45s` / `25s`, guaranteeing at least a `5s` margin above `--role relay`'s
+  roll. Relay pods run a `lifecycle.preStop` delay (`preStopSleepSeconds`, default `5s`)
+  and enforce `terminationGracePeriodSeconds >= shutdownGraceSeconds + preStopSleepSeconds + 15`
+  (defaults `45s` / `25s` / `5s`, guaranteeing at least a `5s` margin above `--role relay`'s
   `relayShutdownTimeout = shutdown_grace + 10s`).
 - **Internal hop TLS (`modules/conduit-pki`):** in `mode = "terraform"` (default),
   `conduit-pki` generates a per-hub ECDSA P-256 CA (10-year validity,

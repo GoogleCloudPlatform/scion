@@ -22,6 +22,7 @@ locals {
 
       shutdownGraceSeconds          = var.shutdown_grace_seconds
       terminationGracePeriodSeconds = var.termination_grace_period_seconds
+      preStopSleepSeconds           = var.pre_stop_sleep_seconds
       lifetimeCapSeconds            = var.lifetime_cap_seconds
 
       internalTls = {

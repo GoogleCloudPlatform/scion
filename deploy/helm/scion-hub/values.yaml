@@ -333,17 +333,28 @@ hub:
     enabled: false
     minAvailable: ""
     maxUnavailable: ""
-  # Seconds the kubelet waits after SIGTERM before it kills the pod. This pod
-  # runs the Hub and the Runtime Broker in one process. The chart also renders
-  # server.hub.conduit.shutdown_grace as (terminationGracePeriodSeconds - 10)s
-  # (35s at the default 45, matching the 10-second margin in server-config.md;
-  # clamped to 1s when terminationGracePeriodSeconds <= 10 so shutdown_grace
-  # stays > 0) so the whole-process shutdown budget fits inside the pod grace
-  # period. An explicit server.hub.conduit.shutdown_grace in config.extra or
+  # Seconds the kubelet waits after initiating pod termination before sending
+  # SIGKILL. This pod runs the Hub and the Runtime Broker in one process. The
+  # chart also renders a lifecycle.preStop sleep hook (preStopSleepSeconds,
+  # default 5) so EndpointSlice / kube-proxy / Dataplane V2 endpoint removal
+  # completes before SIGTERM flips the Hub's HTTP handlers to 503. Because
+  # preStop runs inside terminationGracePeriodSeconds, the chart derives
+  # server.hub.conduit.shutdown_grace from the post-preStop budget as
+  # (terminationGracePeriodSeconds - preStopSleepSeconds - 10)s (30s at the
+  # defaults 45 and 5, matching the 10-second margin in server-config.md;
+  # clamped to 1s when <= 0 so shutdown_grace stays > 0) so the whole-process
+  # shutdown budget fits inside the remaining pod grace period. An explicit
+  # server.hub.conduit.shutdown_grace in config.extra or
   # SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE in hub.extraEnv is respected and not
   # overwritten. A grace shorter than about 25s can cut a slow drain off; a
   # launch it did not report is ended later by the Hub as broker_lost.
   terminationGracePeriodSeconds: 45
+  # Seconds the hub container's lifecycle.preStop hook sleeps before kubelet
+  # sends SIGTERM, giving kube-proxy / Cilium eBPF / GKE Dataplane V2 time to
+  # remove the pod from Service endpoints before the Hub starts returning 503.
+  # Runs inside terminationGracePeriodSeconds and must be strictly less than
+  # terminationGracePeriodSeconds. Set to 0 to disable the preStop hook.
+  preStopSleepSeconds: 5
 
 probes:
   # The readiness endpoint is /readyz, at the root, and the chart hardcodes it.
@@ -503,26 +514,28 @@ config:
   #   database.maxOpenConns              ->  server.database.max_open_conns
   #   hub.hubId                          ->  server.hub.hub_id
   #   hub.name                           ->  server.hub.hub_name
+  #   hub.preStopSleepSeconds            ->  server.hub.conduit.shutdown_grace
   #   hub.terminationGracePeriodSeconds  ->  server.hub.conduit.shutdown_grace
   #   rbac.agentNamespace                ->  runtimes.kubernetes.namespace
   #   replicaCount                       ->  server.hub.ha
   #   runtime.listAllNamespaces          ->  runtimes.kubernetes.list_all_namespaces
   #   runtime.namespace                  ->  runtimes.kubernetes.namespace
   #
-  # hub.hubId, hub.terminationGracePeriodSeconds, rbac.agentNamespace,
-  # runtime.namespace and runtime.listAllNamespaces are the awkward ones,
-  # because they keep HALF their effect: they still name the pod annotation,
-  # set the pod terminationGracePeriodSeconds, and shape the RBAC the chart
-  # grants. Only their settings half disappears, so the failure is a hub whose
-  # Deployment or RBAC and whose configuration disagree about its grace period
-  # or which namespace it works in - and note that two different values above
-  # write the same settings key.
+  # hub.hubId, hub.preStopSleepSeconds, hub.terminationGracePeriodSeconds,
+  # rbac.agentNamespace, runtime.namespace and runtime.listAllNamespaces are
+  # the awkward ones, because they keep HALF their effect: they still name the
+  # pod annotation, configure the pod's preStop hook and
+  # terminationGracePeriodSeconds, and shape the RBAC the chart grants. Only
+  # their settings half disappears, so the failure is a hub whose Deployment or
+  # RBAC and whose configuration disagree about its grace period or which
+  # namespace it works in - and note that two pairs of values above write the
+  # same settings key.
   #
   # The list is generated from the chart, not maintained by hand: hack/verify.sh
   # mutates every value in this file, renders, and requires each one that only
   # moves the settings document to appear here with the key it actually moved.
   # If you are reading this in a fork whose chart has drifted, run that script
-  # rather than trusting these twelve lines. The same list is printed on install by
+  # rather than trusting these fourteen lines. The same list is printed on install by
   # NOTES.txt, from a single definition in templates/_helpers.tpl.
   #
   # Not listed, because they refuse rather than go quiet: config.extra,
@@ -1445,13 +1458,22 @@ relay:
   tolerations: []
   affinity: {}
   topologySpreadConstraints: []
-  # Seconds the kubelet waits after SIGTERM before killing a relay pod. The
-  # chart also renders server.hub.conduit.shutdown_grace in the relay settings
-  # Secret as (relay.terminationGracePeriodSeconds - 15)s (30s at the default
-  # 45, clamped to 1s when <= 15), unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE
-  # is set in relay.extraEnv, leaving at least a 5s margin above
+  # Seconds the kubelet waits after initiating pod termination before sending
+  # SIGKILL to a relay pod. Because relay.preStopSleepSeconds (default 5) runs
+  # inside terminationGracePeriodSeconds, the chart renders
+  # server.hub.conduit.shutdown_grace in the relay settings Secret as
+  # (relay.terminationGracePeriodSeconds - relay.preStopSleepSeconds - 15)s
+  # (25s at defaults 45 and 5), unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE
+  # is set in relay.extraEnv, and enforces
+  # relay.terminationGracePeriodSeconds >= relay.preStopSleepSeconds + 16 so
+  # shutdown_grace stays >= 1s with at least a 5s margin above
   # relayShutdownTimeout (grace + 10s).
   terminationGracePeriodSeconds: 45
+  # Seconds the relay container's lifecycle.preStop hook sleeps before kubelet
+  # sends SIGTERM so Service / NEG endpoint removal propagates first. Runs
+  # inside terminationGracePeriodSeconds and must be strictly less than
+  # terminationGracePeriodSeconds. Set to 0 to disable the preStop hook.
+  preStopSleepSeconds: 5
 
   # HTTP probes on the relay Deployment target the relay role's health endpoint
   # (--role relay serves no /readyz).

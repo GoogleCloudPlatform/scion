@@ -286,7 +286,12 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "Seconds the kubelet waits after SIGTERM before it kills the hub pod. Default 45. The chart also renders server.hub.conduit.shutdown_grace as max(1, terminationGracePeriodSeconds - 10)s (35s at the default 45) unless explicitly overridden via config.extra or SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE in hub.extraEnv. Shorter than about 25s can cut a slow drain off."
+          "description": "Seconds the kubelet waits after initiating pod termination before sending SIGKILL. Default 45. The chart also renders server.hub.conduit.shutdown_grace as max(1, terminationGracePeriodSeconds - preStopSleepSeconds - 10)s (30s at defaults 45 and 5) unless explicitly overridden via config.extra or SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE in hub.extraEnv. Shorter than about 25s can cut a slow drain off."
+        },
+        "preStopSleepSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds the hub container lifecycle.preStop hook sleeps before SIGTERM so kube-proxy / Dataplane V2 endpoint removal propagates first. Default 5. Must be strictly less than hub.terminationGracePeriodSeconds; set to 0 to omit the preStop hook."
         }
       }
     },
@@ -1032,7 +1037,12 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "Seconds the kubelet waits after SIGTERM before it kills a relay pod. Default 45. The chart also renders server.hub.conduit.shutdown_grace in the relay settings Secret as max(1, relay.terminationGracePeriodSeconds - 15)s (30s at the default 45) unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE is set in relay.extraEnv."
+          "description": "Seconds the kubelet waits after initiating pod termination before sending SIGKILL to a relay pod. Default 45. Unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE is set in relay.extraEnv, the chart enforces relay.terminationGracePeriodSeconds >= relay.preStopSleepSeconds + 16 and renders server.hub.conduit.shutdown_grace in the relay settings Secret as (relay.terminationGracePeriodSeconds - relay.preStopSleepSeconds - 15)s (25s at defaults 45 and 5)."
+        },
+        "preStopSleepSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds the relay container lifecycle.preStop hook sleeps before SIGTERM so Service endpoint removal propagates first. Default 5. Must be strictly less than relay.terminationGracePeriodSeconds; set to 0 to omit the preStop hook."
         },
         "probes": {
           "type": "object",

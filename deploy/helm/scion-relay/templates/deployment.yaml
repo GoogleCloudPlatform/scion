@@ -41,6 +41,7 @@ limitations under the License.
 {{- $caSecret := default $tls.existingSecret (trim (toString ($tls.caSecret | default ""))) }}
 {{- $peerChecksum := trim (toString (.Values.peerSecret.checksum | default "")) }}
 {{- $otelEndpoint := trim (toString (.Values.observability.otelEndpoint | default "")) }}
+{{- $preStopSecs := int (include "scion-relay.preStopSleepSeconds" .) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -188,6 +189,14 @@ spec:
             periodSeconds: {{ int (default 15 $liveness.periodSeconds) }}
             failureThreshold: {{ int (default 3 $liveness.failureThreshold) }}
             timeoutSeconds: {{ int (default 3 $liveness.timeoutSeconds) }}
+          {{- end }}
+          {{- if gt $preStopSecs 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sleep
+                  - {{ printf "%d" $preStopSecs | quote }}
           {{- end }}
           securityContext:
             {{- include "scion-relay.nonRootSecurityContext" . | nindent 12 }}

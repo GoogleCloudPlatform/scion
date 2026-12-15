@@ -292,7 +292,12 @@ NO_RENDERED_SETTINGS=(existing-secret)
 # per permutation across 6 permutations: hub subPath: state mount check and
 # init-scion-home securityContext/volumeMount check; +1 init_entries_without_always
 # fixture verifying comments between initContainers entries do not truncate scanning).
-EXPECTED_TOTAL=397
+# 397 -> 416 for #7316: lifecycle.preStop hook (hub.preStopSleepSeconds and
+# relay.preStopSleepSeconds, default 5) subtracted from post-preStop
+# shutdown_grace math (+19: default/custom/zero/null/ge-tgps/negative/fractional
+# checks on hub and relay, config.existingSecret fractional refusal, inline
+# relay >= preStop + 16 boundary checks, plus updated shutdown_grace expectations).
+EXPECTED_TOTAL=416
 
 failures=0
 assertions=0
@@ -1048,24 +1053,82 @@ expect_render_failure "hub.terminationGracePeriodSeconds=0" \
   "hub.terminationGracePeriodSeconds: Must be greater than or equal to 1" \
   "${BASE[@]}" --set hub.terminationGracePeriodSeconds=0
 
-# server.hub.conduit.shutdown_grace derived from terminationGracePeriodSeconds
-# with a 10s margin (ptone/scion#7079), clamped to 1s when <= 10, and never
-# overriding an explicit user value in config.extra or hub.extraEnv.
-if [[ $(settings_block "$grace_default" | grep -cE '^      shutdown_grace: 35s$') -eq 1 ]]; then
-  pass "default render sets server.hub.conduit.shutdown_grace to 35s (45s - 10s margin)"
+# server.hub.conduit.shutdown_grace derived from the post-preStop window
+# (terminationGracePeriodSeconds - preStopSleepSeconds) with a 10s margin
+# (ptone/scion#7079, #7316), clamped to 1s when <= 10, and never overriding
+# an explicit user value in config.extra or hub.extraEnv.
+if [[ $(settings_block "$grace_default" | grep -cE '^      shutdown_grace: 30s$') -eq 1 ]]; then
+  pass "default render sets server.hub.conduit.shutdown_grace to 30s (45s - 5s preStop - 10s margin)"
 else
-  fail "default render did not set server.hub.conduit.shutdown_grace: 35s in settings.yaml"
+  fail "default render did not set server.hub.conduit.shutdown_grace: 30s in settings.yaml"
 fi
-if [[ $(settings_block "$grace_user" | grep -cE '^      shutdown_grace: 80s$') -eq 1 ]]; then
-  pass "hub.terminationGracePeriodSeconds=90 renders server.hub.conduit.shutdown_grace: 80s"
+if [[ $(awk '/^# Source: scion-hub\/templates\/deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_default" | grep -cE '^            preStop:$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_default" | grep -cE '^                  - /bin/sleep$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_default" | grep -cE '^                  - "5"$') -eq 1 ]]; then
+  pass "default render sets hub container lifecycle.preStop exec [/bin/sleep, \"5\"]"
 else
-  fail "hub.terminationGracePeriodSeconds=90 did not render server.hub.conduit.shutdown_grace: 80s"
+  fail "default render did not set hub container lifecycle.preStop exec [/bin/sleep, \"5\"]"
 fi
-if [[ $(settings_block "$grace_null" | grep -cE '^      shutdown_grace: 35s$') -eq 1 ]]; then
-  pass "hub.terminationGracePeriodSeconds=null renders server.hub.conduit.shutdown_grace: 35s (default fallback)"
+if [[ $(settings_block "$grace_user" | grep -cE '^      shutdown_grace: 75s$') -eq 1 ]]; then
+  pass "hub.terminationGracePeriodSeconds=90 renders server.hub.conduit.shutdown_grace: 75s (90s - 5s preStop - 10s margin)"
 else
-  fail "hub.terminationGracePeriodSeconds=null did not fall back to shutdown_grace: 35s"
+  fail "hub.terminationGracePeriodSeconds=90 did not render server.hub.conduit.shutdown_grace: 75s"
 fi
+if [[ $(settings_block "$grace_null" | grep -cE '^      shutdown_grace: 30s$') -eq 1 ]]; then
+  pass "hub.terminationGracePeriodSeconds=null renders server.hub.conduit.shutdown_grace: 30s (default fallback)"
+else
+  fail "hub.terminationGracePeriodSeconds=null did not fall back to shutdown_grace: 30s"
+fi
+prestop_zero="$WORK/prestop-zero.yaml"
+if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
+    "${BASE[@]}" --set hub.preStopSleepSeconds=0 >"$prestop_zero" 2>>"$_tcerr" \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$prestop_zero" | grep -cF 'preStop:') -eq 0 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$prestop_zero" | grep -cF 'lifecycle:') -eq 0 ]] \
+    && [[ $(settings_block "$prestop_zero" | grep -cE '^      shutdown_grace: 35s$') -eq 1 ]]; then
+  pass "hub.preStopSleepSeconds=0 omits lifecycle.preStop and renders shutdown_grace: 35s"
+else
+  fail "hub.preStopSleepSeconds=0 did not omit lifecycle.preStop and render shutdown_grace: 35s"
+fi
+prestop_custom="$WORK/prestop-custom.yaml"
+if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
+    "${BASE[@]}" --set hub.preStopSleepSeconds=10 >"$prestop_custom" 2>>"$_tcerr" \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$prestop_custom" | grep -cE '^                  - "10"$') -eq 1 ]] \
+    && [[ $(settings_block "$prestop_custom" | grep -cE '^      shutdown_grace: 25s$') -eq 1 ]]; then
+  pass "hub.preStopSleepSeconds=10 renders preStop sleep 10 and shutdown_grace: 25s"
+else
+  fail "hub.preStopSleepSeconds=10 did not render preStop sleep 10 and shutdown_grace: 25s"
+fi
+prestop_null="$WORK/prestop-null.yaml"
+if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
+    "${BASE[@]}" --set hub.preStopSleepSeconds=null >"$prestop_null" 2>>"$_tcerr" \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$prestop_null" | grep -cE '^                  - "5"$') -eq 1 ]] \
+    && [[ $(settings_block "$prestop_null" | grep -cE '^      shutdown_grace: 30s$') -eq 1 ]]; then
+  pass "hub.preStopSleepSeconds=null falls back to default 5s preStop and shutdown_grace: 30s"
+else
+  fail "hub.preStopSleepSeconds=null did not fall back to default 5s preStop and shutdown_grace: 30s"
+fi
+expect_render_failure "hub.preStopSleepSeconds=-1 rejected by schema" \
+  "hub.preStopSleepSeconds: Must be greater than or equal to 0" \
+  "${BASE[@]}" --set hub.preStopSleepSeconds=-1
+expect_render_failure "hub.preStopSleepSeconds=-1 rejected by template guard" \
+  "hub.preStopSleepSeconds is -1" \
+  --skip-schema-validation "${BASE[@]}" --set hub.preStopSleepSeconds=-1
+hub_prestop_neg_frac="$WORK/hub-prestop-neg-frac.yaml"
+printf 'hub:\n  preStopSleepSeconds: -0.5\n' >"$hub_prestop_neg_frac"
+expect_render_failure "hub.preStopSleepSeconds=-0.5 rejected by template guard" \
+  "hub.preStopSleepSeconds must be a non-negative integer." \
+  --skip-schema-validation "${BASE[@]}" -f "$hub_prestop_neg_frac"
+hub_prestop_pos_frac="$WORK/hub-prestop-pos-frac.yaml"
+printf 'hub:\n  preStopSleepSeconds: 5.5\n' >"$hub_prestop_pos_frac"
+expect_render_failure "hub.preStopSleepSeconds=5.5 rejected by template guard" \
+  "hub.preStopSleepSeconds must be a non-negative integer." \
+  --skip-schema-validation "${BASE[@]}" -f "$hub_prestop_pos_frac"
+expect_render_failure "hub.preStopSleepSeconds >= hub.terminationGracePeriodSeconds rejected" \
+  "hub.preStopSleepSeconds (45) must be strictly less than hub.terminationGracePeriodSeconds (45)" \
+  "${BASE[@]}" --set hub.preStopSleepSeconds=45
+expect_render_failure "small hub.terminationGracePeriodSeconds=5 with default preStopSleepSeconds=5 rejected" \
+  "hub.preStopSleepSeconds (5) must be strictly less than hub.terminationGracePeriodSeconds (5)" \
+  "${BASE[@]}" --set hub.terminationGracePeriodSeconds=5
 grace_override="$WORK/grace-override.yaml"
 if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
     "${BASE[@]}" --set config.extra.server.hub.conduit.shutdown_grace=25s >"$grace_override" 2>>"$_tcerr" \
@@ -1087,21 +1150,21 @@ else
 fi
 grace_small="$WORK/grace-small.yaml"
 if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
-    "${BASE[@]}" --set hub.terminationGracePeriodSeconds=5 >"$grace_small" 2>>"$_tcerr" \
+    "${BASE[@]}" --set hub.terminationGracePeriodSeconds=5 --set hub.preStopSleepSeconds=0 >"$grace_small" 2>>"$_tcerr" \
     && [[ $(grep -cE '^      terminationGracePeriodSeconds: 5$' "$grace_small") -eq 1 ]] \
     && [[ $(settings_block "$grace_small" | grep -cE '^      shutdown_grace: 1s$') -eq 1 ]]; then
-  pass "small hub.terminationGracePeriodSeconds=5 clamps server.hub.conduit.shutdown_grace to 1s"
+  pass "small hub.terminationGracePeriodSeconds=5 (with preStopSleepSeconds=0) clamps server.hub.conduit.shutdown_grace to 1s"
 else
-  fail "small hub.terminationGracePeriodSeconds=5 did not render terminationGracePeriodSeconds: 5 and shutdown_grace: 1s"
+  fail "small hub.terminationGracePeriodSeconds=5 (with preStopSleepSeconds=0) did not render terminationGracePeriodSeconds: 5 and shutdown_grace: 1s"
 fi
 grace_boundary="$WORK/grace-boundary.yaml"
 if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
-    "${BASE[@]}" --set hub.terminationGracePeriodSeconds=10 >"$grace_boundary" 2>>"$_tcerr" \
-    && [[ $(grep -cE '^      terminationGracePeriodSeconds: 10$' "$grace_boundary") -eq 1 ]] \
+    "${BASE[@]}" --set hub.terminationGracePeriodSeconds=15 >"$grace_boundary" 2>>"$_tcerr" \
+    && [[ $(grep -cE '^      terminationGracePeriodSeconds: 15$' "$grace_boundary") -eq 1 ]] \
     && [[ $(settings_block "$grace_boundary" | grep -cE '^      shutdown_grace: 1s$') -eq 1 ]]; then
-  pass "boundary hub.terminationGracePeriodSeconds=10 clamps server.hub.conduit.shutdown_grace to 1s"
+  pass "boundary hub.terminationGracePeriodSeconds=15 (with 5s preStop) clamps server.hub.conduit.shutdown_grace to 1s"
 else
-  fail "boundary hub.terminationGracePeriodSeconds=10 did not render terminationGracePeriodSeconds: 10 and shutdown_grace: 1s"
+  fail "boundary hub.terminationGracePeriodSeconds=15 (with 5s preStop) did not render terminationGracePeriodSeconds: 15 and shutdown_grace: 1s"
 fi
 grace_relay_def="$WORK/grace-relay-default.yaml"
 grace_relay_60="$WORK/grace-relay-60.yaml"
@@ -1113,12 +1176,81 @@ if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
     --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
     --set relay.terminationGracePeriodSeconds=60 >"$grace_relay_60" 2>>"$_tcerr" \
     && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^      terminationGracePeriodSeconds: 45$') -eq 1 ]] \
-    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^          shutdown_grace: 30s$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^            preStop:$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^                  - "5"$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^          shutdown_grace: 25s$') -eq 1 ]] \
     && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^      terminationGracePeriodSeconds: 60$') -eq 1 ]] \
-    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^          shutdown_grace: 45s$') -eq 1 ]]; then
-  pass "separate relay full manifest renders terminationGracePeriodSeconds and shutdown_grace (45 -> 30s, 60 -> 45s)"
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^          shutdown_grace: 40s$') -eq 1 ]]; then
+  pass "separate relay full manifest renders terminationGracePeriodSeconds, preStop sleep 5, and shutdown_grace (45 -> 25s, 60 -> 40s)"
 else
-  fail "separate relay full manifest did not render matching terminationGracePeriodSeconds and shutdown_grace (45 -> 30s, 60 -> 45s)"
+  fail "separate relay full manifest did not render matching terminationGracePeriodSeconds, preStop, and shutdown_grace (45 -> 25s, 60 -> 40s)"
+fi
+grace_relay_prestop_zero="$WORK/grace-relay-prestop-zero.yaml"
+if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
+    -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+    --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
+    --set relay.preStopSleepSeconds=0 >"$grace_relay_prestop_zero" 2>>"$_tcerr" \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_prestop_zero" | grep -cF 'preStop:') -eq 0 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_prestop_zero" | grep -cF 'lifecycle:') -eq 0 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_prestop_zero" | grep -cE '^          shutdown_grace: 30s$') -eq 1 ]]; then
+  pass "relay.preStopSleepSeconds=0 omits relay lifecycle.preStop and renders shutdown_grace: 30s"
+else
+  fail "relay.preStopSleepSeconds=0 did not omit relay lifecycle.preStop and render shutdown_grace: 30s"
+fi
+grace_relay_prestop_null="$WORK/grace-relay-prestop-null.yaml"
+if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
+    -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+    --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
+    --set relay.preStopSleepSeconds=null >"$grace_relay_prestop_null" 2>>"$_tcerr" \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_prestop_null" | grep -cE '^                  - "5"$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_prestop_null" | grep -cE '^          shutdown_grace: 25s$') -eq 1 ]]; then
+  pass "relay.preStopSleepSeconds=null falls back to default 5s preStop and shutdown_grace: 25s"
+else
+  fail "relay.preStopSleepSeconds=null did not fall back to default 5s preStop and shutdown_grace: 25s"
+fi
+expect_render_failure "relay.preStopSleepSeconds >= relay.terminationGracePeriodSeconds rejected" \
+  "relay.preStopSleepSeconds (45) must be strictly less than relay.terminationGracePeriodSeconds (45)" \
+  -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+  --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
+  --set relay.preStopSleepSeconds=45
+expect_render_failure "relay.preStopSleepSeconds=-1 rejected by schema" \
+  "relay.preStopSleepSeconds: Must be greater than or equal to 0" \
+  -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+  --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
+  --set relay.preStopSleepSeconds=-1
+expect_render_failure "relay.preStopSleepSeconds=-1 rejected by template guard" \
+  "relay.preStopSleepSeconds is -1" \
+  --skip-schema-validation -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+  --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
+  --set relay.preStopSleepSeconds=-1
+relay_prestop_neg_frac="$WORK/relay-prestop-neg-frac.yaml"
+printf 'relay:\n  preStopSleepSeconds: -0.5\n' >"$relay_prestop_neg_frac"
+expect_render_failure "relay.preStopSleepSeconds=-0.5 rejected by template guard" \
+  "relay.preStopSleepSeconds must be a non-negative integer." \
+  --skip-schema-validation -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+  --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
+  -f "$relay_prestop_neg_frac"
+relay_prestop_pos_frac="$WORK/relay-prestop-pos-frac.yaml"
+printf 'relay:\n  preStopSleepSeconds: 5.5\n' >"$relay_prestop_pos_frac"
+expect_render_failure "config.existingSecret refuses fractional relay.preStopSleepSeconds=5.5 under --skip-schema-validation" \
+  "relay.preStopSleepSeconds" \
+  --skip-schema-validation "${BASE_ES[@]}" --set config.existingSecret=mine \
+  -f "$relay_prestop_pos_frac"
+expect_render_failure "relay.terminationGracePeriodSeconds=20 with default preStopSleepSeconds=5 rejected (needs >= 21)" \
+  "relay.terminationGracePeriodSeconds (20) must be >= relay.preStopSleepSeconds (5) + 16 (21)" \
+  -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+  --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
+  --set relay.terminationGracePeriodSeconds=20
+grace_relay_min="$WORK/grace-relay-min.yaml"
+if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
+    -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+    --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
+    --set relay.terminationGracePeriodSeconds=21 >"$grace_relay_min" 2>>"$_tcerr" \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_min" | grep -cE '^      terminationGracePeriodSeconds: 21$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_min" | grep -cE '^          shutdown_grace: 1s$') -eq 1 ]]; then
+  pass "boundary relay.terminationGracePeriodSeconds=21 (with 5s preStop) renders shutdown_grace: 1s"
+else
+  fail "boundary relay.terminationGracePeriodSeconds=21 (with 5s preStop) did not render shutdown_grace: 1s"
 fi
 grace_relay_env="$WORK/grace-relay-env-override.yaml"
 if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
@@ -2408,6 +2540,7 @@ declare -A PROBE_MUTATION=(
   [relay.affinity]="${_RELAY_PROBE_PRE}|--set-string|relay.affinity.probeKey=probeVal"
   [relay.topologySpreadConstraints]="${_RELAY_PROBE_PRE}|--set|relay.topologySpreadConstraints[0].maxSkew=1|--set-string|relay.topologySpreadConstraints[0].topologyKey=topology.kubernetes.io/zone|--set-string|relay.topologySpreadConstraints[0].whenUnsatisfiable=ScheduleAnyway|--set-string|relay.topologySpreadConstraints[0].labelSelector.matchLabels.probe=one"
   [relay.terminationGracePeriodSeconds]="${_RELAY_PROBE_PRE}|--set|relay.terminationGracePeriodSeconds=60"
+  [relay.preStopSleepSeconds]="${_RELAY_PROBE_PRE}|--set|relay.preStopSleepSeconds=8"
   [relay.probes.startup.enabled]="${_RELAY_PROBE_PRE}|--set|relay.probes.startup.enabled=false"
   [relay.probes.startup.periodSeconds]="${_RELAY_PROBE_PRE}|--set|relay.probes.startup.periodSeconds=7"
   [relay.probes.startup.failureThreshold]="${_RELAY_PROBE_PRE}|--set|relay.probes.startup.failureThreshold=70"
