@@ -32,25 +32,31 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 )
 
 // StorageTarget is a parsed --storage URL pointing at a hub namespace inside
-// either a GCS bucket or a local filesystem storage root.
+// a GCS bucket, an S3-compatible bucket, or a local filesystem storage root.
 type StorageTarget struct {
-	Provider storage.Provider
-	Bucket   string
-	LocalDir string
-	HubID    string
+	Provider       storage.Provider
+	Bucket         string
+	Region         string
+	Endpoint       string
+	ForcePathStyle bool
+	LocalDir       string
+	HubID          string
 	// BaseURI is the scheme+authority prefix used to build trajectory_gcs_uri
-	// values (e.g. "gs://my-bucket" or location-independent "local://").
+	// values (e.g. "gs://my-bucket", "s3://my-bucket", or location-independent
+	// "local://").
 	BaseURI string
 }
 
 // ParseStorageURL parses a --storage URL of the form:
 //   - gs://<bucket>/<hub_id>/
+//   - s3://<bucket>/<hub_id>/[?region=...&endpoint=...&force_path_style=true]
 //   - file:///path/to/root/<hub_id>/
 func ParseStorageURL(raw string) (StorageTarget, error) {
 	if strings.TrimSpace(raw) == "" {
@@ -77,6 +83,52 @@ func ParseStorageURL(raw string) (StorageTarget, error) {
 			BaseURI:  "gs://" + bucket,
 		}, nil
 
+	case "s3":
+		if u.User != nil {
+			return StorageTarget{}, fmt.Errorf("s3:// storage URL must not include embedded credentials")
+		}
+		bucket := strings.TrimSpace(u.Host)
+		if bucket == "" {
+			return StorageTarget{}, fmt.Errorf("s3:// storage URL must include a bucket name: %q", raw)
+		}
+		hubID := strings.Trim(u.Path, "/")
+		if hubID == "" || strings.Contains(hubID, "/") {
+			return StorageTarget{}, fmt.Errorf("s3:// storage URL must have form s3://<bucket>/<hub_id>/: %q", raw)
+		}
+		target := StorageTarget{
+			Provider: storage.ProviderS3,
+			Bucket:   bucket,
+			HubID:    hubID,
+			BaseURI:  "s3://" + bucket,
+		}
+		if u.RawQuery != "" {
+			q, err := url.ParseQuery(u.RawQuery)
+			if err != nil {
+				return StorageTarget{}, fmt.Errorf("invalid s3:// storage URL query: %w", err)
+			}
+			for k, vals := range q {
+				if len(vals) != 1 || strings.TrimSpace(vals[0]) == "" {
+					return StorageTarget{}, fmt.Errorf("s3:// storage URL query parameter %q must have a single non-empty value", k)
+				}
+				v := strings.TrimSpace(vals[0])
+				switch k {
+				case "region":
+					target.Region = v
+				case "endpoint":
+					target.Endpoint = v
+				case "force_path_style":
+					b, err := strconv.ParseBool(v)
+					if err != nil {
+						return StorageTarget{}, fmt.Errorf("invalid s3:// storage URL query parameter force_path_style=%q: %w", v, err)
+					}
+					target.ForcePathStyle = b
+				default:
+					return StorageTarget{}, fmt.Errorf("unsupported s3:// storage URL query parameter %q", k)
+				}
+			}
+		}
+		return target, nil
+
 	case "file":
 		if u.Host != "" && u.Host != "localhost" {
 			return StorageTarget{}, fmt.Errorf("file:// storage URL must not specify remote host %q", u.Host)
@@ -101,7 +153,7 @@ func ParseStorageURL(raw string) (StorageTarget, error) {
 		}, nil
 
 	default:
-		return StorageTarget{}, fmt.Errorf("unsupported --storage scheme %q (expected gs:// or file://)", u.Scheme)
+		return StorageTarget{}, fmt.Errorf("unsupported --storage scheme %q (expected gs://, s3://, or file://)", u.Scheme)
 	}
 }
 
@@ -113,6 +165,21 @@ func OpenStorage(ctx context.Context, target StorageTarget) (storage.Storage, er
 			Provider: storage.ProviderGCS,
 			Bucket:   target.Bucket,
 		})
+	case storage.ProviderS3:
+		stor, err := storage.New(ctx, storage.Config{
+			Provider:       storage.ProviderS3,
+			Bucket:         target.Bucket,
+			Region:         target.Region,
+			Endpoint:       target.Endpoint,
+			ForcePathStyle: target.ForcePathStyle,
+		})
+		if err != nil {
+			if strings.Contains(err.Error(), "unsupported storage provider") {
+				return nil, fmt.Errorf("%w (rebuild sciontool with -tags sciontool_s3 or blank-import pkg/storage/s3 to enable s3:// storage)", err)
+			}
+			return nil, err
+		}
+		return stor, nil
 	case storage.ProviderLocal:
 		return storage.NewLocal(storage.Config{
 			Provider:  storage.ProviderLocal,

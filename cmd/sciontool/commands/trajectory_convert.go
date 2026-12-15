@@ -84,8 +84,9 @@ func newTrajectoryConvertCmd() *cobra.Command {
 		Short: "Convert settled raw L0 trajectories in storage into L1 usage, inventory, and ATIF objects",
 		Long: `Standalone, Hub-independent storage-to-storage trajectory converter job.
 
-Reads Hub-authored raw segment manifests and segments directly from GCS or
-local storage, runs the sandboxed harness converter subprocess, and writes
+Reads Hub-authored raw segment manifests and segments directly from GCS, S3
+(when built with -tags sciontool_s3), or local storage, runs the sandboxed
+harness converter subprocess, and writes
 deterministic L1 usage_records, run_inventory, ATIF trajectories, and
 per-release completion markers back to storage using create-if-absent writes.
 
@@ -117,7 +118,7 @@ Exit codes:
 	}
 
 	f := cmd.Flags()
-	f.StringVar(&flags.storageURL, "storage", "", "Storage root URL (gs://<bucket>/<hub_id>/ or file:///path/<hub_id>/)")
+	f.StringVar(&flags.storageURL, "storage", "", "Storage root URL (gs://<bucket>/<hub_id>/, s3://<bucket>/<hub_id>/, or file:///path/<hub_id>/)")
 	f.StringVar(&flags.projectID, "project", "", "Filter to a single project ID")
 	f.StringVar(&flags.runID, "run", "", "Filter to a single run ID")
 	f.StringVar(&flags.singleRun, "single-run", "", "Internal process-per-run worker mode for <project>/<agent>/<run>")

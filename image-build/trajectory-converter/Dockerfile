@@ -48,7 +48,7 @@ RUN BUILD_TIME="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
     if [ -n "${VERSION}" ]; then \
         SCIONTOOL_LDFLAGS="${SCIONTOOL_LDFLAGS} -X ${SCIONTOOL_PKG}.Version=${VERSION}"; \
     fi && \
-    CGO_ENABLED=0 go build -buildvcs=false -tags no_embed_web -ldflags="${SCIONTOOL_LDFLAGS}" -o /usr/local/bin/sciontool ./cmd/sciontool/ && \
+    CGO_ENABLED=0 go build -buildvcs=false -tags no_embed_web,sciontool_s3 -ldflags="${SCIONTOOL_LDFLAGS}" -o /usr/local/bin/sciontool ./cmd/sciontool/ && \
     bash /opt/scion-image-build/lib/assert-no-cgo.sh /usr/local/bin/sciontool
 
 FROM gcr.io/distroless/static-debian12:nonroot AS runtime

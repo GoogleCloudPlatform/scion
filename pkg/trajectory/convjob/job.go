@@ -92,7 +92,7 @@ const (
 
 // Options configures one invocation of Run.
 type Options struct {
-	// StorageURL is gs://<bucket>/<hub_id>/ or file:///path/<hub_id>/.
+	// StorageURL is gs://<bucket>/<hub_id>/, s3://<bucket>/<hub_id>/, or file:///path/<hub_id>/.
 	// Optional when Storage and HubID are supplied directly (e.g. in tests).
 	StorageURL string
 	Storage    storage.Storage
