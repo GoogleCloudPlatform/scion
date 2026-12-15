@@ -115,6 +115,10 @@ type Layer1Snapshot struct {
 	StalledThreshold              string // DB-backed snapshots only (see type comment)
 	AutoSuspendIdle               bool
 	IdleSuspendAfter              string // DB-backed snapshots only (see type comment)
+	AutoShutoffEnabled            bool
+	AutoShutoffTime               string
+	AutoShutoffTimezone           string
+	AutoShutoffExemptProjects     []string
 	BackgroundLivenessCapLocal    string // DB-backed snapshots only (see type comment)
 	BackgroundLivenessCapReserved string // DB-backed snapshots only (see type comment)
 	SoftDeleteRetention           string // DB-backed snapshots only (see type comment); "" = startup value
@@ -1514,6 +1518,10 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 	snap.StalledThreshold = k.String("server.hub.stalled_threshold")
 	snap.AutoSuspendIdle = k.Bool("server.hub.auto_suspend_idle")
 	snap.IdleSuspendAfter = k.String("server.hub.idle_suspend_after")
+	snap.AutoShutoffEnabled = k.Bool("server.hub.auto_shutoff_enabled")
+	snap.AutoShutoffTime = k.String("server.hub.auto_shutoff_time")
+	snap.AutoShutoffTimezone = k.String("server.hub.auto_shutoff_timezone")
+	snap.AutoShutoffExemptProjects = opsettings.NormalizeAutoShutoffExemptProjects(k.Strings("server.hub.auto_shutoff_exempt_projects"))
 	snap.BackgroundLivenessCapLocal = k.String("server.hub.background_liveness_cap_local")
 	snap.BackgroundLivenessCapReserved = k.String("server.hub.background_liveness_cap_reserved")
 	snap.SoftDeleteRetention = k.String("server.hub.soft_delete_retention")
@@ -1828,15 +1836,19 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 // configured hub on every file-mode reload.
 func BuildLayer1SnapshotFromFile(gc *config.GlobalConfig) Layer1Snapshot {
 	snap := Layer1Snapshot{
-		AdminEmails:        gc.Hub.AdminEmails,
-		UserAccessMode:     gc.Auth.UserAccessMode,
-		DefaultUserRole:    gc.Auth.DefaultUserRole,
-		AuthorizedDomains:  gc.Auth.AuthorizedDomains,
-		AutoSuspendStalled: gc.Hub.AutoSuspendStalled,
-		AutoSuspendIdle:    gc.Hub.AutoSuspendIdle,
-		TelemetryEnabled:   gc.TelemetryEnabled,
-		AdminMode:          gc.AdminMode,
-		MaintenanceMessage: gc.MaintenanceMessage,
+		AdminEmails:               gc.Hub.AdminEmails,
+		UserAccessMode:            gc.Auth.UserAccessMode,
+		DefaultUserRole:           gc.Auth.DefaultUserRole,
+		AuthorizedDomains:         gc.Auth.AuthorizedDomains,
+		AutoSuspendStalled:        gc.Hub.AutoSuspendStalled,
+		AutoSuspendIdle:           gc.Hub.AutoSuspendIdle,
+		AutoShutoffEnabled:        gc.Hub.AutoShutoffEnabled,
+		AutoShutoffTime:           gc.Hub.AutoShutoffTime,
+		AutoShutoffTimezone:       gc.Hub.AutoShutoffTimezone,
+		AutoShutoffExemptProjects: opsettings.NormalizeAutoShutoffExemptProjects(gc.Hub.AutoShutoffExemptProjects),
+		TelemetryEnabled:          gc.TelemetryEnabled,
+		AdminMode:                 gc.AdminMode,
+		MaintenanceMessage:        gc.MaintenanceMessage,
 		// The configured hub_name ("" when unset); ApplySnapshot resolves
 		// "" to the startup default, as at startup.
 		HubName: gc.Hub.HubName,
@@ -2273,6 +2285,65 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 			slog.Warn("invalid idle_suspend_after duration, keeping current value", "value", snap.IdleSuspendAfter, "error", err)
 		}
 	}
+
+	// End-of-day automatic agent shut-off (stop-only, once per local day).
+	// Validate enabled + time + timezone together before mutating s.config so
+	// an invalid or incomplete snapshot never enables shut-off against a stale
+	// previous time or time zone.
+	nextShutoffEnabled := snap.AutoShutoffEnabled
+	nextShutoffTime := s.config.AutoShutoffTime
+	nextShutoffTZ := s.config.AutoShutoffTimezone
+	shutoffTimeValid := true
+	shutoffTZValid := true
+
+	if snap.AutoShutoffTime == "" {
+		nextShutoffTime = ""
+	} else if _, _, err := opsettings.ParseAutoShutoffTime(snap.AutoShutoffTime); err == nil {
+		nextShutoffTime = snap.AutoShutoffTime
+	} else {
+		shutoffTimeValid = false
+		slog.Warn("invalid auto_shutoff_time, keeping current value", "value", snap.AutoShutoffTime, "error", err)
+	}
+
+	if snap.AutoShutoffTimezone == "" {
+		nextShutoffTZ = ""
+	} else if _, err := opsettings.ValidateAutoShutoffTimezone(snap.AutoShutoffTimezone); err == nil {
+		nextShutoffTZ = snap.AutoShutoffTimezone
+	} else {
+		shutoffTZValid = false
+		slog.Warn("invalid auto_shutoff_timezone, keeping current value", "value", snap.AutoShutoffTimezone, "error", err)
+	}
+
+	if nextShutoffEnabled && (!shutoffTimeValid || !shutoffTZValid || nextShutoffTime == "" || nextShutoffTZ == "") {
+		slog.Warn("disabling auto_shutoff_enabled because auto_shutoff_time or auto_shutoff_timezone is missing or invalid",
+			"auto_shutoff_time", snap.AutoShutoffTime, "auto_shutoff_timezone", snap.AutoShutoffTimezone)
+		nextShutoffEnabled = false
+	}
+
+	if s.config.AutoShutoffEnabled != nextShutoffEnabled {
+		applied = append(applied, "auto_shutoff_enabled")
+	}
+	s.config.AutoShutoffEnabled = nextShutoffEnabled
+
+	if shutoffTimeValid {
+		if s.config.AutoShutoffTime != nextShutoffTime {
+			applied = append(applied, "auto_shutoff_time")
+		}
+		s.config.AutoShutoffTime = nextShutoffTime
+	}
+
+	if shutoffTZValid {
+		if s.config.AutoShutoffTimezone != nextShutoffTZ {
+			applied = append(applied, "auto_shutoff_timezone")
+		}
+		s.config.AutoShutoffTimezone = nextShutoffTZ
+	}
+
+	exemptProjects := opsettings.NormalizeAutoShutoffExemptProjects(snap.AutoShutoffExemptProjects)
+	if !slices.Equal(s.config.AutoShutoffExemptProjects, exemptProjects) {
+		applied = append(applied, "auto_shutoff_exempt_projects")
+	}
+	s.config.AutoShutoffExemptProjects = exemptProjects
 
 	// Background liveness caps (local & reserved runtimes; "0s" disables)
 	if snap.BackgroundLivenessCapLocal != "" {

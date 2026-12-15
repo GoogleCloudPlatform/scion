@@ -109,7 +109,7 @@ func init() {
 		},
 		{
 			Name:       "lifecycle",
-			KoanfPaths: []string{"server.hub.auto_suspend_stalled", "server.hub.stalled_threshold", "server.hub.auto_suspend_idle", "server.hub.idle_suspend_after", "server.hub.background_liveness_cap_local", "server.hub.background_liveness_cap_reserved", "server.hub.soft_delete_retention", "server.hub.soft_delete_retain_files", "server.hub.start_claim_lease_ttl", "server.hub.start_max_duration", "server.hub.start_unconfirmed_hold", "server.hub.start_create_unconfirmed_hold"},
+			KoanfPaths: []string{"server.hub.auto_suspend_stalled", "server.hub.stalled_threshold", "server.hub.auto_suspend_idle", "server.hub.idle_suspend_after", "server.hub.auto_shutoff_enabled", "server.hub.auto_shutoff_time", "server.hub.auto_shutoff_timezone", "server.hub.auto_shutoff_exempt_projects", "server.hub.background_liveness_cap_local", "server.hub.background_liveness_cap_reserved", "server.hub.soft_delete_retention", "server.hub.soft_delete_retain_files", "server.hub.start_claim_lease_ttl", "server.hub.start_max_duration", "server.hub.start_unconfirmed_hold", "server.hub.start_create_unconfirmed_hold"},
 			New:        func() any { return &LifecycleSettings{} },
 			Durations:  []string{"server.hub.stalled_threshold", "server.hub.idle_suspend_after", "server.hub.background_liveness_cap_local", "server.hub.background_liveness_cap_reserved", "server.hub.soft_delete_retention", "server.hub.start_claim_lease_ttl", "server.hub.start_max_duration", "server.hub.start_unconfirmed_hold", "server.hub.start_create_unconfirmed_hold"},
 		},
@@ -638,6 +638,10 @@ func compileSchemas() {
 				"stalled_threshold":                getSchemaProperty(root, "server", "hub", "stalled_threshold"),
 				"auto_suspend_idle":                getSchemaProperty(root, "server", "hub", "auto_suspend_idle"),
 				"idle_suspend_after":               getSchemaProperty(root, "server", "hub", "idle_suspend_after"),
+				"auto_shutoff_enabled":             getSchemaProperty(root, "server", "hub", "auto_shutoff_enabled"),
+				"auto_shutoff_time":                getSchemaProperty(root, "server", "hub", "auto_shutoff_time"),
+				"auto_shutoff_timezone":            getSchemaProperty(root, "server", "hub", "auto_shutoff_timezone"),
+				"auto_shutoff_exempt_projects":     getSchemaProperty(root, "server", "hub", "auto_shutoff_exempt_projects"),
 				"background_liveness_cap_local":    getSchemaProperty(root, "server", "hub", "background_liveness_cap_local"),
 				"background_liveness_cap_reserved": getSchemaProperty(root, "server", "hub", "background_liveness_cap_reserved"),
 				"soft_delete_retention":            getSchemaProperty(root, "server", "hub", "soft_delete_retention"),
@@ -1284,6 +1288,10 @@ func validateCrossField(section string, doc json.RawMessage) []config.Validation
 			return nil
 		}
 		return ms.Validate()
+	// lifecycle auto_shutoff_* cross-field rules are intentionally invoked by
+	// Hub save handlers via ValidateAutoShutoffDoc only when the save touches
+	// auto_shutoff_* keys (matching ValidateTelemetryTLS), so carried-forward
+	// invalid values never block unrelated lifecycle saves.
 	default:
 		return nil
 	}
