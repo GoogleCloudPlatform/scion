@@ -1381,19 +1381,22 @@ func TestBrandingFontSans_CrossBoundaryParity(t *testing.T) {
 func TestBrandingPalette_GoldenFixtureParity(t *testing.T) {
 	type goldenInput struct {
 		AccentColor string                 `json:"accentColor"`
+		PaletteMode string                 `json:"paletteMode,omitempty"`
 		Palette     *BrandingPaletteConfig `json:"palette"`
 	}
 	type goldenScenario struct {
-		Name             string                `json:"name"`
-		Input            goldenInput           `json:"input"`
-		HasCustomPalette bool                  `json:"hasCustomPalette"`
-		Light            *BrandingSemanticMode `json:"light"`
-		Dark             *BrandingSemanticMode `json:"dark"`
-		Errors           []string              `json:"errors"`
+		Name             string                   `json:"name"`
+		Input            goldenInput              `json:"input"`
+		HasCustomPalette bool                     `json:"hasCustomPalette"`
+		Light            *BrandingSemanticMode    `json:"light"`
+		Dark             *BrandingSemanticMode    `json:"dark"`
+		Scales           map[string]BrandingScale `json:"scales,omitempty"`
+		Errors           []string                 `json:"errors"`
 	}
 	type goldenFixture struct {
-		Ramps     map[string]BrandingScale `json:"ramps"`
-		Scenarios []goldenScenario         `json:"scenarios"`
+		Ramps            map[string]BrandingScale `json:"ramps"`
+		Scenarios        []goldenScenario         `json:"scenarios"`
+		DerivedScenarios []goldenScenario         `json:"derivedScenarios"`
 	}
 
 	raw, err := os.ReadFile(filepath.Join("testdata", "branding-palette-golden.json"))
@@ -1429,42 +1432,361 @@ func TestBrandingPalette_GoldenFixtureParity(t *testing.T) {
 		})
 	}
 
+	runScenario := func(t *testing.T, sc goldenScenario, modeOverride string) {
+		t.Helper()
+		mode := sc.Input.PaletteMode
+		if modeOverride != "" {
+			mode = modeOverride
+		}
+		cfg := &BrandingConfig{
+			AccentColor: sc.Input.AccentColor,
+			PaletteMode: mode,
+			Palette:     sc.Input.Palette,
+		}
+		resolved, errs := ResolveBranding(cfg)
+
+		gotErrors := make([]string, 0, len(errs))
+		for _, e := range errs {
+			gotErrors = append(gotErrors, fmt.Sprintf("%s|%s", e.Path, e.Message))
+		}
+		sort.Strings(gotErrors)
+		wantErrors := append([]string(nil), sc.Errors...)
+		sort.Strings(wantErrors)
+		if len(gotErrors) == 0 && len(wantErrors) == 0 {
+			// Both empty.
+		} else if !reflect.DeepEqual(gotErrors, wantErrors) {
+			t.Errorf("errors mismatch:\n  got:  %q\n  want: %q", gotErrors, wantErrors)
+		}
+
+		if resolved.HasCustomPalette != sc.HasCustomPalette {
+			t.Errorf("HasCustomPalette = %v, want %v", resolved.HasCustomPalette, sc.HasCustomPalette)
+		}
+
+		if len(sc.Errors) == 0 {
+			if sc.Light == nil || sc.Dark == nil {
+				t.Fatalf("passing scenario %q must specify both light and dark tokens", sc.Name)
+			}
+			if resolved.Light != *sc.Light {
+				t.Errorf("Light mismatch:\n  got:  %+v\n  want: %+v", resolved.Light, *sc.Light)
+			}
+			if resolved.Dark != *sc.Dark {
+				t.Errorf("Dark mismatch:\n  got:  %+v\n  want: %+v", resolved.Dark, *sc.Dark)
+			}
+			if len(sc.Scales) > 0 && !reflect.DeepEqual(resolved.Scales, sc.Scales) {
+				t.Errorf("Scales mismatch:\n  got:  %+v\n  want: %+v", resolved.Scales, sc.Scales)
+			}
+		}
+	}
+
 	for _, sc := range fixture.Scenarios {
 		t.Run("scenario/"+sc.Name, func(t *testing.T) {
-			cfg := &BrandingConfig{
-				AccentColor: sc.Input.AccentColor,
-				Palette:     sc.Input.Palette,
-			}
-			resolved, errs := ResolveBranding(cfg)
+			runScenario(t, sc, "")
+		})
+		t.Run("scenario-explicit-accent-only/"+sc.Name, func(t *testing.T) {
+			runScenario(t, sc, BrandPaletteModeAccentOnly)
+		})
+	}
 
-			gotErrors := make([]string, 0, len(errs))
-			for _, e := range errs {
-				gotErrors = append(gotErrors, fmt.Sprintf("%s|%s", e.Path, e.Message))
+	if len(fixture.DerivedScenarios) == 0 {
+		t.Fatal("golden fixture has no derivedScenarios")
+	}
+	for _, sc := range fixture.DerivedScenarios {
+		t.Run("derived/"+sc.Name, func(t *testing.T) {
+			runScenario(t, sc, "")
+		})
+	}
+}
+
+func TestBrandingConfig_PaletteModeIsZeroAndClone(t *testing.T) {
+	cfg := BrandingConfig{PaletteMode: BrandPaletteModeDerived}
+	if cfg.IsZero() {
+		t.Fatal("BrandingConfig with only PaletteMode set must not be IsZero")
+	}
+	cp := cfg.Clone()
+	if cp == nil {
+		t.Fatal("Clone() returned nil for mode-only BrandingConfig")
+	}
+	if cp.PaletteMode != BrandPaletteModeDerived {
+		t.Errorf("Clone().PaletteMode = %q, want %q", cp.PaletteMode, BrandPaletteModeDerived)
+	}
+	cp.PaletteMode = BrandPaletteModeAccentOnly
+	if cfg.PaletteMode != BrandPaletteModeDerived {
+		t.Errorf("mutating clone modified original PaletteMode: %q", cfg.PaletteMode)
+	}
+}
+
+func TestResolveBranding_PaletteModeValidation(t *testing.T) {
+	for _, valid := range []string{"", BrandPaletteModeAccentOnly, BrandPaletteModeDerived} {
+		if errs := ValidateBranding(&BrandingConfig{PaletteMode: valid}); len(errs) != 0 {
+			t.Errorf("ValidateBranding(PaletteMode=%q) unexpected errors: %v", valid, errs)
+		}
+	}
+
+	for _, invalid := range []string{"auto", "full", "DERIVED", "derived ", "true"} {
+		resolved, errs := ResolveBranding(&BrandingConfig{
+			AccentColor: "#0d9488",
+			PaletteMode: invalid,
+		})
+		if len(errs) == 0 {
+			t.Errorf("ResolveBranding(PaletteMode=%q) expected validation error, got nil", invalid)
+			continue
+		}
+		if !resolved.Malformed {
+			t.Errorf("ResolveBranding(PaletteMode=%q) expected Malformed=true", invalid)
+		}
+		found := false
+		for _, e := range errs {
+			if e.Path == BrandingSectionKey+".palette_mode" {
+				found = true
 			}
-			sort.Strings(gotErrors)
-			wantErrors := append([]string(nil), sc.Errors...)
-			sort.Strings(wantErrors)
-			if len(gotErrors) == 0 && len(wantErrors) == 0 {
-				// Both empty.
-			} else if !reflect.DeepEqual(gotErrors, wantErrors) {
-				t.Errorf("errors mismatch:\n  got:  %q\n  want: %q", gotErrors, wantErrors)
+		}
+		if !found {
+			t.Errorf("ResolveBranding(PaletteMode=%q) errors missing %s.palette_mode: %v", invalid, BrandingSectionKey, errs)
+		}
+	}
+}
+
+func TestResolveBranding_PaletteModeInertWithoutAccentOrPalette(t *testing.T) {
+	resolved, errs := ResolveBranding(&BrandingConfig{PaletteMode: BrandPaletteModeDerived})
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if resolved.HasCustomPalette {
+		t.Error("expected HasCustomPalette=false for derived mode without accent or palette")
+	}
+	if resolved.IsCustomized() {
+		t.Error("expected IsCustomized()=false for derived mode without accent or palette")
+	}
+	if resolved.Public() != nil {
+		t.Errorf("expected Public()=nil, got %+v", resolved.Public())
+	}
+	if resolved.CSSText != "" {
+		t.Errorf("expected empty CSSText, got %q", resolved.CSSText)
+	}
+
+	// Name-only branding with derived palette_mode has no active palette and must omit paletteMode on Public().
+	named, errs := ResolveBranding(&BrandingConfig{Name: "Acme", PaletteMode: BrandPaletteModeDerived})
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if named.HasCustomPalette {
+		t.Error("expected HasCustomPalette=false for name + derived mode without accent")
+	}
+	pub := named.Public()
+	if pub == nil {
+		t.Fatal("expected non-nil Public() for custom name")
+	}
+	if pub.PaletteMode != "" {
+		t.Errorf("expected empty Public().PaletteMode when palette is inert, got %q", pub.PaletteMode)
+	}
+}
+
+func TestResolveBranding_PaletteModeLegacyAccentOnlyKeepsStockNeutralAndStatus(t *testing.T) {
+	for _, mode := range []string{"", BrandPaletteModeAccentOnly} {
+		resolved, errs := ResolveBranding(&BrandingConfig{
+			AccentColor: "#0d9488",
+			PaletteMode: mode,
+		})
+		if len(errs) != 0 {
+			t.Fatalf("mode=%q unexpected errors: %v", mode, errs)
+		}
+		if !reflect.DeepEqual(resolved.Scales["neutral"], DefaultNeutralScale()) {
+			t.Errorf("mode=%q modified neutral scale", mode)
+		}
+		if !reflect.DeepEqual(resolved.Scales["success"], DefaultSuccessScale()) {
+			t.Errorf("mode=%q modified success scale", mode)
+		}
+		if !reflect.DeepEqual(resolved.Scales["warning"], DefaultWarningScale()) {
+			t.Errorf("mode=%q modified warning scale", mode)
+		}
+		if !reflect.DeepEqual(resolved.Scales["danger"], DefaultDangerScale()) {
+			t.Errorf("mode=%q modified danger scale", mode)
+		}
+	}
+}
+
+func TestGenerateDerivedOKLCHScales_MatrixAndWCAG(t *testing.T) {
+	accents := []string{
+		// Curated presets
+		"#2563eb", // Cobalt Slate
+		"#0d9488", // Teal Harbor
+		"#059669", // Forest Moss (success collision separation)
+		"#6366f1", // Indigo Iris
+		"#9333ea", // Plum Berry
+		"#c2410c", // Terracotta Ember
+		"#e11d48", // Crimson Rose (danger collision separation)
+		"#475569", // Graphite Mono
+		// Edge cases & full hue sweep
+		"#000000", // pure black (achromatic)
+		"#ffffff", // pure white (achromatic)
+		"#555555", // neutral gray (achromatic)
+		"#ff0000", // saturated red
+		"#00ff00", // saturated green
+		"#0000ff", // saturated blue
+		"#d97706", // amber (warning collision separation)
+		"#eab308", // yellow (warm yellow/olive neutral guard)
+		"#84cc16", // lime (warm yellow/olive neutral guard)
+		"#1e3a8a", // dark navy
+		"#06b6d4", // cyan
+		"#ec4899", // pink
+	}
+
+	for _, accent := range accents {
+		t.Run(accent, func(t *testing.T) {
+			resolved, errs := ResolveBranding(&BrandingConfig{
+				AccentColor: accent,
+				PaletteMode: BrandPaletteModeDerived,
+			})
+			if len(errs) != 0 {
+				t.Fatalf("derived palette for %s failed WCAG AA validation: %v", accent, errs)
+			}
+			if !resolved.HasCustomPalette {
+				t.Fatalf("expected HasCustomPalette=true for %s", accent)
+			}
+			if resolved.PaletteMode != BrandPaletteModeDerived {
+				t.Errorf("PaletteMode = %q, want %q", resolved.PaletteMode, BrandPaletteModeDerived)
+			}
+			pub := resolved.Public()
+			if pub == nil || pub.PaletteMode != BrandPaletteModeDerived {
+				t.Fatalf("Public().PaletteMode = %v, want %q", pub, BrandPaletteModeDerived)
+			}
+			if resolved.Light.Surface != "#ffffff" || resolved.Light.SurfaceRaised != "#ffffff" {
+				t.Errorf("light surfaces must remain #ffffff, got surface=%s raised=%s", resolved.Light.Surface, resolved.Light.SurfaceRaised)
 			}
 
-			if resolved.HasCustomPalette != sc.HasCustomPalette {
-				t.Errorf("HasCustomPalette = %v, want %v", resolved.HasCustomPalette, sc.HasCustomPalette)
-			}
-
-			if len(sc.Errors) == 0 {
-				if sc.Light == nil || sc.Dark == nil {
-					t.Fatalf("passing scenario %q must specify both light and dark tokens", sc.Name)
+			// Neutral scale must be monotonically decreasing in luminance and match neutralShadeAnchors within ±0.02.
+			prevY := 1.1
+			for _, anchor := range neutralShadeAnchors {
+				hexVal := resolved.Scales["neutral"][anchor.step]
+				y, err := RelativeLuminance(hexVal)
+				if err != nil {
+					t.Fatalf("neutral[%s]=%q invalid hex: %v", anchor.step, hexVal, err)
 				}
-				if resolved.Light != *sc.Light {
-					t.Errorf("Light mismatch:\n  got:  %+v\n  want: %+v", resolved.Light, *sc.Light)
+				if y >= prevY {
+					t.Errorf("neutral[%s] luminance %.4f not strictly less than previous %.4f", anchor.step, y, prevY)
 				}
-				if resolved.Dark != *sc.Dark {
-					t.Errorf("Dark mismatch:\n  got:  %+v\n  want: %+v", resolved.Dark, *sc.Dark)
+				prevY = y
+				if diff := math.Abs(y - anchor.targetY); diff > 0.02 {
+					t.Errorf("neutral[%s] luminance %.4f outside ±0.02 of target %.4f", anchor.step, y, anchor.targetY)
 				}
 			}
 		})
+	}
+
+	// Achromatic accents must produce pure gray (r==g==b) primary and neutral scales.
+	for _, ach := range []string{"#000000", "#ffffff", "#555555"} {
+		scales, err := GenerateDerivedOKLCHScales(ach)
+		if err != nil {
+			t.Fatalf("GenerateDerivedOKLCHScales(%s): %v", ach, err)
+		}
+		for _, ramp := range []string{"primary", "neutral"} {
+			for _, step := range ScaleSteps {
+				r, g, b, err := parseHexRGB(scales[ramp][step])
+				if err != nil {
+					t.Fatalf("%s %s[%s]: %v", ach, ramp, step, err)
+				}
+				if r != g || g != b {
+					t.Errorf("achromatic %s %s[%s] = %s is not pure gray", ach, ramp, step, scales[ramp][step])
+				}
+			}
+		}
+	}
+
+	// Status collision separation: Forest Moss (#059669) near green (148°) must keep success inside [138°, 160°]
+	// and Crimson Rose (#e11d48) near red (27°) must keep danger inside [18°, 36°].
+	checkStatusHueBand := func(accent, scaleName string, minH, maxH float64) {
+		t.Helper()
+		scales, err := GenerateDerivedOKLCHScales(accent)
+		if err != nil {
+			t.Fatalf("GenerateDerivedOKLCHScales(%s): %v", accent, err)
+		}
+		r, g, b, err := parseHexRGB(scales[scaleName]["500"])
+		if err != nil {
+			t.Fatalf("parseHexRGB: %v", err)
+		}
+		_, _, hRad := srgbToOKLCH(r, g, b)
+		hDeg := math.Mod(hRad*180.0/math.Pi+360.0, 360.0)
+		if hDeg < minH-1.0 || hDeg > maxH+1.0 {
+			t.Errorf("%s %s[500]=%s hue %.1f° outside safe band [%.0f°, %.0f°]", accent, scaleName, scales[scaleName]["500"], hDeg, minH, maxH)
+		}
+	}
+	checkStatusHueBand("#059669", "success", 138, 160)
+	checkStatusHueBand("#d97706", "warning", 65, 86)
+	checkStatusHueBand("#e11d48", "danger", 18, 36)
+}
+
+func TestResolveBranding_DerivedOverridePrecedenceAndWCAGActivation(t *testing.T) {
+	// 1. Scale and semantic overrides win over derived values while non-overridden scales stay derived.
+	resolved, errs := ResolveBranding(&BrandingConfig{
+		AccentColor: "#0d9488",
+		PaletteMode: BrandPaletteModeDerived,
+		Palette: &BrandingPaletteConfig{
+			Neutral: BrandingScale{"50": "#ffffff"},
+			Light:   &BrandingSemanticMode{Bg: "#fafafa"},
+		},
+	})
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if resolved.Scales["neutral"]["50"] != "#ffffff" {
+		t.Errorf("neutral.50 = %s, want #ffffff", resolved.Scales["neutral"]["50"])
+	}
+	if resolved.Light.Bg != "#fafafa" {
+		t.Errorf("light.bg = %s, want #fafafa", resolved.Light.Bg)
+	}
+	if reflect.DeepEqual(resolved.Scales["neutral"], DefaultNeutralScale()) {
+		t.Error("expected non-overridden neutral steps to be derived, not stock")
+	}
+	if reflect.DeepEqual(resolved.Scales["success"], DefaultSuccessScale()) {
+		t.Error("expected success scale to be derived, not stock")
+	}
+
+	// 2. Derived mode seeded from palette.light.primary without accent_color preserves explicit neutral overrides.
+	seeded, errs := ResolveBranding(&BrandingConfig{
+		PaletteMode: BrandPaletteModeDerived,
+		Palette: &BrandingPaletteConfig{
+			Neutral: BrandingScale{"50": "#ffffff"},
+			Light:   &BrandingSemanticMode{Primary: "#0f766e"},
+		},
+	})
+	if len(errs) != 0 {
+		t.Fatalf("seeded derived mode unexpected errors: %v", errs)
+	}
+	if seeded.Scales["neutral"]["50"] != "#ffffff" {
+		t.Errorf("seeded neutral.50 = %s, want #ffffff", seeded.Scales["neutral"]["50"])
+	}
+	if seeded.Scales["neutral"]["900"] == DefaultNeutralScale()["900"] {
+		t.Errorf("seeded neutral.900 = %s matched stock default; expected derived neutral", seeded.Scales["neutral"]["900"])
+	}
+
+	// 3. Derived mode activates full WCAG matrix: bad light text_muted, bad status 600, bad neutral 800 all fail.
+	if errs := ValidateBranding(&BrandingConfig{
+		AccentColor: "#0d9488",
+		PaletteMode: BrandPaletteModeDerived,
+		Palette: &BrandingPaletteConfig{
+			Light: &BrandingSemanticMode{TextMuted: "#cccccc"},
+		},
+	}); len(errs) == 0 {
+		t.Error("expected WCAG error for low-contrast light.text_muted in derived mode")
+	}
+
+	if errs := ValidateBranding(&BrandingConfig{
+		AccentColor: "#0d9488",
+		PaletteMode: BrandPaletteModeDerived,
+		Palette: &BrandingPaletteConfig{
+			Success: BrandingScale{"600": "#ffffff"},
+		},
+	}); len(errs) == 0 {
+		t.Error("expected WCAG error for low-contrast success.600 in derived mode")
+	}
+
+	if errs := ValidateBranding(&BrandingConfig{
+		AccentColor: "#0d9488",
+		PaletteMode: BrandPaletteModeDerived,
+		Palette: &BrandingPaletteConfig{
+			Neutral: BrandingScale{"800": "#cccccc"},
+		},
+	}); len(errs) == 0 {
+		t.Error("expected WCAG error for low-contrast neutral.800 in derived mode")
 	}
 }

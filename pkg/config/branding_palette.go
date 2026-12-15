@@ -52,6 +52,37 @@ var oklchShadeAnchors = []shadeAnchor{
 	{step: "950", targetY: 0.018, chromaFactor: 0.45},
 }
 
+// neutralShadeAnchors defines the calibrated WCAG relative luminance (Y)
+// targets and OKLCH chroma factors for deriving an accent-tinted 50..950
+// neutral ramp in palette_mode: "derived".
+var neutralShadeAnchors = []shadeAnchor{
+	{step: "50", targetY: 0.960, chromaFactor: 0.55},
+	{step: "100", targetY: 0.915, chromaFactor: 0.65},
+	{step: "200", targetY: 0.785, chromaFactor: 0.75},
+	{step: "300", targetY: 0.610, chromaFactor: 0.85},
+	{step: "400", targetY: 0.395, chromaFactor: 0.92},
+	{step: "500", targetY: 0.155, chromaFactor: 1.00},
+	{step: "600", targetY: 0.095, chromaFactor: 0.95},
+	{step: "700", targetY: 0.046, chromaFactor: 0.90},
+	{step: "800", targetY: 0.023, chromaFactor: 0.85},
+	{step: "900", targetY: 0.011, chromaFactor: 0.75},
+	{step: "950", targetY: 0.008, chromaFactor: 0.60},
+}
+
+type statusScaleDef struct {
+	name  string
+	baseH float64
+	baseC float64
+	minH  float64
+	maxH  float64
+}
+
+var derivedStatusScaleDefs = []statusScaleDef{
+	{name: "success", baseH: 148, baseC: 0.155, minH: 138, maxH: 160},
+	{name: "warning", baseH: 75, baseC: 0.155, minH: 65, maxH: 86},
+	{name: "danger", baseH: 27, baseC: 0.195, minH: 18, maxH: 36},
+}
+
 // DefaultPrimaryScale returns stock Scion's Tailwind Blue 50..950 scale.
 func DefaultPrimaryScale() BrandingScale {
 	return BrandingScale{
@@ -375,6 +406,22 @@ func shadeAtTargetLuminance(targetY, wantC, h float64) string {
 	return formatHexRGB(r8, g8, b8)
 }
 
+func buildOKLCHScale(anchors []shadeAnchor, baseC, h float64) BrandingScale {
+	out := make(BrandingScale, len(anchors))
+	for _, anchor := range anchors {
+		out[anchor.step] = shadeAtTargetLuminance(anchor.targetY, baseC*anchor.chromaFactor, h)
+	}
+	return out
+}
+
+func shortestSignedAngleDeg(from, to float64) float64 {
+	d := math.Mod(to-from+540.0, 360.0)
+	if d < 0 {
+		d += 360.0
+	}
+	return d - 180.0
+}
+
 // GenerateOKLCHScale generates a deterministic 11-step (50..950) shade ramp
 // anchored to calibrated WCAG relative luminance targets while preserving the
 // input accent hex's OKLCH hue angle.
@@ -387,9 +434,64 @@ func GenerateOKLCHScale(accentHex string) (BrandingScale, error) {
 	if baseC < 0.002 {
 		baseC = 0
 	}
-	out := make(BrandingScale, len(oklchShadeAnchors))
-	for _, anchor := range oklchShadeAnchors {
-		out[anchor.step] = shadeAtTargetLuminance(anchor.targetY, baseC*anchor.chromaFactor, h)
+	return buildOKLCHScale(oklchShadeAnchors, baseC, h), nil
+}
+
+// GenerateDerivedOKLCHScales deterministically derives all 5 shade scales
+// (primary, accent-tinted neutral, and harmonized success/warning/danger) from
+// a single #RRGGBB accent color in OKLCH space.
+func GenerateDerivedOKLCHScales(accentHex string) (map[string]BrandingScale, error) {
+	r, g, b, err := parseHexRGB(accentHex)
+	if err != nil {
+		return nil, err
+	}
+	_, rawC, hRad := srgbToOKLCH(r, g, b)
+	isAchromatic := rawC < 0.002
+	hDeg := math.Mod(hRad*180.0/math.Pi+360.0, 360.0)
+	if hDeg < 0 {
+		hDeg += 360.0
+	}
+
+	primaryBaseC := rawC
+	if isAchromatic {
+		primaryBaseC = 0
+	}
+	primary := buildOKLCHScale(oklchShadeAnchors, primaryBaseC, hRad)
+
+	neutralBaseC := 0.0
+	if !isAchromatic {
+		neutralBaseC = math.Min(0.022, rawC*0.14)
+		if hDeg >= 65.0 && hDeg <= 115.0 {
+			neutralBaseC *= 0.75
+		}
+	}
+	neutral := buildOKLCHScale(neutralShadeAnchors, neutralBaseC, hRad)
+
+	satFactor := 0.88
+	if !isAchromatic {
+		satFactor = math.Min(1.05, math.Max(0.85, 0.85+(rawC/0.20)*0.15))
+	}
+
+	out := map[string]BrandingScale{
+		"primary": primary,
+		"neutral": neutral,
+	}
+	for _, def := range derivedStatusScaleDefs {
+		sh := def.baseH
+		if !isAchromatic {
+			d := shortestSignedAngleDeg(def.baseH, hDeg)
+			if math.Abs(d) < 18.0 {
+				if d >= 0 {
+					sh = def.baseH - 8.0
+				} else {
+					sh = def.baseH + 8.0
+				}
+			} else {
+				sh = def.baseH + math.Min(8.0, math.Max(-8.0, d*0.08))
+			}
+			sh = math.Min(def.maxH, math.Max(def.minH, sh))
+		}
+		out[def.name] = buildOKLCHScale(oklchShadeAnchors, def.baseC*satFactor, sh*math.Pi/180.0)
 	}
 	return out, nil
 }
@@ -456,14 +558,12 @@ func resolveAndValidatePalette(cfg *BrandingConfig) (
 	}
 
 	if accent != "" {
-		ramp, err := GenerateOKLCHScale(accent)
-		if err != nil {
+		if _, _, _, err := parseHexRGB(accent); err != nil {
 			errs = append(errs, ValidationError{
 				Path:    BrandingSectionKey + ".accent_color",
 				Message: err.Error(),
 			})
 		} else {
-			scales["primary"] = ramp
 			accent = normalizeHex(accent)
 		}
 	}
@@ -475,7 +575,7 @@ func resolveAndValidatePalette(cfg *BrandingConfig) (
 		stepOrder[st] = idx
 	}
 
-	validateAndOverlayScale := func(name string, override BrandingScale) bool {
+	validateScale := func(name string, override BrandingScale) bool {
 		if len(override) == 0 {
 			return false
 		}
@@ -511,18 +611,17 @@ func resolveAndValidatePalette(cfg *BrandingConfig) (
 				})
 				continue
 			}
-			scales[name][step] = normalizeHex(val)
 		}
 		return true
 	}
 
 	var customPrimaryScale, customNeutralScale, customSuccessScale, customWarningScale, customDangerScale bool
 	if cfg.Palette != nil {
-		customPrimaryScale = validateAndOverlayScale("primary", cfg.Palette.Primary)
-		customNeutralScale = validateAndOverlayScale("neutral", cfg.Palette.Neutral)
-		customSuccessScale = validateAndOverlayScale("success", cfg.Palette.Success)
-		customWarningScale = validateAndOverlayScale("warning", cfg.Palette.Warning)
-		customDangerScale = validateAndOverlayScale("danger", cfg.Palette.Danger)
+		customPrimaryScale = validateScale("primary", cfg.Palette.Primary)
+		customNeutralScale = validateScale("neutral", cfg.Palette.Neutral)
+		customSuccessScale = validateScale("success", cfg.Palette.Success)
+		customWarningScale = validateScale("warning", cfg.Palette.Warning)
+		customDangerScale = validateScale("danger", cfg.Palette.Danger)
 	}
 
 	validateModeHexes := func(modeName string, m *BrandingSemanticMode) {
@@ -571,7 +670,8 @@ func resolveAndValidatePalette(cfg *BrandingConfig) (
 	}
 
 	// When neither accent_color nor palette.primary was provided, seed the
-	// primary ramp from an explicit mode primary so --scion-primary-50..950,
+	// primary ramp (and whole-palette derivation when palette_mode == "derived")
+	// from an explicit mode primary so --scion-primary-50..950,
 	// --sl-color-primary-*, and the sibling mode's derived tokens match the
 	// configured brand hue instead of leaking stock blue.
 	explicitPrimarySeed := ""
@@ -582,11 +682,37 @@ func resolveAndValidatePalette(cfg *BrandingConfig) (
 		case darkIn != nil && darkIn.Primary != "":
 			explicitPrimarySeed = normalizeHex(darkIn.Primary)
 		}
-		if explicitPrimarySeed != "" {
-			if ramp, err := GenerateOKLCHScale(explicitPrimarySeed); err == nil {
-				scales["primary"] = ramp
+	}
+
+	seedHex := accent
+	if seedHex == "" {
+		seedHex = explicitPrimarySeed
+	}
+	derived := cfg.PaletteMode == BrandPaletteModeDerived && seedHex != ""
+
+	if derived {
+		if derivedScales, err := GenerateDerivedOKLCHScales(seedHex); err == nil {
+			for k, sc := range derivedScales {
+				scales[k] = sc
 			}
 		}
+	} else if seedHex != "" {
+		if ramp, err := GenerateOKLCHScale(seedHex); err == nil {
+			scales["primary"] = ramp
+		}
+	}
+
+	overlayScale := func(name string, override BrandingScale) {
+		for step, val := range override {
+			scales[name][step] = normalizeHex(val)
+		}
+	}
+	if cfg.Palette != nil {
+		overlayScale("primary", cfg.Palette.Primary)
+		overlayScale("neutral", cfg.Palette.Neutral)
+		overlayScale("success", cfg.Palette.Success)
+		overlayScale("warning", cfg.Palette.Warning)
+		overlayScale("danger", cfg.Palette.Danger)
 	}
 
 	neutral := scales["neutral"]
@@ -667,10 +793,10 @@ func resolveAndValidatePalette(cfg *BrandingConfig) (
 	}
 
 	neutralStepCustomized := func(step string) bool {
-		return cfg.Palette != nil && cfg.Palette.Neutral != nil && cfg.Palette.Neutral[step] != ""
+		return derived || (cfg.Palette != nil && cfg.Palette.Neutral != nil && cfg.Palette.Neutral[step] != "")
 	}
 	modeTokenCustomized := func(fieldVal, backingNeutralStep string) bool {
-		if fieldVal != "" {
+		if derived || fieldVal != "" {
 			return true
 		}
 		return backingNeutralStep != "" && neutralStepCustomized(backingNeutralStep)
@@ -893,13 +1019,16 @@ func resolveAndValidatePalette(cfg *BrandingConfig) (
 		lightBgKey string
 	}
 	ramps := []rampCheck{
-		{"primary", basePrimaryChanged, "100"},
-		{"neutral", customNeutralScale, "200"},
-		{"success", customSuccessScale, "100"},
-		{"warning", customWarningScale, "100"},
-		{"danger", customDangerScale, "100"},
+		{"primary", derived || basePrimaryChanged, "100"},
+		{"neutral", derived || customNeutralScale, "200"},
+		{"success", derived || customSuccessScale, "100"},
+		{"warning", derived || customWarningScale, "100"},
+		{"danger", derived || customDangerScale, "100"},
 	}
 	rampStepCustomized := func(rampName, step string) bool {
+		if derived {
+			return true
+		}
 		if rampName == "primary" && (accent != "" || explicitPrimarySeed != "") {
 			return true
 		}

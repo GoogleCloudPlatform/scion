@@ -226,6 +226,7 @@ var brandingProbeDocs = map[string]string{
 	"server.hub.branding.icons.icon_512":               `{"icons":{"icon_512":"https://cdn.example.com/512.png"}}`,
 	"server.hub.branding.icons.icon_maskable_512":      `{"icons":{"icon_maskable_512":"https://cdn.example.com/maskable.png"}}`,
 	"server.hub.branding.accent_color":                 `{"accent_color":"#0d9488"}`,
+	"server.hub.branding.palette_mode":                 `{"palette_mode":"derived"}`,
 	"server.hub.branding.palette":                      `{"palette":{"primary":{"600":"#0f766e"}}}`,
 	"server.hub.branding.palette.primary":              `{"palette":{"primary":{"600":"#0f766e"}}}`,
 	"server.hub.branding.palette.neutral":              `{"palette":{"neutral":{"900":"#111827"}}}`,

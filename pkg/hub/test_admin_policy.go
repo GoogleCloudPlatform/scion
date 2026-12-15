@@ -299,6 +299,7 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"server.hub.branding.icons.icon_512":               testAdminPolicyDeny,
 	"server.hub.branding.icons.icon_maskable_512":      testAdminPolicyDeny,
 	"server.hub.branding.accent_color":                 testAdminPolicyDeny,
+	"server.hub.branding.palette_mode":                 testAdminPolicyDeny,
 	"server.hub.branding.palette":                      testAdminPolicyDeny,
 	"server.hub.branding.palette.primary":              testAdminPolicyDeny,
 	"server.hub.branding.palette.neutral":              testAdminPolicyDeny,

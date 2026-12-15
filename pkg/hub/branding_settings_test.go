@@ -213,6 +213,55 @@ func TestBrandingSettings_PutLiveReloadPublicAndMaintenance(t *testing.T) {
 	assert.Nil(t, srv.ResolvedBranding().Public())
 }
 
+func TestBrandingSettings_PaletteModeValidationAndPublicDelivery(t *testing.T) {
+	srv, _ := testServerWithOps(t, nil)
+
+	// Invalid palette_mode returns 422 Unprocessable Entity.
+	badMode := json.RawMessage(`{
+		"server": {
+			"hub": {
+				"branding": {
+					"accent_color": "#0d9488",
+					"palette_mode": "bogus"
+				}
+			}
+		}
+	}`)
+	rec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/server-config", badMode)
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "palette_mode")
+	assert.False(t, srv.ResolvedBranding().IsCustomized())
+
+	// Valid derived palette_mode applies live and publishes string enum without booleans.
+	derivedPut := json.RawMessage(`{
+		"server": {
+			"hub": {
+				"branding": {
+					"accent_color": "#0d9488",
+					"palette_mode": "derived"
+				}
+			}
+		}
+	}`)
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/server-config", derivedPut)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	resolved := srv.ResolvedBranding()
+	assert.True(t, resolved.HasCustomPalette)
+	assert.Equal(t, config.BrandPaletteModeDerived, resolved.PaletteMode)
+	assert.NotEqual(t, config.DefaultNeutralScale(), resolved.Scales["neutral"])
+	assert.NotEqual(t, config.DefaultSuccessScale(), resolved.Scales["success"])
+
+	rec = doRequestNoAuth(t, srv, http.MethodGet, "/api/v1/settings/public", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var rawPublic map[string]interface{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rawPublic))
+	brandObj, ok := rawPublic["branding"].(map[string]interface{})
+	require.True(t, ok, "expected branding object in public settings")
+	assert.Equal(t, config.BrandPaletteModeDerived, brandObj["paletteMode"])
+	assertJSONHasNoBooleans(t, brandObj, "branding")
+}
+
 var scionDataScriptRegex = regexp.MustCompile(`<script id="__SCION_DATA__" type="application/json">(.*?)</script>`)
 
 func TestWebServer_PreAuthSPAShellTitleAndInitialBranding(t *testing.T) {
