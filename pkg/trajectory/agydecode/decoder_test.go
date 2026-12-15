@@ -445,6 +445,15 @@ func TestVersionPinningAndNormalization(t *testing.T) {
 	if !IsVerifiedVersion("agy 1.5.20 (linux/amd64)") {
 		t.Fatal("prefixed 1.5.20 version must normalize and be verified")
 	}
+	if !IsVerifiedVersion("1.5.31") {
+		t.Fatal("1.5.31 must be verified")
+	}
+	if !IsVerifiedVersion("v1.5.31\n") {
+		t.Fatal("v1.5.31 must normalize and be verified")
+	}
+	if !IsVerifiedVersion("agy 1.5.31 (linux/amd64)") {
+		t.Fatal("prefixed 1.5.31 version must normalize and be verified")
+	}
 	if IsVerifiedVersion("") {
 		t.Fatal("empty version must not be verified")
 	}
@@ -1299,6 +1308,10 @@ func TestNormalizeVersion_RejectsFourPartVersion(t *testing.T) {
 		{"agy 1.5.20", "1.5.20", true},
 		{"agy 1.5.20.1", "", false},
 		{"1.5.20-rc.1", "1.5.20-rc.1", false},
+		{"1.5.31", "1.5.31", true},
+		{"agy 1.5.31", "1.5.31", true},
+		{"agy 1.5.31.1", "", false},
+		{"1.5.31-rc.1", "1.5.31-rc.1", false},
 		{"agy 1.5.18.1", "", false},
 		{"1.5.18.1", "", false},
 		{"0.1.5.18", "", false},

@@ -20,6 +20,12 @@ against synthesized, scrubbed SQLite conversation databases built in
   databases (68 LLM calls across 3 sessions). Schema (`gen_metadata`, `steps`,
   `trajectory_metadata_blob`) and protobuf wire layout match `1.5.18`, with exact token
   parity between `steps` and `gen_metadata` (`--skip-steps`).
+- **`1.5.31`** — verified against a live `agy 1.5.31` OAuth-backed conversation
+  SQLite database (29 LLM calls with non-zero `input`, `output`, `cache_read`, and
+  `reasoning` tokens). SQLite schema matches `PinnedAntigravitySQLiteSchema` and
+  protobuf wire layout (`gen_metadata.data`, `steps.metadata`,
+  `trajectory_metadata_blob.data`) matches `1.5.18`/`1.5.20`, with exact token
+  parity between `steps` and `gen_metadata` (`--skip-steps`).
 
 ## Golden Cases
 
