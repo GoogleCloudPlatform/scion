@@ -20,6 +20,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // loadAntigravityFixture loads and parses every record of the real,
@@ -429,6 +431,167 @@ func TestAntigravityDialect_MalformedTokenFieldsAreIgnored(t *testing.T) {
 		t.Errorf("expected zero token fields from a malformed/unmapped payload, got InputTokens=%d OutputTokens=%d CachedTokens=%d",
 			event.Data.InputTokens, event.Data.OutputTokens, event.Data.CachedTokens)
 	}
+}
+
+// TestAntigravityDialect_SessionStartAndRichFields verifies the agy 1.5.x
+// hook event and field mappings in harnesses/antigravity/dialect.yaml:
+//   - event_name_fields accepts native hookEventName and falls back to
+//     jq-injected hook_event_name;
+//   - SessionStart maps to session-start with session_id, model, and {} response;
+//   - PreInvocation maps lastUserInput to prompt (on both invocationNum=0 and >=1);
+//   - PreToolUse and PostToolUse map .toolCall.args.Path to file_path;
+//   - PostToolUse maps .result to tool_output.
+func TestAntigravityDialect_SessionStartAndRichFields(t *testing.T) {
+	specPath := testutil.HarnessDialectPath(t, "antigravity")
+	md, err := dialects.LoadMappingDialect(specPath)
+	if err != nil {
+		t.Fatalf("LoadMappingDialect(%s): %v", specPath, err)
+	}
+
+	t.Run("SessionStart via native hookEventName", func(t *testing.T) {
+		event, err := md.Parse(map[string]interface{}{
+			"hookEventName":  "SessionStart",
+			"conversationId": "conv-sess-1",
+			"modelName":      "gemini-4-hydrogen-medium",
+		})
+		if err != nil {
+			t.Fatalf("Parse(SessionStart): %v", err)
+		}
+		if event.Name != hooks.EventSessionStart {
+			t.Errorf("Name = %q, want %q", event.Name, hooks.EventSessionStart)
+		}
+		if event.Data.SessionID != "conv-sess-1" {
+			t.Errorf("SessionID = %q, want conv-sess-1", event.Data.SessionID)
+		}
+		if event.Data.Model != "gemini-4-hydrogen-medium" {
+			t.Errorf("Model = %q, want gemini-4-hydrogen-medium", event.Data.Model)
+		}
+		resp := md.Response("SessionStart")
+		if resp == nil || len(resp) != 0 {
+			t.Errorf("Response(SessionStart) = %#v, want non-nil empty map", resp)
+		}
+	})
+
+	t.Run("hookEventName takes precedence over hook_event_name", func(t *testing.T) {
+		event, err := md.Parse(map[string]interface{}{
+			"hookEventName":   "SessionStart",
+			"hook_event_name": "Stop",
+			"conversationId":  "conv-prec-1",
+		})
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if event.Name != hooks.EventSessionStart {
+			t.Errorf("Name = %q, want %q", event.Name, hooks.EventSessionStart)
+		}
+	})
+
+	t.Run("PreInvocation maps lastUserInput to prompt", func(t *testing.T) {
+		for _, invNum := range []float64{0, 1} {
+			event, err := md.Parse(map[string]interface{}{
+				"hookEventName":  "PreInvocation",
+				"conversationId": "conv-prompt-1",
+				"modelName":      "gemini-4-hydrogen-medium",
+				"invocationNum":  invNum,
+				"lastUserInput":  "Read hello.txt",
+			})
+			if err != nil {
+				t.Fatalf("Parse(PreInvocation inv=%v): %v", invNum, err)
+			}
+			if event.Name != hooks.EventModelStart {
+				t.Errorf("inv=%v Name = %q, want %q", invNum, event.Name, hooks.EventModelStart)
+			}
+			if event.Data.Prompt != "Read hello.txt" {
+				t.Errorf("inv=%v Prompt = %q, want %q", invNum, event.Data.Prompt, "Read hello.txt")
+			}
+		}
+	})
+
+	t.Run("PreToolUse and PostToolUse map Path and result", func(t *testing.T) {
+		pre, err := md.Parse(map[string]interface{}{
+			"hookEventName":  "PreToolUse",
+			"conversationId": "conv-tool-1",
+			"toolCall": map[string]interface{}{
+				"name": "read_file",
+				"args": map[string]interface{}{
+					"Path": "/workspace/hello.txt",
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Parse(PreToolUse): %v", err)
+		}
+		if pre.Name != hooks.EventToolStart {
+			t.Errorf("PreToolUse Name = %q, want %q", pre.Name, hooks.EventToolStart)
+		}
+		if pre.Data.FilePath != "/workspace/hello.txt" {
+			t.Errorf("PreToolUse FilePath = %q, want /workspace/hello.txt", pre.Data.FilePath)
+		}
+
+		post, err := md.Parse(map[string]interface{}{
+			"hookEventName":  "PostToolUse",
+			"conversationId": "conv-tool-1",
+			"error":          "",
+			"result":         "Showing lines 1-1 of 1\n1: hello world",
+			"toolCall": map[string]interface{}{
+				"name": "read_file",
+				"args": map[string]interface{}{
+					"Path": "/workspace/hello.txt",
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Parse(PostToolUse): %v", err)
+		}
+		if post.Name != hooks.EventToolEnd {
+			t.Errorf("PostToolUse Name = %q, want %q", post.Name, hooks.EventToolEnd)
+		}
+		if post.Data.FilePath != "/workspace/hello.txt" {
+			t.Errorf("PostToolUse FilePath = %q, want /workspace/hello.txt", post.Data.FilePath)
+		}
+		if post.Data.ToolOutput != "Showing lines 1-1 of 1\n1: hello world" {
+			t.Errorf("PostToolUse ToolOutput = %q, want %q", post.Data.ToolOutput, "Showing lines 1-1 of 1\n1: hello world")
+		}
+	})
+
+	t.Run("SessionStart emits agent.session.start span", func(t *testing.T) {
+		scrubTelemetryEnv(t)
+		t.Setenv("SCION_HARNESS", "antigravity")
+		exporter := tracetest.NewInMemoryExporter()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+		defer func() { _ = tp.Shutdown(context.Background()) }()
+
+		h := NewTelemetryHandler(tp, nil, nil, nil)
+		event, err := md.Parse(map[string]interface{}{
+			"hookEventName":  "SessionStart",
+			"conversationId": "conv-span-1",
+			"modelName":      "gemini-4-hydrogen-medium",
+		})
+		if err != nil {
+			t.Fatalf("Parse(SessionStart): %v", err)
+		}
+		if err := h.Handle(event); err != nil {
+			t.Fatalf("Handle(SessionStart): %v", err)
+		}
+
+		spans := exporter.GetSpans()
+		if len(spans) != 1 {
+			t.Fatalf("span count = %d, want 1", len(spans))
+		}
+		if spans[0].Name != "agent.session.start" {
+			t.Errorf("span name = %q, want agent.session.start", spans[0].Name)
+		}
+		attrs := make(map[string]string, len(spans[0].Attributes))
+		for _, a := range spans[0].Attributes {
+			attrs[string(a.Key)] = a.Value.AsString()
+		}
+		if attrs["session_id"] != "conv-span-1" {
+			t.Errorf("span session_id = %q, want conv-span-1", attrs["session_id"])
+		}
+		if attrs["model"] != "gemini-4-hydrogen-medium" {
+			t.Errorf("span model = %q, want gemini-4-hydrogen-medium", attrs["model"])
+		}
+	})
 }
 
 // sumInt64Counter sums every data point of the named Sum metric across all

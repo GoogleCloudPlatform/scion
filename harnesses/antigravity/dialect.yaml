@@ -1,6 +1,13 @@
 dialect: antigravity
-event_name_field: hook_event_name
+event_name_fields:
+  - hookEventName
+  - hook_event_name
 mappings:
+  SessionStart:
+    event: session-start
+    fields:
+      session_id: .conversationId
+      model: .modelName
   # modelName is agy's display alias for the configured model (e.g.
   # gemini-3.1-pro-low; the API may be called as a different concrete
   # model). It is still the payload's own model value, so it takes
@@ -10,6 +17,7 @@ mappings:
     fields:
       session_id: .conversationId
       model: .modelName
+      prompt: .lastUserInput
   PostInvocation:
     event: model-end
     fields:
@@ -20,6 +28,7 @@ mappings:
     fields:
       tool_name: .toolCall.name
       tool_input: .toolCall.args
+      file_path: .toolCall.args.Path
       session_id: .conversationId
   PostToolUse:
     event: tool-end
@@ -29,6 +38,8 @@ mappings:
       # pkg/sciontool/hooks/dialects/testdata/antigravity), so the tool-end
       # metric carries the same tool_name label as its tool-start.
       tool_name: .toolCall.name
+      file_path: .toolCall.args.Path
+      tool_output: .result
       error: .error
       session_id: .conversationId
   Stop:
@@ -38,6 +49,7 @@ mappings:
       error: .error
       session_id: .conversationId
 responses:
+  SessionStart: {}
   PreToolUse:
     decision: allow
   PostToolUse: {}

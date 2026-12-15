@@ -503,6 +503,62 @@ func TestStatusHandler_Handle_ClaudeExitPlanModeThenActivity(t *testing.T) {
 	assert.Equal(t, "executing", info.Activity, "activity after plan approval should clear waiting_for_input")
 }
 
+func TestStatusHandler_Handle_AntigravityAskQuestion(t *testing.T) {
+	tmpDir := t.TempDir()
+	statusPath := filepath.Join(tmpDir, "agent-info.json")
+	h := &StatusHandler{StatusPath: statusPath}
+
+	// ask_question tool-start from antigravity dialect sets waiting_for_input (sticky)
+	err := h.Handle(&hooks.Event{
+		Name:    hooks.EventToolStart,
+		Dialect: "antigravity",
+		Data:    hooks.EventData{ToolName: "ask_question"},
+	})
+	require.NoError(t, err)
+
+	info := readAgentInfo(t, statusPath)
+	assert.Equal(t, "waiting_for_input", info.Activity)
+
+	// Tool-end for ask_question should NOT clear it (sticky)
+	err = h.Handle(&hooks.Event{
+		Name:    hooks.EventToolEnd,
+		Dialect: "antigravity",
+		Data:    hooks.EventData{ToolName: "ask_question"},
+	})
+	require.NoError(t, err)
+
+	info = readAgentInfo(t, statusPath)
+	assert.Equal(t, "waiting_for_input", info.Activity)
+
+	// Next tool-start clears waiting_for_input
+	err = h.Handle(&hooks.Event{
+		Name:    hooks.EventToolStart,
+		Dialect: "antigravity",
+		Data:    hooks.EventData{ToolName: "read_file"},
+	})
+	require.NoError(t, err)
+
+	info = readAgentInfo(t, statusPath)
+	assert.Equal(t, "executing", info.Activity, "subsequent tool-start should clear waiting_for_input")
+}
+
+func TestStatusHandler_Handle_NonAntigravityAskQuestionIgnored(t *testing.T) {
+	tmpDir := t.TempDir()
+	statusPath := filepath.Join(tmpDir, "agent-info.json")
+	h := &StatusHandler{StatusPath: statusPath}
+
+	// ask_question from a non-antigravity dialect should set executing, not waiting_for_input
+	err := h.Handle(&hooks.Event{
+		Name:    hooks.EventToolStart,
+		Dialect: "claude",
+		Data:    hooks.EventData{ToolName: "ask_question"},
+	})
+	require.NoError(t, err)
+
+	info := readAgentInfo(t, statusPath)
+	assert.Equal(t, "executing", info.Activity, "non-antigravity ask_question should set executing, not waiting_for_input")
+}
+
 func TestStatusHandler_PreservesExtraFields(t *testing.T) {
 	tmpDir := t.TempDir()
 	statusPath := filepath.Join(tmpDir, "agent-info.json")

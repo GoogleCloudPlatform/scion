@@ -168,8 +168,9 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		})
 
 	case hooks.EventToolStart:
-		// Claude-specific: ExitPlanMode and AskUserQuestion mean waiting for user
-		if isClaudeUserWaitTool(event) {
+		// Harness user-wait tools (Claude ExitPlanMode/AskUserQuestion,
+		// Antigravity ask_question) mean waiting for user.
+		if isUserWaitTool(event) {
 			// A sub-agent's question during a wait the agent set itself
 			// keeps that wait locally (recorded as parentWaitAgent next
 			// to the sub-agent's entry); sending a new waiting_for_input

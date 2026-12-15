@@ -185,7 +185,7 @@ func TestParentNotificationTerminal_ParentQuestionMovesHeld(t *testing.T) {
 		for _, held := range []state.Activity{state.ActivityBlocked, state.ActivityIdle, state.ActivityCompleted} {
 			t.Run(tool+"/"+string(held), func(t *testing.T) {
 				event := parentHeldParent(t, "PreToolUse", tool)
-				require.True(t, isClaudeUserWaitTool(event), "a question event")
+				require.True(t, isUserWaitTool(event), "a question event")
 				require.False(t, isSubagentEvent(event), "the parent's own event")
 
 				sh, hh, sent := claudeHubSetup(t)
@@ -209,7 +209,7 @@ func TestParentNotificationTerminal_ParentQuestionKeepsTerminal(t *testing.T) {
 		for _, held := range []state.Activity{state.ActivityLimitsExceeded, state.ActivityCrashed} {
 			t.Run(tool+"/"+string(held), func(t *testing.T) {
 				event := parentHeldParent(t, "PreToolUse", tool)
-				require.True(t, isClaudeUserWaitTool(event), "a question event")
+				require.True(t, isUserWaitTool(event), "a question event")
 				require.False(t, isSubagentEvent(event), "the parent's own event")
 
 				sh, hh, sent := claudeHubSetup(t)

@@ -2047,6 +2047,7 @@ class HooksFallbackAndExecutionTest(unittest.TestCase):
         self.assertEqual(
             expected,
             {
+                "SessionStart": {},
                 "PreInvocation": {},
                 "PostInvocation": {},
                 "PreToolUse": {"decision": "allow"},
