@@ -214,12 +214,60 @@ func TestWebChannelBus_Publish_UpdatesState(t *testing.T) {
 	require.Equal(t, "proj1", projectID)
 	require.Equal(t, "agent-uuid-1", agentID)
 
-	// Verify webchat_conversation_context was updated.
-	var channel string
-	err = db.QueryRow(`SELECT last_channel FROM webchat_conversation_context
-		WHERE user_id = 'user1' AND project_id = 'proj1' AND agent_id = 'agent-uuid-1'`).Scan(&channel)
+	// An agent's own outbound reply must not record reply affinity.
+	var count int
+	err = db.QueryRow(`SELECT COUNT(*) FROM webchat_conversation_context`).Scan(&count)
 	require.NoError(t, err)
-	require.Equal(t, "web", channel)
+	require.Equal(t, 0, count, "agent web publish must not record affinity")
+}
+
+func TestWebChannelBus_Publish_AgentReplyKeepsUserAffinity(t *testing.T) {
+	store, db := newTestWebChatStore(t)
+	defer db.Close() //nolint:errcheck
+
+	ctx := context.Background()
+	require.NoError(t, store.RecordChannel(ctx, "user1", "proj1", "agent-uuid-1", "telegram", time.Now().UTC()))
+
+	bus := NewWebChannelBus(slog.Default(), store)
+	err := bus.Publish(ctx, "scion.project.proj1.user.user1.messages", &messages.StructuredMessage{
+		Version:   messages.Version,
+		Sender:    "agent:coder",
+		SenderID:  "agent-uuid-1",
+		Recipient: "user:alice",
+		Msg:       "reply",
+		Type:      messages.TypeInstruction,
+		Channel:   "web",
+	})
+	require.NoError(t, err)
+
+	ch, err := store.GetLastChannel(ctx, "user1", "proj1", "agent-uuid-1")
+	require.NoError(t, err)
+	require.Equal(t, "telegram", ch)
+}
+
+func TestWebChannelBus_Publish_UserWebMessageRecordsAffinity(t *testing.T) {
+	store, db := newTestWebChatStore(t)
+	defer db.Close() //nolint:errcheck
+
+	ctx := context.Background()
+	require.NoError(t, store.RecordChannel(ctx, "alice-uuid", "proj1", "coder-uuid", "telegram", time.Now().UTC()))
+
+	bus := NewWebChannelBus(slog.Default(), store)
+	err := bus.Publish(ctx, "scion.project.proj1.agent.coder.messages", &messages.StructuredMessage{
+		Version:     messages.Version,
+		Sender:      "user:alice",
+		SenderID:    "alice-uuid",
+		Recipient:   "agent:coder",
+		RecipientID: "coder-uuid",
+		Msg:         "hi",
+		Type:        messages.TypeInstruction,
+		Channel:     "web",
+	})
+	require.NoError(t, err)
+
+	ch, err := store.GetLastChannel(ctx, "alice-uuid", "proj1", "coder-uuid")
+	require.NoError(t, err)
+	require.Equal(t, "web", ch)
 }
 
 func TestWebChannelBus_Publish_NilMessage(t *testing.T) {

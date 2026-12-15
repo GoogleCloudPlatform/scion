@@ -343,7 +343,7 @@ func TestOutboundDeliberate_WebAffinity_LandsInWebDM(t *testing.T) {
 	dms, err := f.wcs.ListDMs(context.Background(), f.user.ID)
 	require.NoError(t, err)
 	assert.NotEmpty(t, dms, "deliberate message must register the DM")
-	assert.NotZero(t, f.wcs.webRecords.Load(), "web outbound re-records web affinity")
+	assert.Zero(t, f.wcs.webRecords.Load(), "agent outbound must not overwrite user channel affinity")
 
 	seen := f.waitSubjects(t, "user."+f.user.ID+".chat.dm")
 	assert.True(t, seen["user."+f.user.ID+".chat.dm"])
