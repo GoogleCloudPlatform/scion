@@ -15,8 +15,10 @@
 // Package conformance provides the offline httptest conformance harness for
 // system-one provider adapters (provider-design §9, §10 PV1, §12; P1 brief §3, §7).
 //
-// All fixtures executed by this harness are synthetic from published vendor
-// documentation and OpenAPI schemas ("synthetic from docs, not recorded from
-// the live API"). The harness never contacts external endpoints; every test
-// exchange runs in-process over loopback through pkg/systemone/egress's test seam.
+// Fixtures executed by this harness carry explicit provenance notices: either
+// synthetic from published vendor documentation ("synthetic from docs, not
+// recorded from the live API") or live-recorded and scrubbed ("recorded from
+// live API and scrubbed"). Default offline tests never contact external
+// endpoints; every test exchange runs in-process over loopback through
+// pkg/systemone/egress's test seam.
 package conformance

@@ -37,8 +37,13 @@ import (
 )
 
 // RequiredSyntheticNotice is the mandatory disclaimer required on every offline
-// fixture bundle in P1 (P1 brief §3, common-dev-context, provider-design §7.4).
+// synthetic fixture bundle in P1 (P1 brief §3, common-dev-context, provider-design §7.4).
 const RequiredSyntheticNotice = "synthetic from docs, not recorded from the live API"
+
+// RequiredRecordedNotice is the mandatory disclaimer required on every
+// live-recorded, scrubbed conformance fixture bundle (for example Decision 2
+// fixtures under testdata/gemini/decision2/).
+const RequiredRecordedNotice = "recorded from live API and scrubbed"
 
 const defaultCanaryBearer = "sk-conformance-canary-secret-never-in-body-or-provenance"
 
@@ -191,6 +196,23 @@ func newSuiteTransport(srv *httptest.Server, cfg SuiteConfig) provider.Transport
 // enforces that it carries RequiredSyntheticNotice and at least one source citation.
 func LoadBundle(t testing.TB, path string) FixtureBundle {
 	t.Helper()
+	bundle := decodeBundleFile(t, path)
+	ValidateProvenance(t, path, bundle.Provenance)
+	return bundle
+}
+
+// LoadRecordedBundle reads and parses a live-recorded, scrubbed FixtureBundle
+// JSON file and enforces that it carries RequiredRecordedNotice and at least
+// one source citation.
+func LoadRecordedBundle(t testing.TB, path string) FixtureBundle {
+	t.Helper()
+	bundle := decodeBundleFile(t, path)
+	ValidateRecordedProvenance(t, path, bundle.Provenance)
+	return bundle
+}
+
+func decodeBundleFile(t testing.TB, path string) FixtureBundle {
+	t.Helper()
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err, "reading conformance fixture %s", path)
 
@@ -199,7 +221,6 @@ func LoadBundle(t testing.TB, path string) FixtureBundle {
 	dec.DisallowUnknownFields()
 	require.NoError(t, dec.Decode(&bundle), "decoding conformance fixture %s", path)
 
-	ValidateProvenance(t, path, bundle.Provenance)
 	require.NotEmpty(t, bundle.FixtureID, "fixture %s must set fixture_id", path)
 	require.NotEmpty(t, bundle.Adapter, "fixture %s must set adapter", path)
 	return bundle
@@ -211,7 +232,38 @@ func ValidateProvenance(t testing.TB, label string, p Provenance) {
 	t.Helper()
 	assert.Contains(t, p.Notice, RequiredSyntheticNotice,
 		"fixture %s must be labelled %q", label, RequiredSyntheticNotice)
-	require.NotEmpty(t, p.Sources, "fixture %s must cite its documentation source page(s)", label)
+	assert.NotContains(t, p.Notice, RequiredRecordedNotice,
+		"synthetic fixture %s must not also carry recorded notice %q", label, RequiredRecordedNotice)
+	validateProvenanceSources(t, label, p)
+}
+
+// ValidateRecordedProvenance asserts that p explicitly states
+// RequiredRecordedNotice (and not RequiredSyntheticNotice) and cites at least
+// one provenance source (for example API endpoint and capture procedure).
+func ValidateRecordedProvenance(t testing.TB, label string, p Provenance) {
+	t.Helper()
+	assert.Contains(t, p.Notice, RequiredRecordedNotice,
+		"recorded fixture %s must be labelled %q", label, RequiredRecordedNotice)
+	assert.NotContains(t, p.Notice, RequiredSyntheticNotice,
+		"recorded fixture %s must not carry synthetic notice %q", label, RequiredSyntheticNotice)
+	validateProvenanceSources(t, label, p)
+}
+
+// ValidateAnyProvenance asserts that p carries either RequiredSyntheticNotice
+// or RequiredRecordedNotice (never both) and cites at least one source.
+func ValidateAnyProvenance(t testing.TB, label string, p Provenance) {
+	t.Helper()
+	hasSynthetic := strings.Contains(p.Notice, RequiredSyntheticNotice)
+	hasRecorded := strings.Contains(p.Notice, RequiredRecordedNotice)
+	assert.True(t, hasSynthetic != hasRecorded,
+		"fixture %s must be labelled with exactly one of %q or %q",
+		label, RequiredSyntheticNotice, RequiredRecordedNotice)
+	validateProvenanceSources(t, label, p)
+}
+
+func validateProvenanceSources(t testing.TB, label string, p Provenance) {
+	t.Helper()
+	require.NotEmpty(t, p.Sources, "fixture %s must cite its provenance source(s)", label)
 	for i, src := range p.Sources {
 		assert.NotEmpty(t, strings.TrimSpace(src), "fixture %s has empty source[%d]", label, i)
 	}
@@ -221,7 +273,7 @@ func ValidateProvenance(t testing.TB, label string, p Provenance) {
 // over an in-process loopback TLS server through pkg/systemone/egress.
 func RunBundle(t *testing.T, adapter provider.Adapter, bundle FixtureBundle, cfg SuiteConfig) {
 	t.Helper()
-	ValidateProvenance(t, bundle.FixtureID, bundle.Provenance)
+	ValidateAnyProvenance(t, bundle.FixtureID, bundle.Provenance)
 	require.Equal(t, adapter.Name(), bundle.Adapter, "bundle adapter mismatch")
 
 	for _, tc := range bundle.InvokeCases {

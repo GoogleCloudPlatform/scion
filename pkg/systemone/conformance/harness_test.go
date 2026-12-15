@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/egress"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/metrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/provider"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone/provider/geminidecisions"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/provider/jevwire"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/spec"
 	"github.com/stretchr/testify/assert"
@@ -374,4 +376,182 @@ func TestHarness_CapabilitiesMetricNamespaceRequiresExplicitDeclaration(t *testi
 		metricName:  "other.confidence",
 	}, inst, "gemini")
 	assert.True(t, recWrongNS.failed, "unlisted namespace must fail even when another namespace is declared")
+}
+
+func TestHarness_RecordedProvenanceAndLoadRecordedBundle(t *testing.T) {
+	recSynth := &failureRecordingTB{TB: t}
+	conformance.ValidateProvenance(recSynth, "synth", conformance.Provenance{
+		Notice:  conformance.RequiredSyntheticNotice,
+		Sources: []string{"https://ai.google.dev/api/decisions"},
+	})
+	assert.False(t, recSynth.failed, "synthetic provenance must pass ValidateProvenance")
+
+	recSynthRejectRecorded := &failureRecordingTB{TB: t}
+	conformance.ValidateProvenance(recSynthRejectRecorded, "recorded-as-synth", conformance.Provenance{
+		Notice:  conformance.RequiredRecordedNotice,
+		Sources: []string{"https://generativelanguage.googleapis.com/v1beta/decisions"},
+	})
+	assert.True(t, recSynthRejectRecorded.failed, "ValidateProvenance must reject recorded notice")
+
+	recRecordedOK := &failureRecordingTB{TB: t}
+	conformance.ValidateRecordedProvenance(recRecordedOK, "recorded", conformance.Provenance{
+		Notice:  conformance.RequiredRecordedNotice,
+		Sources: []string{"https://generativelanguage.googleapis.com/v1beta/decisions (model=gemini-decision-2)"},
+	})
+	assert.False(t, recRecordedOK.failed, "recorded provenance must pass ValidateRecordedProvenance")
+
+	recRecordedRejectSynth := &failureRecordingTB{TB: t}
+	conformance.ValidateRecordedProvenance(recRecordedRejectSynth, "synth-as-recorded", conformance.Provenance{
+		Notice:  conformance.RequiredSyntheticNotice,
+		Sources: []string{"https://ai.google.dev/api/decisions"},
+	})
+	assert.True(t, recRecordedRejectSynth.failed, "ValidateRecordedProvenance must reject synthetic notice")
+
+	recAnyBoth := &failureRecordingTB{TB: t}
+	conformance.ValidateAnyProvenance(recAnyBoth, "both", conformance.Provenance{
+		Notice:  conformance.RequiredSyntheticNotice + "; " + conformance.RequiredRecordedNotice,
+		Sources: []string{"https://ai.google.dev/api/decisions"},
+	})
+	assert.True(t, recAnyBoth.failed, "ValidateAnyProvenance must reject bundles carrying both notices")
+
+	// Round-trip LoadRecordedBundle + RunBundle with a recorded-scrubbed Decision 2 bundle.
+	tmpFile := filepath.Join(t.TempDir(), "d2_binary.json")
+	boolTrue := true
+	bundle := conformance.FixtureBundle{
+		FixtureID:   "D2-G1",
+		Description: "Offline self-test for recorded-scrubbed Decision 2 fixture execution.",
+		Adapter:     geminidecisions.AdapterName,
+		Provenance: conformance.Provenance{
+			Notice:  conformance.RequiredRecordedNotice,
+			Sources: []string{"https://generativelanguage.googleapis.com/v1beta/decisions (model=gemini-decision-2)"},
+		},
+		InvokeCases: []conformance.InvokeCase{
+			{
+				Name:         "binary_recorded_roundtrip",
+				Model:        geminidecisions.KnownModelGeminiDecision2,
+				ExpectedPath: geminidecisions.DecisionsPath,
+				Request: provider.ModelRequest{
+					Rule: spec.Spec{
+						Version: 1,
+						Form:    spec.FormPortable,
+						Questions: []spec.Question{
+							{
+								ID:           "is_damaged",
+								Type:         spec.PrimitiveBinary,
+								Instructions: "Does `probe.text` describe physical damage?",
+							},
+						},
+					},
+					Input: []provider.InputField{
+						{Name: spec.ProbeFieldText, Kind: provider.FieldKindText, Value: "cracked screen", Trust: provider.TrustUntrusted},
+					},
+				},
+				MockResponse: conformance.MockHTTPResponse{
+					StatusCode: http.StatusOK,
+					RawBody:    `{"answers":{"is_damaged":{"type":"noul","noul":0.99,"confidence":0.99}},"usage":{"total_input_tokens":36,"total_output_tokens":0}}`,
+				},
+				ExpectResult: &conformance.ExpectedResult{
+					ResolvedModel: "",
+					HTTPStatus:    http.StatusOK,
+					Usage:         provider.Usage{InputTokens: 36, OutputTokens: 0},
+					Notes:         []string{provider.NoteModelUnreported},
+					Answers: map[string]conformance.ExpectedAnswer{
+						"is_damaged": {
+							Primitive: spec.PrimitiveBinary,
+							Status:    provider.AnswerStatusAnswered,
+							Bool:      &boolTrue,
+							Distribution: map[string]float64{
+								"true":  0.99,
+								"false": 0.01,
+							},
+							NativeMetrics: map[string]metrics.Metric{
+								geminidecisions.NativeMetricConfidence: {
+									Value:  0.99,
+									Unit:   metrics.UnitFraction,
+									Min:    0,
+									Max:    1,
+									Source: metrics.SourceProviderDoc,
+								},
+							},
+							Notes: []string{"clamped_0.01_0.99"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	raw, err := json.MarshalIndent(bundle, "", "  ")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(tmpFile, raw, 0600))
+
+	loaded := conformance.LoadRecordedBundle(t, tmpFile)
+	adapter, ok := provider.Lookup(geminidecisions.AdapterName)
+	require.True(t, ok)
+	conformance.RunBundle(t, adapter, loaded, conformance.SuiteConfig{
+		Auth:             egress.HeaderPlacement(geminidecisions.HeaderAPIKey),
+		ForbiddenHeaders: []string{"Authorization"},
+	})
+}
+
+func TestCaptureScrubAndProbeSpecsOffline(t *testing.T) {
+	const fakeSecret = "AIzaSyDummyTestKey1234567890abcdef"
+	scrubbed := conformance.ScrubSecretText(
+		"failed with key "+fakeSecret+" and Bearer secretToken12345 for user@example.com",
+		fakeSecret,
+	)
+	assert.NotContains(t, scrubbed, fakeSecret)
+	assert.NotContains(t, scrubbed, "secretToken12345")
+	assert.NotContains(t, scrubbed, "user@example.com")
+	assert.Contains(t, scrubbed, "[REDACTED]")
+	assert.Contains(t, scrubbed, "[REDACTED_EMAIL]")
+
+	hdrs := http.Header{
+		"Content-Type":  {"application/json; charset=utf-8"},
+		"Retry-After":   {"5"},
+		"Set-Cookie":    {"session=secret"},
+		"X-Request-Id":  {"req-123"},
+		"Authorization": {"Bearer secret"},
+	}
+	cleanHdrs := conformance.ScrubResponseHeaders(hdrs)
+	assert.Equal(t, map[string]string{
+		"Content-Type": "application/json; charset=utf-8",
+		"Retry-After":  "5",
+	}, cleanHdrs)
+
+	require.NoError(t, conformance.AssertFixtureBytesSecretFree([]byte(`{"status":"ok"}`), fakeSecret))
+	require.Error(t, conformance.AssertFixtureBytesSecretFree([]byte(`{"leak":"`+fakeSecret+`"}`), fakeSecret))
+	require.Error(t, conformance.AssertFixtureBytesSecretFree([]byte(`{"leak":"AIzaSyAnotherKeyValue9876543210"}`)))
+	require.Error(t, conformance.AssertFixtureBytesSecretFree([]byte(`{"hdr":"X-Goog-Api-Key"}`)))
+
+	summary, err := conformance.InspectGeminiLiveResponse([]byte(`{
+		"model": "gemini-decision-2-001",
+		"answers": {
+			"is_damaged": {"type": "noul", "noul": 0.99, "confidence": 0.99}
+		},
+		"usage": {"total_input_tokens": "42", "total_output_tokens": 0}
+	}`))
+	require.NoError(t, err)
+	assert.True(t, summary.HasTopLevelModel)
+	assert.Equal(t, "gemini-decision-2-001", summary.TopLevelModel)
+	assert.Equal(t, "string", summary.UsageFieldTypes["total_input_tokens"])
+	assert.Equal(t, "number", summary.UsageFieldTypes["total_output_tokens"])
+	assert.Equal(t, "noul", summary.AnswerTypes["is_damaged"])
+	assert.True(t, summary.HasConfidence["is_damaged"])
+	assert.False(t, summary.HasPromptBlock)
+
+	// Verify all Decision 2 probe specs are well-formed and pass adapter.Validate where applicable.
+	adapter := geminidecisions.New()
+	probes := conformance.BuildGeminiDecision2ProbeSpecs(geminidecisions.KnownModelGeminiDecision2)
+	require.Len(t, probes, 8)
+	for _, p := range probes {
+		assert.NotEmpty(t, p.Name)
+		assert.NotEmpty(t, p.FixtureID)
+		if p.Kind == conformance.GeminiProbeKindRawError {
+			assert.NotEmpty(t, p.RawBody)
+			continue
+		}
+		inst := provider.InstanceView{Name: "probe-check", Model: p.Model}
+		require.NoError(t, adapter.Validate(inst, p.Request.Rule), "probe %s rule must validate", p.Name)
+	}
 }
