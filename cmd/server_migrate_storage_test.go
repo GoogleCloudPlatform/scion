@@ -34,7 +34,7 @@ func setupMigrateStorageSQLiteDB(t *testing.T) string {
 	dbPath := filepath.Join(t.TempDir(), "hub.db")
 	client, err := entc.OpenSQLite("file:"+dbPath+"?cache=shared", entc.PoolConfig{})
 	require.NoError(t, err)
-	require.NoError(t, client.Schema.Create(context.Background()))
+	require.NoError(t, entc.AutoMigrate(context.Background(), client))
 	require.NoError(t, client.Close())
 	return dbPath
 }
