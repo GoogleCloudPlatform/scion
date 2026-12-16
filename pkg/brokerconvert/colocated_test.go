@@ -485,6 +485,49 @@ func TestColocated_NoPlantedValueOrSecret(t *testing.T) {
 	}
 }
 
+func TestColocatedRollback_AfterFailedRegister_ServerStartPasses(t *testing.T) {
+	cf := newColocatedFixture(t)
+	cf.regErr = errors.New("probe timed out")
+
+	_, err := cf.applyC()
+	require.Error(t, err)
+	assert.Equal(t, RefuseRegister, refusalCode(t, err))
+
+	j := cf.journal()
+	require.Len(t, j.Register, 1)
+	assert.Equal(t, StepStarted, j.Register[0].State)
+	assert.NotEmpty(t, j.Register[0].Error)
+
+	// Before rollback completes, server start is refused.
+	_, err = AcquireServerStartLock(cf.g)
+	assert.ErrorIs(t, err, ErrConvertInterrupted)
+
+	// Co-located rollback running phase (Hub up) -> awaiting-stop; still blocks
+	// server start until the local rollback phase finishes.
+	rep, err := RollbackColocated(context.Background(), cf.env, cf.ce())
+	require.NoError(t, err)
+	assert.Equal(t, JournalAwaitingStop, rep.State)
+	_, err = AcquireServerStartLock(cf.g)
+	assert.ErrorIs(t, err, ErrConvertInterrupted)
+
+	// Co-located rollback stopped phase (server down) -> rolled-back.
+	cf.serverUp = false
+	rep, err = RollbackColocated(context.Background(), cf.env, cf.ce())
+	require.NoError(t, err)
+	assert.Equal(t, JournalRolledBack, rep.State)
+
+	// Audit record of the failed apply step is kept, and server start now passes.
+	jAfter := cf.journal()
+	assert.Equal(t, JournalRolledBack, jAfter.State)
+	assert.Equal(t, StepStarted, jAfter.Register[0].State)
+	assert.NotEmpty(t, jAfter.Register[0].Error)
+	assert.False(t, jAfter.HasStarted())
+
+	s, err := AcquireServerStartLock(cf.g)
+	require.NoError(t, err)
+	s.Release()
+}
+
 var q7Now = time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 
 func recheckAgo(d time.Duration) *time.Time {

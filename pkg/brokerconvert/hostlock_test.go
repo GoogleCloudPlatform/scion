@@ -108,6 +108,104 @@ func TestCheckServerStart_JournalStates(t *testing.T) {
 		require.NoError(t, err)
 		s.Release()
 	})
+	t.Run("a rolled-back journal with a historical started apply item passes", func(t *testing.T) {
+		g := t.TempDir()
+		j := newTestJournal(t)
+		j.State = JournalRolledBack
+		j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepStarted, Error: "register failed"}}}
+		j.Rollback = &RollbackRecord{
+			Settings: ItemStatus{State: StepDone},
+			Moved:    []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}}},
+		}
+		require.NoError(t, SaveJournal(g, j, testNow))
+		s, err := AcquireServerStartLock(g)
+		require.NoError(t, err)
+		s.Release()
+	})
+	t.Run("an interrupted rollback refuses", func(t *testing.T) {
+		g := t.TempDir()
+		j := newTestJournal(t)
+		j.State = JournalRollingBack
+		j.Settings.State = StepDone
+		j.Switch.State = StepDone
+		j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}}}
+		j.Rollback = &RollbackRecord{
+			Settings:   ItemStatus{State: StepPending},
+			Deregister: []DeregisterItem{{BrokerID: "b-1", ItemStatus: ItemStatus{State: StepStarted}}},
+		}
+		require.NoError(t, SaveJournal(g, j, testNow))
+		_, err := AcquireServerStartLock(g)
+		assert.ErrorIs(t, err, ErrConvertInterrupted)
+	})
+	t.Run("a rolling-back journal with pending rollback items refuses", func(t *testing.T) {
+		g := t.TempDir()
+		j := newTestJournal(t)
+		j.State = JournalRollingBack
+		j.Settings.State = StepDone
+		j.Switch.State = StepDone
+		j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}}}
+		j.Rollback = &RollbackRecord{
+			Settings:   ItemStatus{State: StepPending},
+			Deregister: []DeregisterItem{{BrokerID: "b-1", ItemStatus: ItemStatus{State: StepDone}}},
+			Moved:      []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepPending}}},
+		}
+		require.NoError(t, SaveJournal(g, j, testNow))
+		_, err := AcquireServerStartLock(g)
+		assert.ErrorIs(t, err, ErrConvertInterrupted)
+	})
+	t.Run("a co-located rollback awaiting stop refuses", func(t *testing.T) {
+		g := t.TempDir()
+		j := newTestJournal(t)
+		j.State = JournalAwaitingStop
+		j.Settings.State = StepDone
+		j.Switch.State = StepDone
+		j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}}}
+		j.Rollback = &RollbackRecord{
+			Settings:   ItemStatus{State: StepPending},
+			Deregister: []DeregisterItem{{BrokerID: "b-1", ItemStatus: ItemStatus{State: StepDone}}},
+			Moved:      []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepPending}}},
+		}
+		require.NoError(t, SaveJournal(g, j, testNow))
+		_, err := AcquireServerStartLock(g)
+		assert.ErrorIs(t, err, ErrConvertInterrupted)
+	})
+	t.Run("a rolled-back journal without a rollback record refuses", func(t *testing.T) {
+		g := t.TempDir()
+		j := newTestJournal(t)
+		j.State = JournalRolledBack
+		j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}}}
+		require.NoError(t, SaveJournal(g, j, testNow))
+		_, err := AcquireServerStartLock(g)
+		assert.ErrorIs(t, err, ErrConvertInterrupted)
+	})
+	t.Run("a rolled-back journal with pending rollback items refuses", func(t *testing.T) {
+		g := t.TempDir()
+		j := newTestJournal(t)
+		j.State = JournalRolledBack
+		j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepStarted, Error: "register failed"}}}
+		j.Rollback = &RollbackRecord{
+			Settings: ItemStatus{State: StepDone},
+			Moved:    []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepPending}}},
+		}
+		require.NoError(t, SaveJournal(g, j, testNow))
+		_, err := AcquireServerStartLock(g)
+		assert.ErrorIs(t, err, ErrConvertInterrupted)
+	})
+	t.Run("an applied journal with started credentials cleanup refuses", func(t *testing.T) {
+		g := t.TempDir()
+		j := newTestJournal(t)
+		j.State = JournalApplied
+		j.Settings.State = StepDone
+		j.Switch.State = StepDone
+		j.Register = []RegisterItem{{
+			Key:                "k8s",
+			ItemStatus:         ItemStatus{State: StepDone},
+			CredentialsCleanup: &ItemStatus{State: StepStarted, Error: "cleanup failed"},
+		}}
+		require.NoError(t, SaveJournal(g, j, testNow))
+		_, err := AcquireServerStartLock(g)
+		assert.ErrorIs(t, err, ErrConvertInterrupted)
+	})
 	t.Run("an unreadable journal fails closed", func(t *testing.T) {
 		g := t.TempDir()
 		require.NoError(t, os.MkdirAll(ConvertDir(g), 0o700))
