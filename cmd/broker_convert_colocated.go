@@ -264,33 +264,37 @@ func probeAnswers(ctx context.Context, target string, proxyDownIsDark bool) (boo
 // isReverseProxyDown reports whether resp is a gateway/upstream-down error
 // from a reverse proxy sitting in front of a stopped Hub (502 Bad Gateway,
 // 503 Service Unavailable, or 504 Gateway Timeout) rather than a response
-// from a live Scion Hub. A shutting-down Scion Hub or WebServer itself
-// returns 503 on /healthz with a JSON HealthResponse/CompositeHealthResponse
-// carrying "status" and "scionVersion"; that payload still counts as up.
+// from a live Scion Hub. It fails closed (returns false, treating the
+// endpoint as up) on any body read/timeout error or any live Scion Hub JSON
+// payload: a shutting-down /healthz response carrying "status" and
+// "scionVersion", or a Hub API maintenance-mode 503 carrying
+// "error": "system_maintenance".
 func isReverseProxyDown(resp *http.Response) bool {
 	switch resp.StatusCode {
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return !isScionHealthzResponse(resp)
 	default:
 		return false
 	}
-}
-
-// isScionHealthzResponse reports whether resp carries a JSON payload matching
-// Scion's /healthz response (HealthResponse or CompositeHealthResponse).
-func isScionHealthzResponse(resp *http.Response) bool {
 	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
+		return true
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	if err != nil {
 		return false
 	}
 	var body struct {
 		Status       string `json:"status"`
 		ScionVersion string `json:"scionVersion"`
+		Error        string `json:"error"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&body); err != nil {
+	if err := json.Unmarshal(data, &body); err != nil {
+		return true
+	}
+	if (body.Status != "" && body.ScionVersion != "") || body.Error == "system_maintenance" {
 		return false
 	}
-	return body.Status != "" && body.ScionVersion != ""
+	return true
 }
 
 // classifyProbeError maps a failed probe to answered (true, nil: a

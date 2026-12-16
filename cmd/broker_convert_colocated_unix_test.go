@@ -220,6 +220,41 @@ func TestDarkEndpointProbe(t *testing.T) {
 		assert.True(t, answered)
 	})
 
+	t.Run("maintenance-mode Scion Hub 503 answers", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"system_maintenance","message":"System is in maintenance mode."}`))
+		}))
+		defer srv.Close()
+		answered, err := darkEndpointProbe(ctx, []string{srv.URL})
+		require.NoError(t, err)
+		assert.True(t, answered)
+	})
+
+	t.Run("stalled JSON body on 503 fails closed as up", func(t *testing.T) {
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":`))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}))
+		defer func() {
+			close(release)
+			srv.Close()
+		}()
+		answered, err := darkEndpointProbe(ctx, []string{srv.URL})
+		require.NoError(t, err)
+		assert.True(t, answered)
+	})
+
 	for _, tc := range []struct {
 		name        string
 		status      int
