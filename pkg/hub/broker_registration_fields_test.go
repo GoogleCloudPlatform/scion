@@ -989,22 +989,69 @@ func TestEmbeddedFlat_SetsBrokerTypeHosted(t *testing.T) {
 		assert.Equal(t, "remote", row.Labels[store.BrokerRoleLabel])
 		assert.Equal(t, "external", row.Labels[store.BrokerTypeLabel])
 	})
+}
 
-	t.Run("colocated flat HTTP pre-registration preserves hosted broker-type", func(t *testing.T) {
+// TestBrokerTypeLabel_HubManaged: scion.io/broker-type is set by the Hub.
+// A client-supplied value in a registration or update request is ignored;
+// HTTP registration creates rows with "external", and PATCH preserves the
+// stored value on both remote ("external") and embedded ("hosted") rows.
+func TestBrokerTypeLabel_HubManaged(t *testing.T) {
+	t.Parallel()
+	hostedLabel := map[string]string{store.BrokerTypeLabel: "hosted", "team": "a"}
+
+	t.Run("new flat row", func(t *testing.T) {
 		f := newFlatRegFixture(t, true)
-		id := tid("colocated-prereg-type")
-		rec := f.register(t, f.operator, CreateBrokerRegistrationRequest{
-			BrokerID:      id,
-			Name:          "colocated-prereg-type",
-			RuntimeTarget: f.targetFor(id),
-			Labels: map[string]string{
-				store.BrokerRoleLabel: "remote",
-				store.BrokerTypeLabel: "hosted",
-			},
-		})
+		id := tid("type-new-flat")
+		rec := f.register(t, f.operator, CreateBrokerRegistrationRequest{BrokerID: id, Name: "type-new-flat", RuntimeTarget: f.targetFor(id), Labels: hostedLabel})
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 		row := f.flatRow(t, id)
-		assert.Equal(t, "remote", row.Labels[store.BrokerRoleLabel])
-		assert.Equal(t, "hosted", row.Labels[store.BrokerTypeLabel])
+		assert.Equal(t, "external", row.Labels[store.BrokerTypeLabel])
+		assert.Equal(t, "a", row.Labels["team"])
+	})
+
+	t.Run("new legacy row", func(t *testing.T) {
+		srv, s := testServer(t)
+		member := newHubMemberUser(t, s, "type-new-legacy")
+		rec := doRequestAsUserLoopback(t, srv, member, http.MethodPost, "/api/v1/brokers", CreateBrokerRegistrationRequest{Name: "type-new-legacy", Labels: hostedLabel})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		row, err := s.GetRuntimeBroker(context.Background(), decodeBrokerRegistration(t, rec.Body).BrokerID)
+		require.NoError(t, err)
+		assert.Equal(t, "external", row.Labels[store.BrokerTypeLabel])
+		assert.Equal(t, "a", row.Labels["team"])
+	})
+
+	forFlatAndLegacy(t, func(t *testing.T, flat bool) {
+		f := newOwnedBrokerFixture(t, flat, "type-existing")
+
+		resp := f.reregister(t, func(r *CreateBrokerRegistrationRequest) { r.Labels = hostedLabel })
+		assert.Equal(t, "external", f.row(t).Labels[store.BrokerTypeLabel], "re-registration")
+		assert.NotContains(t, keptByField(resp.KeptSettings), "labels."+store.BrokerTypeLabel)
+
+		f.update(t, map[string]interface{}{"labels": hostedLabel})
+		assert.Equal(t, "external", f.row(t).Labels[store.BrokerTypeLabel], "update")
+		assert.Equal(t, "a", f.row(t).Labels["team"])
+	})
+
+	t.Run("PATCH on embedded flat row preserves hosted", func(t *testing.T) {
+		f := newFlatRegFixture(t, true)
+		row := registerColocatedFlatRow(t, f, EmbeddedFlatRegistrationOptions{})
+		require.Equal(t, "hosted", row.Labels[store.BrokerTypeLabel])
+
+		admin := newSuperAdminUser(t, f.s, "type-embedded-patch-admin")
+		rec := doRequestAsUser(t, f.srv, admin, http.MethodPatch, "/api/v1/runtime-brokers/"+row.ID, map[string]interface{}{
+			"labels": map[string]string{store.BrokerTypeLabel: "external", "team": "b"},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		after := f.flatRow(t, row.ID)
+		assert.Equal(t, "hosted", after.Labels[store.BrokerTypeLabel])
+		assert.Equal(t, "b", after.Labels["team"])
+
+		rec = doRequestAsUser(t, f.srv, admin, http.MethodPatch, "/api/v1/runtime-brokers/"+row.ID, map[string]interface{}{
+			"labels": map[string]string{"team": "c"},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		after = f.flatRow(t, row.ID)
+		assert.Equal(t, "hosted", after.Labels[store.BrokerTypeLabel])
+		assert.Equal(t, "c", after.Labels["team"])
 	})
 }

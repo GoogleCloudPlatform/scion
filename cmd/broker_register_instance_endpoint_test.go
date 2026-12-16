@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/brokercredentials"
-	"github.com/GoogleCloudPlatform/scion/pkg/brokerhost"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerregistration"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -111,10 +110,9 @@ func TestFlatInstanceRegistrationOptions_CloudRunPopulatesGCPHostPair(t *testing
 			ServiceAccount: "Agents-Runner@cr-host-proj.iam.gserviceaccount.com",
 		},
 	}
-	opts := flatInstanceRegistrationOptions(crInst, brokerhost.ModeColocated, "host-a", []string{"sync"}, false, nil, "", "", "https://hub.example:8080", nil)
+	opts := flatInstanceRegistrationOptions(crInst, "host-a", []string{"sync"}, false, nil, "", "", "https://hub.example:8080", nil)
 	assert.Equal(t, "agents-runner@cr-host-proj.iam.gserviceaccount.com", opts.GCPHostServiceAccountEmail)
 	assert.Equal(t, "cr-host-proj", opts.GCPHostProjectID)
-	assert.Equal(t, "hosted", opts.Labels["scion.io/broker-type"])
 
 	dockerInst := config.V1RuntimeBrokerInstanceConfig{
 		Key:  "remote-docker",
@@ -123,30 +121,7 @@ func TestFlatInstanceRegistrationOptions_CloudRunPopulatesGCPHostPair(t *testing
 			Type: config.RuntimeTargetTypeDocker,
 		},
 	}
-	dockerOpts := flatInstanceRegistrationOptions(dockerInst, brokerhost.ModeRemote, "host-a", []string{"sync"}, false, nil, "", "", "https://hub.example:8080", nil)
+	dockerOpts := flatInstanceRegistrationOptions(dockerInst, "host-a", []string{"sync"}, false, nil, "", "", "https://hub.example:8080", nil)
 	assert.Empty(t, dockerOpts.GCPHostServiceAccountEmail)
 	assert.Empty(t, dockerOpts.GCPHostProjectID)
-	assert.NotContains(t, dockerOpts.Labels, "scion.io/broker-type")
-}
-
-// TestFlatInstanceRegistrationOptions_BrokerTypeByHostMode verifies that
-// co-located flat pre-registration labels the instance as broker-type "hosted",
-// while remote flat registration omits broker-type so the Hub defaults it to
-// "external".
-func TestFlatInstanceRegistrationOptions_BrokerTypeByHostMode(t *testing.T) {
-	inst := config.V1RuntimeBrokerInstanceConfig{
-		Key:  "local-docker",
-		Name: "local-docker",
-		RuntimeTarget: &config.V1RuntimeTargetConfig{
-			Type: config.RuntimeTargetTypeDocker,
-		},
-	}
-
-	colocated := flatInstanceRegistrationOptions(inst, brokerhost.ModeColocated, "host-a", nil, false, nil, "", "", "https://hub.example:8080", nil)
-	assert.Equal(t, "hosted", colocated.Labels["scion.io/broker-type"])
-	assert.Equal(t, "remote", colocated.Labels["scion.io/broker-role"])
-
-	remote := flatInstanceRegistrationOptions(inst, brokerhost.ModeRemote, "host-a", nil, false, nil, "", "", "https://hub.example:8080", nil)
-	assert.NotContains(t, remote.Labels, "scion.io/broker-type")
-	assert.Equal(t, "remote", remote.Labels["scion.io/broker-role"])
 }
