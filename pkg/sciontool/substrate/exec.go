@@ -15,6 +15,7 @@
 package substrate
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -45,6 +46,24 @@ const (
 // execCommandContext is overridden in tests that need to observe or intercept
 // the command runExec builds.
 var execCommandContext = exec.CommandContext
+
+// execWorkspaceDir is the preferred working directory for runExec, matching
+// Docker, Podman, Apple, and Kubernetes agent containers. Overridden in tests
+// so present, absent, and non-directory cases are deterministic regardless of
+// whether the host running go test has a /workspace directory.
+var execWorkspaceDir = "/workspace"
+
+// resolveExecWorkDir returns execWorkspaceDir when it exists and is a
+// directory, otherwise falling back to homeDir (already validated via
+// checkExecHomeDir).
+func resolveExecWorkDir(homeDir string) string {
+	if execWorkspaceDir != "" {
+		if info, err := os.Stat(execWorkspaceDir); err == nil && info.IsDir() {
+			return execWorkspaceDir
+		}
+	}
+	return homeDir
+}
 
 // execSetupFailure reports an exec that was refused before any process was
 // started (the target user could not be resolved, resolves to root, or has

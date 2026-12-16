@@ -25,6 +25,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -60,6 +61,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 )
 
@@ -99,6 +101,11 @@ type KubernetesRuntime struct {
 	// When nil and podExec is set, execInPodWithStdin falls back to podExec so
 	// existing tests that only mock podExec continue to work.
 	podExecWithStdin func(ctx context.Context, namespace, podName string, cmd []string, stdin []byte) (string, error)
+
+	// newExecExecutor, when set, replaces remotecommand.NewSPDYExecutor in
+	// execWithOptionalStdin. Tests use it to drive stdout/stderr streams and
+	// exit errors without standing up a SPDY API server.
+	newExecExecutor func(config *rest.Config, method string, url *url.URL) (remotecommand.Executor, error)
 
 	// homeSync, when set, replaces the home directory copy Run performs
 	// (syncToPod). Tests use it to observe the order of the start steps.
@@ -5034,23 +5041,31 @@ func (r *KubernetesRuntime) execWithOptionalStdin(ctx context.Context, id string
 		scheme.ParameterCodec,
 	)
 
-	executor, err := remotecommand.NewSPDYExecutor(r.Client.Config, "POST", req.URL())
+	newExecutor := r.newExecExecutor
+	if newExecutor == nil {
+		newExecutor = remotecommand.NewSPDYExecutor
+	}
+	executor, err := newExecutor(r.Client.Config, "POST", req.URL())
 	if err != nil {
 		return "", err
 	}
 
+	// Keep stdout and stderr in separate buffers so StreamWithContext's
+	// concurrent stream goroutines never race on a shared bytes.Buffer, then
+	// combine them into output (matching Docker/Podman/Apple) while still
+	// passing stderr alone to wrapExecStreamError.
 	var stdout, stderr bytes.Buffer
 	err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{
 		Stdin:  stdin,
 		Stdout: &stdout,
 		Stderr: &stderr,
 	})
-
+	output := string(joinCommandOutput(stdout.Bytes(), stderr.Bytes()))
 	if err != nil {
-		return stdout.String(), wrapExecStreamError(ctx, err, stderr.String())
+		return output, wrapExecStreamError(ctx, err, stderr.String())
 	}
 
-	return stdout.String(), nil
+	return output, nil
 }
 
 // execInPod runs a command in the pod's "agent" container as root (the default
