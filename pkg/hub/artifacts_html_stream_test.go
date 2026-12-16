@@ -335,6 +335,6 @@ func TestHTMLDiscussionRoutes_ScopedUATAuthorization(t *testing.T) {
 		ID string `json:"id"`
 	}
 	require.NoError(t, json.Unmarshal(p2Rec.Body.Bytes(), &created2))
-	require.Equal(t, http.StatusOK, doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending/discard",
+	require.Equal(t, http.StatusNoContent, doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending/discard",
 		`{"items":[{"id":"`+created2.ID+`","expectedRev":1}]}`, writeTok).Code)
 }
