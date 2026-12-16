@@ -72,9 +72,9 @@ describe('scion-branding-preview', () => {
     expect(lightPane.querySelector('.mock-sidebar')).not.toBeNull();
     expect(lightPane.querySelector('.mock-nav-item--active')).not.toBeNull();
     expect(lightPane.querySelector('.mock-raised')).not.toBeNull();
-    expect(lightPane.querySelectorAll('[data-preview-status-badges] .mock-status-pill')).toHaveLength(
-      5
-    );
+    expect(
+      lightPane.querySelectorAll('[data-preview-status-badges] .mock-status-pill')
+    ).toHaveLength(5);
     expect(lightPane.querySelector('[data-preview-callout]')).not.toBeNull();
 
     const lightStyle = lightPane.getAttribute('style') ?? '';

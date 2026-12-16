@@ -339,6 +339,7 @@ describe('scion-page-admin-branding', () => {
       .branding;
     expect(sent.name).toBe('');
     expect(sent.accent_color).toBe('');
+    expect(sent.palette_mode).toBe('');
     expect(invalidatePublicSettings).toHaveBeenCalledTimes(1);
   });
 
@@ -753,6 +754,180 @@ describe('scion-page-admin-branding', () => {
         },
       },
       expected_revisions: { branding: 3 },
+    });
+  });
+
+  it('opens the 9-preset dropdown with Light/Dark swatches, applies derived preset, and supports Undo when clearing manual overrides', async () => {
+    const handler = createHandler({
+      config: {
+        settings_tier: 'db',
+        server: {
+          hub: {
+            branding: {
+              accent_color: '#0d9488',
+              palette_mode: 'derived',
+              palette: {
+                light: { bg: '#f4f7f6' },
+              },
+            },
+          },
+        },
+        section_metadata: { branding: { source: 'db', origin: 'managed', revision: 5 } },
+      },
+    });
+    element = await mountPage(handler);
+
+    // Custom trigger label reflects manual override
+    expect(query(element, '[data-preset-trigger-name]')?.textContent?.trim()).toContain(
+      '+1 override'
+    );
+
+    // Open preset dropdown -> 9 curated presets rendered
+    query<HTMLElement>(element, '[data-preset-trigger]')!.click();
+    await element.updateComplete;
+    expect(element.shadowRoot?.querySelectorAll('[data-preset-option]').length).toBe(9);
+
+    // Select Terracotta Ember -> clears override and shows Undo notice
+    query<HTMLElement>(element, '[data-preset-option="terracotta"]')!.click();
+    await element.updateComplete;
+
+    expect(query(element, '[data-preset-trigger-name]')?.textContent?.trim()).toBe(
+      'Terracotta Ember'
+    );
+    expect(
+      query(element, '[data-preset-undo-notice]')?.textContent?.replace(/\s+/g, ' ').trim()
+    ).toContain('1 manual override');
+
+    // Undo restores previous Teal Harbor + light.bg override
+    query<HTMLElement>(element, '[data-preset-undo-btn]')!.click();
+    await element.updateComplete;
+    expect(query(element, '[data-preset-undo-notice]')).toBeNull();
+    expect(query(element, '[data-preset-trigger-name]')?.textContent?.trim()).toContain(
+      '+1 override'
+    );
+
+    // Re-select Scion Default (Stock) and save -> clears accent_color, palette_mode, and light.bg
+    query<HTMLElement>(element, '[data-preset-trigger]')!.click();
+    await element.updateComplete;
+    query<HTMLElement>(element, '[data-preset-option="stock"]')!.click();
+    await element.updateComplete;
+
+    query<HTMLElement>(element, '[data-save-btn]')!.click();
+    await new Promise((r) => setTimeout(r, 50));
+    await element.updateComplete;
+
+    expect(handler.puts).toHaveLength(1);
+    expect(handler.puts[0]).toEqual({
+      server: {
+        hub: {
+          branding: {
+            accent_color: '',
+            palette_mode: '',
+            palette: {
+              light: { bg: '' },
+            },
+          },
+        },
+      },
+      expected_revisions: { branding: 5 },
+    });
+  });
+
+  it('auto-adopts derived mode on fresh stock hubs when picking an accent color', async () => {
+    const handler = createHandler({
+      config: {
+        settings_tier: 'db',
+        server: { hub: { branding: {} } },
+        section_metadata: { branding: { source: 'db', origin: 'seed', revision: 0 } },
+      },
+    });
+    element = await mountPage(handler);
+
+    expect(query(element, '[data-legacy-compat-banner]')).toBeNull();
+    const accentInput = query<HTMLInputElement>(element, '[data-field="accent_color"]')!;
+    accentInput.value = '#0d9488';
+    accentInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await element.updateComplete;
+
+    expect(query(element, '[data-palette-mode-pill]')?.textContent?.trim()).toBe(
+      'Whole-palette derivation'
+    );
+
+    query<HTMLElement>(element, '[data-save-btn]')!.click();
+    await new Promise((r) => setTimeout(r, 50));
+    await element.updateComplete;
+
+    expect(handler.puts).toHaveLength(1);
+    expect(handler.puts[0]).toEqual({
+      server: {
+        hub: {
+          branding: {
+            accent_color: '#0d9488',
+            palette_mode: 'derived',
+          },
+        },
+      },
+      expected_revisions: { branding: 0 },
+    });
+  });
+
+  it('renders Legacy Palette Mode banner for existing hubs, previews derived mode, reverts cleanly, and adopts on save', async () => {
+    const handler = createHandler({
+      config: {
+        settings_tier: 'db',
+        server: {
+          hub: {
+            branding: {
+              accent_color: '#7c3aed',
+              palette: {
+                light: { bg: '#f5f3ff' },
+              },
+            },
+          },
+        },
+        section_metadata: { branding: { source: 'db', origin: 'managed', revision: 6 } },
+      },
+    });
+    element = await mountPage(handler);
+
+    const legacyBanner = query(element, '[data-legacy-compat-banner="legacy"]')!;
+    expect(legacyBanner).not.toBeNull();
+    expect(legacyBanner.textContent).toContain('1 manual override');
+    expect(query(element, '[data-palette-mode-pill]')?.textContent?.trim()).toBe(
+      'Legacy accent-only'
+    );
+
+    // Click "Preview Derived Palette" -> switches draft to derived while keeping override
+    query<HTMLElement>(element, '[data-adopt-derived-btn]')!.click();
+    await element.updateComplete;
+
+    expect(query(element, '[data-legacy-compat-banner="adopted"]')).not.toBeNull();
+    expect(query(element, '[data-palette-mode-pill]')?.textContent?.trim()).toBe(
+      'Whole-palette derivation'
+    );
+
+    // Click "Keep Legacy Accent-Only" -> reverts draft cleanly
+    query<HTMLElement>(element, '[data-revert-legacy-btn]')!.click();
+    await element.updateComplete;
+    expect(query(element, '[data-legacy-compat-banner="legacy"]')).not.toBeNull();
+
+    // Adopt again and save -> PUT sends only palette_mode: 'derived'
+    query<HTMLElement>(element, '[data-adopt-derived-btn]')!.click();
+    await element.updateComplete;
+    query<HTMLElement>(element, '[data-save-btn]')!.click();
+    await new Promise((r) => setTimeout(r, 50));
+    await element.updateComplete;
+
+    expect(handler.puts).toHaveLength(1);
+    expect(handler.puts[0]).toEqual({
+      server: {
+        hub: {
+          branding: {
+            palette_mode: 'derived',
+          },
+        },
+      },
+      expected_revisions: { branding: 6 },
     });
   });
 });

@@ -322,7 +322,9 @@ describe('admin-branding-palette', () => {
       const neutral50Card = query(element, '[data-palette-step="neutral.50"]')!;
       expect(neutral50Card.classList.contains('is-override')).toBe(true);
       expect(
-        neutral50Card.querySelector('[data-palette-scale="neutral.50"]')?.getAttribute('placeholder')
+        neutral50Card
+          .querySelector('[data-palette-scale="neutral.50"]')
+          ?.getAttribute('placeholder')
       ).toBe(resolved.derivedScales.neutral['50']);
 
       const clearAllListener = vi.fn();

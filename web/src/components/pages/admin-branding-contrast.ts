@@ -87,7 +87,7 @@ export type BrandPaletteMode = '' | 'accent_only' | 'derived';
 
 export interface BrandingPaletteInput {
   accentColor?: string;
-  paletteMode?: BrandPaletteMode | string;
+  paletteMode?: string;
   palette?: RawPaletteConfig | null;
 }
 
