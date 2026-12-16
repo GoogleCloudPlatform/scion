@@ -193,3 +193,128 @@ func TestHTMLDiscussionChangesStream_ScopedUATRecheck(t *testing.T) {
 		require.NoError(t, sctx.Err(), "stream should close before test context timeout")
 	})
 }
+
+func TestHTMLDiscussionRoutes_ScopedUATAuthorization(t *testing.T) {
+	srv, s := testServer(t)
+	enableArtifactsForTest(t, srv)
+	var active []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		if e.Name == experiments.ArtifactsHTMLReviews {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "html-uat-routes.db")+"?_pragma=busy_timeout(5000)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	artStore := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, artStore.Init(context.Background()))
+	srv.SetArtifactStore(artStore)
+
+	ctx := context.Background()
+	proj1 := artifactProject(t, s, "html-uat-p1")
+	proj2 := artifactProject(t, s, "html-uat-p2")
+	_, ownerTok := artifactAgent(t, srv, s, proj1.ID, "html-uat-owner", AgentRoleBaseline)
+
+	userID := tid("html-uat-user")
+	createTestUserWithProjectRole(t, s, userID, "html-uat-user@test.com", proj1.ID, store.ProjectRoleMember)
+
+	const htmlBody = `<html><body><section data-review-id="hero">Hero</section></body></html>`
+	const idxBody = `{"schemaVersion":1,"targets":[{"tag":"hero","file":"index.html","label":"Hero"}]}`
+	htmlSum := sha256.Sum256([]byte(htmlBody))
+	idxSum := sha256.Sum256([]byte(idxBody))
+	manifestBytes, err := json.Marshal(artifacts.CreateVersionRequest{
+		Key:   "html-uat-demo",
+		Entry: "index.html",
+		Files: []artifacts.ManifestFile{
+			{Path: "index.html", Size: int64(len(htmlBody)), SHA256: hex.EncodeToString(htmlSum[:])},
+			{Path: artifacts.HTMLReviewIndexFile, Size: int64(len(idxBody)), SHA256: hex.EncodeToString(idxSum[:])},
+		},
+	})
+	require.NoError(t, err)
+	rec := doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts", manifestBytes, ownerTok)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var pend artifacts.PendingVersionResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pend))
+	artID := pend.Artifact.ID
+	require.Equal(t, http.StatusNoContent, doRawAgentRequest(t, srv, http.MethodPut, "/api/v1/artifacts/"+artID+"/versions/1/files/index.html", []byte(htmlBody), ownerTok).Code)
+	require.Equal(t, http.StatusNoContent, doRawAgentRequest(t, srv, http.MethodPut, "/api/v1/artifacts/"+artID+"/versions/1/files/"+artifacts.HTMLReviewIndexFile, []byte(idxBody), ownerTok).Code)
+	require.Equal(t, http.StatusOK, doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts/"+artID+"/versions/1/finalize", nil, ownerTok).Code)
+
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO artifact_grant (id, artifact_id, subject_kind, subject_ref, permission, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		"g-html-uat", artID, artifacts.SubjectPrincipal, artifacts.PrincipalRef(artifacts.PrincipalKindUser, userID), artifacts.GrantReview, time.Now().UTC().Format(time.RFC3339Nano),
+	)
+	require.NoError(t, err)
+
+	mintUAT := func(name string, b TokenBoundary, scopes ...string) string {
+		key, _, mErr := srv.uatService.CreateTokenWithParams(rs4MintContext(userID), CreateTokenParams{
+			UserID: userID, Name: name, Boundary: b, Scopes: scopes,
+		})
+		require.NoError(t, mErr)
+		return key
+	}
+
+	readTok := mintUAT("html-uat-read", projectBoundary(proj1.ID), "artifact:read")
+	writeTok := mintUAT("html-uat-write", projectBoundary(proj1.ID), "artifact:read", "artifact:create")
+	wrongProjTok := mintUAT("html-uat-other", projectBoundary(proj2.ID), "artifact:read", "artifact:create")
+
+	doUAT := func(method, path, body, tok string) *httptest.ResponseRecorder {
+		var rdr *strings.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		} else {
+			rdr = strings.NewReader("")
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		return rr
+	}
+
+	// Wrong-project boundary gets 404 on read and write routes.
+	require.Equal(t, http.StatusNotFound, doUAT(http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion", "", wrongProjTok).Code)
+	require.Equal(t, http.StatusNotFound, doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending", `{}`, wrongProjTok).Code)
+
+	// Read-only UAT can read discussion, gets 403 on pending write.
+	require.Equal(t, http.StatusOK, doUAT(http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion", "", readTok).Code)
+	require.Equal(t, http.StatusForbidden, doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending",
+		`{"operationId":"00000000-0000-4000-8000-000000000001","viewedSeq":1,"anchor":{"kind":"element","file":"index.html","tag":"hero"},"body":"hi"}`, readTok).Code)
+
+	// Read+create UAT can create, list, update, submit, and read back threads/comments.
+	pRec := doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending",
+		`{"operationId":"00000000-0000-4000-8000-000000000002","viewedSeq":1,"anchor":{"kind":"element","file":"index.html","tag":"hero"},"body":"hello from UAT"}`, writeTok)
+	require.Equal(t, http.StatusCreated, pRec.Code, pRec.Body.String())
+	var created struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(pRec.Body.Bytes(), &created))
+	require.NotEmpty(t, created.ID)
+
+	require.Equal(t, http.StatusOK, doUAT(http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/pending", "", writeTok).Code)
+	require.Equal(t, http.StatusOK, doUAT(http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/pending/"+created.ID,
+		`{"expectedRev":1,"body":"edited from UAT"}`, writeTok).Code)
+
+	subRec := doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/submit",
+		`{"operationId":"00000000-0000-4000-8000-000000000003","viewedSeq":1,"expectedCurrentSeq":1,"items":[{"id":"`+created.ID+`","expectedRev":2}]}`, writeTok)
+	require.Equal(t, http.StatusOK, subRec.Code, subRec.Body.String())
+	var subResp struct {
+		ThreadIDs  []string `json:"threadIds"`
+		CommentIDs []string `json:"commentIds"`
+	}
+	require.NoError(t, json.Unmarshal(subRec.Body.Bytes(), &subResp))
+	require.Len(t, subResp.ThreadIDs, 1)
+	require.Len(t, subResp.CommentIDs, 1)
+
+	require.Equal(t, http.StatusOK, doUAT(http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+subResp.ThreadIDs[0], "", readTok).Code)
+	require.Equal(t, http.StatusOK, doUAT(http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/comments?ids="+subResp.CommentIDs[0], "", readTok).Code)
+	require.Equal(t, http.StatusOK, doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending/discard", `{}`, writeTok).Code)
+}
