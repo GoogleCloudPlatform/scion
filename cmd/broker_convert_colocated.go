@@ -16,9 +16,11 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -191,7 +193,7 @@ func localServerAnswers(ctx context.Context, globalDir string, l serverListeners
 		healthzURL(l.HubHost, l.HubPort),
 		healthzURL(l.BrokerHost, l.BrokerPort),
 	} {
-		if answered, err := probeAnswers(ctx, u); err != nil || answered {
+		if answered, err := probeAnswers(ctx, u, false); err != nil || answered {
 			return true
 		}
 	}
@@ -200,9 +202,11 @@ func localServerAnswers(ctx context.Context, globalDir string, l serverListeners
 
 // darkEndpointProbe probes each Hub endpoint (Q7 (b)): GET <endpoint>/healthz
 // with no credential and no redirect followed. It reports answered when any
-// endpoint gives any HTTP response or any reply at the TLS layer. Only a
-// refused or timed-out connection is dark. No endpoint, an unparsable one,
-// or an address that does not resolve is an error: the probe cannot tell.
+// endpoint gives an HTTP response (other than a reverse-proxy upstream-down
+// 502/503/504 without a Scion /healthz payload) or any reply at the TLS layer.
+// A refused or timed-out connection, or a reverse-proxy 502/503/504 without a
+// Scion /healthz JSON payload, is dark. No endpoint, an unparsable one, or an
+// address that does not resolve is an error: the probe cannot tell.
 func darkEndpointProbe(ctx context.Context, endpoints []string) (bool, error) {
 	probed := 0
 	seen := map[string]bool{}
@@ -216,7 +220,7 @@ func darkEndpointProbe(ctx context.Context, endpoints []string) (bool, error) {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 			return false, errEndpointUnprobeable
 		}
-		answered, err := probeAnswers(ctx, ep+"/healthz")
+		answered, err := probeAnswers(ctx, ep+"/healthz", true)
 		if err != nil {
 			return false, err
 		}
@@ -232,10 +236,12 @@ func darkEndpointProbe(ctx context.Context, endpoints []string) (bool, error) {
 }
 
 // probeAnswers sends one unauthenticated GET. It returns answered for any
-// response, and for any failure after a TCP connection was made (a TLS
-// reply, a reset or a stall after connect). A connection that is refused
-// or times out is not an answer. A name that does not resolve is an error.
-func probeAnswers(ctx context.Context, target string) (bool, error) {
+// HTTP response (unless proxyDownIsDark is true and the response is a
+// reverse-proxy upstream-down 502/503/504 without a Scion /healthz payload),
+// and for any failure after a TCP connection was made (a TLS reply, a reset
+// or a stall after connect). A connection that is refused or times out is not
+// an answer. A name that does not resolve is an error.
+func probeAnswers(ctx context.Context, target string, proxyDownIsDark bool) (bool, error) {
 	var connected atomic.Bool
 	client := newProbeClient(&connected)
 	ctx, cancel := context.WithTimeout(ctx, colocatedProbeTimeout)
@@ -246,10 +252,45 @@ func probeAnswers(ctx context.Context, target string) (bool, error) {
 	}
 	resp, err := client.Do(req)
 	if err == nil {
-		_ = resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
+		if proxyDownIsDark && isReverseProxyDown(resp) {
+			return false, nil
+		}
 		return true, nil
 	}
 	return classifyProbeError(err, connected.Load())
+}
+
+// isReverseProxyDown reports whether resp is a gateway/upstream-down error
+// from a reverse proxy sitting in front of a stopped Hub (502 Bad Gateway,
+// 503 Service Unavailable, or 504 Gateway Timeout) rather than a response
+// from a live Scion Hub. A shutting-down Scion Hub or WebServer itself
+// returns 503 on /healthz with a JSON HealthResponse/CompositeHealthResponse
+// carrying "status" and "scionVersion"; that payload still counts as up.
+func isReverseProxyDown(resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return !isScionHealthzResponse(resp)
+	default:
+		return false
+	}
+}
+
+// isScionHealthzResponse reports whether resp carries a JSON payload matching
+// Scion's /healthz response (HealthResponse or CompositeHealthResponse).
+func isScionHealthzResponse(resp *http.Response) bool {
+	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		return false
+	}
+	var body struct {
+		Status       string `json:"status"`
+		ScionVersion string `json:"scionVersion"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&body); err != nil {
+		return false
+	}
+	return body.Status != "" && body.ScionVersion != ""
 }
 
 // classifyProbeError maps a failed probe to answered (true, nil: a
