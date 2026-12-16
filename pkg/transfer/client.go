@@ -30,9 +30,6 @@ import (
 // maxErrorBodyBytes bounds the diagnostic excerpt from a failed HTTP transfer.
 const maxErrorBodyBytes = 1024
 
-// maxRedirects matches net/http's default redirect hop limit.
-const maxRedirects = 10
-
 // maxHubOnlyLayers bounds unwrapping of hub-only transport layers.
 const maxHubOnlyLayers = 8
 
@@ -43,7 +40,7 @@ const defaultTransportAuthHeader = "Proxy-Authorization"
 // TransportAuth configures an origin-scoped transport credential (for example
 // an IAP OIDC token sent in Proxy-Authorization) that Client attaches only to
 // requests matching Origin (exact scheme, lower-cased host, and effective port)
-// and never to external storage signed URLs or across cross-origin redirects.
+// and never to external storage signed URLs. HTTP redirects are not followed.
 type TransportAuth struct {
 	// Origin is the Hub/proxy origin URL (for example "https://hub.example.com").
 	// An empty or invalid Origin matches no request (fail closed).
@@ -64,6 +61,7 @@ type TransportAuth struct {
 }
 
 // Client handles file transfers using signed URLs.
+// HTTP redirects are refused by default and returned as non-2xx transfer errors.
 type Client struct {
 	// HTTPClient is the HTTP client used for transfers.
 	// If nil, http.DefaultClient is used.
@@ -414,32 +412,6 @@ func (rt *originScopingRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 	return base.RoundTrip(req)
 }
 
-var crossOriginCredHeaders = []string{
-	"Authorization",
-	"Proxy-Authorization",
-	"X-Serverless-Authorization",
-}
-
-func stripCrossOriginCredentials(h http.Header, extraHeader string) {
-	for k := range h {
-		if shouldStripCrossOriginHeader(k, extraHeader) {
-			delete(h, k)
-		}
-	}
-}
-
-func shouldStripCrossOriginHeader(k, extraHeader string) bool {
-	for _, cred := range crossOriginCredHeaders {
-		if strings.EqualFold(k, cred) {
-			return true
-		}
-	}
-	if extraHeader != "" && strings.EqualFold(k, extraHeader) {
-		return true
-	}
-	return strings.HasPrefix(strings.ToLower(k), "x-scion-")
-}
-
 func (c *Client) doHTTPRequest(ctx context.Context, req *http.Request) (*http.Response, error) {
 	base := c.HTTPClient
 	if base == nil {
@@ -449,14 +421,12 @@ func (c *Client) doHTTPRequest(ctx context.Context, req *http.Request) (*http.Re
 	// http.DefaultClient.
 	httpClient := *base
 
-	var extraHeader string
 	if ta := c.TransportAuth; ta != nil {
 		wantOrigin := parseURLOrigin(ta.Origin)
 		headerName := strings.TrimSpace(ta.Header)
 		if headerName == "" {
 			headerName = defaultTransportAuthHeader
 		}
-		extraHeader = headerName
 
 		if sameURLOrigin(req.URL, wantOrigin) {
 			var val string
@@ -475,8 +445,7 @@ func (c *Client) doHTTPRequest(ctx context.Context, req *http.Request) (*http.Re
 		}
 
 		// Scope any hub-only RoundTripper layers on base.Transport to wantOrigin
-		// so external storage hosts and cross-origin redirect hops never receive
-		// transport credentials.
+		// so external storage hosts never receive transport credentials.
 		if other, unwrapped := withoutHubOnlyLayers(base.Transport); unwrapped {
 			httpClient.Transport = &originScopingRoundTripper{
 				same:  base.Transport,
@@ -494,21 +463,11 @@ func (c *Client) doHTTPRequest(ctx context.Context, req *http.Request) (*http.Re
 		httpClient.Transport = other
 	}
 
-	baseCheck := base.CheckRedirect
-	httpClient.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
-		if len(via) > 0 {
-			prevOrigin, prevOK := originOfURL(via[len(via)-1].URL)
-			if !prevOK || !sameURLOrigin(nextReq.URL, prevOrigin) {
-				stripCrossOriginCredentials(nextReq.Header, extraHeader)
-			}
-		}
-		if baseCheck != nil {
-			return baseCheck(nextReq, via)
-		}
-		if len(via) >= maxRedirects {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
+	// Refuse HTTP redirects by default so signed object-store and Hub-proxy
+	// transfers fail fast on 3xx responses without following Location or
+	// wrapping the request URL in *url.Error.
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 
 	return httpClient.Do(req)
