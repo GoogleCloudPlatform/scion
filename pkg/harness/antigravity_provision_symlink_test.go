@@ -25,19 +25,18 @@ import (
 	harnessesEmbed "github.com/GoogleCloudPlatform/scion/harnesses"
 )
 
-// TestAntigravityProvisionRefusesSymlinkedAgentsDir reproduces, end to end
+// TestAntigravityProvisionRefusesSymlinkedConfigDir reproduces, end to end
 // against the real antigravity/provision.py and its staged scion_harness.py,
-// a workload committing ".agents" as a symlink to a directory it does not
-// own. _generate_hooks_json must not create anything inside that target
-// directory: it computes the hooks.json path underneath the symlinked
-// ".agents" and hands it to scion_harness.atomic_write_json, which now
-// refuses to open a symlinked parent (O_DIRECTORY|O_NOFOLLOW) instead of
-// creating hooks.json inside whatever ".agents" points at. provision.py's
-// own try/except around this call turns that refusal into a logged warning,
-// not a crash — this test asserts the outward-visible half of that contract
-// (the sentinel directory stays empty) and would fail if the guard were
-// removed (the file would appear inside sentinelDir).
-func TestAntigravityProvisionRefusesSymlinkedAgentsDir(t *testing.T) {
+// a pre-planted "~/.gemini/config" symlink pointing to a directory it should
+// not write into. _generate_hooks_json must not create anything inside that
+// target directory: it opens "~/.gemini/config" with O_DIRECTORY|O_NOFOLLOW
+// and hands the hooks.json path to scion_harness.atomic_write_json, which
+// also refuses to open a symlinked parent (O_DIRECTORY|O_NOFOLLOW).
+// provision.py's own try/except around this call turns that refusal into a
+// logged warning, not a crash — this test asserts the outward-visible half
+// of that contract (the sentinel directory stays empty) and would fail if
+// the guard were removed (the file would appear inside sentinelDir).
+func TestAntigravityProvisionRefusesSymlinkedConfigDir(t *testing.T) {
 	pyPath, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 not available; skipping script integration test")
@@ -48,23 +47,26 @@ func TestAntigravityProvisionRefusesSymlinkedAgentsDir(t *testing.T) {
 		t.Fatalf("SeedHarnessConfigFromDir: %v", err)
 	}
 
-	workspace := t.TempDir()
-	sentinelDir := filepath.Join(workspace, "sentinel")
+	home := t.TempDir()
+	sentinelDir := filepath.Join(home, "sentinel")
 	if err := os.MkdirAll(sentinelDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	agentsLink := filepath.Join(workspace, ".agents")
-	if err := os.Symlink(sentinelDir, agentsLink); err != nil {
+	geminiDir := filepath.Join(home, ".gemini")
+	if err := os.MkdirAll(geminiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configLink := filepath.Join(geminiDir, "config")
+	if err := os.Symlink(sentinelDir, configLink); err != nil {
 		t.Fatal(err)
 	}
 
 	code := "import sys\n" +
 		"sys.path.insert(0, " + pyQuote(dir) + ")\n" +
 		"import provision\n" +
-		"provision._generate_hooks_json(" + pyQuote(dir) + ")\n"
+		"provision._generate_hooks_json(" + pyQuote(home) + ")\n"
 
 	cmd := exec.Command(pyPath, "-c", code)
-	cmd.Env = append(os.Environ(), "SCION_WORKSPACE_PATH="+workspace)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("_generate_hooks_json: %v\noutput:\n%s", err, out)
@@ -78,16 +80,14 @@ func TestAntigravityProvisionRefusesSymlinkedAgentsDir(t *testing.T) {
 		t.Errorf("sentinel dir got %d entries, want 0 (hooks.json must never land inside the symlink target): %v", len(entries), entries)
 	}
 
-	// The symlink itself must also be left exactly as the workload planted
-	// it — never replaced with a real directory (which would itself be a
-	// silent, surprising side effect distinct from the write-through this
-	// test is about, even though it would not leak into the sentinel dir).
-	info, err := os.Lstat(agentsLink)
+	// The symlink itself must also be left exactly as planted — never
+	// replaced with a real directory.
+	info, err := os.Lstat(configLink)
 	if err != nil {
-		t.Fatalf("lstat .agents: %v", err)
+		t.Fatalf("lstat .gemini/config: %v", err)
 	}
 	if info.Mode()&os.ModeSymlink == 0 {
-		t.Errorf(".agents is no longer a symlink (mode %v) — provision.py replaced it", info.Mode())
+		t.Errorf(".gemini/config is no longer a symlink (mode %v) — provision.py replaced it", info.Mode())
 	}
 }
 
@@ -123,18 +123,18 @@ func TestAntigravityProvisionRefusesSymlinkedHooksJsonTmp(t *testing.T) {
 		t.Fatalf("SeedHarnessConfigFromDir: %v", err)
 	}
 
-	workspace := t.TempDir()
-	agentsDir := filepath.Join(workspace, ".agents")
-	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".gemini", "config")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sentinelFile := filepath.Join(workspace, "sentinel.txt")
+	sentinelFile := filepath.Join(home, "sentinel.txt")
 	const sentinelContent = "original contents\n"
 	if err := os.WriteFile(sentinelFile, []byte(sentinelContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	const fixedTmpName = "hooks.json.tmp-fixed-for-test"
-	tmpLink := filepath.Join(agentsDir, fixedTmpName)
+	tmpLink := filepath.Join(configDir, fixedTmpName)
 	if err := os.Symlink(sentinelFile, tmpLink); err != nil {
 		t.Fatal(err)
 	}
@@ -144,10 +144,9 @@ func TestAntigravityProvisionRefusesSymlinkedHooksJsonTmp(t *testing.T) {
 		"import scion_harness\n" +
 		"scion_harness._atomic_tmp_name = lambda name: " + pyQuote(fixedTmpName) + "\n" +
 		"import provision\n" +
-		"provision._generate_hooks_json(" + pyQuote(dir) + ")\n"
+		"provision._generate_hooks_json(" + pyQuote(home) + ")\n"
 
 	cmd := exec.Command(pyPath, "-c", code)
-	cmd.Env = append(os.Environ(), "SCION_WORKSPACE_PATH="+workspace)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("_generate_hooks_json: %v\noutput:\n%s", err, out)
@@ -161,9 +160,8 @@ func TestAntigravityProvisionRefusesSymlinkedHooksJsonTmp(t *testing.T) {
 		t.Errorf("sentinel file = %q, want %q (hooks.json content must never be written through the symlink)", got, sentinelContent)
 	}
 
-	// The planted symlink itself must still be exactly what the workload
-	// planted, and hooks.json must never have been created via a rename over
-	// or alongside it.
+	// The planted symlink itself must still be intact, and hooks.json must
+	// never have been created via a rename over or alongside it.
 	info, err := os.Lstat(tmpLink)
 	if err != nil {
 		t.Fatalf("lstat %s: %v", fixedTmpName, err)
@@ -171,8 +169,8 @@ func TestAntigravityProvisionRefusesSymlinkedHooksJsonTmp(t *testing.T) {
 	if info.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("%s is no longer a symlink (mode %v) — provision.py replaced it", fixedTmpName, info.Mode())
 	}
-	if _, err := os.Lstat(filepath.Join(agentsDir, "hooks.json")); err == nil {
-		t.Errorf("hooks.json was created in %s despite the refused write", agentsDir)
+	if _, err := os.Lstat(filepath.Join(configDir, "hooks.json")); err == nil {
+		t.Errorf("hooks.json was created in %s despite the refused write", configDir)
 	}
 }
 
@@ -194,12 +192,12 @@ func TestAntigravityProvisionUnaffectedByStaleFixedNameTmpFile(t *testing.T) {
 		t.Fatalf("SeedHarnessConfigFromDir: %v", err)
 	}
 
-	workspace := t.TempDir()
-	agentsDir := filepath.Join(workspace, ".agents")
-	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".gemini", "config")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	staleTmp := filepath.Join(agentsDir, "hooks.json.tmp")
+	staleTmp := filepath.Join(configDir, "hooks.json.tmp")
 	const staleContent = "leftover from an older image\n"
 	if err := os.WriteFile(staleTmp, []byte(staleContent), 0o644); err != nil {
 		t.Fatal(err)
@@ -208,17 +206,16 @@ func TestAntigravityProvisionUnaffectedByStaleFixedNameTmpFile(t *testing.T) {
 	code := "import sys\n" +
 		"sys.path.insert(0, " + pyQuote(dir) + ")\n" +
 		"import provision\n" +
-		"provision._generate_hooks_json(" + pyQuote(dir) + ")\n"
+		"provision._generate_hooks_json(" + pyQuote(home) + ")\n"
 
 	cmd := exec.Command(pyPath, "-c", code)
-	cmd.Env = append(os.Environ(), "SCION_WORKSPACE_PATH="+workspace)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("_generate_hooks_json: %v\noutput:\n%s", err, out)
 	}
 
-	if _, err := os.Lstat(filepath.Join(agentsDir, "hooks.json")); err != nil {
-		t.Errorf("hooks.json was not created in %s: %v (a stale legacy-named temp file must not block a real write)", agentsDir, err)
+	if _, err := os.Lstat(filepath.Join(configDir, "hooks.json")); err != nil {
+		t.Errorf("hooks.json was not created in %s: %v (a stale legacy-named temp file must not block a real write)", configDir, err)
 	}
 	staleGot, err := os.ReadFile(staleTmp)
 	if err != nil {
