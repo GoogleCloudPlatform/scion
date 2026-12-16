@@ -112,15 +112,23 @@ func personalTokenHostAllowedForProvider(gitRemote string, provider scm.Provider
 
 // resolveProjectOnlyGitCredential resolves only project-scoped HTTPS git
 // credentials (GitHub App installation token or project-scoped secret), never
-// falling back to user-scoped secrets.
-func (s *Server) resolveProjectOnlyGitCredential(ctx context.Context, project *store.Project, cloneURL string) (scm.Provider, string, bool) {
+// falling back to user-scoped secrets. When dryRun is true, GitHub App token
+// minting uses read-only seams so project.GitHubAppStatus is never mutated.
+func (s *Server) resolveProjectOnlyGitCredential(ctx context.Context, project *store.Project, cloneURL string, dryRun bool) (scm.Provider, string, bool) {
 	if project == nil || !provision.CloneTokenBound(project.GitRemote, cloneURL) {
 		return "", "", false
 	}
 
+	mintGitHubApp := s.MintGitHubAppTokenForProject
+	if dryRun {
+		mintGitHubApp = func(ctx context.Context, proj *store.Project) (string, string, error) {
+			return MintGitHubAppTokenForProjectReadOnly(ctx, s, proj)
+		}
+	}
+
 	if !s.experimentEnabled(experiments.SCMMultiProvider) {
 		if project.GitHubInstallationID != nil {
-			token, _, err := s.MintGitHubAppTokenForProject(ctx, project)
+			token, _, err := mintGitHubApp(ctx, project)
 			if err == nil && token != "" {
 				return scm.GitHub, token, true
 			}
@@ -141,7 +149,7 @@ func (s *Server) resolveProjectOnlyGitCredential(ctx context.Context, project *s
 	p := repo.Provider
 
 	if p == scm.GitHub && project.GitHubInstallationID != nil {
-		token, _, err := s.MintGitHubAppTokenForProject(ctx, project)
+		token, _, err := mintGitHubApp(ctx, project)
 		if err == nil && token != "" {
 			return p, token, true
 		}

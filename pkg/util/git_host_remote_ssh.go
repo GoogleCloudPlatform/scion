@@ -18,8 +18,10 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -27,9 +29,12 @@ import (
 // known_hosts lines for its remote host. Its formatted and logged forms
 // never contain key material.
 type SSHIdentity struct {
-	PrivateKey  []byte // OpenSSH private key PEM; never logged, never in env/argv
-	KnownHosts  []byte // known_hosts lines for the remote host ONLY
-	StrictTmpfs bool   // When true, refuse non-tmpfs fallback (ErrNoHostTmpfs); used in-container
+	PrivateKey  []byte     // OpenSSH private key PEM; never logged, never in env/argv
+	KnownHosts  []byte     // known_hosts lines for the remote host ONLY
+	StrictTmpfs bool       // When true, refuse non-tmpfs fallback (ErrNoHostTmpfs); used in-container
+	PinnedHost  string     // Optional original hostname for HostKeyAlias (requires PinnedIP)
+	PinnedPort  int        // Optional SSH port (0 or 22 uses bare HostKeyAlias; non-22 uses [host]:port)
+	PinnedIP    netip.Addr // Optional vetted IP for Hostname (requires PinnedHost)
 }
 
 // String describes i without ever exposing PrivateKey or KnownHosts contents.
@@ -55,6 +60,7 @@ var (
 	errHostGitSSHNonSSHRemote   = errors.New("host-side ssh git: remote URL is not an ssh URL")
 	errHostGitSSHIdentityEmpty  = errors.New("host-side ssh git: ssh identity private key is empty")
 	errHostGitSSHKnownHostEmpty = errors.New("host-side ssh git: ssh identity known_hosts is empty")
+	errHostGitSSHInvalidPin     = errors.New("host-side ssh git: invalid pinned SSH host or IP")
 )
 
 func noopSSHCleanup() {}
@@ -88,6 +94,80 @@ func hostGitKeyedSSHCommand(identityFile, knownHostsFile string) string {
 		" -o PermitLocalCommand=no"
 }
 
+// hostGitKeyedSSHCommandWithPin returns hostGitKeyedSSHCommand with validated
+// HostKeyAlias and Hostname options appended when pinnedHost and pinnedIP are
+// set, pinning OpenSSH's TCP connection to the vetted IP while preserving
+// StrictHostKeyChecking=yes against the original hostname in known_hosts.
+func hostGitKeyedSSHCommandWithPin(identityFile, knownHostsFile, pinnedHost, pinnedIP string) string {
+	cmd := hostGitKeyedSSHCommand(identityFile, knownHostsFile)
+	if pinnedHost != "" && pinnedIP != "" {
+		cmd += " -o HostKeyAlias=" + shellQuote(pinnedHost) +
+			" -o Hostname=" + shellQuote(pinnedIP)
+	}
+	return cmd
+}
+
+// validateSSHPinnedTarget validates optional PinnedHost, PinnedPort, and
+// PinnedIP fields on SSHIdentity. Either all must be unset, or PinnedHost must
+// be a strict RFC-1123 ASCII hostname (<=253 bytes, labels [A-Za-z0-9-], no
+// leading/trailing '-'), PinnedPort must be 0 or 1..65535, and PinnedIP must
+// be a valid, zone-free netip.Addr. For non-22 ports, the returned HostKeyAlias
+// uses OpenSSH's [host]:port known_hosts convention so StrictHostKeyChecking
+// matches bracketed port-qualified known_hosts entries.
+func validateSSHPinnedTarget(host string, port int, ip netip.Addr) (string, string, error) {
+	hasHost := host != ""
+	hasIP := ip.IsValid()
+	if !hasHost && !hasIP {
+		if port != 0 {
+			return "", "", errHostGitSSHInvalidPin
+		}
+		return "", "", nil
+	}
+	if !hasHost || !hasIP {
+		return "", "", errHostGitSSHInvalidPin
+	}
+	if port < 0 || port > 65535 {
+		return "", "", errHostGitSSHInvalidPin
+	}
+	if ip.Zone() != "" {
+		return "", "", errHostGitSSHInvalidPin
+	}
+	if !isStrictSSHHostname(host) {
+		return "", "", errHostGitSSHInvalidPin
+	}
+	alias := host
+	if port != 0 && port != 22 {
+		alias = "[" + host + "]:" + strconv.Itoa(port)
+	}
+	return alias, ip.Unmap().String(), nil
+}
+
+func isStrictSSHHostname(host string) bool {
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	if host[0] == '-' || host[len(host)-1] == '-' || host[0] == '.' || host[len(host)-1] == '.' {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlphaNum && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // HostGitRemoteEnvSSH is the SSH sibling of HostGitRemoteEnv. It is used only
 // when remoteURL is an SSH form (ssh:// or scp-style [user@]host:path). It
 // returns the HostGitRemoteEnv-equivalent environment (with no HTTPS token and
@@ -107,6 +187,10 @@ func HostGitRemoteEnvSSH(base []string, remoteURL string, ident *SSHIdentity) (e
 	if len(bytes.TrimSpace(ident.KnownHosts)) == 0 {
 		return nil, noopSSHCleanup, errHostGitSSHKnownHostEmpty
 	}
+	pinnedHost, pinnedIP, err := validateSSHPinnedTarget(ident.PinnedHost, ident.PinnedPort, ident.PinnedIP)
+	if err != nil {
+		return nil, noopSSHCleanup, err
+	}
 
 	idPath, khPath, dirCleanup, err := writeHostGitSSHFiles(ident)
 	if err != nil {
@@ -114,7 +198,7 @@ func HostGitRemoteEnvSSH(base []string, remoteURL string, ident *SSHIdentity) (e
 	}
 
 	env = HostGitRemoteEnv(base, remoteURL, "")
-	keyedCmd := "GIT_SSH_COMMAND=" + hostGitKeyedSSHCommand(idPath, khPath)
+	keyedCmd := "GIT_SSH_COMMAND=" + hostGitKeyedSSHCommandWithPin(idPath, khPath, pinnedHost, pinnedIP)
 	replaced := false
 	for i, kv := range env {
 		if strings.HasPrefix(kv, "GIT_SSH_COMMAND=") {

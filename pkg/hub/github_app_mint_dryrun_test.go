@@ -85,3 +85,50 @@ func TestDryRunMintSeams_NoStatusWriteOrPublish(t *testing.T) {
 		t.Fatalf("live seams wrote status=%d published=%d, want 1/1", statusWrites.Load(), pub.count.Load())
 	}
 }
+
+func TestMintGitHubAppTokenForProjectReadOnly_NoStatusWriteOrPublish(t *testing.T) {
+	var statusWrites atomic.Int32
+	hs := &hubstorefakes.HookStore{
+		OnUpdateProjectGitHubAppStatus: func(_ context.Context, _ string, _ *store.GitHubAppProjectStatus) error {
+			statusWrites.Add(1)
+			return nil
+		},
+	}
+	pub := &spyProjectUpdatePublisher{}
+	srv := &Server{
+		store:  hs,
+		events: pub,
+	}
+	srv.config.GitHubAppConfig.AppID = 12345
+
+	installID := int64(999)
+	proj := &store.Project{
+		ID:                   "proj-readonly-mint",
+		GitRemote:            "gitlab.example.com/org/repo",
+		GitHubInstallationID: &installID,
+	}
+
+	// Read-only mint without withDryRunPreview in ctx: host check refuses the
+	// association before any store read, and must NOT write project.GitHubAppStatus
+	// or publish events.
+	_, _, err := MintGitHubAppTokenForProjectReadOnly(context.Background(), srv, proj)
+	if err == nil {
+		t.Fatalf("expected error for unauthorized host association, got nil")
+	}
+	if statusWrites.Load() != 0 || pub.count.Load() != 0 {
+		t.Fatalf("MintGitHubAppTokenForProjectReadOnly wrote status=%d published=%d, want 0/0", statusWrites.Load(), pub.count.Load())
+	}
+	if proj.GitHubAppStatus != nil {
+		t.Fatalf("MintGitHubAppTokenForProjectReadOnly mutated proj.GitHubAppStatus = %+v, want nil", proj.GitHubAppStatus)
+	}
+
+	// Positive control: live MintGitHubAppTokenForProject on the same project
+	// persists the error status and publishes project-updated.
+	_, _, err = srv.MintGitHubAppTokenForProject(context.Background(), proj)
+	if err == nil {
+		t.Fatalf("expected error for live unauthorized host association, got nil")
+	}
+	if statusWrites.Load() != 1 || pub.count.Load() != 1 {
+		t.Fatalf("live MintGitHubAppTokenForProject wrote status=%d published=%d, want 1/1", statusWrites.Load(), pub.count.Load())
+	}
+}

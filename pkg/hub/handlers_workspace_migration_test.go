@@ -19,12 +19,19 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"log"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +40,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2104,7 +2112,7 @@ func TestWorkspaceMigrationGitProbe_VetRemoteHostMultiIPAndMappedIPv6(t *testing
 			}, nil
 		},
 	}
-	if err := probeMixed.vetRemoteHost(ctx, "https://mixed.example.com/org/repo.git"); err == nil {
+	if _, err := probeMixed.vetRemoteHost(ctx, "https://mixed.example.com/org/repo.git"); err == nil {
 		t.Fatalf("expected host with public + private IP records to be blocked")
 	}
 
@@ -2117,16 +2125,16 @@ func TestWorkspaceMigrationGitProbe_VetRemoteHostMultiIPAndMappedIPv6(t *testing
 			}, nil
 		},
 	}
-	if err := probeZone.vetRemoteHost(ctx, "https://zoned.example.com/org/repo.git"); err == nil {
+	if _, err := probeZone.vetRemoteHost(ctx, "https://zoned.example.com/org/repo.git"); err == nil {
 		t.Fatalf("expected zone-scoped IP address to be blocked")
 	}
 
 	// 3. IPv4-mapped IPv6 literal -> blocked.
-	if err := probeMixed.vetRemoteHost(ctx, "https://[::ffff:127.0.0.1]/org/repo.git"); err == nil {
+	if _, err := probeMixed.vetRemoteHost(ctx, "https://[::ffff:127.0.0.1]/org/repo.git"); err == nil {
 		t.Fatalf("expected IPv4-mapped IPv6 loopback literal to be blocked")
 	}
 
-	// 4. Purely public IP resolution -> allowed.
+	// 4. Purely public IP resolution -> allowed and returns vetted IP.
 	probePublic := &hubWorkspaceMigrationGitProbe{
 		srv: srv,
 		lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
@@ -2135,8 +2143,17 @@ func TestWorkspaceMigrationGitProbe_VetRemoteHostMultiIPAndMappedIPv6(t *testing
 			}, nil
 		},
 	}
-	if err := probePublic.vetRemoteHost(ctx, "https://public.example.com/org/repo.git"); err != nil {
+	vetted, err := probePublic.vetRemoteHost(ctx, "https://public.example.com/org/repo.git")
+	if err != nil {
 		t.Fatalf("expected purely public host to be allowed, got: %v", err)
+	}
+	if vetted.host != "public.example.com" || vetted.port != "443" || vetted.ip.String() != "93.184.216.34" {
+		t.Fatalf("vetted = %+v, want host=public.example.com port=443 ip=93.184.216.34", vetted)
+	}
+
+	// 5. Cleartext git:// scheme -> blocked on hosted hubs even for public IPs.
+	if _, err := probePublic.vetRemoteHost(ctx, "git://public.example.com/org/repo.git"); err == nil {
+		t.Fatalf("expected git:// scheme to be blocked on hosted hub")
 	}
 }
 func TestProjectWorkspaceMigration_ResolveAndReconciler(t *testing.T) {
@@ -3241,5 +3258,436 @@ func TestProjectWorkspaceMigration_ResolveAuditLog(t *testing.T) {
 	}
 	if !foundError {
 		t.Fatalf("did not find error resolve audit log entry in:\n%s", logBuf.String())
+	}
+}
+
+// TestProjectWorkspaceMigration_RemoteProbeSecretOracleAndDryRunIsolation
+// verifies that:
+//  1. A collaborator without a personal token probing a private repo where only
+//     project.CreatedBy has a personal token receives remote_unreachable (block)
+//     rather than credentials_unverified (warn), eliminating the cross-user
+//     secret-existence oracle.
+//  2. DryRun against a project with a GitHub App installation never writes
+//     project.GitHubAppStatus or emits PublishProjectUpdated.
+func TestProjectWorkspaceMigration_RemoteProbeSecretOracleAndDryRunIsolation(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.workstation = true
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	srv.workspaceMigrateTestProbe = nil
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	backend := secret.NewLocalBackend(s, "wm-i6-hub", "wm-i6-secret")
+	srv.SetSecretBackend(backend)
+
+	// Private repo TLS server returning 401 Unauthorized to anonymous probes.
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(tlsSrv.Close)
+
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSL_CAINFO", caFile)
+	srv.config.GitHubAppConfig.APIBaseURL = tlsSrv.URL
+
+	creatorID := uuid.New().String()
+	collabID := uuid.New().String()
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: "creator-personal-token", SecretType: store.SecretTypeEnvironment,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeUser, ScopeID: creatorID,
+		CreatedBy: creatorID, UpdatedBy: creatorID,
+	}); err != nil {
+		t.Fatalf("set creator token: %v", err)
+	}
+
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		Name:      "Creator Secret Oracle Project",
+		Slug:      "creator-secret-oracle",
+		OwnerID:   creatorID,
+		CreatedBy: creatorID,
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &hubWorkspaceMigrationGitProbe{srv: srv}
+	normRemote := util.NormalizeGitRemote(tlsSrv.URL + "/org/private-repo.git")
+
+	// Direct check: collaborator without personal token must NOT see creator's token.
+	probeProj := *proj
+	probeProj.GitRemote = normRemote
+	if srv.hasUserScopeGitSecret(ctx, &probeProj, collabID) {
+		t.Fatalf("hasUserScopeGitSecret returned true for collaborator without personal token")
+	}
+	if !srv.hasUserScopeGitSecret(ctx, &probeProj, creatorID) {
+		t.Fatalf("hasUserScopeGitSecret returned false for initiator who has a personal token")
+	}
+
+	// End-to-end probe: collaborator sees Reachable=false, CredentialsUnverified=false.
+	collabRes, err := probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		InitiatorID:      collabID,
+		RemoteURL:        tlsSrv.URL + "/org/private-repo.git",
+		NormalizedRemote: normRemote,
+		DryRun:           true,
+	})
+	if err != nil {
+		t.Fatalf("collaborator ProbeRemote: %v", err)
+	}
+	if collabRes.Reachable || collabRes.CredentialsUnverified {
+		t.Fatalf("collaborator probe = %+v, want Reachable=false CredentialsUnverified=false", collabRes)
+	}
+
+	// Creator probing the same private repo still sees CredentialsUnverified=true.
+	creatorRes, err := probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		InitiatorID:      creatorID,
+		RemoteURL:        tlsSrv.URL + "/org/private-repo.git",
+		NormalizedRemote: normRemote,
+		DryRun:           true,
+	})
+	if err != nil {
+		t.Fatalf("creator ProbeRemote: %v", err)
+	}
+	if !creatorRes.CredentialsUnverified {
+		t.Fatalf("creator probe = %+v, want CredentialsUnverified=true", creatorRes)
+	}
+
+	// DryRun against a project with a GitHub App installation must never write
+	// project.GitHubAppStatus or emit PublishProjectUpdated.
+	var statusWrites atomic.Int32
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnUpdateProjectGitHubAppStatus: func(_ context.Context, _ string, _ *store.GitHubAppProjectStatus) error {
+				statusWrites.Add(1)
+				return errors.New("unexpected status write during dry-run")
+			},
+		}
+	})
+	fault.Arm()
+
+	pub := &spyProjectUpdatePublisher{}
+	srv.events = pub
+	srv.config.GitHubAppConfig.AppID = 55555
+
+	installID := int64(77777)
+	proj.GitHubInstallationID = &installID
+	if err := s.UpdateProject(ctx, proj); err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  tlsSrv.URL + "/org/private-repo.git",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dryRun with GitHub App installation: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if statusWrites.Load() != 0 {
+		t.Fatalf("dryRun wrote project.GitHubAppStatus %d time(s), want 0", statusWrites.Load())
+	}
+	if pub.count.Load() != 0 {
+		t.Fatalf("dryRun emitted PublishProjectUpdated %d time(s), want 0", pub.count.Load())
+	}
+}
+
+// TestProjectWorkspaceMigration_HostedHTTPSPinnedConnectProxyAndGitSchemeRefusal
+// verifies that on hosted hubs:
+//  1. HTTPS probes route through the ephemeral loopback CONNECT proxy and dial
+//     ONLY the vetted public IP (never re-resolving DNS to a rebound loopback
+//     or metadata IP, and never bypassed by NO_PROXY=*).
+//  2. Cleartext git:// probes are refused with remote_unreachable.
+func TestProjectWorkspaceMigration_HostedHTTPSPinnedConnectProxyAndGitSchemeRefusal(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	srv, _ := testServer(t)
+	srv.workstation = false
+
+	// Build a local bare repo served over TLS with a cert valid for rebind.example.com.
+	httpRoot := t.TempDir()
+	bareDir := filepath.Join(httpRoot, "org", "repo.git")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit(bareDir, "init", "--bare", "-b", "main")
+	seedDir := t.TempDir()
+	runGit(seedDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(seedDir, "f.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(seedDir, "add", "f.txt")
+	runGit(seedDir, "commit", "-m", "init")
+	runGit(seedDir, "remote", "add", "origin", "file://"+bareDir)
+	runGit(seedDir, "push", "-u", "origin", "main")
+	runGit(bareDir, "update-server-info")
+
+	// Self-signed TLS cert with DNSName "rebind.example.com".
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "rebind.example.com"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              []string{"rebind.example.com"},
+	}
+	derBytes, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tlsSrv := httptest.NewUnstartedServer(http.FileServer(http.Dir(httpRoot)))
+	tlsSrv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}}
+	tlsSrv.StartTLS()
+	t.Cleanup(tlsSrv.Close)
+
+	caFile := filepath.Join(t.TempDir(), "rebind-ca.pem")
+	if err := os.WriteFile(caFile, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSL_CAINFO", caFile)
+	// Ensure host NO_PROXY=* cannot bypass the per-probe pinned CONNECT proxy.
+	t.Setenv("NO_PROXY", "*")
+	t.Setenv("no_proxy", "*")
+
+	_, srvPort, err := net.SplitHostPort(tlsSrv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var lookupCalls atomic.Int32
+	var mu sync.Mutex
+	var dialedAddrs []string
+
+	probe := &hubWorkspaceMigrationGitProbe{
+		srv: srv,
+		lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			if lookupCalls.Add(1) == 1 {
+				return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+			}
+			// Simulate DNS rebinding on any subsequent lookup.
+			return []net.IPAddr{{IP: net.ParseIP("169.254.169.254")}}, nil
+		},
+		dialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			mu.Lock()
+			dialedAddrs = append(dialedAddrs, addr)
+			mu.Unlock()
+			var d net.Dialer
+			return d.DialContext(ctx, network, tlsSrv.Listener.Addr().String())
+		},
+	}
+
+	// 1. Hosted HTTPS probe succeeds through the pinned CONNECT proxy and dials ONLY 93.184.216.34:<port>.
+	res, err := probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		RemoteURL:        "https://rebind.example.com:" + srvPort + "/org/repo.git",
+		NormalizedRemote: "rebind.example.com:" + srvPort + "/org/repo",
+		DryRun:           true,
+	})
+	if err != nil {
+		t.Fatalf("hosted HTTPS ProbeRemote: %v", err)
+	}
+	if !res.Reachable || !res.BranchExists || res.ResolvedBranch != "main" {
+		t.Fatalf("hosted HTTPS probe = %+v, want Reachable=true BranchExists=true ResolvedBranch=main", res)
+	}
+	if got := lookupCalls.Load(); got != 1 {
+		t.Fatalf("DNS lookup calls = %d, want 1 (no second unpinned lookup)", got)
+	}
+	mu.Lock()
+	gotDialed := append([]string(nil), dialedAddrs...)
+	mu.Unlock()
+	wantAddr := "93.184.216.34:" + srvPort
+	if len(gotDialed) == 0 {
+		t.Fatalf("expected CONNECT proxy to dial %q, got 0 dials", wantAddr)
+	}
+	for _, a := range gotDialed {
+		if a != wantAddr {
+			t.Fatalf("CONNECT proxy dialed unexpected addr %q, want only %q", a, wantAddr)
+		}
+	}
+
+	// 2. Hosted git:// probe is refused with remote_unreachable and triggers zero dials.
+	mu.Lock()
+	dialedAddrs = nil
+	mu.Unlock()
+	gitRes, err := probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		RemoteURL:        "git://rebind.example.com/org/repo.git",
+		NormalizedRemote: "rebind.example.com/org/repo",
+		DryRun:           true,
+	})
+	if err != nil {
+		t.Fatalf("hosted git:// ProbeRemote: %v", err)
+	}
+	if gitRes.Reachable || gitRes.Detail != "remote unreachable" {
+		t.Fatalf("hosted git:// probe = %+v, want Reachable=false Detail=%q", gitRes, "remote unreachable")
+	}
+	mu.Lock()
+	if len(dialedAddrs) != 0 {
+		t.Fatalf("hosted git:// probe triggered dials: %v", dialedAddrs)
+	}
+	mu.Unlock()
+}
+
+// TestProjectWorkspaceMigration_SSHProbeNoCreatorSecretOracleAndDryRunIsolation
+// verifies that SSH-URL probes use project-only, dry-run-aware HTTPS token
+// checks when refusing SSH URLs without a project SSH key:
+//  1. A creator's user-scoped GITHUB_TOKEN never flips the SSH refusal message
+//     to errSSHCloneURLProjectSecretHTTPSOnly / errSSHCloneURLProjectTokenHTTPSOnly.
+//  2. Dry-run SSH probes on a project with a GitHub App installation never
+//     write project.GitHubAppStatus or emit PublishProjectUpdated.
+func TestProjectWorkspaceMigration_SSHProbeNoCreatorSecretOracleAndDryRunIsolation(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.workstation = true
+
+	backend := secret.NewLocalBackend(s, "wm-ssh-i6-hub", "wm-ssh-i6-secret")
+	srv.SetSecretBackend(backend)
+
+	creatorID := uuid.New().String()
+	collabID := uuid.New().String()
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: "creator-personal-token", SecretType: store.SecretTypeEnvironment,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeUser, ScopeID: creatorID,
+		CreatedBy: creatorID, UpdatedBy: creatorID,
+	}); err != nil {
+		t.Fatalf("set creator token: %v", err)
+	}
+
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		Name:      "SSH Probe Oracle Project",
+		Slug:      "ssh-probe-oracle",
+		OwnerID:   creatorID,
+		CreatedBy: creatorID,
+		GitRemote: "github.com/org/repo",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	probe := &hubWorkspaceMigrationGitProbe{srv: srv}
+
+	// 1a. ProjectSSHKey disabled: creator's personal token must NOT trigger errSSHCloneURLProjectSecretHTTPSOnly.
+	setServerExperimentDefault(t, srv, experiments.ProjectSSHKey, false)
+	res, err := probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		InitiatorID:      collabID,
+		RemoteURL:        "git@github.com:org/repo.git",
+		NormalizedRemote: "github.com/org/repo",
+		DryRun:           true,
+	})
+	if err != nil {
+		t.Fatalf("SSH ProbeRemote (ProjectSSHKey off): %v", err)
+	}
+	if res.Reachable || res.Detail != errSSHCloneURLUnsupported.Error() {
+		t.Fatalf("SSH probe (ProjectSSHKey off) = %+v, want Reachable=false Detail=%q", res, errSSHCloneURLUnsupported.Error())
+	}
+
+	// 1b. ProjectSSHKey enabled (no project SSH key): creator's personal token must NOT trigger errSSHCloneURLProjectTokenHTTPSOnly.
+	setServerExperimentDefault(t, srv, experiments.ProjectSSHKey, true)
+	res, err = probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		InitiatorID:      collabID,
+		RemoteURL:        "git@github.com:org/repo.git",
+		NormalizedRemote: "github.com/org/repo",
+		DryRun:           true,
+	})
+	if err != nil {
+		t.Fatalf("SSH ProbeRemote (ProjectSSHKey on): %v", err)
+	}
+	if res.Reachable || res.Detail != errSSHCloneURLNoKey.Error() {
+		t.Fatalf("SSH probe (ProjectSSHKey on) = %+v, want Reachable=false Detail=%q", res, errSSHCloneURLNoKey.Error())
+	}
+
+	// 2. Dry-run SSH probe on a project with a GitHub App installation must NOT
+	// write project.GitHubAppStatus or emit PublishProjectUpdated.
+	var statusWrites atomic.Int32
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnUpdateProjectGitHubAppStatus: func(_ context.Context, _ string, _ *store.GitHubAppProjectStatus) error {
+				statusWrites.Add(1)
+				return errors.New("unexpected status write during SSH dry-run probe")
+			},
+		}
+	})
+	fault.Arm()
+
+	pub := &spyProjectUpdatePublisher{}
+	srv.events = pub
+	srv.config.GitHubAppConfig.AppID = 55555
+
+	installID := int64(88888)
+	proj.GitHubInstallationID = &installID
+	if err := s.UpdateProject(ctx, proj); err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+
+	res, err = probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		InitiatorID:      collabID,
+		RemoteURL:        "git@github.com:org/repo.git",
+		NormalizedRemote: "github.com/org/repo",
+		DryRun:           true,
+	})
+	if err != nil {
+		t.Fatalf("SSH dry-run ProbeRemote with GitHub App: %v", err)
+	}
+	if res.Reachable {
+		t.Fatalf("expected SSH probe without project key to fail, got Reachable=true")
+	}
+	if statusWrites.Load() != 0 {
+		t.Fatalf("SSH dry-run probe wrote project.GitHubAppStatus %d time(s), want 0", statusWrites.Load())
+	}
+	if pub.count.Load() != 0 {
+		t.Fatalf("SSH dry-run probe emitted PublishProjectUpdated %d time(s), want 0", pub.count.Load())
 	}
 }

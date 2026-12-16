@@ -200,10 +200,10 @@ func (r *PreflightResult) add(c PreflightCheck) {
 
 // Preflight evaluates all workspace migration preflight checks without mutating state.
 func (s *Service) Preflight(ctx context.Context, project *store.Project, req Request) (PreflightResult, Paths, error) {
-	return s.preflight(ctx, project, "", req)
+	return s.preflight(ctx, project, "", req, true)
 }
 
-func (s *Service) preflight(ctx context.Context, project *store.Project, initiatorID string, req Request) (PreflightResult, Paths, error) {
+func (s *Service) preflight(ctx context.Context, project *store.Project, initiatorID string, req Request, dryRun bool) (PreflightResult, Paths, error) {
 	var res PreflightResult
 	var paths Paths
 
@@ -334,6 +334,7 @@ func (s *Service) preflight(ctx context.Context, project *store.Project, initiat
 			RemoteURL:        probeCloneURL,
 			NormalizedRemote: normRemote,
 			Branch:           req.DefaultBranch,
+			DryRun:           dryRun,
 		})
 		if pErr != nil {
 			return res, paths, fmt.Errorf("probe git remote: %w", pErr)

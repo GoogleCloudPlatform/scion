@@ -190,12 +190,22 @@ func resolveSSHKnownHosts(rowKnownHosts, host string, port int) ([]byte, bool) {
 //     and host keys are available for the URL's host:port (row known_hosts if
 //     set, else scm.BundledKnownHosts).
 func (s *Server) refuseSSHCloneURL(ctx context.Context, project *store.Project, cloneURL string) error {
+	return refuseSSHCloneURLWithTokenCheck(ctx, s, project, cloneURL, func() bool {
+		_, tok := s.resolveGitCredential(ctx, project)
+		return tok != ""
+	})
+}
+
+// refuseSSHCloneURLWithTokenCheck implements refuseSSHCloneURL using a caller-
+// supplied HTTPS-token existence predicate so read-only/project-only callers
+// (such as workspace migration probes) avoid user-scoped credential lookups
+// and persistent GitHub App status writes during dry runs.
+func refuseSSHCloneURLWithTokenCheck(ctx context.Context, s *Server, project *store.Project, cloneURL string, hasHTTPSToken func() bool) error {
 	if !isSSHCloneURL(cloneURL) {
 		return nil
 	}
-	hasHTTPSToken := func() bool {
-		_, tok := s.resolveGitCredential(ctx, project)
-		return tok != ""
+	if hasHTTPSToken == nil {
+		hasHTTPSToken = func() bool { return false }
 	}
 	if !s.experimentEnabled(experiments.ProjectSSHKey) {
 		return sshCloneURLRefused(cloneURL, hasHTTPSToken())

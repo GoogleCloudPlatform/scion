@@ -253,6 +253,10 @@ type RemoteProbeInput struct {
 	// Branch is the explicitly requested branch, or "" when omitted
 	// (the probe resolves default branch from ls-remote HEAD, falling back to DefaultBranch).
 	Branch string
+	// DryRun is true when invoked from Service.DryRun or Service.Preflight so
+	// the probe avoids persistent side effects such as updating
+	// project.GitHubAppStatus or emitting project-updated events.
+	DryRun bool
 }
 
 // RemoteProbeResult is the outcome of probing a git remote via ls-remote.
