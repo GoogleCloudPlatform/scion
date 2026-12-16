@@ -69,6 +69,7 @@ area        internal/authorize internal/authz
 area        internal/authz authz/accessconstraint
 area        maintenance
 area        mcpclientauth
+area        mcpoauth
 area        oidckeys
 area        pricing
 area        projectremote

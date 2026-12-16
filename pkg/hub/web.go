@@ -1353,6 +1353,11 @@ func (ws *WebServer) MountHubAPI(hubHandler http.Handler, hubShutdown func(conte
 	// web+hub server instead of falling through to the SPA catch-all.
 	// /github-app/installed and any other /github-app/* paths stay on the SPA.
 	ws.mux.Handle("/github-app/setup", hubHandler)
+	// Forward /oauth/authorize (exact path) through sessionToBearerMiddleware
+	// so signed-in browser sessions are visible to the Hub OAuth authorize
+	// handler while unauthenticated browsers reach the handler and redirect to
+	// /auth/login?returnTo=/oauth/consent/{id}.
+	ws.mux.Handle("/oauth/authorize", ws.sessionToBearerMiddleware(hubHandler))
 }
 
 // sessionToBearerMiddleware bridges cookie-based web sessions to the
@@ -3639,6 +3644,9 @@ func isPublicRoute(path string) bool {
 		return true
 	case raw == "/github-app/setup":
 		// GitHub App post-installation callback (public route on the hub).
+		return true
+	case raw == "/oauth/authorize":
+		// MCP OAuth 2.1 authorization entry point (handles login redirect itself).
 		return true
 	case raw == "/login":
 		return true

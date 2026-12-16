@@ -1,0 +1,533 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package mcpserver_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/mcpserver"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/google/uuid"
+	"github.com/knadh/koanf/v2"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+)
+
+func newOAuthIntegrationStack(t *testing.T, publicURL string, staticClients []config.MCPOAuthStaticClientConfig) (*hub.Server, *mcpserver.Server, store.Store, *hub.OperationalSettings) {
+	t.Helper()
+	ctx := context.Background()
+
+	dbPath := filepath.Join(t.TempDir(), "hub.db")
+	entClient, err := entc.OpenSQLite(dbPath, entc.PoolConfig{MaxOpenConns: 1})
+	if err != nil {
+		t.Fatalf("entc.OpenSQLite: %v", err)
+	}
+	if err := entc.AutoMigrate(ctx, entClient); err != nil {
+		t.Fatalf("entc.AutoMigrate: %v", err)
+	}
+	st := entadapter.NewCompositeStore(entClient)
+	t.Cleanup(func() { _ = st.Close() })
+
+	hubSrv, err := hub.New(hub.ServerConfig{
+		Host:                  "127.0.0.1",
+		Port:                  0,
+		HubEndpoint:           "https://hub.example.com",
+		AdminEmails:           []string{"alice@example.com"},
+		MCPPublicURL:          publicURL,
+		MCPPath:               "/mcp",
+		MCPOAuthStaticClients: staticClients,
+	}, st)
+	if err != nil {
+		t.Fatalf("hub.New: %v", err)
+	}
+	ep := hub.NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	t.Cleanup(func() { _ = hubSrv.Shutdown(context.Background()) })
+	hubSrv.SetEventPublisher(ep)
+	hubSrv.SetDispatcher(&noopMessageDispatcher{})
+
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	if _, err := ops.Refresh(ctx); err != nil {
+		t.Fatalf("ops.Refresh: %v", err)
+	}
+	hubSrv.SetOperationalSettings(ops)
+
+	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
+		Transport: &mcpserver.InProcessTransport{Handler: hubSrv.Handler()},
+		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, name string) (bool, error) {
+			return hubSrv.ExperimentEnabled(name), nil
+		},
+		DisableTransportAuth: true,
+	})
+	mcpSrv, err := mcpserver.New(mcpserver.Options{
+		Path:      "/mcp",
+		PublicURL: publicURL,
+		Backend:   backend,
+	})
+	if err != nil {
+		t.Fatalf("mcpserver.New: %v", err)
+	}
+	return hubSrv, mcpSrv, st, ops
+}
+
+func setExperiments(t *testing.T, st store.Store, ops *hub.OperationalSettings, vals map[string]bool) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"overrides": vals})
+	if err != nil {
+		t.Fatalf("marshal overrides: %v", err)
+	}
+	if _, err := st.UpsertHubSetting(context.Background(), "experiments", raw, "test", -1, "seeded"); err != nil {
+		t.Fatalf("UpsertHubSetting: %v", err)
+	}
+	if _, err := ops.Refresh(context.Background()); err != nil {
+		t.Fatalf("ops.Refresh: %v", err)
+	}
+}
+
+func oauthPKCES256(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func TestMCPOAuth_EndToEndVerticalSlice(t *testing.T) {
+	ctx := context.Background()
+	const publicURL = "https://mcp.example.com/mcp"
+	const clientID = "scion-mcp-e2e"
+	const redirectURI = "http://127.0.0.1:41234/callback"
+
+	hubSrv, mcpSrv, st, ops := newOAuthIntegrationStack(t, publicURL, []config.MCPOAuthStaticClientConfig{
+		{
+			ClientID:     clientID,
+			ClientName:   "E2E MCP Client",
+			RedirectURIs: []string{"http://127.0.0.1/callback"},
+		},
+	})
+
+	// Seed an active human user, a project, membership, and an agent.
+	userID := uuid.NewString()
+	if err := st.CreateUser(ctx, &store.User{
+		ID:          userID,
+		Email:       "alice@example.com",
+		DisplayName: "Alice",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+		Kind:        store.UserKindHuman,
+	}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	// Add Alice to hub-members group so she can create projects and own them.
+	if grp, err := st.GetGroupBySlug(ctx, "hub-members"); err == nil && grp != nil {
+		_ = st.AddGroupMember(ctx, &store.GroupMember{
+			GroupID:    grp.ID,
+			MemberType: "user",
+			MemberID:   userID,
+			Role:       store.GroupMemberRoleMember,
+		})
+	}
+	userJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      userID,
+		Email:       "alice@example.com",
+		DisplayName: "Alice",
+		Role:        store.UserRoleAdmin,
+		ClientType:  hub.ClientTypeWeb,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken: %v", err)
+	}
+
+	// Create the project through the Hub REST API so Alice gets a real project-owner role binding.
+	createProjReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(`{"name":"Alpha"}`))
+	createProjReq.Header.Set("Authorization", "Bearer "+userJWT)
+	createProjReq.Header.Set("Content-Type", "application/json")
+	createProjRec := httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(createProjRec, createProjReq)
+	if createProjRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/projects: expected 201, got %d: %s", createProjRec.Code, createProjRec.Body.String())
+	}
+	var createdProj struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(createProjRec.Body.Bytes(), &createdProj); err != nil || createdProj.ID == "" {
+		t.Fatalf("unmarshal created project: %v (%s)", err, createProjRec.Body.String())
+	}
+	projID := createdProj.ID
+	if err := st.CreateAgent(ctx, &store.Agent{
+		ID:        uuid.NewString(),
+		ProjectID: projID,
+		Slug:      "worker-1",
+		Name:      "Worker 1",
+		Phase:     "running",
+	}); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// 0. Experiment off: fail closed (404 on PRM/AS/token, no resource_metadata in 401).
+	setExperiments(t, st, ops, map[string]bool{
+		experiments.MCPServer: true,
+		experiments.MCPOAuth:  false,
+	})
+	rec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when hub.mcp_oauth is off, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /mcp, got %d", rec.Code)
+	}
+	if strings.Contains(rec.Header().Get("WWW-Authenticate"), "resource_metadata") {
+		t.Fatalf("expected no resource_metadata when hub.mcp_oauth is off, got %q", rec.Header().Get("WWW-Authenticate"))
+	}
+
+	// Enable both hub.mcp_server and hub.mcp_oauth.
+	setExperiments(t, st, ops, map[string]bool{
+		experiments.MCPServer: true,
+		experiments.MCPOAuth:  true,
+	})
+
+	// 1. Unauthenticated POST /mcp returns 401 with RFC 9728 resource_metadata.
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+	challenges, err := oauthex.ParseWWWAuthenticate([]string{rec.Header().Get("WWW-Authenticate")})
+	if err != nil || len(challenges) == 0 {
+		t.Fatalf("ParseWWWAuthenticate failed (%v): %q", err, rec.Header().Get("WWW-Authenticate"))
+	}
+	prmURL := challenges[0].Params["resource_metadata"]
+	if prmURL != "https://mcp.example.com/.well-known/oauth-protected-resource/mcp" {
+		t.Fatalf("unexpected resource_metadata URL: %q", prmURL)
+	}
+
+	// 2. Fetch PRM (both root and path-scoped).
+	for _, p := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		rec = httptest.NewRecorder()
+		mcpSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: expected 200, got %d: %s", p, rec.Code, rec.Body.String())
+		}
+		var prm oauthex.ProtectedResourceMetadata
+		if err := json.Unmarshal(rec.Body.Bytes(), &prm); err != nil {
+			t.Fatalf("unmarshal PRM: %v", err)
+		}
+		if prm.Resource != publicURL || len(prm.AuthorizationServers) != 1 || prm.AuthorizationServers[0] != "https://mcp.example.com" {
+			t.Fatalf("unexpected PRM: %+v", prm)
+		}
+	}
+
+	// 3. Fetch AS metadata.
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET AS metadata: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var asMeta oauthex.AuthServerMeta
+	if err := json.Unmarshal(rec.Body.Bytes(), &asMeta); err != nil {
+		t.Fatalf("unmarshal AS metadata: %v", err)
+	}
+	if asMeta.Issuer != "https://mcp.example.com" ||
+		asMeta.AuthorizationEndpoint != "https://hub.example.com/oauth/authorize" ||
+		asMeta.TokenEndpoint != "https://mcp.example.com/oauth/token" {
+		t.Fatalf("unexpected AS metadata: %+v", asMeta)
+	}
+
+	// 4. GET /oauth/authorize on Hub (unauthenticated -> redirects to /auth/login?returnTo=/oauth/consent/<id>).
+	verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	challenge := oauthPKCES256(verifier)
+	authzQ := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {clientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"resource":              {publicURL},
+		"scope":                 {"mcp:messaging"},
+		"state":                 {"e2e-state"},
+	}
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authzQ.Encode(), nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("GET /oauth/authorize: expected 302, got %d: %s", rec.Code, rec.Body.String())
+	}
+	loginLoc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || loginLoc.Path != "/auth/login" {
+		t.Fatalf("expected /auth/login redirect, got %q", rec.Header().Get("Location"))
+	}
+	returnTo := loginLoc.Query().Get("returnTo")
+	if !strings.HasPrefix(returnTo, "/oauth/consent/") {
+		t.Fatalf("expected returnTo=/oauth/consent/<id>, got %q", returnTo)
+	}
+	consentID := strings.TrimPrefix(returnTo, "/oauth/consent/")
+
+	// 5. GET & POST /api/v1/oauth/consent/{id} as authenticated human user.
+	getConsentReq := httptest.NewRequest(http.MethodGet, "/api/v1/oauth/consent/"+consentID, nil)
+	getConsentReq.Header.Set("Authorization", "Bearer "+userJWT)
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, getConsentReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET consent: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	approveBody := `{"decision":"approve","boundary_kind":"project","project_id":"` + projID + `"}`
+	postConsentReq := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+consentID, strings.NewReader(approveBody))
+	postConsentReq.Header.Set("Authorization", "Bearer "+userJWT)
+	postConsentReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, postConsentReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST consent: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var consentResp struct {
+		RedirectURL string `json:"redirect_url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &consentResp); err != nil {
+		t.Fatalf("unmarshal consent response: %v", err)
+	}
+	cbURL, err := url.Parse(consentResp.RedirectURL)
+	if err != nil {
+		t.Fatalf("parse redirect_url: %v", err)
+	}
+	authCode := cbURL.Query().Get("code")
+	if authCode == "" || cbURL.Query().Get("state") != "e2e-state" {
+		t.Fatalf("unexpected callback URL: %q", consentResp.RedirectURL)
+	}
+
+	// 6. POST /oauth/token on MCP listener (proxied to Hub).
+	tokForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {authCode},
+		"client_id":     {clientID},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+		"resource":      {publicURL},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, tokReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /oauth/token: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var tokResp struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+		ExpiresIn   int64  `json:"expires_in"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tokResp); err != nil {
+		t.Fatalf("unmarshal token response: %v", err)
+	}
+	if !strings.HasPrefix(tokResp.AccessToken, store.MCPOAuthAccessTokenPrefix) || tokResp.TokenType != "Bearer" || tokResp.ExpiresIn != 3600 {
+		t.Fatalf("unexpected token response: %+v", tokResp)
+	}
+
+	// 7. Call POST /mcp tool list_agents using the minted scion_oat_* access token!
+	rpcBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{"project":"` + projID + `"}}}`
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(rpcBody))
+	mcpReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpReq.Header.Set("Accept", "application/json, text/event-stream")
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, mcpReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /mcp list_agents: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	respBytes, _ := io.ReadAll(rec.Body)
+	if !strings.Contains(string(respBytes), "worker-1") {
+		t.Fatalf("expected worker-1 in list_agents tool output, got: %s", string(respBytes))
+	}
+
+	// 8. Negative: RFC 8707 resource mismatch at frontDoor (second MCP server with a different PublicURL).
+	otherBackend := mcpserver.NewBackend(mcpserver.BackendOptions{
+		Transport: &mcpserver.InProcessTransport{Handler: hubSrv.Handler()},
+		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, name string) (bool, error) {
+			return hubSrv.ExperimentEnabled(name), nil
+		},
+		DisableTransportAuth: true,
+	})
+	otherMCP, err := mcpserver.New(mcpserver.Options{
+		Path:      "/mcp",
+		PublicURL: "https://other-mcp.example.com/mcp",
+		Backend:   otherBackend,
+	})
+	if err != nil {
+		t.Fatalf("mcpserver.New other: %v", err)
+	}
+	mismatchReq := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(rpcBody))
+	mismatchReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
+	mismatchReq.Header.Set("Content-Type", "application/json")
+	mismatchReq.Header.Set("Accept", "application/json, text/event-stream")
+	rec = httptest.NewRecorder()
+	otherMCP.Handler().ServeHTTP(rec, mismatchReq)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on RFC 8707 resource mismatch, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Header().Get("WWW-Authenticate"), `error="invalid_token"`) {
+		t.Fatalf("expected invalid_token in WWW-Authenticate, got %q", rec.Header().Get("WWW-Authenticate"))
+	}
+
+	// 9. Negative: Auth code replay revokes the grant and invalidates the already-issued access token.
+	replayReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+	replayReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, replayReq)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_grant") {
+		t.Fatalf("expected 400 invalid_grant on code replay, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify Hub directly rejects the revoked access token (bypassing MCP principal cache).
+	meReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, meReq)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after replay-triggered grant revocation, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMCPOAuth_NegativeSecurityCases(t *testing.T) {
+	ctx := context.Background()
+	const publicURL = "https://mcp.example.com/mcp"
+	const clientID = "scion-mcp-neg"
+	const redirectURI = "http://127.0.0.1:41235/callback"
+
+	hubSrv, _, st, ops := newOAuthIntegrationStack(t, publicURL, []config.MCPOAuthStaticClientConfig{
+		{
+			ClientID:     clientID,
+			ClientName:   "Negative Test Client",
+			RedirectURIs: []string{"http://127.0.0.1/callback"},
+		},
+	})
+	setExperiments(t, st, ops, map[string]bool{
+		experiments.MCPServer: true,
+		experiments.MCPOAuth:  true,
+	})
+
+	// 1. Open-redirect refusal on invalid client_id and unregistered redirect_uri.
+	for _, rawURL := range []string{
+		"/oauth/authorize?client_id=bogus&redirect_uri=https://evil.example/cb",
+		"/oauth/authorize?client_id=" + clientID + "&redirect_uri=https://evil.example/cb",
+	} {
+		rec := httptest.NewRecorder()
+		hubSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, rawURL, nil))
+		if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" {
+			t.Fatalf("%s: expected 400 with no Location, got %d Location=%q", rawURL, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+
+	// 2. Missing/plain PKCE and wrong resource redirect with protocol errors (never issue consent).
+	verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	challenge := oauthPKCES256(verifier)
+	for _, tc := range []struct {
+		name      string
+		q         url.Values
+		wantError string
+	}{
+		{
+			name: "plain_pkce",
+			q: url.Values{
+				"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {redirectURI},
+				"code_challenge": {challenge}, "code_challenge_method": {"plain"}, "resource": {publicURL},
+			},
+			wantError: "error=invalid_request",
+		},
+		{
+			name: "missing_pkce",
+			q: url.Values{
+				"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {redirectURI},
+				"resource": {publicURL},
+			},
+			wantError: "error=invalid_request",
+		},
+		{
+			name: "wrong_resource",
+			q: url.Values{
+				"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {redirectURI},
+				"code_challenge": {challenge}, "code_challenge_method": {"S256"}, "resource": {"https://wrong.example.com/mcp"},
+			},
+			wantError: "error=invalid_target",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			hubSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+tc.q.Encode(), nil))
+			if rec.Code != http.StatusFound || !strings.Contains(rec.Header().Get("Location"), tc.wantError) {
+				t.Fatalf("expected 302 containing %q, got %d Location=%q", tc.wantError, rec.Code, rec.Header().Get("Location"))
+			}
+		})
+	}
+
+	// 3. Create a valid auth request, then verify non-human / reserved identity is rejected at consent.
+	validQ := url.Values{
+		"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {redirectURI},
+		"code_challenge": {challenge}, "code_challenge_method": {"S256"}, "resource": {publicURL},
+	}
+	rec := httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+validQ.Encode(), nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302, got %d", rec.Code)
+	}
+	loginLoc, _ := url.Parse(rec.Header().Get("Location"))
+	consentID := strings.TrimPrefix(loginLoc.Query().Get("returnTo"), "/oauth/consent/")
+
+	// Non-human user (federated kind) must be rejected with 403 at consent.
+	nonHumanID := uuid.NewString()
+	if err := st.CreateUser(ctx, &store.User{
+		ID:          nonHumanID,
+		Email:       "bot@example.com",
+		DisplayName: "Bot",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Kind:        store.UserKindFederated,
+	}); err != nil {
+		t.Fatalf("CreateUser non-human: %v", err)
+	}
+	botJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      nonHumanID,
+		Email:       "bot@example.com",
+		DisplayName: "Bot",
+		Role:        store.UserRoleMember,
+		ClientType:  hub.ClientTypeWeb,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken bot: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+consentID, strings.NewReader(`{"decision":"approve","boundary_kind":"hub"}`))
+	req.Header.Set("Authorization", "Bearer "+botJWT)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-human identity at consent, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

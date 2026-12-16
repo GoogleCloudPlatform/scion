@@ -528,6 +528,9 @@ type Store interface {
 	// User Access Token operations
 	UserAccessTokenStore
 
+	// MCP OAuth 2.1 Authorization Server operations
+	MCPOAuthStore
+
 	// SCIM 2.0 bearer token operations
 	SCIMTokenStore
 

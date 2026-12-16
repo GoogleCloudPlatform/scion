@@ -84,6 +84,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpauthattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthaccesstoken"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthcode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthrequest"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthgrant"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthrefreshtoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/membershiplosscheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
@@ -286,6 +292,12 @@ func checkColumn(t, c string) error {
 			lifecyclehookagentphase.Table:       lifecyclehookagentphase.ValidColumn,
 			limitdefinition.Table:               limitdefinition.ValidColumn,
 			mcpauthattempt.Table:                mcpauthattempt.ValidColumn,
+			mcpoauthaccesstoken.Table:           mcpoauthaccesstoken.ValidColumn,
+			mcpoauthauthcode.Table:              mcpoauthauthcode.ValidColumn,
+			mcpoauthauthrequest.Table:           mcpoauthauthrequest.ValidColumn,
+			mcpoauthclient.Table:                mcpoauthclient.ValidColumn,
+			mcpoauthgrant.Table:                 mcpoauthgrant.ValidColumn,
+			mcpoauthrefreshtoken.Table:          mcpoauthrefreshtoken.ValidColumn,
 			maintenanceoperation.Table:          maintenanceoperation.ValidColumn,
 			maintenanceoperationrun.Table:       maintenanceoperationrun.ValidColumn,
 			membershiplosscheck.Table:           membershiplosscheck.ValidColumn,

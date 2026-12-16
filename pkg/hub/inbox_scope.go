@@ -89,7 +89,7 @@ func inboxCredentialOf(ctx context.Context) (inboxCredential, *ScopedUserIdentit
 		if GetAgentIdentityFromContext(ctx) != nil {
 			return inboxCredentialAgent, nil
 		}
-	case credential.Kind == CredentialKindUAT:
+	case credential.Kind == CredentialKindUAT || credential.Kind == CredentialKindOAuth:
 		if isToken && token != nil {
 			return inboxCredentialToken, token
 		}

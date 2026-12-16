@@ -1096,7 +1096,7 @@ func (a *AuthzService) DecideRequest(ctx context.Context, request AuthzRequest) 
 	// can only narrow, never widen. It runs before the kernel and before
 	// relationship grants, so neither can reach a target outside the
 	// boundary or a project the holder cannot currently access.
-	if credential.Kind == principal2.CredentialKindUAT {
+	if isScopedUserCredentialKind(credential.Kind) {
 		if in, ok := BearerGateInputsFor(principal, credential); ok {
 			in.ceiling = ListRowReadCeiling(request, permissionID, &in.boundary, in.ceiling)
 			if denied := a.EvaluateBearerGate(ctx, principal, in, request.Resource, request.TargetEvidence, request.Action, permissionID, admissionMemo, bearer.traceOrNil()); denied != nil {
@@ -1329,7 +1329,7 @@ func (a *AuthzService) DecideRequest(ctx context.Context, request AuthzRequest) 
 	// applies this restriction, including one whose ceiling has no
 	// permission IDs at all: an empty or malformed ceiling denies every
 	// permission rather than lifting the restriction.
-	if credential.Kind == principal2.CredentialKindUAT {
+	if isScopedUserCredentialKind(credential.Kind) {
 		restrictions = append(restrictions, CeilingRestriction(ListRowReadCeiling(request, permissionID, credential.Boundary, credential.Ceiling)))
 	}
 
@@ -1552,7 +1552,7 @@ func (a *AuthzService) DecideRequest(ctx context.Context, request AuthzRequest) 
 		}
 	}
 
-	if decision.Allowed && credential.Kind == principal2.CredentialKindUAT &&
+	if decision.Allowed && isScopedUserCredentialKind(credential.Kind) &&
 		listRowReadWidened(request, permissionID, credential.Boundary, credential.Ceiling) {
 		if decision.Reason == "" {
 			decision.Reason = ListRowReadReasonMarker
@@ -2439,11 +2439,15 @@ func isRecognizedPrincipalKind(kind authzkernel.PrincipalKind) bool {
 // classifications credentialContextForIdentity can produce for a known
 // identity type. An empty kind (a nil identity, or an identity of an
 // unrecognized concrete type) is not recognized.
+func isScopedUserCredentialKind(kind principal2.CredentialKind) bool {
+	return kind == principal2.CredentialKindUAT || kind == principal2.CredentialKindOAuth
+}
+
 func isRecognizedCredentialKind(kind principal2.CredentialKind) bool {
 	switch kind {
-	case principal2.CredentialKindInteractive, principal2.CredentialKindUAT, principal2.CredentialKindAgentJWT,
-		principal2.CredentialKindFederation, principal2.CredentialKindBroker, principal2.CredentialKindDev,
-		principal2.CredentialKindHubDelivery, principal2.CredentialKindDelegatedAgent:
+	case principal2.CredentialKindInteractive, principal2.CredentialKindUAT, principal2.CredentialKindOAuth,
+		principal2.CredentialKindAgentJWT, principal2.CredentialKindFederation, principal2.CredentialKindBroker,
+		principal2.CredentialKindDev, principal2.CredentialKindHubDelivery, principal2.CredentialKindDelegatedAgent:
 		return true
 	default:
 		return false
@@ -2607,7 +2611,7 @@ func ClassifyCredential(identity principal2.Identity, cls hubdeps.IdentityClassi
 		// switch is reached, so v is guaranteed non-nil here and
 		// v.Boundary() cannot dereference a nil receiver.
 		boundary := v.Boundary()
-		cc := principal2.CredentialContext{Kind: principal2.CredentialKindUAT, ID: v.CredentialID(), ProjectID: boundary.ProjectID, Boundary: &boundary, Scopes: v.ScopedScopes(), Ceiling: v.Ceiling()}
+		cc := principal2.CredentialContext{Kind: v.CredentialKind(), ID: v.CredentialID(), ProjectID: boundary.ProjectID, Boundary: &boundary, Scopes: v.ScopedScopes(), Ceiling: v.Ceiling()}
 		// Carry the descriptive decoration, if ValidateToken attached one,
 		// through to the credential context. This is the single copy point;
 		// decoration is never otherwise derived here. Decoration() already

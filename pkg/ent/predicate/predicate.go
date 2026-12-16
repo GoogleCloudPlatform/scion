@@ -216,6 +216,24 @@ type LimitDefinition func(*sql.Selector)
 // MCPAuthAttempt is the predicate function for mcpauthattempt builders.
 type MCPAuthAttempt func(*sql.Selector)
 
+// MCPOAuthAccessToken is the predicate function for mcpoauthaccesstoken builders.
+type MCPOAuthAccessToken func(*sql.Selector)
+
+// MCPOAuthAuthCode is the predicate function for mcpoauthauthcode builders.
+type MCPOAuthAuthCode func(*sql.Selector)
+
+// MCPOAuthAuthRequest is the predicate function for mcpoauthauthrequest builders.
+type MCPOAuthAuthRequest func(*sql.Selector)
+
+// MCPOAuthClient is the predicate function for mcpoauthclient builders.
+type MCPOAuthClient func(*sql.Selector)
+
+// MCPOAuthGrant is the predicate function for mcpoauthgrant builders.
+type MCPOAuthGrant func(*sql.Selector)
+
+// MCPOAuthRefreshToken is the predicate function for mcpoauthrefreshtoken builders.
+type MCPOAuthRefreshToken func(*sql.Selector)
+
 // MaintenanceOperation is the predicate function for maintenanceoperation builders.
 type MaintenanceOperation func(*sql.Selector)
 

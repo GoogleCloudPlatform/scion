@@ -533,6 +533,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	// a human admin enables hub.mcp_server for live E2E.
 	experiments.MCPServer:                  testAdminPolicyDeny,
 	experiments.MCPClientAuth:              testAdminPolicyDeny,
+	experiments.MCPOAuth:                   testAdminPolicyDeny,
 	experiments.ConversationLifecycle:      testAdminPolicyDeny,
 	experiments.GitHubExtraRepos:           testAdminPolicyDeny,
 	experiments.SCMMultiProvider:           testAdminPolicyDeny,

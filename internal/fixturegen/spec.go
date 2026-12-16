@@ -686,6 +686,63 @@ func Spec() []TableFixture {
 				"scopes": `["agent:read","agent:list"]`, "created_at": baseTime,
 			},
 		}},
+		{Table: "mcp_oauth_clients", Rows: []row{
+			{
+				"id": "0b000000-0000-0000-0000-000000000001", "client_id": "scion_dcr_fixture",
+				"client_name": "Fixture MCP Client", "redirect_uris": `["http://127.0.0.1/callback"]`,
+				"registration_ip_hash": "iphash", "created_at": baseTime,
+				"expires_at": baseTime.Add(30 * 24 * time.Hour),
+			},
+		}},
+		{Table: "mcp_oauth_auth_requests", Rows: []row{
+			{
+				"id": "0b000000-0000-0000-0000-000000000002", "client_id": "scion-mcp-fixture",
+				"client_name": "Fixture MCP Client", "client_kind": "static",
+				"redirect_uri": "http://127.0.0.1:8080/callback", "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+				"resource": "https://mcp.example.com/mcp", "scopes": `["mcp:messaging"]`,
+				"state": "fixture-state", "expires_at": baseTime.Add(10 * time.Minute), "created_at": baseTime,
+			},
+		}},
+		{Table: "mcp_oauth_grants", Rows: []row{
+			{
+				"id": "0b000000-0000-0000-0000-000000000003", "user_id": userID,
+				"client_id": "scion-mcp-fixture", "client_name": "Fixture MCP Client",
+				"client_kind": "static", "resource": "https://mcp.example.com/mcp",
+				"boundary_kind": "project", "project_id": projectID,
+				"scopes": `["mcp:messaging"]`, "ceiling_version": 1,
+				"ceiling_permission_ids": `["project:read","agent:list"]`,
+				"revoked":                false, "created_at": baseTime, "updated_at": baseTime,
+			},
+		}},
+		{Table: "mcp_oauth_auth_codes", Rows: []row{
+			{
+				"id": "0b000000-0000-0000-0000-000000000004", "code_hash": "oauthcodehash",
+				"grant_id": "0b000000-0000-0000-0000-000000000003", "user_id": userID,
+				"client_id": "scion-mcp-fixture", "redirect_uri": "http://127.0.0.1:8080/callback",
+				"code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+				"resource":       "https://mcp.example.com/mcp", "scopes": `["mcp:messaging"]`,
+				"expires_at": baseTime.Add(time.Minute), "created_at": baseTime,
+			},
+		}},
+		{Table: "mcp_oauth_access_tokens", Rows: []row{
+			{
+				"id": "0b000000-0000-0000-0000-000000000005", "grant_id": "0b000000-0000-0000-0000-000000000003",
+				"user_id": userID, "client_id": "scion-mcp-fixture",
+				"key_hash": "oauthtokenhash", "prefix": "scion_oat_ab",
+				"resource": "https://mcp.example.com/mcp", "boundary_kind": "project",
+				"project_id": projectID, "scopes": `["mcp:messaging"]`,
+				"ceiling_version": 1, "ceiling_permission_ids": `["project:read","agent:list"]`,
+				"revoked": false, "expires_at": baseTime.Add(time.Hour), "created_at": baseTime,
+			},
+		}},
+		{Table: "mcp_oauth_refresh_tokens", Rows: []row{
+			{
+				"id": "0b000000-0000-0000-0000-000000000006", "grant_id": "0b000000-0000-0000-0000-000000000003",
+				"user_id": userID, "client_id": "scion-mcp-fixture",
+				"token_hash": "oauthrefreshhash", "resource": "https://mcp.example.com/mcp",
+				"revoked": false, "expires_at": baseTime.Add(30 * 24 * time.Hour), "created_at": baseTime,
+			},
+		}},
 		{Table: "scim_tokens", Rows: []row{
 			{
 				"id": "5c100000-0000-0000-0000-000000000001", "name": "fixture-idp-token",

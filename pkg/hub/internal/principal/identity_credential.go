@@ -51,6 +51,8 @@ const (
 	CredentialKindDelegatedAgent = credentialmeta.KindDelegatedAgent
 	// CredentialKindSCIM is a SCIM 2.0 provisioning bearer token (scion_scim_*).
 	CredentialKindSCIM = credentialmeta.KindSCIM
+	// CredentialKindOAuth is an audience-bound MCP OAuth 2.1 access token (scion_oat_*).
+	CredentialKindOAuth = credentialmeta.KindOAuth
 
 	// CredentialKindHubDelivery is the internal credential a hub-side
 	// material delivery caller presents (ptone/scion#2228 part 2). It is
@@ -172,6 +174,11 @@ type CredentialDecoration struct {
 	// Always rendered as untrusted, issuer-supplied text — never treated as
 	// a verified actor, ancestry, or authorization signal.
 	Labels map[string]string
+	// ClientID, GrantID, and Resource are optional server-derived attribution
+	// fields populated only for CredentialKindOAuth.
+	ClientID string
+	GrantID  string
+	Resource string
 }
 
 // IsZero reports whether d carries no credential attribution at all (for
@@ -200,6 +207,15 @@ func (d CredentialDecoration) LogValue() slog.Value {
 	}
 	if d.Purpose != "" {
 		attrs = append(attrs, slog.String("purpose", SanitizeForLog(d.Purpose, UatMaxPurposeBytes)))
+	}
+	if d.ClientID != "" {
+		attrs = append(attrs, slog.String("client_id", SanitizeForLog(d.ClientID, UatMaxNameBytes)))
+	}
+	if d.GrantID != "" {
+		attrs = append(attrs, slog.String("grant_id", SanitizeForLog(d.GrantID, UatMaxNameBytes)))
+	}
+	if d.Resource != "" {
+		attrs = append(attrs, slog.String("resource", SanitizeForLog(d.Resource, UatMaxNameBytes)))
 	}
 	if len(d.Labels) > 0 {
 		keys := make([]string, 0, len(d.Labels))

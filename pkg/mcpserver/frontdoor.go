@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
 
 const (
@@ -79,7 +80,7 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 
 		cred, errCode, errMsg := extractAndClassifyCredential(r)
 		if errCode != "" {
-			w.Header().Set("WWW-Authenticate", wwwAuthenticateHeader)
+			w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(r.Context(), Credential{}, "", ""))
 			writeJSONError(w, http.StatusUnauthorized, errCode, errMsg)
 			return
 		}
@@ -93,7 +94,7 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 
 		enabled, err := s.backend.ExperimentEnabled(ctx, cred, experiments.MCPServer)
 		if err != nil {
-			s.writeHubFrontDoorError(w, err, cred.Class(), "experiment_check_failed", "unable to check MCP experiment status")
+			s.writeHubFrontDoorError(ctx, w, cred, err, cred.Class(), "experiment_check_failed", "unable to check MCP experiment status")
 			return
 		}
 		if !enabled {
@@ -103,8 +104,18 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 
 		principal, err := s.resolvePrincipal(ctx, cred)
 		if err != nil {
-			s.writeHubFrontDoorError(w, err, cred.Class(), "backend_unavailable", "unable to verify credential with Hub")
+			s.writeHubFrontDoorError(ctx, w, cred, err, cred.Class(), "backend_unavailable", "unable to verify credential with Hub")
 			return
+		}
+
+		// RFC 8707 resource audience verification for OAuth 2.1 access tokens.
+		if principal.OAuthResource != "" || principal.CredentialKind == "oauth" || strings.HasPrefix(cred.Bearer, oauthAccessTokenPrefix) {
+			resourceURL, _, ok := canonicalResourceAndPRMURL(s.opts.PublicURL, s.opts.Path)
+			if !ok || principal.OAuthResource == "" || !oauthex.MatchesResource([]string{principal.OAuthResource}, resourceURL) {
+				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "invalid_token", ""))
+				writeJSONError(w, http.StatusUnauthorized, "invalid_token", "OAuth access token resource does not match this MCP server")
+				return
+			}
 		}
 
 		ctx = withRequestAuth(ctx, requestAuth{
@@ -123,7 +134,7 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 // as HTML rejections from IAP or Cloud Run invoker IAM rejecting the bridge's
 // own transport credential) are never blamed on the caller and instead return
 // 503 upstream_auth_failed without WWW-Authenticate.
-func (s *Server) writeHubFrontDoorError(w http.ResponseWriter, err error, credClass, fallbackCode, fallbackMsg string) {
+func (s *Server) writeHubFrontDoorError(ctx context.Context, w http.ResponseWriter, cred Credential, err error, credClass, fallbackCode, fallbackMsg string) {
 	var apiErr *apiclient.APIError
 	if errors.As(err, &apiErr) {
 		if apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden {
@@ -137,9 +148,12 @@ func (s *Server) writeHubFrontDoorError(w http.ResponseWriter, err error, credCl
 				return
 			}
 			if apiErr.StatusCode == http.StatusUnauthorized {
-				w.Header().Set("WWW-Authenticate", wwwAuthenticateHeader)
+				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "", ""))
 				writeJSONError(w, http.StatusUnauthorized, "unauthorized", apiErr.Message)
 				return
+			}
+			if strings.HasPrefix(cred.Bearer, oauthAccessTokenPrefix) {
+				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "insufficient_scope", oauthScopeMessaging))
 			}
 			writeJSONError(w, http.StatusForbidden, "forbidden", apiErr.Message)
 			return

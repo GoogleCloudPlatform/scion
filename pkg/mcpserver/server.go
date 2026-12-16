@@ -197,6 +197,12 @@ func New(opts Options) (*Server, error) {
 
 	mux := http.NewServeMux()
 	mux.Handle(opts.Path, s.frontDoor(s.dispatchMCP(streamable)))
+	mux.HandleFunc("/.well-known/oauth-protected-resource", s.handleOAuthProxy("/api/v1/mcp-oauth/protected-resource-metadata"))
+	if trimmedPath := strings.TrimRight(opts.Path, "/"); trimmedPath != "" && trimmedPath != "/" {
+		mux.HandleFunc("/.well-known/oauth-protected-resource"+trimmedPath, s.handleOAuthProxy("/api/v1/mcp-oauth/protected-resource-metadata"))
+	}
+	mux.HandleFunc("/.well-known/oauth-authorization-server", s.handleOAuthProxy("/api/v1/mcp-oauth/authorization-server-metadata"))
+	mux.HandleFunc("/oauth/token", s.handleOAuthProxy("/api/v1/mcp-oauth/token"))
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/readyz", s.handleReadyz)
 	s.handler = mux

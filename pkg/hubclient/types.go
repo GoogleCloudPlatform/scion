@@ -739,6 +739,7 @@ type User struct {
 	CredentialKind  string           `json:"credentialKind,omitempty"`
 	CredentialScope string           `json:"credentialScope,omitempty"`
 	HubPublicURL    string           `json:"hubPublicUrl,omitempty"`
+	OAuthResource   string           `json:"oauth_resource,omitempty"`
 	Preferences     *UserPreferences `json:"preferences,omitempty"`
 	Created         time.Time        `json:"created"`
 	LastLogin       time.Time        `json:"lastLogin,omitzero"`

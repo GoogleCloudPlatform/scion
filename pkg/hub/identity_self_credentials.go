@@ -49,7 +49,7 @@ func requestCredentialKind(ctx context.Context, identity Identity) CredentialKin
 // for it).
 var catalogCredentialRequestKinds = map[authzop.CredentialKind][]CredentialKind{
 	authzop.CredentialSessionJWT:    {CredentialKindInteractive, CredentialKindDev},
-	authzop.CredentialScopedUAT:     {CredentialKindUAT},
+	authzop.CredentialScopedUAT:     {CredentialKindUAT, CredentialKindOAuth},
 	authzop.CredentialAgentJWT:      {CredentialKindAgentJWT},
 	authzop.CredentialFederatedUser: {CredentialKindFederation},
 }
@@ -90,8 +90,9 @@ func selfReadCredential(ctx context.Context, identity Identity, op authzop.Opera
 	}
 	kind := requestCredentialKind(ctx, identity)
 	scoped, isToken := identity.(*ScopedUserIdentity)
-	if isToken || kind == CredentialKindUAT {
-		if !isToken || kind != CredentialKindUAT || !operationAdmitsRequestKind(op, kind) {
+	isScopedKind := kind == CredentialKindUAT || kind == CredentialKindOAuth
+	if isToken || isScopedKind {
+		if !isToken || !isScopedKind || !operationAdmitsRequestKind(op, kind) {
 			return nil, false
 		}
 		return scoped, true

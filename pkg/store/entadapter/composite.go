@@ -149,6 +149,7 @@ type CompositeStore struct {
 	*ProjectWorkspaceMigrationStore
 	*JiraServiceAccountStore
 	*SCIMTokenStore
+	*MCPOAuthStore
 	*JiraProjectLinkStore
 
 	client *ent.Client
@@ -344,6 +345,7 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.JiraServiceAccountStore.inTx = true
 	txStore.PricingConfigStore.inTx = true
 	txStore.SCIMTokenStore.inTx = true
+	txStore.MCPOAuthStore.inTx = true
 	txStore.JiraProjectLinkStore.inTx = true
 	return txStore
 }
@@ -419,6 +421,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		ProjectWorkspaceMigrationStore: NewProjectWorkspaceMigrationStore(client),
 		JiraServiceAccountStore:        NewJiraServiceAccountStore(client),
 		SCIMTokenStore:                 NewSCIMTokenStore(client),
+		MCPOAuthStore:                  NewMCPOAuthStore(client),
 		JiraProjectLinkStore:           NewJiraProjectLinkStore(client),
 		client:                         client,
 	}

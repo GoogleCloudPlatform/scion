@@ -75,6 +75,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpauthattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthaccesstoken"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthcode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthrequest"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthgrant"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthrefreshtoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/membershiplosscheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
@@ -580,6 +586,42 @@ var EntityTables = []EntityTable{
 		Table:   mcpauthattempt.Table,
 		PK:      mcpauthattempt.FieldID,
 		Columns: mcpauthattempt.Columns,
+	},
+	{
+		Client:  "MCPOAuthAccessToken",
+		Table:   mcpoauthaccesstoken.Table,
+		PK:      mcpoauthaccesstoken.FieldID,
+		Columns: mcpoauthaccesstoken.Columns,
+	},
+	{
+		Client:  "MCPOAuthAuthCode",
+		Table:   mcpoauthauthcode.Table,
+		PK:      mcpoauthauthcode.FieldID,
+		Columns: mcpoauthauthcode.Columns,
+	},
+	{
+		Client:  "MCPOAuthAuthRequest",
+		Table:   mcpoauthauthrequest.Table,
+		PK:      mcpoauthauthrequest.FieldID,
+		Columns: mcpoauthauthrequest.Columns,
+	},
+	{
+		Client:  "MCPOAuthClient",
+		Table:   mcpoauthclient.Table,
+		PK:      mcpoauthclient.FieldID,
+		Columns: mcpoauthclient.Columns,
+	},
+	{
+		Client:  "MCPOAuthGrant",
+		Table:   mcpoauthgrant.Table,
+		PK:      mcpoauthgrant.FieldID,
+		Columns: mcpoauthgrant.Columns,
+	},
+	{
+		Client:  "MCPOAuthRefreshToken",
+		Table:   mcpoauthrefreshtoken.Table,
+		PK:      mcpoauthrefreshtoken.FieldID,
+		Columns: mcpoauthrefreshtoken.Columns,
 	},
 	{
 		Client:  "MaintenanceOperation",

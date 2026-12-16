@@ -1935,17 +1935,36 @@ type StorageConfig struct {
 	ForcePathStyle bool   `json:"forcePathStyle,omitempty" yaml:"forcePathStyle,omitempty" koanf:"forcePathStyle"`
 }
 
+// MCPOAuthStaticClientConfig configures a preregistered public OAuth 2.1 client.
+type MCPOAuthStaticClientConfig struct {
+	ClientID      string   `json:"clientId,omitempty" yaml:"client_id,omitempty" koanf:"client_id"`
+	ClientName    string   `json:"clientName,omitempty" yaml:"client_name,omitempty" koanf:"client_name"`
+	RedirectURIs  []string `json:"redirectUris,omitempty" yaml:"redirect_uris,omitempty" koanf:"redirect_uris"`
+	AllowedScopes []string `json:"allowedScopes,omitempty" yaml:"allowed_scopes,omitempty" koanf:"allowed_scopes"`
+}
+
+// MCPOAuthConfig holds MCP OAuth 2.1 Authorization Server settings.
+type MCPOAuthConfig struct {
+	StaticClients []MCPOAuthStaticClientConfig `json:"staticClients,omitempty" yaml:"static_clients,omitempty" koanf:"static_clients"`
+}
+
+// IsZero reports whether MCPOAuthConfig has no fields set.
+func (c MCPOAuthConfig) IsZero() bool {
+	return len(c.StaticClients) == 0
+}
+
 // MCPServerConfig holds settings for the Scion MCP server listener (server.mcp).
 type MCPServerConfig struct {
-	Enabled                bool          `json:"enabled,omitempty" yaml:"enabled,omitempty" koanf:"enabled"`
-	Host                   string        `json:"host,omitempty" yaml:"host,omitempty" koanf:"host"`
-	Port                   int           `json:"port,omitempty" yaml:"port,omitempty" koanf:"port"`
-	Path                   string        `json:"path,omitempty" yaml:"path,omitempty" koanf:"path"`
-	PublicURL              string        `json:"publicUrl,omitempty" yaml:"publicUrl,omitempty" koanf:"publicUrl"`
-	HubEndpoint            string        `json:"hubEndpoint,omitempty" yaml:"hubEndpoint,omitempty" koanf:"hubEndpoint"`
-	AllowedOrigins         []string      `json:"allowedOrigins,omitempty" yaml:"allowedOrigins,omitempty" koanf:"allowedOrigins"`
-	MaxStreamsPerPrincipal int           `json:"maxStreamsPerPrincipal,omitempty" yaml:"maxStreamsPerPrincipal,omitempty" koanf:"maxStreamsPerPrincipal"`
-	StreamWait             time.Duration `json:"streamWait,omitempty" yaml:"streamWait,omitempty" koanf:"streamWait"`
+	Enabled                bool           `json:"enabled,omitempty" yaml:"enabled,omitempty" koanf:"enabled"`
+	Host                   string         `json:"host,omitempty" yaml:"host,omitempty" koanf:"host"`
+	Port                   int            `json:"port,omitempty" yaml:"port,omitempty" koanf:"port"`
+	Path                   string         `json:"path,omitempty" yaml:"path,omitempty" koanf:"path"`
+	PublicURL              string         `json:"publicUrl,omitempty" yaml:"publicUrl,omitempty" koanf:"publicUrl"`
+	HubEndpoint            string         `json:"hubEndpoint,omitempty" yaml:"hubEndpoint,omitempty" koanf:"hubEndpoint"`
+	AllowedOrigins         []string       `json:"allowedOrigins,omitempty" yaml:"allowedOrigins,omitempty" koanf:"allowedOrigins"`
+	MaxStreamsPerPrincipal int            `json:"maxStreamsPerPrincipal,omitempty" yaml:"maxStreamsPerPrincipal,omitempty" koanf:"maxStreamsPerPrincipal"`
+	StreamWait             time.Duration  `json:"streamWait,omitempty" yaml:"streamWait,omitempty" koanf:"streamWait"`
+	OAuth                  MCPOAuthConfig `json:"oauth,omitzero" yaml:"oauth,omitempty" koanf:"oauth"`
 }
 
 // IsZero reports whether MCPServerConfig has no non-default fields set.
@@ -1958,7 +1977,8 @@ func (c MCPServerConfig) IsZero() bool {
 		c.HubEndpoint == "" &&
 		len(c.AllowedOrigins) == 0 &&
 		c.MaxStreamsPerPrincipal == 0 &&
-		c.StreamWait == 0
+		c.StreamWait == 0 &&
+		c.OAuth.IsZero()
 }
 
 // MaxMCPStreamWait is the maximum allowed server.mcp.stream_wait duration,

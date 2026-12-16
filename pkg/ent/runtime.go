@@ -77,6 +77,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpauthattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthaccesstoken"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthcode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthrequest"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthgrant"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthrefreshtoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/membershiplosscheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
@@ -2759,6 +2765,228 @@ func init() {
 	mcpauthattemptDescID := mcpauthattemptFields[0].Descriptor()
 	// mcpauthattempt.DefaultID holds the default value on creation for the id field.
 	mcpauthattempt.DefaultID = mcpauthattemptDescID.Default.(func() uuid.UUID)
+	mcpoauthaccesstokenFields := schema.MCPOAuthAccessToken{}.Fields()
+	_ = mcpoauthaccesstokenFields
+	// mcpoauthaccesstokenDescClientID is the schema descriptor for client_id field.
+	mcpoauthaccesstokenDescClientID := mcpoauthaccesstokenFields[3].Descriptor()
+	// mcpoauthaccesstoken.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
+	mcpoauthaccesstoken.ClientIDValidator = mcpoauthaccesstokenDescClientID.Validators[0].(func(string) error)
+	// mcpoauthaccesstokenDescKeyHash is the schema descriptor for key_hash field.
+	mcpoauthaccesstokenDescKeyHash := mcpoauthaccesstokenFields[4].Descriptor()
+	// mcpoauthaccesstoken.KeyHashValidator is a validator for the "key_hash" field. It is called by the builders before save.
+	mcpoauthaccesstoken.KeyHashValidator = mcpoauthaccesstokenDescKeyHash.Validators[0].(func(string) error)
+	// mcpoauthaccesstokenDescPrefix is the schema descriptor for prefix field.
+	mcpoauthaccesstokenDescPrefix := mcpoauthaccesstokenFields[5].Descriptor()
+	// mcpoauthaccesstoken.PrefixValidator is a validator for the "prefix" field. It is called by the builders before save.
+	mcpoauthaccesstoken.PrefixValidator = mcpoauthaccesstokenDescPrefix.Validators[0].(func(string) error)
+	// mcpoauthaccesstokenDescResource is the schema descriptor for resource field.
+	mcpoauthaccesstokenDescResource := mcpoauthaccesstokenFields[6].Descriptor()
+	// mcpoauthaccesstoken.ResourceValidator is a validator for the "resource" field. It is called by the builders before save.
+	mcpoauthaccesstoken.ResourceValidator = mcpoauthaccesstokenDescResource.Validators[0].(func(string) error)
+	// mcpoauthaccesstokenDescBoundaryKind is the schema descriptor for boundary_kind field.
+	mcpoauthaccesstokenDescBoundaryKind := mcpoauthaccesstokenFields[7].Descriptor()
+	// mcpoauthaccesstoken.DefaultBoundaryKind holds the default value on creation for the boundary_kind field.
+	mcpoauthaccesstoken.DefaultBoundaryKind = mcpoauthaccesstokenDescBoundaryKind.Default.(string)
+	// mcpoauthaccesstoken.BoundaryKindValidator is a validator for the "boundary_kind" field. It is called by the builders before save.
+	mcpoauthaccesstoken.BoundaryKindValidator = mcpoauthaccesstokenDescBoundaryKind.Validators[0].(func(string) error)
+	// mcpoauthaccesstokenDescScopes is the schema descriptor for scopes field.
+	mcpoauthaccesstokenDescScopes := mcpoauthaccesstokenFields[9].Descriptor()
+	// mcpoauthaccesstoken.ScopesValidator is a validator for the "scopes" field. It is called by the builders before save.
+	mcpoauthaccesstoken.ScopesValidator = mcpoauthaccesstokenDescScopes.Validators[0].(func(string) error)
+	// mcpoauthaccesstokenDescCeilingVersion is the schema descriptor for ceiling_version field.
+	mcpoauthaccesstokenDescCeilingVersion := mcpoauthaccesstokenFields[10].Descriptor()
+	// mcpoauthaccesstoken.DefaultCeilingVersion holds the default value on creation for the ceiling_version field.
+	mcpoauthaccesstoken.DefaultCeilingVersion = mcpoauthaccesstokenDescCeilingVersion.Default.(int32)
+	// mcpoauthaccesstokenDescRevoked is the schema descriptor for revoked field.
+	mcpoauthaccesstokenDescRevoked := mcpoauthaccesstokenFields[12].Descriptor()
+	// mcpoauthaccesstoken.DefaultRevoked holds the default value on creation for the revoked field.
+	mcpoauthaccesstoken.DefaultRevoked = mcpoauthaccesstokenDescRevoked.Default.(bool)
+	// mcpoauthaccesstokenDescCreatedAt is the schema descriptor for created_at field.
+	mcpoauthaccesstokenDescCreatedAt := mcpoauthaccesstokenFields[15].Descriptor()
+	// mcpoauthaccesstoken.DefaultCreatedAt holds the default value on creation for the created_at field.
+	mcpoauthaccesstoken.DefaultCreatedAt = mcpoauthaccesstokenDescCreatedAt.Default.(func() time.Time)
+	// mcpoauthaccesstokenDescID is the schema descriptor for id field.
+	mcpoauthaccesstokenDescID := mcpoauthaccesstokenFields[0].Descriptor()
+	// mcpoauthaccesstoken.DefaultID holds the default value on creation for the id field.
+	mcpoauthaccesstoken.DefaultID = mcpoauthaccesstokenDescID.Default.(func() uuid.UUID)
+	mcpoauthauthcodeFields := schema.MCPOAuthAuthCode{}.Fields()
+	_ = mcpoauthauthcodeFields
+	// mcpoauthauthcodeDescCodeHash is the schema descriptor for code_hash field.
+	mcpoauthauthcodeDescCodeHash := mcpoauthauthcodeFields[1].Descriptor()
+	// mcpoauthauthcode.CodeHashValidator is a validator for the "code_hash" field. It is called by the builders before save.
+	mcpoauthauthcode.CodeHashValidator = mcpoauthauthcodeDescCodeHash.Validators[0].(func(string) error)
+	// mcpoauthauthcodeDescClientID is the schema descriptor for client_id field.
+	mcpoauthauthcodeDescClientID := mcpoauthauthcodeFields[4].Descriptor()
+	// mcpoauthauthcode.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
+	mcpoauthauthcode.ClientIDValidator = mcpoauthauthcodeDescClientID.Validators[0].(func(string) error)
+	// mcpoauthauthcodeDescRedirectURI is the schema descriptor for redirect_uri field.
+	mcpoauthauthcodeDescRedirectURI := mcpoauthauthcodeFields[5].Descriptor()
+	// mcpoauthauthcode.RedirectURIValidator is a validator for the "redirect_uri" field. It is called by the builders before save.
+	mcpoauthauthcode.RedirectURIValidator = mcpoauthauthcodeDescRedirectURI.Validators[0].(func(string) error)
+	// mcpoauthauthcodeDescCodeChallenge is the schema descriptor for code_challenge field.
+	mcpoauthauthcodeDescCodeChallenge := mcpoauthauthcodeFields[6].Descriptor()
+	// mcpoauthauthcode.CodeChallengeValidator is a validator for the "code_challenge" field. It is called by the builders before save.
+	mcpoauthauthcode.CodeChallengeValidator = mcpoauthauthcodeDescCodeChallenge.Validators[0].(func(string) error)
+	// mcpoauthauthcodeDescResource is the schema descriptor for resource field.
+	mcpoauthauthcodeDescResource := mcpoauthauthcodeFields[7].Descriptor()
+	// mcpoauthauthcode.ResourceValidator is a validator for the "resource" field. It is called by the builders before save.
+	mcpoauthauthcode.ResourceValidator = mcpoauthauthcodeDescResource.Validators[0].(func(string) error)
+	// mcpoauthauthcodeDescScopes is the schema descriptor for scopes field.
+	mcpoauthauthcodeDescScopes := mcpoauthauthcodeFields[8].Descriptor()
+	// mcpoauthauthcode.ScopesValidator is a validator for the "scopes" field. It is called by the builders before save.
+	mcpoauthauthcode.ScopesValidator = mcpoauthauthcodeDescScopes.Validators[0].(func(string) error)
+	// mcpoauthauthcodeDescCreatedAt is the schema descriptor for created_at field.
+	mcpoauthauthcodeDescCreatedAt := mcpoauthauthcodeFields[11].Descriptor()
+	// mcpoauthauthcode.DefaultCreatedAt holds the default value on creation for the created_at field.
+	mcpoauthauthcode.DefaultCreatedAt = mcpoauthauthcodeDescCreatedAt.Default.(func() time.Time)
+	// mcpoauthauthcodeDescID is the schema descriptor for id field.
+	mcpoauthauthcodeDescID := mcpoauthauthcodeFields[0].Descriptor()
+	// mcpoauthauthcode.DefaultID holds the default value on creation for the id field.
+	mcpoauthauthcode.DefaultID = mcpoauthauthcodeDescID.Default.(func() uuid.UUID)
+	mcpoauthauthrequestFields := schema.MCPOAuthAuthRequest{}.Fields()
+	_ = mcpoauthauthrequestFields
+	// mcpoauthauthrequestDescClientID is the schema descriptor for client_id field.
+	mcpoauthauthrequestDescClientID := mcpoauthauthrequestFields[1].Descriptor()
+	// mcpoauthauthrequest.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
+	mcpoauthauthrequest.ClientIDValidator = mcpoauthauthrequestDescClientID.Validators[0].(func(string) error)
+	// mcpoauthauthrequestDescClientName is the schema descriptor for client_name field.
+	mcpoauthauthrequestDescClientName := mcpoauthauthrequestFields[2].Descriptor()
+	// mcpoauthauthrequest.DefaultClientName holds the default value on creation for the client_name field.
+	mcpoauthauthrequest.DefaultClientName = mcpoauthauthrequestDescClientName.Default.(string)
+	// mcpoauthauthrequestDescClientKind is the schema descriptor for client_kind field.
+	mcpoauthauthrequestDescClientKind := mcpoauthauthrequestFields[3].Descriptor()
+	// mcpoauthauthrequest.ClientKindValidator is a validator for the "client_kind" field. It is called by the builders before save.
+	mcpoauthauthrequest.ClientKindValidator = mcpoauthauthrequestDescClientKind.Validators[0].(func(string) error)
+	// mcpoauthauthrequestDescRedirectURI is the schema descriptor for redirect_uri field.
+	mcpoauthauthrequestDescRedirectURI := mcpoauthauthrequestFields[4].Descriptor()
+	// mcpoauthauthrequest.RedirectURIValidator is a validator for the "redirect_uri" field. It is called by the builders before save.
+	mcpoauthauthrequest.RedirectURIValidator = mcpoauthauthrequestDescRedirectURI.Validators[0].(func(string) error)
+	// mcpoauthauthrequestDescCodeChallenge is the schema descriptor for code_challenge field.
+	mcpoauthauthrequestDescCodeChallenge := mcpoauthauthrequestFields[5].Descriptor()
+	// mcpoauthauthrequest.CodeChallengeValidator is a validator for the "code_challenge" field. It is called by the builders before save.
+	mcpoauthauthrequest.CodeChallengeValidator = mcpoauthauthrequestDescCodeChallenge.Validators[0].(func(string) error)
+	// mcpoauthauthrequestDescResource is the schema descriptor for resource field.
+	mcpoauthauthrequestDescResource := mcpoauthauthrequestFields[6].Descriptor()
+	// mcpoauthauthrequest.ResourceValidator is a validator for the "resource" field. It is called by the builders before save.
+	mcpoauthauthrequest.ResourceValidator = mcpoauthauthrequestDescResource.Validators[0].(func(string) error)
+	// mcpoauthauthrequestDescScopes is the schema descriptor for scopes field.
+	mcpoauthauthrequestDescScopes := mcpoauthauthrequestFields[7].Descriptor()
+	// mcpoauthauthrequest.ScopesValidator is a validator for the "scopes" field. It is called by the builders before save.
+	mcpoauthauthrequest.ScopesValidator = mcpoauthauthrequestDescScopes.Validators[0].(func(string) error)
+	// mcpoauthauthrequestDescState is the schema descriptor for state field.
+	mcpoauthauthrequestDescState := mcpoauthauthrequestFields[8].Descriptor()
+	// mcpoauthauthrequest.DefaultState holds the default value on creation for the state field.
+	mcpoauthauthrequest.DefaultState = mcpoauthauthrequestDescState.Default.(string)
+	// mcpoauthauthrequestDescCreatedAt is the schema descriptor for created_at field.
+	mcpoauthauthrequestDescCreatedAt := mcpoauthauthrequestFields[11].Descriptor()
+	// mcpoauthauthrequest.DefaultCreatedAt holds the default value on creation for the created_at field.
+	mcpoauthauthrequest.DefaultCreatedAt = mcpoauthauthrequestDescCreatedAt.Default.(func() time.Time)
+	// mcpoauthauthrequestDescID is the schema descriptor for id field.
+	mcpoauthauthrequestDescID := mcpoauthauthrequestFields[0].Descriptor()
+	// mcpoauthauthrequest.DefaultID holds the default value on creation for the id field.
+	mcpoauthauthrequest.DefaultID = mcpoauthauthrequestDescID.Default.(func() uuid.UUID)
+	mcpoauthclientFields := schema.MCPOAuthClient{}.Fields()
+	_ = mcpoauthclientFields
+	// mcpoauthclientDescClientID is the schema descriptor for client_id field.
+	mcpoauthclientDescClientID := mcpoauthclientFields[1].Descriptor()
+	// mcpoauthclient.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
+	mcpoauthclient.ClientIDValidator = mcpoauthclientDescClientID.Validators[0].(func(string) error)
+	// mcpoauthclientDescClientName is the schema descriptor for client_name field.
+	mcpoauthclientDescClientName := mcpoauthclientFields[2].Descriptor()
+	// mcpoauthclient.DefaultClientName holds the default value on creation for the client_name field.
+	mcpoauthclient.DefaultClientName = mcpoauthclientDescClientName.Default.(string)
+	// mcpoauthclientDescRedirectUris is the schema descriptor for redirect_uris field.
+	mcpoauthclientDescRedirectUris := mcpoauthclientFields[3].Descriptor()
+	// mcpoauthclient.RedirectUrisValidator is a validator for the "redirect_uris" field. It is called by the builders before save.
+	mcpoauthclient.RedirectUrisValidator = mcpoauthclientDescRedirectUris.Validators[0].(func(string) error)
+	// mcpoauthclientDescRegistrationIPHash is the schema descriptor for registration_ip_hash field.
+	mcpoauthclientDescRegistrationIPHash := mcpoauthclientFields[4].Descriptor()
+	// mcpoauthclient.DefaultRegistrationIPHash holds the default value on creation for the registration_ip_hash field.
+	mcpoauthclient.DefaultRegistrationIPHash = mcpoauthclientDescRegistrationIPHash.Default.(string)
+	// mcpoauthclientDescCreatedAt is the schema descriptor for created_at field.
+	mcpoauthclientDescCreatedAt := mcpoauthclientFields[6].Descriptor()
+	// mcpoauthclient.DefaultCreatedAt holds the default value on creation for the created_at field.
+	mcpoauthclient.DefaultCreatedAt = mcpoauthclientDescCreatedAt.Default.(func() time.Time)
+	// mcpoauthclientDescID is the schema descriptor for id field.
+	mcpoauthclientDescID := mcpoauthclientFields[0].Descriptor()
+	// mcpoauthclient.DefaultID holds the default value on creation for the id field.
+	mcpoauthclient.DefaultID = mcpoauthclientDescID.Default.(func() uuid.UUID)
+	mcpoauthgrantFields := schema.MCPOAuthGrant{}.Fields()
+	_ = mcpoauthgrantFields
+	// mcpoauthgrantDescClientID is the schema descriptor for client_id field.
+	mcpoauthgrantDescClientID := mcpoauthgrantFields[2].Descriptor()
+	// mcpoauthgrant.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
+	mcpoauthgrant.ClientIDValidator = mcpoauthgrantDescClientID.Validators[0].(func(string) error)
+	// mcpoauthgrantDescClientName is the schema descriptor for client_name field.
+	mcpoauthgrantDescClientName := mcpoauthgrantFields[3].Descriptor()
+	// mcpoauthgrant.DefaultClientName holds the default value on creation for the client_name field.
+	mcpoauthgrant.DefaultClientName = mcpoauthgrantDescClientName.Default.(string)
+	// mcpoauthgrantDescClientKind is the schema descriptor for client_kind field.
+	mcpoauthgrantDescClientKind := mcpoauthgrantFields[4].Descriptor()
+	// mcpoauthgrant.ClientKindValidator is a validator for the "client_kind" field. It is called by the builders before save.
+	mcpoauthgrant.ClientKindValidator = mcpoauthgrantDescClientKind.Validators[0].(func(string) error)
+	// mcpoauthgrantDescResource is the schema descriptor for resource field.
+	mcpoauthgrantDescResource := mcpoauthgrantFields[5].Descriptor()
+	// mcpoauthgrant.ResourceValidator is a validator for the "resource" field. It is called by the builders before save.
+	mcpoauthgrant.ResourceValidator = mcpoauthgrantDescResource.Validators[0].(func(string) error)
+	// mcpoauthgrantDescBoundaryKind is the schema descriptor for boundary_kind field.
+	mcpoauthgrantDescBoundaryKind := mcpoauthgrantFields[6].Descriptor()
+	// mcpoauthgrant.DefaultBoundaryKind holds the default value on creation for the boundary_kind field.
+	mcpoauthgrant.DefaultBoundaryKind = mcpoauthgrantDescBoundaryKind.Default.(string)
+	// mcpoauthgrant.BoundaryKindValidator is a validator for the "boundary_kind" field. It is called by the builders before save.
+	mcpoauthgrant.BoundaryKindValidator = mcpoauthgrantDescBoundaryKind.Validators[0].(func(string) error)
+	// mcpoauthgrantDescScopes is the schema descriptor for scopes field.
+	mcpoauthgrantDescScopes := mcpoauthgrantFields[8].Descriptor()
+	// mcpoauthgrant.ScopesValidator is a validator for the "scopes" field. It is called by the builders before save.
+	mcpoauthgrant.ScopesValidator = mcpoauthgrantDescScopes.Validators[0].(func(string) error)
+	// mcpoauthgrantDescCeilingVersion is the schema descriptor for ceiling_version field.
+	mcpoauthgrantDescCeilingVersion := mcpoauthgrantFields[9].Descriptor()
+	// mcpoauthgrant.DefaultCeilingVersion holds the default value on creation for the ceiling_version field.
+	mcpoauthgrant.DefaultCeilingVersion = mcpoauthgrantDescCeilingVersion.Default.(int32)
+	// mcpoauthgrantDescRevoked is the schema descriptor for revoked field.
+	mcpoauthgrantDescRevoked := mcpoauthgrantFields[11].Descriptor()
+	// mcpoauthgrant.DefaultRevoked holds the default value on creation for the revoked field.
+	mcpoauthgrant.DefaultRevoked = mcpoauthgrantDescRevoked.Default.(bool)
+	// mcpoauthgrantDescCreatedAt is the schema descriptor for created_at field.
+	mcpoauthgrantDescCreatedAt := mcpoauthgrantFields[14].Descriptor()
+	// mcpoauthgrant.DefaultCreatedAt holds the default value on creation for the created_at field.
+	mcpoauthgrant.DefaultCreatedAt = mcpoauthgrantDescCreatedAt.Default.(func() time.Time)
+	// mcpoauthgrantDescUpdatedAt is the schema descriptor for updated_at field.
+	mcpoauthgrantDescUpdatedAt := mcpoauthgrantFields[15].Descriptor()
+	// mcpoauthgrant.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	mcpoauthgrant.DefaultUpdatedAt = mcpoauthgrantDescUpdatedAt.Default.(func() time.Time)
+	// mcpoauthgrant.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	mcpoauthgrant.UpdateDefaultUpdatedAt = mcpoauthgrantDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// mcpoauthgrantDescID is the schema descriptor for id field.
+	mcpoauthgrantDescID := mcpoauthgrantFields[0].Descriptor()
+	// mcpoauthgrant.DefaultID holds the default value on creation for the id field.
+	mcpoauthgrant.DefaultID = mcpoauthgrantDescID.Default.(func() uuid.UUID)
+	mcpoauthrefreshtokenFields := schema.MCPOAuthRefreshToken{}.Fields()
+	_ = mcpoauthrefreshtokenFields
+	// mcpoauthrefreshtokenDescClientID is the schema descriptor for client_id field.
+	mcpoauthrefreshtokenDescClientID := mcpoauthrefreshtokenFields[4].Descriptor()
+	// mcpoauthrefreshtoken.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
+	mcpoauthrefreshtoken.ClientIDValidator = mcpoauthrefreshtokenDescClientID.Validators[0].(func(string) error)
+	// mcpoauthrefreshtokenDescTokenHash is the schema descriptor for token_hash field.
+	mcpoauthrefreshtokenDescTokenHash := mcpoauthrefreshtokenFields[5].Descriptor()
+	// mcpoauthrefreshtoken.TokenHashValidator is a validator for the "token_hash" field. It is called by the builders before save.
+	mcpoauthrefreshtoken.TokenHashValidator = mcpoauthrefreshtokenDescTokenHash.Validators[0].(func(string) error)
+	// mcpoauthrefreshtokenDescResource is the schema descriptor for resource field.
+	mcpoauthrefreshtokenDescResource := mcpoauthrefreshtokenFields[6].Descriptor()
+	// mcpoauthrefreshtoken.ResourceValidator is a validator for the "resource" field. It is called by the builders before save.
+	mcpoauthrefreshtoken.ResourceValidator = mcpoauthrefreshtokenDescResource.Validators[0].(func(string) error)
+	// mcpoauthrefreshtokenDescRevoked is the schema descriptor for revoked field.
+	mcpoauthrefreshtokenDescRevoked := mcpoauthrefreshtokenFields[8].Descriptor()
+	// mcpoauthrefreshtoken.DefaultRevoked holds the default value on creation for the revoked field.
+	mcpoauthrefreshtoken.DefaultRevoked = mcpoauthrefreshtokenDescRevoked.Default.(bool)
+	// mcpoauthrefreshtokenDescCreatedAt is the schema descriptor for created_at field.
+	mcpoauthrefreshtokenDescCreatedAt := mcpoauthrefreshtokenFields[10].Descriptor()
+	// mcpoauthrefreshtoken.DefaultCreatedAt holds the default value on creation for the created_at field.
+	mcpoauthrefreshtoken.DefaultCreatedAt = mcpoauthrefreshtokenDescCreatedAt.Default.(func() time.Time)
+	// mcpoauthrefreshtokenDescID is the schema descriptor for id field.
+	mcpoauthrefreshtokenDescID := mcpoauthrefreshtokenFields[0].Descriptor()
+	// mcpoauthrefreshtoken.DefaultID holds the default value on creation for the id field.
+	mcpoauthrefreshtoken.DefaultID = mcpoauthrefreshtokenDescID.Default.(func() uuid.UUID)
 	maintenanceoperationFields := schema.MaintenanceOperation{}.Fields()
 	_ = maintenanceoperationFields
 	// maintenanceoperationDescKey is the schema descriptor for key field.

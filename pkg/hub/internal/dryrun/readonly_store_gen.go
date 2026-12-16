@@ -115,6 +115,10 @@ func (r *ReadOnlyStore) ApproveCommandRequest(_ context.Context, _ *store.Approv
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) ApproveMCPOAuthConsent(_ context.Context, _ string, _ time.Time, _ *store.MCPOAuthGrant, _ *store.MCPOAuthAuthCode) (bool, error) {
+	return false, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) AttributeUserSecretToOwner(_ context.Context, _ string, _ string) (bool, error) {
 	return false, ErrReadOnly
 }
@@ -360,6 +364,14 @@ func (r *ReadOnlyStore) CompleteUserDeletion(_ context.Context, _ string, _ time
 
 func (r *ReadOnlyStore) ConsumeJoinToken(_ context.Context, _ string, _ string, _ time.Time) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) ConsumeMCPOAuthAuthCodeAndMintAccessToken(_ context.Context, _ string, _ time.Time, _ *store.MCPOAuthAccessToken) (bool, error) {
+	return false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) ConsumeMCPOAuthAuthRequest(_ context.Context, _ string, _ time.Time) (bool, error) {
+	return false, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ConsumeTestIdentityLoginCode(_ context.Context, _ string, _ time.Time) (*store.TestIdentityLoginCode, error) {
@@ -778,6 +790,10 @@ func (r *ReadOnlyStore) CreateLimitDefinition(_ context.Context, _ *store.LimitD
 
 func (r *ReadOnlyStore) CreateMCPAuthAttempt(_ context.Context, _ *store.MCPAuthAttempt) (*store.MCPAuthAttempt, bool, error) {
 	return nil, false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) CreateMCPOAuthAuthRequest(_ context.Context, _ *store.MCPOAuthAuthRequest) error {
+	return ErrReadOnly
 }
 
 func (r *ReadOnlyStore) CreateMaintenanceRun(_ context.Context, _ *store.MaintenanceOperationRun) error {
@@ -2242,6 +2258,22 @@ func (r *ReadOnlyStore) GetMCPAuthAttempt(_ context.Context, _ string) (*store.M
 }
 
 func (r *ReadOnlyStore) GetMCPAuthAttemptByRequestID(_ context.Context, _ string, _ string) (*store.MCPAuthAttempt, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetMCPOAuthAccessTokenByHash(_ context.Context, _ string) (*store.MCPOAuthAccessToken, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetMCPOAuthAuthCodeByHash(_ context.Context, _ string) (*store.MCPOAuthAuthCode, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetMCPOAuthAuthRequest(_ context.Context, _ string) (*store.MCPOAuthAuthRequest, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetMCPOAuthGrant(_ context.Context, _ string) (*store.MCPOAuthGrant, error) {
 	return nil, ErrReadOnly
 }
 
@@ -4966,6 +4998,10 @@ func (r *ReadOnlyStore) RevokeInviteCode(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) RevokeMCPOAuthGrantFamily(_ context.Context, _ string, _ time.Time) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) RevokeSCIMToken(_ context.Context, _ string, _ string, _ time.Time) (bool, error) {
 	return false, ErrReadOnly
 }
@@ -5258,6 +5294,10 @@ func (r *ReadOnlyStore) SweepUsageScopeCountersDailyBatch(_ context.Context, _ t
 
 func (r *ReadOnlyStore) TouchHubInstance(_ context.Context, _ string, _ *api.HubInstanceDBStats) (bool, error) {
 	return false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) TouchMCPOAuthAccessTokenLastUsed(_ context.Context, _ string, _ time.Time) error {
+	return ErrReadOnly
 }
 
 func (r *ReadOnlyStore) TouchSCIMTokenLastUsed(_ context.Context, _ string, _ time.Time) error {

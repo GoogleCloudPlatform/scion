@@ -57,9 +57,11 @@ const (
 	// KindSCIM is a Hub-scoped SCIM 2.0 provisioning bearer token
 	// (GoogleCloudPlatform/scion#6159).
 	KindSCIM Kind = "scim"
+	// KindOAuth is an audience-bound MCP OAuth 2.1 access token (scion_oat_*).
+	KindOAuth Kind = "oauth"
 )
 
-var kinds = []Kind{KindInteractive, KindUAT, KindAgentJWT, KindFederation, KindBroker, KindDev, KindDelegatedAgent, KindWorkloadDelegation, KindSCIM}
+var kinds = []Kind{KindInteractive, KindUAT, KindAgentJWT, KindFederation, KindBroker, KindDev, KindDelegatedAgent, KindWorkloadDelegation, KindSCIM, KindOAuth}
 
 // Kinds returns every canonical credential kind.
 func Kinds() []Kind {
