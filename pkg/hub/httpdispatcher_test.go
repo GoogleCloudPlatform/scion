@@ -6186,3 +6186,121 @@ func TestHTTPAgentDispatcher_BuildStartEnv_StartAndRestartProduceIdenticalEnv(t 
 	// because both now go through the single shared buildStartEnv.
 	assert.Equal(t, startEnv, restartEnv, "DispatchAgentStart and DispatchAgentRestart must resolve identical env for the same agent")
 }
+
+func TestHTTPAgentDispatcher_DispatchAgentStart_EffectiveConfigModelFallback(t *testing.T) {
+	ctx := context.Background()
+	memStore := createTestStore(t)
+
+	project := &store.Project{
+		ID:   tid("project-effmodel"),
+		Name: "effmodel-test",
+		Slug: "effmodel-test",
+	}
+	if err := memStore.CreateProject(ctx, project); err != nil {
+		t.Fatalf("failed to create project: %v", err)
+	}
+
+	broker := &store.RuntimeBroker{
+		ID:       tid("broker-effmodel"),
+		Name:     "test-broker",
+		Slug:     "test-broker",
+		Endpoint: "http://localhost:9800",
+		Status:   store.BrokerStatusOnline,
+	}
+	if err := memStore.CreateRuntimeBroker(ctx, broker); err != nil {
+		t.Fatalf("failed to create runtime broker: %v", err)
+	}
+
+	tests := []struct {
+		name            string
+		applied         *store.AgentAppliedConfig
+		effective       *store.AgentEffectiveConfig
+		wantModel       string
+		wantModelExists bool
+	}{
+		{
+			name: "falls back to EffectiveConfig.Model when AppliedConfig.Model is empty",
+			applied: &store.AgentAppliedConfig{
+				HarnessConfig: "antigravity",
+			},
+			effective: &store.AgentEffectiveConfig{
+				Model: "gemini-4-neon",
+			},
+			wantModel:       "gemini-4-neon",
+			wantModelExists: true,
+		},
+		{
+			name: "prefers AppliedConfig.Model when both AppliedConfig and EffectiveConfig set model",
+			applied: &store.AgentAppliedConfig{
+				HarnessConfig: "antigravity",
+				Model:         "gemini-4-hydrogen",
+			},
+			effective: &store.AgentEffectiveConfig{
+				Model: "gemini-4-neon",
+			},
+			wantModel:       "gemini-4-hydrogen",
+			wantModelExists: true,
+		},
+		{
+			name: "prefers explicit AppliedConfig.Env SCION_MODEL over EffectiveConfig.Model",
+			applied: &store.AgentAppliedConfig{
+				HarnessConfig: "antigravity",
+				Env:           map[string]string{"SCION_MODEL": "explicit-env-model"},
+			},
+			effective: &store.AgentEffectiveConfig{
+				Model: "gemini-4-neon",
+			},
+			wantModel:       "explicit-env-model",
+			wantModelExists: true,
+		},
+		{
+			name: "leaves SCION_MODEL unset when both AppliedConfig.Model and EffectiveConfig.Model are empty",
+			applied: &store.AgentAppliedConfig{
+				HarnessConfig: "antigravity",
+			},
+			effective:       &store.AgentEffectiveConfig{},
+			wantModelExists: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockClient := &mockRuntimeBrokerClient{}
+			dispatcher := NewHTTPAgentDispatcherWithClient(memStore, mockClient, false, slog.Default())
+
+			agent := &store.Agent{
+				ID:              tid("agent-effmodel-" + tt.name),
+				Name:            "test-agent",
+				Slug:            "test-agent",
+				ProjectID:       project.ID,
+				RuntimeBrokerID: broker.ID,
+				AppliedConfig:   tt.applied,
+				EffectiveConfig: tt.effective,
+			}
+
+			grantLaunchDelivery(t, memStore, dispatcher, agent)
+
+			startRes, err := dispatcher.buildStartEnv(ctx, agent, "DispatchAgentStart", mintSiteStart)
+			if err != nil {
+				t.Fatalf("buildStartEnv failed: %v", err)
+			}
+			gotModel, ok := startRes.env["SCION_MODEL"]
+			if ok != tt.wantModelExists || gotModel != tt.wantModel {
+				t.Fatalf("buildStartEnv SCION_MODEL = (%q, %v), want (%q, %v)", gotModel, ok, tt.wantModel, tt.wantModelExists)
+			}
+			if tt.wantModelExists {
+				if kind := startRes.classifications["SCION_MODEL"]; kind != api.EnvKindPlain {
+					t.Errorf("SCION_MODEL classification = %q, want %q", kind, api.EnvKindPlain)
+				}
+			}
+
+			if err := dispatcher.DispatchAgentStart(ctx, agent, "", true); err != nil {
+				t.Fatalf("DispatchAgentStart(resume=true) failed: %v", err)
+			}
+			gotWire, wireOK := mockClient.lastResolvedEnv["SCION_MODEL"]
+			if wireOK != tt.wantModelExists || gotWire != tt.wantModel {
+				t.Errorf("DispatchAgentStart ResolvedEnv[SCION_MODEL] = (%q, %v), want (%q, %v)", gotWire, wireOK, tt.wantModel, tt.wantModelExists)
+			}
+		})
+	}
+}

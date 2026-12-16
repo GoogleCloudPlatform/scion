@@ -4232,6 +4232,9 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	}
 
 	injectModelEnv(resolvedEnv, agent.AppliedConfig)
+	if _, ok := resolvedEnv["SCION_MODEL"]; !ok && agent.EffectiveConfig != nil && agent.EffectiveConfig.Model != "" {
+		resolvedEnv["SCION_MODEL"] = agent.EffectiveConfig.Model
+	}
 	if _, ok := resolvedEnv["SCION_MODEL"]; ok {
 		classifyEnv(&envClassifications, "SCION_MODEL", api.EnvKindPlain)
 	}

@@ -704,6 +704,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	// The on-disk harness-config's model_aliases and paired
 	// model_alias_thinking_levels sidecar, for resolving a size alias
 	// in the effective model (resolveEffectiveModelWithLevel).
+	var hcDefaultModel string
 	var hcModelAliases map[string]string
 	var hcModelAliasThinkingLevels map[string]int
 	// The on-disk harness-config bundle env layer, captured for per-start
@@ -722,6 +723,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 					return nil, err
 				}
 			}
+			hcDefaultModel = hcDir.Config.Model
 			hcModelAliases = hcDir.Config.ModelAliases
 			hcModelAliasThinkingLevels = hcDir.Config.ModelAliasThinkingLevels
 			rawHCBundleEnv = hcDir.Config.Env
@@ -1857,7 +1859,7 @@ authDone:
 	// env (the hub-resolved model, or an explicit --env) wins over the
 	// broker's own config, so a broker template or harness-config default
 	// cannot override the hub's request > project > template > hub order.
-	effectiveModel, aliasThinkingLevel := resolveEffectiveModelWithLevel(opts.Env["SCION_MODEL"], finalScionCfg, hcModelAliases, hcModelAliasThinkingLevels, aliasHarness)
+	effectiveModel, aliasThinkingLevel := resolveEffectiveModelWithLevel(opts.Env["SCION_MODEL"], finalScionCfg, hcDefaultModel, hcModelAliases, hcModelAliasThinkingLevels, aliasHarness)
 	if effectiveModel != "" {
 		if prev := opts.Env["SCION_MODEL"]; prev != "" && prev != effectiveModel {
 			util.Debugf("RunAgent: resolved model alias %q → %q", prev, effectiveModel)
@@ -5948,19 +5950,23 @@ func containerHarnessEnv(ctx context.Context, env map[string]string, launched st
 // not: that model may be a broker template or harness-config default, which
 // ranks below the hub-resolved model.
 func resolveEffectiveModel(envModel string, cfg *api.ScionConfig, hcAliases map[string]string, harnessName string) string {
-	model, _ := resolveEffectiveModelWithLevel(envModel, cfg, hcAliases, nil, harnessName)
+	model, _ := resolveEffectiveModelWithLevel(envModel, cfg, "", hcAliases, nil, harnessName)
 	return model
 }
 
 // resolveEffectiveModelWithLevel resolves the agent's effective model and, when
 // a size alias was resolved, the paired alias thinking level from the same
 // source (on-disk harness-config sidecar when hcAliases resolved it, else the
-// harness's built-in sidecar when DefaultModelAliases resolved it). Concrete
+// harness's built-in sidecar when DefaultModelAliases resolved it). Precedence:
+// envModel > cfg.Model > hcDefaultModel (from on-disk harness-config). Concrete
 // model IDs return a nil thinking level.
-func resolveEffectiveModelWithLevel(envModel string, cfg *api.ScionConfig, hcAliases map[string]string, hcLevels map[string]int, harnessName string) (string, *int) {
+func resolveEffectiveModelWithLevel(envModel string, cfg *api.ScionConfig, hcDefaultModel string, hcAliases map[string]string, hcLevels map[string]int, harnessName string) (string, *int) {
 	model := envModel
 	if model == "" && cfg != nil {
 		model = cfg.Model
+	}
+	if model == "" {
+		model = hcDefaultModel
 	}
 	if model == "" || !config.KnownModelAliases[config.NormalizeModelAlias(model)] {
 		return model, nil

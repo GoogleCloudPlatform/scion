@@ -323,7 +323,7 @@ class ModelResolutionTest(unittest.TestCase):
       1. SCION_MODEL (via scion_harness.resolve_model)
       2. harness_config.model (via scion_harness.normalize_model_alias, not raw)
       3. harness_config.model_aliases["medium"] (default tier from config.yaml)
-      4. FLASH_MODEL (last-resort fallback when model_aliases lacks "medium")
+      4. "" (omit --model when all model configs are absent)
     """
 
     def test_scion_model_tier_resolves_through_config_model_aliases(self) -> None:
@@ -380,7 +380,7 @@ class ModelResolutionTest(unittest.TestCase):
             with env_vars(SCION_MODEL=None):
                 model = provision._resolve_model(ctx)
         self.assertEqual(model, ANTIGRAVITY_MODEL_ALIASES["medium"])
-        self.assertNotEqual(model, provision.FLASH_MODEL)
+        self.assertFalse(hasattr(provision, "FLASH_MODEL"))
 
     def test_changing_medium_alias_changes_default(self) -> None:
         custom_aliases = dict(ANTIGRAVITY_MODEL_ALIASES, medium="gemini-next-medium")
@@ -390,7 +390,7 @@ class ModelResolutionTest(unittest.TestCase):
                 model = provision._resolve_model(ctx)
         self.assertEqual(model, "gemini-next-medium")
 
-    def test_flash_model_last_resort_when_medium_alias_missing_or_blank(self) -> None:
+    def test_empty_model_when_medium_alias_missing_or_blank(self) -> None:
         cases = (
             ("missing_table", None),
             ("empty_table", {}),
@@ -404,7 +404,7 @@ class ModelResolutionTest(unittest.TestCase):
                     ctx = make_ctx(tmp, model_aliases=aliases)
                     with env_vars(SCION_MODEL=None):
                         model = provision._resolve_model(ctx)
-                self.assertEqual(model, provision.FLASH_MODEL)
+                self.assertEqual(model, "")
 
     # --- Precedence ordering (review round 1, R1) -----------------------
     # Each test below pins one step of the precedence chain by setting both
@@ -996,8 +996,28 @@ class ProvisionModelWiringTest(unittest.TestCase):
         self.assertEqual(argv.count("--model"), 1)
         idx = argv.index("--model")
         self.assertEqual(argv[idx + 1], ANTIGRAVITY_MODEL_ALIASES["medium"])
-        self.assertNotEqual(argv[idx + 1], provision.FLASH_MODEL)
+        self.assertNotEqual(argv[idx + 1], "Gemini 3.8 Flash (Medium)")
         self.assertEqual(argv[-2:], ["-prompt-interactive", "hello"])
+
+    def test_omits_model_flag_when_all_model_configs_absent(self) -> None:
+        minimal_cfg = {
+            k: v
+            for k, v in _load_shipped_config().items()
+            if k not in ("model", "model_aliases")
+        }
+        for label, extra_env in (("without_thinking", None), ("with_thinking", {"SCION_THINKING_LEVEL": "50"})):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                argv, settings = self._run_wrapper(
+                    tmp,
+                    ["-continue"],
+                    scion_model=None,
+                    extra_env=extra_env,
+                    harness_config=minimal_cfg,
+                )
+                self.assertNotIn("model", settings)
+                self.assertNotIn("--model", argv)
+                self.assertNotIn("Gemini 3.8 Flash (Medium)", argv)
+                self.assertIn("-continue", argv)
 
     def test_scion_model_tier_reaches_agy_via_wrapper_and_not_settings_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

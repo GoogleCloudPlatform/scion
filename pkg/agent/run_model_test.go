@@ -174,7 +174,7 @@ func TestResolveEffectiveModelWithLevel_AndFillBrokerThinkingLevel(t *testing.T)
 	intPtr := func(v int) *int { return &v }
 
 	t.Run("builtin antigravity alias resolves model and level", func(t *testing.T) {
-		model, lvl := resolveEffectiveModelWithLevel("xl", nil, nil, nil, "antigravity")
+		model, lvl := resolveEffectiveModelWithLevel("xl", nil, "", nil, nil, "antigravity")
 		if model != "gemini-4-neon" {
 			t.Fatalf("model = %q, want gemini-4-neon", model)
 		}
@@ -185,7 +185,7 @@ func TestResolveEffectiveModelWithLevel_AndFillBrokerThinkingLevel(t *testing.T)
 
 	t.Run("on-disk aliases without levels do not borrow builtin levels (pairing rule)", func(t *testing.T) {
 		hcAliases := map[string]string{"extra-large": "gemini-4-neon-high"}
-		model, lvl := resolveEffectiveModelWithLevel("xl", nil, hcAliases, nil, "antigravity")
+		model, lvl := resolveEffectiveModelWithLevel("xl", nil, "", hcAliases, nil, "antigravity")
 		if model != "gemini-4-neon-high" {
 			t.Fatalf("model = %q, want gemini-4-neon-high", model)
 		}
@@ -197,7 +197,7 @@ func TestResolveEffectiveModelWithLevel_AndFillBrokerThinkingLevel(t *testing.T)
 	t.Run("on-disk aliases paired with on-disk levels", func(t *testing.T) {
 		hcAliases := map[string]string{"extra-large": "custom-neon"}
 		hcLevels := map[string]int{"extra-large": 80}
-		model, lvl := resolveEffectiveModelWithLevel("xl", nil, hcAliases, hcLevels, "antigravity")
+		model, lvl := resolveEffectiveModelWithLevel("xl", nil, "", hcAliases, hcLevels, "antigravity")
 		if model != "custom-neon" {
 			t.Fatalf("model = %q, want custom-neon", model)
 		}
@@ -207,9 +207,37 @@ func TestResolveEffectiveModelWithLevel_AndFillBrokerThinkingLevel(t *testing.T)
 	})
 
 	t.Run("concrete model returns nil level", func(t *testing.T) {
-		model, lvl := resolveEffectiveModelWithLevel("gemini-4-neon", nil, nil, nil, "antigravity")
+		model, lvl := resolveEffectiveModelWithLevel("gemini-4-neon", nil, "", nil, nil, "antigravity")
 		if model != "gemini-4-neon" || lvl != nil {
 			t.Fatalf("got (%q, %v), want (gemini-4-neon, nil)", model, lvl)
+		}
+	})
+
+	t.Run("empty envModel and cfg.Model fall back to hcDefaultModel resolved through hcAliases", func(t *testing.T) {
+		hcAliases := map[string]string{"medium": "custom-hydrogen"}
+		hcLevels := map[string]int{"medium": 50}
+		model, lvl := resolveEffectiveModelWithLevel("", &api.ScionConfig{}, "medium", hcAliases, hcLevels, "antigravity")
+		if model != "custom-hydrogen" {
+			t.Fatalf("model = %q, want custom-hydrogen", model)
+		}
+		if lvl == nil || *lvl != 50 {
+			t.Fatalf("level = %v, want 50", lvl)
+		}
+	})
+
+	t.Run("cfg.Model takes precedence over hcDefaultModel", func(t *testing.T) {
+		hcAliases := map[string]string{"medium": "custom-hydrogen", "large": "custom-neon"}
+		model, _ := resolveEffectiveModelWithLevel("", &api.ScionConfig{Model: "large"}, "medium", hcAliases, nil, "antigravity")
+		if model != "custom-neon" {
+			t.Fatalf("model = %q, want custom-neon", model)
+		}
+	})
+
+	t.Run("envModel takes precedence over hcDefaultModel", func(t *testing.T) {
+		hcAliases := map[string]string{"medium": "custom-hydrogen"}
+		model, _ := resolveEffectiveModelWithLevel("gemini-4-neon", &api.ScionConfig{}, "medium", hcAliases, nil, "antigravity")
+		if model != "gemini-4-neon" {
+			t.Fatalf("model = %q, want gemini-4-neon", model)
 		}
 	})
 
@@ -300,6 +328,56 @@ func TestHarnessArgvModelMatchesSCIONModel(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResumeEffectiveModelFallback_CarriesModelFlag(t *testing.T) {
+	dir := t.TempDir()
+	if err := config.SeedHarnessConfigFromDir(dir, harnessesEmbed.FS, "antigravity", false); err != nil {
+		t.Fatalf("SeedHarnessConfigFromDir: %v", err)
+	}
+	resolved, err := harness.Resolve(context.Background(), harness.ResolveOptions{Name: "antigravity", ConfigDirPath: dir})
+	if err != nil {
+		t.Fatalf("harness.Resolve: %v", err)
+	}
+	if resolved.Config.Model == "" {
+		t.Fatal("expected antigravity harness config to declare a default model")
+	}
+	wantModel := resolved.Config.ModelAliases[config.NormalizeModelAlias(resolved.Config.Model)]
+	if wantModel == "" {
+		t.Fatalf("expected antigravity model_aliases[%q] to be non-empty", resolved.Config.Model)
+	}
+
+	// Simulate resume with empty SCION_MODEL and legacy scion-agent.json lacking model.
+	effectiveModel, _ := resolveEffectiveModelWithLevel(
+		"",
+		&api.ScionConfig{},
+		resolved.Config.Model,
+		resolved.Config.ModelAliases,
+		resolved.Config.ModelAliasThinkingLevels,
+		"antigravity",
+	)
+	if effectiveModel != wantModel {
+		t.Fatalf("effectiveModel = %q, want %q", effectiveModel, wantModel)
+	}
+
+	argv := resolved.Harness.GetCommand("", true, modelCommandArgs(effectiveModel, nil))
+	gotModel, ok := argvModel(argv)
+	if !ok {
+		t.Fatalf("resume argv %v missing --model flag", argv)
+	}
+	if gotModel != wantModel {
+		t.Errorf("resume argv --model = %q, want %q (argv=%v)", gotModel, wantModel, argv)
+	}
+	hasContinue := false
+	for _, arg := range argv {
+		if arg == "-continue" {
+			hasContinue = true
+			break
+		}
+	}
+	if !hasContinue {
+		t.Errorf("resume argv %v missing -continue", argv)
 	}
 }
 
