@@ -280,7 +280,7 @@ func setupBundleMoveWorkerFixture(t *testing.T) *bundleMoveWorkerFixture {
 	require.NoError(t, err)
 	a, err := f.s.GetAgent(ctx, f.agent.ID)
 	require.NoError(t, err)
-	a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.PinnedPlacement(), store.PinnedPlacement{
+	a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.Placement(), store.PinnedPlacement{
 		RuntimeBrokerID:   src.ID,
 		RuntimeTargetID:   srcDockerRT.ID,
 		RuntimeTargetType: srcDockerRT.Type,
@@ -1010,7 +1010,7 @@ func TestMoveBundleWorker_ModeChangesBetweenPlanAndRecheck(t *testing.T) {
 		require.NoError(t, bf.s.SetAgentWorkspacePlacement(ctx, bf.agent.ID, api.WorkspacePlacementExport))
 		a0, err := bf.s.GetAgent(ctx, bf.agent.ID)
 		require.NoError(t, err)
-		a0, err = bf.s.SetAgentPinnedRuntimeTarget(ctx, a0.ID, a0.PinnedPlacement(), store.PinnedPlacement{
+		a0, err = bf.s.SetAgentPinnedRuntimeTarget(ctx, a0.ID, a0.Placement(), store.PinnedPlacement{
 			RuntimeBrokerID:   bf.src.ID,
 			RuntimeTargetID:   tid("rt-k8s-" + bf.src.ID),
 			RuntimeTargetType: "kubernetes",

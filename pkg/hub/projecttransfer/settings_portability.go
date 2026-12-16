@@ -111,12 +111,6 @@ var ProjectSettingPortability = map[string]SettingPortability{
 		ValueType:     SettingTypeBool,
 		Portable:      true,
 	},
-	"scion.io/active-profile": {
-		AnnotationKey:          "scion.io/active-profile",
-		APIKey:                 "activeProfile",
-		Portable:               true,
-		AddsProfileRequirement: true,
-	},
 	"scion.io/default-max-turns": {
 		AnnotationKey: "scion.io/default-max-turns",
 		APIKey:        "defaultMaxTurns",
@@ -193,11 +187,6 @@ var ProjectSettingPortability = map[string]SettingPortability{
 		AnnotationKey: "scion.io/default-gcp-identity-service-account-id",
 		Portable:      false,
 		Reason:        "Hub-specific GCP service account identifier",
-	},
-	"scion.io/default-gcp-identity-service-account-id-by-profile": {
-		AnnotationKey: "scion.io/default-gcp-identity-service-account-id-by-profile",
-		Portable:      false,
-		Reason:        "Hub-specific GCP service account identifiers by profile",
 	},
 	"scion.io/default-gcp-identity-service-account-id-by-broker": {
 		AnnotationKey: "scion.io/default-gcp-identity-service-account-id-by-broker",

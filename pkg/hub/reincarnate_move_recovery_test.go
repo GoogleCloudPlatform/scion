@@ -90,7 +90,7 @@ func TestSweepFailStaleRecord_ProvisioningMoveRollsBackBrokerBeforeDeletingBundl
 	// Simulate an interrupted bundle move in provisioning after the worker
 	// transferred the broker reservation and assigned RuntimeBrokerID to dst.
 	reserveBrokerSlot(t, f.s, f.dst, a.ID)
-	a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.PinnedPlacement(), store.PinnedPlacement{
+	a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.Placement(), store.PinnedPlacement{
 		RuntimeBrokerID:   f.dst.ID,
 		RuntimeTargetID:   f.dst.RuntimeTarget.ID,
 		RuntimeTargetType: f.dst.RuntimeTarget.Type,
@@ -180,7 +180,7 @@ func TestSweepFailStaleRecord_StoppedMoveDoesNotLeakOverCapSourceReservation(t *
 	// moveBrokerQuota's TransferAbsent created a reservation on dst and the
 	// worker assigned RuntimeBrokerID to dst before the hub crashed.
 	reserveBrokerSlot(t, f.s, f.dst, a.ID)
-	a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.PinnedPlacement(), store.PinnedPlacement{
+	a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.Placement(), store.PinnedPlacement{
 		RuntimeBrokerID:   f.dst.ID,
 		RuntimeTargetID:   f.dst.RuntimeTarget.ID,
 		RuntimeTargetType: f.dst.RuntimeTarget.Type,

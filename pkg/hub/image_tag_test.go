@@ -20,7 +20,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -140,23 +139,18 @@ func (b brokerRowStore) GetRuntimeBroker(context.Context, string) (*store.Runtim
 // layers; with no profile the broker's default profile does, and a broker
 // row that cannot be read falls back to hub scope.
 func TestDispatchImageTagFor_Profile(t *testing.T) {
-	ctx := context.Background()
 	newSrv := func(t *testing.T, st store.Store) *Server {
 		srv, _, ops := newTestDBServerWithStore(t, st)
 		setTestImageTagFileTier(t, ops, "file-top", nil)
-		_, err := ops.Update(ctx, "profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes","image_tag":"db-k8s"},"local":{"runtime":"docker"}}`), "admin", -1, "managed")
-		require.NoError(t, err)
 		setImageTagExperiment(t, ops, true)
 		return srv
 	}
 
 	srv := newSrv(t, brokerRowStore{broker: &store.RuntimeBroker{ID: "b1"}})
-	assert.Equal(t, "db-k8s", srv.dispatchImageTagFor("b1", "k8s"))
-	assert.Equal(t, "file-top", srv.dispatchImageTagFor("b1", "local"))
+	assert.Equal(t, "file-top", srv.dispatchImageTagFor("b1", ""))
 
 	srv = newSrv(t, brokerRowStore{err: errors.New("database unavailable")})
 	assert.Equal(t, "file-top", srv.dispatchImageTagFor("b1", ""), "unreadable broker: hub scope")
-	assert.Equal(t, "db-k8s", srv.dispatchImageTagFor("b1", "k8s"))
 
 	// A flat broker (a runtime target, no profiles) resolves at hub scope,
 	// even for an agent that recorded a profile; the tag reaches it through
@@ -313,8 +307,6 @@ func TestLogImageTag_ExperimentOffLevel(t *testing.T) {
 		{name: "file profile latest", profiles: map[string]string{"k8s": "latest"}, optOut: true},
 		{name: "file top non-latest", top: "v0.3.0"},
 		{name: "latest next to a non-latest profile", top: "latest", profiles: map[string]string{"k8s": "v1"}},
-		{name: "file top latest next to a saved hub profile v1", top: "latest", managed: `{"k8s":{"runtime":"kubernetes","image_tag":"v1"}}`},
-		{name: "saved hub profile latest only", managed: `{"k8s":{"runtime":"kubernetes","image_tag":"latest"}}`, optOut: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -374,138 +366,6 @@ func requireImageTagExperimentDisabled(t *testing.T, rr *httptest.ResponseRecord
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp), rr.Body.String())
 	assert.Equal(t, ErrCodeExperimentDisabled, resp.Error.Code)
 	assert.Equal(t, experiments.ImageTagSetting, resp.Error.Details["experiment"])
-}
-
-// TestPutServerConfig_ImageTagNeedsExperiment: with the experiment off, a
-// hub save that sets a profile image_tag is refused with 412
-// profileImageTagRow returns the stored profiles row and the image_tag of
-// its k8s profile (present reports whether the key is stored at all).
-func profileImageTagRow(t *testing.T, fake *fakeHubSettingStore) (origin string, rev int64, tag interface{}, present bool) {
-	t.Helper()
-	row := storedRow(fake, "profiles")
-	require.NotNil(t, row, "no profiles row")
-	var doc map[string]map[string]interface{}
-	require.NoError(t, json.Unmarshal(row.Value, &doc))
-	tag, present = doc["k8s"]["image_tag"]
-	return row.Origin, row.Revision, tag, present
-}
-
-// TestImageTagPersistence_SeededCopiesStayFileValues: a seeded profiles
-// row carries the settings file's image_tag; GET hides it, and neither an
-// echo nor a setup runtime save stores it, so the file value keeps
-// applying (mirroring image_registry, ptone/scion#3916). A managed value
-// is shown and kept.
-func TestImageTagPersistence_SeededCopiesStayFileValues(t *testing.T) {
-	ctx := context.Background()
-	newSrv := func(t *testing.T) (*Server, *fakeHubSettingStore, *OperationalSettings) {
-		srv, fake, ops := newTestDBServer(t)
-		setTestImageTagFileTier(t, ops, "", map[string]string{"k8s": "file-k8s"})
-		fake.seedWithOrigin("profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes","image_tag":"file-k8s"},"local":{"runtime":"docker"}}`), "seeded")
-		_, err := ops.Refresh(ctx)
-		require.NoError(t, err)
-		setImageTagExperiment(t, ops, true)
-		return srv, fake, ops
-	}
-
-	t.Run("GET hides the seeded copy", func(t *testing.T) {
-		srv, _, ops := newSrv(t)
-		assert.Equal(t, "", getServerConfigDB(t, srv, ops).Profiles["k8s"].ImageTag)
-	})
-	t.Run("echo without an edit is a no-op", func(t *testing.T) {
-		srv, fake, ops := newSrv(t)
-		body, err := json.Marshal(map[string]interface{}{"profiles": getServerConfigDB(t, srv, ops).Profiles})
-		require.NoError(t, err)
-		rr := putHubNameServerConfigDB(t, srv, ops, string(body))
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		origin, rev, _, _ := profileImageTagRow(t, fake)
-		assert.Equal(t, "seeded", origin)
-		assert.Equal(t, int64(1), rev)
-	})
-	t.Run("echo with an edit stores no copy", func(t *testing.T) {
-		srv, fake, ops := newSrv(t)
-		get := getServerConfigDB(t, srv, ops)
-		local := get.Profiles["local"]
-		local.Runtime = "podman"
-		get.Profiles["local"] = local
-		body, err := json.Marshal(map[string]interface{}{"profiles": get.Profiles})
-		require.NoError(t, err)
-		rr := putHubNameServerConfigDB(t, srv, ops, string(body))
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		origin, _, _, present := profileImageTagRow(t, fake)
-		assert.Equal(t, "managed", origin)
-		assert.False(t, present, "the seeded copy is not adopted")
-		assert.Equal(t, config.ResolvedImageTag{Value: "file-k8s", Source: config.ImageRegistrySourceFileProfile}, srv.resolveImageTag("k8s"))
-	})
-	t.Run("setup runtime save stores no copy", func(t *testing.T) {
-		srv, fake, ops := newSrv(t)
-		require.NoError(t, srv.putRuntimeProfileToDB(ctx, ops, "k8s", "kubernetes-new", "admin"))
-		origin, _, _, present := profileImageTagRow(t, fake)
-		assert.Equal(t, "managed", origin)
-		assert.False(t, present)
-		assert.Equal(t, config.ImageRegistrySourceFileProfile, srv.resolveImageTag("k8s").Source)
-	})
-	t.Run("a typed value is managed, shown and kept", func(t *testing.T) {
-		srv, fake, ops := newSrv(t)
-		rr := putHubNameServerConfigDB(t, srv, ops, `{"profiles":{"k8s":{"runtime":"kubernetes","image_tag":"db-k8s"},"local":{"runtime":"docker"}}}`)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		assert.Equal(t, "db-k8s", getServerConfigDB(t, srv, ops).Profiles["k8s"].ImageTag)
-		require.NoError(t, srv.putRuntimeProfileToDB(ctx, ops, "local", "podman", "admin"))
-		_, _, tag, _ := profileImageTagRow(t, fake)
-		assert.Equal(t, "db-k8s", tag)
-		assert.Equal(t, config.ResolvedImageTag{Value: "db-k8s", Source: config.ImageRegistrySourceHubDBProfile}, srv.resolveImageTag("k8s"))
-	})
-}
-
-// TestComputeSupersededKeys_ImageTagInherited: a managed profile without
-// image_tag inherits the file value; one with its own value supersedes it.
-func TestComputeSupersededKeys_ImageTagInherited(t *testing.T) {
-	ctx := context.Background()
-	fake := newFakeHubSettingStore()
-	bootstrap := newFileKoanf(t, map[string]interface{}{
-		"profiles.k8s.runtime":   "kubernetes",
-		"profiles.k8s.image_tag": "file-k8s",
-	})
-	ops := NewOperationalSettings(fake, bootstrap, emptyKoanf())
-	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
-	srv.SetOperationalSettings(ops)
-	_, err := ops.Update(ctx, "profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes"}}`), "admin", -1, "managed")
-	require.NoError(t, err)
-	assert.Empty(t, srv.computeSupersededKeys(ops)["profiles"], "a managed profile without image_tag inherits the file value")
-
-	_, err = ops.Update(ctx, "profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes","image_tag":"db-k8s"}}`), "admin", -1, "managed")
-	require.NoError(t, err)
-	assert.NotEmpty(t, srv.computeSupersededKeys(ops)["profiles"], "a managed profile value supersedes the file one")
-}
-
-// TestLogImageTag_ProfileValues (R1): the log carries every profile that
-// sets its own image_tag with its value and source, and a hub save of a
-// profile value logs "image_tag changed" with source=hub_settings_profile.
-func TestLogImageTag_ProfileValues(t *testing.T) {
-	ctx := context.Background()
-	buf := captureImageRegistrySlog(t)
-	srv, _, ops := newTestDBServer(t)
-	setTestImageTagFileTier(t, ops, "", map[string]string{"k8s": "file-k8s"})
-	_, err := ops.Update(ctx, "profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes"},"local":{"runtime":"docker"}}`), "admin", -1, "managed")
-	require.NoError(t, err)
-	setImageTagExperiment(t, ops, true)
-
-	srv.LogImageTag()
-	out := buf.String()
-	assert.Contains(t, out, `msg="image_tag resolved"`)
-	assert.Contains(t, out, "k8s: value=file-k8s source=settings_file_profile tag=file-k8s")
-
-	buf.Reset()
-	_, err = ops.Update(ctx, "profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes","image_tag":"db-k8s"},"local":{"runtime":"docker"}}`), "admin", -1, "managed")
-	require.NoError(t, err)
-	srv.logImageTagIfChanged()
-	out = buf.String()
-	assert.Contains(t, out, `msg="image_tag changed"`, "a profile-only change is logged")
-	assert.Contains(t, out, "k8s: value=db-k8s source=hub_settings_profile tag=db-k8s")
-	assert.Contains(t, out, "source=unset", "the hub-scope value itself did not change")
-
-	buf.Reset()
-	srv.logImageTagIfChanged()
-	assert.Empty(t, buf.String(), "no change, no line")
 }
 
 // TestApplySnapshot_LogsImageTagChange: the settings apply path calls

@@ -466,6 +466,7 @@ func TestBrokerDefaultSA_InteractiveCreateLadder(t *testing.T) {
 
 	// 3. Broker without a runtime target ignores even its own seeded by-broker entry
 	// (!broker.IsFlat()) and falls through to the project default (per-profile defaults are retired).
+	replaceBrokerRuntimeTarget(t, bf.store, bf.broker.ID, nil)
 	agentLegacy := createdAgentRecord(t, bf.bypassAgentsFixture, CreateAgentRequest{
 		Name:            "on-legacy",
 		RuntimeBrokerID: bf.broker.ID,
@@ -605,8 +606,9 @@ func TestScheduledDispatch_BrokerDefaultSALadderAndFailClosed(t *testing.T) {
 	require.Len(t, rowsB, 1)
 	assert.Equal(t, store.SAAssignmentOriginScheduledProjectDefault, rowsB[0].Origin)
 
-	// 2b. Scheduled dispatch onto legacy profile-based broker ignores its own seeded by-broker entry (!broker.IsFlat())
+	// 2b. Scheduled dispatch onto broker without a runtime target ignores its own seeded by-broker entry (!broker.IsFlat())
 	// and falls through to project default.
+	replaceBrokerRuntimeTarget(t, bf.store, bf.broker.ID, nil)
 	require.NoError(t, fireScheduledDispatchOnDefaultBroker(t, bf, bf.broker.ID, "sched-legacy"))
 	gotLegacy, err := bf.store.GetAgentBySlug(context.Background(), bf.proj.ID, "sched-legacy")
 	require.NoError(t, err)

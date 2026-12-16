@@ -1253,7 +1253,7 @@ func TestPassthroughGate_Surfaces_TranslationAndReview(t *testing.T) {
 		return contextWithIdentity(ctx, NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, "web"))
 	}
 	f.broker.AutoProvide = true
-	require.NoError(t, f.s.UpdateRuntimeBroker(ctx, f.broker))
+	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, f.broker))
 	for _, tc := range []struct {
 		user     *store.User
 		wantPath string

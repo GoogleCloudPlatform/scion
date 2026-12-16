@@ -297,9 +297,6 @@ var resolvedSettingDescriptors = map[string]resolvedSettingDescriptor{
 	projectSettingAutoExposePortsEnabled: {
 		source: hubSourceAutoExposePortsDefault,
 	},
-	projectSettingActiveProfile: {
-		source: hubSourceNone,
-	},
 
 	// Default agent limits
 	projectSettingDefaultMaxTurns: {
@@ -329,12 +326,7 @@ var resolvedSettingDescriptors = map[string]resolvedSettingDescriptor{
 		path:              []string{"default_gcp_identity_service_account_id"},
 		absentWhenMissing: false, // string, "" dropped by omitempty
 	},
-	// No hub-level per-profile default exists; the hub default is the
-	// single default_gcp_identity_service_account_id above.
-	projectSettingDefaultGCPIdentitySAIDByProfile: {
-		source: hubSourceNone,
-	},
-	// No hub-level per-broker default exists either.
+	// No hub-level per-broker default exists.
 	projectSettingDefaultGCPIdentitySAIDByBroker: {
 		source: hubSourceNone,
 	},

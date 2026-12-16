@@ -216,8 +216,8 @@ func TestPlan_HostedConflictVsWorkstationWarning(t *testing.T) {
 }
 
 func TestProjectSettingPortability_Invariants(t *testing.T) {
-	if len(ProjectSettingPortability) != 29 {
-		t.Fatalf("expected 29 classified project setting keys, got %d", len(ProjectSettingPortability))
+	if len(ProjectSettingPortability) != 27 {
+		t.Fatalf("expected 27 classified project setting keys, got %d", len(ProjectSettingPortability))
 	}
 	seenAPI := make(map[string]string)
 	for key, sp := range ProjectSettingPortability {
@@ -362,7 +362,7 @@ func TestCollector_FullV1Matrix(t *testing.T) {
 		t.Fatalf("non-portable setting leaked into manifest: %+v", m.Settings)
 	}
 	if m.Requirements == nil || len(m.Requirements.GlobalTemplates) != 1 || m.Requirements.GlobalTemplates[0] != "global-base" ||
-		len(m.Requirements.Profiles) != 1 || m.Requirements.Profiles[0] != "vertex" ||
+		len(m.Requirements.Profiles) != 0 ||
 		len(m.Requirements.Skills) != 1 || len(m.Requirements.Integrations) != 1 {
 		t.Fatalf("unexpected requirements: %+v", m.Requirements)
 	}

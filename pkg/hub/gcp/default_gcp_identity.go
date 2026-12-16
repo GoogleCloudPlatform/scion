@@ -665,26 +665,9 @@ func (s *Service) HubDefaultRuntimeAllowed(ctx context.Context, runtimeBrokerID,
 	return false, ""
 }
 
-// EffectiveRuntimeProfileName resolves the profile name the hub-default
-// passthrough gate should evaluate, at the same precedence
-// applyProjectDefaults (project_settings_handlers.go) later applies to
-// AppliedConfig.Profile: the request's explicit profile first, else the
-// project's active-profile setting. It deliberately does not fall further to
-// the broker's own default profile — that step happens once inside
-// ResolveAgentRuntimeProfileType, which needs the broker record.
-//
-// Both the create path (handlers_agents_core.go) and the scheduled dispatch
-// path (server.go) call this before HubDefaultPassthroughAllowed, which runs
-// before deriveAgentConfig/applyProjectDefaults would otherwise stamp
-// AppliedConfig.Profile from the project setting. Without this, the gate
-// would evaluate a different, less specific profile (or none) than the one
-// the agent actually dispatches under.
-func EffectiveRuntimeProfileName(requestProfile string, project *store.Project) string {
-	if requestProfile != "" {
-		return requestProfile
-	}
-	if project == nil || project.Annotations == nil {
-		return ""
-	}
-	return project.Annotations[store.AnnotationProjectActiveProfile]
+// EffectiveRuntimeProfileName returns the explicit request profile name when
+// present. The legacy project active-profile annotation is retired and is no
+// longer read.
+func EffectiveRuntimeProfileName(requestProfile string, _ *store.Project) string {
+	return requestProfile
 }

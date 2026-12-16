@@ -604,7 +604,7 @@ func TestEffectiveRuntimeProfileName(t *testing.T) {
 		want           string
 	}{
 		{"request profile wins over project", "remote", projectWithActive, "remote"},
-		{"falls back to project active profile", "", projectWithActive, "local"},
+		{"ignores retired project active profile", "", projectWithActive, ""},
 		{"empty when neither is set", "", projectWithoutActive, ""},
 		{"empty when project is nil", "", nil, ""},
 	}

@@ -1006,24 +1006,6 @@ func TestHeadlessCreate_ProjectDefaultsParityTable(t *testing.T) {
 		})
 	})
 
-	t.Run("hosted_profile_broker_active_profile_and_profile_gcp_sa", func(t *testing.T) {
-		f := newSchedFire(t, "parity-profile")
-		sa, _ := seedCatalogAndSA(t, f)
-
-		broker, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
-		require.NoError(t, err)
-		broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-k8s-gpu"), Type: "kubernetes", DisplayName: "k8s-gpu"}
-		require.NoError(t, f.store.UpdateRuntimeBroker(ctx, broker))
-
-		byProfileJSON, err := json.Marshal(map[string]string{"k8s-gpu": sa.ID})
-		require.NoError(t, err)
-
-		assertParity(t, f, "prof", map[string]string{
-			projectSettingActiveProfile:                   "k8s-gpu",
-			projectSettingDefaultGCPIdentitySAIDByProfile: string(byProfileJSON),
-		})
-	})
-
 	assert.ElementsMatch(t, projectSettingKeys, slices.Collect(maps.Keys(covered)),
 		"parity table test must exercise every scion.io/* key in projectSettingKeys")
 }
