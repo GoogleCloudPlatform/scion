@@ -1084,9 +1084,10 @@ export class ScionProjectMembersEditor extends LitElement {
 
       /* Stack table rows whenever .table-container is narrower than the width
          where the auto-layout table fits long names + roles + actions without
-         clipping (660px for 3-column tables, 780px for 4-column tables with a
-         Source column). Above these thresholds, the base desktop table layout
-         is completely untouched. */
+         clipping (660px for 3-column tables, 48.75rem for 4-column tables with a
+         Source column, i.e. 780px at 16px root / 858px at 17.6px desktop root).
+         Above these thresholds, the base desktop table layout is completely
+         untouched. */
       @container members-table (max-width: 660px) {
         table:not(.has-source) thead {
           display: none;
@@ -1146,7 +1147,7 @@ export class ScionProjectMembersEditor extends LitElement {
         }
       }
 
-      @container members-table (max-width: 780px) {
+      @container members-table (max-width: 48.75rem) {
         table.has-source thead {
           display: none;
         }

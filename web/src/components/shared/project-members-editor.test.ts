@@ -2426,7 +2426,7 @@ describe('invited principals', () => {
 describe('narrow-container responsive layout style contract (ptone/scion#9571, ptone/scion#9575)', () => {
   const HEADER_NARROW = '@container (max-width: 600px)';
   const TABLE_STACK_3COL = '@container members-table (max-width: 660px)';
-  const TABLE_STACK_4COL = '@container members-table (max-width: 780px)';
+  const TABLE_STACK_4COL = '@container members-table (max-width: 48.75rem)';
 
   it('stacks the section header and table rows via container queries without altering desktop', () => {
     const rules = elementStyleRules('scion-project-members-editor');

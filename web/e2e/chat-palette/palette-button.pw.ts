@@ -149,12 +149,34 @@ test('the button is pinned full-width at the bottom of the spaces rail, on a v2 
   const railBox = await page.locator('scion-page-chat .v2-rail').boundingBox();
   expect(buttonBox).not.toBeNull();
   expect(railBox).not.toBeNull();
-  // Within the rail, at its bottom: only the footer's 0.375rem (6px)
-  // padding sits between the button and the rail's bottom and side edges.
+  const inset = await page.evaluate(() => {
+    const chat = document.querySelector('scion-page-chat');
+    const rail = chat?.shadowRoot?.querySelector('.v2-rail');
+    const btn = chat?.shadowRoot?.querySelector('.palette-footer-btn');
+    const footer = btn?.parentElement;
+    if (!rail || !footer) return null;
+    const railStyle = getComputedStyle(rail);
+    const footerStyle = getComputedStyle(footer);
+    return {
+      horizontal:
+        parseFloat(footerStyle.paddingLeft) +
+        parseFloat(footerStyle.paddingRight) +
+        parseFloat(railStyle.borderLeftWidth) +
+        parseFloat(railStyle.borderRightWidth),
+      bottom: parseFloat(footerStyle.paddingBottom) + parseFloat(railStyle.borderBottomWidth),
+    };
+  });
+  expect(inset).not.toBeNull();
+  // Within the rail, at its bottom: only the footer's padding (and the rail's
+  // border) sits between the button and the rail's bottom and side edges.
   expect(buttonBox!.x).toBeGreaterThanOrEqual(railBox!.x);
   expect(buttonBox!.x + buttonBox!.width).toBeLessThanOrEqual(railBox!.x + railBox!.width);
-  expect(railBox!.y + railBox!.height - (buttonBox!.y + buttonBox!.height)).toBeLessThanOrEqual(8);
-  expect(buttonBox!.width).toBeGreaterThanOrEqual(railBox!.width - 14);
+  expect(railBox!.y + railBox!.height - (buttonBox!.y + buttonBox!.height)).toBeLessThanOrEqual(
+    Math.ceil(inset!.bottom) + 1
+  );
+  expect(buttonBox!.width).toBeGreaterThanOrEqual(
+    railBox!.width - Math.ceil(inset!.horizontal) - 1
+  );
 });
 
 test('wide layout: the header and the members column have no quick-switcher button', async ({

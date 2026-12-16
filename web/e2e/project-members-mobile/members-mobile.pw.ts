@@ -326,10 +326,10 @@ test.describe('Project Settings > Members responsive layout', () => {
       expect((await rectOf(otherRemove)).right).toBeLessThanOrEqual(tableRect.right + 1);
     });
 
-    test('renders desktop table mode matching base just above 780px (1200px sidebar expanded)', async ({
+    test('renders desktop table mode matching base just above 48.75rem (1280px sidebar expanded)', async ({
       page,
     }) => {
-      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.setViewportSize({ width: 1280, height: 800 });
       await setupProjectMembersHub(page, {
         showVisitorsTab: true,
         longNames: true,
@@ -352,8 +352,13 @@ test.describe('Project Settings > Members responsive layout', () => {
       const otherRow = editor.locator(`tr[data-principal="user:${OTHER_USER_ID}"]`);
       const provenance = otherRow.locator('.provenance-badge.group-derived');
       await expect(provenance).toBeVisible();
-      // Matches base height (26px) rather than wrapping to 52px when badges are forced nowrap.
-      expect((await rectOf(provenance)).height).toBeLessThanOrEqual(28);
+      const provenanceFontSize = await provenance.evaluate((el) =>
+        parseFloat(getComputedStyle(el).fontSize)
+      );
+      // Stays within two lines (~2.5x font-size) rather than wrapping to four lines (~5x).
+      expect((await rectOf(provenance)).height).toBeLessThanOrEqual(
+        Math.ceil(provenanceFontSize * 2.6)
+      );
       expect(
         (await rectOf(otherRow.locator('sl-icon-button[label="Remove member"]'))).right
       ).toBeLessThanOrEqual(tableRect.right + 1);
