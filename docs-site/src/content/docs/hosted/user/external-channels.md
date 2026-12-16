@@ -7,6 +7,8 @@ description: Connect Scion to Telegram, Discord, Slack, Google Chat, Microsoft T
 
 Scion can relay agent messages and notifications to external platforms, extending communication beyond the CLI and Web Dashboard. Multiple external channels are supported: **Telegram** (bidirectional group and direct-message chat), **Discord** (bidirectional chat and outbound notifications), **Slack** (bidirectional channel/thread bot and outbound webhook notifications), **Google Chat** (comprehensive bidirectional workspace integration), **Microsoft Teams** (enterprise-grade bidirectional channel messaging), and the **A2A protocol** (exposing agents as programmatically queryable endpoints).
 
+In direct conversations, an agent's reply routes back to the channel you last wrote from (such as Telegram) rather than always going to the web.
+
 ## Telegram
 
 The Telegram integration provides **bidirectional messaging** — users can message agents from Telegram groups or in a direct message with the bot, and receive replies directly in the chat.

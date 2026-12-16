@@ -3,7 +3,7 @@ title: Trajectory Converter Job
 description: Run the standalone storage-to-storage trajectory converter on GCP (Cloud Run Job + Cloud Scheduler) or locally via cron.
 ---
 
-`sciontool trajectory convert` is a standalone, Hub-independent storage-to-storage batch job. It reads settled raw L0 trajectory segments and their Hub-authored manifests directly from object storage (`gs://` or `file://`) and writes deterministic L1 outputs back to storage:
+`sciontool trajectory convert` is a standalone, Hub-independent storage-to-storage batch job. It reads settled raw L0 trajectory segments and their Hub-authored manifests directly from object storage (`gs://`, `s3://` when built with `-tags sciontool_s3`, or `file://`) and writes deterministic L1 outputs back to storage:
 
 - `analytics/v1/usage_records/` (Tier A usage records)
 - `analytics/v1/run_inventories/` (Tier A run release inventories)

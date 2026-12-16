@@ -159,7 +159,7 @@ kubernetes:
 
 #### Starts that need a new claim
 
-When a shared directory's claim does not exist yet and no `shared_dir_storage_class` is set, the agent start fails before its pod is created, and no claim is created. The cluster's default class usually cannot provide `ReadWriteMany` volumes, so such a claim would stay `Pending`, and the agent pod with it. The error names the shared directory and the claim, and the fixes:
+When a shared directory's claim does not exist yet and no `shared_dir_storage_class` is set, the agent start fails before its pod is created (returning HTTP `422`), and no claim is created. On Kubernetes without NFS project storage or `shared_dir_storage_class`, the Hub automatically switches `project_defaults.default_scratchpad` off for new projects unless you set it explicitly (for example via `scion hub project-defaults set default_scratchpad true`). The cluster's default class usually cannot provide `ReadWriteMany` volumes, so such a claim would stay `Pending`, and the agent pod with it. The error names the shared directory and the claim, and the fixes:
 
 - configure [`server.project_storage`](/scion/reference/server-config/#project-storage-serverproject_storage) with `backend: nfs` (one share for all projects; recommended), or
 - set `shared_dir_storage_class` to a `ReadWriteMany` class, in any of the places listed above.
