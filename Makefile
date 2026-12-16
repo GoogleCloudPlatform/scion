@@ -1266,6 +1266,7 @@ gen-readonly-store:
 
 ## check-readonly-store: Verify dryrun.ReadOnlyStore generated facade is up to date with store.Store
 # Generator exit codes (when invoked directly): 0 = up to date; 1 = drift (with remediation hint); 3 = load/validation failure. GNU make flattens non-zero exits to 2.
+# CI invokes the generator directly in .github/workflows/ci.yml job `ent-generate-check` ("ent generated code drift").
 check-readonly-store:
 	@go run -buildvcs=false ./hack/genreadonlystore -check
 
