@@ -19,8 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,8 +36,9 @@ import (
 )
 
 const (
-	workspaceMigrationProbeTimeout   = 15 * time.Second
-	workspaceMigrationInspectTimeout = 15 * time.Second
+	workspaceMigrationProbeTimeout       = 15 * time.Second
+	workspaceMigrationInspectTimeout     = 15 * time.Second
+	hostedWorkspaceMigrationGitProtocols = "https:ssh"
 )
 
 // hubWorkspaceMigrationGitProbe implements workspacemigrate.GitProbe using the
@@ -44,6 +47,13 @@ const (
 type hubWorkspaceMigrationGitProbe struct {
 	srv          *Server
 	lookupIPAddr func(ctx context.Context, host string) ([]net.IPAddr, error)
+	dialContext  func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+type vettedRemoteTarget struct {
+	host string
+	port string
+	ip   netip.Addr
 }
 
 func (p *hubWorkspaceMigrationGitProbe) InspectWorkspace(ctx context.Context, workspaceDir string) (workspacemigrate.WorkspaceGitStatus, error) {
@@ -67,10 +77,11 @@ func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in work
 		}
 	}
 
-	// On non-workstation hubs, validate the target host before any credential
-	// lookup or git execution, failing closed on lookup failures or blocked
-	// private/local addresses.
-	if err := p.vetRemoteHost(probeCtx, in.RemoteURL); err != nil {
+	// On non-workstation hubs, validate the target host and scheme before any
+	// credential lookup or git execution, failing closed on disallowed schemes,
+	// lookup failures, or blocked private/local addresses.
+	vetted, err := p.vetRemoteHost(probeCtx, in.RemoteURL)
+	if err != nil {
 		return workspacemigrate.RemoteProbeResult{
 			Reachable: false,
 			Detail:    "remote unreachable",
@@ -84,7 +95,14 @@ func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in work
 	probeProj.GitRemote = in.NormalizedRemote
 
 	extraConfig := append(provision.HostCloneGitConfig(), "protocol.http.allow=never")
-	extraEnv := append(util.HostGitEnv(os.Environ()), "GIT_ALLOW_PROTOCOL="+provision.HostCloneProtocols)
+	allowProtocols := provision.HostCloneProtocols
+	if !p.srv.workstation {
+		// Disallow cleartext git:// on hosted probes (no TLS/SSH host verification
+		// and bypasses HTTP CONNECT proxy pinning).
+		extraConfig = append(extraConfig, "protocol.git.allow=never")
+		allowProtocols = hostedWorkspaceMigrationGitProtocols
+	}
+	extraEnv := append(util.HostGitEnv(os.Environ()), "GIT_ALLOW_PROTOCOL="+allowProtocols)
 
 	if isSSHCloneURL(in.RemoteURL) {
 		if err := p.srv.refuseSSHCloneURL(probeCtx, &probeProj, in.RemoteURL); err != nil {
@@ -106,11 +124,36 @@ func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in work
 			}
 			return workspacemigrate.RemoteProbeResult{}, err
 		}
-		remote := util.NewHostGitRemoteSSH(in.RemoteURL, h.SSHIdentity)
+		ident := h.SSHIdentity
+		if !p.srv.workstation && ident != nil && vetted.ip.IsValid() && net.ParseIP(vetted.host) == nil {
+			pinnedIdent := *ident
+			pinnedIdent.PinnedHost = vetted.host
+			pinnedIdent.PinnedIP = vetted.ip
+			ident = &pinnedIdent
+		}
+		remote := util.NewHostGitRemoteSSH(in.RemoteURL, ident)
 		return workspacemigrate.RunLsRemote(probeCtx, remote, in.RemoteURL, in.Branch, extraConfig, extraEnv)
 	}
 
-	provider, token, hasProjectCred := p.srv.resolveProjectOnlyGitCredential(probeCtx, &probeProj, in.RemoteURL)
+	if !p.srv.workstation {
+		proxy, proxyErr := workspacemigrate.StartPinnedConnectProxy(probeCtx, workspacemigrate.PinnedConnectProxyConfig{
+			ExpectedHost: vetted.host,
+			ExpectedPort: vetted.port,
+			PinnedIP:     vetted.ip,
+			DialContext:  p.dialContext,
+		})
+		if proxyErr != nil {
+			return workspacemigrate.RemoteProbeResult{
+				Reachable: false,
+				Detail:    "remote unreachable",
+			}, nil
+		}
+		defer func() { _ = proxy.Close() }()
+		extraConfig = append(extraConfig, "http.proxy="+proxy.ProxyURL())
+		extraEnv = stripProxyEnvVars(extraEnv)
+	}
+
+	provider, token, hasProjectCred := p.srv.resolveProjectOnlyGitCredential(probeCtx, &probeProj, in.RemoteURL, in.DryRun)
 	remote := util.NewHostGitRemoteWithProvider(in.RemoteURL, token, provider)
 	res, err := workspacemigrate.RunLsRemote(probeCtx, remote, in.RemoteURL, in.Branch, extraConfig, extraEnv)
 	if err != nil {
@@ -175,21 +218,12 @@ func isLsRemoteAuthOrPrivateRepoError(detail string) bool {
 
 // hasUserScopeGitSecret reports whether a user-scoped git token secret exists
 // (by metadata only — never reading the secret value) for the migration
-// initiator or project creator AND the remote is on a host where personal
-// tokens are allowed at dispatch (matching resolveGitCredential and
-// withholdTokenRemote).
+// initiator only (never checking project.CreatedBy, to avoid exposing a
+// cross-user secret-existence metadata oracle) AND the remote is on a host
+// where personal tokens are allowed at dispatch (matching resolveGitCredential
+// and withholdTokenRemote).
 func (s *Server) hasUserScopeGitSecret(ctx context.Context, project *store.Project, initiatorID string) bool {
-	if s.secretBackend == nil || project == nil || project.GitRemote == "" {
-		return false
-	}
-	var userIDs []string
-	if initiatorID != "" {
-		userIDs = append(userIDs, initiatorID)
-	}
-	if project.CreatedBy != "" && project.CreatedBy != initiatorID {
-		userIDs = append(userIDs, project.CreatedBy)
-	}
-	if len(userIDs) == 0 {
+	if s.secretBackend == nil || project == nil || project.GitRemote == "" || initiatorID == "" {
 		return false
 	}
 
@@ -211,10 +245,8 @@ func (s *Server) hasUserScopeGitSecret(ctx context.Context, project *store.Proje
 		}
 	}
 
-	for _, uid := range userIDs {
-		if meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeUser, uid); err == nil && meta != nil && isProvisionCredentialSecretType(meta.SecretType) {
-			return true
-		}
+	if meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeUser, initiatorID); err == nil && meta != nil && isProvisionCredentialSecretType(meta.SecretType) {
+		return true
 	}
 	return false
 }
@@ -243,26 +275,32 @@ func sshProbeKnownDetail(err error) (string, bool) {
 	}
 }
 
-// vetRemoteHost resolves the destination host of remoteURL (HTTPS, git, or SSH)
-// on non-workstation hubs and rejects lookup failures, empty results, zone-scoped
-// addresses, or any IP blocked by ssrfclient.IsBlockedPrivateOrLocal.
+// vetRemoteHost resolves the destination host of remoteURL (HTTPS or SSH) on
+// non-workstation hubs, rejects disallowed schemes (such as git:// or http://),
+// lookup failures, empty results, zone-scoped addresses, or any IP blocked by
+// ssrfclient.IsBlockedPrivateOrLocal, and returns the first vetted IP along
+// with the parsed host and port for pinned dialing.
 // Workstation hubs permit local and private remotes.
-func (p *hubWorkspaceMigrationGitProbe) vetRemoteHost(ctx context.Context, remoteURL string) error {
+func (p *hubWorkspaceMigrationGitProbe) vetRemoteHost(ctx context.Context, remoteURL string) (vettedRemoteTarget, error) {
 	if p.srv.workstation {
-		return nil
+		return vettedRemoteTarget{}, nil
 	}
-	host := extractProbeRemoteHost(remoteURL)
-	if host == "" {
-		return fmt.Errorf("remote host could not be parsed")
+	host, port, err := extractHostedProbeRemoteHostPort(remoteURL)
+	if err != nil {
+		return vettedRemoteTarget{}, err
 	}
 	if strings.Contains(host, "%") {
-		return fmt.Errorf("remote host resolves to a blocked address")
+		return vettedRemoteTarget{}, fmt.Errorf("remote host resolves to a blocked address")
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if ssrfclient.IsBlockedPrivateOrLocal(ip) {
-			return fmt.Errorf("remote host resolves to a blocked address")
+			return vettedRemoteTarget{}, fmt.Errorf("remote host resolves to a blocked address")
 		}
-		return nil
+		addr, ok := netip.AddrFromSlice(ip)
+		if !ok || !addr.IsValid() || addr.Zone() != "" {
+			return vettedRemoteTarget{}, fmt.Errorf("remote host resolves to a blocked address")
+		}
+		return vettedRemoteTarget{host: host, port: port, ip: addr.Unmap()}, nil
 	}
 	lookup := p.lookupIPAddr
 	if lookup == nil {
@@ -270,27 +308,68 @@ func (p *hubWorkspaceMigrationGitProbe) vetRemoteHost(ctx context.Context, remot
 	}
 	ips, err := lookup(ctx, host)
 	if err != nil || len(ips) == 0 {
-		return fmt.Errorf("remote host could not be resolved")
+		return vettedRemoteTarget{}, fmt.Errorf("remote host could not be resolved")
 	}
+	var firstIP netip.Addr
 	for _, ip := range ips {
 		if ip.Zone != "" || ssrfclient.IsBlockedPrivateOrLocal(ip.IP) {
-			return fmt.Errorf("remote host resolves to a blocked address")
+			return vettedRemoteTarget{}, fmt.Errorf("remote host resolves to a blocked address")
+		}
+		addr, ok := netip.AddrFromSlice(ip.IP)
+		if !ok || !addr.IsValid() || addr.Zone() != "" {
+			return vettedRemoteTarget{}, fmt.Errorf("remote host resolves to a blocked address")
+		}
+		if !firstIP.IsValid() {
+			firstIP = addr.Unmap()
 		}
 	}
-	return nil
+	if !firstIP.IsValid() {
+		return vettedRemoteTarget{}, fmt.Errorf("remote host could not be resolved")
+	}
+	return vettedRemoteTarget{host: host, port: port, ip: firstIP}, nil
 }
 
-func extractProbeRemoteHost(remoteURL string) string {
+func extractHostedProbeRemoteHostPort(remoteURL string) (string, string, error) {
 	trimmed := strings.TrimSpace(remoteURL)
 	if isSSHCloneURL(trimmed) {
-		if host, _, ok := provision.ParseSSHCloneHostPort(trimmed); ok {
-			return host
+		host, port, ok := provision.ParseSSHCloneHostPort(trimmed)
+		if !ok || host == "" || port <= 0 || port > 65535 {
+			return "", "", fmt.Errorf("remote host could not be parsed")
 		}
-		return ""
+		return host, strconv.Itoa(port), nil
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil {
-		return ""
+	if err != nil || u.Hostname() == "" {
+		return "", "", fmt.Errorf("remote host could not be parsed")
 	}
-	return u.Hostname()
+	if !strings.EqualFold(u.Scheme, "https") {
+		return "", "", fmt.Errorf("remote scheme %q is not allowed on hosted hubs", u.Scheme)
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	} else {
+		p, err := strconv.Atoi(port)
+		if err != nil || p <= 0 || p > 65535 {
+			return "", "", fmt.Errorf("remote port could not be parsed")
+		}
+	}
+	return u.Hostname(), port, nil
+}
+
+// stripProxyEnvVars removes inherited HTTP/HTTPS/ALL/NO proxy environment
+// variables so host proxy configuration (especially NO_PROXY) cannot bypass
+// the per-probe pinned loopback CONNECT proxy.
+func stripProxyEnvVars(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(k) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+			continue
+		default:
+			out = append(out, kv)
+		}
+	}
+	return out
 }

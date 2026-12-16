@@ -168,7 +168,7 @@ func (s *Service) DryRun(ctx context.Context, project *store.Project, initiatorI
 	if err := ValidateRequest(&req); err != nil {
 		return nil, err
 	}
-	preflight, _, err := s.preflight(ctx, project, initiatorID, req)
+	preflight, _, err := s.preflight(ctx, project, initiatorID, req, true)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +226,7 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 		return nil, fmt.Errorf("check active migration: %w", err)
 	}
 
-	preflight, paths, err := s.preflight(ctx, project, initiatorID, req)
+	preflight, paths, err := s.preflight(ctx, project, initiatorID, req, false)
 	if err != nil {
 		return nil, err
 	}

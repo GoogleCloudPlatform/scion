@@ -1827,7 +1827,7 @@ func TestService_RemoteNormalizationWithCredentialsAndPort(t *testing.T) {
 			DefaultBranch: "main",
 			PreserveAs:    "orig-workspace",
 			Reincarnate:   "none",
-		})
+		}, true)
 		if err != nil {
 			t.Fatalf("preflight: %v", err)
 		}
@@ -1934,5 +1934,48 @@ func (p *countingGitProbe) ProbeRemote(_ context.Context, _ RemoteProbeInput) (R
 }
 
 func (p *countingGitProbe) InspectWorkspace(_ context.Context, _ string) (WorkspaceGitStatus, error) {
+	return WorkspaceGitStatus{}, nil
+}
+
+func TestService_DryRunFlagPropagatedToRemoteProbe(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+	var seen []bool
+	svc.deps.GitProbe = &recordingDryRunProbe{
+		onProbe: func(in RemoteProbeInput) {
+			seen = append(seen, in.DryRun)
+		},
+	}
+
+	req := Request{
+		TargetMode: "clone-per-agent",
+		GitRemote:  "https://github.com/org/repo",
+	}
+	if _, err := svc.DryRun(ctx, proj, "u1", req); err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	if _, err := svc.Start(ctx, proj, "u1", req); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if len(seen) != 2 || !seen[0] || seen[1] {
+		t.Fatalf("RemoteProbeInput.DryRun calls = %v, want [true false]", seen)
+	}
+}
+
+type recordingDryRunProbe struct {
+	onProbe func(RemoteProbeInput)
+}
+
+func (p *recordingDryRunProbe) ProbeRemote(_ context.Context, in RemoteProbeInput) (RemoteProbeResult, error) {
+	if p.onProbe != nil {
+		p.onProbe(in)
+	}
+	return RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "main"}, nil
+}
+
+func (p *recordingDryRunProbe) InspectWorkspace(_ context.Context, _ string) (WorkspaceGitStatus, error) {
 	return WorkspaceGitStatus{}, nil
 }

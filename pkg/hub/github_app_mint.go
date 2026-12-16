@@ -108,14 +108,18 @@ type githubMintSeams struct {
 	dryRun        bool
 }
 
+func readOnlyGitHubMintSeams(s *Server) githubMintSeams {
+	return githubMintSeams{
+		store:         dryrun.NewReadOnlyStore(s.store),
+		events:        noopEventPublisher{},
+		persistStatus: false,
+		dryRun:        true,
+	}
+}
+
 func githubMintSeamsForServer(ctx context.Context, s *Server, extraRead bool) githubMintSeams {
 	if isDryRunPreview(ctx) {
-		return githubMintSeams{
-			store:         dryrun.NewReadOnlyStore(s.store),
-			events:        noopEventPublisher{},
-			persistStatus: false,
-			dryRun:        true,
-		}
+		return readOnlyGitHubMintSeams(s)
 	}
 	return githubMintSeams{
 		store:         s.store,
@@ -152,10 +156,22 @@ func (s *Server) mintGitHubAppTokenInternal(
 	overrideRepos []string,
 	extraRead bool,
 ) (string, string, map[string]string, error) {
+	return mintGitHubAppTokenWithSeams(ctx, s, project, requested, useCache, overrideRepos, extraRead, githubMintSeamsForServer(ctx, s, extraRead))
+}
+
+func mintGitHubAppTokenWithSeams(
+	ctx context.Context,
+	s *Server,
+	project *store.Project,
+	requested *githubapp.TokenPermissions,
+	useCache bool,
+	overrideRepos []string,
+	extraRead bool,
+	seams githubMintSeams,
+) (string, string, map[string]string, error) {
 	if project == nil || project.GitHubInstallationID == nil {
 		return "", "", nil, fmt.Errorf("project has no GitHub App installation")
 	}
-	seams := githubMintSeamsForServer(ctx, s, extraRead)
 
 	// Single choke for every token delivery leg (hub-host clone and pull,
 	// agent env at create and refresh, the agent token-refresh endpoint,
@@ -476,4 +492,19 @@ func (s *Server) MintGitHubAppTokenForProject(ctx context.Context, project *stor
 	}
 
 	return s.mintGitHubAppToken(ctx, project)
+}
+
+// MintGitHubAppTokenForProjectReadOnly mints a GitHub App installation token
+// for project using read-only seams (ReadOnlyStore + noopEventPublisher +
+// persistStatus=false) so dry-run probes never write project.GitHubAppStatus
+// or emit PublishProjectUpdated events.
+func MintGitHubAppTokenForProjectReadOnly(ctx context.Context, s *Server, project *store.Project) (string, string, error) {
+	if s == nil || project == nil || project.GitHubInstallationID == nil {
+		return "", "", nil
+	}
+	if !s.IsGitHubAppConfigured() {
+		return "", "", nil
+	}
+	tok, exp, _, err := mintGitHubAppTokenWithSeams(ctx, s, project, nil, false, nil, false, readOnlyGitHubMintSeams(s))
+	return tok, exp, err
 }
