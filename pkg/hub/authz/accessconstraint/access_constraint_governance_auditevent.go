@@ -32,9 +32,6 @@ func withAccessBoundaryAuditOperation(ctx context.Context) context.Context {
 		return ctx
 	}
 	correlationID := logging.RequestIDFromContext(ctx)
-	if correlationID == "" {
-		correlationID = CorrelationIDFromContext(ctx)
-	}
 	operation := auditevent.StartOperation()
 	if correlationID != "" {
 		// Validation remains in the builder inside the transaction. Keeping a

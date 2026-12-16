@@ -1529,22 +1529,3 @@ func (gs *GovernanceService) IsConstraintAdmin(ctx context.Context, userID strin
 
 	return false, nil
 }
-
-// ---------------------------------------------------------------------------
-// Audit helpers
-// ---------------------------------------------------------------------------
-
-// CorrelationIDFromContext extracts a correlation ID from the context.
-// Returns empty string if none is set.
-func CorrelationIDFromContext(ctx context.Context) string {
-	if v := ctx.Value(CorrelationIDKey); v != nil {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
-}
-
-type contextKey string
-
-const CorrelationIDKey contextKey = "correlation_id"

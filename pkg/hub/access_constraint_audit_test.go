@@ -616,15 +616,3 @@ func TestRecovery_ListRecoveryDisabled(t *testing.T) {
 	assert.Equal(t, created.ID, disabled[0].ID)
 	assert.True(t, disabled[0].Disabled)
 }
-
-// ---------------------------------------------------------------------------
-// 14. Correlation ID from context
-// ---------------------------------------------------------------------------
-
-func TestCorrelationIDFromContext(t *testing.T) {
-	ctx := context.Background()
-	assert.Equal(t, "", correlationIDFromContext(ctx), "empty context should return empty string")
-
-	ctx = context.WithValue(ctx, correlationIDKey, "req-123")
-	assert.Equal(t, "req-123", correlationIDFromContext(ctx))
-}
