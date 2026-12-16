@@ -246,19 +246,44 @@ func (s *Server) revokeUserSessions(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 
-	if err := s.store.IncrementSessionGeneration(r.Context(), id); err != nil {
+	ctx := r.Context()
+	auditActor := s.buildAuditActorFromContext(ctx)
+	var userEmail string
+	if err := s.store.WithTx(ctx, func(tx store.Store) error {
+		if err := tx.IncrementSessionGeneration(ctx, id); err != nil {
+			return err
+		}
+		if u, err := tx.GetUser(ctx, id); err == nil && u != nil {
+			userEmail = u.Email
+		}
+		record := &store.MutationAuditRecord{
+			MutationType: "user.sessions.revoke",
+			TargetType:   "user",
+			TargetID:     id,
+			AfterSummary: fmt.Sprintf(`{"user_id":%q}`, id),
+			Timestamp:    time.Now(),
+		}
+		auditActor.ApplyActor(record)
+		if record.ActorPrincipalID == "" {
+			record.ActorPrincipalKind = "user"
+			record.ActorPrincipalID = admin.ID()
+		}
+		if err := tx.CreateMutationAudit(ctx, record); err != nil {
+			return fmt.Errorf("audit revoke user sessions: %w", err)
+		}
+		return nil
+	}); err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
 
-	if u, err := s.store.GetUser(r.Context(), id); err == nil && u != nil && u.Email != "" {
-		s.InvalidateProxyUserCache(u.Email)
+	if userEmail != "" {
+		s.InvalidateProxyUserCache(userEmail)
 	}
 	s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: id})
 	slog.Info("Admin revoked all sessions for user",
 		"user_id", id,
-		"admin_id", admin.ID(),
-		"admin_email", admin.Email())
+		"admin_id", admin.ID())
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 

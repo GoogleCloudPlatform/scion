@@ -15,9 +15,11 @@
 package hub
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Test identity web sessions on proxy-auth hubs (ptone/scion#4240, phase
@@ -160,13 +162,25 @@ func (r *GoogleIdentityResolver) isTransportIdentity(email string) bool {
 	return isReservedPlatformIdentity(email, r.platformAuthSA) || r.driverPrincipals.contains(email)
 }
 
-// logProxyDriverCreateRefusal logs an admin request refused because it would
-// create a user for a proxy driver principal: the endpoint, the acting
-// principal and the email, with the specific reason. The answer to the
-// caller does not name drivers (see proxyDriverPrincipalUserMessage).
+const inviteAuditUserCreationRefused InviteAuditEventType = "user_creation_refused"
+
+// logProxyDriverCreateRefusal emits an invite audit refusal recording the
+// refused email and logs a sanitized operational warning (without email) for an
+// admin request refused because it would create a user for a proxy driver
+// principal. The answer to the caller does not name drivers (see
+// proxyDriverPrincipalUserMessage).
 func logProxyDriverCreateRefusal(endpoint, actorID, email string) {
+	_ = NewLogAuditLogger("[Hub Audit]", false).LogInviteAuditEvent(context.Background(), &InviteAuditEvent{
+		EventType:  inviteAuditUserCreationRefused,
+		Email:      email,
+		ActorID:    actorID,
+		Success:    false,
+		FailReason: proxyDriverPrincipalLogReason,
+		Timestamp:  time.Now(),
+		Details:    map[string]string{"endpoint": endpoint},
+	})
 	slog.Warn("user creation refused: the email is a proxy driver principal",
-		"endpoint", endpoint, "actor", actorID, "email", email, "reason", proxyDriverPrincipalLogReason)
+		"endpoint", endpoint, "actor", actorID, "reason", proxyDriverPrincipalLogReason)
 }
 
 // writeDriverPrincipalRefusal answers a driver principal request that has no

@@ -2186,20 +2186,35 @@ func reconcileSuperAdminBindings(ctx context.Context, s store.Store, adminEmails
 
 				if isUIPromoted {
 					slog.Info("skipping demotion for UI-promoted admin",
-						"user_id", u.ID, "email", u.Email)
+						"user_id", u.ID)
 					continue
 				}
 
 				// Reverse: demote role and delete super-admin binding (config-granted only).
 				if u.Role == "admin" {
 					slog.Warn("demoting user: removed from AdminEmails",
-						"user_id", u.ID, "email", u.Email, "old_role", "admin", "new_role", demoteTo)
+						"user_id", u.ID, "old_role", "admin", "new_role", demoteTo)
 					u.Role = demoteTo
 					if err := s.UpdateUser(ctx, u); err != nil {
 						slog.Warn("failed to demote user during reconciliation",
 							"user_id", u.ID, "error", err)
 					} else {
 						demoted++
+						before, _ := json.Marshal(map[string]string{"role": "admin", "email": u.Email})
+						after, _ := json.Marshal(map[string]string{"role": demoteTo, "reason": "removed_from_admin_emails"})
+						if auditErr := s.CreateMutationAudit(ctx, &store.MutationAuditRecord{
+							Timestamp:          time.Now().UTC(),
+							MutationType:       "admin_reconcile_demote",
+							ActorPrincipalKind: "system",
+							ActorPrincipalID:   store.SystemReconcileCreatedBy,
+							TargetType:         "user",
+							TargetID:           u.ID,
+							BeforeSummary:      string(before),
+							AfterSummary:       string(after),
+						}); auditErr != nil {
+							slog.Warn("failed to record admin demotion audit during reconciliation",
+								"user_id", u.ID, "error", auditErr)
+						}
 						reconcileApplyDefaultUserRoleGrants(ctx, s, u, defaultRole, customDefaultRoleEnabled)
 					}
 				}
@@ -2207,12 +2222,36 @@ func reconcileSuperAdminBindings(ctx context.Context, s store.Store, adminEmails
 				for _, b := range bindings {
 					if b.ScopeType == store.RoleScopeSystem && b.RoleDefinitionID == rd.ID {
 						slog.Warn("deleting orphaned super-admin binding",
-							"user_id", u.ID, "email", u.Email, "binding_id", b.ID)
+							"user_id", u.ID, "binding_id", b.ID)
 						if err := s.DeleteRoleBinding(ctx, b.ID); err != nil {
 							slog.Warn("failed to delete orphaned super-admin binding",
 								"binding_id", b.ID, "error", err)
 						} else {
 							deleted++
+							before, _ := json.Marshal(map[string]string{
+								"binding_id":   b.ID,
+								"principal_id": u.ID,
+								"email":        u.Email,
+								"role":         store.SystemRoleSuperAdmin,
+								"scope_type":   b.ScopeType,
+							})
+							after, _ := json.Marshal(map[string]any{
+								"deleted": true,
+								"reason":  "orphaned_super_admin_binding",
+							})
+							if auditErr := s.CreateMutationAudit(ctx, &store.MutationAuditRecord{
+								Timestamp:          time.Now().UTC(),
+								MutationType:       "admin_reconcile_binding_delete",
+								ActorPrincipalKind: "system",
+								ActorPrincipalID:   store.SystemReconcileCreatedBy,
+								TargetType:         "role_binding",
+								TargetID:           b.ID,
+								BeforeSummary:      string(before),
+								AfterSummary:       string(after),
+							}); auditErr != nil {
+								slog.Warn("failed to record super-admin binding deletion audit during reconciliation",
+									"user_id", u.ID, "binding_id", b.ID, "error", auditErr)
+							}
 						}
 					}
 				}
