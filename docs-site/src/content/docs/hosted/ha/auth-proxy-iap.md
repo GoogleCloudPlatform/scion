@@ -659,7 +659,7 @@ The CLI can mint and auto-refresh IAP transport tokens entirely in memory with n
 
 ### Using `hubs.<name>.transport` in `~/.scion/context.yaml`
 
-`scion hub add` writes the transport settings onto the hub entry in `~/.scion/context.yaml` (the same fields are accepted under `hub.transport` in `settings.yaml`):
+`scion hub add` writes the transport settings onto the hub entry under `hubs.<name>.transport` in `~/.scion/context.yaml` (`service_account`, `iap_method`, and `transport_command` are configured only in `~/.scion/context.yaml`, not in `settings.yaml`):
 
 ```yaml
 hubs:
