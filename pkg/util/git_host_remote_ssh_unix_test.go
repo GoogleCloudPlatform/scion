@@ -19,6 +19,7 @@ package util
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -366,6 +367,62 @@ func TestHostGitRemoteEnvSSH_EffectiveConfigViaSSHG(t *testing.T) {
 	}
 	if got := effective["controlpath"]; len(got) > 0 && !slices.Equal(got, []string{"none"}) {
 		t.Errorf("effective controlpath = %v, want empty or [none]", got)
+	}
+}
+
+func TestHostGitRemoteEnvSSH_PinnedHostIPEffectiveConfigViaSSHG(t *testing.T) {
+	requireSSHAndGit(t)
+	projectKey := fakesshd.GenerateEd25519Key(t)
+	ident := &SSHIdentity{
+		PrivateKey: projectKey.PrivateKeyPEM,
+		KnownHosts: []byte("git.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"),
+		PinnedHost: "git.example.test",
+		PinnedIP:   netip.MustParseAddr("93.184.216.34"),
+	}
+	env, cleanup, err := HostGitRemoteEnvSSH(os.Environ(), "ssh://git@git.example.test/org/repo.git", ident)
+	if err != nil {
+		t.Fatalf("HostGitRemoteEnvSSH: %v", err)
+	}
+	defer cleanup()
+
+	var sshCmd string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GIT_SSH_COMMAND=") {
+			sshCmd = strings.TrimPrefix(kv, "GIT_SSH_COMMAND=")
+			break
+		}
+	}
+	cmd := exec.Command("sh", "-c", sshCmd+" -G git@git.example.test")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("ssh -G failed: %v\n%s", err, string(out))
+	}
+
+	effective := make(map[string][]string)
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		effective[strings.ToLower(k)] = append(effective[strings.ToLower(k)], strings.TrimSpace(v))
+	}
+
+	if got := effective["hostname"]; !slices.Equal(got, []string{"93.184.216.34"}) {
+		t.Errorf("effective hostname = %v, want [93.184.216.34]", got)
+	}
+	if got := effective["hostkeyalias"]; !slices.Equal(got, []string{"git.example.test"}) {
+		t.Errorf("effective hostkeyalias = %v, want [git.example.test]", got)
+	}
+	if got := effective["stricthostkeychecking"]; !slices.Equal(got, []string{"yes"}) && !slices.Equal(got, []string{"true"}) {
+		t.Errorf("effective stricthostkeychecking = %v, want [yes] or [true]", got)
+	}
+	if got := effective["proxycommand"]; len(got) > 0 && !slices.Equal(got, []string{"none"}) {
+		t.Errorf("effective proxycommand = %v, want empty or [none]", got)
 	}
 }
 
