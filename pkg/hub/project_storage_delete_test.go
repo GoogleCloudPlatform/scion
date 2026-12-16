@@ -38,13 +38,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// prefixRecorder is object storage that records DeletePrefix calls; any
-// other call panics (the storage cleanup makes none).
+// prefixRecorder is object storage that records DeletePrefix calls and reports
+// storage identity for health checks; any other call panics (the storage
+// cleanup makes none).
 type prefixRecorder struct {
 	storage.Storage
 	mu       sync.Mutex
 	prefixes []string
 }
+
+func (p *prefixRecorder) Provider() storage.Provider { return storage.ProviderLocal }
+func (p *prefixRecorder) Bucket() string             { return "" }
 
 func (p *prefixRecorder) DeletePrefix(_ context.Context, prefix string) error {
 	p.mu.Lock()

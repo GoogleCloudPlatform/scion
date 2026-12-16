@@ -185,6 +185,35 @@ type HealthSummaryHub struct {
 	// same value as testAdminWebSessions in GET /api/v1/test-infra/status).
 	// Read-only.
 	TestAdminWebSessionsEnabled bool `json:"test_admin_web_sessions_enabled"`
+	// Storage describes the active object storage backend of the serving
+	// hub instance (provider, bucket, and hub-scoped prefix). Omitted when
+	// no storage backend is configured.
+	Storage *HealthSummaryStorage `json:"storage,omitempty"`
+}
+
+// HealthSummaryStorage describes the active object storage backend of the
+// serving hub instance. It exposes only non-secret identity fields (provider,
+// bucket, prefix) and never includes credentials, local filesystem paths,
+// endpoints, or signed URLs.
+type HealthSummaryStorage struct {
+	Provider string `json:"provider"`
+	Bucket   string `json:"bucket,omitempty"`
+	Prefix   string `json:"prefix,omitempty"`
+}
+
+func activeHealthSummaryStorage(s *Server) *HealthSummaryStorage {
+	stor := s.GetStorage()
+	if stor == nil {
+		return nil
+	}
+	info := &HealthSummaryStorage{
+		Provider: string(stor.Provider()),
+		Bucket:   stor.Bucket(),
+	}
+	if hubID := s.HubID(); hubID != "" {
+		info.Prefix = "hubs/" + hubID + "/"
+	}
+	return info
 }
 
 // HealthSummaryBrokers is the runtime broker section of the health
@@ -425,6 +454,7 @@ func (s *Server) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hubSummary.InstanceID = s.InstanceID()
+	hubSummary.Storage = activeHealthSummaryStorage(s)
 	hubSummary.TestIdentitiesEnabled = s.testIdentities.enabled
 	hubSummary.TestAdminIdentitiesEnabled = s.testAdminTierEnabled(testAdminKindHubAdmin)
 	hubSummary.TestSuperAdminIdentitiesEnabled = s.testAdminTierEnabled(testAdminKindSuperAdmin)

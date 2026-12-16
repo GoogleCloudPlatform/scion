@@ -157,6 +157,17 @@ type HealthSummaryHub struct {
 	// TestModePreconditions names the preconditions that admitted
 	// TestMode; empty when the level is off.
 	TestModePreconditions []string `json:"test_mode_preconditions"`
+	// Storage describes the active object storage backend of the serving
+	// hub instance; nil when unconfigured or omitted by an older hub.
+	Storage *HealthSummaryStorage `json:"storage,omitempty"`
+}
+
+// HealthSummaryStorage describes the active object storage backend of the
+// serving hub instance.
+type HealthSummaryStorage struct {
+	Provider string `json:"provider"`
+	Bucket   string `json:"bucket,omitempty"`
+	Prefix   string `json:"prefix,omitempty"`
 }
 
 // HealthSummaryHubFleet counts the live hub instances by status.

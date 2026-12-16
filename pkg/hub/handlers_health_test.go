@@ -298,3 +298,71 @@ func TestReadyz_ArtifactStoreStartupLifecycle(t *testing.T) {
 		assert.Equal(t, "artifact store initializing", readyBody["reason"])
 	})
 }
+
+type stubHealthStorage struct {
+	storage.Storage
+	provider storage.Provider
+	bucket   string
+}
+
+func (s *stubHealthStorage) Provider() storage.Provider { return s.provider }
+func (s *stubHealthStorage) Bucket() string             { return s.bucket }
+
+// TestHealthz_StorageProviderOnly verifies that unauthenticated /healthz
+// exposes only the storage provider enum and never leaks bucket names,
+// prefixes, local paths, endpoints, or credentials.
+func TestHealthz_StorageProviderOnly(t *testing.T) {
+	t.Run("unconfigured storage omits storage_provider", func(t *testing.T) {
+		srv, _ := testServer(t)
+		srv.SetStorage(nil)
+
+		rec := doRequest(t, srv, http.MethodGet, "/healthz", nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+		_, exists := raw["storage_provider"]
+		assert.False(t, exists, "storage_provider should be omitted when storage is nil")
+	})
+
+	cases := []struct {
+		name     string
+		provider storage.Provider
+		bucket   string
+	}{
+		{name: "local", provider: storage.ProviderLocal, bucket: "local-secret-bucket"},
+		{name: "gcs", provider: storage.ProviderGCS, bucket: "prod-gcs-bucket-private"},
+		{name: "s3", provider: storage.ProviderS3, bucket: "prod-s3-bucket-private"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := testServer(t)
+			srv.hubID = "hub-test-id-123"
+			if tc.provider == storage.ProviderLocal {
+				localDir := filepath.Join(t.TempDir(), "secret-local-path")
+				loc, err := storage.NewLocal(storage.Config{
+					Provider:  storage.ProviderLocal,
+					Bucket:    tc.bucket,
+					LocalPath: localDir,
+				})
+				require.NoError(t, err)
+				srv.SetStorage(loc)
+			} else {
+				srv.SetStorage(&stubHealthStorage{provider: tc.provider, bucket: tc.bucket})
+			}
+
+			rec := doRequest(t, srv, http.MethodGet, "/healthz", nil)
+			require.Equal(t, http.StatusOK, rec.Code)
+
+			var resp HealthResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Equal(t, string(tc.provider), resp.StorageProvider)
+
+			body := rec.Body.String()
+			assert.NotContains(t, body, tc.bucket, "/healthz must not expose bucket name")
+			assert.NotContains(t, body, "hubs/hub-test-id-123/", "/healthz must not expose storage prefix")
+			assert.NotContains(t, body, "secret-local-path", "/healthz must not expose local filesystem path")
+		})
+	}
+}

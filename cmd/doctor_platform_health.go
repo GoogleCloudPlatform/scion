@@ -352,6 +352,20 @@ func healthSummaryHubLine(s *hubclient.HealthSummary) string {
 	default:
 		line += "; version " + h.Version
 	}
+	if h.Storage != nil && h.Storage.Provider != "" {
+		var details []string
+		if h.Storage.Bucket != "" {
+			details = append(details, "bucket "+h.Storage.Bucket)
+		}
+		if h.Storage.Prefix != "" {
+			details = append(details, "prefix "+h.Storage.Prefix)
+		}
+		if len(details) > 0 {
+			line += fmt.Sprintf("; storage %s (%s)", h.Storage.Provider, strings.Join(details, ", "))
+		} else {
+			line += "; storage " + h.Storage.Provider
+		}
+	}
 	return line
 }
 

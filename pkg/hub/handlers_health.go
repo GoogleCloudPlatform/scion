@@ -34,14 +34,15 @@ type HealthResponse struct {
 	// Status must stay the first field: shell health checks
 	// (scripts/starter-hub/gce-start-hub.sh, scripts/single-node-vm/deploy.sh)
 	// read the top-level status by matching the body prefix {"status":"...".
-	Status       string            `json:"status"`
-	Version      string            `json:"version"`
-	ScionVersion string            `json:"scionVersion"`
-	HubID        string            `json:"hub_id,omitempty"`
-	HubName      string            `json:"hub_name,omitempty"`
-	Uptime       string            `json:"uptime"`
-	Checks       map[string]string `json:"checks,omitempty"`
-	Stats        *HealthStats      `json:"stats,omitempty"`
+	Status          string            `json:"status"`
+	Version         string            `json:"version"`
+	ScionVersion    string            `json:"scionVersion"`
+	HubID           string            `json:"hub_id,omitempty"`
+	HubName         string            `json:"hub_name,omitempty"`
+	Uptime          string            `json:"uptime"`
+	StorageProvider string            `json:"storage_provider,omitempty"`
+	Checks          map[string]string `json:"checks,omitempty"`
+	Stats           *HealthStats      `json:"stats,omitempty"`
 }
 
 // Composite health status values reported by /healthz (HealthResponse.Status
@@ -144,31 +145,40 @@ type HealthStats struct {
 	Projects         int `json:"projects,omitempty"`
 }
 
+func activeStorageProvider(s *Server) string {
+	if stor := s.GetStorage(); stor != nil {
+		return string(stor.Provider())
+	}
+	return ""
+}
+
 // GetHealthInfo returns the current health status of the Hub server.
 // This can be called directly by co-located components (e.g., the WebServer)
 // to build composite health responses without making an HTTP round-trip.
 func (s *Server) GetHealthInfo(ctx context.Context) *HealthResponse {
 	if s.ShuttingDown() {
 		return &HealthResponse{
-			Status:       HealthStatusUnhealthy,
-			Version:      "0.1.0", // TODO: Get from build info
-			ScionVersion: version.Short(),
-			HubID:        s.HubID(),
-			HubName:      s.HubName(),
-			Uptime:       time.Since(s.startTime).Round(time.Second).String(),
-			Checks:       map[string]string{"shutdown": "unhealthy: shutting down"},
+			Status:          HealthStatusUnhealthy,
+			Version:         "0.1.0", // TODO: Get from build info
+			ScionVersion:    version.Short(),
+			HubID:           s.HubID(),
+			HubName:         s.HubName(),
+			Uptime:          time.Since(s.startTime).Round(time.Second).String(),
+			StorageProvider: activeStorageProvider(s),
+			Checks:          map[string]string{"shutdown": "unhealthy: shutting down"},
 		}
 	}
 	checks := s.healthChecks(ctx)
 	return &HealthResponse{
-		Status:       deriveHealthStatus(checks),
-		Version:      "0.1.0", // TODO: Get from build info
-		ScionVersion: version.Short(),
-		HubID:        s.HubID(),
-		HubName:      s.HubName(),
-		Uptime:       time.Since(s.startTime).Round(time.Second).String(),
-		Checks:       checks,
-		Stats:        s.healthStats(ctx),
+		Status:          deriveHealthStatus(checks),
+		Version:         "0.1.0", // TODO: Get from build info
+		ScionVersion:    version.Short(),
+		HubID:           s.HubID(),
+		HubName:         s.HubName(),
+		Uptime:          time.Since(s.startTime).Round(time.Second).String(),
+		StorageProvider: activeStorageProvider(s),
+		Checks:          checks,
+		Stats:           s.healthStats(ctx),
 	}
 }
 
