@@ -16,6 +16,8 @@ package triggerhandlers
 
 import (
 	"encoding/json"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
@@ -194,4 +196,32 @@ func TestGitHubTriggerSettingsIdentityPredicates(t *testing.T) {
 			assert.Equal(t, tc.wantRedactView, shouldRedactGitHubTriggerRouting(tc.id), "shouldRedactGitHubTriggerRouting")
 		})
 	}
+}
+
+func TestProjectGitHubTriggerRoutingView_FieldSetPin(t *testing.T) {
+	want := []string{
+		"PrimaryProject",
+		"IsPrimary",
+		"OtherProjects",
+		"Status",
+		"Redacted",
+	}
+
+	rt := reflect.TypeOf(ProjectGitHubTriggerRoutingView{})
+	got := make([]string, 0, rt.NumField())
+	for i := 0; i < rt.NumField(); i++ {
+		got = append(got, rt.Field(i).Name)
+	}
+
+	wantSorted := slices.Clone(want)
+	gotSorted := slices.Clone(got)
+	slices.Sort(wantSorted)
+	slices.Sort(gotSorted)
+
+	assert.Equal(t, wantSorted, gotSorted,
+		"ProjectGitHubTriggerRoutingView field set changed (count=%d, got=%v, want=%v): "+
+			"adding, removing, or renaming a field requires an explicit redaction decision in "+
+			"redactGitHubTriggerRoutingForAgent and an update to this pin",
+		rt.NumField(), got, want,
+	)
 }
