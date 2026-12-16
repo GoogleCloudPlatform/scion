@@ -220,8 +220,205 @@ func TestJournal_HasStarted_RolledBack(t *testing.T) {
 		j := newTestJournal(t)
 		j.State = JournalRolledBack
 		j.Rollback = &RollbackRecord{
+			Settings:   ItemStatus{State: StepDone},
 			Deregister: []DeregisterItem{{BrokerID: "b-1", ItemStatus: ItemStatus{State: StepStarted}}},
 		}
 		assert.True(t, j.HasStarted())
 	})
+
+	t.Run("rolled-back with missing or incomplete rollback record fails closed", func(t *testing.T) {
+		incomplete := []struct {
+			name  string
+			setup func(j *Journal)
+		}{
+			{"nil rollback record", func(j *Journal) {
+				j.Rollback = nil
+			}},
+			{"pending settings", func(j *Journal) {
+				j.Rollback = &RollbackRecord{Settings: ItemStatus{State: StepPending}}
+			}},
+			{"empty settings state", func(j *Journal) {
+				j.Rollback = &RollbackRecord{}
+			}},
+			{"pending deregister", func(j *Journal) {
+				j.Rollback = &RollbackRecord{
+					Settings:   ItemStatus{State: StepDone},
+					Deregister: []DeregisterItem{{BrokerID: "b-1", ItemStatus: ItemStatus{State: StepPending}}},
+				}
+			}},
+			{"pending project", func(j *Journal) {
+				j.Rollback = &RollbackRecord{
+					Settings: ItemStatus{State: StepDone},
+					Projects: []RollbackProjectItem{{ProjectID: "p-1", ItemStatus: ItemStatus{State: StepPending}}},
+				}
+			}},
+			{"pending moved", func(j *Journal) {
+				j.Rollback = &RollbackRecord{
+					Settings: ItemStatus{State: StepDone},
+					Moved:    []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepPending}}},
+				}
+			}},
+			{"pending adopted hub revert", func(j *Journal) {
+				j.Rollback = &RollbackRecord{
+					Settings: ItemStatus{State: StepDone},
+					Adopted: []RollbackAdoptedItem{{
+						AgentID:          "a-1",
+						HubReverted:      ItemStatus{State: StepPending},
+						OwnershipRemoved: ItemStatus{State: StepDone},
+					}},
+				}
+			}},
+			{"pending adopted ownership removal", func(j *Journal) {
+				j.Rollback = &RollbackRecord{
+					Settings: ItemStatus{State: StepDone},
+					Adopted: []RollbackAdoptedItem{{
+						AgentID:          "a-1",
+						HubReverted:      ItemStatus{State: StepDone},
+						OwnershipRemoved: ItemStatus{State: StepPending},
+					}},
+				}
+			}},
+			{"started credentials cleanup", func(j *Journal) {
+				j.Register = []RegisterItem{{
+					Key:                "k8s",
+					ItemStatus:         ItemStatus{State: StepDone},
+					CredentialsCleanup: &ItemStatus{State: StepStarted, Error: "cleanup failed"},
+				}}
+				j.Rollback = &RollbackRecord{Settings: ItemStatus{State: StepDone}}
+			}},
+		}
+		for _, tc := range incomplete {
+			t.Run(tc.name, func(t *testing.T) {
+				j := newTestJournal(t)
+				j.State = JournalRolledBack
+				tc.setup(j)
+				assert.True(t, j.HasStarted())
+			})
+		}
+	})
+
+	t.Run("rolled-back with pending credentials cleanup on un-registered instance passes", func(t *testing.T) {
+		j := newTestJournal(t)
+		j.State = JournalRolledBack
+		j.Register = []RegisterItem{
+			{Key: "k8s", ItemStatus: ItemStatus{State: StepStarted, Error: "register failed"}, CredentialsCleanup: &ItemStatus{State: StepDone}},
+			{Key: "docker", ItemStatus: ItemStatus{State: StepPending}, CredentialsCleanup: &ItemStatus{State: StepPending}},
+		}
+		j.Rollback = &RollbackRecord{
+			Settings: ItemStatus{State: StepDone},
+			Moved:    []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}}},
+		}
+		assert.False(t, j.HasStarted())
+	})
+}
+
+func TestJournal_HasStarted_StateMatrix(t *testing.T) {
+	doneForward := func(j *Journal) {
+		j.Settings.State = StepDone
+		j.Switch.State = StepDone
+		j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}, Capacity: ItemStatus{State: StepDone}}}
+		j.Projects = []ProjectItem{{ProjectID: "p-1", ItemStatus: ItemStatus{State: StepDone}}}
+	}
+
+	cases := []struct {
+		name  string
+		setup func(j *Journal)
+		want  bool
+	}{
+		{
+			name:  "applying with all items pending or done allows",
+			setup: func(j *Journal) { j.State = JournalApplying; j.Settings.State = StepDone },
+			want:  false,
+		},
+		{
+			name:  "applying with started forward item blocks",
+			setup: func(j *Journal) { j.State = JournalApplying; j.Settings.State = StepStarted },
+			want:  true,
+		},
+		{
+			name: "awaiting-stop apply without rollback record allows",
+			setup: func(j *Journal) {
+				j.State = JournalAwaitingStop
+				j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}}}
+			},
+			want: false,
+		},
+		{
+			name: "awaiting-stop apply with started forward item blocks",
+			setup: func(j *Journal) {
+				j.State = JournalAwaitingStop
+				j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepStarted}}}
+			},
+			want: true,
+		},
+		{
+			name: "awaiting-stop rollback with done forward items and pending local rollback blocks",
+			setup: func(j *Journal) {
+				j.State = JournalAwaitingStop
+				doneForward(j)
+				j.Rollback = &RollbackRecord{
+					Settings:   ItemStatus{State: StepPending},
+					Deregister: []DeregisterItem{{BrokerID: "b-1", ItemStatus: ItemStatus{State: StepDone}}},
+					Moved:      []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepPending}}},
+				}
+			},
+			want: true,
+		},
+		{
+			name:  "applied with all items done allows",
+			setup: func(j *Journal) { j.State = JournalApplied; doneForward(j) },
+			want:  false,
+		},
+		{
+			name: "applied with started forward item blocks",
+			setup: func(j *Journal) {
+				j.State = JournalApplied
+				doneForward(j)
+				j.Projects[0].State = StepStarted
+			},
+			want: true,
+		},
+		{
+			name: "applied with started credentials cleanup blocks",
+			setup: func(j *Journal) {
+				j.State = JournalApplied
+				doneForward(j)
+				j.Register[0].CredentialsCleanup = &ItemStatus{State: StepStarted}
+			},
+			want: true,
+		},
+		{
+			name: "rolling-back with done forward items and pending rollback items blocks",
+			setup: func(j *Journal) {
+				j.State = JournalRollingBack
+				doneForward(j)
+				j.Rollback = &RollbackRecord{
+					Settings:   ItemStatus{State: StepPending},
+					Deregister: []DeregisterItem{{BrokerID: "b-1", ItemStatus: ItemStatus{State: StepDone}}},
+					Moved:      []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepPending}}},
+				}
+			},
+			want: true,
+		},
+		{
+			name: "rolled-back with complete rollback record and historical started apply item allows",
+			setup: func(j *Journal) {
+				j.State = JournalRolledBack
+				j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepStarted, Error: "register failed"}}}
+				j.Rollback = &RollbackRecord{
+					Settings: ItemStatus{State: StepDone},
+					Moved:    []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}}},
+				}
+			},
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newTestJournal(t)
+			tc.setup(j)
+			assert.Equal(t, tc.want, j.HasStarted())
+		})
+	}
 }

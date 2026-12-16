@@ -260,33 +260,80 @@ func NewJournal(planDigest, legacyBrokerID string, now time.Time) (*Journal, err
 	}, nil
 }
 
-// HasStarted reports whether any active item is "started": a run was
-// interrupted in the middle of an effect. Once a rollback completes
-// (JournalRolledBack), historical forward-apply items left "started" remain
-// in the journal for audit but no longer represent an interrupted run;
-// rollback items are still checked so an incomplete rollback fails closed.
+// rollbackComplete reports whether the journal holds a rollback record whose
+// items are all "done" and no instance credentials cleanup is left "started".
+func (j *Journal) rollbackComplete() bool {
+	if j == nil || j.Rollback == nil {
+		return false
+	}
+	r := j.Rollback
+	if r.Settings.State != StepDone {
+		return false
+	}
+	for _, it := range r.Adopted {
+		if it.HubReverted.State != StepDone || it.OwnershipRemoved.State != StepDone {
+			return false
+		}
+	}
+	for _, it := range r.Projects {
+		if it.State != StepDone {
+			return false
+		}
+	}
+	for _, it := range r.Deregister {
+		if it.State != StepDone {
+			return false
+		}
+	}
+	for _, it := range r.Moved {
+		if it.State != StepDone {
+			return false
+		}
+	}
+	for _, it := range j.Register {
+		if it.CredentialsCleanup != nil && it.CredentialsCleanup.State == StepStarted {
+			return false
+		}
+	}
+	return true
+}
+
+// HasStarted reports whether the journal shows an interrupted or incomplete
+// convert operation that must block server start: any active item left
+// "started", a rollback in progress (JournalRollingBack, or
+// JournalAwaitingStop with a rollback record), or a JournalRolledBack state
+// whose rollback record is missing or incomplete. Once a rollback is
+// verifiably complete, historical forward-apply items left "started" remain
+// in the journal for audit without blocking server start.
 func (j *Journal) HasStarted() bool {
 	if j == nil {
 		return false
 	}
-	if j.State != JournalRolledBack {
-		if j.Settings.State == StepStarted || j.Switch.State == StepStarted {
+	if j.State == JournalRollingBack || (j.State == JournalAwaitingStop && j.Rollback != nil) {
+		return true
+	}
+	if j.State == JournalRolledBack {
+		return !j.rollbackComplete()
+	}
+	if j.Settings.State == StepStarted || j.Switch.State == StepStarted {
+		return true
+	}
+	for _, it := range j.Register {
+		if it.State == StepStarted || it.Capacity.State == StepStarted {
 			return true
 		}
-		for _, it := range j.Register {
-			if it.State == StepStarted || it.Capacity.State == StepStarted {
-				return true
-			}
+		if it.CredentialsCleanup != nil && it.CredentialsCleanup.State == StepStarted {
+			return true
 		}
-		for _, it := range j.AdoptedAgents {
-			if it.OwnershipSeeded.State == StepStarted || it.ContainerCleaned.State == StepStarted || it.HubRepinned.State == StepStarted {
-				return true
-			}
+	}
+	for _, it := range j.AdoptedAgents {
+		if it.OwnershipSeeded.State == StepStarted || it.ContainerCleaned.State == StepStarted || it.HubRepinned.State == StepStarted {
+			return true
 		}
-		for _, it := range j.Projects {
-			if it.State == StepStarted {
-				return true
-			}
+	}
+	for _, it := range j.Projects {
+		if it.State == StepStarted {
+			return true
 		}
 	}
 	if r := j.Rollback; r != nil {
