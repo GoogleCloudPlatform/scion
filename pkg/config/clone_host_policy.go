@@ -18,7 +18,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"strconv"
 	"strings"
 )
@@ -114,15 +113,21 @@ func NormalizeAllowedCloneHosts(entries []string) ([]string, error) {
 // (server.hub.allowed_clone_hosts). When allowlist is empty, every URL is
 // permitted (preserving default behaviour).
 //
-// Matching normalizes case, scheme (https://, ssh://, git://, and scp-style
-// [user@]host:path), userinfo, trailing FQDN dot, and scheme default ports
-// (443 for https, 22 for ssh/scp, 9418 for git). Host comparison is exact —
-// subdomains and lookalike hosts such as evil-github.com or
-// github.com.evil.com never match github.com. A host-only entry without a port
-// matches only the scheme's default port; a host:port entry matches only that
-// exact port. An entry with an owner prefix (host/owner or host/group/sub)
-// matches only repository paths under that exact whole-segment prefix and
-// rejects path traversal segments.
+// When allowlist is non-empty, rawURL must conform to a strict whole-URL
+// grammar (no '?', '#', '%', whitespace, control characters, backslashes, or
+// other characters anywhere):
+//
+//   - https://[user[:token]@]host[:port]/owner/[group/.../]repo[.git][/]
+//   - ssh://[user@]host[:port]/owner/[group/.../]repo[.git][/]
+//   - git://host[:port]/owner/[group/.../]repo[.git][/]
+//   - [user@]host:owner/[group/.../]repo[.git][/]
+//
+// Host matching is exact and case-insensitive (with a single trailing FQDN
+// root dot normalized on DNS hostnames). A host-only entry without a port
+// matches only the scheme's default port (443, 22, 9418); a host:port entry
+// matches only that exact port. An entry with an owner/group prefix
+// (host/owner or host/group/subgroup) matches only repository paths under that
+// exact whole-segment prefix.
 func CheckCloneHostAllowed(rawURL string, allowlist []string) error {
 	if len(allowlist) == 0 {
 		return nil
@@ -157,7 +162,7 @@ func cloneTargetMatchesEntry(target cloneURLTarget, entry allowedCloneHostEntry)
 	if entry.owner == "" {
 		return true
 	}
-	if !target.pathValid || target.path == "" {
+	if target.path == "" {
 		return false
 	}
 	prefix := entry.owner + "/"
@@ -259,8 +264,8 @@ func normalizeCloneAllowlistOwner(raw string) (string, error) {
 	parts := strings.Split(raw, "/")
 	out := make([]string, 0, len(parts))
 	for _, seg := range parts {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", errors.New("owner path must not contain empty, '.' or '..' segments")
+		if !isValidClonePathSegment(seg) {
+			return "", errors.New("owner path segments must match [A-Za-z0-9._-]+, not start with '-', and not be '.' or '..'")
 		}
 		out = append(out, strings.ToLower(seg))
 	}
@@ -283,8 +288,11 @@ func parseCloneTCPPort(s string) (int, error) {
 	return p, nil
 }
 
-// normalizeCloneHost validates and canonicalizes a non-IPv6 hostname or IPv4
-// address: lowercased, single trailing DNS root dot stripped, valid labels.
+// normalizeCloneHost validates and canonicalizes a non-IPv6 hostname or
+// canonical dotted-quad IPv4 address:
+//   - IPv4: strict canonical dotted-quad (no trailing dot, no leading zeros)
+//   - DNS: lowercased ASCII LDH labels, optional single trailing FQDN root dot
+//     stripped, length >= 2, and final label must not be all-numeric (RFC 3696 §2)
 func normalizeCloneHost(raw string) (string, bool) {
 	h := strings.ToLower(raw)
 	if h == "" || len(h) == 1 || strings.HasPrefix(h, "-") || strings.HasPrefix(h, ".") {
@@ -294,7 +302,7 @@ func normalizeCloneHost(raw string) (string, bool) {
 		return "", false
 	}
 	if ip := net.ParseIP(h); ip != nil {
-		if v4 := ip.To4(); v4 != nil {
+		if v4 := ip.To4(); v4 != nil && v4.String() == h {
 			return v4.String(), true
 		}
 		return "", false
@@ -321,6 +329,20 @@ func normalizeCloneHost(raw string) (string, bool) {
 			}
 		}
 	}
+	// Reject all-numeric final label (RFC 3696 §2), which also rejects
+	// trailing-dot IPv4 ("10.0.0.5.") and ambiguous numeric IPv4 forms
+	// ("2130706433", "0177.0.0.1", "127.1", "0x7f.1").
+	lastLabel := labels[len(labels)-1]
+	allDigits := true
+	for i := 0; i < len(lastLabel); i++ {
+		if lastLabel[i] < '0' || lastLabel[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return "", false
+	}
 	return h, true
 }
 
@@ -330,7 +352,6 @@ type cloneURLTarget struct {
 	port          int
 	isDefaultPort bool
 	path          string
-	pathValid     bool
 }
 
 func (t cloneURLTarget) displayHost() string {
@@ -344,12 +365,21 @@ func (t cloneURLTarget) displayHost() string {
 	return h
 }
 
+// parseCloneURLTarget parses raw against the strict whole-URL grammar:
+//   - https://[user[:token]@]host[:port]/owner/[group/.../]repo[.git][/]
+//   - ssh://[user@]host[:port]/owner/[group/.../]repo[.git][/]
+//   - git://host[:port]/owner/[group/.../]repo[.git][/]
+//   - [user@]host:owner/[group/.../]repo[.git][/]
+//
+// No '?', '#', '%', whitespace, control characters, backslashes, or any other
+// characters outside each component's strict character set are accepted.
 func parseCloneURLTarget(raw string) (cloneURLTarget, bool) {
-	if raw == "" || raw != strings.TrimSpace(raw) || strings.HasPrefix(raw, "-") {
+	if raw == "" || strings.HasPrefix(raw, "-") {
 		return cloneURLTarget{}, false
 	}
-	for _, r := range raw {
-		if r < 0x20 || r == 0x7f || r == '\\' {
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c <= 0x20 || c >= 0x7f || c == '?' || c == '#' || c == '%' || c == '\\' {
 			return cloneURLTarget{}, false
 		}
 	}
@@ -373,41 +403,33 @@ func parseCloneURLTarget(raw string) (cloneURLTarget, bool) {
 		default:
 			return cloneURLTarget{}, false
 		}
-		authority := rest
-		if end := strings.IndexAny(rest, "/?#"); end >= 0 {
-			authority = rest[:end]
+		// Split authority and path strictly on '/' (never '?' or '#').
+		authority, repoPath, hasSlash := strings.Cut(rest, "/")
+		if !hasSlash || authority == "" || repoPath == "" {
+			return cloneURLTarget{}, false
 		}
 		normHost, isIP6, explicitPort, ok := parseCloneSchemeAuthority(scheme, authority)
 		if !ok {
 			return cloneURLTarget{}, false
 		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" || u.Opaque != "" || u.Scheme != scheme {
+		normPath, ok := parseCloneRepoPath(repoPath)
+		if !ok {
 			return cloneURLTarget{}, false
 		}
 		port := defaultPort
 		if explicitPort != 0 {
 			port = explicitPort
 		}
-		rawPath := u.RawPath
-		if rawPath == "" {
-			rawPath = u.Path
-		}
-		// Also inspect the raw path substring before query/fragment for
-		// percent-encoded separators or dots (%2f, %5c, %2e).
-		rawSub := rawPathFromSchemeURL(raw)
-		normPath, pathOK := normalizeCloneRepoPath(u.Path, rawSub, rawPath)
 		return cloneURLTarget{
 			host:          normHost,
 			isIP6:         isIP6,
 			port:          port,
 			isDefaultPort: port == defaultPort,
 			path:          normPath,
-			pathValid:     pathOK,
 		}, true
 	}
 
-	// SCP-style SSH URL: [user@]host:path or [user@][ipv6]:path (port 22).
+	// SCP-style SSH URL: [user@]host:owner/[group/.../]repo[.git][/] (port 22).
 	hostPart, pathPart, ok := splitCloneSCPURL(raw)
 	if !ok || pathPart == "" {
 		return cloneURLTarget{}, false
@@ -442,51 +464,31 @@ func parseCloneURLTarget(raw string) (cloneURLTarget, bool) {
 		}
 		normHost = h
 	}
-	normPath, pathOK := normalizeCloneRepoPath(pathPart, pathPart, pathPart)
+	normPath, ok := parseCloneRepoPath(pathPart)
+	if !ok {
+		return cloneURLTarget{}, false
+	}
 	return cloneURLTarget{
 		host:          normHost,
 		isIP6:         isIP6,
 		port:          22,
 		isDefaultPort: true,
 		path:          normPath,
-		pathValid:     pathOK,
 	}, true
 }
 
-func rawPathFromSchemeURL(raw string) string {
-	_, rest, ok := strings.Cut(raw, "://")
-	if !ok {
-		return ""
-	}
-	if q := strings.IndexAny(rest, "?#"); q >= 0 {
-		rest = rest[:q]
-	}
-	slash := strings.Index(rest, "/")
-	if slash < 0 {
-		return ""
-	}
-	return rest[slash:]
-}
-
 // parseCloneSchemeAuthority positively validates a scheme:// URL authority
-// ([userinfo@]host[:port]). It accepts only:
-//   - at most one '@' separating optional userinfo from host[:port]
-//   - userinfo consisting solely of [A-Za-z0-9._~-] (not starting with '-'),
-//     plus an optional ':password' of the same character set for https://
-//   - host = DNS hostname (ASCII LDH, optional single trailing '.') or IPv4 or
-//     bracketed IPv6 literal
-//   - optional port = decimal TCP port 1..65535 without leading zeros
-//
-// Any percent-encoding, control characters, whitespace, backslashes, extra '@',
-// empty userinfo, empty port, or other characters are rejected, closing
-// Go-vs-git authority parser differentials.
+// ([userinfo@]host[:port]).
+//   - https:// allows optional user[:token]@
+//   - ssh:// allows optional user@
+//   - git:// allows no userinfo
 func parseCloneSchemeAuthority(scheme, authority string) (host string, isIP6 bool, port int, ok bool) {
 	if authority == "" {
 		return "", false, 0, false
 	}
 	hostPort := authority
 	if strings.Contains(authority, "@") {
-		if strings.Count(authority, "@") != 1 {
+		if scheme == "git" || strings.Count(authority, "@") != 1 {
 			return "", false, 0, false
 		}
 		userinfo, hp, _ := strings.Cut(authority, "@")
@@ -526,48 +528,70 @@ func isValidCloneSchemeUserinfo(scheme, userinfo string) bool {
 		return false
 	}
 	if scheme == "https" {
-		user, pass, hasColon := strings.Cut(userinfo, ":")
+		user, token, hasColon := strings.Cut(userinfo, ":")
 		if !isValidCloneUserToken(user) {
 			return false
 		}
-		if hasColon {
-			for i := 0; i < len(pass); i++ {
-				if !isCloneUserChar(pass[i]) {
-					return false
-				}
-			}
+		if hasColon && !isValidCloneUserToken(token) {
+			return false
 		}
 		return true
 	}
-	// ssh:// and git:// allow only a single login token (no ':').
+	// ssh:// allows only a single login token (no ':').
 	return isValidCloneUserToken(userinfo)
 }
 
-func normalizeCloneRepoPath(decodedPath, rawSub, rawPath string) (string, bool) {
-	for _, check := range []string{rawSub, rawPath} {
-		lower := strings.ToLower(check)
-		if strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%2e") {
-			return "", false
+func isClonePathChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') ||
+		(c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') ||
+		c == '.' || c == '_' || c == '-'
+}
+
+func isValidClonePathSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." || seg[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		if !isClonePathChar(seg[i]) {
+			return false
 		}
 	}
-	p := strings.TrimPrefix(decodedPath, "/")
-	p = strings.TrimRight(p, "/")
+	return true
+}
+
+// parseCloneRepoPath validates owner/[group/.../]repo[.git][/] strictly:
+//   - optional single trailing '/' (no leading '/', no '//')
+//   - at least 2 segments (supports owner/repo and nested groups such as GitLab
+//     group/subgroup/repo)
+//   - each segment matches [A-Za-z0-9._-]+, not '.' or '..', not starting with '-'
+//   - optional trailing ".git" (case-insensitive) stripped from the final segment,
+//     leaving a valid non-empty segment
+func parseCloneRepoPath(rawPath string) (string, bool) {
+	p := strings.TrimSuffix(rawPath, "/")
 	if p == "" {
 		return "", false
 	}
 	parts := strings.Split(p, "/")
-	for _, seg := range parts {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", false
-		}
-	}
-	p = strings.ToLower(p)
-	p = strings.TrimSuffix(p, ".git")
-	p = strings.TrimRight(p, "/")
-	if p == "" {
+	if len(parts) < 2 {
 		return "", false
 	}
-	return p, true
+	out := make([]string, len(parts))
+	for i, seg := range parts {
+		if !isValidClonePathSegment(seg) {
+			return "", false
+		}
+		lower := strings.ToLower(seg)
+		if i == len(parts)-1 && strings.HasSuffix(lower, ".git") {
+			stripped := strings.TrimSuffix(lower, ".git")
+			if !isValidClonePathSegment(stripped) {
+				return "", false
+			}
+			lower = stripped
+		}
+		out[i] = lower
+	}
+	return strings.Join(out, "/"), true
 }
 
 func splitCloneSCPURL(raw string) (hostPart, pathPart string, ok bool) {

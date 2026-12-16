@@ -123,19 +123,22 @@ func TestProjectCreate_AllowedCloneHosts(t *testing.T) {
 		require.Equal(t, http.StatusCreated, okRec.Code, okRec.Body.String())
 		require.Len(t, localGateCloneInvocations(t, argvLog), 1)
 
-		for _, badURL := range []string{
-			"https://github.com/other/app.git",
-			"https://github.com/acme-evil/app.git",
-			"https://github.com/acme/../other/app.git",
+		for _, tc := range []struct {
+			badURL   string
+			wantText string
+		}{
+			{"https://github.com/other/app.git", "github.com"},
+			{"https://github.com/acme-evil/app.git", "github.com"},
+			{"https://github.com/acme/../other/app.git", config.AllowedCloneHostsKey},
 		} {
 			badRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects", CreateProjectRequest{
 				Name:          "Refused Owner",
 				GitRemote:     "github.com/acme/placeholder",
 				WorkspaceMode: "shared",
-				Labels:        map[string]string{store.LabelCloneURL: badURL},
+				Labels:        map[string]string{store.LabelCloneURL: tc.badURL},
 			})
-			require.Equal(t, http.StatusUnprocessableEntity, badRec.Code, "%s: %s", badURL, badRec.Body.String())
-			assert.Contains(t, badRec.Body.String(), "github.com")
+			require.Equal(t, http.StatusUnprocessableEntity, badRec.Code, "%s: %s", tc.badURL, badRec.Body.String())
+			assert.Contains(t, badRec.Body.String(), tc.wantText)
 		}
 		require.Len(t, localGateCloneInvocations(t, argvLog), 1, "refused creates must not invoke git clone")
 	})

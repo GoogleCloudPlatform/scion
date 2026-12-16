@@ -322,6 +322,81 @@ func TestCheckCloneHostAllowed_HostAndURLForms(t *testing.T) {
 			wantHost: "",
 		},
 		{
+			name:     "query in ssh authority targeting unlisted host",
+			url:      "ssh://github.com?@evil.example/o/r",
+			wantHost: "",
+		},
+		{
+			name:     "fragment in ssh authority targeting unlisted host",
+			url:      "ssh://github.com#@evil.example/o/r",
+			wantHost: "",
+		},
+		{
+			name:     "query with port in ssh authority targeting unlisted host",
+			url:      "ssh://github.com?x@evil.example:2222/o/r",
+			wantHost: "",
+		},
+		{
+			name:     "fragment with port in ssh authority targeting unlisted host",
+			url:      "ssh://github.com#x@evil.example:2222/o/r",
+			wantHost: "",
+		},
+		{
+			name:     "query in git authority targeting unlisted host",
+			url:      "git://github.com?@evil.example/o/r",
+			wantHost: "",
+		},
+		{
+			name:     "fragment in git authority targeting unlisted host",
+			url:      "git://github.com#@evil.example/o/r",
+			wantHost: "",
+		},
+		{
+			name:     "query in https URL refused",
+			url:      "https://github.com/acme/repo.git?ref=main",
+			wantHost: "",
+		},
+		{
+			name:     "fragment in https URL refused",
+			url:      "https://github.com/acme/repo.git#section",
+			wantHost: "",
+		},
+		{
+			name:     "userinfo in git scheme URL refused",
+			url:      "git://reader@github.com/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "trailing dot on IPv4 literal refused",
+			url:      "https://10.0.0.5./acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "single-segment path refused",
+			url:      "https://github.com/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "tilde home path segment refused",
+			url:      "ssh://git@github.com/~alice/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "leading dash path segment refused",
+			url:      "https://github.com/-acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "leading slash in scp path refused",
+			url:      "git@github.com:/acme/repo.git",
+			wantHost: "",
+		},
+		{
+			name:     "double slash in path refused",
+			url:      "https://github.com/acme//repo.git",
+			wantHost: "",
+		},
+		{
 			name:     "scp lookalike host",
 			url:      "git@evil-github.com:acme/repo.git",
 			wantHost: "evil-github.com",
@@ -373,7 +448,9 @@ func TestCheckCloneHostAllowed_HostAndURLForms(t *testing.T) {
 			require.Error(t, err, "expected refused: %s", tc.url)
 			assert.True(t, errors.Is(err, ErrCloneHostNotAllowed))
 			if tc.wantHost != "" {
-				assert.Contains(t, err.Error(), tc.wantHost)
+				if tc.wantHost != "" {
+					assert.Contains(t, err.Error(), tc.wantHost)
+				}
 			}
 			if tc.mustNotLease != "" {
 				assert.NotContains(t, err.Error(), tc.mustNotLease)
@@ -410,12 +487,14 @@ func TestCheckCloneHostAllowed_OwnerRestriction(t *testing.T) {
 		{"different owner", "https://github.com/other/widgets.git", "github.com"},
 		{"owner prefix without segment boundary", "https://github.com/acme-evil/widgets.git", "github.com"},
 		{"owner in repo position", "https://github.com/other/acme.git", "github.com"},
-		{"root repo named like owner", "https://github.com/acme.git", "github.com"},
-		{"owner path only", "https://github.com/acme/", "github.com"},
+		{"root repo named like owner", "https://github.com/acme.git", ""},
+		{"owner path only", "https://github.com/acme/", ""},
 		{"scp different owner", "git@github.com:other/widgets.git", "github.com"},
-		{"path traversal dotdot", "https://github.com/acme/../other/widgets.git", "github.com"},
-		{"encoded path traversal", "https://github.com/acme/%2e%2e/other/widgets.git", "github.com"},
-		{"encoded slash traversal", "https://github.com/acme/..%2fother/widgets.git", "github.com"},
+		{"path traversal dotdot", "https://github.com/acme/../other/widgets.git", ""},
+		{"encoded path traversal", "https://github.com/acme/%2e%2e/other/widgets.git", ""},
+		{"encoded slash traversal", "https://github.com/acme/..%2fother/widgets.git", ""},
+		{"ssh query path traversal", "ssh://git@github.com/acme/repo?/../other", ""},
+		{"ssh fragment path traversal", "ssh://git@github.com/acme/repo#/../../other", ""},
 		{"gitlab sibling subgroup", "https://gitlab.com/corp/platform-other/service.git", "gitlab.com"},
 		{"gitlab parent group only", "https://gitlab.com/corp/service.git", "gitlab.com"},
 	}
@@ -424,7 +503,9 @@ func TestCheckCloneHostAllowed_OwnerRestriction(t *testing.T) {
 			err := CheckCloneHostAllowed(tc.url, allowlist)
 			require.Error(t, err, "expected refused: %s", tc.url)
 			assert.True(t, errors.Is(err, ErrCloneHostNotAllowed))
-			assert.Contains(t, err.Error(), tc.wantHost)
+			if tc.wantHost != "" {
+				assert.Contains(t, err.Error(), tc.wantHost)
+			}
 		})
 	}
 }
