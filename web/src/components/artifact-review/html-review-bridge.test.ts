@@ -170,4 +170,83 @@ describe('HTMLReviewBridge', () => {
     expect(selections).toHaveLength(1);
     port.close();
   });
+
+  it('strips control and bidi formatting characters from excerpts and rejects unsafe file/tag values', async () => {
+    let transferredPort: MessagePort | null = null;
+    let bootstrapMsg: Record<string, unknown> | null = null;
+
+    const fakeIframe = {
+      contentWindow: {
+        postMessage(
+          msg: Record<string, unknown>,
+          _targetOrigin: string,
+          transfer?: Transferable[]
+        ) {
+          bootstrapMsg = msg;
+          transferredPort = (transfer?.[0] as MessagePort) ?? null;
+        },
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const selections: HTMLSelectionEvent[] = [];
+    const bridge = new HTMLReviewBridge({
+      onSelection: (sel) => selections.push(sel),
+    });
+
+    expect(bridge.attach(fakeIframe, 'light')).toBe(true);
+    const port = transferredPort!;
+    port.start();
+
+    const base = {
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'selection',
+      selectionKind: 'element',
+      rects: [{ x: 1, y: 2, width: 30, height: 15 }],
+    };
+
+    // Unsafe file or tag with control/bidi characters is rejected even without allowedFiles.
+    port.postMessage({ ...base, file: 'index\u202E.html', tag: 'hero', excerpt: 'bad file bidi' });
+    port.postMessage({ ...base, file: 'index.html\u0000', tag: 'hero', excerpt: 'bad file nul' });
+    port.postMessage({ ...base, file: 'index.html', tag: 'hero\u2066', excerpt: 'bad tag bidi' });
+    port.postMessage({ ...base, file: 'index.html', tag: 'hero\u0007', excerpt: 'bad tag ctrl' });
+
+    // Excerpt containing U+202E, U+2066, U+200B, and NUL is cleaned before delivery.
+    port.postMessage({
+      ...base,
+      file: 'index.html',
+      tag: 'hero-title',
+      excerpt: 'Hello\u202E \u2066World\u200B!\u0000',
+    });
+
+    // Valid multi-line excerpt passes cleanly with normalized whitespace.
+    port.postMessage({
+      ...base,
+      file: 'index.html',
+      tag: 'pricing-card',
+      excerpt: 'Annual\tPlan\n$99/yr',
+    });
+
+    await vi.waitFor(() => {
+      expect(selections).toHaveLength(2);
+    });
+    expect(selections[0]).toEqual({
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'hero-title',
+      excerpt: 'Hello World!',
+      rects: [{ x: 1, y: 2, width: 30, height: 15 }],
+    });
+    expect(selections[1]).toEqual({
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'pricing-card',
+      excerpt: 'Annual Plan $99/yr',
+      rects: [{ x: 1, y: 2, width: 30, height: 15 }],
+    });
+
+    bridge.destroy();
+    port.close();
+  });
 });

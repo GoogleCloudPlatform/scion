@@ -120,6 +120,27 @@ function sanitizeRects(raw: unknown): HTMLHighlightRect[] {
 }
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]/u;
+const CONTROL_OR_FORMAT_GLOBAL_RE = /[\p{Cc}\p{Cf}]/gu;
+
+function hasControlOrFormat(value: string): boolean {
+  return CONTROL_OR_FORMAT_RE.test(value);
+}
+
+/**
+ * Strips Unicode control (\p{Cc}) and format/bidi (\p{Cf}) characters from
+ * untrusted frame-derived display strings while normalizing line breaks and
+ * tabs to spaces.
+ */
+export function cleanFrameDisplayText(raw: string, maxLen = 512): string {
+  const cleaned = raw
+    .replace(/\r\n?/g, ' ')
+    .replace(/[\t\n]/g, ' ')
+    .replace(CONTROL_OR_FORMAT_GLOBAL_RE, '')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+  return cleaned.slice(0, maxLen);
+}
 
 const ALLOWED_FIELDS: ReadonlyMap<string, ReadonlySet<string>> = new Map<
   string,
@@ -390,6 +411,7 @@ export class HTMLReviewBridge {
     switch (msg.type) {
       case 'ready': {
         const file = typeof msg.file === 'string' ? msg.file : '';
+        if (file && hasControlOrFormat(file)) return;
         if (this.allowedFiles.size > 0 && file && !this.allowedFiles.has(file)) return;
         const caps = Array.isArray(msg.capabilities)
           ? msg.capabilities.filter((c): c is string => typeof c === 'string')
@@ -401,8 +423,9 @@ export class HTMLReviewBridge {
         if (msg.selectionKind !== 'element') return;
         const file = typeof msg.file === 'string' ? msg.file : '';
         const tag = typeof msg.tag === 'string' ? msg.tag : '';
-        const excerpt = typeof msg.excerpt === 'string' ? msg.excerpt.slice(0, 512) : '';
+        const excerpt = typeof msg.excerpt === 'string' ? cleanFrameDisplayText(msg.excerpt) : '';
         if (!tag || !file) return;
+        if (hasControlOrFormat(file) || hasControlOrFormat(tag)) return;
         if (this.allowedFiles.size > 0 && !this.allowedFiles.has(file)) return;
         this.callbacks.onSelection?.({
           selectionKind: 'element',
@@ -416,6 +439,7 @@ export class HTMLReviewBridge {
       case 'geometry': {
         const tag = typeof msg.tag === 'string' ? msg.tag : '';
         const file = typeof msg.file === 'string' ? msg.file : undefined;
+        if ((tag && hasControlOrFormat(tag)) || (file && hasControlOrFormat(file))) return;
         if (file && this.allowedFiles.size > 0 && !this.allowedFiles.has(file)) return;
         this.callbacks.onGeometry?.({
           tag,
