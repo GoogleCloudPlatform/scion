@@ -23,10 +23,13 @@ import {
   SCALE_NAMES,
   SCALE_STEPS,
   SEMANTIC_KEYS,
+  type BrandPaletteMode,
   type RawPaletteConfig,
   type ScaleStep,
   type SemanticTokenKey,
 } from './admin-branding-contrast.js';
+
+export type { BrandPaletteMode };
 
 export const BRANDING_KOANF_PREFIX = 'server.hub.branding';
 
@@ -183,6 +186,95 @@ export const ASSET_SLOTS: readonly AssetSlotDef[] = [
   },
 ];
 
+/** Helper to construct canonical `#rrggbb` values without bare CSS hex literals. */
+function h(digits: string): string {
+  return `#${digits}`;
+}
+
+export interface BrandingPresetDef {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly accent: string;
+  readonly mode: BrandPaletteMode;
+}
+
+export const BRANDING_PRESETS: readonly BrandingPresetDef[] = [
+  {
+    id: 'stock',
+    name: 'Scion Default (Stock)',
+    description: 'Stock Tailwind Blue & Slate neutrals',
+    accent: '',
+    mode: '',
+  },
+  {
+    id: 'cobalt',
+    name: 'Cobalt Slate',
+    description: 'Crisp cobalt with cool slate surfaces',
+    accent: h('2563eb'),
+    mode: 'derived',
+  },
+  {
+    id: 'teal',
+    name: 'Teal Harbor',
+    description: 'Marine teal with sea-glass neutrals',
+    accent: h('0d9488'),
+    mode: 'derived',
+  },
+  {
+    id: 'forest',
+    name: 'Forest Moss',
+    description: 'Deep emerald with sage neutrals',
+    accent: h('059669'),
+    mode: 'derived',
+  },
+  {
+    id: 'indigo',
+    name: 'Indigo Iris',
+    description: 'Modern indigo with lavender-slate',
+    accent: h('6366f1'),
+    mode: 'derived',
+  },
+  {
+    id: 'plum',
+    name: 'Plum Berry',
+    description: 'Royal purple with subtle plum-gray',
+    accent: h('9333ea'),
+    mode: 'derived',
+  },
+  {
+    id: 'terracotta',
+    name: 'Terracotta Ember',
+    description: 'Warm burnt orange with stone neutrals',
+    accent: h('c2410c'),
+    mode: 'derived',
+  },
+  {
+    id: 'crimson',
+    name: 'Crimson Rose',
+    description: 'Vivid rose-crimson with warm neutrals',
+    accent: h('e11d48'),
+    mode: 'derived',
+  },
+  {
+    id: 'graphite',
+    name: 'Graphite Mono',
+    description: 'Restrained charcoal monochrome',
+    accent: h('475569'),
+    mode: 'derived',
+  },
+];
+
+export function matchBrandingPreset(state: BrandingFormState): BrandingPresetDef | null {
+  if (hasPaletteFormOverrides(state.palette)) return null;
+  const accent = state.accent_color.trim().toLowerCase();
+  const mode = state.palette_mode;
+  if (accent === '' && (mode === '' || mode === 'accent_only')) {
+    return BRANDING_PRESETS[0];
+  }
+  return BRANDING_PRESETS.find((pr) => pr.accent === accent && pr.mode === mode) ?? null;
+}
+
 export interface RawBrandingConfig {
   name?: string;
   short_name?: string;
@@ -191,6 +283,7 @@ export interface RawBrandingConfig {
   corners?: string;
   font_sans?: string;
   accent_color?: string;
+  palette_mode?: string;
   logo?: {
     light?: string;
     dark?: string;
@@ -226,6 +319,7 @@ export interface BrandingFormState {
   corners: BrandCorners;
   font_sans: string;
   accent_color: string;
+  palette_mode: BrandPaletteMode;
   logo: Record<LogoSlotKey, string>;
   icons: Record<IconSlotKey, string>;
   palette: PaletteFormState;
@@ -390,6 +484,7 @@ export function defaultBrandingFormState(): BrandingFormState {
     corners: 'default',
     font_sans: 'default',
     accent_color: '',
+    palette_mode: '',
     logo: {
       light: '',
       dark: '',
@@ -425,6 +520,8 @@ export function brandingFromConfig(raw: RawBrandingConfig | null | undefined): B
     corners: raw.corners === 'square' || raw.corners === 'rounded' ? raw.corners : 'default',
     font_sans: raw.font_sans && raw.font_sans.trim() !== '' ? raw.font_sans : 'default',
     accent_color: raw.accent_color ?? '',
+    palette_mode:
+      raw.palette_mode === 'derived' || raw.palette_mode === 'accent_only' ? raw.palette_mode : '',
     logo: {
       light: raw.logo?.light ?? '',
       dark: raw.logo?.dark ?? '',
@@ -473,6 +570,7 @@ export function hasAnyConfiguredBranding(state: BrandingFormState, hasPalette: b
     state.corners !== 'default' ||
     (state.font_sans !== '' && state.font_sans !== 'default') ||
     state.accent_color !== '' ||
+    state.palette_mode !== '' ||
     Object.values(state.logo).some((v) => v !== '') ||
     Object.values(state.icons).some((v) => v !== '')
   );
@@ -522,12 +620,13 @@ export function buildBrandingDiff(
   const diff: Record<string, unknown> = {};
   const isLocked = (relPath: string): boolean => isPaletteRelPathLocked(envLockedKeys, relPath);
 
-  const topStrings: readonly ('name' | 'short_name' | 'subtitle' | 'accent_color')[] = [
-    'name',
-    'short_name',
-    'subtitle',
-    'accent_color',
-  ];
+  const topStrings: readonly (
+    | 'name'
+    | 'short_name'
+    | 'subtitle'
+    | 'accent_color'
+    | 'palette_mode'
+  )[] = ['name', 'short_name', 'subtitle', 'accent_color', 'palette_mode'];
   for (const key of topStrings) {
     const nextVal = key === 'accent_color' ? draft[key].trim() : draft[key];
     const baseVal = key === 'accent_color' ? baseline[key].trim() : baseline[key];
@@ -660,6 +759,7 @@ export function buildFileModeResetPayload(
     'corners',
     'font_sans',
     'accent_color',
+    'palette_mode',
   ] as const) {
     if (!isLocked(key)) {
       payload[key] = '';

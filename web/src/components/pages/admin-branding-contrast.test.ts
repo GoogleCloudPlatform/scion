@@ -18,12 +18,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
+  NEUTRAL_SHADE_ANCHORS,
   OKLCH_SHADE_ANCHORS,
+  SCALE_NAMES,
   SCALE_STEPS,
   compositeAlphaContrast,
   contrastRatio,
+  defaultNeutralScale,
   defaultPrimaryScale,
   formatContrastRatio,
+  generateDerivedOKLCHScales,
   generateOKLCHScale,
   isValidHexColor,
   relativeLuminance,
@@ -31,6 +35,7 @@ import {
   type BrandingPaletteInput,
   type BrandingScaleMap,
   type BrandingSemanticTokens,
+  type ScaleName,
 } from './admin-branding-contrast.js';
 
 interface GoldenFixture {
@@ -41,6 +46,15 @@ interface GoldenFixture {
     hasCustomPalette: boolean;
     light?: BrandingSemanticTokens;
     dark?: BrandingSemanticTokens;
+    errors: string[];
+  }>;
+  derivedScenarios: Array<{
+    name: string;
+    input: BrandingPaletteInput;
+    hasCustomPalette: boolean;
+    light?: BrandingSemanticTokens;
+    dark?: BrandingSemanticTokens;
+    scales?: Record<ScaleName, BrandingScaleMap>;
     errors: string[];
   }>;
 }
@@ -330,5 +344,105 @@ describe('admin-branding-contrast', () => {
         }
       }
     );
+
+    it.each(golden.derivedScenarios)(
+      'derived scenario "$name" matches Go whole-palette derivation and WCAG matrix byte-for-byte',
+      (scenario) => {
+        const res = resolveBrandingPalette(scenario.input);
+        const actualErrors = [
+          ...res.syntaxErrors.map((e) => `${e.path}|${e.message}`),
+          ...res.checks.filter((c) => !c.pass).map((c) => `${c.path}|${c.message}`),
+        ].sort();
+        expect(actualErrors).toEqual(scenario.errors);
+
+        if (scenario.errors.length === 0) {
+          expect(res.summary.allPass).toBe(true);
+          expect(res.hasCustomPalette).toBe(scenario.hasCustomPalette);
+          if (scenario.light) expect(res.light).toEqual(scenario.light);
+          if (scenario.dark) expect(res.dark).toEqual(scenario.dark);
+          if (scenario.scales) {
+            for (const scale of SCALE_NAMES) {
+              expect(res.scales[scale]).toEqual(scenario.scales[scale]);
+            }
+          }
+        } else {
+          expect(res.summary.allPass).toBe(false);
+        }
+      }
+    );
+  });
+
+  describe('whole-palette derivation (paletteMode: "derived")', () => {
+    it('keeps paletteMode "derived" inert when no accentColor or palette overrides are set', () => {
+      const res = resolveBrandingPalette({ paletteMode: 'derived' });
+      expect(res.hasCustomPalette).toBe(false);
+      expect(res.isDerived).toBe(false);
+      expect(res.checks).toHaveLength(0);
+      expect(res.scales.neutral).toEqual(defaultNeutralScale());
+    });
+
+    it('rejects unknown paletteMode values via syntaxErrors', () => {
+      const res = resolveBrandingPalette({ accentColor: '#0d9488', paletteMode: 'bogus' });
+      expect(res.syntaxErrors).toContainEqual({
+        path: 'server.hub.branding.palette_mode',
+        message: 'must be "accent_only" or "derived"',
+      });
+      expect(res.isDerived).toBe(false);
+    });
+
+    it('generates monotonic luminance-anchored neutral steps for generateDerivedOKLCHScales', () => {
+      const derived = generateDerivedOKLCHScales('#0d9488');
+      expect(derived).not.toBeNull();
+      let prevY = 1.1;
+      for (const anchor of NEUTRAL_SHADE_ANCHORS) {
+        const hexVal = derived!.neutral[anchor.step];
+        expect(isValidHexColor(hexVal)).toBe(true);
+        const y = relativeLuminance(hexVal)!;
+        expect(y).toBeLessThan(prevY);
+        prevY = y;
+        expect(Math.abs(y - anchor.targetY)).toBeLessThanOrEqual(0.02);
+      }
+      expect(generateDerivedOKLCHScales('not-a-hex')).toBeNull();
+    });
+
+    it('activates full WCAG matrix in derived mode and preserves pre-override derivedScales/derivedLight/derivedDark', () => {
+      const base = resolveBrandingPalette({ accentColor: '#0d9488', paletteMode: 'derived' });
+      expect(base.isDerived).toBe(true);
+      expect(base.summary.allPass).toBe(true);
+      // Full matrix includes light+dark text*bg (24) + primary (10) + 5 ramps*5 checks (25) + 2 ui-border = 61 checks
+      expect(base.checks.length).toBe(61);
+
+      const withOverride = resolveBrandingPalette({
+        accentColor: '#0d9488',
+        paletteMode: 'derived',
+        palette: {
+          neutral: { '50': '#f0f5f4' },
+          light: { bg: '#f4f7f6' },
+          dark: { surface: '#162228' },
+        },
+      });
+      expect(withOverride.isDerived).toBe(true);
+      expect(withOverride.scales.neutral['50']).toBe('#f0f5f4');
+      expect(withOverride.derivedScales.neutral['50']).toBe(base.scales.neutral['50']);
+      expect(withOverride.light.bg).toBe('#f4f7f6');
+      expect(withOverride.derivedLight.bg).toBe('#f0f5f4');
+      expect(withOverride.dark.surface).toBe('#162228');
+      expect(withOverride.derivedDark.surface).toBe(base.scales.neutral['800']);
+    });
+
+    it('leaves legacy accent_only and omitted paletteMode identical to pre-derivation behavior', () => {
+      const legacyOmitted = resolveBrandingPalette({ accentColor: '#0d9488' });
+      const legacyExplicit = resolveBrandingPalette({
+        accentColor: '#0d9488',
+        paletteMode: 'accent_only',
+      });
+      expect(legacyOmitted.isDerived).toBe(false);
+      expect(legacyExplicit.isDerived).toBe(false);
+      expect(legacyOmitted.scales).toEqual(legacyExplicit.scales);
+      expect(legacyOmitted.light).toEqual(legacyExplicit.light);
+      expect(legacyOmitted.dark).toEqual(legacyExplicit.dark);
+      expect(legacyOmitted.checks).toEqual(legacyExplicit.checks);
+      expect(legacyOmitted.scales.neutral).toEqual(defaultNeutralScale());
+    });
   });
 });

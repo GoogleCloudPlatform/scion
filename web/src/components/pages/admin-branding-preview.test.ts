@@ -49,11 +49,44 @@ describe('scion-branding-preview', () => {
     };
     const el = document.createElement('scion-branding-preview') as ScionBrandingPreview;
     el.draft = draft;
-    el.resolved = resolveBrandingPalette({ accentColor: draft.accent_color, palette });
+    el.resolved = resolveBrandingPalette({
+      accentColor: draft.accent_color,
+      paletteMode: draft.palette_mode,
+      palette,
+    });
     document.body.appendChild(el);
     await el.updateComplete;
     return el;
   }
+
+  it('renders expanded mini-app chrome with sidebar, raised surface, 5 status badges, and harmonized callout in derived mode', async () => {
+    element = await mountPreview({
+      name: 'Acme Cloud',
+      accent_color: '#0d9488',
+      palette_mode: 'derived',
+    });
+
+    const lightPane = query<HTMLElement>(element, '[data-preview-pane="light"]')!;
+    const darkPane = query<HTMLElement>(element, '[data-preview-pane="dark"]')!;
+
+    expect(lightPane.querySelector('.mock-sidebar')).not.toBeNull();
+    expect(lightPane.querySelector('.mock-nav-item--active')).not.toBeNull();
+    expect(lightPane.querySelector('.mock-raised')).not.toBeNull();
+    expect(
+      lightPane.querySelectorAll('[data-preview-status-badges] .mock-status-pill')
+    ).toHaveLength(5);
+    expect(lightPane.querySelector('[data-preview-callout]')).not.toBeNull();
+
+    const lightStyle = lightPane.getAttribute('style') ?? '';
+    const darkStyle = darkPane.getAttribute('style') ?? '';
+    expect(lightStyle).toContain(`--preview-bg: ${element.resolved.light.bg}`);
+    expect(lightStyle).toContain(
+      `--preview-badge-success-bg: ${element.resolved.scales.success['100']}`
+    );
+    expect(darkStyle).toContain(
+      `--preview-callout-text: ${element.resolved.scales.warning['300']}`
+    );
+  });
 
   it('renders scoped Light and Dark preview panes without mutating document.documentElement', async () => {
     const beforeStyle = document.documentElement.getAttribute('style');

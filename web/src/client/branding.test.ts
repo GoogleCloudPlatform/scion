@@ -345,4 +345,36 @@ describe('branding state & runtime DOM sync', () => {
     syncBrandingDOM(null);
     expect(document.head.querySelector('link[rel="stylesheet"]')).toBeNull();
   });
+
+  it('applies PublicBranding with paletteMode derived or legacy accent_only identically via pre-resolved cssText/tokens', () => {
+    const derivedBranding: PublicBranding = {
+      name: 'Acme',
+      shortName: 'Acme',
+      attribution: 'shown',
+      themeColor: '#232c2a',
+      paletteMode: 'derived',
+      light: { bg: '#f5fcfb', primary: '#007268' },
+      dark: { bg: '#151d1b', primary: '#48ada1' },
+    };
+    const legacyBranding: PublicBranding = {
+      name: 'Acme',
+      shortName: 'Acme',
+      attribution: 'shown',
+      themeColor: '#1e293b',
+      paletteMode: 'accent_only',
+      light: { bg: '#f8fafc', primary: '#007268' },
+      dark: { bg: '#0f172a', primary: '#48ada1' },
+    };
+
+    const derivedCss = buildBrandingCSS(derivedBranding);
+    expect(derivedCss).toContain('--scion-bg: #f5fcfb;');
+    expect(derivedCss).toContain('--scion-bg: #151d1b;');
+
+    const legacyCss = buildBrandingCSS(legacyBranding);
+    expect(legacyCss).toContain('--scion-bg: #f8fafc;');
+    expect(legacyCss).toContain('--scion-bg: #0f172a;');
+
+    applyBranding(derivedBranding);
+    expect(getBranding()?.paletteMode).toBe('derived');
+  });
 });

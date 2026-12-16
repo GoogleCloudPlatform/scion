@@ -53,6 +53,7 @@ import {
 import {
   ASSET_SLOTS,
   BRANDING_KOANF_PREFIX,
+  BRANDING_PRESETS,
   CUSTOM_FONT_SENTINEL,
   DEFAULT_ACCENT_PICKER_COLOR,
   FONT_SANS_OPTIONS,
@@ -65,7 +66,10 @@ import {
   buildBrandingDiff,
   buildFileModeResetPayload,
   cloneBrandingFormState,
+  clonePaletteFormState,
+  countPaletteOverrides,
   defaultBrandingFormState,
+  defaultPaletteFormState,
   defaultScaleStepFormMap,
   formatKiB,
   getSlotValue,
@@ -74,6 +78,7 @@ import {
   isBrandingDirty,
   isCuratedOrBuiltinFont,
   isPaletteRelPathLocked,
+  matchBrandingPreset,
   normalizeAssetDataUrl,
   paletteFormToRawConfig,
   parseDataUriInfo,
@@ -85,7 +90,10 @@ import {
   validateFontSansInput,
   type AssetSlotDef,
   type BrandCorners,
+  type BrandPaletteMode,
   type BrandingFormState,
+  type BrandingPresetDef,
+  type PaletteFormState,
   type RawBrandingConfig,
 } from './admin-branding-state.js';
 import {
@@ -108,6 +116,21 @@ import type {
   PaletteScaleClearDetail,
   PaletteSemanticChangeDetail,
 } from './admin-branding-palette.js';
+
+interface PresetUndoBackup {
+  prevAccent: string;
+  prevPaletteMode: BrandPaletteMode;
+  prevPalette: PaletteFormState;
+  clearedCount: number;
+  presetName: string;
+}
+
+const PRESET_RESOLVED_MAP: ReadonlyMap<string, ResolvedBrandingPalette> = new Map(
+  BRANDING_PRESETS.map((pr) => [
+    pr.id,
+    resolveBrandingPalette({ accentColor: pr.accent, paletteMode: pr.mode }),
+  ])
+);
 
 interface SectionMetadataInfo {
   source?: string;
@@ -168,10 +191,138 @@ export class ScionPageAdminBranding extends LitElement {
   @state() private resetDialogOpen = false;
   @state() private resetError: string | null = null;
   @state() private slotUploadErrors: Record<string, string> = {};
+  @state() private presetMenuOpen = false;
+  @state() private presetUndoBackup: PresetUndoBackup | null = null;
 
   private brandingRevision: number | null = null;
   private sectionKoanfPathsPromise: Promise<Record<string, string[]> | undefined> | null = null;
   private successMessageTimer: ReturnType<typeof setTimeout> | null = null;
+  private preAdoptAccent: string | null = null;
+  private presetListenersAttached = false;
+
+  private attachPresetListeners(): void {
+    if (this.presetListenersAttached) return;
+    document.addEventListener('click', this.handleDocumentClick);
+    document.addEventListener('keydown', this.handleDocumentKeydown);
+    this.presetListenersAttached = true;
+  }
+
+  private detachPresetListeners(): void {
+    if (!this.presetListenersAttached) return;
+    document.removeEventListener('click', this.handleDocumentClick);
+    document.removeEventListener('keydown', this.handleDocumentKeydown);
+    this.presetListenersAttached = false;
+  }
+
+  private setPresetMenuOpen(
+    open: boolean,
+    opts?: { focusTrigger?: boolean; focusOption?: 'selected' | 'first' | 'last' }
+  ): void {
+    this.presetMenuOpen = open;
+    if (open) {
+      this.attachPresetListeners();
+      const target = opts?.focusOption ?? 'selected';
+      void this.updateComplete.then(() => {
+        const options = Array.from(
+          this.shadowRoot?.querySelectorAll<HTMLButtonElement>('[data-preset-option]') ?? []
+        );
+        if (options.length === 0) return;
+        let idx = 0;
+        if (target === 'last') {
+          idx = options.length - 1;
+        } else if (target === 'selected') {
+          const selectedIdx = options.findIndex(
+            (btn) => btn.getAttribute('aria-selected') === 'true'
+          );
+          idx = selectedIdx >= 0 ? selectedIdx : 0;
+        }
+        options[idx]?.focus();
+      });
+    } else {
+      this.detachPresetListeners();
+      if (opts?.focusTrigger) {
+        void this.updateComplete.then(() => {
+          this.shadowRoot?.querySelector<HTMLButtonElement>('[data-preset-trigger]')?.focus();
+        });
+      }
+    }
+  }
+
+  private readonly handleDocumentClick = (e: MouseEvent): void => {
+    if (!this.presetMenuOpen) return;
+    const path = e.composedPath();
+    const dropdown = this.shadowRoot?.querySelector('[data-preset-dropdown]');
+    if (dropdown && !path.includes(dropdown)) {
+      this.setPresetMenuOpen(false);
+    }
+  };
+
+  private readonly handleDocumentKeydown = (e: KeyboardEvent): void => {
+    if (this.presetMenuOpen && e.key === 'Escape') {
+      e.preventDefault();
+      this.setPresetMenuOpen(false, { focusTrigger: true });
+    }
+  };
+
+  private handlePresetTriggerKeydown(e: KeyboardEvent, disabled: boolean): void {
+    if (disabled) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      this.setPresetMenuOpen(true, { focusOption: this.presetMenuOpen ? 'first' : 'selected' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      this.setPresetMenuOpen(true, { focusOption: 'last' });
+    } else if (e.key === 'Escape' && this.presetMenuOpen) {
+      e.preventDefault();
+      this.setPresetMenuOpen(false, { focusTrigger: true });
+    }
+  }
+
+  private handlePresetMenuKeydown(e: KeyboardEvent): void {
+    const options = Array.from(
+      this.shadowRoot?.querySelectorAll<HTMLButtonElement>('[data-preset-option]') ?? []
+    );
+    if (options.length === 0) return;
+
+    const active = this.shadowRoot?.activeElement as HTMLButtonElement | null;
+    const currentIdx = active ? options.indexOf(active) : -1;
+
+    switch (e.key) {
+      case 'ArrowDown': {
+        e.preventDefault();
+        const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % options.length;
+        options[nextIdx]?.focus();
+        break;
+      }
+      case 'ArrowUp': {
+        e.preventDefault();
+        const prevIdx =
+          currentIdx < 0 ? options.length - 1 : (currentIdx - 1 + options.length) % options.length;
+        options[prevIdx]?.focus();
+        break;
+      }
+      case 'Home': {
+        e.preventDefault();
+        options[0]?.focus();
+        break;
+      }
+      case 'End': {
+        e.preventDefault();
+        options[options.length - 1]?.focus();
+        break;
+      }
+      case 'Escape': {
+        e.preventDefault();
+        e.stopPropagation();
+        this.setPresetMenuOpen(false, { focusTrigger: true });
+        break;
+      }
+      case 'Tab': {
+        this.setPresetMenuOpen(false);
+        break;
+      }
+    }
+  }
 
   static override styles = css`
     ${keyboardSafeDialogStyles}
@@ -805,6 +956,340 @@ export class ScionPageAdminBranding extends LitElement {
     .reset-btn::part(base):hover {
       color: var(--scion-text, #1e293b);
     }
+
+    /* Legacy compatibility / opt-in banner */
+    .compat-banner {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.875rem;
+      flex-wrap: wrap;
+      padding: 0.8125rem 0.9375rem;
+      border-radius: var(--scion-radius, 0.5rem);
+      margin-bottom: 1rem;
+      font-size: 0.8125rem;
+    }
+
+    .compat-banner--legacy {
+      background: var(--scion-warning-bg, #fffbeb);
+      border: 1px solid var(--scion-warning-border, #fcd34d);
+      color: var(--scion-warning-text, #92400e);
+    }
+
+    .compat-banner--adopted {
+      background: var(--scion-badge-primary-bg, #dbeafe);
+      border: 1px solid var(--scion-border-active, #3b82f6);
+      color: var(--scion-badge-primary-text, #1e40af);
+    }
+
+    .compat-banner-body {
+      flex: 1;
+      min-width: 14rem;
+    }
+
+    .compat-banner-body strong {
+      display: block;
+      margin-bottom: 0.1875rem;
+    }
+
+    .compat-banner-body p {
+      margin: 0;
+      font-size: 0.78125rem;
+    }
+
+    .compat-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-shrink: 0;
+    }
+
+    /* Accent picker + Preset dropdown side-by-side */
+    .color-controls-grid {
+      display: grid;
+      grid-template-columns: minmax(15rem, 19.5rem) minmax(0, 1fr);
+      gap: 1rem;
+      align-items: start;
+      margin-bottom: 1.125rem;
+    }
+
+    @media (max-width: 740px) {
+      .color-controls-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .preset-dropdown {
+      position: relative;
+    }
+
+    .preset-trigger {
+      width: 100%;
+      min-height: 2.5rem;
+      padding: 0.3125rem 0.625rem;
+      border: 1px solid var(--scion-border, #e2e8f0);
+      border-radius: var(--scion-radius, 0.5rem);
+      background: var(--scion-surface, #ffffff);
+      color: var(--scion-text, #1e293b);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.625rem;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      font-size: 0.8125rem;
+    }
+
+    .preset-trigger:hover:not(:disabled) {
+      border-color: var(--scion-border-hover, #cbd5e1);
+    }
+
+    .preset-trigger[aria-expanded='true'] {
+      border-color: var(--scion-border-active, #3b82f6);
+    }
+
+    .preset-trigger:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .preset-trigger-left {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      min-width: 0;
+    }
+
+    .preset-name {
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .preset-hex {
+      font-family: var(--scion-font-mono, monospace);
+      font-size: 0.71875rem;
+      color: var(--scion-text-muted, #64748b);
+    }
+
+    .preset-trigger-right {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-shrink: 0;
+    }
+
+    .preset-swatches {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .swatch-mode-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.1875rem;
+      padding: 0.125rem 0.3125rem;
+      border-radius: var(--scion-radius-sm, 0.25rem);
+      border: 1px solid var(--scion-border, #e2e8f0);
+      background: var(--scion-bg, #f8fafc);
+    }
+
+    .swatch-mode-group--dark {
+      background: var(--scion-neutral-900, #0f172a);
+      border-color: var(--scion-neutral-700, #334155);
+    }
+
+    .swatch-mode-tag {
+      font-size: 0.5625rem;
+      font-weight: 700;
+      color: var(--scion-text-muted, #64748b);
+      margin-right: 0.0625rem;
+    }
+
+    .swatch-mode-group--dark .swatch-mode-tag {
+      color: var(--scion-neutral-400, #94a3b8);
+    }
+
+    .sw-chip {
+      width: 0.75rem;
+      height: 0.75rem;
+      border-radius: var(--scion-radius-sm, 0.25rem);
+      border: 1px solid var(--scion-border, #e2e8f0);
+      background: var(--sw-color, var(--scion-primary, #3b82f6));
+      flex-shrink: 0;
+    }
+
+    .swatch-mode-group--dark .sw-chip {
+      border-color: var(--scion-neutral-700, #334155);
+    }
+
+    .sw-status-triad {
+      display: inline-flex;
+      gap: 0.125rem;
+      margin-left: 0.125rem;
+      padding-left: 0.1875rem;
+      border-left: 1px solid var(--scion-border, #e2e8f0);
+    }
+
+    .swatch-mode-group--dark .sw-status-triad {
+      border-left-color: var(--scion-neutral-700, #334155);
+    }
+
+    .sw-dot {
+      width: 0.4375rem;
+      height: 0.4375rem;
+      border-radius: 50%;
+      background: var(--sw-color, var(--scion-primary, #3b82f6));
+    }
+
+    .preset-menu {
+      position: absolute;
+      top: calc(100% + 0.25rem);
+      left: 0;
+      right: 0;
+      z-index: 40;
+      background: var(--scion-surface, #ffffff);
+      border: 1px solid var(--scion-border, #e2e8f0);
+      border-radius: var(--scion-radius, 0.5rem);
+      box-shadow: var(--scion-shadow-lg, 0 10px 25px rgb(0 0 0 / 0.14));
+      padding: 0.25rem;
+      max-height: 22.5rem;
+      overflow-y: auto;
+    }
+
+    .preset-option {
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 0.5rem 0.625rem;
+      border-radius: var(--scion-radius-sm, 0.25rem);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.625rem;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      color: var(--scion-text, #1e293b);
+    }
+
+    .preset-option:hover {
+      background: var(--scion-bg-subtle, #f1f5f9);
+    }
+
+    .preset-option.selected {
+      background: var(--scion-primary-tint, #eff6ff);
+    }
+
+    .preset-option-meta {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .preset-option-title {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .preset-option-desc {
+      font-size: 0.6875rem;
+      color: var(--scion-text-muted, #64748b);
+    }
+
+    .undo-notice {
+      margin-top: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius-sm, 0.25rem);
+      background: var(--scion-bg-subtle, #f1f5f9);
+      border: 1px solid var(--scion-border, #e2e8f0);
+      font-size: 0.75rem;
+      color: var(--scion-text-secondary, #475569);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.625rem;
+    }
+
+    /* Multi-scale derived strip */
+    .multi-ramp-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+    }
+
+    .multi-ramp-row {
+      display: grid;
+      grid-template-columns: 4.5rem minmax(0, 1fr);
+      align-items: center;
+      gap: 0.625rem;
+    }
+
+    .multi-ramp-label {
+      font-size: 0.71875rem;
+      font-weight: 600;
+      color: var(--scion-text-secondary, #475569);
+      text-transform: capitalize;
+    }
+
+    .multi-ramp-cells {
+      display: grid;
+      grid-template-columns: repeat(11, minmax(0, 1fr));
+      gap: 0.1875rem;
+    }
+
+    .multi-ramp-cell {
+      height: 1.25rem;
+      border-radius: var(--scion-radius-sm, 0.25rem);
+      border: 1px solid var(--scion-border, #e2e8f0);
+      background: var(--swatch-color, var(--scion-primary, #3b82f6));
+    }
+
+    .multi-ramp-axis {
+      display: grid;
+      grid-template-columns: 4.5rem minmax(0, 1fr);
+      gap: 0.625rem;
+      margin-top: 0.25rem;
+    }
+
+    .multi-ramp-axis-labels {
+      display: grid;
+      grid-template-columns: repeat(11, minmax(0, 1fr));
+      gap: 0.1875rem;
+      text-align: center;
+      font-size: 0.625rem;
+      font-family: var(--scion-font-mono, monospace);
+      color: var(--scion-text-muted, #64748b);
+    }
+
+    .mode-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.125rem 0.5rem;
+      border-radius: 9999px;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      background: var(--scion-bg-subtle, #f1f5f9);
+      color: var(--scion-text-secondary, #475569);
+      border: 1px solid var(--scion-border, #e2e8f0);
+    }
+
+    .mode-pill--derived {
+      background: var(--scion-badge-primary-bg, #dbeafe);
+      color: var(--scion-badge-primary-text, #1e40af);
+    }
+
+    .mode-pill--legacy {
+      background: var(--scion-warning-bg, #fffbeb);
+      color: var(--scion-warning-text, #92400e);
+      border-color: var(--scion-warning-border, #fcd34d);
+    }
   `;
 
   // --- Lifecycle ---
@@ -816,6 +1301,7 @@ export class ScionPageAdminBranding extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.detachPresetListeners();
     if (this.successMessageTimer !== null) {
       clearTimeout(this.successMessageTimer);
       this.successMessageTimer = null;
@@ -879,6 +1365,9 @@ export class ScionPageAdminBranding extends LitElement {
       this.baseline = cloneBrandingFormState(loaded);
       this.draft = cloneBrandingFormState(loaded);
       this.autoOpenErrorScales = new Set();
+      this.setPresetMenuOpen(false);
+      this.presetUndoBackup = null;
+      this.preAdoptAccent = null;
       this.customFontMode = !isCuratedOrBuiltinFont(loaded.font_sans);
 
       this.settingsTier = data.settings_tier;
@@ -986,6 +1475,9 @@ export class ScionPageAdminBranding extends LitElement {
     this.error = null;
     this.slotUploadErrors = {};
     this.autoOpenErrorScales = new Set();
+    this.setPresetMenuOpen(false);
+    this.presetUndoBackup = null;
+    this.preAdoptAccent = null;
   }
 
   private async handleSave(): Promise<void> {
@@ -1207,6 +1699,7 @@ export class ScionPageAdminBranding extends LitElement {
         },
       },
     };
+    this.presetUndoBackup = null;
   }
 
   private updatePaletteScaleStep(scale: ScaleName, step: ScaleStep, value: string): void {
@@ -1220,6 +1713,7 @@ export class ScionPageAdminBranding extends LitElement {
         },
       },
     };
+    this.presetUndoBackup = null;
   }
 
   private clearPaletteScale(scale: ScaleName): void {
@@ -1229,6 +1723,106 @@ export class ScionPageAdminBranding extends LitElement {
         ...this.draft.palette,
         [scale]: defaultScaleStepFormMap(),
       },
+    };
+    this.presetUndoBackup = null;
+  }
+
+  private clearAllPaletteOverrides(): void {
+    this.draft = {
+      ...this.draft,
+      palette: defaultPaletteFormState(),
+    };
+    this.presetUndoBackup = null;
+  }
+
+  private handleAccentChange(value: string): void {
+    const trimmed = value.trim();
+    const freshStockHub =
+      this.baseline.accent_color.trim() === '' &&
+      !hasPaletteFormOverrides(this.baseline.palette) &&
+      this.baseline.palette_mode === '';
+    const nextMode =
+      HEX_COLOR_RE.test(trimmed) && freshStockHub ? 'derived' : this.draft.palette_mode;
+    this.draft = {
+      ...this.draft,
+      accent_color: value,
+      palette_mode: nextMode,
+    };
+    this.presetUndoBackup = null;
+    this.preAdoptAccent = null;
+  }
+
+  private handleResetAccent(): void {
+    const clearMode = !hasPaletteFormOverrides(this.draft.palette);
+    this.draft = {
+      ...this.draft,
+      accent_color: '',
+      palette_mode: clearMode ? '' : this.draft.palette_mode,
+    };
+    this.presetUndoBackup = null;
+    this.preAdoptAccent = null;
+  }
+
+  private handleSelectPreset(preset: BrandingPresetDef): void {
+    const prevOvCount = countPaletteOverrides(this.draft.palette);
+    if (prevOvCount > 0) {
+      this.presetUndoBackup = {
+        prevAccent: this.draft.accent_color,
+        prevPaletteMode: this.draft.palette_mode,
+        prevPalette: clonePaletteFormState(this.draft.palette),
+        clearedCount: prevOvCount,
+        presetName: preset.name,
+      };
+    } else {
+      this.presetUndoBackup = null;
+    }
+    this.preAdoptAccent = null;
+    this.draft = {
+      ...this.draft,
+      accent_color: preset.accent,
+      palette_mode: preset.mode,
+      palette: defaultPaletteFormState(),
+    };
+    this.setPresetMenuOpen(false, { focusTrigger: true });
+  }
+
+  private handleUndoPresetOverrides(): void {
+    if (!this.presetUndoBackup) return;
+    const { prevAccent, prevPaletteMode, prevPalette } = this.presetUndoBackup;
+    this.draft = {
+      ...this.draft,
+      accent_color: prevAccent,
+      palette_mode: prevPaletteMode,
+      palette: clonePaletteFormState(prevPalette),
+    };
+    this.presetUndoBackup = null;
+  }
+
+  private handleAdoptDerivedMode(): void {
+    const hasSeed =
+      HEX_COLOR_RE.test(this.draft.accent_color.trim()) ||
+      HEX_COLOR_RE.test(this.draft.palette.light.primary.trim()) ||
+      HEX_COLOR_RE.test(this.draft.palette.dark.primary.trim());
+    if (!hasSeed) {
+      this.preAdoptAccent = this.draft.accent_color;
+    } else {
+      this.preAdoptAccent = null;
+    }
+    this.draft = {
+      ...this.draft,
+      palette_mode: 'derived',
+      accent_color: hasSeed ? this.draft.accent_color : DEFAULT_ACCENT_PICKER_COLOR,
+    };
+  }
+
+  private handleRevertLegacyMode(): void {
+    const restoredAccent =
+      this.preAdoptAccent !== null ? this.preAdoptAccent : this.draft.accent_color;
+    this.preAdoptAccent = null;
+    this.draft = {
+      ...this.draft,
+      palette_mode: this.baseline.palette_mode === 'accent_only' ? 'accent_only' : '',
+      accent_color: restoredAccent,
     };
   }
 
@@ -1436,34 +2030,297 @@ export class ScionPageAdminBranding extends LitElement {
     `;
   }
 
+  private renderSwatchStrip(resolved: ResolvedBrandingPalette): TemplateResult {
+    const l = resolved.light;
+    const d = resolved.dark;
+    const s = resolved.scales;
+    return html`
+      <span class="preset-swatches" aria-hidden="true">
+        <span class="swatch-mode-group" title="Light palette: bg, surface, text, primary + status">
+          <span class="swatch-mode-tag">L</span>
+          <span class="sw-chip" style="--sw-color: ${l.bg}"></span>
+          <span class="sw-chip" style="--sw-color: ${l.surface}"></span>
+          <span class="sw-chip" style="--sw-color: ${l.text}"></span>
+          <span class="sw-chip" style="--sw-color: ${l.primary}"></span>
+          <span class="sw-status-triad">
+            <span class="sw-dot" style="--sw-color: ${s.success['500']}"></span>
+            <span class="sw-dot" style="--sw-color: ${s.warning['500']}"></span>
+            <span class="sw-dot" style="--sw-color: ${s.danger['500']}"></span>
+          </span>
+        </span>
+        <span
+          class="swatch-mode-group swatch-mode-group--dark"
+          title="Dark palette: bg, surface, text, primary + status"
+        >
+          <span class="swatch-mode-tag">D</span>
+          <span class="sw-chip" style="--sw-color: ${d.bg}"></span>
+          <span class="sw-chip" style="--sw-color: ${d.surface}"></span>
+          <span class="sw-chip" style="--sw-color: ${d.text}"></span>
+          <span class="sw-chip" style="--sw-color: ${d.primary}"></span>
+          <span class="sw-status-triad">
+            <span class="sw-dot" style="--sw-color: ${s.success['400']}"></span>
+            <span class="sw-dot" style="--sw-color: ${s.warning['400']}"></span>
+            <span class="sw-dot" style="--sw-color: ${s.danger['400']}"></span>
+          </span>
+        </span>
+      </span>
+    `;
+  }
+
+  private renderLegacyCompatBanner(): TemplateResult | typeof nothing {
+    const baseIsLegacy =
+      (this.baseline.palette_mode === '' || this.baseline.palette_mode === 'accent_only') &&
+      (this.baseline.accent_color.trim() !== '' || hasPaletteFormOverrides(this.baseline.palette));
+    const draftIsLegacy =
+      (this.draft.palette_mode === '' || this.draft.palette_mode === 'accent_only') &&
+      (this.draft.accent_color.trim() !== '' || hasPaletteFormOverrides(this.draft.palette));
+    const ovCount = countPaletteOverrides(this.draft.palette);
+
+    if (draftIsLegacy) {
+      return html`
+        <div class="compat-banner compat-banner--legacy" data-legacy-compat-banner="legacy">
+          <div class="compat-banner-body">
+            <strong>Legacy Palette Mode Active</strong>
+            <p>
+              Neutrals and status colors remain on stock defaults until you adopt whole-palette
+              derivation.${ovCount > 0
+                ? html` <strong
+                      >${ovCount} manual ${ovCount === 1 ? 'override' : 'overrides'}</strong
+                    >
+                    will remain active on top of derived values.`
+                : nothing}
+            </p>
+          </div>
+          ${this.canEdit
+            ? html`
+                <div class="compat-actions">
+                  <sl-button
+                    variant="primary"
+                    size="small"
+                    data-adopt-derived-btn
+                    ?disabled=${this.saving}
+                    @click=${() => this.handleAdoptDerivedMode()}
+                  >
+                    Preview Derived Palette
+                  </sl-button>
+                </div>
+              `
+            : nothing}
+        </div>
+      `;
+    }
+
+    if (baseIsLegacy && this.draft.palette_mode === 'derived') {
+      return html`
+        <div class="compat-banner compat-banner--adopted" data-legacy-compat-banner="adopted">
+          <div class="compat-banner-body">
+            <strong>Previewing Whole-Palette Derivation (Unsaved)</strong>
+            <p>
+              Neutrals and status colors are now harmonized with your
+              accent.${ovCount > 0
+                ? html` <strong
+                      >${ovCount} manual ${ovCount === 1 ? 'override' : 'overrides'}</strong
+                    >
+                    remain active on top of derived values.`
+                : nothing}
+              Save to adopt, or keep legacy accent-only rendering.
+            </p>
+          </div>
+          ${this.canEdit
+            ? html`
+                <div class="compat-actions">
+                  <sl-button
+                    variant="default"
+                    size="small"
+                    data-revert-legacy-btn
+                    ?disabled=${this.saving}
+                    @click=${() => this.handleRevertLegacyMode()}
+                  >
+                    Keep Legacy Accent-Only
+                  </sl-button>
+                </div>
+              `
+            : nothing}
+        </div>
+      `;
+    }
+
+    return nothing;
+  }
+
+  private renderPresetDropdown(resolved: ResolvedBrandingPalette): TemplateResult {
+    const matched = matchBrandingPreset(this.draft);
+    const ovCount = countPaletteOverrides(this.draft.palette);
+    const triggerName = matched
+      ? matched.name
+      : this.draft.palette_mode === '' || this.draft.palette_mode === 'accent_only'
+        ? 'Custom (Legacy Accent-Only)'
+        : ovCount > 0
+          ? `Custom (+${ovCount} ${ovCount === 1 ? 'override' : 'overrides'})`
+          : 'Custom';
+    const triggerHex = matched
+      ? matched.accent || 'stock'
+      : this.draft.accent_color.trim() || 'stock';
+    const disabled = !this.canEdit || this.saving;
+
+    return html`
+      <div class="form-field">
+        <div class="field-label-row">
+          <span class="field-label-text">Palette Preset</span>
+          <span class="dimension-hint">Light (L) &amp; Dark (D) swatches</span>
+        </div>
+        <div class="preset-dropdown" data-preset-dropdown>
+          <button
+            type="button"
+            class="preset-trigger"
+            data-preset-trigger
+            aria-haspopup="listbox"
+            aria-controls="branding-preset-menu"
+            aria-expanded=${this.presetMenuOpen ? 'true' : 'false'}
+            ?disabled=${disabled}
+            @click=${(e: Event) => {
+              e.stopPropagation();
+              if (!disabled) this.setPresetMenuOpen(!this.presetMenuOpen);
+            }}
+            @keydown=${(e: KeyboardEvent) => this.handlePresetTriggerKeydown(e, disabled)}
+          >
+            <span class="preset-trigger-left">
+              <span class="preset-name" data-preset-trigger-name>${triggerName}</span>
+              <span class="preset-hex">${triggerHex}</span>
+            </span>
+            <span class="preset-trigger-right">
+              ${this.renderSwatchStrip(resolved)}
+              <sl-icon name="chevron-down" aria-hidden="true"></sl-icon>
+            </span>
+          </button>
+          ${this.presetMenuOpen
+            ? html`
+                <div
+                  id="branding-preset-menu"
+                  class="preset-menu"
+                  role="listbox"
+                  aria-label="Palette presets"
+                  data-preset-menu
+                  @keydown=${(e: KeyboardEvent) => this.handlePresetMenuKeydown(e)}
+                >
+                  ${BRANDING_PRESETS.map((pr) => {
+                    const prResolved = PRESET_RESOLVED_MAP.get(pr.id) ?? resolved;
+                    const isSelected = matched?.id === pr.id;
+                    return html`
+                      <button
+                        type="button"
+                        class="preset-option ${isSelected ? 'selected' : ''}"
+                        role="option"
+                        aria-selected=${isSelected ? 'true' : 'false'}
+                        data-preset-option=${pr.id}
+                        @click=${() => this.handleSelectPreset(pr)}
+                      >
+                        <span class="preset-option-meta">
+                          <span class="preset-option-title">
+                            <span>${pr.name}</span>
+                            <span class="preset-hex">${pr.accent || 'stock'}</span>
+                          </span>
+                          <span class="preset-option-desc">${pr.description}</span>
+                        </span>
+                        ${this.renderSwatchStrip(prResolved)}
+                      </button>
+                    `;
+                  })}
+                </div>
+              `
+            : nothing}
+        </div>
+        ${this.presetUndoBackup
+          ? html`
+              <div class="undo-notice" data-preset-undo-notice>
+                <span>
+                  Applied "${this.presetUndoBackup.presetName}" and cleared
+                  ${this.presetUndoBackup.clearedCount} manual
+                  ${this.presetUndoBackup.clearedCount === 1 ? 'override' : 'overrides'}.
+                </span>
+                <sl-button
+                  size="small"
+                  variant="default"
+                  data-preset-undo-btn
+                  @click=${() => this.handleUndoPresetOverrides()}
+                >
+                  Undo
+                </sl-button>
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
   private renderAccentContrastPanel(resolved: ResolvedBrandingPalette): TemplateResult {
-    const primaryScale = resolved.scales.primary;
     const failedChecks = resolved.checks.filter((c) => !c.pass);
+    const modeLabel = resolved.isDerived
+      ? 'Whole-palette derivation'
+      : resolved.hasCustomPalette
+        ? 'Legacy accent-only'
+        : 'Stock defaults';
+    const modeClass = resolved.isDerived
+      ? 'mode-pill--derived'
+      : resolved.hasCustomPalette
+        ? 'mode-pill--legacy'
+        : '';
 
     return html`
       <div class="ramp-container" data-primary-ramp>
         <div class="ramp-header">
           <span>
-            ${resolved.hasCustomPalette
-              ? 'Generated Primary Scale (OKLCH 50–950)'
-              : 'Stock Primary Scale (50–950)'}
+            ${resolved.isDerived
+              ? 'Derived 5-Scale Palette (OKLCH 50–950)'
+              : resolved.hasCustomPalette
+                ? 'Active Palette Scales (Primary Derived, Others Stock)'
+                : 'Stock Palette Scales (50–950)'}
           </span>
+          <span class="mode-pill ${modeClass}" data-palette-mode-pill>${modeLabel}</span>
           <span>
             Light primary: <code>${resolved.light.primary}</code> · Dark primary:
             <code>${resolved.dark.primary}</code>
           </span>
         </div>
-        <div class="ramp-strip">
-          ${SCALE_STEPS.map((step) => {
-            const hexVal = primaryScale[step];
-            return html`
-              <div class="ramp-swatch" data-ramp-step=${step} title="primary-${step}: ${hexVal}">
-                <span class="ramp-swatch-chip" style="--swatch-color: ${hexVal}"></span>
-                <span class="ramp-swatch-step">${step}</span>
-                <span class="sr-only">${hexVal}</span>
+        <div class="multi-ramp-rows">
+          ${SCALE_NAMES.map(
+            (scaleName) => html`
+              <div class="multi-ramp-row" data-ramp-row=${scaleName}>
+                <span class="multi-ramp-label">${scaleName}</span>
+                <div class="multi-ramp-cells">
+                  ${SCALE_STEPS.map((step) => {
+                    const hexVal = resolved.scales[scaleName][step];
+                    if (scaleName === 'primary') {
+                      return html`
+                        <span
+                          class="multi-ramp-cell"
+                          data-ramp-step=${step}
+                          style="--swatch-color: ${hexVal}"
+                          title="${scaleName}-${step}: ${hexVal}"
+                        >
+                          <span class="sr-only">${hexVal}</span>
+                        </span>
+                      `;
+                    }
+                    return html`
+                      <span
+                        class="multi-ramp-cell"
+                        data-scale-step="${scaleName}.${step}"
+                        style="--swatch-color: ${hexVal}"
+                        title="${scaleName}-${step}: ${hexVal}"
+                      ></span>
+                    `;
+                  })}
+                </div>
               </div>
-            `;
-          })}
+            `
+          )}
+        </div>
+        <div class="multi-ramp-axis" aria-hidden="true">
+          <span></span>
+          <div class="multi-ramp-axis-labels">
+            ${SCALE_STEPS.map((step) => html`<span>${step}</span>`)}
+          </div>
         </div>
       </div>
 
@@ -1533,6 +2390,7 @@ export class ScionPageAdminBranding extends LitElement {
 
     const resolvedPalette = resolveBrandingPalette({
       accentColor: this.draft.accent_color,
+      paletteMode: this.draft.palette_mode,
       palette: paletteFormToRawConfig(this.draft.palette),
     });
 
@@ -1882,45 +2740,52 @@ export class ScionPageAdminBranding extends LitElement {
           <h2 id="branding-colors-heading" class="section-title">Colors</h2>
         </div>
 
-        <div class="form-field">
-          <div class="field-label-row">
-            <span class="field-label-text">Accent Color</span>
-            ${this.renderPerKeyReset('Accent Color', this.draft.accent_color !== '', () =>
-              this.updateField('accent_color', '')
-            )}
+        ${this.renderLegacyCompatBanner()}
+        ${renderFieldErrorMessages(this.fieldErrors('palette_mode'), 'palette_mode')}
+
+        <div class="color-controls-grid">
+          <div class="form-field">
+            <div class="field-label-row">
+              <span class="field-label-text">Accent Color</span>
+              ${this.renderPerKeyReset('Accent Color', this.draft.accent_color !== '', () =>
+                this.handleResetAccent()
+              )}
+            </div>
+            <div class="color-input-row">
+              <input
+                type="color"
+                class="color-picker-native"
+                aria-label="Accent color picker"
+                .value=${accentPickerVal}
+                ?disabled=${!this.canEdit || this.saving}
+                @input=${(e: Event) =>
+                  this.handleAccentChange((e.target as HTMLInputElement).value)}
+              />
+              <sl-input
+                class="sr-control-label"
+                label="Accent Color"
+                data-field="accent_color"
+                .value=${this.draft.accent_color}
+                placeholder=${DEFAULT_ACCENT_PICKER_COLOR}
+                maxlength="7"
+                ?disabled=${!this.canEdit || this.saving}
+                @sl-input=${(e: Event) =>
+                  this.handleAccentChange((e.target as HTMLInputElement).value)}
+              ></sl-input>
+            </div>
+            <span class="hint">
+              Hex color in <code>#RRGGBB</code> format. Derives WCAG 2.1 AA compliant light and dark
+              palettes on save.
+            </span>
+            ${clientErrs.accent_color
+              ? html`<span class="field-error" data-client-error="accent_color"
+                  >${clientErrs.accent_color}</span
+                >`
+              : nothing}
+            ${renderFieldErrorMessages(this.fieldErrors('accent_color'), 'accent_color')}
           </div>
-          <div class="color-input-row">
-            <input
-              type="color"
-              class="color-picker-native"
-              aria-label="Accent color picker"
-              .value=${accentPickerVal}
-              ?disabled=${!this.canEdit || this.saving}
-              @input=${(e: Event) =>
-                this.updateField('accent_color', (e.target as HTMLInputElement).value)}
-            />
-            <sl-input
-              class="sr-control-label"
-              label="Accent Color"
-              data-field="accent_color"
-              .value=${this.draft.accent_color}
-              placeholder=${DEFAULT_ACCENT_PICKER_COLOR}
-              maxlength="7"
-              ?disabled=${!this.canEdit || this.saving}
-              @sl-input=${(e: Event) =>
-                this.updateField('accent_color', (e.target as HTMLInputElement).value)}
-            ></sl-input>
-          </div>
-          <span class="hint">
-            Hex color in <code>#RRGGBB</code> format. Generates a WCAG 2.1 AA compliant primary
-            color ramp for both light and dark modes on save.
-          </span>
-          ${clientErrs.accent_color
-            ? html`<span class="field-error" data-client-error="accent_color"
-                >${clientErrs.accent_color}</span
-              >`
-            : nothing}
-          ${renderFieldErrorMessages(this.fieldErrors('accent_color'), 'accent_color')}
+
+          ${this.renderPresetDropdown(resolvedPalette)}
         </div>
 
         ${this.renderAccentContrastPanel(resolvedPalette)}
@@ -1938,6 +2803,7 @@ export class ScionPageAdminBranding extends LitElement {
             this.updatePaletteScaleStep(e.detail.scale, e.detail.step, e.detail.value)}
           @palette-scale-clear=${(e: CustomEvent<PaletteScaleClearDetail>) =>
             this.clearPaletteScale(e.detail.scale)}
+          @palette-clear-all=${() => this.clearAllPaletteOverrides()}
           @palette-open-change=${(e: CustomEvent<PaletteOpenChangeDetail>) => {
             this.advancedPaletteOpen = e.detail.open;
           }}

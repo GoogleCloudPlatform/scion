@@ -18,6 +18,7 @@ import { describe, it, expect } from 'vitest';
 import {
   ASSET_SLOTS,
   BRANDING_KOANF_PREFIX,
+  BRANDING_PRESETS,
   MAX_BRAND_ASSET_BYTES,
   MAX_BRAND_TOTAL_BYTES,
   brandingFromConfig,
@@ -27,10 +28,12 @@ import {
   countPaletteOverrides,
   defaultPaletteFormState,
   formatKiB,
+  hasAnyConfiguredBranding,
   hasPaletteFormOverrides,
   isBrandingDirty,
   isCuratedOrBuiltinFont,
   isPaletteRelPathLocked,
+  matchBrandingPreset,
   normalizeAssetDataUrl,
   paletteFormToRawConfig,
   parseDataUriInfo,
@@ -61,6 +64,7 @@ describe('admin-branding-state', () => {
         corners: 'default',
         font_sans: 'default',
         accent_color: '',
+        palette_mode: '',
         logo: { light: '', dark: '' },
         icons: {
           favicon: '',
@@ -82,6 +86,7 @@ describe('admin-branding-state', () => {
         corners: 'square',
         font_sans: 'ibm-plex-sans',
         accent_color: '#0d9488',
+        palette_mode: 'derived',
         logo: { light: 'https://cdn.example.com/light.svg' },
         icons: { favicon: '/favicon-custom.svg', icon_192: 'https://cdn.example.com/192.png' },
       });
@@ -92,6 +97,7 @@ describe('admin-branding-state', () => {
       expect(state.corners).toBe('square');
       expect(state.font_sans).toBe('ibm-plex-sans');
       expect(state.accent_color).toBe('#0d9488');
+      expect(state.palette_mode).toBe('derived');
       expect(state.logo).toEqual({ light: 'https://cdn.example.com/light.svg', dark: '' });
       expect(state.icons.favicon).toBe('/favicon-custom.svg');
       expect(state.icons.icon_192).toBe('https://cdn.example.com/192.png');
@@ -170,6 +176,7 @@ describe('admin-branding-state', () => {
         corners: 'default',
         font_sans: 'default',
         accent_color: '',
+        palette_mode: '',
         logo: { light: '', dark: '' },
         icons: { ...base.icons },
       };
@@ -327,6 +334,7 @@ describe('admin-branding-state', () => {
       expect(payload.corners).toBe('');
       expect(payload.font_sans).toBe('');
       expect(payload.accent_color).toBe('');
+      expect(payload.palette_mode).toBe('');
       expect(payload.logo).toEqual({ light: '', dark: '' });
       expect(payload.icons).toEqual({
         favicon: '',
@@ -341,6 +349,80 @@ describe('admin-branding-state', () => {
     it('omits palette when no palette overrides exist', () => {
       const payload = buildFileModeResetPayload(new Set(), false);
       expect('palette' in payload).toBe(false);
+      expect(payload.palette_mode).toBe('');
+    });
+
+    it('omits palette_mode when env-locked', () => {
+      const locked = new Set([`${BRANDING_KOANF_PREFIX}.palette_mode`]);
+      const payload = buildFileModeResetPayload(locked, false);
+      expect('palette_mode' in payload).toBe(false);
+    });
+  });
+
+  describe('palette_mode diffing, env-lock, and preset matching', () => {
+    it('never emits or flips palette_mode on unrelated edits (name/logo)', () => {
+      const base = brandingFromConfig({
+        name: 'Legacy Hub',
+        accent_color: '#0d9488',
+      });
+      expect(base.palette_mode).toBe('');
+      const draft = cloneBrandingFormState(base);
+      draft.name = 'Renamed Hub';
+      draft.logo.light = 'https://cdn.example.com/logo.svg';
+
+      const diff = buildBrandingDiff(draft, base, new Set());
+      expect(diff).toEqual({
+        name: 'Renamed Hub',
+        logo: { light: 'https://cdn.example.com/logo.svg' },
+      });
+      expect('palette_mode' in diff).toBe(false);
+    });
+
+    it('emits palette_mode when adopted or cleared back to stock, and respects env-lock', () => {
+      const legacyBase = brandingFromConfig({ accent_color: '#0d9488' });
+      const adopted = cloneBrandingFormState(legacyBase);
+      adopted.palette_mode = 'derived';
+      expect(buildBrandingDiff(adopted, legacyBase, new Set())).toEqual({
+        palette_mode: 'derived',
+      });
+
+      const locked = new Set([`${BRANDING_KOANF_PREFIX}.palette_mode`]);
+      expect(isPaletteRelPathLocked(locked, 'palette_mode')).toBe(true);
+      expect(buildBrandingDiff(adopted, legacyBase, locked)).toEqual({});
+
+      const derivedBase = brandingFromConfig({ accent_color: '#0d9488', palette_mode: 'derived' });
+      const cleared = cloneBrandingFormState(derivedBase);
+      cleared.accent_color = '';
+      cleared.palette_mode = '';
+      expect(buildBrandingDiff(cleared, derivedBase, new Set())).toEqual({
+        accent_color: '',
+        palette_mode: '',
+      });
+    });
+
+    it('treats palette_mode alone as configured branding in hasAnyConfiguredBranding', () => {
+      const state = brandingFromConfig({ palette_mode: 'derived' });
+      expect(hasAnyConfiguredBranding(state, false)).toBe(true);
+    });
+
+    it('matches all 9 curated presets deterministically and returns null on custom/overrides', () => {
+      expect(BRANDING_PRESETS).toHaveLength(9);
+
+      const stock = brandingFromConfig({});
+      expect(matchBrandingPreset(stock)?.id).toBe('stock');
+
+      const stockExplicitLegacy = brandingFromConfig({ palette_mode: 'accent_only' });
+      expect(matchBrandingPreset(stockExplicitLegacy)?.id).toBe('stock');
+
+      const teal = brandingFromConfig({ accent_color: '#0D9488', palette_mode: 'derived' });
+      expect(matchBrandingPreset(teal)?.id).toBe('teal');
+
+      const legacyTeal = brandingFromConfig({ accent_color: '#0d9488' });
+      expect(matchBrandingPreset(legacyTeal)).toBeNull();
+
+      const withOverride = cloneBrandingFormState(teal);
+      withOverride.palette.light.bg = '#f4f7f6';
+      expect(matchBrandingPreset(withOverride)).toBeNull();
     });
   });
 

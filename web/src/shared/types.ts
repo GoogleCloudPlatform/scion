@@ -207,6 +207,7 @@ export interface PublicBranding {
   appleTouchIconUrl?: string;
   notificationIconUrl?: string;
   themeColor: string;
+  paletteMode?: 'accent_only' | 'derived';
   cssText?: string;
   light?: BrandingSemanticMode;
   dark?: BrandingSemanticMode;
