@@ -230,7 +230,7 @@ GetUsageScopeCoverage
 GetUser
 # GetUserAccessToken: metadata read required by authz under ReadOnlyView:
 # uatSourceEffectCeiling (authz_effect_ceiling.go) resolves the token record for
-# the effect ceiling; hash-bearing siblings GetUserAccessTokenByHash and
+# the effect ceiling; siblings GetUserAccessTokenByHash and
 # ListUserAccessTokens have no dry-run caller and are refused.
 GetUserAccessToken
 GetUserByEmail
