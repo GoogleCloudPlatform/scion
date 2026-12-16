@@ -197,7 +197,19 @@ func (s *Server) artifactsHandler() http.Handler {
 			return config.JitterLifetime(base, 1, u())
 		},
 	})
-	svc.SetHTMLChangesHandler(htmlCoord.ServeChanges)
+	svc.SetHTMLChangesHandler(func(w http.ResponseWriter, r *http.Request, req artifacts.HTMLChangesStreamRequest) {
+		baseReauth := req.Reauthorize
+		req.Reauthorize = func(ctx context.Context) (bool, error) {
+			if !s.bearerStillValid(ctx) {
+				return false, nil
+			}
+			if baseReauth == nil {
+				return true, nil
+			}
+			return baseReauth(ctx)
+		}
+		htmlCoord.ServeChanges(w, r, req)
+	})
 	svc.SetHTMLDiscussionCommitHook(htmlCoord.OnCommit)
 	s.mu.Lock()
 	s.artifactHTMLCoord = htmlCoord
