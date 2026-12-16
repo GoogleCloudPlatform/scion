@@ -222,6 +222,14 @@ func TestHTMLDiscussionRoutes_ScopedUATAuthorization(t *testing.T) {
 
 	userID := tid("html-uat-user")
 	createTestUserWithProjectRole(t, s, userID, "html-uat-user@test.com", proj1.ID, store.ProjectRoleMember)
+	require.NoError(t, s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:          tid("html-uat-p2-bind"),
+		Role:        store.ProjectRoleMember,
+		PrincipalID: userID,
+		ScopeType:   store.RoleScopeProject,
+		ScopeID:     proj2.ID,
+		CreatedBy:   userID,
+	}))
 
 	const htmlBody = `<html><body><section data-review-id="hero">Hero</section></body></html>`
 	const idxBody = `{"schemaVersion":1,"targets":[{"tag":"hero","file":"index.html","label":"Hero"}]}`
