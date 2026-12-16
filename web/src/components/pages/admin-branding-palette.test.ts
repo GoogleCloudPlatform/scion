@@ -291,5 +291,46 @@ describe('admin-branding-palette', () => {
       outer.dispatchEvent(new CustomEvent('sl-hide', { bubbles: true }));
       expect(openEvents).toEqual([{ open: false }]);
     });
+
+    it('distinguishes Derived vs Override indicators, shows derived placeholders, and emits palette-clear-all', async () => {
+      const palette = paletteFromConfig({
+        light: { bg: '#f4f7f6' },
+        neutral: { '50': '#f0f5f4' },
+      });
+      const resolved = resolveBrandingPalette({
+        accentColor: '#0d9488',
+        paletteMode: 'derived',
+        palette: paletteFormToRawConfig(palette),
+      });
+      element = await mountEditor({ palette, resolved, open: true });
+
+      const bgCard = query(element, '[data-palette-token="light.bg"]')!;
+      expect(bgCard.classList.contains('is-override')).toBe(true);
+      expect(bgCard.querySelector('[data-token-source="override"]')?.textContent?.trim()).toBe(
+        'Override'
+      );
+      expect(
+        bgCard.querySelector('[data-palette-field="light.bg"]')?.getAttribute('placeholder')
+      ).toBe(resolved.derivedLight.bg);
+
+      const textCard = query(element, '[data-palette-token="light.text"]')!;
+      expect(textCard.classList.contains('is-override')).toBe(false);
+      expect(textCard.querySelector('[data-token-source="derived"]')?.textContent?.trim()).toBe(
+        'Derived'
+      );
+
+      const neutral50Card = query(element, '[data-palette-step="neutral.50"]')!;
+      expect(neutral50Card.classList.contains('is-override')).toBe(true);
+      expect(
+        neutral50Card.querySelector('[data-palette-scale="neutral.50"]')?.getAttribute('placeholder')
+      ).toBe(resolved.derivedScales.neutral['50']);
+
+      const clearAllListener = vi.fn();
+      element.addEventListener('palette-clear-all', clearAllListener);
+      const clearAllBtn = query<HTMLElement>(element, '[data-clear-all-overrides]')!;
+      expect(clearAllBtn.hasAttribute('disabled')).toBe(false);
+      clearAllBtn.click();
+      expect(clearAllListener).toHaveBeenCalledTimes(1);
+    });
   });
 });

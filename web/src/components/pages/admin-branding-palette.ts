@@ -409,6 +409,47 @@ export class ScionBrandingPaletteEditor extends LitElement {
       min-width: 0;
     }
 
+    .token-card.is-override,
+    .step-card.is-override {
+      border-color: var(--scion-primary, #3b82f6);
+    }
+
+    .source-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.0625rem 0.375rem;
+      border-radius: 9999px;
+      font-size: 0.625rem;
+      font-weight: 600;
+      line-height: 1.3;
+      white-space: nowrap;
+    }
+
+    .source-tag--derived {
+      background: var(--scion-bg-subtle, #f1f5f9);
+      color: var(--scion-text-muted, #64748b);
+    }
+
+    .source-tag--override {
+      background: var(--scion-badge-primary-bg, #dbeafe);
+      color: var(--scion-badge-primary-text, #1e40af);
+    }
+
+    .advanced-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-bottom: 1rem;
+    }
+
+    .advanced-toolbar .palette-intro {
+      margin: 0;
+      flex: 1;
+      min-width: 14rem;
+    }
+
     .token-header {
       display: flex;
       align-items: center;
@@ -719,6 +760,15 @@ export class ScionBrandingPaletteEditor extends LitElement {
     );
   }
 
+  private emitClearAll(): void {
+    this.dispatchEvent(
+      new CustomEvent('palette-clear-all', {
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
   private emitOpenChange(open: boolean): void {
     this.dispatchEvent(
       new CustomEvent<PaletteOpenChangeDetail>('palette-open-change', {
@@ -774,7 +824,11 @@ export class ScionBrandingPaletteEditor extends LitElement {
     const modeLabel = mode === 'light' ? 'Light' : 'Dark';
     const controlLabel = `${modeLabel} ${meta.label}`;
     const overrideVal = this.palette[mode][meta.key];
+    const isOverride = overrideVal.trim() !== '';
     const resolvedHex = (mode === 'light' ? this.resolved.light : this.resolved.dark)[meta.key];
+    const derivedHex = (mode === 'light' ? this.resolved.derivedLight : this.resolved.derivedDark)[
+      meta.key
+    ];
     const pickerVal = HEX_COLOR_RE.test(overrideVal.trim())
       ? overrideVal.trim().toLowerCase()
       : resolvedHex;
@@ -782,9 +836,13 @@ export class ScionBrandingPaletteEditor extends LitElement {
     const badge = evaluateSemanticTokenBadge(mode, meta.key, this.resolved);
     const clientErr = this.clientErrors[relPath];
     const serverErrs = this.serverFieldErrors[relPath] ?? [];
+    const resetTarget = this.resolved.isDerived ? 'derived value' : 'default';
 
     return html`
-      <div class="token-card" data-palette-token="${mode}.${meta.key}">
+      <div
+        class="token-card ${isOverride ? 'is-override' : ''}"
+        data-palette-token="${mode}.${meta.key}"
+      >
         <div class="token-header">
           <span class="token-title">
             <sl-icon name=${mode === 'light' ? 'sun' : 'moon'} aria-hidden="true"></sl-icon>
@@ -792,13 +850,19 @@ export class ScionBrandingPaletteEditor extends LitElement {
             <code>${meta.key}</code>
           </span>
           <span class="token-actions">
+            <span
+              class="source-tag ${isOverride ? 'source-tag--override' : 'source-tag--derived'}"
+              data-token-source=${isOverride ? 'override' : 'derived'}
+            >
+              ${isOverride ? 'Override' : this.resolved.isDerived ? 'Derived' : 'Stock'}
+            </span>
             ${overrideVal !== '' && !cellDisabled
               ? html`
-                  <sl-tooltip content="Reset ${controlLabel} to default">
+                  <sl-tooltip content="Reset ${controlLabel} to ${resetTarget}">
                     <sl-icon-button
                       class="reset-btn"
                       name="arrow-counterclockwise"
-                      label="Reset ${controlLabel} to default"
+                      label="Reset ${controlLabel} to ${resetTarget}"
                       data-reset-token="${mode}.${meta.key}"
                       @click=${() => this.emitSemanticChange(mode, meta.key, '')}
                     ></sl-icon-button>
@@ -825,7 +889,7 @@ export class ScionBrandingPaletteEditor extends LitElement {
             label=${controlLabel}
             data-palette-field="${mode}.${meta.key}"
             .value=${overrideVal}
-            placeholder=${resolvedHex}
+            placeholder=${derivedHex}
             maxlength="7"
             ?disabled=${cellDisabled}
             @sl-input=${(e: Event) =>
@@ -835,7 +899,7 @@ export class ScionBrandingPaletteEditor extends LitElement {
 
         <div class="badge-row">
           <span>${badge.pairLabel}</span>
-          ${this.renderContrastBadge(badge, `${mode}.${meta.key}`, overrideVal.trim() !== '')}
+          ${this.renderContrastBadge(badge, `${mode}.${meta.key}`, isOverride)}
         </div>
 
         ${clientErr
@@ -902,7 +966,7 @@ export class ScionBrandingPaletteEditor extends LitElement {
         <div class="scale-toolbar">
           <span class="scale-hint">
             Scale maps are replaced whole on save; cleared steps fall back to the
-            ${scale === 'primary' ? 'generated or stock' : 'stock'} ramp.
+            ${this.resolved.isDerived || scale === 'primary' ? 'derived or stock' : 'stock'} ramp.
           </span>
           <sl-button
             size="small"
@@ -929,7 +993,9 @@ export class ScionBrandingPaletteEditor extends LitElement {
     const relPath = `palette.${scale}.${step}`;
     const controlLabel = `${scaleLabel} ${step}`;
     const overrideVal = this.palette[scale][step];
+    const isOverride = overrideVal.trim() !== '';
     const resolvedHex = this.resolved.scales[scale][step];
+    const derivedHex = this.resolved.derivedScales[scale][step];
     const pickerVal = HEX_COLOR_RE.test(overrideVal.trim())
       ? overrideVal.trim().toLowerCase()
       : resolvedHex;
@@ -937,24 +1003,38 @@ export class ScionBrandingPaletteEditor extends LitElement {
     const badge = evaluateScaleStepBadge(scale, step, this.resolved);
     const clientErr = this.clientErrors[relPath];
     const serverErrs = this.serverFieldErrors[relPath] ?? [];
+    const stepIsDerived =
+      this.resolved.isDerived || (scale === 'primary' && this.resolved.hasCustomPalette);
+    const resetTarget = stepIsDerived ? 'derived value' : 'default';
 
     return html`
-      <div class="step-card" data-palette-step="${scale}.${step}">
+      <div
+        class="step-card ${isOverride ? 'is-override' : ''}"
+        data-palette-step="${scale}.${step}"
+      >
         <div class="step-header">
           <span class="step-label">${step}</span>
-          ${overrideVal !== '' && !stepDisabled
-            ? html`
-                <sl-tooltip content="Reset ${controlLabel} to default">
-                  <sl-icon-button
-                    class="reset-btn"
-                    name="arrow-counterclockwise"
-                    label="Reset ${controlLabel} to default"
-                    data-reset-step="${scale}.${step}"
-                    @click=${() => this.emitScaleChange(scale, step, '')}
-                  ></sl-icon-button>
-                </sl-tooltip>
-              `
-            : nothing}
+          <span class="token-actions">
+            <span
+              class="source-tag ${isOverride ? 'source-tag--override' : 'source-tag--derived'}"
+              data-step-source=${isOverride ? 'override' : 'derived'}
+            >
+              ${isOverride ? 'Override' : stepIsDerived ? 'Derived' : 'Stock'}
+            </span>
+            ${overrideVal !== '' && !stepDisabled
+              ? html`
+                  <sl-tooltip content="Reset ${controlLabel} to ${resetTarget}">
+                    <sl-icon-button
+                      class="reset-btn"
+                      name="arrow-counterclockwise"
+                      label="Reset ${controlLabel} to ${resetTarget}"
+                      data-reset-step="${scale}.${step}"
+                      @click=${() => this.emitScaleChange(scale, step, '')}
+                    ></sl-icon-button>
+                  </sl-tooltip>
+                `
+              : nothing}
+          </span>
         </div>
 
         <div class="color-row">
@@ -974,7 +1054,7 @@ export class ScionBrandingPaletteEditor extends LitElement {
             label=${controlLabel}
             data-palette-scale="${scale}.${step}"
             .value=${overrideVal}
-            placeholder=${resolvedHex}
+            placeholder=${derivedHex}
             maxlength="7"
             ?disabled=${stepDisabled}
             @sl-input=${(e: Event) =>
@@ -1035,11 +1115,24 @@ export class ScionBrandingPaletteEditor extends LitElement {
             : nothing}
         </span>
 
-        <p class="palette-intro">
-          Fine-tune Light and Dark semantic tokens or individual 50–950 shade steps. Leave any field
-          blank to inherit the derived or stock default. Contrast badges are advisory; the server
-          enforces WCAG 2.1 AA on save.
-        </p>
+        <div class="advanced-toolbar">
+          <p class="palette-intro">
+            Fine-tune Light and Dark semantic tokens or individual 50–950 shade steps. Manual
+            overrides take precedence over derived values; leave any field blank to inherit the
+            derived or stock default. Contrast badges are advisory; the server enforces WCAG 2.1 AA
+            on save.
+          </p>
+          <sl-button
+            size="small"
+            variant="default"
+            data-clear-all-overrides
+            ?disabled=${this.disabled || overrideCount === 0}
+            @click=${() => this.emitClearAll()}
+          >
+            <sl-icon slot="prefix" name="arrow-counterclockwise"></sl-icon>
+            Clear all overrides
+          </sl-button>
+        </div>
 
         ${renderFieldErrorMessages(paletteRootErrs, 'palette')}
 
