@@ -174,7 +174,7 @@ With the IAP provider, apps served through an agent's port do not receive the IA
 
 ## Manual Port Management
 
-You can manually manage exposed ports using the `scion` CLI from inside the agent container, or via the Hub API. The commands act as the calling agent, using its own Hub identity, so they only work inside an agent container with a Hub connection.
+You can manually manage exposed ports using the `scion` CLI from inside the agent container, or via the Hub API. The CLI commands act as the calling agent, using its own Hub identity (`agent:port:forward`), so they only work inside an agent container with a Hub connection — allowing an agent's creator to expose ports from inside the agent without hub-level port permission. Managing exposed ports through the Hub from outside the container (CLI, web, or API as a user) requires `agent.port_access` at hub level; see [Authentication & Authorization](#3-authentication--authorization).
 
 :::note
 These commands were previously `sciontool expose` and `sciontool unexpose`. The `sciontool` forms now print a message pointing to `scion expose` and `scion unexpose` and exit with an error.
@@ -265,7 +265,7 @@ The local listener binds to `127.0.0.1` only. Each accepted connection gets its 
 
 **How it works.** The CLI opens one Conduit session to the Hub (`GET /api/v1/conduit`, with your usual Hub credential) and asks for each tunnel over it. The Hub checks each tunnel on its own and connects it to the agent's own Conduit session, so the agent's ports are never opened to the network. A `scion tunnel` process targets one agent; its session carries one tunnel per accepted local connection, up to the session's limit. Closing a tunnel closes only that tunnel.
 
-**Who may open a tunnel.** A TCP tunnel needs `agent.port_access` on the agent, and the target must be an agent-local port you may reach: an exposed port or one the operator allow-listed, never [the reserved ports](#2-infrastructure-reserved-ports-denylist). An SSH tunnel needs `agent.attach` and `agent.port_access`. The agent must be running and have a Conduit session; otherwise the command exits with a specific code (see [`scion tunnel`](/scion/reference/cli/#scion-tunnel)). Open tunnels are re-checked like other Conduit user streams (see [`authz_recheck_interval` and `stream_authz_max`](/scion/reference/server-config/#conduit-serverhubconduit)) and close when your access is withdrawn.
+**Who may open a tunnel.** A TCP tunnel needs `agent.port_access` on the agent (which the agent's creator holds through the owner/ancestor relationship, and `project-owner`/`project-admin` roles grant within a project; see [Authentication & Authorization](#3-authentication--authorization)), and the target must be an agent-local port you may reach: an exposed port or one the operator allow-listed, never [the reserved ports](#2-infrastructure-reserved-ports-denylist). An SSH tunnel needs `agent.attach` and `agent.port_access`. The agent must be running and have a Conduit session; otherwise the command exits with a specific code (see [`scion tunnel`](/scion/reference/cli/#scion-tunnel)). Open tunnels are re-checked like other Conduit user streams (see [`authz_recheck_interval` and `stream_authz_max`](/scion/reference/server-config/#conduit-serverhubconduit)) and close when your access is withdrawn.
 
 ### SSH into an agent
 
@@ -356,16 +356,22 @@ Certain infrastructure and internal control-plane ports are reserved for system 
 *Note: Port `8080` is intentionally permitted. Because traffic travels over the container's established outbound WebSocket connection, the agent-side port never collides with the Hub's HTTP listeners, making it safe to expose user services on `8080`.*
 
 ### 3. Authentication & Authorization
-Access to the proxy and port registration APIs requires authentication, verified under the unified permission policy:
+Access to the proxy, page view, tunnel, and port registration APIs requires authentication, verified under the unified permission policy:
+
+:::note[Creator access vs. managing exposure through the Hub]
+An agent's creator holds `agent.port_access` on that agent through the owner/ancestor relationship, which allows **opening** the agent's exposed ports through the Hub proxy (`/api/v1/agents/{id}/ports/{port}/proxy/`), the port page link (`/api/v1/portview/`), and `scion tunnel`. A creator can also expose or unexpose ports **from inside the agent** (via `scion expose`/`scion unexpose` or Auto-Expose, which authenticate with the agent's own `agent:port:forward` token).
+
+**Managing exposure through the Hub** (registering, deleting, or clearing ports from the CLI, web UI, or Hub API as a user) additionally requires `agent.port_access` **at hub level**. Creator ownership and project-scoped roles (`project-owner`, `project-admin`) open an agent's exposed ports but do not grant hub-level port management.
+:::
 
 * **Managing Ports (Register/Delete/Clear)**:
-  * The agent container itself (authenticating with its token containing `ScopeAgentPortForward`) may register or delete its own exposed ports.
-  * A user may register, delete or clear an agent's exposed ports when they hold `agent.port_access` on that agent (the same check as accessing its proxied ports) and `agent.port_access` at hub level (the super-admin role, or a custom system-scope role that grants it). The `agent.port_access` that the project owner and admin roles carry within a project opens ports but does not manage them.
+  * The agent container itself (authenticating with its token containing `agent:port:forward` / `ScopeAgentPortForward`) may register, delete, or clear its own exposed ports.
+  * A user may register, delete, or clear an agent's exposed ports through the Hub only when they hold `agent.port_access` on that agent (the same check as opening its exposed ports) **and** `agent.port_access` at hub level (the `super-admin` role, or a custom hub-scoped role that grants it). Without hub-level `agent.port_access`, the Hub returns `403 Forbidden` even for the agent's creator or a project owner/admin.
   * A [user access token](/scion/hosted/user/personal-access-tokens/) needs the `agent:port_access` scope and a boundary that contains the agent's project, and its holder needs `agent.port_access` at hub level. All three are required.
   * Only the agent itself opens its port tunnel (`/api/v1/agents/{id}/ports/tunnel`); every user is refused.
-* **Accessing Proxied Ports**:
+* **Opening Exposed Ports (Hub Proxy, Page Link, and `scion tunnel`)**:
   * An agent can only access its own port registrations.
-  * A user must be authenticated and must hold the **`ActionPortAccess`** (or `ActionRead`) permission for that specific agent. Unauthorized users are blocked with an HTTP `403 Forbidden` response.
+  * A user must be authenticated and hold `agent.port_access` (`ActionPortAccess`) on that specific agent — granted to the agent's creator and ancestors via the owner/ancestor relationship, or to users whose project role grants `agent.port_access` (the built-in `project-owner` and `project-admin` roles). Listing exposed ports (`GET /api/v1/agents/{id}/ports`) requires `agent.read` (`ActionRead`). Unauthorized users are blocked with an HTTP `403 Forbidden` response.
   * When authenticating with a [user access token](/scion/hosted/user/personal-access-tokens/), the
     token must have the `agent:port_access` scope selected, and the holder must currently have
     access to that specific agent — your own agents and their descendants, or any agent in a
