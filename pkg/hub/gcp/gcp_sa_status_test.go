@@ -25,8 +25,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
-	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
@@ -102,19 +100,7 @@ func TestGCPSAStatus_AllSections(t *testing.T) {
 	require.NotNil(t, st.Verification.VerifiedAt)
 	assert.True(t, st.Verification.VerifiedAt.Equal(sa.VerifiedAt))
 
-	require.Len(t, st.Mappings, 3, "only Kubernetes profiles are listed")
-	states := map[string]string{}
-	for _, m := range st.Mappings {
-		states[m.Profile] = m.State
-		assert.Equal(t, "b", m.BrokerName)
-		assert.Empty(t, m.KubernetesServiceAccount, "a report entry without a KSA shows none")
-		assert.Empty(t, m.Source)
-		assert.False(t, m.Incomplete)
-		assert.False(t, m.Ambiguous)
-	}
-	assert.Equal(t, map[string]string{
-		"k8s-a": GCPSAMappingMapped, "k8s-b": GCPSAMappingNotMapped, "k8s-c": GCPSAMappingNotReported,
-	}, states)
+	assert.Empty(t, st.Mappings)
 
 	assert.Equal(t, GCPServiceAccountBinding{State: GCPSABindingUnknown, Reason: "not checked"}, st.WorkloadIdentityBinding,
 		"the binding is never reported as bound without evidence")
@@ -128,127 +114,7 @@ func TestGCPSAStatus_AllSections(t *testing.T) {
 	assert.Equal(t, 2, st.Agents.Count)
 	assert.Equal(t, []string{"uses-one", "uses-two"}, st.Agents.Names)
 
-	assert.Equal(t, GCPSANextStepNotMapped, st.NextStep.Code,
-		"k8s-b defaults to this account but does not map it")
-	assert.Equal(t, "k8s-b", st.NextStep.Profile)
-	assert.Equal(t, "b", st.NextStep.BrokerName)
-}
-
-// Phase 4 broker reports (ptone/scion#3329) carry the Kubernetes
-// ServiceAccount, namespace and source per mapping, plus per-profile
-// completeness, ambiguity and the report time. The view shows them per
-// profile.
-func TestGCPSAStatus_MappingDetails(t *testing.T) {
-	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
-	reportedAt := time.Now().Add(-5 * time.Minute).UTC().Truncate(time.Second)
-
-	explicit := store.BrokerProfile{
-		Name: "k8s-explicit", Type: "kubernetes", Available: true,
-		MappingsReported: true, MappingsComplete: true, MappingsReportedAt: &reportedAt,
-		MappingsReportVersion: api.BrokerSAReportVersion,
-		ServiceAccountMappings: []store.BrokerProfileSAMapping{
-			{GSA: mappedGSA, KSA: "worker-ksa", Namespace: "agents", Source: "mapped"},
-		},
-	}
-	discovered := store.BrokerProfile{
-		Name: "k8s-discovered", Type: "kubernetes", Available: true,
-		MappingsReported: true, MappingsComplete: true, MappingsReportedAt: &reportedAt,
-		MappingsReportVersion: api.BrokerSAReportVersion,
-		ServiceAccountMappings: []store.BrokerProfileSAMapping{
-			// Stored as reported; matched case-insensitively.
-			{GSA: "MAPPED@p.iam.gserviceaccount.com", KSA: "found-ksa", Namespace: "team", Source: "discovered"},
-		},
-	}
-	incomplete := store.BrokerProfile{
-		Name: "k8s-incomplete", Type: "kubernetes", Available: true,
-		MappingsReported: true, MappingsIncompleteReason: "list_failed", MappingsReportedAt: &reportedAt,
-	}
-	staleAt := time.Now().Add(-ProfileSAReportFreshFor - time.Minute)
-	stale := store.BrokerProfile{
-		Name: "k8s-stale", Type: "kubernetes", Available: true,
-		MappingsReported: true, MappingsComplete: true, MappingsReportedAt: &staleAt,
-		MappingsReportVersion: api.BrokerSAReportVersion,
-	}
-	// A broker that predates completeness reporting: reported, never complete,
-	// no reason.
-	older := store.BrokerProfile{
-		Name: "k8s-older", Type: "kubernetes", Available: true,
-		MappingsReported: true, MappingsReportedAt: &reportedAt,
-	}
-	authoritative := authoritativeProfile("k8s-authoritative")
-	ambiguous := store.BrokerProfile{
-		Name: "k8s-ambiguous", Type: "kubernetes", Available: true,
-		MappingsReported: true, MappingsComplete: true, MappingsReportedAt: &reportedAt,
-		MappingsReportVersion: api.BrokerSAReportVersion,
-		AmbiguousGSAs:         []string{mappedGSA},
-	}
-	addProviderBroker(t, s, projectID, "b", explicit, discovered, incomplete, ambiguous, stale, older, authoritative,
-		k8sProfile("k8s-silent", false))
-	sa := mappingTestSA(t, s, projectID, mappedGSA)
-
-	st := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
-	byProfile := map[string]GCPServiceAccountProfileMapping{}
-	for _, m := range st.Mappings {
-		byProfile[m.Profile] = m
-	}
-	require.Len(t, byProfile, 8)
-
-	got := byProfile["k8s-explicit"]
-	assert.Equal(t, GCPSAMappingMapped, got.State)
-	assert.Equal(t, "worker-ksa", got.KubernetesServiceAccount)
-	assert.Equal(t, "agents", got.Namespace)
-	assert.Equal(t, "mapped", got.Source)
-	require.NotNil(t, got.ReportedAt)
-	assert.True(t, got.ReportedAt.Equal(reportedAt))
-	assert.False(t, got.Incomplete)
-	assert.False(t, got.Ambiguous)
-
-	got = byProfile["k8s-discovered"]
-	assert.Equal(t, GCPSAMappingMapped, got.State)
-	assert.Equal(t, "found-ksa", got.KubernetesServiceAccount)
-	assert.Equal(t, "team", got.Namespace)
-	assert.Equal(t, "discovered", got.Source)
-
-	// "not mapped" only on an authoritative (complete and fresh) report.
-	got = byProfile["k8s-authoritative"]
-	assert.Equal(t, GCPSAMappingNotMapped, got.State)
-	assert.Empty(t, got.UnknownReason)
-
-	got = byProfile["k8s-incomplete"]
-	assert.Equal(t, GCPSAMappingUnknown, got.State, "an incomplete report cannot show absence")
-	assert.Equal(t, SAMappingReasonReportIncomplete, got.UnknownReason)
-	assert.True(t, got.Incomplete)
-	assert.Equal(t, "list_failed", got.IncompleteReason)
-	assert.Empty(t, got.KubernetesServiceAccount)
-
-	got = byProfile["k8s-stale"]
-	assert.Equal(t, GCPSAMappingUnknown, got.State)
-	assert.Equal(t, SAMappingReasonReportStale, got.UnknownReason)
-	require.NotNil(t, got.ReportedAt, "the age is shown with a stale report")
-
-	// The shared decision checks completeness before the version: a broker
-	// that predates completeness reporting never sends a complete report.
-	got = byProfile["k8s-older"]
-	assert.Equal(t, GCPSAMappingUnknown, got.State)
-	assert.Equal(t, SAMappingReasonReportIncomplete, got.UnknownReason)
-	assert.False(t, got.Incomplete, "an older broker's report has no incomplete reason to show")
-
-	got = byProfile["k8s-ambiguous"]
-	assert.Equal(t, GCPSAMappingUnknown, got.State, "the broker decides an ambiguous account, as on dispatch")
-	assert.Equal(t, SAMappingReasonAmbiguousMapping, got.UnknownReason)
-	assert.True(t, got.Ambiguous)
-
-	got = byProfile["k8s-silent"]
-	assert.Equal(t, GCPServiceAccountProfileMapping{
-		BrokerID: got.BrokerID, BrokerName: "b", Profile: "k8s-silent", State: GCPSAMappingNotReported,
-	}, got, "an unreported profile carries no details")
-
-	// The JSON stays additive: an older-broker entry has none of the new keys.
-	raw, err := json.Marshal(byProfile["k8s-silent"])
-	require.NoError(t, err)
-	for _, key := range []string{"source", "reportedAt", "incomplete", "incompleteReason", "ambiguous", "unknownReason", "kubernetesServiceAccount", "namespace"} {
-		assert.NotContains(t, string(raw), `"`+key+`"`)
-	}
+	assert.Equal(t, GCPSANextStepNone, st.NextStep.Code)
 }
 
 func TestGCPSAStatus_EmptySectionsAreEmptyNotNull(t *testing.T) {
@@ -402,44 +268,6 @@ func TestGCPSANextStep(t *testing.T) {
 // view and the warnings in the same response: a stale report that lists the
 // account is reported but not mapped, and a profile whose runtime needs no
 // mapping is not counted at all, even with a leftover report that lists it.
-func TestListGCPServiceAccounts_MappingSummary(t *testing.T) {
-	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
-	stale := authoritativeProfile("k8s-stale", mappedGSA)
-	staleAt := time.Now().Add(-ProfileSAReportFreshFor - time.Minute)
-	stale.MappingsReportedAt = &staleAt
-	leftover := authoritativeProfile("local", mappedGSA)
-	leftover.Type = "docker"
-	addProviderBroker(t, s, projectID, "b",
-		authoritativeProfile("k8s-a", mappedGSA), authoritativeProfile("k8s-b", mappedGSA), k8sProfile("k8s-c", false),
-		stale, leftover)
-	mappingTestSA(t, s, projectID, mappedGSA)
-	mappingTestSA(t, s, projectID, unmappedGSA)
-
-	for _, path := range []string{
-		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts", projectID),
-		fmt.Sprintf("/api/v1/gcp-service-accounts?scope=project&scopeId=%s", projectID),
-	} {
-		t.Run(path, func(t *testing.T) {
-			rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, path, nil)
-			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-			var resp ListGCPServiceAccountsResponse
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-			require.Len(t, resp.Items, 2)
-			got := map[string]GCPServiceAccountMappingSummary{}
-			for _, it := range resp.Items {
-				require.NotNil(t, it.Mapping)
-				got[it.Email] = *it.Mapping
-			}
-			assert.Equal(t, GCPServiceAccountMappingSummary{MappedProfiles: 2, ReportedProfiles: 3, UnreportedProfiles: 1}, got[mappedGSA])
-			assert.Equal(t, GCPServiceAccountMappingSummary{MappedProfiles: 0, ReportedProfiles: 3, UnreportedProfiles: 1}, got[unmappedGSA])
-		})
-	}
-
-	rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, "/api/v1/gcp-service-accounts?scope=hub", nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.NotContains(t, rec.Body.String(), `"mapping"`, "the hub-scope list carries no mapping summary")
-}
-
 // An agent token without project:read is refused by the status route and
 // receives no agents from gcpServiceAccountAgents; an agent token carrying
 // project:read is admitted.
@@ -519,8 +347,7 @@ func TestGCPSAStatus_HubScopedAccount(t *testing.T) {
 
 	st := getSAStatus(t, deps, svc, adminIdent, projectID, hubSA.ID)
 	assert.Equal(t, store.ScopeHub, st.Account.Scope)
-	require.Len(t, st.Mappings, 1)
-	assert.Equal(t, GCPSAMappingMapped, st.Mappings[0].State)
+	assert.Empty(t, st.Mappings)
 	assert.Equal(t, GCPSANextStepNone, st.NextStep.Code)
 
 	// Same read gate as the plain nested GET: a caller with no user identity
@@ -548,77 +375,4 @@ func TestGCPSAStatus_AmbiguousName(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), apierr.ErrCodeIdentityAmbiguous)
 	assert.Contains(t, rec.Body.String(), a.ID)
 	assert.Contains(t, rec.Body.String(), b.ID)
-}
-
-// On the embedded broker the live settings decide explicit mappings; they
-// name only the GSA, so the KSA, namespace and source come from the stored
-// report for the same GSA. A stored explicit mapping the settings no longer
-// have does not count; a discovered one does (discovery is not in settings).
-func TestGCPSAStatus_EmbeddedBrokerDetailsFromRecord(t *testing.T) {
-	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
-	reportedAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
-	b := addProviderBroker(t, s, projectID, "embedded", store.BrokerProfile{
-		Name: "gke", Type: "kubernetes", MappingsReported: true, MappingsComplete: true, MappingsReportedAt: &reportedAt,
-		MappingsReportVersion: api.BrokerSAReportVersion,
-		ServiceAccountMappings: []store.BrokerProfileSAMapping{
-			{GSA: mappedGSA, KSA: "worker-ksa", Namespace: "agents", Source: "mapped"},
-			{GSA: unmappedGSA, KSA: "stale-ksa", Namespace: "agents", Source: "mapped"},
-			{GSA: "found@p.iam.gserviceaccount.com", KSA: "found-ksa", Namespace: "agents", Source: "discovered"},
-			// Mapped explicitly in the live settings since this report.
-			{GSA: "now-explicit@p.iam.gserviceaccount.com", KSA: "old-ksa", Namespace: "agents", Source: "discovered"},
-		},
-		AmbiguousGSAs: []string{"now-explicit-amb@p.iam.gserviceaccount.com"},
-	})
-	deps.embeddedBroker = EmbeddedBrokerView{IDs: []string{b.ID}}
-	prev := LoadEmbeddedBrokerMappingSettings
-	t.Cleanup(func() { LoadEmbeddedBrokerMappingSettings = prev })
-	LoadEmbeddedBrokerMappingSettings = func() (*config.VersionedSettings, error) {
-		return &config.VersionedSettings{
-			Profiles: map[string]config.V1ProfileConfig{"gke": {Runtime: "kubernetes"}},
-			Runtimes: map[string]config.V1RuntimeConfig{
-				"kubernetes": {KubernetesServiceAccountMappings: map[string]string{
-					mappedGSA:                                    "worker-ksa",
-					"now-explicit@p.iam.gserviceaccount.com":     "new-ksa",
-					"now-explicit-amb@p.iam.gserviceaccount.com": "amb-ksa",
-				}},
-			},
-		}, nil
-	}
-
-	st := getSAStatus(t, deps, svc, adminIdent, projectID, mappingTestSA(t, s, projectID, mappedGSA).ID)
-	require.Len(t, st.Mappings, 1)
-	assert.Equal(t, GCPSAMappingMapped, st.Mappings[0].State)
-	assert.Equal(t, "worker-ksa", st.Mappings[0].KubernetesServiceAccount)
-	assert.Equal(t, "agents", st.Mappings[0].Namespace)
-	assert.Equal(t, "mapped", st.Mappings[0].Source)
-	require.NotNil(t, st.Mappings[0].ReportedAt, "the report time is the stored report's")
-
-	st = getSAStatus(t, deps, svc, adminIdent, projectID, mappingTestSA(t, s, projectID, unmappedGSA).ID)
-	require.Len(t, st.Mappings, 1)
-	assert.Equal(t, GCPSAMappingNotMapped, st.Mappings[0].State,
-		"the live settings win over the record's explicit mappings; the record is complete and fresh")
-	assert.Empty(t, st.Mappings[0].KubernetesServiceAccount)
-
-	// Discovery is not in the settings: a discovered mapping comes from the
-	// stored report.
-	st = getSAStatus(t, deps, svc, adminIdent, projectID, mappingTestSA(t, s, projectID, "found@p.iam.gserviceaccount.com").ID)
-	require.Len(t, st.Mappings, 1)
-	assert.Equal(t, GCPSAMappingMapped, st.Mappings[0].State)
-	assert.Equal(t, "found-ksa", st.Mappings[0].KubernetesServiceAccount)
-	assert.Equal(t, "discovered", st.Mappings[0].Source)
-
-	// Mapped explicitly in the live settings, discovered in the older stored
-	// report: mapped, without the stale discovered KSA.
-	st = getSAStatus(t, deps, svc, adminIdent, projectID, mappingTestSA(t, s, projectID, "now-explicit@p.iam.gserviceaccount.com").ID)
-	require.Len(t, st.Mappings, 1)
-	assert.Equal(t, GCPSAMappingMapped, st.Mappings[0].State)
-	assert.Empty(t, st.Mappings[0].KubernetesServiceAccount)
-	assert.Empty(t, st.Mappings[0].Source)
-
-	// Mapped explicitly in the live settings, ambiguous in the older stored
-	// report: mapped and not flagged ambiguous (an explicit mapping wins).
-	st = getSAStatus(t, deps, svc, adminIdent, projectID, mappingTestSA(t, s, projectID, "now-explicit-amb@p.iam.gserviceaccount.com").ID)
-	require.Len(t, st.Mappings, 1)
-	assert.Equal(t, GCPSAMappingMapped, st.Mappings[0].State)
-	assert.False(t, st.Mappings[0].Ambiguous)
 }

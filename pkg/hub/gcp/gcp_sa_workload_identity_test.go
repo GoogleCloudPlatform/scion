@@ -91,13 +91,12 @@ func TestWorkloadIdentityMintPlanFor(t *testing.T) {
 		nil,
 	})
 	require.Len(t, plan.PlanTargets(), 2)
-	assert.Equal(t, NewWorkloadIdentityMintTarget("p1.svc.id.goog", "agents", []string{"a/gke", "flat"}), plan.PlanTargets()[0])
-	assert.Equal(t, NewWorkloadIdentityMintTarget("p1.svc.id.goog", "dev", []string{"a/gke-dev"}), plan.PlanTargets()[1])
+	assert.Equal(t, NewWorkloadIdentityMintTarget("p1.svc.id.goog", "agents", []string{"a", "flat"}), plan.PlanTargets()[0])
+	assert.Equal(t, NewWorkloadIdentityMintTarget("p1.svc.id.goog", "dev", []string{"a"}), plan.PlanTargets()[1])
 	assert.Equal(t, []WorkloadIdentityMissing{
-		NewWorkloadIdentityMissing([]string{"a/gke-nopool"}, WiMissingNotConfigured),
 		NewWorkloadIdentityMissing([]string{"flat-nopool"}, WiMissingNotConfigured),
 		NewWorkloadIdentityMissing([]string{"flat-old"}, WiMissingTooOld),
-		NewWorkloadIdentityMissing([]string{"old/k8s"}, WiMissingTooOld),
+		NewWorkloadIdentityMissing([]string{"old"}, WiMissingTooOld),
 	}, plan.PlanMissing())
 
 	assert.True(t, WorkloadIdentityMintPlanFor([]*store.RuntimeBroker{

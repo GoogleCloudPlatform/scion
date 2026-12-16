@@ -33,7 +33,10 @@ import (
 const wiTestGSA = "scion-foo@hub-proj.iam.gserviceaccount.com"
 
 func wiLegacyBroker(name string, caps bool, targets []store.WorkloadIdentityTarget, profiles ...store.BrokerProfile) *store.RuntimeBroker {
-	b := &store.RuntimeBroker{ID: name, Name: name, Status: store.BrokerStatusOnline, Profiles: profiles, WorkloadIdentityTargets: targets}
+	b := &store.RuntimeBroker{ID: name, Name: name, Status: store.BrokerStatusOnline, WorkloadIdentityTargets: targets}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-" + name, Type: profiles[0].Type, DisplayName: name}
+	}
 	if caps {
 		b.Capabilities = &store.BrokerCapabilities{WITargetsV1: true}
 	}
@@ -297,31 +300,20 @@ func TestGCPServiceAccountWIBinding_TargetStaleness(t *testing.T) {
 	assert.Equal(t, WorkloadIdentityManualStep(wiTestGSA, "serviceAccount:pool-three.svc.id.goog[stale-ns/scion-foo]"), t3.ManualStep)
 
 	// Shared target across one fresh broker and one downgraded broker: merged
-	// target warns stale, while per-profile rows reflect their own broker.
+	// target warns stale.
 	tShared := byPool["p-shared.svc.id.goog"]
 	assert.Equal(t, GCPSABindingBound, tShared.State)
 	assert.True(t, tShared.Stale)
 	assert.Equal(t, GCPSABindingTargetStaleBrokerNoLongerReports, tShared.StaleReason)
 
-	byBrokerProfile := map[string]*GCPServiceAccountProfileBinding{}
-	for i := range mappings {
-		byBrokerProfile[mappings[i].BrokerName+"/"+mappings[i].Profile] = mappings[i].WorkloadIdentityBinding
-	}
-	require.NotNil(t, byBrokerProfile["fresh/shared"])
-	assert.False(t, byBrokerProfile["fresh/shared"].Stale)
-	require.NotNil(t, byBrokerProfile["downgraded/shared"])
-	assert.True(t, byBrokerProfile["downgraded/shared"].Stale)
-	assert.Equal(t, GCPSABindingTargetStaleBrokerNoLongerReports, byBrokerProfile["downgraded/shared"].StaleReason)
-
 	// O1: When every target is bound but comes from a stale broker report, the
 	// summary carries the stale qualifier in Reason and NextStep does not claim
 	// "Nothing missing".
 	staleOnlyBrokers := []*store.RuntimeBroker{downgraded}
-	staleOnlyMappings := []GCPServiceAccountProfileMapping{{BrokerID: downgraded.ID, BrokerName: downgraded.Name, Profile: "gke-old", State: GCPSAMappingMapped}}
-	staleOnlyBinding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, staleOnlyBrokers, staleOnlyMappings, base)
+	staleOnlyBinding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, staleOnlyBrokers, nil, base)
 	assert.Equal(t, GCPSABindingBound, staleOnlyBinding.State)
 	assert.Equal(t, "2 targets from stale broker reports", staleOnlyBinding.Reason)
-	step := GcpSANextStepForBinding(true, staleOnlyMappings, nil, staleOnlyBinding)
+	step := GcpSANextStepForBinding(true, nil, nil, staleOnlyBinding)
 	assert.Equal(t, GCPSANextStepNone, step.Code)
 	assert.Contains(t, step.Message, "stale broker reports")
 	assert.NotContains(t, step.Message, "Nothing missing")
@@ -361,32 +353,20 @@ func TestGCPServiceAccountWIBinding_MissingReasonsAndPartialUnknown(t *testing.T
 	sa := &store.GCPServiceAccount{ID: "sa-1", Email: wiTestGSA, Managed: true}
 
 	brokers := []*store.RuntimeBroker{current, tooOld, flatNoPool, flatOld}
-	mappings := []GCPServiceAccountProfileMapping{
-		{BrokerID: current.ID, BrokerName: current.Name, Profile: "gke", State: GCPSAMappingMapped},
-		{BrokerID: current.ID, BrokerName: current.Name, Profile: "gke-nopool", State: GCPSAMappingMapped},
-		{BrokerID: tooOld.ID, BrokerName: tooOld.Name, Profile: "k8s", State: GCPSAMappingMapped},
-	}
-	binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, brokers, mappings, base)
+	binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, brokers, nil, base)
 	assert.Equal(t, GCPSABindingUnknown, binding.State, "O2: cannot be overall bound while Kubernetes targets report no pool")
 	assert.Contains(t, binding.Reason, "1 reported target bound")
-	assert.Contains(t, binding.Reason, "4 Kubernetes targets report no pool")
-	require.Len(t, binding.Targets, 5)
+	assert.Contains(t, binding.Reason, "3 Kubernetes targets report no pool")
+	require.Len(t, binding.Targets, 4)
 	assert.Equal(t, GCPSABindingBound, binding.Targets[0].State)
 	assert.Equal(t, "no_workload_identity_pool", binding.Targets[1].Reason)
-	assert.Equal(t, []string{"a/gke-nopool"}, binding.Targets[1].Profiles)
-	assert.Equal(t, "no_workload_identity_pool", binding.Targets[2].Reason)
-	assert.Equal(t, []string{"flat-nopool"}, binding.Targets[2].Profiles)
+	assert.Equal(t, []string{"flat-nopool"}, binding.Targets[1].Profiles)
+	assert.Equal(t, "broker_too_old", binding.Targets[2].Reason)
+	assert.Equal(t, []string{"flat-old"}, binding.Targets[2].Profiles)
 	assert.Equal(t, "broker_too_old", binding.Targets[3].Reason)
-	assert.Equal(t, []string{"flat-old"}, binding.Targets[3].Profiles)
-	assert.Equal(t, "broker_too_old", binding.Targets[4].Reason)
-	assert.Equal(t, []string{"old/k8s"}, binding.Targets[4].Profiles)
+	assert.Equal(t, []string{"old"}, binding.Targets[3].Profiles)
 
-	// Per-profile rows also distinguish no_workload_identity_pool from broker_too_old.
-	assert.Equal(t, GCPSABindingBound, mappings[0].WorkloadIdentityBinding.State)
-	assert.Equal(t, "no_workload_identity_pool", mappings[1].WorkloadIdentityBinding.Reason)
-	assert.Equal(t, "broker_too_old", mappings[2].WorkloadIdentityBinding.Reason)
-
-	step := GcpSANextStepForBinding(true, mappings, nil, binding)
+	step := GcpSANextStepForBinding(true, nil, nil, binding)
 	assert.Equal(t, GCPSANextStepNone, step.Code)
 	assert.Contains(t, step.Message, "could not be checked")
 	assert.NotContains(t, step.Message, "Nothing missing")
@@ -447,64 +427,17 @@ func TestWIRoleMembersCache_PolicyReadTimeoutDegradesToUnknown(t *testing.T) {
 	}, wiK8sProfile("gke"))
 	b.LastHeartbeat = base.Add(-time.Minute)
 	sa := &store.GCPServiceAccount{ID: "sa-1", Email: wiTestGSA, Managed: true}
-	mappings := []GCPServiceAccountProfileMapping{{BrokerID: b.ID, BrokerName: b.Name, Profile: "gke", State: GCPSAMappingMapped}}
 
-	binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, base)
+	binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, nil, base)
 	assert.True(t, sawDeadline, "RoleMembers must be called with a bounded context deadline")
 	assert.Equal(t, GCPSABindingUnknown, binding.State)
 	assert.Equal(t, GCPSABindingReasonIAMReadFailed, binding.Reason)
-	require.NotNil(t, mappings[0].WorkloadIdentityBinding)
-	assert.Equal(t, GCPSABindingUnknown, mappings[0].WorkloadIdentityBinding.State)
-	assert.Equal(t, GCPSABindingReasonIAMReadFailed, mappings[0].WorkloadIdentityBinding.Reason)
-	step := GcpSANextStepForBinding(true, mappings, nil, binding)
+	step := GcpSANextStepForBinding(true, nil, nil, binding)
 	assert.Equal(t, GCPSANextStepNone, step.Code)
 	assert.Contains(t, step.Message, "could not be checked (IAM policy read failed)")
 
 	// Timeout error is not cached: subsequent read within 60s retries and succeeds.
-	bindingAfter := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, base)
+	bindingAfter := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, nil, base)
 	assert.Equal(t, GCPSABindingBound, bindingAfter.State)
 	assert.Len(t, admin.readCalls, 2)
-}
-
-// Review 2 R1: When two profiles share a (pool, namespace) but one maps to a
-// custom KSA while the other uses the conventional KSA, each profile's actual
-// dispatch identity appears as its own target and drives both summary and nextStep.
-func TestGCPServiceAccountWIBinding_MixedConventionalAndMappedKSAOnSamePool(t *testing.T) {
-	base := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	withWIBindingClock(t, base)
-
-	b := wiLegacyBroker("a", true, []store.WorkloadIdentityTarget{
-		{Profile: "gke-custom", Pool: "pool-one.svc.id.goog", Namespace: "agents"},
-		{Profile: "gke-conv", Pool: "pool-one.svc.id.goog", Namespace: "agents"},
-	}, wiK8sProfile("gke-custom"), wiK8sProfile("gke-conv"))
-	b.LastHeartbeat = base.Add(-time.Minute)
-
-	admin := &wiReadStubAdmin{
-		membersFn: func(int, string, string) ([]string, error) {
-			return []string{"serviceAccount:pool-one.svc.id.goog[agents/scion-foo]"}, nil
-		},
-	}
-	deps := newUnitDeps()
-	deps.iamAdmin = admin
-	svc := New(deps)
-	sa := &store.GCPServiceAccount{ID: "sa-1", Email: wiTestGSA, Managed: true}
-	mappings := []GCPServiceAccountProfileMapping{
-		{BrokerID: b.ID, BrokerName: b.Name, Profile: "gke-conv", State: GCPSAMappingMapped},
-		{BrokerID: b.ID, BrokerName: b.Name, Profile: "gke-custom", State: GCPSAMappingMapped, KubernetesServiceAccount: "custom-ksa", Namespace: "agents"},
-	}
-
-	binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, base)
-	assert.Equal(t, GCPSABindingNotBound, binding.State)
-	assert.Equal(t, "1 of 2 targets bound", binding.Reason)
-	require.Len(t, binding.Targets, 2)
-	assert.Equal(t, "custom-ksa", binding.Targets[0].KSA)
-	assert.Equal(t, []string{"a/gke-custom"}, binding.Targets[0].Profiles)
-	assert.Equal(t, GCPSABindingNotBound, binding.Targets[0].State)
-	assert.Equal(t, "scion-foo", binding.Targets[1].KSA)
-	assert.Equal(t, []string{"a/gke-conv"}, binding.Targets[1].Profiles)
-	assert.Equal(t, GCPSABindingBound, binding.Targets[1].State)
-
-	step := GcpSANextStepForBinding(true, mappings, nil, binding)
-	assert.Equal(t, GCPSANextStepNotBound, step.Code)
-	assert.Contains(t, step.Message, "serviceAccount:pool-one.svc.id.goog[agents/custom-ksa] (a/gke-custom)")
 }

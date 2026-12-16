@@ -50,10 +50,12 @@ func TestMintGCPServiceAccount_WorkloadIdentityBindings(t *testing.T) {
 	deps.audit = audit
 	setWorkloadIdentitySetupExperiment(deps, true)
 	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-bindings"), "test-project-sa", "test-project-sa", admin.ID).ID
-	a := addProviderBroker(t, s, projectID, "a", k8sProfile("gke", false), k8sProfile("gke-dev", false))
+	a := addProviderBroker(t, s, projectID, "a", k8sProfile("gke", false))
 	setWorkloadIdentityTargets(t, s, a.ID, true, []store.WorkloadIdentityTarget{
-		{Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents"},
+		{Pool: "cluster-project.svc.id.goog", Namespace: "agents"},
 	})
+	aNoPool := addProviderBroker(t, s, projectID, "a-dev", k8sProfile("gke-dev", false))
+	setWorkloadIdentityTargets(t, s, aNoPool.ID, true, nil)
 	old := addProviderBroker(t, s, projectID, "old", k8sProfile("k8s", false))
 	_ = old
 
@@ -72,11 +74,11 @@ func TestMintGCPServiceAccount_WorkloadIdentityBindings(t *testing.T) {
 	assert.Equal(t, api.WorkloadIdentityBinding{
 		Pool: "cluster-project.svc.id.goog", Namespace: "agents", KSA: "scion-wi-test",
 		Member:   "serviceAccount:cluster-project.svc.id.goog[agents/scion-wi-test]",
-		Profiles: []string{"a/gke"}, State: api.WorkloadIdentityBindingBound,
+		Profiles: []string{"a"}, State: api.WorkloadIdentityBindingBound,
 	}, resp.WorkloadIdentityBindings[0])
-	assert.Equal(t, []string{"a/gke-dev"}, resp.WorkloadIdentityBindings[1].Profiles)
+	assert.Equal(t, []string{"a-dev"}, resp.WorkloadIdentityBindings[1].Profiles)
 	assert.Equal(t, api.WorkloadIdentityReasonNoPool, resp.WorkloadIdentityBindings[1].Reason)
-	assert.Equal(t, []string{"old/k8s"}, resp.WorkloadIdentityBindings[2].Profiles)
+	assert.Equal(t, []string{"old"}, resp.WorkloadIdentityBindings[2].Profiles)
 	assert.Contains(t, resp.WorkloadIdentityBindings[2].Detail, "does not report", "a broker without wi_targets_v1")
 
 	wiEvents := wiAuditEvents(audit.tokenEvents)
@@ -86,7 +88,7 @@ func TestMintGCPServiceAccount_WorkloadIdentityBindings(t *testing.T) {
 	assert.Equal(t, "serviceAccount:cluster-project.svc.id.goog[agents/scion-wi-test]", wiEvents[0].Member)
 	assert.Empty(t, wiEvents[0].FailReason)
 	assert.False(t, wiEvents[1].Success)
-	assert.Equal(t, "no_workload_identity_pool a/gke-dev", wiEvents[1].FailReason)
+	assert.Equal(t, "no_workload_identity_pool a-dev", wiEvents[1].FailReason)
 }
 
 // A failed grant never fails the mint: the account is stored verified and
@@ -220,8 +222,6 @@ func TestMintGCPServiceAccount_BrokerListReusedForWarnings(t *testing.T) {
 		assert.Len(t, mock.addMembersCalls, 1)
 		require.Len(t, resp.WorkloadIdentityBindings, 1)
 		assert.Equal(t, api.WorkloadIdentityBindingBound, resp.WorkloadIdentityBindings[0].State)
-		require.Len(t, resp.Warnings, 1, "unmapped warning still produced from the reused broker list")
-		assert.Contains(t, resp.Warnings[0], resp.Email)
 		assert.Equal(t, int32(1), providersReads.Load(), "GetProjectProviders called once")
 		assert.Equal(t, int32(1), brokerGets.Load(), "GetRuntimeBroker called once")
 	})
@@ -245,8 +245,6 @@ func TestMintGCPServiceAccount_BrokerListReusedForWarnings(t *testing.T) {
 		assert.Len(t, mock.addMembersCalls, 1)
 		require.Len(t, resp.WorkloadIdentityBindings, 1)
 		assert.Equal(t, api.WorkloadIdentityBindingBound, resp.WorkloadIdentityBindings[0].State)
-		require.Len(t, resp.Warnings, 1, "unmapped hub warning still produced from the reused broker list")
-		assert.Contains(t, resp.Warnings[0], "of this hub")
 		assert.Equal(t, int32(1), brokerLists.Load(), "ListRuntimeBrokers called once")
 	})
 

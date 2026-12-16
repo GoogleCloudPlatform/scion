@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
@@ -265,11 +266,7 @@ func TestGCPSARemove_ReportsBrokerMappingsAndManagedRetention(t *testing.T) {
 
 	broker := &store.RuntimeBroker{
 		ID: hubtestutil.TID("broker-rm-mapped"), Name: "rm-broker", Slug: "rm-broker", Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s", Type: "kubernetes", MappingsReported: true,
-				ServiceAccountMappings: []store.BrokerProfileSAMapping{{GSA: strings.ToUpper(sa.Email)}}},
-			{Name: "local", Type: "docker"},
-		},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-rm", Type: "kubernetes", DisplayName: "rm-broker"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
@@ -281,14 +278,9 @@ func TestGCPSARemove_ReportsBrokerMappingsAndManagedRetention(t *testing.T) {
 
 	var resp DeleteGCPServiceAccountResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, []GCPServiceAccountImpactMapping{
-		{BrokerID: broker.ID, BrokerName: broker.Name, Profile: "k8s"},
-	}, resp.Impact.BrokerMappings)
+	assert.Empty(t, resp.Impact.BrokerMappings)
 	assert.True(t, resp.Impact.Managed)
 	joined := strings.Join(resp.Impact.ManualCleanup, "\n")
-	assert.Contains(t, joined, "kubernetes_service_account_mappings")
-	assert.Contains(t, joined, "Kubernetes ServiceAccount")
-	assert.Contains(t, joined, "workloadIdentityUser")
 	assert.Contains(t, joined, "retained in GCP")
 	assert.NotContains(t, joined, sa.Email)
 }
