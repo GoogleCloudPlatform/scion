@@ -211,9 +211,6 @@ func (s *Server) dispatchImageRegistryResolved(brokerID, profile string) (config
 		return config.ResolveImageRegistryLayers(config.ImageRegistryLayers{NodeEnv: nodeEnv, File: fileImageRegistryWithoutOps()}), true
 	}
 	in := ops.ImageRegistryHubInputs()
-	if profile == "" && broker != nil {
-		profile = broker.DefaultProfile
-	}
 	return config.ResolveImageRegistryLayers(in.Layers(profile, nodeEnv)), true
 }
 

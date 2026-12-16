@@ -709,15 +709,8 @@ func (r *run) collectProjects(legacyID string) ([]projectFacts, *Refusal) {
 			return nil, refuseHub(RefuseHubRequest, err)
 		}
 		f.defaultID = proj.DefaultRuntimeBrokerID
-		settings, err := c.Projects().GetSettings(r.ctx, info.ProjectID)
-		if err == nil && settings == nil {
-			err = errEmptyResponse
-		}
-		if err != nil {
+		if _, err := c.Projects().GetSettings(r.ctx, info.ProjectID); err != nil {
 			return nil, refuseHub(RefuseHubRequest, err)
-		}
-		if settings.ActiveProfile != nil {
-			f.activeProfile = *settings.ActiveProfile
 		}
 		out = append(out, f)
 	}

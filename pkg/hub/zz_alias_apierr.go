@@ -104,12 +104,10 @@ const (
 	ErrCodeRuntimeBrokerLinkPathUnsupported = apierr.ErrCodeRuntimeBrokerLinkPathUnsupported
 	ErrCodeRuntimeBrokerNameConflict        = apierr.ErrCodeRuntimeBrokerNameConflict
 	ErrCodeRuntimeTargetInUse               = apierr.ErrCodeRuntimeTargetInUse
-	ErrCodeRuntimeBrokerNotFlat             = apierr.ErrCodeRuntimeBrokerNotFlat
 	ErrCodeRuntimeBrokerNotFound            = apierr.ErrCodeRuntimeBrokerNotFound
 	ErrCodeRuntimeBrokerNotLinked           = apierr.ErrCodeRuntimeBrokerNotLinked
 	ErrCodeRuntimeBrokerUnavail             = apierr.ErrCodeRuntimeBrokerUnavail
 	ErrCodeRuntimeError                     = apierr.ErrCodeRuntimeError
-	ErrCodeRuntimeProfileUnsupported        = apierr.ErrCodeRuntimeProfileUnsupported
 	ErrCodeRuntimeTargetChanged             = apierr.ErrCodeRuntimeTargetChanged
 	ErrCodeRuntimeTargetMismatch            = apierr.ErrCodeRuntimeTargetMismatch
 	ErrCodeRuntimeTargetMoveUnsupported     = apierr.ErrCodeRuntimeTargetMoveUnsupported

@@ -373,10 +373,6 @@ type BrokerHeartbeat struct {
 	// its container is in Projects. Meaningful only when
 	// Capabilities.StartsInFlight is true; an older broker omits both.
 	StartsInFlight []StartInFlight `json:"startsInFlight,omitempty"`
-	// DefaultProfile refreshes the broker's default (active) profile name
-	// on every heartbeat. Nil (an older broker) keeps the stored value; a
-	// non-nil empty string reports that the broker has no active profile.
-	DefaultProfile *string `json:"defaultProfile,omitempty"`
 	// Health is the broker's report of its own health (default runtime,
 	// NFS mounts), refreshed on every heartbeat. It never changes the
 	// broker's online/offline status. An older broker omits it and the
@@ -602,14 +598,10 @@ type JoinBrokerRequest struct {
 	Version      string          `json:"version"`
 	HostOS       string          `json:"hostOs,omitempty"`
 	Capabilities []string        `json:"capabilities,omitempty"`
-	Profiles     []BrokerProfile `json:"profiles,omitempty"`
 	// WorkspaceStorage is the broker's workspace storage descriptor at
 	// registration time. Share health is refreshed by heartbeats.
 	WorkspaceStorage *api.BrokerWorkspaceStorage `json:"workspaceStorage,omitempty"`
-	// DefaultProfile is the broker's default (active) profile name. Nil
-	// (an older broker) keeps the stored value.
-	DefaultProfile *string `json:"defaultProfile,omitempty"`
-	// RuntimeTarget is the flat Runtime Broker descriptor; nil is legacy.
+	// RuntimeTarget is the Runtime Broker descriptor.
 	RuntimeTarget *api.RuntimeTargetDescriptor `json:"runtimeTarget,omitempty"`
 }
 

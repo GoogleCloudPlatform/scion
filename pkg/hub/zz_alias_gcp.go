@@ -271,10 +271,6 @@ func projectSAMappingViewFrom(p0 []gcp.KubernetesProfileMappings) gcp.ProjectSAM
 	return gcp.ProjectSAMappingViewFrom(p0)
 }
 
-func resolveAgentRuntimeProfileType(p0 *store.RuntimeBroker, p1 string) (string, string, bool) {
-	return gcp.ResolveAgentRuntimeProfileType(p0, p1)
-}
-
 func setBrokerDefaultSAIDsAnnotation(p0 map[string]string, p1 map[string]string) {
 	gcp.SetBrokerDefaultSAIDsAnnotation(p0, p1)
 }

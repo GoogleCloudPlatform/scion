@@ -355,7 +355,7 @@ func createAgentViaHubWithSecrets(hubCtx *HubContext, agentName string, task str
 		HarnessConfig:   harnessConfigFlag,
 		HarnessAuth:     harnessAuthFlag,
 		RuntimeBrokerID: runtimeBrokerID,
-		Profile:         profile,
+		ManagedAgent:    managedAgentFlag,
 		Task:            resolveTask(task, inlineCfg),
 		Branch:          resolveBranch(branch, inlineCfg),
 		Workspace:       workspace,
@@ -443,6 +443,7 @@ func init() {
 	createCmd.Flags().StringVarP(&branch, "branch", "b", "", "Git branch to use for the agent workspace")
 	createCmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Host path or project-relative subdirectory to mount as /workspace")
 	createCmd.Flags().StringVar(&runtimeBrokerID, "broker", "", "Preferred runtime broker ID, name, slug, or unique prefix")
+	createCmd.Flags().BoolVar(&managedAgentFlag, "managed-agent", false, "Run as a Hub-managed agent without a Runtime Broker")
 	createCmd.Flags().StringVar(&harnessConfigFlag, "harness-config", "", "Named harness configuration to use")
 	createCmd.Flags().StringVar(&harnessConfigFlag, "harness", "", "Named harness configuration to use (alias for --harness-config)")
 

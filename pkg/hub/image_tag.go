@@ -212,12 +212,8 @@ func (s *Server) dispatchImageTagFor(brokerID, profile string) string {
 		b, err := s.store.GetRuntimeBroker(ctx, brokerID)
 		cancel()
 		switch {
-		case err == nil && b != nil && b.RuntimeTarget != nil:
-			profile = ""
 		case err == nil && b != nil:
-			if profile == "" {
-				profile = config.EffectiveDefaultProfile(b.DefaultProfile, s.imageTagCatalog())
-			}
+			profile = ""
 		case errors.Is(err, store.ErrNotFound):
 		default:
 			slog.Warn("image_tag: cannot read the target broker; an agent without a profile resolves at hub scope", "broker_id", brokerID, "error", err)

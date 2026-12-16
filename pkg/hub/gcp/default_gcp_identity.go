@@ -297,50 +297,6 @@ func IsBrokerGCPIdentityError(msg string) bool {
 // account ID (ProjectSettings.DefaultGCPIdentityServiceAccountIDByProfile)
 // for the profile the agent runs under, and that profile's name. Both are
 // empty when the project sets no per-profile default or has no entry for
-// that profile, and the caller then applies the rest of the ladder
-// unchanged.
-//
-// The profile is resolved with the same helpers the hub-default passthrough
-// rung uses, so both rungs agree on which profile an agent dispatches under:
-// EffectiveRuntimeProfileName (request profile, then the project's active
-// profile), then ResolveAgentRuntimeProfileType against the broker record
-// (falling back to the broker's default profile, or its single profile).
-// When the broker record is unavailable or does not list a named profile,
-// the named profile itself is used: the agent is dispatched under that name
-// either way. The caller pins the returned profile onto the agent (see
-// PinResolvedProfile) so the broker cannot dispatch it under another one.
-func (s *Service) ProjectProfileDefaultSA(ctx context.Context, runtimeBrokerID string, project *store.Project, requestProfile string) (profile, saID string) {
-	if s == nil || s.d == nil || project == nil {
-		return "", ""
-	}
-	byProfile := ProfileDefaultSAIDsFromAnnotations(project.Annotations)
-	if len(byProfile) == 0 {
-		return "", ""
-	}
-	profile = EffectiveRuntimeProfileName(requestProfile, project)
-	if runtimeBrokerID != "" {
-		if st := s.d.Store(); st != nil {
-			broker, err := st.GetRuntimeBroker(ctx, runtimeBrokerID)
-			if err == nil && broker != nil {
-				if resolved, _, ok := ResolveAgentRuntimeProfileType(broker, profile); ok {
-					profile = resolved
-				}
-			} else {
-				slog.Debug("per-profile default GCP service account: runtime broker unavailable, using the named profile only",
-					"project_id", project.ID, "broker", runtimeBrokerID, "profile", profile, "error", err)
-			}
-		}
-	}
-	if profile == "" {
-		return "", ""
-	}
-	saID = byProfile[profile]
-	if saID == "" {
-		return "", ""
-	}
-	return profile, saID
-}
-
 // PinResolvedProfile pins profile onto the agent's applied config and its
 // CreateInputs (what reincarnate replays) when they name none yet, so the
 // agent dispatches under the profile a profile-scoped default, or the
@@ -692,70 +648,21 @@ func (s *Service) HubDefaultRuntimeAllowed(ctx context.Context, runtimeBrokerID,
 			"broker", runtimeBrokerID, "profile", profileName, "error", err)
 		return false, ""
 	}
-	// A flat Runtime Broker serves one runtime target: the gate evaluates
-	// its type and pins no profile.
+	// A Runtime Broker serves one runtime target: the gate evaluates its type
+	// and pins no profile. A broker without a runtime target fails closed.
 	if broker.IsFlat() {
 		if !hubDefaultPassthroughRuntimeTypes[broker.RuntimeTarget.Type] {
-			slog.Info("hub-default GCP passthrough denied: flat Runtime Broker target is not a local container runtime",
+			slog.Info("hub-default GCP passthrough denied: Runtime Broker target is not a local container runtime",
 				"surface", gcpclient.SurfaceHubDefault, "project_id", projectID, "agent", agentName,
 				"broker", runtimeBrokerID, "runtime_target_type", broker.RuntimeTarget.Type)
 			return false, ""
 		}
 		return true, ""
 	}
-	resolvedProfile, runtimeType, ok := ResolveAgentRuntimeProfileType(broker, profileName)
-	if !ok {
-		slog.Info("hub-default GCP passthrough denied: runtime profile could not be resolved",
-			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID, "agent", agentName,
-			"broker", runtimeBrokerID, "profile", profileName)
-		return false, ""
-	}
-	if !hubDefaultPassthroughRuntimeTypes[runtimeType] {
-		slog.Info("hub-default GCP passthrough denied: runtime is not a local-container runtime",
-			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID, "agent", agentName,
-			"broker", runtimeBrokerID, "profile", resolvedProfile, "runtime_type", runtimeType)
-		return false, ""
-	}
-	return true, resolvedProfile
-}
-
-// ResolveAgentRuntimeProfileType resolves the profile name and BrokerProfile
-// type the hub believes an agent's dispatch will run under: the profile
-// named ProfileName when the caller supplied one (the effective profile —
-// request, else project active profile), else the broker's own default
-// profile (DefaultProfile, recorded at registration from the broker's local
-// active_profile setting — see registerGlobalProjectAndBroker). A named
-// profile the broker does not have, a default profile the broker does not
-// have or has not reported, or a broker with no profiles at all are all
-// unresolvable, and the caller must fail closed rather than guess.
-//
-// This is registration-time data, so it can disagree with what the broker
-// itself resolves for the same profile name at dispatch time against its
-// own, current project-effective settings (an in-repo override, a DB
-// settings overlay, or just registration drift) — this function approximates
-// the broker's resolution, it does not guarantee it. HubDefaultRuntimeAllowed
-// marks its grant accordingly (RequireLocalRuntime) so the broker can
-// re-verify the resolved runtime itself before honoring passthrough.
-func ResolveAgentRuntimeProfileType(broker *store.RuntimeBroker, profileName string) (resolvedProfile, runtimeType string, ok bool) {
-	if profileName == "" {
-		profileName = broker.DefaultProfile
-	}
-	if profileName != "" {
-		for _, p := range broker.Profiles {
-			if p.Name == profileName {
-				return p.Name, p.Type, true
-			}
-		}
-		return "", "", false
-	}
-	// Neither the caller nor the broker's own registration named a profile
-	// (an old broker record predating DefaultProfile, most likely). A single
-	// configured profile is unambiguous even without a name for it; more than
-	// one is a guess, and the caller must fail closed rather than make it.
-	if len(broker.Profiles) == 1 {
-		return broker.Profiles[0].Name, broker.Profiles[0].Type, true
-	}
-	return "", "", false
+	slog.Info("hub-default GCP passthrough denied: Runtime Broker has no runtime target",
+		"surface", gcpclient.SurfaceHubDefault, "project_id", projectID, "agent", agentName,
+		"broker", runtimeBrokerID)
+	return false, ""
 }
 
 // EffectiveRuntimeProfileName resolves the profile name the hub-default

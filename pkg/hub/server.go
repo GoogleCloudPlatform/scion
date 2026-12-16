@@ -7922,20 +7922,6 @@ func (s *Server) applyScheduledProjectDefaultGCPIdentity(ctx context.Context, ag
 			"project_id", agent.ProjectID, "agent", agent.Name, "broker_id", agent.RuntimeBrokerID, "broker", tier.BrokerLabel(), "sa_id", cfg.ServiceAccountID)
 		return store.SAAssignmentOriginScheduledProjectBrokerDefault, nil
 	}
-	// A per-profile default for the profile this agent runs under wins over
-	// the project-wide default, as on the create path.
-	if profileName, profileSAID := s.profileDefaultSAUnlessPinned(ctx, agent, agent.RuntimeBrokerID, project); profileSAID != "" {
-		cfg, err := s.resolveDefaultSAAssignmentCore(ctx, nil, agent.ProjectID,
-			profileSAID, SurfaceProjectDefault, profileDefaultTier(profileName))
-		if err != nil {
-			return "", err
-		}
-		agent.AppliedConfig.GCPIdentity = cfg
-		pinResolvedProfile(agent.AppliedConfig, profileName)
-		slog.Debug("GCP identity chosen by default", "source", "project-profile-default",
-			"project_id", agent.ProjectID, "agent", agent.Name, "profile", profileName, "sa_id", cfg.ServiceAccountID)
-		return store.SAAssignmentOriginScheduledProjectProfileDefault, nil
-	}
 	projectSettings := projectSettingsFromAnnotations(project)
 	switch projectSettings.DefaultGCPIdentityMode {
 	case store.GCPMetadataModePassthrough:

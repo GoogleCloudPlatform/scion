@@ -96,7 +96,6 @@ type RegisterProjectBrokerInfo struct {
 	Name         string                    `json:"name"`
 	Version      string                    `json:"version,omitempty"`
 	Capabilities *store.BrokerCapabilities `json:"capabilities,omitempty"`
-	Profiles     []store.BrokerProfile     `json:"profiles,omitempty"`
 }
 
 type RegisterProjectResponse struct {
@@ -2762,15 +2761,6 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 				broker.Capabilities = req.Broker.Capabilities
 				patch.Capabilities = req.Broker.Capabilities
 			}
-			// A re-register that sends no profiles (absent, null or an
-			// empty list) keeps the stored ones; heartbeats do not carry
-			// profiles, only a broker join or server start rewrites them.
-			// A non-empty list replaces them.
-			if len(req.Broker.Profiles) > 0 {
-				broker.Profiles = req.Broker.Profiles
-				patch.Profiles = req.Broker.Profiles
-				patch.SetProfiles = true
-			}
 
 			if err := s.store.PatchRuntimeBroker(ctx, broker.ID, patch); err != nil {
 				writeErrorFromErr(w, err, "")
@@ -2790,7 +2780,6 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 				Status:          store.BrokerStatusOnline,
 				ConnectionState: "connected",
 				Capabilities:    req.Broker.Capabilities,
-				Profiles:        req.Broker.Profiles,
 			}
 
 			// Record ownership on the newly created broker so the overwrite

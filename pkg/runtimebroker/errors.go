@@ -170,11 +170,10 @@ const (
 	// 4501 close code produces.
 	ErrCodeRuntimeAttachUnsupported = wsprotocol.ErrCodeRuntimeAttachUnsupported
 
-	// Flat Runtime Broker wire codes, shared with the Hub
+	// Runtime Broker wire codes, shared with the Hub
 	// (.design/flat-runtime-brokers-contract.md section 9).
-	ErrCodeRuntimeTargetMismatch     = api.ErrCodeRuntimeTargetMismatch
-	ErrCodeRuntimeProfileUnsupported = api.ErrCodeRuntimeProfileUnsupported
-	ErrCodeRuntimeTargetRequired     = api.ErrCodeRuntimeTargetRequired
+	ErrCodeRuntimeTargetMismatch = api.ErrCodeRuntimeTargetMismatch
+	ErrCodeRuntimeTargetRequired = api.ErrCodeRuntimeTargetRequired
 
 	// ErrCodeAgentMountsUnverified marks a lifecycle or interactive request
 	// refused because the agent's running container is held unverified after

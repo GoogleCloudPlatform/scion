@@ -2330,40 +2330,9 @@ func runHubBrokersInfo(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Attach:      %v\n", broker.Capabilities.Attach)
 	}
 
-	// Show profiles
-	if len(broker.Profiles) > 0 {
-		fmt.Println()
-		fmt.Println("Profiles")
-		fmt.Println("--------")
-		for _, p := range broker.Profiles {
-			availStr := "available"
-			if !p.Available {
-				availStr = "unavailable"
-			}
-			if p.Context != "" || p.Namespace != "" {
-				details := ""
-				if p.Context != "" {
-					details = fmt.Sprintf("context: %s", p.Context)
-				}
-				if p.Namespace != "" {
-					if details != "" {
-						details += ", "
-					}
-					details += fmt.Sprintf("namespace: %s", p.Namespace)
-				}
-				fmt.Printf("  - %s (%s) [%s] %s\n", p.Name, p.Type, availStr, details)
-			} else {
-				fmt.Printf("  - %s (%s) [%s]\n", p.Name, p.Type, availStr)
-			}
-		}
-	} else if broker.RuntimeTarget != nil {
-		// A flat Runtime Broker has no profiles: it serves one runtime
-		// target and shows what its instance reported.
+	if broker.RuntimeTarget != nil {
 		fmt.Println()
 		writeRuntimeTargetSections(os.Stdout, broker.RuntimeTarget, broker.RuntimeTargetPresentation, broker.RuntimeTargetPresentationObservedAt)
-	} else {
-		fmt.Println()
-		fmt.Println("Profiles: none")
 	}
 
 	// Show projects
@@ -2408,9 +2377,6 @@ func brokerInfoJSON(broker *hubclient.RuntimeBroker) map[string]interface{} {
 	}
 	if broker.Capabilities != nil {
 		output["capabilities"] = broker.Capabilities
-	}
-	if len(broker.Profiles) > 0 {
-		output["profiles"] = broker.Profiles
 	}
 	if len(broker.Projects) > 0 {
 		output["projects"] = broker.Projects

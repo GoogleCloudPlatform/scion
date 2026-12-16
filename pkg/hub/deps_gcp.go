@@ -538,13 +538,7 @@ func (s *Server) projectProviderBrokers(ctx context.Context, projectID string) (
 	return svc.ProjectProviderBrokers(ctx, projectID)
 }
 
-// default_gcp_identity.go forwarders (staying callers: flat_runtime_brokers.go,
-// handlers_agents_core.go, server.go)
-
-func (s *Server) projectProfileDefaultSA(ctx context.Context, runtimeBrokerID string, project *store.Project, requestProfile string) (profile, saID string) {
-	svc := s.gcpSvc()
-	return svc.ProjectProfileDefaultSA(ctx, runtimeBrokerID, project, requestProfile)
-}
+// default_gcp_identity.go forwarders (staying callers: handlers_agents_core.go, server.go)
 
 func (s *Server) resolveDefaultSAAssignmentCore(ctx context.Context, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, error) {
 	svc := s.gcpSvc()

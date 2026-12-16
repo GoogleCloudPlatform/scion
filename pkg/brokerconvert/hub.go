@@ -89,25 +89,8 @@ func CollectHub(ctx context.Context, client hubclient.Client, brokerID string, p
 
 func legacyBroker(row *hubclient.RuntimeBroker, p *Plan) *LegacyBroker {
 	lb := &LegacyBroker{ID: row.ID, Name: row.Name, Profiles: []string{}}
-	hub := map[string]bool{}
-	for _, prof := range row.Profiles {
-		if prof.Name != "" && !hub[prof.Name] {
-			hub[prof.Name] = true
-			lb.Profiles = append(lb.Profiles, prof.Name)
-		}
-	}
-	sort.Strings(lb.Profiles)
-	local := map[string]bool{}
 	for _, m := range p.ProfileMap {
-		local[m.Profile] = true
-		if !hub[m.Profile] {
-			lb.LocalOnly = append(lb.LocalOnly, m.Profile)
-		}
-	}
-	for _, name := range lb.Profiles {
-		if !local[name] {
-			lb.HubOnly = append(lb.HubOnly, name)
-		}
+		lb.LocalOnly = append(lb.LocalOnly, m.Profile)
 	}
 	return lb
 }
@@ -269,18 +252,6 @@ func collectProjects(ctx context.Context, client hubclient.Client, brokers hubcl
 			e.Note = noteFor(p, whatProjectSettings, err)
 			sec.Items = append(sec.Items, e)
 			continue
-		}
-		if settings.ActiveProfile != nil && *settings.ActiveProfile != "" {
-			ref := p.refFor(*settings.ActiveProfile)
-			e.ActiveProfile = &ref
-		}
-		var keys []string
-		for k := range settings.DefaultGCPIdentityServiceAccountIDByProfile {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			e.ServiceAccountProfiles = append(e.ServiceAccountProfiles, p.refFor(k))
 		}
 		sec.Items = append(sec.Items, e)
 	}

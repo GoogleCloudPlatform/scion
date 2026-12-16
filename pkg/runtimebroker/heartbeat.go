@@ -502,12 +502,6 @@ func (s *HeartbeatService) buildHeartbeat(ctx context.Context) *hubclient.Broker
 	if s.profileAttach != nil && !s.flat {
 		heartbeat.ProfileAttach = s.profileAttach()
 	}
-	if s.defaultProfile != nil && !s.flat {
-		if name := s.defaultProfile(); name != nil {
-			v := *name
-			heartbeat.DefaultProfile = &v
-		}
-	}
 	if s.flat && s.presentation != nil && s.nextPresentationSeq != nil {
 		heartbeat.RuntimeTargetPresentation = s.presentation
 		heartbeat.PresentationTargetID = s.presentationTargetID

@@ -354,9 +354,7 @@ func completeJoinAndPersist(ctx context.Context, client hubclient.Client, p brok
 		Version:          version.Short(),
 		HostOS:           runtime.GOOS,
 		Capabilities:     brokerRegistrationCapabilities(),
-		Profiles:         buildBrokerProfiles(p.Settings),
 		WorkspaceStorage: loadBrokerRegistrationWorkspaceStorage(),
-		DefaultProfile:   brokerRegistrationDefaultProfile(p.Settings),
 	}
 
 	joinResp, err := client.RuntimeBrokers().Join(ctx, joinReq)

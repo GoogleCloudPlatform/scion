@@ -1725,17 +1725,15 @@ func (s *Server) allBrokersKubernetesOnly(ctx context.Context) bool {
 	if err != nil || res == nil || len(res.Items) == 0 {
 		return false
 	}
-	sawProfile := false
+	sawTarget := false
 	for _, b := range res.Items {
-		if len(b.Profiles) == 0 {
+		if b.RuntimeTarget == nil || b.RuntimeTarget.Type == "" {
 			return false
 		}
-		for _, p := range b.Profiles {
-			sawProfile = true
-			if !isKubernetesRuntimeType(p.Type) {
-				return false
-			}
+		sawTarget = true
+		if !isKubernetesRuntimeType(b.RuntimeTarget.Type) {
+			return false
 		}
 	}
-	return sawProfile
+	return sawTarget
 }

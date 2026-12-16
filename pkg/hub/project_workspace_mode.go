@@ -270,12 +270,6 @@ func checkWorktreePerAgentCloudRun(project *store.Project, broker *store.Runtime
 	if project == nil || !project.IsWorktreePerAgent() {
 		return nil
 	}
-	if profileName == "" && agent != nil && agent.AppliedConfig != nil {
-		profileName = agent.AppliedConfig.Profile
-	}
-	if profileName == ManagedAgentsProfile {
-		return nil
-	}
 	brokerName := ""
 	if broker != nil {
 		brokerName = broker.Name
@@ -295,27 +289,8 @@ func checkWorktreePerAgentCloudRun(project *store.Project, broker *store.Runtime
 	if broker.RuntimeTarget != nil && isCloudRunProfileType(strings.ToLower(strings.TrimSpace(broker.RuntimeTarget.Type))) {
 		return &cloudRunLacksWorktreePerAgentError{broker: brokerName}
 	}
-	effProfile := effectiveRuntimeProfileName(profileName, project)
-	resolvedProfile, rtType, ok := resolveAgentRuntimeProfileType(broker, effProfile)
-	if ok {
-		if isCloudRunProfileType(strings.ToLower(strings.TrimSpace(rtType))) {
-			prof := ""
-			if len(broker.Profiles) > 1 {
-				prof = resolvedProfile
-			}
-			return &cloudRunLacksWorktreePerAgentError{broker: brokerName, profile: prof}
-		}
-		return nil
-	}
-	if len(broker.Profiles) > 0 {
-		allCloudRun := true
-		for _, p := range broker.Profiles {
-			if !isCloudRunProfileType(strings.ToLower(strings.TrimSpace(p.Type))) {
-				allCloudRun = false
-				break
-			}
-		}
-		if allCloudRun {
+	if broker != nil && broker.RuntimeTarget != nil {
+		if isCloudRunProfileType(strings.ToLower(strings.TrimSpace(broker.RuntimeTarget.Type))) {
 			return &cloudRunLacksWorktreePerAgentError{broker: brokerName}
 		}
 	}

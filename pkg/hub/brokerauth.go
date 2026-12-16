@@ -299,17 +299,13 @@ type BrokerJoinRequest struct {
 	JoinToken    string                `json:"joinToken"`
 	Hostname     string                `json:"hostname"`
 	Version      string                `json:"version"`
-	HostOS       string                `json:"hostOs,omitempty"`
-	Capabilities []string              `json:"capabilities,omitempty"`
-	Profiles     []store.BrokerProfile `json:"profiles,omitempty"`
+	HostOS       string   `json:"hostOs,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 	// WorkspaceStorage is the broker's workspace storage descriptor. An
 	// older broker omits it and the stored descriptor is left unchanged.
 	WorkspaceStorage *api.BrokerWorkspaceStorage `json:"workspaceStorage,omitempty"`
-	// DefaultProfile is the broker's default (active) profile name. An
-	// older broker omits it and the stored value is left unchanged.
-	DefaultProfile *string `json:"defaultProfile,omitempty"`
-	// RuntimeTarget is the flat Runtime Broker descriptor; it must equal the
-	// stored target. Nil means a legacy join.
+	// RuntimeTarget is the Runtime Broker descriptor; it must equal the
+	// stored target.
 	RuntimeTarget *api.RuntimeTargetDescriptor `json:"runtimeTarget,omitempty"`
 }
 
@@ -1024,12 +1020,6 @@ func applyBrokerJoinRequest(broker *store.RuntimeBroker, req BrokerJoinRequest, 
 	broker.LastHeartbeat = now
 	broker.Updated = now
 
-	// Update profiles if provided in the join request. A flat row never
-	// stores profiles.
-	if len(req.Profiles) > 0 && !broker.IsFlat() {
-		broker.Profiles = req.Profiles
-	}
-
 	// Update capabilities if provided in the join request. This was
 	// previously accepted but silently discarded (the join handshake is the
 	// only point at which a broker reports what it supports — there is no
@@ -1044,12 +1034,6 @@ func applyBrokerJoinRequest(broker *store.RuntimeBroker, req BrokerJoinRequest, 
 	// heartbeat handler for why a stale descriptor is safe).
 	if req.WorkspaceStorage != nil {
 		broker.WorkspaceStorage = req.WorkspaceStorage
-	}
-	if req.DefaultProfile != nil && !broker.IsFlat() {
-		broker.DefaultProfile = *req.DefaultProfile
-	}
-	if broker.IsFlat() {
-		broker.Profiles, broker.DefaultProfile = nil, ""
 	}
 }
 

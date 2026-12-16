@@ -439,27 +439,9 @@ func (s *Service) GcpServiceAccountImpact(ctx context.Context, sa *store.GCPServ
 	}
 	impact.HiddenDefaultCount = s.applyCallerViewToDefaults(ctx, impact.Defaults)
 
-	// Broker profiles mapping the account, from the brokers' last report.
-	brokers, err := s.gcpSAImpactBrokers(ctx, sa)
-	if err != nil {
+	// Broker mappings (legacy per-profile reports are retired).
+	if _, err := s.gcpSAImpactBrokers(ctx, sa); err != nil {
 		return impact, err
-	}
-	for _, b := range brokers {
-		for _, p := range b.Profiles {
-			// A Cloud Run profile's entries are the accounts its broker may
-			// run instances as, not Kubernetes mappings.
-			if IsCloudRunProfileType(p.Type) {
-				continue
-			}
-			for _, m := range p.ServiceAccountMappings {
-				if strings.EqualFold(m.GSA, sa.Email) {
-					impact.BrokerMappings = append(impact.BrokerMappings, GCPServiceAccountImpactMapping{
-						BrokerID: b.ID, BrokerName: b.Name, Profile: p.Name,
-					})
-					break
-				}
-			}
-		}
 	}
 	sort.Slice(impact.BrokerMappings, func(i, j int) bool {
 		a, b := impact.BrokerMappings[i], impact.BrokerMappings[j]

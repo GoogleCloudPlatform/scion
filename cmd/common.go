@@ -73,6 +73,7 @@ var (
 	branch                string
 	workspace             string
 	runtimeBrokerID       string
+	managedAgentFlag      bool
 	harnessConfigFlag     string
 	harnessAuthFlag       string
 	startNoNotify         bool
@@ -728,12 +729,6 @@ func wrapHubError(err error) error {
 				err: err,
 			}
 		}
-		if apiErr.Code == api.ErrCodeRuntimeProfileUnsupported {
-			return &hubError{
-				msg: err.Error() + "; select the target Runtime Broker directly with --broker instead (--profile applies only to legacy profile-based Runtime Brokers)",
-				err: err,
-			}
-		}
 	}
 	if config.IsHubManagedAgent() || !shouldSuggestHubCheck(err) {
 		return &hubError{msg: err.Error(), err: err}
@@ -1200,7 +1195,7 @@ var configFlagsNotAppliedToExistingAgent = []string{
 	"type", "harness-config", "harness", "harness-auth", "image", "model",
 	"thinking-level", "source-tag", "config", "broker", "label", "role", "message-mode",
 	"branch", "workspace", "service-account", "enable-telemetry",
-	"disable-telemetry", "no-auth", "profile", agentLogLevelFlagName,
+	"disable-telemetry", "no-auth", "managed-agent", agentLogLevelFlagName,
 }
 
 // warnFlagsIgnoredForExistingAgent prints one stderr warning naming the
@@ -1331,7 +1326,7 @@ func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentNa
 		HarnessConfig:   harnessConfigFlag,
 		HarnessAuth:     harnessAuthFlag,
 		RuntimeBrokerID: runtimeBrokerID,
-		Profile:         profile,
+		ManagedAgent:    managedAgentFlag,
 		Task:            effectiveTask,
 		Branch:          resolveBranch(branch, inlineCfg),
 		Workspace:       workspace,

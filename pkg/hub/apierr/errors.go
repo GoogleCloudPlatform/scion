@@ -171,14 +171,12 @@ const (
 	// Quota enforcement error codes
 	ErrCodeQuotaExceeded = "quota_exceeded"
 
-	// Flat Runtime Broker codes (.design/flat-runtime-brokers-contract.md
-	// section 9). The first three are shared wire codes defined in pkg/api;
+	// Runtime Broker codes (.design/flat-runtime-brokers-contract.md
+	// section 9). The first two are shared wire codes defined in pkg/api;
 	// the rest are Hub-only. None of them is an authorization result.
 	ErrCodeRuntimeTargetMismatch            = api.ErrCodeRuntimeTargetMismatch       // 409
-	ErrCodeRuntimeProfileUnsupported        = api.ErrCodeRuntimeProfileUnsupported   // 422
 	ErrCodeRuntimeTargetRequired            = api.ErrCodeRuntimeTargetRequired       // 412 (relayed)
 	ErrCodeRuntimeTargetChanged             = "runtime_target_changed"               // 409
-	ErrCodeRuntimeBrokerNotFlat             = "runtime_broker_not_flat"              // 409
 	ErrCodeRuntimeBrokerNameConflict        = "runtime_broker_name_conflict"         // 409
 	ErrCodeRuntimeTargetInUse               = "runtime_target_in_use"                // 409
 	ErrCodeRuntimeTargetMoveUnsupported     = "runtime_target_move_unsupported"      // 409

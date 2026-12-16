@@ -760,20 +760,10 @@ func healthSummaryBroker(b *store.RuntimeBroker, agentAgg *store.AgentHealthAggr
 	return row
 }
 
-// brokerRuntimeSummary returns the runtime a broker places agents on by
-// default: the profile named DefaultProfile; else the single profile when
-// there is exactly one; else nil (nothing to report).
+// brokerRuntimeSummary returns the runtime a broker serves, or nil if unset.
 func brokerRuntimeSummary(b *store.RuntimeBroker) *HealthBrokerRuntime {
-	if b.DefaultProfile != "" {
-		for _, p := range b.Profiles {
-			if p.Name == b.DefaultProfile {
-				return &HealthBrokerRuntime{Type: p.Type, Profile: p.Name}
-			}
-		}
-	}
-	if len(b.Profiles) == 1 {
-		p := b.Profiles[0]
-		return &HealthBrokerRuntime{Type: p.Type, Profile: p.Name}
+	if b != nil && b.RuntimeTarget != nil && b.RuntimeTarget.Type != "" {
+		return &HealthBrokerRuntime{Type: b.RuntimeTarget.Type}
 	}
 	return nil
 }

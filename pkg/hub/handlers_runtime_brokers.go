@@ -1067,10 +1067,6 @@ type brokerHeartbeatRequest struct {
 	// (see hubclient.BrokerHeartbeat.StartsInFlight). Trusted to be complete
 	// only when Capabilities.StartsInFlight is set.
 	StartsInFlight []brokerStartInFlight `json:"startsInFlight,omitempty"`
-	// DefaultProfile refreshes the broker's stored default profile name
-	// (see hubclient.BrokerHeartbeat.DefaultProfile). Omitted by an older
-	// broker, in which case the stored value is left unchanged.
-	DefaultProfile *string `json:"defaultProfile,omitempty"`
 	// Health is the broker's report of its own health (see
 	// hubclient.BrokerHeartbeat.Health). It is stored normalised to fixed
 	// values (api.NormalizeBrokerHealthReport) and never changes the
@@ -1600,25 +1596,13 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 					b.WorkspaceStorage = heartbeat.WorkspaceStorage
 					changed = true
 				}
-				if heartbeat.DefaultProfile != nil && b.DefaultProfile != *heartbeat.DefaultProfile {
-					b.DefaultProfile = *heartbeat.DefaultProfile
-					changed = true
-				}
 				if heartbeat.Health != nil && !reflect.DeepEqual(b.Health, health) {
 					b.Health = health
 					healthChanged = true
 					changed = true
 				}
-				if applyProfileAttach(b.Profiles, heartbeat.ProfileAttach) {
-					changed = true
-				}
 				if wiTargets != nil && !reflect.DeepEqual(b.WorkloadIdentityTargets, wiTargets) {
 					b.WorkloadIdentityTargets = wiTargets
-					changed = true
-				}
-				saChanged, requested := applyProfileSAMappings(b.Profiles, heartbeat.ProfileSAMappings, heartbeat.ProfileSAMappingsHashes, time.Now())
-				saRequested = requested
-				if saChanged {
 					changed = true
 				}
 				return changed
