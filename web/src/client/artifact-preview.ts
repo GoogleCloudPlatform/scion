@@ -244,6 +244,8 @@ export interface PreviewTheme {
   reviewNoteBlockText: string;
   reviewNoteBlockBg: string;
   reviewNoteLine: string;
+  /** Root font size inherited from the outer document (e.g. "17.6px" or "100%"). */
+  rootFontSize: string;
   fontMono: string;
   radiusSm: string;
   radius: string;
@@ -271,6 +273,7 @@ const DEFAULT_THEME: PreviewTheme = {
   reviewNoteBlockText: '#4c1d95',
   reviewNoteBlockBg: '#f5f3ff',
   reviewNoteLine: '#8b5cf6',
+  rootFontSize: '100%',
   fontMono: "'SF Mono', 'Fira Code', monospace",
   radiusSm: '0.25rem',
   radius: '0.5rem',
@@ -332,6 +335,7 @@ export function previewDocument(
 <meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">
 <base target="_blank">
 <style>
+html{font-size:${t.rootFontSize}}
 html,body{margin:0;color-scheme:${t.colorScheme};background:${t.surface};color:${t.text}}
 body{padding:1.5rem 2rem;font:0.9375rem/1.7 system-ui,-apple-system,'Segoe UI',sans-serif;overflow-wrap:break-word}
 h1,h2,h3,h4,h5,h6{margin:1.5em 0 .5em;font-weight:600;line-height:1.3}

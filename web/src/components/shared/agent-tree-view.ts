@@ -683,7 +683,7 @@ export class ScionAgentTreeView extends LitElement {
       border-radius: 999px;
       background: var(--sl-color-neutral-0);
       color: var(--sl-color-neutral-600);
-      font-size: 10px;
+      font-size: 0.625rem;
       line-height: 1;
       display: inline-flex;
       align-items: center;
@@ -1657,7 +1657,7 @@ export class ScionAgentTreeView extends LitElement {
           ${agent.template ? html`<span class="meta">${agent.template}</span>` : nothing}
           <span
             class="mode-icon"
-            style="position: absolute; top: 4px; right: 6px; font-size: 14px; color: var(--sl-color-${modeDisplay.color}-600);"
+            style="position: absolute; top: 4px; right: 6px; font-size: 0.875rem; color: var(--sl-color-${modeDisplay.color}-600);"
           >
             <sl-icon name=${modeDisplay.icon}></sl-icon>
           </span>

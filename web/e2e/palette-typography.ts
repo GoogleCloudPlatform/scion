@@ -19,13 +19,13 @@
 
 import type { Page } from '@playwright/test';
 
-/** The palette's dense type scale, in computed pixels (16px root). */
+/** The palette's dense type scale, in computed pixels (17.6px desktop root = 110% of 16px). */
 export const DENSE_PALETTE_FONT_SIZES = {
-  input: '15px',
-  groupHeading: '11px',
-  secondary: '12px',
-  help: '11px',
-  kbd: '10px',
+  input: '16.5px',
+  groupHeading: '12.1px',
+  secondary: '13.2px',
+  help: '12.1px',
+  kbd: '11px',
 } as const;
 
 export type PaletteFontSizes = Record<keyof typeof DENSE_PALETTE_FONT_SIZES, string | null>;

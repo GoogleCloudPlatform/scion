@@ -342,6 +342,17 @@ describe('previewDocument', () => {
     expect(injected).not.toContain('<script>');
     expect(injected).toContain('color-scheme:light;background:#ffffff;color:#1e293b');
   });
+  it('forwards rootFontSize and rejects unsafe values', () => {
+    const fallback = previewDocument('<p>hi</p>');
+    expect(fallback).toContain('html{font-size:100%}');
+    const scaled = previewDocument('<p>hi</p>', { rootFontSize: '17.6px' });
+    expect(scaled).toContain('html{font-size:17.6px}');
+    const injected = previewDocument('<p>hi</p>', {
+      rootFontSize: '17.6px;}</style><script>',
+    });
+    expect(injected).not.toContain('<script>');
+    expect(injected).toContain('html{font-size:100%}');
+  });
 });
 
 /**

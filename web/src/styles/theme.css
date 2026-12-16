@@ -28,6 +28,15 @@
 }
 
 /* Light Theme (Default) */
+/* Desktop default UI scale: match ~110% browser zoom (17.6px on a 16px
+   browser default) on desktop viewports while leaving mobile (<= 768px)
+   at 100%. Using a percentage respects the user's browser default font size. */
+@media (min-width: 769px) {
+  html {
+    font-size: 110%;
+  }
+}
+
 html:root,
 :host,
 html .sl-theme-light,

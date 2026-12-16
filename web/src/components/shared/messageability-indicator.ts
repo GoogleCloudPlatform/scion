@@ -123,11 +123,11 @@ export class ScionMessageabilityIndicator extends LitElement {
     }
 
     .indicator.small sl-icon {
-      font-size: 12px;
+      font-size: 0.75rem;
     }
 
     .indicator.medium sl-icon {
-      font-size: 14px;
+      font-size: 0.875rem;
     }
   `;
 

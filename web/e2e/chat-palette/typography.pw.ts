@@ -53,10 +53,10 @@ test('the chat palette follows the comfy density', async ({ page }) => {
   await expect(page.locator('scion-quick-palette .palette-option').first()).toBeVisible();
 
   expect(await paletteFontSizes(page)).toEqual({
-    input: '18px',
-    groupHeading: '14px',
-    secondary: '15px',
-    help: '14px',
-    kbd: '12px',
+    input: '19.8px',
+    groupHeading: '15.4px',
+    secondary: '16.5px',
+    help: '15.4px',
+    kbd: '13.2px',
   });
 });

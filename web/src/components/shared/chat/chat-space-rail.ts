@@ -1333,7 +1333,7 @@ export class ScionChatSpaceRail extends LitElement {
       display: flex;
       justify-content: center;
       padding: 0.5rem;
-      font-size: var(--chat-fs-md, 14px);
+      font-size: var(--chat-fs-md, 0.875rem);
       color: var(--scion-text-muted, #64748b);
     }
 
