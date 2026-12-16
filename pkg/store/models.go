@@ -1600,12 +1600,15 @@ const (
 
 // BrokerRoleLabel describes how a runtime broker is hosted:
 // BrokerRoleEmbedded for the co-located broker, BrokerRoleRemote otherwise.
-// BrokerTypeLabel is the broker type label (for example "external").
+// BrokerTypeLabel is the broker type label (BrokerTypeHosted for co-located
+// brokers, BrokerTypeExternal for remote brokers).
 const (
 	BrokerRoleLabel    = "scion.io/broker-role"
 	BrokerRoleEmbedded = "embedded"
 	BrokerRoleRemote   = "remote"
 	BrokerTypeLabel    = "scion.io/broker-type"
+	BrokerTypeHosted   = "hosted"
+	BrokerTypeExternal = "external"
 )
 
 // Outcomes of a HostIdentityObservation.

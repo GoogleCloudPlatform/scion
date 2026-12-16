@@ -97,7 +97,7 @@ func mergeRegistrationLabels(stored, requested map[string]string) (map[string]st
 		}
 	}
 	if _, ok := out[store.BrokerTypeLabel]; !ok {
-		out[store.BrokerTypeLabel] = "external"
+		out[store.BrokerTypeLabel] = store.BrokerTypeExternal
 	}
 	return out, kept
 }

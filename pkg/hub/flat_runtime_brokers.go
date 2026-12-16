@@ -537,6 +537,7 @@ func (s *Server) registerEmbeddedFlat(ctx context.Context, id *brokeridentity.Id
 				b.Labels = map[string]string{}
 			}
 			b.Labels[brokerownership.LabelBrokerRole] = brokerownership.BrokerRoleEmbedded
+			b.Labels[store.BrokerTypeLabel] = store.BrokerTypeHosted
 		},
 	})
 	if err != nil {

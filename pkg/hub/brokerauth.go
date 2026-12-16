@@ -1827,24 +1827,21 @@ func writeBrokerAuthFailure(w http.ResponseWriter, err error) {
 	writeBrokerAuthError(w, err.Error())
 }
 
-// registrationLabels returns a copy of a registration request's labels with
-// the default scion.io/broker-type ("external") added when the request sets
-// none, as the legacy registration path does in place.
+// registrationLabels returns a copy of a registration request's non-reserved
+// labels with scion.io/broker-type set to "external".
 func registrationLabels(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in)+1)
 	for k, v := range stripReservedBrokerLabels(in) {
 		out[k] = v
 	}
-	if _, exists := out["scion.io/broker-type"]; !exists {
-		out["scion.io/broker-type"] = "external"
-	}
+	out[store.BrokerTypeLabel] = store.BrokerTypeExternal
 	return out
 }
 
 // reservedBrokerLabels are the Hub-managed label keys: only hub-internal
 // code sets them, and a client-supplied value is dropped on registration
 // and update.
-var reservedBrokerLabels = []string{pluginBrokerLabel, store.BrokerRoleLabel}
+var reservedBrokerLabels = []string{pluginBrokerLabel, store.BrokerRoleLabel, store.BrokerTypeLabel}
 
 // isReservedBrokerLabel reports whether key is Hub-managed.
 func isReservedBrokerLabel(key string) bool {
