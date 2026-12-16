@@ -513,11 +513,11 @@ func TestWorkspaceDownload_RunningAgentWithoutStoredPath(t *testing.T) {
 		running := &store.Agent{
 			ID: tid("wd-running-deleting"), Slug: "wd-running-deleting", Name: "wd-running-deleting",
 			ProjectID: f.project.ID, Phase: string(state.PhaseRunning), RuntimeBrokerID: f.broker,
-			DeletionState: store.DeletionStateDeleting,
-			StateVersion:  1, AppliedConfig: &store.AgentAppliedConfig{},
+			StateVersion: 1, AppliedConfig: &store.AgentAppliedConfig{},
 			Created: time.Now(), Updated: time.Now(),
 		}
 		require.NoError(t, f.s.CreateAgent(ctx, running))
+		seedAgentDeletion(t, f.s, running.ID, deleteSeed{state: store.DeletionStateDeleting, leaseIn: time.Hour})
 		rr := f.post(t, http.MethodPost, f.broker, running.ID+"/workspace-download", f.broker, nil)
 		assert.Equal(t, http.StatusConflict, rr.Code)
 	})
