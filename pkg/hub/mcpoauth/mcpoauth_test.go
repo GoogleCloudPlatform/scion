@@ -236,8 +236,10 @@ func TestService_AuthorizeConsentTokenAndReplayRevocation(t *testing.T) {
 
 	// Consent POST approve
 	body, _ := json.Marshal(mcpoauth.ConsentDecisionRequest{Decision: "approve", BoundaryKind: "hub"})
+	consentReq := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+reqID, bytes.NewReader(body))
+	consentReq.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
-	svc.HandleConsent(rec, httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+reqID, bytes.NewReader(body)), reqID)
+	svc.HandleConsent(rec, consentReq, reqID)
 	require.Equal(t, http.StatusOK, rec.Code)
 	var decisionResp mcpoauth.ConsentDecisionResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &decisionResp))
@@ -355,8 +357,10 @@ func TestService_TokenEndpointNegativeCases(t *testing.T) {
 
 		body, err := json.Marshal(mcpoauth.ConsentDecisionRequest{Decision: "approve", BoundaryKind: "hub"})
 		require.NoError(t, err)
+		consentReq := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+reqID, bytes.NewReader(body))
+		consentReq.Header.Set("Content-Type", "application/json")
 		rec = httptest.NewRecorder()
-		svc.HandleConsent(rec, httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+reqID, bytes.NewReader(body)), reqID)
+		svc.HandleConsent(rec, consentReq, reqID)
 		require.Equal(t, http.StatusOK, rec.Code)
 
 		var decisionResp mcpoauth.ConsentDecisionResponse
@@ -531,9 +535,211 @@ func TestService_ConsentProjectBoundaryMembershipDenied(t *testing.T) {
 		ProjectID:    uuid.NewString(),
 	})
 	require.NoError(t, err)
+	consentReq := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+reqID, bytes.NewReader(body))
+	consentReq.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
-	svc.HandleConsent(rec, httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+reqID, bytes.NewReader(body)), reqID)
+	svc.HandleConsent(rec, consentReq, reqID)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "code=")
 	assert.Contains(t, rec.Body.String(), "access_denied")
+}
+
+func TestService_ConsentCSRFAndContentType(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	userID := uuid.NewString()
+	require.NoError(t, cs.CreateUser(ctx, &store.User{
+		ID:          userID,
+		Email:       "csrf@example.com",
+		DisplayName: "CSRF Tester",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Kind:        store.UserKindHuman,
+	}))
+
+	deps := &fakeDeps{
+		st:           cs,
+		exps:         map[string]bool{experiments.MCPServer: true, experiments.MCPOAuth: true},
+		mcpPublicURL: "https://mcp.example.com/mcp",
+		mcpPath:      "/mcp",
+		webPublicURL: "https://hub.example.com",
+		staticClients: []config.MCPOAuthStaticClientConfig{{
+			ClientID:     "scion-mcp-csrf-test",
+			ClientName:   "CSRF Test Client",
+			RedirectURIs: []string{"http://127.0.0.1/callback"},
+		}},
+		activeSession: true,
+		caller:        principal.NewAuthenticatedUser(userID, "csrf@example.com", "CSRF Tester", store.UserRoleMember, "session"),
+		canAccessProj: true,
+		now:           time.Now().UTC().Truncate(time.Microsecond),
+	}
+	svc := mcpoauth.New(deps)
+
+	newAuthRequest := func(t *testing.T) string {
+		t.Helper()
+		q := url.Values{
+			"response_type":         {"code"},
+			"client_id":             {"scion-mcp-csrf-test"},
+			"redirect_uri":          {"http://127.0.0.1:45555/callback"},
+			"code_challenge":        {pkceS256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")},
+			"code_challenge_method": {"S256"},
+			"resource":              {"https://mcp.example.com/mcp"},
+		}
+		rec := httptest.NewRecorder()
+		svc.HandleAuthorize(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil))
+		require.Equal(t, http.StatusFound, rec.Code)
+		loc := rec.Header().Get("Location")
+		require.True(t, strings.HasPrefix(loc, "/oauth/consent/"))
+		return strings.TrimPrefix(loc, "/oauth/consent/")
+	}
+
+	approveBody, err := json.Marshal(mcpoauth.ConsentDecisionRequest{Decision: "approve", BoundaryKind: "hub"})
+	require.NoError(t, err)
+
+	// Permitted controls first.
+	t.Run("allowed_same_origin_json", func(t *testing.T) {
+		reqID := newAuthRequest(t)
+		req := httptest.NewRequest(http.MethodPost, "https://hub.example.com/api/v1/oauth/consent/"+reqID, bytes.NewReader(approveBody))
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Origin", "https://hub.example.com")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		svc.HandleConsent(rec, req, reqID)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp mcpoauth.ConsentDecisionResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Contains(t, resp.RedirectURL, "code=")
+	})
+
+	t.Run("allowed_headerless_json", func(t *testing.T) {
+		reqID := newAuthRequest(t)
+		req := httptest.NewRequest(http.MethodPost, "https://hub.example.com/api/v1/oauth/consent/"+reqID, bytes.NewReader(approveBody))
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		rec := httptest.NewRecorder()
+		svc.HandleConsent(rec, req, reqID)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp mcpoauth.ConsentDecisionResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Contains(t, resp.RedirectURL, "code=")
+	})
+
+	// Rejected CSRF and Content-Type cases.
+	rejectCases := []struct {
+		name         string
+		secFetchSite string
+		origin       string
+		contentType  string
+		wantStatus   int
+	}{
+		{
+			name:         "cross_site_sec_fetch_site",
+			secFetchSite: "cross-site",
+			origin:       "https://evil.example.com",
+			contentType:  "application/json",
+			wantStatus:   http.StatusForbidden,
+		},
+		{
+			name:         "same_site_foreign_origin",
+			secFetchSite: "same-site",
+			origin:       "https://evil.example.com",
+			contentType:  "application/json",
+			wantStatus:   http.StatusForbidden,
+		},
+		{
+			name:        "origin_null",
+			origin:      "null",
+			contentType: "application/json",
+			wantStatus:  http.StatusForbidden,
+		},
+		{
+			name:         "text_plain_content_type",
+			secFetchSite: "same-origin",
+			origin:       "https://hub.example.com",
+			contentType:  "text/plain",
+			wantStatus:   http.StatusUnsupportedMediaType,
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			reqID := newAuthRequest(t)
+			req := httptest.NewRequest(http.MethodPost, "https://hub.example.com/api/v1/oauth/consent/"+reqID, bytes.NewReader(approveBody))
+			if tc.secFetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.secFetchSite)
+			}
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			rec := httptest.NewRecorder()
+			svc.HandleConsent(rec, req, reqID)
+			assert.Equal(t, tc.wantStatus, rec.Code)
+			assert.NotContains(t, rec.Body.String(), "code=")
+
+			// Auth request must remain unconsumed so no code was issued.
+			stored, err := cs.GetMCPOAuthAuthRequest(ctx, reqID)
+			require.NoError(t, err)
+			assert.Nil(t, stored.ConsumedAt)
+		})
+	}
+}
+
+func TestService_AuthorizeResourceValidation(t *testing.T) {
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	deps := &fakeDeps{
+		st:           cs,
+		exps:         map[string]bool{experiments.MCPServer: true, experiments.MCPOAuth: true},
+		mcpPublicURL: "https://mcp.example.com/mcp",
+		mcpPath:      "/mcp",
+		webPublicURL: "https://hub.example.com",
+		staticClients: []config.MCPOAuthStaticClientConfig{{
+			ClientID:     "scion-mcp-res-test",
+			ClientName:   "Resource Test Client",
+			RedirectURIs: []string{"http://127.0.0.1/callback"},
+		}},
+		activeSession: true,
+		now:           time.Now().UTC().Truncate(time.Microsecond),
+	}
+	svc := mcpoauth.New(deps)
+
+	cases := []struct {
+		name     string
+		resource string
+		omit     bool
+	}{
+		{name: "missing_resource", omit: true},
+		{name: "mismatched_resource", resource: "https://other.example.com/mcp"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			q := url.Values{
+				"response_type":         {"code"},
+				"client_id":             {"scion-mcp-res-test"},
+				"redirect_uri":          {"http://127.0.0.1:46666/callback"},
+				"code_challenge":        {pkceS256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")},
+				"code_challenge_method": {"S256"},
+				"state":                 {"preserve-me-123"},
+			}
+			if !tc.omit {
+				q.Set("resource", tc.resource)
+			}
+			rec := httptest.NewRecorder()
+			svc.HandleAuthorize(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil))
+			require.Equal(t, http.StatusFound, rec.Code)
+
+			loc, err := url.Parse(rec.Header().Get("Location"))
+			require.NoError(t, err)
+			assert.Equal(t, "127.0.0.1:46666", loc.Host)
+			assert.Equal(t, "/callback", loc.Path)
+			assert.Equal(t, "invalid_target", loc.Query().Get("error"))
+			assert.Equal(t, "preserve-me-123", loc.Query().Get("state"))
+		})
+	}
 }

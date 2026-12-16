@@ -23,6 +23,8 @@ import (
 	"errors"
 	"html"
 	"io"
+	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -222,6 +224,14 @@ func (s *Service) handleConsentGet(w http.ResponseWriter, r *http.Request, reque
 }
 
 func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requestID string) {
+	if isCrossSiteConsentRequest(r) {
+		writeOAuthError(w, http.StatusForbidden, "access_denied", "cross-site request rejected")
+		return
+	}
+	if !isJSONContentType(r) {
+		writeOAuthError(w, http.StatusUnsupportedMediaType, "invalid_request", "Content-Type must be application/json")
+		return
+	}
 	user, err := s.deps.InteractiveHumanCaller(r)
 	if err != nil {
 		writeCallerAuthError(w, err)
@@ -381,6 +391,115 @@ func writeCallerAuthError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeOAuthError(w, http.StatusForbidden, "access_denied", "an active human interactive web session is required")
+}
+
+// isCrossSiteConsentRequest rejects cross-site, null-origin, and cross-origin
+// same-site browser mutations on POST /api/v1/oauth/consent/{id}, while
+// permitting same-origin browser requests and header-less API requests.
+func isCrossSiteConsentRequest(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if strings.EqualFold(origin, "null") {
+		return true
+	}
+	switch strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")) {
+	case "cross-site":
+		return true
+	case "same-origin", "none":
+		if origin != "" {
+			return !originMatchesHost(origin, r.Host)
+		}
+		return false
+	case "same-site":
+		return !originMatchesHost(origin, r.Host)
+	case "":
+		if origin == "" {
+			return false
+		}
+		return !originMatchesHost(origin, r.Host)
+	default:
+		return true
+	}
+}
+
+// isJSONContentType reports whether r declares an application/json media type.
+func isJSONContentType(r *http.Request) bool {
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		return false
+	}
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(mt, "application/json")
+}
+
+// originMatchesHost reports whether the Origin header names the same host (and
+// non-default port) as the request's Host header.
+func originMatchesHost(origin, host string) bool {
+	if origin == "" || host == "" || strings.EqualFold(origin, "null") {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	originHost, originPort, ok := splitHostAndPort(u.Host)
+	if !ok {
+		return false
+	}
+	reqHost, reqPort, ok := splitHostAndPort(host)
+	if !ok {
+		return false
+	}
+	if defaultPort := defaultPortForScheme(u.Scheme); defaultPort != "" {
+		if originPort == defaultPort {
+			originPort = ""
+		}
+		if reqPort == defaultPort {
+			reqPort = ""
+		}
+	}
+	return strings.EqualFold(originHost, reqHost) && originPort == reqPort
+}
+
+func defaultPortForScheme(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func splitHostAndPort(hostport string) (host, port string, ok bool) {
+	if hostport == "" {
+		return "", "", false
+	}
+	if strings.HasPrefix(hostport, "[") {
+		if strings.HasSuffix(hostport, "]") {
+			h := hostport[1 : len(hostport)-1]
+			if h == "" || strings.ContainsAny(h, "[]") {
+				return "", "", false
+			}
+			return h, "", true
+		}
+		h, p, err := net.SplitHostPort(hostport)
+		if err != nil || h == "" || p == "" {
+			return "", "", false
+		}
+		return h, p, true
+	}
+	if strings.Contains(hostport, ":") {
+		h, p, err := net.SplitHostPort(hostport)
+		if err != nil || h == "" || p == "" {
+			return "", "", false
+		}
+		return h, p, true
+	}
+	return hostport, "", true
 }
 
 func renderDirectError(w http.ResponseWriter, status int, msg string) {
