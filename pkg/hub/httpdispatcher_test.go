@@ -6189,27 +6189,6 @@ func TestHTTPAgentDispatcher_BuildStartEnv_StartAndRestartProduceIdenticalEnv(t 
 
 func TestHTTPAgentDispatcher_DispatchAgentStart_EffectiveConfigModelFallback(t *testing.T) {
 	ctx := context.Background()
-	memStore := createTestStore(t)
-
-	project := &store.Project{
-		ID:   tid("project-effmodel"),
-		Name: "effmodel-test",
-		Slug: "effmodel-test",
-	}
-	if err := memStore.CreateProject(ctx, project); err != nil {
-		t.Fatalf("failed to create project: %v", err)
-	}
-
-	broker := &store.RuntimeBroker{
-		ID:       tid("broker-effmodel"),
-		Name:     "test-broker",
-		Slug:     "test-broker",
-		Endpoint: "http://localhost:9800",
-		Status:   store.BrokerStatusOnline,
-	}
-	if err := memStore.CreateRuntimeBroker(ctx, broker); err != nil {
-		t.Fatalf("failed to create runtime broker: %v", err)
-	}
 
 	tests := []struct {
 		name            string
@@ -6265,11 +6244,33 @@ func TestHTTPAgentDispatcher_DispatchAgentStart_EffectiveConfigModelFallback(t *
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			memStore := createTestStore(t)
+
+			project := &store.Project{
+				ID:   tid("project-effmodel"),
+				Name: "effmodel-test",
+				Slug: "effmodel-test",
+			}
+			if err := memStore.CreateProject(ctx, project); err != nil {
+				t.Fatalf("failed to create project: %v", err)
+			}
+
+			broker := &store.RuntimeBroker{
+				ID:       tid("broker-effmodel"),
+				Name:     "test-broker",
+				Slug:     "test-broker",
+				Endpoint: "http://localhost:9800",
+				Status:   store.BrokerStatusOnline,
+			}
+			if err := memStore.CreateRuntimeBroker(ctx, broker); err != nil {
+				t.Fatalf("failed to create runtime broker: %v", err)
+			}
+
 			mockClient := &mockRuntimeBrokerClient{}
 			dispatcher := NewHTTPAgentDispatcherWithClient(memStore, mockClient, false, slog.Default())
 
 			agent := &store.Agent{
-				ID:              tid("agent-effmodel-" + tt.name),
+				ID:              tid("agent-effmodel"),
 				Name:            "test-agent",
 				Slug:            "test-agent",
 				ProjectID:       project.ID,
