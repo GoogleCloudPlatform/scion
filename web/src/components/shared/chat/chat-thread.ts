@@ -108,7 +108,10 @@ import {
   commandRequestsEnabled,
   decisionsEnabled,
   isFeatureEnabled,
+  mcpClientAuthEnabled,
 } from '../../../utils/feature-flags.js';
+import { mcpAuthHref } from '../../../client/mcp-auth.js';
+import { stripBasePath } from '../../../client/navigation.js';
 import {
   fetchCurrentUserExecContainer,
   type CommandRequestExecContainerView,
@@ -6805,6 +6808,14 @@ export class ScionChatThread extends LitElement {
         ...(disabled ? { disabled: true } : {}),
         run: () => this.handleOpenAgentTerminal(target.id),
       });
+      if (mcpClientAuthEnabled()) {
+        actions.push({
+          id: 'mcp-auth',
+          label: 'MCP Authorization',
+          icon: 'shield-lock',
+          run: () => this.handleOpenAgentMcpAuth(target.id),
+        });
+      }
     }
     if (target.id && target.projectId) {
       actions.push({
@@ -7450,6 +7461,18 @@ export class ScionChatThread extends LitElement {
     this.closeContextMenu();
     if (!agentId || !projectId) return;
     navigateTo(agentGraphHref(projectId, agentId));
+  }
+
+  /** Context menu: Open private MCP authorization review for `agentId`. */
+  private handleOpenAgentMcpAuth(agentId: string): void {
+    this.closeContextMenu();
+    if (!agentId) return;
+    navigateTo(
+      mcpAuthHref(agentId, {
+        returnTo: stripBasePath(window.location.pathname),
+        conversationKey: this.conversationKey || null,
+      })
+    );
   }
 
   // ---------------------------------------------------------------------------

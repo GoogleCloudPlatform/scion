@@ -91,6 +91,12 @@ const (
 	AgentRouteDelegationItem       AgentSubRouteID = "agents.delegations.byId"
 	AgentRouteDelegationCredential AgentSubRouteID = "agents.delegations.credentials.byId"
 	AgentRouteDelegationRevokeAll  AgentSubRouteID = "agents.delegations.revokeAll"
+	// MCP client auth (ptone/scion#10066).
+	AgentRouteMCPAuthAttempts      AgentSubRouteID = "agents.mcpAuth.attempts"
+	AgentRouteMCPAuthAttemptItem   AgentSubRouteID = "agents.mcpAuth.attempts.byId"
+	AgentRouteMCPAuthAttemptLink   AgentSubRouteID = "agents.mcpAuth.attempts.authorizationLink"
+	AgentRouteMCPAuthAttemptCheck  AgentSubRouteID = "agents.mcpAuth.attempts.check"
+	AgentRouteMCPAuthAttemptCancel AgentSubRouteID = "agents.mcpAuth.attempts.cancel"
 )
 
 // Agent sub-routes under /api/v1/projects/{projectId}/agents.
@@ -253,6 +259,12 @@ const (
 	opAgentDelegationRevoke           authzop.OperationID = "agent.delegation.revoke"
 	opAgentDelegationCredentialRevoke authzop.OperationID = "agent.delegation.credential.revoke"
 	opAgentDelegationRevokeAll        authzop.OperationID = "agent.delegation.revokeall"
+
+	opAgentMCPAuthCreate            authzop.OperationID = "agent.mcpauth.create"
+	opAgentMCPAuthRead              authzop.OperationID = "agent.mcpauth.read"
+	opAgentMCPAuthAuthorizationLink authzop.OperationID = "agent.mcpauth.authorizationlink"
+	opAgentMCPAuthCheck             authzop.OperationID = "agent.mcpauth.check"
+	opAgentMCPAuthCancel            authzop.OperationID = "agent.mcpauth.cancel"
 )
 
 func postOp(op authzop.OperationID) map[string]authzop.OperationID {
@@ -363,6 +375,15 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: AgentRouteDelegationCredential, form: agentFormByID, segs: []string{"delegations", agentRouteParam, "credentials", agentRouteParam}, ops: map[string]authzop.OperationID{
 		http.MethodDelete: opAgentDelegationCredentialRevoke,
 	}, paramNames: []string{"{grantId}", "{credentialId}"}},
+	// MCP client auth (ptone/scion#10066), behind hub.mcp_client_auth.
+	{id: AgentRouteMCPAuthAttempts, form: agentFormByID, segs: []string{"mcp-auth", "attempts"}, ops: map[string]authzop.OperationID{
+		http.MethodPost: opAgentMCPAuthCreate,
+		http.MethodGet:  opAgentMCPAuthRead,
+	}},
+	{id: AgentRouteMCPAuthAttemptLink, form: agentFormByID, segs: []string{"mcp-auth", "attempts", agentRouteParam, "authorization-link"}, ops: postOp(opAgentMCPAuthAuthorizationLink), paramNames: []string{"{attemptId}"}},
+	{id: AgentRouteMCPAuthAttemptCheck, form: agentFormByID, segs: []string{"mcp-auth", "attempts", agentRouteParam, "check"}, ops: postOp(opAgentMCPAuthCheck), paramNames: []string{"{attemptId}"}},
+	{id: AgentRouteMCPAuthAttemptCancel, form: agentFormByID, segs: []string{"mcp-auth", "attempts", agentRouteParam, "cancel"}, ops: postOp(opAgentMCPAuthCancel), paramNames: []string{"{attemptId}"}},
+	{id: AgentRouteMCPAuthAttemptItem, form: agentFormByID, segs: []string{"mcp-auth", "attempts", agentRouteParam}, ops: getOp(opAgentMCPAuthRead), paramNames: []string{"{attemptId}"}},
 
 	// --- /api/v1/projects/{projectId}/agents ---
 	// The collection row names no operation: its POST shares the

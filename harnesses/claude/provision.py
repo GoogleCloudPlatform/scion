@@ -139,13 +139,120 @@ CLAUDE_MCP_MAPPING = {
     "transport_map": {
         "stdio": "stdio",
         "sse": "sse",
-        "streamable-http": "streamable-http",
+        "streamable-http": "http",
     },
     "global_config_file": scion_harness.expand_path(CLAUDE_JSON_FILE),
     "global_config_path": "mcpServers",
     "project_config_file": scion_harness.expand_path(CLAUDE_JSON_FILE),
     "project_config_path": "projects.{workspace}.mcpServers",
 }
+
+
+def _sanitize_preserved_oauth(existing_oauth: Any) -> dict[str, Any]:
+    """Return only supported non-secret Claude MCP OAuth config fields.
+
+    Preserves ``clientId`` (non-empty string) and ``callbackPort`` (int in
+    1..65535) across container restarts without ever copying credentials,
+    tokens, or secrets.
+    """
+    if not isinstance(existing_oauth, dict):
+        return {}
+    preserved: dict[str, Any] = {}
+    client_id = existing_oauth.get("clientId")
+    if isinstance(client_id, str) and client_id.strip():
+        preserved["clientId"] = client_id
+    callback_port = existing_oauth.get("callbackPort")
+    if isinstance(callback_port, int) and not isinstance(callback_port, bool) and 1 <= callback_port <= 65535:
+        preserved["callbackPort"] = callback_port
+    return preserved
+
+
+def _snapshot_claude_mcp_oauth(
+    claude_json_path: str,
+    workspace: str,
+) -> dict[tuple[str, str], tuple[str, dict[str, Any]]]:
+    """Snapshot existing (scope, server_name) -> (normalized_url, safe_oauth) before MCP merge."""
+    if not os.path.isfile(claude_json_path):
+        return {}
+    try:
+        cfg = scion_harness.load_json(claude_json_path)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(cfg, dict):
+        return {}
+
+    snapshots: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+
+    def _collect(scope: str, servers: Any) -> None:
+        if not isinstance(servers, dict):
+            return
+        for name, entry in servers.items():
+            if not isinstance(entry, dict):
+                continue
+            url = entry.get("url")
+            if not isinstance(url, str) or not url.strip():
+                continue
+            safe_oauth = _sanitize_preserved_oauth(entry.get("oauth"))
+            if safe_oauth:
+                snapshots[(scope, str(name))] = (url.strip().rstrip("/"), safe_oauth)
+
+    _collect("global", cfg.get("mcpServers"))
+    projects = cfg.get("projects")
+    if isinstance(projects, dict) and workspace:
+        proj = projects.get(workspace)
+        if isinstance(proj, dict):
+            _collect("project", proj.get("mcpServers"))
+    return snapshots
+
+
+def _restore_claude_mcp_oauth(
+    claude_json_path: str,
+    workspace: str,
+    snapshots: dict[tuple[str, str], tuple[str, dict[str, Any]]],
+) -> None:
+    """Re-attach preserved safe OAuth config when server URL is unchanged."""
+    if not snapshots or not os.path.isfile(claude_json_path):
+        return
+    try:
+        cfg = scion_harness.load_json(claude_json_path)
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(cfg, dict):
+        return
+
+    changed = False
+
+    def _apply(scope: str, servers: Any) -> None:
+        nonlocal changed
+        if not isinstance(servers, dict):
+            return
+        for name, entry in servers.items():
+            if not isinstance(entry, dict):
+                continue
+            snap = snapshots.get((scope, str(name)))
+            if not snap:
+                continue
+            prev_url, safe_oauth = snap
+            cur_url = entry.get("url")
+            if not isinstance(cur_url, str) or cur_url.strip().rstrip("/") != prev_url:
+                continue
+            if entry.get("type") not in ("http", "sse"):
+                continue
+            existing_oauth = entry.get("oauth")
+            if isinstance(existing_oauth, dict) and existing_oauth:
+                continue
+            entry["oauth"] = dict(safe_oauth)
+            changed = True
+
+    _apply("global", cfg.get("mcpServers"))
+    projects = cfg.get("projects")
+    if isinstance(projects, dict) and workspace:
+        proj = projects.get(workspace)
+        if isinstance(proj, dict):
+            _apply("project", proj.get("mcpServers"))
+
+    if changed:
+        scion_harness.atomic_write_json(claude_json_path, cfg)
 
 
 def _resolve(ctx: scion_harness.ProvisionContext, name: str) -> str:
@@ -1690,10 +1797,16 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
     ctx.write_outputs(auth, env=env, extra=extra)
     ctx.info(f"method={auth.method} model={model} effort={effort or '<claude default>'}")
 
+    claude_json_path = scion_harness.expand_path(CLAUDE_JSON_FILE)
     mcp_mapping = dict(CLAUDE_MCP_MAPPING)
+    mcp_mapping["global_config_file"] = claude_json_path
+    mcp_mapping["project_config_file"] = claude_json_path
     mcp_mapping["project_config_path"] = f"projects.{ctx.workspace}.mcpServers"
+    oauth_snapshots = _snapshot_claude_mcp_oauth(claude_json_path, ctx.workspace)
     try:
         count = scion_harness.apply_mcp_servers_simple(ctx.bundle_dir, mcp_mapping, ctx.workspace)
+        if count > 0 and oauth_snapshots:
+            _restore_claude_mcp_oauth(claude_json_path, ctx.workspace, oauth_snapshots)
     except (OSError, ValueError) as exc:
         ctx.warn(f"mcp merge failed: {exc}")
         count = 0

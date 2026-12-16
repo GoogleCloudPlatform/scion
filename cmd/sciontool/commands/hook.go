@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks/dialects"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks/handlers"
@@ -286,8 +287,23 @@ const hookHubBudget = 3 * time.Second
 // grace period. A variable only so tests can shorten it.
 var shutdownSessionReportTimeout = 3 * time.Second
 
+// isHookSuppressed reports whether the current process is an auxiliary container
+// exec (such as `claude mcp login` or `claude mcp get`) whose harness hooks must
+// not mutate main-agent lifecycle state, accounting, or telemetry.
+func isHookSuppressed() bool {
+	v := strings.TrimSpace(os.Getenv(envpolicy.HookSuppressEnvVar))
+	if v == "1" || strings.EqualFold(v, "true") {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv(envpolicy.MCPAuthNonceEnvVar)) != ""
+}
+
 // processHookData parses and handles hook event data.
 func processHookData(data []byte) error {
+	if isHookSuppressed() {
+		return nil
+	}
+
 	var rawData map[string]interface{}
 	if err := json.Unmarshal(data, &rawData); err != nil {
 		return fmt.Errorf("parsing JSON: %w", err)

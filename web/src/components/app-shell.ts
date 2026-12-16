@@ -42,6 +42,7 @@ import {
   agentSecretsEnabled,
   commandRequestsEnabled,
   decisionsEnabled,
+  mcpClientAuthEnabled,
   messagePoliciesEnabled,
   triggersEnabled,
 } from '../utils/feature-flags.js';
@@ -560,6 +561,9 @@ export class ScionApp extends LitElement {
     }
     if (path.match(/^\/agents\/[^/]+\/edit$/)) {
       return 'Edit Agent';
+    }
+    if (path.match(/^\/agents\/[^/]+\/mcp-auth$/)) {
+      return mcpClientAuthEnabled() ? 'MCP Authorization' : 'Page Not Found';
     }
     if (path.startsWith('/agents/')) {
       return 'Agent';

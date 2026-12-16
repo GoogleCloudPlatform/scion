@@ -797,6 +797,34 @@ func Spec() []TableFixture {
 			},
 		}},
 
+		// ---- MCP Client Auth ----
+		{Table: "mcp_auth_attempts", Rows: []row{
+			{
+				"id":               "c4000000-0000-0000-0000-000000000001",
+				"project_id":       projectID,
+				"agent_id":         agentID,
+				"owner_user_id":    userID,
+				"server_name":      "auth-probe",
+				"mode":             "login",
+				"broker_id":        brokerID,
+				"container_id":     "ctr-fixture-0001",
+				"agent_generation": 1,
+				"config_sha256":    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+				"request_id":       "c4000000-0000-0000-0000-000000000002",
+				"process_nonce":    "c4000000-0000-0000-0000-000000000003",
+				"state":            "ready",
+				"version":          int64(2),
+				"broker_event_seq": int64(2),
+				"callback_port":    3333,
+				"created_at":       baseTime,
+				"updated_at":       baseTime.Add(time.Minute),
+				"expires_at":       baseTime.Add(5 * time.Minute),
+				"terminal_at":      baseTime.Add(time.Minute),
+				"verified_at":      baseTime.Add(time.Minute),
+				"error_code":       nil,
+			},
+		}},
+
 		// ---- Maintenance ----
 		{Table: "maintenance_operations", Rows: []row{
 			{
