@@ -20,11 +20,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 const (
@@ -37,8 +39,9 @@ const (
 	// authorization and experiment enablement.
 	DefaultReauthInterval = 15 * time.Second
 
-	// DefaultMaxConnectionAge caps a single SSE stream's lifetime (SEC-3).
-	DefaultMaxConnectionAge = 30 * time.Minute
+	// DefaultMaxConnectionAge is the fallback base lifetime for an SSE stream
+	// before per-stream +/-20% jitter when no MaxConnectionAge provider is set.
+	DefaultMaxConnectionAge = config.SSEDefaultMaxConnectionAge
 
 	// MaxStreamsPerPrincipal caps concurrent GET /html-discussion/changes SSE
 	// streams per authenticated principal per Hub replica.
@@ -52,11 +55,11 @@ const (
 // Coordinator coalesces per-artifact live SSE watchers and dispatches owner
 // notices after HTML discussion commits.
 type Coordinator struct {
-	deps             NoticeDeps
-	pollInterval     time.Duration
-	reauthInterval   time.Duration
-	maxConnectionAge time.Duration
-	nowFn            func() time.Time
+	deps               NoticeDeps
+	pollInterval       time.Duration
+	reauthInterval     time.Duration
+	maxConnectionAgeFn func() time.Duration
+	nowFn              func() time.Time
 
 	mu               sync.Mutex
 	watchers         map[string]map[chan struct{}]struct{}
@@ -66,14 +69,35 @@ type Coordinator struct {
 // NewCoordinator constructs a Coordinator with default intervals.
 func NewCoordinator(deps NoticeDeps) *Coordinator {
 	return &Coordinator{
-		deps:             deps,
-		pollInterval:     DefaultPollInterval,
-		reauthInterval:   DefaultReauthInterval,
-		maxConnectionAge: DefaultMaxConnectionAge,
-		nowFn:            time.Now,
-		watchers:         make(map[string]map[chan struct{}]struct{}),
-		principalStreams: make(map[string]int),
+		deps:               deps,
+		pollInterval:       DefaultPollInterval,
+		reauthInterval:     DefaultReauthInterval,
+		maxConnectionAgeFn: deps.MaxConnectionAge,
+		nowFn:              time.Now,
+		watchers:           make(map[string]map[chan struct{}]struct{}),
+		principalStreams:   make(map[string]int),
 	}
+}
+
+// SetMaxConnectionAge installs a per-stream maximum connection age provider.
+// Each new SSE stream calls fn once to obtain its (jittered) lifetime. Passing
+// nil restores the default jittered config.SSEDefaultMaxConnectionAge.
+func (c *Coordinator) SetMaxConnectionAge(fn func() time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.maxConnectionAgeFn = fn
+}
+
+func (c *Coordinator) nextMaxConnectionAge() time.Duration {
+	c.mu.Lock()
+	fn := c.maxConnectionAgeFn
+	c.mu.Unlock()
+	if fn != nil {
+		if d := fn(); d > 0 {
+			return d
+		}
+	}
+	return config.JitterLifetime(DefaultMaxConnectionAge, 1, mathrand.Float64())
 }
 
 // SetClock overrides the clock used for notice claiming and retry scheduling
@@ -253,8 +277,8 @@ func (c *Coordinator) ServeChanges(w http.ResponseWriter, r *http.Request, req a
 	c.mu.Lock()
 	pollDur := c.pollInterval
 	reauthDur := c.reauthInterval
-	maxAge := c.maxConnectionAge
 	c.mu.Unlock()
+	maxAge := c.nextMaxConnectionAge()
 
 	pollTicker := time.NewTicker(pollDur)
 	defer pollTicker.Stop()
@@ -308,6 +332,7 @@ func (c *Coordinator) ServeChanges(w http.ResponseWriter, r *http.Request, req a
 				return
 			}
 		case <-ageTimer.C:
+			_ = writeEvent("reconnect", map[string]string{"reason": "max_age"})
 			return
 		case <-reauthTicker.C:
 			allowed, err := req.Reauthorize(ctx)

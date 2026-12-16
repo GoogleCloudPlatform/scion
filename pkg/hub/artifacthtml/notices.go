@@ -61,6 +61,10 @@ type NoticeDeps struct {
 	ActorLabel         func(ctx context.Context, kind, ref string) string
 	DeliverUserNotice  func(ctx context.Context, p OwnerNoticePayload) error
 	DeliverAgentNotice func(ctx context.Context, p OwnerNoticePayload) error
+	// MaxConnectionAge returns the jittered maximum lifetime for one new SSE
+	// stream, drawn fresh per connection. When nil, Coordinator uses
+	// config.SSEDefaultMaxConnectionAge with +/-20% jitter.
+	MaxConnectionAge func() time.Duration
 }
 
 // FormatOwnerNoticeText builds the privileged owner notification text for an

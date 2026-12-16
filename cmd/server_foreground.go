@@ -3589,6 +3589,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		AllowedCloneHosts:             cfg.Hub.AllowedCloneHosts,
 		ImportFetchMaxConcurrent:      cfg.Hub.ImportFetchMaxConcurrent,
 		SlowRequestThreshold:          cfg.SlowRequestThreshold,
+		SSEMaxConnectionAge:           sseMaxConnectionAgeSetting(cfg),
 		StalledThreshold:              cfg.Hub.StalledThreshold,
 		AutoSuspendIdle:               cfg.Hub.AutoSuspendIdle,
 		IdleSuspendAfter:              cfg.Hub.IdleSuspendAfter,

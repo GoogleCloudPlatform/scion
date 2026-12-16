@@ -20,12 +20,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
@@ -182,6 +184,17 @@ func (s *Server) artifactsHandler() http.Handler {
 		},
 		DeliverAgentNotice: func(ctx context.Context, p artifacthtml.OwnerNoticePayload) error {
 			return deliverHTMLOwnerAgentNotice(ctx, s, p)
+		},
+		MaxConnectionAge: func() time.Duration {
+			base := s.config.SSEMaxConnectionAge
+			if base <= 0 {
+				base = config.SSEDefaultMaxConnectionAge
+			}
+			u := s.config.SSEMaxAgeJitter
+			if u == nil {
+				u = mathrand.Float64
+			}
+			return config.JitterLifetime(base, 1, u())
 		},
 	})
 	svc.SetHTMLChangesHandler(htmlCoord.ServeChanges)

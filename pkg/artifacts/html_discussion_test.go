@@ -24,7 +24,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -396,6 +399,56 @@ func TestHTMLDiscussionFourFlagCombinations(t *testing.T) {
 			if rec2.Code != tc.wantHTMLDiscussion {
 				t.Fatalf("/html-discussion status = %d, want %d (body: %s)", rec2.Code, tc.wantHTMLDiscussion, rec2.Body.String())
 			}
+
+			// 3. Direct review POST /versions/{seq}/finalize with grants across all four combinations.
+			f.svc.SetSameProjectTargetChecker(func(context.Context, string, string, string) (bool, error) {
+				return true, nil
+			})
+			f.host.allow(userU, "project-1", PermissionRead, PermissionCreate)
+			mdFiles := bundle{"plan.md": []byte("# Plan\n\nBody.\n")}
+			mdManifest := mdFiles.manifest("plan.md")
+			mdManifest.Scope = "project-1"
+			mdPub := f.publishBundle(userU, "/api/v1/artifacts", mdManifest, mdFiles)
+			mdRevFiles := bundle{"plan.md": []byte("# Plan\n\nBody.{>>note<<}\n")}
+			revReq := mdRevFiles.manifest("plan.md")
+			revReq.Kind = VersionKindReview
+			pend := f.createPending(userU, "/api/v1/artifacts/"+mdPub.Artifact.ID+"/versions", revReq)
+			for _, path := range pend.Upload.Required {
+				if putRec := f.put(userU, mdPub.Artifact.ID, pend.Version.Seq, path, mdRevFiles[path]); putRec.Code != http.StatusNoContent {
+					t.Fatalf("PUT %s: %d %s", path, putRec.Code, putRec.Body.String())
+				}
+			}
+
+			finBody := []byte(`{"base":1,"grants":[{"kind":"user","ref":"grant-target-u","permission":"read"}]}`)
+			finRec := f.do(&userU, http.MethodPost,
+				fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/finalize", mdPub.Artifact.ID, pend.Version.Seq),
+				finBody, map[string]string{"Content-Type": "application/json"})
+
+			grants, err := f.store.ListGrants(context.Background(), mdPub.Artifact.ID)
+			if err != nil {
+				t.Fatalf("ListGrants: %v", err)
+			}
+			hasTargetGrant := false
+			for _, g := range grants {
+				if g.SubjectRef == PrincipalRef(PrincipalKindUser, "grant-target-u") {
+					hasTargetGrant = true
+				}
+			}
+			if tc.mentionsOn {
+				if finRec.Code != http.StatusOK {
+					t.Fatalf("finalize with grants (mentionsOn=true) = %d, want 200 (body: %s)", finRec.Code, finRec.Body.String())
+				}
+				if !hasTargetGrant {
+					t.Fatalf("expected grant-target-u grant row when FeatureReviewMentions is on")
+				}
+			} else {
+				if finRec.Code != http.StatusNotFound || !strings.Contains(finRec.Body.String(), "experiment_disabled") {
+					t.Fatalf("finalize with grants (mentionsOn=false) = %d %s, want 404 experiment_disabled", finRec.Code, finRec.Body.String())
+				}
+				if hasTargetGrant {
+					t.Fatalf("grant-target-u grant row must NOT be created when FeatureReviewMentions is off (htmlOn=%v)", tc.htmlOn)
+				}
+			}
 		})
 	}
 }
@@ -454,6 +507,182 @@ func TestHTMLDiscussionPhase1GuardsAndAuth(t *testing.T) {
 		[]byte(`{}`), map[string]string{"Content-Type": "application/json"})
 	if tagRec.Code != http.StatusNotFound {
 		t.Fatalf("tag association status = %d, want 404", tagRec.Code)
+	}
+
+	// Pending-item author mismatch returns 404 (never 403) even for another authorized principal.
+	pendRec := f.do(&userU, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending",
+		[]byte(`{"operationId":"`+uuid.NewString()+`","viewedSeq":1,"anchor":{"kind":"element","file":"index.html","tag":"card"},"body":"private draft"}`),
+		map[string]string{"Content-Type": "application/json"})
+	if pendRec.Code != http.StatusOK && pendRec.Code != http.StatusCreated {
+		t.Fatalf("userU pending create = %d: %s", pendRec.Code, pendRec.Body.String())
+	}
+	var createdPending struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(pendRec.Body.Bytes(), &createdPending); err != nil || createdPending.ID == "" {
+		t.Fatalf("unmarshal pending (id=%q): %v", createdPending.ID, err)
+	}
+	mismatchPut := f.do(&agentA, http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/pending/"+createdPending.ID,
+		[]byte(`{"expectedRev":1,"body":"hijack"}`), map[string]string{"Content-Type": "application/json"})
+	if mismatchPut.Code != http.StatusNotFound {
+		t.Fatalf("pending author mismatch PUT = %d, want 404 (body: %s)", mismatchPut.Code, mismatchPut.Body.String())
+	}
+	mismatchDel := f.do(&agentA, http.MethodDelete, "/api/v1/artifacts/"+artID+"/html-discussion/pending/"+createdPending.ID+"?expectedRev=1", nil, nil)
+	if mismatchDel.Code != http.StatusNotFound {
+		t.Fatalf("pending author mismatch DELETE = %d, want 404 (body: %s)", mismatchDel.Code, mismatchDel.Body.String())
+	}
+
+	// Non-project-scoped artifact is rejected at HTML discussion dispatch.
+	unscopedID := publishTestHTMLArtifact(t, f, `<html><body><section data-review-id="card">Card</section></body></html>`, "")
+	if _, err := f.db.Exec(`UPDATE artifact SET scope_kind = 'user', scope_ref = '' WHERE id = ?`, unscopedID); err != nil {
+		t.Fatalf("update unscoped artifact: %v", err)
+	}
+	unscopedRec := f.do(&agentA, http.MethodGet, "/api/v1/artifacts/"+unscopedID+"/html-discussion", nil, nil)
+	if unscopedRec.Code != http.StatusNotFound {
+		t.Fatalf("non-project-scoped GET /html-discussion = %d, want 404 (body: %s)", unscopedRec.Code, unscopedRec.Body.String())
+	}
+}
+
+func TestHTMLIndexOverBudgetAndRepeatedReadCache(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, false)
+
+	// Wrap blobs so we can count how many times the oversized HTML blob is downloaded.
+	var downloads int
+	countingBlobs := &countingBlobStore{Storage: f.blobs, onDownload: func(path string) {
+		if strings.HasPrefix(path, "hubs/hub-1/artifacts/blobs/") {
+			downloads++
+		}
+	}}
+	b := backend{store: f.store, blobs: countingBlobs, hubID: "hub-1"}
+
+	putBlob := func(content []byte) File {
+		sum := sha256.Sum256(content)
+		hexSum := hex.EncodeToString(sum[:])
+		if _, err := f.blobs.Upload(ctx, BlobPath("hub-1", hexSum), bytes.NewReader(content), storage.UploadOptions{}); err != nil {
+			t.Fatalf("upload blob: %v", err)
+		}
+		return File{SHA256: hexSum, Size: int64(len(content))}
+	}
+
+	// Build an HTML file whose actual blob exceeds maxHTMLReviewParseFileBytes (4 MiB),
+	// with a valid data-review-id at the very beginning to prove partial results are discarded.
+	prefix := []byte(`<html><body><div data-review-id="hero">Hero</div>`)
+	pad := bytes.Repeat([]byte("a"), int(maxHTMLReviewParseFileBytes)+128)
+	suffix := []byte(`</body></html>`)
+	huge := append(append(prefix, pad...), suffix...)
+
+	hugeFile := putBlob(huge)
+	hugeFile.Path = "index.html"
+	hugeFile.MediaType = "text/html"
+	// Claim a small manifest size so the streaming tokenizer reader enforces the decoded cap too.
+	hugeFile.Size = 1024
+
+	idxFile := putBlob([]byte(`{"schemaVersion":1,"targets":[{"tag":"hero","file":"index.html","label":"Hero"}]}`))
+	idxFile.Path = HTMLReviewIndexFile
+	idxFile.MediaType = "application/json"
+
+	// First read: hits blob store, overflows 4 MiB limit, discards partial "hero" target, retains page-level (empty) index.
+	res1, err := f.svc.loadValidatedHTMLIndex(ctx, b, "ver-overbudget-1", []File{hugeFile, idxFile})
+	if err != nil {
+		t.Fatalf("first loadValidatedHTMLIndex: %v", err)
+	}
+	if len(res1.Targets) != 0 {
+		t.Fatalf("over-budget version must discard partial targets, got %+v", res1.Targets)
+	}
+	firstDownloads := downloads
+	if firstDownloads == 0 {
+		t.Fatalf("expected initial scan to download blobs")
+	}
+
+	// Repeated read of the same immutable version ID must be served from cache without re-scanning.
+	res2, err := f.svc.loadValidatedHTMLIndex(ctx, b, "ver-overbudget-1", []File{hugeFile, idxFile})
+	if err != nil {
+		t.Fatalf("second loadValidatedHTMLIndex: %v", err)
+	}
+	if len(res2.Targets) != 0 {
+		t.Fatalf("cached over-budget version must remain empty, got %+v", res2.Targets)
+	}
+	if downloads != firstDownloads {
+		t.Fatalf("repeated read re-downloaded blobs (%d -> %d); negative/overflow result must be cached", firstDownloads, downloads)
+	}
+}
+
+type countingBlobStore struct {
+	storage.Storage
+	onDownload func(path string)
+}
+
+func (c *countingBlobStore) Download(ctx context.Context, path string) (io.ReadCloser, *storage.Object, error) {
+	if c.onDownload != nil {
+		c.onDownload(path)
+	}
+	return c.Storage.Download(ctx, path)
+}
+
+func TestHTMLDiscussionSeparateRateLimitBuckets(t *testing.T) {
+	f := newFixture(t, false)
+	h := &htmlFeatureHost{
+		fakeHost: f.host,
+		features: map[string]bool{FeatureHTMLReviews: true},
+	}
+	f.svc.host = h
+	artID := publishTestHTMLArtifact(t, f, `<html><body><section data-review-id="card">Card</section></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"card","file":"index.html","label":"Card"}]}`)
+	f.addGrant(artID, userU, GrantReview)
+
+	// Exhaust LimitHTMLDiscussionPending (burst 20) and verify 429 with Retry-After.
+	var lastPendingID string
+	gotPending429 := false
+	for i := 0; i < 25; i++ {
+		rec := f.do(&userU, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending",
+			[]byte(`{"operationId":"`+uuid.NewString()+`","viewedSeq":1,"anchor":{"kind":"element","file":"index.html","tag":"card"},"body":"note"}`),
+			map[string]string{"Content-Type": "application/json"})
+		if rec.Code == http.StatusTooManyRequests {
+			gotPending429 = true
+			if rec.Header().Get("Retry-After") == "" {
+				t.Fatalf("429 on pending missing Retry-After header")
+			}
+			break
+		}
+		if rec.Code == http.StatusOK || rec.Code == http.StatusCreated {
+			var resp struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			if resp.ID != "" {
+				lastPendingID = resp.ID
+			}
+		}
+	}
+	if !gotPending429 {
+		t.Fatalf("expected LimitHTMLDiscussionPending to throttle with 429")
+	}
+
+	// Exhausting pending must NOT exhaust the separate LimitHTMLDiscussionSubmit bucket.
+	if lastPendingID == "" {
+		t.Fatalf("expected at least one pending item created before throttling")
+	}
+	subRec := f.do(&userU, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/submit",
+		[]byte(`{"operationId":"`+uuid.NewString()+`","viewedSeq":1,"expectedCurrentSeq":1,"items":[{"id":"`+lastPendingID+`","expectedRev":1}]}`),
+		map[string]string{"Content-Type": "application/json"})
+	if subRec.Code == http.StatusTooManyRequests {
+		t.Fatalf("separate submit bucket was throttled by pending bucket exhaustion")
+	}
+
+	// Exhaust LimitHTMLDiscussionSubmit (burst 10) and verify 429.
+	gotSubmit429 := false
+	for i := 0; i < 15; i++ {
+		rec := f.do(&userU, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/submit",
+			[]byte(`{"operationId":"`+uuid.NewString()+`","viewedSeq":1,"expectedCurrentSeq":1,"items":[{"id":"`+uuid.NewString()+`","expectedRev":1}]}`),
+			map[string]string{"Content-Type": "application/json"})
+		if rec.Code == http.StatusTooManyRequests {
+			gotSubmit429 = true
+			break
+		}
+	}
+	if !gotSubmit429 {
+		t.Fatalf("expected LimitHTMLDiscussionSubmit to throttle with 429")
 	}
 }
 

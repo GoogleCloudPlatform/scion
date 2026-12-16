@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 func TestFormatOwnerNoticeTextNeverClaimsNewVersion(t *testing.T) {
@@ -524,6 +525,191 @@ func TestStartNoticeWorkerRedeliversAfterTransientFailureAndExpiredLease(t *test
 		}
 		if st.stateOf("n-lease") != artifacts.HTMLNoticeStateDelivered || st.attemptsOf("n-lease") != 2 {
 			t.Fatalf("state=%q attempts=%d, want delivered/2", st.stateOf("n-lease"), st.attemptsOf("n-lease"))
+		}
+	})
+}
+
+func TestServeChangesMaxConnectionAgeJitterAndPerPrincipalCap(t *testing.T) {
+	t.Run("closes at configured short max age and allows clean reconnect", func(t *testing.T) {
+		coord := NewCoordinator(NoticeDeps{
+			MaxConnectionAge: func() time.Duration { return 60 * time.Millisecond },
+		})
+		coord.SetIntervals(500*time.Millisecond, 500*time.Millisecond)
+
+		runOnce := func(afterRev int64) (string, time.Duration) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/art-age/html-discussion/changes", nil).WithContext(ctx)
+			rec := httptest.NewRecorder()
+			start := time.Now()
+			coord.ServeChanges(rec, req, artifacts.HTMLChangesStreamRequest{
+				Artifact:      &artifacts.Artifact{ID: "art-age"},
+				PrincipalKey:  "user:age-test",
+				AfterRevision: afterRev,
+				InitialRev:    afterRev,
+				InitialSeq:    1,
+				Reauthorize:   func(context.Context) (bool, error) { return true, nil },
+				ReadRevision:  func(context.Context) (int64, int, error) { return afterRev, 1, nil },
+			})
+			elapsed := time.Since(start)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+				t.Fatalf("Cache-Control = %q, want private, no-store", got)
+			}
+			return rec.Body.String(), elapsed
+		}
+
+		body1, elapsed1 := runOnce(2)
+		if elapsed1 < 40*time.Millisecond || elapsed1 > 1*time.Second {
+			t.Fatalf("stream 1 elapsed = %v, expected around 60ms", elapsed1)
+		}
+		if !strings.Contains(body1, "event: reconnect") {
+			t.Fatalf("stream 1 missing reconnect event: %s", body1)
+		}
+
+		// Reconnecting after max-age close succeeds cleanly and sees init.
+		body2, _ := runOnce(2)
+		if !strings.Contains(body2, "event: init") || !strings.Contains(body2, "event: reconnect") {
+			t.Fatalf("reconnected stream missing expected events: %s", body2)
+		}
+	})
+
+	t.Run("draws jittered max age fresh per stream", func(t *testing.T) {
+		jitterSamples := []float64{0.0, 1.0}
+		var idx atomic.Int32
+		var observed []time.Duration
+		var obsMu sync.Mutex
+
+		coord := NewCoordinator(NoticeDeps{
+			MaxConnectionAge: func() time.Duration {
+				i := int(idx.Add(1) - 1)
+				u := jitterSamples[i%len(jitterSamples)]
+				d := config.JitterLifetime(100*time.Millisecond, 1, u)
+				obsMu.Lock()
+				observed = append(observed, d)
+				obsMu.Unlock()
+				return d
+			},
+		})
+		coord.SetIntervals(500*time.Millisecond, 500*time.Millisecond)
+
+		openShort := func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/art-jit/html-discussion/changes", nil).WithContext(ctx)
+			rec := httptest.NewRecorder()
+			coord.ServeChanges(rec, req, artifacts.HTMLChangesStreamRequest{
+				Artifact:     &artifacts.Artifact{ID: "art-jit"},
+				PrincipalKey: "user:jit-test",
+				InitialRev:   1,
+				InitialSeq:   1,
+				Reauthorize:  func(context.Context) (bool, error) { return true, nil },
+				ReadRevision: func(context.Context) (int64, int, error) { return 1, 1, nil },
+			})
+		}
+		openShort()
+		openShort()
+
+		obsMu.Lock()
+		defer obsMu.Unlock()
+		if len(observed) != 2 {
+			t.Fatalf("expected 2 drawn ages, got %d", len(observed))
+		}
+		if observed[0] == observed[1] {
+			t.Fatalf("expected distinct jittered ages, both were %v", observed[0])
+		}
+		if observed[0] != 80*time.Millisecond || observed[1] != 120*time.Millisecond {
+			t.Fatalf("observed ages = %v, want [80ms 120ms]", observed)
+		}
+	})
+
+	t.Run("enforces 6 concurrent streams per principal and releases on disconnect", func(t *testing.T) {
+		coord := NewCoordinator(NoticeDeps{
+			MaxConnectionAge: func() time.Duration { return 30 * time.Second },
+		})
+		coord.SetIntervals(500*time.Millisecond, 500*time.Millisecond)
+
+		cancels := make([]context.CancelFunc, 0, MaxStreamsPerPrincipal)
+		dones := make([]chan struct{}, 0, MaxStreamsPerPrincipal)
+		started := make(chan struct{}, MaxStreamsPerPrincipal)
+
+		for i := 0; i < MaxStreamsPerPrincipal; i++ {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancels = append(cancels, cancel)
+			done := make(chan struct{})
+			dones = append(dones, done)
+			go func() {
+				defer close(done)
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/art-cap/html-discussion/changes", nil).WithContext(ctx)
+				rec := httptest.NewRecorder()
+				started <- struct{}{}
+				coord.ServeChanges(rec, req, artifacts.HTMLChangesStreamRequest{
+					Artifact:     &artifacts.Artifact{ID: "art-cap"},
+					PrincipalKey: "user:cap-test",
+					InitialRev:   1,
+					InitialSeq:   1,
+					Reauthorize:  func(context.Context) (bool, error) { return true, nil },
+					ReadRevision: func(context.Context) (int64, int, error) { return 1, 1, nil },
+				})
+			}()
+		}
+		defer func() {
+			for _, c := range cancels {
+				c()
+			}
+			for _, d := range dones {
+				<-d
+			}
+		}()
+
+		for i := 0; i < MaxStreamsPerPrincipal; i++ {
+			<-started
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			coord.mu.Lock()
+			n := coord.principalStreams["user:cap-test"]
+			coord.mu.Unlock()
+			if n == MaxStreamsPerPrincipal {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		// 7th concurrent stream for the same principal must be rejected with 429.
+		rec7 := httptest.NewRecorder()
+		req7 := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/art-cap/html-discussion/changes", nil)
+		coord.ServeChanges(rec7, req7, artifacts.HTMLChangesStreamRequest{
+			Artifact:     &artifacts.Artifact{ID: "art-cap"},
+			PrincipalKey: "user:cap-test",
+		})
+		if rec7.Code != http.StatusTooManyRequests {
+			t.Fatalf("7th concurrent stream status = %d, want 429 (body: %s)", rec7.Code, rec7.Body.String())
+		}
+		if got := rec7.Header().Get("Cache-Control"); got != "private, no-store" {
+			t.Fatalf("429 Cache-Control = %q, want private, no-store", got)
+		}
+
+		// Disconnect one stream and verify the slot is released so a new stream connects.
+		cancels[0]()
+		<-dones[0]
+
+		ctx8, cancel8 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel8()
+		rec8 := httptest.NewRecorder()
+		req8 := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/art-cap/html-discussion/changes", nil).WithContext(ctx8)
+		coord.ServeChanges(rec8, req8, artifacts.HTMLChangesStreamRequest{
+			Artifact:     &artifacts.Artifact{ID: "art-cap"},
+			PrincipalKey: "user:cap-test",
+			InitialRev:   1,
+			InitialSeq:   1,
+			Reauthorize:  func(context.Context) (bool, error) { return true, nil },
+			ReadRevision: func(context.Context) (int64, int, error) { return 1, 1, nil },
+		})
+		if rec8.Code != http.StatusOK {
+			t.Fatalf("stream after release status = %d, want 200 (body: %s)", rec8.Code, rec8.Body.String())
 		}
 	})
 }

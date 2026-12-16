@@ -218,7 +218,7 @@ type validatedFinalizeGrant struct {
 
 // validateFinalizeGrants enforces all grant-at-submit invariants before
 // ClaimFinalize:
-//   - gated by hub.artifacts_review_mentions or hub.artifacts_html_reviews;
+//   - gated strictly by hub.artifacts_review_mentions;
 //   - only allowed on review versions;
 //   - caller must hold adminAuthorityWith (canManage / canShare);
 //   - artifact must be project-scoped (no unhomed grant-at-submit);

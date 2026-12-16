@@ -249,4 +249,117 @@ describe('HTMLReviewBridge', () => {
     bridge.destroy();
     port.close();
   });
+
+  it('rejects stale mounts after re-attach, oversized nested values, and unexpected transferred ports', async () => {
+    const ports: MessagePort[] = [];
+    const bootstraps: Record<string, unknown>[] = [];
+
+    const fakeIframe = {
+      contentWindow: {
+        postMessage(
+          msg: Record<string, unknown>,
+          _targetOrigin: string,
+          transfer?: Transferable[]
+        ) {
+          bootstraps.push(msg);
+          if (transfer?.[0]) {
+            ports.push(transfer[0] as MessagePort);
+          }
+        },
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const selections: HTMLSelectionEvent[] = [];
+    const bridge = new HTMLReviewBridge({
+      onSelection: (sel) => selections.push(sel),
+    });
+
+    // Attach generation 1, then re-attach generation 2.
+    expect(bridge.attach(fakeIframe, 'light')).toBe(true);
+    expect(bridge.attach(fakeIframe, 'light')).toBe(true);
+    expect(ports).toHaveLength(2);
+    const stalePort = ports[0];
+    const activePort = ports[1];
+    stalePort.start();
+    activePort.start();
+
+    // Message on stale mount port (gen 1) must be dropped.
+    stalePort.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstraps[0].mountId,
+      generation: bootstraps[0].generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'stale-card',
+      excerpt: 'from stale mount',
+      rects: [],
+    });
+
+    // Stale generation sent on active port must also be dropped.
+    activePort.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstraps[1].mountId,
+      generation: bootstraps[0].generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'stale-gen',
+      excerpt: 'wrong generation',
+      rects: [],
+    });
+
+    // Deeply nested value (> depth 4) must be rejected.
+    activePort.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstraps[1].mountId,
+      generation: bootstraps[1].generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'deep-nest',
+      excerpt: 'ok',
+      rects: [[[[[{ x: 1 }]]]]],
+    });
+
+    // Unexpected transferred MessagePort on MessagePort must be rejected.
+    const extraChannel = new MessageChannel();
+    activePort.postMessage(
+      {
+        protocol: HTML_REVIEW_PROTOCOL,
+        mountId: bootstraps[1].mountId,
+        generation: bootstraps[1].generation,
+        type: 'selection',
+        selectionKind: 'element',
+        file: 'index.html',
+        tag: 'transferred-port',
+        excerpt: 'ok',
+        rects: [],
+      },
+      [extraChannel.port2]
+    );
+
+    // Valid message on active port (gen 2) succeeds, proving all prior ones were dropped.
+    activePort.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstraps[1].mountId,
+      generation: bootstraps[1].generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'active-card',
+      excerpt: 'valid',
+      rects: [],
+    });
+
+    await vi.waitFor(() => {
+      expect(selections).toHaveLength(1);
+    });
+    expect(selections[0].tag).toBe('active-card');
+
+    extraChannel.port1.close();
+    bridge.destroy();
+    stalePort.close();
+    activePort.close();
+  });
 });

@@ -252,19 +252,19 @@ func validateHTMLIndex(ctx context.Context, b backend, rawBytes []byte, htmlFile
 			// partial results and fall back to page-level review (cached by versionID).
 			return emptyHTMLIndex(), nil
 		}
-		data, err := readBoundedBlob(ctx, b, f.SHA256, maxHTMLReviewParseFileBytes)
+		remaining := maxHTMLReviewParseTotalBytes - totalRead
+		counts, n, overflow, err := scanHTMLReviewIDsFromBlob(ctx, b, f.SHA256, maxHTMLReviewParseFileBytes, remaining)
 		if err != nil {
 			return nil, err
 		}
-		if int64(len(data)) > maxHTMLReviewParseFileBytes || totalRead+int64(len(data)) > maxHTMLReviewParseTotalBytes {
+		if overflow {
 			return emptyHTMLIndex(), nil
 		}
-		totalRead += int64(len(data))
-		counts := scanHTMLReviewIDs(data)
+		totalRead += n
 		if len(counts) > 0 {
 			tagFileCounts[path] = counts
-			for tag, n := range counts {
-				tagTotalCounts[tag] += n
+			for tag, c := range counts {
+				tagTotalCounts[tag] += c
 			}
 		}
 	}
@@ -309,11 +309,41 @@ func validHTMLTargetLabel(label string) bool {
 	return utf8.RuneCountInString(label) <= MaxHTMLReviewLabelRunes
 }
 
-// scanHTMLReviewIDs tokenizes an HTML document and counts every data-review-id
-// attribute value on start and self-closing tags.
-func scanHTMLReviewIDs(doc []byte) map[string]int {
+type htmlScanCountingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *htmlScanCountingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func scanHTMLReviewIDsFromBlob(ctx context.Context, b backend, sha256Hex string, maxFileBytes, remainingTotal int64) (map[string]int, int64, bool, error) {
+	limit := maxFileBytes
+	if remainingTotal < limit {
+		limit = remainingTotal
+	}
+	rc, _, err := b.blobs.Download(ctx, BlobPath(b.hubID, sha256Hex))
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer func() { _ = rc.Close() }()
+
+	cr := &htmlScanCountingReader{r: io.LimitReader(rc, limit+1)}
+	counts := scanHTMLReviewIDsReader(cr)
+	if cr.n > limit {
+		return nil, cr.n, true, nil
+	}
+	return counts, cr.n, false, nil
+}
+
+// scanHTMLReviewIDsReader streams an HTML document through html.NewTokenizer
+// and counts every data-review-id attribute value on start and self-closing tags.
+func scanHTMLReviewIDsReader(r io.Reader) map[string]int {
 	counts := make(map[string]int)
-	z := xhtml.NewTokenizer(bytes.NewReader(doc))
+	z := xhtml.NewTokenizer(r)
 	for {
 		tt := z.Next()
 		switch tt {
