@@ -154,6 +154,18 @@ type Report struct {
 	Findings []Finding
 }
 
+// RepairableMarkerDir returns the external directory name verified during
+// the scan for this exact marker and project. The shortened ID in the
+// directory name alone cannot establish which project owns the settings.
+func (r *Report) RepairableMarkerDir(markerPath, projectID string) (string, bool) {
+	for _, f := range r.Repairable() {
+		if f.Kind == KindRetiredMarker && f.Path == markerPath && f.projectID == projectID && f.markerDirName != "" {
+			return f.markerDirName, true
+		}
+	}
+	return "", false
+}
+
 // HasRepairable reports whether any finding is Repairable.
 func (r *Report) HasRepairable() bool {
 	if r == nil {

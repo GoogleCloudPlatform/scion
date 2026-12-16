@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -710,6 +711,22 @@ func (c *ScionConfig) ParseMaxDuration() (time.Duration, error) {
 	return ParseDuration(c.MaxDuration)
 }
 
+// MaxDockerCheckDuration bounds every restricted Docker check, including when
+// no Hub limit ceiling applies. Operator ceilings can only shorten it.
+const MaxDockerCheckDuration = time.Hour
+
+// IsDockerCheckConfig admits only an image and a duration from one second to
+// MaxDockerCheckDuration. Both sides of the dispatch reject new inline fields
+// until explicitly reviewed. The caller also verifies the image ID against its
+// own trust boundary.
+func (c *ScionConfig) IsDockerCheckConfig() bool {
+	if c == nil {
+		return false
+	}
+	d, err := c.ParseMaxDuration()
+	return err == nil && d >= time.Second && d <= MaxDockerCheckDuration && c.Image != "" && reflect.DeepEqual(*c, ScionConfig{Image: c.Image, MaxDuration: c.MaxDuration})
+}
+
 func (c *ScionConfig) IsDetached() bool {
 	if c.Detached == nil {
 		return true
@@ -830,6 +847,8 @@ type AgentInfo struct {
 	// decide whether to echo its build. False on the already-running
 	// return and on every listing.
 	ConfigResolved bool `json:"-"`
+	// DockerCheck is true only on the result of a verified restricted launch.
+	DockerCheck bool `json:"-"`
 
 	// Project association
 	Project string `json:"project"` // Project name (standard field)
@@ -1818,7 +1837,17 @@ type PriorStatus struct {
 	At       time.Time `json:"at,omitempty"`
 }
 
+// DockerCheckStart carries identity from the authenticated dispatch and the
+// operator's pin. None of these fields come from the agent environment.
+type DockerCheckStart struct {
+	AgentID           string
+	BrokerID          string
+	HarnessConfigHash string
+}
+
 type StartOptions struct {
+	// DockerCheck is a Runtime Broker decision. Never recover it from agent files.
+	DockerCheck              *DockerCheckStart `json:"-"`
 	Name                     string
 	Task                     string
 	TaskIsFallback           bool // Task was populated from stored config fallback (AppliedConfig.Task), not an explicit user prompt

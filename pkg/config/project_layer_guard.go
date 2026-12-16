@@ -111,6 +111,11 @@ func projectTierAllowed(root string) bool {
 // read from project-tier settings files.
 func isDeniedProjectNestedKey(key string) bool {
 	parts := strings.Split(key, ".")
+	// Reserve the designation as well as its pins. A project may neither
+	// opt in an ordinary name nor clear a dedicated operator profile.
+	if len(parts) >= 3 && strings.EqualFold(parts[0], "profiles") && strings.EqualFold(parts[2], "docker_check") {
+		return true
+	}
 	return len(parts) == 3 &&
 		strings.EqualFold(parts[0], "runtimes") &&
 		strings.EqualFold(parts[2], "allowed_namespaces")

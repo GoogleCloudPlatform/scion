@@ -730,6 +730,10 @@ func (s *Server) authorizePortAccess(w http.ResponseWriter, r *http.Request, age
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Agents can only access their own port registrations", nil)
 			return nil, false
 		}
+		if agent.IsDockerCheck() && action == ActionPortAccess {
+			Forbidden(w)
+			return nil, false
+		}
 		if isShellAgent(agent) && action == ActionPortAccess {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "execution container: port exposure and port access are not allowed", nil)
 			return nil, false
@@ -751,7 +755,7 @@ func (s *Server) authorizePortAccess(w http.ResponseWriter, r *http.Request, age
 // user take action on agent's ports. The page view route
 // (portViewIdentity) makes the same decision.
 func (s *Server) userPortAccessAllowed(ctx context.Context, user UserIdentity, agent *store.Agent, action Action) bool {
-	if isShellAgent(agent) && action == ActionPortAccess {
+	if (agent.IsDockerCheck() || isShellAgent(agent)) && action == ActionPortAccess {
 		return false
 	}
 	return s.authzService.CheckAccess(ctx, user, agentResource(agent), action).Allowed

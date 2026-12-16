@@ -300,7 +300,8 @@ func (e *errAutoWakeRefused) Error() string {
 func (e *errAutoWakeRefused) Unwrap() error { return e.awaitErr }
 
 // errAgentNotMessageable is returned by dispatchMarkedAgentMessage when the
-// target agent is a shell execution container (ptone/scion#8812 §3.4 S5).
+// target agent is a shell execution container (ptone/scion#8812 §3.4 S5) or a
+// Docker check.
 // No broker dispatch runs, and dispatchWithBrokerRetry never retries it.
 type errAgentNotMessageable struct {
 	agent *store.Agent
@@ -308,7 +309,7 @@ type errAgentNotMessageable struct {
 
 func (e *errAgentNotMessageable) Error() string {
 	if e != nil && e.agent != nil {
-		return shellAgentNotMessageableError(e.agent).Message
+		return notMessageableError(e.agent).Message
 	}
 	return "agent is an execution container and cannot receive messages"
 }
@@ -392,11 +393,11 @@ func dispatchMarkedAgentMessage(
 	urgent bool,
 	structuredMsg *messages.StructuredMessage,
 ) error {
-	// Shell execution containers cannot receive messages from any path
-	// (ptone/scion#8812 §3.4 S5). Enforced here at the single dispatch choke
+	// Shell execution containers (ptone/scion#8812 §3.4 S5) and Docker checks
+	// cannot receive messages from any path. Enforced here at the single dispatch choke
 	// point so notifications, inbound bridges, redrive, reconcile, and future
 	// callers all fail closed before DispatchAgentMessage is reached.
-	if isShellAgent(agent) {
+	if agentNotMessageable(agent) {
 		return &errAgentNotMessageable{agent: agent}
 	}
 	if err := markAgentForDispatch(ctx, marker, agent); err != nil {

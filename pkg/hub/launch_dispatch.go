@@ -150,7 +150,7 @@ func (d *HTTPAgentDispatcher) asyncLaunchEligible(ctx context.Context, agent *st
 		return AsyncLaunchSettings{}, false
 	}
 	settings := d.asyncLaunchSettings()
-	if !settings.Enabled || !agent.LaunchAsyncOptIn || req.ProvisionOnly || req.Reprovision {
+	if !settings.Enabled || !agent.LaunchAsyncOptIn || req.ProvisionOnly || req.Reprovision || (req.Config != nil && req.Config.DockerCheck) {
 		return settings, false
 	}
 	if settings.Timeout <= 0 {
@@ -285,6 +285,9 @@ func (d *HTTPAgentDispatcher) dispatchLaunching(
 	settings, eligible := d.asyncLaunchEligible(ctx, agent, req)
 	if !eligible {
 		resp, envReqs, err := send(ctx, req)
+		if err == nil && req.Config != nil && req.Config.DockerCheck && !matchesDockerCheck(agent, req, resp) {
+			return nil, nil, nil, errDockerCheckUnconfirmed
+		}
 		return resp, envReqs, nil, err
 	}
 	if deferrable {

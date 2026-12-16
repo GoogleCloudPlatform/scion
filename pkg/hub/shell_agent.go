@@ -263,6 +263,26 @@ func shellAgentNotMessageableError(agent *store.Agent) *AgentDMError {
 	}
 }
 
+// agentNotMessageable reports whether agent refuses every message: a shell
+// execution container or a Docker check. Message paths check it before they
+// store, hold or dispatch anything.
+func agentNotMessageable(agent *store.Agent) bool {
+	return isShellAgent(agent) || agent.IsDockerCheck()
+}
+
+// notMessageableError returns the typed DM refusal for an agent that
+// agentNotMessageable reports.
+func notMessageableError(agent *store.Agent) *AgentDMError {
+	if agent.IsDockerCheck() {
+		return &AgentDMError{
+			Code:       ErrCodeAgentNotMessageable,
+			Message:    fmt.Sprintf("agent %q is a Docker check and cannot receive messages", agentTargetLabel(agent)),
+			HTTPStatus: http.StatusUnprocessableEntity,
+		}
+	}
+	return shellAgentNotMessageableError(agent)
+}
+
 const shellHarnessSwitchRefusalMessage = "cannot switch harness to or from execution container (shell)"
 
 // shellPatchHarnessSwitchError returns a refusal message if a PATCH config

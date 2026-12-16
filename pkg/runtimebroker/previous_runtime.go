@@ -78,7 +78,7 @@ func (s *Server) previousRuntimeMatch(ctx context.Context, own *agentOwnRuntime,
 			return m, nil
 		}
 	default:
-		return agentMatch{}, &previousRuntimeAmbiguousError{id: id, containers: len(containers)}
+		return agentMatch{checkConflict: candidatesIncludeDockerCheck(containers)}, &previousRuntimeAmbiguousError{id: id, containers: len(containers)}
 	}
 	return prior, priorErr
 }

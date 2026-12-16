@@ -168,6 +168,9 @@ func (s *Server) resolvePTYPath(ctx context.Context, identity Identity, agent *s
 
 // resolvePTYPathFor is resolvePTYPath's path decision for any identity.
 func (s *Server) resolvePTYPathFor(ctx context.Context, identity Identity, agent *store.Agent) ptyPathDecision {
+	if agent.IsDockerCheck() {
+		return ptyRefusal(http.StatusConflict, ErrCodeConflict, "Docker checks do not support attach", "")
+	}
 	if isManagedAgentRuntime(agent.Runtime) {
 		return s.managedPTYPath(ctx, identity, agent)
 	}

@@ -135,6 +135,9 @@ const CloudRunNativeIdentity = "hub.cloudrun_native_identity"
 // start while it is off. Persistent agents are unchanged either way.
 const CloudRunEphemeralAgents = "hub.cloudrun_ephemeral_agents"
 
+// DockerCheck gates single-use, noninteractive Docker checks on a co-located Runtime Broker.
+const DockerCheck = "broker.docker_check"
+
 // BrokerLayoutRepair gates automatic launch-time repair of Runtime Broker
 // on-disk layout state (ptone/scion#11151, ptone/scion#11152): tightening
 // proven user-private group-writable private-state directories (g-w) and
@@ -2039,6 +2042,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#10857",
 		Owner:       "workspace",
 		ReviewBy:    "2027-03-04",
+	},
+	{
+		Name:        DockerCheck,
+		Title:       "Restricted Docker checks",
+		Description: "Lets the embedded Runtime Broker of a workstation-mode Hub start a pinned, offline check without a shell, host mounts or an agent credential. Requires an explicit Docker check profile and a fresh create request.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "GoogleCloudPlatform/scion#7221",
+		Owner:       "runtime-broker",
+		ReviewBy:    "2027-06-01",
 	},
 	{
 		Name:        BrokerLayoutRepair,

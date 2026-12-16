@@ -52,17 +52,22 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Missing required scope: agent:status:update", nil)
 			return
 		}
-	default:
-		agent, err := s.store.GetAgent(ctx, id)
-		if err != nil {
-			writeErrorFromErr(w, err, "")
-			return
-		}
-		// SECURITY-GATE: CheckAccess — non-agent callers need update access
-		// to this specific agent.
-		if !s.authorize(w, r, agentResource(agent), ActionUpdate) {
-			return
-		}
+	}
+	agent, err := s.store.GetAgent(ctx, id)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	// SECURITY-GATE: CheckAccess — non-agent callers need update access
+	// to this specific agent.
+	if _, isAgent := identity.(AgentIdentity); !isAgent && !s.authorize(w, r, agentResource(agent), ActionUpdate) {
+		return
+	}
+	// Checks have no agent status channel, including heartbeat and the
+	// separately recorded SSH host key. Only the broker observes the run.
+	if agent.IsDockerCheck() {
+		Conflict(w, "Docker checks do not accept agent status reports")
+		return
 	}
 
 	// The body is a store.AgentStatusUpdate plus sshHostKey, which is

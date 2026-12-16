@@ -126,6 +126,9 @@ var errMintLookup = errors.New("agent token: ceiling lookup failed")
 // It has no side effects. The token is signed separately, once its run is
 // known (SignAgentToken).
 func (s *Server) AuthorizeAgentToken(ctx context.Context, agent *store.Agent) (AgentTokenGrant, error) {
+	if agent.IsDockerCheck() {
+		return AgentTokenGrant{}, errDockerCheckCredentials
+	}
 	if agent == nil {
 		return AgentTokenGrant{}, fmt.Errorf("%w: no agent", authz.ErrProvenanceChain)
 	}
@@ -263,10 +266,15 @@ func (s *Server) SignAgentToken(grant AgentTokenGrant, runID string) (string, *s
 	return tokenService.SignAgentToken(grant, runID)
 }
 
+var errDockerCheckCredentials = errors.New("cannot issue credentials to Docker checks")
+
 // authorizeAgentTokenAt calls gen.AuthorizeAgentToken for the named site.
 // On error it writes the agent_token_issue_denied audit record synchronously
 // and returns an *agentTokenIssueError.
 func authorizeAgentTokenAt(ctx context.Context, gen AgentTokenGenerator, st store.Store, agent *store.Agent, site mintSite) (*AgentTokenGrant, error) {
+	if agent.IsDockerCheck() {
+		return nil, errDockerCheckCredentials
+	}
 	grant, err := gen.AuthorizeAgentToken(ctx, agent)
 	if err == nil {
 		return &grant, nil

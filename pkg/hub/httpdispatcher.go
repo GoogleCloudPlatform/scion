@@ -45,6 +45,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
+	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	gcputil "github.com/GoogleCloudPlatform/scion/pkg/util/gcp"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
@@ -1100,6 +1101,22 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	}
 	req.Persistence = dispatchPersistence(agent)
 	req.HomeFiles = createHomeFilesFromContext(ctx)
+	// An offline check needs a run ID, never an agent token, secret lookup,
+	// provision credentials, inherited environment or checkout instructions.
+	// Use the authenticated broker transport and the ordinary run journal.
+	if ac := agent.AppliedConfig; ac != nil && ac.DockerCheck {
+		if !validDockerCheckLaunch(ac) || len(req.SharedDirs)+len(req.HomeFiles) > 0 {
+			return nil, errors.New("restricted Docker checks require readonly access without workspace, metadata or additional files")
+		}
+		req.Config = &RemoteAgentConfig{
+			DockerCheck: true, AgentRole: ac.AgentRole, Profile: ac.Profile, Image: ac.Image,
+			HarnessConfig: ac.HarnessConfig, HarnessConfigID: ac.HarnessConfigID, HarnessConfigHash: ac.HarnessConfigHash,
+			GCPIdentity:      &RemoteGCPIdentityConfig{MetadataMode: store.GCPMetadataModeBlock},
+			HubAgentDefaults: withDispatchLimitCeilings(remoteHubAgentDefaults(d.hubAgentDefaults(), nil, d.dispatchExperiments(), nil), d.agentLimitCeilings()),
+		}
+		req.InlineConfig = &api.ScionConfig{Image: ac.Image, MaxDuration: ac.InlineConfig.MaxDuration}
+		return req, nil
+	}
 	req.GitHubTokenInstallationOnly = usesInstallationGitHubToken(agent)
 
 	// Propagate attach mode from applied config
@@ -1844,7 +1861,11 @@ func (d *HTTPAgentDispatcher) applyBrokerResponse(ctx context.Context, agent *st
 			agent.Activity = resp.Agent.Activity
 		}
 		agent.ContainerStatus = resp.Agent.ContainerStatus
-		if merged, ok := mergeBrokerRuntimeState(resp.Agent.ContainerID, resp.Agent.RuntimeState); ok {
+		// RuntimeState is public on agent and list responses. Keep the check
+		// handle exclusively in the access-controlled effective config view.
+		if agent.IsDockerCheck() {
+			agent.RuntimeState = ""
+		} else if merged, ok := mergeBrokerRuntimeState(resp.Agent.ContainerID, resp.Agent.RuntimeState); ok {
 			agent.RuntimeState = merged
 		} else if resp.Agent.ContainerID != "" {
 			agent.RuntimeState = "container:" + resp.Agent.ContainerID
@@ -1939,6 +1960,33 @@ func applyBrokerAgentConfig(agent *store.Agent, info *RemoteAgentInfo) {
 	store.ApplyBrokerAgentConfig(agent, brokerAgentConfigOf(info))
 }
 
+// Check the derived configuration before committing the create and again at
+// dispatch, where the Hub also checks the current project and request files.
+func validDockerCheckLaunch(ac *store.AgentAppliedConfig) bool {
+	return ac != nil && ac.DockerCheck && ac.InlineConfig.IsDockerCheckConfig() && ac.InlineConfig.Image == ac.Image &&
+		ac.AgentRole == string(AgentRoleReadOnly) && !ac.NoAuth && !ac.Attach && ac.Task == "" &&
+		ac.HarnessConfigID != "" && transfer.IsContentHash(ac.HarnessConfigHash) &&
+		ac.Workspace == "" && ac.Branch == "" && ac.WorkspaceStoragePath == "" &&
+		ac.ProjectPreStartHookID == "" && ac.ProjectPreStartHookScript == "" &&
+		(ac.GCPIdentity == nil || ac.GCPIdentity.MetadataMode == store.GCPMetadataModeBlock)
+}
+
+// matchesDockerCheck validates the original request before applying broker fields
+// or adopting a different run. An ordinary or older launch cannot qualify.
+func matchesDockerCheck(agent *store.Agent, req *RemoteCreateAgentRequest, resp *RemoteAgentResponse) bool {
+	if req == nil || req.Config == nil || !req.Config.DockerCheck || req.Config.AgentRole != string(AgentRoleReadOnly) ||
+		resp == nil || resp.Agent == nil || agent.AppliedConfig == nil || !agent.AppliedConfig.DockerCheck || agent.AppliedConfig.AgentRole != req.Config.AgentRole {
+		return false
+	}
+	info := resp.Agent
+	eff, ok := brokerEffectiveConfigOf(info, agent.RuntimeBrokerID, nil)
+	deadline, err := time.Parse(time.RFC3339, eff.RunDeadline)
+	return ok && err == nil && time.Now().Before(deadline) && eff.DockerCheckContainerID != "" &&
+		info.ID == agent.ID && info.ProjectID == agent.ProjectID && info.Slug == agent.Slug && info.Phase == "running" &&
+		req.RunID != "" && eff.RunID == req.RunID && eff.Image == req.Config.Image && eff.Profile == req.Config.Profile &&
+		eff.HarnessConfig == req.Config.HarnessConfig && eff.DockerCheckHash == req.Config.HarnessConfigHash
+}
+
 // brokerAgentConfigOf extracts the broker-resolved agent config from a
 // broker's agent answer. A synchronous dispatch and an async launch's
 // succeeded report both convert with it. A nil info yields the zero value,
@@ -1999,6 +2047,11 @@ func brokerEffectiveConfigOf(info *RemoteAgentInfo, brokerID string, log *slog.L
 			log.Debug("lifecycle: omitted an invalid broker effective-configuration field",
 				"broker_id", brokerID, "field", f.name, "len", len(f.src))
 		}
+	}
+	if eff.Runtime == "docker" && transfer.IsContentHash(transfer.HashPrefix+info.ContainerID) &&
+		transfer.IsContentHash(eff.Image) && transfer.IsContentHash(info.DockerCheckHash) {
+		eff.DockerCheckContainerID = info.ContainerID
+		eff.DockerCheckHash = info.DockerCheckHash
 	}
 	if info.MaxTurns > 0 {
 		eff.MaxTurns = info.MaxTurns
@@ -2708,6 +2761,9 @@ func (d *HTTPAgentDispatcher) dispatchProvision(ctx context.Context, agent *stor
 }
 
 func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.Context, agent *store.Agent, callerName string, reprovision bool, expectNFSWorkspace, moveReincarnationID, workspaceSource string, reset ReprovisionOptions) (err error) {
+	if agent.IsDockerCheck() {
+		return errors.New("restricted Docker checks cannot be provisioned separately")
+	}
 	// sent is set at the send boundary below. Every error returned once it
 	// is set is marked errProvisionSent (provisionSent), except a deferred
 	// route (ErrLifecycleDeferred), which sends nothing; an error returned
@@ -2999,10 +3055,15 @@ func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.C
 	return nil
 }
 
+var errDockerCheckEnv = errors.New("environment gathering and submission are disabled for Docker checks")
+
 // DispatchAgentCreateWithGather creates an agent with env-gather support.
 // If the broker returns 202 with env requirements, it returns the requirements
 // as the first value instead of an error.
 func (d *HTTPAgentDispatcher) DispatchAgentCreateWithGather(ctx context.Context, agent *store.Agent) (_ *CreateDispatchResult, err error) {
+	if agent.IsDockerCheck() {
+		return nil, errDockerCheckEnv
+	}
 	// One owner material chain verdict per dispatch (start_owner_material_chain.go).
 	ctx = withOwnerChainMemo(ctx)
 	dispatchStart := time.Now()
@@ -3218,6 +3279,9 @@ func (e *ErrEnvStillMissing) Error() string {
 // action. This makes the finalize HA-safe: the replay can land on any broker
 // replica because it carries the complete request state.
 func (d *HTTPAgentDispatcher) DispatchFinalizeEnv(ctx context.Context, agent *store.Agent, env map[string]string) (*CreateDispatchResult, error) {
+	if agent.IsDockerCheck() {
+		return nil, errDockerCheckEnv
+	}
 	// One owner material chain verdict per dispatch (start_owner_material_chain.go).
 	ctx = withOwnerChainMemo(ctx)
 	// Flat placement backstop: the first pass pinned the agent, so this
@@ -4177,6 +4241,9 @@ type startEnvResult struct {
 // agent's project cannot be loaded (both checked before any token is
 // minted), or when the agent token is not issued.
 func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Agent, caller string, site mintSite) (startEnvResult, error) {
+	if agent.IsDockerCheck() {
+		return startEnvResult{}, errors.New("create a fresh Docker check instead of restarting")
+	}
 	var startedVerb string
 	var purpose MaterialPurpose
 	switch site {
@@ -5321,6 +5388,9 @@ func dispatchPriorStatus(agent *store.Agent) *api.PriorStatus {
 // restarting it. It generates a new token and sends it to the broker's reset-auth
 // endpoint, which writes it into the container and signals the agent process.
 func (d *HTTPAgentDispatcher) DispatchAgentResetAuth(ctx context.Context, agent *store.Agent) error {
+	if agent.IsDockerCheck() {
+		return errDockerCheckCredentials
+	}
 	if err := requireRuntimeBrokerAssigned(agent); err != nil {
 		return err
 	}
@@ -5408,7 +5478,11 @@ func (d *HTTPAgentDispatcher) DispatchAgentDelete(ctx context.Context, agent *st
 	// filesystem so it can find a file-only agent (container gone) there.
 	// The broker checks the path's project identity before using it.
 	// Best-effort: delete proceeds without a project path on lookup failure.
-	if info, _ := d.resolveDispatchProjectInfo(ctx, agent); info.projectPath != "" {
+	if agent.IsDockerCheck() {
+		// A check never owns files. Even if its container is gone, a retry
+		// must never turn into a file-only delete in the linked project.
+		deleteFiles, removeBranch, softDelete = false, false, false
+	} else if info, _ := d.resolveDispatchProjectInfo(ctx, agent); info.projectPath != "" {
 		ctx = withDeleteProjectPath(ctx, info.projectPath)
 	}
 
@@ -5550,6 +5624,9 @@ func (d *HTTPAgentDispatcher) SetAttachmentIssuer(i AttachmentIssuer) {
 
 // DispatchAgentMessage sends a message to an agent on the runtime broker.
 func (d *HTTPAgentDispatcher) DispatchAgentMessage(ctx context.Context, agent *store.Agent, message string, interrupt bool, structuredMsg *messages.StructuredMessage) error {
+	if agent.IsDockerCheck() {
+		return errors.New("cannot send messages to Docker checks")
+	}
 	if err := requireRuntimeBrokerAssigned(agent); err != nil {
 		return err
 	}
@@ -5879,6 +5956,9 @@ func (d *HTTPAgentDispatcher) DispatchAgentLogs(ctx context.Context, agent *stor
 
 // DispatchAgentExec executes a command in an agent on the runtime broker.
 func (d *HTTPAgentDispatcher) DispatchAgentExec(ctx context.Context, agent *store.Agent, command []string, timeout int) (string, int, error) {
+	if agent.IsDockerCheck() {
+		return "", 0, errors.New("exec is disabled for Docker checks")
+	}
 	if err := requireRuntimeBrokerAssigned(agent); err != nil {
 		return "", 0, err
 	}

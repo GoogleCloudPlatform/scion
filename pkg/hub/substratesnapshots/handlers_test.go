@@ -58,6 +58,7 @@ type fakeDeps struct {
 	dispatcher     Dispatcher
 	priorIntent    store.RunIntent
 	intentAt       time.Time
+	intentSwaps    int
 	revertedIntent bool
 	finalizedOp    string
 	dispatchErrOp  string
@@ -94,6 +95,7 @@ func (f *fakeDeps) DetachStopContext(ctx context.Context, _ http.ResponseWriter)
 }
 func (f *fakeDeps) BeginLifecycleOp(string) func() { return func() {} }
 func (f *fakeDeps) SwapRunIntent(context.Context, *store.Agent, store.RunIntent) (store.RunIntent, time.Time, error) {
+	f.intentSwaps++
 	return f.priorIntent, f.intentAt, nil
 }
 func (f *fakeDeps) SyncDispatch(ctx context.Context, fn func(context.Context) error) error {
@@ -176,6 +178,32 @@ func TestHandlers_SnapshotTagAndRevertUnit(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, rec.Code)
 		assert.True(t, deps.revertedIntent)
 		assert.Equal(t, "snapshot-tag", deps.dispatchErrOp)
+	})
+
+	t.Run("Docker checks refused before the run intent changes", func(t *testing.T) {
+		disp := &fakeDispatcher{tagInfo: &SnapshotTagInfo{Name: "warm-v1"}}
+		deps := &fakeDeps{
+			expEnabled: true,
+			agent: &store.Agent{ID: "a1", Phase: string(state.PhaseRunning), RunID: "run-1",
+				AppliedConfig: &store.AgentAppliedConfig{DockerCheck: true}},
+			hasDispatcher: true,
+			dispatcher:    disp,
+			priorIntent:   store.RunIntentRunning,
+		}
+		h := NewHandlers(deps)
+		rec := httptest.NewRecorder()
+		h.HandleSnapshotTag(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents/a1/snapshot-tag", strings.NewReader(`{"name":"warm-v1"}`)), "a1")
+		assert.Equal(t, http.StatusConflict, rec.Code)
+		assert.Contains(t, rec.Body.String(), "Docker checks")
+
+		rec = httptest.NewRecorder()
+		h.HandleRevert(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents/a1/revert", nil), "a1")
+		assert.Equal(t, http.StatusConflict, rec.Code)
+		assert.Contains(t, rec.Body.String(), "Docker checks")
+
+		assert.Zero(t, deps.intentSwaps)
+		assert.Zero(t, disp.tagCalls+disp.revCalls)
+		assert.Empty(t, deps.finalizedOp)
 	})
 
 	t.Run("revert dispatch success and failure rollback", func(t *testing.T) {

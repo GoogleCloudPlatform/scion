@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
@@ -39,17 +41,15 @@ func writeAgentLimitsExperimentDisabled(w http.ResponseWriter) {
 		map[string]interface{}{"experiment": experiments.AgentPolicyLimitCeilings})
 }
 
-// agentEffectiveConfigView projects the effective run limits (and, when
-// includeK8sIdentity is true for a privileged viewer of a current Kubernetes
-// run, the resolved Kubernetes pod identity) from a stored AgentEffectiveConfig
-// onto the single-agent GET response. Returns nil when no visible fields exist.
-func agentEffectiveConfigView(agent *store.Agent, includeK8sIdentity bool) *AgentEffectiveConfigView {
+// agentEffectiveConfigView includes runtime identities only for a privileged
+// viewer of the same run. Use the broker's launch echo, never agent labels.
+func agentEffectiveConfigView(agent *store.Agent, includeIdentity bool) *AgentEffectiveConfigView {
 	if agent == nil || agent.EffectiveConfig == nil {
 		return nil
 	}
 	eff := agent.EffectiveConfig
 	var k8sID *AgentKubernetesIdentityView
-	if includeK8sIdentity && eff.KubernetesIdentity != nil &&
+	if includeIdentity && eff.KubernetesIdentity != nil &&
 		(agent.Runtime == "" || agent.Runtime == "kubernetes") &&
 		(eff.Runtime == "" || eff.Runtime == "kubernetes") &&
 		eff.RunID != "" && agent.RunID == eff.RunID {
@@ -63,7 +63,20 @@ func agentEffectiveConfigView(agent *store.Agent, includeK8sIdentity bool) *Agen
 			k8sID = nil
 		}
 	}
-	if eff.MaxTurns <= 0 && eff.MaxModelCalls <= 0 && eff.MaxDuration == "" && len(eff.LimitsClampedBy) == 0 && k8sID == nil {
+	var check *DockerCheckIdentity
+	if ac := agent.AppliedConfig; includeIdentity && eff.Source == store.EffectiveConfigSourceSync && eff.DockerCheckContainerID != "" && eff.DockerCheckHash != "" && agent.IsDockerCheck() &&
+		ac.AgentRole == string(AgentRoleReadOnly) && agent.RunIntent == store.RunIntentRunning && agent.Phase == string(state.PhaseRunning) &&
+		agent.Runtime == "docker" && eff.Runtime == "docker" && eff.RunID != "" && eff.RunID == agent.RunID &&
+		eff.BrokerID != "" && eff.BrokerID == agent.RuntimeBrokerID && ac.Profile != "" && ac.Profile == eff.Profile &&
+		ac.HarnessConfig == eff.HarnessConfig && ac.HarnessConfigHash == eff.DockerCheckHash && ac.Image == eff.Image {
+		now := time.Now()
+		if deadline, err := time.Parse(time.RFC3339, eff.RunDeadline); err == nil && now.Before(deadline) &&
+			agent.DeletedAt.IsZero() && !agent.DeletionHoldsRow(now) {
+			check = &DockerCheckIdentity{RunID: eff.RunID, ContainerID: eff.DockerCheckContainerID,
+				ImageID: eff.Image, HarnessConfigHash: eff.DockerCheckHash, RunDeadline: eff.RunDeadline}
+		}
+	}
+	if eff.MaxTurns <= 0 && eff.MaxModelCalls <= 0 && eff.MaxDuration == "" && len(eff.LimitsClampedBy) == 0 && k8sID == nil && check == nil {
 		return nil
 	}
 	return &AgentEffectiveConfigView{
@@ -72,13 +85,14 @@ func agentEffectiveConfigView(agent *store.Agent, includeK8sIdentity bool) *Agen
 		MaxDuration:        eff.MaxDuration,
 		LimitsClampedBy:    slices.Clone(eff.LimitsClampedBy),
 		KubernetesIdentity: k8sID,
+		DockerCheck:        check,
 	}
 }
 
 // callerCanViewAgentClusterIdentity reports whether identity is a privileged
-// viewer for agent's project and may receive Kubernetes cluster internals
-// (namespace, Kubernetes ServiceAccount, Workload Identity GSA annotation) on
-// GET /api/v1/agents/{id}.
+// viewer for the project. A Docker check launch and runtime identities
+// (Kubernetes details or a Docker handle on GET /api/v1/agents/{id}) use
+// this same project administrator boundary.
 //
 // Uses the established project.update permission (ActionUpdate on
 // projectResource(project)), held by super-admin, hub-admin, project-owner, and

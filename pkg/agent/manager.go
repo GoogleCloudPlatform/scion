@@ -531,6 +531,9 @@ func (m *AgentManager) Delete(ctx context.Context, agentID string, deleteFiles b
 		if found {
 			target = runtime.RunRef{ID: runtime.AgentOperationID(entry), RunID: entry.RunID}
 			runtimeImage = entry.Image
+			if entry.Labels[runtime.LabelDockerCheck] != "" {
+				deleteFiles, removeBranch = false, false
+			}
 		}
 	}
 	return m.deleteResolved(ctx, agentID, "", target, runtimeImage, deleteFiles, projectPath, removeBranch)
@@ -1404,6 +1407,9 @@ func (m *AgentManager) resolveKeysTarget(ctx context.Context, scope keysScope, a
 		if matchesAgentID(a, agentSlug) {
 			matches = append(matches, a)
 		}
+	}
+	if runtime.IncludesDockerCheck(matches) {
+		return api.AgentInfo{}, ErrKeysUnsupported
 	}
 	matches = DedupeByContainerID(matches)
 

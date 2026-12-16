@@ -510,6 +510,11 @@ func TestSetMessageMode_Cascade(t *testing.T) {
 	grandchild := smmAgent(t, s, "smm-cascade-grandchild", projectID, store.MessageModeProject,
 		[]string{owner.ID, root.ID, child.ID})
 
+	check := &store.Agent{ID: tid("smm-check"), Name: "smm-check", Slug: "smm-check", ProjectID: projectID,
+		MessageMode: store.MessageModeOwner, Ancestry: []string{owner.ID, root.ID},
+		AppliedConfig: &store.AgentAppliedConfig{DockerCheck: true}}
+	require_NoError(t, s.CreateAgent(t.Context(), check))
+
 	ownerIdent := msgAuthzUserIdentity(owner.ID)
 	rr := smmDoRequest(t, srv, root.ID, SetMessageModeRequest{
 		Mode:    "tree",
@@ -546,6 +551,12 @@ func TestSetMessageMode_Cascade(t *testing.T) {
 		if agent.MessageMode != "tree" {
 			t.Fatalf("agent %s: expected mode=tree, got %q", id, agent.MessageMode)
 		}
+	}
+
+	unchanged, err := s.GetAgent(ctx, check.ID)
+	require_NoError(t, err)
+	if unchanged.MessageMode != store.MessageModeOwner {
+		t.Fatal("cascade edited a Docker check")
 	}
 
 	// Verify audit events emitted for cascade.

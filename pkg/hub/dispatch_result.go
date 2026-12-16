@@ -95,7 +95,8 @@ type dispatchFailureEnvelope struct {
 	// so callers preserve isPreDispatchDeliveryError classification.
 	DeliveryMarkFailed string `json:"deliveryMarkFailed,omitempty"`
 	// AgentNotMessageable carries a pre-dispatch *errAgentNotMessageable (shell
-	// execution container) so callers preserve non-retryable classification.
+	// execution container or Docker check) so callers preserve non-retryable
+	// classification.
 	AgentNotMessageable *dispatchAgentRef `json:"agentNotMessageable,omitempty"`
 }
 
@@ -110,6 +111,8 @@ type dispatchAgentIdleSuspending struct {
 type dispatchAgentRef struct {
 	AgentID   string `json:"agentId,omitempty"`
 	AgentSlug string `json:"agentSlug,omitempty"`
+	// DockerCheck keeps the refusal text for a Docker check.
+	DockerCheck bool `json:"dockerCheck,omitempty"`
 }
 
 // dispatchIdentityNotMapped is the wire form of an
@@ -266,6 +269,7 @@ func dispatchFailureResultForOp(op string, execErr error) string {
 			if notMsgErr.agent != nil {
 				ref.AgentID = notMsgErr.agent.ID
 				ref.AgentSlug = notMsgErr.agent.Slug
+				ref.DockerCheck = notMsgErr.agent.IsDockerCheck()
 			}
 			env.AgentNotMessageable = ref
 		}
@@ -330,10 +334,10 @@ func dispatchFailureError(d *store.BrokerDispatch) error {
 	}
 	if d.Op == brokerDispatchOpMessage && env != nil && env.AgentNotMessageable != nil {
 		var ag *store.Agent
-		if env.AgentNotMessageable.AgentID != "" || env.AgentNotMessageable.AgentSlug != "" {
-			ag = &store.Agent{
-				ID:   env.AgentNotMessageable.AgentID,
-				Slug: env.AgentNotMessageable.AgentSlug,
+		if ref := env.AgentNotMessageable; ref.AgentID != "" || ref.AgentSlug != "" || ref.DockerCheck {
+			ag = &store.Agent{ID: ref.AgentID, Slug: ref.AgentSlug}
+			if ref.DockerCheck {
+				ag.AppliedConfig = &store.AgentAppliedConfig{DockerCheck: true}
 			}
 		}
 		return fmt.Errorf("dispatch %s failed: %w", d.Op, &errAgentNotMessageable{agent: ag})

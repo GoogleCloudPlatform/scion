@@ -67,6 +67,35 @@ func harnessConfigColumn(t *testing.T, ctx context.Context, s *AgentStore, agent
 	return row.HarnessConfig
 }
 
+func TestApplyLaunchReport_DockerCheckRuntimeState(t *testing.T) {
+	ctx := t.Context()
+	s, projectID := newTestAgentStore(t)
+	const echo = "container:private-handle"
+	for _, tc := range []struct {
+		slug  string
+		check bool
+		want  string
+	}{{"ordinary", false, echo}, {"check", true, ""}} {
+		a := makeAgent(projectID, tc.slug)
+		a.Phase = "created"
+		a.AppliedConfig = &store.AgentAppliedConfig{DockerCheck: tc.check}
+		require.NoError(t, s.CreateAgent(ctx, a))
+		launchID, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
+		require.NoError(t, err)
+		answer, _, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
+			LaunchID: launchID, InstanceID: "i1", State: store.LaunchReportStateSucceeded, RuntimeState: echo,
+		})
+		require.NoError(t, err)
+		require.Equal(t, store.LaunchReportResultApplied, answer.Result)
+		// Check the stored column independently of response redaction.
+		uid, err := parseUUID(a.ID)
+		require.NoError(t, err)
+		row, err := s.client.Agent.Get(ctx, uid)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, row.RuntimeState)
+	}
+}
+
 func TestApplyLaunchReport_SucceededAppliesBrokerAgentConfig(t *testing.T) {
 	ctx := context.Background()
 	s, projectID := newTestAgentStore(t)

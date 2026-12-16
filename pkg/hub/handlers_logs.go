@@ -117,6 +117,10 @@ func (s *Server) handleAgentLogs(w http.ResponseWriter, r *http.Request, agentID
 		return
 	}
 
+	if agent.IsDockerCheck() {
+		writeError(w, http.StatusNotImplemented, brokerCodeRuntimeLogsUnsupported, runtimeLogsUnsupportedMessage, nil)
+		return
+	}
 	tail, ok := parseAgentLogsTail(w, r.URL.Query())
 	if !ok {
 		return

@@ -1439,13 +1439,14 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 	// `scion conversation catch-up`. A broadcast to a migrating agent keeps
 	// the pre-existing #1820 rejection instead of a silently-unreachable
 	// deferred row.
-	// Shell execution containers cannot receive messages, even while
-	// reincarnating (so nothing is persisted for later redrive; §3.4 S5).
-	if isShellAgent(agent) {
-		p.log.Warn("Rejecting broker message to execution container",
+	// Shell execution containers and Docker checks cannot receive messages,
+	// even while reincarnating (so nothing is persisted for later redrive;
+	// §3.4 S5).
+	if agentNotMessageable(agent) {
+		p.log.Warn("Rejecting broker message to an agent that cannot receive messages",
 			"agentSlug", agentSlug, "projectID", projectID)
 		if !msg.Broadcasted {
-			p.publishDeliveryFailed(ctx, projectID, agentSlug, msg, errors.New(shellAgentNotMessageableError(agent).Message))
+			p.publishDeliveryFailed(ctx, projectID, agentSlug, msg, errors.New(notMessageableError(agent).Message))
 		}
 		return
 	}

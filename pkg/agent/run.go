@@ -135,6 +135,9 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	if err := runtime.CheckPersistenceSupported(m.Runtime, opts.Persistence); err != nil {
 		return nil, err
 	}
+	if opts.DockerCheck != nil {
+		return m.startDockerCheck(ctx, opts)
+	}
 	// An ephemeral agent's session is never kept, so every start is a fresh
 	// one: the prompt-file task is sent again and the harness starts
 	// without its resume flag (ptone/scion#7780).
@@ -626,6 +629,12 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	startProfile := opts.Profile
 	if startProfile == "" && provenance != nil {
 		startProfile = provenance.Profile
+	}
+	// Existing homes skip provisioning. Refuse a dedicated profile here too.
+	if pins, err := dockerCheckProfile(ctx, settings, startProfile); err != nil {
+		return nil, err
+	} else if pins != nil {
+		return nil, errDockerCheckProfile
 	}
 	// A template recorded as loaded from a content-addressed cache is not
 	// available by name here: the recorded name is then a display name

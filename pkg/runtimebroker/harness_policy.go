@@ -244,6 +244,13 @@ func harnessPolicyInputForStart(opts api.StartOptions, agentName string) harness
 // the caller must not fall back to evaluating some other entry (fail
 // closed) when the policy can refuse.
 func (s *Server) lookupHarnessConfigDirForPolicy(req CreateAgentRequest, hydratedTemplatePath, hydratedHCPath string) (string, []config.HarnessConfigEntry, *config.HarnessConfigDir, bool, error) {
+	if c := req.Config; c != nil && c.DockerCheck {
+		hc, _, err := config.LoadDockerCheckHarness(hydratedHCPath, c.HarnessConfigHash)
+		if err != nil {
+			return c.HarnessConfig, nil, nil, false, err
+		}
+		return c.HarnessConfig, []config.HarnessConfigEntry{hc.Config}, hc, true, nil
+	}
 	projectDir := harnessConfigProjectDir(req.ProjectPath)
 
 	var settings *config.VersionedSettings

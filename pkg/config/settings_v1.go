@@ -4702,8 +4702,18 @@ type V1HarnessOverride struct {
 	Resources        *api.ResourceSpec `json:"resources,omitempty" yaml:"resources,omitempty" koanf:"resources"`
 }
 
+// DockerCheckProfile contains operator pins. Project settings cannot authorize
+// a different executable or harness-config.
+type DockerCheckProfile struct {
+	ImageID           string `json:"image_id" yaml:"image_id" koanf:"image_id"`
+	HarnessConfigHash string `json:"harness_config_hash" yaml:"harness_config_hash" koanf:"harness_config_hash"`
+}
+
 // V1ProfileConfig extends ProfileConfig with new fields for versioned settings.
 type V1ProfileConfig struct {
+	// DockerCheck dedicates this operator profile to one offline check image
+	// and the exact content of DefaultHarnessConfig.
+	DockerCheck          *DockerCheckProfile          `json:"docker_check,omitempty" yaml:"docker_check,omitempty" koanf:"docker_check"`
 	Runtime              string                       `json:"runtime" yaml:"runtime" koanf:"runtime"`
 	DefaultTemplate      string                       `json:"default_template,omitempty" yaml:"default_template,omitempty" koanf:"default_template"`
 	DefaultHarnessConfig string                       `json:"default_harness_config,omitempty" yaml:"default_harness_config,omitempty" koanf:"default_harness_config"`
@@ -7319,6 +7329,32 @@ func LoadGlobalSettingsWithOverlay() (*VersionedSettings, []string, error) {
 		o.Apply(vs)
 	}
 	return vs, warnings, nil
+}
+
+// HasDockerCheckProfile reports whether any operator profile reserves its
+// name for restricted launches.
+func HasDockerCheckProfile(profiles map[string]V1ProfileConfig) bool {
+	for _, p := range profiles {
+		if p.DockerCheck != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// DockerCheckProfilesAbsent is used only after a settings load failure.
+// Ordinary launches retain their existing handling of unrelated malformed
+// settings. An unreadable source or a possible operator pin fails closed.
+func DockerCheckProfilesAbsent() bool {
+	if HasDockerCheckProfile(globalOverlay.Profiles()) {
+		return false
+	}
+	dir, err := GetGlobalDir()
+	if err != nil {
+		return false
+	}
+	data, err := readSettingsFileSafe(dir, GetSettingsPath(dir))
+	return err == nil && !strings.Contains(strings.ToLower(string(data)), "docker_check")
 }
 
 // GlobalSettingsMentions reports whether the RAW bytes of the global

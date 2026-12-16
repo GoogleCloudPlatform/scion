@@ -208,7 +208,9 @@ var effectCallSiteClassifications = []effectCallSiteEntry{
 	{file: "reincarnate_worker.go", function: "runReincarnationWorker", symbol: "DispatchAgentStart",
 		class: "guarded", reason: "authorizeAgentReincarnate in handleReincarnateAgent runs before the worker is started"},
 
-	// handlers_agents_core.go: DispatchAgentCreateWithGather in createAgentInProject.
+	// Both dispatch paths run under the authorized create claim.
+	{file: "handlers_agents_core.go", function: "createAgentInProject", symbol: "DispatchAgentCreate",
+		class: "guarded", reason: "Docker checks also require project.update and an explicit readonly role in createAgentInProject"},
 	{file: "handlers_agents_core.go", function: "createAgentInProject", symbol: "DispatchAgentCreateWithGather",
 		class: "guarded", reason: "authorizeAgentCreate at handlers_agents_core.go"},
 
@@ -232,6 +234,10 @@ var effectCallSiteClassifications = []effectCallSiteEntry{
 var sharedClassificationSites = []struct {
 	site, sameAs effectCallSiteKey
 }{
+	{
+		site:   effectCallSiteKey{"handlers_agents_core.go", "createAgentInProject", "DispatchAgentCreate"},
+		sameAs: effectCallSiteKey{"handlers_agents_core.go", "createAgentInProject", "DispatchAgentCreateWithGather"},
+	},
 	{
 		site:   effectCallSiteKey{"notification_sweep.go", "retryDispatch", "dispatchWithBrokerRetry"},
 		sameAs: effectCallSiteKey{"notifications.go", "dispatchToAgent", "dispatchWithBrokerRetry"},

@@ -29,6 +29,10 @@ var errBrokerResponseTimeout = errors.New("broker response timeout")
 // the broker when the connection closed before a response arrived.
 var errBrokerConnectionLost = errors.New("broker connection lost")
 
+// An inconsistent successful reply may still have left a live container.
+// Retain the original run for reconciliation, just as on a lost response.
+var errDockerCheckUnconfirmed = errors.New("unconfirmed Docker check launch identity")
+
 // brokerTransportError is a transport error with a fixed text, the text the
 // transport always returned, that also matches its sentinel (errors.Is), so
 // the error text callers and logs see is unchanged.
@@ -112,7 +116,7 @@ func isUnknownDispatchOutcome(err error) bool {
 		errors.Is(err, errAgentTokenRecord) || errors.Is(err, context.Canceled) {
 		return false
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDispatchFailed) ||
+	if errors.Is(err, errDockerCheckUnconfirmed) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDispatchFailed) ||
 		errors.Is(err, errBrokerResponseTimeout) || errors.Is(err, errBrokerConnectionLost) ||
 		errors.Is(err, errFinalizeStatusWrite) {
 		return true

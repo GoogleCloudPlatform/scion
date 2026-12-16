@@ -279,7 +279,8 @@ func lookupProjectTemplateOverride(agent *store.Agent, project *store.Project, s
 // and the full ScionConfig is preserved as InlineConfig for threading to the broker.
 func (s *Server) buildAppliedConfig(req CreateAgentRequest, creatorName string, effectiveRole AgentRole) *store.AgentAppliedConfig {
 	ac := &store.AgentAppliedConfig{
-		Profile: req.Profile,
+		DockerCheck: req.DockerCheck,
+		Profile:     req.Profile,
 		// HarnessConfig starts at the requester's explicit value only.
 		// Project-annotation and template-default resolution happen later, in
 		// deriveAgentConfig — not here — so this stays a true record of what
@@ -625,6 +626,25 @@ func sharedWorkspaceCloneConfig(project *store.Project) *api.GitCloneConfig {
 // It returns populateAgentConfig's error: non-nil only when workspace
 // storage is unavailable (errWorkspaceStorageUnavailable). Callers must not create the agent then.
 func (s *Server) deriveAgentConfig(ctx context.Context, agent *store.Agent, project *store.Project, resolvedTemplate *store.Template) error {
+	if agent.IsDockerCheck() {
+		// Keep the launch record faithful to the pinned executable. No
+		// model, interactive defaults, auto-auth or templates apply here.
+		ac := agent.AppliedConfig
+		hc, err := s.resolveActiveHarnessConfigBySlug(ctx, agent.ProjectID, ac.HarnessConfig)
+		if err != nil || hc == nil {
+			return err // validDockerCheckLaunch requires a synced ID and hash.
+		}
+		hook, err := s.store.GetActiveProjectPreStartHook(ctx, agent.ProjectID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if hook != nil {
+			ac.ProjectPreStartHookID = hook.ID // Refuse without copying the script.
+		}
+		ac.HarnessConfigID, ac.HarnessConfigHash = hc.ID, hc.ContentHash
+		s.stampAgentHarness(ctx, agent, hc)
+		return nil
+	}
 	// Harness-config resolution: request (already on AppliedConfig.HarnessConfig
 	// from the explicit-inputs setup) > project annotation > template default.
 	// A default that is not a harness-config name is dropped with a warning
@@ -1779,6 +1799,12 @@ func (s *Server) handleExistingAgent(
 	// caller who cannot manage the colliding agent learns only that the name
 	// is taken -- not who owns it, its phase, or its configuration.
 	if !s.agentLifecycleAllowed(ctx, GetIdentityFromContext(ctx), existingAgent) {
+		return existingAgentConflict
+	}
+
+	// A check must be fresh. Never adopt an in-flight launch or recreate a
+	// colliding agent, regardless of which side requested the check.
+	if req.DockerCheck || existingAgent.IsDockerCheck() {
 		return existingAgentConflict
 	}
 

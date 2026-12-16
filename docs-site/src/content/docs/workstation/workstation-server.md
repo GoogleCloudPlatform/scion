@@ -173,6 +173,59 @@ If you are using other runtimes, you may need to ensure that the containers can 
 
 To set the address agents use to reach the Hub, set `server.broker.container_hub_endpoint` in `settings.yaml` (for example `http://host.containers.internal:8080`). See [Hub Endpoint Resolution](/scion/reference/server-config/#hub-endpoint-resolution).
 
+## Restricted Docker checks
+
+A project administrator can launch one fixed executable on the embedded Runtime Broker of a Hub in workstation mode. This alpha experiment covers launch, identity, stop and deletion. It has no task transport, report channel or interactive access. Existing profiles keep their usual behavior.
+
+### Configure the server
+
+Use local Hub storage, local project storage and Docker as the embedded broker's primary runtime. The broker refuses auxiliary and forced runtime placement because deadline recovery requires Docker at startup. Use a project with per-agent workspaces, no shared directories and no pre-start hooks.
+
+Supply a reviewed, shell-free image that runs `/check` directly as UID and GID 1000. Load it into the daemon first. Docker must report no inherited environment, labels, volumes or extra arguments. The executable must stay running through the second inspection. A process that exits first fails admission. The operator is responsible for the image contents, including which tools the executable can use. Scion checks the image ID and launch settings.
+
+Sync a harness-config directory containing exactly one regular file, `config.yaml`, to the project. For example, use `harness: pi`. Links, sidecars and extra files are refused. Record its Hub content hash and the local Docker image ID, each in `sha256:<64 lowercase hex digits>` form.
+
+Reserve a dedicated profile in the operator's global `settings.yaml`. Replace both placeholders. If the Hub manages profiles in its database, its profile settings take precedence. Project settings cannot grant or remove the check designation. Ordinary agents cannot use a dedicated profile, even when the experiment is off.
+
+```yaml
+profiles:
+  check-only:
+    runtime: docker
+    default_harness_config: check-probe
+    docker_check:
+      image_id: "sha256:<image ID>"
+      harness_config_hash: "sha256:<content hash>"
+```
+
+Enable [`broker.docker_check`](/scion/reference/experiments/#server-experiments-with-notes) on the Hub. Confirm the running Hub supports and enables the experiment **before** sending a check. Older versions can ignore unfamiliar fields.
+
+### Launch and verify a check
+
+Send an authenticated `POST /api/v1/projects/{projectId}/agents` to the Hub. Supply a fresh agent name, the embedded broker ID, the synced harness-config name and the pinned image ID. Set `max_duration` from one second to one hour. Operator limits can shorten it. A check is refused if they leave less than one second. Allow enough time for container creation and inspection.
+
+Omit `template` or send `default` as a placeholder. Checks skip template resolution, project defaults and Hub startup hooks. A project with an active pre-start hook cannot launch checks. Checks accept no custom prompts, models, plugins, skills, credentials or telemetry settings. The container user is fixed at `1000:1000`.
+
+```json
+{
+  "name": "offline-check",
+  "runtimeBrokerId": "<embedded broker ID>",
+  "profile": "check-only",
+  "template": "default",
+  "harnessConfig": "check-probe",
+  "agentRole": "readonly",
+  "dockerCheck": true,
+  "config": { "image": "sha256:<image ID>", "max_duration": "2m" }
+}
+```
+
+The broker verifies the synced harness-config against the operator's hash before it reserves the launch. It checks the resolved files again before starting the agent. It inspects the stopped container before starting it and checks the running container again. The check receives no host mounts, agent home, Hub credential or network access. The root filesystem is read-only. Private `/tmp` has a 32 MiB limit and disallows execution. Limits are half a CPU, 512 MiB of memory with no extra swap and 48 processes.
+
+Use `GET /api/v1/agents/{agentId}` with project administrator access. Compare `effectiveConfig.dockerCheck` fields `runId`, `containerId`, `imageId`, `harnessConfigHash` and `runDeadline` with the expected attempt. A missing or mismatched identity leaves the launch unconfirmed. This record describes the inspected launch. It cannot prove current liveness, delivery or completion. The logs endpoint returns HTTP 501 with `runtime_logs_unsupported`.
+
+Each check is single-use. The Hub refuses start, restart, suspend, restore and reincarnation. It refuses edits, credential resets, scope reissues, delegated access, port forwarding, messages, terminal access and exec. It rejects all agent status reports for checks, including heartbeats and SSH host keys. A create request that collides with a check name returns HTTP 409. A stopped run loses its identity.
+
+Stop the run with `POST /api/v1/agents/{agentId}/stop` or delete it with `DELETE /api/v1/agents/{agentId}`. Deletion only removes the runtime entry. Checks own no workspace, branch or home to harvest or delete. The broker schedules a stop at the deadline and recovers deadlines from Docker labels on startup. A broker outage can delay the stop. Create a fresh check for another attempt.
+
 ## Running Many Agents on Linux
 
 With Docker or Podman, every agent runs as your user, so all agents share your user's inotify limits. The kernel default (`fs.inotify.max_user_instances=128`) can run out at around 150 agents. A workstation server does not warn at startup; run `scion doctor` to see the limits and their current use, and see [Scaling a Broker Host: inotify Limits](/scion/hosted/ha/runtime-broker/#scaling-a-broker-host-inotify-limits) for how to raise them.

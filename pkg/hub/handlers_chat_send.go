@@ -552,6 +552,9 @@ func chatSendMessageDenied(reason string, agent *store.Agent) *chatSendError {
 //   - An agent peer must exist and authorizeAgentMessage must allow the
 //     caller to message it. A refusal for an agent the caller can read is
 //     the usual MESSAGE_DENIED response.
+//   - An agent peer that is a Docker check is then refused with the 422
+//     agent_not_messageable answer, before a live or scheduled send stores
+//     anything for it.
 //
 // Every other outcome is "Thread not found", the same response as for a
 // caller who is not a participant or a DM that does not exist, so the
@@ -590,6 +593,9 @@ func (s *Server) authorizeDMPeer(ctx context.Context, user UserIdentity, key str
 		}
 		allowed, reason, _ := s.authorizeAgentMessage(ctx, user, agent, false)
 		if allowed {
+			if agent.IsDockerCheck() {
+				return chatSendFromAgentDMError(notMessageableError(agent))
+			}
 			return nil
 		}
 		if s.authzService.CheckAccess(ctx, user, agentResource(agent), ActionRead).Allowed {

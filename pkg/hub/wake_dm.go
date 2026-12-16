@@ -136,8 +136,8 @@ func (s *Server) explicitWakeAuthorize(ctx context.Context, identity Identity) f
 // s.explicitWakeAuthorize so lifecycle permission, holds, and deletions are
 // enforced after any settle wait.
 func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agent, authorize func(*store.Agent) *AgentDMError) (*WakeResult, *AgentDMError) {
-	if isShellAgent(agent) {
-		return nil, shellAgentNotMessageableError(agent)
+	if agentNotMessageable(agent) {
+		return nil, notMessageableError(agent)
 	}
 	if s.isHubAutoSuspending(agent) || (agent != nil && agent.IdleSuspendClaimUntil != nil && !deletionActive(agent) && !reincarnationInFlight(agent)) {
 		if err := s.waitForHubAutoSuspendToSettle(ctx, agent); err != nil {
@@ -647,8 +647,8 @@ func (s *Server) groupMemberDeliverableError(agent *store.Agent) *AgentDMError {
 // active idle-suspend claim or in-flight hub auto-suspend on this replica
 // regardless of current settings.
 func (s *Server) validateAgentDeliverable(agent *store.Agent) *AgentDMError {
-	if isShellAgent(agent) {
-		return shellAgentNotMessageableError(agent)
+	if agentNotMessageable(agent) {
+		return notMessageableError(agent)
 	}
 	if agent != nil && s != nil && s.autoSuspending.isActive(agent.ID) {
 		return &AgentDMError{
@@ -674,12 +674,13 @@ func agentTargetLabel(agent *store.Agent) string {
 }
 
 // validateAgentDeliverable checks that the target agent can accept message
-// delivery when wake was NOT requested. Shell execution containers are always
-// refused with ErrCodeAgentNotMessageable (ptone/scion#8812 §3.4 S5).
+// delivery when wake was NOT requested. Shell execution containers
+// (ptone/scion#8812 §3.4 S5) and Docker checks are always refused with
+// ErrCodeAgentNotMessageable.
 // Returns nil when the agent is running and messageable, or a typed error.
 func validateAgentDeliverable(agent *store.Agent) *AgentDMError {
-	if isShellAgent(agent) {
-		return shellAgentNotMessageableError(agent)
+	if agentNotMessageable(agent) {
+		return notMessageableError(agent)
 	}
 	return validateAgentRunning(agent)
 }

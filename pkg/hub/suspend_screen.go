@@ -250,7 +250,7 @@ func (s *Server) handleProjectAgentScreen(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) serveAgentScreen(w http.ResponseWriter, r *http.Request, targetAgent *store.Agent) {
-	if isManagedAgentRuntime(targetAgent.Runtime) || isShellAgent(targetAgent) {
+	if targetAgent.IsDockerCheck() || isManagedAgentRuntime(targetAgent.Runtime) || isShellAgent(targetAgent) {
 		writeError(w, http.StatusNotFound, ErrCodeNotFound, "No saved screen for this agent", nil)
 		return
 	}

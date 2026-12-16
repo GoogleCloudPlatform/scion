@@ -412,10 +412,10 @@ func (s *Server) dispatchRoutedRecipient(
 		return result
 	}
 
-	// --- Shell execution container check (S5) ---
-	if isShellAgent(agent) {
+	// --- Shell execution container (S5) and Docker check ---
+	if agentNotMessageable(agent) {
 		result.Status = routedStatusNotMessageable
-		result.Error = shellAgentNotMessageableError(agent).Message
+		result.Error = notMessageableError(agent).Message
 		return result
 	}
 

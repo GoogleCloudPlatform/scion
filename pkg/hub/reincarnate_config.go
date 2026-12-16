@@ -96,6 +96,9 @@ func fixedImageRegistry(registry string) imageRegistryResolver {
 // generation's profile is settled, so the stored image is rewritten for
 // that profile and the target broker.
 func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Agent, project *store.Project, resolveRegistry imageRegistryResolver, resolveTag imageTagResolver, patch *reincarnatePatch, targetBroker *store.RuntimeBroker) (*store.AgentAppliedConfig, []string, error) {
+	if agent.IsDockerCheck() {
+		return nil, nil, fmt.Errorf("restricted Docker checks cannot be rebuilt")
+	}
 	old := agent.AppliedConfig
 	if old == nil {
 		return nil, nil, fmt.Errorf("agent %s has no applied config", agent.ID)

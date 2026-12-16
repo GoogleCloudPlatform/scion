@@ -1762,29 +1762,30 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		return nil, newChatSendError(http.StatusInternalServerError, "INTERNAL", "no agent to route to", nil)
 	}
 
-	// Skip shell execution containers silently when other routed agents exist;
-	// only refuse when every routed agent is a shell container (ptone/scion#8812 §3.4 S5).
-	originalPrimaryIsShell := isShellAgent(agents[0])
-	nonShell := make([]*store.Agent, 0, len(agents))
+	// Skip shell execution containers and Docker checks silently when other
+	// routed agents exist; only refuse when no routed agent can receive messages
+	// (ptone/scion#8812 §3.4 S5).
+	originalPrimaryDropped := agentNotMessageable(agents[0])
+	messageable := make([]*store.Agent, 0, len(agents))
 	for _, a := range agents {
-		if !isShellAgent(a) {
-			nonShell = append(nonShell, a)
+		if !agentNotMessageable(a) {
+			messageable = append(messageable, a)
 		}
 	}
-	if len(nonShell) == 0 {
-		dmErr := shellAgentNotMessageableError(agents[0])
+	if len(messageable) == 0 {
+		dmErr := notMessageableError(agents[0])
 		return nil, newChatSendError(dmErr.HTTPStatus, dmErr.Code, dmErr.Message, nil)
 	}
-	agents = nonShell
+	agents = messageable
 	primaryAgent := agents[0]
 
 	// The primary agent (agents[0]) normally gets TypeInstruction (or TypeReply).
 	// Secondaries (agents[1:]) get TypeMention via the fan-out path. If the
-	// original primary was a dropped shell execution container, keep
-	// TypeMention so dropping the shell recipient does not change the remaining
-	// agents' message type.
+	// original primary was dropped as unable to receive messages, keep
+	// TypeMention so dropping it does not change the remaining agents' message
+	// type.
 	msgType := messages.TypeInstruction
-	if originalPrimaryIsShell {
+	if originalPrimaryDropped {
 		msgType = messages.TypeMention
 	} else if replyToID != "" {
 		msgType = messages.TypeReply
@@ -2591,7 +2592,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// Handle additional mentioned agents (fan-out).
 	if len(agents) > 1 {
 		for _, mentionAgent := range agents[1:] {
-			if isShellAgent(mentionAgent) {
+			if agentNotMessageable(mentionAgent) {
 				continue
 			}
 			// Phase 3 msg-authz: Check message authorization on each mentioned agent.

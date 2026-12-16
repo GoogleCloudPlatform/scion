@@ -1054,6 +1054,9 @@ func reissueDispatchErrorClass(err error) string {
 //
 // batchOpID, when set, is recorded on every row the run writes (bulk mode).
 func (s *Server) runScopeReissue(ctx context.Context, agent *store.Agent, operator reissueOperator, dryRun bool, batchOpID string) (*ScopeReissueResponse, error) {
+	if agent.IsDockerCheck() {
+		return nil, errDockerCheckCredentials
+	}
 	opID := api.NewUUID()
 	plan, err := s.computeScopeReissue(ctx, agent)
 	if err != nil {
@@ -1205,6 +1208,8 @@ func (s *Server) handleAgentScopeReissue(w http.ResponseWriter, r *http.Request,
 // writeScopeReissueError answers a failed re-issue.
 func writeScopeReissueError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errDockerCheckCredentials):
+		Conflict(w, errDockerCheckCredentials.Error())
 	case writeRuntimeTargetRefusal(w, err):
 		// The agent's saved placement is inconsistent: its own 409 and
 		// code, and nothing was committed.

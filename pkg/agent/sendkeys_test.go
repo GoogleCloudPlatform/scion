@@ -892,6 +892,18 @@ func TestSendKeys_UnscopedAgentIDRejected(t *testing.T) {
 	}
 }
 
+func TestDockerCheckRejectsKeys(t *testing.T) {
+	info := runningAgent()
+	info.Labels[runtime.LabelDockerCheck] = "instance"
+	for _, entries := range [][]api.AgentInfo{{info}, {runningAgent(), info}} {
+		var execs []execRecord
+		m := &AgentManager{Runtime: newSendKeysMock(entries, &execs, nil)}
+		if err := m.SendKeys(t.Context(), "proj-1", "test-agent", "agent-abc", "C-c"); !errors.Is(err, ErrKeysUnsupported) || len(execs) != 0 {
+			t.Fatalf("expected refusal before exec, got %v and %d calls", err, len(execs))
+		}
+	}
+}
+
 // TestSendKeys_UnsupportedBackend covers the case where a manager whose
 // runtime backend does not support keys delivery must fail with
 // ErrKeysUnsupported before any resolution or Exec attempt.

@@ -364,8 +364,11 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	if layoutAgentName == "" {
 		layoutAgentName = api.Slugify(in.Name)
 	}
-	if sce := s.checkAndRepairBrokerLayout(ctx, layoutProjectSlug(in.ProjectSlug, in.ProjectPath), layoutAgentName, hubDefaults); sce != nil {
-		return nil, sce
+	isCheck := in.Config != nil && in.Config.DockerCheck
+	if !isCheck {
+		if sce := s.checkAndRepairBrokerLayout(ctx, layoutProjectSlug(in.ProjectSlug, in.ProjectPath), layoutAgentName, hubDefaults); sce != nil {
+			return nil, sce
+		}
 	}
 
 	ctx, span := tracer.Start(ctx, "broker.agent.provision")
@@ -568,7 +571,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	// A path recovered from the agent's container is already a .scion
 	// directory; it is not a project root to initialize, so it skips this
 	// block (see ProjectPathFromContainer).
-	if in.ProjectPath != "" && !in.ProjectPathFromContainer && (in.ProjectSlug != "" || in.ProjectID != "") {
+	if !isCheck && in.ProjectPath != "" && !in.ProjectPathFromContainer && (in.ProjectSlug != "" || in.ProjectID != "") {
 		// The project's identity files and directories are written under
 		// the process-wide workspace lock on the project, so two Runtime
 		// Broker instances never write them concurrently. It is released
@@ -708,6 +711,10 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		res = res.forCreate(in.Name)
 	} else {
 		res = res.forExistingAgent(in.Name)
+	}
+	check, refusal := s.dockerCheckStart(in, res)
+	if refusal != nil {
+		return nil, refusal
 	}
 	if isCloudRunRuntimeName(dispatchRuntimeType) && effectiveWorktreePerAgentDispatch(in.WorkspaceMode, in.ResolvedEnv, in.Config) {
 		return nil, cloudRunWorktreePerAgentRefusalError(in.Name)
@@ -1212,6 +1219,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 
 	// --- Build StartOptions ---
 	opts := api.StartOptions{
+		DockerCheck:        check,
 		Name:               in.Name,
 		Persistence:        in.Persistence,
 		BrokerMode:         true,
@@ -1360,7 +1368,11 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	}
 
 	// --- Template hydration ---
-	if in.Prehydrated.TemplateDone {
+	if check != nil {
+		// "default" is an inert client placeholder. Do not load a template
+		// from the project, the Hub or a remote source.
+		opts.Template, templateSlug = "", ""
+	} else if in.Prehydrated.TemplateDone {
 		if in.Prehydrated.TemplatePath != "" {
 			opts.Template = in.Prehydrated.TemplatePath
 		}
@@ -1414,7 +1426,14 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	}
 	// Drift visibility: WARN when a broker-local copy of the same name
 	// differs from the hub copy this launch uses (ptone/scion#611).
-	if opts.HarnessConfigPath != "" && in.Config != nil {
+	if check != nil {
+		if !s.dispatchFromColocatedHub(ctx, in.HTTPRequest, hubConn) || opts.HarnessConfigPath == "" || opts.HarnessConfigContentHash != check.HarnessConfigHash {
+			return nil, &startContextError{Status: http.StatusBadRequest, Message: "Docker check requires a colocated, pinned harness-config"}
+		}
+		if refusal := verifyDockerCheckHarness(opts.HarnessConfigPath, check.HarnessConfigHash); refusal != nil {
+			return nil, refusal
+		}
+	} else if opts.HarnessConfigPath != "" && in.Config != nil {
 		s.warnHarnessConfigDrift(in.AgentID, in.Config.HarnessConfig, opts.HarnessConfigPath, in.ProjectPath, in.Config.HarnessConfigHash)
 	}
 
@@ -1422,7 +1441,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	// Same template and harness-config resolution as Provision, side-effect
 	// free. Only a policy refusal is acted on here; any other resolution
 	// error is left to Provision/Start, which report it as before.
-	if in.PolicyPreflight {
+	if in.PolicyPreflight && check == nil {
 		if err := agent.PreflightResolve(ctx, opts); err != nil {
 			if _, refused := harnessPolicyRefusalFrom(err); refused {
 				span.SetStatus(codes.Error, err.Error())
@@ -1775,7 +1794,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	// Only inject if the user has explicitly opted in via settings.
 	// Never in hosted mode (like host credential files, whatever the setting
 	// says), and never for an agent without credentials.
-	if s.config.WorkstationMode && isColocated && !in.NoAuth {
+	if check == nil && s.config.WorkstationMode && isColocated && !in.NoAuth {
 		if adcGlobalDir, gErr := config.GetGlobalDir(); gErr == nil {
 			if vs, loadErr := config.LoadSingleFileVersioned(adcGlobalDir); loadErr == nil &&
 				vs != nil && vs.AutoInjectGcloudADC {
@@ -1806,7 +1825,11 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	// Host credential files (workstation parity with local mode): decided
 	// here, per start, and gathered by the agent manager once the harness
 	// auth metadata is known (pkg/agent/run.go). Never persisted.
-	opts.HostCredentialFiles = s.colocatedHostCredentials(ctx, in.HTTPRequest, hubConn)
+	if check == nil {
+		opts.HostCredentialFiles = s.colocatedHostCredentials(ctx, in.HTTPRequest, hubConn)
+	} else {
+		opts.Env, opts.ResolvedSecrets, opts.HubIssuedToken = nil, nil, ""
+	}
 
 	// --- Manager resolution ---
 	// mgr and dispatchRuntimeType were already resolved once, above, for the

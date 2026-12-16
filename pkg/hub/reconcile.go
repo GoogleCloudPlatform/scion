@@ -858,6 +858,9 @@ func (s *Server) execDispatchFinalizeEnv(ctx context.Context, d store.BrokerDisp
 	if err != nil {
 		return "", err
 	}
+	if agent.IsDockerCheck() {
+		return "", errDockerCheckEnv
+	}
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
 		return "", fmt.Errorf("no dispatcher available")
@@ -908,6 +911,9 @@ func (s *Server) execDispatchCreate(ctx context.Context, d store.BrokerDispatch)
 	agent, err := s.resolveDispatchAgent(ctx, d)
 	if err != nil {
 		return "", err
+	}
+	if agent.IsDockerCheck() {
+		return "", errDockerCheckEnv
 	}
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
