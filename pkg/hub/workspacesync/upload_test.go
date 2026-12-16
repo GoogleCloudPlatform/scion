@@ -168,9 +168,13 @@ func (f *uploadTestFixture) doPost(t *testing.T, callerBrokerID, targetBrokerID,
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/runtime-brokers/"+targetBrokerID+"/agents/"+agentID+"/workspace-upload", bytes.NewReader(raw))
 	rr := httptest.NewRecorder()
+	var stor storage.Storage
+	if f.stor != nil {
+		stor = f.stor
+	}
 	deps := Deps{
 		Store:           f.st,
-		Storage:         f.stor,
+		Storage:         stor,
 		HubID:           f.hubID,
 		SignedURLExpiry: 15 * time.Minute,
 		Log:             slog.New(slog.NewTextHandler(&f.logBuf, nil)),
@@ -289,6 +293,20 @@ func TestHandleUpload_AuthzMatrix(t *testing.T) {
 
 	t.Run("local storage gets 409 workspace_download_unsupported", func(t *testing.T) {
 		f := newUploadTestFixture(storage.ProviderLocal)
+		rr := f.doPost(t, f.broker, f.broker, f.agent.ID, validReq)
+		require.Equal(t, http.StatusConflict, rr.Code)
+		var resp struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		assert.Equal(t, ErrCodeWorkspaceDownloadUnsupported, resp.Error.Code)
+	})
+
+	t.Run("nil storage gets 409 workspace_download_unsupported", func(t *testing.T) {
+		f := newUploadTestFixture(storage.ProviderGCS)
+		f.stor = nil
 		rr := f.doPost(t, f.broker, f.broker, f.agent.ID, validReq)
 		require.Equal(t, http.StatusConflict, rr.Code)
 		var resp struct {

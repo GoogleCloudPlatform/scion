@@ -135,8 +135,8 @@ func HandleUpload(w http.ResponseWriter, r *http.Request, deps Deps, brokerID, a
 		return
 	}
 
-	// 5. Storage must support remote signed URLs (GCS or S3).
-	if !storage.SupportsRemoteSignedURLs(deps.Storage) {
+	// 5. Storage must be configured and support remote signed URLs (GCS or S3).
+	if deps.Storage == nil || !storage.SupportsRemoteSignedURLs(deps.Storage) {
 		apierr.WriteError(w, http.StatusConflict, ErrCodeWorkspaceDownloadUnsupported, workspaceUploadUnsupportedMessage, nil)
 		return
 	}
