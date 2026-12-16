@@ -33,26 +33,26 @@ import (
 // accepts https, ssh, scp-style and git URLs and an empty spec.
 func TestCheckDispatchCloneURLs(t *testing.T) {
 	for _, u := range []string{"/srv/refused.example/repo", "file:///srv/refused.example/repo", "http://refused.example/org/repo.git", "ext::sh -c refused.example", "-urefused.example"} {
-		err := checkDispatchCloneURLs(WorkspaceDispatchSpec{GitClone: &api.GitCloneConfig{URL: u}})
+		err := checkDispatchCloneURLs(WorkspaceDispatchSpec{GitClone: &api.GitCloneConfig{URL: u}}, nil)
 		require.ErrorIs(t, err, provision.ErrHostCloneURLRefused, u)
 		assert.True(t, strings.HasPrefix(err.Error(), "clone-per-agent: "), err.Error())
 		assert.NotContains(t, err.Error(), "refused.example")
 
-		err = checkDispatchCloneURLs(WorkspaceDispatchSpec{SharedWorkspaceClone: &api.GitCloneConfig{URL: u}})
+		err = checkDispatchCloneURLs(WorkspaceDispatchSpec{SharedWorkspaceClone: &api.GitCloneConfig{URL: u}}, nil)
 		require.ErrorIs(t, err, provision.ErrHostCloneURLRefused, u)
 		assert.True(t, strings.HasPrefix(err.Error(), "shared-workspace: "), err.Error())
 	}
 	for _, u := range []string{"https://github.com/org/repo.git", "ssh://git@github.com/org/repo.git", "git@github.com:org/repo.git", "git://github.com/org/repo.git"} {
-		assert.NoError(t, checkDispatchCloneURLs(WorkspaceDispatchSpec{GitClone: &api.GitCloneConfig{URL: u}, SharedWorkspaceClone: &api.GitCloneConfig{URL: u}}), u)
+		assert.NoError(t, checkDispatchCloneURLs(WorkspaceDispatchSpec{GitClone: &api.GitCloneConfig{URL: u}, SharedWorkspaceClone: &api.GitCloneConfig{URL: u}}, nil), u)
 	}
-	assert.NoError(t, checkDispatchCloneURLs(WorkspaceDispatchSpec{}))
+	assert.NoError(t, checkDispatchCloneURLs(WorkspaceDispatchSpec{}, nil))
 }
 
 // A create dispatch refused for its clone URL answers 422 with the fixed
 // refusal text, naming no URL.
 func TestDispatchCreateErrorResponse_RefusedCloneURL(t *testing.T) {
 	w := httptest.NewRecorder()
-	err := fmt.Errorf("DispatchAgentCreate: %w", checkDispatchCloneURLs(WorkspaceDispatchSpec{GitClone: &api.GitCloneConfig{URL: "http://refused.example/org/repo.git"}}))
+	err := fmt.Errorf("DispatchAgentCreate: %w", checkDispatchCloneURLs(WorkspaceDispatchSpec{GitClone: &api.GitCloneConfig{URL: "http://refused.example/org/repo.git"}}, nil))
 	require.True(t, errors.Is(err, provision.ErrHostCloneURLRefused))
 	dispatchCreateErrorResponse(w, err, "agent-1")
 	assert.Equal(t, http.StatusUnprocessableEntity, w.Code)

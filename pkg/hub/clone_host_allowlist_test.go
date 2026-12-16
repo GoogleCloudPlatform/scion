@@ -18,6 +18,7 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +28,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projectremote"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -316,71 +319,501 @@ func TestProjectWorkspacePull_AllowedCloneHosts(t *testing.T) {
 }
 
 func TestProjectPatchCloneURLLabel_AllowedCloneHosts(t *testing.T) {
-	srv, s := testServer(t)
-	srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+	t.Run("refused and allowed when allow-list is set", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
 
-	legacy := &store.Project{
-		ID:        api.NewUUID(),
-		Name:      "patch-legacy",
-		Slug:      "patch-legacy",
-		GitRemote: "evil.example/org/repo",
-		OwnerID:   DevUserID,
-		CreatedBy: DevUserID,
-		Labels: map[string]string{
-			store.LabelWorkspaceMode: store.WorkspaceModeShared,
-			store.LabelCloneURL:      "https://evil.example/org/repo",
-		},
-	}
-	require.NoError(t, s.CreateProject(context.Background(), legacy))
+		legacy := &store.Project{
+			ID:        api.NewUUID(),
+			Name:      "patch-legacy",
+			Slug:      "patch-legacy",
+			GitRemote: "evil.example/org/repo",
+			OwnerID:   DevUserID,
+			CreatedBy: DevUserID,
+			Labels: map[string]string{
+				store.LabelWorkspaceMode: store.WorkspaceModeShared,
+				store.LabelCloneURL:      "https://evil.example/org/repo",
+			},
+		}
+		require.NoError(t, s.CreateProject(context.Background(), legacy))
 
-	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+legacy.ID, map[string]any{
-		"labels": map[string]string{store.LabelCloneURL: "https://evil.example/org/repo.git"},
+		rec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+legacy.ID, map[string]any{
+			"labels": map[string]string{store.LabelCloneURL: "https://evil.example/org/repo.git"},
+		})
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "evil.example")
+
+		// Deleting scion.dev/clone-url (null) when GitRemote is disallowed must also be refused.
+		delRec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+legacy.ID, map[string]any{
+			"labels": map[string]any{store.LabelCloneURL: nil},
+		})
+		require.Equal(t, http.StatusUnprocessableEntity, delRec.Code, delRec.Body.String())
+		assert.Contains(t, delRec.Body.String(), "evil.example")
+
+		allowed := &store.Project{
+			ID:        api.NewUUID(),
+			Name:      "patch-allowed",
+			Slug:      "patch-allowed",
+			GitRemote: "github.com/acme/repo",
+			OwnerID:   DevUserID,
+			CreatedBy: DevUserID,
+			Labels: map[string]string{
+				store.LabelWorkspaceMode: store.WorkspaceModeShared,
+				store.LabelCloneURL:      "https://github.com/acme/repo",
+			},
+		}
+		require.NoError(t, s.CreateProject(context.Background(), allowed))
+
+		okRec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+allowed.ID, map[string]any{
+			"labels": map[string]string{store.LabelCloneURL: "https://github.com/acme/repo.git"},
+		})
+		require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
 	})
-	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "evil.example")
 
-	allowed := &store.Project{
-		ID:        api.NewUUID(),
-		Name:      "patch-allowed",
-		Slug:      "patch-allowed",
-		GitRemote: "github.com/acme/repo",
-		OwnerID:   DevUserID,
-		CreatedBy: DevUserID,
-		Labels: map[string]string{
-			store.LabelWorkspaceMode: store.WorkspaceModeShared,
-			store.LabelCloneURL:      "https://github.com/acme/repo",
-		},
-	}
-	require.NoError(t, s.CreateProject(context.Background(), allowed))
+	t.Run("unset allow-list preserves default patch behaviour", func(t *testing.T) {
+		srv, s := testServer(t)
 
-	okRec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+allowed.ID, map[string]any{
-		"labels": map[string]string{store.LabelCloneURL: "https://github.com/acme/repo.git"},
+		proj := &store.Project{
+			ID:        api.NewUUID(),
+			Name:      "patch-unset",
+			Slug:      "patch-unset",
+			GitRemote: "unlisted.example/org/repo",
+			OwnerID:   DevUserID,
+			CreatedBy: DevUserID,
+			Labels: map[string]string{
+				store.LabelWorkspaceMode: store.WorkspaceModeShared,
+				store.LabelCloneURL:      "https://unlisted.example/org/repo",
+			},
+		}
+		require.NoError(t, s.CreateProject(context.Background(), proj))
+
+		okRec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
+			"labels": map[string]string{store.LabelCloneURL: "https://unlisted.example/org/repo.git"},
+		})
+		require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
 	})
-	require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
 }
 
 func TestWorkspaceMigrationProbe_AllowedCloneHosts(t *testing.T) {
-	srv, _ := testServer(t)
-	srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+	t.Run("refused host fails before DNS lookup", func(t *testing.T) {
+		srv, _ := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
 
-	lookupCalled := false
-	probe := &hubWorkspaceMigrationGitProbe{
-		srv: srv,
-		lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
-			lookupCalled = true
-			return nil, assert.AnError
-		},
+		lookupCalled := false
+		probe := &hubWorkspaceMigrationGitProbe{
+			srv: srv,
+			lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+				lookupCalled = true
+				return nil, assert.AnError
+			},
+		}
+
+		res, err := probe.ProbeRemote(context.Background(), workspacemigrate.RemoteProbeInput{
+			RemoteURL:        "https://evil.example/org/repo.git",
+			NormalizedRemote: "evil.example/org/repo",
+		})
+		require.NoError(t, err)
+		assert.False(t, res.Reachable)
+		assert.Contains(t, res.Detail, "evil.example")
+		assert.Contains(t, res.Detail, config.AllowedCloneHostsKey)
+		assert.False(t, lookupCalled, "disallowed host must be refused before DNS/network lookup")
+	})
+
+	t.Run("allowed host proceeds to DNS lookup", func(t *testing.T) {
+		srv, _ := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+		lookupCalled := false
+		probe := &hubWorkspaceMigrationGitProbe{
+			srv: srv,
+			lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+				lookupCalled = true
+				return nil, assert.AnError
+			},
+		}
+
+		res, err := probe.ProbeRemote(context.Background(), workspacemigrate.RemoteProbeInput{
+			RemoteURL:        "https://github.com/acme/repo.git",
+			NormalizedRemote: "github.com/acme/repo",
+		})
+		require.NoError(t, err)
+		assert.True(t, lookupCalled, "allowed host must proceed past allow-list gate")
+		assert.NotContains(t, res.Detail, config.AllowedCloneHostsKey)
+	})
+
+	t.Run("unset allow-list proceeds to DNS lookup", func(t *testing.T) {
+		srv, _ := testServer(t)
+
+		lookupCalled := false
+		probe := &hubWorkspaceMigrationGitProbe{
+			srv: srv,
+			lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+				lookupCalled = true
+				return nil, assert.AnError
+			},
+		}
+
+		res, err := probe.ProbeRemote(context.Background(), workspacemigrate.RemoteProbeInput{
+			RemoteURL:        "https://unlisted.example/org/repo.git",
+			NormalizedRemote: "unlisted.example/org/repo",
+		})
+		require.NoError(t, err)
+		assert.True(t, lookupCalled, "unset allow-list must proceed past allow-list gate")
+		assert.NotContains(t, res.Detail, config.AllowedCloneHostsKey)
+	})
+}
+
+func TestWorkspaceMigrationValidateGitRemote_AllowedCloneHosts(t *testing.T) {
+	newSharedProject := func(t *testing.T, s store.Store, slug string) *store.Project {
+		t.Helper()
+		p := &store.Project{
+			ID:        api.NewUUID(),
+			Name:      slug,
+			Slug:      slug,
+			OwnerID:   DevUserID,
+			CreatedBy: DevUserID,
+			Labels: map[string]string{
+				store.LabelWorkspaceMode: store.WorkspaceModeShared,
+			},
+		}
+		require.NoError(t, s.CreateProject(context.Background(), p))
+		return p
 	}
 
-	res, err := probe.ProbeRemote(context.Background(), workspacemigrate.RemoteProbeInput{
-		RemoteURL:        "https://evil.example/org/repo.git",
-		NormalizedRemote: "evil.example/org/repo",
+	hasRemoteInvalid := func(res workspacemigrate.PreflightResult) (bool, string) {
+		for _, c := range res.Checks {
+			if c.Check == workspacemigrate.CheckRemoteInvalid && c.Status == workspacemigrate.CheckStatusBlock {
+				return true, c.Detail
+			}
+		}
+		return false, ""
+	}
+
+	t.Run("refused host produces CheckRemoteInvalid", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+		proj := newSharedProject(t, s, "mig-refused")
+
+		res, _, err := srv.workspaceMigrationService().Preflight(context.Background(), proj, workspacemigrate.Request{
+			TargetMode: string(store.SharingModeClonePerAgent),
+			GitRemote:  "https://evil.example/org/repo.git",
+		})
+		require.NoError(t, err)
+		found, detail := hasRemoteInvalid(res)
+		require.True(t, found, "disallowed remote must fail ValidateGitRemote")
+		assert.Contains(t, detail, "evil.example")
+		assert.Contains(t, detail, config.AllowedCloneHostsKey)
 	})
-	require.NoError(t, err)
-	assert.False(t, res.Reachable)
-	assert.Contains(t, res.Detail, "evil.example")
-	assert.Contains(t, res.Detail, config.AllowedCloneHostsKey)
-	assert.False(t, lookupCalled, "disallowed host must be refused before DNS/network lookup")
+
+	t.Run("allowed host passes ValidateGitRemote", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+		proj := newSharedProject(t, s, "mig-allowed")
+
+		res, _, err := srv.workspaceMigrationService().Preflight(context.Background(), proj, workspacemigrate.Request{
+			TargetMode: string(store.SharingModeClonePerAgent),
+			GitRemote:  "https://github.com/acme/repo.git",
+		})
+		require.NoError(t, err)
+		found, detail := hasRemoteInvalid(res)
+		assert.False(t, found, "allowed remote must pass ValidateGitRemote: %s", detail)
+	})
+
+	t.Run("unset allow-list passes ValidateGitRemote", func(t *testing.T) {
+		srv, s := testServer(t)
+		proj := newSharedProject(t, s, "mig-unset")
+
+		res, _, err := srv.workspaceMigrationService().Preflight(context.Background(), proj, workspacemigrate.Request{
+			TargetMode: string(store.SharingModeClonePerAgent),
+			GitRemote:  "https://unlisted.example/org/repo.git",
+		})
+		require.NoError(t, err)
+		found, detail := hasRemoteInvalid(res)
+		assert.False(t, found, "unset allow-list must pass ValidateGitRemote: %s", detail)
+	})
+}
+
+func TestProjectRegister_AllowedCloneHosts(t *testing.T) {
+	t.Run("refused host returns 422 and persists no project", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/register", RegisterProjectRequest{
+			Name:      "Register Refused",
+			GitRemote: "https://evil.example/org/repo.git",
+		})
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "evil.example")
+		assert.Contains(t, rec.Body.String(), config.AllowedCloneHostsKey)
+
+		list, err := s.ListProjects(context.Background(), store.ProjectFilter{}, store.ListOptions{Limit: 1000})
+		require.NoError(t, err)
+		for _, p := range list.Items {
+			assert.NotEqual(t, "Register Refused", p.Name)
+		}
+	})
+
+	t.Run("allowed host succeeds", func(t *testing.T) {
+		srv, _ := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/register", RegisterProjectRequest{
+			Name:      "Register Allowed",
+			GitRemote: "https://github.com/acme/repo.git",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"created":true`)
+	})
+
+	t.Run("unset allow-list allows any host", func(t *testing.T) {
+		srv, _ := testServer(t)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/register", RegisterProjectRequest{
+			Name:      "Register Unset",
+			GitRemote: "https://unlisted.example/org/repo.git",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"created":true`)
+	})
+}
+
+func TestProjectClone_AllowedCloneHosts(t *testing.T) {
+	seedSource := func(t *testing.T, s store.Store, slug, remote string) *store.Project {
+		t.Helper()
+		p := &store.Project{
+			ID:        api.NewUUID(),
+			Name:      slug,
+			Slug:      slug,
+			GitRemote: remote,
+			OwnerID:   DevUserID,
+			CreatedBy: DevUserID,
+			Labels: map[string]string{
+				store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+			},
+		}
+		require.NoError(t, s.CreateProject(context.Background(), p))
+		return p
+	}
+
+	t.Run("refused host returns 422 and creates no clone", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+		src := seedSource(t, s, "clone-src-refused", "github.com/acme/src")
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", CloneProjectRequest{
+			Name:      "Clone Refused",
+			GitRemote: "https://evil.example/org/repo.git",
+		})
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "evil.example")
+		assert.Contains(t, rec.Body.String(), config.AllowedCloneHostsKey)
+
+		list, err := s.ListProjects(context.Background(), store.ProjectFilter{}, store.ListOptions{Limit: 1000})
+		require.NoError(t, err)
+		for _, p := range list.Items {
+			assert.NotEqual(t, "Clone Refused", p.Name)
+		}
+	})
+
+	t.Run("allowed host succeeds", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+		src := seedSource(t, s, "clone-src-allowed", "github.com/acme/src")
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", CloneProjectRequest{
+			Name:      "Clone Allowed",
+			GitRemote: "https://github.com/acme/dest.git",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	})
+
+	t.Run("unset allow-list allows any host", func(t *testing.T) {
+		srv, s := testServer(t)
+		src := seedSource(t, s, "clone-src-unset", "github.com/acme/src")
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", CloneProjectRequest{
+			Name:      "Clone Unset",
+			GitRemote: "https://unlisted.example/org/repo.git",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	})
+}
+
+func TestProjectImport_AllowedCloneHosts(t *testing.T) {
+	runImport := func(srv *Server, name, remote string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		plan := &projecttransfer.ImportPlan{
+			Name: name,
+			Project: &projectbundle.ProjectSpec{
+				Workspace: &projectbundle.WorkspaceSpec{
+					Mode:      store.WorkspaceModePerAgent,
+					GitRemote: remote,
+				},
+			},
+		}
+		bundle := &projectbundle.Bundle{
+			Manifest: &projectbundle.Manifest{
+				Metadata: projectbundle.Metadata{Name: name},
+			},
+		}
+		srv.executeProjectImport(context.Background(), rec, DevUserID, bundle, plan, projecttransfer.ImportRequest{}, nil, "", "", nil)
+		return rec
+	}
+
+	t.Run("refused host returns 422 and creates no project", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+		rec := runImport(srv, "Import Refused", "https://evil.example/org/repo.git")
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "evil.example")
+		assert.Contains(t, rec.Body.String(), config.AllowedCloneHostsKey)
+
+		list, err := s.ListProjects(context.Background(), store.ProjectFilter{}, store.ListOptions{Limit: 1000})
+		require.NoError(t, err)
+		for _, p := range list.Items {
+			assert.NotEqual(t, "Import Refused", p.Name)
+		}
+	})
+
+	t.Run("allowed host succeeds", func(t *testing.T) {
+		srv, _ := testServer(t)
+		srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+		rec := runImport(srv, "Import Allowed", "https://github.com/acme/repo.git")
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	})
+
+	t.Run("unset allow-list allows any host", func(t *testing.T) {
+		srv, _ := testServer(t)
+
+		rec := runImport(srv, "Import Unset", "https://unlisted.example/org/repo.git")
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	})
+}
+
+func TestBrokerDispatch_AllowedCloneHosts(t *testing.T) {
+	setupDispatch := func(t *testing.T, allowed []string, workspaceMode, remote, cloneURL string) (*HTTPAgentDispatcher, *mockRuntimeBrokerClient, *store.Agent) {
+		t.Helper()
+		_, s := testServer(t)
+		ctx := context.Background()
+
+		broker := &store.RuntimeBroker{
+			ID:       api.NewUUID(),
+			Name:     "dispatch-broker",
+			Slug:     "dispatch-broker",
+			Endpoint: "http://127.0.0.1:9999",
+			Status:   store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+
+		proj := &store.Project{
+			ID:        api.NewUUID(),
+			Name:      "dispatch-proj",
+			Slug:      "dispatch-proj",
+			GitRemote: remote,
+			OwnerID:   DevUserID,
+			CreatedBy: DevUserID,
+			Labels: map[string]string{
+				store.LabelWorkspaceMode: workspaceMode,
+				store.LabelCloneURL:      cloneURL,
+			},
+		}
+		require.NoError(t, s.CreateProject(ctx, proj))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID:  proj.ID,
+			BrokerID:   broker.ID,
+			BrokerName: broker.Name,
+			Status:     store.BrokerStatusOnline,
+		}))
+
+		agent := &store.Agent{
+			ID:              api.NewUUID(),
+			Slug:            "dispatch-agent",
+			Name:            "dispatch-agent",
+			ProjectID:       proj.ID,
+			RuntimeBrokerID: broker.ID,
+			AppliedConfig: &store.AgentAppliedConfig{
+				HarnessConfig: "claude",
+				GitClone: &api.GitCloneConfig{
+					URL:    cloneURL,
+					Branch: "main",
+				},
+			},
+		}
+		if workspaceMode == store.WorkspaceModeShared {
+			agent.AppliedConfig.GitClone = nil
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+
+		client := &mockRuntimeBrokerClient{}
+		disp := NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default())
+		disp.SetAllowedCloneHosts(allowed)
+		return disp, client, agent
+	}
+
+	for _, mode := range []struct {
+		name          string
+		workspaceMode string
+		wantPrefix    string
+	}{
+		{"GitClone (clone-per-agent)", store.WorkspaceModePerAgent, "clone-per-agent:"},
+		{"SharedWorkspaceClone (shared-plain)", store.WorkspaceModeShared, "shared-workspace:"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Run("refused on create and start before broker call", func(t *testing.T) {
+				disp, client, agent := setupDispatch(t, []string{"github.com/acme"}, mode.workspaceMode, "evil.example/org/repo", "https://evil.example/org/repo.git")
+				if mode.workspaceMode == store.WorkspaceModeShared {
+					// Ensure SharedWorkspaceClone is populated for shared-plain.
+					disp.SetHostedMode(true)
+				}
+
+				_, createErr := disp.buildCreateRequest(context.Background(), agent, "DispatchAgentCreate")
+				require.ErrorIs(t, createErr, config.ErrCloneHostNotAllowed)
+				assert.Contains(t, createErr.Error(), mode.wantPrefix)
+				assert.Contains(t, createErr.Error(), "evil.example")
+				assert.False(t, client.createCalled, "disallowed create must not reach broker")
+
+				// Verify dispatchCreateErrorResponse maps allow-list error to HTTP 422.
+				w := httptest.NewRecorder()
+				dispatchCreateErrorResponse(w, createErr, agent.ID)
+				assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
+				assert.Contains(t, w.Body.String(), "evil.example")
+
+				_, startErr := disp.buildStartEnv(context.Background(), agent, "DispatchAgentStart", mintSiteStart)
+				require.ErrorIs(t, startErr, config.ErrCloneHostNotAllowed)
+				assert.Contains(t, startErr.Error(), mode.wantPrefix)
+				assert.Contains(t, startErr.Error(), "evil.example")
+				assert.False(t, client.startCalled, "disallowed start must not reach broker")
+			})
+
+			t.Run("allowed host passes create and start URL check", func(t *testing.T) {
+				disp, _, agent := setupDispatch(t, []string{"github.com/acme"}, mode.workspaceMode, "github.com/acme/repo", "https://github.com/acme/repo.git")
+				if mode.workspaceMode == store.WorkspaceModeShared {
+					disp.SetHostedMode(true)
+				}
+
+				_, createErr := disp.buildCreateRequest(context.Background(), agent, "DispatchAgentCreate")
+				assert.NotErrorIs(t, createErr, config.ErrCloneHostNotAllowed)
+
+				_, startErr := disp.buildStartEnv(context.Background(), agent, "DispatchAgentStart", mintSiteStart)
+				assert.NotErrorIs(t, startErr, config.ErrCloneHostNotAllowed)
+			})
+
+			t.Run("unset allow-list passes create and start URL check", func(t *testing.T) {
+				disp, _, agent := setupDispatch(t, nil, mode.workspaceMode, "unlisted.example/org/repo", "https://unlisted.example/org/repo.git")
+				if mode.workspaceMode == store.WorkspaceModeShared {
+					disp.SetHostedMode(true)
+				}
+
+				_, createErr := disp.buildCreateRequest(context.Background(), agent, "DispatchAgentCreate")
+				assert.NotErrorIs(t, createErr, config.ErrCloneHostNotAllowed)
+
+				_, startErr := disp.buildStartEnv(context.Background(), agent, "DispatchAgentStart", mintSiteStart)
+				assert.NotErrorIs(t, startErr, config.ErrCloneHostNotAllowed)
+			})
+		})
+	}
 }
 
 func TestNeverAPIWritable_AllowedCloneHostsRefused(t *testing.T) {

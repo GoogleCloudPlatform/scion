@@ -2527,6 +2527,15 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 			registerLabels = make(map[string]string, 1)
 		}
 		registerLabels[store.LabelProjectOrigin] = store.ProjectOriginLinked
+		if len(s.config.AllowedCloneHosts) > 0 && (normalizedRemote != "" || registerLabels[store.LabelCloneURL] != "") {
+			cloneURL := resolveCloneURL(registerLabels[store.LabelCloneURL], normalizedRemote)
+			if err := checkHubProjectCloneURL(cloneURL, s.config.AllowedCloneHosts); err != nil {
+				if !writeSharedCloneSourceRefused(w, err) {
+					InternalError(w)
+				}
+				return
+			}
+		}
 		project = &store.Project{
 			ID:        projectID,
 			Name:      displayName,
@@ -4275,10 +4284,10 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 				return errProjectPatchAborted
 			}
 			if len(s.config.AllowedCloneHosts) > 0 {
-				if rawPtr, present := updates.Labels[store.LabelCloneURL]; present && rawPtr != nil {
-					newVal := merged[store.LabelCloneURL]
-					if newVal != "" && newVal != latest.Labels[store.LabelCloneURL] {
-						if err := checkHubProjectCloneURL(newVal, s.config.AllowedCloneHosts); err != nil {
+				if _, present := updates.Labels[store.LabelCloneURL]; present {
+					effectiveCloneURL := resolveCloneURL(merged[store.LabelCloneURL], latest.GitRemote)
+					if effectiveCloneURL != "" {
+						if err := checkHubProjectCloneURL(effectiveCloneURL, s.config.AllowedCloneHosts); err != nil {
 							cloneHostRefErr = err
 							return errProjectPatchAborted
 						}
