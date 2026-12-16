@@ -1138,7 +1138,7 @@ export class ScionChatDecisions extends LitElement {
       flex-direction: column;
       cursor: default;
       border-color: var(--scion-primary, #3b82f6);
-      background: var(--scion-primary-50, #eff6ff);
+      background: var(--scion-primary-tint, #eff6ff);
       box-shadow: inset 0 0 0 1px var(--scion-primary, #3b82f6);
       user-select: auto;
       -webkit-user-select: auto;

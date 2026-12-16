@@ -211,7 +211,7 @@ export const decisionsPageSharedStyles: CSSResult = css`
     gap: 0.75rem;
     padding: 0.5rem 0.75rem;
     margin: 0.5rem 0;
-    background: var(--scion-primary-50, rgba(59, 130, 246, 0.12));
+    background: var(--scion-primary-tint, #eff6ff);
     border: 1px solid var(--scion-primary, #3b82f6);
     border-radius: var(--scion-radius-lg, 0.75rem);
     font-size: 0.875rem;

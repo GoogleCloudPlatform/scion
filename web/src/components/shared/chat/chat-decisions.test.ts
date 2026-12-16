@@ -181,6 +181,18 @@ describe('pending', () => {
     ).toContain('display: none');
   });
 
+  it('styles selected Other option (.opt.sel) with a theme-aware tint instead of fixed --scion-primary-50', () => {
+    const rules = elementStyleRules('scion-chat-decisions');
+    const selRule = rules.get('.opt.sel') ?? '';
+    expect(selRule).toContain('var(--scion-primary-tint');
+    expect(selRule).not.toContain('--scion-primary-50');
+    for (const [selector, body] of rules) {
+      expect(body, `${selector} must not use fixed light-theme --scion-primary-50`).not.toContain(
+        '--scion-primary-50'
+      );
+    }
+  });
+
   it('stacks choices as rows with descriptions when any choice has one', async () => {
     const el = await mount([
       view({

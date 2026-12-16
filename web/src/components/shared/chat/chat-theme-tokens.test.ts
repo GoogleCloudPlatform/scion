@@ -296,6 +296,45 @@ describe('chat banner and reply contrast', () => {
     const userPillBg = over(mentionBg, userBubbleBg);
     expect(contrast(fg, userPillBg), 'mention on dark user bubble').toBeGreaterThanOrEqual(4.5);
   });
+
+  it('keeps selected decision Other option (.opt.sel) and selection bar (.selbar) AA-readable in both themes', () => {
+    const decisionsCss = read('chat-decisions.ts');
+    const selBgToken = token(rule(decisionsCss, '.opt.sel').get('background'));
+    const selFgToken = token(rule(decisionsCss, '.opt').get('color'));
+    const selDescToken = token(rule(decisionsCss, '.opt .desc').get('color'));
+
+    const viewsCss = readFileSync(join(srcDir, 'components/shared/decisions-views.ts'), 'utf8');
+    const selbarBgToken = token(rule(viewsCss, '.selbar').get('background'));
+    const selbarFgToken = token(rule(viewsCss, '.selbar').get('color'));
+
+    for (const [theme, vars] of [
+      ['light', light],
+      ['dark', dark],
+    ] as const) {
+      const get = resolver(vars);
+      const surface = get('--scion-surface');
+      const selBg = over(get(selBgToken), surface);
+      expect(contrast(get(selFgToken), selBg), `.opt.sel label (${theme})`).toBeGreaterThanOrEqual(
+        4.5
+      );
+      expect(
+        contrast(get(selDescToken), selBg),
+        `.opt.sel description (${theme})`
+      ).toBeGreaterThanOrEqual(4.5);
+
+      const selbarBg = over(get(selbarBgToken), get('--scion-bg'));
+      expect(
+        contrast(get(selbarFgToken), selbarBg),
+        `.selbar text (${theme})`
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // In dark mode, .opt.sel must not resolve to the fixed light-theme #eff6ff background.
+    const darkGet = resolver(dark);
+    expect(over(darkGet(selBgToken), darkGet('--scion-surface'))).not.toEqual(
+      resolver(light)('--scion-primary-50')
+    );
+  });
 });
 
 describe('callout and notice token contrast (#7221)', () => {
