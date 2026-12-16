@@ -171,11 +171,11 @@ func markBrokerEmbedded(t *testing.T, f *bypassAgentsFixture) {
 // multi-profile embedded broker.
 func markBrokerRuntimeProfile(t *testing.T, f *bypassAgentsFixture, profileType string) {
 	t.Helper()
-	ctx := context.Background()
-	b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
-	require.NoError(t, err)
-	b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-" + b.ID + "-" + profileType), Type: profileType, DisplayName: profileType}
-	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
+	var rt *api.RuntimeTargetDescriptor
+	if profileType != "" {
+		rt = &api.RuntimeTargetDescriptor{ID: tid("rt-" + f.broker.ID + "-" + profileType), Type: profileType, DisplayName: profileType}
+	}
+	replaceBrokerRuntimeTarget(t, f.store, f.broker.ID, rt)
 }
 
 // markBrokerStockProfiles records the stock embedded-broker profile shape
@@ -188,15 +188,13 @@ func markBrokerRuntimeProfile(t *testing.T, f *bypassAgentsFixture, profileType 
 // the single-profile shape markBrokerRuntimeProfile sets up.
 func markBrokerStockProfiles(t *testing.T, f *bypassAgentsFixture, defaultProfileName string) {
 	t.Helper()
-	ctx := context.Background()
-	b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
-	require.NoError(t, err)
 	rtType := "docker"
 	if defaultProfileName == "remote" {
 		rtType = "kubernetes"
 	}
-	b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-" + b.ID + "-" + rtType), Type: rtType, DisplayName: rtType}
-	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
+	replaceBrokerRuntimeTarget(t, f.store, f.broker.ID, &api.RuntimeTargetDescriptor{
+		ID: tid("rt-" + f.broker.ID + "-" + rtType), Type: rtType, DisplayName: rtType,
+	})
 }
 
 // createdAgentRecord creates an agent with the given request and returns the

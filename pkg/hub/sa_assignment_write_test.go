@@ -259,49 +259,6 @@ func TestSAParentCeiling_ScheduledProjectPassthroughOnSandboxRecordsNothing(t *t
 	assert.Empty(t, activeAssignments(t, s, agent.ID))
 }
 
-// TestSAParentCeiling_ProfileDefaultOrigins: the per-profile rung records
-// its own origin on the create path and on the scheduled ladder, distinct
-// from the project-wide rung. Origin is descriptive only.
-func TestSAParentCeiling_ProfileDefaultOrigins(t *testing.T) {
-	t.Run("create", func(t *testing.T) {
-		pf := newProfileDefaultFixture(t, "remote")
-		pf.setProjectDefaultAssignBroad(t)
-		pf.setProfileDefaults(t, map[string]string{"remote": pf.k8s.ID})
-		agent := createdAgentRecord(t, pf.bypassAgentsFixture, CreateAgentRequest{Name: "sa-rec-profile-create"})
-		rows := activeAssignments(t, pf.store, agent.ID)
-		require.Len(t, rows, 1)
-		assert.Equal(t, store.SAAssignmentOriginCreateProjectProfileDefault, rows[0].Origin)
-		assert.Equal(t, pf.k8s.ID, rows[0].ServiceAccountID)
-		assert.Equal(t, pf.owner.ID, rows[0].SourcePrincipalID)
-	})
-
-	t.Run("scheduled", func(t *testing.T) {
-		pf := newProfileDefaultFixture(t, "remote")
-		pf.setProjectDefaultAssignBroad(t)
-		pf.setProfileDefaults(t, map[string]string{"remote": pf.k8s.ID})
-		require.NoError(t, fireScheduledDispatchAsOwner(t, pf.bypassAgentsFixture, "sa-rec-profile-sched"))
-		agent := agentBySlug(t, pf.store, pf.proj.ID, "sa-rec-profile-sched")
-		rows := activeAssignments(t, pf.store, agent.ID)
-		require.Len(t, rows, 1)
-		assert.Equal(t, store.SAAssignmentOriginScheduledProjectProfileDefault, rows[0].Origin)
-		assert.Equal(t, pf.k8s.ID, rows[0].ServiceAccountID)
-		assert.Equal(t, store.SourceCredentialScheduler, rows[0].SourceCredentialKind)
-		assert.Equal(t, pf.owner.ID, rows[0].SourcePrincipalID, "the revision principal is the source")
-	})
-
-	t.Run("scheduled without a profile entry", func(t *testing.T) {
-		pf := newProfileDefaultFixture(t, "local")
-		pf.setProjectDefaultAssignBroad(t)
-		pf.setProfileDefaults(t, map[string]string{"remote": pf.k8s.ID})
-		require.NoError(t, fireScheduledDispatchAsOwner(t, pf.bypassAgentsFixture, "sa-rec-profile-sched-miss"))
-		agent := agentBySlug(t, pf.store, pf.proj.ID, "sa-rec-profile-sched-miss")
-		rows := activeAssignments(t, pf.store, agent.ID)
-		require.Len(t, rows, 1)
-		assert.Equal(t, store.SAAssignmentOriginScheduledProjectDefault, rows[0].Origin)
-		assert.Equal(t, pf.broad.ID, rows[0].ServiceAccountID)
-	})
-}
-
 // ---- PATCH -------------------------------------------------------------------
 
 func patchGCPIdentityAsOwner(t *testing.T, f *bypassAgentsFixture, agentID string, body map[string]interface{}) *httptest.ResponseRecorder {

@@ -380,15 +380,13 @@ func TestPassthrough_CloudRunSandbox_PatchTranslates(t *testing.T) {
 // cloudrun-sandbox profile "sandbox", with defaultProfile as its default.
 func useLocalAndSandboxProfiles(t *testing.T, s store.Store, brokerID, defaultProfile string) {
 	t.Helper()
-	ctx := context.Background()
-	b, err := s.GetRuntimeBroker(ctx, brokerID)
-	require.NoError(t, err)
 	rtType := "docker"
 	if defaultProfile == "sandbox" {
 		rtType = "cloudrun-sandbox"
 	}
-	b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-" + brokerID + "-" + rtType), Type: rtType, DisplayName: rtType}
-	require.NoError(t, s.UpdateRuntimeBroker(ctx, b))
+	replaceBrokerRuntimeTarget(t, s, brokerID, &api.RuntimeTargetDescriptor{
+		ID: tid("rt-" + brokerID + "-" + rtType), Type: rtType, DisplayName: rtType,
+	})
 }
 
 // setProjectActiveProfile sets the project's active-profile setting.

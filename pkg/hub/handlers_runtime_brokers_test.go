@@ -886,12 +886,13 @@ func TestBrokerHeartbeat_NoRuntimeGuessPersisted(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:      tid("hb-runtime-broker"),
-		Name:    "HB Runtime Broker",
-		Slug:    "hb-runtime-broker",
-		Status:  store.BrokerStatusOnline,
-		Created: time.Now(),
-		Updated: time.Now(),
+		ID:            tid("hb-runtime-broker"),
+		Name:          "HB Runtime Broker",
+		Slug:          "hb-runtime-broker",
+		Status:        store.BrokerStatusOnline,
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-hb-k8s"), Type: "kubernetes", DisplayName: "k8s-prod"},
+		Created:       time.Now(),
+		Updated:       time.Now(),
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 
@@ -933,12 +934,10 @@ func TestBrokerHeartbeat_NoRuntimeGuessPersisted(t *testing.T) {
 
 	updated := getAgentState(t, s, agent.Slug, project.ID)
 	assert.Empty(t, updated.Runtime, "a heartbeat must not persist a runtime guess")
-	require.NotNil(t, updated.AppliedConfig)
-	assert.Equal(t, "k8s-prod", updated.AppliedConfig.Profile)
 
 	srv.enrichAgentRuntime(ctx, updated)
 	assert.Equal(t, "kubernetes", updated.Runtime,
-		"display enrichment resolves the agent's own profile, not the broker's first profile")
+		"display enrichment resolves the broker's runtime target type")
 }
 
 // TestBrokerHeartbeat_UnresolvedProfileDoesNotBackfillRuntime is the

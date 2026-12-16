@@ -172,7 +172,7 @@ func TestResolveRuntimeBroker_ExistingOfflineNonProvider_Returns503NoLink(t *tes
 	brokerID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, offline.Slug, project)
 	require.Error(t, err)
 	assert.Empty(t, brokerID)
-	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 
 	_, err = s.GetProjectProvider(ctx, project.ID, offline.ID)
 	assert.True(t, errors.Is(err, store.ErrNotFound), "offline broker must not be auto-linked, got %v", err)
@@ -181,10 +181,9 @@ func TestResolveRuntimeBroker_ExistingOfflineNonProvider_Returns503NoLink(t *tes
 	assert.Empty(t, updated.DefaultRuntimeBrokerID, "offline broker must not become the project default")
 }
 
-// findBrokerByIDOrSlug really resolves by slug, so an explicit --broker <slug>
-// for a broker that is not yet a provider is auto-linked rather than reported
-// as not found.
-func TestResolveRuntimeBroker_ExplicitSlugNotYetProvider_AutoLinks(t *testing.T) {
+// An explicit --broker <slug> for a broker that is not yet linked to the
+// project is refused with 422 runtime_broker_not_linked (no auto-link).
+func TestResolveRuntimeBroker_ExplicitSlugNotYetProvider_RefusesNotLinked(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
 
@@ -199,13 +198,13 @@ func TestResolveRuntimeBroker_ExplicitSlugNotYetProvider_AutoLinks(t *testing.T)
 	w := httptest.NewRecorder()
 	callerCtx := devUserContext(ctx)
 	brokerID, err := srv.resolveRuntimeBroker(callerCtx, w, "slug-only-broker", project)
-	require.NoError(t, err, w.Body.String())
-	assert.Equal(t, broker.ID, brokerID)
+	require.Error(t, err)
+	assert.Empty(t, brokerID)
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), ErrCodeRuntimeBrokerNotLinked)
 
-	provider, err := s.GetProjectProvider(ctx, project.ID, broker.ID)
-	require.NoError(t, err)
-	assert.Equal(t, GetUserIdentityFromContext(callerCtx).ID(), provider.LinkedBy,
-		"the link records the linking user")
+	_, err = s.GetProjectProvider(ctx, project.ID, broker.ID)
+	assert.True(t, errors.Is(err, store.ErrNotFound), "unlinked broker must not be auto-linked")
 }
 
 func TestFindBrokerByIDOrSlug(t *testing.T) {
@@ -319,20 +318,15 @@ func TestResolveRuntimeBroker_ExplicitBrokerErrors_ListOnlyUsableBrokers(t *test
 		assert.Equal(t, []string{shared.ID}, listed(t, resp))
 	})
 
-	t.Run("auto-link offline broker 503", func(t *testing.T) {
-		// Owned by the member, so the link's broker-side check passes and
-		// the offline check decides.
+	t.Run("unlinked offline broker refused 422", func(t *testing.T) {
 		unlinked := &store.RuntimeBroker{ID: tid("nf-usable-unlinked"), Name: "Usable Unlinked", Slug: "usable-unlinked", Status: store.BrokerStatusOffline, CreatedBy: tid("nf-member")}
 		require.NoError(t, s.CreateRuntimeBroker(ctx, unlinked))
 		w := httptest.NewRecorder()
 		_, err := srv.resolveRuntimeBroker(memberContext(ctx), w, unlinked.Slug, project)
 		require.Error(t, err)
-		require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
-		var resp ErrorResponse
-		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-		assert.Equal(t, []string{shared.ID}, listed(t, resp))
+		require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 		_, err = s.GetProjectProvider(ctx, project.ID, unlinked.ID)
-		assert.True(t, errors.Is(err, store.ErrNotFound), "offline broker must not be linked, got %v", err)
+		assert.True(t, errors.Is(err, store.ErrNotFound), "unlinked broker must not be linked, got %v", err)
 	})
 
 	t.Run("unknown broker 404", func(t *testing.T) {
@@ -447,7 +441,7 @@ func TestResolveRuntimeBroker_RenamedProvider_StaleNameDoesNotMatch(t *testing.T
 		assert.Equal(t, brokerA.ID, gotRenamedID, "new name must resolve to renamed broker A")
 	})
 
-	t.Run("old name reused by unlinked broker auto-links new broker", func(t *testing.T) {
+	t.Run("old name reused by unlinked broker refuses 422", func(t *testing.T) {
 		srv, s := testServer(t)
 		ctx := context.Background()
 
@@ -475,11 +469,12 @@ func TestResolveRuntimeBroker_RenamedProvider_StaleNameDoesNotMatch(t *testing.T
 
 		w := httptest.NewRecorder()
 		gotID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "Beta", project)
-		require.NoError(t, err, w.Body.String())
-		assert.Equal(t, brokerB.ID, gotID, "old name must auto-link and resolve to broker B, not renamed broker A")
+		require.Error(t, err)
+		assert.Empty(t, gotID)
+		require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 
 		_, err = s.GetProjectProvider(ctx, project.ID, brokerB.ID)
-		require.NoError(t, err, "broker B should be auto-linked as a provider")
+		assert.True(t, errors.Is(err, store.ErrNotFound), "broker B must not be auto-linked")
 	})
 
 	t.Run("stale name with no replacement returns 404", func(t *testing.T) {
@@ -805,7 +800,7 @@ func TestResolveRuntimeBroker_UniqueNamePrefix(t *testing.T) {
 		}
 	}
 
-	// An unlinked broker matched by a unique prefix auto-links for an authorized caller.
+	// An unlinked broker matched by a unique prefix is refused with 422 (no auto-link).
 	unlinked := &store.RuntimeBroker{
 		ID: tid("nf-pfx-unlinked"), Name: "TPU Europe West", Slug: "tpu-europe-west",
 		Status: store.BrokerStatusOnline,
@@ -814,10 +809,11 @@ func TestResolveRuntimeBroker_UniqueNamePrefix(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	brokerID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "TPU Europe", project)
-	require.NoError(t, err, w.Body.String())
-	assert.Equal(t, unlinked.ID, brokerID)
+	require.Error(t, err)
+	assert.Empty(t, brokerID)
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	_, err = s.GetProjectProvider(ctx, project.ID, unlinked.ID)
-	require.NoError(t, err, "unique prefix on unlinked broker should auto-link")
+	assert.True(t, errors.Is(err, store.ErrNotFound), "unique prefix on unlinked broker must not auto-link")
 }
 
 // End-to-end through the project-scoped create route used by `scion start --broker`.

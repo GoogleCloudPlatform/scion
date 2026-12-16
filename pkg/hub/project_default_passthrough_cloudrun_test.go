@@ -46,11 +46,9 @@ import (
 // supported, current and complete, with a block account (crProfile).
 func pdcrMarkCloudRunProfile(t *testing.T, f *bypassAgentsFixture) {
 	t.Helper()
-	ctx := context.Background()
-	b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
-	require.NoError(t, err)
-	b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-pdcr-" + b.ID), Type: cloudRunProfileType, DisplayName: "cloudrun"}
-	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
+	replaceBrokerRuntimeTarget(t, f.store, f.broker.ID, &api.RuntimeTargetDescriptor{
+		ID: tid("rt-pdcr-" + f.broker.ID), Type: cloudRunProfileType, DisplayName: "cloudrun",
+	})
 }
 
 // pdcrSetup is pdptSetup (a stored passthrough project default, the host SA

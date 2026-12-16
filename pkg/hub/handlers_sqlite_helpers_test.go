@@ -476,8 +476,10 @@ func setupMoveFixture(t *testing.T, dstIsProvider bool, mutate func(dst *store.R
 
 	src.WorkspaceStorage = moveFixtureStorage()
 	src.Capabilities = &store.BrokerCapabilities{Reprovision: true, AgentMove: true}
-	src.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-move-src-" + t.Name()), Type: "kubernetes", DisplayName: "k8s"}
 	require.NoError(t, s.UpdateRuntimeBroker(ctx, src))
+	srcRT := &api.RuntimeTargetDescriptor{ID: tid("rt-move-src-" + t.Name()), Type: "kubernetes", DisplayName: "k8s"}
+	replaceBrokerRuntimeTarget(t, s, src.ID, srcRT)
+	src.RuntimeTarget = srcRT
 
 	dst := &store.RuntimeBroker{
 		ID:               tid("move-dst-" + t.Name()),
@@ -500,6 +502,9 @@ func setupMoveFixture(t *testing.T, dstIsProvider bool, mutate func(dst *store.R
 
 	agent := newReincarnateTestAgent(t, s, project, src, func(a *store.Agent) {
 		a.Runtime = "kubernetes"
+		a.PinnedRuntimeBrokerID = src.ID
+		a.PinnedRuntimeTargetID = src.RuntimeTarget.ID
+		a.PinnedRuntimeTargetType = src.RuntimeTarget.Type
 	})
 	require.Equal(t, src.ID, agent.RuntimeBrokerID, "fixture agent runs on src")
 	// The agent's last start placed its workspace on the export.

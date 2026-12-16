@@ -158,33 +158,6 @@ func TestPutServerConfigDB_ShellHarnessIgnoredWarnings(t *testing.T) {
 		}
 	})
 
-	t.Run("profile harness_overrides.shell warns and still saves", func(t *testing.T) {
-		rr := put(`{
-			"profiles": {
-				"dev": {
-					"runtime": "docker",
-					"harness_overrides": {
-						"shell": {"image": "registry.example.com/scion-base:latest"}
-					}
-				}
-			}
-		}`)
-
-		got := putWarnings(t, rr)
-		if len(got) != 1 {
-			t.Fatalf("expected 1 warning, got %d: %q", len(got), got)
-		}
-		if !strings.Contains(got[0], "profiles.dev.harness_overrides.shell") || !strings.Contains(got[0], "ignored") {
-			t.Errorf("warning[0] unexpected: %q", got[0])
-		}
-
-		snap := ops.Snapshot()
-		if snap.Profiles["dev"].HarnessOverrides[config.ShellHarnessConfigName].Image != "registry.example.com/scion-base:latest" {
-			t.Errorf("stored profile shell override image = %q, want registry.example.com/scion-base:latest",
-				snap.Profiles["dev"].HarnessOverrides[config.ShellHarnessConfigName].Image)
-		}
-	})
-
 	t.Run("unrelated save does not re-emit shell warnings", func(t *testing.T) {
 		rr := put(`{"default_max_turns": 25}`)
 		if got := putWarnings(t, rr); len(got) != 0 {
@@ -192,18 +165,10 @@ func TestPutServerConfigDB_ShellHarnessIgnoredWarnings(t *testing.T) {
 		}
 	})
 
-	t.Run("non-shell harness_configs and profiles return no warnings", func(t *testing.T) {
+	t.Run("non-shell harness_configs return no warnings", func(t *testing.T) {
 		rr := put(`{
 			"harness_configs": {
 				"claude": {"harness": "claude", "image": "claude:latest"}
-			},
-			"profiles": {
-				"dev": {
-					"runtime": "docker",
-					"harness_overrides": {
-						"claude": {"image": "claude:dev"}
-					}
-				}
 			}
 		}`)
 		var rawResp map[string]any
@@ -215,8 +180,8 @@ func TestPutServerConfigDB_ShellHarnessIgnoredWarnings(t *testing.T) {
 		}
 	})
 
-	t.Run("clearing harness_configs and profiles returns no warnings", func(t *testing.T) {
-		rr := put(`{"harness_configs": null, "profiles": null}`)
+	t.Run("clearing harness_configs returns no warnings", func(t *testing.T) {
+		rr := put(`{"harness_configs": null}`)
 		if got := putWarnings(t, rr); len(got) != 0 {
 			t.Errorf("expected no warnings on clear, got %q", got)
 		}

@@ -3053,10 +3053,9 @@ func TestEnrichAgent_RuntimeUnresolvedProfileStaysEmpty(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:            tid("runtime-broker-unresolved"),
-		Name:          "Unresolved Broker",
-		Slug:          "unresolved-broker",
-		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
+		ID:   tid("runtime-broker-unresolved"),
+		Name: "Unresolved Broker",
+		Slug: "unresolved-broker",
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 
@@ -3073,7 +3072,7 @@ func TestEnrichAgent_RuntimeUnresolvedProfileStaysEmpty(t *testing.T) {
 	srv.enrichAgent(ctx, agent, nil, nil)
 
 	if agent.Runtime != "" {
-		t.Errorf("expected Runtime to stay empty for an unresolved profile, got %q", agent.Runtime)
+		t.Errorf("expected Runtime to stay empty when broker has no runtime target, got %q", agent.Runtime)
 	}
 }
 
@@ -3091,6 +3090,12 @@ func TestEnrichAgents_RuntimeMatchesAppliedProfile(t *testing.T) {
 		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+	unconfigured := &store.RuntimeBroker{
+		ID:   tid("runtime-broker-batch-none"),
+		Name: "Batch Unconfigured Broker",
+		Slug: "batch-unconfigured-broker",
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, unconfigured))
 
 	agents := []store.Agent{
 		{
@@ -3104,7 +3109,7 @@ func TestEnrichAgents_RuntimeMatchesAppliedProfile(t *testing.T) {
 			ID:              "agent_batch_unresolved",
 			Slug:            "batch-unresolved-agent",
 			Name:            "Batch Unresolved Agent",
-			RuntimeBrokerID: broker.ID,
+			RuntimeBrokerID: unconfigured.ID,
 			AppliedConfig:   &store.AgentAppliedConfig{Profile: "does-not-exist"},
 		},
 	}
@@ -3112,10 +3117,10 @@ func TestEnrichAgents_RuntimeMatchesAppliedProfile(t *testing.T) {
 	srv.enrichAgents(ctx, agents)
 
 	if agents[0].Runtime != "kubernetes" {
-		t.Errorf("expected Runtime %q for agent on the kubernetes profile, got %q", "kubernetes", agents[0].Runtime)
+		t.Errorf("expected Runtime %q for agent on the kubernetes runtime target, got %q", "kubernetes", agents[0].Runtime)
 	}
 	if agents[1].Runtime != "" {
-		t.Errorf("expected Runtime to stay empty for an unresolved profile, got %q", agents[1].Runtime)
+		t.Errorf("expected Runtime to stay empty when broker has no runtime target, got %q", agents[1].Runtime)
 	}
 }
 

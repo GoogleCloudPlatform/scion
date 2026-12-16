@@ -119,18 +119,19 @@ func TestBrokerHeartbeat_WorkloadIdentityTargetsPersisted(t *testing.T) {
 	assert.Nil(t, load(b.ID).WorkloadIdentityTargets, "never reported")
 
 	targets := []store.WorkloadIdentityTarget{{Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents"}}
+	wantTargets := []store.WorkloadIdentityTarget{{Pool: "cluster-project.svc.id.goog", Namespace: "agents"}}
 	wiHeartbeatAsBroker(t, srv, b.ID, brokerHeartbeatRequest{
 		Status:                  "online",
 		Capabilities:            &store.BrokerCapabilities{WITargetsV1: true},
 		WorkloadIdentityTargets: &targets,
 	})
 	got := load(b.ID)
-	assert.Equal(t, targets, got.WorkloadIdentityTargets)
+	assert.Equal(t, wantTargets, got.WorkloadIdentityTargets)
 	require.NotNil(t, got.Capabilities)
 	assert.True(t, got.Capabilities.WITargetsV1)
 
 	wiHeartbeatAsBroker(t, srv, b.ID, brokerHeartbeatRequest{Status: "online"})
-	assert.Equal(t, targets, load(b.ID).WorkloadIdentityTargets, "an omitted field keeps the stored list")
+	assert.Equal(t, wantTargets, load(b.ID).WorkloadIdentityTargets, "an omitted field keeps the stored list")
 
 	none := []store.WorkloadIdentityTarget{}
 	wiHeartbeatAsBroker(t, srv, b.ID, brokerHeartbeatRequest{Status: "online", WorkloadIdentityTargets: &none})
@@ -145,7 +146,7 @@ func TestBrokerHeartbeat_WorkloadIdentityTargetsPersisted(t *testing.T) {
 		{Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents"},
 	}
 	wiHeartbeatAsBroker(t, srv, b.ID, brokerHeartbeatRequest{Status: "online", WorkloadIdentityTargets: &mixed})
-	assert.Equal(t, []store.WorkloadIdentityTarget{{Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents"}},
+	assert.Equal(t, wantTargets,
 		load(b.ID).WorkloadIdentityTargets, "malformed pool and namespace are dropped at ingest")
 
 	// A null field (unreadable settings) keeps the stored list too.
@@ -161,15 +162,16 @@ func TestBrokerHeartbeat_WorkloadIdentityTargetsIgnoredFromUser(t *testing.T) {
 	srv, s, projectID := newMappingProject(t)
 	b := addProviderBroker(t, s, projectID, "b", k8sProfile("gke", false))
 	targets := []store.WorkloadIdentityTarget{{Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents"}}
+	wantTargets := []store.WorkloadIdentityTarget{{Pool: "cluster-project.svc.id.goog", Namespace: "agents"}}
 	wiHeartbeatAsBroker(t, srv, b.ID, brokerHeartbeatRequest{Status: "online", WorkloadIdentityTargets: &targets})
 
 	hostile := []store.WorkloadIdentityTarget{{Profile: "gke", Pool: "attacker-proj.svc.id.goog", Namespace: "x"}}
 	postHeartbeat(t, srv, b.ID, brokerHeartbeatRequest{Status: "online", WorkloadIdentityTargets: &hostile})
-	assert.Equal(t, targets, wiLoadBroker(t, s, b.ID).WorkloadIdentityTargets, "a user heartbeat does not change the stored targets")
+	assert.Equal(t, wantTargets, wiLoadBroker(t, s, b.ID).WorkloadIdentityTargets, "a user heartbeat does not change the stored targets")
 
 	none := []store.WorkloadIdentityTarget{}
 	postHeartbeat(t, srv, b.ID, brokerHeartbeatRequest{Status: "online", WorkloadIdentityTargets: &none})
-	assert.Equal(t, targets, wiLoadBroker(t, s, b.ID).WorkloadIdentityTargets, "nor clear them")
+	assert.Equal(t, wantTargets, wiLoadBroker(t, s, b.ID).WorkloadIdentityTargets, "nor clear them")
 
 	// A row that never received targets stays never-reported.
 	c := addProviderBroker(t, s, projectID, "c", k8sProfile("gke", false))
@@ -279,30 +281,28 @@ func TestMintHubScopedGCPServiceAccount_WorkloadIdentityBindings(t *testing.T) {
 	}, mock.addMembersCalls[0])
 	require.Len(t, mock.iamPolicies, 2, "the required grants are unchanged")
 
-	require.Len(t, resp.WorkloadIdentityBindings, 4)
+	require.Len(t, resp.WorkloadIdentityBindings, 3)
 	assert.Equal(t, api.WorkloadIdentityBinding{
 		Pool: "cluster-one.svc.id.goog", Namespace: "agents", KSA: "scion-wi-hub",
 		Member:   "serviceAccount:cluster-one.svc.id.goog[agents/scion-wi-hub]",
-		Profiles: []string{"a/gke", "standalone/prod"}, State: api.WorkloadIdentityBindingBound,
+		Profiles: []string{"a", "standalone"}, State: api.WorkloadIdentityBindingBound,
 	}, resp.WorkloadIdentityBindings[0])
 	assert.Equal(t, api.WorkloadIdentityBinding{
 		Pool: "cluster-two.svc.id.goog", Namespace: "team", KSA: "scion-wi-hub",
 		Member:   "serviceAccount:cluster-two.svc.id.goog[team/scion-wi-hub]",
-		Profiles: []string{"standalone/staging"}, State: api.WorkloadIdentityBindingBound,
+		Profiles: []string{"standalone"}, State: api.WorkloadIdentityBindingBound,
 	}, resp.WorkloadIdentityBindings[1])
-	assert.Equal(t, []string{"a/gke-dev"}, resp.WorkloadIdentityBindings[2].Profiles)
+	assert.Equal(t, []string{"old"}, resp.WorkloadIdentityBindings[2].Profiles)
 	assert.Equal(t, api.WorkloadIdentityReasonNoPool, resp.WorkloadIdentityBindings[2].Reason)
-	assert.Equal(t, []string{"old/k8s"}, resp.WorkloadIdentityBindings[3].Profiles)
-	assert.Equal(t, api.WorkloadIdentityReasonNoPool, resp.WorkloadIdentityBindings[3].Reason)
-	assert.Contains(t, resp.WorkloadIdentityBindings[3].Detail, "does not report")
+	assert.Contains(t, resp.WorkloadIdentityBindings[2].Detail, "does not report")
 
 	wiEvents := wiAuditEvents(audit.gcpEvents)
-	require.Len(t, wiEvents, 4)
+	require.Len(t, wiEvents, 3)
 	assert.True(t, wiEvents[0].Success)
 	assert.Empty(t, wiEvents[0].ProjectID, "hub-scoped mint carries empty projectId")
 	assert.Equal(t, "serviceAccount:cluster-one.svc.id.goog[agents/scion-wi-hub]", wiEvents[0].Member)
 	assert.True(t, wiEvents[1].Success)
 	assert.Equal(t, "serviceAccount:cluster-two.svc.id.goog[team/scion-wi-hub]", wiEvents[1].Member)
 	assert.False(t, wiEvents[2].Success)
-	assert.Equal(t, "no_workload_identity_pool a/gke-dev", wiEvents[2].FailReason)
+	assert.Equal(t, "no_workload_identity_pool old", wiEvents[2].FailReason)
 }

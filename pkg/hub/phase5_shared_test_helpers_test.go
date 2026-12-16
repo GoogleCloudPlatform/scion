@@ -162,6 +162,18 @@ func assertAssigned(t *testing.T, agent *store.Agent, sa *store.GCPServiceAccoun
 	assert.Equal(t, sa.Email, agent.AppliedConfig.GCPIdentity.ServiceAccountEmail, msg)
 }
 
+// putWarnings decodes the "warnings" list from a PUT response.
+func putWarnings(t *testing.T, rr *httptest.ResponseRecorder) []string {
+	t.Helper()
+	var resp struct {
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp.Warnings
+}
+
 func getProjectSettings(t *testing.T, srv *Server, projectID string) hubclient.ProjectSettings {
 	t.Helper()
 	rec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projectID+"/settings", nil)
@@ -178,4 +190,40 @@ func logSource(r slog.Record) string {
 
 func profileUnresolvedBody(profileJSON string) string {
 	return `{"error":{"code":"runtime_unavailable","message":"requested runtime profile cannot be resolved: agent \"a\": profile \"gone\" not found in the hub's stored profiles (available profiles: x)","details":{"reason":"profile_unresolved","profile":` + profileJSON + `}}}`
+}
+
+// replaceBrokerRuntimeTarget replaces the stored RuntimeTarget on an existing
+// broker row in tests. UpdateRuntimeBroker intentionally never writes the
+// immutable runtime_target_* columns, so tests that reconfigure a fixture
+// broker's target type recreate the row while preserving its provider links
+// and default-broker references.
+func replaceBrokerRuntimeTarget(t *testing.T, s store.Store, brokerID string, rt *api.RuntimeTargetDescriptor) {
+	t.Helper()
+	ctx := context.Background()
+	b, err := s.GetRuntimeBroker(ctx, brokerID)
+	require.NoError(t, err)
+	providers, err := s.GetBrokerProjects(ctx, brokerID)
+	require.NoError(t, err)
+	var defaultProjIDs []string
+	for _, p := range providers {
+		proj, err := s.GetProject(ctx, p.ProjectID)
+		if err == nil && proj != nil && proj.DefaultRuntimeBrokerID == brokerID {
+			defaultProjIDs = append(defaultProjIDs, proj.ID)
+		}
+	}
+	require.NoError(t, s.DeleteRuntimeBroker(ctx, brokerID))
+	b.RuntimeTarget = rt
+	require.NoError(t, s.CreateRuntimeBroker(ctx, b))
+	for _, p := range providers {
+		pp := p
+		require.NoError(t, s.AddProjectProvider(ctx, &pp))
+	}
+	for _, pid := range defaultProjIDs {
+		proj, err := s.GetProject(ctx, pid)
+		require.NoError(t, err)
+		if proj.DefaultRuntimeBrokerID != brokerID {
+			proj.DefaultRuntimeBrokerID = brokerID
+			require.NoError(t, s.UpdateProject(ctx, proj))
+		}
+	}
 }

@@ -268,8 +268,10 @@ func setupBundleMoveWorkerFixture(t *testing.T) *bundleMoveWorkerFixture {
 	src.WorkspaceStorage = &api.BrokerWorkspaceStorage{
 		Backend: api.WorkspaceStorageBackendLocal,
 	}
-	src.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-src-docker"), Type: "docker", DisplayName: "docker"}
 	require.NoError(t, f.s.UpdateRuntimeBroker(ctx, src))
+	srcDockerRT := &api.RuntimeTargetDescriptor{ID: tid("rt-src-docker"), Type: "docker", DisplayName: "docker"}
+	replaceBrokerRuntimeTarget(t, f.s, src.ID, srcDockerRT)
+	src.RuntimeTarget = srcDockerRT
 	f.src = src
 
 	// Place agent on source with local workspace and docker runtime/profile.
@@ -278,6 +280,9 @@ func setupBundleMoveWorkerFixture(t *testing.T) *bundleMoveWorkerFixture {
 	require.NoError(t, err)
 	a, err := f.s.GetAgent(ctx, f.agent.ID)
 	require.NoError(t, err)
+	a.PinnedRuntimeBrokerID = src.ID
+	a.PinnedRuntimeTargetID = srcDockerRT.ID
+	a.PinnedRuntimeTargetType = srcDockerRT.Type
 	a.Runtime = "docker"
 	if a.AppliedConfig != nil {
 		a.AppliedConfig.Profile = "docker"
@@ -995,14 +1000,16 @@ func TestMoveBundleWorker_ModeChangesBetweenPlanAndRecheck(t *testing.T) {
 			b, err := bf.s.GetRuntimeBroker(ctx, pair.id)
 			require.NoError(t, err)
 			b.WorkspaceStorage = pair.ws
-			b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-k8s-" + b.ID), Type: "kubernetes", DisplayName: "k8s"}
 			_ = k8sProfiles
 			require.NoError(t, bf.s.UpdateRuntimeBroker(ctx, b))
+			replaceBrokerRuntimeTarget(t, bf.s, b.ID, &api.RuntimeTargetDescriptor{ID: tid("rt-k8s-" + b.ID), Type: "kubernetes", DisplayName: "k8s"})
 		}
 		require.NoError(t, bf.s.SetAgentWorkspacePlacement(ctx, bf.agent.ID, api.WorkspacePlacementExport))
 		a0, err := bf.s.GetAgent(ctx, bf.agent.ID)
 		require.NoError(t, err)
 		a0.Runtime = "kubernetes"
+		a0.PinnedRuntimeTargetID = tid("rt-k8s-" + bf.src.ID)
+		a0.PinnedRuntimeTargetType = "kubernetes"
 		require.NoError(t, bf.s.UpdateAgent(ctx, a0))
 
 		bf.disp.mu.Lock()

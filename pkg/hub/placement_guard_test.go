@@ -968,18 +968,6 @@ func TestH1_ProfileDefaultNotWrittenOntoPinnedAgent(t *testing.T) {
 	project, err := f.s.GetProject(ctx, f.project.ID)
 	require.NoError(t, err)
 
-	// The lookup itself would apply to an unpinned agent; it is skipped for
-	// a pinned one.
-	unpinned := &store.Agent{ID: "u", AppliedConfig: &store.AgentAppliedConfig{}}
-	profile, saID := f.srv.profileDefaultSAUnlessPinned(ctx, unpinned, f.legacy.ID, project)
-	assert.Equal(t, "remote", profile)
-	assert.Equal(t, sa.ID, saID)
-	pinned := &store.Agent{ID: "p", RuntimeBrokerID: f.flat.ID, PinnedRuntimeBrokerID: f.flat.ID,
-		PinnedRuntimeTargetID: f.flat.RuntimeTarget.ID, PinnedRuntimeTargetType: "docker", AppliedConfig: &store.AgentAppliedConfig{}}
-	profile, saID = f.srv.profileDefaultSAUnlessPinned(ctx, pinned, f.flat.ID, project)
-	assert.Empty(t, profile)
-	assert.Empty(t, saID)
-
 	// The interactive create path.
 	rec := f.create(t, map[string]interface{}{"name": "h1-pinned", "runtimeBrokerId": f.flat.ID})
 	require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
@@ -1006,12 +994,11 @@ func TestH1_ProfileDefaultNotWrittenOntoPinnedAgent(t *testing.T) {
 		assert.NotEqual(t, sa.ID, scheduled.AppliedConfig.GCPIdentity.ServiceAccountID)
 	}
 
-	// Both create paths call the pinned-aware helper, never the lookup
-	// directly.
+	// Neither create path calls per-profile default SA lookup.
 	for _, file := range []string{"handlers_agents_core.go", "server.go"} {
 		src, err := os.ReadFile(file)
 		require.NoError(t, err)
 		assert.NotContains(t, string(src), "s.projectProfileDefaultSA(", file)
-		assert.Contains(t, string(src), "s.profileDefaultSAUnlessPinned(ctx, agent,", file)
+		assert.NotContains(t, string(src), "s.profileDefaultSAUnlessPinned(", file)
 	}
 }

@@ -98,7 +98,6 @@ var resourceKeys = []string{
 // putMergeFields has one row per field of hubclient.ProjectSettings.
 // TestMergeProjectSettingsPut_EveryField fails when a field has no row.
 var putMergeFields = []putMergeField{
-	{name: "activeProfile", setJSON: `"prof-b"`, setWant: map[string]string{projectSettingActiveProfile: "prof-b"}, clearJSON: `""`, keys: []string{projectSettingActiveProfile}},
 	{name: "defaultTemplate", setJSON: `"tmpl-b"`, setWant: map[string]string{projectSettingDefaultTemplate: "tmpl-b"}, clearJSON: `""`, keys: []string{projectSettingDefaultTemplate}},
 	{name: "defaultHarnessConfig", setJSON: `"hc-b"`, setWant: map[string]string{projectSettingDefaultHarnessConfig: "hc-b"}, clearJSON: `""`, keys: []string{projectSettingDefaultHarnessConfig}},
 	{name: "defaultHarnessAuth", setJSON: `"auth-b"`, setWant: map[string]string{projectSettingDefaultHarnessAuth: "auth-b"}, clearJSON: `""`, keys: []string{projectSettingDefaultHarnessAuth}},

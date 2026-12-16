@@ -585,8 +585,7 @@ func TestScheduledDispatch_HubDefaultPassthroughProfileAndSandboxTranslation(t *
 			f := bypassAgentsSetup(t)
 			markBrokerEmbedded(t, f)
 
-			b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
-			require.NoError(t, err)
+			var rt *api.RuntimeTargetDescriptor
 			if len(tc.profiles) > 0 {
 				rtType := tc.profiles[0].Type
 				for _, p := range tc.profiles {
@@ -596,11 +595,11 @@ func TestScheduledDispatch_HubDefaultPassthroughProfileAndSandboxTranslation(t *
 					}
 				}
 				if rtType != "" {
-					b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-sched-" + b.ID), Type: rtType, DisplayName: rtType}
+					rt = &api.RuntimeTargetDescriptor{ID: tid("rt-sched-" + f.broker.ID), Type: rtType, DisplayName: rtType}
 				}
 			}
-			require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
-			_, err = f.store.SetRuntimeBrokerGCPHost(ctx, f.broker.ID, hostSAEmail, hostProjectID)
+			replaceBrokerRuntimeTarget(t, f.store, f.broker.ID, rt)
+			_, err := f.store.SetRuntimeBrokerGCPHost(ctx, f.broker.ID, hostSAEmail, hostProjectID)
 			require.NoError(t, err)
 
 			if tc.projectActiveProfile != "" {
@@ -685,19 +684,18 @@ func TestScheduledDispatch_ProjectDefaultPassthroughFollowsProfileType(t *testin
 			f := bypassAgentsSetup(t)
 			markBrokerEmbedded(t, f)
 
-			b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
-			require.NoError(t, err)
 			rtType := "docker"
 			if tc.brokerDefault == "sandbox" {
 				rtType = "cloudrun-sandbox"
 			}
-			b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-sched-sb-" + b.ID), Type: rtType, DisplayName: rtType}
-			require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
+			replaceBrokerRuntimeTarget(t, f.store, f.broker.ID, &api.RuntimeTargetDescriptor{
+				ID: tid("rt-sched-sb-" + f.broker.ID), Type: rtType, DisplayName: rtType,
+			})
 			hostEmail := hostSAEmail
 			if tc.noHostSA {
 				hostEmail = ""
 			}
-			_, err = f.store.SetRuntimeBrokerGCPHost(ctx, f.broker.ID, hostEmail, hostProjectID)
+			_, err := f.store.SetRuntimeBrokerGCPHost(ctx, f.broker.ID, hostEmail, hostProjectID)
 			require.NoError(t, err)
 			// The schedule's principal must pass the passthrough
 			// requirements: the fixture broker has no recorded owner (and

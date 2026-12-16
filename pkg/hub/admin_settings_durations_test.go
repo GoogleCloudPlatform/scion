@@ -215,33 +215,6 @@ func TestPutServerConfigDB_NestedDurationSettingsValidated(t *testing.T) {
 			body:  func(v string) string { return `{"telemetry": {"hub": {"report_interval": ` + v + `}}}` },
 		},
 		{
-			name: "runtime template_ready_timeout", section: "runtimes",
-			path:  []string{"rt-b", "substrate", "template_ready_timeout"},
-			field: "runtimes.rt-b.substrate.template_ready_timeout",
-			body: func(v string) string {
-				return `{"runtimes": {"rt-a": {"type": "substrate", "substrate": {"template_ready_timeout": "10m"}},` +
-					` "rt-b": {"type": "substrate", "substrate": {"template_ready_timeout": ` + v + `}}}}`
-			},
-		},
-		{
-			name: "runtime template_gc_interval", section: "runtimes",
-			path:  []string{"rt-b", "substrate", "template_gc_interval"},
-			field: "runtimes.rt-b.substrate.template_gc_interval",
-			body: func(v string) string {
-				return `{"runtimes": {"rt-a": {"type": "substrate", "substrate": {"template_gc_interval": "1h"}},` +
-					` "rt-b": {"type": "substrate", "substrate": {"template_gc_interval": ` + v + `}}}}`
-			},
-		},
-		{
-			name: "runtime template_gc_ttl", section: "runtimes",
-			path:  []string{"rt-b", "substrate", "template_gc_ttl"},
-			field: "runtimes.rt-b.substrate.template_gc_ttl",
-			body: func(v string) string {
-				return `{"runtimes": {"rt-a": {"type": "substrate", "substrate": {"template_gc_ttl": "24h"}},` +
-					` "rt-b": {"type": "substrate", "substrate": {"template_gc_ttl": ` + v + `}}}}`
-			},
-		},
-		{
 			name: "harness provisioner timeout", section: "harness_configs",
 			path:  []string{"hc-b", "provisioner", "timeout"},
 			field: "harness_configs.hc-b.provisioner.timeout",
@@ -312,10 +285,10 @@ func TestPutServerConfigDB_NestedDurationSettingsValidated(t *testing.T) {
 // entry that sorts first, whatever the order in the body.
 func TestPutServerConfigDB_NestedDurationErrorNamesFirstMapEntry(t *testing.T) {
 	srv, _, ops := newTestDBServer(t)
-	rr := putStartClaimConfigDB(t, srv, ops, `{"runtimes": {`+
-		`"rt-z": {"type": "substrate", "substrate": {"template_ready_timeout": "abc"}},`+
-		` "rt-m": {"type": "substrate", "substrate": {"template_ready_timeout": "10m"}},`+
-		` "rt-a": {"type": "substrate", "substrate": {"template_ready_timeout": "1hour"}}}}`)
+	rr := putStartClaimConfigDB(t, srv, ops, `{"harness_configs": {`+
+		`"hc-z": {"harness": "claude", "provisioner": {"timeout": "abc"}},`+
+		` "hc-m": {"harness": "claude", "provisioner": {"timeout": "10m"}},`+
+		` "hc-a": {"harness": "claude", "provisioner": {"timeout": "1hour"}}}}`)
 	if rr.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status %d, want 422: %s", rr.Code, rr.Body.String())
 	}
@@ -323,7 +296,7 @@ func TestPutServerConfigDB_NestedDurationErrorNamesFirstMapEntry(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &b); err != nil {
 		t.Fatalf("unmarshal %s: %v", rr.Body.String(), err)
 	}
-	if want := "runtimes.rt-a.substrate.template_ready_timeout"; b.Error.Details["field"] != want {
+	if want := "harness_configs.hc-a.provisioner.timeout"; b.Error.Details["field"] != want {
 		t.Errorf("field %v, want %q", b.Error.Details["field"], want)
 	}
 }

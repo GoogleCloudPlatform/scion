@@ -267,7 +267,7 @@ func TestFlatHeartbeat_ProfileSAMappingsDroppedForFlatRow(t *testing.T) {
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
 	logs := &lockedBuffer{}
 	f.srv.agentLifecycleLog = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	const warning = "ignoring Runtime Broker Profile fields reported for a flat Runtime Broker"
+	const warning = "heartbeat: ignoring legacy profile fields reported by Runtime Broker"
 	saOnly := brokerHeartbeatRequest{Status: store.BrokerStatusOnline, ProfileSAMappings: []brokerProfileSAMappings{{
 		Name: "local", ServiceAccountMappings: []store.BrokerProfileSAMapping{{GSA: "gsa@example.iam"}},
 	}}}

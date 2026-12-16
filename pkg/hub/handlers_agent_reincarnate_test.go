@@ -576,27 +576,24 @@ func TestReincarnateAgent_SameBrokerEmptyPerAgent_Eligible(t *testing.T) {
 
 // TestReincarnateAgent_SameBrokerEmptyPerAgent_UnrecordedRuntime pins the
 // runtime fallback of the miller79/scion#167 gate: an agent with no recorded
-// Runtime is judged by resolveAgentRuntime over its broker's profiles. A
-// single docker profile resolves to docker and is accepted; mixed profile
-// types resolve to "" and are refused with 400 before anything is touched,
-// on the dry run and the real request alike.
+// Runtime is judged by resolveAgentRuntime over its broker's runtime target. A
+// docker runtime target resolves to docker and is accepted; an unconfigured
+// broker with no runtime target resolves to "" and is refused with 400 before
+// anything is touched, on the dry run and the real request alike.
 func TestReincarnateAgent_SameBrokerEmptyPerAgent_UnrecordedRuntime(t *testing.T) {
 	cases := []struct {
-		name     string
-		profiles []store.BrokerProfile
-		wantOK   bool
+		name       string
+		targetType string
+		wantOK     bool
 	}{
 		{
-			name:     "single docker profile: accepted",
-			profiles: []store.BrokerProfile{{Name: "default", Type: "docker", Available: true}},
-			wantOK:   true,
+			name:       "docker runtime target: accepted",
+			targetType: "docker",
+			wantOK:     true,
 		},
 		{
-			name: "mixed profile types: refused",
-			profiles: []store.BrokerProfile{
-				{Name: "default", Type: "docker", Available: true},
-				{Name: "k8s", Type: "kubernetes", Available: true},
-			},
+			name:       "no runtime target: refused",
+			targetType: "",
 		},
 	}
 	for _, tc := range cases {
@@ -606,16 +603,26 @@ func TestReincarnateAgent_SameBrokerEmptyPerAgent_UnrecordedRuntime(t *testing.T
 			ctx := context.Background()
 
 			broker.Capabilities = &store.BrokerCapabilities{Reprovision: true, EmptyPerAgentWorkspace: true, ReprovisionEmptyPerAgent: true}
-			if len(tc.profiles) > 0 && tc.profiles[0].Type != "" {
-				broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-reinc-" + tc.name), Type: tc.profiles[0].Type, DisplayName: tc.profiles[0].Name}
-			}
 			require.NoError(t, s.UpdateRuntimeBroker(ctx, broker))
+			if tc.targetType != "" {
+				rt := &api.RuntimeTargetDescriptor{ID: tid("rt-reinc-" + tc.name), Type: tc.targetType, DisplayName: tc.targetType}
+				replaceBrokerRuntimeTarget(t, s, broker.ID, rt)
+				broker.RuntimeTarget = rt
+			} else {
+				replaceBrokerRuntimeTarget(t, s, broker.ID, nil)
+				broker.RuntimeTarget = nil
+			}
 			project.GitRemote = ""
 			project.Labels = map[string]string{store.LabelWorkspaceMode: store.WorkspaceModePerAgent}
 			require.NoError(t, s.UpdateProject(ctx, project))
 
 			agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
 				a.Runtime = ""
+				if tc.targetType == "" {
+					a.PinnedRuntimeBrokerID = ""
+					a.PinnedRuntimeTargetID = ""
+					a.PinnedRuntimeTargetType = ""
+				}
 				a.AppliedConfig.GitClone = nil
 				a.AppliedConfig.Workspace = ""
 				a.AppliedConfig.Profile = ""
