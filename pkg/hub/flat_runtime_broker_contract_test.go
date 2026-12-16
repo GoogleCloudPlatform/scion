@@ -924,7 +924,7 @@ func TestFlatReincarnate_MoveRefusedBeforeMoveWork(t *testing.T) {
 		ProjectID: f.project.ID, BrokerID: src.ID, BrokerName: src.Name, Status: store.BrokerStatusOnline,
 	}))
 	pin := store.PinnedPlacement{RuntimeBrokerID: src.ID, RuntimeTargetID: target.ID, RuntimeTargetType: target.Type}
-	pinned, err := f.s.SetAgentPinnedRuntimeTarget(ctx, f.agent.ID, store.PinnedPlacement{RuntimeBrokerID: f.src.ID}, pin)
+	pinned, err := f.s.SetAgentPinnedRuntimeTarget(ctx, f.agent.ID, f.agent.PinnedPlacement(), pin)
 	require.NoError(t, err)
 	require.True(t, pinned.IsPinned())
 	f.agent = pinned

@@ -699,10 +699,13 @@ func setupBundleMoveYieldFixture(t *testing.T) (*moveFixture, *memBundleYieldSto
 	require.NoError(t, err)
 	a, err := f.s.GetAgent(ctx, f.agent.ID)
 	require.NoError(t, err)
+	a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.PinnedPlacement(), store.PinnedPlacement{
+		RuntimeBrokerID:   src.ID,
+		RuntimeTargetID:   srcDockerRT.ID,
+		RuntimeTargetType: srcDockerRT.Type,
+	})
+	require.NoError(t, err)
 	a.Runtime = "docker"
-	a.PinnedRuntimeBrokerID = src.ID
-	a.PinnedRuntimeTargetID = srcDockerRT.ID
-	a.PinnedRuntimeTargetType = srcDockerRT.Type
 	if a.AppliedConfig != nil {
 		a.AppliedConfig.Profile = "docker"
 	}

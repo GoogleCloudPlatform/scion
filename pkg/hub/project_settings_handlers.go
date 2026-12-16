@@ -176,7 +176,6 @@ var projectSettingKeys = []string{
 	projectSettingTelemetryEnabled,
 	projectSettingTrajectoryCapture,
 	projectSettingAutoExposePortsEnabled,
-	projectSettingActiveProfile,
 
 	// Default agent limits
 	projectSettingDefaultMaxTurns,
@@ -186,7 +185,6 @@ var projectSettingKeys = []string{
 	// Default GCP identity
 	projectSettingDefaultGCPIdentityMode,
 	projectSettingDefaultGCPIdentitySAID,
-	projectSettingDefaultGCPIdentitySAIDByProfile,
 	projectSettingDefaultGCPIdentitySAIDByBroker,
 
 	// Default resource spec (flat keys)

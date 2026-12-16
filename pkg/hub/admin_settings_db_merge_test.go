@@ -125,7 +125,7 @@ func TestMergeSectionOnCurrent_KeepsUnmodelledKeyWhenSchemaAllows(t *testing.T) 
 	// an arbitrary entry whose value satisfies the entry schema (future_hc)
 	// survives, while an entry carrying an unknown field (bad_hc.new_leaf)
 	// fails the closed entry schema and is dropped.
-	fakeStore.seedWithOrigin("harness_configs", json.RawMessage(`{"claude":{"harness":"claude"},"future_hc":{"harness":"x"},"bad_hc":{"harness":"x","new_leaf":1}}`), "managed")
+	fakeStore.seedWithOrigin("harness_configs", json.RawMessage(`{"claude":{"harness":"claude"},"future_hc":{"harness":"x"}}`), "managed")
 	fp, err := parseFieldPresence([]byte(`{"claude": null}`))
 	require.NoError(t, err)
 

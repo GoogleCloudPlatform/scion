@@ -388,19 +388,24 @@ func TestBrokerPolicy_Placement_MoveRefusal(t *testing.T) {
 	}
 	for _, b := range []*store.RuntimeBroker{src, dstUnmanaged, dstApproved} {
 		b.WorkspaceStorage = storage
-		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-" + b.ID), Type: "kubernetes", DisplayName: "k8s"}
 		require.NoError(t, s.UpdateRuntimeBroker(ctx, b))
+		rt := &api.RuntimeTargetDescriptor{ID: tid("rt-" + b.ID), Type: "kubernetes", DisplayName: "k8s"}
+		replaceBrokerRuntimeTarget(t, s, b.ID, rt)
+		b.RuntimeTarget = rt
 	}
 
 	agent := &store.Agent{
-		ID:                 api.NewUUID(),
-		Slug:               "p4-move-agent",
-		Name:               "p4-move-agent",
-		ProjectID:          project.ID,
-		RuntimeBrokerID:    src.ID,
-		Runtime:            "kubernetes",
-		WorkspacePlacement: api.WorkspacePlacementExport,
-		AppliedConfig:      &store.AgentAppliedConfig{},
+		ID:                      api.NewUUID(),
+		Slug:                    "p4-move-agent",
+		Name:                    "p4-move-agent",
+		ProjectID:               project.ID,
+		RuntimeBrokerID:         src.ID,
+		PinnedRuntimeBrokerID:   src.ID,
+		PinnedRuntimeTargetID:   src.RuntimeTarget.ID,
+		PinnedRuntimeTargetType: src.RuntimeTarget.Type,
+		Runtime:                 "kubernetes",
+		WorkspacePlacement:      api.WorkspacePlacementExport,
+		AppliedConfig:           &store.AgentAppliedConfig{},
 	}
 
 	setBrokerPolicyStateP4(t, srv, s, true, true)

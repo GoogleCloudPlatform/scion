@@ -280,9 +280,12 @@ func setupBundleMoveWorkerFixture(t *testing.T) *bundleMoveWorkerFixture {
 	require.NoError(t, err)
 	a, err := f.s.GetAgent(ctx, f.agent.ID)
 	require.NoError(t, err)
-	a.PinnedRuntimeBrokerID = src.ID
-	a.PinnedRuntimeTargetID = srcDockerRT.ID
-	a.PinnedRuntimeTargetType = srcDockerRT.Type
+	a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.PinnedPlacement(), store.PinnedPlacement{
+		RuntimeBrokerID:   src.ID,
+		RuntimeTargetID:   srcDockerRT.ID,
+		RuntimeTargetType: srcDockerRT.Type,
+	})
+	require.NoError(t, err)
 	a.Runtime = "docker"
 	if a.AppliedConfig != nil {
 		a.AppliedConfig.Profile = "docker"
@@ -1007,9 +1010,13 @@ func TestMoveBundleWorker_ModeChangesBetweenPlanAndRecheck(t *testing.T) {
 		require.NoError(t, bf.s.SetAgentWorkspacePlacement(ctx, bf.agent.ID, api.WorkspacePlacementExport))
 		a0, err := bf.s.GetAgent(ctx, bf.agent.ID)
 		require.NoError(t, err)
+		a0, err = bf.s.SetAgentPinnedRuntimeTarget(ctx, a0.ID, a0.PinnedPlacement(), store.PinnedPlacement{
+			RuntimeBrokerID:   bf.src.ID,
+			RuntimeTargetID:   tid("rt-k8s-" + bf.src.ID),
+			RuntimeTargetType: "kubernetes",
+		})
+		require.NoError(t, err)
 		a0.Runtime = "kubernetes"
-		a0.PinnedRuntimeTargetID = tid("rt-k8s-" + bf.src.ID)
-		a0.PinnedRuntimeTargetType = "kubernetes"
 		require.NoError(t, bf.s.UpdateAgent(ctx, a0))
 
 		bf.disp.mu.Lock()

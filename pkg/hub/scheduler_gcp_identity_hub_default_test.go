@@ -81,9 +81,9 @@ func TestScheduledDispatch_HubDefaultPassthroughAppliedOnStockEmbeddedBroker(t *
 	require.NotNil(t, got.AppliedConfig)
 	require.NotNil(t, got.AppliedConfig.GCPIdentity)
 	assert.Equal(t, store.GCPMetadataModePassthrough, got.AppliedConfig.GCPIdentity.MetadataMode,
-		"the stock embedded broker's own default profile (docker) must still get the hub default on scheduled dispatch")
-	assert.Equal(t, "local", got.AppliedConfig.Profile,
-		"the resolved profile must be pinned so dispatch cannot use a different one than the gate checked")
+		"the stock embedded broker's docker runtime target must still get the hub default on scheduled dispatch")
+	assert.Empty(t, got.AppliedConfig.Profile,
+		"flat brokers do not pin a profile")
 }
 
 // TestScheduledDispatch_HubDefaultPassthroughDeniedOnKubernetesRuntimeLeavesIdentityUnset
@@ -422,82 +422,6 @@ func TestScheduledDispatch_HubDefaultAssignDeniedFailsDispatch(t *testing.T) {
 }
 
 // TestScheduledDispatch_HubDefaultPassthroughDeniedByProjectActiveProfileLeavesIdentityUnset
-// mirrors TestHubDefaultGCPIdentity_PassthroughDeniedByProjectActiveProfileOnStockBrokerLeavesIdentityUnset
-// on the scheduled dispatch path: the project's active-profile setting must
-// be what the gate evaluates there too, not the broker's own default
-// profile, even though a scheduled dispatch never names a profile itself.
-// Per ptone/scion#2328, the denial leaves GCPIdentity unset rather than
-// writing an explicit "block".
-func TestScheduledDispatch_HubDefaultPassthroughDeniedByProjectActiveProfileLeavesIdentityUnset(t *testing.T) {
-	t.Parallel()
-	f := bypassAgentsSetup(t)
-	markBrokerEmbedded(t, f)
-	markBrokerStockProfiles(t, f, "local") // broker default points at docker
-	setHubAgentDefaults(f.srv, opsettings.AgentDefaultsSettings{
-		DefaultGCPIdentityMode: store.GCPMetadataModePassthrough,
-	})
-	ctx := context.Background()
-	proj, err := f.store.GetProject(ctx, f.proj.ID)
-	require.NoError(t, err)
-	if proj.Annotations == nil {
-		proj.Annotations = map[string]string{}
-	}
-	proj.Annotations[projectSettingActiveProfile] = "remote"
-	require.NoError(t, f.store.UpdateProject(ctx, proj))
-
-	require.NoError(t, fireScheduledDispatchAsOwner(t, f, "sched-hub-passthrough-project-remote"))
-
-	got, err := f.store.GetAgentBySlug(context.Background(), f.proj.ID, "sched-hub-passthrough-project-remote")
-	require.NoError(t, err)
-	require.NotNil(t, got.AppliedConfig)
-	assert.Nil(t, got.AppliedConfig.GCPIdentity,
-		"the project's active profile (remote/kubernetes) must be what the gate evaluates on scheduled dispatch, "+
-			"not the broker's own default, and the denial must leave GCPIdentity unset (ptone/scion#2328)")
-}
-
-// TestScheduledDispatch_PinnedProfileSurvivesReincarnateAfterProjectActiveProfileChanges
-// is the scheduled-dispatch twin of
-// TestHubDefaultGCPIdentity_PinnedProfileSurvivesReincarnateAfterProjectActiveProfileChanges:
-// the pin lands on CreateInputs.Profile on this path too, and survives a
-// project active-profile change made after the grant.
-func TestScheduledDispatch_PinnedProfileSurvivesReincarnateAfterProjectActiveProfileChanges(t *testing.T) {
-	t.Parallel()
-	f := bypassAgentsSetup(t)
-	markBrokerEmbedded(t, f)
-	markBrokerStockProfiles(t, f, "local")
-	setHubAgentDefaults(f.srv, opsettings.AgentDefaultsSettings{
-		DefaultGCPIdentityMode: store.GCPMetadataModePassthrough,
-	})
-
-	require.NoError(t, fireScheduledDispatchAsOwner(t, f, "sched-hub-passthrough-reincarnate"))
-
-	ctx := context.Background()
-	agent, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "sched-hub-passthrough-reincarnate")
-	require.NoError(t, err)
-	require.NotNil(t, agent.AppliedConfig)
-	require.NotNil(t, agent.AppliedConfig.GCPIdentity)
-	require.Equal(t, store.GCPMetadataModePassthrough, agent.AppliedConfig.GCPIdentity.MetadataMode)
-	require.Equal(t, "local", agent.AppliedConfig.Profile)
-	require.NotNil(t, agent.AppliedConfig.CreateInputs)
-	require.Equal(t, "local", agent.AppliedConfig.CreateInputs.Profile,
-		"the pin must also reach CreateInputs.Profile on the scheduled path, or reincarnate loses it")
-
-	proj, err := f.store.GetProject(ctx, f.proj.ID)
-	require.NoError(t, err)
-	if proj.Annotations == nil {
-		proj.Annotations = map[string]string{}
-	}
-	proj.Annotations[projectSettingActiveProfile] = "remote"
-	require.NoError(t, f.store.UpdateProject(ctx, proj))
-	proj, err = f.store.GetProject(ctx, f.proj.ID)
-	require.NoError(t, err)
-
-	fresh, _, err := f.srv.buildFreshAppliedConfig(ctx, agent, proj, "")
-	require.NoError(t, err)
-	assert.Equal(t, "local", fresh.Profile,
-		"reincarnate must replay the pinned profile from CreateInputs, not re-derive the project's current active profile")
-}
-
 // TestScheduledDispatch_HubDefaultPassthroughProfileAndSandboxTranslation pins
 // the hub-default passthrough arm of applyScheduledProjectDefaultGCPIdentity
 // for a scheduled event that names no profile, on the embedded broker with a
@@ -548,33 +472,21 @@ func TestScheduledDispatch_HubDefaultPassthroughProfileAndSandboxTranslation(t *
 		wantMode          string // "" means GCPIdentity stays unset
 	}{
 		{
-			name:              "local profile without sandbox profile stays passthrough",
-			profiles:          localOnly,
-			brokerDefault:     "local",
-			wantProfile:       "local",
-			wantInputsProfile: "local",
-			wantMode:          store.GCPMetadataModePassthrough,
+			name:          "local profile without sandbox profile stays passthrough",
+			profiles:      localOnly,
+			brokerDefault: "local",
+			wantMode:      store.GCPMetadataModePassthrough,
 		},
 		{
-			name:              "local profile on broker with sandbox profile stays passthrough",
-			profiles:          localAndSandbox,
-			brokerDefault:     "local",
-			wantProfile:       "local",
-			wantInputsProfile: "local",
-			wantMode:          store.GCPMetadataModePassthrough,
+			name:          "local profile on broker with sandbox profile stays passthrough",
+			profiles:      localAndSandbox,
+			brokerDefault: "local",
+			wantMode:      store.GCPMetadataModePassthrough,
 		},
 		{
 			name:          "cloudrun-sandbox broker default profile is denied and not translated",
 			profiles:      localAndSandbox,
 			brokerDefault: "sandbox",
-		},
-		{
-			name:                 "cloudrun-sandbox project active profile is denied and not translated",
-			profiles:             localAndSandbox,
-			brokerDefault:        "local",
-			projectActiveProfile: "sandbox",
-			wantProfile:          "sandbox",
-			wantInputsProfile:    "sandbox",
 		},
 	}
 
@@ -728,11 +640,9 @@ func TestScheduledDispatch_ProjectDefaultPassthroughFollowsProfileType(t *testin
 			assert.True(t, gcp.RequireLocalRuntime,
 				"a project-default passthrough grant asks the broker to re-check the runtime")
 			assert.Empty(t, gcp.ServiceAccountID)
-			// The profile the grant was decided on is recorded, so later
-			// starts and reincarnations use it.
-			assert.Equal(t, tc.brokerDefault, got.AppliedConfig.Profile)
+			assert.Empty(t, got.AppliedConfig.Profile)
 			require.NotNil(t, got.AppliedConfig.CreateInputs)
-			assert.Equal(t, tc.brokerDefault, got.AppliedConfig.CreateInputs.Profile)
+			assert.Empty(t, got.AppliedConfig.CreateInputs.Profile)
 		})
 	}
 }

@@ -48,91 +48,25 @@ import (
 // checks the resolved name, which is recorded on the agent. A profile that
 // cannot be resolved has no name and is not a cloudrun-sandbox profile.
 func TestResolvePassthroughProfile(t *testing.T) {
-	localAndSandbox := []store.BrokerProfile{
-		{Name: "local", Type: "docker", Available: true},
-		{Name: "sandbox", Type: "cloudrun-sandbox", Available: true},
-	}
 	tests := []struct {
-		name           string
-		profiles       []store.BrokerProfile
-		defaultProfile string
-		runtimeTarget  *api.RuntimeTargetDescriptor
-		profileName    string
-		wantProfile    string
-		want           bool
+		name          string
+		runtimeTarget *api.RuntimeTargetDescriptor
+		want          bool
 	}{
 		{
-			name:     "no profiles",
-			profiles: nil,
-			want:     false,
-		},
-		{
-			name: "sole docker profile",
-			profiles: []store.BrokerProfile{
-				{Name: "default", Type: "docker", Available: true},
-			},
-			wantProfile: "default",
-			want:        false,
-		},
-		{
-			name: "sole cloudrun-sandbox profile",
-			profiles: []store.BrokerProfile{
-				{Name: "default", Type: "cloudrun-sandbox", Available: true},
-			},
-			wantProfile: "default",
-			want:        true,
-		},
-		{
-			name:        "named docker profile on a broker that also has a sandbox profile",
-			profiles:    localAndSandbox,
-			profileName: "local",
-			wantProfile: "local",
-			want:        false,
-		},
-		{
-			name:        "named cloudrun-sandbox profile",
-			profiles:    localAndSandbox,
-			profileName: "sandbox",
-			wantProfile: "sandbox",
-			want:        true,
-		},
-		{
-			name:           "broker default docker profile",
-			profiles:       localAndSandbox,
-			defaultProfile: "local",
-			wantProfile:    "local",
-			want:           false,
-		},
-		{
-			name:           "broker default cloudrun-sandbox profile",
-			profiles:       localAndSandbox,
-			defaultProfile: "sandbox",
-			wantProfile:    "sandbox",
-			want:           true,
-		},
-		{
-			name:           "named profile wins over the broker default",
-			profiles:       localAndSandbox,
-			defaultProfile: "sandbox",
-			profileName:    "local",
-			wantProfile:    "local",
-			want:           false,
-		},
-		{
-			name:     "no name and no default among several profiles is unresolvable",
-			profiles: localAndSandbox,
-			want:     false,
-		},
-		{
-			name:        "named profile the broker does not have is unresolvable",
-			profiles:    localAndSandbox,
-			profileName: "missing",
-			want:        false,
-		},
-		{
-			name:          "flat Runtime Broker stores no profiles",
-			runtimeTarget: &api.RuntimeTargetDescriptor{ID: "target-1", Type: "cloudrun-sandbox"},
+			name:          "no runtime target",
+			runtimeTarget: nil,
 			want:          false,
+		},
+		{
+			name:          "docker runtime target",
+			runtimeTarget: &api.RuntimeTargetDescriptor{ID: "target-docker", Type: "docker"},
+			want:          false,
+		},
+		{
+			name:          "cloudrun-sandbox runtime target",
+			runtimeTarget: &api.RuntimeTargetDescriptor{ID: "target-sandbox", Type: "cloudrun-sandbox"},
+			want:          true,
 		},
 	}
 	for _, tc := range tests {
@@ -140,10 +74,8 @@ func TestResolvePassthroughProfile(t *testing.T) {
 			broker := &store.RuntimeBroker{
 				RuntimeTarget: tc.runtimeTarget,
 			}
-			_ = tc.profiles
-			_ = tc.defaultProfile
-			gotProfile, got := resolvePassthroughProfile(broker, tc.profileName)
-			assert.Equal(t, tc.wantProfile, gotProfile)
+			gotProfile, got := resolvePassthroughProfile(broker, "")
+			assert.Empty(t, gotProfile)
 			assert.Equal(t, tc.want, got)
 		})
 	}
