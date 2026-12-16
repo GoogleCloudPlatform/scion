@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -623,6 +624,85 @@ func TestNewSignedDownloadClient_HeaderTimeout(t *testing.T) {
 	}
 	if tr.ResponseHeaderTimeout != signedDownloadHeaderTimeout {
 		t.Fatalf("ResponseHeaderTimeout = %v", tr.ResponseHeaderTimeout)
+	}
+}
+
+// TestNewSignedDownloadClient_NoRedirect verifies that the signed-URL object
+// client does not follow HTTP redirects and that signed GET and PUT transfers
+// fail cleanly on 302/307 responses without contacting the Location target.
+func TestNewSignedDownloadClient_NoRedirect(t *testing.T) {
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		t.Run(fmt.Sprintf("status_%d", code), func(t *testing.T) {
+			var targetHits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/target" {
+					targetHits.Add(1)
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte("redirected"))
+					return
+				}
+				http.Redirect(w, r, "/target", code)
+			}))
+			defer srv.Close()
+
+			client := newSignedDownloadClient()
+			wantClass := fmt.Sprintf("http_%d", code)
+
+			// Direct client request returns the 3xx response without following Location.
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/obj", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("client.Do: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != code {
+				t.Fatalf("client.Do status = %d, want %d", resp.StatusCode, code)
+			}
+
+			// Workspace signed download fails cleanly without writing anything.
+			dir := t.TempDir()
+			fetch := func(context.Context, CreateAgentRequest, string) (*api.WorkspaceDownloadResponse, error) {
+				return &api.WorkspaceDownloadResponse{
+					Files:            []api.WorkspaceDownloadFile{{Path: "a.txt", URL: srv.URL + "/obj", Size: 10}},
+					ExpiresInSeconds: 900,
+				}, nil
+			}
+			broker := &Server{signedDownload: signedDownloadSettings{
+				client:      client,
+				fetchPage:   fetch,
+				sleep:       noSleep,
+				fileBackoff: []time.Duration{},
+			}}
+			_, err = broker.signedWorkspaceDownload(context.Background(), CreateAgentRequest{}, dir)
+			requireSignedClass(t, err, wantClass)
+			if got := readTree(t, dir); len(got) != 0 {
+				t.Fatalf("files written on redirect = %v, want empty", got)
+			}
+
+			// Move-bundle signed GET fails cleanly and is not retryable.
+			rc, status, class, retryable := signedGetOnce(context.Background(), client, srv.URL+"/obj", t.TempDir(), 1024, time.Second)
+			if rc != nil {
+				_ = rc.Close()
+				t.Fatalf("signedGetOnce returned non-nil body on %d", code)
+			}
+			if status != code || class != wantClass || retryable {
+				t.Fatalf("signedGetOnce = (status=%d, class=%q, retryable=%v), want (%d, %q, false)", status, class, retryable, code, wantClass)
+			}
+
+			// Move-bundle signed PUT fails cleanly.
+			err = signedPutPart(context.Background(), client, srv.URL+"/obj", nil, bytes.NewReader([]byte("part")), 4, "workspace", 0, time.Second, nil, noSleep)
+			var putErr *signedBundleTransferError
+			if !errors.As(err, &putErr) || putErr.Status != code || putErr.Class != wantClass {
+				t.Fatalf("signedPutPart err = %v, want status=%d class=%q", err, code, wantClass)
+			}
+
+			if hits := targetHits.Load(); hits != 0 {
+				t.Fatalf("redirect target hit %d times, want 0", hits)
+			}
+		})
 	}
 }
 
