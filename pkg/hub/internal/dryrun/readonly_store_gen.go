@@ -1654,18 +1654,12 @@ func (r *ReadOnlyStore) GetAgentBySlug(p0 context.Context, p1 string, p2 string)
 	return r.inner.GetAgentBySlug(p0, p1, p2)
 }
 
-func (r *ReadOnlyStore) GetAgentCredentialByID(p0 context.Context, p1 string) (*store.AgentCredential, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetAgentCredentialByID(p0, p1)
+func (r *ReadOnlyStore) GetAgentCredentialByID(_ context.Context, _ string) (*store.AgentCredential, error) {
+	return nil, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) GetAgentCredentialByJTIHash(p0 context.Context, p1 string) (*store.AgentCredential, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetAgentCredentialByJTIHash(p0, p1)
+func (r *ReadOnlyStore) GetAgentCredentialByJTIHash(_ context.Context, _ string) (*store.AgentCredential, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetAgentDecisionVersions(p0 context.Context, p1 string, p2 string) ([]*store.Decision, error) {
@@ -1675,18 +1669,12 @@ func (r *ReadOnlyStore) GetAgentDecisionVersions(p0 context.Context, p1 string, 
 	return r.inner.GetAgentDecisionVersions(p0, p1, p2)
 }
 
-func (r *ReadOnlyStore) GetAgentDelegatedCredential(p0 context.Context, p1 string) (*store.AgentDelegatedCredential, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetAgentDelegatedCredential(p0, p1)
+func (r *ReadOnlyStore) GetAgentDelegatedCredential(_ context.Context, _ string) (*store.AgentDelegatedCredential, error) {
+	return nil, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) GetAgentDelegatedCredentialByKeyHash(p0 context.Context, p1 string) (*store.AgentDelegatedCredential, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetAgentDelegatedCredentialByKeyHash(p0, p1)
+func (r *ReadOnlyStore) GetAgentDelegatedCredentialByKeyHash(_ context.Context, _ string) (*store.AgentDelegatedCredential, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetAgentDelegationGrant(p0 context.Context, p1 string) (*store.AgentDelegationGrant, error) {
@@ -2134,18 +2122,12 @@ func (r *ReadOnlyStore) GetInstallationForRepository(p0 context.Context, p1 stri
 	return r.inner.GetInstallationForRepository(p0, p1)
 }
 
-func (r *ReadOnlyStore) GetInviteCode(p0 context.Context, p1 string) (*store.InviteCode, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetInviteCode(p0, p1)
+func (r *ReadOnlyStore) GetInviteCode(_ context.Context, _ string) (*store.InviteCode, error) {
+	return nil, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) GetInviteCodeByHash(p0 context.Context, p1 string) (*store.InviteCode, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetInviteCodeByHash(p0, p1)
+func (r *ReadOnlyStore) GetInviteCodeByHash(_ context.Context, _ string) (*store.InviteCode, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetInviteStats(p0 context.Context) (*store.InviteStats, error) {
@@ -2366,11 +2348,8 @@ func (r *ReadOnlyStore) GetPendingAgentReincarnation(p0 context.Context, p1 stri
 	return r.inner.GetPendingAgentReincarnation(p0, p1)
 }
 
-func (r *ReadOnlyStore) GetPendingSecret(p0 context.Context, p1 string) (*store.PendingSecret, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetPendingSecret(p0, p1)
+func (r *ReadOnlyStore) GetPendingSecret(_ context.Context, _ string) (*store.PendingSecret, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetPinnedHash(p0 context.Context, p1 string, p2 string) (string, error) {
@@ -2662,18 +2641,12 @@ func (r *ReadOnlyStore) GetSkillBySlug(p0 context.Context, p1 string, p2 string,
 	return r.inner.GetSkillBySlug(p0, p1, p2, p3)
 }
 
-func (r *ReadOnlyStore) GetSkillRegistry(p0 context.Context, p1 string) (*store.SkillRegistry, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetSkillRegistry(p0, p1)
+func (r *ReadOnlyStore) GetSkillRegistry(_ context.Context, _ string) (*store.SkillRegistry, error) {
+	return nil, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) GetSkillRegistryByName(p0 context.Context, p1 string) (*store.SkillRegistry, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetSkillRegistryByName(p0, p1)
+func (r *ReadOnlyStore) GetSkillRegistryByName(_ context.Context, _ string) (*store.SkillRegistry, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetSkillVersion(p0 context.Context, p1 string) (*store.SkillVersion, error) {
@@ -2907,11 +2880,8 @@ func (r *ReadOnlyStore) GetUserAccessToken(p0 context.Context, p1 string) (*stor
 	return r.inner.GetUserAccessToken(p0, p1)
 }
 
-func (r *ReadOnlyStore) GetUserAccessTokenByHash(p0 context.Context, p1 string) (*store.UserAccessToken, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetUserAccessTokenByHash(p0, p1)
+func (r *ReadOnlyStore) GetUserAccessTokenByHash(_ context.Context, _ string) (*store.UserAccessToken, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetUserByEmail(p0 context.Context, p1 string) (*store.User, error) {
@@ -3180,11 +3150,8 @@ func (r *ReadOnlyStore) ListAccessConstraintsFiltered(p0 context.Context, p1 sto
 	return r.inner.ListAccessConstraintsFiltered(p0, p1)
 }
 
-func (r *ReadOnlyStore) ListActiveAgentDelegatedCredentials(p0 context.Context, p1 []string, p2 time.Time) ([]*store.AgentDelegatedCredential, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.ListActiveAgentDelegatedCredentials(p0, p1, p2)
+func (r *ReadOnlyStore) ListActiveAgentDelegatedCredentials(_ context.Context, _ []string, _ time.Time) ([]*store.AgentDelegatedCredential, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ListActiveAgentHolds(p0 context.Context, p1 string) ([]*store.AgentHold, error) {
@@ -4101,11 +4068,8 @@ func (r *ReadOnlyStore) ListSkillInjections(p0 context.Context, p1 string, p2 st
 	return r.inner.ListSkillInjections(p0, p1, p2)
 }
 
-func (r *ReadOnlyStore) ListSkillRegistries(p0 context.Context, p1 store.ListOptions) (*store.ListResult[store.SkillRegistry], error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.ListSkillRegistries(p0, p1)
+func (r *ReadOnlyStore) ListSkillRegistries(_ context.Context, _ store.ListOptions) (*store.ListResult[store.SkillRegistry], error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ListSkillVersions(p0 context.Context, p1 string, p2 store.SkillVersionFilter, p3 store.ListOptions) (*store.ListResult[store.SkillVersion], error) {
@@ -4269,11 +4233,8 @@ func (r *ReadOnlyStore) ListUsageRollupsDailyByAgent(p0 context.Context, p1 stri
 	return r.inner.ListUsageRollupsDailyByAgent(p0, p1, p2, p3)
 }
 
-func (r *ReadOnlyStore) ListUserAccessTokens(p0 context.Context, p1 string) ([]store.UserAccessToken, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.ListUserAccessTokens(p0, p1)
+func (r *ReadOnlyStore) ListUserAccessTokens(_ context.Context, _ string) ([]store.UserAccessToken, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ListUserDeletionAgents(p0 context.Context, p1 string) ([]store.UserDeletionAgent, error) {

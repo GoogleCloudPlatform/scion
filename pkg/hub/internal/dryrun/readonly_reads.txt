@@ -59,11 +59,7 @@ GetActiveReservation
 GetActiveTriggerSubjectClaim
 GetAgent
 GetAgentBySlug
-GetAgentCredentialByID
-GetAgentCredentialByJTIHash
 GetAgentDecisionVersions
-GetAgentDelegatedCredential
-GetAgentDelegatedCredentialByKeyHash
 GetAgentDelegationGrant
 GetAgentReincarnation
 GetAgentRunState
@@ -107,6 +103,7 @@ GetEffectiveGroupsForUsers
 GetEncryptionMigration
 GetEncryptionPolicy
 GetEntitlementBinding
+# GetEnvVar: metadata read required by authz under ReadOnlyView in materialAssociationRecord (authz_material_association.go).
 GetEnvVar
 GetExternalIdentitiesByUserID
 GetExternalIdentity
@@ -127,8 +124,6 @@ GetHarnessConfigBySlug
 GetHubPreStartHook
 GetHubSetting
 GetInstallationForRepository
-GetInviteCode
-GetInviteCodeByHash
 GetInviteStats
 GetJiraProjectBinding
 GetJiraProjectLink
@@ -159,7 +154,6 @@ GetNotificationsByAgent
 GetOpenUsageGroupChargingEpisode
 GetParentGroups
 GetPendingAgentReincarnation
-GetPendingSecret
 GetPinnedHash
 GetPricingAlias
 GetPricingConfigRevision
@@ -202,8 +196,6 @@ GetSecretRequestsByIDs
 GetSecretRequestsByMessageID
 GetSkill
 GetSkillBySlug
-GetSkillRegistry
-GetSkillRegistryByName
 GetSkillVersion
 GetSkillVersionByNumber
 GetSubscriptionTemplate
@@ -236,8 +228,11 @@ GetUsageHourlyCoverageStart
 GetUsageRetentionState
 GetUsageScopeCoverage
 GetUser
+# GetUserAccessToken: metadata read required by authz under ReadOnlyView:
+# uatSourceEffectCeiling (authz_effect_ceiling.go) resolves the token record for
+# the effect ceiling; siblings GetUserAccessTokenByHash and
+# ListUserAccessTokens have no dry-run caller and are refused.
 GetUserAccessToken
-GetUserAccessTokenByHash
 GetUserByEmail
 GetUserBySCIMExternalID
 GetUserDeletion
@@ -268,7 +263,6 @@ IsUserInvitedOrActive
 ListAbandonedIdleSuspendClaims
 ListAccessConstraints
 ListAccessConstraintsFiltered
-ListActiveAgentDelegatedCredentials
 ListActiveAgentHolds
 ListActiveAgentHoldsByProject
 ListActiveProjectVisitorRules
@@ -315,6 +309,7 @@ ListDueSchedules
 ListEmailDomains
 ListEntitlementBindings
 ListEntitlementBindingsForSubject
+# ListEnvVars: metadata read required by authz under ReadOnlyView in OwnerUnsharedRowNames (authz_delivery_census.go).
 ListEnvVars
 ListExpiredCommandRuns
 ListExpiredIdleSuspendClaims
@@ -370,6 +365,7 @@ ListPendingSecretsByOwner
 ListPinnedHashes
 ListPricingAliases
 ListPricingOverrides
+# ListProgenyEnvVars: metadata read required by authz under ReadOnlyView in Sources (authz_relationship_rules.go).
 ListProgenyEnvVars
 ListProgenySecrets
 ListProgenySkillInjections
@@ -399,7 +395,6 @@ ListScheduledExecRunsByFire
 ListSchedules
 ListSecrets
 ListSkillInjections
-ListSkillRegistries
 ListSkillVersions
 ListSkills
 ListSoftDeletedAgentsBefore
@@ -423,7 +418,6 @@ ListUsageBudgetStatesForScope
 ListUsageEventsForExport
 ListUsageGroupSeedEpisodesOverlapping
 ListUsageRollupsDailyByAgent
-ListUserAccessTokens
 ListUserDeletionAgents
 ListUserDeletionAgentsForAgent
 ListUserDeletionsByState
