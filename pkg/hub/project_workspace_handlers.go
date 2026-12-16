@@ -37,7 +37,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
-	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -1844,7 +1843,7 @@ func (s *Server) handleProjectWorkspacePull(w http.ResponseWriter, r *http.Reque
 	cloneURL := resolveCloneURL(project.Labels[store.LabelCloneURL], project.GitRemote)
 	localFixture := localCloneFixtureAllowed(cloneURL)
 	if !localFixture {
-		if err := provision.CheckHostCloneURL(cloneURL); err != nil {
+		if err := checkHubProjectCloneURL(cloneURL, s.config.AllowedCloneHosts); err != nil {
 			if !writeSharedCloneSourceRefused(w, err) {
 				InternalError(w)
 			}

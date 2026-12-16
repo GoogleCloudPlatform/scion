@@ -196,6 +196,7 @@ func hideNeverShownServerKeys(srv *config.V1ServerConfig) {
 		hubCopy.InternalURL = ""
 		hubCopy.PublicIngress = nil
 		hubCopy.AllowedImportSources = nil
+		hubCopy.AllowedCloneHosts = nil
 		hubCopy.ImageDigestsFile = ""
 		if c := hubCopy.Conduit; c != nil {
 			cCopy := *c

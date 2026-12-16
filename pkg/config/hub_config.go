@@ -99,6 +99,14 @@ type HubServerConfig struct {
 	// (settings file only, no env); read once at startup.
 	AllowedImportSources []string `json:"allowedImportSources,omitempty" yaml:"allowedImportSources,omitempty" koanf:"allowedImportSources"`
 
+	// AllowedCloneHosts (server.hub.allowed_clone_hosts) optionally restricts
+	// which Git hosts (and optionally owner/group prefixes) the Hub may clone
+	// from at project create. Unset/empty preserves the default behaviour (all
+	// https, ssh, and git hosts accepted by provision.CheckHostCloneURL).
+	// See CheckCloneHostAllowed and NormalizeAllowedCloneHosts. Operator-only
+	// (settings file only, no env); read once at startup.
+	AllowedCloneHosts []string `json:"allowedCloneHosts,omitempty" yaml:"allowedCloneHosts,omitempty" koanf:"allowedCloneHosts"`
+
 	// ImportFetchMaxConcurrent (server.hub.import_fetch_max_concurrent) caps
 	// concurrent remote import fetches running hub-wide at once (0 = hub default).
 	// Read once at startup.

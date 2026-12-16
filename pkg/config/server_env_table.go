@@ -154,6 +154,7 @@ var ServerEnvExcludedKeys = map[string]string{
 // serverEnvResidue refuses to map env names to them.
 var ServerEnvFileOnlyKeys = map[string]string{
 	AllowedImportSourcesKey: "operator-only import source allowlist: settings file only, no environment variable",
+	AllowedCloneHostsKey:    "operator-only clone host allowlist: settings file only, no environment variable",
 }
 
 // serverEnvTable is the built table with its indexes.

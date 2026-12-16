@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
@@ -87,6 +88,12 @@ func (h *Handlers) HandleGitRemote(w http.ResponseWriter, r *http.Request, proje
 	derived, valErr := ValidateAndDeriveGitConfig(req.GitRemote)
 	if valErr != nil {
 		apierr.ValidationError(w, valErr.Message, map[string]interface{}{"field": valErr.Field})
+		return
+	}
+
+	// Enforce the operator clone-host allow-list before dry-run or commit.
+	if err := config.CheckCloneHostAllowed(derived.CloneURL, h.deps.AllowedCloneHosts()); err != nil {
+		apierr.WriteError(w, http.StatusUnprocessableEntity, apierr.ErrCodeInvalidRequest, err.Error(), nil)
 		return
 	}
 

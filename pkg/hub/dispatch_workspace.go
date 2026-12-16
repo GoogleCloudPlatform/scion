@@ -18,7 +18,6 @@ import (
 	"fmt"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -56,18 +55,23 @@ func withTokenRemote(gc *api.GitCloneConfig, gitRemote string) *api.GitCloneConf
 	return &out
 }
 
-// checkDispatchCloneURLs returns an error wrapping
-// provision.ErrHostCloneURLRefused when spec's per-agent clone URL or shared
-// workspace clone URL is one provisioning refuses (provision.CheckHostCloneURL),
-// so such an agent is not dispatched at all. The broker refuses the same
-// URLs on every path; this fails the dispatch before any broker request.
-// The error names no URL.
-func checkDispatchCloneURLs(spec WorkspaceDispatchSpec) error {
-	if gc := spec.GitClone; gc != nil && gc.URL != "" && provision.CheckHostCloneURL(gc.URL) != nil {
-		return fmt.Errorf("clone-per-agent: %w", provision.ErrHostCloneURLRefused)
+// checkDispatchCloneURLs validates spec's per-agent clone URL and shared
+// workspace clone URL against both the transport check
+// (provision.CheckHostCloneURL) and the optional operator clone-host allow-list
+// (config.CheckCloneHostAllowed), failing the dispatch before any broker
+// request. Transport refusals wrap provision.ErrHostCloneURLRefused (naming no
+// URL); allow-list refusals wrap config.ErrCloneHostNotAllowed (naming only the
+// normalized host).
+func checkDispatchCloneURLs(spec WorkspaceDispatchSpec, allowedCloneHosts []string) error {
+	if gc := spec.GitClone; gc != nil && gc.URL != "" {
+		if err := checkHubProjectCloneURL(gc.URL, allowedCloneHosts); err != nil {
+			return fmt.Errorf("clone-per-agent: %w", err)
+		}
 	}
-	if gc := spec.SharedWorkspaceClone; gc != nil && gc.URL != "" && provision.CheckHostCloneURL(gc.URL) != nil {
-		return fmt.Errorf("shared-workspace: %w", provision.ErrHostCloneURLRefused)
+	if gc := spec.SharedWorkspaceClone; gc != nil && gc.URL != "" {
+		if err := checkHubProjectCloneURL(gc.URL, allowedCloneHosts); err != nil {
+			return fmt.Errorf("shared-workspace: %w", err)
+		}
 	}
 	return nil
 }

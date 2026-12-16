@@ -50,7 +50,7 @@ func TestCheckDispatchCloneURLs_ErrorCarriesNoURL(t *testing.T) {
 				if leg == "shared-workspace" {
 					spec = WorkspaceDispatchSpec{SharedWorkspaceClone: gc}
 				}
-				err := checkDispatchCloneURLs(spec)
+				err := checkDispatchCloneURLs(spec, nil)
 				if !errors.Is(err, provision.ErrHostCloneURLRefused) {
 					t.Fatalf("checkDispatchCloneURLs = %v, want ErrHostCloneURLRefused", err)
 				}

@@ -58,6 +58,9 @@ var neverAPIWritableSettingsKeys = []string{
 	// The sources a hosted Hub fetches templates and harness-configs from on
 	// its own host: a web session must not widen them.
 	config.AllowedImportSourcesKey,
+	// The Git hosts (and optional owners) the Hub may clone from at project
+	// create: a web session must not widen them.
+	config.AllowedCloneHostsKey,
 	config.TestIdentitiesKey,
 	config.ProxyDriverPrincipalsKey,
 	config.ProxyDriverTokenAudienceKey,

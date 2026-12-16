@@ -2180,6 +2180,14 @@ func validateServerPreflightCore(cfg *config.GlobalConfig, sessionSecret string,
 		cfg.Hub.AllowedImportSources = allowedImportSources
 	}
 
+	allowedCloneHosts, err := config.NormalizeAllowedCloneHosts(cfg.Hub.AllowedCloneHosts)
+	if record("allowed_clone_hosts", err, "server.hub.allowed_clone_hosts is invalid", "fix server.hub.allowed_clone_hosts") {
+		return errs
+	}
+	if err == nil && mutate {
+		cfg.Hub.AllowedCloneHosts = allowedCloneHosts
+	}
+
 	if record("conduit_config", cfg.Hub.Conduit.Validate(), "server.hub.conduit configuration is invalid", "fix server.hub.conduit settings") {
 		return errs
 	}
@@ -3578,6 +3586,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		InternalURL:                   cfg.Hub.InternalURL,
 		PublicIngress:                 cfg.Hub.PublicIngress,
 		AllowedImportSources:          cfg.Hub.AllowedImportSources,
+		AllowedCloneHosts:             cfg.Hub.AllowedCloneHosts,
 		ImportFetchMaxConcurrent:      cfg.Hub.ImportFetchMaxConcurrent,
 		SlowRequestThreshold:          cfg.SlowRequestThreshold,
 		StalledThreshold:              cfg.Hub.StalledThreshold,

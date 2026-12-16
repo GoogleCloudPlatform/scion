@@ -2081,6 +2081,10 @@ type V1ServerHubConfig struct {
 	// HubServerConfig.AllowedImportSources). It is settings-file only (no env):
 	// the server-config API refuses it in every mode (AllowedImportSourcesKey).
 	AllowedImportSources []string `json:"allowed_import_sources,omitempty" yaml:"allowed_import_sources,omitempty" koanf:"allowed_import_sources"`
+	// AllowedCloneHosts is server.hub.allowed_clone_hosts (see
+	// HubServerConfig.AllowedCloneHosts). It is settings-file only (no env):
+	// the server-config API refuses it in every mode (AllowedCloneHostsKey).
+	AllowedCloneHosts []string `json:"allowed_clone_hosts,omitempty" yaml:"allowed_clone_hosts,omitempty" koanf:"allowed_clone_hosts"`
 	// ImportFetchMaxConcurrent is server.hub.import_fetch_max_concurrent (see
 	// HubServerConfig.ImportFetchMaxConcurrent). Zero or unset uses the hub
 	// default.
@@ -5577,6 +5581,9 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		if v1.Hub.AllowedImportSources != nil {
 			gc.Hub.AllowedImportSources = v1.Hub.AllowedImportSources
 		}
+		if v1.Hub.AllowedCloneHosts != nil {
+			gc.Hub.AllowedCloneHosts = v1.Hub.AllowedCloneHosts
+		}
 		if v1.Hub.ImportFetchMaxConcurrent != nil && *v1.Hub.ImportFetchMaxConcurrent > 0 {
 			gc.Hub.ImportFetchMaxConcurrent = *v1.Hub.ImportFetchMaxConcurrent
 		}
@@ -6270,6 +6277,7 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 		WriteTimeout:           gc.Hub.WriteTimeout.String(),
 		AdminEmails:            gc.Hub.AdminEmails,
 		AllowedImportSources:   gc.Hub.AllowedImportSources,
+		AllowedCloneHosts:      gc.Hub.AllowedCloneHosts,
 		Experiments:            maps.Clone(gc.Hub.Experiments),
 		CORS: &V1CORSConfig{
 			Enabled:        gc.Hub.CORSEnabled,

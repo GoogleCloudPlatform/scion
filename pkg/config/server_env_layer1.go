@@ -81,6 +81,10 @@ var Layer0Prefixes = []string{
 	// startup from the settings file only (no env); the server-config API
 	// refuses it in every mode.
 	"server.hub.allowed_import_sources",
+	// Hub project-create clone host allowlist (ptone/scion#5933): read once at
+	// startup from the settings file only (no env); the server-config API
+	// refuses it in every mode.
+	"server.hub.allowed_clone_hosts",
 	// Hub-wide remote import fetch concurrency cap (ptone/scion#8787): read
 	// once at startup; restart required to change.
 	"server.hub.import_fetch_max_concurrent",

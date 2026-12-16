@@ -403,6 +403,9 @@ type HTTPAgentDispatcher struct {
 	// applicationsEnabledProvider reports whether project.applications and
 	// project.template_bundles are both enabled, read at each dispatch.
 	applicationsEnabledProvider func() bool
+	// allowedCloneHosts is the optional operator allow-list of Git clone hosts
+	// (server.hub.allowed_clone_hosts) enforced before broker dispatch.
+	allowedCloneHosts []string
 }
 
 // NewHTTPAgentDispatcher creates a new HTTP-based agent dispatcher.
@@ -438,6 +441,12 @@ func NewHTTPAgentDispatcherWithClient(s store.Store, client RuntimeBrokerClient,
 // SetTokenGenerator sets the token generator for agent authentication.
 func (d *HTTPAgentDispatcher) SetTokenGenerator(gen AgentTokenGenerator) {
 	d.tokenGenerator = gen
+}
+
+// SetAllowedCloneHosts sets the optional operator allow-list of Git clone hosts
+// enforced on per-agent and shared-workspace broker dispatches.
+func (d *HTTPAgentDispatcher) SetAllowedCloneHosts(hosts []string) {
+	d.allowedCloneHosts = hosts
 }
 
 // recordDroppedScopeWarnings attaches any user-facing dropped-scope warning to
@@ -1177,7 +1186,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		// repo locally.
 		workspace := effectiveDispatchWorkspace(agent.AppliedConfig.Workspace, projectInfo.projectPath)
 		wsSpec := workspaceSpecFor(agent, projectInfo)
-		if err := checkDispatchCloneURLs(wsSpec); err != nil {
+		if err := checkDispatchCloneURLs(wsSpec, d.allowedCloneHosts); err != nil {
 			return nil, fmt.Errorf("%s: %w", callerName, err)
 		}
 		var remoteGCPIdentity *RemoteGCPIdentityConfig
@@ -4374,7 +4383,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		classifyEnv(&envClassifications, "SCION_WORKSPACE_MODE", api.EnvKindPlain)
 	}
 	wsSpec := workspaceSpecFor(agent, projectInfo)
-	if err := checkDispatchCloneURLs(wsSpec); err != nil {
+	if err := checkDispatchCloneURLs(wsSpec, d.allowedCloneHosts); err != nil {
 		return startEnvResult{}, fmt.Errorf("%s: %w", caller, err)
 	}
 	switch resolvedMode {

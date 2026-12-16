@@ -137,7 +137,19 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 		ResolvePaths: func(_ context.Context, p *store.Project, preserveAs string) (workspacemigrate.Paths, error) {
 			return s.resolveWorkspaceMigrationPaths(p, preserveAs)
 		},
-		ValidateGitRemote: validateCloneGitRemote,
+		ValidateGitRemote: func(remote string) string {
+			if msg := validateCloneGitRemote(remote); msg != "" {
+				return msg
+			}
+			if len(s.config.AllowedCloneHosts) > 0 {
+				derived := projectremote.DeriveGitConfigLenient(remote)
+				cloneURL := resolveCloneURL(derived.CloneURL, derived.GitRemote)
+				if err := checkHubProjectCloneURL(cloneURL, s.config.AllowedCloneHosts); err != nil {
+					return err.Error()
+				}
+			}
+			return ""
+		},
 		DeriveGitConfig:   deriveWorkspaceMigrationGitConfig,
 		WithProvisionLock: s.withProjectWorkspaceMigrationLock,
 		IsStorageMigrationRunning: func(ctx context.Context) (bool, error) {

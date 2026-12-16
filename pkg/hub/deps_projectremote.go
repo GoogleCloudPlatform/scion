@@ -181,6 +181,10 @@ func (d projectRemoteDeps) ResolveSSHKnownHosts(rowKnownHosts, host string, port
 	return ok
 }
 
+func (d projectRemoteDeps) AllowedCloneHosts() []string {
+	return d.s.config.AllowedCloneHosts
+}
+
 func (d projectRemoteDeps) PublishProjectUpdated(ctx context.Context, project *store.Project) {
 	d.s.events.PublishProjectUpdated(ctx, project)
 }
