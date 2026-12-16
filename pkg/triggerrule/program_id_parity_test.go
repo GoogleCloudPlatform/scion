@@ -17,11 +17,13 @@ package triggerrule
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 )
 
@@ -77,6 +79,96 @@ func TestMatchChainElementSource_ProgramIDParity(t *testing.T) {
 
 			assert.Equal(t, postCompileID, preCompileID,
 				"pre-compile Source.ProgramID() must equal post-compile Compiled.ProgramID() for %s", tc.wantEnv)
+		})
+	}
+}
+
+// TestMatchAllWithTrace_CompileCacheHitParity verifies compile-cache hit
+// behavior along the real (*Rules).MatchAllWithTrace path for both a
+// default-env source kind (trigger) and an agent-event source kind
+// (trigger_agent). Each case uses a fresh Rules instance so the cache starts
+// empty and evaluates the same rule twice in the same scope, asserting exactly
+// one compile miss on the first call and zero on the second via
+// WithCompileMissObserver.
+func TestMatchAllWithTrace_CompileCacheHitParity(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 4, 0, 0, 0, time.UTC)
+	scope := celengine.CacheScope{
+		Consumer:  ConsumerName,
+		ProjectID: "proj-1",
+		ID:        "trig-1",
+		Revision:  1,
+	}
+
+	cases := []struct {
+		name  string
+		event hubfire.FireEvent
+		rules []Rule
+	}{
+		{
+			name: "default_env_webhook",
+			event: hubfire.FireEvent{
+				ID:         "ev-wh-1",
+				ProjectID:  "proj-1",
+				SourceKind: "webhook",
+				SourceID:   "ep-1",
+				Type:       "webhook.event",
+				OccurredAt: now,
+				ReceivedAt: now,
+			},
+			rules: []Rule{
+				{Dialect: ruleengine.DialectCEL, Expr: `event.type == "webhook.event"`},
+			},
+		},
+		{
+			name: "agent_env_lifecycle",
+			event: hubfire.FireEvent{
+				ID:         "ev-ag-1",
+				ProjectID:  "proj-1",
+				SourceKind: SourceKindAgentLifecycle,
+				SourceID:   "proj-1",
+				Type:       "agent.stopped",
+				Subject:    "agent:ag-1",
+				OccurredAt: now,
+				ReceivedAt: now,
+				Attributes: map[string]string{
+					"agent_id":    "ag-1",
+					"stage":       "stopped",
+					"cause_depth": "1",
+				},
+			},
+			rules: []Rule{
+				{Dialect: ruleengine.DialectCEL, Expr: `event.agent.stage == "stopped" && event.cause.depth < 2`},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := NewDefault()
+			require.NoError(t, err)
+
+			act, err := NewEventActivation(tc.event)
+			require.NoError(t, err)
+
+			var firstMisses []string
+			res1, _, err := r.MatchAllWithTrace(ctx, scope, tc.rules, act, WithCompileMissObserver(func(dialect string) {
+				firstMisses = append(firstMisses, dialect)
+			}))
+			require.NoError(t, err)
+			assert.True(t, res1.Matched)
+			assert.Equal(t, []string{ruleengine.DialectCEL}, firstMisses,
+				"first MatchAllWithTrace call must compile each rule once with dialect %q", ruleengine.DialectCEL)
+
+			var secondMisses []string
+			res2, _, err := r.MatchAllWithTrace(ctx, scope, tc.rules, act, WithCompileMissObserver(func(dialect string) {
+				secondMisses = append(secondMisses, dialect)
+			}))
+			require.NoError(t, err)
+			assert.True(t, res2.Matched)
+			assert.Empty(t, secondMisses,
+				"second MatchAllWithTrace call must hit the compile cache (total misses=%d, want %d)",
+				len(firstMisses)+len(secondMisses), len(tc.rules))
 		})
 	}
 }
