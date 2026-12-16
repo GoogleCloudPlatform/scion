@@ -4736,6 +4736,11 @@ func TestSystemOneAdapters_CapabilitiesAndNoIO(t *testing.T) {
 		assert.False(t, gem.SupportsModelListing)
 		assert.Equal(t, []SystemOneKnownModelDTO{
 			{
+				ID:          geminidecisions.KnownModelGeminiDecision2,
+				DisplayName: "Gemini Decision 2",
+				Source:      systemoneprovider.ModelSourceProviderDoc,
+			},
+			{
 				ID:          geminidecisions.KnownModelGeminiDecision1,
 				DisplayName: "Gemini Decision 1",
 				Source:      systemoneprovider.ModelSourceProviderDoc,

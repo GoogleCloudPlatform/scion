@@ -136,25 +136,26 @@ Examples:
     --model jev-1.14.0 \
     --key-stdin < /path/to/key.txt
 
-  # Register a Gemini Decision 1 instance referencing a non-injected named secret
-  # (recommended setup: store GEMINI_API_KEY as --type variable at project or hub scope)
+  # Register a Gemini Decision 2 instance referencing a non-injected named secret
+  # (recommended setup: store GEMINI_API_KEY as --type variable at project or hub scope;
+  # gemini-decision-1 also remains supported)
   scion secret set GEMINI_API_KEY --type variable < /path/to/gemini-key.txt
   scion admin system-one instance create gemini-main \
     --adapter gemini_decisions \
-    --model gemini-decision-1 \
+    --model gemini-decision-2 \
     --secret-name GEMINI_API_KEY \
     --secret-scope project_or_hub
 
-  # Register a Gemini Decision 1 instance with an inline instance-internal API key
+  # Register a Gemini Decision 2 instance with an inline instance-internal API key
   scion admin system-one instance create gemini-inline \
     --adapter gemini_decisions \
-    --model gemini-decision-1 \
+    --model gemini-decision-2 \
     --key-stdin < /path/to/gemini-key.txt
 
-  # Register a keyless ADC Gemini Decision 1 instance with an explicit scope
+  # Register a keyless ADC Gemini Decision 2 instance with an explicit scope
   scion admin system-one instance create gemini-adc \
     --adapter gemini_decisions \
-    --model gemini-decision-1 \
+    --model gemini-decision-2 \
     --auth-kind google_access_token \
     --auth-scope https://www.googleapis.com/auth/<scope>`,
 	Args: func(cmd *cobra.Command, args []string) error {
@@ -172,7 +173,7 @@ Examples:
 func init() {
 	f := adminSystemOneInstanceCreateCmd.Flags()
 	f.StringVar(&adminSystemOneCreateOpts.adapter, "adapter", "typesafe", "Provider adapter name (for example: typesafe, gemini_decisions)")
-	f.StringVar(&adminSystemOneCreateOpts.model, "model", "", "Provider model identifier (required for typesafe and gemini_decisions, e.g. jev-1.14.0 or gemini-decision-1)")
+	f.StringVar(&adminSystemOneCreateOpts.model, "model", "", "Provider model identifier (required for typesafe and gemini_decisions, e.g. jev-1.14.0, gemini-decision-2, or gemini-decision-1)")
 	f.StringVar(&adminSystemOneCreateOpts.endpoint, "endpoint", "", "Provider base HTTPS URL (pinned to adapter default for named-secret and google_access_token instances; custom values require --key-stdin/--key-file)")
 	f.StringVar(&adminSystemOneCreateOpts.location, "location", "", "Optional provider location or region")
 	f.StringVar(&adminSystemOneCreateOpts.authKind, "auth-kind", "api_key", "Authentication kind (api_key or google_access_token)")

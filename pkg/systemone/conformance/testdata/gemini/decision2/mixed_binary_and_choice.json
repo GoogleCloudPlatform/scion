@@ -1,0 +1,127 @@
+{
+  "fixture_id": "D2-G4",
+  "description": "Gemini Decision 2 live-captured mixed binary and choice multi-question probe.",
+  "adapter": "gemini_decisions",
+  "provenance": {
+    "notice": "recorded from live API and scrubbed",
+    "sources": [
+      "https://generativelanguage.googleapis.com/v1beta/decisions (model=gemini-decision-2)"
+    ]
+  },
+  "invoke_cases": [
+    {
+      "name": "mixed_binary_and_choice",
+      "model": "gemini-decision-2",
+      "request": {
+        "rule": {
+          "version": 1,
+          "form": "portable",
+          "binding": {},
+          "questions": [
+            {
+              "id": "is_damaged",
+              "type": "binary",
+              "instructions": "Does `probe.text` describe physical damage to a delivered item?"
+            },
+            {
+              "id": "department",
+              "type": "choice",
+              "instructions": "Route `probe.text` to the best matching support department.",
+              "options": [
+                {
+                  "id": "billing",
+                  "description": "Invoices, refunds, or payment charges"
+                },
+                {
+                  "id": "sales",
+                  "description": "Pre-purchase product pricing or quotes"
+                },
+                {
+                  "id": "support",
+                  "description": "Technical troubleshooting or hardware repair"
+                },
+                {
+                  "id": "other",
+                  "description": "General inquiries not matching another category"
+                }
+              ]
+            }
+          ]
+        },
+        "input": [
+          {
+            "name": "probe.text",
+            "kind": "text",
+            "value": "Synthetic sample: the keyboard hinge snapped off out of the box and I need technical repair.",
+            "trust": "untrusted"
+          }
+        ]
+      },
+      "expected_path": "/v1beta/decisions",
+      "mock_response": {
+        "status_code": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "raw_body": "{\"answers\":{\"is_damaged\":{\"confidence\":0.9800515750995409,\"noul\":0.9800515750995409,\"type\":\"noul\"},\"department\":{\"confidence\":0.949874906134593,\"choice\":\"support\",\"probabilities\":{\"billing\":0.021805337048240992,\"support\":0.949874906134593,\"other\":0.01768003109396305,\"sales\":0.010639725723202874},\"type\":\"choice\"}},\"usage\":{\"total_tokens\":186,\"total_input_tokens\":186,\"input_tokens_by_modality\":[{\"modality\":\"text\",\"tokens\":186}],\"total_output_tokens\":0}}"
+      },
+      "expect_result": {
+        "resolved_model": "",
+        "http_status": 200,
+        "usage": {
+          "input_tokens": 186,
+          "output_tokens": 0
+        },
+        "notes": [
+          "model_unreported"
+        ],
+        "answers": {
+          "department": {
+            "primitive": "choice",
+            "status": "answered",
+            "choice": "support",
+            "distribution": {
+              "billing": 0.021805337048240992,
+              "other": 0.01768003109396305,
+              "sales": 0.010639725723202874,
+              "support": 0.949874906134593
+            },
+            "native_metrics": {
+              "gemini.confidence": {
+                "value": 0.949874906134593,
+                "unit": "fraction",
+                "min": 0,
+                "max": 1,
+                "source": "provider-doc"
+              }
+            },
+            "notes": [
+              "options_sorted_by_provider"
+            ]
+          },
+          "is_damaged": {
+            "primitive": "binary",
+            "status": "answered",
+            "bool": true,
+            "distribution": {
+              "false": 0.019948424900459116,
+              "true": 0.9800515750995409
+            },
+            "native_metrics": {
+              "gemini.confidence": {
+                "value": 0.9800515750995409,
+                "unit": "fraction",
+                "min": 0,
+                "max": 1,
+                "source": "provider-doc"
+              }
+            },
+            "notes": [
+              "clamped_0.01_0.99"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

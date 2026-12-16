@@ -49,6 +49,11 @@ func TestDefaultRegistry_RegistersGeminiDecisionsWithoutModelLister(t *testing.T
 	known := catalog.KnownModels()
 	require.Equal(t, []provider.ModelDecl{
 		{
+			ID:          geminidecisions.KnownModelGeminiDecision2,
+			DisplayName: "Gemini Decision 2",
+			Source:      provider.ModelSourceProviderDoc,
+		},
+		{
 			ID:          geminidecisions.KnownModelGeminiDecision1,
 			DisplayName: "Gemini Decision 1",
 			Source:      provider.ModelSourceProviderDoc,
@@ -56,7 +61,47 @@ func TestDefaultRegistry_RegistersGeminiDecisionsWithoutModelLister(t *testing.T
 	}, known)
 	// KnownModels returns a defensive copy.
 	known[0].ID = "mutated"
-	assert.Equal(t, geminidecisions.KnownModelGeminiDecision1, catalog.KnownModels()[0].ID)
+	assert.Equal(t, geminidecisions.KnownModelGeminiDecision2, catalog.KnownModels()[0].ID)
+
+	attester, isAttester := got.(provider.BatchAttester)
+	require.True(t, isAttester, "gemini_decisions must implement provider.BatchAttester")
+	assert.Equal(t, []provider.BatchAttestation{
+		{
+			Key: provider.BatchAttestationKey{
+				Adapter:        geminidecisions.AdapterName,
+				AdapterVersion: geminidecisions.AdapterVersion,
+				Model:          geminidecisions.KnownModelGeminiDecision2,
+				Endpoint:       geminidecisions.DefaultEndpoint,
+			},
+			MaxQuestions:   16,
+			ManifestSHA256: geminidecisions.BatchAttestationManifestGeminiDecision2,
+		},
+		{
+			Key: provider.BatchAttestationKey{
+				Adapter:        geminidecisions.AdapterName,
+				AdapterVersion: geminidecisions.AdapterVersion,
+				Model:          geminidecisions.KnownModelGeminiDecision1,
+				Endpoint:       geminidecisions.DefaultEndpoint,
+			},
+			MaxQuestions:   16,
+			ManifestSHA256: geminidecisions.BatchAttestationManifestGeminiDecision1,
+		},
+	}, attester.BatchAttestations())
+	for _, model := range []string{geminidecisions.KnownModelGeminiDecision2, geminidecisions.KnownModelGeminiDecision1} {
+		rec, matched := provider.LookupBatchAttestation(got, provider.InstanceView{
+			Name:     "gem-prod",
+			Model:    model,
+			Endpoint: geminidecisions.DefaultEndpoint,
+		})
+		require.True(t, matched, "expected batch attestation match for %s", model)
+		assert.Equal(t, 16, rec.MaxQuestions)
+	}
+	_, unattested := provider.LookupBatchAttestation(got, provider.InstanceView{
+		Name:     "gem-prod",
+		Model:    "gemini-decision-99",
+		Endpoint: geminidecisions.DefaultEndpoint,
+	})
+	assert.False(t, unattested, "unattested model must not match BatchAttestations")
 
 	defaulter, isDefaulter := got.(provider.EndpointDefaulter)
 	require.True(t, isDefaulter, "gemini_decisions must implement optional provider.EndpointDefaulter")
@@ -69,6 +114,7 @@ func TestDefaultRegistry_RegistersGeminiDecisionsWithoutModelLister(t *testing.T
 
 	validator, isValidator := got.(provider.InstanceValidator)
 	require.True(t, isValidator, "gemini_decisions must implement optional provider.InstanceValidator")
+	require.NoError(t, validator.ValidateInstance(provider.InstanceView{Name: "gem-prod", Model: "gemini-decision-2"}))
 	require.NoError(t, validator.ValidateInstance(provider.InstanceView{Name: "gem-prod", Model: "gemini-decision-1"}))
 	for _, badInst := range []provider.InstanceView{
 		{Name: "gem-prod", Model: ""},
@@ -84,7 +130,7 @@ func TestDefaultRegistry_RegistersGeminiDecisionsWithoutModelLister(t *testing.T
 		assert.Equal(t, provider.FailInvalidRequest, pe.Reason)
 	}
 
-	caps, err := got.Capabilities(provider.InstanceView{Name: "gem-prod", Model: "gemini-decision-1"})
+	caps, err := got.Capabilities(provider.InstanceView{Name: "gem-prod", Model: "gemini-decision-2"})
 	require.NoError(t, err)
 	assert.True(t, caps.SideEffectFree)
 	assert.True(t, caps.ReturnsDistribution)

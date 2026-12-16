@@ -2277,7 +2277,7 @@ Manage Hub-scoped System One provider instances through the running Hub's admini
 - **Subcommands:**
     - `create <name>`: Register a System One provider instance (`POST /api/v1/admin/system-one/instances`). For security, the provider API key is read **only** from standard input (piped or `--key-stdin`) or from `--key-file <path|->`; passing the key via positional arguments, value-bearing command-line flags, or environment variables is refused. The key is stored in the Hub's internal secret backend (`systemone.instance.<id>`) and is never returned in output or API responses.
         - `--adapter <name>`: Provider adapter name (for example `typesafe` or `gemini_decisions`; default `typesafe`).
-        - `--model <id>`: Provider model identifier (required for `typesafe` and `gemini_decisions`, for example `jev-1.14.0` or `gemini-decision-1`).
+        - `--model <id>`: Provider model identifier (required for `typesafe` and `gemini_decisions`, for example `jev-1.14.0`, `gemini-decision-2`, or `gemini-decision-1`). For `gemini_decisions`, `gemini-decision-2` is recommended for new instances; `gemini-decision-1` remains supported.
         - `--endpoint <https-url>`: Provider base HTTPS URL (defaults to the adapter's default when supported — `https://api.typesafe.ai` for `typesafe`, `https://generativelanguage.googleapis.com` for `gemini_decisions` — and required with `400 validation_error` when omitted on an adapter without a default; loopback, private, link-local, metadata, and unspecified IP addresses are refused).
         - `--location <string>`: Optional provider location or region.
         - `--key-file <path|->`: Path to a file containing the provider API key, or `-` for standard input.
@@ -2312,8 +2312,9 @@ All four subcommands honor `--format json`.
 # Register a TypeSafe instance reading the API key from a file
 scion admin system-one instance create typesafe-main --adapter typesafe --model jev-1.14.0 --key-file /path/to/typesafe.key
 
-# Register a Gemini Decision 1 instance reading the API key from standard input
-scion admin system-one instance create gemini-main --adapter gemini_decisions --model gemini-decision-1 --key-stdin < /path/to/gemini-key.txt
+# Register a Gemini Decision 2 instance reading the API key from standard input
+# (gemini-decision-1 also remains supported)
+scion admin system-one instance create gemini-main --adapter gemini_decisions --model gemini-decision-2 --key-stdin < /path/to/gemini-key.txt
 
 # List configured instances
 scion admin system-one instance list
@@ -2324,7 +2325,7 @@ scion admin system-one instance probe typesafe-main --models
 # Evaluate an inline spec against synthetic text on TypeSafe
 scion admin system-one instance probe typesafe-main --spec-file ./probe-spec.json --text "Synthetic test sample."
 
-# Evaluate an inline spec against synthetic text on Gemini Decision 1
+# Evaluate an inline spec against synthetic text on Gemini Decision 2
 scion admin system-one instance probe gemini-main --spec-file ./probe-spec.json --text "Synthetic test sample."
 
 # Delete an instance and its managed internal secret

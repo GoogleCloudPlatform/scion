@@ -1,0 +1,51 @@
+{
+  "fixture_id": "D2-G6-404",
+  "description": "Gemini Decision 2 live-captured HTTP 404 nonexistent model error envelope.",
+  "adapter": "gemini_decisions",
+  "provenance": {
+    "notice": "recorded from live API and scrubbed",
+    "sources": [
+      "https://generativelanguage.googleapis.com/v1beta/decisions (model=gemini-decision-2-nonexistent-probe)"
+    ]
+  },
+  "invoke_cases": [
+    {
+      "name": "http_404_model_not_found",
+      "model": "gemini-decision-2-nonexistent-probe",
+      "request": {
+        "rule": {
+          "version": 1,
+          "form": "portable",
+          "binding": {},
+          "questions": [
+            {
+              "id": "is_damaged",
+              "type": "binary",
+              "instructions": "Does `probe.text` describe physical damage to a delivered item?"
+            }
+          ]
+        },
+        "input": [
+          {
+            "name": "probe.text",
+            "kind": "text",
+            "value": "Synthetic 404 model probe.",
+            "trust": "untrusted"
+          }
+        ]
+      },
+      "expected_path": "/v1beta/decisions",
+      "mock_response": {
+        "status_code": 404,
+        "headers": {
+          "Content-Type": "application/json; charset=UTF-8"
+        },
+        "raw_body": "{\"error\":{\"message\":\"Requested model not found. See https://ai.google.dev/gemini-api/docs/models for a list of available models.\",\"code\":\"not_found\"}}"
+      },
+      "expect_error": {
+        "reason": "invalid_request",
+        "http_status": 404
+      }
+    }
+  ]
+}

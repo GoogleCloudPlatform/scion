@@ -142,14 +142,20 @@ func TestGeminiConformance_CapabilitiesAndUntrustedInputIsolation(t *testing.T) 
 	_, implementsModelLister := adapter.(provider.ModelLister)
 	assert.False(t, implementsModelLister, "gemini_decisions must not implement ModelLister (U-G1)")
 
-	inst := provider.InstanceView{
-		Name:     "gemini-conformance",
-		Revision: 1,
-		Model:    "gemini-decision-1",
-	}
-	conformance.RunCapabilitiesCheck(t, adapter, inst, "gemini")
+	for _, model := range []string{
+		geminidecisions.KnownModelGeminiDecision1,
+		geminidecisions.KnownModelGeminiDecision2,
+	} {
+		model := model
+		t.Run(model, func(t *testing.T) {
+			inst := provider.InstanceView{
+				Name:     "gemini-conformance",
+				Revision: 1,
+				Model:    model,
+			}
+			conformance.RunCapabilitiesCheck(t, adapter, inst, "gemini")
 
-	compiled, err := spec.Compile([]byte(`{
+			compiled, err := spec.Compile([]byte(`{
 		"dialect": "system_one",
 		"inputs": ["probe.text"],
 		"params": {"domain": "hardware"},
@@ -178,31 +184,55 @@ func TestGeminiConformance_CapabilitiesAndUntrustedInputIsolation(t *testing.T) 
 			]
 		}
 	}`), spec.CompileOptions{Kind: spec.KindJudgments})
-	require.NoError(t, err)
-	require.NoError(t, adapter.Validate(inst, compiled.Spec))
+			require.NoError(t, err)
+			require.NoError(t, adapter.Validate(inst, compiled.Spec))
 
-	mockOK := conformance.MockHTTPResponse{
-		StatusCode: 200,
-		RawBody:    `{"answers":{"is_damaged":{"type":"noul","noul":0.99,"confidence":0.99},"department":{"type":"choice","choice":"support","confidence":0.95,"probabilities":{"billing":0.05,"support":0.95}}},"usage":{"total_input_tokens":64,"total_output_tokens":0}}`,
-	}
-
-	conformance.RunUntrustedInputIsolationCheck(
-		t,
-		adapter,
-		inst,
-		compiled.Spec,
-		mockOK,
-		geminiSuiteConfig(),
-		func(t testing.TB, rawReq []byte) string {
-			t.Helper()
-			var parsed struct {
-				Model     string          `json:"model"`
-				Input     string          `json:"input"`
-				Questions json.RawMessage `json:"questions"`
+			mockOK := conformance.MockHTTPResponse{
+				StatusCode: 200,
+				RawBody:    `{"answers":{"is_damaged":{"type":"noul","noul":0.99,"confidence":0.99},"department":{"type":"choice","choice":"support","confidence":0.95,"probabilities":{"billing":0.05,"support":0.95}}},"usage":{"total_input_tokens":64,"total_output_tokens":0}}`,
 			}
-			require.NoError(t, json.Unmarshal(rawReq, &parsed))
-			assert.NotEmpty(t, parsed.Input)
-			return parsed.Model + "\n" + string(parsed.Questions)
-		},
-	)
+
+			conformance.RunUntrustedInputIsolationCheck(
+				t,
+				adapter,
+				inst,
+				compiled.Spec,
+				mockOK,
+				geminiSuiteConfig(),
+				func(t testing.TB, rawReq []byte) string {
+					t.Helper()
+					var parsed struct {
+						Model     string          `json:"model"`
+						Input     string          `json:"input"`
+						Questions json.RawMessage `json:"questions"`
+					}
+					require.NoError(t, json.Unmarshal(rawReq, &parsed))
+					assert.Equal(t, model, parsed.Model)
+					assert.NotEmpty(t, parsed.Input)
+					return parsed.Model + "\n" + string(parsed.Questions)
+				},
+			)
+		})
+	}
+}
+
+// TestGeminiConformance_RecordedDecision2Fixtures loads and executes any
+// live-recorded, scrubbed Decision 2 conformance fixtures under
+// testdata/gemini/decision2/*.json without affecting the 9-file synthetic
+// guard on testdata/gemini/*.json.
+func TestGeminiConformance_RecordedDecision2Fixtures(t *testing.T) {
+	matches, err := filepath.Glob(filepath.FromSlash("testdata/gemini/decision2/*.json"))
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(matches), 5, "expected recorded gemini-decision-2 fixtures under testdata/gemini/decision2/")
+
+	adapter, ok := provider.Lookup(geminidecisions.AdapterName)
+	require.True(t, ok, "gemini_decisions adapter must be registered in provider.DefaultRegistry()")
+
+	sort.Strings(matches)
+	cfg := geminiSuiteConfig()
+	for _, path := range matches {
+		bundle := conformance.LoadRecordedBundle(t, path)
+		assert.Equal(t, geminidecisions.AdapterName, bundle.Adapter, "unexpected adapter in %s", path)
+		conformance.RunBundle(t, adapter, bundle, cfg)
+	}
 }

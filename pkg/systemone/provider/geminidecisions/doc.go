@@ -14,7 +14,8 @@
 
 // Package geminidecisions implements the System One provider.Adapter for the
 // Gemini Developer API (v1beta) Decisions endpoint (POST /v1beta/decisions,
-// model "gemini-decision-1"; PV3 brief §§4–5, provider-design §§5–7).
+// models "gemini-decision-2" and "gemini-decision-1"; PV3 brief §§4–5,
+// provider-design §§5–7).
 //
 // Authentication is performed exclusively in pkg/systemone/egress via the
 // adapter-declared header scheme ("header:x-goog-api-key"); this package never
