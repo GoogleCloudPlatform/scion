@@ -549,7 +549,7 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 	}
 	if src.IsFlat() && !dst.IsFlat() {
 		return fail(http.StatusConflict, ErrCodeRuntimeTargetMoveUnsupported,
-			fmt.Sprintf("pinned agents on flat Runtime Brokers can only move to another flat Runtime Broker; moving to legacy Runtime Broker %s is not supported", dstName))
+			fmt.Sprintf("target Runtime Broker %s does not have a runtime target configured; moving onto it is not supported", dstName))
 	}
 	if dst.IsFlat() {
 		exp, canonical := flatTargetTypeCheck(dst.RuntimeTarget.Type)
@@ -561,11 +561,11 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 		}
 		if exp != "" && (exp != experiments.FlatCloudRunTarget || !in.FlatCloudRunTargetEnabled) {
 			v, ref := fail(http.StatusPreconditionFailed, ErrCodeExperimentDisabled,
-				fmt.Sprintf("moving onto flat Runtime Broker %s (runtime target type %q) requires the %s experiment", dstName, dst.RuntimeTarget.Type, exp))
+				fmt.Sprintf("moving onto Runtime Broker %s (runtime target type %q) requires the %s experiment", dstName, dst.RuntimeTarget.Type, exp))
 			ref.Details = map[string]interface{}{"experiment": exp}
 			return v, ref
 		}
-		v.Checks[idx].Message = fmt.Sprintf("target Runtime Broker %s serves flat runtime target %s; the agent will be re-pinned on move", dstName, dst.RuntimeTarget.Type)
+		v.Checks[idx].Message = fmt.Sprintf("target Runtime Broker %s serves runtime target %s; the agent will be re-pinned on move", dstName, dst.RuntimeTarget.Type)
 	}
 	pass()
 

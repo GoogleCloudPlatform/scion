@@ -292,8 +292,6 @@ pkg/hub/conversation_group_create.go | 7
 pkg/hub/conversation_lifecycle.go | 5
 pkg/hub/conversation_lifecycle_bulk.go | 1
 pkg/hub/conversation_participant_modes.go | 1
-pkg/hub/conversion_plan.go | 3
-pkg/hub/conversion_plan_handlers.go | 4
 pkg/hub/create_outcome_unknown.go | 1
 pkg/hub/credential_decoration.go | 0
 pkg/hub/credential_injector.go | 0
@@ -373,7 +371,7 @@ pkg/hub/first_delivery.go | 0
 pkg/hub/fixture_cleanup.go | 12
 pkg/hub/fixture_provenance.go | 0
 pkg/hub/fixture_purge.go | 13
-pkg/hub/flat_runtime_brokers.go | 15
+pkg/hub/flat_runtime_brokers.go | 14
 pkg/hub/fs_error_class.go | 0
 pkg/hub/fs_safety.go | 0
 pkg/hub/gcp_iam_settings.go | 16
@@ -703,8 +701,7 @@ pkg/hub/project_pre_start_hook_handlers.go | 3
 pkg/hub/project_previous_ids.go | 0
 pkg/hub/project_quota.go | 10
 pkg/hub/project_resolve.go | 1
-pkg/hub/project_settings_handlers.go | 7
-pkg/hub/project_settings_profile_warnings.go | 1
+pkg/hub/project_settings_handlers.go | 6
 pkg/hub/project_settings_resolved.go | 4
 pkg/hub/project_settings_unlimited.go | 2
 pkg/hub/project_slug_format.go | 0

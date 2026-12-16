@@ -356,11 +356,11 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 			if errors.Is(err, store.ErrAlreadyExists) && errors.As(s.refuseRuntimeTargetInUse(ctx, reg.Target.ID, reg.BrokerID), &refusal) {
 				return nil, false, refusal
 			}
-			return nil, false, fmt.Errorf("failed to create flat Runtime Broker: %w", err)
+			return nil, false, fmt.Errorf("failed to create Runtime Broker: %w", err)
 		}
 		stored, err := s.store.GetRuntimeBroker(ctx, reg.BrokerID)
 		if err != nil {
-			return nil, false, fmt.Errorf("failed to read flat Runtime Broker: %w", err)
+			return nil, false, fmt.Errorf("failed to read Runtime Broker: %w", err)
 		}
 		// A row created (or re-created after a deregistration) here gets its
 		// agents' reservations back before the registration returns.
@@ -394,11 +394,11 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 	// R2: name and slug are set only at creation; a re-registration matched
 	// by ID is never refused for a name collision.
 	if !strings.EqualFold(current.Name, reg.Name) {
-		slog.Warn("flat Runtime Broker re-registered with a different name; the stored name is kept (rename through the admin API)",
+		slog.Warn("Runtime Broker re-registered with a different name; the stored name is kept (rename through the admin API)",
 			"runtime_broker_id", current.ID, "stored_name", current.Name, "requested_name", reg.Name)
 	}
 	if conflict, err := store.RuntimeBrokerNameConflict(ctx, s.store, current.Name, current.Slug, current.ID, false); err == nil && conflict != nil {
-		slog.Warn("flat Runtime Broker shares its name or slug with another Runtime Broker row",
+		slog.Warn("Runtime Broker shares its name or slug with another Runtime Broker row",
 			"runtime_broker_id", current.ID, "name", current.Name, "slug", current.Slug)
 	}
 	if reg.Target.DisplayName != current.RuntimeTarget.DisplayName {
@@ -406,7 +406,7 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 			return nil, false, fmt.Errorf("failed to update the runtime target display name: %w", err)
 		}
 		if current, err = s.store.GetRuntimeBroker(ctx, current.ID); err != nil {
-			return nil, false, fmt.Errorf("failed to read flat Runtime Broker: %w", err)
+			return nil, false, fmt.Errorf("failed to read Runtime Broker: %w", err)
 		}
 	}
 	if reg.Apply != nil {
@@ -416,12 +416,12 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 			return nil, false, err
 		}
 		if err := s.store.UpdateRuntimeBroker(ctx, current); err != nil {
-			return nil, false, fmt.Errorf("failed to update flat Runtime Broker: %w", err)
+			return nil, false, fmt.Errorf("failed to update Runtime Broker: %w", err)
 		}
 	}
 	stored, err := s.store.GetRuntimeBroker(ctx, current.ID)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to read flat Runtime Broker: %w", err)
+		return nil, false, fmt.Errorf("failed to read Runtime Broker: %w", err)
 	}
 	return stored, false, nil
 }
@@ -467,7 +467,7 @@ func (s *Server) RegisterEmbeddedFlatRuntimeBroker(ctx context.Context, id *brok
 
 func (s *Server) registerEmbeddedFlat(ctx context.Context, id *brokeridentity.Identity, inst config.V1RuntimeBrokerInstanceConfig, opts ...EmbeddedFlatRegistrationOptions) (*store.RuntimeBroker, error) {
 	if id == nil {
-		return nil, errors.New("embedded flat Runtime Broker registration requires an identity")
+		return nil, errors.New("embedded Runtime Broker registration requires an identity")
 	}
 	var o EmbeddedFlatRegistrationOptions
 	if len(opts) > 0 {
@@ -1064,7 +1064,7 @@ func (s *Server) settleRuntimeTargetRefusal(ctx context.Context, agent *store.Ag
 		return
 	}
 	if uerr := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Message: msg, PreserveLastSeen: true}); uerr != nil {
-		slog.Warn("failed to record a flat Runtime Broker start refusal on the agent", "agent_id", agent.ID, "error", uerr)
+		slog.Warn("failed to record a Runtime Broker start refusal on the agent", "agent_id", agent.ID, "error", uerr)
 		return
 	}
 	agent.Message = msg

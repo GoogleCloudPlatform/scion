@@ -179,9 +179,8 @@ failing check (a broker you cannot see is reported as not found). Add
 --dry-run to see every check. Targeting a broker that does not serve the
 project yet needs project update, plus broker read and dispatch unless the
 broker auto-provides; an agent can move itself only to a broker that
-already serves its project. Flat Runtime Brokers support flat-to-flat and
-legacy-to-flat moves (not flat-to-legacy) and must already be linked to
-the project. Patch flags other than --harness combine with
+already serves its project. Runtime Brokers must already be linked to
+the project before moving agents onto them. Patch flags other than --harness combine with
 --broker. See "Moving an Agent to Another Runtime Broker" in the
 multi-broker docs.
 

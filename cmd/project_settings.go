@@ -1442,7 +1442,7 @@ func init() {
 	projectSettingsCmd.AddCommand(projectSettingsGetCmd, projectSettingsSetCmd, projectSettingsUnsetCmd)
 	projectSettingsGetCmd.Flags().BoolVar(&projSettingsResolved, "resolved", false, "Also show whether the project sets each setting and whether the Hub has a default for it")
 	for _, c := range []*cobra.Command{projectSettingsSetCmd, projectSettingsUnsetCmd} {
-		c.Flags().StringVar(&projSettingsBroker, "broker", "", "With defaultGCPIdentity: the flat Runtime Broker whose default account to change")
+		c.Flags().StringVar(&projSettingsBroker, "broker", "", "With defaultGCPIdentity: the Runtime Broker whose default account to change")
 		c.Flags().StringVar(&projSettingsProfile, "profile", "", "With defaultGCPIdentity: the broker profile whose default account to change")
 	}
 }

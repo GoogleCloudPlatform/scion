@@ -66,7 +66,7 @@ the create request names none.
 
 The Hub picks the identity from the first rung that applies:
   1. request      the identity named at create (--service-account)
-  2. per-broker   the project's default account for the agent's flat Runtime Broker
+  2. per-broker   the project's default account for the agent's Runtime Broker
   3. per-profile  the project's default account for the agent's broker profile
   4. project      the project default (an account, passthrough or block)
   5. hub          the hub default, set by a hub admin
@@ -102,7 +102,7 @@ var projectIdentityDefaultSetCmd = &cobra.Command{
 	Use:   "set ID|EMAIL|NAME|passthrough|block",
 	Short: "Set the project default, per-broker default, or per-profile default GCP identity",
 	Long: `Set the project default GCP identity, or with --broker the default account
-for agents on one flat Runtime Broker, or with --profile the default
+for agents on one Runtime Broker, or with --profile the default
 account for agents running under one broker profile.
 
 The project default is an account (id, email or display name), or one of
@@ -137,8 +137,8 @@ func init() {
 	projectIdentityDefaultCmd.AddCommand(projectIdentityDefaultSetCmd)
 	projectIdentityDefaultCmd.AddCommand(projectIdentityDefaultUnsetCmd)
 
-	projectIdentityDefaultSetCmd.Flags().StringVar(&identityDefaultBroker, "broker", "", "Flat Runtime Broker (name, slug, or ID) whose default account to set")
-	projectIdentityDefaultUnsetCmd.Flags().StringVar(&identityDefaultBroker, "broker", "", "Flat Runtime Broker (name, slug, or ID) whose default account to remove")
+	projectIdentityDefaultSetCmd.Flags().StringVar(&identityDefaultBroker, "broker", "", "Runtime Broker (name, slug, or ID) whose default account to set")
+	projectIdentityDefaultUnsetCmd.Flags().StringVar(&identityDefaultBroker, "broker", "", "Runtime Broker (name, slug, or ID) whose default account to remove")
 	projectIdentityDefaultSetCmd.Flags().StringVar(&identityDefaultProfile, "profile", "", "Broker profile whose default account to set")
 	projectIdentityDefaultUnsetCmd.Flags().StringVar(&identityDefaultProfile, "profile", "", "Broker profile whose default account to remove")
 }
