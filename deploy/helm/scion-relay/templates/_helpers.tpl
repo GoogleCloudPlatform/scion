@@ -185,7 +185,7 @@ passwords, and embedded credentials in non-secret chart values.
 {{- $raw := toString .name -}}
 {{- $camel := regexReplaceAll "([A-Z]+)([A-Z][a-z])" (regexReplaceAll "([a-z0-9])([A-Z])" $raw "${1}-${2}") "${1}-${2}" -}}
 {{- $seg := lower (regexReplaceAll "[^A-Za-z0-9]+" $camel "-") | trimAll "-" -}}
-{{- if regexMatch "(^|-)(secret|password|passwd|token|credential|key|apikey|pat)$" $seg -}}
+{{- if regexMatch "((^|-)(key|pat)|(secret|password|passwd|token|credential|apikey))$" $seg -}}
 {{- fail (printf "%s looks like a credential name; pass credentials only through dedicated secret references." .source) -}}
 {{- end -}}
 {{- end }}
@@ -480,7 +480,7 @@ Core render guards for scion-relay (design.md §3.2).
 {{- $shadowable := list "HOME" "SCION_SERVER_HUB_CONDUIT_PEERSECRET" "SCION_OTEL_ENDPOINT" -}}
 {{- range $entry := (.Values.extraEnv | default list) -}}
 {{- $name := toString (dig "name" "" $entry) -}}
-{{- if or (regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS|RELAY)_" (upper $name)) (hasPrefix "SCION_SERVER_HUB_CONDUIT_" (upper $name)) -}}
+{{- if or (regexMatch "^SCION_SERVER_(DATABASE|OIDC|OIDCLOGIN|SECRETS|RELAY)_" (upper $name)) (hasPrefix "SCION_SERVER_HUB_CONDUIT_" (upper $name)) -}}
 {{- fail (printf "extraEnv may not set %s: configure database, conduit and server.relay settings through chart values instead." $name) -}}
 {{- end -}}
 {{- if has (upper $name) (list "SCION_SERVER_SESSION_SECRET" "SESSION_SECRET" "K_SERVICE") -}}

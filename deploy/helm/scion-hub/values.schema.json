@@ -249,7 +249,7 @@
           "items": {
             "type": "object"
           },
-          "description": "Extra container environment variables as Kubernetes EnvVar objects. SCION_SERVER_* names are resolved through the server env mapping table (pkg/config/server_env_table.go), which binds canonical names and legacy underscored aliases alike (for example SCION_SERVER_DATABASE_URL, SCION_SERVER_DATABASE_MAXOPENCONNS, and SCION_SERVER_DATABASE_MAX_OPEN_CONNS). SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* and SCION_SERVER_SECRETS_* are rejected by the render because bound Layer-0 variables are applied after settings.yaml and win, so the hub runs a configuration this chart never rendered and its guards never saw. Configure those through chart values or config.extra."
+          "description": "Extra container environment variables as Kubernetes EnvVar objects. SCION_SERVER_* names are resolved through the server env mapping table (pkg/config/server_env_table.go), which binds canonical names and legacy underscored aliases alike (for example SCION_SERVER_DATABASE_URL, SCION_SERVER_DATABASE_MAXOPENCONNS, and SCION_SERVER_DATABASE_MAX_OPEN_CONNS). SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_*, SCION_SERVER_OIDCLOGIN_* and SCION_SERVER_SECRETS_* are rejected by the render because bound Layer-0 variables are applied after settings.yaml and win, so the hub runs a configuration this chart never rendered and its guards never saw. Configure those through chart values or config.extra."
         },
         "hubId": {
           "type": "string",

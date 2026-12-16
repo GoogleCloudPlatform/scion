@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=522   # 495 (prior) + 27 (scion.dev annotations, NOTES.txt config.extra, NetworkPolicy, pdb.enabled auto).
+EXPECTED_TOTAL=534   # 522 (prior) + 12 (ptone/scion#11887: SCION_SERVER_OIDCLOGIN_*, mixed-case extraEnv, collapsed credential suffixes, positive twins).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2248,6 +2248,16 @@ reject "relay.extraEnv setting SCION_SERVER_SESSION_SECRET" \
   --set 'relay.extraEnv[0].name=SCION_SERVER_SESSION_SECRET' \
   --set 'relay.extraEnv[0].valueFrom.secretKeyRef.name=s' \
   --set 'relay.extraEnv[0].valueFrom.secretKeyRef.key=k'
+reject "relay.extraEnv setting canonical SCION_SERVER_OIDCLOGIN_ENABLED" \
+  "relay.extraEnv may not set SCION_SERVER_OIDCLOGIN_ENABLED" \
+  "${EXT_BASE[@]}" \
+  --set 'relay.extraEnv[0].name=SCION_SERVER_OIDCLOGIN_ENABLED' \
+  --set 'relay.extraEnv[0].value=true'
+reject "relay.extraEnv setting mixed-case SCION_SERVER_database_driver" \
+  "relay.extraEnv may not set SCION_SERVER_database_driver" \
+  "${EXT_BASE[@]}" \
+  --set 'relay.extraEnv[0].name=SCION_SERVER_database_driver' \
+  --set 'relay.extraEnv[0].value=sqlite'
 reject "relay.pdb with both minAvailable and maxUnavailable" "never both" \
   "${EXT_BASE[@]}" --set relay.pdb.enabled=true --set relay.pdb.minAvailable=1 --set relay.pdb.maxUnavailable=1
 reject "relay.port colliding with conduit.internalTls.port" \
@@ -3324,6 +3334,36 @@ reject "networkPolicy.allowHttpFrom embedding credential rejected" "shape of a c
   --set networkPolicy.enabled=true --set 'networkPolicy.allowHttpFrom[0].ipBlock.cidr=ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
 reject "networkPolicy.relaySelectorLabels embedding credential rejected" "shape of a credential" \
   --set networkPolicy.enabled=true --set 'networkPolicy.relaySelectorLabels.x=ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
+
+# Canonical SCION_SERVER_OIDCLOGIN_* and mixed-case SCION_SERVER_* guards, plus
+# collapsed credential suffixes (ptone/scion#11887).
+reject "hub.extraEnv canonical SCION_SERVER_OIDCLOGIN_ENABLED refused" \
+  "SCION_SERVER_OIDCLOGIN_*" \
+  --set-json 'hub.extraEnv=[{"name":"SCION_SERVER_OIDCLOGIN_ENABLED","value":"true"}]'
+reject "hub.extraEnv canonical SCION_SERVER_OIDCLOGIN_CLIENTSECRET via secretKeyRef refused" \
+  "SCION_SERVER_OIDCLOGIN_*" \
+  --set-json 'hub.extraEnv=[{"name":"SCION_SERVER_OIDCLOGIN_CLIENTSECRET","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
+reject "hub.extraEnv mixed-case SCION_SERVER_OidcLogin_IssuerUrl refused" \
+  "SCION_SERVER_OIDCLOGIN_*" \
+  --set-json 'hub.extraEnv=[{"name":"SCION_SERVER_OidcLogin_IssuerUrl","value":"https://idp.example.invalid"}]'
+reject "hub.extraEnv mixed-case SCION_SERVER_database_driver refused" \
+  "SCION_SERVER_DATABASE_*" \
+  --set-json 'hub.extraEnv=[{"name":"SCION_SERVER_database_driver","value":"sqlite"}]'
+reject "hub.extraEnv mixed-case SCION_SERVER_Secrets_Backend refused" \
+  "SCION_SERVER_SECRETS_*" \
+  --set-json 'hub.extraEnv=[{"name":"SCION_SERVER_Secrets_Backend","value":"gcpsm"}]'
+reject "hub.extraEnv collapsed credential suffix MY_CLIENTSECRET refused" \
+  "names credential material" \
+  --set-json 'hub.extraEnv=[{"name":"MY_CLIENTSECRET","value":"not-secret"}]'
+reject "hub.extraEnv collapsed credential suffix MY_DEVTOKEN refused" \
+  "names credential material" \
+  --set-json 'hub.extraEnv=[{"name":"MY_DEVTOKEN","value":"not-secret"}]'
+accept "hub.extraEnv allowed SCION_SERVER_LOG_LEVEL passes" \
+  --set-json 'hub.extraEnv=[{"name":"SCION_SERVER_LOG_LEVEL","value":"debug"}]'
+accept "hub.extraEnv non-credential MY_COMPAT passes" \
+  --set-json 'hub.extraEnv=[{"name":"MY_COMPAT","value":"v1"}]'
+accept "hub.extraEnv non-credential MY_TURNKEY passes" \
+  --set-json 'hub.extraEnv=[{"name":"MY_TURNKEY","value":"enabled"}]'
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"

@@ -202,10 +202,10 @@ hub:
   # through the server env mapping table (pkg/config/server_env_table.go), which
   # binds canonical names and legacy underscored aliases alike; unmatched names
   # are ignored at load time with a startup warning.
-  # SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_*, and SCION_SERVER_SECRETS_* are
-  # rejected outright because bound Layer-0 variables are applied after
-  # settings.yaml is read and win, so the hub runs a configuration this chart
-  # did not render and this chart's guards did not see. Configure those through
+  # SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_*, SCION_SERVER_OIDCLOGIN_*, and
+  # SCION_SERVER_SECRETS_* are rejected outright because bound Layer-0 variables
+  # are applied after settings.yaml is read and win, so the hub runs a
+  # configuration this chart did not render and this chart's guards did not see. Configure those through
   # config.extra, which lands in settings.yaml, where they are read and where
   # the guards can see them.
   #

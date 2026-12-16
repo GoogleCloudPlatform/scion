@@ -406,6 +406,15 @@ expect_fail "guard 8h: int64-overflowing shutdownGraceSeconds rejected without w
 expect_fail "guard 9: port collision (port == internalTls.port)" "claimed by both" --set port=9443 --set internalTls.port=9443
 expect_fail "guard 10a: credential leak in podAnnotations" "credential|private key|token" --set podAnnotations.my_password=abc
 expect_fail "guard 10b: reserved SCION_SERVER_SESSION_SECRET in extraEnv" "extraEnv may not set" --set 'extraEnv[0].name=SCION_SERVER_SESSION_SECRET' --set 'extraEnv[0].value=x'
+expect_fail "guard 10b2: canonical SCION_SERVER_OIDCLOGIN_ENABLED in extraEnv" "extraEnv may not set" --set 'extraEnv[0].name=SCION_SERVER_OIDCLOGIN_ENABLED' --set 'extraEnv[0].value=true'
+expect_fail "guard 10b3: mixed-case SCION_SERVER_OidcLogin_ClientId in extraEnv" "extraEnv may not set" --set 'extraEnv[0].name=SCION_SERVER_OidcLogin_ClientId' --set 'extraEnv[0].value=id'
+expect_fail "guard 10b4: mixed-case SCION_SERVER_database_driver in extraEnv" "extraEnv may not set" --set 'extraEnv[0].name=SCION_SERVER_database_driver' --set 'extraEnv[0].value=sqlite'
+expect_fail "guard 10b5: collapsed credential suffix MY_DEVTOKEN in extraEnv" "looks like a credential name" --set 'extraEnv[0].name=MY_DEVTOKEN' --set 'extraEnv[0].value=x'
+if helm template scion-relay "${CHART_DIR}" -f "${CHART_DIR}/ci/values-iam.yaml" --set 'extraEnv[0].name=SCION_SERVER_LOG_LEVEL' --set 'extraEnv[0].value=debug' >/dev/null 2>&1; then
+  pass "guard 10b6: allowed SCION_SERVER_LOG_LEVEL in extraEnv passes"
+else
+  fail "guard 10b6: allowed SCION_SERVER_LOG_LEVEL in extraEnv was rejected"
+fi
 expect_fail "guard 10c: token in peerSecret.checksum" "inline token" --set peerSecret.checksum=ghp_1234567890abcdef
 expect_fail "guard 10d: mid-string token in args" "inline token" --set 'args[0]=--flag=ghp_1234567890abcdef'
 expect_fail "guard 11a: known-old image tag < 0.2.0" "below the minimum relay TLS release" --set image.tag=0.1.0
