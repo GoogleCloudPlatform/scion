@@ -593,7 +593,7 @@ func (s *Server) replaceBuiltInProjectRoleBinding(
 	s.publishConduitAuthzChanged(conduitAuthzMatchForRoleBinding(existing))
 	slog.Info("role binding replaced (via membership service)",
 		"old_binding_id", existing.ID, "new_binding_id", result.Binding.ID,
-		"project_id", existing.ScopeID, "actor", user.Email())
+		"project_id", existing.ScopeID, "actor_id", user.ID())
 	writeJSON(w, http.StatusOK, result.Binding)
 }
 
@@ -848,7 +848,7 @@ func (s *Server) replaceGovernedRoleBinding(
 		"old_role_definition_id", existing.RoleDefinitionID,
 		"new_role_definition_id", created.RoleDefinitionID,
 		"principal", existing.PrincipalType+":"+existing.PrincipalID,
-		"actor", user.Email())
+		"actor_id", user.ID())
 	writeJSON(w, http.StatusOK, created)
 }
 
@@ -1037,7 +1037,20 @@ func (s *Server) createRoleDefinition(w http.ResponseWriter, r *http.Request, us
 		System:      false, // Only seed creates system roles.
 	}
 
-	created, err := s.store.CreateRoleDefinition(r.Context(), rd)
+	var created *store.RoleDefinition
+	err := s.store.WithTx(r.Context(), func(tx store.Store) error {
+		var txErr error
+		created, txErr = tx.CreateRoleDefinition(r.Context(), rd)
+		if txErr != nil {
+			return txErr
+		}
+		return s.writeRoleBindingAuditTx(r.Context(), tx, &store.MutationAuditRecord{
+			MutationType: "role_definition_create",
+			TargetType:   "role_definition",
+			TargetID:     created.ID,
+			AfterSummary: roleDefinitionSummary(created),
+		})
+	})
 	if err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
 			Conflict(w, "a role definition with this name and scope already exists")
@@ -1050,7 +1063,7 @@ func (s *Server) createRoleDefinition(w http.ResponseWriter, r *http.Request, us
 	s.reconcileHubMembersIfRoleMatchesDefault(r.Context(), created.ScopeType, created.Name)
 
 	slog.Info("role definition created",
-		"role_id", created.ID, "name", created.Name, "actor", user.Email())
+		"role_id", created.ID, "name", created.Name, "actor_id", user.ID())
 
 	writeJSON(w, http.StatusCreated, created)
 }
@@ -1133,11 +1146,26 @@ func (s *Server) updateRoleDefinition(w http.ResponseWriter, r *http.Request, id
 	}
 
 	oldName := existing.Name
+	before := *existing
 	existing.Name = req.Name
 	existing.Description = req.Description
 	existing.Permissions = req.Permissions
 
-	updated, err := s.store.UpdateRoleDefinition(r.Context(), existing)
+	var updated *store.RoleDefinition
+	err = s.store.WithTx(r.Context(), func(tx store.Store) error {
+		var txErr error
+		updated, txErr = tx.UpdateRoleDefinition(r.Context(), existing)
+		if txErr != nil {
+			return txErr
+		}
+		return s.writeRoleBindingAuditTx(r.Context(), tx, &store.MutationAuditRecord{
+			MutationType:  "role_definition_update",
+			TargetType:    "role_definition",
+			TargetID:      updated.ID,
+			BeforeSummary: roleDefinitionSummary(&before),
+			AfterSummary:  roleDefinitionSummary(updated),
+		})
+	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			NotFound(w, "Role Definition")
@@ -1155,7 +1183,7 @@ func (s *Server) updateRoleDefinition(w http.ResponseWriter, r *http.Request, id
 
 	s.publishConduitAuthzChanged(conduitAuthzMatch{})
 	slog.Info("role definition updated",
-		"role_id", updated.ID, "name", updated.Name, "actor", user.Email())
+		"role_id", updated.ID, "name", updated.Name, "actor_id", user.ID())
 
 	writeJSON(w, http.StatusOK, updated)
 }
@@ -1177,7 +1205,18 @@ func (s *Server) deleteRoleDefinition(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
-	if err := s.store.DeleteRoleDefinition(r.Context(), id); err != nil {
+	if err := s.store.WithTx(r.Context(), func(tx store.Store) error {
+		if err := tx.DeleteRoleDefinition(r.Context(), id); err != nil {
+			return err
+		}
+		return s.writeRoleBindingAuditTx(r.Context(), tx, &store.MutationAuditRecord{
+			MutationType:  "role_definition_delete",
+			TargetType:    "role_definition",
+			TargetID:      def.ID,
+			BeforeSummary: roleDefinitionSummary(def),
+			AfterSummary:  `{"deleted":true}`,
+		})
+	}); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			NotFound(w, "Role Definition")
 			return
@@ -1192,7 +1231,7 @@ func (s *Server) deleteRoleDefinition(w http.ResponseWriter, r *http.Request, id
 
 	s.publishConduitAuthzChanged(conduitAuthzMatch{})
 	slog.Info("role definition deleted",
-		"role_id", def.ID, "name", def.Name, "actor", user.Email())
+		"role_id", def.ID, "name", def.Name, "actor_id", user.ID())
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1249,7 +1288,21 @@ func (s *Server) duplicateRoleDefinition(w http.ResponseWriter, r *http.Request,
 		System:      false, // Duplicates are always custom roles.
 	}
 
-	created, err := s.store.CreateRoleDefinition(r.Context(), rd)
+	var created *store.RoleDefinition
+	err = s.store.WithTx(r.Context(), func(tx store.Store) error {
+		var txErr error
+		created, txErr = tx.CreateRoleDefinition(r.Context(), rd)
+		if txErr != nil {
+			return txErr
+		}
+		return s.writeRoleBindingAuditTx(r.Context(), tx, &store.MutationAuditRecord{
+			MutationType:  "role_definition_duplicate",
+			TargetType:    "role_definition",
+			TargetID:      created.ID,
+			BeforeSummary: roleDefinitionSummary(source),
+			AfterSummary:  roleDefinitionSummary(created),
+		})
+	})
 	if err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
 			Conflict(w, "a role definition with this name and scope already exists")
@@ -1263,7 +1316,7 @@ func (s *Server) duplicateRoleDefinition(w http.ResponseWriter, r *http.Request,
 
 	slog.Info("role definition duplicated",
 		"source_id", sourceID, "new_role_id", created.ID,
-		"name", created.Name, "actor", user.Email())
+		"name", created.Name, "actor_id", user.ID())
 
 	writeJSON(w, http.StatusCreated, created)
 }
@@ -1498,7 +1551,20 @@ func (s *Server) importRoleDefinitions(w http.ResponseWriter, r *http.Request, u
 			Permissions: role.Permissions,
 			System:      false,
 		}
-		created, err := s.store.CreateRoleDefinition(r.Context(), rd)
+		var created *store.RoleDefinition
+		err := s.store.WithTx(r.Context(), func(tx store.Store) error {
+			var txErr error
+			created, txErr = tx.CreateRoleDefinition(r.Context(), rd)
+			if txErr != nil {
+				return txErr
+			}
+			return s.writeRoleBindingAuditTx(r.Context(), tx, &store.MutationAuditRecord{
+				MutationType: "role_definition_import",
+				TargetType:   "role_definition",
+				TargetID:     created.ID,
+				AfterSummary: roleDefinitionSummary(created),
+			})
+		})
 		if err != nil {
 			if errors.Is(err, store.ErrAlreadyExists) {
 				item.Status = "skipped"
@@ -1522,7 +1588,7 @@ func (s *Server) importRoleDefinitions(w http.ResponseWriter, r *http.Request, u
 		s.reconcileHubMembersIfRoleMatchesDefault(r.Context(), created.ScopeType, created.Name)
 
 		slog.Info("role definition imported",
-			"role_id", created.ID, "name", created.Name, "actor", user.Email())
+			"role_id", created.ID, "name", created.Name, "actor_id", user.ID())
 	}
 
 	writeJSON(w, http.StatusOK, resp)
@@ -2102,7 +2168,7 @@ func (s *Server) createRoleBinding(w http.ResponseWriter, r *http.Request, user 
 
 	slog.Info("role binding created",
 		"binding_id", created.ID, "role_definition_id", req.RoleDefinitionID,
-		"principal", req.PrincipalType+":"+req.PrincipalID, "actor", user.Email())
+		"principal", req.PrincipalType+":"+req.PrincipalID, "actor_id", user.ID())
 
 	writeJSON(w, http.StatusCreated, created)
 }
@@ -2159,7 +2225,7 @@ func (s *Server) deleteRoleBinding(w http.ResponseWriter, r *http.Request, id st
 		}
 		s.publishConduitAuthzChanged(conduitAuthzMatchForRoleBinding(binding))
 		slog.Info("role binding deleted (via membership service)",
-			"binding_id", id, "actor", user.Email())
+			"binding_id", id, "actor_id", user.ID())
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -2222,9 +2288,32 @@ func (s *Server) deleteRoleBinding(w http.ResponseWriter, r *http.Request, id st
 
 	s.publishConduitAuthzChanged(conduitAuthzMatchForRoleBinding(binding))
 	slog.Info("role binding deleted",
-		"binding_id", id, "actor", user.Email())
+		"binding_id", id, "actor_id", user.ID())
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// roleDefinitionSummary is the audit summary of rd, a JSON object with its ID,
+// name, scope, and permissions.
+func roleDefinitionSummary(rd *store.RoleDefinition) string {
+	if rd == nil {
+		return ""
+	}
+	out, err := json.Marshal(struct {
+		ID          string   `json:"id"`
+		Name        string   `json:"name"`
+		ScopeType   string   `json:"scope_type"`
+		Permissions []string `json:"permissions,omitempty"`
+	}{
+		ID:          rd.ID,
+		Name:        rd.Name,
+		ScopeType:   rd.ScopeType,
+		Permissions: rd.Permissions,
+	})
+	if err != nil {
+		return "{}"
+	}
+	return string(out)
 }
 
 // roleBindingSummary is the audit summary of b, a JSON object with its
@@ -2355,7 +2444,7 @@ func (s *Server) deleteSystemSuperAdminBinding(
 	s.publishConduitAuthzChanged(conduitAuthzMatchForRoleBinding(binding))
 	slog.Info("deleted super-admin binding via generic delete endpoint",
 		"binding_id", binding.ID, "principal_id", binding.PrincipalID,
-		"actor", actor.Email())
+		"actor_id", actor.ID())
 	w.WriteHeader(http.StatusNoContent)
 }
 

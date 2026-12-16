@@ -732,19 +732,29 @@ func TestTIWebIAP_DriverIsNeverAUserOnOtherPaths(t *testing.T) {
 		f.srv.proxyDrivers = newDriverPrincipalSet([]string{another})
 		logs := tiWebCaptureLogs(t)
 		rec := provisionAs(t, f.srv, f.superAdmin, map[string]interface{}{"email": another})
-		// The refusal is attributable in the log: one line with the
-		// endpoint, the actor, the email and the specific reason.
-		var refusal string
+		// The refusal is recorded in the hub.audit log (including the refused
+		// email) and logged operationally without the email address.
+		var refusal, auditLine string
 		for _, line := range strings.Split(logs.String(), "\n") {
 			if strings.Contains(line, "user creation refused") {
 				assert.Empty(t, refusal, "exactly one refusal line")
 				refusal = line
 			}
+			if strings.Contains(line, "authz: "+string(inviteAuditUserCreationRefused)) {
+				assert.Empty(t, auditLine, "exactly one refusal audit line")
+				auditLine = line
+			}
 		}
 		assert.Contains(t, refusal, `endpoint="user provisioning"`)
 		assert.Contains(t, refusal, "actor="+f.superAdmin.ID)
-		assert.Contains(t, refusal, "email="+another)
+		assert.NotContains(t, refusal, another, "operational log must not contain email")
 		assert.Contains(t, refusal, "reason="+proxyDriverPrincipalLogReason)
+		assert.Contains(t, auditLine, "subsystem=hub.audit")
+		assert.Contains(t, auditLine, "email="+another)
+		assert.Contains(t, auditLine, "actor_id="+f.superAdmin.ID)
+		assert.Contains(t, auditLine, `endpoint="user provisioning"`)
+		assert.Contains(t, auditLine, "fail_reason="+proxyDriverPrincipalLogReason)
+		assert.Contains(t, auditLine, "success=false")
 		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 		var resp ErrorResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))

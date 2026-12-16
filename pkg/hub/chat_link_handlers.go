@@ -15,8 +15,13 @@
 package hub
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 type chatLinkProvider struct {
@@ -113,6 +118,7 @@ func (p chatLinkProvider) handleVerification(s *Server, w http.ResponseWriter, r
 		clientIP:          s.clientIP(r),
 		allowVerify:       allowVerify,
 		verify:            verify,
+		store:             s.store,
 	})
 }
 
@@ -280,6 +286,7 @@ type chatLinkVerificationOptions struct {
 	clientIP          string
 	allowVerify       func(ip string) bool
 	verify            func(code, userID, userEmail string) (providerUserID, reason string)
+	store             store.Store
 }
 
 func handleChatLinkVerification(w http.ResponseWriter, r *http.Request, opts chatLinkVerificationOptions) {
@@ -339,10 +346,36 @@ func handleChatLinkVerification(w http.ResponseWriter, r *http.Request, opts cha
 		return
 	}
 
+	if opts.store != nil {
+		summary, _ := json.Marshal(map[string]string{
+			"provider":         strings.ToLower(opts.providerName),
+			"provider_user_id": providerUserID,
+			"user_id":          user.ID(),
+		})
+		record := &store.MutationAuditRecord{
+			MutationType: "chat_account_link",
+			TargetType:   "user",
+			TargetID:     user.ID(),
+			AfterSummary: string(summary),
+			Timestamp:    time.Now(),
+		}
+		auditActorFromContext(r.Context()).ApplyActor(record)
+		if record.ActorPrincipalID == "" {
+			record.ActorPrincipalKind = "user"
+			record.ActorPrincipalID = user.ID()
+		}
+		if err := opts.store.CreateMutationAudit(r.Context(), record); err != nil {
+			slog.Warn("failed to record chat account link audit",
+				"provider", opts.providerName,
+				"user_id", user.ID(),
+				"error", err,
+			)
+		}
+	}
+
 	slog.Info(opts.providerName+" account linked",
 		opts.userIDLogKey, providerUserID,
 		"user_id", user.ID(),
-		"user_email", user.Email(),
 	)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
