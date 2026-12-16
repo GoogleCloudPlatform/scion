@@ -110,6 +110,10 @@ type ChainElement struct {
 
 // ProgramID returns the element's stable semantic program identity before or
 // after compilation, or "" when a Compiled handle declares no explicit ProgramID.
+// This is a consumer-facing identity for callers that need a pre-compile key
+// (such as GroupKey construction); the engine does not consume it. Run-time
+// program identity for grouped evaluation is taken from the compiled handle
+// (Compiled.ProgramID()).
 func (el ChainElement) ProgramID() string {
 	if !el.Compiled.IsZero() {
 		return el.Compiled.ProgramID()
@@ -396,7 +400,6 @@ type chainElemSpec struct {
 	dialect    string
 	consumer   string
 	performsIO bool
-	programID  string
 }
 
 var reservedEngineRoots = map[string]bool{
@@ -496,7 +499,7 @@ func (e *Engine) NewChainRun(
 			return nil, fmt.Errorf("ruleengine: chain element %d must specify exactly one of Compiled or Source", i)
 		}
 
-		var dialect, consumer, progID string
+		var dialect, consumer string
 		var kind Kind
 		if hasSource {
 			src := *el.Source
@@ -527,7 +530,6 @@ func (e *Engine) NewChainRun(
 			if el.Compiled.Kind() != "" && el.Compiled.Kind() != kind {
 				return nil, fmt.Errorf("ruleengine: chain element %d Kind %q disagrees with Compiled.Kind %q", i, kind, el.Compiled.Kind())
 			}
-			progID = el.Compiled.ProgramID()
 		}
 
 		if kind != KindFilter && kind != KindSubject && kind != KindJudgment {
@@ -548,22 +550,6 @@ func (e *Engine) NewChainRun(
 		if kind == KindJudgment && caps.CopyDetail == nil {
 			return nil, fmt.Errorf("ruleengine: chain element %d dialect %q performs KindJudgment but declares no Capabilities.CopyDetail", i, dialect)
 		}
-		// N-1: populate EnvVersion from registered CELDialect when unset so
-		// pre-compile Source ProgramID matches post-compile CELDialect ProgramID.
-		if hasSource {
-			if el.Source.EnvVersion == 0 {
-				if cd, ok := dial.(*CELDialect); ok {
-					envName := el.Source.EnvRef.Name
-					if envName == "" {
-						envName = el.Source.EnvRef.Consumer
-					}
-					if celEng, found := cd.CELEngine(envName); found {
-						el.Source.EnvVersion = celEng.Environment().Version
-					}
-				}
-			}
-			progID = ComputeSourceProgramID(dialect, *el.Source)
-		}
 
 		// N-2: element indexes must be non-negative, unique, and strictly increasing.
 		if el.Index < 0 {
@@ -580,7 +566,6 @@ func (e *Engine) NewChainRun(
 			dialect:    dialect,
 			consumer:   consumer,
 			performsIO: performsIO,
-			programID:  progID,
 		}
 	}
 
