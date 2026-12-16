@@ -1060,7 +1060,7 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 
 	// 8. Queue owner notice if owner is set and distinct from actor.
 	noticeQueued := false
-	if ownerKind != "" && ownerRef != "" && !(ownerKind == in.ActorKind && ownerRef == in.ActorRef) {
+	if ownerKind != "" && ownerRef != "" && (ownerKind != in.ActorKind || ownerRef != in.ActorRef) {
 		cidsJSON, err := json.Marshal(commentIDs)
 		if err != nil {
 			return HTMLSubmitResult{}, fmt.Errorf("artifacts: marshal notice comment ids: %w", err)

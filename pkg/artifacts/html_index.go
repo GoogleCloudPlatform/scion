@@ -82,8 +82,8 @@ type ValidatedHTMLIndex struct {
 }
 
 type rawHTMLReviewIndex struct {
-	SchemaVersion int                  `json:"schemaVersion"`
-	Targets       []HTMLReviewTarget   `json:"targets"`
+	SchemaVersion int                `json:"schemaVersion"`
+	Targets       []HTMLReviewTarget `json:"targets"`
 }
 
 type htmlIndexCache struct {
