@@ -122,7 +122,7 @@ scion artifact get scion://artifact/5f1c2d3e-...@2 --out ./design-v2/
 
 ### Web
 
-The **Artifacts** item in the sidebar (under *Management*) lists the artifacts you own, those shared with you and those published in your projects. Search by title or key, or narrow the list with *Review on latest*, *Owned by me* and *Shared with me*. A project's **Artifacts** view lists the artifacts of that one project, including those other projects shared with it.
+The **Artifacts** item in the sidebar (under *Management*) lists the artifacts you own, those shared with you and those published in your projects. Search by title or key, or narrow the list with *Review on latest*, *Owned by me*, *Shared with me*, or `owner:agent:<id>` in the filter box (also accepted as `?owner=agent:<id>` in the URL). A project's **Artifacts** view lists the artifacts of that one project, including those other projects shared with it, and supports the same `owner:agent:<id>` filter.
 
 Opening an artifact shows its page with three tabs:
 

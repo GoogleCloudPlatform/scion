@@ -257,28 +257,45 @@ same conditions at render time, so a configuration the preflight would refuse
 also fails `helm template`. Under `auth.mode: proxy`, an HA deployment needs
 `auth.transport.mode: iap` together with `oidcAudience` and `platformAuthSa`.
 
-### Database: Cloud SQL through the proxy sidecar
+### Database: PostgreSQL (Cloud SQL or external Secret)
 
-The chart reaches Postgres only through the Cloud SQL Auth Proxy, so
-`database.driver: postgres` requires `cloudsql.enabled: true` and
-`cloudsql.instanceConnectionName` (`project:region:instance`). The hub connects
-to the proxy on `127.0.0.1`. The chart builds the connection URL from the values
-below. There is no value for setting it directly.
+When `database.driver` is `postgres`, choose **one** of two ways to supply the
+connection:
 
-- `database.auth` is required, and there is no default:
-  - `iam`: the proxy authenticates as the pod's Google service account, and the
-    URL contains no password. `database.user` defaults to
-    `serviceAccount.gcpServiceAccount` with the `.gserviceaccount.com` suffix
-    removed. That is the form in which Cloud SQL registers IAM users.
-  - `password`: requires `database.user` and `database.password`. The password is
-    written only into the settings Secret.
-- `database.name` is required.
-- `storage.provider: gcs` or `s3` with a `storage.bucket` is required under Postgres.
-- The proxy runs as a native sidecar (`cloudsql.nativeSidecar: true`), which
-  needs Kubernetes 1.29 or later. On older clusters, set it to `false`. The proxy
-  then starts unordered alongside the hub, so the hub can crash-loop for the
-  first minute of each rollout until the proxy is ready. This recovers on its own.
-- `cloudsql.privateIp: true` connects over the instance's private IP.
+1. **Cloud SQL Auth Proxy (`cloudsql.enabled: true`):** requires
+   `cloudsql.instanceConnectionName` (`project:region:instance`). The hub
+   connects to the proxy on `127.0.0.1`, and the chart builds the connection URL
+   from the values below:
+   - `database.auth` is required, and there is no default:
+     - `iam`: the proxy authenticates as the pod's Google service account, and the
+       URL contains no password. `database.user` defaults to
+       `serviceAccount.gcpServiceAccount` with the `.gserviceaccount.com` suffix
+       removed. That is the form in which Cloud SQL registers IAM users.
+     - `password`: requires `database.user` and `database.password`. The password is
+       written only into the settings Secret.
+   - `database.name` is required.
+   - The proxy runs as a native sidecar (`cloudsql.nativeSidecar: true`), which
+     needs Kubernetes 1.29 or later. On older clusters, set it to `false`. The proxy
+     then starts unordered alongside the hub, so the hub can crash-loop for the
+     first minute of each rollout until the proxy is ready. This recovers on its own.
+   - `cloudsql.privateIp: true` connects over the instance's private IP.
+2. **External or in-cluster PostgreSQL (`cloudsql.enabled: false` + `database.existingSecret`):**
+   set `database.existingSecret` to a Kubernetes `Secret` you manage holding the
+   full PostgreSQL DSN (for example
+   `postgres://user:pass@postgres.db.svc:5432/scion?sslmode=require`), injected
+   into the hub container as `SCION_SERVER_DATABASE_URL` via `secretKeyRef` so
+   the DSN never passes through Helm values or release storage. Optional
+   `database.existingSecretKey` overrides the Secret key (default
+   `SCION_SERVER_DATABASE_URL`; refused when `database.existingSecret` is empty).
+   `database.existingSecret` is mutually exclusive with `cloudsql.enabled: true`
+   and with the Cloud SQL DSN fields (`database.auth`, `database.name`,
+   `database.user`, `database.password`). Separate Relay pods inherit
+   `database.existingSecret` automatically when `relay.database.existingSecret`
+   is unset, or can name their own Secret via `relay.database.existingSecret` /
+   `relay.database.existingSecretKey`.
+
+In either mode, `storage.provider: gcs` or `s3` with a `storage.bucket` is
+required under Postgres.
 
 The chart grants no IAM. The Google service account named in
 `serviceAccount.gcpServiceAccount` needs the Cloud SQL, GCS, and (with `gcpsm`)
@@ -563,7 +580,11 @@ file instead.
 
 Setting `conduit.relayMode: external` moves Conduit session hosting out of the
 hub pods into a separate `Deployment` running `scion server start --role relay`
-(see [Separate Conduit Relays](/scion/hosted/ha/separate-relay/)):
+(see [Separate Conduit Relays](/scion/hosted/ha/separate-relay/)). Both
+`conduit.relayMode: external` and `relay.enabled: true` require
+`database.driver: postgres` — the chart refuses them together with
+`database.driver: sqlite` because Hub and Relay pods would otherwise run against
+separate, unshared SQLite files:
 
 - **Peer authentication:** set `conduit.existingPeerSecret` (preferred; read as
   `SCION_SERVER_HUB_CONDUIT_PEERSECRET` via `secretKeyRef`) or
@@ -717,7 +738,8 @@ the Secret but the running containers keep the old value:
 
 - the session secret (`auth.sessionSecret` or the Secret named by
   `auth.existingSecret`),
-- `database.password`,
+- `database.password`, or the DSN in `database.existingSecret` /
+  `relay.database.existingSecret`,
 - an OAuth client secret (`auth.oauth.web.google.clientSecret` or
   `auth.oauth.web.github.clientSecret`).
 
@@ -743,8 +765,15 @@ refuse to render, with a message naming the value, in cases including:
 - no session secret, or both `auth.sessionSecret` and `auth.existingSecret`;
 - both `image.tag` and `image.digest`;
 - an HA deployment whose settings the hub's preflight would refuse (see above);
-- `database.driver: postgres` without `cloudsql.enabled`, or without
-  `database.auth`;
+- `database.driver: postgres` without either `cloudsql.enabled: true` (and
+  `database.auth`) or `database.existingSecret` (with `cloudsql.enabled: false`),
+  or combining `database.existingSecret` with `cloudsql.enabled: true` or Cloud
+  SQL DSN fields;
+- `conduit.relayMode: external` or `relay.enabled: true` (including
+  `server.hub.conduit.relay_mode: external` in `config.extra`) together with
+  `database.driver: sqlite`;
+- `rbac.createServiceAccounts: true` when `rbac.create` is `false` or
+  `runtime.listAllNamespaces` is `true`;
 - credential-like literals in `hub.args`, `hub.extraEnv` values, pod
   annotations, pod labels, or scheduling values. Deliver credentials through
   `valueFrom.secretKeyRef` instead;
@@ -762,6 +791,18 @@ with the same `ClusterRole` name.
 
 `config.existingSecret` lets you supply the whole `settings.yaml` yourself. In
 that case the chart does not check the file's contents.
+
+### Kubernetes RBAC and `rbac.createServiceAccounts`
+
+By default (`rbac.create: true`), the chart grants the hub's Kubernetes
+`ServiceAccount` only the verbs the Hub and embedded Runtime Broker use,
+including read-only `get` and `list` on `serviceaccounts`. Setting
+`rbac.createServiceAccounts: true` (default `false`) opts in to granting
+`create` on `serviceaccounts` for Runtime Brokers configured with
+`create_service_accounts: true` (Scion never updates, patches, or deletes
+existing ServiceAccounts). Enable it only for namespaces dedicated to Scion
+agents; the chart refuses `rbac.createServiceAccounts: true` when `rbac.create`
+is `false` or `runtime.listAllNamespaces` is `true`.
 
 ### Cluster-scoped RBAC objects under the previous name
 
