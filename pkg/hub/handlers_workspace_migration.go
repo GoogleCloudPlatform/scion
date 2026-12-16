@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/dryrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projectremote"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
@@ -545,13 +546,13 @@ func (s *Server) handleProjectWorkspaceMigrations(w http.ResponseWriter, r *http
 			MethodNotAllowed(w, http.MethodPost)
 			return
 		}
-		s.handleStartProjectWorkspaceMigration(w, r, project, userIdent.ID())
+		s.handleStartProjectWorkspaceMigration(w, r, project, userIdent)
 	case "latest":
 		if r.Method != http.MethodGet {
 			MethodNotAllowed(w, http.MethodGet)
 			return
 		}
-		s.handleGetLatestProjectWorkspaceMigration(w, r, project)
+		s.handleGetLatestProjectWorkspaceMigration(w, r, project, userIdent)
 	default:
 		if strings.HasSuffix(subPath, "/reincarnate") {
 			mid := strings.TrimSuffix(subPath, "/reincarnate")
@@ -560,7 +561,7 @@ func (s *Server) handleProjectWorkspaceMigrations(w http.ResponseWriter, r *http
 					MethodNotAllowed(w, http.MethodPost)
 					return
 				}
-				s.handleReincarnateProjectWorkspaceMigration(w, r, project, mid)
+				s.handleReincarnateProjectWorkspaceMigration(w, r, project, mid, userIdent)
 				return
 			}
 		}
@@ -568,7 +569,46 @@ func (s *Server) handleProjectWorkspaceMigrations(w http.ResponseWriter, r *http
 	}
 }
 
-func (s *Server) handleStartProjectWorkspaceMigration(w http.ResponseWriter, r *http.Request, project *store.Project, initiatorID string) {
+const redactedNeedsAttentionDetail = "workspace migration requires hub administrator attention; contact an administrator to resolve"
+
+// callerCanExecuteHubMaintenance evaluates whether user holds
+// hub.maintenance.execute through a read-only AuthzService view so response
+// redaction on polling routes never emits decision audit records.
+func callerCanExecuteHubMaintenance(ctx context.Context, s *Server, user UserIdentity) bool {
+	if s == nil || s.authzService == nil || s.store == nil || user == nil {
+		return false
+	}
+	roSvc := s.authzService.ReadOnlyView(dryrun.NewReadOnlyStore(s.store))
+	if roSvc == nil {
+		return false
+	}
+	decision := roSvc.Decide(ctx, AuthzRequest{
+		Principal:  principalContextForIdentity(user),
+		Credential: credentialContextForIdentity(user),
+		Resource:   Resource{Type: "hub", ID: "hub"},
+		Action:     Action("update"),
+		Permission: "hub.maintenance.execute",
+	})
+	return decision.Allowed
+}
+
+// redactMigrationForCaller returns a response-safe projection of mig for user.
+// When mig is in needs_attention and user lacks hub.maintenance.execute,
+// ErrorDetail is replaced with a path-free message on a shallow copy.
+func redactMigrationForCaller(ctx context.Context, s *Server, user UserIdentity, mig *store.ProjectWorkspaceMigration) *store.ProjectWorkspaceMigration {
+	if mig == nil || mig.State != store.WorkspaceMigrationStateNeedsAttention {
+		return mig
+	}
+	if callerCanExecuteHubMaintenance(ctx, s, user) {
+		return mig
+	}
+	cp := *mig
+	cp.ErrorDetail = redactedNeedsAttentionDetail
+	return &cp
+}
+
+func (s *Server) handleStartProjectWorkspaceMigration(w http.ResponseWriter, r *http.Request, project *store.Project, userIdent UserIdentity) {
+	initiatorID := userIdent.ID()
 	var req workspacemigrate.Request
 	if err := readJSON(r, &req); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
@@ -612,11 +652,11 @@ func (s *Server) handleStartProjectWorkspaceMigration(w http.ResponseWriter, r *
 		status = http.StatusOK
 	}
 	writeJSON(w, status, map[string]any{
-		"migration": res.Migration,
+		"migration": redactMigrationForCaller(r.Context(), s, userIdent, res.Migration),
 	})
 }
 
-func (s *Server) handleGetLatestProjectWorkspaceMigration(w http.ResponseWriter, r *http.Request, project *store.Project) {
+func (s *Server) handleGetLatestProjectWorkspaceMigration(w http.ResponseWriter, r *http.Request, project *store.Project, userIdent UserIdentity) {
 	mig, err := s.store.GetLatestProjectWorkspaceMigration(r.Context(), project.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -631,7 +671,7 @@ func (s *Server) handleGetLatestProjectWorkspaceMigration(w http.ResponseWriter,
 			"migration_id", mig.ID, "project_id", mig.ProjectID, "error", pErr)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"migration": mig,
+		"migration": redactMigrationForCaller(r.Context(), s, userIdent, mig),
 	})
 }
 
@@ -640,7 +680,8 @@ func (s *Server) handleResolveProjectWorkspaceMigration(w http.ResponseWriter, r
 	if _, ok := s.requireSessionCredentialFor(w, ctx, authzop.ReasonHostOperations); !ok {
 		return
 	}
-	if _, ok := s.requireWritePermission(w, r, "hub.maintenance.execute"); !ok {
+	actor, ok := s.requireWritePermission(w, r, "hub.maintenance.execute")
+	if !ok {
 		return
 	}
 
@@ -662,6 +703,14 @@ func (s *Server) handleResolveProjectWorkspaceMigration(w http.ResponseWriter, r
 
 	mig, err := s.workspaceMigrationService().Resolve(ctx, project, migrationID, req)
 	if err != nil {
+		slog.InfoContext(ctx, "workspace migration admin resolve",
+			"actor_id", actor.ID(),
+			"actor_email", actor.Email(),
+			"project_id", project.ID,
+			"migration_id", migrationID,
+			"action", req.Action,
+			"error", err,
+		)
 		if errors.Is(err, workspacemigrate.ErrInvalidRequest) {
 			BadRequest(w, err.Error())
 			return
@@ -678,12 +727,21 @@ func (s *Server) handleResolveProjectWorkspaceMigration(w http.ResponseWriter, r
 		return
 	}
 
+	slog.InfoContext(ctx, "workspace migration admin resolve",
+		"actor_id", actor.ID(),
+		"actor_email", actor.Email(),
+		"project_id", project.ID,
+		"migration_id", migrationID,
+		"action", req.Action,
+		"result_state", mig.State,
+	)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"migration": mig,
 	})
 }
 
-func (s *Server) handleReincarnateProjectWorkspaceMigration(w http.ResponseWriter, r *http.Request, project *store.Project, migrationID string) {
+func (s *Server) handleReincarnateProjectWorkspaceMigration(w http.ResponseWriter, r *http.Request, project *store.Project, migrationID string, userIdent UserIdentity) {
 	var req workspacemigrate.ReincarnateRequest
 	if err := readJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
 		BadRequest(w, "Invalid request body: "+err.Error())
@@ -710,6 +768,6 @@ func (s *Server) handleReincarnateProjectWorkspaceMigration(w http.ResponseWrite
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"migration": mig,
+		"migration": redactMigrationForCaller(r.Context(), s, userIdent, mig),
 	})
 }

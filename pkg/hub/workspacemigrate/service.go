@@ -360,7 +360,9 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 	if s.deps.Projects != nil {
 		freshProj, err := s.deps.Projects.GetProject(ctx, project.ID)
 		if err != nil {
-			s.markFailed(ctx, mig, "project_recheck_failed", err.Error())
+			slog.ErrorContext(ctx, "workspace migration: project recheck failed",
+				"migration_id", mig.ID, "project_id", mig.ProjectID, "error", err)
+			s.markFailed(ctx, mig, "project_recheck_failed", safeFailureDetail("project_recheck_failed"))
 			return
 		}
 		if freshProj.Slug != project.Slug {
@@ -401,7 +403,9 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 
 	agents, err := s.listAllProjectAgents(ctx, project.ID)
 	if err != nil {
-		s.markFailed(ctx, mig, "agent_recheck_failed", err.Error())
+		slog.ErrorContext(ctx, "workspace migration: agent recheck failed",
+			"migration_id", mig.ID, "project_id", mig.ProjectID, "error", err)
+		s.markFailed(ctx, mig, "agent_recheck_failed", safeFailureDetail("agent_recheck_failed"))
 		return
 	}
 	cls := classifyAgents(agents, s.supportedRunningRuntimes(), s.deps.BrokerOS)
@@ -422,7 +426,9 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 		if ctx.Err() != nil {
 			return
 		}
-		s.markFailed(ctx, mig, "state_update_failed", err.Error())
+		slog.ErrorContext(ctx, "workspace migration: state update to moving failed",
+			"migration_id", mig.ID, "project_id", mig.ProjectID, "error", err)
+		s.markFailed(ctx, mig, "state_update_failed", safeFailureDetail("state_update_failed"))
 		return
 	} else if !ok {
 		return
@@ -457,7 +463,10 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 		// If Move failed before renaming, do not call Rollback (which could
 		// touch a foreign destination directory); go straight to failed.
 		if !moved {
-			s.markFailed(ctx, mig, "move_failed", err.Error())
+			slog.ErrorContext(ctx, "workspace migration: move failed before rename",
+				"migration_id", mig.ID, "project_id", mig.ProjectID,
+				"source", paths.Source, "dest", paths.Dest, "error", err)
+			s.markFailed(ctx, mig, "move_failed", safeFailureDetail("move_failed"))
 			return
 		}
 		s.rollback(ctx, project, mig, paths, "move_failed", err)
@@ -654,17 +663,42 @@ func (s *Service) markFailed(ctx context.Context, mig *store.ProjectWorkspaceMig
 	}
 }
 
+// safeFailureDetail returns a path-free summary for persisted non-needs_attention
+// failure states. Raw host paths and underlying errors are logged server-side.
+func safeFailureDetail(code string) string {
+	switch code {
+	case "move_failed":
+		return "failed to move project workspace directory"
+	case "commit_failed":
+		return "failed to commit migrated project state"
+	case "resume_move_finalize_failed":
+		return "failed to finalize project workspace move during recovery"
+	case "state_update_failed":
+		return "failed to update workspace migration state"
+	case "project_recheck_failed":
+		return "failed to re-read project before workspace move"
+	case "agent_recheck_failed":
+		return "failed to re-read project agents before workspace move"
+	default:
+		return "workspace migration failed"
+	}
+}
+
 func (s *Service) rollback(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, errCode string, cause error) {
 	if ctx.Err() != nil {
 		return
 	}
+	slog.ErrorContext(ctx, "workspace migration: rolling back workspace move",
+		"migration_id", mig.ID, "project_id", mig.ProjectID, "error_code", errCode,
+		"source", paths.Source, "dest", paths.Dest, "error", cause)
+	safeDetail := safeFailureDetail(errCode)
 	// Fence on lease_owner BEFORE touching disk so a stale worker whose lease
 	// was taken over by another replica never rolls back active/committed work.
 	ok, err := s.updateOwned(ctx, mig, store.WorkspaceMigrationStateUpdate{
 		State:       store.WorkspaceMigrationStateRollingBack,
 		Step:        store.WorkspaceMigrationStateRollingBack,
 		ErrorCode:   errCode,
-		ErrorDetail: cause.Error(),
+		ErrorDetail: safeDetail,
 	})
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -705,5 +739,5 @@ func (s *Service) rollback(ctx context.Context, project *store.Project, mig *sto
 		return
 	}
 
-	s.markFailed(ctx, mig, errCode, cause.Error())
+	s.markFailed(ctx, mig, errCode, safeDetail)
 }

@@ -94,7 +94,7 @@ type ProjectWorkspaceMigration struct {
 	Step             string                            `json:"step,omitempty"`
 	ErrorCode        string                            `json:"errorCode,omitempty"`
 	ErrorDetail      string                            `json:"errorDetail,omitempty"`
-	LeaseOwner       string                            `json:"leaseOwner,omitempty"`
+	LeaseOwner       string                            `json:"-"`
 	LeaseExpiresAt   *time.Time                        `json:"leaseExpiresAt,omitempty"`
 	ReincarnateScope string                            `json:"reincarnateScope,omitempty"`
 	Reincarnations   []WorkspaceMigrationReincarnation `json:"reincarnations,omitempty"`

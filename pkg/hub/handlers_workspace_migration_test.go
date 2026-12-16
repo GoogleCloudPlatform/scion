@@ -17,11 +17,14 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2870,5 +2873,373 @@ func TestClassifyReincarnateHTTPError_NonPermission403IsFailed(t *testing.T) {
 				t.Fatal("expected non-empty detail")
 			}
 		})
+	}
+}
+
+type wmDecisionAuditCapture struct {
+	mu      sync.Mutex
+	records []*store.DecisionAuditRecord
+}
+
+func (c *wmDecisionAuditCapture) EmitDecisionAudit(_ context.Context, r *store.DecisionAuditRecord) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.records = append(c.records, r)
+}
+
+func (c *wmDecisionAuditCapture) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.records = nil
+}
+
+func (c *wmDecisionAuditCapture) snapshot() []*store.DecisionAuditRecord {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]*store.DecisionAuditRecord(nil), c.records...)
+}
+
+func assertNoLeaseOwnerInMigrationJSON(t *testing.T, body []byte) {
+	t.Helper()
+	var env struct {
+		Migration map[string]any `json:"migration"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatalf("unmarshal response JSON: %v (body=%s)", err, string(body))
+	}
+	if _, present := env.Migration["leaseOwner"]; present {
+		t.Fatalf("response JSON leaked leaseOwner key: %s", string(body))
+	}
+}
+
+func createHubSharedPlainProjectForTest(t *testing.T, s store.Store, shareRoot, slug string) *store.Project {
+	t.Helper()
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: slug,
+		Slug: slug,
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(context.Background(), proj); err != nil {
+		t.Fatalf("CreateProject(%s): %v", slug, err)
+	}
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "README.md"), []byte("hello"), 0o644); err != nil {
+		t.Fatalf("write README.md: %v", err)
+	}
+	return proj
+}
+
+func TestProjectWorkspaceMigration_ResponseRedactionAndLeaseOwnerOmission(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	proj := createHubSharedPlainProjectForTest(t, s, shareRoot, tid("wm-redact"))
+	ownerID := tid("wm-redact-owner")
+	createTestUserWithRole(t, s, ownerID, ownerID+"@test.com", store.UserRoleMember, store.SystemRoleHubMember)
+	ownerRD, err := s.GetRoleDefinitionByName(ctx, "project-owner", store.RoleScopeProject)
+	if err != nil {
+		t.Fatalf("GetRoleDefinitionByName: %v", err)
+	}
+	if _, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRD.ID, PrincipalType: store.RoleBindingPrincipalUser,
+		PrincipalID: ownerID, ScopeType: store.RoleScopeProject, ScopeID: proj.ID, CreatedBy: ownerID,
+	}); err != nil {
+		t.Fatalf("bind owner: %v", err)
+	}
+	ownerTok, _, _, err := srv.userTokenService.GenerateTokenPair(ownerID, ownerID+"@test.com", "Owner", store.UserRoleMember, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(owner): %v", err)
+	}
+
+	// Scoped hub-admin (lacks hub.maintenance.execute) with project-owner binding.
+	hubAdminID := tid("wm-redact-hubadmin")
+	createTestUserWithRole(t, s, hubAdminID, hubAdminID+"@test.com", store.UserRoleMember, store.SystemRoleHubAdmin)
+	if _, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRD.ID, PrincipalType: store.RoleBindingPrincipalUser,
+		PrincipalID: hubAdminID, ScopeType: store.RoleScopeProject, ScopeID: proj.ID, CreatedBy: hubAdminID,
+	}); err != nil {
+		t.Fatalf("bind hubAdmin: %v", err)
+	}
+	hubAdminTok, _, _, err := srv.userTokenService.GenerateTokenPair(hubAdminID, hubAdminID+"@test.com", "HubAdmin", store.UserRoleMember, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(hubAdmin): %v", err)
+	}
+
+	// Super-admin holds hub.maintenance.execute.
+	adminID := tid("wm-redact-admin")
+	createTestUserWithRole(t, s, adminID, adminID+"@test.com", store.UserRoleAdmin, store.SystemRoleSuperAdmin)
+	adminTok, _, _, err := srv.userTokenService.GenerateTokenPair(adminID, adminID+"@test.com", "SuperAdmin", store.UserRoleAdmin, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(admin): %v", err)
+	}
+
+	// Seed a needs_attention row with host paths and a LeaseOwner value.
+	hostSrc := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	hostDst := filepath.Join(shareRoot, "projects", proj.ID, "shared-dirs", "orig-workspace")
+	rawNeedsAttnDetail := "original error (commit_failed): db down; rollback failed (source=" + hostSrc + ", dest=" + hostDst + "): ebusy"
+	leaseExp := time.Now().UTC().Add(5 * time.Minute)
+	naRow := &store.ProjectWorkspaceMigration{
+		ProjectID:        proj.ID,
+		FromMode:         string(store.SharingModeSharedPlain),
+		ToMode:           string(store.SharingModeClonePerAgent),
+		GitRemote:        "https://github.com/org/repo",
+		DefaultBranch:    "main",
+		PreserveAs:       "orig-workspace",
+		ReincarnateScope: workspacemigrate.ReincarnateScopeNone,
+		State:            store.WorkspaceMigrationStateNeedsAttention,
+		Step:             store.WorkspaceMigrationStateNeedsAttention,
+		ErrorCode:        "rollback_failed",
+		ErrorDetail:      rawNeedsAttnDetail,
+		LeaseOwner:       "hub-replica-secret:lease-1",
+		LeaseExpiresAt:   &leaseExp,
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, naRow); err != nil {
+		t.Fatalf("seed naRow: %v", err)
+	}
+
+	// Install a decision audit capture to verify GET latest emits zero
+	// hub.maintenance.execute audit records.
+	auditCap := &wmDecisionAuditCapture{}
+	prevAudit := srv.authzService.DecisionAuditEmitter()
+	srv.authzService.SetDecisionAuditEmitter(auditCap)
+	t.Cleanup(func() { srv.authzService.SetDecisionAuditEmitter(prevAudit) })
+
+	latestURL := "/api/v1/projects/" + proj.ID + "/workspace-migrations/latest"
+	startURL := "/api/v1/projects/" + proj.ID + "/workspace-migrations"
+
+	// 1. Non-admin project.update caller on GET latest: redacted errorDetail, no leaseOwner, zero hub.maintenance.execute audit rows.
+	auditCap.reset()
+	rec := doRequestWithToken(t, srv, ownerTok, http.MethodGet, latestURL, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner GET latest: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertNoLeaseOwnerInMigrationJSON(t, rec.Body.Bytes())
+	var latestResp struct {
+		Migration store.ProjectWorkspaceMigration `json:"migration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &latestResp); err != nil {
+		t.Fatalf("decode owner latest: %v", err)
+	}
+	if latestResp.Migration.ErrorDetail != redactedNeedsAttentionDetail {
+		t.Fatalf("owner GET latest errorDetail = %q, want %q", latestResp.Migration.ErrorDetail, redactedNeedsAttentionDetail)
+	}
+	if strings.Contains(rec.Body.String(), shareRoot) {
+		t.Fatalf("owner GET latest leaked host path %q: %s", shareRoot, rec.Body.String())
+	}
+	for _, r := range auditCap.snapshot() {
+		if r.Permission == "hub.maintenance.execute" || r.ResourceType == "hub" {
+			t.Fatalf("GET latest emitted unexpected hub.maintenance.execute audit record: %+v", r)
+		}
+	}
+
+	// 2. Scoped hub-admin (without hub.maintenance.execute) also sees redacted errorDetail.
+	rec = doRequestWithToken(t, srv, hubAdminTok, http.MethodGet, latestURL, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("hubAdmin GET latest: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertNoLeaseOwnerInMigrationJSON(t, rec.Body.Bytes())
+	if strings.Contains(rec.Body.String(), shareRoot) {
+		t.Fatalf("hubAdmin GET latest leaked host path: %s", rec.Body.String())
+	}
+
+	// 3. Non-admin caller hitting idempotent Replay (200 OK) on POST Start also sees redacted errorDetail and no leaseOwner.
+	rec = doRequestWithToken(t, srv, ownerTok, http.MethodPost, startURL, map[string]any{
+		"targetMode":    "clone-per-agent",
+		"gitRemote":     "https://github.com/org/repo",
+		"defaultBranch": "main",
+		"preserveAs":    "orig-workspace",
+		"reincarnate":   "none",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner POST replay: status=%d want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	assertNoLeaseOwnerInMigrationJSON(t, rec.Body.Bytes())
+	if strings.Contains(rec.Body.String(), shareRoot) {
+		t.Fatalf("owner POST replay leaked host path: %s", rec.Body.String())
+	}
+
+	// 4. Caller with hub.maintenance.execute sees full needs_attention errorDetail, still without leaseOwner.
+	auditCap.reset()
+	rec = doRequestWithToken(t, srv, adminTok, http.MethodGet, latestURL, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin GET latest: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertNoLeaseOwnerInMigrationJSON(t, rec.Body.Bytes())
+	if err := json.Unmarshal(rec.Body.Bytes(), &latestResp); err != nil {
+		t.Fatalf("decode admin latest: %v", err)
+	}
+	if latestResp.Migration.ErrorDetail != rawNeedsAttnDetail {
+		t.Fatalf("admin GET latest errorDetail = %q, want full %q", latestResp.Migration.ErrorDetail, rawNeedsAttnDetail)
+	}
+	for _, r := range auditCap.snapshot() {
+		if r.Permission == "hub.maintenance.execute" || r.ResourceType == "hub" {
+			t.Fatalf("admin GET latest emitted unexpected hub.maintenance.execute audit record: %+v", r)
+		}
+	}
+
+	// 5. POST resolve (abandon) response omits leaseOwner and transitions to path-free failed state.
+	rec = doRequestWithToken(t, srv, adminTok, http.MethodPost, startURL+"/"+naRow.ID+"/resolve", map[string]any{
+		"action": "abandon",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin POST resolve abandon: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertNoLeaseOwnerInMigrationJSON(t, rec.Body.Bytes())
+	if strings.Contains(rec.Body.String(), shareRoot) {
+		t.Fatalf("abandoned migration response leaked host path: %s", rec.Body.String())
+	}
+
+	// 6. completed_with_warnings remains visible to non-admin project.update callers, and POST reincarnate omits leaseOwner.
+	warnRow := &store.ProjectWorkspaceMigration{
+		ProjectID:        proj.ID,
+		FromMode:         string(store.SharingModeSharedPlain),
+		ToMode:           string(store.SharingModeClonePerAgent),
+		GitRemote:        "https://github.com/org/repo",
+		DefaultBranch:    "main",
+		PreserveAs:       "orig-workspace",
+		ReincarnateScope: workspacemigrate.ReincarnateScopeRunning,
+		State:            store.WorkspaceMigrationStateCompletedWithWarnings,
+		Step:             store.WorkspaceMigrationStateCompletedWithWarnings,
+		ErrorCode:        "reincarnate_requires_user",
+		ErrorDetail:      "migration committed during background recovery without a user context",
+		LeaseOwner:       "hub-replica-secret:lease-2",
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, warnRow); err != nil {
+		t.Fatalf("seed warnRow: %v", err)
+	}
+	rec = doRequestWithToken(t, srv, ownerTok, http.MethodGet, latestURL, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner GET latest (completed_with_warnings): status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertNoLeaseOwnerInMigrationJSON(t, rec.Body.Bytes())
+	if !strings.Contains(rec.Body.String(), "migration committed during background recovery without a user context") {
+		t.Fatalf("completed_with_warnings detail unexpectedly redacted: %s", rec.Body.String())
+	}
+
+	rec = doRequestWithToken(t, srv, ownerTok, http.MethodPost, startURL+"/"+warnRow.ID+"/reincarnate", map[string]any{
+		"scope": "running",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("owner POST reincarnate: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertNoLeaseOwnerInMigrationJSON(t, rec.Body.Bytes())
+
+	// 7. POST Start (202 Accepted, async) omits leaseOwner even while lease is active.
+	proj2 := createHubSharedPlainProjectForTest(t, s, shareRoot, tid("wm-redact-start"))
+	if _, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRD.ID, PrincipalType: store.RoleBindingPrincipalUser,
+		PrincipalID: ownerID, ScopeType: store.RoleScopeProject, ScopeID: proj2.ID, CreatedBy: ownerID,
+	}); err != nil {
+		t.Fatalf("bind owner on proj2: %v", err)
+	}
+	srv.workspaceMigrateSync = false
+	rec = doRequestWithToken(t, srv, ownerTok, http.MethodPost, "/api/v1/projects/"+proj2.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("owner POST start (async): status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertNoLeaseOwnerInMigrationJSON(t, rec.Body.Bytes())
+	srv.stopWorkspaceMigrationWork(ctx)
+}
+
+func TestProjectWorkspaceMigration_ResolveAuditLog(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	proj := createHubSharedPlainProjectForTest(t, s, shareRoot, tid("wm-audit"))
+	adminID := tid("wm-audit-admin")
+	adminEmail := adminID + "@test.com"
+	createTestUserWithRole(t, s, adminID, adminEmail, store.UserRoleAdmin, store.SystemRoleSuperAdmin)
+	adminTok, _, _, err := srv.userTokenService.GenerateTokenPair(adminID, adminEmail, "SuperAdmin", store.UserRoleAdmin, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(admin): %v", err)
+	}
+
+	naRow := &store.ProjectWorkspaceMigration{
+		ProjectID:     proj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateNeedsAttention,
+		Step:          store.WorkspaceMigrationStateNeedsAttention,
+		ErrorCode:     "rollback_failed",
+		ErrorDetail:   "rollback failed",
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, naRow); err != nil {
+		t.Fatalf("seed naRow: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	origSlog := slog.Default()
+	origLogWriter := log.Writer()
+	origLogFlags := log.Flags()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() {
+		slog.SetDefault(origSlog)
+		log.SetOutput(origLogWriter)
+		log.SetFlags(origLogFlags)
+	})
+
+	resolveURL := "/api/v1/projects/" + proj.ID + "/workspace-migrations/" + naRow.ID + "/resolve"
+
+	// Error path (invalid action -> 400).
+	rec := doRequestWithToken(t, srv, adminTok, http.MethodPost, resolveURL, map[string]any{"action": "noop"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid action: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Success path (abandon -> 200).
+	rec = doRequestWithToken(t, srv, adminTok, http.MethodPost, resolveURL, map[string]any{"action": "abandon"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin abandon: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var foundSuccess, foundError bool
+	for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		if entry["msg"] != "workspace migration admin resolve" {
+			continue
+		}
+		if entry["actor_id"] != adminID || entry["actor_email"] != adminEmail || entry["project_id"] != proj.ID || entry["migration_id"] != naRow.ID {
+			t.Fatalf("audit entry missing/mismatched actor or target fields: %+v", entry)
+		}
+		switch entry["action"] {
+		case "abandon":
+			if entry["result_state"] != store.WorkspaceMigrationStateFailed {
+				t.Fatalf("abandon audit result_state = %v, want %q", entry["result_state"], store.WorkspaceMigrationStateFailed)
+			}
+			foundSuccess = true
+		case "noop":
+			if entry["error"] == nil || entry["error"] == "" {
+				t.Fatalf("error audit entry missing error field: %+v", entry)
+			}
+			foundError = true
+		}
+	}
+	if !foundSuccess {
+		t.Fatalf("did not find success resolve audit log entry in:\n%s", logBuf.String())
+	}
+	if !foundError {
+		t.Fatalf("did not find error resolve audit log entry in:\n%s", logBuf.String())
 	}
 }

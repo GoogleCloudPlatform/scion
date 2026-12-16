@@ -19,6 +19,7 @@ package workspacemigrate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1835,6 +1836,88 @@ func TestService_RemoteNormalizationWithCredentialsAndPort(t *testing.T) {
 		}
 		if pf.ResolvedGitRemote != "github.com:8443/org/repo" {
 			t.Fatalf("ResolvedGitRemote = %q, want %q", pf.ResolvedGitRemote, "github.com:8443/org/repo")
+		}
+	})
+}
+
+func TestService_PathScrubbingInPreflightAndFailedStates(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("preflight ResolvePaths error omits host paths", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+		secretHostPath := "/var/lib/scion/internal-host-root/projects/" + proj.ID + "/workspace"
+		svc.deps.ResolvePaths = func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+			return Paths{}, fmt.Errorf("stat %s: permission denied", secretHostPath)
+		}
+
+		dry, err := svc.DryRun(ctx, proj, "u1", Request{
+			TargetMode: "clone-per-agent",
+			GitRemote:  "https://github.com/org/repo",
+		})
+		if err != nil {
+			t.Fatalf("DryRun: %v", err)
+		}
+		var found *PreflightCheck
+		for i := range dry.Preflight {
+			if dry.Preflight[i].Check == CheckSourceMissing && dry.Preflight[i].Status == CheckStatusBlock {
+				found = &dry.Preflight[i]
+				break
+			}
+		}
+		if found == nil {
+			t.Fatalf("expected %q block check, got %+v", CheckSourceMissing, dry.Preflight)
+		}
+		if found.Detail != "cannot resolve workspace paths" {
+			t.Fatalf("preflight detail = %q, want %q", found.Detail, "cannot resolve workspace paths")
+		}
+		if strings.Contains(found.Detail, secretHostPath) || strings.Contains(found.Detail, "/var/lib/scion") {
+			t.Fatalf("preflight detail leaked host path: %q", found.Detail)
+		}
+	})
+
+	t.Run("move_failed before rename omits host paths", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		fm := &faultMover{
+			moveErr: fmt.Errorf("rename %s/projects/src %s/projects/dst: permission denied", tmp, tmp),
+		}
+		svc, proj, _ := makeTestService(t, ms, tmp, false, fm)
+
+		res, err := svc.Start(ctx, proj, "u1", Request{
+			TargetMode: "clone-per-agent",
+			GitRemote:  "https://github.com/org/repo",
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if res.Migration.State != store.WorkspaceMigrationStateFailed || res.Migration.ErrorCode != "move_failed" {
+			t.Fatalf("got state=%q code=%q, want failed/move_failed", res.Migration.State, res.Migration.ErrorCode)
+		}
+		if strings.Contains(res.Migration.ErrorDetail, tmp) || strings.Contains(res.Migration.ErrorDetail, "/") {
+			t.Fatalf("move_failed ErrorDetail leaked host path: %q", res.Migration.ErrorDetail)
+		}
+	})
+
+	t.Run("commit_failed after clean rollback omits host paths", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		ms.commitErr = fmt.Errorf("pq: disk full at %s/pgdata", tmp)
+		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+		res, err := svc.Start(ctx, proj, "u1", Request{
+			TargetMode: "clone-per-agent",
+			GitRemote:  "https://github.com/org/repo",
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if res.Migration.State != store.WorkspaceMigrationStateFailed || res.Migration.ErrorCode != "commit_failed" {
+			t.Fatalf("got state=%q code=%q, want failed/commit_failed", res.Migration.State, res.Migration.ErrorCode)
+		}
+		if strings.Contains(res.Migration.ErrorDetail, tmp) || strings.Contains(res.Migration.ErrorDetail, "/") {
+			t.Fatalf("commit_failed ErrorDetail leaked host path: %q", res.Migration.ErrorDetail)
 		}
 	})
 }

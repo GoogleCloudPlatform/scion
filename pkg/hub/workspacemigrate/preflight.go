@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 
@@ -474,10 +475,12 @@ func (s *Service) preflight(ctx context.Context, project *store.Project, initiat
 	if s.deps.ResolvePaths != nil {
 		resolved, pErr := s.deps.ResolvePaths(ctx, project, req.PreserveAs)
 		if pErr != nil {
+			slog.WarnContext(ctx, "workspace migration preflight: cannot resolve workspace paths",
+				"project_id", project.ID, "preserve_as", req.PreserveAs, "error", pErr)
 			res.add(PreflightCheck{
 				Check:  CheckSourceMissing,
 				Status: CheckStatusBlock,
-				Detail: fmt.Sprintf("cannot resolve workspace paths: %v", pErr),
+				Detail: "cannot resolve workspace paths",
 			})
 			return res, paths, nil
 		}
