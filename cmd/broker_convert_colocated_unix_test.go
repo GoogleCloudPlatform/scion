@@ -336,6 +336,21 @@ func TestColocatedStoreTopology(t *testing.T) {
 		{"cloud run service", mk("sqlite", "/x/hub.db", "local", ""), yes, brokerconvert.TopologyReplica},
 		{"gcs with proxy auth", mk("postgres", "postgres://h/db", "gcs", "proxy"), no, brokerconvert.TopologyReplica},
 		{"s3 with proxy auth", mk("postgres", "postgres://h/db", "s3", "proxy"), no, brokerconvert.TopologyReplica},
+		{"bucket set with default local provider and proxy auth", func() *config.GlobalConfig {
+			c := mk("postgres", "postgres://h/db", "local", "proxy")
+			c.Storage.Bucket = "scion-ha-bucket"
+			return c
+		}(), no, brokerconvert.TopologyReplica},
+		{"bucket set with unset provider and proxy auth", func() *config.GlobalConfig {
+			c := mk("postgres", "postgres://h/db", "", "proxy")
+			c.Storage.Bucket = "scion-ha-bucket"
+			return c
+		}(), no, brokerconvert.TopologyReplica},
+		{"bucket set with default local provider without proxy auth", func() *config.GlobalConfig {
+			c := mk("postgres", "postgres://h/db", "local", "")
+			c.Storage.Bucket = "scion-ha-bucket"
+			return c
+		}(), no, brokerconvert.TopologySingleExternal},
 		{"unknown driver", mk("mysql", "m://h", "local", ""), no, brokerconvert.TopologyUndetermined},
 	}
 	for _, tc := range cases {

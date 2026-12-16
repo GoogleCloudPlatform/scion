@@ -1772,7 +1772,7 @@ func isHADeployment(cfg *config.GlobalConfig) bool {
 	if cfg.Hub.HA {
 		return true
 	}
-	if storage.IsHAEligibleProvider(cfg.Storage.Provider) && cfg.Auth.Mode == "proxy" {
+	if storage.IsRemoteObjectProvider(resolveStorageProvider(cfg.Storage)) && cfg.Auth.Mode == "proxy" {
 		return true
 	}
 	return false
@@ -1928,7 +1928,7 @@ func validateHostedHAPreflightCore(cfg *config.GlobalConfig, signingKeyCheck fun
 		})
 	}
 
-	if !storage.IsHAEligibleProvider(cfg.Storage.Provider) || strings.TrimSpace(cfg.Storage.Bucket) == "" {
+	if !storage.IsRemoteObjectProvider(resolveStorageProvider(cfg.Storage)) || strings.TrimSpace(cfg.Storage.Bucket) == "" {
 		errs = append(errs, startupPreflightError{
 			code:        "ha_storage_remote_required",
 			err:         fmt.Errorf("hosted HA deployment requires a remote object storage provider (server.storage.provider=gcs or s3) and server.storage.bucket; local storage is not HA-safe"),
