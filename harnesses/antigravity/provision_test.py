@@ -110,12 +110,15 @@ def _invoke(
     explicit_type: str = "",
     harness_config: dict[str, Any] | None = None,
     telemetry_input: dict[str, Any] | None = None,
+    env_secret_files: dict[str, str] | None = None,
 ) -> dict:
     bundle = os.path.join(home, ".scion", "harness")
     os.makedirs(os.path.join(bundle, "inputs"), exist_ok=True)
-    candidates = {"env_vars": env_vars}
+    candidates: dict[str, Any] = {"env_vars": env_vars}
     if explicit_type:
         candidates["explicit_type"] = explicit_type
+    if env_secret_files:
+        candidates["env_secret_files"] = env_secret_files
     with open(os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8") as f:
         json.dump(candidates, f)
     if telemetry_input is not None:
@@ -2418,3 +2421,76 @@ class WrapperPathAndMissingBinaryTest(unittest.TestCase):
             self.assertEqual(res.returncode, 1, f"expected exit 1 (not 127), got {res.returncode}: {res.stderr}")
             self.assertIn("missing harness binary: agy", res.stderr)
             self.assertIn(missing_fallback, res.stderr)
+
+
+class VertexQuotaProjectTest(unittest.TestCase):
+    """Verify GOOGLE_CLOUD_QUOTA_PROJECT wiring for Antigravity vertex-ai ADC auth."""
+
+    def test_vertex_ai_sets_quota_project_from_google_cloud_project(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.dict(os.environ, {
+                    "GOOGLE_CLOUD_PROJECT": "proj-vertex",
+                    "GOOGLE_CLOUD_LOCATION": "global",
+                    "GOOGLE_CLOUD_REGION": "",
+                    "GOOGLE_CLOUD_QUOTA_PROJECT": "",
+                    "SCION_USAGE_SOURCES_SUPPORTED": "",
+                }), \
+                unittest.mock.patch.object(
+                    provision, "_probe_agy_version",
+                    return_value=provision._AgyVersionProbe((1, 5, 31), "ok", ""),
+                ):
+            env = _invoke(
+                tmp,
+                env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+                explicit_type="vertex-ai",
+            )
+        self.assertEqual(env.get("GOOGLE_CLOUD_PROJECT"), "proj-vertex")
+        self.assertEqual(env.get("GOOGLE_CLOUD_QUOTA_PROJECT"), "proj-vertex")
+
+    def test_vertex_ai_preserves_explicit_quota_project_from_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.dict(os.environ, {
+                    "GOOGLE_CLOUD_PROJECT": "proj-vertex",
+                    "GOOGLE_CLOUD_LOCATION": "global",
+                    "GOOGLE_CLOUD_REGION": "",
+                    "GOOGLE_CLOUD_QUOTA_PROJECT": "proj-quota-explicit",
+                    "SCION_USAGE_SOURCES_SUPPORTED": "",
+                }), \
+                unittest.mock.patch.object(
+                    provision, "_probe_agy_version",
+                    return_value=provision._AgyVersionProbe((1, 5, 31), "ok", ""),
+                ):
+            env = _invoke(
+                tmp,
+                env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+                explicit_type="vertex-ai",
+            )
+        self.assertEqual(env.get("GOOGLE_CLOUD_PROJECT"), "proj-vertex")
+        self.assertEqual(env.get("GOOGLE_CLOUD_QUOTA_PROJECT"), "proj-quota-explicit")
+
+    def test_vertex_ai_preserves_explicit_quota_project_from_secret(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            secrets_dir = os.path.join(tmp, "secrets")
+            os.makedirs(secrets_dir, exist_ok=True)
+            quota_secret = os.path.join(secrets_dir, "GOOGLE_CLOUD_QUOTA_PROJECT")
+            with open(quota_secret, "w", encoding="utf-8") as f:
+                f.write("proj-quota-secret\n")
+            with unittest.mock.patch.dict(os.environ, {
+                "GOOGLE_CLOUD_PROJECT": "proj-vertex",
+                "GOOGLE_CLOUD_LOCATION": "global",
+                "GOOGLE_CLOUD_REGION": "",
+                "GOOGLE_CLOUD_QUOTA_PROJECT": "",
+                "SCION_USAGE_SOURCES_SUPPORTED": "",
+            }), \
+                    unittest.mock.patch.object(
+                        provision, "_probe_agy_version",
+                        return_value=provision._AgyVersionProbe((1, 5, 31), "ok", ""),
+                    ):
+                env = _invoke(
+                    tmp,
+                    env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+                    env_secret_files={"GOOGLE_CLOUD_QUOTA_PROJECT": quota_secret},
+                    explicit_type="vertex-ai",
+                )
+        self.assertEqual(env.get("GOOGLE_CLOUD_PROJECT"), "proj-vertex")
+        self.assertEqual(env.get("GOOGLE_CLOUD_QUOTA_PROJECT"), "proj-quota-secret")

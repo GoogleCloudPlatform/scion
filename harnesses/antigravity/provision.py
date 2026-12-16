@@ -440,10 +440,15 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
             if gac_env:
                 env_overlay["GOOGLE_APPLICATION_CREDENTIALS"] = gac_env
 
-        # Resolve GCP project/location.
+        # Resolve GCP project/quota project/location.
         project = ctx.read_secret("GOOGLE_CLOUD_PROJECT", env_fallback=True)
         if project:
             env_overlay["GOOGLE_CLOUD_PROJECT"] = project
+        quota_project = ctx.read_secret("GOOGLE_CLOUD_QUOTA_PROJECT", env_fallback=True)
+        if quota_project:
+            env_overlay["GOOGLE_CLOUD_QUOTA_PROJECT"] = quota_project
+        elif project:
+            env_overlay["GOOGLE_CLOUD_QUOTA_PROJECT"] = project
         location = _resolve_location(ctx)
         if location:
             env_overlay["GOOGLE_CLOUD_LOCATION"] = location

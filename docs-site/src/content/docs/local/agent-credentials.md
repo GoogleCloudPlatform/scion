@@ -273,7 +273,7 @@ For the Claude harness in `vertex-ai` mode, the container-side provisioner sets 
 :::
 
 :::tip[Antigravity Vertex AI & ADC]
-For the Antigravity harness, `vertex-ai` authentication is powered entirely by Google Cloud Application Default Credentials (ADC) plus the Google Cloud project (`GOOGLE_CLOUD_PROJECT`) and location/region (`GOOGLE_CLOUD_LOCATION` or `GOOGLE_CLOUD_REGION`) environment variables, and no longer requires `AGY_TOKEN`. At runtime, Scion sets the `AGY_ADC_AUTH` environment variable to `true` and maps `gcloud-adc` (if uploaded) to `GOOGLE_APPLICATION_CREDENTIALS`. This mode requires AGY CLI >= 1.1.10.
+For the Antigravity harness, `vertex-ai` authentication is powered entirely by Google Cloud Application Default Credentials (ADC) — either via an assigned GCP Service Account or an uploaded `gcloud-adc` file — plus the Google Cloud project (`GOOGLE_CLOUD_PROJECT`) and location/region (`GOOGLE_CLOUD_LOCATION` or `GOOGLE_CLOUD_REGION`) environment variables, and no longer requires `AGY_TOKEN`. At runtime, Scion sets `AGY_ADC_AUTH=true`, maps `gcloud-adc` (if uploaded) to `GOOGLE_APPLICATION_CREDENTIALS`, and sets `GOOGLE_CLOUD_QUOTA_PROJECT` to `GOOGLE_CLOUD_PROJECT` unless `GOOGLE_CLOUD_QUOTA_PROJECT` is already configured. This mode requires AGY CLI >= 1.1.10.
 :::
 
 :::tip[Antigravity API Key Fallback]
