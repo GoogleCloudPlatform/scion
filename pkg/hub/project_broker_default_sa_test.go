@@ -117,9 +117,9 @@ func TestProjectSettings_BrokerDefaultSA_ValidationAndAuthz(t *testing.T) {
 	flatK8s := createSettingsFlatBroker(t, s, "k8s", "flat-k8s", "kubernetes")
 	flatCR := createSettingsFlatBroker(t, s, "cr", "flat-cr", "cloudrun")
 	legacy := &store.RuntimeBroker{
-		ID:             tid("settings-legacy-" + t.Name()),
-		Name:           "legacy-profile-broker",
-		Slug:           "legacy-profile-broker",
+		ID:     tid("settings-legacy-" + t.Name()),
+		Name:   "legacy-profile-broker",
+		Slug:   "legacy-profile-broker",
 		Status: store.BrokerStatusOnline,
 	}
 	require.NoError(t, s.CreateRuntimeBroker(context.Background(), legacy))
@@ -273,9 +273,9 @@ func TestProjectSettings_BrokerDefaultSA_DeletedBrokerCleanupAndReadIgnore(t *te
 	// Also verify a legacy profile-based broker ID seeded directly in the annotation
 	// is ignored at read (!broker.IsFlat()).
 	legacy := &store.RuntimeBroker{
-		ID:             tid("settings-legacy-read-ignore"),
-		Name:           "legacy-read-ignore",
-		Slug:           "legacy-read-ignore",
+		ID:     tid("settings-legacy-read-ignore"),
+		Name:   "legacy-read-ignore",
+		Slug:   "legacy-read-ignore",
 		Status: store.BrokerStatusOnline,
 	}
 	require.NoError(t, s.CreateRuntimeBroker(context.Background(), legacy))

@@ -119,7 +119,6 @@ pkg/hub/conduit_stream_recheck_test.go | 3
 pkg/hub/conduit_tunnel_recheck_test.go | 1
 pkg/hub/conduit_tunnel_test.go | 3
 pkg/hub/content_url_settings_test.go | 1
-pkg/hub/conversion_plan_test.go | 1
 pkg/hub/create_bootstrap_managed_delete_won_test.go | 1
 pkg/hub/create_outcome_unknown_test.go | 1
 pkg/hub/credential_issuing_refusal_test.go | 1
@@ -297,7 +296,6 @@ pkg/hub/project_membership_set_test.go | 1
 pkg/hub/project_owner_regrant_test.go | 1
 pkg/hub/project_owner_usable_test.go | 3
 pkg/hub/project_previous_ids_test.go | 1
-pkg/hub/project_profile_default_sa_test.go | 1
 pkg/hub/project_quota_race_test.go | 1
 pkg/hub/project_quota_reincarnate_test.go | 1
 pkg/hub/project_update_owner_race_test.go | 1

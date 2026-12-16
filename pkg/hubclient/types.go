@@ -289,10 +289,10 @@ type ProjectProvider struct {
 // (ptone/scion#5360).
 type ProjectSettings struct {
 	DefaultTemplate      string `json:"defaultTemplate,omitempty"`
-	DefaultHarnessConfig string  `json:"defaultHarnessConfig,omitempty"`
-	DefaultHarnessAuth   string  `json:"defaultHarnessAuth,omitempty"`
-	DefaultModel         string  `json:"defaultModel,omitempty"`
-	DefaultThinkingLevel *int    `json:"defaultThinkingLevel,omitempty"`
+	DefaultHarnessConfig string `json:"defaultHarnessConfig,omitempty"`
+	DefaultHarnessAuth   string `json:"defaultHarnessAuth,omitempty"`
+	DefaultModel         string `json:"defaultModel,omitempty"`
+	DefaultThinkingLevel *int   `json:"defaultThinkingLevel,omitempty"`
 	// TemplateOverrides maps a lowercase template slug to per-template
 	// defaults (harnessConfig, model, thinkingLevel) evaluated between
 	// explicit request inputs and project-wide defaults. On PUT, absent/null

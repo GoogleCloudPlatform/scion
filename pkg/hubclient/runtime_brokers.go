@@ -592,12 +592,12 @@ func PrintKeptSettings(w io.Writer, kept []KeptSetting) {
 
 // JoinBrokerRequest is the request to complete broker registration.
 type JoinBrokerRequest struct {
-	BrokerID     string          `json:"brokerId"`
-	JoinToken    string          `json:"joinToken"`
-	Hostname     string          `json:"hostname"`
-	Version      string          `json:"version"`
-	HostOS       string          `json:"hostOs,omitempty"`
-	Capabilities []string        `json:"capabilities,omitempty"`
+	BrokerID     string   `json:"brokerId"`
+	JoinToken    string   `json:"joinToken"`
+	Hostname     string   `json:"hostname"`
+	Version      string   `json:"version"`
+	HostOS       string   `json:"hostOs,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 	// WorkspaceStorage is the broker's workspace storage descriptor at
 	// registration time. Share health is refreshed by heartbeats.
 	WorkspaceStorage *api.BrokerWorkspaceStorage `json:"workspaceStorage,omitempty"`

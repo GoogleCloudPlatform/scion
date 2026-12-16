@@ -35,9 +35,9 @@ func TestProjectSettings_RetiredProfileFieldsRejectedAndIgnored(t *testing.T) {
 		Name: "Retired Profile Fields",
 		Slug: "retired-profile-fields",
 		Annotations: map[string]string{
-			projectSettingActiveProfile:                          "gke",
+			projectSettingActiveProfile:                            "gke",
 			store.AnnotationProjectDefaultGCPIdentitySAIDByProfile: `{"gke":"sa-1"}`,
-			projectSettingDefaultTemplate:                        "claude",
+			projectSettingDefaultTemplate:                          "claude",
 		},
 	}
 	require.NoError(t, s.CreateProject(ctx, project))

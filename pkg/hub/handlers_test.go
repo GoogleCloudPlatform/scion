@@ -3020,9 +3020,9 @@ func TestEnrichAgent_RuntimeMatchesAppliedProfile(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:   tid("runtime-broker-mixed"),
-		Name: "Mixed Broker",
-		Slug: "mixed-broker",
+		ID:            tid("runtime-broker-mixed"),
+		Name:          "Mixed Broker",
+		Slug:          "mixed-broker",
 		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
@@ -3053,9 +3053,9 @@ func TestEnrichAgent_RuntimeUnresolvedProfileStaysEmpty(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:   tid("runtime-broker-unresolved"),
-		Name: "Unresolved Broker",
-		Slug: "unresolved-broker",
+		ID:            tid("runtime-broker-unresolved"),
+		Name:          "Unresolved Broker",
+		Slug:          "unresolved-broker",
 		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
@@ -3085,9 +3085,9 @@ func TestEnrichAgents_RuntimeMatchesAppliedProfile(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:   tid("runtime-broker-batch"),
-		Name: "Batch Broker",
-		Slug: "batch-broker",
+		ID:            tid("runtime-broker-batch"),
+		Name:          "Batch Broker",
+		Slug:          "batch-broker",
 		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
@@ -3194,9 +3194,9 @@ func TestEnrichAgent_RuntimeResolvesUnambiguousSingleTypeBroker(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:   tid("runtime-broker-single-type"),
-		Name: "Single Type Broker",
-		Slug: "single-type-broker",
+		ID:            tid("runtime-broker-single-type"),
+		Name:          "Single Type Broker",
+		Slug:          "single-type-broker",
 		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-default", Type: "kubernetes", DisplayName: "default"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
@@ -3224,9 +3224,9 @@ func TestEnrichAgent_RuntimeNeverOverwritesExplicitValue(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:   tid("runtime-broker-no-overwrite"),
-		Name: "No Overwrite Broker",
-		Slug: "no-overwrite-broker",
+		ID:            tid("runtime-broker-no-overwrite"),
+		Name:          "No Overwrite Broker",
+		Slug:          "no-overwrite-broker",
 		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
@@ -3271,9 +3271,9 @@ func TestEnrichAgents_RuntimeNeverOverwritesExplicitValue(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:   tid("runtime-broker-batch-no-overwrite"),
-		Name: "Batch No Overwrite Broker",
-		Slug: "batch-no-overwrite-broker",
+		ID:            tid("runtime-broker-batch-no-overwrite"),
+		Name:          "Batch No Overwrite Broker",
+		Slug:          "batch-no-overwrite-broker",
 		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))

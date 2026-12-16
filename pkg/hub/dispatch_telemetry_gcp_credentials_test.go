@@ -400,7 +400,7 @@ func TestMetricsDashboard_TelemetryHintWhenGCPBlockedWithoutCredentials(t *testi
 	t.Run("hides hint on Kubernetes-only hub when default metadata mode is empty", func(t *testing.T) {
 		srv := newServer(gcpTel, "", nil, &fakeTelemetryBrokerStore{
 			list: []store.RuntimeBroker{{
-				ID:       "broker-k8s",
+				ID:            "broker-k8s",
 				RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-2", Type: "kubernetes", DisplayName: "gke"},
 			}},
 		})

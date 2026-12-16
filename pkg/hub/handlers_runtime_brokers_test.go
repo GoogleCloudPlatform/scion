@@ -886,10 +886,10 @@ func TestBrokerHeartbeat_NoRuntimeGuessPersisted(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-runtime-broker"),
-		Name:   "HB Runtime Broker",
-		Slug:   "hb-runtime-broker",
-		Status: store.BrokerStatusOnline,
+		ID:      tid("hb-runtime-broker"),
+		Name:    "HB Runtime Broker",
+		Slug:    "hb-runtime-broker",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -950,10 +950,10 @@ func TestBrokerHeartbeat_UnresolvedProfileDoesNotBackfillRuntime(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-runtime-broker-unresolved"),
-		Name:   "HB Runtime Broker Unresolved",
-		Slug:   "hb-runtime-broker-unresolved",
-		Status: store.BrokerStatusOnline,
+		ID:      tid("hb-runtime-broker-unresolved"),
+		Name:    "HB Runtime Broker Unresolved",
+		Slug:    "hb-runtime-broker-unresolved",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1011,10 +1011,10 @@ func TestBrokerHeartbeat_NeverOverwritesExplicitRuntime(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-runtime-broker-no-overwrite"),
-		Name:   "HB Runtime Broker No Overwrite",
-		Slug:   "hb-runtime-broker-no-overwrite",
-		Status: store.BrokerStatusOnline,
+		ID:      tid("hb-runtime-broker-no-overwrite"),
+		Name:    "HB Runtime Broker No Overwrite",
+		Slug:    "hb-runtime-broker-no-overwrite",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1081,10 +1081,10 @@ func TestBrokerHeartbeat_RuntimeNotOverwrittenWhenProfileFirstBackfilledSamePass
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-runtime-broker-refresh"),
-		Name:   "HB Runtime Broker Refresh",
-		Slug:   "hb-runtime-broker-refresh",
-		Status: store.BrokerStatusOnline,
+		ID:      tid("hb-runtime-broker-refresh"),
+		Name:    "HB Runtime Broker Refresh",
+		Slug:    "hb-runtime-broker-refresh",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1150,10 +1150,10 @@ func TestBrokerHeartbeat_BrokerLoadedOnceForCapabilitiesAndBackfill(t *testing.T
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-load-once-broker"),
-		Name:   "HB Load Once Broker",
-		Slug:   "hb-load-once-broker",
-		Status: store.BrokerStatusOnline,
+		ID:           tid("hb-load-once-broker"),
+		Name:         "HB Load Once Broker",
+		Slug:         "hb-load-once-broker",
+		Status:       store.BrokerStatusOnline,
 		Capabilities: &store.BrokerCapabilities{Sync: true},
 		Created:      time.Now(),
 		Updated:      time.Now(),
@@ -1247,10 +1247,10 @@ func TestBrokerHeartbeat_NoBrokerLoadWhenNothingNeedsIt(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-no-load-broker"),
-		Name:   "HB No Load Broker",
-		Slug:   "hb-no-load-broker",
-		Status: store.BrokerStatusOnline,
+		ID:      tid("hb-no-load-broker"),
+		Name:    "HB No Load Broker",
+		Slug:    "hb-no-load-broker",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1313,10 +1313,10 @@ func TestBrokerHeartbeat_BrokerLoadErrorDoesNotCrashOrBlockStatusUpdate(t *testi
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-load-err-broker"),
-		Name:   "HB Load Err Broker",
-		Slug:   "hb-load-err-broker",
-		Status: store.BrokerStatusOnline,
+		ID:      tid("hb-load-err-broker"),
+		Name:    "HB Load Err Broker",
+		Slug:    "hb-load-err-broker",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}

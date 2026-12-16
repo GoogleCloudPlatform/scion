@@ -244,7 +244,7 @@ func TestRestoreAgent_EventCarriesDisplayRuntime(t *testing.T) {
 	ctx := context.Background()
 	broker := &store.RuntimeBroker{
 		ID: tid("restore-rt-broker"), Name: "Restore RT Broker", Slug: "restore-rt-broker",
-		Status:   store.BrokerStatusOnline,
+		Status:        store.BrokerStatusOnline,
 		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-halted-start"), Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, f.store.CreateRuntimeBroker(ctx, broker))

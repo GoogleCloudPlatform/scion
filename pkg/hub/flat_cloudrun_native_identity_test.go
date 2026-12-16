@@ -256,10 +256,10 @@ func TestFlatCloudRunNativeIdentity_DispatchAndLifecycle(t *testing.T) {
 		}))
 		legacyBrokerID := tid("legacy-docker-creds-broker")
 		require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
-			ID:       legacyBrokerID,
-			Name:     "legacy-docker-creds",
-			Slug:     "legacy-docker-creds",
-			Endpoint: "http://localhost:9801",
+			ID:            legacyBrokerID,
+			Name:          "legacy-docker-creds",
+			Slug:          "legacy-docker-creds",
+			Endpoint:      "http://localhost:9801",
 			Status:        store.BrokerStatusOnline,
 			RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-docker-creds"), Type: "docker", DisplayName: "local"},
 		}))

@@ -295,10 +295,10 @@ type CreateBrokerRegistrationResponse struct {
 
 // BrokerJoinRequest is the request body for POST /api/v1/brokers/join.
 type BrokerJoinRequest struct {
-	BrokerID     string                `json:"brokerId"`
-	JoinToken    string                `json:"joinToken"`
-	Hostname     string                `json:"hostname"`
-	Version      string                `json:"version"`
+	BrokerID     string   `json:"brokerId"`
+	JoinToken    string   `json:"joinToken"`
+	Hostname     string   `json:"hostname"`
+	Version      string   `json:"version"`
 	HostOS       string   `json:"hostOs,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
 	// WorkspaceStorage is the broker's workspace storage descriptor. An

@@ -80,9 +80,9 @@ func TestFlatHeartbeat_AfterRestartKeepsIdentityTargetAndPlacement(t *testing.T)
 	restartFlatHub(t, f, false)
 
 	hb := brokerHeartbeatRequest{
-		Status:       store.BrokerStatusOnline,
-		Capabilities: &store.BrokerCapabilities{Reprovision: true, Sync: true, StartsInFlight: true},
-		Inventory:    completeInventory(),
+		Status:        store.BrokerStatusOnline,
+		Capabilities:  &store.BrokerCapabilities{Reprovision: true, Sync: true, StartsInFlight: true},
+		Inventory:     completeInventory(),
 		ProfileAttach: []brokerProfileAttach{{Name: "batch", Attach: true}},
 		ProfileSAMappings: []brokerProfileSAMappings{{Name: "batch", ServiceAccountMappings: []store.BrokerProfileSAMapping{
 			{GSA: "gsa@example.iam"},

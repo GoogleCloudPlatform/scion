@@ -475,10 +475,10 @@ func TestHalted_CreatedPublishEnrichesRuntime(t *testing.T) {
 	ctx := context.Background()
 	srv, s := testServer(t)
 	broker := &store.RuntimeBroker{
-		ID:       tid("halt-enrich-broker"),
-		Name:     "Halt Enrich Broker",
-		Slug:     "halt-enrich-broker",
-		Status:   store.BrokerStatusOnline,
+		ID:            tid("halt-enrich-broker"),
+		Name:          "Halt Enrich Broker",
+		Slug:          "halt-enrich-broker",
+		Status:        store.BrokerStatusOnline,
 		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-halted"), Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
