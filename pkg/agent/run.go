@@ -4055,7 +4055,7 @@ func isAgentHomePersistent(in homePersistenceInput) bool {
 		return in.HomeStorageBackend == runtime.HomeStorageNFS
 	}
 	switch in.Runtime {
-	case "docker", "podman", "container", "cloudrun":
+	case "docker", "podman", "container", "docker-sandbox", "cloudrun":
 		return true
 	default:
 		return false

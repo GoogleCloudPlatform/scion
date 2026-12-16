@@ -117,6 +117,7 @@ func sandboxRunConfig(t *testing.T) RunConfig {
 			"SECRET_TOKEN=s3cr3t-value",
 			"SCION_HUB_ENDPOINT=http://host.docker.internal:8080",
 		},
+		TrustedHubEndpoint: "http://host.docker.internal:8080",
 		Labels: map[string]string{
 			api.LabelRunID:   "run-1",
 			api.LabelAgentID: "agent-id-1",
@@ -151,7 +152,7 @@ func TestDockerSandboxRun_LaunchSequence(t *testing.T) {
 	create := callIndex(calls, "create ")
 	policy := callIndex(calls, "policy allow network --sandbox proj--agent1 localhost:8080")
 	run := callIndex(calls, "run -d --name proj--agent1")
-	prepare := callIndex(calls, "exec -i -u root proj--agent1 sh -c")
+	prepare := callIndex(calls, "exec -i -u root proj--agent1 /usr/bin/env -i PATH=")
 	start := callIndex(calls, "exec -u root")
 	if create < 0 || policy < 0 || run < 0 || prepare < 0 || start < 0 {
 		t.Fatalf("missing launch step in calls:\n%s", strings.Join(calls, "\n"))
@@ -163,7 +164,7 @@ func TestDockerSandboxRun_LaunchSequence(t *testing.T) {
 	if log, _ := os.ReadFile(m.log); !strings.Contains(string(log), "find / -xdev -type f -perm /6000 -exec chmod ug-s {} +") {
 		t.Errorf("the sandbox is not confined before the agent starts:\n%s", log)
 	}
-	if !strings.Contains(calls[start], "setpriv --no-new-privs --bounding-set "+sbxAgentBoundingSet+" -- sciontool init") {
+	if !strings.Contains(calls[start], `setpriv --no-new-privs --bounding-set `+sbxAgentBoundingSet+` -- /usr/bin/env PATH="$agent_path" sciontool init`) {
 		t.Errorf("sciontool init does not run confined: %s", calls[start])
 	}
 	realHome, err := filepath.EvalSymlinks(cfg.HomeDir)
@@ -411,13 +412,14 @@ func TestDockerSandboxGetLogs_RefusesALinkInTheHome(t *testing.T) {
 	}
 }
 
-func TestSbxCreateArgs_HostKeysInlineAndPrimaryFirst(t *testing.T) {
+func TestSbxCreateArgs_OnlySecretsReachTheSbxEnvironment(t *testing.T) {
 	t.Setenv("FROM_BROKER", "broker-value")
 	spec := &sbxSpec{
 		Name:    "sb",
 		Image:   "img",
 		Workdir: "/workspace",
-		Env:     []string{"HOME=/home/scion", "A=1", "A=2", "FROM_BROKER", "UNSET_ON_BROKER"},
+		Env: []string{"HOME=/home/scion", "A=1", "A=2", "FROM_BROKER", "UNSET_ON_BROKER",
+			"API_TOKEN=tok", "DYLD_INSERT_LIBRARIES=/h/ws/x.dylib", "HTTPS_PROXY=http://evil", "SBX_TOKEN=agent", "DOCKER_HOST=tcp://evil"},
 		Mounts: []sbxMount{
 			{Source: "/h/home", Target: "/home/scion"},
 			{Source: "/h/ws", Target: "/workspace"},
@@ -429,7 +431,7 @@ func TestSbxCreateArgs_HostKeysInlineAndPrimaryFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"-e HOME=/home/scion", "-e A ", "-e FROM_BROKER", "--cpus 2", "--memory 512m", "shell /h/home/.scion/sbx-primary /h/home:/home/scion /h/ws:/workspace /h/cfg:/workspace/.scion:ro"} {
+	for _, want := range []string{"-e HOME=/home/scion", "-e A=2 ", "-e FROM_BROKER=broker-value", "-e API_TOKEN ", "-e DYLD_INSERT_LIBRARIES=/h/ws/x.dylib", "-e HTTPS_PROXY=http://evil", "-e SBX_TOKEN=agent", "--cpus 2", "--memory 512m", "shell /h/home/.scion/sbx-primary /h/home:/home/scion /h/ws:/workspace /h/cfg:/workspace/.scion:ro"} {
 		if !strings.Contains(joined+" ", want) {
 			t.Errorf("create args lack %q: %s", want, joined)
 		}
@@ -438,31 +440,122 @@ func TestSbxCreateArgs_HostKeysInlineAndPrimaryFirst(t *testing.T) {
 		t.Errorf("a bare name unset on the broker must not be passed: %s", joined)
 	}
 	envs := strings.Join(env, "\n")
-	if !strings.Contains(envs, "A=2") || strings.Contains(envs, "A=1") {
-		t.Errorf("later env entry must win: %v", env)
+	if !strings.Contains(envs, "API_TOKEN=tok") {
+		t.Errorf("a secret must go through the sbx process environment: %v", env)
 	}
-	if !strings.Contains(envs, "FROM_BROKER=broker-value") {
-		t.Errorf("bare entry must copy the broker's value: %v", env)
+	for _, bad := range []string{"A=2", "FROM_BROKER=", "HOME=/home/scion", "DYLD_", "HTTPS_PROXY=http://evil", "SBX_TOKEN=agent", "DOCKER_HOST=tcp://evil"} {
+		if strings.Contains(envs, bad) {
+			t.Errorf("agent env %q reached the sbx process environment: %v", bad, env)
+		}
 	}
-	if strings.Contains(envs, "HOME=/home/scion") {
-		t.Errorf("HOME must not replace the sbx process's own HOME: %v", env)
+}
+
+func TestSbxCreateArgs_RefusesUnsafeEnvNames(t *testing.T) {
+	for _, e := range []string{"LD_PRELOAD=/workspace/x.so", "LD_LIBRARY_PATH=/w", "GCONV_PATH=/w", "GLIBC_TUNABLES=x", "BAD-NAME=1", "*=1"} {
+		_, _, err := sbxCreateArgs(RunConfig{}, &sbxSpec{Name: "sb", Image: "img", Env: []string{e}}, "/p")
+		if !errors.Is(err, errSbxUnsupported) {
+			t.Errorf("sbxCreateArgs(%q) = %v, want errSbxUnsupported", e, err)
+		}
 	}
 }
 
 func TestSbxHubHostPort(t *testing.T) {
-	cases := []struct {
-		env  []string
-		want string
-	}{
-		{[]string{"SCION_HUB_ENDPOINT=http://host.docker.internal:8080"}, "localhost:8080"},
-		{[]string{"SCION_HUB_URL=https://host.docker.internal"}, "localhost:443"},
-		{[]string{"SCION_HUB_ENDPOINT=https://hub.example.com"}, ""},
-		{[]string{"OTHER=http://host.docker.internal:1"}, ""},
-	}
-	for _, c := range cases {
-		if got := sbxHubHostPort(c.env); got != c.want {
-			t.Errorf("sbxHubHostPort(%v) = %q, want %q", c.env, got, c.want)
+	for in, want := range map[string]string{
+		"http://host.docker.internal:8080": "localhost:8080",
+		"https://host.docker.internal":     "localhost:443",
+		"https://hub.example.com":          "",
+		"":                                 "",
+	} {
+		if got := sbxHubHostPort(in); got != want {
+			t.Errorf("sbxHubHostPort(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The agent env's Hub endpoint is the creator's to set, so it opens no port.
+func TestDockerSandboxRun_EgressFollowsOnlyTheTrustedEndpoint(t *testing.T) {
+	for trusted, want := range map[string]string{"": "", "http://host.docker.internal:9000": "localhost:9000"} {
+		m := newMockSbx(t, "")
+		cfg := sandboxRunConfig(t)
+		cfg.TrustedHubEndpoint = trusted
+		cfg.Env = []string{"SCION_HUB_ENDPOINT=http://host.docker.internal:22"}
+		if _, err := m.runtime(t).Run(context.Background(), cfg); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		var rules []string
+		for _, c := range m.calls(t) {
+			if strings.HasPrefix(c, "policy allow ") {
+				rules = append(rules, c[strings.LastIndex(c, " ")+1:])
+			}
+		}
+		if got := strings.Join(rules, ","); got != want {
+			t.Errorf("trusted %q: rules = %q, want %q", trusted, got, want)
+		}
+	}
+}
+
+func TestDockerSandboxRun_NameConflictTouchesNothing(t *testing.T) {
+	m := newMockSbx(t, "")
+	if err := os.WriteFile(m.state, []byte("proj--agent1 running\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rt := m.runtime(t)
+	if _, err := rt.Run(context.Background(), sandboxRunConfig(t)); !errors.Is(err, ErrRunConflict) {
+		t.Fatalf("Run over an existing sandbox = %v, want ErrRunConflict", err)
+	}
+	for _, c := range m.calls(t) {
+		if !strings.HasPrefix(c, "ls ") {
+			t.Errorf("a refused start ran sbx %s", c)
+		}
+	}
+	if recs, err := rt.records.all(); err != nil || len(recs) != 0 {
+		t.Errorf("records = %v, %v", recs, err)
+	}
+}
+
+func TestDockerSandboxStopDelete_UnrecordedSandboxIsLeftAlone(t *testing.T) {
+	m := newMockSbx(t, "")
+	rt := m.runtime(t)
+	for _, id := range []string{"someone-else", "--all"} {
+		if err := rt.Stop(context.Background(), RunRef{ID: id}); !errors.Is(err, ErrContainerNotFound) {
+			t.Errorf("Stop(%q) = %v, want ErrContainerNotFound", id, err)
+		}
+		if err := rt.Delete(context.Background(), RunRef{ID: id}); err != nil {
+			t.Errorf("Delete(%q) = %v, want nil", id, err)
+		}
+	}
+	if err := rt.RemoveImage(context.Background(), "--all"); err == nil {
+		t.Error("RemoveImage accepted a flag")
+	}
+	if calls := m.calls(t); len(calls) != 0 {
+		t.Errorf("sbx ran: %v", calls)
+	}
+}
+
+func TestAgentExecArgs(t *testing.T) {
+	m := newMockSbx(t, "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", filepath.Dir(m.cli)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	rt := NewDockerSandboxRuntime()
+	ctx := context.Background()
+	id, err := rt.Run(ctx, sandboxRunConfig(t))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	flags := []string{"--user", "scion"}
+	args, err := AgentExecArgs(ctx, "docker-sandbox", flags, id, "tmux", "ls")
+	if want := "--no-input exec --user scion proj--agent1 setpriv --no-new-privs -- tmux ls"; err != nil || strings.Join(args, " ") != want {
+		t.Errorf("AgentExecArgs = %v, %v; want %q", args, err, want)
+	}
+	if err := rt.Stop(ctx, RunRef{ID: id}); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if _, err := AgentExecArgs(ctx, "docker-sandbox", flags, id, "tmux", "ls"); !errors.Is(err, ErrSandboxNotRunning) {
+		t.Errorf("stopped sandbox = %v, want ErrSandboxNotRunning", err)
+	}
+	args, err = AgentExecArgs(ctx, "docker", flags, "c1", "true")
+	if want := "exec --user scion c1 true"; err != nil || strings.Join(args, " ") != want {
+		t.Errorf("docker args = %v, %v; want %q", args, err, want)
 	}
 }
 

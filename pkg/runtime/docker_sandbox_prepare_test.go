@@ -116,6 +116,7 @@ func TestSbxPrepareScript(t *testing.T) {
 		`fail "setuid or setgid files remain in the sandbox"`,
 		"/var/run/docker.sock",
 		"command -v setpriv",
+		"command -v getcap >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1 || fail",
 		"tar -x -C '/run/scion/sbx-files'",
 		"mount --bind '/run/scion/sbx-files/0' '/repo-root/.git/config'",
 		"mount -o remount,bind,ro '/repo-root/.git/worktrees/a/gitdir'",
@@ -135,6 +136,38 @@ func TestSbxPrepareScript(t *testing.T) {
 	}
 }
 
+// mounted() must match targets as /proc/self/mounts writes them, with
+// spaces and backslashes octal-escaped.
+func TestSbxPrepareScript_MountedMatchesEscapedTargets(t *testing.T) {
+	var fn string
+	for _, line := range strings.Split(sbxPrepareScript("scion", nil, nil), "\n") {
+		if strings.HasPrefix(line, "mounted() {") {
+			fn = line
+		}
+	}
+	mounts := filepath.Join(t.TempDir(), "mounts")
+	targets := []string{"/plain", "/Users/a/My Projects/repo", `/back\slash`}
+	var fixture strings.Builder
+	for _, target := range targets {
+		fixture.WriteString("tmpfs " + mountsEscape(target) + " tmpfs ro,relatime 0 0\n")
+	}
+	if err := os.WriteFile(mounts, []byte(fixture.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fn = strings.Replace(fn, "/proc/self/mounts", shellQuote(mounts), 1)
+	check := func(target string) error {
+		return exec.Command("sh", "-c", fn+"\nmounted "+shellQuote(mountsEscape(target))+" '^ro(,|$)'").Run()
+	}
+	for _, target := range targets {
+		if err := check(target); err != nil {
+			t.Errorf("mounted(%q) = %v", target, err)
+		}
+	}
+	if err := check("/absent"); err == nil {
+		t.Error("mounted() matched a target that is not mounted")
+	}
+}
+
 func TestSbxInitCommand(t *testing.T) {
 	cmd := sbxInitCommand("tmux new-session -s scion", "/home/scion/.scion/sbx-init.log", "/home/scion/.scion/sbx-init.exit", 1000, 1001)
 	if out, err := exec.Command("sh", "-n", "-c", cmd).CombinedOutput(); err != nil {
@@ -142,7 +175,7 @@ func TestSbxInitCommand(t *testing.T) {
 	}
 	// Both files are opened by the root shell before the agent starts, and
 	// the agent tree does not inherit the exit file.
-	for _, want := range []string{"exec 3>", "3>&-", "echo $? >&3", "kill -TERM 1", "--no-new-privs", "SCION_HOST_UID=1000 SCION_HOST_GID=1001 setpriv"} {
+	for _, want := range []string{"exec 3>", "3>&-", "echo $? >&3", "kill -TERM 1", "--no-new-privs", "SCION_HOST_UID=1000 SCION_HOST_GID=1001 setpriv", "PATH=" + sbxRootPath + "; nohup /bin/sh"} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("init command lacks %q: %s", want, cmd)
 		}

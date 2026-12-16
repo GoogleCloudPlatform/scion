@@ -16,7 +16,12 @@ package runtimebroker
 
 import (
 	"context"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -97,4 +102,27 @@ func TestResolveEffectiveHubEndpoint_DockerSandboxUsesTheHostAlias(t *testing.T)
 	if got != "http://host.docker.internal:8080" {
 		t.Errorf("endpoint = %q, want the sandbox host alias", got)
 	}
+}
+
+// A stopped sandbox is never exec'd: sbx exec would start it again.
+func TestTmuxHasSession_StoppedSandboxIsNotExecd(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the sbx CLI")
+	}
+	home, bin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	log := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n" +
+		"case \"$*\" in *'ls --json') echo '[{\"name\":\"sb1\",\"status\":\"stopped\"}]' ;; esac\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "sbx"), []byte(script), 0o755))
+	dir := filepath.Join(home, ".scion", "runtime-state")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "docker-sandbox.json"), []byte(`{"sb1":{"labels":{}}}`), 0o600))
+
+	got := tmuxHasSession(context.Background(), "docker-sandbox", "sb1", "", "scion", nil, nil)
+	assert.Equal(t, probeAbsent, got)
+	calls, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.NotContains(t, string(calls), "exec")
 }

@@ -94,6 +94,9 @@ func splitSbxMounts(spec *sbxSpec) ([]sbxFileBind, error) {
 		case fi.IsDir():
 			dirs = append(dirs, m)
 		case fi.Mode().IsRegular():
+			if fi.Size() > sbxFileBindMax {
+				return nil, sbxUnsupported("a single-file bind larger than %d bytes (%s)", sbxFileBindMax, m.Source)
+			}
 			if !m.ReadOnly {
 				return nil, sbxUnsupported("a writable single-file bind (%s at %s)", m.Source, m.Target)
 			}
@@ -103,9 +106,6 @@ func splitSbxMounts(spec *sbxSpec) ([]sbxFileBind, error) {
 			}
 			if data == nil {
 				return nil, fmt.Errorf("docker-sandbox: bind source %s disappeared", m.Source)
-			}
-			if len(data) > sbxFileBindMax {
-				return nil, sbxUnsupported("a single-file bind larger than %d bytes (%s)", sbxFileBindMax, m.Source)
 			}
 			total += len(data)
 			files = append(files, sbxFileBind{Source: m.Source, Target: m.Target, Data: data})
@@ -153,6 +153,11 @@ func sbxFilesTar(files []sbxFileBind) ([]byte, error) {
 // agent user's uid and gid in the image.
 const sbxIDsMarker = "scion-sbx-ids"
 
+// mountsEscape returns path as /proc/self/mounts writes it.
+func mountsEscape(path string) string {
+	return strings.NewReplacer(`\`, `\134`, " ", `\040`, "\t", `\011`, "\n", `\012`).Replace(path)
+}
+
 // sbxPrepareScript returns the shell script prepareSandbox runs as root in
 // the sandbox: the confinement, then the single-file binds (from a tar on
 // stdin when there are any), then the masks, each checked in the mount
@@ -164,20 +169,19 @@ func sbxPrepareScript(user string, masks []string, files []sbxFileBind) string {
 fail() { echo "docker-sandbox: $*" >&2; exit 1; }
 # mounted TARGET OPTIONS_REGEX: a tmpfs (or a bind of a file on one) is
 # mounted at TARGET with matching options.
-mounted() { awk -v t="$1" -v o="$2" '$2==t && $3=="tmpfs" && $4 ~ o {f=1} END {exit !f}' /proc/self/mounts; }
+mounted() { t="$1" o="$2" awk '$2==ENVIRON["t"] && $3=="tmpfs" && $4 ~ ENVIRON["o"] {f=1} END {exit !f}' /proc/self/mounts; }
 command -v setpriv >/dev/null 2>&1 || fail "the image has no setpriv (util-linux), which the runtime confines the agent with"
 for s in /var/run/docker.sock /run/docker.sock; do
   if [ -e "$s" ]; then fail "the sandbox runs a Docker Engine ($s), whose socket would give the agent root"; fi
 done
 find / -xdev -type f -perm /6000 -exec chmod ug-s {} +
 [ -z "$(find / -xdev -type f -perm /6000 -print -quit)" ] || fail "setuid or setgid files remain in the sandbox"
-if command -v getcap >/dev/null 2>&1; then
-  find / -xdev -type f -perm /111 -exec getcap {} + | while IFS= read -r l; do
-    f=${l%% = *}; [ "$f" != "$l" ] || f=${l% *}
-    setcap -r "$f" || true
-  done
-  [ -z "$(find / -xdev -type f -perm /111 -exec getcap {} +)" ] || fail "file capabilities remain in the sandbox"
-fi
+command -v getcap >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1 || fail "the image has no getcap and setcap (libcap), which the runtime removes file capabilities with"
+find / -xdev -type f -perm /111 -exec getcap {} + | while IFS= read -r l; do
+  f=${l%% = *}; [ "$f" != "$l" ] || f=${l% *}
+  setcap -r "$f" || true
+done
+[ -z "$(find / -xdev -type f -perm /111 -exec getcap {} +)" ] || fail "file capabilities remain in the sandbox"
 `)
 	if len(files) > 0 {
 		dir := shellQuote(sbxFilesDir)
@@ -187,13 +191,13 @@ fi
 			src := shellQuote(sbxFilesDir + "/" + strconv.Itoa(i))
 			tgt := shellQuote(f.Target)
 			fmt.Fprintf(&s, "mount --bind %s %s\nmount -o remount,bind,ro %s\nmounted %s '^ro(,|$)' || fail %s\n",
-				src, tgt, tgt, tgt, shellQuote("the read-only bind at "+f.Target+" is not in place"))
+				src, tgt, tgt, shellQuote(mountsEscape(f.Target)), shellQuote("the read-only bind at "+f.Target+" is not in place"))
 		}
 	}
 	for _, m := range masks {
 		q := shellQuote(m)
 		fmt.Fprintf(&s, "mount -t tmpfs -o mode=0755 tmpfs %s\nmounted %s '' || fail %s\n",
-			q, q, shellQuote("the mask at "+m+" is not in place"))
+			q, shellQuote(mountsEscape(m)), shellQuote("the mask at "+m+" is not in place"))
 	}
 	u := shellQuote(user)
 	fmt.Fprintf(&s, "uid=$(id -u %s) || fail %s\ngid=$(id -g %s) || fail %s\necho %s \"$uid\" \"$gid\"\n",
@@ -235,7 +239,10 @@ func (r *DockerSandboxRuntime) prepareSandbox(ctx context.Context, name, user st
 			return 0, 0, fmt.Errorf("docker-sandbox: pack single-file binds: %w", err)
 		}
 	}
-	out, err := r.runSbxStdin(ctx, bytes.NewReader(stdin), "exec", "-i", "-u", "root", name, "sh", "-c", sbxPrepareScript(user, masks, files))
+	out, err := r.runSbxStdin(ctx, bytes.NewReader(stdin), "exec", "-i", "-u", "root", name,
+		// An empty environment: tar, find and the rest must not take
+		// options from the agent env.
+		"/usr/bin/env", "-i", "PATH="+sbxRootPath, "/bin/sh", "-c", sbxPrepareScript(user, masks, files))
 	if err != nil {
 		if ctx.Err() != nil {
 			return 0, 0, ctx.Err()

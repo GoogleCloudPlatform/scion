@@ -379,12 +379,13 @@ func sharedDirLeafGroups(observed []observedLeafGID, allowGID int) []int64 {
 }
 
 // isLocalContainerRuntime reports whether name identifies a runtime that
-// bind-mounts host paths directly (Docker, Podman, Apple's `container`), as
+// bind-mounts host paths directly (Docker, Podman, Apple's `container`,
+// docker-sandbox), as
 // opposed to Kubernetes, which mounts a PVC and never needs a local host
 // base to exist on the broker process that builds the pod spec.
 func isLocalContainerRuntime(name string) bool {
 	switch name {
-	case "docker", "podman", "container":
+	case "docker", "podman", "container", "docker-sandbox":
 		return true
 	default:
 		return false

@@ -25,8 +25,11 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -87,13 +90,77 @@ const (
 const sbxListGroupTimeout = 15 * time.Second
 
 // sbxHostEnvKeys are the environment variables the sbx CLI itself needs from
-// the broker (to find its daemon and configuration). An agent env entry with
-// one of these names is passed as KEY=VALUE on the sbx command line rather
-// than through the sbx process environment, so it never replaces the
-// broker's own value. None of these names carry a secret.
+// the broker (to find its daemon and configuration).
 var sbxHostEnvKeys = map[string]bool{
 	"HOME": true, "PATH": true, "USER": true, "LOGNAME": true, "SHELL": true,
 	"TMPDIR": true, "LANG": true, "TZ": true,
+}
+
+// sbxEnvNamePattern is an env name sbx takes literally.
+var sbxEnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// sbxHostOwnEnvName reports whether name changes how a process on the broker
+// host runs (the sbx CLI, its daemon or what they load). An agent env entry
+// with such a name never enters the sbx process environment.
+func sbxHostOwnEnvName(name string) bool {
+	if sbxHostEnvKeys[name] {
+		return true
+	}
+	switch name {
+	case "SSLKEYLOGFILE", "OPENSSL_CONF", "GCONV_PATH", "DBUS_SESSION_BUS_ADDRESS",
+		"SSH_AUTH_SOCK", "BASH_ENV", "ENV", "IFS":
+		return true
+	}
+	if strings.HasSuffix(strings.ToUpper(name), "_PROXY") {
+		return true
+	}
+	for _, prefix := range []string{"XDG_", "SBX_", "DOCKER_", "LD_", "DYLD_", "LC_", "SSL_CERT_", "GO"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// sbxLoaderEnvName reports whether name makes the dynamic loader or libc run
+// or load something else. sbx gives the sandbox's environment to every exec,
+// the root ones that run before the agent is confined included, so an agent
+// env entry with such a name refuses the start.
+func sbxLoaderEnvName(name string) bool {
+	switch name {
+	case "GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH":
+		return true
+	}
+	return strings.HasPrefix(name, "LD_")
+}
+
+// sbxSecretEnvNames returns the env names whose values are credentials on
+// this launch, which stay off the sbx command line.
+func sbxSecretEnvNames(cfg RunConfig, names []string) map[string]bool {
+	secret := podmanSecretEnvNames(cfg)
+	for _, n := range names {
+		for _, suffix := range []string{"_TOKEN", "_KEY", "_SECRET", "_PASSWORD", "_CREDENTIALS"} {
+			if strings.HasSuffix(strings.ToUpper(n), suffix) {
+				secret[n] = true
+			}
+		}
+	}
+	return secret
+}
+
+// sbxRootPath is the PATH of everything the runtime runs as root in a
+// sandbox, whatever PATH the agent env sets.
+const sbxRootPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// sbxNameLocks holds one lock per sandbox name, so two starts of one name
+// cannot both find it free.
+var sbxNameLocks sync.Map
+
+func lockSbxName(name string) (unlock func()) {
+	m, _ := sbxNameLocks.LoadOrStore(name, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // DockerSandboxRuntime runs agents in Docker Sandboxes through the sbx CLI.
@@ -137,6 +204,30 @@ func ExecCLI(runtimeName string) string {
 		return defaultSbxCommand
 	}
 	return runtimeName
+}
+
+// ErrSandboxNotRunning is returned by AgentExecArgs for a sandbox an exec
+// would start.
+var ErrSandboxNotRunning = errors.New("sandbox is not running")
+
+// AgentExecArgs returns the arguments, for ExecCLI(runtimeName), that run cmd
+// in the agent container id with the exec flags. For docker-sandbox it first
+// checks that the sandbox is running, since sbx exec starts a stopped one
+// (without sciontool or the confinement prepareSandbox sets up), and runs cmd
+// under no_new_privs; without -it, sbx is also told not to prompt.
+func AgentExecArgs(ctx context.Context, runtimeName string, flags []string, id string, cmd ...string) ([]string, error) {
+	var args []string
+	if runtimeName == dockerSandboxRuntimeName {
+		if err := NewDockerSandboxRuntime().requireRunning(ctx, id); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(flags, "-it") {
+			args = append(args, "--no-input")
+		}
+		cmd = append(slices.Clone(sbxNoNewPrivs), cmd...)
+	}
+	args = append(append(append(args, "exec"), flags...), id)
+	return append(args, cmd...), nil
 }
 
 func (r *DockerSandboxRuntime) ExecUser() string { return "scion" }
@@ -184,6 +275,9 @@ func (r *DockerSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, 
 		return "", err
 	}
 	cfg.RuntimeName = dockerSandboxRuntimeName
+	if cfg.UnixUsername == "" {
+		cfg.UnixUsername = "scion"
+	}
 	args, err := buildCommonRunArgs(cfg)
 	if err != nil {
 		return "", err
@@ -234,6 +328,18 @@ func (r *DockerSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, 
 	if err := hooks.checkpoint(ctx, CheckpointStepLaunching); err != nil {
 		return "", err
 	}
+	// A sandbox that already has the name is another run's or the user's:
+	// neither its record nor the sandbox is touched.
+	defer lockSbxName(spec.Name)()
+	existing, err := r.listSandboxes(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range existing {
+		if e.Name == spec.Name {
+			return "", fmt.Errorf("sandbox %s already exists: %w", spec.Name, ErrRunConflict)
+		}
+	}
 	// The record goes first, so a sandbox the broker created is never
 	// unrecorded; a failed start removes both.
 	if err := records.put(spec.Name, rec); err != nil {
@@ -241,6 +347,13 @@ func (r *DockerSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, 
 	}
 	hooks.progress(api.LaunchStepContainerCreate)
 	if out, err := r.runSbx(ctx, procEnv, createArgs...); err != nil {
+		if ctx.Err() == nil && sbxExistsOutput(out) {
+			// Created by someone else since the check above.
+			if rerr := records.remove(spec.Name, runID); rerr != nil {
+				runtimeLog().Warn("docker-sandbox: removing the record of a refused start failed", "sandbox", spec.Name, "error", rerr)
+			}
+			return "", fmt.Errorf("sandbox %s already exists: %w", spec.Name, ErrRunConflict)
+		}
 		r.cleanupFailedStart(spec.Name, runID)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -274,7 +387,7 @@ func prepareSbxHome(homeSrc string) error {
 		return fmt.Errorf("docker-sandbox: prepare agent home: %w", err)
 	}
 	for _, rel := range []string{sbxInitLogRel, sbxInitExitRel} {
-		if err := home.Remove(rel); err != nil {
+		if err := home.RemoveAll(rel); err != nil {
 			return fmt.Errorf("docker-sandbox: prepare agent home: %w", err)
 		}
 	}
@@ -290,7 +403,9 @@ func prepareSbxHome(homeSrc string) error {
 // startSandbox opens the Hub port, detaches and starts the sandbox,
 // prepares it and starts sciontool init in it.
 func (r *DockerSandboxRuntime) startSandbox(ctx context.Context, cfg RunConfig, spec *sbxSpec, fileBinds []sbxFileBind, containerHome string) error {
-	if hostPort := sbxHubHostPort(spec.Env); hostPort != "" {
+	// Only the operator-derived endpoint opens a port: the agent env's Hub
+	// endpoint is the creator's to set.
+	if hostPort := sbxHubHostPort(cfg.TrustedHubEndpoint); hostPort != "" {
 		if out, err := r.runSbx(ctx, nil, "policy", "allow", "network", "--sandbox", spec.Name, hostPort); err != nil {
 			return classifySbxError("sbx policy allow network", out, err)
 		}
@@ -310,7 +425,7 @@ func (r *DockerSandboxRuntime) startSandbox(ctx context.Context, cfg RunConfig, 
 	if spec.Workdir != "" {
 		args = append(args, "-w", spec.Workdir)
 	}
-	args = append(args, spec.Name, "sh", "-c", initCmd)
+	args = append(args, spec.Name, "/bin/sh", "-c", initCmd)
 	if out, err := r.runSbx(ctx, nil, args...); err != nil {
 		return classifySbxError("sbx exec (start sciontool init)", out, err)
 	}
@@ -329,17 +444,19 @@ func sbxInitCommand(command, logPath, exitPath string, uid, gid int) string {
 	inner := "exec 3>" + shellQuote(exitPath) + "; " +
 		"SCION_HOST_UID=" + strconv.Itoa(uid) + " SCION_HOST_GID=" + strconv.Itoa(gid) + " " +
 		"setpriv --no-new-privs --bounding-set " + sbxAgentBoundingSet + " -- " +
-		"sciontool init -- sh -c " + shellQuote(command) +
+		"/usr/bin/env PATH=\"$agent_path\" sciontool init -- sh -c " + shellQuote(command) +
 		" >>" + shellQuote(logPath) + " 2>&1 </dev/null 3>&-; echo $? >&3; kill -TERM 1"
-	return "nohup sh -c " + shellQuote(inner) + " >/dev/null 2>&1 </dev/null &"
+	// The agent env's PATH is kept aside until root's part is done.
+	return "agent_path=$PATH; export agent_path; PATH=" + sbxRootPath +
+		"; nohup /bin/sh -c " + shellQuote(inner) + " >/dev/null 2>&1 </dev/null &"
 }
 
 // sbxCreateArgs builds the `sbx create` arguments for spec, with primary as
-// the sandbox's primary path, and the environment of the sbx process. Every
-// agent env entry is passed as a bare -e KEY whose value sbx copies from its
-// own environment, so no value (a secret included) is ever on a command
-// line; only names in sbxHostEnvKeys, which sbx needs itself, are passed as
-// KEY=VALUE.
+// the sandbox's primary path, and the environment of the sbx process. A
+// secret is passed as a bare -e KEY whose value sbx copies from its own
+// environment, so it is never on a command line; every other entry, and any
+// name the host reads itself, is passed as KEY=VALUE, so agent env never
+// changes how sbx runs on the host.
 func sbxCreateArgs(cfg RunConfig, spec *sbxSpec, primary string) ([]string, []string, error) {
 	args := []string{"create", "--name", spec.Name, "-t", spec.Image, "--pull", "missing", "--no-progress"}
 	cpus, mem, err := sbxResourceArgs(cfg.Resources)
@@ -374,12 +491,19 @@ func sbxCreateArgs(cfg RunConfig, spec *sbxSpec, primary string) ([]string, []st
 		}
 	}
 	procEnv := sbxBaseEnv()
+	secret := sbxSecretEnvNames(cfg, order)
 	for _, k := range order {
 		v, ok := values[k]
 		if !ok {
 			continue
 		}
-		if sbxHostEnvKeys[k] {
+		if !sbxEnvNamePattern.MatchString(k) {
+			return nil, nil, sbxUnsupported("an env name that is not a valid identifier (%q)", k)
+		}
+		if sbxLoaderEnvName(k) {
+			return nil, nil, sbxUnsupported("the env variable %s, which would load code into the sandbox's root processes", k)
+		}
+		if !secret[k] || sbxHostOwnEnvName(k) {
 			args = append(args, "-e", k+"="+v)
 			continue
 		}
@@ -493,33 +617,26 @@ func sbxWorkspaceSource(mounts []sbxMount, workdir string) string {
 	return sbxMountSource(mounts, "/workspace")
 }
 
-// sbxHubHostPort returns the host loopback port the agent reaches the Hub
-// at, as an sbx network rule resource (localhost:PORT), or "" when the
-// agent's Hub endpoint is not on the host. Inside a sandbox the host is
-// host.docker.internal, which sbx routes to the host's loopback interface
-// through its proxy; the proxy refuses it until a rule allows the port.
-func sbxHubHostPort(env []string) string {
-	for _, e := range env {
-		k, v, ok := strings.Cut(e, "=")
-		if !ok || (k != "SCION_HUB_ENDPOINT" && k != "SCION_HUB_URL") {
-			continue
-		}
-		u, err := url.Parse(v)
-		if err != nil || !strings.EqualFold(u.Hostname(), "host.docker.internal") {
-			continue
-		}
-		port := u.Port()
-		if port == "" {
-			switch strings.ToLower(u.Scheme) {
-			case "https", "wss":
-				port = "443"
-			default:
-				port = "80"
-			}
-		}
-		return "localhost:" + port
+// sbxHubHostPort returns the host loopback port of the Hub endpoint, as an
+// sbx network rule resource (localhost:PORT), or "" when endpoint is empty or
+// not on the host. Inside a sandbox the host is host.docker.internal, which
+// sbx routes to the host's loopback interface through its proxy; the proxy
+// refuses it until a rule allows the port.
+func sbxHubHostPort(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || !strings.EqualFold(u.Hostname(), "host.docker.internal") {
+		return ""
 	}
-	return ""
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https", "wss":
+			port = "443"
+		default:
+			port = "80"
+		}
+	}
+	return "localhost:" + port
 }
 
 // cleanupFailedStart removes what a failed start may have left: the sandbox
@@ -583,6 +700,11 @@ func classifySbxError(what, out string, err error) error {
 func sbxNotFoundOutput(out string) bool {
 	lower := strings.ToLower(out)
 	return strings.Contains(lower, "not found") || strings.Contains(lower, "no such sandbox") || strings.Contains(lower, "does not exist")
+}
+
+// sbxExistsOutput reports whether sbx output says the name is taken.
+func sbxExistsOutput(out string) bool {
+	return strings.Contains(strings.ToLower(out), "already exists")
 }
 
 // sbxListEntry is one sandbox in `sbx ls --json`.
@@ -754,8 +876,12 @@ func (r *DockerSandboxRuntime) lookup(ctx context.Context, id string) (*sbxListE
 // it, so sciontool init shuts the agent down. sbx stop takes no timeout;
 // ref.StopTimeout is ignored.
 func (r *DockerSandboxRuntime) Stop(ctx context.Context, ref RunRef) error {
-	if err := r.checkRun(ref); err != nil {
+	rec, err := r.ownRecord(ref)
+	if err != nil {
 		return err
+	}
+	if rec == nil {
+		return fmt.Errorf("sandbox %s: %w", ref.ID, ErrContainerNotFound)
 	}
 	out, err := r.runSbx(ctx, nil, "stop", ref.ID)
 	if err != nil {
@@ -764,41 +890,43 @@ func (r *DockerSandboxRuntime) Stop(ctx context.Context, ref RunRef) error {
 	return nil
 }
 
-// Delete removes the sandbox ref.ID and its record.
+// Delete removes the sandbox ref.ID and its record. A sandbox with no record
+// is not Scion's, or is already gone: nothing is done.
 func (r *DockerSandboxRuntime) Delete(ctx context.Context, ref RunRef) error {
-	if err := r.checkRun(ref); err != nil {
+	rec, err := r.ownRecord(ref)
+	if err != nil || rec == nil {
 		return err
 	}
 	out, err := r.runSbx(ctx, nil, "rm", "-f", ref.ID)
 	if err != nil && !sbxNotFoundOutput(out) {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
 	}
-	if records, serr := r.store(); serr == nil {
-		if rerr := records.remove(ref.ID, ref.RunID); rerr != nil {
-			return rerr
-		}
-	}
-	return nil
-}
-
-// checkRun returns ErrRunMismatch when ref names a run and the sandbox's
-// record belongs to another one.
-func (r *DockerSandboxRuntime) checkRun(ref RunRef) error {
-	if ref.RunID == "" {
-		return nil
-	}
 	records, err := r.store()
 	if err != nil {
 		return err
 	}
+	return records.remove(ref.ID, ref.RunID)
+}
+
+// ownRecord returns the record of the sandbox ref.ID, or nil when Scion has
+// none (or ref.ID is no sandbox name). It returns ErrRunMismatch when ref
+// names a run and the record belongs to another one.
+func (r *DockerSandboxRuntime) ownRecord(ref RunRef) (*sbxRecord, error) {
+	if !validSbxName(ref.ID) {
+		return nil, nil
+	}
+	records, err := r.store()
+	if err != nil {
+		return nil, err
+	}
 	rec, err := records.get(ref.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if rec != nil && rec.RunID != "" && rec.RunID != ref.RunID {
-		return fmt.Errorf("sandbox %s: %w", ref.ID, ErrRunMismatch)
+	if rec != nil && ref.RunID != "" && rec.RunID != "" && rec.RunID != ref.RunID {
+		return nil, fmt.Errorf("sandbox %s: %w", ref.ID, ErrRunMismatch)
 	}
-	return nil
+	return rec, nil
 }
 
 // GetLogs returns sciontool init's output, read from the agent home.
@@ -839,7 +967,7 @@ func (r *DockerSandboxRuntime) requireRunning(ctx context.Context, id string) er
 		return err
 	}
 	if phaseFromContainerStatus(e.Status) != string(state.PhaseRunning) {
-		return fmt.Errorf("sandbox %s is not running (status: %s)", id, e.Status)
+		return fmt.Errorf("sandbox %s (status: %s): %w", id, e.Status, ErrSandboxNotRunning)
 	}
 	return nil
 }
@@ -868,6 +996,9 @@ func (r *DockerSandboxRuntime) ImageID(ctx context.Context, image string) (strin
 
 // RemoveImage removes image from sbx's image store.
 func (r *DockerSandboxRuntime) RemoveImage(ctx context.Context, image string) error {
+	if image == "" || strings.HasPrefix(image, "-") {
+		return fmt.Errorf("docker-sandbox: invalid image name %q", image)
+	}
 	out, err := r.runSbx(ctx, nil, "template", "rm", image)
 	if err != nil {
 		return fmt.Errorf("sbx template rm: %w: %s", err, strings.TrimSpace(out))

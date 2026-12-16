@@ -515,7 +515,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 // or hardware and cannot function in a hosted cloud environment.
 func isLocalOnlyRuntime(runtimeType string) bool {
 	switch runtimeType {
-	case "docker", "podman", "container":
+	case "docker", "podman", "container", dockerSandboxRuntimeName:
 		return true
 	}
 	return false
