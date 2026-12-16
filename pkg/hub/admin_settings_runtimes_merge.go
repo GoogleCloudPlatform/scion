@@ -36,13 +36,13 @@ import (
 //   - a stored key the body does not send is kept.
 //
 // A stored key V1RuntimeConfig does not model (for example
-// runtimes.NAME.resources, which nothing reads) is kept exactly as stored,
-// and named in a save warning. Before this, every save re-encoded each
-// entry through V1RuntimeConfig and so dropped such keys silently. Such a
-// stored key can only come from outside this API (a hand-edited
-// settings.yaml, or a row written by another build): the PUT refuses a
-// body that sends one, null included (rejectUnpersistedKeys,
-// rejectUnknownFileConfigKeys), so the merge ignores a sent one.
+// runtimes.NAME.resources, which nothing reads) is refused by the runtimes
+// section schema (additionalProperties: false) unless the admin explicitly
+// removes it by sending null for that stored key. A non-null unknown key, or
+// null for an unknown key not already stored, is rejected by PUT validation
+// (rejectUnpersistedKeys, rejectUnknownFileConfigKeys), so the merge only
+// deletes an unmodeled key when sent as null and otherwise ignores sent
+// unmodeled values.
 //
 // A stored key that matches a runtime setting only when case is ignored
 // (for example Namespace for namespace, from a hand-edited settings.yaml)
@@ -100,6 +100,9 @@ func mergeRuntimeEntries(stored map[string]map[string]any, sent map[string]confi
 		for key := range sentKeys {
 			f, modeled := structFieldByJSONName(rtType, key)
 			if !modeled {
+				if isJSONNull(sentKeys[key]) {
+					delete(merged, key)
+				}
 				continue
 			}
 			canonical := jsonFieldName(f)
@@ -107,6 +110,9 @@ func mergeRuntimeEntries(stored map[string]map[string]any, sent map[string]confi
 				merged[canonical] = v
 			} else {
 				delete(merged, canonical)
+				if key != canonical && isJSONNull(sentKeys[key]) {
+					delete(merged, key)
+				}
 			}
 		}
 		for key := range merged {

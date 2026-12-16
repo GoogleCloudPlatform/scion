@@ -184,6 +184,9 @@ func editRuntimeBrokerInstances(dir string, decide func([]V1RuntimeBrokerInstanc
 	if bytes.Equal(out, orig) {
 		return nil
 	}
+	if err := guardSettingsFileWriteAgainst(orig, out); err != nil {
+		return fmt.Errorf("refusing to write %s: %w", path, err)
+	}
 	// The one settings-file write (listed in settingsBypassAllowed): the
 	// platform atomic writer renames a temporary file from the same
 	// directory over path, which replaces whatever is at path itself and

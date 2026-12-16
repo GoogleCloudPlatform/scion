@@ -15,14 +15,22 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
 	"reflect"
 	"sort"
 	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	yamlv3 "gopkg.in/yaml.v3"
 )
 
 // The DB-backed server-config PUT must never answer 200 "saved" for a key it
@@ -164,6 +172,15 @@ func (s *Server) rejectUnpersistedKeys(ctx context.Context, w http.ResponseWrite
 	}
 
 	candidates := unknownSettingsKeys(top, reflect.TypeOf(ServerConfigUpdateDBRequest{}), reflect.TypeOf(ServerConfigDBResponse{}))
+	var err error
+	candidates, err = filterStoredRuntimeStrayNulls(candidates, func() (map[string]map[string]bool, error) {
+		return storedRuntimeKeysDB(ctx, ops)
+	})
+	if err != nil {
+		slog.Error("PUT server-config: failed to read stored runtimes for stray-key removal check", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
+		return nil, true
+	}
 	for _, p := range dbUnwrittenLayer1Paths {
 		if v, ok := rawAtPath(top, p); ok {
 			candidates = append(candidates, rawPath{path: p, value: v})
@@ -207,6 +224,13 @@ func (s *Server) rejectUnknownFileConfigKeys(ctx context.Context, w http.Respons
 		return false
 	}
 	candidates := unknownSettingsKeys(top, reflect.TypeOf(ServerConfigUpdateRequest{}), reflect.TypeOf(ServerConfigResponse{}))
+	var err error
+	candidates, err = filterStoredRuntimeStrayNulls(candidates, storedRuntimeKeysFile)
+	if err != nil {
+		slog.Error("PUT server-config: failed to read stored runtimes for stray-key removal check", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
+		return true
+	}
 	rejected, err := rejectedSettingsKeys(candidates, func() (map[string]any, error) {
 		return s.serverConfigFileView(ctx)
 	})
@@ -236,6 +260,101 @@ func unknownSettingsKeys(top map[string]json.RawMessage, reqType, viewType refle
 		paths[i].noEcho = !jsonPathKnown(viewType, paths[i].path)
 	}
 	return paths
+}
+
+// filterStoredRuntimeStrayNulls drops candidates of the form
+// runtimes.<name>.<key> with JSON value null when <name>.<key> is already
+// present in the stored runtime entry, giving admins an explicit API path to
+// remove pre-existing stray runtime-entry keys while continuing to reject
+// non-null unknown keys and null for keys not already stored.
+func filterStoredRuntimeStrayNulls(candidates []rawPath, loadStored func() (map[string]map[string]bool, error)) ([]rawPath, error) {
+	hasCandidate := false
+	for _, c := range candidates {
+		if len(c.path) == 3 && strings.EqualFold(c.path[0], "runtimes") && isJSONNull(c.value) {
+			hasCandidate = true
+			break
+		}
+	}
+	if !hasCandidate {
+		return candidates, nil
+	}
+	stored, err := loadStored()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]rawPath, 0, len(candidates))
+	for _, c := range candidates {
+		if len(c.path) == 3 && strings.EqualFold(c.path[0], "runtimes") && isJSONNull(c.value) {
+			if stored[c.path[1]][c.path[2]] {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func storedRuntimeKeysDB(ctx context.Context, ops *OperationalSettings) (map[string]map[string]bool, error) {
+	row, err := ops.store.GetHubSetting(ctx, "runtimes")
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(bytes.TrimSpace(row.Value)) == 0 {
+		return nil, nil
+	}
+	var entries map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(row.Value, &entries); err != nil {
+		return nil, nil
+	}
+	out := make(map[string]map[string]bool, len(entries))
+	for name, fields := range entries {
+		keys := make(map[string]bool, len(fields))
+		for k := range fields {
+			keys[k] = true
+		}
+		out[name] = keys
+	}
+	return out, nil
+}
+
+func storedRuntimeKeysFile() (map[string]map[string]bool, error) {
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := scionfs.Open(globalDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadFile("settings.yaml")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var doc struct {
+		Runtimes map[string]map[string]any `yaml:"runtimes"`
+	}
+	if err := yamlv3.Unmarshal(data, &doc); err != nil {
+		return nil, nil
+	}
+	out := make(map[string]map[string]bool, len(doc.Runtimes))
+	for name, fields := range doc.Runtimes {
+		keys := make(map[string]bool, len(fields))
+		for k := range fields {
+			keys[k] = true
+		}
+		out[name] = keys
+	}
+	return out, nil
 }
 
 // rejectedSettingsKeys returns the sorted dotted keys of the candidates that

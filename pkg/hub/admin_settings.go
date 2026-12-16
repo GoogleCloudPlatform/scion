@@ -1019,6 +1019,17 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 			saveWarnings = append(saveWarnings, config.PlacementSettingsWarnings(merged.Runtimes, merged.Profiles)...)
 		}
 	}
+	if req.Runtimes != nil {
+		runtimesDoc, mErr := json.Marshal(raw["runtimes"])
+		if mErr != nil {
+			writeSettingsFieldError(w, "runtimes", fmt.Sprintf("invalid runtimes settings: %v", mErr))
+			return
+		}
+		if errs := opsettings.Validate("runtimes", runtimesDoc); len(errs) > 0 {
+			writeSettingsValidation(w, "", sectionValidationEntries("runtimes", errs), nil)
+			return
+		}
+	}
 	if req.HarnessConfigs != nil {
 		saveWarnings = append(saveWarnings, harnessArgsIgnoredSaveWarnings(req.HarnessConfigs)...)
 	}

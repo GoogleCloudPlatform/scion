@@ -40,6 +40,13 @@ const storedK8sRuntimes = `{"gke":{"type":"kubernetes","namespace":"agents","gke
 "resources":{"limits":{"memory":"16Gi"}}},
 "local":{"type":"docker"}}`
 
+// A valid stored Kubernetes runtime entry with no unmodeled keys.
+const storedValidK8sRuntimes = `{"gke":{"type":"kubernetes","namespace":"agents","gke":true,
+"node_selector":{"scion.dev/pool":"agents"},
+"tolerations":[{"key":"scion.dev/pool","operator":"Equal","value":"agents","effect":"NoSchedule"}],
+"kubernetes_service_account_mappings":{"sa@example.iam.gserviceaccount.com":"agent-ksa"}},
+"local":{"type":"docker"}}`
+
 func decodeRuntimesForTest(t *testing.T, doc []byte) map[string]map[string]any {
 	t.Helper()
 	var m map[string]map[string]any
@@ -117,6 +124,19 @@ func TestMergeRuntimesRow(t *testing.T) {
 			t.Errorf("an unmodeled key the row does not hold must not be stored: %v", got["gke"])
 		}
 	})
+	t.Run("null removes an unmodeled stored key", func(t *testing.T) {
+		got, warnings := mergeRowForTest(t, storedK8sRuntimes,
+			`{"runtimes":{"gke":{"resources":null},"local":{"type":"docker"}}}`)
+		if _, ok := got["gke"]["resources"]; ok {
+			t.Errorf("resources should be removed by null: %v", got["gke"])
+		}
+		if len(warnings) != 0 {
+			t.Errorf("want no warnings after removing stray key, got %v", warnings)
+		}
+		if got["gke"]["namespace"] != "agents" {
+			t.Errorf("unsent valid key namespace should be kept: %v", got["gke"])
+		}
+	})
 	t.Run("key spelling folds as the typed decode does", func(t *testing.T) {
 		got, _ := mergeRowForTest(t, storedK8sRuntimes, `{"Runtimes":{"gke":{"Namespace":"x"},"local":{}}}`)
 		if got["gke"]["namespace"] != "x" {
@@ -164,11 +184,11 @@ func TestMergeRuntimesRow(t *testing.T) {
 }
 
 // DB mode: a save that leaves out the Kubernetes keys of a stored runtime
-// entry keeps them, and the response warns about the unmodeled key.
+// entry keeps them.
 func TestPutServerConfigDB_RuntimesMergeKeepsUnsentKeys(t *testing.T) {
 	srv, fake, ops := newTestDBServer(t)
 	ctx := context.Background()
-	if _, err := fake.UpsertHubSetting(ctx, "runtimes", json.RawMessage(storedK8sRuntimes), "test", -1, "managed"); err != nil {
+	if _, err := fake.UpsertHubSetting(ctx, "runtimes", json.RawMessage(storedValidK8sRuntimes), "test", -1, "managed"); err != nil {
 		t.Fatal(err)
 	}
 	rr := httptest.NewRecorder()
@@ -176,9 +196,6 @@ func TestPutServerConfigDB_RuntimesMergeKeepsUnsentKeys(t *testing.T) {
 		`{"runtimes":{"gke":{"type":"kubernetes","namespace":"agents","gke":true,"list_all_namespaces":true},"local":{"type":"docker"}}}`), ops)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
-	}
-	if !strings.Contains(rr.Body.String(), "runtimes.gke.resources") {
-		t.Errorf("response should warn about runtimes.gke.resources: %s", rr.Body.String())
 	}
 	row, err := fake.GetHubSetting(ctx, "runtimes")
 	if err != nil {
@@ -188,14 +205,14 @@ func TestPutServerConfigDB_RuntimesMergeKeepsUnsentKeys(t *testing.T) {
 	if gke["list_all_namespaces"] != true {
 		t.Errorf("list_all_namespaces should be saved: %v", gke)
 	}
-	for _, k := range []string{"node_selector", "tolerations", "kubernetes_service_account_mappings", "resources"} {
+	for _, k := range []string{"node_selector", "tolerations", "kubernetes_service_account_mappings"} {
 		if _, ok := gke[k]; !ok {
 			t.Errorf("stored key %s was dropped by the save: %s", k, row.Value)
 		}
 	}
 }
 
-// File mode: the same save keeps the keys in settings.yaml.
+// File mode: the same save keeps valid unsent keys in settings.yaml.
 func TestHandlePutServerConfig_RuntimesMergeKeepsUnsentKeys(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
@@ -204,7 +221,7 @@ func TestHandlePutServerConfig_RuntimesMergeKeepsUnsentKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stored map[string]any
-	if err := json.Unmarshal([]byte(storedK8sRuntimes), &stored); err != nil {
+	if err := json.Unmarshal([]byte(storedValidK8sRuntimes), &stored); err != nil {
 		t.Fatal(err)
 	}
 	data, err := yamlv3.Marshal(map[string]any{"schema_version": "1", "runtimes": stored})
@@ -222,9 +239,6 @@ func TestHandlePutServerConfig_RuntimesMergeKeepsUnsentKeys(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(rr.Body.String(), "runtimes.gke.resources") {
-		t.Errorf("response should warn about runtimes.gke.resources: %s", rr.Body.String())
-	}
 	out, err := os.ReadFile(settingsPath)
 	if err != nil {
 		t.Fatal(err)
@@ -239,11 +253,133 @@ func TestHandlePutServerConfig_RuntimesMergeKeepsUnsentKeys(t *testing.T) {
 	if gke["namespace"] != "agents-2" {
 		t.Errorf("namespace = %v", gke["namespace"])
 	}
-	for _, k := range []string{"gke", "node_selector", "tolerations", "kubernetes_service_account_mappings", "resources"} {
+	for _, k := range []string{"gke", "node_selector", "tolerations", "kubernetes_service_account_mappings"} {
 		if _, ok := gke[k]; !ok {
 			t.Errorf("stored key %s was dropped by the save: %s", k, out)
 		}
 	}
+}
+
+// Stored stray runtime-entry keys are refused by the runtimes schema unless
+// explicitly removed with null, while non-null values and null for non-stored
+// unknown keys remain refused in both DB and file modes.
+func TestPutServerConfig_StoredStrayRuntimeKeyNullRemoval(t *testing.T) {
+	t.Run("db", func(t *testing.T) {
+		srv, fake, ops := newTestDBServer(t)
+		ctx := context.Background()
+		if _, err := fake.UpsertHubSetting(ctx, "runtimes", json.RawMessage(storedK8sRuntimes), "test", -1, "managed"); err != nil {
+			t.Fatal(err)
+		}
+		// Saving runtimes without clearing stored stray key is refused by schema.
+		rr := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"runtimes":{"gke":{"type":"kubernetes","namespace":"agents-2"},"local":{"type":"docker"}}}`), ops)
+		if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "resources") {
+			t.Fatalf("expected 422 naming resources, got %d: %s", rr.Code, rr.Body.String())
+		}
+		// Non-null value for stored stray key is still refused.
+		rr = httptest.NewRecorder()
+		srv.handlePutServerConfigDB(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"runtimes":{"gke":{"type":"kubernetes","resources":{"limits":{"memory":"1Gi"}}},"local":{"type":"docker"}}}`), ops)
+		if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "runtimes.gke.resources") {
+			t.Fatalf("expected 422 naming runtimes.gke.resources, got %d: %s", rr.Code, rr.Body.String())
+		}
+		// Null for a non-stored unknown key is still refused even alongside a stored stray key null.
+		rr = httptest.NewRecorder()
+		srv.handlePutServerConfigDB(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"runtimes":{"gke":{"type":"kubernetes","resources":null,"bogus":null},"local":{"type":"docker"}}}`), ops)
+		if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "runtimes.gke.bogus") {
+			t.Fatalf("expected 422 naming runtimes.gke.bogus, got %d: %s", rr.Code, rr.Body.String())
+		}
+		// Null for the stored stray key removes it and preserves valid unsent keys.
+		rr = httptest.NewRecorder()
+		srv.handlePutServerConfigDB(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"runtimes":{"gke":{"type":"kubernetes","namespace":"agents-2","resources":null},"local":{"type":"docker"}}}`), ops)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 removing stored stray key, got %d: %s", rr.Code, rr.Body.String())
+		}
+		row, err := fake.GetHubSetting(ctx, "runtimes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gke := decodeRuntimesForTest(t, row.Value)["gke"]
+		if _, ok := gke["resources"]; ok {
+			t.Errorf("resources should have been removed: %s", row.Value)
+		}
+		if gke["namespace"] != "agents-2" {
+			t.Errorf("namespace = %v, want agents-2", gke["namespace"])
+		}
+		for _, k := range []string{"node_selector", "tolerations", "kubernetes_service_account_mappings"} {
+			if _, ok := gke[k]; !ok {
+				t.Errorf("stored valid key %s was dropped: %s", k, row.Value)
+			}
+		}
+	})
+
+	t.Run("file", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		dir := filepath.Join(tmpHome, ".scion")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var stored map[string]any
+		if err := json.Unmarshal([]byte(storedK8sRuntimes), &stored); err != nil {
+			t.Fatal(err)
+		}
+		data, err := yamlv3.Marshal(map[string]any{"schema_version": "1", "runtimes": stored})
+		if err != nil {
+			t.Fatal(err)
+		}
+		settingsPath := filepath.Join(dir, "settings.yaml")
+		if err := os.WriteFile(settingsPath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srv := &Server{}
+		// Saving runtimes without clearing stored stray key is refused by schema.
+		rr := httptest.NewRecorder()
+		srv.handleAdminServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"runtimes":{"gke":{"type":"kubernetes","namespace":"agents-2"},"local":{"type":"docker"}}}`))
+		if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "resources") {
+			t.Fatalf("expected 422 naming resources, got %d: %s", rr.Code, rr.Body.String())
+		}
+		// Null for a non-stored unknown key is refused.
+		rr = httptest.NewRecorder()
+		srv.handleAdminServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"runtimes":{"gke":{"type":"kubernetes","resources":null,"bogus":null},"local":{"type":"docker"}}}`))
+		if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "runtimes.gke.bogus") {
+			t.Fatalf("expected 422 naming runtimes.gke.bogus, got %d: %s", rr.Code, rr.Body.String())
+		}
+		// Null for the stored stray key removes it and preserves valid unsent keys.
+		rr = httptest.NewRecorder()
+		srv.handleAdminServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"runtimes":{"gke":{"type":"kubernetes","namespace":"agents-2","resources":null},"local":{"type":"docker"}}}`))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 removing stored stray key, got %d: %s", rr.Code, rr.Body.String())
+		}
+		out, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Runtimes map[string]map[string]any `yaml:"runtimes"`
+		}
+		if err := yamlv3.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		gke := got.Runtimes["gke"]
+		if _, ok := gke["resources"]; ok {
+			t.Errorf("resources should have been removed: %s", out)
+		}
+		if gke["namespace"] != "agents-2" {
+			t.Errorf("namespace = %v, want agents-2", gke["namespace"])
+		}
+		for _, k := range []string{"gke", "node_selector", "tolerations", "kubernetes_service_account_mappings"} {
+			if _, ok := gke[k]; !ok {
+				t.Errorf("stored valid key %s was dropped: %s", k, out)
+			}
+		}
+	})
 }
 
 // The PUT refuses an unmodeled runtime key in the body, null included, in
@@ -344,7 +480,7 @@ func TestPutServerConfigDB_RuntimesMerge_Conflict409(t *testing.T) {
 	t.Run("concurrent write", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		fake := newFakeHubSettingStore()
-		fake.seedWithOrigin("runtimes", json.RawMessage(storedK8sRuntimes), "managed")
+		fake.seedWithOrigin("runtimes", json.RawMessage(storedValidK8sRuntimes), "managed")
 		race := &runtimesRaceStore{fakeHubSettingStore: fake, other: json.RawMessage(other)}
 		ops := NewOperationalSettings(race, emptyKoanf(), emptyKoanf())
 		srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
@@ -366,7 +502,7 @@ func TestPutServerConfigDB_RuntimesMerge_Conflict409(t *testing.T) {
 	t.Run("stale expected revision", func(t *testing.T) {
 		srv, fake, ops := newTestDBServer(t)
 		ctx := context.Background()
-		first, err := fake.UpsertHubSetting(ctx, "runtimes", json.RawMessage(storedK8sRuntimes), "test", -1, "managed")
+		first, err := fake.UpsertHubSetting(ctx, "runtimes", json.RawMessage(storedValidK8sRuntimes), "test", -1, "managed")
 		if err != nil {
 			t.Fatal(err)
 		}
