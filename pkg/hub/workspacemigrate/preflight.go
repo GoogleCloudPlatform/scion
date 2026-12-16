@@ -20,11 +20,10 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -45,7 +44,7 @@ func ValidateRequest(req *Request) error {
 		return fmt.Errorf("%w: targetMode must be %q", ErrInvalidRequest, store.SharingModeClonePerAgent)
 	}
 	if req.DefaultBranch != "" {
-		if err := validateDefaultBranch(req.DefaultBranch); err != nil {
+		if err := gitref.ValidBranch(req.DefaultBranch); err != nil {
 			return fmt.Errorf("%w: defaultBranch: %v", ErrInvalidRequest, err)
 		}
 	}
@@ -677,31 +676,4 @@ func isSchemelessCanonicalRemote(raw string) bool {
 		}
 	}
 	return true
-}
-
-// validateDefaultBranch checks that a non-empty branch name is a safe git
-// branch name (accepting valid non-ASCII UTF-8) without control/whitespace
-// characters, glob characters, or ref-traversal syntax.
-func validateDefaultBranch(branch string) error {
-	if len(branch) > 255 {
-		return fmt.Errorf("exceeds 255 characters")
-	}
-	if !utf8.ValidString(branch) {
-		return fmt.Errorf("must be valid UTF-8")
-	}
-	for _, r := range branch {
-		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return fmt.Errorf("contains disallowed control or whitespace characters")
-		}
-	}
-	if strings.ContainsAny(branch, "*?[\\~^:") {
-		return fmt.Errorf("contains disallowed git ref characters")
-	}
-	if strings.Contains(branch, "..") || strings.Contains(branch, "@{") || strings.Contains(branch, "//") {
-		return fmt.Errorf("contains disallowed ref sequence")
-	}
-	if branch == "@" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".") || strings.HasSuffix(branch, ".lock") {
-		return fmt.Errorf("invalid git branch name")
-	}
-	return nil
 }

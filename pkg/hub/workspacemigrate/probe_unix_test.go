@@ -126,11 +126,47 @@ func TestParseLsRemoteOutput(t *testing.T) {
 			wantExists: true,
 		},
 		{
-			name: "valid non-ASCII UTF-8 symref HEAD is accepted",
+			name: "non-ASCII UTF-8 symref HEAD is rejected and falls back to main",
+			stdout: "ref: refs/heads/feature/café\tHEAD\n" +
+				"1111111111111111111111111111111111111111\tHEAD\n" +
+				"1111111111111111111111111111111111111111\trefs/heads/main\n",
+			reqBranch:  "",
+			wantBranch: "main",
+			wantExists: true,
+		},
+		{
+			name: "non-ASCII UTF-8 symref HEAD without main falls back to missing main",
 			stdout: "ref: refs/heads/feature/café\tHEAD\n" +
 				"1111111111111111111111111111111111111111\tHEAD\n",
 			reqBranch:  "",
-			wantBranch: "feature/café",
+			wantBranch: "main",
+			wantExists: false,
+		},
+		{
+			name: "reserved HEAD symref is rejected and falls back to main",
+			stdout: "ref: refs/heads/HEAD\tHEAD\n" +
+				"1111111111111111111111111111111111111111\tHEAD\n" +
+				"1111111111111111111111111111111111111111\trefs/heads/main\n",
+			reqBranch:  "",
+			wantBranch: "main",
+			wantExists: true,
+		},
+		{
+			name: "40-char hex symref is rejected and falls back to main",
+			stdout: "ref: refs/heads/0123456789abcdef0123456789abcdef01234567\tHEAD\n" +
+				"1111111111111111111111111111111111111111\tHEAD\n" +
+				"1111111111111111111111111111111111111111\trefs/heads/main\n",
+			reqBranch:  "",
+			wantBranch: "main",
+			wantExists: true,
+		},
+		{
+			name: "dot-prefixed component symref is rejected and falls back to main",
+			stdout: "ref: refs/heads/a/.b\tHEAD\n" +
+				"1111111111111111111111111111111111111111\tHEAD\n" +
+				"1111111111111111111111111111111111111111\trefs/heads/main\n",
+			reqBranch:  "",
+			wantBranch: "main",
 			wantExists: true,
 		},
 	}
