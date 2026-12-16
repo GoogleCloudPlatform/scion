@@ -587,7 +587,7 @@ type moveFaultStore struct {
 	failUpdate func(a *store.Agent) error
 	// failSetPin, when it returns an error for the placement transition,
 	// fails SetAgentPinnedRuntimeTarget.
-	failSetPin func(agentID string, expected, next store.AgentPlacement) error
+	failSetPin func(agentID string, expected, next store.PinnedPlacement) error
 	// failAdvance, when it returns handled, answers that record advance.
 	failAdvance    func(rec *store.AgentReincarnation, expect string) (ok bool, err error, handled bool)
 	addProviderErr error
@@ -602,7 +602,7 @@ func (m *moveFaultStore) UpdateAgent(ctx context.Context, a *store.Agent) error 
 	return m.Store.UpdateAgent(ctx, a)
 }
 
-func (m *moveFaultStore) SetAgentPinnedRuntimeTarget(ctx context.Context, agentID string, expected, next store.AgentPlacement) (*store.Agent, error) {
+func (m *moveFaultStore) SetAgentPinnedRuntimeTarget(ctx context.Context, agentID string, expected, next store.PinnedPlacement) (*store.Agent, error) {
 	if m.failSetPin != nil {
 		if err := m.failSetPin(agentID, expected, next); err != nil {
 			return nil, err
@@ -864,7 +864,7 @@ func TestSweepFailedMove_ReconcilesReservation(t *testing.T) {
 			// Interrupted after the reservation moved to the target.
 			reserveBrokerSlot(t, f.s, f.dst, a.ID)
 			if tc.agentBroker(f) == f.dst.ID {
-				a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.Placement(), store.AgentPlacement{
+				a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.Placement(), store.PinnedPlacement{
 					RuntimeBrokerID:   f.dst.ID,
 					RuntimeTargetID:   f.dst.RuntimeTarget.ID,
 					RuntimeTargetType: f.dst.RuntimeTarget.Type,
@@ -1017,7 +1017,7 @@ func TestReincarnateMove_RollbackAssignmentRestoreFailureKeepsReservation(t *tes
 	f := setupMoveFixture(t, true, nil)
 	prepareMoveWorkerFixture(t, f)
 	f.disp.moveProvisionErr = errors.New("broker returned 409")
-	f.srv.store = &moveFaultStore{Store: f.s, failSetPin: func(_ string, _, next store.AgentPlacement) error {
+	f.srv.store = &moveFaultStore{Store: f.s, failSetPin: func(_ string, _, next store.PinnedPlacement) error {
 		// The rollback's placement restore back to the source.
 		if next.RuntimeBrokerID == f.src.ID {
 			return errors.New("injected failure")
@@ -1044,7 +1044,7 @@ func TestReincarnateMove_RollbackAssignmentRestoreFailureKeepsTargetRun(t *testi
 	f := setupMoveFixture(t, true, nil)
 	prepareMoveWorkerFixture(t, f)
 	f.disp.startErr = fmt.Errorf("start refused by broker: %w", errStartRequestNotSent)
-	f.srv.store = &moveFaultStore{Store: f.s, failSetPin: func(_ string, _, next store.AgentPlacement) error {
+	f.srv.store = &moveFaultStore{Store: f.s, failSetPin: func(_ string, _, next store.PinnedPlacement) error {
 		// The rollback's placement restore back to the source.
 		if next.RuntimeBrokerID == f.src.ID {
 			return errors.New("injected failure")

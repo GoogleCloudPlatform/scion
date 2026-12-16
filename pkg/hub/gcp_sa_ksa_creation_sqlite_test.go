@@ -20,7 +20,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,11 +41,13 @@ func TestDispatcher_CreateKSA_MintedAndExperimentMatrix(t *testing.T) {
 	ctx := context.Background()
 	d, client, baseAgent := autoExposeDispatchFixture(t)
 
-	now := time.Now()
+	replaceBrokerRuntimeTarget(t, d.store, baseAgent.RuntimeBrokerID, &api.RuntimeTargetDescriptor{
+		ID:          tid("rt-ksa-create"),
+		Type:        "kubernetes",
+		DisplayName: "gke",
+	})
 	broker, err := d.store.GetRuntimeBroker(ctx, baseAgent.RuntimeBrokerID)
 	require.NoError(t, err)
-	broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-ksa-create"), Type: "kubernetes", DisplayName: "gke"}
-	_ = now
 	broker.WorkloadIdentityTargets = []store.WorkloadIdentityTarget{{
 		Profile:     "gke",
 		Pool:        "cluster-project.svc.id.goog",
