@@ -268,8 +268,12 @@ func (h *TelemetryHandler) Handle(event *hooks.Event) error {
 }
 
 // spanKey generates a unique key for tracking in-progress spans.
-// For tool calls, we include the tool name to handle concurrent tool calls.
-func (h *TelemetryHandler) spanKey(eventType, toolName string) string {
+// For tool calls, it prefers toolCallID when present so concurrent calls to
+// the same tool do not collide, falling back to toolName when absent.
+func (h *TelemetryHandler) spanKey(eventType, toolName, toolCallID string) string {
+	if toolCallID != "" {
+		return eventType + ":id:" + toolCallID
+	}
 	if toolName != "" {
 		return eventType + ":" + toolName
 	}
@@ -284,7 +288,7 @@ func (h *TelemetryHandler) startSpan(event *hooks.Event, spanName string) {
 	ctx, span := h.tracer.Start(ctx, spanName, trace.WithAttributes(attrs...))
 	h.emitLogRecord(ctx, event, spanName)
 
-	key := h.spanKey(event.Name, event.Data.ToolName)
+	key := h.spanKey(event.Name, event.Data.ToolName, event.Data.ToolCallID)
 	h.spanStore.Store(key, &inProgressSpan{
 		span:      span,
 		ctx:       ctx,
@@ -349,7 +353,7 @@ func setEndSpanStatus(span trace.Span, event *hooks.Event) {
 
 // endSpan ends an in-progress span.
 func (h *TelemetryHandler) endSpan(event *hooks.Event, spanName, startEventType string) {
-	key := h.spanKey(startEventType, event.Data.ToolName)
+	key := h.spanKey(startEventType, event.Data.ToolName, event.Data.ToolCallID)
 
 	val, ok := h.spanStore.LoadAndDelete(key)
 	if !ok {
@@ -418,6 +422,9 @@ func (h *TelemetryHandler) emitLogRecord(ctx context.Context, event *hooks.Event
 	}
 	if event.Data.ToolName != "" {
 		attrs = append(attrs, slog.String("tool_name", event.Data.ToolName))
+	}
+	if event.Data.ToolCallID != "" {
+		attrs = append(attrs, slog.String("tool_call_id", event.Data.ToolCallID))
 	}
 	if event.Data.ToolInput != "" {
 		attrs = append(attrs, slog.String("tool_input", event.Data.ToolInput))
@@ -495,6 +502,10 @@ func (h *TelemetryHandler) eventToAttributes(event *hooks.Event) []attribute.Key
 
 	if event.Data.ToolName != "" {
 		attrs = append(attrs, attribute.String("tool_name", event.Data.ToolName))
+	}
+
+	if event.Data.ToolCallID != "" {
+		attrs = append(attrs, attribute.String("tool_call_id", event.Data.ToolCallID))
 	}
 
 	if event.Data.ToolInput != "" {

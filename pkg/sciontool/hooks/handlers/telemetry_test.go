@@ -1463,3 +1463,172 @@ func TestTelemetryHandler_SingleSpanUnpairedModelEndEmitsTokenAttributes(t *test
 		"gen_ai.usage.reasoning_tokens",
 	})
 }
+
+func TestTelemetryHandler_ConcurrentToolSpansByToolCallID(t *testing.T) {
+	scrubTelemetryEnv(t)
+
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+
+	proc := &recordingProcessor{}
+	lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(proc))
+	defer func() { _ = lp.Shutdown(context.Background()) }()
+
+	h := NewTelemetryHandler(tp, lp, nil)
+
+	// Start two concurrent calls to the same tool with distinct ToolCallIDs,
+	// plus a third fallback call (no ToolCallID) whose ToolName matches one of
+	// the IDs to verify the ID namespace never collides with the toolName
+	// fallback namespace.
+	events := []*hooks.Event{
+		{
+			Name:    hooks.EventToolStart,
+			Dialect: "antigravity",
+			Data: hooks.EventData{
+				ToolName:   "run_command",
+				ToolCallID: "call-1",
+				ToolInput:  "echo first",
+			},
+		},
+		{
+			Name:    hooks.EventToolStart,
+			Dialect: "antigravity",
+			Data: hooks.EventData{
+				ToolName:   "run_command",
+				ToolCallID: "Bash",
+				ToolInput:  "echo second",
+			},
+		},
+		{
+			Name:    hooks.EventToolStart,
+			Dialect: "claude",
+			Data: hooks.EventData{
+				ToolName:  "Bash",
+				ToolInput: "echo legacy",
+			},
+		},
+		// End out of order: second (id="Bash"), legacy (no id, tool="Bash"), first (id="call-1").
+		{
+			Name:    hooks.EventToolEnd,
+			Dialect: "antigravity",
+			Data: hooks.EventData{
+				ToolName:   "run_command",
+				ToolCallID: "Bash",
+				ToolOutput: "second",
+				Success:    true,
+			},
+		},
+		{
+			Name:    hooks.EventToolEnd,
+			Dialect: "claude",
+			Data: hooks.EventData{
+				ToolName:   "Bash",
+				ToolOutput: "legacy",
+				Success:    true,
+			},
+		},
+		{
+			Name:    hooks.EventToolEnd,
+			Dialect: "antigravity",
+			Data: hooks.EventData{
+				ToolName:   "run_command",
+				ToolCallID: "call-1",
+				ToolOutput: "first",
+				Success:    true,
+			},
+		},
+	}
+
+	for i, ev := range events {
+		if err := h.Handle(ev); err != nil {
+			t.Fatalf("Handle(events[%d]): %v", i, err)
+		}
+	}
+
+	// No spans should remain open in spanStore.
+	h.Flush()
+
+	spans := exporter.GetSpans()
+	if len(spans) != 3 {
+		t.Fatalf("span count = %d, want 3 paired spans", len(spans))
+	}
+
+	byInput := make(map[string]tracetest.SpanStub, len(spans))
+	for _, sp := range spans {
+		if sp.Name != "agent.tool.call" {
+			t.Errorf("span name = %q, want agent.tool.call", sp.Name)
+		}
+		attrs := make(map[string]string, len(sp.Attributes))
+		for _, a := range sp.Attributes {
+			attrs[string(a.Key)] = a.Value.AsString()
+		}
+		byInput[attrs["tool_input"]] = sp
+	}
+
+	want := []struct {
+		input      string
+		toolName   string
+		toolCallID string
+		output     string
+	}{
+		{"echo first", "run_command", "call-1", "first"},
+		{"echo second", "run_command", "Bash", "second"},
+		{"echo legacy", "Bash", "", "legacy"},
+	}
+	for _, tc := range want {
+		sp, ok := byInput[tc.input]
+		if !ok {
+			t.Fatalf("missing span for tool_input=%q", tc.input)
+		}
+		attrs := make(map[string]string, len(sp.Attributes))
+		for _, a := range sp.Attributes {
+			attrs[string(a.Key)] = a.Value.AsString()
+		}
+		if attrs["tool_name"] != tc.toolName {
+			t.Errorf("%s tool_name = %q, want %q", tc.input, attrs["tool_name"], tc.toolName)
+		}
+		if attrs["tool_call_id"] != tc.toolCallID {
+			t.Errorf("%s tool_call_id = %q, want %q", tc.input, attrs["tool_call_id"], tc.toolCallID)
+		}
+		if attrs["tool_output"] != tc.output {
+			t.Errorf("%s tool_output = %q, want %q", tc.input, attrs["tool_output"], tc.output)
+		}
+	}
+
+	// Each paired start/end log record pair should correlate to its span ID and
+	// carry tool_call_id when present.
+	records := proc.Records()
+	if len(records) != 6 {
+		t.Fatalf("log record count = %d, want 6", len(records))
+	}
+	logSpanIDsByCallID := map[string]map[string]int{}
+	for i := range records {
+		rec := &records[i]
+		var callID string
+		rec.WalkAttributes(func(kv attribute.KeyValue) bool {
+			if string(kv.Key) == "tool_call_id" {
+				callID = kv.Value.AsString()
+			}
+			return true
+		})
+		if callID == "" {
+			continue
+		}
+		if logSpanIDsByCallID[callID] == nil {
+			logSpanIDsByCallID[callID] = map[string]int{}
+		}
+		logSpanIDsByCallID[callID][rec.SpanID().String()]++
+	}
+	for _, callID := range []string{"call-1", "Bash"} {
+		spanCounts := logSpanIDsByCallID[callID]
+		if len(spanCounts) != 1 {
+			t.Errorf("tool_call_id=%q correlated to %d distinct span IDs, want 1 (%v)", callID, len(spanCounts), spanCounts)
+		}
+		for sid, cnt := range spanCounts {
+			if cnt != 2 {
+				t.Errorf("tool_call_id=%q span %s has %d log records, want 2 (start+end)", callID, sid, cnt)
+			}
+		}
+	}
+}

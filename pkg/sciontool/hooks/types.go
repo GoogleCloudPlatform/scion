@@ -40,6 +40,7 @@ type EventData struct {
 	Model string `json:"model,omitempty"`
 
 	// Tool-specific fields
+	ToolCallID string `json:"tool_call_id,omitempty"`
 	ToolInput  string `json:"tool_input,omitempty"`
 	ToolOutput string `json:"tool_output,omitempty"`
 	FilePath   string `json:"file_path,omitempty"`

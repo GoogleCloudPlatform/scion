@@ -1230,3 +1230,59 @@ func TestBundledDialects_FailureEvents(t *testing.T) {
 		assert.False(t, ev.Data.Success)
 	})
 }
+
+func TestMappingDialect_Parse_ToolCallID(t *testing.T) {
+	md := NewMappingDialect(MappingDialectSpec{
+		Dialect:        "test",
+		EventNameField: "hookEventName",
+		Mappings: map[string]MappingEntrySpec{
+			"PreToolUse": {
+				Event: hooks.EventToolStart,
+				Fields: map[string]string{
+					"tool_name":    ".toolCall.name",
+					"tool_call_id": ".toolCall.id",
+				},
+			},
+			"TopLevelTool": {
+				Event: hooks.EventToolStart,
+			},
+		},
+	})
+
+	t.Run("extracts nested toolCall.id", func(t *testing.T) {
+		ev, err := md.Parse(map[string]interface{}{
+			"hookEventName": "PreToolUse",
+			"toolCall": map[string]interface{}{
+				"id":   "call-123",
+				"name": "read_file",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hooks.EventToolStart, ev.Name)
+		assert.Equal(t, "read_file", ev.Data.ToolName)
+		assert.Equal(t, "call-123", ev.Data.ToolCallID)
+	})
+
+	t.Run("omitted toolCall.id leaves ToolCallID empty", func(t *testing.T) {
+		ev, err := md.Parse(map[string]interface{}{
+			"hookEventName": "PreToolUse",
+			"toolCall": map[string]interface{}{
+				"name": "read_file",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "read_file", ev.Data.ToolName)
+		assert.Empty(t, ev.Data.ToolCallID)
+	})
+
+	t.Run("extracts top-level tool_call_id", func(t *testing.T) {
+		ev, err := md.Parse(map[string]interface{}{
+			"hookEventName": "TopLevelTool",
+			"tool_name":     "Bash",
+			"tool_call_id":  "top-456",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "Bash", ev.Data.ToolName)
+		assert.Equal(t, "top-456", ev.Data.ToolCallID)
+	})
+}

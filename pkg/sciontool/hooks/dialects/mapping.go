@@ -135,13 +135,14 @@ func (d *MappingDialect) Parse(data map[string]interface{}) (*hooks.Event, error
 		RawName: rawName,
 		Dialect: d.spec.Dialect,
 		Data: hooks.EventData{
-			Prompt:    getString(data, "prompt"),
-			ToolName:  getString(data, "tool_name"),
-			Message:   getString(data, "message"),
-			Reason:    getString(data, "reason"),
-			Source:    getString(data, "source"),
-			SessionID: getString(data, "session_id"),
-			Raw:       data,
+			Prompt:     getString(data, "prompt"),
+			ToolName:   getString(data, "tool_name"),
+			ToolCallID: getString(data, "tool_call_id"),
+			Message:    getString(data, "message"),
+			Reason:     getString(data, "reason"),
+			Source:     getString(data, "source"),
+			SessionID:  getString(data, "session_id"),
+			Raw:        data,
 		},
 	}
 
@@ -224,6 +225,10 @@ func applyFieldPath(data map[string]interface{}, field, path string, ed *hooks.E
 	case "tool_name":
 		if v := resolveFieldPath(data, path); v != "" {
 			ed.ToolName = v
+		}
+	case "tool_call_id":
+		if v := resolveFieldPath(data, path); v != "" {
+			ed.ToolCallID = v
 		}
 	case "tool_input":
 		if v := resolveFieldPathRaw(data, path); v != "" {

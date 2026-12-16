@@ -27,6 +27,7 @@ mappings:
     event: tool-start
     fields:
       tool_name: .toolCall.name
+      tool_call_id: .toolCall.id
       tool_input: .toolCall.args
       file_path: .toolCall.args.Path
       session_id: .conversationId
@@ -34,10 +35,12 @@ mappings:
     event: tool-end
     fields:
       # agy 1.2.12's PostToolUse payload repeats the PreToolUse toolCall
-      # ({name, args}) alongside stepIdx and error (see
-      # pkg/sciontool/hooks/dialects/testdata/antigravity), so the tool-end
-      # metric carries the same tool_name label as its tool-start.
+      # ({name, args}; agy >= 1.5.4 also includes id) alongside stepIdx and
+      # error (see pkg/sciontool/hooks/dialects/testdata/antigravity), so the
+      # tool-end metric carries the same tool_name label as its tool-start and
+      # concurrent calls to the same tool correlate via tool_call_id.
       tool_name: .toolCall.name
+      tool_call_id: .toolCall.id
       file_path: .toolCall.args.Path
       tool_output: .result
       error: .error
