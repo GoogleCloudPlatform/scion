@@ -45,15 +45,8 @@ func TestDispatcher_CreateKSA_MintedAndExperimentMatrix(t *testing.T) {
 	now := time.Now()
 	broker, err := d.store.GetRuntimeBroker(ctx, baseAgent.RuntimeBrokerID)
 	require.NoError(t, err)
-	broker.Profiles = []store.BrokerProfile{{
-		Name:                  "gke",
-		Type:                  "kubernetes",
-		Available:             true,
-		MappingsReported:      true,
-		MappingsComplete:      true,
-		MappingsReportVersion: api.BrokerSAReportVersion,
-		MappingsReportedAt:    &now,
-	}}
+	broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-ksa-create"), Type: "kubernetes", DisplayName: "gke"}
+	_ = now
 	broker.WorkloadIdentityTargets = []store.WorkloadIdentityTarget{{
 		Profile:     "gke",
 		Pool:        "cluster-project.svc.id.goog",

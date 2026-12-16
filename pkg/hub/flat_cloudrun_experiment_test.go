@@ -275,18 +275,16 @@ func TestCreateAgent_FlatCloudRunExperimentOff(t *testing.T) {
 		}
 	})
 
-	t.Run("412 comes before the expected target and the profile", func(t *testing.T) {
+	t.Run("412 comes before the expected target", func(t *testing.T) {
 		f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
 		cr := f.addFlatCloudRunBroker(t, "cloudrun")
 		setFlatExperiments(t, f.srv, true, false)
 		body := map[string]interface{}{"name": "cr-prec", "runtimeBrokerId": cr.ID, "task": "t",
-			"profile": "local", "expectedRuntimeTargetId": "other"}
+			"expectedRuntimeTargetId": "other"}
 		d := requireAPIError(t, f.create(t, body), http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
 		assert.Equal(t, experiments.FlatCloudRunTarget, d["experiment"])
 		setFlatExperiments(t, f.srv, true, true)
 		requireAPIError(t, f.create(t, body), http.StatusConflict, ErrCodeRuntimeTargetMismatch)
-		delete(body, "expectedRuntimeTargetId")
-		requireAPIError(t, f.create(t, body), http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported)
 		f.noAgentWritten(t, "cr-prec")
 	})
 

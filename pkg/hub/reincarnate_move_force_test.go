@@ -345,10 +345,6 @@ func TestEvaluateMoveEligibility_ForceKeepsOtherChecks(t *testing.T) {
 		{"workspace mode", func(in *moveEligibilityInput) {
 			in.WorkspaceModeError = "reincarnate does not yet support worktree-per-agent workspaces"
 		}, moveCheckWorkspaceMode, http.StatusBadRequest, ErrCodeValidationError, "worktree-per-agent"},
-		{"missing profile", func(in *moveEligibilityInput) { in.Profile = "nope" },
-			moveCheckTargetProfile, http.StatusConflict, ErrCodeConflict, `has no profile "nope"`},
-		{"profile unavailable", func(in *moveEligibilityInput) { in.Dst.Profiles[0].Available = false },
-			moveCheckTargetProfile, http.StatusConflict, ErrCodeConflict, "not available"},
 		{"target unreachable", func(in *moveEligibilityInput) {
 			in.Probes.Reachable = func(b *store.RuntimeBroker) bool { return b.ID != "dst" }
 		}, moveCheckTargetHealth, http.StatusServiceUnavailable, ErrCodeRuntimeBrokerUnavail, "is unavailable"},

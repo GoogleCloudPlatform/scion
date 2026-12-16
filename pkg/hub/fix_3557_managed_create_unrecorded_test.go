@@ -341,7 +341,7 @@ func TestManagedCreate_Unrecorded_NoTask_RollsBackWithoutWarning(t *testing.T) {
 	srv.store = &managedRecordFaultStore{Store: s, failures: 1}
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-		Name: "mgd-unrec-notask", ProjectID: project.ID, Profile: ManagedAgentsProfile,
+		Name: "mgd-unrec-notask", ProjectID: project.ID, ManagedAgent: true,
 	})
 	agentID, warnings := requireManagedCreateUnrecorded(t, rec)
 	assert.Empty(t, warnings)

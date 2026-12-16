@@ -57,41 +57,28 @@ func TestCheckWorktreePerAgentCloudRun(t *testing.T) {
 	}
 
 	singleCRBroker := &store.RuntimeBroker{
-		ID:             "b-cr",
-		Name:           "cloudrun-usw2",
-		DefaultProfile: "cloudrun",
-		Profiles:       []store.BrokerProfile{{Name: "cloudrun", Type: "cloudrun", Available: true}},
+		ID:            "b-cr",
+		Name:          "cloudrun-usw2",
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-cr", Type: "cloudrun"},
 	}
 	singleCRInstancesBroker := &store.RuntimeBroker{
-		ID:       "b-cri",
-		Name:     "cloudrun-inst",
-		Profiles: []store.BrokerProfile{{Name: "cri", Type: "cloudrun-instances", Available: true}},
+		ID:            "b-cri",
+		Name:          "cloudrun-inst",
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-cri", Type: "cloudrun-instances"},
 	}
 	multiBrokerDockerDefault := &store.RuntimeBroker{
-		ID:             "b-multi",
-		Name:           "hybrid-broker",
-		DefaultProfile: "docker",
-		Profiles: []store.BrokerProfile{
-			{Name: "docker", Type: "docker", Available: true},
-			{Name: "cloudrun", Type: "cloudrun", Available: true},
-			{Name: "sandbox", Type: "cloudrun-sandbox", Available: true},
-		},
+		ID:            "b-multi",
+		Name:          "hybrid-broker",
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-multi", Type: "docker"},
 	}
 	multiBrokerNoDefault := &store.RuntimeBroker{
 		ID:   "b-multi-nodef",
 		Name: "hybrid-nodef",
-		Profiles: []store.BrokerProfile{
-			{Name: "docker", Type: "docker", Available: true},
-			{Name: "cloudrun", Type: "cloudrun", Available: true},
-		},
 	}
 	allCloudRunMultiBroker := &store.RuntimeBroker{
-		ID:   "b-all-cr",
-		Name: "all-cr-broker",
-		Profiles: []store.BrokerProfile{
-			{Name: "cr-usw1", Type: "cloudrun", Available: true},
-			{Name: "cr-use1", Type: "cloudrun-instances", Available: true},
-		},
+		ID:            "b-all-cr",
+		Name:          "all-cr-broker",
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-all-cr", Type: "cloudrun"},
 	}
 	flatCRBroker := &store.RuntimeBroker{
 		ID:            "b-flat-cr",
@@ -99,7 +86,7 @@ func TestCheckWorktreePerAgentCloudRun(t *testing.T) {
 		RuntimeTarget: &api.RuntimeTargetDescriptor{Type: "cloudrun"},
 	}
 
-	t.Run("refuses single-profile cloudrun and cloudrun-instances", func(t *testing.T) {
+	t.Run("refuses single-target cloudrun and cloudrun-instances", func(t *testing.T) {
 		for _, b := range []*store.RuntimeBroker{singleCRBroker, singleCRInstancesBroker} {
 			err := checkWorktreePerAgentCloudRun(wtProject, b, "", nil)
 			require.ErrorIs(t, err, errCloudRunLacksWorktreePerAgent)
@@ -121,7 +108,6 @@ func TestCheckWorktreePerAgentCloudRun(t *testing.T) {
 		require.NoError(t, checkWorktreePerAgentCloudRun(wtProject, multiBrokerDockerDefault, "", nil))
 		require.NoError(t, checkWorktreePerAgentCloudRun(wtProject, multiBrokerDockerDefault, "docker", nil))
 		require.NoError(t, checkWorktreePerAgentCloudRun(wtProject, multiBrokerDockerDefault, "sandbox", nil))
-		require.NoError(t, checkWorktreePerAgentCloudRun(wtProject, singleCRBroker, ManagedAgentsProfile, nil))
 	})
 
 	t.Run("project active-profile resolves to cloudrun", func(t *testing.T) {
@@ -179,18 +165,28 @@ func newCloudRunWorktreeHandlerSetup(t *testing.T, suffix, label string, profile
 	}
 
 	broker := &store.RuntimeBroker{
-		ID:             tid("broker-wtcr-" + suffix),
-		Name:           "cloudrun-broker-" + suffix,
-		Slug:           "cloudrun-broker-" + suffix,
-		Endpoint:       "http://localhost:9802",
-		Status:         store.BrokerStatusOnline,
-		DefaultProfile: defaultProfile,
-		Profiles:       profiles,
+		ID:       tid("broker-wtcr-" + suffix),
+		Name:     "cloudrun-broker-" + suffix,
+		Slug:     "cloudrun-broker-" + suffix,
+		Endpoint: "http://localhost:9802",
+		Status:   store.BrokerStatusOnline,
 		WorkspaceStorage: &api.BrokerWorkspaceStorage{
 			Backend: "nfs",
 			Homes:   "nfs",
 			NFS:     &api.BrokerNFSWorkspaceStorage{Server: "10.0.0.2", Export: "/scion", SubPathRoot: "projects", Healthy: true},
 		},
+	}
+	if len(profiles) > 0 {
+		rtType := profiles[0].Type
+		for _, p := range profiles {
+			if p.Name == defaultProfile {
+				rtType = p.Type
+				break
+			}
+		}
+		if rtType != "" {
+			broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-wtcr-" + suffix), Type: rtType, DisplayName: rtType}
+		}
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 
@@ -240,32 +236,6 @@ func TestWorktreePerAgent_CloudRun_CreateRefused412AndSupportedModesPass(t *test
 		agents, err := s.ListAgents(context.Background(), store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
 		require.NoError(t, err)
 		require.Empty(t, agents.Items, "no agent row may be persisted when refused")
-	})
-
-	t.Run("multi-profile broker refuses cloudrun profile and allows docker profile", func(t *testing.T) {
-		hybridProfiles := []store.BrokerProfile{
-			{Name: "docker", Type: "docker", Available: true},
-			{Name: "cloudrun", Type: "cloudrun", Available: true},
-		}
-		srv, s, project, _ := newCloudRunWorktreeHandlerSetup(t, "hybrid", store.WorkspaceModeWorktreePerAgent, hybridProfiles, "docker")
-		client := &mockRuntimeBrokerClient{}
-		srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default()))
-
-		recCR := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-			Name:      "wt-cr-prof",
-			ProjectID: project.ID,
-			Profile:   "cloudrun",
-		})
-		require.Equal(t, http.StatusPreconditionFailed, recCR.Code, recCR.Body.String())
-		require.False(t, client.createCalled)
-
-		recDocker := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-			Name:      "wt-docker-prof",
-			ProjectID: project.ID,
-			Profile:   "docker",
-		})
-		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, recDocker.Code, recDocker.Body.String())
-		require.True(t, client.createCalled)
 	})
 
 	t.Run("regression: clone-per-agent and shared modes succeed on Cloud Run", func(t *testing.T) {

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/imagecheck"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
 )
@@ -42,25 +43,27 @@ func (n *neverConnectedTunnel) TunnelRequest(context.Context, string, *wsprotoco
 
 func TestIsNodeBoundBroker(t *testing.T) {
 	tests := []struct {
-		name     string
-		profiles []store.BrokerProfile
-		want     bool
+		name   string
+		rtType string
+		want   bool
 	}{
-		{"docker", []store.BrokerProfile{{Type: "docker"}}, true},
-		{"podman", []store.BrokerProfile{{Type: "podman"}}, true},
-		{"apple", []store.BrokerProfile{{Type: "apple"}}, true},
-		{"kubernetes", []store.BrokerProfile{{Type: "kubernetes"}}, false},
-		{"cloudrun", []store.BrokerProfile{{Type: "cloudrun"}}, false},
-		{"mixed_with_docker", []store.BrokerProfile{{Type: "kubernetes"}, {Type: "docker"}}, true},
-		{"empty", nil, false},
+		{"docker", "docker", true},
+		{"podman", "podman", true},
+		{"apple", "apple", true},
+		{"kubernetes", "kubernetes", false},
+		{"cloudrun", "cloudrun", false},
+		{"empty", "", false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			b := &store.RuntimeBroker{Profiles: tc.profiles}
+			b := &store.RuntimeBroker{}
+			if tc.rtType != "" {
+				b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-" + tc.name, Type: tc.rtType}
+			}
 			got := isNodeBoundBroker(b)
 			if got != tc.want {
-				t.Errorf("isNodeBoundBroker(%v) = %v, want %v", tc.profiles, got, tc.want)
+				t.Errorf("isNodeBoundBroker(%q) = %v, want %v", tc.rtType, got, tc.want)
 			}
 		})
 	}

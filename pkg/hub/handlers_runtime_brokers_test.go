@@ -890,10 +890,6 @@ func TestBrokerHeartbeat_NoRuntimeGuessPersisted(t *testing.T) {
 		Name:   "HB Runtime Broker",
 		Slug:   "hb-runtime-broker",
 		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -958,10 +954,6 @@ func TestBrokerHeartbeat_UnresolvedProfileDoesNotBackfillRuntime(t *testing.T) {
 		Name:   "HB Runtime Broker Unresolved",
 		Slug:   "hb-runtime-broker-unresolved",
 		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1023,10 +1015,6 @@ func TestBrokerHeartbeat_NeverOverwritesExplicitRuntime(t *testing.T) {
 		Name:   "HB Runtime Broker No Overwrite",
 		Slug:   "hb-runtime-broker-no-overwrite",
 		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1097,10 +1085,6 @@ func TestBrokerHeartbeat_RuntimeNotOverwrittenWhenProfileFirstBackfilledSamePass
 		Name:   "HB Runtime Broker Refresh",
 		Slug:   "hb-runtime-broker-refresh",
 		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1170,9 +1154,6 @@ func TestBrokerHeartbeat_BrokerLoadedOnceForCapabilitiesAndBackfill(t *testing.T
 		Name:   "HB Load Once Broker",
 		Slug:   "hb-load-once-broker",
 		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
 		Capabilities: &store.BrokerCapabilities{Sync: true},
 		Created:      time.Now(),
 		Updated:      time.Now(),
@@ -1270,9 +1251,6 @@ func TestBrokerHeartbeat_NoBrokerLoadWhenNothingNeedsIt(t *testing.T) {
 		Name:   "HB No Load Broker",
 		Slug:   "hb-no-load-broker",
 		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1339,9 +1317,6 @@ func TestBrokerHeartbeat_BrokerLoadErrorDoesNotCrashOrBlockStatusUpdate(t *testi
 		Name:   "HB Load Err Broker",
 		Slug:   "hb-load-err-broker",
 		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
 		Created: time.Now(),
 		Updated: time.Now(),
 	}

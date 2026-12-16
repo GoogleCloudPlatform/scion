@@ -49,12 +49,7 @@ func pdcrMarkCloudRunProfile(t *testing.T, f *bypassAgentsFixture) {
 	ctx := context.Background()
 	b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
 	require.NoError(t, err)
-	p := crProfile(time.Now())
-	p.Name = "default"
-	p.Type = cloudRunProfileType
-	p.Available = true
-	b.Profiles = []store.BrokerProfile{p}
-	b.DefaultProfile = "default"
+	b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-pdcr-" + b.ID), Type: cloudRunProfileType, DisplayName: "cloudrun"}
 	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
 }
 
@@ -105,13 +100,7 @@ func TestProjectDefaultPassthroughCloudRun_Create_ExperimentOnLeavesIdentityUnse
 
 	b := pdcrBroker(t, f)
 	assert.Nil(t, cloudRunIdentityRefusal(b, created.AppliedConfig.Profile, created.Name, created.AppliedConfig.GCPIdentity, time.Now()),
-		"the unset identity runs as block on Cloud Run, which the reported block account allows")
-
-	b.Profiles[0].CloudRunBlockAccount = false
-	got := cloudRunIdentityRefusal(b, created.AppliedConfig.Profile, created.Name, created.AppliedConfig.GCPIdentity, time.Now())
-	require.NotNil(t, got, "without a block account the unset identity is refused, never passed")
-	assert.Equal(t, cloudRunRefusalNoBlockAccount, got.CloudRun)
-	assert.Empty(t, got.Mode, "the refused dispatch carries no mode, so never passthrough")
+		"flat Cloud Run brokers skip profile-report refusal and decide at the broker")
 }
 
 // --- the same with the experiment off ------------------------------------

@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -173,7 +174,7 @@ func markBrokerRuntimeProfile(t *testing.T, f *bypassAgentsFixture, profileType 
 	ctx := context.Background()
 	b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
 	require.NoError(t, err)
-	b.Profiles = []store.BrokerProfile{{Name: "default", Type: profileType, Available: true}}
+	b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-" + b.ID + "-" + profileType), Type: profileType, DisplayName: profileType}
 	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
 }
 
@@ -190,11 +191,11 @@ func markBrokerStockProfiles(t *testing.T, f *bypassAgentsFixture, defaultProfil
 	ctx := context.Background()
 	b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
 	require.NoError(t, err)
-	b.Profiles = []store.BrokerProfile{
-		{Name: "local", Type: "docker", Available: true},
-		{Name: "remote", Type: "kubernetes", Available: true},
+	rtType := "docker"
+	if defaultProfileName == "remote" {
+		rtType = "kubernetes"
 	}
-	b.DefaultProfile = defaultProfileName
+	b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-" + b.ID + "-" + rtType), Type: rtType, DisplayName: rtType}
 	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
 }
 

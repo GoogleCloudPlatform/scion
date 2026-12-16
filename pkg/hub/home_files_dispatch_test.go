@@ -719,7 +719,6 @@ func TestHomeFilesCreateHandler_RefusesManagedAgentAndWorkspaceBootstrapUpload(t
 			req  CreateAgentRequest
 		}{
 			{"managedAgent flag", CreateAgentRequest{Name: "mgd-hf-flag", ManagedAgent: true, Task: "do work"}},
-			{"legacy managed-agents profile", CreateAgentRequest{Name: "mgd-hf-prof", Profile: ManagedAgentsProfile, Task: "do work"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				disp := &createAgentDispatcher{}

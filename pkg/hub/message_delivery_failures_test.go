@@ -497,18 +497,14 @@ func TestAgentUsesConduitDelivery_BrokerResolution(t *testing.T) {
 		}))
 	})
 
-	t.Run("mixed-profile broker falls back to DefaultProfile", func(t *testing.T) {
+	t.Run("cloudrun runtime target broker uses conduit delivery", func(t *testing.T) {
 		mixedID := tid("conduit-rt-mixed-broker")
 		require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
-			ID:             mixedID,
-			Name:           "mixed-broker",
-			Slug:           "mixed-broker",
-			Status:         store.BrokerStatusOnline,
-			DefaultProfile: "cr-default",
-			Profiles: []store.BrokerProfile{
-				{Name: "docker-local", Type: "docker", Available: true},
-				{Name: "cr-default", Type: "cloudrun", Available: true},
-			},
+			ID:            mixedID,
+			Name:          "mixed-broker",
+			Slug:          "mixed-broker",
+			Status:        store.BrokerStatusOnline,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-cr-conduit", Type: "cloudrun", DisplayName: "cr-default"},
 		}))
 		assert.True(t, srv.agentUsesConduitDelivery(ctx, &store.Agent{
 			ID:              tid("conduit-rt-mixed-agent"),

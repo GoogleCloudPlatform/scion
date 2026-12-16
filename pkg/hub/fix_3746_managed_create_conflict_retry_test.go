@@ -520,7 +520,7 @@ func TestManagedCreateConflictRetry_StopBeforeRecord_NoInteraction(t *testing.T)
 	srv.store = fs
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-		Name: "mgd-retry-stop-notask", ProjectID: project.ID, Profile: ManagedAgentsProfile,
+		Name: "mgd-retry-stop-notask", ProjectID: project.ID, ManagedAgent: true,
 	})
 	row := requireManagedCreated(t, rec, s)
 	assert.Equal(t, string(state.PhaseStopped), row.Phase)

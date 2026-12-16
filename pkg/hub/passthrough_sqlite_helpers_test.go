@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -145,9 +146,7 @@ func seedPassthroughSandboxServer(
 		CreatedBy:                  owner.ID,
 		GCPHostServiceAccountEmail: hostSAEmail,
 		GCPHostProjectID:           hostProjectID,
-		Profiles: []store.BrokerProfile{
-			{Name: "default", Type: "cloudrun-sandbox", Available: true},
-		},
+		RuntimeTarget:              &api.RuntimeTargetDescriptor{ID: tid("rt-sandbox-pt"), Type: "cloudrun-sandbox", DisplayName: "Cloud Run Sandbox"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 	// The broker is remote and serves the hub-managed project from its own

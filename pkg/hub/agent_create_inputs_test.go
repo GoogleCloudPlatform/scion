@@ -54,7 +54,6 @@ func TestCreateAgent_CapturesCreateInputs(t *testing.T) {
 		Name:      "create-inputs-test",
 		ProjectID: project.ID,
 		Task:      "do something",
-		Profile:   "explicit-profile",
 		Branch:    "explicit-branch",
 		Workspace: "explicit/workspace",
 		Config: &api.ScionConfig{

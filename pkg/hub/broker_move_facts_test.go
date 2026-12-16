@@ -33,7 +33,7 @@ import (
 // The heartbeat stores the export identity marker (inside the descriptor)
 // and the default profile; a heartbeat that omits either (an older broker)
 // keeps the stored value, and an explicit empty default profile clears it.
-func TestBrokerHeartbeat_ExportIDAndDefaultProfileRoundTrip(t *testing.T) {
+func TestBrokerHeartbeat_ExportIDRoundTrip(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
 
@@ -54,66 +54,26 @@ func TestBrokerHeartbeat_ExportIDAndDefaultProfileRoundTrip(t *testing.T) {
 
 	desc := moveFixtureStorage()
 	rec := doRequest(t, srv, http.MethodPost, path, brokerHeartbeatRequest{
-		Status: "online", WorkspaceStorage: desc, DefaultProfile: strPtr("k8s"),
+		Status: "online", WorkspaceStorage: desc,
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	got := get()
 	require.NotNil(t, got.WorkspaceStorage)
 	assert.Equal(t, moveTestExportID, got.WorkspaceStorage.NFS.ExportID)
-	assert.Equal(t, "k8s", got.DefaultProfile)
 
-	// An older broker: neither field.
+	// An older broker: omitted descriptor keeps the marker.
 	rec = doRequest(t, srv, http.MethodPost, path, brokerHeartbeatRequest{Status: "online"})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	got = get()
 	assert.Equal(t, moveTestExportID, got.WorkspaceStorage.NFS.ExportID, "an omitted descriptor keeps the marker")
-	assert.Equal(t, "k8s", got.DefaultProfile, "an omitted default profile keeps the stored one")
 
-	// The default profile alone is refreshed, and a marker change is too.
+	// A marker change is refreshed.
 	changed := moveFixtureStorage()
 	changed.NFS.ExportID = "0a0a0a0a-0000-4000-8000-000000000000"
-	rec = doRequest(t, srv, http.MethodPost, path, brokerHeartbeatRequest{Status: "online", DefaultProfile: strPtr("gke")})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, "gke", get().DefaultProfile)
 	rec = doRequest(t, srv, http.MethodPost, path, brokerHeartbeatRequest{Status: "online", WorkspaceStorage: changed})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	got = get()
 	assert.Equal(t, changed.NFS.ExportID, got.WorkspaceStorage.NFS.ExportID)
-	assert.Equal(t, "gke", got.DefaultProfile)
-
-	rec = doRequest(t, srv, http.MethodPost, path, brokerHeartbeatRequest{Status: "online", DefaultProfile: strPtr("")})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, "", get().DefaultProfile, "an explicit empty default profile clears it")
-}
-
-// Join stores the reported default profile; a join that omits it (an older
-// broker, or unreadable settings) keeps the stored value.
-func TestCompleteBrokerJoin_DefaultProfile(t *testing.T) {
-	svc, s := setupTestBrokerAuthService(t)
-	ctx := context.Background()
-
-	join := func(name string, defaultProfile *string, before func(b *store.RuntimeBroker)) *store.RuntimeBroker {
-		t.Helper()
-		reg, err := svc.CreateBrokerRegistration(ctx, CreateBrokerRegistrationRequest{Name: name}, "admin-user-id")
-		require.NoError(t, err)
-		if before != nil {
-			b, err := s.GetRuntimeBroker(ctx, reg.BrokerID)
-			require.NoError(t, err)
-			before(b)
-			require.NoError(t, s.UpdateRuntimeBroker(ctx, b))
-		}
-		_, err = svc.CompleteBrokerJoin(ctx, BrokerJoinRequest{
-			BrokerID: reg.BrokerID, JoinToken: reg.JoinToken, Hostname: name, Version: "1.0.0",
-			Capabilities: []string{"sync"}, DefaultProfile: defaultProfile,
-		}, "http://localhost:9810")
-		require.NoError(t, err)
-		b, err := s.GetRuntimeBroker(ctx, reg.BrokerID)
-		require.NoError(t, err)
-		return b
-	}
-
-	assert.Equal(t, "gke", join("dp-join", strPtr("gke"), nil).DefaultProfile)
-	assert.Equal(t, "kept", join("dp-rejoin-old", nil, func(b *store.RuntimeBroker) { b.DefaultProfile = "kept" }).DefaultProfile)
 }
 
 // newPlacementDispatcher returns a dispatcher over the reincarnate test
@@ -242,7 +202,7 @@ func TestAgentLaunchReport_SucceededRecordsWorkspacePlacement(t *testing.T) {
 func TestReincarnateMove_OldBrokerHeartbeatFactsRefused(t *testing.T) {
 	f := setupMoveFixture(t, true, func(dst *store.RuntimeBroker) {
 		dst.WorkspaceStorage.NFS.ExportID = ""
-		dst.DefaultProfile = ""
+		_ = dst
 	})
 	count := f.agentCount(t)
 	rec := f.reincarnate(t, ReincarnateAgentRequest{DryRun: true, TargetBroker: f.dst.ID})

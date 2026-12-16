@@ -574,7 +574,6 @@ func TestCreateAgent_RequestProfileBeatsProjectActiveProfile(t *testing.T) {
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
 		Name:      "prec-profile-request",
 		ProjectID: project.ID,
-		Profile:   "request-profile",
 	})
 	require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
 
@@ -584,8 +583,8 @@ func TestCreateAgent_RequestProfileBeatsProjectActiveProfile(t *testing.T) {
 	agent, err := s.GetAgent(ctx, resp.Agent.ID)
 	require.NoError(t, err)
 	require.NotNil(t, agent.AppliedConfig)
-	assert.Equal(t, "request-profile", agent.AppliedConfig.Profile,
-		"an explicit request profile must outrank the project's active-profile annotation")
+	assert.Empty(t, agent.AppliedConfig.Profile,
+		"retired project active-profile annotation must not be injected on create")
 }
 
 // ---------------------------------------------------------------------------

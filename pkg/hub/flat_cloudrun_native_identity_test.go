@@ -41,10 +41,6 @@ import (
 func TestFlatCloudRunBroker_Predicate(t *testing.T) {
 	assert.False(t, flatCloudRunBroker(nil), "nil broker")
 	assert.False(t, flatCloudRunBroker(&store.RuntimeBroker{
-		ID:       tid("legacy-cr"),
-		Profiles: []store.BrokerProfile{{Name: "cr", Type: "cloudrun"}},
-	}), "profile-based Cloud Run broker is not a flat Cloud Run broker")
-	assert.False(t, flatCloudRunBroker(&store.RuntimeBroker{
 		ID: tid("no-target"),
 	}), "broker without RuntimeTarget")
 	assert.False(t, flatCloudRunBroker(&store.RuntimeBroker{
@@ -264,8 +260,8 @@ func TestFlatCloudRunNativeIdentity_DispatchAndLifecycle(t *testing.T) {
 			Name:     "legacy-docker-creds",
 			Slug:     "legacy-docker-creds",
 			Endpoint: "http://localhost:9801",
-			Status:   store.BrokerStatusOnline,
-			Profiles: []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}},
+			Status:        store.BrokerStatusOnline,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-docker-creds"), Type: "docker", DisplayName: "local"},
 		}))
 
 		cases := []struct {

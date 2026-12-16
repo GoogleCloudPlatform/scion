@@ -43,47 +43,17 @@ import (
 // Attach == false is unsupported; Capabilities.Attach decides only when no
 // profile resolves or the resolved profile is the default.
 func TestBrokerRowAttachUnsupported_Rules(t *testing.T) {
-	yes, no := true, false
-	prof := func(name string, attach *bool) store.BrokerProfile {
-		return store.BrokerProfile{Name: name, Type: "docker", Available: true, Attach: attach}
-	}
 	for _, tc := range []struct {
-		name         string
-		agentProfile string
-		broker       store.RuntimeBroker
-		want         bool
+		name   string
+		broker store.RuntimeBroker
+		want   bool
 	}{
-		{"agent profile explicit false", "gpu",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("default", &yes), prof("gpu", &no)}, DefaultProfile: "default", Capabilities: attachCaps(true)}, true},
-		{"agent profile explicit true beats default caps false", "gpu",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("default", nil), prof("gpu", &yes)}, DefaultProfile: "default", Capabilities: attachCaps(false)}, false},
-		{"non-default profile with nil attach is supported, caps not borrowed", "gpu",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("default", &no), prof("gpu", nil)}, DefaultProfile: "default", Capabilities: attachCaps(false)}, false},
-		{"agent names the default profile, nil attach, caps decide", "default",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("default", nil), prof("gpu", nil)}, DefaultProfile: "default", Capabilities: attachCaps(false)}, true},
-		{"no agent profile: DefaultProfile explicit false", "",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("default", &no), prof("gpu", &yes)}, DefaultProfile: "default", Capabilities: attachCaps(true)}, true},
-		{"no agent profile: DefaultProfile nil, caps false", "",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("default", nil)}, DefaultProfile: "default", Capabilities: attachCaps(false)}, true},
-		{"no agent profile: DefaultProfile nil, caps true", "",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("default", nil)}, DefaultProfile: "default", Capabilities: attachCaps(true)}, false},
-		{"only profile, no DefaultProfile, explicit false", "",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("only", &no)}, Capabilities: attachCaps(true)}, true},
-		{"only profile, no DefaultProfile, nil, caps false", "",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("only", nil)}, Capabilities: attachCaps(false)}, true},
-		{"no profile resolves, caps false", "",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("a", nil), prof("b", nil)}, Capabilities: attachCaps(false)}, true},
-		{"no profiles, caps false", "", store.RuntimeBroker{Capabilities: attachCaps(false)}, true},
-		{"no profiles, caps true", "", store.RuntimeBroker{Capabilities: attachCaps(true)}, false},
-		{"no profiles, no caps (unknown)", "", store.RuntimeBroker{}, false},
-		{"agent names an unregistered profile, caps false", "gpu",
-			store.RuntimeBroker{Profiles: []store.BrokerProfile{prof("default", nil)}, DefaultProfile: "default", Capabilities: attachCaps(false)}, false},
+		{"caps false", store.RuntimeBroker{Capabilities: attachCaps(false)}, true},
+		{"caps true", store.RuntimeBroker{Capabilities: attachCaps(true)}, false},
+		{"no caps (unknown)", store.RuntimeBroker{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			agent := &store.Agent{RuntimeBrokerID: "b"}
-			if tc.agentProfile != "" {
-				agent.AppliedConfig = &store.AgentAppliedConfig{Profile: tc.agentProfile}
-			}
 			b := tc.broker
 			assert.Equal(t, tc.want, brokerRowAttachUnsupported(&b, agent))
 		})

@@ -221,7 +221,7 @@ var createPublishSites = []createPublishSite{
 				managedBackendInst = prev
 				managedBackendMu.Unlock()
 			})
-			return CreateAgentRequest{Name: name, ProjectID: project.ID, Task: "do it", Profile: ManagedAgentsProfile}
+			return CreateAgentRequest{Name: name, ProjectID: project.ID, Task: "do it", ManagedAgent: true}
 		},
 	},
 }

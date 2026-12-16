@@ -164,18 +164,18 @@ func TestProfileDefaultSA_WrappedNotFoundMatchesUnreachable(t *testing.T) {
 	}
 	require.NoError(t, s.CreateGCPServiceAccount(t.Context(), unreachable))
 
-	putProfileDefault := func(saID string) *httptest.ResponseRecorder {
+	putBrokerDefault := func(saID string) *httptest.ResponseRecorder {
 		t.Helper()
 		return doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
 			hubclient.ProjectSettings{
-				DefaultGCPIdentityServiceAccountIDByProfile: map[string]string{"gpu": saID},
+				DefaultGCPIdentityServiceAccountIDByBroker: map[string]string{"broker-1": saID},
 			})
 	}
 
-	other := putProfileDefault(unreachable.ID)
+	other := putBrokerDefault(unreachable.ID)
 
 	srv.store = &wrappedNotFoundSAStore{Store: s}
-	wrapped := putProfileDefault(uuid.New().String())
+	wrapped := putBrokerDefault(uuid.New().String())
 
 	assert.NotEqual(t, http.StatusNotFound, wrapped.Code, "body: %s", wrapped.Body.String())
 	requireErrorText(t, other, ErrCodeInvalidRequest)

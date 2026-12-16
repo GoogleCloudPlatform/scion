@@ -123,7 +123,7 @@ func TestCreateAgent_ManagedAgentCreateFailure_ReleasesQuota(t *testing.T) {
 		Name:      "managed-fail-agent",
 		ProjectID: project.ID,
 		Task:      "do something",
-		Profile:   ManagedAgentsProfile,
+		ManagedAgent: true,
 	})
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
 

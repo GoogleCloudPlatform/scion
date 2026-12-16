@@ -100,7 +100,7 @@ func createRollbackSites() []createRollbackSite {
 			name:      "managed",
 			disp:      &createAgentDispatcher{},
 			setup:     func(t *testing.T, _ *Server) { useFailingManagedBackend(t) },
-			req:       CreateAgentRequest{Profile: ManagedAgentsProfile},
+			req:       CreateAgentRequest{ManagedAgent: true},
 			wantStage: createStageManaged,
 		},
 		{

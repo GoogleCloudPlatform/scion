@@ -476,8 +476,7 @@ func setupMoveFixture(t *testing.T, dstIsProvider bool, mutate func(dst *store.R
 
 	src.WorkspaceStorage = moveFixtureStorage()
 	src.Capabilities = &store.BrokerCapabilities{Reprovision: true, AgentMove: true}
-	src.Profiles = moveFixtureProfiles()
-	src.DefaultProfile = "k8s"
+	src.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-move-src-" + t.Name()), Type: "kubernetes", DisplayName: "k8s"}
 	require.NoError(t, s.UpdateRuntimeBroker(ctx, src))
 
 	dst := &store.RuntimeBroker{
@@ -487,8 +486,7 @@ func setupMoveFixture(t *testing.T, dstIsProvider bool, mutate func(dst *store.R
 		Status:           store.BrokerStatusOnline,
 		Capabilities:     &store.BrokerCapabilities{Reprovision: true, AgentMove: true},
 		WorkspaceStorage: moveFixtureStorage(),
-		Profiles:         moveFixtureProfiles(),
-		DefaultProfile:   "k8s",
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("rt-move-dst-" + t.Name()), Type: "kubernetes", DisplayName: "k8s"},
 	}
 	if mutate != nil {
 		mutate(dst)
@@ -5501,8 +5499,8 @@ func (f *moveFixture) addMoveBroker(t *testing.T, id, name, slug string, provide
 	b := &store.RuntimeBroker{
 		ID: tid(id + t.Name()), Name: name, Slug: slug,
 		Status: store.BrokerStatusOnline, WorkspaceStorage: moveFixtureStorage(),
-		Capabilities: &store.BrokerCapabilities{Reprovision: true, AgentMove: true},
-		Profiles:     moveFixtureProfiles(), DefaultProfile: "k8s",
+		Capabilities:  &store.BrokerCapabilities{Reprovision: true, AgentMove: true},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-" + id + t.Name()), Type: "kubernetes", DisplayName: "k8s"},
 	}
 	require.NoError(t, f.s.CreateRuntimeBroker(ctx, b))
 	if provider {

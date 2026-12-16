@@ -117,36 +117,6 @@ func TestManagedAgentCreate_FlatBrokerProject_ExplicitAndLegacyAdapter(t *testin
 				Task:         "analyze architecture",
 			},
 		},
-		{
-			name:  "legacy_profile_adapter_top_level_route",
-			route: "/api/v1/agents",
-			req: CreateAgentRequest{
-				Name:      "mgd-legacy-top",
-				ProjectID: f.project.ID,
-				Profile:   ManagedAgentsProfile,
-				Task:      "legacy caller task",
-			},
-		},
-		{
-			name:  "legacy_profile_adapter_project_route",
-			route: "/api/v1/projects/" + f.project.ID + "/agents",
-			req: CreateAgentRequest{
-				Name:    "mgd-legacy-proj",
-				Profile: ManagedAgentsProfile,
-				Task:    "legacy caller task",
-			},
-		},
-		{
-			name:  "both_explicit_and_legacy_sentinel",
-			route: "/api/v1/agents",
-			req: CreateAgentRequest{
-				Name:         "mgd-both",
-				ProjectID:    f.project.ID,
-				ManagedAgent: true,
-				Profile:      ManagedAgentsProfile,
-				Task:         "idempotent dual caller",
-			},
-		},
 	}
 
 	for _, tc := range cases {
@@ -198,17 +168,6 @@ func TestManagedAgentCreate_ContradictoryRequestsRejected(t *testing.T) {
 		wantField string
 	}{
 		{
-			name: "managed_with_broker_profile",
-			req: CreateAgentRequest{
-				Name:         "bad-mgd-profile",
-				ProjectID:    f.project.ID,
-				ManagedAgent: true,
-				Profile:      "local",
-				Task:         "do work",
-			},
-			wantField: "profile",
-		},
-		{
 			name: "managed_with_runtime_broker_id",
 			req: CreateAgentRequest{
 				Name:            "bad-mgd-broker",
@@ -220,33 +179,11 @@ func TestManagedAgentCreate_ContradictoryRequestsRejected(t *testing.T) {
 			wantField: "runtimeBrokerId",
 		},
 		{
-			name: "legacy_sentinel_with_runtime_broker_id",
-			req: CreateAgentRequest{
-				Name:            "bad-legacy-broker",
-				ProjectID:       f.project.ID,
-				Profile:         ManagedAgentsProfile,
-				RuntimeBrokerID: f.flat.ID,
-				Task:            "do work",
-			},
-			wantField: "runtimeBrokerId",
-		},
-		{
 			name: "managed_with_expected_runtime_target_id",
 			req: CreateAgentRequest{
 				Name:                    "bad-mgd-target",
 				ProjectID:               f.project.ID,
 				ManagedAgent:            true,
-				ExpectedRuntimeTargetID: f.flat.RuntimeTarget.ID,
-				Task:                    "do work",
-			},
-			wantField: "expectedRuntimeTargetId",
-		},
-		{
-			name: "legacy_sentinel_with_expected_runtime_target_id",
-			req: CreateAgentRequest{
-				Name:                    "bad-legacy-target",
-				ProjectID:               f.project.ID,
-				Profile:                 ManagedAgentsProfile,
 				ExpectedRuntimeTargetID: f.flat.RuntimeTarget.ID,
 				Task:                    "do work",
 			},
@@ -406,15 +343,6 @@ func TestManagedAgentCreate_HubSharedWorkspaceRemoteFlatBrokerProject(t *testing
 				ProjectID:    f.project.ID,
 				ManagedAgent: true,
 				Task:         "managed work on shared-ws project",
-			},
-		},
-		{
-			name: "legacy_managed_agents_profile",
-			req: CreateAgentRequest{
-				Name:      "mgd-shared-ws-legacy",
-				ProjectID: f.project.ID,
-				Profile:   ManagedAgentsProfile,
-				Task:      "legacy managed work on shared-ws project",
 			},
 		},
 	} {

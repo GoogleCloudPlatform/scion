@@ -42,6 +42,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport/ws"
 	sconduit "github.com/GoogleCloudPlatform/scion/pkg/sciontool/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/control"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
@@ -300,9 +301,13 @@ func (f *ptyConduitFixture) startControlAgentAsWithFeatures(t *testing.T, hubURL
 func (f *ptyConduitFixture) setBrokerRow(t *testing.T, caps *store.BrokerCapabilities, defaultProfile string, profiles ...store.BrokerProfile) {
 	t.Helper()
 	ctx := context.Background()
+	_ = defaultProfile
 	b := &store.RuntimeBroker{
 		ID: f.launched.RuntimeBrokerID, Name: "pty-broker", Slug: "pty-broker", Status: store.BrokerStatusOnline,
-		Capabilities: caps, Profiles: profiles, DefaultProfile: defaultProfile,
+		Capabilities: caps,
+	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-pty-" + profiles[0].Type), Type: profiles[0].Type, DisplayName: profiles[0].Type}
 	}
 	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
 }

@@ -47,28 +47,18 @@ func TestHealthSummaryBrokers_ExcludesPluginRecords(t *testing.T) {
 	assert.False(t, list.Truncated)
 }
 
-func TestHealthSummaryBrokers_RuntimeFromDefaultProfile(t *testing.T) {
+func TestHealthSummaryBrokers_RuntimeFromRuntimeTarget(t *testing.T) {
 	srv, s := testServer(t)
-	// The default profile is deliberately neither first in the list nor
-	// first alphabetically.
 	createSummaryBroker(t, s, &store.RuntimeBroker{
 		ID: tid("hs-default"), Name: "hs-default", LastHeartbeat: time.Now(),
-		DefaultProfile: "zeta-k8s",
-		Profiles: []store.BrokerProfile{
-			{Name: "alpha-docker", Type: "docker", Available: true},
-			{Name: "zeta-k8s", Type: "kubernetes", Available: true},
-		},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-hs-default", Type: "kubernetes", DisplayName: "zeta-k8s"},
 	})
 	createSummaryBroker(t, s, &store.RuntimeBroker{
 		ID: tid("hs-single"), Name: "hs-single", LastHeartbeat: time.Now(),
-		Profiles: []store.BrokerProfile{{Name: "only", Type: "podman", Available: true}},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-hs-single", Type: "podman", DisplayName: "only"},
 	})
 	createSummaryBroker(t, s, &store.RuntimeBroker{
-		ID: tid("hs-ambiguous"), Name: "hs-ambiguous", LastHeartbeat: time.Now(),
-		Profiles: []store.BrokerProfile{
-			{Name: "a", Type: "docker", Available: true},
-			{Name: "b", Type: "kubernetes", Available: true},
-		},
+		ID: tid("hs-empty"), Name: "hs-empty", LastHeartbeat: time.Now(),
 	})
 
 	list, rows := getHealthSummaryBrokers(t, srv)
@@ -78,11 +68,11 @@ func TestHealthSummaryBrokers_RuntimeFromDefaultProfile(t *testing.T) {
 	}
 
 	require.NotNil(t, byID[tid("hs-default")].Runtime)
-	assert.Equal(t, HealthBrokerRuntime{Type: "kubernetes", Profile: "zeta-k8s"}, *byID[tid("hs-default")].Runtime)
+	assert.Equal(t, HealthBrokerRuntime{Type: "kubernetes"}, *byID[tid("hs-default")].Runtime)
 	require.NotNil(t, byID[tid("hs-single")].Runtime)
-	assert.Equal(t, HealthBrokerRuntime{Type: "podman", Profile: "only"}, *byID[tid("hs-single")].Runtime)
-	assert.Equal(t, "null", string(rows[tid("hs-ambiguous")]["runtime"]),
-		"several profiles and no default resolve to no runtime")
+	assert.Equal(t, HealthBrokerRuntime{Type: "podman"}, *byID[tid("hs-single")].Runtime)
+	assert.Equal(t, "null", string(rows[tid("hs-empty")]["runtime"]),
+		"no runtime target resolves to null runtime")
 
 	for id, row := range rows {
 		for _, dropped := range []string{"runtime_available", "agent_count", "agent_healthy"} {
@@ -93,11 +83,10 @@ func TestHealthSummaryBrokers_RuntimeFromDefaultProfile(t *testing.T) {
 	}
 }
 
-func TestHealthSummaryBrokers_NoProfilesRuntimeNull(t *testing.T) {
+func TestHealthSummaryBrokers_NoTargetRuntimeNull(t *testing.T) {
 	srv, s := testServer(t)
 	createSummaryBroker(t, s, &store.RuntimeBroker{
 		ID: tid("hs-noprof"), Name: "hs-noprof", LastHeartbeat: time.Now(),
-		DefaultProfile: "missing",
 	})
 
 	list, rows := getHealthSummaryBrokers(t, srv)

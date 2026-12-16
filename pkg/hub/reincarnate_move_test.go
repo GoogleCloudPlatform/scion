@@ -37,11 +37,7 @@ func moveTestBroker(id string) *store.RuntimeBroker {
 		Name:             id + "-name",
 		WorkspaceStorage: moveTestStorage("10.0.0.2", "/vol1", "projects", true),
 		Capabilities:     &store.BrokerCapabilities{AgentMove: true},
-		DefaultProfile:   "k8s",
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s", Type: "kubernetes", Available: true},
-			{Name: "local", Type: "docker", Available: true},
-		},
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: "rt-" + id, Type: "kubernetes", DisplayName: "k8s"},
 	}
 }
 
@@ -82,8 +78,8 @@ func TestEvaluateMoveEligibility_FullPass(t *testing.T) {
 	if v.SourceBroker != (MoveBrokerRef{ID: "src", Name: "src-name"}) || v.TargetBroker != (MoveBrokerRef{ID: "dst", Name: "dst-name"}) {
 		t.Errorf("broker refs = %+v / %+v", v.SourceBroker, v.TargetBroker)
 	}
-	if v.Profile != "k8s" || v.RuntimeType != "kubernetes" {
-		t.Errorf("profile = %q/%q, want k8s/kubernetes", v.Profile, v.RuntimeType)
+	if v.RuntimeType != "kubernetes" {
+		t.Errorf("runtimeType = %q, want kubernetes", v.RuntimeType)
 	}
 	if len(v.Checks) != len(moveCheckOrder) {
 		t.Fatalf("got %d checks, want %d", len(v.Checks), len(moveCheckOrder))
@@ -109,21 +105,6 @@ func TestEvaluateMoveEligibility_FullPass(t *testing.T) {
 	}
 	if calls["serves"] != 0 {
 		t.Errorf("serves-project probe called %d times for a user move, want 0", calls["serves"])
-	}
-}
-
-// With no pinned profile, the move resolves the target's own default
-// profile, even when the source's default differs (A6).
-func TestEvaluateMoveEligibility_ResolvesTargetDefaultProfile(t *testing.T) {
-	in := eligibleMoveInput(moveTestProbeCalls{})
-	in.Dst.DefaultProfile = "gke"
-	in.Dst.Profiles = append(in.Dst.Profiles, store.BrokerProfile{Name: "gke", Type: "kubernetes", Available: true})
-	v, ref := evaluateMoveEligibility(in)
-	if ref != nil {
-		t.Fatalf("unexpected refusal: %+v", ref)
-	}
-	if v.Profile != "gke" || v.RuntimeType != "kubernetes" {
-		t.Errorf("profile = %q/%q, want the target default gke/kubernetes", v.Profile, v.RuntimeType)
 	}
 }
 
@@ -282,26 +263,8 @@ func TestEvaluateMoveEligibility_Refusals(t *testing.T) {
 			msgContain: `runtime "docker"`,
 		},
 		{
-			name:   "unknown target profile",
-			mutate: func(in *moveEligibilityInput, calls moveTestProbeCalls) { in.Profile = "gpu" },
-			check:  moveCheckTargetProfile, status: http.StatusConflict, code: ErrCodeConflict,
-			msgContain: `has no profile "gpu"`,
-		},
-		{
-			name:   "no target default profile",
-			mutate: func(in *moveEligibilityInput, calls moveTestProbeCalls) { in.Dst.DefaultProfile = "" },
-			check:  moveCheckTargetProfile, status: http.StatusConflict, code: ErrCodeConflict,
-			msgContain: "has no default profile",
-		},
-		{
-			name:   "target profile unavailable",
-			mutate: func(in *moveEligibilityInput, calls moveTestProbeCalls) { in.Dst.Profiles[0].Available = false },
-			check:  moveCheckTargetProfile, status: http.StatusConflict, code: ErrCodeConflict,
-			msgContain: `profile "k8s" is not available`,
-		},
-		{
-			name:   "clone-per-agent onto docker profile",
-			mutate: func(in *moveEligibilityInput, calls moveTestProbeCalls) { in.Profile = "local" },
+			name:   "clone-per-agent onto docker target",
+			mutate: func(in *moveEligibilityInput, calls moveTestProbeCalls) { in.Dst.RuntimeTarget.Type = "docker" },
 			check:  moveCheckTargetProfile, status: http.StatusConflict, code: ErrCodeConflict,
 			msgContain: `runtime type "docker"`,
 		},

@@ -138,10 +138,10 @@ func TestResolvePassthroughProfile(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			broker := &store.RuntimeBroker{
-				Profiles:       tc.profiles,
-				DefaultProfile: tc.defaultProfile,
-				RuntimeTarget:  tc.runtimeTarget,
+				RuntimeTarget: tc.runtimeTarget,
 			}
+			_ = tc.profiles
+			_ = tc.defaultProfile
 			gotProfile, got := resolvePassthroughProfile(broker, tc.profileName)
 			assert.Equal(t, tc.wantProfile, gotProfile)
 			assert.Equal(t, tc.want, got)
@@ -383,11 +383,11 @@ func useLocalAndSandboxProfiles(t *testing.T, s store.Store, brokerID, defaultPr
 	ctx := context.Background()
 	b, err := s.GetRuntimeBroker(ctx, brokerID)
 	require.NoError(t, err)
-	b.Profiles = []store.BrokerProfile{
-		{Name: "local", Type: "docker", Available: true},
-		{Name: "sandbox", Type: "cloudrun-sandbox", Available: true},
+	rtType := "docker"
+	if defaultProfile == "sandbox" {
+		rtType = "cloudrun-sandbox"
 	}
-	b.DefaultProfile = defaultProfile
+	b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-" + brokerID + "-" + rtType), Type: rtType, DisplayName: rtType}
 	require.NoError(t, s.UpdateRuntimeBroker(ctx, b))
 }
 
@@ -483,7 +483,6 @@ func TestPassthrough_CreateFollowsResolvedProfileType(t *testing.T) {
 				Name:      "pt-mixed-create",
 				ProjectID: project.ID,
 				Task:      "passthrough on a broker with two profiles",
-				Profile:   tc.requestProfile,
 				GCPIdentity: &GCPIdentityAssignment{
 					MetadataMode: "passthrough",
 				},

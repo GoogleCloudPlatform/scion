@@ -1143,9 +1143,10 @@ func TestProjectSettings_PartialPutKeepsDefaultGCPIdentity(t *testing.T) {
 		hubclient.ProjectSettings{DefaultGCPIdentityMode: "assign", DefaultGCPIdentityServiceAccountID: sa.ID})
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 
+	// Retired per-profile identity field is rejected with 400.
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
 		map[string]any{"defaultGCPIdentityServiceAccountIDByProfile": map[string]string{"k8s": profileSA.ID}})
-	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	require.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
 
 	rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+project.ID+"/settings", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -1153,7 +1154,6 @@ func TestProjectSettings_PartialPutKeepsDefaultGCPIdentity(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	assert.Equal(t, "assign", got.DefaultGCPIdentityMode)
 	assert.Equal(t, sa.ID, got.DefaultGCPIdentityServiceAccountID)
-	assert.Equal(t, map[string]string{"k8s": profileSA.ID}, got.DefaultGCPIdentityServiceAccountIDByProfile)
 }
 
 // The mode/service account pair is validated on its merged value.

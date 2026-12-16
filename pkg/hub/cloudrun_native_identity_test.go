@@ -68,12 +68,14 @@ func crProfile(now time.Time) store.BrokerProfile {
 // crReportedBroker is a broker holding profiles, with "cr" as its default
 // profile.
 func crReportedBroker(profiles ...store.BrokerProfile) *store.RuntimeBroker {
-	return &store.RuntimeBroker{
-		ID:             "b1",
-		Name:           "broker-cr",
-		DefaultProfile: "cr",
-		Profiles:       profiles,
+	b := &store.RuntimeBroker{
+		ID:   "b1",
+		Name: "broker-cr",
 	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-b1", Type: profiles[0].Type, DisplayName: profiles[0].Name}
+	}
+	return b
 }
 
 func crAssign(email string) *store.GCPIdentityConfig {
@@ -277,7 +279,9 @@ func crDispatcher(t *testing.T, profiles []store.BrokerProfile, profileName stri
 		Slug:     "broker-cr",
 		Endpoint: "http://localhost:9800",
 		Status:   store.BrokerStatusOnline,
-		Profiles: profiles,
+	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-host-cr"), Type: profiles[0].Type, DisplayName: profiles[0].Name}
 	}
 	for _, m := range mutate {
 		m(broker)
@@ -438,11 +442,14 @@ func (f *gcpMintFixture) attachBroker(t *testing.T, profiles []store.BrokerProfi
 	t.Helper()
 	ctx := context.Background()
 	brokerID := tid("broker-mint-" + strings.ReplaceAll(agentProfile, "-", ""))
-	require.NoError(t, f.Store.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+	b := &store.RuntimeBroker{
 		ID: brokerID, Name: "broker-" + agentProfile, Slug: "broker-" + agentProfile,
 		Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline,
-		Profiles: profiles,
-	}))
+	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-mint-" + agentProfile), Type: profiles[0].Type, DisplayName: profiles[0].Name}
+	}
+	require.NoError(t, f.Store.CreateRuntimeBroker(ctx, b))
 	f.mutateAgent(t, func(a *store.Agent) {
 		a.RuntimeBrokerID = brokerID
 		a.AppliedConfig.Profile = agentProfile
@@ -605,7 +612,7 @@ func TestApplyProfileSAMappings_CloudRunCapability(t *testing.T) {
 	assert.True(t, cr.CloudRunNativeIdentity)
 	assert.True(t, cr.CloudRunBlockAccount)
 	assert.Equal(t, r.ServiceAccountMappings, cr.ServiceAccountMappings)
-	assert.True(t, brokerProfileNativelyAssigns(&store.RuntimeBroker{Profiles: profiles}, "cr"))
+	assert.True(t, brokerProfileNativelyAssigns(&store.RuntimeBroker{RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-cr", Type: "cloudrun"}}, "cr"))
 
 	r.CloudRunBlockAccount = false
 	changed, _ = applyProfileSAMappings(profiles, []brokerProfileSAMappings{r, gke},
@@ -642,7 +649,8 @@ func TestKubernetesIdentityNotMapped_Version2ReportRefuses(t *testing.T) {
 	p := precheckProfile(now)
 	p.MappingsReportVersion = kubernetesSAReportMinVersion
 	require.Equal(t, 2, kubernetesSAReportMinVersion)
-	broker := &store.RuntimeBroker{ID: "b1", Name: "broker-a", Profiles: []store.BrokerProfile{p}}
+	broker := &store.RuntimeBroker{ID: "b1", Name: "broker-a"}
+	_ = p
 	got := kubernetesIdentityNotMapped(broker, "gke", precheckAssign(precheckGSA), now)
 	require.NotNil(t, got)
 	assert.Equal(t, identityNotMappedPrecheck{Account: precheckGSA, Profile: "gke", Broker: "broker-a", Namespace: "agents"}, *got)
@@ -695,7 +703,7 @@ func TestAgentGCPToken_CloudRunProfileGoneFromBrokerRow(t *testing.T) {
 
 	broker, err := f.Store.GetRuntimeBroker(ctx, brokerID)
 	require.NoError(t, err)
-	broker.Profiles = []store.BrokerProfile{native}
+	broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-cr2", Type: "cloudrun", DisplayName: native.Name}
 	require.NoError(t, f.Store.UpdateRuntimeBroker(ctx, broker))
 
 	assert.False(t, grantHasGCPScope(t, f), "the scope is withheld once the profile is gone")
@@ -1214,13 +1222,10 @@ func TestGCPSARemove_CloudRunAllowListNotABrokerMapping(t *testing.T) {
 	inst.ServiceAccountMappings = cr.ServiceAccountMappings
 	broker := &store.RuntimeBroker{
 		ID: tid("broker-rm-cr"), Name: "rm-cr-broker", Slug: "rm-cr-broker", Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s", Type: "kubernetes", MappingsReported: true,
-				ServiceAccountMappings: []store.BrokerProfileSAMapping{{GSA: sa.Email}}},
-			cr,
-			inst,
-		},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-rm-cr"), Type: "cloudrun", DisplayName: "cr"},
 	}
+	_ = cr
+	_ = inst
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
 		ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name, Status: "online",
@@ -1332,8 +1337,7 @@ func TestDispatch_CloudRunStoredEnvMarkerIgnored(t *testing.T) {
 		t.Run(op.name+" non-native", func(t *testing.T) {
 			d, m, a := crDispatcher(t, []store.BrokerProfile{crProfile(now)}, "cr", crAssign(crUnlistedGSA), true,
 				func(b *store.RuntimeBroker) {
-					b.Profiles[0].CloudRunNativeIdentity = false
-					b.Profiles[0].Type = "docker"
+					b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-docker", Type: "docker", DisplayName: "docker"}
 				})
 			a.AppliedConfig.Env = map[string]string{envNativeCloudRun: "1"}
 			_ = op.run(d, a)

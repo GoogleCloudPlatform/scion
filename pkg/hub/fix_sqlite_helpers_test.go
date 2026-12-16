@@ -223,7 +223,7 @@ var errManagedRecordWrite = errors.New("simulated store outage")
 func managedCreate(t *testing.T, srv *Server, projectID, name string) *httptest.ResponseRecorder {
 	t.Helper()
 	return doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-		Name: name, ProjectID: projectID, Task: "do it", Profile: ManagedAgentsProfile,
+		Name: name, ProjectID: projectID, Task: "do it", ManagedAgent: true,
 	})
 }
 

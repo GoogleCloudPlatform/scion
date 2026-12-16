@@ -119,19 +119,16 @@ func TestWarnGCPTelemetryBlockedWithoutCredentials(t *testing.T) {
 	brokerStore := &fakeTelemetryBrokerStore{
 		brokers: map[string]*store.RuntimeBroker{
 			"broker-local": {
-				ID:             "broker-local",
-				DefaultProfile: "local",
-				Profiles:       []store.BrokerProfile{{Name: "local", Type: "docker"}},
+				ID:            "broker-local",
+				RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-local", Type: "docker", DisplayName: "local"},
 			},
 			"broker-k8s": {
-				ID:             "broker-k8s",
-				DefaultProfile: "gke",
-				Profiles:       []store.BrokerProfile{{Name: "gke", Type: "kubernetes"}},
+				ID:            "broker-k8s",
+				RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s", Type: "kubernetes", DisplayName: "gke"},
 			},
 			"broker-cloudrun": {
-				ID:             "broker-cloudrun",
-				DefaultProfile: "cr",
-				Profiles:       []store.BrokerProfile{{Name: "cr", Type: "cloudrun"}},
+				ID:            "broker-cloudrun",
+				RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-cr", Type: "cloudrun", DisplayName: "cr"},
 			},
 		},
 	}
@@ -404,7 +401,7 @@ func TestMetricsDashboard_TelemetryHintWhenGCPBlockedWithoutCredentials(t *testi
 		srv := newServer(gcpTel, "", nil, &fakeTelemetryBrokerStore{
 			list: []store.RuntimeBroker{{
 				ID:       "broker-k8s",
-				Profiles: []store.BrokerProfile{{Name: "gke", Type: "kubernetes"}},
+				RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-2", Type: "kubernetes", DisplayName: "gke"},
 			}},
 		})
 		rec := httptest.NewRecorder()

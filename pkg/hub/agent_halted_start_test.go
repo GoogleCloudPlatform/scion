@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -244,7 +245,7 @@ func TestRestoreAgent_EventCarriesDisplayRuntime(t *testing.T) {
 	broker := &store.RuntimeBroker{
 		ID: tid("restore-rt-broker"), Name: "Restore RT Broker", Slug: "restore-rt-broker",
 		Status:   store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{{Name: "k8s-prod", Type: "kubernetes", Available: true}},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-halted-start"), Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, f.store.CreateRuntimeBroker(ctx, broker))
 	// Point the row at the broker with no runtime recorded, then soft-delete

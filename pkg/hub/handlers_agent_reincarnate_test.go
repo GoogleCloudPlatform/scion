@@ -606,7 +606,9 @@ func TestReincarnateAgent_SameBrokerEmptyPerAgent_UnrecordedRuntime(t *testing.T
 			ctx := context.Background()
 
 			broker.Capabilities = &store.BrokerCapabilities{Reprovision: true, EmptyPerAgentWorkspace: true, ReprovisionEmptyPerAgent: true}
-			broker.Profiles = tc.profiles
+			if len(tc.profiles) > 0 && tc.profiles[0].Type != "" {
+				broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-reinc-" + tc.name), Type: tc.profiles[0].Type, DisplayName: tc.profiles[0].Name}
+			}
 			require.NoError(t, s.UpdateRuntimeBroker(ctx, broker))
 			project.GitRemote = ""
 			project.Labels = map[string]string{store.LabelWorkspaceMode: store.WorkspaceModePerAgent}
@@ -5606,7 +5608,6 @@ func TestReincarnateAgent_AC2b_Matrix_CreateAndReincarnateAgree(t *testing.T) {
 			explicit: CreateAgentRequest{
 				HarnessConfig: "explicit-hc",
 				HarnessAuth:   "explicit-auth",
-				Profile:       "explicit-profile",
 				Config: &api.ScionConfig{
 					Model:         "explicit-model",
 					ThinkingLevel: tl(2),

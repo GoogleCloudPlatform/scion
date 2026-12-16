@@ -86,7 +86,9 @@ func addStandaloneBroker(t *testing.T, s store.Store, name string, profiles ...s
 		Slug:     "wi-hub-" + name + "-" + tidSlugSafe(t.Name()),
 		Endpoint: "http://localhost:9800",
 		Status:   store.BrokerStatusOnline,
-		Profiles: profiles,
+	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-wi-hub-" + name + "-" + t.Name()), Type: profiles[0].Type, DisplayName: name}
 	}
 	require.NoError(t, s.CreateRuntimeBroker(context.Background(), b))
 	return b
@@ -192,7 +194,6 @@ func TestBrokerHeartbeat_WorkloadIdentityTargetsFlatRowDropsProfile(t *testing.T
 	got := wiLoadBroker(t, s, b.ID)
 	assert.Equal(t, []store.WorkloadIdentityTarget{{Pool: "cluster-project.svc.id.goog", Namespace: "agents"}},
 		got.WorkloadIdentityTargets, "kept on a flat row, profile dropped")
-	assert.Empty(t, got.Profiles)
 
 	// The flat row is a mint target like a legacy profile.
 	plan := workloadIdentityMintPlanFor([]*store.RuntimeBroker{got})

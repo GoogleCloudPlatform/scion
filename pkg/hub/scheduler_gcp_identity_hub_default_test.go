@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -586,8 +587,18 @@ func TestScheduledDispatch_HubDefaultPassthroughProfileAndSandboxTranslation(t *
 
 			b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
 			require.NoError(t, err)
-			b.Profiles = tc.profiles
-			b.DefaultProfile = tc.brokerDefault
+			if len(tc.profiles) > 0 {
+				rtType := tc.profiles[0].Type
+				for _, p := range tc.profiles {
+					if p.Name == tc.brokerDefault {
+						rtType = p.Type
+						break
+					}
+				}
+				if rtType != "" {
+					b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-sched-" + b.ID), Type: rtType, DisplayName: rtType}
+				}
+			}
 			require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
 			_, err = f.store.SetRuntimeBrokerGCPHost(ctx, f.broker.ID, hostSAEmail, hostProjectID)
 			require.NoError(t, err)
@@ -676,11 +687,11 @@ func TestScheduledDispatch_ProjectDefaultPassthroughFollowsProfileType(t *testin
 
 			b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
 			require.NoError(t, err)
-			b.Profiles = []store.BrokerProfile{
-				{Name: "local", Type: "docker", Available: true},
-				{Name: "sandbox", Type: "cloudrun-sandbox", Available: true},
+			rtType := "docker"
+			if tc.brokerDefault == "sandbox" {
+				rtType = "cloudrun-sandbox"
 			}
-			b.DefaultProfile = tc.brokerDefault
+			b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-sched-sb-" + b.ID), Type: rtType, DisplayName: rtType}
 			require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
 			hostEmail := hostSAEmail
 			if tc.noHostSA {

@@ -164,10 +164,9 @@ func TestDispatchImageTagFor_Profile(t *testing.T) {
 		return srv
 	}
 
-	srv := newSrv(t, brokerRowStore{broker: &store.RuntimeBroker{ID: "b1", DefaultProfile: "k8s"}})
+	srv := newSrv(t, brokerRowStore{broker: &store.RuntimeBroker{ID: "b1"}})
 	assert.Equal(t, "db-k8s", srv.dispatchImageTagFor("b1", "k8s"))
 	assert.Equal(t, "file-top", srv.dispatchImageTagFor("b1", "local"))
-	assert.Equal(t, "db-k8s", srv.dispatchImageTagFor("b1", ""), "no profile: the broker's default profile")
 
 	srv = newSrv(t, brokerRowStore{err: errors.New("database unavailable")})
 	assert.Equal(t, "file-top", srv.dispatchImageTagFor("b1", ""), "unreadable broker: hub scope")
@@ -176,19 +175,9 @@ func TestDispatchImageTagFor_Profile(t *testing.T) {
 	// A flat broker (a runtime target, no profiles) resolves at hub scope,
 	// even for an agent that recorded a profile; the tag reaches it through
 	// HubAgentDefaults.
-	srv = newSrv(t, brokerRowStore{broker: &store.RuntimeBroker{ID: "flat", DefaultProfile: "k8s", RuntimeTarget: &api.RuntimeTargetDescriptor{}}})
+	srv = newSrv(t, brokerRowStore{broker: &store.RuntimeBroker{ID: "flat", RuntimeTarget: &api.RuntimeTargetDescriptor{}}})
 	assert.Equal(t, "file-top", srv.dispatchImageTagFor("flat", ""), "flat broker: hub scope")
 	assert.Equal(t, "file-top", srv.dispatchImageTagFor("flat", "k8s"), "flat broker: hub scope, profile ignored")
-
-	// The co-located broker with no saved profile resolves to its default
-	// profile against the hub catalog (the hub does not leave the tag to it,
-	// as it does the registry).
-	srv = newSrv(t, brokerRowStore{broker: &store.RuntimeBroker{ID: "colocated", DefaultProfile: "k8s"}})
-	srv.SetEmbeddedBrokerID("colocated")
-	assert.Equal(t, "db-k8s", srv.dispatchImageTagFor("colocated", ""))
-	srv = newSrv(t, brokerRowStore{broker: &store.RuntimeBroker{ID: "colocated", DefaultProfile: "gone"}})
-	srv.SetEmbeddedBrokerID("colocated")
-	assert.Equal(t, "file-top", srv.dispatchImageTagFor("colocated", ""), "a default profile outside the catalog has no profile layers")
 }
 
 // TestImageTag_VersionDefault: with image_tag unset, a release build of the

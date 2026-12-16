@@ -676,8 +676,7 @@ func setupBundleMoveYieldFixture(t *testing.T) (*moveFixture, *memBundleYieldSto
 			AgentMoveBundle: true,
 		}
 		dst.WorkspaceStorage = &api.BrokerWorkspaceStorage{Backend: api.WorkspaceStorageBackendLocal}
-		dst.Profiles = []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}}
-		dst.DefaultProfile = "docker"
+		dst.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-stop-dst-docker"), Type: "docker", DisplayName: "docker"}
 	})
 	ctx := context.Background()
 
@@ -689,8 +688,7 @@ func setupBundleMoveYieldFixture(t *testing.T) (*moveFixture, *memBundleYieldSto
 		AgentMoveBundle: true,
 	}
 	src.WorkspaceStorage = &api.BrokerWorkspaceStorage{Backend: api.WorkspaceStorageBackendLocal}
-	src.Profiles = []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}}
-	src.DefaultProfile = "docker"
+	src.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-stop-src-docker"), Type: "docker", DisplayName: "docker"}
 	require.NoError(t, f.s.UpdateRuntimeBroker(ctx, src))
 	f.src = src
 

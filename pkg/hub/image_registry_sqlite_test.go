@@ -42,7 +42,7 @@ func registryBrokers(t *testing.T, st store.Store) (reporting, silent, withDefau
 	}
 	reporting = mk("reg-reporting", store.RuntimeBroker{Capabilities: &store.BrokerCapabilities{NodeImageRegistry: "node-1.example"}})
 	silent = mk("reg-silent", store.RuntimeBroker{Capabilities: &store.BrokerCapabilities{}})
-	withDefault = mk("reg-default", store.RuntimeBroker{DefaultProfile: "k8s"})
+	withDefault = mk("reg-default", store.RuntimeBroker{})
 	flat = mk("reg-flat", store.RuntimeBroker{Endpoint: "http://flat.invalid",
 		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("reg-flat-target-" + t.Name()), Type: "docker"}})
 	return

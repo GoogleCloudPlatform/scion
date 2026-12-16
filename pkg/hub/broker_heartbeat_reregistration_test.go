@@ -57,10 +57,6 @@ func (s *reregisterAfterBrokerReadStore) GetRuntimeBroker(ctx context.Context, i
 	if err != nil {
 		return nil, err
 	}
-	reg.Profiles = []store.BrokerProfile{
-		{Name: "reregistered-a", Type: "docker", Available: true},
-		{Name: "reregistered-b", Type: "kubernetes", Available: true},
-	}
 	reg.Endpoint = "https://reregistered.example.test"
 	if err := s.Store.UpdateRuntimeBroker(ctx, reg); err != nil {
 		return nil, err
@@ -85,7 +81,6 @@ func TestBrokerHeartbeat_ConcurrentReregistrationSurvives(t *testing.T) {
 		Slug:     "hb-rereg-broker",
 		Status:   store.BrokerStatusOnline,
 		Endpoint: "https://original.example.test",
-		Profiles: []store.BrokerProfile{{Name: "original", Type: "docker", Available: true}},
 	}
 	require.NoError(t, base.CreateRuntimeBroker(ctx, broker))
 	wrapped.brokerID = broker.ID
@@ -100,12 +95,6 @@ func TestBrokerHeartbeat_ConcurrentReregistrationSurvives(t *testing.T) {
 
 	got, err := base.GetRuntimeBroker(ctx, broker.ID)
 	require.NoError(t, err)
-	names := make([]string, 0, len(got.Profiles))
-	for _, p := range got.Profiles {
-		names = append(names, p.Name)
-	}
-	assert.Equal(t, []string{"reregistered-a", "reregistered-b"}, names,
-		"the heartbeat must not write back the profile set it read before the re-registration")
 	assert.Equal(t, "https://reregistered.example.test", got.Endpoint,
 		"the heartbeat must not write back a column it does not refresh")
 	require.NotNil(t, got.Capabilities)

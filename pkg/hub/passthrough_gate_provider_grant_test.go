@@ -206,7 +206,7 @@ func TestPassthroughGate_EvaluateMatrixAndAuthPathPrecedence(t *testing.T) {
 		CreatedBy:                  w.brokerOwner.ID,
 		GCPHostServiceAccountEmail: hostSA,
 		GCPHostProjectID:           "q5-proj",
-		Profiles:                   []store.BrokerProfile{{Name: "default", Type: "docker", Available: true}},
+		RuntimeTarget:              &api.RuntimeTargetDescriptor{ID: tid("rt-q5-legacy"), Type: "docker", DisplayName: "default"},
 	}
 	require.NoError(t, w.s.CreateRuntimeBroker(ctx, legacyBroker))
 
@@ -517,7 +517,7 @@ func TestPassthroughGate_EvaluateMatrixAndAuthPathPrecedence(t *testing.T) {
 		CreatedBy:                  w.brokerOwner.ID,
 		GCPHostServiceAccountEmail: hostSA,
 		GCPHostProjectID:           "q5-proj",
-		Profiles:                   []store.BrokerProfile{{Name: "default", Type: "docker", Available: true}},
+		RuntimeTarget:              &api.RuntimeTargetDescriptor{ID: tid("rt-q5-legacy"), Type: "docker", DisplayName: "default"},
 	}
 	require.NoError(t, w.s.CreateRuntimeBroker(ctx, unlinkedOff))
 	d = w.srv.evaluatePassthroughIdentity(ctxFor(w.projectMember), nil, unlinkedOff, w.projectA.ID, SurfacePassthroughCreate)
@@ -1038,7 +1038,7 @@ func TestPassthroughGate_Surface_ProjectDefault(t *testing.T) {
 			AutoProvide:                true,
 			GCPHostServiceAccountEmail: crSA,
 			GCPHostProjectID:           "pd-cr-proj",
-			Profiles:                   []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}},
+			RuntimeTarget:              &api.RuntimeTargetDescriptor{ID: tid("rt-q5-owned"), Type: "docker", DisplayName: "docker"},
 		}
 		require.NoError(t, w.s.CreateRuntimeBroker(ctx, ownedDocker))
 		require.NoError(t, w.s.AddProjectProvider(ctx, &store.ProjectProvider{

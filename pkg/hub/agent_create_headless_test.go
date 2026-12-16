@@ -1012,11 +1012,7 @@ func TestHeadlessCreate_ProjectDefaultsParityTable(t *testing.T) {
 
 		broker, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
 		require.NoError(t, err)
-		broker.Profiles = []store.BrokerProfile{{
-			Name:      "k8s-gpu",
-			Type:      "kubernetes",
-			Available: true,
-		}}
+		broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-k8s-gpu"), Type: "kubernetes", DisplayName: "k8s-gpu"}
 		require.NoError(t, f.store.UpdateRuntimeBroker(ctx, broker))
 
 		byProfileJSON, err := json.Marshal(map[string]string{"k8s-gpu": sa.ID})

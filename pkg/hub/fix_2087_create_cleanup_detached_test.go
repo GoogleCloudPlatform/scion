@@ -234,7 +234,7 @@ func TestCreateAgent_CanceledRequest_ManagedFailureCleanupStillRuns(t *testing.T
 		Name:      "canceled-managed-agent",
 		ProjectID: project.ID,
 		Task:      "do something",
-		Profile:   ManagedAgentsProfile,
+		ManagedAgent: true,
 	})
 	backend.cancelRequest = cancel
 	serve()

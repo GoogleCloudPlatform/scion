@@ -253,8 +253,7 @@ func setupBundleMoveWorkerFixture(t *testing.T) *bundleMoveWorkerFixture {
 		dst.WorkspaceStorage = &api.BrokerWorkspaceStorage{
 			Backend: api.WorkspaceStorageBackendLocal,
 		}
-		dst.Profiles = []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}}
-		dst.DefaultProfile = "docker"
+		dst.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-dst-docker"), Type: "docker", DisplayName: "docker"}
 	})
 	ctx := context.Background()
 
@@ -269,8 +268,7 @@ func setupBundleMoveWorkerFixture(t *testing.T) *bundleMoveWorkerFixture {
 	src.WorkspaceStorage = &api.BrokerWorkspaceStorage{
 		Backend: api.WorkspaceStorageBackendLocal,
 	}
-	src.Profiles = []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}}
-	src.DefaultProfile = "docker"
+	src.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-src-docker"), Type: "docker", DisplayName: "docker"}
 	require.NoError(t, f.s.UpdateRuntimeBroker(ctx, src))
 	f.src = src
 
@@ -997,7 +995,8 @@ func TestMoveBundleWorker_ModeChangesBetweenPlanAndRecheck(t *testing.T) {
 			b, err := bf.s.GetRuntimeBroker(ctx, pair.id)
 			require.NoError(t, err)
 			b.WorkspaceStorage = pair.ws
-			b.Profiles = k8sProfiles
+			b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-k8s-" + b.ID), Type: "kubernetes", DisplayName: "k8s"}
+			_ = k8sProfiles
 			require.NoError(t, bf.s.UpdateRuntimeBroker(ctx, b))
 		}
 		require.NoError(t, bf.s.SetAgentWorkspacePlacement(ctx, bf.agent.ID, api.WorkspacePlacementExport))

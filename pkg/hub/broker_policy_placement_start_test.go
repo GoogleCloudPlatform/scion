@@ -386,11 +386,9 @@ func TestBrokerPolicy_Placement_MoveRefusal(t *testing.T) {
 		Backend: api.WorkspaceStorageBackendNFS,
 		NFS:     &api.BrokerNFSWorkspaceStorage{Server: "10.0.0.2", Export: "/vol1", SubPathRoot: "projects", Healthy: true, ExportID: "exp-p4"},
 	}
-	profiles := []store.BrokerProfile{{Name: "k8s", Type: "kubernetes", Available: true}}
 	for _, b := range []*store.RuntimeBroker{src, dstUnmanaged, dstApproved} {
 		b.WorkspaceStorage = storage
-		b.DefaultProfile = "k8s"
-		b.Profiles = profiles
+		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-" + b.ID), Type: "kubernetes", DisplayName: "k8s"}
 		require.NoError(t, s.UpdateRuntimeBroker(ctx, b))
 	}
 

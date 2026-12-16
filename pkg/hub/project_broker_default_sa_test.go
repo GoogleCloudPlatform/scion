@@ -120,9 +120,7 @@ func TestProjectSettings_BrokerDefaultSA_ValidationAndAuthz(t *testing.T) {
 		ID:             tid("settings-legacy-" + t.Name()),
 		Name:           "legacy-profile-broker",
 		Slug:           "legacy-profile-broker",
-		Status:         store.BrokerStatusOnline,
-		Profiles:       []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}},
-		DefaultProfile: "local",
+		Status: store.BrokerStatusOnline,
 	}
 	require.NoError(t, s.CreateRuntimeBroker(context.Background(), legacy))
 
@@ -278,9 +276,7 @@ func TestProjectSettings_BrokerDefaultSA_DeletedBrokerCleanupAndReadIgnore(t *te
 		ID:             tid("settings-legacy-read-ignore"),
 		Name:           "legacy-read-ignore",
 		Slug:           "legacy-read-ignore",
-		Status:         store.BrokerStatusOnline,
-		Profiles:       []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}},
-		DefaultProfile: "local",
+		Status: store.BrokerStatusOnline,
 	}
 	require.NoError(t, s.CreateRuntimeBroker(context.Background(), legacy))
 	projWithLegacyKey := *projReloaded

@@ -1842,63 +1842,6 @@ func TestCreateAgent_GitProjectDefaultBranchFallback(t *testing.T) {
 	assert.Equal(t, intPtr(1), persisted.AppliedConfig.GitClone.Depth)
 }
 
-func TestCreateAgent_ProfileStoredInAppliedConfig(t *testing.T) {
-	disp := &createAgentDispatcher{createPhase: string(state.PhaseRunning)}
-	srv, s, project := setupCreateAgentServer(t, disp)
-	ctx := context.Background()
-
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-		Name:      "profiled-agent",
-		ProjectID: project.ID,
-		Profile:   "custom-profile",
-		Task:      "do something",
-	})
-
-	require.Equal(t, http.StatusCreated, rec.Code)
-
-	var resp CreateAgentResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	require.NotNil(t, resp.Agent)
-	require.NotNil(t, resp.Agent.AppliedConfig)
-	assert.Equal(t, "custom-profile", resp.Agent.AppliedConfig.Profile,
-		"Profile should be stored in AppliedConfig")
-
-	// Verify it's persisted in the store
-	persisted, err := s.GetAgent(ctx, resp.Agent.ID)
-	require.NoError(t, err)
-	require.NotNil(t, persisted.AppliedConfig)
-	assert.Equal(t, "custom-profile", persisted.AppliedConfig.Profile)
-}
-
-func TestCreateAgent_ProfileStoredWithConfigOverride(t *testing.T) {
-	disp := &createAgentDispatcher{createPhase: string(state.PhaseRunning)}
-	srv, s, project := setupCreateAgentServer(t, disp)
-	ctx := context.Background()
-
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-		Name:      "profiled-agent-with-config",
-		ProjectID: project.ID,
-		Profile:   "other-profile",
-		Task:      "do something",
-		Config:    &api.ScionConfig{Image: "custom-image:latest"},
-	})
-
-	require.Equal(t, http.StatusCreated, rec.Code)
-
-	var resp CreateAgentResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	require.NotNil(t, resp.Agent)
-	require.NotNil(t, resp.Agent.AppliedConfig)
-	assert.Equal(t, "other-profile", resp.Agent.AppliedConfig.Profile,
-		"Profile should be stored even when config override is present")
-	assert.Equal(t, "custom-image:latest", resp.Agent.AppliedConfig.Image)
-
-	persisted, err := s.GetAgent(ctx, resp.Agent.ID)
-	require.NoError(t, err)
-	require.NotNil(t, persisted.AppliedConfig)
-	assert.Equal(t, "other-profile", persisted.AppliedConfig.Profile)
-}
-
 func TestCreateAgent_ScionConfigInlineConfigPreserved(t *testing.T) {
 	disp := &createAgentDispatcher{createPhase: string(state.PhaseRunning)}
 	srv, s, project := setupCreateAgentServer(t, disp)
@@ -2132,37 +2075,6 @@ func TestCreateAgent_HarnessFromRequestField(t *testing.T) {
 
 // TestGetAgent_ProfileInResponse verifies that profile is returned in the
 // single-agent GET response via appliedConfig.
-func TestGetAgent_ProfileInResponse(t *testing.T) {
-	disp := &createAgentDispatcher{createPhase: string(state.PhaseRunning)}
-	srv, s, project := setupCreateAgentServer(t, disp)
-	ctx := context.Background()
-
-	// Create agent with explicit profile
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-		Name:      "profile-get-agent",
-		ProjectID: project.ID,
-		Profile:   "docker-dev",
-	})
-	require.Equal(t, http.StatusCreated, rec.Code)
-
-	var resp CreateAgentResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-
-	agent, err := s.GetAgent(ctx, resp.Agent.ID)
-	require.NoError(t, err)
-
-	// Verify single-agent GET returns profile in appliedConfig
-	rec2 := doRequest(t, srv, http.MethodGet, "/api/v1/agents/"+agent.ID, nil)
-	require.Equal(t, http.StatusOK, rec2.Code)
-
-	var got map[string]interface{}
-	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &got))
-	ac, ok := got["appliedConfig"].(map[string]interface{})
-	require.True(t, ok, "response should include appliedConfig")
-	assert.Equal(t, "docker-dev", ac["profile"],
-		"GET agent response appliedConfig should contain profile")
-}
-
 // TestHeartbeat_BackfillsProfile verifies that the heartbeat handler
 // backfills the profile in AppliedConfig when the agent record is missing it.
 func TestHeartbeat_BackfillsProfile(t *testing.T) {

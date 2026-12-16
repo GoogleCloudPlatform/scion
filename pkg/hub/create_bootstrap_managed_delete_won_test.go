@@ -146,7 +146,7 @@ func TestManagedCreate_DeleteWon_BeforeWrite_StopsInteraction(t *testing.T) {
 			useManagedBackend(t, backend)
 
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-				Name: "mgd-" + string(rune('a'+i)), ProjectID: project.ID, Task: "do it", Profile: ManagedAgentsProfile,
+				Name: "mgd-" + string(rune('a'+i)), ProjectID: project.ID, Task: "do it", ManagedAgent: true,
 			})
 			require.NotEmpty(t, agentID, "the hook ran: %d %s", rec.Code, rec.Body.String())
 
@@ -205,7 +205,7 @@ func TestManagedCreate_DeleteWon_AfterWrite_Answers409WithoutSecondStop(t *testi
 			useManagedBackend(t, backend)
 
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-				Name: "mgd-after-" + string(rune('a'+i)), ProjectID: project.ID, Task: "do it", Profile: ManagedAgentsProfile,
+				Name: "mgd-after-" + string(rune('a'+i)), ProjectID: project.ID, Task: "do it", ManagedAgent: true,
 			})
 			require.NotEmpty(t, agentID, "the hook ran: %d %s", rec.Code, rec.Body.String())
 			warnings := requireDeletedDuringCreate(t, rec, agentID)
@@ -229,7 +229,7 @@ func TestManagedCreate_NoTask_DeleteWon_Answers409(t *testing.T) {
 	}}
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-		Name: "mgd-notask", ProjectID: project.ID, Profile: ManagedAgentsProfile,
+		Name: "mgd-notask", ProjectID: project.ID, ManagedAgent: true,
 	})
 	require.NotEmpty(t, agentID, "the hook ran: %d %s", rec.Code, rec.Body.String())
 	assert.Empty(t, requireDeletedDuringCreate(t, rec, agentID))
@@ -275,7 +275,7 @@ func TestManagedCreate_DeleteWon_StopFails_Warns(t *testing.T) {
 			useManagedBackend(t, backend)
 
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-				Name: "mgd-stopfail-" + string(rune('a'+i)), ProjectID: project.ID, Task: "do it", Profile: ManagedAgentsProfile,
+				Name: "mgd-stopfail-" + string(rune('a'+i)), ProjectID: project.ID, Task: "do it", ManagedAgent: true,
 			})
 			require.NotEmpty(t, agentID, "the hook ran: %d %s", rec.Code, rec.Body.String())
 			warnings := requireDeletedDuringCreate(t, rec, agentID)
@@ -307,7 +307,7 @@ func TestManagedCreate_DeleteWon_AfterWrite_EngineStopsOnce(t *testing.T) {
 	}}
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-		Name: "mgd-engine", ProjectID: project.ID, Task: "do it", Profile: ManagedAgentsProfile,
+		Name: "mgd-engine", ProjectID: project.ID, Task: "do it", ManagedAgent: true,
 	})
 	require.NotEmpty(t, agentID, "the hook ran: %d %s", rec.Code, rec.Body.String())
 	assert.Empty(t, requireDeletedDuringCreate(t, rec, agentID), "the delete owns the stop")

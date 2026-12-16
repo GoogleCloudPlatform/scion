@@ -3023,10 +3023,7 @@ func TestEnrichAgent_RuntimeMatchesAppliedProfile(t *testing.T) {
 		ID:   tid("runtime-broker-mixed"),
 		Name: "Mixed Broker",
 		Slug: "mixed-broker",
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 
@@ -3059,10 +3056,7 @@ func TestEnrichAgent_RuntimeUnresolvedProfileStaysEmpty(t *testing.T) {
 		ID:   tid("runtime-broker-unresolved"),
 		Name: "Unresolved Broker",
 		Slug: "unresolved-broker",
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 
@@ -3094,10 +3088,7 @@ func TestEnrichAgents_RuntimeMatchesAppliedProfile(t *testing.T) {
 		ID:   tid("runtime-broker-batch"),
 		Name: "Batch Broker",
 		Slug: "batch-broker",
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 
@@ -3138,38 +3129,13 @@ func TestEnrichAgents_RuntimeMatchesAppliedProfile(t *testing.T) {
 // "", not guess), and a broker with an empty-Type profile mixed in (must
 // stay "", not guess from the other profile's type either).
 func TestResolveAgentRuntime(t *testing.T) {
-	mixedBroker := &store.RuntimeBroker{
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+	k8sBroker := &store.RuntimeBroker{
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s", Type: "kubernetes", DisplayName: "k8s"},
 	}
-	singleTypeBroker := &store.RuntimeBroker{
-		Profiles: []store.BrokerProfile{
-			{Name: "default", Type: "kubernetes", Available: true},
-		},
+	dockerBroker := &store.RuntimeBroker{
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-docker", Type: "docker", DisplayName: "docker"},
 	}
-	multiSameTypeBroker := &store.RuntimeBroker{
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s-a", Type: "kubernetes", Available: true},
-			{Name: "k8s-b", Type: "kubernetes", Available: false},
-		},
-	}
-	unavailableMatchBroker := &store.RuntimeBroker{
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: false},
-		},
-	}
-	emptyProfilesBroker := &store.RuntimeBroker{
-		Profiles: []store.BrokerProfile{},
-	}
-	mixedEmptyTypeBroker := &store.RuntimeBroker{
-		Profiles: []store.BrokerProfile{
-			{Name: "a", Type: ""},
-			{Name: "b", Type: "docker"},
-		},
-	}
+	emptyBroker := &store.RuntimeBroker{}
 
 	tests := []struct {
 		name   string
@@ -3180,79 +3146,31 @@ func TestResolveAgentRuntime(t *testing.T) {
 		{
 			name:   "nil agent",
 			agent:  nil,
-			broker: mixedBroker,
+			broker: k8sBroker,
 			want:   "",
 		},
 		{
 			name:   "nil broker",
-			agent:  &store.Agent{AppliedConfig: &store.AgentAppliedConfig{Profile: "k8s-prod"}},
+			agent:  &store.Agent{},
 			broker: nil,
 			want:   "",
 		},
 		{
-			name:   "nil AppliedConfig on mixed-type broker",
+			name:   "kubernetes runtime target",
 			agent:  &store.Agent{},
-			broker: mixedBroker,
-			want:   "",
+			broker: k8sBroker,
+			want:   "kubernetes",
 		},
 		{
-			name:   "nil AppliedConfig on single-type broker",
+			name:   "docker runtime target",
 			agent:  &store.Agent{},
-			broker: singleTypeBroker,
-			want:   "kubernetes",
-		},
-		{
-			name:   "empty Profile on mixed-type broker",
-			agent:  &store.Agent{AppliedConfig: &store.AgentAppliedConfig{}},
-			broker: mixedBroker,
-			want:   "",
-		},
-		{
-			name:   "empty Profile on single-type broker",
-			agent:  &store.Agent{AppliedConfig: &store.AgentAppliedConfig{}},
-			broker: singleTypeBroker,
-			want:   "kubernetes",
-		},
-		{
-			name:   "unmatched Profile on mixed-type broker stays empty",
-			agent:  &store.Agent{AppliedConfig: &store.AgentAppliedConfig{Profile: "does-not-exist"}},
-			broker: mixedBroker,
-			want:   "",
-		},
-		{
-			name:   "unmatched Profile on single-type broker resolves to the shared type",
-			agent:  &store.Agent{AppliedConfig: &store.AgentAppliedConfig{Profile: "does-not-exist"}},
-			broker: singleTypeBroker,
-			want:   "kubernetes",
-		},
-		{
-			name:   "unmatched Profile on a broker with multiple same-type profiles",
-			agent:  &store.Agent{AppliedConfig: &store.AgentAppliedConfig{Profile: "does-not-exist"}},
-			broker: multiSameTypeBroker,
-			want:   "kubernetes",
-		},
-		{
-			name:   "matched Profile wins even when Available is false",
-			agent:  &store.Agent{AppliedConfig: &store.AgentAppliedConfig{Profile: "k8s-prod"}},
-			broker: unavailableMatchBroker,
-			want:   "kubernetes",
-		},
-		{
-			name:   "matched Profile on mixed-type broker",
-			agent:  &store.Agent{AppliedConfig: &store.AgentAppliedConfig{Profile: "docker-default"}},
-			broker: mixedBroker,
+			broker: dockerBroker,
 			want:   "docker",
 		},
 		{
-			name:   "empty Profiles list stays empty",
+			name:   "no runtime target stays empty",
 			agent:  &store.Agent{},
-			broker: emptyProfilesBroker,
-			want:   "",
-		},
-		{
-			name:   "unmatched Profile on a broker with an empty-Type profile stays empty",
-			agent:  &store.Agent{AppliedConfig: &store.AgentAppliedConfig{Profile: "does-not-exist"}},
-			broker: mixedEmptyTypeBroker,
+			broker: emptyBroker,
 			want:   "",
 		},
 	}
@@ -3279,9 +3197,7 @@ func TestEnrichAgent_RuntimeResolvesUnambiguousSingleTypeBroker(t *testing.T) {
 		ID:   tid("runtime-broker-single-type"),
 		Name: "Single Type Broker",
 		Slug: "single-type-broker",
-		Profiles: []store.BrokerProfile{
-			{Name: "default", Type: "kubernetes", Available: true},
-		},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-default", Type: "kubernetes", DisplayName: "default"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 
@@ -3311,10 +3227,7 @@ func TestEnrichAgent_RuntimeNeverOverwritesExplicitValue(t *testing.T) {
 		ID:   tid("runtime-broker-no-overwrite"),
 		Name: "No Overwrite Broker",
 		Slug: "no-overwrite-broker",
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 
@@ -3361,10 +3274,7 @@ func TestEnrichAgents_RuntimeNeverOverwritesExplicitValue(t *testing.T) {
 		ID:   tid("runtime-broker-batch-no-overwrite"),
 		Name: "Batch No Overwrite Broker",
 		Slug: "batch-no-overwrite-broker",
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-prod", Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 

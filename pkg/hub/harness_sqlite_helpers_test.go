@@ -198,10 +198,12 @@ func createTestBroker(t *testing.T, db store.Store, id, name, endpoint string, p
 		Slug:     name,
 		Endpoint: endpoint,
 		Status:   store.BrokerStatusOnline,
-		Profiles: profiles,
 		Labels:   labels,
 		Created:  time.Now(),
 		Updated:  time.Now(),
+	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-" + id), Type: profiles[0].Type, DisplayName: name}
 	}
 	if err := db.CreateRuntimeBroker(context.Background(), broker); err != nil {
 		t.Fatalf("failed to create broker %s: %v", name, err)
