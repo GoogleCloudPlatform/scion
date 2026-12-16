@@ -117,6 +117,27 @@ func (s *Service) leaseRenewInterval() time.Duration {
 	return interval
 }
 
+func (s *Service) reconcileBatchLimit() int {
+	if s.deps.ReconcileBatchLimit > 0 {
+		return s.deps.ReconcileBatchLimit
+	}
+	return DefaultReconcileBatchLimit
+}
+
+func (s *Service) reconcileRowTimeout() time.Duration {
+	if s.deps.ReconcileRowTimeout > 0 {
+		return s.deps.ReconcileRowTimeout
+	}
+	return DefaultReconcileRowTimeout
+}
+
+func (s *Service) executePreCommitTimeout() time.Duration {
+	if s.deps.ExecutePreCommitTimeout > 0 {
+		return s.deps.ExecutePreCommitTimeout
+	}
+	return DefaultExecutePreCommitTimeout
+}
+
 func (s *Service) mover() Mover {
 	if s.deps.Mover != nil {
 		return s.deps.Mover
@@ -321,11 +342,18 @@ func sameParams(active *store.ProjectWorkspaceMigration, req Request, normRemote
 		active.ReincarnateScope == req.Reincarnate
 }
 
-// execute runs steps 1–4 of the workspace migration state machine (§1).
+// execute runs steps 1–5 of the workspace migration state machine (§1).
+// Pre-commit phases (claimed -> moving -> committing / rollback) are bounded
+// by ExecutePreCommitTimeout; post-commit step 5 (runReincarnating) runs under
+// workCtx so lease renewal and shutdown cancellation apply without cutting off
+// legitimate batch reincarnations.
 func (s *Service) execute(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string) {
-	workCtx, stopRenew := s.withLeaseRenewal(ctx, mig.ID, mig.LeaseOwner)
+	workCtx, stopRenew := s.withLeaseRenewal(ctx, mig.ID, mig.LeaseOwner, mig.LeaseExpiresAt)
 	defer stopRenew()
-	ctx = workCtx
+
+	preCommitCtx, cancelPreCommit := context.WithTimeout(workCtx, s.executePreCommitTimeout())
+	defer cancelPreCommit()
+	ctx = preCommitCtx
 	// Step 1 (claimed): re-read the project and re-read agent phases/states
 	// using the same classification helper as preflight. Any failure here
 	// exits cleanly with no filesystem side effects.
@@ -402,6 +430,9 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 
 	var moved bool
 	moveFn := func(lockCtx context.Context) error {
+		if lErr := s.verifyLeaseOwned(lockCtx, mig); lErr != nil {
+			return lErr
+		}
 		var mErr error
 		moved, mErr = s.mover().Move(lockCtx, paths)
 		return mErr
@@ -412,9 +443,15 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 		err = moveFn(ctx)
 	}
 	if err != nil {
-		// If our context was cancelled (lease lost or shutdown), stop cleanly
+		// If our context was cancelled (lease lost, timeout, or shutdown), or
+		// lease re-verification failed inside the provision lock, stop cleanly
 		// without touching disk or clobbering another replica's work.
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, errLeaseLost) {
+			return
+		}
+		if errors.Is(err, errLeaseVerifyFailed) {
+			slog.Warn("workspace migration: lease verification failed before move; leaving for reconciler",
+				"migration_id", mig.ID, "project_id", mig.ProjectID, "error", err)
 			return
 		}
 		// If Move failed before renaming, do not call Rollback (which could
@@ -443,16 +480,20 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 		return
 	}
 
-	s.commitAndPublish(ctx, project, mig, paths, rawRemote)
+	shouldReincarnate := s.commitAndPublish(preCommitCtx, project, mig, paths, rawRemote)
+	cancelPreCommit()
+	if shouldReincarnate {
+		s.runReincarnating(workCtx, mig, mig.ReincarnateScope)
+	}
 }
 
-func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string) {
-	s.commitAndPublishWithMode(ctx, project, mig, paths, rawRemote, false)
+func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string) bool {
+	return s.commitAndPublishWithMode(ctx, project, mig, paths, rawRemote, false)
 }
 
-func (s *Service) commitAndPublishWithMode(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string, backgroundResume bool) {
+func (s *Service) commitAndPublishWithMode(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string, backgroundResume bool) bool {
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	normRemote, labels, cloneCfg := mig.GitRemote, map[string]string{
 		store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
@@ -500,10 +541,10 @@ func (s *Service) commitAndPublishWithMode(ctx context.Context, project *store.P
 		LeaseOwner:      mig.LeaseOwner,
 	})
 	if err != nil {
-		// If our context was cancelled (lease lost or shutdown), stop without
-		// rolling back disk.
+		// If our context was cancelled (lease lost, timeout, or shutdown), stop
+		// without rolling back disk.
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		// If the DB applied the commit before returning an error (e.g. a
 		// dropped connection on COMMIT), re-read the row and do NOT roll back
@@ -517,20 +558,17 @@ func (s *Service) commitAndPublishWithMode(ctx context.Context, project *store.P
 						s.deps.PublishProjectUpdated(ctx, freshProj)
 					}
 				}
-				if !backgroundResume && mig.State == store.WorkspaceMigrationStateReincarnating && mig.LeaseOwner == prevOwner {
-					s.runReincarnating(ctx, mig, mig.ReincarnateScope)
-				}
-				return
+				return !backgroundResume && mig.State == store.WorkspaceMigrationStateReincarnating && mig.LeaseOwner == prevOwner
 			}
 			// If another replica took over the lease (or already finished and
 			// cleared LeaseOwner), stop without rolling back its work.
 			if errors.Is(err, store.ErrVersionConflict) && freshMig.LeaseOwner != mig.LeaseOwner {
 				slog.Warn("workspace migration: lease lost before commit; aborting stale worker", "migration_id", mig.ID, "owner", mig.LeaseOwner, "current_owner", freshMig.LeaseOwner, "current_state", freshMig.State)
-				return
+				return false
 			}
 		}
 		s.rollback(ctx, project, mig, paths, "commit_failed", err)
-		return
+		return false
 	}
 	*mig = *updatedMig
 
@@ -539,12 +577,9 @@ func (s *Service) commitAndPublishWithMode(ctx context.Context, project *store.P
 		s.deps.PublishProjectUpdated(ctx, updatedProj)
 	}
 
-	// Step 5 (optional): post-commit batch reincarnation. Runs after the claim
-	// is released under the worker's active lease and never rolls back the
-	// migration.
-	if mig.State == store.WorkspaceMigrationStateReincarnating {
-		s.runReincarnating(ctx, mig, mig.ReincarnateScope)
-	}
+	// Step 5 (optional): post-commit batch reincarnation runs in the caller
+	// under workCtx after the pre-commit timeout is released.
+	return !backgroundResume && mig.State == store.WorkspaceMigrationStateReincarnating
 }
 
 // deriveWorkerContext returns a context that inherits values from reqCtx (such
@@ -642,6 +677,9 @@ func (s *Service) rollback(ctx context.Context, project *store.Project, mig *sto
 	}
 
 	rbFn := func(lockCtx context.Context) error {
+		if lErr := s.verifyLeaseOwned(lockCtx, mig); lErr != nil {
+			return lErr
+		}
 		return s.mover().Rollback(lockCtx, paths)
 	}
 	var rbErr error
@@ -650,7 +688,12 @@ func (s *Service) rollback(ctx context.Context, project *store.Project, mig *sto
 	} else {
 		rbErr = rbFn(ctx)
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(rbErr, errLeaseLost) {
+		return
+	}
+	if errors.Is(rbErr, errLeaseVerifyFailed) {
+		slog.Warn("workspace migration: lease verification failed before rollback; leaving for reconciler",
+			"migration_id", mig.ID, "project_id", mig.ProjectID, "error", rbErr)
 		return
 	}
 

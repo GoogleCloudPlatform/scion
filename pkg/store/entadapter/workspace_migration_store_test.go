@@ -28,6 +28,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -364,7 +365,7 @@ func TestProjectWorkspaceMigrationStore_LeaseAndReconcilerOps(t *testing.T) {
 	}
 
 	// Live lease: not listed as expired and cannot be acquired by replica-b.
-	expired, err := cs.ListExpiredProjectWorkspaceMigrations(ctx, now)
+	expired, err := cs.ListExpiredProjectWorkspaceMigrations(ctx, now, 0)
 	if err != nil {
 		t.Fatalf("ListExpiredProjectWorkspaceMigrations: %v", err)
 	}
@@ -419,7 +420,7 @@ func TestProjectWorkspaceMigrationStore_LeaseAndReconcilerOps(t *testing.T) {
 
 	// After lease expires, replica-b sees it and atomically acquires it.
 	afterExp := renewedExp.Add(time.Second)
-	expired, err = cs.ListExpiredProjectWorkspaceMigrations(ctx, afterExp)
+	expired, err = cs.ListExpiredProjectWorkspaceMigrations(ctx, afterExp, 0)
 	if err != nil || len(expired) != 1 || expired[0].ID != mig.ID {
 		t.Fatalf("ListExpired after expiry = (%d, %v), want 1", len(expired), err)
 	}
@@ -717,7 +718,7 @@ func TestProjectWorkspaceMigrationStore_ReincarnatingLeaseRenewalAndValidation(t
 			t.Fatalf("expire reincarnating lease: %v", err)
 		}
 
-		expired, err := cs.ListExpiredProjectWorkspaceMigrations(ctx, now)
+		expired, err := cs.ListExpiredProjectWorkspaceMigrations(ctx, now, 0)
 		if err != nil {
 			t.Fatalf("ListExpiredProjectWorkspaceMigrations: %v", err)
 		}
@@ -731,4 +732,193 @@ func TestProjectWorkspaceMigrationStore_ReincarnatingLeaseRenewalAndValidation(t
 			t.Fatalf("AcquireProjectWorkspaceMigrationLease on reincarnating row = (%+v, %v, %v), want (nil, false, nil)", acqRow, acqOK, err)
 		}
 	})
+}
+
+func TestProjectWorkspaceMigrationStore_PostUpdateLeaseOwnerVerification(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	// Install a one-shot query interceptor that simulates another replica
+	// taking over lease_owner between the conditional UPDATE and the
+	// post-update Get.
+	var hijackTarget atomic.Value // stores uuid.UUID (uuid.Nil when disabled)
+	hijackTarget.Store(uuid.Nil)
+	var hijackArmed atomic.Bool
+
+	client.ProjectWorkspaceMigration.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(qCtx context.Context, q ent.Query) (ent.Value, error) {
+			if hijackArmed.CompareAndSwap(true, false) {
+				if uid, ok := hijackTarget.Load().(uuid.UUID); ok && uid != uuid.Nil {
+					if _, uErr := client.ProjectWorkspaceMigration.Update().
+						Where(projectworkspacemigration.IDEQ(uid)).
+						SetLeaseOwner("concurrent-winner").
+						Save(qCtx); uErr != nil {
+						return nil, uErr
+					}
+				}
+			}
+			return next.Query(qCtx, q)
+		})
+	}))
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiredAt := now.Add(-time.Minute)
+	newExp := now.Add(30 * time.Second)
+
+	t.Run("AcquireProjectWorkspaceMigrationLease returns false on LeaseOwner mismatch", func(t *testing.T) {
+		proj := &store.Project{ID: uuid.New().String(), Name: "Hijack Acquire", Slug: "hijack-acquire"}
+		if err := cs.CreateProject(ctx, proj); err != nil {
+			t.Fatalf("CreateProject: %v", err)
+		}
+		mig := &store.ProjectWorkspaceMigration{
+			ProjectID:      proj.ID,
+			FromMode:       string(store.SharingModeSharedPlain),
+			ToMode:         string(store.SharingModeClonePerAgent),
+			GitRemote:      "https://github.com/org/repo",
+			DefaultBranch:  "main",
+			PreserveAs:     "orig-workspace",
+			State:          store.WorkspaceMigrationStateMoving,
+			Step:           store.WorkspaceMigrationStateMoving,
+			LeaseOwner:     "stale-owner",
+			LeaseExpiresAt: &expiredAt,
+		}
+		if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+		}
+
+		hijackTarget.Store(uuid.MustParse(mig.ID))
+		hijackArmed.Store(true)
+		row, ok, err := cs.AcquireProjectWorkspaceMigrationLease(ctx, mig.ID, "replica-a", now, newExp)
+		if err != nil || ok || row != nil {
+			t.Fatalf("AcquireProjectWorkspaceMigrationLease = (%+v, %v, %v), want (nil, false, nil)", row, ok, err)
+		}
+		if hijackArmed.Load() {
+			t.Fatal("expected post-update Get interceptor to fire")
+		}
+	})
+
+	t.Run("TransitionNeedsAttentionWorkspaceMigration returns false on LeaseOwner mismatch", func(t *testing.T) {
+		proj := &store.Project{ID: uuid.New().String(), Name: "Hijack Resolve", Slug: "hijack-resolve"}
+		if err := cs.CreateProject(ctx, proj); err != nil {
+			t.Fatalf("CreateProject: %v", err)
+		}
+		mig := &store.ProjectWorkspaceMigration{
+			ProjectID:     proj.ID,
+			FromMode:      string(store.SharingModeSharedPlain),
+			ToMode:        string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    "orig-workspace",
+			State:         store.WorkspaceMigrationStateNeedsAttention,
+			Step:          store.WorkspaceMigrationStateNeedsAttention,
+		}
+		if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+		}
+
+		hijackTarget.Store(uuid.MustParse(mig.ID))
+		hijackArmed.Store(true)
+		row, ok, err := cs.TransitionNeedsAttentionWorkspaceMigration(
+			ctx, mig.ID, store.WorkspaceMigrationStateRollingBack, "replica-a", &newExp, nil, "rollback_failed", "retry",
+		)
+		if err != nil || ok || row != nil {
+			t.Fatalf("TransitionNeedsAttentionWorkspaceMigration = (%+v, %v, %v), want (nil, false, nil)", row, ok, err)
+		}
+		if hijackArmed.Load() {
+			t.Fatal("expected post-update Get interceptor to fire")
+		}
+	})
+
+	t.Run("StartProjectWorkspaceMigrationReincarnation returns ErrVersionConflict on LeaseOwner mismatch", func(t *testing.T) {
+		proj := &store.Project{ID: uuid.New().String(), Name: "Hijack Reincarnate", Slug: "hijack-reincarnate"}
+		if err := cs.CreateProject(ctx, proj); err != nil {
+			t.Fatalf("CreateProject: %v", err)
+		}
+		doneAt := now.Add(-2 * time.Minute)
+		mig := &store.ProjectWorkspaceMigration{
+			ProjectID:     proj.ID,
+			FromMode:      string(store.SharingModeSharedPlain),
+			ToMode:        string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    "orig-workspace",
+			State:         store.WorkspaceMigrationStateCompleted,
+			Step:          store.WorkspaceMigrationStateCompleted,
+			CompletedAt:   &doneAt,
+		}
+		if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+		}
+
+		hijackTarget.Store(uuid.MustParse(mig.ID))
+		hijackArmed.Store(true)
+		row, err := cs.StartProjectWorkspaceMigrationReincarnation(
+			ctx, proj.ID, mig.ID, "running", now, now.Add(-11*time.Minute), "replica-a", newExp,
+		)
+		if !errors.Is(err, store.ErrVersionConflict) || row != nil {
+			t.Fatalf("StartProjectWorkspaceMigrationReincarnation = (%+v, %v), want (nil, ErrVersionConflict)", row, err)
+		}
+		if hijackArmed.Load() {
+			t.Fatal("expected post-update Get interceptor to fire")
+		}
+	})
+}
+
+func TestProjectWorkspaceMigrationStore_ListExpiredLimit(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiredAt := now.Add(-time.Minute)
+	createdIDs := make([]string, 0, 5)
+
+	for i := range 5 {
+		proj := &store.Project{
+			ID:   uuid.New().String(),
+			Name: fmt.Sprintf("Limit Project %d", i),
+			Slug: fmt.Sprintf("limit-proj-%d", i),
+		}
+		if err := cs.CreateProject(ctx, proj); err != nil {
+			t.Fatalf("CreateProject %d: %v", i, err)
+		}
+		mig := &store.ProjectWorkspaceMigration{
+			ProjectID:      proj.ID,
+			FromMode:       string(store.SharingModeSharedPlain),
+			ToMode:         string(store.SharingModeClonePerAgent),
+			GitRemote:      "https://github.com/org/repo",
+			DefaultBranch:  "main",
+			PreserveAs:     "orig-workspace",
+			State:          store.WorkspaceMigrationStateMoving,
+			Step:           store.WorkspaceMigrationStateMoving,
+			LeaseOwner:     "crashed-hub",
+			LeaseExpiresAt: &expiredAt,
+			CreatedAt:      now.Add(time.Duration(i-10) * time.Minute),
+			UpdatedAt:      now.Add(time.Duration(i-10) * time.Minute),
+		}
+		if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatalf("CreateProjectWorkspaceMigration %d: %v", i, err)
+		}
+		createdIDs = append(createdIDs, mig.ID)
+	}
+
+	gotLimited, err := cs.ListExpiredProjectWorkspaceMigrations(ctx, now, 2)
+	if err != nil {
+		t.Fatalf("ListExpiredProjectWorkspaceMigrations(limit=2): %v", err)
+	}
+	if len(gotLimited) != 2 {
+		t.Fatalf("len(gotLimited) = %d, want 2", len(gotLimited))
+	}
+	if gotLimited[0].ID != createdIDs[0] || gotLimited[1].ID != createdIDs[1] {
+		t.Fatalf("gotLimited IDs = [%s, %s], want oldest [%s, %s]", gotLimited[0].ID, gotLimited[1].ID, createdIDs[0], createdIDs[1])
+	}
+
+	gotDefault, err := cs.ListExpiredProjectWorkspaceMigrations(ctx, now, 0)
+	if err != nil {
+		t.Fatalf("ListExpiredProjectWorkspaceMigrations(limit=0): %v", err)
+	}
+	if len(gotDefault) != 5 {
+		t.Fatalf("len(gotDefault) = %d, want 5", len(gotDefault))
+	}
 }

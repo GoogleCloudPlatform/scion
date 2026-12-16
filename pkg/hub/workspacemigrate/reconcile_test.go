@@ -1769,3 +1769,612 @@ func TestReconcile_Slice8LocalCopyAndLeaveCrashPoints(t *testing.T) {
 		}
 	})
 }
+
+// renewInterceptStore wraps memMigrationStore to inject custom behavior on
+// RenewProjectWorkspaceMigrationLease.
+type renewInterceptStore struct {
+	*memMigrationStore
+	renewFn func(ctx context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error)
+}
+
+func (r *renewInterceptStore) RenewProjectWorkspaceMigrationLease(ctx context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error) {
+	if r.renewFn != nil {
+		return r.renewFn(ctx, id, leaseOwner, expiresAt)
+	}
+	return r.memMigrationStore.RenewProjectWorkspaceMigrationLease(ctx, id, leaseOwner, expiresAt)
+}
+
+// countingMover wraps a Mover and counts Move, FinalizeMove, and Rollback calls.
+type countingMover struct {
+	Mover
+	moveCalls     atomic.Int32
+	finalizeCalls atomic.Int32
+	rollbackCalls atomic.Int32
+}
+
+func (c *countingMover) Move(ctx context.Context, paths Paths) (bool, error) {
+	c.moveCalls.Add(1)
+	return c.Mover.Move(ctx, paths)
+}
+
+func (c *countingMover) FinalizeMove(ctx context.Context, paths Paths) error {
+	c.finalizeCalls.Add(1)
+	return c.Mover.FinalizeMove(ctx, paths)
+}
+
+func (c *countingMover) Rollback(ctx context.Context, paths Paths) error {
+	c.rollbackCalls.Add(1)
+	return c.Mover.Rollback(ctx, paths)
+}
+
+type slowReincarnator struct {
+	delay time.Duration
+	calls atomic.Int32
+}
+
+func (r *slowReincarnator) ReincarnateAgent(ctx context.Context, ag store.Agent, _ string) ReincarnateResult {
+	r.calls.Add(1)
+	select {
+	case <-time.After(r.delay):
+		return ReincarnateResult{
+			ReincarnationID: "reinc-" + ag.ID,
+			Outcome:         store.WorkspaceMigrationReincarnationOutcomeCompleted,
+		}
+	case <-ctx.Done():
+		return ReincarnateResult{
+			Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+			Detail:  ctx.Err().Error(),
+		}
+	}
+}
+
+func TestWithLeaseRenewal_LocalDeadlineCancellation(t *testing.T) {
+	t.Run("cancels workCtx when local deadline elapses during continuous renewal errors", func(t *testing.T) {
+		ms := newMemStore()
+		var renewCalls atomic.Int32
+		wrapped := &renewInterceptStore{
+			memMigrationStore: ms,
+			renewFn: func(_ context.Context, _, _ string, _ time.Time) (bool, error) {
+				renewCalls.Add(1)
+				return false, errors.New("db unavailable")
+			},
+		}
+		svc := NewService(Deps{
+			Migrations:         wrapped,
+			LeaseTTL:           90 * time.Millisecond,
+			LeaseRenewInterval: 25 * time.Millisecond,
+		})
+		exp := time.Now().UTC().Add(90 * time.Millisecond)
+		workCtx, stop := svc.withLeaseRenewal(context.Background(), "mig-1", "owner-1", &exp)
+		defer stop()
+
+		select {
+		case <-workCtx.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("workCtx was not cancelled after local lease deadline elapsed during renewal errors")
+		}
+		if renewCalls.Load() == 0 {
+			t.Fatal("expected at least one renewal attempt before deadline expiry")
+		}
+	})
+
+	t.Run("multi-tick successful renewals extend local deadline before subsequent errors cancel", func(t *testing.T) {
+		ms := newMemStore()
+		var calls atomic.Int32
+		wrapped := &renewInterceptStore{
+			memMigrationStore: ms,
+			renewFn: func(_ context.Context, _, _ string, _ time.Time) (bool, error) {
+				n := calls.Add(1)
+				if n <= 3 {
+					return true, nil
+				}
+				return false, errors.New("db partition")
+			},
+		}
+		svc := NewService(Deps{
+			Migrations:         wrapped,
+			LeaseTTL:           120 * time.Millisecond,
+			LeaseRenewInterval: 30 * time.Millisecond,
+		})
+		start := time.Now().UTC()
+		exp := start.Add(120 * time.Millisecond)
+		workCtx, stop := svc.withLeaseRenewal(context.Background(), "mig-2", "owner-2", &exp)
+		defer stop()
+
+		select {
+		case <-workCtx.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("workCtx was not cancelled after renewals began failing")
+		}
+		elapsed := time.Since(start)
+		if calls.Load() < 4 {
+			t.Fatalf("expected >= 4 renewal ticks (3 successes + error), got %d", calls.Load())
+		}
+		// 3 successful renewals at ~30ms intervals push the deadline well past
+		// the initial 120ms TTL.
+		if elapsed < 150*time.Millisecond {
+			t.Fatalf("workCtx cancelled too early (%v); successful renewals should have extended deadline", elapsed)
+		}
+	})
+
+	t.Run("cancels workCtx when a renewal call hangs past remaining local deadline", func(t *testing.T) {
+		ms := newMemStore()
+		wrapped := &renewInterceptStore{
+			memMigrationStore: ms,
+			renewFn: func(ctx context.Context, _, _ string, _ time.Time) (bool, error) {
+				<-ctx.Done()
+				return false, ctx.Err()
+			},
+		}
+		svc := NewService(Deps{
+			Migrations:         wrapped,
+			LeaseTTL:           90 * time.Millisecond,
+			LeaseRenewInterval: 20 * time.Millisecond,
+		})
+		exp := time.Now().UTC().Add(90 * time.Millisecond)
+		workCtx, stop := svc.withLeaseRenewal(context.Background(), "mig-3", "owner-3", &exp)
+		defer stop()
+
+		select {
+		case <-workCtx.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("workCtx was not cancelled when renewal hung past local deadline")
+		}
+	})
+
+	t.Run("already-expired initialExpiry cancels workCtx immediately", func(t *testing.T) {
+		ms := newMemStore()
+		svc := NewService(Deps{Migrations: ms})
+		past := time.Now().UTC().Add(-time.Second)
+		workCtx, stop := svc.withLeaseRenewal(context.Background(), "mig-4", "owner-4", &past)
+		defer stop()
+		if workCtx.Err() == nil {
+			t.Fatal("expected workCtx to be immediately cancelled for expired initialExpiry")
+		}
+	})
+}
+
+func TestLeaseReverifyInsideProvisionLock_BlocksStaleDiskMutations(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("execute moveFn aborts before Move when lease is lost before lock entry", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		cm := &countingMover{Mover: OSMover{}}
+		svc := NewService(Deps{
+			Projects:   ms,
+			Agents:     ms,
+			Migrations: ms,
+			ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+				return paths, nil
+			},
+			WithProvisionLock: func(lockCtx context.Context, _ *store.Project, fn func(context.Context) error) error {
+				// Simulate another replica taking over the lease while waiting
+				// for the provision lock.
+				ms.mu.Lock()
+				for _, m := range ms.migrations {
+					m.LeaseOwner = "other-replica"
+				}
+				ms.mu.Unlock()
+				return fn(lockCtx)
+			},
+			Mover:         cm,
+			SyncExecution: true,
+		})
+
+		res, err := svc.Start(ctx, proj, "user-1", Request{
+			TargetMode:    string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    DefaultPreserveAs,
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if cm.moveCalls.Load() != 0 {
+			t.Fatalf("expected 0 Move calls after lease loss, got %d", cm.moveCalls.Load())
+		}
+		if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
+			t.Fatalf("source workspace should be untouched: %v", err)
+		}
+		if _, err := os.Stat(paths.Dest); !os.IsNotExist(err) {
+			t.Fatalf("dest should not exist: err=%v", err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, res.Migration.ID)
+		if got.LeaseOwner != "other-replica" || got.State != store.WorkspaceMigrationStateMoving {
+			t.Fatalf("stale worker clobbered migration row: state=%q owner=%q", got.State, got.LeaseOwner)
+		}
+	})
+
+	t.Run("rollback rbFn aborts before Rollback when lease is lost before lock entry", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+			t.Fatalf("Move: %v", err)
+		}
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		liveExp := now.Add(time.Minute)
+		mig := &store.ProjectWorkspaceMigration{
+			ID:             uuid.New().String(),
+			ProjectID:      proj.ID,
+			FromMode:       string(store.SharingModeSharedPlain),
+			ToMode:         string(store.SharingModeClonePerAgent),
+			GitRemote:      "https://github.com/org/repo",
+			DefaultBranch:  "main",
+			PreserveAs:     DefaultPreserveAs,
+			State:          store.WorkspaceMigrationStateCommitting,
+			Step:           store.WorkspaceMigrationStateCommitting,
+			LeaseOwner:     "worker-a",
+			LeaseExpiresAt: &liveExp,
+		}
+		if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+		}
+		cm := &countingMover{Mover: OSMover{}}
+		svc := NewService(Deps{
+			Projects:   ms,
+			Agents:     ms,
+			Migrations: ms,
+			ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+				return paths, nil
+			},
+			WithProvisionLock: func(lockCtx context.Context, _ *store.Project, fn func(context.Context) error) error {
+				ms.mu.Lock()
+				ms.migrations[mig.ID].LeaseOwner = "other-replica"
+				ms.mu.Unlock()
+				return fn(lockCtx)
+			},
+			Mover:         cm,
+			SyncExecution: true,
+		})
+
+		svc.rollback(ctx, proj, mig, paths, "commit_failed", errors.New("boom"))
+		if cm.rollbackCalls.Load() != 0 {
+			t.Fatalf("expected 0 Rollback calls after lease loss, got %d", cm.rollbackCalls.Load())
+		}
+		if _, err := os.Stat(filepath.Join(paths.Dest, "hello.txt")); err != nil {
+			t.Fatalf("dest should remain untouched after aborted rollback: %v", err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateRollingBack || got.LeaseOwner != "other-replica" {
+			t.Fatalf("stale rollback clobbered row: state=%q owner=%q", got.State, got.LeaseOwner)
+		}
+	})
+
+	t.Run("resume finalizeFn aborts before FinalizeMove when lease is lost before lock entry", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, true)
+		if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+			t.Fatalf("Move: %v", err)
+		}
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		expiredAt := now.Add(-time.Minute)
+		mig := &store.ProjectWorkspaceMigration{
+			ID:             uuid.New().String(),
+			ProjectID:      proj.ID,
+			FromMode:       string(store.SharingModeSharedPlain),
+			ToMode:         string(store.SharingModeClonePerAgent),
+			GitRemote:      "https://github.com/org/repo",
+			DefaultBranch:  "main",
+			PreserveAs:     DefaultPreserveAs,
+			State:          store.WorkspaceMigrationStateMoving,
+			Step:           store.WorkspaceMigrationStateMoving,
+			LeaseOwner:     "crashed-hub",
+			LeaseExpiresAt: &expiredAt,
+		}
+		if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+		}
+		cm := &countingMover{Mover: OSMover{}}
+		svc := NewService(Deps{
+			Projects:   ms,
+			Agents:     ms,
+			Migrations: ms,
+			ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+				return paths, nil
+			},
+			WithProvisionLock: func(lockCtx context.Context, _ *store.Project, fn func(context.Context) error) error {
+				ms.mu.Lock()
+				ms.migrations[mig.ID].LeaseOwner = "other-replica"
+				ms.mu.Unlock()
+				return fn(lockCtx)
+			},
+			Mover:         cm,
+			SyncExecution: true,
+		})
+
+		if _, err := svc.Reconcile(ctx); err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+		if cm.finalizeCalls.Load() != 0 {
+			t.Fatalf("expected 0 FinalizeMove calls after lease loss, got %d", cm.finalizeCalls.Load())
+		}
+		if cm.rollbackCalls.Load() != 0 {
+			t.Fatalf("expected 0 Rollback calls after lease loss, got %d", cm.rollbackCalls.Load())
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateMoving || got.LeaseOwner != "other-replica" {
+			t.Fatalf("stale resume clobbered row: state=%q owner=%q", got.State, got.LeaseOwner)
+		}
+	})
+}
+
+func TestReconcile_PerRowTimeoutPreventsHeadOfLineBlocking(t *testing.T) {
+	ctx := context.Background()
+	ms, proj1, paths1 := setupFixture(t, false)
+	// Move proj1 on disk so resume enters WithProvisionLock (moving + MoveStateCompleted).
+	if _, err := (OSMover{}).Move(ctx, paths1); err != nil {
+		t.Fatalf("Move proj1: %v", err)
+	}
+
+	root2 := t.TempDir()
+	proj2 := &store.Project{
+		ID:     uuid.New().String(),
+		Name:   "Second Project",
+		Slug:   "second-proj",
+		Labels: map[string]string{store.LabelProjectOrigin: store.ProjectOriginHub},
+	}
+	ms.projects[proj2.ID] = proj2
+	paths2 := Paths{
+		Source:           filepath.Join(root2, "workspace"),
+		Dest:             filepath.Join(root2, "shared-dirs", DefaultPreserveAs),
+		SharedDirsParent: filepath.Join(root2, "shared-dirs"),
+	}
+	if err := os.MkdirAll(paths2.Source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiredAt := now.Add(-time.Minute)
+	mig1 := &store.ProjectWorkspaceMigration{
+		ID:             uuid.New().String(),
+		ProjectID:      proj1.ID,
+		FromMode:       string(store.SharingModeSharedPlain),
+		ToMode:         string(store.SharingModeClonePerAgent),
+		GitRemote:      "https://github.com/org/repo1",
+		DefaultBranch:  "main",
+		PreserveAs:     DefaultPreserveAs,
+		State:          store.WorkspaceMigrationStateMoving,
+		Step:           store.WorkspaceMigrationStateMoving,
+		LeaseOwner:     "crashed-1",
+		LeaseExpiresAt: &expiredAt,
+	}
+	mig2 := &store.ProjectWorkspaceMigration{
+		ID:             uuid.New().String(),
+		ProjectID:      proj2.ID,
+		FromMode:       string(store.SharingModeSharedPlain),
+		ToMode:         string(store.SharingModeClonePerAgent),
+		GitRemote:      "https://github.com/org/repo2",
+		DefaultBranch:  "main",
+		PreserveAs:     DefaultPreserveAs,
+		State:          store.WorkspaceMigrationStateClaimed,
+		Step:           store.WorkspaceMigrationStateClaimed,
+		LeaseOwner:     "crashed-2",
+		LeaseExpiresAt: &expiredAt,
+	}
+	if err := ms.CreateProjectWorkspaceMigration(ctx, mig1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.CreateProjectWorkspaceMigration(ctx, mig2); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(Deps{
+		Projects:   ms,
+		Agents:     ms,
+		Migrations: ms,
+		ResolvePaths: func(_ context.Context, p *store.Project, _ string) (Paths, error) {
+			if p.ID == proj1.ID {
+				return paths1, nil
+			}
+			return paths2, nil
+		},
+		WithProvisionLock: func(lockCtx context.Context, p *store.Project, fn func(context.Context) error) error {
+			if p.ID == proj1.ID {
+				// Stall row 1 until its per-row context times out.
+				<-lockCtx.Done()
+				return lockCtx.Err()
+			}
+			return fn(lockCtx)
+		},
+		ReconcileRowTimeout: 80 * time.Millisecond,
+	})
+
+	processed, err := svc.Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if processed != 2 {
+		t.Fatalf("processed = %d, want 2", processed)
+	}
+	got2, _ := ms.GetProjectWorkspaceMigration(ctx, mig2.ID)
+	if got2.State != store.WorkspaceMigrationStateFailed || got2.ErrorCode != "lease_expired" {
+		t.Fatalf("row 2 was starved by stalled row 1: state=%q code=%q", got2.State, got2.ErrorCode)
+	}
+}
+
+func TestReconcile_RespectsBatchLimit(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiredAt := now.Add(-time.Minute)
+
+	for i := range 3 {
+		proj := &store.Project{
+			ID:     uuid.New().String(),
+			Name:   "Batch Proj",
+			Slug:   uuid.New().String(),
+			Labels: map[string]string{store.LabelProjectOrigin: store.ProjectOriginHub},
+		}
+		ms.projects[proj.ID] = proj
+		mig := &store.ProjectWorkspaceMigration{
+			ID:             uuid.New().String(),
+			ProjectID:      proj.ID,
+			FromMode:       string(store.SharingModeSharedPlain),
+			ToMode:         string(store.SharingModeClonePerAgent),
+			GitRemote:      "https://github.com/org/repo",
+			DefaultBranch:  "main",
+			PreserveAs:     DefaultPreserveAs,
+			State:          store.WorkspaceMigrationStateClaimed,
+			Step:           store.WorkspaceMigrationStateClaimed,
+			LeaseOwner:     "crashed",
+			LeaseExpiresAt: &expiredAt,
+			CreatedAt:      now.Add(time.Duration(i) * time.Second),
+		}
+		if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc := NewService(Deps{
+		Projects:            ms,
+		Agents:              ms,
+		Migrations:          ms,
+		ReconcileBatchLimit: 2,
+	})
+
+	n1, err := svc.Reconcile(ctx)
+	if err != nil || n1 != 2 {
+		t.Fatalf("first Reconcile = (%d, %v), want (2, nil)", n1, err)
+	}
+	n2, err := svc.Reconcile(ctx)
+	if err != nil || n2 != 1 {
+		t.Fatalf("second Reconcile = (%d, %v), want (1, nil)", n2, err)
+	}
+}
+
+func TestExecute_PreCommitTimeoutBoundsMoveWithoutCancellingReincarnation(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("stalled pre-commit phase is cancelled by ExecutePreCommitTimeout", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		lockEntered := make(chan struct{})
+		svc := NewService(Deps{
+			Projects:   ms,
+			Agents:     ms,
+			Migrations: ms,
+			ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+				return paths, nil
+			},
+			WithProvisionLock: func(lockCtx context.Context, _ *store.Project, _ func(context.Context) error) error {
+				close(lockEntered)
+				<-lockCtx.Done()
+				return lockCtx.Err()
+			},
+			ExecutePreCommitTimeout: 80 * time.Millisecond,
+			SyncExecution:           false,
+		})
+
+		if _, err := svc.Start(ctx, proj, "user-1", Request{
+			TargetMode:    string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    DefaultPreserveAs,
+		}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		select {
+		case <-lockEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("worker did not enter WithProvisionLock")
+		}
+
+		// Shutdown must complete promptly once ExecutePreCommitTimeout cancels
+		// the stalled pre-commit worker.
+		shutCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := svc.Shutdown(shutCtx); err != nil {
+			t.Fatalf("Shutdown timed out — pre-commit worker was not bounded by ExecutePreCommitTimeout: %v", err)
+		}
+	})
+
+	t.Run("post-commit batch reincarnation is not cancelled by ExecutePreCommitTimeout", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		ag := store.Agent{
+			ID:        uuid.New().String(),
+			Slug:      "agent-slow",
+			ProjectID: proj.ID,
+			Phase:     "running",
+			Runtime:   "kubernetes",
+			StartedAt: time.Now().UTC().Add(-time.Hour),
+		}
+		ms.agents[ag.ID] = &ag
+		reinc := &slowReincarnator{delay: 180 * time.Millisecond}
+
+		svc := NewService(Deps{
+			Projects:   ms,
+			Agents:     ms,
+			Migrations: ms,
+			ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+				return paths, nil
+			},
+			Reincarnator:             reinc,
+			SupportedRunningRuntimes: map[string]bool{"kubernetes": true},
+			ExecutePreCommitTimeout:  80 * time.Millisecond,
+			SyncExecution:            true,
+		})
+
+		res, err := svc.Start(ctx, proj, "user-1", Request{
+			TargetMode:    string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    DefaultPreserveAs,
+			Reincarnate:   ReincarnateScopeRunning,
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if reinc.calls.Load() != 1 {
+			t.Fatalf("reincarnator calls = %d, want 1", reinc.calls.Load())
+		}
+		if res.Migration.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("state = %q (err=%s: %s), want completed (reincarnation should outlive ExecutePreCommitTimeout)",
+				res.Migration.State, res.Migration.ErrorCode, res.Migration.ErrorDetail)
+		}
+	})
+
+	t.Run("stalled post-commit batch reincarnation is bounded by ReincarnateBatchTimeout", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		ag := store.Agent{
+			ID:        uuid.New().String(),
+			Slug:      "agent-stuck",
+			ProjectID: proj.ID,
+			Phase:     "running",
+			Runtime:   "kubernetes",
+			StartedAt: time.Now().UTC().Add(-time.Hour),
+		}
+		ms.agents[ag.ID] = &ag
+		reinc := &slowReincarnator{delay: 5 * time.Second}
+
+		svc := NewService(Deps{
+			Projects:   ms,
+			Agents:     ms,
+			Migrations: ms,
+			ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+				return paths, nil
+			},
+			Reincarnator:             reinc,
+			SupportedRunningRuntimes: map[string]bool{"kubernetes": true},
+			ExecutePreCommitTimeout:  5 * time.Second,
+			ReincarnateBatchTimeout:  80 * time.Millisecond,
+			SyncExecution:            false,
+		})
+
+		if _, err := svc.Start(ctx, proj, "user-1", Request{
+			TargetMode:    string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    DefaultPreserveAs,
+			Reincarnate:   ReincarnateScopeRunning,
+		}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		shutCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := svc.Shutdown(shutCtx); err != nil {
+			t.Fatalf("Shutdown timed out — post-commit batch reincarnation was not bounded by ReincarnateBatchTimeout: %v", err)
+		}
+		if reinc.calls.Load() != 1 {
+			t.Fatalf("reincarnator calls = %d, want 1", reinc.calls.Load())
+		}
+	})
+}

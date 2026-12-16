@@ -402,9 +402,10 @@ func (s *ProjectWorkspaceMigrationStore) HasActiveProjectWorkspaceMigrations(ctx
 	return exists, nil
 }
 
-// ListExpiredProjectWorkspaceMigrations returns migration rows in resumable
-// states whose lease_expires_at is nil or <= now, ordered oldest-first.
-func (s *ProjectWorkspaceMigrationStore) ListExpiredProjectWorkspaceMigrations(ctx context.Context, now time.Time) ([]*store.ProjectWorkspaceMigration, error) {
+// ListExpiredProjectWorkspaceMigrations returns up to limit migration rows in
+// resumable states whose lease_expires_at is nil or <= now, ordered
+// oldest-first. When limit <= 0, a default batch size is applied.
+func (s *ProjectWorkspaceMigrationStore) ListExpiredProjectWorkspaceMigrations(ctx context.Context, now time.Time, limit int) ([]*store.ProjectWorkspaceMigration, error) {
 	cutoff := now.UTC().Truncate(time.Microsecond)
 	rows, err := s.client.ProjectWorkspaceMigration.Query().
 		Where(
@@ -415,6 +416,7 @@ func (s *ProjectWorkspaceMigrationStore) ListExpiredProjectWorkspaceMigrations(c
 			),
 		).
 		Order(ent.Asc(projectworkspacemigration.FieldCreatedAt), ent.Asc(projectworkspacemigration.FieldID)).
+		Limit(clampLimit(limit)).
 		All(ctx)
 	if err != nil {
 		return nil, mapError(err)
@@ -462,6 +464,9 @@ func (s *ProjectWorkspaceMigrationStore) AcquireProjectWorkspaceMigrationLease(c
 	row, err := s.client.ProjectWorkspaceMigration.Get(ctx, uid)
 	if err != nil {
 		return nil, false, mapError(err)
+	}
+	if row.LeaseOwner != leaseOwner {
+		return nil, false, nil
 	}
 	return workspaceMigrationFromEnt(row), true, nil
 }
@@ -534,6 +539,9 @@ func (s *ProjectWorkspaceMigrationStore) TransitionNeedsAttentionWorkspaceMigrat
 	row, err := s.client.ProjectWorkspaceMigration.Get(ctx, uid)
 	if err != nil {
 		return nil, false, mapError(err)
+	}
+	if leaseOwner != "" && row.LeaseOwner != leaseOwner {
+		return nil, false, nil
 	}
 	return workspaceMigrationFromEnt(row), true, nil
 }
@@ -815,6 +823,9 @@ func (s *ProjectWorkspaceMigrationStore) StartProjectWorkspaceMigrationReincarna
 	row, err := s.client.ProjectWorkspaceMigration.Get(ctx, migUID)
 	if err != nil {
 		return nil, mapError(err)
+	}
+	if leaseOwner != "" && row.LeaseOwner != leaseOwner {
+		return nil, store.ErrVersionConflict
 	}
 	return workspaceMigrationFromEnt(row), nil
 }

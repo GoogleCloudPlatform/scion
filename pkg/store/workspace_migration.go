@@ -197,9 +197,10 @@ type ProjectWorkspaceMigrationStore interface {
 	// currently in a resumable state (claimed, moving, committing, rolling_back).
 	HasActiveProjectWorkspaceMigrations(ctx context.Context) (bool, error)
 
-	// ListExpiredProjectWorkspaceMigrations returns migration rows in resumable
-	// states whose lease_expires_at is nil or <= now, ordered oldest-first.
-	ListExpiredProjectWorkspaceMigrations(ctx context.Context, now time.Time) ([]*ProjectWorkspaceMigration, error)
+	// ListExpiredProjectWorkspaceMigrations returns up to limit migration rows
+	// in resumable states whose lease_expires_at is nil or <= now, ordered
+	// oldest-first. When limit <= 0, a default batch size is applied.
+	ListExpiredProjectWorkspaceMigrations(ctx context.Context, now time.Time, limit int) ([]*ProjectWorkspaceMigration, error)
 
 	// AcquireProjectWorkspaceMigrationLease atomically takes over the lease on
 	// migration id if it is in a resumable state and its lease is nil or
