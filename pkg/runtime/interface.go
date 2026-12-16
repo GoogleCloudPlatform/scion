@@ -639,6 +639,9 @@ type Runtime interface {
 	ImageID(ctx context.Context, image string) (string, error)
 	RemoveImage(ctx context.Context, image string) error
 	PullImage(ctx context.Context, image string) error
+	// Exec runs cmd inside the agent container and returns its combined
+	// stdout+stderr output on both exit 0 and non-zero exit (where err also
+	// carries the exit status so the runtime broker can populate ExecResponse).
 	Exec(ctx context.Context, id string, cmd []string) (string, error)
 	// ExecWithStdin runs cmd with stdin piped from the given reader, instead
 	// of embedding data in the command's argv. Callers delivering secrets

@@ -2088,6 +2088,172 @@ func TestSubstrateExec_Success(t *testing.T) {
 	}
 }
 
+func TestSubstrateExec_CombinedOutput(t *testing.T) {
+	tests := []struct {
+		name     string
+		resp     execResponse
+		wantOut  string
+		wantErr  bool
+		wantCode int
+	}{
+		{
+			name:    "exit 0 stdout only",
+			resp:    execResponse{Stdout: "hello\n", ExitCode: 0},
+			wantOut: "hello\n",
+		},
+		{
+			name:    "exit 0 stderr only",
+			resp:    execResponse{Stderr: "warning\n", ExitCode: 0},
+			wantOut: "warning\n",
+		},
+		{
+			name:    "exit 0 stdout and stderr combined",
+			resp:    execResponse{Stdout: "out", Stderr: "err", ExitCode: 0},
+			wantOut: "out\nerr",
+		},
+		{
+			name:     "non-zero exit stderr only",
+			resp:     execResponse{Stderr: "no server running\n", ExitCode: 1},
+			wantOut:  "no server running\n",
+			wantErr:  true,
+			wantCode: 1,
+		},
+		{
+			name:     "non-zero exit stdout and stderr combined",
+			resp:     execResponse{Stdout: "partial\n", Stderr: "command not found\n", ExitCode: 127},
+			wantOut:  "partial\ncommand not found\n",
+			wantErr:  true,
+			wantCode: 127,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &callRecorder{}
+			rt, _, fa, closeServer := newTestSubstrateHarness(t, rec)
+			defer closeServer()
+
+			id := "scion-proj/agent-a"
+			substrateAgentStateMu.Lock()
+			substrateControlTokens[id] = "tok-123"
+			substrateAgentStateMu.Unlock()
+
+			fa.execResp = tt.resp
+
+			got, err := rt.Exec(context.Background(), id, []string{"cmd"})
+			if got != tt.wantOut {
+				t.Errorf("Exec() output = %q, want %q", got, tt.wantOut)
+			}
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Exec() err = %v, wantErr = %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				var exitErr *CommandExitError
+				if !errors.As(err, &exitErr) {
+					t.Fatalf("Exec() err %T (%v) does not unwrap to *CommandExitError", err, err)
+				}
+				if exitErr.ExitStatus() != tt.wantCode {
+					t.Errorf("ExitStatus() = %d, want %d", exitErr.ExitStatus(), tt.wantCode)
+				}
+			}
+		})
+	}
+}
+
+func TestSubstrateExecWithStdin_CombinedOutput(t *testing.T) {
+	rec := &callRecorder{}
+	rt, _, fa, closeServer := newTestSubstrateHarness(t, rec)
+	defer closeServer()
+
+	id := "scion-proj/agent-a"
+	substrateAgentStateMu.Lock()
+	substrateControlTokens[id] = "tok-123"
+	substrateAgentStateMu.Unlock()
+
+	fa.onExec = func(req execRequest, _ string) {
+		fa.mu.Lock()
+		defer fa.mu.Unlock()
+		if len(req.Argv) == 1 && req.Argv[0] == "true" {
+			fa.execResp = execResponse{ExitCode: 0, StdinSupported: true}
+			return
+		}
+		fa.execResp = execResponse{Stdout: "partial\n", Stderr: "boom\n", ExitCode: 2, StdinSupported: true}
+	}
+	out, err := rt.ExecWithStdin(context.Background(), id, []string{"cat"}, strings.NewReader("in"))
+	if out != "partial\nboom\n" {
+		t.Errorf("ExecWithStdin() output = %q, want %q", out, "partial\nboom\n")
+	}
+	var exitErr *CommandExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 2 {
+		t.Fatalf("ExecWithStdin() err = %v, want *CommandExitError with code 2", err)
+	}
+}
+
+func TestSubstrateExec_TimeoutPropagation(t *testing.T) {
+	tests := []struct {
+		name         string
+		timeout      time.Duration // 0 means no deadline
+		wantTimeoutS int
+	}{
+		{
+			name:         "no deadline falls back to default 60s",
+			timeout:      0,
+			wantTimeoutS: 60,
+		},
+		{
+			name:         "caller deadline propagates",
+			timeout:      10 * time.Second,
+			wantTimeoutS: 10,
+		},
+		{
+			name:         "sub-second deadline clamps up to 1s",
+			timeout:      250 * time.Millisecond,
+			wantTimeoutS: 1,
+		},
+		{
+			name:         "deadline above server max clamps down to 600s",
+			timeout:      15 * time.Minute,
+			wantTimeoutS: 600,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &callRecorder{}
+			rt, _, fa, closeServer := newTestSubstrateHarness(t, rec)
+			defer closeServer()
+
+			id := "scion-proj/agent-a"
+			substrateAgentStateMu.Lock()
+			substrateControlTokens[id] = "tok-123"
+			substrateAgentStateMu.Unlock()
+
+			fa.execResp = execResponse{Stdout: "ok", ExitCode: 0, StdinSupported: true}
+
+			ctx := context.Background()
+			if tt.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tt.timeout)
+				defer cancel()
+			}
+
+			if _, err := rt.Exec(ctx, id, []string{"true"}); err != nil {
+				t.Fatalf("Exec() error = %v", err)
+			}
+			if fa.lastExec.TimeoutS != tt.wantTimeoutS {
+				t.Errorf("Exec() TimeoutS = %d, want %d", fa.lastExec.TimeoutS, tt.wantTimeoutS)
+			}
+
+			if _, err := rt.ExecWithStdin(ctx, id, []string{"cat"}, strings.NewReader("hi")); err != nil {
+				t.Fatalf("ExecWithStdin() error = %v", err)
+			}
+			if fa.lastExec.TimeoutS != tt.wantTimeoutS {
+				t.Errorf("ExecWithStdin() TimeoutS = %d, want %d", fa.lastExec.TimeoutS, tt.wantTimeoutS)
+			}
+		})
+	}
+}
+
 // TestSubstrateExec_StderrTruncatedInError is the regression test for
 // bounding how much of a failed command's stderr doExec embeds directly in
 // an error: without truncateForError, a command that fills the control

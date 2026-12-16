@@ -375,13 +375,17 @@ func runExecUnderActiveReaper(t *testing.T) {
 	}
 }
 
-// TestRunExec_RunsInUserHomeDir pins that the child's working directory is
-// the exec user's home directory, never the control server's own.
+// TestRunExec_RunsInUserHomeDir pins that when the workspace directory is
+// absent, the child's working directory falls back to the exec user's home
+// directory, never the control server's own.
 func TestRunExec_RunsInUserHomeDir(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns a real subprocess")
 	}
 	home := withExecUserAsCurrent(t)
+	origWorkspace := execWorkspaceDir
+	execWorkspaceDir = filepath.Join(t.TempDir(), "no-such-workspace")
+	t.Cleanup(func() { execWorkspaceDir = origWorkspace })
 
 	resp := runExec(context.Background(), "scion", []string{"pwd", "-P"}, nil, 5*time.Second)
 	if resp.ExitCode != 0 {
@@ -393,6 +397,69 @@ func TestRunExec_RunsInUserHomeDir(t *testing.T) {
 	}
 	if got := strings.TrimSpace(resp.Stdout); got != want {
 		t.Errorf("child working directory = %q, want the user's home %q", got, want)
+	}
+}
+
+// TestRunExec_PrefersWorkspaceDir pins that runExec uses execWorkspaceDir
+// (/workspace in production) when it exists and is a directory, and falls back
+// to the exec user's home directory when it is absent or not a directory.
+func TestRunExec_PrefersWorkspaceDir(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns a real subprocess")
+	}
+	home := withExecUserAsCurrent(t)
+	wantHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wsDir := t.TempDir()
+	wantWS, err := filepath.EvalSymlinks(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	notADir := filepath.Join(t.TempDir(), "workspace-file")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		workspace string
+		wantDir   string
+	}{
+		{
+			name:      "workspace directory exists",
+			workspace: wsDir,
+			wantDir:   wantWS,
+		},
+		{
+			name:      "workspace absent falls back to home",
+			workspace: filepath.Join(t.TempDir(), "missing"),
+			wantDir:   wantHome,
+		},
+		{
+			name:      "workspace is a file falls back to home",
+			workspace: notADir,
+			wantDir:   wantHome,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			origWorkspace := execWorkspaceDir
+			execWorkspaceDir = tt.workspace
+			t.Cleanup(func() { execWorkspaceDir = origWorkspace })
+
+			resp := runExec(context.Background(), "scion", []string{"pwd", "-P"}, nil, 5*time.Second)
+			if resp.ExitCode != 0 {
+				t.Fatalf("exit_code = %d, want 0 (stderr=%q)", resp.ExitCode, resp.Stderr)
+			}
+			if got := strings.TrimSpace(resp.Stdout); got != tt.wantDir {
+				t.Errorf("child working directory = %q, want %q", got, tt.wantDir)
+			}
+		})
 	}
 }
 

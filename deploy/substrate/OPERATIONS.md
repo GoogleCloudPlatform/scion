@@ -586,11 +586,15 @@ this broker are:
   modes, the broker treats a conflict (409) as a hijack and deletes the actor.
 - **`/exec` does not run a login shell.** The actor's control server runs
   each exec command as the unprivileged `scion` user by switching uid and
-  gid directly, in that user's home directory, and refuses a user that
-  resolves to root. Supplementary groups are not applied (the child has
-  only the user's primary group), `PATH` is the fixed root-trusted search
-  path rather than anything from the user's profile, and no profile or rc
-  files are sourced, so commands that rely on login-shell setup must set it
+  gid directly, in `/workspace` when it exists as a directory (falling back to
+  that user's home directory, `/home/scion`, when `/workspace` is absent), and
+  refuses a user that resolves to root. Live `/exec` returns combined
+  `stdout`+`stderr` on both exit 0 and non-zero exits, and propagates the
+  caller context deadline as `timeout_s` clamped to `[1s, 10m]` (defaulting to
+  `60s` when no deadline is set). Supplementary groups are not applied (the
+  child has only the user's primary group), `PATH` is the fixed root-trusted
+  search path rather than anything from the user's profile, and no profile or
+  rc files are sourced, so commands that rely on login-shell setup must set it
   up themselves. A child that calls `setsid` escapes the process-group kill
   on timeout; it stays unprivileged and is reaped at container teardown.
 

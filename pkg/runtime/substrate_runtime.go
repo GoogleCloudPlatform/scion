@@ -55,6 +55,8 @@ const (
 	actorRunningPollInterval   = 2 * time.Second
 	defaultHealthzTimeout      = 5 * time.Minute
 	defaultExecTimeout         = 60 * time.Second
+	minSubstrateExecTimeout    = 1 * time.Second
+	maxSubstrateExecTimeout    = 10 * time.Minute // matches pkg/sciontool/substrate.maxExecTimeout (600s)
 	// substrateBootstrapJWTExpirationSeconds is the lifetime requested from
 	// ateapi's Control.MintActorJwt for POST /scion/v1/bootstrap. 300s (5 min)
 	// is the minimum allowed by ateapi.proto (+k8s:minimum=300).
@@ -2760,6 +2762,30 @@ func (r *SubstrateRuntime) refreshControlTokenAfterUnauthorized(ctx context.Cont
 	return refreshed, true
 }
 
+// substrateExecTimeout derives the per-call server-side timeout from ctx's
+// deadline when present, rounded up to whole seconds and clamped to
+// [minSubstrateExecTimeout, maxSubstrateExecTimeout] (1s..600s). When ctx has
+// no deadline, it falls back to defaultExecTimeout (60s).
+func substrateExecTimeout(ctx context.Context) time.Duration {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return defaultExecTimeout
+	}
+	remaining := time.Until(deadline)
+	if remaining <= minSubstrateExecTimeout {
+		return minSubstrateExecTimeout
+	}
+	if remaining >= maxSubstrateExecTimeout {
+		return maxSubstrateExecTimeout
+	}
+	secs := (remaining + time.Second - 1) / time.Second
+	return secs * time.Second
+}
+
+func combineSubstrateExecOutput(res execResponse) string {
+	return string(joinCommandOutput([]byte(res.Stdout), []byte(res.Stderr)))
+}
+
 // Exec implements substrate-runtime.md §4: POST /scion/v1/exec via the
 // router, using the control_token minted at bootstrap.
 func (r *SubstrateRuntime) Exec(ctx context.Context, id string, cmd []string) (string, error) {
@@ -2774,17 +2800,21 @@ func (r *SubstrateRuntime) Exec(ctx context.Context, id string, cmd []string) (s
 	}
 
 	redactor := r.newExecCallRedactor(ctx, id)
-	res, err := doExec(ctx, r.router, atespace, actorName, token, cmd, nil, r.ExecUser(), defaultExecTimeout, redactor.redactString)
+	res, err := doExec(ctx, r.router, atespace, actorName, token, cmd, nil, r.ExecUser(), substrateExecTimeout(ctx), redactor.redactString)
 	if err != nil && isExecUnauthorizedError(err) {
 		if refreshed, ok := r.refreshControlTokenAfterUnauthorized(ctx, id, token); ok {
 			redactor = r.newExecCallRedactor(ctx, id)
-			res, err = doExec(ctx, r.router, atespace, actorName, refreshed, cmd, nil, r.ExecUser(), defaultExecTimeout, redactor.redactString)
+			res, err = doExec(ctx, r.router, atespace, actorName, refreshed, cmd, nil, r.ExecUser(), substrateExecTimeout(ctx), redactor.redactString)
 		}
 	}
 	if err != nil {
+		var exitErr *CommandExitError
+		if errors.As(err, &exitErr) {
+			return combineSubstrateExecOutput(res), redactor.redactErr(err)
+		}
 		return "", redactor.redactErr(err)
 	}
-	return res.Stdout, nil
+	return combineSubstrateExecOutput(res), nil
 }
 
 // execStdinProbeArgv returns a fresh no-op argv slice for the capability
@@ -2836,12 +2866,12 @@ func (r *SubstrateRuntime) ExecWithStdin(ctx context.Context, id string, cmd []s
 	}
 
 	probeRedactor := r.newExecCallRedactor(ctx, id)
-	_, err = doExec(ctx, r.router, atespace, actorName, token, execStdinProbeArgv(), []byte("x"), r.ExecUser(), defaultExecTimeout, probeRedactor.redactString)
+	_, err = doExec(ctx, r.router, atespace, actorName, token, execStdinProbeArgv(), []byte("x"), r.ExecUser(), substrateExecTimeout(ctx), probeRedactor.redactString)
 	if err != nil && isExecUnauthorizedError(err) {
 		if refreshed, ok := r.refreshControlTokenAfterUnauthorized(ctx, id, token); ok {
 			token = refreshed
 			probeRedactor = r.newExecCallRedactor(ctx, id)
-			_, err = doExec(ctx, r.router, atespace, actorName, token, execStdinProbeArgv(), []byte("x"), r.ExecUser(), defaultExecTimeout, probeRedactor.redactString)
+			_, err = doExec(ctx, r.router, atespace, actorName, token, execStdinProbeArgv(), []byte("x"), r.ExecUser(), substrateExecTimeout(ctx), probeRedactor.redactString)
 		}
 	}
 	if err != nil {
@@ -2858,17 +2888,21 @@ func (r *SubstrateRuntime) ExecWithStdin(ctx context.Context, id string, cmd []s
 	}
 
 	cmdRedactor := r.newExecCallRedactor(ctx, id)
-	res, err := doExec(ctx, r.router, atespace, actorName, token, cmd, data, r.ExecUser(), defaultExecTimeout, cmdRedactor.redactString)
+	res, err := doExec(ctx, r.router, atespace, actorName, token, cmd, data, r.ExecUser(), substrateExecTimeout(ctx), cmdRedactor.redactString)
 	if err != nil && isExecUnauthorizedError(err) {
 		if refreshed, ok := r.refreshControlTokenAfterUnauthorized(ctx, id, token); ok {
 			cmdRedactor = r.newExecCallRedactor(ctx, id)
-			res, err = doExec(ctx, r.router, atespace, actorName, refreshed, cmd, data, r.ExecUser(), defaultExecTimeout, cmdRedactor.redactString)
+			res, err = doExec(ctx, r.router, atespace, actorName, refreshed, cmd, data, r.ExecUser(), substrateExecTimeout(ctx), cmdRedactor.redactString)
 		}
 	}
 	if err != nil {
+		var exitErr *CommandExitError
+		if errors.As(err, &exitErr) {
+			return combineSubstrateExecOutput(res), cmdRedactor.redactErr(err)
+		}
 		return "", cmdRedactor.redactErr(err)
 	}
-	return res.Stdout, nil
+	return combineSubstrateExecOutput(res), nil
 }
 
 // Attach is only used for local non-brokered CLI attach; interactive attach on

@@ -81,9 +81,11 @@ func runExec(ctx context.Context, user string, argv []string, stdin []byte, time
 	}
 
 	cmd := execCommandContext(runCtx, shPath, "-c", cmdString)
-	// Run in the target user's home directory (checked above), never in
-	// whatever directory this root control server happens to run from.
-	cmd.Dir = homeDir
+	// Run in /workspace when it exists and is a directory (matching Docker,
+	// Podman, Apple, and Kubernetes agent containers), falling back to the
+	// target user's validated home directory when /workspace is absent. Never
+	// run in whatever directory this root control server happens to run from.
+	cmd.Dir = resolveExecWorkDir(homeDir)
 	// Built from scratch (rootexec.Env), not inherited from this process's
 	// own environment: PID 1's PATH includes a workload-owned directory
 	// (see the rootexec package doc comment), and this handler runs an
