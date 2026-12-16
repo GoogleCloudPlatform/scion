@@ -500,21 +500,12 @@ func TestMCPOAuth_NegativeSecurityCases(t *testing.T) {
 	loginLoc, _ := url.Parse(rec.Header().Get("Location"))
 	consentID := strings.TrimPrefix(loginLoc.Query().Get("returnTo"), "/oauth/consent/")
 
-	// Reserved test identity must be rejected with 403/401 at consent.
+	// Reserved test-identity email must be rejected at consent.
+	reservedEmail := "bot@" + store.TestFixtureEmailDomain
 	reservedID := uuid.NewString()
-	if err := st.CreateUser(ctx, &store.User{
-		ID:          reservedID,
-		Email:       "bot@test.scion.invalid",
-		DisplayName: "Reserved Test Bot",
-		Role:        store.UserRoleMember,
-		Status:      "active",
-		Kind:        store.UserKindHuman,
-	}); err != nil {
-		t.Fatalf("CreateUser reserved: %v", err)
-	}
 	botJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
 		UserID:      reservedID,
-		Email:       "bot@test.scion.invalid",
+		Email:       reservedEmail,
 		DisplayName: "Reserved Test Bot",
 		Role:        store.UserRoleMember,
 		ClientType:  hub.ClientTypeWeb,
@@ -529,5 +520,36 @@ func TestMCPOAuth_NegativeSecurityCases(t *testing.T) {
 	hubSrv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden && rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401/403 for reserved identity at consent, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Suspended user must also be rejected at consent.
+	suspID := uuid.NewString()
+	if err := st.CreateUser(ctx, &store.User{
+		ID:          suspID,
+		Email:       "suspended@example.com",
+		DisplayName: "Suspended User",
+		Role:        store.UserRoleMember,
+		Status:      "suspended",
+		Kind:        store.UserKindHuman,
+	}); err != nil {
+		t.Fatalf("CreateUser suspended: %v", err)
+	}
+	suspJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      suspID,
+		Email:       "suspended@example.com",
+		DisplayName: "Suspended User",
+		Role:        store.UserRoleMember,
+		ClientType:  hub.ClientTypeWeb,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken suspended: %v", err)
+	}
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+consentID, strings.NewReader(`{"decision":"approve","boundary_kind":"hub"}`))
+	req2.Header.Set("Authorization", "Bearer "+suspJWT)
+	req2.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, req2)
+	if rec.Code != http.StatusForbidden && rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401/403 for suspended user at consent, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
