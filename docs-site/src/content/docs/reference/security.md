@@ -456,7 +456,7 @@ Enforcement is active only when **both** `hub.admin_managed_brokers` and `broker
 
 A Runtime Broker is **admin-managed** (eligible under the policy) if any of the following holds:
 
-- **Operator-provisioned / co-located:** created in-process with no user owner (`CreatedBy == ""`), such as embedded legacy or flat Runtime Brokers.
+- **Operator-provisioned / co-located:** created in-process with no user owner (`CreatedBy == ""`), such as embedded or co-located Runtime Brokers.
 - **Auto-provide:** `autoProvide` is enabled (set only by holders of `broker.auto_provide`, or at co-located startup).
 - **Explicitly approved:** `adminManaged` is `true`, set either at registration (`adminManaged: true`, CLI `--admin-managed`) or afterwards via `PATCH /api/v1/runtime-brokers/{id}` (`{"adminManaged": true|false}`, CLI `scion runtime-broker update <broker> --admin-managed=true|false`) by a signed-in (or dev-credential) holder of `broker.manage` (`hub-admin` or `super-admin`).
 
