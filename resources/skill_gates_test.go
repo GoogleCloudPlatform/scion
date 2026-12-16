@@ -362,8 +362,17 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 {
-		t.Errorf("scion-artifacts holds %d entries, want only SKILL.md (other files would need their own gate)", len(entries))
+	var entryNames []string
+	for _, e := range entries {
+		entryNames = append(entryNames, e.Name())
+	}
+	wantEntries := []string{"SKILL.md", "html-review", "references"}
+	if strings.Join(entryNames, ",") != strings.Join(wantEntries, ",") {
+		t.Errorf("scion-artifacts entries = %v, want %v (any additional files would need their own gate)", entryNames, wantEntries)
+	}
+	htmlRef := parseSkillMarkdown("scion-artifacts/references/html-review.md", read("scion-artifacts/references/html-review.md"))
+	if htmlRef.fileGate != "hub.artifacts_html_reviews" {
+		t.Errorf("scion-artifacts/references/html-review.md frontmatter gate = %q, want %q", htmlRef.fileGate, "hub.artifacts_html_reviews")
 	}
 
 	content := strings.Join(strings.Fields(raw), " ")

@@ -887,6 +887,46 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route is gated by default-off hub.artifacts_review_mentions (404 while off) and the artifact service answers 404 when the caller cannot read the artifact, so generic refusal probes and an admitting token with only artifact:create (without artifact:read) get 404; TestArtifactReviewMentions_CheckEndpoint exercises experiment gating, unreadable 404, read-only 403, canReview 200, and canManage 200",
 		Pin:    "TestArtifactReviewMentions_CheckEndpoint",
 	},
+	{OperationID: "artifact.htmldiscussion.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact or the artifact is not project-scoped; TestHTMLDiscussionFourFlagCombinations and TestHTMLDiscussionPhase1GuardsAndAuth exercise experiment gating and read/write authorization",
+		Pin:    "TestHTMLDiscussionFourFlagCombinations",
+	},
+	{OperationID: "artifact.htmldiscussion.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/threads/{threadId}"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact or the thread does not exist; TestHTMLDiscussionFourFlagCombinations and TestHTMLDiscussionPhase1GuardsAndAuth exercise experiment gating and authorization",
+		Pin:    "TestHTMLDiscussionFourFlagCombinations",
+	},
+	{OperationID: "artifact.htmldiscussion.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/comments"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionFourFlagCombinations and TestHTMLDiscussionPhase1GuardsAndAuth exercise experiment gating and authorization",
+		Pin:    "TestHTMLDiscussionFourFlagCombinations",
+	},
+	{OperationID: "artifact.htmldiscussion.changes", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/changes"}: {
+		Reason: "the SSE route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestServeChangesImmediateGapLocalSignalAndRevocation and TestServeChangesMaxConnectionAgeJitterAndPerPrincipalCap exercise stream authorization, revocation, max-age, and per-principal caps",
+		Pin:    "TestServeChangesImmediateGapLocalSignalAndRevocation",
+	},
+	{OperationID: "artifact.htmldiscussion.write", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/pending"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact, so generic refusal probes and an admitting token without artifact:read get 404; TestHTMLDiscussionPhase1GuardsAndAuth exercises read-only 403 and author-scoped pending isolation",
+		Pin:    "TestHTMLDiscussionPhase1GuardsAndAuth",
+	},
+	{OperationID: "artifact.htmldiscussion.write", Method: "POST", Pattern: "/api/v1/artifacts/{id}/html-discussion/pending"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact, so generic refusal probes get 404; TestHTMLDiscussionPhase1GuardsAndAuth and TestHTMLDiscussionSeparateRateLimitBuckets exercise authorization and rate limiting",
+		Pin:    "TestHTMLDiscussionPhase1GuardsAndAuth",
+	},
+	{OperationID: "artifact.htmldiscussion.write", Method: "PUT", Pattern: "/api/v1/artifacts/{id}/html-discussion/pending/{itemId}"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact or does not own the pending item; TestHTMLDiscussionPhase1GuardsAndAuth exercises author-mismatch 404 isolation",
+		Pin:    "TestHTMLDiscussionPhase1GuardsAndAuth",
+	},
+	{OperationID: "artifact.htmldiscussion.write", Method: "DELETE", Pattern: "/api/v1/artifacts/{id}/html-discussion/pending/{itemId}"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact or does not own the pending item; TestHTMLDiscussionPhase1GuardsAndAuth exercises author-mismatch 404 isolation",
+		Pin:    "TestHTMLDiscussionPhase1GuardsAndAuth",
+	},
+	{OperationID: "artifact.htmldiscussion.write", Method: "POST", Pattern: "/api/v1/artifacts/{id}/html-discussion/pending/discard"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionPhase1GuardsAndAuth exercises experiment gating and write authorization",
+		Pin:    "TestHTMLDiscussionPhase1GuardsAndAuth",
+	},
+	{OperationID: "artifact.htmldiscussion.write", Method: "POST", Pattern: "/api/v1/artifacts/{id}/html-discussion/submit"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionPhase1GuardsAndAuth and TestHTMLDiscussionSeparateRateLimitBuckets exercise experiment gating, write authorization, and rate limiting",
+		Pin:    "TestHTMLDiscussionPhase1GuardsAndAuth",
+	},
 	{OperationID: "artifact.version.upload", Method: "PUT", Pattern: "/api/v1/artifacts/{id}/versions/{seq}/files/{path}"}: {
 		Reason: "the artifact service answers a caller that cannot read the artifact with 404, as for a missing artifact, on every method, so the generic refusal probes get 404 where the matrix expects 403 for a non-GET method; the admitting token carries only artifact:create, not artifact:read, so the read check answers it 404 too; with artifact:read added, the super-admin is neither the fixture artifact's owner nor a write, admin or review grantee, so the write check would answer 403",
 		Pin:    "TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded",
@@ -1598,6 +1638,11 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"artifact.review.draft.list", http.MethodGet, "/api/v1/artifacts/review-drafts"}:                                       "gated per row by project:artifact:read/create scope rather than project:read",
 	{"artifact.review.draft.read", http.MethodGet, "/api/v1/artifacts/{id}/review-draft"}:                                   "gated by project:artifact:read/create scope rather than project:read",
 	{"artifact.review.request.list", http.MethodGet, "/api/v1/artifacts/{id}/review-requests"}:                              "gated by project:artifact:read scope rather than project:read",
+	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion"}:                              "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
+	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/threads/{threadId}"}:           "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
+	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/comments"}:                     "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
+	{"artifact.htmldiscussion.changes", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/changes"}:                   "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
+	{"artifact.htmldiscussion.write", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/pending"}:                     "gated by project:artifact:read/create scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.version.read", http.MethodGet, "/api/v1/artifacts/{id}/versions"}:                                            "gated by project:artifact:read scope rather than project:read",
 	{"artifact.version.read", http.MethodGet, "/api/v1/artifacts/{id}/versions/{seq}"}:                                      "gated by project:artifact:read scope rather than project:read",
 	{"inbox.capabilities.read", http.MethodGet, "/api/v1/messaging/capabilities"}:                                           "static self-service messaging capability discovery",

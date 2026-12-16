@@ -1225,6 +1225,46 @@ func seedAllTablesSQLiteSource(t *testing.T, ctx context.Context, path string) a
 			`INSERT INTO artifact_review_request (id, artifact_id, reviewer_kind, reviewer_ref, requester_kind, requester_ref, requested_seq, note, access, state, response_note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			[]any{"revreq-p3", seed.artifactID, "user", seed.user2ID.String(), "user", seed.user1ID.String(), 1, "please review", "comment", "open", "", tsArt, tsArt},
 		},
+		{
+			"artifact_html_thread",
+			`INSERT INTO artifact_html_thread (id, artifact_id, original_seq, anchor_json, state, rev, last_activity_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"html-thread-p1", seed.artifactID, 1, `{"kind":"element","file":"index.html","tag":"hero"}`, "open", 1, tsArt, tsArt},
+		},
+		{
+			"artifact_html_comment",
+			`INSERT INTO artifact_html_comment (id, artifact_id, thread_id, author_kind, author_ref, started_seq, viewed_seq, ordinal, body, composed_at, posted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"html-comment-p1", seed.artifactID, "html-thread-p1", "user", seed.user2ID.String(), 1, 1, 1, "looks good", tsArt, tsArt},
+		},
+		{
+			"artifact_html_mention",
+			`INSERT INTO artifact_html_mention (comment_id, artifact_id, target_kind, target_ref, start_offset, end_offset) VALUES (?, ?, ?, ?, ?, ?)`,
+			[]any{"html-comment-p1", seed.artifactID, "user", seed.user1ID.String(), 0, 5},
+		},
+		{
+			"artifact_html_pending",
+			`INSERT INTO artifact_html_pending (id, artifact_id, author_kind, author_ref, started_seq, initial_anchor_json, viewed_seq, rev, body, mentions_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"html-pending-p1", seed.artifactID, "user", seed.user2ID.String(), 1, `{"kind":"element","file":"index.html","tag":"hero"}`, 1, 1, "draft note", `[]`, tsArt, tsArt},
+		},
+		{
+			"artifact_html_presence",
+			`INSERT INTO artifact_html_presence (artifact_id, principal_kind, principal_ref, tab_id, viewed_seq, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			[]any{seed.artifactID, "user", seed.user2ID.String(), "tab-p1", 1, tsArt},
+		},
+		{
+			"artifact_html_change",
+			`INSERT INTO artifact_html_change (artifact_id, revision, updated_at) VALUES (?, ?, ?)`,
+			[]any{seed.artifactID, 1, tsArt},
+		},
+		{
+			"artifact_html_operation",
+			`INSERT INTO artifact_html_operation (artifact_id, actor_kind, actor_ref, operation_id, request_digest, result_json, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			[]any{seed.artifactID, "user", seed.user2ID.String(), "op-p1", "digest-p1", `{}`, tsArt},
+		},
+		{
+			"artifact_html_notice",
+			`INSERT INTO artifact_html_notice (delivery_id, operation_id, artifact_id, actor_kind, actor_ref, recipient_kind, recipient_ref, comment_ids_json, viewed_seq, state, attempt_count, next_attempt_at, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"html-notice-p1", "op-p1", seed.artifactID, "user", seed.user2ID.String(), "user", seed.user1ID.String(), `["html-comment-p1"]`, 1, "pending", 0, tsArt, tsArt, tsArt},
+		},
 	}
 	for _, s := range artifactSeeds {
 		if _, err := db.ExecContext(ctx, s.sql, s.args...); err != nil {
