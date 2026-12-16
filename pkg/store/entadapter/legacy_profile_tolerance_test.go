@@ -62,7 +62,7 @@ func TestAgentAppliedConfig_DeserializesHistoricalProfileReadOnly(t *testing.T) 
 	raw := `{"profile":"legacy-gke","harnessConfig":"claude","createInputs":{"profile":"legacy-gke","harnessConfig":"claude"}}`
 	var ac store.AgentAppliedConfig
 	require.NoError(t, json.Unmarshal([]byte(raw), &ac))
-	assert.Equal(t, "legacy-gke", ac.Profile)
+	assert.Equal(t, "legacy-gke", ac.Profile) //nolint:staticcheck // testing read-only deserialization of historical field
 	require.NotNil(t, ac.CreateInputs)
-	assert.Equal(t, "legacy-gke", ac.CreateInputs.Profile)
+	assert.Equal(t, "legacy-gke", ac.CreateInputs.Profile) //nolint:staticcheck // testing read-only deserialization of historical field
 }

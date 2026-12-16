@@ -110,7 +110,7 @@ func runBrokerRegisterInstance(cmd *cobra.Command, key string) error {
 func flatRegistrationActivation(ctx context.Context, inst config.V1RuntimeBrokerInstanceConfig, hc flatPrecheckHost) (*flatInstanceActivation, error) {
 	activation := newFlatInstanceActivation(hc)
 	if err := activation.precondition(ctx, inst); err != nil {
-		return nil, fmt.Errorf("Runtime Broker instance %q not registered: %w", inst.Key, err)
+		return nil, fmt.Errorf("runtime broker instance %q not registered: %w", inst.Key, err)
 	}
 	return activation, nil
 }
@@ -135,11 +135,11 @@ func registerConfiguredFlatInstance(ctx context.Context, settings *config.Settin
 	}
 	rt, err := activation.newRuntime(ctx, inst)
 	if err != nil {
-		return nil, nil, fmt.Errorf("Runtime Broker instance %q: %w", key, err)
+		return nil, nil, fmt.Errorf("runtime broker instance %q: %w", key, err)
 	}
 	scope, err := flatScopeProber(ctx, inst, rt)
 	if err != nil {
-		return nil, nil, fmt.Errorf("Runtime Broker instance %q: %w", key, err)
+		return nil, nil, fmt.Errorf("runtime broker instance %q: %w", key, err)
 	}
 	var vsBroker *config.V1BrokerConfig
 	if vs, _, vsErr := config.LoadEffectiveSettings(""); vsErr == nil && vs != nil && vs.Server != nil {
@@ -148,7 +148,7 @@ func registerConfiguredFlatInstance(ctx context.Context, settings *config.Settin
 	id, err := brokeridentity.LoadOrCreate(brokeridentity.InstanceDir(globalDir, key), key, inst.RuntimeTarget.Type, scope,
 		legacyRuntimeBrokerIDs(nil, settings, vsBroker, globalDir))
 	if err != nil {
-		return nil, nil, fmt.Errorf("Runtime Broker instance %q: %w", key, err)
+		return nil, nil, fmt.Errorf("runtime broker instance %q: %w", key, err)
 	}
 
 	client, err := getHubClient(settings)
