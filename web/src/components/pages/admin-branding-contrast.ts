@@ -83,8 +83,11 @@ export interface RawPaletteConfig {
   dark?: PartialSemanticTokens | null;
 }
 
+export type BrandPaletteMode = '' | 'accent_only' | 'derived';
+
 export interface BrandingPaletteInput {
   accentColor?: string;
+  paletteMode?: BrandPaletteMode | string;
   palette?: RawPaletteConfig | null;
 }
 
@@ -117,10 +120,17 @@ export interface ContrastPairBadge {
 
 export interface ResolvedBrandingPalette {
   scales: Record<ScaleName, BrandingScaleMap>;
+  /** Pre-override derived or stock scales (for override placeholders and inheritance hints). */
+  derivedScales: Record<ScaleName, BrandingScaleMap>;
   light: BrandingSemanticTokens;
   dark: BrandingSemanticTokens;
+  /** Pre-override derived or stock semantic tokens (for override placeholders and inheritance hints). */
+  derivedLight: BrandingSemanticTokens;
+  derivedDark: BrandingSemanticTokens;
   hasCustomPalette: boolean;
-  /** Non-empty when an input hex or step key is syntactically invalid. */
+  /** True when whole-palette OKLCH derivation (`palette_mode === 'derived'` with an active seed) ran. */
+  isDerived: boolean;
+  /** Non-empty when an input hex, mode, or step key is syntactically invalid. */
   syntaxErrors: Array<{ path: string; message: string }>;
   /** Full server-parity WCAG 2.1 AA contrast matrix evaluated for customized tokens. */
   checks: ContrastCheckResult[];
@@ -160,6 +170,30 @@ export const OKLCH_SHADE_ANCHORS: readonly ShadeAnchor[] = [
   { step: '900', targetY: 0.035, chromaFactor: 0.58 },
   { step: '950', targetY: 0.018, chromaFactor: 0.45 },
 ];
+
+/**
+ * Calibrated WCAG relative luminance (Y) targets and OKLCH chroma factors
+ * for accent-tinted neutrals matching `neutralShadeAnchors` in Go.
+ */
+export const NEUTRAL_SHADE_ANCHORS: readonly ShadeAnchor[] = [
+  { step: '50', targetY: 0.96, chromaFactor: 0.55 },
+  { step: '100', targetY: 0.915, chromaFactor: 0.65 },
+  { step: '200', targetY: 0.785, chromaFactor: 0.75 },
+  { step: '300', targetY: 0.61, chromaFactor: 0.85 },
+  { step: '400', targetY: 0.395, chromaFactor: 0.92 },
+  { step: '500', targetY: 0.155, chromaFactor: 1.0 },
+  { step: '600', targetY: 0.095, chromaFactor: 0.95 },
+  { step: '700', targetY: 0.046, chromaFactor: 0.9 },
+  { step: '800', targetY: 0.023, chromaFactor: 0.85 },
+  { step: '900', targetY: 0.011, chromaFactor: 0.75 },
+  { step: '950', targetY: 0.008, chromaFactor: 0.6 },
+];
+
+const DERIVED_STATUS_SCALE_DEFS = [
+  { name: 'success', baseH: 148, baseC: 0.155, minH: 138, maxH: 160 },
+  { name: 'warning', baseH: 75, baseC: 0.155, minH: 65, maxH: 86 },
+  { name: 'danger', baseH: 27, baseC: 0.195, minH: 18, maxH: 36 },
+] as const;
 
 /** Helper to construct canonical `#rrggbb` stock reference values without bare CSS hex literals. */
 function h(digits: string): string {
@@ -488,6 +522,24 @@ function shadeAtTargetLuminance(targetY: number, wantC: number, hue: number): st
   return formatHexRGB(r8, g8, b8);
 }
 
+function buildOKLCHScale(
+  anchors: readonly ShadeAnchor[],
+  baseC: number,
+  hue: number
+): BrandingScaleMap {
+  const out = {} as BrandingScaleMap;
+  for (const anchor of anchors) {
+    out[anchor.step] = shadeAtTargetLuminance(anchor.targetY, baseC * anchor.chromaFactor, hue);
+  }
+  return out;
+}
+
+function shortestSignedAngleDeg(from: number, to: number): number {
+  let d = (to - from + 540.0) % 360.0;
+  if (d < 0) d += 360.0;
+  return d - 180.0;
+}
+
 /**
  * Generates a deterministic 11-step (`50`..`950`) shade ramp anchored to
  * calibrated WCAG relative luminance targets while preserving the input accent
@@ -498,9 +550,61 @@ export function generateOKLCHScale(accentHex: string): BrandingScaleMap | null {
   if (!rgb) return null;
   const [, rawC, hue] = srgbToOKLCH(rgb[0], rgb[1], rgb[2]);
   const baseC = rawC < 0.002 ? 0 : rawC;
-  const out = {} as BrandingScaleMap;
-  for (const anchor of OKLCH_SHADE_ANCHORS) {
-    out[anchor.step] = shadeAtTargetLuminance(anchor.targetY, baseC * anchor.chromaFactor, hue);
+  return buildOKLCHScale(OKLCH_SHADE_ANCHORS, baseC, hue);
+}
+
+/**
+ * Deterministically derives all 5 shade scales (primary, accent-tinted neutral,
+ * and harmonized success/warning/danger) from a single `#RRGGBB` accent color
+ * in OKLCH space. Matches `GenerateDerivedOKLCHScales` in Go byte-for-byte.
+ */
+export function generateDerivedOKLCHScales(
+  accentHex: string
+): Record<ScaleName, BrandingScaleMap> | null {
+  const rgb = parseHexRGB(accentHex);
+  if (!rgb) return null;
+  const [, rawC, hRad] = srgbToOKLCH(rgb[0], rgb[1], rgb[2]);
+  const isAchromatic = rawC < 0.002;
+  let hDeg = ((hRad * 180.0) / Math.PI + 360.0) % 360.0;
+  if (hDeg < 0) hDeg += 360.0;
+
+  const primaryBaseC = isAchromatic ? 0 : rawC;
+  const primary = buildOKLCHScale(OKLCH_SHADE_ANCHORS, primaryBaseC, hRad);
+
+  let neutralBaseC = 0.0;
+  if (!isAchromatic) {
+    neutralBaseC = Math.min(0.022, rawC * 0.14);
+    if (hDeg >= 65.0 && hDeg <= 115.0) {
+      neutralBaseC *= 0.75;
+    }
+  }
+  const neutral = buildOKLCHScale(NEUTRAL_SHADE_ANCHORS, neutralBaseC, hRad);
+
+  const satFactor = isAchromatic
+    ? 0.88
+    : Math.min(1.05, Math.max(0.85, 0.85 + (rawC / 0.2) * 0.15));
+
+  const out = {
+    primary,
+    neutral,
+  } as Record<ScaleName, BrandingScaleMap>;
+
+  for (const def of DERIVED_STATUS_SCALE_DEFS) {
+    let sh: number = def.baseH;
+    if (!isAchromatic) {
+      const d = shortestSignedAngleDeg(def.baseH, hDeg);
+      if (Math.abs(d) < 18.0) {
+        sh = d >= 0 ? def.baseH - 8.0 : def.baseH + 8.0;
+      } else {
+        sh = def.baseH + Math.min(8.0, Math.max(-8.0, d * 0.08));
+      }
+      sh = Math.min(def.maxH, Math.max(def.minH, sh));
+    }
+    out[def.name] = buildOKLCHScale(
+      OKLCH_SHADE_ANCHORS,
+      def.baseC * satFactor,
+      (sh * Math.PI) / 180.0
+    );
   }
   return out;
 }
@@ -692,6 +796,18 @@ function buildKeyPairs(
   };
 }
 
+function cloneScales(
+  src: Record<ScaleName, BrandingScaleMap>
+): Record<ScaleName, BrandingScaleMap> {
+  return {
+    primary: { ...src.primary },
+    neutral: { ...src.neutral },
+    success: { ...src.success },
+    warning: { ...src.warning },
+    danger: { ...src.danger },
+  };
+}
+
 /**
  * Resolves effective scales, light/dark semantic tokens, and the full WCAG 2.1 AA
  * contrast check matrix for a branding draft. Mirrors `resolveAndValidatePalette`
@@ -710,6 +826,14 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
   const syntaxErrors: Array<{ path: string; message: string }> = [];
   const checks: ContrastCheckResult[] = [];
 
+  const paletteMode = (input.paletteMode ?? '').trim();
+  if (paletteMode !== '' && paletteMode !== 'accent_only' && paletteMode !== 'derived') {
+    syntaxErrors.push({
+      path: `${BRANDING_KOANF_PREFIX}.palette_mode`,
+      message: 'must be "accent_only" or "derived"',
+    });
+  }
+
   let accent = (input.accentColor ?? '').trim();
   const palette = input.palette ?? null;
   const hasPalette = hasPaletteEntries(palette);
@@ -718,9 +842,13 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
   if (!hasCustomPalette) {
     return {
       scales,
+      derivedScales: cloneScales(scales),
       light,
       dark,
+      derivedLight: { ...light },
+      derivedDark: { ...dark },
       hasCustomPalette: false,
+      isDerived: false,
       syntaxErrors,
       checks,
       summary: { total: 0, passed: 0, failed: 0, allPass: true },
@@ -729,20 +857,18 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
   }
 
   if (accent !== '') {
-    const ramp = generateOKLCHScale(accent);
-    if (!ramp) {
+    if (!isValidHexColor(accent)) {
       syntaxErrors.push({
         path: `${BRANDING_KOANF_PREFIX}.accent_color`,
         message: 'must be a 6-digit #RRGGBB hex color',
       });
       accent = '';
     } else {
-      scales.primary = ramp;
       accent = normalizeHex(accent);
     }
   }
 
-  const validateAndOverlayScale = (
+  const validateScale = (
     name: ScaleName,
     override: PartialBrandingScale | null | undefined
   ): boolean => {
@@ -774,16 +900,15 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
         });
         continue;
       }
-      scales[name][step as ScaleStep] = normalizeHex(val);
     }
     return true;
   };
 
-  const customPrimaryScale = validateAndOverlayScale('primary', palette?.primary);
-  const customNeutralScale = validateAndOverlayScale('neutral', palette?.neutral);
-  const customSuccessScale = validateAndOverlayScale('success', palette?.success);
-  const customWarningScale = validateAndOverlayScale('warning', palette?.warning);
-  const customDangerScale = validateAndOverlayScale('danger', palette?.danger);
+  const customPrimaryScale = validateScale('primary', palette?.primary);
+  const customNeutralScale = validateScale('neutral', palette?.neutral);
+  const customSuccessScale = validateScale('success', palette?.success);
+  const customWarningScale = validateScale('warning', palette?.warning);
+  const customDangerScale = validateScale('danger', palette?.danger);
 
   const validateModeHexes = (
     modeName: 'light' | 'dark',
@@ -810,9 +935,13 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
   if (syntaxErrors.length > 0) {
     return {
       scales,
+      derivedScales: cloneScales(scales),
       light,
       dark,
+      derivedLight: { ...light },
+      derivedDark: { ...dark },
       hasCustomPalette,
+      isDerived: false,
       syntaxErrors,
       checks,
       summary: { total: 0, passed: 0, failed: 0, allPass: true },
@@ -820,7 +949,8 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
     };
   }
 
-  // Seed primary ramp from explicit mode primary when neither accent_color nor palette.primary is set
+  // Seed primary ramp (and whole-palette derivation when palette_mode === 'derived')
+  // from explicit mode primary when neither accent_color nor palette.primary is set.
   let explicitPrimarySeed = '';
   if (accent === '' && !customPrimaryScale) {
     if (lightIn?.primary) {
@@ -828,11 +958,42 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
     } else if (darkIn?.primary) {
       explicitPrimarySeed = normalizeHex(darkIn.primary);
     }
-    if (explicitPrimarySeed !== '') {
-      const ramp = generateOKLCHScale(explicitPrimarySeed);
-      if (ramp) scales.primary = ramp;
-    }
   }
+
+  const seedHex = accent !== '' ? accent : explicitPrimarySeed;
+  const derived = paletteMode === 'derived' && seedHex !== '';
+
+  if (derived) {
+    const derivedAll = generateDerivedOKLCHScales(seedHex);
+    if (derivedAll) {
+      for (const name of SCALE_NAMES) {
+        scales[name] = derivedAll[name];
+      }
+    }
+  } else if (seedHex !== '') {
+    const ramp = generateOKLCHScale(seedHex);
+    if (ramp) scales.primary = ramp;
+  }
+
+  const derivedScales = cloneScales(scales);
+
+  const overlayScale = (
+    name: ScaleName,
+    override: PartialBrandingScale | null | undefined
+  ): void => {
+    if (!override) return;
+    for (const step of SCALE_STEPS) {
+      const val = override[step];
+      if (val) {
+        scales[name][step] = normalizeHex(val);
+      }
+    }
+  };
+  overlayScale('primary', palette?.primary);
+  overlayScale('neutral', palette?.neutral);
+  overlayScale('success', palette?.success);
+  overlayScale('warning', palette?.warning);
+  overlayScale('danger', palette?.danger);
 
   const neutral = scales.neutral;
   const primary = scales.primary;
@@ -846,6 +1007,7 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
   light.text_secondary = neutral['600'];
   light.text_muted = neutral['500'];
   light.border = neutral['200'];
+  const derivedLight: BrandingSemanticTokens = { ...light };
 
   if (lightIn) {
     if (lightIn.bg) light.bg = normalizeHex(lightIn.bg);
@@ -866,6 +1028,7 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
   dark.text_secondary = neutral['300'];
   dark.text_muted = neutral['400'];
   dark.border = neutral['700'];
+  const derivedDark: BrandingSemanticTokens = { ...dark };
 
   if (darkIn) {
     if (darkIn.bg) dark.bg = normalizeHex(darkIn.bg);
@@ -879,13 +1042,13 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
   }
 
   const neutralStepCustomized = (step: ScaleStep): boolean =>
-    Boolean(palette?.neutral && palette.neutral[step]);
+    derived || Boolean(palette?.neutral && palette.neutral[step]);
 
   const modeTokenCustomized = (
     fieldVal: string | undefined,
     backingNeutralStep: ScaleStep | ''
   ): boolean => {
-    if (fieldVal) return true;
+    if (derived || fieldVal) return true;
     return backingNeutralStep !== '' && neutralStepCustomized(backingNeutralStep);
   };
 
@@ -920,18 +1083,30 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
   };
 
   if (recalcLightPrimary) {
+    const autoLightPrimary = (() => {
+      if (accent !== '') {
+        const rSurf = contrastRatio(accent, light.surface) ?? 0;
+        const rBg = contrastRatio(accent, light.bg) ?? 0;
+        if (rSurf >= WCAG_AA_TEXT_MIN && rBg >= WCAG_AA_TEXT_MIN) {
+          return accent;
+        }
+      }
+      return primary['600'];
+    })();
+    derivedLight.primary = autoLightPrimary;
+    derivedLight.primary_hover = darkerPrimaryStep(primary, autoLightPrimary, '700');
+    derivedLight.primary_active = darkerPrimaryStep(primary, derivedLight.primary_hover, '800');
+    derivedLight.primary_text = pickAutoForeground(
+      neutral['950'],
+      derivedLight.primary,
+      derivedLight.primary_hover,
+      derivedLight.primary_active
+    );
+
     if (lightIn?.primary) {
       light.primary = normalizeHex(lightIn.primary);
-    } else if (accent !== '') {
-      const rSurf = contrastRatio(accent, light.surface) ?? 0;
-      const rBg = contrastRatio(accent, light.bg) ?? 0;
-      if (rSurf >= WCAG_AA_TEXT_MIN && rBg >= WCAG_AA_TEXT_MIN) {
-        light.primary = accent;
-      } else {
-        light.primary = primary['600'];
-      }
     } else {
-      light.primary = primary['600'];
+      light.primary = autoLightPrimary;
     }
 
     const lightRamp = lightIn?.primary ? modePrimaryRamp(light.primary) : primary;
@@ -965,18 +1140,30 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
   }
 
   if (recalcDarkPrimary) {
+    const autoDarkPrimary = (() => {
+      if (accent !== '') {
+        const rSurf = contrastRatio(accent, dark.surface) ?? 0;
+        const rBg = contrastRatio(accent, dark.bg) ?? 0;
+        if (rSurf >= WCAG_AA_TEXT_MIN && rBg >= WCAG_AA_TEXT_MIN) {
+          return accent;
+        }
+      }
+      return primary['400'];
+    })();
+    derivedDark.primary = autoDarkPrimary;
+    derivedDark.primary_hover = lighterPrimaryStep(primary, autoDarkPrimary, '300');
+    derivedDark.primary_active = lighterPrimaryStep(primary, derivedDark.primary_hover, '200');
+    derivedDark.primary_text = pickAutoForeground(
+      neutral['950'],
+      derivedDark.primary,
+      derivedDark.primary_hover,
+      derivedDark.primary_active
+    );
+
     if (darkIn?.primary) {
       dark.primary = normalizeHex(darkIn.primary);
-    } else if (accent !== '') {
-      const rSurf = contrastRatio(accent, dark.surface) ?? 0;
-      const rBg = contrastRatio(accent, dark.bg) ?? 0;
-      if (rSurf >= WCAG_AA_TEXT_MIN && rBg >= WCAG_AA_TEXT_MIN) {
-        dark.primary = accent;
-      } else {
-        dark.primary = primary['400'];
-      }
     } else {
-      dark.primary = primary['400'];
+      dark.primary = autoDarkPrimary;
     }
 
     const darkRamp = darkIn?.primary ? modePrimaryRamp(dark.primary) : primary;
@@ -1236,14 +1423,15 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
 
   // 4 & 5. Shoelace filled button/badge contrast & status badge contrast
   const ramps: Array<{ name: ScaleName; customized: boolean; lightBgKey: ScaleStep }> = [
-    { name: 'primary', customized: basePrimaryChanged, lightBgKey: '100' },
-    { name: 'neutral', customized: customNeutralScale, lightBgKey: '200' },
-    { name: 'success', customized: customSuccessScale, lightBgKey: '100' },
-    { name: 'warning', customized: customWarningScale, lightBgKey: '100' },
-    { name: 'danger', customized: customDangerScale, lightBgKey: '100' },
+    { name: 'primary', customized: derived || basePrimaryChanged, lightBgKey: '100' },
+    { name: 'neutral', customized: derived || customNeutralScale, lightBgKey: '200' },
+    { name: 'success', customized: derived || customSuccessScale, lightBgKey: '100' },
+    { name: 'warning', customized: derived || customWarningScale, lightBgKey: '100' },
+    { name: 'danger', customized: derived || customDangerScale, lightBgKey: '100' },
   ];
 
   const rampStepCustomized = (rampName: ScaleName, step: ScaleStep): boolean => {
+    if (derived) return true;
     if (rampName === 'primary' && (accent !== '' || explicitPrimarySeed !== '')) {
       return true;
     }
@@ -1356,9 +1544,13 @@ export function resolveBrandingPalette(input: BrandingPaletteInput): ResolvedBra
   const failed = checks.filter((c) => !c.pass).length;
   return {
     scales,
+    derivedScales,
     light,
     dark,
+    derivedLight,
+    derivedDark,
     hasCustomPalette: true,
+    isDerived: derived,
     syntaxErrors,
     checks,
     summary: {
