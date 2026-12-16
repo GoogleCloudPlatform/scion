@@ -177,6 +177,15 @@ func TestReadOnlyStore_WriteMethodsFailClosed(t *testing.T) {
 		"ListActiveAgentDelegatedCredentials",
 		"ListSkillRegistries",
 		"ListUserAccessTokens",
+		// MCPAuthAttemptStore (main-red hotfix after #6971).
+		"CreateMCPAuthAttempt",
+		"ExpireMCPAuthAttempts",
+		"GetMCPAuthAttempt",
+		"GetMCPAuthAttemptByRequestID",
+		"ListActiveMCPAuthAttempts",
+		"ListMCPAuthAttemptsForOwner",
+		"PurgeTerminalMCPAuthAttempts",
+		"TransitionMCPAuthAttempt",
 	} {
 		if allowedReadMethods[forbidden] {
 			t.Fatalf("%s must not be allow-listed in ReadOnlyStore", forbidden)

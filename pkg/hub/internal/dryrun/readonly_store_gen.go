@@ -776,6 +776,10 @@ func (r *ReadOnlyStore) CreateLimitDefinition(_ context.Context, _ *store.LimitD
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CreateMCPAuthAttempt(_ context.Context, _ *store.MCPAuthAttempt) (*store.MCPAuthAttempt, bool, error) {
+	return nil, false, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CreateMaintenanceRun(_ context.Context, _ *store.MaintenanceOperationRun) error {
 	return ErrReadOnly
 }
@@ -1460,6 +1464,10 @@ func (r *ReadOnlyStore) ExpireHeldMessagesPastDeadline(_ context.Context, _ stri
 }
 
 func (r *ReadOnlyStore) ExpireHeldMessagesPastDeadlineForAgent(_ context.Context, _ string, _ string) ([]store.Message, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) ExpireMCPAuthAttempts(_ context.Context, _ time.Time, _ int) ([]*store.MCPAuthAttempt, error) {
 	return nil, ErrReadOnly
 }
 
@@ -2227,6 +2235,14 @@ func (r *ReadOnlyStore) GetLimitDefinitionByName(p0 context.Context, p1 string) 
 		return nil, ErrReadOnly
 	}
 	return r.inner.GetLimitDefinitionByName(p0, p1)
+}
+
+func (r *ReadOnlyStore) GetMCPAuthAttempt(_ context.Context, _ string) (*store.MCPAuthAttempt, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetMCPAuthAttemptByRequestID(_ context.Context, _ string, _ string) (*store.MCPAuthAttempt, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetMaintenanceOperation(p0 context.Context, p1 string) (*store.MaintenanceOperation, error) {
@@ -3168,6 +3184,10 @@ func (r *ReadOnlyStore) ListActiveAgentHoldsByProject(p0 context.Context, p1 str
 	return r.inner.ListActiveAgentHoldsByProject(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) ListActiveMCPAuthAttempts(_ context.Context, _ string, _ string) ([]*store.MCPAuthAttempt, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ListActiveProjectVisitorRules(p0 context.Context, p1 string, p2 string, p3 time.Time) ([]*store.ProjectVisitorRule, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -3691,6 +3711,10 @@ func (r *ReadOnlyStore) ListLimitDefinitions(p0 context.Context) ([]*store.Limit
 		return nil, ErrReadOnly
 	}
 	return r.inner.ListLimitDefinitions(p0)
+}
+
+func (r *ReadOnlyStore) ListMCPAuthAttemptsForOwner(_ context.Context, _ string, _ string, _ string, _ int) ([]*store.MCPAuthAttempt, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ListMaintenanceOperations(p0 context.Context) ([]store.MaintenanceOperation, error) {
@@ -4570,6 +4594,10 @@ func (r *ReadOnlyStore) PurgeStaleNotifications(_ context.Context, _ time.Time) 
 	return 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) PurgeTerminalMCPAuthAttempts(_ context.Context, _ time.Time, _ int) (int, error) {
+	return 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) PutAgentSuspendScreen(_ context.Context, _ *store.AgentSuspendScreen) error {
 	return ErrReadOnly
 }
@@ -5258,6 +5286,10 @@ func (r *ReadOnlyStore) TransitionCommandRunToRunning(_ context.Context, _ strin
 
 func (r *ReadOnlyStore) TransitionCommandRunToWaking(_ context.Context, _ string, _ string) (bool, error) {
 	return false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) TransitionMCPAuthAttempt(_ context.Context, _ store.MCPAuthAttemptTransition) (*store.MCPAuthAttempt, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) TransitionNeedsAttentionWorkspaceMigration(_ context.Context, _ string, _ string, _ string, _ *time.Time, _ *time.Time, _ string, _ string) (*store.ProjectWorkspaceMigration, bool, error) {
