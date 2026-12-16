@@ -2801,6 +2801,9 @@ export class ScionAgentConfigForm extends LitElement {
     sl-tab-group {
       --indicator-color: var(--scion-primary, #3b82f6);
     }
+    sl-tab::part(base) {
+      padding-inline: var(--sl-spacing-medium, 1rem);
+    }
     sl-tab-group::part(body) {
       padding-top: 1.25rem;
     }

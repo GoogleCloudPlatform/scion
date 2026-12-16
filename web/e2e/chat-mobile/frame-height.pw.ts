@@ -29,7 +29,10 @@ import { expandSpace, openChatRail, openGeneralThread } from './fixture.js';
 import { GENERAL_THREAD_ID } from './mock-api.js';
 import { assertNoHorizontalOverflow } from './helpers.js';
 
-const REM = 16;
+/** The document's computed root font-size (1rem in CSS px). */
+async function rootRemPx(page: Page): Promise<number> {
+  return page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+}
 
 /** Shrink the frame the way the open keyboard does, and return its height. */
 async function shrinkFrame(page: Page): Promise<number> {
@@ -128,9 +131,10 @@ test.describe('viewport-relative caps follow the app frame', () => {
         bodyScrolls: body.scrollHeight > body.clientHeight,
       };
     });
+    const rem = await rootRemPx(page);
     expect(box.panelMax, 'panel cap is the frame height').toBeCloseTo(frame, 0);
     expect(box.bodyMax, 'body cap is the frame height less the header and footer').toBeCloseTo(
-      frame - 8 * REM,
+      frame - 8 * rem,
       0
     );
     expect(box.panelHeight, 'the panel fits in the frame').toBeLessThanOrEqual(frame + 1);
@@ -143,7 +147,8 @@ test.describe('viewport-relative caps follow the app frame', () => {
     await mount(page, '/src/components/shared/markdown-preview.ts', 'scion-markdown-preview', {
       content: Array.from({ length: 80 }, (_, i) => `Paragraph ${i}`).join('\n\n'),
     });
-    expect(await probeMaxHeight(page, '.preview-container')).toBeCloseTo(frame - 16 * REM, 0);
+    const rem = await rootRemPx(page);
+    expect(await probeMaxHeight(page, '.preview-container')).toBeCloseTo(frame - 16 * rem, 0);
     if (testInfo.project.name !== 'desktop-1440') await assertNoHorizontalOverflow(page);
   });
 
@@ -153,7 +158,8 @@ test.describe('viewport-relative caps follow the app frame', () => {
       content: Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n'),
       language: 'plaintext',
     });
-    expect(await probeMaxHeight(page, '.cm-editor')).toBeCloseTo(frame - 16 * REM, 0);
+    const rem = await rootRemPx(page);
+    expect(await probeMaxHeight(page, '.cm-editor')).toBeCloseTo(frame - 16 * rem, 0);
     if (testInfo.project.name !== 'desktop-1440') await assertNoHorizontalOverflow(page);
   });
 
@@ -170,7 +176,8 @@ test.describe('viewport-relative caps follow the app frame', () => {
       'scion-unified-log-viewer',
       {}
     );
-    expect(await probeMaxHeight(page, '.log-scroller')).toBeCloseTo(frame - 22 * REM, 0);
+    const rem = await rootRemPx(page);
+    expect(await probeMaxHeight(page, '.log-scroller')).toBeCloseTo(frame - 22 * rem, 0);
   });
 });
 

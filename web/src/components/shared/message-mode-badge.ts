@@ -71,21 +71,21 @@ export class ScionMessageModeBadge extends LitElement {
 
     /* Size variants */
     .badge.small {
-      font-size: 12px;
+      font-size: 0.75rem;
       gap: 0.25rem;
     }
 
     .badge.small sl-icon {
-      font-size: 14px;
+      font-size: 0.875rem;
     }
 
     .badge.medium {
-      font-size: 14px;
+      font-size: 0.875rem;
       padding: 0.1875rem 0.625rem;
     }
 
     .badge.medium sl-icon {
-      font-size: 16px;
+      font-size: 1rem;
     }
 
     /* Color variants — background tint + border + text */

@@ -54,11 +54,29 @@ async function expectPinnedAtColumnBottom(button: Locator, column: Locator): Pro
   await expect(button).toBeVisible();
   const btn = (await button.boundingBox())!;
   const col = (await column.boundingBox())!;
+  const inset = await button.evaluate((el) => {
+    const footer = el.parentElement;
+    const colEl = footer?.parentElement;
+    if (!footer || !colEl) return null;
+    const footerStyle = getComputedStyle(footer);
+    const colStyle = getComputedStyle(colEl);
+    return {
+      horizontal:
+        parseFloat(footerStyle.paddingLeft) +
+        parseFloat(footerStyle.paddingRight) +
+        parseFloat(colStyle.borderLeftWidth) +
+        parseFloat(colStyle.borderRightWidth),
+      bottom: parseFloat(footerStyle.paddingBottom) + parseFloat(colStyle.borderBottomWidth),
+    };
+  });
+  expect(inset).not.toBeNull();
   expect(btn.x, 'inside the column, left').toBeGreaterThanOrEqual(col.x);
   expect(btn.x + btn.width, 'inside the column, right').toBeLessThanOrEqual(col.x + col.width);
-  expect(btn.width, 'full width').toBeGreaterThanOrEqual(col.width - 2 * FOOTER_PAD_PX);
+  expect(btn.width, 'full width').toBeGreaterThanOrEqual(
+    col.width - Math.ceil(inset!.horizontal) - 1
+  );
   expect(col.y + col.height - (btn.y + btn.height), 'at the bottom').toBeLessThanOrEqual(
-    FOOTER_PAD_PX
+    Math.ceil(inset!.bottom) + 1
   );
   expect(col.y + col.height - (btn.y + btn.height), 'at the bottom').toBeGreaterThanOrEqual(0);
 }

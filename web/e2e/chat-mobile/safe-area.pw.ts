@@ -44,8 +44,11 @@ const LANDSCAPE: Insets = { top: 0, right: 47, bottom: 21, left: 47 };
 
 const HEADER_ROW_PX = 60;
 const HEADER_BORDER_PX = 1;
-/** The composer's own bottom padding (0.75rem) when no inset applies. */
-const COMPOSER_PAD_PX = 12;
+
+/** The document's computed root font-size (1rem in CSS px). */
+async function rootRemPx(page: Page): Promise<number> {
+  return page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+}
 
 async function forceSafeAreaInsets(page: Page, insets: Insets): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
@@ -302,15 +305,16 @@ test('@static with no insets the header and composer keep their usual spacing', 
   await openChatRail(page);
   await openGeneralThread(page);
 
+  const rem = await rootRemPx(page);
   const header = await deepBoxRetrying(page, 'scion-header');
   expect(header.paddingTop, 'header padding-top').toBe(0);
   expect(header.height, 'header height').toBeCloseTo(HEADER_ROW_PX + HEADER_BORDER_PX, 0);
   // 1.5rem side padding at every width (the narrow tier keeps it).
-  expect(header.paddingLeft, 'header padding-left').toBe(24);
-  expect(header.paddingRight, 'header padding-right').toBe(24);
+  expect(header.paddingLeft, 'header padding-left').toBeCloseTo(1.5 * rem, 1);
+  expect(header.paddingRight, 'header padding-right').toBeCloseTo(1.5 * rem, 1);
 
   const composer = await deepBoxRetrying(page, 'scion-chat-composer', '.composer');
-  expect(composer.paddingBottom, 'composer padding-bottom').toBe(COMPOSER_PAD_PX);
+  expect(composer.paddingBottom, 'composer padding-bottom').toBeCloseTo(0.75 * rem, 1);
 
   if (testInfo.project.name !== 'desktop-1440') {
     await assertFramePinned(page);
@@ -373,10 +377,11 @@ test('with the keyboard open the composer drops the bottom inset', async ({ page
     .toBe(PORTRAIT.bottom);
 
   // What client/viewport.ts sets on the root while the keyboard is open.
+  const rem = await rootRemPx(page);
   await page.evaluate(() => document.documentElement.style.setProperty('--scion-kb-open', '1'));
-  expect((await deepBoxRetrying(page, 'scion-chat-composer', '.composer')).paddingBottom).toBe(
-    COMPOSER_PAD_PX
-  );
+  expect(
+    (await deepBoxRetrying(page, 'scion-chat-composer', '.composer')).paddingBottom
+  ).toBeCloseTo(0.75 * rem, 1);
 
   await page.evaluate(() => document.documentElement.style.removeProperty('--scion-kb-open'));
   expect((await deepBoxRetrying(page, 'scion-chat-composer', '.composer')).paddingBottom).toBe(
@@ -628,10 +633,11 @@ test('app-shell content clears the home indicator', async ({ page }, testInfo) =
   await page.goto('/agents', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('scion-header')).toBeVisible({ timeout: 10_000 });
 
+  const rem = await rootRemPx(page);
   const before = await deepBoxRetrying(page, 'scion-app', '.content');
   // 1.5rem above 640px, 1rem at phone widths.
-  const usual = testInfo.project.name === 'desktop-1440' ? 24 : 16;
-  expect(before.paddingBottom, '.content padding-bottom with no inset').toBe(usual);
+  const usual = (testInfo.project.name === 'desktop-1440' ? 1.5 : 1) * rem;
+  expect(before.paddingBottom, '.content padding-bottom with no inset').toBeCloseTo(usual, 1);
 
   await forceSafeAreaInsets(page, PORTRAIT);
   await expect
@@ -657,8 +663,9 @@ test('the rail and members columns clear the home indicator', async ({ page }, t
   skipUnlessChromium(testInfo.project.name);
   const mobile = testInfo.project.name !== 'desktop-1440';
   await openChatRail(page);
+  const rem = await rootRemPx(page);
   const usual = await deepBoxRetrying(page, 'scion-chat-space-rail', '.rail-body');
-  expect(usual.paddingBottom, '.rail-body padding-bottom with no inset').toBe(4);
+  expect(usual.paddingBottom, '.rail-body padding-bottom with no inset').toBeCloseTo(0.25 * rem, 1);
 
   await forceSafeAreaInsets(page, PORTRAIT);
   // The quick-switcher footer pinned below the rail list takes the inset,
@@ -669,7 +676,7 @@ test('the rail and members columns clear the home indicator', async ({ page }, t
   expect(
     (await deepBoxRetrying(page, 'scion-chat-space-rail', '.rail-body')).paddingBottom,
     '.rail-body padding-bottom under the footer'
-  ).toBe(4);
+  ).toBeCloseTo(0.25 * rem, 1);
 
   // The members column has the footer on phones only; side by side, its
   // list clears the indicator itself.
@@ -717,9 +724,10 @@ test('profile-shell content clears the home indicator', async ({ page }, testInf
   skipUnlessChromium(testInfo.project.name);
   await openChatRail(page); // installs the mocks the profile route also needs
   await page.goto('/profile/settings', { waitUntil: 'domcontentloaded' });
-  const usual = testInfo.project.name === 'desktop-1440' ? 24 : 16;
+  const rem = await rootRemPx(page);
+  const usual = (testInfo.project.name === 'desktop-1440' ? 1.5 : 1) * rem;
   const before = await deepBoxRetrying(page, 'scion-profile-shell', '.content');
-  expect(before.paddingBottom, '.content padding-bottom with no inset').toBe(usual);
+  expect(before.paddingBottom, '.content padding-bottom with no inset').toBeCloseTo(usual, 1);
 
   await forceSafeAreaInsets(page, PORTRAIT);
   await expect
@@ -759,9 +767,10 @@ for (const shell of [
         const sidebar = await deepBoxRetrying(page, shell.tag, '.sidebar');
         expect(sidebar.left, 'sidebar at the screen edge').toBe(0);
         expect(sidebar.paddingLeft, 'sidebar padding-left = left inset').toBe(LANDSCAPE.left);
+        const rem = await rootRemPx(page);
         const content = await deepBoxRetrying(page, shell.tag, '.content');
         expect(content.paddingRight, 'content padding-right = right inset').toBe(LANDSCAPE.right);
-        expect(content.paddingLeft, 'content padding-left stays usual').toBe(24);
+        expect(content.paddingLeft, 'content padding-left stays usual').toBeCloseTo(1.5 * rem, 1);
         // The full-width header clears the notch independently of the sidebar.
         const header = await deepBoxRetrying(page, shell.tag, 'scion-header');
         expect(header.left).toBe(0);

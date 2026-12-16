@@ -1786,6 +1786,7 @@ async function runMain(browser: Browser): Promise<void> {
         ready.held,
         'v1 frame ready to click (visible, stable box, loaded at its src, painted)'
       ).toBe(true);
+      await page.locator(RENDER_SELECTORS.htmlFrame).scrollIntoViewIfNeeded();
       await htmlFrame(page).locator('#to-page2').click();
       await expect(htmlFrame(page).locator('#page2')).toHaveText('R2 page two v1');
       const frame2 = await bundleFrame(page);
@@ -2352,6 +2353,7 @@ async function runMain(browser: Browser): Promise<void> {
       r.ui.v1ReadyToClick = v1Ready;
       const readyMsg = 'v1 frame ready to click (visible, stable box, loaded at its src)';
       expect(v1Ready.held, readyMsg).toBe(true);
+      await page.locator(RENDER_SELECTORS.htmlFrame).scrollIntoViewIfNeeded();
       await htmlFrame(page).locator('#to-page2').click();
       await expectFrameText(page, r, 'v1 page2', '#page2', 'R2 page two v1', 1);
       const v1Frame = await bundleFrame(page);
@@ -2394,6 +2396,7 @@ async function runMain(browser: Browser): Promise<void> {
         v3Ready.held,
         'v3 frame ready to click (visible, stable box, loaded at its src, painted)'
       ).toBe(true);
+      await page.locator(RENDER_SELECTORS.htmlFrame).scrollIntoViewIfNeeded();
       await htmlFrame(page).locator('#to-page2').click();
       await expectFrameText(page, r, 'v3 page2', '#page2', 'R2 page two v3', 3);
       const v3Files = await filesRows(page);
@@ -2505,6 +2508,7 @@ async function runMain(browser: Browser): Promise<void> {
           () => (document.getElementById('chart') as HTMLImageElement | null)?.naturalWidth ?? -1
         );
         const ready = await waitFrameReadyToClick(page, 3, 'index.html');
+        await page.locator(RENDER_SELECTORS.htmlFrame).scrollIntoViewIfNeeded();
         await htmlFrame(page).locator('#to-page2').click();
         const page2 = await textIs(htmlFrame(page).locator('#page2'), 'R2 page two v3');
         await settle(page);
@@ -2599,6 +2603,7 @@ async function runMain(browser: Browser): Promise<void> {
         v1Ready.held,
         'v1 frame ready to click (visible, stable box, loaded at its src, painted)'
       ).toBe(true);
+      await page.locator(RENDER_SELECTORS.htmlFrame).scrollIntoViewIfNeeded();
       await htmlFrame(page).locator('#to-page2').click();
       await expectFrameText(page, r, 'v1 page2', '#page2', 'R2 page two v1', 1);
       r.ui.v1Page2 = 'R2 page two v1';

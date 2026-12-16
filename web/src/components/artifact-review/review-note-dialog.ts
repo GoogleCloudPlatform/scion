@@ -22,7 +22,7 @@
 
 import { LitElement, css, html, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
-import { customElement, property, query, state } from 'lit/decorators.js';
+import { customElement, eventOptions, property, query, state } from 'lit/decorators.js';
 
 import type { NoteRequest } from './editor/controller.js';
 import type { Agent } from '../../shared/types.js';
@@ -270,6 +270,22 @@ export class ScionReviewNoteDialog extends LitElement {
     this.focusTextarea();
   };
 
+  @eventOptions({ capture: true })
+  private onDialogClickCapture(e: MouseEvent): void {
+    // Ignore the second click of a double-click on a comment badge whose
+    // coordinates fall outside the centered dialog panel onto the overlay.
+    if (e.detail < 2) return;
+    const target = e.composedPath()[0];
+    if (target instanceof Element && target.getAttribute('part') === 'overlay') {
+      e.stopPropagation();
+    }
+  }
+
+  private onRequestClose = (e: CustomEvent<{ source?: string }>): void => {
+    if (e.target !== e.currentTarget) return;
+    this.finish(null);
+  };
+
   override render(): TemplateResult {
     const req = this.req;
     const editing = !!req && req.number > 0;
@@ -277,9 +293,10 @@ export class ScionReviewNoteDialog extends LitElement {
     return html`<sl-dialog
       label=${label}
       ?open=${this.open}
+      @click=${this.onDialogClickCapture}
       @sl-initial-focus=${this.onInitialFocus}
       @sl-after-show=${this.onAfterShow}
-      @sl-request-close=${(): void => this.finish(null)}
+      @sl-request-close=${this.onRequestClose}
     >
       ${req?.quote
         ? html`<div class="quote">${req.quote}</div>`

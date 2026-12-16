@@ -69,6 +69,7 @@ export class ScionArtifactMarkdownFrame extends LitElement {
   private resizeObserver: ResizeObserver | null = null;
   private themeObserver: MutationObserver | null = null;
   private colorSchemeMedia: MediaQueryList | null = null;
+  private desktopScaleMedia: MediaQueryList | null = null;
   private lastThemeKey = '';
   private buildGen = 0;
 
@@ -110,6 +111,8 @@ export class ScionArtifactMarkdownFrame extends LitElement {
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       this.colorSchemeMedia = window.matchMedia('(prefers-color-scheme: dark)');
       this.colorSchemeMedia.addEventListener?.('change', this.handleThemeChange);
+      this.desktopScaleMedia = window.matchMedia('(min-width: 769px) and (pointer: fine)');
+      this.desktopScaleMedia.addEventListener?.('change', this.handleThemeChange);
     }
     if (this.hasUpdated) {
       const nextKey = JSON.stringify(this.theme());
@@ -127,6 +130,8 @@ export class ScionArtifactMarkdownFrame extends LitElement {
     this.themeObserver = null;
     this.colorSchemeMedia?.removeEventListener?.('change', this.handleThemeChange);
     this.colorSchemeMedia = null;
+    this.desktopScaleMedia?.removeEventListener?.('change', this.handleThemeChange);
+    this.desktopScaleMedia = null;
   }
 
   override updated(changed: Map<string, unknown>): void {
@@ -159,8 +164,13 @@ export class ScionArtifactMarkdownFrame extends LitElement {
             document.documentElement.classList.contains('sl-theme-dark')
           ? 'dark'
           : 'light';
+    const rootFontSize =
+      typeof document !== 'undefined' && document.documentElement
+        ? getComputedStyle(document.documentElement).fontSize.trim() || '100%'
+        : '100%';
     return {
       colorScheme,
+      rootFontSize,
       text: v('--scion-text'),
       muted: v('--scion-text-muted'),
       border: v('--scion-border'),

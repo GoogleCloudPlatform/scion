@@ -284,8 +284,9 @@ test('the active option is visible (in the scrollable viewport) after expanding 
   await expect(activeOption(page)).toContainText('Topic 11');
   // toBeVisible only checks CSS visibility, not whether the element is
   // actually scrolled into the viewport — toBeInViewport is what actually
-  // discriminates a missing scrollIntoView() call.
-  await expect(activeOption(page)).toBeInViewport({ ratio: 1 });
+  // discriminates a missing scrollIntoView() call. Use 0.99 to tolerate
+  // subpixel scrollIntoView rounding on fractional rem row heights.
+  await expect(activeOption(page)).toBeInViewport({ ratio: 0.99 });
 });
 
 test('an asynchronous group refresh preserves a manually-selected row that the refresh itself pushes past the 10-row cap', async ({
@@ -319,7 +320,7 @@ test('an asynchronous group refresh preserves a manually-selected row that the r
   // Navigate to the last (10th) row without ever exceeding the cap yet.
   await page.keyboard.press('ArrowUp');
   await expect(activeOption(page)).toContainText('Target Thread');
-  await expect(activeOption(page)).toBeInViewport({ ratio: 1 });
+  await expect(activeOption(page)).toBeInViewport({ ratio: 0.99 });
 
   // Simulate the page's own SSE-driven dirty-marking + 500ms debounced
   // refresh by invoking the real private reload path directly at the page
@@ -345,7 +346,7 @@ test('an asynchronous group refresh preserves a manually-selected row that the r
 
   await expect(threadOptions).toHaveCount(11);
   await expect(activeOption(page)).toContainText('Target Thread');
-  await expect(activeOption(page)).toBeInViewport({ ratio: 1 });
+  await expect(activeOption(page)).toBeInViewport({ ratio: 0.99 });
 });
 
 test('an asynchronous group refresh preserves the manually-selected row by ID', async ({
