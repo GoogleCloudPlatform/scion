@@ -85,58 +85,6 @@ func DurationKeys(section string) []DurationKey {
 	return out
 }
 
-// dns1123LabelOrEmptyPattern mirrors the runtime namespace pattern in
-// settings-v1.schema.json: a DNS-1123 label (the Kubernetes namespace name
-// format, at most 63 characters), or the empty string for the runtime's
-// default namespace.
-const dns1123LabelOrEmptyPattern = `^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
-
-// kubernetesServiceAccountMappingsSchema is the JSON type of
-// kubernetes_service_account_mappings (an object of string values). The
-// value rules of settings-v1.schema.json (lowercase GCP service account
-// email keys, Kubernetes ServiceAccount name values) are checked on save
-// by config.RuntimeSaveChecks, which refuses a value the save sets and only
-// warns about one already stored (ptone/scion#6580), so they are not in
-// the section schema: there they would refuse every save that carries a
-// stored invalid value.
-func kubernetesServiceAccountMappingsSchema() map[string]interface{} {
-	return map[string]interface{}{
-		"type":                 "object",
-		"additionalProperties": map[string]interface{}{"type": "string"},
-	}
-}
-
-// kubernetesBlockServiceAccountSchema is the JSON type of
-// kubernetes_block_service_account; its name rule is a save check, as for
-// kubernetesServiceAccountMappingsSchema.
-func kubernetesBlockServiceAccountSchema() map[string]interface{} {
-	return map[string]interface{}{"type": "string"}
-}
-
-// profileCloneDepthSchema returns profileConfig.clone_depth from the
-// settings schema $defs, so the profiles section validates clone_depth
-// with the same rule as settings-v1.schema.json. It returns nil when the
-// definition is missing.
-func profileCloneDepthSchema(defs map[string]interface{}) map[string]interface{} {
-	profile, _ := defs["profileConfig"].(map[string]interface{})
-	props, _ := profile["properties"].(map[string]interface{})
-	cd, _ := props["clone_depth"].(map[string]interface{})
-	return cd
-}
-
-// sharedDirStorageBackendsSchema mirrors shared_dir_storage_backends in
-// settings-v1.schema.json: shared dir name keys (lowercase letters, digits
-// and hyphens, as api.ValidateSharedDirs requires) mapped to local or nfs.
-func sharedDirStorageBackendsSchema() map[string]interface{} {
-	return map[string]interface{}{
-		"type": "object",
-		"propertyNames": map[string]interface{}{
-			"pattern": config.SharedDirNamePattern,
-		},
-		"additionalProperties": map[string]interface{}{"type": "string", "enum": []string{"local", "nfs"}},
-	}
-}
-
 // Registry is the single source of truth for Layer-0 vs Layer-1 classification.
 // Every Layer-1 section is listed here; any koanf key not owned by a section is
 // Layer-0 (bootstrap) and must not be written via the admin API.
@@ -373,28 +321,9 @@ func init() {
 			Durations: []string{"server.federation.refresh_interval", "server.federation.debounce_interval"},
 		},
 		{
-			// runtimes is a map-of-objects section: one hub_settings row stores
-			// the entire map as JSONB. Prefix-only KoanfPath ("runtimes") means
-			// OwningSection walks up from any nested key (e.g. "runtimes.docker.type")
-			// and hits this entry.
-			Name:       "runtimes",
-			KoanfPaths: []string{"runtimes"},
-			New:        func() any { m := make(RuntimesSettings); return &m },
-			NestedDurations: []string{
-				"runtimes.*.substrate.template_ready_timeout",
-				"runtimes.*.substrate.image_digest_cache_ttl",
-				"runtimes.*.substrate.template_gc_interval",
-				"runtimes.*.substrate.template_gc_ttl",
-			},
-		},
-		{
-			// profiles is a map-of-objects section, same pattern as runtimes.
-			Name:       "profiles",
-			KoanfPaths: []string{"profiles"},
-			New:        func() any { m := make(ProfilesSettings); return &m },
-		},
-		{
-			// harness_configs is a map-of-objects section, same pattern as runtimes.
+			// harness_configs is a map-of-objects section: one hub_settings row stores
+			// the entire map as JSONB. Prefix-only KoanfPath ("harness_configs") means
+			// OwningSection walks up from any nested key and hits this entry.
 			Name:       "harness_configs",
 			KoanfPaths: []string{"harness_configs"},
 			New:        func() any { m := make(HarnessConfigsSettings); return &m },
@@ -650,12 +579,6 @@ func compileSchemas() {
 
 	defs, _ := root["$defs"].(map[string]interface{})
 
-	cloneDepthSchema := profileCloneDepthSchema(defs)
-	if cloneDepthSchema == nil {
-		schemaCompileErr = fmt.Errorf("opsettings: settings schema has no profileConfig.clone_depth")
-		return
-	}
-
 	sectionSchemaMap := map[string]map[string]interface{}{
 		"access": {
 			"type": "object",
@@ -857,134 +780,6 @@ func compileSchemas() {
 		SCIMSectionName:    withoutProperties(schemaObject(getSchemaProperty(root, "server", "scim")), "token", "bearer_token", "api_key", "secret"),
 		"notifications":    buildNotificationsSchema(),
 		"project_defaults": schemaObject(getSchemaProperty(root, "project_defaults")),
-		// runtimes: map-of-objects — keys are runtime names, values are
-		// runtime config objects. additionalProperties validates each entry.
-		"runtimes": {
-			"type": "object",
-			"additionalProperties": map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"type":                map[string]interface{}{"type": "string"},
-					"host":                map[string]interface{}{"type": "string"},
-					"context":             map[string]interface{}{"type": "string"},
-					"namespace":           map[string]interface{}{"type": "string", "maxLength": 63, "pattern": dns1123LabelOrEmptyPattern},
-					"env":                 map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "string"}},
-					"sync":                map[string]interface{}{"type": "string"},
-					"gke":                 map[string]interface{}{"type": "boolean"},
-					"list_all_namespaces": map[string]interface{}{"type": "boolean"},
-					"allowed_namespaces": map[string]interface{}{
-						"type": "array",
-						"items": map[string]interface{}{
-							"type":      "string",
-							"minLength": 1,
-							"maxLength": 63,
-							"pattern":   `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`,
-						},
-					},
-					"priority_class_name":         map[string]interface{}{"type": "string"}, // name rule: config.RuntimeSaveChecks
-					"cloudrun":                    map[string]interface{}{"type": "object"},
-					"cloudrun_instances":          map[string]interface{}{"type": "object"},
-					"cloudrun_sandbox":            map[string]interface{}{"type": "object"},
-					"substrate":                   map[string]interface{}{"type": "object"},
-					"shared_dir_storage_class":    map[string]interface{}{"type": "string"},
-					"shared_dir_size":             map[string]interface{}{"type": "string"},
-					"safe_to_evict":               map[string]interface{}{"type": "boolean"},
-					"shared_dir_storage_backend":  map[string]interface{}{"type": "string", "enum": []string{"", "local", "nfs"}},
-					"shared_dir_storage_backends": sharedDirStorageBackendsSchema(),
-					"home_storage_backend":        map[string]interface{}{"type": "string", "enum": []string{"", "local", "nfs"}},
-					"home_storage_leaf":           map[string]interface{}{"type": "string", "enum": []string{"", "pod", "broker"}},
-
-					// GCP identity "assign" on Kubernetes.
-					"kubernetes_service_account_mappings": kubernetesServiceAccountMappingsSchema(),
-
-					// Kubernetes placement and identity (ptone/scion#6580): the
-					// JSON types of settings-v1.schema.json's runtimeConfig
-					// (pinned by TestRuntimesSectionSchema_KubernetesFieldTypes).
-					// The value rules (label syntax, toleration operators and
-					// effects, DNS-1123 names) are checked on save by
-					// config.RuntimeSaveChecks, which refuses a value the save
-					// sets and only warns about one already stored, so a stored
-					// value never blocks an unrelated save.
-					"node_selector":                    map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "string"}},
-					"tolerations":                      map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}},
-					"runtime_class_name":               map[string]interface{}{"type": "string"},
-					"kubernetes_block_service_account": map[string]interface{}{"type": "string"},
-
-					// Workload Identity pool reported to the hub for binding
-					// at mint (ptone/scion#3329 phase 5). Value rule:
-					// config.ValidateWorkloadIdentityPool.
-					"workload_identity_pool": map[string]interface{}{"type": "string", "pattern": config.WorkloadIdentityPoolPattern},
-
-					// Opt-in broker creation of conventional Kubernetes
-					// ServiceAccounts for Hub-minted GSAs (ptone/scion#7966).
-					"create_service_accounts": map[string]interface{}{"type": "boolean"},
-				},
-				// Each property is a V1RuntimeConfig field (pinned by
-				// TestRuntimesSectionSchema_MatchesRuntimeConfig). A key the
-				// struct has no field for must be rejected instead of silently
-				// stored with no effect.
-				"additionalProperties": false,
-			},
-		},
-		// profiles: map-of-objects — keys are profile names, values are
-		// profile config objects.
-		"profiles": {
-			"type": "object",
-			"additionalProperties": map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"runtime":                map[string]interface{}{"type": "string"},
-					"default_template":       map[string]interface{}{"type": "string"},
-					"default_harness_config": map[string]interface{}{"type": "string"},
-					"image_registry":         map[string]interface{}{"type": "string"},
-					"image_tag":              map[string]interface{}{"type": "string", "pattern": config.ImageTagSettingPattern},
-					"volumes":                map[string]interface{}{"type": "array"},
-					"resources":              map[string]interface{}{"type": "object"},
-					"harness_overrides": map[string]interface{}{
-						"type": "object",
-						"additionalProperties": map[string]interface{}{
-							"type": "object",
-							"properties": map[string]interface{}{
-								"image":              map[string]interface{}{"type": "string"},
-								"image_pull_policy":  map[string]interface{}{"type": "string", "enum": []string{"Always", "IfNotPresent", "Never"}},
-								"user":               map[string]interface{}{"type": "string"},
-								"env":                map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "string"}},
-								"volumes":            map[string]interface{}{"type": "array"},
-								"resources":          map[string]interface{}{"type": "object"},
-								"auth_selected_type": map[string]interface{}{"type": "string"},
-							},
-						},
-					},
-					"secrets":                     map[string]interface{}{"type": "array"},
-					"clone_depth":                 cloneDepthSchema,
-					"shared_dir_storage_class":    map[string]interface{}{"type": "string"},
-					"shared_dir_size":             map[string]interface{}{"type": "string"},
-					"safe_to_evict":               map[string]interface{}{"type": "boolean"},
-					"shared_dir_storage_backend":  map[string]interface{}{"type": "string", "enum": []string{"", "local", "nfs"}},
-					"shared_dir_storage_backends": sharedDirStorageBackendsSchema(),
-					"home_storage_backend":        map[string]interface{}{"type": "string", "enum": []string{"", "local", "nfs"}},
-					"home_storage_leaf":           map[string]interface{}{"type": "string", "enum": []string{"", "pod", "broker"}},
-
-					// GCP identity "assign" on Kubernetes.
-					"kubernetes_service_account_mappings": kubernetesServiceAccountMappingsSchema(),
-					// GCP identity "block" on Kubernetes.
-					"kubernetes_block_service_account": kubernetesBlockServiceAccountSchema(),
-
-					// Kubernetes placement defaults (ptone/scion#5085); shapes
-					// only.
-					"node_selector":        map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "string"}},
-					"tolerations":          map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}},
-					"runtime_class_name":   map[string]interface{}{"type": "string"},
-					"substrate_source_tag": map[string]interface{}{"type": "string"},
-				},
-				// Each property is a V1ProfileConfig field (pinned by
-				// TestProfilesSectionSchema_MatchesProfileConfig). A key the
-				// struct has no field for would pass validation and then be
-				// dropped on decode, as profiles.<name>.env was
-				// (ptone/scion#3048).
-				"additionalProperties": false,
-			},
-		},
 		// harness_configs: map-of-objects — keys are harness config names,
 		// values are harness config entry objects.
 		"harness_configs": {

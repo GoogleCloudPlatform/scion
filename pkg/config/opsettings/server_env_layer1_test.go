@@ -61,8 +61,6 @@ func TestLayer1ServerEnv_ResidueInertDirectAndSeedExcluded(t *testing.T) {
 		wantPath string
 		wantSeed string
 	}{
-		{"SCION_SERVER_PROFILES_FOO_IMAGE=img", "profiles.foo.image", "SCION_SEED_PROFILES_FOO_IMAGE"},
-		{"SCION_SERVER_RUNTIMES_DOCKER_TYPE=docker", "runtimes.docker.type", "SCION_SEED_RUNTIMES_DOCKER_TYPE"},
 		{"SCION_SERVER_HARNESSCONFIGS_CLAUDE_IMAGE=img", "harness_configs.claude.image", "SCION_SEED_HARNESSCONFIGS_CLAUDE_IMAGE"},
 		{"SCION_SERVER_HUB_PUBLICURL=https://a.test", config.PublicURLKey, "SCION_SEED_SERVER_HUB_ENDPOINT"},
 		{"SCION_SERVER_HUB_PUBLIC_URL=https://a.test", config.PublicURLKey, "SCION_SEED_SERVER_HUB_ENDPOINT"},
@@ -85,7 +83,7 @@ func TestIsSeedableKey(t *testing.T) {
 	// Seedable Layer-1 keys.
 	assert.True(t, opsettings.IsSeedableKey("server.hub.admin_emails"))
 	assert.True(t, opsettings.IsSeedableKey("telemetry.enabled"))
-	assert.True(t, opsettings.IsSeedableKey("profiles.foo.image"))
+	assert.True(t, opsettings.IsSeedableKey("harness_configs.claude.image"))
 
 	// Seed-excluded telemetry keys.
 	for _, k := range []string{
@@ -119,7 +117,7 @@ func TestNoDoubleReportingForLayer1ServerEnv(t *testing.T) {
 		"SCION_SERVER_HUB_ADMIN_EMAILS=a@example.com",
 		"SCION_SERVER_HUB_PUBLICURL=https://pub.example.com",
 		"SCION_SERVER_ADMIN_MODE=true",
-		"SCION_SERVER_PROFILES_FOO_IMAGE=img",
+		"SCION_SERVER_HARNESSCONFIGS_CLAUDE_IMAGE=img",
 		"SCION_SERVER_TELEMETRY_ENFORCED=true",
 		// Layer-0 alias should still be reported by FindServerEnvAliases.
 		"SCION_SERVER_BROKER_PORT=9800",

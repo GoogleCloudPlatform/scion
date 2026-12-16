@@ -5690,6 +5690,9 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 			shutdownContext: shutdownContext,
 		})
 	}
+	if err := config.ValidateNoUnconvertedHostedProfiles(globalDir); err != nil {
+		return err
+	}
 	warnUnhostedFlatIdentities(globalDir)
 	rt, rtRecord, err := resolveBrokerDefaultRuntime(runtime.GetRuntimeWithRecord, log.Printf)
 	if err != nil {

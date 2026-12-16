@@ -262,10 +262,6 @@ func ExtractSectionFromKoanf(k *koanf.Koanf, sectionName string) (json.RawMessag
 		return extractSubtreeExcluding(k, "telemetry", sec.SeedExcludedKeys)
 	case BrandingSectionName:
 		return extractSubtree(k, config.BrandingSectionKey)
-	case "runtimes":
-		return extractSubtree(k, "runtimes")
-	case "profiles":
-		return extractSubtree(k, "profiles")
 	case "harness_configs":
 		return extractSubtree(k, "harness_configs")
 	case "agent_defaults":
@@ -362,7 +358,7 @@ func LoadSectionsIntoKoanf(sections map[string]json.RawMessage) (*koanf.Koanf, e
 
 func loadSectionIntoKoanf(k *koanf.Koanf, sectionName string, doc json.RawMessage) error {
 	sec := SectionByName(sectionName)
-	if sec != nil && len(sec.KoanfPaths) == 0 {
+	if sec == nil || len(sec.KoanfPaths) == 0 {
 		return nil
 	}
 
@@ -376,10 +372,6 @@ func loadSectionIntoKoanf(k *koanf.Koanf, sectionName string, doc json.RawMessag
 		return loadPrefixed(k, "telemetry", raw)
 	case BrandingSectionName:
 		return loadPrefixed(k, config.BrandingSectionKey, raw)
-	case "runtimes":
-		return loadPrefixed(k, "runtimes", raw)
-	case "profiles":
-		return loadPrefixed(k, "profiles", raw)
 	case "harness_configs":
 		return loadPrefixed(k, "harness_configs", raw)
 	case "agent_defaults":

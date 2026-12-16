@@ -75,11 +75,11 @@ func SyncedSection(section string, row *SectionRow, bootstrapDoc json.RawMessage
 }
 
 // IsEmptyCatalogSeed reports whether doc is an empty bootstrap document for
-// one of the map-of-objects catalog sections (runtimes, profiles,
-// harness_configs), which the re-sync does not create a row for.
+// one of the map-of-objects catalog sections (harness_configs), which the
+// re-sync does not create a row for.
 func IsEmptyCatalogSeed(section string, doc json.RawMessage) bool {
 	switch section {
-	case "runtimes", "profiles", "harness_configs":
+	case "harness_configs":
 	default:
 		return false
 	}

@@ -83,8 +83,6 @@ var envContractConsumers = []string{consumerOpsettings, consumerSeed, consumerGl
 var envContractStructuredKeys = map[string]bool{
 	"default_resources":                           true, // object
 	"harness_configs":                             true, // map of objects
-	"profiles":                                    true, // map of objects
-	"runtimes":                                    true, // map of objects
 	"server.broker.instances":                     true, // list of objects
 	"server.federation.trusted_issuers":           true, // list of objects (ptone/scion#3836)
 	"server.hub.branding.palette.danger":          true, // map

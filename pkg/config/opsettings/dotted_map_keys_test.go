@@ -74,15 +74,15 @@ func TestLoadSectionsIntoKoanf_DottedMapKeysStayWhole(t *testing.T) {
 	}
 }
 
-// Dotted keys in a map-of-objects section (a runtime name) stay whole too.
-func TestLoadSectionsIntoKoanf_DottedRuntimeNameStaysWhole(t *testing.T) {
-	k, err := LoadSectionsIntoKoanf(map[string]json.RawMessage{"runtimes": json.RawMessage(`{"k8s.prod":{"type":"kubernetes"}}`)})
+// Dotted keys in a map-of-objects section (a harness config name) stay whole too.
+func TestLoadSectionsIntoKoanf_DottedHarnessConfigNameStaysWhole(t *testing.T) {
+	k, err := LoadSectionsIntoKoanf(map[string]json.RawMessage{"harness_configs": json.RawMessage(`{"claude.prod":{"harness":"claude"}}`)})
 	if err != nil {
 		t.Fatalf("LoadSectionsIntoKoanf: %v", err)
 	}
-	keys := k.MapKeys("runtimes")
-	if !reflect.DeepEqual(keys, []string{"k8s.prod"}) {
-		t.Errorf("runtimes keys = %v, want [k8s.prod]", keys)
+	keys := k.MapKeys("harness_configs")
+	if !reflect.DeepEqual(keys, []string{"claude.prod"}) {
+		t.Errorf("harness_configs keys = %v, want [claude.prod]", keys)
 	}
 }
 

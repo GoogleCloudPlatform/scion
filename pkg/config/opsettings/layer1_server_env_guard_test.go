@@ -154,7 +154,7 @@ func TestNoLayer1ServerEnvInScriptsDeployAndDocs(t *testing.T) {
 		"SCION_SERVER_ADMIN_MODE",
 		"SCION_SERVER_MAINTENANCE_MESSAGE",
 		"SCION_SERVER_TELEMETRY_ENFORCED",
-		"SCION_SERVER_PROFILES_DEFAULT_IMAGE",
+		"SCION_SERVER_HARNESSCONFIGS_DEFAULT_IMAGE",
 	} {
 		if vs := config.Layer1ServerEnv([]string{mustFlag + "=1"}, opsettings.IsLayer1Key, opsettings.IsSeedableKey); len(vs) == 0 {
 			t.Fatalf("sanity check failed: expected %s to be classified as Layer-1", mustFlag)
