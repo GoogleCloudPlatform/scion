@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
 )
@@ -174,6 +175,7 @@ func registerConfiguredFlatInstance(ctx context.Context, settings *config.Settin
 
 	opts := flatInstanceRegistrationOptions(
 		inst,
+		hc.mode,
 		hostname,
 		runtimebroker.StaticCapabilityNames(rt),
 		brokerAutoProvide,
@@ -197,6 +199,7 @@ func registerConfiguredFlatInstance(ctx context.Context, settings *config.Settin
 // targets.
 func flatInstanceRegistrationOptions(
 	inst config.V1RuntimeBrokerInstanceConfig,
+	mode brokerhost.Mode,
 	hostname string,
 	capabilities []string,
 	autoProvide bool,
@@ -205,13 +208,17 @@ func flatInstanceRegistrationOptions(
 	out io.Writer,
 ) brokerregistration.Options {
 	gcpEmail, gcpProject := config.FlatCloudRunGCPHostPair(inst)
+	labels := map[string]string{brokerownership.LabelBrokerRole: "remote"}
+	if mode == brokerhost.ModeColocated {
+		labels[store.BrokerTypeLabel] = store.BrokerTypeHosted
+	}
 	return brokerregistration.Options{
 		Hostname:                   hostname,
 		Version:                    version.Short(),
 		HostOS:                     runtime.GOOS,
 		Capabilities:               capabilities,
 		AutoProvide:                autoProvide,
-		Labels:                     map[string]string{brokerownership.LabelBrokerRole: "remote"},
+		Labels:                     labels,
 		WorkspaceStorage:           workspaceStorage,
 		GCPHostServiceAccountEmail: gcpEmail,
 		GCPHostProjectID:           gcpProject,

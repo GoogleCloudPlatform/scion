@@ -936,3 +936,75 @@ func TestBrokerRoleLabel_HubManaged(t *testing.T) {
 		assert.Equal(t, "a", f.row(t).Labels["team"])
 	})
 }
+
+// TestEmbeddedFlat_SetsBrokerTypeHosted verifies that embedded (co-located)
+// flat Runtime Broker instances register with broker-type "hosted" on creation
+// and self-heal rows previously registered with "external", while remote flat
+// registrations still default to "external".
+func TestEmbeddedFlat_SetsBrokerTypeHosted(t *testing.T) {
+	t.Parallel()
+
+	t.Run("new embedded flat row", func(t *testing.T) {
+		f := newFlatRegFixture(t, true)
+		row := registerColocatedFlatRow(t, f, EmbeddedFlatRegistrationOptions{})
+		assert.Equal(t, "embedded", row.Labels[store.BrokerRoleLabel])
+		assert.Equal(t, "hosted", row.Labels[store.BrokerTypeLabel])
+	})
+
+	t.Run("pre-registered row self-heals from external to hosted on embedded activation", func(t *testing.T) {
+		f := newFlatRegFixture(t, true)
+		id := embeddedFlatTestIdentity(f)
+		inst := embeddedFlatTestInstance(f)
+
+		rec := f.register(t, f.operator, CreateBrokerRegistrationRequest{
+			BrokerID:      id.RuntimeBrokerID,
+			Name:          inst.Name,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{ID: id.RuntimeTarget.ID, Type: id.RuntimeTarget.Type, DisplayName: f.target.DisplayName},
+			Labels:        map[string]string{"team": "ops"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		before := f.flatRow(t, id.RuntimeBrokerID)
+		require.Equal(t, "external", before.Labels[store.BrokerTypeLabel])
+		require.Equal(t, "remote", before.Labels[store.BrokerRoleLabel])
+
+		row, err := f.srv.RegisterEmbeddedFlatRuntimeBroker(context.Background(), id, inst, EmbeddedFlatRegistrationOptions{
+			Endpoint: "http://localhost:9800",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "embedded", row.Labels[store.BrokerRoleLabel])
+		assert.Equal(t, "hosted", row.Labels[store.BrokerTypeLabel])
+		assert.Equal(t, "ops", row.Labels["team"])
+	})
+
+	t.Run("remote flat HTTP registration defaults to external", func(t *testing.T) {
+		f := newFlatRegFixture(t, true)
+		id := tid("remote-flat-type")
+		rec := f.register(t, f.operator, CreateBrokerRegistrationRequest{
+			BrokerID:      id,
+			Name:          "remote-flat-type",
+			RuntimeTarget: f.targetFor(id),
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		row := f.flatRow(t, id)
+		assert.Equal(t, "remote", row.Labels[store.BrokerRoleLabel])
+		assert.Equal(t, "external", row.Labels[store.BrokerTypeLabel])
+	})
+
+	t.Run("colocated flat HTTP pre-registration preserves hosted broker-type", func(t *testing.T) {
+		f := newFlatRegFixture(t, true)
+		id := tid("colocated-prereg-type")
+		rec := f.register(t, f.operator, CreateBrokerRegistrationRequest{
+			BrokerID:      id,
+			Name:          "colocated-prereg-type",
+			RuntimeTarget: f.targetFor(id),
+			Labels: map[string]string{
+				store.BrokerRoleLabel: "remote",
+				store.BrokerTypeLabel: "hosted",
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		row := f.flatRow(t, id)
+		assert.Equal(t, "remote", row.Labels[store.BrokerRoleLabel])
+		assert.Equal(t, "hosted", row.Labels[store.BrokerTypeLabel])
+	})
+}
