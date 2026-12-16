@@ -181,13 +181,15 @@ func stallAddr(t *testing.T) string {
 func TestDarkEndpointProbe(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("any HTTP status answers, no credential sent", func(t *testing.T) {
+	t.Run("genuine Hub 200 answers, no credential sent", func(t *testing.T) {
 		var sawAuth atomic.Bool
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "" || len(r.Cookies()) > 0 {
 				sawAuth.Store(true)
 			}
-			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"healthy","version":"0.1.0","scionVersion":"0.4.0"}`))
 		}))
 		defer srv.Close()
 		answered, err := darkEndpointProbe(ctx, []string{srv.URL})
@@ -195,6 +197,94 @@ func TestDarkEndpointProbe(t *testing.T) {
 		assert.True(t, answered)
 		assert.False(t, sawAuth.Load(), "the probe must not send a credential")
 	})
+
+	t.Run("origin 500 answers", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+		answered, err := darkEndpointProbe(ctx, []string{srv.URL})
+		require.NoError(t, err)
+		assert.True(t, answered)
+	})
+
+	t.Run("shutting-down Scion Hub 503 with healthz payload answers", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"unhealthy","version":"0.1.0","scionVersion":"0.4.0"}`))
+		}))
+		defer srv.Close()
+		answered, err := darkEndpointProbe(ctx, []string{srv.URL})
+		require.NoError(t, err)
+		assert.True(t, answered)
+	})
+
+	t.Run("maintenance-mode Scion Hub 503 answers", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"system_maintenance","message":"System is in maintenance mode."}`))
+		}))
+		defer srv.Close()
+		answered, err := darkEndpointProbe(ctx, []string{srv.URL})
+		require.NoError(t, err)
+		assert.True(t, answered)
+	})
+
+	t.Run("stalled JSON body on 503 fails closed as up", func(t *testing.T) {
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":`))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}))
+		defer func() {
+			close(release)
+			srv.Close()
+		}()
+		answered, err := darkEndpointProbe(ctx, []string{srv.URL})
+		require.NoError(t, err)
+		assert.True(t, answered)
+	})
+
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+	}{
+		{name: "proxy 502 empty body", status: http.StatusBadGateway},
+		{name: "proxy 502 html", status: http.StatusBadGateway, contentType: "text/html", body: "<html>502 Bad Gateway</html>"},
+		{name: "proxy 503 empty body", status: http.StatusServiceUnavailable},
+		{name: "proxy 503 plain text", status: http.StatusServiceUnavailable, contentType: "text/plain", body: "no healthy upstream"},
+		{name: "proxy 503 non-Scion json", status: http.StatusServiceUnavailable, contentType: "application/json", body: `{"error":"upstream unavailable"}`},
+		{name: "proxy 504 empty body", status: http.StatusGatewayTimeout},
+		{name: "proxy 504 html", status: http.StatusGatewayTimeout, contentType: "text/html", body: "<html>504 Gateway Timeout</html>"},
+	} {
+		t.Run("reverse-proxy upstream-down is dark: "+tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.contentType != "" {
+					w.Header().Set("Content-Type", tc.contentType)
+				}
+				w.WriteHeader(tc.status)
+				if tc.body != "" {
+					_, _ = w.Write([]byte(tc.body))
+				}
+			}))
+			defer srv.Close()
+			answered, err := darkEndpointProbe(ctx, []string{srv.URL})
+			require.NoError(t, err)
+			assert.False(t, answered)
+		})
+	}
 
 	t.Run("a TLS reply with an untrusted certificate answers", func(t *testing.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -229,11 +319,25 @@ func TestDarkEndpointProbe(t *testing.T) {
 	})
 
 	t.Run("one answering endpoint of several answers", func(t *testing.T) {
+		proxyDown := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer proxyDown.Close()
 		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		defer srv.Close()
-		answered, err := darkEndpointProbe(ctx, []string{"http://" + closedAddr(t), srv.URL})
+		answered, err := darkEndpointProbe(ctx, []string{"http://" + closedAddr(t), proxyDown.URL, srv.URL})
 		require.NoError(t, err)
 		assert.True(t, answered)
+	})
+
+	t.Run("all endpoints dark across refused and proxy 502", func(t *testing.T) {
+		proxyDown := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer proxyDown.Close()
+		answered, err := darkEndpointProbe(ctx, []string{"http://" + closedAddr(t), proxyDown.URL})
+		require.NoError(t, err)
+		assert.False(t, answered)
 	})
 
 	for name, eps := range map[string][]string{
@@ -285,6 +389,10 @@ func TestLocalServerAnswers(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
 	defer srv.Close()
 	assert.True(t, localServerAnswers(ctx, globalDir, listenersAt(t, srv.Listener.Addr().String())), "an answering web port is up")
+
+	srv502 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	defer srv502.Close()
+	assert.True(t, localServerAnswers(ctx, globalDir, listenersAt(t, srv502.Listener.Addr().String())), "a local port returning 502 still counts as up")
 
 	down := listenersAt(t, closedAddr(t))
 	assert.False(t, localServerAnswers(ctx, globalDir, down), "nothing listening and no PID file is down")
