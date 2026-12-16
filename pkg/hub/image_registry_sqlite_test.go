@@ -22,7 +22,6 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,42 +49,27 @@ func registryBrokers(t *testing.T, st store.Store) (reporting, silent, withDefau
 
 func TestDispatchImageRegistry_PerBroker(t *testing.T) {
 	bootstrap := newFileKoanf(t, map[string]interface{}{
-		"image_registry":                "file.example",
-		"profiles.k8s.image_registry":   "file-k8s.example",
-		"profiles.k8s.runtime":          "kubernetes",
-		"profiles.local.runtime":        "docker",
-		"profiles.local.image_registry": "",
+		"image_registry": "file.example",
 	})
 	srv, st, ops := newSQLiteOpsServer(t, bootstrap, nil)
 	srv.config.NodeImageRegistry = "hub-node.example"
-	reporting, silent, withDefault, flat := registryBrokers(t, st)
+	reporting, silent, _, flat := registryBrokers(t, st)
 
 	// Each broker gets its own node env; the hub's own env never applies.
-	assert.Equal(t, "node-1.example", srv.dispatchImageRegistryFor(reporting, "k8s"))
-	assert.Equal(t, "file-k8s.example", srv.dispatchImageRegistryFor(silent, "k8s"), "a broker reporting none: the hub's env is not used")
-	assert.Equal(t, "file.example", srv.dispatchImageRegistryFor(silent, "local"))
+	assert.Equal(t, "node-1.example", srv.dispatchImageRegistryFor(reporting, ""))
+	assert.Equal(t, "file.example", srv.dispatchImageRegistryFor(silent, ""), "a broker reporting none: the hub's env is not used")
 	assert.Equal(t, "file.example", srv.dispatchImageRegistryFor(tid("unknown-"+t.Name()), ""), "an unknown broker has no node env")
 
-	// An agent with no saved profile resolves to the broker's default profile.
-	assert.Equal(t, "file-k8s.example", srv.dispatchImageRegistryFor(withDefault, ""))
-	r, ok := srv.dispatchImageRegistryResolved(withDefault, "")
-	require.True(t, ok)
-	assert.Equal(t, config.ImageRegistrySourceFileProfile, r.Source)
-
 	// A flat target is never rewritten by the hub: the broker rewrites.
-	_, ok = srv.dispatchImageRegistryResolved(flat, "k8s")
+	_, ok := srv.dispatchImageRegistryResolved(flat, "")
 	assert.False(t, ok, "the hub does not rewrite for a flat target")
 	assert.Equal(t, "", srv.dispatchImageRegistryFor(flat, ""))
 
-	// A managed hub value beats the file layers, but not a broker's env.
+	// A managed hub value beats the file layer, but not a broker's env.
 	_, err := ops.Update(context.Background(), "endpoints", json.RawMessage(`{"image_registry":"db.example"}`), "admin", -1, "managed")
 	require.NoError(t, err)
-	assert.Equal(t, "db.example", srv.dispatchImageRegistryFor(silent, "k8s"), "a managed top beats a file profile")
-	assert.Equal(t, "node-1.example", srv.dispatchImageRegistryFor(reporting, "k8s"))
-	_, err = ops.Update(context.Background(), "profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes","image_registry":"db-k8s.example"},"local":{"runtime":"docker"}}`), "admin", -1, "managed")
-	require.NoError(t, err)
-	r, _ = srv.dispatchImageRegistryResolved(silent, "k8s")
-	assert.Equal(t, config.ResolvedImageRegistry{Value: "db-k8s.example", Source: config.ImageRegistrySourceHubDBProfile}, r)
+	assert.Equal(t, "db.example", srv.dispatchImageRegistryFor(silent, ""), "a managed top beats the file value")
+	assert.Equal(t, "node-1.example", srv.dispatchImageRegistryFor(reporting, ""))
 }
 
 // The HTTP dispatcher rewrites each agent's explicit image for its own

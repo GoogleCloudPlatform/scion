@@ -157,7 +157,7 @@ func TestWarnMaintenanceImageRegistryDrift(t *testing.T) {
 func TestWarnShadowedImageRegistries(t *testing.T) {
 	ctx := context.Background()
 	srv, _, ops := newTestDBServer(t)
-	setTestImageRegistryFileTier(t, ops, "file.example", map[string]string{"k8s": "k8s.example", "gke": "gke.example"})
+	setTestImageRegistryFileTier(t, ops, "file.example", nil)
 
 	buf := captureImageRegistrySlog(t)
 	srv.WarnShadowedImageRegistries(map[string]string{"inst-1": "inst.example"})
@@ -165,14 +165,9 @@ func TestWarnShadowedImageRegistries(t *testing.T) {
 
 	_, err := ops.Update(ctx, "endpoints", json.RawMessage(`{"image_registry":"db.example"}`), "admin", -1, "managed")
 	require.NoError(t, err)
-	_, err = ops.Update(ctx, "profiles", json.RawMessage(`{"gke":{"runtime":"kubernetes","image_registry":"db-gke.example"}}`), "admin", -1, "managed")
-	require.NoError(t, err)
 	srv.WarnShadowedImageRegistries(map[string]string{"inst-1": "inst.example"})
 	out := buf.String()
-	assert.Contains(t, out, "k8s")
-	assert.NotContains(t, out, "gke", "a profile with its own managed value is not shadowed")
 	assert.Contains(t, out, "inst-1")
-	assert.Contains(t, out, "move each value into the hub profile")
 }
 
 // --- Dispatch resolution ---
@@ -201,116 +196,6 @@ func writeTestGlobalSettings(t *testing.T, content string) {
 	globalDir, err := config.GetGlobalDir()
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(content), 0o644))
-}
-
-// TestImageRegistry_HubBrokerParity: for the same inputs, the co-located
-// broker (via the overlay and its real settings loader) and the hub's
-// dispatch resolution give the same value and source. For an agent with no
-// profile the hub does not rewrite at all, and the broker resolves with
-// its own live active profile.
-func TestImageRegistry_HubBrokerParity(t *testing.T) {
-	const fileSettings = `schema_version: "1"
-active_profile: staging
-profiles:
-  staging:
-    runtime: docker
-  k8s:
-    runtime: kubernetes
-`
-	cases := []struct {
-		name      string
-		bootstrap map[string]interface{}
-		rows      map[string][2]string // section -> {origin, doc}
-		env       map[string]string
-		profile   string
-		want      config.ResolvedImageRegistry
-	}{
-		{
-			name:      "seeded k8s profile and a managed top",
-			bootstrap: map[string]interface{}{"profiles.k8s.image_registry": "b.example", "profiles.k8s.runtime": "kubernetes"},
-			rows: map[string][2]string{
-				"profiles":  {"seeded", `{"k8s":{"runtime":"kubernetes","image_registry":"b.example"},"staging":{"runtime":"docker"}}`},
-				"endpoints": {"managed", `{"image_registry":"a.example"}`},
-			},
-			profile: "k8s",
-			want:    config.ResolvedImageRegistry{Value: "a.example", Source: config.ImageRegistrySourceHubDB},
-		},
-		{
-			name:      "server env top and a file profile",
-			bootstrap: map[string]interface{}{"image_registry": "a.example", "profiles.k8s.image_registry": "b.example", "profiles.k8s.runtime": "kubernetes"},
-			profile:   "k8s",
-			want:      config.ResolvedImageRegistry{Value: "b.example", Source: config.ImageRegistrySourceFileProfile},
-		},
-		{
-			name: "managed k8s profile",
-			rows: map[string][2]string{
-				"profiles": {"managed", `{"k8s":{"runtime":"kubernetes","image_registry":"c.example"},"staging":{"runtime":"docker"}}`},
-			},
-			profile: "k8s",
-			want:    config.ResolvedImageRegistry{Value: "c.example", Source: config.ImageRegistrySourceHubDBProfile},
-		},
-		{
-			name: "managed endpoints value with no catalog rows",
-			rows: map[string][2]string{"endpoints": {"managed", `{"image_registry":"a.example"}`}},
-			want: config.ResolvedImageRegistry{Value: "a.example", Source: config.ImageRegistrySourceHubDB},
-		},
-		{
-			name:      "no profile: active_profile from SCION_ACTIVE_PROFILE",
-			bootstrap: map[string]interface{}{"profiles.k8s.image_registry": "b.example", "profiles.k8s.runtime": "kubernetes", "profiles.staging.runtime": "docker"},
-			env:       map[string]string{"SCION_ACTIVE_PROFILE": "k8s"},
-			want:      config.ResolvedImageRegistry{Value: "b.example", Source: config.ImageRegistrySourceFileProfile},
-		},
-		{
-			name: "no profile: a single stored managed profile",
-			rows: map[string][2]string{
-				"profiles": {"managed", `{"only":{"runtime":"docker","image_registry":"only.example"}}`},
-			},
-			want: config.ResolvedImageRegistry{Value: "only.example", Source: config.ImageRegistrySourceHubDBProfile},
-		},
-		{
-			name:      "managed row without a key for the profile inherits the file value",
-			bootstrap: map[string]interface{}{"profiles.k8s.image_registry": "b.example", "profiles.k8s.runtime": "kubernetes"},
-			rows: map[string][2]string{
-				"profiles": {"managed", `{"k8s":{"runtime":"kubernetes"},"staging":{"runtime":"docker"}}`},
-			},
-			profile: "k8s",
-			want:    config.ResolvedImageRegistry{Value: "b.example", Source: config.ImageRegistrySourceFileProfile},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			// tempSettingsHome returns <home>/.scion/settings.yaml.
-			t.Chdir(filepath.Dir(filepath.Dir(tempSettingsHome(t))))
-			writeTestGlobalSettings(t, fileSettings)
-			for k, v := range tc.env {
-				t.Setenv(k, v)
-			}
-			bootstrap := emptyKoanf()
-			if tc.bootstrap != nil {
-				bootstrap = newFileKoanf(t, tc.bootstrap)
-			}
-			fake := newFakeHubSettingStore()
-			for section, r := range tc.rows {
-				fake.seedWithOrigin(section, json.RawMessage(r[1]), r[0])
-			}
-			ops := NewOperationalSettings(fake, bootstrap, emptyKoanf())
-			_, err := ops.Refresh(context.Background())
-			require.NoError(t, err)
-			srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
-			srv.SetOperationalSettings(ops)
-			srv.SetEmbeddedBrokerID("colocated")
-
-			hub, ok := srv.dispatchImageRegistryResolved("colocated", tc.profile)
-			if tc.profile == "" {
-				assert.False(t, ok, "the hub leaves an agent with no profile to the co-located broker")
-			} else {
-				require.True(t, ok)
-				assert.Equal(t, tc.want, hub, "hub")
-			}
-			broker := colocatedBrokerLayers(t, ops, tc.profile, "")
-			assert.Equal(t, tc.want, broker, "co-located broker")
-		})
-	}
 }
 
 // ApplySnapshot feeds the co-located overlay's image_registry layers even
@@ -485,102 +370,6 @@ func TestImageRegistryPersistence_RowFlipConflicts(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
 }
 
-// The k8s case: a file profile value under a managed top. Unrelated
-// profile saves keep k8s on the managed top and store no copy; typing a
-// value stores it in one save.
-func TestImageRegistryPersistence_ProfileSaves(t *testing.T) {
-	ctx := context.Background()
-	newSrv := func(t *testing.T) (*Server, *fakeHubSettingStore, *OperationalSettings) {
-		srv, fake, ops := newTestDBServer(t)
-		setTestImageRegistryFileTier(t, ops, "", map[string]string{"k8s": "b.example"})
-		fake.seedWithOrigin("profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes","image_registry":"b.example"},"local":{"runtime":"docker"}}`), "seeded")
-		_, err := ops.Refresh(ctx)
-		require.NoError(t, err)
-		_, err = ops.Update(ctx, "endpoints", json.RawMessage(`{"image_registry":"a.example"}`), "admin", -1, "managed")
-		require.NoError(t, err)
-		return srv, fake, ops
-	}
-	k8sRegistry := func(t *testing.T, fake *fakeHubSettingStore) (interface{}, bool) {
-		doc, _, _ := registryRow(t, fake, "profiles")
-		k8s, _ := doc["k8s"].(map[string]interface{})
-		v, ok := k8s["image_registry"]
-		return v, ok
-	}
-
-	t.Run("setup runtime save", func(t *testing.T) {
-		srv, fake, ops := newSrv(t)
-		require.NoError(t, srv.putRuntimeProfileToDB(ctx, ops, "k8s", "kubernetes-new", "admin"))
-		_, origin, _ := registryRow(t, fake, "profiles")
-		assert.Equal(t, "managed", origin)
-		_, has := k8sRegistry(t, fake)
-		assert.False(t, has, "no copied registry")
-		assert.Equal(t, "a.example", srv.dispatchImageRegistryFor("", "k8s"), "k8s stays on the managed top")
-		get := getServerConfigDB(t, srv, ops)
-		assert.Equal(t, "", get.Profiles["k8s"].ImageRegistry, "GET shows managed profile values only")
-	})
-	t.Run("setup runtime save that changes nothing", func(t *testing.T) {
-		srv, fake, ops := newSrv(t)
-		require.NoError(t, srv.putRuntimeProfileToDB(ctx, ops, "k8s", "kubernetes", "admin"))
-		_, origin, rev := registryRow(t, fake, "profiles")
-		assert.Equal(t, "seeded", origin)
-		assert.Equal(t, int64(1), rev)
-	})
-	t.Run("profiles echo with an edit", func(t *testing.T) {
-		srv, fake, ops := newSrv(t)
-		get := getServerConfigDB(t, srv, ops)
-		require.Equal(t, "", get.Profiles["k8s"].ImageRegistry, "a seeded row's copies are not shown")
-		local := get.Profiles["local"]
-		local.Runtime = "podman"
-		get.Profiles["local"] = local
-		body, err := json.Marshal(map[string]interface{}{"profiles": get.Profiles})
-		require.NoError(t, err)
-		rr := putHubNameServerConfigDB(t, srv, ops, string(body))
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		_, has := k8sRegistry(t, fake)
-		assert.False(t, has)
-		assert.Equal(t, "a.example", srv.dispatchImageRegistryFor("", "k8s"))
-	})
-	t.Run("profiles echo without an edit is a no-op", func(t *testing.T) {
-		srv, fake, ops := newSrv(t)
-		get := getServerConfigDB(t, srv, ops)
-		body, err := json.Marshal(map[string]interface{}{"profiles": get.Profiles})
-		require.NoError(t, err)
-		rr := putHubNameServerConfigDB(t, srv, ops, string(body))
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		_, origin, rev := registryRow(t, fake, "profiles")
-		assert.Equal(t, "seeded", origin)
-		assert.Equal(t, int64(1), rev)
-	})
-	t.Run("typing the file value pins it in one save", func(t *testing.T) {
-		srv, _, ops := newSrv(t)
-		rr := putHubNameServerConfigDB(t, srv, ops, `{"profiles":{"k8s":{"runtime":"kubernetes","image_registry":"b.example"},"local":{"runtime":"docker"}}}`)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		r, _ := srv.dispatchImageRegistryResolved("", "k8s")
-		assert.Equal(t, config.ResolvedImageRegistry{Value: "b.example", Source: config.ImageRegistrySourceHubDBProfile}, r)
-		assert.Equal(t, "b.example", getServerConfigDB(t, srv, ops).Profiles["k8s"].ImageRegistry)
-	})
-	t.Run("a managed key sent empty clears it; a deleted profile drops it", func(t *testing.T) {
-		srv, fake, ops := newSrv(t)
-		rr := putHubNameServerConfigDB(t, srv, ops, `{"profiles":{"k8s":{"runtime":"kubernetes","image_registry":"c.example"},"gke":{"runtime":"kubernetes","image_registry":"g.example"},"local":{"runtime":"docker"}}}`)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		rr = putHubNameServerConfigDB(t, srv, ops, `{"profiles":{"k8s":{"runtime":"kubernetes"},"local":{"runtime":"docker"}}}`)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		doc, _, _ := registryRow(t, fake, "profiles")
-		assert.NotContains(t, doc, "gke", "a deleted profile is gone with its registry")
-		_, has := k8sRegistry(t, fake)
-		assert.False(t, has, "an omitted field clears a managed key")
-		assert.Equal(t, "a.example", srv.dispatchImageRegistryFor("", "k8s"))
-	})
-	t.Run("runtime save on a managed row keeps managed values", func(t *testing.T) {
-		srv, fake, ops := newSrv(t)
-		rr := putHubNameServerConfigDB(t, srv, ops, `{"profiles":{"k8s":{"runtime":"kubernetes","image_registry":"c.example"},"local":{"runtime":"docker"}}}`)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		require.NoError(t, srv.putRuntimeProfileToDB(ctx, ops, "local", "podman", "admin"))
-		v, _ := k8sRegistry(t, fake)
-		assert.Equal(t, "c.example", v)
-	})
-}
-
 // The hub's node env never reaches the shared row: GET does not show it,
 // and an echo of the GET body stores nothing.
 func TestImageRegistryPersistence_HubNodeEnvNotEchoed(t *testing.T) {
@@ -603,27 +392,18 @@ func TestComputeSupersededKeys_ImageRegistryInherited(t *testing.T) {
 	ctx := context.Background()
 	fake := newFakeHubSettingStore()
 	bootstrap := newFileKoanf(t, map[string]interface{}{
-		"image_registry":              "file.example",
-		"profiles.k8s.runtime":        "kubernetes",
-		"profiles.k8s.image_registry": "b.example",
+		"image_registry": "file.example",
 	})
 	ops := NewOperationalSettings(fake, bootstrap, emptyKoanf())
 	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
 	srv.SetOperationalSettings(ops)
 	_, err := ops.Update(ctx, "endpoints", json.RawMessage(`{"hub_name":"new-hub"}`), "admin", -1, "managed")
 	require.NoError(t, err)
-	_, err = ops.Update(ctx, "profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes"}}`), "admin", -1, "managed")
-	require.NoError(t, err)
 
 	got := srv.computeSupersededKeys(ops)
 	for _, k := range got["endpoints"] {
 		assert.NotEqual(t, "image_registry", k.Key, "a managed row without the key inherits the file value")
 	}
-	assert.Empty(t, got["profiles"], "a managed profile without image_registry inherits the file value")
-
-	_, err = ops.Update(ctx, "profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes","image_registry":"c.example"}}`), "admin", -1, "managed")
-	require.NoError(t, err)
-	assert.NotEmpty(t, srv.computeSupersededKeys(ops)["profiles"], "a managed profile value supersedes the file one")
 }
 
 // --- Setup status and onboarding ---

@@ -319,12 +319,12 @@ func (s *Server) agentUsesConduitDelivery(ctx context.Context, agent *store.Agen
 			if flatCloudRunBroker(b) {
 				return true
 			}
-			if resolved := resolveAgentRuntime(agent, b); resolved != "" {
-				rt = strings.ToLower(strings.TrimSpace(resolved))
-			} else if b.RuntimeTarget != nil {
+			if b.RuntimeTarget != nil {
 				if _, canonical := flatTargetTypeCheck(b.RuntimeTarget.Type); canonical && b.RuntimeTarget.Type != "" {
 					rt = strings.ToLower(strings.TrimSpace(b.RuntimeTarget.Type))
 				}
+			} else if resolved := resolveAgentRuntime(agent, b); resolved != "" {
+				rt = strings.ToLower(strings.TrimSpace(resolved))
 			}
 		}
 	}

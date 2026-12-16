@@ -77,7 +77,7 @@ func TestCreateAgent_CapturesCreateInputs(t *testing.T) {
 	require.NotNil(t, persisted.AppliedConfig.CreateInputs, "CreateInputs must be captured at create time")
 
 	ci := persisted.AppliedConfig.CreateInputs
-	assert.Equal(t, "explicit-profile", ci.Profile)
+	assert.Empty(t, ci.Profile)
 	assert.Equal(t, "explicit-branch", ci.Branch)
 	assert.Equal(t, "explicit/workspace", ci.Workspace)
 	assert.Equal(t, "explicit-harness-config", ci.HarnessConfig)

@@ -99,35 +99,8 @@ func TestCheckWorktreePerAgentCloudRun(t *testing.T) {
 		}
 	})
 
-	t.Run("multi-profile broker refuses cloudrun profile and allows docker or cloudrun-sandbox", func(t *testing.T) {
-		err := checkWorktreePerAgentCloudRun(wtProject, multiBrokerDockerDefault, "cloudrun", nil)
-		require.ErrorIs(t, err, errCloudRunLacksWorktreePerAgent)
-		require.Contains(t, err.Error(), "hybrid-broker")
-		require.Contains(t, err.Error(), "cloudrun")
-
+	t.Run("non-cloudrun runtime target allows worktree-per-agent", func(t *testing.T) {
 		require.NoError(t, checkWorktreePerAgentCloudRun(wtProject, multiBrokerDockerDefault, "", nil))
-		require.NoError(t, checkWorktreePerAgentCloudRun(wtProject, multiBrokerDockerDefault, "docker", nil))
-		require.NoError(t, checkWorktreePerAgentCloudRun(wtProject, multiBrokerDockerDefault, "sandbox", nil))
-	})
-
-	t.Run("project active-profile resolves to cloudrun", func(t *testing.T) {
-		crActive := "cloudrun"
-		projWithActiveCR := &store.Project{
-			ID:        "proj-wt-active",
-			GitRemote: "github.com/acme/repo",
-			Labels:    map[string]string{store.LabelWorkspaceMode: store.WorkspaceModeWorktreePerAgent},
-			Annotations: map[string]string{
-				projectSettingActiveProfile: crActive,
-			},
-		}
-		err := checkWorktreePerAgentCloudRun(projWithActiveCR, multiBrokerDockerDefault, "", nil)
-		require.ErrorIs(t, err, errCloudRunLacksWorktreePerAgent)
-
-		// Explicit docker request profile overrides project active_profile.
-		require.NoError(t, checkWorktreePerAgentCloudRun(projWithActiveCR, multiBrokerDockerDefault, "docker", nil))
-	})
-
-	t.Run("unresolvable profile defers on mixed broker, refuses when all profiles are cloudrun", func(t *testing.T) {
 		require.NoError(t, checkWorktreePerAgentCloudRun(wtProject, multiBrokerNoDefault, "", nil))
 		require.ErrorIs(t, checkWorktreePerAgentCloudRun(wtProject, allCloudRunMultiBroker, "", nil), errCloudRunLacksWorktreePerAgent)
 	})
@@ -155,6 +128,7 @@ func newCloudRunWorktreeHandlerSetup(t *testing.T, suffix, label string, profile
 	t.Helper()
 	ctx := context.Background()
 	srv, s := testServer(t)
+	setFlatExperiments(t, srv, true, true)
 	mountRoot := t.TempDir()
 	srv.config.ProjectStorageConfig = &config.V1ProjectStorageConfig{
 		Backend: "nfs",
@@ -271,12 +245,15 @@ func TestWorktreePerAgent_CloudRun_LifecycleAndDispatcherGates(t *testing.T) {
 		client := &mockRuntimeBrokerClient{}
 		d := NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default())
 		a := &store.Agent{
-			ID:              tid("agent-wtcr-disp"),
-			Name:            "wtcr-disp",
-			Slug:            "wtcr-disp",
-			ProjectID:       project.ID,
-			RuntimeBrokerID: broker.ID,
-			AppliedConfig:   &store.AgentAppliedConfig{},
+			ID:                      tid("agent-wtcr-disp"),
+			Name:                    "wtcr-disp",
+			Slug:                    "wtcr-disp",
+			ProjectID:               project.ID,
+			RuntimeBrokerID:         broker.ID,
+			PinnedRuntimeBrokerID:   broker.ID,
+			PinnedRuntimeTargetID:   broker.RuntimeTarget.ID,
+			PinnedRuntimeTargetType: broker.RuntimeTarget.Type,
+			AppliedConfig:           &store.AgentAppliedConfig{},
 		}
 
 		for _, op := range []struct {
@@ -305,6 +282,10 @@ func TestWorktreePerAgent_CloudRun_LifecycleAndDispatcherGates(t *testing.T) {
 	t.Run("start returns 412 and keeps stopped phase", func(t *testing.T) {
 		srv, s, project, broker := newCloudRunWorktreeHandlerSetup(t, "start", store.WorkspaceModeWorktreePerAgent, crProfiles, "cloudrun")
 		agent := newQuotaTestAgent(t, s, broker, project, "wtcr-start", state.PhaseStopped)
+		agent.PinnedRuntimeBrokerID = broker.ID
+		agent.PinnedRuntimeTargetID = broker.RuntimeTarget.ID
+		agent.PinnedRuntimeTargetType = broker.RuntimeTarget.Type
+		require.NoError(t, s.UpdateAgent(context.Background(), agent))
 		client := &mockRuntimeBrokerClient{}
 		srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default()))
 
@@ -321,6 +302,10 @@ func TestWorktreePerAgent_CloudRun_LifecycleAndDispatcherGates(t *testing.T) {
 	t.Run("restart returns 412 before stop leg and keeps running phase", func(t *testing.T) {
 		srv, s, project, broker := newCloudRunWorktreeHandlerSetup(t, "restart", store.WorkspaceModeWorktreePerAgent, crProfiles, "cloudrun")
 		agent := newQuotaTestAgent(t, s, broker, project, "wtcr-restart", state.PhaseRunning)
+		agent.PinnedRuntimeBrokerID = broker.ID
+		agent.PinnedRuntimeTargetID = broker.RuntimeTarget.ID
+		agent.PinnedRuntimeTargetType = broker.RuntimeTarget.Type
+		require.NoError(t, s.UpdateAgent(context.Background(), agent))
 		client := &mockRuntimeBrokerClient{}
 		srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default()))
 
@@ -338,6 +323,10 @@ func TestWorktreePerAgent_CloudRun_LifecycleAndDispatcherGates(t *testing.T) {
 	t.Run("wakeAgentForDM returns 412 unsupported_capability and keeps suspended phase", func(t *testing.T) {
 		srv, s, project, broker := newCloudRunWorktreeHandlerSetup(t, "wake", store.WorkspaceModeWorktreePerAgent, crProfiles, "cloudrun")
 		agent := newQuotaTestAgent(t, s, broker, project, "wtcr-wake", state.PhaseSuspended)
+		agent.PinnedRuntimeBrokerID = broker.ID
+		agent.PinnedRuntimeTargetID = broker.RuntimeTarget.ID
+		agent.PinnedRuntimeTargetType = broker.RuntimeTarget.Type
+		require.NoError(t, s.UpdateAgent(context.Background(), agent))
 		client := &mockRuntimeBrokerClient{}
 		srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default()))
 

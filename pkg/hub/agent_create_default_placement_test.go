@@ -137,7 +137,7 @@ func TestAgentCreateDefaults_AgentCallerFollowsProjectThenHub(t *testing.T) {
 
 		agent := df.createAsParent(t, CreateAgentRequest{Name: "project-default-child"})
 		assert.Equal(t, df.otherBroker.ID, agent.RuntimeBrokerID, "broker from the project default")
-		assert.Equal(t, "local", agent.AppliedConfig.Profile, "profile from the project's active profile")
+		assert.Empty(t, agent.AppliedConfig.Profile, "retired project active profile is not injected")
 	})
 
 	t.Run("hub default when the project has none", func(t *testing.T) {
@@ -172,15 +172,6 @@ func TestAgentCreateDefaults_ParentPlacementNotInherited(t *testing.T) {
 		assert.Equal(t, df.parentBroker.ID, agent.RuntimeBrokerID)
 		assert.NotEqual(t, "gke", agent.AppliedConfig.Profile, "the parent's profile must not be inherited")
 		assert.Empty(t, agent.AppliedConfig.Profile)
-	})
-
-	t.Run("project active profile wins over the parent's profile", func(t *testing.T) {
-		df := newAgentCreateDefaultsFixture(t)
-		df.setProjectDefaults(t, df.parentBroker.ID, "local")
-
-		agent := df.createAsParent(t, CreateAgentRequest{Name: "project-profile-child"})
-		assert.Equal(t, df.parentBroker.ID, agent.RuntimeBrokerID)
-		assert.Equal(t, "local", agent.AppliedConfig.Profile)
 	})
 }
 

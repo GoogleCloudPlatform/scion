@@ -121,9 +121,9 @@ func TestHubDefaultGCPIdentity_PassthroughAppliedOnStockEmbeddedBroker(t *testin
 	require.NotNil(t, agent.AppliedConfig)
 	require.NotNil(t, agent.AppliedConfig.GCPIdentity)
 	assert.Equal(t, store.GCPMetadataModePassthrough, agent.AppliedConfig.GCPIdentity.MetadataMode,
-		"the stock embedded broker's own default profile (docker) must still get the hub default")
-	assert.Equal(t, "local", agent.AppliedConfig.Profile,
-		"the resolved profile must be pinned so dispatch cannot use a different one than the gate checked")
+		"the stock embedded broker's docker runtime target must still get the hub default")
+	assert.Empty(t, agent.AppliedConfig.Profile,
+		"flat brokers do not pin a profile")
 }
 
 // TestHubDefaultGCPIdentity_PassthroughDeniedWhenBrokerDefaultProfileIsKubernetesLeavesIdentityUnset
@@ -148,70 +148,9 @@ func TestHubDefaultGCPIdentity_PassthroughDeniedWhenBrokerDefaultProfileIsKubern
 	assert.Nil(t, identity,
 		"the hub default must be denied, leaving GCPIdentity unset, when the broker's own default profile is "+
 			"kubernetes-type (ptone/scion#2328)")
-	assert.Len(t, logs.recordsContaining("runtime is not a local-container runtime"), 1)
+	assert.Len(t, logs.recordsContaining("Runtime Broker target is not a local container runtime"), 1)
 }
 
-// TestHubDefaultGCPIdentity_PassthroughFollowsProjectActiveProfileOnStockBroker
-// covers R1: the project's active-profile setting must be the profile the
-// gate evaluates, taking precedence over the broker's own default profile,
-// on the realistic multi-profile broker shape. "local" resolves to docker
-// and gets passthrough; a sibling case below sends "remote" and gets block.
-func TestHubDefaultGCPIdentity_PassthroughFollowsProjectActiveProfileOnStockBroker(t *testing.T) {
-	f := bypassAgentsSetup(t)
-	markBrokerEmbedded(t, f)
-	markBrokerStockProfiles(t, f, "remote") // broker default points at kubernetes
-	setHubAgentDefaults(f.srv, opsettings.AgentDefaultsSettings{
-		DefaultGCPIdentityMode: store.GCPMetadataModePassthrough,
-	})
-	ctx := context.Background()
-	proj, err := f.store.GetProject(ctx, f.proj.ID)
-	require.NoError(t, err)
-	if proj.Annotations == nil {
-		proj.Annotations = map[string]string{}
-	}
-	proj.Annotations[projectSettingActiveProfile] = "local"
-	require.NoError(t, f.store.UpdateProject(ctx, proj))
-
-	agent := createdAgentRecord(t, f, CreateAgentRequest{Name: "hub-passthrough-project-local-agent"})
-	require.NotNil(t, agent.AppliedConfig.GCPIdentity)
-	assert.Equal(t, store.GCPMetadataModePassthrough, agent.AppliedConfig.GCPIdentity.MetadataMode,
-		"the project's active profile (local/docker) must win over the broker's own default (remote/kubernetes)")
-	assert.Equal(t, "local", agent.AppliedConfig.Profile)
-}
-
-// TestHubDefaultGCPIdentity_PassthroughDeniedByProjectActiveProfileOnStockBrokerLeavesIdentityUnset
-// is the sibling of the test above: a project active profile of "remote"
-// (kubernetes) must be what the gate evaluates and deny the grant, even
-// though the broker's own default profile points at the local docker
-// profile. Per ptone/scion#2328, that denial leaves GCPIdentity unset rather
-// than writing an explicit "block".
-func TestHubDefaultGCPIdentity_PassthroughDeniedByProjectActiveProfileOnStockBrokerLeavesIdentityUnset(t *testing.T) {
-	f := bypassAgentsSetup(t)
-	markBrokerEmbedded(t, f)
-	markBrokerStockProfiles(t, f, "local") // broker default points at docker
-	setHubAgentDefaults(f.srv, opsettings.AgentDefaultsSettings{
-		DefaultGCPIdentityMode: store.GCPMetadataModePassthrough,
-	})
-	ctx := context.Background()
-	proj, err := f.store.GetProject(ctx, f.proj.ID)
-	require.NoError(t, err)
-	if proj.Annotations == nil {
-		proj.Annotations = map[string]string{}
-	}
-	proj.Annotations[projectSettingActiveProfile] = "remote"
-	require.NoError(t, f.store.UpdateProject(ctx, proj))
-
-	identity := createdAgentIdentityOrNil(t, f, "hub-passthrough-project-remote-agent")
-	assert.Nil(t, identity,
-		"the project's active profile (remote/kubernetes) must be what the gate evaluates, not the broker's own "+
-			"default, and the denial must leave GCPIdentity unset (ptone/scion#2328)")
-}
-
-// TestHubDefaultGCPIdentity_PassthroughFollowsExplicitRequestProfileOnStockBroker
-// covers the top of the precedence order on the realistic multi-profile
-// broker: an explicit request profile wins over both the project's active
-// profile and the broker's own default. "remote" denies the grant (leaving
-// GCPIdentity unset, ptone/scion#2328); the sibling test below sends "local"
 // TestHubDefaultGCPIdentity_PassthroughDeniedOnKubernetesRuntimeLeavesIdentityUnset
 // pins the runtime-aware gate: the embedded broker qualifies, but its
 // resolved runtime profile is kubernetes-type, so the hub-default grant
@@ -234,22 +173,17 @@ func TestHubDefaultGCPIdentity_PassthroughDeniedOnKubernetesRuntimeLeavesIdentit
 	assert.Nil(t, identity,
 		"hub-default passthrough denied for a kubernetes-type resolved runtime must leave GCPIdentity unset, "+
 			"not write an explicit block (ptone/scion#2328)")
-	assert.Len(t, logs.recordsContaining("runtime is not a local-container runtime"), 1)
+	assert.Len(t, logs.recordsContaining("Runtime Broker target is not a local container runtime"), 1)
 }
 
 // TestHubDefaultGCPIdentity_PassthroughDeniedOnUnresolvableRuntimeLeavesIdentityUnset
 // covers the fail-closed side of the runtime gate: the embedded broker
-// reports no runtime profile and no default profile at all, so the
-// dispatch's runtime cannot be resolved, and the hub-default grant must not
-// apply — it is denied, and per ptone/scion#2328 that denial leaves
-// GCPIdentity unset rather than writing an explicit "block", so the broker
-// applies its own runtime-aware default (which could itself still be
-// passthrough, if the runtime the hub could not resolve turns out to be
-// Kubernetes at the broker).
+// reports no runtime target at all, so the dispatch's runtime cannot be
+// resolved, and the hub-default grant must not apply.
 func TestHubDefaultGCPIdentity_PassthroughDeniedOnUnresolvableRuntimeLeavesIdentityUnset(t *testing.T) {
 	f := bypassAgentsSetup(t)
 	markBrokerEmbedded(t, f)
-	// No profile recorded on the broker — nothing to resolve.
+	// No runtime target recorded on the broker — nothing to resolve.
 	setHubAgentDefaults(f.srv, opsettings.AgentDefaultsSettings{
 		DefaultGCPIdentityMode: store.GCPMetadataModePassthrough,
 	})
@@ -260,31 +194,7 @@ func TestHubDefaultGCPIdentity_PassthroughDeniedOnUnresolvableRuntimeLeavesIdent
 	assert.Nil(t, identity,
 		"hub-default passthrough must not apply when the runtime cannot be resolved, and the denial must leave "+
 			"GCPIdentity unset (ptone/scion#2328)")
-	assert.Len(t, logs.recordsContaining("runtime profile could not be resolved"), 1)
-}
-
-// TestHubDefaultGCPIdentity_PassthroughDeniedOnAmbiguousMultiProfileBrokerLeavesIdentityUnset
-// covers the ambiguous case distinct from the fully-unresolvable one above: a
-// broker reports more than one profile but no DefaultProfile (e.g. a record
-// written before this field existed) and the request/project name none
-// either. There is no single profile to fall back to, so this must also deny
-// rather than guess, again leaving GCPIdentity unset (ptone/scion#2328)
-// rather than an explicit "block".
-func TestHubDefaultGCPIdentity_PassthroughDeniedOnAmbiguousMultiProfileBrokerLeavesIdentityUnset(t *testing.T) {
-	f := bypassAgentsSetup(t)
-	markBrokerEmbedded(t, f)
-	markBrokerStockProfiles(t, f, "") // two profiles, no default recorded
-	setHubAgentDefaults(f.srv, opsettings.AgentDefaultsSettings{
-		DefaultGCPIdentityMode: store.GCPMetadataModePassthrough,
-	})
-
-	logs := captureDefaultSlog(t)
-
-	identity := createdAgentIdentityOrNil(t, f, "hub-passthrough-ambiguous-agent")
-	assert.Nil(t, identity,
-		"an ambiguous multi-profile broker with no resolvable default must leave the hub-default grant denied, "+
-			"and the denial must leave GCPIdentity unset (ptone/scion#2328)")
-	assert.Len(t, logs.recordsContaining("runtime profile could not be resolved"), 1)
+	assert.Len(t, logs.recordsContaining("Runtime Broker has no runtime target"), 1)
 }
 
 // TestHubDefaultGCPIdentity_PassthroughNotAppliedOnNonEmbeddedBroker pins
@@ -704,47 +614,6 @@ func TestEffectiveRuntimeProfileName(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
-}
-
-// TestHubDefaultGCPIdentity_PinnedProfileSurvivesReincarnateAfterProjectActiveProfileChanges
-// confirms the pin is replayed by scion reincarnate (buildFreshAppliedConfig
-// reads AppliedConfig.CreateInputs, not the live AppliedConfig), so the
-// pinned profile is what reincarnate uses even after the project's active
-// profile has since changed.
-func TestHubDefaultGCPIdentity_PinnedProfileSurvivesReincarnateAfterProjectActiveProfileChanges(t *testing.T) {
-	f := bypassAgentsSetup(t)
-	markBrokerEmbedded(t, f)
-	markBrokerStockProfiles(t, f, "local")
-	setHubAgentDefaults(f.srv, opsettings.AgentDefaultsSettings{
-		DefaultGCPIdentityMode: store.GCPMetadataModePassthrough,
-	})
-
-	agent := createdAgentRecord(t, f, CreateAgentRequest{Name: "hub-passthrough-reincarnate-agent"})
-	require.NotNil(t, agent.AppliedConfig)
-	require.NotNil(t, agent.AppliedConfig.GCPIdentity)
-	require.Equal(t, store.GCPMetadataModePassthrough, agent.AppliedConfig.GCPIdentity.MetadataMode)
-	require.Equal(t, "local", agent.AppliedConfig.Profile)
-	require.NotNil(t, agent.AppliedConfig.CreateInputs)
-	require.Equal(t, "local", agent.AppliedConfig.CreateInputs.Profile,
-		"the pin must also reach CreateInputs.Profile, or reincarnate loses it")
-
-	// An operator (or the project owner) changes the project's active
-	// profile after the grant — the pin must survive this.
-	ctx := context.Background()
-	proj, err := f.store.GetProject(ctx, f.proj.ID)
-	require.NoError(t, err)
-	if proj.Annotations == nil {
-		proj.Annotations = map[string]string{}
-	}
-	proj.Annotations[projectSettingActiveProfile] = "remote"
-	require.NoError(t, f.store.UpdateProject(ctx, proj))
-	proj, err = f.store.GetProject(ctx, f.proj.ID)
-	require.NoError(t, err)
-
-	fresh, _, err := f.srv.buildFreshAppliedConfig(ctx, agent, proj, "")
-	require.NoError(t, err)
-	assert.Equal(t, "local", fresh.Profile,
-		"reincarnate must replay the pinned profile from CreateInputs, not re-derive the project's current active profile")
 }
 
 // TestHubDefaultGCPIdentity_RequireLocalRuntimeSetOnlyOnHubDefaultGrant

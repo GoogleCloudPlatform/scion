@@ -507,6 +507,11 @@ func hostedKindDispatcher(t *testing.T, srv *Server, s store.Store, profiles map
 		ID: tid("kind-agent"), Name: "kind-agent", Slug: "kind-agent",
 		ProjectID: project.ID, RuntimeBrokerID: broker.ID, AppliedConfig: applied,
 	}
+	if broker.IsFlat() {
+		agent.PinnedRuntimeBrokerID = broker.ID
+		agent.PinnedRuntimeTargetID = broker.RuntimeTarget.ID
+		agent.PinnedRuntimeTargetType = broker.RuntimeTarget.Type
+	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 	srv.workstation = false
 	m := &mockRuntimeBrokerClient{}
@@ -542,9 +547,7 @@ func TestDispatch_HostedGCSByBrokerProfileType(t *testing.T) {
 		{"k8s alias", map[string]string{"gke": "k8s"}, "gke", false, false},
 		{"remote alias", map[string]string{"r": "remote"}, "r", false, false},
 		{"profile type not reported", map[string]string{"blank": ""}, "blank", false, true},
-		{"profile not on the broker", map[string]string{"local": "docker"}, "missing", false, true},
-		{"broker reports no profiles", nil, "", false, true},
-		{"several profiles, none named", map[string]string{"a": "docker", "b": "kubernetes"}, "", false, true},
+		{"broker reports no runtime target", nil, "", false, true},
 	}
 	for _, src := range []string{"agent config", "harness config"} {
 		for _, tc := range cases {

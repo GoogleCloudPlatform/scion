@@ -1121,7 +1121,7 @@ func TestProjectBundle_FullRoundTrip_ACF1(t *testing.T) {
 	assert.Equal(t, "large", dst.Annotations[projectSettingDefaultModel])
 	assert.Equal(t, "120", dst.Annotations[projectSettingDefaultMaxTurns])
 	assert.Equal(t, "true", dst.Annotations[projectSettingTelemetryEnabled])
-	assert.Equal(t, "vertex", dst.Annotations[projectSettingActiveProfile])
+	assert.Empty(t, dst.Annotations[projectSettingActiveProfile])
 	assert.Empty(t, dst.Annotations[projectSettingDefaultGCPIdentitySAID])
 	assert.Empty(t, dst.Annotations[projectSettingSystemOneEvaluation])
 

@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -75,42 +74,11 @@ func TestBrokerAssociation_BrokerOnBehalfOfCannotLinkThroughAgentCreate(t *testi
 	rec := doBrokerSignedRequest(t, f.srv, signer.ID, key, f.owner.Email, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/agents",
 		CreateAgentRequest{Name: "assoc-obo-agent", RuntimeBrokerID: f.unlinked.ID})
 
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 	assertNoProvider(t, f.store, f.proj.ID, f.unlinked.ID)
 	assertDefaultBroker(t, f.store, f.proj.ID, "")
 	_, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "assoc-obo-agent")
 	assert.True(t, errors.Is(err, store.ErrNotFound), "no agent may be created, got %v", err)
-}
-
-// The explicit-broker link during agent creation applies the broker-side
-// credential check itself: with the credential context a broker acting on
-// the owner's behalf records, the link is denied before any write.
-func TestBrokerAssociation_BrokerOnBehalfOfAgentCreateLinkDenied(t *testing.T) {
-	t.Parallel()
-	f := brokerLinkAuthzSetup(t)
-	f.srv.seedProjectCreatorMembership(context.Background(), f.proj)
-	require.NoError(t, f.srv.createProjectOwnerRoleBinding(context.Background(), f.proj.ID, f.owner.ID))
-	signer := NewBrokerIdentity(tid("assoc-obo-agent-link-signer"))
-	owner := authUser(f.owner)
-	userCtx := context.WithValue(contextWithIdentity(context.Background(), owner), userContextKey{}, owner)
-	ctx := contextWithBrokerOnBehalfOf(userCtx, BrokerOnBehalfOf{Broker: signer, BrokerID: signer.ID()})
-	ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindBroker, ID: signer.ID(), Type: signer.Type()})
-
-	w := httptest.NewRecorder()
-	_, err := f.srv.resolveRuntimeBroker(ctx, w, f.unlinked.ID, f.proj)
-
-	require.Error(t, err)
-	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), brokerProvideDeniedMessage)
-	assertNoProvider(t, f.store, f.proj.ID, f.unlinked.ID)
-	assertDefaultBroker(t, f.store, f.proj.ID, "")
-
-	// The same owner with an interactive credential links the broker.
-	ctx = contextWithCredentialContext(userCtx, CredentialContext{Kind: CredentialKindInteractive, ID: f.owner.ID})
-	w = httptest.NewRecorder()
-	brokerID, err := f.srv.resolveRuntimeBroker(ctx, w, f.unlinked.ID, f.proj)
-	require.NoError(t, err, w.Body.String())
-	assert.Equal(t, f.unlinked.ID, brokerID)
 }
 
 func TestBrokerAssociation_BrokerOnBehalfOfCannotUnlink(t *testing.T) {

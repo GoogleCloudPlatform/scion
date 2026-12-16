@@ -418,7 +418,7 @@ func TestHarnessImageOps_DispatchAuthorityCheckedFirst(t *testing.T) {
 		b := &store.RuntimeBroker{
 			ID: tid(name), Name: name, Slug: name, Endpoint: "http://127.0.0.1:1",
 			Status: store.BrokerStatusOnline, AutoProvide: auto,
-			RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-mat-token"), Type: "docker", DisplayName: "docker"},
+			RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-mat-token-" + name), Type: "docker", DisplayName: "docker"},
 			Created:       time.Now(), Updated: time.Now(),
 		}
 		require.NoError(t, s.CreateRuntimeBroker(ctx, b))

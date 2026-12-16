@@ -641,20 +641,6 @@ func decodeAPIErrorIfAny(rec *httptest.ResponseRecorder) string {
 	return resp.Error.Code
 }
 
-func TestLegacyCreate_ExperimentOffUnchanged(t *testing.T) {
-	f := newFlatHubFixture(t, flatHubOpts{experimentOn: false})
-	rec := f.create(t, map[string]interface{}{"name": "legacy", "runtimeBrokerId": f.legacy.ID, "task": "t", "profile": "local"})
-	require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
-	a := f.agentBySlug(t, "legacy")
-	require.NotNil(t, a)
-	assert.False(t, a.IsPinned())
-	assert.Equal(t, "local", a.AppliedConfig.Profile)
-	require.True(t, f.client.createCalled)
-	assert.Equal(t, "", jsonField(t, f.client.lastCreateReq, "expectedRuntimeTargetId"), "never sent toward a legacy row")
-	require.NotNil(t, f.client.lastCreateReq.Config)
-	assert.Equal(t, "local", f.client.lastCreateReq.Config.Profile)
-}
-
 // --- start / restart / wake / reconcile -------------------------------------
 
 func requireStalePinDetails(t *testing.T, d map[string]interface{}, a *store.Agent, f *flatHubFixture) {
@@ -919,7 +905,7 @@ func TestFlatFinalizeEnv_SendsExpectedTarget(t *testing.T) {
 // pin, state_version) unchanged.
 func TestFlatReincarnate_MoveRefusedBeforeMoveWork(t *testing.T) {
 	ctx := context.Background()
-	f := setupMoveFixture(t, true, nil)
+	f := setupMoveFixture(t, true, func(dst *store.RuntimeBroker) { dst.RuntimeTarget = nil })
 	// The flat source mirrors the fixture's source (same export, move
 	// capability, online), so every other check would pass.
 	target := &api.RuntimeTargetDescriptor{ID: tid("move-flat-target-" + t.Name()), Type: "docker", DisplayName: "Local Docker"}
@@ -1524,16 +1510,7 @@ func TestFlatReincarnate_ProfileNotRederived(t *testing.T) {
 		return got, f.client.lastCreateReq
 	}
 
-	// Positive control: a legacy agent re-derives the project active profile.
-	legacy := f.unpinnedAgentOnWith(t, "reinc-legacy", f.legacy.ID, string(state.PhaseStopped), reincarnationEligible)
-	gotLegacy, reqLegacy := reincarnateInPlace(t, legacy)
-	require.NotNil(t, gotLegacy.AppliedConfig)
-	assert.Equal(t, "local", gotLegacy.AppliedConfig.Profile, "control: a legacy agent re-derives the project active profile")
-	require.NotNil(t, reqLegacy)
-	require.NotNil(t, reqLegacy.Config)
-	assert.Equal(t, "local", reqLegacy.Config.Profile)
-
-	// A pinned agent does not.
+	// A pinned agent does not re-derive a profile.
 	a := f.pinnedAgentWith(t, "reinc-profile", string(state.PhaseStopped), reincarnationEligible)
 	got, req := reincarnateInPlace(t, a)
 	require.NotNil(t, got.AppliedConfig)
@@ -2045,31 +2022,6 @@ func requireEmbeddedRegistrationFailedReported(t *testing.T, srv *Server, code s
 	srv.mu.Unlock()
 	require.NotEmpty(t, regErr, "the refusal must be reported through EmbeddedBrokerRegistrationFailed")
 	assert.Contains(t, regErr, code)
-}
-
-func TestLegacyCreate_UnlinkedBrokerAutoLinkForbiddenMessage(t *testing.T) {
-	ctx := context.Background()
-	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true})
-	unlinkedLegacy := &store.RuntimeBroker{
-		ID:     tid("unlinked-legacy-broker"),
-		Name:   "unlinked-legacy",
-		Slug:   "unlinked-legacy",
-		Status: store.BrokerStatusOnline,
-	}
-	require.NoError(t, f.s.CreateRuntimeBroker(ctx, unlinkedLegacy))
-
-	member := flatMemberUser(t, f.s, f.project.ID, "legacy-unlinked-member")
-	rec := doRequestAsUser(t, f.srv, member, http.MethodPost, "/api/v1/projects/"+f.project.ID+"/agents",
-		map[string]interface{}{"name": "legacy-unlinked", "runtimeBrokerId": unlinkedLegacy.ID, "task": "t"})
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	apiErr := decodeFlatAPIError(t, rec)
-	assert.Equal(t, ErrCodeForbidden, apiErr.Code)
-	assert.Equal(t, "project", apiErr.Details["resource_type"])
-	assert.Equal(t, string(ActionUpdate), apiErr.Details["denied_action"])
-	assert.Contains(t, apiErr.Message, unlinkedLegacy.ID)
-	assert.Contains(t, apiErr.Message, f.project.ID)
-	assert.Contains(t, apiErr.Message, "Ask a project owner or broker admin to add it in Project Settings → Brokers.")
-	assert.NotContains(t, f.providerIDs(t, f.project.ID), unlinkedLegacy.ID)
 }
 
 func TestAgentSlugHeld_MappedTo409Conflict(t *testing.T) {
