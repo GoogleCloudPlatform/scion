@@ -930,4 +930,151 @@ describe('scion-page-admin-branding', () => {
       expected_revisions: { branding: 6 },
     });
   });
+
+  it('supports ArrowDown/ArrowUp/Home/End keyboard navigation in the preset listbox and restores focus to trigger on Escape and selection', async () => {
+    const handler = createHandler({
+      config: {
+        settings_tier: 'db',
+        server: { hub: { branding: {} } },
+        section_metadata: { branding: { source: 'db', origin: 'seed', revision: 0 } },
+      },
+    });
+    element = await mountPage(handler);
+
+    const trigger = query<HTMLButtonElement>(element, '[data-preset-trigger]')!;
+    expect(trigger.getAttribute('aria-haspopup')).toBe('listbox');
+    expect(trigger.getAttribute('aria-controls')).toBe('branding-preset-menu');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    // Open with ArrowDown -> menu renders with role="listbox" and focuses selected option (stock)
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await element.updateComplete;
+    await element.updateComplete;
+
+    const menu = query<HTMLElement>(element, '[data-preset-menu]')!;
+    expect(menu).not.toBeNull();
+    expect(menu.getAttribute('role')).toBe('listbox');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const options = Array.from(
+      element.shadowRoot!.querySelectorAll<HTMLButtonElement>('[data-preset-option]')
+    );
+    expect(options).toHaveLength(9);
+    expect(options.every((opt) => opt.getAttribute('role') === 'option')).toBe(true);
+    expect(element.shadowRoot?.activeElement).toBe(options[0]);
+
+    // ArrowDown moves to second option (cobalt)
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(element.shadowRoot?.activeElement).toBe(options[1]);
+
+    // End jumps to last option (graphite)
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    expect(element.shadowRoot?.activeElement).toBe(options[8]);
+
+    // ArrowDown wraps back to first option (stock)
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(element.shadowRoot?.activeElement).toBe(options[0]);
+
+    // ArrowUp wraps to last option (graphite)
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    expect(element.shadowRoot?.activeElement).toBe(options[8]);
+
+    // Home jumps to first option (stock)
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    expect(element.shadowRoot?.activeElement).toBe(options[0]);
+
+    // Escape closes menu and restores focus to trigger
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await element.updateComplete;
+    await element.updateComplete;
+    expect(query(element, '[data-preset-menu]')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(element.shadowRoot?.activeElement).toBe(trigger);
+
+    // Re-open and select an option -> closes menu and restores focus to trigger
+    trigger.click();
+    await element.updateComplete;
+    await element.updateComplete;
+    query<HTMLButtonElement>(element, '[data-preset-option="teal"]')!.click();
+    await element.updateComplete;
+    await element.updateComplete;
+    expect(query(element, '[data-preset-menu]')).toBeNull();
+    expect(element.shadowRoot?.activeElement).toBe(trigger);
+  });
+
+  it('restores empty accent_color and clean dirty state when adopting and reverting on a legacy hub without an accent seed', async () => {
+    const handler = createHandler({
+      config: {
+        settings_tier: 'db',
+        server: {
+          hub: {
+            branding: {
+              palette: {
+                neutral: { '50': '#f5f7f6' },
+              },
+            },
+          },
+        },
+        section_metadata: { branding: { source: 'db', origin: 'managed', revision: 4 } },
+      },
+    });
+    element = await mountPage(handler);
+
+    // Clean initially
+    expect(query(element, '[data-save-btn]')?.hasAttribute('disabled')).toBe(true);
+    expect(query<HTMLInputElement>(element, '[data-field="accent_color"]')?.value).toBe('');
+
+    // Adopt derived mode -> injects fallback accent seed and marks dirty
+    query<HTMLElement>(element, '[data-adopt-derived-btn]')!.click();
+    await element.updateComplete;
+    expect(query<HTMLInputElement>(element, '[data-field="accent_color"]')?.value).toBe('#3b82f6');
+    expect(query(element, '[data-save-btn]')?.hasAttribute('disabled')).toBe(false);
+
+    // Revert to legacy -> clears injected accent seed and returns to clean (non-dirty) state
+    query<HTMLElement>(element, '[data-revert-legacy-btn]')!.click();
+    await element.updateComplete;
+    expect(query<HTMLInputElement>(element, '[data-field="accent_color"]')?.value).toBe('');
+    expect(query(element, '[data-save-btn]')?.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('preserves intervening non-palette edits when clicking Undo after preset selection', async () => {
+    const handler = createHandler({
+      config: {
+        settings_tier: 'db',
+        server: {
+          hub: {
+            branding: {
+              name: 'Original Hub',
+              accent_color: '#0d9488',
+              palette_mode: 'derived',
+              palette: { light: { bg: '#f4f7f6' } },
+            },
+          },
+        },
+        section_metadata: { branding: { source: 'db', origin: 'managed', revision: 8 } },
+      },
+    });
+    element = await mountPage(handler);
+
+    // Select a preset (clears override and stores undo backup)
+    query<HTMLElement>(element, '[data-preset-trigger]')!.click();
+    await element.updateComplete;
+    query<HTMLElement>(element, '[data-preset-option="cobalt"]')!.click();
+    await element.updateComplete;
+
+    // Edit Product Name before clicking Undo
+    const nameInput = query<HTMLInputElement>(element, '[data-field="name"]')!;
+    nameInput.value = 'Renamed Hub';
+    nameInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await element.updateComplete;
+
+    // Undo restores prior palette override while keeping Renamed Hub
+    query<HTMLElement>(element, '[data-preset-undo-btn]')!.click();
+    await element.updateComplete;
+    expect(query<HTMLInputElement>(element, '[data-field="name"]')?.value).toBe('Renamed Hub');
+    expect(query(element, '[data-preset-trigger-name]')?.textContent?.trim()).toContain(
+      '+1 override'
+    );
+  });
 });

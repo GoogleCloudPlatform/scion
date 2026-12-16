@@ -269,6 +269,9 @@ export function matchBrandingPreset(state: BrandingFormState): BrandingPresetDef
   if (hasPaletteFormOverrides(state.palette)) return null;
   const accent = state.accent_color.trim().toLowerCase();
   const mode = state.palette_mode;
+  if (accent === '' && (mode === '' || mode === 'accent_only')) {
+    return BRANDING_PRESETS[0];
+  }
   return BRANDING_PRESETS.find((pr) => pr.accent === accent && pr.mode === mode) ?? null;
 }
 

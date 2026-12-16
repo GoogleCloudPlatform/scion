@@ -411,6 +411,9 @@ describe('admin-branding-state', () => {
       const stock = brandingFromConfig({});
       expect(matchBrandingPreset(stock)?.id).toBe('stock');
 
+      const stockExplicitLegacy = brandingFromConfig({ palette_mode: 'accent_only' });
+      expect(matchBrandingPreset(stockExplicitLegacy)?.id).toBe('stock');
+
       const teal = brandingFromConfig({ accent_color: '#0D9488', palette_mode: 'derived' });
       expect(matchBrandingPreset(teal)?.id).toBe('teal');
 

@@ -66,6 +66,7 @@ import {
   buildBrandingDiff,
   buildFileModeResetPayload,
   cloneBrandingFormState,
+  clonePaletteFormState,
   countPaletteOverrides,
   defaultBrandingFormState,
   defaultPaletteFormState,
@@ -89,8 +90,10 @@ import {
   validateFontSansInput,
   type AssetSlotDef,
   type BrandCorners,
+  type BrandPaletteMode,
   type BrandingFormState,
   type BrandingPresetDef,
+  type PaletteFormState,
   type RawBrandingConfig,
 } from './admin-branding-state.js';
 import {
@@ -115,7 +118,9 @@ import type {
 } from './admin-branding-palette.js';
 
 interface PresetUndoBackup {
-  prevDraft: BrandingFormState;
+  prevAccent: string;
+  prevPaletteMode: BrandPaletteMode;
+  prevPalette: PaletteFormState;
   clearedCount: number;
   presetName: string;
 }
@@ -192,21 +197,132 @@ export class ScionPageAdminBranding extends LitElement {
   private brandingRevision: number | null = null;
   private sectionKoanfPathsPromise: Promise<Record<string, string[]> | undefined> | null = null;
   private successMessageTimer: ReturnType<typeof setTimeout> | null = null;
+  private preAdoptAccent: string | null = null;
+  private presetListenersAttached = false;
+
+  private attachPresetListeners(): void {
+    if (this.presetListenersAttached) return;
+    document.addEventListener('click', this.handleDocumentClick);
+    document.addEventListener('keydown', this.handleDocumentKeydown);
+    this.presetListenersAttached = true;
+  }
+
+  private detachPresetListeners(): void {
+    if (!this.presetListenersAttached) return;
+    document.removeEventListener('click', this.handleDocumentClick);
+    document.removeEventListener('keydown', this.handleDocumentKeydown);
+    this.presetListenersAttached = false;
+  }
+
+  private setPresetMenuOpen(
+    open: boolean,
+    opts?: { focusTrigger?: boolean; focusOption?: 'selected' | 'first' | 'last' }
+  ): void {
+    this.presetMenuOpen = open;
+    if (open) {
+      this.attachPresetListeners();
+      const target = opts?.focusOption ?? 'selected';
+      void this.updateComplete.then(() => {
+        const options = Array.from(
+          this.shadowRoot?.querySelectorAll<HTMLButtonElement>('[data-preset-option]') ?? []
+        );
+        if (options.length === 0) return;
+        let idx = 0;
+        if (target === 'last') {
+          idx = options.length - 1;
+        } else if (target === 'selected') {
+          const selectedIdx = options.findIndex(
+            (btn) => btn.getAttribute('aria-selected') === 'true'
+          );
+          idx = selectedIdx >= 0 ? selectedIdx : 0;
+        }
+        options[idx]?.focus();
+      });
+    } else {
+      this.detachPresetListeners();
+      if (opts?.focusTrigger) {
+        void this.updateComplete.then(() => {
+          this.shadowRoot?.querySelector<HTMLButtonElement>('[data-preset-trigger]')?.focus();
+        });
+      }
+    }
+  }
 
   private readonly handleDocumentClick = (e: MouseEvent): void => {
     if (!this.presetMenuOpen) return;
     const path = e.composedPath();
     const dropdown = this.shadowRoot?.querySelector('[data-preset-dropdown]');
     if (dropdown && !path.includes(dropdown)) {
-      this.presetMenuOpen = false;
+      this.setPresetMenuOpen(false);
     }
   };
 
   private readonly handleDocumentKeydown = (e: KeyboardEvent): void => {
     if (this.presetMenuOpen && e.key === 'Escape') {
-      this.presetMenuOpen = false;
+      e.preventDefault();
+      this.setPresetMenuOpen(false, { focusTrigger: true });
     }
   };
+
+  private handlePresetTriggerKeydown(e: KeyboardEvent, disabled: boolean): void {
+    if (disabled) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      this.setPresetMenuOpen(true, { focusOption: this.presetMenuOpen ? 'first' : 'selected' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      this.setPresetMenuOpen(true, { focusOption: 'last' });
+    } else if (e.key === 'Escape' && this.presetMenuOpen) {
+      e.preventDefault();
+      this.setPresetMenuOpen(false, { focusTrigger: true });
+    }
+  }
+
+  private handlePresetMenuKeydown(e: KeyboardEvent): void {
+    const options = Array.from(
+      this.shadowRoot?.querySelectorAll<HTMLButtonElement>('[data-preset-option]') ?? []
+    );
+    if (options.length === 0) return;
+
+    const active = this.shadowRoot?.activeElement as HTMLButtonElement | null;
+    const currentIdx = active ? options.indexOf(active) : -1;
+
+    switch (e.key) {
+      case 'ArrowDown': {
+        e.preventDefault();
+        const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % options.length;
+        options[nextIdx]?.focus();
+        break;
+      }
+      case 'ArrowUp': {
+        e.preventDefault();
+        const prevIdx =
+          currentIdx < 0 ? options.length - 1 : (currentIdx - 1 + options.length) % options.length;
+        options[prevIdx]?.focus();
+        break;
+      }
+      case 'Home': {
+        e.preventDefault();
+        options[0]?.focus();
+        break;
+      }
+      case 'End': {
+        e.preventDefault();
+        options[options.length - 1]?.focus();
+        break;
+      }
+      case 'Escape': {
+        e.preventDefault();
+        e.stopPropagation();
+        this.setPresetMenuOpen(false, { focusTrigger: true });
+        break;
+      }
+      case 'Tab': {
+        this.setPresetMenuOpen(false);
+        break;
+      }
+    }
+  }
 
   static override styles = css`
     ${keyboardSafeDialogStyles}
@@ -1180,15 +1296,12 @@ export class ScionPageAdminBranding extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    document.addEventListener('click', this.handleDocumentClick);
-    document.addEventListener('keydown', this.handleDocumentKeydown);
     void this.initialize();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
-    document.removeEventListener('click', this.handleDocumentClick);
-    document.removeEventListener('keydown', this.handleDocumentKeydown);
+    this.detachPresetListeners();
     if (this.successMessageTimer !== null) {
       clearTimeout(this.successMessageTimer);
       this.successMessageTimer = null;
@@ -1252,8 +1365,9 @@ export class ScionPageAdminBranding extends LitElement {
       this.baseline = cloneBrandingFormState(loaded);
       this.draft = cloneBrandingFormState(loaded);
       this.autoOpenErrorScales = new Set();
-      this.presetMenuOpen = false;
+      this.setPresetMenuOpen(false);
       this.presetUndoBackup = null;
+      this.preAdoptAccent = null;
       this.customFontMode = !isCuratedOrBuiltinFont(loaded.font_sans);
 
       this.settingsTier = data.settings_tier;
@@ -1361,8 +1475,9 @@ export class ScionPageAdminBranding extends LitElement {
     this.error = null;
     this.slotUploadErrors = {};
     this.autoOpenErrorScales = new Set();
-    this.presetMenuOpen = false;
+    this.setPresetMenuOpen(false);
     this.presetUndoBackup = null;
+    this.preAdoptAccent = null;
   }
 
   private async handleSave(): Promise<void> {
@@ -1584,6 +1699,7 @@ export class ScionPageAdminBranding extends LitElement {
         },
       },
     };
+    this.presetUndoBackup = null;
   }
 
   private updatePaletteScaleStep(scale: ScaleName, step: ScaleStep, value: string): void {
@@ -1597,6 +1713,7 @@ export class ScionPageAdminBranding extends LitElement {
         },
       },
     };
+    this.presetUndoBackup = null;
   }
 
   private clearPaletteScale(scale: ScaleName): void {
@@ -1607,6 +1724,7 @@ export class ScionPageAdminBranding extends LitElement {
         [scale]: defaultScaleStepFormMap(),
       },
     };
+    this.presetUndoBackup = null;
   }
 
   private clearAllPaletteOverrides(): void {
@@ -1614,6 +1732,7 @@ export class ScionPageAdminBranding extends LitElement {
       ...this.draft,
       palette: defaultPaletteFormState(),
     };
+    this.presetUndoBackup = null;
   }
 
   private handleAccentChange(value: string): void {
@@ -1630,6 +1749,7 @@ export class ScionPageAdminBranding extends LitElement {
       palette_mode: nextMode,
     };
     this.presetUndoBackup = null;
+    this.preAdoptAccent = null;
   }
 
   private handleResetAccent(): void {
@@ -1640,31 +1760,41 @@ export class ScionPageAdminBranding extends LitElement {
       palette_mode: clearMode ? '' : this.draft.palette_mode,
     };
     this.presetUndoBackup = null;
+    this.preAdoptAccent = null;
   }
 
   private handleSelectPreset(preset: BrandingPresetDef): void {
     const prevOvCount = countPaletteOverrides(this.draft.palette);
     if (prevOvCount > 0) {
       this.presetUndoBackup = {
-        prevDraft: cloneBrandingFormState(this.draft),
+        prevAccent: this.draft.accent_color,
+        prevPaletteMode: this.draft.palette_mode,
+        prevPalette: clonePaletteFormState(this.draft.palette),
         clearedCount: prevOvCount,
         presetName: preset.name,
       };
     } else {
       this.presetUndoBackup = null;
     }
+    this.preAdoptAccent = null;
     this.draft = {
       ...this.draft,
       accent_color: preset.accent,
       palette_mode: preset.mode,
       palette: defaultPaletteFormState(),
     };
-    this.presetMenuOpen = false;
+    this.setPresetMenuOpen(false, { focusTrigger: true });
   }
 
   private handleUndoPresetOverrides(): void {
     if (!this.presetUndoBackup) return;
-    this.draft = cloneBrandingFormState(this.presetUndoBackup.prevDraft);
+    const { prevAccent, prevPaletteMode, prevPalette } = this.presetUndoBackup;
+    this.draft = {
+      ...this.draft,
+      accent_color: prevAccent,
+      palette_mode: prevPaletteMode,
+      palette: clonePaletteFormState(prevPalette),
+    };
     this.presetUndoBackup = null;
   }
 
@@ -1673,6 +1803,11 @@ export class ScionPageAdminBranding extends LitElement {
       HEX_COLOR_RE.test(this.draft.accent_color.trim()) ||
       HEX_COLOR_RE.test(this.draft.palette.light.primary.trim()) ||
       HEX_COLOR_RE.test(this.draft.palette.dark.primary.trim());
+    if (!hasSeed) {
+      this.preAdoptAccent = this.draft.accent_color;
+    } else {
+      this.preAdoptAccent = null;
+    }
     this.draft = {
       ...this.draft,
       palette_mode: 'derived',
@@ -1681,9 +1816,13 @@ export class ScionPageAdminBranding extends LitElement {
   }
 
   private handleRevertLegacyMode(): void {
+    const restoredAccent =
+      this.preAdoptAccent !== null ? this.preAdoptAccent : this.draft.accent_color;
+    this.preAdoptAccent = null;
     this.draft = {
       ...this.draft,
       palette_mode: this.baseline.palette_mode === 'accent_only' ? 'accent_only' : '',
+      accent_color: restoredAccent,
     };
   }
 
@@ -2036,12 +2175,14 @@ export class ScionPageAdminBranding extends LitElement {
             class="preset-trigger"
             data-preset-trigger
             aria-haspopup="listbox"
+            aria-controls="branding-preset-menu"
             aria-expanded=${this.presetMenuOpen ? 'true' : 'false'}
             ?disabled=${disabled}
             @click=${(e: Event) => {
               e.stopPropagation();
-              if (!disabled) this.presetMenuOpen = !this.presetMenuOpen;
+              if (!disabled) this.setPresetMenuOpen(!this.presetMenuOpen);
             }}
+            @keydown=${(e: KeyboardEvent) => this.handlePresetTriggerKeydown(e, disabled)}
           >
             <span class="preset-trigger-left">
               <span class="preset-name" data-preset-trigger-name>${triggerName}</span>
@@ -2055,10 +2196,12 @@ export class ScionPageAdminBranding extends LitElement {
           ${this.presetMenuOpen
             ? html`
                 <div
+                  id="branding-preset-menu"
                   class="preset-menu"
                   role="listbox"
                   aria-label="Palette presets"
                   data-preset-menu
+                  @keydown=${(e: KeyboardEvent) => this.handlePresetMenuKeydown(e)}
                 >
                   ${BRANDING_PRESETS.map((pr) => {
                     const prResolved = PRESET_RESOLVED_MAP.get(pr.id) ?? resolved;
