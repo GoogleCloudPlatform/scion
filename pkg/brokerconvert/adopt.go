@@ -245,6 +245,7 @@ func (r *run) recordAdoptedAgents(st *applyState, adoptable []AgentEntry) *Refus
 		r.j.AdoptedAgents = append(r.j.AdoptedAgents, AdoptedAgentItem{
 			AgentID:           a.ID,
 			ProjectID:         a.ProjectID,
+			Project:           a.Project,
 			Slug:              slug,
 			Name:              a.Name,
 			TargetInstanceKey: key,
@@ -252,6 +253,46 @@ func (r *run) recordAdoptedAgents(st *applyState, adoptable []AgentEntry) *Refus
 			OwnershipSeeded:   ItemStatus{State: StepPending},
 			ContainerCleaned:  ItemStatus{State: StepPending},
 			HubRepinned:       ItemStatus{State: StepPending},
+		})
+		existing[a.ID] = true
+		changed = true
+	}
+	if changed {
+		return r.save()
+	}
+	return nil
+}
+
+// recordSkippedAgents records non-adopted (terminal-phase) agents found on the
+// legacy Runtime Broker in the journal while preserving idempotency on resume.
+func (r *run) recordSkippedAgents(skipped []AgentEntry) *Refusal {
+	if len(skipped) == 0 {
+		return nil
+	}
+	existing := make(map[string]bool, len(r.j.SkippedAgents)+len(r.j.AdoptedAgents))
+	for _, it := range r.j.AdoptedAgents {
+		existing[it.AgentID] = true
+	}
+	for _, it := range r.j.SkippedAgents {
+		existing[it.AgentID] = true
+	}
+	changed := false
+	for _, a := range skipped {
+		if existing[a.ID] {
+			continue
+		}
+		slug := a.Slug
+		if slug == "" {
+			slug = a.Name
+		}
+		r.j.SkippedAgents = append(r.j.SkippedAgents, SkippedAgentItem{
+			AgentID:   a.ID,
+			ProjectID: a.ProjectID,
+			Project:   a.Project,
+			Slug:      slug,
+			Name:      a.Name,
+			Phase:     a.Phase,
+			Reason:    SkippedReasonTerminal,
 		})
 		existing[a.ID] = true
 		changed = true

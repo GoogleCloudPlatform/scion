@@ -401,20 +401,20 @@ func TestLegacyStoreSQLite(t *testing.T) {
 	assert.Empty(t, facts.Agents)
 }
 
-func TestLegacyStoreSQLite_ToleratesSuspendedAndRejectsWokenAdopted(t *testing.T) {
+func TestLegacyStoreSQLite_RejectsUnadoptedSuspendedOnLegacyAndWokenAdopted(t *testing.T) {
 	h := newPreflightHub(t)
 	pid := h.project(t, &store.Project{Slug: "p-sus"})
+	globalPID := h.project(t, &store.Project{Slug: "global"})
 	flatID := uuid.NewString()
 	require.NoError(t, h.store.CreateRuntimeBroker(context.Background(), &store.RuntimeBroker{
 		ID: flatID, Name: "flat-1", Slug: "flat-1", Status: store.BrokerStatusOffline,
 	}))
 
-	h.agent(t, &store.Agent{Slug: "sus-legacy", ProjectID: pid, RuntimeBrokerID: h.brokerID, Phase: "suspended"}, "")
 	h.agent(t, &store.Agent{Slug: "stopped-legacy", ProjectID: pid, RuntimeBrokerID: h.brokerID, Phase: "stopped"}, "")
 	adoptedStillSuspended := h.agent(t, &store.Agent{Slug: "sus-flat", ProjectID: pid, RuntimeBrokerID: flatID, Phase: "suspended"}, "")
 	adoptedWokeUp := h.agent(t, &store.Agent{Slug: "woke-flat", ProjectID: pid, RuntimeBrokerID: flatID, Phase: "running"}, "")
 
-	// Suspended on legacy + adopted still suspended => clean (0 blocking).
+	// Only terminal agents on legacy + adopted still suspended on flat => clean (0 blocking).
 	facts, err := legacyStoreSQLite(context.Background(), h.dbPath, h.brokerID, adoptedStillSuspended)
 	require.NoError(t, err)
 	assert.True(t, facts.RowPresent)
@@ -427,6 +427,24 @@ func TestLegacyStoreSQLite_ToleratesSuspendedAndRejectsWokenAdopted(t *testing.T
 	assert.True(t, facts.RowPresent)
 	require.Len(t, facts.Agents, 1)
 	assert.Equal(t, adoptedWokeUp, facts.Agents[0].ID)
+
+	// An unadopted suspended agent still bound to legacyID (for example in a
+	// project hidden from Pass 1's agent listing) must fail closed in Pass 2.
+	unadoptedSuspended := h.agent(t, &store.Agent{
+		Slug:            "explorer",
+		Name:            "explorer",
+		ProjectID:       globalPID,
+		RuntimeBrokerID: h.brokerID,
+		Phase:           "suspended",
+	}, "")
+	facts, err = legacyStoreSQLite(context.Background(), h.dbPath, h.brokerID, adoptedStillSuspended)
+	require.NoError(t, err)
+	assert.True(t, facts.RowPresent)
+	require.Len(t, facts.Agents, 1)
+	assert.Equal(t, unadoptedSuspended, facts.Agents[0].ID)
+	assert.Equal(t, "explorer", facts.Agents[0].Name)
+	assert.Equal(t, globalPID, facts.Agents[0].ProjectID)
+	assert.Equal(t, "suspended", facts.Agents[0].Phase)
 }
 
 func writeInstanceCreds(t *testing.T, globalDir, key string, names ...string) string {

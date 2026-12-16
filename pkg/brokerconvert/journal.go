@@ -162,6 +162,7 @@ type MovedItem struct {
 type AdoptedAgentItem struct {
 	AgentID               string     `json:"agentId"`
 	ProjectID             string     `json:"projectId"`
+	Project               string     `json:"project,omitempty"`
 	Slug                  string     `json:"slug"`
 	Name                  string     `json:"name,omitempty"`
 	TargetInstanceKey     string     `json:"targetInstanceKey"`
@@ -172,6 +173,24 @@ type AdoptedAgentItem struct {
 	OwnershipSeeded       ItemStatus `json:"ownershipSeeded"`
 	ContainerCleaned      ItemStatus `json:"containerCleaned"`
 	HubRepinned           ItemStatus `json:"hubRepinned"`
+}
+
+// SkippedReasonTerminal is the fixed reason for an agent on the legacy
+// Runtime Broker skipped during conversion because it is in a terminal phase
+// (stopped, error, or halted).
+const SkippedReasonTerminal = "terminal_phase"
+
+// SkippedAgentItem records one agent on the legacy Runtime Broker that was
+// not adopted during conversion (for example, terminal-phase agents). It holds
+// only IDs, names, project metadata, phase, and a fixed reason.
+type SkippedAgentItem struct {
+	AgentID   string `json:"agentId"`
+	ProjectID string `json:"projectId,omitempty"`
+	Project   string `json:"project,omitempty"`
+	Slug      string `json:"slug,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Phase     string `json:"phase,omitempty"`
+	Reason    string `json:"reason"`
 }
 
 // RollbackAdoptedItem is the rollback of one adopted suspended agent.
@@ -215,6 +234,7 @@ type Journal struct {
 
 	Register      []RegisterItem     `json:"register"`
 	AdoptedAgents []AdoptedAgentItem `json:"adoptedAgents,omitempty"`
+	SkippedAgents []SkippedAgentItem `json:"skippedAgents,omitempty"`
 	Settings      ItemStatus         `json:"settings"`
 	Projects      []ProjectItem      `json:"projects"`
 	Switch        ItemStatus         `json:"switch"`
