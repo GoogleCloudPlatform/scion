@@ -639,6 +639,210 @@ func TestProjectClone_AllowedCloneHosts(t *testing.T) {
 	})
 }
 
+func TestProjectRemoteAndCloneURLSources_AllowedCloneHosts(t *testing.T) {
+	assertProjectNotStored := func(t *testing.T, s store.Store, name string) {
+		t.Helper()
+		list, err := s.ListProjects(context.Background(), store.ProjectFilter{}, store.ListOptions{Limit: 1000})
+		require.NoError(t, err)
+		for _, p := range list.Items {
+			assert.NotEqual(t, name, p.Name, "refused request must not persist project")
+		}
+	}
+
+	const (
+		allowedRemote     = "https://github.com/acme/repo.git"
+		allowedLabel      = "https://github.com/acme/repo.git"
+		disallowedRemote  = "https://evil.example/org/repo.git"
+		disallowedLabel   = "https://evil.example/org/repo.git"
+		disallowedHostStr = "evil.example"
+	)
+
+	t.Run("create", func(t *testing.T) {
+		t.Run("allowed label + disallowed gitRemote refused with 422", func(t *testing.T) {
+			srv, s := testServer(t)
+			srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects", CreateProjectRequest{
+				Name:          "Create Mismatch Remote",
+				GitRemote:     disallowedRemote,
+				WorkspaceMode: "per-agent",
+				Labels:        map[string]string{store.LabelCloneURL: allowedLabel},
+			})
+			require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), disallowedHostStr)
+			assert.Contains(t, rec.Body.String(), config.AllowedCloneHostsKey)
+			assertProjectNotStored(t, s, "Create Mismatch Remote")
+		})
+
+		t.Run("disallowed label + allowed gitRemote refused with 422", func(t *testing.T) {
+			srv, s := testServer(t)
+			srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects", CreateProjectRequest{
+				Name:          "Create Mismatch Label",
+				GitRemote:     allowedRemote,
+				WorkspaceMode: "per-agent",
+				Labels:        map[string]string{store.LabelCloneURL: disallowedLabel},
+			})
+			require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), disallowedHostStr)
+			assert.Contains(t, rec.Body.String(), config.AllowedCloneHostsKey)
+			assertProjectNotStored(t, s, "Create Mismatch Label")
+		})
+
+		t.Run("both allowed accepted", func(t *testing.T) {
+			srv, _ := testServer(t)
+			srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects", CreateProjectRequest{
+				Name:          "Create Both Allowed",
+				GitRemote:     allowedRemote,
+				WorkspaceMode: "per-agent",
+				Labels:        map[string]string{store.LabelCloneURL: allowedLabel},
+			})
+			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		})
+
+		t.Run("unset allow-list unchanged", func(t *testing.T) {
+			srv, _ := testServer(t)
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects", CreateProjectRequest{
+				Name:          "Create Unset Mismatch",
+				GitRemote:     disallowedRemote,
+				WorkspaceMode: "per-agent",
+				Labels:        map[string]string{store.LabelCloneURL: allowedLabel},
+			})
+			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		})
+	})
+
+	t.Run("register", func(t *testing.T) {
+		t.Run("allowed label + disallowed gitRemote refused with 422", func(t *testing.T) {
+			srv, s := testServer(t)
+			srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/register", RegisterProjectRequest{
+				Name:      "Register Mismatch Remote",
+				GitRemote: disallowedRemote,
+				Labels:    map[string]string{store.LabelCloneURL: allowedLabel},
+			})
+			require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), disallowedHostStr)
+			assert.Contains(t, rec.Body.String(), config.AllowedCloneHostsKey)
+			assertProjectNotStored(t, s, "Register Mismatch Remote")
+		})
+
+		t.Run("disallowed label + allowed gitRemote refused with 422", func(t *testing.T) {
+			srv, s := testServer(t)
+			srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/register", RegisterProjectRequest{
+				Name:      "Register Mismatch Label",
+				GitRemote: allowedRemote,
+				Labels:    map[string]string{store.LabelCloneURL: disallowedLabel},
+			})
+			require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), disallowedHostStr)
+			assert.Contains(t, rec.Body.String(), config.AllowedCloneHostsKey)
+			assertProjectNotStored(t, s, "Register Mismatch Label")
+		})
+
+		t.Run("both allowed accepted", func(t *testing.T) {
+			srv, _ := testServer(t)
+			srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/register", RegisterProjectRequest{
+				Name:      "Register Both Allowed",
+				GitRemote: allowedRemote,
+				Labels:    map[string]string{store.LabelCloneURL: allowedLabel},
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), `"created":true`)
+		})
+
+		t.Run("unset allow-list unchanged", func(t *testing.T) {
+			srv, _ := testServer(t)
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/register", RegisterProjectRequest{
+				Name:      "Register Unset Mismatch",
+				GitRemote: disallowedRemote,
+				Labels:    map[string]string{store.LabelCloneURL: allowedLabel},
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), `"created":true`)
+		})
+	})
+
+	t.Run("clone", func(t *testing.T) {
+		seedSource := func(t *testing.T, s store.Store, slug, remote, cloneLabel string) *store.Project {
+			t.Helper()
+			p := &store.Project{
+				ID:        api.NewUUID(),
+				Name:      slug,
+				Slug:      slug,
+				GitRemote: remote,
+				OwnerID:   DevUserID,
+				CreatedBy: DevUserID,
+				Labels: map[string]string{
+					store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+					store.LabelCloneURL:      cloneLabel,
+				},
+			}
+			require.NoError(t, s.CreateProject(context.Background(), p))
+			return p
+		}
+
+		t.Run("allowed label + disallowed gitRemote refused with 422", func(t *testing.T) {
+			srv, s := testServer(t)
+			srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+			src := seedSource(t, s, "clone-mismatch-remote-src", "evil.example/org/repo", allowedLabel)
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", CloneProjectRequest{
+				Name: "Clone Mismatch Remote",
+			})
+			require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), disallowedHostStr)
+			assert.Contains(t, rec.Body.String(), config.AllowedCloneHostsKey)
+			assertProjectNotStored(t, s, "Clone Mismatch Remote")
+		})
+
+		t.Run("disallowed label + allowed gitRemote refused with 422", func(t *testing.T) {
+			srv, s := testServer(t)
+			srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+			src := seedSource(t, s, "clone-mismatch-label-src", "github.com/acme/repo", disallowedLabel)
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", CloneProjectRequest{
+				Name: "Clone Mismatch Label",
+			})
+			require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), disallowedHostStr)
+			assert.Contains(t, rec.Body.String(), config.AllowedCloneHostsKey)
+			assertProjectNotStored(t, s, "Clone Mismatch Label")
+		})
+
+		t.Run("both allowed accepted", func(t *testing.T) {
+			srv, s := testServer(t)
+			srv.config.AllowedCloneHosts = []string{"github.com/acme"}
+			src := seedSource(t, s, "clone-both-allowed-src", "github.com/acme/repo", allowedLabel)
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", CloneProjectRequest{
+				Name: "Clone Both Allowed",
+			})
+			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		})
+
+		t.Run("unset allow-list unchanged", func(t *testing.T) {
+			srv, s := testServer(t)
+			src := seedSource(t, s, "clone-unset-mismatch-src", "evil.example/org/repo", allowedLabel)
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", CloneProjectRequest{
+				Name: "Clone Unset Mismatch",
+			})
+			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		})
+	})
+}
+
 func TestProjectImport_AllowedCloneHosts(t *testing.T) {
 	runImport := func(srv *Server, name, remote string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()

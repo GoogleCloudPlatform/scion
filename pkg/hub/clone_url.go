@@ -41,3 +41,22 @@ func checkHubProjectCloneURL(cloneURL string, allowedCloneHosts []string) error 
 	}
 	return config.CheckCloneHostAllowed(cloneURL, allowedCloneHosts)
 }
+
+// checkHubProjectRemoteAndCloneURL validates every non-empty URL source stored
+// on a project (both the explicit scion.dev/clone-url label and gitRemote)
+// against checkHubProjectCloneURL so neither source can carry a disallowed host.
+func checkHubProjectRemoteAndCloneURL(cloneURLLabel, gitRemote string, allowedCloneHosts []string) error {
+	if cloneURL := resolveCloneURL(cloneURLLabel, gitRemote); cloneURL != "" {
+		if err := checkHubProjectCloneURL(cloneURL, allowedCloneHosts); err != nil {
+			return err
+		}
+	}
+	if cloneURLLabel != "" && gitRemote != "" {
+		if remoteURL := resolveCloneURL("", gitRemote); remoteURL != "" {
+			if err := checkHubProjectCloneURL(remoteURL, allowedCloneHosts); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

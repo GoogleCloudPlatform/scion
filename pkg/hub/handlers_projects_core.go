@@ -510,8 +510,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	// project remotes before any database or filesystem work (covers both
 	// shared-workspace and per-agent git projects).
 	if len(s.config.AllowedCloneHosts) > 0 && (project.GitRemote != "" || project.Labels[store.LabelCloneURL] != "") {
-		cloneURL := resolveCloneURL(project.Labels[store.LabelCloneURL], project.GitRemote)
-		if err := checkHubProjectCloneURL(cloneURL, s.config.AllowedCloneHosts); err != nil {
+		if err := checkHubProjectRemoteAndCloneURL(project.Labels[store.LabelCloneURL], project.GitRemote, s.config.AllowedCloneHosts); err != nil {
 			if !writeSharedCloneSourceRefused(w, err) {
 				InternalError(w)
 			}
@@ -2528,8 +2527,7 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		registerLabels[store.LabelProjectOrigin] = store.ProjectOriginLinked
 		if len(s.config.AllowedCloneHosts) > 0 && (normalizedRemote != "" || registerLabels[store.LabelCloneURL] != "") {
-			cloneURL := resolveCloneURL(registerLabels[store.LabelCloneURL], normalizedRemote)
-			if err := checkHubProjectCloneURL(cloneURL, s.config.AllowedCloneHosts); err != nil {
+			if err := checkHubProjectRemoteAndCloneURL(registerLabels[store.LabelCloneURL], normalizedRemote, s.config.AllowedCloneHosts); err != nil {
 				if !writeSharedCloneSourceRefused(w, err) {
 					InternalError(w)
 				}
@@ -4285,12 +4283,9 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 			}
 			if len(s.config.AllowedCloneHosts) > 0 {
 				if _, present := updates.Labels[store.LabelCloneURL]; present {
-					effectiveCloneURL := resolveCloneURL(merged[store.LabelCloneURL], latest.GitRemote)
-					if effectiveCloneURL != "" {
-						if err := checkHubProjectCloneURL(effectiveCloneURL, s.config.AllowedCloneHosts); err != nil {
-							cloneHostRefErr = err
-							return errProjectPatchAborted
-						}
+					if err := checkHubProjectRemoteAndCloneURL(merged[store.LabelCloneURL], latest.GitRemote, s.config.AllowedCloneHosts); err != nil {
+						cloneHostRefErr = err
+						return errProjectPatchAborted
 					}
 				}
 			}
