@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,7 +41,9 @@ import (
 func TestSlowWorkspaceSyncFrom_AfterWriteTimeout_GetsResponse(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, s, project := setupSlowLaunchServer(t)
-	srv.SetStorage(newContentMockStorage("test-bucket"))
+	stor := newContentMockStorage("test-bucket")
+	stor.provider = storage.ProviderGCS
+	srv.SetStorage(stor)
 	agent := createSiteAgent(t, s, project, "slow-sync-from", state.PhaseRunning, store.RunIntentRunning)
 	broker := connectFakeBroker(t, srv, agent.RuntimeBrokerID)
 	uploaded := answerBrokerUploads(t, broker, slowPathDelay, 1)
@@ -88,7 +91,9 @@ func TestWorkspaceSyncFrom_BrokerNeverAnswers_GatewayTimeout(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, s, project := setupCreateAgentServer(t, &slowLaunchDispatcher{})
 	shortenSyncDispatchTimeout(t, syncBound)
-	srv.SetStorage(newContentMockStorage("test-bucket"))
+	stor := newContentMockStorage("test-bucket")
+	stor.provider = storage.ProviderGCS
+	srv.SetStorage(stor)
 	agent := createSiteAgent(t, s, project, "sync-from-silent", state.PhaseRunning, store.RunIntentRunning)
 	connectFakeBroker(t, srv, agent.RuntimeBrokerID) // connected, never answers.
 
