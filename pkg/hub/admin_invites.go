@@ -179,7 +179,7 @@ func (s *Server) handleAdminInvitesCreate(w http.ResponseWriter, r *http.Request
 		"prefix", invite.CodePrefix,
 		"expires_at", invite.ExpiresAt,
 		"max_uses", invite.MaxUses,
-		"created_by", user.Email(),
+		"actor_id", user.ID(),
 	)
 	LogInviteAudit(r.Context(), s.auditLogger, InviteAuditInviteCreated, "", invite.ID, user.ID(), user.Email(), map[string]string{
 		"prefix":     invite.CodePrefix,
@@ -222,7 +222,7 @@ func (s *Server) handleAdminInviteRevoke(w http.ResponseWriter, r *http.Request,
 
 	slog.Info("invite code revoked",
 		"invite_id", id,
-		"revoked_by", user.Email(),
+		"actor_id", user.ID(),
 	)
 	LogInviteAudit(r.Context(), s.auditLogger, InviteAuditInviteRevoked, "", id, user.ID(), user.Email(), nil)
 	s.events.PublishInviteChanged(r.Context(), "revoked", id)
@@ -242,7 +242,7 @@ func (s *Server) handleAdminInviteDelete(w http.ResponseWriter, r *http.Request,
 
 	slog.Info("invite code deleted",
 		"invite_id", id,
-		"deleted_by", user.Email(),
+		"actor_id", user.ID(),
 	)
 	LogInviteAudit(r.Context(), s.auditLogger, InviteAuditInviteDeleted, "", id, user.ID(), user.Email(), nil)
 	s.events.PublishInviteChanged(r.Context(), "deleted", id)

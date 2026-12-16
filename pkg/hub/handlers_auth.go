@@ -568,7 +568,7 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 			storedRole = u.Role
 		case errors.Is(err, store.ErrNotFound):
 			// The user no longer exists — refuse to mint a new token pair.
-			slog.Warn("Refresh rejected: user no longer exists", "email", claims.Email)
+			slog.Warn("Refresh rejected: user no longer exists", "user_id", claims.UserID)
 			writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
 				"invalid refresh token", nil)
 			return
@@ -576,14 +576,14 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 			// Without the row the session generation cannot be compared,
 			// so no pair is minted.
 			slog.Error("Refresh rejected: user lookup failed",
-				"email", claims.Email, "error", err)
+				"user_id", claims.UserID, "error", err)
 			writeError(w, http.StatusServiceUnavailable, "store_error",
 				"unable to verify user status", nil)
 			return
 		}
 	}
 	if user != nil && user.Status == store.UserStatusSuspended {
-		slog.Warn("Refresh rejected: user is suspended", "email", claims.Email, "user_id", user.ID)
+		slog.Warn("Refresh rejected: user is suspended", "user_id", user.ID)
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"user account is suspended", nil)
 		return
@@ -592,7 +592,7 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 	// example the same email re-invited after the token's user was
 	// removed) becomes active at first sign-in, not through refresh.
 	if user != nil && !userAccountActive(user) {
-		slog.Warn("Refresh rejected: user is not active", "email", claims.Email, "user_id", user.ID)
+		slog.Warn("Refresh rejected: user is not active", "user_id", user.ID)
 		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
 			"invalid refresh token", nil)
 		return
@@ -614,7 +614,11 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		refreshUserID = user.ID
 	}
 	if newRole := s.getUserRole(r.Context(), claims.Email, storedRole, refreshUserID); role != newRole {
-		slog.Info("User role changed on token refresh", "email", claims.Email, "old_role", role, "new_role", newRole)
+		logUserID := claims.UserID
+		if user != nil {
+			logUserID = user.ID
+		}
+		slog.Info("User role changed on token refresh", "user_id", logUserID, "old_role", role, "new_role", newRole)
 		role = newRole
 		// Persist the role change, then bring the super-admin binding and
 		// the hub role grants in line with it (mirrors provisionUser). Grant
@@ -626,13 +630,13 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 			user.Role = role
 			if err := s.store.UpdateUser(r.Context(), user); err != nil {
 				slog.Error("Failed to persist role change on token refresh",
-					"email", claims.Email, "error", err)
+					"user_id", user.ID, "error", err)
 			} else {
 				if oldRole == store.UserRoleAdmin {
 					s.deleteSuperAdminBinding(r.Context(), user.ID)
 					if err := applyDefaultUserRoleGrants(r.Context(), s.store, user.ID, role, s.DefaultUserRole(), s.CustomDefaultRoleEnabled()); err != nil {
 						slog.Warn("failed to apply default user role grants on token refresh",
-							"email", claims.Email, "user_id", user.ID, "role", role, "error", err)
+							"user_id", user.ID, "role", role, "error", err)
 					}
 				} else {
 					if role == store.UserRoleAdmin {
@@ -640,7 +644,7 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 					}
 					if err := syncHubRoleGrants(r.Context(), s.store, user.ID, role, store.SystemReconcileCreatedBy); err != nil {
 						slog.Warn("failed to sync hub role grants on token refresh",
-							"email", claims.Email, "user_id", user.ID, "role", role, "error", err)
+							"user_id", user.ID, "role", role, "error", err)
 					}
 				}
 				s.InvalidatePooledGroupCacheForUser(user.ID)
@@ -1901,7 +1905,7 @@ func (s *Server) provisionUser(ctx context.Context, info *ExternalUserInfo) (*st
 		// Best-effort: a grant write failure degrades the session but must not
 		// fail the login; the startup backfill repairs built-in grants.
 		if err := applyDefaultUserRoleGrants(ctx, s.store, user.ID, user.Role, s.DefaultUserRole(), s.CustomDefaultRoleEnabled()); err != nil {
-			slog.Warn("failed to apply default user role grants on login", "email", info.Email, "user_id", user.ID, "role", user.Role, "error", err)
+			slog.Warn("failed to apply default user role grants on login", "user_id", user.ID, "role", user.Role, "error", err)
 		}
 		return user, nil
 	}
@@ -2037,12 +2041,12 @@ func checkSignInDenial(ctx context.Context, email string, authorizedDomains, adm
 	switch accessMode {
 	case "invite_only":
 		if st == nil {
-			slog.Error("user authorization check failed: store is nil", "email", emailLower)
+			slog.Error("user authorization check failed: store is nil")
 			return signInDeniedInviteOnly
 		}
 		found, err := st.IsUserInvitedOrActive(ctx, emailLower)
 		if err != nil {
-			slog.Error("user authorization check failed", "email", emailLower, "error", err)
+			slog.Error("user authorization check failed", "error", err)
 			return signInDeniedInviteOnly
 		}
 		if !found {
@@ -2051,8 +2055,7 @@ func checkSignInDenial(ctx context.Context, email string, authorizedDomains, adm
 		return ""
 	case "domain_restricted":
 		if len(authorizedDomains) == 0 {
-			slog.Warn("user_access_mode is domain_restricted but no authorized_domains configured; all users will be blocked",
-				"email", emailLower)
+			slog.Warn("user_access_mode is domain_restricted but no authorized_domains configured; all users will be blocked")
 			return signInDeniedDomain
 		}
 		return ""
@@ -2270,7 +2273,7 @@ func (s *Server) handleInviteRedeem(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("invite code redeemed",
 		"invite_id", invite.ID,
-		"email", user.Email(),
+		"user_id", user.ID(),
 	)
 	LogInviteAudit(r.Context(), s.auditLogger, InviteAuditInviteRedeemed, user.Email(), invite.ID, user.ID(), user.Email(), nil)
 	s.events.PublishInviteChanged(r.Context(), "redeemed", invite.ID)

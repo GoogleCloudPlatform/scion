@@ -365,7 +365,7 @@ func serveExternalBearer(w http.ResponseWriter, r *http.Request, next http.Handl
 	ctx = contextWithCredentialContext(ctx, credentialContextForIdentity(user))
 	ctx = contextWithAuthType(ctx, AuthTypeExternalBearer)
 	if cfg.Debug {
-		log.Debug("External bearer authenticated", "email", user.Email(), "user_id", user.ID())
+		log.Debug("External bearer authenticated", "user_id", user.ID())
 	}
 	next.ServeHTTP(w, r.WithContext(ctx))
 	return true

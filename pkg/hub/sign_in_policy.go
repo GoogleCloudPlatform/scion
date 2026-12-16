@@ -214,7 +214,7 @@ func applyLiveSignInPolicy(
 		return nil, fmt.Errorf("sign-in policy: user record is nil")
 	}
 	if user.Status == store.UserStatusSuspended {
-		slog.Warn("sign-in rejected: account suspended", "email", user.Email, "user_id", user.ID)
+		slog.Warn("sign-in rejected: account suspended", "user_id", user.ID)
 		return nil, ErrUserSuspended
 	}
 
@@ -252,7 +252,7 @@ func applyLiveSignInPolicy(
 
 	if user.Status == store.UserStatusInvited {
 		activated = true
-		slog.Info("user activated from invited state", "email", user.Email, "user_id", user.ID)
+		slog.Info("user activated from invited state", "user_id", user.ID)
 		user.Status = store.UserStatusActive
 		if displayName != "" {
 			user.DisplayName = displayName
@@ -292,7 +292,7 @@ func applyLiveSignInPolicy(
 		if deps.roleFor != nil {
 			if newRole := deps.roleFor(ctx, user.Email, user.Role, user.ID); newRole != user.Role {
 				oldRole := user.Role
-				slog.Info("user role changed on sign-in", "email", user.Email, "old_role", oldRole, "new_role", newRole)
+				slog.Info("user role changed on sign-in", "user_id", user.ID, "old_role", oldRole, "new_role", newRole)
 				user.Role = newRole
 				roleChanged = true
 				if oldRole == store.UserRoleAdmin {
@@ -354,10 +354,10 @@ func applyLiveSignInPolicy(
 		}
 		if persistErr != nil {
 			if errors.Is(persistErr, ErrUserSuspended) {
-				slog.Warn("sign-in rejected: account suspended concurrently", "email", user.Email, "user_id", user.ID)
+				slog.Warn("sign-in rejected: account suspended concurrently", "user_id", user.ID)
 				return nil, ErrUserSuspended
 			}
-			slog.Error("failed to update user on sign-in", "email", user.Email, "user_id", user.ID, "error", persistErr)
+			slog.Error("failed to update user on sign-in", "user_id", user.ID, "error", persistErr)
 			return nil, fmt.Errorf("update user: %w", persistErr)
 		}
 
@@ -377,12 +377,12 @@ func applyLiveSignInPolicy(
 		if (activated || demotedFromAdmin) && deps.applyDefaultGrants != nil {
 			if err := deps.applyDefaultGrants(ctx, user.ID, user.Role); err != nil {
 				slog.Warn("failed to apply default user role grants on sign-in",
-					"email", user.Email, "user_id", user.ID, "role", user.Role, "error", err)
+					"user_id", user.ID, "role", user.Role, "error", err)
 			}
 		} else if deps.syncGrants != nil {
 			if err := deps.syncGrants(ctx, user.ID, user.Role); err != nil {
 				slog.Warn("failed to sync hub role grants on sign-in",
-					"email", user.Email, "user_id", user.ID, "role", user.Role, "error", err)
+					"user_id", user.ID, "role", user.Role, "error", err)
 			}
 		}
 	}

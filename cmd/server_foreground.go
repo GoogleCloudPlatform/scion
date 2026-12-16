@@ -3265,7 +3265,7 @@ func parseAdminEmails(cfg *config.GlobalConfig) []string {
 	// compare against the same normalization the user store applies.
 	adminEmailList = config.SanitizeEmailList(adminEmailList)
 	if len(adminEmailList) > 0 {
-		log.Printf("Admin emails configured: %v", adminEmailList)
+		log.Printf("Admin emails configured: %d", len(adminEmailList))
 	}
 	return adminEmailList
 }

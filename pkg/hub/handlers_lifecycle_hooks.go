@@ -211,7 +211,7 @@ func (s *Server) createLifecycleHook(w http.ResponseWriter, r *http.Request, use
 
 	slog.Info("lifecycle hook created",
 		"hook_id", hook.ID, "name", hook.Name,
-		"trigger", hook.Trigger, "actor", user.Email())
+		"trigger", hook.Trigger, "actor_id", user.ID())
 
 	writeJSON(w, http.StatusCreated, hook)
 }
@@ -360,7 +360,7 @@ func (s *Server) updateLifecycleHook(w http.ResponseWriter, r *http.Request, id 
 
 	slog.Info("lifecycle hook updated",
 		"hook_id", existing.ID, "name", existing.Name,
-		"trigger", existing.Trigger, "actor", user.Email())
+		"trigger", existing.Trigger, "actor_id", user.ID())
 
 	writeJSON(w, http.StatusOK, existing)
 }
@@ -391,7 +391,7 @@ func (s *Server) deleteLifecycleHook(w http.ResponseWriter, r *http.Request, id 
 		hook.ID, hook.Name, user.Email(), true, "")
 
 	slog.Info("lifecycle hook deleted",
-		"hook_id", hook.ID, "name", hook.Name, "actor", user.Email())
+		"hook_id", hook.ID, "name", hook.Name, "actor_id", user.ID())
 
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -446,7 +446,7 @@ func (s *Server) addProjectMember(w http.ResponseWriter, r *http.Request, projec
 	})
 	if decision != nil && !decision.Allowed {
 		slog.Info("project member add denied",
-			"project_id", projectID, "actor", user.Email(),
+			"project_id", projectID, "actor_id", user.ID(),
 			"denial_code", decision.DenialCode, "reason", decision.Reason)
 		writeError(w, decision.HTTPStatus, decision.DenialCode, decision.Reason, legacyMembershipDenialDetails(decision))
 		return
@@ -527,7 +527,7 @@ func (s *Server) updateProjectMemberRole(w http.ResponseWriter, r *http.Request,
 	})
 	if decision != nil && !decision.Allowed {
 		slog.Info("project member role change denied",
-			"project_id", projectID, "actor", user.Email(),
+			"project_id", projectID, "actor_id", user.ID(),
 			"denial_code", decision.DenialCode, "reason", decision.Reason)
 		writeError(w, decision.HTTPStatus, decision.DenialCode, decision.Reason, legacyMembershipDenialDetails(decision))
 		return
@@ -592,7 +592,7 @@ func (s *Server) removeProjectMember(w http.ResponseWriter, r *http.Request, pro
 	})
 	if decision != nil && !decision.Allowed {
 		slog.Info("project member removal denied",
-			"project_id", projectID, "actor", user.Email(),
+			"project_id", projectID, "actor_id", user.ID(),
 			"denial_code", decision.DenialCode, "reason", decision.Reason)
 		writeError(w, decision.HTTPStatus, decision.DenialCode, decision.Reason, legacyMembershipDenialDetails(decision))
 		return
@@ -670,7 +670,7 @@ func (s *Server) handleTransferOwnership(w http.ResponseWriter, r *http.Request,
 	})
 	if decision != nil && !decision.Allowed {
 		slog.Info("project ownership transfer denied",
-			"project_id", projectID, "actor", user.Email(),
+			"project_id", projectID, "actor_id", user.ID(),
 			"denial_code", decision.DenialCode, "reason", decision.Reason)
 		writeError(w, decision.HTTPStatus, decision.DenialCode, decision.Reason, legacyMembershipDenialDetails(decision))
 		return
@@ -908,7 +908,7 @@ func (s *Server) putProjectMemberPrincipal(w http.ResponseWriter, r *http.Reques
 	})
 	if decision != nil && !decision.Allowed {
 		slog.Info("project member set-roles denied",
-			"project_id", projectID, "actor", user.Email(), "principal", principalType+":"+resolvedPrincipalID,
+			"project_id", projectID, "actor_id", user.ID(), "principal", principalType+":"+resolvedPrincipalID,
 			"denial_code", decision.DenialCode, "reason", decision.Reason)
 		writeError(w, decision.HTTPStatus, decision.DenialCode, decision.Reason, decision.Details)
 		return
@@ -978,7 +978,7 @@ func (s *Server) deleteProjectMemberPrincipal(w http.ResponseWriter, r *http.Req
 	})
 	if decision != nil && !decision.Allowed {
 		slog.Info("project member remove-all denied",
-			"project_id", projectID, "actor", user.Email(), "principal", principalType+":"+resolvedPrincipalID,
+			"project_id", projectID, "actor_id", user.ID(), "principal", principalType+":"+resolvedPrincipalID,
 			"denial_code", decision.DenialCode, "reason", decision.Reason)
 		writeError(w, decision.HTTPStatus, decision.DenialCode, decision.Reason, decision.Details)
 		return

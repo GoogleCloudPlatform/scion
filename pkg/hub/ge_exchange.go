@@ -211,8 +211,7 @@ func (s *GEExchangeService) Exchange(ctx context.Context, req *ExchangeRequest) 
 	if identity.IsServiceAccount {
 		s.logger.Warn("GE exchange: rejecting service account credential",
 			"credential_type", credType,
-			"sub", identity.Subject,
-			"email", identity.Email)
+			"sub", identity.Subject)
 		return nil, http.StatusForbidden, fmt.Errorf("service account credentials not accepted for user exchange")
 	}
 
@@ -221,7 +220,6 @@ func (s *GEExchangeService) Exchange(ctx context.Context, req *ExchangeRequest) 
 	if err != nil {
 		s.logger.Warn("GE exchange: user resolution failed",
 			"sub", identity.Subject,
-			"email", identity.Email,
 			"error", err)
 		switch {
 		case errors.Is(err, ErrAccessDenied):

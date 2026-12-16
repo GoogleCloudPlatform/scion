@@ -214,8 +214,7 @@ func (s *Server) handleAdminAllowListByEmail(w http.ResponseWriter, r *http.Requ
 	s.removeUserScopedData(r.Context(), existingUser.ID)
 
 	slog.Info("allow list entry removed (deprecated: deleted invited user)",
-		"email", email,
-		"removed_by", user.Email(),
+		"actor_id", user.ID(),
 	)
 	LogInviteAudit(r.Context(), s.auditLogger, InviteAuditAllowListRemove, email, "", user.ID(), user.Email(), nil)
 	s.events.PublishAllowListChanged(r.Context(), "removed", email)
@@ -334,8 +333,7 @@ func (s *Server) handleAdminAllowListAdd(w http.ResponseWriter, r *http.Request,
 	}
 
 	slog.Info("allow list entry added (deprecated: created invited user)",
-		"email", email,
-		"added_by", user.Email(),
+		"actor_id", user.ID(),
 	)
 	LogInviteAudit(r.Context(), s.auditLogger, InviteAuditAllowListAdd, email, "", user.ID(), user.Email(), nil)
 	s.events.PublishAllowListChanged(r.Context(), "added", email)
@@ -429,7 +427,7 @@ func (s *Server) handleAdminAllowListImport(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 		if err != store.ErrNotFound {
-			slog.Error("failed to check existing user during import", "email", email, "error", err)
+			slog.Error("failed to check existing user during import", "error", err)
 			continue
 		}
 
@@ -467,7 +465,7 @@ func (s *Server) handleAdminAllowListImport(w http.ResponseWriter, r *http.Reque
 		"added", added,
 		"skipped", skipped,
 		"total", added+skipped,
-		"imported_by", user.Email(),
+		"actor_id", user.ID(),
 	)
 
 	if logger := s.auditLogger; logger != nil {

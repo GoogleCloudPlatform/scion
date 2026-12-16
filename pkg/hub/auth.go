@@ -547,7 +547,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 						identity, err := cfg.ProxyUserProvisioner(ctx, proxyUser)
 						if err != nil {
 							if cfg.Debug {
-								log.Debug("Proxy user provisioning failed", "email", proxyUser.Email, "error", err)
+								log.Debug("Proxy user provisioning failed", "provider", cfg.ProxyAuthenticator.Name(), "error", err)
 							}
 							if errors.Is(err, ErrAccessDenied) {
 								writeError(w, http.StatusForbidden, ErrCodeForbidden,
@@ -566,7 +566,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 						ctx = contextWithCredentialContext(ctx, credentialContextForIdentity(identity))
 						ctx = contextWithAuthType(ctx, AuthTypeProxy)
 						if cfg.Debug {
-							log.Debug("Proxy user authenticated", "provider", cfg.ProxyAuthenticator.Name(), "email", proxyUser.Email)
+							log.Debug("Proxy user authenticated", "provider", cfg.ProxyAuthenticator.Name(), "user_id", identity.ID())
 						}
 						serveAfterAuth(w, next, r.WithContext(ctx))
 						return
@@ -737,7 +737,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 				ctx = contextWithAuthType(ctx, AuthTypeUAT)
 				if cfg.Debug {
 					boundary := scopedUser.Boundary()
-					log.Debug("UAT authenticated", "email", scopedUser.Email(), "boundary_kind", string(boundary.Kind), "project_id", boundary.ProjectID)
+					log.Debug("UAT authenticated", "user_id", scopedUser.ID(), "boundary_kind", string(boundary.Kind), "project_id", boundary.ProjectID)
 				}
 
 			case tokenTypeDelegatedAgent:
@@ -871,7 +871,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 						return
 					case accountSuspended:
 						log.Warn("JWT auth rejected: user is suspended",
-							"user_id", claims.UserID, "email", claims.Email)
+							"user_id", claims.UserID)
 						writeAccountRefusal(w, refusal)
 						return
 					case accountMissing:
@@ -982,7 +982,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 					ctx = authctx.WithSessionGeneration(ctx, rowGen)
 				}
 				if cfg.Debug {
-					log.Debug("User authenticated", "email", user.Email())
+					log.Debug("User authenticated", "user_id", user.ID())
 				}
 
 			default:
