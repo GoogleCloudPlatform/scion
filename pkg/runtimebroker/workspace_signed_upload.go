@@ -372,13 +372,8 @@ func (u *signedUploader) putFile(ctx context.Context, batchNum, index int, f tra
 	}
 	rel := filepath.FromSlash(f.Path)
 	for attempt := 0; ; attempt++ {
-		fh, err := u.root.Open(rel)
+		fh, info, err := transfer.OpenRegularFile(u.root, rel)
 		if err != nil {
-			return fail(0, signedClassWrite)
-		}
-		info, statErr := fh.Stat()
-		if statErr != nil || !info.Mode().IsRegular() {
-			_ = fh.Close()
 			return fail(0, signedClassWrite)
 		}
 		if info.Size() != f.Size {

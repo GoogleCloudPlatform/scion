@@ -16,6 +16,7 @@ package runtimebroker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -400,9 +401,9 @@ func (s *Server) buildWorkspaceManifest(workspacePath string, excludePatterns []
 }
 
 // applyFilePermissions applies file mode permissions from the manifest,
-// confined to workspacePath via os.OpenRoot, ValidateRelPath, and
-// ExcludeWorkspaceObject. Symlinks and non-regular files are skipped and
-// special mode bits (setuid/setgid/sticky) are masked off.
+// confined to workspacePath via os.OpenRoot, ValidateRelPath,
+// ExcludeWorkspaceObject, and transfer.OpenRegularFile. Non-regular entries
+// are skipped and special mode bits (setuid/setgid/sticky) are masked off.
 func (s *Server) applyFilePermissions(workspacePath string, files []transfer.FileInfo) error {
 	root, err := os.OpenRoot(workspacePath)
 	if err != nil {
@@ -439,18 +440,10 @@ func (s *Server) applyFilePermissions(workspacePath string, files []transfer.Fil
 		mode &= fs.ModePerm
 
 		rel := filepath.FromSlash(file.Path)
-		info, err := root.Lstat(rel)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("failed to stat %s: %w", file.Path, err)
-			}
+		f, _, err := transfer.OpenRegularFile(root, rel)
+		if errors.Is(err, transfer.ErrNotRegularFile) {
 			continue
 		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-
-		f, err := root.Open(rel)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("failed to open %s: %w", file.Path, err)
