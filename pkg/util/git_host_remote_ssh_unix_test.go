@@ -19,11 +19,14 @@ package util
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -423,6 +426,90 @@ func TestHostGitRemoteEnvSSH_PinnedHostIPEffectiveConfigViaSSHG(t *testing.T) {
 	}
 	if got := effective["proxycommand"]; len(got) > 0 && !slices.Equal(got, []string{"none"}) {
 		t.Errorf("effective proxycommand = %v, want empty or [none]", got)
+	}
+}
+
+// TestHostGitRemoteEnvSSH_PinnedNonDefaultPortE2E verifies end-to-end against
+// real OpenSSH and fakesshd on a non-22 port that PinnedHost/PinnedPort/PinnedIP
+// dials the pinned IP without DNS lookup while matching OpenSSH's bracketed
+// [host]:port known_hosts entry under StrictHostKeyChecking=yes.
+func TestHostGitRemoteEnvSSH_PinnedNonDefaultPortE2E(t *testing.T) {
+	requireSSHAndGit(t)
+
+	bare := fakesshd.InitBareRepoWithCommit(t, map[string]string{"README.md": "pinned-port-ok\n"})
+	projectKey := fakesshd.GenerateEd25519Key(t)
+	srv := fakesshd.New(t, fakesshd.Config{
+		AuthorizedKeys: []ssh.PublicKey{projectKey.PublicKey},
+		Repos:          map[string]string{"org/repo.git": bare},
+	})
+	hostStr, portStr, err := net.SplitHostPort(srv.Addr())
+	if err != nil {
+		t.Fatalf("SplitHostPort(%q): %v", srv.Addr(), err)
+	}
+	portNum, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("Atoi(%q): %v", portStr, err)
+	}
+	pinnedIP := netip.MustParseAddr(hostStr)
+
+	const unresolvableHost = "git.pinned-port.invalid"
+	// Re-key fakesshd's known_hosts line from [127.0.0.1]:<port> to [git.pinned-port.invalid]:<port>.
+	khFields := strings.Fields(srv.KnownHostsLine())
+	if len(khFields) < 3 {
+		t.Fatalf("unexpected KnownHostsLine: %q", srv.KnownHostsLine())
+	}
+	aliasKnownHosts := fmt.Sprintf("[%s]:%d %s\n", unresolvableHost, portNum, strings.Join(khFields[1:], " "))
+	remoteURL := fmt.Sprintf("ssh://git@%s:%d/org/repo.git", unresolvableHost, portNum)
+
+	// 1. Valid pinned non-22 port succeeds with real git ls-remote.
+	env, cleanup, err := HostGitRemoteEnvSSH(os.Environ(), remoteURL, &SSHIdentity{
+		PrivateKey: projectKey.PrivateKeyPEM,
+		KnownHosts: []byte(aliasKnownHosts),
+		PinnedHost: unresolvableHost,
+		PinnedPort: portNum,
+		PinnedIP:   pinnedIP,
+	})
+	if err != nil {
+		t.Fatalf("HostGitRemoteEnvSSH: %v", err)
+	}
+	defer cleanup()
+
+	cmd := exec.Command("git", "ls-remote", "--", remoteURL, "HEAD")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git ls-remote on pinned non-22 port failed: %v\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "HEAD") {
+		t.Fatalf("git ls-remote output missing HEAD: %q", string(out))
+	}
+	if fps := srv.OfferedFingerprints(); !slices.Equal(fps, []string{projectKey.Fingerprint}) {
+		t.Errorf("offered fingerprints = %v, want [%s]", fps, projectKey.Fingerprint)
+	}
+
+	// 2. Wrong host key for [git.pinned-port.invalid]:<port> fails before offering client key.
+	srv.ResetOfferedKeys()
+	wrongHostKey := fakesshd.GenerateEd25519Key(t)
+	wrongKH := fmt.Sprintf("[%s]:%d %s", unresolvableHost, portNum, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(wrongHostKey.PublicKey)))) + "\n"
+	badEnv, badCleanup, err := HostGitRemoteEnvSSH(os.Environ(), remoteURL, &SSHIdentity{
+		PrivateKey: projectKey.PrivateKeyPEM,
+		KnownHosts: []byte(wrongKH),
+		PinnedHost: unresolvableHost,
+		PinnedPort: portNum,
+		PinnedIP:   pinnedIP,
+	})
+	if err != nil {
+		t.Fatalf("HostGitRemoteEnvSSH (wrong key): %v", err)
+	}
+	defer badCleanup()
+
+	badCmd := exec.Command("git", "ls-remote", "--", remoteURL, "HEAD")
+	badCmd.Env = badEnv
+	if badOut, badErr := badCmd.CombinedOutput(); badErr == nil {
+		t.Fatalf("expected git ls-remote with wrong host key to fail, got:\n%s", string(badOut))
+	}
+	if fps := srv.OfferedFingerprints(); len(fps) != 0 {
+		t.Fatalf("client key offered despite mismatched host key: %v", fps)
 	}
 }
 

@@ -191,6 +191,33 @@ func TestPinnedConnectProxy_TargetLockPinnedDialAndCleanup(t *testing.T) {
 		})
 	}
 
+	// 2b. CONNECT where request-target authority and Host header disagree -> 400 Bad Request, zero dials.
+	for _, tc := range []struct {
+		name   string
+		target string
+		host   string
+	}{
+		{name: "expected-target-evil-host", target: "repo.example.com:443", host: "evil.example.com:443"},
+		{name: "evil-target-expected-host", target: "evil.example.com:443", host: "repo.example.com:443"},
+		{name: "port-mismatch", target: "repo.example.com:443", host: "repo.example.com:8443"},
+	} {
+		t.Run("CONNECT authority mismatch "+tc.name, func(t *testing.T) {
+			c, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
+			if err != nil {
+				t.Fatalf("dial proxy: %v", err)
+			}
+			defer func() { _ = c.Close() }()
+			_, _ = io.WriteString(c, "CONNECT "+tc.target+" HTTP/1.1\r\nHost: "+tc.host+"\r\n\r\n")
+			resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+			if err != nil {
+				t.Fatalf("read response: %v", err)
+			}
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("CONNECT %s (Host: %s) status = %d, want 400", tc.target, tc.host, resp.StatusCode)
+			}
+		})
+	}
+
 	mu.Lock()
 	if len(dialed) != 0 {
 		t.Fatalf("rejected requests triggered dials: %v", dialed)

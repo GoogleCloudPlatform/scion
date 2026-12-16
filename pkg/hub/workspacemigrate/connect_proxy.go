@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/textproto"
 	"strings"
 	"sync"
 	"time"
@@ -200,18 +201,47 @@ func (p *PinnedConnectProxy) handleConn(clientConn net.Conn) {
 	_ = clientConn.SetDeadline(time.Now().Add(connectProxyHeaderTimeout))
 
 	br := bufio.NewReaderSize(io.LimitReader(clientConn, connectProxyMaxHeaderRead), 4096)
-	req, err := http.ReadRequest(br)
+	tp := textproto.NewReader(br)
+	reqLine, err := tp.ReadLine()
 	if err != nil {
 		writeProxyStatus(clientConn, http.StatusBadRequest, "Bad Request")
 		return
 	}
-	if req.Method != http.MethodConnect {
+	parts := strings.Split(reqLine, " ")
+	if len(parts) != 3 || !strings.HasPrefix(parts[2], "HTTP/1.") {
+		writeProxyStatus(clientConn, http.StatusBadRequest, "Bad Request")
+		return
+	}
+	method, reqTarget := parts[0], parts[1]
+	hdr, err := tp.ReadMIMEHeader()
+	if err != nil {
+		writeProxyStatus(clientConn, http.StatusBadRequest, "Bad Request")
+		return
+	}
+	if method != http.MethodConnect {
 		_, _ = io.WriteString(clientConn, "HTTP/1.1 405 Method Not Allowed\r\nAllow: CONNECT\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
 
-	reqHost, reqPort, err := net.SplitHostPort(req.Host)
-	if err != nil || !strings.EqualFold(reqHost, p.expectedHost) || reqPort != p.expectedPort {
+	targetHost, targetPort, err := net.SplitHostPort(reqTarget)
+	if err != nil || targetHost == "" || targetPort == "" {
+		writeProxyStatus(clientConn, http.StatusBadRequest, "Bad Request")
+		return
+	}
+	// RFC 9110 §9.3.6: when present, Host must match the CONNECT request-target authority.
+	hostVals := hdr.Values("Host")
+	if len(hostVals) > 1 {
+		writeProxyStatus(clientConn, http.StatusBadRequest, "Bad Request")
+		return
+	}
+	if len(hostVals) == 1 {
+		headerHost, headerPort, hErr := net.SplitHostPort(strings.TrimSpace(hostVals[0]))
+		if hErr != nil || !strings.EqualFold(headerHost, targetHost) || headerPort != targetPort {
+			writeProxyStatus(clientConn, http.StatusBadRequest, "Bad Request")
+			return
+		}
+	}
+	if !strings.EqualFold(targetHost, p.expectedHost) || targetPort != p.expectedPort {
 		writeProxyStatus(clientConn, http.StatusForbidden, "Forbidden")
 		return
 	}

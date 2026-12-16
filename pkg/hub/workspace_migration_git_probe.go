@@ -105,7 +105,14 @@ func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in work
 	extraEnv := append(util.HostGitEnv(os.Environ()), "GIT_ALLOW_PROTOCOL="+allowProtocols)
 
 	if isSSHCloneURL(in.RemoteURL) {
-		if err := p.srv.refuseSSHCloneURL(probeCtx, &probeProj, in.RemoteURL); err != nil {
+		hasProjectHTTPSToken := func() bool {
+			if probeProj.GitRemote == "" {
+				return false
+			}
+			_, _, ok := p.srv.resolveProjectOnlyGitCredential(probeCtx, &probeProj, "https://"+probeProj.GitRemote, in.DryRun)
+			return ok
+		}
+		if err := refuseSSHCloneURLWithTokenCheck(probeCtx, p.srv, &probeProj, in.RemoteURL, hasProjectHTTPSToken); err != nil {
 			if detail, ok := sshProbeKnownDetail(err); ok {
 				return workspacemigrate.RemoteProbeResult{
 					Reachable: false,
@@ -129,6 +136,9 @@ func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in work
 			pinnedIdent := *ident
 			pinnedIdent.PinnedHost = vetted.host
 			pinnedIdent.PinnedIP = vetted.ip
+			if portNum, pErr := strconv.Atoi(vetted.port); pErr == nil && portNum > 0 && portNum <= 65535 {
+				pinnedIdent.PinnedPort = portNum
+			}
 			ident = &pinnedIdent
 		}
 		remote := util.NewHostGitRemoteSSH(in.RemoteURL, ident)

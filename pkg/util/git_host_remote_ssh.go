@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -32,6 +33,7 @@ type SSHIdentity struct {
 	KnownHosts  []byte     // known_hosts lines for the remote host ONLY
 	StrictTmpfs bool       // When true, refuse non-tmpfs fallback (ErrNoHostTmpfs); used in-container
 	PinnedHost  string     // Optional original hostname for HostKeyAlias (requires PinnedIP)
+	PinnedPort  int        // Optional SSH port (0 or 22 uses bare HostKeyAlias; non-22 uses [host]:port)
 	PinnedIP    netip.Addr // Optional vetted IP for Hostname (requires PinnedHost)
 }
 
@@ -105,17 +107,26 @@ func hostGitKeyedSSHCommandWithPin(identityFile, knownHostsFile, pinnedHost, pin
 	return cmd
 }
 
-// validateSSHPinnedTarget validates optional PinnedHost and PinnedIP fields on
-// SSHIdentity. Either both must be unset, or PinnedHost must be a strict
-// RFC-1123 ASCII hostname (<=253 bytes, labels [A-Za-z0-9-], no leading/trailing
-// '-') and PinnedIP must be a valid, zone-free netip.Addr.
-func validateSSHPinnedTarget(host string, ip netip.Addr) (string, string, error) {
+// validateSSHPinnedTarget validates optional PinnedHost, PinnedPort, and
+// PinnedIP fields on SSHIdentity. Either all must be unset, or PinnedHost must
+// be a strict RFC-1123 ASCII hostname (<=253 bytes, labels [A-Za-z0-9-], no
+// leading/trailing '-'), PinnedPort must be 0 or 1..65535, and PinnedIP must
+// be a valid, zone-free netip.Addr. For non-22 ports, the returned HostKeyAlias
+// uses OpenSSH's [host]:port known_hosts convention so StrictHostKeyChecking
+// matches bracketed port-qualified known_hosts entries.
+func validateSSHPinnedTarget(host string, port int, ip netip.Addr) (string, string, error) {
 	hasHost := host != ""
 	hasIP := ip.IsValid()
 	if !hasHost && !hasIP {
+		if port != 0 {
+			return "", "", errHostGitSSHInvalidPin
+		}
 		return "", "", nil
 	}
 	if !hasHost || !hasIP {
+		return "", "", errHostGitSSHInvalidPin
+	}
+	if port < 0 || port > 65535 {
 		return "", "", errHostGitSSHInvalidPin
 	}
 	if ip.Zone() != "" {
@@ -124,7 +135,11 @@ func validateSSHPinnedTarget(host string, ip netip.Addr) (string, string, error)
 	if !isStrictSSHHostname(host) {
 		return "", "", errHostGitSSHInvalidPin
 	}
-	return host, ip.Unmap().String(), nil
+	alias := host
+	if port != 0 && port != 22 {
+		alias = "[" + host + "]:" + strconv.Itoa(port)
+	}
+	return alias, ip.Unmap().String(), nil
 }
 
 func isStrictSSHHostname(host string) bool {
@@ -172,7 +187,7 @@ func HostGitRemoteEnvSSH(base []string, remoteURL string, ident *SSHIdentity) (e
 	if len(bytes.TrimSpace(ident.KnownHosts)) == 0 {
 		return nil, noopSSHCleanup, errHostGitSSHKnownHostEmpty
 	}
-	pinnedHost, pinnedIP, err := validateSSHPinnedTarget(ident.PinnedHost, ident.PinnedIP)
+	pinnedHost, pinnedIP, err := validateSSHPinnedTarget(ident.PinnedHost, ident.PinnedPort, ident.PinnedIP)
 	if err != nil {
 		return nil, noopSSHCleanup, err
 	}

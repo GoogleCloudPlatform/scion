@@ -200,47 +200,68 @@ func TestHostGitRemoteEnvSSH_RefusesInvalidInputs(t *testing.T) {
 }
 
 func TestHostGitRemoteEnvSSH_PinnedHostIPValidation(t *testing.T) {
-	validIdent := func(host string, ip netip.Addr) *SSHIdentity {
+	validIdent := func(host string, port int, ip netip.Addr) *SSHIdentity {
 		return &SSHIdentity{
 			PrivateKey: []byte("-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----\n"),
 			KnownHosts: []byte("github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"),
 			PinnedHost: host,
+			PinnedPort: port,
 			PinnedIP:   ip,
 		}
 	}
 
-	// Valid IPv4, IPv6, and IPv4-mapped IPv6 (formatted unmapped).
+	// Valid IPv4, IPv6, IPv4-mapped IPv6 (formatted unmapped), default port 22, and non-22 port.
 	for _, tc := range []struct {
-		name     string
-		host     string
-		ip       netip.Addr
-		wantHost string
-		wantIP   string
+		name      string
+		host      string
+		port      int
+		ip        netip.Addr
+		wantAlias string
+		wantIP    string
 	}{
 		{
-			name:     "ipv4",
-			host:     "git.example.com",
-			ip:       netip.MustParseAddr("93.184.216.34"),
-			wantHost: "git.example.com",
-			wantIP:   "93.184.216.34",
+			name:      "ipv4-default-port",
+			host:      "git.example.com",
+			port:      0,
+			ip:        netip.MustParseAddr("93.184.216.34"),
+			wantAlias: "git.example.com",
+			wantIP:    "93.184.216.34",
 		},
 		{
-			name:     "ipv6",
-			host:     "git.example.com",
-			ip:       netip.MustParseAddr("2606:2800:220:1:248:1893:25c8:1946"),
-			wantHost: "git.example.com",
-			wantIP:   "2606:2800:220:1:248:1893:25c8:1946",
+			name:      "ipv4-explicit-port-22",
+			host:      "git.example.com",
+			port:      22,
+			ip:        netip.MustParseAddr("93.184.216.34"),
+			wantAlias: "git.example.com",
+			wantIP:    "93.184.216.34",
 		},
 		{
-			name:     "ipv4-mapped-ipv6-unmapped",
-			host:     "git-1.example.com",
-			ip:       netip.MustParseAddr("::ffff:93.184.216.34"),
-			wantHost: "git-1.example.com",
-			wantIP:   "93.184.216.34",
+			name:      "ipv4-non-default-port",
+			host:      "git.example.com",
+			port:      2222,
+			ip:        netip.MustParseAddr("93.184.216.34"),
+			wantAlias: "[git.example.com]:2222",
+			wantIP:    "93.184.216.34",
+		},
+		{
+			name:      "ipv6",
+			host:      "git.example.com",
+			port:      22,
+			ip:        netip.MustParseAddr("2606:2800:220:1:248:1893:25c8:1946"),
+			wantAlias: "git.example.com",
+			wantIP:    "2606:2800:220:1:248:1893:25c8:1946",
+		},
+		{
+			name:      "ipv4-mapped-ipv6-unmapped",
+			host:      "git-1.example.com",
+			port:      2222,
+			ip:        netip.MustParseAddr("::ffff:93.184.216.34"),
+			wantAlias: "[git-1.example.com]:2222",
+			wantIP:    "93.184.216.34",
 		},
 	} {
 		t.Run("valid/"+tc.name, func(t *testing.T) {
-			env, cleanup, err := HostGitRemoteEnvSSH(hostAuthEnv(), "git@git.example.com:org/repo.git", validIdent(tc.host, tc.ip))
+			env, cleanup, err := HostGitRemoteEnvSSH(hostAuthEnv(), "git@git.example.com:org/repo.git", validIdent(tc.host, tc.port, tc.ip))
 			if err != nil {
 				t.Fatalf("HostGitRemoteEnvSSH: %v", err)
 			}
@@ -253,7 +274,7 @@ func TestHostGitRemoteEnvSSH_PinnedHostIPValidation(t *testing.T) {
 					break
 				}
 			}
-			wantSuffix := " -o HostKeyAlias=" + shellQuote(tc.wantHost) + " -o Hostname=" + shellQuote(tc.wantIP)
+			wantSuffix := " -o HostKeyAlias=" + shellQuote(tc.wantAlias) + " -o Hostname=" + shellQuote(tc.wantIP)
 			if !strings.HasSuffix(sshCmd, wantSuffix) {
 				t.Fatalf("GIT_SSH_COMMAND = %q, want suffix %q", sshCmd, wantSuffix)
 			}
@@ -270,10 +291,14 @@ func TestHostGitRemoteEnvSSH_PinnedHostIPValidation(t *testing.T) {
 	invalidCases := []struct {
 		name string
 		host string
+		port int
 		ip   netip.Addr
 	}{
 		{name: "host-without-ip", host: "git.example.com"},
 		{name: "ip-without-host", ip: netip.MustParseAddr("93.184.216.34")},
+		{name: "port-without-host-or-ip", port: 2222},
+		{name: "negative-port", host: "git.example.com", port: -1, ip: netip.MustParseAddr("93.184.216.34")},
+		{name: "port-above-65535", host: "git.example.com", port: 65536, ip: netip.MustParseAddr("93.184.216.34")},
 		{name: "zoned-ipv6", host: "git.example.com", ip: netip.MustParseAddr("2606:2800:220:1:248:1893:25c8:1946%eth0")},
 		{name: "leading-dash-host", host: "-oProxyCommand=id", ip: netip.MustParseAddr("93.184.216.34")},
 		{name: "trailing-dash-label", host: "bad-.example.com", ip: netip.MustParseAddr("93.184.216.34")},
@@ -291,7 +316,7 @@ func TestHostGitRemoteEnvSSH_PinnedHostIPValidation(t *testing.T) {
 	}
 	for _, tc := range invalidCases {
 		t.Run("invalid/"+tc.name, func(t *testing.T) {
-			_, cleanup, err := HostGitRemoteEnvSSH(hostAuthEnv(), "git@git.example.com:org/repo.git", validIdent(tc.host, tc.ip))
+			_, cleanup, err := HostGitRemoteEnvSSH(hostAuthEnv(), "git@git.example.com:org/repo.git", validIdent(tc.host, tc.port, tc.ip))
 			if cleanup == nil {
 				t.Fatalf("cleanup must be non-nil")
 			}

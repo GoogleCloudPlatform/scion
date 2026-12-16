@@ -3571,3 +3571,123 @@ func TestProjectWorkspaceMigration_HostedHTTPSPinnedConnectProxyAndGitSchemeRefu
 	}
 	mu.Unlock()
 }
+
+// TestProjectWorkspaceMigration_SSHProbeNoCreatorSecretOracleAndDryRunIsolation
+// verifies that SSH-URL probes use project-only, dry-run-aware HTTPS token
+// checks when refusing SSH URLs without a project SSH key:
+//  1. A creator's user-scoped GITHUB_TOKEN never flips the SSH refusal message
+//     to errSSHCloneURLProjectSecretHTTPSOnly / errSSHCloneURLProjectTokenHTTPSOnly.
+//  2. Dry-run SSH probes on a project with a GitHub App installation never
+//     write project.GitHubAppStatus or emit PublishProjectUpdated.
+func TestProjectWorkspaceMigration_SSHProbeNoCreatorSecretOracleAndDryRunIsolation(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.workstation = true
+
+	backend := secret.NewLocalBackend(s, "wm-ssh-i6-hub", "wm-ssh-i6-secret")
+	srv.SetSecretBackend(backend)
+
+	creatorID := uuid.New().String()
+	collabID := uuid.New().String()
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: "creator-personal-token", SecretType: store.SecretTypeEnvironment,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeUser, ScopeID: creatorID,
+		CreatedBy: creatorID, UpdatedBy: creatorID,
+	}); err != nil {
+		t.Fatalf("set creator token: %v", err)
+	}
+
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		Name:      "SSH Probe Oracle Project",
+		Slug:      "ssh-probe-oracle",
+		OwnerID:   creatorID,
+		CreatedBy: creatorID,
+		GitRemote: "github.com/org/repo",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	probe := &hubWorkspaceMigrationGitProbe{srv: srv}
+
+	// 1a. ProjectSSHKey disabled: creator's personal token must NOT trigger errSSHCloneURLProjectSecretHTTPSOnly.
+	setServerExperimentDefault(t, srv, experiments.ProjectSSHKey, false)
+	res, err := probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		InitiatorID:      collabID,
+		RemoteURL:        "git@github.com:org/repo.git",
+		NormalizedRemote: "github.com/org/repo",
+		DryRun:           true,
+	})
+	if err != nil {
+		t.Fatalf("SSH ProbeRemote (ProjectSSHKey off): %v", err)
+	}
+	if res.Reachable || res.Detail != errSSHCloneURLUnsupported.Error() {
+		t.Fatalf("SSH probe (ProjectSSHKey off) = %+v, want Reachable=false Detail=%q", res, errSSHCloneURLUnsupported.Error())
+	}
+
+	// 1b. ProjectSSHKey enabled (no project SSH key): creator's personal token must NOT trigger errSSHCloneURLProjectTokenHTTPSOnly.
+	setServerExperimentDefault(t, srv, experiments.ProjectSSHKey, true)
+	res, err = probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		InitiatorID:      collabID,
+		RemoteURL:        "git@github.com:org/repo.git",
+		NormalizedRemote: "github.com/org/repo",
+		DryRun:           true,
+	})
+	if err != nil {
+		t.Fatalf("SSH ProbeRemote (ProjectSSHKey on): %v", err)
+	}
+	if res.Reachable || res.Detail != errSSHCloneURLNoKey.Error() {
+		t.Fatalf("SSH probe (ProjectSSHKey on) = %+v, want Reachable=false Detail=%q", res, errSSHCloneURLNoKey.Error())
+	}
+
+	// 2. Dry-run SSH probe on a project with a GitHub App installation must NOT
+	// write project.GitHubAppStatus or emit PublishProjectUpdated.
+	var statusWrites atomic.Int32
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnUpdateProjectGitHubAppStatus: func(_ context.Context, _ string, _ *store.GitHubAppProjectStatus) error {
+				statusWrites.Add(1)
+				return errors.New("unexpected status write during SSH dry-run probe")
+			},
+		}
+	})
+	fault.Arm()
+
+	pub := &spyProjectUpdatePublisher{}
+	srv.events = pub
+	srv.config.GitHubAppConfig.AppID = 55555
+
+	installID := int64(88888)
+	proj.GitHubInstallationID = &installID
+	if err := s.UpdateProject(ctx, proj); err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+
+	res, err = probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		InitiatorID:      collabID,
+		RemoteURL:        "git@github.com:org/repo.git",
+		NormalizedRemote: "github.com/org/repo",
+		DryRun:           true,
+	})
+	if err != nil {
+		t.Fatalf("SSH dry-run ProbeRemote with GitHub App: %v", err)
+	}
+	if res.Reachable {
+		t.Fatalf("expected SSH probe without project key to fail, got Reachable=true")
+	}
+	if statusWrites.Load() != 0 {
+		t.Fatalf("SSH dry-run probe wrote project.GitHubAppStatus %d time(s), want 0", statusWrites.Load())
+	}
+	if pub.count.Load() != 0 {
+		t.Fatalf("SSH dry-run probe emitted PublishProjectUpdated %d time(s), want 0", pub.count.Load())
+	}
+}
