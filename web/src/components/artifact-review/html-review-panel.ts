@@ -255,6 +255,8 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.artifactId &&
       this.viewedSeq > 0
     ) {
+      this.discussion = null;
+      this.pendingItems = [];
       this.activeThread = null;
       this.teardownLive();
       void this.refreshAll(true);
