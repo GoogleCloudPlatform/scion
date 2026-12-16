@@ -23,9 +23,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 )
 
 // transferOriginNet maps logical host:port origins to local httptest servers so
@@ -140,26 +144,27 @@ func TestClient_TransportAuth_ProxyAuthorizationOnlyOnSameOrigin(t *testing.T) {
 	}
 }
 
-func TestClient_TransportAuth_CrossOriginRedirectStripsProxyAuthorization(t *testing.T) {
+func TestClient_TransportAuth_RedirectsRefusedWithoutContactingTarget(t *testing.T) {
 	var mu sync.Mutex
 	var seen []string
 	record := func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		seen = append(seen, r.Method+" "+r.Host+r.URL.Path+
 			" proxy="+r.Header.Get("Proxy-Authorization")+
-			" auth="+r.Header.Get("Authorization")+
-			" serverless="+r.Header.Get("X-Serverless-Authorization")+
-			" scion="+r.Header.Get("X-Scion-Agent-Token"))
+			" auth="+r.Header.Get("Authorization"))
 		mu.Unlock()
 		switch r.URL.Path {
-		case "/redirect-same":
-			http.Redirect(w, r, "http://hub.example/final-same", http.StatusTemporaryRedirect)
+		case "/redirect-same-302":
+			w.Header().Set("Location", "http://hub.example/final-same?token=loc-secret")
+			w.WriteHeader(http.StatusFound)
 			return
-		case "/redirect-gcs":
-			http.Redirect(w, r, "http://storage.googleapis.com/bucket/obj?X-Goog-Signature=sig", http.StatusTemporaryRedirect)
+		case "/redirect-gcs-307":
+			w.Header().Set("Location", "http://storage.googleapis.com/bucket/obj?X-Goog-Signature=loc-sig")
+			w.WriteHeader(http.StatusTemporaryRedirect)
 			return
-		case "/redirect-port":
-			http.Redirect(w, r, "http://hub.example:8080/other-port", http.StatusTemporaryRedirect)
+		case "/redirect-port-307":
+			w.Header().Set("Location", "http://hub.example:8080/other-port?token=loc-secret")
+			w.WriteHeader(http.StatusTemporaryRedirect)
 			return
 		}
 		_, _ = io.ReadAll(r.Body)
@@ -179,35 +184,98 @@ func TestClient_TransportAuth_CrossOriginRedirectStripsProxyAuthorization(t *tes
 	})
 
 	ctx := context.Background()
-	if _, err := client.DownloadFile(ctx, "http://hub.example/redirect-same"); err != nil {
-		t.Fatalf("same-origin redirect download failed: %v", err)
+	if _, err := client.DownloadFile(ctx, "http://hub.example/redirect-same-302?X-Goog-Signature=req-sig"); err == nil || !strings.Contains(err.Error(), "status 302") {
+		t.Fatalf("same-origin 302 download: err = %v, want status 302", err)
+	} else if strings.Contains(err.Error(), "req-sig") || strings.Contains(err.Error(), "loc-secret") {
+		t.Errorf("same-origin 302 error leaked query string: %v", err)
 	}
-	if _, err := client.DownloadFile(ctx, "http://hub.example/redirect-gcs"); err != nil {
-		t.Fatalf("cross-origin gcs redirect download failed: %v", err)
+	if _, err := client.DownloadFile(ctx, "http://hub.example/redirect-gcs-307?X-Goog-Signature=req-sig"); err == nil || !strings.Contains(err.Error(), "status 307") {
+		t.Fatalf("cross-origin 307 download: err = %v, want status 307", err)
+	} else if strings.Contains(err.Error(), "req-sig") || strings.Contains(err.Error(), "loc-sig") {
+		t.Errorf("cross-origin 307 error leaked query string: %v", err)
 	}
-	if err := client.UploadFileWithMethod(ctx, "http://hub.example/redirect-port", http.MethodPut,
+	if err := client.UploadFileWithMethod(ctx, "http://hub.example/redirect-port-307?X-Goog-Signature=req-sig", http.MethodPut,
 		map[string]string{
-			"Authorization":              "Bearer hub-token",
-			"X-Serverless-Authorization": "Bearer serverless-token",
-			"X-Scion-Agent-Token":        "agent-secret",
-		}, bytes.NewReader([]byte("payload"))); err != nil {
-		t.Fatalf("cross-port redirect upload failed: %v", err)
+			"Authorization": "Bearer hub-token",
+		}, bytes.NewReader([]byte("payload"))); err == nil || !strings.Contains(err.Error(), "status 307") {
+		t.Fatalf("cross-port 307 upload: err = %v, want status 307", err)
+	} else if strings.Contains(err.Error(), "req-sig") || strings.Contains(err.Error(), "loc-secret") {
+		t.Errorf("cross-port 307 error leaked query string: %v", err)
 	}
 
 	want := strings.Join([]string{
-		"GET hub.example/redirect-same proxy=Bearer iap-oidc-token auth= serverless= scion=",
-		"GET hub.example/final-same proxy=Bearer iap-oidc-token auth= serverless= scion=",
-		"GET hub.example/redirect-gcs proxy=Bearer iap-oidc-token auth= serverless= scion=",
-		"GET storage.googleapis.com/bucket/obj proxy= auth= serverless= scion=",
-		"PUT hub.example/redirect-port proxy=Bearer iap-oidc-token auth=Bearer hub-token serverless=Bearer serverless-token scion=agent-secret",
-		"PUT hub.example:8080/other-port proxy= auth= serverless= scion=",
+		"GET hub.example/redirect-same-302 proxy=Bearer iap-oidc-token auth=",
+		"GET hub.example/redirect-gcs-307 proxy=Bearer iap-oidc-token auth=",
+		"PUT hub.example/redirect-port-307 proxy=Bearer iap-oidc-token auth=Bearer hub-token",
 	}, "\n")
 
 	mu.Lock()
 	got := strings.Join(seen, "\n")
 	mu.Unlock()
 	if got != want {
-		t.Errorf("observed redirect requests:\n%s\nwant:\n%s", got, want)
+		t.Errorf("observed requests (redirect targets must not be contacted):\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestClient_AuthenticatedHTTPClient_RefusesRedirects(t *testing.T) {
+	for _, operation := range []string{"upload", "download"} {
+		for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+			t.Run(operation+"/"+strconv.Itoa(status), func(t *testing.T) {
+				var targetHits atomic.Int32
+				var hubAuthSeen string
+				hubHandler := func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/redirect" {
+						hubAuthSeen = r.Header.Get("Authorization")
+						w.Header().Set("Location", "http://storage.googleapis.com/bucket/target?token=secret-loc")
+						w.WriteHeader(status)
+						_, _ = io.WriteString(w, "login redirect")
+						return
+					}
+					targetHits.Add(1)
+					w.WriteHeader(http.StatusOK)
+				}
+				targetHandler := func(w http.ResponseWriter, r *http.Request) {
+					targetHits.Add(1)
+					w.WriteHeader(http.StatusOK)
+				}
+
+				netSim := newTransferOriginNet(t, map[string]http.HandlerFunc{
+					"hub.example:80":            hubHandler,
+					"storage.googleapis.com:80": targetHandler,
+				})
+
+				transport := apiclient.NewTransport(
+					"http://hub.example",
+					apiclient.WithHTTPClient(netSim.httpClient()),
+					apiclient.WithAuth(&apiclient.BearerAuth{Token: "hub-pat"}),
+				)
+				client := NewClient(transport.AuthenticatedHTTPClient())
+
+				reqURL := "http://hub.example/redirect?X-Goog-Signature=secret-req-sig"
+				var data []byte
+				var err error
+				if operation == "upload" {
+					err = client.UploadFileWithMethod(t.Context(), reqURL, http.MethodPut, nil, strings.NewReader("payload"))
+				} else {
+					data, err = client.DownloadFile(t.Context(), reqURL)
+				}
+				if err == nil || !strings.Contains(err.Error(), "status "+strconv.Itoa(status)) {
+					t.Fatalf("expected error with status %d, got %v", status, err)
+				}
+				if strings.Contains(err.Error(), "secret-req-sig") || strings.Contains(err.Error(), "secret-loc") {
+					t.Errorf("error leaked query string: %v", err)
+				}
+				if data != nil {
+					t.Errorf("returned response body as file content: %q", data)
+				}
+				if targetHits.Load() != 0 {
+					t.Errorf("redirect target contacted %d times, want 0", targetHits.Load())
+				}
+				if hubAuthSeen != "Bearer hub-pat" {
+					t.Errorf("initial hub request Authorization = %q, want %q", hubAuthSeen, "Bearer hub-pat")
+				}
+			})
+		}
 	}
 }
 
@@ -291,8 +359,8 @@ func TestClient_TransportAuth_DynamicHeaderValueAndHubOnlyUnwrap(t *testing.T) {
 	if _, err := rtClient.DownloadFile(context.Background(), "http://storage.googleapis.com/bucket/b"); err != nil {
 		t.Fatalf("gcs rt download failed: %v", err)
 	}
-	if _, err := rtClient.DownloadFile(context.Background(), "http://hub.example/redirect-to-gcs"); err != nil {
-		t.Fatalf("hub->gcs redirect rt download failed: %v", err)
+	if _, err := rtClient.DownloadFile(context.Background(), "http://hub.example/redirect-to-gcs"); err == nil || !strings.Contains(err.Error(), "status 307") {
+		t.Fatalf("hub->gcs redirect rt download: err = %v, want status 307", err)
 	}
 
 	// Test HeaderValue error aborts same-origin request without dialing.
@@ -313,7 +381,6 @@ func TestClient_TransportAuth_DynamicHeaderValueAndHubOnlyUnwrap(t *testing.T) {
 		"hub.example/api/v1/files/b proxy=Bearer rt-iap-token",
 		"storage.googleapis.com/bucket/b proxy=",
 		"hub.example/redirect-to-gcs proxy=Bearer rt-iap-token",
-		"storage.googleapis.com/bucket/redirected proxy=",
 	}, "\n")
 
 	mu.Lock()
@@ -400,33 +467,6 @@ func TestClient_RawHubOnlyRoundTripperWithoutTransportAuthFailsClosed(t *testing
 	mu.Unlock()
 	if got != want {
 		t.Errorf("raw hub-only transport without Origin:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-func TestClient_StripCrossOriginCredentials_NonCanonicalKeys(t *testing.T) {
-	h := http.Header{
-		"proxy-authorization":        {"Bearer iap-secret"},
-		"authorization":              {"Bearer hub-secret"},
-		"x-serverless-authorization": {"Bearer run-secret"},
-		"x-scion-agent-token":        {"agent-secret"},
-		"x-custom-transport-auth":    {"custom-secret"},
-		"X-Keep-Me":                  {"keep"},
-	}
-	stripCrossOriginCredentials(h, "X-Custom-Transport-Auth")
-
-	for _, forbidden := range []string{
-		"proxy-authorization",
-		"authorization",
-		"x-serverless-authorization",
-		"x-scion-agent-token",
-		"x-custom-transport-auth",
-	} {
-		if _, exists := h[forbidden]; exists {
-			t.Errorf("non-canonical credential header %q was not stripped", forbidden)
-		}
-	}
-	if got := h.Get("X-Keep-Me"); got != "keep" {
-		t.Errorf("X-Keep-Me = %q, want keep", got)
 	}
 }
 

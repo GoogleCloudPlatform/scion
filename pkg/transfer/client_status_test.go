@@ -83,62 +83,65 @@ func TestClient_HTTPStatus(t *testing.T) {
 	}
 }
 
-func TestClient_HTTPRedirectPolicy(t *testing.T) {
+func TestClient_HTTPRedirectRefusedByDefault(t *testing.T) {
 	for _, operation := range []string{"upload", "download"} {
-		for _, policy := range []string{"follow", "decline"} {
-			t.Run(operation+"/"+policy, func(t *testing.T) {
-				var targetRequests atomic.Int32
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/start" {
-						w.Header().Set("Location", "/target")
-						w.WriteHeader(http.StatusTemporaryRedirect)
-						_, _ = io.WriteString(w, "redirect body")
-						return
-					}
-					targetRequests.Add(1)
-					if operation == "upload" {
-						body, err := io.ReadAll(r.Body)
-						if err != nil || r.Method != http.MethodPut || string(body) != "file content" {
-							t.Errorf("redirect lost upload: method=%s body=%q error=%v", r.Method, body, err)
+		for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+			for _, clientKind := range []string{"nil", "default", "allow_redirect"} {
+				t.Run(operation+"/"+strconv.Itoa(status)+"/"+clientKind, func(t *testing.T) {
+					var targetRequests atomic.Int32
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path == "/start" {
+							w.Header().Set("Location", "/target?token=secret-location-token")
+							w.WriteHeader(status)
+							_, _ = io.WriteString(w, "redirect body")
+							return
 						}
-					}
-					_, _ = io.WriteString(w, "file content")
-				}))
-				defer server.Close()
-				httpClient := server.Client()
-				if policy == "decline" {
-					httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
-						return http.ErrUseLastResponse
-					}
-				}
-				client := NewClient(httpClient)
+						targetRequests.Add(1)
+						_, _ = io.WriteString(w, "target content")
+					}))
+					defer server.Close()
 
-				var data []byte
-				var err error
-				if operation == "upload" {
-					err = client.UploadFileWithMethod(t.Context(), server.URL+"/start", http.MethodPut, nil, strings.NewReader("file content"))
-				} else {
-					data, err = client.DownloadFile(t.Context(), server.URL+"/start")
-				}
-				if policy == "decline" {
-					if err == nil || !strings.Contains(err.Error(), "status 307") {
-						t.Errorf("expected an error for the unfollowed redirect, got %v", err)
+					var httpClient *http.Client
+					var origCheckRedirect func(*http.Request, []*http.Request) error
+					switch clientKind {
+					case "nil":
+						httpClient = nil
+					case "default":
+						httpClient = server.Client()
+					case "allow_redirect":
+						httpClient = server.Client()
+						origCheckRedirect = func(*http.Request, []*http.Request) error {
+							return nil
+						}
+						httpClient.CheckRedirect = origCheckRedirect
+					}
+					client := NewClient(httpClient)
+
+					startURL := server.URL + "/start?X-Goog-Signature=secret-signed-query"
+					var data []byte
+					var err error
+					if operation == "upload" {
+						err = client.UploadFileWithMethod(t.Context(), startURL, http.MethodPut, nil, strings.NewReader("file content"))
+					} else {
+						data, err = client.DownloadFile(t.Context(), startURL)
+					}
+					if err == nil || !strings.Contains(err.Error(), "status "+strconv.Itoa(status)) {
+						t.Fatalf("expected an error with status %d, got %v", status, err)
+					}
+					if strings.Contains(err.Error(), "secret-signed-query") || strings.Contains(err.Error(), "secret-location-token") {
+						t.Errorf("error leaked URL query string: %v", err)
+					}
+					if data != nil {
+						t.Errorf("returned response body as file content: %q", data)
 					}
 					if targetRequests.Load() != 0 {
-						t.Error("followed a redirect against the client's policy")
+						t.Errorf("redirect target contacted %d times, want 0", targetRequests.Load())
 					}
-					return
-				}
-				if err != nil {
-					t.Fatalf("transfer through redirect failed: %v", err)
-				}
-				if targetRequests.Load() != 1 {
-					t.Error("transfer did not reach the redirect target exactly once")
-				}
-				if operation == "download" && string(data) != "file content" {
-					t.Errorf("downloaded %q, want redirect target's content", data)
-				}
-			})
+					if clientKind == "allow_redirect" && httpClient.CheckRedirect == nil {
+						t.Error("caller http.Client.CheckRedirect was cleared")
+					}
+				})
+			}
 		}
 	}
 }
