@@ -193,14 +193,13 @@ func TestBuildProjectSettingsBody_ClearFormsAndSparse(t *testing.T) {
 		{Key: "defaultModel", Value: "m"},
 		{Key: "defaultThinkingLevel", Unset: true},
 		{Key: "default_template", Unset: true},
-		{Key: "activeProfile", Unset: true},
 		{Key: "defaultResources", Unset: true},
 		{Key: "defaultMaxTurns", Unset: true},
 	})
 	require.NoError(t, err)
 	b, err := json.Marshal(body)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"defaultModel":"m","defaultThinkingLevel":null,"defaultTemplate":"","activeProfile":"","defaultResources":{},"defaultMaxTurns":null}`, string(b))
+	assert.JSONEq(t, `{"defaultModel":"m","defaultThinkingLevel":null,"defaultTemplate":"","defaultResources":{},"defaultMaxTurns":null}`, string(b))
 
 	_, err = buildProjectSettingsBody(nil, []settingsChange{{Key: "defaultModel", Value: "a"}, {Key: "default_model", Value: "b"}})
 	require.Error(t, err, "given twice")

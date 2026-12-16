@@ -495,23 +495,20 @@ func TestStartAgentViaHub_WarnsIgnoredFlagsForExistingAgent(t *testing.T) {
 		resetHubStartGlobals(t)
 		stub := newHubStartStub(t, projectID, agentName, "stopped")
 		imageFlag := resumeCmd.Flags().Lookup("image")
-		profileFlag := resumeCmd.Flag("profile") // inherited persistent flag
 		require.NotNil(t, imageFlag)
-		require.NotNil(t, profileFlag)
-		origImageValue, origImageChanged, origProfileChanged := imageFlag.Value.String(), imageFlag.Changed, profileFlag.Changed
+		origImageValue, origImageChanged := imageFlag.Value.String(), imageFlag.Changed
 		t.Cleanup(func() {
 			_ = imageFlag.Value.Set(origImageValue)
-			imageFlag.Changed, profileFlag.Changed = origImageChanged, origProfileChanged
+			imageFlag.Changed = origImageChanged
 		})
 		require.NoError(t, resumeCmd.Flags().Set("image", "img:2"))
-		profileFlag.Changed = true // mark explicit without changing the active profile
 
 		var err error
 		_, stderr := captureStdIO(t, func() {
 			err = startAgentViaHub(resumeCmd, stub.hubCtx(t, projectID), agentName, "", true, nil)
 		})
 		require.NoError(t, err)
-		assert.Contains(t, stderr, "these flags are not applied to an existing agent: --image, --profile\n")
+		assert.Contains(t, stderr, "these flags are not applied to an existing agent: --image\n")
 	})
 
 	t.Run("no explicit flags gets no warning", func(t *testing.T) {

@@ -382,7 +382,7 @@ func TestBrokerConvert_HubSectionsGETOnlyAndWriteNothing(t *testing.T) {
 	require.Len(t, doc.Agents.Items, 1)
 	assert.Equal(t, "mapped", doc.Agents.Items[0].Mapping)
 	require.Len(t, doc.Projects.Items, 1)
-	assert.Equal(t, "mapped", doc.Projects.Items[0].ActiveProfile.Mapping)
+	assert.Empty(t, doc.Projects.Items[0].ActiveProfile.Mapping)
 
 	hub.mu.Lock()
 	assert.Empty(t, hub.nonGET, "GET requests only")

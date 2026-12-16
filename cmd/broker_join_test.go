@@ -697,20 +697,10 @@ profiles:
 
 	assertJoinBody := func(t *testing.T, body map[string]any) {
 		t.Helper()
-		assert.Equal(t, "gke", body["defaultProfile"], "defaultProfile must come from global settings, not cwd .scion")
-		rawProfiles, ok := body["profiles"].([]any)
-		require.True(t, ok, "join body must include profiles: %#v", body["profiles"])
-		byName := map[string]string{}
-		for _, item := range rawProfiles {
-			m, ok := item.(map[string]any)
-			require.True(t, ok)
-			name, _ := m["name"].(string)
-			rtType, _ := m["type"].(string)
-			byName[name] = rtType
-		}
-		assert.Equal(t, "kubernetes", byName["gke"], "global profile gke must be advertised with resolved type kubernetes")
-		assert.NotContains(t, byName, "cwd-prof", "profile from cwd .scion must not be advertised")
-		assert.NotContains(t, byName, "local", "built-in local docker profile must be dropped on a kubernetes broker")
+		_, hasDefaultProfile := body["defaultProfile"]
+		assert.False(t, hasDefaultProfile, "retired defaultProfile must not be sent on join")
+		_, hasProfiles := body["profiles"]
+		assert.False(t, hasProfiles, "retired profiles must not be sent on join")
 	}
 
 	t.Run("runtime-broker join", func(t *testing.T) {

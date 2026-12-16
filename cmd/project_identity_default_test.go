@@ -176,7 +176,6 @@ func newIdDefFakeHub(t *testing.T) *idDefFakeHub {
 			"defaultMaxTurns":    float64(50),
 			"defaultResources":   map[string]any{"disk": "10Gi"},
 			"defaultHarnessAuth": "api-key",
-			"defaultGCPIdentityServiceAccountIDByBroker": map[string]any{idDefBrokerTwo: idDefSATwo},
 		},
 		resolved: map[string]any{},
 		brokers: []hubclient.RuntimeBroker{
@@ -211,7 +210,6 @@ func assertOnlyIdentityFieldsSent(t *testing.T, f *idDefFakeHub) {
 	assert.Equal(t, "model-x", f.stored["defaultModel"])
 	assert.Equal(t, "baseline", f.stored["maxAgentRole"])
 	assert.Equal(t, false, f.stored["telemetryEnabled"])
-	assert.Equal(t, "gke", f.stored["activeProfile"])
 	assert.Equal(t, float64(50), f.stored["defaultMaxTurns"])
 	assert.Equal(t, map[string]any{"disk": "10Gi"}, f.stored["defaultResources"])
 	assert.Equal(t, "api-key", f.stored["defaultHarnessAuth"])
@@ -219,6 +217,7 @@ func assertOnlyIdentityFieldsSent(t *testing.T, f *idDefFakeHub) {
 
 func TestIdentityDefaultSet_ProjectAccountByEmailStoresID(t *testing.T) {
 	f := newIdDefFakeHub(t)
+	f.stored["defaultGCPIdentityServiceAccountIDByBroker"] = map[string]any{idDefBrokerTwo: idDefSATwo}
 
 	var runErr error
 	stdout, _ := captureStdoutStderr(t, func() { runErr = runIdentityDefaultSet(idDefCmd(t), []string{"worker@example.com"}) })
@@ -314,6 +313,7 @@ func TestIdentityDefaultSet_HubRejectionShownAsIs(t *testing.T) {
 
 func TestIdentityDefaultUnset_Project(t *testing.T) {
 	f := newIdDefFakeHub(t)
+	f.stored["defaultGCPIdentityServiceAccountIDByBroker"] = map[string]any{idDefBrokerTwo: idDefSATwo}
 	f.stored["defaultGCPIdentityMode"] = "assign"
 	f.stored["defaultGCPIdentityServiceAccountID"] = idDefSAOne
 

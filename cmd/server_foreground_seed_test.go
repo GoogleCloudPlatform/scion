@@ -510,19 +510,12 @@ func TestSyncHubSettings_SeedsRuntimesFromFile(t *testing.T) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 
-	runtimes, ok := fs.settings["runtimes"]
-	if !ok {
-		t.Fatal("expected runtimes section to be seeded")
-	}
-	if !strings.Contains(string(runtimes.Value), "docker") {
-		t.Errorf("runtimes section missing docker: %s", runtimes.Value)
-	}
-	if runtimes.Origin != "seeded" {
-		t.Errorf("runtimes origin: want seeded, got %s", runtimes.Origin)
+	if _, ok := fs.settings["runtimes"]; ok {
+		t.Fatal("retired runtimes section must not be seeded into hub_settings")
 	}
 }
 
-func TestSyncHubSettings_SeedsProfilesAndHarnessConfigs(t *testing.T) {
+func TestSyncHubSettings_SeedsHarnessConfigsNotRetiredProfiles(t *testing.T) {
 	fs := newFakeHubSettingStore()
 
 	k := koanf.New(".")
@@ -540,15 +533,8 @@ func TestSyncHubSettings_SeedsProfilesAndHarnessConfigs(t *testing.T) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 
-	profiles, ok := fs.settings["profiles"]
-	if !ok {
-		t.Fatal("expected profiles section to be seeded")
-	}
-	if !strings.Contains(string(profiles.Value), "cloudrun") {
-		t.Errorf("profiles section missing cloudrun: %s", profiles.Value)
-	}
-	if profiles.Origin != "seeded" {
-		t.Errorf("profiles origin: want seeded, got %s", profiles.Origin)
+	if _, ok := fs.settings["profiles"]; ok {
+		t.Fatal("retired profiles section must not be seeded into hub_settings")
 	}
 
 	harnessConfigs, ok := fs.settings["harness_configs"]
