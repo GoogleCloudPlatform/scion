@@ -144,8 +144,9 @@ func Apply(ctx context.Context, env *Env, in ApplyInput) (*Report, error) {
 	}
 	r := &run{ctx: ctx, env: env, j: st.j}
 	legacyID := st.plan.LegacyBrokerID
-	// P-3 and P-4: refuse active/blocking agents; collect adoptable suspended agents.
-	adoptable, ref := r.drainedAndStoppedCollect(legacyID)
+	// P-3 and P-4: refuse active/blocking agents; collect adoptable suspended
+	// agents and skipped terminal-phase agents.
+	collected, ref := r.drainedAndStoppedCollect(legacyID)
 	if ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
@@ -153,13 +154,16 @@ func Apply(ctx context.Context, env *Env, in ApplyInput) (*Report, error) {
 	if ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
-	if ref := r.applyPrecheckAdoption(st, adoptable); ref != nil {
+	if ref := r.applyPrecheckAdoption(st, collected.adoptable); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	if ref := r.applyBegin(st); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
-	if ref := r.recordAdoptedAgents(st, adoptable); ref != nil {
+	if ref := r.recordAdoptedAgents(st, collected.adoptable); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
+	if ref := r.recordSkippedAgents(collected.skipped); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	if ref := r.applyRegister(st); ref != nil {
@@ -180,16 +184,17 @@ func Apply(ctx context.Context, env *Env, in ApplyInput) (*Report, error) {
 	if ref := r.writeSettings(st.insts); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
-	// Drained re-check before step 3 (section 4.6).
-	if ref := r.drainedAndStopped(legacyID); ref != nil {
+	// Strict post-adoption drained re-check before step 3 (section 4.6):
+	// refuse any remaining non-terminal agent on legacyID, including suspended.
+	if ref := r.drainedAndStoppedStrict(legacyID); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	// Step 3: re-point projects.
 	if ref := r.repointProjects(st.plan, in.LegacyDefaultProfile, projects); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
-	// Drained re-check before the switch instruction.
-	if ref := r.drainedAndStopped(legacyID); ref != nil {
+	// Strict post-adoption drained re-check before the switch instruction.
+	if ref := r.drainedAndStoppedStrict(legacyID); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	return r.applyFinish()
@@ -430,59 +435,90 @@ func refused(mode string, j *Journal, ref *Refusal) (*Report, error) {
 	return rep, ref
 }
 
-// drainedAndStopped is P-3 (no active/blocking agent on the legacy row) and
-// P-4 (the server is not running, and the legacy row is not online with a
-// recent heartbeat).
-func (r *run) drainedAndStopped(legacyID string) *Refusal {
-	_, ref := r.drainedAndStoppedCollect(legacyID)
-	return ref
+// drainedResult holds the adoptable (suspended) and skipped (terminal-phase)
+// agents found on a Runtime Broker by drainedCollect.
+type drainedResult struct {
+	adoptable []AgentEntry
+	skipped   []AgentEntry
 }
 
-// drainedAndStoppedCollect runs P-4 and P-3, returning any adoptable suspended
-// agents bound to legacyID.
-func (r *run) drainedAndStoppedCollect(legacyID string) ([]AgentEntry, *Refusal) {
+// drainedAndStoppedStrict is the post-adoption P-3/P-4 check: the server is
+// not running, the legacy row is not online with a recent heartbeat, and NO
+// non-terminal agent (including suspended) remains bound to legacyID.
+func (r *run) drainedAndStoppedStrict(legacyID string) *Refusal {
+	if ref := r.checkLegacyStopped(legacyID); ref != nil {
+		return ref
+	}
+	return r.drainedStrict(legacyID, RefuseNotDrained)
+}
+
+// drainedAndStoppedCollect runs P-4 and P-3, returning adoptable suspended
+// agents and skipped terminal-phase agents bound to legacyID.
+func (r *run) drainedAndStoppedCollect(legacyID string) (drainedResult, *Refusal) {
+	if ref := r.checkLegacyStopped(legacyID); ref != nil {
+		return drainedResult{}, ref
+	}
+	return r.drainedCollect(legacyID, RefuseNotDrained)
+}
+
+// checkLegacyStopped is P-4: the server is not running and the legacy row is
+// not online with a recent heartbeat.
+func (r *run) checkLegacyStopped(legacyID string) *Refusal {
 	if r.env.ServerRunning != nil && r.env.ServerRunning(r.ctx) {
-		return nil, refuse(RefuseServerRunning)
+		return refuse(RefuseServerRunning)
 	}
 	row, err := r.env.Client.RuntimeBrokers().Get(r.ctx, legacyID)
 	if err == nil && row == nil {
 		err = errEmptyResponse
 	}
 	if err != nil {
-		return nil, refuseHub(RefuseHubRequest, err)
+		return refuseHub(RefuseHubRequest, err)
 	}
 	if strings.EqualFold(row.Status, "online") && r.env.now().Sub(row.LastHeartbeat) < recentHeartbeat {
-		return nil, refuse(RefuseServerRunning)
+		return refuse(RefuseServerRunning)
 	}
-	return r.drainedCollect(legacyID, RefuseNotDrained)
+	return nil
 }
 
-// drained refuses with code when an active/blocking agent is bound to brokerID.
+// drained refuses with code when an active/blocking agent is bound to brokerID
+// (pre-adoption: suspended agents are tolerated).
 func (r *run) drained(brokerID, code string) *Refusal {
-	_, ref := r.drainedCollect(brokerID, code)
+	_, ref := r.drainedCheck(brokerID, code, true)
+	return ref
+}
+
+// drainedStrict refuses with code when ANY non-terminal agent — including
+// suspended agents — remains bound to brokerID after adoption.
+func (r *run) drainedStrict(brokerID, code string) *Refusal {
+	_, ref := r.drainedCheck(brokerID, code, false)
 	return ref
 }
 
 // drainedCollect refuses with code when an active/blocking agent is bound to
-// brokerID, and returns adoptable suspended agents bound to brokerID.
-func (r *run) drainedCollect(brokerID, code string) ([]AgentEntry, *Refusal) {
+// brokerID, and returns adoptable suspended agents and skipped terminal agents
+// bound to brokerID.
+func (r *run) drainedCollect(brokerID, code string) (drainedResult, *Refusal) {
+	return r.drainedCheck(brokerID, code, true)
+}
+
+func (r *run) drainedCheck(brokerID, code string, allowSuspended bool) (drainedResult, *Refusal) {
 	opts := &hubclient.ListAgentsOptions{RuntimeBrokerID: brokerID}
 	var blocking []AgentEntry
-	var adoptable []AgentEntry
+	var res drainedResult
 	seen := map[string]bool{}
 	for page := 0; ; page++ {
 		if page == maxAgentPages {
-			return nil, refuse(RefuseHubRequest)
+			return drainedResult{}, refuse(RefuseHubRequest)
 		}
 		resp, err := r.env.Client.Agents().List(r.ctx, opts)
 		if err == nil && resp == nil {
 			err = errEmptyResponse
 		}
 		if err != nil {
-			return nil, refuseHub(RefuseHubRequest, err)
+			return drainedResult{}, refuseHub(RefuseHubRequest, err)
 		}
 		for _, a := range resp.Agents {
-			if seen[a.ID] || isTerminalPhase(a.Phase) {
+			if seen[a.ID] {
 				continue
 			}
 			seen[a.ID] = true
@@ -503,9 +539,12 @@ func (r *run) drainedCollect(brokerID, code string) ([]AgentEntry, *Refusal) {
 				Phase:      a.Phase,
 				ProfileRef: ProfileRef{Profile: profile},
 			}
-			if isAdoptablePhase(a.Phase) {
-				adoptable = append(adoptable, entry)
-			} else {
+			switch {
+			case isTerminalPhase(a.Phase):
+				res.skipped = append(res.skipped, entry)
+			case allowSuspended && isAdoptablePhase(a.Phase):
+				res.adoptable = append(res.adoptable, entry)
+			default:
 				blocking = append(blocking, entry)
 			}
 		}
@@ -514,12 +553,27 @@ func (r *run) drainedCollect(brokerID, code string) ([]AgentEntry, *Refusal) {
 		}
 		opts.Page.Cursor = resp.Page.NextCursor
 	}
+	sortAgentEntries := func(items []AgentEntry) {
+		sort.Slice(items, func(i, j int) bool {
+			a, b := items[i], items[j]
+			if a.Project != b.Project {
+				return a.Project < b.Project
+			}
+			if a.Name != b.Name {
+				return a.Name < b.Name
+			}
+			return a.ID < b.ID
+		})
+	}
+	sortAgentEntries(blocking)
+	sortAgentEntries(res.adoptable)
+	sortAgentEntries(res.skipped)
 	if len(blocking) > 0 {
 		ref := refuse(code)
 		ref.Agents = blocking
-		return nil, ref
+		return drainedResult{}, ref
 	}
-	return adoptable, nil
+	return res, nil
 }
 
 // checkNames is P-6: no existing row has a planned instance's name or

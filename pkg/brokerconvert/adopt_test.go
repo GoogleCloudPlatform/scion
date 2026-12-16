@@ -381,3 +381,169 @@ func TestColocatedApply_WithAdoptedSuspendedAgents(t *testing.T) {
 	assert.True(t, cleaned)
 	assert.True(t, seeded["p-1/a-sus-1"])
 }
+
+func TestColocatedApply_PostAdoptionDrainedStrictRefusesRemainingSuspended(t *testing.T) {
+	f := newApplyFixture(t)
+	h, env := f.hub, f.env
+	h.agents[applyLegacyID] = []map[string]any{
+		{"id": "a-sus-1", "name": "sleeper-1", "slug": "sleeper-1", "projectId": "p-1", "project": "web", "phase": "suspended", "appliedConfig": map[string]any{"profile": "build"}},
+	}
+	_, in := f.plan()
+
+	// Inject a newly suspended agent on legacyID right after applyAdoptHub runs
+	// (simulating an agent suspended mid-window or missed by initial collection).
+	origHandler := h.Config.Handler
+	h.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origHandler.ServeHTTP(w, r)
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/runtime-brokers/"+applyLegacyID+"/conversion-adoption/apply" {
+			h.mu.Lock()
+			h.agents[applyLegacyID] = append(h.agents[applyLegacyID], map[string]any{
+				"id": "a-sus-late", "name": "explorer", "slug": "explorer",
+				"projectId": "p-global", "project": "global", "phase": "suspended",
+				"appliedConfig": map[string]any{"profile": "build"},
+			})
+			h.mu.Unlock()
+		}
+	})
+
+	ce := &ColocatedEnv{
+		ServerUp: func(context.Context) bool { return true },
+	}
+	rep, err := ApplyColocated(context.Background(), env, ce, in)
+	require.Error(t, err)
+	require.NotNil(t, rep.Refusal)
+	assert.Equal(t, RefuseNotDrained, rep.Refusal.Code)
+	require.Len(t, rep.Refusal.Agents, 1)
+	assert.Equal(t, "a-sus-late", rep.Refusal.Agents[0].ID)
+	assert.Equal(t, "explorer", rep.Refusal.Agents[0].Name)
+	assert.Equal(t, "global", rep.Refusal.Agents[0].Project)
+	assert.Equal(t, "suspended", rep.Refusal.Agents[0].Phase)
+
+	j, err := LoadJournal(env.GlobalDir)
+	require.NoError(t, err)
+	assert.Equal(t, JournalApplying, j.State, "journal must not advance to awaiting-stop when a suspended agent remains on legacy")
+}
+
+func TestApply_PostAdoptionDrainedStrictRefusesRemainingSuspended(t *testing.T) {
+	t.Run("before step 3", func(t *testing.T) {
+		f := newApplyFixture(t)
+		f.env.WriteInstances = func(i []config.V1RuntimeBrokerInstanceConfig) error {
+			if err := config.WriteRuntimeBrokerInstances(f.g, i); err != nil {
+				return err
+			}
+			f.hub.mu.Lock()
+			f.hub.agents[applyLegacyID] = []map[string]any{
+				{"id": "a-sus-mid", "name": "late-sleeper", "slug": "late-sleeper", "projectId": "p-global", "project": "global", "phase": "suspended"},
+			}
+			f.hub.mu.Unlock()
+			return nil
+		}
+		rep, err := f.apply()
+		require.Error(t, err)
+		require.NotNil(t, rep.Refusal)
+		assert.Equal(t, RefuseNotDrained, rep.Refusal.Code)
+		require.Len(t, rep.Refusal.Agents, 1)
+		assert.Equal(t, "a-sus-mid", rep.Refusal.Agents[0].ID)
+		assert.Equal(t, "suspended", rep.Refusal.Agents[0].Phase)
+		assert.NotContains(t, f.hub.projects["p-1"].providers, applyInstanceID, "step 3 must not run")
+	})
+
+	t.Run("before switch", func(t *testing.T) {
+		f := newApplyFixture(t)
+		origHandler := f.hub.Config.Handler
+		f.hub.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origHandler.ServeHTTP(w, r)
+			if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/projects/p-1" {
+				f.hub.mu.Lock()
+				f.hub.agents[applyLegacyID] = []map[string]any{
+					{"id": "a-sus-post3", "name": "post-step3-sleeper", "slug": "post-step3-sleeper", "projectId": "p-global", "project": "global", "phase": "suspended"},
+				}
+				f.hub.mu.Unlock()
+			}
+		})
+		rep, err := f.apply()
+		require.Error(t, err)
+		require.NotNil(t, rep.Refusal)
+		assert.Equal(t, RefuseNotDrained, rep.Refusal.Code)
+		require.Len(t, rep.Refusal.Agents, 1)
+		assert.Equal(t, "a-sus-post3", rep.Refusal.Agents[0].ID)
+		assert.Equal(t, "suspended", rep.Refusal.Agents[0].Phase)
+
+		j, err := LoadJournal(f.g)
+		require.NoError(t, err)
+		assert.Equal(t, JournalApplying, j.State, "journal must not mark applied when a suspended agent remains on legacy")
+	})
+}
+
+func TestApplyAndColocated_ReportListsAdoptedAndSkippedAgentsByName(t *testing.T) {
+	f := newApplyFixture(t)
+	h, env := f.hub, f.env
+	h.agents[applyLegacyID] = []map[string]any{
+		{"id": "a-sus-web", "name": "sleeper-web", "slug": "sleeper-web", "projectId": "p-1", "project": "web", "phase": "suspended", "appliedConfig": map[string]any{"profile": "build"}},
+		{"id": "a-sus-global", "name": "explorer", "slug": "explorer", "projectId": "p-global", "project": "global", "phase": "suspended", "appliedConfig": map[string]any{"profile": "build"}},
+		{"id": "a-stop-web", "name": "done-web", "slug": "done-web", "projectId": "p-1", "project": "web", "phase": "stopped"},
+		{"id": "a-err-global", "name": "crashed-global", "slug": "crashed-global", "projectId": "p-global", "project": "global", "phase": "error"},
+	}
+	_, in := f.plan()
+
+	env.SeedOwnership = func(_, _, _, _ string) error { return nil }
+	env.CleanupAdoptedContainers = func(_ context.Context, _ config.V1RuntimeBrokerInstanceConfig, _ map[string]bool) error {
+		return nil
+	}
+
+	rep, err := Apply(context.Background(), env, in)
+	require.NoError(t, err)
+	assert.Equal(t, JournalApplied, rep.State)
+
+	require.Len(t, rep.AdoptedAgents, 2)
+	assert.Equal(t, "explorer", rep.AdoptedAgents[0].Name)
+	assert.Equal(t, "global", rep.AdoptedAgents[0].Project)
+	assert.Equal(t, "a-sus-global", rep.AdoptedAgents[0].AgentID)
+	assert.Equal(t, "sleeper-web", rep.AdoptedAgents[1].Name)
+	assert.Equal(t, "web", rep.AdoptedAgents[1].Project)
+	assert.Equal(t, "a-sus-web", rep.AdoptedAgents[1].AgentID)
+
+	require.Len(t, rep.SkippedAgents, 2)
+	assert.Equal(t, "crashed-global", rep.SkippedAgents[0].Name)
+	assert.Equal(t, "global", rep.SkippedAgents[0].Project)
+	assert.Equal(t, "error", rep.SkippedAgents[0].Phase)
+	assert.Equal(t, SkippedReasonTerminal, rep.SkippedAgents[0].Reason)
+	assert.Equal(t, "done-web", rep.SkippedAgents[1].Name)
+	assert.Equal(t, "web", rep.SkippedAgents[1].Project)
+	assert.Equal(t, "stopped", rep.SkippedAgents[1].Phase)
+	assert.Equal(t, SkippedReasonTerminal, rep.SkippedAgents[1].Reason)
+
+	var human bytes.Buffer
+	require.NoError(t, WriteReportHuman(&human, rep))
+	hOut := human.String()
+	assert.Contains(t, hOut, "Adopted suspended agents (2):")
+	assert.Contains(t, hOut, "explorer (a-sus-global, project global)")
+	assert.Contains(t, hOut, "sleeper-web (a-sus-web, project web)")
+	assert.Contains(t, hOut, "Skipped agents (2):")
+	assert.Contains(t, hOut, "crashed-global (a-err-global, project global): phase=error, reason=terminal_phase")
+	assert.Contains(t, hOut, "done-web (a-stop-web, project web): phase=stopped, reason=terminal_phase")
+	assert.NotContains(t, hOut, plantedApplyEnv)
+
+	var js bytes.Buffer
+	require.NoError(t, WriteReportJSON(&js, rep))
+	assert.NotContains(t, js.String(), plantedApplyEnv)
+	var decoded Report
+	require.NoError(t, json.Unmarshal(js.Bytes(), &decoded))
+	require.Len(t, decoded.AdoptedAgents, 2)
+	assert.Equal(t, "explorer", decoded.AdoptedAgents[0].Name)
+	assert.Equal(t, "global", decoded.AdoptedAgents[0].Project)
+	require.Len(t, decoded.SkippedAgents, 2)
+	assert.Equal(t, "crashed-global", decoded.SkippedAgents[0].Name)
+	assert.Equal(t, SkippedReasonTerminal, decoded.SkippedAgents[0].Reason)
+
+	// Status also surfaces adopted and skipped agents from the journal.
+	statusRep, err := Status(context.Background(), env)
+	require.NoError(t, err)
+	assert.Len(t, statusRep.AdoptedAgents, 2)
+	assert.Len(t, statusRep.SkippedAgents, 2)
+
+	// Refusal.Error() falls back to ProjectID when Project name is unset (SQLite Q7 path).
+	ref := refuse(RefuseNotDrained)
+	ref.Agents = []AgentEntry{{ID: "a-1", Name: "explorer", ProjectID: "proj-uuid-1", Phase: "suspended"}}
+	assert.Contains(t, ref.Error(), "agent explorer (a-1) in project proj-uuid-1, phase suspended")
+}

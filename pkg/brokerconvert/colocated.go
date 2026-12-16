@@ -317,8 +317,9 @@ func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, er
 	r := &run{ctx: ctx, env: env, j: st.j}
 	legacyID := st.plan.LegacyBrokerID
 	// P-3 (the legacy Runtime Broker has no active/blocking agents; suspended
-	// agents are collected for adoption); the server is up.
-	adoptable, ref := r.drainedCollect(legacyID, RefuseNotDrained)
+	// agents are collected for adoption and terminal agents are recorded as
+	// skipped); the server is up.
+	collected, ref := r.drainedCollect(legacyID, RefuseNotDrained)
 	if ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
@@ -326,13 +327,16 @@ func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, er
 	if ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
-	if ref := r.applyPrecheckAdoption(st, adoptable); ref != nil {
+	if ref := r.applyPrecheckAdoption(st, collected.adoptable); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	if ref := r.applyBegin(st); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
-	if ref := r.recordAdoptedAgents(st, adoptable); ref != nil {
+	if ref := r.recordAdoptedAgents(st, collected.adoptable); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
+	if ref := r.recordSkippedAgents(collected.skipped); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	// Each instance pre-registered over HTTP keeps a credentials file the
@@ -359,9 +363,10 @@ func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, er
 	if ref := r.applyAdoptHub(); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
-	// The re-check immediately before the stop (Q7 (c)); its time starts
-	// the stopped phase's time bound.
-	if ref := r.drained(legacyID, RefuseNotDrained); ref != nil {
+	// Strict post-adoption re-check immediately before the stop (Q7 (c)):
+	// refuse any remaining non-terminal agent on legacyID, including suspended.
+	// Its time starts the stopped phase's time bound.
+	if ref := r.drainedStrict(legacyID, RefuseNotDrained); ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
 	at := env.now().UTC()

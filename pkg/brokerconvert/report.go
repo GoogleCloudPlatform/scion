@@ -207,7 +207,8 @@ func (r *Refusal) Error() string {
 		fmt.Fprintf(&b, "; projects: %s", strings.Join(r.Projects, ", "))
 	}
 	for _, a := range r.Agents {
-		fmt.Fprintf(&b, "; agent %s (%s) in project %s, phase %s", a.Name, a.ID, a.Project, a.Phase)
+		fmt.Fprintf(&b, "; agent %s (%s) in project %s, phase %s",
+			reportAgentDisplayName(a.Name, a.Slug, a.ID), a.ID, reportAgentProject(a.Project, a.ProjectID), a.Phase)
 	}
 	return b.String()
 }
@@ -257,12 +258,26 @@ type ProjectLine struct {
 type AdoptedAgentLine struct {
 	AgentID           string    `json:"agentId"`
 	ProjectID         string    `json:"projectId"`
+	Project           string    `json:"project,omitempty"`
 	Slug              string    `json:"slug"`
+	Name              string    `json:"name,omitempty"`
 	TargetInstanceKey string    `json:"targetInstanceKey"`
 	FlatBrokerID      string    `json:"flatBrokerId,omitempty"`
 	OwnershipSeeded   StepState `json:"ownershipSeeded"`
 	ContainerCleaned  StepState `json:"containerCleaned"`
 	HubRepinned       StepState `json:"hubRepinned"`
+}
+
+// SkippedAgentLine is one non-adopted agent on the legacy Runtime Broker in a
+// report.
+type SkippedAgentLine struct {
+	AgentID   string `json:"agentId"`
+	ProjectID string `json:"projectId,omitempty"`
+	Project   string `json:"project,omitempty"`
+	Slug      string `json:"slug,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Phase     string `json:"phase,omitempty"`
+	Reason    string `json:"reason"`
 }
 
 // Report is the outcome of --apply, --status or --rollback.
@@ -275,6 +290,7 @@ type Report struct {
 	HostMode       string             `json:"hostMode,omitempty"`
 	Instances      []InstanceLine     `json:"instances"`
 	AdoptedAgents  []AdoptedAgentLine `json:"adoptedAgents,omitempty"`
+	SkippedAgents  []SkippedAgentLine `json:"skippedAgents,omitempty"`
 	Settings       StepState          `json:"settings,omitempty"`
 	Projects       []ProjectLine      `json:"projects"`
 	Switch         StepState          `json:"switch,omitempty"`
@@ -299,13 +315,18 @@ func reportFrom(mode string, j *Journal) *Report {
 		r.AdoptedAgents = append(r.AdoptedAgents, AdoptedAgentLine{
 			AgentID:           a.AgentID,
 			ProjectID:         a.ProjectID,
+			Project:           a.Project,
 			Slug:              a.Slug,
+			Name:              a.Name,
 			TargetInstanceKey: a.TargetInstanceKey,
 			FlatBrokerID:      a.FlatBrokerID,
 			OwnershipSeeded:   a.OwnershipSeeded.State,
 			ContainerCleaned:  a.ContainerCleaned.State,
 			HubRepinned:       a.HubRepinned.State,
 		})
+	}
+	for _, a := range j.SkippedAgents {
+		r.SkippedAgents = append(r.SkippedAgents, SkippedAgentLine(a))
 	}
 	r.Settings = j.Settings.State
 	for _, p := range j.Projects {
@@ -349,10 +370,31 @@ func WriteReportHuman(w io.Writer, r *Report) error {
 		}
 	}
 	if len(r.AdoptedAgents) > 0 {
-		b.WriteString("Adopted suspended agents:\n")
+		fmt.Fprintf(&b, "Adopted suspended agents (%d):\n", len(r.AdoptedAgents))
 		for _, a := range r.AdoptedAgents {
-			fmt.Fprintf(&b, "  %s (%s) -> %s: ownership=%s, container=%s, hub=%s\n",
-				a.AgentID, a.Slug, a.TargetInstanceKey, a.OwnershipSeeded, a.ContainerCleaned, a.HubRepinned)
+			name := reportAgentDisplayName(a.Name, a.Slug, a.AgentID)
+			proj := reportAgentProject(a.Project, a.ProjectID)
+			if proj != "" {
+				fmt.Fprintf(&b, "  %s (%s, project %s) -> %s: ownership=%s, container=%s, hub=%s\n",
+					name, a.AgentID, proj, a.TargetInstanceKey, a.OwnershipSeeded, a.ContainerCleaned, a.HubRepinned)
+			} else {
+				fmt.Fprintf(&b, "  %s (%s) -> %s: ownership=%s, container=%s, hub=%s\n",
+					name, a.AgentID, a.TargetInstanceKey, a.OwnershipSeeded, a.ContainerCleaned, a.HubRepinned)
+			}
+		}
+	}
+	if len(r.SkippedAgents) > 0 {
+		fmt.Fprintf(&b, "Skipped agents (%d):\n", len(r.SkippedAgents))
+		for _, a := range r.SkippedAgents {
+			name := reportAgentDisplayName(a.Name, a.Slug, a.AgentID)
+			proj := reportAgentProject(a.Project, a.ProjectID)
+			if proj != "" {
+				fmt.Fprintf(&b, "  %s (%s, project %s): phase=%s, reason=%s\n",
+					name, a.AgentID, proj, a.Phase, a.Reason)
+			} else {
+				fmt.Fprintf(&b, "  %s (%s): phase=%s, reason=%s\n",
+					name, a.AgentID, a.Phase, a.Reason)
+			}
 		}
 	}
 	if r.Settings != "" {
@@ -383,4 +425,21 @@ func WriteReportHuman(w io.Writer, r *Report) error {
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func reportAgentDisplayName(name, slug, id string) string {
+	if name != "" {
+		return name
+	}
+	if slug != "" {
+		return slug
+	}
+	return id
+}
+
+func reportAgentProject(project, projectID string) string {
+	if project != "" {
+		return project
+	}
+	return projectID
 }

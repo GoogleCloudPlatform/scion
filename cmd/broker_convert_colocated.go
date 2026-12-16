@@ -334,7 +334,6 @@ func legacyStoreSQLite(ctx context.Context, dsn, legacyID string, adoptedIDs ...
 					string(state.PhaseStopped),
 					string(state.PhaseError),
 					string(state.PhaseHalted),
-					string(state.PhaseSuspended),
 				),
 			),
 		).
