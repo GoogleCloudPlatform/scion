@@ -1178,11 +1178,7 @@ func (s *Server) validateAndPrepareImportedSettings(plan *projecttransfer.Import
 				present[projectSettingsFieldAutoExposePortsEnabled] = true
 			}
 		case "activeProfile":
-			if v, ok := asString(k, raw); ok {
-				s := v
-				ps.ActiveProfile = &s
-				present[projectSettingsFieldActiveProfile] = true
-			}
+			// Retired hosted-profile project setting; ignore on import.
 		case "defaultMaxTurns":
 			if v, ok := asInt(k, raw); ok {
 				n := v

@@ -24,7 +24,6 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -670,6 +669,17 @@ func (s *Server) validateProjectDefaultSAID(w http.ResponseWriter, ctx context.C
 	}
 
 	return true
+}
+
+// projectSettingsWithWarnings is a project settings response plus its
+// optimistic concurrency revision and advisory warnings. Embedding keeps the
+// settings fields at the top level, so clients that decode ProjectSettings are
+// unaffected.
+type projectSettingsWithWarnings struct {
+	*hubclient.ProjectSettings
+	Revision          int64                                            `json:"revision"`
+	TrajectoryCapture *telemetrycontract.TrajectoryCapturePolicyStatus `json:"trajectory_capture,omitempty"`
+	Warnings          []string                                         `json:"warnings,omitempty"`
 }
 
 // Bounds on the per-broker default service account map.

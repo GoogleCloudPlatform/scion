@@ -51,7 +51,7 @@ type fakeProjectSettingsHub struct {
 func newFakeProjectSettingsHub(t *testing.T) (*fakeProjectSettingsHub, hubclient.Client) {
 	t.Helper()
 	f := &fakeProjectSettingsHub{
-		settings: `{"defaultTemplate":"claude","defaultMaxTurns":100,"telemetryEnabled":true,"defaultResources":{"requests":{"cpu":"1","memory":"2Gi"},"limits":{"cpu":"2"}},"defaultGCPIdentityServiceAccountIDByProfile":{}}`,
+		settings: `{"defaultTemplate":"claude","defaultMaxTurns":100,"telemetryEnabled":true,"defaultResources":{"requests":{"cpu":"1","memory":"2Gi"},"limits":{"cpu":"2"}},"defaultGCPIdentityServiceAccountIDByBroker":{}}`,
 		resolved: `{"project":{"defaultTemplate":"claude"},"settings":{"scion.dev/default-template":{"projectSet":true,"projectValue":"claude","hubDefault":"present"},"scion.dev/default-model":{"projectSet":false,"projectValue":null,"hubDefault":"unknown"}}}`,
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -415,8 +415,8 @@ func TestProjectSettings_IdentityDelegatesToIdentityDefault(t *testing.T) {
 	withTextOutput(t)
 	f, c := newFakeProjectSettingsHub(t)
 	useFakeProject(t, c)
-	prevProfile := projSettingsProfile
-	t.Cleanup(func() { projSettingsProfile = prevProfile })
+	prevBroker := projSettingsBroker
+	t.Cleanup(func() { projSettingsBroker = prevBroker })
 	// The run path is called directly, not through cobra's Execute, so the
 	// commands need a context (the identity code derives its timeout from it).
 	for _, c := range []*cobra.Command{projectSettingsSetCmd, projectSettingsUnsetCmd} {
@@ -425,7 +425,7 @@ func TestProjectSettings_IdentityDelegatesToIdentityDefault(t *testing.T) {
 		t.Cleanup(func() { c.SetContext(prevCtx) })
 	}
 
-	projSettingsProfile = ""
+	projSettingsBroker = ""
 	require.NoError(t, runProjectSettingsCommand(projectSettingsSetCmd, []settingsChange{{Key: "default_gcp_identity", Value: "block"}}))
 	require.Len(t, f.puts, 1)
 	assert.JSONEq(t, `"block"`, string(f.puts[0]["defaultGCPIdentityMode"]), "the identity-default request: mode set, account cleared")
@@ -435,13 +435,13 @@ func TestProjectSettings_IdentityDelegatesToIdentityDefault(t *testing.T) {
 	require.Len(t, f.puts, 2)
 	assert.JSONEq(t, `""`, string(f.puts[1]["defaultGCPIdentityMode"]))
 
-	// The identity key goes alone, and --profile needs it.
+	// The identity key goes alone, and --broker needs it.
 	err := runProjectSettingsCommand(projectSettingsSetCmd, []settingsChange{{Key: "defaultGCPIdentity", Value: "block"}, {Key: "defaultModel", Value: "m"}})
 	require.Error(t, err)
-	projSettingsProfile = "small"
+	projSettingsBroker = "broker-1"
 	err = runProjectSettingsCommand(projectSettingsSetCmd, []settingsChange{{Key: "defaultModel", Value: "m"}})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--profile applies only to defaultGCPIdentity")
+	assert.Contains(t, err.Error(), "--broker applies only to defaultGCPIdentity")
 	assert.Len(t, f.puts, 2, "the refused commands sent nothing")
 }
 
@@ -634,36 +634,13 @@ func TestProjectSettings_IdentityKeyHasNoKeysBelow(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestProjectSettings_IdentityProfileUnsetDelegates is the positive --profile
-// case: unset with --profile removes only that profile's account, through the
-// identity-default code (read the map, send it back without the entry).
-func TestProjectSettings_IdentityProfileUnsetDelegates(t *testing.T) {
-	withTextOutput(t)
-	f, c := newFakeProjectSettingsHub(t)
-	f.settings = `{"defaultGCPIdentityServiceAccountIDByProfile":{"small":"sa-1","big":"sa-2"}}`
-	useFakeProject(t, c)
-	prevProfile := projSettingsProfile
-	t.Cleanup(func() { projSettingsProfile = prevProfile })
-	prevCtx := projectSettingsUnsetCmd.Context()
-	projectSettingsUnsetCmd.SetContext(context.Background())
-	t.Cleanup(func() { projectSettingsUnsetCmd.SetContext(prevCtx) })
-
-	projSettingsProfile = "small"
-	require.NoError(t, runProjectSettingsCommand(projectSettingsUnsetCmd, []settingsChange{{Key: "defaultGCPIdentity", Unset: true}}))
-	require.Len(t, f.puts, 1)
-	assert.JSONEq(t, `{"big":"sa-2"}`, string(f.puts[0]["defaultGCPIdentityServiceAccountIDByProfile"]))
-	_, modeSent := f.puts[0]["defaultGCPIdentityMode"]
-	assert.False(t, modeSent, "a per-profile unset leaves the project default alone")
-}
-
 func TestProjectSettings_IdentityBrokerUnsetAndValidation(t *testing.T) {
 	withTextOutput(t)
 	f, c := newFakeProjectSettingsHub(t)
 	f.settings = `{"defaultGCPIdentityServiceAccountIDByBroker":{"broker-stale":"sa-1","broker-keep":"sa-2"}}`
 	useFakeProject(t, c)
-	prevProfile, prevBroker := projSettingsProfile, projSettingsBroker
+	prevBroker := projSettingsBroker
 	t.Cleanup(func() {
-		projSettingsProfile = prevProfile
 		projSettingsBroker = prevBroker
 	})
 	for _, cmd := range []*cobra.Command{projectSettingsSetCmd, projectSettingsUnsetCmd} {
@@ -672,7 +649,6 @@ func TestProjectSettings_IdentityBrokerUnsetAndValidation(t *testing.T) {
 		t.Cleanup(func() { cmd.SetContext(prevCtx) })
 	}
 
-	projSettingsProfile = ""
 	projSettingsBroker = "broker-stale"
 	require.NoError(t, runProjectSettingsCommand(projectSettingsUnsetCmd, []settingsChange{{Key: "defaultGCPIdentity", Unset: true}}))
 	require.Len(t, f.puts, 1)
@@ -680,15 +656,10 @@ func TestProjectSettings_IdentityBrokerUnsetAndValidation(t *testing.T) {
 	_, modeSent := f.puts[0]["defaultGCPIdentityMode"]
 	assert.False(t, modeSent, "a per-broker unset leaves the project default alone")
 
-	// --broker rejects non-identity keys and cannot be combined with --profile.
+	// --broker rejects non-identity keys.
 	err := runProjectSettingsCommand(projectSettingsSetCmd, []settingsChange{{Key: "defaultModel", Value: "m"}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--broker applies only to defaultGCPIdentity")
-
-	projSettingsProfile = "small"
-	err = runProjectSettingsCommand(projectSettingsUnsetCmd, []settingsChange{{Key: "defaultGCPIdentity", Unset: true}})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--broker and --profile cannot be used together")
 	assert.Len(t, f.puts, 1)
 }
 

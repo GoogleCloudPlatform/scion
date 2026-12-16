@@ -368,10 +368,9 @@ type ProjectTemplateOverride struct {
 // because its string fields drop "" (omitempty) and a full ProjectSettings
 // round trip would resend every other setting.
 type ProjectGCPIdentityDefaultsUpdate struct {
-	Mode                      *string            `json:"defaultGCPIdentityMode,omitempty"`
-	ServiceAccountID          *string            `json:"defaultGCPIdentityServiceAccountID,omitempty"`
-	ServiceAccountIDByProfile *map[string]string `json:"defaultGCPIdentityServiceAccountIDByProfile,omitempty"`
-	ServiceAccountIDByBroker  *map[string]string `json:"defaultGCPIdentityServiceAccountIDByBroker,omitempty"`
+	Mode                     *string            `json:"defaultGCPIdentityMode,omitempty"`
+	ServiceAccountID         *string            `json:"defaultGCPIdentityServiceAccountID,omitempty"`
+	ServiceAccountIDByBroker *map[string]string `json:"defaultGCPIdentityServiceAccountIDByBroker,omitempty"`
 }
 
 // ResolvedHubDefault reports whether a hub-level default exists for a project

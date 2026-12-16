@@ -41,10 +41,6 @@ func TestProjectGCPIdentityDefaultsUpdate_Marshalling(t *testing.T) {
 	assert.JSONEq(t, `{"defaultGCPIdentityMode":"","defaultGCPIdentityServiceAccountID":""}`, string(b))
 
 	empty := map[string]string{}
-	b, err = json.Marshal(ProjectGCPIdentityDefaultsUpdate{ServiceAccountIDByProfile: &empty})
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"defaultGCPIdentityServiceAccountIDByProfile":{}}`, string(b))
-
 	b, err = json.Marshal(ProjectGCPIdentityDefaultsUpdate{ServiceAccountIDByBroker: &empty})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"defaultGCPIdentityServiceAccountIDByBroker":{}}`, string(b))
