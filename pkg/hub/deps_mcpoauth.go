@@ -53,23 +53,20 @@ func (d mcpOAuthDeps) IsReservedIdentity(email string) bool {
 }
 
 func (d mcpOAuthDeps) HasActiveWebSession(r *http.Request) bool {
-	if tok := extractBearerToken(r); tok != "" {
-		if d.s.authConfig.DevAuthEnabled && apiclient.ValidateDevToken(tok, d.s.authConfig.DevAuthToken) {
-			return true
-		}
-		if d.s.userTokenService != nil && detectTokenType(tok) == tokenTypeUser {
-			if claims, err := d.s.userTokenService.ValidateUserToken(tok); err == nil && claims != nil {
-				if !d.IsReservedIdentity(claims.Email) {
-					if u, err := d.s.store.GetUser(r.Context(), claims.Subject); err == nil && u != nil && u.Status == "active" && u.IsHumanKind() {
-						return true
-					}
+	tok := extractBearerToken(r)
+	if tok == "" {
+		return false
+	}
+	if d.s.authConfig.DevAuthEnabled && apiclient.ValidateDevToken(tok, d.s.authConfig.DevAuthToken) {
+		return true
+	}
+	if d.s.userTokenService != nil && detectTokenType(tok) == tokenTypeUser {
+		if claims, err := d.s.userTokenService.ValidateUserToken(tok); err == nil && claims != nil {
+			if !d.IsReservedIdentity(claims.Email) {
+				if u, err := d.s.store.GetUser(r.Context(), claims.Subject); err == nil && u != nil && u.Status == "active" && u.IsHumanKind() {
+					return true
 				}
 			}
-		}
-	}
-	if d.s.authConfig.ProxyAuthenticator != nil {
-		if ident, err := d.s.authConfig.ProxyAuthenticator.Authenticate(r); err == nil && ident != nil && !d.IsReservedIdentity(ident.Email) {
-			return true
 		}
 	}
 	return false

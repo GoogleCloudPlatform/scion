@@ -3739,6 +3739,8 @@ func isCompressBypassPath(path string) bool {
 		"/api/v1/artifacts/view/",
 		"/api/v1/artifacts/shared/",
 		"/api/v1/portview/",
+		"/api/v1/oauth/consent/",
+		"/api/v1/mcp-oauth/token",
 	} {
 		if strings.HasPrefix(path, prefix) {
 			return true

@@ -79,9 +79,11 @@ var decorationGuardAllowed = map[string]bool{
 	"internal/principal/identity.go:NewScopedUserIdentityWithDecoration":            true,
 	"internal/principal/identity.go:NewScopedUserIdentityWithCeilingAndDecoration":  true,
 	"internal/principal/identity.go:NewScopedUserIdentityWithBoundaryAndDecoration": true,
+	"internal/principal/identity.go:NewOAuthScopedUserIdentity":                     true,
 	"internal/principal/identity.go:newScopedUserIdentity":                          true,
 	"internal/principal/identity.go:(*ScopedUserIdentity).Decoration":               true,
 	"useraccesstoken.go:(*UserAccessTokenService).ValidateToken":                    true,
+	"mcpoauth/token.go:(*Service).ValidateAccessToken":                              true,
 	"internal/authz/authz.go:ClassifyCredential":                                    true,
 	"internal/principal/identity_credential.go:(CredentialDecoration).IsZero":       true,
 	"internal/principal/identity_credential.go:(CredentialDecoration).LogValue":     true,
@@ -132,6 +134,7 @@ var decorationSymbols = map[string]bool{
 	"NewScopedUserIdentityWithDecoration":            true,
 	"NewScopedUserIdentityWithCeilingAndDecoration":  true,
 	"NewScopedUserIdentityWithBoundaryAndDecoration": true,
+	"NewOAuthScopedUserIdentity":                     true,
 }
 
 // exprMentionsCredentialDecoration reports whether expr's type expression
