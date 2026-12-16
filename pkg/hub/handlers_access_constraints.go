@@ -1175,8 +1175,7 @@ func (s *Server) createAccessConstraint(w http.ResponseWriter, r *http.Request, 
 
 	slog.Info("access constraint created via preview",
 		"constraint_id", result.Constraint.ID,
-		"name", result.Constraint.Name,
-		"actor", user.Email(),
+		"actor_id", user.ID(),
 		"audit_id", result.AuditID,
 	)
 
@@ -1333,8 +1332,7 @@ func (s *Server) updateAccessConstraint(w http.ResponseWriter, r *http.Request, 
 
 	slog.Info("access constraint updated via preview",
 		"constraint_id", result.Constraint.ID,
-		"name", result.Constraint.Name,
-		"actor", user.Email(),
+		"actor_id", user.ID(),
 		"audit_id", result.AuditID,
 	)
 
@@ -1440,8 +1438,7 @@ func (s *Server) deleteAccessConstraint(w http.ResponseWriter, r *http.Request, 
 
 	slog.Info("access constraint deleted via preview",
 		"constraint_id", id,
-		"name", existing.Name,
-		"actor", user.Email(),
+		"actor_id", user.ID(),
 		"audit_id", result.AuditID,
 	)
 

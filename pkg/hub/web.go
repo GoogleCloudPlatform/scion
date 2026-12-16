@@ -1598,7 +1598,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 		// Clear the session and force re-login.
 		if !tokenValid {
 			ws.logger().Info("Hub token irrecoverably invalid, clearing session",
-				"user", session.Values[sessKeyUserEmail])
+				"user_id", session.Values[sessKeyUserID])
 			clearSession()
 			return
 		}
@@ -1611,7 +1611,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 					newAccess, newRefresh, expiresIn, err := ws.refreshHubTokens(r.Context(), refreshToken)
 					if errors.Is(err, errHubRefreshRefused) {
 						ws.logger().Info("Hub token refresh refused, clearing session",
-							"user", session.Values[sessKeyUserEmail])
+							"user_id", session.Values[sessKeyUserID])
 						clearSession()
 						return
 					}
@@ -4066,7 +4066,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				switch {
 				case err == nil:
 					if u.Status == store.UserStatusSuspended {
-						ws.logger().Warn("Proxy auth: session user is suspended", "email", u.Email, "user_id", u.ID)
+						ws.logger().Warn("Proxy auth: session user is suspended", "user_id", u.ID)
 						ws.serveSuspendedResponse(w, r, u.Email)
 						return
 					}
@@ -4111,7 +4111,6 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 					return
 				}
 				ws.logger().Info("Session role updated",
-					"email", email,
 					"old_role", currentRole,
 					"new_role", expectedRole,
 					"user_id", uid)
@@ -4188,7 +4187,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 		// carries the same check independently. Checked before authorization,
 		// before find-or-create, and before any session/token is issued.
 		if ws.isTransportIdentity(proxyUser.Email) || isReservedTestIdentityEmail(proxyUser.Email) {
-			ws.logger().Warn("Proxy auth: rejecting reserved identity", "email", proxyUser.Email)
+			ws.logger().Warn("Proxy auth: rejecting reserved identity")
 			http.Error(w, "access denied", http.StatusForbidden)
 			return
 		}
@@ -4200,7 +4199,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 		}
 
 		if !checkUserAuthorized(ctx, proxyUser.Email, ws.authorizedDomains(), ws.adminEmails(), ws.userAccessMode(), ws.store) {
-			ws.logger().Warn("Proxy auth: user not authorized", "email", proxyUser.Email)
+			ws.logger().Warn("Proxy auth: user not authorized")
 			// The decision above stands; the code is read again only for the
 			// audit reason. If it reads "" (settings changed in between), the
 			// reason follows the access mode.
@@ -4217,7 +4216,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 		roleChanged := false
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			// Genuine DB error — don't treat as "create new user"
-			ws.logger().Error("Proxy auth: failed to look up user", "email", proxyUser.Email, "error", err)
+			ws.logger().Error("Proxy auth: failed to look up user", "error", err)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -4236,11 +4235,11 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				LastLogin:   time.Now(),
 			}
 			if err := ws.store.CreateUser(ctx, user); err != nil {
-				ws.logger().Error("Proxy auth: failed to create user", "email", proxyUser.Email, "error", err)
+				ws.logger().Error("Proxy auth: failed to create user", "error", err)
 				http.Error(w, "internal server error", http.StatusInternalServerError)
 				return
 			}
-			ws.logger().Info("Proxy auth: created new user", "email", proxyUser.Email, "user_id", user.ID)
+			ws.logger().Info("Proxy auth: created new user", "user_id", user.ID)
 			// Cold-start fix: when a new user is provisioned as admin,
 			// immediately create the system-scoped super-admin RoleBinding
 			// (mirrors provisionUser in handlers_auth.go).
@@ -4250,7 +4249,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 		} else {
 			// Reject suspended users
 			if user.Status == "suspended" {
-				ws.logger().Warn("Proxy auth: user is suspended", "email", proxyUser.Email, "user_id", user.ID)
+				ws.logger().Warn("Proxy auth: user is suspended", "user_id", user.ID)
 				ws.serveSuspendedResponse(w, r, proxyUser.Email)
 				return
 			}
@@ -4266,7 +4265,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				applyDefaultGrants = true
 				// Transition invited → active on first login
 				// (mirrors handleOAuthCallback's invited→active block)
-				ws.logger().Info("user activated from invited state via proxy auth", "email", proxyUser.Email, "user_id", user.ID)
+				ws.logger().Info("user activated from invited state via proxy auth", "user_id", user.ID)
 				user.Status = store.UserStatusActive
 				if proxyUser.DisplayName != "" {
 					user.DisplayName = proxyUser.DisplayName
@@ -4297,7 +4296,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				proxyUIPromoted := hasUIPromotedBinding(ctx, ws.store, user.ID)
 				if newRole := determineUserRole(proxyUser.Email, ws.adminEmails(), user.Role, ws.isDemotionSafe(), proxyUIPromoted, ws.defaultUserRole()); user.Role != newRole {
 					oldRole := user.Role
-					ws.logger().Info("User role changed on proxy login", "email", proxyUser.Email, "old_role", oldRole, "new_role", newRole)
+					ws.logger().Info("User role changed on proxy login", "user_id", user.ID, "old_role", oldRole, "new_role", newRole)
 					user.Role = newRole
 					roleChanged = true
 					if oldRole == "admin" {
@@ -4336,7 +4335,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				return nil
 			})
 			if errors.Is(txErr, ErrUserSuspended) {
-				ws.logger().Warn("Proxy auth: user is suspended", "email", proxyUser.Email, "user_id", user.ID)
+				ws.logger().Warn("Proxy auth: user is suspended", "user_id", user.ID)
 				ws.serveSuspendedResponse(w, r, proxyUser.Email)
 				return
 			}
@@ -4344,11 +4343,11 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				if activating {
 					// The stored row is still invited: issue no token or
 					// session for it (mirrors provisionUser).
-					ws.logger().Error("Proxy auth: failed to activate invited user", "email", proxyUser.Email, "user_id", user.ID, "error", txErr)
+					ws.logger().Error("Proxy auth: failed to activate invited user", "user_id", user.ID, "error", txErr)
 					http.Error(w, "internal server error", http.StatusInternalServerError)
 					return
 				}
-				ws.logger().Warn("Failed to update user via proxy auth", "email", proxyUser.Email, "error", txErr)
+				ws.logger().Warn("Failed to update user via proxy auth", "user_id", user.ID, "error", txErr)
 				syncGrants = false
 			} else {
 				if freshUser != nil {
@@ -4380,7 +4379,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				grantErr = syncHubRoleGrants(ctx, ws.store, user.ID, user.Role, store.SystemReconcileCreatedBy)
 			}
 			if grantErr != nil {
-				ws.logger().Warn("Proxy auth: failed to sync hub role grants", "email", proxyUser.Email, "user_id", user.ID, "role", user.Role, "error", grantErr)
+				ws.logger().Warn("Proxy auth: failed to sync hub role grants", "user_id", user.ID, "role", user.Role, "error", grantErr)
 			}
 		}
 		if syncGrants && roleChanged {
@@ -4422,7 +4421,6 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 
 		ws.logger().Info("Proxy auth: session created",
 			"provider", ws.config.ProxyAuthenticator.Name(),
-			"email", user.Email,
 			"user_id", user.ID)
 
 		webUser := &webSessionUser{
@@ -4744,14 +4742,14 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 	// complete interactive OAuth, so this is not reachable in practice; kept
 	// for consistency with the other find-or-create paths.
 	if ws.isTransportIdentity(userInfo.Email) || isReservedTestIdentityEmail(userInfo.Email) {
-		ws.logger().Warn("OAuth callback: rejecting reserved identity", "email", userInfo.Email)
+		ws.logger().Warn("OAuth callback: rejecting reserved identity")
 		http.Redirect(w, r, "/login?error=unauthorized_domain", http.StatusFound)
 		return
 	}
 
 	// Check if user is authorized (admin bypass, domain check, access mode)
 	if denial := checkSignInDenial(ctx, userInfo.Email, ws.authorizedDomains(), ws.adminEmails(), ws.userAccessMode(), ws.store); denial != "" {
-		ws.logger().Warn("Unauthorized user", "email", userInfo.Email, "reason", denial)
+		ws.logger().Warn("Unauthorized user", "reason", denial)
 		ws.auditSignInDenied(ctx, userInfo.Email, denial)
 		http.Redirect(w, r, "/login?error="+url.QueryEscape(denial), http.StatusFound)
 		return
@@ -4778,7 +4776,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			LastLogin:   time.Now(),
 		}
 		if err := ws.store.CreateUser(ctx, user); err != nil {
-			ws.logger().Error("Failed to create user", "email", userInfo.Email, "error", err)
+			ws.logger().Error("Failed to create user", "error", err)
 			http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
 			return
 		}
@@ -4791,7 +4789,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 	} else {
 		// Reject suspended users
 		if user.Status == store.UserStatusSuspended {
-			ws.logger().Warn("login rejected: user is suspended", "email", userInfo.Email)
+			ws.logger().Warn("login rejected: user is suspended", "user_id", user.ID)
 			http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
 			return
 		}
@@ -4808,7 +4806,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			// Transition invited → active on first login
 			// TODO(NG4): This duplicates the invited→active logic in provisionUser.
 			// Consolidate into a shared function in a future refactor.
-			ws.logger().Info("user activated from invited state", "email", userInfo.Email, "user_id", user.ID)
+			ws.logger().Info("user activated from invited state", "user_id", user.ID)
 			user.Status = store.UserStatusActive
 			if userInfo.DisplayName != "" {
 				user.DisplayName = userInfo.DisplayName
@@ -4850,7 +4848,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			newRole := determineUserRole(userInfo.Email, ws.adminEmails(), user.Role, ws.isDemotionSafe(), oauthUIPromoted, ws.defaultUserRole())
 			if user.Role != newRole {
 				oldRole := user.Role
-				ws.logger().Info("User role changed on login", "email", userInfo.Email, "old_role", oldRole, "new_role", newRole)
+				ws.logger().Info("User role changed on login", "user_id", user.ID, "old_role", oldRole, "new_role", newRole)
 				user.Role = newRole
 				roleChanged = true
 				if oldRole == "admin" {
@@ -4890,7 +4888,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			return nil
 		})
 		if errors.Is(txErr, ErrUserSuspended) {
-			ws.logger().Warn("login rejected: user is suspended", "email", userInfo.Email)
+			ws.logger().Warn("login rejected: user is suspended", "user_id", user.ID)
 			http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
 			return
 		}
@@ -4902,7 +4900,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 				http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
 				return
 			}
-			ws.logger().Warn("Failed to update user on login", "email", userInfo.Email, "error", txErr)
+			ws.logger().Warn("Failed to update user on login", "user_id", user.ID, "error", txErr)
 			syncGrants = false
 		} else {
 			if freshUser != nil {
@@ -4934,7 +4932,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			grantErr = syncHubRoleGrants(ctx, ws.store, user.ID, user.Role, store.SystemReconcileCreatedBy)
 		}
 		if grantErr != nil {
-			ws.logger().Warn("OAuth login: failed to sync hub role grants", "email", userInfo.Email, "user_id", user.ID, "role", user.Role, "error", grantErr)
+			ws.logger().Warn("OAuth login: failed to sync hub role grants", "user_id", user.ID, "role", user.Role, "error", grantErr)
 		}
 	}
 	if syncGrants && roleChanged {

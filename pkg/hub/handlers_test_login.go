@@ -154,7 +154,7 @@ func (ws *WebServer) handleTestLogin(w http.ResponseWriter, r *http.Request) {
 	// hub grants and the audit table untouched.
 	existing, err := ws.store.GetUserByEmail(ctx, req.Email)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		slog.Error("test-login: failed to look up user", "email", req.Email, "error", err)
+		slog.Error("test-login: failed to look up user", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to look up user", nil)
 		return
 	}
@@ -232,7 +232,7 @@ func (ws *WebServer) handleTestLogin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, ErrCodeConflict, "user already exists", nil)
 			return
 		}
-		slog.Error("test-login: failed to save user", "email", req.Email, "created", created, "error", err)
+		slog.Error("test-login: failed to save user", "created", created, "error", err)
 		msg := "failed to update user"
 		if created {
 			msg = "failed to create user"
@@ -252,7 +252,7 @@ func (ws *WebServer) handleTestLogin(w http.ResponseWriter, r *http.Request) {
 	// (mirrors the other login paths). Best-effort: a failure is logged and
 	// the login continues.
 	if err := syncHubRoleGrants(ctx, ws.store, user.ID, user.Role, store.SystemReconcileCreatedBy); err != nil {
-		slog.Warn("test-login: failed to sync hub role grants", "email", req.Email, "user_id", user.ID, "role", user.Role, "error", err)
+		slog.Warn("test-login: failed to sync hub role grants", "user_id", user.ID, "role", user.Role, "error", err)
 	}
 
 	// Generate tokens

@@ -524,7 +524,7 @@ func (s *Server) handleProvisionUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		// Rows 19-20: the transaction rolled back.
-		slog.ErrorContext(ctx, "user provisioning failed", "operation", provisionOperationID, "email", spec.Email, "error", err)
+		slog.ErrorContext(ctx, "user provisioning failed", "operation", provisionOperationID, "error", err)
 		InternalError(w)
 		return
 	}
@@ -555,7 +555,7 @@ func (s *Server) handleProvisionUser(w http.ResponseWriter, r *http.Request) {
 		})
 	case PendingExistingIdentical:
 		slog.InfoContext(ctx, provisionReplayLogMsg, "operation", provisionOperationID,
-			"email", u.Email, "user_id", u.ID, "actor_id", actor.ID())
+			"user_id", u.ID, "actor_id", actor.ID())
 		writeJSON(w, http.StatusOK, ProvisionUserResponse{
 			User: provisionedUserView(u, detail), Created: false, Warnings: warnings,
 		})
@@ -598,7 +598,7 @@ func (s *Server) provisionPostCommit(r *http.Request, actor UserIdentity, u *sto
 	// disconnects, so they run on a context that keeps the request's values
 	// but not its cancellation.
 	ctx := context.WithoutCancel(r.Context())
-	slog.InfoContext(ctx, "user provisioned", "email", u.Email, "invited_by", actor.Email(), "user_id", u.ID)
+	slog.InfoContext(ctx, "user provisioned", "actor_id", actor.ID(), "user_id", u.ID)
 	if logger := s.auditLogger; logger != nil {
 		event := &InviteAuditEvent{
 			EventType:  InviteAuditUserProvisioned,
@@ -611,7 +611,7 @@ func (s *Server) provisionPostCommit(r *http.Request, actor UserIdentity, u *sto
 		}
 		if err := logger.LogInviteAuditEvent(ctx, event); err != nil {
 			slog.WarnContext(ctx, "user provisioned, but the invite audit event failed",
-				"email", u.Email, "user_id", u.ID, "error", err)
+				"user_id", u.ID, "error", err)
 		}
 	}
 	if s.events != nil {

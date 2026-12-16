@@ -126,7 +126,7 @@ func (s *Server) handleAdminUserInvite(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, ErrCodeConflict, "user already exists", nil)
 			return
 		}
-		slog.Error("failed to create invited user", "email", email, "error", err)
+		slog.Error("failed to create invited user", "error", err)
 		InternalError(w)
 		return
 	}
@@ -138,8 +138,7 @@ func (s *Server) handleAdminUserInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("user invited",
-		"email", email,
-		"invited_by", user.Email(),
+		"actor_id", user.ID(),
 		"user_id", newUser.ID,
 	)
 	LogInviteAudit(r.Context(), s.auditLogger, InviteAuditUserInvited, email, "", user.ID(), user.Email(), nil)
@@ -267,7 +266,7 @@ func (s *Server) handleAdminUserInviteBulk(w http.ResponseWriter, r *http.Reques
 		"failed", run.counts.Failed,
 		"membership_failed", run.counts.MembershipFailed,
 		"total", len(req.entries),
-		"invited_by", actor.Email(),
+		"actor_id", actor.ID(),
 	)
 	s.logInviteBatchRun(postCtx, actor, batchID, req.projects, run, complete)
 	if run.counts.Created > 0 && s.events != nil {

@@ -374,7 +374,7 @@ func (s *Server) createLimitDefinition(w http.ResponseWriter, r *http.Request, u
 	}
 
 	slog.Info("limit definition created",
-		"limit_id", created.ID, "name", created.Name, "actor", user.Email())
+		"limit_id", created.ID, "name", created.Name, "actor_id", user.ID())
 
 	writeJSON(w, http.StatusCreated, created)
 }
@@ -488,7 +488,7 @@ func (s *Server) updateLimitDefinition(w http.ResponseWriter, r *http.Request, i
 	}
 
 	slog.Info("limit definition updated",
-		"limit_id", updated.ID, "name", updated.Name, "actor", user.Email())
+		"limit_id", updated.ID, "name", updated.Name, "actor_id", user.ID())
 
 	writeJSON(w, http.StatusOK, updated)
 
@@ -527,7 +527,7 @@ func (s *Server) deleteLimitDefinition(w http.ResponseWriter, r *http.Request, i
 	}
 
 	slog.Info("limit definition deleted",
-		"limit_id", def.ID, "name", def.Name, "actor", user.Email())
+		"limit_id", def.ID, "name", def.Name, "actor_id", user.ID())
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -623,7 +623,7 @@ func (s *Server) createEntitlement(w http.ResponseWriter, r *http.Request, limit
 	}
 
 	slog.Info("entitlement binding created",
-		"binding_id", created.ID, "limit_id", limitID, "actor", user.Email())
+		"binding_id", created.ID, "limit_id", limitID, "actor_id", user.ID())
 	if pooledGroupLimit(limitDef.Name) {
 		s.InvalidatePooledGroupCacheAll()
 		if created.Value > 0 {
@@ -839,7 +839,7 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 	}
 
 	slog.Info("entitlement binding updated",
-		"binding_id", updated.ID, "actor", user.Email())
+		"binding_id", updated.ID, "actor_id", user.ID())
 	if pooledGroupLimit(limitDef.Name) {
 		s.InvalidatePooledGroupCacheAll()
 		_ = s.TokenBudgetEvaluator()
@@ -912,7 +912,7 @@ func (s *Server) deleteEntitlement(w http.ResponseWriter, r *http.Request, id st
 	}
 
 	slog.Info("entitlement binding deleted",
-		"binding_id", id, "actor", user.Email())
+		"binding_id", id, "actor_id", user.ID())
 	s.InvalidatePooledGroupCacheAll()
 	if existing != nil && existing.SubjectType == store.EntitlementSubjectGroup && existing.Value > 0 &&
 		limitDef != nil && pooledGroupLimit(limitDef.Name) {

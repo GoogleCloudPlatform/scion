@@ -1219,7 +1219,7 @@ func (svc *ProjectMembershipService) AddMember(ctx context.Context, req Membersh
 	svc.logger.Info("project member added via service",
 		"project_id", req.ProjectID, "binding_id", result.Binding.ID,
 		"role", roleDef.Name, "principal", req.PrincipalType+":"+req.PrincipalID,
-		"actor", req.Actor.Email())
+		"actor_id", req.Actor.ID())
 
 	return result, nil
 }
@@ -1478,7 +1478,7 @@ func (svc *ProjectMembershipService) UpdateMemberRole(ctx context.Context, req M
 	svc.logger.Info("project member role changed via service",
 		"project_id", req.ProjectID, "old_role", oldRoleDef.Name,
 		"new_role", newRoleDef.Name, "principal", existing.PrincipalType+":"+existing.PrincipalID,
-		"actor", req.Actor.Email())
+		"actor_id", req.Actor.ID())
 
 	return &MembershipResult{
 		Binding: created,
@@ -1653,7 +1653,7 @@ func (svc *ProjectMembershipService) RemoveMember(ctx context.Context, req Membe
 	svc.logger.Info("project member removed via service",
 		"project_id", req.ProjectID, "binding_id", req.BindingID,
 		"role", roleDef.Name, "principal", binding.PrincipalType+":"+binding.PrincipalID,
-		"actor", req.Actor.Email())
+		"actor_id", req.Actor.ID())
 
 	return &MembershipResult{
 		Binding: binding,
@@ -1979,7 +1979,7 @@ func (svc *ProjectMembershipService) TransferOwnership(ctx context.Context, req 
 		"project_id", req.ProjectID,
 		"old_owner", req.Actor.ID(),
 		"new_owner", req.NewOwnerID,
-		"actor", req.Actor.Email())
+		"actor_id", req.Actor.ID())
 
 	return &MembershipResult{
 		Binding:                 newOwnerBinding,

@@ -78,7 +78,7 @@ func (c *CompositeStore) MigrateAllowListToInvitedUsers(ctx context.Context) err
 			if needsBackfill {
 				if err := updateOp.Exec(ctx); err != nil {
 					slog.Warn("allowlist→invited migration: failed to backfill user fields",
-						"email", email, "error", err)
+						"user_id", existing.ID, "error", err)
 				} else {
 					backfilled++
 				}
@@ -114,7 +114,7 @@ func (c *CompositeStore) MigrateAllowListToInvitedUsers(ctx context.Context) err
 			// If creation fails due to a race (user was created between our
 			// check and now), log and continue — the migration is idempotent.
 			slog.Warn("allowlist→invited migration: failed to create invited user",
-				"email", email, "error", err)
+				"error", err)
 			continue
 		}
 		created++

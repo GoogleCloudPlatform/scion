@@ -377,7 +377,6 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 
 		if bindingEmailStale {
 			r.log.Info("google identity resolver: updating binding email",
-				"old", binding.Email, "new", normalizedEmail,
 				"sub", identity.Subject, "user_id", user.ID)
 			_ = r.extIDs.UpdateExternalIdentityEmail(ctx, binding.ID, normalizedEmail)
 		}
@@ -404,7 +403,6 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 		isGoogleServiceAccount(identity.Email)
 	if !authoritative {
 		r.log.Warn("google identity resolver: non-authoritative email, cannot auto-link",
-			"email", identity.Email,
 			"hd", identity.HostedDomain,
 			"sub", identity.Subject)
 		return nil, errNonAuthoritativeEmail
@@ -467,7 +465,6 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 
 		r.log.Info("google identity resolver: created new binding for existing user",
 			"sub", identity.Subject,
-			"email", normalizedEmail,
 			"user_id", existingUser.ID)
 		return existingUser, nil
 	}
@@ -588,10 +585,10 @@ func (r *GoogleIdentityResolver) provisionNewUser(ctx context.Context, identity 
 
 	if policy.PreAuthorized {
 		r.log.Info("google identity resolver: bypassing sign-in policy for pre-authorized principal",
-			"email", normalizedEmail, "sub", identity.Subject, "reason", "allowed_gcp_projects")
+			"sub", identity.Subject, "reason", "allowed_gcp_projects")
 	} else if !r.authorize(ctx, normalizedEmail) {
 		r.log.Warn("google identity resolver: user not authorized for auto-provisioning",
-			"email", normalizedEmail, "sub", identity.Subject)
+			"sub", identity.Subject)
 		// Same audit record as the existing-record branches (auditDenied in
 		// applyLiveSignInPolicy). The decision above stands; the code is
 		// read only for the audit reason, and "" makes the reason follow
@@ -625,7 +622,7 @@ func (r *GoogleIdentityResolver) provisionNewUser(ctx context.Context, identity 
 			if lookupErr != nil {
 				// No winner found — return the original create error (fail closed).
 				r.log.Error("google identity resolver: user creation conflict but no winner found",
-					"email", normalizedEmail, "create_error", createErr, "lookup_error", lookupErr)
+					"create_error", createErr, "lookup_error", lookupErr)
 				return nil, false, fmt.Errorf("create user: %w", createErr)
 			}
 			// The winner handback is policy-checked too, exactly like every
@@ -637,7 +634,7 @@ func (r *GoogleIdentityResolver) provisionNewUser(ctx context.Context, identity 
 				return nil, false, policyErr
 			}
 			r.log.Info("google identity resolver: resolved to existing user after email collision",
-				"email", normalizedEmail, "winner_user_id", winner.ID,
+				"winner_user_id", winner.ID,
 				"sub", identity.Subject)
 			return winner, false, nil
 		}
@@ -650,17 +647,16 @@ func (r *GoogleIdentityResolver) provisionNewUser(ctx context.Context, identity 
 	if r.policyDeps.applyDefaultGrants != nil {
 		if err := r.policyDeps.applyDefaultGrants(ctx, newUser.ID, newUser.Role); err != nil {
 			r.log.Warn("google identity resolver: failed to apply default user role grants",
-				"email", normalizedEmail, "user_id", newUser.ID, "role", newUser.Role, "error", err)
+				"user_id", newUser.ID, "role", newUser.Role, "error", err)
 		}
 	} else if r.policyDeps.syncGrants != nil {
 		if err := r.policyDeps.syncGrants(ctx, newUser.ID, newUser.Role); err != nil {
 			r.log.Warn("google identity resolver: failed to sync hub role grants",
-				"email", normalizedEmail, "user_id", newUser.ID, "role", newUser.Role, "error", err)
+				"user_id", newUser.ID, "role", newUser.Role, "error", err)
 		}
 	}
 
 	r.log.Info("google identity resolver: provisioned new user",
-		"email", normalizedEmail,
 		"user_id", newUser.ID,
 		"role", newUser.Role,
 		"sub", identity.Subject)

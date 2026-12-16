@@ -274,7 +274,7 @@ func (ws *WebServer) suspendedUserMiddleware(next http.Handler) http.Handler {
 					// redirect to login so the cookie cannot carry stale admin
 					// authority.
 					ws.logger().Warn("Suspended user check: user no longer exists",
-						"user_id", user.UserID, "email", user.Email)
+						"user_id", user.UserID)
 					ws.clearStaleSession(w, r)
 					return
 				}
@@ -288,7 +288,7 @@ func (ws *WebServer) suspendedUserMiddleware(next http.Handler) http.Handler {
 
 		if dbUser.Status == store.UserStatusSuspended {
 			ws.logger().Info("Suspended user check: access blocked",
-				"user_id", user.UserID, "email", user.Email)
+				"user_id", user.UserID)
 			ws.serveSuspendedResponse(w, r, user.Email)
 			return
 		}

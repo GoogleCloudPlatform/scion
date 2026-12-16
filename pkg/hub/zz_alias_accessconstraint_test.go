@@ -30,10 +30,6 @@ type (
 	adminUserInfo = accessconstraint.AdminUserInfo
 )
 
-const (
-	correlationIDKey = accessconstraint.CorrelationIDKey
-)
-
 func checkConstraintAdminLockout(p0 context.Context, p1 store.Store, p2 time.Time, p3 string, p4 string, p5 accessconstraint.AdminRemoval) error {
 	return accessconstraint.CheckConstraintAdminLockout(p0, p1, p2, p3, p4, p5)
 }
@@ -48,10 +44,6 @@ func constraintAllowsPermissionStore(p0 *store.AccessConstraint, p1 string) bool
 
 func constraintsBlockUser(p0 []*store.AccessConstraint, p1 accessconstraint.AdminUserInfo) bool {
 	return accessconstraint.ConstraintsBlockUser(p0, p1)
-}
-
-func correlationIDFromContext(p0 context.Context) string {
-	return accessconstraint.CorrelationIDFromContext(p0)
 }
 
 func invertClassification(p0 string) string {

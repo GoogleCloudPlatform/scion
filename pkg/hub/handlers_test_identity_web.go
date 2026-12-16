@@ -1050,7 +1050,7 @@ func (ws *WebServer) redeemOriginAllowed(r *http.Request) bool {
 // there is none). A write failure is logged and does not change the answer.
 func (ws *WebServer) auditTestIdentityRedeemRefusal(r *http.Request, clientIP, reason, hashPrefix, userID, assertionEmail string) {
 	slog.WarnContext(r.Context(), "test identity web session redeem refused", "reason", reason,
-		"code_hash_prefix", hashPrefix, "client_ip", clientIP, "assertion_email", assertionEmail)
+		"code_hash_prefix", hashPrefix, "client_ip", clientIP)
 	if ws.store == nil {
 		return
 	}
