@@ -835,11 +835,14 @@ func (e *deletionEngine) run() deletionOutcome {
 	func() {
 		ctx, cancel := e.step(deleteStepTimeout)
 		defer cancel()
-		s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+		record := &store.MutationAuditRecord{
 			MutationType: "agent_credential_revoke",
 			TargetType:   "agent_credential",
 			TargetID:     agent.ID,
-		})
+		}
+		auditActorFromContext(ctx).ApplyActor(record)
+		applyHubActorFallback(record)
+		s.emitMutationAudit(ctx, record)
 	}()
 
 	// Cancel pending scheduled events targeting or created by the agent.

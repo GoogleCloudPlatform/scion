@@ -476,3 +476,74 @@ func TestAgentDeleteFinalizingRetry_FreshClaimsRederive(t *testing.T) {
 		requireHardDeleted(t, f.s, f.agent.ID, f.del(t, "?force=true"))
 	})
 }
+
+func TestAgentDeleteCredentialRevokeAudit(t *testing.T) {
+	t.Run("background_no_identity_attributes_system_actor", func(t *testing.T) {
+		f := newFinalizingFixture(t, "cred-revoke-bg", 0)
+		f.claimHardAndRun(t)
+		f.srv.CloseAuditWriter(context.Background())
+
+		recs, _, err := f.s.ListMutationAudits(context.Background(), store.MutationAuditFilter{
+			MutationType: "agent_credential_revoke",
+			TargetID:     f.agent.ID,
+		})
+		require.NoError(t, err)
+		require.Len(t, recs, 1, "background deletion must persist agent_credential_revoke audit record")
+		assert.Equal(t, "agent_credential", recs[0].TargetType)
+		assert.Equal(t, "system", recs[0].ActorPrincipalKind)
+		assert.Equal(t, "hub", recs[0].ActorPrincipalID)
+
+		delRecs, _, err := f.s.ListMutationAudits(context.Background(), store.MutationAuditFilter{
+			MutationType: "agent_hard_delete",
+			TargetID:     f.agent.ID,
+		})
+		require.NoError(t, err)
+		require.Len(t, delRecs, 1)
+		assert.Equal(t, "system", delRecs[0].ActorPrincipalKind)
+		assert.Equal(t, "hub", delRecs[0].ActorPrincipalID)
+	})
+
+	t.Run("user_initiated_preserves_user_actor", func(t *testing.T) {
+		f := newFinalizingFixture(t, "cred-revoke-user", 0)
+		actor := NewAuthenticatedUser("user-del-audit-1", "del@example.com", "Del User", "member", "web")
+		reqCtx := contextWithIdentity(context.Background(), actor)
+
+		plan, err := f.srv.claimAgentDeletion(reqCtx, f.agent.ID,
+			agentDeleteParams{deleteFiles: true, removeBranch: true, hard: true, requestedBy: actor.ID()})
+		require.NoError(t, err)
+		require.NotNil(t, plan)
+		select {
+		case out := <-f.srv.runAgentDeletion(reqCtx, plan):
+			require.Equal(t, deletionOutcomeDeleted, out.kind, "%+v", out)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the delete engine did not finish")
+		}
+		f.srv.CloseAuditWriter(context.Background())
+
+		recs, _, err := f.s.ListMutationAudits(context.Background(), store.MutationAuditFilter{
+			MutationType: "agent_credential_revoke",
+			TargetID:     f.agent.ID,
+		})
+		require.NoError(t, err)
+		require.Len(t, recs, 1)
+		assert.Equal(t, "agent_credential", recs[0].TargetType)
+		assert.Equal(t, "user", recs[0].ActorPrincipalKind)
+		assert.Equal(t, actor.ID(), recs[0].ActorPrincipalID)
+	})
+
+	t.Run("unattributed_direct_emit_does_not_fallback_to_system", func(t *testing.T) {
+		f := newFinalizingFixture(t, "cred-revoke-direct", 0)
+		f.srv.emitMutationAuditSync(context.Background(), &store.MutationAuditRecord{
+			MutationType: "agent_credential_revoke",
+			TargetType:   "agent_credential",
+			TargetID:     f.agent.ID,
+		})
+
+		recs, _, err := f.s.ListMutationAudits(context.Background(), store.MutationAuditFilter{
+			MutationType: "agent_credential_revoke",
+			TargetID:     f.agent.ID,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, recs, "emitMutationAudit must not silently attribute identity-less callers to system/hub")
+	})
+}
