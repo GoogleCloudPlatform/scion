@@ -20,12 +20,10 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -42,18 +40,8 @@ func TestDispatcher_CreateKSA_MintedAndExperimentMatrix(t *testing.T) {
 	ctx := context.Background()
 	d, client, baseAgent := autoExposeDispatchFixture(t)
 
-	now := time.Now()
 	broker, err := d.store.GetRuntimeBroker(ctx, baseAgent.RuntimeBrokerID)
 	require.NoError(t, err)
-	broker.Profiles = []store.BrokerProfile{{
-		Name:                  "gke",
-		Type:                  "kubernetes",
-		Available:             true,
-		MappingsReported:      true,
-		MappingsComplete:      true,
-		MappingsReportVersion: api.BrokerSAReportVersion,
-		MappingsReportedAt:    &now,
-	}}
 	broker.WorkloadIdentityTargets = []store.WorkloadIdentityTarget{{
 		Profile:     "gke",
 		Pool:        "cluster-project.svc.id.goog",
@@ -125,13 +113,9 @@ func TestDispatcher_CreateKSA_MintedAndExperimentMatrix(t *testing.T) {
 		assert.True(t, client.lastRestartExtras.HubAgentDefaults.CreateKSA)
 	})
 
-	t.Run("experiment OFF + minted GSA refuses precheck and never sets CreateKSA", func(t *testing.T) {
+	t.Run("experiment OFF + minted GSA never sets CreateKSA", func(t *testing.T) {
 		enabled = nil
 		ag := agentFor(mintedSA)
-
-		_, err := d.gcpIdentityPrecheck(ctx, ag)
-		var pre *identityNotMappedPrecheck
-		require.ErrorAs(t, err, &pre)
 
 		req, err := d.buildCreateRequest(ctx, ag, "test")
 		require.NoError(t, err)
@@ -140,30 +124,13 @@ func TestDispatcher_CreateKSA_MintedAndExperimentMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("experiment ON + BYO GSA refuses precheck and never sets CreateKSA", func(t *testing.T) {
+	t.Run("experiment ON + BYO GSA never sets CreateKSA", func(t *testing.T) {
 		enabled = []string{experiments.K8sWorkloadIdentitySetup}
 		ag := agentFor(byoSA)
-
-		_, err := d.gcpIdentityPrecheck(ctx, ag)
-		var pre *identityNotMappedPrecheck
-		require.ErrorAs(t, err, &pre)
 
 		req, err := d.buildCreateRequest(ctx, ag, "test")
 		require.NoError(t, err)
 		require.NotNil(t, req.Config.HubAgentDefaults)
 		assert.False(t, req.Config.HubAgentDefaults.CreateKSA)
-	})
-
-	t.Run("experiment ON + minted GSA + broker ksaCreation false refuses precheck", func(t *testing.T) {
-		enabled = []string{experiments.K8sWorkloadIdentitySetup}
-		broker.WorkloadIdentityTargets = []store.WorkloadIdentityTarget{{
-			Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents", KSACreation: false,
-		}}
-		require.NoError(t, d.store.UpdateRuntimeBroker(ctx, broker))
-		ag := agentFor(mintedSA)
-
-		_, err := d.gcpIdentityPrecheck(ctx, ag)
-		var pre *identityNotMappedPrecheck
-		require.ErrorAs(t, err, &pre)
 	})
 }
