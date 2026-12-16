@@ -18,13 +18,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -45,7 +45,7 @@ func ValidateRequest(req *Request) error {
 		return fmt.Errorf("%w: targetMode must be %q", ErrInvalidRequest, store.SharingModeClonePerAgent)
 	}
 	if req.DefaultBranch != "" {
-		if err := validateDefaultBranch(req.DefaultBranch); err != nil {
+		if err := gitref.ValidBranch(req.DefaultBranch); err != nil {
 			return fmt.Errorf("%w: defaultBranch: %v", ErrInvalidRequest, err)
 		}
 	}
@@ -475,10 +475,12 @@ func (s *Service) preflight(ctx context.Context, project *store.Project, initiat
 	if s.deps.ResolvePaths != nil {
 		resolved, pErr := s.deps.ResolvePaths(ctx, project, req.PreserveAs)
 		if pErr != nil {
+			slog.WarnContext(ctx, "workspace migration preflight: cannot resolve workspace paths",
+				"project_id", project.ID, "preserve_as", req.PreserveAs, "error", pErr)
 			res.add(PreflightCheck{
 				Check:  CheckSourceMissing,
 				Status: CheckStatusBlock,
-				Detail: fmt.Sprintf("cannot resolve workspace paths: %v", pErr),
+				Detail: "cannot resolve workspace paths",
 			})
 			return res, paths, nil
 		}
@@ -677,31 +679,4 @@ func isSchemelessCanonicalRemote(raw string) bool {
 		}
 	}
 	return true
-}
-
-// validateDefaultBranch checks that a non-empty branch name is a safe git
-// branch name (accepting valid non-ASCII UTF-8) without control/whitespace
-// characters, glob characters, or ref-traversal syntax.
-func validateDefaultBranch(branch string) error {
-	if len(branch) > 255 {
-		return fmt.Errorf("exceeds 255 characters")
-	}
-	if !utf8.ValidString(branch) {
-		return fmt.Errorf("must be valid UTF-8")
-	}
-	for _, r := range branch {
-		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return fmt.Errorf("contains disallowed control or whitespace characters")
-		}
-	}
-	if strings.ContainsAny(branch, "*?[\\~^:") {
-		return fmt.Errorf("contains disallowed git ref characters")
-	}
-	if strings.Contains(branch, "..") || strings.Contains(branch, "@{") || strings.Contains(branch, "//") {
-		return fmt.Errorf("contains disallowed ref sequence")
-	}
-	if branch == "@" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".") || strings.HasSuffix(branch, ".lock") {
-		return fmt.Errorf("invalid git branch name")
-	}
-	return nil
 }

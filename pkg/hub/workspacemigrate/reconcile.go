@@ -421,12 +421,12 @@ func (s *Service) Resolve(ctx context.Context, project *store.Project, migration
 
 	now := s.now()
 	if req.Action == ResolveActionAbandon {
-		detail := "resolved by admin: abandoned"
 		if mig.ErrorDetail != "" {
-			detail = fmt.Sprintf("%s; resolved by admin: abandoned", mig.ErrorDetail)
+			slog.InfoContext(ctx, "workspace migration: admin abandoning needs_attention migration",
+				"migration_id", mig.ID, "project_id", mig.ProjectID, "prior_error_detail", mig.ErrorDetail)
 		}
 		updated, ok, err := s.deps.Migrations.TransitionNeedsAttentionWorkspaceMigration(
-			ctx, mig.ID, store.WorkspaceMigrationStateFailed, "", nil, &now, "abandoned_by_admin", detail,
+			ctx, mig.ID, store.WorkspaceMigrationStateFailed, "", nil, &now, "abandoned_by_admin", "resolved by admin: abandoned",
 		)
 		if err != nil {
 			return nil, fmt.Errorf("abandon workspace migration: %w", err)
@@ -453,7 +453,7 @@ func (s *Service) Resolve(ctx context.Context, project *store.Project, migration
 		priorCause = "admin retry of failed rollback"
 	}
 	acquired, ok, err := s.deps.Migrations.TransitionNeedsAttentionWorkspaceMigration(
-		ctx, mig.ID, store.WorkspaceMigrationStateRollingBack, s.newLeaseToken(), &leaseExp, nil, priorCode, priorCause,
+		ctx, mig.ID, store.WorkspaceMigrationStateRollingBack, s.newLeaseToken(), &leaseExp, nil, priorCode, safeFailureDetail(priorCode),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("retry workspace migration: %w", err)

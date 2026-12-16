@@ -653,6 +653,9 @@ func TestResolve_RetryAndAbandon(t *testing.T) {
 		if abandoned.State != store.WorkspaceMigrationStateFailed || abandoned.ErrorCode != "abandoned_by_admin" || abandoned.CompletedAt == nil {
 			t.Fatalf("unexpected abandoned row: %+v", abandoned)
 		}
+		if strings.Contains(abandoned.ErrorDetail, paths.Source) || strings.Contains(abandoned.ErrorDetail, paths.Dest) {
+			t.Fatalf("abandoned ErrorDetail leaked host paths: %q", abandoned.ErrorDetail)
+		}
 		if _, err := ms.GetActiveProjectWorkspaceMigration(ctx, proj.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("claim not released after abandon: %v", err)
 		}

@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -88,7 +89,7 @@ func ParseLsRemoteOutput(stdout, requestedBranch string) RemoteProbeResult {
 			// Format: "ref: refs/heads/<branch>\tHEAD"
 			fields := strings.Fields(strings.TrimPrefix(line, "ref:"))
 			if len(fields) >= 2 && fields[1] == "HEAD" {
-				if target, ok := strings.CutPrefix(fields[0], "refs/heads/"); ok && target != "" && validateDefaultBranch(target) == nil {
+				if target, ok := strings.CutPrefix(fields[0], "refs/heads/"); ok && target != "" && gitref.ValidBranch(target) == nil {
 					headSymrefBranch = target
 				}
 			}
