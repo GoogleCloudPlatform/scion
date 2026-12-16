@@ -184,6 +184,39 @@ describe('scion-review-note-dialog', () => {
     await el.updateComplete;
     expect(slDialog.hasAttribute('open')).toBe(false);
   });
+
+  it('stops multi-click (detail >= 2) overlay clicks in capture phase while allowing immediate single-click dismissal', async () => {
+    const el = await mount();
+    const pending = el.ask({ note: 'Note', number: 2, quote: '', context: '' });
+    await el.updateComplete;
+
+    const slDialog = el.shadowRoot!.querySelector('sl-dialog')!;
+    const sr = slDialog.attachShadow({ mode: 'open' });
+    const overlay = document.createElement('div');
+    overlay.setAttribute('part', 'overlay');
+    sr.appendChild(overlay);
+
+    const overlayClicks: number[] = [];
+    overlay.addEventListener('click', (e) => {
+      overlayClicks.push((e as MouseEvent).detail);
+      slDialog.dispatchEvent(
+        new CustomEvent('sl-request-close', { detail: { source: 'overlay' } })
+      );
+    });
+
+    // Click #2 of a double-click landing on the overlay is stopped before reaching it.
+    overlay.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, detail: 2 }));
+    await el.updateComplete;
+    expect(overlayClicks).toEqual([]);
+    expect(slDialog.hasAttribute('open')).toBe(true);
+
+    // A single-click (detail === 1) on the overlay immediately after ask() still dismisses.
+    overlay.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, detail: 1 }));
+    await expect(pending).resolves.toBeNull();
+    await el.updateComplete;
+    expect(overlayClicks).toEqual([1]);
+    expect(slDialog.hasAttribute('open')).toBe(false);
+  });
 });
 
 describe('scion-review-note-dialog: visualViewport mobile keyboard tracking', () => {

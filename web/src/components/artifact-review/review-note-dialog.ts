@@ -22,7 +22,7 @@
 
 import { LitElement, css, html, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
-import { customElement, property, query, state } from 'lit/decorators.js';
+import { customElement, eventOptions, property, query, state } from 'lit/decorators.js';
 
 import type { NoteRequest } from './editor/controller.js';
 import type { Agent } from '../../shared/types.js';
@@ -61,7 +61,6 @@ export class ScionReviewNoteDialog extends LitElement {
   @query('scion-mention-autocomplete') private autocomplete?: ScionMentionAutocomplete;
 
   private resolve: ((note: string | null) => void) | null = null;
-  private openedAt = 0;
 
   static override styles = [
     keyboardSafeDialogStyles,
@@ -176,7 +175,6 @@ export class ScionReviewNoteDialog extends LitElement {
     this.finish(null);
     this.req = req;
     this.value = req.note;
-    this.openedAt = performance.now();
     this.open = true;
     return new Promise((resolve) => {
       this.resolve = resolve;
@@ -272,14 +270,19 @@ export class ScionReviewNoteDialog extends LitElement {
     this.focusTextarea();
   };
 
-  private onRequestClose = (e: CustomEvent<{ source?: string }>): void => {
-    if (e.target !== e.currentTarget) return;
+  @eventOptions({ capture: true })
+  private onDialogClickCapture(e: MouseEvent): void {
     // Ignore the second click of a double-click on a comment badge whose
     // coordinates fall outside the centered dialog panel onto the overlay.
-    if (e.detail?.source === 'overlay' && performance.now() - this.openedAt < 350) {
-      e.preventDefault();
-      return;
+    if (e.detail < 2) return;
+    const target = e.composedPath()[0];
+    if (target instanceof Element && target.getAttribute('part') === 'overlay') {
+      e.stopPropagation();
     }
+  }
+
+  private onRequestClose = (e: CustomEvent<{ source?: string }>): void => {
+    if (e.target !== e.currentTarget) return;
     this.finish(null);
   };
 
@@ -290,6 +293,7 @@ export class ScionReviewNoteDialog extends LitElement {
     return html`<sl-dialog
       label=${label}
       ?open=${this.open}
+      @click=${this.onDialogClickCapture}
       @sl-initial-focus=${this.onInitialFocus}
       @sl-after-show=${this.onAfterShow}
       @sl-request-close=${this.onRequestClose}
