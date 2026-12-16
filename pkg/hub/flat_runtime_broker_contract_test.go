@@ -248,14 +248,8 @@ func TestFlatCreate_DefaultProfileNotAppliedWithWarning(t *testing.T) {
 	}
 	require.True(t, f.client.createCalled)
 	require.NotNil(t, f.client.lastCreateReq.Config)
-	assert.Empty(t, f.client.lastCreateReq.Config.Profile, "no profile is sent to a flat Runtime Broker")
-	found := false
-	for _, w := range resp.Warnings {
-		if strings.Contains(w, `default Runtime Broker Profile "local" was not applied`) {
-			found = true
-		}
-	}
-	assert.True(t, found, "a dispatch warning must report the dropped default profile, got %v", resp.Warnings)
+	assert.Empty(t, f.client.lastCreateReq.Config.Profile, "no profile is sent to a Runtime Broker")
+	assert.Empty(t, resp.Warnings, "stale activeProfile annotation is ignored silently without warnings")
 }
 
 func TestFlatCreate_PassthroughGateUsesTargetType(t *testing.T) {
