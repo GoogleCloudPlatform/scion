@@ -84,11 +84,17 @@ var (
 )
 
 // newSignedDownloadClient returns the plain object client: the default
-// transport with a response header timeout, and no instrumentation.
+// transport with a response header timeout, no instrumentation, and HTTP
+// redirect following disabled.
 func newSignedDownloadClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ResponseHeaderTimeout = signedDownloadHeaderTimeout
-	return &http.Client{Transport: tr}
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // sleepCtx waits d or until ctx ends.
