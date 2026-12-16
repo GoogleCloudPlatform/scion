@@ -95,6 +95,7 @@ var envContractStructuredKeys = map[string]bool{
 	"server.hub.conduit.peers":                    true, // list of objects
 	"server.hub.system_one.secret_names":          true, // map of string lists (ptone/scion#8414)
 	"server.hub.test_identities.workload_issuers": true, // list of objects (ptone/scion#4240)
+	"server.mcp.oauth.static_clients":             true, // list of objects (ptone/scion#11961)
 	"server.notification_channels":                true, // list of objects
 	"server.plugins.broker":                       true, // map of objects
 	"server.project_storage.nfs.shares":           true, // list of objects
