@@ -327,5 +327,14 @@ func TestHTMLDiscussionRoutes_ScopedUATAuthorization(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, doUAT(http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+subResp.ThreadIDs[0], "", readTok).Code)
 	require.Equal(t, http.StatusOK, doUAT(http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/comments?ids="+subResp.CommentIDs[0], "", readTok).Code)
-	require.Equal(t, http.StatusOK, doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending/discard", `{}`, writeTok).Code)
+
+	p2Rec := doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending",
+		`{"operationId":"00000000-0000-4000-8000-000000000004","viewedSeq":1,"anchor":{"kind":"element","file":"index.html","tag":"hero"},"body":"discard me"}`, writeTok)
+	require.Equal(t, http.StatusCreated, p2Rec.Code, p2Rec.Body.String())
+	var created2 struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(p2Rec.Body.Bytes(), &created2))
+	require.Equal(t, http.StatusOK, doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending/discard",
+		`{"items":[{"id":"`+created2.ID+`","expectedRev":1}]}`, writeTok).Code)
 }
