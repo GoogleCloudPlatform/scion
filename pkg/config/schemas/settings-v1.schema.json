@@ -4165,6 +4165,12 @@
           "description": "Optional #RRGGBB accent shorthand that generates a luminance-calibrated OKLCH primary 50..950 ramp.",
           "x-env-var": "SCION_SERVER_HUB_BRANDING_ACCENTCOLOR"
         },
+        "palette_mode": {
+          "type": "string",
+          "enum": ["accent_only", "derived"],
+          "description": "Palette derivation mode. Omit or set to \"accent_only\" for legacy primary-only derivation; set to \"derived\" for OKLCH whole-palette derivation (primary, accent-tinted neutrals, and harmonized status ramps).",
+          "x-env-var": "SCION_SERVER_HUB_BRANDING_PALETTEMODE"
+        },
         "palette": {
           "type": "object",
           "description": "Optional 50..950 shade scale overrides and light/dark semantic token overrides.",

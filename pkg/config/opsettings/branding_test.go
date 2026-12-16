@@ -33,6 +33,7 @@ func TestBrandingSection_KoanfRoundTripAndValidation(t *testing.T) {
 		"server.hub.branding.corners":         "square",
 		"server.hub.branding.font_sans":       "ibm-plex-sans",
 		"server.hub.branding.accent_color":    "#0d9488",
+		"server.hub.branding.palette_mode":    "derived",
 		"server.hub.branding.logo.light":      "https://cdn.example.com/acme.svg",
 		"server.hub.branding.palette.primary": map[string]interface{}{"600": "#0f766e"},
 	}, "."), nil)
@@ -68,6 +69,20 @@ func TestBrandingSection_KoanfRoundTripAndValidation(t *testing.T) {
 	}
 	if got := merged.String("server.hub.branding.font_sans"); got != "ibm-plex-sans" {
 		t.Errorf("merged font_sans = %q, want ibm-plex-sans", got)
+	}
+	if got := merged.String("server.hub.branding.palette_mode"); got != "derived" {
+		t.Errorf("merged palette_mode = %q, want derived", got)
+	}
+
+	// Invalid palette_mode enum value is rejected by JSON schema and Validate.
+	if errs := Validate(BrandingSectionName, json.RawMessage(`{"palette_mode":"auto"}`)); len(errs) == 0 {
+		t.Fatal("Validate should reject unknown palette_mode value auto")
+	}
+	if errs := Validate(BrandingSectionName, json.RawMessage(`{"palette_mode":"accent_only"}`)); len(errs) > 0 {
+		t.Fatalf("Validate should accept palette_mode accent_only, got: %v", errs)
+	}
+	if errs := Validate(BrandingSectionName, json.RawMessage(`{"palette_mode":"derived"}`)); len(errs) > 0 {
+		t.Fatalf("Validate should accept palette_mode derived, got: %v", errs)
 	}
 
 	// Invalid corners enum value is rejected by JSON schema.

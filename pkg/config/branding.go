@@ -51,6 +51,12 @@ const (
 	BrandCornersSquare  = "square"
 	BrandCornersRounded = "rounded"
 
+	// BrandPaletteModeAccentOnly and BrandPaletteModeDerived are the valid
+	// non-empty string enum values for BrandingConfig.PaletteMode. An empty
+	// value ("") defaults to legacy accent-only resolution.
+	BrandPaletteModeAccentOnly = "accent_only"
+	BrandPaletteModeDerived    = "derived"
+
 	// BrandFontSansDefault, BrandFontSansSystem, and the curated preset slugs
 	// are built-in values for BrandingConfig.FontSans. Any other string matching
 	// googleFontFamilyRe is treated as a Google Fonts family name.
@@ -285,6 +291,7 @@ type BrandingConfig struct {
 	Logo        *BrandingLogoConfig    `json:"logo,omitempty" yaml:"logo,omitempty" koanf:"logo"`
 	Icons       *BrandingIconsConfig   `json:"icons,omitempty" yaml:"icons,omitempty" koanf:"icons"`
 	AccentColor string                 `json:"accent_color,omitempty" yaml:"accent_color,omitempty" koanf:"accent_color"`
+	PaletteMode string                 `json:"palette_mode,omitempty" yaml:"palette_mode,omitempty" koanf:"palette_mode"`
 	Palette     *BrandingPaletteConfig `json:"palette,omitempty" yaml:"palette,omitempty" koanf:"palette"`
 }
 
@@ -299,6 +306,7 @@ func (c BrandingConfig) IsZero() bool {
 		c.Logo.IsZero() &&
 		c.Icons.IsZero() &&
 		c.AccentColor == "" &&
+		c.PaletteMode == "" &&
 		c.Palette.IsZero()
 }
 
@@ -317,6 +325,7 @@ func (c *BrandingConfig) Clone() *BrandingConfig {
 		Logo:        c.Logo.Clone(),
 		Icons:       c.Icons.Clone(),
 		AccentColor: c.AccentColor,
+		PaletteMode: c.PaletteMode,
 		Palette:     c.Palette.Clone(),
 	}
 }
@@ -357,6 +366,7 @@ type PublicBranding struct {
 	AppleTouchIconURL   string                   `json:"appleTouchIconUrl,omitempty"`
 	NotificationIconURL string                   `json:"notificationIconUrl,omitempty"`
 	ThemeColor          string                   `json:"themeColor"`
+	PaletteMode         string                   `json:"paletteMode,omitempty"`
 	CSSText             string                   `json:"cssText,omitempty"`
 	Light               *BrandingSemanticMode    `json:"light,omitempty"`
 	Dark                *BrandingSemanticMode    `json:"dark,omitempty"`
@@ -383,6 +393,7 @@ type ResolvedBranding struct {
 	IconMaskable512URL    string
 	NotificationIconURL   string
 	ThemeColor            string
+	PaletteMode           string
 	HasCustomPalette      bool
 	HasCustomStyle        bool
 	CSSText               string
@@ -465,6 +476,9 @@ func (r *ResolvedBranding) Public() *PublicBranding {
 		out.CSSText = r.CSSText
 	}
 	if r.HasCustomPalette {
+		if r.PaletteMode != "" {
+			out.PaletteMode = r.PaletteMode
+		}
 		lightCopy := r.Light
 		darkCopy := r.Dark
 		out.Light = &lightCopy
@@ -599,6 +613,19 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 	}
 	hasCustomStyle := corners != BrandCornersDefault || fontSans != BrandFontSansDefault
 
+	paletteMode := ""
+	if cfg.PaletteMode != "" {
+		switch cfg.PaletteMode {
+		case BrandPaletteModeAccentOnly, BrandPaletteModeDerived:
+			paletteMode = cfg.PaletteMode
+		default:
+			errs = append(errs, ValidationError{
+				Path:    BrandingSectionKey + ".palette_mode",
+				Message: fmt.Sprintf("must be %q or %q", BrandPaletteModeAccentOnly, BrandPaletteModeDerived),
+			})
+		}
+	}
+
 	// 2. Assets (logos and icons)
 	assets := make(map[string]ResolvedBrandAsset)
 	var totalAssetBytes int
@@ -698,6 +725,7 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 		IconMaskable512URL:    iconMaskable512URL,
 		NotificationIconURL:   notificationIconURL,
 		ThemeColor:            themeColor,
+		PaletteMode:           paletteMode,
 		HasCustomPalette:      hasCustomPalette,
 		HasCustomStyle:        hasCustomStyle,
 		CSSText:               cssText,

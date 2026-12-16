@@ -790,6 +790,7 @@ var BrandingKoanfPaths = []string{
 	"server.hub.branding.icons.icon_512",
 	"server.hub.branding.icons.icon_maskable_512",
 	"server.hub.branding.accent_color",
+	"server.hub.branding.palette_mode",
 	"server.hub.branding.palette",
 	"server.hub.branding.palette.primary",
 	"server.hub.branding.palette.neutral",

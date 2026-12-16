@@ -601,5 +601,1162 @@
         "server.hub.branding.palette.light.text|contrast (#1e293b) against light.bg (#334155) is 1.41:1, minimum WCAG AA is 4.50:1"
       ]
     }
+  ],
+  "derivedScenarios": [
+    {
+      "name": "derived-teal-harbor",
+      "input": {
+        "accentColor": "#0d9488",
+        "paletteMode": "derived"
+      },
+      "hasCustomPalette": true,
+      "light": {
+        "bg": "#f5fcfb",
+        "bg_subtle": "#eef7f6",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#232c2a",
+        "text_secondary": "#4e5957",
+        "text_muted": "#64706e",
+        "border": "#dde7e6",
+        "primary": "#007268",
+        "primary_hover": "#005d55",
+        "primary_active": "#004b45",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#151d1b",
+        "bg_subtle": "#232c2a",
+        "surface": "#232c2a",
+        "surface_raised": "#353f3d",
+        "text": "#eef7f6",
+        "text_secondary": "#c4cfcd",
+        "text_muted": "#a0aba9",
+        "border": "#353f3d",
+        "primary": "#48ada1",
+        "primary_hover": "#7dc9bf",
+        "primary_active": "#b3e2db",
+        "primary_text": "#121716"
+      },
+      "scales": {
+        "danger": {
+          "100": "#ffe7e1",
+          "200": "#ffcec1",
+          "300": "#ffa58e",
+          "400": "#f97757",
+          "50": "#fff5f2",
+          "500": "#db502d",
+          "600": "#b83714",
+          "700": "#9a2909",
+          "800": "#7d2108",
+          "900": "#631c0b",
+          "950": "#461307"
+        },
+        "neutral": {
+          "100": "#eef7f6",
+          "200": "#dde7e6",
+          "300": "#c4cfcd",
+          "400": "#a0aba9",
+          "50": "#f5fcfb",
+          "500": "#64706e",
+          "600": "#4e5957",
+          "700": "#353f3d",
+          "800": "#232c2a",
+          "900": "#151d1b",
+          "950": "#121716"
+        },
+        "primary": {
+          "100": "#daf1ed",
+          "200": "#b3e2db",
+          "300": "#7dc9bf",
+          "400": "#48ada1",
+          "50": "#eefaf8",
+          "500": "#008e82",
+          "600": "#007268",
+          "700": "#005d55",
+          "800": "#004b45",
+          "900": "#003c36",
+          "950": "#002a26"
+        },
+        "success": {
+          "100": "#dbf2df",
+          "200": "#b6e4bf",
+          "300": "#83cc94",
+          "400": "#53b06e",
+          "50": "#effaf1",
+          "500": "#20914b",
+          "600": "#007536",
+          "700": "#00602b",
+          "800": "#004e22",
+          "900": "#033e1a",
+          "950": "#032b11"
+        },
+        "warning": {
+          "100": "#f8ebd3",
+          "200": "#efd6a5",
+          "300": "#deb667",
+          "400": "#c69627",
+          "50": "#fdf6ea",
+          "500": "#a37700",
+          "600": "#835f00",
+          "700": "#6b4d00",
+          "800": "#573e00",
+          "900": "#463100",
+          "950": "#312200"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "derived-forest-moss-collision",
+      "input": {
+        "accentColor": "#059669",
+        "paletteMode": "derived"
+      },
+      "hasCustomPalette": true,
+      "light": {
+        "bg": "#f5fcf8",
+        "bg_subtle": "#eef7f3",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#232c27",
+        "text_secondary": "#4e5a54",
+        "text_muted": "#64716a",
+        "border": "#dde8e2",
+        "primary": "#007450",
+        "primary_hover": "#005f41",
+        "primary_active": "#004d34",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#151d19",
+        "bg_subtle": "#232c27",
+        "surface": "#232c27",
+        "surface_raised": "#353f3a",
+        "text": "#eef7f3",
+        "text_secondary": "#c4d0ca",
+        "text_muted": "#9faca5",
+        "border": "#353f3a",
+        "primary": "#47b085",
+        "primary_hover": "#7ccca7",
+        "primary_active": "#b2e3cb",
+        "primary_text": "#111714"
+      },
+      "scales": {
+        "danger": {
+          "100": "#ffe7e1",
+          "200": "#ffcec1",
+          "300": "#ffa58e",
+          "400": "#fb7655",
+          "50": "#fff5f2",
+          "500": "#dd4e2b",
+          "600": "#ba3510",
+          "700": "#9b2805",
+          "800": "#7e2006",
+          "900": "#631c09",
+          "950": "#471306"
+        },
+        "neutral": {
+          "100": "#eef7f3",
+          "200": "#dde8e2",
+          "300": "#c4d0ca",
+          "400": "#9faca5",
+          "50": "#f5fcf8",
+          "500": "#64716a",
+          "600": "#4e5a54",
+          "700": "#353f3a",
+          "800": "#232c27",
+          "900": "#151d19",
+          "950": "#111714"
+        },
+        "primary": {
+          "100": "#daf2e5",
+          "200": "#b2e3cb",
+          "300": "#7ccca7",
+          "400": "#47b085",
+          "50": "#eefaf4",
+          "500": "#009065",
+          "600": "#007450",
+          "700": "#005f41",
+          "800": "#004d34",
+          "900": "#003d28",
+          "950": "#002b1b"
+        },
+        "success": {
+          "100": "#dff1db",
+          "200": "#bee2b7",
+          "300": "#92ca86",
+          "400": "#6aae5b",
+          "50": "#f1faef",
+          "500": "#458f33",
+          "600": "#2e731c",
+          "700": "#225f11",
+          "800": "#1b4c0e",
+          "900": "#173d0e",
+          "950": "#0f2a09"
+        },
+        "warning": {
+          "100": "#f8ebd3",
+          "200": "#f0d5a4",
+          "300": "#e0b666",
+          "400": "#c89523",
+          "50": "#fdf6ea",
+          "500": "#a47700",
+          "600": "#845f00",
+          "700": "#6c4d00",
+          "800": "#583e00",
+          "900": "#463100",
+          "950": "#322200"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "derived-crimson-rose-collision",
+      "input": {
+        "accentColor": "#e11d48",
+        "paletteMode": "derived"
+      },
+      "hasCustomPalette": true,
+      "light": {
+        "bg": "#fff9f9",
+        "bg_subtle": "#fff2f2",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#332727",
+        "text_secondary": "#635353",
+        "text_muted": "#7b6a6a",
+        "border": "#f1e2e2",
+        "primary": "#e11d48",
+        "primary_hover": "#ca073c",
+        "primary_active": "#a80030",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#231919",
+        "bg_subtle": "#332727",
+        "surface": "#332727",
+        "surface_raised": "#473939",
+        "text": "#fff2f2",
+        "text_secondary": "#dac9c9",
+        "text_muted": "#b6a5a5",
+        "border": "#473939",
+        "primary": "#ff6f7b",
+        "primary_hover": "#ffa2a6",
+        "primary_active": "#ffcccd",
+        "primary_text": "#1c1414"
+      },
+      "scales": {
+        "danger": {
+          "100": "#ffe7e1",
+          "200": "#ffcec1",
+          "300": "#ffa58e",
+          "400": "#ff7350",
+          "50": "#fff5f2",
+          "500": "#e3481f",
+          "600": "#be2f00",
+          "700": "#9d2500",
+          "800": "#811d00",
+          "900": "#661803",
+          "950": "#491003"
+        },
+        "neutral": {
+          "100": "#fff2f2",
+          "200": "#f1e2e2",
+          "300": "#dac9c9",
+          "400": "#b6a5a5",
+          "50": "#fff9f9",
+          "500": "#7b6a6a",
+          "600": "#635353",
+          "700": "#473939",
+          "800": "#332727",
+          "900": "#231919",
+          "950": "#1c1414"
+        },
+        "primary": {
+          "100": "#ffe7e7",
+          "200": "#ffcccd",
+          "300": "#ffa2a6",
+          "400": "#ff6f7b",
+          "50": "#fff5f5",
+          "500": "#ee3052",
+          "600": "#ca073c",
+          "700": "#a80030",
+          "800": "#890125",
+          "900": "#6c0a1e",
+          "950": "#4d0714"
+        },
+        "success": {
+          "100": "#def2da",
+          "200": "#bce3b4",
+          "300": "#8fcb82",
+          "400": "#65af55",
+          "50": "#f0faee",
+          "500": "#3f8f2b",
+          "600": "#277410",
+          "700": "#1c5f05",
+          "800": "#164d06",
+          "900": "#143d09",
+          "950": "#0d2b06"
+        },
+        "warning": {
+          "100": "#fee9d2",
+          "200": "#fad2a3",
+          "300": "#eeb064",
+          "400": "#d88e1d",
+          "50": "#fff6eb",
+          "500": "#b17000",
+          "600": "#8e5a00",
+          "700": "#754900",
+          "800": "#5f3a00",
+          "900": "#4c2e00",
+          "950": "#361f00"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "derived-terracotta-ember",
+      "input": {
+        "accentColor": "#c2410c",
+        "paletteMode": "derived"
+      },
+      "hasCustomPalette": true,
+      "light": {
+        "bg": "#fff9f8",
+        "bg_subtle": "#fff3ef",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#332724",
+        "text_secondary": "#62544f",
+        "text_muted": "#7a6a65",
+        "border": "#f0e2de",
+        "primary": "#c2410c",
+        "primary_hover": "#b53c0a",
+        "primary_active": "#972e00",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#231916",
+        "bg_subtle": "#332724",
+        "surface": "#332724",
+        "surface_raised": "#473a36",
+        "text": "#fff3ef",
+        "text_secondary": "#d9cac5",
+        "text_muted": "#b6a5a0",
+        "border": "#473a36",
+        "primary": "#f57a53",
+        "primary_hover": "#ffa589",
+        "primary_active": "#ffcebe",
+        "primary_text": "#1c1412"
+      },
+      "scales": {
+        "danger": {
+          "100": "#ffe7e6",
+          "200": "#ffcccc",
+          "300": "#ffa3a4",
+          "400": "#ff6f78",
+          "50": "#fff5f5",
+          "500": "#e14656",
+          "600": "#be2b3f",
+          "700": "#9f1e32",
+          "800": "#811928",
+          "900": "#651720",
+          "950": "#480f15"
+        },
+        "neutral": {
+          "100": "#fff3ef",
+          "200": "#f0e2de",
+          "300": "#d9cac5",
+          "400": "#b6a5a0",
+          "50": "#fff9f8",
+          "500": "#7a6a65",
+          "600": "#62544f",
+          "700": "#473a36",
+          "800": "#332724",
+          "900": "#231916",
+          "950": "#1c1412"
+        },
+        "primary": {
+          "100": "#ffe7e0",
+          "200": "#ffcebe",
+          "300": "#ffa589",
+          "400": "#f57a53",
+          "50": "#fff5f2",
+          "500": "#d75527",
+          "600": "#b53c0a",
+          "700": "#972e00",
+          "800": "#7a2503",
+          "900": "#601f07",
+          "950": "#451505"
+        },
+        "success": {
+          "100": "#dff2db",
+          "200": "#bde3b5",
+          "300": "#91ca84",
+          "400": "#68ae58",
+          "50": "#f0faee",
+          "500": "#428f2f",
+          "600": "#2b7417",
+          "700": "#1f5f0c",
+          "800": "#194d0a",
+          "900": "#163d0c",
+          "950": "#0e2a07"
+        },
+        "warning": {
+          "100": "#fde9d3",
+          "200": "#f8d2a5",
+          "300": "#ebb166",
+          "400": "#d58f25",
+          "50": "#fff6eb",
+          "500": "#af7100",
+          "600": "#8d5a00",
+          "700": "#734900",
+          "800": "#5e3b00",
+          "900": "#4b2e00",
+          "950": "#362000"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "derived-yellow-warm-guard",
+      "input": {
+        "accentColor": "#eab308",
+        "paletteMode": "derived"
+      },
+      "hasCustomPalette": true,
+      "light": {
+        "bg": "#fdfaf4",
+        "bg_subtle": "#f9f5ed",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#2d2a22",
+        "text_secondary": "#5b574d",
+        "text_muted": "#726d63",
+        "border": "#e9e5dc",
+        "primary": "#806000",
+        "primary_hover": "#694e00",
+        "primary_active": "#553f00",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#1e1b15",
+        "bg_subtle": "#2d2a22",
+        "surface": "#2d2a22",
+        "surface_raised": "#403c34",
+        "text": "#f9f5ed",
+        "text_secondary": "#d1cdc3",
+        "text_muted": "#ada89e",
+        "border": "#403c34",
+        "primary": "#eab308",
+        "primary_hover": "#f0d69e",
+        "primary_active": "#f8ebd0",
+        "primary_text": "#181611"
+      },
+      "scales": {
+        "danger": {
+          "100": "#ffe7e2",
+          "200": "#ffcdc3",
+          "300": "#ffa492",
+          "400": "#fe735b",
+          "50": "#fff5f3",
+          "500": "#e04b33",
+          "600": "#bd311b",
+          "700": "#9e2410",
+          "800": "#801d0e",
+          "900": "#65190e",
+          "950": "#481108"
+        },
+        "neutral": {
+          "100": "#f9f5ed",
+          "200": "#e9e5dc",
+          "300": "#d1cdc3",
+          "400": "#ada89e",
+          "50": "#fdfaf4",
+          "500": "#726d63",
+          "600": "#5b574d",
+          "700": "#403c34",
+          "800": "#2d2a22",
+          "900": "#1e1b15",
+          "950": "#181611"
+        },
+        "primary": {
+          "100": "#f8ebd0",
+          "200": "#f0d69e",
+          "300": "#dfb659",
+          "400": "#c69700",
+          "50": "#fdf7e9",
+          "500": "#9f7900",
+          "600": "#806000",
+          "700": "#694e00",
+          "800": "#553f00",
+          "900": "#443200",
+          "950": "#302200"
+        },
+        "success": {
+          "100": "#def2dc",
+          "200": "#bbe3b8",
+          "300": "#8ccb88",
+          "400": "#61af5e",
+          "50": "#f0faef",
+          "500": "#399037",
+          "600": "#207420",
+          "700": "#156016",
+          "800": "#114d12",
+          "900": "#113d10",
+          "950": "#0b2b0a"
+        },
+        "warning": {
+          "100": "#fee9d4",
+          "200": "#fbd1a7",
+          "300": "#eeaf6b",
+          "400": "#d98d2f",
+          "50": "#fff6ec",
+          "500": "#b56e00",
+          "600": "#915800",
+          "700": "#774700",
+          "800": "#613900",
+          "900": "#4e2d00",
+          "950": "#381f00"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "derived-graphite-mono",
+      "input": {
+        "accentColor": "#475569",
+        "paletteMode": "derived"
+      },
+      "hasCustomPalette": true,
+      "light": {
+        "bg": "#f9fbfc",
+        "bg_subtle": "#f4f5f8",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#292a2c",
+        "text_secondary": "#55575a",
+        "text_muted": "#6c6e71",
+        "border": "#e4e5e8",
+        "primary": "#475569",
+        "primary_hover": "#394351",
+        "primary_active": "#2e3540",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#1a1b1d",
+        "bg_subtle": "#292a2c",
+        "surface": "#292a2c",
+        "surface_raised": "#3b3d3f",
+        "text": "#f4f5f8",
+        "text_secondary": "#cbcdd0",
+        "text_muted": "#a7a9ac",
+        "border": "#3b3d3f",
+        "primary": "#909fb3",
+        "primary_hover": "#b1bdce",
+        "primary_active": "#d1d9e5",
+        "primary_text": "#151617"
+      },
+      "scales": {
+        "danger": {
+          "100": "#ffe7e6",
+          "200": "#ffcccc",
+          "300": "#ffa3a4",
+          "400": "#f6767c",
+          "50": "#fff5f5",
+          "500": "#d84f5a",
+          "600": "#b63744",
+          "700": "#982936",
+          "800": "#7b212b",
+          "900": "#611c22",
+          "950": "#451317"
+        },
+        "neutral": {
+          "100": "#f4f5f8",
+          "200": "#e4e5e8",
+          "300": "#cbcdd0",
+          "400": "#a7a9ac",
+          "50": "#f9fbfc",
+          "500": "#6c6e71",
+          "600": "#55575a",
+          "700": "#3b3d3f",
+          "800": "#292a2c",
+          "900": "#1a1b1d",
+          "950": "#151617"
+        },
+        "primary": {
+          "100": "#e9edf2",
+          "200": "#d1d9e5",
+          "300": "#b1bdce",
+          "400": "#909fb3",
+          "50": "#f5f7fa",
+          "500": "#718095",
+          "600": "#58667a",
+          "700": "#475364",
+          "800": "#394351",
+          "900": "#2e3540",
+          "950": "#1f252d"
+        },
+        "success": {
+          "100": "#dbf2e2",
+          "200": "#b4e4c4",
+          "300": "#7fcc9c",
+          "400": "#4db078",
+          "50": "#eefaf2",
+          "500": "#119156",
+          "600": "#007443",
+          "700": "#005f36",
+          "800": "#004d2b",
+          "900": "#003d21",
+          "950": "#002b16"
+        },
+        "warning": {
+          "100": "#fce9d6",
+          "200": "#f8d2ac",
+          "300": "#eab174",
+          "400": "#d48f40",
+          "50": "#fff6ec",
+          "500": "#b56e00",
+          "600": "#915800",
+          "700": "#774700",
+          "800": "#613900",
+          "900": "#4e2d00",
+          "950": "#381f00"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "derived-achromatic-black",
+      "input": {
+        "accentColor": "#000000",
+        "paletteMode": "derived"
+      },
+      "hasCustomPalette": true,
+      "light": {
+        "bg": "#fafafa",
+        "bg_subtle": "#f5f5f5",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#2a2a2a",
+        "text_secondary": "#575757",
+        "text_muted": "#6e6e6e",
+        "border": "#e5e5e5",
+        "primary": "#000000",
+        "primary_hover": "#525252",
+        "primary_active": "#424242",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#1b1b1b",
+        "bg_subtle": "#2a2a2a",
+        "surface": "#2a2a2a",
+        "surface_raised": "#3d3d3d",
+        "text": "#f5f5f5",
+        "text_secondary": "#cdcdcd",
+        "text_muted": "#a9a9a9",
+        "border": "#3d3d3d",
+        "primary": "#9e9e9e",
+        "primary_hover": "#bcbcbc",
+        "primary_active": "#d8d8d8",
+        "primary_text": "#161616"
+      },
+      "scales": {
+        "danger": {
+          "100": "#ffe7e4",
+          "200": "#ffcdc6",
+          "300": "#ffa499",
+          "400": "#f6776c",
+          "50": "#fff5f3",
+          "500": "#d85148",
+          "600": "#b63832",
+          "700": "#982b26",
+          "800": "#7b221e",
+          "900": "#611d19",
+          "950": "#451411"
+        },
+        "neutral": {
+          "100": "#f5f5f5",
+          "200": "#e5e5e5",
+          "300": "#cdcdcd",
+          "400": "#a9a9a9",
+          "50": "#fafafa",
+          "500": "#6e6e6e",
+          "600": "#575757",
+          "700": "#3d3d3d",
+          "800": "#2a2a2a",
+          "900": "#1b1b1b",
+          "950": "#161616"
+        },
+        "primary": {
+          "100": "#ececec",
+          "200": "#d8d8d8",
+          "300": "#bcbcbc",
+          "400": "#9e9e9e",
+          "50": "#f7f7f7",
+          "500": "#7e7e7e",
+          "600": "#656565",
+          "700": "#525252",
+          "800": "#424242",
+          "900": "#353535",
+          "950": "#242424"
+        },
+        "success": {
+          "100": "#ddf2df",
+          "200": "#bae3be",
+          "300": "#8aca93",
+          "400": "#5eaf6c",
+          "50": "#f0faf0",
+          "500": "#348f49",
+          "600": "#1a7433",
+          "700": "#0f5f27",
+          "800": "#0d4d1f",
+          "900": "#0e3d19",
+          "950": "#092b11"
+        },
+        "warning": {
+          "100": "#faead5",
+          "200": "#f3d4aa",
+          "300": "#e4b370",
+          "400": "#cc9338",
+          "50": "#fef6eb",
+          "500": "#ab7300",
+          "600": "#8a5c00",
+          "700": "#714b00",
+          "800": "#5c3c00",
+          "900": "#4a2f00",
+          "950": "#352000"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "derived-achromatic-white",
+      "input": {
+        "accentColor": "#ffffff",
+        "paletteMode": "derived"
+      },
+      "hasCustomPalette": true,
+      "light": {
+        "bg": "#fafafa",
+        "bg_subtle": "#f5f5f5",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#2a2a2a",
+        "text_secondary": "#575757",
+        "text_muted": "#6e6e6e",
+        "border": "#e5e5e5",
+        "primary": "#656565",
+        "primary_hover": "#525252",
+        "primary_active": "#424242",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#1b1b1b",
+        "bg_subtle": "#2a2a2a",
+        "surface": "#2a2a2a",
+        "surface_raised": "#3d3d3d",
+        "text": "#f5f5f5",
+        "text_secondary": "#cdcdcd",
+        "text_muted": "#a9a9a9",
+        "border": "#3d3d3d",
+        "primary": "#ffffff",
+        "primary_hover": "#bcbcbc",
+        "primary_active": "#d8d8d8",
+        "primary_text": "#161616"
+      },
+      "scales": {
+        "danger": {
+          "100": "#ffe7e4",
+          "200": "#ffcdc6",
+          "300": "#ffa499",
+          "400": "#f6776c",
+          "50": "#fff5f3",
+          "500": "#d85148",
+          "600": "#b63832",
+          "700": "#982b26",
+          "800": "#7b221e",
+          "900": "#611d19",
+          "950": "#451411"
+        },
+        "neutral": {
+          "100": "#f5f5f5",
+          "200": "#e5e5e5",
+          "300": "#cdcdcd",
+          "400": "#a9a9a9",
+          "50": "#fafafa",
+          "500": "#6e6e6e",
+          "600": "#575757",
+          "700": "#3d3d3d",
+          "800": "#2a2a2a",
+          "900": "#1b1b1b",
+          "950": "#161616"
+        },
+        "primary": {
+          "100": "#ececec",
+          "200": "#d8d8d8",
+          "300": "#bcbcbc",
+          "400": "#9e9e9e",
+          "50": "#f7f7f7",
+          "500": "#7e7e7e",
+          "600": "#656565",
+          "700": "#525252",
+          "800": "#424242",
+          "900": "#353535",
+          "950": "#242424"
+        },
+        "success": {
+          "100": "#ddf2df",
+          "200": "#bae3be",
+          "300": "#8aca93",
+          "400": "#5eaf6c",
+          "50": "#f0faf0",
+          "500": "#348f49",
+          "600": "#1a7433",
+          "700": "#0f5f27",
+          "800": "#0d4d1f",
+          "900": "#0e3d19",
+          "950": "#092b11"
+        },
+        "warning": {
+          "100": "#faead5",
+          "200": "#f3d4aa",
+          "300": "#e4b370",
+          "400": "#cc9338",
+          "50": "#fef6eb",
+          "500": "#ab7300",
+          "600": "#8a5c00",
+          "700": "#714b00",
+          "800": "#5c3c00",
+          "900": "#4a2f00",
+          "950": "#352000"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "derived-inert-no-accent",
+      "input": {
+        "paletteMode": "derived"
+      },
+      "hasCustomPalette": false,
+      "light": {
+        "bg": "#f8fafc",
+        "bg_subtle": "#f1f5f9",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#1e293b",
+        "text_secondary": "#475569",
+        "text_muted": "#64748b",
+        "border": "#e2e8f0",
+        "primary": "#3b82f6",
+        "primary_hover": "#2563eb",
+        "primary_active": "#1d4ed8",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#0f172a",
+        "bg_subtle": "#1e293b",
+        "surface": "#1e293b",
+        "surface_raised": "#334155",
+        "text": "#f1f5f9",
+        "text_secondary": "#cbd5e1",
+        "text_muted": "#94a3b8",
+        "border": "#334155",
+        "primary": "#60a5fa",
+        "primary_hover": "#93c5fd",
+        "primary_active": "#3b82f6",
+        "primary_text": "#0f172a"
+      },
+      "scales": {
+        "danger": {
+          "100": "#fee2e2",
+          "200": "#fecaca",
+          "300": "#fca5a5",
+          "400": "#f87171",
+          "50": "#fef2f2",
+          "500": "#ef4444",
+          "600": "#dc2626",
+          "700": "#b91c1c",
+          "800": "#991b1b",
+          "900": "#7f1d1d",
+          "950": "#450a0a"
+        },
+        "neutral": {
+          "100": "#f1f5f9",
+          "200": "#e2e8f0",
+          "300": "#cbd5e1",
+          "400": "#94a3b8",
+          "50": "#f8fafc",
+          "500": "#64748b",
+          "600": "#475569",
+          "700": "#334155",
+          "800": "#1e293b",
+          "900": "#0f172a",
+          "950": "#0f172a"
+        },
+        "primary": {
+          "100": "#dbeafe",
+          "200": "#bfdbfe",
+          "300": "#93c5fd",
+          "400": "#60a5fa",
+          "50": "#eff6ff",
+          "500": "#3b82f6",
+          "600": "#2563eb",
+          "700": "#1d4ed8",
+          "800": "#1e40af",
+          "900": "#1e3a8a",
+          "950": "#172554"
+        },
+        "success": {
+          "100": "#dcfce7",
+          "200": "#bbf7d0",
+          "300": "#86efac",
+          "400": "#4ade80",
+          "50": "#f0fdf4",
+          "500": "#22c55e",
+          "600": "#16a34a",
+          "700": "#15803d",
+          "800": "#166534",
+          "900": "#14532d",
+          "950": "#052e16"
+        },
+        "warning": {
+          "100": "#fef3c7",
+          "200": "#fde68a",
+          "300": "#fcd34d",
+          "400": "#fbbf24",
+          "50": "#fffbeb",
+          "500": "#f59e0b",
+          "600": "#d97706",
+          "700": "#b45309",
+          "800": "#92400e",
+          "900": "#78350f",
+          "950": "#451a03"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "derived-with-overrides",
+      "input": {
+        "accentColor": "#0d9488",
+        "paletteMode": "derived",
+        "palette": {
+          "neutral": {
+            "50": "#ffffff"
+          },
+          "light": {
+            "bg": "#fafafa"
+          }
+        }
+      },
+      "hasCustomPalette": true,
+      "light": {
+        "bg": "#fafafa",
+        "bg_subtle": "#eef7f6",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#232c2a",
+        "text_secondary": "#4e5957",
+        "text_muted": "#64706e",
+        "border": "#dde7e6",
+        "primary": "#007268",
+        "primary_hover": "#005d55",
+        "primary_active": "#004b45",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#151d1b",
+        "bg_subtle": "#232c2a",
+        "surface": "#232c2a",
+        "surface_raised": "#353f3d",
+        "text": "#eef7f6",
+        "text_secondary": "#c4cfcd",
+        "text_muted": "#a0aba9",
+        "border": "#353f3d",
+        "primary": "#48ada1",
+        "primary_hover": "#7dc9bf",
+        "primary_active": "#b3e2db",
+        "primary_text": "#121716"
+      },
+      "scales": {
+        "danger": {
+          "100": "#ffe7e1",
+          "200": "#ffcec1",
+          "300": "#ffa58e",
+          "400": "#f97757",
+          "50": "#fff5f2",
+          "500": "#db502d",
+          "600": "#b83714",
+          "700": "#9a2909",
+          "800": "#7d2108",
+          "900": "#631c0b",
+          "950": "#461307"
+        },
+        "neutral": {
+          "100": "#eef7f6",
+          "200": "#dde7e6",
+          "300": "#c4cfcd",
+          "400": "#a0aba9",
+          "50": "#ffffff",
+          "500": "#64706e",
+          "600": "#4e5957",
+          "700": "#353f3d",
+          "800": "#232c2a",
+          "900": "#151d1b",
+          "950": "#121716"
+        },
+        "primary": {
+          "100": "#daf1ed",
+          "200": "#b3e2db",
+          "300": "#7dc9bf",
+          "400": "#48ada1",
+          "50": "#eefaf8",
+          "500": "#008e82",
+          "600": "#007268",
+          "700": "#005d55",
+          "800": "#004b45",
+          "900": "#003c36",
+          "950": "#002a26"
+        },
+        "success": {
+          "100": "#dbf2df",
+          "200": "#b6e4bf",
+          "300": "#83cc94",
+          "400": "#53b06e",
+          "50": "#effaf1",
+          "500": "#20914b",
+          "600": "#007536",
+          "700": "#00602b",
+          "800": "#004e22",
+          "900": "#033e1a",
+          "950": "#032b11"
+        },
+        "warning": {
+          "100": "#f8ebd3",
+          "200": "#efd6a5",
+          "300": "#deb667",
+          "400": "#c69627",
+          "50": "#fdf6ea",
+          "500": "#a37700",
+          "600": "#835f00",
+          "700": "#6b4d00",
+          "800": "#573e00",
+          "900": "#463100",
+          "950": "#312200"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "derived-seeded-from-light-primary",
+      "input": {
+        "paletteMode": "derived",
+        "palette": {
+          "light": {
+            "primary": "#0f766e"
+          }
+        }
+      },
+      "hasCustomPalette": true,
+      "light": {
+        "bg": "#f6fcfb",
+        "bg_subtle": "#f0f7f6",
+        "surface": "#ffffff",
+        "surface_raised": "#ffffff",
+        "text": "#242b2a",
+        "text_secondary": "#505957",
+        "text_muted": "#66706e",
+        "border": "#dfe7e6",
+        "primary": "#0f766e",
+        "primary_hover": "#075d56",
+        "primary_active": "#084b46",
+        "primary_text": "#ffffff"
+      },
+      "dark": {
+        "bg": "#161c1b",
+        "bg_subtle": "#242b2a",
+        "surface": "#242b2a",
+        "surface_raised": "#363e3d",
+        "text": "#f0f7f6",
+        "text_secondary": "#c6cfce",
+        "text_muted": "#a1aba9",
+        "border": "#363e3d",
+        "primary": "#5caba2",
+        "primary_hover": "#89c7c0",
+        "primary_active": "#b9e0db",
+        "primary_text": "#121716"
+      },
+      "scales": {
+        "danger": {
+          "100": "#ffe7e1",
+          "200": "#ffcec1",
+          "300": "#ffa58e",
+          "400": "#f87858",
+          "50": "#fff5f2",
+          "500": "#da512f",
+          "600": "#b73816",
+          "700": "#992a0b",
+          "800": "#7c220a",
+          "900": "#621d0c",
+          "950": "#461407"
+        },
+        "neutral": {
+          "100": "#f0f7f6",
+          "200": "#dfe7e6",
+          "300": "#c6cfce",
+          "400": "#a1aba9",
+          "50": "#f6fcfb",
+          "500": "#66706e",
+          "600": "#505957",
+          "700": "#363e3d",
+          "800": "#242b2a",
+          "900": "#161c1b",
+          "950": "#121716"
+        },
+        "primary": {
+          "100": "#ddf0ed",
+          "200": "#b9e0db",
+          "300": "#89c7c0",
+          "400": "#5caba2",
+          "50": "#eff9f8",
+          "500": "#308c83",
+          "600": "#147169",
+          "700": "#075d56",
+          "800": "#084b46",
+          "900": "#0b3b37",
+          "950": "#072926"
+        },
+        "success": {
+          "100": "#dbf2e0",
+          "200": "#b6e4c0",
+          "300": "#83cc95",
+          "400": "#54b06f",
+          "50": "#effaf1",
+          "500": "#22914c",
+          "600": "#007537",
+          "700": "#00602c",
+          "800": "#004e22",
+          "900": "#043e1b",
+          "950": "#042b12"
+        },
+        "warning": {
+          "100": "#f8ebd3",
+          "200": "#efd6a6",
+          "300": "#deb669",
+          "400": "#c6962b",
+          "50": "#fdf6eb",
+          "500": "#a37700",
+          "600": "#835f00",
+          "700": "#6b4d00",
+          "800": "#573e00",
+          "900": "#463100",
+          "950": "#312200"
+        }
+      },
+      "errors": []
+    }
   ]
 }
