@@ -40,25 +40,55 @@ type fakeS3Object struct {
 	lastModified       time.Time
 }
 
+type fakeS3MultipartPart struct {
+	body []byte
+	etag string
+}
+
+type fakeS3MultipartUpload struct {
+	key                string
+	contentType        string
+	contentDisposition string
+	cacheControl       string
+	metadata           map[string]string
+	parts              map[int]*fakeS3MultipartPart
+}
+
 type fakeS3Server struct {
 	srv *httptest.Server
 
-	mu           sync.Mutex
-	bucket       string
-	objects      map[string]*fakeS3Object
-	forceStatus  int
-	forceCode    string
-	deleteErrors map[string]string
-	capMaxKeys   int
-	putAttempts  int
-	headCalls    int
-	listCalls    int
+	mu                     sync.Mutex
+	bucket                 string
+	objects                map[string]*fakeS3Object
+	uploads                map[string]*fakeS3MultipartUpload
+	nextUploadID           int
+	minMultipartPartSize   int64
+	forceStatus            int
+	forceCode              string
+	deleteErrors           map[string]string
+	capMaxKeys             int
+	putAttempts            int
+	copyCalls              int
+	getCalls               int
+	headCalls              int
+	listCalls              int
+	createMultipartCalls   int
+	uploadPartCalls        int
+	uploadPartCopyCalls    int
+	completeMultipartCalls int
+	abortedUploadIDs       []string
+	failUploadPartCopyPart int
+	failUploadPartPart     int
+	failCompleteMultipart  bool
+	onAfterUploadPartCopy  func(partNum int)
 }
 
 func newFakeS3Server(bucket string) *fakeS3Server {
 	f := &fakeS3Server{
-		bucket:  bucket,
-		objects: make(map[string]*fakeS3Object),
+		bucket:               bucket,
+		objects:              make(map[string]*fakeS3Object),
+		uploads:              make(map[string]*fakeS3MultipartUpload),
+		minMultipartPartSize: 5 << 20, // 5 MiB S3 minimum for non-final multipart parts
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	return f
@@ -137,8 +167,26 @@ func (f *fakeS3Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Object-level operations
+	q := r.URL.Query()
 	switch r.Method {
+	case http.MethodPost:
+		switch {
+		case q.Has("uploads"):
+			f.handleCreateMultipartUpload(w, r, key)
+		case q.Get("uploadId") != "":
+			f.handleCompleteMultipartUpload(w, r, key, q.Get("uploadId"))
+		default:
+			writeS3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "unsupported object POST op")
+		}
 	case http.MethodPut:
+		if uploadID := q.Get("uploadId"); uploadID != "" {
+			if r.Header.Get("X-Amz-Copy-Source") != "" {
+				f.handleUploadPartCopy(w, r, key, uploadID)
+			} else {
+				f.handleUploadPart(w, r, key, uploadID)
+			}
+			return
+		}
 		if r.Header.Get("X-Amz-Copy-Source") != "" {
 			f.handleCopyObject(w, r, key)
 		} else {
@@ -149,6 +197,10 @@ func (f *fakeS3Server) handle(w http.ResponseWriter, r *http.Request) {
 	case http.MethodHead:
 		f.handleHeadObject(w, r, key)
 	case http.MethodDelete:
+		if uploadID := q.Get("uploadId"); uploadID != "" {
+			f.handleAbortMultipartUpload(w, r, key, uploadID)
+			return
+		}
 		f.handleDeleteObject(w, r, key)
 	default:
 		writeS3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "unsupported object op")
@@ -193,16 +245,7 @@ func (f *fakeS3Server) handlePutObject(w http.ResponseWriter, r *http.Request, k
 	sum := md5.Sum(body)
 	etag := fmt.Sprintf("%q", hex.EncodeToString(sum[:]))
 
-	meta := make(map[string]string)
-	for hk, hv := range r.Header {
-		lower := strings.ToLower(hk)
-		if strings.HasPrefix(lower, "x-amz-meta-") && len(hv) > 0 {
-			meta[strings.TrimPrefix(lower, "x-amz-meta-")] = hv[0]
-		}
-	}
-	if len(meta) == 0 {
-		meta = nil
-	}
+	meta := extractFakeS3Metadata(r.Header)
 
 	f.objects[key] = &fakeS3Object{
 		body:               body,
@@ -218,12 +261,25 @@ func (f *fakeS3Server) handlePutObject(w http.ResponseWriter, r *http.Request, k
 	w.WriteHeader(http.StatusOK)
 }
 
-func (f *fakeS3Server) handleCopyObject(w http.ResponseWriter, r *http.Request, dstKey string) {
-	rawSource := strings.TrimPrefix(r.Header.Get("X-Amz-Copy-Source"), "/")
+func extractFakeS3Metadata(h http.Header) map[string]string {
+	meta := make(map[string]string)
+	for hk, hv := range h {
+		lower := strings.ToLower(hk)
+		if strings.HasPrefix(lower, "x-amz-meta-") && len(hv) > 0 {
+			meta[strings.TrimPrefix(lower, "x-amz-meta-")] = hv[0]
+		}
+	}
+	if len(meta) == 0 {
+		return nil
+	}
+	return meta
+}
+
+func (f *fakeS3Server) parseCopySource(rawHeader string) (string, int, string, string) {
+	rawSource := strings.TrimPrefix(rawHeader, "/")
 	srcBucket, escapedSrcKey, ok := strings.Cut(rawSource, "/")
 	if !ok || srcBucket != f.bucket {
-		writeS3Error(w, http.StatusNotFound, "NoSuchKey", "invalid copy source")
-		return
+		return "", http.StatusNotFound, "NoSuchKey", "invalid copy source"
 	}
 	// AWS S3 decodes x-amz-copy-source form-style (literal '+' becomes space)
 	// across each '/'-delimited segment.
@@ -231,15 +287,23 @@ func (f *fakeS3Server) handleCopyObject(w http.ResponseWriter, r *http.Request, 
 	for i, seg := range segs {
 		unescaped, err := url.QueryUnescape(seg)
 		if err != nil {
-			writeS3Error(w, http.StatusBadRequest, "InvalidArgument", err.Error())
-			return
+			return "", http.StatusBadRequest, "InvalidArgument", err.Error()
 		}
 		segs[i] = unescaped
 	}
-	srcKey := strings.Join(segs, "/")
+	return strings.Join(segs, "/"), 0, "", ""
+}
+
+func (f *fakeS3Server) handleCopyObject(w http.ResponseWriter, r *http.Request, dstKey string) {
+	srcKey, errStatus, errCode, errMsg := f.parseCopySource(r.Header.Get("X-Amz-Copy-Source"))
+	if errStatus != 0 {
+		writeS3Error(w, errStatus, errCode, errMsg)
+		return
+	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.copyCalls++
 
 	src, exists := f.objects[srcKey]
 	if !exists {
@@ -248,8 +312,16 @@ func (f *fakeS3Server) handleCopyObject(w http.ResponseWriter, r *http.Request, 
 	}
 
 	bodyCopy := append([]byte(nil), src.body...)
+	contentType := src.contentType
+	contentDisposition := src.contentDisposition
+	cacheControl := src.cacheControl
 	var metaCopy map[string]string
-	if len(src.metadata) > 0 {
+	if strings.EqualFold(r.Header.Get("X-Amz-Metadata-Directive"), "REPLACE") {
+		contentType = r.Header.Get("Content-Type")
+		contentDisposition = r.Header.Get("Content-Disposition")
+		cacheControl = r.Header.Get("Cache-Control")
+		metaCopy = extractFakeS3Metadata(r.Header)
+	} else if len(src.metadata) > 0 {
 		metaCopy = make(map[string]string, len(src.metadata))
 		for k, v := range src.metadata {
 			metaCopy[k] = v
@@ -258,9 +330,9 @@ func (f *fakeS3Server) handleCopyObject(w http.ResponseWriter, r *http.Request, 
 	now := time.Now().UTC().Truncate(time.Second)
 	f.objects[dstKey] = &fakeS3Object{
 		body:               bodyCopy,
-		contentType:        src.contentType,
-		contentDisposition: src.contentDisposition,
-		cacheControl:       src.cacheControl,
+		contentType:        contentType,
+		contentDisposition: contentDisposition,
+		cacheControl:       cacheControl,
 		etag:               src.etag,
 		metadata:           metaCopy,
 		lastModified:       now,
@@ -279,8 +351,238 @@ func (f *fakeS3Server) handleCopyObject(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
+func (f *fakeS3Server) handleCreateMultipartUpload(w http.ResponseWriter, r *http.Request, key string) {
+	f.mu.Lock()
+	f.createMultipartCalls++
+	f.nextUploadID++
+	uploadID := fmt.Sprintf("upload-%d", f.nextUploadID)
+	f.uploads[uploadID] = &fakeS3MultipartUpload{
+		key:                key,
+		contentType:        r.Header.Get("Content-Type"),
+		contentDisposition: r.Header.Get("Content-Disposition"),
+		cacheControl:       r.Header.Get("Cache-Control"),
+		metadata:           extractFakeS3Metadata(r.Header),
+		parts:              make(map[int]*fakeS3MultipartPart),
+	}
+	f.mu.Unlock()
+
+	type initResult struct {
+		XMLName  xml.Name `xml:"InitiateMultipartUploadResult"`
+		Bucket   string   `xml:"Bucket"`
+		Key      string   `xml:"Key"`
+		UploadId string   `xml:"UploadId"`
+	}
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(http.StatusOK)
+	_ = xml.NewEncoder(w).Encode(initResult{
+		Bucket:   f.bucket,
+		Key:      key,
+		UploadId: uploadID,
+	})
+}
+
+func (f *fakeS3Server) handleUploadPart(w http.ResponseWriter, r *http.Request, key, uploadID string) {
+	if r.ContentLength < 0 && r.Header.Get("X-Amz-Decoded-Content-Length") == "" {
+		writeS3Error(w, http.StatusNotImplemented, "NotImplemented", "A header you provided implies functionality that is not implemented")
+		return
+	}
+	partNum, err := strconv.Atoi(r.URL.Query().Get("partNumber"))
+	if err != nil || partNum < 1 || partNum > 10000 {
+		writeS3Error(w, http.StatusBadRequest, "InvalidArgument", "invalid partNumber")
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeS3Error(w, http.StatusInternalServerError, "InternalError", err.Error())
+		return
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.uploadPartCalls++
+
+	if f.failUploadPartPart > 0 && partNum == f.failUploadPartPart {
+		writeS3Error(w, http.StatusInternalServerError, "InternalError", "injected UploadPart failure")
+		return
+	}
+	up, exists := f.uploads[uploadID]
+	if !exists || up.key != key {
+		writeS3Error(w, http.StatusNotFound, "NoSuchUpload", "multipart upload not found")
+		return
+	}
+
+	sum := md5.Sum(body)
+	etag := fmt.Sprintf("%q", hex.EncodeToString(sum[:]))
+	up.parts[partNum] = &fakeS3MultipartPart{
+		body: body,
+		etag: etag,
+	}
+
+	w.Header().Set("ETag", etag)
+	w.WriteHeader(http.StatusOK)
+}
+
+func (f *fakeS3Server) handleUploadPartCopy(w http.ResponseWriter, r *http.Request, key, uploadID string) {
+	partNum, err := strconv.Atoi(r.URL.Query().Get("partNumber"))
+	if err != nil || partNum < 1 || partNum > 10000 {
+		writeS3Error(w, http.StatusBadRequest, "InvalidArgument", "invalid partNumber")
+		return
+	}
+	srcKey, errStatus, errCode, errMsg := f.parseCopySource(r.Header.Get("X-Amz-Copy-Source"))
+	if errStatus != 0 {
+		writeS3Error(w, errStatus, errCode, errMsg)
+		return
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.uploadPartCopyCalls++
+
+	if f.failUploadPartCopyPart > 0 && partNum == f.failUploadPartCopyPart {
+		writeS3Error(w, http.StatusInternalServerError, "InternalError", "injected UploadPartCopy failure")
+		return
+	}
+	up, exists := f.uploads[uploadID]
+	if !exists || up.key != key {
+		writeS3Error(w, http.StatusNotFound, "NoSuchUpload", "multipart upload not found")
+		return
+	}
+	src, exists := f.objects[srcKey]
+	if !exists {
+		writeS3Error(w, http.StatusNotFound, "NoSuchKey", "source key not found")
+		return
+	}
+
+	bodyCopy := append([]byte(nil), src.body...)
+	sum := md5.Sum(bodyCopy)
+	etag := fmt.Sprintf("%q", hex.EncodeToString(sum[:]))
+	up.parts[partNum] = &fakeS3MultipartPart{
+		body: bodyCopy,
+		etag: etag,
+	}
+	hook := f.onAfterUploadPartCopy
+
+	type copyPartResult struct {
+		XMLName      xml.Name `xml:"CopyPartResult"`
+		ETag         string   `xml:"ETag"`
+		LastModified string   `xml:"LastModified"`
+	}
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(http.StatusOK)
+	_ = xml.NewEncoder(w).Encode(copyPartResult{
+		ETag:         etag,
+		LastModified: time.Now().UTC().Truncate(time.Second).Format(time.RFC3339),
+	})
+	if hook != nil {
+		hook(partNum)
+	}
+}
+
+func (f *fakeS3Server) handleCompleteMultipartUpload(w http.ResponseWriter, r *http.Request, key, uploadID string) {
+	type reqPart struct {
+		PartNumber int    `xml:"PartNumber"`
+		ETag       string `xml:"ETag"`
+	}
+	type completeReq struct {
+		Parts []reqPart `xml:"Part"`
+	}
+	var req completeReq
+	if err := xml.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeS3Error(w, http.StatusBadRequest, "MalformedXML", err.Error())
+		return
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.completeMultipartCalls++
+
+	if f.failCompleteMultipart {
+		writeS3Error(w, http.StatusInternalServerError, "InternalError", "injected CompleteMultipartUpload failure")
+		return
+	}
+	up, exists := f.uploads[uploadID]
+	if !exists || up.key != key {
+		writeS3Error(w, http.StatusNotFound, "NoSuchUpload", "multipart upload not found")
+		return
+	}
+	if len(req.Parts) == 0 {
+		writeS3Error(w, http.StatusBadRequest, "MalformedXML", "empty part list")
+		return
+	}
+
+	var totalLen int
+	prevPart := 0
+	for i, rp := range req.Parts {
+		if rp.PartNumber <= prevPart {
+			writeS3Error(w, http.StatusBadRequest, "InvalidPartOrder", "parts must be in ascending order")
+			return
+		}
+		prevPart = rp.PartNumber
+		p, ok := up.parts[rp.PartNumber]
+		if !ok || strings.Trim(rp.ETag, `"`) != strings.Trim(p.etag, `"`) {
+			writeS3Error(w, http.StatusBadRequest, "InvalidPart", "part missing or etag mismatch")
+			return
+		}
+		// S3 enforces a 5 MiB minimum on every non-final part.
+		if i < len(req.Parts)-1 && int64(len(p.body)) < f.minMultipartPartSize {
+			writeS3Error(w, http.StatusBadRequest, "EntityTooSmall", "Your proposed upload is smaller than the minimum allowed object size")
+			return
+		}
+		totalLen += len(p.body)
+	}
+
+	combined := make([]byte, 0, totalLen)
+	hasher := md5.New()
+	for _, rp := range req.Parts {
+		p := up.parts[rp.PartNumber]
+		combined = append(combined, p.body...)
+		partSum := md5.Sum(p.body)
+		_, _ = hasher.Write(partSum[:])
+	}
+	etag := fmt.Sprintf("\"%s-%d\"", hex.EncodeToString(hasher.Sum(nil)), len(req.Parts))
+	now := time.Now().UTC().Truncate(time.Second)
+
+	f.objects[key] = &fakeS3Object{
+		body:               combined,
+		contentType:        up.contentType,
+		contentDisposition: up.contentDisposition,
+		cacheControl:       up.cacheControl,
+		etag:               etag,
+		metadata:           up.metadata,
+		lastModified:       now,
+	}
+	delete(f.uploads, uploadID)
+
+	type completeResult struct {
+		XMLName  xml.Name `xml:"CompleteMultipartUploadResult"`
+		Location string   `xml:"Location"`
+		Bucket   string   `xml:"Bucket"`
+		Key      string   `xml:"Key"`
+		ETag     string   `xml:"ETag"`
+	}
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(http.StatusOK)
+	_ = xml.NewEncoder(w).Encode(completeResult{
+		Location: f.url() + "/" + f.bucket + "/" + key,
+		Bucket:   f.bucket,
+		Key:      key,
+		ETag:     etag,
+	})
+}
+
+func (f *fakeS3Server) handleAbortMultipartUpload(w http.ResponseWriter, _ *http.Request, key, uploadID string) {
+	f.mu.Lock()
+	if up, exists := f.uploads[uploadID]; exists && up.key == key {
+		delete(f.uploads, uploadID)
+	}
+	f.abortedUploadIDs = append(f.abortedUploadIDs, uploadID)
+	f.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (f *fakeS3Server) handleGetObject(w http.ResponseWriter, r *http.Request, key string) {
 	f.mu.Lock()
+	f.getCalls++
 	obj, exists := f.objects[key]
 	f.mu.Unlock()
 
@@ -331,6 +633,12 @@ func (f *fakeS3Server) handleHeadObject(w http.ResponseWriter, _ *http.Request, 
 
 	if obj.contentType != "" {
 		w.Header().Set("Content-Type", obj.contentType)
+	}
+	if obj.contentDisposition != "" {
+		w.Header().Set("Content-Disposition", obj.contentDisposition)
+	}
+	if obj.cacheControl != "" {
+		w.Header().Set("Cache-Control", obj.cacheControl)
 	}
 	w.Header().Set("ETag", obj.etag)
 	w.Header().Set("Last-Modified", obj.lastModified.UTC().Format(http.TimeFormat))
