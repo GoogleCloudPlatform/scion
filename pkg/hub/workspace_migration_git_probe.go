@@ -56,6 +56,17 @@ func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in work
 	probeCtx, cancel := context.WithTimeout(ctx, workspaceMigrationProbeTimeout)
 	defer cancel()
 
+	// Enforce the operator clone-host allow-list before any DNS, network, or
+	// credential work.
+	if len(p.srv.config.AllowedCloneHosts) > 0 {
+		if err := checkHubProjectCloneURL(in.RemoteURL, p.srv.config.AllowedCloneHosts); err != nil {
+			return workspacemigrate.RemoteProbeResult{
+				Reachable: false,
+				Detail:    err.Error(),
+			}, nil
+		}
+	}
+
 	// On non-workstation hubs, validate the target host before any credential
 	// lookup or git execution, failing closed on lookup failures or blocked
 	// private/local addresses.

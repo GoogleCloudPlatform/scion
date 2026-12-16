@@ -126,6 +126,15 @@ func (s *Server) executeProjectImport(
 					return
 				}
 				labels[store.LabelDefaultBranch] = defaultBranch
+				if len(s.config.AllowedCloneHosts) > 0 {
+					cloneURL := resolveCloneURL(labels[store.LabelCloneURL], gitRemote)
+					if err := checkHubProjectCloneURL(cloneURL, s.config.AllowedCloneHosts); err != nil {
+						if !writeSharedCloneSourceRefused(w, err) {
+							InternalError(w)
+						}
+						return
+					}
+				}
 			}
 			storeMode, modeErr := projecttransfer.ManifestWorkspaceModeToStoreLabel(ws.Mode, gitRemote != "")
 			if modeErr != nil {

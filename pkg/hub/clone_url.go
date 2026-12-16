@@ -14,7 +14,11 @@
 
 package hub
 
-import "github.com/GoogleCloudPlatform/scion/pkg/util"
+import (
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
+)
 
 // normalizeCloneURLLabel preserves explicit clone URL overrides while still
 // normalizing schemeless git remotes stored in project labels. The logic lives
@@ -25,4 +29,15 @@ func normalizeCloneURLLabel(cloneURL string) string {
 
 func resolveCloneURL(override, gitRemote string) string {
 	return util.ResolveCloneURL(override, gitRemote)
+}
+
+// checkHubProjectCloneURL validates cloneURL against both the transport gate
+// (provision.CheckHostCloneURL) and the optional operator clone-host allow-list
+// (config.CheckCloneHostAllowed). Used by every Hub path that sets, clones,
+// fetches, pulls, or probes a project's clone URL.
+func checkHubProjectCloneURL(cloneURL string, allowedCloneHosts []string) error {
+	if err := provision.CheckHostCloneURL(cloneURL); err != nil {
+		return err
+	}
+	return config.CheckCloneHostAllowed(cloneURL, allowedCloneHosts)
 }

@@ -252,6 +252,16 @@ func (s *Server) handleProjectClone(w http.ResponseWriter, r *http.Request, proj
 	}
 	clone.Labels[store.LabelProjectOrigin] = store.ProjectOriginHub
 
+	if len(s.config.AllowedCloneHosts) > 0 && (clone.GitRemote != "" || clone.Labels[store.LabelCloneURL] != "") {
+		cloneURL := resolveCloneURL(clone.Labels[store.LabelCloneURL], clone.GitRemote)
+		if err := checkHubProjectCloneURL(cloneURL, s.config.AllowedCloneHosts); err != nil {
+			if !writeSharedCloneSourceRefused(w, err) {
+				InternalError(w)
+			}
+			return
+		}
+	}
+
 	// ── asTemplate: mark clone as a project template ─────────────────────
 	if req.AsTemplate {
 		// Creating templates requires project.clone permission.

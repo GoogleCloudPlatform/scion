@@ -506,6 +506,19 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 
 	s.applyNewProjectDefaults(project)
 
+	// When the operator clone-host allow-list is configured, refuse disallowed
+	// project remotes before any database or filesystem work (covers both
+	// shared-workspace and per-agent git projects).
+	if len(s.config.AllowedCloneHosts) > 0 && (project.GitRemote != "" || project.Labels[store.LabelCloneURL] != "") {
+		cloneURL := resolveCloneURL(project.Labels[store.LabelCloneURL], project.GitRemote)
+		if err := checkHubProjectCloneURL(cloneURL, s.config.AllowedCloneHosts); err != nil {
+			if !writeSharedCloneSourceRefused(w, err) {
+				InternalError(w)
+			}
+			return
+		}
+	}
+
 	// The creator becomes the project owner: the request credential must
 	// cover the owner role before anything is written.
 	if !s.authorizeProjectOwnerGrant(w, ctx) {
@@ -1541,10 +1554,7 @@ func (s *Server) provisionSharedWorkspace(ctx context.Context, project *store.Pr
 	cloneCfg := sharedWorkspaceCloneConfig(project)
 	if cloneCfg != nil {
 		cloneURL := cloneCfg.URL
-		if err := provision.CheckHostCloneURL(cloneURL); err != nil {
-			return err
-		}
-		if err := config.CheckCloneHostAllowed(cloneURL, s.config.AllowedCloneHosts); err != nil {
+		if err := checkHubProjectCloneURL(cloneURL, s.config.AllowedCloneHosts); err != nil {
 			return err
 		}
 	}
@@ -1840,10 +1850,7 @@ func (s *Server) cloneSharedWorkspaceProject(ctx context.Context, project *store
 	cloneURL := resolveCloneURL(project.Labels[store.LabelCloneURL], project.GitRemote)
 	localFixture := localCloneFixtureAllowed(cloneURL)
 	if !localFixture {
-		if err := provision.CheckHostCloneURL(cloneURL); err != nil {
-			return err
-		}
-		if err := config.CheckCloneHostAllowed(cloneURL, s.config.AllowedCloneHosts); err != nil {
+		if err := checkHubProjectCloneURL(cloneURL, s.config.AllowedCloneHosts); err != nil {
 			return err
 		}
 	}
@@ -4230,10 +4237,11 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 	}
 
 	var (
-		updatedProject *store.Project
-		oldSlug        string
-		slugConflict   string
-		labelValErr    *projectLabelValidationError
+		updatedProject  *store.Project
+		oldSlug         string
+		slugConflict    string
+		labelValErr     *projectLabelValidationError
+		cloneHostRefErr error
 	)
 
 	txErr := s.store.WithTx(ctx, func(tx store.Store) error {
@@ -4266,6 +4274,17 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 				labelValErr = vErr
 				return errProjectPatchAborted
 			}
+			if len(s.config.AllowedCloneHosts) > 0 {
+				if rawPtr, present := updates.Labels[store.LabelCloneURL]; present && rawPtr != nil {
+					newVal := merged[store.LabelCloneURL]
+					if newVal != "" && newVal != latest.Labels[store.LabelCloneURL] {
+						if err := checkHubProjectCloneURL(newVal, s.config.AllowedCloneHosts); err != nil {
+							cloneHostRefErr = err
+							return errProjectPatchAborted
+						}
+					}
+				}
+			}
 			latest.Labels = merged
 		}
 		if updates.DefaultRuntimeBrokerID != "" {
@@ -4286,6 +4305,12 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 		}
 		if labelValErr != nil {
 			ValidationError(w, labelValErr.message, labelValErr.details)
+			return
+		}
+		if cloneHostRefErr != nil {
+			if !writeSharedCloneSourceRefused(w, cloneHostRefErr) {
+				InternalError(w)
+			}
 			return
 		}
 	}

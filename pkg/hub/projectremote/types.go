@@ -163,6 +163,7 @@ type Deps interface {
 	ListProjectSecretKeys(ctx context.Context, projectID string) ([]string, error)
 	ProjectSSHKeyEnabled() bool
 	ResolveSSHKnownHosts(rowKnownHosts, host string, port int) bool
+	AllowedCloneHosts() []string
 
 	// Events & audit.
 	PublishProjectUpdated(ctx context.Context, project *store.Project)
