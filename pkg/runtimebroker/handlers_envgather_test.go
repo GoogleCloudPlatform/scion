@@ -1742,14 +1742,18 @@ profiles:
 	}
 }
 
-// TestEnvGather_VertexAI_ADCSatisfiedByProcessEnv tests that vertex-ai gcloud-adc
-// requirement is satisfied when GOOGLE_APPLICATION_CREDENTIALS is set in the
-// broker's process environment (not in resolvedEnv). This covers workstation mode
-// where the ADC path is auto-detected at startup and exported as a process env var.
+// TestEnvGather_VertexAI_ADCSatisfiedByProcessEnv tests how vertex-ai's
+// gcloud-adc requirement interacts with GOOGLE_APPLICATION_CREDENTIALS in the
+// broker's process environment. On workstation brokers, process env satisfies
+// gcloud-adc only when explicitly set (in the user's environment or via the
+// workstation startup export gated on auto_inject_gcloud_adc); when unset, or
+// on hosted brokers, gcloud-adc remains required.
 func TestEnvGather_VertexAI_ADCSatisfiedByProcessEnv(t *testing.T) {
-	srv, _, projectDir := newTestServerWithHarnessConfig(t, "claude",
-		"harness: claude\nimage: test-image\nuser: scion\nauth_selected_type: vertex-ai\n",
-		`
+	runCase := func(t *testing.T, workstation bool, procEnvGAC string) *httptest.ResponseRecorder {
+		t.Helper()
+		srv, _, projectDir := newTestServerWithHarnessConfig(t, "claude",
+			"harness: claude\nimage: test-image\nuser: scion\nauth_selected_type: vertex-ai\n"+claudeAuthBlock,
+			`
 schema_version: "1"
 harness_configs:
   claude:
@@ -1758,39 +1762,81 @@ profiles:
   default:
     runtime: mock
 `)
+		srv.config.WorkstationMode = workstation
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", procEnvGAC)
 
-	// Set GOOGLE_APPLICATION_CREDENTIALS in process env (not in resolvedEnv)
-	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/tmp/fake-adc.json")
+		body := `{
+			"name": "test-agent-vertex-proc-env",
+			"id": "agent-uuid-vpe",
+			"gatherEnv": true,
+			"projectPath": "` + projectDir + `",
+			"resolvedEnv": {
+				"GOOGLE_CLOUD_PROJECT": "my-project",
+				"GOOGLE_CLOUD_REGION": "us-central1"
+			},
+			"config": {"harnessConfig": "claude", "profile": "default"}
+		}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		return w
+	}
 
-	// Provide project and region in resolvedEnv, but NO gcloud-adc file secret
-	// and NO GOOGLE_APPLICATION_CREDENTIALS in resolvedEnv
-	body := `{
-		"name": "test-agent-vertex-proc-env",
-		"id": "agent-uuid-vpe",
-		"gatherEnv": true,
-		"projectPath": "` + projectDir + `",
-		"resolvedEnv": {
-			"GOOGLE_CLOUD_PROJECT": "my-project",
-			"GOOGLE_CLOUD_REGION": "us-central1"
-		},
-		"config": {"template": "claude", "profile": "default"}
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	srv.Handler().ServeHTTP(w, req)
-
-	// Should NOT return 202 with gcloud-adc in needs — process env satisfies it
-	if w.Code == http.StatusAccepted {
-		var envReqs EnvRequirementsResponse
-		_ = json.Unmarshal(w.Body.Bytes(), &envReqs)
-		for _, k := range envReqs.Needs {
-			if k == "gcloud-adc" {
-				t.Fatalf("gcloud-adc should not be in needs when GOOGLE_APPLICATION_CREDENTIALS is set in process env, got needs=%v", envReqs.Needs)
+	t.Run("workstation satisfied when GOOGLE_APPLICATION_CREDENTIALS is set in process env", func(t *testing.T) {
+		w := runCase(t, true, "/tmp/fake-adc.json")
+		if w.Code == http.StatusAccepted {
+			var envReqs EnvRequirementsResponse
+			_ = json.Unmarshal(w.Body.Bytes(), &envReqs)
+			for _, k := range envReqs.Needs {
+				if k == "gcloud-adc" {
+					t.Fatalf("gcloud-adc should not be in needs when GOOGLE_APPLICATION_CREDENTIALS is set in workstation process env, got needs=%v", envReqs.Needs)
+				}
 			}
 		}
-	}
+	})
+
+	t.Run("workstation requires gcloud-adc when GOOGLE_APPLICATION_CREDENTIALS is unset", func(t *testing.T) {
+		w := runCase(t, true, "")
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 requiring gcloud-adc when GOOGLE_APPLICATION_CREDENTIALS is unset, got %d: %s", w.Code, w.Body.String())
+		}
+		var envReqs EnvRequirementsResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &envReqs); err != nil {
+			t.Fatalf("failed to decode 202 response: %v", err)
+		}
+		found := false
+		for _, k := range envReqs.Needs {
+			if k == "gcloud-adc" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected gcloud-adc in needs when GOOGLE_APPLICATION_CREDENTIALS is unset, got needs=%v", envReqs.Needs)
+		}
+	})
+
+	t.Run("hosted broker ignores GOOGLE_APPLICATION_CREDENTIALS in process env", func(t *testing.T) {
+		w := runCase(t, false, "/tmp/fake-adc.json")
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 requiring gcloud-adc on hosted broker even when GOOGLE_APPLICATION_CREDENTIALS is in process env, got %d: %s", w.Code, w.Body.String())
+		}
+		var envReqs EnvRequirementsResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &envReqs); err != nil {
+			t.Fatalf("failed to decode 202 response: %v", err)
+		}
+		found := false
+		for _, k := range envReqs.Needs {
+			if k == "gcloud-adc" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected gcloud-adc in needs on hosted broker, got needs=%v", envReqs.Needs)
+		}
+	})
 }
 
 // TestEnvGather_AutoDetectVertexAI_FromGCPProject tests that when no auth type

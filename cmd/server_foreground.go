@@ -1685,19 +1685,9 @@ func loadAndReconcileConfig(cmd *cobra.Command) (*config.GlobalConfig, error) {
 		}
 		cfg.Secrets.Backend = "local"
 
-		// Auto-detect gcloud ADC credentials for GCP clients.
-		if os.Getenv("GOOGLE_APPLICATION_CREDENTIALS") == "" {
-			if home, err := os.UserHomeDir(); err == nil {
-				adcPath := filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
-				if _, err := os.Stat(adcPath); err == nil {
-					if err := os.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adcPath); err != nil {
-						log.Printf("GCP: failed to set GOOGLE_APPLICATION_CREDENTIALS: %v", err)
-					} else {
-						log.Printf("GCP: auto-detected gcloud ADC credentials at %s", adcPath)
-					}
-				}
-			}
-		}
+		// Export gcloud ADC credentials only when explicitly enabled via
+		// auto_inject_gcloud_adc in global settings.
+		maybeExportWorkstationGcloudADC()
 	}
 
 	// Reject Layer-1 SCION_SERVER_* variables on hub-enabled processes before

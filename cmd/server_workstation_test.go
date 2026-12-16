@@ -559,3 +559,75 @@ func TestRunServerInstall(t *testing.T) {
 	}
 
 }
+
+func TestExportWorkstationGcloudADC(t *testing.T) {
+	writeADCFile := func(t *testing.T, home string) string {
+		t.Helper()
+		adcDir := filepath.Join(home, ".config", "gcloud")
+		require.NoError(t, os.MkdirAll(adcDir, 0o755))
+		adcPath := filepath.Join(adcDir, "application_default_credentials.json")
+		require.NoError(t, os.WriteFile(adcPath, []byte(`{}`), 0o600))
+		return adcPath
+	}
+
+	writeGlobalSettings := func(t *testing.T, globalDir, yamlContent string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(globalDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(yamlContent), 0o644))
+	}
+
+	t.Run("disabled by default when auto_inject_gcloud_adc is unset", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		home := t.TempDir()
+		globalDir := filepath.Join(home, ".scion")
+		writeADCFile(t, home)
+		writeGlobalSettings(t, globalDir, "schema_version: \"1\"\n")
+
+		assert.False(t, exportWorkstationGcloudADC(globalDir, home))
+		assert.Empty(t, os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+	})
+
+	t.Run("disabled when auto_inject_gcloud_adc is false", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		home := t.TempDir()
+		globalDir := filepath.Join(home, ".scion")
+		writeADCFile(t, home)
+		writeGlobalSettings(t, globalDir, "schema_version: \"1\"\nauto_inject_gcloud_adc: false\n")
+
+		assert.False(t, exportWorkstationGcloudADC(globalDir, home))
+		assert.Empty(t, os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+	})
+
+	t.Run("exported when auto_inject_gcloud_adc is true and ADC file exists", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		home := t.TempDir()
+		globalDir := filepath.Join(home, ".scion")
+		adcPath := writeADCFile(t, home)
+		writeGlobalSettings(t, globalDir, "schema_version: \"1\"\nauto_inject_gcloud_adc: true\n")
+
+		assert.True(t, exportWorkstationGcloudADC(globalDir, home))
+		assert.Equal(t, adcPath, os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+	})
+
+	t.Run("not exported when auto_inject_gcloud_adc is true but ADC file is missing", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		home := t.TempDir()
+		globalDir := filepath.Join(home, ".scion")
+		writeGlobalSettings(t, globalDir, "schema_version: \"1\"\nauto_inject_gcloud_adc: true\n")
+
+		assert.False(t, exportWorkstationGcloudADC(globalDir, home))
+		assert.Empty(t, os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+	})
+
+	t.Run("preserves existing GOOGLE_APPLICATION_CREDENTIALS env var", func(t *testing.T) {
+		const existing = "/custom/path/creds.json"
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", existing)
+		home := t.TempDir()
+		globalDir := filepath.Join(home, ".scion")
+		writeADCFile(t, home)
+		writeGlobalSettings(t, globalDir, "schema_version: \"1\"\nauto_inject_gcloud_adc: true\n")
+
+		assert.False(t, exportWorkstationGcloudADC(globalDir, home))
+		assert.Equal(t, existing, os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+	})
+}
