@@ -244,11 +244,9 @@ var requestPathSites = []requestPathSite{
 var requestPathSinks = []requestPathSite{
 	{"admin_settings.go", "Server.handleAdminServerConfigSectionReset", "sink", 2,
 		"logs the segment after the fixed prefix /api/v1/admin/server-config/sections/ (the settings section name); the handler is mounted only on that admin prefix, so artifact share-link and view URLs, the only paths that carry a token or capability, never reach it"},
-	{"admin_allow_list.go", "Server.handleAdminAllowListByEmail", "sink", 1,
-		"logs the email after the fixed prefix /api/v1/admin/allow-list/; the handler is mounted only on that admin prefix, so artifact share-link and view URLs never reach it"},
 	{"web.go", "WebServer.handleOAuthLogin", "sink", 2,
 		"logs the segment after the fixed prefix /auth/login/ (the OAuth provider name, checked against the configured providers) and values derived from it; the handler is mounted only on that web prefix, so artifact share-link and view URLs never reach it"},
-	{"web.go", "WebServer.handleOAuthCallback", "sink", 12,
+	{"web.go", "WebServer.handleOAuthCallback", "sink", 10,
 		"logs the segment after the fixed prefix /auth/callback/ (the OAuth provider name, checked by IsKnownOAuthProvider first) and the user info the provider returns for it; the handler is mounted only on that web prefix, so artifact share-link and view URLs never reach it"},
 }
 
