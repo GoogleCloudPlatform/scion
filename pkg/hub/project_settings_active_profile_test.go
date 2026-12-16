@@ -64,13 +64,17 @@ func TestProjectSettings_RetiredProfileFieldsRejectedAndIgnored(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }
 
-func TestUserPreferences_RetiredDefaultProfileRejectedOnPatch(t *testing.T) {
-	srv, _ := testServer(t)
+func TestUserPreferences_RetiredDefaultProfileIgnoredOnPatch(t *testing.T) {
+	srv, s := testServer(t)
+	u := newHubMemberUser(t, s, "retired-pref-user")
 
-	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/users/me", map[string]any{
+	rec := doRequestAsUser(t, srv, u, http.MethodPatch, "/api/v1/users/"+u.ID, map[string]any{
 		"preferences": map[string]any{
-			"defaultProfile": "gke",
+			"defaultProfile":  "gke",
+			"defaultTemplate": "claude",
 		},
 	})
-	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "defaultProfile")
+	assert.Contains(t, rec.Body.String(), `"defaultTemplate":"claude"`)
 }
