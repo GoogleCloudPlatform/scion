@@ -535,7 +535,6 @@ type userPatchPayload struct {
 // to "") is applied verbatim, so an explicit "" clears that preference.
 type userPreferencesPatch struct {
 	DefaultTemplate *string
-	DefaultProfile  *string
 	Theme           *string
 	Timezone        *string
 
@@ -684,14 +683,6 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 						return
 					}
 					patch.DefaultTemplate = &v
-					hasFields = true
-				case "defaultProfile":
-					v, err := decodeStringPref(key, rv)
-					if err != nil {
-						BadRequest(w, err.Error())
-						return
-					}
-					patch.DefaultProfile = &v
 					hasFields = true
 				case "theme":
 					v, err := decodeStringPref(key, rv)
@@ -979,9 +970,6 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 			}
 			if prefsPatch.DefaultTemplate != nil {
 				txUser.Preferences.DefaultTemplate = *prefsPatch.DefaultTemplate
-			}
-			if prefsPatch.DefaultProfile != nil {
-				txUser.Preferences.DefaultProfile = *prefsPatch.DefaultProfile
 			}
 			if prefsPatch.Theme != nil {
 				txUser.Preferences.Theme = *prefsPatch.Theme

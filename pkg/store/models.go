@@ -2305,7 +2305,6 @@ func (p FixtureProvenance) Valid() bool {
 // UserPreferences holds user preferences.
 type UserPreferences struct {
 	DefaultTemplate string `json:"defaultTemplate,omitempty"`
-	DefaultProfile  string `json:"defaultProfile,omitempty"`
 	Theme           string `json:"theme,omitempty"`    // light, dark
 	Timezone        string `json:"timezone,omitempty"` // IANA zone name; empty means Auto (browser zone)
 	// PreselectRecommendedChoices makes a multi-decision choices card start

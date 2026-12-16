@@ -748,7 +748,6 @@ type User struct {
 // UserPreferences holds user preferences.
 type UserPreferences struct {
 	DefaultTemplate string `json:"defaultTemplate,omitempty"`
-	DefaultProfile  string `json:"defaultProfile,omitempty"`
 	Theme           string `json:"theme,omitempty"`
 	Timezone        string `json:"timezone,omitempty"`
 	// PreselectRecommendedChoices makes multi-decision choices cards start

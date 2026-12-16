@@ -299,12 +299,6 @@ func (s *Server) handleRuntimeBrokerRoutes(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// The legacy Runtime Broker's conversion plan (read-only).
-	if subPath == "conversion-plan" {
-		s.handleBrokerConversionPlan(w, r, brokerID)
-		return
-	}
-
 	// Journaled in-place adoption of suspended agents during conversion
 	// (ptone/scion#11760).
 	if subPath == "conversion-adoption/apply" {
@@ -1095,13 +1089,6 @@ type brokerHeartbeatRequest struct {
 	PresentationTargetID      string                         `json:"presentationTargetId,omitempty"`
 	PresentationEpoch         int64                          `json:"presentationEpoch,omitempty"`
 	PresentationSeq           int64                          `json:"presentationSeq,omitempty"`
-	// ConversionPlanPresentation is a legacy broker's conversion plan
-	// snapshot (see hubclient.BrokerHeartbeat.ConversionPlanPresentation),
-	// kept as the bytes received so its size cap is checked before any
-	// decode. It is stored only when the request identity is the broker
-	// itself (ApplyConversionPlan). Omitted by an older broker or a flat
-	// one, in which case the stored value is left unchanged.
-	ConversionPlanPresentation json.RawMessage `json:"conversionPlanPresentation,omitempty"`
 	// WorkloadIdentityTargets refreshes the broker's stored Workload
 	// Identity targets (see hubclient.BrokerHeartbeat.WorkloadIdentityTargets;
 	// ptone/scion#3329 phase 5). Nil (omitted, or null) keeps the stored
@@ -1669,19 +1656,6 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 	} else if _, err := s.ApplyRuntimeTargetPresentation(ctx, id, heartbeat.PresentationTargetID,
 		heartbeat.RuntimeTargetPresentation, heartbeat.PresentationEpoch, heartbeat.PresentationSeq, time.Now()); err != nil {
 		s.agentLifecycleLog.Warn("heartbeat: failed to store runtime target presentation",
-			"broker_id", id, "error", err)
-	}
-
-	// A legacy broker's conversion plan is stored on the same rule: only
-	// from the broker's own credentials. Caps, the experiment, the schema
-	// version and the legacy-row check are ApplyConversionPlan's.
-	if !brokerSelf {
-		if len(heartbeat.ConversionPlanPresentation) > 0 {
-			s.agentLifecycleLog.Warn("heartbeat: ignoring conversionPlanPresentation sent with a request identity other than the broker itself",
-				"broker_id", id)
-		}
-	} else if _, err := s.ApplyConversionPlan(ctx, id, heartbeat.ConversionPlanPresentation, time.Now()); err != nil {
-		s.agentLifecycleLog.Warn("heartbeat: failed to store the conversion plan",
 			"broker_id", id, "error", err)
 	}
 

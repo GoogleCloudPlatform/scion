@@ -3821,9 +3821,6 @@ func wireHubCoreMetrics(hubSrv *hub.Server, mp metric.MeterProvider) dbmetrics.R
 	if err := hubSrv.RegisterBrokerPresenceMetrics(mp); err != nil {
 		log.Printf("WARNING: hub broker presence metrics disabled: %v", err)
 	}
-	if err := hubSrv.RegisterConversionPlanMetrics(mp); err != nil {
-		log.Printf("WARNING: hub conversion plan metrics disabled: %v", err)
-	}
 	if err := hubSrv.RegisterTriggerInstallationRoleFallbackMetrics(mp); err != nil {
 		log.Printf("WARNING: hub trigger installation role fallback metrics disabled: %v", err)
 	}
