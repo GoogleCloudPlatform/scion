@@ -1713,6 +1713,9 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if svc == nil || svc.d == nil {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"reason", "service_unavailable",
+			"status", http.StatusServiceUnavailable)
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
@@ -1721,6 +1724,9 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 
 	agent, ok := svc.d.AgentClaims(r.Context())
 	if !ok {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"reason", "agent_auth_required",
+			"status", http.StatusForbidden)
 		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "agent authentication required", nil)
 		return
 	}
@@ -1744,6 +1750,10 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 
 	st := svc.d.Store()
 	if st == nil {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"agent_id", agent.Subject,
+			"reason", "store_unavailable",
+			"status", http.StatusServiceUnavailable)
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
@@ -1751,17 +1761,29 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 	// Look up agent's GCP identity assignment
 	agentRecord, err := st.GetAgent(r.Context(), agent.Subject)
 	if err != nil {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"agent_id", agent.Subject,
+			"reason", "agent_not_found",
+			"status", http.StatusForbidden)
 		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "agent not found", nil)
 		return
 	}
 	// No external token for an agent that is not in good standing
 	// (ptone/scion#3433); a lookup fault refuses.
 	if svc.d.AgentStandingForbidden(r.Context(), w, agentRecord.ID) {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"agent_id", agentRecord.ID,
+			"project_id", agentRecord.ProjectID,
+			"reason", "agent_standing_forbidden")
 		return
 	}
 	// A natively assigned Cloud Run agent is refused from its stored
 	// record, whatever scopes its token carries.
 	if svc.d.RefuseCloudRunNativeMint(r.Context(), w, agentRecord) {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"agent_id", agentRecord.ID,
+			"project_id", agentRecord.ProjectID,
+			"reason", "cloud_run_native_mint")
 		return
 	}
 
@@ -1771,6 +1793,11 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 	// row's current state.
 	gcpID, ok := svc.resolveAgentGCPAssignment(agentRecord)
 	if !ok {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"agent_id", agentRecord.ID,
+			"project_id", agentRecord.ProjectID,
+			"reason", "no_gcp_identity_assigned",
+			"status", http.StatusForbidden)
 		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "no GCP identity assigned", nil)
 		return
 	}
@@ -1778,6 +1805,12 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 	// Verify the agent's JWT has the correct scope
 	requiredScope := principal.GCPTokenScopeForSA(gcpID.ServiceAccountID)
 	if !agent.HasScope(requiredScope) {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"agent_id", agentRecord.ID,
+			"project_id", agentRecord.ProjectID,
+			"sa_id", gcpID.ServiceAccountID,
+			"reason", "missing_required_scope",
+			"status", http.StatusForbidden)
 		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "missing required GCP token scope", nil)
 		return
 	}
@@ -1785,6 +1818,12 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 	// Recheck the service account row's verification, reachability and mode
 	// facts from the store on every mint request.
 	if !svc.ResolveAgentGCPMintFacts(r.Context(), gcpID, agentRecord.ProjectID, agentRecord.RuntimeBrokerID) {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"agent_id", agentRecord.ID,
+			"project_id", agentRecord.ProjectID,
+			"sa_id", gcpID.ServiceAccountID,
+			"reason", "mint_facts_inadmissible",
+			"status", http.StatusForbidden)
 		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "no GCP identity assigned", nil)
 		return
 	}
@@ -1792,6 +1831,12 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 	// The use decision with the account's parent ceiling, then actAs on
 	// the recorded source in enforce mode (AuthorizeAgentGCPMint).
 	if !svc.AuthorizeAgentGCPMint(r.Context(), agentRecord, gcpID) {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"agent_id", agentRecord.ID,
+			"project_id", agentRecord.ProjectID,
+			"sa_id", gcpID.ServiceAccountID,
+			"reason", "mint_not_authorized",
+			"status", http.StatusForbidden)
 		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, MsgGCPMintNotAuthorized, nil)
 		return
 	}
@@ -1812,6 +1857,12 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 
 	tokenGen := svc.d.TokenGenerator()
 	if tokenGen == nil {
+		slog.WarnContext(r.Context(), "GCP access token request refused",
+			"agent_id", agentRecord.ID,
+			"project_id", agentRecord.ProjectID,
+			"sa_id", gcpID.ServiceAccountID,
+			"reason", "token_generator_unconfigured",
+			"status", http.StatusServiceUnavailable)
 		apierr.WriteError(w, http.StatusServiceUnavailable, "gcp_not_configured",
 			"GCP token generation is not configured on this Hub", nil)
 		return
