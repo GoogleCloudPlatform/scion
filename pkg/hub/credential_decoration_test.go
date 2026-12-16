@@ -84,6 +84,7 @@ func TestCredentialDecoration_NoPlaintextOrHashFields(t *testing.T) {
 	want := map[string]bool{
 		"Kind": true, "TokenID": true, "TokenName": true,
 		"Boundary": true, "Purpose": true, "Labels": true,
+		"ClientID": true, "GrantID": true, "Resource": true,
 	}
 	got := make(map[string]bool, typ.NumField())
 	for i := 0; i < typ.NumField(); i++ {
