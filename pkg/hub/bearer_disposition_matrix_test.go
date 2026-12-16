@@ -1362,10 +1362,8 @@ var bearerMatrixPositiveServerErrors = map[liveInventoryKey]bearerMatrixPositive
 		http.StatusNotImplemented, "the test server configures no log query service"},
 	{"project.messagelogs.read", http.MethodGet, "/api/v1/projects/{id}/message-logs/stream"}: {
 		http.StatusNotImplemented, "the test server configures no log query service"},
-	{"agent.workspace.sync", http.MethodPost, "/api/v1/agents/{id}/workspace/sync-from"}: {
-		http.StatusBadGateway, "the fixture agent's runtime broker is not connected through the control channel"},
-	{"agent.workspace.sync", http.MethodPost, "/api/v1/agents/{id}/workspace/sync-to/finalize"}: {
-		http.StatusBadGateway, "the fixture agent's runtime broker is not connected through the control channel"},
+	// sync-from and sync-to/finalize are not listed: past authorization they
+	// return 409 workspace_download_unsupported on local storage, not a 5xx.
 	{"agent.lifecycle.keys", http.MethodPost, "/api/v1/agents/{id}/keys"}: {
 		http.StatusServiceUnavailable, "the test server configures no agent dispatcher"},
 	{"agent.lifecycle.keys", http.MethodPost, "/api/v1/projects/{projectId}/agents/{id}/keys"}: {
