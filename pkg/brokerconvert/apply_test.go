@@ -748,6 +748,18 @@ func TestRollback_RegisterFailedAfterRowCreated_Deregisters(t *testing.T) {
 	_, err = os.Lstat(filepath.Join(ConvertDir(f.g), RolledBackDirName, rep.RunID, key, "identity.json"))
 	require.NoError(t, err, "the identity moved aside after the deregister")
 
+	// The failed apply item remains in the journal for audit, but the completed
+	// rollback unblocks server start.
+	jAfter, err := LoadJournal(f.g)
+	require.NoError(t, err)
+	assert.Equal(t, JournalRolledBack, jAfter.State)
+	assert.Equal(t, StepStarted, jAfter.Register[0].State, "failed register audit state preserved")
+	assert.NotEmpty(t, jAfter.Register[0].Error, "failed register audit error preserved")
+	assert.False(t, jAfter.HasStarted())
+	s, err := AcquireServerStartLock(f.g)
+	require.NoError(t, err, "server start lock must pass after rollback of partial apply")
+	s.Release()
+
 	f.env.Register = okRegister
 	rep, err = f.apply()
 	require.NoError(t, err, "a fresh apply finds no orphan row")

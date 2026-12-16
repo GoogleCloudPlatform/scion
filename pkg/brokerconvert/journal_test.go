@@ -172,3 +172,56 @@ func TestJournal_HasStarted(t *testing.T) {
 	j.Rollback = &RollbackRecord{Moved: []MovedItem{{Key: "k", ItemStatus: ItemStatus{State: StepStarted}}}}
 	assert.True(t, j.HasStarted())
 }
+
+func TestJournal_HasStarted_RolledBack(t *testing.T) {
+	// Once a rollback completes, historical forward-apply items left "started"
+	// by the failed apply remain for audit but no longer represent an active
+	// interrupted operation.
+	cases := []struct {
+		name  string
+		setup func(j *Journal)
+	}{
+		{"register", func(j *Journal) {
+			j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepStarted, Error: "register failed"}}}
+		}},
+		{"capacity", func(j *Journal) {
+			j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}, Capacity: ItemStatus{State: StepStarted}}}
+		}},
+		{"settings", func(j *Journal) { j.Settings.State = StepStarted }},
+		{"projects", func(j *Journal) {
+			j.Projects = []ProjectItem{{ProjectID: "p-1", ItemStatus: ItemStatus{State: StepStarted}}}
+		}},
+		{"switch", func(j *Journal) { j.Switch.State = StepStarted }},
+		{"adopted", func(j *Journal) {
+			j.AdoptedAgents = []AdoptedAgentItem{{AgentID: "a-1", HubRepinned: ItemStatus{State: StepStarted}}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, activeState := range []JournalState{JournalApplying, JournalAwaitingStop, JournalRollingBack} {
+				j := newTestJournal(t)
+				j.State = activeState
+				tc.setup(j)
+				assert.True(t, j.HasStarted(), "state %s must still report started", activeState)
+			}
+
+			j := newTestJournal(t)
+			j.State = JournalRolledBack
+			tc.setup(j)
+			j.Rollback = &RollbackRecord{
+				Settings: ItemStatus{State: StepDone},
+				Moved:    []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}}},
+			}
+			assert.False(t, j.HasStarted(), "completed rollback must not report forward-apply started item")
+		})
+	}
+
+	t.Run("rollback item still started fails closed even when state is rolled-back", func(t *testing.T) {
+		j := newTestJournal(t)
+		j.State = JournalRolledBack
+		j.Rollback = &RollbackRecord{
+			Deregister: []DeregisterItem{{BrokerID: "b-1", ItemStatus: ItemStatus{State: StepStarted}}},
+		}
+		assert.True(t, j.HasStarted())
+	})
+}

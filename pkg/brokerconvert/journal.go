@@ -260,28 +260,33 @@ func NewJournal(planDigest, legacyBrokerID string, now time.Time) (*Journal, err
 	}, nil
 }
 
-// HasStarted reports whether any item is "started": a run was interrupted
-// in the middle of an effect.
+// HasStarted reports whether any active item is "started": a run was
+// interrupted in the middle of an effect. Once a rollback completes
+// (JournalRolledBack), historical forward-apply items left "started" remain
+// in the journal for audit but no longer represent an interrupted run;
+// rollback items are still checked so an incomplete rollback fails closed.
 func (j *Journal) HasStarted() bool {
 	if j == nil {
 		return false
 	}
-	if j.Settings.State == StepStarted || j.Switch.State == StepStarted {
-		return true
-	}
-	for _, it := range j.Register {
-		if it.State == StepStarted || it.Capacity.State == StepStarted {
+	if j.State != JournalRolledBack {
+		if j.Settings.State == StepStarted || j.Switch.State == StepStarted {
 			return true
 		}
-	}
-	for _, it := range j.AdoptedAgents {
-		if it.OwnershipSeeded.State == StepStarted || it.ContainerCleaned.State == StepStarted || it.HubRepinned.State == StepStarted {
-			return true
+		for _, it := range j.Register {
+			if it.State == StepStarted || it.Capacity.State == StepStarted {
+				return true
+			}
 		}
-	}
-	for _, it := range j.Projects {
-		if it.State == StepStarted {
-			return true
+		for _, it := range j.AdoptedAgents {
+			if it.OwnershipSeeded.State == StepStarted || it.ContainerCleaned.State == StepStarted || it.HubRepinned.State == StepStarted {
+				return true
+			}
+		}
+		for _, it := range j.Projects {
+			if it.State == StepStarted {
+				return true
+			}
 		}
 	}
 	if r := j.Rollback; r != nil {

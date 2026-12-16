@@ -108,6 +108,32 @@ func TestCheckServerStart_JournalStates(t *testing.T) {
 		require.NoError(t, err)
 		s.Release()
 	})
+	t.Run("a rolled-back journal with a historical started apply item passes", func(t *testing.T) {
+		g := t.TempDir()
+		j := newTestJournal(t)
+		j.State = JournalRolledBack
+		j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepStarted, Error: "register failed"}}}
+		j.Rollback = &RollbackRecord{
+			Settings: ItemStatus{State: StepDone},
+			Moved:    []MovedItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepDone}}},
+		}
+		require.NoError(t, SaveJournal(g, j, testNow))
+		s, err := AcquireServerStartLock(g)
+		require.NoError(t, err)
+		s.Release()
+	})
+	t.Run("an interrupted rollback refuses", func(t *testing.T) {
+		g := t.TempDir()
+		j := newTestJournal(t)
+		j.State = JournalRollingBack
+		j.Register = []RegisterItem{{Key: "k8s", ItemStatus: ItemStatus{State: StepStarted}}}
+		j.Rollback = &RollbackRecord{
+			Deregister: []DeregisterItem{{BrokerID: "b-1", ItemStatus: ItemStatus{State: StepStarted}}},
+		}
+		require.NoError(t, SaveJournal(g, j, testNow))
+		_, err := AcquireServerStartLock(g)
+		assert.ErrorIs(t, err, ErrConvertInterrupted)
+	})
 	t.Run("an unreadable journal fails closed", func(t *testing.T) {
 		g := t.TempDir()
 		require.NoError(t, os.MkdirAll(ConvertDir(g), 0o700))

@@ -94,8 +94,9 @@ func AcquireHostLock(globalDir string) (*HostLock, error) {
 //   - the journal exists but cannot be read privately
 //     (ErrJournalUnreadable): it fails closed.
 //
-// A journal whose items are all pending or done does not refuse: an
-// applied journal is the normal switch.
+// A journal whose active items are all pending or done does not refuse: an
+// applied journal is the normal switch, and a rolled-back journal has undone
+// any interrupted apply (historical forward-apply items remain for audit).
 func AcquireServerStartLock(globalDir string) (*HostLock, error) {
 	h, err := AcquireHostLock(globalDir)
 	if err != nil {
