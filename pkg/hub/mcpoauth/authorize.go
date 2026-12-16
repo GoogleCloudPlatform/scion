@@ -433,8 +433,7 @@ func isValidPKCEChallenge(s string) bool {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+		if !isBase64URLChar(s[i]) {
 			return false
 		}
 	}
@@ -447,11 +446,15 @@ func isValidPKCEVerifier(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~') {
+		if !isBase64URLChar(c) && c != '.' && c != '~' {
 			return false
 		}
 	}
 	return true
+}
+
+func isBase64URLChar(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
 }
 
 func generateRandomSecret(prefix string) (raw string, hashHex string, err error) {

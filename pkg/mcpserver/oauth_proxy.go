@@ -80,7 +80,7 @@ func (s *Server) handleOAuthProxy(hubPath string) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadGateway, "upstream_unavailable", "unable to reach Hub OAuth endpoint")
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		for _, h := range []string{"Content-Type", "Cache-Control", "Pragma", "Allow"} {
 			if v := resp.Header.Get(h); v != "" {

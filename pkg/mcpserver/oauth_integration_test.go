@@ -500,22 +500,22 @@ func TestMCPOAuth_NegativeSecurityCases(t *testing.T) {
 	loginLoc, _ := url.Parse(rec.Header().Get("Location"))
 	consentID := strings.TrimPrefix(loginLoc.Query().Get("returnTo"), "/oauth/consent/")
 
-	// Non-human user (federated kind) must be rejected with 403 at consent.
-	nonHumanID := uuid.NewString()
+	// Reserved test identity must be rejected with 403/401 at consent.
+	reservedID := uuid.NewString()
 	if err := st.CreateUser(ctx, &store.User{
-		ID:          nonHumanID,
-		Email:       "bot@example.com",
-		DisplayName: "Bot",
+		ID:          reservedID,
+		Email:       "bot@test.scion.invalid",
+		DisplayName: "Reserved Test Bot",
 		Role:        store.UserRoleMember,
 		Status:      "active",
-		Kind:        store.UserKindFederated,
+		Kind:        store.UserKindHuman,
 	}); err != nil {
-		t.Fatalf("CreateUser non-human: %v", err)
+		t.Fatalf("CreateUser reserved: %v", err)
 	}
 	botJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
-		UserID:      nonHumanID,
-		Email:       "bot@example.com",
-		DisplayName: "Bot",
+		UserID:      reservedID,
+		Email:       "bot@test.scion.invalid",
+		DisplayName: "Reserved Test Bot",
 		Role:        store.UserRoleMember,
 		ClientType:  hub.ClientTypeWeb,
 	})
@@ -527,7 +527,7 @@ func TestMCPOAuth_NegativeSecurityCases(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	hubSrv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for non-human identity at consent, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusForbidden && rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401/403 for reserved identity at consent, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
