@@ -22,12 +22,7 @@
 
 import { describe, it, expect } from 'vitest';
 
-import {
-  isFlatBroker,
-  placementRows,
-  runtimeTargetLabel,
-  tolerationLabel,
-} from './runtime-target.js';
+import { placementRows, runtimeTargetLabel, tolerationLabel } from './runtime-target.js';
 import type { PresentedToleration, RuntimeTargetPresentation } from './types.js';
 import { fullPresentation } from './__fixtures__/runtime-target-presentation.js';
 
@@ -47,13 +42,8 @@ function withPlacement(): RuntimeTargetPresentation {
   return p;
 }
 
-describe('isFlatBroker and runtimeTargetLabel', () => {
-  it('classifies from the runtime target only', () => {
-    expect(isFlatBroker({ runtimeTarget: k8s })).toBe(true);
-    expect(isFlatBroker({})).toBe(false);
-  });
-
-  it('labels a flat target, with the namespace only when reported', () => {
+describe('runtimeTargetLabel', () => {
+  it('labels a runtime target, with the namespace only when reported', () => {
     expect(runtimeTargetLabel({ runtimeTarget: k8s })).toBe('kubernetes · Cluster A');
     expect(
       runtimeTargetLabel({ runtimeTarget: k8s, runtimeTargetPresentation: fullPresentation() })

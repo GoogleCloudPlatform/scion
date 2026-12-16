@@ -23,7 +23,7 @@
 
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 
-import type { BrokerSettingsResponse, RuntimeBroker } from '../../shared/types.js';
+import type { BrokerSettingsResponse } from '../../shared/types.js';
 import { FLAT_K8S, LEGACY } from './__fixtures__/broker-area.js';
 
 type El = HTMLElement & { updateComplete: Promise<boolean> } & Record<string, unknown>;
@@ -59,19 +59,12 @@ describe('Brokers area tabs', () => {
     while (mounted.length) mounted.pop()!.remove();
   });
 
-  it('Overview: Profiles (legacy) only on a legacy broker', async () => {
-    const legacy = await mount('scion-broker-area-overview', {
-      broker: LEGACY,
+  it('Overview: renders no legacy profiles section', async () => {
+    const root = await mount('scion-broker-area-overview', {
+      broker: FLAT_K8S,
       settings: SETTINGS,
     });
-    expect(legacy.querySelector('.profiles-section h2')?.textContent?.trim()).toBe(
-      'Profiles (legacy)'
-    );
-    const flat = await mount('scion-broker-area-overview', {
-      broker: { ...FLAT_K8S, profiles: LEGACY.profiles } as RuntimeBroker,
-      settings: SETTINGS,
-    });
-    expect(flat.querySelector('.profiles-section')).toBeNull();
+    expect(root.querySelector('.profiles-section')).toBeNull();
   });
 
   it('Overview: capacity with its source', async () => {

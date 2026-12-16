@@ -15,9 +15,8 @@
  */
 
 /**
- * Overview tab of the Brokers area detail page (broker UI Option A, slice
- * A1): the runtime target card of a flat broker, a read view of its
- * capacity, its capabilities and, for a legacy broker, its profiles.
+ * Overview tab of the Brokers area detail page: the runtime target card of a
+ * Runtime Broker, a read view of its capacity, and its capabilities.
  */
 
 import { LitElement, html, nothing } from 'lit';
@@ -25,7 +24,6 @@ import { customElement, property } from 'lit/decorators.js';
 
 import type {
   BrokerCapabilities,
-  BrokerProfile,
   BrokerSettingsResponse,
   RuntimeBroker,
 } from '../../shared/types.js';
@@ -77,26 +75,6 @@ export class ScionBrokerAreaOverview extends LitElement {
     `;
   }
 
-  private renderProfiles(profiles: BrokerProfile[]) {
-    return html`
-      <div class="section profiles-section">
-        <div class="section-header">
-          <h2>Profiles (legacy)</h2>
-        </div>
-        <div class="profiles-row">
-          ${profiles.map(
-            (profile) => html`
-              <span class="profile-tag ${profile.available ? 'available' : ''}">
-                ${profile.name}
-                <span class="profile-type">${profile.type}</span>
-              </span>
-            `
-          )}
-        </div>
-      </div>
-    `;
-  }
-
   override render() {
     const broker = this.broker;
     if (!broker) return nothing;
@@ -104,9 +82,6 @@ export class ScionBrokerAreaOverview extends LitElement {
       <scion-broker-runtime-target-card .broker=${broker}></scion-broker-runtime-target-card>
       ${this.renderCapacity()}
       ${broker.capabilities ? this.renderCapabilities(broker.capabilities) : nothing}
-      ${!broker.runtimeTarget && broker.profiles && broker.profiles.length > 0
-        ? this.renderProfiles(broker.profiles)
-        : nothing}
     `;
   }
 }

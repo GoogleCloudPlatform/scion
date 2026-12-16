@@ -3276,7 +3276,7 @@ export class ScionPageAgentDetail extends LitElement {
   }
 
   /**
-   * Placement of a pinned (flat Runtime Broker) agent, from stored data: the
+   * Placement of a pinned Runtime Broker agent, from stored data: the
    * Runtime Broker and runtime target it is pinned to, with the Runtime
    * Broker's connection status and the agent's failed runtime operations as
    * two separate indicators. Unpinned agents render nothing here.

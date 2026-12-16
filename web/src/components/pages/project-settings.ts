@@ -29,7 +29,6 @@ import type {
   ProjectTemplateOverride,
   Template,
   RuntimeBroker,
-  BrokerProfile,
   GCPServiceAccount,
   GCPServiceAccountProfileMapping,
   GCPServiceAccountStatus,
@@ -70,24 +69,6 @@ import {
   type BrokerMessages,
   type KnownFlatBroker,
 } from '../../shared/gcp-broker-defaults.js';
-import {
-  PROFILE_DEFAULTS_FIELD,
-  effectiveIdentityForProfile,
-  knownProfiles,
-  mapFromRows,
-  profileErrorsFromBody,
-  profileOptionsForRow,
-  profilesMissingDefault,
-  rowProblem,
-  rowsFromMap,
-  sameProfileMap,
-  serviceAccountOptionsForProfile,
-  splitProfileWarnings,
-  type EffectiveIdentity,
-  type KnownProfile,
-  type ProfileDefaultRow,
-  type ProfileMessages,
-} from '../../shared/gcp-profile-defaults.js';
 import {
   MAX_TEMPLATE_OVERRIDES,
   TEMPLATE_OVERRIDES_FIELD,
@@ -187,7 +168,6 @@ interface ProjectSettings {
   trajectory_capture?: TrajectoryCapturePolicyStatus | undefined;
   usageUnmeasuredPolicy?: string | undefined;
   autoExposePortsEnabled?: boolean | null | undefined;
-  activeProfile?: string | undefined;
   /** null clears (inherit), 0 is Unlimited, n >= 1 a limit. */
   defaultMaxTurns?: number | null | undefined;
   defaultMaxModelCalls?: number | null | undefined;
@@ -195,7 +175,6 @@ interface ProjectSettings {
   defaultResources?: ProjectResourceSpec | undefined;
   defaultGCPIdentityMode?: string | undefined;
   defaultGCPIdentityServiceAccountID?: string | undefined;
-  defaultGCPIdentityServiceAccountIDByProfile?: Record<string, string> | undefined;
   defaultGCPIdentityServiceAccountIDByBroker?: Record<string, string> | undefined;
   defaultModel?: string | undefined;
   defaultThinkingLevel?: number | null | undefined;
@@ -585,27 +564,7 @@ export class ScionPageProjectSettings extends LitElement {
   private configDefaultGCPIdentitySAID = '';
 
   /**
-   * Per-profile default service account rows
-   * (defaultGCPIdentityServiceAccountIDByProfile, ptone/scion#3947).
-   */
-  @state()
-  private profileDefaultRows: ProfileDefaultRow[] = [];
-
-  /** The stored map the rows were loaded from, to tell whether they changed. */
-  private profileDefaultsStored: Record<string, string> = {};
-
-  private profileDefaultRowKey = 0;
-
-  /** Inline errors from the last failed save, by profile and for the map. */
-  @state()
-  private profileDefaultErrors: ProfileMessages = { byProfile: {}, general: [] };
-
-  /** Warnings from the last successful save, by profile and the rest. */
-  @state()
-  private profileDefaultWarnings: ProfileMessages = { byProfile: {}, general: [] };
-
-  /**
-   * Per-broker default service account rows for flat Runtime Brokers
+   * Per-broker default service account rows for Runtime Brokers
    * (defaultGCPIdentityServiceAccountIDByBroker, ptone/scion#8185).
    */
   @state()
@@ -2210,7 +2169,6 @@ export class ScionPageProjectSettings extends LitElement {
       this.configDefaultResDisk = res?.disk || '';
       this.configDefaultGCPIdentityMode = this.settings.defaultGCPIdentityMode || '';
       this.configDefaultGCPIdentitySAID = this.settings.defaultGCPIdentityServiceAccountID || '';
-      this.loadProfileDefaultRows(this.settings.defaultGCPIdentityServiceAccountIDByProfile);
       this.loadBrokerDefaultRows(this.settings.defaultGCPIdentityServiceAccountIDByBroker);
       this.configMaxAgentRole = this.settings.maxAgentRole || '';
       this.configDefaultAgentRole = this.settings.defaultAgentRole || '';
@@ -2540,51 +2498,6 @@ export class ScionPageProjectSettings extends LitElement {
     return nothing;
   }
 
-  private loadProfileDefaultRows(map: Record<string, string> | null | undefined): void {
-    this.profileDefaultsStored = { ...(map ?? {}) };
-    this.profileDefaultRows = rowsFromMap(map, () => ++this.profileDefaultRowKey);
-  }
-
-  /** Whether the per-profile rows differ from the stored map. */
-  private get profileDefaultsDirty(): boolean {
-    const rows = this.profileDefaultRows;
-    const complete = mapFromRows(rows);
-    // An incomplete row is an edit even though it maps to nothing yet.
-    if (Object.keys(complete).length !== rows.length) return true;
-    return !sameProfileMap(complete, this.profileDefaultsStored);
-  }
-
-  /** The profiles this project's linked brokers report. */
-  private get knownBrokerProfiles(): KnownProfile[] {
-    return knownProfiles(this.brokers);
-  }
-
-  private updateProfileDefaultRow(key: number, patch: Partial<ProfileDefaultRow>): void {
-    this.profileDefaultRows = this.profileDefaultRows.map((row) =>
-      row.key === key ? { ...row, ...patch } : row
-    );
-  }
-
-  private addProfileDefaultRow(): void {
-    const free = profileOptionsForRow(
-      { key: -1, profile: '', serviceAccountId: '' },
-      this.profileDefaultRows,
-      this.knownBrokerProfiles
-    );
-    this.profileDefaultRows = [
-      ...this.profileDefaultRows,
-      {
-        key: ++this.profileDefaultRowKey,
-        profile: free.length === 1 ? (free[0] ?? '') : '',
-        serviceAccountId: '',
-      },
-    ];
-  }
-
-  private removeProfileDefaultRow(key: number): void {
-    this.profileDefaultRows = this.profileDefaultRows.filter((row) => row.key !== key);
-  }
-
   private serviceAccountLabel(id: string): string {
     const sa = this.gcpServiceAccounts.find((s) => s.id === id);
     return sa ? sa.displayName || sa.email : id;
@@ -2600,14 +2513,10 @@ export class ScionPageProjectSettings extends LitElement {
     };
   }
 
-  private effectiveIdentitySourceSuffix(
-    source: (EffectiveIdentity | BrokerEffectiveIdentity)['source']
-  ): string {
+  private effectiveIdentitySourceSuffix(source: BrokerEffectiveIdentity['source']): string {
     switch (source) {
       case 'broker':
         return " (this broker's default)";
-      case 'profile':
-        return " (this profile's default)";
       case 'project':
         return ' (project default)';
       case 'hub':
@@ -2617,10 +2526,7 @@ export class ScionPageProjectSettings extends LitElement {
     }
   }
 
-  private describeEffectiveIdentity(
-    e: EffectiveIdentity | BrokerEffectiveIdentity,
-    kubernetes: boolean
-  ): string {
+  private describeEffectiveIdentity(e: BrokerEffectiveIdentity, kubernetes: boolean): string {
     const what =
       e.mode === 'assign'
         ? `Assign ${this.serviceAccountLabel(e.serviceAccountId)}`
@@ -2720,7 +2626,7 @@ export class ScionPageProjectSettings extends LitElement {
   }
 
   private renderEffectiveIdentity(
-    e: EffectiveIdentity | BrokerEffectiveIdentity,
+    e: BrokerEffectiveIdentity,
     kubernetes: boolean,
     mappingPredicate: (m: GCPServiceAccountProfileMapping) => boolean
   ): TemplateResult | string {
@@ -2752,21 +2658,6 @@ export class ScionPageProjectSettings extends LitElement {
     };
     const hub = this.hubGCPIdentityDefault;
     const referenced = new Set<string>();
-
-    const profileMap = mapFromRows(this.profileDefaultRows);
-    const knownProfileNames = new Set(this.knownBrokerProfiles.map((p) => p.name));
-    const profileNames = [
-      ...this.knownBrokerProfiles.map((p) => p.name),
-      ...this.profileDefaultRows
-        .filter((r) => r.profile && !knownProfileNames.has(r.profile))
-        .map((r) => r.profile),
-    ];
-    for (const name of profileNames) {
-      const eff = effectiveIdentityForProfile(name, profileMap, project, hub);
-      if (eff.mode === 'assign' && eff.serviceAccountId) {
-        referenced.add(eff.serviceAccountId);
-      }
-    }
 
     const brokerMap = brokerMapFromRows(this.brokerDefaultRows);
     const knownBrokerIds = new Set(this.knownFlatProjectBrokers.map((b) => b.id));
@@ -2844,7 +2735,7 @@ export class ScionPageProjectSettings extends LitElement {
     return !sameBrokerMap(complete, this.brokerDefaultsStored);
   }
 
-  /** The flat Runtime Brokers linked to / providing to this project. */
+  /** The Runtime Brokers linked to / providing to this project. */
   private get knownFlatProjectBrokers(): KnownFlatBroker[] {
     return knownFlatBrokers(this.brokers);
   }
@@ -3234,7 +3125,7 @@ export class ScionPageProjectSettings extends LitElement {
   }
 
   /**
-   * The per-broker default service account editor for flat Runtime Brokers
+   * The per-broker default service account editor for Runtime Brokers
    * (ptone/scion#8185).
    */
   private renderBrokerDefaults(canEdit: boolean): TemplateResult | typeof nothing {
@@ -3267,9 +3158,9 @@ export class ScionPageProjectSettings extends LitElement {
       <div class="config-field broker-defaults" data-field=${BROKER_DEFAULTS_FIELD}>
         <label id="broker-defaults-label">Per Runtime Broker default service accounts</label>
         <span class="field-help"
-          >A default for one flat Runtime Broker wins over the project default above for agents
-          placed on that broker when no identity is explicitly chosen. Legacy profile-based brokers
-          use per-profile defaults below. Only verified service accounts are offered.</span
+          >A default for one Runtime Broker wins over the project default above for agents placed on
+          that broker when no identity is explicitly chosen. Only verified service accounts are
+          offered.</span
         >
         ${rows.length > 0
           ? html`
@@ -3278,7 +3169,7 @@ export class ScionPageProjectSettings extends LitElement {
               </div>
             `
           : html`<span class="field-help broker-defaults-empty"
-              >No per-broker defaults. Every flat Runtime Broker uses the project default.</span
+              >No per-broker defaults. Every Runtime Broker uses the project default.</span
             >`}
         ${this.renderBrokerDefaultMessages(errors.general, 'error')}
         ${this.renderBrokerDefaultMessages(warnings.general, 'warning')}
@@ -3287,11 +3178,11 @@ export class ScionPageProjectSettings extends LitElement {
               <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
               ${missing.length === 1
                 ? html`Kubernetes Runtime Broker "${missing[0].name}" has no per-broker default
-                  while another flat broker has one, so its agents use the project default. That
+                  while another Runtime Broker has one, so its agents use the project default. That
                   identity may not be mapped on that broker's cluster.`
                 : html`Kubernetes Runtime Brokers ${missing.map((b) => `"${b.name}"`).join(', ')}
-                  have no per-broker default while another flat broker has one, so their agents use
-                  the project default. That identity may not be mapped on those clusters.`}
+                  have no per-broker default while another Runtime Broker has one, so their agents
+                  use the project default. That identity may not be mapped on those clusters.`}
             </sl-alert>`
           : nothing}
         <div>
@@ -3309,7 +3200,7 @@ export class ScionPageProjectSettings extends LitElement {
           ? html`
               <div class="broker-effective">
                 <span class="broker-effective-title"
-                  >Effective default identity per flat Runtime Broker</span
+                  >Effective default identity per Runtime Broker</span
                 >
                 <table class="broker-effective-table">
                   <thead>
@@ -3336,7 +3227,7 @@ export class ScionPageProjectSettings extends LitElement {
                   </tbody>
                 </table>
                 <span class="field-help"
-                  >For agents on flat Runtime Brokers that choose no identity. Unsaved edits are
+                  >For agents on Runtime Brokers that choose no identity. Unsaved edits are
                   included.</span
                 >
               </div>
@@ -3370,7 +3261,7 @@ export class ScionPageProjectSettings extends LitElement {
           <sl-select
             class="broker-default-broker"
             label="Runtime Broker"
-            placeholder="Select a flat Runtime Broker"
+            placeholder="Select a Runtime Broker"
             value=${row.brokerId}
             ?disabled=${!canEdit}
             @sl-change=${(e: Event) => {
@@ -3435,232 +3326,6 @@ export class ScionPageProjectSettings extends LitElement {
           : nothing}
         ${this.renderBrokerDefaultMessages(rowErrors, 'error')}
         ${this.renderBrokerDefaultMessages(rowWarnings, 'warning')}
-      </div>
-    `;
-  }
-
-  private renderProfileDefaultMessages(
-    messages: readonly string[],
-    kind: 'error' | 'warning'
-  ): TemplateResult[] {
-    return messages.map((m) =>
-      kind === 'error'
-        ? html`<span class="field-help field-help-error profile-default-error" role="alert"
-            >${m}</span
-          >`
-        : html`<sl-alert class="profile-default-warning" variant="warning" open>
-            <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-            ${m}
-          </sl-alert>`
-    );
-  }
-
-  /**
-   * The per-profile default service account editor and the identity each
-   * known profile resolves to (ptone/scion#3947).
-   */
-  private renderProfileDefaults(canEdit: boolean): TemplateResult {
-    const rows = this.profileDefaultRows;
-    const known = this.knownBrokerProfiles;
-    const knownNames = new Set(known.map((p) => p.name));
-    const errors = this.profileDefaultErrors;
-    const warnings = this.profileDefaultWarnings;
-    const missing = profilesMissingDefault(rows, known);
-    const dirty = this.profileDefaultsDirty;
-    const canAdd =
-      canEdit &&
-      profileOptionsForRow({ key: -1, profile: '', serviceAccountId: '' }, rows, known).length > 0;
-    const project = {
-      mode: this.configDefaultGCPIdentityMode,
-      serviceAccountId:
-        this.configDefaultGCPIdentityMode === 'assign' ? this.configDefaultGCPIdentitySAID : '',
-    };
-    const hub = this.hubGCPIdentityDefault;
-    const currentMap = mapFromRows(rows);
-    // The effective view lists every reported profile, plus any profile a
-    // row names that no broker reports.
-    const effectiveProfiles: KnownProfile[] = [
-      ...known,
-      ...rows
-        .filter((r) => r.profile && !knownNames.has(r.profile))
-        .map((r) => ({ name: r.profile, types: [], kubernetes: false })),
-    ];
-
-    return html`
-      <div class="config-field profile-defaults" data-field=${PROFILE_DEFAULTS_FIELD}>
-        <label id="profile-defaults-label">Per-profile default service accounts</label>
-        <span class="field-help"
-          >A default for one runtime profile wins over the project default above for agents that run
-          under that profile and choose no identity. Only verified service accounts are
-          offered.</span
-        >
-        ${rows.length > 0
-          ? html`
-              <div
-                class="profile-default-rows"
-                role="group"
-                aria-labelledby="profile-defaults-label"
-              >
-                ${rows.map((row) => this.renderProfileDefaultRow(row, canEdit, dirty))}
-              </div>
-            `
-          : html`<span class="field-help profile-defaults-empty"
-              >No per-profile defaults. Every profile uses the project default.</span
-            >`}
-        ${this.renderProfileDefaultMessages(errors.general, 'error')}
-        ${this.renderProfileDefaultMessages(warnings.general, 'warning')}
-        ${missing.length > 0
-          ? html`<sl-alert class="profile-default-sibling-warning" variant="warning" open>
-              <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-              ${missing.length === 1
-                ? html`Kubernetes profile "${missing[0]}" has no per-profile default while another
-                  profile has one, so its agents use the project default. That identity may not be
-                  mapped on that profile's cluster.`
-                : html`Kubernetes profiles ${missing.map((p) => `"${p}"`).join(', ')} have no
-                  per-profile default while another profile has one, so their agents use the project
-                  default. That identity may not be mapped on those clusters.`}
-            </sl-alert>`
-          : nothing}
-        <div>
-          <sl-button
-            class="profile-default-add"
-            size="small"
-            ?disabled=${!canAdd}
-            @click=${() => this.addProfileDefaultRow()}
-          >
-            <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-            Add profile default
-          </sl-button>
-        </div>
-        ${effectiveProfiles.length > 0
-          ? html`
-              <div class="profile-effective">
-                <span class="profile-effective-title">Effective default identity per profile</span>
-                <table class="profile-effective-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Profile</th>
-                      <th scope="col">New agents get</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${effectiveProfiles.map(
-                      (p) => html`
-                        <tr data-profile=${p.name}>
-                          <td>${p.name}</td>
-                          <td>
-                            ${this.renderEffectiveIdentity(
-                              effectiveIdentityForProfile(p.name, currentMap, project, hub),
-                              p.kubernetes,
-                              (m) => m.profile === p.name
-                            )}
-                          </td>
-                        </tr>
-                      `
-                    )}
-                  </tbody>
-                </table>
-                <span class="field-help"
-                  >For agents that choose no identity. Unsaved edits are included.</span
-                >
-              </div>
-            `
-          : nothing}
-      </div>
-    `;
-  }
-
-  private renderProfileDefaultRow(
-    row: ProfileDefaultRow,
-    canEdit: boolean,
-    dirty: boolean
-  ): TemplateResult {
-    const rows = this.profileDefaultRows;
-    const known = this.knownBrokerProfiles;
-    const problem = rowProblem(row, rows);
-    const rowErrors = row.profile ? (this.profileDefaultErrors.byProfile[row.profile] ?? []) : [];
-    const rowWarnings = row.profile
-      ? (this.profileDefaultWarnings.byProfile[row.profile] ?? [])
-      : [];
-    const options = profileOptionsForRow(row, rows, known);
-    const saOptions = serviceAccountOptionsForProfile(this.gcpServiceAccounts, row.profile);
-    const savedSAMissing =
-      row.serviceAccountId !== '' && !saOptions.some((sa) => sa.id === row.serviceAccountId);
-    const reported = known.some((k) => k.name === row.profile);
-    return html`
-      <div class="profile-default-row" data-profile=${row.profile}>
-        <div class="profile-default-inputs">
-          <sl-select
-            class="profile-default-profile"
-            label="Profile"
-            placeholder="Select a profile"
-            value=${row.profile}
-            ?disabled=${!canEdit}
-            @sl-change=${(e: Event) => {
-              this.updateProfileDefaultRow(row.key, {
-                profile: (e.target as HTMLSelectElement).value,
-              });
-            }}
-          >
-            ${options.map((name) => {
-              const p = known.find((k) => k.name === name);
-              const note = p
-                ? p.types.length > 0
-                  ? html` <small>(${p.types.join(', ')})</small>`
-                  : nothing
-                : html` <small>(not reported by any broker)</small>`;
-              return html`<sl-option value=${name}>${name}${note}</sl-option>`;
-            })}
-          </sl-select>
-          <sl-select
-            class="profile-default-sa"
-            label="Service account"
-            placeholder="Select a verified service account"
-            value=${row.serviceAccountId}
-            ?disabled=${!canEdit}
-            @sl-change=${(e: Event) => {
-              this.updateProfileDefaultRow(row.key, {
-                serviceAccountId: (e.target as HTMLSelectElement).value,
-              });
-            }}
-          >
-            ${saOptions.map(
-              (sa) => html`
-                <sl-option value=${sa.id}>
-                  ${sa.displayName || sa.email}
-                  <small>(${sa.email})</small>${sa.scope === 'hub' ? ' (Hub)' : ''}
-                </sl-option>
-              `
-            )}
-            ${savedSAMissing
-              ? html`<sl-option value=${row.serviceAccountId}
-                  >${row.serviceAccountId}
-                  <small>(not a verified account in this project)</small></sl-option
-                >`
-              : nothing}
-          </sl-select>
-          <sl-icon-button
-            class="profile-default-remove"
-            name="trash"
-            label=${row.profile
-              ? `Remove the default for profile ${row.profile}`
-              : 'Remove this row'}
-            ?disabled=${!canEdit}
-            @click=${() => this.removeProfileDefaultRow(row.key)}
-          ></sl-icon-button>
-        </div>
-        ${row.profile && !reported && known.length > 0
-          ? html`<span class="field-help"
-              >No broker linked to this project reports profile "${row.profile}".</span
-            >`
-          : nothing}
-        ${problem && dirty
-          ? html`<span class="field-help field-help-error profile-default-problem"
-              >${problem}</span
-            >`
-          : nothing}
-        ${this.renderProfileDefaultMessages(rowErrors, 'error')}
-        ${this.renderProfileDefaultMessages(rowWarnings, 'warning')}
       </div>
     `;
   }
@@ -3775,8 +3440,6 @@ export class ScionPageProjectSettings extends LitElement {
     this.settingsError = null;
     this.settingsSuccess = null;
     this.settingsConflict = null;
-    this.profileDefaultErrors = { byProfile: {}, general: [] };
-    this.profileDefaultWarnings = { byProfile: {}, general: [] };
     this.brokerDefaultErrors = { byBroker: {}, general: [] };
     this.brokerDefaultWarnings = { byBroker: {}, general: [] };
 
@@ -3784,15 +3447,6 @@ export class ScionPageProjectSettings extends LitElement {
     if (Object.keys(this.countLimitErrors).length > 0) {
       this.settingsError =
         'Fix the default count limits: each must be a whole number greater than 0, Unlimited, or empty.';
-      return;
-    }
-
-    const profileDefaultsDirty = this.profileDefaultsDirty;
-    if (
-      profileDefaultsDirty &&
-      this.profileDefaultRows.some((row) => rowProblem(row, this.profileDefaultRows))
-    ) {
-      this.settingsError = 'Complete or remove the incomplete per-profile default rows.';
       return;
     }
 
@@ -3869,10 +3523,6 @@ export class ScionPageProjectSettings extends LitElement {
       // tri-state field (telemetry, auto-expose, thinking level) to inherit.
       // The count limits are sent only when changed: null for inherit, 0
       // for Unlimited, n for a limit (ptone/scion#3925).
-      // activeProfile, which this page does not manage, is left out so a
-      // save keeps it. The per-profile service account map is replaced as a
-      // whole when present, so it is sent only when its rows changed ({}
-      // clears it); otherwise it is left out and kept as stored.
       const body: ProjectSettings = {
         defaultTemplate: this.configDefaultTemplate || '',
         defaultHarnessConfig: this.configDefaultHarnessConfig || '',
@@ -3905,9 +3555,6 @@ export class ScionPageProjectSettings extends LitElement {
       if (this.configDefaultMaxModelCalls !== this.loadedDefaultMaxModelCalls) {
         body.defaultMaxModelCalls = this.configDefaultMaxModelCalls;
       }
-      if (profileDefaultsDirty) {
-        body.defaultGCPIdentityServiceAccountIDByProfile = mapFromRows(this.profileDefaultRows);
-      }
       if (brokerDefaultsDirty) {
         body.defaultGCPIdentityServiceAccountIDByBroker = brokerMapFromRows(this.brokerDefaultRows);
       }
@@ -3934,18 +3581,10 @@ export class ScionPageProjectSettings extends LitElement {
           };
           return;
         }
-        if (profileDefaultsDirty || brokerDefaultsDirty) {
+        if (brokerDefaultsDirty) {
           try {
             const errBody: unknown = await response.clone().json();
-            if (profileDefaultsDirty) {
-              this.profileDefaultErrors = profileErrorsFromBody(errBody);
-            }
-            if (brokerDefaultsDirty) {
-              this.brokerDefaultErrors = brokerErrorsFromBody(
-                errBody,
-                this.knownFlatProjectBrokers
-              );
-            }
+            this.brokerDefaultErrors = brokerErrorsFromBody(errBody, this.knownFlatProjectBrokers);
           } catch {
             // Not JSON: the page-level message below still reports it.
           }
@@ -3962,7 +3601,6 @@ export class ScionPageProjectSettings extends LitElement {
         this.settingsRevision = revision;
       }
       this.settings = savedSettings;
-      this.loadProfileDefaultRows(savedSettings.defaultGCPIdentityServiceAccountIDByProfile);
       this.loadBrokerDefaultRows(savedSettings.defaultGCPIdentityServiceAccountIDByBroker);
       this.loadTemplateOverrideRows(savedSettings.templateOverrides);
       // The saved values are the new baseline, so the next save compares
@@ -3977,17 +3615,13 @@ export class ScionPageProjectSettings extends LitElement {
         (w): w is string => typeof w === 'string' && !isCountLimitWarning(w)
       );
       const brokerWarnings = otherWarnings.filter(isBrokerDefaultMessage);
-      const profileAndGeneralWarnings = otherWarnings.filter((w) => !isBrokerDefaultMessage(w));
       this.brokerDefaultWarnings = splitBrokerWarnings(
         brokerWarnings,
         this.knownFlatProjectBrokers
       );
-      this.profileDefaultWarnings = splitProfileWarnings(profileAndGeneralWarnings);
       const warningCount =
         Object.values(this.brokerDefaultWarnings.byBroker).flat().length +
         this.brokerDefaultWarnings.general.length +
-        Object.values(this.profileDefaultWarnings.byProfile).flat().length +
-        this.profileDefaultWarnings.general.length +
         this.countLimitWarnings.length;
       this.settingsSuccess =
         warningCount > 0
@@ -4687,7 +4321,7 @@ export class ScionPageProjectSettings extends LitElement {
                     </div>
                   `
                 : ''}
-              ${this.renderBrokerDefaults(canEdit)} ${this.renderProfileDefaults(canEdit)}
+              ${this.renderBrokerDefaults(canEdit)}
             </div>
           </sl-tab-panel>
 
@@ -5713,14 +5347,7 @@ export class ScionPageProjectSettings extends LitElement {
   }
 
   private candidateBrokerTargetType(broker: RuntimeBroker): string {
-    if (broker.runtimeTarget?.type) {
-      return broker.runtimeTarget.type;
-    }
-    if (broker.profiles && broker.profiles.length > 0) {
-      const types = Array.from(new Set(broker.profiles.map((p) => p.type).filter(Boolean)));
-      return types.join(', ');
-    }
-    return '';
+    return broker.runtimeTarget?.type ?? '';
   }
 
   private candidateBrokerDisabledReason(broker: RuntimeBroker): string {
@@ -6006,19 +5633,6 @@ export class ScionPageProjectSettings extends LitElement {
             <span>Last seen: ${this.formatRelativeTime(broker.lastHeartbeat)}</span>
             ${broker.version ? html`<span>v${broker.version}</span>` : ''}
           </div>
-          ${broker.profiles && broker.profiles.length > 0
-            ? html`
-                <div class="broker-profiles">
-                  ${broker.profiles.map(
-                    (p: BrokerProfile) => html`
-                      <span class="broker-profile-badge ${p.available ? 'available' : ''}"
-                        >${p.name} (${p.type})</span
-                      >
-                    `
-                  )}
-                </div>
-              `
-            : ''}
         </div>
         ${canEdit
           ? html`

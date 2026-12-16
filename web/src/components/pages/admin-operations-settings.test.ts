@@ -293,8 +293,6 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
       'general.quotas',
       'broker.config',
       'broker.instances',
-      'runtimes_profiles.runtimes',
-      'runtimes_profiles.profiles',
       'runtimes_profiles.harness_configs',
       'data.database',
       'data.storage',
@@ -362,12 +360,8 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
       },
       {
         id: 'runtimes-profiles',
-        label: 'Runtimes & Profiles',
-        sections: [
-          'runtimes_profiles.runtimes',
-          'runtimes_profiles.profiles',
-          'runtimes_profiles.harness_configs',
-        ],
+        label: 'Harness Configs',
+        sections: ['runtimes_profiles.harness_configs'],
       },
       {
         id: 'data',
@@ -760,7 +754,7 @@ describe('scion-page-admin-operations-settings', () => {
       { panel: 'general', label: 'General' },
       { panel: 'agent-defaults', label: 'Agent Defaults' },
       { panel: 'broker', label: 'Runtime Broker' },
-      { panel: 'runtimes-profiles', label: 'Runtimes & Profiles' },
+      { panel: 'runtimes-profiles', label: 'Harness Configs' },
       { panel: 'data', label: 'Data & Storage' },
     ]);
 

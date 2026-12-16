@@ -228,13 +228,12 @@ describe('resolveInheritedGCPIdentity ladder (ptone/scion#8185)', () => {
     const { resolveInheritedGCPIdentity } = await import('./agent-config-inherited.js');
     for (const projectMode of ['block', 'passthrough', 'assign']) {
       const Sources = {
-        broker: { id: 'flat-cr-1', name: 'Cloud Run US', flat: true },
+        broker: { id: 'flat-cr-1', name: 'Cloud Run US' },
         gcpServiceAccounts: accounts,
         projectSettings: {
           defaultGCPIdentityMode: projectMode,
           defaultGCPIdentityServiceAccountID: 'sa-project',
           defaultGCPIdentityServiceAccountIDByBroker: { 'flat-cr-1': 'sa-broker' },
-          defaultGCPIdentityServiceAccountIDByProfile: { default: 'sa-profile' },
         },
         hubGCPIdentity: { mode: 'assign', serviceAccountId: 'sa-hub' },
       };
@@ -254,32 +253,11 @@ describe('resolveInheritedGCPIdentity ladder (ptone/scion#8185)', () => {
     }
   });
 
-  it('ignores per-broker default on a legacy profile-based broker and uses per-profile default instead', async () => {
-    const { resolveInheritedGCPIdentity } = await import('./agent-config-inherited.js');
-    const sources = {
-      broker: { id: 'legacy-1', name: 'Legacy Broker', flat: false },
-      profile: 'k8s-prod',
-      gcpServiceAccounts: accounts,
-      projectSettings: {
-        defaultGCPIdentityMode: 'block',
-        defaultGCPIdentityServiceAccountIDByBroker: { 'legacy-1': 'sa-broker' },
-        defaultGCPIdentityServiceAccountIDByProfile: { 'k8s-prod': 'sa-profile' },
-      },
-    };
-    expect(resolveInheritedGCPIdentity(sources)).toEqual({
-      rung: 'profile',
-      mode: 'assign',
-      serviceAccountId: 'sa-profile',
-      value: 'Assign profile-sa@example.iam.gserviceaccount.com',
-      source: 'inherited from project default for profile "k8s-prod"',
-    });
-  });
-
-  it('falls through to project default then hub default when flat broker has no per-broker entry', async () => {
+  it('falls through to project default then hub default when broker has no per-broker entry', async () => {
     const { resolveInheritedGCPIdentity } = await import('./agent-config-inherited.js');
     expect(
       resolveInheritedGCPIdentity({
-        broker: { id: 'flat-other', name: 'Other Flat', flat: true },
+        broker: { id: 'flat-other', name: 'Other Broker' },
         gcpServiceAccounts: accounts,
         projectSettings: {
           defaultGCPIdentityMode: 'assign',
@@ -298,7 +276,7 @@ describe('resolveInheritedGCPIdentity ladder (ptone/scion#8185)', () => {
 
     expect(
       resolveInheritedGCPIdentity({
-        broker: { id: 'flat-other', name: 'Other Flat', flat: true },
+        broker: { id: 'flat-other', name: 'Other Broker' },
         gcpServiceAccounts: accounts,
         projectSettings: {
           defaultGCPIdentityServiceAccountIDByBroker: { 'flat-cr-1': 'sa-broker' },

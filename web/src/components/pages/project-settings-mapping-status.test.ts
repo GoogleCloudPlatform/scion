@@ -16,14 +16,13 @@
 
 /**
  * ptone/scion#6582: mapping-status badges and service-account detail links next
- * to profile and flat Runtime Broker effective-identity rows in Project Settings.
+ * to Runtime Broker effective-identity rows in Project Settings.
  */
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
 import type { ScionPageProjectSettings } from './project-settings.js';
 
-const PROFILE_F = 'defaultGCPIdentityServiceAccountIDByProfile';
 const BROKER_F = 'defaultGCPIdentityServiceAccountIDByBroker';
 
 const PROJECT_RESPONSE = {
@@ -51,16 +50,22 @@ function account(id: string, scope: 'project' | 'hub' = 'project'): Record<strin
 
 const DEFAULT_BROKERS = [
   {
-    id: 'broker-1',
-    name: 'broker-1',
-    slug: 'broker-1',
+    id: 'broker-a',
+    name: 'GKE A',
+    slug: 'gke-a',
     status: 'online',
     connectionState: 'connected',
     autoProvide: false,
-    profiles: [
-      { name: 'k8s-a', type: 'kubernetes', available: true },
-      { name: 'k8s-b', type: 'kubernetes', available: true },
-    ],
+    runtimeTarget: { id: 'rt-a', type: 'kubernetes' },
+  },
+  {
+    id: 'broker-b',
+    name: 'GKE B',
+    slug: 'gke-b',
+    status: 'online',
+    connectionState: 'connected',
+    autoProvide: false,
+    runtimeTarget: { id: 'rt-b', type: 'kubernetes' },
   },
 ];
 
@@ -72,8 +77,7 @@ const FLAT_BROKERS = [
     status: 'online',
     connectionState: 'connected',
     autoProvide: false,
-    runtimeTarget: { kind: 'kubernetes', namespace: 'agents' },
-    profiles: [],
+    runtimeTarget: { id: 'rt-k8s', type: 'kubernetes' },
   },
   {
     id: 'flat-cr',
@@ -82,8 +86,7 @@ const FLAT_BROKERS = [
     status: 'online',
     connectionState: 'connected',
     autoProvide: false,
-    runtimeTarget: { kind: 'cloudrun', region: 'us-central1' },
-    profiles: [],
+    runtimeTarget: { id: 'rt-cr', type: 'cloudrun' },
   },
 ];
 
@@ -170,7 +173,7 @@ function text(node: Element | null | undefined): string {
 
 async function mount(
   opts: FetchOpts = {},
-  tableSelector = '.profile-effective-table tbody tr',
+  tableSelector = '.broker-effective-table tbody tr',
   minRows = 2
 ): Promise<ScionPageProjectSettings> {
   stubFetch(opts);
@@ -204,13 +207,13 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     vi.restoreAllMocks();
   });
 
-  it('shows mapped and unmapped badges with service-account detail links on profile rows', async () => {
+  it('shows mapped and unmapped badges with service-account detail links on broker rows', async () => {
     const statusRequests: string[] = [];
     element = await mount({
       settings: {
         defaultGCPIdentityMode: 'assign',
         defaultGCPIdentityServiceAccountID: 'sa-hub',
-        [PROFILE_F]: { 'k8s-a': 'sa-a' },
+        [BROKER_F]: { 'broker-a': 'sa-a' },
       },
       statusRequests,
       statusByAccount: {
@@ -218,13 +221,8 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
           body: {
             account: { id: 'sa-a', scope: 'project', email: 'sa-a@example.com' },
             mappings: [
-              { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state: 'mapped' },
-              {
-                brokerId: 'broker-1',
-                brokerName: 'broker-1',
-                profile: 'k8s-b',
-                state: 'not_mapped',
-              },
+              { brokerId: 'broker-a', brokerName: 'GKE A', profile: '', state: 'mapped' },
+              { brokerId: 'broker-b', brokerName: 'GKE B', profile: '', state: 'not_mapped' },
             ],
           },
         },
@@ -232,13 +230,8 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
           body: {
             account: { id: 'sa-hub', scope: 'hub', email: 'sa-hub@example.com' },
             mappings: [
-              { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state: 'mapped' },
-              {
-                brokerId: 'broker-1',
-                brokerName: 'broker-1',
-                profile: 'k8s-b',
-                state: 'not_mapped',
-              },
+              { brokerId: 'broker-a', brokerName: 'GKE A', profile: '', state: 'mapped' },
+              { brokerId: 'broker-b', brokerName: 'GKE B', profile: '', state: 'not_mapped' },
             ],
           },
         },
@@ -248,10 +241,10 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     await vi.waitFor(async () => {
       await element!.updateComplete;
       const rowA = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-a"]'
+        '.broker-effective-table tr[data-broker="broker-a"]'
       )!;
       const rowB = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-b"]'
+        '.broker-effective-table tr[data-broker="broker-b"]'
       )!;
       const badgeA = rowA.querySelector('.effective-mapping-badge');
       const badgeB = rowB.querySelector('.effective-mapping-badge');
@@ -272,7 +265,7 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     });
   });
 
-  it('deduplicates status fetches when multiple profile rows share the same service account', async () => {
+  it('deduplicates status fetches when multiple broker rows share the same service account', async () => {
     const statusRequests: string[] = [];
     element = await mount({
       settings: {
@@ -285,13 +278,8 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
           body: {
             account: { id: 'sa-a', scope: 'project', email: 'sa-a@example.com' },
             mappings: [
-              { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state: 'mapped' },
-              {
-                brokerId: 'broker-1',
-                brokerName: 'broker-1',
-                profile: 'k8s-b',
-                state: 'not_mapped',
-              },
+              { brokerId: 'broker-a', brokerName: 'GKE A', profile: '', state: 'mapped' },
+              { brokerId: 'broker-b', brokerName: 'GKE B', profile: '', state: 'not_mapped' },
             ],
           },
         },
@@ -301,12 +289,12 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     await vi.waitFor(async () => {
       await element!.updateComplete;
       const badges = element!.shadowRoot!.querySelectorAll(
-        '.profile-effective-table .effective-mapping-badge'
+        '.broker-effective-table .effective-mapping-badge'
       );
       expect(badges.length).toBe(2);
     });
 
-    // Both k8s-a and k8s-b resolve to sa-a, but /status is fetched only once.
+    // Both broker-a and broker-b resolve to sa-a, but /status is fetched only once.
     expect(statusRequests).toEqual(['sa-a']);
   });
 
@@ -324,7 +312,7 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     await vi.waitFor(async () => {
       await element!.updateComplete;
       const row = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-a"]'
+        '.broker-effective-table tr[data-broker="broker-a"]'
       )!;
       const badge = row.querySelector('.effective-mapping-badge');
       expect(badge).not.toBeNull();
@@ -339,7 +327,7 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
       settings: {
         defaultGCPIdentityMode: 'assign',
         defaultGCPIdentityServiceAccountID: 'sa-b',
-        [PROFILE_F]: { 'k8s-a': 'sa-a' },
+        [BROKER_F]: { 'broker-a': 'sa-a' },
       },
       statusByAccount: {
         'sa-a': { status: 403, body: { error: { message: 'forbidden' } } },
@@ -352,13 +340,13 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     await element.updateComplete;
 
     const badges = element.shadowRoot!.querySelectorAll(
-      '.profile-effective-table .effective-mapping-badge'
+      '.broker-effective-table .effective-mapping-badge'
     );
     expect(badges.length).toBe(0);
 
     // Detail links are still shown for assigned accounts.
     const linkA = element.shadowRoot!.querySelector(
-      '.profile-effective-table tr[data-profile="k8s-a"] a.effective-sa-link'
+      '.broker-effective-table tr[data-broker="broker-a"] a.effective-sa-link'
     );
     expect(linkA?.getAttribute('href')).toBe('/settings/service-accounts/sa-a?project=proj-1');
   });
@@ -377,15 +365,15 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
 
     expect(statusRequests).toEqual([]);
     expect(
-      element.shadowRoot!.querySelectorAll('.profile-effective-table .effective-mapping-badge')
+      element.shadowRoot!.querySelectorAll('.broker-effective-table .effective-mapping-badge')
         .length
     ).toBe(0);
     expect(
-      element.shadowRoot!.querySelectorAll('.profile-effective-table a.effective-sa-link').length
+      element.shadowRoot!.querySelectorAll('.broker-effective-table a.effective-sa-link').length
     ).toBe(0);
   });
 
-  it('shows mapping status badge and detail link on flat Runtime Broker effective rows', async () => {
+  it('shows mapping status badge and detail link on Runtime Broker effective rows', async () => {
     const statusRequests: string[] = [];
     element = await mount(
       {
@@ -450,18 +438,8 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
           body: {
             account: { id: 'sa-a', scope: 'project', email: 'sa-a@example.com' },
             mappings: [
-              {
-                brokerId: 'broker-1',
-                brokerName: 'broker-1',
-                profile: 'k8s-a',
-                state: 'creatable',
-              },
-              {
-                brokerId: 'broker-1',
-                brokerName: 'broker-1',
-                profile: 'k8s-b',
-                state: 'unknown',
-              },
+              { brokerId: 'broker-a', brokerName: 'GKE A', profile: '', state: 'creatable' },
+              { brokerId: 'broker-b', brokerName: 'GKE B', profile: '', state: 'unknown' },
             ],
           },
         },
@@ -471,10 +449,10 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     await vi.waitFor(async () => {
       await element!.updateComplete;
       const badgeA = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+        '.broker-effective-table tr[data-broker="broker-a"] .effective-mapping-badge'
       );
       const badgeB = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-b"] .effective-mapping-badge'
+        '.broker-effective-table tr[data-broker="broker-b"] .effective-mapping-badge'
       );
       expect(badgeA).not.toBeNull();
       expect(badgeB).not.toBeNull();
@@ -488,7 +466,7 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     });
   });
 
-  it('applies conservative multi-broker precedence (not_mapped over mapped, unknown over mapped)', async () => {
+  it('applies conservative multi-entry precedence (not_mapped over mapped, unknown over mapped)', async () => {
     element = await mount({
       settings: {
         defaultGCPIdentityMode: 'assign',
@@ -499,17 +477,10 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
           body: {
             account: { id: 'sa-a', scope: 'project', email: 'sa-a@example.com' },
             mappings: [
-              // k8s-a: one broker mapped, another not_mapped -> not_mapped wins
-              { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state: 'mapped' },
-              {
-                brokerId: 'broker-2',
-                brokerName: 'broker-2',
-                profile: 'k8s-a',
-                state: 'not_mapped',
-              },
-              // k8s-b: one broker mapped, another unknown -> unknown wins
-              { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-b', state: 'mapped' },
-              { brokerId: 'broker-2', brokerName: 'broker-2', profile: 'k8s-b', state: 'unknown' },
+              { brokerId: 'broker-a', brokerName: 'GKE A', profile: '', state: 'mapped' },
+              { brokerId: 'broker-a', brokerName: 'GKE A', profile: '', state: 'not_mapped' },
+              { brokerId: 'broker-b', brokerName: 'GKE B', profile: '', state: 'mapped' },
+              { brokerId: 'broker-b', brokerName: 'GKE B', profile: '', state: 'unknown' },
             ],
           },
         },
@@ -519,10 +490,10 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     await vi.waitFor(async () => {
       await element!.updateComplete;
       const badgeA = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+        '.broker-effective-table tr[data-broker="broker-a"] .effective-mapping-badge'
       );
       const badgeB = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-b"] .effective-mapping-badge'
+        '.broker-effective-table tr[data-broker="broker-b"] .effective-mapping-badge'
       );
       expect(badgeA?.getAttribute('data-mapping-state')).toBe('not_mapped');
       expect(badgeA?.getAttribute('variant')).toBe('warning');
@@ -553,7 +524,7 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
         return Promise.resolve(
           jsonResp({
             account: { id: saId, scope: 'project', email: `${saId}@example.com` },
-            mappings: [{ brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state }],
+            mappings: [{ brokerId: 'broker-a', brokerName: 'GKE A', profile: '', state }],
           })
         );
       },
@@ -562,7 +533,7 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     await vi.waitFor(async () => {
       await element!.updateComplete;
       const badge = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+        '.broker-effective-table tr[data-broker="broker-a"] .effective-mapping-badge'
       );
       expect(badge?.getAttribute('data-mapping-state')).toBe('not_mapped');
     });
@@ -580,7 +551,7 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     await vi.waitFor(async () => {
       await element!.updateComplete;
       const badge = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+        '.broker-effective-table tr[data-broker="broker-a"] .effective-mapping-badge'
       );
       expect(badge?.getAttribute('data-mapping-state')).toBe('mapped');
     });
@@ -590,7 +561,7 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     await vi.waitFor(async () => {
       await element!.updateComplete;
       const badge = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+        '.broker-effective-table tr[data-broker="broker-a"] .effective-mapping-badge'
       );
       expect(badge?.getAttribute('data-mapping-state')).toBe('creatable');
     });
@@ -626,9 +597,7 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
         return Promise.resolve(
           jsonResp({
             account: { id: saId, scope: 'project', email: `${saId}@example.com` },
-            mappings: [
-              { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state: 'mapped' },
-            ],
+            mappings: [{ brokerId: 'broker-a', brokerName: 'GKE A', profile: '', state: 'mapped' }],
           })
         );
       },
@@ -652,7 +621,7 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     await vi.waitFor(async () => {
       await element!.updateComplete;
       const badge = element!.shadowRoot!.querySelector(
-        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+        '.broker-effective-table tr[data-broker="broker-a"] .effective-mapping-badge'
       );
       expect(badge?.getAttribute('data-mapping-state')).toBe('mapped');
     });
@@ -661,16 +630,14 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     resolveFirst(
       jsonResp({
         account: { id: 'sa-a', scope: 'project', email: 'sa-a@example.com' },
-        mappings: [
-          { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state: 'not_mapped' },
-        ],
+        mappings: [{ brokerId: 'broker-a', brokerName: 'GKE A', profile: '', state: 'not_mapped' }],
       })
     );
     await new Promise((r) => setTimeout(r, 30));
     await element.updateComplete;
 
     const badge = element.shadowRoot!.querySelector(
-      '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+      '.broker-effective-table tr[data-broker="broker-a"] .effective-mapping-badge'
     );
     expect(badge?.getAttribute('data-mapping-state')).toBe('mapped');
   });

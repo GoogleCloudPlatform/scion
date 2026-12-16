@@ -34,24 +34,20 @@ export type GcpMetadataMode = 'block' | 'passthrough' | 'assign';
 
 /** GCP Identity hint while no mode is chosen and no applied default is the outcome. */
 export const NO_IDENTITY_MODE_HINT =
-  "No mode chosen: the server applies this project's per-profile or project default, " +
+  "No mode chosen: the server applies this project's per-broker or project default, " +
   'then the hub-wide default, then the runtime default.';
-
-/** Appended to an applied project default's hint; see showProfileDefaultPrecedence. */
-export const PROFILE_DEFAULT_PRECEDENCE_HINT =
-  'A per-profile default for the chosen profile, if set, takes precedence.';
 
 /**
  * What Block means on a Kubernetes target (ptone/scion#4077). The broker
- * accepts Block there: the pod runs as the runtime profile's block service
- * account, or the namespace's default service account when the profile names
+ * accepts Block there: the pod runs as the Runtime Broker's block service
+ * account, or the namespace's default service account when the broker names
  * none, and no GCP credentials are mounted. On Workload Identity nodes that
  * service account still gets a federated token, so the text names IAM grants
  * as the limit and never claims that no token is issued. Shown instead of
  * the generic Block description on a Kubernetes target.
  */
 export const KUBERNETES_BLOCK_HINT =
-  "On Kubernetes, Block runs the agent as the runtime profile's block service account, or " +
+  "On Kubernetes, Block runs the agent as the Runtime Broker's block service account, or " +
   "the namespace's default service account if none is configured, with no GCP credentials " +
   "mounted. The agent's GCP access is whatever IAM grants that service account holds.";
 
@@ -63,11 +59,10 @@ export const STORED_IDENTITY_HINT =
 export interface GcpProjectDefaults {
   defaultGCPIdentityMode?: string;
   defaultGCPIdentityServiceAccountID?: string;
-  defaultGCPIdentityServiceAccountIDByProfile?: Record<string, string>;
   defaultGCPIdentityServiceAccountIDByBroker?: Record<string, string>;
 }
 
-/** Optional flat Runtime Broker context passed to setTarget. */
+/** Optional Runtime Broker context passed to setTarget. */
 export interface GcpFlatBrokerTarget {
   brokerId: string;
   brokerLabel?: string | undefined;
@@ -75,7 +70,7 @@ export interface GcpFlatBrokerTarget {
 
 /**
  * The create form's GCP identity picker. The page owns one instance, feeds
- * it the target (targetKubernetesOnly, profile) and the project's accounts
+ * it the target (targetKubernetesOnly, broker) and the project's accounts
  * and defaults, and builds gcp_identity from it; the form renders it and
  * records picks. Every mutation notifies the subscribers so both can
  * re-render.
@@ -103,9 +98,7 @@ export class GcpIdentityState {
    * passthrough default, or an assign default whose account is verified).
    */
   projectGCPIdentityDefaultApplied = false;
-  /** The project's per-profile defaults (profile name to account ID). */
-  projectGCPIdentityProfileDefaults: Record<string, string> = {};
-  /** The project's per-broker defaults (flat broker ID to account ID). */
+  /** The project's per-broker defaults (broker ID to account ID). */
   projectGCPIdentityBrokerDefaults: Record<string, string> = {};
 
   /**
@@ -116,11 +109,9 @@ export class GcpIdentityState {
 
   /** The target is reliably known to be Kubernetes; set by the page. */
   targetKubernetesOnly = false;
-  /** The explicitly selected runtime profile; set by the page. */
-  profile = '';
-  /** The selected flat Runtime Broker ID ('' when none or legacy broker); set by the page. */
+  /** The selected Runtime Broker ID ('' when none); set by the page. */
   flatBrokerId = '';
-  /** Display label for the selected flat Runtime Broker; set by the page. */
+  /** Display label for the selected Runtime Broker; set by the page. */
   flatBrokerLabel = '';
 
   private readonly listeners = new Set<() => void>();
@@ -158,23 +149,17 @@ export class GcpIdentityState {
    * Applies the target. Every mode, Block included, is valid on every
    * target, so the displayed mode is not touched.
    */
-  setTarget(
-    targetKubernetesOnly: boolean,
-    profile: string,
-    flatTarget?: GcpFlatBrokerTarget | null
-  ): void {
+  setTarget(targetKubernetesOnly: boolean, flatTarget?: GcpFlatBrokerTarget | null): void {
     const flatBrokerId = flatTarget?.brokerId ?? '';
     const flatBrokerLabel = flatTarget?.brokerLabel ?? '';
     if (
       this.targetKubernetesOnly === targetKubernetesOnly &&
-      this.profile === profile &&
       this.flatBrokerId === flatBrokerId &&
       this.flatBrokerLabel === flatBrokerLabel
     ) {
       return;
     }
     this.targetKubernetesOnly = targetKubernetesOnly;
-    this.profile = profile;
     this.flatBrokerId = flatBrokerId;
     this.flatBrokerLabel = flatBrokerLabel;
     this.notify();
@@ -209,7 +194,6 @@ export class GcpIdentityState {
     this.storedIdentity = false;
     this.projectGCPIdentityDefaultMode = '';
     this.projectGCPIdentityDefaultApplied = false;
-    this.projectGCPIdentityProfileDefaults = {};
     this.projectGCPIdentityBrokerDefaults = {};
     this.normalize();
     this.notify();
@@ -231,8 +215,6 @@ export class GcpIdentityState {
    * an arriving default never overwrites a user choice (ptone/scion#2548).
    */
   applyProjectDefaults(settings: GcpProjectDefaults | null): void {
-    this.projectGCPIdentityProfileDefaults =
-      settings?.defaultGCPIdentityServiceAccountIDByProfile ?? {};
     this.projectGCPIdentityBrokerDefaults =
       settings?.defaultGCPIdentityServiceAccountIDByBroker ?? {};
     if (settings?.defaultGCPIdentityMode) {
@@ -296,29 +278,20 @@ export class GcpIdentityState {
     this.notify();
   }
 
-  /** The selected profile has a per-profile default, which outranks the project default. */
-  get selectedProfileHasPerProfileDefault(): boolean {
-    return !!this.profile && !!this.projectGCPIdentityProfileDefaults[this.profile];
-  }
-
-  /** Service account ID configured for the selected flat broker. */
+  /** Service account ID configured for the selected Runtime Broker. */
   get selectedBrokerDefaultServiceAccountId(): string {
     if (!this.flatBrokerId) return '';
     return this.projectGCPIdentityBrokerDefaults[this.flatBrokerId] ?? '';
   }
 
-  /** The selected flat broker has a per-broker default, which outranks the project default. */
+  /** The selected Runtime Broker has a per-broker default, which outranks the project default. */
   get selectedBrokerHasPerBrokerDefault(): boolean {
     return !!this.selectedBrokerDefaultServiceAccountId;
   }
 
   /** The applied project default is what the server resolves for an untouched picker. */
   get projectDefaultIsOutcome(): boolean {
-    return (
-      this.projectGCPIdentityDefaultApplied &&
-      !this.selectedProfileHasPerProfileDefault &&
-      !this.selectedBrokerHasPerBrokerDefault
-    );
+    return this.projectGCPIdentityDefaultApplied && !this.selectedBrokerHasPerBrokerDefault;
   }
 
   /**
@@ -333,17 +306,6 @@ export class GcpIdentityState {
   /** The picker shows no value. */
   get pickerBlank(): boolean {
     return this.noIdentityModeChosen;
-  }
-
-  /** The hint should note that a per-profile default outranks the applied project default. */
-  get showProfileDefaultPrecedence(): boolean {
-    return (
-      !this.gcpIdentityUserSet &&
-      this.projectDefaultIsOutcome &&
-      !this.flatBrokerId &&
-      !this.profile &&
-      Object.keys(this.projectGCPIdentityProfileDefaults).length > 0
-    );
   }
 
   private get selectedBrokerDefaultHint(): string {
@@ -372,13 +334,10 @@ export class GcpIdentityState {
           : this.gcpMetadataMode === 'assign'
             ? 'Assigns a registered GCP service account. GCP client libraries will authenticate automatically.'
             : "No metadata interception. The agent inherits the broker's GCP identity. Requires broker ownership.";
-    const precedence = this.showProfileDefaultPrecedence
-      ? ` ${PROFILE_DEFAULT_PRECEDENCE_HINT}`
-      : '';
     const stored =
       this.storedIdentity && !this.gcpIdentityUserSet ? ` ${STORED_IDENTITY_HINT}` : '';
     const k8s = this.targetKubernetesOnly && !kubernetesBlock ? ` ${KUBERNETES_BLOCK_HINT}` : '';
-    return base + precedence + stored + k8s;
+    return base + stored + k8s;
   }
 
   /**

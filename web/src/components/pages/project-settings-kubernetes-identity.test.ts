@@ -50,10 +50,13 @@ interface BrokerFixture {
   status: string;
   connectionState: string;
   autoProvide: boolean;
-  profiles?: BrokerProfileFixture[];
+  runtimeTarget?: { id: string; type: string };
 }
 
 function makeBroker(id: string, profiles?: BrokerProfileFixture[]): BrokerFixture {
+  const types = Array.from(new Set((profiles ?? []).map((p) => p.type).filter(Boolean)));
+  const runtimeTarget =
+    types.length === 1 && types[0] ? { id: `rt-${id}`, type: types[0] } : undefined;
   return {
     id,
     name: id,
@@ -61,7 +64,7 @@ function makeBroker(id: string, profiles?: BrokerProfileFixture[]): BrokerFixtur
     status: 'online',
     connectionState: 'connected',
     autoProvide: false,
-    profiles,
+    ...(runtimeTarget ? { runtimeTarget } : {}),
   };
 }
 

@@ -15,20 +15,20 @@
  */
 
 /**
- * Brokers area list page (broker UI Option A).
+ * Brokers area list page.
  *
  * Rendered for /brokers (client/broker-routes.ts).
- * Columns: Name (with a marker for brokers hosted by this server), Kind,
+ * Columns: Name (with a marker for brokers hosted by this server),
  * Runtime target, Connection, Health (users holding hub.health.read only),
- * Version (against the hub's, ptone/scion#5972), Agents / Cap. Filter chips:
- * All, Flat, Legacy, Needs attention.
+ * Version (against the hub's, ptone/scion#5972), Agents / Cap, Last Heartbeat.
+ * Filter chips: All, Needs attention.
  */
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
-import type { PageData, RuntimeBroker } from '../../shared/types.js';
-import { isFlatBroker, runtimeTargetLabel } from '../../shared/runtime-target.js';
+import { can, type PageData, type RuntimeBroker } from '../../shared/types.js';
+import { runtimeTargetLabel } from '../../shared/runtime-target.js';
 import {
   BROKER_FILTERS,
   HEALTH_READ_PERMISSION,
@@ -45,6 +45,7 @@ import { loadAdminStatus } from '../../client/admin-status.js';
 import { hasAnyPermission } from '../../lib/admin-permissions.js';
 import { listPageStyles, brokerTypeBadgeStyles } from '../shared/resource-styles.js';
 import { brokerAreaStyles } from '../shared/broker-area-styles.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import type { ViewMode } from '../shared/view-toggle.js';
 import '../shared/status-badge.js';
 import '../shared/view-toggle.js';
@@ -77,15 +78,10 @@ interface HealthSummaryRows {
   runtime_brokers?: { items?: HealthSummaryBrokerRow[] };
 }
 
-/** The legacy target cell: "— (3 profiles)", or "—" with no profiles. */
-export function legacyTargetText(broker: Pick<RuntimeBroker, 'profiles'>): string {
-  const n = broker.profiles?.length ?? 0;
-  if (n === 0) return '—';
-  return `— (${n} profile${n === 1 ? '' : 's'})`;
-}
-
 @customElement('scion-page-brokers-area')
 export class ScionPageBrokersArea extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
+
   @property({ type: Object })
   pageData: PageData | null = null;
 
@@ -94,6 +90,15 @@ export class ScionPageBrokersArea extends LitElement {
 
   @state()
   private approvalBusyIds: Set<string> = new Set();
+
+  @state()
+  private deregisterTarget: RuntimeBroker | null = null;
+
+  @state()
+  private deregistering = false;
+
+  @state()
+  private deregisterError: string | null = null;
 
   @state()
   private brokers: RuntimeBroker[] = [];
@@ -130,6 +135,7 @@ export class ScionPageBrokersArea extends LitElement {
     brokerAreaStyles,
     brokerVersionStyles,
     brokerPolicyStyles,
+    keyboardSafeDialogStyles,
     css`
       .filter-row {
         display: flex;
@@ -158,6 +164,27 @@ export class ScionPageBrokersArea extends LitElement {
 
       .health-warn {
         color: var(--sl-color-warning-700, #a16207);
+      }
+
+      .deregister-consequences {
+        margin: 0.75rem 0;
+        padding-left: 1.25rem;
+        color: var(--scion-text-muted, #64748b);
+        font-size: 0.875rem;
+      }
+
+      .deregister-consequences li {
+        margin-bottom: 0.25rem;
+      }
+
+      .deregister-error {
+        margin-top: 0.75rem;
+      }
+
+      .dialog-footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 0.5rem;
       }
     `,
   ];
@@ -320,6 +347,64 @@ export class ScionPageBrokersArea extends LitElement {
     `;
   }
 
+  private openDeregisterDialog(e: Event, broker: RuntimeBroker): void {
+    e.preventDefault();
+    e.stopPropagation();
+    this.deregisterTarget = broker;
+    this.deregisterError = null;
+  }
+
+  private closeDeregisterDialog(): void {
+    if (this.deregistering) return;
+    this.deregisterTarget = null;
+    this.deregisterError = null;
+  }
+
+  private async confirmDeregister(): Promise<void> {
+    const broker = this.deregisterTarget;
+    if (!broker || this.deregistering) return;
+    this.deregistering = true;
+    this.deregisterError = null;
+    try {
+      const res = await apiFetch(`/api/v1/runtime-brokers/${encodeURIComponent(broker.id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        this.deregisterError = await extractApiError(
+          res,
+          `Failed to de-register broker (HTTP ${res.status})`
+        );
+        return;
+      }
+      this.deregisterTarget = null;
+      this.deregisterError = null;
+      this.brokers = this.brokers.filter((b) => b.id !== broker.id);
+      showToast(`De-registered Runtime Broker "${broker.name}".`, 'success');
+      await this.loadBrokers();
+    } catch (err) {
+      this.deregisterError =
+        err instanceof Error ? err.message : 'Failed to de-register Runtime Broker';
+    } finally {
+      this.deregistering = false;
+    }
+  }
+
+  private renderDeregisterButton(broker: RuntimeBroker): TemplateResult | typeof nothing {
+    if (!can(broker._capabilities, 'delete')) return nothing;
+    return html`
+      <sl-button
+        size="small"
+        variant="danger"
+        outline
+        data-testid="broker-deregister-action"
+        @click=${(e: Event) => this.openDeregisterDialog(e, broker)}
+      >
+        <sl-icon slot="prefix" name="trash"></sl-icon>
+        De-register
+      </sl-button>
+    `;
+  }
+
   private renderName(broker: RuntimeBroker, includeAction = true): TemplateResult {
     return html`
       <span class="name-cell">
@@ -336,6 +421,7 @@ export class ScionPageBrokersArea extends LitElement {
         ${this.renderBrokerTypeBadge(broker)} ${renderAdminManagedBadge(broker)}
         ${renderPolicyBlockedTag(broker)}
         ${includeAction ? this.renderApprovalButton(broker) : nothing}
+        ${includeAction ? this.renderDeregisterButton(broker) : nothing}
       </span>
     `;
   }
@@ -348,14 +434,8 @@ export class ScionPageBrokersArea extends LitElement {
     return html`<span class=${cssClass}>${label}</span>`;
   }
 
-  private renderKind(broker: RuntimeBroker): TemplateResult {
-    return isFlatBroker(broker)
-      ? html`<span class="kind-badge flat">Flat</span>`
-      : html`<span class="kind-badge">Legacy</span>`;
-  }
-
   private targetText(broker: RuntimeBroker): string {
-    return isFlatBroker(broker) ? runtimeTargetLabel(broker) : legacyTargetText(broker);
+    return runtimeTargetLabel(broker) || '—';
   }
 
   private renderHealth(broker: RuntimeBroker): TemplateResult {
@@ -422,6 +502,71 @@ export class ScionPageBrokersArea extends LitElement {
         : this.error
           ? this.renderError()
           : this.renderBody()}
+      ${this.renderDeregisterDialog()}
+    `;
+  }
+
+  private renderDeregisterDialog() {
+    const broker = this.deregisterTarget;
+    return html`
+      <sl-dialog
+        data-testid="broker-deregister-dialog"
+        label="De-register Runtime Broker"
+        ?open=${!!broker}
+        @sl-request-close=${(e: CustomEvent) => {
+          if (e.target !== e.currentTarget) return;
+          if (this.deregistering) {
+            e.preventDefault();
+            return;
+          }
+          this.closeDeregisterDialog();
+        }}
+        @sl-after-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          if (!this.deregistering) {
+            this.deregisterTarget = null;
+            this.deregisterError = null;
+          }
+        }}
+      >
+        ${broker
+          ? html`
+              <p>De-register Runtime Broker <strong>${broker.name}</strong> from the Hub?</p>
+              <ul class="deregister-consequences">
+                <li>Removes all project provider links for this broker.</li>
+                <li>Clears any project default Runtime Broker references pointing to it.</li>
+                <li>Disconnects any active broker control-channel session.</li>
+                <li>Deletes the broker registration from the Hub.</li>
+              </ul>
+              ${this.deregisterError
+                ? html`
+                    <sl-alert variant="danger" open class="deregister-error">
+                      <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                      ${this.deregisterError}
+                    </sl-alert>
+                  `
+                : nothing}
+            `
+          : nothing}
+        <div slot="footer" class="dialog-footer">
+          <sl-button
+            variant="default"
+            ?disabled=${this.deregistering}
+            @click=${() => this.closeDeregisterDialog()}
+          >
+            Cancel
+          </sl-button>
+          <sl-button
+            variant="danger"
+            data-testid="broker-deregister-confirm"
+            ?loading=${this.deregistering}
+            ?disabled=${this.deregistering}
+            @click=${() => this.confirmDeregister()}
+          >
+            De-register Broker
+          </sl-button>
+        </div>
+      </sl-dialog>
     `;
   }
 
@@ -453,7 +598,6 @@ export class ScionPageBrokersArea extends LitElement {
         </div>
       `;
     }
-    const flatCount = this.brokers.filter((b) => isFlatBroker(b)).length;
     const rows = this.visibleBrokers;
     return html`
       <div class="filter-row">
@@ -470,8 +614,7 @@ export class ScionPageBrokersArea extends LitElement {
         </sl-radio-group>
         <span class="list-stats">
           ${this.brokers.length} broker${this.brokers.length === 1 ? '' : 's'} ·
-          <span class="flat-instances-stat">${flatCount}</span> flat
-          instance${flatCount === 1 ? '' : 's'} · ${renderHubVersionNote(this.hubVersion)}
+          ${renderHubVersionNote(this.hubVersion)}
         </span>
       </div>
       ${rows.length === 0
@@ -487,12 +630,12 @@ export class ScionPageBrokersArea extends LitElement {
       <div class="resource-grid">
         ${rows.map((broker) => {
           const approvalBtn = this.renderApprovalButton(broker);
+          const deregisterBtn = this.renderDeregisterButton(broker);
           return html`
             <div class="broker-card-wrap">
               <a href="/brokers/${broker.id}" class="resource-card broker-row" data-id=${broker.id}>
                 <h3 class="resource-name">${this.renderName(broker, false)}</h3>
                 <div class="broker-meta">
-                  ${this.renderKind(broker)}
                   <span class="target-cell">${this.targetText(broker)}</span>
                   <scion-status-badge
                     status=${this.getStatusVariant(broker.status)}
@@ -503,8 +646,8 @@ export class ScionPageBrokersArea extends LitElement {
                   ${this.renderAgentCapacity(broker)}
                 </div>
               </a>
-              ${approvalBtn !== nothing
-                ? html`<div class="broker-card-actions">${approvalBtn}</div>`
+              ${approvalBtn !== nothing || deregisterBtn !== nothing
+                ? html`<div class="broker-card-actions">${approvalBtn}${deregisterBtn}</div>`
                 : nothing}
             </div>
           `;
@@ -520,7 +663,6 @@ export class ScionPageBrokersArea extends LitElement {
           <thead>
             <tr>
               <th>Name</th>
-              <th>Kind</th>
               <th>Runtime target</th>
               <th>Connection</th>
               ${this.health ? html`<th class="health-col">Health</th>` : nothing}
@@ -538,7 +680,6 @@ export class ScionPageBrokersArea extends LitElement {
                   @click=${() => navigateTo(`/brokers/${broker.id}`)}
                 >
                   <td>${this.renderName(broker)}</td>
-                  <td>${this.renderKind(broker)}</td>
                   <td class="target-cell">${this.targetText(broker)}</td>
                   <td>
                     <scion-status-badge

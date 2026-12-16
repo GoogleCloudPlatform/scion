@@ -272,7 +272,7 @@ describe('scion-page-admin-server-config — server.broker.instances (ptone/scio
 
     const section = element.shadowRoot?.querySelector('[data-broker-instances-section]');
     expect(section).not.toBeNull();
-    expect(section?.textContent).toContain('No flat Runtime Broker instances configured.');
+    expect(section?.textContent).toContain('No Runtime Broker instances configured.');
     const addBtn = section?.querySelector('[data-add-broker-instance]') as HTMLElement | null;
     expect(addBtn).not.toBeNull();
     addBtn!.click();

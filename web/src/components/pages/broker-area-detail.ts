@@ -15,12 +15,11 @@
  */
 
 /**
- * Brokers area detail page (broker UI Option A).
+ * Brokers area detail page.
  *
  * Rendered for /brokers/{id} (client/broker-routes.ts). Tabs (?tab=):
  *
- * - overview: runtime target card, capacity, capabilities, legacy profiles,
- *   the read-only conversion plan of a legacy broker, and the read-only
+ * - overview: runtime target card, capacity, capabilities, and the read-only
  *   project storage card;
  * - agents: the projects this broker provides for, with their agents;
  * - health: shown only to a user holding hub.health.read, exactly the set
@@ -28,23 +27,24 @@
  * - configure: shown when the broker's capabilities allow update or delete.
  */
 
-import { LitElement, html, nothing } from 'lit';
+import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { can } from '../../shared/types.js';
 import type { Agent, BrokerSettingsResponse, PageData, RuntimeBroker } from '../../shared/types.js';
 import type { HealthSummaryBroker } from './health-broker-table.js';
-import { isFlatBroker } from '../../shared/runtime-target.js';
+import { runtimeTargetLabel } from '../../shared/runtime-target.js';
 import { hostIdentityWarning } from '../../shared/broker-host-identity.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { current } from '../../client/crumbs.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
 import { hasAnyPermission } from '../../lib/admin-permissions.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
-import { replaceSearch } from '../../client/navigation.js';
+import { navigateTo, replaceSearch } from '../../client/navigation.js';
 import { stateManager } from '../../client/state.js';
 import { brokerTypeBadgeStyles } from '../shared/resource-styles.js';
 import { brokerAreaStyles } from '../shared/broker-area-styles.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import {
   brokerApprovalTooltip,
   brokerPolicyStyles,
@@ -59,7 +59,6 @@ import type { BrokerAreaProject } from './broker-area-agents.js';
 import '../shared/status-badge.js';
 import '../shared/detail-header.js';
 import './broker-area-overview.js';
-import './broker-area-conversion-plan.js';
 import './broker-area-agents.js';
 import './broker-area-health.js';
 import './broker-area-configure.js';
@@ -81,6 +80,8 @@ export function parseBrokerAreaTab(value: string | null | undefined): BrokerArea
 
 @customElement('scion-page-broker-area-detail')
 export class ScionPageBrokerAreaDetail extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
+
   @property({ type: Object })
   pageData: PageData | null = null;
 
@@ -91,6 +92,9 @@ export class ScionPageBrokerAreaDetail extends LitElement {
   @state() private error: string | null = null;
   @state() private broker: RuntimeBroker | null = null;
   @state() private approvalLoading = false;
+  @state() private deregisterOpen = false;
+  @state() private deregistering = false;
+  @state() private deregisterError: string | null = null;
   @state() private projects: BrokerAreaProject[] = [];
   @state() private agents: Agent[] = [];
   @state() private settings: BrokerSettingsResponse | null = null;
@@ -104,7 +108,34 @@ export class ScionPageBrokerAreaDetail extends LitElement {
 
   private boundOnBrokersUpdated = this.onBrokersUpdated.bind(this);
 
-  static override styles = [brokerTypeBadgeStyles, brokerAreaStyles, brokerPolicyStyles];
+  static override styles = [
+    brokerTypeBadgeStyles,
+    brokerAreaStyles,
+    brokerPolicyStyles,
+    keyboardSafeDialogStyles,
+    css`
+      .deregister-consequences {
+        margin: 0.75rem 0;
+        padding-left: 1.25rem;
+        color: var(--scion-text-muted, #64748b);
+        font-size: 0.875rem;
+      }
+
+      .deregister-consequences li {
+        margin-bottom: 0.25rem;
+      }
+
+      .deregister-error {
+        margin-top: 0.75rem;
+      }
+
+      .dialog-footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 0.5rem;
+      }
+    `,
+  ];
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -285,6 +316,104 @@ export class ScionPageBrokerAreaDetail extends LitElement {
     }
   }
 
+  private openDeregisterDialog(): void {
+    this.deregisterOpen = true;
+    this.deregisterError = null;
+  }
+
+  private closeDeregisterDialog(): void {
+    if (this.deregistering) return;
+    this.deregisterOpen = false;
+    this.deregisterError = null;
+  }
+
+  private async confirmDeregister(): Promise<void> {
+    const broker = this.broker;
+    if (!broker || this.deregistering) return;
+    this.deregistering = true;
+    this.deregisterError = null;
+    try {
+      const res = await apiFetch(`/api/v1/runtime-brokers/${encodeURIComponent(broker.id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        this.deregisterError = await extractApiError(
+          res,
+          `Failed to de-register broker (HTTP ${res.status})`
+        );
+        return;
+      }
+      this.deregisterOpen = false;
+      this.deregisterError = null;
+      showToast(`De-registered Runtime Broker "${broker.name}".`, 'success');
+      navigateTo('/brokers');
+    } catch (err) {
+      this.deregisterError =
+        err instanceof Error ? err.message : 'Failed to de-register Runtime Broker';
+    } finally {
+      this.deregistering = false;
+    }
+  }
+
+  private renderDeregisterDialog(broker: RuntimeBroker) {
+    return html`
+      <sl-dialog
+        data-testid="broker-deregister-dialog"
+        label="De-register Runtime Broker"
+        ?open=${this.deregisterOpen}
+        @sl-request-close=${(e: CustomEvent) => {
+          if (e.target !== e.currentTarget) return;
+          if (this.deregistering) {
+            e.preventDefault();
+            return;
+          }
+          this.closeDeregisterDialog();
+        }}
+        @sl-after-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          if (!this.deregistering) {
+            this.deregisterOpen = false;
+            this.deregisterError = null;
+          }
+        }}
+      >
+        <p>De-register Runtime Broker <strong>${broker.name}</strong> from the Hub?</p>
+        <ul class="deregister-consequences">
+          <li>Removes all project provider links for this broker.</li>
+          <li>Clears any project default Runtime Broker references pointing to it.</li>
+          <li>Disconnects any active broker control-channel session.</li>
+          <li>Deletes the broker registration from the Hub.</li>
+        </ul>
+        ${this.deregisterError
+          ? html`
+              <sl-alert variant="danger" open class="deregister-error">
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                ${this.deregisterError}
+              </sl-alert>
+            `
+          : nothing}
+        <div slot="footer" class="dialog-footer">
+          <sl-button
+            variant="default"
+            ?disabled=${this.deregistering}
+            @click=${() => this.closeDeregisterDialog()}
+          >
+            Cancel
+          </sl-button>
+          <sl-button
+            variant="danger"
+            data-testid="broker-deregister-confirm"
+            ?loading=${this.deregistering}
+            ?disabled=${this.deregistering}
+            @click=${() => this.confirmDeregister()}
+          >
+            De-register Broker
+          </sl-button>
+        </div>
+      </sl-dialog>
+    `;
+  }
+
   private renderBrokerTypeBadge(broker: RuntimeBroker) {
     const brokerType = broker.labels?.['scion.io/broker-type'];
     if (!brokerType) return nothing;
@@ -338,7 +467,9 @@ export class ScionPageBrokerAreaDetail extends LitElement {
         </div>
       `;
     }
-    const flat = isFlatBroker(broker);
+    const targetLabel = runtimeTargetLabel(broker);
+    const canDelete = can(broker._capabilities, 'delete');
+    const showApproval = canManageBrokerApproval(broker);
     const subtitle = [broker.version ? `v${broker.version}` : '', broker.endpoint ?? '']
       .filter((s) => s)
       .join(' · ');
@@ -354,7 +485,7 @@ export class ScionPageBrokerAreaDetail extends LitElement {
           .crumbs=${[{ label: 'Brokers', href: '/brokers' }, current(broker.name || this.brokerId)]}
         ></scion-breadcrumb>
         <sl-icon slot="icon" name="hdd-rack"></sl-icon>
-        <span class="kind-badge ${flat ? 'flat' : ''}">${flat ? 'Flat' : 'Legacy'}</span>
+        ${targetLabel ? html`<span class="kind-badge">${targetLabel}</span>` : nothing}
         ${broker.hostedByThisServer
           ? html`<sl-icon
               class="hosted-marker"
@@ -371,25 +502,46 @@ export class ScionPageBrokerAreaDetail extends LitElement {
           size="small"
         ></scion-status-badge>
         ${subtitle ? html`<div slot="meta" class="header-subtitle">${subtitle}</div>` : nothing}
-        ${canManageBrokerApproval(broker)
+        ${showApproval || canDelete
           ? html`
               <div slot="actions" class="header-actions">
-                <sl-tooltip content=${brokerApprovalTooltip(Boolean(broker.adminManaged))} hoist>
-                  <sl-button
-                    size="small"
-                    variant=${broker.adminManaged ? 'default' : 'primary'}
-                    data-testid="broker-approval-action"
-                    ?loading=${this.approvalLoading}
-                    ?disabled=${this.approvalLoading}
-                    @click=${() => this.handleToggleApproval()}
-                  >
-                    <sl-icon
-                      slot="prefix"
-                      name=${broker.adminManaged ? 'shield-x' : 'shield-check'}
-                    ></sl-icon>
-                    ${broker.adminManaged ? 'Revoke' : 'Approve'}
-                  </sl-button>
-                </sl-tooltip>
+                ${showApproval
+                  ? html`
+                      <sl-tooltip
+                        content=${brokerApprovalTooltip(Boolean(broker.adminManaged))}
+                        hoist
+                      >
+                        <sl-button
+                          size="small"
+                          variant=${broker.adminManaged ? 'default' : 'primary'}
+                          data-testid="broker-approval-action"
+                          ?loading=${this.approvalLoading}
+                          ?disabled=${this.approvalLoading}
+                          @click=${() => this.handleToggleApproval()}
+                        >
+                          <sl-icon
+                            slot="prefix"
+                            name=${broker.adminManaged ? 'shield-x' : 'shield-check'}
+                          ></sl-icon>
+                          ${broker.adminManaged ? 'Revoke' : 'Approve'}
+                        </sl-button>
+                      </sl-tooltip>
+                    `
+                  : nothing}
+                ${canDelete
+                  ? html`
+                      <sl-button
+                        size="small"
+                        variant="danger"
+                        outline
+                        data-testid="broker-deregister-action"
+                        @click=${() => this.openDeregisterDialog()}
+                      >
+                        <sl-icon slot="prefix" name="trash"></sl-icon>
+                        De-register
+                      </sl-button>
+                    `
+                  : nothing}
               </div>
             `
           : nothing}
@@ -416,7 +568,6 @@ export class ScionPageBrokerAreaDetail extends LitElement {
             .broker=${broker}
             .settings=${this.settings}
           ></scion-broker-area-overview>
-          <scion-broker-area-conversion-plan .broker=${broker}></scion-broker-area-conversion-plan>
           <scion-broker-storage-card
             .storage=${broker.workspaceStorage}
             .mismatch=${this.storageMismatch}
@@ -450,6 +601,7 @@ export class ScionPageBrokerAreaDetail extends LitElement {
             </sl-tab-panel>`
           : nothing}
       </sl-tab-group>
+      ${this.renderDeregisterDialog(broker)}
     `;
   }
 }

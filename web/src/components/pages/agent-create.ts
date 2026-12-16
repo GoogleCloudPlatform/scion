@@ -18,7 +18,7 @@
  * Unified agent creation page component
  *
  * Single-surface form for creating and starting a new agent: an identity
- * section (name, project, template, harness config, broker, profile, task,
+ * section (name, project, template, harness config, broker, task,
  * notify) and an "Additional Options" disclosure that embeds the shared
  * <scion-agent-config-form> (ptone/scion#3974). The form sends only the
  * fields the user set; everything else is resolved by the hub, and the
@@ -51,7 +51,7 @@ import { agentParentTrail, current, type Named } from '../../client/crumbs.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import '../shared/breadcrumb.js';
 import { isTargetKubernetesOnly } from '../../shared/runtime-kind.js';
-import { isFlatBroker, runtimeTargetLabel } from '../../shared/runtime-target.js';
+import { runtimeTargetLabel } from '../../shared/runtime-target.js';
 import { KNOWN_HARNESS_NAMES, harnessDisplayName } from '../../shared/harness-utils.js';
 import { AGENT_CREATE_TRIGGERS, defaultTriggersHint } from '../../shared/notification-triggers.js';
 import {
@@ -108,7 +108,6 @@ export class ScionPageAgentCreate extends LitElement {
   @state() private harness = '';
   @state() private customHarness = '';
   @state() private brokerId = '';
-  @state() private profile = '';
   @state() private task = '';
   @state() private notify = true;
   @state() private neverSuspend = false;
@@ -155,30 +154,13 @@ export class ScionPageAgentCreate extends LitElement {
     return this.brokers.find((b) => b.id === this.brokerId);
   }
 
-  /** Effective runtime profile for the selected broker (flat brokers never take a profile). */
-  private get effectiveProfile(): string {
-    const broker = this.selectedBroker;
-    if (broker && isFlatBroker(broker)) return '';
-    return this.profile;
-  }
-
-  /** Profiles available on the currently selected legacy broker (empty for flat brokers). */
-  private get selectedBrokerProfiles(): import('../../shared/types.js').BrokerProfile[] {
-    const broker = this.selectedBroker;
-    if (!broker || isFlatBroker(broker)) return [];
-    return broker.profiles?.filter((p) => p.available) ?? [];
-  }
-
   /**
-   * Whether the currently selected broker/profile combination is reliably
-   * known to resolve to a Kubernetes runtime. The GCP identity hint then says
-   * what Block means there, and the service accounts' mapping state is asked
-   * for that target. This deliberately does not guess: with no broker selected, no
-   * matching profile, or (with no profile chosen) a broker whose available
-   * profiles mix runtime types, this is false.
+   * Whether the currently selected Runtime Broker is reliably known to resolve
+   * to a Kubernetes runtime. The GCP identity hint then says what Block means
+   * there, and the service accounts' mapping state is asked for that target.
    */
   private get targetRuntimeIsKubernetesOnly(): boolean {
-    return isTargetKubernetesOnly(this.selectedBroker, this.effectiveProfile);
+    return isTargetKubernetesOnly(this.selectedBroker);
   }
 
   /** The currently selected project */
@@ -211,10 +193,7 @@ export class ScionPageAgentCreate extends LitElement {
       templateOverridesEnabled: projectTemplateOverridesEnabled(),
       projectSettings: this.projectSettings,
       hubSettings: this.hubSettings,
-      broker: broker
-        ? { id: broker.id, name: broker.name || broker.id, flat: isFlatBroker(broker) }
-        : null,
-      profile: this.effectiveProfile,
+      broker: broker ? { id: broker.id, name: broker.name || broker.id } : null,
       gcpServiceAccounts: this.gcp.gcpServiceAccounts,
     });
   }
@@ -232,11 +211,9 @@ export class ScionPageAgentCreate extends LitElement {
 
   private syncGcpTarget(): void {
     const broker = this.selectedBroker;
-    const flat = !!broker && isFlatBroker(broker);
     this.gcp.setTarget(
       this.targetRuntimeIsKubernetesOnly,
-      this.effectiveProfile,
-      flat
+      broker
         ? {
             brokerId: broker.id,
             brokerLabel: broker.name || broker.id,
@@ -480,16 +457,11 @@ export class ScionPageAgentCreate extends LitElement {
 
   override willUpdate(changedProperties: Map<string, unknown>): void {
     super.willUpdate(changedProperties);
-    // Hand the GCP identity state the current target whenever the
-    // broker/profile selection or the broker list changes: its hint
-    // describes Block on a Kubernetes target and per-broker defaults on flat
-    // Runtime Brokers. Whether an explicit identity is sent is gated
-    // separately by gcpIdentityUserSet.
-    if (
-      changedProperties.has('brokerId') ||
-      changedProperties.has('profile') ||
-      changedProperties.has('brokers')
-    ) {
+    // Hand the GCP identity state the current target whenever the broker
+    // selection or the broker list changes: its hint describes Block on a
+    // Kubernetes target and per-broker defaults on Runtime Brokers. Whether an
+    // explicit identity is sent is gated separately by gcpIdentityUserSet.
+    if (changedProperties.has('brokerId') || changedProperties.has('brokers')) {
       this.syncGcpTarget();
       // The accounts' mapping state is for one target: ask again when it
       // changes (ptone/scion#4391). Not before the first load has started.
@@ -646,7 +618,6 @@ export class ScionPageAgentCreate extends LitElement {
       const defaultBroker = this.brokers.find((b) => b.id === project.defaultRuntimeBrokerId);
       if (defaultBroker) {
         this.brokerId = defaultBroker.id;
-        this.autoSelectProfile();
         return;
       }
     }
@@ -662,7 +633,6 @@ export class ScionPageAgentCreate extends LitElement {
       );
       if (hubBroker) {
         this.brokerId = hubBroker.id;
-        this.autoSelectProfile();
         return;
       }
     }
@@ -674,7 +644,6 @@ export class ScionPageAgentCreate extends LitElement {
     } else if (this.brokers.length > 0) {
       this.brokerId = this.brokers[0].id;
     }
-    this.autoSelectProfile();
   }
 
   /**
@@ -723,20 +692,6 @@ export class ScionPageAgentCreate extends LitElement {
       visible.find((t) => t.slug === 'default' || t.name === 'default') ??
       visible[0];
     this.templateId = match?.id ?? '';
-  }
-
-  private autoSelectProfile(): void {
-    const broker = this.selectedBroker;
-    if (!broker || isFlatBroker(broker)) {
-      this.profile = '';
-      return;
-    }
-    const profiles = this.selectedBrokerProfiles;
-    if (profiles.length === 1) {
-      this.profile = profiles[0].name;
-    } else {
-      this.profile = '';
-    }
   }
 
   /**
@@ -799,8 +754,7 @@ export class ScionPageAgentCreate extends LitElement {
    */
   private readonly gcpAccounts = new GCPServiceAccountsLoader({
     projectId: () => this.projectId,
-    target: () =>
-      assignStatusTarget(this.targetRuntimeIsKubernetesOnly, this.brokerId, this.effectiveProfile),
+    target: () => assignStatusTarget(this.targetRuntimeIsKubernetesOnly, this.brokerId, ''),
     accounts: () => this.gcp.gcpServiceAccounts,
     setAccounts: (accounts) => this.gcp.setAccounts(accounts),
   });
@@ -951,7 +905,6 @@ export class ScionPageAgentCreate extends LitElement {
 
     // The submit-time guards read the live target, even if no update has
     // handed it to the identity state yet.
-    const profile = this.effectiveProfile;
     this.syncGcpTarget();
 
     // The form's validation includes the GCP identity rules. The form is
@@ -982,7 +935,6 @@ export class ScionPageAgentCreate extends LitElement {
       // Only a picked harness config; unset, the hub applies its own order.
       if (this.resolvedHarness) body.harnessConfig = this.resolvedHarness;
       if (this.brokerId) body.runtimeBrokerId = this.brokerId;
-      if (profile) body.profile = profile;
       if (this.task.trim() && !this.isShellHarness) body.task = this.task.trim();
       if (neverSuspendEnabled() && this.neverSuspend) body.suspendPolicy = 'never';
 
@@ -1367,11 +1319,10 @@ export class ScionPageAgentCreate extends LitElement {
           .value=${this.brokerId}
           @sl-change=${(e: Event) => {
             this.brokerId = (e.target as HTMLElement & { value: string }).value;
-            this.autoSelectProfile();
           }}
         >
           ${this.brokers.map((b) => {
-            const target = isFlatBroker(b) ? runtimeTargetLabel(b) : '';
+            const target = runtimeTargetLabel(b);
             const label = target
               ? `${b.name} — ${target} (${b.status})`
               : `${b.name} (${b.status})`;
@@ -1382,29 +1333,6 @@ export class ScionPageAgentCreate extends LitElement {
         </sl-select>
         <div class="hint">The compute node that will run this agent.</div>
       </div>
-
-      <!-- Runtime Profile (conditional: legacy broker with profiles) -->
-      ${(!this.selectedBroker || !isFlatBroker(this.selectedBroker)) &&
-      this.selectedBrokerProfiles.length > 0
-        ? html`
-            <div class="form-field">
-              <label for="profile">Runtime Profile</label>
-              <sl-select
-                id="profile"
-                .value=${this.profile}
-                @sl-change=${(e: Event) => {
-                  this.profile = (e.target as HTMLElement & { value: string }).value;
-                }}
-              >
-                <sl-option value="">Use broker default</sl-option>
-                ${this.selectedBrokerProfiles.map(
-                  (p) => html`<sl-option value=${p.name}>${p.name} (${p.type})</sl-option>`
-                )}
-              </sl-select>
-              <div class="hint">The runtime profile on the selected broker.</div>
-            </div>
-          `
-        : nothing}
 
       <!-- Task (hidden for shell execution containers, which refuse initial tasks) -->
       ${!this.isShellHarness

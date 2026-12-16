@@ -15,7 +15,7 @@
  */
 
 /**
- * Read-only "Runtime target" card of a flat Runtime Broker in the Brokers
+ * Read-only "Runtime target" card of a Runtime Broker in the Brokers
  * area (broker UI Option A, slice A1). It shows the stored target, the
  * defaults its instance reported and, for a Kubernetes target, the
  * reported placement. Every row comes from shared/runtime-target.ts, which

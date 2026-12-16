@@ -15,7 +15,7 @@
  */
 
 /**
- * Agent placement view for flat Runtime Brokers (ptone/scion#3269).
+ * Agent placement view for Runtime Brokers (ptone/scion#3269).
  *
  * Pure, presentation-only derivation from stored API data: the agent's
  * read-only `pinnedRuntimeTarget` and, when loaded, the Runtime Broker row
