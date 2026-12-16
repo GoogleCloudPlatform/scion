@@ -1620,13 +1620,13 @@ describe('web/src bare border-radius literal guard (ptone/scion#8601)', () => {
 });
 
 describe('desktop root UI scale (ptone/scion#11953)', () => {
-  it('sets html font-size to 110% only on desktop viewports (>= 769px)', () => {
+  it('sets html font-size to 110% only on desktop viewports (>= 769px, fine pointer)', () => {
     const clean = stripComments(themeCss);
     expect(clean).toMatch(
-      /@media\s*\(min-width:\s*769px\)\s*\{\s*html\s*\{\s*font-size:\s*110%;\s*\}\s*\}/
+      /@media\s*\(min-width:\s*769px\)\s*and\s*\(pointer:\s*fine\)\s*\{\s*html\s*\{\s*font-size:\s*110%;\s*\}\s*\}/
     );
     // Ensure no unconditional html { font-size: ... } rule overrides mobile.
-    const withoutMedia = clean.replace(/@media\s*\([^{]+\)\s*\{[\s\S]*?\}\s*\}/g, '');
+    const withoutMedia = clean.replace(/@media\s*[^{]+\{[\s\S]*?\}\s*\}/g, '');
     expect(withoutMedia).not.toMatch(/(?:^|[}\s])html\s*\{[^}]*font-size\s*:/);
   });
 });

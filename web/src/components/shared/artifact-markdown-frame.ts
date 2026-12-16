@@ -111,7 +111,7 @@ export class ScionArtifactMarkdownFrame extends LitElement {
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       this.colorSchemeMedia = window.matchMedia('(prefers-color-scheme: dark)');
       this.colorSchemeMedia.addEventListener?.('change', this.handleThemeChange);
-      this.desktopScaleMedia = window.matchMedia('(min-width: 769px)');
+      this.desktopScaleMedia = window.matchMedia('(min-width: 769px) and (pointer: fine)');
       this.desktopScaleMedia.addEventListener?.('change', this.handleThemeChange);
     }
     if (this.hasUpdated) {

@@ -61,6 +61,7 @@ export class ScionReviewNoteDialog extends LitElement {
   @query('scion-mention-autocomplete') private autocomplete?: ScionMentionAutocomplete;
 
   private resolve: ((note: string | null) => void) | null = null;
+  private openedAt = 0;
 
   static override styles = [
     keyboardSafeDialogStyles,
@@ -175,6 +176,7 @@ export class ScionReviewNoteDialog extends LitElement {
     this.finish(null);
     this.req = req;
     this.value = req.note;
+    this.openedAt = performance.now();
     this.open = true;
     return new Promise((resolve) => {
       this.resolve = resolve;
@@ -270,6 +272,17 @@ export class ScionReviewNoteDialog extends LitElement {
     this.focusTextarea();
   };
 
+  private onRequestClose = (e: CustomEvent<{ source?: string }>): void => {
+    if (e.target !== e.currentTarget) return;
+    // Ignore the second click of a double-click on a comment badge whose
+    // coordinates fall outside the centered dialog panel onto the overlay.
+    if (e.detail?.source === 'overlay' && performance.now() - this.openedAt < 350) {
+      e.preventDefault();
+      return;
+    }
+    this.finish(null);
+  };
+
   override render(): TemplateResult {
     const req = this.req;
     const editing = !!req && req.number > 0;
@@ -279,7 +292,7 @@ export class ScionReviewNoteDialog extends LitElement {
       ?open=${this.open}
       @sl-initial-focus=${this.onInitialFocus}
       @sl-after-show=${this.onAfterShow}
-      @sl-request-close=${(): void => this.finish(null)}
+      @sl-request-close=${this.onRequestClose}
     >
       ${req?.quote
         ? html`<div class="quote">${req.quote}</div>`
