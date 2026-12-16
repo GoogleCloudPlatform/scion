@@ -42,6 +42,7 @@ var ErrNoticeSuppressed = errors.New("artifacthtml: notice recipient suppressed"
 type OwnerNoticePayload struct {
 	DeliveryID    string
 	ArtifactID    string
+	ProjectID     string
 	ViewedSeq     int
 	ActorKind     string
 	ActorRef      string
@@ -90,6 +91,31 @@ func FormatOwnerNoticeText(artifactID string, viewedSeq int, commentIDs []string
 	)
 }
 
+// StartNoticeWorker runs one startup drain immediately and then polls for due
+// or lease-expired notices every interval until ctx is cancelled. The returned
+// channel closes when the worker goroutine exits.
+func (c *Coordinator) StartNoticeWorker(ctx context.Context, interval time.Duration) <-chan struct{} {
+	if interval <= 0 {
+		interval = DefaultNoticeDrainInterval
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.DrainNotices(ctx)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				c.DrainNotices(ctx)
+			}
+		}
+	}()
+	return done
+}
+
 // DrainNotices claims and delivers due HTML discussion owner notices.
 func (c *Coordinator) DrainNotices(ctx context.Context) {
 	if c.deps.ArtifactStore == nil || c.deps.FeatureEnabled == nil {
@@ -103,7 +129,7 @@ func (c *Coordinator) DrainNotices(ctx context.Context) {
 		return
 	}
 
-	now := time.Now().UTC()
+	now := c.now()
 	notices, err := st.ClaimDueHTMLNotices(ctx, now, noticeLeaseDuration, noticeClaimBatch)
 	if err != nil {
 		slog.WarnContext(ctx, "artifacthtml: claim due notices failed", "error", err)
@@ -127,14 +153,14 @@ func (c *Coordinator) deliverOne(ctx context.Context, st artifacts.Store, n arti
 		_ = st.CompleteHTMLNotice(ctx, n.DeliveryID, n.LeaseToken, artifacts.HTMLNoticeStatePending, &next)
 		return
 	}
-	// SEC-4: Recheck artifact activity and recipient read authority without admin bypass.
-	if art, err := st.GetArtifact(ctx, n.ArtifactID); err != nil || art == nil || art.DeletedAt != nil {
+	art, aerr := st.GetArtifact(ctx, n.ArtifactID)
+	if aerr != nil || art == nil || art.DeletedAt != nil {
 		_ = st.CompleteHTMLNotice(ctx, n.DeliveryID, n.LeaseToken, artifacts.HTMLNoticeStateSuppressed, nil)
 		return
 	}
 	if c.deps.CanRecipientRead != nil {
-		canRead, err := c.deps.CanRecipientRead(ctx, n.ArtifactID, n.RecipientKind, n.RecipientRef)
-		if err != nil {
+		canRead, rerr := c.deps.CanRecipientRead(ctx, n.ArtifactID, n.RecipientKind, n.RecipientRef)
+		if rerr != nil {
 			next := now.Add(15 * time.Second)
 			_ = st.CompleteHTMLNotice(ctx, n.DeliveryID, n.LeaseToken, artifacts.HTMLNoticeStatePending, &next)
 			return
@@ -149,10 +175,15 @@ func (c *Coordinator) deliverOne(ctx context.Context, st artifacts.Store, n arti
 	if c.deps.ActorLabel != nil {
 		actorLabel = c.deps.ActorLabel(ctx, n.ActorKind, n.ActorRef)
 	}
+	projectID := ""
+	if art.ScopeKind == artifacts.ScopeKindProject {
+		projectID = art.ScopeRef
+	}
 	forAgent := n.RecipientKind == artifacts.PrincipalKindAgent
 	payload := OwnerNoticePayload{
 		DeliveryID:    n.DeliveryID,
 		ArtifactID:    n.ArtifactID,
+		ProjectID:     projectID,
 		ViewedSeq:     n.ViewedSeq,
 		ActorKind:     n.ActorKind,
 		ActorRef:      n.ActorRef,

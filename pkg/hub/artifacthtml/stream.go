@@ -41,8 +41,12 @@ const (
 	DefaultMaxConnectionAge = 30 * time.Minute
 
 	// MaxStreamsPerPrincipal caps concurrent GET /html-discussion/changes SSE
-	// streams per authenticated principal per Hub replica (SEC-3).
+	// streams per authenticated principal per Hub replica.
 	MaxStreamsPerPrincipal = 6
+
+	// DefaultNoticeDrainInterval is how often the background notice worker
+	// polls for due or lease-expired HTML discussion owner notices.
+	DefaultNoticeDrainInterval = 15 * time.Second
 )
 
 // Coordinator coalesces per-artifact live SSE watchers and dispatches owner
@@ -52,6 +56,7 @@ type Coordinator struct {
 	pollInterval     time.Duration
 	reauthInterval   time.Duration
 	maxConnectionAge time.Duration
+	nowFn            func() time.Time
 
 	mu               sync.Mutex
 	watchers         map[string]map[chan struct{}]struct{}
@@ -65,9 +70,32 @@ func NewCoordinator(deps NoticeDeps) *Coordinator {
 		pollInterval:     DefaultPollInterval,
 		reauthInterval:   DefaultReauthInterval,
 		maxConnectionAge: DefaultMaxConnectionAge,
+		nowFn:            time.Now,
 		watchers:         make(map[string]map[chan struct{}]struct{}),
 		principalStreams: make(map[string]int),
 	}
+}
+
+// SetClock overrides the clock used for notice claiming and retry scheduling
+// (for tests).
+func (c *Coordinator) SetClock(fn func() time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if fn != nil {
+		c.nowFn = fn
+	} else {
+		c.nowFn = time.Now
+	}
+}
+
+func (c *Coordinator) now() time.Time {
+	c.mu.Lock()
+	fn := c.nowFn
+	c.mu.Unlock()
+	if fn == nil {
+		return time.Now().UTC()
+	}
+	return fn().UTC()
 }
 
 // SetIntervals overrides the poll and reauthorization intervals (for tests).

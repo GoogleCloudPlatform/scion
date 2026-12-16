@@ -186,6 +186,9 @@ func (s *Server) artifactsHandler() http.Handler {
 	})
 	svc.SetHTMLChangesHandler(htmlCoord.ServeChanges)
 	svc.SetHTMLDiscussionCommitHook(htmlCoord.OnCommit)
+	s.mu.Lock()
+	s.artifactHTMLCoord = htmlCoord
+	s.mu.Unlock()
 	svc.SetLogger(s.artifactLog)
 	// Share-link reads are rate limited per client, read through the
 	// hub's trusted proxies the same way as its other pre-auth limits.
@@ -254,6 +257,9 @@ const artifactReapBatch = 500
 // uploads and expired artifacts, deletes idle review session rows and
 // reclaims unreferenced blobs.
 func (s *Server) startArtifactReaper(ctx context.Context) {
+	if coord := getArtifactHTMLCoord(s); coord != nil {
+		coord.StartNoticeWorker(ctx, artifacthtml.DefaultNoticeDrainInterval)
+	}
 	go func() {
 		// The sponsor backfill runs once at start, so artifacts of agents
 		// that are live at upgrade time get their delegating user recorded
@@ -362,6 +368,9 @@ func (s *Server) reapArtifactVersions(ctx context.Context) {
 		slog.WarnContext(ctx, "artifacts: reaping expired html discussion rows failed", "error", err)
 	} else if n > 0 {
 		slog.InfoContext(ctx, "artifacts: reaped expired html discussion rows", "count", n)
+	}
+	if coord := getArtifactHTMLCoord(s); coord != nil {
+		coord.DrainNotices(ctx)
 	}
 	s.backfillArtifactSponsors(ctx, st)
 	s.reconcileArtifactOwners(ctx, st, now)
@@ -560,6 +569,15 @@ func shareLinkClientKey(r *http.Request, trusted []*net.IPNet) string {
 	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
+func getArtifactHTMLCoord(s *Server) *artifacthtml.Coordinator {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.artifactHTMLCoord
+}
+
 func deliverHTMLOwnerUserNotice(ctx context.Context, s *Server, p artifacthtml.OwnerNoticePayload) error {
 	if s == nil || s.store == nil || p.RecipientRef == "" {
 		return artifacthtml.ErrNoticeSuppressed
@@ -574,12 +592,20 @@ func deliverHTMLOwnerUserNotice(ctx context.Context, s *Server, p artifacthtml.O
 	if owner == nil || (owner.Status != "" && owner.Status != "active") {
 		return artifacthtml.ErrNoticeSuppressed
 	}
+	projectID := uuid.Nil.String()
+	if id, err := uuid.Parse(p.ProjectID); err == nil && id.String() == p.ProjectID {
+		projectID = p.ProjectID
+	}
 	notif := &store.Notification{
 		ID:             uuid.NewString(),
+		SubscriptionID: store.CreatorFallbackSubscriptionID,
+		AgentID:        uuid.Nil.String(),
+		ProjectID:      projectID,
 		SubscriberType: store.SubscriberTypeUser,
 		SubscriberID:   owner.ID,
+		Status:         store.NotificationStatusArtifactReviewSubmitted,
 		Kind:           store.NotificationKindArtifactReviewSummary,
-		ResourceType:   "artifact",
+		ResourceType:   store.NotificationResourceArtifact,
 		ResourceID:     p.ArtifactID,
 		Message:        p.MessageText,
 		CreatedAt:      time.Now().UTC(),

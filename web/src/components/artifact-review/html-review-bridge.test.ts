@@ -98,6 +98,20 @@ describe('HTMLReviewBridge', () => {
       rects: [],
     });
 
+    // Prototype-key message types must be dropped cleanly without throwing.
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'constructor',
+    });
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'toString',
+    });
+
     // Unlisted file is rejected.
     port.postMessage({
       protocol: HTML_REVIEW_PROTOCOL,

@@ -121,31 +121,31 @@ function sanitizeRects(raw: unknown): HTMLHighlightRect[] {
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-const ALLOWED_FIELDS: Record<string, ReadonlySet<string>> = {
-  ready: new Set(['protocol', 'mountId', 'generation', 'type', 'file', 'capabilities']),
-  selection: new Set([
-    'protocol',
-    'mountId',
-    'generation',
-    'type',
-    'selectionKind',
-    'file',
-    'tag',
-    'excerpt',
-    'rects',
-  ]),
-  geometry: new Set([
-    'protocol',
-    'mountId',
-    'generation',
-    'type',
-    'tag',
-    'file',
-    'rects',
-    'missing',
-  ]),
-  cancelled: new Set(['protocol', 'mountId', 'generation', 'type']),
-};
+const ALLOWED_FIELDS: ReadonlyMap<string, ReadonlySet<string>> = new Map<
+  string,
+  ReadonlySet<string>
+>([
+  ['ready', new Set(['protocol', 'mountId', 'generation', 'type', 'file', 'capabilities'])],
+  [
+    'selection',
+    new Set([
+      'protocol',
+      'mountId',
+      'generation',
+      'type',
+      'selectionKind',
+      'file',
+      'tag',
+      'excerpt',
+      'rects',
+    ]),
+  ],
+  [
+    'geometry',
+    new Set(['protocol', 'mountId', 'generation', 'type', 'tag', 'file', 'rects', 'missing']),
+  ],
+  ['cancelled', new Set(['protocol', 'mountId', 'generation', 'type'])],
+]);
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   if (typeof v !== 'object' || v === null) return false;
@@ -371,7 +371,7 @@ export class HTMLReviewBridge {
     const msg: unknown = e.data;
     if (!isPlainObject(msg)) return;
     const msgType = typeof msg.type === 'string' ? msg.type : '';
-    const allowed = ALLOWED_FIELDS[msgType];
+    const allowed = ALLOWED_FIELDS.get(msgType);
     if (!allowed) return;
     for (const key of Object.keys(msg)) {
       if (FORBIDDEN_KEYS.has(key) || !allowed.has(key)) return;
