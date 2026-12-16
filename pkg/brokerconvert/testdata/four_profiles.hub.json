@@ -5,17 +5,12 @@
   "legacyBroker": {
     "id": "b-legacy",
     "name": "build-host",
-    "profiles": [
-      "build",
-      "gpu",
-      "k8s"
-    ],
+    "profiles": [],
     "localOnly": [
+      "build",
+      "k8s",
       "legacy-podman",
       "local"
-    ],
-    "hubOnly": [
-      "gpu"
     ]
   },
   "instances": [
@@ -167,23 +162,7 @@
       },
       {
         "id": "p-1",
-        "name": "web",
-        "activeProfile": {
-          "profile": "k8s",
-          "mapping": "mapped",
-          "instance": "k8s-prod-agents"
-        },
-        "serviceAccountProfiles": [
-          {
-            "profile": "legacy-podman",
-            "mapping": "no_mapping"
-          },
-          {
-            "profile": "local",
-            "mapping": "mapped",
-            "instance": "docker-local"
-          }
-        ]
+        "name": "web"
       }
     ]
   },

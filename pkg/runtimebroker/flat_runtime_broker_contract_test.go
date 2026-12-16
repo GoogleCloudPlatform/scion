@@ -328,7 +328,7 @@ func TestFlatInstanceCreate_NonEmptyProfileRejected(t *testing.T) {
 		"expectedRuntimeTargetId": f.identity.RuntimeTarget.ID,
 		"config":                  map[string]interface{}{"profile": "local"},
 	}))
-	e := expectFlatRefusal(t, w, http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported)
+	e := expectFlatRefusal(t, w, http.StatusUnprocessableEntity, ErrCodeValidationError)
 	if e.Details["profile"] != "local" || e.Details["runtimeBrokerId"] != f.identity.RuntimeBrokerID {
 		t.Fatalf("details = %v", e.Details)
 	}
@@ -350,7 +350,7 @@ func TestFlatInstanceCreate_CheckPrecedence(t *testing.T) {
 		{"mismatch before profile", flatCreateBody("p2", "flat-agent", map[string]interface{}{"config": profile, "expectedRuntimeTargetId": "x"}),
 			http.StatusConflict, ErrCodeRuntimeTargetMismatch},
 		{"profile last", flatCreateBody("p3", "flat-agent", map[string]interface{}{"config": profile, "expectedRuntimeTargetId": f.identity.RuntimeTarget.ID}),
-			http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported},
+			http.StatusUnprocessableEntity, ErrCodeValidationError},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

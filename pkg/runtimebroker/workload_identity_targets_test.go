@@ -166,7 +166,6 @@ runtimes:
 		hb := srv.newHeartbeatService(&mockRuntimeBrokerService{}, srv.config.FlatInstance.Identity.RuntimeBrokerID, "http://localhost:8080", time.Hour).buildHeartbeat(context.Background())
 		require.Equal(t, got, hb.WorkloadIdentityTargets)
 		assert.True(t, hb.Capabilities.WITargetsV1)
-		assert.Nil(t, hb.DefaultProfile)
 		assert.Empty(t, hb.ProfileAttach)
 		assert.Empty(t, hb.ProfileSAMappings)
 

@@ -73,12 +73,10 @@ func TestRuntimeBroker_WorkloadIdentityTargets(t *testing.T) {
 	cur, err := s.GetRuntimeBroker(ctx, flat.ID)
 	require.NoError(t, err)
 	require.True(t, cur.IsFlat())
-	cur.Profiles = []store.BrokerProfile{{Name: "stripped", Type: "kubernetes"}}
 	require.NoError(t, s.UpdateRuntimeBroker(ctx, cur))
 	got, err = s.GetRuntimeBroker(ctx, flat.ID)
 	require.NoError(t, err)
-	assert.Empty(t, got.Profiles, "the flat strip drops profiles")
-	assert.Equal(t, flat.WorkloadIdentityTargets, got.WorkloadIdentityTargets, "the column survives the flat strip")
+	assert.Equal(t, flat.WorkloadIdentityTargets, got.WorkloadIdentityTargets, "the column survives update")
 }
 
 // The column is additive: dropping it reproduces the table before it, and

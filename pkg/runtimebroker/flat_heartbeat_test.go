@@ -77,9 +77,6 @@ func TestFlatHeartbeat_OwnIdentitySingleTargetNoProfiles(t *testing.T) {
 	if got := calls[len(calls)-1].BrokerID; got != "flat-broker-id" {
 		t.Fatalf("heartbeat sent under %q, want the instance's own Runtime Broker ID", got)
 	}
-	if hb.DefaultProfile != nil {
-		t.Errorf("DefaultProfile = %q, want none", *hb.DefaultProfile)
-	}
 	if len(hb.ProfileAttach) != 0 {
 		t.Errorf("ProfileAttach = %+v, want none", hb.ProfileAttach)
 	}
@@ -110,9 +107,6 @@ func TestFlatHeartbeat_OwnIdentitySingleTargetNoProfiles(t *testing.T) {
 func TestFlatHeartbeat_LegacyHeartbeatUnchanged(t *testing.T) {
 	svc, client := profileScopedHeartbeat(false)
 	hb := lastHeartbeat(t, svc, client)
-	if hb.DefaultProfile == nil || *hb.DefaultProfile != "batch" {
-		t.Errorf("DefaultProfile = %v, want batch", hb.DefaultProfile)
-	}
 	if len(hb.ProfileAttach) != 1 {
 		t.Errorf("ProfileAttach = %+v, want the reported profile", hb.ProfileAttach)
 	}
@@ -181,8 +175,8 @@ func TestFlatHubConnection_RunsOnlyUnderOwnIdentity(t *testing.T) {
 	if len(calls) == 0 {
 		t.Fatal("the own connection sent no heartbeat")
 	}
-	if calls[0].BrokerID != f.identity.RuntimeBrokerID || calls[0].Heartbeat.DefaultProfile != nil {
-		t.Fatalf("first heartbeat sent under %q with DefaultProfile %v, want the instance's ID and no profile", calls[0].BrokerID, calls[0].Heartbeat.DefaultProfile)
+	if calls[0].BrokerID != f.identity.RuntimeBrokerID {
+		t.Fatalf("first heartbeat sent under %q, want the instance's ID", calls[0].BrokerID)
 	}
 	if n := len(otherBrokers.getHeartbeatCalls()); n != 0 {
 		t.Fatalf("the refused connection sent %d heartbeats", n)

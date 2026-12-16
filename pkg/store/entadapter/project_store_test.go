@@ -564,7 +564,6 @@ func TestBroker_CreateGet(t *testing.T) {
 
 	b := newBroker()
 	b.Capabilities = &store.BrokerCapabilities{WebPTY: true, Sync: true}
-	b.Profiles = []store.BrokerProfile{{Name: "docker-default", Type: "docker", Available: true}}
 	b.AutoProvide = true
 	require.NoError(t, ps.CreateRuntimeBroker(ctx, b))
 	assert.False(t, b.Created.IsZero())
@@ -577,8 +576,6 @@ func TestBroker_CreateGet(t *testing.T) {
 	assert.True(t, got.AutoProvide)
 	require.NotNil(t, got.Capabilities)
 	assert.True(t, got.Capabilities.WebPTY)
-	require.Len(t, got.Profiles, 1)
-	assert.Equal(t, "docker-default", got.Profiles[0].Name)
 }
 
 func TestBroker_GetByName(t *testing.T) {

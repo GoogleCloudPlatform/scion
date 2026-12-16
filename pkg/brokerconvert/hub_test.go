@@ -199,8 +199,8 @@ func TestCollectHub_GoldenSections(t *testing.T) {
 
 	assert.Equal(t, testBrokerID, p.LegacyBrokerID)
 	require.NotNil(t, p.LegacyBroker)
-	assert.Equal(t, []string{"legacy-podman", "local"}, p.LegacyBroker.LocalOnly)
-	assert.Equal(t, []string{"gpu"}, p.LegacyBroker.HubOnly)
+	assert.Equal(t, []string{"build", "k8s", "legacy-podman", "local"}, p.LegacyBroker.LocalOnly)
+	assert.Empty(t, p.LegacyBroker.HubOnly)
 
 	// Paged to the end; the stopped agent is counted and listed under Skipped.
 	require.NotNil(t, p.Agents)
@@ -229,17 +229,13 @@ func TestCollectHub_GoldenSections(t *testing.T) {
 	assert.Contains(t, string(human), AgentsConversionNote)
 	assert.NotContains(t, string(human), "Agents cannot be moved onto a flat Runtime Broker today")
 
-	// Projects: activeProfile and the per-profile service account keys,
-	// never the service account IDs.
+	// Projects: hub no longer serves legacy activeProfile or per-profile SAs.
 	require.NotNil(t, p.Projects)
 	require.Len(t, p.Projects.Items, 2)
 	web := p.Projects.Items[1]
 	assert.Equal(t, "web", web.Name)
-	require.NotNil(t, web.ActiveProfile)
-	assert.Equal(t, MappingMapped, web.ActiveProfile.Mapping)
-	require.Len(t, web.ServiceAccountProfiles, 2)
-	assert.Equal(t, "legacy-podman", web.ServiceAccountProfiles[0].Profile)
-	assert.Equal(t, MappingNoMapping, web.ServiceAccountProfiles[0].Mapping)
+	assert.Nil(t, web.ActiveProfile)
+	assert.Empty(t, web.ServiceAccountProfiles)
 	assert.NotContains(t, string(js), "sa-secret-id")
 	assert.NotContains(t, string(human), "sa-secret-id")
 }

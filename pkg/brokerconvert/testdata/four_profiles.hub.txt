@@ -31,8 +31,7 @@ server:
    legacy-podman -> (no mapping: unsupported_flat_target_type)
    local -> docker-local
    Notice: the Hub's profile list for this Runtime Broker differs from the local settings.
-     local only: legacy-podman, local
-     Hub only: gpu
+     local only: build, k8s, legacy-podman, local
 
 3. Findings
    [notice] profile_conflict profiles.* (profiles: build, local)
@@ -61,9 +60,6 @@ server:
    Projects:
      p-2  api
      p-1  web
-       activeProfile: k8s -> k8s-prod-agents
-       service account for profile: legacy-podman -> (no mapping)
-       service account for profile: local -> docker-local
 
 Summary
    4 profiles in scope, 3 mapped, 3 proposed instances, 1 blocking finding, 1 notice finding, 3 bound agents, 1 skipped terminal agent, 2 providing projects.
