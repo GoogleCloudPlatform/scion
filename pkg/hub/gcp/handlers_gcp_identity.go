@@ -1774,8 +1774,7 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 		slog.WarnContext(r.Context(), "GCP access token request refused",
 			"agent_id", agentRecord.ID,
 			"project_id", agentRecord.ProjectID,
-			"reason", "agent_standing_forbidden",
-			"status", http.StatusForbidden)
+			"reason", "agent_standing_forbidden")
 		return
 	}
 	// A natively assigned Cloud Run agent is refused from its stored
@@ -1784,8 +1783,7 @@ func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) 
 		slog.WarnContext(r.Context(), "GCP access token request refused",
 			"agent_id", agentRecord.ID,
 			"project_id", agentRecord.ProjectID,
-			"reason", "cloud_run_native_mint",
-			"status", http.StatusForbidden)
+			"reason", "cloud_run_native_mint")
 		return
 	}
 

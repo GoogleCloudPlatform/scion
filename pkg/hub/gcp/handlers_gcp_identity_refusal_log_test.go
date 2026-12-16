@@ -82,10 +82,11 @@ func TestHandleAgentGCPToken_EarlyRefusalsLogWarnWithoutSecrets(t *testing.T) {
 	const secretBearerToken = "super-secret-agent-jwt-value-do-not-log"
 
 	type refusalCase struct {
-		name       string
-		setup      func(t *testing.T) (deps *fakeDeps, svc *Service, req *http.Request, wantAgent, wantSA string)
-		wantStatus int
-		wantReason string
+		name          string
+		setup         func(t *testing.T) (deps *fakeDeps, svc *Service, req *http.Request, wantAgent, wantSA string)
+		wantStatus    int
+		omitLogStatus bool
+		wantReason    string
 	}
 
 	makeReq := func(t *testing.T, deps *fakeDeps, as principal.Identity) *http.Request {
@@ -161,8 +162,9 @@ func TestHandleAgentGCPToken_EarlyRefusalsLogWarnWithoutSecrets(t *testing.T) {
 				svc := New(deps)
 				return deps, &svc, makeReq(t, deps, seed.Agent), seed.AgentID, ""
 			},
-			wantStatus: http.StatusForbidden,
-			wantReason: "agent_standing_forbidden",
+			wantStatus:    http.StatusForbidden,
+			omitLogStatus: true,
+			wantReason:    "agent_standing_forbidden",
 		},
 		{
 			name: "cloud run native mint refused",
@@ -176,8 +178,9 @@ func TestHandleAgentGCPToken_EarlyRefusalsLogWarnWithoutSecrets(t *testing.T) {
 				svc := New(deps)
 				return deps, &svc, makeReq(t, deps, seed.Agent), seed.AgentID, ""
 			},
-			wantStatus: http.StatusForbidden,
-			wantReason: "cloud_run_native_mint",
+			wantStatus:    http.StatusForbidden,
+			omitLogStatus: true,
+			wantReason:    "cloud_run_native_mint",
 		},
 		{
 			name: "no GCP identity assigned",
@@ -267,7 +270,11 @@ func TestHandleAgentGCPToken_EarlyRefusalsLogWarnWithoutSecrets(t *testing.T) {
 			}
 
 			entry := findWarnLogByReason(t, logBuf, tc.wantReason)
-			if gotStatus, ok := entry["status"].(float64); !ok || int(gotStatus) != tc.wantStatus {
+			if tc.omitLogStatus {
+				if gotStatus, hasStatus := entry["status"]; hasStatus {
+					t.Errorf("log status = %v, want omitted when helper writes response status", gotStatus)
+				}
+			} else if gotStatus, ok := entry["status"].(float64); !ok || int(gotStatus) != tc.wantStatus {
 				t.Errorf("log status = %v, want %d", entry["status"], tc.wantStatus)
 			}
 			if wantAgent != "" && entry["agent_id"] != wantAgent {
