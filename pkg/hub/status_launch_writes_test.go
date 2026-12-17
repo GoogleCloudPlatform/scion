@@ -456,12 +456,11 @@ func reincarnateWithStartAgentEcho(t *testing.T, duringStart func(s store.Store,
 
 // TestReincarnateAgent_WorkerPersistsStartAgentEcho covers the agent-level
 // echo of the reincarnation's start dispatch (ptone/scion#3032): the
-// completion write persists the template, runtime, runtime state and
-// container status the broker answered with, which the worker's re-read of
-// the row would otherwise drop.
+// completion write persists the runtime, runtime state and container status
+// the broker answered with, while keeping Template hub-authoritative.
 func TestReincarnateAgent_WorkerPersistsStartAgentEcho(t *testing.T) {
 	final := reincarnateWithStartAgentEcho(t, nil)
-	assert.Equal(t, "new-template", final.Template, "the start-echoed template must be persisted at completion")
+	assert.Equal(t, "old-template", final.Template, "hub-recorded template must not be overwritten by start echo")
 	assert.Equal(t, "kubernetes", final.Runtime, "the start-echoed runtime must be persisted at completion")
 	assert.Equal(t, "container:new", final.RuntimeState, "the start-echoed runtime state must be persisted at completion")
 	assert.Equal(t, "Up 1 second", final.ContainerStatus, "the start-echoed container status must be persisted at completion")
@@ -477,7 +476,8 @@ func TestReincarnateAgent_StartEchoKeepsNewerContainerStatus(t *testing.T) {
 		require.NoError(t, s.UpdateAgentStatus(context.Background(), agentID, store.AgentStatusUpdate{ContainerStatus: "Up 3 seconds"}))
 	})
 	assert.Equal(t, "Up 3 seconds", final.ContainerStatus, "a container status recorded after the starting step must be kept")
-	assert.Equal(t, "new-template", final.Template, "the start-echoed template must still be persisted")
+	assert.Equal(t, "old-template", final.Template, "hub-recorded template must not be overwritten by start echo")
+	assert.Equal(t, "kubernetes", final.Runtime, "the start-echoed runtime must still be persisted")
 }
 
 // TestReincarnateAgent_StartEchoKeepsNewerRuntimeState: a status report
@@ -491,7 +491,7 @@ func TestReincarnateAgent_StartEchoKeepsNewerRuntimeState(t *testing.T) {
 	})
 	assert.Equal(t, "container:reported", final.RuntimeState, "a runtime state recorded after the starting step must be kept")
 	assert.Equal(t, "Up 1 second", final.ContainerStatus, "the start-echoed container status must still be persisted")
-	assert.Equal(t, "new-template", final.Template, "the start-echoed template must still be persisted")
+	assert.Equal(t, "old-template", final.Template, "hub-recorded template must not be overwritten by start echo")
 	assert.Equal(t, "kubernetes", final.Runtime, "the start-echoed runtime must still be persisted")
 }
 
@@ -605,7 +605,7 @@ func TestReincarnateAgent_StartEchoInterleavedStatusUpdate(t *testing.T) {
 				"interleaved ContainerStatus update must not be overwritten by start echo")
 			assert.Equal(t, tc.interleavedRuntime, final.RuntimeState,
 				"interleaved RuntimeState update must not be overwritten by start echo")
-			assert.Equal(t, "new-template", final.Template, "start-echoed template must still be persisted")
+			assert.Equal(t, "old-template", final.Template, "hub-recorded template must not be overwritten by start echo")
 			assert.Equal(t, "kubernetes", final.Runtime, "start-echoed runtime must still be persisted")
 		})
 	}

@@ -230,7 +230,8 @@ func TestAgentStatusEventIgnoresHeartbeatConfigWrites(t *testing.T) {
 	} {
 		written := base()
 		writeAll(written)
-		require.Equal(t, "t2", written.Template, "%s: the writes took effect", name)
+		require.Equal(t, "t1", written.Template, "%s: hub-recorded template must not be overwritten", name)
+		require.Equal(t, "kubernetes", written.Runtime, "%s: the writes took effect", name)
 		require.Equal(t, "p2", written.AppliedConfig.Profile, "%s: the writes took effect", name)
 		assert.False(t, agentStatusVisiblyChanged(base(), written), name)
 	}
