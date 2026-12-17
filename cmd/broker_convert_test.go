@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/internal/writesonread"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerconvert"
@@ -133,14 +134,17 @@ func setConvertFlags(t *testing.T, plan, skipHub bool, format string, profiles .
 	// convert turns the process-wide no-write switch on; keep it per test.
 	writesonread.IsolateForTest(t)
 	oldPlan, oldSkipHub, oldProfiles, oldChoices, oldFormat, oldShowEnv := brokerConvertPlan, brokerConvertSkipHub, brokerConvertProfiles, brokerConvertChoices, outputFormat, brokerConvertShowEnv
-	oldApply, oldStatus, oldRollback := brokerConvertApply, brokerConvertStatus, brokerConvertRollback
+	oldApply, oldStatus, oldRollback, oldWake := brokerConvertApply, brokerConvertStatus, brokerConvertRollback, brokerConvertWake
+	oldDrain, oldForce := brokerConvertDrain, brokerConvertForce
 	t.Cleanup(func() {
 		brokerConvertPlan, brokerConvertSkipHub, brokerConvertProfiles, brokerConvertChoices, outputFormat, brokerConvertShowEnv = oldPlan, oldSkipHub, oldProfiles, oldChoices, oldFormat, oldShowEnv
-		brokerConvertApply, brokerConvertStatus, brokerConvertRollback = oldApply, oldStatus, oldRollback
+		brokerConvertApply, brokerConvertStatus, brokerConvertRollback, brokerConvertWake = oldApply, oldStatus, oldRollback, oldWake
+		brokerConvertDrain, brokerConvertForce = oldDrain, oldForce
 	})
 	brokerConvertPlan, brokerConvertSkipHub, brokerConvertProfiles, brokerConvertChoices, outputFormat = plan, skipHub, profiles, "", format
 	brokerConvertShowEnv = false
-	brokerConvertApply, brokerConvertStatus, brokerConvertRollback = false, false, false
+	brokerConvertApply, brokerConvertStatus, brokerConvertRollback, brokerConvertWake = false, false, false, false
+	brokerConvertDrain, brokerConvertForce = false, false
 }
 
 func setConvertHubClient(t *testing.T, f func(*config.Settings) (hubclient.Client, error)) {
@@ -221,10 +225,16 @@ func TestBrokerConvert_RequiresExactlyOneMode(t *testing.T) {
 	brokerConvertStatus, brokerConvertRollback = true, true
 	_, err = runConvertForTest(t)
 	assert.ErrorIs(t, err, errConvertOneMode, "status and rollback")
+
+	setConvertFlags(t, false, false, "")
+	brokerConvertApply, brokerConvertWake = true, true
+	_, err = runConvertForTest(t)
+	assert.ErrorIs(t, err, errConvertOneMode, "apply and wake")
 }
 
 // --skip-hub and --show-env-values belong to --plan; --profiles and
-// --choices are refused with --status and --rollback.
+// --choices are refused with --status, --rollback and --wake; --drain
+// belongs to --apply; --force belongs to --apply --drain.
 func TestBrokerConvert_ModeFlagScope(t *testing.T) {
 	setConvertFlags(t, false, true, "")
 	brokerConvertApply = true
@@ -245,6 +255,31 @@ func TestBrokerConvert_ModeFlagScope(t *testing.T) {
 	brokerConvertRollback, brokerConvertChoices = true, "choices.yaml"
 	_, err = runConvertForTest(t)
 	assert.ErrorIs(t, err, errConvertStatusFlag)
+
+	setConvertFlags(t, false, false, "")
+	brokerConvertWake, brokerConvertChoices = true, "choices.yaml"
+	_, err = runConvertForTest(t)
+	assert.ErrorIs(t, err, errConvertStatusFlag)
+
+	setConvertFlags(t, true, false, "")
+	brokerConvertDrain = true
+	_, err = runConvertForTest(t)
+	assert.ErrorIs(t, err, errConvertDrainFlag, "--drain with --plan")
+
+	setConvertFlags(t, false, false, "")
+	brokerConvertWake, brokerConvertDrain = true, true
+	_, err = runConvertForTest(t)
+	assert.ErrorIs(t, err, errConvertDrainFlag, "--drain with --wake")
+
+	setConvertFlags(t, false, false, "")
+	brokerConvertApply, brokerConvertForce = true, true
+	_, err = runConvertForTest(t)
+	assert.ErrorIs(t, err, errConvertForceFlag, "--force without --drain")
+
+	setConvertFlags(t, false, false, "")
+	brokerConvertWake, brokerConvertForce = true, true
+	_, err = runConvertForTest(t)
+	assert.ErrorIs(t, err, errConvertForceFlag, "--force with --wake")
 }
 
 // --status with no recorded run writes nothing under HOME (read-only).
@@ -608,4 +643,71 @@ func TestBrokerConvert_SettingsWarningsGoToCommandStderr(t *testing.T) {
 	assert.Contains(t, errOut.String(), "Warning: ")
 	assert.Contains(t, errOut.String(), "schema_version")
 	assert.NotContains(t, out.String(), "Warning: ", "warnings are not on stdout")
+}
+
+func TestBrokerConvert_WakeMode(t *testing.T) {
+	home, _ := convertTestHome(t, convertTestSettings)
+	globalDir := filepath.Join(home, ".scion")
+
+	started := []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runtime-brokers/b-flat-1":
+			_, _ = fmt.Fprint(w, `{"id":"b-flat-1","name":"flat","status":"online"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents/a-1":
+			_, _ = fmt.Fprint(w, `{"id":"a-1","name":"alpha","projectId":"p-1","project":"web","phase":"suspended"}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/a-1/start":
+			started = append(started, "a-1")
+			_, _ = fmt.Fprint(w, `{"status":"running"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	j, err := brokerconvert.NewJournal("digest-1", convertTestBrokerID, time.Now())
+	require.NoError(t, err)
+	j.State = brokerconvert.JournalApplied
+	j.Register = []brokerconvert.RegisterItem{{Key: "docker", Name: "flat", BrokerID: "b-flat-1", ItemStatus: brokerconvert.ItemStatus{State: brokerconvert.StepDone}}}
+	j.WakeList = []brokerconvert.WakeListItem{{
+		AgentID:           "a-1",
+		Name:              "alpha",
+		ProjectID:         "p-1",
+		Project:           "web",
+		TargetInstanceKey: "docker",
+		Drain:             brokerconvert.ItemStatus{State: brokerconvert.StepDone},
+		Wake:              brokerconvert.ItemStatus{State: brokerconvert.StepPending},
+	}}
+	require.NoError(t, brokerconvert.SaveJournal(globalDir, j, time.Now()))
+
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+	setConvertHubClient(t, func(*config.Settings) (hubclient.Client, error) { return client, nil })
+
+	oldAuto := autoConfirm
+	oldConfirm := convertConfirm
+	t.Cleanup(func() {
+		autoConfirm = oldAuto
+		convertConfirm = oldConfirm
+	})
+
+	// Declining confirmation aborts without calling Hub.
+	setConvertFlags(t, false, false, "")
+	brokerConvertWake = true
+	autoConfirm = false
+	convertConfirm = func(string) bool { return false }
+	_, err = runConvertForTest(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "wake not confirmed")
+	assert.Empty(t, started)
+
+	// Confirming (--yes) resumes the wake list and prints human report.
+	autoConfirm = true
+	out, err := runConvertForTest(t)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a-1"}, started)
+	assert.Contains(t, out, "convert --wake")
+	assert.Contains(t, out, brokerconvert.NoteWakeDone)
+	assert.Contains(t, out, "alpha (a-1, project web) -> docker: drain=done, wake=done")
 }

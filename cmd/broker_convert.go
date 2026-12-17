@@ -33,6 +33,9 @@ var (
 	brokerConvertApply    bool
 	brokerConvertStatus   bool
 	brokerConvertRollback bool
+	brokerConvertWake     bool
+	brokerConvertDrain    bool
+	brokerConvertForce    bool
 	brokerConvertProfiles []string
 	brokerConvertChoices  string
 	brokerConvertSkipHub  bool
@@ -40,14 +43,20 @@ var (
 )
 
 // errConvertOneMode refuses convert without exactly one mode.
-var errConvertOneMode = errors.New("give exactly one of --plan, --apply, --status or --rollback")
+var errConvertOneMode = errors.New("give exactly one of --plan, --apply, --status, --rollback or --wake")
 
 // errConvertPlanFlag refuses a --plan-only flag with another mode.
 var errConvertPlanFlag = errors.New("--skip-hub and --show-env-values apply to --plan only")
 
-// errConvertStatusFlag refuses plan inputs with --status or --rollback,
+// errConvertStatusFlag refuses plan inputs with --status, --rollback or --wake,
 // which work from the recorded run.
-var errConvertStatusFlag = errors.New("--profiles and --choices apply to --plan and --apply only; --status and --rollback work from the recorded run")
+var errConvertStatusFlag = errors.New("--profiles and --choices apply to --plan and --apply only; --status, --rollback and --wake work from the recorded run")
+
+// errConvertDrainFlag refuses --drain outside --apply.
+var errConvertDrainFlag = errors.New("--drain applies to --apply only")
+
+// errConvertForceFlag refuses --force unless --apply --drain is set.
+var errConvertForceFlag = errors.New("--force applies to --apply --drain only")
 
 // errShowEnvValuesJSON refuses --show-env-values with JSON output: the JSON
 // plan never carries env values.
@@ -62,7 +71,7 @@ const brokerConvertShort = "Plan, apply or roll back a move to flat Runtime Brok
 // even a settings migration), registers nothing and sends only GET
 // requests to the Hub.
 var brokerConvertCmd = &cobra.Command{
-	Use:   "convert (--plan | --apply | --status | --rollback)",
+	Use:   "convert (--plan | --apply | --status | --rollback | --wake)",
 	Short: brokerConvertShort,
 	Long: `Plan a move from this host's legacy, profile-based Runtime Broker to flat
 Runtime Broker instances (experimental, like flat Runtime Brokers themselves).
@@ -120,8 +129,19 @@ Exactly one mode is required:
               with the server running, the local part after the stop. Its
               notes on a row named from an instance identity file appear
               in the first step's output only.
+  --wake      resume running agents that '--apply --drain' suspended and
+              recorded in the convert journal's wake list, once the flat
+              instance(s) are online. On a co-located host Pass 3 ('--apply'
+              after server start) runs this automatically; on a remote host
+              run '--wake' after starting the converted server.
 
---apply and --rollback ask for confirmation unless --yes is given. They,
+With '--apply --drain', running agents bound to the legacy Runtime Broker are
+suspended and recorded in the journal's wake list before adoption so they are
+restored once the flat instance is online (without stranding them under a
+user-suspend reason). Running agents marked never-suspend are refused unless
+'--force' is also given (human principals only).
+
+--apply, --rollback and --wake ask for confirmation unless --yes is given. They,
 and --status, print only step states, IDs and fixed texts; no settings
 value is printed. A copy of the settings file as it was before apply, and
 of what apply wrote, is kept owner-only in
@@ -160,6 +180,9 @@ func init() {
 	brokerConvertCmd.Flags().BoolVar(&brokerConvertApply, "apply", false, "Convert this drained legacy host to the plan's flat instances (the server must be stopped)")
 	brokerConvertCmd.Flags().BoolVar(&brokerConvertStatus, "status", false, "Show the recorded convert run (read-only)")
 	brokerConvertCmd.Flags().BoolVar(&brokerConvertRollback, "rollback", false, "Undo the recorded apply (the server must be stopped)")
+	brokerConvertCmd.Flags().BoolVar(&brokerConvertWake, "wake", false, "Resume agents suspended by '--apply --drain' once the flat instance(s) are online")
+	brokerConvertCmd.Flags().BoolVar(&brokerConvertDrain, "drain", false, "Suspend running agents on the legacy Runtime Broker and record them in the wake list (--apply only)")
+	brokerConvertCmd.Flags().BoolVar(&brokerConvertForce, "force", false, "Override never-suspend policies when draining running agents (--apply --drain only; human principals only)")
 	brokerConvertCmd.Flags().StringSliceVar(&brokerConvertProfiles, "profiles", nil, "Limit the conversion to these profiles (default: all)")
 	brokerConvertCmd.Flags().StringVar(&brokerConvertChoices, "choices", "", "YAML or JSON file of reviewed operator choices (split groups or field choices)")
 	brokerConvertCmd.Flags().BoolVar(&brokerConvertSkipHub, "skip-hub", false, "Plan from the local settings only: no Hub requests, no Hub sections")
@@ -195,13 +218,19 @@ var convertHubClient = func(settings *config.Settings) (hubclient.Client, error)
 
 func runBrokerConvert(cmd *cobra.Command, _ []string) error {
 	modes := 0
-	for _, m := range []bool{brokerConvertPlan, brokerConvertApply, brokerConvertStatus, brokerConvertRollback} {
+	for _, m := range []bool{brokerConvertPlan, brokerConvertApply, brokerConvertStatus, brokerConvertRollback, brokerConvertWake} {
 		if m {
 			modes++
 		}
 	}
 	if modes != 1 {
 		return errConvertOneMode
+	}
+	if brokerConvertDrain && !brokerConvertApply {
+		return errConvertDrainFlag
+	}
+	if brokerConvertForce && (!brokerConvertApply || !brokerConvertDrain) {
+		return errConvertForceFlag
 	}
 	if brokerConvertSingleHubReplica && !brokerConvertApply {
 		return errConvertSingleHubFlag
