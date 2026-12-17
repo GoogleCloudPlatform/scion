@@ -661,6 +661,126 @@ func TestHTMLDiscussionPhase3_ReviewRequestFulfillment(t *testing.T) {
 	}
 }
 
+type htmlFulfillNotifierHost struct {
+	*htmlFeatureHost
+	closedCalls []struct {
+		artifactID string
+		userID     string
+	}
+	inboxCalls []string
+}
+
+func (h *htmlFulfillNotifierHost) IsInteractiveSession(context.Context) bool { return true }
+func (h *htmlFulfillNotifierHost) MayNotifyReviewer(context.Context, string) (bool, error) {
+	return true, nil
+}
+func (h *htmlFulfillNotifierHost) NotifyReviewRequest(context.Context, ReviewRequestNotice) error {
+	return nil
+}
+func (h *htmlFulfillNotifierHost) NotifyRequestDismissed(context.Context, ReviewRequestDismissNotice) error {
+	return nil
+}
+func (h *htmlFulfillNotifierHost) RequestClosed(_ context.Context, artifactID, reviewerUserID string) {
+	h.closedCalls = append(h.closedCalls, struct {
+		artifactID string
+		userID     string
+	}{artifactID: artifactID, userID: reviewerUserID})
+}
+func (h *htmlFulfillNotifierHost) InboxHintsActive(context.Context) bool { return true }
+func (h *htmlFulfillNotifierHost) InboxChanged(_ context.Context, userID string) {
+	h.inboxCalls = append(h.inboxCalls, userID)
+}
+
+func TestHTMLDiscussionPhase3_ReviewRequestFulfillmentNotifications(t *testing.T) {
+	f, artID := newHTMLPhase3Fixture(t, nil)
+	baseHost := f.svc.host.(*htmlFeatureHost)
+	notifierHost := &htmlFulfillNotifierHost{htmlFeatureHost: baseHost}
+	f.svc.host = notifierHost
+
+	ctx := context.Background()
+	b, ok := f.svc.backend()
+	if !ok {
+		t.Fatal("expected backend")
+	}
+
+	// Create open review request for userU at v1.
+	now := f.svc.now()
+	_, _, err := b.store.CreateOrRemindReviewRequest(ctx, ReviewRequest{
+		ArtifactID:    artID,
+		ReviewerKind:  userU.kind,
+		ReviewerRef:   userU.ref,
+		RequesterKind: agentA.kind,
+		RequesterRef:  agentA.ref,
+		RequestedSeq:  1,
+		Access:        ReviewRequestAccessExisting,
+	}, time.Hour, now, &Actor{Kind: agentA.kind, Ref: agentA.ref, Authority: AuthorityOwner}, nil)
+	if err != nil {
+		t.Fatalf("CreateOrRemindReviewRequest: %v", err)
+	}
+
+	// Publish v2 so v1 is historical.
+	publishTestHTMLNextVersion(t, f, artID,
+		`<html><body><section data-review-id="card">Card v2</section></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"card","file":"index.html","label":"Pricing Card"}]}`,
+	)
+
+	// 1. Historical submit (viewedSeq=1 < currentSeq=2) must NOT trigger RequestClosed or InboxChanged.
+	pHist := createPendingViaHTTP(t, f, &userU, artID, map[string]any{
+		"viewedSeq": 1,
+		"anchor":    map[string]any{"kind": "element", "file": "index.html", "tag": "card"},
+		"body":      "Historical note",
+	})
+	histSub, _ := json.Marshal(map[string]any{
+		"operationId":        uuid.NewString(),
+		"viewedSeq":          1,
+		"expectedCurrentSeq": 2,
+		"items":              []map[string]any{{"id": pHist.ID, "expectedRev": 1, "checkedAgainstSeq": 2}},
+	})
+	if rec := f.do(&userU, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/submit",
+		histSub, map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusOK {
+		t.Fatalf("historical submit = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(notifierHost.closedCalls) != 0 || len(notifierHost.inboxCalls) != 0 {
+		t.Fatalf("historical submit must not fire fulfillment notifications; closed=%+v inbox=%+v",
+			notifierHost.closedCalls, notifierHost.inboxCalls)
+	}
+
+	// 2. Current-version submit fulfills request and triggers RequestClosed + InboxChanged once.
+	pCur := createPendingViaHTTP(t, f, &userU, artID, map[string]any{
+		"viewedSeq": 2,
+		"anchor":    map[string]any{"kind": "element", "file": "index.html", "tag": "card"},
+		"body":      "Current note",
+	})
+	opID := uuid.NewString()
+	curSub, _ := json.Marshal(map[string]any{
+		"operationId":        opID,
+		"viewedSeq":          2,
+		"expectedCurrentSeq": 2,
+		"items":              []map[string]any{{"id": pCur.ID, "expectedRev": 1}},
+	})
+	if rec := f.do(&userU, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/submit",
+		curSub, map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusOK {
+		t.Fatalf("current submit = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(notifierHost.closedCalls) != 1 || notifierHost.closedCalls[0].artifactID != artID || notifierHost.closedCalls[0].userID != userU.ref {
+		t.Fatalf("expected 1 RequestClosed(%s, %s), got: %+v", artID, userU.ref, notifierHost.closedCalls)
+	}
+	if len(notifierHost.inboxCalls) != 1 || notifierHost.inboxCalls[0] != userU.ref {
+		t.Fatalf("expected 1 InboxChanged(%s), got: %+v", userU.ref, notifierHost.inboxCalls)
+	}
+
+	// 3. Replaying the same operationId must NOT re-trigger RequestClosed or InboxChanged.
+	replayRec := f.do(&userU, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/submit",
+		curSub, map[string]string{"Content-Type": "application/json"})
+	if replayRec.Code != http.StatusOK {
+		t.Fatalf("replay submit = %d: %s", replayRec.Code, replayRec.Body.String())
+	}
+	if len(notifierHost.closedCalls) != 1 || len(notifierHost.inboxCalls) != 1 {
+		t.Fatalf("replay must not re-fire fulfillment notifications; closed=%+v inbox=%+v",
+			notifierHost.closedCalls, notifierHost.inboxCalls)
+	}
+}
+
 func TestHTMLDiscussionPhase3_PendingTTLEnforcement(t *testing.T) {
 	f, artID := newHTMLPhase3Fixture(t, nil)
 

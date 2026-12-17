@@ -1543,6 +1543,12 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 	}
 
 	if !res.Replayed {
+		if res.FulfilledRequestID != "" && kind == PrincipalKindUser && ref != "" {
+			if notifier, ok := s.host.(ReviewRequestNotifier); ok {
+				notifier.RequestClosed(ctx, a.ID, ref)
+			}
+			s.notifyInboxChanged(ctx, ref)
+		}
 		s.mu.RLock()
 		hook := s.htmlDiscussionCommitHook
 		s.mu.RUnlock()
