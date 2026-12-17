@@ -464,6 +464,8 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/mcp-oauth/register":                      "public",        // MCP OAuth 2.1 RFC 7591 dynamic client registration endpoint
 	"/api/v1/mcp-oauth/revoke":                        "public",        // MCP OAuth 2.1 RFC 7009 token revocation endpoint
 	"/api/v1/oauth/consent/{id}":                      "authenticated", // MCP OAuth 2.1 interactive human consent API
+	"/api/v1/users/me/oauth-grants":                   "authenticated", // MCP OAuth 2.1 list caller's own connected-app grants
+	"/api/v1/users/me/oauth-grants/{id}":              "authenticated", // MCP OAuth 2.1 revoke caller's own connected-app grant
 
 	// ── Workstation-only system endpoints ──────────────────────────────
 	"/api/v1/system/identity":             "workstation-admin", // System identity

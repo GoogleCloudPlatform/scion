@@ -286,6 +286,14 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/oauth/consent/{id}", RouteID: "mcp-oauth.consent",
 		Classification: RouteAuthenticated,
 	},
+	"/api/v1/users/me/oauth-grants": {
+		Pattern: "/api/v1/users/me/oauth-grants", RouteID: "mcp-oauth.grants.list",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/users/me/oauth-grants/{id}": {
+		Pattern: "/api/v1/users/me/oauth-grants/{id}", RouteID: "mcp-oauth.grants.revoke",
+		Classification: RouteAuthenticated,
+	},
 
 	// -------------------------------------------------------------------------
 	// Public: OIDC discovery (method-prefixed)

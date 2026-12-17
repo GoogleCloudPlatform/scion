@@ -88,6 +88,8 @@ var PendingBearerDispositions = []PendingEntry{
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/visitor-grants", Method: "GET", Area: AreaIdentity},
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/oauth/consent/{id}", Method: "GET", Area: AreaIdentity, Response: ResponseCredential},
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/oauth/consent/{id}", Method: "POST", Area: AreaIdentity, Response: ResponseCredential},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/oauth-grants", Method: "GET", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/oauth-grants/{id}", Method: "DELETE", Area: AreaIdentity},
 	// --- hub ---
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/delegation-adoption", Method: "GET", Area: AreaHub},
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/delegation-adoption/commits", Method: "POST", Area: AreaHub},

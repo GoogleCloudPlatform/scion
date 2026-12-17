@@ -3773,6 +3773,10 @@ func (r *ReadOnlyStore) ListMCPAuthAttemptsForOwner(_ context.Context, _ string,
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) ListMCPOAuthGrantsByUser(_ context.Context, _ string) ([]*store.MCPOAuthGrant, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ListMaintenanceOperations(p0 context.Context) ([]store.MaintenanceOperation, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -5032,6 +5036,10 @@ func (r *ReadOnlyStore) RevokeMCPOAuthForUser(_ context.Context, _ string, _ tim
 
 func (r *ReadOnlyStore) RevokeMCPOAuthGrantFamily(_ context.Context, _ string, _ time.Time) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) RevokeMCPOAuthGrantFamilyForUser(_ context.Context, _ string, _ string, _ time.Time) (bool, error) {
+	return false, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) RevokeSCIMToken(_ context.Context, _ string, _ string, _ time.Time) (bool, error) {

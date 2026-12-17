@@ -74,9 +74,12 @@ func (d mcpOAuthDeps) HasActiveWebSession(r *http.Request) bool {
 func (d mcpOAuthDeps) InteractiveHumanCaller(r *http.Request) (principal.UserIdentity, error) {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
-	user := GetUserIdentityFromContext(ctx)
-	if isNilIdentity(identity) || user == nil {
+	if isNilIdentity(identity) {
 		return nil, mcpoauth.ErrCallerUnauthenticated
+	}
+	user := GetUserIdentityFromContext(ctx)
+	if user == nil {
+		return nil, mcpoauth.ErrCallerForbidden
 	}
 	if IsScopedUserIdentity(identity) {
 		return nil, mcpoauth.ErrCallerForbidden
@@ -183,6 +186,19 @@ func (s *Server) handleMCPOAuthConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mcpOAuthArea().HandleConsent(w, r, id)
+}
+
+func (s *Server) handleUserMeOAuthGrants(w http.ResponseWriter, r *http.Request) {
+	s.mcpOAuthArea().HandleListGrants(w, r)
+}
+
+func (s *Server) handleUserMeOAuthGrantByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" || strings.Contains(id, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	s.mcpOAuthArea().HandleDeleteGrant(w, r, id)
 }
 
 func (s *Server) validateMCPOAuthAccessToken(ctx context.Context, token string) (*ScopedUserIdentity, error) {

@@ -678,6 +678,93 @@ func (s *MCPOAuthStore) GetMCPOAuthGrant(ctx context.Context, id string) (*store
 	return entGrantToStore(e), nil
 }
 
+func (s *MCPOAuthStore) ListMCPOAuthGrantsByUser(ctx context.Context, userID string) ([]*store.MCPOAuthGrant, error) {
+	userUID, err := parseUUID(userID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.client.MCPOAuthGrant.Query().
+		Where(
+			mcpoauthgrant.UserID(userUID),
+			mcpoauthgrant.Revoked(false),
+		).
+		Order(ent.Desc(mcpoauthgrant.FieldCreatedAt)).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.MCPOAuthGrant, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, entGrantToStore(row))
+	}
+	return out, nil
+}
+
+func (s *MCPOAuthStore) RevokeMCPOAuthGrantFamilyForUser(ctx context.Context, grantID, userID string, now time.Time) (bool, error) {
+	grantUID, err := parseUUID(grantID)
+	if err != nil {
+		return false, err
+	}
+	userUID, err := parseUUID(userID)
+	if err != nil {
+		return false, err
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+
+	run := func(c *ent.Client) (bool, error) {
+		n, err := c.MCPOAuthGrant.Update().
+			Where(
+				mcpoauthgrant.ID(grantUID),
+				mcpoauthgrant.UserID(userUID),
+				mcpoauthgrant.Revoked(false),
+			).
+			SetRevoked(true).
+			SetRevokedAt(now).
+			SetUpdatedAt(now).
+			Save(ctx)
+		if err != nil {
+			return false, mapError(err)
+		}
+		if n == 0 {
+			return false, nil
+		}
+		if _, err := c.MCPOAuthAccessToken.Update().
+			Where(mcpoauthaccesstoken.GrantID(grantUID)).
+			SetRevoked(true).
+			Save(ctx); err != nil {
+			return false, mapError(err)
+		}
+		if _, err := c.MCPOAuthRefreshToken.Update().
+			Where(mcpoauthrefreshtoken.GrantID(grantUID)).
+			SetRevoked(true).
+			Save(ctx); err != nil {
+			return false, mapError(err)
+		}
+		return true, nil
+	}
+
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	revoked, err := run(tx.Client())
+	if err != nil {
+		_ = tx.Rollback()
+		return false, err
+	}
+	if !revoked {
+		_ = tx.Rollback()
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, mapError(err)
+	}
+	return true, nil
+}
+
 func (s *MCPOAuthStore) RevokeMCPOAuthGrantFamily(ctx context.Context, grantID string, now time.Time) error {
 	grantUID, err := parseUUID(grantID)
 	if err != nil {
