@@ -2246,6 +2246,28 @@ jobs:
             exit 1
           fi
 
+      # Verifies pkg/hub/internal/dryrun/readonly_store_gen.go matches
+      # store.Store and pkg/hub/internal/dryrun/readonly_reads.txt
+      # (ptone/scion#11990).
+      #
+      # Invoked directly rather than via `make check-readonly-store`:
+      # make collapses non-zero exit codes to 2, hiding the distinction
+      # between exit 1 (drift) and exit 3 (load, validation, or generation
+      # error).
+      - name: Check ReadOnlyStore generated code is up to date
+        run: |
+          set -o pipefail
+          rc=0
+          go run -buildvcs=false ./hack/genreadonlystore -check 2>&1 | tee "$RUNNER_TEMP/readonly-store-check.log" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            if [ "$rc" -eq 1 ]; then
+              echo "::error title=ReadOnlyStore generated code drift::pkg/hub/internal/dryrun/readonly_store_gen.go does not match store.Store or pkg/hub/internal/dryrun/readonly_reads.txt. Decide read vs write for any new method(s), run 'make gen-readonly-store', and commit the result."
+            else
+              echo "::error title=ReadOnlyStore generation failed (not drift)::genreadonlystore -check failed (exit $rc), so drift was NOT checked. The generator error is in the step log above."
+            fi
+            exit "$rc"
+          fi
+
       - name: Save Go cache
         uses: ./.github/actions/save-go-cache
         with:
