@@ -219,6 +219,7 @@ func TestDeliverHTMLOwnerAgentNotice(t *testing.T) {
 		ViewedSeq:     1,
 		RecipientKind: artifacts.PrincipalKindAgent,
 		RecipientRef:  sysSuspAg.ID,
+		IsOwner:       true,
 		MessageText:   msgText,
 	})
 	require.NoError(t, err)
@@ -226,6 +227,23 @@ func TestDeliverHTMLOwnerAgentNotice(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return disp.startedCount() > 0
 	}, 3*time.Second, 20*time.Millisecond, "expected system-suspended owner agent to be queued for auto-wake")
+	startedAfterOwner := disp.startedCount()
+
+	// 3b. SEC-4: System-suspended (idle) MERELY MENTIONED agent (IsOwner=false) ->
+	// must NOT auto-wake (suppressed).
+	mentionedSuspAg := newAgent("html-mentioned-susp-ag", state.PhaseSuspended, state.SuspendReasonIdle)
+	require.True(t, srv.canAutoWakeActionAsker(ctx, mentionedSuspAg), "precondition: idle-suspended agent would be wake-eligible if owner")
+	err = deliverHTMLOwnerAgentNotice(ctx, srv, artifacthtml.OwnerNoticePayload{
+		DeliveryID:    uuid.NewString(),
+		ArtifactID:    artID,
+		ViewedSeq:     1,
+		RecipientKind: artifacts.PrincipalKindAgent,
+		RecipientRef:  mentionedSuspAg.ID,
+		IsOwner:       false,
+		MessageText:   msgText,
+	})
+	assert.ErrorIs(t, err, artifacthtml.ErrNoticeSuppressed, "merely mentioned system-suspended agent must be suppressed and never woken")
+	assert.Equal(t, startedAfterOwner, disp.startedCount(), "merely mentioned agent must never trigger auto-wake")
 
 	// 4. Deleted agent -> suppressed with NO steward fallback notification.
 	deletedAg := newAgent("html-deleted-ag", state.PhaseStopped, "")

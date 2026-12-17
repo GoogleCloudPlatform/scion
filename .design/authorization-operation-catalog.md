@@ -153,6 +153,7 @@
 - [artifact.htmldiscussion.read](#artifacthtmldiscussionread) — Read HTML artifact interactive discussion threads, thread details, and comments by ID (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off, non-project scoped, or caller cannot read
 - [artifact.htmldiscussion.changes](#artifacthtmldiscussionchanges) — Authenticated SSE stream of HTML artifact discussion revision and publication invalidations (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or caller cannot read; capped at 6 concurrent streams per principal per replica with periodic reauthorization and SSEMaxConnectionAge
 - [artifact.htmldiscussion.write](#artifacthtmldiscussionwrite) — Manage caller's own private pending HTML review comments and atomically submit them to the shared discussion (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or pending item belongs to another principal; requires review write access and rate limited per principal
+- [artifact.htmldiscussion.presence](#artifacthtmldiscussionpresence) — Renew or remove the caller's own ephemeral HTML review tab presence lease (ptone/scion#11947); 404 while hub.artifacts_html_reviews is off or caller cannot read; requires interactive browser session (403 for agent tokens or PATs/UATs), sessionIDPattern tabID, and dedicated per-principal rate limit
 - [artifact.version.upload](#artifactversionupload) — Upload one manifest file of a pending version; only the principal that started the version may upload to it
 - [artifact.version.finalize](#artifactversionfinalize) — Finalize a pending version once every file has arrived, making it ready (and current unless a later one is); only the principal that started it may finalize it, and a review is checked against its base
 - [artifact.version.view](#artifactversionview) — Get a view URL for a ready version whose entry is HTML: a capability, valid for a limited time, that serves only that version's files under /api/v1/artifacts/view/ in the sandboxed viewer (see the view exemption); the caller needs only the read check
@@ -6430,6 +6431,7 @@
 | http_route | GET | `/api/v1/artifacts/{id}/html-discussion` |
 | http_route | GET | `/api/v1/artifacts/{id}/html-discussion/threads/{threadId}` |
 | http_route | GET | `/api/v1/artifacts/{id}/html-discussion/comments` |
+| http_route | GET | `/api/v1/artifacts/{id}/html-discussion/presence` |
 
 **Principals:** `user`, `agent`
 
@@ -6529,6 +6531,47 @@
 
 - `pkg/artifacts:TestHTMLDiscussionStoreLifecycleAndCleanup`
 - `pkg/artifacts:TestHTMLDiscussionPhase1GuardsAndAuth`
+
+---
+
+## artifact.htmldiscussion.presence
+
+**Domain:** artifact
+
+**Description:** Renew or remove the caller's own ephemeral HTML review tab presence lease (ptone/scion#11947); 404 while hub.artifacts_html_reviews is off or caller cannot read; requires interactive browser session (403 for agent tokens or PATs/UATs), sessionIDPattern tabID, and dedicated per-principal rate limit
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/artifacts/{id}/html-discussion/presence/{tabId}` |
+| http_route | DELETE | `/api/v1/artifacts/{id}/html-discussion/presence/{tabId}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `artifact.read`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `update-resource`, `delete-resource`
+
+### Audit
+
+- **Event Type:** `artifact_html_presence (ephemeral 45s browser tab lease, auto-reaped on expiry)`
+- **Context Fields:** artifact_id, principal_kind, principal_ref, tab_id
+- **Before Fields:** artifact_id, tab_id
+- **After Fields:** viewed_seq, expires_at
+- **Atomic:** Yes
+
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `browser_session_required`, `rate_limited`, `too_many_presence_tabs`
+
+### Tests
+
+- `pkg/artifacts:TestHTMLDiscussionPresenceRoutesAndGuards`
 
 ---
 

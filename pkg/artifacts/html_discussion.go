@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -169,8 +170,22 @@ func (s *Service) handleHTMLDiscussion(w http.ResponseWriter, r *http.Request, i
 		}
 		s.handleHTMLChanges(w, r, id)
 
-	case len(tail) >= 1 && tail[0] == "presence":
-		writeError(w, http.StatusBadRequest, "unsupported_feature", "presence is not supported in Phase 1")
+	case len(tail) == 1 && tail[0] == "presence":
+		if !isRead(r.Method) {
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+			return
+		}
+		s.handleGetHTMLPresence(w, r, id)
+
+	case len(tail) == 2 && tail[0] == "presence":
+		switch r.Method {
+		case http.MethodPut:
+			s.handlePutHTMLPresence(w, r, id, tail[1])
+		case http.MethodDelete:
+			s.handleDeleteHTMLPresence(w, r, id, tail[1])
+		default:
+			writeMethodNotAllowed(w, http.MethodPut, http.MethodDelete)
+		}
 
 	default:
 		writeNotFound(w)
@@ -334,6 +349,22 @@ type htmlSubmitResponse struct {
 	ViewedSeq  int      `json:"viewedSeq"`
 	Delivery   string   `json:"delivery"`
 	Replayed   bool     `json:"replayed,omitempty"`
+}
+
+type htmlPresenceParticipantDTO struct {
+	DisplayName string `json:"displayName"`
+	Versions    []int  `json:"versions"`
+}
+
+type htmlPresenceResponse struct {
+	ArtifactID   string                       `json:"artifactId"`
+	Participants []htmlPresenceParticipantDTO `json:"participants"`
+}
+
+type htmlPresencePutResponse struct {
+	ViewedSeq  int       `json:"viewedSeq"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	TTLSeconds int       `json:"ttlSeconds"`
 }
 
 // --- Handlers ---
@@ -1016,7 +1047,7 @@ func (s *Service) handleGetHTMLCommentsByIDs(w http.ResponseWriter, r *http.Requ
 			AuthorDisplayName: names[PrincipalRef(it.Comment.AuthorKind, it.Comment.AuthorRef)],
 			ReplyToID:         it.Comment.ReplyToID,
 			Body:              it.Comment.Body,
-			Mentions:          it.Comment.Mentions,
+			Mentions:          enrichHTMLMentions(it.Comment.Mentions, names),
 			ComposedAt:        it.Comment.ComposedAt,
 			PostedAt:          it.Comment.PostedAt,
 		})
@@ -1161,12 +1192,13 @@ func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid_operation_id", "operationId must be a valid UUID")
 		return
 	}
-	if len(req.Mentions) > 0 {
-		writeError(w, http.StatusBadRequest, "unsupported_feature", "structured mentions are not yet supported")
-		return
-	}
 	if !validHTMLCommentBody(req.Body) {
 		writeError(w, http.StatusBadRequest, "invalid_body", "body must be valid UTF-8 without NULs, nonempty, and at most 4000 characters")
+		return
+	}
+	cleanMentions, err := validateHTMLMentions(req.Body, req.Mentions)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_mentions", err.Error())
 		return
 	}
 	isRoot := req.Anchor != nil
@@ -1213,7 +1245,7 @@ func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request
 		initAnchor = HTMLAnchor{Kind: "reply", File: v.EntryPath}
 	}
 
-	digest := hashHTMLPendingCreate(v.Seq, itemAnchor, req.ThreadID, req.ReplyToID, req.Body)
+	digest := hashHTMLPendingCreate(v.Seq, itemAnchor, req.ThreadID, req.ReplyToID, req.Body, cleanMentions)
 	created, replayed, err := b.store.CreateHTMLPending(ctx, HTMLPendingItem{
 		ArtifactID:    a.ID,
 		AuthorKind:    kind,
@@ -1225,7 +1257,7 @@ func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request
 		ThreadID:      req.ThreadID,
 		ReplyToID:     req.ReplyToID,
 		Body:          req.Body,
-		Mentions:      []HTMLMention{},
+		Mentions:      cleanMentions,
 	}, req.OperationID, digest, s.now(), MaxHTMLPendingPerActor)
 	if err != nil {
 		writeHTMLDiscussionStoreErr(w, r, err)
@@ -1278,12 +1310,13 @@ func (s *Service) handleUpdateHTMLPending(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid_rev", "expectedRev must be a positive integer")
 		return
 	}
-	if len(req.Mentions) > 0 {
-		writeError(w, http.StatusBadRequest, "unsupported_feature", "structured mentions are not yet supported")
-		return
-	}
 	if !validHTMLCommentBody(req.Body) {
 		writeError(w, http.StatusBadRequest, "invalid_body", "body must be valid UTF-8 without NULs, nonempty, and at most 4000 characters")
+		return
+	}
+	cleanMentions, err := validateHTMLMentions(req.Body, req.Mentions)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_mentions", err.Error())
 		return
 	}
 
@@ -1354,7 +1387,7 @@ func (s *Service) handleUpdateHTMLPending(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	updated, err := b.store.UpdateHTMLPending(ctx, a.ID, itemID, kind, ref, req.ExpectedRev, req.Body, []HTMLMention{}, req.ViewedSeq, nextAnchor, s.now())
+	updated, err := b.store.UpdateHTMLPending(ctx, a.ID, itemID, kind, ref, req.ExpectedRev, req.Body, cleanMentions, req.ViewedSeq, nextAnchor, s.now())
 	if err != nil {
 		writeHTMLDiscussionStoreErr(w, r, err)
 		return
@@ -1525,17 +1558,28 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// Pre-transaction mention validation: collect distinct non-self mentions
+	// across the requested pending items, verify eligibility via
+	// artifactmentions.Check (CallerCanGrant: false) and resolve
+	// RecipientSubjects before entering the transaction so DB-backed grants
+	// can be revalidated under the submit lock with no external calls.
+	validateInTx, ok := s.prepareHTMLSubmitMentions(w, r, b, a, kind, ref, req.Items)
+	if !ok {
+		return
+	}
+
 	digest := hashHTMLSubmit(req)
 	res, err := b.store.SubmitHTMLDiscussion(ctx, HTMLSubmitInput{
-		ArtifactID:         a.ID,
-		ActorKind:          kind,
-		ActorRef:           ref,
-		OperationID:        req.OperationID,
-		RequestDigest:      digest,
-		ViewedSeq:          req.ViewedSeq,
-		ExpectedCurrentSeq: req.ExpectedCurrentSeq,
-		Items:              req.Items,
-		Now:                s.now(),
+		ArtifactID:           a.ID,
+		ActorKind:            kind,
+		ActorRef:             ref,
+		OperationID:          req.OperationID,
+		RequestDigest:        digest,
+		ViewedSeq:            req.ViewedSeq,
+		ExpectedCurrentSeq:   req.ExpectedCurrentSeq,
+		Items:                req.Items,
+		Now:                  s.now(),
+		ValidateMentionsInTx: validateInTx,
 	})
 	if err != nil {
 		writeHTMLDiscussionStoreErr(w, r, err)
@@ -1648,6 +1692,220 @@ func (s *Service) handleHTMLChanges(w http.ResponseWriter, r *http.Request, id s
 		InitialSeq:    currentSeq,
 		Reauthorize:   reauth,
 		ReadRevision:  readRev,
+	})
+}
+
+func (s *Service) isInteractiveSession(ctx context.Context) bool {
+	checker, ok := s.host.(InteractiveSessionChecker)
+	return ok && checker.IsInteractiveSession(ctx)
+}
+
+func (s *Service) handlePutHTMLPresence(w http.ResponseWriter, r *http.Request, id, tabID string) {
+	ctx := r.Context()
+	b, a, ok := s.readableHTMLArtifact(w, r, id)
+	if !ok {
+		return
+	}
+	kind, ref, _, _ := s.host.Principal(ctx)
+	if kind != PrincipalKindUser || !s.isInteractiveSession(ctx) {
+		writeError(w, http.StatusForbidden, "browser_session_required", "HTML review presence requires an interactive browser session")
+		return
+	}
+	if !sessionIDPattern.MatchString(tabID) {
+		writeError(w, http.StatusBadRequest, "invalid_tab_id", "tabID must match ^[A-Za-z0-9_-]{22,64}$")
+		return
+	}
+	if !s.chargePrincipal(w, LimitHTMLDiscussionPresence, kind, ref) {
+		return
+	}
+
+	raw, ok := readBoundedJSONBody(w, r, maxReviewBeatBytes)
+	if !ok {
+		return
+	}
+	var req struct {
+		ViewedSeq int `json:"viewedSeq"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.More() {
+		writeError(w, http.StatusBadRequest, "invalid_json", "request body must be a JSON object with viewedSeq")
+		return
+	}
+	if req.ViewedSeq <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_version", "viewedSeq must be a positive integer")
+		return
+	}
+	v, _, ok := s.resolveReadyHTMLVersion(w, r, b, a, strconv.Itoa(req.ViewedSeq))
+	if !ok {
+		return
+	}
+
+	now := s.now()
+	exp := now.Add(HTMLPresenceTTL).UTC().Truncate(time.Microsecond)
+	err := b.store.UpsertHTMLPresence(ctx, HTMLPresenceRow{
+		ArtifactID:    a.ID,
+		PrincipalKind: kind,
+		PrincipalRef:  ref,
+		TabID:         tabID,
+		ViewedSeq:     v.Seq,
+		ExpiresAt:     exp,
+	}, now, MaxHTMLPresenceTabsPerPrincipal)
+	if err != nil {
+		writeHTMLDiscussionStoreErr(w, r, err)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, htmlPresencePutResponse{
+		ViewedSeq:  v.Seq,
+		ExpiresAt:  exp,
+		TTLSeconds: int(HTMLPresenceTTL / time.Second),
+	})
+}
+
+func (s *Service) handleDeleteHTMLPresence(w http.ResponseWriter, r *http.Request, id, tabID string) {
+	ctx := r.Context()
+	b, a, ok := s.readableHTMLArtifact(w, r, id)
+	if !ok {
+		return
+	}
+	kind, ref, _, _ := s.host.Principal(ctx)
+	if kind != PrincipalKindUser || !s.isInteractiveSession(ctx) {
+		writeError(w, http.StatusForbidden, "browser_session_required", "HTML review presence requires an interactive browser session")
+		return
+	}
+	if !sessionIDPattern.MatchString(tabID) {
+		writeError(w, http.StatusBadRequest, "invalid_tab_id", "tabID must match ^[A-Za-z0-9_-]{22,64}$")
+		return
+	}
+	if !s.chargePrincipal(w, LimitHTMLDiscussionPresence, kind, ref) {
+		return
+	}
+	if err := b.store.DeleteHTMLPresence(ctx, a.ID, kind, ref, tabID); err != nil {
+		writeHTMLDiscussionStoreErr(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Service) handleGetHTMLPresence(w http.ResponseWriter, r *http.Request, id string) {
+	ctx := r.Context()
+	b, a, ok := s.readableHTMLArtifact(w, r, id)
+	if !ok {
+		return
+	}
+	now := s.now()
+	rows, err := b.store.ListHTMLPresence(ctx, a.ID, now)
+	if err != nil {
+		slog.ErrorContext(ctx, "artifacts: list html presence failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not read presence")
+		return
+	}
+
+	type groupedPresence struct {
+		kind     string
+		ref      string
+		versions map[int]bool
+	}
+	byPrincipal := make(map[string]*groupedPresence)
+	order := make([]string, 0)
+	for _, row := range rows {
+		if row.PrincipalKind == "" || row.PrincipalRef == "" {
+			continue
+		}
+		key := PrincipalRef(row.PrincipalKind, row.PrincipalRef)
+		g := byPrincipal[key]
+		if g == nil {
+			g = &groupedPresence{
+				kind:     row.PrincipalKind,
+				ref:      row.PrincipalRef,
+				versions: make(map[int]bool),
+			}
+			byPrincipal[key] = g
+			order = append(order, key)
+		}
+		if row.ViewedSeq > 0 {
+			g.versions[row.ViewedSeq] = true
+		}
+	}
+
+	// Filter out participants who no longer hold read access (fail closed).
+	auth, hasAuth := s.host.(RecipientAuthority)
+	var (
+		grantsLoaded bool
+		grants       []Grant
+		grantsErr    error
+	)
+	loadGrants := func() ([]Grant, error) {
+		if !grantsLoaded {
+			grants, grantsErr = b.store.ListGrants(ctx, a.ID)
+			grantsLoaded = true
+		}
+		return grants, grantsErr
+	}
+
+	authorizedRefs := make([]string, 0, len(order))
+	if hasAuth {
+		for _, key := range order {
+			g := byPrincipal[key]
+			subject, rerr := auth.ResolveRecipient(ctx, g.kind, g.ref)
+			if rerr != nil {
+				slog.WarnContext(ctx, "artifacts: resolving presence participant failed", "error", rerr)
+				continue
+			}
+			if subject == nil {
+				continue
+			}
+			canRead, cerr := principalCanRead(ctx, subject, a, g.kind, g.ref, now, loadGrants)
+			if cerr != nil {
+				slog.WarnContext(ctx, "artifacts: checking presence participant read access failed", "error", cerr)
+				continue
+			}
+			if !canRead {
+				continue
+			}
+			authorizedRefs = append(authorizedRefs, key)
+		}
+	}
+
+	// Resolve authorized display names; omit any principal whose display name
+	// is unavailable (never expose raw IDs or email addresses).
+	var names map[string]string
+	if namer, ok := s.host.(PrincipalNamer); ok && len(authorizedRefs) > 0 {
+		names = namer.PrincipalDisplayNames(ctx, authorizedRefs)
+	}
+
+	participants := make([]htmlPresenceParticipantDTO, 0, len(authorizedRefs))
+	for _, key := range authorizedRefs {
+		dn := strings.TrimSpace(names[key])
+		if dn == "" {
+			continue
+		}
+		g := byPrincipal[key]
+		vers := make([]int, 0, len(g.versions))
+		for seq := range g.versions {
+			vers = append(vers, seq)
+		}
+		sort.Ints(vers)
+		participants = append(participants, htmlPresenceParticipantDTO{
+			DisplayName: dn,
+			Versions:    vers,
+		})
+	}
+	sort.Slice(participants, func(i, j int) bool {
+		li := strings.ToLower(participants[i].DisplayName)
+		lj := strings.ToLower(participants[j].DisplayName)
+		if li != lj {
+			return li < lj
+		}
+		return participants[i].DisplayName < participants[j].DisplayName
+	})
+
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, htmlPresenceResponse{
+		ArtifactID:   a.ID,
+		Participants: participants,
 	})
 }
 
@@ -1833,13 +2091,25 @@ func (s *Service) resolveHTMLCommentAuthorNames(ctx context.Context, comments []
 	}
 	seen := make(map[string]bool, len(comments))
 	refs := make([]string, 0, len(comments))
-	for _, c := range comments {
-		k := PrincipalRef(c.AuthorKind, c.AuthorRef)
+	addRef := func(kind, ref string) {
+		if kind == "" || ref == "" {
+			return
+		}
+		k := PrincipalRef(kind, ref)
 		if seen[k] {
-			continue
+			return
 		}
 		seen[k] = true
 		refs = append(refs, k)
+	}
+	for _, c := range comments {
+		addRef(c.AuthorKind, c.AuthorRef)
+		for _, m := range c.Mentions {
+			addRef(m.Kind, m.Ref)
+		}
+	}
+	if len(refs) == 0 {
+		return map[string]string{}
 	}
 	names := namer.PrincipalDisplayNames(ctx, refs)
 	if names == nil {
@@ -1848,11 +2118,19 @@ func (s *Service) resolveHTMLCommentAuthorNames(ctx context.Context, comments []
 	return names
 }
 
-func toHTMLCommentDTO(c HTMLComment, names map[string]string) htmlCommentDTO {
-	mentions := c.Mentions
-	if mentions == nil {
-		mentions = []HTMLMention{}
+func enrichHTMLMentions(mentions []HTMLMention, names map[string]string) []HTMLMention {
+	if len(mentions) == 0 {
+		return []HTMLMention{}
 	}
+	out := make([]HTMLMention, len(mentions))
+	for i, m := range mentions {
+		m.DisplayName = names[PrincipalRef(m.Kind, m.Ref)]
+		out[i] = m
+	}
+	return out
+}
+
+func toHTMLCommentDTO(c HTMLComment, names map[string]string) htmlCommentDTO {
 	return htmlCommentDTO{
 		ID:                c.ID,
 		ThreadID:          c.ThreadID,
@@ -1864,7 +2142,7 @@ func toHTMLCommentDTO(c HTMLComment, names map[string]string) htmlCommentDTO {
 		AuthorRef:         c.AuthorRef,
 		AuthorDisplayName: names[PrincipalRef(c.AuthorKind, c.AuthorRef)],
 		Body:              c.Body,
-		Mentions:          mentions,
+		Mentions:          enrichHTMLMentions(c.Mentions, names),
 		ComposedAt:        c.ComposedAt,
 		PostedAt:          c.PostedAt,
 	}
@@ -1928,16 +2206,197 @@ func readBoundedJSONBody(w http.ResponseWriter, r *http.Request, limit int64) ([
 	return data, true
 }
 
-func hashHTMLPendingCreate(viewedSeq int, anchor *HTMLAnchor, threadID, replyToID, body string) string {
+func hashHTMLPendingCreate(viewedSeq int, anchor *HTMLAnchor, threadID, replyToID, body string, mentions []HTMLMention) string {
 	payload, _ := json.Marshal(struct {
-		ViewedSeq int         `json:"v"`
-		Anchor    *HTMLAnchor `json:"a,omitempty"`
-		ThreadID  string      `json:"t,omitempty"`
-		ReplyToID string      `json:"r,omitempty"`
-		Body      string      `json:"b"`
-	}{viewedSeq, anchor, threadID, replyToID, body})
+		ViewedSeq int           `json:"v"`
+		Anchor    *HTMLAnchor   `json:"a,omitempty"`
+		ThreadID  string        `json:"t,omitempty"`
+		ReplyToID string        `json:"r,omitempty"`
+		Body      string        `json:"b"`
+		Mentions  []HTMLMention `json:"m,omitempty"`
+	}{viewedSeq, anchor, threadID, replyToID, body, mentions})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
+}
+
+// validateHTMLMentions enforces SEC-4 mention span invariants on pending
+// comment writes: valid UTF-8 scalar boundaries, non-overlapping half-open
+// [start, end) ranges with a leading '@' prefix, valid typed (kind, ref), and
+// at most MaxHTMLMentionRecipients (10) distinct principals. Any client-supplied
+// DisplayName is stripped.
+func validateHTMLMentions(body string, mentions []HTMLMention) ([]HTMLMention, error) {
+	if len(mentions) == 0 {
+		return []HTMLMention{}, nil
+	}
+	if !utf8.ValidString(body) {
+		return nil, errors.New("body must be valid UTF-8")
+	}
+	runes := []rune(body)
+	normalized := make([]HTMLMention, len(mentions))
+	distinct := make(map[string]bool, len(mentions))
+	for i, m := range mentions {
+		tk := strings.TrimSpace(m.Kind)
+		tr := strings.TrimSpace(m.Ref)
+		if (tk != PrincipalKindUser && tk != PrincipalKindAgent) || !validSubjectID(tr) {
+			return nil, errors.New(`each mention requires kind ("user" or "agent") and a valid ref`)
+		}
+		if m.Start < 0 || m.End <= m.Start || m.End > len(runes) {
+			return nil, errors.New("mention offsets are out of range")
+		}
+		if m.End-m.Start < 2 || runes[m.Start] != '@' {
+			return nil, errors.New("each mention span must start with '@' and span at least two characters")
+		}
+		normalized[i] = HTMLMention{
+			Kind:  tk,
+			Ref:   tr,
+			Start: m.Start,
+			End:   m.End,
+		}
+		distinct[PrincipalRef(tk, tr)] = true
+	}
+	if len(distinct) > MaxHTMLMentionRecipients {
+		return nil, errors.New("at most 10 distinct mentioned recipients are allowed")
+	}
+	sort.Slice(normalized, func(i, j int) bool {
+		if normalized[i].Start != normalized[j].Start {
+			return normalized[i].Start < normalized[j].Start
+		}
+		return normalized[i].End < normalized[j].End
+	})
+	for i := 1; i < len(normalized); i++ {
+		if normalized[i].Start < normalized[i-1].End {
+			return nil, errors.New("mention spans must not overlap")
+		}
+	}
+	return normalized, nil
+}
+
+func (s *Service) prepareHTMLSubmitMentions(
+	w http.ResponseWriter,
+	r *http.Request,
+	b backend,
+	a *Artifact,
+	callerKind, callerRef string,
+	specs []HTMLSubmitItemSpec,
+) (func(context.Context, *Artifact, []Grant, []MentionPrincipalRef) error, bool) {
+	ctx := r.Context()
+	pending, err := b.store.ListHTMLPending(ctx, a.ID, callerKind, callerRef, nil)
+	if err != nil {
+		slog.ErrorContext(ctx, "artifacts: list pending for submit mention check failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not validate mentions")
+		return nil, false
+	}
+	byID := make(map[string]HTMLPendingItem, len(pending))
+	for _, it := range pending {
+		byID[it.ID] = it
+	}
+
+	seen := make(map[string]bool)
+	principals := make([]MentionPrincipalRef, 0)
+	for _, spec := range specs {
+		it, ok := byID[spec.ID]
+		if !ok {
+			continue
+		}
+		for _, m := range it.Mentions {
+			if m.Kind == callerKind && m.Ref == callerRef {
+				continue
+			}
+			key := PrincipalRef(m.Kind, m.Ref)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			principals = append(principals, MentionPrincipalRef{Kind: m.Kind, Ref: m.Ref})
+		}
+	}
+	if len(principals) == 0 {
+		return nil, true
+	}
+	if len(principals) > MaxHTMLMentionRecipients {
+		writeError(w, http.StatusBadRequest, "too_many_mentions", "at most 10 distinct mentioned recipients are allowed per submit")
+		return nil, false
+	}
+
+	s.mu.RLock()
+	checker := s.mentionsChecker
+	s.mu.RUnlock()
+
+	if checker != nil {
+		checkResp := checker(ctx, MentionsCheckInput{
+			Artifact:       a,
+			CallerKind:     callerKind,
+			CallerRef:      callerRef,
+			CallerCanGrant: false,
+			Principals:     principals,
+		})
+		if checkResp.Truncated || len(checkResp.Unresolved) > 0 {
+			writeError(w, http.StatusBadRequest, "invalid_mentions", "one or more mentioned principals could not be resolved")
+			return nil, false
+		}
+		byKey := make(map[string]MentionsCheckRecipient, len(checkResp.Recipients))
+		for _, rec := range checkResp.Recipients {
+			byKey[PrincipalRef(rec.Kind, rec.Ref)] = rec
+		}
+		for _, p := range principals {
+			rec, ok := byKey[PrincipalRef(p.Kind, p.Ref)]
+			if !ok || !rec.CanRead || rec.Status != "will_notify" {
+				writeError(w, http.StatusBadRequest, "invalid_mentions", "all mentioned principals must have read access to this artifact")
+				return nil, false
+			}
+			if rec.AccountStatus != "" && rec.AccountStatus != "active" {
+				writeError(w, http.StatusBadRequest, "invalid_mentions", "mentioned recipients must be active")
+				return nil, false
+			}
+		}
+	}
+
+	// Pre-resolve RecipientSubjects before entering the transaction so local
+	// DB grants can be revalidated inside the submit lock without network calls.
+	auth, hasAuth := s.host.(RecipientAuthority)
+	if !hasAuth && checker == nil {
+		writeError(w, http.StatusBadRequest, "invalid_mentions", "mention verification is unavailable")
+		return nil, false
+	}
+	subjects := make(map[string]RecipientSubject, len(principals))
+	if hasAuth {
+		for _, p := range principals {
+			subj, rerr := auth.ResolveRecipient(ctx, p.Kind, p.Ref)
+			if rerr != nil {
+				slog.WarnContext(ctx, "artifacts: resolve mention recipient failed", "error", rerr)
+				writeError(w, http.StatusInternalServerError, "internal", "could not verify mentioned recipients")
+				return nil, false
+			}
+			if subj == nil {
+				writeError(w, http.StatusBadRequest, "invalid_mentions", "one or more mentioned principals could not be resolved")
+				return nil, false
+			}
+			subjects[PrincipalRef(p.Kind, p.Ref)] = subj
+		}
+	}
+
+	now := s.now()
+	validateInTx := func(txCtx context.Context, txArt *Artifact, txGrants []Grant, txMentions []MentionPrincipalRef) error {
+		if !hasAuth {
+			return nil
+		}
+		loadGrants := func() ([]Grant, error) { return txGrants, nil }
+		for _, p := range txMentions {
+			subj, ok := subjects[PrincipalRef(p.Kind, p.Ref)]
+			if !ok || subj == nil {
+				return ErrHTMLInvalidMentions
+			}
+			canRead, cerr := principalCanRead(txCtx, subj, txArt, p.Kind, p.Ref, now, loadGrants)
+			if cerr != nil {
+				return cerr
+			}
+			if !canRead {
+				return ErrHTMLInvalidMentions
+			}
+		}
+		return nil
+	}
+	return validateInTx, true
 }
 
 func hashHTMLSubmit(req submitHTMLDiscussionRequest) string {
@@ -2028,6 +2487,10 @@ func writeHTMLDiscussionStoreErr(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusBadRequest, "invalid_reply_to", "replyToId does not belong to the target thread")
 	case errors.Is(err, ErrHTMLTooManyPending):
 		writeError(w, http.StatusConflict, "too_many_pending", "maximum pending HTML comments per principal reached")
+	case errors.Is(err, ErrHTMLTooManyPresenceTabs):
+		writeError(w, http.StatusConflict, "too_many_presence_tabs", "maximum live presence tabs per principal reached")
+	case errors.Is(err, ErrHTMLInvalidMentions):
+		writeError(w, http.StatusBadRequest, "invalid_mentions", "one or more mentioned principals are unresolved or lack read access")
 	default:
 		slog.ErrorContext(r.Context(), "artifacts: html discussion store error", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal", "HTML discussion operation failed")

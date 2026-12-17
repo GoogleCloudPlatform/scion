@@ -295,8 +295,13 @@ func TestHTMLDiscussionRoutes_ScopedUATAuthorization(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, doUAT(http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion", "", wrongProjTok).Code)
 	require.Equal(t, http.StatusNotFound, doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending", `{}`, wrongProjTok).Code)
 
-	// Read-only UAT can read discussion, gets 403 on pending write.
+	// Read-only UAT can read discussion and presence roster, gets 403 on pending write
+	// and 403 browser_session_required on presence PUT/DELETE (SEC-6).
 	require.Equal(t, http.StatusOK, doUAT(http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion", "", readTok).Code)
+	require.Equal(t, http.StatusOK, doUAT(http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/presence", "", readTok).Code)
+	require.Equal(t, http.StatusForbidden, doUAT(http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/presence/abcdefghijklmnopqrstuv01", `{"viewedSeq":1}`, readTok).Code)
+	require.Equal(t, http.StatusForbidden, doUAT(http.MethodDelete, "/api/v1/artifacts/"+artID+"/html-discussion/presence/abcdefghijklmnopqrstuv01", "", readTok).Code)
+	require.Equal(t, http.StatusForbidden, doRawAgentRequest(t, srv, http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/presence/abcdefghijklmnopqrstuv01", []byte(`{"viewedSeq":1}`), ownerTok).Code)
 	require.Equal(t, http.StatusForbidden, doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending",
 		`{"operationId":"00000000-0000-4000-8000-000000000001","viewedSeq":1,"anchor":{"kind":"element","file":"index.html","tag":"hero"},"body":"hi"}`, readTok).Code)
 
