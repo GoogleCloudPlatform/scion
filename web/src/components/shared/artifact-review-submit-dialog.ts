@@ -65,6 +65,9 @@ export interface HTMLSubmitPreviewOptions {
   groupTotal?: number | undefined;
   ownerLabel: string;
   items: HTMLSubmitPreviewItem[];
+  mentionCheck?: MentionsCheckResponse | null | undefined;
+  mentionCheckError?: string | undefined;
+  mentionsTruncatedLocally?: boolean | undefined;
 }
 
 @customElement('scion-review-submit-dialog')
@@ -419,6 +422,27 @@ export class ScionReviewSubmitDialog extends LitElement {
         p.groupTotal && p.groupTotal > 1 && p.groupIndex
           ? ` · Group ${p.groupIndex} of ${p.groupTotal}`
           : '';
+      const mc = p.mentionCheck ?? null;
+      const recipients = mc?.recipients ?? [];
+      const eligibleMentions = recipients.filter(
+        (r) =>
+          r.status === 'will_notify' &&
+          r.canRead &&
+          (!r.accountStatus || r.accountStatus === 'active')
+      );
+      const blockedMentions = recipients.filter(
+        (r) =>
+          r.status !== 'will_notify' ||
+          !r.canRead ||
+          (Boolean(r.accountStatus) && r.accountStatus !== 'active')
+      );
+      const unresolved = mc?.unresolved ?? [];
+      const truncated = Boolean(mc?.truncated || p.mentionsTruncatedLocally);
+      const needsRepair =
+        Boolean(p.mentionCheckError) ||
+        blockedMentions.length > 0 ||
+        unresolved.length > 0 ||
+        truncated;
       return html`
         <sl-dialog
           label="Submit HTML review comments"
@@ -455,10 +479,78 @@ export class ScionReviewSubmitDialog extends LitElement {
             </p>
           </div>
 
+          ${eligibleMentions.length > 0
+            ? html`
+                <div class="section" data-html-mentions-eligible>
+                  <h3 class="section-title">
+                    <sl-icon name="bell"></sl-icon>
+                    Mentioned recipients who will be notified (${eligibleMentions.length})
+                  </h3>
+                  <ul class="recipient-list">
+                    ${eligibleMentions.map((r) => this.renderWillNotifyRow(r))}
+                  </ul>
+                </div>
+              `
+            : nothing}
+          ${blockedMentions.length > 0
+            ? html`
+                <div class="section" data-html-mentions-blocked>
+                  <h3 class="section-title">
+                    <sl-icon name="lock"></sl-icon>
+                    Mentions requiring repair (${blockedMentions.length})
+                  </h3>
+                  <ul class="recipient-list">
+                    ${blockedMentions.map(
+                      (r) => html`
+                        <li class="recipient-row" data-recipient=${this.recipientKey(r)}>
+                          <div class="recipient-info">
+                            <sl-icon
+                              class="recipient-icon"
+                              name=${r.kind === 'agent' ? 'cpu' : 'person'}
+                            ></sl-icon>
+                            <div class="recipient-text">
+                              <div class="recipient-name-line">
+                                <span>${r.displayName}</span>
+                              </div>
+                              <span class="recipient-note">
+                                ${r.accountStatus && r.accountStatus !== 'active'
+                                  ? 'Account is not active — edit the comment to remove this mention before submitting.'
+                                  : 'No read access — HTML reviews do not grant access. Edit the comment to remove this mention.'}
+                              </span>
+                            </div>
+                          </div>
+                        </li>
+                      `
+                    )}
+                  </ul>
+                </div>
+              `
+            : nothing}
+          ${unresolved.length > 0
+            ? html`
+                <p class="muted-note" role="alert" data-html-mentions-unresolved>
+                  Unresolved mentions must be edited or removed before submitting:
+                  ${unresolved.join(', ')}
+                </p>
+              `
+            : nothing}
+          ${truncated
+            ? html`
+                <p class="muted-note" role="alert" data-html-mentions-truncated>
+                  At most 10 distinct mentioned recipients are allowed per submit. Remove extra
+                  mentions before submitting.
+                </p>
+              `
+            : nothing}
+          ${p.mentionCheckError
+            ? html`<p class="muted-note" role="alert">${p.mentionCheckError}</p>`
+            : nothing}
+
           <div slot="footer" class="footer-actions">
             <sl-button variant="default" @click=${() => this.finish(null)}>Cancel</sl-button>
             <sl-button
               variant="primary"
+              ?disabled=${needsRepair}
               @click=${() => this.finish({ grants: [], suppressMentionNotifications: false })}
             >
               Submit ${p.items.length}

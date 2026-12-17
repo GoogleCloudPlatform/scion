@@ -24,6 +24,8 @@ import { LitElement, css, html, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, eventOptions, property, query, state } from 'lit/decorators.js';
 
+import type { HTMLMention } from '../../client/artifacts-html.js';
+import { scalarToUtf16Offset, utf16ToScalarOffset } from '../../client/artifacts-html.js';
 import type { NoteRequest } from './editor/controller.js';
 import type { Agent } from '../../shared/types.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
@@ -47,12 +49,21 @@ export interface HTMLNoteRequest {
   context?: string | undefined;
   quote?: string | undefined;
   note: string;
+  mentions?: HTMLMention[] | undefined;
   editing?: boolean | undefined;
 }
 
 export interface HTMLNoteResult {
   body: string;
-  mentions: Array<{ kind: 'agent' | 'user'; ref: string; slug: string }>;
+  mentions: HTMLMention[];
+}
+
+interface TrackedMentionChip {
+  kind: 'agent' | 'user';
+  ref: string;
+  label: string;
+  startUtf16: number;
+  endUtf16: number;
 }
 
 @customElement('scion-review-note-dialog')
@@ -71,7 +82,7 @@ export class ScionReviewNoteDialog extends LitElement {
   @state() private open = false;
   @state() private value = '';
   @state() private mentionAutocompleteReady = false;
-  private acceptedMentions: Array<{ kind: 'agent' | 'user'; ref: string; slug: string }> = [];
+  @state() private trackedMentions: TrackedMentionChip[] = [];
 
   @query('textarea') private textarea?: HTMLTextAreaElement;
   @query('scion-mention-autocomplete') private autocomplete?: ScionMentionAutocomplete;
@@ -135,6 +146,27 @@ export class ScionReviewNoteDialog extends LitElement {
         font-size: 0.75rem;
         color: var(--scion-text-muted, #64748b);
       }
+      .mention-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        margin-top: 0.45rem;
+      }
+      .mention-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        font-size: 0.75rem;
+        padding: 0.1rem 0.45rem;
+        border-radius: var(--scion-radius-sm);
+        border: 1px solid var(--scion-border, #cbd5e1);
+        background: var(--scion-bg-subtle, var(--scion-surface));
+        color: var(--scion-text);
+      }
+      .mention-chip-kind {
+        font-size: 0.6875rem;
+        color: var(--scion-text-muted, #64748b);
+      }
       kbd {
         font-family: var(--scion-font-mono, ui-monospace, monospace);
         font-size: 0.6875rem;
@@ -191,7 +223,7 @@ export class ScionReviewNoteDialog extends LitElement {
     }
     this.finish(null);
     this.htmlReq = null;
-    this.acceptedMentions = [];
+    this.trackedMentions = [];
     this.req = req;
     this.value = req.note;
     this.open = true;
@@ -208,8 +240,25 @@ export class ScionReviewNoteDialog extends LitElement {
     this.finish(null);
     this.req = null;
     this.htmlReq = req;
-    this.acceptedMentions = [];
     this.value = req.note;
+    this.trackedMentions = (req.mentions ?? [])
+      .filter(
+        (m): m is HTMLMention & { kind: 'agent' | 'user' } =>
+          (m.kind === 'agent' || m.kind === 'user') && Boolean(m.ref)
+      )
+      .map((m) => {
+        const startUtf16 = scalarToUtf16Offset(req.note, m.start);
+        const endUtf16 = scalarToUtf16Offset(req.note, m.end);
+        const text = req.note.slice(startUtf16, endUtf16);
+        return {
+          kind: m.kind,
+          ref: m.ref,
+          label: m.displayName || text.replace(/^@/, ''),
+          startUtf16,
+          endUtf16,
+        };
+      })
+      .filter((c) => c.endUtf16 > c.startUtf16 && req.note[c.startUtf16] === '@');
     this.open = true;
     return new Promise((resolve) => {
       this.resolveHTML = resolve;
@@ -229,8 +278,25 @@ export class ScionReviewNoteDialog extends LitElement {
       if (note === null) {
         rHTML(null);
       } else {
-        const surviving = this.acceptedMentions.filter((m) => note.includes(`@${m.slug}`));
-        rHTML({ body: note, mentions: surviving });
+        // Trim leading/trailing whitespace safely while shifting mention offsets
+        // so serialized spans match the trimmed body submitted to the server.
+        const leadingTrim = note.length - note.trimStart().length;
+        const trimmed = note.trim();
+        const mentions: HTMLMention[] = [];
+        for (const chip of this.trackedMentions) {
+          const s16 = chip.startUtf16 - leadingTrim;
+          const e16 = chip.endUtf16 - leadingTrim;
+          if (s16 < 0 || e16 <= s16 || e16 > trimmed.length) continue;
+          if (trimmed[s16] !== '@') continue;
+          mentions.push({
+            kind: chip.kind,
+            ref: chip.ref,
+            start: utf16ToScalarOffset(trimmed, s16),
+            end: utf16ToScalarOffset(trimmed, e16),
+          });
+        }
+        mentions.sort((a, b) => a.start - b.start || a.end - b.end);
+        rHTML({ body: trimmed, mentions });
       }
     }
   }
@@ -257,7 +323,12 @@ export class ScionReviewNoteDialog extends LitElement {
 
   private onInput = (e: Event): void => {
     const ta = e.target as HTMLTextAreaElement;
-    this.value = ta.value;
+    const prev = this.value;
+    const next = ta.value;
+    this.value = next;
+    if (this.htmlReq && this.trackedMentions.length > 0 && prev !== next) {
+      this.reconcileTrackedMentions(prev, next);
+    }
     if (!this.mentionsEnabled || !this.autocomplete) return;
     const cursorPos = ta.selectionStart ?? ta.value.length;
     this.autocomplete.handleInput?.(ta.value, cursorPos, ta);
@@ -274,18 +345,79 @@ export class ScionReviewNoteDialog extends LitElement {
     }
   };
 
+  /**
+   * Updates tracked mention chip positions after a textarea edit.
+   * Any edit strictly before a chip shifts its offsets; any edit strictly after
+   * leaves it untouched; any edit overlapping a chip removes its binding
+   * (design §6: "Editing a chip removes the binding").
+   */
+  private reconcileTrackedMentions(prev: string, next: string): void {
+    let prefix = 0;
+    const minLen = Math.min(prev.length, next.length);
+    while (prefix < minLen && prev[prefix] === next[prefix]) {
+      prefix++;
+    }
+    let prevEnd = prev.length;
+    let nextEnd = next.length;
+    while (prevEnd > prefix && nextEnd > prefix && prev[prevEnd - 1] === next[nextEnd - 1]) {
+      prevEnd--;
+      nextEnd--;
+    }
+    const delta = nextEnd - prevEnd;
+    const kept: TrackedMentionChip[] = [];
+    for (const chip of this.trackedMentions) {
+      if (prevEnd <= chip.startUtf16) {
+        // Edit strictly before chip: shift both bounds.
+        kept.push({
+          ...chip,
+          startUtf16: chip.startUtf16 + delta,
+          endUtf16: chip.endUtf16 + delta,
+        });
+      } else if (prefix >= chip.endUtf16) {
+        // Edit strictly after chip: unchanged.
+        kept.push(chip);
+      }
+      // Otherwise edit touched inside the chip -> drop its binding.
+    }
+    this.trackedMentions = kept;
+  }
+
   private onMentionAccept = (e: CustomEvent<MentionAcceptDetail>): void => {
     const ta = this.textarea;
     if (!ta) return;
     const { slug, triggerStart, principal } = e.detail;
-    if (principal) {
-      this.acceptedMentions.push({ kind: principal.kind, ref: principal.ref, slug });
-    }
     const cursorPos = ta.selectionStart ?? this.value.length;
-    const before = this.value.slice(0, triggerStart);
-    const after = this.value.slice(cursorPos);
-    const inserted = `@${slug} `;
-    this.value = `${before}${inserted}${after}`;
+    const prev = this.value;
+    const before = prev.slice(0, triggerStart);
+    const after = prev.slice(cursorPos);
+    const token = `@${slug}`;
+    const inserted = `${token} `;
+    const next = `${before}${inserted}${after}`;
+    if (this.htmlReq && this.trackedMentions.length > 0) {
+      this.reconcileTrackedMentions(prev, next);
+    }
+    if (
+      this.htmlReq &&
+      principal &&
+      (principal.kind === 'agent' || principal.kind === 'user') &&
+      principal.ref
+    ) {
+      const startUtf16 = before.length;
+      const endUtf16 = startUtf16 + token.length;
+      const nextChips = this.trackedMentions.filter(
+        (c) => c.endUtf16 <= startUtf16 || c.startUtf16 >= endUtf16
+      );
+      nextChips.push({
+        kind: principal.kind,
+        ref: principal.ref,
+        label: slug,
+        startUtf16,
+        endUtf16,
+      });
+      nextChips.sort((a, b) => a.startUtf16 - b.startUtf16);
+      this.trackedMentions = nextChips;
+    }
+    this.value = next;
     ta.value = this.value;
     const nextPos = before.length + inserted.length;
     ta.focus({ preventScroll: true });
@@ -371,6 +503,18 @@ export class ScionReviewNoteDialog extends LitElement {
             .members=${this.members}
             @mention-accept=${this.onMentionAccept}
           ></scion-mention-autocomplete>`
+        : nothing}
+      ${hreq && this.trackedMentions.length > 0
+        ? html`<div class="mention-chips" aria-label="Mentioned recipients">
+            ${this.trackedMentions.map(
+              (chip) => html`
+                <span class="mention-chip" data-mention-ref=${`${chip.kind}:${chip.ref}`}>
+                  @${chip.label}
+                  <span class="mention-chip-kind">(${chip.kind})</span>
+                </span>
+              `
+            )}
+          </div>`
         : nothing}
       <div class="help">
         <span><kbd>Enter</kbd> saves</span><span><kbd>Shift+Enter</kbd> new line</span

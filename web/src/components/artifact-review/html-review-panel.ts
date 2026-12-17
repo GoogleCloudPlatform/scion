@@ -29,12 +29,17 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import {
   createHTMLPending,
   deleteHTMLPending,
+  deleteHTMLPresence,
   discardHTMLPending,
+  generateHTMLPresenceTabID,
   getHTMLDiscussion,
+  getHTMLPresence,
   getHTMLThread,
   HTMLDiscussionAPIError,
   listHTMLPending,
   patchHTMLThreadState,
+  putHTMLPresence,
+  scalarToUtf16Offset,
   submitHTMLDiscussion,
   subscribeHTMLDiscussionChanges,
   updateHTMLPending,
@@ -44,11 +49,15 @@ import type {
   HTMLChangesSubscription,
   HTMLCommentDTO,
   HTMLDiscussionResponse,
+  HTMLMention,
   HTMLPendingItem,
+  HTMLPresenceParticipant,
   HTMLReviewTarget,
   HTMLThreadDetailResponse,
   HTMLThreadSummaryDTO,
 } from '../../client/artifacts-html.js';
+import { checkArtifactMentions } from '../../client/artifacts.js';
+import type { MentionPrincipalRef, MentionsCheckResponse } from '../../client/artifacts.js';
 import { findQuoteInBlockText } from './html-review-bridge.js';
 import type {
   HTMLBlockTextEvent,
@@ -72,6 +81,7 @@ interface UnsavedDraft {
   kind: 'root' | 'reply';
   targetLabel: string;
   body: string;
+  mentions?: HTMLMention[] | undefined;
   error: string;
   anchor?: HTMLAnchor | undefined;
   threadId?: string | undefined;
@@ -171,6 +181,8 @@ export class ScionHtmlReviewPanel extends LitElement {
   @state() private busy = false;
   @state() private notice = '';
   @state() private srAnnouncement = '';
+  @state() private presenceParticipants: HTMLPresenceParticipant[] = [];
+  @state() private presenceOverflowOpen = false;
 
   @state() private stateFilter: 'open' | 'closed' = 'open';
   @state() private mineFilter = false;
@@ -190,6 +202,9 @@ export class ScionHtmlReviewPanel extends LitElement {
 
   private sseSub: HTMLChangesSubscription | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private presenceTimer: ReturnType<typeof setInterval> | null = null;
+  private presenceTabId = '';
+  private presenceArtifactId = '';
   private loadGen = 0;
   private initialLoadDone = false;
   private leaveResolve: ((allow: boolean) => void) | null = null;
@@ -509,6 +524,74 @@ export class ScionHtmlReviewPanel extends LitElement {
       color: var(--scion-text-muted);
       margin: 0;
     }
+    .presence-disclosure {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      margin: 0;
+    }
+    .presence-roster {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-wrap: wrap;
+      position: relative;
+    }
+    .presence-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+    }
+    .presence-ver {
+      font-size: 0.6875rem;
+      color: var(--scion-text-muted);
+    }
+    .presence-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 1.5rem;
+      height: 1.5rem;
+      padding: 0 0.3rem;
+      border-radius: 9999px;
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle, var(--scion-surface));
+      color: var(--scion-text);
+      font-size: 0.6875rem;
+      font-weight: 600;
+    }
+    .presence-overflow-btn {
+      font: inherit;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      padding: 0.15rem 0.45rem;
+      border-radius: 9999px;
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text-muted);
+      cursor: pointer;
+    }
+    .presence-overflow-list {
+      margin: 0.25rem 0 0 0;
+      padding: 0.35rem 0.6rem;
+      list-style: none;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-surface);
+      font-size: 0.75rem;
+      color: var(--scion-text);
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+    }
+    .mention-chip {
+      display: inline-block;
+      padding: 0 0.25rem;
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-bg-subtle, var(--scion-surface));
+      border: 1px solid var(--scion-border);
+      color: var(--scion-primary);
+      font-weight: 500;
+    }
     @media (max-width: 768px) {
       .gutter {
         max-height: 45vh;
@@ -539,15 +622,29 @@ export class ScionHtmlReviewPanel extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    window.addEventListener('beforeunload', this.onBeforeUnload);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('beforeunload', this.onBeforeUnload);
+      window.addEventListener('pagehide', this.onPageHide);
+    }
     if (this.artifactId && this.viewedSeq > 0) {
       void this.refreshAll(true);
+      this.startPresence();
     }
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
-    window.removeEventListener('beforeunload', this.onBeforeUnload);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('beforeunload', this.onBeforeUnload);
+      window.removeEventListener('pagehide', this.onPageHide);
+    }
+    this.stopPresence(true);
     this.teardownLive();
     if (this.leaveResolve) {
       this.leaveResolve(false);
@@ -561,6 +658,7 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.artifactId &&
       this.viewedSeq > 0
     ) {
+      const artifactChanged = changed.has('artifactId');
       this.discussion = null;
       this.activeThread = null;
       this.quoteChanged = false;
@@ -568,6 +666,75 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.initialLoadDone = false;
       this.teardownLive();
       void this.refreshAll(true);
+      if (artifactChanged) {
+        this.stopPresence(true);
+        this.startPresence();
+      } else if (this.presenceTabId) {
+        void this.tickPresence();
+      } else {
+        this.startPresence();
+      }
+    }
+  }
+
+  private onVisibilityChange = (): void => {
+    if (typeof document === 'undefined') return;
+    if (document.visibilityState === 'visible' && this.presenceTabId) {
+      void this.tickPresence();
+    }
+  };
+
+  private onPageHide = (): void => {
+    this.stopPresence(true, true);
+  };
+
+  private startPresence(): void {
+    this.stopPresence(false);
+    if (!this.artifactId || this.viewedSeq <= 0) return;
+    this.presenceTabId = generateHTMLPresenceTabID();
+    this.presenceArtifactId = this.artifactId;
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      void this.tickPresence();
+    }
+    this.presenceTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      void this.tickPresence();
+    }, 15_000);
+  }
+
+  private async tickPresence(): Promise<void> {
+    const artId = this.artifactId;
+    const tabId = this.presenceTabId;
+    const seq = this.viewedSeq;
+    if (!artId || !tabId || seq <= 0) return;
+    try {
+      await putHTMLPresence(artId, tabId, seq);
+    } catch {
+      // Best-effort lease renewal; ignore transient or non-session errors.
+    }
+    try {
+      const roster = await getHTMLPresence(artId);
+      if (this.artifactId === artId) {
+        this.presenceParticipants = roster.participants ?? [];
+      }
+    } catch {
+      // Best-effort roster poll.
+    }
+  }
+
+  private stopPresence(sendDelete: boolean, keepalive = false): void {
+    if (this.presenceTimer) {
+      clearInterval(this.presenceTimer);
+      this.presenceTimer = null;
+    }
+    const artId = this.presenceArtifactId;
+    const tabId = this.presenceTabId;
+    this.presenceTabId = '';
+    this.presenceArtifactId = '';
+    if (sendDelete && artId && tabId) {
+      void deleteHTMLPresence(artId, tabId, { keepalive }).catch(() => undefined);
     }
   }
 
@@ -1007,10 +1174,14 @@ export class ScionHtmlReviewPanel extends LitElement {
       note: '',
     });
     if (!res || !res.body.trim()) return;
-    await this.saveNewRoot(anchor, res.body.trim());
+    await this.saveNewRoot(anchor, res.body, res.mentions);
   }
 
-  private async saveNewRoot(anchor: HTMLAnchor, body: string): Promise<void> {
+  private async saveNewRoot(
+    anchor: HTMLAnchor,
+    body: string,
+    mentions?: HTMLMention[]
+  ): Promise<void> {
     this.busy = true;
     this.error = '';
     this.notice = '';
@@ -1020,6 +1191,7 @@ export class ScionHtmlReviewPanel extends LitElement {
         viewedSeq: this.viewedSeq,
         anchor,
         body,
+        ...(mentions && mentions.length > 0 ? { mentions } : {}),
       });
       this.unsavedDraft = null;
       this.pendingItems = [...this.pendingItems, saved];
@@ -1032,6 +1204,7 @@ export class ScionHtmlReviewPanel extends LitElement {
         kind: 'root',
         targetLabel: anchor.label || anchor.tag || anchor.file,
         body,
+        mentions,
         error: msg,
         anchor,
       };
@@ -1061,7 +1234,8 @@ export class ScionHtmlReviewPanel extends LitElement {
       thread.id,
       targetComment?.id,
       thread.anchor.label || thread.anchor.tag || thread.anchor.file,
-      res.body.trim()
+      res.body,
+      res.mentions
     );
   }
 
@@ -1069,7 +1243,8 @@ export class ScionHtmlReviewPanel extends LitElement {
     threadId: string,
     replyToId: string | undefined,
     targetLabel: string,
-    body: string
+    body: string,
+    mentions?: HTMLMention[]
   ): Promise<void> {
     this.busy = true;
     this.error = '';
@@ -1081,6 +1256,7 @@ export class ScionHtmlReviewPanel extends LitElement {
         threadId,
         ...(replyToId ? { replyToId } : {}),
         body,
+        ...(mentions && mentions.length > 0 ? { mentions } : {}),
       });
       this.unsavedDraft = null;
       this.pendingItems = [...this.pendingItems, saved];
@@ -1092,6 +1268,7 @@ export class ScionHtmlReviewPanel extends LitElement {
         kind: 'reply',
         targetLabel,
         body,
+        mentions,
         error: msg,
         threadId,
         replyToId,
@@ -1105,9 +1282,15 @@ export class ScionHtmlReviewPanel extends LitElement {
     const draft = this.unsavedDraft;
     if (!draft) return;
     if (draft.kind === 'root' && draft.anchor) {
-      await this.saveNewRoot(draft.anchor, draft.body);
+      await this.saveNewRoot(draft.anchor, draft.body, draft.mentions);
     } else if (draft.kind === 'reply' && draft.threadId) {
-      await this.saveNewReply(draft.threadId, draft.replyToId, draft.targetLabel, draft.body);
+      await this.saveNewReply(
+        draft.threadId,
+        draft.replyToId,
+        draft.targetLabel,
+        draft.body,
+        draft.mentions
+      );
     }
   }
 
@@ -1128,6 +1311,7 @@ export class ScionHtmlReviewPanel extends LitElement {
         ? `Started on v${item.startedSeq} · saving will update target to v${cur} while keeping original context.`
         : item.anchor?.file,
       note: item.body,
+      mentions: item.mentions,
       editing: true,
     });
     if (res === null) return;
@@ -1142,8 +1326,11 @@ export class ScionHtmlReviewPanel extends LitElement {
         this.artifactId,
         item.id,
         item.rev,
-        res.body.trim(),
-        advanceToCurrent ? { viewedSeq: cur } : undefined
+        res.body,
+        {
+          ...(advanceToCurrent ? { viewedSeq: cur } : {}),
+          mentions: res.mentions,
+        }
       );
       this.pendingItems = this.pendingItems.map((p) => (p.id === updated.id ? updated : p));
       // Editing clears any prior acknowledgement for the old revision; if the
@@ -1293,6 +1480,31 @@ export class ScionHtmlReviewPanel extends LitElement {
     let totalPosted = 0;
     for (let i = 0; i < groups.length; i++) {
       const [groupSeq, items] = groups[i];
+      const seen = new Set<string>();
+      const principals: MentionPrincipalRef[] = [];
+      for (const item of items) {
+        for (const m of item.mentions ?? []) {
+          if ((m.kind !== 'agent' && m.kind !== 'user') || !m.ref) continue;
+          const key = `${m.kind}:${m.ref}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          principals.push({ kind: m.kind, ref: m.ref });
+        }
+      }
+      const truncatedLocally = principals.length > 10;
+      let mentionCheck: MentionsCheckResponse | null = null;
+      let mentionCheckError: string | undefined;
+      if (principals.length > 0) {
+        try {
+          mentionCheck = await checkArtifactMentions(this.artifactId, {
+            principals: principals.slice(0, 10),
+          });
+        } catch (err) {
+          mentionCheckError =
+            err instanceof Error ? err.message : 'Could not verify mentioned recipients';
+        }
+      }
+
       const confirmed = await this.submitDialog.askHTMLPreview({
         viewedSeq: groupSeq,
         currentSeq: cur,
@@ -1313,6 +1525,9 @@ export class ScionHtmlReviewPanel extends LitElement {
             ? `Started on v${item.startedSeq} · Check against v${cur}`
             : undefined,
         })),
+        mentionCheck,
+        mentionCheckError,
+        mentionsTruncatedLocally: truncatedLocally,
       });
       if (!confirmed) {
         return false;
@@ -1488,6 +1703,7 @@ export class ScionHtmlReviewPanel extends LitElement {
   private async onCollapseClick(): Promise<void> {
     const ok = await this.requestLeave('collapse');
     if (ok) {
+      this.stopPresence(true);
       this.dispatchEvent(new CustomEvent('html-review-close', { bubbles: true, composed: true }));
     }
   }
@@ -1526,6 +1742,107 @@ export class ScionHtmlReviewPanel extends LitElement {
             Cancel
           </sl-button>
         </div>
+      </div>
+    `;
+  }
+
+  private renderCommentBody(body: string, mentions?: HTMLMention[]): TemplateResult | string {
+    if (!mentions || mentions.length === 0) return body;
+    const sorted = [...mentions].sort((a, b) => a.start - b.start);
+    const parts: Array<string | TemplateResult> = [];
+    let cursorUtf16 = 0;
+    for (const m of sorted) {
+      const startUtf16 = scalarToUtf16Offset(body, m.start);
+      const endUtf16 = scalarToUtf16Offset(body, m.end);
+      if (startUtf16 < cursorUtf16 || endUtf16 <= startUtf16 || endUtf16 > body.length) {
+        continue;
+      }
+      if (startUtf16 > cursorUtf16) {
+        parts.push(body.slice(cursorUtf16, startUtf16));
+      }
+      // SEC-4: Render the authorized server-resolved displayName for each (kind, ref).
+      const label = m.displayName ? `@${m.displayName}` : body.slice(startUtf16, endUtf16);
+      parts.push(
+        html`<span class="mention-chip" data-mention-ref=${`${m.kind}:${m.ref}`}>${label}</span>`
+      );
+      cursorUtf16 = endUtf16;
+    }
+    if (cursorUtf16 < body.length) {
+      parts.push(body.slice(cursorUtf16));
+    }
+    return html`${parts}`;
+  }
+
+  private initialsFor(name: string): string {
+    const words = name.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return '?';
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return `${words[0][0] ?? ''}${words[words.length - 1][0] ?? ''}`.toUpperCase();
+  }
+
+  private renderPresenceRoster(): TemplateResult | typeof nothing {
+    const participants = this.presenceParticipants;
+    if (participants.length === 0) return nothing;
+    const maxVisible = 4;
+    const visible = participants.slice(0, maxVisible);
+    const overflow = participants.slice(maxVisible);
+    // Group visible participants by their displayed version label (e.g. "v1", "v1, v2").
+    const groups = new Map<string, HTMLPresenceParticipant[]>();
+    for (const p of visible) {
+      const verLabel = p.versions.length > 0 ? p.versions.map((v) => `v${v}`).join(', ') : '';
+      const arr = groups.get(verLabel) ?? [];
+      arr.push(p);
+      groups.set(verLabel, arr);
+    }
+    return html`
+      <div class="presence-roster" aria-label="Collaborators in Review">
+        ${Array.from(groups.entries()).map(
+          ([verLabel, members]) => html`
+            <span class="presence-group">
+              ${verLabel ? html`<span class="presence-ver">${verLabel}</span>` : nothing}
+              ${members.map((p) => {
+                const fullLabel = verLabel ? `${p.displayName} (${verLabel})` : p.displayName;
+                return html`
+                  <span
+                    class="presence-badge"
+                    title=${fullLabel}
+                    aria-label=${fullLabel}
+                    data-presence-name=${p.displayName}
+                  >
+                    ${this.initialsFor(p.displayName)}
+                  </span>
+                `;
+              })}
+            </span>
+          `
+        )}
+        ${overflow.length > 0
+          ? html`
+              <button
+                type="button"
+                class="presence-overflow-btn"
+                aria-expanded=${this.presenceOverflowOpen ? 'true' : 'false'}
+                @click=${(): void => {
+                  this.presenceOverflowOpen = !this.presenceOverflowOpen;
+                }}
+              >
+                +${overflow.length}
+              </button>
+              ${this.presenceOverflowOpen
+                ? html`
+                    <ul class="presence-overflow-list" aria-label="More collaborators">
+                      ${overflow.map((p) => {
+                        const verLabel =
+                          p.versions.length > 0
+                            ? ` (${p.versions.map((v) => `v${v}`).join(', ')})`
+                            : '';
+                        return html`<li>${p.displayName}${verLabel}</li>`;
+                      })}
+                    </ul>
+                  `
+                : nothing}
+            `
+          : nothing}
       </div>
     `;
   }
@@ -1983,7 +2300,7 @@ export class ScionHtmlReviewPanel extends LitElement {
                     </div>
                   `
                 : nothing}
-              <div class="card-body">${c.body}</div>
+              <div class="card-body">${this.renderCommentBody(c.body, c.mentions)}</div>
               ${this.discussion?.allowedActions.canComment && t.state === 'open'
                 ? html`
                     <div class="card-actions">
@@ -2060,7 +2377,7 @@ export class ScionHtmlReviewPanel extends LitElement {
                   : nothing}
               </div>`
             : nothing}
-          <div class="card-body">${ts.root.body}</div>
+          <div class="card-body">${this.renderCommentBody(ts.root.body, ts.root.mentions)}</div>
         </button>
         ${isDetached && ts.originalSeq !== this.viewedSeq
           ? html`<div class="card-actions">
@@ -2098,6 +2415,9 @@ export class ScionHtmlReviewPanel extends LitElement {
                 : ''}
           </span>
         </div>
+        <p class="presence-disclosure">
+          Your name is visible to collaborators while Review is open.
+        </p>
 
         <div class="filter-bar" role="group" aria-label="Thread filters">
           <button
@@ -2212,7 +2532,7 @@ export class ScionHtmlReviewPanel extends LitElement {
         </div>
 
         <span class="toolbar-spacer"></span>
-
+        ${this.renderPresenceRoster()}
         ${canComment && pendingCount > 0
           ? html`<sl-button
               size="small"
