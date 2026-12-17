@@ -58,9 +58,9 @@ describe('HTML review Phase 5 — surrogate-pair initials, greedy mention batchi
       ],
       mentionCheck: null,
       mentionCheckError: 'Temporary network error',
-      onRetryMentionCheck: async () => {
+      onRetryMentionCheck: () => {
         retryCalls++;
-        return {
+        return Promise.resolve({
           mentionCheck: {
             recipients: [
               {
@@ -74,8 +74,10 @@ describe('HTML review Phase 5 — surrogate-pair initials, greedy mention batchi
               },
             ],
             unresolved: [],
+            canGrant: false,
+            truncated: false,
           },
-        };
+        });
       },
     });
     await dlg.updateComplete;
@@ -105,48 +107,56 @@ describe('HTML review Phase 5 — surrogate-pair initials, greedy mention batchi
   });
 
   it('greedily caps submit batch at 10 distinct mentioned recipients and leaves extra items pending', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url.includes('/mentions/check')) {
-        return new Response(
-          JSON.stringify({
-            recipients: Array.from({ length: 6 }, (_, i) => ({
-              kind: 'user',
-              ref: `u-${i}`,
-              displayName: `User ${i}`,
-              status: 'will_notify',
-              canRead: true,
-              canGrant: false,
-              accountStatus: 'active',
-            })),
-            unresolved: [],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              recipients: Array.from({ length: 6 }, (_, i) => ({
+                kind: 'user',
+                ref: `u-${i}`,
+                displayName: `User ${i}`,
+                status: 'will_notify',
+                canRead: true,
+                canGrant: false,
+                accountStatus: 'active',
+              })),
+              unresolved: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
         );
       }
       if (url.includes('/pending')) {
-        return new Response(JSON.stringify({ artifactId: 'art-batch', currentSeq: 1, items: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return Promise.resolve(
+          new Response(JSON.stringify({ artifactId: 'art-batch', currentSeq: 1, items: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
       }
       if (url.includes('/presence')) {
-        return new Response(JSON.stringify({ artifactId: 'art-batch', participants: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return Promise.resolve(
+          new Response(JSON.stringify({ artifactId: 'art-batch', participants: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
       }
-      return new Response(
-        JSON.stringify({
-          artifactId: 'art-batch',
-          revision: 1,
-          currentSeq: 1,
-          viewedSeq: 1,
-          allowedActions: { canComment: true, canSubmit: true, canClose: true },
-          targets: [],
-          threads: [],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            artifactId: 'art-batch',
+            revision: 1,
+            currentSeq: 1,
+            viewedSeq: 1,
+            allowedActions: { canComment: true, canSubmit: true, canClose: true },
+            targets: [],
+            threads: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
       );
     });
 
@@ -201,9 +211,9 @@ describe('HTML review Phase 5 — surrogate-pair initials, greedy mention batchi
     ];
 
     let capturedPreview: { items: unknown[]; totalPendingCount?: number | undefined } | null = null;
-    vi.spyOn(internal.submitDialog, 'askHTMLPreview').mockImplementation(async (opts) => {
+    vi.spyOn(internal.submitDialog, 'askHTMLPreview').mockImplementation((opts) => {
       capturedPreview = { items: opts.items, totalPendingCount: opts.totalPendingCount };
-      return false; // cancel after inspecting preview
+      return Promise.resolve(false); // cancel after inspecting preview
     });
 
     const result = await internal.submitPending();
@@ -215,31 +225,37 @@ describe('HTML review Phase 5 — surrogate-pair initials, greedy mention batchi
   });
 
   it('exposes accessible ARIA controls, live status region, and theme switcher', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url.includes('/pending')) {
-        return new Response(JSON.stringify({ artifactId: 'art-a11y', currentSeq: 1, items: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return Promise.resolve(
+          new Response(JSON.stringify({ artifactId: 'art-a11y', currentSeq: 1, items: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
       }
       if (url.includes('/presence')) {
-        return new Response(JSON.stringify({ artifactId: 'art-a11y', participants: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return Promise.resolve(
+          new Response(JSON.stringify({ artifactId: 'art-a11y', participants: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
       }
-      return new Response(
-        JSON.stringify({
-          artifactId: 'art-a11y',
-          revision: 1,
-          currentSeq: 1,
-          viewedSeq: 1,
-          allowedActions: { canComment: true, canSubmit: true, canClose: true },
-          targets: [],
-          threads: [],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            artifactId: 'art-a11y',
+            revision: 1,
+            currentSeq: 1,
+            viewedSeq: 1,
+            allowedActions: { canComment: true, canSubmit: true, canClose: true },
+            targets: [],
+            threads: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
       );
     });
 
