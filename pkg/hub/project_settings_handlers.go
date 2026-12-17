@@ -1238,8 +1238,10 @@ func setTemplateOverridesAnnotation(annotations map[string]string, overrides map
 }
 
 // applyProjectDefaults applies project-level defaults from annotations to the agent's
-// AppliedConfig and InlineConfig. Only fills in values that are not already set
-// (0 or empty), so explicit agent/template-level values are preserved.
+// AppliedConfig and InlineConfig. Only fills in unset values (nil or empty), preserving
+// explicit request values (and any higher project per-template overrides) while ranking
+// project defaults above template and Hub defaults (request > project > template > hub
+// for job keys; request > project for inline resources).
 func applyProjectDefaults(ac *store.AgentAppliedConfig, project *store.Project) {
 	if ac == nil || project == nil || project.Annotations == nil {
 		return
@@ -1259,7 +1261,7 @@ func applyProjectDefaults(ac *store.AgentAppliedConfig, project *store.Project) 
 		ac.HarnessAuth = settings.DefaultHarnessAuth
 	}
 
-	// Apply default model (only if not already set by agent/template/CLI)
+	// Apply default model (only if not already set by request or project template override)
 	if ac.Model == "" && settings.DefaultModel != "" {
 		ac.Model = settings.DefaultModel
 	}
@@ -1298,32 +1300,16 @@ func applyProjectDefaults(ac *store.AgentAppliedConfig, project *store.Project) 
 
 	// Apply resource defaults, field by field.
 	//
-	// This used to be all-or-nothing: the project's whole ResourceSpec was
-	// installed if InlineConfig.Resources was nil and discarded entirely
-	// otherwise. That made a template setting a single field — say a memory
-	// limit — silently drop every unrelated project default, including the
-	// disk size and both CPU values. It was also inconsistent with the three
-	// limits stamped immediately above (MaxTurns, MaxModelCalls, MaxDuration),
-	// which have always merged per field.
-	//
-	// MergeResourceSpec(base, override) is the canonical per-field merge and is
-	// what the neighbouring template path already uses
-	// (pkg/config/settings.go:234, called from pkg/config/templates.go:744).
-	// The project is the base and the existing agent/template value is the
-	// override, so a field set at agent/template level still wins and only
-	// unset fields fall through to the project — the same precedence as
-	// before, applied at field granularity instead of struct granularity.
-	//
-	// That equivalence holds *within this function*. Downstream it does shift
-	// something: what changes is the set of fields left empty for lower tiers
-	// to fill. A project cpu-limit that used to be discarded here arrived at
-	// the broker empty and was supplied by the profile tier, the broker's local
-	// settings.DefaultResources, or finally BuiltinDefaultResources
-	// (pkg/agent/provision.go). It now arrives populated, so those tiers no
-	// longer fire for that field. That is the intended direction — an explicit
-	// project setting should outrank a broker built-in — but it means the
-	// effective value can change for a deployment that was relying on a broker
-	// default to fill a gap this function was creating.
+	// Resources is an environment key (template resources are ignored; see
+	// docs-site/src/content/docs/reference/settings-precedence.md), so
+	// InlineConfig.Resources holds only the requester's explicit inline
+	// values here. MergeResourceSpec(base, override) merges per field with
+	// project defaults as base and the request's inline config as override
+	// (request > project), so setting one field in the request does not
+	// drop unrelated project defaults. Populated project fields then
+	// outrank lower broker/Hub resource tiers (profiles, hub
+	// agent_defaults.resources, broker default_resources, and
+	// BuiltinDefaultResources).
 	if hasResources {
 		if projectRes := projectResourceSpecToAPI(settings.DefaultResources); projectRes != nil {
 			ac.InlineConfig.Resources = config.MergeResourceSpec(projectRes, ac.InlineConfig.Resources)
