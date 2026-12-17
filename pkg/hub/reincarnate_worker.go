@@ -338,11 +338,12 @@ func sameOptionalTime(a, b *time.Time) bool {
 
 // reincarnationStartEcho is what a start dispatch's broker answer wrote onto
 // the dispatched agent outside AppliedConfig (applyBrokerResponse and
-// applyBrokerAgentConfig): Template, Runtime, RuntimeState and
-// ContainerStatus. The worker re-reads the row for every write, so without
-// it these never reach the store (ptone/scion#3032).
+// applyBrokerAgentConfig): Runtime, RuntimeState and ContainerStatus (Template
+// is hub-authoritative and never echoed back from broker answers). The worker
+// re-reads the row for every write, so without it these never reach the store
+// (ptone/scion#3032).
 type reincarnationStartEcho struct {
-	template, runtime, runtimeState, containerStatus string
+	runtime, runtimeState, containerStatus string
 }
 
 // reincarnationStartEchoOf returns the fields of the dispatched agent that
@@ -358,7 +359,6 @@ func reincarnationStartEchoOf(before, after reincarnationStartEcho) *reincarnati
 		return a
 	}
 	return &reincarnationStartEcho{
-		template:        changed(before.template, after.template),
 		runtime:         changed(before.runtime, after.runtime),
 		runtimeState:    changed(before.runtimeState, after.runtimeState),
 		containerStatus: changed(before.containerStatus, after.containerStatus),
@@ -367,7 +367,7 @@ func reincarnationStartEchoOf(before, after reincarnationStartEcho) *reincarnati
 
 // agentStartEchoFields returns the fields of a that a start echo covers.
 func agentStartEchoFields(a *store.Agent) reincarnationStartEcho {
-	return reincarnationStartEcho{template: a.Template, runtime: a.Runtime, runtimeState: a.RuntimeState, containerStatus: a.ContainerStatus}
+	return reincarnationStartEcho{runtime: a.Runtime, runtimeState: a.RuntimeState, containerStatus: a.ContainerStatus}
 }
 
 func (upd reincarnationStepUpdate) hasStatusFields() bool {
@@ -496,9 +496,6 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 		agent.Runtime = *upd.runtime
 	}
 	if upd.startEcho != nil {
-		if upd.startEcho.template != "" {
-			agent.Template = upd.startEcho.template
-		}
 		if upd.startEcho.runtime != "" {
 			agent.Runtime = upd.startEcho.runtime
 		}

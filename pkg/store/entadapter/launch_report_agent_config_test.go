@@ -88,7 +88,7 @@ func TestApplyLaunchReport_SucceededAppliesBrokerAgentConfig(t *testing.T) {
 	assert.Equal(t, "api-key", got.AppliedConfig.HarnessAuth)
 	assert.Equal(t, "template", got.AppliedConfig.HarnessConfigSource)
 	assert.Equal(t, "resolved-prof", got.AppliedConfig.Profile)
-	assert.Equal(t, "resolved-tmpl", got.Template)
+	assert.Equal(t, "default", got.Template, "hub-recorded template must not be overwritten by launch report")
 	assert.Equal(t, "kubernetes", got.Runtime)
 	assert.Equal(t, "claude", harnessConfigColumn(t, ctx, s, a.ID), "the harness_config shadow column follows applied_config")
 }
@@ -117,6 +117,56 @@ func TestApplyLaunchReport_SucceededMatchesSyncApply(t *testing.T) {
 	assert.Equal(t, *syncAgent.AppliedConfig, *got.AppliedConfig)
 	assert.Equal(t, syncAgent.Template, got.Template)
 	assert.Equal(t, syncAgent.Runtime, got.Runtime)
+}
+
+func TestApplyLaunchReport_SucceededPreservesHubTemplate(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("non-empty hub template is preserved", func(t *testing.T) {
+		s, projectID := newTestAgentStore(t)
+		a := makeAgent(projectID, "tmpl-set")
+		a.Phase = "created"
+		a.Template = "hub-template"
+		a.AppliedConfig = &store.AgentAppliedConfig{HarnessConfig: "pre-dispatch"}
+		require.NoError(t, s.CreateAgent(ctx, a))
+		launchID, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
+		require.NoError(t, err)
+
+		answer, _, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
+			LaunchID: launchID, InstanceID: "i1", State: store.LaunchReportStateSucceeded,
+			AgentConfig: store.BrokerAgentConfig{Template: "broker-template", Runtime: "kubernetes"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, store.LaunchReportResultApplied, answer.Result)
+
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "hub-template", got.Template)
+		assert.Equal(t, "kubernetes", got.Runtime)
+	})
+
+	t.Run("empty hub template is not filled by launch report", func(t *testing.T) {
+		s, projectID := newTestAgentStore(t)
+		a := makeAgent(projectID, "tmpl-empty")
+		a.Phase = "created"
+		a.Template = ""
+		a.AppliedConfig = &store.AgentAppliedConfig{HarnessConfig: "pre-dispatch"}
+		require.NoError(t, s.CreateAgent(ctx, a))
+		launchID, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
+		require.NoError(t, err)
+
+		answer, _, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
+			LaunchID: launchID, InstanceID: "i1", State: store.LaunchReportStateSucceeded,
+			AgentConfig: store.BrokerAgentConfig{Template: "broker-template", Runtime: "kubernetes"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, store.LaunchReportResultApplied, answer.Result)
+
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Empty(t, got.Template)
+		assert.Equal(t, "kubernetes", got.Runtime)
+	})
 }
 
 func TestApplyLaunchReport_RunningObservedSucceededAppliesBrokerAgentConfig(t *testing.T) {
@@ -225,7 +275,7 @@ func TestApplyLaunchReport_SucceededWithoutAppliedConfigLeavesItEmpty(t *testing
 	got, err := s.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
 	assert.Nil(t, got.AppliedConfig)
-	assert.Equal(t, "resolved-tmpl", got.Template)
+	assert.Equal(t, "default", got.Template)
 	assert.Equal(t, "kubernetes", got.Runtime)
 }
 
@@ -314,6 +364,6 @@ func TestApplyLaunchReport_SucceededKeepsUnreadableAppliedConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, corrupt, row.AppliedConfig, "the unreadable applied_config must be kept as stored")
 	assert.Equal(t, "pre-dispatch", row.HarnessConfig, "the harness_config column must not change")
-	assert.Equal(t, "resolved-tmpl", row.Template)
+	assert.Equal(t, "default", row.Template)
 	assert.Equal(t, "kubernetes", row.Runtime)
 }

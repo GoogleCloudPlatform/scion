@@ -35,7 +35,7 @@ func fullBrokerAgentConfig() BrokerAgentConfig {
 func TestApplyBrokerAgentConfig_WritesEveryResolvedValue(t *testing.T) {
 	a := &Agent{AppliedConfig: &AgentAppliedConfig{HarnessConfig: "pre"}}
 	ApplyBrokerAgentConfig(a, fullBrokerAgentConfig())
-	assert.Equal(t, "tmpl", a.Template)
+	assert.Empty(t, a.Template, "broker report must not set an empty hub template")
 	assert.Equal(t, "kubernetes", a.Runtime)
 	assert.Equal(t, "claude", a.AppliedConfig.HarnessConfig)
 	assert.Equal(t, "api-key", a.AppliedConfig.HarnessAuth)
@@ -60,7 +60,7 @@ func TestApplyBrokerAgentConfig_NilAppliedConfigSkipsAppliedFields(t *testing.T)
 	a := &Agent{}
 	ApplyBrokerAgentConfig(a, fullBrokerAgentConfig())
 	assert.Nil(t, a.AppliedConfig, "no AppliedConfig is created")
-	assert.Equal(t, "tmpl", a.Template)
+	assert.Empty(t, a.Template, "broker report must not set an empty hub template")
 	assert.Equal(t, "kubernetes", a.Runtime)
 }
 
@@ -134,5 +134,35 @@ func TestApplyBrokerAgentConfig_PreservesShellHarnessConfig(t *testing.T) {
 		}
 		ApplyBrokerAgentConfig(a, fullBrokerAgentConfig())
 		assert.Equal(t, "claude", a.AppliedConfig.HarnessConfig)
+	})
+}
+
+func TestApplyBrokerAgentConfig_PreservesHubTemplate(t *testing.T) {
+	t.Run("non-empty hub template is not overwritten by broker report", func(t *testing.T) {
+		a := &Agent{
+			ID:            "agent-1",
+			Template:      "hub-template",
+			AppliedConfig: &AgentAppliedConfig{},
+		}
+		ApplyBrokerAgentConfig(a, BrokerAgentConfig{
+			Template: "broker-template",
+			Runtime:  "docker",
+		})
+		assert.Equal(t, "hub-template", a.Template)
+		assert.Equal(t, "docker", a.Runtime)
+	})
+
+	t.Run("empty hub template is not filled by broker report", func(t *testing.T) {
+		a := &Agent{
+			ID:            "agent-2",
+			Template:      "",
+			AppliedConfig: &AgentAppliedConfig{},
+		}
+		ApplyBrokerAgentConfig(a, BrokerAgentConfig{
+			Template: "broker-template",
+			Runtime:  "docker",
+		})
+		assert.Empty(t, a.Template)
+		assert.Equal(t, "docker", a.Runtime)
 	})
 }

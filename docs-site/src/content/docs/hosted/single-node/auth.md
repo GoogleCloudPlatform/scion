@@ -402,7 +402,9 @@ gcloud iam workload-identity-pools providers create-oidc scion-hub \
 :::caution[Template Claim Trust Boundary]
 Never authorize high-value cloud credentials on `assertion.template` alone. An agent with the `full` role holds both `project:agent:create` and `project:template:write`, so it can create or modify a project-scoped template with an arbitrary slug (or supply an arbitrary slug on a local-path Runtime Broker) and spawn a child agent under that slug. Template slugs are also scoped (global, project, or user) rather than globally unique.
 
-Always combine `assertion.template` with `assertion.project_id` and `assertion.role` (for example, restricting sensitive IAM bindings to `assertion.role == 'baseline'` or `assertion.role == 'readonly'`, or pairing with `assertion.root_user` / `assertion.broker`) and limit `full`-role agents in sensitive projects.
+Note that `assertion.role == 'baseline'` alone does not prevent a `full`-role agent in the same project from spawning a `baseline` child under a modified template. Always combine `assertion.template` with `assertion.project_id` and `assertion.role`, and for sensitive projects:
+- Set `maxAgentRole: baseline` on the project (or require `size(assertion.ancestry) == 1` in the WIF condition so only human-created root agents qualify).
+- In multi-broker projects, also pin `assertion.broker` to trusted Runtime Broker UUID(s) (and pair with `assertion.root_user` where appropriate).
 :::
 
 ---

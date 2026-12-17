@@ -229,9 +229,9 @@ func TestLifecycleEvents_OldBrokerNoEffective(t *testing.T) {
 }
 
 // TestLifecycleEvents_RequestedVsResolvedTemplate (section 4a): the broker
-// resolves another template than requested; requested_template stays the
-// request on every event while effective_template and the row's template
-// carry the broker's.
+// resolves another template than requested; requested_template and the row's
+// hub-authoritative template stay the request while effective_template carries
+// the broker's.
 func TestLifecycleEvents_RequestedVsResolvedTemplate(t *testing.T) {
 	e := lcDefaultEcho
 	e.Template = "resolved-b"
@@ -249,7 +249,7 @@ func TestLifecycleEvents_RequestedVsResolvedTemplate(t *testing.T) {
 	echoed := configuredWithEcho(evs)
 	require.NotEmpty(t, echoed)
 	assert.Equal(t, "resolved-b", echoed[0].Metadata.EffectiveTemplate)
-	assert.Equal(t, "resolved-b", mustGetAgent(t, srv.store, id).Template, "the operational template is the broker's")
+	assert.Equal(t, requested, mustGetAgent(t, srv.store, id).Template, "the agent row template remains hub-authoritative")
 }
 
 // TestLifecycleEvents_SyncRestartEcho and start (N6): the echo of a
