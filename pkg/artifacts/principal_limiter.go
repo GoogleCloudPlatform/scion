@@ -70,6 +70,9 @@ const (
 	// LimitHTMLDiscussionPresence covers PUT and DELETE /html-discussion/presence/{tabID}:
 	// 60/m per principal (burst 30), 2400/m global (up to 8 live tabs renewing every 15s).
 	LimitHTMLDiscussionPresence LimitFamily = "html_discussion_presence"
+	// LimitHTMLDiscussionPresenceRead covers GET /html-discussion/presence:
+	// 120/m per principal (burst 60), 4800/m global (read-side protection against tight-loop polling).
+	LimitHTMLDiscussionPresenceRead LimitFamily = "html_discussion_presence_read"
 )
 
 // familyLimit is one family's rates: a principal's sustained rate and
@@ -104,7 +107,8 @@ var principalFamilyLimits = map[LimitFamily]familyLimit{
 	LimitMentionsCheck:          {perPeriod: 60, burst: 20, globalPerPeriod: 2400, period: time.Minute},
 	LimitHTMLDiscussionPending:  {perPeriod: 60, burst: 20, globalPerPeriod: 2400, period: time.Minute},
 	LimitHTMLDiscussionSubmit:   {perPeriod: 20, burst: 10, globalPerPeriod: 1000, period: time.Minute},
-	LimitHTMLDiscussionPresence: {perPeriod: 60, burst: 30, globalPerPeriod: 2400, period: time.Minute},
+	LimitHTMLDiscussionPresence:     {perPeriod: 60, burst: 30, globalPerPeriod: 2400, period: time.Minute},
+	LimitHTMLDiscussionPresenceRead: {perPeriod: 120, burst: 60, globalPerPeriod: 4800, period: time.Minute},
 }
 
 // principalMaxClients caps the principals one family tracks at once. As

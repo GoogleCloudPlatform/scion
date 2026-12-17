@@ -288,14 +288,17 @@ func (c *Coordinator) ServeChanges(w http.ResponseWriter, r *http.Request, req a
 	defer ageTimer.Stop()
 
 	checkAndEmit := func() bool {
-		allowed, err := req.Reauthorize(ctx)
-		if err != nil || !allowed {
-			_ = writeEvent("revoked", map[string]string{"reason": "unauthorized"})
-			return false
-		}
 		curRev, curSeq, err := req.ReadRevision(ctx)
 		if err != nil {
 			_ = writeEvent("revoked", map[string]string{"reason": "unavailable"})
+			return false
+		}
+		if curSeq == lastSeq && curRev <= lastRev {
+			return true
+		}
+		allowed, err := req.Reauthorize(ctx)
+		if err != nil || !allowed {
+			_ = writeEvent("revoked", map[string]string{"reason": "unauthorized"})
 			return false
 		}
 		if curSeq != lastSeq {

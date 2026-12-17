@@ -69,6 +69,12 @@ export interface HTMLSubmitPreviewOptions {
   mentionCheck?: MentionsCheckResponse | null | undefined;
   mentionCheckError?: string | undefined;
   mentionsTruncatedLocally?: boolean | undefined;
+  onRetryMentionCheck?:
+    | (() => Promise<{
+        mentionCheck: MentionsCheckResponse | null;
+        mentionCheckError?: string | undefined;
+      }>)
+    | undefined;
 }
 
 @customElement('scion-review-submit-dialog')
@@ -78,6 +84,7 @@ export class ScionReviewSubmitDialog extends LitElement {
   @state() private open = false;
   @state() private check: MentionsCheckResponse | null = null;
   @state() private htmlPreview: HTMLSubmitPreviewOptions | null = null;
+  @state() private retryingMentionCheck = false;
   @state() private selectedGrants: Record<string, 'read' | 'review'> = {};
   @state() private grantPermissions: Record<string, 'read' | 'review'> = {};
   @state() private suppressMentionNotifications = false;
@@ -341,6 +348,24 @@ export class ScionReviewSubmitDialog extends LitElement {
     });
   }
 
+  private async handleRetryMentionCheck(): Promise<void> {
+    const preview = this.htmlPreview;
+    if (!preview?.onRetryMentionCheck || this.retryingMentionCheck) return;
+    this.retryingMentionCheck = true;
+    try {
+      const res = await preview.onRetryMentionCheck();
+      if (this.htmlPreview === preview) {
+        this.htmlPreview = {
+          ...preview,
+          mentionCheck: res.mentionCheck,
+          mentionCheckError: res.mentionCheckError,
+        };
+      }
+    } finally {
+      this.retryingMentionCheck = false;
+    }
+  }
+
   private renderWillNotifyRow(r: MentionsCheckRecipient): TemplateResult {
     return html`
       <li class="recipient-row" data-recipient=${this.recipientKey(r)}>
@@ -555,7 +580,25 @@ export class ScionReviewSubmitDialog extends LitElement {
               `
             : nothing}
           ${p.mentionCheckError
-            ? html`<p class="muted-note" role="alert">${p.mentionCheckError}</p>`
+            ? html`
+                <div class="muted-note" role="alert" data-html-mentions-error>
+                  <span>${p.mentionCheckError}</span>
+                  ${p.onRetryMentionCheck
+                    ? html`
+                        <sl-button
+                          size="small"
+                          variant="default"
+                          data-html-mentions-retry
+                          ?loading=${this.retryingMentionCheck}
+                          ?disabled=${this.retryingMentionCheck}
+                          @click=${() => void this.handleRetryMentionCheck()}
+                        >
+                          Retry check
+                        </sl-button>
+                      `
+                    : nothing}
+                </div>
+              `
             : nothing}
 
           <div slot="footer" class="footer-actions">

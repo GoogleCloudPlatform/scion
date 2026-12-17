@@ -263,7 +263,7 @@ func runHTMLComments(ctx context.Context, svc hubclient.ArtifactService, stdout 
 		if mentionPlan != nil && len(mentionPlan.Eligible) > 0 {
 			names := make([]string, len(mentionPlan.Eligible))
 			for i, r := range mentionPlan.Eligible {
-				names[i] = r.DisplayName
+				names[i] = safeText(r.DisplayName)
 			}
 			_, err = fmt.Fprintf(stdout, "Posted reply %s on thread %s (%s, rev %d; notified: %s)\n",
 				postedID, fl.threadID, artifacts.FormatRef(id, sub.ViewedSeq), sub.Revision, strings.Join(names, ", "))
@@ -461,9 +461,13 @@ func prependHTMLCLIMentions(body string, eligible []artifacts.MentionsCheckRecip
 			prefix.WriteByte(' ')
 			runeOffset++
 		}
-		label := strings.TrimSpace(r.DisplayName)
-		if label == "" {
-			label = r.Ref
+		label := strings.TrimSpace(safeText(r.DisplayName))
+		if label == "" || strings.Contains(label, "@") {
+			if r.Kind == artifacts.PrincipalKindAgent {
+				label = "agent"
+			} else {
+				label = "user"
+			}
 		}
 		token := "@" + label
 		start := runeOffset

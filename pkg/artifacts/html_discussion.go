@@ -1095,12 +1095,28 @@ func (s *Service) handleListHTMLPending(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	// Batch-fetch thread states for reply pending items to avoid N+1 queries.
+	var replyThreadIDs []string
+	seenReplyThread := make(map[string]bool)
+	for _, it := range items {
+		if it.ThreadID != "" && !seenReplyThread[it.ThreadID] {
+			seenReplyThread[it.ThreadID] = true
+			replyThreadIDs = append(replyThreadIDs, it.ThreadID)
+		}
+	}
+	var threadStates map[string]string
+	if len(replyThreadIDs) > 0 {
+		if ts, terr := b.store.GetHTMLThreadStates(ctx, a.ID, replyThreadIDs); terr == nil {
+			threadStates = ts
+		}
+	}
+
 	dtos := make([]htmlPendingDTO, 0, len(items))
 	for _, it := range items {
 		dto := toHTMLPendingDTO(it)
 		if it.ThreadID != "" {
-			if t, _, _, terr := b.store.GetHTMLThread(ctx, a.ID, it.ThreadID, 0, 1); terr == nil {
-				if t.State == HTMLThreadStateClosed {
+			if st, ok := threadStates[it.ThreadID]; ok {
+				if st == HTMLThreadStateClosed {
 					dto.MatchStatus = "thread_closed"
 				} else {
 					dto.MatchStatus = "matched"
@@ -1558,6 +1574,30 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	digest := hashHTMLSubmit(req)
+
+	// Check for an existing idempotency receipt before mention pre-checks so a
+	// lost-response retry replays cleanly even if a mentioned principal later
+	// lost read access or became inactive.
+	if prior, found, rerr := b.store.GetHTMLSubmitReceipt(ctx, a.ID, kind, ref, req.OperationID, digest); rerr != nil {
+		writeHTMLDiscussionStoreErr(w, r, rerr)
+		return
+	} else if found {
+		delivery := "none"
+		if prior.NoticeQueued {
+			delivery = "queued"
+		}
+		writeJSON(w, http.StatusOK, htmlSubmitResponse{
+			CommentIDs: prior.CommentIDs,
+			ThreadIDs:  prior.ThreadIDs,
+			Revision:   prior.Revision,
+			ViewedSeq:  prior.ViewedSeq,
+			Delivery:   delivery,
+			Replayed:   true,
+		})
+		return
+	}
+
 	// Pre-transaction mention validation: collect distinct non-self mentions
 	// across the requested pending items, verify eligibility via
 	// artifactmentions.Check (CallerCanGrant: false) and resolve
@@ -1568,7 +1608,6 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	digest := hashHTMLSubmit(req)
 	res, err := b.store.SubmitHTMLDiscussion(ctx, HTMLSubmitInput{
 		ArtifactID:           a.ID,
 		ActorKind:            kind,
@@ -1793,6 +1832,10 @@ func (s *Service) handleGetHTMLPresence(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	b, a, ok := s.readableHTMLArtifact(w, r, id)
 	if !ok {
+		return
+	}
+	callerKind, callerRef, _, _ := s.host.Principal(ctx)
+	if !s.chargePrincipal(w, LimitHTMLDiscussionPresenceRead, callerKind, callerRef) {
 		return
 	}
 	now := s.now()

@@ -420,3 +420,77 @@ func TestRunHTMLCommentsPhase4FiltersAndMentions(t *testing.T) {
 		t.Fatalf("self-mention should post 0 mentions, got %+v", stub.createReq)
 	}
 }
+
+func TestHTMLCLIMentionsEmailFallbackAndStdoutSanitization(t *testing.T) {
+	// Email addresses, empty names, and bidi/control runes must never be
+	// persisted into shared comment bodies or written unsanitized to stdout.
+	body, spans, err := prependHTMLCLIMentions("Please review.", []artifacts.MentionsCheckRecipient{
+		{Kind: artifacts.PrincipalKindUser, Ref: "u-email", DisplayName: "ada@example.com"},
+		{Kind: artifacts.PrincipalKindAgent, Ref: "a-empty", DisplayName: ""},
+		{Kind: artifacts.PrincipalKindUser, Ref: "u-bidi", DisplayName: "Bo\u202e\x1b[31mSmith"},
+	})
+	if err != nil {
+		t.Fatalf("prependHTMLCLIMentions: %v", err)
+	}
+	if strings.Contains(body, "ada@example.com") || strings.Contains(body, "u-email") || strings.Contains(body, "a-empty") {
+		t.Fatalf("body leaked email or raw ref: %q", body)
+	}
+	if strings.Contains(body, "\u202e") || strings.Contains(body, "\x1b") {
+		t.Fatalf("body retained control/bidi characters: %q", body)
+	}
+	if !strings.HasPrefix(body, "@user @agent @Bo") {
+		t.Fatalf("unexpected fallback prefix: %q", body)
+	}
+	if len(spans) != 3 {
+		t.Fatalf("len(spans) = %d, want 3", len(spans))
+	}
+	runes := []rune(body)
+	if got := string(runes[spans[0].Start:spans[0].End]); got != "@user" {
+		t.Fatalf("span[0] = %q, want @user", got)
+	}
+	if got := string(runes[spans[1].Start:spans[1].End]); got != "@agent" {
+		t.Fatalf("span[1] = %q, want @agent", got)
+	}
+
+	// Stdout confirmation must sanitize control and bidi characters in DisplayName.
+	artID := uuid.NewString()
+	threadID := uuid.NewString()
+	replyID := uuid.NewString()
+	ref := "scion://artifact/" + artID + "@1"
+	bodyPath := filepath.Join(t.TempDir(), "reply.txt")
+	if err := os.WriteFile(bodyPath, []byte("Fixed.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubHTMLArtifactService{
+		pendingID: replyID,
+		disc: &hubclient.HTMLDiscussionResponse{
+			ArtifactID: artID,
+			Revision:   1,
+			CurrentSeq: 1,
+			ViewedSeq:  1,
+		},
+		checkResp: &artifacts.MentionsCheckResponse{
+			Recipients: []artifacts.MentionsCheckRecipient{
+				{Kind: "user", Ref: "u-ctrl", DisplayName: "Ada\u202e\x1b[31mLovelace", Status: "will_notify", CanRead: true},
+			},
+			Unresolved: []string{},
+		},
+	}
+	var out bytes.Buffer
+	if err := runHTMLComments(context.Background(), stub, &out, ref, htmlCommentsFlags{
+		html:        true,
+		threadID:    threadID,
+		bodyFile:    bodyPath,
+		operationID: uuid.NewString(),
+		mentions:    []string{"user:u-ctrl"},
+	}, false); err != nil {
+		t.Fatalf("runHTMLComments: %v", err)
+	}
+	gotOut := out.String()
+	if strings.Contains(gotOut, "\u202e") || strings.Contains(gotOut, "\x1b") {
+		t.Fatalf("stdout leaked control/bidi runes: %q", gotOut)
+	}
+	if !strings.Contains(gotOut, "notified: Ada") {
+		t.Fatalf("stdout missing sanitized notified name: %q", gotOut)
+	}
+}

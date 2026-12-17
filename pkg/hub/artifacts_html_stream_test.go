@@ -356,3 +356,179 @@ func TestHTMLDiscussionRoutes_ScopedUATAuthorization(t *testing.T) {
 	require.Equal(t, http.StatusOK, doUAT(http.MethodPatch, threadPath, `{"expectedRev":1,"state":"closed"}`, writeTok).Code)
 	require.Equal(t, http.StatusOK, doUAT(http.MethodPatch, threadPath, `{"expectedRev":2,"state":"open"}`, writeTok).Code)
 }
+
+func TestHTMLDiscussionChangesStream_SSEMaxConnectionAgeConfigWiring(t *testing.T) {
+	srv, s := testServer(t)
+	enableArtifactsForTest(t, srv)
+	srv.config.SSEMaxConnectionAge = 80 * time.Millisecond
+
+	var active []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		if e.Name == experiments.ArtifactsHTMLReviews {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "html-maxage.db")+"?_pragma=busy_timeout(5000)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	artStore := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, artStore.Init(context.Background()))
+	srv.SetArtifactStore(artStore)
+
+	proj := artifactProject(t, s, "html-maxage-proj")
+	_, ownerTok := artifactAgent(t, srv, s, proj.ID, "html-maxage-owner", AgentRoleBaseline)
+
+	const htmlBody = `<html><body><section data-review-id="hero">Hero</section></body></html>`
+	htmlSum := sha256.Sum256([]byte(htmlBody))
+	manifestBytes, err := json.Marshal(artifacts.CreateVersionRequest{
+		Key:   "html-maxage-demo",
+		Entry: "index.html",
+		Files: []artifacts.ManifestFile{{
+			Path:   "index.html",
+			Size:   int64(len(htmlBody)),
+			SHA256: hex.EncodeToString(htmlSum[:]),
+		}},
+	})
+	require.NoError(t, err)
+	rec := doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts", manifestBytes, ownerTok)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var pend artifacts.PendingVersionResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pend))
+	artID := pend.Artifact.ID
+	require.Equal(t, http.StatusNoContent, doRawAgentRequest(t, srv, http.MethodPut, "/api/v1/artifacts/"+artID+"/versions/1/files/index.html", []byte(htmlBody), ownerTok).Code)
+	require.Equal(t, http.StatusOK, doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts/"+artID+"/versions/1/finalize", nil, ownerTok).Code)
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	reqCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ts.URL+"/api/v1/artifacts/"+artID+"/html-discussion/changes?after=0", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+ownerTok)
+	resp, err := ts.Client().Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var seenInit, seenReconnect bool
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "event: init" {
+			seenInit = true
+		}
+		if line == "event: reconnect" {
+			seenReconnect = true
+		}
+	}
+	require.True(t, seenInit, "expected init event on SSE stream")
+	require.True(t, seenReconnect, "expected reconnect event from wired SSEMaxConnectionAge")
+}
+
+func TestHTMLDiscussion_FeatureDisablementAndRollback(t *testing.T) {
+	srv, s := testServer(t)
+	enableArtifactsForTest(t, srv)
+
+	setHTMLFlag := func(enabled bool) {
+		var active []experiments.Experiment
+		for _, e := range srv.experimentRegistry().All() {
+			if e.Name == experiments.ArtifactsHTMLReviews {
+				e.Default = enabled
+			}
+			active = append(active, e)
+		}
+		reg, rerr := experiments.NewRegistry(active, nil)
+		require.NoError(t, rerr)
+		srv.experiments = reg
+	}
+	setHTMLFlag(true)
+
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "html-rollback.db")+"?_pragma=busy_timeout(5000)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	artStore := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, artStore.Init(context.Background()))
+	srv.SetArtifactStore(artStore)
+
+	srv.mu.RLock()
+	coord := srv.artifactHTMLCoord
+	srv.mu.RUnlock()
+	require.NotNil(t, coord)
+	coord.SetIntervals(25*time.Millisecond, 25*time.Millisecond)
+
+	proj := artifactProject(t, s, "html-rollback-proj")
+	_, ownerTok := artifactAgent(t, srv, s, proj.ID, "html-rollback-owner", AgentRoleBaseline)
+	reviewerID := tid("html-rollback-reviewer")
+	createTestUserWithProjectRole(t, s, reviewerID, "html-rollback-reviewer@test.com", proj.ID, store.ProjectRoleMember)
+
+	const htmlBody = `<html><body><section data-review-id="hero">Hero</section></body></html>`
+	htmlSum := sha256.Sum256([]byte(htmlBody))
+	manifestBytes, err := json.Marshal(artifacts.CreateVersionRequest{
+		Key:   "html-rollback-demo",
+		Entry: "index.html",
+		Files: []artifacts.ManifestFile{{
+			Path:   "index.html",
+			Size:   int64(len(htmlBody)),
+			SHA256: hex.EncodeToString(htmlSum[:]),
+		}},
+	})
+	require.NoError(t, err)
+	rec := doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts", manifestBytes, ownerTok)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var pend artifacts.PendingVersionResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pend))
+	artID := pend.Artifact.ID
+	require.Equal(t, http.StatusNoContent, doRawAgentRequest(t, srv, http.MethodPut, "/api/v1/artifacts/"+artID+"/versions/1/files/index.html", []byte(htmlBody), ownerTok).Code)
+	require.Equal(t, http.StatusOK, doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts/"+artID+"/versions/1/finalize", nil, ownerTok).Code)
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// Open an active SSE stream while enabled.
+	reqCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ts.URL+"/api/v1/artifacts/"+artID+"/html-discussion/changes?after=0", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+ownerTok)
+	resp, err := ts.Client().Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	sc := bufio.NewScanner(resp.Body)
+	gotInit := false
+	for sc.Scan() {
+		if strings.TrimSpace(sc.Text()) == "event: init" {
+			gotInit = true
+			break
+		}
+	}
+	require.True(t, gotInit, "expected init event before disablement")
+
+	// Disable hub.artifacts_html_reviews: active stream must close with revoked,
+	// and new operations must return 404 experiment_disabled.
+	setHTMLFlag(false)
+	gotRevoked := false
+	for sc.Scan() {
+		if strings.TrimSpace(sc.Text()) == "event: revoked" {
+			gotRevoked = true
+			break
+		}
+	}
+	require.True(t, gotRevoked, "expected active stream to revoke on feature disablement")
+
+	disabledRec := doRawAgentRequest(t, srv, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion?version=1", nil, ownerTok)
+	require.Equal(t, http.StatusNotFound, disabledRec.Code)
+	require.Contains(t, disabledRec.Body.String(), "experiment_disabled")
+
+	// Re-enabling restores access cleanly.
+	setHTMLFlag(true)
+	reenabledRec := doRawAgentRequest(t, srv, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion?version=1", nil, ownerTok)
+	require.Equal(t, http.StatusOK, reenabledRec.Code, reenabledRec.Body.String())
+}

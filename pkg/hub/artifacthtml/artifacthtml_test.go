@@ -757,3 +757,41 @@ func TestFormatNoticeTextAndOwnerVsMentionFlag(t *testing.T) {
 		t.Fatalf("unexpected mention message text: %q", mentionP.MessageText)
 	}
 }
+
+func TestServeChangesIdlePollDoesNotReauthorizeEveryTick(t *testing.T) {
+	coord := NewCoordinator(NoticeDeps{})
+	// Fast poll interval (10ms), slow reauth interval (120ms): idle poll ticks
+	// must NOT call Reauthorize while revision/currentSeq are unchanged.
+	coord.SetIntervals(10*time.Millisecond, 120*time.Millisecond)
+
+	var pollReads atomic.Int64
+	var reauthCalls atomic.Int64
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Millisecond)
+	defer cancel()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/a-idle/html-discussion/changes?after=1", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	coord.ServeChanges(rec, req, artifacts.HTMLChangesStreamRequest{
+		Artifact:      &artifacts.Artifact{ID: "a-idle"},
+		PrincipalKey:  "user:idle-check",
+		AfterRevision: 1,
+		InitialRev:    1,
+		InitialSeq:    1,
+		Reauthorize: func(context.Context) (bool, error) {
+			reauthCalls.Add(1)
+			return true, nil
+		},
+		ReadRevision: func(context.Context) (int64, int, error) {
+			pollReads.Add(1)
+			return 1, 1, nil
+		},
+	})
+
+	if pollReads.Load() < 3 {
+		t.Fatalf("expected at least 3 idle poll reads, got %d", pollReads.Load())
+	}
+	if reauthCalls.Load() != 0 {
+		t.Fatalf("expected 0 Reauthorize calls on idle poll ticks before reauth interval, got %d", reauthCalls.Load())
+	}
+}
