@@ -2658,6 +2658,9 @@ Refused in every form, literal or valueFrom, matched case-insensitively.
 {{- if eq (upper $name) "SCION_SERVER_HUB_HA" }}
 {{- fail "hub.extraEnv may not set SCION_SERVER_HUB_HA: it would override server.hub.ha, an input of isHADeployment, without the chart seeing it. Set hub.ha instead (or configure it in your own settings file under config.existingSecret)." }}
 {{- end }}
+{{- if has (upper $name) (list "SCION_SERVER_SESSION_SECRET" "SESSION_SECRET") }}
+{{- fail (printf "hub.extraEnv may not set %s: configure the hub session secret through auth.sessionSecret or auth.existingSecret instead." $name) }}
+{{- end }}
 {{- if and $.Values.hub.trustedProxies (has (upper $name) (list "SCION_SERVER_TRUSTEDPROXIES" "SCION_SERVER_TRUSTED_PROXIES")) }}
 {{- fail (printf "hub.extraEnv may not set %s when hub.trustedProxies is set: configure trusted proxies in one place (hub.trustedProxies)." $name) }}
 {{- end }}

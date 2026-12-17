@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=534   # 522 (prior) + 12 (ptone/scion#11887: SCION_SERVER_OIDCLOGIN_*, mixed-case extraEnv, collapsed credential suffixes, positive twins).
+EXPECTED_TOTAL=543   # 534 (prior) + 9 (ptone/scion#12015: unconditional hub.extraEnv refusal of SCION_SERVER_SESSION_SECRET and SESSION_SECRET via valueFrom, mixed case, both auth modes, positive twin).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -3364,6 +3364,37 @@ accept "hub.extraEnv non-credential MY_COMPAT passes" \
   --set-json 'hub.extraEnv=[{"name":"MY_COMPAT","value":"v1"}]'
 accept "hub.extraEnv non-credential MY_TURNKEY passes" \
   --set-json 'hub.extraEnv=[{"name":"MY_TURNKEY","value":"enabled"}]'
+
+# Unconditional refusal of SCION_SERVER_SESSION_SECRET and SESSION_SECRET in
+# hub.extraEnv (ptone/scion#12015).
+reject "hub.extraEnv SCION_SERVER_SESSION_SECRET via secretKeyRef refused (auth.sessionSecret)" \
+  "hub.extraEnv may not set SCION_SERVER_SESSION_SECRET: configure the hub session secret through auth.sessionSecret or auth.existingSecret instead." \
+  --set-json 'hub.extraEnv=[{"name":"SCION_SERVER_SESSION_SECRET","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
+reject "hub.extraEnv SCION_SERVER_SESSION_SECRET via configMapKeyRef refused (auth.sessionSecret)" \
+  "hub.extraEnv may not set SCION_SERVER_SESSION_SECRET: configure the hub session secret through auth.sessionSecret or auth.existingSecret instead." \
+  --set-json 'hub.extraEnv=[{"name":"SCION_SERVER_SESSION_SECRET","valueFrom":{"configMapKeyRef":{"name":"cm","key":"k"}}}]'
+reject "hub.extraEnv SESSION_SECRET via secretKeyRef refused (auth.sessionSecret)" \
+  "hub.extraEnv may not set SESSION_SECRET: configure the hub session secret through auth.sessionSecret or auth.existingSecret instead." \
+  --set-json 'hub.extraEnv=[{"name":"SESSION_SECRET","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
+reject "hub.extraEnv SESSION_SECRET via fieldRef refused (auth.sessionSecret)" \
+  "hub.extraEnv may not set SESSION_SECRET: configure the hub session secret through auth.sessionSecret or auth.existingSecret instead." \
+  --set-json 'hub.extraEnv=[{"name":"SESSION_SECRET","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}}]'
+reject "hub.extraEnv SCION_SERVER_SESSION_SECRET via secretKeyRef refused (auth.existingSecret)" \
+  "hub.extraEnv may not set SCION_SERVER_SESSION_SECRET: configure the hub session secret through auth.sessionSecret or auth.existingSecret instead." \
+  --set auth.sessionSecret= --set auth.existingSecret=my-session-secret \
+  --set-json 'hub.extraEnv=[{"name":"SCION_SERVER_SESSION_SECRET","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
+reject "hub.extraEnv SESSION_SECRET via secretKeyRef refused (auth.existingSecret)" \
+  "hub.extraEnv may not set SESSION_SECRET: configure the hub session secret through auth.sessionSecret or auth.existingSecret instead." \
+  --set auth.sessionSecret= --set auth.existingSecret=my-session-secret \
+  --set-json 'hub.extraEnv=[{"name":"SESSION_SECRET","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
+reject "hub.extraEnv mixed-case scion_server_session_secret via secretKeyRef refused" \
+  "hub.extraEnv may not set scion_server_session_secret: configure the hub session secret through auth.sessionSecret or auth.existingSecret instead." \
+  --set-json 'hub.extraEnv=[{"name":"scion_server_session_secret","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
+reject "hub.extraEnv mixed-case session_secret via secretKeyRef refused" \
+  "hub.extraEnv may not set session_secret: configure the hub session secret through auth.sessionSecret or auth.existingSecret instead." \
+  --set-json 'hub.extraEnv=[{"name":"session_secret","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
+accept "hub.extraEnv other *_SECRET via secretKeyRef passes" \
+  --set-json 'hub.extraEnv=[{"name":"MY_OTHER_SECRET","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"
