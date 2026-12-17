@@ -64,9 +64,9 @@ func TestDispatchAgentCreate_AsyncAcceptedMarksProvisioning(t *testing.T) {
 	assert.True(t, row.IsInFlight())
 
 	// The status fields of the broker's answer are not applied: the agent
-	// is still launching.
+	// is still launching, and Template remains hub-authoritative.
 	assert.NotEqual(t, string(state.PhaseRunning), agent.Phase)
-	assert.Equal(t, "tmpl-from-broker", agent.Template)
+	assert.Empty(t, agent.Template)
 }
 
 func TestDispatchAgentCreate_SynchronousWhenNotEligible(t *testing.T) {

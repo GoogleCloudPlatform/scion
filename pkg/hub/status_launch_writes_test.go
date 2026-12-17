@@ -252,7 +252,7 @@ func TestHeartbeat_KeptCreateGetsResolvedConfig(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, got.AppliedConfig)
 			if c.wantApply {
-				assert.Equal(t, "resolved-template", got.Template, "the kept create must record the resolved template")
+				assert.Empty(t, got.Template, "the kept create must keep template hub-authoritative")
 				assert.Equal(t, "resolved-harness-config", got.AppliedConfig.HarnessConfig, "the kept create must record the resolved harness config")
 				assert.Equal(t, "hub-hydrated", got.AppliedConfig.HarnessConfigSource, "the kept create must record the harness config source")
 				assert.Equal(t, "registry.example/resolved:v1", got.AppliedConfig.Image, "the kept create must record the resolved image")
