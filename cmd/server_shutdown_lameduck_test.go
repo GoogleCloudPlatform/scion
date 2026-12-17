@@ -19,9 +19,9 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -31,7 +31,78 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+type lameDuckTestHub struct {
+	addr   string
+	srv    *hub.Server
+	cancel context.CancelFunc
+	clk    *clock.Fake
+	q      *serverShutdownSequence
+	served chan error
+}
+
+func startLameDuckTestHub(t *testing.T, s store.Store, baseCfg hub.ServerConfig) *lameDuckTestHub {
+	t.Helper()
+	h, addr := drainTestStartOnFreePort(t, "hub server", func(port int, addr string) (drainTestStartAttempt[*lameDuckTestHub], error) {
+		cfg := baseCfg
+		cfg.Host = "127.0.0.1"
+		cfg.Port = port
+		hubSrv, err := hub.New(cfg, s)
+		if err != nil {
+			return drainTestStartAttempt[*lameDuckTestHub]{}, err
+		}
+		serverCtx, serverCancel := context.WithCancel(context.Background())
+		clk := clock.NewFake(shutdownTestT0)
+		q := newServerShutdownSequence(serverCancel, clk)
+		plan := serverShutdownPlan{
+			q: q,
+			budget: serverShutdownBudget{
+				grace:       15 * time.Second,
+				set:         true,
+				lameDuck:    8 * time.Second,
+				lameDuckSet: true,
+			},
+		}
+		q.addStep(shutdownPhaseMark, hubSrv.BeginShutdown)
+		hubSrv.SetShutdownHooks(hub.ShutdownHooks{
+			Context:          plan.teardownContext,
+			HTTPDrainContext: plan.httpDrainContext,
+			BeforeHTTPDrain:  composeBeforeHTTPDrain(nil, nil, plan.httpDrainContext, plan.waitLameDuck),
+		})
+		listening := make(chan struct{})
+		var listenOnce sync.Once
+		hubSrv.SetOnListening(func() { listenOnce.Do(func() { close(listening) }) })
+		served := make(chan error, 1)
+		go func() {
+			served <- hubSrv.Start(serverCtx)
+		}()
+		return drainTestStartAttempt[*lameDuckTestHub]{
+			value: &lameDuckTestHub{
+				addr:   addr,
+				srv:    hubSrv,
+				cancel: serverCancel,
+				clk:    clk,
+				q:      q,
+				served: served,
+			},
+			listening: listening,
+			errCh:     served,
+			cleanup: func() {
+				serverCancel()
+				_ = hubSrv.Shutdown(context.Background())
+				_ = hubSrv.CloseAuditWriter(context.Background())
+			},
+		}, nil
+	})
+	h.addr = addr
+	t.Cleanup(func() {
+		h.cancel()
+		_ = h.srv.CloseAuditWriter(context.Background())
+	})
+	return h
+}
 
 // TestServerShutdown_LameDuckWindowKeepsListenerOpenAndReturns503 verifies
 // ptone/scion#11452: on SIGINT with shutdown_grace=15s and
@@ -47,48 +118,15 @@ import (
 func TestServerShutdown_LameDuckWindowKeepsListenerOpenAndReturns503(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newTestStore(t)
-	port := drainTestFreePort(t)
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
 
 	cfg := hub.DefaultServerConfig()
-	cfg.Host = "127.0.0.1"
-	cfg.Port = port
 	cfg.DevAuthToken = "scion_dev_lameduck_test_token"
 	cfg.DevUserConfig = hub.DevUserConfig{Username: "dev", DisplayName: "Development User", Email: "dev@localhost"}
 	cfg.DisableCloudLogQuery = true
 	cfg.HubID = "hub-lameduck-test"
-	hubSrv, err := hub.New(cfg, s)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = hubSrv.CloseAuditWriter(context.Background()) })
+	h := startLameDuckTestHub(t, s, cfg)
+	addr, clk, q, served := h.addr, h.clk, h.q, h.served
 
-	serverCtx, serverCancel := context.WithCancel(context.Background())
-	defer serverCancel()
-
-	clk := clock.NewFake(shutdownTestT0)
-	q := newServerShutdownSequence(serverCancel, clk)
-	plan := serverShutdownPlan{
-		q: q,
-		budget: serverShutdownBudget{
-			grace:       15 * time.Second,
-			set:         true,
-			lameDuck:    8 * time.Second,
-			lameDuckSet: true,
-		},
-	}
-
-	q.addStep(shutdownPhaseMark, hubSrv.BeginShutdown)
-	hubSrv.SetShutdownHooks(hub.ShutdownHooks{
-		Context:          plan.teardownContext,
-		HTTPDrainContext: plan.httpDrainContext,
-		BeforeHTTPDrain:  composeBeforeHTTPDrain(nil, nil, plan.httpDrainContext, plan.waitLameDuck),
-	})
-
-	served := make(chan error, 1)
-	go func() {
-		served <- hubSrv.Start(serverCtx)
-	}()
-
-	drainTestAwaitListening(t, addr, "hub server")
 	client := &http.Client{Timeout: 2 * time.Second}
 	baseURL := "http://" + addr
 
@@ -165,44 +203,10 @@ func TestServerShutdown_LameDuckWindowKeepsListenerOpenAndReturns503(t *testing.
 func TestServerShutdown_SecondSignalInterruptsLameDuck(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newTestStore(t)
-	port := drainTestFreePort(t)
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
 
-	cfg := hub.DefaultServerConfig()
-	cfg.Host = "127.0.0.1"
-	cfg.Port = port
-	hubSrv, err := hub.New(cfg, s)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = hubSrv.CloseAuditWriter(context.Background()) })
+	h := startLameDuckTestHub(t, s, hub.DefaultServerConfig())
+	addr, clk, q, served := h.addr, h.clk, h.q, h.served
 
-	serverCtx, serverCancel := context.WithCancel(context.Background())
-	defer serverCancel()
-
-	clk := clock.NewFake(shutdownTestT0)
-	q := newServerShutdownSequence(serverCancel, clk)
-	plan := serverShutdownPlan{
-		q: q,
-		budget: serverShutdownBudget{
-			grace:       15 * time.Second,
-			set:         true,
-			lameDuck:    8 * time.Second,
-			lameDuckSet: true,
-		},
-	}
-
-	q.addStep(shutdownPhaseMark, hubSrv.BeginShutdown)
-	hubSrv.SetShutdownHooks(hub.ShutdownHooks{
-		Context:          plan.teardownContext,
-		HTTPDrainContext: plan.httpDrainContext,
-		BeforeHTTPDrain:  composeBeforeHTTPDrain(nil, nil, plan.httpDrainContext, plan.waitLameDuck),
-	})
-
-	served := make(chan error, 1)
-	go func() {
-		served <- hubSrv.Start(serverCtx)
-	}()
-
-	drainTestAwaitListening(t, addr, "hub server")
 	q.begin(syscall.SIGINT)
 	require.True(t, clk.WaitForTimer(shutdownTestWait, shutdownTestT0.Add(8*time.Second)),
 		"lame-duck timer at T0+8s was not armed")
