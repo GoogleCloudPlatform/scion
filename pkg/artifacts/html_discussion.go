@@ -109,9 +109,9 @@ func (s *Service) handleHTMLDiscussion(w http.ResponseWriter, r *http.Request, i
 		case isRead(r.Method):
 			s.handleGetHTMLThread(w, r, id, tail[1])
 		case r.Method == http.MethodPatch:
-			writeError(w, http.StatusBadRequest, "unsupported_feature", "thread state changes are not supported in Phase 1")
+			s.handlePatchHTMLThread(w, r, id, tail[1])
 		default:
-			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPatch)
 		}
 
 	case len(tail) == 3 && tail[0] == "threads" && tail[2] == "tag":
@@ -212,6 +212,10 @@ type htmlThreadSummaryDTO struct {
 	DetachReason     string         `json:"detachReason,omitempty"`
 	Rev              int            `json:"rev"`
 	LastActivityAt   time.Time      `json:"lastActivityAt"`
+	ClosedByKind     string         `json:"closedByKind,omitempty"`
+	ClosedByRef      string         `json:"closedByRef,omitempty"`
+	ClosedAt         *time.Time     `json:"closedAt,omitempty"`
+	CanClose         bool           `json:"canClose"`
 	ReplyCount       int            `json:"replyCount"`
 	Root             htmlCommentDTO `json:"root"`
 }
@@ -244,6 +248,10 @@ type htmlThreadDetailResponse struct {
 	DetachReason     string           `json:"detachReason,omitempty"`
 	Rev              int              `json:"rev"`
 	LastActivityAt   time.Time        `json:"lastActivityAt"`
+	ClosedByKind     string           `json:"closedByKind,omitempty"`
+	ClosedByRef      string           `json:"closedByRef,omitempty"`
+	ClosedAt         *time.Time       `json:"closedAt,omitempty"`
+	CanClose         bool             `json:"canClose"`
 	Comments         []htmlCommentDTO `json:"comments"`
 	HasMore          bool             `json:"hasMore"`
 }
@@ -294,20 +302,23 @@ type htmlCommentsLookupResponse struct {
 }
 
 type htmlPendingDTO struct {
-	ID            string        `json:"id"`
-	ArtifactID    string        `json:"artifactId"`
-	StartedSeq    int           `json:"startedSeq"`
-	InitialAnchor HTMLAnchor    `json:"initialAnchor"`
-	ViewedSeq     int           `json:"viewedSeq"`
-	Rev           int           `json:"rev"`
-	Anchor        *HTMLAnchor   `json:"anchor,omitempty"`
-	ThreadID      string        `json:"threadId,omitempty"`
-	ReplyToID     string        `json:"replyToId,omitempty"`
-	Body          string        `json:"body"`
-	Mentions      []HTMLMention `json:"mentions"`
-	CreatedAt     time.Time     `json:"createdAt"`
-	UpdatedAt     time.Time     `json:"updatedAt"`
-	ExpiresAt     time.Time     `json:"expiresAt"`
+	ID                 string        `json:"id"`
+	ArtifactID         string        `json:"artifactId"`
+	StartedSeq         int           `json:"startedSeq"`
+	InitialAnchor      HTMLAnchor    `json:"initialAnchor"`
+	ViewedSeq          int           `json:"viewedSeq"`
+	Rev                int           `json:"rev"`
+	Anchor             *HTMLAnchor   `json:"anchor,omitempty"`
+	ThreadID           string        `json:"threadId,omitempty"`
+	ReplyToID          string        `json:"replyToId,omitempty"`
+	Body               string        `json:"body"`
+	Mentions           []HTMLMention `json:"mentions"`
+	MatchStatus        string        `json:"matchStatus,omitempty"`
+	CurrentTargetLabel string        `json:"currentTargetLabel,omitempty"`
+	CurrentTargetFile  string        `json:"currentTargetFile,omitempty"`
+	CreatedAt          time.Time     `json:"createdAt"`
+	UpdatedAt          time.Time     `json:"updatedAt"`
+	ExpiresAt          time.Time     `json:"expiresAt"`
 }
 
 type htmlPendingListResponse struct {
@@ -535,11 +546,14 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 		return
 	}
 	canComment := access.allowsKind(VersionKindReview)
+	canPublish := access.canPublish()
+	callerKind, callerRef, _, _ := s.host.Principal(ctx)
 
 	names := s.resolveHTMLAuthorNames(ctx, matched)
 	dtos := make([]htmlThreadSummaryDTO, 0, len(matched))
 	for _, ts := range matched {
 		att, detachReason := htmlThreadAttachment(ts.Thread, v.Seq, idx)
+		canCloseThread := canComment && (canPublish || (ts.Root.AuthorKind == callerKind && ts.Root.AuthorRef == callerRef))
 		dtos = append(dtos, htmlThreadSummaryDTO{
 			ID:               ts.Thread.ID,
 			OriginalSeq:      ts.Thread.OriginalSeq,
@@ -551,6 +565,10 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 			DetachReason:     detachReason,
 			Rev:              ts.Thread.Rev,
 			LastActivityAt:   ts.Thread.LastActivityAt,
+			ClosedByKind:     ts.Thread.ClosedByKind,
+			ClosedByRef:      ts.Thread.ClosedByRef,
+			ClosedAt:         ts.Thread.ClosedAt,
+			CanClose:         canCloseThread,
 			ReplyCount:       ts.ReplyCount,
 			Root:             toHTMLCommentDTO(ts.Root, names),
 		})
@@ -564,7 +582,7 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 		AllowedActions: htmlAllowedActionsDTO{
 			CanComment: canComment,
 			CanSubmit:  canComment,
-			CanClose:   false, // Phase 3
+			CanClose:   canComment,
 		},
 		Targets: idx.Targets,
 		Threads: dtos,
@@ -639,6 +657,28 @@ func (s *Service) handleGetHTMLThread(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
+	access, err := s.canWriteErr(ctx, b, a)
+	if err != nil {
+		writeGrantsReadFailed(w, r, err)
+		return
+	}
+	canCloseThread := false
+	if access.allowsKind(VersionKindReview) {
+		if access.canPublish() {
+			canCloseThread = true
+		} else {
+			callerKind, callerRef, _, _ := s.host.Principal(ctx)
+			if len(comments) > 0 && comments[0].Ordinal == 1 {
+				canCloseThread = comments[0].AuthorKind == callerKind && comments[0].AuthorRef == callerRef
+			} else if afterOrdinal > 0 {
+				_, rootComments, _, rerr := b.store.GetHTMLThread(ctx, a.ID, threadID, 0, 1)
+				if rerr == nil && len(rootComments) > 0 && rootComments[0].Ordinal == 1 {
+					canCloseThread = rootComments[0].AuthorKind == callerKind && rootComments[0].AuthorRef == callerRef
+				}
+			}
+		}
+	}
+
 	names := s.resolveHTMLCommentAuthorNames(ctx, comments)
 	commentDTOs := make([]htmlCommentDTO, 0, len(comments))
 	for _, c := range comments {
@@ -662,6 +702,10 @@ func (s *Service) handleGetHTMLThread(w http.ResponseWriter, r *http.Request, id
 		DetachReason:     detachReason,
 		Rev:              t.Rev,
 		LastActivityAt:   t.LastActivityAt,
+		ClosedByKind:     t.ClosedByKind,
+		ClosedByRef:      t.ClosedByRef,
+		ClosedAt:         t.ClosedAt,
+		CanClose:         canCloseThread,
 		Comments:         commentDTOs,
 		HasMore:          hasMore,
 	})
@@ -809,6 +853,104 @@ func (s *Service) handleAssociateHTMLThreadTag(w http.ResponseWriter, r *http.Re
 	})
 }
 
+type patchHTMLThreadRequest struct {
+	ExpectedRev int    `json:"expectedRev"`
+	State       string `json:"state"`
+}
+
+type patchHTMLThreadResponse struct {
+	ArtifactID       string     `json:"artifactId"`
+	Revision         int64      `json:"revision"`
+	ID               string     `json:"id"`
+	OriginalSeq      int        `json:"originalSeq"`
+	Anchor           HTMLAnchor `json:"anchor"`
+	FollowingTag     string     `json:"followingTag,omitempty"`
+	FollowingFromSeq *int       `json:"followingFromSeq,omitempty"`
+	State            string     `json:"state"`
+	Rev              int        `json:"rev"`
+	LastActivityAt   time.Time  `json:"lastActivityAt"`
+	ClosedByKind     string     `json:"closedByKind,omitempty"`
+	ClosedByRef      string     `json:"closedByRef,omitempty"`
+	ClosedAt         *time.Time `json:"closedAt,omitempty"`
+	CanClose         bool       `json:"canClose"`
+}
+
+func (s *Service) handlePatchHTMLThread(w http.ResponseWriter, r *http.Request, id, threadID string) {
+	ctx := r.Context()
+	if !canonicalID(threadID) {
+		writeNotFound(w)
+		return
+	}
+	b, a, access, ok := s.writableHTMLArtifact(w, r, id)
+	if !ok {
+		return
+	}
+	if !access.allowsKind(VersionKindReview) {
+		writeError(w, http.StatusForbidden, "forbidden", "not allowed to change thread state")
+		return
+	}
+	kind, ref, _, _ := s.host.Principal(ctx)
+	if !s.chargePrincipal(w, LimitHTMLDiscussionPending, kind, ref) {
+		return
+	}
+
+	raw, ok := readBoundedJSONBody(w, r, maxHTMLDiscussionRequestBytes)
+	if !ok {
+		return
+	}
+	var req patchHTMLThreadRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "request body must be valid JSON")
+		return
+	}
+	if req.ExpectedRev <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_rev", "expectedRev must be a positive integer")
+		return
+	}
+	if req.State != HTMLThreadStateOpen && req.State != HTMLThreadStateClosed {
+		writeError(w, http.StatusBadRequest, "invalid_state", "state must be open or closed")
+		return
+	}
+
+	t, newRev, changed, err := b.store.SetHTMLThreadState(ctx, a.ID, threadID, req.State, req.ExpectedRev, kind, ref, access.canPublish(), s.now())
+	if err != nil {
+		writeHTMLDiscussionStoreErr(w, r, err)
+		return
+	}
+	if changed {
+		s.mu.RLock()
+		hook := s.htmlDiscussionCommitHook
+		s.mu.RUnlock()
+		if hook != nil {
+			hook(ctx, HTMLDiscussionCommitEvent{
+				ArtifactID:   a.ID,
+				Revision:     newRev,
+				ViewedSeq:    a.CurrentSeq,
+				CurrentSeq:   a.CurrentSeq,
+				ThreadIDs:    []string{t.ID},
+				NoticeQueued: false,
+			})
+		}
+	}
+
+	writeJSON(w, http.StatusOK, patchHTMLThreadResponse{
+		ArtifactID:       a.ID,
+		Revision:         newRev,
+		ID:               t.ID,
+		OriginalSeq:      t.OriginalSeq,
+		Anchor:           t.Anchor,
+		FollowingTag:     t.FollowingTag,
+		FollowingFromSeq: t.FollowingFromSeq,
+		State:            t.State,
+		Rev:              t.Rev,
+		LastActivityAt:   t.LastActivityAt,
+		ClosedByKind:     t.ClosedByKind,
+		ClosedByRef:      t.ClosedByRef,
+		ClosedAt:         t.ClosedAt,
+		CanClose:         true,
+	})
+}
+
 func (s *Service) handleGetHTMLCommentsByIDs(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
 	b, a, ok := s.readableHTMLArtifact(w, r, id)
@@ -906,21 +1048,79 @@ func (s *Service) handleListHTMLPending(w http.ResponseWriter, r *http.Request, 
 		seqFilter = &seq
 	}
 	kind, ref, _, _ := s.host.Principal(ctx)
-	items, err := b.store.ListHTMLPending(ctx, a.ID, kind, ref, seqFilter)
+	items, err := b.store.ListHTMLPending(ctx, a.ID, kind, ref, seqFilter, s.now())
 	if err != nil {
 		slog.ErrorContext(ctx, "artifacts: list html pending failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal", "could not list pending comments")
 		return
 	}
+
+	var currentIdx *ValidatedHTMLIndex
+	if len(items) > 0 && a.CurrentSeq > 0 {
+		if cv, cfiles, cerr := s.loadReadyHTMLVersionSilent(ctx, b, a.ID, a.CurrentSeq); cerr == nil && cv != nil {
+			if idx, ierr := s.loadValidatedHTMLIndex(ctx, b, cv.ID, cfiles); ierr == nil {
+				currentIdx = idx
+			}
+		}
+	}
+
 	dtos := make([]htmlPendingDTO, 0, len(items))
 	for _, it := range items {
-		dtos = append(dtos, toHTMLPendingDTO(it))
+		dto := toHTMLPendingDTO(it)
+		if it.ThreadID != "" {
+			if t, _, _, terr := b.store.GetHTMLThread(ctx, a.ID, it.ThreadID, 0, 1); terr == nil {
+				if t.State == HTMLThreadStateClosed {
+					dto.MatchStatus = "thread_closed"
+				} else {
+					dto.MatchStatus = "matched"
+				}
+			} else {
+				dto.MatchStatus = "detached"
+			}
+		} else if currentIdx != nil {
+			tag := it.InitialAnchor.Tag
+			if it.Anchor != nil && it.Anchor.Tag != "" {
+				tag = it.Anchor.Tag
+			}
+			if tag != "" {
+				if target, ok := currentIdx.ByTag[tag]; ok {
+					dto.MatchStatus = "matched"
+					dto.CurrentTargetLabel = plaintext.Clean(target.Label, MaxHTMLReviewLabelRunes)
+					dto.CurrentTargetFile = target.File
+				} else {
+					dto.MatchStatus = "detached"
+				}
+			} else {
+				dto.MatchStatus = "detached"
+			}
+		}
+		dtos = append(dtos, dto)
 	}
 	writeJSON(w, http.StatusOK, htmlPendingListResponse{
 		ArtifactID: a.ID,
 		CurrentSeq: a.CurrentSeq,
 		Items:      dtos,
 	})
+}
+
+func (s *Service) loadReadyHTMLVersionSilent(ctx context.Context, b backend, artifactID string, seq int) (*Version, []File, error) {
+	v, err := b.store.GetVersion(ctx, artifactID, seq)
+	if err != nil {
+		return nil, nil, err
+	}
+	if v.State != VersionStateReady || v.Kind != VersionKindPublish {
+		return nil, nil, ErrNotFound
+	}
+	files, err := b.store.ListFiles(ctx, v.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, f := range files {
+		if f.Path == v.EntryPath && f.MediaType == "text/html" {
+			return v, files, nil
+		}
+	}
+	return nil, nil, ErrNotFound
 }
 
 type createHTMLPendingRequest struct {
@@ -1041,6 +1241,8 @@ func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request
 type updateHTMLPendingRequest struct {
 	ExpectedRev int           `json:"expectedRev"`
 	Body        string        `json:"body"`
+	ViewedSeq   *int          `json:"viewedSeq,omitempty"`
+	Excerpt     *string       `json:"excerpt,omitempty"`
 	Mentions    []HTMLMention `json:"mentions,omitempty"`
 }
 
@@ -1085,7 +1287,74 @@ func (s *Service) handleUpdateHTMLPending(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	updated, err := b.store.UpdateHTMLPending(ctx, a.ID, itemID, kind, ref, req.ExpectedRev, req.Body, []HTMLMention{}, s.now())
+	var nextAnchor *HTMLAnchor
+	if req.ViewedSeq != nil {
+		if *req.ViewedSeq <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_version", "viewedSeq must be a positive integer")
+			return
+		}
+		existing, err := b.store.GetHTMLPending(ctx, a.ID, itemID, kind, ref, s.now())
+		if err != nil {
+			writeHTMLDiscussionStoreErr(w, r, err)
+			return
+		}
+		if *req.ViewedSeq < existing.StartedSeq {
+			writeError(w, http.StatusBadRequest, "invalid_version", "viewedSeq cannot be earlier than startedSeq")
+			return
+		}
+		v, files, ok := s.resolveReadyHTMLVersion(w, r, b, a, strconv.Itoa(*req.ViewedSeq))
+		if !ok {
+			return
+		}
+		if existing.ThreadID == "" {
+			// Advancing viewedSeq on a root item requires a verified matching
+			// anchor tag in the target version while preserving initialAnchor.
+			tag := existing.InitialAnchor.Tag
+			if existing.Anchor != nil && existing.Anchor.Tag != "" {
+				tag = existing.Anchor.Tag
+			}
+			if !ValidHTMLReviewTag(tag) {
+				writeError(w, http.StatusConflict, "anchor_mismatch", "pending item has no durable tag matching this version")
+				return
+			}
+			idx, err := s.loadValidatedHTMLIndex(ctx, b, v.ID, files)
+			if err != nil {
+				slog.ErrorContext(ctx, "artifacts: validate html review index failed", "error", err)
+				writeError(w, http.StatusInternalServerError, "internal", "could not validate target")
+				return
+			}
+			target, ok := idx.ByTag[tag]
+			if !ok {
+				writeError(w, http.StatusConflict, "anchor_mismatch", "target element tag does not exist in the requested version")
+				return
+			}
+			excerpt := existing.InitialAnchor.Excerpt
+			if existing.Anchor != nil {
+				excerpt = existing.Anchor.Excerpt
+			}
+			if req.Excerpt != nil {
+				if !utf8.ValidString(*req.Excerpt) || strings.ContainsRune(*req.Excerpt, 0) || utf8.RuneCountInString(*req.Excerpt) > maxHTMLAnchorExcerptRunes {
+					writeError(w, http.StatusBadRequest, "invalid_anchor", "anchor excerpt is invalid or too long")
+					return
+				}
+				excerpt = plaintext.Clean(*req.Excerpt, maxHTMLAnchorExcerptRunes)
+			}
+			clean := existing.InitialAnchor
+			if existing.Anchor != nil {
+				clean = *existing.Anchor
+			}
+			if clean.Kind == "" {
+				clean.Kind = "element"
+			}
+			clean.File = target.File
+			clean.Tag = target.Tag
+			clean.Label = plaintext.Clean(target.Label, MaxHTMLReviewLabelRunes)
+			clean.Excerpt = excerpt
+			nextAnchor = &clean
+		}
+	}
+
+	updated, err := b.store.UpdateHTMLPending(ctx, a.ID, itemID, kind, ref, req.ExpectedRev, req.Body, []HTMLMention{}, req.ViewedSeq, nextAnchor, s.now())
 	if err != nil {
 		writeHTMLDiscussionStoreErr(w, r, err)
 		return
@@ -1173,15 +1442,21 @@ func (s *Service) handleDiscardHTMLPending(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "invalid_json", "request body must be valid JSON")
 		return
 	}
-	if len(req.Items) == 0 || len(req.Items) > 50 {
+	if len(req.Items) == 0 || len(req.Items) > MaxHTMLSubmitItems {
 		writeError(w, http.StatusBadRequest, "invalid_items", "items must contain between 1 and 50 entries")
 		return
 	}
+	seenDiscard := make(map[string]bool, len(req.Items))
 	for _, it := range req.Items {
 		if !canonicalID(it.ID) || it.ExpectedRev <= 0 {
 			writeError(w, http.StatusBadRequest, "invalid_items", "every item must have a valid id and positive expectedRev")
 			return
 		}
+		if seenDiscard[it.ID] {
+			writeError(w, http.StatusBadRequest, "invalid_items", "duplicate item id in discard request")
+			return
+		}
+		seenDiscard[it.ID] = true
 	}
 	if err := b.store.DiscardHTMLPending(ctx, a.ID, kind, ref, req.Items); err != nil {
 		writeHTMLDiscussionStoreErr(w, r, err)
@@ -1225,19 +1500,21 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid_operation_id", "operationId must be a valid UUID")
 		return
 	}
-	if len(req.Items) == 0 {
-		writeError(w, http.StatusBadRequest, "invalid_items", "items must be nonempty")
+	if len(req.Items) == 0 || len(req.Items) > MaxHTMLSubmitItems {
+		writeError(w, http.StatusBadRequest, "invalid_items", "items must contain between 1 and 50 entries")
 		return
 	}
-	if len(req.Items) > 1 {
-		writeError(w, http.StatusBadRequest, "unsupported_feature", "multi-item submission is not yet supported in Phase 1")
-		return
-	}
+	seenSubmit := make(map[string]bool, len(req.Items))
 	for _, it := range req.Items {
 		if !canonicalID(it.ID) || it.ExpectedRev <= 0 {
 			writeError(w, http.StatusBadRequest, "invalid_items", "every item must have a valid id and positive expectedRev")
 			return
 		}
+		if seenSubmit[it.ID] {
+			writeError(w, http.StatusBadRequest, "invalid_items", "duplicate item id in submit request")
+			return
+		}
+		seenSubmit[it.ID] = true
 	}
 	if req.ViewedSeq <= 0 || req.ExpectedCurrentSeq <= 0 {
 		writeError(w, http.StatusBadRequest, "invalid_version", "viewedSeq and expectedCurrentSeq must be positive")
@@ -1688,12 +1965,29 @@ func decodeHTMLThreadCursor(raw string) (*HTMLThreadCursor, error) {
 }
 
 func writeHTMLDiscussionStoreErr(w http.ResponseWriter, r *http.Request, err error) {
+	var submitConflictErr *HTMLSubmitConflictError
 	var staleErr *HTMLStalePublicationError
 	var conflictErr *HTMLPendingConflictError
 	var threadConflictErr *HTMLThreadConflictError
 	switch {
+	case errors.As(err, &submitConflictErr):
+		payload := map[string]any{
+			"error":     submitConflictErr.Code,
+			"message":   submitConflictErr.Message,
+			"conflicts": submitConflictErr.Conflicts,
+		}
+		if submitConflictErr.CurrentSeq > 0 {
+			payload["currentSeq"] = submitConflictErr.CurrentSeq
+		}
+		if submitConflictErr.ItemID != "" {
+			payload["itemId"] = submitConflictErr.ItemID
+			payload["storedRev"] = submitConflictErr.StoredRev
+		}
+		writeJSON(w, http.StatusConflict, payload)
 	case errors.Is(err, ErrNotFound):
 		writeNotFound(w)
+	case errors.Is(err, ErrHTMLForbidden):
+		writeError(w, http.StatusForbidden, "forbidden", "only the thread author or a publisher may change thread state")
 	case errors.Is(err, ErrHTMLOperationConflict):
 		writeError(w, http.StatusConflict, "operation_conflict", "operationId was already used with a different request")
 	case errors.As(err, &staleErr):
@@ -1720,6 +2014,8 @@ func writeHTMLDiscussionStoreErr(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusConflict, "tag_conflict", "thread is already associated with a different tag or version")
 	case errors.Is(err, ErrHTMLTagIneligible):
 		writeError(w, http.StatusConflict, "tag_ineligible", "only untagged element threads can be associated with a durable tag")
+	case errors.Is(err, ErrHTMLPendingExpired):
+		writeError(w, http.StatusConflict, "pending_expired", "pending comment expired after 30 days of inactivity")
 	case errors.Is(err, ErrHTMLThreadClosed):
 		writeError(w, http.StatusConflict, "thread_closed", "cannot modify a closed thread")
 	case errors.Is(err, ErrHTMLInvalidReplyTo):

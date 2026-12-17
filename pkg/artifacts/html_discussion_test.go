@@ -115,16 +115,16 @@ func TestHTMLDiscussionStoreLifecycleAndCleanup(t *testing.T) {
 		}
 
 		// Author-only isolation: another principal sees zero pending items.
-		otherList, err := st.ListHTMLPending(ctx, a.ID, PrincipalKindUser, "reviewer-2", nil)
+		otherList, err := st.ListHTMLPending(ctx, a.ID, PrincipalKindUser, "reviewer-2", nil, t0.Add(2*time.Second))
 		if err != nil || len(otherList) != 0 {
 			t.Fatalf("other user ListHTMLPending = (%d, %v), want 0", len(otherList), err)
 		}
 
 		// Update pending item: wrong rev conflicts, right rev succeeds.
-		if _, err := st.UpdateHTMLPending(ctx, a.ID, item.ID, PrincipalKindUser, "reviewer-1", 99, "nope", nil, t0.Add(3*time.Second)); !errors.Is(err, ErrHTMLPendingConflict) {
+		if _, err := st.UpdateHTMLPending(ctx, a.ID, item.ID, PrincipalKindUser, "reviewer-1", 99, "nope", nil, nil, nil, t0.Add(3*time.Second)); !errors.Is(err, ErrHTMLPendingConflict) {
 			t.Fatalf("UpdateHTMLPending wrong rev = %v, want ErrHTMLPendingConflict", err)
 		}
-		updated, err := st.UpdateHTMLPending(ctx, a.ID, item.ID, PrincipalKindUser, "reviewer-1", 1, "Updated comment", nil, t0.Add(4*time.Second))
+		updated, err := st.UpdateHTMLPending(ctx, a.ID, item.ID, PrincipalKindUser, "reviewer-1", 1, "Updated comment", nil, nil, nil, t0.Add(4*time.Second))
 		if err != nil || updated.Rev != 2 || updated.Body != "Updated comment" {
 			t.Fatalf("UpdateHTMLPending = (%+v, %v)", updated, err)
 		}
@@ -168,7 +168,7 @@ func TestHTMLDiscussionStoreLifecycleAndCleanup(t *testing.T) {
 		threadID := subRes.ThreadIDs[0]
 
 		// Pending item was consumed.
-		afterPending, err := st.ListHTMLPending(ctx, a.ID, PrincipalKindUser, "reviewer-1", nil)
+		afterPending, err := st.ListHTMLPending(ctx, a.ID, PrincipalKindUser, "reviewer-1", nil, t0.Add(6*time.Second))
 		if err != nil || len(afterPending) != 0 {
 			t.Fatalf("pending after submit = (%d, %v), want 0", len(afterPending), err)
 		}
@@ -494,12 +494,21 @@ func TestHTMLDiscussionPhase1GuardsAndAuth(t *testing.T) {
 		t.Fatalf("mentions pending create status = %d, want 400 (body: %s)", mentionRec.Code, mentionRec.Body.String())
 	}
 
-	// Multi-item submit (>1 item) rejected in Phase 1.
+	// Over-limit submit (>50 items) rejected with 400.
+	overItems := make([]map[string]any, 0, MaxHTMLSubmitItems+1)
+	for range MaxHTMLSubmitItems + 1 {
+		overItems = append(overItems, map[string]any{"id": uuid.NewString(), "expectedRev": 1})
+	}
+	overBody, _ := json.Marshal(map[string]any{
+		"operationId":        uuid.NewString(),
+		"viewedSeq":          1,
+		"expectedCurrentSeq": 1,
+		"items":              overItems,
+	})
 	multiRec := f.do(&userU, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/submit",
-		[]byte(`{"operationId":"`+uuid.NewString()+`","viewedSeq":1,"expectedCurrentSeq":1,"items":[{"id":"`+uuid.NewString()+`","expectedRev":1},{"id":"`+uuid.NewString()+`","expectedRev":1}]}`),
-		map[string]string{"Content-Type": "application/json"})
+		overBody, map[string]string{"Content-Type": "application/json"})
 	if multiRec.Code != http.StatusBadRequest {
-		t.Fatalf("multi-item submit status = %d, want 400 (body: %s)", multiRec.Code, multiRec.Body.String())
+		t.Fatalf("over-limit submit status = %d, want 400 (body: %s)", multiRec.Code, multiRec.Body.String())
 	}
 
 	// Tag association rejects malformed body with 400 and non-agent user with 403.

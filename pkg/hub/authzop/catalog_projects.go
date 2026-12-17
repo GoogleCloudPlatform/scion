@@ -2725,6 +2725,7 @@ var projectOperations = []OperationSpec{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/html-discussion/pending/discard", Method: "POST"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/html-discussion/submit", Method: "POST"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/html-discussion/threads/{threadId}/tag", Method: "PUT"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/html-discussion/threads/{threadId}", Method: "PATCH"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
 		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},

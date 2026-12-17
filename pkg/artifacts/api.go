@@ -191,6 +191,7 @@ type ReviewRequestInfo struct {
 	State             string                 `json:"state"`
 	ResponseNote      string                 `json:"responseNote,omitempty"`
 	ResolvedSeq       *int                   `json:"resolvedSeq,omitempty"`
+	ResolvedKind      string                 `json:"resolvedKind,omitempty"`
 	CreatedAt         time.Time              `json:"createdAt"`
 	RemindedAt        *time.Time             `json:"remindedAt,omitempty"`
 	ResolvedAt        *time.Time             `json:"resolvedAt,omitempty"`

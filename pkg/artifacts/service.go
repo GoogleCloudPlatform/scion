@@ -773,8 +773,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleHTMLDiscussion(w, r, id, segs[2:])
 	case len(segs) == 4 && segs[1] == htmlDiscussionSegment && segs[2] == "threads":
-		if !isRead(r.Method) {
-			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+		if !isRead(r.Method) && r.Method != http.MethodPatch {
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPatch)
 			return
 		}
 		s.handleHTMLDiscussion(w, r, id, segs[2:])
