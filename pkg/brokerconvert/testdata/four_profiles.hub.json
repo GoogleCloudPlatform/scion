@@ -145,6 +145,18 @@
         "instance": "docker-local"
       }
     ],
+    "skipped": [
+      {
+        "id": "a-2",
+        "name": "beta",
+        "projectId": "p-1",
+        "project": "web",
+        "phase": "stopped",
+        "profile": "k8s",
+        "mapping": "mapped",
+        "instance": "k8s-prod-agents"
+      }
+    ],
     "terminalCount": 1
   },
   "projects": {
@@ -184,6 +196,7 @@
     "noticeFindings": 1,
     "decisionRequired": false,
     "agents": 3,
+    "skippedAgents": 1,
     "projects": 2
   }
 }

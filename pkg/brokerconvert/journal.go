@@ -269,14 +269,18 @@ type Journal struct {
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
 
-	Register      []RegisterItem     `json:"register"`
-	AdoptedAgents []AdoptedAgentItem `json:"adoptedAgents,omitempty"`
-	SkippedAgents []SkippedAgentItem `json:"skippedAgents,omitempty"`
-	WakeList      []WakeListItem     `json:"wakeList,omitempty"`
-	Settings      ItemStatus         `json:"settings"`
-	Projects      []ProjectItem      `json:"projects"`
-	Switch        ItemStatus         `json:"switch"`
-	Rollback      *RollbackRecord    `json:"rollback,omitempty"`
+	Register []RegisterItem `json:"register"`
+	// PlannedAdoptable is the number of adoptable suspended agents reported by
+	// the plan when this apply run began. Nil in journals written before this
+	// field existed.
+	PlannedAdoptable *int               `json:"plannedAdoptable,omitempty"`
+	AdoptedAgents    []AdoptedAgentItem `json:"adoptedAgents,omitempty"`
+	SkippedAgents    []SkippedAgentItem `json:"skippedAgents,omitempty"`
+	WakeList         []WakeListItem     `json:"wakeList,omitempty"`
+	Settings         ItemStatus         `json:"settings"`
+	Projects         []ProjectItem      `json:"projects"`
+	Switch           ItemStatus         `json:"switch"`
+	Rollback         *RollbackRecord    `json:"rollback,omitempty"`
 
 	// StopRecheckAt is the time of a co-located apply's drained re-check
 	// immediately before the server stop (the stopped phase's time bound).

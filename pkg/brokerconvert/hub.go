@@ -145,6 +145,34 @@ func isTerminalPhase(phase string) bool {
 	return false
 }
 
+// canAdoptInPlace reports whether a suspended agent with profile resolves to a
+// planned local container runtime (docker, podman) instance that `convert
+// --apply` can adopt in place (matching applyPrecheckAdoption).
+func (p *Plan) canAdoptInPlace(profile string) bool {
+	if len(p.settingsInstances) > 0 {
+		key := resolveAdoptedInstanceKey(p, p.settingsInstances, profile)
+		for _, inst := range p.settingsInstances {
+			if inst.Key == key {
+				return isLocalContainerTargetType(instanceTargetType(inst))
+			}
+		}
+		return false
+	}
+	if len(p.Instances) == 0 {
+		return false
+	}
+	key := instanceFor(p, profile)
+	if key == "" && len(p.Instances) == 1 {
+		key = p.Instances[0].Key
+	}
+	for _, inst := range p.Instances {
+		if inst.Key == key {
+			return isLocalContainerTargetType(inst.Target.Type)
+		}
+	}
+	return false
+}
+
 func collectAgents(ctx context.Context, client hubclient.Client, brokerID string, p *Plan) (*AgentsSection, int, bool) {
 	sec := &AgentsSection{Items: []AgentEntry{}}
 	opts := &hubclient.ListAgentsOptions{RuntimeBrokerID: brokerID}
@@ -168,10 +196,6 @@ func collectAgents(ctx context.Context, client hubclient.Client, brokerID string
 				continue
 			}
 			seen[a.ID] = true
-			if isTerminalPhase(a.Phase) {
-				sec.TerminalCount++
-				continue
-			}
 			profile := ""
 			if a.AppliedConfig != nil {
 				profile = a.AppliedConfig.Profile
@@ -185,8 +209,18 @@ func collectAgents(ctx context.Context, client hubclient.Client, brokerID string
 				Phase:      a.Phase,
 				ProfileRef: p.refFor(profile),
 			}
+			if isTerminalPhase(a.Phase) {
+				sec.TerminalCount++
+				sec.Skipped = append(sec.Skipped, entry)
+				continue
+			}
 			if isAdoptablePhase(a.Phase) {
-				sec.Adoptable = append(sec.Adoptable, entry)
+				entry.SuspendReason = a.SuspendReason
+				if p.canAdoptInPlace(profile) {
+					sec.Adoptable = append(sec.Adoptable, entry)
+				} else {
+					sec.Stranded = append(sec.Stranded, entry)
+				}
 			} else {
 				sec.Items = append(sec.Items, entry)
 			}
@@ -210,7 +244,9 @@ func collectAgents(ctx context.Context, client hubclient.Client, brokerID string
 	}
 	sortAgentEntries(sec.Items)
 	sortAgentEntries(sec.Adoptable)
-	return sec, len(sec.Items) + len(sec.Adoptable), sec.Note == ""
+	sortAgentEntries(sec.Stranded)
+	sortAgentEntries(sec.Skipped)
+	return sec, len(sec.Items) + len(sec.Adoptable) + len(sec.Stranded), sec.Note == ""
 }
 
 func collectProjects(ctx context.Context, client hubclient.Client, brokers hubclient.RuntimeBrokerService, brokerID string, p *Plan) *ProjectsSection {

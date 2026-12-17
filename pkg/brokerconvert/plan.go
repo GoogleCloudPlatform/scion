@@ -188,16 +188,25 @@ type Allocation struct {
 	MaxAgents int64  `json:"maxAgents"`
 }
 
-// AgentsSection lists the non-terminal agents still bound to the legacy
-// Runtime Broker.
+// AgentsSection lists the agents bound to the legacy Runtime Broker, grouped
+// into active/blocking agents (Items), suspended agents eligible for in-place
+// adoption (Adoptable), suspended agents that cannot be adopted in place
+// (Stranded), and terminal-phase agents that conversion skips (Skipped).
 type AgentsSection struct {
 	Items []AgentEntry `json:"items"`
 	// Adoptable lists suspended agents that will be adopted in place onto the
 	// target flat Runtime Broker instance during `convert --apply`
 	// (ptone/scion#11760).
 	Adoptable []AgentEntry `json:"adoptable,omitempty"`
+	// Stranded lists suspended agents that cannot be adopted in place because
+	// their profile has no mapped local container runtime (docker, podman)
+	// target instance.
+	Stranded []AgentEntry `json:"stranded,omitempty"`
+	// Skipped lists bound agents in a terminal phase (stopped, error, halted)
+	// that conversion leaves alone.
+	Skipped []AgentEntry `json:"skipped,omitempty"`
 	// TerminalCount is the number of bound agents in a terminal phase
-	// (stopped, error, halted), which are not listed.
+	// (stopped, error, halted); equals len(Skipped).
 	TerminalCount int `json:"terminalCount"`
 	// Note is set when the list is incomplete or could not be read.
 	Note string `json:"note,omitempty"`
@@ -205,12 +214,13 @@ type AgentsSection struct {
 
 // AgentEntry is one bound agent.
 type AgentEntry struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Slug      string `json:"slug,omitempty"`
-	ProjectID string `json:"projectId,omitempty"`
-	Project   string `json:"project,omitempty"`
-	Phase     string `json:"phase,omitempty"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Slug          string `json:"slug,omitempty"`
+	ProjectID     string `json:"projectId,omitempty"`
+	Project       string `json:"project,omitempty"`
+	Phase         string `json:"phase,omitempty"`
+	SuspendReason string `json:"suspendReason,omitempty"`
 	ProfileRef
 }
 
@@ -251,6 +261,8 @@ type Summary struct {
 	DecisionRequired bool   `json:"decisionRequired"`
 	Agents           int    `json:"agents"`
 	AdoptableAgents  int    `json:"adoptableAgents,omitempty"`
+	StrandedAgents   int    `json:"strandedAgents,omitempty"`
+	SkippedAgents    int    `json:"skippedAgents,omitempty"`
 	Projects         int    `json:"projects"`
 }
 
@@ -410,6 +422,8 @@ func (p *Plan) summarize() {
 	if p.Agents != nil {
 		s.Agents = len(p.Agents.Items)
 		s.AdoptableAgents = len(p.Agents.Adoptable)
+		s.StrandedAgents = len(p.Agents.Stranded)
+		s.SkippedAgents = len(p.Agents.Skipped)
 	}
 	if p.Projects != nil {
 		s.Projects = len(p.Projects.Items)

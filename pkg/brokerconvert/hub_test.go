@@ -202,7 +202,7 @@ func TestCollectHub_GoldenSections(t *testing.T) {
 	assert.Equal(t, []string{"legacy-podman", "local"}, p.LegacyBroker.LocalOnly)
 	assert.Equal(t, []string{"gpu"}, p.LegacyBroker.HubOnly)
 
-	// Paged to the end; the stopped agent is counted, not listed.
+	// Paged to the end; the stopped agent is counted and listed under Skipped.
 	require.NotNil(t, p.Agents)
 	var ids []string
 	for _, a := range p.Agents.Items {
@@ -210,6 +210,12 @@ func TestCollectHub_GoldenSections(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"a-1", "a-3", "a-4"}, ids)
 	assert.Equal(t, 1, p.Agents.TerminalCount)
+	require.Len(t, p.Agents.Skipped, 1)
+	assert.Equal(t, "a-2", p.Agents.Skipped[0].ID)
+	assert.Equal(t, "beta", p.Agents.Skipped[0].Name)
+	assert.Equal(t, "web", p.Agents.Skipped[0].Project)
+	assert.Equal(t, "stopped", p.Agents.Skipped[0].Phase)
+	assert.Equal(t, 1, p.Summary.SkippedAgents)
 	for _, a := range p.Agents.Items {
 		switch a.ID {
 		case "a-1":
@@ -220,7 +226,8 @@ func TestCollectHub_GoldenSections(t *testing.T) {
 			assert.Equal(t, MappingProfileUnknown, a.Mapping)
 		}
 	}
-	assert.Contains(t, string(human), AgentsNotMovableNote)
+	assert.Contains(t, string(human), AgentsConversionNote)
+	assert.NotContains(t, string(human), "Agents cannot be moved onto a flat Runtime Broker today")
 
 	// Projects: activeProfile and the per-profile service account keys,
 	// never the service account IDs.
@@ -502,4 +509,111 @@ func TestCollectHub_NilSecondaryResponsesAreRequestFailedNotes(t *testing.T) {
 			h.assertGETOnly(t)
 		})
 	}
+}
+
+func TestCollectHub_PlanListsBlockingAdoptableStrandedAndSkippedByName(t *testing.T) {
+	h := newFakeHub(t)
+	h.agentPages = [][]map[string]any{{
+		{"id": "a-run", "name": "active-worker", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "local"}},
+		{"id": "a-adopt-idle", "name": "sleeper-idle", "projectId": "p-1", "project": "web", "phase": "suspended", "suspendReason": "idle", "appliedConfig": map[string]any{"profile": "local"}},
+		{"id": "a-adopt-user", "name": "sleeper-user", "projectId": "p-1", "project": "web", "phase": "suspended", "suspendReason": "user", "appliedConfig": map[string]any{"profile": "build"}},
+		{"id": "a-strand-k8s", "name": "k8s-paused", "projectId": "p-2", "project": "api", "phase": "suspended", "appliedConfig": map[string]any{"profile": "k8s"}},
+		{"id": "a-strand-unmapped", "name": "podman-paused", "projectId": "p-2", "project": "api", "phase": "suspended", "appliedConfig": map[string]any{"profile": "legacy-podman"}},
+		{"id": "a-strand-unknown", "name": "noprof-paused", "projectId": "p-2", "project": "api", "phase": "suspended"},
+		{"id": "a-skip-stop", "name": "done-web", "projectId": "p-1", "project": "web", "phase": "stopped"},
+		{"id": "a-skip-err", "name": "crashed-api", "projectId": "p-2", "project": "api", "phase": "error"},
+		{"id": "a-skip-halt", "name": "halted-api", "projectId": "p-2", "project": "api", "phase": "halted"},
+	}}
+	// Clear server-reported active count so collectCapacity falls back to
+	// collectAgents' activeCount (which must include stranded agents).
+	h.settings["effective"] = map[string]any{"maxAgents": map[string]any{
+		"value": 10, "source": "broker",
+		"inherited": map[string]any{"value": 25, "source": "default"},
+	}}
+
+	p, err := hubPlan(t, h)
+	require.NoError(t, err)
+	require.NotNil(t, p.Agents)
+
+	require.Len(t, p.Agents.Items, 1)
+	assert.Equal(t, "active-worker", p.Agents.Items[0].Name)
+
+	require.Len(t, p.Agents.Adoptable, 2)
+	assert.Equal(t, "sleeper-idle", p.Agents.Adoptable[0].Name)
+	assert.Equal(t, "idle", p.Agents.Adoptable[0].SuspendReason)
+	assert.Equal(t, "sleeper-user", p.Agents.Adoptable[1].Name)
+	assert.Equal(t, "user", p.Agents.Adoptable[1].SuspendReason)
+
+	require.Len(t, p.Agents.Stranded, 3)
+	assert.Equal(t, "k8s-paused", p.Agents.Stranded[0].Name)
+	assert.Equal(t, "noprof-paused", p.Agents.Stranded[1].Name)
+	assert.Equal(t, "podman-paused", p.Agents.Stranded[2].Name)
+
+	require.Len(t, p.Agents.Skipped, 3)
+	assert.Equal(t, 3, p.Agents.TerminalCount)
+	assert.Equal(t, "crashed-api", p.Agents.Skipped[0].Name)
+	assert.Equal(t, "halted-api", p.Agents.Skipped[1].Name)
+	assert.Equal(t, "done-web", p.Agents.Skipped[2].Name)
+
+	assert.Equal(t, 1, p.Summary.Agents)
+	assert.Equal(t, 2, p.Summary.AdoptableAgents)
+	assert.Equal(t, 3, p.Summary.StrandedAgents)
+	assert.Equal(t, 3, p.Summary.SkippedAgents)
+
+	human, js := render(t, p)
+	hOut := string(human)
+	assert.Contains(t, hOut, "Blocking (active — drain with --apply --drain or stop before --apply):")
+	assert.Contains(t, hOut, "a-run  active-worker  project web  phase running  local -> docker-local")
+	assert.Contains(t, hOut, "Adoptable (suspended — will be adopted in place on --apply):")
+	assert.Contains(t, hOut, "a-adopt-idle  sleeper-idle  project web  phase suspended  target local -> docker-local\n")
+	assert.Contains(t, hOut, "a-adopt-user  sleeper-user  project web  phase suspended  target build -> docker-build  (suspend_reason=user; will not auto-wake)")
+	assert.Contains(t, hOut, "Stranded (suspended — cannot be adopted in place):")
+	assert.Contains(t, hOut, "a-strand-k8s  k8s-paused  project api  phase suspended  k8s -> k8s-prod-agents")
+	assert.Contains(t, hOut, "a-strand-unmapped  podman-paused  project api  phase suspended  legacy-podman -> (no mapping)")
+	assert.Contains(t, hOut, "a-strand-unknown  noprof-paused  project api  phase suspended  (profile not recorded)")
+	assert.Contains(t, hOut, "Skipped (terminal phase):")
+	assert.Contains(t, hOut, "a-skip-err  crashed-api  project api  phase error")
+	assert.Contains(t, hOut, "a-skip-halt  halted-api  project api  phase halted")
+	assert.Contains(t, hOut, "a-skip-stop  done-web  project web  phase stopped")
+	assert.Contains(t, hOut, "1 bound agent, 2 adoptable suspended agents, 3 stranded suspended agents, 3 skipped terminal agents, 2 providing projects.")
+	assert.Contains(t, hOut, AgentsConversionNote)
+	assert.NotContains(t, hOut, "Agents cannot be moved onto a flat Runtime Broker today")
+	assert.NotContains(t, hOut, "not listed")
+
+	var decoded Plan
+	require.NoError(t, json.Unmarshal(js, &decoded))
+	assert.Equal(t, 1, decoded.SchemaVersion)
+	require.NotNil(t, decoded.Agents)
+	assert.Len(t, decoded.Agents.Stranded, 3)
+	assert.Len(t, decoded.Agents.Skipped, 3)
+	assert.Equal(t, 3, decoded.Agents.TerminalCount)
+	assert.Equal(t, 3, decoded.Summary.StrandedAgents)
+	assert.Equal(t, 3, decoded.Summary.SkippedAgents)
+}
+
+func TestCollectHub_SingleInstanceDockerAdoptsUnknownProfileWhileK8sStrands(t *testing.T) {
+	// Single docker instance: a suspended agent with no recorded profile still
+	// resolves to the sole docker instance (matching applyPrecheckAdoption).
+	h := newFakeHub(t)
+	h.agentPages = [][]map[string]any{{
+		{"id": "a-sus", "name": "solo-sleeper", "projectId": "p-1", "project": "web", "phase": "suspended"},
+	}}
+	pDocker, err := BuildLocal(loadInput(t, "apply_one_docker.yaml"))
+	require.NoError(t, err)
+	require.NoError(t, CollectHub(context.Background(), h.client(t), testBrokerID, pDocker))
+	require.Len(t, pDocker.Agents.Adoptable, 1)
+	assert.Equal(t, "solo-sleeper", pDocker.Agents.Adoptable[0].Name)
+	assert.Empty(t, pDocker.Agents.Stranded)
+
+	// Single kubernetes instance (filtered via Profiles): a suspended agent on
+	// k8s is stranded because kubernetes does not support in-place adoption.
+	inK8s := loadInput(t, "four_profiles.yaml")
+	inK8s.Profiles = []string{"k8s"}
+	pK8s, err := BuildLocal(inK8s)
+	require.NoError(t, err)
+	require.Len(t, pK8s.Instances, 1)
+	require.NoError(t, CollectHub(context.Background(), h.client(t), testBrokerID, pK8s))
+	assert.Empty(t, pK8s.Agents.Adoptable)
+	require.Len(t, pK8s.Agents.Stranded, 1)
+	assert.Equal(t, "solo-sleeper", pK8s.Agents.Stranded[0].Name)
 }
