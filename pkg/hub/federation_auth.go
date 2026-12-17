@@ -542,6 +542,9 @@ func extractHubTokenIdentity(claims *federationClaims, issuerCfg config.TrustedI
 // identity token (project_id, agent_name, ancestry, root_user, run_id,
 // template, role, broker).
 func hasHubAgentClaims(claims *federationClaims) bool {
+	if claims == nil {
+		return false
+	}
 	return claims.ProjectID != "" ||
 		claims.AgentName != "" ||
 		len(claims.Ancestry) > 0 ||
