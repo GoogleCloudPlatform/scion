@@ -2590,7 +2590,9 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	// Telegram user — that's a user-to-user message. Mentions embedded
 	// later (offset>0) do not block default routing; resolveUserMentions
 	// injects the resolved scion identity for those.
-	if len(targets) == 0 && effectiveDefault != "" {
+	// Skipped in mention-only mode (groupMentionOnly): unaddressed text is
+	// then ignored without a reply.
+	if len(targets) == 0 && effectiveDefault != "" && !groupMentionOnly() {
 		hasAttachment := tgMsg.Photo != nil || tgMsg.Document != nil || tgMsg.Audio != nil || tgMsg.Video != nil
 		text := strings.TrimSpace(tgMsg.Text)
 		textRoutes := text != "" && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "@") && !hasNonBotUserMention(tgMsg, botUsername, agents)
