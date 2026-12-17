@@ -90,3 +90,65 @@ describe('scion-resource-import multi-provider presentation', () => {
     }
   });
 });
+
+describe('scion-resource-import form order and action state', () => {
+  it('renders source choice, input, hint, then Import button when allowWorkspace is true', async () => {
+    const el = await mount({ kind: 'template', scope: 'project', allowWorkspace: true });
+
+    const radio = el.shadowRoot?.querySelector('sl-radio-group');
+    const input = el.shadowRoot?.querySelector('sl-input');
+    const hint = el.shadowRoot?.querySelector('.hint');
+    const button = el.shadowRoot?.querySelector('sl-button');
+
+    expect(radio).toBeTruthy();
+    expect(input).toBeTruthy();
+    expect(hint).toBeTruthy();
+    expect(button).toBeTruthy();
+    expect(button?.textContent).toContain('Import Templates');
+
+    expect(radio!.compareDocumentPosition(input!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(input!.compareDocumentPosition(hint!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint!.compareDocumentPosition(button!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('renders input, hint, then Import button without radio group when allowWorkspace is false', async () => {
+    const el = await mount({ kind: 'harness-config', scope: 'global', allowWorkspace: false });
+
+    const radio = el.shadowRoot?.querySelector('sl-radio-group');
+    const input = el.shadowRoot?.querySelector('sl-input');
+    const hint = el.shadowRoot?.querySelector('.hint');
+    const button = el.shadowRoot?.querySelector('sl-button');
+
+    expect(radio).toBeNull();
+    expect(input).toBeTruthy();
+    expect(hint).toBeTruthy();
+    expect(button).toBeTruthy();
+    expect(button?.textContent).toContain('Import Harness Configs');
+
+    expect(input!.compareDocumentPosition(hint!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint!.compareDocumentPosition(button!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('keeps Import button disabled in URL mode until a source URL is entered, and enables it in workspace mode', async () => {
+    const el = await mount({ kind: 'template', scope: 'project', allowWorkspace: true });
+
+    const button = el.shadowRoot?.querySelector('sl-button');
+    expect(button?.hasAttribute('disabled')).toBe(true);
+
+    await setSource(el, 'https://github.com/acme/repo/tree/main/.scion/templates');
+    expect(button?.hasAttribute('disabled')).toBe(false);
+
+    const radio = el.shadowRoot?.querySelector('sl-radio-group') as HTMLElement & { value: string };
+    radio.value = 'workspace';
+    radio.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(button?.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('renders nothing when canImport is false', async () => {
+    const el = await mount({ canImport: false });
+
+    expect(el.shadowRoot?.querySelector('sl-input')).toBeNull();
+    expect(el.shadowRoot?.querySelector('sl-button')).toBeNull();
+  });
+});
