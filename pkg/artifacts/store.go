@@ -895,11 +895,13 @@ type Store interface {
 
 	// HTML artifact interactive discussion methods (ptone/scion#11659).
 	CreateHTMLPending(ctx context.Context, item HTMLPendingItem, operationID, requestDigest string, now time.Time, maxPerActor int) (HTMLPendingItem, bool, error)
-	UpdateHTMLPending(ctx context.Context, artifactID, itemID, authorKind, authorRef string, expectedRev int, body string, mentions []HTMLMention, now time.Time) (HTMLPendingItem, error)
+	GetHTMLPending(ctx context.Context, artifactID, itemID, authorKind, authorRef string, now time.Time) (HTMLPendingItem, error)
+	UpdateHTMLPending(ctx context.Context, artifactID, itemID, authorKind, authorRef string, expectedRev int, body string, mentions []HTMLMention, viewedSeq *int, anchor *HTMLAnchor, now time.Time) (HTMLPendingItem, error)
 	DeleteHTMLPending(ctx context.Context, artifactID, itemID, authorKind, authorRef string, expectedRev int) error
 	DiscardHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, items []HTMLPendingDiscardSpec) error
-	ListHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, viewedSeq *int) ([]HTMLPendingItem, error)
+	ListHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, viewedSeq *int, now time.Time) ([]HTMLPendingItem, error)
 	SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput) (HTMLSubmitResult, error)
+	SetHTMLThreadState(ctx context.Context, artifactID, threadID, state string, expectedRev int, actorKind, actorRef string, canPublish bool, now time.Time) (HTMLThread, int64, bool, error)
 	GetHTMLDiscussionRevision(ctx context.Context, artifactID string) (int64, int, error)
 	ListHTMLThreads(ctx context.Context, q HTMLThreadQuery) ([]HTMLThreadSummary, *HTMLThreadCursor, error)
 	GetHTMLThread(ctx context.Context, artifactID, threadID string, afterOrdinal, limit int) (HTMLThread, []HTMLComment, bool, error)

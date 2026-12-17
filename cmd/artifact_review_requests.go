@@ -111,7 +111,11 @@ func listArtifactReviewRequests(ctx context.Context, svc hubclient.ArtifactServi
 		}
 		requested := fmt.Sprintf("v%d", r.RequestedSeq)
 		if r.ResolvedSeq != nil {
-			requested = fmt.Sprintf("v%d (v%d)", r.RequestedSeq, *r.ResolvedSeq)
+			if r.ResolvedKind == artifacts.VersionKindPublish {
+				requested = fmt.Sprintf("v%d (Reviewed on v%d)", r.RequestedSeq, *r.ResolvedSeq)
+			} else {
+				requested = fmt.Sprintf("v%d (v%d)", r.RequestedSeq, *r.ResolvedSeq)
+			}
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
 			formatReviewRequestPrincipal(r.Reviewer, artifacts.PrincipalKindUser),

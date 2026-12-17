@@ -198,6 +198,7 @@ export interface ReviewRequestInfo {
   state: ReviewRequestState;
   responseNote?: string;
   resolvedSeq?: number;
+  resolvedKind?: 'publish' | 'review';
   createdAt: string;
   remindedAt?: string;
   resolvedAt?: string;

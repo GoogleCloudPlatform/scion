@@ -2570,6 +2570,15 @@ export class ScionPageArtifactDetail extends LitElement {
       this.draftCancelOpen = true;
       return false;
     }
+    if (this.htmlReviewOpen) {
+      const panel = this.shadowRoot?.querySelector(
+        'scion-html-review-panel'
+      ) as HTMLReviewPanelElement | null;
+      if (panel?.hasPendingWork) {
+        void panel.requestLeave('navigate');
+        return false;
+      }
+    }
     return true;
   }
 
@@ -4546,6 +4555,13 @@ export class ScionPageArtifactDetail extends LitElement {
 
   private async toggleHtmlReview(v: ArtifactVersion): Promise<void> {
     if (this.htmlReviewOpen) {
+      const panel = this.shadowRoot?.querySelector(
+        'scion-html-review-panel'
+      ) as HTMLReviewPanelElement | null;
+      if (panel?.hasPendingWork) {
+        const allow = await panel.requestLeave('collapse');
+        if (!allow) return;
+      }
       this.teardownHtmlReview();
       return;
     }
@@ -5185,9 +5201,15 @@ export class ScionPageArtifactDetail extends LitElement {
                 latest > rr.requestedSeq
                   ? `requested on v${rr.requestedSeq} · latest v${latest}`
                   : `requested on v${rr.requestedSeq}`;
+              const resolvedIsPublish =
+                rr.resolvedKind === 'publish' ||
+                (rr.resolvedSeq !== undefined &&
+                  this.versions.find((ver) => ver.seq === rr.resolvedSeq)?.kind === 'publish');
               const fulfilledText =
                 rr.state === 'fulfilled' && rr.resolvedSeq
-                  ? ` · reviewed in v${rr.resolvedSeq}`
+                  ? resolvedIsPublish
+                    ? ` · Reviewed on v${rr.resolvedSeq}`
+                    : ` · reviewed in v${rr.resolvedSeq}`
                   : '';
               return html`<li
                 class="review-request-row"

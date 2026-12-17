@@ -343,4 +343,11 @@ func TestHTMLDiscussionRoutes_ScopedUATAuthorization(t *testing.T) {
 		`{"targetSeq":1,"file":"index.html","tag":"hero","expectedRev":1}`, writeTok).Code)
 	require.Equal(t, http.StatusNotFound, doUAT(http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+subResp.ThreadIDs[0]+"/tag",
 		`{"targetSeq":1,"file":"index.html","tag":"hero","expectedRev":1}`, wrongProjTok).Code)
+
+	// PATCH /threads/{id} respects scoped UAT read/write and project boundaries.
+	threadPath := "/api/v1/artifacts/" + artID + "/html-discussion/threads/" + subResp.ThreadIDs[0]
+	require.Equal(t, http.StatusForbidden, doUAT(http.MethodPatch, threadPath, `{"expectedRev":1,"state":"closed"}`, readTok).Code)
+	require.Equal(t, http.StatusNotFound, doUAT(http.MethodPatch, threadPath, `{"expectedRev":1,"state":"closed"}`, wrongProjTok).Code)
+	require.Equal(t, http.StatusOK, doUAT(http.MethodPatch, threadPath, `{"expectedRev":1,"state":"closed"}`, writeTok).Code)
+	require.Equal(t, http.StatusOK, doUAT(http.MethodPatch, threadPath, `{"expectedRev":2,"state":"open"}`, writeTok).Code)
 }

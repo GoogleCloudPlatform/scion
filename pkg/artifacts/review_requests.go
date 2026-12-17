@@ -837,9 +837,21 @@ func (s *Service) handleListReviewRequests(w http.ResponseWriter, r *http.Reques
 	}
 	now := s.now()
 
+	resolvedKinds := make(map[int]string)
 	infos := make([]ReviewRequestInfo, 0, len(rows))
 	for _, rr := range rows {
 		info := s.reviewRequestInfo(ctx, rr, names)
+		if rr.State == ReviewRequestStateFulfilled && rr.ResolvedSeq != nil {
+			seq := *rr.ResolvedSeq
+			rk, ok := resolvedKinds[seq]
+			if !ok {
+				if v, verr := b.store.GetVersion(ctx, a.ID, seq); verr == nil && v != nil {
+					rk = v.Kind
+				}
+				resolvedKinds[seq] = rk
+			}
+			info.ResolvedKind = rk
+		}
 		if isPublisher && rr.State == ReviewRequestStateOpen {
 			if auth != nil {
 				subject, rerr := auth.ResolveRecipient(ctx, rr.ReviewerKind, rr.ReviewerRef)

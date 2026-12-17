@@ -50,6 +50,7 @@ const (
 	HTMLOperationReceiptTTL       = 24 * time.Hour
 	HTMLNoticeTTL                 = 24 * time.Hour
 	MaxHTMLPendingPerActor        = 200
+	MaxHTMLSubmitItems            = 50
 	MaxHTMLCommentBodyRunes       = 4000
 	MaxHTMLCommentsByIDs          = 50
 	DefaultHTMLThreadLimit        = 50
@@ -62,9 +63,11 @@ const (
 // HTML discussion store errors.
 var (
 	ErrHTMLPendingConflict   = errors.New("artifacts: html pending item conflict")
+	ErrHTMLPendingExpired    = errors.New("artifacts: html pending item expired")
 	ErrHTMLOperationConflict = errors.New("artifacts: html operation digest conflict")
 	ErrHTMLStalePublication  = errors.New("artifacts: html discussion stale publication")
 	ErrHTMLThreadClosed      = errors.New("artifacts: html discussion thread closed")
+	ErrHTMLForbidden         = errors.New("artifacts: html discussion action forbidden")
 	ErrHTMLTooManyPending    = errors.New("artifacts: too many pending html comments")
 	ErrHTMLInvalidReplyTo    = errors.New("artifacts: reply target not in thread")
 	ErrHTMLTagConflict       = errors.New("artifacts: html thread already has a conflicting tag")
@@ -115,6 +118,40 @@ type HTMLAnchorPoint struct {
 	X float64 `json:"x"`
 	Y float64 `json:"y"`
 }
+
+// HTMLSubmitConflict describes one per-item conflict discovered during
+// SubmitHTMLDiscussion so the caller can revise or remove affected items
+// without losing pending work.
+type HTMLSubmitConflict struct {
+	ItemID     string `json:"itemId"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	StoredRev  int    `json:"storedRev,omitempty"`
+	CurrentSeq int    `json:"currentSeq,omitempty"`
+	ThreadID   string `json:"threadId,omitempty"`
+}
+
+// HTMLSubmitConflictError carries all per-item conflicts discovered during an
+// atomic SubmitHTMLDiscussion rollback while unwrapping to the primary sentinel
+// error.
+type HTMLSubmitConflictError struct {
+	Code       string
+	Message    string
+	CurrentSeq int
+	ItemID     string
+	StoredRev  int
+	Conflicts  []HTMLSubmitConflict
+	Cause      error
+}
+
+func (e *HTMLSubmitConflictError) Error() string {
+	if e.Cause != nil {
+		return e.Cause.Error()
+	}
+	return fmt.Sprintf("artifacts: html submit conflict (%s): %s", e.Code, e.Message)
+}
+
+func (e *HTMLSubmitConflictError) Unwrap() error { return e.Cause }
 
 // HTMLAnchor is the immutable anchor stored on a thread or pending root item.
 type HTMLAnchor struct {
@@ -261,6 +298,9 @@ type HTMLSubmitResult struct {
 	// NoticeQueued is true when a new owner notice row was inserted on this
 	// commit (false on replay or self-submission).
 	NoticeQueued bool `json:"-"`
+	// FulfilledRequestID is set when this submission atomically fulfilled the
+	// actor's open review request on the current publication.
+	FulfilledRequestID string `json:"-"`
 }
 
 // HTMLThreadCursor is the keyset pagination cursor for ListHTMLThreads.
@@ -666,9 +706,10 @@ func (s *sqlStore) CreateHTMLPending(ctx context.Context, item HTMLPendingItem, 
 		}
 	}
 	var count int
+	expiredCutoff := at.Add(-HTMLPendingTTL)
 	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM artifact_html_pending
-		WHERE author_kind = ? AND author_ref = ?`),
-		item.AuthorKind, item.AuthorRef).Scan(&count); err != nil {
+		WHERE author_kind = ? AND author_ref = ? AND updated_at > ?`),
+		item.AuthorKind, item.AuthorRef, s.timeArg(expiredCutoff)).Scan(&count); err != nil {
 		return HTMLPendingItem{}, false, fmt.Errorf("artifacts: count html pending: %w", err)
 	}
 	if count >= maxPerActor {
@@ -739,12 +780,29 @@ func (s *sqlStore) CreateHTMLPending(ctx context.Context, item HTMLPendingItem, 
 	return out, false, nil
 }
 
+// GetHTMLPending implements Store.
+func (s *sqlStore) GetHTMLPending(ctx context.Context, artifactID, itemID, authorKind, authorRef string, now time.Time) (HTMLPendingItem, error) {
+	q := `SELECT id, artifact_id, author_kind, author_ref,
+		started_seq, initial_anchor_json, viewed_seq, rev, anchor_json, thread_id, reply_to_id,
+		body, mentions_json, created_at, updated_at
+		FROM artifact_html_pending
+		WHERE id = ? AND artifact_id = ? AND author_kind = ? AND author_ref = ?`
+	args := []any{itemID, artifactID, authorKind, authorRef}
+	if !now.IsZero() {
+		q += ` AND updated_at > ?`
+		args = append(args, s.timeArg(now.UTC().Truncate(time.Microsecond).Add(-HTMLPendingTTL)))
+	}
+	row := s.db.QueryRowContext(ctx, s.rebind(q), args...)
+	return scanHTMLPendingRow(row)
+}
+
 // UpdateHTMLPending implements Store.
-func (s *sqlStore) UpdateHTMLPending(ctx context.Context, artifactID, itemID, authorKind, authorRef string, expectedRev int, body string, mentions []HTMLMention, now time.Time) (HTMLPendingItem, error) {
+func (s *sqlStore) UpdateHTMLPending(ctx context.Context, artifactID, itemID, authorKind, authorRef string, expectedRev int, body string, mentions []HTMLMention, viewedSeq *int, anchor *HTMLAnchor, now time.Time) (HTMLPendingItem, error) {
 	if expectedRev <= 0 {
 		return HTMLPendingItem{}, &HTMLPendingConflictError{ItemID: itemID, StoredRev: 0}
 	}
 	at := now.UTC().Truncate(time.Microsecond)
+	expiredCutoff := at.Add(-HTMLPendingTTL)
 	if mentions == nil {
 		mentions = []HTMLMention{}
 	}
@@ -763,10 +821,59 @@ func (s *sqlStore) UpdateHTMLPending(ctx context.Context, artifactID, itemID, au
 		return HTMLPendingItem{}, err
 	}
 
+	existing, err := s.getHTMLPendingTx(ctx, tx, artifactID, itemID, authorKind, authorRef)
+	if err != nil {
+		return HTMLPendingItem{}, err
+	}
+	if !existing.UpdatedAt.After(expiredCutoff) {
+		return HTMLPendingItem{}, ErrHTMLPendingExpired
+	}
+	if existing.Rev != expectedRev {
+		return HTMLPendingItem{}, &HTMLPendingConflictError{ItemID: itemID, StoredRev: existing.Rev}
+	}
+
+	nextViewedSeq := existing.ViewedSeq
+	if viewedSeq != nil {
+		nextViewedSeq = *viewedSeq
+		if existing.ThreadID != "" {
+			var threadState string
+			var origSeq int
+			err := tx.QueryRowContext(ctx, s.rebind(`SELECT state, original_seq FROM artifact_html_thread
+				WHERE id = ? AND artifact_id = ?`), existing.ThreadID, artifactID).Scan(&threadState, &origSeq)
+			if errors.Is(err, sql.ErrNoRows) {
+				return HTMLPendingItem{}, ErrNotFound
+			}
+			if err != nil {
+				return HTMLPendingItem{}, fmt.Errorf("artifacts: check html thread on pending update: %w", err)
+			}
+			if threadState != HTMLThreadStateOpen {
+				return HTMLPendingItem{}, ErrHTMLThreadClosed
+			}
+			if nextViewedSeq < origSeq {
+				return HTMLPendingItem{}, &HTMLPendingConflictError{ItemID: itemID, StoredRev: existing.Rev}
+			}
+		}
+	}
+
+	var anchorVal any
+	if existing.ThreadID == "" {
+		nextAnchor := existing.Anchor
+		if anchor != nil {
+			nextAnchor = anchor
+		}
+		if nextAnchor != nil {
+			ab, err := json.Marshal(nextAnchor)
+			if err != nil {
+				return HTMLPendingItem{}, fmt.Errorf("artifacts: marshal anchor: %w", err)
+			}
+			anchorVal = string(ab)
+		}
+	}
+
 	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_html_pending
-		SET body = ?, mentions_json = ?, rev = rev + 1, updated_at = ?
+		SET body = ?, mentions_json = ?, viewed_seq = ?, anchor_json = COALESCE(?, anchor_json), rev = rev + 1, updated_at = ?
 		WHERE id = ? AND artifact_id = ? AND author_kind = ? AND author_ref = ? AND rev = ?`),
-		body, string(mentionsBytes), s.timeArg(at),
+		body, string(mentionsBytes), nextViewedSeq, anchorVal, s.timeArg(at),
 		itemID, artifactID, authorKind, authorRef, expectedRev)
 	if err != nil {
 		return HTMLPendingItem{}, fmt.Errorf("artifacts: update html pending: %w", err)
@@ -776,17 +883,7 @@ func (s *sqlStore) UpdateHTMLPending(ctx context.Context, artifactID, itemID, au
 		return HTMLPendingItem{}, fmt.Errorf("artifacts: update html pending: %w", err)
 	}
 	if n != 1 {
-		var storedRev int
-		err := tx.QueryRowContext(ctx, s.rebind(`SELECT rev FROM artifact_html_pending
-			WHERE id = ? AND artifact_id = ? AND author_kind = ? AND author_ref = ?`),
-			itemID, artifactID, authorKind, authorRef).Scan(&storedRev)
-		if errors.Is(err, sql.ErrNoRows) {
-			return HTMLPendingItem{}, ErrNotFound
-		}
-		if err != nil {
-			return HTMLPendingItem{}, fmt.Errorf("artifacts: check html pending conflict: %w", err)
-		}
-		return HTMLPendingItem{}, &HTMLPendingConflictError{ItemID: itemID, StoredRev: storedRev}
+		return HTMLPendingItem{}, &HTMLPendingConflictError{ItemID: itemID, StoredRev: existing.Rev}
 	}
 
 	updated, err := s.getHTMLPendingTx(ctx, tx, artifactID, itemID, authorKind, authorRef)
@@ -857,12 +954,16 @@ func (s *sqlStore) DiscardHTMLPending(ctx context.Context, artifactID, authorKin
 }
 
 // ListHTMLPending implements Store.
-func (s *sqlStore) ListHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, viewedSeq *int) ([]HTMLPendingItem, error) {
+func (s *sqlStore) ListHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, viewedSeq *int, now time.Time) ([]HTMLPendingItem, error) {
 	q := `SELECT id, artifact_id, author_kind, author_ref, started_seq, initial_anchor_json,
 		viewed_seq, rev, anchor_json, thread_id, reply_to_id, body, mentions_json, created_at, updated_at
 		FROM artifact_html_pending
 		WHERE artifact_id = ? AND author_kind = ? AND author_ref = ?`
 	args := []any{artifactID, authorKind, authorRef}
+	if !now.IsZero() {
+		q += ` AND updated_at > ?`
+		args = append(args, s.timeArg(now.UTC().Truncate(time.Microsecond).Add(-HTMLPendingTTL)))
+	}
 	if viewedSeq != nil {
 		q += ` AND viewed_seq = ?`
 		args = append(args, *viewedSeq)
@@ -945,43 +1046,87 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 	}
 
 	// 4. Load pending items in sorted ID order to avoid lock inversion.
+	// Collect per-item conflicts so callers can revise or remove affected
+	// items without losing the rest of their pending work.
 	sortedSpecs := make([]HTMLSubmitItemSpec, len(in.Items))
 	copy(sortedSpecs, in.Items)
 	sort.Slice(sortedSpecs, func(i, j int) bool { return sortedSpecs[i].ID < sortedSpecs[j].ID })
 
+	expiredCutoff := at.Add(-HTMLPendingTTL)
 	byID := make(map[string]HTMLPendingItem, len(sortedSpecs))
 	replyThreadIDs := make([]string, 0)
 	seenThread := make(map[string]bool)
+	conflicts := make([]HTMLSubmitConflict, 0)
+	combinedBodyBytes := 0
 	for _, spec := range sortedSpecs {
 		item, err := s.getHTMLPendingTx(ctx, tx, in.ArtifactID, spec.ID, in.ActorKind, in.ActorRef)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
-				return HTMLSubmitResult{}, &HTMLPendingConflictError{ItemID: spec.ID, StoredRev: 0}
+				conflicts = append(conflicts, HTMLSubmitConflict{
+					ItemID:    spec.ID,
+					Code:      "pending_conflict",
+					Message:   "pending item no longer exists or belongs to another session",
+					StoredRev: 0,
+				})
+				continue
 			}
 			return HTMLSubmitResult{}, err
 		}
+		if !item.UpdatedAt.After(expiredCutoff) {
+			conflicts = append(conflicts, HTMLSubmitConflict{
+				ItemID:    spec.ID,
+				Code:      "pending_expired",
+				Message:   "pending item expired after 30 days of inactivity",
+				StoredRev: item.Rev,
+			})
+			continue
+		}
 		if item.Rev != spec.ExpectedRev {
-			return HTMLSubmitResult{}, &HTMLPendingConflictError{ItemID: spec.ID, StoredRev: item.Rev}
+			conflicts = append(conflicts, HTMLSubmitConflict{
+				ItemID:    spec.ID,
+				Code:      "pending_conflict",
+				Message:   "pending item was modified in another tab",
+				StoredRev: item.Rev,
+			})
+			continue
 		}
 		if item.ViewedSeq != in.ViewedSeq {
-			return HTMLSubmitResult{}, &HTMLPendingConflictError{ItemID: spec.ID, StoredRev: item.Rev}
+			conflicts = append(conflicts, HTMLSubmitConflict{
+				ItemID:    spec.ID,
+				Code:      "viewed_seq_mismatch",
+				Message:   fmt.Sprintf("pending item targets v%d, not v%d", item.ViewedSeq, in.ViewedSeq),
+				StoredRev: item.Rev,
+			})
+			continue
 		}
 		// Guard earlier work: if startedSeq or viewedSeq differs from currentSeq,
 		// require checkedAgainstSeq == currentSeq.
 		if item.StartedSeq != cur || item.ViewedSeq != cur {
 			if spec.CheckedAgainstSeq == nil || *spec.CheckedAgainstSeq != cur {
-				return HTMLSubmitResult{}, &HTMLStalePublicationError{CurrentSeq: cur}
+				conflicts = append(conflicts, HTMLSubmitConflict{
+					ItemID:     spec.ID,
+					Code:       "stale_publication",
+					Message:    fmt.Sprintf("item was started or viewed before v%d and must be checked against v%d", cur, cur),
+					CurrentSeq: cur,
+				})
+				continue
 			}
 		}
+		combinedBodyBytes += len(item.Body)
 		byID[spec.ID] = item
 		if item.ThreadID != "" && !seenThread[item.ThreadID] {
 			seenThread[item.ThreadID] = true
 			replyThreadIDs = append(replyThreadIDs, item.ThreadID)
 		}
 	}
+	if combinedBodyBytes > maxHTMLDiscussionRequestBytes {
+		return HTMLSubmitResult{}, errors.New("artifacts: combined html submission exceeds size limit")
+	}
 
 	// 5. Lock existing threads in sorted ID order and verify open state.
 	sort.Strings(replyThreadIDs)
+	threadStates := make(map[string]string, len(replyThreadIDs))
+	threadMissing := make(map[string]bool)
 	for _, tid := range replyThreadIDs {
 		var tState string
 		q := `SELECT state FROM artifact_html_thread WHERE id = ? AND artifact_id = ?`
@@ -990,14 +1135,61 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 		}
 		err := tx.QueryRowContext(ctx, s.rebind(q), tid, in.ArtifactID).Scan(&tState)
 		if errors.Is(err, sql.ErrNoRows) {
-			return HTMLSubmitResult{}, ErrNotFound
+			threadMissing[tid] = true
+			continue
 		}
 		if err != nil {
 			return HTMLSubmitResult{}, fmt.Errorf("artifacts: lock html thread: %w", err)
 		}
-		if tState != HTMLThreadStateOpen {
-			return HTMLSubmitResult{}, ErrHTMLThreadClosed
+		threadStates[tid] = tState
+	}
+	for _, spec := range sortedSpecs {
+		item, ok := byID[spec.ID]
+		if !ok || item.ThreadID == "" {
+			continue
 		}
+		if threadMissing[item.ThreadID] {
+			conflicts = append(conflicts, HTMLSubmitConflict{
+				ItemID:   item.ID,
+				Code:     "thread_not_found",
+				Message:  "target thread no longer exists",
+				ThreadID: item.ThreadID,
+			})
+			continue
+		}
+		if threadStates[item.ThreadID] != HTMLThreadStateOpen {
+			conflicts = append(conflicts, HTMLSubmitConflict{
+				ItemID:   item.ID,
+				Code:     "thread_closed",
+				Message:  "cannot reply to a closed thread",
+				ThreadID: item.ThreadID,
+			})
+		}
+	}
+
+	if len(conflicts) > 0 {
+		first := conflicts[0]
+		errOut := &HTMLSubmitConflictError{
+			Code:       first.Code,
+			Message:    first.Message,
+			CurrentSeq: first.CurrentSeq,
+			ItemID:     first.ItemID,
+			StoredRev:  first.StoredRev,
+			Conflicts:  conflicts,
+		}
+		switch first.Code {
+		case "stale_publication":
+			errOut.Cause = &HTMLStalePublicationError{CurrentSeq: cur}
+		case "thread_closed":
+			errOut.Cause = ErrHTMLThreadClosed
+		case "pending_expired":
+			errOut.Cause = ErrHTMLPendingExpired
+		case "thread_not_found":
+			errOut.Cause = ErrNotFound
+		default:
+			errOut.Cause = &HTMLPendingConflictError{ItemID: first.ItemID, StoredRev: first.StoredRev}
+		}
+		return HTMLSubmitResult{}, errOut
 	}
 
 	// 6. Post items in caller's submitted order.
@@ -1104,7 +1296,48 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 		return HTMLSubmitResult{}, err
 	}
 
-	// 8. Queue owner notice if owner is set and distinct from actor.
+	// 8. Atomically fulfill the actor's open review request when posting on
+	// the current publication at or after requested_seq (design §5). Historical
+	// posting (viewedSeq < currentSeq) never fulfills a newer request.
+	var fulfilledRequestID string
+	if in.ViewedSeq == cur {
+		var openReqID string
+		var requestedSeq int
+		qerr := tx.QueryRowContext(ctx, s.rebind(`SELECT id, requested_seq FROM artifact_review_request
+			WHERE artifact_id = ? AND reviewer_kind = ? AND reviewer_ref = ? AND state = ?`),
+			in.ArtifactID, in.ActorKind, in.ActorRef, ReviewRequestStateOpen).Scan(&openReqID, &requestedSeq)
+		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+			return HTMLSubmitResult{}, fmt.Errorf("artifacts: query open review request on html submit: %w", qerr)
+		}
+		if qerr == nil && openReqID != "" && in.ViewedSeq >= requestedSeq {
+			fres, ferr := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_review_request
+				SET state = ?, resolved_seq = ?, resolved_by_kind = ?, resolved_by_ref = ?,
+				    resolved_at = ?, updated_at = ?
+				WHERE id = ? AND state = ?`),
+				ReviewRequestStateFulfilled, in.ViewedSeq, in.ActorKind, in.ActorRef,
+				s.timeArg(at), s.timeArg(at), openReqID, ReviewRequestStateOpen)
+			if ferr != nil {
+				return HTMLSubmitResult{}, fmt.Errorf("artifacts: fulfil review request on html submit: %w", ferr)
+			}
+			if fn, ferr := fres.RowsAffected(); ferr != nil {
+				return HTMLSubmitResult{}, fmt.Errorf("artifacts: fulfil review request on html submit: %w", ferr)
+			} else if fn == 1 {
+				fulfilledRequestID = openReqID
+				revActor := &Actor{Kind: in.ActorKind, Ref: in.ActorRef, Authority: AuthorityReviewer}
+				detail := map[string]any{
+					"requestId":    openReqID,
+					"reviewerKind": in.ActorKind,
+					"reviewerRef":  in.ActorRef,
+					"resolvedSeq":  in.ViewedSeq,
+				}
+				if err := s.insertEvent(ctx, tx, in.ArtifactID, EventReviewRequestFulfilled, revActor, at, detail); err != nil {
+					return HTMLSubmitResult{}, err
+				}
+			}
+		}
+	}
+
+	// 9. Queue owner notice if owner is set and distinct from actor.
 	noticeQueued := false
 	if ownerKind != "" && ownerRef != "" && (ownerKind != in.ActorKind || ownerRef != in.ActorRef) {
 		cidsJSON, err := json.Marshal(commentIDs)
@@ -1126,13 +1359,14 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 		noticeQueued = true
 	}
 
-	// 9. Persist operation receipt (24h TTL).
+	// 10. Persist operation receipt (24h TTL).
 	result := HTMLSubmitResult{
-		CommentIDs:   commentIDs,
-		ThreadIDs:    threadIDs,
-		Revision:     newRev,
-		ViewedSeq:    in.ViewedSeq,
-		NoticeQueued: noticeQueued,
+		CommentIDs:         commentIDs,
+		ThreadIDs:          threadIDs,
+		Revision:           newRev,
+		ViewedSeq:          in.ViewedSeq,
+		NoticeQueued:       noticeQueued,
+		FulfilledRequestID: fulfilledRequestID,
 	}
 	resBytes, err := json.Marshal(result)
 	if err != nil {
@@ -1150,6 +1384,138 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 		return HTMLSubmitResult{}, fmt.Errorf("artifacts: commit html submit: %w", err)
 	}
 	return result, nil
+}
+
+// SetHTMLThreadState implements Store: closes or reopens an HTML discussion
+// thread after verifying expectedRev and caller authority (root author or
+// publisher with write authority). Bumps thread rev and discussion revision
+// without emitting a notice.
+func (s *sqlStore) SetHTMLThreadState(ctx context.Context, artifactID, threadID, state string, expectedRev int, actorKind, actorRef string, canPublish bool, now time.Time) (HTMLThread, int64, bool, error) {
+	if state != HTMLThreadStateOpen && state != HTMLThreadStateClosed {
+		return HTMLThread{}, 0, false, errors.New("artifacts: invalid html thread state")
+	}
+	if expectedRev <= 0 {
+		return HTMLThread{}, 0, false, &HTMLThreadConflictError{ThreadID: threadID, StoredRev: 0}
+	}
+	at := now.UTC().Truncate(time.Microsecond)
+
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: begin html thread state change: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.lockLiveArtifact(ctx, tx, artifactID); err != nil {
+		return HTMLThread{}, 0, false, err
+	}
+
+	var t HTMLThread
+	var anchorJSON string
+	var followTag, linkedKind, linkedRef, closedKind, closedRef sql.NullString
+	var followFrom sql.NullInt64
+	var lastAct, closedAt, createdAt dbTime
+	q := `SELECT id, artifact_id, original_seq, anchor_json,
+		following_tag, following_from_seq, linked_by_kind, linked_by_ref,
+		state, rev, last_activity_at, closed_by_kind, closed_by_ref, closed_at, created_at
+		FROM artifact_html_thread
+		WHERE id = ? AND artifact_id = ?`
+	if s.dialect == dialectPostgres {
+		q += ` FOR UPDATE`
+	}
+	err = tx.QueryRowContext(ctx, s.rebind(q), threadID, artifactID).Scan(
+		&t.ID, &t.ArtifactID, &t.OriginalSeq, &anchorJSON,
+		&followTag, &followFrom, &linkedKind, &linkedRef,
+		&t.State, &t.Rev, &lastAct, &closedKind, &closedRef, &closedAt, &createdAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return HTMLThread{}, 0, false, ErrNotFound
+	}
+	if err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: load html thread for state change: %w", err)
+	}
+	if err := json.Unmarshal([]byte(anchorJSON), &t.Anchor); err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: unmarshal thread anchor: %w", err)
+	}
+	t.FollowingTag = followTag.String
+	if followFrom.Valid {
+		v := int(followFrom.Int64)
+		t.FollowingFromSeq = &v
+	}
+	t.LinkedByKind = linkedKind.String
+	t.LinkedByRef = linkedRef.String
+	t.LastActivityAt = lastAct.Time
+	t.ClosedByKind = closedKind.String
+	t.ClosedByRef = closedRef.String
+	if closedAt.Valid {
+		ct := closedAt.Time
+		t.ClosedAt = &ct
+	}
+	t.CreatedAt = createdAt.Time
+
+	var rootKind, rootRef string
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT author_kind, author_ref FROM artifact_html_comment
+		WHERE thread_id = ? AND artifact_id = ? AND ordinal = 1`),
+		threadID, artifactID).Scan(&rootKind, &rootRef); err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: load html thread root author: %w", err)
+	}
+	if !canPublish && (rootKind != actorKind || rootRef != actorRef) {
+		return HTMLThread{}, 0, false, ErrHTMLForbidden
+	}
+	if t.Rev != expectedRev {
+		return HTMLThread{}, 0, false, &HTMLThreadConflictError{ThreadID: threadID, StoredRev: t.Rev}
+	}
+
+	if t.State == state {
+		var discRev sql.NullInt64
+		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT revision FROM artifact_html_change WHERE artifact_id = ?`),
+			artifactID).Scan(&discRev); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return HTMLThread{}, 0, false, fmt.Errorf("artifacts: read html change revision: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return HTMLThread{}, 0, false, fmt.Errorf("artifacts: commit noop html thread state: %w", err)
+		}
+		return t, discRev.Int64, false, nil
+	}
+
+	var nextClosedKind, nextClosedRef, nextClosedAt any
+	if state == HTMLThreadStateClosed {
+		nextClosedKind = actorKind
+		nextClosedRef = actorRef
+		nextClosedAt = s.timeArg(at)
+		t.ClosedByKind = actorKind
+		t.ClosedByRef = actorRef
+		ct := at
+		t.ClosedAt = &ct
+	} else {
+		t.ClosedByKind = ""
+		t.ClosedByRef = ""
+		t.ClosedAt = nil
+	}
+
+	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_html_thread
+		SET state = ?, rev = rev + 1, closed_by_kind = ?, closed_by_ref = ?, closed_at = ?
+		WHERE id = ? AND artifact_id = ? AND rev = ?`),
+		state, nextClosedKind, nextClosedRef, nextClosedAt,
+		threadID, artifactID, expectedRev)
+	if err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: update html thread state: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: update html thread state: %w", err)
+	} else if n != 1 {
+		return HTMLThread{}, 0, false, &HTMLThreadConflictError{ThreadID: threadID, StoredRev: t.Rev}
+	}
+	t.State = state
+	t.Rev++
+
+	newRev, err := s.bumpHTMLChangeRevisionTx(ctx, tx, artifactID, at)
+	if err != nil {
+		return HTMLThread{}, 0, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: commit html thread state: %w", err)
+	}
+	return t, newRev, true, nil
 }
 
 func (s *sqlStore) bumpHTMLChangeRevisionTx(ctx context.Context, tx *sql.Tx, artifactID string, at time.Time) (int64, error) {

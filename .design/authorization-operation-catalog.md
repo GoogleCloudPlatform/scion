@@ -6501,6 +6501,7 @@
 | http_route | POST | `/api/v1/artifacts/{id}/html-discussion/pending/discard` |
 | http_route | POST | `/api/v1/artifacts/{id}/html-discussion/submit` |
 | http_route | PUT | `/api/v1/artifacts/{id}/html-discussion/threads/{threadId}/tag` |
+| http_route | PATCH | `/api/v1/artifacts/{id}/html-discussion/threads/{threadId}` |
 
 **Principals:** `user`, `agent`
 
