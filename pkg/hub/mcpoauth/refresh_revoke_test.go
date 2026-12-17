@@ -78,6 +78,7 @@ func (f *threadSafeFakeDeps) WebPublicURL() string { return f.webPublicURL }
 func (f *threadSafeFakeDeps) StaticClients() []config.MCPOAuthStaticClientConfig {
 	return f.staticClients
 }
+func (f *threadSafeFakeDeps) ClientIP(*http.Request) string          { return "" }
 func (f *threadSafeFakeDeps) HasActiveWebSession(*http.Request) bool { return f.activeSession }
 func (f *threadSafeFakeDeps) InteractiveHumanCaller(*http.Request) (principal.UserIdentity, error) {
 	return f.caller, f.callerErr
