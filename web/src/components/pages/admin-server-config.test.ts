@@ -454,7 +454,7 @@ describe('scion-page-admin-server-config', () => {
     // serviceAccountCreator cannot do.
     expect(text).toContain('roles/iam.serviceAccountAdmin');
     expect(text).not.toContain('serviceAccountCreator');
-    // The v1 settings.yaml has no hub GCP project key; point at the env var.
+    // Point at the SCION_SERVER_HUB_GCPPROJECTID env var rather than the stale hub.gcpProjectId name.
     expect(text).toContain('SCION_SERVER_HUB_GCPPROJECTID');
     expect(text).not.toContain('hub.gcpProjectId');
   });
