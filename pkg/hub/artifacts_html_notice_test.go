@@ -56,6 +56,7 @@ func TestDeliverHTMLOwnerUserNotice(t *testing.T) {
 		ActorRef:      uuid.NewString(),
 		RecipientKind: artifacts.PrincipalKindUser,
 		RecipientRef:  activeID,
+		IsOwner:       true,
 		CommentIDs:    []string{uuid.NewString()},
 		MessageText:   msgText,
 	})
@@ -67,6 +68,27 @@ func TestDeliverHTMLOwnerUserNotice(t *testing.T) {
 	assert.Equal(t, store.NotificationKindArtifactReviewSummary, notifs[0].Kind)
 	assert.Equal(t, artID, notifs[0].ResourceID)
 	assert.Equal(t, msgText, notifs[0].Message)
+
+	// 1b. Active mentioned user (IsOwner=false) receives artifact_review_mention.
+	mentionID := uuid.NewString()
+	createTestUserWithProjectRole(t, st, mentionID, "mentioned-user@test.com", p.ID, store.ProjectRoleMember)
+	mentionMsg := "Ada mentioned you in 1 comment on HTML artifact " + artID + " (v1)."
+	err = deliverHTMLOwnerUserNotice(ctx, srv, artifacthtml.OwnerNoticePayload{
+		DeliveryID:    uuid.NewString(),
+		ArtifactID:    artID,
+		ProjectID:     p.ID,
+		ViewedSeq:     1,
+		RecipientKind: artifacts.PrincipalKindUser,
+		RecipientRef:  mentionID,
+		IsOwner:       false,
+		MessageText:   mentionMsg,
+	})
+	require.NoError(t, err)
+	mentionNotifs, err := st.GetNotifications(ctx, store.SubscriberTypeUser, mentionID, false)
+	require.NoError(t, err)
+	require.Len(t, mentionNotifs, 1)
+	assert.Equal(t, store.NotificationKindArtifactReviewMention, mentionNotifs[0].Kind)
+	assert.Equal(t, mentionMsg, mentionNotifs[0].Message)
 
 	// 2. Suspended user -> suppressed, no notification created.
 	suspendedUser := &store.User{
