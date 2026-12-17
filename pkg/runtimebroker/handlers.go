@@ -7649,8 +7649,9 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 				if _, ok := fileSecrets[as.Key]; !ok {
 					// Check if any alternative env keys satisfy this requirement
 					// via resolved env, inline config env, or, on a
-					// workstation broker only, process env (PR #719 sets
-					// GOOGLE_APPLICATION_CREDENTIALS at startup). A hosted
+					// workstation broker only, process env (either explicitly
+					// set in the user's environment or exported at workstation
+					// startup when auto_inject_gcloud_adc is enabled). A hosted
 					// broker's launch never reads its own env for auth
 					// (GatherAuthWithEnv in broker mode), and a member-written
 					// harness config must not make it read env by name.
