@@ -246,7 +246,7 @@ func TestMCPOAuthStore_DCRClients(t *testing.T) {
 	assert.Equal(t, c1.RegistrationIPHash, got.RegistrationIPHash)
 	assert.Nil(t, got.LastUsedAt)
 	require.NotNil(t, got.ExpiresAt)
-	assert.Equal(t, expActive, *got.ExpiresAt)
+	assert.Equal(t, expActive.UTC(), got.ExpiresAt.UTC())
 
 	usedAt := now.Add(2 * time.Hour)
 	newExp := usedAt.Add(30 * 24 * time.Hour)
@@ -255,9 +255,9 @@ func TestMCPOAuthStore_DCRClients(t *testing.T) {
 	got2, err := cs.GetMCPOAuthClientByClientID(ctx, c1.ClientID)
 	require.NoError(t, err)
 	require.NotNil(t, got2.LastUsedAt)
-	assert.Equal(t, usedAt, *got2.LastUsedAt)
+	assert.Equal(t, usedAt.UTC(), got2.LastUsedAt.UTC())
 	require.NotNil(t, got2.ExpiresAt)
-	assert.Equal(t, newExp, *got2.ExpiresAt)
+	assert.Equal(t, newExp.UTC(), got2.ExpiresAt.UTC())
 
 	_, err = cs.GetMCPOAuthClientByClientID(ctx, "scion_dcr_missing")
 	assert.ErrorIs(t, err, store.ErrNotFound)
