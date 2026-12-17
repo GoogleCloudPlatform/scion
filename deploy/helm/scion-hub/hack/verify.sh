@@ -297,7 +297,10 @@ NO_RENDERED_SETTINGS=(existing-secret)
 # shutdown_grace math (+19: default/custom/zero/null/ge-tgps/negative/fractional
 # checks on hub and relay, config.existingSecret fractional refusal, inline
 # relay >= preStop + 16 boundary checks, plus updated shutdown_grace expectations).
-EXPECTED_TOTAL=416
+# 416 -> 417 for ptone/scion#11887: hub.extraEnv rejects canonical
+# SCION_SERVER_OIDCLOGIN_* (+1 render-failure assertion) and the manifest sweep
+# checks SCION_SERVER_(DATABASE|OIDC|OIDCLOGIN)_.
+EXPECTED_TOTAL=417
 
 failures=0
 assertions=0
@@ -788,7 +791,7 @@ for name in "${PERMUTATIONS[@]}"; do
 done
 
 # --------------------------------------------------------------------------
-step "no SCION_SERVER_DATABASE_* or SCION_SERVER_OIDC_* variable is ever emitted"
+step "no SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* or SCION_SERVER_OIDCLOGIN_* variable is ever emitted"
 # --------------------------------------------------------------------------
 # All three prefixes are rejected because SCION_SERVER_* names are resolved
 # through the server env mapping table (pkg/config/server_env_table.go), which
@@ -847,13 +850,13 @@ for name in "${PERMUTATIONS[@]}"; do
   #                                        before this change all five went GREEN)
   #   append an env-LIST entry          -> FAIL varied  (GREEN before this change)
   #   append an env-MAP entry           -> FAIL minimal (red before it too)
-  if grep -Eq 'SCION_SERVER_(DATABASE|OIDC)_' "$WORK/$name.yaml"; then
-    fail "$name emits a SCION_SERVER_DATABASE_* or SCION_SERVER_OIDC_* variable"
-    grep -En 'SCION_SERVER_(DATABASE|OIDC)_' "$WORK/$name.yaml" || true
+  if grep -Eq 'SCION_SERVER_(DATABASE|OIDC|OIDCLOGIN)_' "$WORK/$name.yaml"; then
+    fail "$name emits a SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* or SCION_SERVER_OIDCLOGIN_* variable"
+    grep -En 'SCION_SERVER_(DATABASE|OIDC|OIDCLOGIN)_' "$WORK/$name.yaml" || true
   elif [[ -n "$_env_names" ]]; then
-    pass "$name emits no SCION_SERVER_DATABASE_/OIDC_ variable"
+    pass "$name emits no SCION_SERVER_DATABASE_/OIDC_/OIDCLOGIN_ variable"
   else
-    fail "$name emits no SCION_SERVER_DATABASE_/OIDC_ variable, but it emits no SCION_SERVER_ variable of any kind either, so this is not evidence about the chart"
+    fail "$name emits no SCION_SERVER_DATABASE_/OIDC_/OIDCLOGIN_ variable, but it emits no SCION_SERVER_ variable of any kind either, so this is not evidence about the chart"
   fi
 done
 
@@ -4348,6 +4351,13 @@ expect_render_failure \
   "${BASE[@]}" \
   --set 'hub.extraEnv[0].name=SCION_SERVER_OIDC_ISSUER_URL' \
   --set 'hub.extraEnv[0].value=https://accounts.example.com'
+
+expect_render_failure \
+  "hub.extraEnv rejects SCION_SERVER_OIDCLOGIN_*" \
+  "hub.extraEnv may not set SCION_SERVER_OIDCLOGIN_ENABLED" \
+  "${BASE[@]}" \
+  --set 'hub.extraEnv[0].name=SCION_SERVER_OIDCLOGIN_ENABLED' \
+  --set 'hub.extraEnv[0].value=true'
 
 expect_render_failure \
   "hub.extraEnv rejects shadowing a variable the chart sets" \

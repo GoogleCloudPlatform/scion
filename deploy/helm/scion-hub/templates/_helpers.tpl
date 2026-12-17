@@ -1036,7 +1036,7 @@ Failing here says so at render time.
 */}}
 {{- $camel := regexReplaceAll "([A-Z]+)([A-Z][a-z])" (regexReplaceAll "([a-z0-9])([A-Z])" $raw "${1}-${2}") "${1}-${2}" }}
 {{- $seg := lower (regexReplaceAll "[^A-Za-z0-9]+" $camel "-") | trimAll "-" }}
-{{- if regexMatch "(^|-)(secret|password|passwd|token|credential|key|apikey|pat)$" $seg }}
+{{- if regexMatch "((^|-)(key|pat)|(secret|password|passwd|token|credential|apikey))$" $seg }}
 {{- fail (printf "%s %q names credential material. Anything on argv or in a plain environment value is readable by anyone with pod read access; credentials are delivered through a Secret. (The match is on the FINAL segment, and the segment separator can be a hyphen, a dot, a colon or a camelCase hump: --admin-token, --admin.token and --adminToken are all rejected, while --token-ttl and --max-tokens are fine.)" .source $n) }}
 {{- end }}
 {{- end }}
@@ -2601,8 +2601,8 @@ hack/verify.sh pins both cases.
 {{- end }}
 {{- range $entry := .Values.hub.extraEnv }}
 {{- $name := toString (dig "name" "" $entry) }}
-{{- if regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS)_" (upper $name) }}
-{{- fail (printf "hub.extraEnv may not set %s (SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* and SCION_SERVER_SECRETS_* are refused). SCION_SERVER_* variables are resolved through the server env mapping table (pkg/config/server_env_table.go), which binds canonical names and legacy underscored aliases alike (for example SCION_SERVER_DATABASE_DRIVER, SCION_SERVER_DATABASE_URL, SCION_SERVER_DATABASE_MAXOPENCONNS, and its alias SCION_SERVER_DATABASE_MAX_OPEN_CONNS). Bound Layer-0 variables are applied AFTER settings.yaml is loaded (applyEnvOverrides, pkg/config/hub_config.go) and win, so the hub runs a configuration this chart did not render and this chart's guards did not see: set the driver to postgres this way and the chart's Cloud SQL, GCS, and effective-HA checks never run, leaving the hub with an unvalidated database configuration at startup. Configure the database through the chart's database.* values or config.extra (rendered into settings.yaml at server.database) instead. The same holds for SCION_SERVER_SECRETS_BACKEND, which binds to server.secrets.backend after settings.yaml and can select gcpsm with no project, a hub that only logs the backend error and runs with no secret backend; configure it through secrets.backend and secrets.gcpsm, which render server.secrets." $name) }}
+{{- if regexMatch "^SCION_SERVER_(DATABASE|OIDC|OIDCLOGIN|SECRETS)_" (upper $name) }}
+{{- fail (printf "hub.extraEnv may not set %s (SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_*, SCION_SERVER_OIDCLOGIN_* and SCION_SERVER_SECRETS_* are refused). SCION_SERVER_* variables are resolved through the server env mapping table (pkg/config/server_env_table.go), which binds canonical names and legacy underscored aliases alike (for example SCION_SERVER_DATABASE_DRIVER, SCION_SERVER_DATABASE_URL, SCION_SERVER_DATABASE_MAXOPENCONNS, and its alias SCION_SERVER_DATABASE_MAX_OPEN_CONNS). Bound Layer-0 variables are applied AFTER settings.yaml is loaded (applyEnvOverrides, pkg/config/hub_config.go) and win, so the hub runs a configuration this chart did not render and this chart's guards did not see: set the driver to postgres this way and the chart's Cloud SQL, GCS, and effective-HA checks never run, leaving the hub with an unvalidated database configuration at startup. Configure the database through the chart's database.* values or config.extra (rendered into settings.yaml at server.database) instead. The same holds for SCION_SERVER_SECRETS_BACKEND, which binds to server.secrets.backend after settings.yaml and can select gcpsm with no project, a hub that only logs the backend error and runs with no secret backend; configure it through secrets.backend and secrets.gcpsm, which render server.secrets." $name) }}
 {{- end }}
 {{- /*
 TWO NAMES THAT REACH THE SETTINGS DOCUMENT THROUGH THE KOANF ENV LAYER, refused
@@ -6162,7 +6162,7 @@ CLI arguments for `scion server start --role relay`.
 {{- $shadowable := list "HOME" "SCION_SERVER_HUB_CONDUIT_PEERSECRET" }}
 {{- range $entry := ($r.extraEnv | default (list)) }}
 {{- $name := toString (dig "name" "" $entry) }}
-{{- if or (regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS|RELAY)_" (upper $name)) (and (hasPrefix "SCION_SERVER_HUB_CONDUIT_" (upper $name)) (ne (upper $name) "SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE")) }}
+{{- if or (regexMatch "^SCION_SERVER_(DATABASE|OIDC|OIDCLOGIN|SECRETS|RELAY)_" (upper $name)) (and (hasPrefix "SCION_SERVER_HUB_CONDUIT_" (upper $name)) (ne (upper $name) "SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE")) }}
 {{- fail (printf "relay.extraEnv may not set %s: configure relay database, conduit and server.relay settings through the chart values instead." $name) }}
 {{- end }}
 {{- if has (upper $name) (list "SCION_SERVER_SESSION_SECRET" "SESSION_SECRET" "K_SERVICE") }}
