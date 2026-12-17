@@ -20,6 +20,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 )
 
 // Long-lived streams re-check the credential that opened them.
@@ -90,23 +92,68 @@ func (s *Server) streamCredentialStillAuthorized(ctx context.Context, resource R
 	return checkStreamCredential(s, ctx, resource, action, permission) == streamCredentialOK
 }
 
+// requestCredentialIsRecheckedBearer reports whether the credential of the
+// request in ctx is a revocable bearer token subject to periodic live re-check
+// on long-lived streams (a user access token or an MCP OAuth 2.1 access token).
+func requestCredentialIsRecheckedBearer(ctx context.Context) bool {
+	credential := GetCredentialContextFromContext(ctx)
+	if credential.Kind == "" {
+		credential = credentialContextForIdentity(GetIdentityFromContext(ctx))
+	}
+	return credential.Kind == CredentialKindUAT || credential.Kind == CredentialKindOAuth
+}
+
+// oauthBearerStillValid reports whether the MCP OAuth 2.1 access token
+// identified by tokenID still validates for user: both hub.mcp_server and
+// hub.mcp_oauth must be enabled, the access token and its parent grant must
+// exist, belong to user, and remain unrevoked and unexpired with a valid
+// boundary, and the user must remain an active, non-reserved human account.
+func oauthBearerStillValid(s *Server, ctx context.Context, user UserIdentity, tokenID string) bool {
+	if !s.experimentEnabled(experiments.MCPServer) || !s.experimentEnabled(experiments.MCPOAuth) {
+		return false
+	}
+	tok, err := s.store.GetMCPOAuthAccessToken(ctx, tokenID)
+	if err != nil || tok == nil || tok.Revoked || tok.UserID != user.ID() {
+		return false
+	}
+	if time.Until(tok.ExpiresAt) <= 0 {
+		return false
+	}
+	if tok.ValidateBoundary() != nil {
+		return false
+	}
+	grant, err := s.store.GetMCPOAuthGrant(ctx, tok.GrantID)
+	if err != nil || grant == nil || grant.Revoked || grant.UserID != user.ID() {
+		return false
+	}
+	u, err := checkUserAccount(ctx, s.store, PrincipalContext{Kind: PrincipalKindUser, ID: tok.UserID})
+	if err != nil || !u.IsHumanKind() {
+		return false
+	}
+	if s.authConfig.isTransportIdentity(u.Email) || isReservedTestIdentityEmail(u.Email) {
+		return false
+	}
+	return true
+}
+
 // streamTokenStillAuthorized is the re-check of a stream that ends only
-// for a user access token: a request whose credential is a user access
-// token must pass streamCredentialStillAuthorized; any other credential
-// passes, so sessions, dev and agent credentials keep their stream.
+// for a revocable bearer token (UAT or MCP OAuth access token): a request
+// whose credential is a UAT or OAuth access token must pass
+// streamCredentialStillAuthorized; any other credential passes, so sessions,
+// dev and agent credentials keep their stream.
 func (s *Server) streamTokenStillAuthorized(ctx context.Context, resource Resource, action Action, permission string) bool {
-	if !requestCredentialIsUAT(ctx) {
+	if !requestCredentialIsRecheckedBearer(ctx) {
 		return true
 	}
 	return s.streamCredentialStillAuthorized(ctx, resource, action, permission)
 }
 
 // streamTokenRecheck returns the channel a stream selects on to re-check a
-// user access token credential every streamCredentialRecheckInterval, and
+// revocable bearer token credential every streamCredentialRecheckInterval, and
 // the function that stops it. For any other credential the channel is nil
 // and never fires.
 func streamTokenRecheck(ctx context.Context) (<-chan time.Time, func()) {
-	if !requestCredentialIsUAT(ctx) {
+	if !requestCredentialIsRecheckedBearer(ctx) {
 		return nil, func() {}
 	}
 	t := time.NewTicker(streamCredentialRecheckInterval)

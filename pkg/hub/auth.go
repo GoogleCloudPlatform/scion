@@ -1223,6 +1223,8 @@ func isUnauthenticatedEndpoint(path string) bool {
 		return true
 	case "/api/v1/mcp-oauth/register": // RFC 7591 Dynamic Client Registration (proxied by MCP listener)
 		return true
+	case "/api/v1/mcp-oauth/revoke": // RFC 7009 token revocation endpoint (proxied by MCP listener)
+		return true
 	case "/.well-known/openid-configuration": // OIDC discovery document (public metadata)
 		return true
 	case "/.well-known/jwks.json": // OIDC JSON Web Key Set (public keys)

@@ -166,6 +166,42 @@ func validateMCPOAuthBoundary(boundaryKind, projectID string) error {
 	return nil
 }
 
+// MCPOAuthRefreshToken is a rotating, revocable OAuth 2.1 refresh token (scion_ort_*).
+type MCPOAuthRefreshToken struct {
+	ID        string
+	GrantID   string
+	ParentID  string
+	UserID    string
+	ClientID  string
+	TokenHash string
+	Resource  string
+	RotatedAt *time.Time
+	Revoked   bool
+	ExpiresAt time.Time
+	CreatedAt time.Time
+}
+
+// MCPOAuthSweepCutoffs defines the retention cutoffs for purging past-retention
+// expired and terminal MCP OAuth rows. Every cutoff is a strict upper bound.
+type MCPOAuthSweepCutoffs struct {
+	AuthRequestsExpiresBefore   time.Time
+	AuthCodesExpiresBefore      time.Time
+	AccessTokensExpiresBefore   time.Time
+	RefreshTokensTerminalBefore time.Time
+	GrantsRevokedBefore         time.Time
+	ClientsExpiresBefore        time.Time
+}
+
+// MCPOAuthSweepResult counts rows purged per table during a lifecycle sweep.
+type MCPOAuthSweepResult struct {
+	AuthRequestsDeleted  int
+	AuthCodesDeleted     int
+	AccessTokensDeleted  int
+	RefreshTokensDeleted int
+	GrantsDeleted        int
+	ClientsDeleted       int
+}
+
 // MCPOAuthStore defines persistence operations for the MCP OAuth 2.1 Authorization Server.
 type MCPOAuthStore interface {
 	CreateMCPOAuthClient(ctx context.Context, client *MCPOAuthClient) error
@@ -180,10 +216,19 @@ type MCPOAuthStore interface {
 
 	GetMCPOAuthAuthCodeByHash(ctx context.Context, codeHash string) (*MCPOAuthAuthCode, error)
 	ConsumeMCPOAuthAuthCodeAndMintAccessToken(ctx context.Context, codeID string, now time.Time, token *MCPOAuthAccessToken) (bool, error)
+	ConsumeMCPOAuthAuthCodeAndMintTokens(ctx context.Context, codeID string, now time.Time, accessToken *MCPOAuthAccessToken, refreshToken *MCPOAuthRefreshToken) (bool, error)
 
 	GetMCPOAuthGrant(ctx context.Context, id string) (*MCPOAuthGrant, error)
 	RevokeMCPOAuthGrantFamily(ctx context.Context, grantID string, now time.Time) error
+	RevokeMCPOAuthForUser(ctx context.Context, userID string, now time.Time) (int, error)
 
+	GetMCPOAuthAccessToken(ctx context.Context, id string) (*MCPOAuthAccessToken, error)
 	GetMCPOAuthAccessTokenByHash(ctx context.Context, keyHash string) (*MCPOAuthAccessToken, error)
+	RevokeMCPOAuthAccessToken(ctx context.Context, id string) error
 	TouchMCPOAuthAccessTokenLastUsed(ctx context.Context, id string, usedAt time.Time) error
+
+	GetMCPOAuthRefreshTokenByHash(ctx context.Context, tokenHash string) (*MCPOAuthRefreshToken, error)
+	RotateMCPOAuthRefreshToken(ctx context.Context, oldRefreshTokenID string, now time.Time, newRefreshToken *MCPOAuthRefreshToken, newAccessToken *MCPOAuthAccessToken) (bool, error)
+
+	SweepMCPOAuthExpired(ctx context.Context, cutoffs MCPOAuthSweepCutoffs) (MCPOAuthSweepResult, error)
 }

@@ -1555,3 +1555,85 @@ func LogSystemOneEvaluationEvent(ctx context.Context, logger AuditLogger, event 
 		_ = a.LogSystemOneEvaluationEvent(ctx, event)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// MCP OAuth 2.1 audit events
+// ---------------------------------------------------------------------------
+
+// MCPOAuthAuditEvent represents a secret-free MCP OAuth 2.1 security audit event.
+type MCPOAuthAuditEvent struct {
+	EventType   string         `json:"eventType"`
+	ActorUserID string         `json:"actorUserId,omitempty"`
+	Details     map[string]any `json:"details,omitempty"`
+	Timestamp   time.Time      `json:"timestamp"`
+}
+
+type mcpOAuthAuditor interface {
+	LogMCPOAuthEvent(ctx context.Context, event *MCPOAuthAuditEvent) error
+}
+
+// LogMCPOAuthEvent logs a secret-free MCP OAuth 2.1 audit event through the
+// structured hub.audit logger pipeline.
+func (l *LogAuditLogger) LogMCPOAuthEvent(ctx context.Context, event *MCPOAuthAuditEvent) error {
+	if l == nil || event == nil {
+		return nil
+	}
+	ts := event.Timestamp
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	level := slog.LevelInfo
+	if strings.Contains(event.EventType, "replay") || strings.Contains(event.EventType, "reuse") {
+		level = slog.LevelWarn
+	}
+	prefix := l.prefix
+	if prefix == "" {
+		prefix = "[Hub Audit]"
+	}
+	attrs := []slog.Attr{
+		slog.String("audit_prefix", prefix),
+		slog.String("event_type", event.EventType),
+		slog.String("actor_user_id", event.ActorUserID),
+		slog.String("timestamp", ts.UTC().Format(time.RFC3339)),
+	}
+	if len(event.Details) > 0 {
+		keys := make([]string, 0, len(event.Details))
+		for k := range event.Details {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if isSecretMCPOAuthAuditKey(k) {
+				continue
+			}
+			attrs = append(attrs, slog.Any("detail_"+k, event.Details[k]))
+		}
+	}
+	l.logger().LogAttrs(ctx, level, prefix+" mcp_oauth audit event", attrs...)
+	return nil
+}
+
+func isSecretMCPOAuthAuditKey(key string) bool {
+	lower := strings.ToLower(key)
+	switch lower {
+	case "token_id", "token_type", "token_type_hint":
+		return false
+	}
+	for _, forbidden := range []string{"token", "code", "verifier", "secret", "password", "hash"} {
+		if strings.Contains(lower, forbidden) {
+			return true
+		}
+	}
+	return false
+}
+
+// LogMCPOAuthAuditEvent emits event through logger when logger supports MCP
+// OAuth 2.1 audit events.
+func LogMCPOAuthAuditEvent(ctx context.Context, logger AuditLogger, event *MCPOAuthAuditEvent) {
+	if logger == nil || event == nil {
+		return
+	}
+	if a, ok := logger.(mcpOAuthAuditor); ok {
+		_ = a.LogMCPOAuthEvent(ctx, event)
+	}
+}

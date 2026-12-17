@@ -844,15 +844,17 @@ func requestCredentialIsUAT(ctx context.Context) bool {
 }
 
 // bearerStillValid reports whether the credential of the request in ctx
-// still validates. A request whose credential is not a user access token
-// (requestCredentialIsUAT) passes. For a user access token the stored token
-// must exist, must not be revoked or expired, must have a valid boundary and
-// must belong to the request's user, and that user must exist, be active
-// (checkUserAccount), and be a human account (IsHumanKind). A token
-// credential without a token ID, a request without a user identity and any
-// lookup error fail the check.
+// still validates. A request whose credential is not a revocable bearer token
+// (requestCredentialIsRecheckedBearer) passes. For a user access token the
+// stored token must exist, must not be revoked or expired, must have a valid
+// boundary and must belong to the request's user, and that user must exist, be
+// active (checkUserAccount), and be a human account (IsHumanKind). For an MCP
+// OAuth 2.1 access token, oauthBearerStillValid checks the access token, its
+// grant, experiment flags, and user eligibility. A token credential without a
+// token ID, a request without a user identity and any lookup error fail the
+// check.
 func (s *Server) bearerStillValid(ctx context.Context) bool {
-	if !requestCredentialIsUAT(ctx) {
+	if !requestCredentialIsRecheckedBearer(ctx) {
 		return true
 	}
 	if s.store == nil {
@@ -868,6 +870,9 @@ func (s *Server) bearerStillValid(ctx context.Context) bool {
 	}
 	if credential.ID == "" {
 		return false
+	}
+	if credential.Kind == CredentialKindOAuth {
+		return oauthBearerStillValid(s, ctx, user, credential.ID)
 	}
 	token, err := s.store.GetUserAccessToken(ctx, credential.ID)
 	if err != nil || token == nil || token.Revoked || token.UserID != user.ID() {

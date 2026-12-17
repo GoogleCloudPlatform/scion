@@ -43,10 +43,12 @@ var (
 )
 
 const (
-	authRequestTTL = 10 * time.Minute
-	authCodeTTL    = 60 * time.Second
-	accessTokenTTL = time.Hour
-	dcrClientTTL   = 30 * 24 * time.Hour
+	authRequestTTL          = 10 * time.Minute
+	authCodeTTL             = 60 * time.Second
+	accessTokenTTL          = time.Hour
+	dcrClientTTL            = 30 * 24 * time.Hour
+	refreshTokenIdleTTL     = 30 * 24 * time.Hour
+	refreshTokenAbsoluteTTL = 90 * 24 * time.Hour
 )
 
 // Deps supplies live-read Hub dependencies to mcpoauth.Service. Every getter
@@ -182,6 +184,7 @@ type CanonicalEndpoints struct {
 	AuthorizationEndpoint string
 	TokenEndpoint         string
 	RegistrationEndpoint  string
+	RevocationEndpoint    string
 }
 
 // ResolveCanonicalEndpoints validates server.mcp.public_url and derives the
@@ -240,6 +243,7 @@ func ResolveCanonicalEndpoints(publicURL, mcpPath, webPublicURL string) (Canonic
 		AuthorizationEndpoint: webBase + "/oauth/authorize",
 		TokenEndpoint:         issuerURL + "/oauth/token",
 		RegistrationEndpoint:  issuerURL + "/oauth/register",
+		RevocationEndpoint:    issuerURL + "/oauth/revoke",
 	}, true
 }
 

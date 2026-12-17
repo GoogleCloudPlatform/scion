@@ -370,6 +370,10 @@ func (r *ReadOnlyStore) ConsumeMCPOAuthAuthCodeAndMintAccessToken(_ context.Cont
 	return false, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) ConsumeMCPOAuthAuthCodeAndMintTokens(_ context.Context, _ string, _ time.Time, _ *store.MCPOAuthAccessToken, _ *store.MCPOAuthRefreshToken) (bool, error) {
+	return false, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ConsumeMCPOAuthAuthRequest(_ context.Context, _ string, _ time.Time) (bool, error) {
 	return false, ErrReadOnly
 }
@@ -2269,6 +2273,10 @@ func (r *ReadOnlyStore) GetMCPAuthAttemptByRequestID(_ context.Context, _ string
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) GetMCPOAuthAccessToken(_ context.Context, _ string) (*store.MCPOAuthAccessToken, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) GetMCPOAuthAccessTokenByHash(_ context.Context, _ string) (*store.MCPOAuthAccessToken, error) {
 	return nil, ErrReadOnly
 }
@@ -2286,6 +2294,10 @@ func (r *ReadOnlyStore) GetMCPOAuthClientByClientID(_ context.Context, _ string)
 }
 
 func (r *ReadOnlyStore) GetMCPOAuthGrant(_ context.Context, _ string) (*store.MCPOAuthGrant, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetMCPOAuthRefreshTokenByHash(_ context.Context, _ string) (*store.MCPOAuthRefreshToken, error) {
 	return nil, ErrReadOnly
 }
 
@@ -5010,6 +5022,14 @@ func (r *ReadOnlyStore) RevokeInviteCode(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) RevokeMCPOAuthAccessToken(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) RevokeMCPOAuthForUser(_ context.Context, _ string, _ time.Time) (int, error) {
+	return 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) RevokeMCPOAuthGrantFamily(_ context.Context, _ string, _ time.Time) error {
 	return ErrReadOnly
 }
@@ -5036,6 +5056,10 @@ func (r *ReadOnlyStore) RevokeUserAccessTokensForUserProject(_ context.Context, 
 
 func (r *ReadOnlyStore) RollbackSecretRequestClaim(_ context.Context, _ *store.RollbackSecretRequestClaimInput) (int, error) {
 	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) RotateMCPOAuthRefreshToken(_ context.Context, _ string, _ time.Time, _ *store.MCPOAuthRefreshToken, _ *store.MCPOAuthAccessToken) (bool, error) {
+	return false, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) RotateWebhookEndpointSecret(_ context.Context, _ string, _ string, _ int, _ time.Time) (*store.WebhookEndpoint, error) {
@@ -5262,6 +5286,10 @@ func (r *ReadOnlyStore) SwapRunIntent(_ context.Context, _ string, _ store.RunIn
 
 func (r *ReadOnlyStore) SwapSystemRunIntent(_ context.Context, _ string, _ store.RunIntent) (store.RunIntent, time.Time, error) {
 	return "", time.Time{}, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) SweepMCPOAuthExpired(_ context.Context, _ store.MCPOAuthSweepCutoffs) (store.MCPOAuthSweepResult, error) {
+	return store.MCPOAuthSweepResult{}, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) SweepMeterHealthBatch(_ context.Context, _ time.Time, _ int) (int64, error) {

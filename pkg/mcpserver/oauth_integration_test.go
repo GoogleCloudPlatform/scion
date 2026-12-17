@@ -728,3 +728,177 @@ func TestMCPOAuth_DCR_EndToEndFlow(t *testing.T) {
 		t.Fatalf("expected MCP initialize result, got: %s", rec.Body.String())
 	}
 }
+
+func TestOAuth21_RefreshRotationAndRevokeProxy(t *testing.T) {
+	ctx := context.Background()
+	publicURL := "https://mcp.example.com/mcp"
+	staticClients := []config.MCPOAuthStaticClientConfig{
+		{
+			ClientID:     "p3-proxy-client",
+			ClientName:   "P3 Proxy Client",
+			RedirectURIs: []string{"http://127.0.0.1/callback"},
+		},
+	}
+
+	hubSrv, mcpSrv, st, ops := newOAuthIntegrationStack(t, publicURL, staticClients)
+	setExperiments(t, st, ops, map[string]bool{
+		experiments.MCPServer: true,
+		experiments.MCPOAuth:  true,
+	})
+
+	alice := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "alice@example.com",
+		DisplayName: "Alice",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+		Kind:        store.UserKindHuman,
+	}
+	if err := st.CreateUser(ctx, alice); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	aliceJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      alice.ID,
+		Email:       alice.Email,
+		DisplayName: alice.DisplayName,
+		Role:        alice.Role,
+		ClientType:  hub.ClientTypeWeb,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken: %v", err)
+	}
+
+	// 1. Check AS metadata advertises refresh_token + revocation_endpoint via MCP listener.
+	asRec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(asRec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
+	if asRec.Code != http.StatusOK {
+		t.Fatalf("AS metadata expected 200, got %d: %s", asRec.Code, asRec.Body.String())
+	}
+	var asMeta oauthex.AuthServerMeta
+	if err := json.Unmarshal(asRec.Body.Bytes(), &asMeta); err != nil {
+		t.Fatalf("decode AS meta: %v", err)
+	}
+	if asMeta.RevocationEndpoint != "https://mcp.example.com/oauth/revoke" {
+		t.Fatalf("unexpected revocation_endpoint %q", asMeta.RevocationEndpoint)
+	}
+
+	// 2. Authorize + Consent + Initial token exchange via MCP listener.
+	verifier := "abcdefghijklmnopqrstuvwxyz0123456789-._~PROXY"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	redirectURI := "http://127.0.0.1:49300/callback"
+
+	authQ := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {"p3-proxy-client"},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"resource":              {publicURL},
+		"scope":                 {"mcp:messaging"},
+		"state":                 {"st-p3"},
+	}
+	authReq := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQ.Encode(), nil)
+	authReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	authRec := httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusFound {
+		t.Fatalf("authorize expected 302, got %d: %s", authRec.Code, authRec.Body.String())
+	}
+	consentID := strings.TrimPrefix(authRec.Header().Get("Location"), "/oauth/consent/")
+
+	consentReq := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+consentID, strings.NewReader(`{"decision":"approve","boundary_kind":"hub"}`))
+	consentReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	consentReq.Header.Set("Content-Type", "application/json")
+	consentRec := httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(consentRec, consentReq)
+	if consentRec.Code != http.StatusOK {
+		t.Fatalf("consent expected 200, got %d: %s", consentRec.Code, consentRec.Body.String())
+	}
+	var consentResp struct {
+		RedirectURL string `json:"redirect_url"`
+	}
+	if err := json.Unmarshal(consentRec.Body.Bytes(), &consentResp); err != nil {
+		t.Fatalf("decode consent: %v", err)
+	}
+	u, err := url.Parse(consentResp.RedirectURL)
+	if err != nil {
+		t.Fatalf("parse redirect: %v", err)
+	}
+	code := u.Query().Get("code")
+
+	tokForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {"p3-proxy-client"},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+		"resource":      {publicURL},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokRec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(tokRec, tokReq)
+	if tokRec.Code != http.StatusOK {
+		t.Fatalf("token exchange expected 200, got %d: %s", tokRec.Code, tokRec.Body.String())
+	}
+	var initial struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(tokRec.Body.Bytes(), &initial); err != nil {
+		t.Fatalf("decode token response: %v", err)
+	}
+	if !strings.HasPrefix(initial.RefreshToken, store.MCPOAuthRefreshTokenPrefix) {
+		t.Fatalf("expected scion_ort_ refresh token, got %q", initial.RefreshToken)
+	}
+
+	// 3. Refresh via MCP listener POST /oauth/token.
+	refForm := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {initial.RefreshToken},
+		"client_id":     {"p3-proxy-client"},
+		"resource":      {publicURL},
+	}
+	refReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(refForm.Encode()))
+	refReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	refRec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(refRec, refReq)
+	if refRec.Code != http.StatusOK {
+		t.Fatalf("refresh expected 200, got %d: %s", refRec.Code, refRec.Body.String())
+	}
+	var refreshed struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(refRec.Body.Bytes(), &refreshed); err != nil {
+		t.Fatalf("decode refresh response: %v", err)
+	}
+
+	// 4. Revoke refresh token via MCP listener POST /oauth/revoke.
+	revForm := url.Values{
+		"token":           {refreshed.RefreshToken},
+		"token_type_hint": {"refresh_token"},
+		"client_id":       {"p3-proxy-client"},
+	}
+	revReq := httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(revForm.Encode()))
+	revReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	revRec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(revRec, revReq)
+	if revRec.Code != http.StatusOK {
+		t.Fatalf("revoke expected 200, got %d: %s", revRec.Code, revRec.Body.String())
+	}
+	if revRec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on /oauth/revoke, got %q", revRec.Header().Get("Cache-Control"))
+	}
+
+	// 5. Revoked access token is now rejected at /mcp with 401.
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	mcpReq.Header.Set("Authorization", "Bearer "+refreshed.AccessToken)
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpRec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(mcpRec, mcpReq)
+	if mcpRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after /oauth/revoke, got %d: %s", mcpRec.Code, mcpRec.Body.String())
+	}
+}

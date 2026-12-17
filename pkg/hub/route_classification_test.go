@@ -299,6 +299,7 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/mcp-oauth/authorization-server-metadata":       "public:mcp-oauth",
 	"/api/v1/mcp-oauth/token":                               "public:mcp-oauth",
 	"/api/v1/mcp-oauth/register":                            "public:mcp-oauth",
+	"/api/v1/mcp-oauth/revoke":                              "public:mcp-oauth",
 	"/api/v1/oauth/consent/{id}":                            "authenticated:mcp-oauth",
 	"/api/v1/system/identity":                               "workstation:system",
 	"/api/v1/system/status":                                 "workstation:system",

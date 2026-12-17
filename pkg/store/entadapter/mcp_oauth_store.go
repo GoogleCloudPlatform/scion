@@ -251,6 +251,25 @@ func (s *MCPOAuthStore) TouchMCPOAuthClientLastUsed(ctx context.Context, id stri
 	return mapError(err)
 }
 
+func entRefreshTokenToStore(e *ent.MCPOAuthRefreshToken) *store.MCPOAuthRefreshToken {
+	rt := &store.MCPOAuthRefreshToken{
+		ID:        e.ID.String(),
+		GrantID:   e.GrantID.String(),
+		UserID:    e.UserID.String(),
+		ClientID:  e.ClientID,
+		TokenHash: e.TokenHash,
+		Resource:  e.Resource,
+		RotatedAt: e.RotatedAt,
+		Revoked:   e.Revoked,
+		ExpiresAt: e.ExpiresAt,
+		CreatedAt: e.CreatedAt,
+	}
+	if e.ParentID != nil {
+		rt.ParentID = e.ParentID.String()
+	}
+	return rt
+}
+
 func (s *MCPOAuthStore) CreateMCPOAuthAuthRequest(ctx context.Context, req *store.MCPOAuthAuthRequest) error {
 	if req == nil {
 		return fmt.Errorf("%w: auth request is nil", store.ErrInvalidInput)
@@ -475,6 +494,10 @@ func (s *MCPOAuthStore) GetMCPOAuthAuthCodeByHash(ctx context.Context, codeHash 
 }
 
 func (s *MCPOAuthStore) ConsumeMCPOAuthAuthCodeAndMintAccessToken(ctx context.Context, codeID string, now time.Time, token *store.MCPOAuthAccessToken) (bool, error) {
+	return s.ConsumeMCPOAuthAuthCodeAndMintTokens(ctx, codeID, now, token, nil)
+}
+
+func (s *MCPOAuthStore) ConsumeMCPOAuthAuthCodeAndMintTokens(ctx context.Context, codeID string, now time.Time, token *store.MCPOAuthAccessToken, refresh *store.MCPOAuthRefreshToken) (bool, error) {
 	if token == nil {
 		return false, fmt.Errorf("%w: token is nil", store.ErrInvalidInput)
 	}
@@ -518,6 +541,24 @@ func (s *MCPOAuthStore) ConsumeMCPOAuthAuthCodeAndMintAccessToken(ctx context.Co
 		ceilingJSON = &raw
 	}
 
+	var (
+		refreshUID       uuid.UUID
+		refreshParentUID *uuid.UUID
+	)
+	if refresh != nil {
+		refreshUID, err = parseUUID(refresh.ID)
+		if err != nil {
+			return false, err
+		}
+		if refresh.ParentID != "" {
+			parsed, err := parseUUID(refresh.ParentID)
+			if err != nil {
+				return false, err
+			}
+			refreshParentUID = &parsed
+		}
+	}
+
 	now = now.UTC().Truncate(time.Microsecond)
 	if token.CreatedAt.IsZero() {
 		token.CreatedAt = now
@@ -525,6 +566,14 @@ func (s *MCPOAuthStore) ConsumeMCPOAuthAuthCodeAndMintAccessToken(ctx context.Co
 		token.CreatedAt = token.CreatedAt.UTC().Truncate(time.Microsecond)
 	}
 	token.ExpiresAt = token.ExpiresAt.UTC().Truncate(time.Microsecond)
+	if refresh != nil {
+		if refresh.CreatedAt.IsZero() {
+			refresh.CreatedAt = now
+		} else {
+			refresh.CreatedAt = refresh.CreatedAt.UTC().Truncate(time.Microsecond)
+		}
+		refresh.ExpiresAt = refresh.ExpiresAt.UTC().Truncate(time.Microsecond)
+	}
 
 	run := func(c *ent.Client) (bool, error) {
 		n, err := c.MCPOAuthAuthCode.Update().
@@ -563,6 +612,25 @@ func (s *MCPOAuthStore) ConsumeMCPOAuthAuthCodeAndMintAccessToken(ctx context.Co
 		}
 		if _, err := tb.Save(ctx); err != nil {
 			return false, mapError(err)
+		}
+
+		if refresh != nil {
+			rb := c.MCPOAuthRefreshToken.Create().
+				SetID(refreshUID).
+				SetGrantID(grantUID).
+				SetUserID(userUID).
+				SetClientID(refresh.ClientID).
+				SetTokenHash(refresh.TokenHash).
+				SetResource(refresh.Resource).
+				SetRevoked(false).
+				SetExpiresAt(refresh.ExpiresAt).
+				SetCreatedAt(refresh.CreatedAt)
+			if refreshParentUID != nil {
+				rb = rb.SetParentID(*refreshParentUID)
+			}
+			if _, err := rb.Save(ctx); err != nil {
+				return false, mapError(err)
+			}
 		}
 
 		_, err = c.MCPOAuthGrant.Update().
@@ -679,6 +747,379 @@ func (s *MCPOAuthStore) TouchMCPOAuthAccessTokenLastUsed(ctx context.Context, id
 		SetLastUsedAt(usedAt).
 		Save(ctx)
 	return mapError(err)
+}
+
+func (s *MCPOAuthStore) GetMCPOAuthAccessToken(ctx context.Context, id string) (*store.MCPOAuthAccessToken, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return nil, err
+	}
+	e, err := s.client.MCPOAuthAccessToken.Get(ctx, uid)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entAccessTokenToStore(e), nil
+}
+
+func (s *MCPOAuthStore) RevokeMCPOAuthAccessToken(ctx context.Context, id string) error {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.MCPOAuthAccessToken.Update().
+		Where(mcpoauthaccesstoken.ID(uid)).
+		SetRevoked(true).
+		Save(ctx)
+	return mapError(err)
+}
+
+func (s *MCPOAuthStore) RevokeMCPOAuthForUser(ctx context.Context, userID string, now time.Time) (int, error) {
+	userUID, err := parseUUID(userID)
+	if err != nil {
+		return 0, err
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+
+	run := func(c *ent.Client) (int, error) {
+		n, err := c.MCPOAuthGrant.Update().
+			Where(
+				mcpoauthgrant.UserID(userUID),
+				mcpoauthgrant.Revoked(false),
+			).
+			SetRevoked(true).
+			SetRevokedAt(now).
+			SetUpdatedAt(now).
+			Save(ctx)
+		if err != nil {
+			return 0, mapError(err)
+		}
+		if _, err := c.MCPOAuthAccessToken.Update().
+			Where(
+				mcpoauthaccesstoken.UserID(userUID),
+				mcpoauthaccesstoken.Revoked(false),
+			).
+			SetRevoked(true).
+			Save(ctx); err != nil {
+			return 0, mapError(err)
+		}
+		if _, err := c.MCPOAuthRefreshToken.Update().
+			Where(
+				mcpoauthrefreshtoken.UserID(userUID),
+				mcpoauthrefreshtoken.Revoked(false),
+			).
+			SetRevoked(true).
+			Save(ctx); err != nil {
+			return 0, mapError(err)
+		}
+		return n, nil
+	}
+
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	n, err := run(tx.Client())
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
+}
+
+func (s *MCPOAuthStore) GetMCPOAuthRefreshTokenByHash(ctx context.Context, tokenHash string) (*store.MCPOAuthRefreshToken, error) {
+	if strings.TrimSpace(tokenHash) == "" {
+		return nil, store.ErrNotFound
+	}
+	e, err := s.client.MCPOAuthRefreshToken.Query().
+		Where(mcpoauthrefreshtoken.TokenHash(tokenHash)).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entRefreshTokenToStore(e), nil
+}
+
+func (s *MCPOAuthStore) RotateMCPOAuthRefreshToken(ctx context.Context, oldRefreshTokenID string, now time.Time, newRefreshToken *store.MCPOAuthRefreshToken, newAccessToken *store.MCPOAuthAccessToken) (bool, error) {
+	if newRefreshToken == nil || newAccessToken == nil {
+		return false, fmt.Errorf("%w: new refresh token and access token are required", store.ErrInvalidInput)
+	}
+	if err := newAccessToken.ValidateBoundary(); err != nil {
+		return false, err
+	}
+	oldUID, err := parseUUID(oldRefreshTokenID)
+	if err != nil {
+		return false, err
+	}
+	newRefreshUID, err := parseUUID(newRefreshToken.ID)
+	if err != nil {
+		return false, err
+	}
+	newAccessUID, err := parseUUID(newAccessToken.ID)
+	if err != nil {
+		return false, err
+	}
+	grantUID, err := parseUUID(newRefreshToken.GrantID)
+	if err != nil {
+		return false, err
+	}
+	userUID, err := parseUUID(newRefreshToken.UserID)
+	if err != nil {
+		return false, err
+	}
+	var parentUID *uuid.UUID
+	if newRefreshToken.ParentID != "" {
+		parsed, err := parseUUID(newRefreshToken.ParentID)
+		if err != nil {
+			return false, err
+		}
+		parentUID = &parsed
+	}
+	var projectUID *uuid.UUID
+	if newAccessToken.ProjectID != "" {
+		parsed, err := parseUUID(newAccessToken.ProjectID)
+		if err != nil {
+			return false, err
+		}
+		projectUID = &parsed
+	}
+	scopesJSON, err := marshalStringSliceJSON(newAccessToken.Scopes)
+	if err != nil {
+		return false, fmt.Errorf("marshal token scopes: %w", err)
+	}
+	var ceilingJSON *string
+	if newAccessToken.CeilingPermissionIDsSet {
+		raw, err := marshalStringSliceJSON(newAccessToken.CeilingPermissionIDs)
+		if err != nil {
+			return false, fmt.Errorf("marshal ceiling permission ids: %w", err)
+		}
+		ceilingJSON = &raw
+	}
+
+	now = now.UTC().Truncate(time.Microsecond)
+	if newRefreshToken.CreatedAt.IsZero() {
+		newRefreshToken.CreatedAt = now
+	} else {
+		newRefreshToken.CreatedAt = newRefreshToken.CreatedAt.UTC().Truncate(time.Microsecond)
+	}
+	newRefreshToken.ExpiresAt = newRefreshToken.ExpiresAt.UTC().Truncate(time.Microsecond)
+	if newAccessToken.CreatedAt.IsZero() {
+		newAccessToken.CreatedAt = now
+	} else {
+		newAccessToken.CreatedAt = newAccessToken.CreatedAt.UTC().Truncate(time.Microsecond)
+	}
+	newAccessToken.ExpiresAt = newAccessToken.ExpiresAt.UTC().Truncate(time.Microsecond)
+
+	run := func(c *ent.Client) (bool, error) {
+		grantActive, err := c.MCPOAuthGrant.Query().
+			Where(
+				mcpoauthgrant.ID(grantUID),
+				mcpoauthgrant.Revoked(false),
+			).
+			Exist(ctx)
+		if err != nil {
+			return false, mapError(err)
+		}
+		if !grantActive {
+			return false, nil
+		}
+
+		n, err := c.MCPOAuthRefreshToken.Update().
+			Where(
+				mcpoauthrefreshtoken.ID(oldUID),
+				mcpoauthrefreshtoken.RotatedAtIsNil(),
+				mcpoauthrefreshtoken.Revoked(false),
+			).
+			SetRotatedAt(now).
+			Save(ctx)
+		if err != nil {
+			return false, mapError(err)
+		}
+		if n != 1 {
+			return false, nil
+		}
+
+		rb := c.MCPOAuthRefreshToken.Create().
+			SetID(newRefreshUID).
+			SetGrantID(grantUID).
+			SetUserID(userUID).
+			SetClientID(newRefreshToken.ClientID).
+			SetTokenHash(newRefreshToken.TokenHash).
+			SetResource(newRefreshToken.Resource).
+			SetRevoked(false).
+			SetExpiresAt(newRefreshToken.ExpiresAt).
+			SetCreatedAt(newRefreshToken.CreatedAt)
+		if parentUID != nil {
+			rb = rb.SetParentID(*parentUID)
+		}
+		if _, err := rb.Save(ctx); err != nil {
+			return false, mapError(err)
+		}
+
+		tb := c.MCPOAuthAccessToken.Create().
+			SetID(newAccessUID).
+			SetGrantID(grantUID).
+			SetUserID(userUID).
+			SetClientID(newAccessToken.ClientID).
+			SetKeyHash(newAccessToken.KeyHash).
+			SetPrefix(newAccessToken.Prefix).
+			SetResource(newAccessToken.Resource).
+			SetBoundaryKind(newAccessToken.BoundaryKind).
+			SetScopes(scopesJSON).
+			SetCeilingVersion(int32(newAccessToken.CeilingVersion)).
+			SetRevoked(false).
+			SetExpiresAt(newAccessToken.ExpiresAt).
+			SetCreatedAt(newAccessToken.CreatedAt)
+		if projectUID != nil {
+			tb = tb.SetProjectID(*projectUID)
+		}
+		if ceilingJSON != nil {
+			tb = tb.SetCeilingPermissionIds(*ceilingJSON)
+		}
+		if _, err := tb.Save(ctx); err != nil {
+			return false, mapError(err)
+		}
+
+		if _, err := c.MCPOAuthGrant.Update().
+			Where(mcpoauthgrant.ID(grantUID)).
+			SetLastUsedAt(now).
+			SetUpdatedAt(now).
+			Save(ctx); err != nil {
+			return false, mapError(err)
+		}
+		return true, nil
+	}
+
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	ok, err := run(tx.Client())
+	if err != nil {
+		_ = tx.Rollback()
+		return false, err
+	}
+	if !ok {
+		_ = tx.Rollback()
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, mapError(err)
+	}
+	return true, nil
+}
+
+func (s *MCPOAuthStore) SweepMCPOAuthExpired(ctx context.Context, cutoffs store.MCPOAuthSweepCutoffs) (store.MCPOAuthSweepResult, error) {
+	var res store.MCPOAuthSweepResult
+
+	if !cutoffs.AuthRequestsExpiresBefore.IsZero() {
+		cutoff := cutoffs.AuthRequestsExpiresBefore.UTC().Truncate(time.Microsecond)
+		n, err := s.client.MCPOAuthAuthRequest.Delete().
+			Where(mcpoauthauthrequest.ExpiresAtLT(cutoff)).
+			Exec(ctx)
+		if err != nil {
+			return res, mapError(err)
+		}
+		res.AuthRequestsDeleted = n
+	}
+
+	if !cutoffs.AuthCodesExpiresBefore.IsZero() {
+		cutoff := cutoffs.AuthCodesExpiresBefore.UTC().Truncate(time.Microsecond)
+		n, err := s.client.MCPOAuthAuthCode.Delete().
+			Where(mcpoauthauthcode.ExpiresAtLT(cutoff)).
+			Exec(ctx)
+		if err != nil {
+			return res, mapError(err)
+		}
+		res.AuthCodesDeleted = n
+	}
+
+	if !cutoffs.AccessTokensExpiresBefore.IsZero() {
+		cutoff := cutoffs.AccessTokensExpiresBefore.UTC().Truncate(time.Microsecond)
+		n, err := s.client.MCPOAuthAccessToken.Delete().
+			Where(mcpoauthaccesstoken.ExpiresAtLT(cutoff)).
+			Exec(ctx)
+		if err != nil {
+			return res, mapError(err)
+		}
+		res.AccessTokensDeleted = n
+	}
+
+	if !cutoffs.RefreshTokensTerminalBefore.IsZero() {
+		cutoff := cutoffs.RefreshTokensTerminalBefore.UTC().Truncate(time.Microsecond)
+		revokedGrantIDs, err := s.client.MCPOAuthGrant.Query().
+			Where(
+				mcpoauthgrant.Revoked(true),
+				mcpoauthgrant.RevokedAtNotNil(),
+				mcpoauthgrant.RevokedAtLT(cutoff),
+			).
+			IDs(ctx)
+		if err != nil {
+			return res, mapError(err)
+		}
+		pred := mcpoauthrefreshtoken.Or(
+			mcpoauthrefreshtoken.And(
+				mcpoauthrefreshtoken.RotatedAtNotNil(),
+				mcpoauthrefreshtoken.RotatedAtLT(cutoff),
+			),
+			mcpoauthrefreshtoken.ExpiresAtLT(cutoff),
+		)
+		if len(revokedGrantIDs) > 0 {
+			pred = mcpoauthrefreshtoken.Or(
+				pred,
+				mcpoauthrefreshtoken.And(
+					mcpoauthrefreshtoken.Revoked(true),
+					mcpoauthrefreshtoken.GrantIDIn(revokedGrantIDs...),
+				),
+			)
+		}
+		n, err := s.client.MCPOAuthRefreshToken.Delete().
+			Where(pred).
+			Exec(ctx)
+		if err != nil {
+			return res, mapError(err)
+		}
+		res.RefreshTokensDeleted = n
+	}
+
+	if !cutoffs.GrantsRevokedBefore.IsZero() {
+		cutoff := cutoffs.GrantsRevokedBefore.UTC().Truncate(time.Microsecond)
+		n, err := s.client.MCPOAuthGrant.Delete().
+			Where(
+				mcpoauthgrant.Revoked(true),
+				mcpoauthgrant.RevokedAtNotNil(),
+				mcpoauthgrant.RevokedAtLT(cutoff),
+			).
+			Exec(ctx)
+		if err != nil {
+			return res, mapError(err)
+		}
+		res.GrantsDeleted = n
+	}
+
+	if !cutoffs.ClientsExpiresBefore.IsZero() {
+		cutoff := cutoffs.ClientsExpiresBefore.UTC().Truncate(time.Microsecond)
+		n, err := s.client.MCPOAuthClient.Delete().
+			Where(
+				mcpoauthclient.ExpiresAtNotNil(),
+				mcpoauthclient.ExpiresAtLT(cutoff),
+			).
+			Exec(ctx)
+		if err != nil {
+			return res, mapError(err)
+		}
+		res.ClientsDeleted = n
+	}
+
+	return res, nil
 }
 
 var _ store.MCPOAuthStore = (*MCPOAuthStore)(nil)

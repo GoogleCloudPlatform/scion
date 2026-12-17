@@ -37,13 +37,15 @@ const maxTokenBodyBytes = 64 << 10
 
 // TokenResponse is the OAuth 2.1 token endpoint JSON response.
 type TokenResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	ExpiresIn   int64  `json:"expires_in"`
-	Scope       string `json:"scope,omitempty"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int64  `json:"expires_in"`
+	Scope        string `json:"scope,omitempty"`
 }
 
-// HandleToken handles POST /oauth/token (grant_type=authorization_code in P1).
+// HandleToken handles POST /oauth/token for authorization_code and
+// refresh_token grants.
 func (s *Service) HandleToken(w http.ResponseWriter, r *http.Request) {
 	if !s.enabled() {
 		http.NotFound(w, r)
@@ -63,32 +65,47 @@ func (s *Service) HandleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	form, ok := parseOAuthFormBody(w, r)
+	if !ok {
+		return
+	}
+
+	grantType := strings.TrimSpace(form.Get("grant_type"))
+	switch grantType {
+	case "authorization_code":
+		s.handleAuthorizationCodeGrant(w, r, form)
+	case "refresh_token":
+		s.handleRefreshTokenGrant(w, r, form)
+	default:
+		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "supported grant_types are authorization_code and refresh_token")
+	}
+}
+
+func parseOAuthFormBody(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !strings.EqualFold(mediaType, "application/x-www-form-urlencoded") {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "Content-Type must be application/x-www-form-urlencoded")
-		return
+		return nil, false
 	}
 
 	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxTokenBodyBytes+1))
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "failed to read request body")
-		return
+		return nil, false
 	}
 	if len(rawBody) > maxTokenBodyBytes {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "request body too large")
-		return
+		return nil, false
 	}
 	form, err := url.ParseQuery(string(rawBody))
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid form-encoded body")
-		return
+		return nil, false
 	}
+	return form, true
+}
 
-	grantType := strings.TrimSpace(form.Get("grant_type"))
-	if grantType != "authorization_code" {
-		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "only authorization_code grant_type is supported")
-		return
-	}
+func (s *Service) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Request, form url.Values) {
 
 	code := strings.TrimSpace(form.Get("code"))
 	clientID := strings.TrimSpace(form.Get("client_id"))
@@ -163,6 +180,11 @@ func (s *Service) HandleToken(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate access token")
 		return
 	}
+	rawRefresh, refreshHash, err := generateRandomSecret(store.MCPOAuthRefreshTokenPrefix)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate refresh token")
+		return
+	}
 	prefix := rawToken
 	if len(prefix) > 16 {
 		prefix = prefix[:16]
@@ -186,7 +208,18 @@ func (s *Service) HandleToken(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:               now,
 	}
 
-	minted, err := st.ConsumeMCPOAuthAuthCodeAndMintAccessToken(r.Context(), codeRow.ID, now, tokenRow)
+	refreshRow := &store.MCPOAuthRefreshToken{
+		ID:        uuid.NewString(),
+		GrantID:   grant.ID,
+		UserID:    user.ID,
+		ClientID:  grant.ClientID,
+		TokenHash: refreshHash,
+		Resource:  grant.Resource,
+		ExpiresAt: minTime(now.Add(refreshTokenIdleTTL), grant.CreatedAt.Add(refreshTokenAbsoluteTTL)),
+		CreatedAt: now,
+	}
+
+	minted, err := st.ConsumeMCPOAuthAuthCodeAndMintTokens(r.Context(), codeRow.ID, now, tokenRow, refreshRow)
 	if err != nil {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to exchange authorization code")
 		return
@@ -209,11 +242,275 @@ func (s *Service) HandleToken(w http.ResponseWriter, r *http.Request) {
 	})
 
 	writeJSONResponse(w, http.StatusOK, TokenResponse{
-		AccessToken: rawToken,
-		TokenType:   "Bearer",
-		ExpiresIn:   int64(accessTokenTTL.Seconds()),
-		Scope:       strings.Join(tokenRow.Scopes, " "),
+		AccessToken:  rawToken,
+		RefreshToken: rawRefresh,
+		TokenType:    "Bearer",
+		ExpiresIn:    int64(accessTokenTTL.Seconds()),
+		Scope:        strings.Join(tokenRow.Scopes, " "),
 	})
+}
+
+func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request, form url.Values) {
+	refreshToken := strings.TrimSpace(form.Get("refresh_token"))
+	clientID := strings.TrimSpace(form.Get("client_id"))
+	resource := strings.TrimSpace(form.Get("resource"))
+	rawScope := strings.TrimSpace(form.Get("scope"))
+
+	if refreshToken == "" || clientID == "" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "refresh_token and client_id are required")
+		return
+	}
+
+	st := s.deps.Store()
+	if st == nil {
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "store unavailable")
+		return
+	}
+
+	rt, err := st.GetMCPOAuthRefreshTokenByHash(r.Context(), sha256Hex(refreshToken))
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "invalid refresh token")
+		return
+	}
+
+	now := s.now()
+	if rt.RotatedAt != nil || rt.Revoked {
+		// Reuse detected: atomically revoke the entire grant family.
+		_ = st.RevokeMCPOAuthGrantFamily(r.Context(), rt.GrantID, now)
+		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.refresh_token_reuse", rt.UserID, map[string]any{
+			"grant_id":  rt.GrantID,
+			"token_id":  rt.ID,
+			"client_id": rt.ClientID,
+		})
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "refresh token has already been used or revoked")
+		return
+	}
+
+	if !now.Before(rt.ExpiresAt) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "refresh token has expired")
+		return
+	}
+	if clientID != rt.ClientID {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "client_id mismatch")
+		return
+	}
+
+	grant, err := st.GetMCPOAuthGrant(r.Context(), rt.GrantID)
+	if err != nil || grant.Revoked || grant.ValidateBoundary() != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "grant is no longer valid")
+		return
+	}
+	if clientID != grant.ClientID || rt.Resource != grant.Resource {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "refresh token does not match grant")
+		return
+	}
+
+	grantMaxExpiry := grant.CreatedAt.Add(refreshTokenAbsoluteTTL)
+	if !now.Before(grantMaxExpiry) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "grant maximum lifetime exceeded")
+		return
+	}
+
+	if resource != "" && resource != grant.Resource {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "resource mismatch")
+		return
+	}
+
+	effectiveScopes, err := ResolveRefreshScopes(rawScope, grant.Scopes)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", err.Error())
+		return
+	}
+	ceiling, ok := CeilingForScopes(effectiveScopes)
+	if !ok {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "failed to compute permission ceiling for requested scopes")
+		return
+	}
+
+	user, err := st.GetUser(r.Context(), rt.UserID)
+	if err != nil || !isEligibleOAuthUser(user, s.deps.IsReservedIdentity) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "user account is not eligible")
+		return
+	}
+
+	rawAccess, accessHash, err := generateRandomSecret(store.MCPOAuthAccessTokenPrefix)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate access token")
+		return
+	}
+	rawRefresh, refreshHash, err := generateRandomSecret(store.MCPOAuthRefreshTokenPrefix)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate refresh token")
+		return
+	}
+	prefix := rawAccess
+	if len(prefix) > 16 {
+		prefix = prefix[:16]
+	}
+
+	newRefreshRow := &store.MCPOAuthRefreshToken{
+		ID:        uuid.NewString(),
+		GrantID:   grant.ID,
+		ParentID:  rt.ID,
+		UserID:    user.ID,
+		ClientID:  grant.ClientID,
+		TokenHash: refreshHash,
+		Resource:  grant.Resource,
+		ExpiresAt: minTime(now.Add(refreshTokenIdleTTL), grantMaxExpiry),
+		CreatedAt: now,
+	}
+
+	newAccessRow := &store.MCPOAuthAccessToken{
+		ID:                      uuid.NewString(),
+		GrantID:                 grant.ID,
+		UserID:                  user.ID,
+		ClientID:                grant.ClientID,
+		KeyHash:                 accessHash,
+		Prefix:                  prefix,
+		Resource:                grant.Resource,
+		BoundaryKind:            grant.BoundaryKind,
+		ProjectID:               grant.ProjectID,
+		Scopes:                  effectiveScopes,
+		CeilingVersion:          int(ceiling.Version),
+		CeilingPermissionIDs:    ceiling.PermissionIDs,
+		CeilingPermissionIDsSet: true,
+		ExpiresAt:               now.Add(accessTokenTTL),
+		CreatedAt:               now,
+	}
+
+	rotated, err := st.RotateMCPOAuthRefreshToken(r.Context(), rt.ID, now, newRefreshRow, newAccessRow)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to rotate refresh token")
+		return
+	}
+	if !rotated {
+		// Concurrent reuse or revocation detected on atomic CAS: revoke entire family.
+		_ = st.RevokeMCPOAuthGrantFamily(r.Context(), grant.ID, now)
+		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.refresh_token_reuse", rt.UserID, map[string]any{
+			"grant_id":   grant.ID,
+			"token_id":   rt.ID,
+			"client_id":  grant.ClientID,
+			"concurrent": true,
+		})
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "refresh token has already been used or revoked")
+		return
+	}
+
+	s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.token_refreshed", user.ID, map[string]any{
+		"grant_id":  grant.ID,
+		"token_id":  newAccessRow.ID,
+		"client_id": grant.ClientID,
+	})
+
+	writeJSONResponse(w, http.StatusOK, TokenResponse{
+		AccessToken:  rawAccess,
+		RefreshToken: rawRefresh,
+		TokenType:    "Bearer",
+		ExpiresIn:    int64(accessTokenTTL.Seconds()),
+		Scope:        strings.Join(effectiveScopes, " "),
+	})
+}
+
+// HandleRevoke handles RFC 7009 POST /oauth/revoke.
+func (s *Service) HandleRevoke(w http.ResponseWriter, r *http.Request) {
+	if !s.enabled() {
+		http.NotFound(w, r)
+		return
+	}
+	if _, ok := s.canonicalEndpoints(); !ok {
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeOAuthError(w, http.StatusMethodNotAllowed, "invalid_request", "method not allowed")
+		return
+	}
+
+	form, ok := parseOAuthFormBody(w, r)
+	if !ok {
+		return
+	}
+
+	rawToken := strings.TrimSpace(form.Get("token"))
+	clientID := strings.TrimSpace(form.Get("client_id"))
+	hint := strings.TrimSpace(form.Get("token_type_hint"))
+	if rawToken == "" || clientID == "" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "token and client_id are required")
+		return
+	}
+
+	st := s.deps.Store()
+	if st == nil {
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "store unavailable")
+		return
+	}
+
+	hash := sha256Hex(rawToken)
+	now := s.now()
+
+	tryRevokeAccess := func() bool {
+		tok, err := st.GetMCPOAuthAccessTokenByHash(r.Context(), hash)
+		if err != nil || tok == nil {
+			return false
+		}
+		if tok.ClientID != clientID {
+			return true
+		}
+		if !tok.Revoked {
+			_ = st.RevokeMCPOAuthAccessToken(r.Context(), tok.ID)
+			s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.access_token_revoked", tok.UserID, map[string]any{
+				"grant_id":   tok.GrantID,
+				"token_id":   tok.ID,
+				"client_id":  tok.ClientID,
+				"token_type": "access_token",
+			})
+		}
+		return true
+	}
+
+	tryRevokeRefresh := func() bool {
+		rt, err := st.GetMCPOAuthRefreshTokenByHash(r.Context(), hash)
+		if err != nil || rt == nil {
+			return false
+		}
+		if rt.ClientID != clientID {
+			return true
+		}
+		_ = st.RevokeMCPOAuthGrantFamily(r.Context(), rt.GrantID, now)
+		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.grant_revoked_by_refresh_token", rt.UserID, map[string]any{
+			"grant_id":   rt.GrantID,
+			"token_id":   rt.ID,
+			"client_id":  rt.ClientID,
+			"token_type": "refresh_token",
+		})
+		return true
+	}
+
+	checkRefreshFirst := hint == "refresh_token" || (hint != "access_token" && strings.HasPrefix(rawToken, store.MCPOAuthRefreshTokenPrefix))
+	if checkRefreshFirst {
+		if !tryRevokeRefresh() {
+			_ = tryRevokeAccess()
+		}
+	} else {
+		if !tryRevokeAccess() {
+			_ = tryRevokeRefresh()
+		}
+	}
+
+	// RFC 7009 §2.2: always return 200 OK (no token-existence oracle).
+	w.WriteHeader(http.StatusOK)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 // ValidateAccessToken validates an opaque scion_oat_* access token and returns
