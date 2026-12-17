@@ -26,6 +26,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch } from '../../client/api.js';
 import type { PageData, Project } from '../../shared/types.js';
+import { formatInstantWithZone } from '../../utils/time.js';
 import { clientKindBadge, scopeSummary } from './oauth-consent.js';
 
 export interface OAuthGrantItem {
@@ -262,9 +263,7 @@ export class ScionPageProfileConnectedApps extends LitElement {
 
   private formatTimestamp(iso?: string): string {
     if (!iso) return 'Never';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString();
+    return formatInstantWithZone(iso) || iso;
   }
 
   override render() {
