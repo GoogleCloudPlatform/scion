@@ -1745,9 +1745,9 @@ profiles:
 // TestEnvGather_VertexAI_ADCSatisfiedByProcessEnv tests how vertex-ai's
 // gcloud-adc requirement interacts with GOOGLE_APPLICATION_CREDENTIALS in the
 // broker's process environment. On workstation brokers, process env satisfies
-// gcloud-adc only when explicitly set (in the user's environment or via the
-// workstation startup export gated on auto_inject_gcloud_adc); when unset, or
-// on hosted brokers, gcloud-adc remains required.
+// gcloud-adc when explicitly set in the operator's environment; when unset
+// (and auto_inject_gcloud_adc is not enabled), or on hosted brokers,
+// gcloud-adc remains required.
 func TestEnvGather_VertexAI_ADCSatisfiedByProcessEnv(t *testing.T) {
 	runCase := func(t *testing.T, workstation bool, procEnvGAC string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -1836,6 +1836,220 @@ profiles:
 		if !found {
 			t.Fatalf("expected gcloud-adc in needs on hosted broker, got needs=%v", envReqs.Needs)
 		}
+	})
+}
+
+// TestEnvGather_VertexAI_WorkstationAutoInjectGcloudADC verifies that
+// workstation Phase 1b env-gather checks auto_inject_gcloud_adc and host ADC
+// file readability live so runtime true->false and false->true toggles take
+// effect immediately without mutating GOOGLE_APPLICATION_CREDENTIALS, while
+// hosted brokers ignore auto_inject_gcloud_adc.
+func TestEnvGather_VertexAI_WorkstationAutoInjectGcloudADC(t *testing.T) {
+	newVertexServer := func(t *testing.T, workstation bool) (*Server, string, string) {
+		t.Helper()
+		srv, _, projectDir := newTestServerWithHarnessConfig(t, "claude",
+			"harness: claude\nimage: test-image\nuser: scion\nauth_selected_type: vertex-ai\n"+claudeAuthBlock,
+			`
+schema_version: "1"
+harness_configs:
+  claude:
+    harness: claude
+profiles:
+  default:
+    runtime: mock
+`)
+		srv.config.WorkstationMode = workstation
+		home := os.Getenv("HOME")
+		return srv, projectDir, home
+	}
+
+	writeGlobalSettings := func(t *testing.T, home string, autoInject *bool) {
+		t.Helper()
+		globalDir := filepath.Join(home, ".scion")
+		if err := os.MkdirAll(globalDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		content := "schema_version: \"1\"\nruntimes:\n  mock:\n    type: mock\n"
+		if autoInject != nil {
+			content += fmt.Sprintf("auto_inject_gcloud_adc: %v\n", *autoInject)
+		}
+		if err := os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeADCFile := func(t *testing.T, home string) string {
+		t.Helper()
+		adcDir := filepath.Join(home, ".config", "gcloud")
+		if err := os.MkdirAll(adcDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		adcPath := filepath.Join(adcDir, "application_default_credentials.json")
+		if err := os.WriteFile(adcPath, []byte(`{"type":"authorized_user"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return adcPath
+	}
+
+	postEnvGather := func(t *testing.T, srv *Server, projectDir string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := `{
+			"name": "test-agent-vertex-adc-toggle",
+			"id": "agent-uuid-vat",
+			"gatherEnv": true,
+			"projectPath": "` + projectDir + `",
+			"resolvedEnv": {
+				"GOOGLE_CLOUD_PROJECT": "my-project",
+				"GOOGLE_CLOUD_REGION": "us-central1"
+			},
+			"config": {"harnessConfig": "claude", "profile": "default"}
+		}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		return w
+	}
+
+	assertNeedsGcloudADC := func(t *testing.T, w *httptest.ResponseRecorder, wantNeed bool) {
+		t.Helper()
+		if wantNeed {
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("expected 202 requiring gcloud-adc, got %d: %s", w.Code, w.Body.String())
+			}
+			var envReqs EnvRequirementsResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &envReqs); err != nil {
+				t.Fatalf("failed to decode 202 response: %v", err)
+			}
+			for _, k := range envReqs.Needs {
+				if k == "gcloud-adc" {
+					return
+				}
+			}
+			t.Fatalf("expected gcloud-adc in needs, got needs=%v", envReqs.Needs)
+		}
+		if w.Code == http.StatusAccepted {
+			var envReqs EnvRequirementsResponse
+			_ = json.Unmarshal(w.Body.Bytes(), &envReqs)
+			for _, k := range envReqs.Needs {
+				if k == "gcloud-adc" {
+					t.Fatalf("gcloud-adc should not be in needs, got needs=%v", envReqs.Needs)
+				}
+			}
+		}
+	}
+
+	boolPtr := func(v bool) *bool { return &v }
+
+	t.Run("runtime toggle true to false takes effect immediately on same server", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		srv, projectDir, home := newVertexServer(t, true)
+		writeADCFile(t, home)
+
+		writeGlobalSettings(t, home, boolPtr(true))
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), false)
+		if got := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); got != "" {
+			t.Fatalf("GOOGLE_APPLICATION_CREDENTIALS should not be mutated, got %q", got)
+		}
+
+		// Toggle to explicit false
+		writeGlobalSettings(t, home, boolPtr(false))
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), true)
+
+		// Toggle to deleted/unset key (matches PATCH /api/v1/system/workstation-settings)
+		writeGlobalSettings(t, home, nil)
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), true)
+	})
+
+	t.Run("runtime toggle false to true takes effect immediately on same server", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		srv, projectDir, home := newVertexServer(t, true)
+		writeADCFile(t, home)
+
+		writeGlobalSettings(t, home, boolPtr(false))
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), true)
+
+		writeGlobalSettings(t, home, boolPtr(true))
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), false)
+		if got := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); got != "" {
+			t.Fatalf("GOOGLE_APPLICATION_CREDENTIALS should not be mutated, got %q", got)
+		}
+	})
+
+	t.Run("operator-supplied GOOGLE_APPLICATION_CREDENTIALS is never overwritten or unset", func(t *testing.T) {
+		const operatorGAC = "/custom/operator/creds.json"
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", operatorGAC)
+		srv, projectDir, home := newVertexServer(t, true)
+		writeADCFile(t, home)
+
+		writeGlobalSettings(t, home, boolPtr(true))
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), false)
+		if got := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); got != operatorGAC {
+			t.Fatalf("GOOGLE_APPLICATION_CREDENTIALS = %q, want %q", got, operatorGAC)
+		}
+
+		writeGlobalSettings(t, home, boolPtr(false))
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), false)
+		if got := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); got != operatorGAC {
+			t.Fatalf("GOOGLE_APPLICATION_CREDENTIALS = %q, want %q", got, operatorGAC)
+		}
+	})
+
+	t.Run("hosted broker ignores auto_inject_gcloud_adc", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		srv, projectDir, home := newVertexServer(t, false)
+		writeADCFile(t, home)
+		writeGlobalSettings(t, home, boolPtr(true))
+
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), true)
+	})
+
+	t.Run("file checks: missing, directory, symlink to regular, broken symlink, symlink to directory", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		srv, projectDir, home := newVertexServer(t, true)
+		writeGlobalSettings(t, home, boolPtr(true))
+		adcDir := filepath.Join(home, ".config", "gcloud")
+		adcPath := filepath.Join(adcDir, "application_default_credentials.json")
+
+		// Missing file
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), true)
+
+		// Directory at ADC path
+		if err := os.MkdirAll(adcPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), true)
+		if err := os.Remove(adcPath); err != nil {
+			t.Fatal(err)
+		}
+
+		// Symlink to regular readable file
+		targetFile := filepath.Join(t.TempDir(), "real-adc.json")
+		if err := os.WriteFile(targetFile, []byte(`{"type":"authorized_user"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(targetFile, adcPath); err != nil {
+			t.Fatal(err)
+		}
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), false)
+		if err := os.Remove(adcPath); err != nil {
+			t.Fatal(err)
+		}
+
+		// Broken symlink
+		if err := os.Symlink(filepath.Join(t.TempDir(), "does-not-exist.json"), adcPath); err != nil {
+			t.Fatal(err)
+		}
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), true)
+		if err := os.Remove(adcPath); err != nil {
+			t.Fatal(err)
+		}
+
+		// Symlink to directory
+		if err := os.Symlink(t.TempDir(), adcPath); err != nil {
+			t.Fatal(err)
+		}
+		assertNeedsGcloudADC(t, postEnvGather(t, srv, projectDir), true)
 	})
 }
 

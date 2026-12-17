@@ -7649,13 +7649,15 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 				if _, ok := fileSecrets[as.Key]; !ok {
 					// Check if any alternative env keys satisfy this requirement
 					// via resolved env, inline config env, or, on a
-					// workstation broker only, process env (either explicitly
-					// set in the user's environment or exported at workstation
-					// startup when auto_inject_gcloud_adc is enabled). A hosted
-					// broker's launch never reads its own env for auth
-					// (GatherAuthWithEnv in broker mode), and a member-written
-					// harness config must not make it read env by name.
-					if !altEnvKeySatisfiedWithPolicy(req.ResolvedEnv, as.AlternativeEnvKeys, s.config.WorkstationMode, req.GitHubTokenInstallationOnly) {
+					// workstation broker only, process env (for example an
+					// operator-supplied GOOGLE_APPLICATION_CREDENTIALS) or live
+					// auto_inject_gcloud_adc with a readable regular host ADC
+					// file. A hosted broker's launch never reads its own env or
+					// host ADC for auth (GatherAuthWithEnv in broker mode), and
+					// a member-written harness config must not make it read env
+					// by name.
+					if !altEnvKeySatisfiedWithPolicy(req.ResolvedEnv, as.AlternativeEnvKeys, s.config.WorkstationMode, req.GitHubTokenInstallationOnly) &&
+						!s.workstationAutoInjectGcloudADCSatisfied(as.Key, req.NoAuth) {
 						required[as.Key] = struct{}{}
 						secretInfo[as.Key] = api.SecretKeyInfo{
 							Description: as.Description,
@@ -7893,6 +7895,58 @@ func altEnvKeySatisfiedWithPolicy(resolvedEnv map[string]string, altKeys []strin
 		}
 	}
 	return false
+}
+
+// workstationAutoInjectGcloudADCSatisfied reports whether a workstation broker
+// will satisfy the gcloud-adc file secret at agent start via
+// auto_inject_gcloud_adc (pkg/runtimebroker/start_context.go). Reading global
+// settings and checking the host ADC file live keeps Phase 1b env-gather
+// consistent with runtime toggles of auto_inject_gcloud_adc without mutating
+// the server process environment.
+func (s *Server) workstationAutoInjectGcloudADCSatisfied(secretKey string, noAuth bool) bool {
+	if !s.config.WorkstationMode || noAuth || secretKey != "gcloud-adc" {
+		return false
+	}
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	return workstationGcloudADCReady(globalDir, home)
+}
+
+func workstationGcloudADCReady(globalDir, home string) bool {
+	if globalDir == "" || home == "" {
+		return false
+	}
+	vs, err := config.LoadSingleFileVersioned(globalDir)
+	if err != nil || vs == nil || !vs.AutoInjectGcloudADC {
+		return false
+	}
+	adcPath := filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
+	return isReadableRegularFile(adcPath)
+}
+
+// isReadableRegularFile reports whether path resolves (following symlinks) to a
+// regular file that can be opened for reading. Checking Mode().IsRegular() via
+// os.Stat before os.Open avoids blocking on FIFOs or opening directories or
+// device nodes, and re-checking via f.Stat() guards against the target changing
+// between Stat and Open.
+func isReadableRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	finfo, err := f.Stat()
+	return err == nil && finfo.Mode().IsRegular()
 }
 
 // authCandidateKeyValue returns the value key — a GCP-shared name or one of

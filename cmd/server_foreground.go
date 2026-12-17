@@ -1684,10 +1684,6 @@ func loadAndReconcileConfig(cmd *cobra.Command) (*config.GlobalConfig, error) {
 			cfg.Storage.Provider = "local"
 		}
 		cfg.Secrets.Backend = "local"
-
-		// Export gcloud ADC credentials only when explicitly enabled via
-		// auto_inject_gcloud_adc in global settings.
-		maybeExportWorkstationGcloudADC()
 	}
 
 	// Reject Layer-1 SCION_SERVER_* variables on hub-enabled processes before
