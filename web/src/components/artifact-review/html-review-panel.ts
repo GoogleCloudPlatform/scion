@@ -2136,8 +2136,7 @@ export class ScionHtmlReviewPanel extends LitElement {
             ? this.renderThreadDetail(this.activeThread)
             : html`
                 <p class="section-label">
-                  ${this.stateFilter === 'closed' ? 'Closed threads' : 'Open threads'}
-                  (${attachedThreads.length})
+                  ${`${this.stateFilter === 'closed' ? 'Closed' : 'Open'} threads (${attachedThreads.length})`}
                 </p>
                 ${attachedThreads.length === 0
                   ? html`<p class="empty">

@@ -152,6 +152,7 @@ func (e *HTMLSubmitConflictError) Error() string {
 }
 
 func (e *HTMLSubmitConflictError) Unwrap() error { return e.Cause }
+
 // HTMLAnchor is the immutable anchor stored on a thread or pending root item.
 type HTMLAnchor struct {
 	Kind        string           `json:"kind"`
