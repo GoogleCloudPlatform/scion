@@ -75,9 +75,13 @@ func TestAuthorityCauseLine(t *testing.T) {
 // The scion list table marks orphaned and revoked agents in the PHASE
 // column (golden output).
 func TestDisplayAgents_AuthorityMarkerGolden(t *testing.T) {
-	prev := outputFormat
+	prevFormat, prevWide := outputFormat, listWide
 	outputFormat = ""
-	t.Cleanup(func() { outputFormat = prev })
+	listWide = false
+	t.Cleanup(func() {
+		outputFormat = prevFormat
+		listWide = prevWide
+	})
 
 	row := func(name, phase, container string, auth *api.AgentAuthority) api.AgentInfo {
 		return hubAgentToAgentInfo(hubclient.Agent{
@@ -95,12 +99,22 @@ func TestDisplayAgents_AuthorityMarkerGolden(t *testing.T) {
 	var err error
 	out := captureStdout(t, func() { err = displayAgents(agents, false) })
 	require.NoError(t, err)
-	const want = "" +
+	const wantCompact = "" +
+		"NAME           TEMPLATE  PHASE               LAST ACTIVITY  LABELS\n" +
+		"live-agent     default   running             -              -\n" +
+		"orphan-agent   default   running (ORPHANED)  -              -\n" +
+		"revoked-agent  default   stopped (REVOKED)   -              -\n"
+	assert.Equal(t, wantCompact, out)
+
+	listWide = true
+	wideOut := captureStdout(t, func() { err = displayAgents(agents, false) })
+	require.NoError(t, err)
+	const wantWide = "" +
 		"NAME           TEMPLATE  HARNESS-CFG  RUNTIME  PROJECT  BROKER  PHASE               CONTAINER  LAST ACTIVITY  DECISIONS  LABELS\n" +
 		"live-agent     default   claude       docker   proj     b1      running             Up         -              -          -\n" +
 		"orphan-agent   default   claude       docker   proj     b1      running (ORPHANED)  Up         -              -          -\n" +
 		"revoked-agent  default   claude       docker   proj     b1      stopped (REVOKED)   Exited     -              -          -\n"
-	assert.Equal(t, want, out)
+	assert.Equal(t, wantWide, wideOut)
 }
 
 // scion list asks for authority states in human mode and not in agent

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcache"
@@ -34,12 +35,14 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var (
 	listAll        bool
 	listDeleted    bool
 	listRunning    bool
+	listWide       bool
 	sortByTime     bool
 	filterPhase    string
 	filterActivity string
@@ -74,6 +77,10 @@ var listCmd = &cobra.Command{
 	Aliases: []string{"ls"},
 	Short:   "List running scion agents",
 	Long: `List scion agents in the current project (or across all projects with --all).
+
+By default, prints a compact table (NAME, TEMPLATE, PHASE, LAST ACTIVITY, LABELS,
+plus PROJECT with --all and DECISIONS when any agent has active decisions). Pass
+--wide to show all 11 columns.
 
 Use --format tree to display the parent-child creation hierarchy as an indented
 tree, or --format tree --json for nested JSON with embedded children arrays.
@@ -1083,12 +1090,14 @@ func displayAgents(agents []api.AgentInfo, all bool) error {
 		return nil
 	}
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "NAME\tTEMPLATE\tHARNESS-CFG\tRUNTIME\tPROJECT\tBROKER\tPHASE\tCONTAINER\tLAST ACTIVITY\tDECISIONS\tLABELS")
-	for _, a := range agents {
-		row := formatAgentListRow(a)
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", a.Name, a.Template, row.harnessConfig, a.Runtime, a.Project, row.broker, row.phase, row.containerStatus, row.lastActivity, row.decisions, row.labels)
+	rows := make([]agentListRow, len(agents))
+	for i, a := range agents {
+		rows[i] = formatAgentListRow(a)
 	}
+	cols := selectAgentListColumns(agents, rows, all, listWide, listTerminalWidth())
+
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	writeAgentListTable(w, cols, agents, rows)
 	_ = w.Flush()
 	if hint := provisionedOnlyListHint(agents, all); hint != "" {
 		// stderr, so scripts that parse the table on stdout are unaffected.
@@ -1096,6 +1105,142 @@ func displayAgents(agents []api.AgentInfo, all bool) error {
 		fmt.Fprintln(os.Stderr, hint)
 	}
 	return nil
+}
+
+// listTerminalWidth returns stdout's terminal width in columns, or 0 when
+// stdout is not a terminal (or the width cannot be determined). Tests replace it.
+var listTerminalWidth = func() int {
+	if !textOutputIsTerminal() {
+		return 0
+	}
+	w, _, err := term.GetSize(int(os.Stdout.Fd()))
+	if err != nil || w <= 0 {
+		return 0
+	}
+	return w
+}
+
+type agentListColumn struct {
+	header string
+	value  func(api.AgentInfo, agentListRow) string
+}
+
+var (
+	colName         = agentListColumn{"NAME", func(a api.AgentInfo, _ agentListRow) string { return a.Name }}
+	colTemplate     = agentListColumn{"TEMPLATE", func(a api.AgentInfo, _ agentListRow) string { return a.Template }}
+	colHarnessCfg   = agentListColumn{"HARNESS-CFG", func(_ api.AgentInfo, r agentListRow) string { return r.harnessConfig }}
+	colRuntime      = agentListColumn{"RUNTIME", func(a api.AgentInfo, _ agentListRow) string { return a.Runtime }}
+	colProject      = agentListColumn{"PROJECT", func(a api.AgentInfo, _ agentListRow) string { return a.Project }}
+	colBroker       = agentListColumn{"BROKER", func(_ api.AgentInfo, r agentListRow) string { return r.broker }}
+	colPhase        = agentListColumn{"PHASE", func(_ api.AgentInfo, r agentListRow) string { return r.phase }}
+	colContainer    = agentListColumn{"CONTAINER", func(_ api.AgentInfo, r agentListRow) string { return r.containerStatus }}
+	colLastActivity = agentListColumn{"LAST ACTIVITY", func(_ api.AgentInfo, r agentListRow) string { return r.lastActivity }}
+	colDecisions    = agentListColumn{"DECISIONS", func(_ api.AgentInfo, r agentListRow) string { return r.decisions }}
+	colLabels       = agentListColumn{"LABELS", func(_ api.AgentInfo, r agentListRow) string { return r.labels }}
+
+	wideAgentListColumns = []agentListColumn{
+		colName, colTemplate, colHarnessCfg, colRuntime, colProject, colBroker,
+		colPhase, colContainer, colLastActivity, colDecisions, colLabels,
+	}
+)
+
+// selectAgentListColumns chooses the table columns for scion list.
+// With wide, all 11 columns are shown unconditionally. Otherwise, it returns
+// the compact default (NAME, TEMPLATE, PHASE, LAST ACTIVITY, LABELS), adding
+// PROJECT when all is true or multiple distinct projects are present, and
+// DECISIONS when at least one row has active decisions. When termWidth > 0
+// (TTY stdout), LABELS and then TEMPLATE are dropped if needed to avoid wrapping.
+func selectAgentListColumns(agents []api.AgentInfo, rows []agentListRow, all, wide bool, termWidth int) []agentListColumn {
+	if wide {
+		return wideAgentListColumns
+	}
+
+	showProject := all || hasMultipleProjects(agents)
+	showDecisions := false
+	for _, r := range rows {
+		if r.decisions != "-" {
+			showDecisions = true
+			break
+		}
+	}
+
+	cols := make([]agentListColumn, 0, 7)
+	cols = append(cols, colName, colTemplate)
+	if showProject {
+		cols = append(cols, colProject)
+	}
+	cols = append(cols, colPhase, colLastActivity)
+	if showDecisions {
+		cols = append(cols, colDecisions)
+	}
+	cols = append(cols, colLabels)
+
+	if termWidth > 0 {
+		for _, droppable := range []string{"LABELS", "TEMPLATE"} {
+			if agentListTableWidth(cols, agents, rows) <= termWidth {
+				break
+			}
+			cols = dropAgentListColumn(cols, droppable)
+		}
+	}
+	return cols
+}
+
+func hasMultipleProjects(agents []api.AgentInfo) bool {
+	var first string
+	for _, a := range agents {
+		if a.Project == "" {
+			continue
+		}
+		if first == "" {
+			first = a.Project
+		} else if a.Project != first {
+			return true
+		}
+	}
+	return false
+}
+
+func agentListTableWidth(cols []agentListColumn, agents []api.AgentInfo, rows []agentListRow) int {
+	if len(cols) == 0 {
+		return 0
+	}
+	total := 2 * (len(cols) - 1)
+	for _, c := range cols {
+		maxW := utf8.RuneCountInString(c.header)
+		for i, a := range agents {
+			if w := utf8.RuneCountInString(c.value(a, rows[i])); w > maxW {
+				maxW = w
+			}
+		}
+		total += maxW
+	}
+	return total
+}
+
+func dropAgentListColumn(cols []agentListColumn, header string) []agentListColumn {
+	out := make([]agentListColumn, 0, len(cols))
+	for _, c := range cols {
+		if c.header != header {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func writeAgentListTable(w *tabwriter.Writer, cols []agentListColumn, agents []api.AgentInfo, rows []agentListRow) {
+	headers := make([]string, len(cols))
+	for i, c := range cols {
+		headers[i] = c.header
+	}
+	_, _ = fmt.Fprintln(w, strings.Join(headers, "\t"))
+	cells := make([]string, len(cols))
+	for i, a := range agents {
+		for j, c := range cols {
+			cells[j] = c.value(a, rows[i])
+		}
+		_, _ = fmt.Fprintln(w, strings.Join(cells, "\t"))
+	}
 }
 
 // formatAgentDecisions formats an agent's aggregate decision-prompt state for
@@ -1307,6 +1452,7 @@ func init() {
 	listCmd.Flags().BoolVarP(&listAll, "all", "a", false, "List all agents across all projects")
 	listCmd.Flags().BoolVar(&listDeleted, "deleted", false, "Include soft-deleted agents in listing")
 	listCmd.Flags().BoolVarP(&listRunning, "running", "r", false, "Only show agents that are not stopped or errored")
+	listCmd.Flags().BoolVar(&listWide, "wide", false, "Show all table columns (including harness config, runtime, project, broker, container, and decisions)")
 	listCmd.Flags().BoolVarP(&sortByTime, "time", "t", false, "Sort by last activity, most recent first")
 	listCmd.Flags().StringVar(&filterPhase, "phase", "", "Filter by lifecycle phase (running, stopped, error, ...)")
 	listCmd.Flags().StringVar(&filterActivity, "activity", "", "Filter by runtime activity (thinking, waiting_for_input, ...)")
