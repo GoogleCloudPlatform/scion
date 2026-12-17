@@ -206,8 +206,8 @@ func TestCreateAgent_HostedEnvGatherRefusesHarnessConfigEnvBeforeExpanding(t *te
 // read a broker env var by name through auth metadata
 // (required_files[].alternative_env_keys): the answer is the same whether
 // or not the named variable is set on the broker. A workstation broker still
-// accepts a process env var there (when explicitly set or exported by
-// workstation startup with auto_inject_gcloud_adc enabled).
+// accepts an explicitly set process env var there (while auto_inject_gcloud_adc
+// is checked live in Phase 1b env-gather).
 func TestCreateAgent_HostedEnvGatherIgnoresBrokerEnvForAuthAlternatives(t *testing.T) {
 	const probe = "P3_ALT_PROBE_VAR"
 	hcYAML := "harness: claude\nimage: test-image\nuser: scion\nauth_selected_type: vertex-ai\n" +
