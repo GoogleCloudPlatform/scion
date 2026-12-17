@@ -156,6 +156,61 @@ func isExitedContainer(o api.AgentInfo) bool {
 	return false
 }
 
+// ListRunningLegacyContainers lists running scion agent containers on a local
+// container runtime (Docker or Podman) that carry no flat Runtime Broker owner
+// label. It is used by co-located convert to refuse up front before Pass 2
+// writes settings or flatOwnershipPreflight is reached.
+func ListRunningLegacyContainers(ctx context.Context, rt scionrt.Runtime) ([]AgentEntry, error) {
+	if err := CheckRuntimeSupportsAdoption(rt); err != nil {
+		return nil, err
+	}
+	objects, err := rt.List(ctx, map[string]string{"scion.agent": "true"})
+	if err != nil {
+		return nil, fmt.Errorf("listing containers for running legacy agents: %w", err)
+	}
+	var running []AgentEntry
+	seen := map[string]bool{}
+	for _, o := range objects {
+		if o.Labels["scion.agent"] != "true" {
+			continue
+		}
+		if o.Labels[api.LabelRuntimeBrokerID] != "" {
+			continue
+		}
+		if isExitedContainer(o) {
+			continue
+		}
+		id := o.Labels[api.LabelAgentID]
+		if id == "" {
+			id = o.ID
+		}
+		if id == "" {
+			id = o.ContainerID
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		name := o.Name
+		if name == "" {
+			name = o.Labels["scion.name"]
+		}
+		running = append(running, AgentEntry{
+			ID:        id,
+			Name:      name,
+			ProjectID: o.Labels["scion.project_id"],
+			Phase:     string(state.PhaseRunning),
+		})
+	}
+	sort.Slice(running, func(i, j int) bool {
+		if running[i].Name != running[j].Name {
+			return running[i].Name < running[j].Name
+		}
+		return running[i].ID < running[j].ID
+	})
+	return running, nil
+}
+
 func instanceTargetType(inst config.V1RuntimeBrokerInstanceConfig) string {
 	if inst.RuntimeTarget == nil {
 		return ""

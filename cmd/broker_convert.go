@@ -292,6 +292,8 @@ func runBrokerConvert(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
+	// Refusal is recorded on plan.Refusal and returned by planExit after rendering.
+	_ = brokerconvert.CheckColocatedPlanRunningAgents(plan)
 	out := cmd.OutOrStdout()
 	if isJSONOutput() {
 		err = brokerconvert.WriteJSON(out, plan)
@@ -310,6 +312,9 @@ func runBrokerConvert(cmd *cobra.Command, _ []string) error {
 }
 
 func planExit(plan *brokerconvert.Plan) error {
+	if plan.Refusal != nil {
+		return &convertPlanExit{code: brokerconvert.ExitBlocked, msg: "convert --plan refused: " + plan.Refusal.Error(), json: isJSONOutput()}
+	}
 	switch plan.ExitCode() {
 	case brokerconvert.ExitBlocked:
 		return &convertPlanExit{code: brokerconvert.ExitBlocked, msg: "the plan has blocking findings or needs an operator decision", json: isJSONOutput()}

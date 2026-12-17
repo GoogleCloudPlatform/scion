@@ -105,7 +105,7 @@ func runBrokerConvertWriteModes(cmd *cobra.Command) error {
 	if err != nil {
 		var ref *brokerconvert.Refusal
 		if errors.As(err, &ref) {
-			return &convertPlanExit{code: 1, msg: "convert --" + rep.Mode + " refused: " + ref.Text, json: isJSONOutput()}
+			return &convertPlanExit{code: 1, msg: "convert --" + rep.Mode + " refused: " + ref.Error(), json: isJSONOutput()}
 		}
 		return err
 	}
@@ -192,7 +192,18 @@ func runConvertApply(ctx context.Context, cmd *cobra.Command, env *brokerconvert
 	}
 	return convertApply(ctx, env, host, brokerconvert.ApplyInput{Plan: plan, Choices: in.Choices, LegacyDefaultProfile: defaultProfile,
 		HostMode: hostMode, HostModeSource: hostSource, LocalPlan: local,
-		Drain: brokerConvertDrain, Force: brokerConvertForce})
+		Drain: brokerConvertDrain, Force: brokerConvertForce,
+		CallerAgentRefs: convertCallerAgentRefs()})
+}
+
+func convertCallerAgentRefs() []string {
+	var refs []string
+	for _, key := range []string{"SCION_AGENT_ID", "SCION_AGENT_NAME", "SCION_AGENT_SLUG"} {
+		if v := os.Getenv(key); v != "" {
+			refs = append(refs, v)
+		}
+	}
+	return refs
 }
 
 // newConvertEnv wires the convert engine to this host and the operator's

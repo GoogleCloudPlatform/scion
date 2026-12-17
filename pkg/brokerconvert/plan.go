@@ -129,6 +129,10 @@ type Plan struct {
 	Agents   *AgentsSection   `json:"agents"`
 	Projects *ProjectsSection `json:"projects"`
 	Summary  Summary          `json:"summary"`
+	// Refusal is set when --plan refuses conversion up front (for example,
+	// running agents on a co-located legacy Runtime Broker). Additive under
+	// schemaVersion 1.
+	Refusal *Refusal `json:"refusal,omitempty"`
 
 	// settingsInstances are the proposed instances in settings form, for
 	// the human output's paste-ready block only.
@@ -297,7 +301,7 @@ func (p *Plan) ExitCode() int {
 	switch {
 	case p.hubIncomplete:
 		return ExitError
-	case p.Summary.BlockingFindings > 0 || p.Summary.DecisionRequired:
+	case p.Summary.BlockingFindings > 0 || p.Summary.DecisionRequired || p.Refusal != nil:
 		return ExitBlocked
 	}
 	return ExitClean

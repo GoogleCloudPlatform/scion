@@ -127,6 +127,10 @@ type ApplyInput struct {
 	// Force overrides never-suspend policies when Drain is true (requires
 	// human principal authorization on the Hub). Refused when Drain is false.
 	Force bool
+	// CallerAgentRefs are optional identifiers (ID, name, slug) of the agent
+	// process invoking convert, used to refuse self-draining an executor agent
+	// running on the legacy Runtime Broker.
+	CallerAgentRefs []string
 }
 
 // run is one locked operation: the env, the journal and its report.

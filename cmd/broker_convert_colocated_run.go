@@ -179,11 +179,44 @@ func newColocatedEnv(env *brokerconvert.Env, host colocatedHost) *brokerconvert.
 		RemoveCredentials: func(key string) error {
 			return removeInstanceCredentials(env.GlobalDir, key)
 		},
+		RunningLegacyContainers: listColocatedRunningLegacyContainers,
 	}
 	if convertColocatedEnvHook != nil {
 		convertColocatedEnvHook(ce)
 	}
 	return ce
+}
+
+// listColocatedRunningLegacyContainers checks local Docker/Podman runtimes
+// referenced by insts for running legacy scion agent containers without a flat
+// Runtime Broker owner label. Non-local targets or unavailable daemons are
+// skipped (flatOwnershipPreflight remains fail-closed on daemon errors).
+func listColocatedRunningLegacyContainers(ctx context.Context, insts []config.V1RuntimeBrokerInstanceConfig) ([]brokerconvert.AgentEntry, error) {
+	seenTarget := map[string]bool{}
+	seenAgent := map[string]bool{}
+	var out []brokerconvert.AgentEntry
+	for _, inst := range insts {
+		if inst.RuntimeTarget == nil || seenTarget[inst.RuntimeTarget.Type] {
+			continue
+		}
+		seenTarget[inst.RuntimeTarget.Type] = true
+		rt, err := resolveConvertAdoptionRuntime(inst)
+		if err != nil {
+			continue
+		}
+		running, err := brokerconvert.ListRunningLegacyContainers(ctx, rt)
+		if err != nil {
+			continue
+		}
+		for _, a := range running {
+			if seenAgent[a.ID] {
+				continue
+			}
+			seenAgent[a.ID] = true
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 
 // colocatedQ7Input builds the stopped phase's drained-check input from the
