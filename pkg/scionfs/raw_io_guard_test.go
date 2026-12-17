@@ -186,7 +186,6 @@ var rawIOAllowlist = map[rawIOSite]string{
 	{File: "pkg/hub/admin_settings_workstation.go", Func: "prepareSettingsFileTxn", Op: "ReadFile", Call: `os.ReadFile(p)`}:                                   reasonGlobalDotfileCompat,
 	{File: "pkg/hub/handlers_github_app.go", Func: "Server.persistGitHubAppConfig", Op: "ReadFile", Call: `os.ReadFile(settingsPath)`}:                        reasonGlobalDotfileCompat,
 	{File: "pkg/hub/handlers_jira.go", Func: "Server.persistJiraConfigToYAML", Op: "ReadFile", Call: `os.ReadFile(settingsPath)`}:                             reasonGlobalDotfileCompat,
-	{File: "pkg/runtimebroker/conversion_plan.go", Func: "conversionPlanCache.readRaw", Op: "ReadFile", Call: `os.ReadFile(path)`}:                            reasonGlobalDotfileCompat,
 
 	// --- Non-.scion workspace, git worktree, NFS host base, or staging cache paths ---
 	{File: "pkg/agent/move_workspace_absent.go", Func: "AgentManager.moveNFSOwnAgentDir", Op: "Stat", Call: `os.Stat(resolved.HostBase)`}:  reasonNonScionWorkspace,
