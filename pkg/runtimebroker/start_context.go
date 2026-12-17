@@ -1776,27 +1776,28 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	// Never in hosted mode (like host credential files, whatever the setting
 	// says), and never for an agent without credentials.
 	if s.config.WorkstationMode && isColocated && !in.NoAuth {
-		if adcGlobalDir, gErr := config.GetGlobalDir(); gErr == nil {
-			if vs, loadErr := config.LoadSingleFileVersioned(adcGlobalDir); loadErr == nil &&
-				vs != nil && vs.AutoInjectGcloudADC {
-				home, _ := os.UserHomeDir()
-				adcPath := filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
-				if data, err := os.ReadFile(adcPath); err == nil {
-					alreadyHave := false
-					for _, s := range opts.ResolvedSecrets {
-						if s.Name == "gcloud-adc" {
-							alreadyHave = true
-							break
+		alreadyHave := false
+		for _, rs := range opts.ResolvedSecrets {
+			if rs.Name == "gcloud-adc" {
+				alreadyHave = true
+				break
+			}
+		}
+		if !alreadyHave {
+			if adcGlobalDir, gErr := config.GetGlobalDir(); gErr == nil {
+				if vs, loadErr := config.LoadSingleFileVersioned(adcGlobalDir); loadErr == nil &&
+					vs != nil && vs.AutoInjectGcloudADC {
+					if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+						adcPath := filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
+						if data, err := readRegularFileBounded(adcPath, maxWorkstationGcloudADCBytes); err == nil {
+							opts.ResolvedSecrets = append(opts.ResolvedSecrets, api.ResolvedSecret{
+								Name:   "gcloud-adc",
+								Type:   "file",
+								Target: "/home/scion/.config/gcloud/application_default_credentials.json",
+								Value:  string(data),
+								Source: "runtime_broker",
+							})
 						}
-					}
-					if !alreadyHave {
-						opts.ResolvedSecrets = append(opts.ResolvedSecrets, api.ResolvedSecret{
-							Name:   "gcloud-adc",
-							Type:   "file",
-							Target: "/home/scion/.config/gcloud/application_default_credentials.json",
-							Value:  string(data),
-							Source: "runtime_broker",
-						})
 					}
 				}
 			}

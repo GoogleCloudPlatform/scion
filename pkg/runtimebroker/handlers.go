@@ -7930,25 +7930,6 @@ func workstationGcloudADCReady(globalDir, home string) bool {
 	return isReadableRegularFile(adcPath)
 }
 
-// isReadableRegularFile reports whether path resolves (following symlinks) to a
-// regular file that can be opened for reading. Checking Mode().IsRegular() via
-// os.Stat before os.Open avoids blocking on FIFOs or opening directories or
-// device nodes, and re-checking via f.Stat() guards against the target changing
-// between Stat and Open.
-func isReadableRegularFile(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
-	finfo, err := f.Stat()
-	return err == nil && finfo.Mode().IsRegular()
-}
-
 // authCandidateKeyValue returns the value key — a GCP-shared name or one of
 // the harness's own auth required_env names — would have in the container,
 // resolved the way launch actually resolves it, which differs from an
