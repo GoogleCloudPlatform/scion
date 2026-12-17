@@ -149,3 +149,76 @@ func TestHubMCPGrants_ListAndRevoke(t *testing.T) {
 		t.Fatalf("unexpected revoke json: %+v", revOut)
 	}
 }
+
+func TestHubMCPGrants_ListSanitizesTerminalOutput(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/users/me/oauth-grants" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.ListMCPGrantsResponse{
+				Grants: []hubclient.MCPGrantInfo{
+					{
+						ID:           "grant-evil\r\n",
+						ClientID:     "https://evil.example/client.json",
+						ClientName:   "evil\x1b[2J\r\nfake\u202e",
+						ClientKind:   "cimd\x1b[31m",
+						Scopes:       []string{"mcp:messaging\nforged"},
+						BoundaryKind: "project",
+						ProjectID:    "proj-1\u202e\r",
+						CreatedAt:    now,
+					},
+					{
+						ID:           "grant-benign",
+						ClientID:     "https://claude.ai/oauth/client.json",
+						ClientName:   "Claude",
+						ClientKind:   "cimd",
+						Scopes:       []string{"mcp:messaging"},
+						BoundaryKind: "hub",
+						CreatedAt:    now,
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	cl, err := hubclient.New(ts.URL, hubclient.WithBearerToken("eyJ.test.jwt"))
+	if err != nil {
+		t.Fatalf("hubclient.New: %v", err)
+	}
+
+	origLoader := hubMCPGrantsClientLoader
+	hubMCPGrantsClientLoader = func() (hubclient.Client, error) { return cl, nil }
+	t.Cleanup(func() { hubMCPGrantsClientLoader = origLoader })
+
+	origFormat := outputFormat
+	outputFormat = ""
+	t.Cleanup(func() { outputFormat = origFormat })
+
+	var buf bytes.Buffer
+	hubMCPGrantsListCmd.SetOut(&buf)
+	if err := runMCPGrantsList(hubMCPGrantsListCmd, nil); err != nil {
+		t.Fatalf("runMCPGrantsList: %v", err)
+	}
+
+	out := buf.String()
+	if strings.ContainsRune(out, '\x1b') {
+		t.Errorf("output contains raw ESC control character: %q", out)
+	}
+	if strings.ContainsRune(out, '\r') {
+		t.Errorf("output contains raw CR control character: %q", out)
+	}
+	if strings.ContainsRune(out, '\u202e') {
+		t.Errorf("output contains raw Unicode bidi override U+202E: %q", out)
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 3 {
+		t.Errorf("expected exactly 3 lines (header + 2 grants), got %d:\n%s", len(lines), out)
+	}
+	if !strings.Contains(lines[2], "Claude") {
+		t.Errorf("benign client name altered or missing on row 2: %q", lines[2])
+	}
+}

@@ -147,12 +147,8 @@ func (s *Server) handleOAuthProxy(hubPath string) http.HandlerFunc {
 			}
 		}
 		if requireNoStore {
-			if w.Header().Get("Cache-Control") == "" {
-				w.Header().Set("Cache-Control", "no-store")
-			}
-			if w.Header().Get("Pragma") == "" {
-				w.Header().Set("Pragma", "no-cache")
-			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Pragma", "no-cache")
 		}
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(bodyBytes)

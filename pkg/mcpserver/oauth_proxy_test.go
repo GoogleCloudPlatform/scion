@@ -118,6 +118,17 @@ func TestOAuthProxy_EmbeddedAndStandaloneRoutes(t *testing.T) {
 			hubHeaders:  map[string]string{"Cache-Control": "no-store", "Pragma": "no-cache"},
 		},
 		{
+			name:        "token_overrides_weak_upstream_cache_headers",
+			method:      http.MethodPost,
+			clientPath:  "/oauth/token",
+			wantHubPath: "/api/v1/mcp-oauth/token",
+			contentType: "application/x-www-form-urlencoded",
+			reqBody:     "grant_type=authorization_code&code=abc&code_verifier=xyz",
+			hubStatus:   http.StatusOK,
+			hubRespBody: `{"access_token":"scion_oat_test","token_type":"Bearer","expires_in":3600}`,
+			hubHeaders:  map[string]string{"Cache-Control": "public, max-age=3600", "Pragma": "cache"},
+		},
+		{
 			name:        "token_rfc6749_400_error",
 			method:      http.MethodPost,
 			clientPath:  "/oauth/token",

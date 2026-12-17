@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/spf13/cobra"
 )
 
@@ -65,13 +66,24 @@ func init() {
 	hubMCPGrantsCmd.AddCommand(hubMCPGrantsRevokeCmd)
 }
 
+func mcpGrantsCommandContext(cmd *cobra.Command) context.Context {
+	if cmd != nil && cmd.Context() != nil {
+		return cmd.Context()
+	}
+	return context.Background()
+}
+
+func sanitizeMCPGrantCell(s string) string {
+	return safeLine(util.StripControlChars(util.StripANSI(s)))
+}
+
 func runMCPGrantsList(cmd *cobra.Command, _ []string) error {
 	client, err := hubMCPGrantsClientLoader()
 	if err != nil {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(mcpGrantsCommandContext(cmd), 30*time.Second)
 	defer cancel()
 
 	resp, err := client.MCPGrants().List(ctx)
@@ -108,11 +120,11 @@ func printMCPGrantsTable(out io.Writer, grants []hubclient.MCPGrantInfo) {
 			lastUsed = clitime.Format(*g.LastUsedAt, clitime.Full)
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			g.ID,
-			g.ClientName,
-			g.ClientKind,
-			boundary,
-			strings.Join(g.Scopes, ","),
+			sanitizeMCPGrantCell(g.ID),
+			sanitizeMCPGrantCell(g.ClientName),
+			sanitizeMCPGrantCell(g.ClientKind),
+			sanitizeMCPGrantCell(boundary),
+			sanitizeMCPGrantCell(strings.Join(g.Scopes, ",")),
 			clitime.Format(g.CreatedAt, clitime.Full),
 			lastUsed,
 		)
@@ -131,7 +143,7 @@ func runMCPGrantsRevoke(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(mcpGrantsCommandContext(cmd), 30*time.Second)
 	defer cancel()
 
 	if err := client.MCPGrants().Revoke(ctx, grantID); err != nil {
