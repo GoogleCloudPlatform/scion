@@ -33,14 +33,6 @@ import (
 type stubHTMLArtifactService struct {
 	hubclient.ArtifactService
 	disc         *hubclient.HTMLDiscussionResponse
-<<<<<<< HEAD
-	thread       *hubclient.HTMLThreadDetailResponse
-	lookup       *hubclient.HTMLCommentsLookupResponse
-	createReq    *hubclient.CreateHTMLPendingRequest
-	submitReq    *hubclient.SubmitHTMLDiscussionRequest
-	associateReq *hubclient.AssociateHTMLThreadTagRequest
-	associateTID string
-=======
 	lastListOpts hubclient.HTMLDiscussionListOptions
 	thread       *hubclient.HTMLThreadDetailResponse
 	lookup       *hubclient.HTMLCommentsLookupResponse
@@ -48,7 +40,8 @@ type stubHTMLArtifactService struct {
 	checkedRefs  []artifacts.MentionPrincipalRef
 	createReq    *hubclient.CreateHTMLPendingRequest
 	submitReq    *hubclient.SubmitHTMLDiscussionRequest
->>>>>>> c1a1348b (feat(cli): HTML review typed mentions (MR-01) and filtered retrieval (ptone/scion#11947))
+	associateReq *hubclient.AssociateHTMLThreadTagRequest
+	associateTID string
 	pendingID    string
 }
 
@@ -210,7 +203,6 @@ func TestRunHTMLCommentsReadAndReply(t *testing.T) {
 	_ = artifacts.FeatureHTMLReviews
 }
 
-<<<<<<< HEAD
 func TestRunHTMLCommentsAssociateTag(t *testing.T) {
 	artID := uuid.NewString()
 	threadID := uuid.NewString()
@@ -270,7 +262,9 @@ func TestRunHTMLCommentsAssociateTag(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "#forecast") || !strings.Contains(out.String(), "since v2") {
 		t.Fatalf("unexpected output: %s", out.String())
-=======
+	}
+}
+
 func TestRunHTMLCommentsPhase4FiltersAndMentions(t *testing.T) {
 	artID := uuid.NewString()
 	threadID := uuid.NewString()
@@ -424,6 +418,5 @@ func TestRunHTMLCommentsPhase4FiltersAndMentions(t *testing.T) {
 	}
 	if stub.createReq == nil || len(stub.createReq.Mentions) != 0 {
 		t.Fatalf("self-mention should post 0 mentions, got %+v", stub.createReq)
->>>>>>> c1a1348b (feat(cli): HTML review typed mentions (MR-01) and filtered retrieval (ptone/scion#11947))
 	}
 }
