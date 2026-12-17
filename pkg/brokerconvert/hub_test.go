@@ -758,3 +758,54 @@ func TestCollectHub_LegacyGlobalLocalPathReportedInColocatedPlan(t *testing.T) {
 		assert.False(t, it.LegacyGlobalLocalPath, "remote plan must not report colocated Global migration")
 	}
 }
+
+func TestCollectHub_SkipsOrphanedProjectRows(t *testing.T) {
+	h := newFakeHub(t)
+	h.projects = append(h.projects,
+		map[string]any{"projectId": "p-orphan-b"},
+		map[string]any{"projectId": "p-orphan-a"},
+	)
+	h.projectStatus["p-orphan-a"] = http.StatusNotFound
+	h.projectStatus["p-orphan-b"] = http.StatusNotFound
+
+	p, err := hubPlan(t, h)
+	require.NoError(t, err)
+	require.NotNil(t, p.Projects)
+	require.Len(t, p.Projects.Items, 2, "orphaned project rows must not appear in items")
+	assert.Equal(t, 2, p.Summary.Projects)
+	assert.Equal(t, ExitBlocked, p.ExitCode(), "orphaned project rows must not mark the plan incomplete")
+
+	human, js := render(t, p)
+	assert.Contains(t, string(human), "skipped 2 orphaned project_contributors rows referencing deleted projects: p-orphan-a, p-orphan-b")
+
+	var doc struct {
+		Projects struct {
+			Items                   []ProjectEntry `json:"items"`
+			SkippedOrphanProjectIDs []string       `json:"skippedOrphanProjectIds"`
+		} `json:"projects"`
+	}
+	require.NoError(t, json.Unmarshal(js, &doc))
+	assert.Len(t, doc.Projects.Items, 2)
+	assert.Equal(t, []string{"p-orphan-a", "p-orphan-b"}, doc.Projects.SkippedOrphanProjectIDs)
+}
+
+func TestCollectHub_ProjectSettings403StillKeptWithVisibilityNote(t *testing.T) {
+	h := newFakeHub(t)
+	h.projectStatus["p-2"] = http.StatusForbidden
+
+	p, err := hubPlan(t, h)
+	require.NoError(t, err)
+	require.NotNil(t, p.Projects)
+	require.Len(t, p.Projects.Items, 2, "403 project must remain listed, not skipped as an orphan")
+	assert.Equal(t, 2, p.Summary.Projects)
+	var note string
+	for _, e := range p.Projects.Items {
+		if e.ID == "p-2" {
+			note = e.Note
+		}
+	}
+	assert.Equal(t, "not visible to you: this project's settings", note)
+	human, js := render(t, p)
+	assert.NotContains(t, string(human), "orphaned project_contributors")
+	assert.NotContains(t, string(js), "skippedOrphanProjectIds")
+}

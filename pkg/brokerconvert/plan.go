@@ -242,7 +242,10 @@ type ProfileRef struct {
 // ProjectsSection lists the projects the legacy Runtime Broker provides.
 type ProjectsSection struct {
 	Items []ProjectEntry `json:"items"`
-	Note  string         `json:"note,omitempty"`
+	// SkippedOrphanProjectIDs lists project IDs from orphaned
+	// project_contributors rows whose project no longer exists on the Hub.
+	SkippedOrphanProjectIDs []string `json:"skippedOrphanProjectIds,omitempty"`
+	Note                    string   `json:"note,omitempty"`
 }
 
 // ProjectEntry is one providing project and its profile-valued settings.

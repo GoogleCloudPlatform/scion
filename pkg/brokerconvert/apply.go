@@ -718,6 +718,9 @@ func (r *run) collectProjects(legacyID string) ([]projectFacts, *Refusal) {
 			err = errEmptyResponse
 		}
 		if err != nil {
+			if apiclient.IsNotFoundError(err) {
+				continue
+			}
 			return nil, refuseHub(RefuseHubRequest, err)
 		}
 		hasLocalPath := false
@@ -732,6 +735,9 @@ func (r *run) collectProjects(legacyID string) ([]projectFacts, *Refusal) {
 			err = errEmptyResponse
 		}
 		if err != nil {
+			if apiclient.IsNotFoundError(err) {
+				continue
+			}
 			return nil, refuseHub(RefuseHubRequest, err)
 		}
 		if hasLocalPath && (!r.colocated || !isSystemGlobalProject(proj)) {
@@ -739,6 +745,9 @@ func (r *run) collectProjects(legacyID string) ([]projectFacts, *Refusal) {
 		}
 		f.defaultID = proj.DefaultRuntimeBrokerID
 		if _, err := c.Projects().GetSettings(r.ctx, info.ProjectID); err != nil {
+			if apiclient.IsNotFoundError(err) {
+				continue
+			}
 			return nil, refuseHub(RefuseHubRequest, err)
 		}
 		out = append(out, f)

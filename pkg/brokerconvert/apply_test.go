@@ -67,6 +67,7 @@ type applyHub struct {
 	puts                int
 	agents              map[string][]map[string]any
 	projects            map[string]*applyProject
+	orphanProjects      []string         // project IDs returned by ListProjects but missing from projects (404)
 	brokers             []map[string]any // other rows, for the name check
 	failNext            map[string]int   // "METHOD path" -> status, once
 	order               []string
@@ -195,6 +196,9 @@ func (h *applyHub) serve(w http.ResponseWriter, r *http.Request) {
 				}
 				ps = append(ps, entry)
 			}
+		}
+		for _, id := range h.orphanProjects {
+			ps = append(ps, map[string]any{"projectId": id})
 		}
 		reply(map[string]any{"projects": ps})
 	case p == rb+"/"+applyLegacyID+"/conversion-adoption/apply" && r.Method == http.MethodPost:
@@ -1211,5 +1215,70 @@ func TestApply_UnderNoWriteGuard_LoaderDoesNotRewrite(t *testing.T) {
 				strings.HasPrefix(rel, "runtime-brokers/.convert") || strings.HasPrefix(rel, "runtime-brokers/"+key)
 			assert.True(t, ok, "unexpected write under the guard: %s", rel)
 		}
+	}
+}
+
+func TestApply_SkipsOrphanedProjectRows(t *testing.T) {
+	f := newApplyFixture(t)
+	f.hub.orphanProjects = []string{"p-orphan-1", "p-orphan-2"}
+
+	rep, err := f.apply()
+	require.NoError(t, err)
+	assert.Equal(t, JournalApplied, rep.State)
+
+	p1, p2 := f.hub.projects["p-1"], f.hub.projects["p-2"]
+	assert.Contains(t, p1.providers, applyInstanceID)
+	assert.Equal(t, applyInstanceID, p1.defaultID)
+	assert.Contains(t, p2.providers, applyInstanceID)
+	assert.Equal(t, "b-other", p2.defaultID)
+
+	f.hub.mu.Lock()
+	writes := append([]string(nil), f.hub.writes...)
+	f.hub.mu.Unlock()
+	for _, w := range writes {
+		assert.NotContains(t, w, "p-orphan-1")
+		assert.NotContains(t, w, "p-orphan-2")
+	}
+}
+
+func TestApply_SkipsProjectDeletedMidCollect(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{"get returns 404", "GET /api/v1/projects/p-2"},
+		{"settings returns 404", "GET /api/v1/projects/p-2/settings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApplyFixture(t)
+			_, in := f.plan()
+			f.hub.failNext[tc.key] = http.StatusNotFound
+
+			rep, err := Apply(context.Background(), f.env, in)
+			require.NoError(t, err)
+			assert.Equal(t, JournalApplied, rep.State)
+			assert.Contains(t, f.hub.projects["p-1"].providers, applyInstanceID)
+			assert.NotContains(t, f.hub.projects["p-2"].providers, applyInstanceID, "deleted project must be skipped")
+		})
+	}
+}
+
+func TestApply_Non404ProjectErrorStillRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"forbidden", http.StatusForbidden},
+		{"server error", http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApplyFixture(t)
+			f.hub.failNext["GET /api/v1/projects/p-2/providers"] = tc.status
+
+			_, err := f.apply()
+			require.Error(t, err)
+			assert.Equal(t, RefuseHubRequest, refusalCode(t, err))
+			assert.Equal(t, 0, f.hub.writeCount(), "no writes on refusal")
+		})
 	}
 }
