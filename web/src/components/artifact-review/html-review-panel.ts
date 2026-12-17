@@ -1450,13 +1450,11 @@ export class ScionHtmlReviewPanel extends LitElement {
    */
   private async submitPending(): Promise<boolean> {
     if (!this.discussion || this.pendingItems.length === 0 || !this.submitDialog) return false;
-    if (this.pendingItems.length > MAX_SUBMIT_ITEMS) {
-      this.error = `At most ${MAX_SUBMIT_ITEMS} pending items can be submitted at once.`;
-      return false;
-    }
+    const totalPending = this.pendingItems.length;
+    const batch = this.pendingItems.slice(0, MAX_SUBMIT_ITEMS);
 
     const cur = this.effectiveCurrentSeq;
-    const unacked = this.pendingItems.filter((p) => !this.isAcknowledged(p));
+    const unacked = batch.filter((p) => !this.isAcknowledged(p));
     if (unacked.length > 0) {
       const conflicts: Record<string, string> = { ...this.itemConflicts };
       for (const p of unacked) {
@@ -1470,7 +1468,7 @@ export class ScionHtmlReviewPanel extends LitElement {
 
     // Group items by viewedSeq ascending so each version group gets its own preview + submit.
     const groupsMap = new Map<number, HTMLPendingItem[]>();
-    for (const item of this.pendingItems) {
+    for (const item of batch) {
       const list = groupsMap.get(item.viewedSeq) ?? [];
       list.push(item);
       groupsMap.set(item.viewedSeq, list);
@@ -1511,6 +1509,7 @@ export class ScionHtmlReviewPanel extends LitElement {
         groupIndex: i + 1,
         groupTotal: groups.length,
         ownerLabel: this.ownerLabel,
+        totalPendingCount: totalPending > batch.length ? totalPending : undefined,
         items: items.map((item) => ({
           id: item.id,
           targetLabel:
@@ -1593,11 +1592,19 @@ export class ScionHtmlReviewPanel extends LitElement {
       }
     }
 
-    this.recoveryBannerOpen = false;
-    this.notice = totalPosted === 1 ? 'Comment posted.' : `${totalPosted} comments posted.`;
+    const remainingCount = this.pendingItems.length;
+    if (remainingCount === 0) {
+      this.recoveryBannerOpen = false;
+    }
+    this.notice =
+      remainingCount > 0
+        ? `Posted ${totalPosted} comments (${remainingCount} pending remaining).`
+        : totalPosted === 1
+          ? 'Comment posted.'
+          : `${totalPosted} comments posted.`;
     this.announce(this.notice);
     await this.refreshAll(false);
-    return true;
+    return remainingCount === 0;
   }
 
   private locateSummary(summary: HTMLThreadSummaryDTO, scrollIntoView: boolean): void {
@@ -1760,11 +1767,16 @@ export class ScionHtmlReviewPanel extends LitElement {
       if (startUtf16 > cursorUtf16) {
         parts.push(body.slice(cursorUtf16, startUtf16));
       }
-      // SEC-4: Render the authorized server-resolved displayName for each (kind, ref).
-      const label = m.displayName ? `@${m.displayName}` : body.slice(startUtf16, endUtf16);
-      parts.push(
-        html`<span class="mention-chip" data-mention-ref=${`${m.kind}:${m.ref}`}>${label}</span>`
-      );
+      if (m.displayName) {
+        parts.push(
+          html`<span class="mention-chip" data-mention-ref=${`${m.kind}:${m.ref}`}
+            >@${m.displayName}</span
+          >`
+        );
+      } else {
+        // Without a server-resolved displayName, render as plain unbound text.
+        parts.push(body.slice(startUtf16, endUtf16));
+      }
       cursorUtf16 = endUtf16;
     }
     if (cursorUtf16 < body.length) {

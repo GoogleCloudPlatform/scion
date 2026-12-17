@@ -279,4 +279,211 @@ describe('HTML review Phase 4 — presence roster & server-resolved mention disp
     });
     expect(deleteCalled).toBe(true);
   });
+
+  it('renders mentions without a server-resolved displayName as plain unbound text', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? 'GET';
+      if (url.includes('/html-discussion/presence/') && method === 'PUT') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ viewedSeq: 1, expiresAt: '2026-12-17T12:00:45Z', ttlSeconds: 45 }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url.includes('/html-discussion/presence/') && method === 'DELETE') {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (url.endsWith('/html-discussion/presence')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ artifactId: 'art-1', participants: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.includes('/html-discussion/pending')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ artifactId: 'art-1', currentSeq: 1, items: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            artifactId: 'art-1',
+            revision: 1,
+            currentSeq: 1,
+            viewedSeq: 1,
+            allowedActions: { canComment: true, canSubmit: true, canClose: false },
+            targets: [{ tag: 'card', file: 'index.html', label: 'Card' }],
+            threads: [
+              {
+                id: 't1',
+                originalSeq: 1,
+                anchor: { kind: 'element', file: 'index.html', tag: 'card', label: 'Card' },
+                followingTag: 'card',
+                state: 'open',
+                attachment: 'attached',
+                rev: 1,
+                lastActivityAt: '2026-12-17T12:00:00Z',
+                replyCount: 0,
+                root: {
+                  id: 'c1',
+                  threadId: 't1',
+                  ordinal: 1,
+                  startedSeq: 1,
+                  viewedSeq: 1,
+                  authorKind: 'user',
+                  authorRef: 'u1',
+                  authorDisplayName: 'Ada Lovelace',
+                  body: 'Check @unverified-handle please',
+                  mentions: [{ kind: 'user', ref: 'u2', start: 6, end: 24, displayName: '' }],
+                  composedAt: '2026-12-17T12:00:00Z',
+                  postedAt: '2026-12-17T12:00:00Z',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    const panel = document.createElement('scion-html-review-panel') as ScionHtmlReviewPanel;
+    panel.artifactId = 'art-1';
+    panel.viewedSeq = 1;
+    document.body.appendChild(panel);
+
+    await vi.waitFor(() => {
+      expect(panel.shadowRoot!.querySelector('.card-body')).not.toBeNull();
+    });
+
+    const cardBody = panel.shadowRoot!.querySelector('.card-body')!;
+    expect(cardBody.textContent).toContain('Check @unverified-handle please');
+    expect(cardBody.querySelector('.mention-chip')).toBeNull();
+  });
+
+  it('caps submitPending to 50 items per submit and keeps the 51st pending', async () => {
+    const makePendingItem = (i: number) => ({
+      id: `p-${i}`,
+      rev: 1,
+      viewedSeq: 1,
+      initialAnchor: { kind: 'element', file: 'index.html', tag: 'card', label: 'Card' },
+      anchor: { kind: 'element', file: 'index.html', tag: 'card', label: 'Card' },
+      body: `Pending note ${i}`,
+      mentions: [],
+      composedAt: '2026-12-17T12:00:00Z',
+      updatedAt: '2026-12-17T12:00:00Z',
+    });
+    let serverPending = Array.from({ length: 51 }, (_, idx) => makePendingItem(idx + 1));
+    let submittedPayload: { items?: Array<{ id: string; expectedRev: number }> } | null = null;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? 'GET';
+      if (url.includes('/html-discussion/presence/') && method === 'PUT') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ viewedSeq: 1, expiresAt: '2026-12-17T12:00:45Z', ttlSeconds: 45 }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url.includes('/html-discussion/presence/') && method === 'DELETE') {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (url.endsWith('/html-discussion/presence')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ artifactId: 'art-1', participants: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.includes('/html-discussion/submit') && method === 'POST') {
+        const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+        submittedPayload = JSON.parse(rawBody) as {
+          items?: Array<{ id: string; expectedRev: number }>;
+        };
+        const submittedIds = new Set((submittedPayload.items ?? []).map((it) => it.id));
+        serverPending = serverPending.filter((p) => !submittedIds.has(p.id));
+        return Promise.resolve(
+          new Response(JSON.stringify({ submitted: submittedIds.size }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.includes('/html-discussion/pending')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ artifactId: 'art-1', currentSeq: 1, items: serverPending }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            artifactId: 'art-1',
+            revision: 1,
+            currentSeq: 1,
+            viewedSeq: 1,
+            allowedActions: { canComment: true, canSubmit: true, canClose: false },
+            targets: [{ tag: 'card', file: 'index.html', label: 'Card' }],
+            threads: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    const panel = document.createElement('scion-html-review-panel') as ScionHtmlReviewPanel;
+    panel.artifactId = 'art-1';
+    panel.viewedSeq = 1;
+    document.body.appendChild(panel);
+
+    await vi.waitFor(() => {
+      expect(panel.shadowRoot!.textContent).toContain('Pending · only you (51)');
+    });
+
+    const submitDialog = panel.shadowRoot!.querySelector(
+      'scion-review-submit-dialog'
+    ) as ScionReviewSubmitDialog;
+    expect(submitDialog).not.toBeNull();
+
+    const submitPromise = (
+      panel as unknown as { submitPending: () => Promise<void> }
+    ).submitPending();
+    await vi.waitFor(() => {
+      expect(
+        submitDialog.shadowRoot!.querySelector('[data-html-submit-batch-note]')
+      ).not.toBeNull();
+    });
+
+    // Preview shows 50 of 51 items.
+    expect(submitDialog.shadowRoot!.querySelectorAll('.recipient-row').length).toBe(50);
+    expect(submitDialog.shadowRoot!.textContent).toContain('50 of 51 pending items');
+
+    // Confirm submit.
+    const confirmBtn = submitDialog.shadowRoot!.querySelector(
+      'sl-button[variant="primary"]'
+    ) as HTMLElement;
+    confirmBtn.click();
+    await submitPromise;
+    await panel.updateComplete;
+
+    // Exactly 50 items sent to submitHTMLDiscussion; 51st stays pending.
+    expect(submittedPayload).not.toBeNull();
+    expect(submittedPayload!.items).toHaveLength(50);
+    expect(submittedPayload!.items![0].id).toBe('p-1');
+    expect(submittedPayload!.items![49].id).toBe('p-50');
+    expect(serverPending.map((p) => p.id)).toEqual(['p-51']);
+    expect(panel.shadowRoot!.textContent).toContain('Pending · only you (1)');
+    expect(panel.shadowRoot!.textContent).toContain('Pending note 51');
+  });
 });

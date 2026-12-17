@@ -65,6 +65,7 @@ export interface HTMLSubmitPreviewOptions {
   groupTotal?: number | undefined;
   ownerLabel: string;
   items: HTMLSubmitPreviewItem[];
+  totalPendingCount?: number | undefined;
   mentionCheck?: MentionsCheckResponse | null | undefined;
   mentionCheckError?: string | undefined;
   mentionsTruncatedLocally?: boolean | undefined;
@@ -443,6 +444,8 @@ export class ScionReviewSubmitDialog extends LitElement {
         blockedMentions.length > 0 ||
         unresolved.length > 0 ||
         truncated;
+      const hasMorePending =
+        typeof p.totalPendingCount === 'number' && p.totalPendingCount > p.items.length;
       return html`
         <sl-dialog
           label="Submit HTML review comments"
@@ -453,9 +456,18 @@ export class ScionReviewSubmitDialog extends LitElement {
           <div class="section">
             <h3 class="section-title">
               <sl-icon name="chat-left-text"></sl-icon>
-              Posting on v${p.viewedSeq} (${p.items.length}
-              ${p.items.length === 1 ? 'item' : 'items'}${groupSuffix})
+              Posting on v${p.viewedSeq}
+              (${hasMorePending
+                ? `${p.items.length} of ${p.totalPendingCount} pending items`
+                : `${p.items.length} ${p.items.length === 1 ? 'item' : 'items'}`}${groupSuffix})
             </h3>
+            ${hasMorePending
+              ? html`<p class="muted-note" data-html-submit-batch-note>
+                  Submitting the first ${p.items.length} of ${p.totalPendingCount} pending items.
+                  The remaining ${(p.totalPendingCount ?? p.items.length) - p.items.length} will
+                  stay pending for your next submit.
+                </p>`
+              : nothing}
             <ul class="recipient-list">
               ${p.items.map(
                 (it) => html`
