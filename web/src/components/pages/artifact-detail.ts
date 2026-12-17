@@ -74,9 +74,12 @@ import {
 import {
   loadHTMLReview,
   type HTMLHighlightRect,
+  type HTMLHighlightStyle,
+  type HTMLLocateRequest,
   type HTMLReviewBridgeLike,
   type HTMLReviewPanelElement,
   type HTMLReviewThemeChoice,
+  type HTMLTextSelectionEvent,
 } from '../artifact-review/html-review-loader.js';
 import { formatInstant, formatRelative } from '../../utils/time.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
@@ -618,9 +621,20 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private htmlReviewOpen = false;
   @state() private htmlReviewReady = false;
   @state() private htmlReviewArmed = false;
+  @state() private htmlHelperReady = false;
   @state() private htmlReviewTheme: HTMLReviewThemeChoice = 'system';
   @state() private htmlHighlightRects: HTMLHighlightRect[] = [];
+  @state() private htmlHighlightStyle: HTMLHighlightStyle = 'durable';
+  @state() private htmlTextSelection: HTMLTextSelectionEvent | null = null;
+  @state() private htmlFloatingPos: { left: number; top: number } | null = null;
   private htmlBridge: HTMLReviewBridgeLike | null = null;
+  private htmlClampFn:
+    | ((
+        anchorRect: HTMLHighlightRect,
+        frameWidth: number,
+        frameHeight: number
+      ) => { left: number; top: number } | null)
+    | null = null;
   private htmlFrameEl: HTMLIFrameElement | null = null;
   private htmlReviewGen = 0;
   private viewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -892,6 +906,35 @@ export class ScionPageArtifactDetail extends LitElement {
         border-radius: var(--scion-radius-sm);
         pointer-events: none;
         box-sizing: border-box;
+      }
+      .html-highlight-box.local {
+        border-style: dashed;
+      }
+      .html-highlight-box.untagged {
+        border-style: dotted;
+        border-color: var(--scion-border-hover);
+      }
+      .html-floating-add-btn {
+        position: absolute;
+        pointer-events: auto;
+        z-index: 5;
+        font: inherit;
+        font-size: 0.75rem;
+        font-weight: 600;
+        padding: 0.3rem 0.65rem;
+        border-radius: var(--scion-radius-sm);
+        border: 1px solid var(--scion-primary);
+        background: var(--scion-surface);
+        color: var(--scion-primary);
+        box-shadow: var(--scion-shadow-md);
+        cursor: pointer;
+      }
+      .html-floating-add-btn:hover {
+        background: var(--scion-primary-tint);
+      }
+      .html-floating-add-btn:focus-visible {
+        outline: 2px solid var(--scion-primary);
+        outline-offset: 2px;
       }
       .image-frame {
         border: 1px solid var(--scion-border, #e2e8f0);
@@ -4435,15 +4478,33 @@ export class ScionPageArtifactDetail extends LitElement {
           owner,
           onLoad: this.standaloneMode ? undefined : this.onHtmlFrameLoad,
           overlay:
-            this.htmlReviewOpen && this.htmlHighlightRects.length > 0
-              ? html`<div class="html-highlight-layer" aria-hidden="true">
+            this.htmlReviewOpen &&
+            (this.htmlHighlightRects.length > 0 || this.htmlFloatingPos !== null)
+              ? html`<div class="html-highlight-layer">
                   ${this.htmlHighlightRects.map(
                     (r) =>
                       html`<div
-                        class="html-highlight-box"
+                        class="html-highlight-box ${this.htmlHighlightStyle}"
+                        aria-hidden="true"
                         style=${`left:${r.x}px;top:${r.y}px;width:${r.width}px;height:${r.height}px;`}
                       ></div>`
                   )}
+                  ${this.htmlFloatingPos && this.htmlTextSelection
+                    ? html`<button
+                        type="button"
+                        class="html-floating-add-btn"
+                        style=${`left:${this.htmlFloatingPos.left}px;top:${this.htmlFloatingPos.top}px;`}
+                        @click=${this.onHtmlFloatingAddComment}
+                        @keydown=${(e: KeyboardEvent) => {
+                          if (e.key === 'Escape') {
+                            this.htmlTextSelection = null;
+                            this.htmlFloatingPos = null;
+                          }
+                        }}
+                      >
+                        Add comment
+                      </button>`
+                    : nothing}
                 </div>`
               : undefined,
         })}
@@ -4451,12 +4512,17 @@ export class ScionPageArtifactDetail extends LitElement {
           ? html`<scion-html-review-panel
               .artifactId=${this.data!.artifact.id}
               .viewedSeq=${v.seq}
+              .entryPath=${v.entryPath}
               .ownerLabel=${owner}
               .armed=${this.htmlReviewArmed}
+              .helperReady=${this.htmlHelperReady}
               .themeChoice=${this.htmlReviewTheme}
+              .activeTextSelection=${this.htmlTextSelection}
               .mentionsEnabled=${false}
               @html-review-arm-toggle=${this.onHtmlArmToggle}
               @html-review-locate=${this.onHtmlLocate}
+              @html-review-request-block-text=${this.onHtmlRequestBlockText}
+              @html-review-navigate-version=${this.onHtmlNavigateVersion}
               @html-review-theme=${this.onHtmlTheme}
               @html-review-close=${this.teardownHtmlReview}
             ></scion-html-review-panel>`
@@ -4469,7 +4535,11 @@ export class ScionPageArtifactDetail extends LitElement {
     this.htmlReviewGen++;
     this.htmlReviewOpen = false;
     this.htmlReviewArmed = false;
+    this.htmlHelperReady = false;
     this.htmlHighlightRects = [];
+    this.htmlHighlightStyle = 'durable';
+    this.htmlTextSelection = null;
+    this.htmlFloatingPos = null;
     this.htmlBridge?.destroy();
     this.htmlBridge = null;
   };
@@ -4484,21 +4554,59 @@ export class ScionPageArtifactDetail extends LitElement {
     const loaded = await loadHTMLReview();
     if (gen !== this.htmlReviewGen || !this.htmlReviewOpen) return;
     this.htmlReviewReady = true;
+    this.htmlClampFn = loaded.clampFloatingButtonPosition;
     const bridge = loaded.createBridge({
+      onReady: () => {
+        this.htmlHelperReady = true;
+      },
       onSelection: (sel) => {
         this.htmlReviewArmed = false;
+        this.htmlTextSelection = null;
+        this.htmlFloatingPos = null;
+        this.htmlHighlightStyle = sel.tag ? 'durable' : 'untagged';
         this.htmlHighlightRects = sel.rects;
         const panel = this.shadowRoot?.querySelector(
           'scion-html-review-panel'
         ) as HTMLReviewPanelElement | null;
         void panel?.handleFrameSelection(sel);
       },
+      onTextSelection: (sel) => {
+        if (sel.cleared) {
+          this.htmlTextSelection = null;
+          this.htmlFloatingPos = null;
+          return;
+        }
+        this.htmlTextSelection = sel;
+        if (sel.anchorRect && this.htmlFrameEl && this.htmlClampFn) {
+          const rect = this.htmlFrameEl.getBoundingClientRect();
+          this.htmlFloatingPos = this.htmlClampFn(sel.anchorRect, rect.width, rect.height);
+        } else {
+          this.htmlFloatingPos = null;
+        }
+      },
       onGeometry: (geom) => {
-        this.htmlHighlightRects = geom.missing ? [] : geom.rects;
+        if (geom.missing || geom.ambiguous) {
+          this.htmlHighlightRects = [];
+        } else {
+          this.htmlHighlightStyle = geom.highlightStyle ?? (geom.tag ? 'durable' : 'untagged');
+          this.htmlHighlightRects = geom.rects;
+        }
+        const panel = this.shadowRoot?.querySelector(
+          'scion-html-review-panel'
+        ) as HTMLReviewPanelElement | null;
+        panel?.handleGeometryFeedback(geom);
+      },
+      onBlockText: (ev) => {
+        const panel = this.shadowRoot?.querySelector(
+          'scion-html-review-panel'
+        ) as HTMLReviewPanelElement | null;
+        panel?.handleBlockTextForVerification(ev);
       },
       onCancelled: () => {
         this.htmlReviewArmed = false;
         this.htmlHighlightRects = [];
+        this.htmlTextSelection = null;
+        this.htmlFloatingPos = null;
       },
     });
     bridge.setAllowedFiles(v.files.filter((x) => x.mediaType === 'text/html').map((x) => x.path));
@@ -4512,10 +4620,24 @@ export class ScionPageArtifactDetail extends LitElement {
     }
   }
 
+  private onHtmlFloatingAddComment = (): void => {
+    const sel = this.htmlTextSelection;
+    if (!sel) return;
+    this.htmlTextSelection = null;
+    this.htmlFloatingPos = null;
+    const panel = this.shadowRoot?.querySelector(
+      'scion-html-review-panel'
+    ) as HTMLReviewPanelElement | null;
+    void panel?.handleTextSelectionAction(sel);
+  };
+
   private onHtmlFrameLoad = (e: Event): void => {
     const iframe = e.target as HTMLIFrameElement | null;
     if (!iframe) return;
     this.htmlFrameEl = iframe;
+    this.htmlHelperReady = false;
+    this.htmlTextSelection = null;
+    this.htmlFloatingPos = null;
     if (this.htmlReviewOpen && this.htmlBridge) {
       this.htmlBridge.attach(iframe, this.htmlReviewTheme);
     }
@@ -4531,13 +4653,27 @@ export class ScionPageArtifactDetail extends LitElement {
   };
 
   private onHtmlLocate = (e: Event): void => {
-    const detail = (e as CustomEvent<{ tag: string; scrollIntoView?: boolean }>).detail;
-    if (!detail?.tag) {
+    const detail = (e as CustomEvent<HTMLLocateRequest>).detail;
+    if (!detail || (!detail.tag && (!detail.elementPath || detail.elementPath.length === 0))) {
       this.htmlHighlightRects = [];
       this.htmlBridge?.locate('', false);
       return;
     }
-    this.htmlBridge?.locate(detail.tag, Boolean(detail.scrollIntoView));
+    this.htmlBridge?.locate(detail);
+  };
+
+  private onHtmlRequestBlockText = (e: Event): void => {
+    const detail = (e as CustomEvent<{ tag: string }>).detail;
+    if (detail?.tag) {
+      this.htmlBridge?.requestBlockText(detail.tag);
+    }
+  };
+
+  private onHtmlNavigateVersion = (e: Event): void => {
+    const detail = (e as CustomEvent<{ seq: number }>).detail;
+    if (detail && detail.seq > 0) {
+      this.goToVersion(detail.seq);
+    }
   };
 
   private onHtmlTheme = (e: Event): void => {

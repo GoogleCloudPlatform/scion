@@ -7,13 +7,54 @@
 
   var PROTOCOL = "scion.review.v1";
   var MAX_EXCERPT = 240;
+  var MAX_PATH_DEPTH = 64;
+  var MAX_QUOTE_SCALARS = 1024;
+  var MAX_CONTEXT_SCALARS = 32;
+  var MAX_BLOCK_TEXT_CHARS = 16384;
+  var MAX_RECTS = 100;
+  var CAPABILITIES = ["element-tag", "element-untagged", "text-range", "page", "theme-tokens"];
+
+  var ALLOWED_THEME_TOKENS = {
+    "--scion-surface": true,
+    "--scion-surface-subtle": true,
+    "--scion-text": true,
+    "--scion-text-secondary": true,
+    "--scion-divider": true,
+    "--scion-accent": true,
+    "--scion-selection-fill": true
+  };
+
+  var EXCLUDED_TAGS = {
+    SCRIPT: true,
+    STYLE: true,
+    NOSCRIPT: true,
+    TEMPLATE: true,
+    INPUT: true,
+    TEXTAREA: true,
+    SELECT: true,
+    OPTION: true
+  };
+
+  var BLOCK_TAGS = {
+    ADDRESS: true, ARTICLE: true, ASIDE: true, BLOCKQUOTE: true, CAPTION: true,
+    DD: true, DETAILS: true, DIALOG: true, DIV: true, DL: true, DT: true,
+    FIELDSET: true, FIGCAPTION: true, FIGURE: true, FOOTER: true, FORM: true,
+    H1: true, H2: true, H3: true, H4: true, H5: true, H6: true, HEADER: true,
+    LI: true, MAIN: true, NAV: true, OL: true, P: true, PRE: true, SECTION: true,
+    SUMMARY: true, TABLE: true, TBODY: true, TD: true, TFOOT: true, TH: true,
+    THEAD: true, TR: true, UL: true
+  };
+
   var activePort = null;
   var activeMountId = null;
   var activeGeneration = 0;
   var enabled = false;
   var armed = false;
-  var locatedTag = null;
+  var locatedSpec = null;
   var lastGeometryAt = 0;
+  var selectionTimer = null;
+  var mutationObserver = null;
+  var hasActiveTextSelection = false;
 
   function currentFileName() {
     try {
@@ -46,8 +87,8 @@
     }
   }
 
-  function findUniqueTaggedElement(tag) {
-    if (!tag || typeof tag !== "string") return null;
+  function countTaggedElements(tag) {
+    if (!tag || typeof tag !== "string") return { count: 0, el: null };
     var nodes = document.querySelectorAll("[data-review-id]");
     var match = null;
     var count = 0;
@@ -55,14 +96,18 @@
       if (nodes[i].getAttribute("data-review-id") === tag) {
         match = nodes[i];
         count++;
-        if (count > 1) return null;
+        if (count > 1) return { count: count, el: null };
       }
     }
-    return count === 1 ? match : null;
+    return { count: count, el: count === 1 ? match : null };
   }
 
-  function nearestTaggedElement(el) {
-    var cur = el;
+  function findUniqueTaggedElement(tag) {
+    return countTaggedElements(tag).el;
+  }
+
+  function nearestTaggedAncestor(el, skipSelf) {
+    var cur = skipSelf ? (el ? el.parentElement : null) : el;
     while (cur && cur.nodeType === 1) {
       if (cur.hasAttribute && cur.hasAttribute("data-review-id")) {
         var tag = cur.getAttribute("data-review-id");
@@ -75,11 +120,54 @@
     return null;
   }
 
-  function rectPayload(el) {
-    var r = el.getBoundingClientRect();
-    if (!isFinite(r.left) || !isFinite(r.top) || !isFinite(r.width) || !isFinite(r.height)) {
+  function computeElementPath(el) {
+    if (!el || el.nodeType !== 1 || el === document.documentElement || el === document.body) {
+      return [];
+    }
+    var rev = [];
+    var cur = el;
+    while (cur && cur !== document.documentElement && rev.length <= MAX_PATH_DEPTH) {
+      var parent = cur.parentElement;
+      if (!parent) break;
+      var idx = -1;
+      var kids = parent.children;
+      for (var i = 0; i < kids.length; i++) {
+        if (kids[i] === cur) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx < 0) return [];
+      rev.push(idx);
+      cur = parent;
+    }
+    if (cur !== document.documentElement || rev.length > MAX_PATH_DEPTH) {
+      return [];
+    }
+    rev.reverse();
+    return rev;
+  }
+
+  function resolveElementPath(path) {
+    if (!Array.isArray(path) || path.length === 0 || path.length > MAX_PATH_DEPTH) {
       return null;
     }
+    var cur = document.documentElement;
+    for (var i = 0; i < path.length; i++) {
+      var idx = path[i];
+      if (typeof idx !== "number" || idx < 0 || !cur || !cur.children || idx >= cur.children.length) {
+        return null;
+      }
+      cur = cur.children[idx];
+    }
+    return cur;
+  }
+
+  function rectPayload(r) {
+    if (!r || !isFinite(r.left) || !isFinite(r.top) || !isFinite(r.width) || !isFinite(r.height)) {
+      return null;
+    }
+    if (r.width < 0 || r.height < 0) return null;
     return {
       x: Math.round(r.left * 100) / 100,
       y: Math.round(r.top * 100) / 100,
@@ -88,7 +176,41 @@
     };
   }
 
+  function elementRect(el) {
+    if (!el || !el.getBoundingClientRect) return null;
+    return rectPayload(el.getBoundingClientRect());
+  }
+
+  function rangeRects(range) {
+    var raw = range.getClientRects ? range.getClientRects() : [];
+    var out = [];
+    for (var i = 0; i < raw.length && out.length < MAX_RECTS; i++) {
+      var p = rectPayload(raw[i]);
+      if (p && (p.width > 0 || p.height > 0)) {
+        out.push(p);
+      }
+    }
+    if (out.length === 0 && range.getBoundingClientRect) {
+      var fallback = rectPayload(range.getBoundingClientRect());
+      if (fallback) out.push(fallback);
+    }
+    return out;
+  }
+
+  function relativePoint(el, clientX, clientY) {
+    if (!el || !el.getBoundingClientRect || !isFinite(clientX) || !isFinite(clientY)) return undefined;
+    var r = el.getBoundingClientRect();
+    if (!isFinite(r.width) || !isFinite(r.height) || r.width <= 0 || r.height <= 0) return undefined;
+    var x = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+    var y = Math.max(0, Math.min(1, (clientY - r.top) / r.height));
+    return {
+      x: Math.round(x * 1000) / 1000,
+      y: Math.round(y * 1000) / 1000
+    };
+  }
+
   function excerptOf(el) {
+    if (!el) return "";
     var txt = (el.textContent || "").replace(/\s+/g, " ").trim();
     if (txt.length > MAX_EXCERPT) {
       txt = txt.slice(0, MAX_EXCERPT);
@@ -96,27 +218,400 @@
     return txt;
   }
 
-  function emitGeometry(tag, reason) {
+  function isExcludedElement(el) {
+    var cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (EXCLUDED_TAGS[cur.tagName]) return true;
+      if (cur.hasAttribute("hidden") || cur.getAttribute("aria-hidden") === "true") return true;
+      if (cur.isContentEditable || cur.getAttribute("contenteditable") === "true") return true;
+      if (cur.tagName === "INPUT" && cur.type === "password") return true;
+      try {
+        var cs = window.getComputedStyle(cur);
+        if (cs && (cs.display === "none" || cs.visibility === "hidden")) return true;
+      } catch (_e) {
+        // ignore
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function containingBlock(node) {
+    var cur = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (BLOCK_TAGS[cur.tagName]) return cur;
+      try {
+        var d = window.getComputedStyle(cur).display;
+        if (d === "block" || d === "flex" || d === "grid" || d === "list-item" || d === "table-cell") {
+          return cur;
+        }
+      } catch (_e) {
+        // ignore
+      }
+      cur = cur.parentElement;
+    }
+    return document.body || document.documentElement;
+  }
+
+  function collectEligibleTextNodes(root) {
+    var nodes = [];
+    if (!root) return nodes;
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        if (!node.nodeValue || node.nodeValue.length === 0) return NodeFilter.FILTER_REJECT;
+        if (isExcludedElement(node.parentElement)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var cur;
+    while ((cur = walker.nextNode())) {
+      nodes.push(cur);
+    }
+    return nodes;
+  }
+
+  function utf16ToScalars(str, utf16Offset) {
+    var limit = Math.max(0, Math.min(str.length, utf16Offset));
+    var count = 0;
+    for (var i = 0; i < limit; i++) {
+      var code = str.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < limit) {
+        var next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          i++;
+        }
+      }
+      count++;
+    }
+    return count;
+  }
+
+  function scalarSlice(str, startScalar, endScalar) {
+    var chars = Array.from(str);
+    var s = Math.max(0, startScalar);
+    var e = Math.min(chars.length, endScalar);
+    if (e <= s) return "";
+    return chars.slice(s, e).join("");
+  }
+
+  function scalarLength(str) {
+    return Array.from(str).length;
+  }
+
+  function rangeFromScalarOffsets(root, startScalar, endScalar) {
+    var textNodes = collectEligibleTextNodes(root);
+    var acc = 0;
+    var startNode = null;
+    var startUtf16 = 0;
+    var endNode = null;
+    var endUtf16 = 0;
+    var fullText = "";
+
+    for (var i = 0; i < textNodes.length; i++) {
+      var tn = textNodes[i];
+      var val = tn.nodeValue || "";
+      fullText += val;
+      var scalars = Array.from(val);
+      var nodeLen = scalars.length;
+      if (startNode === null && startScalar >= acc && startScalar <= acc + nodeLen) {
+        startNode = tn;
+        startUtf16 = scalars.slice(0, startScalar - acc).join("").length;
+      }
+      if (endNode === null && endScalar >= acc && endScalar <= acc + nodeLen) {
+        endNode = tn;
+        endUtf16 = scalars.slice(0, endScalar - acc).join("").length;
+      }
+      acc += nodeLen;
+    }
+    if (!startNode || !endNode) {
+      return { range: null, text: "" };
+    }
+    var range = document.createRange();
+    range.setStart(startNode, startUtf16);
+    range.setEnd(endNode, endUtf16);
+    return { range: range, text: scalarSlice(fullText, startScalar, endScalar) };
+  }
+
+  function emitSelectionForElement(targetEl, clientX, clientY) {
+    var el = targetEl && targetEl.nodeType === 1 ? targetEl : document.body;
+    if (!el) return;
+    var directTag = "";
+    if (el.hasAttribute && el.hasAttribute("data-review-id")) {
+      var candidate = el.getAttribute("data-review-id");
+      if (candidate && findUniqueTaggedElement(candidate) === el) {
+        directTag = candidate;
+      }
+    }
+    var nearest = directTag ? null : nearestTaggedAncestor(el, true);
+    var path = directTag ? [] : computeElementPath(el);
+    var pt = directTag ? undefined : relativePoint(el, clientX, clientY);
+    var r = elementRect(el);
+    var payload = {
+      type: "selection",
+      selectionKind: "element",
+      file: currentFileName(),
+      tag: directTag,
+      excerpt: excerptOf(el),
+      rects: r ? [r] : []
+    };
+    if (!directTag) {
+      payload.elementPath = path;
+      if (pt) payload.point = pt;
+      if (nearest) {
+        payload.nearestTag = nearest.tag;
+        payload.nearestTagExcerpt = excerptOf(nearest.el);
+      }
+    }
+    send(payload);
+  }
+
+  function evaluateTextSelection() {
+    if (!enabled) return;
+    var sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      if (hasActiveTextSelection) {
+        hasActiveTextSelection = false;
+        send({ type: "textSelection", cleared: true });
+      }
+      return;
+    }
+    var range = sel.getRangeAt(0);
+    var startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    var endEl = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+    if (isExcludedElement(startEl) || isExcludedElement(endEl)) {
+      if (hasActiveTextSelection) {
+        hasActiveTextSelection = false;
+        send({ type: "textSelection", cleared: true });
+      }
+      return;
+    }
+
+    var rects = rangeRects(range);
+    if (rects.length === 0) return;
+    var anchorRect = rects[rects.length - 1];
+    var startBlock = containingBlock(range.startContainer);
+    var endBlock = containingBlock(range.endContainer);
+
+    if (startBlock !== endBlock) {
+      var common = range.commonAncestorContainer;
+      var commonEl = common && common.nodeType === 1 ? common : (common ? common.parentElement : document.body);
+      var nearestMulti = nearestTaggedAncestor(commonEl, false);
+      hasActiveTextSelection = true;
+      var multiPayload = {
+        type: "textSelection",
+        multiBlock: true,
+        file: currentFileName(),
+        elementPath: computeElementPath(commonEl),
+        excerpt: excerptOf(commonEl),
+        rects: rects,
+        anchorRect: anchorRect
+      };
+      if (nearestMulti) {
+        multiPayload.nearestTag = nearestMulti.tag;
+      }
+      send(multiPayload);
+      return;
+    }
+
+    // Build contiguous eligible text stream for startBlock with no inserted separators.
+    var textNodes = collectEligibleTextNodes(startBlock);
+    var fullText = "";
+    var startScalar = -1;
+    var endScalar = -1;
+    var acc = 0;
+
+    // Resolve container/offset when range endpoints land on element boundaries.
+    var startBoundary = document.createRange();
+    startBoundary.selectNodeContents(startBlock);
+    startBoundary.setEnd(range.startContainer, range.startOffset);
+    var endBoundary = document.createRange();
+    endBoundary.selectNodeContents(startBlock);
+    endBoundary.setEnd(range.endContainer, range.endOffset);
+
+    for (var i = 0; i < textNodes.length; i++) {
+      var tn = textNodes[i];
+      var val = tn.nodeValue || "";
+      var nodeScalars = scalarLength(val);
+      if (startScalar < 0) {
+        if (tn === range.startContainer) {
+          startScalar = acc + utf16ToScalars(val, range.startOffset);
+        } else if (range.comparePoint(tn, 0) >= 0) {
+          startScalar = acc;
+        }
+      }
+      if (endScalar < 0) {
+        if (tn === range.endContainer) {
+          endScalar = acc + utf16ToScalars(val, range.endOffset);
+        } else if (range.comparePoint(tn, val.length) > 0) {
+          endScalar = acc;
+        }
+      }
+      fullText += val;
+      acc += nodeScalars;
+    }
+    if (startScalar < 0) startScalar = 0;
+    if (endScalar < 0) endScalar = acc;
+    if (endScalar <= startScalar) {
+      if (hasActiveTextSelection) {
+        hasActiveTextSelection = false;
+        send({ type: "textSelection", cleared: true });
+      }
+      return;
+    }
+
+    var quote = scalarSlice(fullText, startScalar, endScalar);
+    if (!quote || !quote.trim()) {
+      if (hasActiveTextSelection) {
+        hasActiveTextSelection = false;
+        send({ type: "textSelection", cleared: true });
+      }
+      return;
+    }
+
+    var qLen = endScalar - startScalar;
+    if (qLen > MAX_QUOTE_SCALARS) {
+      hasActiveTextSelection = true;
+      send({
+        type: "textSelection",
+        tooLong: true,
+        scalarLength: qLen,
+        file: currentFileName(),
+        rects: rects,
+        anchorRect: anchorRect
+      });
+      return;
+    }
+
+    var prefixStart = Math.max(0, startScalar - MAX_CONTEXT_SCALARS);
+    var suffixEnd = Math.min(acc, endScalar + MAX_CONTEXT_SCALARS);
+    var prefix = scalarSlice(fullText, prefixStart, startScalar);
+    var suffix = scalarSlice(fullText, endScalar, suffixEnd);
+    var nearest = nearestTaggedAncestor(startBlock, false);
+
+    hasActiveTextSelection = true;
+    var msg = {
+      type: "textSelection",
+      file: currentFileName(),
+      elementPath: computeElementPath(startBlock),
+      quote: quote,
+      prefix: prefix,
+      suffix: suffix,
+      startOffset: startScalar,
+      endOffset: endScalar,
+      rects: rects,
+      anchorRect: anchorRect
+    };
+    if (nearest) {
+      msg.nearestTag = nearest.tag;
+    }
+    send(msg);
+  }
+
+  function scheduleTextSelectionEval(immediate) {
+    if (selectionTimer) {
+      clearTimeout(selectionTimer);
+      selectionTimer = null;
+    }
+    if (immediate) {
+      evaluateTextSelection();
+    } else {
+      selectionTimer = setTimeout(function () {
+        selectionTimer = null;
+        evaluateTextSelection();
+      }, 120);
+    }
+  }
+
+  function emitGeometry(spec, reason) {
     var now = Date.now();
     if (reason === "layout" && now - lastGeometryAt < 34) {
       return;
     }
     lastGeometryAt = now;
-    if (!tag) {
+    if (!spec || (!spec.tag && (!spec.elementPath || spec.elementPath.length === 0))) {
       send({ type: "geometry", tag: "", rects: [] });
       return;
     }
-    var el = findUniqueTaggedElement(tag);
-    if (!el) {
-      send({ type: "geometry", tag: tag, rects: [], missing: true });
-      return;
+
+    var rootEl = null;
+    if (spec.tag) {
+      var res = countTaggedElements(spec.tag);
+      if (res.count !== 1) {
+        send({
+          type: "geometry",
+          tag: spec.tag,
+          file: currentFileName(),
+          rects: [],
+          missing: true,
+          ambiguous: res.count > 1
+        });
+        return;
+      }
+      rootEl = res.el;
+    } else if (spec.elementPath && spec.elementPath.length > 0) {
+      rootEl = resolveElementPath(spec.elementPath);
+      if (!rootEl) {
+        send({ type: "geometry", tag: "", file: currentFileName(), rects: [], missing: true });
+        return;
+      }
     }
-    var r = rectPayload(el);
+
+    if (typeof spec.startOffset === "number" && typeof spec.endOffset === "number" && spec.endOffset > spec.startOffset) {
+      var located = rangeFromScalarOffsets(rootEl, spec.startOffset, spec.endOffset);
+      if (located.range) {
+        var rRects = rangeRects(located.range);
+        send({
+          type: "geometry",
+          tag: spec.tag || "",
+          file: currentFileName(),
+          rects: rRects,
+          verifiedText: located.text,
+          highlightStyle: spec.tag ? "durable" : "local"
+        });
+        return;
+      }
+    }
+
+    var elR = elementRect(rootEl);
     send({
       type: "geometry",
+      tag: spec.tag || "",
+      file: currentFileName(),
+      rects: elR ? [elR] : [],
+      highlightStyle: spec.tag ? "durable" : "untagged"
+    });
+  }
+
+  function emitBlockText(tag) {
+    var res = countTaggedElements(tag);
+    if (res.count !== 1) {
+      send({
+        type: "blockText",
+        tag: tag,
+        file: currentFileName(),
+        missing: true,
+        ambiguous: res.count > 1,
+        text: "",
+        rects: []
+      });
+      return;
+    }
+    var textNodes = collectEligibleTextNodes(res.el);
+    var out = "";
+    for (var i = 0; i < textNodes.length; i++) {
+      out += textNodes[i].nodeValue || "";
+      if (out.length >= MAX_BLOCK_TEXT_CHARS) {
+        out = out.slice(0, MAX_BLOCK_TEXT_CHARS);
+        break;
+      }
+    }
+    var elR = elementRect(res.el);
+    send({
+      type: "blockText",
       tag: tag,
       file: currentFileName(),
-      rects: r ? [r] : []
+      text: out,
+      rects: elR ? [elR] : []
     });
   }
 
@@ -131,74 +626,120 @@
 
   function onContextMenu(e) {
     if (!enabled) return;
-    var hit = nearestTaggedElement(e.target);
-    if (!hit) return;
     e.preventDefault();
-    var r = rectPayload(hit.el);
-    send({
-      type: "selection",
-      selectionKind: "element",
-      file: currentFileName(),
-      tag: hit.tag,
-      excerpt: excerptOf(hit.el),
-      rects: r ? [r] : []
-    });
+    emitSelectionForElement(e.target, e.clientX, e.clientY);
   }
 
   function onClick(e) {
     if (!enabled || !armed) return;
-    var hit = nearestTaggedElement(e.target);
-    if (!hit) return;
     e.preventDefault();
     e.stopPropagation();
     setArmed(false);
-    var r = rectPayload(hit.el);
-    send({
-      type: "selection",
-      selectionKind: "element",
-      file: currentFileName(),
-      tag: hit.tag,
-      excerpt: excerptOf(hit.el),
-      rects: r ? [r] : []
-    });
+    emitSelectionForElement(e.target, e.clientX, e.clientY);
   }
 
   function onKeyDown(e) {
     if (!enabled) return;
-    if (e.key === "Escape" && armed) {
-      setArmed(false);
-      send({ type: "cancelled" });
+    if (e.key === "Escape") {
+      if (armed || hasActiveTextSelection) {
+        setArmed(false);
+        hasActiveTextSelection = false;
+        send({ type: "cancelled" });
+      }
+      return;
+    }
+    if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
+      var active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) {
+        e.preventDefault();
+        emitSelectionForElement(active, NaN, NaN);
+      }
     }
   }
 
+  function onSelectionChange() {
+    if (!enabled) return;
+    scheduleTextSelectionEval(false);
+  }
+
+  function onPointerOrKeySettle() {
+    if (!enabled) return;
+    scheduleTextSelectionEval(true);
+  }
+
   function onLayoutChange() {
-    if (!enabled || !locatedTag) return;
-    emitGeometry(locatedTag, "layout");
+    if (!enabled) return;
+    if (locatedSpec) {
+      emitGeometry(locatedSpec, "layout");
+    }
+    if (hasActiveTextSelection) {
+      scheduleTextSelectionEval(false);
+    }
   }
 
   function attachReviewListeners() {
     document.addEventListener("contextmenu", onContextMenu, true);
     document.addEventListener("click", onClick, true);
     document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("selectionchange", onSelectionChange);
+    document.addEventListener("pointerup", onPointerOrKeySettle, true);
+    document.addEventListener("touchend", onPointerOrKeySettle, true);
+    document.addEventListener("keyup", onPointerOrKeySettle, true);
     window.addEventListener("scroll", onLayoutChange, true);
     window.addEventListener("resize", onLayoutChange);
+    if (typeof MutationObserver !== "undefined" && document.body) {
+      mutationObserver = new MutationObserver(function () {
+        if (locatedSpec && locatedSpec.tag) {
+          emitGeometry(locatedSpec, "layout");
+        }
+      });
+      mutationObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-review-id"]
+      });
+    }
   }
 
   function detachReviewListeners() {
     document.removeEventListener("contextmenu", onContextMenu, true);
     document.removeEventListener("click", onClick, true);
     document.removeEventListener("keydown", onKeyDown, true);
+    document.removeEventListener("selectionchange", onSelectionChange);
+    document.removeEventListener("pointerup", onPointerOrKeySettle, true);
+    document.removeEventListener("touchend", onPointerOrKeySettle, true);
+    document.removeEventListener("keyup", onPointerOrKeySettle, true);
     window.removeEventListener("scroll", onLayoutChange, true);
     window.removeEventListener("resize", onLayoutChange);
+    if (selectionTimer) {
+      clearTimeout(selectionTimer);
+      selectionTimer = null;
+    }
+    if (mutationObserver) {
+      mutationObserver.disconnect();
+      mutationObserver = null;
+    }
     setArmed(false);
-    locatedTag = null;
+    locatedSpec = null;
+    hasActiveTextSelection = false;
   }
 
-  function applyTheme(theme) {
+  function applyTheme(theme, tokens) {
     if (theme === "light" || theme === "dark") {
       document.documentElement.setAttribute("data-scion-theme", theme);
     } else {
       document.documentElement.removeAttribute("data-scion-theme");
+    }
+    var allowedKeys = Object.keys(ALLOWED_THEME_TOKENS);
+    for (var i = 0; i < allowedKeys.length; i++) {
+      var k = allowedKeys[i];
+      var v = tokens && typeof tokens === "object" ? tokens[k] : "";
+      if (typeof v === "string" && v.length > 0 && v.length <= 64) {
+        document.documentElement.style.setProperty(k, v);
+      } else {
+        document.documentElement.style.removeProperty(k);
+      }
     }
   }
 
@@ -229,7 +770,7 @@
           enabled = true;
           attachReviewListeners();
         }
-        send({ type: "ready", file: currentFileName(), capabilities: ["element-tag"] });
+        send({ type: "ready", file: currentFileName(), capabilities: CAPABILITIES });
         break;
       case "disable":
         enabled = false;
@@ -240,22 +781,34 @@
         break;
       case "cancel":
         setArmed(false);
-        locatedTag = null;
-        emitGeometry("", "cancel");
+        locatedSpec = null;
+        hasActiveTextSelection = false;
+        emitGeometry(null, "cancel");
         break;
       case "setTheme":
-        applyTheme(msg.theme);
+        applyTheme(msg.theme, msg.tokens);
         break;
       case "locate":
         if (!enabled) break;
-        locatedTag = typeof msg.tag === "string" ? msg.tag : null;
-        if (locatedTag && msg.scrollIntoView) {
-          var el = findUniqueTaggedElement(locatedTag);
-          if (el && el.scrollIntoView) {
-            el.scrollIntoView({ behavior: "smooth", block: "center" });
+        locatedSpec = {
+          tag: typeof msg.tag === "string" ? msg.tag : "",
+          elementPath: Array.isArray(msg.elementPath) ? msg.elementPath : [],
+          startOffset: typeof msg.startOffset === "number" ? msg.startOffset : undefined,
+          endOffset: typeof msg.endOffset === "number" ? msg.endOffset : undefined
+        };
+        if (msg.scrollIntoView) {
+          var scrollTarget = locatedSpec.tag
+            ? findUniqueTaggedElement(locatedSpec.tag)
+            : resolveElementPath(locatedSpec.elementPath);
+          if (scrollTarget && scrollTarget.scrollIntoView) {
+            scrollTarget.scrollIntoView({ behavior: "smooth", block: "center" });
           }
         }
-        emitGeometry(locatedTag, "locate");
+        emitGeometry(locatedSpec, "locate");
+        break;
+      case "requestBlockText":
+        if (!enabled || typeof msg.tag !== "string" || !msg.tag) break;
+        emitBlockText(msg.tag);
         break;
       default:
         break;
@@ -278,11 +831,11 @@
     activeGeneration = typeof msg.generation === "number" ? msg.generation : 1;
     activePort.onmessage = handlePortMessage;
     activePort.start();
-    if (msg.theme) {
-      applyTheme(msg.theme);
+    if (msg.theme || msg.tokens) {
+      applyTheme(msg.theme, msg.tokens);
     }
     enabled = true;
     attachReviewListeners();
-    send({ type: "ready", file: currentFileName(), capabilities: ["element-tag"] });
+    send({ type: "ready", file: currentFileName(), capabilities: CAPABILITIES });
   });
 })();

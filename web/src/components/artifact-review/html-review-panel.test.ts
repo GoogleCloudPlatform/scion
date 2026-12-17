@@ -1,0 +1,226 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const apiMocks = vi.hoisted(() => ({
+  getHTMLDiscussion: vi.fn(),
+  getHTMLThread: vi.fn(),
+  listHTMLPending: vi.fn(),
+  subscribeHTMLDiscussionChanges: vi.fn(() => ({ close: vi.fn() })),
+}));
+
+vi.mock('../../client/artifacts-html.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../client/artifacts-html.js')>();
+  return {
+    ...actual,
+    getHTMLDiscussion: apiMocks.getHTMLDiscussion,
+    getHTMLThread: apiMocks.getHTMLThread,
+    listHTMLPending: apiMocks.listHTMLPending,
+    subscribeHTMLDiscussionChanges: apiMocks.subscribeHTMLDiscussionChanges,
+  };
+});
+
+import './html-review-panel.js';
+import {
+  anchorContinuityBadge,
+  formatDetachReason,
+  type ScionHtmlReviewPanel,
+} from './html-review-panel.js';
+
+describe('ScionHtmlReviewPanel (Phase 2)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.clearAllMocks();
+  });
+
+  it('distinguishes durable, local text, and untagged anchor badges and detach reasons', () => {
+    expect(
+      anchorContinuityBadge({ kind: 'element', file: 'index.html', tag: 'hero' }, 1, 'hero')
+    ).toEqual({ label: 'Follows this element', styleClass: 'durable' });
+    expect(
+      anchorContinuityBadge({ kind: 'text', file: 'index.html', quote: 'one month' }, 7)
+    ).toEqual({ label: 'Only on v7', styleClass: 'local' });
+    expect(
+      anchorContinuityBadge({ kind: 'element', file: 'index.html', elementPath: [1, 0] }, 7)
+    ).toEqual({ label: 'Not following · No durable tag', styleClass: 'untagged' });
+
+    expect(formatDetachReason('duplicate_tag')).toContain('Duplicate');
+    expect(formatDetachReason('missing_tag')).toContain('not found');
+    expect(formatDetachReason('local_anchor')).toContain('No durable tag');
+  });
+
+  it('renders Detached section with origin link, no-helper page comment fallback, and Original text changed banner', async () => {
+    apiMocks.getHTMLDiscussion.mockResolvedValue({
+      artifactId: 'art-1',
+      revision: 3,
+      currentSeq: 2,
+      viewedSeq: 2,
+      allowedActions: { canComment: true, canSubmit: true, canClose: false },
+      targets: [{ tag: 'card', file: 'index.html', label: 'Pricing Card' }],
+      threads: [
+        {
+          id: 'th-attached',
+          originalSeq: 1,
+          anchor: {
+            kind: 'text',
+            file: 'index.html',
+            tag: 'card',
+            label: 'Pricing Card',
+            quote: 'old price',
+            prefix: 'Pay ',
+            suffix: ' monthly',
+          },
+          followingTag: 'card',
+          followingFromSeq: 1,
+          state: 'open',
+          attachment: 'attached',
+          rev: 1,
+          lastActivityAt: '2026-12-17T00:00:00Z',
+          replyCount: 0,
+          root: {
+            id: 'c-1',
+            threadId: 'th-attached',
+            ordinal: 1,
+            startedSeq: 1,
+            viewedSeq: 1,
+            authorKind: 'user',
+            authorRef: 'u1',
+            authorDisplayName: 'Ada',
+            body: 'Check this rate',
+            mentions: [],
+            composedAt: '2026-12-17T00:00:00Z',
+            postedAt: '2026-12-17T00:00:00Z',
+          },
+        },
+        {
+          id: 'th-detached',
+          originalSeq: 1,
+          anchor: {
+            kind: 'element',
+            file: 'pricing.html',
+            elementPath: [1, 2],
+            excerpt: 'Legacy footnote',
+          },
+          state: 'open',
+          attachment: 'detached',
+          detachReason: 'local_anchor',
+          rev: 1,
+          lastActivityAt: '2026-12-17T00:00:00Z',
+          replyCount: 0,
+          root: {
+            id: 'c-2',
+            threadId: 'th-detached',
+            ordinal: 1,
+            startedSeq: 1,
+            viewedSeq: 1,
+            authorKind: 'user',
+            authorRef: 'u1',
+            authorDisplayName: 'Ada',
+            body: 'Clarify footnote',
+            mentions: [],
+            composedAt: '2026-12-17T00:00:00Z',
+            postedAt: '2026-12-17T00:00:00Z',
+          },
+        },
+      ],
+    });
+    apiMocks.listHTMLPending.mockResolvedValue({ artifactId: 'art-1', currentSeq: 2, items: [] });
+    apiMocks.getHTMLThread.mockResolvedValue({
+      artifactId: 'art-1',
+      revision: 3,
+      currentSeq: 2,
+      viewedSeq: 2,
+      id: 'th-attached',
+      originalSeq: 1,
+      anchor: {
+        kind: 'text',
+        file: 'index.html',
+        tag: 'card',
+        label: 'Pricing Card',
+        quote: 'old price',
+        prefix: 'Pay ',
+        suffix: ' monthly',
+      },
+      followingTag: 'card',
+      followingFromSeq: 2,
+      state: 'open',
+      attachment: 'attached',
+      rev: 2,
+      lastActivityAt: '2026-12-17T00:00:00Z',
+      comments: [
+        {
+          id: 'c-1',
+          threadId: 'th-attached',
+          ordinal: 1,
+          startedSeq: 1,
+          viewedSeq: 1,
+          authorKind: 'user',
+          authorRef: 'u1',
+          authorDisplayName: 'Ada',
+          body: 'Check this rate',
+          mentions: [],
+          composedAt: '2026-12-17T00:00:00Z',
+          postedAt: '2026-12-17T00:00:00Z',
+        },
+      ],
+      hasMore: false,
+    });
+
+    const panel = document.createElement('scion-html-review-panel') as ScionHtmlReviewPanel;
+    panel.artifactId = 'art-1';
+    panel.viewedSeq = 2;
+    panel.helperReady = false;
+    document.body.appendChild(panel);
+
+    await vi.waitFor(() => {
+      expect(panel.shadowRoot?.querySelector('[data-section="detached"]')).not.toBeNull();
+    });
+
+    const text = panel.shadowRoot!.textContent ?? '';
+    expect(text).toContain('Open threads (1)');
+    expect(text).toContain('Detached (1)');
+    expect(text).toContain('pricing.html · v1');
+    expect(text).toContain('Legacy footnote');
+    expect(text).toContain('No durable tag');
+    expect(text).toContain('Add page comment');
+
+    // Clicking the attached thread and feeding changed block text triggers "Original text changed".
+    const locatedEvents: CustomEvent[] = [];
+    panel.addEventListener('html-review-locate', (e) => locatedEvents.push(e as CustomEvent));
+    const btn = panel.shadowRoot!.querySelector(
+      '[data-thread-id="th-attached"] .thread-btn'
+    ) as HTMLButtonElement;
+    btn.click();
+
+    await vi.waitFor(() => {
+      expect(panel.shadowRoot!.textContent).toContain('Following card since v2');
+    });
+
+    panel.handleBlockTextForVerification({
+      tag: 'card',
+      file: 'index.html',
+      text: 'Pay new price monthly',
+      rects: [{ x: 0, y: 0, width: 100, height: 40 }],
+    });
+    await panel.updateComplete;
+    expect(panel.shadowRoot!.textContent).toContain('Original text changed');
+    // Fallback locate emits element tag without range offsets so unrelated words are never highlighted.
+    const lastLocate = locatedEvents[locatedEvents.length - 1];
+    expect(lastLocate.detail.tag).toBe('card');
+    expect(lastLocate.detail.startOffset).toBeUndefined();
+  });
+});

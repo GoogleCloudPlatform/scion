@@ -1,0 +1,33 @@
+/* Scion HTML Review Alternate Kit: Report
+ * Load after ../scion-review.css. Retains all --scion-* semantic tokens (MR-04).
+ */
+main {
+  max-width: 740px;
+  gap: var(--scion-space-5);
+}
+
+header {
+  border-bottom: 2px solid var(--scion-divider);
+  padding-bottom: var(--scion-space-4);
+}
+
+.card {
+  border-left: 3px solid var(--scion-accent);
+  border-radius: var(--scion-radius);
+}
+
+table {
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--scion-space-3);
+}
+
+.kpi-value {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--scion-accent);
+}
