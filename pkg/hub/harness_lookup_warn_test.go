@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -29,9 +30,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func captureHubSlogWarnings(t *testing.T) *bytes.Buffer {
+type hubSyncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *hubSyncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *hubSyncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func captureHubSlogWarnings(t *testing.T) *hubSyncBuffer {
 	t.Helper()
-	var buf bytes.Buffer
+	var buf hubSyncBuffer
 	origLogger := slog.Default()
 	origWriter := log.Writer()
 	origFlags := log.Flags()
@@ -69,7 +87,7 @@ func TestAgentHarnessCapabilities_UnknownHarnessWarns(t *testing.T) {
 				},
 			}
 			_ = agentHarnessCapabilities(agent, name)
-			assert.Empty(t, buf.String())
+			assert.NotContains(t, buf.String(), "unknown harness")
 		})
 	}
 }
@@ -114,7 +132,7 @@ func TestTemplateForeignHarnessDirWarning_UnknownHarnessWarns(t *testing.T) {
 		}
 		w := srv.templateForeignHarnessDirWarning(context.Background(), agent, tmpl, "gemini-cli")
 		assert.NotEmpty(t, w)
-		assert.Empty(t, buf.String())
+		assert.NotContains(t, buf.String(), "unknown harness")
 	})
 }
 
@@ -134,7 +152,7 @@ func TestResolveReincarnatePatch_TargetHarnessAliasAndUnknown(t *testing.T) {
 		}, targetHC)
 		require.True(t, ok)
 		require.NotNil(t, p)
-		assert.Empty(t, buf.String())
+		assert.NotContains(t, buf.String(), "unknown target harness")
 	})
 
 	t.Run("unknown target harness logs warning and validates against generic", func(t *testing.T) {
@@ -162,6 +180,6 @@ func TestResolveReincarnatePatch_TargetHarnessAliasAndUnknown(t *testing.T) {
 		}, targetHC)
 		require.True(t, ok)
 		require.NotNil(t, p)
-		assert.Empty(t, buf.String())
+		assert.NotContains(t, buf.String(), "unknown target harness")
 	})
 }

@@ -24,15 +24,33 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
-func captureSlogWarnings(t *testing.T) *bytes.Buffer {
+type harnessWarnSyncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *harnessWarnSyncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *harnessWarnSyncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func captureSlogWarnings(t *testing.T) *harnessWarnSyncBuffer {
 	t.Helper()
-	var buf bytes.Buffer
+	var buf harnessWarnSyncBuffer
 	origLogger := slog.Default()
 	origWriter := log.Writer()
 	origFlags := log.Flags()
@@ -67,8 +85,8 @@ func TestHarnessAfterResolveError_UnknownHarnessWarns(t *testing.T) {
 			if err != nil || h == nil {
 				t.Fatalf("unexpected result: h=%v err=%v", h, err)
 			}
-			if buf.Len() != 0 {
-				t.Errorf("expected no warning for %q, got %q", name, buf.String())
+			if strings.Contains(buf.String(), "unknown harness") {
+				t.Errorf("expected no unknown-harness warning for %q, got %q", name, buf.String())
 			}
 		})
 	}
@@ -125,11 +143,28 @@ func TestDeliverImmediate_UnknownHarnessWarns(t *testing.T) {
 			if err := mgr.deliverImmediate(context.Background(), "ok-agent", "", "hello", false); err != nil {
 				t.Fatalf("deliverImmediate failed: %v", err)
 			}
-			if buf.Len() != 0 {
-				t.Errorf("expected no warning for %q, got %q", name, buf.String())
+			if strings.Contains(buf.String(), "unknown harness") {
+				t.Errorf("expected no unknown-harness warning for %q, got %q", name, buf.String())
 			}
 		})
 	}
+
+	t.Run("unrelated background slog.Warn does not cause false failure", func(t *testing.T) {
+		buf := captureSlogWarnings(t)
+		_, mgr := setupAgentProject(t, "bg-agent", "generic")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			slog.Warn("unrelated background warning", "source", "test")
+		}()
+		if err := mgr.deliverImmediate(context.Background(), "bg-agent", "", "hello", false); err != nil {
+			t.Fatalf("deliverImmediate failed: %v", err)
+		}
+		<-done
+		if strings.Contains(buf.String(), "unknown harness") {
+			t.Errorf("unexpected unknown-harness warning: %q", buf.String())
+		}
+	})
 }
 
 func TestStart_NoHarnessConfig_EmptyHarnessDoesNotWarn(t *testing.T) {
