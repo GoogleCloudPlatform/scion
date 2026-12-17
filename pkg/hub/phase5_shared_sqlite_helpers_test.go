@@ -18,12 +18,15 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -130,4 +133,19 @@ func precheckOps(ctx context.Context) []precheckOp {
 		{"restart", func(d *HTTPAgentDispatcher, a *store.Agent) error { return d.DispatchAgentRestart(ctx, a) },
 			func(m *mockRuntimeBrokerClient) bool { return m.restartCalled }},
 	}
+}
+
+func postHeartbeat(t *testing.T, srv *Server, brokerID string, hb brokerHeartbeatRequest) {
+	t.Helper()
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/runtime-brokers/"+brokerID+"/heartbeat", hb)
+	require.Equal(t, http.StatusOK, rec.Code, "heartbeat: %s", rec.Body.String())
+}
+
+func getProjectSettings(t *testing.T, srv *Server, projectID string) hubclient.ProjectSettings {
+	t.Helper()
+	rec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projectID+"/settings", nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	var got hubclient.ProjectSettings
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	return got
 }

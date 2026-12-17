@@ -18,12 +18,10 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,12 +37,6 @@ func decodeHubError(t *testing.T, rec *httptest.ResponseRecorder) (code, message
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), rec.Body.String())
 	return body.Error.Code, body.Error.Message
-}
-
-func postHeartbeat(t *testing.T, srv *Server, brokerID string, hb brokerHeartbeatRequest) {
-	t.Helper()
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/runtime-brokers/"+brokerID+"/heartbeat", hb)
-	require.Equal(t, http.StatusOK, rec.Code, "heartbeat: %s", rec.Body.String())
 }
 
 func assertAssigned(t *testing.T, agent *store.Agent, sa *store.GCPServiceAccount, msg string) {
@@ -66,15 +58,6 @@ func putWarnings(t *testing.T, rr *httptest.ResponseRecorder) []string {
 		t.Fatal(err)
 	}
 	return resp.Warnings
-}
-
-func getProjectSettings(t *testing.T, srv *Server, projectID string) hubclient.ProjectSettings {
-	t.Helper()
-	rec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projectID+"/settings", nil)
-	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
-	var got hubclient.ProjectSettings
-	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
-	return got
 }
 
 func logSource(r slog.Record) string {
