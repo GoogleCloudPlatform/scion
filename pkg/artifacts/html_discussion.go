@@ -2280,7 +2280,7 @@ func (s *Service) prepareHTMLSubmitMentions(
 	specs []HTMLSubmitItemSpec,
 ) (func(context.Context, *Artifact, []Grant, []MentionPrincipalRef) error, bool) {
 	ctx := r.Context()
-	pending, err := b.store.ListHTMLPending(ctx, a.ID, callerKind, callerRef, nil)
+	pending, err := b.store.ListHTMLPending(ctx, a.ID, callerKind, callerRef, nil, s.now())
 	if err != nil {
 		slog.ErrorContext(ctx, "artifacts: list pending for submit mention check failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal", "could not validate mentions")

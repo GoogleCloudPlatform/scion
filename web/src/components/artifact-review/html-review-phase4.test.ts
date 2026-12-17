@@ -371,6 +371,7 @@ describe('HTML review Phase 4 — presence roster & server-resolved mention disp
     const makePendingItem = (i: number) => ({
       id: `p-${i}`,
       rev: 1,
+      startedSeq: 1,
       viewedSeq: 1,
       initialAnchor: { kind: 'element', file: 'index.html', tag: 'card', label: 'Card' },
       anchor: { kind: 'element', file: 'index.html', tag: 'card', label: 'Card' },

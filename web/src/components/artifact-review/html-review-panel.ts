@@ -1322,16 +1322,10 @@ export class ScionHtmlReviewPanel extends LitElement {
     this.busy = true;
     this.error = '';
     try {
-      const updated = await updateHTMLPending(
-        this.artifactId,
-        item.id,
-        item.rev,
-        res.body,
-        {
-          ...(advanceToCurrent ? { viewedSeq: cur } : {}),
-          mentions: res.mentions,
-        }
-      );
+      const updated = await updateHTMLPending(this.artifactId, item.id, item.rev, res.body, {
+        ...(advanceToCurrent ? { viewedSeq: cur } : {}),
+        mentions: res.mentions,
+      });
       this.pendingItems = this.pendingItems.map((p) => (p.id === updated.id ? updated : p));
       // Editing clears any prior acknowledgement for the old revision; if the
       // user explicitly saved "Edit for vM" against cur, acknowledge cur for
