@@ -931,6 +931,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and restricted to the publishing agent principal; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT denial",
 		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
 	},
+	{OperationID: "artifact.htmldiscussion.write", Method: "PATCH", Pattern: "/api/v1/artifacts/{id}/html-discussion/threads/{threadId}"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT thread state changes",
+		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
+	},
 	{OperationID: "artifact.version.upload", Method: "PUT", Pattern: "/api/v1/artifacts/{id}/versions/{seq}/files/{path}"}: {
 		Reason: "the artifact service answers a caller that cannot read the artifact with 404, as for a missing artifact, on every method, so the generic refusal probes get 404 where the matrix expects 403 for a non-GET method; the admitting token carries only artifact:create, not artifact:read, so the read check answers it 404 too; with artifact:read added, the super-admin is neither the fixture artifact's owner nor a write, admin or review grantee, so the write check would answer 403",
 		Pin:    "TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded",
