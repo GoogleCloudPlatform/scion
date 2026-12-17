@@ -26,6 +26,10 @@ package hub
 import (
 	"bufio"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +37,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +45,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1311,4 +1317,179 @@ func TestTIWebIAP_BearerRuleNeverExceedsTheTestIdentity(t *testing.T) {
 		}
 	}
 	assert.Greater(t, n, 100, "the whole registry is covered")
+}
+
+// TestTIWebIAP_DriverPrincipalArtifactView exercises the real WebServer
+// (securityHeadersMiddleware + proxyAuthMiddleware + sessionToBearerMiddleware)
+// and Hub (UnifiedAuthMiddleware + handleView) end-to-end for opaque-origin
+// artifact view subresources requested under a verified IAP driver principal
+// assertion without cookies or a Hub bearer token.
+func TestTIWebIAP_DriverPrincipalArtifactView(t *testing.T) {
+	e := newTIIAPEnv(t, []string{tiDriverEmail})
+	enableArtifactsForTest(t, e.srv)
+	e.srv.config.HubEndpoints = &HubEndpoints{
+		Operator: "https://hub.example.test",
+		Public:   "https://hub.example.test",
+	}
+
+	p1 := artifactProject(t, e.st, "ti-view-p1")
+	_, ownerTok := artifactAgent(t, e.srv, e.st, p1.ID, "ti-view-owner", AgentRoleBaseline)
+
+	bundleFiles := map[string]struct {
+		body string
+		mime string
+	}{
+		"index.html": {
+			body: `<!doctype html><html><head><link rel="stylesheet" href="scion-review.css"></head><body><script src="scion-review-helper.js"></script><a href="details.html">Details</a></body></html>`,
+			mime: "text/html",
+		},
+		"details.html": {
+			body: `<!doctype html><html><body><h1>Details</h1></body></html>`,
+			mime: "text/html",
+		},
+		"scion-review.css": {
+			body: `body { color: #111; }`,
+			mime: "text/css",
+		},
+		"scion-review-helper.js": {
+			body: `window.__scionReviewHelper = true;`,
+			mime: "text/javascript",
+		},
+	}
+
+	var manifestFiles []artifacts.ManifestFile
+	for name, f := range bundleFiles {
+		sum := sha256.Sum256([]byte(f.body))
+		manifestFiles = append(manifestFiles, artifacts.ManifestFile{
+			Path:   name,
+			Size:   int64(len(f.body)),
+			SHA256: hex.EncodeToString(sum[:]),
+		})
+	}
+	manifestBytes, err := json.Marshal(artifacts.CreateVersionRequest{
+		Key:   "ti-view-bundle",
+		Entry: "index.html",
+		Files: manifestFiles,
+	})
+	require.NoError(t, err)
+
+	pubRec := doRawAgentRequest(t, e.srv, http.MethodPost, "/api/v1/artifacts", manifestBytes, ownerTok)
+	require.Equal(t, http.StatusCreated, pubRec.Code, pubRec.Body.String())
+	var pend artifacts.PendingVersionResponse
+	require.NoError(t, json.Unmarshal(pubRec.Body.Bytes(), &pend))
+	artID := pend.Artifact.ID
+	for name, f := range bundleFiles {
+		putRec := doRawAgentRequest(t, e.srv, http.MethodPut, "/api/v1/artifacts/"+artID+"/versions/1/files/"+name, []byte(f.body), ownerTok)
+		require.Equal(t, http.StatusNoContent, putRec.Code, "%s: %s", name, putRec.Body.String())
+	}
+	finRec := doRawAgentRequest(t, e.srv, http.MethodPost, "/api/v1/artifacts/"+artID+"/versions/1/finalize", nil, ownerTok)
+	require.Equal(t, http.StatusOK, finRec.Code, finRec.Body.String())
+
+	mintRec := doRawAgentRequest(t, e.srv, http.MethodPost, "/api/v1/artifacts/"+artID+"/versions/1/view", nil, ownerTok)
+	require.Equal(t, http.StatusOK, mintRec.Code, mintRec.Body.String())
+	var view artifacts.ViewResponse
+	require.NoError(t, json.Unmarshal(mintRec.Body.Bytes(), &view))
+	require.True(t, strings.HasPrefix(view.URL, artifacts.RouteView), view.URL)
+	capSeg, _, ok := strings.Cut(strings.TrimPrefix(view.URL, artifacts.RouteView), "/")
+	require.True(t, ok && capSeg != "", view.URL)
+	viewBase := artifacts.RouteView + capSeg + "/"
+
+	// 1. Recognized driver assertion + no scion_sess/bearer + valid capability
+	// on GET and HEAD for JS, CSS, and HTML subresources.
+	for _, name := range []string{"scion-review-helper.js", "scion-review.css", "details.html"} {
+		want := bundleFiles[name]
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			rec := e.as(tiDriverEmail, tiReq{method: method, path: viewBase + name})
+			require.Equal(t, http.StatusOK, rec.Code, "%s %s: %s", method, name, rec.Body.String())
+			assert.True(t, strings.HasPrefix(rec.Header().Get("Content-Type"), want.mime),
+				"%s %s Content-Type=%q want prefix %q", method, name, rec.Header().Get("Content-Type"), want.mime)
+			csp := rec.Header().Get("Content-Security-Policy")
+			assert.Contains(t, csp, "sandbox allow-scripts", "%s %s", method, name)
+			assert.Contains(t, csp, "frame-ancestors 'self'", "%s %s", method, name)
+			assert.NotContains(t, csp, "allow-same-origin", "%s %s", method, name)
+			assert.Nil(t, tiWebSetCookie(rec, webSessionName), "no session created on %s %s", method, name)
+			if method == http.MethodGet {
+				assert.Equal(t, want.body, rec.Body.String(), name)
+			} else {
+				assert.Empty(t, rec.Body.String(), "HEAD %s", name)
+			}
+		}
+	}
+	tiNoUserRow(t, e.st, tiDriverEmail)
+
+	// 2. Recognized driver assertion + no bearer + invalid or expired capability
+	// is rejected by handleView (never succeeds).
+	tamperedCap := strings.Replace(capSeg, ".1.", ".2.", 1)
+	if tamperedCap == capSeg {
+		tamperedCap = capSeg + "x"
+	}
+	rec := e.as(tiDriverEmail, tiReq{path: artifacts.RouteView + tamperedCap + "/details.html"})
+	assert.Equal(t, http.StatusNotFound, rec.Code, "tampered capability: %s", rec.Body.String())
+
+	// Build a validly signed but expired capability using the hub's view key.
+	viewKey := fixedKeyBytes(e.srv.artifactViewKeys)
+	require.NotEmpty(t, viewKey)
+	expiredUnix := time.Now().Add(-5 * time.Minute).Unix()
+	mac := hmac.New(sha256.New, viewKey)
+	mac.Write([]byte("artifact-view\n" + artID + "\n1\n" + strconv.FormatInt(expiredUnix, 10)))
+	expiredCap := artID + ".1." + strconv.FormatInt(expiredUnix, 10) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	rec = e.as(tiDriverEmail, tiReq{path: artifacts.RouteView + expiredCap + "/details.html"})
+	assert.Equal(t, http.StatusNotFound, rec.Code, "expired capability: %s", rec.Body.String())
+	tiNoUserRow(t, e.st, tiDriverEmail)
+
+	// 3. Recognized driver assertion + no bearer on non-view paths and wrong
+	// methods is still refused with 403 driver_principal_has_no_session.
+	for _, nonView := range []string{
+		"/api/v1/artifacts",
+		"/api/v1/artifacts/" + artID,
+		"/api/v1/artifacts/shared/nonexistent-link/index.html",
+		strings.Replace(viewBase+"details.html", "/view/", "/view%2F", 1),
+	} {
+		rec = e.as(tiDriverEmail, tiReq{path: nonView})
+		assert.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", nonView, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), driverPrincipalNoSessionReason, nonView)
+	}
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		rec = e.as(tiDriverEmail, tiReq{method: method, path: viewBase + "details.html"})
+		assert.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", method, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), driverPrincipalNoSessionReason, method)
+	}
+	tiNoUserRow(t, e.st, tiDriverEmail)
+
+	// 4. Invalid proxy assertion on /api/v1/artifacts/view/... is still rejected
+	// as an invalid proxy assertion at Step 3a.
+	for _, email := range []string{tiDriverEmail, tiNonDriverEmail} {
+		rec = e.do(tiReq{
+			path:    viewBase + "details.html",
+			headers: map[string]string{IAPAssertionHeader: e.iap.otherKeyAssertion(t, email)},
+		})
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, "%s: %s", email, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "invalid proxy assertion", email)
+	}
+
+	// 5. Ordinary (non-driver) proxy assertion on /api/v1/artifacts/view/...
+	// preserves ordinary proxy provisioning and suspension semantics.
+	rec = e.as(tiNonDriverEmail, tiReq{path: viewBase + "details.html"})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	ordinaryUser, err := e.st.GetUserByEmail(context.Background(), tiNonDriverEmail)
+	require.NoError(t, err, "ordinary proxy user is provisioned on view request")
+
+	ordinaryUser.Status = store.UserStatusSuspended
+	require.NoError(t, e.st.UpdateUser(context.Background(), ordinaryUser))
+	e.srv.ensureProxyUserCache().InvalidateEmail(ordinaryUser.Email)
+	rec = e.as(tiNonDriverEmail, tiReq{path: viewBase + "details.html"})
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "user_suspended")
+
+	// 6. Existing bearer handling (driver assertion + valid scion_sess -> Hub
+	// Bearer JWT) remains unchanged.
+	fx := e.issue()
+	jar := e.loginAs(tiDriverEmail, fx.Identity.ID)
+	rec = e.apiMeAs(tiDriverEmail, jar)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), fx.Identity.ID)
+	rec = e.as(tiDriverEmail, tiReq{path: viewBase + "details.html", cookies: jar})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Header().Get("Content-Security-Policy"), "sandbox allow-scripts")
+	tiNoUserRow(t, e.st, tiDriverEmail)
 }

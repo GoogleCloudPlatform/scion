@@ -146,6 +146,86 @@ func TestDriverPrincipal_RefusedAtStep3a(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
 
+// Narrow Step 3a exception: a verified driver principal on a capability-backed
+// artifact view read (GET/HEAD /api/v1/artifacts/view/...) without a Hub bearer
+// token is dispatched via identity-free AuthTypeSignedURL so handleView
+// validates the HMAC capability, without provisioning a driver user. Non-view
+// paths, wrong methods, invalid assertions, and non-driver principals keep
+// their existing Step 3a semantics.
+func TestDriverPrincipal_ArtifactViewIdentityFreeAtStep3a(t *testing.T) {
+	iap := newTIIAP(t)
+	var provisioned []string
+	cfg := AuthConfig{
+		ProxyAuthenticator: iap.auth,
+		ProxyUserProvisioner: func(_ context.Context, info *ProxyUserInfo) (UserIdentity, error) {
+			provisioned = append(provisioned, info.Email)
+			return NewAuthenticatedUser("u-"+info.Email, info.Email, "", "member", "web"), nil
+		},
+		DriverPrincipals: newDriverPrincipalSet([]string{tiDriverEmail}),
+		Logger:           slog.Default(),
+	}
+	do := func(method, target, assertion string) (*httptest.ResponseRecorder, *probeResult, Identity) {
+		result := &probeResult{}
+		var ctxID Identity
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctxID = GetIdentityFromContext(r.Context())
+			probeHandler(result).ServeHTTP(w, r)
+		})
+		req := httptest.NewRequest(method, target, nil)
+		if assertion != "" {
+			req.Header.Set(IAPAssertionHeader, assertion)
+		}
+		rec := httptest.NewRecorder()
+		UnifiedAuthMiddleware(cfg)(next).ServeHTTP(rec, req)
+		return rec, result, ctxID
+	}
+
+	viewPath := "/api/v1/artifacts/view/some-capability/scion-review-helper.js"
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rec, result, ctxID := do(method, viewPath, iap.assertion(t, tiDriverEmail))
+		assert.Equal(t, http.StatusOK, rec.Code, method)
+		assert.True(t, result.reached, method)
+		assert.Equal(t, AuthTypeSignedURL, result.authType, method)
+		assert.Nil(t, result.identity, method)
+		assert.Nil(t, ctxID, method)
+	}
+	assert.Empty(t, provisioned, "driver is never provisioned on artifact view reads")
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		rec, result, _ := do(method, viewPath, iap.assertion(t, tiDriverEmail))
+		assert.Equal(t, http.StatusForbidden, rec.Code, method)
+		assert.Contains(t, rec.Body.String(), driverPrincipalNoSessionReason, method)
+		assert.False(t, result.reached, method)
+	}
+
+	for _, nonView := range []string{
+		"/api/v1/artifacts",
+		"/api/v1/artifacts/00000000-0000-4000-8000-000000000001",
+		"/api/v1/artifacts/shared/some-token/index.html",
+		"/api/v1/artifacts/view%2Fsome-capability/details.html",
+	} {
+		rec, result, _ := do(http.MethodGet, nonView, iap.assertion(t, tiDriverEmail))
+		assert.Equal(t, http.StatusForbidden, rec.Code, nonView)
+		assert.Contains(t, rec.Body.String(), driverPrincipalNoSessionReason, nonView)
+		assert.False(t, result.reached, nonView)
+	}
+	assert.Empty(t, provisioned)
+
+	// Invalid proxy assertion on view path is still rejected at Step 3a.
+	rec, result, _ := do(http.MethodGet, viewPath, iap.otherKeyAssertion(t, tiDriverEmail))
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "invalid proxy assertion")
+	assert.False(t, result.reached)
+
+	// Ordinary (non-driver) proxy assertion keeps normal Step 3a provisioning.
+	rec, result, ctxID := do(http.MethodGet, viewPath, iap.assertion(t, tiNonDriverEmail))
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.True(t, result.reached)
+	assert.Equal(t, AuthTypeProxy, result.authType)
+	assert.NotNil(t, ctxID)
+	assert.Equal(t, []string{tiNonDriverEmail}, provisioned)
+}
+
 // C3: a driver principal's Google ID token on the external-bearer path is
 // refused by the resolver before it can find or create an account for it.
 func TestDriverPrincipal_RefusedOnExternalBearer(t *testing.T) {
