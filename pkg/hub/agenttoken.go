@@ -78,15 +78,21 @@ const CurrentAgentScopeSchema = 1
 type AgentTokenClaims struct {
 	jwt.Claims
 	ProjectID string            `json:"project_id,omitempty"`
+	AgentName string            `json:"agent_name,omitempty"`
 	Scopes    []AgentTokenScope `json:"scopes,omitempty"`
 	Ancestry  []string          `json:"ancestry,omitempty"` // [root_user, ..., parent_agent]
+	RootUser  string            `json:"root_user,omitempty"`
+	TokenKind string            `json:"scion_token_kind,omitempty"`
 	// ScopeSchema records which scope vocabulary Scopes was minted under.
 	// See CurrentAgentScopeSchema. Metadata only; see legacyScopeSchema for
 	// the field that actually gates compatibility behavior.
 	ScopeSchema int `json:"scope_schema,omitempty"`
 	// RunID is the agent run the token was issued for (agents.run_id at
 	// issue). Empty for a token issued without a run.
-	RunID string `json:"run_id,omitempty"`
+	RunID    string `json:"run_id,omitempty"`
+	Template string `json:"template,omitempty"`
+	Role     string `json:"role,omitempty"`
+	Broker   string `json:"broker,omitempty"`
 	// legacyScopeSchema is set only by ValidateAgentToken, and only when the
 	// verified token's wire form carries no scope_schema claim. It is
 	// deliberately unexported (so it is never part of the wire format and
@@ -278,13 +284,17 @@ func NewAgentTokenService(config AgentTokenConfig) (*AgentTokenService, error) {
 }
 
 // AgentTokenGrant is what an agent token is authorized to carry: the
-// subject, project, scopes and ancestry. It is produced before the token's
-// run is known and signed once it is (SignAgentToken).
+// subject, project, identity metadata, scopes and ancestry. It is produced
+// before the token's run is known and signed once it is (SignAgentToken).
 type AgentTokenGrant struct {
 	AgentID   string
 	ProjectID string
+	AgentName string
 	Scopes    []AgentTokenScope
 	Ancestry  []string
+	Template  string
+	Role      string
+	Broker    string
 	// DroppedScopes are the ceiling-optional role scopes (the artifact
 	// scopes) the agent's role carries that the chain ceiling left out of
 	// Scopes. They are not part of the token; create and start report them
@@ -305,6 +315,11 @@ func (s *AgentTokenService) SignAgentToken(grant AgentTokenGrant, runID string) 
 		scopes = []AgentTokenScope{ScopeAgentStatusUpdate}
 	}
 
+	var rootUser string
+	if len(grant.Ancestry) > 0 {
+		rootUser = grant.Ancestry[0]
+	}
+
 	jti := generateTokenID()
 	expiry := now.Add(s.config.TokenDuration)
 	claims := AgentTokenClaims{
@@ -318,10 +333,16 @@ func (s *AgentTokenService) SignAgentToken(grant AgentTokenGrant, runID string) 
 			ID:        jti,
 		},
 		ProjectID:   grant.ProjectID,
+		AgentName:   grant.AgentName,
 		Scopes:      scopes,
 		Ancestry:    grant.Ancestry,
+		RootUser:    rootUser,
+		TokenKind:   tokenKindAgent,
 		ScopeSchema: CurrentAgentScopeSchema,
 		RunID:       runID,
+		Template:    grant.Template,
+		Role:        grant.Role,
+		Broker:      grant.Broker,
 	}
 
 	token, err := s.signClaims(claims, now)

@@ -560,3 +560,65 @@ func TestDevLocalEdgeDeniedWhenDevUserInactive(t *testing.T) {
 		assertIssueDeniedAudit(t, f.store, a.ID, mintSiteRefresh, mintErrorClassLookup)
 	})
 }
+
+func TestAllMintSitesPopulateIdentityParityClaims(t *testing.T) {
+	f := newMintFixture(t, "parity")
+	ctx := context.Background()
+	a := f.agent(t, "parity-agent", AgentRoleFull, state.PhaseRunning)
+	require.NotEmpty(t, a.RuntimeBrokerID, "fixture agent should have a runtime broker")
+	a.Name = "Parity Display Name"
+	a.Template = "deployer"
+	require.NoError(t, f.store.UpdateAgent(ctx, a))
+
+	f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, store.EffectCeiling{}, provSession)
+
+	assertParityClaims := func(t *testing.T, site string, tok string) {
+		t.Helper()
+		c := f.tokenClaims(t, tok)
+		assert.Equal(t, a.ID, c.Subject, site)
+		assert.Equal(t, a.ProjectID, c.ProjectID, site)
+		assert.Equal(t, a.Slug, c.AgentName, site)
+		assert.Equal(t, a.Ancestry, c.Ancestry, site)
+		assert.Equal(t, f.userID, c.RootUser, site)
+		assert.Equal(t, "agent", c.TokenKind, site)
+		assert.Equal(t, "deployer", c.Template, site)
+		assert.Equal(t, string(AgentRoleFull), c.Role, site)
+		assert.Equal(t, a.RuntimeBrokerID, c.Broker, site)
+		assert.Equal(t, CurrentAgentScopeSchema, c.ScopeSchema, site)
+	}
+
+	_, err := f.disp.DispatchAgentCreate(ctx, a)
+	require.NoError(t, err)
+	assertParityClaims(t, "create", f.client.lastCreateReq.AgentToken)
+
+	require.NoError(t, f.disp.DispatchAgentStart(ctx, a, "", false))
+	assertParityClaims(t, "start", f.client.lastResolvedEnv["SCION_AUTH_TOKEN"])
+
+	require.NoError(t, f.disp.DispatchAgentRestart(ctx, a))
+	assertParityClaims(t, "restart", f.client.lastRestartResolvedEnv["SCION_AUTH_TOKEN"])
+
+	require.NoError(t, f.disp.DispatchAgentResetAuth(ctx, a))
+	assertParityClaims(t, "reset-auth", f.client.resetAuthToken)
+
+	tok := refreshedToken(t, f.refresh(t, a, a.Ancestry))
+	assertParityClaims(t, "refresh", tok)
+
+	t.Run("slug falls back to name and empty optional fields stay empty", func(t *testing.T) {
+		fallbackAgent := &store.Agent{
+			ID:              a.ID,
+			ProjectID:       a.ProjectID,
+			Slug:            "",
+			Name:            "Fallback Display",
+			Template:        "",
+			RuntimeBrokerID: "",
+			Ancestry:        a.Ancestry,
+			AppliedConfig:   nil,
+		}
+		grant, err := f.srv.AuthorizeAgentToken(ctx, fallbackAgent)
+		require.NoError(t, err)
+		assert.Equal(t, "Fallback Display", grant.AgentName)
+		assert.Empty(t, grant.Template)
+		assert.Empty(t, grant.Role)
+		assert.Empty(t, grant.Broker)
+	})
+}
