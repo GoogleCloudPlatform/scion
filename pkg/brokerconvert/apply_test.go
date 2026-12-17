@@ -1220,7 +1220,7 @@ func TestApply_UnderNoWriteGuard_LoaderDoesNotRewrite(t *testing.T) {
 
 func TestApply_SkipsOrphanedProjectRows(t *testing.T) {
 	f := newApplyFixture(t)
-	f.hub.orphanProjects = []string{"p-orphan-1", "p-orphan-2"}
+	f.hub.orphanProjects = []string{"p-orphan-2", "p-orphan-1"}
 
 	rep, err := f.apply()
 	require.NoError(t, err)
@@ -1239,9 +1239,33 @@ func TestApply_SkipsOrphanedProjectRows(t *testing.T) {
 		assert.NotContains(t, w, "p-orphan-1")
 		assert.NotContains(t, w, "p-orphan-2")
 	}
+
+	wantSkipped := []string{"p-orphan-1", "p-orphan-2"}
+	var js bytes.Buffer
+	require.NoError(t, WriteReportJSON(&js, rep))
+	var decoded struct {
+		SkippedOrphanProjectIDs []string `json:"skippedOrphanProjectIds"`
+	}
+	require.NoError(t, json.Unmarshal(js.Bytes(), &decoded))
+	assert.Equal(t, wantSkipped, decoded.SkippedOrphanProjectIDs)
+
+	var human bytes.Buffer
+	require.NoError(t, WriteReportHuman(&human, rep))
+	assert.Contains(t, human.String(), "Skipped orphaned project_contributors rows (2): p-orphan-1, p-orphan-2")
+
+	j, err := LoadJournal(f.g)
+	require.NoError(t, err)
+	require.NotNil(t, j)
+	rawJournal, err := json.Marshal(j)
+	require.NoError(t, err)
+	var decodedJournal struct {
+		SkippedOrphanProjectIDs []string `json:"skippedOrphanProjectIds"`
+	}
+	require.NoError(t, json.Unmarshal(rawJournal, &decodedJournal))
+	assert.Equal(t, wantSkipped, decodedJournal.SkippedOrphanProjectIDs)
 }
 
-func TestApply_SkipsProjectDeletedMidCollect(t *testing.T) {
+func TestApply_Project404AfterListProvidersRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		key  string
@@ -1254,11 +1278,10 @@ func TestApply_SkipsProjectDeletedMidCollect(t *testing.T) {
 			_, in := f.plan()
 			f.hub.failNext[tc.key] = http.StatusNotFound
 
-			rep, err := Apply(context.Background(), f.env, in)
-			require.NoError(t, err)
-			assert.Equal(t, JournalApplied, rep.State)
-			assert.Contains(t, f.hub.projects["p-1"].providers, applyInstanceID)
-			assert.NotContains(t, f.hub.projects["p-2"].providers, applyInstanceID, "deleted project must be skipped")
+			_, err := Apply(context.Background(), f.env, in)
+			require.Error(t, err)
+			assert.Equal(t, RefuseHubRequest, refusalCode(t, err))
+			assert.Equal(t, 0, f.hub.writeCount(), "no writes on refusal")
 		})
 	}
 }
@@ -1266,16 +1289,22 @@ func TestApply_SkipsProjectDeletedMidCollect(t *testing.T) {
 func TestApply_Non404ProjectErrorStillRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		key    string
 		status int
 	}{
-		{"forbidden", http.StatusForbidden},
-		{"server error", http.StatusInternalServerError},
+		{"providers forbidden", "GET /api/v1/projects/p-2/providers", http.StatusForbidden},
+		{"providers server error", "GET /api/v1/projects/p-2/providers", http.StatusInternalServerError},
+		{"get forbidden", "GET /api/v1/projects/p-2", http.StatusForbidden},
+		{"get server error", "GET /api/v1/projects/p-2", http.StatusInternalServerError},
+		{"settings forbidden", "GET /api/v1/projects/p-2/settings", http.StatusForbidden},
+		{"settings server error", "GET /api/v1/projects/p-2/settings", http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newApplyFixture(t)
-			f.hub.failNext["GET /api/v1/projects/p-2/providers"] = tc.status
+			_, in := f.plan()
+			f.hub.failNext[tc.key] = tc.status
 
-			_, err := f.apply()
+			_, err := Apply(context.Background(), f.env, in)
 			require.Error(t, err)
 			assert.Equal(t, RefuseHubRequest, refusalCode(t, err))
 			assert.Equal(t, 0, f.hub.writeCount(), "no writes on refusal")

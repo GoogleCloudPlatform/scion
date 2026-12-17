@@ -279,8 +279,11 @@ type Journal struct {
 	WakeList         []WakeListItem     `json:"wakeList,omitempty"`
 	Settings         ItemStatus         `json:"settings"`
 	Projects         []ProjectItem      `json:"projects"`
-	Switch           ItemStatus         `json:"switch"`
-	Rollback         *RollbackRecord    `json:"rollback,omitempty"`
+	// SkippedOrphanProjectIDs lists project IDs from orphaned
+	// project_contributors rows whose project no longer exists on the Hub.
+	SkippedOrphanProjectIDs []string        `json:"skippedOrphanProjectIds,omitempty"`
+	Switch                  ItemStatus      `json:"switch"`
+	Rollback                *RollbackRecord `json:"rollback,omitempty"`
 
 	// StopRecheckAt is the time of a co-located apply's drained re-check
 	// immediately before the server stop (the stopped phase's time bound).

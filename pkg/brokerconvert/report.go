@@ -321,20 +321,21 @@ type WakeListLine struct {
 
 // Report is the outcome of --apply, --status, --rollback, or --wake.
 type Report struct {
-	Mode             string             `json:"mode"`
-	RunID            string             `json:"runId,omitempty"`
-	PlanDigest       string             `json:"planDigest,omitempty"`
-	LegacyBrokerID   string             `json:"legacyBrokerId,omitempty"`
-	State            JournalState       `json:"state,omitempty"`
-	HostMode         string             `json:"hostMode,omitempty"`
-	Instances        []InstanceLine     `json:"instances"`
-	PlannedAdoptable *int               `json:"plannedAdoptable,omitempty"`
-	AdoptedAgents    []AdoptedAgentLine `json:"adoptedAgents,omitempty"`
-	SkippedAgents    []SkippedAgentLine `json:"skippedAgents,omitempty"`
-	WakeList         []WakeListLine     `json:"wakeList,omitempty"`
-	Settings         StepState          `json:"settings,omitempty"`
-	Projects         []ProjectLine      `json:"projects"`
-	Switch           StepState          `json:"switch,omitempty"`
+	Mode                    string             `json:"mode"`
+	RunID                   string             `json:"runId,omitempty"`
+	PlanDigest              string             `json:"planDigest,omitempty"`
+	LegacyBrokerID          string             `json:"legacyBrokerId,omitempty"`
+	State                   JournalState       `json:"state,omitempty"`
+	HostMode                string             `json:"hostMode,omitempty"`
+	Instances               []InstanceLine     `json:"instances"`
+	PlannedAdoptable        *int               `json:"plannedAdoptable,omitempty"`
+	AdoptedAgents           []AdoptedAgentLine `json:"adoptedAgents,omitempty"`
+	SkippedAgents           []SkippedAgentLine `json:"skippedAgents,omitempty"`
+	WakeList                []WakeListLine     `json:"wakeList,omitempty"`
+	Settings                StepState          `json:"settings,omitempty"`
+	Projects                []ProjectLine      `json:"projects"`
+	SkippedOrphanProjectIDs []string           `json:"skippedOrphanProjectIds,omitempty"`
+	Switch                  StepState          `json:"switch,omitempty"`
 	// Switched is true once every instance row reports online (--status).
 	Switched bool     `json:"switched,omitempty"`
 	Notes    []string `json:"notes"`
@@ -389,6 +390,9 @@ func reportFrom(mode string, j *Journal) *Report {
 	r.Settings = j.Settings.State
 	for _, p := range j.Projects {
 		r.Projects = append(r.Projects, ProjectLine{ProjectID: p.ProjectID, Linked: append([]string{}, p.Linked...), OldDefault: p.OldDefault, NewDefault: p.NewDefault, State: p.State})
+	}
+	if len(j.SkippedOrphanProjectIDs) > 0 {
+		r.SkippedOrphanProjectIDs = append([]string(nil), j.SkippedOrphanProjectIDs...)
 	}
 	r.Switch = j.Switch.State
 	return r
@@ -506,6 +510,10 @@ func WriteReportHuman(w io.Writer, r *Report) error {
 			}
 			b.WriteString("\n")
 		}
+	}
+	if len(r.SkippedOrphanProjectIDs) > 0 {
+		fmt.Fprintf(&b, "Skipped orphaned project_contributors rows (%d): %s\n",
+			len(r.SkippedOrphanProjectIDs), strings.Join(r.SkippedOrphanProjectIDs, ", "))
 	}
 	if r.Switch != "" {
 		fmt.Fprintf(&b, "Switch: %s", r.Switch)
