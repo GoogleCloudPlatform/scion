@@ -1730,23 +1730,8 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
     },
     {
       id: 'runtimes-profiles',
-      label: 'Runtimes & Profiles',
+      label: 'Harness Configs',
       sections: [
-        {
-          id: 'runtimes_profiles.runtimes',
-          render: (host) => host.renderRuntimesSection(),
-          payloadKeys: ['runtimes'],
-          blockers: [
-            (host) => host.getPlacementBlockers(),
-            (host) => host.getResourceQuantityBlockers(),
-          ],
-        },
-        {
-          id: 'runtimes_profiles.profiles',
-          render: (host) => host.renderProfilesSection(),
-          payloadKeys: ['profiles'],
-          blockers: [(host) => host.getResourceQuantityBlockers()],
-        },
         {
           id: 'runtimes_profiles.harness_configs',
           render: (host) => host.renderHarnessConfigsSection(),
@@ -3738,27 +3723,6 @@ export class ScionPageAdminServerConfig extends LitElement {
       : this.harnessConfigSelection;
   }
 
-  /**
-   * The runtimes to send on save: each entry as edited, plus null for each
-   * key the form removed from a loaded entry, so the hub clears it (the hub
-   * keeps a key a sent entry leaves out). An entry the form removed is left
-   * out, which deletes it.
-   */
-  private runtimesPayload(): Record<string, Record<string, unknown>> {
-    const out: Record<string, Record<string, unknown>> = {};
-    for (const [name, rt] of Object.entries(this.runtimes)) {
-      const entry: Record<string, unknown> = { ...rt };
-      const loaded = hasOwn(this.loadedRuntimes, name) ? this.loadedRuntimes[name] : undefined;
-      if (loaded) {
-        for (const key of Object.keys(loaded)) {
-          if (!hasOwn(entry, key) || entry[key] === undefined) entry[key] = null;
-        }
-      }
-      out[name] = entry;
-    }
-    return out;
-  }
-
   /** The default resources as the form would send them. */
   private get defaultResourcesInput(): ResourceSpecInput {
     return {
@@ -4274,11 +4238,9 @@ export class ScionPageAdminServerConfig extends LitElement {
     // Auto-expose ports, quotas, agent secrets — Layer-1 tri-state switches.
     this.putTriStateSections(payload, ok);
 
-    // Runtimes, profiles, harness_configs — always send edited state (including
-    // empty objects) so the backend can distinguish "no change" from "cleared".
-    if (ok('runtimes')) payload.runtimes = this.runtimesPayload();
+    // Harness configs — always send edited state (including empty objects) so
+    // the backend can distinguish "no change" from "cleared".
     if (ok('harness_configs')) payload.harness_configs = this.harnessConfigsMap;
-    if (ok('profiles')) payload.profiles = this.profiles;
 
     return payload;
   }
@@ -4897,11 +4859,9 @@ export class ScionPageAdminServerConfig extends LitElement {
     // Auto-expose ports, quotas, agent secrets (tri-state switches)
     this.putTriStateSections(payload, ok);
 
-    // Runtimes, profiles, harness_configs — always send edited state (including
-    // empty objects) so the backend can distinguish "no change" from "cleared".
-    if (ok('runtimes')) payload.runtimes = this.runtimesPayload();
+    // Harness configs — always send edited state (including empty objects) so
+    // the backend can distinguish "no change" from "cleared".
     if (ok('harness_configs')) payload.harness_configs = this.harnessConfigsMap;
-    if (ok('profiles')) payload.profiles = this.profiles;
 
     return payload;
   }
@@ -9225,14 +9185,14 @@ export class ScionPageAdminServerConfig extends LitElement {
       <div class="section" data-broker-instances-section>
         <h3 class="section-title">Runtime Broker Instances</h3>
         <p class="hint" style="margin-top:-0.5rem;margin-bottom:0.75rem;">
-          Flat Runtime Broker instances configured under <code>server.broker.instances</code>. Each
+          Runtime Broker instances configured under <code>server.broker.instances</code>. Each
           instance registers one Runtime Broker for a single runtime target. Requires restart.
         </p>
         ${readOnlyReason ? html`${this.renderReadOnlyBadge(readOnlyReason)}` : nothing}
         ${this.renderEnvBadgeUnder('server.broker.instances')}
         ${this.renderFieldErrors('server.broker.instances')}
         ${this.brokerInstances.length === 0
-          ? html`<p class="hint">No flat Runtime Broker instances configured.</p>`
+          ? html`<p class="hint">No Runtime Broker instances configured.</p>`
           : this.brokerInstances.map((inst, idx) =>
               this.renderBrokerInstanceCard(inst, idx, readOnly)
             )}

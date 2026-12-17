@@ -15,23 +15,19 @@
  */
 
 /**
- * Filter chips of the Brokers area list (broker UI Option A, slice A1):
- * All, Flat, Legacy and Needs attention. Pure functions, so the list page
- * and its tests share one rule.
+ * Filter chips of the Brokers area list: All and Needs attention.
+ * Pure functions, so the list page and its tests share one rule.
  */
 
-import { isFlatBroker } from './runtime-target.js';
 import type { RuntimeBroker } from './types.js';
 
 /** The permission the admin health summary endpoint authorizes. */
 export const HEALTH_READ_PERMISSION = 'hub.health.read';
 
-export type BrokerFilter = 'all' | 'flat' | 'legacy' | 'attention';
+export type BrokerFilter = 'all' | 'attention';
 
 export const BROKER_FILTERS: { id: BrokerFilter; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'flat', label: 'Flat' },
-  { id: 'legacy', label: 'Legacy' },
   { id: 'attention', label: 'Needs attention' },
 ];
 
@@ -99,8 +95,6 @@ export function needsAttention(
 /** Parses a ?filter= value; anything unknown is "all". */
 export function parseBrokerFilter(value: string | null | undefined): BrokerFilter {
   switch (value) {
-    case 'flat':
-    case 'legacy':
     case 'attention':
       return value;
     default:
@@ -116,10 +110,6 @@ export function matchesBrokerFilter(
   hubVersion?: string | null
 ): boolean {
   switch (filter) {
-    case 'flat':
-      return isFlatBroker(broker);
-    case 'legacy':
-      return !isFlatBroker(broker);
     case 'attention':
       return needsAttention(broker, health, hubVersion);
     default:

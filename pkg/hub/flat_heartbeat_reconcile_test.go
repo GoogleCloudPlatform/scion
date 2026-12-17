@@ -62,8 +62,6 @@ func requireFlatRowUnchanged(t *testing.T, s store.Store, want *store.RuntimeBro
 	require.NotNil(t, got.RuntimeTarget, "the flat row keeps its runtime target")
 	assert.Equal(t, *want.RuntimeTarget, *got.RuntimeTarget, "runtime target unchanged")
 	assert.Equal(t, want.Name, got.Name)
-	assert.Empty(t, got.Profiles, "no profiles on a flat row")
-	assert.Empty(t, got.DefaultProfile, "no default profile on a flat row")
 }
 
 // TestFlatHeartbeat_AfterRestartKeepsIdentityTargetAndPlacement: after a Hub
@@ -81,13 +79,11 @@ func TestFlatHeartbeat_AfterRestartKeepsIdentityTargetAndPlacement(t *testing.T)
 	// Heartbeats do not depend on the experiment.
 	restartFlatHub(t, f, false)
 
-	batch := "batch"
 	hb := brokerHeartbeatRequest{
-		Status:         store.BrokerStatusOnline,
-		Capabilities:   &store.BrokerCapabilities{Reprovision: true, Sync: true, StartsInFlight: true},
-		Inventory:      completeInventory(),
-		DefaultProfile: &batch,
-		ProfileAttach:  []brokerProfileAttach{{Name: "batch", Attach: true}},
+		Status:        store.BrokerStatusOnline,
+		Capabilities:  &store.BrokerCapabilities{Reprovision: true, Sync: true, StartsInFlight: true},
+		Inventory:     completeInventory(),
+		ProfileAttach: []brokerProfileAttach{{Name: "batch", Attach: true}},
 		ProfileSAMappings: []brokerProfileSAMappings{{Name: "batch", ServiceAccountMappings: []store.BrokerProfileSAMapping{
 			{GSA: "gsa@example.iam"},
 		}}},
@@ -268,11 +264,10 @@ func TestFlatHeartbeat_NoProfileBackfillOnFlatRuntimeBroker(t *testing.T) {
 // keeps no profiles. A legacy row with that profile still records them, with
 // no warning.
 func TestFlatHeartbeat_ProfileSAMappingsDroppedForFlatRow(t *testing.T) {
-	ctx := context.Background()
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
 	logs := &lockedBuffer{}
 	f.srv.agentLifecycleLog = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	const warning = "ignoring Runtime Broker Profile fields reported for a flat Runtime Broker"
+	const warning = "heartbeat: ignoring legacy profile fields reported by Runtime Broker"
 	saOnly := brokerHeartbeatRequest{Status: store.BrokerStatusOnline, ProfileSAMappings: []brokerProfileSAMappings{{
 		Name: "local", ServiceAccountMappings: []store.BrokerProfileSAMapping{{GSA: "gsa@example.iam"}},
 	}}}
@@ -281,14 +276,4 @@ func TestFlatHeartbeat_ProfileSAMappingsDroppedForFlatRow(t *testing.T) {
 	assert.Contains(t, logs.String(), warning, "SA mappings for a flat row are dropped with the warning")
 	assert.Contains(t, logs.String(), f.flat.ID)
 	requireFlatRowUnchanged(t, f.s, f.flat)
-
-	// Legacy control: the same report for a legacy row that has the profile
-	// is applied, with no warning.
-	before := logs.String()
-	sendFlatHeartbeat(t, f, f.legacy.ID, saOnly)
-	assert.Equal(t, before, logs.String(), "no flat-row warning for a legacy row")
-	legacy, err := f.s.GetRuntimeBroker(ctx, f.legacy.ID)
-	require.NoError(t, err)
-	require.Len(t, legacy.Profiles, 1)
-	assert.Equal(t, []store.BrokerProfileSAMapping{{GSA: "gsa@example.iam"}}, legacy.Profiles[0].ServiceAccountMappings)
 }

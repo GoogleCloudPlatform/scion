@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -29,7 +28,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -217,30 +215,4 @@ func TestSystemImagesPull_ImageTag(t *testing.T) {
 			require.Eventually(t, func() bool { return !srv.imagePullActive.Load() }, 10*time.Second, 10*time.Millisecond)
 		})
 	}
-}
-
-// TestPutServerConfigFile_ImageTagNeedsExperiment (L2): the settings-file
-// save refuses a profile image_tag while the experiment is off, with the
-// same 412, and an echo of the stored value still saves.
-func TestPutServerConfigFile_ImageTagNeedsExperiment(t *testing.T) {
-	srv, _, settingsPath := fileModeGCPIdentityServer(t)
-	setServerExperimentDefault(t, srv, experiments.ImageTagSetting, false)
-	put := func(body string) *httptest.ResponseRecorder {
-		rr := httptest.NewRecorder()
-		srv.handlePutServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", body))
-		return rr
-	}
-	before, err := os.ReadFile(settingsPath)
-	require.NoError(t, err)
-	rr := put(`{"profiles":{"local":{"runtime":"docker","image_tag":"v1"}}}`)
-	requireImageTagExperimentDisabled(t, rr)
-	after, err := os.ReadFile(settingsPath)
-	require.NoError(t, err)
-	assert.Equal(t, string(before), string(after), "a refused save writes nothing")
-
-	require.NoError(t, os.WriteFile(settingsPath, append(before, []byte("runtimes:\n  docker:\n    type: docker\nprofiles:\n  local:\n    runtime: docker\n    image_tag: v1\n")...), 0o644))
-	rr = put(`{"runtimes":{"docker":{"type":"docker"}},"profiles":{"local":{"runtime":"docker","image_tag":"v1"}}}`)
-	require.Equal(t, http.StatusOK, rr.Code, "an echo of the stored value saves: %s", rr.Body.String())
-	rr = put(`{"runtimes":{"docker":{"type":"docker"}},"profiles":{"local":{"runtime":"docker","image_tag":"v2"}}}`)
-	requireImageTagExperimentDisabled(t, rr)
 }

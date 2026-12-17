@@ -22,7 +22,7 @@
  *   (PATCH /api/v1/runtime-brokers/{id}).
  * - Capacity: max concurrent agents (PUT .../settings, the same rules as
  *   the existing broker page).
- * - Instance config (flat brokers, read-only): where the instance is
+ * - Instance config (read-only): where the Runtime Broker instance is
  *   configured on its host.
  * - Danger zone: Unregister (DELETE), gated on the broker's delete
  *   capability.
@@ -46,7 +46,7 @@ import { navigateTo } from '../../client/navigation.js';
 import { brokerAreaStyles } from '../shared/broker-area-styles.js';
 import { effectiveLimitText, limitSourceLabel } from '../../shared/broker-capacity.js';
 
-/** The neutral hint shown on registration-managed fields of a flat broker. */
+/** The neutral hint shown on registration-managed fields of a Runtime Broker. */
 export const REGISTRATION_HINT = 'Set by the broker on registration.';
 
 /** Labels as editable text, one "key=value" per line, sorted by key. */
@@ -318,9 +318,11 @@ export class ScionBrokerAreaConfigure extends LitElement {
   private renderIdentity() {
     const b = this.broker;
     if (!b || !this.canUpdate) return nothing;
-    const flat = !!b.runtimeTarget;
+    const hasTarget = !!b.runtimeTarget;
     const fileName = b.runtimeTargetPresentation?.name;
-    const hint = flat ? html`<p class="hint registration-hint">${REGISTRATION_HINT}</p>` : nothing;
+    const hint = hasTarget
+      ? html`<p class="hint registration-hint">${REGISTRATION_HINT}</p>`
+      : nothing;
     return html`
       <div class="section config-section identity-section">
         <div class="section-header"><h2>Identity</h2></div>
@@ -333,7 +335,7 @@ export class ScionBrokerAreaConfigure extends LitElement {
             ?disabled=${this.identitySaving}
             @sl-input=${(e: Event) => (this.name = (e.target as HTMLInputElement).value)}
           ></sl-input>
-          ${flat && fileName && fileName !== b.name
+          ${hasTarget && fileName && fileName !== b.name
             ? html`<p class="hint instance-file-name">Name in instance file: ${fileName}</p>`
             : nothing}
         </div>

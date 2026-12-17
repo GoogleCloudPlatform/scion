@@ -176,36 +176,15 @@ func registerGlobalProjectAndBrokerPresence(ctx context.Context, s store.Store, 
 		projectNeedsDefaultBroker = true
 	}
 
+	_ = profileTypeSettings
+
 	// Create or update the runtime broker record (must happen before setting as default)
-	runtimeType := "docker"
-	if rt != nil {
-		runtimeType = rt.Name()
-	}
-
-	// Build profiles from settings, falling back to a default profile if none defined
-	profiles := buildStoreBrokerProfiles(settings, profileTypeSettings, runtimeType, rt)
-
-	// The broker's own active/default profile name, so the hub can resolve
-	// an agent dispatch with no explicit profile against this registration
-	// data instead of guessing — see store.RuntimeBroker.DefaultProfile's
-	// doc comment for why this is registration-time data, not a live view
-	// of the broker's own dispatch-time settings. Empty when settings define
-	// no active profile — buildStoreBrokerProfiles falls back to a single
-	// "default" profile in that case, which the hub resolves without
-	// needing this field (pkg/hub/default_gcp_identity.go).
-	var defaultProfile string
-	if settings != nil {
-		defaultProfile = settings.ActiveProfile
-	}
-
 	broker, err := s.GetRuntimeBroker(ctx, brokerID)
 	if err != nil && err != store.ErrNotFound {
 		return brokerID, fmt.Errorf("failed to check for runtime broker: %w", err)
 	}
-	// A flat Runtime Broker row is never re-registered by this legacy path
-	// (flat contract R4): its target, name and profiles stay as stored.
 	if broker.IsFlat() {
-		return brokerID, fmt.Errorf("%s: Runtime Broker %s is a flat Runtime Broker serving runtime target %s; the legacy embedded registration cannot re-register it",
+		return brokerID, fmt.Errorf("%s: Runtime Broker %s serves runtime target %s; embedded registration cannot re-register it on this path",
 			hub.ErrCodeRuntimeTargetChanged, brokerID, broker.RuntimeTarget.ID)
 	}
 
@@ -267,8 +246,6 @@ func registerGlobalProjectAndBrokerPresence(ctx context.Context, s store.Store, 
 			GCPHostProjectID:           detectedProjectID,
 			GCPHostSource:              detectedSource(detectedSAEmail, detectedProjectID),
 			Capabilities:               storeBrokerCapabilities(runtimebroker.StaticCapabilities(rt, config.ImageRegistryFromEnv())),
-			Profiles:                   profiles,
-			DefaultProfile:             defaultProfile,
 			WorkspaceStorage:           workspaceStorage,
 			Labels:                     brokerLabels,
 		}
@@ -287,9 +264,6 @@ func registerGlobalProjectAndBrokerPresence(ctx context.Context, s store.Store, 
 		// the hub's build token, refreshed on every start (ptone/scion#5972).
 		broker.Version = hub.HubBuildToken()
 		broker.HostOS = api.NormalizeBrokerHostOS(goruntime.GOOS)
-		// Update profiles from settings (may have changed)
-		broker.Profiles = profiles
-		broker.DefaultProfile = defaultProfile
 		// Design §3.4 Amendment A2.2(b): refresh capabilities on every re-registration, not
 		// just at create. The embedded broker's capability set is fixed by
 		// the hub binary it runs in (not negotiated like a remote broker's),

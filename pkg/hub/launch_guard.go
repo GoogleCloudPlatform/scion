@@ -274,7 +274,7 @@ func (s *Server) writeLaunchAccepted(ctx context.Context, w http.ResponseWriter,
 // the like).
 func createRequestHasInputs(req CreateAgentRequest) bool {
 	return req.Template != "" || req.Task != "" || req.HarnessConfig != "" ||
-		req.HarnessAuth != "" || req.Profile != "" || req.Branch != "" ||
+		req.HarnessAuth != "" || req.Branch != "" ||
 		req.Workspace != "" || len(req.Labels) > 0 || req.Config != nil ||
 		req.AgentRole != "" || req.MessageMode != "" || req.GCPIdentity != nil ||
 		len(req.WorkspaceFiles) > 0 || req.Resume || req.ForceResume

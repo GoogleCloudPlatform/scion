@@ -85,7 +85,9 @@ func addStandaloneBroker(t *testing.T, s store.Store, name string, profiles ...s
 		Slug:     "wi-hub-" + name + "-" + hubtestutil.TIDSlugSafe(t.Name()),
 		Endpoint: "http://localhost:9800",
 		Status:   store.BrokerStatusOnline,
-		Profiles: profiles,
+	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-" + name, Type: profiles[0].Type, DisplayName: name}
 	}
 	require.NoError(t, s.CreateRuntimeBroker(context.Background(), b))
 	return b

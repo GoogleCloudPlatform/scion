@@ -170,15 +170,14 @@ func TestDispatchProvisionForMove_SendBoundary(t *testing.T) {
 			keeps: func(t *testing.T, err error) { assert.ErrorIs(t, err, store.ErrNotFound) },
 		},
 		{
-			name: "identity precheck",
+			name: "placement pin precheck",
 			setup: func(t *testing.T) (*HTTPAgentDispatcher, *mockRuntimeBrokerClient, *store.Agent) {
 				d, c, a, _ := precheckDispatcher(t, precheckGSA, false)
 				return d, c, a
 			},
 			call: direct, untouched: true, notSent: true,
 			keeps: func(t *testing.T, err error) {
-				_, ok := identityMappingDispatchError(err)
-				assert.True(t, ok, "the identity refusal is kept: %v", err)
+				assert.Contains(t, err.Error(), ErrCodeRuntimeTargetPinStale, "the placement refusal is kept: %v", err)
 			},
 		},
 		{

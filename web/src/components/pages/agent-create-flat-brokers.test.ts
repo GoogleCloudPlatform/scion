@@ -222,28 +222,14 @@ describe('Create Agent: flat Runtime Brokers', () => {
     ]);
   });
 
-  it('hides the Runtime Profile picker and omits profile on submit when a flat broker is selected', async () => {
-    // Even if a malformed fixture carried stray profiles on a flat broker,
-    // isFlatBroker guards both the selector and submission.
-    const flatWithStrayProfiles: Partial<RuntimeBroker> = {
-      ...FLAT_DOCKER_BROKER,
-      profiles: [{ name: 'stray', type: 'docker', available: true }],
-    };
-    const { bodies } = stubFetch([LEGACY_K8S_BROKER, flatWithStrayProfiles]);
+  it('never renders a Runtime Profile picker and omits profile on submit', async () => {
+    const { bodies } = stubFetch([FLAT_DOCKER_BROKER, FLAT_K8S_BROKER]);
     const el = await mountAgentCreate();
     const page = createInternals<AgentCreateInternals>(el);
     page.name = 'flat-agent';
 
-    // Select legacy broker and pick a profile first.
-    await chooseBroker(el, 'broker-legacy-k8s');
-    expect(el.shadowRoot?.querySelector('#profile')).not.toBeNull();
-    page.profile = 'k8s-a';
-    await settle(el);
-
-    // Switch to flat broker: profile picker disappears and profile is cleared.
     await chooseBroker(el, 'broker-flat-docker');
     expect(el.shadowRoot?.querySelector('#profile')).toBeNull();
-    expect(page.profile).toBe('');
 
     await page.handleSubmit(new Event('submit'));
     expect(bodies).toHaveLength(1);
@@ -262,28 +248,16 @@ describe('Create Agent: flat Runtime Brokers', () => {
     expect(gcpIdentityHint(el)).toContain(KUBERNETES_BLOCK_HINT);
   });
 
-  it('clears legacy profile assignStatus labels and avoids profile assignStatus queries on a flat Kubernetes broker', async () => {
-    const { saListUrls } = stubFetch([LEGACY_K8S_BROKER, FLAT_K8S_BROKER]);
+  it('avoids profile assignStatus queries on a Kubernetes Runtime Broker', async () => {
+    const { saListUrls } = stubFetch([FLAT_DOCKER_BROKER, FLAT_K8S_BROKER]);
     const el = await mountAgentCreate();
-    const page = createInternals<AgentCreateInternals>(el);
-
-    await chooseBroker(el, 'broker-legacy-k8s');
-    page.profile = 'k8s-a';
-    await settle(el);
-
-    const saOptionsLegacy = Array.from(
-      formField(el, 'Service Account')!.querySelectorAll('sl-option')
-    ).map((o) => (o.textContent ?? '').replace(/\s+/g, ' ').trim());
-    expect(saOptionsLegacy[0]).toContain('— mapped');
-    const urlCountBeforeSwitch = saListUrls.length;
 
     await chooseBroker(el, 'broker-flat-k8s');
     expect(el.shadowRoot?.querySelector('#profile')).toBeNull();
-    // No new ?assignStatus=true query is fired without a profile, and stale labels are cleared.
-    expect(saListUrls.length).toBe(urlCountBeforeSwitch);
-    const saOptionsFlat = Array.from(
+    expect(saListUrls.some((u) => u.searchParams.has('profile'))).toBe(false);
+    const saOptions = Array.from(
       formField(el, 'Service Account')!.querySelectorAll('sl-option')
     ).map((o) => (o.textContent ?? '').replace(/\s+/g, ' ').trim());
-    expect(saOptionsFlat).toEqual(['sa-a@example.iam.gserviceaccount.com']);
+    expect(saOptions).toEqual(['sa-a@example.iam.gserviceaccount.com']);
   });
 }, 30000);

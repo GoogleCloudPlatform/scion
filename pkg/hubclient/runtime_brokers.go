@@ -373,10 +373,6 @@ type BrokerHeartbeat struct {
 	// its container is in Projects. Meaningful only when
 	// Capabilities.StartsInFlight is true; an older broker omits both.
 	StartsInFlight []StartInFlight `json:"startsInFlight,omitempty"`
-	// DefaultProfile refreshes the broker's default (active) profile name
-	// on every heartbeat. Nil (an older broker) keeps the stored value; a
-	// non-nil empty string reports that the broker has no active profile.
-	DefaultProfile *string `json:"defaultProfile,omitempty"`
 	// Health is the broker's report of its own health (default runtime,
 	// NFS mounts), refreshed on every heartbeat. It never changes the
 	// broker's online/offline status. An older broker omits it and the
@@ -399,13 +395,6 @@ type BrokerHeartbeat struct {
 	// older process can never overwrite a newer one's snapshot.
 	PresentationEpoch int64 `json:"presentationEpoch,omitempty"`
 	PresentationSeq   int64 `json:"presentationSeq,omitempty"`
-	// ConversionPlanPresentation is a legacy Runtime Broker's publishable
-	// plan for moving to flat Runtime Broker instances
-	// (brokerconvert.Presentation), sent on every heartbeat as a snapshot
-	// of the plan last computed from the broker's settings. The Hub stores
-	// it read-only, only from the broker's own credentials. A flat instance
-	// and an older broker omit it; the Hub then keeps the stored value.
-	ConversionPlanPresentation *api.ConversionPlanPresentation `json:"conversionPlanPresentation,omitempty"`
 	// WorkloadIdentityTargets lists the broker's Kubernetes runtime targets
 	// that have workload_identity_pool set (ptone/scion#3329 phase 5): one
 	// per profile for a legacy broker, at most one for a flat instance. It
@@ -603,20 +592,16 @@ func PrintKeptSettings(w io.Writer, kept []KeptSetting) {
 
 // JoinBrokerRequest is the request to complete broker registration.
 type JoinBrokerRequest struct {
-	BrokerID     string          `json:"brokerId"`
-	JoinToken    string          `json:"joinToken"`
-	Hostname     string          `json:"hostname"`
-	Version      string          `json:"version"`
-	HostOS       string          `json:"hostOs,omitempty"`
-	Capabilities []string        `json:"capabilities,omitempty"`
-	Profiles     []BrokerProfile `json:"profiles,omitempty"`
+	BrokerID     string   `json:"brokerId"`
+	JoinToken    string   `json:"joinToken"`
+	Hostname     string   `json:"hostname"`
+	Version      string   `json:"version"`
+	HostOS       string   `json:"hostOs,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 	// WorkspaceStorage is the broker's workspace storage descriptor at
 	// registration time. Share health is refreshed by heartbeats.
 	WorkspaceStorage *api.BrokerWorkspaceStorage `json:"workspaceStorage,omitempty"`
-	// DefaultProfile is the broker's default (active) profile name. Nil
-	// (an older broker) keeps the stored value.
-	DefaultProfile *string `json:"defaultProfile,omitempty"`
-	// RuntimeTarget is the flat Runtime Broker descriptor; nil is legacy.
+	// RuntimeTarget is the Runtime Broker descriptor.
 	RuntimeTarget *api.RuntimeTargetDescriptor `json:"runtimeTarget,omitempty"`
 }
 

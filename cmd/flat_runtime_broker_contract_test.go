@@ -60,8 +60,6 @@ func assertFlatRowUntouched(t *testing.T, s store.Store, before *store.RuntimeBr
 	assert.Equal(t, *before.RuntimeTarget, *after.RuntimeTarget)
 	assert.Equal(t, before.Name, after.Name)
 	assert.Equal(t, before.Slug, after.Slug)
-	assert.Empty(t, after.Profiles, "no profiles may be written onto a flat row")
-	assert.Empty(t, after.DefaultProfile)
 	assert.NotEqual(t, "embedded", after.Labels["scion.io/broker-role"], "the legacy embedded registration must not adopt the flat row")
 }
 

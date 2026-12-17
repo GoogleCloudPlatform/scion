@@ -225,8 +225,6 @@ var testAdminSettingsSectionPolicy = map[string]testAdminPolicy{
 	"notifications":     testAdminPolicyDeny,
 	"project_defaults":  testAdminPolicyDeny,
 	"federation":        testAdminPolicyDeny,
-	"runtimes":          testAdminPolicyDeny,
-	"profiles":          testAdminPolicyDeny,
 	"harness_configs":   testAdminPolicyDeny,
 	"experiments":       testAdminPolicyDeny,
 	"artifacts":         testAdminPolicyDeny,
@@ -423,8 +421,6 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"server.federation.algorithms":                     testAdminPolicyDeny,
 	"server.federation.refresh_interval":               testAdminPolicyDeny,
 	"server.federation.debounce_interval":              testAdminPolicyDeny,
-	"runtimes":                                         testAdminPolicyDeny,
-	"profiles":                                         testAdminPolicyDeny,
 	"harness_configs":                                  testAdminPolicyDeny,
 }
 

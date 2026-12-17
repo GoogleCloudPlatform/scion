@@ -45,8 +45,7 @@ const identityDefaultRolesHint = "Changing a project's default GCP identity need
 	"Agents cannot change project settings."
 
 var (
-	identityDefaultProfile string
-	identityDefaultBroker  string
+	identityDefaultBroker string
 )
 
 // resolveProjectForIdentityDefault is a variable so tests can point the
@@ -66,11 +65,10 @@ the create request names none.
 
 The Hub picks the identity from the first rung that applies:
   1. request      the identity named at create (--service-account)
-  2. per-broker   the project's default account for the agent's flat Runtime Broker
-  3. per-profile  the project's default account for the agent's broker profile
-  4. project      the project default (an account, passthrough or block)
-  5. hub          the hub default, set by a hub admin
-  6. runtime      the broker's runtime default when nothing else is set
+  2. per-broker   the project's default account for the agent's Runtime Broker
+  3. project      the project default (an account, passthrough or block)
+  4. hub          the hub default, set by a hub admin
+  5. runtime      the broker's runtime default when nothing else is set
 
 Accounts may be named by id, email or display name. The Hub resolves the
 reference and the command stores the account id, so a stored default keeps
@@ -86,8 +84,6 @@ Examples:
   scion project identity default set passthrough
   scion project identity default set --broker cr-east "Worker SA"
   scion project identity default unset --broker cr-east
-  scion project identity default set --profile gke "Worker SA"
-  scion project identity default unset --profile gke
   scion project identity default unset`,
 }
 
@@ -100,32 +96,31 @@ var projectIdentityDefaultShowCmd = &cobra.Command{
 
 var projectIdentityDefaultSetCmd = &cobra.Command{
 	Use:   "set ID|EMAIL|NAME|passthrough|block",
-	Short: "Set the project default, per-broker default, or per-profile default GCP identity",
+	Short: "Set the project default or per-broker default GCP identity",
 	Long: `Set the project default GCP identity, or with --broker the default account
-for agents on one flat Runtime Broker, or with --profile the default
-account for agents running under one broker profile.
+for agents on one Runtime Broker.
 
 The project default is an account (id, email or display name), or one of
-the modes passthrough or block. Per-broker and per-profile defaults are
-always accounts. The words passthrough and block are read as modes, and a
-bare assign is refused (it needs an account); to name an account whose
-display name is one of these words, use its id or email.
+the modes passthrough or block. Per-broker defaults are always accounts.
+The words passthrough and block are read as modes, and a bare assign is
+refused (it needs an account); to name an account whose display name is
+one of these words, use its id or email.
 
 Setting the project default replaces both the mode and the account: a
 mode clears the stored account, and an account sets the mode to assign.
-Setting a per-broker or per-profile default adds or replaces that entry and
-keeps the other entries. It reads the stored map and writes it back whole,
-so two concurrent writes to the same map are last-writer-wins.`,
+Setting a per-broker default adds or replaces that entry and keeps the
+other entries. It reads the stored map and writes it back whole, so two
+concurrent writes to the same map are last-writer-wins.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runIdentityDefaultSet,
 }
 
 var projectIdentityDefaultUnsetCmd = &cobra.Command{
 	Use:   "unset",
-	Short: "Clear the project default, per-broker default, or per-profile default GCP identity",
+	Short: "Clear the project default or per-broker default GCP identity",
 	Long: `Clear the project default GCP identity (mode and account), so new agents
-fall through to the hub default, or with --broker or --profile remove that
-broker's or profile's default account and keep the other entries.`,
+fall through to the hub default, or with --broker remove that broker's
+default account and keep the other entries.`,
 	Args: cobra.NoArgs,
 	RunE: runIdentityDefaultUnset,
 }
@@ -137,10 +132,8 @@ func init() {
 	projectIdentityDefaultCmd.AddCommand(projectIdentityDefaultSetCmd)
 	projectIdentityDefaultCmd.AddCommand(projectIdentityDefaultUnsetCmd)
 
-	projectIdentityDefaultSetCmd.Flags().StringVar(&identityDefaultBroker, "broker", "", "Flat Runtime Broker (name, slug, or ID) whose default account to set")
-	projectIdentityDefaultUnsetCmd.Flags().StringVar(&identityDefaultBroker, "broker", "", "Flat Runtime Broker (name, slug, or ID) whose default account to remove")
-	projectIdentityDefaultSetCmd.Flags().StringVar(&identityDefaultProfile, "profile", "", "Broker profile whose default account to set")
-	projectIdentityDefaultUnsetCmd.Flags().StringVar(&identityDefaultProfile, "profile", "", "Broker profile whose default account to remove")
+	projectIdentityDefaultSetCmd.Flags().StringVar(&identityDefaultBroker, "broker", "", "Runtime Broker (name, slug, or ID) whose default account to set")
+	projectIdentityDefaultUnsetCmd.Flags().StringVar(&identityDefaultBroker, "broker", "", "Runtime Broker (name, slug, or ID) whose default account to remove")
 }
 
 // identityDefaultRung is one rung of the default GCP identity ladder as
@@ -151,7 +144,6 @@ type identityDefaultRung struct {
 	State              string `json:"state"`
 	BrokerID           string `json:"brokerId,omitempty"`
 	BrokerName         string `json:"brokerName,omitempty"`
-	Profile            string `json:"profile,omitempty"`
 	Mode               string `json:"mode,omitempty"`
 	ServiceAccountID   string `json:"serviceAccountId,omitempty"`
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
@@ -296,28 +288,7 @@ func buildIdentityDefaultLadder(projectID string, resolved *hubclient.ResolvedPr
 			Mode:               store.GCPMetadataModeAssign,
 			ServiceAccountID:   id,
 			ServiceAccountName: names[id],
-			Note:               "applies to agents running on this flat Runtime Broker",
-		})
-	}
-
-	if len(ps.DefaultGCPIdentityServiceAccountIDByProfile) == 0 {
-		rungs = append(rungs, identityDefaultRung{
-			Rung:   "per-profile",
-			Source: "project setting defaultGCPIdentityServiceAccountIDByProfile",
-			State:  "not_set",
-		})
-	}
-	for _, profile := range slices.Sorted(maps.Keys(ps.DefaultGCPIdentityServiceAccountIDByProfile)) {
-		id := ps.DefaultGCPIdentityServiceAccountIDByProfile[profile]
-		rungs = append(rungs, identityDefaultRung{
-			Rung:               "per-profile",
-			Source:             "project setting defaultGCPIdentityServiceAccountIDByProfile",
-			State:              "set",
-			Profile:            profile,
-			Mode:               store.GCPMetadataModeAssign,
-			ServiceAccountID:   id,
-			ServiceAccountName: names[id],
-			Note:               "applies to agents running under this profile",
+			Note:               "applies to agents running on this Runtime Broker",
 		})
 	}
 
@@ -397,8 +368,6 @@ func printIdentityDefaultLadder(w io.Writer, l identityDefaultLadder) {
 			label = fmt.Sprintf("%s %q (%s)", r.Rung, r.BrokerName, r.BrokerID)
 		case r.BrokerID != "":
 			label = fmt.Sprintf("%s %q", r.Rung, r.BrokerID)
-		case r.Profile != "":
-			label = fmt.Sprintf("%s %q", r.Rung, r.Profile)
 		}
 		_, _ = fmt.Fprintf(w, "  %d. %-24s %s\n", i+1, label, identityDefaultRungValue(r))
 		_, _ = fmt.Fprintf(w, "     %-24s source: %s\n", "", r.Source)
@@ -441,9 +410,6 @@ func identityDefaultMode(arg string) string {
 
 func runIdentityDefaultSet(cmd *cobra.Command, args []string) error {
 	brokerRef := strings.TrimSpace(identityDefaultBroker)
-	if brokerRef != "" && identityDefaultProfile != "" {
-		return errors.New("--broker and --profile cannot be used together")
-	}
 	ref := strings.TrimSpace(args[0])
 	if ref == "" {
 		return errors.New("an account id, email or name, or passthrough or block, is required")
@@ -454,9 +420,6 @@ func runIdentityDefaultSet(cmd *cobra.Command, args []string) error {
 	mode := identityDefaultMode(ref)
 	if brokerRef != "" && mode != "" {
 		return fmt.Errorf("a per-broker default is an account; %s can only be set as the project default (omit --broker)", mode)
-	}
-	if identityDefaultProfile != "" && mode != "" {
-		return fmt.Errorf("a per-profile default is an account; %s can only be set as the project default (omit --profile)", mode)
 	}
 
 	client, projectID, err := resolveProjectForIdentityDefault()
@@ -496,22 +459,9 @@ func runIdentityDefaultSet(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		if identityDefaultProfile != "" {
-			current, err := readIdentityDefaults(ctx, client, projectID)
-			if err != nil {
-				return err
-			}
-			byProfile := maps.Clone(current.DefaultGCPIdentityServiceAccountIDByProfile)
-			if byProfile == nil {
-				byProfile = map[string]string{}
-			}
-			byProfile[identityDefaultProfile] = saID
-			update.ServiceAccountIDByProfile = &byProfile
-		} else {
-			assign := store.GCPMetadataModeAssign
-			update.Mode = &assign
-			update.ServiceAccountID = &saID
-		}
+		assign := store.GCPMetadataModeAssign
+		update.Mode = &assign
+		update.ServiceAccountID = &saID
 	}
 
 	return writeIdentityDefaults(ctx, client, projectID, update)
@@ -519,9 +469,6 @@ func runIdentityDefaultSet(cmd *cobra.Command, args []string) error {
 
 func runIdentityDefaultUnset(cmd *cobra.Command, args []string) error {
 	brokerRef := strings.TrimSpace(identityDefaultBroker)
-	if brokerRef != "" && identityDefaultProfile != "" {
-		return errors.New("--broker and --profile cannot be used together")
-	}
 
 	client, projectID, err := resolveProjectForIdentityDefault()
 	if err != nil {
@@ -555,18 +502,6 @@ func runIdentityDefaultUnset(cmd *cobra.Command, args []string) error {
 		}
 		delete(byBroker, targetID)
 		update.ServiceAccountIDByBroker = &byBroker
-	case identityDefaultProfile != "":
-		current, err := readIdentityDefaults(ctx, client, projectID)
-		if err != nil {
-			return err
-		}
-		if _, ok := current.DefaultGCPIdentityServiceAccountIDByProfile[identityDefaultProfile]; !ok {
-			statusf("No default account is set for profile %q; nothing changed.\n", identityDefaultProfile)
-			return printIdentityDefaultsResult(current)
-		}
-		byProfile := maps.Clone(current.DefaultGCPIdentityServiceAccountIDByProfile)
-		delete(byProfile, identityDefaultProfile)
-		update.ServiceAccountIDByProfile = &byProfile
 	default:
 		empty, emptyID := "", ""
 		update.Mode = &empty
@@ -576,10 +511,10 @@ func runIdentityDefaultUnset(cmd *cobra.Command, args []string) error {
 	return writeIdentityDefaults(ctx, client, projectID, update)
 }
 
-// readIdentityDefaults reads the stored settings for a per-profile write.
-// The per-profile map is replaced whole on PUT, so the new map is built from
+// readIdentityDefaults reads the stored settings for a per-broker write.
+// The per-broker map is replaced whole on PUT, so the new map is built from
 // the stored one. The hub has no conditional PUT, so two concurrent
-// per-profile writes are last-writer-wins. Project-default writes do not
+// per-broker writes are last-writer-wins. Project-default writes do not
 // read first: they send their two fields outright.
 func readIdentityDefaults(ctx context.Context, client hubclient.Client, projectID string) (*hubclient.ProjectSettings, error) {
 	current, err := client.Projects().GetSettings(ctx, projectID)
@@ -715,10 +650,9 @@ func writeIdentityDefaults(ctx context.Context, client hubclient.Client, project
 // identityDefaultsResult is the JSON output of set and unset: the stored
 // identity defaults after the write.
 type identityDefaultsResult struct {
-	Mode                      string            `json:"defaultGCPIdentityMode"`
-	ServiceAccountID          string            `json:"defaultGCPIdentityServiceAccountID"`
-	ServiceAccountIDByBroker  map[string]string `json:"defaultGCPIdentityServiceAccountIDByBroker"`
-	ServiceAccountIDByProfile map[string]string `json:"defaultGCPIdentityServiceAccountIDByProfile"`
+	Mode                     string            `json:"defaultGCPIdentityMode"`
+	ServiceAccountID         string            `json:"defaultGCPIdentityServiceAccountID"`
+	ServiceAccountIDByBroker map[string]string `json:"defaultGCPIdentityServiceAccountIDByBroker"`
 }
 
 func printIdentityDefaultsResult(ps *hubclient.ProjectSettings) error {
@@ -726,16 +660,12 @@ func printIdentityDefaultsResult(ps *hubclient.ProjectSettings) error {
 		ps = &hubclient.ProjectSettings{}
 	}
 	out := identityDefaultsResult{
-		Mode:                      ps.DefaultGCPIdentityMode,
-		ServiceAccountID:          ps.DefaultGCPIdentityServiceAccountID,
-		ServiceAccountIDByBroker:  ps.DefaultGCPIdentityServiceAccountIDByBroker,
-		ServiceAccountIDByProfile: ps.DefaultGCPIdentityServiceAccountIDByProfile,
+		Mode:                     ps.DefaultGCPIdentityMode,
+		ServiceAccountID:         ps.DefaultGCPIdentityServiceAccountID,
+		ServiceAccountIDByBroker: ps.DefaultGCPIdentityServiceAccountIDByBroker,
 	}
 	if out.ServiceAccountIDByBroker == nil {
 		out.ServiceAccountIDByBroker = map[string]string{}
-	}
-	if out.ServiceAccountIDByProfile == nil {
-		out.ServiceAccountIDByProfile = map[string]string{}
 	}
 	if identityDefaultsOutputJSON() {
 		enc := json.NewEncoder(os.Stdout)
@@ -753,19 +683,11 @@ func printIdentityDefaultsResult(ps *hubclient.ProjectSettings) error {
 	fmt.Printf("Project default: %s\n", project)
 	if len(out.ServiceAccountIDByBroker) == 0 {
 		fmt.Println("Per-broker defaults: none")
-	} else {
-		fmt.Println("Per-broker defaults:")
-		for _, brokerID := range slices.Sorted(maps.Keys(out.ServiceAccountIDByBroker)) {
-			fmt.Printf("  %s: %s\n", brokerID, out.ServiceAccountIDByBroker[brokerID])
-		}
-	}
-	if len(out.ServiceAccountIDByProfile) == 0 {
-		fmt.Println("Per-profile defaults: none")
 		return nil
 	}
-	fmt.Println("Per-profile defaults:")
-	for _, profile := range slices.Sorted(maps.Keys(out.ServiceAccountIDByProfile)) {
-		fmt.Printf("  %s: %s\n", profile, out.ServiceAccountIDByProfile[profile])
+	fmt.Println("Per-broker defaults:")
+	for _, brokerID := range slices.Sorted(maps.Keys(out.ServiceAccountIDByBroker)) {
+		fmt.Printf("  %s: %s\n", brokerID, out.ServiceAccountIDByBroker[brokerID])
 	}
 	return nil
 }

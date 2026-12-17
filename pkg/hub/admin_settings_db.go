@@ -4120,8 +4120,6 @@ var serverConfigTokenSections = map[string]settingsTokenClass{
 	"agent_secrets":     settingsTokenRefused,       // which secret scopes agents may write
 	"broker_policy":     settingsTokenRefused,       // which Runtime Brokers may register and run agents
 	"auto_expose_ports": settingsTokenRefused,       // whether agent ports are reachable
-	"runtimes":          settingsTokenRefused,       // where and how agents run
-	"profiles":          settingsTokenRefused,       // runtime, image and environment agents run with
 	"harness_configs":   settingsTokenRefused,       // harness code and images agents run with
 	"maintenance":       settingsTokenRefused,       // admin mode, a session-only host operation
 	"messaging":         settingsTokenRefused,       // written through PUT /api/v1/admin/messaging

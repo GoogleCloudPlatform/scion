@@ -615,9 +615,9 @@ func TestMultiInstanceApply_DockerAndKubernetes_ConvertsIdempotently(t *testing.
 		assert.Contains(t, pr.providers, k8sID, "project %s links kubernetes instance", pid)
 		assert.Contains(t, pr.providers, applyLegacyID, "project %s keeps legacy link", pid)
 	}
-	assert.Equal(t, dockerID, f.hub.projects["p-1"].defaultID, "activeProfile=build -> docker instance")
-	assert.Equal(t, k8sID, f.hub.projects["p-2"].defaultID, "activeProfile=k8s -> kubernetes instance")
-	assert.Equal(t, dockerID, f.hub.projects["p-3"].defaultID, "unset activeProfile -> legacyDefaultProfile (build) -> docker instance")
+	assert.Equal(t, dockerID, f.hub.projects["p-1"].defaultID, "legacyDefaultProfile (build) -> docker instance")
+	assert.Equal(t, dockerID, f.hub.projects["p-2"].defaultID, "legacyDefaultProfile (build) -> docker instance")
+	assert.Equal(t, dockerID, f.hub.projects["p-3"].defaultID, "legacyDefaultProfile (build) -> docker instance")
 	assert.Equal(t, "b-other", f.hub.projects["p-4"].defaultID, "default on another broker is untouched")
 
 	// Historical terminal agent on legacy broker remains intact and readable.
@@ -678,7 +678,7 @@ func TestMultiInstanceApply_DockerAndKubernetes_ConvertsIdempotently(t *testing.
 func TestMultiInstanceApply_SplitProfileKubernetesWithChoices(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "split_choice.yaml"))
 	require.NoError(t, err)
-	settings := string(raw) + "server:\n  broker:\n    broker_id: " + applyLegacyID + "\n"
+	settings := string(raw) + "active_profile: slow\nserver:\n  broker:\n    broker_id: " + applyLegacyID + "\n"
 
 	f := newMultiApplyFixture(t, settings)
 	choices, err := ParseChoices([]byte("- target_group: k8s-agents\n  split: [fast]\n"))
@@ -691,8 +691,8 @@ func TestMultiInstanceApply_SplitProfileKubernetesWithChoices(t *testing.T) {
 		{"name": "other", "type": "kubernetes"},
 	}
 	f.hub.projects = map[string]*applyProject{
-		"p-fast": {name: "fast-svc", defaultID: applyLegacyID, activeProfile: "fast", providers: map[string]string{applyLegacyID: ""}},
-		"p-slow": {name: "slow-svc", defaultID: applyLegacyID, activeProfile: "slow", providers: map[string]string{applyLegacyID: ""}},
+		"p-fast": {name: "fast-svc", defaultID: applyLegacyID, providers: map[string]string{applyLegacyID: ""}},
+		"p-slow": {name: "slow-svc", defaultID: applyLegacyID, providers: map[string]string{applyLegacyID: ""}},
 	}
 
 	beforeSettings := settingsBytes(t, f.g)
@@ -711,7 +711,7 @@ func TestMultiInstanceApply_SplitProfileKubernetesWithChoices(t *testing.T) {
 	require.Contains(t, byKey, "k8s-agents-fast")
 	assert.NotEqual(t, byKey["k8s-agents"], byKey["k8s-agents-fast"])
 
-	assert.Equal(t, byKey["k8s-agents-fast"], f.hub.projects["p-fast"].defaultID)
+	assert.Equal(t, byKey["k8s-agents"], f.hub.projects["p-fast"].defaultID)
 	assert.Equal(t, byKey["k8s-agents"], f.hub.projects["p-slow"].defaultID)
 	for _, pid := range []string{"p-fast", "p-slow"} {
 		assert.Contains(t, f.hub.projects[pid].providers, byKey["k8s-agents"])
@@ -767,7 +767,7 @@ func TestMultiInstanceApply_AmbiguousProjectDefaultRefusesUpFront(t *testing.T) 
 	assert.Equal(t, RefuseDefaultUnknown, refusalCode(t, err))
 	var ref *Refusal
 	require.ErrorAs(t, err, &ref)
-	assert.Equal(t, []string{"p-2", "p-3"}, ref.Projects, "names all ambiguous projects in sorted order")
+	assert.Equal(t, []string{"p-1", "p-2", "p-3"}, ref.Projects, "names all ambiguous projects in sorted order")
 	assert.Zero(t, f.hub.writeCount(), "zero Hub writes on ambiguous default")
 	assert.Empty(t, f.regCalls, "zero registrations on ambiguous default")
 	assert.Equal(t, before, settingsBytes(t, f.g), "settings untouched")

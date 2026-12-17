@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/knadh/koanf/v2"
 )
 
 // HubSettingRow is the part of a hub_settings row the profiles check reads.
@@ -78,10 +79,31 @@ var catalogSections = []string{"runtimes", "profiles"}
 
 // The settings loaders the check calls; test seams for their error paths.
 var (
-	extractSection = opsettings.ExtractSectionFromKoanf
+	extractSection = extractCatalogSectionFromKoanf
 	catalogView    = config.ProfileCatalogView
 	profileOrigins = config.ProfileOrigins
 )
+
+// extractCatalogSectionFromKoanf extracts a retired top-level map section
+// ("runtimes" or "profiles") from a bootstrap koanf without requiring it to
+// remain registered in opsettings.Sections().
+func extractCatalogSectionFromKoanf(k *koanf.Koanf, sectionName string) (json.RawMessage, error) {
+	if k == nil {
+		return json.RawMessage("{}"), nil
+	}
+	val := k.Get(sectionName)
+	if val == nil {
+		return json.RawMessage("{}"), nil
+	}
+	if m, ok := val.(map[string]interface{}); ok && len(m) == 0 {
+		return json.RawMessage("{}"), nil
+	}
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
 
 func runProfilesCheck(ctx context.Context, env Env) ([]Finding, error) {
 	code := func(suffix string) string { return ProfilesCheckName + "." + suffix }
@@ -146,6 +168,9 @@ func runProfilesCheck(ctx context.Context, env Env) ([]Finding, error) {
 		if r := bySection[section]; r != nil {
 			row = &opsettings.SectionRow{Origin: r.Origin, UpdatedBy: r.UpdatedBy, Value: r.Value}
 			beforeDocs[section] = r.Value
+		}
+		if row == nil && (len(bootDoc) == 0 || string(bootDoc) == "{}" || string(bootDoc) == "null") {
+			continue
 		}
 		if doc, present := opsettings.SyncedSection(section, row, bootDoc); present {
 			afterDocs[section] = doc

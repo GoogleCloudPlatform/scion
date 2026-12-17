@@ -52,18 +52,10 @@ func CloudRunProfileReportsNativeIdentity(p *store.BrokerProfile) bool {
 		p.CloudRunNativeIdentity
 }
 
-// BrokerRunsNativeCloudRun reports whether any of broker's profiles reports
-// native identity support (CloudRunProfileReportsNativeIdentity).
+// BrokerRunsNativeCloudRun reports whether broker is bound to a Cloud Run
+// runtime target.
 func BrokerRunsNativeCloudRun(broker *store.RuntimeBroker) bool {
-	if broker == nil {
-		return false
-	}
-	for i := range broker.Profiles {
-		if CloudRunProfileReportsNativeIdentity(&broker.Profiles[i]) {
-			return true
-		}
-	}
-	return false
+	return isFlatCloudRunBroker(broker)
 }
 
 // isFlatCloudRunBroker reports whether broker is a flat Runtime Broker bound to
@@ -344,12 +336,6 @@ func ProfileSAMappingDecisionWithCreate(broker *store.RuntimeBroker, profileName
 		d.Reason = SAMappingReasonNoAccount
 		return d
 	}
-	ksaCreation, ksaNamespace := brokerProfileKSACreation(broker, profileName)
-	for i := range broker.Profiles {
-		if broker.Profiles[i].Name == profileName {
-			return ProfileSAMappingDecisionOnWithCreate(broker.Name, &broker.Profiles[i], account, allowCreate, ksaCreation, ksaNamespace, now)
-		}
-	}
 	d.Reason = SAMappingReasonProfileNotOnBroker
 	return d
 }
@@ -549,66 +535,11 @@ func IsCloudRunProfileType(t string) bool {
 // report, so they skip this profile-report check and decide fail-closed at
 // the broker.
 func CloudRunIdentityRefusal(broker *store.RuntimeBroker, profileName, agentName string, gcpID *store.GCPIdentityConfig, now time.Time) *IdentityNotMappedPrecheck {
-	if broker == nil || isFlatCloudRunBroker(broker) {
-		return nil
-	}
-	mode := ""
-	if gcpID != nil {
-		mode = gcpID.MetadataMode
-		if mode == store.GCPMetadataModePassthrough && gcpID.RequireLocalRuntime {
-			mode = store.GCPMetadataModeBlock
-		}
-	}
-	name, typ, ok := ResolveAgentRuntimeProfileType(broker, profileName)
-	if !ok {
-		if BrokerRunsNativeCloudRun(broker) {
-			return &IdentityNotMappedPrecheck{Profile: profileName, Broker: broker.Name, CloudRun: CloudRunRefusalProfileUnknown, Agent: agentName, Mode: mode}
-		}
-		return nil
-	}
-	if !IsCloudRunProfileType(typ) {
-		return nil
-	}
-	var profile *store.BrokerProfile
-	for i := range broker.Profiles {
-		if broker.Profiles[i].Name == name {
-			profile = &broker.Profiles[i]
-			break
-		}
-	}
-	if profile == nil {
-		return nil
-	}
-	refuse := func(reason string) *IdentityNotMappedPrecheck {
-		return &IdentityNotMappedPrecheck{Profile: name, Broker: broker.Name, CloudRun: reason, Agent: agentName, Mode: mode}
-	}
-	if !profile.MappingsReported || profile.MappingsReportVersion < CloudRunSAReportMinVersion {
-		return refuse(CloudRunRefusalBrokerUpgrade)
-	}
-	if !profile.MappingsComplete || profile.MappingsReportedAt == nil || now.Sub(*profile.MappingsReportedAt) > ProfileSAReportFreshFor {
-		return refuse(CloudRunRefusalReportStale)
-	}
-	if mode == store.GCPMetadataModePassthrough {
-		return refuse(CloudRunRefusalPassthrough)
-	}
-	if !profile.CloudRunNativeIdentity {
-		return refuse(CloudRunRefusalUnsupported)
-	}
-	if mode == store.GCPMetadataModeAssign {
-		account := strings.TrimSpace(gcpID.ServiceAccountEmail)
-		if account == "" {
-			return nil
-		}
-		for _, m := range profile.ServiceAccountMappings {
-			if strings.EqualFold(strings.TrimSpace(m.GSA), account) {
-				return nil
-			}
-		}
-		return refuse(CloudRunRefusalNotAttachable)
-	}
-	if !profile.CloudRunBlockAccount {
-		return refuse(CloudRunRefusalNoBlockAccount)
-	}
+	_ = broker
+	_ = profileName
+	_ = agentName
+	_ = gcpID
+	_ = now
 	return nil
 }
 

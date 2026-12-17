@@ -421,14 +421,10 @@ func (d *HTTPAgentDispatcher) dispatchRuntimeType(ctx context.Context, agent *st
 	if agent == nil {
 		return ""
 	}
-	var profileName string
-	if agent.AppliedConfig != nil {
-		profileName = agent.AppliedConfig.Profile
-	}
 	if d.store != nil && agent.RuntimeBrokerID != "" {
 		if broker, err := d.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID); err == nil && broker != nil {
-			if _, typ, ok := resolveAgentRuntimeProfileType(broker, profileName); ok && typ != "" {
-				return typ
+			if broker.RuntimeTarget != nil && broker.RuntimeTarget.Type != "" {
+				return broker.RuntimeTarget.Type
 			}
 		}
 	}

@@ -3821,9 +3821,6 @@ func wireHubCoreMetrics(hubSrv *hub.Server, mp metric.MeterProvider) dbmetrics.R
 	if err := hubSrv.RegisterBrokerPresenceMetrics(mp); err != nil {
 		log.Printf("WARNING: hub broker presence metrics disabled: %v", err)
 	}
-	if err := hubSrv.RegisterConversionPlanMetrics(mp); err != nil {
-		log.Printf("WARNING: hub conversion plan metrics disabled: %v", err)
-	}
 	if err := hubSrv.RegisterTriggerInstallationRoleFallbackMetrics(mp); err != nil {
 		log.Printf("WARNING: hub trigger installation role fallback metrics disabled: %v", err)
 	}
@@ -5662,12 +5659,25 @@ func resolveBrokerDefaultRuntime(getRuntime func(projectPath, profileName string
 	return rt, rec, nil
 }
 
+func validateRuntimeBrokerStartupSettings(cfg *config.GlobalConfig, configPath, globalDir string) ([]config.V1RuntimeBrokerInstanceConfig, error) {
+	flatInstances, err := loadServerRuntimeBrokerInstances(cfg, configPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(flatInstances) == 0 {
+		if err := config.ValidateNoUnconvertedHostedProfiles(globalDir); err != nil {
+			return nil, err
+		}
+	}
+	return flatInstances, nil
+}
+
 func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.GlobalConfig, hubSrv *hub.Server, webSrv *hub.WebServer, s store.Store, hubEndpoint string, hubEndpointSrc hubEndpointSource, devAuthToken string, brokerSettings *config.Settings, brokerDefaultProfile *string, globalDir string, requestLogger, messageLogger *slog.Logger, wg *sync.WaitGroup, errCh chan error, shutdownContext func() (context.Context, context.CancelFunc)) error {
 	// Flat Runtime Broker instances (server.broker.instances), strictly
 	// loaded. A process with instances hosts them through the flat host
 	// (co-located with the Hub, or remote with instance-scoped credentials
 	// validated on every start) and never the legacy identity.
-	flatInstances, err := loadServerRuntimeBrokerInstances(cfg, serverConfigPath)
+	flatInstances, err := validateRuntimeBrokerStartupSettings(cfg, serverConfigPath, globalDir)
 	if err != nil {
 		return err
 	}

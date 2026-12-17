@@ -113,7 +113,7 @@ func TestDispatch_GCPIdentityRuntimeDefault_MatchesBrokerFixture(t *testing.T) {
 			ctx := context.Background()
 			b, err := f.store.GetRuntimeBroker(ctx, f.project.DefaultRuntimeBrokerID)
 			require.NoError(t, err)
-			b.Profiles = []store.BrokerProfile{{Name: "default", Type: "kubernetes", Available: true}}
+			b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-k8s-default"), Type: "kubernetes", DisplayName: "k8s"}
 			require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
 			f.srv.SetEmbeddedBrokerID(b.ID)
 			setHubAgentDefaults(f.srv, opsettings.AgentDefaultsSettings{DefaultGCPIdentityMode: store.GCPMetadataModePassthrough})

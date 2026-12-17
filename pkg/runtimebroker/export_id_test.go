@@ -15,7 +15,6 @@
 package runtimebroker
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -222,60 +221,6 @@ func TestWorkspaceStorageDescriptor_UnhealthyShareNoExportID(t *testing.T) {
 	require.NotNil(t, desc.NFS)
 	require.Empty(t, desc.NFS.ExportID)
 	require.NoFileExists(t, marker)
-}
-
-// The heartbeat reports the broker's default profile when a provider is
-// set (an empty name is reported as such), and omits it otherwise.
-func TestHeartbeat_ReportsDefaultProfile(t *testing.T) {
-	hb := NewHeartbeatService(&mockRuntimeBrokerService{}, "test-host", time.Hour, &mockManager{}, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	require.Nil(t, hb.buildHeartbeat(context.Background()).DefaultProfile)
-
-	name := "k8s"
-	hb.defaultProfile = func() *string { return &name }
-	got := hb.buildHeartbeat(context.Background()).DefaultProfile
-	require.NotNil(t, got)
-	require.Equal(t, "k8s", *got)
-
-	empty := ""
-	hb.defaultProfile = func() *string { return &empty }
-	got = hb.buildHeartbeat(context.Background()).DefaultProfile
-	require.NotNil(t, got)
-	require.Equal(t, "", *got)
-
-	// Unknown (the broker's settings failed to load): omitted, so the hub
-	// keeps its stored value.
-	hb.defaultProfile = func() *string { return nil }
-	require.Nil(t, hb.buildHeartbeat(context.Background()).DefaultProfile)
-}
-
-// HubConnection.Start wires the configured default profile into the
-// heartbeat.
-func TestHubConnectionStart_HeartbeatReportsDefaultProfile(t *testing.T) {
-	creds := makeTestCreds("local", "broker-1", "http://localhost:8080")
-	srv := newTestServerWithInMemoryCreds(creds)
-	cfg := srv.config
-	cfg.HeartbeatEnabled = true
-	cfg.ControlChannelEnabled = false
-	gke := "gke"
-	cfg.DefaultProfile = &gke
-	srv.config = cfg
-
-	srv.hubMu.RLock()
-	conn, ok := srv.hubConnections["local"]
-	srv.hubMu.RUnlock()
-	require.True(t, ok)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	require.NoError(t, conn.Start(ctx, srv))
-
-	conn.mu.RLock()
-	hb := conn.Heartbeat
-	conn.mu.RUnlock()
-	require.NotNil(t, hb)
-	got := hb.buildHeartbeat(ctx).DefaultProfile
-	require.NotNil(t, got)
-	require.Equal(t, "gke", *got)
 }
 
 // A start's workspace placement reaches the hub in the agent response.

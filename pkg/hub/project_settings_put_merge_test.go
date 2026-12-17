@@ -32,10 +32,8 @@ import (
 func mergeTestStoredSettings() map[string]string {
 	thinking := 40
 	yes := true
-	activeProfile := "prof-a"
 	project := &store.Project{}
 	applyProjectSettingsToAnnotations(project, &hubclient.ProjectSettings{
-		ActiveProfile:        &activeProfile,
 		DefaultTemplate:      "tmpl-a",
 		DefaultHarnessConfig: "hc-a",
 		DefaultHarnessAuth:   "auth-a",
@@ -55,10 +53,9 @@ func mergeTestStoredSettings() map[string]string {
 			Limits:   &hubclient.ProjectResourceList{CPU: "2", Memory: "4Gi"},
 			Disk:     "10Gi",
 		},
-		DefaultGCPIdentityMode:                      store.GCPMetadataModeAssign,
-		DefaultGCPIdentityServiceAccountID:          "sa-a",
-		DefaultGCPIdentityServiceAccountIDByProfile: map[string]string{"p1": "sa-p1"},
-		DefaultGCPIdentityServiceAccountIDByBroker:  map[string]string{"b1": "sa-b1"},
+		DefaultGCPIdentityMode:                     store.GCPMetadataModeAssign,
+		DefaultGCPIdentityServiceAccountID:         "sa-a",
+		DefaultGCPIdentityServiceAccountIDByBroker: map[string]string{"b1": "sa-b1"},
 		MaxAgentRole:                       "full",
 		DefaultAgentRole:                   "baseline",
 		DefaultInstallationAgentRole:       "readonly",
@@ -101,7 +98,6 @@ var resourceKeys = []string{
 // putMergeFields has one row per field of hubclient.ProjectSettings.
 // TestMergeProjectSettingsPut_EveryField fails when a field has no row.
 var putMergeFields = []putMergeField{
-	{name: "activeProfile", setJSON: `"prof-b"`, setWant: map[string]string{projectSettingActiveProfile: "prof-b"}, clearJSON: `""`, keys: []string{projectSettingActiveProfile}},
 	{name: "defaultTemplate", setJSON: `"tmpl-b"`, setWant: map[string]string{projectSettingDefaultTemplate: "tmpl-b"}, clearJSON: `""`, keys: []string{projectSettingDefaultTemplate}},
 	{name: "defaultHarnessConfig", setJSON: `"hc-b"`, setWant: map[string]string{projectSettingDefaultHarnessConfig: "hc-b"}, clearJSON: `""`, keys: []string{projectSettingDefaultHarnessConfig}},
 	{name: "defaultHarnessAuth", setJSON: `"auth-b"`, setWant: map[string]string{projectSettingDefaultHarnessAuth: "auth-b"}, clearJSON: `""`, keys: []string{projectSettingDefaultHarnessAuth}},
@@ -161,7 +157,6 @@ var putMergeFields = []putMergeField{
 	},
 	{name: projectSettingsFieldGCPIdentityMode, setJSON: `"passthrough"`, setWant: map[string]string{projectSettingDefaultGCPIdentityMode: "passthrough"}, clearJSON: `""`, keys: []string{projectSettingDefaultGCPIdentityMode}},
 	{name: projectSettingsFieldGCPIdentitySAID, setJSON: `"sa-b"`, setWant: map[string]string{projectSettingDefaultGCPIdentitySAID: "sa-b"}, clearJSON: `""`, keys: []string{projectSettingDefaultGCPIdentitySAID}},
-	{name: projectSettingsFieldGCPIdentitySAIDByProfile, setJSON: `{"p2":"sa-p2"}`, setWant: map[string]string{projectSettingDefaultGCPIdentitySAIDByProfile: `{"p2":"sa-p2"}`}, clearJSON: `{}`, keys: []string{projectSettingDefaultGCPIdentitySAIDByProfile}},
 	{name: projectSettingsFieldGCPIdentitySAIDByBroker, setJSON: `{"b2":"sa-b2"}`, setWant: map[string]string{projectSettingDefaultGCPIdentitySAIDByBroker: `{"b2":"sa-b2"}`}, clearJSON: `{}`, keys: []string{projectSettingDefaultGCPIdentitySAIDByBroker}},
 	{name: projectSettingsFieldMaxAgentRole, setJSON: `"readonly"`, setWant: map[string]string{projectSettingMaxAgentRole: "readonly"}, clearJSON: `""`, keys: []string{projectSettingMaxAgentRole}},
 	{name: projectSettingsFieldDefaultAgentRole, setJSON: `"readonly"`, setWant: map[string]string{projectSettingDefaultAgentRole: "readonly"}, clearJSON: `""`, keys: []string{projectSettingDefaultAgentRole}},

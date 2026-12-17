@@ -19,7 +19,6 @@ package hub
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -38,7 +37,7 @@ func TestCreateAgent_ProjectMemberCannotAutoLinkBroker(t *testing.T) {
 		"/api/v1/projects/"+f.proj.ID+"/agents",
 		CreateAgentRequest{Name: "member-named-broker-agent", RuntimeBrokerID: f.unlinked.ID})
 
-	assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, "body: %s", rec.Body.String())
 	assert.Empty(t, f.providerIDs(t, f.proj.ID), "no provider row may be created on denial")
 	assert.Empty(t, f.defaultBroker(t, f.proj.ID), "no default broker may be set on denial")
 
@@ -46,15 +45,11 @@ func TestCreateAgent_ProjectMemberCannotAutoLinkBroker(t *testing.T) {
 	assert.Equal(t, store.ErrNotFound, err, "no agent may have been created")
 }
 
-// TestCreateAgent_OwnerAutoLinksBrokerWithDefault: the project owner holds
-// project.update, so naming a not-yet-linked broker still succeeds — the
-// gate must not break the legitimate flow it was modeled on.
-func TestCreateAgent_OwnerAutoLinksBrokerWithDefault(t *testing.T) {
+// TestCreateAgent_OwnerCannotAutoLinkBroker: naming a not-yet-linked broker
+// on agent create is refused with 422 even for the project owner; brokers must
+// be linked explicitly.
+func TestCreateAgent_OwnerCannotAutoLinkBroker(t *testing.T) {
 	f := brokerLinkAuthzSetup(t)
-	// The auto-linked broker is remote and has no checkout of the project,
-	// so the project is a git project (clone-per-agent, the default): a
-	// hub-managed project's workspace cannot reach such a broker and that
-	// create is refused (ptone/scion#5813).
 	f.proj.GitRemote = "github.com/test/link-authz"
 	require.NoError(t, f.store.UpdateProject(context.Background(), f.proj))
 
@@ -63,16 +58,13 @@ func TestCreateAgent_OwnerAutoLinksBrokerWithDefault(t *testing.T) {
 		RuntimeBrokerID: f.unlinked.ID,
 	})
 
-	require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
-	assert.ElementsMatch(t, []string{f.unlinked.ID}, f.providerIDs(t, f.proj.ID))
-	assert.Equal(t, f.unlinked.ID, f.defaultBroker(t, f.proj.ID),
-		"linking to a project with no default broker still sets it")
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, "body: %s", rec.Body.String())
+	assert.Empty(t, f.providerIDs(t, f.proj.ID), "no provider row may be created")
+	assert.Empty(t, f.defaultBroker(t, f.proj.ID), "no default broker may be set")
 }
 
 // TestCreateAgent_AgentCallerCannotAutoLinkBroker: an agent identity with
-// ScopeAgentCreate can create agents in its own project but never holds
-// project.update. Naming a not-yet-linked broker must be denied and leave no
-// trace, matching the member case above.
+// ScopeAgentCreate cannot auto-link an unlinked broker.
 func TestCreateAgent_AgentCallerCannotAutoLinkBroker(t *testing.T) {
 	f := brokerLinkAuthzSetup(t)
 
@@ -80,7 +72,7 @@ func TestCreateAgent_AgentCallerCannotAutoLinkBroker(t *testing.T) {
 		CreateAgentRequest{Name: "agent-named-broker-agent", RuntimeBrokerID: f.unlinked.ID},
 		ScopeAgentCreate)
 
-	assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, "body: %s", rec.Body.String())
 	assert.Empty(t, f.providerIDs(t, f.proj.ID), "no provider row may be created on denial")
 	assert.Empty(t, f.defaultBroker(t, f.proj.ID), "no default broker may be set on denial")
 }
@@ -105,128 +97,4 @@ func TestCreateAgent_MemberNamingExistingProviderUnaffected(t *testing.T) {
 		CreateAgentRequest{Name: "member-named-existing-provider-agent", RuntimeBrokerID: f.broker.ID})
 
 	require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
-}
-
-func TestCreateAgent_BrokerPolicyAdminManagedOnlyAutoLink(t *testing.T) {
-	t.Run("unmanaged refused for owner and super-admin", func(t *testing.T) {
-		f := brokerLinkAuthzSetup(t)
-		ctx := context.Background()
-		f.proj.GitRemote = "github.com/test/link-authz-policy"
-		require.NoError(t, f.store.UpdateProject(ctx, f.proj))
-		f.unlinked.AutoProvide = false
-		require.NoError(t, f.store.UpdateRuntimeBroker(ctx, f.unlinked))
-		_, setErr := f.store.SetRuntimeBrokerAdminManaged(ctx, f.unlinked.ID, false)
-		require.NoError(t, setErr)
-		setAttachBrokerPolicyState(t, f.srv, f.store, true, true)
-		logs := captureBrokerPolicyWarnLogs(t)
-
-		rec := createAgentAsOwner(t, f.bypassAgentsFixture, CreateAgentRequest{
-			Name:            "policy-unmanaged-owner",
-			RuntimeBrokerID: f.unlinked.ID,
-		})
-		assertAttachBrokerPolicyDenial(t, rec, f.unlinked)
-		assert.Empty(t, f.providerIDs(t, f.proj.ID))
-		assert.Empty(t, f.defaultBroker(t, f.proj.ID))
-		_, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "policy-unmanaged-owner")
-		assert.Equal(t, store.ErrNotFound, err)
-		assert.Contains(t, logs.String(), "reason="+brokerPolicyDenialReason)
-		assert.Contains(t, logs.String(), "action="+brokerPolicyOpAttach)
-
-		admin := newSuperAdminUser(t, f.store, "link-policy-super")
-		rec = doRequestAsUser(t, f.srv, admin, http.MethodPost,
-			"/api/v1/projects/"+f.proj.ID+"/agents",
-			CreateAgentRequest{Name: "policy-unmanaged-super", RuntimeBrokerID: f.unlinked.ID})
-		assertAttachBrokerPolicyDenial(t, rec, f.unlinked)
-		assert.Empty(t, f.providerIDs(t, f.proj.ID))
-		_, err = f.store.GetAgentBySlug(ctx, f.proj.ID, "policy-unmanaged-super")
-		assert.Equal(t, store.ErrNotFound, err)
-	})
-
-	t.Run("managed embedded and auto-provide brokers allowed", func(t *testing.T) {
-		for _, tc := range []struct {
-			name    string
-			asAdmin bool
-			setup   func(t *testing.T, f *brokerLinkAuthzFixture)
-		}{
-			{
-				name: "admin_managed",
-				setup: func(t *testing.T, f *brokerLinkAuthzFixture) {
-					f.unlinked.AutoProvide = false
-					require.NoError(t, f.store.UpdateRuntimeBroker(context.Background(), f.unlinked))
-					_, err := f.store.SetRuntimeBrokerAdminManaged(context.Background(), f.unlinked.ID, true)
-					require.NoError(t, err)
-				},
-			},
-			{
-				name:    "embedded",
-				asAdmin: true,
-				setup: func(t *testing.T, f *brokerLinkAuthzFixture) {
-					embedded := createReregistrationTestBroker(t, f.store, "link-authz-embedded", "")
-					embedded.Status = store.BrokerStatusOnline
-					require.NoError(t, f.store.UpdateRuntimeBroker(context.Background(), embedded))
-					f.unlinked = embedded
-				},
-			},
-			{
-				name: "auto_provide",
-				setup: func(t *testing.T, f *brokerLinkAuthzFixture) {
-					f.unlinked.AutoProvide = true
-					require.NoError(t, f.store.UpdateRuntimeBroker(context.Background(), f.unlinked))
-					_, err := f.store.SetRuntimeBrokerAdminManaged(context.Background(), f.unlinked.ID, false)
-					require.NoError(t, err)
-				},
-			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				f := brokerLinkAuthzSetup(t)
-				ctx := context.Background()
-				f.proj.GitRemote = "github.com/test/link-authz-" + tc.name
-				require.NoError(t, f.store.UpdateProject(ctx, f.proj))
-				tc.setup(t, f)
-				setAttachBrokerPolicyState(t, f.srv, f.store, true, true)
-
-				req := CreateAgentRequest{Name: "policy-ok-" + tc.name, RuntimeBrokerID: f.unlinked.ID}
-				var rec *httptest.ResponseRecorder
-				if tc.asAdmin {
-					admin := newSuperAdminUser(t, f.store, "link-policy-ok-super-"+tc.name)
-					rec = doRequestAsUser(t, f.srv, admin, http.MethodPost,
-						"/api/v1/projects/"+f.proj.ID+"/agents", req)
-				} else {
-					rec = createAgentAsOwner(t, f.bypassAgentsFixture, req)
-				}
-				require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
-				assert.ElementsMatch(t, []string{f.unlinked.ID}, f.providerIDs(t, f.proj.ID))
-			})
-		}
-	})
-
-	t.Run("policy off or experiment off keeps existing auto-link behavior", func(t *testing.T) {
-		for _, tc := range []struct {
-			name     string
-			expOn    bool
-			policyOn bool
-		}{
-			{"experiment on policy off", true, false},
-			{"experiment off policy on", false, true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				f := brokerLinkAuthzSetup(t)
-				ctx := context.Background()
-				f.proj.GitRemote = "github.com/test/link-authz-off"
-				require.NoError(t, f.store.UpdateProject(ctx, f.proj))
-				f.unlinked.AutoProvide = false
-				require.NoError(t, f.store.UpdateRuntimeBroker(ctx, f.unlinked))
-				_, err := f.store.SetRuntimeBrokerAdminManaged(ctx, f.unlinked.ID, false)
-				require.NoError(t, err)
-				setAttachBrokerPolicyState(t, f.srv, f.store, tc.expOn, tc.policyOn)
-
-				rec := createAgentAsOwner(t, f.bypassAgentsFixture, CreateAgentRequest{
-					Name:            "policy-off-auto-link",
-					RuntimeBrokerID: f.unlinked.ID,
-				})
-				require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
-				assert.ElementsMatch(t, []string{f.unlinked.ID}, f.providerIDs(t, f.proj.ID))
-			})
-		}
-	})
 }

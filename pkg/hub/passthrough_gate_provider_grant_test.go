@@ -206,7 +206,6 @@ func TestPassthroughGate_EvaluateMatrixAndAuthPathPrecedence(t *testing.T) {
 		CreatedBy:                  w.brokerOwner.ID,
 		GCPHostServiceAccountEmail: hostSA,
 		GCPHostProjectID:           "q5-proj",
-		Profiles:                   []store.BrokerProfile{{Name: "default", Type: "docker", Available: true}},
 	}
 	require.NoError(t, w.s.CreateRuntimeBroker(ctx, legacyBroker))
 
@@ -517,7 +516,6 @@ func TestPassthroughGate_EvaluateMatrixAndAuthPathPrecedence(t *testing.T) {
 		CreatedBy:                  w.brokerOwner.ID,
 		GCPHostServiceAccountEmail: hostSA,
 		GCPHostProjectID:           "q5-proj",
-		Profiles:                   []store.BrokerProfile{{Name: "default", Type: "docker", Available: true}},
 	}
 	require.NoError(t, w.s.CreateRuntimeBroker(ctx, unlinkedOff))
 	d = w.srv.evaluatePassthroughIdentity(ctxFor(w.projectMember), nil, unlinkedOff, w.projectA.ID, SurfacePassthroughCreate)
@@ -640,7 +638,7 @@ func TestPassthroughGate_Surfaces_CreateAndPatch(t *testing.T) {
 		Name: "denied-crossproj-legacy-create", ProjectID: w.projectA.ID, RuntimeBrokerID: legacyCrossProj.ID, Task: "t",
 		GCPIdentity: &GCPIdentityAssignment{MetadataMode: store.GCPMetadataModePassthrough},
 	})
-	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 	assert.Nil(t, w.disp.capturedAgent)
 
 	rec = doRequestAsUser(t, w.srv, w.projectMember, http.MethodPatch, "/api/v1/agents/"+patchAgent.ID,
@@ -1038,7 +1036,7 @@ func TestPassthroughGate_Surface_ProjectDefault(t *testing.T) {
 			AutoProvide:                true,
 			GCPHostServiceAccountEmail: crSA,
 			GCPHostProjectID:           "pd-cr-proj",
-			Profiles:                   []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}},
+			RuntimeTarget:              &api.RuntimeTargetDescriptor{ID: tid("rt-q5-owned"), Type: "docker", DisplayName: "docker"},
 		}
 		require.NoError(t, w.s.CreateRuntimeBroker(ctx, ownedDocker))
 		require.NoError(t, w.s.AddProjectProvider(ctx, &store.ProjectProvider{
@@ -1254,6 +1252,8 @@ func TestPassthroughGate_Surfaces_TranslationAndReview(t *testing.T) {
 	transCtxFor := func(u *store.User) context.Context {
 		return contextWithIdentity(ctx, NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, "web"))
 	}
+	f.broker.AutoProvide = true
+	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, f.broker))
 	for _, tc := range []struct {
 		user     *store.User
 		wantPath string
@@ -1359,8 +1359,8 @@ func TestPassthroughGate_Surface_ReincarnateMove(t *testing.T) {
 	}))
 
 	code, body := moveDryRunAs(member, f.dst.ID)
-	assert.Equal(t, http.StatusForbidden, code, body)
-	assert.Contains(t, body, passthroughProviderGrantDenialSubstr)
+	assert.Equal(t, http.StatusUnprocessableEntity, code, body)
+	assert.Contains(t, body, ErrCodeRuntimeBrokerNotLinked)
 
 	// 2. Linked to f.project with empty LinkedBy -> member still denied!
 	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
@@ -1433,11 +1433,11 @@ func TestPassthroughGate_Surface_ReincarnateMove(t *testing.T) {
 		assert.Equal(t, store.MechanismCheckDisabled, entry.attrs["mechanism"])
 	}
 
-	// Off-mode Check 1 denial on ReincarnateMove when unlinked:
+	// Unlinked flat broker on ReincarnateMove is refused 422 (runtime_broker_not_linked):
 	_ = f.s.RemoveProjectProvider(ctx, f.project.ID, f.dst.ID)
 	code, body = moveDryRunAs(member, f.dst.ID)
-	assert.Equal(t, http.StatusForbidden, code, body)
-	assert.Contains(t, body, passthroughProviderGrantDenialSubstr)
+	assert.Equal(t, http.StatusUnprocessableEntity, code, body)
+	assert.Contains(t, body, ErrCodeRuntimeBrokerNotLinked)
 	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
 		ProjectID: f.project.ID, BrokerID: f.dst.ID, BrokerName: f.dst.Name,
 		Status: store.BrokerStatusOnline, LinkedBy: brokerOwner.ID,

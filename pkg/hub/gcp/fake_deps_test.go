@@ -960,7 +960,9 @@ func addProviderBroker(t testing.TB, s store.Store, projectID, name string, prof
 		Slug:     "map-broker-" + name + "-" + hubtestutil.TIDSlugSafe(t.Name()),
 		Endpoint: "http://localhost:9800",
 		Status:   store.BrokerStatusOnline,
-		Profiles: profiles,
+	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-" + name, Type: profiles[0].Type, DisplayName: name}
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, b))
 	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{

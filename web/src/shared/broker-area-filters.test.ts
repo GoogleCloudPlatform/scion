@@ -41,17 +41,11 @@ function broker(over: Partial<RuntimeBroker>): RuntimeBroker {
   } as RuntimeBroker;
 }
 
-const flat = broker({ id: 'f', runtimeTarget: { id: 'rt', type: 'docker' } });
-const legacy = broker({ id: 'l' });
+const dockerBroker = broker({ id: 'd', runtimeTarget: { id: 'rt', type: 'docker' } });
 
 describe('broker area filters', () => {
-  it('Flat and Legacy split on the runtime target', () => {
-    expect(matchesBrokerFilter(flat, 'flat')).toBe(true);
-    expect(matchesBrokerFilter(legacy, 'flat')).toBe(false);
-    expect(matchesBrokerFilter(legacy, 'legacy')).toBe(true);
-    expect(matchesBrokerFilter(flat, 'legacy')).toBe(false);
-    expect(matchesBrokerFilter(flat, 'all')).toBe(true);
-    expect(matchesBrokerFilter(legacy, 'all')).toBe(true);
+  it('matches all brokers under the all filter', () => {
+    expect(matchesBrokerFilter(dockerBroker, 'all')).toBe(true);
   });
 
   it('needs attention when offline, degraded or a check fails', () => {
@@ -147,8 +141,9 @@ describe('broker area filters', () => {
       })
     ).toEqual(['a', 'z']);
     expect(failingChecks(null)).toEqual([]);
-    expect(parseBrokerFilter('flat')).toBe('flat');
     expect(parseBrokerFilter('attention')).toBe('attention');
+    expect(parseBrokerFilter('flat')).toBe('all');
+    expect(parseBrokerFilter('legacy')).toBe('all');
     expect(parseBrokerFilter('bogus')).toBe('all');
     expect(parseBrokerFilter(null)).toBe('all');
   });

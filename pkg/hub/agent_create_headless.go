@@ -569,7 +569,7 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 			return nil, fmt.Errorf("scheduled dispatch of agent %q: %w", slug, err)
 		}
 	}
-	placement, err := s.flatCreatePlacement(ctx, scheduledBroker, "", "")
+	placement, err := s.flatCreatePlacement(ctx, scheduledBroker, "")
 	if err != nil {
 		return nil, err
 	}
@@ -615,12 +615,6 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		Labels:          clonedLabels,
 	}
 	applyPinnedPlacement(agent, placement)
-	if agent.IsPinned() {
-		if p := projectSettingsFromAnnotations(project).ActiveProfile; p != nil && *p != "" {
-			slog.Warn("Scheduler: default Runtime Broker Profile not applied to a flat Runtime Broker agent",
-				"eventID", fireID, "agent_id", agent.ID, "profile", *p, "runtime_broker_id", agent.PinnedRuntimeBrokerID)
-		}
-	}
 
 	creatorName := hc.CreatorName
 	if creatorName == "" {

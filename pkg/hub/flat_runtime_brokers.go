@@ -45,7 +45,7 @@ import (
 // experiment, such as the experiment of a flat target type that has one of its
 // own (flatTargetTypeCheck).
 func experimentDisabledRefusal(experiment string) *RuntimeTargetRefusal {
-	what := "flat Runtime Brokers are"
+	what := "Runtime Brokers are"
 	if experiment == experiments.FlatCloudRunTarget {
 		what = "flat Cloud Run runtime targets are"
 	}
@@ -136,16 +136,6 @@ func runtimeTargetChangedRefusal(brokerID, stored, reported string) *RuntimeTarg
 	}
 }
 
-func runtimeBrokerNotFlatRefusal(brokerID string) *RuntimeTargetRefusal {
-	return &RuntimeTargetRefusal{
-		Code:   ErrCodeRuntimeBrokerNotFlat,
-		Status: http.StatusConflict,
-		Message: fmt.Sprintf("Runtime Broker %s is a profile-based Runtime Broker; it is never converted into a flat Runtime Broker implicitly",
-			brokerID),
-		Details: map[string]interface{}{"runtimeBrokerId": brokerID},
-	}
-}
-
 // runtimeBrokerNameConflictRefusal carries only the requested name and slug,
 // for every caller.
 func runtimeBrokerNameConflictRefusal(name, slug string) *RuntimeTargetRefusal {
@@ -179,16 +169,6 @@ func runtimeTargetMismatchRefusal(m *api.RuntimeTargetMismatch) *RuntimeTargetRe
 	}
 }
 
-func runtimeProfileUnsupportedRefusal(brokerID, profile string) *RuntimeTargetRefusal {
-	return &RuntimeTargetRefusal{
-		Code:   ErrCodeRuntimeProfileUnsupported,
-		Status: http.StatusUnprocessableEntity,
-		Message: fmt.Sprintf("Runtime Broker %s serves a single runtime target and does not accept Runtime Broker Profile %q",
-			brokerID, profile),
-		Details: map[string]interface{}{"runtimeBrokerId": brokerID, "profile": profile},
-	}
-}
-
 func runtimeBrokerNotLinkedRefusal(brokerID, projectID string) *RuntimeTargetRefusal {
 	return &RuntimeTargetRefusal{
 		Code:   ErrCodeRuntimeBrokerNotLinked,
@@ -203,7 +183,7 @@ func runtimeBrokerLinkPathUnsupportedRefusal(brokerID string) *RuntimeTargetRefu
 	return &RuntimeTargetRefusal{
 		Code:    ErrCodeRuntimeBrokerLinkPathUnsupported,
 		Status:  http.StatusConflict,
-		Message: "flat Runtime Brokers are linked only through POST /api/v1/projects/{id}/providers",
+		Message: "Runtime Brokers are linked only through POST /api/v1/projects/{id}/providers",
 		Details: map[string]interface{}{"runtimeBrokerId": brokerID},
 	}
 }
@@ -249,9 +229,9 @@ func legacyRegistrationNameConflict(ctx context.Context, s store.Store, name, sl
 
 // --- registration --------------------------------------------------------
 
-// errFlatRegistrationIncomplete: a flat registration lacks its Runtime Broker
+// errFlatRegistrationIncomplete: a registration lacks its Runtime Broker
 // ID or runtime target ID/type.
-var errFlatRegistrationIncomplete = errors.New("a flat Runtime Broker registration requires brokerId, runtimeTarget.id and runtimeTarget.type")
+var errFlatRegistrationIncomplete = errors.New("a Runtime Broker registration requires brokerId, runtimeTarget.id and runtimeTarget.type")
 
 // flatRegistration is one flat Runtime Broker registration, already admitted
 // by the caller's registration authorization.
@@ -367,7 +347,6 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 			reg.Apply(b, true)
 		}
 		b.ID, b.Name, b.Slug, b.RuntimeTarget = reg.BrokerID, reg.Name, slug, &target
-		b.Profiles, b.DefaultProfile = nil, ""
 		if err := hostSAClaimWriteAllowed(hostSAClaim{}, hostSAClaimOf(b), reg.HostSAClaim); err != nil {
 			return nil, false, err
 		}
@@ -377,11 +356,11 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 			if errors.Is(err, store.ErrAlreadyExists) && errors.As(s.refuseRuntimeTargetInUse(ctx, reg.Target.ID, reg.BrokerID), &refusal) {
 				return nil, false, refusal
 			}
-			return nil, false, fmt.Errorf("failed to create flat Runtime Broker: %w", err)
+			return nil, false, fmt.Errorf("failed to create Runtime Broker: %w", err)
 		}
 		stored, err := s.store.GetRuntimeBroker(ctx, reg.BrokerID)
 		if err != nil {
-			return nil, false, fmt.Errorf("failed to read flat Runtime Broker: %w", err)
+			return nil, false, fmt.Errorf("failed to read Runtime Broker: %w", err)
 		}
 		// A row created (or re-created after a deregistration) here gets its
 		// agents' reservations back before the registration returns.
@@ -389,12 +368,12 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 		return stored, true, nil
 	}
 
-	// R3: an existing legacy row is never converted, and a flat row's
-	// target never changes. R1: an existing flat row with the same target
+	// R3: an existing row without a runtime target is never converted, and a
+	// row's target never changes. R1: an existing row with the same target
 	// re-registers whatever the experiment state (the target type's own
 	// experiment included), so its agents are not stranded.
 	if !current.IsFlat() {
-		return nil, false, runtimeBrokerNotFlatRefusal(current.ID)
+		return nil, false, runtimeTargetChangedRefusal(current.ID, "", reg.Target.ID)
 	}
 	if !sameRuntimeTarget(current.RuntimeTarget, &reg.Target) {
 		return nil, false, runtimeTargetChangedRefusal(current.ID, current.RuntimeTarget.ID, reg.Target.ID)
@@ -415,11 +394,11 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 	// R2: name and slug are set only at creation; a re-registration matched
 	// by ID is never refused for a name collision.
 	if !strings.EqualFold(current.Name, reg.Name) {
-		slog.Warn("flat Runtime Broker re-registered with a different name; the stored name is kept (rename through the admin API)",
+		slog.Warn("Runtime Broker re-registered with a different name; the stored name is kept (rename through the admin API)",
 			"runtime_broker_id", current.ID, "stored_name", current.Name, "requested_name", reg.Name)
 	}
 	if conflict, err := store.RuntimeBrokerNameConflict(ctx, s.store, current.Name, current.Slug, current.ID, false); err == nil && conflict != nil {
-		slog.Warn("flat Runtime Broker shares its name or slug with another Runtime Broker row",
+		slog.Warn("Runtime Broker shares its name or slug with another Runtime Broker row",
 			"runtime_broker_id", current.ID, "name", current.Name, "slug", current.Slug)
 	}
 	if reg.Target.DisplayName != current.RuntimeTarget.DisplayName {
@@ -427,7 +406,7 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 			return nil, false, fmt.Errorf("failed to update the runtime target display name: %w", err)
 		}
 		if current, err = s.store.GetRuntimeBroker(ctx, current.ID); err != nil {
-			return nil, false, fmt.Errorf("failed to read flat Runtime Broker: %w", err)
+			return nil, false, fmt.Errorf("failed to read Runtime Broker: %w", err)
 		}
 	}
 	if reg.Apply != nil {
@@ -437,12 +416,12 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 			return nil, false, err
 		}
 		if err := s.store.UpdateRuntimeBroker(ctx, current); err != nil {
-			return nil, false, fmt.Errorf("failed to update flat Runtime Broker: %w", err)
+			return nil, false, fmt.Errorf("failed to update Runtime Broker: %w", err)
 		}
 	}
 	stored, err := s.store.GetRuntimeBroker(ctx, current.ID)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to read flat Runtime Broker: %w", err)
+		return nil, false, fmt.Errorf("failed to read Runtime Broker: %w", err)
 	}
 	return stored, false, nil
 }
@@ -488,7 +467,7 @@ func (s *Server) RegisterEmbeddedFlatRuntimeBroker(ctx context.Context, id *brok
 
 func (s *Server) registerEmbeddedFlat(ctx context.Context, id *brokeridentity.Identity, inst config.V1RuntimeBrokerInstanceConfig, opts ...EmbeddedFlatRegistrationOptions) (*store.RuntimeBroker, error) {
 	if id == nil {
-		return nil, errors.New("embedded flat Runtime Broker registration requires an identity")
+		return nil, errors.New("embedded Runtime Broker registration requires an identity")
 	}
 	var o EmbeddedFlatRegistrationOptions
 	if len(opts) > 0 {
@@ -636,7 +615,7 @@ func (s *Server) ensureEmbeddedGlobalProject(ctx context.Context) error {
 // scheduled creates and the first placement of an existing agent with no
 // Runtime Broker all call it, so the create paths cannot drift. It is
 // evaluated after dispatch authorization and writes nothing.
-func (s *Server) flatCreatePlacement(ctx context.Context, broker *store.RuntimeBroker, explicitProfile, expectedRuntimeTargetID string) (store.PinnedPlacement, error) {
+func (s *Server) flatCreatePlacement(ctx context.Context, broker *store.RuntimeBroker, expectedRuntimeTargetID string) (store.PinnedPlacement, error) {
 	_ = ctx
 	if !broker.IsFlat() {
 		if expectedRuntimeTargetID == "" {
@@ -648,17 +627,14 @@ func (s *Server) flatCreatePlacement(ctx context.Context, broker *store.RuntimeB
 		}
 		return store.PinnedPlacement{}, runtimeTargetMismatchRefusal(api.CheckExpectedRuntimeTarget(brokerID, "", expectedRuntimeTargetID))
 	}
-	// Before the expected target and the profile: a stored non-canonical
-	// cloudrun spelling is refused (422) and never pinned, and the stored
-	// target type's own experiment (cloudrun) gives the 412.
+	// Before the expected target: a stored non-canonical cloudrun spelling is
+	// refused (422) and never pinned, and the stored target type's own
+	// experiment (cloudrun) gives the 412.
 	if refusal := s.flatTargetTypeRefusal(broker.RuntimeTarget.Type); refusal != nil {
 		return store.PinnedPlacement{}, refusal
 	}
 	if m := api.CheckExpectedRuntimeTarget(broker.ID, broker.RuntimeTarget.ID, expectedRuntimeTargetID); m != nil {
 		return store.PinnedPlacement{}, runtimeTargetMismatchRefusal(m)
-	}
-	if explicitProfile != "" {
-		return store.PinnedPlacement{}, runtimeProfileUnsupportedRefusal(broker.ID, explicitProfile)
 	}
 	return store.PinnedPlacement{
 		RuntimeBrokerID:   broker.ID,
@@ -677,12 +653,6 @@ func applyPinnedPlacement(a *store.Agent, p store.PinnedPlacement) {
 	a.PinnedRuntimeBrokerID = p.RuntimeBrokerID
 	a.PinnedRuntimeTargetID = p.RuntimeTargetID
 	a.PinnedRuntimeTargetType = p.RuntimeTargetType
-}
-
-// flatDefaultProfileDroppedWarning is the dispatch warning for a default
-// Runtime Broker Profile that was not applied because the target is flat.
-func flatDefaultProfileDroppedWarning(profile, brokerID string) string {
-	return fmt.Sprintf("default Runtime Broker Profile %q was not applied: Runtime Broker %s serves a single runtime target", profile, brokerID)
 }
 
 // --- pinned placement (lifecycle) ----------------------------------------
@@ -932,30 +902,12 @@ func checkAgentPinnedPlacement(ctx context.Context, st store.Store, agent *store
 	return requirePinnedPlacement(ctx, st, agent)
 }
 
-// profileDefaultSAUnlessPinned is projectProfileDefaultSA for the create
-// paths: a pinned agent or a hub-direct managed agent never gets a Runtime
-// Broker profile written onto it, so the per-profile default lookup is skipped.
-// It reads the in-memory pin set before this point (applyPinnedPlacement) and
-// the managed-create context marker, with no broker read, so it cannot fail open.
-func (s *Server) profileDefaultSAUnlessPinned(ctx context.Context, agent *store.Agent, runtimeBrokerID string, project *store.Project) (profile, saID string) {
-	if agent.IsPinned() || managedAgentCreateFrom(ctx) || isManagedAgentRuntime(agent.Runtime) {
-		return "", ""
-	}
-	requestProfile := ""
-	if agent.AppliedConfig != nil {
-		requestProfile = agent.AppliedConfig.Profile
-	}
-	return s.projectProfileDefaultSA(ctx, runtimeBrokerID, project, requestProfile)
-}
-
 // lifecyclePlacementCheck applies the lifecycle-branch checks for resuming or
 // starting an existing agent in place on its own Runtime Broker: stale pin
 // (409), then a client-supplied expected target compared with the agent's
-// valid pin (409), then an explicit profile toward a flat row (422). The
-// experiment plays no part.
-func (s *Server) lifecyclePlacementCheck(ctx context.Context, agent *store.Agent, explicitProfile, expectedRuntimeTargetID string) error {
-	broker, err := s.pinnedPlacementBroker(ctx, agent)
-	if err != nil {
+// valid pin (409). The experiment plays no part.
+func (s *Server) lifecyclePlacementCheck(ctx context.Context, agent *store.Agent, expectedRuntimeTargetID string) error {
+	if _, err := s.pinnedPlacementBroker(ctx, agent); err != nil {
 		return err
 	}
 	if expectedRuntimeTargetID != "" {
@@ -966,9 +918,6 @@ func (s *Server) lifecyclePlacementCheck(ctx context.Context, agent *store.Agent
 		if m := api.CheckExpectedRuntimeTarget(agent.RuntimeBrokerID, actual, expectedRuntimeTargetID); m != nil {
 			return runtimeTargetMismatchRefusal(m)
 		}
-	}
-	if explicitProfile != "" && broker.IsFlat() {
-		return runtimeProfileUnsupportedRefusal(broker.ID, explicitProfile)
 	}
 	return nil
 }
@@ -987,10 +936,9 @@ func validPinnedTarget(a *store.Agent) string {
 // runtimeTargetRelayDetailKeys are the frozen details keys relayed for each
 // flat wire code a Runtime Broker returns.
 var runtimeTargetRelayDetailKeys = map[string][]string{
-	ErrCodeRuntimeTargetMismatch:     {"runtimeBrokerId", "expectedRuntimeTargetId", "actualRuntimeTargetId"},
-	ErrCodeRuntimeProfileUnsupported: {"runtimeBrokerId", "profile"},
-	ErrCodeRuntimeTargetRequired:     {"runtimeBrokerId"},
-	api.BrokerErrCodeAgentSlugHeld:   {"slug", "holderAgentId", "runtimeBrokerId"},
+	ErrCodeRuntimeTargetMismatch:   {"runtimeBrokerId", "expectedRuntimeTargetId", "actualRuntimeTargetId"},
+	ErrCodeRuntimeTargetRequired:   {"runtimeBrokerId"},
+	api.BrokerErrCodeAgentSlugHeld: {"slug", "holderAgentId", "runtimeBrokerId"},
 }
 
 // agentSlugHeldFallbackMessage is used when a Runtime Broker returns
@@ -1027,10 +975,9 @@ func relayRuntimeTargetError(w http.ResponseWriter, err error) bool {
 // runtimeTargetRelayStatus is the HTTP status each shared flat wire code is
 // returned with by a Runtime Broker.
 var runtimeTargetRelayStatus = map[string]int{
-	ErrCodeRuntimeTargetMismatch:     http.StatusConflict,
-	ErrCodeRuntimeProfileUnsupported: http.StatusUnprocessableEntity,
-	ErrCodeRuntimeTargetRequired:     http.StatusPreconditionFailed,
-	api.BrokerErrCodeAgentSlugHeld:   http.StatusConflict,
+	ErrCodeRuntimeTargetMismatch:   http.StatusConflict,
+	ErrCodeRuntimeTargetRequired:   http.StatusPreconditionFailed,
+	api.BrokerErrCodeAgentSlugHeld: http.StatusConflict,
 }
 
 // brokerRuntimeTargetRefusal reports whether err is a Runtime Broker answer
@@ -1117,7 +1064,7 @@ func (s *Server) settleRuntimeTargetRefusal(ctx context.Context, agent *store.Ag
 		return
 	}
 	if uerr := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Message: msg, PreserveLastSeen: true}); uerr != nil {
-		slog.Warn("failed to record a flat Runtime Broker start refusal on the agent", "agent_id", agent.ID, "error", uerr)
+		slog.Warn("failed to record a Runtime Broker start refusal on the agent", "agent_id", agent.ID, "error", uerr)
 		return
 	}
 	agent.Message = msg

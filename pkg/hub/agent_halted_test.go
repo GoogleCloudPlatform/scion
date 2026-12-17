@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -474,11 +475,11 @@ func TestHalted_CreatedPublishEnrichesRuntime(t *testing.T) {
 	ctx := context.Background()
 	srv, s := testServer(t)
 	broker := &store.RuntimeBroker{
-		ID:       tid("halt-enrich-broker"),
-		Name:     "Halt Enrich Broker",
-		Slug:     "halt-enrich-broker",
-		Status:   store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{{Name: "k8s-prod", Type: "kubernetes", Available: true}},
+		ID:            tid("halt-enrich-broker"),
+		Name:          "Halt Enrich Broker",
+		Slug:          "halt-enrich-broker",
+		Status:        store.BrokerStatusOnline,
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-halted"), Type: "kubernetes", DisplayName: "k8s-prod"},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 	project := &store.Project{ID: tid("halt-enrich-project"), Name: "Halt Enrich", Slug: "halt-enrich"}

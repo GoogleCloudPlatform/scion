@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -127,13 +128,11 @@ func TestHandleHealthSummary_AgentAggregation(t *testing.T) {
 
 	// Create a broker
 	broker := &store.RuntimeBroker{
-		ID:     tid("broker-1"),
-		Name:   "Broker One",
-		Slug:   "broker-one",
-		Status: "online",
-		Profiles: []store.BrokerProfile{
-			{Name: "default", Type: "docker", Available: true},
-		},
+		ID:            tid("broker-1"),
+		Name:          "Broker One",
+		Slug:          "broker-one",
+		Status:        "online",
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-broker-1"), Type: "docker", DisplayName: "docker"},
 		LastHeartbeat: time.Now(),
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
@@ -498,13 +497,11 @@ func TestHandleHealthSummary_BrokerMixedStatus(t *testing.T) {
 
 	for _, b := range brokers {
 		br := &store.RuntimeBroker{
-			ID:     tid(b.id),
-			Name:   b.name,
-			Slug:   b.slug,
-			Status: b.status,
-			Profiles: []store.BrokerProfile{
-				{Name: "default", Type: b.runtime, Available: b.available},
-			},
+			ID:            tid(b.id),
+			Name:          b.name,
+			Slug:          b.slug,
+			Status:        b.status,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-" + b.id), Type: b.runtime, DisplayName: b.runtime},
 			LastHeartbeat: time.Now(),
 		}
 		require.NoError(t, s.CreateRuntimeBroker(ctx, br))

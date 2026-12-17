@@ -386,23 +386,26 @@ func TestBrokerPolicy_Placement_MoveRefusal(t *testing.T) {
 		Backend: api.WorkspaceStorageBackendNFS,
 		NFS:     &api.BrokerNFSWorkspaceStorage{Server: "10.0.0.2", Export: "/vol1", SubPathRoot: "projects", Healthy: true, ExportID: "exp-p4"},
 	}
-	profiles := []store.BrokerProfile{{Name: "k8s", Type: "kubernetes", Available: true}}
 	for _, b := range []*store.RuntimeBroker{src, dstUnmanaged, dstApproved} {
 		b.WorkspaceStorage = storage
-		b.DefaultProfile = "k8s"
-		b.Profiles = profiles
 		require.NoError(t, s.UpdateRuntimeBroker(ctx, b))
+		rt := &api.RuntimeTargetDescriptor{ID: tid("rt-" + b.ID), Type: "kubernetes", DisplayName: "k8s"}
+		replaceBrokerRuntimeTarget(t, s, b.ID, rt)
+		b.RuntimeTarget = rt
 	}
 
 	agent := &store.Agent{
-		ID:                 api.NewUUID(),
-		Slug:               "p4-move-agent",
-		Name:               "p4-move-agent",
-		ProjectID:          project.ID,
-		RuntimeBrokerID:    src.ID,
-		Runtime:            "kubernetes",
-		WorkspacePlacement: api.WorkspacePlacementExport,
-		AppliedConfig:      &store.AgentAppliedConfig{},
+		ID:                      api.NewUUID(),
+		Slug:                    "p4-move-agent",
+		Name:                    "p4-move-agent",
+		ProjectID:               project.ID,
+		RuntimeBrokerID:         src.ID,
+		PinnedRuntimeBrokerID:   src.ID,
+		PinnedRuntimeTargetID:   src.RuntimeTarget.ID,
+		PinnedRuntimeTargetType: src.RuntimeTarget.Type,
+		Runtime:                 "kubernetes",
+		WorkspacePlacement:      api.WorkspacePlacementExport,
+		AppliedConfig:           &store.AgentAppliedConfig{},
 	}
 
 	setBrokerPolicyStateP4(t, srv, s, true, true)

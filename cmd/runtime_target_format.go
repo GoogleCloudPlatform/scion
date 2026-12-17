@@ -27,9 +27,9 @@ import (
 )
 
 // formatBrokerTargetCell renders the TARGET column of `scion hub brokers`:
-// for a flat Runtime Broker, its runtime target type, optional display name
-// and optional reported namespace ("kubernetes / Cluster A / ns agents");
-// for a legacy Runtime Broker, "legacy" with its profile count when non-zero.
+// the Runtime Broker's runtime target type, optional display name, and
+// optional reported namespace ("kubernetes / Cluster A / ns agents"), or "—"
+// when unset.
 func formatBrokerTargetCell(b hubclient.RuntimeBroker) string {
 	if b.RuntimeTarget != nil {
 		parts := []string{b.RuntimeTarget.Type}
@@ -41,14 +41,7 @@ func formatBrokerTargetCell(b hubclient.RuntimeBroker) string {
 		}
 		return strings.Join(parts, " / ")
 	}
-	switch n := len(b.Profiles); n {
-	case 0:
-		return "legacy"
-	case 1:
-		return "legacy (1 profile)"
-	default:
-		return fmt.Sprintf("legacy (%d profiles)", n)
-	}
+	return "—"
 }
 
 // presentationCaption heads the reported defaults of a flat Runtime Broker:

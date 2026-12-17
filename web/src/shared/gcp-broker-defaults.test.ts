@@ -77,21 +77,6 @@ function flatBroker(
   };
 }
 
-function legacyBroker(id: string, name: string): RuntimeBroker {
-  return {
-    id,
-    name,
-    slug: name,
-    version: '1.0.0',
-    status: 'online',
-    connectionState: 'connected',
-    autoProvide: false,
-    profiles: [{ name: 'k8s-a', type: 'kubernetes', available: true }],
-    createdAt: '2026-01-01T00:00:00Z',
-    updatedAt: '2026-01-01T00:00:00Z',
-  };
-}
-
 describe('rows and maps', () => {
   it('round-trips a stored map through sorted rows and compares maps', () => {
     let k = 0;
@@ -139,9 +124,8 @@ describe('rows and maps', () => {
 });
 
 describe('knownFlatBrokers, options and missing defaults', () => {
-  it('collects only flat Runtime Brokers, excluding legacy profile-based brokers', () => {
+  it('collects Runtime Brokers sorted by name and classifies kubernetes targets', () => {
     const known = knownFlatBrokers([
-      legacyBroker('leg-1', 'Legacy Broker'),
       flatBroker('flat-cr', 'Cloud Run US', 'cloudrun', { region: 'us-central1' }),
       flatBroker('flat-k8s', 'Alpha GKE', 'kubernetes', { namespace: 'agents' }),
       flatBroker('flat-docker', 'Docker Host', 'docker'),

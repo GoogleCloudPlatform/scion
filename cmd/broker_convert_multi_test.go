@@ -289,7 +289,7 @@ func TestBrokerConvertCLI_MultiInstanceApplyStatusAndRollback(t *testing.T) {
 		assert.Equal(t, int64(5), *hub.instMax[in.BrokerID])
 	}
 	assert.Equal(t, byType["docker"], hub.projects["p-1"].defaultID)
-	assert.Equal(t, byType["k8s"], hub.projects["p-2"].defaultID)
+	assert.Equal(t, byType["docker"], hub.projects["p-2"].defaultID)
 
 	// 2. Repeat --apply via CLI (exercises resumeConvertInput on multi-instance settings.yaml)
 	setConvertFlags(t, false, false, "json", "build", "k8s")

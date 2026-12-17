@@ -16,8 +16,6 @@ package cmd
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,7 +26,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 )
 
@@ -82,26 +79,9 @@ func TestFormatBrokerTargetCell(t *testing.T) {
 			want: "kubernetes / ns agents",
 		},
 		{
-			name:   "legacy with no profiles",
+			name:   "no runtime target",
 			broker: hubclient.RuntimeBroker{},
-			want:   "legacy",
-		},
-		{
-			name: "legacy with 1 profile",
-			broker: hubclient.RuntimeBroker{
-				Profiles: []hubclient.BrokerProfile{{Name: "default", Type: "docker", Available: true}},
-			},
-			want: "legacy (1 profile)",
-		},
-		{
-			name: "legacy with multiple profiles",
-			broker: hubclient.RuntimeBroker{
-				Profiles: []hubclient.BrokerProfile{
-					{Name: "docker", Type: "docker", Available: true},
-					{Name: "gke", Type: "kubernetes", Available: true},
-				},
-			},
-			want: "legacy (2 profiles)",
+			want:   "—",
 		},
 	}
 
@@ -121,7 +101,6 @@ func TestRunHubBrokers_TableAndJSON(t *testing.T) {
 			Status:        "online",
 			AutoProvide:   true,
 			LastHeartbeat: now,
-			Profiles:      []hubclient.BrokerProfile{},
 			RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-docker", Type: "docker", DisplayName: "Workstation"},
 		},
 		{
@@ -130,7 +109,6 @@ func TestRunHubBrokers_TableAndJSON(t *testing.T) {
 			Status:        "online",
 			AutoProvide:   false,
 			LastHeartbeat: now,
-			Profiles:      []hubclient.BrokerProfile{},
 			RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s", Type: "kubernetes", DisplayName: "Cluster A"},
 			RuntimeTargetPresentation: &api.RuntimeTargetPresentation{
 				SchemaVersion: 1,
@@ -140,14 +118,10 @@ func TestRunHubBrokers_TableAndJSON(t *testing.T) {
 			},
 		},
 		{
-			ID:          "b-legacy",
-			Name:        "legacy-node",
+			ID:          "b-untyped",
+			Name:        "untyped-node",
 			Status:      "online",
 			AutoProvide: true,
-			Profiles: []hubclient.BrokerProfile{
-				{Name: "local", Type: "docker", Available: true},
-				{Name: "gke", Type: "kubernetes", Available: true},
-			},
 		},
 	}
 
@@ -190,7 +164,7 @@ func TestRunHubBrokers_TableAndJSON(t *testing.T) {
 		assert.Contains(t, lines[0], "TARGET")
 		assert.Contains(t, stdout, "docker / Workstation")
 		assert.Contains(t, stdout, "kubernetes / Cluster A / ns agents")
-		assert.Contains(t, stdout, "legacy (2 profiles)")
+		assert.Contains(t, stdout, "untyped-node")
 	})
 
 	t.Run("json format wraps broker records with pagination metadata", func(t *testing.T) {
@@ -215,35 +189,14 @@ func TestRunHubBrokers_TableAndJSON(t *testing.T) {
 		assert.Equal(t, "docker", decoded.Brokers[0].RuntimeTarget.Type)
 		require.NotNil(t, decoded.Brokers[1].RuntimeTargetPresentation)
 		assert.Equal(t, "agents", decoded.Brokers[1].RuntimeTargetPresentation.Target.Namespace)
-		assert.Len(t, decoded.Brokers[2].Profiles, 2)
+		assert.Nil(t, decoded.Brokers[2].RuntimeTarget)
 	})
 }
 
-func TestWrapHubError_RuntimeProfileUnsupported(t *testing.T) {
-	t.Setenv("SCION_AGENT_ID", "")
-	base := &apiclient.APIError{
-		StatusCode: http.StatusUnprocessableEntity,
-		Code:       api.ErrCodeRuntimeProfileUnsupported,
-		Message:    "Runtime Broker b-1 serves a single runtime target and does not accept Runtime Broker Profile gpu",
-	}
-	wrapped := wrapHubError(fmt.Errorf("failed to create agent via Hub: %w", base))
-	require.Error(t, wrapped)
-	msg := wrapped.Error()
-	assert.Contains(t, msg, "does not accept Runtime Broker Profile gpu")
-	assert.Contains(t, msg, "--broker")
-	assert.Contains(t, msg, "--profile")
-	assert.Contains(t, msg, "legacy")
-	assert.NotContains(t, msg, "scion hub status")
-	assert.True(t, errors.Is(wrapped, base))
-
-	// Double-wrapping does not duplicate the migration hint.
-	twice := wrapHubError(fmt.Errorf("outer: %w", wrapped))
-	assert.Equal(t, 1, strings.Count(twice.Error(), "--broker"))
-}
-
-func TestRootProfileFlagHelp_MigrationGuidance(t *testing.T) {
-	flag := rootCmd.PersistentFlags().Lookup("profile")
-	require.NotNil(t, flag)
-	assert.Contains(t, flag.Usage, "--broker")
-	assert.Contains(t, flag.Usage, "legacy")
+func TestProfileFlagRetiredAndManagedAgentWired(t *testing.T) {
+	assert.Nil(t, rootCmd.PersistentFlags().Lookup("profile"), "root --profile flag must be retired")
+	assert.Nil(t, startCmd.Flags().Lookup("profile"), "start --profile flag must be retired")
+	assert.Nil(t, createCmd.Flags().Lookup("profile"), "create --profile flag must be retired")
+	assert.NotNil(t, startCmd.Flags().Lookup("managed-agent"), "start --managed-agent flag must be wired")
+	assert.NotNil(t, createCmd.Flags().Lookup("managed-agent"), "create --managed-agent flag must be wired")
 }

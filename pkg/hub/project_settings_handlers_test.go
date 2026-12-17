@@ -446,7 +446,7 @@ func TestApplyProjectDefaults_Model(t *testing.T) {
 // stamps AppliedConfig.Profile from req.Profile in handlers_agent_create_helpers.go.
 // Hence the only-if-unset guard, matching the Model and HarnessConfig siblings.
 func TestApplyProjectDefaults_ActiveProfile(t *testing.T) {
-	t.Run("applies active profile when empty", func(t *testing.T) {
+	t.Run("does not apply retired active profile annotation", func(t *testing.T) {
 		project := &store.Project{
 			Annotations: map[string]string{
 				"scion.io/active-profile": "k8s-prod",
@@ -454,8 +454,8 @@ func TestApplyProjectDefaults_ActiveProfile(t *testing.T) {
 		}
 		ac := &store.AgentAppliedConfig{}
 		applyProjectDefaults(ac, project)
-		assert.Equal(t, "k8s-prod", ac.Profile,
-			"the project's active-profile annotation should reach AppliedConfig")
+		assert.Empty(t, ac.Profile,
+			"retired active-profile annotation should not reach AppliedConfig")
 	})
 
 	t.Run("does not override explicit profile", func(t *testing.T) {
@@ -1143,9 +1143,10 @@ func TestProjectSettings_PartialPutKeepsDefaultGCPIdentity(t *testing.T) {
 		hubclient.ProjectSettings{DefaultGCPIdentityMode: "assign", DefaultGCPIdentityServiceAccountID: sa.ID})
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 
+	// Retired per-profile identity field is rejected with 400.
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
 		map[string]any{"defaultGCPIdentityServiceAccountIDByProfile": map[string]string{"k8s": profileSA.ID}})
-	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	require.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
 
 	rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+project.ID+"/settings", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -1153,7 +1154,6 @@ func TestProjectSettings_PartialPutKeepsDefaultGCPIdentity(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	assert.Equal(t, "assign", got.DefaultGCPIdentityMode)
 	assert.Equal(t, sa.ID, got.DefaultGCPIdentityServiceAccountID)
-	assert.Equal(t, map[string]string{"k8s": profileSA.ID}, got.DefaultGCPIdentityServiceAccountIDByProfile)
 }
 
 // The mode/service account pair is validated on its merged value.

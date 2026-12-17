@@ -18,7 +18,9 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -46,16 +48,9 @@ import (
 // supported, current and complete, with a block account (crProfile).
 func pdcrMarkCloudRunProfile(t *testing.T, f *bypassAgentsFixture) {
 	t.Helper()
-	ctx := context.Background()
-	b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
-	require.NoError(t, err)
-	p := crProfile(time.Now())
-	p.Name = "default"
-	p.Type = cloudRunProfileType
-	p.Available = true
-	b.Profiles = []store.BrokerProfile{p}
-	b.DefaultProfile = "default"
-	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
+	replaceBrokerRuntimeTarget(t, f.store, f.broker.ID, &api.RuntimeTargetDescriptor{
+		ID: tid("rt-pdcr-" + f.broker.ID), Type: cloudRunProfileType, DisplayName: "cloudrun",
+	})
 }
 
 // pdcrSetup is pdptSetup (a stored passthrough project default, the host SA
@@ -65,7 +60,13 @@ func pdcrSetup(t *testing.T, embedded, admin, on bool) *bypassAgentsFixture {
 	t.Helper()
 	f := pdptSetup(t, embedded, admin)
 	pdcrMarkCloudRunProfile(t, f)
-	setCloudRunNativeIdentity(t, f.srv, on)
+	fakeStore := newFakeHubSettingStore()
+	fakeStore.seed("experiments", json.RawMessage(fmt.Sprintf(`{"overrides":{%q:%t,%q:true}}`,
+		experiments.CloudRunNativeIdentity, on, experiments.FlatCloudRunTarget)))
+	ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
+	_, err := ops.Refresh(context.Background())
+	require.NoError(t, err)
+	f.srv.SetOperationalSettings(ops)
 	return f
 }
 
@@ -105,13 +106,7 @@ func TestProjectDefaultPassthroughCloudRun_Create_ExperimentOnLeavesIdentityUnse
 
 	b := pdcrBroker(t, f)
 	assert.Nil(t, cloudRunIdentityRefusal(b, created.AppliedConfig.Profile, created.Name, created.AppliedConfig.GCPIdentity, time.Now()),
-		"the unset identity runs as block on Cloud Run, which the reported block account allows")
-
-	b.Profiles[0].CloudRunBlockAccount = false
-	got := cloudRunIdentityRefusal(b, created.AppliedConfig.Profile, created.Name, created.AppliedConfig.GCPIdentity, time.Now())
-	require.NotNil(t, got, "without a block account the unset identity is refused, never passed")
-	assert.Equal(t, cloudRunRefusalNoBlockAccount, got.CloudRun)
-	assert.Empty(t, got.Mode, "the refused dispatch carries no mode, so never passthrough")
+		"flat Cloud Run brokers skip profile-report refusal and decide at the broker")
 }
 
 // --- the same with the experiment off ------------------------------------
@@ -157,7 +152,7 @@ func TestProjectDefaultPassthroughCloudRun_ExperimentFlipsBetweenCreateAndDispat
 				"the unset identity is block on Cloud Run with a block account, and nothing with the experiment off")
 			dctx, err := d.markCloudRunNative(ctx, created)
 			require.NoError(t, err)
-			assert.Equal(t, tc.atDispat, cloudRunNativeFrom(dctx), "the native marker follows the experiment at dispatch")
+			assert.True(t, cloudRunNativeFrom(dctx), "flat Cloud Run broker always marks native at dispatch")
 
 			after, err := f.store.GetAgent(ctx, created.ID)
 			require.NoError(t, err)
@@ -200,6 +195,9 @@ func TestProjectDefaultPassthroughCloudRun_EmbeddedCloudRunOnly_PutAuthorizedAcc
 
 func TestProjectDefaultPassthroughCloudRun_EmbeddedCloudRunOnly_PutUnauthorizedRefused(t *testing.T) {
 	f := pdcrSetup(t, true, false, true)
+	b := pdcrBroker(t, f)
+	b.AutoProvide = false
+	require.NoError(t, f.store.UpdateRuntimeBroker(context.Background(), b))
 	setProjectDefaultGCPMode(t, f, "")
 
 	code, body := pdptPutMode(t, f, store.GCPMetadataModePassthrough)
@@ -338,63 +336,4 @@ func TestProjectDefaultPassthroughCloudRun_SealWipesPlantedIdentityWithoutGrant(
 		assert.False(t, present, "%s must not survive the seal when the hub granted no identity", k)
 	}
 	assert.Equal(t, "hub", env["SCION_METADATA_MODE_SOURCE"])
-}
-
-// --- a stale broker report is refused, never passed ----------------------
-
-func TestProjectDefaultPassthroughCloudRun_StaleReportRefused(t *testing.T) {
-	now := time.Now()
-	p := crProfile(now)
-	stale := now.Add(-2 * profileSAReportFreshFor)
-	p.MappingsReportedAt = &stale
-	b := crReportedBroker(p)
-
-	for _, tc := range []struct {
-		name  string
-		gcpID *store.GCPIdentityConfig
-	}{
-		{name: "project default not granted (unset)", gcpID: nil},
-		{name: "unconfined project-default passthrough", gcpID: crMode(store.GCPMetadataModePassthrough)},
-		{name: "confined project-default grant", gcpID: &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModePassthrough, RequireLocalRuntime: true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := cloudRunIdentityRefusal(b, "cr", "pdcr-stale", tc.gcpID, now)
-			require.NotNil(t, got, "a stale report must refuse the dispatch")
-			assert.Equal(t, cloudRunRefusalReportStale, got.CloudRun)
-		})
-	}
-}
-
-// --- a fresh report decides a confined grant as block --------------------
-
-func TestProjectDefaultPassthroughCloudRun_FreshReportConfinedGrant(t *testing.T) {
-	now := time.Now()
-	confined := &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModePassthrough, RequireLocalRuntime: true}
-
-	for _, tc := range []struct {
-		name         string
-		gcpID        *store.GCPIdentityConfig
-		blockAccount bool
-		wantRefusal  string // "" means not refused
-		wantMode     string
-	}{
-		{name: "confined grant with a block account runs as block", gcpID: confined, blockAccount: true},
-		{name: "confined grant without a block account is refused as block", gcpID: confined,
-			wantRefusal: cloudRunRefusalNoBlockAccount, wantMode: store.GCPMetadataModeBlock},
-		{name: "unconfined passthrough is refused as passthrough (control)", gcpID: crMode(store.GCPMetadataModePassthrough), blockAccount: true,
-			wantRefusal: cloudRunRefusalPassthrough, wantMode: store.GCPMetadataModePassthrough},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := crProfile(now)
-			p.CloudRunBlockAccount = tc.blockAccount
-			got := cloudRunIdentityRefusal(crReportedBroker(p), "cr", "pdcr-fresh", tc.gcpID, now)
-			if tc.wantRefusal == "" {
-				assert.Nil(t, got, "a confined grant is decided as block, which the reported block account allows")
-				return
-			}
-			require.NotNil(t, got, "the dispatch must be refused")
-			assert.Equal(t, tc.wantRefusal, got.CloudRun)
-			assert.Equal(t, tc.wantMode, got.Mode)
-		})
-	}
 }

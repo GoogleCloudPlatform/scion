@@ -288,16 +288,11 @@ type ProjectProvider struct {
 // Runtime Broker settings, so this type has no fields for them
 // (ptone/scion#5360).
 type ProjectSettings struct {
-	// ActiveProfile names the broker profile new agents in the project run
-	// under when the request names none. On PUT, an absent (null) field
-	// keeps the stored value and an empty string clears it, so a client that
-	// does not manage the profile (the web settings page) cannot wipe it.
-	ActiveProfile        *string `json:"activeProfile,omitempty"`
-	DefaultTemplate      string  `json:"defaultTemplate,omitempty"`
-	DefaultHarnessConfig string  `json:"defaultHarnessConfig,omitempty"`
-	DefaultHarnessAuth   string  `json:"defaultHarnessAuth,omitempty"`
-	DefaultModel         string  `json:"defaultModel,omitempty"`
-	DefaultThinkingLevel *int    `json:"defaultThinkingLevel,omitempty"`
+	DefaultTemplate      string `json:"defaultTemplate,omitempty"`
+	DefaultHarnessConfig string `json:"defaultHarnessConfig,omitempty"`
+	DefaultHarnessAuth   string `json:"defaultHarnessAuth,omitempty"`
+	DefaultModel         string `json:"defaultModel,omitempty"`
+	DefaultThinkingLevel *int   `json:"defaultThinkingLevel,omitempty"`
 	// TemplateOverrides maps a lowercase template slug to per-template
 	// defaults (harnessConfig, model, thinkingLevel) evaluated between
 	// explicit request inputs and project-wide defaults. On PUT, absent/null
@@ -321,23 +316,14 @@ type ProjectSettings struct {
 	// Default GCP identity for new agents
 	DefaultGCPIdentityMode             string `json:"defaultGCPIdentityMode,omitempty"`             // "block", "passthrough", or "assign"
 	DefaultGCPIdentityServiceAccountID string `json:"defaultGCPIdentityServiceAccountID,omitempty"` // Required when mode is "assign"
-	// DefaultGCPIdentityServiceAccountIDByProfile maps a broker profile name
+	// DefaultGCPIdentityServiceAccountIDByBroker maps a Runtime Broker ID
 	// to a registered GCP service account ID. When an agent is created with
-	// no explicit GCP identity, the entry for the profile the agent runs
-	// under assigns that service account, ahead of DefaultGCPIdentityMode and
-	// DefaultGCPIdentityServiceAccountID. On PUT, an absent (null) field
-	// keeps the stored map and an empty object clears it. Because this field
-	// carries omitempty, nil and empty maps are omitted on encode; use
-	// UpdateGCPIdentityDefaults or UpdateSettingsFields to clear it.
-	DefaultGCPIdentityServiceAccountIDByProfile map[string]string `json:"defaultGCPIdentityServiceAccountIDByProfile,omitempty"`
-	// DefaultGCPIdentityServiceAccountIDByBroker maps a flat Runtime Broker ID
-	// to a registered GCP service account ID. When an agent is created with
-	// no explicit GCP identity on that flat Runtime Broker, its entry assigns
+	// no explicit GCP identity on that Runtime Broker, its entry assigns
 	// that service account ahead of DefaultGCPIdentityMode and
-	// DefaultGCPIdentityServiceAccountID. Same PUT semantics as ByProfile:
-	// absent/null keeps the stored map and {} clears it. Because this field
-	// carries omitempty, nil and empty maps are omitted on encode; use
-	// UpdateGCPIdentityDefaults or UpdateSettingsFields to clear it.
+	// DefaultGCPIdentityServiceAccountID. On PUT, absent/null keeps the stored
+	// map and {} clears it. Because this field carries omitempty, nil and empty
+	// maps are omitted on encode; use UpdateGCPIdentityDefaults or
+	// UpdateSettingsFields to clear it.
 	DefaultGCPIdentityServiceAccountIDByBroker map[string]string `json:"defaultGCPIdentityServiceAccountIDByBroker,omitempty"`
 
 	// Agent authorization
@@ -382,10 +368,9 @@ type ProjectTemplateOverride struct {
 // because its string fields drop "" (omitempty) and a full ProjectSettings
 // round trip would resend every other setting.
 type ProjectGCPIdentityDefaultsUpdate struct {
-	Mode                      *string            `json:"defaultGCPIdentityMode,omitempty"`
-	ServiceAccountID          *string            `json:"defaultGCPIdentityServiceAccountID,omitempty"`
-	ServiceAccountIDByProfile *map[string]string `json:"defaultGCPIdentityServiceAccountIDByProfile,omitempty"`
-	ServiceAccountIDByBroker  *map[string]string `json:"defaultGCPIdentityServiceAccountIDByBroker,omitempty"`
+	Mode                     *string            `json:"defaultGCPIdentityMode,omitempty"`
+	ServiceAccountID         *string            `json:"defaultGCPIdentityServiceAccountID,omitempty"`
+	ServiceAccountIDByBroker *map[string]string `json:"defaultGCPIdentityServiceAccountIDByBroker,omitempty"`
 }
 
 // ResolvedHubDefault reports whether a hub-level default exists for a project
@@ -482,7 +467,6 @@ type RuntimeBroker struct {
 	ConnectionState string              `json:"connectionState"`
 	LastHeartbeat   time.Time           `json:"lastHeartbeat,omitempty"`
 	Capabilities    *BrokerCapabilities `json:"capabilities,omitempty"`
-	Profiles        []BrokerProfile     `json:"profiles,omitempty"`
 	Labels          map[string]string   `json:"labels,omitempty"`
 	Annotations     map[string]string   `json:"annotations,omitempty"`
 	Endpoint        string              `json:"endpoint,omitempty"`
@@ -748,7 +732,6 @@ type User struct {
 // UserPreferences holds user preferences.
 type UserPreferences struct {
 	DefaultTemplate string `json:"defaultTemplate,omitempty"`
-	DefaultProfile  string `json:"defaultProfile,omitempty"`
 	Theme           string `json:"theme,omitempty"`
 	Timezone        string `json:"timezone,omitempty"`
 	// PreselectRecommendedChoices makes multi-decision choices cards start

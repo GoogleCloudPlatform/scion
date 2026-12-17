@@ -82,7 +82,6 @@ func TestFlatRow_StaleSweepMarksOfflineKeepsTarget(t *testing.T) {
 	assert.Equal(t, staleTarget.DisplayName, got.RuntimeTarget.DisplayName)
 	assert.True(t, got.IsFlat(), "an offline flat row is still a flat row")
 	assert.Equal(t, "embedded", got.Labels["scion.io/broker-role"], "the embedded label is kept")
-	assert.Empty(t, got.Profiles)
 
 	provider, err := fs.brokers.GetProjectProvider(ctx, fs.projectID, stale.ID)
 	require.NoError(t, err)

@@ -717,3 +717,37 @@ func TestRefuseErrorRuntimeAtStartup_OnlySubstrateFailuresRefuse(t *testing.T) {
 	assert.NoError(t, refuseErrorRuntimeAtStartup(&scionruntime.ErrorRuntime{Err: assert.AnError}))
 	assert.NoError(t, refuseErrorRuntimeAtStartup(scionruntime.NewDockerRuntime()))
 }
+
+func TestValidateRuntimeBrokerStartupSettings_InitMachineDefaultsAllowed(t *testing.T) {
+	t.Run("InitMachine-seeded default workstation settings pass startup validation", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("CLOUD_RUN_INSTANCE", "")
+		t.Chdir(tmpHome)
+
+		require.NoError(t, config.InitMachine(nil, config.InitMachineOpts{SkipRuntimeCheck: true}))
+		globalDir, err := config.GetGlobalDir()
+		require.NoError(t, err)
+
+		instances, err := validateRuntimeBrokerStartupSettings(&config.GlobalConfig{}, "", globalDir)
+		require.NoError(t, err)
+		assert.Empty(t, instances)
+	})
+
+	t.Run("operator-customized profiles without server.broker.instances fail startup validation", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("CLOUD_RUN_INSTANCE", "")
+		t.Chdir(tmpHome)
+
+		globalDir := filepath.Join(tmpHome, ".scion")
+		require.NoError(t, os.MkdirAll(globalDir, 0o755))
+		custom := "schema_version: \"1\"\nactive_profile: gke\nruntimes:\n  k8s:\n    type: kubernetes\n    context: prod\nprofiles:\n  gke:\n    runtime: k8s\n"
+		require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(custom), 0o600))
+
+		_, err := validateRuntimeBrokerStartupSettings(&config.GlobalConfig{}, "", globalDir)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unconverted hosted profile settings")
+		assert.Contains(t, err.Error(), "scion runtime-broker convert")
+	})
+}

@@ -33,7 +33,6 @@ pkg/hub/authz_relationship_project_access_test.go | 2
 pkg/hub/auto_expose_patch_test.go | 1
 pkg/hub/broker_health_test.go | 4
 pkg/hub/broker_heartbeat_reconcile_test.go | 2
-pkg/hub/broker_profile_attach_test.go | 2
 pkg/hub/broker_provider_selfheal_test.go | 3
 pkg/hub/broker_quota_dispatch_test.go | 2
 pkg/hub/capabilities_test.go | 1
@@ -93,7 +92,6 @@ pkg/hub/offload_route_authz_test.go | 4
 pkg/hub/platform_skills_seed_test.go | 1
 pkg/hub/project_clone_default_broker_test.go | 1
 pkg/hub/project_owner_grant_test.go | 2
-pkg/hub/project_profile_default_sa_test.go | 2
 pkg/hub/provider_localpath_test.go | 1
 pkg/hub/provisioned_start_test.go | 1
 pkg/hub/pty_conduit_test.go | 2

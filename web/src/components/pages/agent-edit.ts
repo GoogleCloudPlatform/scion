@@ -336,12 +336,9 @@ export class ScionPageAgentEdit extends LitElement {
     setAccounts: (accounts) => this.gcp.setAccounts(accounts),
   });
 
-  /** Whether the agent's broker and profile are reliably known to be Kubernetes. */
+  /** Whether the agent's broker is reliably known to be Kubernetes. */
   private get targetRuntimeIsKubernetesOnly(): boolean {
-    return isTargetKubernetesOnly(
-      this.targetBroker ?? undefined,
-      this.agent?.appliedConfig?.profile ?? ''
-    );
+    return isTargetKubernetesOnly(this.targetBroker ?? undefined);
   }
 
   /**
@@ -418,7 +415,12 @@ export class ScionPageAgentEdit extends LitElement {
     if (changed.has('targetBroker') || changed.has('agent')) {
       this.gcp.setTarget(
         this.targetRuntimeIsKubernetesOnly,
-        this.agent?.appliedConfig?.profile ?? ''
+        this.targetBroker
+          ? {
+              brokerId: this.targetBroker.id,
+              brokerLabel: this.targetBroker.name || this.targetBroker.id,
+            }
+          : null
       );
     }
     if (changed.has('targetBroker')) void this.gcpAccounts.targetChanged();

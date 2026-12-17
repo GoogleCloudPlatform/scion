@@ -53,7 +53,6 @@ func runBrokerConversionPlanColumnsAdditiveUpgrade(t *testing.T, client *ent.Cli
 	legacyID := uuid.NewString()
 	require.NoError(t, cs.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
 		ID: legacyID, Name: "legacy", Slug: "legacy", Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}},
 	}))
 	now := time.Now().UTC().Truncate(time.Second)
 	p := &api.ConversionPlanPresentation{
@@ -81,8 +80,7 @@ func runBrokerConversionPlanColumnsAdditiveUpgrade(t *testing.T, client *ent.Cli
 	assert.Nil(t, got.ConversionPlanPresentation, "no plan after the upgrade")
 	assert.Empty(t, got.ConversionPlanHash)
 	assert.Nil(t, got.ConversionPlanObservedAt)
-	require.Len(t, got.Profiles, 1, "the row keeps its other values")
-	assert.Equal(t, "local", got.Profiles[0].Name)
+	assert.Equal(t, "legacy", got.Name, "the row keeps its other values")
 
 	out, err = cs.SetRuntimeBrokerConversionPlan(ctx, legacyID, p, "h1", now)
 	require.NoError(t, err)

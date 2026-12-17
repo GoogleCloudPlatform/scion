@@ -187,7 +187,7 @@ func TestEvaluateMoveEligibility_ForceRecreatesWhenExportCannotCarry(t *testing.
 					t.Errorf("consequence %s = %q, want %s", item, keys[item], kind)
 				}
 			}
-			for _, k := range []string{"reachable:dst", "reachable:src", "dispatch", "provider", "capacity"} {
+			for _, k := range []string{"reachable:dst", "reachable:src", "dispatch", "serves", "capacity"} {
 				if calls[k] != 1 {
 					t.Errorf("probe %s called %d times, want 1", k, calls[k])
 				}
@@ -201,7 +201,7 @@ func TestEvaluateMoveEligibility_ForceRecreatesWhenExportCannotCarry(t *testing.
 func TestEvaluateMoveEligibility_ForceDropsKubernetesProfileConstraint(t *testing.T) {
 	in := forceMoveInput(moveTestProbeCalls{})
 	breakWorkspaceOnExport(&in)
-	in.Profile = "local"
+	in.Dst.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-dst-docker", Type: "docker"}
 	v, ref := evaluateMoveEligibility(in)
 	if ref != nil {
 		t.Fatalf("unexpected refusal: %+v", ref)
@@ -217,7 +217,7 @@ func TestEvaluateMoveEligibility_ForceTargetExportHealth(t *testing.T) {
 	t.Run("docker profile ignores an unhealthy mount", func(t *testing.T) {
 		in := forceMoveInput(moveTestProbeCalls{})
 		breakWorkspaceOnExport(&in)
-		in.Profile = "local"
+		in.Dst.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-dst-docker", Type: "docker"}
 		in.Dst.WorkspaceStorage.NFS.Healthy = false
 		if _, ref := evaluateMoveEligibility(in); ref != nil {
 			t.Fatalf("unexpected refusal: %+v", ref)
@@ -334,6 +334,7 @@ func TestEvaluateMoveEligibility_ForceKeepsOtherChecks(t *testing.T) {
 	}{
 		{"flat to legacy move", func(in *moveEligibilityInput) {
 			in.Src.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-1", Type: "docker"}
+			in.Dst.RuntimeTarget = nil
 			in.Agent.RuntimeBrokerID = in.Src.ID
 			in.Agent.PinnedRuntimeBrokerID = in.Src.ID
 			in.Agent.PinnedRuntimeTargetID = "rt-1"
@@ -345,10 +346,6 @@ func TestEvaluateMoveEligibility_ForceKeepsOtherChecks(t *testing.T) {
 		{"workspace mode", func(in *moveEligibilityInput) {
 			in.WorkspaceModeError = "reincarnate does not yet support worktree-per-agent workspaces"
 		}, moveCheckWorkspaceMode, http.StatusBadRequest, ErrCodeValidationError, "worktree-per-agent"},
-		{"missing profile", func(in *moveEligibilityInput) { in.Profile = "nope" },
-			moveCheckTargetProfile, http.StatusConflict, ErrCodeConflict, `has no profile "nope"`},
-		{"profile unavailable", func(in *moveEligibilityInput) { in.Dst.Profiles[0].Available = false },
-			moveCheckTargetProfile, http.StatusConflict, ErrCodeConflict, "not available"},
 		{"target unreachable", func(in *moveEligibilityInput) {
 			in.Probes.Reachable = func(b *store.RuntimeBroker) bool { return b.ID != "dst" }
 		}, moveCheckTargetHealth, http.StatusServiceUnavailable, ErrCodeRuntimeBrokerUnavail, "is unavailable"},
@@ -488,15 +485,16 @@ func TestAgentMoveRecreateCapabilityIngest(t *testing.T) {
 // target_profile only because of placement: --force recreates it, and
 // without --force the refusal is unchanged with forceWouldApply set.
 func TestEvaluateMoveEligibility_PlacementCausedTargetProfile(t *testing.T) {
+	dockerDst := &api.RuntimeTargetDescriptor{ID: "rt-dst-docker", Type: "docker"}
 	plain := eligibleMoveInput(moveTestProbeCalls{})
-	plain.Profile = "local"
+	plain.Dst.RuntimeTarget = dockerDst
 	_, plainRef := evaluateMoveEligibility(plain)
 	if plainRef == nil {
 		t.Fatal("expected the export checks to refuse a docker profile")
 	}
 
 	in := forceMoveInput(moveTestProbeCalls{})
-	in.Profile = "local"
+	in.Dst.RuntimeTarget = dockerDst
 	in.Force = false
 	v, ref := evaluateMoveEligibility(in)
 	if ref == nil {
@@ -514,7 +512,7 @@ func TestEvaluateMoveEligibility_PlacementCausedTargetProfile(t *testing.T) {
 	// The same refusal onto a target without forced moves does not
 	// suggest --force.
 	noCap := forceMoveInput(moveTestProbeCalls{})
-	noCap.Profile = "local"
+	noCap.Dst.RuntimeTarget = dockerDst
 	noCap.Force = false
 	noCap.Dst.Capabilities.AgentMoveRecreate = false
 	if _, ncRef := evaluateMoveEligibility(noCap); ncRef == nil || ncRef.ForceWouldApply {
@@ -523,7 +521,7 @@ func TestEvaluateMoveEligibility_PlacementCausedTargetProfile(t *testing.T) {
 
 	calls := moveTestProbeCalls{}
 	in = forceMoveInput(calls)
-	in.Profile = "local"
+	in.Dst.RuntimeTarget = dockerDst
 	v, ref = evaluateMoveEligibility(in)
 	if ref != nil {
 		t.Fatalf("--force: unexpected refusal %+v", ref)
@@ -531,7 +529,7 @@ func TestEvaluateMoveEligibility_PlacementCausedTargetProfile(t *testing.T) {
 	if v.TransferMode != MoveTransferModeRecreate || v.RuntimeType != "docker" {
 		t.Errorf("--force: mode=%q runtime=%q, want recreate on docker", v.TransferMode, v.RuntimeType)
 	}
-	for _, k := range []string{"reachable:dst", "reachable:src", "dispatch", "provider", "capacity"} {
+	for _, k := range []string{"reachable:dst", "reachable:src", "dispatch", "serves", "capacity"} {
 		if calls[k] != 1 {
 			t.Errorf("probe %s called %d times, want 1", k, calls[k])
 		}
@@ -544,7 +542,7 @@ func TestEvaluateMoveEligibility_PlacementCausedTargetProfile(t *testing.T) {
 // docker profile, so --force recreates.
 func TestEvaluateMoveEligibility_ForceUnhealthyMountDockerProfile(t *testing.T) {
 	in := forceMoveInput(moveTestProbeCalls{})
-	in.Profile = "local"
+	in.Dst.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-dst-docker", Type: "docker"}
 	in.Dst.WorkspaceStorage.NFS.Healthy = false
 	v, ref := evaluateMoveEligibility(in)
 	if ref != nil {

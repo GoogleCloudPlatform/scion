@@ -17,17 +17,13 @@
 /**
  * Pure helpers for the Project Settings editor of the per-broker default
  * GCP service account map (`defaultGCPIdentityServiceAccountIDByBroker`,
- * ptone/scion#8185 / ptone/scion#4895): rows, the flat Runtime Brokers that
+ * ptone/scion#8185 / ptone/scion#4895): rows, the Runtime Brokers that
  * provide to the project, the save response's per-broker warnings and errors,
- * and the effective default identity each flat broker resolves to.
- *
- * Mirrors `gcp-profile-defaults.ts` for flat Runtime Brokers (`isFlatBroker`).
- * Legacy profile-based brokers remain in `defaultGCPIdentityServiceAccountIDByProfile`
- * and never appear as selectable options here.
+ * and the effective default identity each broker resolves to.
  */
 
 import { isBrokerKubernetesOnly } from './runtime-kind.js';
-import { isFlatBroker, runtimeTargetLabel } from './runtime-target.js';
+import { runtimeTargetLabel } from './runtime-target.js';
 import type { GCPServiceAccount, RuntimeBroker } from './types.js';
 
 /** The project settings field this module edits. */
@@ -43,7 +39,7 @@ export interface BrokerDefaultRow {
   serviceAccountId: string;
 }
 
-/** A flat Runtime Broker linked to / providing to the project. */
+/** A Runtime Broker linked to / providing to the project. */
 export interface KnownFlatBroker {
   id: string;
   name: string;
@@ -56,7 +52,7 @@ export interface BrokerOption {
   id: string;
   name: string;
   targetLabel: string;
-  /** True when the stored broker ID is not among the project's active flat brokers. */
+  /** True when the stored broker ID is not among the project's active brokers. */
   stale: boolean;
 }
 
@@ -116,15 +112,15 @@ export function brokerCollectionProblem(rows: readonly BrokerDefaultRow[]): stri
 }
 
 /**
- * The flat Runtime Brokers among `brokers`, sorted by name (case-insensitive)
- * then ID. Legacy profile-based brokers (`!isFlatBroker`) are excluded.
+ * The Runtime Brokers among `brokers`, sorted by name (case-insensitive)
+ * then ID.
  */
 export function knownFlatBrokers(
-  brokers: readonly Pick<RuntimeBroker, 'id' | 'name' | 'profiles' | 'runtimeTarget'>[]
+  brokers: readonly Pick<RuntimeBroker, 'id' | 'name' | 'runtimeTarget'>[]
 ): KnownFlatBroker[] {
   const out: KnownFlatBroker[] = [];
   for (const b of brokers) {
-    if (!b.id || !isFlatBroker(b)) continue;
+    if (!b.id) continue;
     out.push({
       id: b.id,
       name: b.name || b.id,
@@ -141,7 +137,7 @@ export function knownFlatBrokers(
 }
 
 /**
- * The Runtime Brokers a row's picker offers: every known flat broker no other
+ * The Runtime Brokers a row's picker offers: every known broker no other
  * row uses, plus the row's own broker ID when it is no longer in `known` (so a
  * stored entry for a deleted or unlinked broker stays visible and removable).
  */
@@ -178,10 +174,7 @@ export function serviceAccountOptionsForBroker(
   return accounts.filter((sa) => sa.verified);
 }
 
-/**
- * Kubernetes flat brokers with no row while some other flat broker has one.
- * Mirrors `profilesMissingDefault`.
- */
+/** Kubernetes Runtime Brokers with no row while some other broker has one. */
 export function brokersMissingDefault(
   rows: readonly BrokerDefaultRow[],
   known: readonly KnownFlatBroker[]
@@ -308,7 +301,7 @@ export function brokerErrorsFromBody(
   return out;
 }
 
-/** Where a flat broker's effective default identity comes from. */
+/** Where a Runtime Broker's effective default identity comes from. */
 export type BrokerEffectiveSource = 'broker' | 'project' | 'hub' | 'none';
 
 export interface BrokerEffectiveIdentity {
@@ -320,7 +313,7 @@ export interface BrokerEffectiveIdentity {
 }
 
 /**
- * The identity a new agent on flat broker `brokerId` gets when it chooses none,
+ * The identity a new agent on Runtime Broker `brokerId` gets when it chooses none,
  * following the hub's ladder (explicit > per-broker default > project default >
  * hub default > runtime default).
  */

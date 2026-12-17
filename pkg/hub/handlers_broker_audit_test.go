@@ -338,28 +338,6 @@ func TestBrokerAudit_EmbeddedRegisterRecordsCredential(t *testing.T) {
 	}
 }
 
-func TestBrokerAudit_AgentCreateLinkRecordsCredential(t *testing.T) {
-	t.Parallel()
-	f := brokerLinkAuthzSetup(t)
-	// The auto-linked broker is remote and has no checkout of the project,
-	// so the project is a git project (clone-per-agent, the default): a
-	// hub-managed project's workspace cannot reach such a broker and that
-	// create is refused (ptone/scion#5813).
-	f.proj.GitRemote = "github.com/test/link-authz"
-	require.NoError(t, f.store.UpdateProject(context.Background(), f.proj))
-	audit := installBrokerAuditCapture(f.srv)
-
-	rec := createAgentAsOwner(t, f.bypassAgentsFixture, CreateAgentRequest{
-		Name:            "audit-agent-link",
-		RuntimeBrokerID: f.unlinked.ID,
-	})
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-
-	events := brokerAuditEventsOfType(audit, BrokerAuthEventLink)
-	require.Len(t, events, 1)
-	assertSessionLinkEvent(t, events[0], f.unlinked.ID, f.proj.ID, f.owner.ID, "agent_create")
-}
-
 func TestBrokerAudit_BrokerDeleteUnlinkRecordsCredential(t *testing.T) {
 	t.Parallel()
 	srv, s := testServer(t)

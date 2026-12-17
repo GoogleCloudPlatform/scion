@@ -34,10 +34,8 @@ import (
 func TestFlatRuntimeBrokerErrorCodes_FrozenValues(t *testing.T) {
 	want := map[string]string{
 		ErrCodeRuntimeTargetMismatch:            "runtime_target_mismatch",
-		ErrCodeRuntimeProfileUnsupported:        "runtime_profile_unsupported",
 		ErrCodeRuntimeTargetRequired:            "runtime_target_required",
 		ErrCodeRuntimeTargetChanged:             "runtime_target_changed",
-		ErrCodeRuntimeBrokerNotFlat:             "runtime_broker_not_flat",
 		ErrCodeRuntimeBrokerNameConflict:        "runtime_broker_name_conflict",
 		ErrCodeRuntimeTargetInUse:               "runtime_target_in_use",
 		ErrCodeRuntimeTargetMoveUnsupported:     "runtime_target_move_unsupported",

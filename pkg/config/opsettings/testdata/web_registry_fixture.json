@@ -158,9 +158,6 @@
     "notifications": [
       "server.notification_channels"
     ],
-    "profiles": [
-      "profiles"
-    ],
     "profiling": [],
     "project_defaults": [
       "project_defaults.default_scratchpad"
@@ -169,9 +166,6 @@
       "quotas.enforce_broker_quotas"
     ],
     "rule_proposals": [],
-    "runtimes": [
-      "runtimes"
-    ],
     "scim": [
       "server.scim",
       "server.scim.enabled",

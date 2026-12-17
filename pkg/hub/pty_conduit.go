@@ -454,30 +454,8 @@ func brokerRowAttachUnsupported(b *store.RuntimeBroker, agent *store.Agent) bool
 // runs on (name, else the broker's DefaultProfile, else the only profile),
 // and whether that profile is the broker's default.
 func brokerProfileFor(b *store.RuntimeBroker, name string) (*store.BrokerProfile, bool) {
-	find := func(n string) *store.BrokerProfile {
-		for i := range b.Profiles {
-			if b.Profiles[i].Name == n {
-				return &b.Profiles[i]
-			}
-		}
-		return nil
-	}
-	if name != "" {
-		p := find(name)
-		if p == nil {
-			return nil, false
-		}
-		isDefault := name == b.DefaultProfile || (b.DefaultProfile == "" && len(b.Profiles) == 1)
-		return p, isDefault
-	}
-	if b.DefaultProfile != "" {
-		if p := find(b.DefaultProfile); p != nil {
-			return p, true
-		}
-	}
-	if len(b.Profiles) == 1 {
-		return &b.Profiles[0], b.DefaultProfile == ""
-	}
+	_ = b
+	_ = name
 	return nil, false
 }
 

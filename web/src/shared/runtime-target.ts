@@ -15,7 +15,7 @@
  */
 
 /**
- * Display rows for a flat Runtime Broker's runtime target and the
+ * Display rows for a Runtime Broker's runtime target and the
  * presentation its instance reports (.design/flat-runtime-brokers/contract-appendix-p3.md
  * FC4-a; ptone/scion#3282, ptone/scion#3283).
  *
@@ -160,22 +160,14 @@ export function presentationRows(p: RuntimeTargetPresentation): DisplayRow[] {
   return rows;
 }
 
-/** A broker the list and detail pages can classify: flat or legacy. */
+/** A broker whose runtime target can be summarized for list and detail pages. */
 type ClassifiableBroker = Pick<RuntimeBroker, 'runtimeTarget' | 'runtimeTargetPresentation'>;
 
 /**
- * Whether the broker is a flat Runtime Broker: it has a runtime target.
- * Decided from data, never from a browser flag.
- */
-export function isFlatBroker(broker: ClassifiableBroker): boolean {
-  return !!broker.runtimeTarget;
-}
-
-/**
- * The one-line runtime target label of a flat broker, for example
+ * The one-line runtime target label of a Runtime Broker, for example
  * "kubernetes · Cluster A · ns agents" or "Cloud Run · us-central1"; the
  * namespace or Cloud Run region appears only when the instance reported one.
- * Empty for a legacy broker.
+ * Empty when no runtime target is set.
  */
 export function runtimeTargetLabel(broker: ClassifiableBroker): string {
   const target = broker.runtimeTarget;
@@ -219,7 +211,7 @@ export function tolerationLabel(t: PresentedToleration): string {
 }
 
 /**
- * The Placement rows of a Kubernetes flat target: node selector,
+ * The Placement rows of a Kubernetes runtime target: node selector,
  * tolerations and runtime class, each only when reported. With none of
  * them, one row says whether the instance reported no placement
  * (placementReported true) or did not report placement at all. Empty for

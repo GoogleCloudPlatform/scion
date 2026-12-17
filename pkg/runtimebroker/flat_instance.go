@@ -149,8 +149,8 @@ func (s *Server) createRuntimeTargetRefusal(req *CreateAgentRequest) *runtimeTar
 	if fi != nil && req.Config != nil && req.Config.Profile != "" {
 		return &runtimeTargetRefusal{
 			status: http.StatusUnprocessableEntity,
-			code:   ErrCodeRuntimeProfileUnsupported,
-			message: fmt.Sprintf("Runtime Broker %s serves a single runtime target and does not accept Runtime Broker Profile %q",
+			code:   ErrCodeValidationError,
+			message: fmt.Sprintf("Runtime Broker %s serves a single runtime target and does not accept profile %q",
 				fi.Identity.RuntimeBrokerID, req.Config.Profile),
 			details: map[string]interface{}{
 				"runtimeBrokerId": fi.Identity.RuntimeBrokerID,

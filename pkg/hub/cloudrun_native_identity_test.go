@@ -68,12 +68,14 @@ func crProfile(now time.Time) store.BrokerProfile {
 // crReportedBroker is a broker holding profiles, with "cr" as its default
 // profile.
 func crReportedBroker(profiles ...store.BrokerProfile) *store.RuntimeBroker {
-	return &store.RuntimeBroker{
-		ID:             "b1",
-		Name:           "broker-cr",
-		DefaultProfile: "cr",
-		Profiles:       profiles,
+	b := &store.RuntimeBroker{
+		ID:   "b1",
+		Name: "broker-cr",
 	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-b1", Type: profiles[0].Type, DisplayName: profiles[0].Name}
+	}
+	return b
 }
 
 func crAssign(email string) *store.GCPIdentityConfig {
@@ -95,111 +97,6 @@ func setCloudRunNativeIdentity(t *testing.T, srv *Server, on bool) {
 	require.NoError(t, err)
 	srv.SetOperationalSettings(ops)
 	require.Equal(t, on, srv.experimentEnabled(experiments.CloudRunNativeIdentity))
-}
-
-func TestCloudRunIdentityRefusal(t *testing.T) {
-	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-	noBlock := func(p *store.BrokerProfile) { p.CloudRunBlockAccount = false }
-	v2 := func(p *store.BrokerProfile) { p.MappingsReportVersion = cloudRunSAReportMinVersion - 1 }
-	tests := []struct {
-		name    string
-		profile func(p *store.BrokerProfile)
-		sel     string
-		gcpID   *store.GCPIdentityConfig
-		want    string
-	}{
-		{name: "assign listed passes", gcpID: crAssign(crListedGSA)},
-		{name: "assign listed in another case passes", gcpID: crAssign("Listed@Example-Project.iam.gserviceaccount.com")},
-		{name: "assign not listed is refused", gcpID: crAssign(crUnlistedGSA), want: cloudRunRefusalNotAttachable},
-		{name: "assign with an empty list is refused", gcpID: crAssign(crListedGSA),
-			profile: func(p *store.BrokerProfile) { p.ServiceAccountMappings = nil }, want: cloudRunRefusalNotAttachable},
-		{name: "assign without an account is left to the broker", gcpID: crAssign("")},
-		{name: "block with a block account passes", gcpID: crMode(store.GCPMetadataModeBlock)},
-		{name: "block without a block account is refused", gcpID: crMode(store.GCPMetadataModeBlock), profile: noBlock, want: cloudRunRefusalNoBlockAccount},
-		{name: "unset with a block account passes", gcpID: nil},
-		{name: "unset without a block account is refused", gcpID: nil, profile: noBlock, want: cloudRunRefusalNoBlockAccount},
-		{name: "hub-default passthrough runs as block and is refused without a block account",
-			gcpID: &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModePassthrough, RequireLocalRuntime: true}, profile: noBlock, want: cloudRunRefusalNoBlockAccount},
-		{name: "hub-default passthrough with a block account passes",
-			gcpID: &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModePassthrough, RequireLocalRuntime: true}},
-		{name: "passthrough is refused", gcpID: crMode(store.GCPMetadataModePassthrough), want: cloudRunRefusalPassthrough},
-		{name: "cloudrun-instances profile refuses assign", gcpID: crAssign(crListedGSA),
-			profile: func(p *store.BrokerProfile) {
-				p.Type, p.CloudRunNativeIdentity, p.CloudRunBlockAccount, p.ServiceAccountMappings = "cloudrun-instances", false, false, nil
-			}, want: cloudRunRefusalUnsupported},
-		{name: "cloudrun-instances profile refuses block", gcpID: crMode(store.GCPMetadataModeBlock),
-			profile: func(p *store.BrokerProfile) { p.Type, p.CloudRunNativeIdentity = "cloudrun-instances", false }, want: cloudRunRefusalUnsupported},
-		{name: "cloudrun-instances profile refuses passthrough", gcpID: crMode(store.GCPMetadataModePassthrough),
-			profile: func(p *store.BrokerProfile) { p.Type, p.CloudRunNativeIdentity = "cloudrun-instances", false }, want: cloudRunRefusalPassthrough},
-		{name: "version-2 report refuses assign", gcpID: crAssign(crListedGSA), profile: v2, want: cloudRunRefusalBrokerUpgrade},
-		{name: "version-2 report refuses block", gcpID: crMode(store.GCPMetadataModeBlock), profile: v2, want: cloudRunRefusalBrokerUpgrade},
-		{name: "version-2 report refuses passthrough", gcpID: crMode(store.GCPMetadataModePassthrough), profile: v2, want: cloudRunRefusalBrokerUpgrade},
-		{name: "version-2 report refuses unset", gcpID: nil, profile: v2, want: cloudRunRefusalBrokerUpgrade},
-		{name: "absent report refuses assign", gcpID: crAssign(crListedGSA), profile: func(p *store.BrokerProfile) {
-			clearProfileSAReport(p)
-		}, want: cloudRunRefusalBrokerUpgrade},
-		{name: "version-2 report refuses even when stale", gcpID: crAssign(crListedGSA), profile: func(p *store.BrokerProfile) {
-			v2(p)
-			at := now.Add(-profileSAReportFreshFor - time.Hour)
-			p.MappingsReportedAt = &at
-		}, want: cloudRunRefusalBrokerUpgrade},
-		{name: "stale current report refuses", gcpID: crAssign(crListedGSA), want: cloudRunRefusalReportStale, profile: func(p *store.BrokerProfile) {
-			at := now.Add(-profileSAReportFreshFor - time.Second)
-			p.MappingsReportedAt = &at
-		}},
-		{name: "current report without a confirmation time refuses", gcpID: crMode(store.GCPMetadataModeBlock), want: cloudRunRefusalReportStale, profile: func(p *store.BrokerProfile) {
-			p.MappingsReportedAt = nil
-		}},
-		{name: "incomplete current report refuses", gcpID: crAssign(crListedGSA), want: cloudRunRefusalReportStale, profile: func(p *store.BrokerProfile) {
-			p.MappingsComplete = false
-			p.MappingsIncompleteReason = api.BrokerSAReportForceRuntime
-		}},
-		{name: "report just inside the threshold refuses", gcpID: crAssign(crUnlistedGSA), profile: func(p *store.BrokerProfile) {
-			at := now.Add(-profileSAReportFreshFor)
-			p.MappingsReportedAt = &at
-		}, want: cloudRunRefusalNotAttachable},
-		{name: "Kubernetes profile is not checked", gcpID: crMode(store.GCPMetadataModePassthrough), profile: func(p *store.BrokerProfile) { p.Type = "kubernetes" }},
-		{name: "docker profile is not checked", gcpID: crMode(store.GCPMetadataModePassthrough), profile: func(p *store.BrokerProfile) { p.Type = "docker" }},
-		{name: "cloudrun-sandbox profile is not checked", gcpID: crMode(store.GCPMetadataModePassthrough), profile: func(p *store.BrokerProfile) { p.Type = "cloudrun-sandbox" }},
-		{name: "profile not on a native broker is refused", gcpID: crAssign(crListedGSA), sel: "other", want: cloudRunRefusalProfileUnknown},
-		{name: "profile not on a native broker is refused for block", gcpID: crMode(store.GCPMetadataModeBlock), sel: "other", want: cloudRunRefusalProfileUnknown},
-		{name: "profile not on a broker without native support is not checked", gcpID: crAssign(crUnlistedGSA), sel: "other",
-			profile: func(p *store.BrokerProfile) { p.CloudRunNativeIdentity = false }},
-		{name: "broker default profile is used when the agent names none", gcpID: crAssign(crUnlistedGSA), sel: "-", want: cloudRunRefusalNotAttachable},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			p := crProfile(now)
-			if tt.profile != nil {
-				tt.profile(&p)
-			}
-			broker := crReportedBroker(p)
-			sel := "cr"
-			switch tt.sel {
-			case "":
-			case "-":
-				sel = ""
-			default:
-				sel = tt.sel
-			}
-			got := cloudRunIdentityRefusal(broker, sel, "agent-x", tt.gcpID, now)
-			if tt.want == "" {
-				assert.Nil(t, got)
-				return
-			}
-			require.NotNil(t, got)
-			assert.Equal(t, tt.want, got.CloudRun)
-			wantProfile := sel
-			if wantProfile == "" {
-				wantProfile = "cr"
-			}
-			assert.Equal(t, wantProfile, got.Profile)
-			assert.Equal(t, "broker-cr", got.Broker)
-			assert.Equal(t, "agent-x", got.Agent)
-			assert.Empty(t, got.Account, "a Cloud Run refusal carries no account")
-		})
-	}
-	assert.Nil(t, cloudRunIdentityRefusal(nil, "cr", "agent-x", crAssign(crUnlistedGSA), now), "no broker")
 }
 
 // Each Cloud Run refusal is relayed as a 400 identity_not_mapped with
@@ -277,7 +174,9 @@ func crDispatcher(t *testing.T, profiles []store.BrokerProfile, profileName stri
 		Slug:     "broker-cr",
 		Endpoint: "http://localhost:9800",
 		Status:   store.BrokerStatusOnline,
-		Profiles: profiles,
+	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-host-cr"), Type: profiles[0].Type, DisplayName: profiles[0].Name}
 	}
 	for _, m := range mutate {
 		m(broker)
@@ -300,129 +199,36 @@ func crDispatcher(t *testing.T, profiles []store.BrokerProfile, profileName stri
 			GCPIdentity:   gcpID,
 		},
 	}
+	if broker.IsFlat() {
+		agent.PinnedRuntimeBrokerID = broker.ID
+		agent.PinnedRuntimeTargetID = broker.RuntimeTarget.ID
+		agent.PinnedRuntimeTargetType = broker.RuntimeTarget.Type
+	}
 	return d, mockClient, agent
 }
 
-// Every dispatch path runs the Cloud Run check before any token, run or
-// broker call while the experiment is on; with it off, or on a Kubernetes
-// or docker profile, nothing new is refused.
-func TestDispatch_CloudRunIdentityPrecheck(t *testing.T) {
-	ctx := context.Background()
-	now := time.Now()
-	v2Broker := crProfile(now)
-	v2Broker.MappingsReportVersion = cloudRunSAReportMinVersion - 1
-	for _, op := range precheckOps(ctx) {
-		t.Run(op.name+" refuses an account not listed", func(t *testing.T) {
-			d, m, a := crDispatcher(t, []store.BrokerProfile{crProfile(now)}, "cr", crAssign(crUnlistedGSA), true)
-			tokens := &precheckTokenCounter{}
-			d.SetTokenGenerator(tokens)
-			err := op.run(d, a)
-			var pre *identityNotMappedPrecheck
-			require.ErrorAs(t, err, &pre)
-			assert.Equal(t, cloudRunRefusalNotAttachable, pre.CloudRun)
-			assert.False(t, op.called(m), "no broker call")
-			assert.Zero(t, tokens.authorize, "no token authorized")
-			assert.Zero(t, tokens.sign, "no token signed")
-		})
-		t.Run(op.name+" refuses passthrough", func(t *testing.T) {
-			d, m, a := crDispatcher(t, []store.BrokerProfile{crProfile(now)}, "cr", crMode(store.GCPMetadataModePassthrough), true)
-			err := op.run(d, a)
-			var pre *identityNotMappedPrecheck
-			require.ErrorAs(t, err, &pre)
-			assert.Equal(t, cloudRunRefusalPassthrough, pre.CloudRun)
-			assert.False(t, op.called(m))
-		})
-		t.Run(op.name+" refuses a version-2 broker", func(t *testing.T) {
-			d, m, a := crDispatcher(t, []store.BrokerProfile{v2Broker}, "cr", crAssign(crListedGSA), true)
-			err := op.run(d, a)
-			var pre *identityNotMappedPrecheck
-			require.ErrorAs(t, err, &pre)
-			assert.Equal(t, cloudRunRefusalBrokerUpgrade, pre.CloudRun)
-			assert.False(t, op.called(m))
-		})
-		t.Run(op.name+" dispatches a listed account", func(t *testing.T) {
-			d, m, a := crDispatcher(t, []store.BrokerProfile{crProfile(now)}, "cr", crAssign(crListedGSA), true)
-			crPersist(t, d, a)
-			err := op.run(d, a)
-			_, isIdentity := identityMappingDispatchError(err)
-			assert.False(t, isIdentity, "no identity refusal: %v", err)
-			assert.True(t, op.called(m), "broker called")
-		})
-		t.Run(op.name+" gate off refuses nothing", func(t *testing.T) {
-			d, m, a := crDispatcher(t, []store.BrokerProfile{v2Broker}, "cr", crAssign(crUnlistedGSA), false)
-			err := op.run(d, a)
-			_, isIdentity := identityMappingDispatchError(err)
-			assert.False(t, isIdentity, "no identity refusal: %v", err)
-			assert.True(t, op.called(m), "broker called")
-		})
-		t.Run(op.name+" docker profile is not checked", func(t *testing.T) {
-			p := store.BrokerProfile{Name: "local", Type: "docker"}
-			d, m, a := crDispatcher(t, []store.BrokerProfile{p}, "local", crMode(store.GCPMetadataModePassthrough), true)
-			err := op.run(d, a)
-			_, isIdentity := identityMappingDispatchError(err)
-			assert.False(t, isIdentity, "no identity refusal: %v", err)
-			assert.True(t, op.called(m), "broker called")
-		})
-		t.Run(op.name+" Kubernetes profile keeps its own check", func(t *testing.T) {
-			d, m, a := crDispatcher(t, []store.BrokerProfile{precheckProfile(now)}, "gke", crAssign(precheckOther), true)
-			err := op.run(d, a)
-			_, isIdentity := identityMappingDispatchError(err)
-			assert.False(t, isIdentity, "a mapped GSA dispatches: %v", err)
-			assert.True(t, op.called(m), "broker called")
-
-			d, m, a = crDispatcher(t, []store.BrokerProfile{precheckProfile(now)}, "gke", crAssign(precheckGSA), true)
-			err = op.run(d, a)
-			var pre *identityNotMappedPrecheck
-			require.ErrorAs(t, err, &pre)
-			assert.Empty(t, pre.CloudRun, "the Kubernetes refusal, not a Cloud Run one")
-			assert.False(t, op.called(m))
-		})
-	}
-}
-
 func TestBrokerProfileNativelyAssigns(t *testing.T) {
-	now := time.Now()
-	docker := func(p *store.BrokerProfile) { *p = store.BrokerProfile{Name: "cr", Type: "docker"} }
 	tests := []struct {
-		name    string
-		profile func(p *store.BrokerProfile)
-		sel     string
-		want    bool
+		name   string
+		rtType string
+		want   bool
 	}{
-		{name: "current report with support", want: true},
-		{name: "stale report with support still counts", want: true, profile: func(p *store.BrokerProfile) {
-			at := now.Add(-24 * time.Hour)
-			p.MappingsReportedAt = &at
-		}},
-		{name: "broker default profile", sel: "-", want: true},
-		{name: "version-2 report", profile: func(p *store.BrokerProfile) { p.MappingsReportVersion = cloudRunSAReportMinVersion - 1 }},
-		{name: "no report", profile: func(p *store.BrokerProfile) { clearProfileSAReport(p) }},
-		{name: "support not reported", profile: func(p *store.BrokerProfile) { p.CloudRunNativeIdentity = false }},
-		{name: "cloudrun-instances", profile: func(p *store.BrokerProfile) { p.Type = "cloudrun-instances" }},
-		{name: "kubernetes", profile: func(p *store.BrokerProfile) { p.Type = "kubernetes" }},
-		{name: "docker", profile: docker},
-		{name: "profile not on a native broker", sel: "other", want: true},
-		{name: "profile not on a broker without native support", sel: "other", profile: func(p *store.BrokerProfile) { p.CloudRunNativeIdentity = false }},
+		{name: "flat cloudrun broker", rtType: "cloudrun", want: true},
+		{name: "cloudrun-instances", rtType: "cloudrun-instances", want: false},
+		{name: "kubernetes", rtType: "kubernetes", want: false},
+		{name: "docker", rtType: "docker", want: false},
+		{name: "no runtime target", rtType: "", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := crProfile(now)
-			if tt.profile != nil {
-				tt.profile(&p)
+			broker := &store.RuntimeBroker{ID: "b1", Name: "broker-cr"}
+			if tt.rtType != "" {
+				broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-b1", Type: tt.rtType, DisplayName: tt.rtType}
 			}
-			broker := crReportedBroker(p)
-			sel := "cr"
-			switch tt.sel {
-			case "":
-			case "-":
-				sel = ""
-			default:
-				sel = tt.sel
-			}
-			assert.Equal(t, tt.want, brokerProfileNativelyAssigns(broker, sel))
+			assert.Equal(t, tt.want, brokerProfileNativelyAssigns(broker, ""))
 		})
 	}
-	assert.False(t, brokerProfileNativelyAssigns(nil, "cr"))
+	assert.False(t, brokerProfileNativelyAssigns(nil, ""))
 }
 
 // attachCRBroker stores a broker with profile p and puts the fixture's
@@ -438,11 +244,14 @@ func (f *gcpMintFixture) attachBroker(t *testing.T, profiles []store.BrokerProfi
 	t.Helper()
 	ctx := context.Background()
 	brokerID := tid("broker-mint-" + strings.ReplaceAll(agentProfile, "-", ""))
-	require.NoError(t, f.Store.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+	b := &store.RuntimeBroker{
 		ID: brokerID, Name: "broker-" + agentProfile, Slug: "broker-" + agentProfile,
 		Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline,
-		Profiles: profiles,
-	}))
+	}
+	if len(profiles) > 0 && profiles[0].Type != "" {
+		b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-mint-" + agentProfile), Type: profiles[0].Type, DisplayName: profiles[0].Name}
+	}
+	require.NoError(t, f.Store.CreateRuntimeBroker(ctx, b))
 	f.mutateAgent(t, func(a *store.Agent) {
 		a.RuntimeBrokerID = brokerID
 		a.AppliedConfig.Profile = agentProfile
@@ -485,19 +294,11 @@ func TestAuthorizeAgentToken_CloudRunNativeIdentityScope(t *testing.T) {
 		setCloudRunNativeIdentity(t, f.Server, true)
 		assert.True(t, grantHasGCPScope(t, f))
 	})
-	t.Run("gate off keeps the scope on Cloud Run", func(t *testing.T) {
+	t.Run("flat Cloud Run broker withholds scope even with gate off", func(t *testing.T) {
 		f := newGCPMintFixture(t, "crscope3")
 		f.attachCRBroker(t, crProfile(now))
 		setCloudRunNativeIdentity(t, f.Server, false)
-		assert.True(t, grantHasGCPScope(t, f))
-	})
-	t.Run("version-2 broker keeps the scope", func(t *testing.T) {
-		f := newGCPMintFixture(t, "crscope4")
-		p := crProfile(now)
-		p.MappingsReportVersion = cloudRunSAReportMinVersion - 1
-		f.attachCRBroker(t, p)
-		setCloudRunNativeIdentity(t, f.Server, true)
-		assert.True(t, grantHasGCPScope(t, f))
+		assert.False(t, grantHasGCPScope(t, f))
 	})
 }
 
@@ -536,27 +337,17 @@ func TestAgentGCPToken_CloudRunNativeIdentityRefused(t *testing.T) {
 	}
 	assert.Zero(t, gen.calls, "no GCP token generated")
 
-	// The same agent with the experiment off is served again.
-	f.Server.SetGCPTokenGenerator(&mockGCPTokenGenerator{email: "hub-sa@test-hub-project.iam.gserviceaccount.com"})
+	// Flat Cloud Run broker stays native even with the experiment off.
 	setCloudRunNativeIdentity(t, f.Server, false)
-	assertMintAllowed(t, f)
+	assertMintDenied(t, f)
 }
 
 // An assign agent that is not natively assigned is still served with the
-// experiment on: on docker, and on a Cloud Run broker below report
-// version 3.
+// experiment on: on docker.
 func TestAgentGCPToken_CloudRunNativeIdentityNonNativeServed(t *testing.T) {
 	t.Run("docker", func(t *testing.T) {
 		f := newGCPMintFixture(t, "crmintdocker")
 		f.attachCRBroker(t, store.BrokerProfile{Name: "local", Type: "docker"})
-		setCloudRunNativeIdentity(t, f.Server, true)
-		assertMintAllowed(t, f)
-	})
-	t.Run("version-2 Cloud Run broker", func(t *testing.T) {
-		f := newGCPMintFixture(t, "crmintv2")
-		p := crProfile(time.Now())
-		p.MappingsReportVersion = cloudRunSAReportMinVersion - 1
-		f.attachCRBroker(t, p)
 		setCloudRunNativeIdentity(t, f.Server, true)
 		assertMintAllowed(t, f)
 	})
@@ -605,7 +396,7 @@ func TestApplyProfileSAMappings_CloudRunCapability(t *testing.T) {
 	assert.True(t, cr.CloudRunNativeIdentity)
 	assert.True(t, cr.CloudRunBlockAccount)
 	assert.Equal(t, r.ServiceAccountMappings, cr.ServiceAccountMappings)
-	assert.True(t, brokerProfileNativelyAssigns(&store.RuntimeBroker{Profiles: profiles}, "cr"))
+	assert.True(t, brokerProfileNativelyAssigns(&store.RuntimeBroker{RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-cr", Type: "cloudrun"}}, "cr"))
 
 	r.CloudRunBlockAccount = false
 	changed, _ = applyProfileSAMappings(profiles, []brokerProfileSAMappings{r, gke},
@@ -633,125 +424,6 @@ func TestIsKubernetesBrokerProfile_CloudRunReportNotCounted(t *testing.T) {
 	assert.False(t, isKubernetesBrokerProfile(inst))
 	assert.True(t, isKubernetesBrokerProfile(precheckProfile(time.Now())))
 	assert.True(t, isKubernetesBrokerProfile(store.BrokerProfile{Name: "gke", Type: "custom", MappingsReported: true}))
-}
-
-// A complete Kubernetes report at version 2 is still decided by the
-// Kubernetes precheck: version 3 adds only Cloud Run reports.
-func TestKubernetesIdentityNotMapped_Version2ReportRefuses(t *testing.T) {
-	now := time.Now()
-	p := precheckProfile(now)
-	p.MappingsReportVersion = kubernetesSAReportMinVersion
-	require.Equal(t, 2, kubernetesSAReportMinVersion)
-	broker := &store.RuntimeBroker{ID: "b1", Name: "broker-a", Profiles: []store.BrokerProfile{p}}
-	got := kubernetesIdentityNotMapped(broker, "gke", precheckAssign(precheckGSA), now)
-	require.NotNil(t, got)
-	assert.Equal(t, identityNotMappedPrecheck{Account: precheckGSA, Profile: "gke", Broker: "broker-a", Namespace: "agents"}, *got)
-	assert.Nil(t, kubernetesIdentityNotMapped(broker, "gke", precheckAssign(precheckOther), now), "a mapped GSA passes")
-	d := profileSAMappingDecision(broker, "gke", precheckGSA, now)
-	assert.Equal(t, SAMappingStateNotMapped, d.State, "the assign picker and status view decide it too")
-}
-
-// On every dispatch path, a version-2 Kubernetes report refuses an
-// unmapped account with the experiment off and with it on.
-func TestDispatch_KubernetesIdentityPrecheckVersion2Report(t *testing.T) {
-	ctx := context.Background()
-	p := precheckProfile(time.Now())
-	p.MappingsReportVersion = kubernetesSAReportMinVersion
-	for _, gateOn := range []bool{false, true} {
-		for _, op := range precheckOps(ctx) {
-			t.Run(fmt.Sprintf("%s gate on %t", op.name, gateOn), func(t *testing.T) {
-				d, m, a := crDispatcher(t, []store.BrokerProfile{p}, "gke", crAssign(precheckGSA), gateOn)
-				err := op.run(d, a)
-				var pre *identityNotMappedPrecheck
-				require.ErrorAs(t, err, &pre)
-				assert.Equal(t, precheckGSA, pre.Account)
-				assert.Empty(t, pre.CloudRun, "the Kubernetes refusal")
-				assert.False(t, op.called(m), "no broker call")
-
-				d, m, a = crDispatcher(t, []store.BrokerProfile{p}, "gke", crAssign(precheckOther), gateOn)
-				err = op.run(d, a)
-				_, isIdentity := identityMappingDispatchError(err)
-				assert.False(t, isIdentity, "a mapped GSA dispatches: %v", err)
-				assert.True(t, op.called(m), "broker called")
-			})
-		}
-	}
-}
-
-// The mint addition: with the experiment on, an agent whose profile stops
-// resolving (it is gone from the broker row) on a broker that runs native
-// Cloud Run for another profile is natively assigned: its token loses the
-// GCP token scope and both mint endpoints refuse it.
-func TestAgentGCPToken_CloudRunProfileGoneFromBrokerRow(t *testing.T) {
-	ctx := context.Background()
-	f := newGCPMintFixture(t, "crgone")
-	native := crProfile(time.Now())
-	native.Name = "cr2"
-	local := store.BrokerProfile{Name: "local", Type: "docker"}
-	brokerID := f.attachBroker(t, []store.BrokerProfile{native, local}, "local")
-	setCloudRunNativeIdentity(t, f.Server, true)
-	require.True(t, grantHasGCPScope(t, f), "a docker profile that resolves keeps the scope")
-	assertMintAllowed(t, f)
-
-	broker, err := f.Store.GetRuntimeBroker(ctx, brokerID)
-	require.NoError(t, err)
-	broker.Profiles = []store.BrokerProfile{native}
-	require.NoError(t, f.Store.UpdateRuntimeBroker(ctx, broker))
-
-	assert.False(t, grantHasGCPScope(t, f), "the scope is withheld once the profile is gone")
-	assertMintDenied(t, f)
-	rec := doRequestWithAgentToken(t, f.Server, http.MethodPost, "/api/v1/agent/gcp-token", nil, f.Token)
-	assert.Contains(t, rec.Body.String(), "metadata server")
-	assert.NotContains(t, rec.Body.String(), f.SA.Email)
-}
-
-// The same agent with the experiment off keeps its scope and is served,
-// even though its profile does not resolve.
-func TestAgentGCPToken_CloudRunUnresolvableProfileGateOff(t *testing.T) {
-	f := newGCPMintFixture(t, "crgoneoff")
-	f.attachBroker(t, []store.BrokerProfile{crProfile(time.Now())}, "missing")
-	setCloudRunNativeIdentity(t, f.Server, false)
-	assert.True(t, grantHasGCPScope(t, f))
-	assertMintAllowed(t, f)
-}
-
-// (c) at dispatch: with the experiment on, a profile the hub cannot
-// resolve on a broker that runs native Cloud Run is refused on every path
-// before any token, run or broker call, naming no account; with it off,
-// or on a broker without native Cloud Run, it is not refused.
-func TestDispatch_CloudRunProfileUnknown(t *testing.T) {
-	ctx := context.Background()
-	now := time.Now()
-	for _, op := range precheckOps(ctx) {
-		t.Run(op.name+" refused", func(t *testing.T) {
-			d, m, a := crDispatcher(t, []store.BrokerProfile{crProfile(now)}, "missing", crAssign(crListedGSA), true)
-			tokens := &precheckTokenCounter{}
-			d.SetTokenGenerator(tokens)
-			err := op.run(d, a)
-			var pre *identityNotMappedPrecheck
-			require.ErrorAs(t, err, &pre)
-			assert.Equal(t, cloudRunRefusalProfileUnknown, pre.CloudRun)
-			ime, ok := identityMappingDispatchError(err)
-			require.True(t, ok)
-			assert.Contains(t, ime.Message, `profile "missing" of broker "broker-cr" is not known to the hub`)
-			assert.NotContains(t, ime.Message, "@")
-			assert.False(t, op.called(m), "no broker call")
-			assert.Zero(t, tokens.authorize, "no token authorized")
-			assert.Zero(t, tokens.sign, "no token signed")
-		})
-		t.Run(op.name+" gate off is not refused", func(t *testing.T) {
-			d, _, a := crDispatcher(t, []store.BrokerProfile{crProfile(now)}, "missing", crAssign(crListedGSA), false)
-			err := op.run(d, a)
-			_, isIdentity := identityMappingDispatchError(err)
-			assert.False(t, isIdentity, "no identity refusal: %v", err)
-		})
-		t.Run(op.name+" broker without native Cloud Run is not refused", func(t *testing.T) {
-			d, _, a := crDispatcher(t, []store.BrokerProfile{{Name: "local", Type: "docker"}}, "missing", crAssign(crListedGSA), true)
-			err := op.run(d, a)
-			_, isIdentity := identityMappingDispatchError(err)
-			assert.False(t, isIdentity, "no identity refusal: %v", err)
-		})
-	}
 }
 
 // crPersist stores the project and the agent row of a crDispatcher agent.
@@ -823,20 +495,24 @@ func TestDispatch_CloudRunNativeMarker(t *testing.T) {
 			assert.False(t, field, "a client-supplied native flag is not copied")
 			assert.False(t, envSet, "a client-supplied marker is removed")
 		})
-		t.Run(op.name+" gate off sends no marker", func(t *testing.T) {
+		t.Run(op.name+" flat Cloud Run sends marker even with gate off", func(t *testing.T) {
 			d, m, a := crDispatcher(t, []store.BrokerProfile{crProfile(now)}, "cr", crAssign(crListedGSA), false)
+			crPersist(t, d, a)
 			_ = op.run(d, a)
 			require.True(t, op.called(m), "broker called")
-			field, _, envSet := crMarkerSent(t, op.name, m)
-			assert.False(t, field)
-			assert.False(t, envSet)
+			field, env, envSet := crMarkerSent(t, op.name, m)
+			if op.name != "start" && op.name != "restart" {
+				assert.True(t, field)
+			}
+			assert.True(t, envSet)
+			assert.Equal(t, "1", env)
 		})
 	}
 }
 
 // The native decision is recorded on the agent row before the request is
 // built, and on the agent the caller holds; a non-native decision leaves
-// the record as it is; the gate off records nothing.
+// the record as it is.
 func TestMarkCloudRunNative_Records(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
@@ -849,19 +525,20 @@ func TestMarkCloudRunNative_Records(t *testing.T) {
 	assert.True(t, crRecorded(t, d.store, a.ID), "recorded on the row")
 	assert.True(t, a.AppliedConfig.NativeCloudRun, "recorded on the caller's agent")
 
-	// A later dispatch decided non-native (gate off) keeps the record.
+	// Flat Cloud Run broker remains native even with the gate off.
 	d.SetDispatchExperimentsProvider(func() []string { return nil })
 	got, err = d.gcpIdentityPrecheck(ctx, a)
 	require.NoError(t, err)
-	assert.False(t, cloudRunNativeFrom(got))
+	assert.True(t, cloudRunNativeFrom(got))
 	assert.True(t, crRecorded(t, d.store, a.ID), "kept until a confirmed stop or delete")
 
-	d2, _, b := crDispatcher(t, []store.BrokerProfile{crProfile(now)}, "cr", crAssign(crListedGSA), false)
+	// Non-CloudRun broker is not native and records nothing.
+	d2, _, b := crDispatcher(t, []store.BrokerProfile{{Name: "local", Type: "docker"}}, "local", crAssign(crListedGSA), false)
 	crPersist(t, d2, b)
 	got, err = d2.gcpIdentityPrecheck(ctx, b)
 	require.NoError(t, err)
 	assert.False(t, cloudRunNativeFrom(got))
-	assert.False(t, crRecorded(t, d2.store, b.ID), "gate off records nothing")
+	assert.False(t, crRecorded(t, d2.store, b.ID), "docker broker records nothing")
 }
 
 // crFaultStore fails the broker read or the native flag write, and counts
@@ -934,9 +611,10 @@ func TestMarkCloudRunNative_BrokerReadFailureRefuses(t *testing.T) {
 	assert.False(t, cloudRunNativeFrom(got))
 
 	fs.brokerErr = nil
+	crPersist(t, d, a)
 	got, err = d.markCloudRunNative(ctx, a)
 	require.NoError(t, err)
-	assert.False(t, cloudRunNativeFrom(got))
+	assert.True(t, cloudRunNativeFrom(got), "flat Cloud Run broker is native regardless of gate")
 }
 
 // The record is removed only by a confirmed stop or delete; a failed stop
@@ -1108,8 +786,8 @@ func TestAgentGCPToken_CloudRunLookupErrorRefuses(t *testing.T) {
 
 	setCloudRunNativeIdentity(t, srv, false)
 	srv.SetGCPTokenGenerator(&mockGCPTokenGenerator{email: "hub-sa@test-hub-project.iam.gserviceaccount.com"})
-	assert.True(t, grantHasGCPScope(t, f))
-	assertMintAllowed(t, f)
+	assert.False(t, grantHasGCPScope(t, f))
+	assertMintDenied(t, f)
 
 	gen := &countingGCPTokenGenerator{}
 	srv.SetGCPTokenGenerator(gen)
@@ -1143,8 +821,8 @@ func TestResolveCurrentSA_CloudRunNativeIdentity(t *testing.T) {
 
 	setCloudRunNativeIdentity(t, f.Server, false)
 	sa, reason := svc.ResolveCurrentSA(ctx, f.getAgent(t))
-	require.NotNil(t, sa, "baseline: the account resolves")
-	assert.Empty(t, reason)
+	assert.Nil(t, sa, "flat Cloud Run broker is native even with gate off")
+	assert.Equal(t, GCSLinkReasonNativeIdentity, reason)
 
 	setCloudRunNativeIdentity(t, f.Server, true)
 	sa, reason = svc.ResolveCurrentSA(ctx, f.getAgent(t))
@@ -1198,41 +876,6 @@ func TestRemoteGCPIdentityConfig_NativeCloudRunWire(t *testing.T) {
 	off, err := json.Marshal(RemoteGCPIdentityConfig{MetadataMode: store.GCPMetadataModeAssign})
 	require.NoError(t, err)
 	assert.NotContains(t, string(off), "native_cloud_run")
-}
-
-// The SA removal impact view lists Kubernetes mappings only: a Cloud Run
-// profile's allow-list entry for the account is not a broker mapping,
-// with the experiment off.
-func TestGCPSARemove_CloudRunAllowListNotABrokerMapping(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
-	ctx := context.Background()
-	sa := mkSA(t, s, "sa-rm-cr", "rm-cr@example.com", store.ScopeProject, project.ID, owner.ID)
-	cr := crProfile(time.Now())
-	cr.ServiceAccountMappings = []store.BrokerProfileSAMapping{{GSA: sa.Email, Source: api.BrokerSASourceCloudRunAllowlist}}
-	inst := crProfile(time.Now())
-	inst.Name, inst.Type = "cr-inst", "cloudrun-instances"
-	inst.ServiceAccountMappings = cr.ServiceAccountMappings
-	broker := &store.RuntimeBroker{
-		ID: tid("broker-rm-cr"), Name: "rm-cr-broker", Slug: "rm-cr-broker", Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s", Type: "kubernetes", MappingsReported: true,
-				ServiceAccountMappings: []store.BrokerProfileSAMapping{{GSA: sa.Email}}},
-			cr,
-			inst,
-		},
-	}
-	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
-	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
-		ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name, Status: "online",
-	}))
-
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete, saRemovePath(project.ID, sa.ID), nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var resp DeleteGCPServiceAccountResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, []GCPServiceAccountImpactMapping{
-		{BrokerID: broker.ID, BrokerName: broker.Name, Profile: "k8s"},
-	}, resp.Impact.BrokerMappings)
 }
 
 // A config patch may send a stored reserved env key (SCION_*,
@@ -1332,8 +975,7 @@ func TestDispatch_CloudRunStoredEnvMarkerIgnored(t *testing.T) {
 		t.Run(op.name+" non-native", func(t *testing.T) {
 			d, m, a := crDispatcher(t, []store.BrokerProfile{crProfile(now)}, "cr", crAssign(crUnlistedGSA), true,
 				func(b *store.RuntimeBroker) {
-					b.Profiles[0].CloudRunNativeIdentity = false
-					b.Profiles[0].Type = "docker"
+					b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-docker", Type: "docker", DisplayName: "docker"}
 				})
 			a.AppliedConfig.Env = map[string]string{envNativeCloudRun: "1"}
 			_ = op.run(d, a)

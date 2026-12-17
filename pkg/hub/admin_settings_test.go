@@ -1426,23 +1426,6 @@ func TestHandlePutServerConfig_SharedDirSize_InvalidRejected(t *testing.T) {
 	}
 }
 
-// File-mode PUT accepts a valid shared_dir_size and persists it.
-func TestHandlePutServerConfig_SharedDirSize_ValidPersisted(t *testing.T) {
-	srv := &Server{}
-	rr, settingsPath := fileModePutServerConfig(t, srv,
-		`{"runtimes":{"gke":{"type":"kubernetes","shared_dir_size":"1Ti"}}}`)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
-	}
-	data, err := os.ReadFile(settingsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "shared_dir_size: 1Ti") {
-		t.Errorf("settings.yaml should carry the size, got: %s", data)
-	}
-}
-
 // File-mode PUT rejects the removed storage overrides on runtime and
 // profile entries, naming the key and volumes:, and writes nothing.
 func TestHandlePutServerConfig_RemovedStorageOverridesRejected(t *testing.T) {

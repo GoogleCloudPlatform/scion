@@ -99,14 +99,12 @@ func newFlatHubFixture(t *testing.T, opts flatHubOpts) *flatHubFixture {
 	require.NoError(t, s.CreateProject(ctx, project))
 
 	legacy := &store.RuntimeBroker{
-		ID:             tid("flat-legacy-broker-" + t.Name()),
-		Name:           "legacy-broker",
-		Slug:           "legacy-broker",
-		Status:         store.BrokerStatusOnline,
-		Endpoint:       "http://legacy.invalid",
-		Profiles:       []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}},
-		DefaultProfile: "local",
-		Capabilities:   &store.BrokerCapabilities{Reprovision: true, Sync: true},
+		ID:           tid("flat-legacy-broker-" + t.Name()),
+		Name:         "legacy-broker",
+		Slug:         "legacy-broker",
+		Status:       store.BrokerStatusOnline,
+		Endpoint:     "http://legacy.invalid",
+		Capabilities: &store.BrokerCapabilities{Reprovision: true, Sync: true},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, legacy))
 

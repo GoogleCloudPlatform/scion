@@ -220,13 +220,9 @@ func TestBrokerAssociation_AgentCreateCannotLinkOtherUsersBroker(t *testing.T) {
 	assert.True(t, errors.Is(err, store.ErrNotFound), "no agent may be created, got %v", err)
 }
 
-func TestBrokerAssociation_AgentCreateLinkRecordsLinkingUser(t *testing.T) {
+func TestBrokerAssociation_AgentCreateUnlinkedBrokerRefused(t *testing.T) {
 	t.Parallel()
 	f := brokerLinkAuthzSetup(t)
-	// The auto-linked broker is remote and has no checkout of the project,
-	// so the project is a git project (clone-per-agent, the default): a
-	// hub-managed project's workspace cannot reach such a broker and that
-	// create is refused (ptone/scion#5813).
 	f.proj.GitRemote = "github.com/test/link-authz"
 	require.NoError(t, f.store.UpdateProject(context.Background(), f.proj))
 
@@ -235,10 +231,9 @@ func TestBrokerAssociation_AgentCreateLinkRecordsLinkingUser(t *testing.T) {
 		RuntimeBrokerID: f.unlinked.ID,
 	})
 
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	provider, err := f.store.GetProjectProvider(context.Background(), f.proj.ID, f.unlinked.ID)
-	require.NoError(t, err)
-	assert.Equal(t, f.owner.ID, provider.LinkedBy)
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	_, err := f.store.GetProjectProvider(context.Background(), f.proj.ID, f.unlinked.ID)
+	assert.True(t, errors.Is(err, store.ErrNotFound), "unlinked broker must not be auto-linked on agent create")
 }
 
 func TestBrokerAssociation_DefaultMustBeProvider(t *testing.T) {

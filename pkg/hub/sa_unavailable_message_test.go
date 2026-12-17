@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -164,18 +165,27 @@ func TestProfileDefaultSA_WrappedNotFoundMatchesUnreachable(t *testing.T) {
 	}
 	require.NoError(t, s.CreateGCPServiceAccount(t.Context(), unreachable))
 
-	putProfileDefault := func(saID string) *httptest.ResponseRecorder {
+	broker := &store.RuntimeBroker{
+		ID:            tid("sa-wrapped-broker-1"),
+		Name:          "sa-wrapped-broker-1",
+		Slug:          "sa-wrapped-broker-1",
+		Status:        store.BrokerStatusOnline,
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-sa-wrapped-1"), Type: "docker", DisplayName: "docker"},
+	}
+	require.NoError(t, s.CreateRuntimeBroker(t.Context(), broker))
+
+	putBrokerDefault := func(saID string) *httptest.ResponseRecorder {
 		t.Helper()
 		return doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
 			hubclient.ProjectSettings{
-				DefaultGCPIdentityServiceAccountIDByProfile: map[string]string{"gpu": saID},
+				DefaultGCPIdentityServiceAccountIDByBroker: map[string]string{broker.ID: saID},
 			})
 	}
 
-	other := putProfileDefault(unreachable.ID)
+	other := putBrokerDefault(unreachable.ID)
 
 	srv.store = &wrappedNotFoundSAStore{Store: s}
-	wrapped := putProfileDefault(uuid.New().String())
+	wrapped := putBrokerDefault(uuid.New().String())
 
 	assert.NotEqual(t, http.StatusNotFound, wrapped.Code, "body: %s", wrapped.Body.String())
 	requireErrorText(t, other, ErrCodeInvalidRequest)

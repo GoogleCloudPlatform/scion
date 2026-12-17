@@ -47,15 +47,16 @@ func TestNormalizeWorkloadIdentityTargets_KSACreation(t *testing.T) {
 		Name:                    "broker-a",
 		Capabilities:            &store.BrokerCapabilities{WITargetsV1: true},
 		WorkloadIdentityTargets: []store.WorkloadIdentityTarget{{Profile: "create-only", Pool: "", Namespace: "agents", KSACreation: true}},
-		Profiles:                []store.BrokerProfile{{Name: "create-only", Type: "kubernetes"}},
+		RuntimeTarget:           &api.RuntimeTargetDescriptor{ID: "rt-1", Type: "kubernetes", DisplayName: "GKE"},
 	}
 	plan := WorkloadIdentityMintPlanFor([]*store.RuntimeBroker{broker})
 	assert.Empty(t, plan.PlanTargets())
 	require.Len(t, plan.PlanMissing(), 1)
-	assert.Equal(t, []string{"broker-a/create-only"}, plan.PlanMissing()[0].ProfileNames())
+	assert.Equal(t, []string{"broker-a"}, plan.PlanMissing()[0].ProfileNames())
 }
 
 func ksaCreatableTestBroker(now time.Time, ksaCreation bool, mappings ...store.BrokerProfileSAMapping) *store.RuntimeBroker {
+	_ = mappings
 	reportedAt := now.Add(-time.Minute)
 	var wiTargets []store.WorkloadIdentityTarget
 	if ksaCreation {
@@ -72,15 +73,20 @@ func ksaCreatableTestBroker(now time.Time, ksaCreation bool, mappings ...store.B
 		LastHeartbeat:           reportedAt,
 		Capabilities:            &store.BrokerCapabilities{WITargetsV1: true},
 		WorkloadIdentityTargets: wiTargets,
-		Profiles: []store.BrokerProfile{{
-			Name:                   "gke",
-			Type:                   "kubernetes",
-			MappingsReported:       true,
-			MappingsComplete:       true,
-			MappingsReportVersion:  api.BrokerSAReportVersion,
-			MappingsReportedAt:     &reportedAt,
-			ServiceAccountMappings: mappings,
-		}},
+		RuntimeTarget:           &api.RuntimeTargetDescriptor{ID: "rt-1", Type: "kubernetes", DisplayName: "GKE"},
+	}
+}
+
+func ksaCreatableTestProfile(now time.Time, mappings ...store.BrokerProfileSAMapping) *store.BrokerProfile {
+	reportedAt := now.Add(-time.Minute)
+	return &store.BrokerProfile{
+		Name:                   "gke",
+		Type:                   "kubernetes",
+		MappingsReported:       true,
+		MappingsComplete:       true,
+		MappingsReportVersion:  api.BrokerSAReportVersion,
+		MappingsReportedAt:     &reportedAt,
+		ServiceAccountMappings: mappings,
 	}
 }
 
@@ -89,99 +95,42 @@ func TestProfileSAMappingDecision_Creatable(t *testing.T) {
 	const gsa = "scion-worker@hub-proj.iam.gserviceaccount.com"
 
 	t.Run("creatable when complete, fresh, ksaCreation true, and allowCreate true", func(t *testing.T) {
-		b := ksaCreatableTestBroker(now, true)
-		d := ProfileSAMappingDecisionWithCreate(b, "gke", gsa, true, now)
+		p := ksaCreatableTestProfile(now)
+		d := ProfileSAMappingDecisionOnWithCreate("broker-a", p, gsa, true, true, "wi-agents", now)
 		assert.Equal(t, SAMappingStateCreatable, d.State)
 		assert.Equal(t, "wi-agents", d.Namespace)
-		assert.Nil(t, KubernetesIdentityNotMappedWithCreate(b, "gke", &store.GCPIdentityConfig{
-			MetadataMode:        store.GCPMetadataModeAssign,
-			ServiceAccountEmail: gsa,
-		}, true, now))
 	})
 
 	t.Run("not_mapped when allowCreate is false (experiment off or BYO GSA)", func(t *testing.T) {
-		b := ksaCreatableTestBroker(now, true)
-		d := ProfileSAMappingDecisionWithCreate(b, "gke", gsa, false, now)
+		p := ksaCreatableTestProfile(now)
+		d := ProfileSAMappingDecisionOnWithCreate("broker-a", p, gsa, false, true, "wi-agents", now)
 		assert.Equal(t, SAMappingStateNotMapped, d.State)
-		assert.NotNil(t, KubernetesIdentityNotMappedWithCreate(b, "gke", &store.GCPIdentityConfig{
-			MetadataMode:        store.GCPMetadataModeAssign,
-			ServiceAccountEmail: gsa,
-		}, false, now))
 	})
 
 	t.Run("not_mapped when broker ksaCreation is false", func(t *testing.T) {
-		b := ksaCreatableTestBroker(now, false)
-		d := ProfileSAMappingDecisionWithCreate(b, "gke", gsa, true, now)
+		p := ksaCreatableTestProfile(now)
+		d := ProfileSAMappingDecisionOnWithCreate("broker-a", p, gsa, true, false, "", now)
 		assert.Equal(t, SAMappingStateNotMapped, d.State)
 	})
 
 	t.Run("mapped wins over creatable when GSA is already in ServiceAccountMappings", func(t *testing.T) {
-		b := ksaCreatableTestBroker(now, true, store.BrokerProfileSAMapping{
+		p := ksaCreatableTestProfile(now, store.BrokerProfileSAMapping{
 			GSA: gsa, KSA: "existing-ksa", Namespace: "wi-agents", Source: api.BrokerKSASourceDiscovered,
 		})
-		d := ProfileSAMappingDecisionWithCreate(b, "gke", gsa, true, now)
+		d := ProfileSAMappingDecisionOnWithCreate("broker-a", p, gsa, true, true, "wi-agents", now)
 		assert.Equal(t, SAMappingStateMapped, d.State)
 	})
 
 	t.Run("unknown stays unknown even when ksaCreation and allowCreate are true", func(t *testing.T) {
-		b := ksaCreatableTestBroker(now, true)
-		b.Profiles[0].MappingsComplete = false
-		d := ProfileSAMappingDecisionWithCreate(b, "gke", gsa, true, now)
+		p := ksaCreatableTestProfile(now)
+		p.MappingsComplete = false
+		d := ProfileSAMappingDecisionOnWithCreate("broker-a", p, gsa, true, true, "wi-agents", now)
 		assert.Equal(t, SAMappingStateUnknown, d.State)
 		assert.Equal(t, SAMappingReasonReportIncomplete, d.Reason)
 	})
 }
 
-func TestAssignStatusAndStatusViewAndWarnings_Creatable(t *testing.T) {
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	const mintedGSA = "scion-minted@hub-proj.iam.gserviceaccount.com"
-	const byoGSA = "byo@other-proj.iam.gserviceaccount.com"
-
-	b := ksaCreatableTestBroker(now, true)
-	ab := AssignStatusBrokerFor(b)
-
-	mintedAssign := AssignStatusForWithCreate(ab, "gke", mintedGSA, true, now)
-	assert.Equal(t, SAMappingStateCreatable, mintedAssign.State)
-	assert.Equal(t, "wi-agents", mintedAssign.Namespace)
-	assert.Contains(t, mintedAssign.Message, "KSA created at start:")
-
-	byoAssign := AssignStatusForWithCreate(ab, "gke", byoGSA, false, now)
-	assert.Equal(t, SAMappingStateNotMapped, byoAssign.State)
-
-	svc := New(newUnitDeps())
-	rows := svc.BrokerKubernetesProfileMappings([]*store.RuntimeBroker{b})
-	require.Len(t, rows, 1)
-
-	mappings := GcpSAProfileMappingsFor(mintedGSA, true, rows, now)
-	require.Len(t, mappings, 1)
-	assert.Equal(t, GCPSAMappingCreatable, mappings[0].State)
-	assert.Equal(t, "scion-minted", mappings[0].KubernetesServiceAccount)
-	assert.Equal(t, "wi-agents", mappings[0].Namespace)
-	assert.Equal(t, api.BrokerKSASourceCreated, mappings[0].Source)
-
-	step := GcpSANextStepForBinding(true, mappings, []GCPServiceAccountDefault{{Kind: GCPSADefaultProfile, Profile: "gke"}}, GCPServiceAccountBinding{
-		State:  GCPSABindingUnknown,
-		Reason: GCPSABindingReasonNotChecked,
-	})
-	assert.Equal(t, GCPSANextStepNone, step.Code, "creatable profile must not report a missing mapping nextStep")
-
-	mappedCount, reportedCount, _ := GcpSAMappedCountFor(mintedGSA, true, rows, now)
-	assert.Equal(t, 1, mappedCount)
-	assert.Equal(t, 1, reportedCount)
-
-	view := ProjectSAMappingViewFrom(rows)
-	mintedSA := &store.GCPServiceAccount{Scope: store.ScopeProject, ScopeID: "p1", Email: mintedGSA, Managed: true}
-	byoSA := &store.GCPServiceAccount{Scope: store.ScopeProject, ScopeID: "p1", Email: byoGSA, Managed: false}
-
-	warnsOn := view.WarningsAtWithExperiment([]*store.GCPServiceAccount{mintedSA, byoSA}, true, now)
-	require.Len(t, warnsOn, 1, "only BYO GSA should warn when experiment is on and profile has ksaCreation")
-	assert.Contains(t, warnsOn[0], byoGSA)
-
-	warnsOff := view.WarningsAtWithExperiment([]*store.GCPServiceAccount{mintedSA, byoSA}, false, now)
-	assert.Len(t, warnsOff, 2, "both GSAs warn when experiment is off")
-}
-
-func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing.T) {
+func TestStatusView_CreatableFlatBroker_WorkloadIdentityBoundAndNotBound(t *testing.T) {
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	withWIBindingClock(t, now)
 
@@ -191,7 +140,6 @@ func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing
 	)
 
 	b := ksaCreatableTestBroker(now, true)
-	ab := AssignStatusBrokerFor(b)
 	sa := &store.GCPServiceAccount{
 		ID:                 "sa-minted",
 		Scope:              store.ScopeProject,
@@ -202,9 +150,8 @@ func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing
 		VerificationStatus: store.GCPVerificationVerified,
 		Managed:            true,
 	}
-	defaults := []GCPServiceAccountDefault{{Kind: GCPSADefaultProfile, Profile: "gke"}}
 
-	t.Run("creatable profile with Workload Identity binding bound checks conventional KSA and nextStep is none", func(t *testing.T) {
+	t.Run("Workload Identity binding bound checks conventional KSA and nextStep is none", func(t *testing.T) {
 		admin := &wiReadStubAdmin{
 			membersFn: func(int, string, string) ([]string, error) {
 				return []string{expectedMember}, nil
@@ -213,24 +160,8 @@ func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing
 		deps := newUnitDeps()
 		deps.iamAdmin = admin
 		svc := New(deps)
-		rows := svc.BrokerKubernetesProfileMappings([]*store.RuntimeBroker{b})
-		mappings := GcpSAProfileMappingsFor(mintedGSA, true, rows, now)
-		binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, now)
-		step := GcpSANextStepForBinding(true, mappings, defaults, binding)
-
-		assign := AssignStatusForWithCreate(ab, "gke", mintedGSA, true, now)
-		assert.Equal(t, SAMappingStateCreatable, assign.State)
-		assert.Contains(t, assign.Message, "KSA created at start:")
-
-		require.Len(t, mappings, 1)
-		assert.Equal(t, GCPSAMappingCreatable, mappings[0].State)
-		assert.Equal(t, "scion-minted", mappings[0].KubernetesServiceAccount)
-		assert.Equal(t, "wi-agents", mappings[0].Namespace)
-		assert.Equal(t, api.BrokerKSASourceCreated, mappings[0].Source)
-		require.NotNil(t, mappings[0].WorkloadIdentityBinding)
-		assert.Equal(t, GCPSABindingBound, mappings[0].WorkloadIdentityBinding.State)
-		assert.Equal(t, expectedMember, mappings[0].WorkloadIdentityBinding.Member)
-		assert.Empty(t, mappings[0].WorkloadIdentityBinding.ManualStep)
+		binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, nil, now)
+		step := GcpSANextStepForBinding(true, nil, nil, binding)
 
 		assert.Equal(t, GCPSABindingBound, binding.State)
 		require.Len(t, binding.Targets, 1)
@@ -242,7 +173,7 @@ func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing
 		assert.Equal(t, "Nothing missing that the hub can check.", step.Message)
 	})
 
-	t.Run("creatable profile with Workload Identity binding not_bound keeps KSA created at start and returns not_bound grant step", func(t *testing.T) {
+	t.Run("Workload Identity binding not_bound returns not_bound grant step", func(t *testing.T) {
 		admin := &wiReadStubAdmin{
 			membersFn: func(int, string, string) ([]string, error) {
 				return nil, nil
@@ -251,22 +182,8 @@ func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing
 		deps := newUnitDeps()
 		deps.iamAdmin = admin
 		svc := New(deps)
-		rows := svc.BrokerKubernetesProfileMappings([]*store.RuntimeBroker{b})
-		mappings := GcpSAProfileMappingsFor(mintedGSA, true, rows, now)
-		binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, now)
-		step := GcpSANextStepForBinding(true, mappings, defaults, binding)
-
-		assign := AssignStatusForWithCreate(ab, "gke", mintedGSA, true, now)
-		assert.Equal(t, SAMappingStateCreatable, assign.State)
-		assert.Contains(t, assign.Message, "KSA created at start:")
-
-		require.Len(t, mappings, 1)
-		assert.Equal(t, GCPSAMappingCreatable, mappings[0].State)
-		assert.Equal(t, "scion-minted", mappings[0].KubernetesServiceAccount)
-		require.NotNil(t, mappings[0].WorkloadIdentityBinding)
-		assert.Equal(t, GCPSABindingNotBound, mappings[0].WorkloadIdentityBinding.State)
-		assert.Equal(t, expectedMember, mappings[0].WorkloadIdentityBinding.Member)
-		assert.Contains(t, mappings[0].WorkloadIdentityBinding.ManualStep, expectedMember)
+		binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, nil, now)
+		step := GcpSANextStepForBinding(true, nil, nil, binding)
 
 		assert.Equal(t, GCPSABindingNotBound, binding.State)
 		require.Len(t, binding.Targets, 1)

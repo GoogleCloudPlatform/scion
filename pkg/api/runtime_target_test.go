@@ -82,7 +82,7 @@ func TestRuntimeTargetMismatch_MessageAndDetails(t *testing.T) {
 
 func TestFlatRuntimeBrokerErrorCodes_Distinct(t *testing.T) {
 	codes := []string{
-		ErrCodeRuntimeTargetMismatch, ErrCodeRuntimeProfileUnsupported, ErrCodeRuntimeTargetRequired,
+		ErrCodeRuntimeTargetMismatch, ErrCodeRuntimeTargetRequired,
 		ErrCodeRuntimeTargetAckMissing, ErrCodeRuntimeTargetBindingConflict,
 		ErrCodeFlatRuntimeBrokerRemoteUnsupported, ErrCodeFlatRuntimeBrokerNotRegistered,
 	}

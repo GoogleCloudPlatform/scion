@@ -478,4 +478,99 @@ describe('scion-page-broker-area-detail', () => {
     expect(lcfg.shadowRoot!.querySelectorAll('.registration-hint')).toHaveLength(0);
     expect(lcfg.shadowRoot!.querySelector('.instance-config')).toBeNull();
   });
+
+  describe('header de-register broker action', () => {
+    it('shows runtime target label directly without Flat/Legacy badge', async () => {
+      const el = await mount({ ...FLAT_K8S, _capabilities: { actions: ['read'] } });
+      const badge = el.shadowRoot!.querySelector('.kind-badge');
+      expect(badge?.textContent?.trim()).toBe('kubernetes · Cluster A · ns agents');
+      expect(badge?.textContent).not.toContain('Flat');
+      expect(badge?.textContent).not.toContain('Legacy');
+    });
+
+    it('hides De-register button without delete capability', async () => {
+      const el = await mount({ ...FLAT_K8S, _capabilities: { actions: ['read', 'update'] } });
+      expect(el.shadowRoot!.querySelector('[data-testid="broker-deregister-action"]')).toBeNull();
+    });
+
+    it('de-registers offline Hub-managed broker on confirm and navigates to /brokers', async () => {
+      const offlineHub = {
+        ...FLAT_K8S,
+        id: 'b-hub-offline-detail',
+        name: 'offline-hub-broker',
+        status: 'offline' as const,
+        connectionState: 'disconnected',
+        hostedByThisServer: true,
+        _capabilities: { actions: ['read', 'delete'] },
+      };
+      const origFetch = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        if (url === `/api/v1/runtime-brokers/${offlineHub.id}` && init?.method === 'DELETE') {
+          return new Response(null, { status: 204 });
+        }
+        return origFetch(url, init);
+      });
+      const el = await mount(offlineHub);
+      const btn = el.shadowRoot!.querySelector(
+        '[data-testid="broker-deregister-action"]'
+      ) as HTMLElement;
+      expect(btn).not.toBeNull();
+      btn.click();
+      await el.updateComplete;
+
+      const dialog = el.shadowRoot!.querySelector('[data-testid="broker-deregister-dialog"]')!;
+      expect(dialog.hasAttribute('open')).toBe(true);
+      expect(dialog.textContent).toContain('offline-hub-broker');
+
+      const navigated: string[] = [];
+      const onNav = (e: Event) => {
+        const detail = (e as CustomEvent<{ path?: string }>).detail;
+        if (detail?.path) navigated.push(detail.path);
+      };
+      window.addEventListener('nav-click', onNav);
+      try {
+        (
+          el.shadowRoot!.querySelector('[data-testid="broker-deregister-confirm"]') as HTMLElement
+        ).click();
+        await vi.waitFor(() => {
+          expect(navigated).toContain('/brokers');
+        });
+      } finally {
+        window.removeEventListener('nav-click', onNav);
+      }
+
+      const deleteCall = fetchMock.mock.calls.find(
+        ([u, init]) => u === `/api/v1/runtime-brokers/${offlineHub.id}` && init?.method === 'DELETE'
+      );
+      expect(deleteCall).toBeDefined();
+    });
+
+    it('shows API error inline when DELETE fails from detail page', async () => {
+      const target = {
+        ...FLAT_K8S,
+        id: 'b-del-err',
+        _capabilities: { actions: ['read', 'delete'] },
+      };
+      const origFetch = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        if (url === `/api/v1/runtime-brokers/${target.id}` && init?.method === 'DELETE') {
+          return jsonResponse({ error: { code: 'internal_error', message: 'delete failed' } }, 500);
+        }
+        return origFetch(url, init);
+      });
+      const el = await mount(target);
+      (
+        el.shadowRoot!.querySelector('[data-testid="broker-deregister-action"]') as HTMLElement
+      ).click();
+      await el.updateComplete;
+      (
+        el.shadowRoot!.querySelector('[data-testid="broker-deregister-confirm"]') as HTMLElement
+      ).click();
+      await settle(el);
+
+      const dialog = el.shadowRoot!.querySelector('[data-testid="broker-deregister-dialog"]')!;
+      expect(dialog.hasAttribute('open')).toBe(true);
+      expect(dialog.querySelector('.deregister-error')?.textContent).toContain('delete failed');
+    });
+  });
 });

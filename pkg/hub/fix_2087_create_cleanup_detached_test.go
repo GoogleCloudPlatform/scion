@@ -231,10 +231,10 @@ func TestCreateAgent_CanceledRequest_ManagedFailureCleanupStillRuns(t *testing.T
 	setAgentQuotaLimits(t, s)
 
 	cancel, serve := newCancelableCreate(t, srv, CreateAgentRequest{
-		Name:      "canceled-managed-agent",
-		ProjectID: project.ID,
-		Task:      "do something",
-		Profile:   ManagedAgentsProfile,
+		Name:         "canceled-managed-agent",
+		ProjectID:    project.ID,
+		Task:         "do something",
+		ManagedAgent: true,
 	})
 	backend.cancelRequest = cancel
 	serve()

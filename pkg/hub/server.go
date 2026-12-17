@@ -2688,11 +2688,6 @@ type Server struct {
 	// reads that failed (the startup repair then counts the broker as
 	// present), exported on the same counter with cause=broker_record_read.
 	brokerPresenceRecordReadFallbacks atomic.Int64
-	// conversionPlanDrops counts conversion plan snapshots dropped for
-	// being over a cap or not decoding (conversion_plan.go), exported as
-	// scion.hub.broker.conversion_plan_dropped. It counts only; no
-	// snapshot content is kept.
-	conversionPlanDrops atomic.Int64
 
 	// triggerInstallationRoleFallbackCount counts how many times dispatchAgentAction.Authorize
 	// resolved an empty agentRole on an installation-token trigger via the fire-time fallback
@@ -7926,20 +7921,6 @@ func (s *Server) applyScheduledProjectDefaultGCPIdentity(ctx context.Context, ag
 		slog.Debug("GCP identity chosen by default", "source", "project-broker-default",
 			"project_id", agent.ProjectID, "agent", agent.Name, "broker_id", agent.RuntimeBrokerID, "broker", tier.BrokerLabel(), "sa_id", cfg.ServiceAccountID)
 		return store.SAAssignmentOriginScheduledProjectBrokerDefault, nil
-	}
-	// A per-profile default for the profile this agent runs under wins over
-	// the project-wide default, as on the create path.
-	if profileName, profileSAID := s.profileDefaultSAUnlessPinned(ctx, agent, agent.RuntimeBrokerID, project); profileSAID != "" {
-		cfg, err := s.resolveDefaultSAAssignmentCore(ctx, nil, agent.ProjectID,
-			profileSAID, SurfaceProjectDefault, profileDefaultTier(profileName))
-		if err != nil {
-			return "", err
-		}
-		agent.AppliedConfig.GCPIdentity = cfg
-		pinResolvedProfile(agent.AppliedConfig, profileName)
-		slog.Debug("GCP identity chosen by default", "source", "project-profile-default",
-			"project_id", agent.ProjectID, "agent", agent.Name, "profile", profileName, "sa_id", cfg.ServiceAccountID)
-		return store.SAAssignmentOriginScheduledProjectProfileDefault, nil
 	}
 	projectSettings := projectSettingsFromAnnotations(project)
 	switch projectSettings.DefaultGCPIdentityMode {

@@ -120,10 +120,10 @@ func TestCreateAgent_ManagedAgentCreateFailure_ReleasesQuota(t *testing.T) {
 	ctx := context.Background()
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-		Name:      "managed-fail-agent",
-		ProjectID: project.ID,
-		Task:      "do something",
-		Profile:   ManagedAgentsProfile,
+		Name:         "managed-fail-agent",
+		ProjectID:    project.ID,
+		Task:         "do something",
+		ManagedAgent: true,
 	})
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
 

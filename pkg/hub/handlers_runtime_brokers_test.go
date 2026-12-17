@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -886,16 +887,13 @@ func TestBrokerHeartbeat_NoRuntimeGuessPersisted(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-runtime-broker"),
-		Name:   "HB Runtime Broker",
-		Slug:   "hb-runtime-broker",
-		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
-		Created: time.Now(),
-		Updated: time.Now(),
+		ID:            tid("hb-runtime-broker"),
+		Name:          "HB Runtime Broker",
+		Slug:          "hb-runtime-broker",
+		Status:        store.BrokerStatusOnline,
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-hb-k8s"), Type: "kubernetes", DisplayName: "k8s-prod"},
+		Created:       time.Now(),
+		Updated:       time.Now(),
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 
@@ -937,12 +935,10 @@ func TestBrokerHeartbeat_NoRuntimeGuessPersisted(t *testing.T) {
 
 	updated := getAgentState(t, s, agent.Slug, project.ID)
 	assert.Empty(t, updated.Runtime, "a heartbeat must not persist a runtime guess")
-	require.NotNil(t, updated.AppliedConfig)
-	assert.Equal(t, "k8s-prod", updated.AppliedConfig.Profile)
 
 	srv.enrichAgentRuntime(ctx, updated)
 	assert.Equal(t, "kubernetes", updated.Runtime,
-		"display enrichment resolves the agent's own profile, not the broker's first profile")
+		"display enrichment resolves the broker's runtime target type")
 }
 
 // TestBrokerHeartbeat_UnresolvedProfileDoesNotBackfillRuntime is the
@@ -954,14 +950,10 @@ func TestBrokerHeartbeat_UnresolvedProfileDoesNotBackfillRuntime(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-runtime-broker-unresolved"),
-		Name:   "HB Runtime Broker Unresolved",
-		Slug:   "hb-runtime-broker-unresolved",
-		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		ID:      tid("hb-runtime-broker-unresolved"),
+		Name:    "HB Runtime Broker Unresolved",
+		Slug:    "hb-runtime-broker-unresolved",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1019,14 +1011,10 @@ func TestBrokerHeartbeat_NeverOverwritesExplicitRuntime(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-runtime-broker-no-overwrite"),
-		Name:   "HB Runtime Broker No Overwrite",
-		Slug:   "hb-runtime-broker-no-overwrite",
-		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		ID:      tid("hb-runtime-broker-no-overwrite"),
+		Name:    "HB Runtime Broker No Overwrite",
+		Slug:    "hb-runtime-broker-no-overwrite",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1093,14 +1081,10 @@ func TestBrokerHeartbeat_RuntimeNotOverwrittenWhenProfileFirstBackfilledSamePass
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-runtime-broker-refresh"),
-		Name:   "HB Runtime Broker Refresh",
-		Slug:   "hb-runtime-broker-refresh",
-		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "docker-default", Type: "docker", Available: true},
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		ID:      tid("hb-runtime-broker-refresh"),
+		Name:    "HB Runtime Broker Refresh",
+		Slug:    "hb-runtime-broker-refresh",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1166,13 +1150,10 @@ func TestBrokerHeartbeat_BrokerLoadedOnceForCapabilitiesAndBackfill(t *testing.T
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-load-once-broker"),
-		Name:   "HB Load Once Broker",
-		Slug:   "hb-load-once-broker",
-		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		ID:           tid("hb-load-once-broker"),
+		Name:         "HB Load Once Broker",
+		Slug:         "hb-load-once-broker",
+		Status:       store.BrokerStatusOnline,
 		Capabilities: &store.BrokerCapabilities{Sync: true},
 		Created:      time.Now(),
 		Updated:      time.Now(),
@@ -1266,13 +1247,10 @@ func TestBrokerHeartbeat_NoBrokerLoadWhenNothingNeedsIt(t *testing.T) {
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-no-load-broker"),
-		Name:   "HB No Load Broker",
-		Slug:   "hb-no-load-broker",
-		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		ID:      tid("hb-no-load-broker"),
+		Name:    "HB No Load Broker",
+		Slug:    "hb-no-load-broker",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}
@@ -1335,13 +1313,10 @@ func TestBrokerHeartbeat_BrokerLoadErrorDoesNotCrashOrBlockStatusUpdate(t *testi
 	ctx := context.Background()
 
 	broker := &store.RuntimeBroker{
-		ID:     tid("hb-load-err-broker"),
-		Name:   "HB Load Err Broker",
-		Slug:   "hb-load-err-broker",
-		Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{
-			{Name: "k8s-prod", Type: "kubernetes", Available: true},
-		},
+		ID:      tid("hb-load-err-broker"),
+		Name:    "HB Load Err Broker",
+		Slug:    "hb-load-err-broker",
+		Status:  store.BrokerStatusOnline,
 		Created: time.Now(),
 		Updated: time.Now(),
 	}

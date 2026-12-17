@@ -554,7 +554,7 @@ func TestResolveMoveBundleSecretFileTargets_ForwardedOnPrecheckAndExport(t *test
 func TestReincarnateMove_BundleDryRun_HandlerWiring(t *testing.T) {
 	setup := func(t *testing.T, enableExp bool) *moveFixture {
 		t.Helper()
-		f := setupForceMoveFixture(t, false, func(dst *store.RuntimeBroker) {
+		f := setupForceMoveFixture(t, true, func(dst *store.RuntimeBroker) {
 			dst.AutoProvide = true
 			dst.Capabilities = &store.BrokerCapabilities{
 				Reprovision:       true,
@@ -625,7 +625,7 @@ func TestReincarnateMove_BundleDryRun_HandlerWiring(t *testing.T) {
 func TestReincarnateMove_EmptyPerAgent_BundleWorkspaceGate(t *testing.T) {
 	setup := func(t *testing.T, enableExp bool, withStorage bool) *moveFixture {
 		t.Helper()
-		f := setupForceMoveFixture(t, false, func(dst *store.RuntimeBroker) {
+		f := setupForceMoveFixture(t, true, func(dst *store.RuntimeBroker) {
 			dst.AutoProvide = true
 			dst.Capabilities = &store.BrokerCapabilities{
 				Reprovision:       true,

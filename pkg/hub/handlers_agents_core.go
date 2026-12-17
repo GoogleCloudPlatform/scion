@@ -566,15 +566,9 @@ type CreateAgentRequest struct {
 	Template        string `json:"template"`
 	HarnessConfig   string `json:"harnessConfig,omitempty"` // Explicit harness config name (used during sync when template may not be on Hub)
 	HarnessAuth     string `json:"harnessAuth,omitempty"`   // Late-binding override for auth_selected_type
-	// Profile selects a legacy Runtime Broker settings profile. Passing
-	// ManagedAgentsProfile ("managed-agents") is accepted only as a bounded
-	// legacy migration adapter at the create entry boundary (normalized to
-	// ManagedAgent=true and Profile=""), scheduled for removal in P6
-	// (ptone/scion#3292).
-	Profile string `json:"profile,omitempty"`
 	// ManagedAgent selects hub-direct managed-agent execution (e.g. managed:google),
-	// bypassing Runtime Brokers entirely. Mutually exclusive with RuntimeBrokerID,
-	// ExpectedRuntimeTargetID, and Runtime Broker Profile selection.
+	// bypassing Runtime Brokers entirely. Mutually exclusive with RuntimeBrokerID
+	// and ExpectedRuntimeTargetID.
 	ManagedAgent  bool              `json:"managedAgent,omitempty"`
 	Task          string            `json:"task,omitempty"`
 	Branch        string            `json:"branch,omitempty"`
@@ -2584,7 +2578,7 @@ func (s *Server) createAgentInProject(
 		// Gate workspace sharing modes that the target broker/profile cannot run
 		// (empty-per-agent without emptyPerAgentWorkspace, or worktree-per-agent
 		// on Cloud Run): 412 before anything is persisted.
-		if !s.requireWorkspaceModeBrokerCapability(ctx, w, project, runtimeBrokerID, req.Profile, nil) {
+		if !s.requireWorkspaceModeBrokerCapability(ctx, w, project, runtimeBrokerID, "", nil) {
 			return
 		}
 	}
@@ -2695,7 +2689,7 @@ func (s *Server) createAgentInProject(
 	}
 	var placement store.PinnedPlacement
 	if !req.ManagedAgent && existingAgent == nil {
-		if placement, err = s.flatCreatePlacement(ctx, resolvedBroker, req.Profile, req.ExpectedRuntimeTargetID); err != nil {
+		if placement, err = s.flatCreatePlacement(ctx, resolvedBroker, req.ExpectedRuntimeTargetID); err != nil {
 			writeRuntimeTargetRefusal(w, err)
 			return
 		}
@@ -2712,7 +2706,7 @@ func (s *Server) createAgentInProject(
 		// Fall through to create a new agent below. handleExistingAgent ran
 		// the same new-create checks before the delete.
 		if !req.ManagedAgent {
-			if placement, err = s.flatCreatePlacement(ctx, resolvedBroker, req.Profile, req.ExpectedRuntimeTargetID); err != nil {
+			if placement, err = s.flatCreatePlacement(ctx, resolvedBroker, req.ExpectedRuntimeTargetID); err != nil {
 				writeRuntimeTargetRefusal(w, err)
 				return
 			}
@@ -3169,24 +3163,6 @@ func (s *Server) createAgentInProject(
 		defaultIdentityMode = cfg.MetadataMode
 		slog.Debug("GCP identity chosen by default", "source", "project-broker-default",
 			"project_id", projectID, "agent", agent.Name, "broker_id", runtimeBrokerID, "broker", tier.BrokerLabel(), "sa_id", cfg.ServiceAccountID)
-	} else if profileName, profileSAID := s.profileDefaultSAUnlessPinned(ctx, agent, runtimeBrokerID, project); profileSAID != "" {
-		// No explicit GCP identity, and the project sets a default service
-		// account for the profile this agent runs under. It is more specific
-		// than the project-wide default below and wins over it, including an
-		// explicit project "block" (block is not offered on Kubernetes,
-		// ptone/scion#2328, where per-profile defaults matter most).
-		tier := profileDefaultTier(profileName)
-		cfg, ok := s.resolveDefaultSAAssignment(ctx, w, r, projectID, profileSAID, SurfaceProjectDefault, tier)
-		if !ok {
-			return
-		}
-		agent.AppliedConfig.GCPIdentity = cfg
-		saOrigin = store.SAAssignmentOriginCreateProjectProfileDefault
-		defaultIdentityTier = &tier
-		defaultIdentityMode = cfg.MetadataMode
-		pinResolvedProfile(agent.AppliedConfig, profileName)
-		slog.Debug("GCP identity chosen by default", "source", "project-profile-default",
-			"project_id", projectID, "agent", agent.Name, "profile", profileName, "sa_id", cfg.ServiceAccountID)
 	} else {
 		// No explicit GCP identity — check project default, then fall back to
 		// the hub default, then to unset (the broker applies its runtime
@@ -5039,31 +5015,10 @@ func resolveAgentRuntime(agent *store.Agent, broker *store.RuntimeBroker) string
 	if agent == nil || broker == nil {
 		return ""
 	}
-	if agent.AppliedConfig != nil && agent.AppliedConfig.Profile != "" {
-		for _, p := range broker.Profiles {
-			if p.Name == agent.AppliedConfig.Profile {
-				return p.Type
-			}
-		}
+	if broker.RuntimeTarget != nil {
+		return broker.RuntimeTarget.Type
 	}
-	return commonProfileType(broker.Profiles)
-}
-
-// commonProfileType returns the shared type of profiles, or "" if profiles
-// is empty or its entries don't all share the same non-empty type.
-func commonProfileType(profiles []store.BrokerProfile) string {
-	var t string
-	for _, p := range profiles {
-		if p.Type == "" {
-			return ""
-		}
-		if t == "" {
-			t = p.Type
-		} else if t != p.Type {
-			return ""
-		}
-	}
-	return t
+	return ""
 }
 
 // enrichAgents populates Project, ProjectSlug and RuntimeBrokerName fields for a slice of agents.
@@ -7978,23 +7933,8 @@ func (s *Server) writeFinalizeBrokerRuntimeUnavailable(ctx context.Context, w ht
 }
 
 func knownBrokerProfileNames(broker *store.RuntimeBroker) []string {
-	if broker == nil || broker.IsFlat() || len(broker.Profiles) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(broker.Profiles))
-	names := make([]string, 0, len(broker.Profiles))
-	for _, p := range broker.Profiles {
-		if p.Name == "" || len(p.Name) > maxRelayedProfileNameLen || !isPrintableProfileName(p.Name) {
-			continue
-		}
-		if _, ok := seen[p.Name]; ok {
-			continue
-		}
-		seen[p.Name] = struct{}{}
-		names = append(names, p.Name)
-	}
-	slices.Sort(names)
-	return names
+	_ = broker
+	return nil
 }
 
 func isPrintableProfileName(s string) bool {
@@ -8284,11 +8224,11 @@ func brokerLayoutClientDetails(details map[string]interface{}) map[string]interf
 // is reported as not cloudrun-sandbox, so no host service account is
 // assigned on a guess.
 func resolvePassthroughProfile(broker *store.RuntimeBroker, profileName string) (resolvedProfile string, isSandbox bool) {
-	resolvedProfile, runtimeType, ok := resolveAgentRuntimeProfileType(broker, profileName)
-	if !ok {
+	_ = profileName
+	if broker == nil || broker.RuntimeTarget == nil {
 		return "", false
 	}
-	return resolvedProfile, runtimeType == "cloudrun-sandbox"
+	return "", broker.RuntimeTarget.Type == "cloudrun-sandbox"
 }
 
 // translatePassthroughForSandbox translates a passthrough GCP identity config

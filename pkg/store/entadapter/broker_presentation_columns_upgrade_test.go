@@ -59,7 +59,6 @@ func runBrokerPresentationColumnsAdditiveUpgrade(t *testing.T, client *ent.Clien
 	legacyID := uuid.NewString()
 	require.NoError(t, cs.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
 		ID: legacyID, Name: "legacy", Slug: "legacy", Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}},
 	}))
 	evict := false
 	p := &api.RuntimeTargetPresentation{

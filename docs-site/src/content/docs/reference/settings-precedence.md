@@ -1311,7 +1311,7 @@ What this means in practice:
 - When the Hub rewrites an agent's explicit image for a dispatch, it uses only the target Runtime
   Broker's reported `SCION_IMAGE_REGISTRY`, never the Hub's own. For a remote Runtime Broker, the
   file tiers are the Hub's own settings file; images taken from a template are resolved by the
-  Runtime Broker with its own settings file. For a flat Runtime Broker the Hub does not rewrite the
+  Runtime Broker with its own settings file. For a Runtime Broker the Hub does not rewrite the
   image, and the Runtime Broker resolves it with its instance value.
 - `SCION_MAINTENANCE_IMAGE_REGISTRY` applies only to maintenance image builds. It is not an agent
   image registry, and a Runtime Broker does not start with it as the only registry. The Hub logs a
@@ -1409,7 +1409,7 @@ Notes:
   profile `image_tag` copied from the settings file is never shown in the Hub's profile settings,
   and saving the profiles does not turn it into a saved Hub value, so a later edit of the settings
   file still applies.
-- A flat Runtime Broker instance has no `image_tag`; converting a profile that sets one reports
+- A Runtime Broker instance has no `image_tag`; converting a profile that sets one reports
   it as not converted.
 - With `version`, moving the Hub to a new version makes new agents request images with that
   version's tag. Missing images are reported by the image check; build them first.

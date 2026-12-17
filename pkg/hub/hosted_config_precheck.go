@@ -310,17 +310,12 @@ func hostedRuntimeKind(ctx context.Context, st store.Store, agent *store.Agent) 
 		return ""
 	}
 	broker, err := st.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
-	if err != nil || broker == nil {
+	if err != nil || broker == nil || broker.RuntimeTarget == nil {
 		return ""
 	}
-	profile := ""
-	if agent.AppliedConfig != nil {
-		profile = agent.AppliedConfig.Profile
-	}
-	_, typ, ok := resolveAgentRuntimeProfileType(broker, profile)
-	typ = strings.ToLower(strings.TrimSpace(typ))
+	typ := strings.ToLower(strings.TrimSpace(broker.RuntimeTarget.Type))
 	switch {
-	case !ok || typ == "":
+	case typ == "":
 		return ""
 	case isKubernetesRuntimeType(typ):
 		return hostedguard.RuntimeKubernetes

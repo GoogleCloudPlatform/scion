@@ -257,16 +257,8 @@ func WorkloadIdentityMintPlanFor(brokers []*store.RuntimeBroker) WorkloadIdentit
 			covered[t.Profile] = true
 		}
 		var missing []string
-		if flat {
-			if b.RuntimeTarget != nil && IsKubernetesRuntimeType(b.RuntimeTarget.Type) && len(covered) == 0 {
-				missing = append(missing, label(""))
-			}
-		} else {
-			for _, p := range b.Profiles {
-				if IsKubernetesBrokerProfile(p) && !covered[p.Name] {
-					missing = append(missing, label(p.Name))
-				}
-			}
+		if flat && b.RuntimeTarget != nil && IsKubernetesRuntimeType(b.RuntimeTarget.Type) && len(covered) == 0 {
+			missing = append(missing, label(""))
 		}
 		if len(missing) > 0 {
 			sort.Strings(missing)

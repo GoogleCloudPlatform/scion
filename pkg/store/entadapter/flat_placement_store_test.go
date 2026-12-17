@@ -113,8 +113,6 @@ func runFlatPlacementAdditiveUpgrade(t *testing.T, client *ent.Client, raw *sql.
 
 	legacyBroker := &store.RuntimeBroker{
 		ID: uuid.NewString(), Name: "legacy", Slug: "legacy", Status: store.BrokerStatusOnline,
-		Profiles:       []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}, {Name: "batch", Type: "kubernetes", Context: "c", Namespace: "n", Available: true}},
-		DefaultProfile: "local",
 	}
 	require.NoError(t, brokers.CreateRuntimeBroker(ctx, legacyBroker))
 	legacyAgent := makeAgent(pid.String(), "legacy-agent")
@@ -143,8 +141,6 @@ func runFlatPlacementAdditiveUpgrade(t *testing.T, client *ent.Client, raw *sql.
 	gotBroker, err := brokers.GetRuntimeBroker(ctx, legacyBroker.ID)
 	require.NoError(t, err)
 	assert.Nil(t, gotBroker.RuntimeTarget, "legacy broker must read as legacy")
-	assert.Equal(t, legacyBroker.Profiles, gotBroker.Profiles)
-	assert.Equal(t, "local", gotBroker.DefaultProfile)
 
 	gotAgent, err := agents.GetAgent(ctx, legacyAgent.ID)
 	require.NoError(t, err)
@@ -265,10 +261,9 @@ func TestUpdateRuntimeBroker_PreservesRuntimeTarget(t *testing.T) {
 	b := fs.createBroker(t, flatBroker("flat", store.BrokerStatusOnline, dockerTarget()))
 	want := *b.RuntimeTarget
 
-	// A write-back from a model without a target, with a profiles rewrite.
+	// A write-back from a model without a target.
 	b.RuntimeTarget = nil
 	b.Status = store.BrokerStatusOffline
-	b.Profiles = []store.BrokerProfile{{Name: "x", Type: "docker"}}
 	require.NoError(t, fs.brokers.UpdateRuntimeBroker(ctx, b))
 
 	got, err := fs.brokers.GetRuntimeBroker(ctx, b.ID)
@@ -278,25 +273,11 @@ func TestUpdateRuntimeBroker_PreservesRuntimeTarget(t *testing.T) {
 	assert.Equal(t, want, *got.RuntimeTarget)
 }
 
-func TestUpdateRuntimeBroker_StripsProfilesOnFlatRow(t *testing.T) {
+func TestGetRuntimeBroker_IgnoresLeftoverLegacyProfileColumns(t *testing.T) {
 	ctx := context.Background()
 	fs := newFlatStores(t)
 	b := fs.createBroker(t, flatBroker("flat", store.BrokerStatusOnline, dockerTarget()))
-	b.Profiles = []store.BrokerProfile{{Name: "local", Type: "docker"}}
-	b.DefaultProfile = "local"
-	require.NoError(t, fs.brokers.UpdateRuntimeBroker(ctx, b))
-
-	got, err := fs.brokers.GetRuntimeBroker(ctx, b.ID)
-	require.NoError(t, err)
-	assert.Empty(t, got.Profiles)
-	assert.Empty(t, got.DefaultProfile)
-}
-
-func TestUpdateRuntimeBroker_FlatRowWithLeftoverProfiles(t *testing.T) {
-	ctx := context.Background()
-	fs := newFlatStores(t)
-	b := fs.createBroker(t, flatBroker("flat", store.BrokerStatusOnline, dockerTarget()))
-	// An older binary left profiles on the flat row (written directly).
+	// An older binary left legacy profiles/default_profile columns populated in SQL.
 	uid, err := parseUUID(b.ID)
 	require.NoError(t, err)
 	_, err = fs.client.RuntimeBroker.UpdateOneID(uid).
@@ -305,10 +286,9 @@ func TestUpdateRuntimeBroker_FlatRowWithLeftoverProfiles(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	// A capability-only read-modify-write succeeds and heals the row.
+	// Reading and updating the row succeeds without error and never emits profiles.
 	cur, err := fs.brokers.GetRuntimeBroker(ctx, b.ID)
 	require.NoError(t, err)
-	require.NotEmpty(t, cur.Profiles)
 	cur.Capabilities = &store.BrokerCapabilities{Sync: true}
 	require.NoError(t, fs.brokers.UpdateRuntimeBroker(ctx, cur))
 
@@ -316,59 +296,16 @@ func TestUpdateRuntimeBroker_FlatRowWithLeftoverProfiles(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got.Capabilities)
 	assert.True(t, got.Capabilities.Sync)
-	assert.Empty(t, got.Profiles)
-	assert.Empty(t, got.DefaultProfile)
 	assert.NotNil(t, got.RuntimeTarget)
-}
-
-// TestUpdateRuntimeBroker_NonFlatProfilesReplacedWithKubernetesProfile mirrors
-// the GCP-identity dispatch fixture: a legacy row's profiles are replaced by a
-// single kubernetes profile.
-func TestUpdateRuntimeBroker_NonFlatProfilesReplacedWithKubernetesProfile(t *testing.T) {
-	ctx := context.Background()
-	fs := newFlatStores(t)
-	b := fs.createBroker(t, &store.RuntimeBroker{ID: uuid.NewString(), Name: "legacy", Slug: "legacy",
-		Status: store.BrokerStatusOnline, Profiles: []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}}, DefaultProfile: "local"})
-	b.Profiles = []store.BrokerProfile{{Name: "gke", Type: "kubernetes", Context: "ctx", Namespace: "ns", Available: true}}
-	b.DefaultProfile = "gke"
-	require.NoError(t, fs.brokers.UpdateRuntimeBroker(ctx, b))
-
-	got, err := fs.brokers.GetRuntimeBroker(ctx, b.ID)
-	require.NoError(t, err)
-	assert.Equal(t, b.Profiles, got.Profiles)
-	assert.Equal(t, "gke", got.DefaultProfile)
-	assert.Nil(t, got.RuntimeTarget)
-}
-
-// TestUpdateRuntimeBroker_NonFlatEndpointOnlyUpdate mirrors the reconcile
-// fixture: an Endpoint-only update of a legacy row.
-func TestUpdateRuntimeBroker_NonFlatEndpointOnlyUpdate(t *testing.T) {
-	ctx := context.Background()
-	fs := newFlatStores(t)
-	profiles := []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}}
-	b := fs.createBroker(t, &store.RuntimeBroker{ID: uuid.NewString(), Name: "legacy", Slug: "legacy",
-		Status: store.BrokerStatusOnline, Profiles: profiles, DefaultProfile: "local"})
-	b.Endpoint = "http://broker.example:9800"
-	require.NoError(t, fs.brokers.UpdateRuntimeBroker(ctx, b))
-
-	got, err := fs.brokers.GetRuntimeBroker(ctx, b.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "http://broker.example:9800", got.Endpoint)
-	assert.Equal(t, profiles, got.Profiles)
-	assert.Equal(t, "local", got.DefaultProfile)
 }
 
 func TestCreateRuntimeBroker_RuntimeTargetRoundTrip(t *testing.T) {
 	fs := newFlatStores(t)
 	b := flatBroker("flat", store.BrokerStatusOnline, dockerTarget())
-	b.Profiles = []store.BrokerProfile{{Name: "local", Type: "docker"}}
-	b.DefaultProfile = "local"
 	got := fs.createBroker(t, b)
 	require.NotNil(t, got.RuntimeTarget)
 	assert.Equal(t, *b.RuntimeTarget, *got.RuntimeTarget)
 	assert.True(t, got.IsFlat())
-	assert.Empty(t, got.Profiles, "profiles never persist on a flat row")
-	assert.Empty(t, got.DefaultProfile)
 }
 
 func TestRuntimeTargetID_UniqueIndex(t *testing.T) {

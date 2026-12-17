@@ -21,25 +21,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ptone/scion#3933: in Hub mode, scion create sends -p and --broker to the
-// Hub, as scion start does, so an explicit flag wins over the project and
-// Hub defaults. Without them the request names neither, and the Hub applies
-// its defaults.
-func TestCreateAgentViaHub_SendsProfileAndBroker(t *testing.T) {
+// In Hub mode, scion create sends --broker and --managed-agent to the Hub,
+// and never sends the retired profile field.
+func TestCreateAgentViaHub_SendsBrokerAndManagedAgent(t *testing.T) {
 	const projectID, agentName = "proj-create-profile", "create-profile-agent"
 
 	for _, tc := range []struct {
-		name, profile, broker string
+		name         string
+		broker       string
+		managedAgent bool
 	}{
-		{"profile and broker", "gke", "gke-broker"},
-		{"profile only", "gke", ""},
-		{"neither", "", ""},
+		{"broker only", "gke-broker", false},
+		{"managed agent only", "", true},
+		{"neither", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetHubStartGlobals(t)
-			origProfile := profile
-			t.Cleanup(func() { profile = origProfile })
-			profile, runtimeBrokerID = tc.profile, tc.broker
+			origManaged := managedAgentFlag
+			t.Cleanup(func() { managedAgentFlag = origManaged })
+			runtimeBrokerID = tc.broker
+			managedAgentFlag = tc.managedAgent
 
 			stub := newHubStartStub(t, projectID, agentName, "")
 			var err error
@@ -49,8 +50,15 @@ func TestCreateAgentViaHub_SendsProfileAndBroker(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, stub.createCalls)
 
-			assertBodyField(t, stub.createBody, "profile", tc.profile)
+			_, hasProfile := stub.createBody["profile"]
+			assert.False(t, hasProfile, "retired profile field must not be sent")
 			assertBodyField(t, stub.createBody, "runtimeBrokerId", tc.broker)
+			if tc.managedAgent {
+				assert.Equal(t, true, stub.createBody["managedAgent"])
+			} else {
+				_, hasManaged := stub.createBody["managedAgent"]
+				assert.False(t, hasManaged, "managedAgent must be omitted when false")
+			}
 		})
 	}
 }

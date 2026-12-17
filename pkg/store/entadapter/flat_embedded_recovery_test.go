@@ -86,7 +86,6 @@ func TestFlatRow_EmbeddedLabelAndTargetSurviveEveryWriter(t *testing.T) {
 		assert.Equal(t, target.Type, got.RuntimeTarget.Type, "%s: runtime_target_type", step)
 		assert.Equal(t, wantDisplay, got.RuntimeTarget.DisplayName, "%s: runtime_target_display_name", step)
 		assert.Equal(t, "embedded", got.Labels["scion.io/broker-role"], "%s: embedded label", step)
-		assert.Empty(t, got.Profiles, "%s: profiles never persist on a flat row", step)
 	}
 	check(t, "create")
 
@@ -99,8 +98,6 @@ func TestFlatRow_EmbeddedLabelAndTargetSurviveEveryWriter(t *testing.T) {
 	// Full-row write from a stale model with no target and leftover profiles.
 	stale := *created
 	stale.RuntimeTarget = nil
-	stale.Profiles = []store.BrokerProfile{{Name: "local", Type: "docker"}}
-	stale.DefaultProfile = "local"
 	stale.Status = store.BrokerStatusOffline
 	require.NoError(t, fs.brokers.UpdateRuntimeBroker(ctx, &stale))
 	check(t, "UpdateRuntimeBroker (stale model)")

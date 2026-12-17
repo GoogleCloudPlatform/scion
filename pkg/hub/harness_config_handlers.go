@@ -65,12 +65,7 @@ var nodeBoundProfileTypes = map[string]bool{
 }
 
 func isNodeBoundBroker(broker *store.RuntimeBroker) bool {
-	for _, p := range broker.Profiles {
-		if nodeBoundProfileTypes[p.Type] {
-			return true
-		}
-	}
-	return false
+	return broker != nil && broker.RuntimeTarget != nil && nodeBoundProfileTypes[broker.RuntimeTarget.Type]
 }
 
 type AggregatedImageStatusResponse struct {
@@ -1891,15 +1886,10 @@ func (s *Server) handleHarnessConfigImageStatus(w http.ResponseWriter, r *http.R
 		if isNodeBoundBroker(b) {
 			nodeBound = append(nodeBound, b)
 		} else {
-			var runtimeTypes []string
-			seen := map[string]bool{}
-			for _, p := range b.Profiles {
-				if !seen[p.Type] {
-					runtimeTypes = append(runtimeTypes, p.Type)
-					seen[p.Type] = true
-				}
+			runtime := ""
+			if b.RuntimeTarget != nil {
+				runtime = b.RuntimeTarget.Type
 			}
-			runtime := strings.Join(runtimeTypes, ",")
 			proxyEntries = append(proxyEntries, ProxyBrokerEntry{
 				BrokerID: b.ID, BrokerName: b.Name, Runtime: runtime,
 			})

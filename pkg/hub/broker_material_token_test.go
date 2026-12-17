@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -417,8 +418,8 @@ func TestHarnessImageOps_DispatchAuthorityCheckedFirst(t *testing.T) {
 		b := &store.RuntimeBroker{
 			ID: tid(name), Name: name, Slug: name, Endpoint: "http://127.0.0.1:1",
 			Status: store.BrokerStatusOnline, AutoProvide: auto,
-			Profiles: []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}},
-			Created:  time.Now(), Updated: time.Now(),
+			RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-mat-token-" + name), Type: "docker", DisplayName: "docker"},
+			Created:       time.Now(), Updated: time.Now(),
 		}
 		require.NoError(t, s.CreateRuntimeBroker(ctx, b))
 		return b

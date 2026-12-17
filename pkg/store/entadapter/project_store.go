@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -1388,9 +1387,6 @@ func entBrokerToStore(b *ent.RuntimeBroker) *store.RuntimeBroker {
 		sb.HostObservation = obs
 	}
 	unmarshalRawJSON(b.Capabilities, &sb.Capabilities)
-	// Profiles are persisted in the "runtimes" column (legacy naming).
-	unmarshalRawJSON(b.Runtimes, &sb.Profiles)
-	sb.DefaultProfile = b.DefaultProfile
 	unmarshalRawJSON(b.WorkspaceStorage, &sb.WorkspaceStorage)
 	unmarshalRawJSON(b.Health, &sb.Health)
 	unmarshalRawJSON(b.WorkloadIdentityTargets, &sb.WorkloadIdentityTargets)
@@ -1473,12 +1469,6 @@ func createRuntimeBrokerClearingCredentials(ctx context.Context, client *ent.Cli
 }
 
 func createRuntimeBroker(ctx context.Context, client *ent.Client, uid uuid.UUID, b *store.RuntimeBroker) error {
-
-	profiles, defaultProfile := b.Profiles, b.DefaultProfile
-	if b.IsFlat() {
-		// Profiles never persist on a flat Runtime Broker row.
-		profiles, defaultProfile = nil, ""
-	}
 	create := client.RuntimeBroker.Create().
 		SetID(uid).
 		SetName(b.Name).
@@ -1487,8 +1477,6 @@ func createRuntimeBroker(ctx context.Context, client *ent.Client, uid uuid.UUID,
 		SetAutoProvide(b.AutoProvide).
 		SetAdminManaged(b.AdminManaged).
 		SetCapabilities(marshalRawJSON(b.Capabilities)).
-		SetRuntimes(marshalRawJSON(profiles)).
-		SetDefaultProfile(defaultProfile).
 		SetWorkspaceStorage(marshalRawJSON(b.WorkspaceStorage)).
 		SetHealth(marshalRawJSON(b.Health)).
 		SetWorkloadIdentityTargets(marshalRawJSON(b.WorkloadIdentityTargets)).
@@ -1595,26 +1583,14 @@ func (s *ProjectStore) UpdateRuntimeBroker(ctx context.Context, b *store.Runtime
 			return mapError(err)
 		}
 
-		// On a flat row (stored runtime target), profiles never persist:
-		// strip rather than reject, so a leftover written by an older binary
-		// cannot make later read-modify-writes fail. The runtime_target_*
-		// columns are never written here, and neither are the six
-		// presentation columns (runtime_target_presentation, its hash,
+		// The runtime_target_* columns are never written here, and neither are
+		// the six presentation columns (runtime_target_presentation, its hash,
 		// presentation_epoch, presentation_seq, presentation_fenced_at,
-		// presentation_observed_at): only SetRuntimeBrokerPresentation
-		// writes them, so a write-back of a copy read before a presentation
-		// write cannot roll it back. Do not add them to this list. The
-		// same holds for the three conversion plan columns, written only
-		// by SetRuntimeBrokerConversionPlan.
-		profiles, defaultProfile := b.Profiles, b.DefaultProfile
-		if cur.RuntimeTargetID != nil && *cur.RuntimeTargetID != "" {
-			if len(profiles) > 0 || defaultProfile != "" {
-				slog.Warn(store.FlatRuntimeBrokerProfilesDroppedMessage,
-					"broker_id", b.ID, "profiles", len(profiles), "default_profile", defaultProfile)
-			}
-			profiles, defaultProfile = nil, ""
-		}
-
+		// presentation_observed_at): only SetRuntimeBrokerPresentation writes
+		// them, so a write-back of a copy read before a presentation write
+		// cannot roll it back. Do not add them to this list. The legacy
+		// runtimes/default_profile and conversion_plan_* columns are left
+		// untouched for Phase 6 schema cleanup.
 		update := s.client.RuntimeBroker.Update().
 			Where(runtimebroker.IDEQ(uid), runtimebroker.LockVersionEQ(cur.LockVersion)).
 			SetName(b.Name).
@@ -1625,8 +1601,6 @@ func (s *ProjectStore) UpdateRuntimeBroker(ctx context.Context, b *store.Runtime
 			SetConnectionState(b.ConnectionState).
 			SetLastHeartbeat(b.LastHeartbeat).
 			SetCapabilities(marshalRawJSON(b.Capabilities)).
-			SetRuntimes(marshalRawJSON(profiles)).
-			SetDefaultProfile(defaultProfile).
 			SetWorkspaceStorage(marshalRawJSON(b.WorkspaceStorage)).
 			SetHealth(marshalRawJSON(b.Health)).
 			SetWorkloadIdentityTargets(marshalRawJSON(b.WorkloadIdentityTargets)).
@@ -1683,7 +1657,6 @@ func (s *ProjectStore) PatchRuntimeBroker(ctx context.Context, id string, patch 
 		patch.Status == nil &&
 		patch.ConnectionState == nil &&
 		patch.Capabilities == nil &&
-		!patch.SetProfiles &&
 		patch.AutoProvide == nil &&
 		patch.MergeLabels == nil {
 		return nil
@@ -1715,17 +1688,6 @@ func (s *ProjectStore) PatchRuntimeBroker(ctx context.Context, id string, patch 
 		}
 		if patch.Capabilities != nil {
 			update.SetCapabilities(marshalRawJSON(patch.Capabilities))
-		}
-		if patch.SetProfiles {
-			profiles := patch.Profiles
-			if cur.RuntimeTargetID != nil && *cur.RuntimeTargetID != "" {
-				if len(profiles) > 0 {
-					slog.Warn(store.FlatRuntimeBrokerProfilesDroppedMessage,
-						"broker_id", id, "profiles", len(profiles), "default_profile", "")
-				}
-				profiles = nil
-			}
-			update.SetRuntimes(marshalRawJSON(profiles))
 		}
 		if patch.AutoProvide != nil {
 			update.SetAutoProvide(*patch.AutoProvide)
@@ -1768,23 +1730,12 @@ func (s *ProjectStore) RefreshRuntimeBrokerState(ctx context.Context, id string,
 		if !refresh(b) {
 			return nil
 		}
-		profiles, defaultProfile := b.Profiles, b.DefaultProfile
-		if cur.RuntimeTargetID != nil && *cur.RuntimeTargetID != "" {
-			// Profiles never persist on a flat row (see UpdateRuntimeBroker).
-			if len(profiles) > 0 || defaultProfile != "" {
-				slog.Warn(store.FlatRuntimeBrokerProfilesDroppedMessage,
-					"broker_id", b.ID, "profiles", len(profiles), "default_profile", defaultProfile)
-			}
-			profiles, defaultProfile = nil, ""
-		}
 		affected, err := s.client.RuntimeBroker.Update().
 			Where(runtimebroker.IDEQ(uid), runtimebroker.LockVersionEQ(cur.LockVersion)).
 			SetCapabilities(marshalRawJSON(b.Capabilities)).
 			SetWorkspaceStorage(marshalRawJSON(b.WorkspaceStorage)).
-			SetDefaultProfile(defaultProfile).
 			SetHealth(marshalRawJSON(b.Health)).
 			SetWorkloadIdentityTargets(marshalRawJSON(b.WorkloadIdentityTargets)).
-			SetRuntimes(marshalRawJSON(profiles)).
 			SetVersion(b.Version).
 			SetHostOs(b.HostOS).
 			SetUpdated(time.Now()).

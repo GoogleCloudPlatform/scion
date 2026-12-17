@@ -108,7 +108,6 @@ func TestRegisterInstance_RealHubRegistersAndActivates(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, row.RuntimeTarget, "the Hub stored a flat row")
 	assert.Equal(t, ti.id.RuntimeTarget.ID, row.RuntimeTarget.ID)
-	assert.Empty(t, row.Profiles)
 
 	list, err := LoadInstanceCredentials(ti.globalDir, ti.id)
 	require.NoError(t, err)

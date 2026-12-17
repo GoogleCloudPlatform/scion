@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -256,12 +255,6 @@ func TestValidateValidDoc(t *testing.T) {
 		{"federation", `{"enabled":true,"trusted_issuers":[{"issuer_url":"https://accounts.google.com","issuer_type":"user","expected_audience":"client-id","allowed_gcp_projects":["my-project"]}]}`},
 		{"federation", `{"enabled":true,"trusted_issuers":[{"issuer_url":"https://accounts.google.com","issuer_type":"user","expected_audience":"client-id","allowed_domains":["example.com"]}]}`},
 		{"harness_configs", `{"claude":{"harness":"claude","image":"scion-claude:latest","image_pull_policy":"IfNotPresent"}}`},
-		{"profiles", `{"staging":{"runtime":"docker","harness_overrides":{"claude":{"image":"scion-claude:staging","image_pull_policy":"Always"}}}}`},
-		{"profiles", `{"gke":{"runtime":"k8s","shared_dir_storage_backend":"nfs"}}`},
-		{"profiles", `{"local":{"runtime":"docker","shared_dir_storage_backend":"local"}}`},
-		{"runtimes", `{"k8s":{"type":"kubernetes","shared_dir_storage_backend":"nfs"}}`},
-		{"profiles", `{"gke":{"runtime":"k8s","home_storage_backend":"nfs","home_storage_leaf":"pod"}}`},
-		{"runtimes", `{"k8s":{"type":"kubernetes","home_storage_backend":"local","home_storage_leaf":"broker"}}`},
 	}
 	for _, tt := range tests {
 		errs := Validate(tt.section, json.RawMessage(tt.doc))
@@ -295,13 +288,6 @@ func TestValidateInvalidDoc(t *testing.T) {
 		{"federation", `{"trusted_issuers":[{"issuer_type":"unknown"}]}`, "invalid issuer_type enum"},
 		{"federation", `{"unknown_field": true}`, "additional property"},
 		{"harness_configs", `{"claude":{"harness":"claude","image_pull_policy":"always"}}`, "invalid image_pull_policy enum (case-sensitive)"},
-		{"profiles", `{"staging":{"runtime":"docker","harness_overrides":{"claude":{"image_pull_policy":"always"}}}}`, "invalid profile harness_overrides image_pull_policy enum"},
-		{"profiles", `{"gke":{"runtime":"k8s","shared_dir_storage_backend":"ceph"}}`, "invalid profile shared_dir_storage_backend enum"},
-		{"runtimes", `{"k8s":{"type":"kubernetes","shared_dir_storage_backend":"NFS"}}`, "invalid runtime shared_dir_storage_backend enum (case-sensitive)"},
-		{"profiles", `{"gke":{"runtime":"k8s","home_storage_backend":"ceph"}}`, "invalid profile home_storage_backend enum"},
-		{"profiles", `{"gke":{"runtime":"k8s","home_storage_leaf":"node"}}`, "invalid profile home_storage_leaf enum"},
-		{"runtimes", `{"k8s":{"type":"kubernetes","home_storage_backend":"NFS"}}`, "invalid runtime home_storage_backend enum (case-sensitive)"},
-		{"runtimes", `{"k8s":{"type":"kubernetes","home_storage_leaf":"Pod"}}`, "invalid runtime home_storage_leaf enum (case-sensitive)"},
 	}
 	for _, tt := range tests {
 		errs := Validate(tt.section, json.RawMessage(tt.doc))
@@ -1052,9 +1038,8 @@ func TestClassifyKeys(t *testing.T) {
 		"telemetry.enabled",       // Layer-1 (telemetry)
 		"server.hub.port",         // Layer-0 (bootstrap)
 		"default_max_turns",       // Layer-1 (agent_defaults)
-		"runtimes",                // Layer-1 (runtimes)
+		"harness_configs",         // Layer-1 (harness_configs)
 		"schema_version",          // unclassified
-		"profiles",                // Layer-1 (profiles)
 	}
 	l1, l0, unclassified := ClassifyKeys(keys)
 
@@ -1067,11 +1052,8 @@ func TestClassifyKeys(t *testing.T) {
 	if len(l1["agent_defaults"]) != 1 || l1["agent_defaults"][0] != "default_max_turns" {
 		t.Errorf("expected agent_defaults to contain default_max_turns, got %v", l1["agent_defaults"])
 	}
-	if len(l1["runtimes"]) != 1 || l1["runtimes"][0] != "runtimes" {
-		t.Errorf("expected runtimes section to contain runtimes key, got %v", l1["runtimes"])
-	}
-	if len(l1["profiles"]) != 1 || l1["profiles"][0] != "profiles" {
-		t.Errorf("expected profiles section to contain profiles key, got %v", l1["profiles"])
+	if len(l1["harness_configs"]) != 1 || l1["harness_configs"][0] != "harness_configs" {
+		t.Errorf("expected harness_configs section to contain harness_configs key, got %v", l1["harness_configs"])
 	}
 
 	expectedL0 := map[string]bool{
@@ -1168,8 +1150,8 @@ func TestClassifyKeys_UnclassifiedKeys(t *testing.T) {
 }
 
 func TestClassifyKeys_MapSectionsAreLayer1(t *testing.T) {
-	// runtimes, profiles, harness_configs are now Layer-1 sections.
-	keys := []string{"runtimes", "profiles", "harness_configs"}
+	// harness_configs is a Layer-1 section; runtimes and profiles were retired.
+	keys := []string{"harness_configs"}
 	l1, l0, unclassified := ClassifyKeys(keys)
 
 	if len(l0) > 0 {
@@ -1178,10 +1160,8 @@ func TestClassifyKeys_MapSectionsAreLayer1(t *testing.T) {
 	if len(unclassified) > 0 {
 		t.Errorf("expected no unclassified keys, got %v", unclassified)
 	}
-	for _, sec := range []string{"runtimes", "profiles", "harness_configs"} {
-		if len(l1[sec]) != 1 || l1[sec][0] != sec {
-			t.Errorf("expected %s to be Layer-1, got %v", sec, l1[sec])
-		}
+	if len(l1["harness_configs"]) != 1 || l1["harness_configs"][0] != "harness_configs" {
+		t.Errorf("expected harness_configs to be Layer-1, got %v", l1["harness_configs"])
 	}
 }
 
@@ -1191,11 +1171,10 @@ func TestOwningSection_MapSectionNestedKeys(t *testing.T) {
 		key     string
 		section string
 	}{
-		{"runtimes", "runtimes"},
-		{"runtimes.cloudrun", "runtimes"},
-		{"runtimes.cloudrun.type", "runtimes"},
-		{"profiles", "profiles"},
-		{"profiles.default.runtime", "profiles"},
+		{"runtimes", ""},
+		{"runtimes.cloudrun.type", ""},
+		{"profiles", ""},
+		{"profiles.default.runtime", ""},
 		{"harness_configs", "harness_configs"},
 		{"harness_configs.claude-code.harness", "harness_configs"},
 	}
@@ -1458,158 +1437,27 @@ func TestAgentSecretsEmptyExtract(t *testing.T) {
 	}
 }
 
-// TestRuntimesKoanfRoundTrip verifies that runtimes can be extracted from
-// koanf and loaded back without data loss (map-of-objects section).
-func TestRuntimesKoanfRoundTrip(t *testing.T) {
-	k := koanf.New(".")
-	err := k.Load(confmap.Provider(map[string]interface{}{
-		"runtimes.docker.type":   "docker",
-		"runtimes.cloudrun.type": "cloudrun-instances",
-		"runtimes.cloudrun.gke":  true,
-	}, "."), nil)
+// TestLoadSectionsIntoKoanf_IgnoresStaleRuntimesAndProfiles verifies that
+// pre-migration hub_settings rows for retired runtimes/profiles sections are
+// silently ignored on read without erroring.
+func TestLoadSectionsIntoKoanf_IgnoresStaleRuntimesAndProfiles(t *testing.T) {
+	sections := map[string]json.RawMessage{
+		"runtimes":        json.RawMessage(`{"docker":{"type":"docker"}}`),
+		"profiles":        json.RawMessage(`{"local":{"runtime":"docker"}}`),
+		"harness_configs": json.RawMessage(`{"claude":{"harness":"claude"}}`),
+	}
+	k, err := LoadSectionsIntoKoanf(sections)
 	if err != nil {
-		t.Fatalf("load koanf: %v", err)
+		t.Fatalf("LoadSectionsIntoKoanf returned unexpected error: %v", err)
 	}
-
-	// Extract.
-	raw, err := ExtractSectionFromKoanf(k, "runtimes")
-	if err != nil {
-		t.Fatalf("extract: %v", err)
+	if k.Exists("runtimes") {
+		t.Errorf("expected retired runtimes section to be ignored, got %v", k.Get("runtimes"))
 	}
-
-	var doc map[string]interface{}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal: %v", err)
+	if k.Exists("profiles") {
+		t.Errorf("expected retired profiles section to be ignored, got %v", k.Get("profiles"))
 	}
-	docker, ok := doc["docker"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("expected docker entry in runtimes doc, got %v", doc)
-	}
-	if docker["type"] != "docker" {
-		t.Errorf("expected docker.type=docker, got %v", docker["type"])
-	}
-	cloudrun, ok := doc["cloudrun"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("expected cloudrun entry in runtimes doc, got %v", doc)
-	}
-	if cloudrun["type"] != "cloudrun-instances" {
-		t.Errorf("expected cloudrun.type=cloudrun-instances, got %v", cloudrun["type"])
-	}
-
-	// Reload into a fresh koanf.
-	sections := map[string]json.RawMessage{"runtimes": raw}
-	reloaded, err := LoadSectionsIntoKoanf(sections)
-	if err != nil {
-		t.Fatalf("load sections: %v", err)
-	}
-
-	if reloaded.String("runtimes.docker.type") != "docker" {
-		t.Errorf("expected runtimes.docker.type=docker, got %v", reloaded.Get("runtimes.docker.type"))
-	}
-	if reloaded.String("runtimes.cloudrun.type") != "cloudrun-instances" {
-		t.Errorf("expected runtimes.cloudrun.type=cloudrun-instances, got %v", reloaded.Get("runtimes.cloudrun.type"))
-	}
-}
-
-// TestRuntimesCloudRunInstancesKoanfRoundTrip verifies that the nested
-// CloudRunInstances struct (cloudrun_instances.project_id, cloudrun_instances.region)
-// survives the koanf extract → JSON → reload → unmarshal round-trip.
-// This was the failing path described in issue #984.
-func TestRuntimesCloudRunInstancesKoanfRoundTrip(t *testing.T) {
-	k := koanf.New(".")
-	err := k.Load(confmap.Provider(map[string]interface{}{
-		"runtimes.docker.type":                      "docker",
-		"runtimes.cr.type":                          "cloudrun-instances",
-		"runtimes.cr.cloudrun_instances.project_id": "my-gcp-project",
-		"runtimes.cr.cloudrun_instances.region":     "us-central1",
-	}, "."), nil)
-	if err != nil {
-		t.Fatalf("load koanf: %v", err)
-	}
-
-	// Extract runtimes section as JSON.
-	raw, err := ExtractSectionFromKoanf(k, "runtimes")
-	if err != nil {
-		t.Fatalf("extract: %v", err)
-	}
-
-	// Verify nested struct is present in the extracted JSON.
-	var doc map[string]interface{}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal JSON: %v", err)
-	}
-	crEntry, ok := doc["cr"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("expected cr entry in runtimes doc, got %v", doc)
-	}
-	crInstances, ok := crEntry["cloudrun_instances"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("expected cloudrun_instances sub-object in cr entry, got %v", crEntry)
-	}
-	if crInstances["project_id"] != "my-gcp-project" {
-		t.Errorf("expected cloudrun_instances.project_id=my-gcp-project, got %v", crInstances["project_id"])
-	}
-	if crInstances["region"] != "us-central1" {
-		t.Errorf("expected cloudrun_instances.region=us-central1, got %v", crInstances["region"])
-	}
-
-	// Reload into fresh koanf and verify the round-trip preserves keys.
-	sections := map[string]json.RawMessage{"runtimes": raw}
-	reloaded, err := LoadSectionsIntoKoanf(sections)
-	if err != nil {
-		t.Fatalf("load sections: %v", err)
-	}
-
-	if reloaded.String("runtimes.cr.type") != "cloudrun-instances" {
-		t.Errorf("expected runtimes.cr.type=cloudrun-instances, got %v", reloaded.Get("runtimes.cr.type"))
-	}
-	if reloaded.String("runtimes.cr.cloudrun_instances.project_id") != "my-gcp-project" {
-		t.Errorf("expected runtimes.cr.cloudrun_instances.project_id=my-gcp-project, got %v",
-			reloaded.Get("runtimes.cr.cloudrun_instances.project_id"))
-	}
-	if reloaded.String("runtimes.cr.cloudrun_instances.region") != "us-central1" {
-		t.Errorf("expected runtimes.cr.cloudrun_instances.region=us-central1, got %v",
-			reloaded.Get("runtimes.cr.cloudrun_instances.region"))
-	}
-}
-
-// TestProfilesKoanfRoundTrip verifies that profiles can be extracted and reloaded.
-func TestProfilesKoanfRoundTrip(t *testing.T) {
-	k := koanf.New(".")
-	err := k.Load(confmap.Provider(map[string]interface{}{
-		"profiles.default.runtime":          "cloudrun",
-		"profiles.default.default_template": "medium",
-		"profiles.dev.runtime":              "docker",
-	}, "."), nil)
-	if err != nil {
-		t.Fatalf("load koanf: %v", err)
-	}
-
-	raw, err := ExtractSectionFromKoanf(k, "profiles")
-	if err != nil {
-		t.Fatalf("extract: %v", err)
-	}
-
-	var doc map[string]interface{}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	defaultProfile, ok := doc["default"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("expected default entry in profiles doc, got %v", doc)
-	}
-	if defaultProfile["runtime"] != "cloudrun" {
-		t.Errorf("expected default.runtime=cloudrun, got %v", defaultProfile["runtime"])
-	}
-
-	// Reload.
-	sections := map[string]json.RawMessage{"profiles": raw}
-	reloaded, err := LoadSectionsIntoKoanf(sections)
-	if err != nil {
-		t.Fatalf("load sections: %v", err)
-	}
-	if reloaded.String("profiles.default.runtime") != "cloudrun" {
-		t.Errorf("expected profiles.default.runtime=cloudrun, got %v", reloaded.Get("profiles.default.runtime"))
+	if got := k.String("harness_configs.claude.harness"); got != "claude" {
+		t.Errorf("harness_configs.claude.harness = %q, want %q", got, "claude")
 	}
 }
 
@@ -1657,7 +1505,7 @@ func TestHarnessConfigsKoanfRoundTrip(t *testing.T) {
 // from an empty koanf produces empty documents.
 func TestMapSectionsEmptyExtract(t *testing.T) {
 	k := koanf.New(".")
-	for _, sec := range []string{"runtimes", "profiles", "harness_configs"} {
+	for _, sec := range []string{"harness_configs"} {
 		raw, err := ExtractSectionFromKoanf(k, sec)
 		if err != nil {
 			t.Fatalf("extract %s: %v", sec, err)
@@ -1675,50 +1523,14 @@ func TestMapSectionsEmptyExtract(t *testing.T) {
 // TestMapSectionsSchemaValidation verifies that the JSON schemas validate
 // map-of-objects section documents correctly.
 func TestMapSectionsSchemaValidation(t *testing.T) {
-	// Valid runtimes doc.
-	errs := Validate("runtimes", json.RawMessage(`{"docker": {"type": "docker"}}`))
-	if len(errs) > 0 {
-		t.Errorf("expected valid runtimes doc, got errors: %v", errs)
-	}
-
-	// Valid priority_class_name on a kubernetes runtime entry.
-	errs = Validate("runtimes", json.RawMessage(`{"k8s": {"type": "kubernetes", "priority_class_name": "scion-agent-priority"}}`))
-	if len(errs) > 0 {
-		t.Errorf("expected valid priority_class_name to pass, got errors: %v", errs)
-	}
-
-	// An empty priority_class_name means unset and must also pass.
-	errs = Validate("runtimes", json.RawMessage(`{"k8s": {"type": "kubernetes", "priority_class_name": ""}}`))
-	if len(errs) > 0 {
-		t.Errorf("expected empty priority_class_name to pass, got errors: %v", errs)
-	}
-
-	// The section schema carries priority_class_name's type only: its name
-	// rule is a save check (config.RuntimeSaveChecks refuses an invalid
-	// value a save sets; ptone/scion#6580). A non-string still fails.
-	errs = Validate("runtimes", json.RawMessage(`{"k8s": {"type": "kubernetes", "priority_class_name": "Not_A_Valid_Name"}}`))
-	if len(errs) > 0 {
-		t.Errorf("expected a type-correct priority_class_name to pass the section schema, got: %v", errs)
-	}
-	errs = Validate("runtimes", json.RawMessage(`{"k8s": {"type": "kubernetes", "priority_class_name": 5}}`))
-	if len(errs) == 0 {
-		t.Error("expected a non-string priority_class_name to fail validation")
-	}
-
-	// Valid profiles doc.
-	errs = Validate("profiles", json.RawMessage(`{"default": {"runtime": "cloudrun"}}`))
-	if len(errs) > 0 {
-		t.Errorf("expected valid profiles doc, got errors: %v", errs)
-	}
-
 	// Valid harness_configs doc.
-	errs = Validate("harness_configs", json.RawMessage(`{"claude-code": {"harness": "claude-code", "image": "test:latest"}}`))
+	errs := Validate("harness_configs", json.RawMessage(`{"claude-code": {"harness": "claude-code", "image": "test:latest"}}`))
 	if len(errs) > 0 {
 		t.Errorf("expected valid harness_configs doc, got errors: %v", errs)
 	}
 
 	// Valid empty docs.
-	for _, sec := range []string{"runtimes", "profiles", "harness_configs"} {
+	for _, sec := range []string{"harness_configs"} {
 		errs = Validate(sec, json.RawMessage(`{}`))
 		if len(errs) > 0 {
 			t.Errorf("expected valid empty %s doc, got errors: %v", sec, errs)
@@ -1732,198 +1544,32 @@ func TestMapSectionsSchemaValidation(t *testing.T) {
 	}
 }
 
-// TestMapSectionsInSectionNames verifies that the three new sections appear
-// in the SectionNames() output.
+// TestMapSectionsInSectionNames verifies that harness_configs appears in
+// SectionNames() while retired runtimes and profiles do not.
 func TestMapSectionsInSectionNames(t *testing.T) {
 	names := SectionNames()
 	found := make(map[string]bool)
 	for _, n := range names {
 		found[n] = true
 	}
-	for _, sec := range []string{"runtimes", "profiles", "harness_configs"} {
-		if !found[sec] {
-			t.Errorf("expected %q in SectionNames(), not found", sec)
+	if !found["harness_configs"] {
+		t.Errorf("expected %q in SectionNames(), not found", "harness_configs")
+	}
+	for _, retired := range []string{"runtimes", "profiles"} {
+		if found[retired] {
+			t.Errorf("expected retired section %q to be absent from SectionNames()", retired)
 		}
-	}
-}
-
-// TestSharedDirKeysSchemaValidation verifies the runtimes and profiles
-// section schemas accept shared_dir_storage_class / shared_dir_size as
-// strings and reject a non-string shared_dir_size.
-func TestSharedDirKeysSchemaValidation(t *testing.T) {
-	valid := map[string]string{
-		"runtimes": `{"gke": {"type": "kubernetes", "shared_dir_storage_class": "standard-rwx", "shared_dir_size": "10Gi"}}`,
-		"profiles": `{"gke": {"runtime": "gke", "shared_dir_storage_class": "standard-rwx", "shared_dir_size": "10Gi"}}`,
-	}
-	for sec, doc := range valid {
-		if errs := Validate(sec, json.RawMessage(doc)); len(errs) > 0 {
-			t.Errorf("%s: expected string shared_dir_* keys to be valid, got errors: %v", sec, errs)
-		}
-	}
-
-	invalid := map[string]string{
-		"runtimes": `{"gke": {"type": "kubernetes", "shared_dir_size": 10}}`,
-		"profiles": `{"gke": {"runtime": "gke", "shared_dir_size": 10}}`,
-	}
-	for sec, doc := range invalid {
-		if errs := Validate(sec, json.RawMessage(doc)); len(errs) == 0 {
-			t.Errorf("%s: expected a numeric shared_dir_size to be rejected", sec)
-		}
-	}
-}
-
-// TestSafeToEvictSchemaValidation verifies the runtimes and profiles section
-// schemas accept safe_to_evict as a boolean and reject other types.
-func TestSafeToEvictSchemaValidation(t *testing.T) {
-	valid := map[string]string{
-		"runtimes": `{"gke": {"type": "kubernetes", "safe_to_evict": false}}`,
-		"profiles": `{"gke": {"runtime": "gke", "safe_to_evict": true}}`,
-	}
-	for sec, doc := range valid {
-		if errs := Validate(sec, json.RawMessage(doc)); len(errs) > 0 {
-			t.Errorf("%s: expected boolean safe_to_evict to be valid, got errors: %v", sec, errs)
-		}
-	}
-	invalid := map[string]string{
-		"runtimes": `{"gke": {"type": "kubernetes", "safe_to_evict": "false"}}`,
-		"profiles": `{"gke": {"runtime": "gke", "safe_to_evict": 0}}`,
-	}
-	for sec, doc := range invalid {
-		if errs := Validate(sec, json.RawMessage(doc)); len(errs) == 0 {
-			t.Errorf("%s: expected a non-boolean safe_to_evict to be rejected", sec)
-		}
-	}
-}
-
-// TestCloneDepthSchemaValidation checks the profiles section schema for
-// clone_depth: "full" or an integer from 1 to 999999999, as a string or a
-// bare integer, with null and "" meaning unset. It is the same rule as
-// settings-v1.schema.json.
-func TestCloneDepthSchemaValidation(t *testing.T) {
-	for _, doc := range []string{
-		`{"gke": {"runtime": "gke", "clone_depth": "full"}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": 50}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": "50"}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": 999999999}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": "999999999"}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": null}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": ""}}`,
-		`{"gke": {"runtime": "gke"}}`,
-	} {
-		if errs := Validate("profiles", json.RawMessage(doc)); len(errs) > 0 {
-			t.Errorf("expected %s to be valid, got errors: %v", doc, errs)
-		}
-	}
-	for _, doc := range []string{
-		`{"gke": {"runtime": "gke", "clone_depth": 0}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": "0"}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": -1}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": "shallow"}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": true}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": 1000000000}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": "1000000000"}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": "1234567890"}}`,
-		`{"gke": {"runtime": "gke", "clone_depth": "Full"}}`,
-	} {
-		if errs := Validate("profiles", json.RawMessage(doc)); len(errs) == 0 {
-			t.Errorf("expected %s to be rejected", doc)
-		}
-	}
-}
-
-// TestCloneDepthSchemaFromSettingsSchema checks that the profiles section
-// serves the clone_depth rule from settings-v1.schema.json unchanged.
-func TestCloneDepthSchemaFromSettingsSchema(t *testing.T) {
-	data, err := config.GetSettingsSchemaJSON("1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var root map[string]interface{}
-	if err := json.Unmarshal(data, &root); err != nil {
-		t.Fatal(err)
-	}
-	defs, _ := root["$defs"].(map[string]interface{})
-	want := profileCloneDepthSchema(defs)
-	if want == nil {
-		t.Fatal("settings schema has no profileConfig.clone_depth")
-	}
-
-	info, ok := SchemaInfo()["profiles"]
-	if !ok {
-		t.Fatal("no profiles section schema")
-	}
-	served, _ := json.Marshal(info.Schema)
-	var section map[string]interface{}
-	if err := json.Unmarshal(served, &section); err != nil {
-		t.Fatal(err)
-	}
-	entry, _ := section["additionalProperties"].(map[string]interface{})
-	props, _ := entry["properties"].(map[string]interface{})
-	if got := props["clone_depth"]; !reflect.DeepEqual(got, want) {
-		t.Errorf("profiles clone_depth schema = %v, want %v", got, want)
-	}
-}
-
-// TestKubernetesAssignSettingsSchemaValidation checks the runtimes and
-// profiles section schemas for kubernetes_service_account_mappings and the
-// runtime namespace. The mappings carry their JSON type only (an object of
-// strings); their key and value rules are save checks
-// (config.RuntimeSaveChecks, ptone/scion#6580). The namespace keeps the
-// settings-v1.schema.json pattern.
-func TestKubernetesAssignSettingsSchemaValidation(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		section   string
-		doc       string
-		wantValid bool
-	}{
-		{name: "runtime mapping", section: "runtimes", wantValid: true,
-			doc: `{"k8s": {"type": "kubernetes", "kubernetes_service_account_mappings": {"agent-worker@my-project.iam.gserviceaccount.com": "agent-worker-ksa"}}}`},
-		{name: "profile mapping", section: "profiles", wantValid: true,
-			doc: `{"prod": {"runtime": "k8s", "kubernetes_service_account_mappings": {"agent-worker@my-project.iam.gserviceaccount.com": "profile-ksa"}}}`},
-		{name: "runtime mapping key not a GSA email (type-correct; a save check)", wantValid: true, section: "runtimes",
-			doc: `{"k8s": {"kubernetes_service_account_mappings": {"not-a-gsa-email": "agent-worker-ksa"}}}`},
-		{name: "profile mapping uppercase key (type-correct; a save check)", wantValid: true, section: "profiles",
-			doc: `{"prod": {"kubernetes_service_account_mappings": {"Agent-Worker@my-project.iam.gserviceaccount.com": "agent-worker-ksa"}}}`},
-		{name: "runtime mapping invalid KSA name (type-correct; a save check)", wantValid: true, section: "runtimes",
-			doc: `{"k8s": {"kubernetes_service_account_mappings": {"agent-worker@my-project.iam.gserviceaccount.com": "Not_A_Valid_KSA"}}}`},
-		{name: "profile mapping empty KSA name (type-correct; a save check)", wantValid: true, section: "profiles",
-			doc: `{"prod": {"kubernetes_service_account_mappings": {"agent-worker@my-project.iam.gserviceaccount.com": ""}}}`},
-		{name: "runtime mapping KSA name too long (type-correct; a save check)", wantValid: true, section: "runtimes",
-			doc: `{"k8s": {"kubernetes_service_account_mappings": {"agent-worker@my-project.iam.gserviceaccount.com": "` + strings.Repeat("a", 254) + `"}}}`},
-		{name: "runtime mapping value not a string", section: "runtimes",
-			doc: `{"k8s": {"kubernetes_service_account_mappings": {"agent-worker@my-project.iam.gserviceaccount.com": 5}}}`},
-		{name: "profile mappings not an object", section: "profiles",
-			doc: `{"prod": {"runtime": "k8s", "kubernetes_service_account_mappings": ["a"]}}`},
-		{name: "runtime namespace label", section: "runtimes", wantValid: true,
-			doc: `{"k8s": {"type": "kubernetes", "namespace": "scion-agents"}}`},
-		{name: "runtime namespace empty means unset", section: "runtimes", wantValid: true,
-			doc: `{"k8s": {"type": "kubernetes", "namespace": ""}}`},
-		{name: "runtime namespace uppercase", section: "runtimes",
-			doc: `{"k8s": {"type": "kubernetes", "namespace": "Scion-Agents"}}`},
-		{name: "runtime namespace too long", section: "runtimes",
-			doc: `{"k8s": {"type": "kubernetes", "namespace": "` + strings.Repeat("a", 64) + `"}}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			errs := Validate(tc.section, json.RawMessage(tc.doc))
-			if tc.wantValid && len(errs) > 0 {
-				t.Errorf("expected the document to pass, got errors: %v", errs)
-			}
-			if !tc.wantValid && len(errs) == 0 {
-				t.Error("expected the document to fail validation")
-			}
-		})
 	}
 }
 
 func TestValidateSchema_ReportsLeafErrorsOnly(t *testing.T) {
 	t.Run("nested type error drops wrapper units", func(t *testing.T) {
-		errs := ValidateSchema("runtimes", json.RawMessage(`{"k8s":{"kubernetes_service_account_mappings":{"gsa@proj.iam.gserviceaccount.com":5}}}`))
+		errs := ValidateSchema("harness_configs", json.RawMessage(`{"custom":{"harness":"claude","env":{"FOO":5}}}`))
 		if len(errs) != 1 {
 			t.Fatalf("ValidateSchema() returned %d errors, want 1 leaf error: %+v", len(errs), errs)
 		}
-		if errs[0].Path != "k8s/kubernetes_service_account_mappings/gsa@proj.iam.gserviceaccount.com" {
-			t.Errorf("Path = %q, want %q", errs[0].Path, "k8s/kubernetes_service_account_mappings/gsa@proj.iam.gserviceaccount.com")
+		if errs[0].Path != "custom/env/FOO" {
+			t.Errorf("Path = %q, want %q", errs[0].Path, "custom/env/FOO")
 		}
 		if strings.Contains(errs[0].Message, "validation failed") {
 			t.Errorf("Message = %q, must not be a generic wrapper error", errs[0].Message)

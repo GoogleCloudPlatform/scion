@@ -253,8 +253,7 @@ func setupBundleMoveWorkerFixture(t *testing.T) *bundleMoveWorkerFixture {
 		dst.WorkspaceStorage = &api.BrokerWorkspaceStorage{
 			Backend: api.WorkspaceStorageBackendLocal,
 		}
-		dst.Profiles = []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}}
-		dst.DefaultProfile = "docker"
+		dst.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-dst-docker"), Type: "docker", DisplayName: "docker"}
 	})
 	ctx := context.Background()
 
@@ -269,9 +268,10 @@ func setupBundleMoveWorkerFixture(t *testing.T) *bundleMoveWorkerFixture {
 	src.WorkspaceStorage = &api.BrokerWorkspaceStorage{
 		Backend: api.WorkspaceStorageBackendLocal,
 	}
-	src.Profiles = []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}}
-	src.DefaultProfile = "docker"
 	require.NoError(t, f.s.UpdateRuntimeBroker(ctx, src))
+	srcDockerRT := &api.RuntimeTargetDescriptor{ID: tid("rt-src-docker"), Type: "docker", DisplayName: "docker"}
+	replaceBrokerRuntimeTarget(t, f.s, src.ID, srcDockerRT)
+	src.RuntimeTarget = srcDockerRT
 	f.src = src
 
 	// Place agent on source with local workspace and docker runtime/profile.
@@ -279,6 +279,12 @@ func setupBundleMoveWorkerFixture(t *testing.T) *bundleMoveWorkerFixture {
 	_, err = f.s.SetAgentRunID(ctx, f.agent.ID, "run-src", nil)
 	require.NoError(t, err)
 	a, err := f.s.GetAgent(ctx, f.agent.ID)
+	require.NoError(t, err)
+	a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.Placement(), store.PinnedPlacement{
+		RuntimeBrokerID:   src.ID,
+		RuntimeTargetID:   srcDockerRT.ID,
+		RuntimeTargetType: srcDockerRT.Type,
+	})
 	require.NoError(t, err)
 	a.Runtime = "docker"
 	if a.AppliedConfig != nil {
@@ -997,11 +1003,18 @@ func TestMoveBundleWorker_ModeChangesBetweenPlanAndRecheck(t *testing.T) {
 			b, err := bf.s.GetRuntimeBroker(ctx, pair.id)
 			require.NoError(t, err)
 			b.WorkspaceStorage = pair.ws
-			b.Profiles = k8sProfiles
+			_ = k8sProfiles
 			require.NoError(t, bf.s.UpdateRuntimeBroker(ctx, b))
+			replaceBrokerRuntimeTarget(t, bf.s, b.ID, &api.RuntimeTargetDescriptor{ID: tid("rt-k8s-" + b.ID), Type: "kubernetes", DisplayName: "k8s"})
 		}
 		require.NoError(t, bf.s.SetAgentWorkspacePlacement(ctx, bf.agent.ID, api.WorkspacePlacementExport))
 		a0, err := bf.s.GetAgent(ctx, bf.agent.ID)
+		require.NoError(t, err)
+		a0, err = bf.s.SetAgentPinnedRuntimeTarget(ctx, a0.ID, a0.Placement(), store.PinnedPlacement{
+			RuntimeBrokerID:   bf.src.ID,
+			RuntimeTargetID:   tid("rt-k8s-" + bf.src.ID),
+			RuntimeTargetType: "kubernetes",
+		})
 		require.NoError(t, err)
 		a0.Runtime = "kubernetes"
 		require.NoError(t, bf.s.UpdateAgent(ctx, a0))

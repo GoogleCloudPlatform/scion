@@ -1296,7 +1296,7 @@ export interface Agent {
   runtimeBrokerId?: string;
   runtimeBrokerName?: string;
   /**
-   * Read-only pinned placement of an agent on a flat Runtime Broker (the
+   * Read-only pinned placement of an agent on a Runtime Broker (the
    * runtime target it was pinned to and the Runtime Broker serving it).
    * Absent for an unpinned (profile-based) agent.
    */
@@ -1661,16 +1661,7 @@ export interface BrokerCapabilities {
   attach: boolean;
 }
 
-/**
- * Runtime profile available on a broker
- */
-export interface BrokerProfile {
-  name: string;
-  type: string;
-  available: boolean;
-}
-
-/** Stored descriptor of a flat Runtime Broker's single runtime target. */
+/** Stored descriptor of a Runtime Broker's single runtime target. */
 export interface RuntimeTargetDescriptor {
   id: string;
   type: string;
@@ -1678,7 +1669,7 @@ export interface RuntimeTargetDescriptor {
 }
 
 /**
- * The publishable configuration a flat Runtime Broker instance last
+ * The publishable configuration a Runtime Broker instance last
  * reported (Go `api.RuntimeTargetPresentation`, the frozen FC4-a
  * "published" set). It is read-only, shown as the instance's defaults for
  * new agents: not the configuration of any agent and not a check of cluster
@@ -1800,16 +1791,15 @@ export interface RuntimeBroker {
   connectionState: string;
   lastHeartbeat: string;
   capabilities?: BrokerCapabilities;
-  profiles?: BrokerProfile[];
-  /** Present only for a flat Runtime Broker (single runtime target). */
+  /** Descriptor of the Runtime Broker's single runtime target. */
   runtimeTarget?: RuntimeTargetDescriptor;
-  /** What a flat Runtime Broker instance last reported; absent when none was. */
+  /** What the Runtime Broker instance last reported; absent when none was. */
   runtimeTargetPresentation?: RuntimeTargetPresentation;
   /** When the Hub last saw runtimeTargetPresentation ("as reported at"). */
   runtimeTargetPresentationObservedAt?: string;
   /**
    * True when the broker runs in the process that answered the request
-   * (this server's co-located broker or one of its flat instances).
+   * (this server's co-located broker or one of its hosted instances).
    * Read-only and display-only; absent otherwise.
    */
   hostedByThisServer?: boolean;

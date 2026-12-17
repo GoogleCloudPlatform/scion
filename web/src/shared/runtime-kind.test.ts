@@ -38,120 +38,26 @@ describe('isKubernetesRuntimeType', () => {
 });
 
 describe('isBrokerKubernetesOnly', () => {
-  it('is true only when every profile is Kubernetes, under any accepted spelling', () => {
-    expect(
-      isBrokerKubernetesOnly({ profiles: [{ name: 'a', type: 'kubernetes', available: true }] })
-    ).toBe(true);
-    expect(
-      isBrokerKubernetesOnly({ profiles: [{ name: 'a', type: 'k8s', available: true }] })
-    ).toBe(true);
-    expect(
-      isBrokerKubernetesOnly({ profiles: [{ name: 'a', type: 'remote', available: true }] })
-    ).toBe(true);
+  it('classifies a Runtime Broker by runtimeTarget.type under any accepted spelling', () => {
+    expect(isBrokerKubernetesOnly({ runtimeTarget: { type: 'kubernetes' } })).toBe(true);
+    expect(isBrokerKubernetesOnly({ runtimeTarget: { type: 'k8s' } })).toBe(true);
+    expect(isBrokerKubernetesOnly({ runtimeTarget: { type: 'remote' } })).toBe(true);
+    expect(isBrokerKubernetesOnly({ runtimeTarget: { type: 'docker' } })).toBe(false);
   });
 
-  it('is false for a mix of runtime types', () => {
-    expect(
-      isBrokerKubernetesOnly({
-        profiles: [
-          { name: 'a', type: 'kubernetes', available: true },
-          { name: 'b', type: 'docker', available: true },
-        ],
-      })
-    ).toBe(false);
-  });
-
-  it('is false for a broker with no profiles, rather than guessing', () => {
-    expect(isBrokerKubernetesOnly({ profiles: [] })).toBe(false);
+  it('is false when runtimeTarget is absent', () => {
     expect(isBrokerKubernetesOnly({})).toBe(false);
     expect(isBrokerKubernetesOnly(undefined)).toBe(false);
-  });
-
-  it('classifies a flat Runtime Broker by runtimeTarget.type even with empty profiles', () => {
-    expect(
-      isBrokerKubernetesOnly({
-        profiles: [],
-        runtimeTarget: { type: 'kubernetes' },
-      })
-    ).toBe(true);
-    expect(
-      isBrokerKubernetesOnly({
-        profiles: [],
-        runtimeTarget: { type: 'k8s' },
-      })
-    ).toBe(true);
-    expect(
-      isBrokerKubernetesOnly({
-        profiles: [],
-        runtimeTarget: { type: 'docker' },
-      })
-    ).toBe(false);
   });
 });
 
 describe('isTargetKubernetesOnly', () => {
-  const mixedBroker = {
-    profiles: [
-      { name: 'k8s-profile', type: 'kubernetes', available: true },
-      { name: 'docker-profile', type: 'docker', available: true },
-    ],
-  };
-
   it('is false with no broker', () => {
-    expect(isTargetKubernetesOnly(undefined, '')).toBe(false);
+    expect(isTargetKubernetesOnly(undefined)).toBe(false);
   });
 
-  it('decides by the chosen profile when one is picked, even on a mixed broker', () => {
-    expect(isTargetKubernetesOnly(mixedBroker, 'k8s-profile')).toBe(true);
-    expect(isTargetKubernetesOnly(mixedBroker, 'docker-profile')).toBe(false);
-  });
-
-  it('is false for an unknown profile name', () => {
-    expect(isTargetKubernetesOnly(mixedBroker, 'no-such-profile')).toBe(false);
-  });
-
-  it('does not guess a mixed broker with no profile chosen', () => {
-    expect(isTargetKubernetesOnly(mixedBroker, '')).toBe(false);
-  });
-
-  it('is true for a single kubernetes-only available profile with none chosen', () => {
-    expect(
-      isTargetKubernetesOnly(
-        { profiles: [{ name: 'default', type: 'kubernetes', available: true }] },
-        ''
-      )
-    ).toBe(true);
-  });
-
-  it('ignores unavailable profiles when none is chosen', () => {
-    expect(
-      isTargetKubernetesOnly(
-        {
-          profiles: [{ name: 'default', type: 'kubernetes', available: false }],
-        },
-        ''
-      )
-    ).toBe(false);
-  });
-
-  it('classifies a flat Runtime Broker by runtimeTarget.type regardless of profiles', () => {
-    expect(
-      isTargetKubernetesOnly(
-        {
-          profiles: [],
-          runtimeTarget: { type: 'kubernetes' },
-        },
-        ''
-      )
-    ).toBe(true);
-    expect(
-      isTargetKubernetesOnly(
-        {
-          profiles: [],
-          runtimeTarget: { type: 'docker' },
-        },
-        ''
-      )
-    ).toBe(false);
+  it('classifies a Runtime Broker by runtimeTarget.type', () => {
+    expect(isTargetKubernetesOnly({ runtimeTarget: { type: 'kubernetes' } })).toBe(true);
+    expect(isTargetKubernetesOnly({ runtimeTarget: { type: 'docker' } })).toBe(false);
   });
 });

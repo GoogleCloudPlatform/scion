@@ -209,39 +209,26 @@ func TestFlatCreate_CheckPrecedence(t *testing.T) {
 		requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetMismatch)
 		f.noAgentWritten(t, "p1")
 	})
-	t.Run("new create: target, then profile", func(t *testing.T) {
+	t.Run("new create: target mismatch", func(t *testing.T) {
 		f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
 		body := map[string]interface{}{"name": "p2", "runtimeBrokerId": f.flat.ID, "task": "t",
-			"profile": "local", "expectedRuntimeTargetId": "other"}
+			"expectedRuntimeTargetId": "other"}
 		requireAPIError(t, f.create(t, body), http.StatusConflict, ErrCodeRuntimeTargetMismatch)
-		delete(body, "expectedRuntimeTargetId")
-		requireAPIError(t, f.create(t, body), http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported)
 		f.noAgentWritten(t, "p2")
 	})
-	t.Run("lifecycle branch: stale pin, then client target, then profile", func(t *testing.T) {
+	t.Run("lifecycle branch: stale pin, then client target", func(t *testing.T) {
 		f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
 		// "resume": true resumes a stopped agent in place (the lifecycle
 		// branch of section 9 step 4).
 		f.stalePinnedAgent(t, "stale-p", string(state.PhaseStopped))
-		body := map[string]interface{}{"name": "stale-p", "task": "t", "resume": true, "profile": "local", "expectedRuntimeTargetId": "other"}
+		body := map[string]interface{}{"name": "stale-p", "task": "t", "resume": true, "expectedRuntimeTargetId": "other"}
 		requireAPIError(t, f.create(t, body), http.StatusConflict, ErrCodeRuntimeTargetPinStale)
 
 		f.pinnedAgent(t, "pinned-p", string(state.PhaseStopped))
-		body = map[string]interface{}{"name": "pinned-p", "task": "t", "resume": true, "profile": "local", "expectedRuntimeTargetId": "other"}
+		body = map[string]interface{}{"name": "pinned-p", "task": "t", "resume": true, "expectedRuntimeTargetId": "other"}
 		requireAPIError(t, f.create(t, body), http.StatusConflict, ErrCodeRuntimeTargetMismatch)
-		delete(body, "expectedRuntimeTargetId")
-		requireAPIError(t, f.create(t, body), http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported)
 		assert.False(t, f.client.startCalled)
 	})
-}
-
-func TestFlatCreate_ExplicitProfileRejected(t *testing.T) {
-	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
-	rec := f.create(t, map[string]interface{}{"name": "with-profile", "runtimeBrokerId": f.flat.ID, "task": "t", "profile": "local"})
-	d := requireAPIError(t, rec, http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported)
-	assert.Equal(t, f.flat.ID, d["runtimeBrokerId"])
-	assert.Equal(t, "local", d["profile"])
-	f.noAgentWritten(t, "with-profile")
 }
 
 func TestFlatCreate_DefaultProfileNotAppliedWithWarning(t *testing.T) {
@@ -261,14 +248,8 @@ func TestFlatCreate_DefaultProfileNotAppliedWithWarning(t *testing.T) {
 	}
 	require.True(t, f.client.createCalled)
 	require.NotNil(t, f.client.lastCreateReq.Config)
-	assert.Empty(t, f.client.lastCreateReq.Config.Profile, "no profile is sent to a flat Runtime Broker")
-	found := false
-	for _, w := range resp.Warnings {
-		if strings.Contains(w, `default Runtime Broker Profile "local" was not applied`) {
-			found = true
-		}
-	}
-	assert.True(t, found, "a dispatch warning must report the dropped default profile, got %v", resp.Warnings)
+	assert.Empty(t, f.client.lastCreateReq.Config.Profile, "no profile is sent to a Runtime Broker")
+	assert.Empty(t, resp.Warnings, "stale activeProfile annotation is ignored silently without warnings")
 }
 
 func TestFlatCreate_PassthroughGateUsesTargetType(t *testing.T) {
@@ -462,8 +443,6 @@ func TestFlatCreate_RuntimeBrokerRejectionRelayed(t *testing.T) {
 	}{
 		{http.StatusConflict, ErrCodeRuntimeTargetMismatch, `"expectedRuntimeTargetId":"x","actualRuntimeTargetId":"y"`,
 			[]string{"runtimeBrokerId", "expectedRuntimeTargetId", "actualRuntimeTargetId"}},
-		{http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported, `"profile":"local"`,
-			[]string{"runtimeBrokerId", "profile"}},
 		{http.StatusPreconditionFailed, ErrCodeRuntimeTargetRequired, ``,
 			[]string{"runtimeBrokerId"}},
 	}
@@ -598,7 +577,7 @@ func TestFlatCreate_AuthorizationBeforeFlatChecks(t *testing.T) {
 	rec := doRequestAsUser(t, f.srv, member, http.MethodPost, "/api/v1/projects/"+f.project.ID+"/agents", body)
 	assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
 	code := decodeFlatAPIError(t, rec).Code
-	for _, flatCode := range []string{ErrCodeExperimentDisabled, ErrCodeRuntimeTargetMismatch, ErrCodeRuntimeProfileUnsupported} {
+	for _, flatCode := range []string{ErrCodeExperimentDisabled, ErrCodeRuntimeTargetMismatch} {
 		assert.NotEqual(t, flatCode, code, "no flat code is reported when authorization fails")
 	}
 	f.noAgentWritten(t, "authz-first")
@@ -660,20 +639,6 @@ func decodeAPIErrorIfAny(rec *httptest.ResponseRecorder) string {
 		return ""
 	}
 	return resp.Error.Code
-}
-
-func TestLegacyCreate_ExperimentOffUnchanged(t *testing.T) {
-	f := newFlatHubFixture(t, flatHubOpts{experimentOn: false})
-	rec := f.create(t, map[string]interface{}{"name": "legacy", "runtimeBrokerId": f.legacy.ID, "task": "t", "profile": "local"})
-	require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
-	a := f.agentBySlug(t, "legacy")
-	require.NotNil(t, a)
-	assert.False(t, a.IsPinned())
-	assert.Equal(t, "local", a.AppliedConfig.Profile)
-	require.True(t, f.client.createCalled)
-	assert.Equal(t, "", jsonField(t, f.client.lastCreateReq, "expectedRuntimeTargetId"), "never sent toward a legacy row")
-	require.NotNil(t, f.client.lastCreateReq.Config)
-	assert.Equal(t, "local", f.client.lastCreateReq.Config.Profile)
 }
 
 // --- start / restart / wake / reconcile -------------------------------------
@@ -940,7 +905,7 @@ func TestFlatFinalizeEnv_SendsExpectedTarget(t *testing.T) {
 // pin, state_version) unchanged.
 func TestFlatReincarnate_MoveRefusedBeforeMoveWork(t *testing.T) {
 	ctx := context.Background()
-	f := setupMoveFixture(t, true, nil)
+	f := setupMoveFixture(t, true, func(dst *store.RuntimeBroker) { dst.RuntimeTarget = nil })
 	// The flat source mirrors the fixture's source (same export, move
 	// capability, online), so every other check would pass.
 	target := &api.RuntimeTargetDescriptor{ID: tid("move-flat-target-" + t.Name()), Type: "docker", DisplayName: "Local Docker"}
@@ -959,7 +924,7 @@ func TestFlatReincarnate_MoveRefusedBeforeMoveWork(t *testing.T) {
 		ProjectID: f.project.ID, BrokerID: src.ID, BrokerName: src.Name, Status: store.BrokerStatusOnline,
 	}))
 	pin := store.PinnedPlacement{RuntimeBrokerID: src.ID, RuntimeTargetID: target.ID, RuntimeTargetType: target.Type}
-	pinned, err := f.s.SetAgentPinnedRuntimeTarget(ctx, f.agent.ID, store.PinnedPlacement{RuntimeBrokerID: f.src.ID}, pin)
+	pinned, err := f.s.SetAgentPinnedRuntimeTarget(ctx, f.agent.ID, f.agent.Placement(), pin)
 	require.NoError(t, err)
 	require.True(t, pinned.IsPinned())
 	f.agent = pinned
@@ -1002,8 +967,6 @@ func TestFlatReincarnate_MoveDryRunReportsPinnedIneligible(t *testing.T) {
 
 	f.legacy.WorkspaceStorage = moveFixtureStorage()
 	f.legacy.Capabilities = &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true}
-	f.legacy.Profiles = moveFixtureProfiles()
-	f.legacy.DefaultProfile = "k8s"
 	require.NoError(t, f.s.UpdateRuntimeBroker(ctx, f.legacy))
 
 	flatK8s1 := &store.RuntimeBroker{
@@ -1547,16 +1510,7 @@ func TestFlatReincarnate_ProfileNotRederived(t *testing.T) {
 		return got, f.client.lastCreateReq
 	}
 
-	// Positive control: a legacy agent re-derives the project active profile.
-	legacy := f.unpinnedAgentOnWith(t, "reinc-legacy", f.legacy.ID, string(state.PhaseStopped), reincarnationEligible)
-	gotLegacy, reqLegacy := reincarnateInPlace(t, legacy)
-	require.NotNil(t, gotLegacy.AppliedConfig)
-	assert.Equal(t, "local", gotLegacy.AppliedConfig.Profile, "control: a legacy agent re-derives the project active profile")
-	require.NotNil(t, reqLegacy)
-	require.NotNil(t, reqLegacy.Config)
-	assert.Equal(t, "local", reqLegacy.Config.Profile)
-
-	// A pinned agent does not.
+	// A pinned agent does not re-derive a profile.
 	a := f.pinnedAgentWith(t, "reinc-profile", string(state.PhaseStopped), reincarnationEligible)
 	got, req := reincarnateInPlace(t, a)
 	require.NotNil(t, got.AppliedConfig)
@@ -1671,8 +1625,7 @@ func TestDeprecatedRegisterProject_DoesNotAdoptFlatRow(t *testing.T) {
 	requireNameConflictDetails(t, rec, d, f.flat.ID)
 	// A flat row found by ID.
 	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/projects/register", RegisterProjectRequest{
-		Name: "deprecated-by-id", Broker: &RegisterProjectBrokerInfo{ID: f.flat.ID, Name: "whatever",
-			Profiles: []store.BrokerProfile{{Name: "local", Type: "docker"}}},
+		Name: "deprecated-by-id", Broker: &RegisterProjectBrokerInfo{ID: f.flat.ID, Name: "whatever"},
 	})
 	requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetChanged)
 	for _, name := range []string{"deprecated-by-name", "deprecated-by-id"} {
@@ -1683,7 +1636,6 @@ func TestDeprecatedRegisterProject_DoesNotAdoptFlatRow(t *testing.T) {
 	got, err := f.s.GetRuntimeBroker(context.Background(), f.flat.ID)
 	require.NoError(t, err)
 	assert.Equal(t, f.flat.Name, got.Name)
-	assert.Empty(t, got.Profiles, "never writes profiles to a flat row")
 }
 
 func TestAdminPatch_RenameCollidingWithFlatRowRejected(t *testing.T) {
@@ -1711,8 +1663,6 @@ func TestHeartbeat_DropsProfilesForFlatRow(t *testing.T) {
 	require.Truef(t, rec.Code == http.StatusOK || rec.Code == http.StatusNoContent, "%d %s", rec.Code, rec.Body.String())
 	got, err := f.s.GetRuntimeBroker(context.Background(), f.flat.ID)
 	require.NoError(t, err)
-	assert.Empty(t, got.DefaultProfile)
-	assert.Empty(t, got.Profiles)
 	require.NotNil(t, got.Capabilities)
 	assert.True(t, got.Capabilities.Attach, "capabilities refresh as today")
 	assert.NotNil(t, got.RuntimeTarget)
@@ -1798,15 +1748,13 @@ func TestFlatRegistration_LegacyRowNotConverted(t *testing.T) {
 	legacyID := tid("flat-reg-legacy-row")
 	require.NoError(t, f.s.CreateRuntimeBroker(context.Background(), &store.RuntimeBroker{
 		ID: legacyID, Name: "legacy-row", Slug: "legacy-row", Status: store.BrokerStatusOffline, CreatedBy: f.operator.ID,
-		Profiles: []store.BrokerProfile{{Name: "local", Type: "docker"}},
 	}))
 	rec := f.register(t, f.operator, CreateBrokerRegistrationRequest{BrokerID: legacyID, Name: "legacy-row", RuntimeTarget: f.target})
-	d := requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeBrokerNotFlat)
+	d := requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetChanged)
 	assert.Equal(t, legacyID, d["runtimeBrokerId"])
 	got, err := f.s.GetRuntimeBroker(context.Background(), legacyID)
 	require.NoError(t, err)
 	assert.Nil(t, got.RuntimeTarget, "a legacy row is never converted")
-	assert.NotEmpty(t, got.Profiles)
 }
 
 func TestFlatRegistration_LegacyReRegistrationOfFlatIDRejected(t *testing.T) {
@@ -1937,7 +1885,7 @@ func embeddedRegCode(err error) string {
 		return ""
 	}
 	msg := err.Error()
-	for _, c := range []string{ErrCodeRuntimeTargetChanged, ErrCodeRuntimeBrokerNotFlat, ErrCodeRuntimeBrokerNameConflict,
+	for _, c := range []string{ErrCodeRuntimeTargetChanged, ErrCodeRuntimeBrokerNameConflict,
 		ErrCodeExperimentDisabled, api.ErrCodeRuntimeTargetBindingConflict, api.ErrCodeRuntimeTargetAckMissing} {
 		if strings.Contains(msg, c) {
 			return c
@@ -1954,7 +1902,6 @@ func TestFlatRegistration_EmbeddedPathUsesSharedRules(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, row.RuntimeTarget)
 	assert.Equal(t, f.target.ID, row.RuntimeTarget.ID)
-	assert.Empty(t, row.Profiles)
 }
 
 // TestFlatRegistration_EmbeddedSideDuties is F-arrange: its act step goes
@@ -2037,9 +1984,9 @@ func TestFlatRegistration_EmbeddedLegacyRowNotActivated(t *testing.T) {
 	require.NoError(t, f.s.CreateRuntimeBroker(context.Background(), &store.RuntimeBroker{
 		ID: id, Name: "embedded-legacy", Slug: "embedded-legacy", Status: store.BrokerStatusOffline}))
 	_, err := registerEmbeddedFlatForTest(t, f.srv, id, "embedded-legacy", f.target)
-	assert.Equal(t, ErrCodeRuntimeBrokerNotFlat, embeddedRegCode(err))
+	assert.Equal(t, ErrCodeRuntimeTargetChanged, embeddedRegCode(err))
 	assert.False(t, f.srv.isEmbeddedBroker(id))
-	requireEmbeddedRegistrationFailedReported(t, f.srv, ErrCodeRuntimeBrokerNotFlat)
+	requireEmbeddedRegistrationFailedReported(t, f.srv, ErrCodeRuntimeTargetChanged)
 	got, getErr := f.s.GetRuntimeBroker(context.Background(), id)
 	require.NoError(t, getErr, "no automatic cleanup")
 	assert.Nil(t, got.RuntimeTarget)
@@ -2075,32 +2022,6 @@ func requireEmbeddedRegistrationFailedReported(t *testing.T, srv *Server, code s
 	srv.mu.Unlock()
 	require.NotEmpty(t, regErr, "the refusal must be reported through EmbeddedBrokerRegistrationFailed")
 	assert.Contains(t, regErr, code)
-}
-
-func TestLegacyCreate_UnlinkedBrokerAutoLinkForbiddenMessage(t *testing.T) {
-	ctx := context.Background()
-	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true})
-	unlinkedLegacy := &store.RuntimeBroker{
-		ID:       tid("unlinked-legacy-broker"),
-		Name:     "unlinked-legacy",
-		Slug:     "unlinked-legacy",
-		Status:   store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}},
-	}
-	require.NoError(t, f.s.CreateRuntimeBroker(ctx, unlinkedLegacy))
-
-	member := flatMemberUser(t, f.s, f.project.ID, "legacy-unlinked-member")
-	rec := doRequestAsUser(t, f.srv, member, http.MethodPost, "/api/v1/projects/"+f.project.ID+"/agents",
-		map[string]interface{}{"name": "legacy-unlinked", "runtimeBrokerId": unlinkedLegacy.ID, "task": "t"})
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	apiErr := decodeFlatAPIError(t, rec)
-	assert.Equal(t, ErrCodeForbidden, apiErr.Code)
-	assert.Equal(t, "project", apiErr.Details["resource_type"])
-	assert.Equal(t, string(ActionUpdate), apiErr.Details["denied_action"])
-	assert.Contains(t, apiErr.Message, unlinkedLegacy.ID)
-	assert.Contains(t, apiErr.Message, f.project.ID)
-	assert.Contains(t, apiErr.Message, "Ask a project owner or broker admin to add it in Project Settings → Brokers.")
-	assert.NotContains(t, f.providerIDs(t, f.project.ID), unlinkedLegacy.ID)
 }
 
 func TestAgentSlugHeld_MappedTo409Conflict(t *testing.T) {

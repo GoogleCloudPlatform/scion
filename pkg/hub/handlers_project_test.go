@@ -387,59 +387,6 @@ func TestPopulateAgentConfig_RequesterTelemetryKept(t *testing.T) {
 	assert.Equal(t, "https://inline-otel.example.com", tel.Cloud.Endpoint)
 }
 
-// TestCreateAgent_HubManagedProject_ExplicitBroker_AutoLinks tests that creating an agent
-// in a hub-managed project with an explicitly selected broker auto-links the broker as a
-// provider, even if it wasn't previously registered as one.
-func TestCreateAgent_HubManagedProject_ExplicitBroker_AutoLinks(t *testing.T) {
-	srv, s := testServer(t)
-	ctx := context.Background()
-
-	// Create a runtime broker
-	broker := &store.RuntimeBroker{
-		ID:     tid("broker-hub-autolink"),
-		Slug:   "hub-autolink-broker",
-		Name:   "Hub Autolink Broker",
-		Status: store.BrokerStatusOnline,
-	}
-	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
-
-	// Create a hub-managed project (no git remote, no default broker, no providers)
-	project := &store.Project{
-		ID:   tid("project-hub-autolink"),
-		Slug: "hub-autolink",
-		Name: "Hub Autolink Project",
-		// No GitRemote — hub-managed
-		// No DefaultRuntimeBrokerID
-	}
-	require.NoError(t, s.CreateProject(ctx, project))
-
-	// Create agent with explicit broker — this should auto-link the broker
-	body := map[string]interface{}{
-		"name":            "autolink-agent",
-		"projectId":       project.ID,
-		"runtimeBrokerId": broker.ID,
-	}
-
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", body)
-	// The explicitly selected broker is remote and has no checkout of the
-	// hub-managed project, so the create is refused (ptone/scion#5813);
-	// broker resolution, and so the auto-link, runs before that refusal.
-	require.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "remote runtime broker cannot reach")
-
-	// Verify the broker was auto-linked as a provider
-	provider, err := s.GetProjectProvider(ctx, project.ID, broker.ID)
-	require.NoError(t, err, "Broker should have been auto-linked as a provider")
-	assert.Equal(t, broker.ID, provider.BrokerID)
-	assert.Equal(t, DevUserID, provider.LinkedBy, "the link records the linking user")
-
-	// Verify the broker was set as the default
-	updatedProject, err := s.GetProject(ctx, project.ID)
-	require.NoError(t, err)
-	assert.Equal(t, broker.ID, updatedProject.DefaultRuntimeBrokerID,
-		"Broker should be set as the default for the project")
-}
-
 // TestCreateProject_HubManaged_AutoProvide tests that creating a hub-managed project
 // auto-links brokers with auto_provide enabled.
 func TestCreateProject_HubManaged_AutoProvide(t *testing.T) {
@@ -989,52 +936,6 @@ func TestDeleteProject_GitBacked_LinkedProvider_NoCleanupDispatched(t *testing.T
 
 	// CleanupProject should NOT be called for git-backed projects
 	assert.Equal(t, 0, mockClient.cleanupCalls, "CleanupProject should not be called for a git project linked at a local path")
-}
-
-// TestResolveRuntimeBroker_HubManagedProject_NoLocalPath verifies that when a broker
-// is auto-linked during agent creation for a hub-managed project, LocalPath is NOT
-// set. Remote brokers resolve the path themselves via projectSlug.
-func TestResolveRuntimeBroker_HubManagedProject_NoLocalPath(t *testing.T) {
-	srv, s := testServer(t)
-	ctx := context.Background()
-
-	// Create a runtime broker (not auto-provide — will be explicitly selected)
-	broker := &store.RuntimeBroker{
-		ID:     tid("broker-resolve-localpath"),
-		Slug:   "resolve-localpath-broker",
-		Name:   "Resolve LocalPath Broker",
-		Status: store.BrokerStatusOnline,
-	}
-	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
-
-	// Create a hub-managed project with no providers
-	project := &store.Project{
-		ID:   tid("project-resolve-localpath"),
-		Slug: "resolve-localpath",
-		Name: "Resolve LocalPath Project",
-	}
-	require.NoError(t, s.CreateProject(ctx, project))
-
-	// Create agent with explicit broker — triggers resolveRuntimeBroker auto-link
-	agentBody := map[string]interface{}{
-		"name":            "resolve-localpath-agent",
-		"projectId":       project.ID,
-		"runtimeBrokerId": broker.ID,
-	}
-
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", agentBody)
-	// The broker is remote and has no checkout of the hub-managed project,
-	// so the create itself is refused (ptone/scion#5813); broker resolution,
-	// and so the auto-link, runs before that refusal.
-	require.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "remote runtime broker cannot reach")
-
-	// Verify the auto-linked provider does NOT have LocalPath set
-	provider, err := s.GetProjectProvider(ctx, project.ID, broker.ID)
-	require.NoError(t, err, "Broker should have been auto-linked")
-	assert.Equal(t, DevUserID, provider.LinkedBy, "the link records the linking user")
-	assert.Empty(t, provider.LocalPath,
-		"LocalPath should NOT be set when auto-linking during agent creation for hub-managed project")
 }
 
 // TestProjectRegisterPreservesProviderLocalPath verifies that re-registering a

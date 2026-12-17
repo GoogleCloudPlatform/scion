@@ -495,8 +495,11 @@ type AgentAppliedConfig struct {
 	// ModelThinkingLevel is the thinking level the model's size alias declares
 	// (harness config model_alias_thinking_levels), recorded when the hub
 	// resolved the alias. Nil for a concrete model or an alias with no level.
-	ModelThinkingLevel *int   `json:"modelThinkingLevel,omitempty"`
-	Profile            string `json:"profile,omitempty"` // Settings profile for the runtime broker
+	ModelThinkingLevel *int `json:"modelThinkingLevel,omitempty"`
+	// Deprecated: Historical read-only field retained so pre-migration agent
+	// rows deserialize cleanly. Never populated on new creates or consulted
+	// by dispatch or reincarnate.
+	Profile string `json:"profile,omitempty"`
 	// RuntimeTarget is the broker runtime target (runtime name, plus cluster
 	// context and namespace for Kubernetes) whose listing reported the agent.
 	// Recorded from heartbeats once two consecutive reports name the same
@@ -1026,6 +1029,9 @@ type AgentCreateInputs struct {
 	// it with "none".
 	HarnessAuth string `json:"harnessAuth,omitempty"`
 
+	// Deprecated: Historical read-only field retained so pre-migration agent
+	// rows deserialize cleanly. Never populated on new creates or consulted
+	// by dispatch or reincarnate.
 	Profile       string `json:"profile,omitempty"`
 	ThinkingLevel *int   `json:"thinkingLevel,omitempty"`
 
@@ -1383,8 +1389,6 @@ type RuntimeBrokerFieldUpdate struct {
 	Status          *string
 	ConnectionState *string
 	Capabilities    *BrokerCapabilities
-	Profiles        []BrokerProfile
-	SetProfiles     bool
 	AutoProvide     *bool
 	// MergeLabels, when non-nil, is invoked inside the CAS loop with a copy of
 	// the freshly read stored labels and returns the replacement map to persist.
@@ -1416,27 +1420,9 @@ type RuntimeBroker struct {
 	// Capabilities (stored as JSON)
 	Capabilities *BrokerCapabilities `json:"capabilities,omitempty"`
 
-	// Profiles available (stored as JSON)
-	Profiles []BrokerProfile `json:"profiles,omitempty"`
-
-	// DefaultProfile is the broker's own active/default profile name,
-	// recorded at registration from the broker's local active_profile
-	// setting (config.Settings.ActiveProfile). It lets the hub resolve an
-	// agent dispatch with no explicit profile against the broker's
-	// registered profiles instead of guessing. This is registration-time
-	// data: the broker's own dispatch-time settings can still resolve the
-	// same profile name differently (project-level or DB-overlay
-	// settings), which is why passthrough grants that depend on this field
-	// also carry a broker-side re-check (RequireLocalRuntime). Empty means
-	// the broker has not reported one (e.g. registered before this field
-	// existed) or the hub has not yet learned it.
-	DefaultProfile string `json:"defaultProfile,omitempty"`
-
-	// RuntimeTarget is the single runtime target of a flat Runtime Broker;
-	// nil means a legacy (profile-based) Runtime Broker. Written only by
-	// CreateRuntimeBroker and SetRuntimeBrokerTarget; UpdateRuntimeBroker
-	// never writes it, and on a flat row it stores Profiles/DefaultProfile
-	// as empty.
+	// RuntimeTarget is the single runtime target served by this Runtime Broker.
+	// Written only by CreateRuntimeBroker and SetRuntimeBrokerTarget;
+	// UpdateRuntimeBroker never writes it.
 	RuntimeTarget *api.RuntimeTargetDescriptor `json:"runtimeTarget,omitempty"`
 
 	// WorkspaceStorage describes where the broker places agent workspaces,
@@ -2305,7 +2291,6 @@ func (p FixtureProvenance) Valid() bool {
 // UserPreferences holds user preferences.
 type UserPreferences struct {
 	DefaultTemplate string `json:"defaultTemplate,omitempty"`
-	DefaultProfile  string `json:"defaultProfile,omitempty"`
 	Theme           string `json:"theme,omitempty"`    // light, dark
 	Timezone        string `json:"timezone,omitempty"` // IANA zone name; empty means Auto (browser zone)
 	// PreselectRecommendedChoices makes a multi-decision choices card start

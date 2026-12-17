@@ -676,8 +676,7 @@ func setupBundleMoveYieldFixture(t *testing.T) (*moveFixture, *memBundleYieldSto
 			AgentMoveBundle: true,
 		}
 		dst.WorkspaceStorage = &api.BrokerWorkspaceStorage{Backend: api.WorkspaceStorageBackendLocal}
-		dst.Profiles = []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}}
-		dst.DefaultProfile = "docker"
+		dst.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-stop-dst-docker"), Type: "docker", DisplayName: "docker"}
 	})
 	ctx := context.Background()
 
@@ -689,15 +688,22 @@ func setupBundleMoveYieldFixture(t *testing.T) (*moveFixture, *memBundleYieldSto
 		AgentMoveBundle: true,
 	}
 	src.WorkspaceStorage = &api.BrokerWorkspaceStorage{Backend: api.WorkspaceStorageBackendLocal}
-	src.Profiles = []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}}
-	src.DefaultProfile = "docker"
 	require.NoError(t, f.s.UpdateRuntimeBroker(ctx, src))
+	srcDockerRT := &api.RuntimeTargetDescriptor{ID: tid("rt-stop-src-docker"), Type: "docker", DisplayName: "docker"}
+	replaceBrokerRuntimeTarget(t, f.s, src.ID, srcDockerRT)
+	src.RuntimeTarget = srcDockerRT
 	f.src = src
 
 	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, f.agent.ID, api.WorkspacePlacementLocal))
 	_, err = f.s.SetAgentRunID(ctx, f.agent.ID, "run-src", nil)
 	require.NoError(t, err)
 	a, err := f.s.GetAgent(ctx, f.agent.ID)
+	require.NoError(t, err)
+	a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.Placement(), store.PinnedPlacement{
+		RuntimeBrokerID:   src.ID,
+		RuntimeTargetID:   srcDockerRT.ID,
+		RuntimeTargetType: srcDockerRT.Type,
+	})
 	require.NoError(t, err)
 	a.Runtime = "docker"
 	if a.AppliedConfig != nil {

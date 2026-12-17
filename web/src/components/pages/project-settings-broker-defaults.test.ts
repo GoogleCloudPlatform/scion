@@ -51,22 +51,13 @@ function account(id: string): Record<string, unknown> {
 
 const BROKERS = [
   {
-    id: 'legacy-1',
-    name: 'Legacy Profile Broker',
-    slug: 'legacy-1',
-    status: 'online',
-    connectionState: 'connected',
-    autoProvide: false,
-    profiles: [{ name: 'k8s-a', type: 'kubernetes', available: true }],
-  },
-  {
     id: 'flat-cr',
     name: 'Cloud Run US',
     slug: 'cloud-run-us',
     status: 'online',
     connectionState: 'connected',
     autoProvide: false,
-    runtimeTarget: { type: 'cloudrun', region: 'us-central1' },
+    runtimeTarget: { id: 'rt-cr', type: 'cloudrun', region: 'us-central1' },
   },
   {
     id: 'flat-k8s',
@@ -75,7 +66,7 @@ const BROKERS = [
     status: 'online',
     connectionState: 'connected',
     autoProvide: false,
-    runtimeTarget: { type: 'kubernetes', namespace: 'agents' },
+    runtimeTarget: { id: 'rt-k8s', type: 'kubernetes', namespace: 'agents' },
   },
 ];
 
@@ -203,7 +194,7 @@ describe('project-settings: Per Runtime Broker default service accounts', () => 
     vi.restoreAllMocks();
   });
 
-  it('renders only flat Runtime Brokers (excluding legacy profile brokers) and shows effective identity per flat broker', async () => {
+  it('renders Runtime Brokers and shows effective identity per broker', async () => {
     element = await mount({
       settings: {
         defaultGCPIdentityMode: 'assign',

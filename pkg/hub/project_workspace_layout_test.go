@@ -727,6 +727,9 @@ func TestCreateAgent_UnusableSharedStorage_503NoRowNoDispatch(t *testing.T) {
 	require.NoError(t, f.s.CreateRuntimeBroker(ctx, broker))
 	project := &store.Project{ID: tid("project-unusable"), Slug: "unusable", Name: "Unusable"}
 	require.NoError(t, f.s.CreateProject(ctx, project))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name, Status: store.BrokerStatusOnline,
+	}))
 	f.srv.config.ProjectStorageConfig = projectStorageFromWorkspace(unusableWorkspaceStorage())
 
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", map[string]interface{}{
@@ -753,6 +756,9 @@ func TestCreateAgent_EmbeddedBroker_WorkspaceLeafFailure_503(t *testing.T) {
 	f.srv.SetEmbeddedBrokerID(broker.ID)
 	project := &store.Project{ID: tid("project-leaf-fail"), Slug: "leaf-fail", Name: "Leaf Fail"}
 	require.NoError(t, f.s.CreateProject(ctx, project))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name, Status: store.BrokerStatusOnline,
+	}))
 	f.srv.config.ProjectStorageConfig = projectStorageFromWorkspace(nfsConfig(filepath.Join(f.home, "not-mounted")))
 
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", map[string]interface{}{
@@ -1200,6 +1206,9 @@ func TestLeafProvisioner_UsesRealLayoutAtAllHubSites(t *testing.T) {
 
 		project := &store.Project{ID: tid("project-leaf-real"), Slug: "leaf-real", Name: "Leaf Real"}
 		require.NoError(t, f.s.CreateProject(ctx, project))
+		require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name, Status: store.BrokerStatusOnline,
+		}))
 
 		// Site 1: createSharedDirLeaf via POST /shared-dirs.
 		rec := doRequest(t, f.srv, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/shared-dirs", project.ID),

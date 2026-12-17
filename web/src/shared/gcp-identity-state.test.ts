@@ -153,11 +153,10 @@ describe('GcpIdentityState', () => {
       defaultGCPIdentityMode: 'assign',
       defaultGCPIdentityServiceAccountID: 'sa-proj',
       defaultGCPIdentityServiceAccountIDByBroker: { 'flat-1': 'sa-broker' },
-      defaultGCPIdentityServiceAccountIDByProfile: { large: 'sa-proj' },
     });
 
     // With flat-1 selected, per-broker default outranks project default.
-    g.setTarget(false, '', {
+    g.setTarget(false, {
       brokerId: 'flat-1',
       brokerLabel: 'Cloud Run US',
     });
@@ -165,14 +164,12 @@ describe('GcpIdentityState', () => {
     expect(g.toRequest()).toBeUndefined();
     expect(g.hint).toContain('broker@example.iam.gserviceaccount.com');
     expect(g.hint).toContain('Runtime Broker "Cloud Run US"');
-    // Per-profile precedence hint must never appear for a flat broker.
     expect(g.hint).not.toContain('per-profile default');
 
-    // Selecting another flat broker without a per-broker entry falls back to project default,
-    // still without per-profile precedence hint.
-    g.setTarget(false, '', {
+    // Selecting another Runtime Broker without a per-broker entry falls back to project default.
+    g.setTarget(false, {
       brokerId: 'flat-2',
-      brokerLabel: 'Docker Flat',
+      brokerLabel: 'Docker Broker',
     });
     expect(g.pickerBlank).toBe(false);
     expect(g.hint).not.toContain('per-profile default');

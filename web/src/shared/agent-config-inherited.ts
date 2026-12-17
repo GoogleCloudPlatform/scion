@@ -69,7 +69,6 @@ export interface ProjectCreateDefaults {
   maxAgentRole?: string;
   defaultGCPIdentityMode?: string;
   defaultGCPIdentityServiceAccountID?: string;
-  defaultGCPIdentityServiceAccountIDByProfile?: Record<string, string>;
   defaultGCPIdentityServiceAccountIDByBroker?: Record<string, string>;
 }
 
@@ -88,7 +87,6 @@ export interface HubPublicDefaults {
 export interface InheritedGCPBrokerTarget {
   id: string;
   name?: string | undefined;
-  flat?: boolean | undefined;
 }
 
 /** A service account summary used to format inherited GCP identity labels. */
@@ -118,8 +116,6 @@ export interface InheritedSources {
   hubSettings?: HubPublicDefaults | null | undefined;
   /** Selected Runtime Broker on the create form, if any. */
   broker?: InheritedGCPBrokerTarget | null | undefined;
-  /** Selected runtime profile on a legacy broker, if any. */
-  profile?: string | undefined;
   /** Project/hub GCP service accounts loaded on the form, to format SA labels. */
   gcpServiceAccounts?: readonly InheritedGCPServiceAccount[] | undefined;
   /** Resolved hub-wide GCP identity default, when known. */
@@ -139,11 +135,7 @@ export function fromBrokerDefault(brokerLabel: string): string {
   return `inherited from project default for Runtime Broker "${brokerLabel}"`;
 }
 
-export function fromProfileDefault(profile: string): string {
-  return `inherited from project default for profile "${profile}"`;
-}
-
-export type InheritedGCPIdentityRung = 'broker' | 'profile' | 'project' | 'hub';
+export type InheritedGCPIdentityRung = 'broker' | 'project' | 'hub';
 
 export interface InheritedGCPIdentity {
   rung: InheritedGCPIdentityRung;
@@ -194,10 +186,9 @@ function formatTierIdentity(
 /**
  * Resolves the inherited GCP identity ladder for an untouched create form
  * (ptone/scion#8185, pkg/hub/handlers_agents_core.go):
- * 1. Per-broker project default (when the selected Runtime Broker is flat).
- * 2. Per-profile project default (legacy profile-based brokers only).
- * 3. Project-wide default (defaultGCPIdentityMode / defaultGCPIdentityServiceAccountID).
- * 4. Hub default (when known).
+ * 1. Per-broker project default (when a Runtime Broker is selected).
+ * 2. Project-wide default (defaultGCPIdentityMode / defaultGCPIdentityServiceAccountID).
+ * 3. Hub default (when known).
  */
 export function resolveInheritedGCPIdentity(
   sources: InheritedSources
@@ -205,7 +196,7 @@ export function resolveInheritedGCPIdentity(
   const ps = sources.projectSettings ?? {};
   const accounts = sources.gcpServiceAccounts;
 
-  if (sources.broker?.flat && sources.broker.id) {
+  if (sources.broker?.id) {
     const brokerSAId = ps.defaultGCPIdentityServiceAccountIDByBroker?.[sources.broker.id];
     if (brokerSAId) {
       return {
@@ -214,19 +205,6 @@ export function resolveInheritedGCPIdentity(
         serviceAccountId: brokerSAId,
         value: `Assign ${formatServiceAccountLabel(brokerSAId, accounts)}`,
         source: fromBrokerDefault(sources.broker.name || sources.broker.id),
-      };
-    }
-  }
-
-  if (!sources.broker?.flat && sources.profile) {
-    const profileSAId = ps.defaultGCPIdentityServiceAccountIDByProfile?.[sources.profile];
-    if (profileSAId) {
-      return {
-        rung: 'profile',
-        mode: 'assign',
-        serviceAccountId: profileSAId,
-        value: `Assign ${formatServiceAccountLabel(profileSAId, accounts)}`,
-        source: fromProfileDefault(sources.profile),
       };
     }
   }
@@ -399,7 +377,7 @@ export function resolveInheritedPlaceholders(
     };
   }
 
-  if (sources.broker?.flat) {
+  if (sources.broker?.id) {
     const gcp = resolveInheritedGCPIdentity(sources);
     if (gcp?.rung === 'broker') {
       out.gcp_identity = { value: gcp.value, source: gcp.source };

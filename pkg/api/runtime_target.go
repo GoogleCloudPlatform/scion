@@ -26,16 +26,13 @@ type RuntimeTargetDescriptor struct {
 	DisplayName string `json:"displayName,omitempty"`
 }
 
-// Wire error codes shared by the Hub and the Runtime Broker for flat
-// Runtime Broker requests. pkg/hub and pkg/runtimebroker alias these.
+// Wire error codes shared by the Hub and the Runtime Broker for Runtime
+// Broker requests. pkg/hub and pkg/runtimebroker alias these.
 const (
 	// ErrCodeRuntimeTargetMismatch (409): the request's expected runtime
 	// target differs from the one the Runtime Broker serves.
 	ErrCodeRuntimeTargetMismatch = "runtime_target_mismatch"
-	// ErrCodeRuntimeProfileUnsupported (422): a Runtime Broker Profile was
-	// sent to a flat Runtime Broker.
-	ErrCodeRuntimeProfileUnsupported = "runtime_profile_unsupported"
-	// ErrCodeRuntimeTargetRequired (412): a flat Runtime Broker received a
+	// ErrCodeRuntimeTargetRequired (412): a Runtime Broker received a
 	// create without expectedRuntimeTargetId.
 	ErrCodeRuntimeTargetRequired = "runtime_target_required"
 )

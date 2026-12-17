@@ -16,7 +16,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -296,12 +295,6 @@ func (s *Server) handleRuntimeBrokerRoutes(w http.ResponseWriter, r *http.Reques
 	// row and gives a clean per-key authorization point (design.md §5.4).
 	if subPath == "settings" {
 		s.handleBrokerSettings(w, r, brokerID)
-		return
-	}
-
-	// The legacy Runtime Broker's conversion plan (read-only).
-	if subPath == "conversion-plan" {
-		s.handleBrokerConversionPlan(w, r, brokerID)
 		return
 	}
 
@@ -1073,10 +1066,6 @@ type brokerHeartbeatRequest struct {
 	// (see hubclient.BrokerHeartbeat.StartsInFlight). Trusted to be complete
 	// only when Capabilities.StartsInFlight is set.
 	StartsInFlight []brokerStartInFlight `json:"startsInFlight,omitempty"`
-	// DefaultProfile refreshes the broker's stored default profile name
-	// (see hubclient.BrokerHeartbeat.DefaultProfile). Omitted by an older
-	// broker, in which case the stored value is left unchanged.
-	DefaultProfile *string `json:"defaultProfile,omitempty"`
 	// Health is the broker's report of its own health (see
 	// hubclient.BrokerHeartbeat.Health). It is stored normalised to fixed
 	// values (api.NormalizeBrokerHealthReport) and never changes the
@@ -1095,13 +1084,6 @@ type brokerHeartbeatRequest struct {
 	PresentationTargetID      string                         `json:"presentationTargetId,omitempty"`
 	PresentationEpoch         int64                          `json:"presentationEpoch,omitempty"`
 	PresentationSeq           int64                          `json:"presentationSeq,omitempty"`
-	// ConversionPlanPresentation is a legacy broker's conversion plan
-	// snapshot (see hubclient.BrokerHeartbeat.ConversionPlanPresentation),
-	// kept as the bytes received so its size cap is checked before any
-	// decode. It is stored only when the request identity is the broker
-	// itself (ApplyConversionPlan). Omitted by an older broker or a flat
-	// one, in which case the stored value is left unchanged.
-	ConversionPlanPresentation json.RawMessage `json:"conversionPlanPresentation,omitempty"`
 	// WorkloadIdentityTargets refreshes the broker's stored Workload
 	// Identity targets (see hubclient.BrokerHeartbeat.WorkloadIdentityTargets;
 	// ptone/scion#3329 phase 5). Nil (omitted, or null) keeps the stored
@@ -1547,18 +1529,14 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			"broker_id", id)
 		heartbeat.WorkloadIdentityTargets = nil
 	}
-	if brokerSelf || heartbeat.Capabilities != nil || heartbeat.WorkspaceStorage != nil || heartbeat.DefaultProfile != nil || heartbeat.Health != nil || len(heartbeat.ProfileAttach) > 0 || len(heartbeat.ProfileSAMappings) > 0 || len(heartbeat.ProfileSAMappingsHashes) > 0 || heartbeat.WorkloadIdentityTargets != nil {
+	if brokerSelf || heartbeat.Capabilities != nil || heartbeat.WorkspaceStorage != nil || heartbeat.Health != nil || len(heartbeat.ProfileAttach) > 0 || len(heartbeat.ProfileSAMappings) > 0 || len(heartbeat.ProfileSAMappingsHashes) > 0 || heartbeat.WorkloadIdentityTargets != nil {
 		if broker, err := loadHeartbeatBroker(); err != nil {
 			s.agentLifecycleLog.Warn("heartbeat: failed to load broker to refresh broker state",
 				"broker_id", id, "error", err)
 		} else {
-			// A flat row never stores Runtime Broker Profiles: a reported
-			// default profile, profile attach or profile SA mappings are
-			// dropped before the write.
-			if broker.IsFlat() && (heartbeat.DefaultProfile != nil || len(heartbeat.ProfileAttach) > 0 || len(heartbeat.ProfileSAMappings) > 0 || len(heartbeat.ProfileSAMappingsHashes) > 0) {
-				s.agentLifecycleLog.Warn("heartbeat: ignoring Runtime Broker Profile fields reported for a flat Runtime Broker",
+			if len(heartbeat.ProfileAttach) > 0 || len(heartbeat.ProfileSAMappings) > 0 || len(heartbeat.ProfileSAMappingsHashes) > 0 {
+				s.agentLifecycleLog.Warn("heartbeat: ignoring legacy profile fields reported by Runtime Broker",
 					"broker_id", id)
-				heartbeat.DefaultProfile = nil
 				heartbeat.ProfileAttach = nil
 				heartbeat.ProfileSAMappings = nil
 				heartbeat.ProfileSAMappingsHashes = nil
@@ -1613,25 +1591,13 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 					b.WorkspaceStorage = heartbeat.WorkspaceStorage
 					changed = true
 				}
-				if heartbeat.DefaultProfile != nil && b.DefaultProfile != *heartbeat.DefaultProfile {
-					b.DefaultProfile = *heartbeat.DefaultProfile
-					changed = true
-				}
 				if heartbeat.Health != nil && !reflect.DeepEqual(b.Health, health) {
 					b.Health = health
 					healthChanged = true
 					changed = true
 				}
-				if applyProfileAttach(b.Profiles, heartbeat.ProfileAttach) {
-					changed = true
-				}
 				if wiTargets != nil && !reflect.DeepEqual(b.WorkloadIdentityTargets, wiTargets) {
 					b.WorkloadIdentityTargets = wiTargets
-					changed = true
-				}
-				saChanged, requested := applyProfileSAMappings(b.Profiles, heartbeat.ProfileSAMappings, heartbeat.ProfileSAMappingsHashes, time.Now())
-				saRequested = requested
-				if saChanged {
 					changed = true
 				}
 				return changed
@@ -1669,19 +1635,6 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 	} else if _, err := s.ApplyRuntimeTargetPresentation(ctx, id, heartbeat.PresentationTargetID,
 		heartbeat.RuntimeTargetPresentation, heartbeat.PresentationEpoch, heartbeat.PresentationSeq, time.Now()); err != nil {
 		s.agentLifecycleLog.Warn("heartbeat: failed to store runtime target presentation",
-			"broker_id", id, "error", err)
-	}
-
-	// A legacy broker's conversion plan is stored on the same rule: only
-	// from the broker's own credentials. Caps, the experiment, the schema
-	// version and the legacy-row check are ApplyConversionPlan's.
-	if !brokerSelf {
-		if len(heartbeat.ConversionPlanPresentation) > 0 {
-			s.agentLifecycleLog.Warn("heartbeat: ignoring conversionPlanPresentation sent with a request identity other than the broker itself",
-				"broker_id", id)
-		}
-	} else if _, err := s.ApplyConversionPlan(ctx, id, heartbeat.ConversionPlanPresentation, time.Now()); err != nil {
-		s.agentLifecycleLog.Warn("heartbeat: failed to store the conversion plan",
 			"broker_id", id, "error", err)
 	}
 

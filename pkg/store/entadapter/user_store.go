@@ -85,7 +85,6 @@ func storePrefsToEnt(p *store.UserPreferences) *entschema.UserPreferences {
 	}
 	return &entschema.UserPreferences{
 		DefaultTemplate:             p.DefaultTemplate,
-		DefaultProfile:              p.DefaultProfile,
 		Theme:                       p.Theme,
 		Timezone:                    p.Timezone,
 		PreselectRecommendedChoices: p.PreselectRecommendedChoices,
@@ -99,7 +98,6 @@ func entPrefsToStore(p *entschema.UserPreferences) *store.UserPreferences {
 	}
 	return &store.UserPreferences{
 		DefaultTemplate:             p.DefaultTemplate,
-		DefaultProfile:              p.DefaultProfile,
 		Theme:                       p.Theme,
 		Timezone:                    p.Timezone,
 		PreselectRecommendedChoices: p.PreselectRecommendedChoices,

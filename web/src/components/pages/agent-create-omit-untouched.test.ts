@@ -27,18 +27,11 @@ import { createInternals, formField, formRoot } from './__fixtures__/agent-creat
 import { KUBERNETES_BLOCK_HINT } from '../../shared/gcp-identity-state.js';
 import { invalidatePublicSettings } from '../../client/server-feature-flags.js';
 
-interface ProfileFixture {
-  name: string;
-  type: string;
-  available: boolean;
-}
-
 interface BrokerFixture {
   id: string;
   name: string;
   status: string;
-  profiles?: ProfileFixture[];
-  runtimeTarget?: { type: string; region?: string; namespace?: string };
+  runtimeTarget?: { id?: string; type: string; region?: string; namespace?: string };
 }
 
 interface CreatePrivate extends HTMLElement {
@@ -47,7 +40,6 @@ interface CreatePrivate extends HTMLElement {
   projectId: string;
   brokers: BrokerFixture[];
   brokerId: string;
-  profile: string;
   gcpMetadataMode: string;
   gcpServiceAccountId: string;
   gcpIdentityUserSet: boolean;
@@ -58,9 +50,7 @@ interface CreatePrivate extends HTMLElement {
 let projectDefaultMode = '';
 /** The account an assign project default names; 'sa-a' is the verified one. */
 let projectDefaultAccount = 'sa-a';
-/** The project's per-profile defaults (profile name to account ID). */
-let projectProfileDefaults: Record<string, string> = {};
-/** The project's per-broker defaults (flat broker ID to account ID). */
+/** The project's per-broker defaults (broker ID to account ID). */
 let projectBrokerDefaults: Record<string, string> = {};
 let hubTelemetry = false;
 /** Extra project settings fields (limits, model) for the placeholder tests. */
@@ -121,9 +111,6 @@ function stubFetch(): void {
         if (projectDefaultMode === 'assign') {
           settings.defaultGCPIdentityServiceAccountID = projectDefaultAccount;
         }
-        if (Object.keys(projectProfileDefaults).length > 0) {
-          settings.defaultGCPIdentityServiceAccountIDByProfile = projectProfileDefaults;
-        }
         if (Object.keys(projectBrokerDefaults).length > 0) {
           settings.defaultGCPIdentityServiceAccountIDByBroker = projectBrokerDefaults;
         }
@@ -151,7 +138,6 @@ afterEach(() => {
   document.body.innerHTML = '';
   projectDefaultMode = '';
   projectDefaultAccount = 'sa-a';
-  projectProfileDefaults = {};
   projectBrokerDefaults = {};
   delete window.__SCION_FEATURES__;
   serviceAccounts = [verifiedServiceAccount];
@@ -187,7 +173,6 @@ interface TargetFixture {
   label: string;
   brokers: BrokerFixture[];
   brokerId: string;
-  profile: string;
   /** Whether the form treats the selection as Kubernetes-only. */
   kubernetesOnly: boolean;
 }
@@ -200,34 +185,11 @@ function singleTypeTarget(type: string): TargetFixture {
         id: `broker-${type}`,
         name: `${type}-broker`,
         status: 'online',
-        profiles: [{ name: 'default', type, available: true }],
+        runtimeTarget: { id: `rt-${type}`, type },
       },
     ],
     brokerId: `broker-${type}`,
-    profile: '',
     kubernetesOnly: type === 'kubernetes',
-  };
-}
-
-function mixedTarget(profile: string): TargetFixture {
-  return {
-    label: profile
-      ? 'a mixed broker with a kubernetes profile chosen'
-      : 'a mixed broker with no profile chosen',
-    brokers: [
-      {
-        id: 'broker-mixed',
-        name: 'mixed-broker',
-        status: 'online',
-        profiles: [
-          { name: 'k8s', type: 'kubernetes', available: true },
-          { name: 'local', type: 'docker', available: true },
-        ],
-      },
-    ],
-    brokerId: 'broker-mixed',
-    profile,
-    kubernetesOnly: profile === 'k8s',
   };
 }
 
@@ -235,38 +197,10 @@ const noBrokerTarget: TargetFixture = {
   label: 'no broker selected',
   brokers: [],
   brokerId: '',
-  profile: '',
   kubernetesOnly: false,
 };
 const dockerTarget = singleTypeTarget('docker');
 const k8sTarget = singleTypeTarget('kubernetes');
-
-/** A broker with two profiles of one type, so a profile can be chosen explicitly. */
-function twoProfileTarget(type: string, profile: string): TargetFixture {
-  return {
-    label: profile
-      ? `a ${type} broker with profile ${profile} chosen`
-      : `a two-profile ${type} broker`,
-    brokers: [
-      {
-        id: `broker-two-${type}`,
-        name: `two-profile-${type}-broker`,
-        status: 'online',
-        profiles: [
-          { name: 'small', type, available: true },
-          { name: 'large', type, available: true },
-        ],
-      },
-    ],
-    brokerId: `broker-two-${type}`,
-    profile,
-    kubernetesOnly: type === 'kubernetes',
-  };
-}
-
-function twoProfileDockerTarget(profile: string): TargetFixture {
-  return twoProfileTarget('docker', profile);
-}
 
 /** The target runtime selections the omission must hold for. */
 const targets: TargetFixture[] = [
@@ -275,14 +209,11 @@ const targets: TargetFixture[] = [
   singleTypeTarget('podman'),
   singleTypeTarget('apple'),
   k8sTarget,
-  mixedTarget(''),
-  mixedTarget('k8s'),
 ];
 
 async function selectTarget(c: CreatePrivate, t: TargetFixture): Promise<void> {
   c.brokers = t.brokers;
   c.brokerId = t.brokerId;
-  c.profile = t.profile;
   await c.updateComplete;
 }
 
@@ -381,10 +312,8 @@ describe('Create Agent: gcp_identity is sent only when the user chose it', () =>
   }
 
   const noModeHint =
-    "No mode chosen: the server applies this project's per-profile or project default, " +
+    "No mode chosen: the server applies this project's per-broker or project default, " +
     'then the hub-wide default, then the runtime default.';
-  const profilePrecedence =
-    'A per-profile default for the chosen profile, if set, takes precedence.';
 
   for (const t of targets) {
     it(`shows the same no-mode hint with no project default, on ${t.label}`, async () => {
@@ -397,16 +326,16 @@ describe('Create Agent: gcp_identity is sent only when the user chose it', () =>
     });
   }
 
-  // A per-profile default for an explicitly selected profile outranks the
-  // project default on the server, so the applied project default is not
-  // the outcome: blank picker, no-mode hint.
-  it('treats the project default as not applied when the chosen profile has a per-profile default', async () => {
+  // A per-broker default for the selected broker outranks the project default
+  // on the server, so the applied project default is not the outcome: blank
+  // picker, broker-default hint.
+  it('treats the project default as not applied when the selected broker has a per-broker default', async () => {
     projectDefaultMode = 'passthrough';
-    projectProfileDefaults = { large: 'sa-a' };
+    projectBrokerDefaults = { 'broker-docker': 'sa-a' };
     const c = await mount();
-    await selectTarget(c, twoProfileDockerTarget('large'));
+    await selectTarget(c, dockerTarget);
     expect(gcpIdentitySelect(c).value).toBe('');
-    expect(gcpIdentityHint(c)).toBe(noModeHint);
+    expect(gcpIdentityHint(c)).toContain('Runtime Broker "docker-broker"');
 
     expect(await submit(c)).not.toHaveProperty('gcp_identity');
 
@@ -414,60 +343,21 @@ describe('Create Agent: gcp_identity is sent only when the user chose it', () =>
     expect((await submit(c)).gcp_identity).toEqual({ metadata_mode: 'passthrough' });
   });
 
-  it('shows the applied project default when the chosen profile has no per-profile default', async () => {
+  it('shows the applied project default when the selected broker has no per-broker default', async () => {
     projectDefaultMode = 'passthrough';
-    projectProfileDefaults = { large: 'sa-a' };
+    projectBrokerDefaults = { 'other-broker': 'sa-a' };
     const c = await mount();
-    await selectTarget(c, twoProfileDockerTarget('small'));
+    await selectTarget(c, dockerTarget);
     expect(gcpIdentitySelect(c).value).toBe('passthrough');
-    expect(gcpIdentityHint(c)).not.toContain(profilePrecedence);
   });
 
-  it('notes per-profile precedence on an applied project default while no profile is chosen', async () => {
-    projectDefaultMode = 'passthrough';
-    projectProfileDefaults = { large: 'sa-a' };
-    const c = await mount();
-    await selectTarget(c, twoProfileDockerTarget(''));
-    expect(gcpIdentitySelect(c).value).toBe('passthrough');
-    expect(gcpIdentityHint(c).endsWith(profilePrecedence)).toBe(true);
-  });
-
-  it('does not note per-profile precedence when the project has no per-profile defaults', async () => {
-    projectDefaultMode = 'passthrough';
-    const c = await mount();
-    await selectTarget(c, twoProfileDockerTarget(''));
-    expect(gcpIdentitySelect(c).value).toBe('passthrough');
-    expect(gcpIdentityHint(c)).not.toContain(profilePrecedence);
-  });
-
-  // Kubernetes-only broker, no profile chosen, applied passthrough default:
-  // the hint is the docker hint for the same state (mode text plus the
-  // precedence note) followed only by the Kubernetes Block hint.
-  it('notes per-profile precedence then only the Kubernetes Block hint on a kubernetes broker with no profile chosen', async () => {
-    projectDefaultMode = 'passthrough';
-    projectProfileDefaults = { large: 'sa-a' };
-    const c = await mount();
-    await selectTarget(c, twoProfileDockerTarget(''));
-    const dockerHint = gcpIdentityHint(c);
-    expect(dockerHint.endsWith(` ${profilePrecedence}`)).toBe(true);
-
-    await selectTarget(c, twoProfileTarget('kubernetes', ''));
-    expect(gcpIdentitySelect(c).value).toBe('passthrough');
-    expect(gcpIdentityHint(c)).toBe(`${dockerHint} ${KUBERNETES_BLOCK_HINT}`);
-  });
-
-  // Kubernetes-only broker, no profile chosen, block default: Block is a
-  // valid outcome on Kubernetes (ptone/scion#4077), so the picker shows it,
-  // described by the Kubernetes Block hint, with the precedence note, and
-  // submit omits gcp_identity.
-  it('shows a block default with the precedence note on a kubernetes broker with no profile chosen', async () => {
+  it('shows a block default with the Kubernetes Block hint on a kubernetes broker', async () => {
     projectDefaultMode = 'block';
-    projectProfileDefaults = { large: 'sa-a' };
     serviceAccounts = [];
     const c = await mount();
-    await selectTarget(c, twoProfileTarget('kubernetes', ''));
+    await selectTarget(c, k8sTarget);
     expect(gcpIdentitySelect(c).value).toBe('block');
-    expect(gcpIdentityHint(c)).toBe(`${KUBERNETES_BLOCK_HINT} ${profilePrecedence}`);
+    expect(gcpIdentityHint(c)).toBe(KUBERNETES_BLOCK_HINT);
     expect(await submit(c)).not.toHaveProperty('gcp_identity');
   });
 
@@ -475,9 +365,9 @@ describe('Create Agent: gcp_identity is sent only when the user chose it', () =>
   // account picker stays hidden until the user picks a mode.
   it('hides the account picker while the picker is blank, and shows it after picking assign', async () => {
     projectDefaultMode = 'assign';
-    projectProfileDefaults = { large: 'sa-a' };
+    projectBrokerDefaults = { 'broker-docker': 'sa-a' };
     const c = await mount();
-    await selectTarget(c, twoProfileDockerTarget('large'));
+    await selectTarget(c, dockerTarget);
     expect(c.gcpMetadataMode).toBe('assign');
     expect(gcpIdentitySelect(c).value).toBe('');
     expect(accountSelect(c)).toBeNull();
@@ -490,24 +380,16 @@ describe('Create Agent: gcp_identity is sent only when the user chose it', () =>
     });
   });
 
-  it('does not note per-profile precedence once the user picks a mode', async () => {
-    projectDefaultMode = 'passthrough';
-    projectProfileDefaults = { large: 'sa-a' };
-    const c = await mount();
-    await selectTarget(c, twoProfileDockerTarget(''));
-    await chooseIdentity(c, 'block');
-    expect(gcpIdentityHint(c)).not.toContain(profilePrecedence);
-  });
-
-  // With a per-profile default outranking the block project default, the
+  // With a per-broker default outranking the block project default, the
   // picker is blank and submit omits gcp_identity.
-  it('renders the picker blank for a block project default outranked by the chosen profile on a kubernetes target', async () => {
+  it('renders the picker blank for a block project default outranked by a per-broker default on a kubernetes target', async () => {
     projectDefaultMode = 'block';
-    projectProfileDefaults = { k8s: 'sa-a' };
+    projectBrokerDefaults = { 'broker-kubernetes': 'sa-a' };
     const c = await mount();
-    await selectTarget(c, mixedTarget('k8s'));
+    await selectTarget(c, k8sTarget);
     expect(gcpIdentitySelect(c).value).toBe('');
-    expect(gcpIdentityHint(c)).toBe(`${noModeHint} ${KUBERNETES_BLOCK_HINT}`);
+    expect(gcpIdentityHint(c)).toContain('Runtime Broker "kubernetes-broker"');
+    expect(gcpIdentityHint(c)).toContain(KUBERNETES_BLOCK_HINT);
 
     expect(await submit(c)).not.toHaveProperty('gcp_identity');
   });
@@ -707,17 +589,16 @@ describe('Create Agent: flat broker per-broker default GCP identity (ptone/scion
   };
 
   const flatCloudRunTarget: TargetFixture = {
-    label: 'a flat Cloud Run broker',
+    label: 'a Cloud Run Runtime Broker',
     brokers: [
       {
         id: 'flat-cr-1',
         name: 'Cloud Run US',
         status: 'online',
-        runtimeTarget: { type: 'cloudrun', region: 'us-central1' },
+        runtimeTarget: { id: 'rt-cr-1', type: 'cloudrun', region: 'us-central1' },
       },
     ],
     brokerId: 'flat-cr-1',
-    profile: '',
     kubernetesOnly: false,
   };
 
@@ -749,17 +630,4 @@ describe('Create Agent: flat broker per-broker default GCP identity (ptone/scion
       expect(explicitBody.gcp_identity).toEqual({ metadata_mode: 'block' });
     });
   }
-
-  it('ignores per-broker default on a legacy profile-based broker', async () => {
-    serviceAccounts = [verifiedServiceAccount, brokerServiceAccount];
-    projectDefaultMode = 'passthrough';
-    projectBrokerDefaults = { 'broker-docker': 'sa-broker' };
-
-    const c = await mount();
-    await selectTarget(c, dockerTarget);
-
-    expect(gcpIdentitySelect(c).value).toBe('passthrough');
-    expect(gcpIdentityHint(c)).not.toContain('sa-broker@example.iam.gserviceaccount.com');
-    expect(await submit(c)).not.toHaveProperty('gcp_identity');
-  });
 });

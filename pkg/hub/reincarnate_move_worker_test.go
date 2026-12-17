@@ -242,20 +242,18 @@ func TestReincarnateMove_TargetStartFailureRollsBack(t *testing.T) {
 	assert.Equal(t, before.AppliedConfig.Task, r.PreviousAppliedConfig.Task, "the record's PreviousAppliedConfig is not changed")
 }
 
-// A user moving an agent to a broker that does not yet serve the project
-// links it as a provider (agent-move) once the move proceeds.
+// A user moving an agent to a flat broker that does not yet serve the project
+// is refused with 422 (runtime_broker_not_linked) rather than auto-linking.
 func TestReincarnateMove_UserMoveLinksTargetProvider(t *testing.T) {
 	f := setupMoveFixture(t, false, func(dst *store.RuntimeBroker) { dst.AutoProvide = true })
 	prepareMoveWorkerFixture(t, f)
 
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/reincarnate",
 		ReincarnateAgentRequest{TargetBroker: f.dst.ID})
-	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-	r := waitForReincarnationSettled(t, f.s, f.agent.ID)
-	require.Equal(t, store.AgentReincarnationStateCompleted, r.State, r.Error)
-	p, err := f.s.GetProjectProvider(context.Background(), f.project.ID, f.dst.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "agent-move", p.LinkedBy)
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), ErrCodeRuntimeBrokerNotLinked)
+	_, err := f.s.GetProjectProvider(context.Background(), f.project.ID, f.dst.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
 }
 
 // A self-move to a broker not serving the project is refused with 409 on
@@ -418,10 +416,11 @@ func TestLinkMoveTargetProvider_SelfMoveNeverLinks(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrNotFound, "a self-move must not link the target")
 
 	mv.SelfMove = false
-	require.NoError(t, f.srv.linkMoveTargetProvider(ctx, mv))
-	p, err := f.s.GetProjectProvider(ctx, f.project.ID, f.dst.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "agent-move", p.LinkedBy)
+	err = f.srv.linkMoveTargetProvider(ctx, mv)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), ErrCodeRuntimeBrokerNotLinked)
+	_, err = f.s.GetProjectProvider(ctx, f.project.ID, f.dst.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "flat targets must not be auto-linked on move")
 }
 
 func TestLinkMoveTargetProvider_BrokerPolicyRefusesUnmanaged(t *testing.T) {
@@ -431,6 +430,7 @@ func TestLinkMoveTargetProvider_BrokerPolicyRefusesUnmanaged(t *testing.T) {
 			dst.AdminManaged = false
 			dst.AutoProvide = false
 		})
+		replaceBrokerRuntimeTarget(t, f.s, f.dst.ID, nil)
 		ctx := context.Background()
 		setAttachBrokerPolicyState(t, f.srv, f.s, true, true)
 		logs := captureBrokerPolicyWarnLogs(t)
@@ -470,6 +470,7 @@ func TestLinkMoveTargetProvider_BrokerPolicyRefusesUnmanaged(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				f := setupMoveFixture(t, false, tc.setup)
+				replaceBrokerRuntimeTarget(t, f.s, f.dst.ID, nil)
 				ctx := context.Background()
 				setAttachBrokerPolicyState(t, f.srv, f.s, true, true)
 
@@ -497,6 +498,7 @@ func TestLinkMoveTargetProvider_BrokerPolicyRefusesUnmanaged(t *testing.T) {
 					dst.AdminManaged = false
 					dst.AutoProvide = false
 				})
+				replaceBrokerRuntimeTarget(t, f.s, f.dst.ID, nil)
 				ctx := context.Background()
 				setAttachBrokerPolicyState(t, f.srv, f.s, tc.expOn, tc.policyOn)
 
@@ -583,6 +585,9 @@ type moveFaultStore struct {
 	// failUpdate, when it returns an error for the row about to be
 	// written, fails that UpdateAgent.
 	failUpdate func(a *store.Agent) error
+	// failSetPin, when it returns an error for the placement transition,
+	// fails SetAgentPinnedRuntimeTarget.
+	failSetPin func(agentID string, expected, next store.PinnedPlacement) error
 	// failAdvance, when it returns handled, answers that record advance.
 	failAdvance    func(rec *store.AgentReincarnation, expect string) (ok bool, err error, handled bool)
 	addProviderErr error
@@ -597,11 +602,21 @@ func (m *moveFaultStore) UpdateAgent(ctx context.Context, a *store.Agent) error 
 	return m.Store.UpdateAgent(ctx, a)
 }
 
+func (m *moveFaultStore) SetAgentPinnedRuntimeTarget(ctx context.Context, agentID string, expected, next store.PinnedPlacement) (*store.Agent, error) {
+	if m.failSetPin != nil {
+		if err := m.failSetPin(agentID, expected, next); err != nil {
+			return nil, err
+		}
+	}
+	return m.Store.SetAgentPinnedRuntimeTarget(ctx, agentID, expected, next)
+}
+
 func (m *moveFaultStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
 	return m.Store.WithTx(ctx, func(tx store.Store) error {
 		return fn(&moveFaultStore{
 			Store:          tx,
 			failUpdate:     m.failUpdate,
+			failSetPin:     m.failSetPin,
 			failAdvance:    m.failAdvance,
 			addProviderErr: m.addProviderErr,
 		})
@@ -640,15 +655,12 @@ func TestReincarnateMove_RollbackPerStep(t *testing.T) {
 	}{
 		{name: "provisioning write fails", provider: true, inject: func(m *moveFaultStore, f *moveFixture) {
 			m.failUpdate = func(a *store.Agent) error {
-				if a.ReincarnationState == store.ReincarnationStateProvisioning && a.RuntimeBrokerID == f.dst.ID {
+				if a.ReincarnationState == store.ReincarnationStateProvisioning {
 					return boom
 				}
 				return nil
 			}
 		}, wantErr: "failed to persist new applied config", fromState: store.AgentReincarnationStateProvisioning},
-		{name: "provider link fails", user: true, inject: func(m *moveFaultStore, _ *moveFixture) {
-			m.addProviderErr = boom
-		}, wantErr: "failed to link the target broker", fromState: store.AgentReincarnationStateProvisioning},
 		{name: "advance to starting fails", provider: true, inject: func(m *moveFaultStore, _ *moveFixture) {
 			m.failAdvance = func(rec *store.AgentReincarnation, _ string) (bool, error, bool) {
 				if rec.State == store.AgentReincarnationStateStarting {
@@ -851,7 +863,14 @@ func TestSweepFailedMove_ReconcilesReservation(t *testing.T) {
 			require.NoError(t, err)
 			// Interrupted after the reservation moved to the target.
 			reserveBrokerSlot(t, f.s, f.dst, a.ID)
-			a.RuntimeBrokerID = tc.agentBroker(f)
+			if tc.agentBroker(f) == f.dst.ID {
+				a, err = f.s.SetAgentPinnedRuntimeTarget(ctx, a.ID, a.Placement(), store.PinnedPlacement{
+					RuntimeBrokerID:   f.dst.ID,
+					RuntimeTargetID:   f.dst.RuntimeTarget.ID,
+					RuntimeTargetType: f.dst.RuntimeTarget.Type,
+				})
+				require.NoError(t, err)
+			}
 			a.ReincarnationState = tc.recState
 			require.NoError(t, f.s.UpdateAgent(ctx, a))
 			rec := &store.AgentReincarnation{
@@ -998,9 +1017,9 @@ func TestReincarnateMove_RollbackAssignmentRestoreFailureKeepsReservation(t *tes
 	f := setupMoveFixture(t, true, nil)
 	prepareMoveWorkerFixture(t, f)
 	f.disp.moveProvisionErr = errors.New("broker returned 409")
-	f.srv.store = &moveFaultStore{Store: f.s, failUpdate: func(a *store.Agent) error {
-		// The rollback's write: back to the source while still provisioning.
-		if a.RuntimeBrokerID == f.src.ID && a.ReincarnationState == store.ReincarnationStateProvisioning {
+	f.srv.store = &moveFaultStore{Store: f.s, failSetPin: func(_ string, _, next store.PinnedPlacement) error {
+		// The rollback's placement restore back to the source.
+		if next.RuntimeBrokerID == f.src.ID {
 			return errors.New("injected failure")
 		}
 		return nil
@@ -1025,9 +1044,9 @@ func TestReincarnateMove_RollbackAssignmentRestoreFailureKeepsTargetRun(t *testi
 	f := setupMoveFixture(t, true, nil)
 	prepareMoveWorkerFixture(t, f)
 	f.disp.startErr = fmt.Errorf("start refused by broker: %w", errStartRequestNotSent)
-	f.srv.store = &moveFaultStore{Store: f.s, failUpdate: func(a *store.Agent) error {
-		// The rollback's write: back to the source while still starting.
-		if a.RuntimeBrokerID == f.src.ID && a.ReincarnationState == store.ReincarnationStateStarting {
+	f.srv.store = &moveFaultStore{Store: f.s, failSetPin: func(_ string, _, next store.PinnedPlacement) error {
+		// The rollback's placement restore back to the source.
+		if next.RuntimeBrokerID == f.src.ID {
 			return errors.New("injected failure")
 		}
 		return nil

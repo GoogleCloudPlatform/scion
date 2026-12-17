@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -170,11 +171,11 @@ func markBrokerEmbedded(t *testing.T, f *bypassAgentsFixture) {
 // multi-profile embedded broker.
 func markBrokerRuntimeProfile(t *testing.T, f *bypassAgentsFixture, profileType string) {
 	t.Helper()
-	ctx := context.Background()
-	b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
-	require.NoError(t, err)
-	b.Profiles = []store.BrokerProfile{{Name: "default", Type: profileType, Available: true}}
-	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
+	var rt *api.RuntimeTargetDescriptor
+	if profileType != "" {
+		rt = &api.RuntimeTargetDescriptor{ID: tid("rt-" + f.broker.ID + "-" + profileType), Type: profileType, DisplayName: profileType}
+	}
+	replaceBrokerRuntimeTarget(t, f.store, f.broker.ID, rt)
 }
 
 // markBrokerStockProfiles records the stock embedded-broker profile shape
@@ -187,15 +188,13 @@ func markBrokerRuntimeProfile(t *testing.T, f *bypassAgentsFixture, profileType 
 // the single-profile shape markBrokerRuntimeProfile sets up.
 func markBrokerStockProfiles(t *testing.T, f *bypassAgentsFixture, defaultProfileName string) {
 	t.Helper()
-	ctx := context.Background()
-	b, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
-	require.NoError(t, err)
-	b.Profiles = []store.BrokerProfile{
-		{Name: "local", Type: "docker", Available: true},
-		{Name: "remote", Type: "kubernetes", Available: true},
+	rtType := "docker"
+	if defaultProfileName == "remote" {
+		rtType = "kubernetes"
 	}
-	b.DefaultProfile = defaultProfileName
-	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, b))
+	replaceBrokerRuntimeTarget(t, f.store, f.broker.ID, &api.RuntimeTargetDescriptor{
+		ID: tid("rt-" + f.broker.ID + "-" + rtType), Type: rtType, DisplayName: rtType,
+	})
 }
 
 // createdAgentRecord creates an agent with the given request and returns the

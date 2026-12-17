@@ -976,7 +976,6 @@ func TestHeadlessCreate_ProjectDefaultsParityTable(t *testing.T) {
 			projectSettingTelemetryEnabled:                   "true",
 			projectSettingTrajectoryCapture:                  "metadata_only",
 			projectSettingAutoExposePortsEnabled:             "true",
-			projectSettingActiveProfile:                      "k8s-standard",
 			projectSettingDefaultMaxTurns:                    "42",
 			projectSettingDefaultMaxModelCalls:               "84",
 			projectSettingDefaultMaxDuration:                 "45m",
@@ -1003,28 +1002,6 @@ func TestHeadlessCreate_ProjectDefaultsParityTable(t *testing.T) {
 		assertParity(t, f, "gcp-proj", map[string]string{
 			projectSettingDefaultGCPIdentityMode: store.GCPMetadataModeAssign,
 			projectSettingDefaultGCPIdentitySAID: sa.ID,
-		})
-	})
-
-	t.Run("hosted_profile_broker_active_profile_and_profile_gcp_sa", func(t *testing.T) {
-		f := newSchedFire(t, "parity-profile")
-		sa, _ := seedCatalogAndSA(t, f)
-
-		broker, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
-		require.NoError(t, err)
-		broker.Profiles = []store.BrokerProfile{{
-			Name:      "k8s-gpu",
-			Type:      "kubernetes",
-			Available: true,
-		}}
-		require.NoError(t, f.store.UpdateRuntimeBroker(ctx, broker))
-
-		byProfileJSON, err := json.Marshal(map[string]string{"k8s-gpu": sa.ID})
-		require.NoError(t, err)
-
-		assertParity(t, f, "prof", map[string]string{
-			projectSettingActiveProfile:                   "k8s-gpu",
-			projectSettingDefaultGCPIdentitySAIDByProfile: string(byProfileJSON),
 		})
 	})
 

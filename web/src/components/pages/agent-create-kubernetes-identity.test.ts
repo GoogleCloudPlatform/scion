@@ -34,17 +34,11 @@ import { requestUrl } from '../../client/__fixtures__/request-url.js';
 import { createInternals, formField } from './__fixtures__/agent-create-internals.js';
 import { KUBERNETES_BLOCK_HINT } from '../../shared/gcp-identity-state.js';
 
-interface BrokerProfileFixture {
-  name: string;
-  type: string;
-  available: boolean;
-}
-
 interface BrokerFixture {
   id: string;
   name: string;
   status: string;
-  profiles?: BrokerProfileFixture[];
+  runtimeTarget?: { id: string; type: string };
 }
 
 /** The private fields under test, exposed via a loose cast (TS privacy is compile-time only). */
@@ -159,7 +153,7 @@ function stubFetchForKubernetesProjectDefault(
                   id: brokerId,
                   name: brokerName,
                   status: 'online',
-                  profiles: [{ name: 'default', type: brokerType, available: true }],
+                  runtimeTarget: { id: `rt-${brokerId}`, type: brokerType },
                 },
               ],
             }),
@@ -292,7 +286,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-k8s',
         name: 'k8s-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'kubernetes', available: true }],
+        runtimeTarget: { id: 'rt-k8s', type: 'kubernetes' },
       },
     ];
     page.brokerId = 'broker-k8s';
@@ -304,26 +298,28 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
     expect(gcpIdentityHint(el)).toContain(KUBERNETES_BLOCK_HINT);
   });
 
-  it('offers Block with the Kubernetes Block hint once a kubernetes profile is chosen on a mixed broker', async () => {
+  it('offers Block with the Kubernetes Block hint when switching from a docker broker to a kubernetes broker', async () => {
     const el = await mountAgentCreate();
     const page = internals(el);
     page.brokers = [
       {
-        id: 'broker-mixed',
-        name: 'mixed-broker',
+        id: 'broker-docker',
+        name: 'docker-broker',
         status: 'online',
-        profiles: [
-          { name: 'k8s-profile', type: 'kubernetes', available: true },
-          { name: 'docker-profile', type: 'docker', available: true },
-        ],
+        runtimeTarget: { id: 'rt-docker', type: 'docker' },
+      },
+      {
+        id: 'broker-k8s',
+        name: 'k8s-broker',
+        status: 'online',
+        runtimeTarget: { id: 'rt-k8s', type: 'kubernetes' },
       },
     ];
-    page.brokerId = 'broker-mixed';
-    page.profile = '';
+    page.brokerId = 'broker-docker';
     await el.updateComplete;
     expect(gcpIdentityHint(el)).not.toContain(KUBERNETES_BLOCK_HINT);
 
-    page.profile = 'k8s-profile';
+    page.brokerId = 'broker-k8s';
     await el.updateComplete;
 
     const select = gcpIdentitySelect(el);
@@ -341,7 +337,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
           id: 'broker-alias',
           name: 'alias-broker',
           status: 'online',
-          profiles: [{ name: 'default', type, available: true }],
+          runtimeTarget: { id: `rt-${type}`, type },
         },
       ];
       page.brokerId = 'broker-alias';
@@ -361,7 +357,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-docker',
         name: 'docker-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'docker', available: true }],
+        runtimeTarget: { id: 'rt-docker', type: 'docker' },
       },
     ];
     page.brokerId = 'broker-docker';
@@ -387,7 +383,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-k8s',
         name: 'k8s-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'kubernetes', available: true }],
+        runtimeTarget: { id: 'rt-k8s', type: 'kubernetes' },
       },
     ];
     page.brokerId = 'broker-k8s';
@@ -423,13 +419,13 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-docker',
         name: 'docker-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'docker', available: true }],
+        runtimeTarget: { id: 'rt-docker', type: 'docker' },
       },
       {
         id: 'broker-k8s',
         name: 'k8s-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'kubernetes', available: true }],
+        runtimeTarget: { id: 'rt-k8s', type: 'kubernetes' },
       },
     ];
     page.brokerId = 'broker-docker';
@@ -462,22 +458,24 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
     page.projectId = 'p1';
     page.brokers = [
       {
-        id: 'broker-mixed',
-        name: 'mixed-broker',
+        id: 'broker-docker',
+        name: 'docker-broker',
         status: 'online',
-        profiles: [
-          { name: 'k8s-profile', type: 'kubernetes', available: true },
-          { name: 'docker-profile', type: 'docker', available: true },
-        ],
+        runtimeTarget: { id: 'rt-docker', type: 'docker' },
+      },
+      {
+        id: 'broker-k8s',
+        name: 'k8s-broker',
+        status: 'online',
+        runtimeTarget: { id: 'rt-k8s', type: 'kubernetes' },
       },
     ];
-    page.brokerId = 'broker-mixed';
-    page.profile = 'docker-profile';
+    page.brokerId = 'broker-docker';
     await el.updateComplete;
 
     await chooseSelect(el, gcpIdentitySelect(el)!, 'block');
 
-    page.profile = 'k8s-profile';
+    page.brokerId = 'broker-k8s';
     await el.updateComplete;
 
     expect(page.gcpIdentityUserSet).toBe(true);
@@ -563,7 +561,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-docker',
         name: 'docker-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'docker', available: true }],
+        runtimeTarget: { id: 'rt-docker', type: 'docker' },
       },
     ];
     page.brokerId = 'broker-docker';
@@ -599,7 +597,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-docker',
         name: 'docker-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'docker', available: true }],
+        runtimeTarget: { id: 'rt-docker', type: 'docker' },
       },
     ];
     page.brokerId = 'broker-docker';
@@ -644,7 +642,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-docker',
         name: 'docker-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'docker', available: true }],
+        runtimeTarget: { id: 'rt-docker', type: 'docker' },
       },
     ];
     page.brokerId = 'broker-docker';
@@ -787,7 +785,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-k8s',
         name: 'k8s-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'kubernetes', available: true }],
+        runtimeTarget: { id: 'rt-k8s', type: 'kubernetes' },
       },
     ];
     page.brokerId = 'broker-k8s';
@@ -806,7 +804,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-k8s',
         name: 'k8s-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'kubernetes', available: true }],
+        runtimeTarget: { id: 'rt-k8s', type: 'kubernetes' },
       },
     ];
     page.brokerId = 'broker-k8s';
@@ -844,7 +842,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-k8s',
         name: 'k8s-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'kubernetes', available: true }],
+        runtimeTarget: { id: 'rt-k8s', type: 'kubernetes' },
       },
     ];
     page.brokerId = 'broker-k8s';
@@ -875,7 +873,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-k8s',
         name: 'k8s-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'kubernetes', available: true }],
+        runtimeTarget: { id: 'rt-k8s', type: 'kubernetes' },
       },
     ];
     page.brokerId = 'broker-k8s';
@@ -910,7 +908,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
         id: 'broker-docker',
         name: 'docker-broker',
         status: 'online',
-        profiles: [{ name: 'default', type: 'docker', available: true }],
+        runtimeTarget: { id: 'rt-docker', type: 'docker' },
       },
     ];
     page.brokerId = 'broker-docker';

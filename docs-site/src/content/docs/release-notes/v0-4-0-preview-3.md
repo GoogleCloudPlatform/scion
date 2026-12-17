@@ -20,7 +20,7 @@ Choices are now Decisions: `web.decisions` replaces `web.chat_choices` and `web.
 
 ### 3. GCP Identity on Flat Cloud Run, Global Catalog Permissions and Exec Schedules
 
-Flat Cloud Run instances run per-agent GCP identity natively, with an `assign` allow-list, explicit `passthrough` and, behind `hub.flat_runtime_brokers`, a default service account per Runtime Broker. Writes on global skills and templates are decided only by the new `*_global` permissions. Behind `hub.exec_schedules`, `scion schedule create --type exec` and `create-recurring --type exec` run a command in an agent's container with no message and no model turn. See [Flat instance runtime target](/scion/reference/server-config/#flat-instance-runtime-target-serverbrokerinstancesruntime_target) and [Exec Schedules](/scion/hosted/user/scheduling/#exec-schedules-experimental).
+Flat Cloud Run instances run per-agent GCP identity natively, with an `assign` allow-list, explicit `passthrough` and, behind `hub.flat_runtime_brokers`, a default service account per Runtime Broker. Writes on global skills and templates are decided only by the new `*_global` permissions. Behind `hub.exec_schedules`, `scion schedule create --type exec` and `create-recurring --type exec` run a command in an agent's container with no message and no model turn. See [Runtime target](/scion/reference/server-config/#runtime-target-serverbrokerinstancesruntime_target) and [Exec Schedules](/scion/hosted/user/scheduling/#exec-schedules-experimental).
 
 ---
 

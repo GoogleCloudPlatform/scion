@@ -486,8 +486,15 @@ func hostedKindDispatcher(t *testing.T, srv *Server, s store.Store, profiles map
 		ID: tid("kind-broker"), Name: "kind-broker", Slug: "kind-broker",
 		Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline,
 	}
-	for name, typ := range profiles {
-		broker.Profiles = append(broker.Profiles, store.BrokerProfile{Name: name, Type: typ, Available: true})
+	if typ, ok := profiles[profile]; ok && typ != "" {
+		broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-kind-broker"), Type: typ, DisplayName: profile}
+	} else {
+		for name, typ := range profiles {
+			if typ != "" {
+				broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-kind-broker"), Type: typ, DisplayName: name}
+				break
+			}
+		}
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 	project := &store.Project{ID: tid("project-1"), Name: "kind-project", Slug: "kind-project"}
@@ -499,6 +506,11 @@ func hostedKindDispatcher(t *testing.T, srv *Server, s store.Store, profiles map
 	agent := &store.Agent{
 		ID: tid("kind-agent"), Name: "kind-agent", Slug: "kind-agent",
 		ProjectID: project.ID, RuntimeBrokerID: broker.ID, AppliedConfig: applied,
+	}
+	if broker.IsFlat() {
+		agent.PinnedRuntimeBrokerID = broker.ID
+		agent.PinnedRuntimeTargetID = broker.RuntimeTarget.ID
+		agent.PinnedRuntimeTargetType = broker.RuntimeTarget.Type
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 	srv.workstation = false
@@ -535,9 +547,7 @@ func TestDispatch_HostedGCSByBrokerProfileType(t *testing.T) {
 		{"k8s alias", map[string]string{"gke": "k8s"}, "gke", false, false},
 		{"remote alias", map[string]string{"r": "remote"}, "r", false, false},
 		{"profile type not reported", map[string]string{"blank": ""}, "blank", false, true},
-		{"profile not on the broker", map[string]string{"local": "docker"}, "missing", false, true},
-		{"broker reports no profiles", nil, "", false, true},
-		{"several profiles, none named", map[string]string{"a": "docker", "b": "kubernetes"}, "", false, true},
+		{"broker reports no runtime target", nil, "", false, true},
 	}
 	for _, src := range []string{"agent config", "harness config"} {
 		for _, tc := range cases {
@@ -586,10 +596,13 @@ func TestValidateAgentConfigPatch_HostedGCSByBrokerProfileType(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, s := testServer(t)
-			require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+			b := &store.RuntimeBroker{
 				ID: tid("patch-broker"), Name: "patch-broker", Slug: "patch-broker", Status: store.BrokerStatusOnline,
-				Profiles: []store.BrokerProfile{{Name: "p", Type: tc.typ, Available: true}},
-			}))
+			}
+			if tc.typ != "" {
+				b.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-patch-broker"), Type: tc.typ, DisplayName: "p"}
+			}
+			require.NoError(t, s.CreateRuntimeBroker(ctx, b))
 			agent := &store.Agent{ID: tid("agent-patch-gcs"), ProjectID: tid("project-patch-gcs"), RuntimeBrokerID: tid("patch-broker"),
 				AppliedConfig: &store.AgentAppliedConfig{Profile: "p"}}
 			rec := httptest.NewRecorder()

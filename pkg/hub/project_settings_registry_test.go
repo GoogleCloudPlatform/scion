@@ -38,7 +38,7 @@ const projectSettingsSourceFile = "project_settings_handlers.go"
 // .design/project-templates.md §3.1. It is asserted separately from the drift
 // guard so that adding or removing a setting shows up as a deliberate edit in
 // the diff rather than passing silently.
-const expectedProjectSettingCount = 29
+const expectedProjectSettingCount = 27
 
 // isProjectSettingConstName reports whether an identifier names a project
 // settings annotation key constant.
@@ -119,6 +119,22 @@ func TestProjectSettingKeys_NoDrift(t *testing.T) {
 	for _, key := range projectSettingKeys {
 		registry[key]++
 	}
+
+	// Retired legacy annotation constants kept only for compatibility/cleanup
+	// references; intentionally excluded from active projectSettingKeys.
+	retired := map[string]bool{
+		projectSettingActiveProfile:                   true,
+		projectSettingDefaultGCPIdentitySAIDByProfile: true,
+	}
+	var activeNames, activeValues []string
+	for i, value := range values {
+		if retired[value] {
+			continue
+		}
+		activeNames = append(activeNames, names[i])
+		activeValues = append(activeValues, value)
+	}
+	names, values = activeNames, activeValues
 
 	// 1. Every declared constant is registered.
 	for i, value := range values {

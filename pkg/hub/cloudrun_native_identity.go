@@ -65,22 +65,8 @@ const msgGCPMintNativeIdentity = "the hub does not issue GCP tokens for agents o
 //     (cloudRunRefusalProfileUnknown); this keeps the GCP token path closed
 //     for an agent already running when its profile stops resolving.
 func brokerProfileNativelyAssigns(broker *store.RuntimeBroker, profileName string) bool {
-	if broker == nil {
-		return false
-	}
-	name, typ, ok := resolveAgentRuntimeProfileType(broker, profileName)
-	if !ok {
-		return brokerRunsNativeCloudRun(broker)
-	}
-	if typ != cloudRunProfileType {
-		return false
-	}
-	for i := range broker.Profiles {
-		if broker.Profiles[i].Name == name {
-			return cloudRunProfileReportsNativeIdentity(&broker.Profiles[i])
-		}
-	}
-	return false
+	_ = profileName
+	return brokerRunsNativeCloudRun(broker)
 }
 
 // cloudRunNativeLive is the hub's decision, from its stored broker row,

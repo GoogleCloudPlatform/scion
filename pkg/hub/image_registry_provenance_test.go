@@ -92,40 +92,6 @@ func TestImageRegistryProvenance_NodeEnvOverrides(t *testing.T) {
 	assert.NotContains(t, got, silent, "a broker reporting no node env is not listed")
 }
 
-// TestImageRegistryProvenance_Profiles reports each profile's value in
-// effect and its settings-file value, for the profiles editor hint.
-func TestImageRegistryProvenance_Profiles(t *testing.T) {
-	tempSettingsHome(t)
-	ctx := context.Background()
-	bootstrap := newFileKoanf(t, map[string]interface{}{
-		"image_registry":              "file.example",
-		"profiles.k8s.runtime":        "kubernetes",
-		"profiles.k8s.image_registry": "k8s-file.example",
-		"profiles.local.runtime":      "docker",
-	})
-	srv, _, ops := newSQLiteOpsServer(t, bootstrap, nil)
-
-	p := getServerConfigDB(t, srv, ops).ImageRegistryProvenance
-	require.NotNil(t, p)
-	assert.Equal(t, ImageRegistryProfileProvenance{Source: "file_profile", Value: "k8s-file.example", FileValue: "k8s-file.example",
-		InheritedSource: "file_profile", InheritedValue: "k8s-file.example"}, p.Profiles["k8s"])
-	assert.Equal(t, ImageRegistryProfileProvenance{Source: "file", Value: "file.example", InheritedSource: "file", InheritedValue: "file.example"}, p.Profiles["local"])
-
-	_, err := ops.Update(ctx, "endpoints", json.RawMessage(`{"image_registry":"db.example"}`), "admin", -1, "managed")
-	require.NoError(t, err)
-	p = getServerConfigDB(t, srv, ops).ImageRegistryProvenance
-	assert.Equal(t, ImageRegistryProfileProvenance{Source: "hub_db", Value: "db.example", FileValue: "k8s-file.example",
-		InheritedSource: "hub_db", InheritedValue: "db.example"}, p.Profiles["k8s"],
-		"a saved hub top beats the file profile, which is still reported as the file value")
-
-	_, err = ops.Update(ctx, "profiles", json.RawMessage(`{"k8s":{"runtime":"kubernetes","image_registry":"db-k8s.example"},"local":{"runtime":"docker"}}`), "admin", -1, "managed")
-	require.NoError(t, err)
-	p = getServerConfigDB(t, srv, ops).ImageRegistryProvenance
-	assert.Equal(t, ImageRegistryProfileProvenance{Source: "hub_db_profile", Value: "db-k8s.example", FileValue: "k8s-file.example",
-		InheritedSource: "hub_db", InheritedValue: "db.example"}, p.Profiles["k8s"],
-		"the inherited value leaves out the profile's own saved value")
-}
-
 // TestImageRegistryProvenance_RedactsUserinfo: a node env that carries
 // credentials is never shown as is, in the provenance or the broker API.
 func TestImageRegistryProvenance_RedactsUserinfo(t *testing.T) {

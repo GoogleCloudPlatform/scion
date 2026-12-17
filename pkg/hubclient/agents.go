@@ -261,10 +261,9 @@ type CreateAgentRequest struct {
 	HarnessConfig   string `json:"harnessConfig,omitempty"` // Explicit harness config name (used during sync when template may not be on Hub)
 	HarnessAuth     string `json:"harnessAuth,omitempty"`   // Late-binding override for auth_selected_type
 	RuntimeBrokerID string `json:"runtimeBrokerId,omitempty"`
-	Profile         string `json:"profile,omitempty"`
 	// ManagedAgent selects hub-direct managed-agent execution (e.g. managed:google),
-	// bypassing Runtime Brokers entirely. Mutually exclusive with RuntimeBrokerID,
-	// ExpectedRuntimeTargetID, and Runtime Broker Profile selection.
+	// bypassing Runtime Brokers entirely. Mutually exclusive with RuntimeBrokerID
+	// and ExpectedRuntimeTargetID.
 	ManagedAgent  bool              `json:"managedAgent,omitempty"`
 	Task          string            `json:"task,omitempty"`
 	Branch        string            `json:"branch,omitempty"`

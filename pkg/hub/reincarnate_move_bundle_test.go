@@ -110,8 +110,7 @@ func TestEvaluateMoveEligibility_BundleLadder_WaivableFailuresSelectBundle(t *te
 		{"workspace_on_export", breakWorkspaceOnExport},
 		{"placementCaused target_profile", func(in *moveEligibilityInput) {
 			in.Dst.WorkspaceStorage = in.Src.WorkspaceStorage
-			in.Dst.Profiles = []store.BrokerProfile{{Name: "default", Type: "docker", Available: true}}
-			in.Profile = "default"
+			in.Dst.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-dst-docker", Type: "docker", DisplayName: "docker"}
 		}},
 	}
 	for _, br := range breakers {

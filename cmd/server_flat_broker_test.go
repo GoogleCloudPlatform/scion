@@ -79,7 +79,6 @@ func TestPrepareFlatInstance_RegistersBoundRow(t *testing.T) {
 	assert.Equal(t, prep.identity.RuntimeBrokerID, prep.row.ID)
 	assert.Equal(t, prep.identity.RuntimeTarget.ID, prep.row.RuntimeTarget.ID)
 	assert.Equal(t, "Local Docker", prep.row.RuntimeTarget.DisplayName)
-	assert.Empty(t, prep.row.Profiles)
 
 	// The identity persists: a restart registers the same Runtime Broker.
 	again, err := prepareFlatInstance(ctx, srv, runtime.NewDockerRuntime(), flatTestInstance(), nil, globalDir,

@@ -358,7 +358,7 @@ func TestFlatProfileStillUnsupported(t *testing.T) {
 	w := serveFlat(f.srv, http.MethodPost, "/api/v1/agents", flatCreateBody("req-profile", "profile-agent",
 		map[string]interface{}{"expectedRuntimeTargetId": f.identity.RuntimeTarget.ID,
 			"config": map[string]interface{}{"profile": "batch"}}))
-	expectFlatRefusal(t, w, http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported)
+	expectFlatRefusal(t, w, http.StatusUnprocessableEntity, ErrCodeValidationError)
 	expectNoCreateSideEffects(t, f, "req-profile")
 }
 

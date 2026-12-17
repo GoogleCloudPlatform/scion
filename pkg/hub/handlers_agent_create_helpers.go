@@ -279,7 +279,6 @@ func lookupProjectTemplateOverride(agent *store.Agent, project *store.Project, s
 // and the full ScionConfig is preserved as InlineConfig for threading to the broker.
 func (s *Server) buildAppliedConfig(req CreateAgentRequest, creatorName string, effectiveRole AgentRole) *store.AgentAppliedConfig {
 	ac := &store.AgentAppliedConfig{
-		Profile: req.Profile,
 		// HarnessConfig starts at the requester's explicit value only.
 		// Project-annotation and template-default resolution happen later, in
 		// deriveAgentConfig — not here — so this stays a true record of what
@@ -679,27 +678,13 @@ func (s *Server) deriveAgentConfig(ctx context.Context, agent *store.Agent, proj
 	}
 
 	// Project-level defaults: limits, resources, and any of HarnessConfig/
-	// HarnessAuth/Model/ThinkingLevel/Profile the rungs above left empty. Its
+	// HarnessAuth/Model/ThinkingLevel the rungs above left empty. Its
 	// own harness-config fill is a no-op here in practice (the rung above
 	// already applied the same annotation), kept for parity with the
 	// non-harness-config fields it also fills. It never fills a value that
 	// is not a harness-config name, so a project default the rung above
 	// dropped stays dropped.
-	// A pinned (flat) agent takes no default Runtime Broker Profile: the
-	// project active profile is dropped with a dispatch warning. A hub-direct
-	// managed agent has no Runtime Broker at all and silently ignores any
-	// project active profile without emitting a flat-broker warning.
-	priorProfile := agent.AppliedConfig.Profile
 	applyProjectDefaults(agent.AppliedConfig, project)
-	if managedAgentCreateFrom(ctx) || isManagedAgentRuntime(agent.Runtime) {
-		agent.AppliedConfig.Profile = priorProfile
-	} else if agent.IsPinned() && agent.AppliedConfig.Profile != priorProfile {
-		dropped := agent.AppliedConfig.Profile
-		agent.AppliedConfig.Profile = priorProfile
-		addDispatchWarnings(ctx, flatDefaultProfileDroppedWarning(dropped, agent.PinnedRuntimeBrokerID))
-		slog.Warn("default Runtime Broker Profile not applied to a flat Runtime Broker agent",
-			"agent", agent.Name, "agent_id", agent.ID, "profile", dropped, "runtime_broker_id", agent.PinnedRuntimeBrokerID)
-	}
 
 	// Template model and thinking-level rungs — after the request and
 	// project tiers, before the hub default (ptone/scion#4222): request >
@@ -1523,7 +1508,7 @@ func (s *Server) existingAgentFlatChecks(ctx context.Context, w http.ResponseWri
 			}
 			broker = b
 		}
-		p, err := s.flatCreatePlacement(ctx, broker, req.Profile, req.ExpectedRuntimeTargetID)
+		p, err := s.flatCreatePlacement(ctx, broker, req.ExpectedRuntimeTargetID)
 		if err != nil {
 			writeRuntimeTargetRefusal(w, err)
 			return store.PinnedPlacement{}, false
@@ -1533,7 +1518,7 @@ func (s *Server) existingAgentFlatChecks(ctx context.Context, w http.ResponseWri
 	switch branch {
 	case existingBranchStart:
 		if a.RuntimeBrokerID != "" {
-			if err := s.lifecyclePlacementCheck(ctx, a, req.Profile, req.ExpectedRuntimeTargetID); err != nil {
+			if err := s.lifecyclePlacementCheck(ctx, a, req.ExpectedRuntimeTargetID); err != nil {
 				if !writeRuntimeTargetRefusal(w, err) {
 					writeErrorFromErr(w, err, "")
 				}
@@ -2717,97 +2702,20 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 			// (canDispatchToBroker) is answered first, then the create is
 			// refused without writing anything.
 			//
-			// This check uses IsFlat (a stored target ID), while
-			// canUseBrokerForProject uses hasRuntimeTargetDescriptor (any
-			// descriptor). They differ only for a row whose descriptor has no
-			// ID, which the store never loads (it builds a descriptor only
-			// when the target ID is set). Such a row would take the legacy
-			// path below: linking still needs project update, and the later
-			// dispatch decision (checkBrokerDispatchAccess, through
-			// canUseBrokerForProject) still decides it with
-			// canDispatchToBroker. The difference admits no additional
-			// caller.
-			if broker.IsFlat() {
-				if s.brokerPolicyRefuses(broker) {
-					writeBrokerPolicyDenialCtx(ctx, w, nil, brokerPolicyOpDispatch, broker, "", nil)
-					return "", store.ErrNotFound
-				}
-				if !s.canDispatchToBroker(ctx, broker) {
-					writeBrokerDispatchForbidden(w)
-					return "", store.ErrNotFound
-				}
-				writeRuntimeTargetRefusal(w, runtimeBrokerNotLinkedRefusal(broker.ID, project.ID))
+			// Runtime Brokers are never auto-linked during agent creation.
+			// Policy and dispatch authorization run BEFORE runtime_broker_not_linked
+			// (403 before 422) so callers without dispatch permission cannot
+			// probe project-link state on private brokers.
+			if s.brokerPolicyRefuses(broker) {
+				writeBrokerPolicyDenialCtx(ctx, w, nil, brokerPolicyOpDispatch, broker, "", nil)
 				return "", store.ErrNotFound
 			}
-
-			// Linking a new provider (and possibly setting it as the project
-			// default) changes where the project's agents may run, so it
-			// requires the same authorization as the providers-add endpoint:
-			// project update.
-			//
-			// SECURITY-GATE: CheckAccess — deny before any state is written;
-			// no provider row and no default broker may persist on denial.
-			identity := GetIdentityFromContext(ctx)
-			if identity == nil {
-				Unauthorized(w)
+			if !s.canDispatchToBroker(ctx, broker) {
+				writeBrokerDispatchForbidden(w)
 				return "", store.ErrNotFound
 			}
-			decision := s.authzService.CheckAccess(ctx, identity, projectResource(project), ActionUpdate)
-			if !decision.Allowed {
-				logAuthzDenial(nil, identity, projectResource(project), ActionUpdate, decision.Reason)
-				writeForbiddenStructured(w, fmt.Sprintf(
-					"Runtime Broker %s is not linked to project %s, and you don't have permission to link it. Ask a project owner or broker admin to add it in Project Settings → Brokers.",
-					broker.ID, project.ID), projectResource(project).Type, ActionUpdate)
-				return "", store.ErrNotFound
-			}
-
-			// SECURITY-GATE: broker-side consent — the same decision as
-			// authorizeBrokerProvide: broker.update on this broker (its
-			// owner or a super-admin). Denied before any state is written.
-			if allowed, reason, deniedBy := s.brokerProvideDecision(ctx, identity, broker); !allowed {
-				writeBrokerProvideDenial(w, nil, identity, broker, reason, deniedBy)
-				return "", store.ErrNotFound
-			}
-
-			// Do not link (or dispatch to) a broker that exists but is
-			// offline: 503 before anything is written (ptone/scion#2715).
-			if !s.brokerRecordReachable(ctx, broker) {
-				slog.Warn("Requested broker is offline during agent creation",
-					"requestedBrokerID", requestedBrokerID, "brokerID", broker.ID,
-					"status", broker.Status, "project_id", project.ID)
-				RuntimeBrokerUnavailable(w, requestedBrokerID, usableBrokers())
-				return "", store.ErrNotFound
-			}
-
-			provider := &store.ProjectProvider{
-				ProjectID:  project.ID,
-				BrokerID:   broker.ID,
-				BrokerName: broker.Name,
-				Status:     broker.Status,
-				LinkedBy:   linkedByForProvider(GetUserIdentityFromContext(ctx)),
-			}
-			// linkProjectProvider also retains the project's activeProfile
-			// built-in before this request dispatches (ptone/scion#5113).
-			if addErr := s.linkProjectProvider(ctx, provider); addErr != nil {
-				slog.Warn("Failed to auto-link broker during agent creation",
-					"broker", broker.Name, "project_id", project.ID, "error", addErr)
-				RuntimeBrokerUnavailable(w, requestedBrokerID, usableBrokers())
-				return "", store.ErrNotFound
-			}
-			slog.Info("Auto-linked broker as project provider",
-				"broker", broker.Name, "brokerID", broker.ID, "project_id", project.ID)
-			LogLinkEvent(ctx, s.auditLogger, broker.ID, broker.Name, project.ID, provider.LinkedBy, "",
-				mergeBrokerAuditDetails(brokerAuditCredentialDetails(ctx), "path", "agent_create"))
-
-			// Set as default if project has none
-			if project.DefaultRuntimeBrokerID == "" {
-				project.DefaultRuntimeBrokerID = broker.ID
-				if updateErr := s.store.UpdateProject(ctx, project); updateErr != nil {
-					slog.Warn("Failed to set default runtime broker",
-						"broker", broker.Name, "project_id", project.ID, "error", updateErr)
-				}
-			}
-			return broker.ID, nil
+			writeRuntimeTargetRefusal(w, runtimeBrokerNotLinkedRefusal(broker.ID, project.ID))
+			return "", store.ErrNotFound
 		}
 
 		// Broker doesn't exist at all (not by ID, name or slug). This is a

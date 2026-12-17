@@ -549,7 +549,7 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 	}
 	if src.IsFlat() && !dst.IsFlat() {
 		return fail(http.StatusConflict, ErrCodeRuntimeTargetMoveUnsupported,
-			fmt.Sprintf("pinned agents on flat Runtime Brokers can only move to another flat Runtime Broker; moving to legacy Runtime Broker %s is not supported", dstName))
+			fmt.Sprintf("target Runtime Broker %s does not have a runtime target configured; moving onto it is not supported", dstName))
 	}
 	if dst.IsFlat() {
 		exp, canonical := flatTargetTypeCheck(dst.RuntimeTarget.Type)
@@ -561,11 +561,11 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 		}
 		if exp != "" && (exp != experiments.FlatCloudRunTarget || !in.FlatCloudRunTargetEnabled) {
 			v, ref := fail(http.StatusPreconditionFailed, ErrCodeExperimentDisabled,
-				fmt.Sprintf("moving onto flat Runtime Broker %s (runtime target type %q) requires the %s experiment", dstName, dst.RuntimeTarget.Type, exp))
+				fmt.Sprintf("moving onto Runtime Broker %s (runtime target type %q) requires the %s experiment", dstName, dst.RuntimeTarget.Type, exp))
 			ref.Details = map[string]interface{}{"experiment": exp}
 			return v, ref
 		}
-		v.Checks[idx].Message = fmt.Sprintf("target Runtime Broker %s serves flat runtime target %s; the agent will be re-pinned on move", dstName, dst.RuntimeTarget.Type)
+		v.Checks[idx].Message = fmt.Sprintf("target Runtime Broker %s serves runtime target %s; the agent will be re-pinned on move", dstName, dst.RuntimeTarget.Type)
 	}
 	pass()
 
@@ -678,43 +678,21 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 	// with a runtime type that places the workspace on the export. Flat
 	// Runtime Brokers serve a single runtime target with no profiles.
 	var profileName, profileType string
-	if dst.IsFlat() {
-		profileName = ""
-		profileType = dst.RuntimeTarget.Type
-		v.Profile, v.RuntimeType = profileName, profileType
-		if mode == moveEvalExport && in.CloneMode && !isKubernetesRuntimeType(profileType) {
-			v, ref := fail(http.StatusConflict, ErrCodeConflict, fmt.Sprintf(
-				"flat Runtime Broker %s has runtime target type %q; clone-per-agent workspaces are on the NFS export only on Kubernetes",
-				dstName, profileType))
-			ref.placementCaused = true
-			return v, ref
-		}
-		v.Checks[idx].Message = fmt.Sprintf("target Runtime Broker %s serves runtime target type %s (no Runtime Broker Profile)", dstName, profileType)
-	} else {
-		var ok bool
-		profileName, profileType, ok = resolveAgentRuntimeProfileType(dst, in.Profile)
-		if !ok {
-			msg := fmt.Sprintf("broker %s has no profile %q", dstName, in.Profile)
-			if in.Profile == "" {
-				msg = fmt.Sprintf("broker %s has no default profile; set a profile on the agent or project", dstName)
-			}
-			return fail(http.StatusConflict, ErrCodeConflict, msg)
-		}
-		v.Profile, v.RuntimeType = profileName, profileType
-		if !brokerProfileAvailable(dst, profileName) {
-			return fail(http.StatusConflict, ErrCodeConflict,
-				fmt.Sprintf("profile %q is not available on broker %s", profileName, dstName))
-		}
-		// The Kubernetes constraint only keeps the workspace on the export; a
-		// bundled or recreated workspace does not need it.
-		if mode == moveEvalExport && in.CloneMode && !isKubernetesRuntimeType(profileType) {
-			v, ref := fail(http.StatusConflict, ErrCodeConflict, fmt.Sprintf(
-				"profile %q on broker %s has runtime type %q; clone-per-agent workspaces are on the NFS export only on Kubernetes",
-				profileName, dstName, profileType))
-			ref.placementCaused = true
-			return v, ref
-		}
+	if !dst.IsFlat() {
+		return fail(http.StatusConflict, ErrCodeConflict,
+			fmt.Sprintf("Runtime Broker %s has no runtime target configured", dstName))
 	}
+	profileName = ""
+	profileType = dst.RuntimeTarget.Type
+	v.Profile, v.RuntimeType = profileName, profileType
+	if mode == moveEvalExport && in.CloneMode && !isKubernetesRuntimeType(profileType) {
+		v, ref := fail(http.StatusConflict, ErrCodeConflict, fmt.Sprintf(
+			"Runtime Broker %s has runtime target type %q; clone-per-agent workspaces are on the NFS export only on Kubernetes",
+			dstName, profileType))
+		ref.placementCaused = true
+		return v, ref
+	}
+	v.Checks[idx].Message = fmt.Sprintf("target Runtime Broker %s serves runtime target type %s", dstName, profileType)
 	pass()
 
 	// 6. The target's export mount is healthy (when needed) and the target is
@@ -761,21 +739,15 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 			return fail(http.StatusForbidden, ErrCodeForbidden,
 				fmt.Sprintf("you don't have permission to run agents on broker %s", dstName))
 		}
-		if dst.IsFlat() {
-			if !in.Probes.ServesProject(dst) {
-				v, ref := fail(http.StatusUnprocessableEntity, ErrCodeRuntimeBrokerNotLinked, fmt.Sprintf(
-					"Runtime Broker %s is not linked to project %s. Link it in Project Settings → Brokers (or via 'scion runtime-broker provide'), or ask a project owner / broker admin to link it before moving agents onto it.",
-					dstName, in.ProjectID))
-				ref.Details = map[string]interface{}{
-					"runtimeBrokerId": dst.ID,
-					"projectId":       in.ProjectID,
-				}
-				return v, ref
-			}
-		} else if !in.Probes.CanUseAsProvider(dst) {
-			return fail(http.StatusForbidden, ErrCodeForbidden, fmt.Sprintf(
-				"Runtime Broker %s is not linked to project %s, and you don't have permission to link it. Ask a project owner or broker admin to add it in Project Settings → Brokers.",
+		if !in.Probes.ServesProject(dst) {
+			v, ref := fail(http.StatusUnprocessableEntity, ErrCodeRuntimeBrokerNotLinked, fmt.Sprintf(
+				"Runtime Broker %s is not linked to project %s. Link it in Project Settings → Brokers (or via 'scion runtime-broker provide'), or ask a project owner / broker admin to link it before moving agents onto it.",
 				dstName, in.ProjectID))
+			ref.Details = map[string]interface{}{
+				"runtimeBrokerId": dst.ID,
+				"projectId":       in.ProjectID,
+			}
+			return v, ref
 		}
 		if in.Probes.Passthrough != nil {
 			if msg := in.Probes.Passthrough(dst); msg != "" {
@@ -994,15 +966,6 @@ func brokerDisplayName(b *store.RuntimeBroker) string {
 		return b.Name
 	}
 	return b.ID
-}
-
-func brokerProfileAvailable(b *store.RuntimeBroker, name string) bool {
-	for _, p := range b.Profiles {
-		if p.Name == name {
-			return p.Available
-		}
-	}
-	return false
 }
 
 // sameExportMessage is the refusal of a move between brokers that do not

@@ -73,13 +73,10 @@ func forceWouldApplyDetail(t *testing.T, rec *httptest.ResponseRecorder) bool {
 // verdict, and writes nothing: no provider link, no quota, no record, no
 // agent row change, no dispatch.
 func TestReincarnateMove_ForceDryRun_RecreateVerdictNoSideEffects(t *testing.T) {
-	f := setupForceMoveFixture(t, false, func(dst *store.RuntimeBroker) { dst.AutoProvide = true })
-	ctx := context.Background()
+	f := setupForceMoveFixture(t, true, func(dst *store.RuntimeBroker) { dst.AutoProvide = true })
 	reserveBrokerSlot(t, f.s, f.src, f.agent.ID)
 	count := f.agentCount(t)
 
-	// The dev user may link brokers, so the access check passes without the
-	// link existing.
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/reincarnate",
 		ReincarnateAgentRequest{DryRun: true, TargetBroker: f.dst.ID, ForceMove: true})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -100,8 +97,6 @@ func TestReincarnateMove_ForceDryRun_RecreateVerdictNoSideEffects(t *testing.T) 
 	}
 	assert.Equal(t, "lost", keys["local-work"])
 
-	_, err := f.s.GetProjectProvider(ctx, f.project.ID, f.dst.ID)
-	assert.ErrorIs(t, err, store.ErrNotFound, "a forced dry run must not link the target")
 	assert.EqualValues(t, 1, brokerReservationCount(t, f.s, f.src.ID), "the reservation stays on the source")
 	assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.dst.ID))
 	f.assertNoMoveSideEffects(t, count)

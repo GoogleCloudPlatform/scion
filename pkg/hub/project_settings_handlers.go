@@ -24,7 +24,6 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -177,7 +176,6 @@ var projectSettingKeys = []string{
 	projectSettingTelemetryEnabled,
 	projectSettingTrajectoryCapture,
 	projectSettingAutoExposePortsEnabled,
-	projectSettingActiveProfile,
 
 	// Default agent limits
 	projectSettingDefaultMaxTurns,
@@ -187,7 +185,6 @@ var projectSettingKeys = []string{
 	// Default GCP identity
 	projectSettingDefaultGCPIdentityMode,
 	projectSettingDefaultGCPIdentitySAID,
-	projectSettingDefaultGCPIdentitySAIDByProfile,
 	projectSettingDefaultGCPIdentitySAIDByBroker,
 
 	// Default resource spec (flat keys)
@@ -447,11 +444,7 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 			}
 		}
 
-		// changedProfileDefaults holds the per-profile entries this request
-		// adds or changes: the entries that were validated, and the only
-		// ones warned about after the save.
-		changedProfileDefaults, ok := s.validateDefaultGCPIdentity(w, ctx, project, merged, present)
-		if !ok {
+		if !s.validateDefaultGCPIdentity(w, ctx, project, merged, present) {
 			return
 		}
 
@@ -484,12 +477,8 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 		project = updated
 
 		s.events.PublishProjectUpdated(ctx, project)
-		if present[projectSettingsFieldActiveProfile] {
-			s.onProjectActiveProfileSaved(ctx, project)
-		}
 		unlimitedSet := s.recordProjectUnlimitedLimits(ctx, project, stored, merged)
-		warnings := s.profileDefaultSAWarnings(ctx, project.ID, changedProfileDefaults)
-		warnings = append(warnings, s.projectUnlimitedBrokerWarnings(ctx, project.ID, unlimitedSet)...)
+		warnings := s.projectUnlimitedBrokerWarnings(ctx, project.ID, unlimitedSet)
 		resp := projectSettingsWithWarnings{
 			ProjectSettings: s.projectSettingsForResponse(project),
 			Revision:        project.SettingsRevision,
@@ -524,7 +513,7 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 // default back into the silent-block path. That residue is deliberately not
 // handled here — it is tracked separately against the consumption site, because
 // no amount of write-time validation can subsume it.
-func (s *Server) validateDefaultGCPIdentity(w http.ResponseWriter, ctx context.Context, project *store.Project, merged *hubclient.ProjectSettings, present map[string]bool) (changedProfileDefaults map[string]string, ok bool) {
+func (s *Server) validateDefaultGCPIdentity(w http.ResponseWriter, ctx context.Context, project *store.Project, merged *hubclient.ProjectSettings, present map[string]bool) bool {
 	// block is accepted as a default for every project, including one bound
 	// to Kubernetes brokers: those brokers run a block agent as the
 	// configured block KSA, or the namespace default KSA, with no GCP
@@ -533,20 +522,10 @@ func (s *Server) validateDefaultGCPIdentity(w http.ResponseWriter, ctx context.C
 	// upgrade brokers before setting a block default, rather than the hub
 	// gating on a broker version it does not track.
 
-	// The per-profile map is validated only when the request replaces it;
-	// a kept map was validated when it was saved.
-	if present[projectSettingsFieldGCPIdentitySAIDByProfile] {
-		changedProfileDefaults, ok = s.validateProfileDefaultSAIDs(w, ctx, project, merged.DefaultGCPIdentityServiceAccountIDByProfile)
-		if !ok {
-			return nil, false
-		}
-	}
-
-	// The per-broker map is likewise validated only when the request
-	// replaces it.
+	// The per-broker map is validated only when the request replaces it.
 	if present[projectSettingsFieldGCPIdentitySAIDByBroker] {
 		if !s.validateBrokerDefaultSAIDs(w, ctx, project, merged.DefaultGCPIdentityServiceAccountIDByBroker) {
-			return nil, false
+			return false
 		}
 	}
 
@@ -557,7 +536,7 @@ func (s *Server) validateDefaultGCPIdentity(w http.ResponseWriter, ctx context.C
 	// checked against the stored mode. A request that touches neither
 	// leaves the stored pair as it is and does not re-validate it.
 	if !present[projectSettingsFieldGCPIdentityMode] && !present[projectSettingsFieldGCPIdentitySAID] {
-		return changedProfileDefaults, true
+		return true
 	}
 
 	// Setting a passthrough default needs the setter's own passthrough
@@ -568,20 +547,20 @@ func (s *Server) validateDefaultGCPIdentity(w http.ResponseWriter, ctx context.C
 	if present[projectSettingsFieldGCPIdentityMode] &&
 		merged.DefaultGCPIdentityMode == store.GCPMetadataModePassthrough &&
 		!s.authorizeProjectDefaultPassthrough(w, ctx, project) {
-		return nil, false
+		return false
 	}
 
 	// mode=assign with no service account is the same defect wearing different
 	// clothes: the consumption path falls straight through to block.
 	if merged.DefaultGCPIdentityMode == store.GCPMetadataModeAssign && merged.DefaultGCPIdentityServiceAccountID == "" {
 		BadRequest(w, "default GCP identity mode 'assign' requires a service account; set defaultGCPIdentityServiceAccountID or choose another mode")
-		return nil, false
+		return false
 	}
 
 	// Empty means clear. Clearing must always be permitted — it is the
 	// operator's only escape from a value that has since gone bad.
 	if merged.DefaultGCPIdentityServiceAccountID == "" {
-		return changedProfileDefaults, true
+		return true
 	}
 
 	// The service account itself is checked only when this request sets
@@ -591,20 +570,17 @@ func (s *Server) validateDefaultGCPIdentity(w http.ResponseWriter, ctx context.C
 	// block that escape either.
 	if !present[projectSettingsFieldGCPIdentitySAID] &&
 		merged.DefaultGCPIdentityMode != store.GCPMetadataModeAssign {
-		return changedProfileDefaults, true
+		return true
 	}
 
 	// Deliberately identical to the not-reachable message below. Distinguishing
 	// them would make this endpoint an existence oracle: a project owner could
 	// enumerate other projects' service account IDs by watching which ones fail
 	// differently. "Does not exist" and "exists but is not yours" are one answer.
-	//
-	// The check itself lives in validateProjectDefaultSAID, shared with the
-	// per-profile map.
 	if !s.validateProjectDefaultSAID(w, ctx, project, merged.DefaultGCPIdentityServiceAccountID, "the project default") {
-		return nil, false
+		return false
 	}
-	return changedProfileDefaults, true
+	return true
 }
 
 // authorizeProjectDefaultPassthrough checks the caller on ctx may set a
@@ -693,70 +669,24 @@ func (s *Server) validateProjectDefaultSAID(w http.ResponseWriter, ctx context.C
 	return true
 }
 
-// Bounds on the per-profile default service account map. Profile names are
-// not checked against the profiles brokers report (a broker may be offline
-// when the setting is saved); they only have to look like a profile name.
-const (
-	maxProfileDefaultSAEntries = 64
-	maxProfileDefaultNameLen   = 63
-)
-
-// profileDefaultNamePattern is the accepted profile-name charset: letters,
-// digits, '-' and '_', starting with a letter or digit, at most
-// maxProfileDefaultNameLen characters. Dots are excluded because settings
-// loading splits dotted profile names.
-var profileDefaultNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
-
-// validateProfileDefaultSAIDs checks the per-profile default service account
-// map a request sets against the stored one: at most
-// maxProfileDefaultSAEntries entries, and for each added or changed entry a
-// profile name matching profileDefaultNamePattern and a service account
-// that passes validateProjectDefaultSAID. A nil or empty map is always
-// accepted (nil keeps the stored map, empty clears it). It returns the
-// added or changed entries, and ok false when it wrote an error response
-// and the caller must stop.
-//
-// Only added or changed entries are checked (changedProfileDefaultSAIDs).
-// The map is replaced as a whole, so a request that sets or removes one
-// profile resends the others; an entry kept as stored was validated when it
-// was saved, and re-checking it would let a stored entry that has since gone
-// stale (its account deleted or un-verified) block an unrelated change. For
-// the same reason removing an entry is always allowed: it is the operator's
-// escape from an entry that has gone bad, as clearing the project default is.
-func (s *Server) validateProfileDefaultSAIDs(w http.ResponseWriter, ctx context.Context, project *store.Project, byProfile map[string]string) (changed map[string]string, ok bool) {
-	stored := profileDefaultSAIDsFromAnnotations(project.Annotations)
-	// A map over the bound is accepted only when it adds no profile to the
-	// stored map (its profiles are a subset of the stored ones), so a
-	// stored map already over the bound, written directly or saved before
-	// the bound was lowered, can still shrink or have entries changed but
-	// never gain a profile.
-	if len(byProfile) > maxProfileDefaultSAEntries && !profileKeysSubset(byProfile, stored) {
-		BadRequest(w, fmt.Sprintf("defaultGCPIdentityServiceAccountIDByProfile: at most %d entries are allowed", maxProfileDefaultSAEntries))
-		return nil, false
-	}
-	changed = changedProfileDefaultSAIDs(stored, byProfile)
-	// Sorted so the first reported error is deterministic.
-	for _, profile := range slices.Sorted(maps.Keys(changed)) {
-		saID := changed[profile]
-		if !profileDefaultNamePattern.MatchString(profile) {
-			BadRequest(w, fmt.Sprintf("defaultGCPIdentityServiceAccountIDByProfile: profile name %q is invalid; use 1-%d letters, digits, '-' or '_', starting with a letter or digit", profile, maxProfileDefaultNameLen))
-			return nil, false
-		}
-		if saID == "" {
-			BadRequest(w, fmt.Sprintf("defaultGCPIdentityServiceAccountIDByProfile[%s]: a service account ID is required; remove the entry to clear it", profile))
-			return nil, false
-		}
-		if !s.validateProjectDefaultSAID(w, ctx, project, saID, fmt.Sprintf("the default for profile %q", profile)) {
-			return nil, false
-		}
-	}
-	return changed, true
+// projectSettingsWithWarnings is a project settings response plus its
+// optimistic concurrency revision and advisory warnings. Embedding keeps the
+// settings fields at the top level, so clients that decode ProjectSettings are
+// unaffected.
+type projectSettingsWithWarnings struct {
+	*hubclient.ProjectSettings
+	Revision          int64                                            `json:"revision"`
+	TrajectoryCapture *telemetrycontract.TrajectoryCapturePolicyStatus `json:"trajectory_capture,omitempty"`
+	Warnings          []string                                         `json:"warnings,omitempty"`
 }
 
-// profileKeysSubset reports whether every profile in next is also in stored.
+// Bounds on the per-broker default service account map.
+const maxBrokerDefaultSAEntries = 64
+
+// profileKeysSubset reports whether every key in next is also in stored.
 func profileKeysSubset(next, stored map[string]string) bool {
-	for profile := range next {
-		if _, ok := stored[profile]; !ok {
+	for k := range next {
+		if _, ok := stored[k]; !ok {
 			return false
 		}
 	}
@@ -764,20 +694,17 @@ func profileKeysSubset(next, stored map[string]string) bool {
 }
 
 // changedProfileDefaultSAIDs returns the entries of next that are not in
-// stored with the same service account ID: the entries a per-profile
-// default PUT adds or changes. Removed entries are not included.
+// stored with the same service account ID. Removed entries are not included.
 func changedProfileDefaultSAIDs(stored, next map[string]string) map[string]string {
 	changed := make(map[string]string, len(next))
-	for profile, saID := range next {
-		if old, ok := stored[profile]; ok && old == saID {
+	for k, saID := range next {
+		if old, ok := stored[k]; ok && old == saID {
 			continue
 		}
-		changed[profile] = saID
+		changed[k] = saID
 	}
 	return changed
 }
-
-const maxBrokerDefaultSAEntries = maxProfileDefaultSAEntries
 
 func defaultBrokerLabel(broker *store.RuntimeBroker) string {
 	if broker == nil {
@@ -826,7 +753,7 @@ func (s *Server) validateBrokerDefaultSAIDs(w http.ResponseWriter, ctx context.C
 			return false
 		}
 		if !broker.IsFlat() {
-			BadRequest(w, fmt.Sprintf("defaultGCPIdentityServiceAccountIDByBroker[%s]: Runtime Broker %q is a profile-based Runtime Broker; per-broker defaults apply only to flat Runtime Brokers (use defaultGCPIdentityServiceAccountIDByProfile for profile-based brokers)", brokerID, defaultBrokerLabel(broker)))
+			BadRequest(w, fmt.Sprintf("defaultGCPIdentityServiceAccountIDByBroker[%s]: Runtime Broker %q does not have a runtime target; per-broker defaults require a Runtime Broker with a runtime target", brokerID, defaultBrokerLabel(broker)))
 			return false
 		}
 		if !s.validateProjectDefaultSAID(w, ctx, project, saID, fmt.Sprintf("the default for Runtime Broker %q", defaultBrokerLabel(broker))) {
@@ -856,9 +783,7 @@ const (
 	projectSettingsFieldUsageUnmeasuredPolicy        = "usageUnmeasuredPolicy"
 	projectSettingsFieldGCPIdentityMode              = "defaultGCPIdentityMode"
 	projectSettingsFieldGCPIdentitySAID              = "defaultGCPIdentityServiceAccountID"
-	projectSettingsFieldGCPIdentitySAIDByProfile     = "defaultGCPIdentityServiceAccountIDByProfile"
 	projectSettingsFieldGCPIdentitySAIDByBroker      = "defaultGCPIdentityServiceAccountIDByBroker"
-	projectSettingsFieldActiveProfile                = "activeProfile"
 	projectSettingsFieldSystemOneEvaluation          = "systemOneEvaluation"
 	projectSettingsFieldSystemOneEvalInstances       = "systemOneEvaluationInstances"
 	projectSettingsFieldSystemOneEvalDefaultInst     = "systemOneEvaluationDefaultInstance"
@@ -885,7 +810,7 @@ var projectSettingsNullClearsFields = map[string]bool{
 // server and Runtime Broker settings, never from a project's settings. A PUT carrying one of them with a value is
 // refused (projectSettingsNotStoredFieldError) instead of being accepted
 // and dropped.
-var projectSettingsNotStoredFields = []string{"bucket", "runtimes", "harnesses", "profiles"}
+var projectSettingsNotStoredFields = []string{"bucket", "runtimes", "harnesses", "profiles", "activeProfile", "defaultGCPIdentityServiceAccountIDByProfile"}
 
 // projectSettingsNotStoredFieldError returns the 400 message for a PUT body
 // that carries a projectSettingsNotStoredFields field with a non-null
@@ -1074,9 +999,6 @@ func projectSettingsFromAnnotations(project *store.Project) *hubclient.ProjectSe
 		}
 	}
 	settings.TemplateOverrides = templateOverridesFromAnnotations(project.Annotations)
-	if v := project.Annotations[projectSettingActiveProfile]; v != "" {
-		settings.ActiveProfile = &v
-	}
 
 	if val, ok := project.Annotations[projectSettingTelemetryEnabled]; ok {
 		if b, err := strconv.ParseBool(val); err == nil {
@@ -1102,7 +1024,6 @@ func projectSettingsFromAnnotations(project *store.Project) *hubclient.ProjectSe
 	// Default GCP identity
 	settings.DefaultGCPIdentityMode = project.Annotations[projectSettingDefaultGCPIdentityMode]
 	settings.DefaultGCPIdentityServiceAccountID = project.Annotations[projectSettingDefaultGCPIdentitySAID]
-	settings.DefaultGCPIdentityServiceAccountIDByProfile = profileDefaultSAIDsFromAnnotations(project.Annotations)
 	settings.DefaultGCPIdentityServiceAccountIDByBroker = brokerDefaultSAIDsFromAnnotations(project.Annotations)
 
 	// Default resources (flat annotation keys)
@@ -1172,12 +1093,6 @@ func applyProjectSettingsToAnnotations(project *store.Project, settings *hubclie
 	if settings.TemplateOverrides != nil {
 		setTemplateOverridesAnnotation(project.Annotations, settings.TemplateOverrides)
 	}
-	// The active profile is kept when nil: the web settings page does not
-	// send it, and a save there must not wipe it (ptone/scion#3383). An
-	// explicit empty string clears it.
-	if settings.ActiveProfile != nil {
-		setOrDelete(project.Annotations, projectSettingActiveProfile, *settings.ActiveProfile)
-	}
 
 	if settings.TelemetryEnabled != nil {
 		project.Annotations[projectSettingTelemetryEnabled] = strconv.FormatBool(*settings.TelemetryEnabled)
@@ -1196,12 +1111,8 @@ func applyProjectSettingsToAnnotations(project *store.Project, settings *hubclie
 	// Default GCP identity
 	setOrDelete(project.Annotations, projectSettingDefaultGCPIdentityMode, settings.DefaultGCPIdentityMode)
 	setOrDelete(project.Annotations, projectSettingDefaultGCPIdentitySAID, settings.DefaultGCPIdentityServiceAccountID)
-	// The per-profile and per-broker maps are kept when nil: partial PUTs do
-	// not send them, and a save there must not wipe them. An empty object
-	// clears the corresponding map.
-	if settings.DefaultGCPIdentityServiceAccountIDByProfile != nil {
-		setProfileDefaultSAIDsAnnotation(project.Annotations, settings.DefaultGCPIdentityServiceAccountIDByProfile)
-	}
+	// The per-broker map is kept when nil: partial PUTs do not send it, and a
+	// save there must not wipe it. An empty object clears the map.
 	if settings.DefaultGCPIdentityServiceAccountIDByBroker != nil {
 		setBrokerDefaultSAIDsAnnotation(project.Annotations, settings.DefaultGCPIdentityServiceAccountIDByBroker)
 	}
@@ -1356,29 +1267,6 @@ func applyProjectDefaults(ac *store.AgentAppliedConfig, project *store.Project) 
 	// Apply default thinking level (only if not already set)
 	if ac.ThinkingLevel == nil && settings.DefaultThinkingLevel != nil {
 		ac.ThinkingLevel = settings.DefaultThinkingLevel
-	}
-
-	// Apply the project's active profile (only if not already set by
-	// agent/CLI). The guard is load-bearing: the request tier already works —
-	// handlers_agent_create_helpers.go stamps AppliedConfig.Profile from
-	// req.Profile — so an unconditional write here would clobber an explicit
-	// user choice. Only the project tier was missing: scion.io/active-profile
-	// was parsed and persisted but never applied to any agent.
-	//
-	// Second precedence edge, less obvious than request-over-project: this also
-	// places the project above the broker's own active profile. The broker fell
-	// back to its local settings.ActiveProfile when the hub sent nothing — in
-	// extractRequiredEnvKeys, and again inside ResolveRuntime, which treats an
-	// empty profile as "use vs.ActiveProfile". A project value now pre-empts
-	// both, so this affects harness-config resolution and env/secret extraction
-	// as well as runtime selection. Intended — hub configuration should outrank
-	// broker-local defaults for a hub-created agent. A stale annotation is
-	// handled per broker: on a co-located broker the hub's stored profiles
-	// are authoritative, so a profile they lack is refused at dispatch with
-	// a clear, retryable runtime_unavailable error naming the available
-	// profiles; a standalone broker still falls back to its default runtime.
-	if ac.Profile == "" && settings.ActiveProfile != nil && *settings.ActiveProfile != "" {
-		ac.Profile = *settings.ActiveProfile
 	}
 
 	// Check if there are any project limit/resource defaults to apply

@@ -53,7 +53,6 @@ func newPresentationFixture(t *testing.T, factory Factory) *presentationFixture 
 	legacyID := uuid.NewString()
 	legacy := &store.RuntimeBroker{
 		ID: legacyID, Name: "legacy-" + legacyID[:8], Slug: "legacy-" + legacyID[:8], Status: store.BrokerStatusOnline,
-		Profiles: []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, legacy))
 	// A whole second keeps every backend's timestamp precision exact.

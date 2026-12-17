@@ -106,7 +106,7 @@ Pod placement (`node_selector`, `tolerations`, and `runtime_class_name`) is owne
 - Each of an agent's `kubernetes.tolerations` must match one of the operator policy's tolerations (`key`, `operator` with empty treated as `Equal`, `value`, `effect`), and an empty-key `Exists` toleration on an agent is always refused while placement is enforced. When the operator policy sets no tolerations, any agent toleration is refused.
 - An agent's `kubernetes.runtimeClassName` must be empty or equal to the operator policy's `runtime_class_name`.
 
-Any mismatch is refused with HTTP `400 validation_error` before any pod, volume, or running workload is touched; running pods keep their current placement until their next start or restart. On a regular Kubernetes Runtime Broker, a restart that arrives without a project path (so project settings cannot be checked) is also refused before stopping the pod. Before upgrading, run [`scion doctor`](/scion/reference/cli/#scion-doctor) (`legacy-placement-preflight` on a regular Runtime Broker host, `flat-placement-preflight` on a flat instance host) and check `placement_preflight` on `GET /api/v1/admin/server-config`. See [Flat instance placement](/scion/reference/server-config/#flat-instance-placement) and [Legacy host placement check](/scion/reference/server-config/#legacy-host-placement-check).
+Any mismatch is refused with HTTP `400 validation_error` before any pod, volume, or running workload is touched; running pods keep their current placement until their next start or restart. On a regular Kubernetes Runtime Broker, a restart that arrives without a project path (so project settings cannot be checked) is also refused before stopping the pod. Before upgrading, run [`scion doctor`](/scion/reference/cli/#scion-doctor) (`legacy-placement-preflight` on a regular Runtime Broker host, `flat-placement-preflight` on a flat instance host) and check `placement_preflight` on `GET /api/v1/admin/server-config`. See [Runtime Broker instance placement](/scion/reference/server-config/#runtime-broker-instance-placement) and [Legacy host placement check](/scion/reference/server-config/#legacy-host-placement-check).
 
 ### Shared Directory PVCs
 
@@ -370,7 +370,7 @@ When the Runtime Broker's local agent state directory is also gone on Kubernetes
 - **`clone-per-agent` and `empty-per-agent`** re-provision broker state from the agent's Hub template and continue. With a mountable NFS workspace share, both modes preserve `/workspace` on NFS (the wake notice and start warning reflect that `/workspace` was preserved). Without NFS workspace storage, `clone-per-agent` performs a **fresh git clone** (unpushed local work in the previous workspace is not preserved) and `empty-per-agent` starts with a fresh empty `/workspace` (unpersisted workspace files are not preserved), emitting an explicit warning in the wake notice (for `task_flag` harnesses) and in the broker/Hub start warnings and logs. If the Hub template can no longer be hydrated (for example, it was deleted), resume fails clearly without starting a pod.
 - **`shared` and `worktree-per-agent`** fail closed with `409 Conflict` when broker state is missing and no mountable NFS workspace share is configured, preventing an agent from silently resuming into a different tree or an ephemeral `emptyDir`. When a mountable NFS workspace share is configured, broker metadata re-provisions cleanly against the surviving NFS workspace or worktree.
 
-If the pod disappears between polls before either signal is observed, the Runtime Broker reads the pod's Kubernetes Events and classifies a preemption or eviction recorded there the same way. Only when the Events show neither does the agent fall back to the missing-container reconcile: after `missing_agent_grace` it moves to `error` with exit reason `container_missing` (see [server configuration](/scion/reference/server-config/)). On a flat Runtime Broker (`scion.io/broker-role=flat`), the Hub records the broker's sole runtime target as pending (`runtimeTargetPending`) when it accepts a create, start, or restart, and the missing-container reconcile checks the agent against that pending target whenever the heartbeat lists its sole runtime target completely, so an agent preempted immediately after start is covered before the first heartbeat confirms it. On a legacy multi-profile Runtime Broker, an agent preempted within about two broker heartbeats of its start — before the Hub has confirmed which runtime target lists it — is not covered by that fallback.
+If the pod disappears between polls before either signal is observed, the Runtime Broker reads the pod's Kubernetes Events and classifies a preemption or eviction recorded there the same way. Only when the Events show neither does the agent fall back to the missing-container reconcile: after `missing_agent_grace` it moves to `error` with exit reason `container_missing` (see [server configuration](/scion/reference/server-config/)). On a Runtime Broker, the Hub records the broker's sole runtime target as pending (`runtimeTargetPending`) when it accepts a create, start, or restart, and the missing-container reconcile checks the agent against that pending target whenever the heartbeat lists its sole runtime target completely, so an agent preempted immediately after start is covered before the first heartbeat confirms it.
 
 #### Out-of-memory kills
 
@@ -503,7 +503,7 @@ An agent on the Kubernetes runtime gets a GSA only when all of the links below a
    Registration checks this once. If you grant the role afterwards, re-run the check with `scion project service-accounts verify <id>` (or `scion service-accounts verify <id> --global`). See [GCP Identity & Hub-Minted Service Accounts](/scion/hosted/single-node/hub-server/#gcp-identity--hub-minted-service-accounts).
 3. **Map the GSA to a KSA on the broker** (broker operator). Add `<email>: <ksa>` to `kubernetes_service_account_mappings` on a `kubernetes`-type runtime entry (its key can be any name) or on a profile, in the broker's global settings. For a broker in the same process as a database-backed Hub, a hub admin sets it through the server config (`PUT /api/v1/admin/server-config`, or the Hub's Settings admin page) instead. The mapping can be skipped when exactly one KSA in the namespace carries the GSA's Workload Identity annotation and the broker may list ServiceAccounts there. See [the mapping setting](#gcp-identity-mode-assign-workload-identity-mapping) and [GKE Workload Identity for GCP Identity Mode Assign](/scion/hosted/ha/setup-gcp/#2i-gke-workload-identity-for-gcp-identity-mode-assign).
 4. **Create the Workload Identity binding for the KSA** (cluster and GCP project admin). Create the KSA in the namespace the runtime entry resolves to, annotate it with `iam.gke.io/gcp-service-account: <email>`, and grant `roles/iam.workloadIdentityUser` on the GSA to that namespace and KSA. Scion does not check the IAM binding; the broker reads the annotation to find the KSA when there is no mapping. For a GSA the Hub mints while [`hub.k8s_workload_identity_setup`](#workload-identity-binding-at-mint) is on, the Hub can make the IAM grant at mint (`workload_identity_pool` on the runtime entry or flat `runtime_target`) and the broker can create and annotate the conventional `<account ID>` KSA on first `assign` start when `create_service_accounts: true` is set on the runtime entry or flat `runtime_target` (see **Opt-in broker KSA creation** below); for bring-your-own GSAs, or when `create_service_accounts` is off, create and annotate the KSA yourself. See the [`gcloud` and `kubectl` steps](/scion/hosted/ha/setup-gcp/#2i-gke-workload-identity-for-gcp-identity-mode-assign).
-5. **Optional: set a default** (project admin, or hub admin for the hub default). Without a default, assign the GSA per agent with `--service-account <id|email|name>`. A project can set a project default or, for projects that also use other runtimes, a default per Kubernetes profile; a hub admin can set a hub default, which must name a hub-scoped account. See [Per-Profile Default Service Accounts](/scion/hosted/ha/permissions/#per-profile-default-service-accounts) and [Hub-Default GCP Identity](/scion/hosted/ha/permissions/#hub-default-gcp-identity).
+5. **Optional: set a default** (project admin, or hub admin for the hub default). Without a default, assign the GSA per agent with `--service-account <id|email|name>`. A project can set a project default or, for projects that use multiple Runtime Brokers, a default per Runtime Broker; a hub admin can set a hub default, which must name a hub-scoped account. See [Per-Broker Default Service Accounts](/scion/hosted/ha/permissions/#per-broker-default-service-accounts) and [Hub-Default GCP Identity](/scion/hosted/ha/permissions/#hub-default-gcp-identity).
 
 To check step 2, run `scion service-accounts show <id>` (add `--global` for a hub-scoped account). It shows whether the Hub's token-creator check passed and, if not, why. For step 3 on a project-scoped account, the `add`, `mint`, `verify` and `list` subcommands of `scion project service-accounts`, and the `gcp-sa-mappings` check of `scion doctor`, warn when no Kubernetes profile of the project maps it (see **Early warning for unmapped service accounts** below); hub-scoped accounts get no such warning. While [`hub.k8s_workload_identity_setup`](#workload-identity-binding-at-mint) is on, `scion project service-accounts show <id>` (and the web account status view) also checks the `roles/iam.workloadIdentityUser` IAM policy binding for accounts minted by this Hub; it still cannot see the KSA annotation on the cluster, and bring-your-own accounts are not checked.
 
@@ -574,7 +574,7 @@ serviceAccount:<pool>[<namespace>/<account ID>]
 
 **KSA naming convention.** The conventional KSA name is the GSA's **account ID**: the part of its email before `@`. A minted GSA's account ID is `scion-<slug>` or a generated `scion-xxxxxxxx`, always a valid KSA name. This is a stable contract: the binding names this KSA, so a KSA with any other name does not get the grant. The binding alone is not enough: a KSA with that name must exist in the namespace, annotated `iam.gke.io/gcp-service-account: <GSA email>`, either pre-provisioned (mapped or [discovered by annotation](#gcp-identity-mode-assign-workload-identity-mapping)) or created on first start when `create_service_accounts: true` is enabled on the broker (`runtimes.<entry>.create_service_accounts` or flat `server.broker.instances[].runtime_target.create_service_accounts`). Do not create KSAs named `scion-*` in agent namespaces for any other purpose: Scion never modifies an existing KSA, and a colliding KSA with a different or missing annotation (or lacking `app.kubernetes.io/managed-by: scion` on a flat instance) fails the start with `identity_ksa_conflict`.
 
-**The pool setting.** Set `workload_identity_pool` on each `kubernetes` runtime entry (or on a flat Runtime Broker instance's `runtime_target`) in the broker's global settings:
+**The pool setting.** Set `workload_identity_pool` on a Runtime Broker instance's `runtime_target` in the broker's global settings:
 
 ```yaml
 # Legacy (profile-resolving) Runtime Broker:
@@ -584,7 +584,7 @@ runtimes:
     namespace: agents
     workload_identity_pool: my-cluster-project.svc.id.goog
 
-# Flat Runtime Broker instance:
+# Runtime Broker instance:
 server:
   broker:
     instances:
@@ -702,7 +702,7 @@ subjects:
     namespace: scion-system
 ```
 
-**Opt-in broker KSA creation.** When [`hub.k8s_workload_identity_setup`](#workload-identity-binding-at-mint) is enabled on the Hub and `create_service_accounts: true` (default `false`) is set on the broker — either `runtimes.<entry>.create_service_accounts: true` in global settings (or the Hub database on a co-located server; never read from a project's `settings.yaml`, which logs a warning) or `server.broker.instances[].runtime_target.create_service_accounts: true` on a flat Runtime Broker instance — the broker can create the conventional KSA on first `assign` start:
+**Opt-in broker KSA creation.** When [`hub.k8s_workload_identity_setup`](#workload-identity-binding-at-mint) is enabled on the Hub and `server.broker.instances[].runtime_target.create_service_accounts: true` (default `false`) is set on a Runtime Broker instance, the broker can create the conventional KSA on first `assign` start:
 
 ```yaml
 # Legacy (profile-resolving) Runtime Broker:
@@ -713,7 +713,7 @@ runtimes:
     workload_identity_pool: my-cluster-project.svc.id.goog
     create_service_accounts: true
 
-# Flat Runtime Broker instance:
+# Runtime Broker instance:
 server:
   broker:
     instances:
@@ -797,7 +797,7 @@ The error details carry the same values as separate fields: `serviceAccount`, `p
 
 There is no fallback: a failed mapping or discovery never runs the pod with the emulator or with the pod's default identity.
 
-**Per-profile default service account.** A project that runs agents on both Kubernetes and other profiles can set a default service account for each Kubernetes profile (**Project Settings > Configuration > Auth & Security > Per-profile default service accounts**, or `defaultGCPIdentityServiceAccountIDByProfile` in the project settings API). Pick a GSA that has a mapping on that profile. Agents created on that profile with no explicit identity then default to it, instead of a broader project default that has no Workload Identity binding. See [Per-Profile Default Service Accounts](/scion/hosted/ha/permissions/#per-profile-default-service-accounts).
+**Per-broker default service accounts.** A project that runs agents on both Kubernetes and other Runtime Brokers can set a default service account for each Runtime Broker (**Project Settings > Configuration > Auth & Security > Per Runtime Broker default service accounts**, or `defaultGCPIdentityServiceAccountIDByBroker` in the project settings API). Pick a GSA that has a mapping on that Runtime Broker. Agents created on that Runtime Broker with no explicit identity then default to it, instead of a broader project default that has no Workload Identity binding. See [Per-Broker Default Service Accounts](/scion/hosted/ha/permissions/#per-broker-default-service-accounts).
 
 **Early warning for unmapped service accounts.** The Hub warns, before any dispatch, about a GSA a project's agents can be assigned that no Kubernetes broker profile of the project maps. That covers the project's own service accounts and the hub-scoped ones. The warning appears on:
 
@@ -871,7 +871,7 @@ Each KSA must exist in its namespace, carry the `iam.gke.io/gcp-service-account`
 - **The pod is not created, and the error names the ServiceAccount.** The mapped KSA does not exist in the namespace the runtime entry resolves to. Create it there.
 - **The pod runs, but GCP calls fail with authentication or permission errors.** Check the KSA annotation, the `roles/iam.workloadIdentityUser` binding (the member must name the same namespace and KSA), that the node pool uses `GKE_METADATA`, and that the GSA itself holds the roles the agent needs.
 - **`resolves namespace ... in the project's settings` or `sets context ...`.** A project's `settings.yaml` overrides `runtimes.<entry>.namespace` or `.context` for the selected entry. Remove the override, or select another runtime entry.
-- **409 `was resolved for ...` on start or restart.** The agent's profile or runtime settings changed after its identity was resolved. Restore them, or recreate the agent. On a flat Runtime Broker instance the message names the Runtime Broker instance and runtime target the identity was resolved for instead: start the agent on that instance and target, or recreate it.
+- **409 `was resolved for ...` on start or restart.** The Runtime Broker instance or runtime target changed after the agent's identity was resolved: start the agent on that instance and target, or recreate it.
 - **The agent shows the emulator variables (`GCE_METADATA_HOST`).** The agent did not run on the Kubernetes runtime. Check which profile the dispatch resolved to.
 
 #### Bucket access and diagnosing 403 errors
@@ -1281,7 +1281,7 @@ With `list_all_namespaces: true`, the Runtime Broker lists agent pods and Secret
 
 ### Additional for Flat Kubernetes Runtime Broker Instances
 
-A flat Runtime Broker instance of type `kubernetes` (configured under `server.broker.instances`) identifies its cluster before it activates, at first start and at every restart. It reads the UID of the Namespace object named `kube-system`, using the instance's own credentials. Those credentials therefore also need `get` on the Namespace object named `kube-system`, in addition to the workload permissions above. Profile-based (legacy) Runtime Brokers don't need this permission, and their behavior is unchanged.
+A Runtime Broker instance of type `kubernetes` (configured under `server.broker.instances`) identifies its cluster before it activates, at first start and at every restart. It reads the UID of the Namespace object named `kube-system`, using the instance's own credentials. Those credentials therefore also need `get` on the Namespace object named `kube-system`, in addition to the workload permissions above. Profile-based (legacy) Runtime Brokers don't need this permission, and their behavior is unchanged.
 
 | Resource | Verbs | Scope |
 |---|---|---|
@@ -1319,7 +1319,7 @@ Don't use a broad role such as `cluster-admin` for this. See the [Kubernetes RBA
 Without this permission the instance is not activated, and startup reports:
 
 ```
-Cannot identify Kubernetes execution scope: access denied reading Namespace kube-system; this flat Runtime Broker instance requires get permission on namespaces/kube-system. Ask the cluster operator to grant this read permission; the instance was not activated.
+Cannot identify Kubernetes execution scope: access denied reading Namespace kube-system; this Runtime Broker instance requires get permission on namespaces/kube-system. Ask the cluster operator to grant this read permission; the instance was not activated.
 ```
 
 Other instances in the same process are not affected. If the Namespace object is missing, the request fails, or the UID is empty, the instance is also not activated, with a message that names the cause. Losing the permission after activation does not change the running instance; the next restart refuses to activate it.

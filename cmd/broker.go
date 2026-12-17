@@ -431,7 +431,7 @@ func init() {
 	brokerRegisterCmd.Flags().StringVar(&brokerRegisterName, "broker-name", "", "Name this broker registers under on the hub, saved in the global settings (server.broker.broker_nickname) for later commands and the broker server; when not set, the saved name, else the hostname")
 	brokerRegisterCmd.Flags().StringVar(&brokerTransportMode, "transport-mode", "", "Transport auth mode: 'iap' or 'cloudrun_invoker' (overrides SCION_TRANSPORT_MODE)")
 	brokerRegisterCmd.Flags().StringVar(&brokerTransportAudience, "transport-audience", "", "Transport auth OIDC audience (overrides SCION_TRANSPORT_AUDIENCE)")
-	brokerRegisterCmd.Flags().StringVar(&brokerRegisterInstance, "instance", "", "Register the configured flat Runtime Broker instance with this key (server.broker.instances in the global settings.yaml)")
+	brokerRegisterCmd.Flags().StringVar(&brokerRegisterInstance, "instance", "", "Register the configured Runtime Broker instance with this key (server.broker.instances in the global settings.yaml)")
 
 	// Deregister flags
 	brokerDeregisterCmd.Flags().BoolVar(&brokerDeregisterBrokerOnly, "broker-only", false, "Only remove broker record, not project providers")
@@ -464,7 +464,7 @@ func runBrokerRegister(cmd *cobra.Command, args []string) error {
 	if brokerRegisterInstance != "" {
 		// A flat instance registers under its configured name.
 		if f := cmd.Flags().Lookup("broker-name"); f != nil && f.Changed {
-			return fmt.Errorf("--broker-name cannot be used with --instance: a flat Runtime Broker instance registers under its configured name")
+			return fmt.Errorf("--broker-name cannot be used with --instance: a Runtime Broker instance registers under its configured name")
 		}
 		return runBrokerRegisterInstance(cmd, brokerRegisterInstance)
 	}

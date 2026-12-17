@@ -95,7 +95,7 @@ func TestReincarnateMove_DryRun_NoAgentMove_Returns412AtCapability(t *testing.T)
 	assertVerdictFailedAt(t, v, moveCheckCapability)
 	assert.Equal(t, f.src.ID, v.SourceBroker.ID)
 	assert.Equal(t, f.dst.ID, v.TargetBroker.ID)
-	assert.Equal(t, "k8s", v.Profile)
+	assert.Empty(t, v.Profile)
 	f.assertNoMoveSideEffects(t, count)
 }
 
@@ -130,15 +130,14 @@ func TestReincarnateMove_DryRun_DoesNotLinkTargetAsProvider(t *testing.T) {
 	ctx := context.Background()
 	count := f.agentCount(t)
 
-	// The dev user may link brokers to the project, so the access check
-	// passes without the link existing.
+	// An unlinked flat target broker is refused with 422 runtime_broker_not_linked
+	// and never auto-linked.
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/reincarnate",
 		ReincarnateAgentRequest{DryRun: true, TargetBroker: f.dst.ID})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var resp ReincarnateAgentResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	require.NotNil(t, resp.MoveVerdict)
-	assert.True(t, resp.MoveVerdict.Eligible)
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	code, _, v := decodeMoveRefusal(t, rec)
+	assert.Equal(t, ErrCodeRuntimeBrokerNotLinked, code)
+	assertVerdictFailedAt(t, v, moveCheckAccess)
 
 	_, err := f.s.GetProjectProvider(ctx, f.project.ID, f.dst.ID)
 	assert.ErrorIs(t, err, store.ErrNotFound, "dry run must not link the target broker to the project")
@@ -337,7 +336,7 @@ func TestReincarnateMove_AutoProvideTargetVisibleWithoutRights(t *testing.T) {
 	f := setupMoveFixture(t, false, func(dst *store.RuntimeBroker) { dst.AutoProvide = true })
 	_, do := f.unprivilegedUser(t)
 	rec := do(ReincarnateAgentRequest{DryRun: true, TargetBroker: f.dst.ID})
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 	_, _, v := decodeMoveRefusal(t, rec)
 	assertVerdictFailedAt(t, v, moveCheckAccess)
 }

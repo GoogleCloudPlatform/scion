@@ -117,12 +117,10 @@ func TestProjectSettings_BrokerDefaultSA_ValidationAndAuthz(t *testing.T) {
 	flatK8s := createSettingsFlatBroker(t, s, "k8s", "flat-k8s", "kubernetes")
 	flatCR := createSettingsFlatBroker(t, s, "cr", "flat-cr", "cloudrun")
 	legacy := &store.RuntimeBroker{
-		ID:             tid("settings-legacy-" + t.Name()),
-		Name:           "legacy-profile-broker",
-		Slug:           "legacy-profile-broker",
-		Status:         store.BrokerStatusOnline,
-		Profiles:       []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}},
-		DefaultProfile: "local",
+		ID:     tid("settings-legacy-" + t.Name()),
+		Name:   "legacy-profile-broker",
+		Slug:   "legacy-profile-broker",
+		Status: store.BrokerStatusOnline,
 	}
 	require.NoError(t, s.CreateRuntimeBroker(context.Background(), legacy))
 
@@ -165,7 +163,7 @@ func TestProjectSettings_BrokerDefaultSA_ValidationAndAuthz(t *testing.T) {
 		wantMsg  string
 	}{
 		{"unknown broker ID", map[string]string{"no-such-broker-id": good.ID}, ErrCodeInvalidRequest, "not found"},
-		{"legacy profile-based broker", map[string]string{legacy.ID: good.ID}, ErrCodeInvalidRequest, "per-broker defaults apply only to flat Runtime Brokers"},
+		{"legacy profile-based broker", map[string]string{legacy.ID: good.ID}, ErrCodeInvalidRequest, "per-broker defaults require a Runtime Broker with a runtime target"},
 		{"empty broker ID", map[string]string{"": good.ID}, ErrCodeInvalidRequest, "is invalid"},
 		{"padded broker ID", map[string]string{" " + flatDocker.ID: good.ID}, ErrCodeInvalidRequest, "is invalid"},
 		{"empty SA ID", map[string]string{flatDocker.ID: ""}, ErrCodeInvalidRequest, "a service account ID is required"},
@@ -275,12 +273,10 @@ func TestProjectSettings_BrokerDefaultSA_DeletedBrokerCleanupAndReadIgnore(t *te
 	// Also verify a legacy profile-based broker ID seeded directly in the annotation
 	// is ignored at read (!broker.IsFlat()).
 	legacy := &store.RuntimeBroker{
-		ID:             tid("settings-legacy-read-ignore"),
-		Name:           "legacy-read-ignore",
-		Slug:           "legacy-read-ignore",
-		Status:         store.BrokerStatusOnline,
-		Profiles:       []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}},
-		DefaultProfile: "local",
+		ID:     tid("settings-legacy-read-ignore"),
+		Name:   "legacy-read-ignore",
+		Slug:   "legacy-read-ignore",
+		Status: store.BrokerStatusOnline,
 	}
 	require.NoError(t, s.CreateRuntimeBroker(context.Background(), legacy))
 	projWithLegacyKey := *projReloaded
@@ -468,21 +464,14 @@ func TestBrokerDefaultSA_InteractiveCreateLadder(t *testing.T) {
 	require.Len(t, rowsB, 1)
 	assert.Equal(t, store.SAAssignmentOriginCreateProjectDefault, rowsB[0].Origin)
 
-	// 3. Legacy profile-based broker ignores even its own seeded by-broker entry (!broker.IsFlat())
-	// and applies its per-profile default (or project default when by-profile is absent).
+	// 3. Broker without a runtime target ignores even its own seeded by-broker entry
+	// (!broker.IsFlat()) and falls through to the project default (per-profile defaults are retired).
+	replaceBrokerRuntimeTarget(t, bf.store, bf.broker.ID, nil)
 	agentLegacy := createdAgentRecord(t, bf.bypassAgentsFixture, CreateAgentRequest{
 		Name:            "on-legacy",
 		RuntimeBrokerID: bf.broker.ID,
 	})
-	assertAssigned(t, agentLegacy, bf.saProfile, "legacy broker must ignore seeded by-broker entry and apply per-profile default")
-
-	bf.updateAnnotations(t, nil, projectSettingDefaultGCPIdentitySAIDByProfile)
-	agentLegacyProj := createdAgentRecord(t, bf.bypassAgentsFixture, CreateAgentRequest{
-		Name:            "on-legacy-project-default",
-		RuntimeBrokerID: bf.broker.ID,
-	})
-	assertAssigned(t, agentLegacyProj, bf.saProject, "legacy broker without by-profile must ignore seeded by-broker entry and apply project default")
-	bf.updateAnnotations(t, map[string]string{projectSettingDefaultGCPIdentitySAIDByProfile: string(byProfileRaw)})
+	assertAssigned(t, agentLegacy, bf.saProject, "unconfigured broker must ignore seeded by-broker entry and apply project default")
 
 	// 4. Explicit request GCPIdentity (assign and block) wins over per-broker default on flatA.
 	explicitAssign := createdAgentRecord(t, bf.bypassAgentsFixture, CreateAgentRequest{
@@ -617,8 +606,9 @@ func TestScheduledDispatch_BrokerDefaultSALadderAndFailClosed(t *testing.T) {
 	require.Len(t, rowsB, 1)
 	assert.Equal(t, store.SAAssignmentOriginScheduledProjectDefault, rowsB[0].Origin)
 
-	// 2b. Scheduled dispatch onto legacy profile-based broker ignores its own seeded by-broker entry (!broker.IsFlat())
+	// 2b. Scheduled dispatch onto broker without a runtime target ignores its own seeded by-broker entry (!broker.IsFlat())
 	// and falls through to project default.
+	replaceBrokerRuntimeTarget(t, bf.store, bf.broker.ID, nil)
 	require.NoError(t, fireScheduledDispatchOnDefaultBroker(t, bf, bf.broker.ID, "sched-legacy"))
 	gotLegacy, err := bf.store.GetAgentBySlug(context.Background(), bf.proj.ID, "sched-legacy")
 	require.NoError(t, err)

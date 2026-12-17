@@ -45,7 +45,6 @@ const (
 
 var (
 	projSettingsResolved bool
-	projSettingsProfile  string
 	projSettingsBroker   string
 )
 
@@ -59,8 +58,8 @@ var projectSettingsCmd = &cobra.Command{
 	Short: "View and change the project's settings on the Hub",
 	Long: `View and change the project's settings on the Hub: the defaults the Hub
 applies to agents created in this project (template, harness config and
-auth, model, thinking level, active profile, limits, resources, agent
-roles, telemetry, auto-expose ports, and the default GCP identity).
+auth, model, thinking level, limits, resources, agent roles, telemetry,
+auto-expose ports, and the default GCP identity).
 
 For agents created through the Hub, these settings decide the defaults: a
 create with no --template gets the project's defaultTemplate, then the
@@ -131,8 +130,7 @@ or an individual field (templateOverrides.<slug>.model large).
 
 The default GCP identity is set with the key defaultGCPIdentity, as
 'scion project identity default set' does: an account id, email or name,
-or passthrough or block; --broker sets a flat Runtime Broker's default
-account and --profile sets a broker profile's default account.
+or passthrough or block; --broker sets a Runtime Broker's default account.
 
 Examples:
   scion project settings set defaultTemplate claude
@@ -161,8 +159,7 @@ and keeps the rest. A key below templateOverrides
 (templateOverrides.developer or templateOverrides.developer.model) removes
 that template entry or field (pruning the entry if no fields remain) and
 keeps the rest. defaultGCPIdentity clears the project default identity
-(mode and account), or with --broker or --profile that broker's or
-profile's default account.`,
+(mode and account), or with --broker that broker's default account.`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		changes := make([]settingsChange, 0, len(args))
@@ -177,14 +174,13 @@ profile's default account.`,
 // through the 'project identity default' code, everything else in one
 // settings save.
 func runProjectSettingsCommand(cmd *cobra.Command, changes []settingsChange) error {
-	if err := checkProjectSettingsIdentityUse(changes, projSettingsProfile, projSettingsBroker); err != nil {
+	if err := checkProjectSettingsIdentityUse(changes, projSettingsBroker); err != nil {
 		return err
 	}
 	if len(changes) == 1 && isProjectSettingsIdentityKey(changes[0].Key) {
-		prevProfile, prevBroker := identityDefaultProfile, identityDefaultBroker
-		identityDefaultProfile, identityDefaultBroker = projSettingsProfile, projSettingsBroker
+		prevBroker := identityDefaultBroker
+		identityDefaultBroker = projSettingsBroker
 		defer func() {
-			identityDefaultProfile = prevProfile
 			identityDefaultBroker = prevBroker
 		}()
 		if changes[0].Unset {
@@ -202,25 +198,19 @@ func runProjectSettingsCommand(cmd *cobra.Command, changes []settingsChange) err
 }
 
 // checkProjectSettingsIdentityUse keeps the identity key on its own: it is
-// saved by its own request, and --profile and --broker apply only to it.
-func checkProjectSettingsIdentityUse(changes []settingsChange, profile, broker string) error {
+// saved by its own request, and --broker applies only to it.
+func checkProjectSettingsIdentityUse(changes []settingsChange, broker string) error {
 	identity := 0
 	for _, ch := range changes {
 		if isProjectSettingsIdentityKey(ch.Key) {
 			if strings.Contains(ch.Key, ".") {
-				return fmt.Errorf("%s has no keys below it (use --broker for a flat Runtime Broker's account or --profile for a broker profile's account)", projSettingsIdentityKey)
+				return fmt.Errorf("%s has no keys below it (use --broker for a Runtime Broker's account)", projSettingsIdentityKey)
 			}
 			identity++
 		}
 	}
 	if identity > 0 && len(changes) > 1 {
 		return fmt.Errorf("change %s in a command of its own", projSettingsIdentityKey)
-	}
-	if strings.TrimSpace(broker) != "" && profile != "" {
-		return errors.New("--broker and --profile cannot be used together")
-	}
-	if profile != "" && identity == 0 {
-		return fmt.Errorf("--profile applies only to %s", projSettingsIdentityKey)
 	}
 	if strings.TrimSpace(broker) != "" && identity == 0 {
 		return fmt.Errorf("--broker applies only to %s", projSettingsIdentityKey)
@@ -260,7 +250,6 @@ const (
 // test pins that it covers every field of hubclient.ProjectSettings, so a
 // field added there is classified here before it can be unset.
 var projectSettingsClearForms = map[string]projectSettingClear{
-	"activeProfile":                clearEmptyString,
 	"defaultTemplate":              clearEmptyString,
 	"defaultHarnessConfig":         clearEmptyString,
 	"defaultHarnessAuth":           clearEmptyString,
@@ -279,12 +268,11 @@ var projectSettingsClearForms = map[string]projectSettingClear{
 	"defaultAgentRole":             clearEmptyString,
 	"defaultInstallationAgentRole": clearEmptyString,
 	// The default GCP identity is changed through its own command code:
-	// mode and account change together, and the per-broker and per-profile
-	// maps are validated entry by entry.
-	"defaultGCPIdentityMode":                      clearByIdentity,
-	"defaultGCPIdentityServiceAccountID":          clearByIdentity,
-	"defaultGCPIdentityServiceAccountIDByBroker":  clearByIdentity,
-	"defaultGCPIdentityServiceAccountIDByProfile": clearByIdentity,
+	// mode and account change together, and the per-broker map is
+	// validated entry by entry.
+	"defaultGCPIdentityMode":                     clearByIdentity,
+	"defaultGCPIdentityServiceAccountID":         clearByIdentity,
+	"defaultGCPIdentityServiceAccountIDByBroker": clearByIdentity,
 	// Standalone System One evaluation settings (ptone/scion#10138):
 	// clearing sends "" (for strings) or [] (for the instance list) so the Hub
 	// PUT merge marks the field present, enforces owner/admin/Hub-admin human
@@ -1415,15 +1403,10 @@ func identityDefaultsView(s *hubclient.ProjectSettings) map[string]interface{} {
 	if byBroker == nil {
 		byBroker = map[string]string{}
 	}
-	byProfile := s.DefaultGCPIdentityServiceAccountIDByProfile
-	if byProfile == nil {
-		byProfile = map[string]string{}
-	}
 	return map[string]interface{}{
-		"defaultGCPIdentityMode":                      s.DefaultGCPIdentityMode,
-		"defaultGCPIdentityServiceAccountID":          s.DefaultGCPIdentityServiceAccountID,
-		"defaultGCPIdentityServiceAccountIDByBroker":  byBroker,
-		"defaultGCPIdentityServiceAccountIDByProfile": byProfile,
+		"defaultGCPIdentityMode":                     s.DefaultGCPIdentityMode,
+		"defaultGCPIdentityServiceAccountID":         s.DefaultGCPIdentityServiceAccountID,
+		"defaultGCPIdentityServiceAccountIDByBroker": byBroker,
 	}
 }
 
@@ -1442,7 +1425,6 @@ func init() {
 	projectSettingsCmd.AddCommand(projectSettingsGetCmd, projectSettingsSetCmd, projectSettingsUnsetCmd)
 	projectSettingsGetCmd.Flags().BoolVar(&projSettingsResolved, "resolved", false, "Also show whether the project sets each setting and whether the Hub has a default for it")
 	for _, c := range []*cobra.Command{projectSettingsSetCmd, projectSettingsUnsetCmd} {
-		c.Flags().StringVar(&projSettingsBroker, "broker", "", "With defaultGCPIdentity: the flat Runtime Broker whose default account to change")
-		c.Flags().StringVar(&projSettingsProfile, "profile", "", "With defaultGCPIdentity: the broker profile whose default account to change")
+		c.Flags().StringVar(&projSettingsBroker, "broker", "", "With defaultGCPIdentity: the Runtime Broker whose default account to change")
 	}
 }

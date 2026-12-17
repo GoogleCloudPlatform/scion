@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -59,11 +60,7 @@ func newAgentCreateDefaultsFixture(t *testing.T) *agentCreateDefaultsFixture {
 	parent, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
 	require.NoError(t, err)
 	parent.Name, parent.Slug = "parent-broker", "parent-broker"
-	parent.Profiles = []store.BrokerProfile{
-		{Name: "gke", Type: "kubernetes", Available: true},
-		{Name: "local", Type: "docker", Available: true},
-	}
-	parent.DefaultProfile = "local"
+	parent.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: tid("rt-parent"), Type: "kubernetes", DisplayName: "gke"}
 	require.NoError(t, f.store.UpdateRuntimeBroker(ctx, parent))
 	pv, err := f.store.GetProjectProvider(ctx, f.proj.ID, parent.ID)
 	require.NoError(t, err)
@@ -71,15 +68,14 @@ func newAgentCreateDefaultsFixture(t *testing.T) *agentCreateDefaultsFixture {
 	require.NoError(t, f.store.AddProjectProvider(ctx, pv))
 
 	other := &store.RuntimeBroker{
-		ID:             tid("defaults-other-broker"),
-		Name:           "other-broker",
-		Slug:           "other-broker",
-		Status:         store.BrokerStatusOnline,
-		AutoProvide:    true,
-		Profiles:       []store.BrokerProfile{{Name: "local", Type: "docker", Available: true}},
-		DefaultProfile: "local",
-		Created:        time.Now(),
-		Updated:        time.Now(),
+		ID:            tid("defaults-other-broker"),
+		Name:          "other-broker",
+		Slug:          "other-broker",
+		Status:        store.BrokerStatusOnline,
+		AutoProvide:   true,
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: tid("rt-other"), Type: "docker", DisplayName: "local"},
+		Created:       time.Now(),
+		Updated:       time.Now(),
 	}
 	require.NoError(t, f.store.CreateRuntimeBroker(ctx, other))
 	require.NoError(t, f.store.AddProjectProvider(ctx, &store.ProjectProvider{
@@ -141,7 +137,7 @@ func TestAgentCreateDefaults_AgentCallerFollowsProjectThenHub(t *testing.T) {
 
 		agent := df.createAsParent(t, CreateAgentRequest{Name: "project-default-child"})
 		assert.Equal(t, df.otherBroker.ID, agent.RuntimeBrokerID, "broker from the project default")
-		assert.Equal(t, "local", agent.AppliedConfig.Profile, "profile from the project's active profile")
+		assert.Empty(t, agent.AppliedConfig.Profile, "retired project active profile is not injected")
 	})
 
 	t.Run("hub default when the project has none", func(t *testing.T) {
@@ -177,40 +173,10 @@ func TestAgentCreateDefaults_ParentPlacementNotInherited(t *testing.T) {
 		assert.NotEqual(t, "gke", agent.AppliedConfig.Profile, "the parent's profile must not be inherited")
 		assert.Empty(t, agent.AppliedConfig.Profile)
 	})
-
-	t.Run("project active profile wins over the parent's profile", func(t *testing.T) {
-		df := newAgentCreateDefaultsFixture(t)
-		df.setProjectDefaults(t, df.parentBroker.ID, "local")
-
-		agent := df.createAsParent(t, CreateAgentRequest{Name: "project-profile-child"})
-		assert.Equal(t, df.parentBroker.ID, agent.RuntimeBrokerID)
-		assert.Equal(t, "local", agent.AppliedConfig.Profile)
-	})
 }
 
 // (c) An explicit broker and profile win over project and hub defaults.
 func TestAgentCreateDefaults_ExplicitFlagsWin(t *testing.T) {
-	t.Run("broker and profile", func(t *testing.T) {
-		df := newAgentCreateDefaultsFixture(t)
-		df.setProjectDefaults(t, df.otherBroker.ID, "local")
-		setHubAgentDefaults(df.srv, opsettings.AgentDefaultsSettings{DefaultRuntimeBroker: df.otherBroker.ID})
-
-		agent := df.createAsParent(t, CreateAgentRequest{
-			Name: "explicit-child", RuntimeBrokerID: df.parentBroker.Name, Profile: "gke",
-		})
-		assert.Equal(t, df.parentBroker.ID, agent.RuntimeBrokerID)
-		assert.Equal(t, "gke", agent.AppliedConfig.Profile)
-	})
-
-	t.Run("profile alone keeps the project default broker", func(t *testing.T) {
-		df := newAgentCreateDefaultsFixture(t)
-		df.setProjectDefaults(t, df.parentBroker.ID, "local")
-
-		agent := df.createAsParent(t, CreateAgentRequest{Name: "explicit-profile-child", Profile: "gke"})
-		assert.Equal(t, df.parentBroker.ID, agent.RuntimeBrokerID)
-		assert.Equal(t, "gke", agent.AppliedConfig.Profile)
-	})
-
 	t.Run("broker alone", func(t *testing.T) {
 		df := newAgentCreateDefaultsFixture(t)
 		df.setProjectDefaults(t, df.parentBroker.ID, "")

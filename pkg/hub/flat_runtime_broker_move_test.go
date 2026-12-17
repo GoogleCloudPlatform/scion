@@ -434,8 +434,6 @@ func (e *flatMoveEnv) addLegacyBroker(t *testing.T, name string, linked bool, ws
 		Slug:             name + "-" + tidSlugSafe(t.Name()),
 		Status:           store.BrokerStatusOnline,
 		Endpoint:         "http://" + name + ".invalid",
-		Profiles:         moveFixtureProfiles(),
-		DefaultProfile:   "k8s",
 		Capabilities:     caps,
 		WorkspaceStorage: ws,
 	}

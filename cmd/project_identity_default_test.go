@@ -47,7 +47,6 @@ var identityDefaultFields = []string{
 	"defaultGCPIdentityMode",
 	"defaultGCPIdentityServiceAccountID",
 	"defaultGCPIdentityServiceAccountIDByBroker",
-	"defaultGCPIdentityServiceAccountIDByProfile",
 }
 
 // idDefFakeHub is a fake Hub that stores project settings as a JSON object
@@ -174,11 +173,9 @@ func newIdDefFakeHub(t *testing.T) *idDefFakeHub {
 			"defaultModel":       "model-x",
 			"maxAgentRole":       "baseline",
 			"telemetryEnabled":   false,
-			"activeProfile":      "gke",
 			"defaultMaxTurns":    float64(50),
 			"defaultResources":   map[string]any{"disk": "10Gi"},
 			"defaultHarnessAuth": "api-key",
-			"defaultGCPIdentityServiceAccountIDByProfile": map[string]any{"other": idDefSATwo},
 		},
 		resolved: map[string]any{},
 		brokers: []hubclient.RuntimeBroker{
@@ -191,12 +188,12 @@ func newIdDefFakeHub(t *testing.T) *idDefFakeHub {
 	client, err := hubclient.New(srv.URL)
 	require.NoError(t, err)
 
-	prevResolve, prevFormat, prevJSON, prevProfile, prevBroker := resolveProjectForIdentityDefault, outputFormat, outputJSONFlag, identityDefaultProfile, identityDefaultBroker
+	prevResolve, prevFormat, prevJSON, prevBroker := resolveProjectForIdentityDefault, outputFormat, outputJSONFlag, identityDefaultBroker
 	t.Cleanup(func() {
-		resolveProjectForIdentityDefault, outputFormat, outputJSONFlag, identityDefaultProfile, identityDefaultBroker = prevResolve, prevFormat, prevJSON, prevProfile, prevBroker
+		resolveProjectForIdentityDefault, outputFormat, outputJSONFlag, identityDefaultBroker = prevResolve, prevFormat, prevJSON, prevBroker
 	})
 	resolveProjectForIdentityDefault = func() (hubclient.Client, string, error) { return client, idDefProject, nil }
-	outputFormat, outputJSONFlag, identityDefaultProfile, identityDefaultBroker = "", false, "", ""
+	outputFormat, outputJSONFlag, identityDefaultBroker = "", false, ""
 	return f
 }
 
@@ -213,7 +210,6 @@ func assertOnlyIdentityFieldsSent(t *testing.T, f *idDefFakeHub) {
 	assert.Equal(t, "model-x", f.stored["defaultModel"])
 	assert.Equal(t, "baseline", f.stored["maxAgentRole"])
 	assert.Equal(t, false, f.stored["telemetryEnabled"])
-	assert.Equal(t, "gke", f.stored["activeProfile"])
 	assert.Equal(t, float64(50), f.stored["defaultMaxTurns"])
 	assert.Equal(t, map[string]any{"disk": "10Gi"}, f.stored["defaultResources"])
 	assert.Equal(t, "api-key", f.stored["defaultHarnessAuth"])
@@ -221,6 +217,7 @@ func assertOnlyIdentityFieldsSent(t *testing.T, f *idDefFakeHub) {
 
 func TestIdentityDefaultSet_ProjectAccountByEmailStoresID(t *testing.T) {
 	f := newIdDefFakeHub(t)
+	f.stored["defaultGCPIdentityServiceAccountIDByBroker"] = map[string]any{idDefBrokerTwo: idDefSATwo}
 
 	var runErr error
 	stdout, _ := captureStdoutStderr(t, func() { runErr = runIdentityDefaultSet(idDefCmd(t), []string{"worker@example.com"}) })
@@ -233,8 +230,8 @@ func TestIdentityDefaultSet_ProjectAccountByEmailStoresID(t *testing.T) {
 		"defaultGCPIdentityServiceAccountID": idDefSAOne,
 	}, f.putBodies[0], "the resolved id is stored, not the reference as typed")
 	assertOnlyIdentityFieldsSent(t, f)
-	assert.Equal(t, map[string]any{"other": idDefSATwo}, f.stored["defaultGCPIdentityServiceAccountIDByProfile"],
-		"setting the project default keeps the per-profile defaults")
+	assert.Equal(t, map[string]any{idDefBrokerTwo: idDefSATwo}, f.stored["defaultGCPIdentityServiceAccountIDByBroker"],
+		"setting the project default keeps the per-broker defaults")
 	assert.Contains(t, stdout, "Project default: assign "+idDefSAOne)
 	assert.Zero(t, f.gets, "a project-default write does not read the settings first")
 }
@@ -260,34 +257,6 @@ func TestIdentityDefaultSet_ModeClearsAccount(t *testing.T) {
 			assertOnlyIdentityFieldsSent(t, f)
 		})
 	}
-}
-
-func TestIdentityDefaultSet_ProfileKeepsOtherProfiles(t *testing.T) {
-	f := newIdDefFakeHub(t)
-	identityDefaultProfile = "gke"
-
-	var runErr error
-	stdout, _ := captureStdoutStderr(t, func() { runErr = runIdentityDefaultSet(idDefCmd(t), []string{"Worker SA"}) })
-	require.NoError(t, runErr)
-
-	require.Len(t, f.putBodies, 1)
-	assert.Equal(t, map[string]any{
-		"defaultGCPIdentityServiceAccountIDByProfile": map[string]any{"gke": idDefSAOne, "other": idDefSATwo},
-	}, f.putBodies[0], "only the per-profile map is sent, with the other profile's entry kept")
-	assert.Equal(t, 1, f.gets, "a per-profile write reads the stored map first")
-	assertOnlyIdentityFieldsSent(t, f)
-	assert.Contains(t, stdout, "gke: "+idDefSAOne)
-	assert.Contains(t, stdout, "other: "+idDefSATwo)
-}
-
-func TestIdentityDefaultSet_ProfileRejectsMode(t *testing.T) {
-	f := newIdDefFakeHub(t)
-	identityDefaultProfile = "gke"
-
-	err := runIdentityDefaultSet(idDefCmd(t), []string{"passthrough"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "per-profile default is an account")
-	assert.Empty(t, f.putBodies)
 }
 
 func TestIdentityDefaultSet_AssignWordRejected(t *testing.T) {
@@ -344,6 +313,7 @@ func TestIdentityDefaultSet_HubRejectionShownAsIs(t *testing.T) {
 
 func TestIdentityDefaultUnset_Project(t *testing.T) {
 	f := newIdDefFakeHub(t)
+	f.stored["defaultGCPIdentityServiceAccountIDByBroker"] = map[string]any{idDefBrokerTwo: idDefSATwo}
 	f.stored["defaultGCPIdentityMode"] = "assign"
 	f.stored["defaultGCPIdentityServiceAccountID"] = idDefSAOne
 
@@ -357,55 +327,14 @@ func TestIdentityDefaultUnset_Project(t *testing.T) {
 		"defaultGCPIdentityServiceAccountID": "",
 	}, f.putBodies[0])
 	assertOnlyIdentityFieldsSent(t, f)
-	assert.Equal(t, map[string]any{"other": idDefSATwo}, f.stored["defaultGCPIdentityServiceAccountIDByProfile"])
+	assert.Equal(t, map[string]any{idDefBrokerTwo: idDefSATwo}, f.stored["defaultGCPIdentityServiceAccountIDByBroker"])
 	assert.Contains(t, stdout, "Project default: not set")
 	assert.Zero(t, f.gets, "a project-default unset does not read the settings first")
-}
-
-func TestIdentityDefaultUnset_ProfileKeepsOthers(t *testing.T) {
-	f := newIdDefFakeHub(t)
-	f.stored["defaultGCPIdentityServiceAccountIDByProfile"] = map[string]any{"gke": idDefSAOne, "other": idDefSATwo}
-	identityDefaultProfile = "gke"
-
-	var runErr error
-	_, _ = captureStdoutStderr(t, func() { runErr = runIdentityDefaultUnset(idDefCmd(t), nil) })
-	require.NoError(t, runErr)
-
-	require.Len(t, f.putBodies, 1)
-	assert.Equal(t, map[string]any{
-		"defaultGCPIdentityServiceAccountIDByProfile": map[string]any{"other": idDefSATwo},
-	}, f.putBodies[0])
-	assertOnlyIdentityFieldsSent(t, f)
-}
-
-func TestIdentityDefaultUnset_LastProfileSendsEmptyMap(t *testing.T) {
-	f := newIdDefFakeHub(t)
-	identityDefaultProfile = "other"
-
-	var runErr error
-	_, _ = captureStdoutStderr(t, func() { runErr = runIdentityDefaultUnset(idDefCmd(t), nil) })
-	require.NoError(t, runErr)
-
-	require.Len(t, f.putBodies, 1)
-	assert.Equal(t, map[string]any{
-		"defaultGCPIdentityServiceAccountIDByProfile": map[string]any{},
-	}, f.putBodies[0], "removing the last entry sends {} so the Hub clears the map")
-}
-
-func TestIdentityDefaultUnset_MissingProfileWritesNothing(t *testing.T) {
-	f := newIdDefFakeHub(t)
-	identityDefaultProfile = "absent"
-
-	var runErr error
-	_, _ = captureStdoutStderr(t, func() { runErr = runIdentityDefaultUnset(idDefCmd(t), nil) })
-	require.NoError(t, runErr)
-	assert.Empty(t, f.putBodies)
 }
 
 func TestIdentityDefaultShow_LadderWithSources(t *testing.T) {
 	f := newIdDefFakeHub(t)
 	f.stored["defaultGCPIdentityServiceAccountIDByBroker"] = map[string]any{idDefBrokerOne: idDefSAOne}
-	f.stored["defaultGCPIdentityServiceAccountIDByProfile"] = map[string]any{"gke": idDefSAOne}
 	f.stored["defaultGCPIdentityMode"] = "passthrough"
 	f.resolved = map[string]any{
 		identityDefaultModeKey: map[string]any{"projectSet": true, "projectValue": "passthrough", "hubDefault": "present", "hubValue": "assign"},
@@ -420,14 +349,13 @@ func TestIdentityDefaultShow_LadderWithSources(t *testing.T) {
 	for _, want := range []string{
 		"1. request",
 		`2. per-broker "CR East" (` + idDefBrokerOne + `)`,
-		`3. per-profile "gke"`,
 		"assign " + idDefSAOne + " (Worker SA)",
-		"4. project",
+		"3. project",
 		"passthrough",
-		"5. hub",
+		"4. hub",
 		"assign " + idDefSATwo,
 		"not reached while the project default is set",
-		"6. runtime",
+		"5. runtime",
 		"source: hub setting agent_defaults.default_gcp_identity_mode",
 	} {
 		assert.Contains(t, stdout, want)
@@ -437,7 +365,6 @@ func TestIdentityDefaultShow_LadderWithSources(t *testing.T) {
 func TestIdentityDefaultShow_JSON(t *testing.T) {
 	f := newIdDefFakeHub(t)
 	f.stored["defaultGCPIdentityServiceAccountIDByBroker"] = map[string]any{}
-	f.stored["defaultGCPIdentityServiceAccountIDByProfile"] = map[string]any{}
 	f.resolved = map[string]any{
 		identityDefaultModeKey: map[string]any{"projectSet": false, "projectValue": nil, "hubDefault": "unknown", "hubValue": nil},
 	}
@@ -457,9 +384,8 @@ func TestIdentityDefaultShow_JSON(t *testing.T) {
 		states[r.Rung] = r.State
 		assert.NotEmpty(t, r.Source, "every rung names its source")
 	}
-	assert.Equal(t, []string{"request", "per-broker", "per-profile", "project", "hub", "runtime"}, rungs)
+	assert.Equal(t, []string{"request", "per-broker", "project", "hub", "runtime"}, rungs)
 	assert.Equal(t, "not_set", states["per-broker"])
-	assert.Equal(t, "not_set", states["per-profile"])
 	assert.Equal(t, "not_set", states["project"])
 	assert.Equal(t, "unknown", states["hub"], "an unknown hub default is not reported as absent")
 }
@@ -563,23 +489,12 @@ func TestIdentityDefaultSet_BrokerByNameSlugAndIDStoresCanonicalID(t *testing.T)
 	}
 }
 
-func TestIdentityDefaultSet_BrokerRejectsModeAndProfileConflict(t *testing.T) {
+func TestIdentityDefaultSet_BrokerRejectsMode(t *testing.T) {
 	f := newIdDefFakeHub(t)
 	identityDefaultBroker = "cr-east"
 	err := runIdentityDefaultSet(idDefCmd(t), []string{"passthrough"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "per-broker default is an account")
-	assert.Empty(t, f.putBodies)
-
-	identityDefaultProfile = "gke"
-	err = runIdentityDefaultSet(idDefCmd(t), []string{"Worker SA"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--broker and --profile cannot be used together")
-	assert.Empty(t, f.putBodies)
-
-	err = runIdentityDefaultUnset(idDefCmd(t), nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--broker and --profile cannot be used together")
 	assert.Empty(t, f.putBodies)
 }
 

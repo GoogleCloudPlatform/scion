@@ -576,10 +576,6 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 	})
 
 	t.Run("p2c_default_identity_fail_closed", func(t *testing.T) {
-		prof, saID := (*gcpService)(nil).ProjectProfileDefaultSA(ctx, "b1", &store.Project{ID: "p1"}, "dev")
-		assert.Empty(t, prof)
-		assert.Empty(t, saID)
-
 		_, err := (*gcpService)(nil).ResolveDefaultSAAssignmentCore(ctx, req, "p1", "sa-1", SurfaceProjectDefault, gcp.DefaultTierProject)
 		require.Error(t, err)
 		_, err = nilDepsSvc.ResolveDefaultSAAssignmentCore(ctx, req, "p1", "sa-1", SurfaceProjectDefault, gcp.DefaultTierProject)

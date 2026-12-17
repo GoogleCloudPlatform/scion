@@ -122,8 +122,7 @@ func TestGCPSAStatus_WIBinding_ExperimentOff(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &st))
 		assert.Equal(t, GCPServiceAccountBinding{State: GCPSABindingUnknown, Reason: "not checked"}, st.WorkloadIdentityBinding)
 		assert.NotContains(t, rec.Body.String(), `"targets"`)
-		require.Len(t, st.Mappings, 1)
-		assert.Nil(t, st.Mappings[0].WorkloadIdentityBinding)
+		assert.Empty(t, st.Mappings)
 		assert.Equal(t, "Nothing missing that the hub can check. The Workload Identity binding is not checked.", st.NextStep.Message)
 	}
 	assert.Empty(t, mock.roleMembersCalls, "no IAM read while experiment is off")
@@ -146,11 +145,7 @@ func TestGCPSAStatus_WIBinding_BYOSAStaysUnknown(t *testing.T) {
 		State:  GCPSABindingUnknown,
 		Reason: "not minted by this hub",
 	}, st.WorkloadIdentityBinding)
-	require.Len(t, st.Mappings, 1)
-	assert.Equal(t, &GCPServiceAccountProfileBinding{
-		State:  GCPSABindingUnknown,
-		Reason: "not minted by this hub",
-	}, st.Mappings[0].WorkloadIdentityBinding)
+	assert.Empty(t, st.Mappings)
 	assert.Empty(t, mock.roleMembersCalls)
 }
 
@@ -165,18 +160,21 @@ func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 	ctx := context.Background()
 
 	const email = "scion-worker@test-hub-project.iam.gserviceaccount.com"
-	a := addProviderBroker(t, s, projectID, "a",
-		authoritativeProfile("gke-bound", email),
-		authoritativeProfile("gke-unbound", email),
-		authoritativeProfile("gke-nopool", email),
-	)
-	require.NoError(t, s.UpdateRuntimeBrokerHeartbeat(ctx, a.ID, store.BrokerStatusOnline))
-	setWorkloadIdentityTargets(t, s, a.ID, true, []store.WorkloadIdentityTarget{
-		{Profile: "gke-bound", Pool: "pool-a.svc.id.goog", Namespace: "agents"},
-		{Profile: "gke-unbound", Pool: "pool-b.svc.id.goog", Namespace: "team"},
+	aBound := addProviderBroker(t, s, projectID, "a-bound", authoritativeProfile("gke-bound", email))
+	require.NoError(t, s.UpdateRuntimeBrokerHeartbeat(ctx, aBound.ID, store.BrokerStatusOnline))
+	setWorkloadIdentityTargets(t, s, aBound.ID, true, []store.WorkloadIdentityTarget{
+		{Pool: "pool-a.svc.id.goog", Namespace: "agents"},
 	})
+	aUnbound := addProviderBroker(t, s, projectID, "a-unbound", authoritativeProfile("gke-unbound", email))
+	require.NoError(t, s.UpdateRuntimeBrokerHeartbeat(ctx, aUnbound.ID, store.BrokerStatusOnline))
+	setWorkloadIdentityTargets(t, s, aUnbound.ID, true, []store.WorkloadIdentityTarget{
+		{Pool: "pool-b.svc.id.goog", Namespace: "team"},
+	})
+	aNoPool := addProviderBroker(t, s, projectID, "a-nopool", authoritativeProfile("gke-nopool", email))
+	require.NoError(t, s.UpdateRuntimeBrokerHeartbeat(ctx, aNoPool.ID, store.BrokerStatusOnline))
+	setWorkloadIdentityTargets(t, s, aNoPool.ID, true, nil)
 
-	// A flat provider sharing (pool-a.svc.id.goog, agents) merges into the same target.
+	// A second flat provider sharing (pool-a.svc.id.goog, agents) merges into the same target.
 	flat := &store.RuntimeBroker{
 		ID: hubtestutil.TID("wi-status-flat-" + t.Name()), Name: "flat-a", Slug: "flat-a-" + hubtestutil.TIDSlugSafe(t.Name()),
 		Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline,
@@ -205,7 +203,7 @@ func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 
 	// R1: NextStep has code "not_bound" and points at the unbound target's manual gcloud step.
 	assert.Equal(t, "not_bound", st.NextStep.Code)
-	assert.Contains(t, st.NextStep.Message, "a/gke-unbound")
+	assert.Contains(t, st.NextStep.Message, "a-unbound")
 	assert.Contains(t, st.NextStep.Message, WorkloadIdentityManualStep(email, "serviceAccount:pool-b.svc.id.goog[team/scion-worker]"))
 
 	assert.Equal(t, GCPSABindingBound, st.WorkloadIdentityBinding.Targets[0].State)
@@ -213,30 +211,19 @@ func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 	assert.Equal(t, "agents", st.WorkloadIdentityBinding.Targets[0].Namespace)
 	assert.Equal(t, "scion-worker", st.WorkloadIdentityBinding.Targets[0].KSA)
 	assert.Equal(t, "serviceAccount:pool-a.svc.id.goog[agents/scion-worker]", st.WorkloadIdentityBinding.Targets[0].Member)
-	assert.Equal(t, []string{"a/gke-bound", "flat-a"}, st.WorkloadIdentityBinding.Targets[0].Profiles)
+	assert.Equal(t, []string{"a-bound", "flat-a"}, st.WorkloadIdentityBinding.Targets[0].Profiles)
 	assert.Empty(t, st.WorkloadIdentityBinding.Targets[0].ManualStep)
 
 	assert.Equal(t, GCPSABindingNotBound, st.WorkloadIdentityBinding.Targets[1].State)
 	assert.Equal(t, "serviceAccount:pool-b.svc.id.goog[team/scion-worker]", st.WorkloadIdentityBinding.Targets[1].Member)
-	assert.Equal(t, []string{"a/gke-unbound"}, st.WorkloadIdentityBinding.Targets[1].Profiles)
+	assert.Equal(t, []string{"a-unbound"}, st.WorkloadIdentityBinding.Targets[1].Profiles)
 	assert.Equal(t, WorkloadIdentityManualStep(email, "serviceAccount:pool-b.svc.id.goog[team/scion-worker]"),
 		st.WorkloadIdentityBinding.Targets[1].ManualStep)
 
 	assert.Equal(t, GCPSABindingUnknown, st.WorkloadIdentityBinding.Targets[2].State)
 	assert.Equal(t, api.WorkloadIdentityReasonNoPool, st.WorkloadIdentityBinding.Targets[2].Reason)
-	assert.Equal(t, []string{"a/gke-nopool"}, st.WorkloadIdentityBinding.Targets[2].Profiles)
-
-	byProfile := map[string]*GCPServiceAccountProfileBinding{}
-	for i := range st.Mappings {
-		byProfile[st.Mappings[i].Profile] = st.Mappings[i].WorkloadIdentityBinding
-	}
-	require.NotNil(t, byProfile["gke-bound"])
-	assert.Equal(t, GCPSABindingBound, byProfile["gke-bound"].State)
-	require.NotNil(t, byProfile["gke-unbound"])
-	assert.Equal(t, GCPSABindingNotBound, byProfile["gke-unbound"].State)
-	require.NotNil(t, byProfile["gke-nopool"])
-	assert.Equal(t, GCPSABindingUnknown, byProfile["gke-nopool"].State)
-	assert.Equal(t, api.WorkloadIdentityReasonNoPool, byProfile["gke-nopool"].Reason)
+	assert.Equal(t, []string{"a-nopool"}, st.WorkloadIdentityBinding.Targets[2].Profiles)
+	assert.Empty(t, st.Mappings)
 
 	// Grant the second member on IAM: within 60s the cached answer stays as-is.
 	mock.setRoleMembers(email, RoleWorkloadIdentityUser, []string{
@@ -282,9 +269,7 @@ func TestGCPSAStatus_WIBinding_EndToEndFromMintAndHubScope(t *testing.T) {
 	assert.Empty(t, st.WorkloadIdentityBinding.Reason)
 	require.Len(t, st.WorkloadIdentityBinding.Targets, 1)
 	assert.Equal(t, GCPSABindingBound, st.WorkloadIdentityBinding.Targets[0].State)
-	require.Len(t, st.Mappings, 1)
-	require.NotNil(t, st.Mappings[0].WorkloadIdentityBinding)
-	assert.Equal(t, GCPSABindingBound, st.Mappings[0].WorkloadIdentityBinding.State)
+	assert.Empty(t, st.Mappings)
 	assert.Equal(t, GCPSANextStepNone, st.NextStep.Code)
 	assert.NotContains(t, st.NextStep.Message, "not checked")
 
@@ -296,78 +281,6 @@ func TestGCPSAStatus_WIBinding_EndToEndFromMintAndHubScope(t *testing.T) {
 	})
 	hubSt := getSAStatus(t, deps, svc, adminIdent, projectID, hubSA.ID)
 	assert.Equal(t, GCPSABindingBound, hubSt.WorkloadIdentityBinding.State)
-}
-
-// When a profile maps a minted GSA to a non-conventional KSA name, that
-// profile's row checks the mapped KSA's member rather than claiming bound from
-// the conventional KSA's member.
-func TestGCPSAStatus_WIBinding_ProfileUsesMappedKSA(t *testing.T) {
-	now := withWIBindingClock(t, time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC))
-	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
-	setWorkloadIdentitySetupExperiment(deps, true)
-	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-ksa"), "test-project-sa", "test-project-sa", admin.ID).ID
-
-	const email = "scion-worker@test-hub-project.iam.gserviceaccount.com"
-	reportedAt := now.Add(-time.Minute)
-	prof := store.BrokerProfile{
-		Name: "gke", Type: "kubernetes", Available: true,
-		MappingsReported: true, MappingsComplete: true, MappingsReportedAt: &reportedAt,
-		MappingsReportVersion: api.BrokerSAReportVersion,
-		ServiceAccountMappings: []store.BrokerProfileSAMapping{
-			{GSA: email, KSA: "custom-ksa", Namespace: "agents", Source: "mapped"},
-		},
-	}
-	b := addProviderBroker(t, s, projectID, "a", prof)
-	require.NoError(t, s.UpdateRuntimeBrokerHeartbeat(context.Background(), b.ID, store.BrokerStatusOnline))
-	setWorkloadIdentityTargets(t, s, b.ID, true, []store.WorkloadIdentityTarget{
-		{Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents"},
-	})
-	sa := createStatusTestSA(t, s, store.ScopeProject, projectID, email, true)
-
-	// Direction 1: Conventional KSA is bound, mapped custom-ksa is NOT bound.
-	// Both the profile row, the dispatch target, the summary state, and nextStep
-	// must report not_bound for custom-ksa (never "bound / Nothing missing").
-	mock.setRoleMembers(email, RoleWorkloadIdentityUser, []string{
-		"serviceAccount:cluster-project.svc.id.goog[agents/scion-worker]",
-	})
-	st := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
-	customMember := "serviceAccount:cluster-project.svc.id.goog[agents/custom-ksa]"
-	customManual := WorkloadIdentityManualStep(email, customMember)
-	require.Len(t, st.Mappings, 1)
-	require.NotNil(t, st.Mappings[0].WorkloadIdentityBinding)
-	assert.Equal(t, GCPSABindingNotBound, st.Mappings[0].WorkloadIdentityBinding.State)
-	assert.Equal(t, customMember, st.Mappings[0].WorkloadIdentityBinding.Member)
-	assert.Equal(t, customManual, st.Mappings[0].WorkloadIdentityBinding.ManualStep)
-	assert.Equal(t, GCPSABindingNotBound, st.WorkloadIdentityBinding.State)
-	require.Len(t, st.WorkloadIdentityBinding.Targets, 1)
-	assert.Equal(t, GCPSABindingNotBound, st.WorkloadIdentityBinding.Targets[0].State)
-	assert.Equal(t, "custom-ksa", st.WorkloadIdentityBinding.Targets[0].KSA)
-	assert.Equal(t, customMember, st.WorkloadIdentityBinding.Targets[0].Member)
-	assert.Equal(t, customManual, st.WorkloadIdentityBinding.Targets[0].ManualStep)
-	assert.Equal(t, GCPSANextStepNotBound, st.NextStep.Code)
-	assert.Contains(t, st.NextStep.Message, customManual)
-	assert.NotContains(t, st.NextStep.Message, "Nothing missing")
-
-	// Direction 2 (reverse): Mapped custom-ksa IS bound, while the unused
-	// conventional KSA member is NOT bound. Because custom-ksa is the only
-	// dispatch identity in this project, the summary is bound and nextStep
-	// does not ask for an unneeded grant on scion-worker.
-	mock.setRoleMembers(email, RoleWorkloadIdentityUser, []string{
-		customMember,
-	})
-	*now = now.Add(GcpSAWIBindingCacheTTL + time.Second)
-	st = getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
-	require.NotNil(t, st.Mappings[0].WorkloadIdentityBinding)
-	assert.Equal(t, GCPSABindingBound, st.Mappings[0].WorkloadIdentityBinding.State)
-	assert.Empty(t, st.Mappings[0].WorkloadIdentityBinding.ManualStep)
-	assert.Equal(t, GCPSABindingBound, st.WorkloadIdentityBinding.State)
-	assert.Empty(t, st.WorkloadIdentityBinding.Reason)
-	require.Len(t, st.WorkloadIdentityBinding.Targets, 1)
-	assert.Equal(t, GCPSABindingBound, st.WorkloadIdentityBinding.Targets[0].State)
-	assert.Equal(t, customMember, st.WorkloadIdentityBinding.Targets[0].Member)
-	assert.Empty(t, st.WorkloadIdentityBinding.Targets[0].ManualStep)
-	assert.Equal(t, GCPSANextStepNone, st.NextStep.Code)
-	assert.Equal(t, "Nothing missing that the hub can check.", st.NextStep.Message)
 }
 
 // §3.7: The list view never reads IAM policies, even with assignStatus=true
@@ -414,9 +327,7 @@ func TestGCPSAStatus_WIBinding_IAMReadErrorIsUnknownAndNotCached(t *testing.T) {
 	assert.Equal(t, GCPSANextStepNone, st.NextStep.Code)
 	assert.Contains(t, st.NextStep.Message, "could not be checked")
 	assert.NotContains(t, st.NextStep.Message, "is not checked")
-	require.Len(t, st.Mappings, 1)
-	require.NotNil(t, st.Mappings[0].WorkloadIdentityBinding)
-	assert.Equal(t, GCPSABindingUnknown, st.Mappings[0].WorkloadIdentityBinding.State)
+	assert.Empty(t, st.Mappings)
 
 	// Clear the error: the next request succeeds without waiting 60s.
 	mock.roleMembersErr = nil
@@ -469,8 +380,7 @@ func TestGCPSAStatus_WIBinding_DowngradedBrokerHeartbeatMarksStale(t *testing.T)
 	assert.True(t, st.WorkloadIdentityBinding.Targets[0].Stale)
 	assert.Equal(t, GCPSABindingTargetStaleBrokerNoLongerReports, st.WorkloadIdentityBinding.Targets[0].StaleReason)
 	assert.Nil(t, st.WorkloadIdentityBinding.Targets[0].LastHeartbeat)
-	require.NotNil(t, st.Mappings[0].WorkloadIdentityBinding)
-	assert.True(t, st.Mappings[0].WorkloadIdentityBinding.Stale)
+	assert.Empty(t, st.Mappings)
 }
 
 // O4: Deleting a minted GSA registration invalidates its cached Workload

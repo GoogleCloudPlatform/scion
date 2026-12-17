@@ -545,7 +545,7 @@ type failAssignStore struct {
 }
 
 func (s *failAssignStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
-	if s.fault.Active() && a.RuntimeBrokerID == s.target {
+	if s.fault.Active() && (a.RuntimeBrokerID == s.target || a.ReincarnationState == store.ReincarnationStateProvisioning) {
 		return errors.New("injected persist failure")
 	}
 	return s.Store.UpdateAgent(ctx, a)
@@ -568,15 +568,12 @@ func TestReincarnateForceMove_FailureBeforeProvisionSendsNoTargetDelete(t *testi
 		wrap  func(inner store.Store, fault *storeFaultSwitch, f *moveFixture) store.Store
 		cause string
 	}{
-		{"provider link fails", func(inner store.Store, fault *storeFaultSwitch, _ *moveFixture) store.Store {
-			return &failLinkStore{Store: inner, fault: fault}
-		}, "failed to link the target broker to the project"},
 		{"persisting the new config fails", func(inner store.Store, fault *storeFaultSwitch, f *moveFixture) store.Store {
 			return &failAssignStore{Store: inner, fault: fault, target: f.dst.ID}
 		}, "failed to persist new applied config"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := setupForceMoveFixture(t, false, func(dst *store.RuntimeBroker) { dst.AutoProvide = true })
+			f := setupForceMoveFixture(t, true, func(dst *store.RuntimeBroker) { dst.AutoProvide = true })
 			// The fixture's setup writes through the raw store only, so the
 			// wrapper is installed before anything reads the server's store in
 			// the background; it stays transparent until armed.

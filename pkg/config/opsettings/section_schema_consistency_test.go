@@ -32,10 +32,8 @@ var sectionSchemaDiffAllowList = map[string]string{
 	// Pre-existing: the hand-written map-of-objects section schemas are
 	// looser than the root defs. Tightening them changes which PUT
 	// server-config bodies are accepted; tracked in ptone/scion#3053.
-	"harness_configs.*.auth_selected_type: enum [], root [api-key auth-file none oauth-token vertex-ai]":                         "section looser than root; ptone/scion#3053",
-	"harness_configs.*.name: pattern <nil>, root ^[a-zA-Z0-9][a-zA-Z0-9_-]*$":                                                    "section looser than root; ptone/scion#3053",
-	"profiles.*.harness_overrides.*.auth_selected_type: enum [], root [api-key auth-file oauth-token vertex-ai]":                 "section looser than root; ptone/scion#3053",
-	"runtimes.*.type: enum [], root [cloudrun cloudrun-instances cloudrun-sandbox container docker kubernetes podman substrate]": "section looser than root; ptone/scion#3053",
+	"harness_configs.*.auth_selected_type: enum [], root [api-key auth-file none oauth-token vertex-ai]": "section looser than root; ptone/scion#3053",
+	"harness_configs.*.name: pattern <nil>, root ^[a-zA-Z0-9][a-zA-Z0-9_-]*$":                            "section looser than root; ptone/scion#3053",
 
 	// The gcp_iam section schema is hand-written with the recognised values
 	// (a PUT with any other value is refused). settings-v1.schema.json
@@ -44,15 +42,6 @@ var sectionSchemaDiffAllowList = map[string]string{
 	// value with a warning. An enum there would newly reject such files.
 	"gcp_iam.gcp_iam_check_mode: enum [enforce off], root []":                    "section stricter than root; the loader accepts any string",
 	"gcp_iam.gcp_iam_deny_unknown_policy: enum [fail-closed fail-open], root []": "section stricter than root; the loader accepts any string",
-
-	// Kubernetes identity and priority fields: the section keeps the JSON
-	// type, so a stored value that breaks the name rule is a save warning
-	// rather than a refusal of every save (ptone/scion#6580).
-	"profiles.*.kubernetes_block_service_account: pattern <nil>, root ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$":   "type only in the section; the value rule is a save check (config.RuntimeSaveChecks: refused when a save sets it, a warning when stored and untouched; ptone/scion#6580)",
-	"profiles.*.kubernetes_service_account_mappings.*: pattern <nil>, root ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$": "type only in the section; the value rule is a save check (config.RuntimeSaveChecks: refused when a save sets it, a warning when stored and untouched; ptone/scion#6580)",
-	"runtimes.*.kubernetes_block_service_account: pattern <nil>, root ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$":   "type only in the section; the value rule is a save check (config.RuntimeSaveChecks: refused when a save sets it, a warning when stored and untouched; ptone/scion#6580)",
-	"runtimes.*.kubernetes_service_account_mappings.*: pattern <nil>, root ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$": "type only in the section; the value rule is a save check (config.RuntimeSaveChecks: refused when a save sets it, a warning when stored and untouched; ptone/scion#6580)",
-	"runtimes.*.priority_class_name: pattern <nil>, root ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$":                "type only in the section; the value rule is a save check (config.RuntimeSaveChecks: refused when a save sets it, a warning when stored and untouched; ptone/scion#6580)",
 
 	// Hub opsettings-only keys: not added to V1TelemetryConfig or broker
 	// settings.yaml, so they intentionally have no root schema properties

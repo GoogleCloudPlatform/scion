@@ -76,9 +76,9 @@ func assertPassthroughGranted(t *testing.T, agent *store.Agent) {
 	require.NotNil(t, gcp)
 	assert.Equal(t, store.GCPMetadataModePassthrough, gcp.MetadataMode)
 	assert.True(t, gcp.RequireLocalRuntime, "a project-default grant must ask the broker to re-check the runtime")
-	assert.Equal(t, "default", agent.AppliedConfig.Profile, "the checked profile must be pinned")
+	assert.Empty(t, agent.AppliedConfig.Profile, "flat brokers do not pin a profile")
 	require.NotNil(t, agent.AppliedConfig.CreateInputs)
-	assert.Equal(t, "default", agent.AppliedConfig.CreateInputs.Profile, "the pin must survive reincarnate")
+	assert.Empty(t, agent.AppliedConfig.CreateInputs.Profile)
 }
 
 // --- agent create ---------------------------------------------------------

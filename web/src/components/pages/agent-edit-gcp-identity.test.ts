@@ -51,15 +51,8 @@ import type { ScionPageAgentEdit } from './agent-edit.js';
 
 vi.mock('../../utils/toast.js', () => ({ showToast: () => undefined }));
 
-const K8S_PROFILES = [
-  { name: 'k8s-a', type: 'kubernetes', available: true },
-  { name: 'k8s-b', type: 'kubernetes', available: true },
-];
-const DOCKER_PROFILES = [{ name: 'local', type: 'docker', available: true }];
-const MIXED_PROFILES = [
-  { name: 'k8s-a', type: 'kubernetes', available: true },
-  { name: 'local', type: 'docker', available: true },
-];
+const K8S_TARGET = { id: 'rt-k8s', type: 'kubernetes' };
+const DOCKER_TARGET = { id: 'rt-docker', type: 'docker' };
 
 interface AgentOpts {
   phase?: string;
@@ -120,7 +113,7 @@ type HeldKind = 'broker' | 'list-plain' | 'list-assign';
 
 interface StubOpts {
   agent: ReturnType<typeof makeAgent>;
-  brokerProfiles?: typeof K8S_PROFILES;
+  runtimeTarget?: { id: string; type: string };
   olderHub?: boolean;
   denyAssignStatus?: boolean;
   hold?: HeldKind[];
@@ -163,7 +156,7 @@ function stubFetch(opts: StubOpts): void {
         return respond('broker', {
           id: 'broker-1',
           name: 'broker-1',
-          profiles: opts.brokerProfiles ?? K8S_PROFILES,
+          runtimeTarget: opts.runtimeTarget ?? K8S_TARGET,
         });
       }
       if (url.pathname.endsWith('/gcp-service-accounts')) {
@@ -293,7 +286,7 @@ describe('agent edit: GCP identity on a Kubernetes target (Block offered)', () =
   it('keeps the generic Block text for a stored Block on a docker broker', async () => {
     stubFetch({
       agent: makeAgent({ gcpIdentity: { metadataMode: 'block' } }),
-      brokerProfiles: DOCKER_PROFILES,
+      runtimeTarget: DOCKER_TARGET,
     });
     const el = await mount();
     expect(modeSelect(el).querySelector('sl-option[value="block"]')).not.toBeNull();
@@ -310,14 +303,14 @@ describe('agent edit: GCP identity on a Kubernetes target (Block offered)', () =
   });
 
   it.each([
-    ['Kubernetes', K8S_PROFILES],
-    ['docker', DOCKER_PROFILES],
+    ['Kubernetes', K8S_TARGET],
+    ['docker', DOCKER_TARGET],
   ])(
     'resaves a stored identity unchanged without sending gcp_identity (%s)',
-    async (_, profiles) => {
+    async (_, runtimeTarget) => {
       stubFetch({
         agent: makeAgent({ gcpIdentity: { metadataMode: 'block' } }),
-        brokerProfiles: profiles,
+        runtimeTarget,
       });
       const el = await mount();
       await rename(el);
@@ -362,19 +355,19 @@ describe('agent edit: GCP identity on a Kubernetes target (Block offered)', () =
     expect(patchBodies[0]).not.toHaveProperty('gcp_identity');
   });
 
-  it('uses appliedConfig.profile to resolve the target on a mixed-profile broker', async () => {
+  it('uses runtimeTarget.type to show the Kubernetes Block hint on a Kubernetes broker', async () => {
     stubFetch({
-      agent: makeAgent({ profile: 'k8s-a', gcpIdentity: { metadataMode: 'block' } }),
-      brokerProfiles: MIXED_PROFILES,
+      agent: makeAgent({ gcpIdentity: { metadataMode: 'block' } }),
+      runtimeTarget: K8S_TARGET,
     });
     const el = await mount();
     expect(hint(el)).toContain(KUBERNETES_BLOCK_HINT);
   });
 
-  it('shows no Kubernetes hint on a mixed broker when the profile is not Kubernetes', async () => {
+  it('shows no Kubernetes hint on a docker Runtime Broker', async () => {
     stubFetch({
-      agent: makeAgent({ profile: 'local', gcpIdentity: { metadataMode: 'block' } }),
-      brokerProfiles: MIXED_PROFILES,
+      agent: makeAgent({ gcpIdentity: { metadataMode: 'block' } }),
+      runtimeTarget: DOCKER_TARGET,
     });
     const el = await mount();
     expect(hint(el)).not.toContain(KUBERNETES_BLOCK_HINT);
@@ -395,7 +388,7 @@ describe('agent edit: GCP identity on a Kubernetes target (Block offered)', () =
   it('sends the new service account after changing only the account picker', async () => {
     stubFetch({
       agent: makeAgent({ gcpIdentity: { metadataMode: 'assign', serviceAccountId: 'sa-a' } }),
-      brokerProfiles: DOCKER_PROFILES,
+      runtimeTarget: DOCKER_TARGET,
     });
     const el = await mount();
     await choose(el, saSelect(el), 'sa-b');
@@ -492,7 +485,7 @@ describe('agent edit: service-account mapping state (ptone/scion#4391)', () => {
   });
 
   it('does not ask for a broker that is not Kubernetes', async () => {
-    stubFetch({ agent: assigned('local'), brokerProfiles: DOCKER_PROFILES });
+    stubFetch({ agent: assigned('local'), runtimeTarget: DOCKER_TARGET });
     const el = await mount();
     expect(listUrls.some((u) => u.searchParams.has('assignStatus'))).toBe(false);
     expect(options(el)).toEqual(PLAIN_OPTIONS);

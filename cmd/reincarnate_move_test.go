@@ -259,7 +259,7 @@ func TestReincarnateHelp_BrokerParagraph(t *testing.T) {
 		"refused before anything changes",
 		"dispatch unless the broker auto-provides",
 		"already serves its project",
-		"Flat Runtime Brokers support flat-to-flat and legacy-to-flat moves",
+		"Runtime Brokers must already be linked to the project",
 		"Patch flags other than --harness combine with --broker",
 		`"Moving an Agent to Another Runtime Broker"`,
 	} {

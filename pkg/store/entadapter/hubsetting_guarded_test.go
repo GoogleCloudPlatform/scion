@@ -36,7 +36,7 @@ var _ store.HubSettingGuardedBatchWriter = (*HubSettingStore)(nil)
 func TestUpsertHubSettingsGuardedConflictWritesNothing(t *testing.T) {
 	s := newTestHubSettingStore(t)
 	ctx := context.Background()
-	rt, err := s.UpsertHubSetting(ctx, "runtimes", json.RawMessage(`{"a":{"type":"docker"}}`), "admin", 0, "managed")
+	hc, err := s.UpsertHubSetting(ctx, "harness_configs", json.RawMessage(`{"a":{"harness":"claude"}}`), "admin", 0, "managed")
 	require.NoError(t, err)
 	before := settingsRevision(t, s)
 
@@ -45,32 +45,32 @@ func TestUpsertHubSettingsGuardedConflictWritesNothing(t *testing.T) {
 		reads  map[string]int64
 	}{
 		"stale read guard": {
-			writes: []store.HubSettingWrite{{Section: "profiles", Value: json.RawMessage(`{"p":{"runtime":"a"}}`), ExpectedRevision: -1}},
-			reads:  map[string]int64{"runtimes": rt.Revision + 1},
+			writes: []store.HubSettingWrite{{Section: "agent_defaults", Value: json.RawMessage(`{"default_model":"m1"}`), ExpectedRevision: -1}},
+			reads:  map[string]int64{"harness_configs": hc.Revision + 1},
 		},
 		"read guard expects no row": {
-			writes: []store.HubSettingWrite{{Section: "profiles", Value: json.RawMessage(`{}`), ExpectedRevision: -1}},
-			reads:  map[string]int64{"runtimes": 0},
+			writes: []store.HubSettingWrite{{Section: "agent_defaults", Value: json.RawMessage(`{}`), ExpectedRevision: -1}},
+			reads:  map[string]int64{"harness_configs": 0},
 		},
 		"stale expected revision on the second write": {
 			writes: []store.HubSettingWrite{
-				{Section: "profiles", Value: json.RawMessage(`{}`), ExpectedRevision: 0},
-				{Section: "runtimes", Value: json.RawMessage(`{}`), ExpectedRevision: rt.Revision + 5},
+				{Section: "agent_defaults", Value: json.RawMessage(`{}`), ExpectedRevision: 0},
+				{Section: "harness_configs", Value: json.RawMessage(`{}`), ExpectedRevision: hc.Revision + 5},
 			},
 		},
 		"create-only over an existing row": {
-			writes: []store.HubSettingWrite{{Section: "runtimes", Value: json.RawMessage(`{}`), ExpectedRevision: 0}},
+			writes: []store.HubSettingWrite{{Section: "harness_configs", Value: json.RawMessage(`{}`), ExpectedRevision: 0}},
 		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, err := s.UpsertHubSettingsGuarded(ctx, tc.writes, tc.reads, "admin", "managed")
 			require.True(t, errors.Is(err, store.ErrRevisionConflict), "err = %v", err)
-			got, err := s.GetHubSetting(ctx, "runtimes")
+			got, err := s.GetHubSetting(ctx, "harness_configs")
 			require.NoError(t, err)
-			assert.Equal(t, rt.Revision, got.Revision)
-			assert.JSONEq(t, `{"a":{"type":"docker"}}`, string(got.Value))
-			_, err = s.GetHubSetting(ctx, "profiles")
+			assert.Equal(t, hc.Revision, got.Revision)
+			assert.JSONEq(t, `{"a":{"harness":"claude"}}`, string(got.Value))
+			_, err = s.GetHubSetting(ctx, "agent_defaults")
 			assert.ErrorIs(t, err, store.ErrNotFound)
 			assert.Equal(t, before, settingsRevision(t, s))
 		})
@@ -80,13 +80,13 @@ func TestUpsertHubSettingsGuardedConflictWritesNothing(t *testing.T) {
 	for _, bad := range [][]store.HubSettingWrite{
 		nil,
 		{{Section: store.HubSettingsRevisionSection, Value: json.RawMessage(`{}`), ExpectedRevision: -1}},
-		{{Section: "profiles", Value: json.RawMessage(`{}`), ExpectedRevision: -1}, {Section: "profiles", Value: json.RawMessage(`{}`), ExpectedRevision: -1}},
+		{{Section: "agent_defaults", Value: json.RawMessage(`{}`), ExpectedRevision: -1}, {Section: "agent_defaults", Value: json.RawMessage(`{}`), ExpectedRevision: -1}},
 	} {
 		_, err := s.UpsertHubSettingsGuarded(ctx, bad, nil, "admin", "managed")
 		assert.ErrorIs(t, err, store.ErrInvalidInput)
 	}
-	_, err = s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{{Section: "profiles", Value: json.RawMessage(`{}`), ExpectedRevision: -1}},
-		map[string]int64{"profiles": 0}, "admin", "managed")
+	_, err = s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{{Section: "agent_defaults", Value: json.RawMessage(`{}`), ExpectedRevision: -1}},
+		map[string]int64{"agent_defaults": 0}, "admin", "managed")
 	assert.ErrorIs(t, err, store.ErrInvalidInput, "a section both written and read")
 }
 
@@ -96,19 +96,19 @@ func TestUpsertHubSettingsGuardedConflictWritesNothing(t *testing.T) {
 func TestUpsertHubSettingsGuardedBumpsRevisionOnce(t *testing.T) {
 	s := newTestHubSettingStore(t)
 	ctx := context.Background()
-	rt, err := s.UpsertHubSetting(ctx, "runtimes", json.RawMessage(`{"a":{"type":"docker"}}`), "admin", 0, "managed")
+	hc, err := s.UpsertHubSetting(ctx, "harness_configs", json.RawMessage(`{"a":{"harness":"claude"}}`), "admin", 0, "managed")
 	require.NoError(t, err)
 	before := settingsRevision(t, s)
 
 	rows, err := s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{
-		{Section: "runtimes", Value: json.RawMessage(`{"a":{"type":"kubernetes"}}`), ExpectedRevision: rt.Revision},
-		{Section: "profiles", Value: json.RawMessage(`{"p":{"runtime":"a"}}`), ExpectedRevision: 0},
-	}, map[string]int64{"harness_configs": 0}, "admin", "managed")
+		{Section: "harness_configs", Value: json.RawMessage(`{"a":{"harness":"gemini"}}`), ExpectedRevision: hc.Revision},
+		{Section: "agent_defaults", Value: json.RawMessage(`{"default_model":"m1"}`), ExpectedRevision: 0},
+	}, map[string]int64{"telemetry": 0}, "admin", "managed")
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
-	assert.Equal(t, "runtimes", rows[0].Section)
-	assert.Equal(t, rt.Revision+1, rows[0].Revision)
-	assert.Equal(t, "profiles", rows[1].Section)
+	assert.Equal(t, "harness_configs", rows[0].Section)
+	assert.Equal(t, hc.Revision+1, rows[0].Revision)
+	assert.Equal(t, "agent_defaults", rows[1].Section)
 	assert.Equal(t, int64(1), rows[1].Revision)
 	assert.Equal(t, "admin", rows[1].UpdatedBy)
 	assert.Equal(t, before+1, settingsRevision(t, s))
@@ -117,8 +117,8 @@ func TestUpsertHubSettingsGuardedBumpsRevisionOnce(t *testing.T) {
 
 	// A read guard at the current revision holds.
 	rows, err = s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{
-		{Section: "profiles", Value: json.RawMessage(`{}`), ExpectedRevision: -1},
-	}, map[string]int64{"runtimes": rt.Revision + 1}, "", "managed")
+		{Section: "agent_defaults", Value: json.RawMessage(`{}`), ExpectedRevision: -1},
+	}, map[string]int64{"harness_configs": hc.Revision + 1}, "", "managed")
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), rows[0].Revision)
 	assert.Equal(t, before+2, settingsRevision(t, s))
@@ -130,9 +130,9 @@ func TestUpsertHubSettingsGuardedBumpsRevisionOnce(t *testing.T) {
 func TestUpsertHubSettingsGuardedDelete(t *testing.T) {
 	s := newTestHubSettingStore(t)
 	ctx := context.Background()
-	rt, err := s.UpsertHubSetting(ctx, "runtimes", json.RawMessage(`{"a":{"type":"kubernetes"}}`), "admin", 0, "managed")
+	hc, err := s.UpsertHubSetting(ctx, "harness_configs", json.RawMessage(`{"a":{"harness":"gemini"}}`), "admin", 0, "managed")
 	require.NoError(t, err)
-	pr, err := s.UpsertHubSetting(ctx, "profiles", json.RawMessage(`{"p":{"runtime":"a"}}`), "admin", 0, "managed")
+	ad, err := s.UpsertHubSetting(ctx, "agent_defaults", json.RawMessage(`{"default_model":"m1"}`), "admin", 0, "managed")
 	require.NoError(t, err)
 	before := settingsRevision(t, s)
 
@@ -140,30 +140,30 @@ func TestUpsertHubSettingsGuardedDelete(t *testing.T) {
 		write store.HubSettingWrite
 		reads map[string]int64
 	}{
-		"stale read guard":        {store.HubSettingWrite{Section: "runtimes", ExpectedRevision: rt.Revision, Delete: true}, map[string]int64{"profiles": pr.Revision + 1}},
-		"stale expected revision": {store.HubSettingWrite{Section: "runtimes", ExpectedRevision: rt.Revision + 1, Delete: true}, nil},
-		"missing row":             {store.HubSettingWrite{Section: "harness_configs", ExpectedRevision: 3, Delete: true}, nil},
+		"stale read guard":        {store.HubSettingWrite{Section: "harness_configs", ExpectedRevision: hc.Revision, Delete: true}, map[string]int64{"agent_defaults": ad.Revision + 1}},
+		"stale expected revision": {store.HubSettingWrite{Section: "harness_configs", ExpectedRevision: hc.Revision + 1, Delete: true}, nil},
+		"missing row":             {store.HubSettingWrite{Section: "telemetry", ExpectedRevision: 3, Delete: true}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{tc.write}, tc.reads, "", "")
 			require.True(t, errors.Is(err, store.ErrRevisionConflict), "err = %v", err)
-			got, err := s.GetHubSetting(ctx, "runtimes")
+			got, err := s.GetHubSetting(ctx, "harness_configs")
 			require.NoError(t, err)
-			assert.Equal(t, rt.Revision, got.Revision)
+			assert.Equal(t, hc.Revision, got.Revision)
 			assert.Equal(t, before, settingsRevision(t, s))
 		})
 	}
-	_, err = s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{{Section: "harness_configs", ExpectedRevision: -1, Delete: true}}, nil, "", "")
+	_, err = s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{{Section: "telemetry", ExpectedRevision: -1, Delete: true}}, nil, "", "")
 	assert.ErrorIs(t, err, store.ErrNotFound)
 
 	rows, err := s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{
-		{Section: "runtimes", ExpectedRevision: rt.Revision, Delete: true},
-	}, map[string]int64{"profiles": pr.Revision}, "", "")
+		{Section: "harness_configs", ExpectedRevision: hc.Revision, Delete: true},
+	}, map[string]int64{"agent_defaults": ad.Revision}, "", "")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.Equal(t, "runtimes", rows[0].Section)
+	assert.Equal(t, "harness_configs", rows[0].Section)
 	assert.Equal(t, before+1, rows[0].SettingsRevision)
 	assert.Equal(t, before+1, settingsRevision(t, s))
-	_, err = s.GetHubSetting(ctx, "runtimes")
+	_, err = s.GetHubSetting(ctx, "harness_configs")
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
