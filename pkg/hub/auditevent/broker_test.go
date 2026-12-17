@@ -89,7 +89,7 @@ func TestBrokerCatalogEntriesSnapshot(t *testing.T) {
 		"revoked_or_disabled", "replay", "token_invalid", "token_expired", "refused", "internal", "other"}
 	failureCode := PayloadLeafSchema{Name: "failure_code", Type: PayloadString, MaxBytes: 32, AllowedValues: codes}
 	credentialKind := PayloadLeafSchema{Name: "credential_kind", Type: PayloadString, MaxBytes: 32, AllowedValues: []string{
-		"interactive", "uat", "agent_jwt", "federation", "broker", "dev", "delegated_agent", "workload_delegation", "scim", "unrepresentable"}}
+		"interactive", "uat", "agent_jwt", "federation", "broker", "dev", "delegated_agent", "workload_delegation", "scim", "oauth", "unrepresentable"}}
 	sourceIP := PayloadLeafSchema{Name: "source_ip", Type: PayloadString, MaxBytes: 45}
 	flag := func(name string) PayloadLeafSchema {
 		return PayloadLeafSchema{Name: name, Type: PayloadString, MaxBytes: 4, AllowedValues: []string{"true"}}

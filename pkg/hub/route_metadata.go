@@ -258,6 +258,26 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/github-app/setup", RouteID: "github-app.setup",
 		Classification: RoutePublic,
 	},
+	"/oauth/authorize": {
+		Pattern: "/oauth/authorize", RouteID: "mcp-oauth.authorize",
+		Classification: RoutePublic,
+	},
+	"/api/v1/mcp-oauth/protected-resource-metadata": {
+		Pattern: "/api/v1/mcp-oauth/protected-resource-metadata", RouteID: "mcp-oauth.prm",
+		Classification: RoutePublic,
+	},
+	"/api/v1/mcp-oauth/authorization-server-metadata": {
+		Pattern: "/api/v1/mcp-oauth/authorization-server-metadata", RouteID: "mcp-oauth.as-metadata",
+		Classification: RoutePublic,
+	},
+	"/api/v1/mcp-oauth/token": {
+		Pattern: "/api/v1/mcp-oauth/token", RouteID: "mcp-oauth.token",
+		Classification: RoutePublic,
+	},
+	"/api/v1/oauth/consent/{id}": {
+		Pattern: "/api/v1/oauth/consent/{id}", RouteID: "mcp-oauth.consent",
+		Classification: RouteAuthenticated,
+	},
 
 	// -------------------------------------------------------------------------
 	// Public: OIDC discovery (method-prefixed)

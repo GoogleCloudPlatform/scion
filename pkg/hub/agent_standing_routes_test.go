@@ -642,6 +642,7 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 		"POST /api/v1/auth/cli/device":                   "pre-authentication CLI device flow (RoutePublic)",
 		"POST /api/v1/auth/cli/device/token":             "pre-authentication CLI device token exchange (RoutePublic)",
 		"POST /api/v1/auth/integrations/google/exchange": "pre-authentication Google credential exchange (RoutePublic)",
+		"POST /api/v1/mcp-oauth/token":                   "pre-authentication MCP OAuth 2.1 token exchange (RoutePublic)",
 	}
 
 	// Explicit ResponseCredential routes that do not admit agent tokens at all
@@ -685,6 +686,17 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 			method: http.MethodPost,
 			path:   func(*standingCoverageFixture) string { return "/api/v1/auth/tokens" },
 			body:   func(*standingCoverageFixture) any { return map[string]any{"name": "t"} },
+		},
+		"GET /api/v1/oauth/consent/{id}": {
+			reason: "interactive human web session only; refuses agent tokens",
+			method: http.MethodGet,
+			path:   func(*standingCoverageFixture) string { return "/api/v1/oauth/consent/req-1" },
+		},
+		"POST /api/v1/oauth/consent/{id}": {
+			reason: "interactive human web session only; refuses agent tokens",
+			method: http.MethodPost,
+			path:   func(*standingCoverageFixture) string { return "/api/v1/oauth/consent/req-1" },
+			body:   func(*standingCoverageFixture) any { return map[string]any{"decision": "approve"} },
 		},
 		"POST /api/v1/auth/federation-token": {
 			reason: "user session or UAT only; refuses agent tokens",
@@ -1066,6 +1078,7 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 		srv.SetArtifactStore(artStore)
 		srv.testIdentities.enabled = true
 		srv.testAdminGate.hubAdmin = true
+		srv.config.MCPPublicURL = "https://mcp.example.com/mcp"
 		cur := srv.experimentRegistry()
 		var active []experiments.Experiment
 		for _, e := range cur.All() {
@@ -1076,6 +1089,8 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 				e.Name == experiments.CommandRequests ||
 				e.Name == experiments.MCPClientAuth ||
 				e.Name == experiments.TokenomicsTrajectoryCapture ||
+				e.Name == experiments.MCPServer ||
+				e.Name == experiments.MCPOAuth ||
 				e.Name == conduitExperiment {
 				e.Default = true
 			}

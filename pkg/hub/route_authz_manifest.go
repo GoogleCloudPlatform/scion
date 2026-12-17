@@ -453,10 +453,15 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/resources/discover": "authenticated", // Resource discovery
 
 	// ── Webhooks ───────────────────────────────────────────────────────
-	"/api/v1/webhooks/github": "webhook", // GitHub webhook — signature verification
-	"/api/v1/webhooks/jira":   "webhook", // Jira Cloud webhook — signature verification
-	"/api/v1/hooks/{id}":      "webhook", // Generic webhook ingress — dual-posture HMAC or hub_token (webhook_endpoint.send)
-	"/github-app/setup":       "public",  // GitHub App post-install callback — browser redirect
+	"/api/v1/webhooks/github":                         "webhook",       // GitHub webhook — signature verification
+	"/api/v1/webhooks/jira":                           "webhook",       // Jira Cloud webhook — signature verification
+	"/api/v1/hooks/{id}":                              "webhook",       // Generic webhook ingress — dual-posture HMAC or hub_token (webhook_endpoint.send)
+	"/github-app/setup":                               "public",        // GitHub App post-install callback — browser redirect
+	"/oauth/authorize":                                "public",        // MCP OAuth 2.1 authorization entry point — browser redirect
+	"/api/v1/mcp-oauth/protected-resource-metadata":   "public",        // MCP OAuth 2.1 RFC 9728 PRM
+	"/api/v1/mcp-oauth/authorization-server-metadata": "public",        // MCP OAuth 2.1 RFC 8414 AS metadata
+	"/api/v1/mcp-oauth/token":                         "public",        // MCP OAuth 2.1 token exchange endpoint
+	"/api/v1/oauth/consent/{id}":                      "authenticated", // MCP OAuth 2.1 interactive human consent API
 
 	// ── Workstation-only system endpoints ──────────────────────────────
 	"/api/v1/system/identity":             "workstation-admin", // System identity

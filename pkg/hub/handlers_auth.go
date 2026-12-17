@@ -76,6 +76,10 @@ type UserResponse struct {
 	// populated only by handleAuthMe so non-admin CLI callers can build
 	// browser-reachable web links even when connecting via an internal alias.
 	HubPublicURL string `json:"hubPublicUrl,omitempty"`
+
+	// OAuthResource is the RFC 8707 resource identifier bound to an MCP OAuth
+	// 2.1 access token, populated only by handleAuthMe for CredentialKindOAuth.
+	OAuthResource string `json:"oauth_resource,omitempty"`
 }
 
 // AuthTokenRequest is the request body for /api/v1/auth/token.
@@ -874,6 +878,11 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		prefs = profile.Preferences
 	}
 
+	var oauthResource string
+	if token != nil && token.CredentialKind() == CredentialKindOAuth {
+		oauthResource = token.OAuthResource()
+	}
+
 	writeJSON(w, http.StatusOK, UserResponse{
 		ID:              user.ID(),
 		Email:           user.Email(),
@@ -885,6 +894,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		CredentialKind:  credKind,
 		CredentialScope: credScope,
 		HubPublicURL:    hubPublicURL,
+		OAuthResource:   oauthResource,
 	})
 }
 
@@ -940,7 +950,7 @@ func authMeCredentialMeta(ctx context.Context, identity Identity, token *ScopedU
 	switch credKind {
 	case CredentialKindInteractive, CredentialKindDev:
 		scope = string(BoundaryKindHub)
-	case CredentialKindUAT:
+	case CredentialKindUAT, CredentialKindOAuth:
 		if token != nil {
 			b := token.Boundary()
 			if b.Valid() {

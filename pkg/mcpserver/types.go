@@ -74,10 +74,12 @@ func (c Credential) Hash() string {
 
 // Principal describes the Hub caller resolved via GET /api/v1/auth/me.
 type Principal struct {
-	Kind    string
-	ID      string
-	Email   string
-	Display string
+	Kind           string
+	ID             string
+	Email          string
+	Display        string
+	CredentialKind string
+	OAuthResource  string
 }
 
 // AgentRef is the minimal MCP projection of a project agent (§4.4).

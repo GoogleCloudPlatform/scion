@@ -1741,6 +1741,41 @@
           "description": "Hub long-poll wait duration per events/stream iteration (heartbeat cadence).",
           "x-env-var": "SCION_SERVER_MCP_STREAMWAIT",
           "x-since": "1"
+        },
+        "oauth": {
+          "type": "object",
+          "description": "MCP OAuth 2.1 Authorization Server settings (server.mcp.oauth).",
+          "additionalProperties": false,
+          "properties": {
+            "static_clients": {
+              "type": "array",
+              "description": "Preregistered public OAuth 2.1 clients allowed to authenticate against the MCP server.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "client_id": {
+                    "type": "string",
+                    "description": "Stable OAuth 2.1 client identifier."
+                  },
+                  "client_name": {
+                    "type": "string",
+                    "description": "Human-readable display name shown on the consent screen."
+                  },
+                  "redirect_uris": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Registered redirect URIs (HTTPS or RFC 8252 loopback HTTP)."
+                  },
+                  "allowed_scopes": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional subset of supported MCP OAuth scopes permitted for this client."
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

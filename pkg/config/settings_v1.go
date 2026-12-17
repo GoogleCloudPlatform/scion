@@ -2478,18 +2478,34 @@ type V1ServerRelayConfig struct {
 	Singleton bool `json:"singleton,omitempty" yaml:"singleton,omitempty" koanf:"singleton"`
 }
 
+// V1ServerMCPOAuthStaticClientConfig configures a preregistered public OAuth
+// 2.1 client for the MCP Authorization Server (server.mcp.oauth.static_clients).
+type V1ServerMCPOAuthStaticClientConfig struct {
+	ClientID      string   `json:"client_id,omitempty" yaml:"client_id,omitempty" koanf:"client_id"`
+	ClientName    string   `json:"client_name,omitempty" yaml:"client_name,omitempty" koanf:"client_name"`
+	RedirectURIs  []string `json:"redirect_uris,omitempty" yaml:"redirect_uris,omitempty" koanf:"redirect_uris"`
+	AllowedScopes []string `json:"allowed_scopes,omitempty" yaml:"allowed_scopes,omitempty" koanf:"allowed_scopes"`
+}
+
+// V1ServerMCPOAuthConfig holds MCP OAuth 2.1 Authorization Server settings
+// under server.mcp.oauth.
+type V1ServerMCPOAuthConfig struct {
+	StaticClients []V1ServerMCPOAuthStaticClientConfig `json:"static_clients,omitempty" yaml:"static_clients,omitempty" koanf:"static_clients"`
+}
+
 // V1ServerMCPConfig holds the MCP server listener settings in settings.yaml
 // format (server.mcp; ptone/scion#8137).
 type V1ServerMCPConfig struct {
-	Enabled                bool     `json:"enabled,omitempty" yaml:"enabled,omitempty" koanf:"enabled"`
-	Host                   string   `json:"host,omitempty" yaml:"host,omitempty" koanf:"host"`
-	Port                   int      `json:"port,omitempty" yaml:"port,omitempty" koanf:"port"`
-	Path                   string   `json:"path,omitempty" yaml:"path,omitempty" koanf:"path"`
-	PublicURL              string   `json:"public_url,omitempty" yaml:"public_url,omitempty" koanf:"public_url"`
-	HubEndpoint            string   `json:"hub_endpoint,omitempty" yaml:"hub_endpoint,omitempty" koanf:"hub_endpoint"`
-	AllowedOrigins         []string `json:"allowed_origins,omitempty" yaml:"allowed_origins,omitempty" koanf:"allowed_origins"`
-	MaxStreamsPerPrincipal int      `json:"max_streams_per_principal,omitempty" yaml:"max_streams_per_principal,omitempty" koanf:"max_streams_per_principal"`
-	StreamWait             string   `json:"stream_wait,omitempty" yaml:"stream_wait,omitempty" koanf:"stream_wait"`
+	Enabled                bool                    `json:"enabled,omitempty" yaml:"enabled,omitempty" koanf:"enabled"`
+	Host                   string                  `json:"host,omitempty" yaml:"host,omitempty" koanf:"host"`
+	Port                   int                     `json:"port,omitempty" yaml:"port,omitempty" koanf:"port"`
+	Path                   string                  `json:"path,omitempty" yaml:"path,omitempty" koanf:"path"`
+	PublicURL              string                  `json:"public_url,omitempty" yaml:"public_url,omitempty" koanf:"public_url"`
+	HubEndpoint            string                  `json:"hub_endpoint,omitempty" yaml:"hub_endpoint,omitempty" koanf:"hub_endpoint"`
+	AllowedOrigins         []string                `json:"allowed_origins,omitempty" yaml:"allowed_origins,omitempty" koanf:"allowed_origins"`
+	MaxStreamsPerPrincipal int                     `json:"max_streams_per_principal,omitempty" yaml:"max_streams_per_principal,omitempty" koanf:"max_streams_per_principal"`
+	StreamWait             string                  `json:"stream_wait,omitempty" yaml:"stream_wait,omitempty" koanf:"stream_wait"`
+	OAuth                  *V1ServerMCPOAuthConfig `json:"oauth,omitempty" yaml:"oauth,omitempty" koanf:"oauth"`
 }
 
 // V1ServerHubConduitStreamAuthzMax holds
@@ -5846,6 +5862,18 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 				gc.MCP.StreamWait = d
 			}
 		}
+		if m.OAuth != nil && len(m.OAuth.StaticClients) > 0 {
+			clients := make([]MCPOAuthStaticClientConfig, 0, len(m.OAuth.StaticClients))
+			for _, sc := range m.OAuth.StaticClients {
+				clients = append(clients, MCPOAuthStaticClientConfig{
+					ClientID:      sc.ClientID,
+					ClientName:    sc.ClientName,
+					RedirectURIs:  append([]string(nil), sc.RedirectURIs...),
+					AllowedScopes: append([]string(nil), sc.AllowedScopes...),
+				})
+			}
+			gc.MCP.OAuth.StaticClients = clients
+		}
 	}
 
 	// Broker config
@@ -6534,6 +6562,18 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 		}
 		if m.StreamWait > 0 {
 			v1MCP.StreamWait = m.StreamWait.String()
+		}
+		if len(m.OAuth.StaticClients) > 0 {
+			clients := make([]V1ServerMCPOAuthStaticClientConfig, 0, len(m.OAuth.StaticClients))
+			for _, sc := range m.OAuth.StaticClients {
+				clients = append(clients, V1ServerMCPOAuthStaticClientConfig{
+					ClientID:      sc.ClientID,
+					ClientName:    sc.ClientName,
+					RedirectURIs:  append([]string(nil), sc.RedirectURIs...),
+					AllowedScopes: append([]string(nil), sc.AllowedScopes...),
+				})
+			}
+			v1MCP.OAuth = &V1ServerMCPOAuthConfig{StaticClients: clients}
 		}
 		v1.MCP = v1MCP
 	}

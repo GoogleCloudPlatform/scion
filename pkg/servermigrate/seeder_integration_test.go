@@ -147,6 +147,12 @@ func seedOneEntRow(
 		"user_access_tokens": {
 			"boundary_kind": "hub",
 		},
+		"mcp_oauth_grants": {
+			"boundary_kind": "hub",
+		},
+		"mcp_oauth_access_tokens": {
+			"boundary_kind": "hub",
+		},
 		"scheduled_exec_runs": {
 			"fire_id": nil,
 		},

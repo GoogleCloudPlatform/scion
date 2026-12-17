@@ -953,6 +953,14 @@ const MCPServer = "hub.mcp_server"
 // Web layer: exposes the flag for UI presentation.
 const MCPClientAuth = "hub.mcp_client_auth"
 
+// MCPOAuth gates the MCP OAuth 2.1 Authorization Server (Hub-as-AS), Protected
+// Resource Metadata (RFC 9728), AS Metadata (RFC 8414), interactive consent,
+// token issuance, and scion_oat_* access token validation (ptone/scion#11961).
+// Requires hub.mcp_server to also be enabled; while off, all MCP OAuth
+// endpoints answer 404, 401 challenges omit resource_metadata, and scion_oat_*
+// tokens are rejected.
+const MCPOAuth = "hub.mcp_oauth"
+
 // compiled is the production experiment list. It is reachable only through
 // Default(); there is no package-level Lookup/All, so hub code cannot bypass
 // the Registry instance it was given (ptone/scion#2217).
@@ -989,6 +997,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#10066",
 		Owner:       "mcp",
 		ReviewBy:    "2027-03-31",
+	},
+	{
+		Name:        MCPOAuth,
+		Title:       "MCP OAuth 2.1 Authorization Server",
+		Description: "Enables Hub-as-AS OAuth 2.1 endpoints (RFC 9728 PRM, RFC 8414 AS metadata, `/oauth/authorize`, consent, `/oauth/token`) and opaque `scion_oat_*` access tokens for the MCP server. Requires `hub.mcp_server` and a valid `server.mcp.public_url`; while off, all MCP OAuth endpoints return 404 and `scion_oat_*` tokens are rejected.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#11961",
+		Owner:       "mcp-server",
+		ReviewBy:    "2027-06-15",
 	},
 	{
 		Name:        NeverSuspend,

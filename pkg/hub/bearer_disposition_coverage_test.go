@@ -565,6 +565,12 @@ func livePendingPath(method, pattern string) bool {
 	if _, ok := routeMetadataTable[method+" "+path]; ok {
 		return true
 	}
+	if _, ok := routeMetadataTable[pattern]; ok {
+		return true
+	}
+	if _, ok := routeMetadataTable[method+" "+pattern]; ok {
+		return true
+	}
 	for key := range routeMetadataTable {
 		_, kp := splitRouteKey(key)
 		if strings.HasSuffix(kp, "/") && strings.HasPrefix(path, kp) && len(path) > len(kp) {

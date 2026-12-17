@@ -2767,6 +2767,222 @@ var (
 			},
 		},
 	}
+	// McpOauthAccessTokensColumns holds the columns for the "mcp_oauth_access_tokens" table.
+	McpOauthAccessTokensColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "grant_id", Type: field.TypeUUID},
+		{Name: "user_id", Type: field.TypeUUID},
+		{Name: "client_id", Type: field.TypeString},
+		{Name: "key_hash", Type: field.TypeString, Unique: true},
+		{Name: "prefix", Type: field.TypeString},
+		{Name: "resource", Type: field.TypeString},
+		{Name: "boundary_kind", Type: field.TypeString, Default: "project"},
+		{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "scopes", Type: field.TypeString},
+		{Name: "ceiling_version", Type: field.TypeInt32, Default: 0},
+		{Name: "ceiling_permission_ids", Type: field.TypeString, Nullable: true},
+		{Name: "revoked", Type: field.TypeBool, Default: false},
+		{Name: "expires_at", Type: field.TypeTime},
+		{Name: "last_used_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// McpOauthAccessTokensTable holds the schema information for the "mcp_oauth_access_tokens" table.
+	McpOauthAccessTokensTable = &schema.Table{
+		Name:       "mcp_oauth_access_tokens",
+		Columns:    McpOauthAccessTokensColumns,
+		PrimaryKey: []*schema.Column{McpOauthAccessTokensColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "mcpoauthaccesstoken_grant_id",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthAccessTokensColumns[1]},
+			},
+			{
+				Name:    "mcpoauthaccesstoken_user_id",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthAccessTokensColumns[2]},
+			},
+			{
+				Name:    "mcpoauthaccesstoken_project_id",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthAccessTokensColumns[8]},
+			},
+			{
+				Name:    "mcpoauthaccesstoken_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthAccessTokensColumns[13]},
+			},
+		},
+	}
+	// McpOauthAuthCodesColumns holds the columns for the "mcp_oauth_auth_codes" table.
+	McpOauthAuthCodesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "code_hash", Type: field.TypeString, Unique: true},
+		{Name: "grant_id", Type: field.TypeUUID},
+		{Name: "user_id", Type: field.TypeUUID},
+		{Name: "client_id", Type: field.TypeString},
+		{Name: "redirect_uri", Type: field.TypeString},
+		{Name: "code_challenge", Type: field.TypeString},
+		{Name: "resource", Type: field.TypeString},
+		{Name: "scopes", Type: field.TypeString},
+		{Name: "consumed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "expires_at", Type: field.TypeTime},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// McpOauthAuthCodesTable holds the schema information for the "mcp_oauth_auth_codes" table.
+	McpOauthAuthCodesTable = &schema.Table{
+		Name:       "mcp_oauth_auth_codes",
+		Columns:    McpOauthAuthCodesColumns,
+		PrimaryKey: []*schema.Column{McpOauthAuthCodesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "mcpoauthauthcode_grant_id",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthAuthCodesColumns[2]},
+			},
+			{
+				Name:    "mcpoauthauthcode_user_id",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthAuthCodesColumns[3]},
+			},
+			{
+				Name:    "mcpoauthauthcode_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthAuthCodesColumns[10]},
+			},
+		},
+	}
+	// McpOauthAuthRequestsColumns holds the columns for the "mcp_oauth_auth_requests" table.
+	McpOauthAuthRequestsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "client_id", Type: field.TypeString},
+		{Name: "client_name", Type: field.TypeString, Default: ""},
+		{Name: "client_kind", Type: field.TypeString},
+		{Name: "redirect_uri", Type: field.TypeString},
+		{Name: "code_challenge", Type: field.TypeString},
+		{Name: "resource", Type: field.TypeString},
+		{Name: "scopes", Type: field.TypeString},
+		{Name: "state", Type: field.TypeString, Default: ""},
+		{Name: "consumed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "expires_at", Type: field.TypeTime},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// McpOauthAuthRequestsTable holds the schema information for the "mcp_oauth_auth_requests" table.
+	McpOauthAuthRequestsTable = &schema.Table{
+		Name:       "mcp_oauth_auth_requests",
+		Columns:    McpOauthAuthRequestsColumns,
+		PrimaryKey: []*schema.Column{McpOauthAuthRequestsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "mcpoauthauthrequest_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthAuthRequestsColumns[10]},
+			},
+		},
+	}
+	// McpOauthClientsColumns holds the columns for the "mcp_oauth_clients" table.
+	McpOauthClientsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "client_id", Type: field.TypeString, Unique: true},
+		{Name: "client_name", Type: field.TypeString, Default: ""},
+		{Name: "redirect_uris", Type: field.TypeString},
+		{Name: "registration_ip_hash", Type: field.TypeString, Default: ""},
+		{Name: "last_used_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime, Nullable: true},
+	}
+	// McpOauthClientsTable holds the schema information for the "mcp_oauth_clients" table.
+	McpOauthClientsTable = &schema.Table{
+		Name:       "mcp_oauth_clients",
+		Columns:    McpOauthClientsColumns,
+		PrimaryKey: []*schema.Column{McpOauthClientsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "mcpoauthclient_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthClientsColumns[7]},
+			},
+		},
+	}
+	// McpOauthGrantsColumns holds the columns for the "mcp_oauth_grants" table.
+	McpOauthGrantsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "user_id", Type: field.TypeUUID},
+		{Name: "client_id", Type: field.TypeString},
+		{Name: "client_name", Type: field.TypeString, Default: ""},
+		{Name: "client_kind", Type: field.TypeString},
+		{Name: "resource", Type: field.TypeString},
+		{Name: "boundary_kind", Type: field.TypeString, Default: "project"},
+		{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "scopes", Type: field.TypeString},
+		{Name: "ceiling_version", Type: field.TypeInt32, Default: 0},
+		{Name: "ceiling_permission_ids", Type: field.TypeString, Nullable: true},
+		{Name: "revoked", Type: field.TypeBool, Default: false},
+		{Name: "revoked_at", Type: field.TypeTime, Nullable: true},
+		{Name: "last_used_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// McpOauthGrantsTable holds the schema information for the "mcp_oauth_grants" table.
+	McpOauthGrantsTable = &schema.Table{
+		Name:       "mcp_oauth_grants",
+		Columns:    McpOauthGrantsColumns,
+		PrimaryKey: []*schema.Column{McpOauthGrantsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "mcpoauthgrant_user_id",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthGrantsColumns[1]},
+			},
+			{
+				Name:    "mcpoauthgrant_client_id",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthGrantsColumns[2]},
+			},
+			{
+				Name:    "mcpoauthgrant_project_id",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthGrantsColumns[7]},
+			},
+		},
+	}
+	// McpOauthRefreshTokensColumns holds the columns for the "mcp_oauth_refresh_tokens" table.
+	McpOauthRefreshTokensColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "grant_id", Type: field.TypeUUID},
+		{Name: "parent_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "user_id", Type: field.TypeUUID},
+		{Name: "client_id", Type: field.TypeString},
+		{Name: "token_hash", Type: field.TypeString, Unique: true},
+		{Name: "resource", Type: field.TypeString},
+		{Name: "rotated_at", Type: field.TypeTime, Nullable: true},
+		{Name: "revoked", Type: field.TypeBool, Default: false},
+		{Name: "expires_at", Type: field.TypeTime},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// McpOauthRefreshTokensTable holds the schema information for the "mcp_oauth_refresh_tokens" table.
+	McpOauthRefreshTokensTable = &schema.Table{
+		Name:       "mcp_oauth_refresh_tokens",
+		Columns:    McpOauthRefreshTokensColumns,
+		PrimaryKey: []*schema.Column{McpOauthRefreshTokensColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "mcpoauthrefreshtoken_grant_id",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthRefreshTokensColumns[1]},
+			},
+			{
+				Name:    "mcpoauthrefreshtoken_user_id",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthRefreshTokensColumns[3]},
+			},
+			{
+				Name:    "mcpoauthrefreshtoken_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{McpOauthRefreshTokensColumns[9]},
+			},
+		},
+	}
 	// MaintenanceOperationsColumns holds the columns for the "maintenance_operations" table.
 	MaintenanceOperationsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -6220,6 +6436,12 @@ var (
 		LifecycleHookAgentPhasesTable,
 		LimitDefinitionsTable,
 		McpAuthAttemptsTable,
+		McpOauthAccessTokensTable,
+		McpOauthAuthCodesTable,
+		McpOauthAuthRequestsTable,
+		McpOauthClientsTable,
+		McpOauthGrantsTable,
+		McpOauthRefreshTokensTable,
 		MaintenanceOperationsTable,
 		MaintenanceOperationRunsTable,
 		MembershipLossChecksTable,
@@ -6481,6 +6703,30 @@ func init() {
 	}
 	McpAuthAttemptsTable.Annotation = &entsql.Annotation{
 		Table: "mcp_auth_attempts",
+	}
+	McpOauthAccessTokensTable.Annotation = &entsql.Annotation{
+		Table: "mcp_oauth_access_tokens",
+	}
+	McpOauthAccessTokensTable.Annotation.Checks = map[string]string{
+		"mcp_oauth_access_tokens_boundary_kind_check": "((boundary_kind = 'project' AND project_id IS NOT NULL) OR (boundary_kind = 'hub' AND project_id IS NULL))",
+	}
+	McpOauthAuthCodesTable.Annotation = &entsql.Annotation{
+		Table: "mcp_oauth_auth_codes",
+	}
+	McpOauthAuthRequestsTable.Annotation = &entsql.Annotation{
+		Table: "mcp_oauth_auth_requests",
+	}
+	McpOauthClientsTable.Annotation = &entsql.Annotation{
+		Table: "mcp_oauth_clients",
+	}
+	McpOauthGrantsTable.Annotation = &entsql.Annotation{
+		Table: "mcp_oauth_grants",
+	}
+	McpOauthGrantsTable.Annotation.Checks = map[string]string{
+		"mcp_oauth_grants_boundary_kind_check": "((boundary_kind = 'project' AND project_id IS NOT NULL) OR (boundary_kind = 'hub' AND project_id IS NULL))",
+	}
+	McpOauthRefreshTokensTable.Annotation = &entsql.Annotation{
+		Table: "mcp_oauth_refresh_tokens",
 	}
 	MaintenanceOperationsTable.Annotation = &entsql.Annotation{
 		Table: "maintenance_operations",

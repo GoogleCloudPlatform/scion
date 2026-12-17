@@ -788,6 +788,13 @@ type ServerConfig struct {
 	// server-layer experiment inject their own registry here (ptone/scion#2217).
 	Experiments *experiments.Registry
 
+	// MCPPublicURL, MCPPath, and MCPOAuthStaticClients configure the Hub-as-AS
+	// MCP OAuth 2.1 endpoints (server.mcp.public_url, server.mcp.path,
+	// server.mcp.oauth.static_clients).
+	MCPPublicURL          string
+	MCPPath               string
+	MCPOAuthStaticClients []config.MCPOAuthStaticClientConfig
+
 	// SystemOneMaxEvalTime optionally overrides server.hub.system_one.max_eval_time
 	// when positive. When zero, New resolves it from StartupServerSettings
 	// (falling back to config.SystemOneDefaultMaxEvalTime = 3s).
@@ -4965,6 +4972,9 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		// Plain-text no-credentials 401s on port proxy routes.
 		RecordPortProxyNoCredentials: srv.recordPortProxyNoCredentials,
 		ResolvedBranding:             srv.ResolvedBranding,
+
+		// MCP OAuth 2.1 access token validation (scion_oat_*).
+		MCPOAuthValidate: srv.validateMCPOAuthAccessToken,
 	}
 	if rs := srv.authConfig.AgentRunScope; rs != nil {
 		rs.route = func(r *http.Request) string {
@@ -9978,6 +9988,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/webhooks/github", s.guarded("/api/v1/webhooks/github", s.handleGitHubWebhook))
 	s.mux.HandleFunc("/api/v1/webhooks/jira", s.guarded("/api/v1/webhooks/jira", s.requireExperiment(experiments.JiraIntegration, s.handleJiraWebhook)))
 	s.mux.HandleFunc("/github-app/setup", s.guarded("/github-app/setup", s.handleGitHubAppSetup))
+
+	// MCP OAuth 2.1 Authorization Server endpoints (gated per-request by hub.mcp_server && hub.mcp_oauth)
+	s.mux.HandleFunc("/api/v1/mcp-oauth/protected-resource-metadata", s.guarded("/api/v1/mcp-oauth/protected-resource-metadata", s.handleMCPOAuthPRM))
+	s.mux.HandleFunc("/api/v1/mcp-oauth/authorization-server-metadata", s.guarded("/api/v1/mcp-oauth/authorization-server-metadata", s.handleMCPOAuthASMetadata))
+	s.mux.HandleFunc("/api/v1/mcp-oauth/token", s.guarded("/api/v1/mcp-oauth/token", s.handleMCPOAuthToken))
+	s.mux.HandleFunc("/oauth/authorize", s.guarded("/oauth/authorize", s.handleMCPOAuthAuthorize))
+	s.mux.HandleFunc("/api/v1/oauth/consent/{id}", s.guarded("/api/v1/oauth/consent/{id}", s.handleMCPOAuthConsent))
 
 	// Generic signed webhook ingress (unauthenticated — scion_v1 HMAC signature,
 	// hub.triggers experiment-gated). Checked per request inside handleWebhookIngress

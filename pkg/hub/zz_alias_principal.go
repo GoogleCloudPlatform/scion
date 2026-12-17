@@ -52,6 +52,7 @@ const (
 	AuthTypeFederation                = principal.AuthTypeFederation
 	AuthTypeJWT                       = principal.AuthTypeJWT
 	AuthTypeProxy                     = principal.AuthTypeProxy
+	AuthTypeOAuth                     = principal.AuthTypeOAuth
 	AuthTypeSCIM                      = principal.AuthTypeSCIM
 	AuthTypeSignedURL                 = principal.AuthTypeSignedURL
 	AuthTypeUAT                       = principal.AuthTypeUAT
@@ -64,6 +65,7 @@ const (
 	CredentialKindFederation          = principal.CredentialKindFederation
 	CredentialKindHubDelivery         = principal.CredentialKindHubDelivery
 	CredentialKindInteractive         = principal.CredentialKindInteractive
+	CredentialKindOAuth               = principal.CredentialKindOAuth
 	CredentialKindSCIM                = principal.CredentialKindSCIM
 	CredentialKindUAT                 = principal.CredentialKindUAT
 	DevUserID                         = principal.DevUserID

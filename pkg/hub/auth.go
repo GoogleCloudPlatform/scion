@@ -204,6 +204,9 @@ type AuthConfig struct {
 	// routes (GoogleCloudPlatform/scion#6159). Nil causes /scim/v2/* requests
 	// to fail closed with RFC 7644 404 without falling through to other arms.
 	SCIMAuth *SCIMAuthConfig
+	// MCPOAuthValidate validates opaque MCP OAuth 2.1 access tokens (scion_oat_*).
+	// Nil fails closed with 401.
+	MCPOAuthValidate func(ctx context.Context, token string) (*ScopedUserIdentity, error)
 }
 
 // tokenType represents the type of authentication token.
@@ -217,6 +220,7 @@ const (
 	tokenTypeAgent
 	tokenTypeDelegatedAgent
 	tokenTypeSCIM
+	tokenTypeOAuth
 )
 
 // brokerAuthActive reports whether BrokerAuthMiddleware will actually validate
@@ -740,6 +744,44 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 					log.Debug("UAT authenticated", "user_id", scopedUser.ID(), "boundary_kind", string(boundary.Kind), "project_id", boundary.ProjectID)
 				}
 
+			case tokenTypeOAuth:
+				if cfg.MCPOAuthValidate == nil {
+					writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
+						"invalid access token", nil)
+					return
+				}
+				scopedUser, err := cfg.MCPOAuthValidate(ctx, token)
+				if err != nil {
+					if errors.Is(err, ErrUserSuspended) {
+						writeError(w, http.StatusForbidden, "user_suspended",
+							"access denied: user account is suspended", nil)
+						return
+					}
+					writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
+						"invalid access token", nil)
+					return
+				}
+				if cfg.isTransportIdentity(scopedUser.Email()) {
+					logCredentialRejected(log, ctx, "reserved_identity", true, scopedUser.CredentialID())
+					writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
+						"invalid access token", nil)
+					return
+				}
+				if isReservedTestIdentityEmail(scopedUser.Email()) {
+					logCredentialRejected(log, ctx, "reserved_test_identity", true, scopedUser.CredentialID())
+					writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
+						"invalid access token", nil)
+					return
+				}
+				ctx = context.WithValue(ctx, userContextKey{}, scopedUser)
+				ctx = contextWithIdentity(ctx, scopedUser)
+				ctx = contextWithCredentialContext(ctx, credentialContextForIdentity(scopedUser))
+				ctx = contextWithAuthType(ctx, AuthTypeOAuth)
+				if cfg.Debug {
+					boundary := scopedUser.Boundary()
+					log.Debug("MCP OAuth token authenticated", "email", scopedUser.Email(), "boundary_kind", string(boundary.Kind), "project_id", boundary.ProjectID)
+				}
+
 			case tokenTypeDelegatedAgent:
 				// An agent delegated credential (.design/agent-delegation.md
 				// §11.1). Reached only when no agent token header
@@ -1092,6 +1134,10 @@ func detectTokenType(token string) tokenType {
 		// Before the JWT check and the external-bearer fallback, so a
 		// SCIM provisioning bearer token is never offered to either.
 		return tokenTypeSCIM
+	case strings.HasPrefix(token, store.MCPOAuthAccessTokenPrefix):
+		// Before the JWT check and the external-bearer fallback, so an
+		// MCP OAuth 2.1 access token is never offered to either.
+		return tokenTypeOAuth
 	case looksLikeJWT(token):
 		// Could be user or agent JWT - need to inspect claims
 		// For now, assume user token (agent tokens use X-Scion-Agent-Token)
@@ -1166,6 +1212,14 @@ func isUnauthenticatedEndpoint(path string) bool {
 	case "/api/v1/webhooks/jira": // Jira Cloud webhook (uses webhook signature verification)
 		return true
 	case "/github-app/setup": // GitHub App post-installation callback (browser redirect)
+		return true
+	case "/oauth/authorize": // MCP OAuth 2.1 browser authorization entry point (redirects unauthenticated users to /auth/login)
+		return true
+	case "/api/v1/mcp-oauth/protected-resource-metadata": // RFC 9728 Protected Resource Metadata (proxied by MCP listener)
+		return true
+	case "/api/v1/mcp-oauth/authorization-server-metadata": // RFC 8414 Authorization Server Metadata (proxied by MCP listener)
+		return true
+	case "/api/v1/mcp-oauth/token": // OAuth 2.1 token endpoint (proxied by MCP listener)
 		return true
 	case "/.well-known/openid-configuration": // OIDC discovery document (public metadata)
 		return true

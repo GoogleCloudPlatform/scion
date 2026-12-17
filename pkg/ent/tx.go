@@ -152,6 +152,18 @@ type Tx struct {
 	LimitDefinition *LimitDefinitionClient
 	// MCPAuthAttempt is the client for interacting with the MCPAuthAttempt builders.
 	MCPAuthAttempt *MCPAuthAttemptClient
+	// MCPOAuthAccessToken is the client for interacting with the MCPOAuthAccessToken builders.
+	MCPOAuthAccessToken *MCPOAuthAccessTokenClient
+	// MCPOAuthAuthCode is the client for interacting with the MCPOAuthAuthCode builders.
+	MCPOAuthAuthCode *MCPOAuthAuthCodeClient
+	// MCPOAuthAuthRequest is the client for interacting with the MCPOAuthAuthRequest builders.
+	MCPOAuthAuthRequest *MCPOAuthAuthRequestClient
+	// MCPOAuthClient is the client for interacting with the MCPOAuthClient builders.
+	MCPOAuthClient *MCPOAuthClientClient
+	// MCPOAuthGrant is the client for interacting with the MCPOAuthGrant builders.
+	MCPOAuthGrant *MCPOAuthGrantClient
+	// MCPOAuthRefreshToken is the client for interacting with the MCPOAuthRefreshToken builders.
+	MCPOAuthRefreshToken *MCPOAuthRefreshTokenClient
 	// MaintenanceOperation is the client for interacting with the MaintenanceOperation builders.
 	MaintenanceOperation *MaintenanceOperationClient
 	// MaintenanceOperationRun is the client for interacting with the MaintenanceOperationRun builders.
@@ -501,6 +513,12 @@ func (tx *Tx) init() {
 	tx.LifecycleHookAgentPhase = NewLifecycleHookAgentPhaseClient(tx.config)
 	tx.LimitDefinition = NewLimitDefinitionClient(tx.config)
 	tx.MCPAuthAttempt = NewMCPAuthAttemptClient(tx.config)
+	tx.MCPOAuthAccessToken = NewMCPOAuthAccessTokenClient(tx.config)
+	tx.MCPOAuthAuthCode = NewMCPOAuthAuthCodeClient(tx.config)
+	tx.MCPOAuthAuthRequest = NewMCPOAuthAuthRequestClient(tx.config)
+	tx.MCPOAuthClient = NewMCPOAuthClientClient(tx.config)
+	tx.MCPOAuthGrant = NewMCPOAuthGrantClient(tx.config)
+	tx.MCPOAuthRefreshToken = NewMCPOAuthRefreshTokenClient(tx.config)
 	tx.MaintenanceOperation = NewMaintenanceOperationClient(tx.config)
 	tx.MaintenanceOperationRun = NewMaintenanceOperationRunClient(tx.config)
 	tx.MembershipLossCheck = NewMembershipLossCheckClient(tx.config)

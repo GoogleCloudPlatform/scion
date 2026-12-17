@@ -88,6 +88,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpauthattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthaccesstoken"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthcode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthrequest"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthgrant"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthrefreshtoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/membershiplosscheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
@@ -307,6 +313,18 @@ type Client struct {
 	LimitDefinition *LimitDefinitionClient
 	// MCPAuthAttempt is the client for interacting with the MCPAuthAttempt builders.
 	MCPAuthAttempt *MCPAuthAttemptClient
+	// MCPOAuthAccessToken is the client for interacting with the MCPOAuthAccessToken builders.
+	MCPOAuthAccessToken *MCPOAuthAccessTokenClient
+	// MCPOAuthAuthCode is the client for interacting with the MCPOAuthAuthCode builders.
+	MCPOAuthAuthCode *MCPOAuthAuthCodeClient
+	// MCPOAuthAuthRequest is the client for interacting with the MCPOAuthAuthRequest builders.
+	MCPOAuthAuthRequest *MCPOAuthAuthRequestClient
+	// MCPOAuthClient is the client for interacting with the MCPOAuthClient builders.
+	MCPOAuthClient *MCPOAuthClientClient
+	// MCPOAuthGrant is the client for interacting with the MCPOAuthGrant builders.
+	MCPOAuthGrant *MCPOAuthGrantClient
+	// MCPOAuthRefreshToken is the client for interacting with the MCPOAuthRefreshToken builders.
+	MCPOAuthRefreshToken *MCPOAuthRefreshTokenClient
 	// MaintenanceOperation is the client for interacting with the MaintenanceOperation builders.
 	MaintenanceOperation *MaintenanceOperationClient
 	// MaintenanceOperationRun is the client for interacting with the MaintenanceOperationRun builders.
@@ -536,6 +554,12 @@ func (c *Client) init() {
 	c.LifecycleHookAgentPhase = NewLifecycleHookAgentPhaseClient(c.config)
 	c.LimitDefinition = NewLimitDefinitionClient(c.config)
 	c.MCPAuthAttempt = NewMCPAuthAttemptClient(c.config)
+	c.MCPOAuthAccessToken = NewMCPOAuthAccessTokenClient(c.config)
+	c.MCPOAuthAuthCode = NewMCPOAuthAuthCodeClient(c.config)
+	c.MCPOAuthAuthRequest = NewMCPOAuthAuthRequestClient(c.config)
+	c.MCPOAuthClient = NewMCPOAuthClientClient(c.config)
+	c.MCPOAuthGrant = NewMCPOAuthGrantClient(c.config)
+	c.MCPOAuthRefreshToken = NewMCPOAuthRefreshTokenClient(c.config)
 	c.MaintenanceOperation = NewMaintenanceOperationClient(c.config)
 	c.MaintenanceOperationRun = NewMaintenanceOperationRunClient(c.config)
 	c.MembershipLossCheck = NewMembershipLossCheckClient(c.config)
@@ -772,6 +796,12 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		LifecycleHookAgentPhase:       NewLifecycleHookAgentPhaseClient(cfg),
 		LimitDefinition:               NewLimitDefinitionClient(cfg),
 		MCPAuthAttempt:                NewMCPAuthAttemptClient(cfg),
+		MCPOAuthAccessToken:           NewMCPOAuthAccessTokenClient(cfg),
+		MCPOAuthAuthCode:              NewMCPOAuthAuthCodeClient(cfg),
+		MCPOAuthAuthRequest:           NewMCPOAuthAuthRequestClient(cfg),
+		MCPOAuthClient:                NewMCPOAuthClientClient(cfg),
+		MCPOAuthGrant:                 NewMCPOAuthGrantClient(cfg),
+		MCPOAuthRefreshToken:          NewMCPOAuthRefreshTokenClient(cfg),
 		MaintenanceOperation:          NewMaintenanceOperationClient(cfg),
 		MaintenanceOperationRun:       NewMaintenanceOperationRunClient(cfg),
 		MembershipLossCheck:           NewMembershipLossCheckClient(cfg),
@@ -935,6 +965,12 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		LifecycleHookAgentPhase:       NewLifecycleHookAgentPhaseClient(cfg),
 		LimitDefinition:               NewLimitDefinitionClient(cfg),
 		MCPAuthAttempt:                NewMCPAuthAttemptClient(cfg),
+		MCPOAuthAccessToken:           NewMCPOAuthAccessTokenClient(cfg),
+		MCPOAuthAuthCode:              NewMCPOAuthAuthCodeClient(cfg),
+		MCPOAuthAuthRequest:           NewMCPOAuthAuthRequestClient(cfg),
+		MCPOAuthClient:                NewMCPOAuthClientClient(cfg),
+		MCPOAuthGrant:                 NewMCPOAuthGrantClient(cfg),
+		MCPOAuthRefreshToken:          NewMCPOAuthRefreshTokenClient(cfg),
 		MaintenanceOperation:          NewMaintenanceOperationClient(cfg),
 		MaintenanceOperationRun:       NewMaintenanceOperationRunClient(cfg),
 		MembershipLossCheck:           NewMembershipLossCheckClient(cfg),
@@ -1058,6 +1094,8 @@ func (c *Client) Use(hooks ...Hook) {
 		c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink,
 		c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
 		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MCPAuthAttempt,
+		c.MCPOAuthAccessToken, c.MCPOAuthAuthCode, c.MCPOAuthAuthRequest,
+		c.MCPOAuthClient, c.MCPOAuthGrant, c.MCPOAuthRefreshToken,
 		c.MaintenanceOperation, c.MaintenanceOperationRun, c.MembershipLossCheck,
 		c.Message, c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision,
 		c.MeterHealth, c.MutationAudit, c.NonceCache, c.Notification,
@@ -1107,6 +1145,8 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink,
 		c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
 		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MCPAuthAttempt,
+		c.MCPOAuthAccessToken, c.MCPOAuthAuthCode, c.MCPOAuthAuthRequest,
+		c.MCPOAuthClient, c.MCPOAuthGrant, c.MCPOAuthRefreshToken,
 		c.MaintenanceOperation, c.MaintenanceOperationRun, c.MembershipLossCheck,
 		c.Message, c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision,
 		c.MeterHealth, c.MutationAudit, c.NonceCache, c.Notification,
@@ -1275,6 +1315,18 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.LimitDefinition.mutate(ctx, m)
 	case *MCPAuthAttemptMutation:
 		return c.MCPAuthAttempt.mutate(ctx, m)
+	case *MCPOAuthAccessTokenMutation:
+		return c.MCPOAuthAccessToken.mutate(ctx, m)
+	case *MCPOAuthAuthCodeMutation:
+		return c.MCPOAuthAuthCode.mutate(ctx, m)
+	case *MCPOAuthAuthRequestMutation:
+		return c.MCPOAuthAuthRequest.mutate(ctx, m)
+	case *MCPOAuthClientMutation:
+		return c.MCPOAuthClient.mutate(ctx, m)
+	case *MCPOAuthGrantMutation:
+		return c.MCPOAuthGrant.mutate(ctx, m)
+	case *MCPOAuthRefreshTokenMutation:
+		return c.MCPOAuthRefreshToken.mutate(ctx, m)
 	case *MaintenanceOperationMutation:
 		return c.MaintenanceOperation.mutate(ctx, m)
 	case *MaintenanceOperationRunMutation:
@@ -11215,6 +11267,804 @@ func (c *MCPAuthAttemptClient) mutate(ctx context.Context, m *MCPAuthAttemptMuta
 		return (&MCPAuthAttemptDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown MCPAuthAttempt mutation op: %q", m.Op())
+	}
+}
+
+// MCPOAuthAccessTokenClient is a client for the MCPOAuthAccessToken schema.
+type MCPOAuthAccessTokenClient struct {
+	config
+}
+
+// NewMCPOAuthAccessTokenClient returns a client for the MCPOAuthAccessToken from the given config.
+func NewMCPOAuthAccessTokenClient(c config) *MCPOAuthAccessTokenClient {
+	return &MCPOAuthAccessTokenClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `mcpoauthaccesstoken.Hooks(f(g(h())))`.
+func (c *MCPOAuthAccessTokenClient) Use(hooks ...Hook) {
+	c.hooks.MCPOAuthAccessToken = append(c.hooks.MCPOAuthAccessToken, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `mcpoauthaccesstoken.Intercept(f(g(h())))`.
+func (c *MCPOAuthAccessTokenClient) Intercept(interceptors ...Interceptor) {
+	c.inters.MCPOAuthAccessToken = append(c.inters.MCPOAuthAccessToken, interceptors...)
+}
+
+// Create returns a builder for creating a MCPOAuthAccessToken entity.
+func (c *MCPOAuthAccessTokenClient) Create() *MCPOAuthAccessTokenCreate {
+	mutation := newMCPOAuthAccessTokenMutation(c.config, OpCreate)
+	return &MCPOAuthAccessTokenCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of MCPOAuthAccessToken entities.
+func (c *MCPOAuthAccessTokenClient) CreateBulk(builders ...*MCPOAuthAccessTokenCreate) *MCPOAuthAccessTokenCreateBulk {
+	return &MCPOAuthAccessTokenCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *MCPOAuthAccessTokenClient) MapCreateBulk(slice any, setFunc func(*MCPOAuthAccessTokenCreate, int)) *MCPOAuthAccessTokenCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &MCPOAuthAccessTokenCreateBulk{err: fmt.Errorf("calling to MCPOAuthAccessTokenClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*MCPOAuthAccessTokenCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &MCPOAuthAccessTokenCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for MCPOAuthAccessToken.
+func (c *MCPOAuthAccessTokenClient) Update() *MCPOAuthAccessTokenUpdate {
+	mutation := newMCPOAuthAccessTokenMutation(c.config, OpUpdate)
+	return &MCPOAuthAccessTokenUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *MCPOAuthAccessTokenClient) UpdateOne(_m *MCPOAuthAccessToken) *MCPOAuthAccessTokenUpdateOne {
+	mutation := newMCPOAuthAccessTokenMutation(c.config, OpUpdateOne, withMCPOAuthAccessToken(_m))
+	return &MCPOAuthAccessTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *MCPOAuthAccessTokenClient) UpdateOneID(id uuid.UUID) *MCPOAuthAccessTokenUpdateOne {
+	mutation := newMCPOAuthAccessTokenMutation(c.config, OpUpdateOne, withMCPOAuthAccessTokenID(id))
+	return &MCPOAuthAccessTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for MCPOAuthAccessToken.
+func (c *MCPOAuthAccessTokenClient) Delete() *MCPOAuthAccessTokenDelete {
+	mutation := newMCPOAuthAccessTokenMutation(c.config, OpDelete)
+	return &MCPOAuthAccessTokenDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *MCPOAuthAccessTokenClient) DeleteOne(_m *MCPOAuthAccessToken) *MCPOAuthAccessTokenDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *MCPOAuthAccessTokenClient) DeleteOneID(id uuid.UUID) *MCPOAuthAccessTokenDeleteOne {
+	builder := c.Delete().Where(mcpoauthaccesstoken.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &MCPOAuthAccessTokenDeleteOne{builder}
+}
+
+// Query returns a query builder for MCPOAuthAccessToken.
+func (c *MCPOAuthAccessTokenClient) Query() *MCPOAuthAccessTokenQuery {
+	return &MCPOAuthAccessTokenQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeMCPOAuthAccessToken},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a MCPOAuthAccessToken entity by its id.
+func (c *MCPOAuthAccessTokenClient) Get(ctx context.Context, id uuid.UUID) (*MCPOAuthAccessToken, error) {
+	return c.Query().Where(mcpoauthaccesstoken.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *MCPOAuthAccessTokenClient) GetX(ctx context.Context, id uuid.UUID) *MCPOAuthAccessToken {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *MCPOAuthAccessTokenClient) Hooks() []Hook {
+	return c.hooks.MCPOAuthAccessToken
+}
+
+// Interceptors returns the client interceptors.
+func (c *MCPOAuthAccessTokenClient) Interceptors() []Interceptor {
+	return c.inters.MCPOAuthAccessToken
+}
+
+func (c *MCPOAuthAccessTokenClient) mutate(ctx context.Context, m *MCPOAuthAccessTokenMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&MCPOAuthAccessTokenCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&MCPOAuthAccessTokenUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&MCPOAuthAccessTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&MCPOAuthAccessTokenDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown MCPOAuthAccessToken mutation op: %q", m.Op())
+	}
+}
+
+// MCPOAuthAuthCodeClient is a client for the MCPOAuthAuthCode schema.
+type MCPOAuthAuthCodeClient struct {
+	config
+}
+
+// NewMCPOAuthAuthCodeClient returns a client for the MCPOAuthAuthCode from the given config.
+func NewMCPOAuthAuthCodeClient(c config) *MCPOAuthAuthCodeClient {
+	return &MCPOAuthAuthCodeClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `mcpoauthauthcode.Hooks(f(g(h())))`.
+func (c *MCPOAuthAuthCodeClient) Use(hooks ...Hook) {
+	c.hooks.MCPOAuthAuthCode = append(c.hooks.MCPOAuthAuthCode, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `mcpoauthauthcode.Intercept(f(g(h())))`.
+func (c *MCPOAuthAuthCodeClient) Intercept(interceptors ...Interceptor) {
+	c.inters.MCPOAuthAuthCode = append(c.inters.MCPOAuthAuthCode, interceptors...)
+}
+
+// Create returns a builder for creating a MCPOAuthAuthCode entity.
+func (c *MCPOAuthAuthCodeClient) Create() *MCPOAuthAuthCodeCreate {
+	mutation := newMCPOAuthAuthCodeMutation(c.config, OpCreate)
+	return &MCPOAuthAuthCodeCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of MCPOAuthAuthCode entities.
+func (c *MCPOAuthAuthCodeClient) CreateBulk(builders ...*MCPOAuthAuthCodeCreate) *MCPOAuthAuthCodeCreateBulk {
+	return &MCPOAuthAuthCodeCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *MCPOAuthAuthCodeClient) MapCreateBulk(slice any, setFunc func(*MCPOAuthAuthCodeCreate, int)) *MCPOAuthAuthCodeCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &MCPOAuthAuthCodeCreateBulk{err: fmt.Errorf("calling to MCPOAuthAuthCodeClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*MCPOAuthAuthCodeCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &MCPOAuthAuthCodeCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for MCPOAuthAuthCode.
+func (c *MCPOAuthAuthCodeClient) Update() *MCPOAuthAuthCodeUpdate {
+	mutation := newMCPOAuthAuthCodeMutation(c.config, OpUpdate)
+	return &MCPOAuthAuthCodeUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *MCPOAuthAuthCodeClient) UpdateOne(_m *MCPOAuthAuthCode) *MCPOAuthAuthCodeUpdateOne {
+	mutation := newMCPOAuthAuthCodeMutation(c.config, OpUpdateOne, withMCPOAuthAuthCode(_m))
+	return &MCPOAuthAuthCodeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *MCPOAuthAuthCodeClient) UpdateOneID(id uuid.UUID) *MCPOAuthAuthCodeUpdateOne {
+	mutation := newMCPOAuthAuthCodeMutation(c.config, OpUpdateOne, withMCPOAuthAuthCodeID(id))
+	return &MCPOAuthAuthCodeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for MCPOAuthAuthCode.
+func (c *MCPOAuthAuthCodeClient) Delete() *MCPOAuthAuthCodeDelete {
+	mutation := newMCPOAuthAuthCodeMutation(c.config, OpDelete)
+	return &MCPOAuthAuthCodeDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *MCPOAuthAuthCodeClient) DeleteOne(_m *MCPOAuthAuthCode) *MCPOAuthAuthCodeDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *MCPOAuthAuthCodeClient) DeleteOneID(id uuid.UUID) *MCPOAuthAuthCodeDeleteOne {
+	builder := c.Delete().Where(mcpoauthauthcode.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &MCPOAuthAuthCodeDeleteOne{builder}
+}
+
+// Query returns a query builder for MCPOAuthAuthCode.
+func (c *MCPOAuthAuthCodeClient) Query() *MCPOAuthAuthCodeQuery {
+	return &MCPOAuthAuthCodeQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeMCPOAuthAuthCode},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a MCPOAuthAuthCode entity by its id.
+func (c *MCPOAuthAuthCodeClient) Get(ctx context.Context, id uuid.UUID) (*MCPOAuthAuthCode, error) {
+	return c.Query().Where(mcpoauthauthcode.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *MCPOAuthAuthCodeClient) GetX(ctx context.Context, id uuid.UUID) *MCPOAuthAuthCode {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *MCPOAuthAuthCodeClient) Hooks() []Hook {
+	return c.hooks.MCPOAuthAuthCode
+}
+
+// Interceptors returns the client interceptors.
+func (c *MCPOAuthAuthCodeClient) Interceptors() []Interceptor {
+	return c.inters.MCPOAuthAuthCode
+}
+
+func (c *MCPOAuthAuthCodeClient) mutate(ctx context.Context, m *MCPOAuthAuthCodeMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&MCPOAuthAuthCodeCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&MCPOAuthAuthCodeUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&MCPOAuthAuthCodeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&MCPOAuthAuthCodeDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown MCPOAuthAuthCode mutation op: %q", m.Op())
+	}
+}
+
+// MCPOAuthAuthRequestClient is a client for the MCPOAuthAuthRequest schema.
+type MCPOAuthAuthRequestClient struct {
+	config
+}
+
+// NewMCPOAuthAuthRequestClient returns a client for the MCPOAuthAuthRequest from the given config.
+func NewMCPOAuthAuthRequestClient(c config) *MCPOAuthAuthRequestClient {
+	return &MCPOAuthAuthRequestClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `mcpoauthauthrequest.Hooks(f(g(h())))`.
+func (c *MCPOAuthAuthRequestClient) Use(hooks ...Hook) {
+	c.hooks.MCPOAuthAuthRequest = append(c.hooks.MCPOAuthAuthRequest, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `mcpoauthauthrequest.Intercept(f(g(h())))`.
+func (c *MCPOAuthAuthRequestClient) Intercept(interceptors ...Interceptor) {
+	c.inters.MCPOAuthAuthRequest = append(c.inters.MCPOAuthAuthRequest, interceptors...)
+}
+
+// Create returns a builder for creating a MCPOAuthAuthRequest entity.
+func (c *MCPOAuthAuthRequestClient) Create() *MCPOAuthAuthRequestCreate {
+	mutation := newMCPOAuthAuthRequestMutation(c.config, OpCreate)
+	return &MCPOAuthAuthRequestCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of MCPOAuthAuthRequest entities.
+func (c *MCPOAuthAuthRequestClient) CreateBulk(builders ...*MCPOAuthAuthRequestCreate) *MCPOAuthAuthRequestCreateBulk {
+	return &MCPOAuthAuthRequestCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *MCPOAuthAuthRequestClient) MapCreateBulk(slice any, setFunc func(*MCPOAuthAuthRequestCreate, int)) *MCPOAuthAuthRequestCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &MCPOAuthAuthRequestCreateBulk{err: fmt.Errorf("calling to MCPOAuthAuthRequestClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*MCPOAuthAuthRequestCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &MCPOAuthAuthRequestCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for MCPOAuthAuthRequest.
+func (c *MCPOAuthAuthRequestClient) Update() *MCPOAuthAuthRequestUpdate {
+	mutation := newMCPOAuthAuthRequestMutation(c.config, OpUpdate)
+	return &MCPOAuthAuthRequestUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *MCPOAuthAuthRequestClient) UpdateOne(_m *MCPOAuthAuthRequest) *MCPOAuthAuthRequestUpdateOne {
+	mutation := newMCPOAuthAuthRequestMutation(c.config, OpUpdateOne, withMCPOAuthAuthRequest(_m))
+	return &MCPOAuthAuthRequestUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *MCPOAuthAuthRequestClient) UpdateOneID(id uuid.UUID) *MCPOAuthAuthRequestUpdateOne {
+	mutation := newMCPOAuthAuthRequestMutation(c.config, OpUpdateOne, withMCPOAuthAuthRequestID(id))
+	return &MCPOAuthAuthRequestUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for MCPOAuthAuthRequest.
+func (c *MCPOAuthAuthRequestClient) Delete() *MCPOAuthAuthRequestDelete {
+	mutation := newMCPOAuthAuthRequestMutation(c.config, OpDelete)
+	return &MCPOAuthAuthRequestDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *MCPOAuthAuthRequestClient) DeleteOne(_m *MCPOAuthAuthRequest) *MCPOAuthAuthRequestDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *MCPOAuthAuthRequestClient) DeleteOneID(id uuid.UUID) *MCPOAuthAuthRequestDeleteOne {
+	builder := c.Delete().Where(mcpoauthauthrequest.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &MCPOAuthAuthRequestDeleteOne{builder}
+}
+
+// Query returns a query builder for MCPOAuthAuthRequest.
+func (c *MCPOAuthAuthRequestClient) Query() *MCPOAuthAuthRequestQuery {
+	return &MCPOAuthAuthRequestQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeMCPOAuthAuthRequest},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a MCPOAuthAuthRequest entity by its id.
+func (c *MCPOAuthAuthRequestClient) Get(ctx context.Context, id uuid.UUID) (*MCPOAuthAuthRequest, error) {
+	return c.Query().Where(mcpoauthauthrequest.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *MCPOAuthAuthRequestClient) GetX(ctx context.Context, id uuid.UUID) *MCPOAuthAuthRequest {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *MCPOAuthAuthRequestClient) Hooks() []Hook {
+	return c.hooks.MCPOAuthAuthRequest
+}
+
+// Interceptors returns the client interceptors.
+func (c *MCPOAuthAuthRequestClient) Interceptors() []Interceptor {
+	return c.inters.MCPOAuthAuthRequest
+}
+
+func (c *MCPOAuthAuthRequestClient) mutate(ctx context.Context, m *MCPOAuthAuthRequestMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&MCPOAuthAuthRequestCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&MCPOAuthAuthRequestUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&MCPOAuthAuthRequestUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&MCPOAuthAuthRequestDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown MCPOAuthAuthRequest mutation op: %q", m.Op())
+	}
+}
+
+// MCPOAuthClientClient is a client for the MCPOAuthClient schema.
+type MCPOAuthClientClient struct {
+	config
+}
+
+// NewMCPOAuthClientClient returns a client for the MCPOAuthClient from the given config.
+func NewMCPOAuthClientClient(c config) *MCPOAuthClientClient {
+	return &MCPOAuthClientClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `mcpoauthclient.Hooks(f(g(h())))`.
+func (c *MCPOAuthClientClient) Use(hooks ...Hook) {
+	c.hooks.MCPOAuthClient = append(c.hooks.MCPOAuthClient, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `mcpoauthclient.Intercept(f(g(h())))`.
+func (c *MCPOAuthClientClient) Intercept(interceptors ...Interceptor) {
+	c.inters.MCPOAuthClient = append(c.inters.MCPOAuthClient, interceptors...)
+}
+
+// Create returns a builder for creating a MCPOAuthClient entity.
+func (c *MCPOAuthClientClient) Create() *MCPOAuthClientCreate {
+	mutation := newMCPOAuthClientMutation(c.config, OpCreate)
+	return &MCPOAuthClientCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of MCPOAuthClient entities.
+func (c *MCPOAuthClientClient) CreateBulk(builders ...*MCPOAuthClientCreate) *MCPOAuthClientCreateBulk {
+	return &MCPOAuthClientCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *MCPOAuthClientClient) MapCreateBulk(slice any, setFunc func(*MCPOAuthClientCreate, int)) *MCPOAuthClientCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &MCPOAuthClientCreateBulk{err: fmt.Errorf("calling to MCPOAuthClientClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*MCPOAuthClientCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &MCPOAuthClientCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for MCPOAuthClient.
+func (c *MCPOAuthClientClient) Update() *MCPOAuthClientUpdate {
+	mutation := newMCPOAuthClientMutation(c.config, OpUpdate)
+	return &MCPOAuthClientUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *MCPOAuthClientClient) UpdateOne(_m *MCPOAuthClient) *MCPOAuthClientUpdateOne {
+	mutation := newMCPOAuthClientMutation(c.config, OpUpdateOne, withMCPOAuthClient(_m))
+	return &MCPOAuthClientUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *MCPOAuthClientClient) UpdateOneID(id uuid.UUID) *MCPOAuthClientUpdateOne {
+	mutation := newMCPOAuthClientMutation(c.config, OpUpdateOne, withMCPOAuthClientID(id))
+	return &MCPOAuthClientUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for MCPOAuthClient.
+func (c *MCPOAuthClientClient) Delete() *MCPOAuthClientDelete {
+	mutation := newMCPOAuthClientMutation(c.config, OpDelete)
+	return &MCPOAuthClientDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *MCPOAuthClientClient) DeleteOne(_m *MCPOAuthClient) *MCPOAuthClientDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *MCPOAuthClientClient) DeleteOneID(id uuid.UUID) *MCPOAuthClientDeleteOne {
+	builder := c.Delete().Where(mcpoauthclient.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &MCPOAuthClientDeleteOne{builder}
+}
+
+// Query returns a query builder for MCPOAuthClient.
+func (c *MCPOAuthClientClient) Query() *MCPOAuthClientQuery {
+	return &MCPOAuthClientQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeMCPOAuthClient},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a MCPOAuthClient entity by its id.
+func (c *MCPOAuthClientClient) Get(ctx context.Context, id uuid.UUID) (*MCPOAuthClient, error) {
+	return c.Query().Where(mcpoauthclient.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *MCPOAuthClientClient) GetX(ctx context.Context, id uuid.UUID) *MCPOAuthClient {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *MCPOAuthClientClient) Hooks() []Hook {
+	return c.hooks.MCPOAuthClient
+}
+
+// Interceptors returns the client interceptors.
+func (c *MCPOAuthClientClient) Interceptors() []Interceptor {
+	return c.inters.MCPOAuthClient
+}
+
+func (c *MCPOAuthClientClient) mutate(ctx context.Context, m *MCPOAuthClientMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&MCPOAuthClientCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&MCPOAuthClientUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&MCPOAuthClientUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&MCPOAuthClientDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown MCPOAuthClient mutation op: %q", m.Op())
+	}
+}
+
+// MCPOAuthGrantClient is a client for the MCPOAuthGrant schema.
+type MCPOAuthGrantClient struct {
+	config
+}
+
+// NewMCPOAuthGrantClient returns a client for the MCPOAuthGrant from the given config.
+func NewMCPOAuthGrantClient(c config) *MCPOAuthGrantClient {
+	return &MCPOAuthGrantClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `mcpoauthgrant.Hooks(f(g(h())))`.
+func (c *MCPOAuthGrantClient) Use(hooks ...Hook) {
+	c.hooks.MCPOAuthGrant = append(c.hooks.MCPOAuthGrant, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `mcpoauthgrant.Intercept(f(g(h())))`.
+func (c *MCPOAuthGrantClient) Intercept(interceptors ...Interceptor) {
+	c.inters.MCPOAuthGrant = append(c.inters.MCPOAuthGrant, interceptors...)
+}
+
+// Create returns a builder for creating a MCPOAuthGrant entity.
+func (c *MCPOAuthGrantClient) Create() *MCPOAuthGrantCreate {
+	mutation := newMCPOAuthGrantMutation(c.config, OpCreate)
+	return &MCPOAuthGrantCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of MCPOAuthGrant entities.
+func (c *MCPOAuthGrantClient) CreateBulk(builders ...*MCPOAuthGrantCreate) *MCPOAuthGrantCreateBulk {
+	return &MCPOAuthGrantCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *MCPOAuthGrantClient) MapCreateBulk(slice any, setFunc func(*MCPOAuthGrantCreate, int)) *MCPOAuthGrantCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &MCPOAuthGrantCreateBulk{err: fmt.Errorf("calling to MCPOAuthGrantClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*MCPOAuthGrantCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &MCPOAuthGrantCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for MCPOAuthGrant.
+func (c *MCPOAuthGrantClient) Update() *MCPOAuthGrantUpdate {
+	mutation := newMCPOAuthGrantMutation(c.config, OpUpdate)
+	return &MCPOAuthGrantUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *MCPOAuthGrantClient) UpdateOne(_m *MCPOAuthGrant) *MCPOAuthGrantUpdateOne {
+	mutation := newMCPOAuthGrantMutation(c.config, OpUpdateOne, withMCPOAuthGrant(_m))
+	return &MCPOAuthGrantUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *MCPOAuthGrantClient) UpdateOneID(id uuid.UUID) *MCPOAuthGrantUpdateOne {
+	mutation := newMCPOAuthGrantMutation(c.config, OpUpdateOne, withMCPOAuthGrantID(id))
+	return &MCPOAuthGrantUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for MCPOAuthGrant.
+func (c *MCPOAuthGrantClient) Delete() *MCPOAuthGrantDelete {
+	mutation := newMCPOAuthGrantMutation(c.config, OpDelete)
+	return &MCPOAuthGrantDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *MCPOAuthGrantClient) DeleteOne(_m *MCPOAuthGrant) *MCPOAuthGrantDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *MCPOAuthGrantClient) DeleteOneID(id uuid.UUID) *MCPOAuthGrantDeleteOne {
+	builder := c.Delete().Where(mcpoauthgrant.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &MCPOAuthGrantDeleteOne{builder}
+}
+
+// Query returns a query builder for MCPOAuthGrant.
+func (c *MCPOAuthGrantClient) Query() *MCPOAuthGrantQuery {
+	return &MCPOAuthGrantQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeMCPOAuthGrant},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a MCPOAuthGrant entity by its id.
+func (c *MCPOAuthGrantClient) Get(ctx context.Context, id uuid.UUID) (*MCPOAuthGrant, error) {
+	return c.Query().Where(mcpoauthgrant.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *MCPOAuthGrantClient) GetX(ctx context.Context, id uuid.UUID) *MCPOAuthGrant {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *MCPOAuthGrantClient) Hooks() []Hook {
+	return c.hooks.MCPOAuthGrant
+}
+
+// Interceptors returns the client interceptors.
+func (c *MCPOAuthGrantClient) Interceptors() []Interceptor {
+	return c.inters.MCPOAuthGrant
+}
+
+func (c *MCPOAuthGrantClient) mutate(ctx context.Context, m *MCPOAuthGrantMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&MCPOAuthGrantCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&MCPOAuthGrantUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&MCPOAuthGrantUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&MCPOAuthGrantDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown MCPOAuthGrant mutation op: %q", m.Op())
+	}
+}
+
+// MCPOAuthRefreshTokenClient is a client for the MCPOAuthRefreshToken schema.
+type MCPOAuthRefreshTokenClient struct {
+	config
+}
+
+// NewMCPOAuthRefreshTokenClient returns a client for the MCPOAuthRefreshToken from the given config.
+func NewMCPOAuthRefreshTokenClient(c config) *MCPOAuthRefreshTokenClient {
+	return &MCPOAuthRefreshTokenClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `mcpoauthrefreshtoken.Hooks(f(g(h())))`.
+func (c *MCPOAuthRefreshTokenClient) Use(hooks ...Hook) {
+	c.hooks.MCPOAuthRefreshToken = append(c.hooks.MCPOAuthRefreshToken, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `mcpoauthrefreshtoken.Intercept(f(g(h())))`.
+func (c *MCPOAuthRefreshTokenClient) Intercept(interceptors ...Interceptor) {
+	c.inters.MCPOAuthRefreshToken = append(c.inters.MCPOAuthRefreshToken, interceptors...)
+}
+
+// Create returns a builder for creating a MCPOAuthRefreshToken entity.
+func (c *MCPOAuthRefreshTokenClient) Create() *MCPOAuthRefreshTokenCreate {
+	mutation := newMCPOAuthRefreshTokenMutation(c.config, OpCreate)
+	return &MCPOAuthRefreshTokenCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of MCPOAuthRefreshToken entities.
+func (c *MCPOAuthRefreshTokenClient) CreateBulk(builders ...*MCPOAuthRefreshTokenCreate) *MCPOAuthRefreshTokenCreateBulk {
+	return &MCPOAuthRefreshTokenCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *MCPOAuthRefreshTokenClient) MapCreateBulk(slice any, setFunc func(*MCPOAuthRefreshTokenCreate, int)) *MCPOAuthRefreshTokenCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &MCPOAuthRefreshTokenCreateBulk{err: fmt.Errorf("calling to MCPOAuthRefreshTokenClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*MCPOAuthRefreshTokenCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &MCPOAuthRefreshTokenCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for MCPOAuthRefreshToken.
+func (c *MCPOAuthRefreshTokenClient) Update() *MCPOAuthRefreshTokenUpdate {
+	mutation := newMCPOAuthRefreshTokenMutation(c.config, OpUpdate)
+	return &MCPOAuthRefreshTokenUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *MCPOAuthRefreshTokenClient) UpdateOne(_m *MCPOAuthRefreshToken) *MCPOAuthRefreshTokenUpdateOne {
+	mutation := newMCPOAuthRefreshTokenMutation(c.config, OpUpdateOne, withMCPOAuthRefreshToken(_m))
+	return &MCPOAuthRefreshTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *MCPOAuthRefreshTokenClient) UpdateOneID(id uuid.UUID) *MCPOAuthRefreshTokenUpdateOne {
+	mutation := newMCPOAuthRefreshTokenMutation(c.config, OpUpdateOne, withMCPOAuthRefreshTokenID(id))
+	return &MCPOAuthRefreshTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for MCPOAuthRefreshToken.
+func (c *MCPOAuthRefreshTokenClient) Delete() *MCPOAuthRefreshTokenDelete {
+	mutation := newMCPOAuthRefreshTokenMutation(c.config, OpDelete)
+	return &MCPOAuthRefreshTokenDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *MCPOAuthRefreshTokenClient) DeleteOne(_m *MCPOAuthRefreshToken) *MCPOAuthRefreshTokenDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *MCPOAuthRefreshTokenClient) DeleteOneID(id uuid.UUID) *MCPOAuthRefreshTokenDeleteOne {
+	builder := c.Delete().Where(mcpoauthrefreshtoken.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &MCPOAuthRefreshTokenDeleteOne{builder}
+}
+
+// Query returns a query builder for MCPOAuthRefreshToken.
+func (c *MCPOAuthRefreshTokenClient) Query() *MCPOAuthRefreshTokenQuery {
+	return &MCPOAuthRefreshTokenQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeMCPOAuthRefreshToken},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a MCPOAuthRefreshToken entity by its id.
+func (c *MCPOAuthRefreshTokenClient) Get(ctx context.Context, id uuid.UUID) (*MCPOAuthRefreshToken, error) {
+	return c.Query().Where(mcpoauthrefreshtoken.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *MCPOAuthRefreshTokenClient) GetX(ctx context.Context, id uuid.UUID) *MCPOAuthRefreshToken {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *MCPOAuthRefreshTokenClient) Hooks() []Hook {
+	return c.hooks.MCPOAuthRefreshToken
+}
+
+// Interceptors returns the client interceptors.
+func (c *MCPOAuthRefreshTokenClient) Interceptors() []Interceptor {
+	return c.inters.MCPOAuthRefreshToken
+}
+
+func (c *MCPOAuthRefreshTokenClient) mutate(ctx context.Context, m *MCPOAuthRefreshTokenMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&MCPOAuthRefreshTokenCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&MCPOAuthRefreshTokenUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&MCPOAuthRefreshTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&MCPOAuthRefreshTokenDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown MCPOAuthRefreshToken mutation op: %q", m.Op())
 	}
 }
 
@@ -21593,24 +22443,26 @@ type (
 		HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
 		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
 		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MCPAuthAttempt,
-		MaintenanceOperation, MaintenanceOperationRun, MembershipLossCheck, Message,
-		MessageAddressee, MessagePolicy, MessagePolicyDecision, MeterHealth,
-		MutationAudit, NonceCache, Notification, NotificationSubscription,
-		PendingSecret, PolicyBinding, PricingAlias, PricingConfigRevision,
-		PricingOverride, Project, ProjectAppBinding, ProjectContributor,
-		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
-		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
-		RelayInstance, RoleBinding, RoleDefinition, RuleProposal, RunAttribution,
-		RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent,
-		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
-		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
-		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
-		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
-		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
-		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
-		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
-		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
-		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Hook
+		MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest, MCPOAuthClient,
+		MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
+		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
+		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
+		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
+		PricingAlias, PricingConfigRevision, PricingOverride, Project,
+		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
+		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
+		ProjectWorkspaceMigration, RelayInstance, RoleBinding, RoleDefinition,
+		RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan, SCIMToken,
+		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
+		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
+		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
+		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
+		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
+		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
+		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
+		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
+		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
+		UserTerminalWorkspace, WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
@@ -21631,23 +22483,25 @@ type (
 		HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
 		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
 		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MCPAuthAttempt,
-		MaintenanceOperation, MaintenanceOperationRun, MembershipLossCheck, Message,
-		MessageAddressee, MessagePolicy, MessagePolicyDecision, MeterHealth,
-		MutationAudit, NonceCache, Notification, NotificationSubscription,
-		PendingSecret, PolicyBinding, PricingAlias, PricingConfigRevision,
-		PricingOverride, Project, ProjectAppBinding, ProjectContributor,
-		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
-		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
-		RelayInstance, RoleBinding, RoleDefinition, RuleProposal, RunAttribution,
-		RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent,
-		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
-		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
-		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
-		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
-		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
-		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
-		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
-		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
-		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
+		MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest, MCPOAuthClient,
+		MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
+		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
+		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
+		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
+		PricingAlias, PricingConfigRevision, PricingOverride, Project,
+		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
+		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
+		ProjectWorkspaceMigration, RelayInstance, RoleBinding, RoleDefinition,
+		RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan, SCIMToken,
+		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
+		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
+		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
+		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
+		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
+		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
+		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
+		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
+		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
+		UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
 	}
 )

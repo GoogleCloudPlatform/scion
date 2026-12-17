@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -50,6 +51,7 @@ type HubBackend interface {
 	WatchStream(ctx context.Context, c Credential, convID string, o hubclient.WatchOptions) (*hubclient.WatchStream, error)
 	InboxStream(ctx context.Context, c Credential) (*hubclient.UserMessageStream, error)
 	ExperimentEnabled(ctx context.Context, c Credential, name string) (bool, error)
+	ProxyOAuth(ctx context.Context, method, hubPath string, headers http.Header, body io.Reader) (*http.Response, error)
 }
 
 // ExperimentChecker resolves whether a named server experiment is enabled.
@@ -179,10 +181,12 @@ func (b *hubBackend) Me(ctx context.Context, c Credential) (Principal, error) {
 		return Principal{}, err
 	}
 	return Principal{
-		Kind:    u.PrincipalKind,
-		ID:      u.ID,
-		Email:   u.Email,
-		Display: u.DisplayName,
+		Kind:           u.PrincipalKind,
+		ID:             u.ID,
+		Email:          u.Email,
+		Display:        u.DisplayName,
+		CredentialKind: u.CredentialKind,
+		OAuthResource:  u.OAuthResource,
 	}, nil
 }
 

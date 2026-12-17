@@ -849,6 +849,78 @@ func (f MCPAuthAttemptFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Val
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MCPAuthAttemptMutation", m)
 }
 
+// The MCPOAuthAccessTokenFunc type is an adapter to allow the use of ordinary
+// function as MCPOAuthAccessToken mutator.
+type MCPOAuthAccessTokenFunc func(context.Context, *ent.MCPOAuthAccessTokenMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f MCPOAuthAccessTokenFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.MCPOAuthAccessTokenMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MCPOAuthAccessTokenMutation", m)
+}
+
+// The MCPOAuthAuthCodeFunc type is an adapter to allow the use of ordinary
+// function as MCPOAuthAuthCode mutator.
+type MCPOAuthAuthCodeFunc func(context.Context, *ent.MCPOAuthAuthCodeMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f MCPOAuthAuthCodeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.MCPOAuthAuthCodeMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MCPOAuthAuthCodeMutation", m)
+}
+
+// The MCPOAuthAuthRequestFunc type is an adapter to allow the use of ordinary
+// function as MCPOAuthAuthRequest mutator.
+type MCPOAuthAuthRequestFunc func(context.Context, *ent.MCPOAuthAuthRequestMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f MCPOAuthAuthRequestFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.MCPOAuthAuthRequestMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MCPOAuthAuthRequestMutation", m)
+}
+
+// The MCPOAuthClientFunc type is an adapter to allow the use of ordinary
+// function as MCPOAuthClient mutator.
+type MCPOAuthClientFunc func(context.Context, *ent.MCPOAuthClientMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f MCPOAuthClientFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.MCPOAuthClientMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MCPOAuthClientMutation", m)
+}
+
+// The MCPOAuthGrantFunc type is an adapter to allow the use of ordinary
+// function as MCPOAuthGrant mutator.
+type MCPOAuthGrantFunc func(context.Context, *ent.MCPOAuthGrantMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f MCPOAuthGrantFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.MCPOAuthGrantMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MCPOAuthGrantMutation", m)
+}
+
+// The MCPOAuthRefreshTokenFunc type is an adapter to allow the use of ordinary
+// function as MCPOAuthRefreshToken mutator.
+type MCPOAuthRefreshTokenFunc func(context.Context, *ent.MCPOAuthRefreshTokenMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f MCPOAuthRefreshTokenFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.MCPOAuthRefreshTokenMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MCPOAuthRefreshTokenMutation", m)
+}
+
 // The MaintenanceOperationFunc type is an adapter to allow the use of ordinary
 // function as MaintenanceOperation mutator.
 type MaintenanceOperationFunc func(context.Context, *ent.MaintenanceOperationMutation) (ent.Value, error)

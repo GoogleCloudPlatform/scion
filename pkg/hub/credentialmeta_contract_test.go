@@ -40,6 +40,7 @@ func TestCredentialKindsAliasCanonicalContract(t *testing.T) {
 		CredentialKindDelegatedAgent,
 		CredentialKindWorkloadDelegation,
 		CredentialKindSCIM,
+		CredentialKindOAuth,
 	}
 	if want := credentialmeta.Kinds(); !reflect.DeepEqual(serverKinds, want) {
 		t.Fatalf("server credential kinds = %v, canonical kinds = %v", serverKinds, want)

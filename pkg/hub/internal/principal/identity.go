@@ -179,10 +179,17 @@ type ScopedUserIdentity struct {
 	ceiling      permissions.FrozenPermissionCeiling
 
 	// decoration holds descriptive credential metadata: populated only by
-	// UserAccessTokenService.ValidateToken from the server-validated token
-	// row, and never by any other caller. nil for identities not backed by
-	// a validated UAT row (e.g. constructed directly by older tests/callers).
+	// UserAccessTokenService.ValidateToken or mcpoauth.Service.ValidateAccessToken
+	// from the server-validated token row, and never by any other caller. nil for
+	// identities not backed by a validated token row.
 	decoration *CredentialDecoration
+
+	// credentialKind distinguishes OAuth access tokens (CredentialKindOAuth)
+	// from PATs (CredentialKindUAT, the default when empty).
+	credentialKind CredentialKind
+	// oauthResource is the RFC 8707 resource identifier bound to an OAuth
+	// access token. Always empty for UATs.
+	oauthResource string
 }
 
 // newScopedUserIdentity is the single constructor body every
@@ -275,6 +282,34 @@ func NewScopedUserIdentityWithBoundary(user UserIdentity, boundary TokenBoundary
 // silently reinterpreted as legacy.
 func NewScopedUserIdentityWithBoundaryAndDecoration(user UserIdentity, boundary TokenBoundary, scopes []string, credentialID string, ceiling permissions.FrozenPermissionCeiling, decoration *CredentialDecoration) *ScopedUserIdentity {
 	return newScopedUserIdentity(user, boundary, scopes, credentialID, ceiling, decoration)
+}
+
+// NewOAuthScopedUserIdentity creates a ScopedUserIdentity backed by a validated
+// MCP OAuth 2.1 access token (scion_oat_*), carrying CredentialKindOAuth and
+// its RFC 8707 bound resource identifier.
+func NewOAuthScopedUserIdentity(user UserIdentity, boundary TokenBoundary, scopes []string, credentialID string, ceiling permissions.FrozenPermissionCeiling, resource string, decoration *CredentialDecoration) *ScopedUserIdentity {
+	id := newScopedUserIdentity(user, boundary, scopes, credentialID, ceiling, decoration)
+	id.credentialKind = CredentialKindOAuth
+	id.oauthResource = resource
+	return id
+}
+
+// CredentialKind returns CredentialKindOAuth for OAuth-backed identities and
+// CredentialKindUAT for UAT-backed identities.
+func (s *ScopedUserIdentity) CredentialKind() CredentialKind {
+	if s != nil && s.credentialKind != "" {
+		return s.credentialKind
+	}
+	return CredentialKindUAT
+}
+
+// OAuthResource returns the RFC 8707 resource identifier bound to an OAuth
+// access token, or "" for UAT-backed identities.
+func (s *ScopedUserIdentity) OAuthResource() string {
+	if s == nil {
+		return ""
+	}
+	return s.oauthResource
 }
 
 // Decoration returns a deep copy of the descriptive credential metadata
@@ -575,4 +610,7 @@ const (
 	// AuthTypeSCIM marks a request authenticated with a SCIM 2.0 provisioning
 	// bearer token (GoogleCloudPlatform/scion#6159).
 	AuthTypeSCIM = "scim"
+	// AuthTypeOAuth marks a request authenticated with an MCP OAuth 2.1 access
+	// token (scion_oat_*).
+	AuthTypeOAuth = "oauth"
 )

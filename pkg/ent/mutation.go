@@ -85,6 +85,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpauthattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthaccesstoken"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthcode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthrequest"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthgrant"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthrefreshtoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/membershiplosscheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
@@ -243,6 +249,12 @@ const (
 	TypeLifecycleHookAgentPhase       = "LifecycleHookAgentPhase"
 	TypeLimitDefinition               = "LimitDefinition"
 	TypeMCPAuthAttempt                = "MCPAuthAttempt"
+	TypeMCPOAuthAccessToken           = "MCPOAuthAccessToken"
+	TypeMCPOAuthAuthCode              = "MCPOAuthAuthCode"
+	TypeMCPOAuthAuthRequest           = "MCPOAuthAuthRequest"
+	TypeMCPOAuthClient                = "MCPOAuthClient"
+	TypeMCPOAuthGrant                 = "MCPOAuthGrant"
+	TypeMCPOAuthRefreshToken          = "MCPOAuthRefreshToken"
 	TypeMaintenanceOperation          = "MaintenanceOperation"
 	TypeMaintenanceOperationRun       = "MaintenanceOperationRun"
 	TypeMembershipLossCheck           = "MembershipLossCheck"
@@ -81971,6 +81983,5737 @@ func (m *MCPAuthAttemptMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *MCPAuthAttemptMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown MCPAuthAttempt edge %s", name)
+}
+
+// MCPOAuthAccessTokenMutation represents an operation that mutates the MCPOAuthAccessToken nodes in the graph.
+type MCPOAuthAccessTokenMutation struct {
+	config
+	op                     Op
+	typ                    string
+	id                     *uuid.UUID
+	grant_id               *uuid.UUID
+	user_id                *uuid.UUID
+	client_id              *string
+	key_hash               *string
+	prefix                 *string
+	resource               *string
+	boundary_kind          *string
+	project_id             *uuid.UUID
+	scopes                 *string
+	ceiling_version        *int32
+	addceiling_version     *int32
+	ceiling_permission_ids *string
+	revoked                *bool
+	expires_at             *time.Time
+	last_used_at           *time.Time
+	created_at             *time.Time
+	clearedFields          map[string]struct{}
+	done                   bool
+	oldValue               func(context.Context) (*MCPOAuthAccessToken, error)
+	predicates             []predicate.MCPOAuthAccessToken
+}
+
+var _ ent.Mutation = (*MCPOAuthAccessTokenMutation)(nil)
+
+// mcpoauthaccesstokenOption allows management of the mutation configuration using functional options.
+type mcpoauthaccesstokenOption func(*MCPOAuthAccessTokenMutation)
+
+// newMCPOAuthAccessTokenMutation creates new mutation for the MCPOAuthAccessToken entity.
+func newMCPOAuthAccessTokenMutation(c config, op Op, opts ...mcpoauthaccesstokenOption) *MCPOAuthAccessTokenMutation {
+	m := &MCPOAuthAccessTokenMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeMCPOAuthAccessToken,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withMCPOAuthAccessTokenID sets the ID field of the mutation.
+func withMCPOAuthAccessTokenID(id uuid.UUID) mcpoauthaccesstokenOption {
+	return func(m *MCPOAuthAccessTokenMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *MCPOAuthAccessToken
+		)
+		m.oldValue = func(ctx context.Context) (*MCPOAuthAccessToken, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().MCPOAuthAccessToken.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withMCPOAuthAccessToken sets the old MCPOAuthAccessToken of the mutation.
+func withMCPOAuthAccessToken(node *MCPOAuthAccessToken) mcpoauthaccesstokenOption {
+	return func(m *MCPOAuthAccessTokenMutation) {
+		m.oldValue = func(context.Context) (*MCPOAuthAccessToken, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m MCPOAuthAccessTokenMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m MCPOAuthAccessTokenMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of MCPOAuthAccessToken entities.
+func (m *MCPOAuthAccessTokenMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *MCPOAuthAccessTokenMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *MCPOAuthAccessTokenMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().MCPOAuthAccessToken.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetGrantID sets the "grant_id" field.
+func (m *MCPOAuthAccessTokenMutation) SetGrantID(u uuid.UUID) {
+	m.grant_id = &u
+}
+
+// GrantID returns the value of the "grant_id" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) GrantID() (r uuid.UUID, exists bool) {
+	v := m.grant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGrantID returns the old "grant_id" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldGrantID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGrantID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGrantID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGrantID: %w", err)
+	}
+	return oldValue.GrantID, nil
+}
+
+// ResetGrantID resets all changes to the "grant_id" field.
+func (m *MCPOAuthAccessTokenMutation) ResetGrantID() {
+	m.grant_id = nil
+}
+
+// SetUserID sets the "user_id" field.
+func (m *MCPOAuthAccessTokenMutation) SetUserID(u uuid.UUID) {
+	m.user_id = &u
+}
+
+// UserID returns the value of the "user_id" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) UserID() (r uuid.UUID, exists bool) {
+	v := m.user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUserID returns the old "user_id" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUserID: %w", err)
+	}
+	return oldValue.UserID, nil
+}
+
+// ResetUserID resets all changes to the "user_id" field.
+func (m *MCPOAuthAccessTokenMutation) ResetUserID() {
+	m.user_id = nil
+}
+
+// SetClientID sets the "client_id" field.
+func (m *MCPOAuthAccessTokenMutation) SetClientID(s string) {
+	m.client_id = &s
+}
+
+// ClientID returns the value of the "client_id" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) ClientID() (r string, exists bool) {
+	v := m.client_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientID returns the old "client_id" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldClientID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
+	}
+	return oldValue.ClientID, nil
+}
+
+// ResetClientID resets all changes to the "client_id" field.
+func (m *MCPOAuthAccessTokenMutation) ResetClientID() {
+	m.client_id = nil
+}
+
+// SetKeyHash sets the "key_hash" field.
+func (m *MCPOAuthAccessTokenMutation) SetKeyHash(s string) {
+	m.key_hash = &s
+}
+
+// KeyHash returns the value of the "key_hash" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) KeyHash() (r string, exists bool) {
+	v := m.key_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKeyHash returns the old "key_hash" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldKeyHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKeyHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKeyHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKeyHash: %w", err)
+	}
+	return oldValue.KeyHash, nil
+}
+
+// ResetKeyHash resets all changes to the "key_hash" field.
+func (m *MCPOAuthAccessTokenMutation) ResetKeyHash() {
+	m.key_hash = nil
+}
+
+// SetPrefix sets the "prefix" field.
+func (m *MCPOAuthAccessTokenMutation) SetPrefix(s string) {
+	m.prefix = &s
+}
+
+// Prefix returns the value of the "prefix" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) Prefix() (r string, exists bool) {
+	v := m.prefix
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPrefix returns the old "prefix" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldPrefix(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPrefix is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPrefix requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPrefix: %w", err)
+	}
+	return oldValue.Prefix, nil
+}
+
+// ResetPrefix resets all changes to the "prefix" field.
+func (m *MCPOAuthAccessTokenMutation) ResetPrefix() {
+	m.prefix = nil
+}
+
+// SetResource sets the "resource" field.
+func (m *MCPOAuthAccessTokenMutation) SetResource(s string) {
+	m.resource = &s
+}
+
+// Resource returns the value of the "resource" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) Resource() (r string, exists bool) {
+	v := m.resource
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResource returns the old "resource" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldResource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResource: %w", err)
+	}
+	return oldValue.Resource, nil
+}
+
+// ResetResource resets all changes to the "resource" field.
+func (m *MCPOAuthAccessTokenMutation) ResetResource() {
+	m.resource = nil
+}
+
+// SetBoundaryKind sets the "boundary_kind" field.
+func (m *MCPOAuthAccessTokenMutation) SetBoundaryKind(s string) {
+	m.boundary_kind = &s
+}
+
+// BoundaryKind returns the value of the "boundary_kind" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) BoundaryKind() (r string, exists bool) {
+	v := m.boundary_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBoundaryKind returns the old "boundary_kind" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldBoundaryKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBoundaryKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBoundaryKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBoundaryKind: %w", err)
+	}
+	return oldValue.BoundaryKind, nil
+}
+
+// ResetBoundaryKind resets all changes to the "boundary_kind" field.
+func (m *MCPOAuthAccessTokenMutation) ResetBoundaryKind() {
+	m.boundary_kind = nil
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *MCPOAuthAccessTokenMutation) SetProjectID(u uuid.UUID) {
+	m.project_id = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldProjectID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ClearProjectID clears the value of the "project_id" field.
+func (m *MCPOAuthAccessTokenMutation) ClearProjectID() {
+	m.project_id = nil
+	m.clearedFields[mcpoauthaccesstoken.FieldProjectID] = struct{}{}
+}
+
+// ProjectIDCleared returns if the "project_id" field was cleared in this mutation.
+func (m *MCPOAuthAccessTokenMutation) ProjectIDCleared() bool {
+	_, ok := m.clearedFields[mcpoauthaccesstoken.FieldProjectID]
+	return ok
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *MCPOAuthAccessTokenMutation) ResetProjectID() {
+	m.project_id = nil
+	delete(m.clearedFields, mcpoauthaccesstoken.FieldProjectID)
+}
+
+// SetScopes sets the "scopes" field.
+func (m *MCPOAuthAccessTokenMutation) SetScopes(s string) {
+	m.scopes = &s
+}
+
+// Scopes returns the value of the "scopes" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) Scopes() (r string, exists bool) {
+	v := m.scopes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScopes returns the old "scopes" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldScopes(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScopes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScopes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScopes: %w", err)
+	}
+	return oldValue.Scopes, nil
+}
+
+// ResetScopes resets all changes to the "scopes" field.
+func (m *MCPOAuthAccessTokenMutation) ResetScopes() {
+	m.scopes = nil
+}
+
+// SetCeilingVersion sets the "ceiling_version" field.
+func (m *MCPOAuthAccessTokenMutation) SetCeilingVersion(i int32) {
+	m.ceiling_version = &i
+	m.addceiling_version = nil
+}
+
+// CeilingVersion returns the value of the "ceiling_version" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) CeilingVersion() (r int32, exists bool) {
+	v := m.ceiling_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCeilingVersion returns the old "ceiling_version" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldCeilingVersion(ctx context.Context) (v int32, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCeilingVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCeilingVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCeilingVersion: %w", err)
+	}
+	return oldValue.CeilingVersion, nil
+}
+
+// AddCeilingVersion adds i to the "ceiling_version" field.
+func (m *MCPOAuthAccessTokenMutation) AddCeilingVersion(i int32) {
+	if m.addceiling_version != nil {
+		*m.addceiling_version += i
+	} else {
+		m.addceiling_version = &i
+	}
+}
+
+// AddedCeilingVersion returns the value that was added to the "ceiling_version" field in this mutation.
+func (m *MCPOAuthAccessTokenMutation) AddedCeilingVersion() (r int32, exists bool) {
+	v := m.addceiling_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCeilingVersion resets all changes to the "ceiling_version" field.
+func (m *MCPOAuthAccessTokenMutation) ResetCeilingVersion() {
+	m.ceiling_version = nil
+	m.addceiling_version = nil
+}
+
+// SetCeilingPermissionIds sets the "ceiling_permission_ids" field.
+func (m *MCPOAuthAccessTokenMutation) SetCeilingPermissionIds(s string) {
+	m.ceiling_permission_ids = &s
+}
+
+// CeilingPermissionIds returns the value of the "ceiling_permission_ids" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) CeilingPermissionIds() (r string, exists bool) {
+	v := m.ceiling_permission_ids
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCeilingPermissionIds returns the old "ceiling_permission_ids" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldCeilingPermissionIds(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCeilingPermissionIds is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCeilingPermissionIds requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCeilingPermissionIds: %w", err)
+	}
+	return oldValue.CeilingPermissionIds, nil
+}
+
+// ClearCeilingPermissionIds clears the value of the "ceiling_permission_ids" field.
+func (m *MCPOAuthAccessTokenMutation) ClearCeilingPermissionIds() {
+	m.ceiling_permission_ids = nil
+	m.clearedFields[mcpoauthaccesstoken.FieldCeilingPermissionIds] = struct{}{}
+}
+
+// CeilingPermissionIdsCleared returns if the "ceiling_permission_ids" field was cleared in this mutation.
+func (m *MCPOAuthAccessTokenMutation) CeilingPermissionIdsCleared() bool {
+	_, ok := m.clearedFields[mcpoauthaccesstoken.FieldCeilingPermissionIds]
+	return ok
+}
+
+// ResetCeilingPermissionIds resets all changes to the "ceiling_permission_ids" field.
+func (m *MCPOAuthAccessTokenMutation) ResetCeilingPermissionIds() {
+	m.ceiling_permission_ids = nil
+	delete(m.clearedFields, mcpoauthaccesstoken.FieldCeilingPermissionIds)
+}
+
+// SetRevoked sets the "revoked" field.
+func (m *MCPOAuthAccessTokenMutation) SetRevoked(b bool) {
+	m.revoked = &b
+}
+
+// Revoked returns the value of the "revoked" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) Revoked() (r bool, exists bool) {
+	v := m.revoked
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevoked returns the old "revoked" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldRevoked(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevoked is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevoked requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevoked: %w", err)
+	}
+	return oldValue.Revoked, nil
+}
+
+// ResetRevoked resets all changes to the "revoked" field.
+func (m *MCPOAuthAccessTokenMutation) ResetRevoked() {
+	m.revoked = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *MCPOAuthAccessTokenMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *MCPOAuthAccessTokenMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// SetLastUsedAt sets the "last_used_at" field.
+func (m *MCPOAuthAccessTokenMutation) SetLastUsedAt(t time.Time) {
+	m.last_used_at = &t
+}
+
+// LastUsedAt returns the value of the "last_used_at" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) LastUsedAt() (r time.Time, exists bool) {
+	v := m.last_used_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastUsedAt returns the old "last_used_at" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldLastUsedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastUsedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastUsedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastUsedAt: %w", err)
+	}
+	return oldValue.LastUsedAt, nil
+}
+
+// ClearLastUsedAt clears the value of the "last_used_at" field.
+func (m *MCPOAuthAccessTokenMutation) ClearLastUsedAt() {
+	m.last_used_at = nil
+	m.clearedFields[mcpoauthaccesstoken.FieldLastUsedAt] = struct{}{}
+}
+
+// LastUsedAtCleared returns if the "last_used_at" field was cleared in this mutation.
+func (m *MCPOAuthAccessTokenMutation) LastUsedAtCleared() bool {
+	_, ok := m.clearedFields[mcpoauthaccesstoken.FieldLastUsedAt]
+	return ok
+}
+
+// ResetLastUsedAt resets all changes to the "last_used_at" field.
+func (m *MCPOAuthAccessTokenMutation) ResetLastUsedAt() {
+	m.last_used_at = nil
+	delete(m.clearedFields, mcpoauthaccesstoken.FieldLastUsedAt)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *MCPOAuthAccessTokenMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *MCPOAuthAccessTokenMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the MCPOAuthAccessToken entity.
+// If the MCPOAuthAccessToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAccessTokenMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *MCPOAuthAccessTokenMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the MCPOAuthAccessTokenMutation builder.
+func (m *MCPOAuthAccessTokenMutation) Where(ps ...predicate.MCPOAuthAccessToken) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the MCPOAuthAccessTokenMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *MCPOAuthAccessTokenMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.MCPOAuthAccessToken, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *MCPOAuthAccessTokenMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *MCPOAuthAccessTokenMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (MCPOAuthAccessToken).
+func (m *MCPOAuthAccessTokenMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *MCPOAuthAccessTokenMutation) Fields() []string {
+	fields := make([]string, 0, 15)
+	if m.grant_id != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldGrantID)
+	}
+	if m.user_id != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldUserID)
+	}
+	if m.client_id != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldClientID)
+	}
+	if m.key_hash != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldKeyHash)
+	}
+	if m.prefix != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldPrefix)
+	}
+	if m.resource != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldResource)
+	}
+	if m.boundary_kind != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldBoundaryKind)
+	}
+	if m.project_id != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldProjectID)
+	}
+	if m.scopes != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldScopes)
+	}
+	if m.ceiling_version != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldCeilingVersion)
+	}
+	if m.ceiling_permission_ids != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldCeilingPermissionIds)
+	}
+	if m.revoked != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldRevoked)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldExpiresAt)
+	}
+	if m.last_used_at != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldLastUsedAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *MCPOAuthAccessTokenMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case mcpoauthaccesstoken.FieldGrantID:
+		return m.GrantID()
+	case mcpoauthaccesstoken.FieldUserID:
+		return m.UserID()
+	case mcpoauthaccesstoken.FieldClientID:
+		return m.ClientID()
+	case mcpoauthaccesstoken.FieldKeyHash:
+		return m.KeyHash()
+	case mcpoauthaccesstoken.FieldPrefix:
+		return m.Prefix()
+	case mcpoauthaccesstoken.FieldResource:
+		return m.Resource()
+	case mcpoauthaccesstoken.FieldBoundaryKind:
+		return m.BoundaryKind()
+	case mcpoauthaccesstoken.FieldProjectID:
+		return m.ProjectID()
+	case mcpoauthaccesstoken.FieldScopes:
+		return m.Scopes()
+	case mcpoauthaccesstoken.FieldCeilingVersion:
+		return m.CeilingVersion()
+	case mcpoauthaccesstoken.FieldCeilingPermissionIds:
+		return m.CeilingPermissionIds()
+	case mcpoauthaccesstoken.FieldRevoked:
+		return m.Revoked()
+	case mcpoauthaccesstoken.FieldExpiresAt:
+		return m.ExpiresAt()
+	case mcpoauthaccesstoken.FieldLastUsedAt:
+		return m.LastUsedAt()
+	case mcpoauthaccesstoken.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *MCPOAuthAccessTokenMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case mcpoauthaccesstoken.FieldGrantID:
+		return m.OldGrantID(ctx)
+	case mcpoauthaccesstoken.FieldUserID:
+		return m.OldUserID(ctx)
+	case mcpoauthaccesstoken.FieldClientID:
+		return m.OldClientID(ctx)
+	case mcpoauthaccesstoken.FieldKeyHash:
+		return m.OldKeyHash(ctx)
+	case mcpoauthaccesstoken.FieldPrefix:
+		return m.OldPrefix(ctx)
+	case mcpoauthaccesstoken.FieldResource:
+		return m.OldResource(ctx)
+	case mcpoauthaccesstoken.FieldBoundaryKind:
+		return m.OldBoundaryKind(ctx)
+	case mcpoauthaccesstoken.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case mcpoauthaccesstoken.FieldScopes:
+		return m.OldScopes(ctx)
+	case mcpoauthaccesstoken.FieldCeilingVersion:
+		return m.OldCeilingVersion(ctx)
+	case mcpoauthaccesstoken.FieldCeilingPermissionIds:
+		return m.OldCeilingPermissionIds(ctx)
+	case mcpoauthaccesstoken.FieldRevoked:
+		return m.OldRevoked(ctx)
+	case mcpoauthaccesstoken.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	case mcpoauthaccesstoken.FieldLastUsedAt:
+		return m.OldLastUsedAt(ctx)
+	case mcpoauthaccesstoken.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown MCPOAuthAccessToken field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthAccessTokenMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case mcpoauthaccesstoken.FieldGrantID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGrantID(v)
+		return nil
+	case mcpoauthaccesstoken.FieldUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUserID(v)
+		return nil
+	case mcpoauthaccesstoken.FieldClientID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientID(v)
+		return nil
+	case mcpoauthaccesstoken.FieldKeyHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKeyHash(v)
+		return nil
+	case mcpoauthaccesstoken.FieldPrefix:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPrefix(v)
+		return nil
+	case mcpoauthaccesstoken.FieldResource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResource(v)
+		return nil
+	case mcpoauthaccesstoken.FieldBoundaryKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBoundaryKind(v)
+		return nil
+	case mcpoauthaccesstoken.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case mcpoauthaccesstoken.FieldScopes:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScopes(v)
+		return nil
+	case mcpoauthaccesstoken.FieldCeilingVersion:
+		v, ok := value.(int32)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCeilingVersion(v)
+		return nil
+	case mcpoauthaccesstoken.FieldCeilingPermissionIds:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCeilingPermissionIds(v)
+		return nil
+	case mcpoauthaccesstoken.FieldRevoked:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevoked(v)
+		return nil
+	case mcpoauthaccesstoken.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	case mcpoauthaccesstoken.FieldLastUsedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastUsedAt(v)
+		return nil
+	case mcpoauthaccesstoken.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthAccessToken field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *MCPOAuthAccessTokenMutation) AddedFields() []string {
+	var fields []string
+	if m.addceiling_version != nil {
+		fields = append(fields, mcpoauthaccesstoken.FieldCeilingVersion)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *MCPOAuthAccessTokenMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case mcpoauthaccesstoken.FieldCeilingVersion:
+		return m.AddedCeilingVersion()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthAccessTokenMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case mcpoauthaccesstoken.FieldCeilingVersion:
+		v, ok := value.(int32)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCeilingVersion(v)
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthAccessToken numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *MCPOAuthAccessTokenMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(mcpoauthaccesstoken.FieldProjectID) {
+		fields = append(fields, mcpoauthaccesstoken.FieldProjectID)
+	}
+	if m.FieldCleared(mcpoauthaccesstoken.FieldCeilingPermissionIds) {
+		fields = append(fields, mcpoauthaccesstoken.FieldCeilingPermissionIds)
+	}
+	if m.FieldCleared(mcpoauthaccesstoken.FieldLastUsedAt) {
+		fields = append(fields, mcpoauthaccesstoken.FieldLastUsedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *MCPOAuthAccessTokenMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *MCPOAuthAccessTokenMutation) ClearField(name string) error {
+	switch name {
+	case mcpoauthaccesstoken.FieldProjectID:
+		m.ClearProjectID()
+		return nil
+	case mcpoauthaccesstoken.FieldCeilingPermissionIds:
+		m.ClearCeilingPermissionIds()
+		return nil
+	case mcpoauthaccesstoken.FieldLastUsedAt:
+		m.ClearLastUsedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthAccessToken nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *MCPOAuthAccessTokenMutation) ResetField(name string) error {
+	switch name {
+	case mcpoauthaccesstoken.FieldGrantID:
+		m.ResetGrantID()
+		return nil
+	case mcpoauthaccesstoken.FieldUserID:
+		m.ResetUserID()
+		return nil
+	case mcpoauthaccesstoken.FieldClientID:
+		m.ResetClientID()
+		return nil
+	case mcpoauthaccesstoken.FieldKeyHash:
+		m.ResetKeyHash()
+		return nil
+	case mcpoauthaccesstoken.FieldPrefix:
+		m.ResetPrefix()
+		return nil
+	case mcpoauthaccesstoken.FieldResource:
+		m.ResetResource()
+		return nil
+	case mcpoauthaccesstoken.FieldBoundaryKind:
+		m.ResetBoundaryKind()
+		return nil
+	case mcpoauthaccesstoken.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case mcpoauthaccesstoken.FieldScopes:
+		m.ResetScopes()
+		return nil
+	case mcpoauthaccesstoken.FieldCeilingVersion:
+		m.ResetCeilingVersion()
+		return nil
+	case mcpoauthaccesstoken.FieldCeilingPermissionIds:
+		m.ResetCeilingPermissionIds()
+		return nil
+	case mcpoauthaccesstoken.FieldRevoked:
+		m.ResetRevoked()
+		return nil
+	case mcpoauthaccesstoken.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	case mcpoauthaccesstoken.FieldLastUsedAt:
+		m.ResetLastUsedAt()
+		return nil
+	case mcpoauthaccesstoken.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthAccessToken field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *MCPOAuthAccessTokenMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *MCPOAuthAccessTokenMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *MCPOAuthAccessTokenMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *MCPOAuthAccessTokenMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *MCPOAuthAccessTokenMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *MCPOAuthAccessTokenMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *MCPOAuthAccessTokenMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthAccessToken unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *MCPOAuthAccessTokenMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthAccessToken edge %s", name)
+}
+
+// MCPOAuthAuthCodeMutation represents an operation that mutates the MCPOAuthAuthCode nodes in the graph.
+type MCPOAuthAuthCodeMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *uuid.UUID
+	code_hash      *string
+	grant_id       *uuid.UUID
+	user_id        *uuid.UUID
+	client_id      *string
+	redirect_uri   *string
+	code_challenge *string
+	resource       *string
+	scopes         *string
+	consumed_at    *time.Time
+	expires_at     *time.Time
+	created_at     *time.Time
+	clearedFields  map[string]struct{}
+	done           bool
+	oldValue       func(context.Context) (*MCPOAuthAuthCode, error)
+	predicates     []predicate.MCPOAuthAuthCode
+}
+
+var _ ent.Mutation = (*MCPOAuthAuthCodeMutation)(nil)
+
+// mcpoauthauthcodeOption allows management of the mutation configuration using functional options.
+type mcpoauthauthcodeOption func(*MCPOAuthAuthCodeMutation)
+
+// newMCPOAuthAuthCodeMutation creates new mutation for the MCPOAuthAuthCode entity.
+func newMCPOAuthAuthCodeMutation(c config, op Op, opts ...mcpoauthauthcodeOption) *MCPOAuthAuthCodeMutation {
+	m := &MCPOAuthAuthCodeMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeMCPOAuthAuthCode,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withMCPOAuthAuthCodeID sets the ID field of the mutation.
+func withMCPOAuthAuthCodeID(id uuid.UUID) mcpoauthauthcodeOption {
+	return func(m *MCPOAuthAuthCodeMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *MCPOAuthAuthCode
+		)
+		m.oldValue = func(ctx context.Context) (*MCPOAuthAuthCode, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().MCPOAuthAuthCode.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withMCPOAuthAuthCode sets the old MCPOAuthAuthCode of the mutation.
+func withMCPOAuthAuthCode(node *MCPOAuthAuthCode) mcpoauthauthcodeOption {
+	return func(m *MCPOAuthAuthCodeMutation) {
+		m.oldValue = func(context.Context) (*MCPOAuthAuthCode, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m MCPOAuthAuthCodeMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m MCPOAuthAuthCodeMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of MCPOAuthAuthCode entities.
+func (m *MCPOAuthAuthCodeMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *MCPOAuthAuthCodeMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *MCPOAuthAuthCodeMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().MCPOAuthAuthCode.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetCodeHash sets the "code_hash" field.
+func (m *MCPOAuthAuthCodeMutation) SetCodeHash(s string) {
+	m.code_hash = &s
+}
+
+// CodeHash returns the value of the "code_hash" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) CodeHash() (r string, exists bool) {
+	v := m.code_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCodeHash returns the old "code_hash" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldCodeHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCodeHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCodeHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCodeHash: %w", err)
+	}
+	return oldValue.CodeHash, nil
+}
+
+// ResetCodeHash resets all changes to the "code_hash" field.
+func (m *MCPOAuthAuthCodeMutation) ResetCodeHash() {
+	m.code_hash = nil
+}
+
+// SetGrantID sets the "grant_id" field.
+func (m *MCPOAuthAuthCodeMutation) SetGrantID(u uuid.UUID) {
+	m.grant_id = &u
+}
+
+// GrantID returns the value of the "grant_id" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) GrantID() (r uuid.UUID, exists bool) {
+	v := m.grant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGrantID returns the old "grant_id" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldGrantID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGrantID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGrantID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGrantID: %w", err)
+	}
+	return oldValue.GrantID, nil
+}
+
+// ResetGrantID resets all changes to the "grant_id" field.
+func (m *MCPOAuthAuthCodeMutation) ResetGrantID() {
+	m.grant_id = nil
+}
+
+// SetUserID sets the "user_id" field.
+func (m *MCPOAuthAuthCodeMutation) SetUserID(u uuid.UUID) {
+	m.user_id = &u
+}
+
+// UserID returns the value of the "user_id" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) UserID() (r uuid.UUID, exists bool) {
+	v := m.user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUserID returns the old "user_id" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUserID: %w", err)
+	}
+	return oldValue.UserID, nil
+}
+
+// ResetUserID resets all changes to the "user_id" field.
+func (m *MCPOAuthAuthCodeMutation) ResetUserID() {
+	m.user_id = nil
+}
+
+// SetClientID sets the "client_id" field.
+func (m *MCPOAuthAuthCodeMutation) SetClientID(s string) {
+	m.client_id = &s
+}
+
+// ClientID returns the value of the "client_id" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) ClientID() (r string, exists bool) {
+	v := m.client_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientID returns the old "client_id" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldClientID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
+	}
+	return oldValue.ClientID, nil
+}
+
+// ResetClientID resets all changes to the "client_id" field.
+func (m *MCPOAuthAuthCodeMutation) ResetClientID() {
+	m.client_id = nil
+}
+
+// SetRedirectURI sets the "redirect_uri" field.
+func (m *MCPOAuthAuthCodeMutation) SetRedirectURI(s string) {
+	m.redirect_uri = &s
+}
+
+// RedirectURI returns the value of the "redirect_uri" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) RedirectURI() (r string, exists bool) {
+	v := m.redirect_uri
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRedirectURI returns the old "redirect_uri" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldRedirectURI(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRedirectURI is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRedirectURI requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRedirectURI: %w", err)
+	}
+	return oldValue.RedirectURI, nil
+}
+
+// ResetRedirectURI resets all changes to the "redirect_uri" field.
+func (m *MCPOAuthAuthCodeMutation) ResetRedirectURI() {
+	m.redirect_uri = nil
+}
+
+// SetCodeChallenge sets the "code_challenge" field.
+func (m *MCPOAuthAuthCodeMutation) SetCodeChallenge(s string) {
+	m.code_challenge = &s
+}
+
+// CodeChallenge returns the value of the "code_challenge" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) CodeChallenge() (r string, exists bool) {
+	v := m.code_challenge
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCodeChallenge returns the old "code_challenge" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldCodeChallenge(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCodeChallenge is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCodeChallenge requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCodeChallenge: %w", err)
+	}
+	return oldValue.CodeChallenge, nil
+}
+
+// ResetCodeChallenge resets all changes to the "code_challenge" field.
+func (m *MCPOAuthAuthCodeMutation) ResetCodeChallenge() {
+	m.code_challenge = nil
+}
+
+// SetResource sets the "resource" field.
+func (m *MCPOAuthAuthCodeMutation) SetResource(s string) {
+	m.resource = &s
+}
+
+// Resource returns the value of the "resource" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) Resource() (r string, exists bool) {
+	v := m.resource
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResource returns the old "resource" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldResource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResource: %w", err)
+	}
+	return oldValue.Resource, nil
+}
+
+// ResetResource resets all changes to the "resource" field.
+func (m *MCPOAuthAuthCodeMutation) ResetResource() {
+	m.resource = nil
+}
+
+// SetScopes sets the "scopes" field.
+func (m *MCPOAuthAuthCodeMutation) SetScopes(s string) {
+	m.scopes = &s
+}
+
+// Scopes returns the value of the "scopes" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) Scopes() (r string, exists bool) {
+	v := m.scopes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScopes returns the old "scopes" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldScopes(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScopes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScopes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScopes: %w", err)
+	}
+	return oldValue.Scopes, nil
+}
+
+// ResetScopes resets all changes to the "scopes" field.
+func (m *MCPOAuthAuthCodeMutation) ResetScopes() {
+	m.scopes = nil
+}
+
+// SetConsumedAt sets the "consumed_at" field.
+func (m *MCPOAuthAuthCodeMutation) SetConsumedAt(t time.Time) {
+	m.consumed_at = &t
+}
+
+// ConsumedAt returns the value of the "consumed_at" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) ConsumedAt() (r time.Time, exists bool) {
+	v := m.consumed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConsumedAt returns the old "consumed_at" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldConsumedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConsumedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConsumedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConsumedAt: %w", err)
+	}
+	return oldValue.ConsumedAt, nil
+}
+
+// ClearConsumedAt clears the value of the "consumed_at" field.
+func (m *MCPOAuthAuthCodeMutation) ClearConsumedAt() {
+	m.consumed_at = nil
+	m.clearedFields[mcpoauthauthcode.FieldConsumedAt] = struct{}{}
+}
+
+// ConsumedAtCleared returns if the "consumed_at" field was cleared in this mutation.
+func (m *MCPOAuthAuthCodeMutation) ConsumedAtCleared() bool {
+	_, ok := m.clearedFields[mcpoauthauthcode.FieldConsumedAt]
+	return ok
+}
+
+// ResetConsumedAt resets all changes to the "consumed_at" field.
+func (m *MCPOAuthAuthCodeMutation) ResetConsumedAt() {
+	m.consumed_at = nil
+	delete(m.clearedFields, mcpoauthauthcode.FieldConsumedAt)
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *MCPOAuthAuthCodeMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *MCPOAuthAuthCodeMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *MCPOAuthAuthCodeMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *MCPOAuthAuthCodeMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the MCPOAuthAuthCode entity.
+// If the MCPOAuthAuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthCodeMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *MCPOAuthAuthCodeMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the MCPOAuthAuthCodeMutation builder.
+func (m *MCPOAuthAuthCodeMutation) Where(ps ...predicate.MCPOAuthAuthCode) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the MCPOAuthAuthCodeMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *MCPOAuthAuthCodeMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.MCPOAuthAuthCode, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *MCPOAuthAuthCodeMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *MCPOAuthAuthCodeMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (MCPOAuthAuthCode).
+func (m *MCPOAuthAuthCodeMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *MCPOAuthAuthCodeMutation) Fields() []string {
+	fields := make([]string, 0, 11)
+	if m.code_hash != nil {
+		fields = append(fields, mcpoauthauthcode.FieldCodeHash)
+	}
+	if m.grant_id != nil {
+		fields = append(fields, mcpoauthauthcode.FieldGrantID)
+	}
+	if m.user_id != nil {
+		fields = append(fields, mcpoauthauthcode.FieldUserID)
+	}
+	if m.client_id != nil {
+		fields = append(fields, mcpoauthauthcode.FieldClientID)
+	}
+	if m.redirect_uri != nil {
+		fields = append(fields, mcpoauthauthcode.FieldRedirectURI)
+	}
+	if m.code_challenge != nil {
+		fields = append(fields, mcpoauthauthcode.FieldCodeChallenge)
+	}
+	if m.resource != nil {
+		fields = append(fields, mcpoauthauthcode.FieldResource)
+	}
+	if m.scopes != nil {
+		fields = append(fields, mcpoauthauthcode.FieldScopes)
+	}
+	if m.consumed_at != nil {
+		fields = append(fields, mcpoauthauthcode.FieldConsumedAt)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, mcpoauthauthcode.FieldExpiresAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, mcpoauthauthcode.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *MCPOAuthAuthCodeMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case mcpoauthauthcode.FieldCodeHash:
+		return m.CodeHash()
+	case mcpoauthauthcode.FieldGrantID:
+		return m.GrantID()
+	case mcpoauthauthcode.FieldUserID:
+		return m.UserID()
+	case mcpoauthauthcode.FieldClientID:
+		return m.ClientID()
+	case mcpoauthauthcode.FieldRedirectURI:
+		return m.RedirectURI()
+	case mcpoauthauthcode.FieldCodeChallenge:
+		return m.CodeChallenge()
+	case mcpoauthauthcode.FieldResource:
+		return m.Resource()
+	case mcpoauthauthcode.FieldScopes:
+		return m.Scopes()
+	case mcpoauthauthcode.FieldConsumedAt:
+		return m.ConsumedAt()
+	case mcpoauthauthcode.FieldExpiresAt:
+		return m.ExpiresAt()
+	case mcpoauthauthcode.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *MCPOAuthAuthCodeMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case mcpoauthauthcode.FieldCodeHash:
+		return m.OldCodeHash(ctx)
+	case mcpoauthauthcode.FieldGrantID:
+		return m.OldGrantID(ctx)
+	case mcpoauthauthcode.FieldUserID:
+		return m.OldUserID(ctx)
+	case mcpoauthauthcode.FieldClientID:
+		return m.OldClientID(ctx)
+	case mcpoauthauthcode.FieldRedirectURI:
+		return m.OldRedirectURI(ctx)
+	case mcpoauthauthcode.FieldCodeChallenge:
+		return m.OldCodeChallenge(ctx)
+	case mcpoauthauthcode.FieldResource:
+		return m.OldResource(ctx)
+	case mcpoauthauthcode.FieldScopes:
+		return m.OldScopes(ctx)
+	case mcpoauthauthcode.FieldConsumedAt:
+		return m.OldConsumedAt(ctx)
+	case mcpoauthauthcode.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	case mcpoauthauthcode.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown MCPOAuthAuthCode field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthAuthCodeMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case mcpoauthauthcode.FieldCodeHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCodeHash(v)
+		return nil
+	case mcpoauthauthcode.FieldGrantID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGrantID(v)
+		return nil
+	case mcpoauthauthcode.FieldUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUserID(v)
+		return nil
+	case mcpoauthauthcode.FieldClientID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientID(v)
+		return nil
+	case mcpoauthauthcode.FieldRedirectURI:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRedirectURI(v)
+		return nil
+	case mcpoauthauthcode.FieldCodeChallenge:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCodeChallenge(v)
+		return nil
+	case mcpoauthauthcode.FieldResource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResource(v)
+		return nil
+	case mcpoauthauthcode.FieldScopes:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScopes(v)
+		return nil
+	case mcpoauthauthcode.FieldConsumedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConsumedAt(v)
+		return nil
+	case mcpoauthauthcode.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	case mcpoauthauthcode.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthAuthCode field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *MCPOAuthAuthCodeMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *MCPOAuthAuthCodeMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthAuthCodeMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown MCPOAuthAuthCode numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *MCPOAuthAuthCodeMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(mcpoauthauthcode.FieldConsumedAt) {
+		fields = append(fields, mcpoauthauthcode.FieldConsumedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *MCPOAuthAuthCodeMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *MCPOAuthAuthCodeMutation) ClearField(name string) error {
+	switch name {
+	case mcpoauthauthcode.FieldConsumedAt:
+		m.ClearConsumedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthAuthCode nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *MCPOAuthAuthCodeMutation) ResetField(name string) error {
+	switch name {
+	case mcpoauthauthcode.FieldCodeHash:
+		m.ResetCodeHash()
+		return nil
+	case mcpoauthauthcode.FieldGrantID:
+		m.ResetGrantID()
+		return nil
+	case mcpoauthauthcode.FieldUserID:
+		m.ResetUserID()
+		return nil
+	case mcpoauthauthcode.FieldClientID:
+		m.ResetClientID()
+		return nil
+	case mcpoauthauthcode.FieldRedirectURI:
+		m.ResetRedirectURI()
+		return nil
+	case mcpoauthauthcode.FieldCodeChallenge:
+		m.ResetCodeChallenge()
+		return nil
+	case mcpoauthauthcode.FieldResource:
+		m.ResetResource()
+		return nil
+	case mcpoauthauthcode.FieldScopes:
+		m.ResetScopes()
+		return nil
+	case mcpoauthauthcode.FieldConsumedAt:
+		m.ResetConsumedAt()
+		return nil
+	case mcpoauthauthcode.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	case mcpoauthauthcode.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthAuthCode field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *MCPOAuthAuthCodeMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *MCPOAuthAuthCodeMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *MCPOAuthAuthCodeMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *MCPOAuthAuthCodeMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *MCPOAuthAuthCodeMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *MCPOAuthAuthCodeMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *MCPOAuthAuthCodeMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthAuthCode unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *MCPOAuthAuthCodeMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthAuthCode edge %s", name)
+}
+
+// MCPOAuthAuthRequestMutation represents an operation that mutates the MCPOAuthAuthRequest nodes in the graph.
+type MCPOAuthAuthRequestMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *uuid.UUID
+	client_id      *string
+	client_name    *string
+	client_kind    *string
+	redirect_uri   *string
+	code_challenge *string
+	resource       *string
+	scopes         *string
+	state          *string
+	consumed_at    *time.Time
+	expires_at     *time.Time
+	created_at     *time.Time
+	clearedFields  map[string]struct{}
+	done           bool
+	oldValue       func(context.Context) (*MCPOAuthAuthRequest, error)
+	predicates     []predicate.MCPOAuthAuthRequest
+}
+
+var _ ent.Mutation = (*MCPOAuthAuthRequestMutation)(nil)
+
+// mcpoauthauthrequestOption allows management of the mutation configuration using functional options.
+type mcpoauthauthrequestOption func(*MCPOAuthAuthRequestMutation)
+
+// newMCPOAuthAuthRequestMutation creates new mutation for the MCPOAuthAuthRequest entity.
+func newMCPOAuthAuthRequestMutation(c config, op Op, opts ...mcpoauthauthrequestOption) *MCPOAuthAuthRequestMutation {
+	m := &MCPOAuthAuthRequestMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeMCPOAuthAuthRequest,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withMCPOAuthAuthRequestID sets the ID field of the mutation.
+func withMCPOAuthAuthRequestID(id uuid.UUID) mcpoauthauthrequestOption {
+	return func(m *MCPOAuthAuthRequestMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *MCPOAuthAuthRequest
+		)
+		m.oldValue = func(ctx context.Context) (*MCPOAuthAuthRequest, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().MCPOAuthAuthRequest.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withMCPOAuthAuthRequest sets the old MCPOAuthAuthRequest of the mutation.
+func withMCPOAuthAuthRequest(node *MCPOAuthAuthRequest) mcpoauthauthrequestOption {
+	return func(m *MCPOAuthAuthRequestMutation) {
+		m.oldValue = func(context.Context) (*MCPOAuthAuthRequest, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m MCPOAuthAuthRequestMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m MCPOAuthAuthRequestMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of MCPOAuthAuthRequest entities.
+func (m *MCPOAuthAuthRequestMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *MCPOAuthAuthRequestMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *MCPOAuthAuthRequestMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().MCPOAuthAuthRequest.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetClientID sets the "client_id" field.
+func (m *MCPOAuthAuthRequestMutation) SetClientID(s string) {
+	m.client_id = &s
+}
+
+// ClientID returns the value of the "client_id" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) ClientID() (r string, exists bool) {
+	v := m.client_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientID returns the old "client_id" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldClientID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
+	}
+	return oldValue.ClientID, nil
+}
+
+// ResetClientID resets all changes to the "client_id" field.
+func (m *MCPOAuthAuthRequestMutation) ResetClientID() {
+	m.client_id = nil
+}
+
+// SetClientName sets the "client_name" field.
+func (m *MCPOAuthAuthRequestMutation) SetClientName(s string) {
+	m.client_name = &s
+}
+
+// ClientName returns the value of the "client_name" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) ClientName() (r string, exists bool) {
+	v := m.client_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientName returns the old "client_name" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldClientName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientName: %w", err)
+	}
+	return oldValue.ClientName, nil
+}
+
+// ResetClientName resets all changes to the "client_name" field.
+func (m *MCPOAuthAuthRequestMutation) ResetClientName() {
+	m.client_name = nil
+}
+
+// SetClientKind sets the "client_kind" field.
+func (m *MCPOAuthAuthRequestMutation) SetClientKind(s string) {
+	m.client_kind = &s
+}
+
+// ClientKind returns the value of the "client_kind" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) ClientKind() (r string, exists bool) {
+	v := m.client_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientKind returns the old "client_kind" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldClientKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientKind: %w", err)
+	}
+	return oldValue.ClientKind, nil
+}
+
+// ResetClientKind resets all changes to the "client_kind" field.
+func (m *MCPOAuthAuthRequestMutation) ResetClientKind() {
+	m.client_kind = nil
+}
+
+// SetRedirectURI sets the "redirect_uri" field.
+func (m *MCPOAuthAuthRequestMutation) SetRedirectURI(s string) {
+	m.redirect_uri = &s
+}
+
+// RedirectURI returns the value of the "redirect_uri" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) RedirectURI() (r string, exists bool) {
+	v := m.redirect_uri
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRedirectURI returns the old "redirect_uri" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldRedirectURI(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRedirectURI is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRedirectURI requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRedirectURI: %w", err)
+	}
+	return oldValue.RedirectURI, nil
+}
+
+// ResetRedirectURI resets all changes to the "redirect_uri" field.
+func (m *MCPOAuthAuthRequestMutation) ResetRedirectURI() {
+	m.redirect_uri = nil
+}
+
+// SetCodeChallenge sets the "code_challenge" field.
+func (m *MCPOAuthAuthRequestMutation) SetCodeChallenge(s string) {
+	m.code_challenge = &s
+}
+
+// CodeChallenge returns the value of the "code_challenge" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) CodeChallenge() (r string, exists bool) {
+	v := m.code_challenge
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCodeChallenge returns the old "code_challenge" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldCodeChallenge(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCodeChallenge is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCodeChallenge requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCodeChallenge: %w", err)
+	}
+	return oldValue.CodeChallenge, nil
+}
+
+// ResetCodeChallenge resets all changes to the "code_challenge" field.
+func (m *MCPOAuthAuthRequestMutation) ResetCodeChallenge() {
+	m.code_challenge = nil
+}
+
+// SetResource sets the "resource" field.
+func (m *MCPOAuthAuthRequestMutation) SetResource(s string) {
+	m.resource = &s
+}
+
+// Resource returns the value of the "resource" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) Resource() (r string, exists bool) {
+	v := m.resource
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResource returns the old "resource" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldResource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResource: %w", err)
+	}
+	return oldValue.Resource, nil
+}
+
+// ResetResource resets all changes to the "resource" field.
+func (m *MCPOAuthAuthRequestMutation) ResetResource() {
+	m.resource = nil
+}
+
+// SetScopes sets the "scopes" field.
+func (m *MCPOAuthAuthRequestMutation) SetScopes(s string) {
+	m.scopes = &s
+}
+
+// Scopes returns the value of the "scopes" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) Scopes() (r string, exists bool) {
+	v := m.scopes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScopes returns the old "scopes" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldScopes(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScopes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScopes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScopes: %w", err)
+	}
+	return oldValue.Scopes, nil
+}
+
+// ResetScopes resets all changes to the "scopes" field.
+func (m *MCPOAuthAuthRequestMutation) ResetScopes() {
+	m.scopes = nil
+}
+
+// SetState sets the "state" field.
+func (m *MCPOAuthAuthRequestMutation) SetState(s string) {
+	m.state = &s
+}
+
+// State returns the value of the "state" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) State() (r string, exists bool) {
+	v := m.state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldState returns the old "state" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldState(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldState: %w", err)
+	}
+	return oldValue.State, nil
+}
+
+// ResetState resets all changes to the "state" field.
+func (m *MCPOAuthAuthRequestMutation) ResetState() {
+	m.state = nil
+}
+
+// SetConsumedAt sets the "consumed_at" field.
+func (m *MCPOAuthAuthRequestMutation) SetConsumedAt(t time.Time) {
+	m.consumed_at = &t
+}
+
+// ConsumedAt returns the value of the "consumed_at" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) ConsumedAt() (r time.Time, exists bool) {
+	v := m.consumed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConsumedAt returns the old "consumed_at" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldConsumedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConsumedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConsumedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConsumedAt: %w", err)
+	}
+	return oldValue.ConsumedAt, nil
+}
+
+// ClearConsumedAt clears the value of the "consumed_at" field.
+func (m *MCPOAuthAuthRequestMutation) ClearConsumedAt() {
+	m.consumed_at = nil
+	m.clearedFields[mcpoauthauthrequest.FieldConsumedAt] = struct{}{}
+}
+
+// ConsumedAtCleared returns if the "consumed_at" field was cleared in this mutation.
+func (m *MCPOAuthAuthRequestMutation) ConsumedAtCleared() bool {
+	_, ok := m.clearedFields[mcpoauthauthrequest.FieldConsumedAt]
+	return ok
+}
+
+// ResetConsumedAt resets all changes to the "consumed_at" field.
+func (m *MCPOAuthAuthRequestMutation) ResetConsumedAt() {
+	m.consumed_at = nil
+	delete(m.clearedFields, mcpoauthauthrequest.FieldConsumedAt)
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *MCPOAuthAuthRequestMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *MCPOAuthAuthRequestMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *MCPOAuthAuthRequestMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *MCPOAuthAuthRequestMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the MCPOAuthAuthRequest entity.
+// If the MCPOAuthAuthRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthAuthRequestMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *MCPOAuthAuthRequestMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the MCPOAuthAuthRequestMutation builder.
+func (m *MCPOAuthAuthRequestMutation) Where(ps ...predicate.MCPOAuthAuthRequest) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the MCPOAuthAuthRequestMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *MCPOAuthAuthRequestMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.MCPOAuthAuthRequest, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *MCPOAuthAuthRequestMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *MCPOAuthAuthRequestMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (MCPOAuthAuthRequest).
+func (m *MCPOAuthAuthRequestMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *MCPOAuthAuthRequestMutation) Fields() []string {
+	fields := make([]string, 0, 11)
+	if m.client_id != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldClientID)
+	}
+	if m.client_name != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldClientName)
+	}
+	if m.client_kind != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldClientKind)
+	}
+	if m.redirect_uri != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldRedirectURI)
+	}
+	if m.code_challenge != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldCodeChallenge)
+	}
+	if m.resource != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldResource)
+	}
+	if m.scopes != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldScopes)
+	}
+	if m.state != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldState)
+	}
+	if m.consumed_at != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldConsumedAt)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldExpiresAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, mcpoauthauthrequest.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *MCPOAuthAuthRequestMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case mcpoauthauthrequest.FieldClientID:
+		return m.ClientID()
+	case mcpoauthauthrequest.FieldClientName:
+		return m.ClientName()
+	case mcpoauthauthrequest.FieldClientKind:
+		return m.ClientKind()
+	case mcpoauthauthrequest.FieldRedirectURI:
+		return m.RedirectURI()
+	case mcpoauthauthrequest.FieldCodeChallenge:
+		return m.CodeChallenge()
+	case mcpoauthauthrequest.FieldResource:
+		return m.Resource()
+	case mcpoauthauthrequest.FieldScopes:
+		return m.Scopes()
+	case mcpoauthauthrequest.FieldState:
+		return m.State()
+	case mcpoauthauthrequest.FieldConsumedAt:
+		return m.ConsumedAt()
+	case mcpoauthauthrequest.FieldExpiresAt:
+		return m.ExpiresAt()
+	case mcpoauthauthrequest.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *MCPOAuthAuthRequestMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case mcpoauthauthrequest.FieldClientID:
+		return m.OldClientID(ctx)
+	case mcpoauthauthrequest.FieldClientName:
+		return m.OldClientName(ctx)
+	case mcpoauthauthrequest.FieldClientKind:
+		return m.OldClientKind(ctx)
+	case mcpoauthauthrequest.FieldRedirectURI:
+		return m.OldRedirectURI(ctx)
+	case mcpoauthauthrequest.FieldCodeChallenge:
+		return m.OldCodeChallenge(ctx)
+	case mcpoauthauthrequest.FieldResource:
+		return m.OldResource(ctx)
+	case mcpoauthauthrequest.FieldScopes:
+		return m.OldScopes(ctx)
+	case mcpoauthauthrequest.FieldState:
+		return m.OldState(ctx)
+	case mcpoauthauthrequest.FieldConsumedAt:
+		return m.OldConsumedAt(ctx)
+	case mcpoauthauthrequest.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	case mcpoauthauthrequest.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown MCPOAuthAuthRequest field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthAuthRequestMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case mcpoauthauthrequest.FieldClientID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientID(v)
+		return nil
+	case mcpoauthauthrequest.FieldClientName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientName(v)
+		return nil
+	case mcpoauthauthrequest.FieldClientKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientKind(v)
+		return nil
+	case mcpoauthauthrequest.FieldRedirectURI:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRedirectURI(v)
+		return nil
+	case mcpoauthauthrequest.FieldCodeChallenge:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCodeChallenge(v)
+		return nil
+	case mcpoauthauthrequest.FieldResource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResource(v)
+		return nil
+	case mcpoauthauthrequest.FieldScopes:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScopes(v)
+		return nil
+	case mcpoauthauthrequest.FieldState:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetState(v)
+		return nil
+	case mcpoauthauthrequest.FieldConsumedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConsumedAt(v)
+		return nil
+	case mcpoauthauthrequest.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	case mcpoauthauthrequest.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthAuthRequest field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *MCPOAuthAuthRequestMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *MCPOAuthAuthRequestMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthAuthRequestMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown MCPOAuthAuthRequest numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *MCPOAuthAuthRequestMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(mcpoauthauthrequest.FieldConsumedAt) {
+		fields = append(fields, mcpoauthauthrequest.FieldConsumedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *MCPOAuthAuthRequestMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *MCPOAuthAuthRequestMutation) ClearField(name string) error {
+	switch name {
+	case mcpoauthauthrequest.FieldConsumedAt:
+		m.ClearConsumedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthAuthRequest nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *MCPOAuthAuthRequestMutation) ResetField(name string) error {
+	switch name {
+	case mcpoauthauthrequest.FieldClientID:
+		m.ResetClientID()
+		return nil
+	case mcpoauthauthrequest.FieldClientName:
+		m.ResetClientName()
+		return nil
+	case mcpoauthauthrequest.FieldClientKind:
+		m.ResetClientKind()
+		return nil
+	case mcpoauthauthrequest.FieldRedirectURI:
+		m.ResetRedirectURI()
+		return nil
+	case mcpoauthauthrequest.FieldCodeChallenge:
+		m.ResetCodeChallenge()
+		return nil
+	case mcpoauthauthrequest.FieldResource:
+		m.ResetResource()
+		return nil
+	case mcpoauthauthrequest.FieldScopes:
+		m.ResetScopes()
+		return nil
+	case mcpoauthauthrequest.FieldState:
+		m.ResetState()
+		return nil
+	case mcpoauthauthrequest.FieldConsumedAt:
+		m.ResetConsumedAt()
+		return nil
+	case mcpoauthauthrequest.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	case mcpoauthauthrequest.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthAuthRequest field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *MCPOAuthAuthRequestMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *MCPOAuthAuthRequestMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *MCPOAuthAuthRequestMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *MCPOAuthAuthRequestMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *MCPOAuthAuthRequestMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *MCPOAuthAuthRequestMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *MCPOAuthAuthRequestMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthAuthRequest unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *MCPOAuthAuthRequestMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthAuthRequest edge %s", name)
+}
+
+// MCPOAuthClientMutation represents an operation that mutates the MCPOAuthClient nodes in the graph.
+type MCPOAuthClientMutation struct {
+	config
+	op                   Op
+	typ                  string
+	id                   *uuid.UUID
+	client_id            *string
+	client_name          *string
+	redirect_uris        *string
+	registration_ip_hash *string
+	last_used_at         *time.Time
+	created_at           *time.Time
+	expires_at           *time.Time
+	clearedFields        map[string]struct{}
+	done                 bool
+	oldValue             func(context.Context) (*MCPOAuthClient, error)
+	predicates           []predicate.MCPOAuthClient
+}
+
+var _ ent.Mutation = (*MCPOAuthClientMutation)(nil)
+
+// mcpoauthclientOption allows management of the mutation configuration using functional options.
+type mcpoauthclientOption func(*MCPOAuthClientMutation)
+
+// newMCPOAuthClientMutation creates new mutation for the MCPOAuthClient entity.
+func newMCPOAuthClientMutation(c config, op Op, opts ...mcpoauthclientOption) *MCPOAuthClientMutation {
+	m := &MCPOAuthClientMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeMCPOAuthClient,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withMCPOAuthClientID sets the ID field of the mutation.
+func withMCPOAuthClientID(id uuid.UUID) mcpoauthclientOption {
+	return func(m *MCPOAuthClientMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *MCPOAuthClient
+		)
+		m.oldValue = func(ctx context.Context) (*MCPOAuthClient, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().MCPOAuthClient.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withMCPOAuthClient sets the old MCPOAuthClient of the mutation.
+func withMCPOAuthClient(node *MCPOAuthClient) mcpoauthclientOption {
+	return func(m *MCPOAuthClientMutation) {
+		m.oldValue = func(context.Context) (*MCPOAuthClient, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m MCPOAuthClientMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m MCPOAuthClientMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of MCPOAuthClient entities.
+func (m *MCPOAuthClientMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *MCPOAuthClientMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *MCPOAuthClientMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().MCPOAuthClient.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetClientID sets the "client_id" field.
+func (m *MCPOAuthClientMutation) SetClientID(s string) {
+	m.client_id = &s
+}
+
+// ClientID returns the value of the "client_id" field in the mutation.
+func (m *MCPOAuthClientMutation) ClientID() (r string, exists bool) {
+	v := m.client_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientID returns the old "client_id" field's value of the MCPOAuthClient entity.
+// If the MCPOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthClientMutation) OldClientID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
+	}
+	return oldValue.ClientID, nil
+}
+
+// ResetClientID resets all changes to the "client_id" field.
+func (m *MCPOAuthClientMutation) ResetClientID() {
+	m.client_id = nil
+}
+
+// SetClientName sets the "client_name" field.
+func (m *MCPOAuthClientMutation) SetClientName(s string) {
+	m.client_name = &s
+}
+
+// ClientName returns the value of the "client_name" field in the mutation.
+func (m *MCPOAuthClientMutation) ClientName() (r string, exists bool) {
+	v := m.client_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientName returns the old "client_name" field's value of the MCPOAuthClient entity.
+// If the MCPOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthClientMutation) OldClientName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientName: %w", err)
+	}
+	return oldValue.ClientName, nil
+}
+
+// ResetClientName resets all changes to the "client_name" field.
+func (m *MCPOAuthClientMutation) ResetClientName() {
+	m.client_name = nil
+}
+
+// SetRedirectUris sets the "redirect_uris" field.
+func (m *MCPOAuthClientMutation) SetRedirectUris(s string) {
+	m.redirect_uris = &s
+}
+
+// RedirectUris returns the value of the "redirect_uris" field in the mutation.
+func (m *MCPOAuthClientMutation) RedirectUris() (r string, exists bool) {
+	v := m.redirect_uris
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRedirectUris returns the old "redirect_uris" field's value of the MCPOAuthClient entity.
+// If the MCPOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthClientMutation) OldRedirectUris(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRedirectUris is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRedirectUris requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRedirectUris: %w", err)
+	}
+	return oldValue.RedirectUris, nil
+}
+
+// ResetRedirectUris resets all changes to the "redirect_uris" field.
+func (m *MCPOAuthClientMutation) ResetRedirectUris() {
+	m.redirect_uris = nil
+}
+
+// SetRegistrationIPHash sets the "registration_ip_hash" field.
+func (m *MCPOAuthClientMutation) SetRegistrationIPHash(s string) {
+	m.registration_ip_hash = &s
+}
+
+// RegistrationIPHash returns the value of the "registration_ip_hash" field in the mutation.
+func (m *MCPOAuthClientMutation) RegistrationIPHash() (r string, exists bool) {
+	v := m.registration_ip_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRegistrationIPHash returns the old "registration_ip_hash" field's value of the MCPOAuthClient entity.
+// If the MCPOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthClientMutation) OldRegistrationIPHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRegistrationIPHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRegistrationIPHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRegistrationIPHash: %w", err)
+	}
+	return oldValue.RegistrationIPHash, nil
+}
+
+// ResetRegistrationIPHash resets all changes to the "registration_ip_hash" field.
+func (m *MCPOAuthClientMutation) ResetRegistrationIPHash() {
+	m.registration_ip_hash = nil
+}
+
+// SetLastUsedAt sets the "last_used_at" field.
+func (m *MCPOAuthClientMutation) SetLastUsedAt(t time.Time) {
+	m.last_used_at = &t
+}
+
+// LastUsedAt returns the value of the "last_used_at" field in the mutation.
+func (m *MCPOAuthClientMutation) LastUsedAt() (r time.Time, exists bool) {
+	v := m.last_used_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastUsedAt returns the old "last_used_at" field's value of the MCPOAuthClient entity.
+// If the MCPOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthClientMutation) OldLastUsedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastUsedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastUsedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastUsedAt: %w", err)
+	}
+	return oldValue.LastUsedAt, nil
+}
+
+// ClearLastUsedAt clears the value of the "last_used_at" field.
+func (m *MCPOAuthClientMutation) ClearLastUsedAt() {
+	m.last_used_at = nil
+	m.clearedFields[mcpoauthclient.FieldLastUsedAt] = struct{}{}
+}
+
+// LastUsedAtCleared returns if the "last_used_at" field was cleared in this mutation.
+func (m *MCPOAuthClientMutation) LastUsedAtCleared() bool {
+	_, ok := m.clearedFields[mcpoauthclient.FieldLastUsedAt]
+	return ok
+}
+
+// ResetLastUsedAt resets all changes to the "last_used_at" field.
+func (m *MCPOAuthClientMutation) ResetLastUsedAt() {
+	m.last_used_at = nil
+	delete(m.clearedFields, mcpoauthclient.FieldLastUsedAt)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *MCPOAuthClientMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *MCPOAuthClientMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the MCPOAuthClient entity.
+// If the MCPOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthClientMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *MCPOAuthClientMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *MCPOAuthClientMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *MCPOAuthClientMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the MCPOAuthClient entity.
+// If the MCPOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthClientMutation) OldExpiresAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ClearExpiresAt clears the value of the "expires_at" field.
+func (m *MCPOAuthClientMutation) ClearExpiresAt() {
+	m.expires_at = nil
+	m.clearedFields[mcpoauthclient.FieldExpiresAt] = struct{}{}
+}
+
+// ExpiresAtCleared returns if the "expires_at" field was cleared in this mutation.
+func (m *MCPOAuthClientMutation) ExpiresAtCleared() bool {
+	_, ok := m.clearedFields[mcpoauthclient.FieldExpiresAt]
+	return ok
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *MCPOAuthClientMutation) ResetExpiresAt() {
+	m.expires_at = nil
+	delete(m.clearedFields, mcpoauthclient.FieldExpiresAt)
+}
+
+// Where appends a list predicates to the MCPOAuthClientMutation builder.
+func (m *MCPOAuthClientMutation) Where(ps ...predicate.MCPOAuthClient) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the MCPOAuthClientMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *MCPOAuthClientMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.MCPOAuthClient, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *MCPOAuthClientMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *MCPOAuthClientMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (MCPOAuthClient).
+func (m *MCPOAuthClientMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *MCPOAuthClientMutation) Fields() []string {
+	fields := make([]string, 0, 7)
+	if m.client_id != nil {
+		fields = append(fields, mcpoauthclient.FieldClientID)
+	}
+	if m.client_name != nil {
+		fields = append(fields, mcpoauthclient.FieldClientName)
+	}
+	if m.redirect_uris != nil {
+		fields = append(fields, mcpoauthclient.FieldRedirectUris)
+	}
+	if m.registration_ip_hash != nil {
+		fields = append(fields, mcpoauthclient.FieldRegistrationIPHash)
+	}
+	if m.last_used_at != nil {
+		fields = append(fields, mcpoauthclient.FieldLastUsedAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, mcpoauthclient.FieldCreatedAt)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, mcpoauthclient.FieldExpiresAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *MCPOAuthClientMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case mcpoauthclient.FieldClientID:
+		return m.ClientID()
+	case mcpoauthclient.FieldClientName:
+		return m.ClientName()
+	case mcpoauthclient.FieldRedirectUris:
+		return m.RedirectUris()
+	case mcpoauthclient.FieldRegistrationIPHash:
+		return m.RegistrationIPHash()
+	case mcpoauthclient.FieldLastUsedAt:
+		return m.LastUsedAt()
+	case mcpoauthclient.FieldCreatedAt:
+		return m.CreatedAt()
+	case mcpoauthclient.FieldExpiresAt:
+		return m.ExpiresAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *MCPOAuthClientMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case mcpoauthclient.FieldClientID:
+		return m.OldClientID(ctx)
+	case mcpoauthclient.FieldClientName:
+		return m.OldClientName(ctx)
+	case mcpoauthclient.FieldRedirectUris:
+		return m.OldRedirectUris(ctx)
+	case mcpoauthclient.FieldRegistrationIPHash:
+		return m.OldRegistrationIPHash(ctx)
+	case mcpoauthclient.FieldLastUsedAt:
+		return m.OldLastUsedAt(ctx)
+	case mcpoauthclient.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case mcpoauthclient.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown MCPOAuthClient field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthClientMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case mcpoauthclient.FieldClientID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientID(v)
+		return nil
+	case mcpoauthclient.FieldClientName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientName(v)
+		return nil
+	case mcpoauthclient.FieldRedirectUris:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRedirectUris(v)
+		return nil
+	case mcpoauthclient.FieldRegistrationIPHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRegistrationIPHash(v)
+		return nil
+	case mcpoauthclient.FieldLastUsedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastUsedAt(v)
+		return nil
+	case mcpoauthclient.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case mcpoauthclient.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthClient field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *MCPOAuthClientMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *MCPOAuthClientMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthClientMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown MCPOAuthClient numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *MCPOAuthClientMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(mcpoauthclient.FieldLastUsedAt) {
+		fields = append(fields, mcpoauthclient.FieldLastUsedAt)
+	}
+	if m.FieldCleared(mcpoauthclient.FieldExpiresAt) {
+		fields = append(fields, mcpoauthclient.FieldExpiresAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *MCPOAuthClientMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *MCPOAuthClientMutation) ClearField(name string) error {
+	switch name {
+	case mcpoauthclient.FieldLastUsedAt:
+		m.ClearLastUsedAt()
+		return nil
+	case mcpoauthclient.FieldExpiresAt:
+		m.ClearExpiresAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthClient nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *MCPOAuthClientMutation) ResetField(name string) error {
+	switch name {
+	case mcpoauthclient.FieldClientID:
+		m.ResetClientID()
+		return nil
+	case mcpoauthclient.FieldClientName:
+		m.ResetClientName()
+		return nil
+	case mcpoauthclient.FieldRedirectUris:
+		m.ResetRedirectUris()
+		return nil
+	case mcpoauthclient.FieldRegistrationIPHash:
+		m.ResetRegistrationIPHash()
+		return nil
+	case mcpoauthclient.FieldLastUsedAt:
+		m.ResetLastUsedAt()
+		return nil
+	case mcpoauthclient.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case mcpoauthclient.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthClient field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *MCPOAuthClientMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *MCPOAuthClientMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *MCPOAuthClientMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *MCPOAuthClientMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *MCPOAuthClientMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *MCPOAuthClientMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *MCPOAuthClientMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthClient unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *MCPOAuthClientMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthClient edge %s", name)
+}
+
+// MCPOAuthGrantMutation represents an operation that mutates the MCPOAuthGrant nodes in the graph.
+type MCPOAuthGrantMutation struct {
+	config
+	op                     Op
+	typ                    string
+	id                     *uuid.UUID
+	user_id                *uuid.UUID
+	client_id              *string
+	client_name            *string
+	client_kind            *string
+	resource               *string
+	boundary_kind          *string
+	project_id             *uuid.UUID
+	scopes                 *string
+	ceiling_version        *int32
+	addceiling_version     *int32
+	ceiling_permission_ids *string
+	revoked                *bool
+	revoked_at             *time.Time
+	last_used_at           *time.Time
+	created_at             *time.Time
+	updated_at             *time.Time
+	clearedFields          map[string]struct{}
+	done                   bool
+	oldValue               func(context.Context) (*MCPOAuthGrant, error)
+	predicates             []predicate.MCPOAuthGrant
+}
+
+var _ ent.Mutation = (*MCPOAuthGrantMutation)(nil)
+
+// mcpoauthgrantOption allows management of the mutation configuration using functional options.
+type mcpoauthgrantOption func(*MCPOAuthGrantMutation)
+
+// newMCPOAuthGrantMutation creates new mutation for the MCPOAuthGrant entity.
+func newMCPOAuthGrantMutation(c config, op Op, opts ...mcpoauthgrantOption) *MCPOAuthGrantMutation {
+	m := &MCPOAuthGrantMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeMCPOAuthGrant,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withMCPOAuthGrantID sets the ID field of the mutation.
+func withMCPOAuthGrantID(id uuid.UUID) mcpoauthgrantOption {
+	return func(m *MCPOAuthGrantMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *MCPOAuthGrant
+		)
+		m.oldValue = func(ctx context.Context) (*MCPOAuthGrant, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().MCPOAuthGrant.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withMCPOAuthGrant sets the old MCPOAuthGrant of the mutation.
+func withMCPOAuthGrant(node *MCPOAuthGrant) mcpoauthgrantOption {
+	return func(m *MCPOAuthGrantMutation) {
+		m.oldValue = func(context.Context) (*MCPOAuthGrant, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m MCPOAuthGrantMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m MCPOAuthGrantMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of MCPOAuthGrant entities.
+func (m *MCPOAuthGrantMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *MCPOAuthGrantMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *MCPOAuthGrantMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().MCPOAuthGrant.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetUserID sets the "user_id" field.
+func (m *MCPOAuthGrantMutation) SetUserID(u uuid.UUID) {
+	m.user_id = &u
+}
+
+// UserID returns the value of the "user_id" field in the mutation.
+func (m *MCPOAuthGrantMutation) UserID() (r uuid.UUID, exists bool) {
+	v := m.user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUserID returns the old "user_id" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUserID: %w", err)
+	}
+	return oldValue.UserID, nil
+}
+
+// ResetUserID resets all changes to the "user_id" field.
+func (m *MCPOAuthGrantMutation) ResetUserID() {
+	m.user_id = nil
+}
+
+// SetClientID sets the "client_id" field.
+func (m *MCPOAuthGrantMutation) SetClientID(s string) {
+	m.client_id = &s
+}
+
+// ClientID returns the value of the "client_id" field in the mutation.
+func (m *MCPOAuthGrantMutation) ClientID() (r string, exists bool) {
+	v := m.client_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientID returns the old "client_id" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldClientID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
+	}
+	return oldValue.ClientID, nil
+}
+
+// ResetClientID resets all changes to the "client_id" field.
+func (m *MCPOAuthGrantMutation) ResetClientID() {
+	m.client_id = nil
+}
+
+// SetClientName sets the "client_name" field.
+func (m *MCPOAuthGrantMutation) SetClientName(s string) {
+	m.client_name = &s
+}
+
+// ClientName returns the value of the "client_name" field in the mutation.
+func (m *MCPOAuthGrantMutation) ClientName() (r string, exists bool) {
+	v := m.client_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientName returns the old "client_name" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldClientName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientName: %w", err)
+	}
+	return oldValue.ClientName, nil
+}
+
+// ResetClientName resets all changes to the "client_name" field.
+func (m *MCPOAuthGrantMutation) ResetClientName() {
+	m.client_name = nil
+}
+
+// SetClientKind sets the "client_kind" field.
+func (m *MCPOAuthGrantMutation) SetClientKind(s string) {
+	m.client_kind = &s
+}
+
+// ClientKind returns the value of the "client_kind" field in the mutation.
+func (m *MCPOAuthGrantMutation) ClientKind() (r string, exists bool) {
+	v := m.client_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientKind returns the old "client_kind" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldClientKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientKind: %w", err)
+	}
+	return oldValue.ClientKind, nil
+}
+
+// ResetClientKind resets all changes to the "client_kind" field.
+func (m *MCPOAuthGrantMutation) ResetClientKind() {
+	m.client_kind = nil
+}
+
+// SetResource sets the "resource" field.
+func (m *MCPOAuthGrantMutation) SetResource(s string) {
+	m.resource = &s
+}
+
+// Resource returns the value of the "resource" field in the mutation.
+func (m *MCPOAuthGrantMutation) Resource() (r string, exists bool) {
+	v := m.resource
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResource returns the old "resource" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldResource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResource: %w", err)
+	}
+	return oldValue.Resource, nil
+}
+
+// ResetResource resets all changes to the "resource" field.
+func (m *MCPOAuthGrantMutation) ResetResource() {
+	m.resource = nil
+}
+
+// SetBoundaryKind sets the "boundary_kind" field.
+func (m *MCPOAuthGrantMutation) SetBoundaryKind(s string) {
+	m.boundary_kind = &s
+}
+
+// BoundaryKind returns the value of the "boundary_kind" field in the mutation.
+func (m *MCPOAuthGrantMutation) BoundaryKind() (r string, exists bool) {
+	v := m.boundary_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBoundaryKind returns the old "boundary_kind" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldBoundaryKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBoundaryKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBoundaryKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBoundaryKind: %w", err)
+	}
+	return oldValue.BoundaryKind, nil
+}
+
+// ResetBoundaryKind resets all changes to the "boundary_kind" field.
+func (m *MCPOAuthGrantMutation) ResetBoundaryKind() {
+	m.boundary_kind = nil
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *MCPOAuthGrantMutation) SetProjectID(u uuid.UUID) {
+	m.project_id = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *MCPOAuthGrantMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldProjectID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ClearProjectID clears the value of the "project_id" field.
+func (m *MCPOAuthGrantMutation) ClearProjectID() {
+	m.project_id = nil
+	m.clearedFields[mcpoauthgrant.FieldProjectID] = struct{}{}
+}
+
+// ProjectIDCleared returns if the "project_id" field was cleared in this mutation.
+func (m *MCPOAuthGrantMutation) ProjectIDCleared() bool {
+	_, ok := m.clearedFields[mcpoauthgrant.FieldProjectID]
+	return ok
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *MCPOAuthGrantMutation) ResetProjectID() {
+	m.project_id = nil
+	delete(m.clearedFields, mcpoauthgrant.FieldProjectID)
+}
+
+// SetScopes sets the "scopes" field.
+func (m *MCPOAuthGrantMutation) SetScopes(s string) {
+	m.scopes = &s
+}
+
+// Scopes returns the value of the "scopes" field in the mutation.
+func (m *MCPOAuthGrantMutation) Scopes() (r string, exists bool) {
+	v := m.scopes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScopes returns the old "scopes" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldScopes(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScopes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScopes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScopes: %w", err)
+	}
+	return oldValue.Scopes, nil
+}
+
+// ResetScopes resets all changes to the "scopes" field.
+func (m *MCPOAuthGrantMutation) ResetScopes() {
+	m.scopes = nil
+}
+
+// SetCeilingVersion sets the "ceiling_version" field.
+func (m *MCPOAuthGrantMutation) SetCeilingVersion(i int32) {
+	m.ceiling_version = &i
+	m.addceiling_version = nil
+}
+
+// CeilingVersion returns the value of the "ceiling_version" field in the mutation.
+func (m *MCPOAuthGrantMutation) CeilingVersion() (r int32, exists bool) {
+	v := m.ceiling_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCeilingVersion returns the old "ceiling_version" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldCeilingVersion(ctx context.Context) (v int32, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCeilingVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCeilingVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCeilingVersion: %w", err)
+	}
+	return oldValue.CeilingVersion, nil
+}
+
+// AddCeilingVersion adds i to the "ceiling_version" field.
+func (m *MCPOAuthGrantMutation) AddCeilingVersion(i int32) {
+	if m.addceiling_version != nil {
+		*m.addceiling_version += i
+	} else {
+		m.addceiling_version = &i
+	}
+}
+
+// AddedCeilingVersion returns the value that was added to the "ceiling_version" field in this mutation.
+func (m *MCPOAuthGrantMutation) AddedCeilingVersion() (r int32, exists bool) {
+	v := m.addceiling_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCeilingVersion resets all changes to the "ceiling_version" field.
+func (m *MCPOAuthGrantMutation) ResetCeilingVersion() {
+	m.ceiling_version = nil
+	m.addceiling_version = nil
+}
+
+// SetCeilingPermissionIds sets the "ceiling_permission_ids" field.
+func (m *MCPOAuthGrantMutation) SetCeilingPermissionIds(s string) {
+	m.ceiling_permission_ids = &s
+}
+
+// CeilingPermissionIds returns the value of the "ceiling_permission_ids" field in the mutation.
+func (m *MCPOAuthGrantMutation) CeilingPermissionIds() (r string, exists bool) {
+	v := m.ceiling_permission_ids
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCeilingPermissionIds returns the old "ceiling_permission_ids" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldCeilingPermissionIds(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCeilingPermissionIds is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCeilingPermissionIds requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCeilingPermissionIds: %w", err)
+	}
+	return oldValue.CeilingPermissionIds, nil
+}
+
+// ClearCeilingPermissionIds clears the value of the "ceiling_permission_ids" field.
+func (m *MCPOAuthGrantMutation) ClearCeilingPermissionIds() {
+	m.ceiling_permission_ids = nil
+	m.clearedFields[mcpoauthgrant.FieldCeilingPermissionIds] = struct{}{}
+}
+
+// CeilingPermissionIdsCleared returns if the "ceiling_permission_ids" field was cleared in this mutation.
+func (m *MCPOAuthGrantMutation) CeilingPermissionIdsCleared() bool {
+	_, ok := m.clearedFields[mcpoauthgrant.FieldCeilingPermissionIds]
+	return ok
+}
+
+// ResetCeilingPermissionIds resets all changes to the "ceiling_permission_ids" field.
+func (m *MCPOAuthGrantMutation) ResetCeilingPermissionIds() {
+	m.ceiling_permission_ids = nil
+	delete(m.clearedFields, mcpoauthgrant.FieldCeilingPermissionIds)
+}
+
+// SetRevoked sets the "revoked" field.
+func (m *MCPOAuthGrantMutation) SetRevoked(b bool) {
+	m.revoked = &b
+}
+
+// Revoked returns the value of the "revoked" field in the mutation.
+func (m *MCPOAuthGrantMutation) Revoked() (r bool, exists bool) {
+	v := m.revoked
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevoked returns the old "revoked" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldRevoked(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevoked is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevoked requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevoked: %w", err)
+	}
+	return oldValue.Revoked, nil
+}
+
+// ResetRevoked resets all changes to the "revoked" field.
+func (m *MCPOAuthGrantMutation) ResetRevoked() {
+	m.revoked = nil
+}
+
+// SetRevokedAt sets the "revoked_at" field.
+func (m *MCPOAuthGrantMutation) SetRevokedAt(t time.Time) {
+	m.revoked_at = &t
+}
+
+// RevokedAt returns the value of the "revoked_at" field in the mutation.
+func (m *MCPOAuthGrantMutation) RevokedAt() (r time.Time, exists bool) {
+	v := m.revoked_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevokedAt returns the old "revoked_at" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldRevokedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevokedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevokedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevokedAt: %w", err)
+	}
+	return oldValue.RevokedAt, nil
+}
+
+// ClearRevokedAt clears the value of the "revoked_at" field.
+func (m *MCPOAuthGrantMutation) ClearRevokedAt() {
+	m.revoked_at = nil
+	m.clearedFields[mcpoauthgrant.FieldRevokedAt] = struct{}{}
+}
+
+// RevokedAtCleared returns if the "revoked_at" field was cleared in this mutation.
+func (m *MCPOAuthGrantMutation) RevokedAtCleared() bool {
+	_, ok := m.clearedFields[mcpoauthgrant.FieldRevokedAt]
+	return ok
+}
+
+// ResetRevokedAt resets all changes to the "revoked_at" field.
+func (m *MCPOAuthGrantMutation) ResetRevokedAt() {
+	m.revoked_at = nil
+	delete(m.clearedFields, mcpoauthgrant.FieldRevokedAt)
+}
+
+// SetLastUsedAt sets the "last_used_at" field.
+func (m *MCPOAuthGrantMutation) SetLastUsedAt(t time.Time) {
+	m.last_used_at = &t
+}
+
+// LastUsedAt returns the value of the "last_used_at" field in the mutation.
+func (m *MCPOAuthGrantMutation) LastUsedAt() (r time.Time, exists bool) {
+	v := m.last_used_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastUsedAt returns the old "last_used_at" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldLastUsedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastUsedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastUsedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastUsedAt: %w", err)
+	}
+	return oldValue.LastUsedAt, nil
+}
+
+// ClearLastUsedAt clears the value of the "last_used_at" field.
+func (m *MCPOAuthGrantMutation) ClearLastUsedAt() {
+	m.last_used_at = nil
+	m.clearedFields[mcpoauthgrant.FieldLastUsedAt] = struct{}{}
+}
+
+// LastUsedAtCleared returns if the "last_used_at" field was cleared in this mutation.
+func (m *MCPOAuthGrantMutation) LastUsedAtCleared() bool {
+	_, ok := m.clearedFields[mcpoauthgrant.FieldLastUsedAt]
+	return ok
+}
+
+// ResetLastUsedAt resets all changes to the "last_used_at" field.
+func (m *MCPOAuthGrantMutation) ResetLastUsedAt() {
+	m.last_used_at = nil
+	delete(m.clearedFields, mcpoauthgrant.FieldLastUsedAt)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *MCPOAuthGrantMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *MCPOAuthGrantMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *MCPOAuthGrantMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *MCPOAuthGrantMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *MCPOAuthGrantMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the MCPOAuthGrant entity.
+// If the MCPOAuthGrant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthGrantMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *MCPOAuthGrantMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the MCPOAuthGrantMutation builder.
+func (m *MCPOAuthGrantMutation) Where(ps ...predicate.MCPOAuthGrant) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the MCPOAuthGrantMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *MCPOAuthGrantMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.MCPOAuthGrant, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *MCPOAuthGrantMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *MCPOAuthGrantMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (MCPOAuthGrant).
+func (m *MCPOAuthGrantMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *MCPOAuthGrantMutation) Fields() []string {
+	fields := make([]string, 0, 15)
+	if m.user_id != nil {
+		fields = append(fields, mcpoauthgrant.FieldUserID)
+	}
+	if m.client_id != nil {
+		fields = append(fields, mcpoauthgrant.FieldClientID)
+	}
+	if m.client_name != nil {
+		fields = append(fields, mcpoauthgrant.FieldClientName)
+	}
+	if m.client_kind != nil {
+		fields = append(fields, mcpoauthgrant.FieldClientKind)
+	}
+	if m.resource != nil {
+		fields = append(fields, mcpoauthgrant.FieldResource)
+	}
+	if m.boundary_kind != nil {
+		fields = append(fields, mcpoauthgrant.FieldBoundaryKind)
+	}
+	if m.project_id != nil {
+		fields = append(fields, mcpoauthgrant.FieldProjectID)
+	}
+	if m.scopes != nil {
+		fields = append(fields, mcpoauthgrant.FieldScopes)
+	}
+	if m.ceiling_version != nil {
+		fields = append(fields, mcpoauthgrant.FieldCeilingVersion)
+	}
+	if m.ceiling_permission_ids != nil {
+		fields = append(fields, mcpoauthgrant.FieldCeilingPermissionIds)
+	}
+	if m.revoked != nil {
+		fields = append(fields, mcpoauthgrant.FieldRevoked)
+	}
+	if m.revoked_at != nil {
+		fields = append(fields, mcpoauthgrant.FieldRevokedAt)
+	}
+	if m.last_used_at != nil {
+		fields = append(fields, mcpoauthgrant.FieldLastUsedAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, mcpoauthgrant.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, mcpoauthgrant.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *MCPOAuthGrantMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case mcpoauthgrant.FieldUserID:
+		return m.UserID()
+	case mcpoauthgrant.FieldClientID:
+		return m.ClientID()
+	case mcpoauthgrant.FieldClientName:
+		return m.ClientName()
+	case mcpoauthgrant.FieldClientKind:
+		return m.ClientKind()
+	case mcpoauthgrant.FieldResource:
+		return m.Resource()
+	case mcpoauthgrant.FieldBoundaryKind:
+		return m.BoundaryKind()
+	case mcpoauthgrant.FieldProjectID:
+		return m.ProjectID()
+	case mcpoauthgrant.FieldScopes:
+		return m.Scopes()
+	case mcpoauthgrant.FieldCeilingVersion:
+		return m.CeilingVersion()
+	case mcpoauthgrant.FieldCeilingPermissionIds:
+		return m.CeilingPermissionIds()
+	case mcpoauthgrant.FieldRevoked:
+		return m.Revoked()
+	case mcpoauthgrant.FieldRevokedAt:
+		return m.RevokedAt()
+	case mcpoauthgrant.FieldLastUsedAt:
+		return m.LastUsedAt()
+	case mcpoauthgrant.FieldCreatedAt:
+		return m.CreatedAt()
+	case mcpoauthgrant.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *MCPOAuthGrantMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case mcpoauthgrant.FieldUserID:
+		return m.OldUserID(ctx)
+	case mcpoauthgrant.FieldClientID:
+		return m.OldClientID(ctx)
+	case mcpoauthgrant.FieldClientName:
+		return m.OldClientName(ctx)
+	case mcpoauthgrant.FieldClientKind:
+		return m.OldClientKind(ctx)
+	case mcpoauthgrant.FieldResource:
+		return m.OldResource(ctx)
+	case mcpoauthgrant.FieldBoundaryKind:
+		return m.OldBoundaryKind(ctx)
+	case mcpoauthgrant.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case mcpoauthgrant.FieldScopes:
+		return m.OldScopes(ctx)
+	case mcpoauthgrant.FieldCeilingVersion:
+		return m.OldCeilingVersion(ctx)
+	case mcpoauthgrant.FieldCeilingPermissionIds:
+		return m.OldCeilingPermissionIds(ctx)
+	case mcpoauthgrant.FieldRevoked:
+		return m.OldRevoked(ctx)
+	case mcpoauthgrant.FieldRevokedAt:
+		return m.OldRevokedAt(ctx)
+	case mcpoauthgrant.FieldLastUsedAt:
+		return m.OldLastUsedAt(ctx)
+	case mcpoauthgrant.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case mcpoauthgrant.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown MCPOAuthGrant field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthGrantMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case mcpoauthgrant.FieldUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUserID(v)
+		return nil
+	case mcpoauthgrant.FieldClientID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientID(v)
+		return nil
+	case mcpoauthgrant.FieldClientName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientName(v)
+		return nil
+	case mcpoauthgrant.FieldClientKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientKind(v)
+		return nil
+	case mcpoauthgrant.FieldResource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResource(v)
+		return nil
+	case mcpoauthgrant.FieldBoundaryKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBoundaryKind(v)
+		return nil
+	case mcpoauthgrant.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case mcpoauthgrant.FieldScopes:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScopes(v)
+		return nil
+	case mcpoauthgrant.FieldCeilingVersion:
+		v, ok := value.(int32)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCeilingVersion(v)
+		return nil
+	case mcpoauthgrant.FieldCeilingPermissionIds:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCeilingPermissionIds(v)
+		return nil
+	case mcpoauthgrant.FieldRevoked:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevoked(v)
+		return nil
+	case mcpoauthgrant.FieldRevokedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevokedAt(v)
+		return nil
+	case mcpoauthgrant.FieldLastUsedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastUsedAt(v)
+		return nil
+	case mcpoauthgrant.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case mcpoauthgrant.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthGrant field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *MCPOAuthGrantMutation) AddedFields() []string {
+	var fields []string
+	if m.addceiling_version != nil {
+		fields = append(fields, mcpoauthgrant.FieldCeilingVersion)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *MCPOAuthGrantMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case mcpoauthgrant.FieldCeilingVersion:
+		return m.AddedCeilingVersion()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthGrantMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case mcpoauthgrant.FieldCeilingVersion:
+		v, ok := value.(int32)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCeilingVersion(v)
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthGrant numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *MCPOAuthGrantMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(mcpoauthgrant.FieldProjectID) {
+		fields = append(fields, mcpoauthgrant.FieldProjectID)
+	}
+	if m.FieldCleared(mcpoauthgrant.FieldCeilingPermissionIds) {
+		fields = append(fields, mcpoauthgrant.FieldCeilingPermissionIds)
+	}
+	if m.FieldCleared(mcpoauthgrant.FieldRevokedAt) {
+		fields = append(fields, mcpoauthgrant.FieldRevokedAt)
+	}
+	if m.FieldCleared(mcpoauthgrant.FieldLastUsedAt) {
+		fields = append(fields, mcpoauthgrant.FieldLastUsedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *MCPOAuthGrantMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *MCPOAuthGrantMutation) ClearField(name string) error {
+	switch name {
+	case mcpoauthgrant.FieldProjectID:
+		m.ClearProjectID()
+		return nil
+	case mcpoauthgrant.FieldCeilingPermissionIds:
+		m.ClearCeilingPermissionIds()
+		return nil
+	case mcpoauthgrant.FieldRevokedAt:
+		m.ClearRevokedAt()
+		return nil
+	case mcpoauthgrant.FieldLastUsedAt:
+		m.ClearLastUsedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthGrant nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *MCPOAuthGrantMutation) ResetField(name string) error {
+	switch name {
+	case mcpoauthgrant.FieldUserID:
+		m.ResetUserID()
+		return nil
+	case mcpoauthgrant.FieldClientID:
+		m.ResetClientID()
+		return nil
+	case mcpoauthgrant.FieldClientName:
+		m.ResetClientName()
+		return nil
+	case mcpoauthgrant.FieldClientKind:
+		m.ResetClientKind()
+		return nil
+	case mcpoauthgrant.FieldResource:
+		m.ResetResource()
+		return nil
+	case mcpoauthgrant.FieldBoundaryKind:
+		m.ResetBoundaryKind()
+		return nil
+	case mcpoauthgrant.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case mcpoauthgrant.FieldScopes:
+		m.ResetScopes()
+		return nil
+	case mcpoauthgrant.FieldCeilingVersion:
+		m.ResetCeilingVersion()
+		return nil
+	case mcpoauthgrant.FieldCeilingPermissionIds:
+		m.ResetCeilingPermissionIds()
+		return nil
+	case mcpoauthgrant.FieldRevoked:
+		m.ResetRevoked()
+		return nil
+	case mcpoauthgrant.FieldRevokedAt:
+		m.ResetRevokedAt()
+		return nil
+	case mcpoauthgrant.FieldLastUsedAt:
+		m.ResetLastUsedAt()
+		return nil
+	case mcpoauthgrant.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case mcpoauthgrant.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthGrant field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *MCPOAuthGrantMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *MCPOAuthGrantMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *MCPOAuthGrantMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *MCPOAuthGrantMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *MCPOAuthGrantMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *MCPOAuthGrantMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *MCPOAuthGrantMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthGrant unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *MCPOAuthGrantMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthGrant edge %s", name)
+}
+
+// MCPOAuthRefreshTokenMutation represents an operation that mutates the MCPOAuthRefreshToken nodes in the graph.
+type MCPOAuthRefreshTokenMutation struct {
+	config
+	op            Op
+	typ           string
+	id            *uuid.UUID
+	grant_id      *uuid.UUID
+	parent_id     *uuid.UUID
+	user_id       *uuid.UUID
+	client_id     *string
+	token_hash    *string
+	resource      *string
+	rotated_at    *time.Time
+	revoked       *bool
+	expires_at    *time.Time
+	created_at    *time.Time
+	clearedFields map[string]struct{}
+	done          bool
+	oldValue      func(context.Context) (*MCPOAuthRefreshToken, error)
+	predicates    []predicate.MCPOAuthRefreshToken
+}
+
+var _ ent.Mutation = (*MCPOAuthRefreshTokenMutation)(nil)
+
+// mcpoauthrefreshtokenOption allows management of the mutation configuration using functional options.
+type mcpoauthrefreshtokenOption func(*MCPOAuthRefreshTokenMutation)
+
+// newMCPOAuthRefreshTokenMutation creates new mutation for the MCPOAuthRefreshToken entity.
+func newMCPOAuthRefreshTokenMutation(c config, op Op, opts ...mcpoauthrefreshtokenOption) *MCPOAuthRefreshTokenMutation {
+	m := &MCPOAuthRefreshTokenMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeMCPOAuthRefreshToken,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withMCPOAuthRefreshTokenID sets the ID field of the mutation.
+func withMCPOAuthRefreshTokenID(id uuid.UUID) mcpoauthrefreshtokenOption {
+	return func(m *MCPOAuthRefreshTokenMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *MCPOAuthRefreshToken
+		)
+		m.oldValue = func(ctx context.Context) (*MCPOAuthRefreshToken, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().MCPOAuthRefreshToken.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withMCPOAuthRefreshToken sets the old MCPOAuthRefreshToken of the mutation.
+func withMCPOAuthRefreshToken(node *MCPOAuthRefreshToken) mcpoauthrefreshtokenOption {
+	return func(m *MCPOAuthRefreshTokenMutation) {
+		m.oldValue = func(context.Context) (*MCPOAuthRefreshToken, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m MCPOAuthRefreshTokenMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m MCPOAuthRefreshTokenMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of MCPOAuthRefreshToken entities.
+func (m *MCPOAuthRefreshTokenMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *MCPOAuthRefreshTokenMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *MCPOAuthRefreshTokenMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().MCPOAuthRefreshToken.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetGrantID sets the "grant_id" field.
+func (m *MCPOAuthRefreshTokenMutation) SetGrantID(u uuid.UUID) {
+	m.grant_id = &u
+}
+
+// GrantID returns the value of the "grant_id" field in the mutation.
+func (m *MCPOAuthRefreshTokenMutation) GrantID() (r uuid.UUID, exists bool) {
+	v := m.grant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGrantID returns the old "grant_id" field's value of the MCPOAuthRefreshToken entity.
+// If the MCPOAuthRefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthRefreshTokenMutation) OldGrantID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGrantID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGrantID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGrantID: %w", err)
+	}
+	return oldValue.GrantID, nil
+}
+
+// ResetGrantID resets all changes to the "grant_id" field.
+func (m *MCPOAuthRefreshTokenMutation) ResetGrantID() {
+	m.grant_id = nil
+}
+
+// SetParentID sets the "parent_id" field.
+func (m *MCPOAuthRefreshTokenMutation) SetParentID(u uuid.UUID) {
+	m.parent_id = &u
+}
+
+// ParentID returns the value of the "parent_id" field in the mutation.
+func (m *MCPOAuthRefreshTokenMutation) ParentID() (r uuid.UUID, exists bool) {
+	v := m.parent_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldParentID returns the old "parent_id" field's value of the MCPOAuthRefreshToken entity.
+// If the MCPOAuthRefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthRefreshTokenMutation) OldParentID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldParentID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldParentID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldParentID: %w", err)
+	}
+	return oldValue.ParentID, nil
+}
+
+// ClearParentID clears the value of the "parent_id" field.
+func (m *MCPOAuthRefreshTokenMutation) ClearParentID() {
+	m.parent_id = nil
+	m.clearedFields[mcpoauthrefreshtoken.FieldParentID] = struct{}{}
+}
+
+// ParentIDCleared returns if the "parent_id" field was cleared in this mutation.
+func (m *MCPOAuthRefreshTokenMutation) ParentIDCleared() bool {
+	_, ok := m.clearedFields[mcpoauthrefreshtoken.FieldParentID]
+	return ok
+}
+
+// ResetParentID resets all changes to the "parent_id" field.
+func (m *MCPOAuthRefreshTokenMutation) ResetParentID() {
+	m.parent_id = nil
+	delete(m.clearedFields, mcpoauthrefreshtoken.FieldParentID)
+}
+
+// SetUserID sets the "user_id" field.
+func (m *MCPOAuthRefreshTokenMutation) SetUserID(u uuid.UUID) {
+	m.user_id = &u
+}
+
+// UserID returns the value of the "user_id" field in the mutation.
+func (m *MCPOAuthRefreshTokenMutation) UserID() (r uuid.UUID, exists bool) {
+	v := m.user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUserID returns the old "user_id" field's value of the MCPOAuthRefreshToken entity.
+// If the MCPOAuthRefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthRefreshTokenMutation) OldUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUserID: %w", err)
+	}
+	return oldValue.UserID, nil
+}
+
+// ResetUserID resets all changes to the "user_id" field.
+func (m *MCPOAuthRefreshTokenMutation) ResetUserID() {
+	m.user_id = nil
+}
+
+// SetClientID sets the "client_id" field.
+func (m *MCPOAuthRefreshTokenMutation) SetClientID(s string) {
+	m.client_id = &s
+}
+
+// ClientID returns the value of the "client_id" field in the mutation.
+func (m *MCPOAuthRefreshTokenMutation) ClientID() (r string, exists bool) {
+	v := m.client_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientID returns the old "client_id" field's value of the MCPOAuthRefreshToken entity.
+// If the MCPOAuthRefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthRefreshTokenMutation) OldClientID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
+	}
+	return oldValue.ClientID, nil
+}
+
+// ResetClientID resets all changes to the "client_id" field.
+func (m *MCPOAuthRefreshTokenMutation) ResetClientID() {
+	m.client_id = nil
+}
+
+// SetTokenHash sets the "token_hash" field.
+func (m *MCPOAuthRefreshTokenMutation) SetTokenHash(s string) {
+	m.token_hash = &s
+}
+
+// TokenHash returns the value of the "token_hash" field in the mutation.
+func (m *MCPOAuthRefreshTokenMutation) TokenHash() (r string, exists bool) {
+	v := m.token_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokenHash returns the old "token_hash" field's value of the MCPOAuthRefreshToken entity.
+// If the MCPOAuthRefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthRefreshTokenMutation) OldTokenHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokenHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokenHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokenHash: %w", err)
+	}
+	return oldValue.TokenHash, nil
+}
+
+// ResetTokenHash resets all changes to the "token_hash" field.
+func (m *MCPOAuthRefreshTokenMutation) ResetTokenHash() {
+	m.token_hash = nil
+}
+
+// SetResource sets the "resource" field.
+func (m *MCPOAuthRefreshTokenMutation) SetResource(s string) {
+	m.resource = &s
+}
+
+// Resource returns the value of the "resource" field in the mutation.
+func (m *MCPOAuthRefreshTokenMutation) Resource() (r string, exists bool) {
+	v := m.resource
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResource returns the old "resource" field's value of the MCPOAuthRefreshToken entity.
+// If the MCPOAuthRefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthRefreshTokenMutation) OldResource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResource: %w", err)
+	}
+	return oldValue.Resource, nil
+}
+
+// ResetResource resets all changes to the "resource" field.
+func (m *MCPOAuthRefreshTokenMutation) ResetResource() {
+	m.resource = nil
+}
+
+// SetRotatedAt sets the "rotated_at" field.
+func (m *MCPOAuthRefreshTokenMutation) SetRotatedAt(t time.Time) {
+	m.rotated_at = &t
+}
+
+// RotatedAt returns the value of the "rotated_at" field in the mutation.
+func (m *MCPOAuthRefreshTokenMutation) RotatedAt() (r time.Time, exists bool) {
+	v := m.rotated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRotatedAt returns the old "rotated_at" field's value of the MCPOAuthRefreshToken entity.
+// If the MCPOAuthRefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthRefreshTokenMutation) OldRotatedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRotatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRotatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRotatedAt: %w", err)
+	}
+	return oldValue.RotatedAt, nil
+}
+
+// ClearRotatedAt clears the value of the "rotated_at" field.
+func (m *MCPOAuthRefreshTokenMutation) ClearRotatedAt() {
+	m.rotated_at = nil
+	m.clearedFields[mcpoauthrefreshtoken.FieldRotatedAt] = struct{}{}
+}
+
+// RotatedAtCleared returns if the "rotated_at" field was cleared in this mutation.
+func (m *MCPOAuthRefreshTokenMutation) RotatedAtCleared() bool {
+	_, ok := m.clearedFields[mcpoauthrefreshtoken.FieldRotatedAt]
+	return ok
+}
+
+// ResetRotatedAt resets all changes to the "rotated_at" field.
+func (m *MCPOAuthRefreshTokenMutation) ResetRotatedAt() {
+	m.rotated_at = nil
+	delete(m.clearedFields, mcpoauthrefreshtoken.FieldRotatedAt)
+}
+
+// SetRevoked sets the "revoked" field.
+func (m *MCPOAuthRefreshTokenMutation) SetRevoked(b bool) {
+	m.revoked = &b
+}
+
+// Revoked returns the value of the "revoked" field in the mutation.
+func (m *MCPOAuthRefreshTokenMutation) Revoked() (r bool, exists bool) {
+	v := m.revoked
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevoked returns the old "revoked" field's value of the MCPOAuthRefreshToken entity.
+// If the MCPOAuthRefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthRefreshTokenMutation) OldRevoked(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevoked is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevoked requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevoked: %w", err)
+	}
+	return oldValue.Revoked, nil
+}
+
+// ResetRevoked resets all changes to the "revoked" field.
+func (m *MCPOAuthRefreshTokenMutation) ResetRevoked() {
+	m.revoked = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *MCPOAuthRefreshTokenMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *MCPOAuthRefreshTokenMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the MCPOAuthRefreshToken entity.
+// If the MCPOAuthRefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthRefreshTokenMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *MCPOAuthRefreshTokenMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *MCPOAuthRefreshTokenMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *MCPOAuthRefreshTokenMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the MCPOAuthRefreshToken entity.
+// If the MCPOAuthRefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthRefreshTokenMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *MCPOAuthRefreshTokenMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the MCPOAuthRefreshTokenMutation builder.
+func (m *MCPOAuthRefreshTokenMutation) Where(ps ...predicate.MCPOAuthRefreshToken) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the MCPOAuthRefreshTokenMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *MCPOAuthRefreshTokenMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.MCPOAuthRefreshToken, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *MCPOAuthRefreshTokenMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *MCPOAuthRefreshTokenMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (MCPOAuthRefreshToken).
+func (m *MCPOAuthRefreshTokenMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *MCPOAuthRefreshTokenMutation) Fields() []string {
+	fields := make([]string, 0, 10)
+	if m.grant_id != nil {
+		fields = append(fields, mcpoauthrefreshtoken.FieldGrantID)
+	}
+	if m.parent_id != nil {
+		fields = append(fields, mcpoauthrefreshtoken.FieldParentID)
+	}
+	if m.user_id != nil {
+		fields = append(fields, mcpoauthrefreshtoken.FieldUserID)
+	}
+	if m.client_id != nil {
+		fields = append(fields, mcpoauthrefreshtoken.FieldClientID)
+	}
+	if m.token_hash != nil {
+		fields = append(fields, mcpoauthrefreshtoken.FieldTokenHash)
+	}
+	if m.resource != nil {
+		fields = append(fields, mcpoauthrefreshtoken.FieldResource)
+	}
+	if m.rotated_at != nil {
+		fields = append(fields, mcpoauthrefreshtoken.FieldRotatedAt)
+	}
+	if m.revoked != nil {
+		fields = append(fields, mcpoauthrefreshtoken.FieldRevoked)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, mcpoauthrefreshtoken.FieldExpiresAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, mcpoauthrefreshtoken.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *MCPOAuthRefreshTokenMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case mcpoauthrefreshtoken.FieldGrantID:
+		return m.GrantID()
+	case mcpoauthrefreshtoken.FieldParentID:
+		return m.ParentID()
+	case mcpoauthrefreshtoken.FieldUserID:
+		return m.UserID()
+	case mcpoauthrefreshtoken.FieldClientID:
+		return m.ClientID()
+	case mcpoauthrefreshtoken.FieldTokenHash:
+		return m.TokenHash()
+	case mcpoauthrefreshtoken.FieldResource:
+		return m.Resource()
+	case mcpoauthrefreshtoken.FieldRotatedAt:
+		return m.RotatedAt()
+	case mcpoauthrefreshtoken.FieldRevoked:
+		return m.Revoked()
+	case mcpoauthrefreshtoken.FieldExpiresAt:
+		return m.ExpiresAt()
+	case mcpoauthrefreshtoken.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *MCPOAuthRefreshTokenMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case mcpoauthrefreshtoken.FieldGrantID:
+		return m.OldGrantID(ctx)
+	case mcpoauthrefreshtoken.FieldParentID:
+		return m.OldParentID(ctx)
+	case mcpoauthrefreshtoken.FieldUserID:
+		return m.OldUserID(ctx)
+	case mcpoauthrefreshtoken.FieldClientID:
+		return m.OldClientID(ctx)
+	case mcpoauthrefreshtoken.FieldTokenHash:
+		return m.OldTokenHash(ctx)
+	case mcpoauthrefreshtoken.FieldResource:
+		return m.OldResource(ctx)
+	case mcpoauthrefreshtoken.FieldRotatedAt:
+		return m.OldRotatedAt(ctx)
+	case mcpoauthrefreshtoken.FieldRevoked:
+		return m.OldRevoked(ctx)
+	case mcpoauthrefreshtoken.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	case mcpoauthrefreshtoken.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown MCPOAuthRefreshToken field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthRefreshTokenMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case mcpoauthrefreshtoken.FieldGrantID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGrantID(v)
+		return nil
+	case mcpoauthrefreshtoken.FieldParentID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetParentID(v)
+		return nil
+	case mcpoauthrefreshtoken.FieldUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUserID(v)
+		return nil
+	case mcpoauthrefreshtoken.FieldClientID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientID(v)
+		return nil
+	case mcpoauthrefreshtoken.FieldTokenHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokenHash(v)
+		return nil
+	case mcpoauthrefreshtoken.FieldResource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResource(v)
+		return nil
+	case mcpoauthrefreshtoken.FieldRotatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRotatedAt(v)
+		return nil
+	case mcpoauthrefreshtoken.FieldRevoked:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevoked(v)
+		return nil
+	case mcpoauthrefreshtoken.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	case mcpoauthrefreshtoken.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthRefreshToken field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *MCPOAuthRefreshTokenMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *MCPOAuthRefreshTokenMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPOAuthRefreshTokenMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown MCPOAuthRefreshToken numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *MCPOAuthRefreshTokenMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(mcpoauthrefreshtoken.FieldParentID) {
+		fields = append(fields, mcpoauthrefreshtoken.FieldParentID)
+	}
+	if m.FieldCleared(mcpoauthrefreshtoken.FieldRotatedAt) {
+		fields = append(fields, mcpoauthrefreshtoken.FieldRotatedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *MCPOAuthRefreshTokenMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *MCPOAuthRefreshTokenMutation) ClearField(name string) error {
+	switch name {
+	case mcpoauthrefreshtoken.FieldParentID:
+		m.ClearParentID()
+		return nil
+	case mcpoauthrefreshtoken.FieldRotatedAt:
+		m.ClearRotatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthRefreshToken nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *MCPOAuthRefreshTokenMutation) ResetField(name string) error {
+	switch name {
+	case mcpoauthrefreshtoken.FieldGrantID:
+		m.ResetGrantID()
+		return nil
+	case mcpoauthrefreshtoken.FieldParentID:
+		m.ResetParentID()
+		return nil
+	case mcpoauthrefreshtoken.FieldUserID:
+		m.ResetUserID()
+		return nil
+	case mcpoauthrefreshtoken.FieldClientID:
+		m.ResetClientID()
+		return nil
+	case mcpoauthrefreshtoken.FieldTokenHash:
+		m.ResetTokenHash()
+		return nil
+	case mcpoauthrefreshtoken.FieldResource:
+		m.ResetResource()
+		return nil
+	case mcpoauthrefreshtoken.FieldRotatedAt:
+		m.ResetRotatedAt()
+		return nil
+	case mcpoauthrefreshtoken.FieldRevoked:
+		m.ResetRevoked()
+		return nil
+	case mcpoauthrefreshtoken.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	case mcpoauthrefreshtoken.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPOAuthRefreshToken field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *MCPOAuthRefreshTokenMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *MCPOAuthRefreshTokenMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *MCPOAuthRefreshTokenMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *MCPOAuthRefreshTokenMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *MCPOAuthRefreshTokenMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *MCPOAuthRefreshTokenMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *MCPOAuthRefreshTokenMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthRefreshToken unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *MCPOAuthRefreshTokenMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown MCPOAuthRefreshToken edge %s", name)
 }
 
 // MaintenanceOperationMutation represents an operation that mutates the MaintenanceOperation nodes in the graph.

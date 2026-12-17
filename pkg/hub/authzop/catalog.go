@@ -299,6 +299,11 @@ var EntryPointExemptions = []EntryPointExemption{
 	{Pattern: "GET /api/v1/test-infra/status", Kind: ExemptionPublicEndpoint, Reason: "Test-identity gate status for the web banner, four bools and the issuer audience, no other data", Owner: "route_metadata.go"},
 	{Pattern: "POST /api/v1/csp-reports", Kind: ExemptionPublicEndpoint, Reason: "Browser policy reports for the web pages, rate limited, logged and never stored, returns no data", Owner: "route_metadata.go"},
 	{Pattern: "/github-app/setup", Kind: ExemptionPublicEndpoint, Reason: "GitHub App setup callback, pre-authentication", Owner: "route_metadata.go"},
+	{Pattern: "/oauth/authorize", Kind: ExemptionPublicEndpoint, Reason: "MCP OAuth 2.1 authorization entry point, pre-authentication (redirects unauthenticated users to /auth/login), experiment-gated", Owner: "route_metadata.go"},
+	{Pattern: "/api/v1/mcp-oauth/protected-resource-metadata", Kind: ExemptionPublicEndpoint, Reason: "MCP OAuth 2.1 RFC 9728 Protected Resource Metadata, public standard, experiment-gated", Owner: "route_metadata.go"},
+	{Pattern: "/api/v1/mcp-oauth/authorization-server-metadata", Kind: ExemptionPublicEndpoint, Reason: "MCP OAuth 2.1 RFC 8414 Authorization Server Metadata, public standard, experiment-gated", Owner: "route_metadata.go"},
+	{Pattern: "/api/v1/mcp-oauth/token", Kind: ExemptionPublicEndpoint, Reason: "MCP OAuth 2.1 token exchange, pre-authentication (PKCE S256 + single-use code), experiment-gated", Owner: "route_metadata.go", Response: ResponseCredential},
+	{Pattern: "/api/v1/oauth/consent/{id}", Kind: ExemptionAuthenticationOnly, Reason: "MCP OAuth 2.1 interactive human web-session consent view and approval, inline session and project-membership checks in handler, experiment-gated", Owner: "route_metadata.go", Response: ResponseCredential},
 	{Pattern: "GET /.well-known/openid-configuration", Kind: ExemptionPublicEndpoint, Reason: "OIDC discovery, public standard", Owner: "route_metadata.go"},
 	{Pattern: "GET /.well-known/jwks.json", Kind: ExemptionPublicEndpoint, Reason: "OIDC JWKS, public standard", Owner: "route_metadata.go"},
 

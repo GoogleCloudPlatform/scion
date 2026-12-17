@@ -129,7 +129,7 @@ func conduitAuthTypeCapturesSessionGeneration(t string) bool {
 	switch t {
 	case AuthTypeJWT:
 		return true
-	case AuthTypeUAT, AuthTypeDevToken, AuthTypeAgent, AuthTypeBroker, AuthTypeProxy,
+	case AuthTypeUAT, AuthTypeOAuth, AuthTypeDevToken, AuthTypeAgent, AuthTypeBroker, AuthTypeProxy,
 		AuthTypeFederation, AuthTypeSignedURL, AuthTypeExternalBearer, AuthTypeAgentDelegation, AuthTypeSCIM:
 		return false
 	default:
