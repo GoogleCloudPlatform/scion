@@ -62,7 +62,7 @@ func (s *mcpGrantService) List(ctx context.Context) (*ListMCPGrantsResponse, err
 	if err != nil {
 		return nil, err
 	}
-	return apiclient.DecodeResponse[ListMCPGrantsResponse](resp)
+	return apiclient.DecodeRequired[ListMCPGrantsResponse](resp)
 }
 
 func (s *mcpGrantService) Revoke(ctx context.Context, id string) error {
