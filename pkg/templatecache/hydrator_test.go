@@ -119,6 +119,7 @@ func (m *mockHubClient) Secrets() hubclient.SecretService                       
 func (m *mockHubClient) Auth() hubclient.AuthService                                      { return nil }
 func (m *mockHubClient) Experiments() hubclient.ExperimentService                         { return nil }
 func (m *mockHubClient) Tokens() hubclient.TokenService                                   { return nil }
+func (m *mockHubClient) MCPGrants() hubclient.MCPGrantService                             { return nil }
 func (m *mockHubClient) Notifications() hubclient.NotificationService                     { return nil }
 func (m *mockHubClient) Subscriptions() hubclient.SubscriptionService                     { return nil }
 func (m *mockHubClient) SubscriptionTemplates() hubclient.SubscriptionTemplateService     { return nil }
