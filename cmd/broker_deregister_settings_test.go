@@ -103,6 +103,8 @@ func runDeregisterWithSettings(t *testing.T, fileName, content string) (settings
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runtime-brokers/"+brokerID+"/projects":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"projects": []interface{}{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents" && r.URL.Query().Get("runtimeBrokerId") == brokerID:
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"agents": []interface{}{}})
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/runtime-brokers/"+brokerID:
 			deleted = true
 			w.WriteHeader(http.StatusNoContent)
@@ -316,4 +318,68 @@ func TestRemoveHubConnectionSetting_ReadsUnderLock(t *testing.T) {
 	after := readFlatYAML(t, path)
 	assert.Equal(t, "https://b.example.com", after["hub_connections.other.endpoint"], "the entry added before the lock was released must survive")
 	assert.NotContains(t, after, "hub_connections.myhub.endpoint")
+}
+
+func TestBrokerDeregister_RefusesWithTerminalAgent(t *testing.T) {
+	const brokerID = "33333333-3333-3333-3333-333333333333"
+	var deleted bool
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runtime-brokers/"+brokerID+"/projects":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"projects": []interface{}{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents" && r.URL.Query().Get("runtimeBrokerId") == brokerID:
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"agents": []map[string]interface{}{
+					{
+						"id":        "aa5691bc-0000-0000-0000-000000000009",
+						"name":      "legacy-done",
+						"projectId": "proj-legacy",
+						"project":   "scion-community",
+						"phase":     "stopped",
+					},
+				},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/runtime-brokers/"+brokerID:
+			deleted = true
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(hub.Close)
+
+	home, globalDir := brokerTestHome(t)
+	t.Setenv("SCION_HUB_ENDPOINT", hub.URL)
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte("schema_version: \"1\"\n"), 0644))
+
+	credStore := brokercredentials.NewMultiStore("")
+	require.NoError(t, credStore.Save(&brokercredentials.BrokerCredentials{
+		Name:         "myhub",
+		BrokerID:     brokerID,
+		SecretKey:    "c2VjcmV0",
+		HubEndpoint:  hub.URL,
+		RegisteredAt: time.Now(),
+	}))
+
+	savedProjectPath, savedAutoConfirm, savedName := projectPath, autoConfirm, brokerDeregisterName
+	t.Cleanup(func() {
+		projectPath, autoConfirm, brokerDeregisterName = savedProjectPath, savedAutoConfirm, savedName
+	})
+	projectPath = setupSecretProject(t, home, hub.URL)
+	autoConfirm = true
+	brokerDeregisterName = ""
+
+	err := runBrokerDeregister(brokerDeregisterCmd, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "aa5691bc-0000-0000-0000-000000000009")
+	assert.Contains(t, err.Error(), "legacy-done")
+	assert.Contains(t, err.Error(), "scion-community")
+	assert.Contains(t, err.Error(), "stopped")
+	assert.Contains(t, err.Error(), "scion delete")
+	assert.False(t, deleted, "deregister must not delete the broker row while agents still reference it")
+
+	remaining, listErr := credStore.List()
+	require.NoError(t, listErr)
+	assert.Len(t, remaining, 1, "local credentials must be preserved when deregister is refused")
 }

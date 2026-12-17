@@ -2439,6 +2439,12 @@ func runHubBrokersDelete(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Refuse deletion while any agent (including terminal ones) still references
+	// this broker; deleting the row would strand them as runtime_broker_missing.
+	if err := checkBrokerHasNoAgents(ctx, client, broker.ID); err != nil {
+		return err
+	}
+
 	// Extract project names for the confirmation prompt
 	projectNames := make([]string, len(broker.Projects))
 	for i, g := range broker.Projects {

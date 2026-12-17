@@ -1037,6 +1037,13 @@ func runBrokerDeregister(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// Refuse deregistration while any agent (including terminal ones) still
+	// references this broker; deleting the row would strand them as
+	// runtime_broker_missing.
+	if err := checkBrokerHasNoAgents(ctx, client, brokerID); err != nil {
+		return err
+	}
+
 	// Show confirmation prompt with project list
 	if !hubsync.ShowBrokerDeregistrationPrompt(brokerID, projectNames, autoConfirm) {
 		return fmt.Errorf("deregistration cancelled")
