@@ -127,12 +127,12 @@ func TestPassthrough_CloudRunSandbox_TranslatesToAssign(t *testing.T) {
 	// The annotation should indicate translation.
 	assert.Equal(t, "passthrough", resp.Agent.Annotations["scion.dev/gcp-identity-translated-from"])
 
-	// The broker's sole profile, which the mode was decided on, is recorded.
-	assert.Equal(t, "default", resp.Agent.AppliedConfig.Profile)
+	// Flat brokers do not stamp a profile name onto AppliedConfig or CreateInputs.
+	assert.Empty(t, resp.Agent.AppliedConfig.Profile)
 	stored, err := s.GetAgent(context.Background(), resp.Agent.ID)
 	require.NoError(t, err)
 	require.NotNil(t, stored.AppliedConfig.CreateInputs)
-	assert.Equal(t, "default", stored.AppliedConfig.CreateInputs.Profile)
+	assert.Empty(t, stored.AppliedConfig.CreateInputs.Profile)
 }
 
 // TestPassthrough_CloudRunSandbox_SARecordCreated verifies that the translation
@@ -321,156 +321,24 @@ func useLocalAndSandboxProfiles(t *testing.T, s store.Store, brokerID, defaultPr
 	})
 }
 
-// setProjectActiveProfile sets the project's active-profile setting.
-func setProjectActiveProfile(t *testing.T, s store.Store, projectID, profile string) {
-	t.Helper()
-	ctx := context.Background()
-	proj, err := s.GetProject(ctx, projectID)
-	require.NoError(t, err)
-	if proj.Annotations == nil {
-		proj.Annotations = map[string]string{}
-	}
-	proj.Annotations[projectSettingActiveProfile] = profile
-	require.NoError(t, s.UpdateProject(ctx, proj))
-}
-
-// TestPassthrough_CreateFollowsResolvedProfileType: an explicit passthrough
-// create on a broker with both a docker and a cloudrun-sandbox profile is
-// translated to assign only when the profile the agent resolves to (request
-// profile, else the project's active profile, else the broker default) is
-// the cloudrun-sandbox one. That profile is recorded on the agent and in its
-// create inputs whichever way the mode goes; an unresolvable profile is not
-// recorded.
-func TestPassthrough_CreateFollowsResolvedProfileType(t *testing.T) {
-	tests := []struct {
-		name                 string
-		requestProfile       string
-		projectActiveProfile string
-		brokerDefault        string
-		wantTranslated       bool
-		wantProfile          string
-	}{
-		{
-			name:           "request names the docker profile",
-			requestProfile: "local",
-			brokerDefault:  "sandbox",
-			wantProfile:    "local",
-		},
-		{
-			name:           "request names the cloudrun-sandbox profile",
-			requestProfile: "sandbox",
-			brokerDefault:  "local",
-			wantTranslated: true,
-			wantProfile:    "sandbox",
-		},
-		{
-			name:                 "request profile wins over the project active profile",
-			requestProfile:       "local",
-			projectActiveProfile: "sandbox",
-			brokerDefault:        "sandbox",
-			wantProfile:          "local",
-		},
-		{
-			name:                 "project active profile is the cloudrun-sandbox profile",
-			projectActiveProfile: "sandbox",
-			brokerDefault:        "local",
-			wantTranslated:       true,
-			wantProfile:          "sandbox",
-		},
-		{
-			name:                 "project active profile is the docker profile",
-			projectActiveProfile: "local",
-			brokerDefault:        "sandbox",
-			wantProfile:          "local",
-		},
-		{
-			name:          "broker default is the docker profile",
-			brokerDefault: "local",
-			wantProfile:   "local",
-		},
-		{
-			name:           "broker default is the cloudrun-sandbox profile",
-			brokerDefault:  "sandbox",
-			wantTranslated: true,
-			wantProfile:    "sandbox",
-		},
-		{
-			name: "no profile resolvable",
-		},
-	}
-	for i, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			hostSAEmail := "broker-host@mixed-create.iam.gserviceaccount.com"
-			owner := ptUser(tid(fmt.Sprintf("user-mixed-create-%d", i)), fmt.Sprintf("mixed-create-%d@test.com", i), store.UserRoleMember)
-			srv, s, project, broker := setupPassthroughSandboxServer(t, owner, hostSAEmail, "mixed-create")
-			useLocalAndSandboxProfiles(t, s, broker.ID, tc.brokerDefault)
-			if tc.projectActiveProfile != "" {
-				setProjectActiveProfile(t, s, project.ID, tc.projectActiveProfile)
-			}
-			enforceSAAssign(srv, store.NewFakeCallerPermissionChecker().AllowTarget(hostSAEmail))
-
-			rec := doRequestAsUser(t, srv, owner, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-				Name:      "pt-mixed-create",
-				ProjectID: project.ID,
-				Task:      "passthrough on a broker with two profiles",
-				GCPIdentity: &GCPIdentityAssignment{
-					MetadataMode: "passthrough",
-				},
-			})
-			require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
-
-			var resp CreateAgentResponse
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-			require.NotNil(t, resp.Agent.AppliedConfig)
-			gcpID := resp.Agent.AppliedConfig.GCPIdentity
-			require.NotNil(t, gcpID)
-
-			stored, err := s.GetAgent(context.Background(), resp.Agent.ID)
-			require.NoError(t, err)
-			require.NotNil(t, stored.AppliedConfig)
-			require.NotNil(t, stored.AppliedConfig.CreateInputs)
-			assert.Equal(t, tc.wantProfile, stored.AppliedConfig.Profile)
-			assert.Equal(t, tc.wantProfile, stored.AppliedConfig.CreateInputs.Profile)
-
-			if !tc.wantTranslated {
-				assert.Equal(t, store.GCPMetadataModePassthrough, gcpID.MetadataMode)
-				assert.Empty(t, gcpID.ServiceAccountID)
-				assert.Empty(t, gcpID.ServiceAccountEmail)
-				assert.Empty(t, resp.Agent.Annotations["scion.dev/gcp-identity-translated-from"])
-				return
-			}
-			assert.Equal(t, store.GCPMetadataModeAssign, gcpID.MetadataMode)
-			assert.Equal(t, hostSAEmail, gcpID.ServiceAccountEmail)
-			assert.NotEmpty(t, gcpID.ServiceAccountID)
-			assert.Equal(t, "passthrough", resp.Agent.Annotations["scion.dev/gcp-identity-translated-from"])
-		})
-	}
-}
-
 // TestPassthrough_PatchFollowsAgentProfileType: PATCH to passthrough on a
-// broker with both a docker and a cloudrun-sandbox profile is translated to
-// assign only when the agent's profile is the cloudrun-sandbox one.
+// flat broker is translated to assign only when the broker's runtime target
+// is cloudrun-sandbox, and stays passthrough on docker.
 func TestPassthrough_PatchFollowsAgentProfileType(t *testing.T) {
 	tests := []struct {
 		name           string
-		agentProfile   string
+		brokerTarget   string
 		wantTranslated bool
 	}{
-		{name: "docker profile stays passthrough", agentProfile: "local"},
-		{name: "cloudrun-sandbox profile is translated", agentProfile: "sandbox", wantTranslated: true},
+		{name: "docker broker stays passthrough", brokerTarget: "local"},
+		{name: "cloudrun-sandbox broker is translated", brokerTarget: "sandbox", wantTranslated: true},
 	}
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			hostSAEmail := "broker-host@mixed-patch.iam.gserviceaccount.com"
 			owner := ptUser(tid(fmt.Sprintf("user-mixed-patch-%d", i)), fmt.Sprintf("mixed-patch-%d@test.com", i), store.UserRoleMember)
 			srv, s, project, broker := setupPassthroughSandboxServer(t, owner, hostSAEmail, "mixed-patch")
-			// The broker default is the other profile, so only the agent's
-			// own profile can produce the expected result.
-			brokerDefault := "sandbox"
-			if tc.agentProfile == "sandbox" {
-				brokerDefault = "local"
-			}
-			useLocalAndSandboxProfiles(t, s, broker.ID, brokerDefault)
+			useLocalAndSandboxProfiles(t, s, broker.ID, tc.brokerTarget)
 			enforceSAAssign(srv, store.NewFakeCallerPermissionChecker().AllowTarget(hostSAEmail))
 
 			agent := &store.Agent{
@@ -481,7 +349,6 @@ func TestPassthrough_PatchFollowsAgentProfileType(t *testing.T) {
 				Phase:           string(state.PhaseCreated),
 				RuntimeBrokerID: broker.ID,
 				AppliedConfig: &store.AgentAppliedConfig{
-					Profile: tc.agentProfile,
 					GCPIdentity: &store.GCPIdentityConfig{
 						MetadataMode: store.GCPMetadataModeBlock,
 					},
@@ -590,186 +457,4 @@ func TestPassthrough_PatchProjectLookupFailureFailsRequest(t *testing.T) {
 	assert.Equal(t, store.GCPMetadataModeBlock, stored.AppliedConfig.GCPIdentity.MetadataMode,
 		"a failed PATCH leaves the identity unchanged")
 	assert.Empty(t, stored.Annotations["scion.dev/gcp-identity-translated-from"])
-}
-
-// TestPassthrough_PatchUsesProjectActiveProfile: PATCH to passthrough for an
-// agent that names no profile resolves the project's active profile before
-// the broker default, and records the profile it resolved.
-func TestPassthrough_PatchUsesProjectActiveProfile(t *testing.T) {
-	tests := []struct {
-		name                 string
-		projectActiveProfile string
-		brokerDefault        string
-		wantTranslated       bool
-	}{
-		{name: "docker project active profile stays passthrough", projectActiveProfile: "local", brokerDefault: "sandbox"},
-		{name: "cloudrun-sandbox project active profile is translated", projectActiveProfile: "sandbox", brokerDefault: "local", wantTranslated: true},
-	}
-	for i, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			hostSAEmail := "broker-host@project-patch.iam.gserviceaccount.com"
-			owner := ptUser(tid(fmt.Sprintf("user-project-patch-%d", i)), fmt.Sprintf("project-patch-%d@test.com", i), store.UserRoleMember)
-			srv, s, project, broker := setupPassthroughSandboxServer(t, owner, hostSAEmail, "project-patch")
-			// The broker default is the other profile, so only the project's
-			// active profile can produce the expected result.
-			useLocalAndSandboxProfiles(t, s, broker.ID, tc.brokerDefault)
-			setProjectActiveProfile(t, s, project.ID, tc.projectActiveProfile)
-			enforceSAAssign(srv, store.NewFakeCallerPermissionChecker().AllowTarget(hostSAEmail))
-
-			agent := &store.Agent{
-				ID:              tid(fmt.Sprintf("agent-project-patch-%d", i)),
-				Slug:            "pt-project-patch",
-				Name:            "pt-project-patch",
-				ProjectID:       project.ID,
-				Phase:           string(state.PhaseCreated),
-				RuntimeBrokerID: broker.ID,
-				AppliedConfig: &store.AgentAppliedConfig{
-					GCPIdentity: &store.GCPIdentityConfig{
-						MetadataMode: store.GCPMetadataModeBlock,
-					},
-					CreateInputs: &store.AgentCreateInputs{},
-				},
-				OwnerID:   owner.ID,
-				CreatedBy: owner.ID,
-				Created:   time.Now(),
-				Updated:   time.Now(),
-			}
-			require.NoError(t, s.CreateAgent(context.Background(), agent))
-
-			rec := doRequestAsUser(t, srv, owner, http.MethodPatch, "/api/v1/agents/"+agent.ID, map[string]interface{}{
-				"gcp_identity": map[string]string{
-					"metadata_mode": "passthrough",
-				},
-			})
-			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
-
-			stored, err := s.GetAgent(context.Background(), agent.ID)
-			require.NoError(t, err)
-			require.NotNil(t, stored.AppliedConfig)
-			assert.Equal(t, tc.projectActiveProfile, stored.AppliedConfig.Profile)
-			require.NotNil(t, stored.AppliedConfig.CreateInputs)
-			assert.Equal(t, tc.projectActiveProfile, stored.AppliedConfig.CreateInputs.Profile)
-			gcpID := stored.AppliedConfig.GCPIdentity
-			require.NotNil(t, gcpID)
-			if !tc.wantTranslated {
-				assert.Equal(t, store.GCPMetadataModePassthrough, gcpID.MetadataMode)
-				assert.Empty(t, gcpID.ServiceAccountID)
-				assert.Empty(t, gcpID.ServiceAccountEmail)
-				return
-			}
-			assert.Equal(t, store.GCPMetadataModeAssign, gcpID.MetadataMode)
-			assert.Equal(t, hostSAEmail, gcpID.ServiceAccountEmail)
-			assert.NotEmpty(t, gcpID.ServiceAccountID)
-		})
-	}
-}
-
-// profileRecordingDispatcher is a createAgentDispatcher that records the
-// profile and GCP settings each start is dispatched with.
-type profileRecordingDispatcher struct {
-	createAgentDispatcher
-	startedProfile string
-	startedGCP     *store.GCPIdentityConfig
-}
-
-func (d *profileRecordingDispatcher) DispatchAgentStart(_ context.Context, agent *store.Agent, _ string, _ bool) error {
-	d.startCalled = true
-	if agent.AppliedConfig != nil {
-		d.startedProfile = agent.AppliedConfig.Profile
-		if agent.AppliedConfig.GCPIdentity != nil {
-			g := *agent.AppliedConfig.GCPIdentity
-			d.startedGCP = &g
-		}
-	}
-	agent.Phase = string(state.PhaseRunning)
-	return nil
-}
-
-// TestPassthrough_RecordedProfileSurvivesProjectActiveProfileChange: the
-// profile a passthrough create resolved from the project's active profile is
-// recorded, so after the project's active profile changes, a later start and
-// a reincarnation both use that profile and the GCP settings decided for it.
-func TestPassthrough_RecordedProfileSurvivesProjectActiveProfileChange(t *testing.T) {
-	tests := []struct {
-		name           string
-		atCreate       string
-		later          string
-		wantTranslated bool
-	}{
-		{name: "cloudrun-sandbox profile at create", atCreate: "sandbox", later: "local", wantTranslated: true},
-		{name: "docker profile at create", atCreate: "local", later: "sandbox"},
-	}
-	for i, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			hostSAEmail := "broker-host@recorded-profile.iam.gserviceaccount.com"
-			owner := ptUser(tid(fmt.Sprintf("user-recorded-profile-%d", i)), fmt.Sprintf("recorded-profile-%d@test.com", i), store.UserRoleMember)
-			srv, s, project, broker := setupPassthroughSandboxServer(t, owner, hostSAEmail, "recorded-profile")
-			// The broker default is the later profile, so falling back to it
-			// would also give the wrong answer.
-			useLocalAndSandboxProfiles(t, s, broker.ID, tc.later)
-			setProjectActiveProfile(t, s, project.ID, tc.atCreate)
-			enforceSAAssign(srv, store.NewFakeCallerPermissionChecker().AllowTarget(hostSAEmail))
-			disp := &profileRecordingDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
-			srv.SetDispatcher(disp)
-
-			assertGCP := func(t *testing.T, gcpID *store.GCPIdentityConfig) {
-				t.Helper()
-				require.NotNil(t, gcpID)
-				if !tc.wantTranslated {
-					assert.Equal(t, store.GCPMetadataModePassthrough, gcpID.MetadataMode)
-					assert.Empty(t, gcpID.ServiceAccountEmail)
-					return
-				}
-				assert.Equal(t, store.GCPMetadataModeAssign, gcpID.MetadataMode)
-				assert.Equal(t, hostSAEmail, gcpID.ServiceAccountEmail)
-			}
-
-			rec := doRequestAsUser(t, srv, owner, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-				Name:      "pt-recorded-profile",
-				ProjectID: project.ID,
-				Task:      "passthrough with the project active profile",
-				GCPIdentity: &GCPIdentityAssignment{
-					MetadataMode: "passthrough",
-				},
-			})
-			require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
-			var resp CreateAgentResponse
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-
-			// The create dispatch names the profile, which the broker keeps
-			// for the agent's later starts.
-			require.NotNil(t, disp.capturedAgent)
-			require.NotNil(t, disp.capturedAgent.AppliedConfig)
-			assert.Equal(t, tc.atCreate, disp.capturedAgent.AppliedConfig.Profile)
-			assertGCP(t, disp.capturedAgent.AppliedConfig.GCPIdentity)
-
-			setProjectActiveProfile(t, s, project.ID, tc.later)
-
-			// Start: stop the agent in the store, then start it.
-			stopped, err := s.GetAgent(ctx, resp.Agent.ID)
-			require.NoError(t, err)
-			stopped.Phase = string(state.PhaseStopped)
-			require.NoError(t, s.UpdateAgent(ctx, stopped))
-			require.NoError(t, s.UpdateAgentStatus(ctx, stopped.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
-			rec = doRequestAsUser(t, srv, owner, http.MethodPost, "/api/v1/agents/"+resp.Agent.ID+"/start", nil)
-			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
-			require.True(t, disp.startCalled)
-			assert.Equal(t, tc.atCreate, disp.startedProfile)
-			assertGCP(t, disp.startedGCP)
-
-			// Reincarnate: the next generation's config.
-			stored, err := s.GetAgent(ctx, resp.Agent.ID)
-			require.NoError(t, err)
-			proj, err := s.GetProject(ctx, project.ID)
-			require.NoError(t, err)
-			fresh, _, err := srv.buildFreshAppliedConfig(ctx, stored, proj, "")
-			require.NoError(t, err)
-			require.NotNil(t, fresh)
-			assert.Equal(t, tc.atCreate, fresh.Profile)
-			require.NotNil(t, fresh.CreateInputs)
-			assert.Equal(t, tc.atCreate, fresh.CreateInputs.Profile)
-			assertGCP(t, fresh.GCPIdentity)
-		})
-	}
 }
