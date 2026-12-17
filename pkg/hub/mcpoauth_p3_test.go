@@ -144,6 +144,9 @@ func seedTestMCPOAuthTokens(t *testing.T, s store.Store, userID, suffix string, 
 
 func TestMCPOAuth_SSEStreamCredentialRecheck(t *testing.T) {
 	srv, s := testServer(t)
+	ep := NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	srv.SetEventPublisher(ep)
 	ctx := context.Background()
 	setMCPOAuthTestExperiments(t, srv, map[string]bool{
 		experiments.MCPServer: true,
