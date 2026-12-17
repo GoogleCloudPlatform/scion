@@ -468,10 +468,11 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	const maxIterations = 10
 	var matched []HTMLThreadSummary
 	var next *HTMLThreadCursor
 	cursor := after
-	for len(matched) < limit {
+	for iter := 0; iter < maxIterations && len(matched) < limit; iter++ {
 		batch, batchNext, err := b.store.ListHTMLThreads(ctx, HTMLThreadQuery{
 			ArtifactID:     a.ID,
 			State:          state,
@@ -492,7 +493,7 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 			break
 		}
 		var hasMoreAfterPage bool
-		for i, ts := range batch {
+		for _, ts := range batch {
 			att, _ := htmlThreadAttachment(ts.Thread, v.Seq, idx)
 			if location == "attached" && att != "attached" {
 				continue
@@ -504,7 +505,6 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 				matched = append(matched, ts)
 			} else {
 				hasMoreAfterPage = true
-				_ = i
 				break
 			}
 		}
@@ -520,6 +520,10 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 		if len(matched) >= limit {
 			last := matched[len(matched)-1]
 			next = &HTMLThreadCursor{LastActivityAt: last.Thread.LastActivityAt, ID: last.Thread.ID}
+			break
+		}
+		if iter == maxIterations-1 {
+			next = batchNext
 			break
 		}
 		cursor = batchNext

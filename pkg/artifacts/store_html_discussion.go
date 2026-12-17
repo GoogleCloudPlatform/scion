@@ -1460,7 +1460,9 @@ func (s *sqlStore) AssociateHTMLThreadTag(ctx context.Context, in AssociateHTMLT
 	if t.FollowingTag != "" {
 		if t.FollowingTag == in.Tag && t.FollowingFromSeq != nil && *t.FollowingFromSeq == in.TargetSeq {
 			var rev sql.NullInt64
-			_ = tx.QueryRowContext(ctx, s.rebind(`SELECT revision FROM artifact_html_change WHERE artifact_id = ?`), in.ArtifactID).Scan(&rev)
+			if err := tx.QueryRowContext(ctx, s.rebind(`SELECT revision FROM artifact_html_change WHERE artifact_id = ?`), in.ArtifactID).Scan(&rev); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return HTMLThread{}, 0, false, fmt.Errorf("artifacts: read html change revision: %w", err)
+			}
 			return t, rev.Int64, false, nil
 		}
 		return HTMLThread{}, 0, false, ErrHTMLTagConflict

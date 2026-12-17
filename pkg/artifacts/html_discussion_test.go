@@ -1068,6 +1068,93 @@ func TestHTMLDiscussionPhase2MultiVersionProjectionAndPagination(t *testing.T) {
 	}
 }
 
+func TestHTMLDiscussionLocationFilterIterationCap(t *testing.T) {
+	f := newFixture(t, false)
+	h := &htmlFeatureHost{
+		fakeHost: f.host,
+		features: map[string]bool{FeatureHTMLReviews: true},
+	}
+	f.svc.host = h
+
+	artID := publishTestHTMLArtifact(t, f,
+		`<html><body><div data-review-id="alpha">A</div><p>Local</p></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"alpha","file":"index.html","label":"Alpha"}]}`)
+	f.addGrant(artID, userU, GrantReview)
+
+	// Create 1 untagged thread first (oldest last_activity_at), then 12 attached
+	// threads with newer timestamps so scanning with limit=1 and location=detached
+	// hits the 10-iteration cap before reaching the detached thread.
+	tOldestDetached, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{
+		Kind:        "element",
+		File:        "index.html",
+		ElementPath: []int{1, 1},
+	}, "Oldest local thread")
+
+	_ = publishTestHTMLVersion(t, f, agentA, artID,
+		`<html><body><div data-review-id="alpha">A2</div></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"alpha","file":"index.html","label":"Alpha"}]}`)
+
+	// Seed 12 newer attached threads directly in the store with advancing timestamps
+	// so we stay well below the per-principal HTTP rate limiter burst.
+	t0 := time.Now().UTC().Add(time.Second)
+	for i := 0; i < 12; i++ {
+		ts := t0.Add(time.Duration(i+1) * time.Second)
+		anchor := HTMLAnchor{Kind: "element", File: "index.html", Tag: "alpha"}
+		pend, _, err := f.store.CreateHTMLPending(context.Background(), HTMLPendingItem{
+			ArtifactID:    artID,
+			AuthorKind:    userU.kind,
+			AuthorRef:     userU.ref,
+			StartedSeq:    2,
+			InitialAnchor: anchor,
+			ViewedSeq:     2,
+			Anchor:        &anchor,
+			Body:          fmt.Sprintf("Attached %d", i),
+		}, uuid.NewString(), fmt.Sprintf("cap-c-%d", i), ts, MaxHTMLPendingPerActor)
+		if err != nil {
+			t.Fatalf("CreateHTMLPending[%d]: %v", i, err)
+		}
+		if _, err := f.store.SubmitHTMLDiscussion(context.Background(), HTMLSubmitInput{
+			ArtifactID:         artID,
+			ActorKind:          userU.kind,
+			ActorRef:           userU.ref,
+			OperationID:        uuid.NewString(),
+			RequestDigest:      fmt.Sprintf("cap-s-%d", i),
+			ViewedSeq:          2,
+			ExpectedCurrentSeq: 2,
+			Items:              []HTMLSubmitItemSpec{{ID: pend.ID, ExpectedRev: 1}},
+			Now:                ts,
+		}); err != nil {
+			t.Fatalf("SubmitHTMLDiscussion[%d]: %v", i, err)
+		}
+	}
+
+	// First request scans at most 10 pages (all attached), returning 0 threads and a non-empty nextCursor.
+	rec1 := f.do(&userU, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion?version=2&location=detached&limit=1", nil, nil)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("page 1 status = %d: %s", rec1.Code, rec1.Body.String())
+	}
+	var resp1 htmlDiscussionResponse
+	if err := json.Unmarshal(rec1.Body.Bytes(), &resp1); err != nil {
+		t.Fatalf("unmarshal page 1: %v", err)
+	}
+	if len(resp1.Threads) != 0 || resp1.NextCursor == "" {
+		t.Fatalf("capped page 1 = (len=%d, cursor=%q), want 0 threads and non-empty nextCursor", len(resp1.Threads), resp1.NextCursor)
+	}
+
+	// Following nextCursor resumes cleanly and finds the detached thread.
+	rec2 := f.do(&userU, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion?version=2&location=detached&limit=1&cursor="+resp1.NextCursor, nil, nil)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("page 2 status = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	var resp2 htmlDiscussionResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
+		t.Fatalf("unmarshal page 2: %v", err)
+	}
+	if len(resp2.Threads) != 1 || resp2.Threads[0].ID != tOldestDetached {
+		t.Fatalf("resumed page 2 = %+v, want single detached thread %s", resp2.Threads, tOldestDetached)
+	}
+}
+
 func TestHTMLIndexSingleflightAndLRUEviction(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, false)
