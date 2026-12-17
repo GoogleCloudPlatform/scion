@@ -17,14 +17,20 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -64,8 +70,125 @@ func routeFromContext(ctx context.Context) string {
 // Mutation Audit Helper
 // =============================================================================
 
-// mutationAuditTracker admits, tracks, and joins asynchronous mutation audit
-// writes started by Server.emitMutationAudit (ptone/scion#8111).
+// MetricMutationAuditDropped is the OTel counter name for best-effort
+// mutation audit records dropped by recordMutationAudit.
+const MetricMutationAuditDropped = "scion.hub.authz.mutation_audit.dropped"
+
+// mutationAuditDropReason is the bounded, low-cardinality set of drop reasons
+// recorded by recordMutationAudit.
+type mutationAuditDropReason uint8
+
+const (
+	mutationAuditDropValidation mutationAuditDropReason = iota
+	mutationAuditDropTimeout
+	mutationAuditDropStoreError
+	mutationAuditDropShutdown
+
+	mutationAuditDropReasonCount
+)
+
+var mutationAuditDropReasonNames = [mutationAuditDropReasonCount]string{
+	mutationAuditDropValidation: "validation",
+	mutationAuditDropTimeout:    "timeout",
+	mutationAuditDropStoreError: "store_error",
+	mutationAuditDropShutdown:   "shutdown",
+}
+
+func (r mutationAuditDropReason) String() string {
+	if r < mutationAuditDropReasonCount {
+		return mutationAuditDropReasonNames[r]
+	}
+	return "store_error"
+}
+
+// MutationAuditMetricsRecorder mirrors mutation-audit drop counts into an
+// external metrics system. Implementations must be cheap and non-blocking.
+type MutationAuditMetricsRecorder interface {
+	RecordMutationAuditDrop(reason string)
+}
+
+// OTelMutationAuditMetrics counts dropped best-effort mutation audit records
+// as scion.hub.authz.mutation_audit.dropped{reason}.
+type OTelMutationAuditMetrics struct {
+	dropped metric.Int64Counter
+}
+
+// NewOTelMutationAuditMetrics creates the mutation-audit drop counter on mp.
+func NewOTelMutationAuditMetrics(mp metric.MeterProvider) (*OTelMutationAuditMetrics, error) {
+	if mp == nil {
+		return nil, errors.New("otel mutation audit metrics: nil MeterProvider")
+	}
+	c, err := mp.Meter(instrumentationScope).Int64Counter(MetricMutationAuditDropped,
+		metric.WithUnit("{record}"),
+		metric.WithDescription("Best-effort mutation audit records dropped by recordMutationAudit, "+
+			"labelled by drop reason (validation, timeout, store_error, shutdown)."))
+	if err != nil {
+		return nil, err
+	}
+	return &OTelMutationAuditMetrics{dropped: c}, nil
+}
+
+// RecordMutationAuditDrop implements MutationAuditMetricsRecorder.
+func (m *OTelMutationAuditMetrics) RecordMutationAuditDrop(reason string) {
+	m.dropped.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("reason", reason),
+	))
+}
+
+type mutationAuditRecorderBox struct{ r MutationAuditMetricsRecorder }
+
+// mutationAuditDropCounts holds always-present in-process drop counts by
+// reason plus an optional external recorder. Its zero value is ready to use.
+type mutationAuditDropCounts struct {
+	counts   [mutationAuditDropReasonCount]atomic.Uint64
+	recorder atomic.Pointer[mutationAuditRecorderBox]
+}
+
+func (c *mutationAuditDropCounts) add(r mutationAuditDropReason) {
+	if c == nil {
+		return
+	}
+	if r >= mutationAuditDropReasonCount {
+		r = mutationAuditDropStoreError
+	}
+	c.counts[r].Add(1)
+	if box := c.recorder.Load(); box != nil {
+		box.r.RecordMutationAuditDrop(r.String())
+	}
+}
+
+func (c *mutationAuditDropCounts) setRecorder(r MutationAuditMetricsRecorder) {
+	if r == nil {
+		c.recorder.Store(nil)
+		return
+	}
+	c.recorder.Store(&mutationAuditRecorderBox{r: r})
+}
+
+// SetMutationAuditMetrics attaches an OTel mutation-audit drop counter to s.
+// In-process atomic counts are maintained regardless.
+func SetMutationAuditMetrics(s *Server, m *OTelMutationAuditMetrics) {
+	if s == nil || m == nil {
+		return
+	}
+	s.mutationAuditDrops.setRecorder(m)
+}
+
+func classifyMutationAuditDrop(writeCtx context.Context, err error) mutationAuditDropReason {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(writeCtx.Err(), context.DeadlineExceeded) {
+		return mutationAuditDropTimeout
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(writeCtx.Err(), context.Canceled) {
+		return mutationAuditDropShutdown
+	}
+	if ent.IsValidationError(err) || errors.Is(err, store.ErrInvalidInput) {
+		return mutationAuditDropValidation
+	}
+	return mutationAuditDropStoreError
+}
+
+// mutationAuditTracker admits, tracks, and joins mutation audit writes started
+// by Server.emitMutationAudit and Server.emitMutationAuditSync (ptone/scion#8111).
 //
 // Its zero value is ready to use, and admission allocates no long-lived
 // channels so an emitMutationAudit call inside a testing/synctest bubble
@@ -78,37 +201,60 @@ type mutationAuditTracker struct {
 	drained chan struct{}
 }
 
-// goTracked admits one async mutation audit write with the given per-write
-// timeout and runs fn on a tracked goroutine. Once stop has closed admission,
-// goTracked returns false without starting a goroutine.
-func (t *mutationAuditTracker) goTracked(timeout time.Duration, fn func(ctx context.Context)) bool {
+func (t *mutationAuditTracker) admit(parent context.Context, timeout time.Duration) (uint64, context.Context, context.CancelFunc, bool) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.closed {
-		t.mu.Unlock()
-		return false
+		return 0, nil, nil, false
 	}
-	writeCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	writeCtx, cancel := context.WithTimeout(parent, timeout)
 	if t.cancels == nil {
 		t.cancels = make(map[uint64]context.CancelFunc)
 	}
 	t.nextID++
 	id := t.nextID
 	t.cancels[id] = cancel
-	t.mu.Unlock()
+	return id, writeCtx, cancel, true
+}
 
+func (t *mutationAuditTracker) release(id uint64, cancel context.CancelFunc) {
+	cancel()
+	t.mu.Lock()
+	delete(t.cancels, id)
+	if len(t.cancels) == 0 && t.drained != nil {
+		close(t.drained)
+		t.drained = nil
+	}
+	t.mu.Unlock()
+}
+
+// goTracked admits one async mutation audit write with the given per-write
+// timeout and runs fn on a tracked goroutine. Once stop has closed admission,
+// goTracked returns false without starting a goroutine.
+func (t *mutationAuditTracker) goTracked(timeout time.Duration, fn func(ctx context.Context)) bool {
+	id, writeCtx, cancel, ok := t.admit(context.Background(), timeout)
+	if !ok {
+		return false
+	}
 	go func() {
-		defer func() {
-			cancel()
-			t.mu.Lock()
-			delete(t.cancels, id)
-			if len(t.cancels) == 0 && t.drained != nil {
-				close(t.drained)
-				t.drained = nil
-			}
-			t.mu.Unlock()
-		}()
+		defer t.release(id, cancel)
 		fn(writeCtx)
 	}()
+	return true
+}
+
+// runTracked admits one synchronous mutation audit write with the given
+// per-write timeout and runs fn on the caller's goroutine while registered in
+// the tracker so stop waits for it and cancels its context at the shutdown
+// bound. Once stop has closed admission, runTracked returns false without
+// running fn.
+func (t *mutationAuditTracker) runTracked(parent context.Context, timeout time.Duration, fn func(ctx context.Context)) bool {
+	id, writeCtx, cancel, ok := t.admit(context.WithoutCancel(parent), timeout)
+	if !ok {
+		return false
+	}
+	defer t.release(id, cancel)
+	fn(writeCtx)
 	return true
 }
 
@@ -222,6 +368,7 @@ func (s *Server) recordMutationAudit(ctx context.Context, record *store.Mutation
 	write := func(writeCtx context.Context) {
 		defer func() {
 			if r := recover(); r != nil {
+				s.mutationAuditDrops.add(mutationAuditDropStoreError)
 				logger.Warn("recovered panic in mutation audit emit",
 					"mutation_type", record.MutationType,
 					"target_id", record.TargetID,
@@ -229,6 +376,7 @@ func (s *Server) recordMutationAudit(ctx context.Context, record *store.Mutation
 			}
 		}()
 		if st == nil {
+			s.mutationAuditDrops.add(mutationAuditDropStoreError)
 			logger.Warn("failed to emit mutation audit record",
 				"mutation_type", record.MutationType,
 				"target_id", record.TargetID,
@@ -236,6 +384,7 @@ func (s *Server) recordMutationAudit(ctx context.Context, record *store.Mutation
 			return
 		}
 		if err := st.CreateMutationAudit(writeCtx, record); err != nil {
+			s.mutationAuditDrops.add(classifyMutationAuditDrop(writeCtx, err))
 			logger.Warn("failed to emit mutation audit record",
 				"mutation_type", record.MutationType,
 				"target_id", record.TargetID,
@@ -243,14 +392,23 @@ func (s *Server) recordMutationAudit(ctx context.Context, record *store.Mutation
 		}
 	}
 
+	timeout := auditWriteTimeout
+	if s.mutationAuditWriteTimeout > 0 {
+		timeout = s.mutationAuditWriteTimeout
+	}
+
 	if !async {
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
-		defer cancel()
-		write(writeCtx)
+		if !s.mutationAuditWork.runTracked(ctx, timeout, write) {
+			s.mutationAuditDrops.add(mutationAuditDropShutdown)
+			logger.Warn("dropped mutation audit record after audit shutdown",
+				"mutation_type", record.MutationType,
+				"target_id", record.TargetID)
+		}
 		return
 	}
 
-	if !s.mutationAuditWork.goTracked(auditWriteTimeout, write) {
+	if !s.mutationAuditWork.goTracked(timeout, write) {
+		s.mutationAuditDrops.add(mutationAuditDropShutdown)
 		logger.Warn("dropped mutation audit record after audit shutdown",
 			"mutation_type", record.MutationType,
 			"target_id", record.TargetID)

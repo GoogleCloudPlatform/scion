@@ -3971,6 +3971,11 @@ func wireHubCoreMetrics(hubSrv *hub.Server, mp metric.MeterProvider) dbmetrics.R
 	} else {
 		hubSrv.SetDecisionAuditMetrics(decisionRec)
 	}
+	if mutationAuditRec, err := hub.NewOTelMutationAuditMetrics(mp); err != nil {
+		log.Printf("WARNING: hub mutation audit metrics disabled: %v", err)
+	} else {
+		hub.SetMutationAuditMetrics(hubSrv, mutationAuditRec)
+	}
 
 	return hubDBRec
 }
