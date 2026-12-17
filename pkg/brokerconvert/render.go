@@ -319,6 +319,11 @@ func writeProjects(b *strings.Builder, s *ProjectsSection) {
 			b.WriteString("       legacy localPath link on system Global project: will be migrated without localPath on colocated --apply\n")
 		}
 	}
+	if len(s.SkippedOrphanProjectIDs) > 0 {
+		fmt.Fprintf(b, "     (skipped %s referencing deleted projects: %s)\n",
+			count(len(s.SkippedOrphanProjectIDs), "orphaned project_contributors row"),
+			strings.Join(s.SkippedOrphanProjectIDs, ", "))
+	}
 }
 
 // operatorInputPaths returns the paths of findings that require operator input

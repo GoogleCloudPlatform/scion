@@ -67,6 +67,7 @@ type applyHub struct {
 	puts                int
 	agents              map[string][]map[string]any
 	projects            map[string]*applyProject
+	orphanProjects      []string         // project IDs returned by ListProjects but missing from projects (404)
 	brokers             []map[string]any // other rows, for the name check
 	failNext            map[string]int   // "METHOD path" -> status, once
 	order               []string
@@ -195,6 +196,9 @@ func (h *applyHub) serve(w http.ResponseWriter, r *http.Request) {
 				}
 				ps = append(ps, entry)
 			}
+		}
+		for _, id := range h.orphanProjects {
+			ps = append(ps, map[string]any{"projectId": id})
 		}
 		reply(map[string]any{"projects": ps})
 	case p == rb+"/"+applyLegacyID+"/conversion-adoption/apply" && r.Method == http.MethodPost:
@@ -1211,5 +1215,99 @@ func TestApply_UnderNoWriteGuard_LoaderDoesNotRewrite(t *testing.T) {
 				strings.HasPrefix(rel, "runtime-brokers/.convert") || strings.HasPrefix(rel, "runtime-brokers/"+key)
 			assert.True(t, ok, "unexpected write under the guard: %s", rel)
 		}
+	}
+}
+
+func TestApply_SkipsOrphanedProjectRows(t *testing.T) {
+	f := newApplyFixture(t)
+	f.hub.orphanProjects = []string{"p-orphan-2", "p-orphan-1"}
+
+	rep, err := f.apply()
+	require.NoError(t, err)
+	assert.Equal(t, JournalApplied, rep.State)
+
+	p1, p2 := f.hub.projects["p-1"], f.hub.projects["p-2"]
+	assert.Contains(t, p1.providers, applyInstanceID)
+	assert.Equal(t, applyInstanceID, p1.defaultID)
+	assert.Contains(t, p2.providers, applyInstanceID)
+	assert.Equal(t, "b-other", p2.defaultID)
+
+	f.hub.mu.Lock()
+	writes := append([]string(nil), f.hub.writes...)
+	f.hub.mu.Unlock()
+	for _, w := range writes {
+		assert.NotContains(t, w, "p-orphan-1")
+		assert.NotContains(t, w, "p-orphan-2")
+	}
+
+	wantSkipped := []string{"p-orphan-1", "p-orphan-2"}
+	var js bytes.Buffer
+	require.NoError(t, WriteReportJSON(&js, rep))
+	var decoded struct {
+		SkippedOrphanProjectIDs []string `json:"skippedOrphanProjectIds"`
+	}
+	require.NoError(t, json.Unmarshal(js.Bytes(), &decoded))
+	assert.Equal(t, wantSkipped, decoded.SkippedOrphanProjectIDs)
+
+	var human bytes.Buffer
+	require.NoError(t, WriteReportHuman(&human, rep))
+	assert.Contains(t, human.String(), "Skipped orphaned project_contributors rows (2): p-orphan-1, p-orphan-2")
+
+	j, err := LoadJournal(f.g)
+	require.NoError(t, err)
+	require.NotNil(t, j)
+	rawJournal, err := json.Marshal(j)
+	require.NoError(t, err)
+	var decodedJournal struct {
+		SkippedOrphanProjectIDs []string `json:"skippedOrphanProjectIds"`
+	}
+	require.NoError(t, json.Unmarshal(rawJournal, &decodedJournal))
+	assert.Equal(t, wantSkipped, decodedJournal.SkippedOrphanProjectIDs)
+}
+
+func TestApply_Project404AfterListProvidersRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{"get returns 404", "GET /api/v1/projects/p-2"},
+		{"settings returns 404", "GET /api/v1/projects/p-2/settings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApplyFixture(t)
+			_, in := f.plan()
+			f.hub.failNext[tc.key] = http.StatusNotFound
+
+			_, err := Apply(context.Background(), f.env, in)
+			require.Error(t, err)
+			assert.Equal(t, RefuseHubRequest, refusalCode(t, err))
+			assert.Equal(t, 0, f.hub.writeCount(), "no writes on refusal")
+		})
+	}
+}
+
+func TestApply_Non404ProjectErrorStillRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		key    string
+		status int
+	}{
+		{"providers forbidden", "GET /api/v1/projects/p-2/providers", http.StatusForbidden},
+		{"providers server error", "GET /api/v1/projects/p-2/providers", http.StatusInternalServerError},
+		{"get forbidden", "GET /api/v1/projects/p-2", http.StatusForbidden},
+		{"get server error", "GET /api/v1/projects/p-2", http.StatusInternalServerError},
+		{"settings forbidden", "GET /api/v1/projects/p-2/settings", http.StatusForbidden},
+		{"settings server error", "GET /api/v1/projects/p-2/settings", http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApplyFixture(t)
+			_, in := f.plan()
+			f.hub.failNext[tc.key] = tc.status
+
+			_, err := Apply(context.Background(), f.env, in)
+			require.Error(t, err)
+			assert.Equal(t, RefuseHubRequest, refusalCode(t, err))
+			assert.Equal(t, 0, f.hub.writeCount(), "no writes on refusal")
+		})
 	}
 }

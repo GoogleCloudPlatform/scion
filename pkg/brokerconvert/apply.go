@@ -131,10 +131,11 @@ type ApplyInput struct {
 
 // run is one locked operation: the env, the journal and its report.
 type run struct {
-	ctx       context.Context
-	env       *Env
-	j         *Journal
-	colocated bool
+	ctx                   context.Context
+	env                   *Env
+	j                     *Journal
+	colocated             bool
+	skippedOrphanProjects []string
 }
 
 func (r *run) save() *Refusal {
@@ -453,6 +454,19 @@ func (r *run) applyBegin(st *applyState) *Refusal {
 				MaxAgents: &v, Capacity: ItemStatus{State: StepPending}})
 		}
 	}
+	if len(r.skippedOrphanProjects) > 0 {
+		seen := make(map[string]bool, len(r.j.SkippedOrphanProjectIDs)+len(r.skippedOrphanProjects))
+		for _, id := range r.j.SkippedOrphanProjectIDs {
+			seen[id] = true
+		}
+		for _, id := range r.skippedOrphanProjects {
+			if !seen[id] {
+				seen[id] = true
+				r.j.SkippedOrphanProjectIDs = append(r.j.SkippedOrphanProjectIDs, id)
+			}
+		}
+		sort.Strings(r.j.SkippedOrphanProjectIDs)
+	}
 	// The evidence copy and the copy of the instances step 2 writes.
 	return r.keepCopies(st.insts)
 }
@@ -711,13 +725,22 @@ func (r *run) collectProjects(legacyID string) ([]projectFacts, *Refusal) {
 	}
 	var out []projectFacts
 	var pathLinked []string
+	var skippedOrphans []string
 	for _, info := range resp.Projects {
 		f := projectFacts{id: info.ProjectID, providers: map[string]bool{}}
+		// Only treat HTTP 404 as an orphaned project_contributors row on
+		// ListProviders (which returns 403 on authorization denial and 404
+		// only when the project row does not exist). Once ListProviders
+		// confirms the project exists, any error on subsequent reads refuses.
 		provs, err := c.Projects().ListProviders(r.ctx, info.ProjectID)
 		if err == nil && provs == nil {
 			err = errEmptyResponse
 		}
 		if err != nil {
+			if apiclient.IsNotFoundError(err) {
+				skippedOrphans = append(skippedOrphans, info.ProjectID)
+				continue
+			}
 			return nil, refuseHub(RefuseHubRequest, err)
 		}
 		hasLocalPath := false
@@ -743,6 +766,8 @@ func (r *run) collectProjects(legacyID string) ([]projectFacts, *Refusal) {
 		}
 		out = append(out, f)
 	}
+	sort.Strings(skippedOrphans)
+	r.skippedOrphanProjects = skippedOrphans
 	if len(pathLinked) > 0 {
 		sort.Strings(pathLinked)
 		ref := refuse(RefuseLocalPath)

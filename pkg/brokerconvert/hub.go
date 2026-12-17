@@ -250,6 +250,10 @@ func collectProjects(ctx context.Context, client hubclient.Client, brokers hubcl
 			err = errEmptyResponse
 		}
 		if err != nil {
+			if apiclient.IsNotFoundError(err) {
+				sec.SkippedOrphanProjectIDs = append(sec.SkippedOrphanProjectIDs, info.ProjectID)
+				continue
+			}
 			e.Note = noteFor(p, whatProjectSettings, err)
 			sec.Items = append(sec.Items, e)
 			continue
@@ -261,6 +265,7 @@ func collectProjects(ctx context.Context, client hubclient.Client, brokers hubcl
 		}
 		sec.Items = append(sec.Items, e)
 	}
+	sort.Strings(sec.SkippedOrphanProjectIDs)
 	sort.Slice(sec.Items, func(i, j int) bool {
 		a, b := sec.Items[i], sec.Items[j]
 		if a.Name != b.Name {
