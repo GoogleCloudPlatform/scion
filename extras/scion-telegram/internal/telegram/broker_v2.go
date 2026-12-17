@@ -396,13 +396,18 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	}
 
 	botToken := config["bot_token"]
-	if botToken == "" && config["bot_token_file"] != "" {
-		// A second bot instance keeps its token in a file instead of the Hub's secrets.
-		raw, err := os.ReadFile(config["bot_token_file"])
+	if f := config["bot_token_file"]; f != "" {
+		// A second bot instance keeps its token in a file. The file wins over
+		// bot_token (the Hub may fill that from the main bot's env secret)
+		// and an unreadable or empty file fails closed.
+		raw, err := os.ReadFile(f)
 		if err != nil {
 			return nil, fmt.Errorf("read bot_token_file: %w", err)
 		}
 		botToken = strings.TrimSpace(string(raw))
+		if botToken == "" {
+			return nil, fmt.Errorf("bot_token_file %s is empty", f)
+		}
 	}
 	if botToken == "" {
 		return nil, fmt.Errorf("bot_token is required")
