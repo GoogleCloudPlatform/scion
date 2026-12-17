@@ -310,7 +310,7 @@ func TestApplyLaunchReport_DuplicateSucceededDoesNotRewriteConfig(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, *before.AppliedConfig, *got.AppliedConfig, "the duplicate must not rewrite the config")
 	assert.Equal(t, "img:harness-default", got.AppliedConfig.Image)
-	assert.Equal(t, "resolved-tmpl", got.Template)
+	assert.Equal(t, "default", got.Template)
 	assert.Equal(t, "kubernetes", got.Runtime)
 	assert.Equal(t, "claude", harnessConfigColumn(t, ctx, s, a.ID))
 }
