@@ -23,7 +23,10 @@ package brokerconvert
 
 import (
 	"errors"
+	"slices"
 	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -95,6 +98,11 @@ type Input struct {
 	Choices []config.ConversionChoice
 	// ConfiguredRuntimes is passed to the converter unchanged.
 	ConfiguredRuntimes func(string) bool
+	// LegacyBrokerName, when non-empty, defaults each proposed instance's
+	// Name to "<legacy-broker-name>-<key>" (capped at
+	// api.ConversionPlanMaxStringBytes) instead of "<key>". CollectHub
+	// overwrites this with the Hub row's Name.
+	LegacyBrokerName string
 }
 
 // Plan is the plan document. Its JSON field names are part of the CLI
@@ -327,6 +335,9 @@ func BuildLocal(in Input) (*Plan, error) {
 	for _, inst := range res.Instances {
 		p.Instances = append(p.Instances, config.PresentInstance(inst).API())
 	}
+	if in.LegacyBrokerName != "" {
+		ApplyDefaultInstanceNames(p, in.LegacyBrokerName)
+	}
 	blockedBy := map[string]string{}
 	for _, f := range res.Findings {
 		p.Findings = append(p.Findings, Finding{
@@ -355,6 +366,101 @@ func BuildLocal(in Input) (*Plan, error) {
 	}
 	p.summarize()
 	return p, nil
+}
+
+// DefaultInstanceName derives the default flat Runtime Broker instance name
+// from the legacy Runtime Broker's name and the local instance key:
+// "<legacy-broker-name>-<key>". When legacyBrokerName is empty or whitespace
+// (or only hyphens/spaces), it falls back to key. The result is capped at
+// api.ConversionPlanMaxStringBytes (256 bytes) by UTF-8-safely truncating the
+// prefix while preserving "-<key>" so distinct instance keys on the same host
+// stay unique.
+func DefaultInstanceName(legacyBrokerName, key string) string {
+	prefix := strings.TrimRight(strings.TrimSpace(legacyBrokerName), "- ")
+	if prefix == "" {
+		return key
+	}
+	if key == "" {
+		return truncateUTF8Bytes(prefix, api.ConversionPlanMaxStringBytes)
+	}
+	maxPrefix := api.ConversionPlanMaxStringBytes - 1 - len(key)
+	if maxPrefix <= 0 {
+		return truncateUTF8Bytes(key, api.ConversionPlanMaxStringBytes)
+	}
+	if len(prefix) > maxPrefix {
+		prefix = strings.TrimRight(truncateUTF8Bytes(prefix, maxPrefix), "- ")
+		if prefix == "" {
+			return key
+		}
+	}
+	return prefix + "-" + key
+}
+
+// ApplyDefaultInstanceNames sets each proposed instance's Name on p (both its
+// settings form and its publishable presentation) to
+// DefaultInstanceName(legacyBrokerName, key) while keeping Key unchanged.
+// When legacyBrokerName is empty or whitespace, p is left unchanged.
+func ApplyDefaultInstanceNames(p *Plan, legacyBrokerName string) {
+	if p == nil || strings.TrimSpace(legacyBrokerName) == "" {
+		return
+	}
+	for i := range p.settingsInstances {
+		p.settingsInstances[i].Name = DefaultInstanceName(legacyBrokerName, p.settingsInstances[i].Key)
+	}
+	for i := range p.Instances {
+		p.Instances[i].Name = DefaultInstanceName(legacyBrokerName, p.Instances[i].Key)
+	}
+}
+
+// ApplyJournalInstanceNames restores the instance names recorded in j.Register
+// onto p by matching Key. It is used on the co-located stopped phase (Pass 2),
+// where the Hub is down so BuildLocal cannot read the legacy Runtime Broker's
+// name from the Hub, keeping PlanDigest and written server.broker.instances
+// identical to Pass 1 (including across mid-conversion binary upgrades).
+func ApplyJournalInstanceNames(p *Plan, j *Journal) {
+	if p == nil || j == nil || len(j.Register) == 0 {
+		return
+	}
+	byKey := make(map[string]string, len(j.Register))
+	for _, item := range j.Register {
+		if item.Key != "" && item.Name != "" {
+			byKey[item.Key] = item.Name
+		}
+	}
+	if len(byKey) == 0 {
+		return
+	}
+	for i := range p.settingsInstances {
+		if name, ok := byKey[p.settingsInstances[i].Key]; ok {
+			p.settingsInstances[i].Name = name
+		}
+	}
+	for i := range p.Instances {
+		if name, ok := byKey[p.Instances[i].Key]; ok {
+			p.Instances[i].Name = name
+		}
+	}
+}
+
+// clonePlanForLocalNames returns a shallow copy of p with cloned Instances and
+// settingsInstances slices so startLocalApply can restore journaled names
+// without mutating the caller's Plan.
+func clonePlanForLocalNames(p *Plan) *Plan {
+	cp := *p
+	cp.Instances = slices.Clone(p.Instances)
+	cp.settingsInstances = slices.Clone(p.settingsInstances)
+	return &cp
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
 }
 
 // profilesInScope is the sorted, de-duplicated list of profiles the

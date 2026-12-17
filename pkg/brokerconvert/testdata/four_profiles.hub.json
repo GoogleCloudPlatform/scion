@@ -17,7 +17,7 @@
     {
       "schemaVersion": 1,
       "key": "docker-build",
-      "name": "docker-build",
+      "name": "build-host-docker-build",
       "target": {
         "type": "docker"
       },
@@ -28,7 +28,7 @@
     {
       "schemaVersion": 1,
       "key": "docker-local",
-      "name": "docker-local",
+      "name": "build-host-docker-local",
       "target": {
         "type": "docker"
       },
@@ -39,7 +39,7 @@
     {
       "schemaVersion": 1,
       "key": "k8s-prod-agents",
-      "name": "k8s-prod-agents",
+      "name": "build-host-k8s-prod-agents",
       "target": {
         "type": "kubernetes",
         "namespace": "agents",

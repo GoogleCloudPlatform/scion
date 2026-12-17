@@ -802,3 +802,114 @@ func TestColocatedHostCheck_LocalAliasesPass(t *testing.T) {
 		LegacyCredentials: "broker-credentials.json"}), "a remote mode is not checked")
 	assert.NotNil(t, ColocatedHostCheck(HostModeColocated, HostEvidence{Source: HostModeDetected, Named: []string{"::not a url"}}), "an unparsable endpoint refuses")
 }
+
+// Co-located Pass 2 runs with the Hub stopped (LocalPlan: true), so BuildLocal
+// has no Hub row.Name. startLocalApply must restore Pass 1's journaled
+// instance name so PlanDigest matches and server.broker.instances is written
+// with "<legacy-broker-name>-<key>".
+func TestColocatedStopped_LocalPlanPreservesDefaultInstanceNameAndDigest(t *testing.T) {
+	cf := newColocatedFixture(t)
+	cf.hub.legacy["name"] = "scion-community"
+
+	// Pass 1 (running phase, Hub up): registers and journals "scion-community-docker".
+	rep1, err := cf.applyC()
+	require.NoError(t, err)
+	require.Equal(t, JournalAwaitingStop, rep1.State)
+	j1 := cf.journal()
+	require.Len(t, j1.Register, 1)
+	assert.Equal(t, "docker", j1.Register[0].Key)
+	assert.Equal(t, "scion-community-docker", j1.Register[0].Name)
+
+	// Pass 2 (stopped phase, Hub down): build a local-only plan with no
+	// LegacyBrokerName (Name == "docker") and nil Hub client.
+	cf.serverUp = false
+	cf.now = cf.now.Add(5 * time.Minute)
+	localPlan, err := BuildLocal(loadInput(t, "apply_one_docker.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "docker", localPlan.Instances[0].Name, "precondition: local plan lacks Hub legacy broker name")
+
+	savedClient := cf.env.Client
+	cf.env.Client = nil
+	rep2, err := ApplyColocated(context.Background(), cf.env, cf.ce(), ApplyInput{Plan: localPlan, LocalPlan: true})
+	cf.env.Client = savedClient
+	require.NoError(t, err)
+	assert.Equal(t, JournalApplied, rep2.State)
+
+	// Caller's localPlan is not mutated.
+	assert.Equal(t, "docker", localPlan.Instances[0].Name)
+
+	// Written server.broker.instances carries Pass 1's default name.
+	written, err := cf.env.LoadInstances()
+	require.NoError(t, err)
+	require.Len(t, written, 1)
+	assert.Equal(t, "docker", written[0].Key)
+	assert.Equal(t, "scion-community-docker", written[0].Name)
+}
+
+// Mid-conversion binary upgrade: if Pass 1 ran on an older binary that
+// registered and journaled Name: "docker", Pass 2 on the new binary (even with
+// LegacyBrokerName set locally) preserves the journaled Name and digest.
+func TestColocatedStopped_MidConversionUpgradeKeepsLegacyJournalName(t *testing.T) {
+	cf := newColocatedFixture(t)
+	oldPlan, err := BuildLocal(loadInput(t, "apply_one_docker.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "docker", oldPlan.Instances[0].Name)
+	oldDigest, err := PlanDigest(oldPlan, nil)
+	require.NoError(t, err)
+
+	j, err := NewJournal(oldDigest, applyLegacyID, testNow)
+	require.NoError(t, err)
+	j.State = JournalAwaitingStop
+	at := testNow
+	j.StopRecheckAt = &at
+	j.Register = []RegisterItem{{
+		Key:             "docker",
+		Name:            "docker",
+		BrokerID:        "b-old",
+		RuntimeTargetID: "rt-old",
+		ItemStatus:      ItemStatus{State: StepDone},
+		Capacity:        ItemStatus{State: StepDone},
+	}}
+	require.NoError(t, SaveJournal(cf.g, j, testNow))
+
+	cf.serverUp = false
+	cf.now = testNow.Add(5 * time.Minute)
+	newIn := loadInput(t, "apply_one_docker.yaml")
+	newIn.LegacyBrokerName = "scion-community"
+	newLocalPlan, err := BuildLocal(newIn)
+	require.NoError(t, err)
+	require.Equal(t, "scion-community-docker", newLocalPlan.Instances[0].Name)
+
+	cf.env.Client = nil
+	rep, err := ApplyColocated(context.Background(), cf.env, cf.ce(), ApplyInput{Plan: newLocalPlan, LocalPlan: true})
+	require.NoError(t, err)
+	assert.Equal(t, JournalApplied, rep.State)
+
+	written, err := cf.env.LoadInstances()
+	require.NoError(t, err)
+	require.Len(t, written, 1)
+	assert.Equal(t, "docker", written[0].Name)
+}
+
+// Restoring journaled names on Pass 2 must never mask a real settings change
+// between Pass 1 and Pass 2.
+func TestColocatedStopped_LocalPlanStillRefusesRealPlanChange(t *testing.T) {
+	cf := newColocatedFixture(t)
+	cf.hub.legacy["name"] = "scion-community"
+	cf.toStopped()
+
+	changedIn := loadInput(t, "apply_one_docker.yaml")
+	changedProfiles := make(map[string]config.V1ProfileConfig, len(changedIn.Settings.Profiles))
+	for k, v := range changedIn.Settings.Profiles {
+		v.ImageRegistry = "changed.example/registry"
+		changedProfiles[k] = v
+	}
+	changedIn.Settings.Profiles = changedProfiles
+	changedPlan, err := BuildLocal(changedIn)
+	require.NoError(t, err)
+
+	cf.env.Client = nil
+	_, err = ApplyColocated(context.Background(), cf.env, cf.ce(), ApplyInput{Plan: changedPlan, LocalPlan: true})
+	require.Error(t, err)
+	assert.Equal(t, RefusePlanChanged, refusalCode(t, err))
+}

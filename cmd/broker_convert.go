@@ -361,5 +361,6 @@ func loadConvertInput(cmd *cobra.Command) (brokerconvert.Input, *config.Settings
 	}
 	in.Settings = vs
 	in.Profiles = brokerConvertProfiles
+	in.LegacyBrokerName = config.ConfiguredBrokerName()
 	return in, settings, nil
 }

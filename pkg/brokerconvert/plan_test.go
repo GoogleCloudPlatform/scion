@@ -20,12 +20,15 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	yamlv3 "gopkg.in/yaml.v3"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
@@ -187,4 +190,54 @@ func TestParseChoices_Shape(t *testing.T) {
 	got, err = ParseChoices([]byte(`[{"target_group":"g","field":"shared_dir_size","chosen_profile":"a"}]`))
 	require.NoError(t, err)
 	assert.Equal(t, []config.ConversionChoice{{TargetGroup: "g", Field: "shared_dir_size", ChosenProfile: "a"}}, got)
+}
+
+func TestDefaultInstanceName(t *testing.T) {
+	assert.Equal(t, "broker-02-docker", DefaultInstanceName("broker-02", "docker"))
+	assert.Equal(t, "scion-community-docker", DefaultInstanceName("scion-community", "docker"))
+	assert.Equal(t, "build-host-k8s-prod-agents", DefaultInstanceName("build-host", "k8s-prod-agents"))
+	assert.Equal(t, "docker", DefaultInstanceName("", "docker"))
+	assert.Equal(t, "docker", DefaultInstanceName("   ", "docker"))
+	assert.Equal(t, "docker", DefaultInstanceName("---", "docker"))
+	assert.Equal(t, "broker-02-docker", DefaultInstanceName("  broker-02- ", "docker"))
+
+	// Long ASCII legacy name is truncated while preserving the unique "-<key>" suffix.
+	longName := strings.Repeat("a", 300)
+	gotDocker := DefaultInstanceName(longName, "docker")
+	gotK8s := DefaultInstanceName(longName, "k8s-prod-agents")
+	assert.Len(t, gotDocker, api.ConversionPlanMaxStringBytes)
+	assert.True(t, strings.HasSuffix(gotDocker, "-docker"))
+	assert.Len(t, gotK8s, api.ConversionPlanMaxStringBytes)
+	assert.True(t, strings.HasSuffix(gotK8s, "-k8s-prod-agents"))
+	assert.NotEqual(t, gotDocker, gotK8s)
+
+	// Long multi-byte UTF-8 legacy name is truncated without splitting runes.
+	longUTF8 := strings.Repeat("é", 200) // 400 bytes
+	gotUTF8 := DefaultInstanceName(longUTF8, "docker")
+	assert.LessOrEqual(t, len(gotUTF8), api.ConversionPlanMaxStringBytes)
+	assert.True(t, utf8.ValidString(gotUTF8), "truncated name must remain valid UTF-8")
+	assert.True(t, strings.HasSuffix(gotUTF8, "-docker"))
+}
+
+func TestBuildLocal_LegacyBrokerName(t *testing.T) {
+	in := loadInput(t, "four_profiles.yaml")
+	in.LegacyBrokerName = "broker-02"
+	p, err := BuildLocal(in)
+	require.NoError(t, err)
+	require.Len(t, p.Instances, 3)
+
+	insts := p.SettingsInstances()
+	require.Len(t, insts, 3)
+	assert.Empty(t, config.ValidateRuntimeBrokerInstances(insts))
+
+	want := map[string]string{
+		"docker-build":    "broker-02-docker-build",
+		"docker-local":    "broker-02-docker-local",
+		"k8s-prod-agents": "broker-02-k8s-prod-agents",
+	}
+	for i := range p.Instances {
+		assert.Equal(t, want[p.Instances[i].Key], p.Instances[i].Name)
+		assert.Equal(t, p.Instances[i].Key, insts[i].Key)
+		assert.Equal(t, want[insts[i].Key], insts[i].Name)
+	}
 }

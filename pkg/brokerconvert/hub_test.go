@@ -656,3 +656,34 @@ func TestWriteHuman_AdoptableSuspendReasonAnnotation(t *testing.T) {
 	assert.Contains(t, out, "a-bogus  by-bogus  project web  phase suspended  target local -> docker\n")
 	assert.NotContains(t, out, "untrusted_value")
 }
+
+func TestCollectHub_DefaultInstanceNames(t *testing.T) {
+	// CollectHub overrides any local LegacyBrokerName with the Hub row's Name
+	// and keeps Key unchanged.
+	in := loadInput(t, "four_profiles.yaml")
+	in.LegacyBrokerName = "local-stale-name"
+	p, err := BuildLocal(in)
+	require.NoError(t, err)
+
+	h := newFakeHub(t)
+	h.row["name"] = "broker-02"
+	require.NoError(t, CollectHub(context.Background(), h.client(t), testBrokerID, p))
+
+	insts := p.SettingsInstances()
+	require.Len(t, insts, 3)
+	require.Len(t, p.Instances, 3)
+	for i := range p.Instances {
+		wantName := "broker-02-" + p.Instances[i].Key
+		assert.Equal(t, wantName, p.Instances[i].Name)
+		assert.Equal(t, wantName, insts[i].Name)
+	}
+
+	// When the Hub row has no name, BuildLocal's key fallback is preserved.
+	pEmpty, err := BuildLocal(loadInput(t, "four_profiles.yaml"))
+	require.NoError(t, err)
+	h.row["name"] = ""
+	require.NoError(t, CollectHub(context.Background(), h.client(t), testBrokerID, pEmpty))
+	for i := range pEmpty.Instances {
+		assert.Equal(t, pEmpty.Instances[i].Key, pEmpty.Instances[i].Name)
+	}
+}

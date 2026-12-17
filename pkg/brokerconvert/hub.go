@@ -78,6 +78,7 @@ func CollectHub(ctx context.Context, client hubclient.Client, brokerID string, p
 	}
 	p.LegacyBrokerID = row.ID
 	p.LegacyBroker = legacyBroker(row, p)
+	ApplyDefaultInstanceNames(p, row.Name)
 
 	agents, activeCount, agentsOK := collectAgents(ctx, client, row.ID, p)
 	p.Agents = agents

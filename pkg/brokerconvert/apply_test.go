@@ -619,8 +619,8 @@ func TestApply_RefusesWithNoWrite(t *testing.T) {
 			f.hub.legacy["lastHeartbeat"] = testNow.Add(-30 * time.Second).Format(time.RFC3339)
 		}, RefuseServerRunning},
 		{"instance name collision", func(f *applyFixture) {
-			key := f.instanceKey()
-			f.hub.brokers = []map[string]any{{"id": "b-x", "name": key, "slug": key}}
+			name := "build-host-" + f.instanceKey()
+			f.hub.brokers = []map[string]any{{"id": "b-x", "name": name, "slug": name}}
 		}, RefuseNameConflict},
 		{"local path link", func(f *applyFixture) { f.hub.projects["p-2"].providers[applyLegacyID] = "/srv/api" }, RefuseLocalPath},
 		{"capacity write not permitted", func(f *applyFixture) { f.hub.canUpdate = false }, RefuseCapacityPermission},

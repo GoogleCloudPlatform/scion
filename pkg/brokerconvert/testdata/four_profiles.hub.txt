@@ -7,19 +7,19 @@ server:
   broker:
     instances:
       - key: docker-build
-        name: docker-build
+        name: build-host-docker-build
         runtime_target:
           type: docker
         agent_defaults:
           image_registry: reg.example/build
       - key: docker-local
-        name: docker-local
+        name: build-host-docker-local
         runtime_target:
           type: docker
         agent_defaults:
           image_registry: reg.example/local
       - key: k8s-prod-agents
-        name: k8s-prod-agents
+        name: build-host-k8s-prod-agents
         runtime_target:
           type: kubernetes
           context: prod
