@@ -289,6 +289,10 @@ func TestFederationPeerUserToken_AgentClaimsRefused(t *testing.T) {
 		"agent_name": "worker-1",
 		"ancestry":   []string{"user:alice"},
 		"root_user":  "user:alice",
+		"run_id":     "run-1",
+		"template":   "deployer",
+		"role":       "baseline",
+		"broker":     "broker-uuid-1",
 	} {
 		t.Run(claim, func(t *testing.T) {
 			claims := peerUserClaims("sub-both", "both@corp.com")

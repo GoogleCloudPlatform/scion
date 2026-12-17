@@ -649,12 +649,12 @@ func failedAfterRunningObservedApplies(current *ent.Agent, r store.LaunchReport,
 // (design §3.7 steps 5/6: "apply Agent as applyBrokerResponse does" / "apply
 // agent info without changing the phase"). The broker-resolved config goes
 // through store.ApplyBrokerAgentConfig, the helper a synchronous dispatch
-// uses, so both paths record the same template, harness config and auth,
-// image, profile and runtime (ptone/scion#4818). current is the row read in
-// the launch transaction. Its applied_config is read as entAgentToStore reads
-// it (a sanitised config is used), and a row whose applied_config is empty
-// (no AppliedConfig, as on the sync path) or not valid JSON keeps it
-// untouched.
+// uses, so both paths record the same harness config and auth, image, profile
+// and runtime while keeping Template hub-authoritative (ptone/scion#4818).
+// current is the row read in the launch transaction. Its applied_config is
+// read as entAgentToStore reads it (a sanitised config is used), and a row
+// whose applied_config is empty (no AppliedConfig, as on the sync path) or not
+// valid JSON keeps it untouched.
 func applySucceededAgentInfo(upd *ent.AgentUpdateOne, current *ent.Agent, r store.LaunchReport) {
 	a := store.Agent{
 		ID:                    current.ID.String(),
@@ -669,9 +669,6 @@ func applySucceededAgentInfo(upd *ent.AgentUpdateOne, current *ent.Agent, r stor
 		a.AppliedConfig, _ = parseAppliedConfig(current.AppliedConfig)
 	}
 	store.ApplyBrokerAgentConfig(&a, r.AgentConfig)
-	if a.Template != current.Template {
-		upd.SetTemplate(a.Template)
-	}
 	if a.Runtime != current.Runtime {
 		upd.SetRuntime(a.Runtime)
 	}

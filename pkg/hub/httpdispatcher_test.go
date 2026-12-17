@@ -2486,8 +2486,8 @@ func TestHTTPAgentDispatcher_DispatchAgentStart_AppliesBrokerResponse(t *testing
 	if agent.ContainerStatus != "Up 10 seconds" {
 		t.Errorf("expected containerStatus 'Up 10 seconds', got '%s'", agent.ContainerStatus)
 	}
-	if agent.Template != "claude" {
-		t.Errorf("expected template 'claude', got '%s'", agent.Template)
+	if agent.Template != "" {
+		t.Errorf("expected hub-authoritative template to stay empty, got '%s'", agent.Template)
 	}
 	if agent.Runtime != "docker" {
 		t.Errorf("expected runtime 'docker', got '%s'", agent.Runtime)

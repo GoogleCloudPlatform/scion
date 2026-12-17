@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -342,4 +343,128 @@ func TestGCPTokenScope_InToken(t *testing.T) {
 	assert.True(t, claims.HasScope(gcpScope))
 	assert.True(t, claims.HasScopePrefix(ScopeGCPTokenPrefix))
 	assert.False(t, claims.HasScope(GCPTokenScopeForSA("other-sa-uuid")))
+}
+
+func TestAgentTokenService_IdentityClaimParityAndOmitempty(t *testing.T) {
+	signingKey := make([]byte, 32)
+	service, err := NewAgentTokenService(AgentTokenConfig{
+		SigningKey:    signingKey,
+		TokenDuration: time.Hour,
+	})
+	require.NoError(t, err)
+
+	parseRawClaims := func(t *testing.T, tok string) map[string]any {
+		t.Helper()
+		parsed, err := jwt.ParseSigned(tok, []jose.SignatureAlgorithm{jose.HS256})
+		require.NoError(t, err)
+		var raw map[string]any
+		require.NoError(t, parsed.Claims(signingKey, &raw))
+		return raw
+	}
+
+	t.Run("full identity claims present", func(t *testing.T) {
+		tok, _, err := service.SignAgentToken(AgentTokenGrant{
+			AgentID:   "agent-uuid-1",
+			ProjectID: "project-uuid-1",
+			AgentName: "worker-slug",
+			Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate, ScopeIdentityToken},
+			Ancestry:  []string{"user-root", "agent-parent"},
+			Template:  "deployer",
+			Role:      "baseline",
+			Broker:    "broker-uuid-1",
+		}, "run-uuid-1")
+		require.NoError(t, err)
+
+		claims, err := service.ValidateAgentToken(tok)
+		require.NoError(t, err)
+		assert.Equal(t, "agent-uuid-1", claims.Subject)
+		assert.Equal(t, "project-uuid-1", claims.ProjectID)
+		assert.Equal(t, "worker-slug", claims.AgentName)
+		assert.Equal(t, []string{"user-root", "agent-parent"}, claims.Ancestry)
+		assert.Equal(t, "user-root", claims.RootUser)
+		assert.Equal(t, "agent", claims.TokenKind)
+		assert.Equal(t, CurrentAgentScopeSchema, claims.ScopeSchema)
+		assert.Equal(t, "run-uuid-1", claims.RunID)
+		assert.Equal(t, "deployer", claims.Template)
+		assert.Equal(t, "baseline", claims.Role)
+		assert.Equal(t, "broker-uuid-1", claims.Broker)
+
+		raw := parseRawClaims(t, tok)
+		assert.Equal(t, "project-uuid-1", raw["project_id"])
+		assert.Equal(t, "worker-slug", raw["agent_name"])
+		assert.Equal(t, "user-root", raw["root_user"])
+		assert.Equal(t, "agent", raw["scion_token_kind"])
+		assert.Equal(t, "run-uuid-1", raw["run_id"])
+		assert.Equal(t, "deployer", raw["template"])
+		assert.Equal(t, "baseline", raw["role"])
+		assert.Equal(t, "broker-uuid-1", raw["broker"])
+		assert.Contains(t, raw, "scopes")
+		assert.Equal(t, float64(CurrentAgentScopeSchema), raw["scope_schema"])
+	})
+
+	t.Run("empty optional claims omitted on wire", func(t *testing.T) {
+		tok, _, err := service.SignAgentToken(AgentTokenGrant{
+			AgentID:   "agent-uuid-2",
+			ProjectID: "project-uuid-2",
+			Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+		}, "")
+		require.NoError(t, err)
+
+		claims, err := service.ValidateAgentToken(tok)
+		require.NoError(t, err)
+		assert.Equal(t, "agent", claims.TokenKind)
+		assert.Empty(t, claims.AgentName)
+		assert.Empty(t, claims.Ancestry)
+		assert.Empty(t, claims.RootUser)
+		assert.Empty(t, claims.RunID)
+		assert.Empty(t, claims.Template)
+		assert.Empty(t, claims.Role)
+		assert.Empty(t, claims.Broker)
+
+		raw := parseRawClaims(t, tok)
+		assert.Equal(t, "agent", raw["scion_token_kind"])
+		for _, omitted := range []string{"agent_name", "ancestry", "root_user", "run_id", "template", "role", "broker"} {
+			assert.NotContains(t, raw, omitted, "empty %s must be omitted from wire JSON", omitted)
+		}
+	})
+}
+
+func TestAgentTokenService_ValidateLegacyTokenWithoutParityClaims(t *testing.T) {
+	service, err := NewAgentTokenService(AgentTokenConfig{
+		SigningKey:    make([]byte, 32),
+		TokenDuration: time.Hour,
+	})
+	require.NoError(t, err)
+
+	now := time.Now()
+	// Simulate an in-flight Hub Agent JWT minted before the parity claims existed.
+	legacyWire := map[string]any{
+		"iss":          AgentTokenIssuer,
+		"sub":          "legacy-agent-uuid",
+		"aud":          []string{AgentTokenAudience},
+		"iat":          now.Unix(),
+		"exp":          now.Add(time.Hour).Unix(),
+		"nbf":          now.Unix(),
+		"jti":          "jti-legacy-parity",
+		"project_id":   "proj-legacy",
+		"scopes":       []string{string(ScopeAgentStatusUpdate)},
+		"ancestry":     []string{"user-legacy"},
+		"scope_schema": CurrentAgentScopeSchema,
+	}
+	tok, err := jwt.Signed(service.signer).Claims(legacyWire).Serialize()
+	require.NoError(t, err)
+
+	claims, err := service.ValidateAgentToken(tok)
+	require.NoError(t, err)
+	assert.Equal(t, "legacy-agent-uuid", claims.Subject)
+	assert.Equal(t, "proj-legacy", claims.ProjectID)
+	assert.Equal(t, []string{"user-legacy"}, claims.Ancestry)
+	assert.Empty(t, claims.AgentName)
+	assert.Empty(t, claims.RootUser)
+	assert.Empty(t, claims.TokenKind)
+	assert.Empty(t, claims.RunID)
+	assert.Empty(t, claims.Template)
+	assert.Empty(t, claims.Role)
+	assert.Empty(t, claims.Broker)
+	assert.False(t, isLegacyPreSplitAgentJWT(&agentIdentityWrapper{claims}))
 }

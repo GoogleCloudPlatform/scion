@@ -164,11 +164,23 @@ func (s *Server) AuthorizeAgentToken(ctx context.Context, agent *store.Agent) (A
 		}
 		return AgentTokenGrant{}, fmt.Errorf("%w: %w", errMintLookup, err)
 	}
+	agentName := agent.Slug
+	if agentName == "" {
+		agentName = agent.Name
+	}
+	var role string
+	if agent.AppliedConfig != nil {
+		role = agent.AppliedConfig.AgentRole
+	}
 	return AgentTokenGrant{
 		AgentID:       agent.ID,
 		ProjectID:     agent.ProjectID,
+		AgentName:     agentName,
 		Scopes:        scopes,
 		Ancestry:      agent.Ancestry,
+		Template:      agent.Template,
+		Role:          role,
+		Broker:        agent.RuntimeBrokerID,
 		DroppedScopes: droppedCeilingOptionalScopes(candidates, scopes),
 	}, nil
 }

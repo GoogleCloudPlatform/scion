@@ -39,12 +39,16 @@ type BrokerAgentConfig struct {
 }
 
 // ApplyBrokerAgentConfig copies the broker-resolved values in c onto a. An
-// empty value keeps the recorded one. The AppliedConfig fields are written
-// only when a has an AppliedConfig, and no profile is written onto a pinned
-// (flat) agent.
+// empty value keeps the recorded one. Template is hub-authoritative and is
+// never overwritten from broker reports (whether a.Template is set or empty).
+// The AppliedConfig fields are written only when a has an AppliedConfig, and
+// no profile is written onto a pinned (flat) agent.
 func ApplyBrokerAgentConfig(a *Agent, c BrokerAgentConfig) {
-	if c.Template != "" {
-		a.Template = c.Template
+	if c.Template != "" && c.Template != a.Template {
+		slog.Warn("store: broker report disagreed on agent template; keeping hub-recorded template",
+			"agent_id", a.ID,
+			"hub_template", a.Template,
+			"reported_template", c.Template)
 	}
 	if a.AppliedConfig != nil {
 		if c.HarnessConfig != "" {

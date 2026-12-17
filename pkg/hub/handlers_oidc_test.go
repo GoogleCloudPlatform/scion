@@ -139,6 +139,7 @@ func TestHandleOIDCDiscovery(t *testing.T) {
 				expectedClaims := []string{
 					"iss", "sub", "aud", "iat", "exp", "nbf", "jti",
 					"project_id", "agent_name", "ancestry", "root_user",
+					"run_id", "template", "role", "broker",
 					"email", "email_verified", "name", "scion_token_kind",
 				}
 				assert.Equal(t, expectedClaims, doc.ClaimsSupported)
@@ -840,5 +841,83 @@ func TestHandleAgentIdentityToken_DelegationStanding(t *testing.T) {
 		var errResp ErrorResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
 		assert.Equal(t, ErrCodeInternalError, errResp.Error.Code)
+	})
+}
+
+func TestHandleAgentIdentityToken_ClaimParityAndNoScopeLeakage(t *testing.T) {
+	parseRawOIDCClaims := func(t *testing.T, srv *Server, rawTok string) (OIDCIdentityTokenClaims, map[string]any) {
+		t.Helper()
+		parsed, err := jwt.ParseSigned(rawTok, []jose.SignatureAlgorithm{jose.RS256})
+		require.NoError(t, err)
+		jwks := srv.oidcKeyManager.JWKS()
+		require.NotEmpty(t, jwks.Keys)
+		var typed OIDCIdentityTokenClaims
+		require.NoError(t, parsed.Claims(jwks.Keys[0].Key, &typed))
+		var raw map[string]any
+		require.NoError(t, parsed.Claims(jwks.Keys[0].Key, &raw))
+		return typed, raw
+	}
+
+	t.Run("emits run_id, template, role, broker and never leaks Hub-internal scopes", func(t *testing.T) {
+		srv, st, baseClaims := testOIDCIdentityServer(t)
+
+		ag, err := st.GetAgent(context.Background(), baseClaims.Subject)
+		require.NoError(t, err)
+		ag.Template = "deployer"
+		ag.RuntimeBrokerID = "broker-uuid-99"
+		ag.AppliedConfig = &store.AgentAppliedConfig{
+			AgentRole: string(AgentRoleBaseline),
+		}
+		require.NoError(t, st.UpdateAgent(context.Background(), ag))
+
+		caller := *baseClaims
+		caller.RunID = "run-uuid-abc"
+		caller.ScopeSchema = CurrentAgentScopeSchema
+
+		w := doIdentityTokenRequest(t, srv, &caller, identityTokenRequest{Audience: "https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/scion"})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+		var resp identityTokenResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+
+		typed, raw := parseRawOIDCClaims(t, srv, resp.Token)
+		assert.Equal(t, caller.Subject, typed.Subject)
+		assert.Equal(t, caller.ProjectID, typed.ProjectID)
+		assert.Equal(t, "test-agent", typed.AgentName)
+		assert.Equal(t, caller.Ancestry, typed.Ancestry)
+		assert.Equal(t, caller.Ancestry[0], typed.RootUser)
+		assert.Equal(t, "agent", typed.TokenKind)
+		assert.Equal(t, "run-uuid-abc", typed.RunID)
+		assert.Equal(t, "deployer", typed.Template)
+		assert.Equal(t, "baseline", typed.Role)
+		assert.Equal(t, "broker-uuid-99", typed.Broker)
+
+		assert.Equal(t, "run-uuid-abc", raw["run_id"])
+		assert.Equal(t, "deployer", raw["template"])
+		assert.Equal(t, "baseline", raw["role"])
+		assert.Equal(t, "broker-uuid-99", raw["broker"])
+
+		// Hub-internal authorization claims must never leak into external OIDC tokens.
+		assert.NotContains(t, raw, "scopes")
+		assert.NotContains(t, raw, "scope_schema")
+	})
+
+	t.Run("omits empty run_id, template, role, and broker on wire", func(t *testing.T) {
+		srv, _, baseClaims := testOIDCIdentityServer(t)
+		// baseClaims has RunID == ""; fixture agent has empty Template, nil AppliedConfig, empty RuntimeBrokerID.
+		w := doIdentityTokenRequest(t, srv, baseClaims, identityTokenRequest{Audience: "https://vault.example.com"})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+		var resp identityTokenResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+
+		typed, raw := parseRawOIDCClaims(t, srv, resp.Token)
+		assert.Empty(t, typed.RunID)
+		assert.Empty(t, typed.Template)
+		assert.Empty(t, typed.Role)
+		assert.Empty(t, typed.Broker)
+		for _, omitted := range []string{"run_id", "template", "role", "broker", "scopes", "scope_schema"} {
+			assert.NotContains(t, raw, omitted, "%s must not be present on wire", omitted)
+		}
 	})
 }

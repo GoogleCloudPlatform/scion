@@ -312,7 +312,7 @@ func TestWorkspaceFinalize_AsyncLaunch(t *testing.T) {
 		assert.Equal(t, f.client.sends[0].LaunchID, row.LaunchID)
 		require.NotNil(t, row.AppliedConfig)
 		assert.NotEmpty(t, row.AppliedConfig.WorkspaceStoragePath, "the pre-dispatch write survives the launch")
-		assert.Equal(t, "tmpl-from-broker", row.Template, "non-status fields are merged")
+		assert.Empty(t, row.Template, "broker response must not overwrite hub-authoritative template")
 	})
 }
 

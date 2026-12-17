@@ -85,7 +85,7 @@ func TestAgentLaunchReport_SucceededRecordsResolvedConfig(t *testing.T) {
 	assert.Equal(t, "api-key", got.AppliedConfig.HarnessAuth)
 	assert.Equal(t, "template", got.AppliedConfig.HarnessConfigSource)
 	assert.Equal(t, "resolved-prof", got.AppliedConfig.Profile)
-	assert.Equal(t, "resolved-tmpl", got.Template)
+	assert.Equal(t, "requested-tmpl", got.Template)
 	assert.Equal(t, "kubernetes", got.Runtime)
 
 	// Parity with the synchronous path.

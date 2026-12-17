@@ -64,6 +64,7 @@ func (d oidcDeps) CallerAgent(ctx context.Context) (OIDCCallerAgent, bool) {
 		Subject:                 c.Subject,
 		ProjectID:               c.ProjectID,
 		Ancestry:                c.Ancestry,
+		RunID:                   c.RunID,
 		CanRequestIdentityToken: c.HasScope(ScopeIdentityToken),
 	}, true
 }

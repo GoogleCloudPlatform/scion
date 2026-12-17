@@ -361,6 +361,52 @@ sciontool identity-token --audience="https://vault.example.com"
 
 Use this token to authenticate agents to external services like HashiCorp Vault, AWS IAM Roles for Service Accounts (IRSA), or GCP Workload Identity Federation (WIF).
 
+### Token Claims Reference
+
+Both the **Hub Agent JWT** (HS256, used for agent-to-Hub API and Conduit calls) and the **OIDC Identity Token** (RS256, minted via `POST /api/v1/agent/identity-token` for external relying parties) carry the same shared agent identity claims. Hub-internal authorization claims (`scopes`, `scope_schema`) are strictly restricted to the Hub Agent JWT and are never emitted in OIDC Identity Tokens.
+
+| Claim | Type | Hub Agent JWT | OIDC Identity Token | Source / Notes |
+|---|---|---|---|---|
+| `iss` | `string` | `"scion-hub"` | `server.oidc.issuer_url` (or Hub public endpoint) | Token-specific issuer |
+| `sub` | `string` | Agent UUID | Agent UUID | Immutable agent ID (`store.Agent.ID`) |
+| `aud` | `[]string` | `["scion-hub-api"]` | `[request.audience]` | Token-specific audience |
+| `iat`, `exp`, `nbf`, `jti` | standard | Present (default `10h` TTL, `jti` recorded in DB) | Present (default `15m` TTL, stateless `jti`) | Per-token signing metadata |
+| `project_id` | `string` | Present | Present | Project UUID (`agent.ProjectID`) |
+| `agent_name` | `string` | Present (`omitempty`) | Present | Agent slug (`agent.Slug`), falling back to display name (`agent.Name`) |
+| `ancestry` | `[]string` | Present (`omitempty`) | Present | Immutable delegation chain `[root_user, ..., parent_agent]` |
+| `root_user` | `string` | Present (`omitempty`) | Present | Originating user (`ancestry[0]` when non-empty) |
+| `scion_token_kind` | `string` | `"agent"` | `"agent"` | Distinguishes agent tokens from peer-hub user tokens (`"user"`) |
+| `run_id` | `string` | Present (`omitempty`) | Present (`omitempty`) | Hub-minted run ID of the calling container; omitted for run-less tokens |
+| `template` | `string` | Present (`omitempty`) | Present (`omitempty`) | Resolved template slug (`agent.Template`); omitted when empty (e.g., shell agents) |
+| `role` | `string` | Present (`omitempty`) | Present (`omitempty`) | Tiered agent authorization role (`none`, `readonly`, `baseline`, `full`); omitted when unset |
+| `broker` | `string` | Present (`omitempty`) | Present (`omitempty`) | Runtime Broker UUID (`agent.RuntimeBrokerID`); omitted for hub-direct managed agents |
+| `scopes` | `[]string` | Present (`omitempty`) | **Not emitted** | Hub-internal API authorization scopes |
+| `scope_schema` | `int` | Present (`1`) | **Not emitted** | Hub-internal scope vocabulary version |
+
+Optional claims marked `omitempty` (`run_id`, `template`, `role`, `broker`) are omitted from the serialized JSON payload when empty. All OIDC identity token claims are advertised in `GET /.well-known/openid-configuration` under `claims_supported`.
+
+### GCP Workload Identity Federation (WIF) Attribute Mapping
+
+When registering a Scion Hub as an OIDC provider in a GCP Workload Identity Pool, you can map Scion's custom claims (`project_id`, `root_user`, `template`, `role`, `broker`, `run_id`) to pool attributes and restrict credential exchange with an attribute condition:
+
+```bash
+gcloud iam workload-identity-pools providers create-oidc scion-hub \
+  --location="global" \
+  --workload-identity-pool="scion-agents" \
+  --issuer-uri="https://hub.scion.dev" \
+  --allowed-audiences="https://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/scion-agents/providers/scion-hub" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.project_id=assertion.project_id,attribute.root_user=assertion.root_user,attribute.template=assertion.template,attribute.role=assertion.role,attribute.broker=assertion.broker" \
+  --attribute-condition="assertion.scion_token_kind == 'agent' && assertion.project_id == '<SCION_PROJECT_UUID>' && assertion.template == 'deployer' && assertion.role == 'baseline'"
+```
+
+:::caution[Template Claim Trust Boundary]
+Never authorize high-value cloud credentials on `assertion.template` alone. An agent with the `full` role holds both `project:agent:create` and `project:template:write`, so it can create or modify a project-scoped template with an arbitrary slug (or supply an arbitrary slug on a local-path Runtime Broker) and spawn a child agent under that slug. Template slugs are also scoped (global, project, or user) rather than globally unique.
+
+Note that `assertion.role == 'baseline'` alone does not prevent a `full`-role agent in the same project from spawning a `baseline` child under a modified template. Always combine `assertion.template` with `assertion.project_id` and `assertion.role`, and for sensitive projects:
+- Set `maxAgentRole: baseline` on the project (or require `size(assertion.ancestry) == 1` in the WIF condition so only human-created root agents qualify).
+- In multi-broker projects, also pin `assertion.broker` to trusted Runtime Broker UUID(s) (and pair with `assertion.root_user` where appropriate).
+:::
+
 ---
 
 ## OIDC-Based Federation
@@ -684,7 +730,8 @@ Users can authenticate the CLI against a Scion Hub using the following flow:
 Agents are automatically authenticated. When the Hub dispatches an agent to a Runtime Broker, it includes a one-time-use **Agent Token**.
 - The agent uses this token for all calls back to the Hub (e.g., updating status, streaming logs).
 - Tokens are scoped to the specific agent and its project.
-- Tokens have a default expiration (typically 24 hours), but Scion implements an automated token refresh mechanism to ensure long-running agents maintain valid authorization throughout extended tasks.
+- Tokens have a default expiration of **10 hours** (`DefaultAgentTokenDuration`), and `sciontool` automatically refreshes the token approximately 2 hours before expiry so long-running agents maintain valid authorization throughout extended tasks.
+- See [Token Claims Reference](/scion/hosted/single-node/auth/#token-claims-reference) for the complete Hub Agent JWT and OIDC Identity Token claim matrix.
 - A Hub-dispatched create, start, or restart requires this Hub-issued token: if the Hub issues none, the Runtime Broker removes any previous `~/.scion/scion-token` file and fails the start with `500 runtime_error` (`the hub issued no agent token for this start; check the hub's agent token service`), starting no container (and leaving the agent stopped on a restart). The Runtime Broker never substitutes its own `SCION_AUTH_TOKEN` or `SCION_DEV_TOKEN`, and any `SCION_AUTH_TOKEN` configured in an agent's or harness-config's environment settings is stripped and ignored with a start warning.
 - When `server.keyring_file` is configured (or `server.jwt.emit_version` is `"keyring"`), the Hub signs agent and user JWTs with the active generation of the keyring's signing ring (writing that generation's key ID in the JWT protected `kid` header when `emit` is `"versioned"` or `server.jwt.emit_version` is `"keyring"`) and verifies tokens by `kid` against the keyring while still accepting unversioned tokens during rotation (`signing.legacy_read_ids` / `server.jwt.accept_legacy`; see [`server.keyring_file`](/scion/reference/server-config/#environment-variables)).
 

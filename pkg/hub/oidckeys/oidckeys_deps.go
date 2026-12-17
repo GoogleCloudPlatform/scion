@@ -81,6 +81,9 @@ type OIDCCallerAgent struct {
 	// Ancestry is the token's slice, not a copy: [root_user, ...,
 	// parent_agent].
 	Ancestry []string
+	// RunID is the verified run binding of the calling agent's Hub JWT
+	// (empty for run-less tokens).
+	RunID string
 	// CanRequestIdentityToken reports whether the token carries the
 	// identity-token scope, as the hub evaluates it.
 	CanRequestIdentityToken bool
