@@ -34,9 +34,6 @@ assert scion_harness.INTERFACE_VERSION >= 3, (
 PROVISION_VERSION = "2026-07-09T01:00:00Z"
 
 DEFAULT_MODEL_ALIAS = "medium"
-# Last-resort fallback only when harness_config.model_aliases is missing or
-# omits DEFAULT_MODEL_ALIAS.
-FLASH_MODEL = "Gemini 3.8 Flash (Medium)"
 # Effort suffixes accepted on agy model IDs. Bundled size aliases normally
 # arrive suffix-free (paired with model-alias-thinking-levels.yaml), so this
 # strip is a no-op for them, but it remains necessary for explicit concrete
@@ -199,8 +196,9 @@ def _resolve_model(ctx: scion_harness.ProvisionContext) -> str:
       3. harness_config.model_aliases["medium"] (the default tier alias from
          config.yaml, so updating the alias table changes the default with no
          code change).
-      4. FLASH_MODEL (last-resort fallback when model_aliases is missing or
-         omits "medium").
+
+    When all three are absent, returns "" so the wrapper omits --model and
+    lets agy use its own built-in default.
     """
     resolved = scion_harness.resolve_model(ctx)
     if resolved:
@@ -219,7 +217,7 @@ def _resolve_model(ctx: scion_harness.ProvisionContext) -> str:
         default_model = str(aliases.get(DEFAULT_MODEL_ALIAS) or "").strip()
         if default_model:
             return default_model
-    return FLASH_MODEL
+    return ""
 
 
 ANTIGRAVITY_AUTH = scion_harness.AuthSpec(
@@ -540,7 +538,10 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
             f"model={effective_model} does not support effort={thinking_tier}; "
             f"falling back to {effective_tier}"
         )
-    ctx.info(f"model={effective_model} tier={effective_tier or '<agy default>'}")
+    ctx.info(
+        f"model={effective_model or '<agy default>'} "
+        f"tier={effective_tier or '<agy default>'}"
+    )
 
     _generate_wrapper_script(
         ctx.home, has_token, is_enterprise, is_adc=is_adc,
