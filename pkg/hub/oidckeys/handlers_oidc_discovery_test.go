@@ -107,3 +107,22 @@ func TestHandleOIDCDiscovery_JWKSBaseURL(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleOIDCDiscovery_ClaimsSupported(t *testing.T) {
+	h := NewOIDCHandlers(discoveryTestDeps{
+		issuerURL: "https://hub.example.com",
+	})
+	req := httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil)
+	rec := httptest.NewRecorder()
+	h.HandleOIDCDiscovery(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var doc OIDCDiscoveryDocument
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doc))
+	assert.Equal(t, []string{
+		"iss", "sub", "aud", "iat", "exp", "nbf", "jti",
+		"project_id", "agent_name", "ancestry", "root_user",
+		"run_id", "template", "role", "broker",
+		"email", "email_verified", "name", "scion_token_kind",
+	}, doc.ClaimsSupported)
+}

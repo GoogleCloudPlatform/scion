@@ -77,6 +77,10 @@ type federationClaims struct {
 	// tokens it signs ("user" or "agent"). Tokens from hubs that predate
 	// the claim carry none. Read only for issuer_type hub.
 	TokenKind string `json:"scion_token_kind,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+	Template  string `json:"template,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Broker    string `json:"broker,omitempty"`
 }
 
 // FederationAuthOptions holds per-request inputs to
@@ -535,9 +539,17 @@ func extractHubTokenIdentity(claims *federationClaims, issuerCfg config.TrustedI
 }
 
 // hasHubAgentClaims reports whether claims carry any claim of a hub agent
-// identity token (project_id, agent_name, ancestry, root_user).
+// identity token (project_id, agent_name, ancestry, root_user, run_id,
+// template, role, broker).
 func hasHubAgentClaims(claims *federationClaims) bool {
-	return claims.ProjectID != "" || claims.AgentName != "" || len(claims.Ancestry) > 0 || claims.RootUser != ""
+	return claims.ProjectID != "" ||
+		claims.AgentName != "" ||
+		len(claims.Ancestry) > 0 ||
+		claims.RootUser != "" ||
+		claims.RunID != "" ||
+		claims.Template != "" ||
+		claims.Role != "" ||
+		claims.Broker != ""
 }
 
 // extractHubUserClaims builds the FederatedUserIdentity for a user access

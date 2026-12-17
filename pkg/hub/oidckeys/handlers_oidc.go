@@ -62,6 +62,7 @@ func (h *OIDCHandlers) HandleOIDCDiscovery(w http.ResponseWriter, r *http.Reques
 		ClaimsSupported: []string{
 			"iss", "sub", "aud", "iat", "exp", "nbf", "jti",
 			"project_id", "agent_name", "ancestry", "root_user",
+			"run_id", "template", "role", "broker",
 			"email", "email_verified", "name", "scion_token_kind",
 		},
 		ScopesSupported: []string{"openid"},
@@ -125,6 +126,10 @@ type OIDCIdentityTokenClaims struct {
 	// receiving hub tells it from a user access credential for a peer hub
 	// ("user") by an explicit claim.
 	TokenKind string `json:"scion_token_kind"`
+	RunID     string `json:"run_id,omitempty"`
+	Template  string `json:"template,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Broker    string `json:"broker,omitempty"`
 }
 
 // HandleAgentIdentityToken handles POST /api/v1/agent/identity-token.
@@ -194,6 +199,11 @@ func (h *OIDCHandlers) HandleAgentIdentityToken(w http.ResponseWriter, r *http.R
 		agentName = agentRecord.Name
 	}
 
+	var role string
+	if agentRecord.AppliedConfig != nil {
+		role = agentRecord.AppliedConfig.AgentRole
+	}
+
 	claims := OIDCIdentityTokenClaims{
 		Claims: jwt.Claims{
 			Issuer:    h.d.IssuerURL(),
@@ -209,6 +219,10 @@ func (h *OIDCHandlers) HandleAgentIdentityToken(w http.ResponseWriter, r *http.R
 		Ancestry:  agent.Ancestry,
 		RootUser:  rootUser,
 		TokenKind: TokenKindAgent,
+		RunID:     agent.RunID,
+		Template:  agentRecord.Template,
+		Role:      role,
+		Broker:    agentRecord.RuntimeBrokerID,
 	}
 
 	// 8. Sign with RS256.
@@ -229,6 +243,10 @@ func (h *OIDCHandlers) HandleAgentIdentityToken(w http.ResponseWriter, r *http.R
 		"project_id", agent.ProjectID,
 		"audience", req.Audience,
 		"agent_name", agentName,
+		"run_id", agent.RunID,
+		"template", agentRecord.Template,
+		"role", role,
+		"broker", agentRecord.RuntimeBrokerID,
 		"expires_at", expiresAt.UTC().Format(time.RFC3339),
 	)
 
