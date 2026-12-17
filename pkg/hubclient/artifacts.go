@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 )
 
 // errArtifactRedirect is returned when an artifact file redirect target is invalid.
@@ -162,8 +163,10 @@ type ArtifactService interface {
 
 	// HTML artifact interactive discussion operations (ptone/scion#11659).
 	GetHTMLDiscussion(ctx context.Context, id string, seq int) (*HTMLDiscussionResponse, error)
+	GetHTMLDiscussionFiltered(ctx context.Context, id string, seq int, opts HTMLDiscussionListOptions) (*HTMLDiscussionResponse, error)
 	GetHTMLThread(ctx context.Context, id, threadID string, seq int) (*HTMLThreadDetailResponse, error)
 	GetHTMLCommentsByIDs(ctx context.Context, id string, seq int, commentIDs []string) (*HTMLCommentsLookupResponse, error)
+	CheckArtifactMentions(ctx context.Context, id string, principals []artifacts.MentionPrincipalRef) (*artifacts.MentionsCheckResponse, error)
 	CreateHTMLPending(ctx context.Context, id string, req *CreateHTMLPendingRequest) (*HTMLPendingItem, error)
 	SubmitHTMLDiscussion(ctx context.Context, id string, req *SubmitHTMLDiscussionRequest) (*SubmitHTMLDiscussionResponse, error)
 	AssociateHTMLThreadTag(ctx context.Context, id, threadID string, req *AssociateHTMLThreadTagRequest) (*AssociateHTMLThreadTagResponse, error)

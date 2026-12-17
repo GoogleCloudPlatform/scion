@@ -33,17 +33,43 @@ import (
 type stubHTMLArtifactService struct {
 	hubclient.ArtifactService
 	disc         *hubclient.HTMLDiscussionResponse
+<<<<<<< HEAD
 	thread       *hubclient.HTMLThreadDetailResponse
 	lookup       *hubclient.HTMLCommentsLookupResponse
 	createReq    *hubclient.CreateHTMLPendingRequest
 	submitReq    *hubclient.SubmitHTMLDiscussionRequest
 	associateReq *hubclient.AssociateHTMLThreadTagRequest
 	associateTID string
+=======
+	lastListOpts hubclient.HTMLDiscussionListOptions
+	thread       *hubclient.HTMLThreadDetailResponse
+	lookup       *hubclient.HTMLCommentsLookupResponse
+	checkResp    *artifacts.MentionsCheckResponse
+	checkedRefs  []artifacts.MentionPrincipalRef
+	createReq    *hubclient.CreateHTMLPendingRequest
+	submitReq    *hubclient.SubmitHTMLDiscussionRequest
+>>>>>>> c1a1348b (feat(cli): HTML review typed mentions (MR-01) and filtered retrieval (ptone/scion#11947))
 	pendingID    string
 }
 
 func (s *stubHTMLArtifactService) GetHTMLDiscussion(_ context.Context, _ string, _ int) (*hubclient.HTMLDiscussionResponse, error) {
 	return s.disc, nil
+}
+
+func (s *stubHTMLArtifactService) GetHTMLDiscussionFiltered(_ context.Context, _ string, _ int, opts hubclient.HTMLDiscussionListOptions) (*hubclient.HTMLDiscussionResponse, error) {
+	s.lastListOpts = opts
+	return s.disc, nil
+}
+
+func (s *stubHTMLArtifactService) CheckArtifactMentions(_ context.Context, _ string, principals []artifacts.MentionPrincipalRef) (*artifacts.MentionsCheckResponse, error) {
+	s.checkedRefs = principals
+	if s.checkResp != nil {
+		return s.checkResp, nil
+	}
+	return &artifacts.MentionsCheckResponse{
+		Recipients: []artifacts.MentionsCheckRecipient{},
+		Unresolved: []string{},
+	}, nil
 }
 
 func (s *stubHTMLArtifactService) GetHTMLThread(_ context.Context, _, _ string, _ int) (*hubclient.HTMLThreadDetailResponse, error) {
@@ -184,6 +210,7 @@ func TestRunHTMLCommentsReadAndReply(t *testing.T) {
 	_ = artifacts.FeatureHTMLReviews
 }
 
+<<<<<<< HEAD
 func TestRunHTMLCommentsAssociateTag(t *testing.T) {
 	artID := uuid.NewString()
 	threadID := uuid.NewString()
@@ -243,5 +270,160 @@ func TestRunHTMLCommentsAssociateTag(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "#forecast") || !strings.Contains(out.String(), "since v2") {
 		t.Fatalf("unexpected output: %s", out.String())
+=======
+func TestRunHTMLCommentsPhase4FiltersAndMentions(t *testing.T) {
+	artID := uuid.NewString()
+	threadID := uuid.NewString()
+	rootID := uuid.NewString()
+	followUpID := uuid.NewString()
+	replyID := uuid.NewString()
+	ref := "scion://artifact/" + artID + "@1"
+
+	stub := &stubHTMLArtifactService{
+		pendingID: replyID,
+		disc: &hubclient.HTMLDiscussionResponse{
+			ArtifactID: artID,
+			Revision:   2,
+			CurrentSeq: 1,
+			ViewedSeq:  1,
+		},
+		thread: &hubclient.HTMLThreadDetailResponse{
+			ArtifactID: artID,
+			ID:         threadID,
+			Comments: []hubclient.HTMLCommentDTO{
+				{ID: rootID, ThreadID: threadID, Ordinal: 1, AuthorKind: "user", AuthorRef: "user-root", AuthorDisplayName: "Root Ada"},
+				{ID: followUpID, ThreadID: threadID, Ordinal: 2, AuthorKind: "user", AuthorRef: "user-bo", AuthorDisplayName: "Bo Followup"},
+			},
+		},
+		checkResp: &artifacts.MentionsCheckResponse{
+			Recipients: []artifacts.MentionsCheckRecipient{
+				{Kind: "user", Ref: "user-bo", DisplayName: "Bo Followup", Status: "will_notify", CanRead: true},
+				{Kind: "agent", Ref: "agent-helper", DisplayName: "Helper Bot", Status: "will_notify", CanRead: true},
+			},
+			Unresolved: []string{},
+		},
+	}
+
+	// 1. Filtered retrieval: --closed and --detached pass state=closed & location=detached.
+	var out bytes.Buffer
+	if err := runHTMLComments(context.Background(), stub, &out, ref, htmlCommentsFlags{
+		html:     true,
+		closed:   true,
+		detached: true,
+	}, false); err != nil {
+		t.Fatalf("filtered list: %v", err)
+	}
+	if stub.lastListOpts.State != artifacts.HTMLThreadStateClosed || stub.lastListOpts.Location != "detached" {
+		t.Fatalf("lastListOpts = %+v, want State=closed Location=detached", stub.lastListOpts)
+	}
+
+	// 2. --closed/--detached rejected with --thread.
+	if err := runHTMLComments(context.Background(), stub, &out, ref, htmlCommentsFlags{
+		html:     true,
+		threadID: threadID,
+		closed:   true,
+	}, false); err == nil {
+		t.Fatal("expected error combining --closed and --thread")
+	}
+
+	// 3. MR-01: --mention-author resolves the specific --reply-to comment author (user-bo, NOT root user-root),
+	// deduplicates with explicit --mention user:user-bo, and prepends server-resolved @DisplayName spans.
+	bodyPath := filepath.Join(t.TempDir(), "reply.txt")
+	if err := os.WriteFile(bodyPath, []byte("Fixed the spacing on the card.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read-only --preview-mentions prints recipients without posting.
+	out.Reset()
+	if err := runHTMLComments(context.Background(), stub, &out, ref, htmlCommentsFlags{
+		html:            true,
+		threadID:        threadID,
+		replyToID:       followUpID,
+		mentions:        []string{"user:user-bo", "agent:agent-helper"},
+		mentionAuthor:   true,
+		previewMentions: true,
+	}, false); err != nil {
+		t.Fatalf("preview-mentions: %v", err)
+	}
+	if stub.createReq != nil {
+		t.Fatal("--preview-mentions must not create pending items or post")
+	}
+	if !strings.Contains(out.String(), "Bo Followup") || !strings.Contains(out.String(), "Helper Bot") {
+		t.Fatalf("unexpected preview output:\n%s", out.String())
+	}
+	if len(stub.checkedRefs) != 2 {
+		t.Fatalf("expected deduplicated checkedRefs len 2, got %+v", stub.checkedRefs)
+	}
+
+	// Actual reply with --mention-author + --mention posts structured spans.
+	out.Reset()
+	if err := runHTMLComments(context.Background(), stub, &out, ref, htmlCommentsFlags{
+		html:          true,
+		threadID:      threadID,
+		replyToID:     followUpID,
+		bodyFile:      bodyPath,
+		operationID:   uuid.NewString(),
+		mentions:      []string{"user:user-bo", "agent:agent-helper"},
+		mentionAuthor: true,
+	}, false); err != nil {
+		t.Fatalf("reply with mentions: %v", err)
+	}
+	if stub.createReq == nil || len(stub.createReq.Mentions) != 2 {
+		t.Fatalf("expected 2 structured mentions on CreateHTMLPendingRequest, got %+v", stub.createReq)
+	}
+	wantPrefix := "@Bo Followup @Helper Bot\nFixed the spacing on the card."
+	if stub.createReq.Body != wantPrefix {
+		t.Fatalf("composed body = %q, want %q", stub.createReq.Body, wantPrefix)
+	}
+	runes := []rune(stub.createReq.Body)
+	m0 := stub.createReq.Mentions[0]
+	m1 := stub.createReq.Mentions[1]
+	if string(runes[m0.Start:m0.End]) != "@Bo Followup" || m0.Kind != "user" || m0.Ref != "user-bo" {
+		t.Fatalf("unexpected mention[0]: %+v -> %q", m0, string(runes[m0.Start:m0.End]))
+	}
+	if string(runes[m1.Start:m1.End]) != "@Helper Bot" || m1.Kind != "agent" || m1.Ref != "agent-helper" {
+		t.Fatalf("unexpected mention[1]: %+v -> %q", m1, string(runes[m1.Start:m1.End]))
+	}
+
+	// 4. Fail closed when a mentioned principal lacks read access.
+	stub.createReq = nil
+	stub.checkResp = &artifacts.MentionsCheckResponse{
+		Recipients: []artifacts.MentionsCheckRecipient{
+			{Kind: "user", Ref: "user-noaccess", DisplayName: "No Access", Status: "no_access", CanRead: false},
+		},
+		Unresolved: []string{},
+	}
+	if err := runHTMLComments(context.Background(), stub, &out, ref, htmlCommentsFlags{
+		html:        true,
+		threadID:    threadID,
+		replyToID:   followUpID,
+		bodyFile:    bodyPath,
+		operationID: uuid.NewString(),
+		mentions:    []string{"user:user-noaccess"},
+	}, false); err == nil {
+		t.Fatal("expected error when posting with no_access mention")
+	}
+	if stub.createReq != nil {
+		t.Fatal("must not call CreateHTMLPending when mention check fails")
+	}
+
+	// 5. Self-mention (omitted from both Recipients and Unresolved) is excluded cleanly without failing.
+	stub.checkResp = &artifacts.MentionsCheckResponse{
+		Recipients: []artifacts.MentionsCheckRecipient{},
+		Unresolved: []string{},
+	}
+	if err := runHTMLComments(context.Background(), stub, &out, ref, htmlCommentsFlags{
+		html:        true,
+		threadID:    threadID,
+		replyToID:   followUpID,
+		bodyFile:    bodyPath,
+		operationID: uuid.NewString(),
+		mentions:    []string{"user:self-user"},
+	}, false); err != nil {
+		t.Fatalf("self-mention should not fail closed: %v", err)
+	}
+	if stub.createReq == nil || len(stub.createReq.Mentions) != 0 {
+		t.Fatalf("self-mention should post 0 mentions, got %+v", stub.createReq)
+>>>>>>> c1a1348b (feat(cli): HTML review typed mentions (MR-01) and filtered retrieval (ptone/scion#11947))
 	}
 }
