@@ -82,7 +82,7 @@ func (s *Server) handleOAuthProxy(hubPath string) http.HandlerFunc {
 		}
 		defer func() { _ = resp.Body.Close() }()
 
-		for _, h := range []string{"Content-Type", "Cache-Control", "Pragma", "Allow"} {
+		for _, h := range []string{"Content-Type", "Cache-Control", "Pragma", "Allow", "Retry-After"} {
 			if v := resp.Header.Get(h); v != "" {
 				w.Header().Set(h, v)
 			}

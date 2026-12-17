@@ -553,3 +553,178 @@ func TestMCPOAuth_NegativeSecurityCases(t *testing.T) {
 		t.Fatalf("expected 401/403 for suspended user at consent, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestMCPOAuth_DCR_EndToEndFlow(t *testing.T) {
+	ctx := context.Background()
+	const publicURL = "https://mcp.example.com/mcp"
+
+	hubSrv, mcpSrv, st, ops := newOAuthIntegrationStack(t, publicURL, nil)
+
+	userID := uuid.NewString()
+	if err := st.CreateUser(ctx, &store.User{
+		ID:          userID,
+		Email:       "alice@example.com",
+		DisplayName: "Alice",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+		Kind:        store.UserKindHuman,
+	}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	userJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      userID,
+		Email:       "alice@example.com",
+		DisplayName: "Alice",
+		Role:        store.UserRoleAdmin,
+		ClientType:  hub.ClientTypeWeb,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken: %v", err)
+	}
+
+	// Experiment off: POST /oauth/register fails closed with 404.
+	setExperiments(t, st, ops, map[string]bool{
+		experiments.MCPServer: true,
+		experiments.MCPOAuth:  false,
+	})
+	dcrPayload := `{"client_name":"Dynamic MCP Client","redirect_uris":["http://127.0.0.1/callback"],"token_endpoint_auth_method":"none"}`
+	dcrReqOff := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(dcrPayload))
+	dcrReqOff.Header.Set("Content-Type", "application/json")
+	dcrReqOff.RemoteAddr = "198.51.100.42:55555"
+	rec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, dcrReqOff)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("POST /oauth/register (exp off): expected 404, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Enable both hub.mcp_server and hub.mcp_oauth.
+	setExperiments(t, st, ops, map[string]bool{
+		experiments.MCPServer: true,
+		experiments.MCPOAuth:  true,
+	})
+
+	// 1. AS metadata advertises CIMD and registration_endpoint.
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET AS metadata: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var asMeta oauthex.AuthServerMeta
+	if err := json.Unmarshal(rec.Body.Bytes(), &asMeta); err != nil {
+		t.Fatalf("unmarshal AS metadata: %v", err)
+	}
+	if !asMeta.ClientIDMetadataDocumentSupported {
+		t.Fatalf("expected client_id_metadata_document_supported=true in AS metadata")
+	}
+	if asMeta.RegistrationEndpoint != "https://mcp.example.com/oauth/register" {
+		t.Fatalf("registration_endpoint = %q, want %q", asMeta.RegistrationEndpoint, "https://mcp.example.com/oauth/register")
+	}
+
+	// 2. Dynamic Client Registration via MCP listener proxy.
+	dcrReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(dcrPayload))
+	dcrReq.Header.Set("Content-Type", "application/json")
+	dcrReq.RemoteAddr = "198.51.100.42:55555"
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, dcrReq)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /oauth/register: expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var regResp oauthex.ClientRegistrationResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("unmarshal DCR response: %v", err)
+	}
+	if !strings.HasPrefix(regResp.ClientID, store.MCPOAuthDCRClientPrefix) {
+		t.Fatalf("expected scion_dcr_ client_id, got %q", regResp.ClientID)
+	}
+
+	// 3. GET /oauth/authorize using DCR client_id + RFC 8252 ephemeral loopback port.
+	const redirectURI = "http://127.0.0.1:54321/callback"
+	verifier := "dcr-e2e-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+	challenge := oauthPKCES256(verifier)
+	authzQ := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {regResp.ClientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"resource":              {publicURL},
+		"scope":                 {"mcp:messaging"},
+		"state":                 {"dcr-state"},
+	}
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authzQ.Encode(), nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("GET /oauth/authorize: expected 302, got %d: %s", rec.Code, rec.Body.String())
+	}
+	loginLoc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || !strings.HasPrefix(loginLoc.Query().Get("returnTo"), "/oauth/consent/") {
+		t.Fatalf("unexpected authorize redirect: %q", rec.Header().Get("Location"))
+	}
+	consentID := strings.TrimPrefix(loginLoc.Query().Get("returnTo"), "/oauth/consent/")
+
+	// 4. Approve consent.
+	approveReq := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+consentID, strings.NewReader(`{"decision":"approve","boundary_kind":"hub"}`))
+	approveReq.Header.Set("Authorization", "Bearer "+userJWT)
+	approveReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, approveReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST consent: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var consentResp struct {
+		RedirectURL string `json:"redirect_url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &consentResp); err != nil {
+		t.Fatalf("unmarshal consent response: %v", err)
+	}
+	cbURL, err := url.Parse(consentResp.RedirectURL)
+	if err != nil {
+		t.Fatalf("parse redirect_url: %v", err)
+	}
+	authCode := cbURL.Query().Get("code")
+	if authCode == "" {
+		t.Fatalf("missing code in redirect_url %q", consentResp.RedirectURL)
+	}
+
+	// 5. Exchange code at POST /oauth/token via MCP listener.
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {authCode},
+		"client_id":     {regResp.ClientID},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+		"resource":      {publicURL},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, tokReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /oauth/token: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var tokResp struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tokResp); err != nil {
+		t.Fatalf("unmarshal token response: %v", err)
+	}
+	if !strings.HasPrefix(tokResp.AccessToken, store.MCPOAuthAccessTokenPrefix) {
+		t.Fatalf("expected scion_oat_ access token, got %q", tokResp.AccessToken)
+	}
+
+	// 6. Call POST /mcp (initialize) using the minted scion_oat_* token.
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"dcr-e2e","version":"1.0"}}}`
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader([]byte(initBody)))
+	mcpReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpReq.Header.Set("Accept", "application/json, text/event-stream")
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, mcpReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /mcp initialize with DCR OAuth token: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"serverInfo"`) {
+		t.Fatalf("expected MCP initialize result, got: %s", rec.Body.String())
+	}
+}

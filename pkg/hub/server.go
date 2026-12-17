@@ -71,6 +71,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/portview"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scimserver"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
@@ -3563,6 +3564,9 @@ type Server struct {
 	// scimRateLimiter enforces per-IP auth-failure and per-token RPM budgets
 	// on /scim/v2/* routes.
 	scimRateLimiter *scimRateLimiter
+	// mcpOAuthRuntime holds bounded in-memory state (CIMD LRU cache and DCR
+	// per-IP rate limiter) for the MCP OAuth 2.1 Authorization Server.
+	mcpOAuthRuntime *mcpoauth.Runtime
 	// proxyUserCache caches verified proxy-auth email -> UserIdentity lookups
 	// and is invalidated across replicas over s.events on suspend/delete/rename.
 	proxyUserCache   *ProxyUserCache
@@ -5110,6 +5114,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.scimRateLimiter = newSCIMRateLimiter(cfg.TrustedProxies, srv.scimNow)
 	srv.authConfig.SCIMAuth = newServerSCIMAuthConfig(srv, srv.scimRateLimiter)
 	srv.scimHandlers = scimserver.NewSCIMHandlers(scimDeps{srv})
+	srv.mcpOAuthRuntime = mcpoauth.NewRuntime()
 
 	srv.cspReportLimiter = newCSPReportLimiter(cfg.TrustedProxies)
 
@@ -9993,6 +9998,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/mcp-oauth/protected-resource-metadata", s.guarded("/api/v1/mcp-oauth/protected-resource-metadata", s.handleMCPOAuthPRM))
 	s.mux.HandleFunc("/api/v1/mcp-oauth/authorization-server-metadata", s.guarded("/api/v1/mcp-oauth/authorization-server-metadata", s.handleMCPOAuthASMetadata))
 	s.mux.HandleFunc("/api/v1/mcp-oauth/token", s.guarded("/api/v1/mcp-oauth/token", s.handleMCPOAuthToken))
+	s.mux.HandleFunc("/api/v1/mcp-oauth/register", s.guarded("/api/v1/mcp-oauth/register", s.handleMCPOAuthRegister))
 	s.mux.HandleFunc("/oauth/authorize", s.guarded("/oauth/authorize", s.handleMCPOAuthAuthorize))
 	s.mux.HandleFunc("/api/v1/oauth/consent/{id}", s.guarded("/api/v1/oauth/consent/{id}", s.handleMCPOAuthConsent))
 

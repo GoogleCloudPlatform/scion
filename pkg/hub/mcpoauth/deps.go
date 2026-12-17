@@ -46,6 +46,7 @@ const (
 	authRequestTTL = 10 * time.Minute
 	authCodeTTL    = 60 * time.Second
 	accessTokenTTL = time.Hour
+	dcrClientTTL   = 30 * 24 * time.Hour
 )
 
 // Deps supplies live-read Hub dependencies to mcpoauth.Service. Every getter
@@ -62,17 +63,98 @@ type Deps interface {
 	IsReservedIdentity(email string) bool
 	CanAccessProject(ctx context.Context, user principal.UserIdentity, projectID string) (bool, error)
 	EmitAuditEvent(ctx context.Context, eventType string, actorUserID string, details map[string]any)
+	ClientIP(r *http.Request) string
 	Now() time.Time
 }
 
-// Service implements stateless OAuth 2.1 Hub-as-AS handlers and token validation.
-type Service struct {
-	deps Deps
+// RuntimeOption customizes a mcpoauth.Runtime (primarily for deterministic testing).
+type RuntimeOption func(*Runtime)
+
+// Runtime holds per-server bounded in-memory state shared across requests
+// (CIMD LRU cache and DCR per-IP rate limiter).
+type Runtime struct {
+	cimdCache     *cimdCache
+	cimdClient    *http.Client
+	dcrLimiter    *dcrIPRateLimiter
+	maxDCRClients int
 }
 
-// New constructs a stateless mcpoauth.Service over live Deps.
+// NewRuntime constructs a Runtime with production defaults (256-entry CIMD LRU
+// cache, SSRF-hardened 5s CIMD HTTP client, 10/min burst 20 bounded DCR IP
+// rate limiter, 5,000 active DCR client cap).
+func NewRuntime(opts ...RuntimeOption) *Runtime {
+	rt := &Runtime{
+		cimdCache:     newCIMDCache(cimdCacheMaxEntries),
+		cimdClient:    newSSRFHardenedHTTPClient(nil),
+		dcrLimiter:    newDCRIPRateLimiter(defaultDCRRatePerMin, defaultDCRBurst, defaultDCRLimiterMaxIPs),
+		maxDCRClients: defaultMaxActiveDCRClients,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(rt)
+		}
+	}
+	return rt
+}
+
+// WithCIMDCacheSize overrides the maximum number of cached CIMD documents.
+func WithCIMDCacheSize(maxEntries int) RuntimeOption {
+	return func(rt *Runtime) {
+		rt.cimdCache = newCIMDCache(maxEntries)
+	}
+}
+
+// WithCIMDResolver overrides the DNS resolver used by the SSRF-hardened CIMD dialer.
+func WithCIMDResolver(resolver IPResolver) RuntimeOption {
+	return func(rt *Runtime) {
+		rt.cimdClient = newSSRFHardenedHTTPClient(resolver)
+	}
+}
+
+// WithCIMDTransport overrides the HTTP RoundTripper used to fetch CIMD documents
+// while preserving the 5s timeout and no-redirect policy.
+func WithCIMDTransport(transport http.RoundTripper) RuntimeOption {
+	return func(rt *Runtime) {
+		rt.cimdClient = &http.Client{
+			Timeout:       cimdFetchTimeout,
+			Transport:     transport,
+			CheckRedirect: disallowCIMDRedirect,
+		}
+	}
+}
+
+// WithDCRRateLimit overrides the per-IP DCR rate limiter parameters.
+func WithDCRRateLimit(perMinute float64, burst int, maxIPs int) RuntimeOption {
+	return func(rt *Runtime) {
+		rt.dcrLimiter = newDCRIPRateLimiter(perMinute, burst, maxIPs)
+	}
+}
+
+// WithMaxActiveDCRClients overrides the global active DCR client cap.
+func WithMaxActiveDCRClients(maxClients int) RuntimeOption {
+	return func(rt *Runtime) {
+		rt.maxDCRClients = maxClients
+	}
+}
+
+// Service implements stateless OAuth 2.1 Hub-as-AS handlers and token validation
+// over live Deps and an optional shared Runtime.
+type Service struct {
+	deps Deps
+	rt   *Runtime
+}
+
+// New constructs a mcpoauth.Service over live Deps with a fresh default Runtime.
 func New(deps Deps) *Service {
-	return &Service{deps: deps}
+	return NewWithRuntime(deps, nil)
+}
+
+// NewWithRuntime constructs a mcpoauth.Service over live Deps and a shared Runtime.
+func NewWithRuntime(deps Deps, rt *Runtime) *Service {
+	if rt == nil {
+		rt = NewRuntime()
+	}
+	return &Service{deps: deps, rt: rt}
 }
 
 func (s *Service) now() time.Time {
@@ -99,6 +181,7 @@ type CanonicalEndpoints struct {
 	PRMURL                string
 	AuthorizationEndpoint string
 	TokenEndpoint         string
+	RegistrationEndpoint  string
 }
 
 // ResolveCanonicalEndpoints validates server.mcp.public_url and derives the
@@ -156,6 +239,7 @@ func ResolveCanonicalEndpoints(publicURL, mcpPath, webPublicURL string) (Canonic
 		PRMURL:                prmURL,
 		AuthorizationEndpoint: webBase + "/oauth/authorize",
 		TokenEndpoint:         issuerURL + "/oauth/token",
+		RegistrationEndpoint:  issuerURL + "/oauth/register",
 	}, true
 }
 
