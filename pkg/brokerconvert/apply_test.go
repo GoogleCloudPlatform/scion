@@ -167,7 +167,7 @@ func (h *applyHub) serve(w http.ResponseWriter, r *http.Request) {
 			settings["maxAgents"] = *h.instMax
 		}
 		reply(map[string]any{"brokerId": applyInstanceID, "settings": settings, "revision": h.instRev, "_capabilities": map[string]any{"update": h.canUpdate}})
-	case p == rb+"/"+applyInstanceID+"/settings" && r.Method == http.MethodPut:
+	case p == rb+"/"+applyInstanceID+"/settings" && r.Method == http.MethodPatch:
 		var body struct {
 			Settings struct {
 				MaxAgents *int64 `json:"maxAgents"`
@@ -1147,7 +1147,7 @@ func TestApply_NoLimitWritesExplicitZero(t *testing.T) {
 func TestApply_CapacityWriteFailureResumes(t *testing.T) {
 	f := newApplyFixture(t)
 	f.hub.maxAgents = 7
-	f.hub.failNext["PUT /api/v1/runtime-brokers/"+applyInstanceID+"/settings"] = http.StatusInternalServerError
+	f.hub.failNext["PATCH /api/v1/runtime-brokers/"+applyInstanceID+"/settings"] = http.StatusInternalServerError
 	_, err := f.apply()
 	require.Error(t, err)
 	assert.Equal(t, RefuseHubRequest, refusalCode(t, err))
@@ -1169,7 +1169,7 @@ func TestApply_CapacityDriftRefuses(t *testing.T) {
 	f := newApplyFixture(t)
 	f.hub.maxAgents = 7
 	key := f.instanceKey() // before any apply, as in every other test
-	f.hub.failNext["PUT /api/v1/runtime-brokers/"+applyInstanceID+"/settings"] = http.StatusInternalServerError
+	f.hub.failNext["PATCH /api/v1/runtime-brokers/"+applyInstanceID+"/settings"] = http.StatusInternalServerError
 	_, err := f.apply()
 	require.Error(t, err)
 	other := int64(3)
@@ -1186,7 +1186,7 @@ func TestApply_CapacityDriftRefuses(t *testing.T) {
 func TestApply_CapacityConflictRereads(t *testing.T) {
 	f := newApplyFixture(t)
 	f.hub.maxAgents = 5
-	f.hub.failNext["PUT /api/v1/runtime-brokers/"+applyInstanceID+"/settings"] = http.StatusConflict
+	f.hub.failNext["PATCH /api/v1/runtime-brokers/"+applyInstanceID+"/settings"] = http.StatusConflict
 	_, err := f.apply()
 	require.NoError(t, err)
 	assert.Equal(t, int64(5), *f.hub.instMax)

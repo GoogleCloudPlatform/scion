@@ -270,7 +270,7 @@ func (h *multiApplyHub) serve(w http.ResponseWriter, r *http.Request) {
 				"revision":      h.instRev[brokerID],
 				"_capabilities": map[string]any{"update": h.canUpdate},
 			})
-		case len(rest) == 2 && rest[1] == "settings" && r.Method == http.MethodPut:
+		case len(rest) == 2 && rest[1] == "settings" && r.Method == http.MethodPatch:
 			if h.instances[brokerID] == nil {
 				notFound()
 				return
@@ -928,7 +928,7 @@ func TestMultiInstanceRehearsal_InterruptionsResumeAndRollback(t *testing.T) {
 				putCalls := 0
 				fail := true
 				f.hub.onRequest = func(method, path string) int {
-					if fail && method == http.MethodPut && strings.HasSuffix(path, "/settings") {
+					if fail && method == http.MethodPatch && strings.HasSuffix(path, "/settings") {
 						putCalls++
 						if putCalls == 2 {
 							return http.StatusInternalServerError

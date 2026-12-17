@@ -2361,6 +2361,12 @@ type RemoteHubAgentDefaults struct {
 	// the agent_policy.limit_ceilings experiment is off or no ceilings are
 	// configured.
 	LimitCeilings *api.LimitCeilings `json:"limitCeilings,omitempty"`
+	// MappedKubernetesServiceAccount is the Hub-managed Kubernetes
+	// ServiceAccount name mapped to this dispatch's assigned GCP service
+	// account (api.HubAgentDefaults.MappedKubernetesServiceAccount;
+	// ptone/scion#12041). Set only for Kubernetes Runtime Brokers on GCP
+	// identity mode "assign" when broker_settings maps the agent's GSA.
+	MappedKubernetesServiceAccount string `json:"mappedKubernetesServiceAccount,omitempty"`
 }
 
 // RemoteGCPIdentityConfig holds GCP identity configuration sent from Hub to Broker.

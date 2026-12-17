@@ -5278,7 +5278,8 @@ type HubSetting struct {
 // means unlimited; a positive value is the cap, and may be lower than the
 // hub-wide default or any system-scoped entitlement binding.
 type BrokerSettings struct {
-	MaxAgents *int64 `json:"maxAgents,omitempty"`
+	MaxAgents                        *int64            `json:"maxAgents,omitempty"`
+	KubernetesServiceAccountMappings map[string]string `json:"kubernetesServiceAccountMappings,omitempty"`
 }
 
 // BrokerSettingsRecord is a BrokerSettings document plus the metadata needed

@@ -1718,6 +1718,13 @@ type HubAgentDefaults struct {
 	// (ptone/scion#9371). Applied per start on the broker after
 	// FillDefaultLimits and never persisted to scion-agent.json.
 	LimitCeilings *LimitCeilings `json:"limitCeilings,omitempty"`
+	// MappedKubernetesServiceAccount is the Hub-managed Kubernetes
+	// ServiceAccount name mapped to this dispatch's assigned GCP service
+	// account (from broker_settings.kubernetesServiceAccountMappings;
+	// ptone/scion#12041). When non-empty, it overrides any host-file
+	// runtime_target.kubernetes_service_account_mappings entry for the same
+	// GSA on this dispatch.
+	MappedKubernetesServiceAccount string `json:"mappedKubernetesServiceAccount,omitempty"`
 }
 
 // ResolvedImageTag returns the hub-resolved image tag, or "" when the hub
@@ -1769,7 +1776,7 @@ func (d *HubAgentDefaults) IsEmpty() bool {
 	}
 	return d.MaxTurns == 0 && d.MaxModelCalls == 0 && d.MaxDuration == "" && d.Resources == nil &&
 		d.AutoExposePorts == nil && len(d.Experiments) == 0 && d.Telemetry == nil && d.ImageTag == "" &&
-		len(d.ImageDigests) == 0 && !d.CreateKSA && d.LimitCeilings.IsEmpty()
+		len(d.ImageDigests) == 0 && !d.CreateKSA && d.LimitCeilings.IsEmpty() && d.MappedKubernetesServiceAccount == ""
 }
 
 // EnvAutoExposePorts is the env key that enables in-container port

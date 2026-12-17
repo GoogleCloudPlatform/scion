@@ -270,3 +270,131 @@ func TestFlatKubernetesIdentity_LateSelectionIsTheInstance(t *testing.T) {
 		t.Error("a runtime classification mismatch must be refused")
 	}
 }
+
+func TestFlatKubernetesIdentity_HubMappedServiceAccountOverrideAndFallback(t *testing.T) {
+	const (
+		hostKSA = "host-file-ksa"
+		hubKSA  = "hub-managed-ksa"
+		otherSA = "other@proj.iam.gserviceaccount.com"
+	)
+
+	target := config.V1RuntimeTargetConfig{
+		KubernetesServiceAccountMappings: map[string]string{
+			flatTestGSA: hostKSA,
+			otherSA:     "other-host-ksa",
+		},
+	}
+
+	t.Run("Hub override wins over host-file on create (Config.HubAgentDefaults)", func(t *testing.T) {
+		srv := newFlatKubernetesStartServer(t, target)
+		sc, err := srv.buildStartContext(context.Background(), flatStartInputs("flat-hub-override-create", startContextInputs{
+			Config: &CreateAgentConfig{
+				GCPIdentity:      &GCPIdentityConfig{MetadataMode: "assign", SAEmail: flatTestGSA, ProjectID: "proj"},
+				HubAgentDefaults: &api.HubAgentDefaults{MappedKubernetesServiceAccount: hubKSA},
+			},
+			Operation: opCreate,
+		}))
+		if err != nil {
+			t.Fatalf("buildStartContext: %v", err)
+		}
+		if got := sc.Opts.ResolvedKubernetesServiceAccountName; got != hubKSA {
+			t.Fatalf("ResolvedKubernetesServiceAccountName = %q, want %q", got, hubKSA)
+		}
+	})
+
+	t.Run("Hub override wins over host-file on start/restart (ctx HubAgentDefaults)", func(t *testing.T) {
+		srv := newFlatKubernetesStartServer(t, target)
+		ctx := withStartHubAgentDefaults(context.Background(), &api.HubAgentDefaults{MappedKubernetesServiceAccount: hubKSA})
+		sc, err := srv.buildStartContext(ctx, flatStartInputs("flat-hub-override-start", startContextInputs{
+			Config: &CreateAgentConfig{
+				GCPIdentity: &GCPIdentityConfig{MetadataMode: "assign", SAEmail: flatTestGSA, ProjectID: "proj"},
+			},
+			Operation: opHTTPStart,
+		}))
+		if err != nil {
+			t.Fatalf("buildStartContext: %v", err)
+		}
+		if got := sc.Opts.ResolvedKubernetesServiceAccountName; got != hubKSA {
+			t.Fatalf("ResolvedKubernetesServiceAccountName = %q, want %q", got, hubKSA)
+		}
+	})
+
+	t.Run("host-file fallback applies when Hub omits MappedKubernetesServiceAccount", func(t *testing.T) {
+		srv := newFlatKubernetesStartServer(t, target)
+		sc, err := srv.buildStartContext(context.Background(), flatStartInputs("flat-host-fallback", startContextInputs{
+			Config: &CreateAgentConfig{
+				GCPIdentity:      &GCPIdentityConfig{MetadataMode: "assign", SAEmail: otherSA, ProjectID: "proj"},
+				HubAgentDefaults: &api.HubAgentDefaults{},
+			},
+			Operation: opCreate,
+		}))
+		if err != nil {
+			t.Fatalf("buildStartContext: %v", err)
+		}
+		if got := sc.Opts.ResolvedKubernetesServiceAccountName; got != "other-host-ksa" {
+			t.Fatalf("ResolvedKubernetesServiceAccountName = %q, want other-host-ksa", got)
+		}
+	})
+
+	t.Run("defense-in-depth refuses invalid Hub-supplied KSA name", func(t *testing.T) {
+		srv := newFlatKubernetesStartServer(t, config.V1RuntimeTargetConfig{})
+		_, err := srv.buildStartContext(context.Background(), flatStartInputs("flat-hub-invalid-ksa", startContextInputs{
+			Config: &CreateAgentConfig{
+				GCPIdentity:      &GCPIdentityConfig{MetadataMode: "assign", SAEmail: flatTestGSA, ProjectID: "proj"},
+				HubAgentDefaults: &api.HubAgentDefaults{MappedKubernetesServiceAccount: "INVALID_KSA"},
+			},
+			Operation: opCreate,
+		}))
+		if got := startContextStatus(t, err); got != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (%v)", got, err)
+		}
+	})
+
+	t.Run("explicitKSA mismatch against Hub-supplied KSA is refused", func(t *testing.T) {
+		srv := newFlatKubernetesStartServer(t, config.V1RuntimeTargetConfig{})
+		_, err := srv.buildStartContext(context.Background(), flatStartInputs("flat-hub-explicit-mismatch", startContextInputs{
+			Config: &CreateAgentConfig{
+				GCPIdentity:      &GCPIdentityConfig{MetadataMode: "assign", SAEmail: flatTestGSA, ProjectID: "proj"},
+				HubAgentDefaults: &api.HubAgentDefaults{MappedKubernetesServiceAccount: hubKSA},
+				Kubernetes:       &api.KubernetesConfig{ServiceAccountName: "other-ksa"},
+			},
+			Operation: opCreate,
+		}))
+		var sce *startContextError
+		if !errors.As(err, &sce) || sce.Status != http.StatusBadRequest || sce.Code != ErrCodeIdentityKSAMismatch {
+			t.Fatalf("want 400 %s, got %v", ErrCodeIdentityKSAMismatch, err)
+		}
+	})
+
+	t.Run("explicitNamespace mismatch is still refused with Hub-supplied KSA", func(t *testing.T) {
+		srv := newFlatKubernetesStartServer(t, config.V1RuntimeTargetConfig{})
+		_, err := srv.buildStartContext(context.Background(), flatStartInputs("flat-hub-ns-mismatch", startContextInputs{
+			Config: &CreateAgentConfig{
+				GCPIdentity:      &GCPIdentityConfig{MetadataMode: "assign", SAEmail: flatTestGSA, ProjectID: "proj"},
+				HubAgentDefaults: &api.HubAgentDefaults{MappedKubernetesServiceAccount: hubKSA},
+				Kubernetes:       &api.KubernetesConfig{Namespace: "other-ns"},
+			},
+			Operation: opCreate,
+		}))
+		if got := startContextStatus(t, err); got != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (%v)", got, err)
+		}
+	})
+
+	t.Run("identity_not_mapped error mentions Hub broker settings and host-file", func(t *testing.T) {
+		srv := newFlatKubernetesStartServer(t, config.V1RuntimeTargetConfig{})
+		_, err := srv.buildStartContext(context.Background(), flatStartInputs("flat-hub-unmapped", startContextInputs{
+			Config: &CreateAgentConfig{
+				GCPIdentity: &GCPIdentityConfig{MetadataMode: "assign", SAEmail: flatTestGSA, ProjectID: "proj"},
+			},
+			Operation: opCreate,
+		}))
+		var sce *startContextError
+		if !errors.As(err, &sce) || sce.Status != http.StatusBadRequest || sce.Code != ErrCodeIdentityNotMapped {
+			t.Fatalf("want 400 %s, got %v", ErrCodeIdentityNotMapped, err)
+		}
+		if !strings.Contains(sce.Message, "kubernetesServiceAccountMappings") || !strings.Contains(sce.Message, "kubernetes_service_account_mappings") {
+			t.Fatalf("error message should mention both Hub broker settings and host-file: %q", sce.Message)
+		}
+	})
+}

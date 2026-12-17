@@ -35,9 +35,12 @@ type RuntimeBrokerSettings struct {
 // RuntimeBrokerSettingsCapabilities are the caller's rights on a Runtime
 // Broker's settings.
 type RuntimeBrokerSettingsCapabilities struct {
-	// Update is true when the caller may write every settings key
-	// (maxAgents needs quota.update on the Hub).
+	// Update is true when the caller may write maxAgents (quota.update on
+	// the Hub). Per-key write capabilities live in Keys.
 	Update bool `json:"update"`
+	// Keys reports per-key write capabilities (e.g. "maxAgents",
+	// "kubernetesServiceAccountMappings").
+	Keys map[string]bool `json:"keys,omitempty"`
 }
 
 // RuntimeBrokerSettingsValues are the broker's own stored settings.
@@ -45,6 +48,10 @@ type RuntimeBrokerSettingsValues struct {
 	// MaxAgents is the broker's own agent limit: nil inherit, 0 unlimited,
 	// >0 cap.
 	MaxAgents *int64 `json:"maxAgents,omitempty"`
+	// KubernetesServiceAccountMappings maps GCP service account emails
+	// (GSA) to Kubernetes ServiceAccount names (KSA) for GCP identity mode
+	// assign on Kubernetes Runtime Brokers.
+	KubernetesServiceAccountMappings map[string]string `json:"kubernetesServiceAccountMappings,omitempty"`
 }
 
 // RuntimeBrokerSettingsEffective is the Hub's resolution of each setting.
@@ -88,6 +95,29 @@ func (s *runtimeBrokerService) GetSettings(ctx context.Context, brokerID string)
 	return apiclient.DecodeRequired[RuntimeBrokerSettings](resp)
 }
 
+// RuntimeBrokerSettingsPatcher is implemented by the RuntimeBrokerService
+// values this package returns. Like RuntimeBrokerSettingsGetter it is a
+// separate interface, so existing implementations keep compiling.
+type RuntimeBrokerSettingsPatcher interface {
+	PatchSettings(ctx context.Context, brokerID string, settings map[string]any, expectedRevision int64) (*RuntimeBrokerSettings, error)
+}
+
+// PatchSettings merge-patches one or more keys in a Runtime Broker's settings
+// document via PATCH /api/v1/runtime-brokers/{id}/settings. Omitted keys are
+// preserved untouched on the Hub; expectedRevision is checked with CAS (409 on
+// mismatch).
+func (s *runtimeBrokerService) PatchSettings(ctx context.Context, brokerID string, settings map[string]any, expectedRevision int64) (*RuntimeBrokerSettings, error) {
+	body := map[string]any{
+		"settings":         settings,
+		"expectedRevision": expectedRevision,
+	}
+	resp, err := s.c.patch(ctx, "/api/v1/runtime-brokers/"+url.PathEscape(brokerID)+"/settings", body, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[RuntimeBrokerSettings](resp)
+}
+
 // RuntimeBrokerSettingsPutter is implemented by the RuntimeBrokerService
 // values this package returns. Like RuntimeBrokerSettingsGetter it is a
 // separate interface, so existing implementations keep compiling.
@@ -96,17 +126,10 @@ type RuntimeBrokerSettingsPutter interface {
 }
 
 // PutMaxAgents sets a Runtime Broker's own maxAgents setting (nil inherit,
-// 0 unlimited, >0 cap) with one PUT of its settings document.
+// 0 unlimited, >0 cap) via PATCH so unrelated keys such as
+// kubernetesServiceAccountMappings are preserved untouched.
 // expectedRevision is the revision the caller read; a stale one is
 // refused by the Hub with 409.
 func (s *runtimeBrokerService) PutMaxAgents(ctx context.Context, brokerID string, maxAgents *int64, expectedRevision int64) (*RuntimeBrokerSettings, error) {
-	body := map[string]any{
-		"settings":         map[string]any{"maxAgents": maxAgents},
-		"expectedRevision": expectedRevision,
-	}
-	resp, err := s.c.put(ctx, "/api/v1/runtime-brokers/"+url.PathEscape(brokerID)+"/settings", body, nil)
-	if err != nil {
-		return nil, err
-	}
-	return apiclient.DecodeRequired[RuntimeBrokerSettings](resp)
+	return s.PatchSettings(ctx, brokerID, map[string]any{"maxAgents": maxAgents}, expectedRevision)
 }

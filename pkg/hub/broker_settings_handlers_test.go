@@ -19,11 +19,16 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokersettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1031,4 +1036,381 @@ func TestBrokerQuotaSwitch_OffAllowsOverCapWithBrokerSettingOverride(t *testing.
 	require.Equal(t, http.StatusCreated, rec2.Code, rec2.Body.String())
 	assert.EqualValues(t, 2, brokerReservationCount(t, s, brokerID),
 		"a reservation row must exist for the over-cap create even though the cap came from a broker override, not the hub default")
+}
+
+// =============================================================================
+// Kubernetes ServiceAccount Mappings (ptone/scion#12041)
+// =============================================================================
+
+func newK8sBrokerSettingsTestBroker(t *testing.T, s store.Store, slug, createdBy string) *store.RuntimeBroker {
+	t.Helper()
+	broker := &store.RuntimeBroker{
+		ID:        tid("broker-settings-k8s-" + slug),
+		Name:      "K8s Broker " + slug,
+		Slug:      "k8s-" + slug,
+		Status:    store.BrokerStatusOnline,
+		CreatedBy: createdBy,
+		RuntimeTarget: &store.RuntimeTarget{
+			Type:      config.RuntimeTargetTypeKubernetes,
+			Namespace: "agents",
+		},
+	}
+	require.NoError(t, s.CreateRuntimeBroker(context.Background(), broker))
+	return broker
+}
+
+func TestBrokerSettings_Patch_KSAMappings_OwnerAndQuotaAdminIsolation(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	owner := newPlainUser(t, s, "ksa-owner")
+	quotaAdmin := newHubMemberUser(t, s, "ksa-quota-admin")
+	grantUserActionOnResource(t, s, quotaAdmin.ID, "quota", "hub", ActionUpdate)
+	reader := newHubMemberUser(t, s, "ksa-reader")
+
+	broker := newK8sBrokerSettingsTestBroker(t, s, "isolation", owner.ID)
+	const (
+		gsa1 = "worker1@my-proj.iam.gserviceaccount.com"
+		gsa2 = "worker2@my-proj.iam.gserviceaccount.com"
+	)
+
+	// 1. Capabilities check: owner has broker.update only; quotaAdmin has quota.update only; reader has neither.
+	ownerGet := doRequestAsUser(t, srv, owner, http.MethodGet, settingsPath(broker.ID), nil)
+	require.Equal(t, http.StatusOK, ownerGet.Code, ownerGet.Body.String())
+	var ownerResp BrokerSettingsResponse
+	require.NoError(t, json.Unmarshal(ownerGet.Body.Bytes(), &ownerResp))
+	assert.False(t, ownerResp.Capabilities.Update)
+	assert.False(t, ownerResp.Capabilities.Keys[brokersettings.MaxAgents.Name])
+	assert.True(t, ownerResp.Capabilities.Keys[brokersettings.KubernetesServiceAccountMappings.Name])
+
+	quotaGet := doRequestAsUser(t, srv, quotaAdmin, http.MethodGet, settingsPath(broker.ID), nil)
+	require.Equal(t, http.StatusOK, quotaGet.Code, quotaGet.Body.String())
+	var quotaResp BrokerSettingsResponse
+	require.NoError(t, json.Unmarshal(quotaGet.Body.Bytes(), &quotaResp))
+	assert.True(t, quotaResp.Capabilities.Update)
+	assert.True(t, quotaResp.Capabilities.Keys[brokersettings.MaxAgents.Name])
+	assert.False(t, quotaResp.Capabilities.Keys[brokersettings.KubernetesServiceAccountMappings.Name])
+
+	// 2. Quota admin sets maxAgents via PATCH.
+	qPatch := doRequestAsUser(t, srv, quotaAdmin, http.MethodPatch, settingsPath(broker.ID), map[string]interface{}{
+		"settings":         map[string]interface{}{"maxAgents": 10},
+		"expectedRevision": 0,
+	})
+	require.Equal(t, http.StatusOK, qPatch.Code, qPatch.Body.String())
+	var resp BrokerSettingsResponse
+	require.NoError(t, json.Unmarshal(qPatch.Body.Bytes(), &resp))
+	require.NotNil(t, resp.Settings.MaxAgents)
+	assert.EqualValues(t, 10, *resp.Settings.MaxAgents)
+	assert.EqualValues(t, 1, resp.Revision)
+
+	// 3. Broker owner (no quota.update) patches kubernetesServiceAccountMappings — maxAgents preserved!
+	oPatch := doRequestAsUser(t, srv, owner, http.MethodPatch, settingsPath(broker.ID), map[string]interface{}{
+		"settings": map[string]interface{}{
+			"kubernetesServiceAccountMappings": map[string]string{gsa1: "ksa-1"},
+		},
+		"expectedRevision": 1,
+	})
+	require.Equal(t, http.StatusOK, oPatch.Code, oPatch.Body.String())
+	require.NoError(t, json.Unmarshal(oPatch.Body.Bytes(), &resp))
+	require.NotNil(t, resp.Settings.MaxAgents)
+	assert.EqualValues(t, 10, *resp.Settings.MaxAgents, "PATCH must preserve omitted maxAgents")
+	assert.Equal(t, map[string]string{gsa1: "ksa-1"}, resp.Settings.KubernetesServiceAccountMappings)
+	assert.EqualValues(t, 2, resp.Revision)
+
+	// 4. Quota admin (no broker.update) patches maxAgents — KSA mappings preserved!
+	qPatch2 := doRequestAsUser(t, srv, quotaAdmin, http.MethodPatch, settingsPath(broker.ID), map[string]interface{}{
+		"settings":         map[string]interface{}{"maxAgents": 20},
+		"expectedRevision": 2,
+	})
+	require.Equal(t, http.StatusOK, qPatch2.Code, qPatch2.Body.String())
+	require.NoError(t, json.Unmarshal(qPatch2.Body.Bytes(), &resp))
+	require.NotNil(t, resp.Settings.MaxAgents)
+	assert.EqualValues(t, 20, *resp.Settings.MaxAgents)
+	assert.Equal(t, map[string]string{gsa1: "ksa-1"}, resp.Settings.KubernetesServiceAccountMappings, "PATCH must preserve omitted KSA mappings")
+	assert.EqualValues(t, 3, resp.Revision)
+
+	// 5. No-op PATCH with identical KSA mappings does not bump revision.
+	noopOwner := doRequestAsUser(t, srv, owner, http.MethodPatch, settingsPath(broker.ID), map[string]interface{}{
+		"settings": map[string]interface{}{
+			"kubernetesServiceAccountMappings": map[string]string{gsa1: "ksa-1"},
+		},
+		"expectedRevision": 3,
+	})
+	require.Equal(t, http.StatusOK, noopOwner.Code, noopOwner.Body.String())
+	require.NoError(t, json.Unmarshal(noopOwner.Body.Bytes(), &resp))
+	assert.EqualValues(t, 3, resp.Revision, "no-op PATCH must not bump revision")
+
+	// 6. Read-only user gets 403 even on a no-op PATCH or no-op PUT.
+	noopReaderPatch := doRequestAsUser(t, srv, reader, http.MethodPatch, settingsPath(broker.ID), map[string]interface{}{
+		"settings":         map[string]interface{}{},
+		"expectedRevision": 3,
+	})
+	assert.Equal(t, http.StatusForbidden, noopReaderPatch.Code, noopReaderPatch.Body.String())
+
+	noopReaderPut := doRequestAsUser(t, srv, reader, http.MethodPut, settingsPath(broker.ID), map[string]interface{}{
+		"settings": map[string]interface{}{
+			"maxAgents":                        20,
+			"kubernetesServiceAccountMappings": map[string]string{gsa1: "ksa-1"},
+		},
+		"expectedRevision": 3,
+	})
+	assert.Equal(t, http.StatusForbidden, noopReaderPut.Code, noopReaderPut.Body.String())
+
+	// 7. Quota admin cannot modify kubernetesServiceAccountMappings (403).
+	qForbidden := doRequestAsUser(t, srv, quotaAdmin, http.MethodPatch, settingsPath(broker.ID), map[string]interface{}{
+		"settings": map[string]interface{}{
+			"kubernetesServiceAccountMappings": map[string]string{gsa2: "ksa-2"},
+		},
+		"expectedRevision": 3,
+	})
+	assert.Equal(t, http.StatusForbidden, qForbidden.Code, qForbidden.Body.String())
+
+	// 8. Owner can clear KSA mappings via {} (normalized to nil/omitted) while preserving maxAgents.
+	clearEmpty := doRequestAsUser(t, srv, owner, http.MethodPatch, settingsPath(broker.ID), map[string]interface{}{
+		"settings": map[string]interface{}{
+			"kubernetesServiceAccountMappings": map[string]string{},
+		},
+		"expectedRevision": 3,
+	})
+	require.Equal(t, http.StatusOK, clearEmpty.Code, clearEmpty.Body.String())
+	assert.NotContains(t, clearEmpty.Body.String(), "kubernetesServiceAccountMappings", "empty map must normalize to nil and be omitted")
+	require.NoError(t, json.Unmarshal(clearEmpty.Body.Bytes(), &resp))
+	require.NotNil(t, resp.Settings.MaxAgents)
+	assert.EqualValues(t, 20, *resp.Settings.MaxAgents)
+	assert.EqualValues(t, 4, resp.Revision)
+
+	// 9. Owner sets again and clears via explicit null.
+	setAgain := doRequestAsUser(t, srv, owner, http.MethodPatch, settingsPath(broker.ID), map[string]interface{}{
+		"settings": map[string]interface{}{
+			"kubernetesServiceAccountMappings": map[string]string{gsa2: "ksa-2"},
+		},
+		"expectedRevision": 4,
+	})
+	require.Equal(t, http.StatusOK, setAgain.Code, setAgain.Body.String())
+
+	clearNull := doRequestAsUser(t, srv, owner, http.MethodPatch, settingsPath(broker.ID), map[string]interface{}{
+		"settings": map[string]interface{}{
+			"kubernetesServiceAccountMappings": nil,
+		},
+		"expectedRevision": 5,
+	})
+	require.Equal(t, http.StatusOK, clearNull.Code, clearNull.Body.String())
+	assert.NotContains(t, clearNull.Body.String(), "kubernetesServiceAccountMappings")
+
+	// 10. Mutation audit emitted for broker_settings_update.
+	audits, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{TargetID: broker.ID})
+	require.NoError(t, err)
+	assert.NotEmpty(t, audits, "PATCH writes must emit broker_settings_update mutation audit")
+}
+
+func TestBrokerSettings_Patch_KSAMappings_ValidationAndTargetGate(t *testing.T) {
+	srv, s := testServer(t)
+	k8sBroker := newK8sBrokerSettingsTestBroker(t, s, "validate", "")
+	dockerBroker := newBrokerSettingsTestBroker(t, s, "docker-target", "")
+	dockerBroker.RuntimeTarget = &store.RuntimeTarget{Type: config.RuntimeTargetTypeDocker}
+	require.NoError(t, s.UpdateRuntimeBroker(context.Background(), dockerBroker))
+
+	t.Run("non-Kubernetes broker rejects non-empty mappings with 400", func(t *testing.T) {
+		rec := doRequest(t, srv, http.MethodPatch, settingsPath(dockerBroker.ID), map[string]interface{}{
+			"settings": map[string]interface{}{
+				"kubernetesServiceAccountMappings": map[string]string{
+					"worker@my-proj.iam.gserviceaccount.com": "worker-ksa",
+				},
+			},
+			"expectedRevision": 0,
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	})
+
+	t.Run("non-Kubernetes broker allows clearing with empty map or null", func(t *testing.T) {
+		for _, val := range []interface{}{map[string]string{}, nil} {
+			rec := doRequest(t, srv, http.MethodPatch, settingsPath(dockerBroker.ID), map[string]interface{}{
+				"settings": map[string]interface{}{
+					"kubernetesServiceAccountMappings": val,
+				},
+				"expectedRevision": 0,
+			})
+			assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("invalid GSA email returns 400", func(t *testing.T) {
+		for _, badGSA := range []string{"Upper@my-proj.iam.gserviceaccount.com", "not-gsa@example.com", ""} {
+			rec := doRequest(t, srv, http.MethodPatch, settingsPath(k8sBroker.ID), map[string]interface{}{
+				"settings": map[string]interface{}{
+					"kubernetesServiceAccountMappings": map[string]string{badGSA: "worker-ksa"},
+				},
+				"expectedRevision": 0,
+			})
+			assert.Equal(t, http.StatusBadRequest, rec.Code, "GSA %q: %s", badGSA, rec.Body.String())
+		}
+	})
+
+	t.Run("invalid KSA name returns 400", func(t *testing.T) {
+		for _, badKSA := range []string{"", "INVALID_KSA", "-bad-start"} {
+			rec := doRequest(t, srv, http.MethodPatch, settingsPath(k8sBroker.ID), map[string]interface{}{
+				"settings": map[string]interface{}{
+					"kubernetesServiceAccountMappings": map[string]string{
+						"worker@my-proj.iam.gserviceaccount.com": badKSA,
+					},
+				},
+				"expectedRevision": 0,
+			})
+			assert.Equal(t, http.StatusBadRequest, rec.Code, "KSA %q: %s", badKSA, rec.Body.String())
+		}
+	})
+
+	t.Run("malformed JSON type returns 400", func(t *testing.T) {
+		rec := doRequest(t, srv, http.MethodPatch, settingsPath(k8sBroker.ID), map[string]interface{}{
+			"settings": map[string]interface{}{
+				"kubernetesServiceAccountMappings": []string{"not-an-object"},
+			},
+			"expectedRevision": 0,
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	})
+
+	t.Run("more than 256 entries returns 400", func(t *testing.T) {
+		tooMany := make(map[string]string, brokersettings.MaxKubernetesServiceAccountMappings+1)
+		for i := range brokersettings.MaxKubernetesServiceAccountMappings + 1 {
+			tooMany[fmt.Sprintf("sa-%03d@my-proj.iam.gserviceaccount.com", i)] = fmt.Sprintf("ksa-%03d", i)
+		}
+		rec := doRequest(t, srv, http.MethodPatch, settingsPath(k8sBroker.ID), map[string]interface{}{
+			"settings": map[string]interface{}{
+				"kubernetesServiceAccountMappings": tooMany,
+			},
+			"expectedRevision": 0,
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	})
+
+	t.Run("unknown key on PATCH returns 400", func(t *testing.T) {
+		rec := doRequest(t, srv, http.MethodPatch, settingsPath(k8sBroker.ID), map[string]interface{}{
+			"settings":         map[string]interface{}{"unknownSetting": true},
+			"expectedRevision": 0,
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	})
+
+	t.Run("stale expectedRevision on PATCH returns 409 with current body", func(t *testing.T) {
+		first := doRequest(t, srv, http.MethodPatch, settingsPath(k8sBroker.ID), map[string]interface{}{
+			"settings": map[string]interface{}{
+				"kubernetesServiceAccountMappings": map[string]string{
+					"worker@my-proj.iam.gserviceaccount.com": "worker-ksa",
+				},
+			},
+			"expectedRevision": 0,
+		})
+		require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+
+		stale := doRequest(t, srv, http.MethodPatch, settingsPath(k8sBroker.ID), map[string]interface{}{
+			"settings": map[string]interface{}{
+				"kubernetesServiceAccountMappings": map[string]string{
+					"worker@my-proj.iam.gserviceaccount.com": "other-ksa",
+				},
+			},
+			"expectedRevision": 0,
+		})
+		require.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
+		var body map[string]interface{}
+		require.NoError(t, json.Unmarshal(stale.Body.Bytes(), &body))
+		assert.Equal(t, ErrCodeRevisionConflict, body["error"])
+		current, ok := body["current"].(map[string]interface{})
+		require.True(t, ok)
+		assert.EqualValues(t, 1, current["revision"])
+	})
+}
+
+func TestBrokerSettings_Patch_KSAMappings_CredentialAndTestAdminGates(t *testing.T) {
+	t.Run("UAT refused with session_required on KSA mapping write", func(t *testing.T) {
+		srv, s := testServer(t)
+		super := hubConfigTokenUser(t, s, "ksa-uat-super", store.SystemRoleSuperAdmin)
+		broker := newK8sBrokerSettingsTestBroker(t, s, "uat-refuse", super.ID)
+		key := mintHubConfigToken(t, srv, super, hubBoundary(), "broker:read", "broker:update", "quota:update")
+
+		// GET with UAT reports keys.kubernetesServiceAccountMappings = false.
+		getRec := doRequestWithToken(t, srv, key, http.MethodGet, settingsPath(broker.ID), nil)
+		require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+		var getResp BrokerSettingsResponse
+		require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &getResp))
+		assert.True(t, getResp.Capabilities.Keys[brokersettings.MaxAgents.Name])
+		assert.False(t, getResp.Capabilities.Keys[brokersettings.KubernetesServiceAccountMappings.Name])
+
+		// PATCH KSA mappings with UAT is refused with session_required / GOV_PENDING.
+		patchRec := doRequestWithToken(t, srv, key, http.MethodPatch, settingsPath(broker.ID), map[string]interface{}{
+			"settings": map[string]interface{}{
+				"kubernetesServiceAccountMappings": map[string]string{
+					"worker@my-proj.iam.gserviceaccount.com": "worker-ksa",
+				},
+			},
+			"expectedRevision": 0,
+		})
+		require.Equal(t, http.StatusForbidden, patchRec.Code, patchRec.Body.String())
+		var errResp struct {
+			Error struct {
+				Details map[string]interface{} `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(patchRec.Body.Bytes(), &errResp))
+		assert.Equal(t, sessionRequiredCredential, errResp.Error.Details["credential"])
+		assert.Equal(t, string(authzop.ReasonGovernancePending), errResp.Error.Details["reason"])
+	})
+
+	t.Run("agent credential refused with 403 on KSA mapping write", func(t *testing.T) {
+		srv, s := testServer(t)
+		owner := newPlainUser(t, s, "ksa-agent-owner")
+		broker := newK8sBrokerSettingsTestBroker(t, s, "agent-refuse", owner.ID)
+		identity := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, "member", string(ClientTypeWeb))
+		ctx := contextWithCredentialContext(contextWithIdentity(context.Background(), identity), CredentialContext{Kind: CredentialKindAgentJWT, ID: "agent-tok"})
+
+		raw, err := json.Marshal(map[string]interface{}{
+			"settings": map[string]interface{}{
+				"kubernetesServiceAccountMappings": map[string]string{
+					"worker@my-proj.iam.gserviceaccount.com": "worker-ksa",
+				},
+			},
+			"expectedRevision": 0,
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPatch, settingsPath(broker.ID), strings.NewReader(string(raw))).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.handleBrokerSettings(w, req, broker.ID)
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	})
+
+	t.Run("test-admin refused on foreign broker, allowed on own broker", func(t *testing.T) {
+		srv, s, _ := tsaServer(t)
+		issuer := taUser(t, s, "ksa-tsa-iss", store.SystemRoleSuperAdmin)
+		tok := tsaIssue(t, srv, issuer, testAdminRoleHubAdmin)
+		tsaID := tsaIdentity(t, s, tok.Identity.ID)
+
+		foreignBroker := newK8sBrokerSettingsTestBroker(t, s, "tsa-foreign", issuer.ID)
+		ownBroker := newK8sBrokerSettingsTestBroker(t, s, "tsa-own", tok.Identity.ID)
+
+		doAsTSA := func(method, path string, body interface{}) *httptest.ResponseRecorder {
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+			req := httptest.NewRequest(method, path, strings.NewReader(string(raw))).WithContext(contextWithIdentityAndUser(tsaID))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			srv.handleBrokerSettings(w, req, path[len("/api/v1/runtime-brokers/"):len(path)-len("/settings")])
+			return w
+		}
+
+		payload := map[string]interface{}{
+			"settings": map[string]interface{}{
+				"kubernetesServiceAccountMappings": map[string]string{
+					"worker@my-proj.iam.gserviceaccount.com": "worker-ksa",
+				},
+			},
+			"expectedRevision": 0,
+		}
+
+		foreignRec := doAsTSA(http.MethodPatch, settingsPath(foreignBroker.ID), payload)
+		assert.Equal(t, http.StatusForbidden, foreignRec.Code, foreignRec.Body.String())
+
+		ownRec := doAsTSA(http.MethodPatch, settingsPath(ownBroker.ID), payload)
+		assert.Equal(t, http.StatusOK, ownRec.Code, ownRec.Body.String())
+	})
 }

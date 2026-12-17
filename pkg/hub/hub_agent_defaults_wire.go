@@ -16,11 +16,13 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -151,6 +153,21 @@ func withDispatchCreateKSA(h *RemoteHubAgentDefaults, createKSA bool) *RemoteHub
 	return h
 }
 
+// withDispatchMappedKSA returns h with MappedKubernetesServiceAccount set when
+// ksa is non-empty (ptone/scion#12041), allocating the wire value when the hub
+// has no other default to send. When ksa is empty it returns h unchanged,
+// keeping file-mode parity intact.
+func withDispatchMappedKSA(h *RemoteHubAgentDefaults, ksa string) *RemoteHubAgentDefaults {
+	if ksa == "" {
+		return h
+	}
+	if h == nil {
+		h = &RemoteHubAgentDefaults{}
+	}
+	h.MappedKubernetesServiceAccount = ksa
+	return h
+}
+
 // withDispatchLimitCeilings returns h with LimitCeilings set when ceilings has
 // at least one configured ceiling (ptone/scion#9371), allocating the wire
 // value when the hub has no other default to send. When ceilings is empty
@@ -192,6 +209,60 @@ func (d *HTTPAgentDispatcher) shouldCreateKSA(ctx context.Context, agent *store.
 		return false
 	}
 	return true
+}
+
+// dispatchMappedKSA resolves the Hub-managed Kubernetes ServiceAccount mapped
+// to agent's assigned GCP service account on broker
+// (broker_settings.kubernetesServiceAccountMappings; ptone/scion#12041).
+//
+// It short-circuits with "" (zero DB reads) unless agent has GCP identity mode
+// "assign" with a non-empty service account email, and the broker has a
+// Kubernetes RuntimeTarget. When broker is nil, it looks up agent's
+// RuntimeBrokerID from the store only after the agent assign-mode guard
+// passes. On store.ErrNotFound it returns ""; on transient DB errors it logs a
+// warning and returns "" so the broker falls back to host-file mappings or
+// fails closed with identity_not_mapped.
+func (d *HTTPAgentDispatcher) dispatchMappedKSA(ctx context.Context, agent *store.Agent, broker *store.RuntimeBroker) string {
+	if d == nil || d.store == nil || agent == nil || agent.AppliedConfig == nil {
+		return ""
+	}
+	gcpID := agent.AppliedConfig.GCPIdentity
+	if gcpID == nil || gcpID.MetadataMode != store.GCPMetadataModeAssign {
+		return ""
+	}
+	saEmail := strings.ToLower(strings.TrimSpace(gcpID.ServiceAccountEmail))
+	if saEmail == "" {
+		return ""
+	}
+	if broker == nil {
+		if agent.RuntimeBrokerID == "" {
+			return ""
+		}
+		var err error
+		broker, err = d.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) && d.log != nil {
+				d.log.Warn("dispatchMappedKSA: failed to load runtime broker",
+					"agent_id", agent.ID, "broker_id", agent.RuntimeBrokerID, "error", err)
+			}
+			return ""
+		}
+	}
+	if broker == nil || broker.RuntimeTarget == nil || broker.RuntimeTarget.Type != config.RuntimeTargetTypeKubernetes {
+		return ""
+	}
+	rec, err := d.store.GetBrokerSettings(ctx, broker.ID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) && d.log != nil {
+			d.log.Warn("dispatchMappedKSA: failed to load broker settings",
+				"agent_id", agent.ID, "broker_id", broker.ID, "error", err)
+		}
+		return ""
+	}
+	if rec == nil || len(rec.Settings.KubernetesServiceAccountMappings) == 0 {
+		return ""
+	}
+	return rec.Settings.KubernetesServiceAccountMappings[saEmail]
 }
 
 // dispatchImageTag is the image_tag for agent's broker and profile.

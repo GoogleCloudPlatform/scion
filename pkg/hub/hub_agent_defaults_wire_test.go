@@ -312,10 +312,11 @@ func TestRemoteHubAgentDefaults_WireCompatibleWithBroker(t *testing.T) {
 			Limits:   api.ResourceList{CPU: "2", Memory: "4Gi"},
 			Disk:     "10Gi",
 		},
-		AutoExposePorts: func() *bool { b := true; return &b }(),
-		ImageTag:        "v0.3.0",
-		ImageDigests:    map[string]string{"scion-claude": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
-		CreateKSA:       true,
+		AutoExposePorts:                func() *bool { b := true; return &b }(),
+		ImageTag:                       "v0.3.0",
+		ImageDigests:                   map[string]string{"scion-claude": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+		CreateKSA:                      true,
+		MappedKubernetesServiceAccount: "agent-worker-ksa",
 		LimitCeilings: &api.LimitCeilings{
 			MaxTurns:      50,
 			MaxModelCalls: 150,
@@ -351,6 +352,7 @@ func TestRemoteHubAgentDefaults_WireCompatibleWithBroker(t *testing.T) {
 		got.HubAgentDefaults.ImageTag != sent.ImageTag ||
 		got.HubAgentDefaults.ImageDigests["scion-claude"] != sent.ImageDigests["scion-claude"] ||
 		!got.HubAgentDefaults.CreateKSA ||
+		got.HubAgentDefaults.MappedKubernetesServiceAccount != sent.MappedKubernetesServiceAccount ||
 		got.HubAgentDefaults.LimitCeilings == nil ||
 		*got.HubAgentDefaults.LimitCeilings != *sent.LimitCeilings {
 		t.Errorf("wire round-trip mismatch:\n sent %+v\n got  %+v (resources %+v, ceilings %+v)",
@@ -365,6 +367,12 @@ func TestRemoteHubAgentDefaults_WireCompatibleWithBroker(t *testing.T) {
 func TestRemoteHubAgentDefaults_NilWhenEmpty(t *testing.T) {
 	if got := remoteHubAgentDefaults(opsettings.AgentDefaultsSettings{}, nil, nil, nil); got != nil {
 		t.Errorf("want nil for empty section, got %+v", got)
+	}
+	if got := withDispatchMappedKSA(nil, ""); got != nil {
+		t.Errorf("want nil for empty mapped KSA, got %+v", got)
+	}
+	if got := withDispatchMappedKSA(nil, "worker-ksa"); got == nil || got.MappedKubernetesServiceAccount != "worker-ksa" {
+		t.Errorf("want MappedKubernetesServiceAccount=worker-ksa, got %+v", got)
 	}
 	// The two hub-resolved fields alone must not put the field on the wire:
 	// they travel on the AppliedConfig ladder (Phase 7).

@@ -22,6 +22,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokersettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -80,15 +82,15 @@ type BrokerSettingsEffective struct {
 // settings document is keyed, not action-keyed, and per-key growth
 // (design.md §5.1) fits a bool-per-key map better as new keys are added.
 type brokerSettingsCapabilities struct {
-	// Update is true when the caller holds every registered key's write
-	// permission. P2.1 has one key (maxAgents, quota.update), so this is
-	// exactly "can the caller write maxAgents"; a future PUT-permission
-	// gated key with a different permission would need a per-key map here,
-	// deferred until there is a second key to justify it.
+	// Update reports whether the caller can write maxAgents (quota.update).
+	// Kept unchanged for backward compatibility with existing capacity
+	// callers; per-key capabilities live in Keys.
 	Update bool `json:"update"`
+	// Keys reports write capability per registered broker-settings key.
+	Keys map[string]bool `json:"keys,omitempty"`
 }
 
-// BrokerSettingsResponse is the GET/PUT response body.
+// BrokerSettingsResponse is the GET/PATCH/PUT response body.
 type BrokerSettingsResponse struct {
 	BrokerID  string                  `json:"brokerId"`
 	Settings  store.BrokerSettings    `json:"settings"`
@@ -101,10 +103,10 @@ type BrokerSettingsResponse struct {
 	Capabilities brokerSettingsCapabilities `json:"_capabilities"`
 }
 
-// brokerSettingsPutRequest is the PUT request body. Settings is decoded as a
-// raw map, not directly into store.BrokerSettings, so that a key absent from
-// the brokersettings registry can be rejected with 400 rather than silently
-// dropped (encoding/json ignores unknown struct fields by default).
+// brokerSettingsPutRequest is the PUT/PATCH request body. Settings is decoded
+// as a raw map, not directly into store.BrokerSettings, so that a key absent
+// from the brokersettings registry can be rejected with 400 rather than
+// silently dropped (encoding/json ignores unknown struct fields by default).
 type brokerSettingsPutRequest struct {
 	Settings         map[string]json.RawMessage `json:"settings"`
 	ExpectedRevision int64                      `json:"expectedRevision"`
@@ -114,16 +116,16 @@ type brokerSettingsPutRequest struct {
 // Handler
 // ---------------------------------------------------------------------------
 
-// handleBrokerSettings handles GET/PUT /api/v1/runtime-brokers/{id}/settings
-// (ptone/scion#2061 P2, ptone/scion#2177, design.md §5.4).
+// handleBrokerSettings handles GET/PATCH/PUT /api/v1/runtime-brokers/{id}/settings
+// (ptone/scion#2061 P2, ptone/scion#2177, ptone/scion#12041).
 func (s *Server) handleBrokerSettings(w http.ResponseWriter, r *http.Request, brokerID string) {
 	switch r.Method {
 	case http.MethodGet:
 		s.handleGetBrokerSettings(w, r, brokerID)
-	case http.MethodPut:
+	case http.MethodPut, http.MethodPatch:
 		s.handlePutBrokerSettings(w, r, brokerID)
 	default:
-		MethodNotAllowed(w, http.MethodGet, http.MethodPut)
+		MethodNotAllowed(w, http.MethodGet, http.MethodPut, http.MethodPatch)
 	}
 }
 
@@ -157,25 +159,24 @@ func (s *Server) handleGetBrokerSettings(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	writeJSON(w, http.StatusOK, s.buildBrokerSettingsResponse(r, brokerID, rec))
+	writeJSON(w, http.StatusOK, s.buildBrokerSettingsResponse(r, broker, rec))
 }
 
-// handlePutBrokerSettings replaces the settings document for the broker at
-// the given path segment. Every present key must be a known brokersettings
-// key (400 otherwise) and pass its own validation (400). The write is a full
-// replace (design.md §5.4: absent/null = unset), so a key can be cleared by
-// omitting it — which means the permission check must run over the keys that
-// actually *change* between the stored document and the new one, not just
-// the keys present in the request body. Checking only present keys would let
-// any caller with broker.read (e.g. any broker owner) clear an admin-set cap
-// by sending an empty or partial body without ever touching quota.update
-// (ptone/scion#2061 P2 review round 1, F1). Optimistic concurrency (409 on a
-// stale expectedRevision, with the current record in the body).
+// handlePutBrokerSettings handles PUT (full replace) and PATCH (merge) on the
+// settings document for the broker at the given path segment. Every present
+// key must be a known brokersettings key (400 otherwise) and pass its own
+// validation (400).
 //
-// Every PUT, including one that changes no key, also requires quota.update
-// on the hub-scoped quota target.
+// On PUT, omitted keys are cleared (full replace), so the permission check
+// runs over the keys that actually change between the stored document and the
+// new one. On PATCH, omitted keys are preserved untouched from the stored
+// document and do not require those keys' permissions. A no-op write (zero
+// changed keys) requires write permission on at least one registered key so
+// read-only callers still receive 403. Optimistic concurrency (409 on a stale
+// expectedRevision, with the current record in the body).
 func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request, pathBrokerID string) {
 	ctx := r.Context()
+	isPatch := r.Method == http.MethodPatch
 
 	broker, err := s.store.GetRuntimeBroker(ctx, pathBrokerID)
 	if err != nil {
@@ -183,8 +184,7 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	// GET-level read access is a precondition for writing at all; the
-	// quota.update check and the per-key, diff-based permission check below
-	// are the real write gate (design.md §5.3).
+	// per-key, diff-based permission check below is the real write gate.
 	if !s.authorize(w, r, brokerResource(broker), ActionRead) {
 		return
 	}
@@ -202,7 +202,12 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 	// Parse and validate every present key first (400s only — no permission
 	// checks yet, since permission is decided by what *changes*, computed
 	// below against the currently stored document).
-	var newSettings store.BrokerSettings
+	var (
+		hasMaxAgents      bool
+		parsedMaxAgents   *int64
+		hasKSAMappings    bool
+		parsedKSAMappings map[string]string
+	)
 	for key, raw := range req.Settings {
 		if _, ok := brokersettings.Lookup(key); !ok {
 			BadRequest(w, fmt.Sprintf("unknown broker setting %q", key))
@@ -219,7 +224,25 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 				BadRequest(w, err.Error())
 				return
 			}
-			newSettings.MaxAgents = value
+			hasMaxAgents = true
+			parsedMaxAgents = value
+		case brokersettings.KubernetesServiceAccountMappings.Name:
+			var mappings map[string]string
+			if err := json.Unmarshal(raw, &mappings); err != nil {
+				BadRequest(w, fmt.Sprintf("invalid value for %q: must be an object mapping strings to strings or null", key))
+				return
+			}
+			mappings = brokersettings.NormalizeKubernetesServiceAccountMappings(mappings)
+			if len(mappings) > 0 && (broker.RuntimeTarget == nil || broker.RuntimeTarget.Type != config.RuntimeTargetTypeKubernetes) {
+				BadRequest(w, "kubernetesServiceAccountMappings is only supported for Kubernetes Runtime Brokers")
+				return
+			}
+			if err := brokersettings.ValidateKubernetesServiceAccountMappings(mappings); err != nil {
+				BadRequest(w, err.Error())
+				return
+			}
+			hasKSAMappings = true
+			parsedKSAMappings = mappings
 		}
 	}
 
@@ -233,6 +256,27 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 	if current != nil {
 		currentRev = current.Revision
 		oldSettings = current.Settings
+	}
+
+	// Build the candidate document: PATCH preserves omitted keys from
+	// oldSettings; PUT replaces the entire document.
+	var newSettings store.BrokerSettings
+	if isPatch {
+		newSettings = store.BrokerSettings{
+			MaxAgents:                        oldSettings.MaxAgents,
+			KubernetesServiceAccountMappings: brokersettings.NormalizeKubernetesServiceAccountMappings(oldSettings.KubernetesServiceAccountMappings),
+		}
+		if hasMaxAgents {
+			newSettings.MaxAgents = parsedMaxAgents
+		}
+		if hasKSAMappings {
+			newSettings.KubernetesServiceAccountMappings = parsedKSAMappings
+		}
+	} else {
+		newSettings = store.BrokerSettings{
+			MaxAgents:                        parsedMaxAgents,
+			KubernetesServiceAccountMappings: parsedKSAMappings,
+		}
 	}
 
 	// R1 (review round 2): the permission diff below is only a valid
@@ -250,18 +294,17 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusConflict, map[string]interface{}{
 			"error":   ErrCodeRevisionConflict,
 			"message": "Broker settings were modified concurrently. Refresh and retry.",
-			"current": s.buildBrokerSettingsResponse(r, brokerID, current),
+			"current": s.buildBrokerSettingsResponse(r, broker, current),
 		})
 		return
 	}
 
-	// Every write needs brokerSettingsWritePermission, including one that
-	// changes no key; each key whose value actually changes (set, cleared,
-	// or changed to a different value) also needs its own declared
-	// permission. A key a caller left untouched, or re-sent identical to
-	// its current value, adds no check.
+	// Authorize each changed key against its own (Permission, Target,
+	// CredentialPolicy). For a no-op write (0 changed keys), require write
+	// permission on at least one registered key so read-only callers still
+	// receive 403.
 	changed := changedBrokerSettingsKeys(oldSettings, newSettings)
-	if !s.authorizeBrokerSettingsWrite(w, r, changed) {
+	if !authorizeBrokerSettingsWriteForBroker(s, w, r, broker, changed, isPatch) {
 		return
 	}
 
@@ -270,7 +313,7 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 	// admin-set value to whoever merely re-sent it), no audit event, and
 	// no empty row created for a broker that never had one.
 	if len(changed) == 0 {
-		writeJSON(w, http.StatusOK, s.buildBrokerSettingsResponse(r, brokerID, current))
+		writeJSON(w, http.StatusOK, s.buildBrokerSettingsResponse(r, broker, current))
 		return
 	}
 
@@ -290,7 +333,7 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 			writeJSON(w, http.StatusConflict, map[string]interface{}{
 				"error":   ErrCodeRevisionConflict,
 				"message": "Broker settings were modified concurrently. Refresh and retry.",
-				"current": s.buildBrokerSettingsResponse(r, brokerID, latest),
+				"current": s.buildBrokerSettingsResponse(r, broker, latest),
 			})
 			return
 		}
@@ -304,41 +347,31 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 		TargetID:     brokerID,
 	})
 
-	writeJSON(w, http.StatusOK, s.buildBrokerSettingsResponse(r, brokerID, rec))
+	writeJSON(w, http.StatusOK, s.buildBrokerSettingsResponse(r, broker, rec))
 }
 
 // changedBrokerSettingsKeys returns the registry KeyDef for every field that
-// differs between oldSettings and newSettings. Adding a new
-// store.BrokerSettings field means adding one comparison here alongside its
-// new brokersettings.KeyDef.
+// differs between oldSettings and newSettings.
 func changedBrokerSettingsKeys(oldSettings, newSettings store.BrokerSettings) []brokersettings.KeyDef {
-	var changed []brokersettings.KeyDef
-	if !int64PtrEqual(oldSettings.MaxAgents, newSettings.MaxAgents) {
-		changed = append(changed, brokersettings.MaxAgents)
-	}
-	return changed
+	return brokersettings.ChangedKeys(oldSettings, newSettings)
 }
 
-// int64PtrEqual reports whether a and b are both nil or both non-nil with
-// equal values.
-func int64PtrEqual(a, b *int64) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-// brokerSettingsWritePermission is required for every broker settings PUT,
-// including one that changes no key, in addition to the declared permission
-// of each changed key.
+// brokerSettingsWritePermission is the hub-quota write permission required for
+// maxAgents and legacy no-broker authorization checks.
 const brokerSettingsWritePermission = "quota.update"
 
-// brokerSettingsTarget is the target every broker settings write permission
-// is checked on: the hub-scoped quota target, the same one the quota admin
-// routes check. A user access token is admitted only with the permission's
-// selector on a hub boundary.
+// brokerSettingsTarget is the hub-scoped quota target checked for
+// ScopeHubQuota keys (e.g. maxAgents). A user access token is admitted only
+// with the permission's selector on a hub boundary.
 func brokerSettingsTarget() Resource {
 	return hubScopedResource("quota", "hub")
+}
+
+// brokerSettingsTestAdminRefused reports whether the test-admin policy refuses
+// a broker-scoped settings write by actor on broker. A test identity with an
+// admin role may update broker-scoped settings only on a broker it registered.
+func brokerSettingsTestAdminRefused(s *Server, ctx context.Context, broker *store.RuntimeBroker, actor UserIdentity) bool {
+	return broker != nil && broker.CreatedBy != actor.ID() && s.testAdminPolicyRefuses(ctx, "broker_settings_handlers.go:brokerSettingsTestAdminRefused")
 }
 
 // canWriteBrokerSettings reports whether identity holds permission on
@@ -358,47 +391,140 @@ func (s *Server) canWriteBrokerSettings(ctx context.Context, identity Identity, 
 }
 
 // canWriteBrokerSettingKey reports whether identity holds def's declared
-// write permission (design.md §5.3), without writing an HTTP response. Used
-// to compute _capabilities.update on GET and PUT responses.
+// write permission on the hub-scoped target, without writing an HTTP response.
 func (s *Server) canWriteBrokerSettingKey(ctx context.Context, identity Identity, def brokersettings.KeyDef) bool {
-	return s.canWriteBrokerSettings(ctx, identity, def.Permission)
+	return canWriteBrokerSettingKeyForBroker(s, ctx, identity, nil, def)
 }
 
-// authorizeBrokerSettingsWrite authorizes a broker settings PUT whose
-// changed keys are changed: brokerSettingsWritePermission first, whatever
-// changes, then each changed key's declared permission (design.md §5.3:
-// maxAgents declares quota.update). It writes a 401/403 response on the
-// first denial, mirroring s.authorize's shape.
+// canWriteBrokerSettingKeyForBroker reports whether identity may write def on
+// broker without writing an HTTP response. Used for _capabilities.keys and
+// no-op write authorization.
+func canWriteBrokerSettingKeyForBroker(s *Server, ctx context.Context, identity Identity, broker *store.RuntimeBroker, def brokersettings.KeyDef) bool {
+	if identity == nil || s.authzService == nil || def.Permission == "" {
+		return false
+	}
+	switch def.Scope {
+	case brokersettings.ScopeBroker:
+		if broker == nil {
+			return false
+		}
+		actor, ok := identity.(UserIdentity)
+		if !ok || !sessionCredentialAllowed(ctx) {
+			return false
+		}
+		if brokerSettingsTestAdminRefused(s, ctx, broker, actor) {
+			return false
+		}
+		decision := s.authzService.Decide(ctx, AuthzRequest{
+			Principal:  principalContextForIdentity(identity),
+			Credential: credentialContextForIdentity(identity),
+			Resource:   brokerResource(broker),
+			Action:     ActionUpdate,
+			Permission: def.Permission,
+		})
+		return decision.Allowed
+	default:
+		return s.canWriteBrokerSettings(ctx, identity, def.Permission)
+	}
+}
+
+// authorizeBrokerSettingsWrite authorizes hub-scoped broker settings writes
+// (retaining the 3-argument signature used by unit tests).
 func (s *Server) authorizeBrokerSettingsWrite(w http.ResponseWriter, r *http.Request, changed []brokersettings.KeyDef) bool {
-	identity := GetIdentityFromContext(r.Context())
+	return authorizeBrokerSettingsWriteForBroker(s, w, r, nil, changed, false)
+}
+
+// authorizeBrokerSettingsWriteForBroker authorizes a broker settings PUT/PATCH
+// whose changed keys are changed. Each changed key is checked against its own
+// (Permission, Target, CredentialPolicy):
+//   - ScopeHubQuota (and custom test KeyDefs with empty Scope): permission on
+//     hubScopedResource("quota", "hub"), session JWT or scoped UAT.
+//   - ScopeBroker: interactive session or dev credential (ReasonGovernancePending),
+//     test-admin policy containment when broker.CreatedBy != actor.ID(), and
+//     permission on brokerResource(broker).
+//
+// For a no-op write (len(changed) == 0):
+//   - PUT preserves the legacy requirement of quota.update on the hub-scoped
+//     quota target;
+//   - PATCH requires write capability on at least one registered key so
+//     read-only callers still receive 403 while both quota admins and broker
+//     owners can send idempotent patches.
+func authorizeBrokerSettingsWriteForBroker(s *Server, w http.ResponseWriter, r *http.Request, broker *store.RuntimeBroker, changed []brokersettings.KeyDef, isPatch bool) bool {
+	ctx := r.Context()
+	identity := GetIdentityFromContext(ctx)
 	if identity == nil {
 		Unauthorized(w)
 		return false
 	}
-	required := make([]string, 0, len(changed)+1)
-	required = append(required, brokerSettingsWritePermission)
-	for _, def := range changed {
-		required = append(required, def.Permission)
+
+	if len(changed) == 0 {
+		if !isPatch || broker == nil {
+			if !s.canWriteBrokerSettings(ctx, identity, brokerSettingsWritePermission) {
+				logAuthzDenial(r, identity, brokerSettingsTarget(), ActionUpdate, "missing "+brokerSettingsWritePermission)
+				Forbidden(w)
+				return false
+			}
+			return true
+		}
+		for _, def := range brokersettings.All() {
+			if canWriteBrokerSettingKeyForBroker(s, ctx, identity, broker, def) {
+				return true
+			}
+		}
+		logAuthzDenial(r, identity, brokerResource(broker), ActionUpdate, "missing broker settings write permission")
+		Forbidden(w)
+		return false
 	}
-	for _, permission := range required {
-		if !s.canWriteBrokerSettings(r.Context(), identity, permission) {
-			logAuthzDenial(r, identity, brokerSettingsTarget(), ActionUpdate, "missing "+permission)
-			Forbidden(w)
-			return false
+
+	for _, def := range changed {
+		switch def.Scope {
+		case brokersettings.ScopeBroker:
+			actor, ok := s.requireSessionCredentialFor(w, ctx, authzop.ReasonGovernancePending)
+			if !ok {
+				return false
+			}
+			if brokerSettingsTestAdminRefused(s, ctx, broker, actor) {
+				logAuthzDenial(r, identity, brokerResource(broker), ActionUpdate, "test-admin policy")
+				Forbidden(w)
+				return false
+			}
+			if broker == nil || s.authzService == nil {
+				Forbidden(w)
+				return false
+			}
+			decision := s.authzService.Decide(ctx, AuthzRequest{
+				Principal:  principalContextForIdentity(identity),
+				Credential: credentialContextForIdentity(identity),
+				Resource:   brokerResource(broker),
+				Action:     ActionUpdate,
+				Permission: def.Permission,
+			})
+			if !decision.Allowed {
+				logAuthzDenial(r, identity, brokerResource(broker), ActionUpdate, "missing "+def.Permission)
+				Forbidden(w)
+				return false
+			}
+		default:
+			if !s.canWriteBrokerSettings(ctx, identity, def.Permission) {
+				logAuthzDenial(r, identity, brokerSettingsTarget(), ActionUpdate, "missing "+def.Permission)
+				Forbidden(w)
+				return false
+			}
 		}
 	}
 	return true
 }
 
-// buildBrokerSettingsResponse assembles the GET/PUT response for brokerID.
+// buildBrokerSettingsResponse assembles the GET/PATCH/PUT response for broker.
 // rec is nil when the broker has no settings row (settings={}, revision=0).
 // The effective value comes from brokerCapacity (broker_capacity.go), the
 // same read model the providers listing and Reserve use (AC-P2-10); this
 // never fails the request outright — a resolution failure just leaves
 // Effective.MaxAgents.Value unset, matching how resolveBrokerCapacity treats
 // per-provider failures in the providers listing.
-func (s *Server) buildBrokerSettingsResponse(r *http.Request, brokerID string, rec *store.BrokerSettingsRecord) BrokerSettingsResponse {
+func (s *Server) buildBrokerSettingsResponse(r *http.Request, broker *store.RuntimeBroker, rec *store.BrokerSettingsRecord) BrokerSettingsResponse {
 	ctx := r.Context()
+	brokerID := broker.ID
 
 	resp := BrokerSettingsResponse{BrokerID: brokerID}
 	if rec != nil {
@@ -430,7 +556,16 @@ func (s *Server) buildBrokerSettingsResponse(r *http.Request, brokerID string, r
 	// else: leave the zero value (Value nil, Source "") — resolution failed,
 	// same convention as the top-level Value/Source.
 
-	resp.Capabilities.Update = s.canWriteBrokerSettingKey(ctx, GetIdentityFromContext(ctx), brokersettings.MaxAgents)
+	identity := GetIdentityFromContext(ctx)
+	allKeys := brokersettings.All()
+	keyCaps := make(map[string]bool, len(allKeys))
+	for _, def := range allKeys {
+		keyCaps[def.Name] = canWriteBrokerSettingKeyForBroker(s, ctx, identity, broker, def)
+	}
+	resp.Capabilities = brokerSettingsCapabilities{
+		Update: keyCaps[brokersettings.MaxAgents.Name],
+		Keys:   keyCaps,
+	}
 
 	return resp
 }
