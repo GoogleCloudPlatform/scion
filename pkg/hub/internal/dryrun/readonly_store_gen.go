@@ -404,6 +404,10 @@ func (r *ReadOnlyStore) CountActiveAgentDelegationGrants(p0 context.Context, p1 
 	return r.inner.CountActiveAgentDelegationGrants(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) CountActiveMCPOAuthClients(_ context.Context, _ time.Time) (int, error) {
+	return 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CountActiveReservations(p0 context.Context, p1 string, p2 string, p3 string, p4 string) (int64, error) {
 	if r == nil || r.inner == nil {
 		return 0, ErrReadOnly
@@ -793,6 +797,10 @@ func (r *ReadOnlyStore) CreateMCPAuthAttempt(_ context.Context, _ *store.MCPAuth
 }
 
 func (r *ReadOnlyStore) CreateMCPOAuthAuthRequest(_ context.Context, _ *store.MCPOAuthAuthRequest) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) CreateMCPOAuthClient(_ context.Context, _ *store.MCPOAuthClient) error {
 	return ErrReadOnly
 }
 
@@ -2270,6 +2278,10 @@ func (r *ReadOnlyStore) GetMCPOAuthAuthCodeByHash(_ context.Context, _ string) (
 }
 
 func (r *ReadOnlyStore) GetMCPOAuthAuthRequest(_ context.Context, _ string) (*store.MCPOAuthAuthRequest, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetMCPOAuthClientByClientID(_ context.Context, _ string) (*store.MCPOAuthClient, error) {
 	return nil, ErrReadOnly
 }
 
@@ -5297,6 +5309,10 @@ func (r *ReadOnlyStore) TouchHubInstance(_ context.Context, _ string, _ *api.Hub
 }
 
 func (r *ReadOnlyStore) TouchMCPOAuthAccessTokenLastUsed(_ context.Context, _ string, _ time.Time) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) TouchMCPOAuthClientLastUsed(_ context.Context, _ string, _ time.Time, _ time.Time) error {
 	return ErrReadOnly
 }
 

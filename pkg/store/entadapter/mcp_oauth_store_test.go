@@ -197,3 +197,68 @@ func TestMCPOAuthStore_BoundaryValidation(t *testing.T) {
 	_, err := cs.ApproveMCPOAuthConsent(ctx, authReq.ID, now, badGrant, code)
 	require.ErrorIs(t, err, store.ErrInvalidUATBoundary)
 }
+
+func TestMCPOAuthStore_DCRClients(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	expActive := now.Add(30 * 24 * time.Hour)
+	c1 := &store.MCPOAuthClient{
+		ID:                 uuid.NewString(),
+		ClientID:           store.MCPOAuthDCRClientPrefix + uuid.NewString(),
+		ClientName:         "Active DCR Client",
+		RedirectURIs:       []string{"https://app.example.com/cb", "http://127.0.0.1/cb"},
+		RegistrationIPHash: "ip-hash-1",
+		CreatedAt:          now,
+		ExpiresAt:          &expActive,
+	}
+	require.NoError(t, cs.CreateMCPOAuthClient(ctx, c1))
+
+	// Duplicate client_id must fail.
+	cDup := *c1
+	cDup.ID = uuid.NewString()
+	require.Error(t, cs.CreateMCPOAuthClient(ctx, &cDup))
+
+	// Expired client should not be counted as active.
+	expPast := now.Add(-time.Hour)
+	c2 := &store.MCPOAuthClient{
+		ID:                 uuid.NewString(),
+		ClientID:           store.MCPOAuthDCRClientPrefix + uuid.NewString(),
+		ClientName:         "Expired DCR Client",
+		RedirectURIs:       []string{"https://expired.example.com/cb"},
+		RegistrationIPHash: "ip-hash-2",
+		CreatedAt:          now.Add(-31 * 24 * time.Hour),
+		ExpiresAt:          &expPast,
+	}
+	require.NoError(t, cs.CreateMCPOAuthClient(ctx, c2))
+
+	count, err := cs.CountActiveMCPOAuthClients(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	got, err := cs.GetMCPOAuthClientByClientID(ctx, c1.ClientID)
+	require.NoError(t, err)
+	assert.Equal(t, c1.ID, got.ID)
+	assert.Equal(t, c1.ClientName, got.ClientName)
+	assert.Equal(t, c1.RedirectURIs, got.RedirectURIs)
+	assert.Equal(t, c1.RegistrationIPHash, got.RegistrationIPHash)
+	assert.Nil(t, got.LastUsedAt)
+	require.NotNil(t, got.ExpiresAt)
+	assert.Equal(t, expActive, *got.ExpiresAt)
+
+	usedAt := now.Add(2 * time.Hour)
+	newExp := usedAt.Add(30 * 24 * time.Hour)
+	require.NoError(t, cs.TouchMCPOAuthClientLastUsed(ctx, c1.ID, usedAt, newExp))
+
+	got2, err := cs.GetMCPOAuthClientByClientID(ctx, c1.ClientID)
+	require.NoError(t, err)
+	require.NotNil(t, got2.LastUsedAt)
+	assert.Equal(t, usedAt, *got2.LastUsedAt)
+	require.NotNil(t, got2.ExpiresAt)
+	assert.Equal(t, newExp, *got2.ExpiresAt)
+
+	_, err = cs.GetMCPOAuthClientByClientID(ctx, "scion_dcr_missing")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
