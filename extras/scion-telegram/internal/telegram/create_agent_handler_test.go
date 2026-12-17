@@ -372,3 +372,60 @@ func TestNew_TemplateBrokerFromEnv(t *testing.T) {
 	h.HandleCommand(&TGMessage{Text: "/new alpha bug template=lead do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
 	assert.Equal(t, "env-broker", waitCreation(t, hub).req.RuntimeBrokerID)
 }
+
+func TestNew_MainModeRefusesLeadAndDropsFull(t *testing.T) {
+	t.Setenv(modeEnv, modeMain)
+	t.Setenv(leadTemplatesEnv, "alpha=lead:lead-broker")
+	t.Setenv(newAgentDefaultsEnv, "alpha=worker:gpu,beta=lead:gpu")
+	t.Setenv(templateRolesEnv, "lead=full,worker=full")
+	h, _, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug template=lead do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	time.Sleep(50 * time.Millisecond)
+	assert.Len(t, hub.created, 0, "lead template must be refused")
+
+	// default template resolving to a lead template is refused too
+	h.HandleCommand(&TGMessage{Text: "/new beta bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	time.Sleep(50 * time.Millisecond)
+	assert.Len(t, hub.created, 0)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug2 do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	c := waitCreation(t, hub)
+	assert.Equal(t, "worker", c.req.Template)
+	assert.Equal(t, "", c.req.AgentRole, "main bot never requests role full")
+}
+
+func TestNew_LeadModeStartsLeadOnly(t *testing.T) {
+	t.Setenv(modeEnv, modeLead)
+	t.Setenv(leadTemplatesEnv, "alpha=lead:lead-broker")
+	t.Setenv(newAgentDefaultsEnv, "alpha=worker:gpu")
+	h, _, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha template=worker what is up", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	c := waitCreation(t, hub)
+	assert.Equal(t, "lead", c.req.Template)
+	assert.Equal(t, "lead-broker", c.req.RuntimeBrokerID)
+	assert.Equal(t, "full", c.req.AgentRole)
+	assert.Contains(t, c.req.Task, "what is up")
+	assert.True(t, strings.HasPrefix(c.req.Name, "lead-"))
+}
+
+func TestNew_LeadModeProjectWithoutTeam(t *testing.T) {
+	t.Setenv(modeEnv, modeLead)
+	t.Setenv(leadTemplatesEnv, "beta=lead:p")
+	h, _, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha question", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	time.Sleep(50 * time.Millisecond)
+	assert.Len(t, hub.created, 0)
+}
+
+func TestNew_LeadModeFromHandlerConfig(t *testing.T) {
+	h, _, hub, _ := newCreatingHandler(t)
+	h.mode, h.leadTemplates = modeLead, "alpha=lead:lead-broker"
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha question", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	c := waitCreation(t, hub)
+	assert.Equal(t, "lead", c.req.Template)
+	assert.Equal(t, "full", c.req.AgentRole)
+}

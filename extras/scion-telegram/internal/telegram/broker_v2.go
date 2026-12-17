@@ -113,6 +113,10 @@ type TelegramBrokerV2 struct {
 	// notifyFilter limits, per project, the notification statuses sent to
 	// Telegram (project_notify_statuses). Nil sends every status.
 	notifyFilter projectNotifyFilter
+	// mode ("main", "lead" or "") and leadTemplates are the /new bot mode
+	// from the plugin config keys mode and lead_templates.
+	mode          string
+	leadTemplates string
 
 	// Webhook mode fields.
 	inboundMode   string // "poll" (default) or "webhook"
@@ -397,6 +401,19 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	}
 
 	botToken := config["bot_token"]
+	if f := config["bot_token_file"]; f != "" {
+		// A second bot instance keeps its token in a file. The file wins over
+		// bot_token (the Hub may fill that from the main bot's env secret)
+		// and an unreadable or empty file fails closed.
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("read bot_token_file: %w", err)
+		}
+		botToken = strings.TrimSpace(string(raw))
+		if botToken == "" {
+			return nil, fmt.Errorf("bot_token_file %s is empty", f)
+		}
+	}
 	if botToken == "" {
 		return nil, fmt.Errorf("bot_token is required")
 	}
@@ -450,6 +467,13 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 			return nil, fmt.Errorf("invalid %s %q: must be true or false", configKeyDisableOutboundAttachments, v)
 		}
 		disableOutboundAttachments = on
+	}
+
+	botMode := config["mode"]
+	switch botMode {
+	case "", modeMain, modeLead:
+	default:
+		return nil, fmt.Errorf("invalid mode %q: must be \"main\" or \"lead\"", botMode)
 	}
 
 	webhookURL := config["webhook_url"]
@@ -591,6 +615,8 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	b.botInfo = bot
 	b.agentCacheTTL = agentCacheTTL
 	b.notifyFilter = notifyFilter
+	b.mode = botMode
+	b.leadTemplates = config["lead_templates"]
 	b.inboundMode = inboundMode
 	b.webhookURL = webhookURL
 	b.webhookSecret = webhookSecret
@@ -699,6 +725,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		return gen.active.Done
 	}
 	b.gen.commands.templateBrokers = config["template_brokers"]
+	b.gen.commands.mode, b.gen.commands.leadTemplates = b.mode, b.leadTemplates
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
 	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.registerBaseURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
 	b.gen.registration.onLinkChange = func(telegramUserID string) {

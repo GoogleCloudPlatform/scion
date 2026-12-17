@@ -87,6 +87,11 @@ type CommandHandler struct {
 	// ("template=broker,..."); empty falls back to the environment.
 	templateBrokers string
 
+	// mode and leadTemplates select the /new bot mode (plugin config keys
+	// mode, lead_templates); empty falls back to the environment.
+	mode          string
+	leadTemplates string
+
 	// memberCache remembers successful group-membership checks for /status,
 	// keyed by "userID:chatID".
 	memberCache   map[string]memberCacheEntry
