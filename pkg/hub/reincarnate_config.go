@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sort"
@@ -146,7 +147,7 @@ func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Age
 			warnings = append(warnings, fmt.Sprintf("explicit %s dropped (it belongs to the previous harness)", f))
 		}
 		if patch.HarnessConfig != nil {
-			if w := s.templateForeignHarnessDirWarning(ctx, agent, resolvedTemplate, patch.HarnessConfig.Harness); w != "" {
+			if w := s.templateForeignHarnessDirWarning(ctx, agent, resolvedTemplate, harnessTypeOfConfig(patch.HarnessConfig, nil)); w != "" {
 				warnings = append(warnings, w)
 			}
 		}
@@ -897,8 +898,21 @@ func (s *Server) templateForeignHarnessDirWarning(ctx context.Context, agent *st
 	if oldHarness == "" || oldHarness == targetHarness {
 		return ""
 	}
-	oldDir := harness.New(oldHarness).DefaultConfigDir()
-	if oldDir == "" || oldDir == ".scion" || oldDir == harness.New(targetHarness).DefaultConfigDir() {
+	oldH, oldOK := harness.Lookup(oldHarness)
+	if !oldOK {
+		slog.WarnContext(ctx, "unknown harness type when checking template config dir; falling back to generic harness",
+			"harness", oldHarness, "role", "old")
+	}
+	oldDir := oldH.DefaultConfigDir()
+	if oldDir == "" || oldDir == ".scion" {
+		return ""
+	}
+	targetH, targetOK := harness.Lookup(targetHarness)
+	if !targetOK && targetHarness != "" {
+		slog.WarnContext(ctx, "unknown harness type when checking template config dir; falling back to generic harness",
+			"harness", targetHarness, "role", "target")
+	}
+	if oldDir == targetH.DefaultConfigDir() {
 		return ""
 	}
 	prefix := "home/" + strings.Trim(oldDir, "/") + "/"

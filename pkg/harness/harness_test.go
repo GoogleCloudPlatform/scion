@@ -42,6 +42,32 @@ func TestNew_UnknownFallsToGeneric(t *testing.T) {
 	assert.Equal(t, "generic", h.Name())
 }
 
+func TestLookup_KnownAndUnknown(t *testing.T) {
+	cases := []struct {
+		name     string
+		input    string
+		wantName string
+		wantOK   bool
+	}{
+		{name: "embedded claude", input: "claude", wantName: "claude", wantOK: true},
+		{name: "embedded gemini-cli", input: "gemini-cli", wantName: "gemini-cli", wantOK: true},
+		{name: "legacy alias gemini", input: "gemini", wantName: "gemini-cli", wantOK: true},
+		{name: "mixed case", input: "Claude", wantName: "claude", wantOK: true},
+		{name: "builtin generic", input: "generic", wantName: "generic", wantOK: true},
+		{name: "builtin shell", input: config.ShellHarnessConfigName, wantName: config.ShellHarnessConfigName, wantOK: true},
+		{name: "unknown custom config name", input: "my-custom-claude-config", wantName: "generic", wantOK: false},
+		{name: "empty name", input: "", wantName: "generic", wantOK: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, ok := Lookup(tc.input)
+			require.NotNil(t, h)
+			assert.Equal(t, tc.wantOK, ok)
+			assert.Equal(t, tc.wantName, h.Name())
+		})
+	}
+}
+
 func TestEmbedOnlyHarnesses_ReturnsEmpty(t *testing.T) {
 	all := EmbedOnlyHarnesses()
 	assert.Empty(t, all)

@@ -24,14 +24,36 @@ import (
 	harnessesEmbed "github.com/GoogleCloudPlatform/scion/harnesses"
 )
 
+// Lookup returns the built-in harness for harnessName and true when
+// harnessName matches a known built-in harness ("shell", "generic", or an
+// embedded harness under harnesses/<name>/config.yaml, after canonicalizing
+// known aliases such as "gemini" -> "gemini-cli"). When harnessName is
+// unknown, Lookup returns (&Generic{}, false) so callers can surface an error
+// or explicit warning rather than falling back silently.
+func Lookup(harnessName string) (api.Harness, bool) {
+	canonical := CanonicalName(harnessName)
+	if canonical == "" {
+		return &Generic{}, false
+	}
+	if canonical == config.ShellHarnessConfigName {
+		return &Shell{}, true
+	}
+	if canonical == "generic" {
+		return &Generic{}, true
+	}
+	if h := newFromEmbedFS(canonical); h != nil {
+		return h, true
+	}
+	return &Generic{}, false
+}
+
+// New returns the built-in harness for harnessName, falling back to &Generic{}
+// when harnessName is unknown. Production callers that pass a config- or
+// user-derived name should prefer Lookup so unknown names are not silently
+// treated as generic.
 func New(harnessName string) api.Harness {
-	if harnessName == config.ShellHarnessConfigName {
-		return &Shell{}
-	}
-	if h := newFromEmbedFS(harnessName); h != nil {
-		return h
-	}
-	return &Generic{}
+	h, _ := Lookup(harnessName)
+	return h
 }
 
 func newFromEmbedFS(name string) api.Harness {

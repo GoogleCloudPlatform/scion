@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -311,7 +312,16 @@ type listCapsKey struct {
 // which only rejects suspend when a configured harness explicitly declares
 // SupportNo (ptone/scion#8227).
 func agentHarnessCapabilities(agent *store.Agent, resolvedHarness string) api.HarnessAdvancedCapabilities {
-	caps := harness.New(resolvedHarness).AdvancedCapabilities()
+	h, ok := harness.Lookup(resolvedHarness)
+	if !ok && resolvedHarness != "" {
+		var agentID string
+		if agent != nil {
+			agentID = agent.ID
+		}
+		slog.Warn("unknown harness type when resolving capabilities; falling back to generic harness",
+			"harness", resolvedHarness, "agent_id", agentID)
+	}
+	caps := h.AdvancedCapabilities()
 	if !agentNamesHarness(agent) {
 		caps.Resume = api.CapabilityField{Support: api.SupportYes}
 	}

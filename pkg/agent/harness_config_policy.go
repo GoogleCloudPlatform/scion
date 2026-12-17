@@ -104,7 +104,12 @@ func harnessAfterResolveError(ctx context.Context, agentHome, harnessName, harne
 	if err := writeAgentHome(ctx, func() error { return resetStagedProvisioning(agentHome) }); err != nil {
 		return nil, err
 	}
-	return harness.New(harnessType), nil
+	h, ok := harness.Lookup(harnessType)
+	if !ok && harnessType != "" {
+		slog.WarnContext(ctx, "unknown harness type during resolve fallback; falling back to generic harness",
+			"harness", harnessType, "harness_config", harnessName)
+	}
+	return h, nil
 }
 
 // resetStagedProvisioning clears the agent home's staged provisioning state
