@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // drainedStore is a local store that holds the legacy row and no agent.
@@ -912,4 +913,99 @@ func TestColocatedStopped_LocalPlanStillRefusesRealPlanChange(t *testing.T) {
 	_, err = ApplyColocated(context.Background(), cf.env, cf.ce(), ApplyInput{Plan: changedPlan, LocalPlan: true})
 	require.Error(t, err)
 	assert.Equal(t, RefusePlanChanged, refusalCode(t, err))
+}
+
+// Co-located conversion must not refuse the built-in system Global project's
+// legacy local_path link: step 3 links the new flat instance without a
+// local_path, updates Global's default broker, and preserves rollback.
+func TestApplyColocated_GlobalProjectLocalPathMigrated(t *testing.T) {
+	cf := newColocatedFixture(t)
+	cf.hub.projects["p-global"] = &applyProject{
+		name:      "Global",
+		slug:      config.GlobalProjectSlug,
+		labels:    map[string]string{store.LabelSystemProject: "true", store.LabelGlobalProject: "true"},
+		defaultID: applyLegacyID,
+		providers: map[string]string{applyLegacyID: "/home/scion/.scion"},
+	}
+
+	rep, err := cf.applyC()
+	require.NoError(t, err)
+	assert.Equal(t, JournalAwaitingStop, rep.State)
+
+	gp := cf.hub.projects["p-global"]
+	assert.Equal(t, applyInstanceID, gp.defaultID, "Global default broker repointed to flat instance")
+	flatPath, hasFlat := gp.providers[applyInstanceID]
+	assert.True(t, hasFlat, "flat instance linked to Global")
+	assert.Empty(t, flatPath, "flat instance link has no localPath")
+	assert.Equal(t, "/home/scion/.scion", gp.providers[applyLegacyID], "offline legacy link kept intact for rollback")
+
+	// Rollback restores Global's default and unlinks the flat instance.
+	rbRep, err := RollbackColocated(context.Background(), cf.env, cf.ce())
+	require.NoError(t, err)
+	assert.Equal(t, JournalAwaitingStop, rbRep.State)
+	assert.Equal(t, applyLegacyID, gp.defaultID)
+	_, hasFlat = gp.providers[applyInstanceID]
+	assert.False(t, hasFlat, "flat instance unlinked on rollback")
+}
+
+// Non-Global projects (and spoofed Global slugs/labels) with a local_path link
+// must still be refused with RefuseLocalPath on co-located conversion.
+func TestApplyColocated_NonGlobalLocalPathStillRefused(t *testing.T) {
+	cases := []struct {
+		name      string
+		setup     func(cf *colocatedFixture)
+		wantProjs []string
+	}{
+		{
+			name: "ordinary project with local_path alongside system Global",
+			setup: func(cf *colocatedFixture) {
+				cf.hub.projects["p-global"] = &applyProject{
+					name:      "Global",
+					slug:      config.GlobalProjectSlug,
+					labels:    map[string]string{store.LabelSystemProject: "true", store.LabelGlobalProject: "true"},
+					defaultID: applyLegacyID,
+					providers: map[string]string{applyLegacyID: "/home/scion/.scion"},
+				}
+				cf.hub.projects["p-2"].providers[applyLegacyID] = "/srv/api"
+			},
+			wantProjs: []string{"p-2"},
+		},
+		{
+			name: "project with global slug but missing system/global labels",
+			setup: func(cf *colocatedFixture) {
+				cf.hub.projects["p-fake-slug"] = &applyProject{
+					name:      "Global",
+					slug:      config.GlobalProjectSlug,
+					defaultID: applyLegacyID,
+					providers: map[string]string{applyLegacyID: "/home/dev/global"},
+				}
+			},
+			wantProjs: []string{"p-fake-slug"},
+		},
+		{
+			name: "non-global slug with client-supplied system/global labels",
+			setup: func(cf *colocatedFixture) {
+				cf.hub.projects["p-fake-labels"] = &applyProject{
+					name:      "Labeled",
+					slug:      "labeled-user-project",
+					labels:    map[string]string{store.LabelSystemProject: "true", store.LabelGlobalProject: "true"},
+					defaultID: applyLegacyID,
+					providers: map[string]string{applyLegacyID: "/srv/labeled"},
+				}
+			},
+			wantProjs: []string{"p-fake-labels"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cf := newColocatedFixture(t)
+			tc.setup(cf)
+			rep, err := cf.applyC()
+			require.Error(t, err)
+			assert.Equal(t, RefuseLocalPath, refusalCode(t, err))
+			require.NotNil(t, rep.Refusal)
+			assert.Equal(t, tc.wantProjs, rep.Refusal.Projects)
+			assert.Zero(t, cf.hub.writeCount(), "no Hub write on refusal")
+		})
+	}
 }

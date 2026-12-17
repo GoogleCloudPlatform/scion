@@ -254,6 +254,12 @@ type ProjectEntry struct {
 	// ServiceAccountProfiles are the profile keys of the project's
 	// per-profile default GCP service accounts (keys only).
 	ServiceAccountProfiles []ProfileRef `json:"serviceAccountProfiles,omitempty"`
+	// LegacyGlobalLocalPath is true when the Hub's built-in system Global
+	// project links the legacy Runtime Broker with a local_path on a
+	// co-located host; co-located --apply migrates it onto the flat
+	// instance(s) without a local_path instead of refusing with
+	// local_path_link.
+	LegacyGlobalLocalPath bool `json:"legacyGlobalLocalPath,omitempty"`
 	// Note is set when the project's settings could not be read.
 	Note string `json:"note,omitempty"`
 }

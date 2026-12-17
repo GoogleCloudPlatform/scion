@@ -315,6 +315,9 @@ func writeProjects(b *strings.Builder, s *ProjectsSection) {
 		for _, r := range e.ServiceAccountProfiles {
 			fmt.Fprintf(b, "       service account for profile: %s\n", refText(r))
 		}
+		if e.LegacyGlobalLocalPath {
+			b.WriteString("       legacy localPath link on system Global project: will be migrated without localPath on colocated --apply\n")
+		}
 	}
 }
 

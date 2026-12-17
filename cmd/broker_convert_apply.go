@@ -151,6 +151,9 @@ func runConvertApply(ctx context.Context, cmd *cobra.Command, env *brokerconvert
 	if err != nil {
 		return nil, err
 	}
+	if hostMode != "" {
+		plan.HostMode = hostMode
+	}
 	// The stopped and start-pending phases of a co-located apply run with
 	// this host's server, which is the Hub, stopped: they plan locally, and
 	// the journal's plan digest binds them to the running phase's plan.

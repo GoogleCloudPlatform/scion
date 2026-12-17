@@ -321,7 +321,7 @@ func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, er
 	if rep != nil {
 		return rep, err
 	}
-	r := &run{ctx: ctx, env: env, j: st.j}
+	r := &run{ctx: ctx, env: env, j: st.j, colocated: true}
 	legacyID := st.plan.LegacyBrokerID
 	if in.Drain {
 		if _, ref := r.drainRunningAgents(st, legacyID, in.Force); ref != nil {
@@ -407,7 +407,7 @@ func colocatedStopped(ctx context.Context, env *Env, ce *ColocatedEnv, in ApplyI
 	if rep != nil {
 		return rep, err
 	}
-	r := &run{ctx: ctx, env: env, j: st.j}
+	r := &run{ctx: ctx, env: env, j: st.j, colocated: true}
 	if r.j == nil || r.j.State != JournalAwaitingStop {
 		return refused(ModeApply, r.j, refuse(RefuseColocatedJournal))
 	}
