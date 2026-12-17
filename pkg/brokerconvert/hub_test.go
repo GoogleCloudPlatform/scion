@@ -560,6 +560,17 @@ func TestCollectHub_PlanListsBlockingAdoptableStrandedAndSkippedByName(t *testin
 	assert.Equal(t, 3, p.Summary.StrandedAgents)
 	assert.Equal(t, 3, p.Summary.SkippedAgents)
 
+	// 1 blocking + 2 adoptable + 3 stranded = 6 non-terminal agents, which
+	// exceeds the 3-agent per-instance split (without stranded agents, 3 would
+	// not trigger active_above_allocation).
+	hasActiveAbove := false
+	for _, flag := range p.Capacity.Flags {
+		if strings.HasPrefix(flag, capacityplan.ReasonActiveAboveAllocation) {
+			hasActiveAbove = true
+		}
+	}
+	assert.True(t, hasActiveAbove, "capacity fallback must count stranded agents in activeCount: flags=%v", p.Capacity.Flags)
+
 	human, js := render(t, p)
 	hOut := string(human)
 	assert.Contains(t, hOut, "Blocking (active — drain with --apply --drain or stop before --apply):")
@@ -616,4 +627,36 @@ func TestCollectHub_SingleInstanceDockerAdoptsUnknownProfileWhileK8sStrands(t *t
 	assert.Empty(t, pK8s.Agents.Adoptable)
 	require.Len(t, pK8s.Agents.Stranded, 1)
 	assert.Equal(t, "solo-sleeper", pK8s.Agents.Stranded[0].Name)
+}
+
+func TestWriteHuman_AdoptableSuspendReasonAnnotation(t *testing.T) {
+	p := &Plan{
+		SchemaVersion: SchemaVersion,
+		TipNote:       TipNote,
+		ProfileMap:    []ProfileMapping{{Profile: "local", Instance: "docker"}},
+		Capacity:      Capacity{Status: CapacityNeedsHub, Note: "test"},
+		Agents: &AgentsSection{
+			Adoptable: []AgentEntry{
+				{ID: "a-user", Name: "by-user", Project: "web", Phase: "suspended", SuspendReason: "user", ProfileRef: ProfileRef{Profile: "local", Mapping: MappingMapped, Instance: "docker"}},
+				{ID: "a-self", Name: "by-self", Project: "web", Phase: "suspended", SuspendReason: "self", ProfileRef: ProfileRef{Profile: "local", Mapping: MappingMapped, Instance: "docker"}},
+				{ID: "a-budget", Name: "by-budget", Project: "web", Phase: "suspended", SuspendReason: "budget_exhausted", ProfileRef: ProfileRef{Profile: "local", Mapping: MappingMapped, Instance: "docker"}},
+				{ID: "a-idle", Name: "by-idle", Project: "web", Phase: "suspended", SuspendReason: "idle", ProfileRef: ProfileRef{Profile: "local", Mapping: MappingMapped, Instance: "docker"}},
+				{ID: "a-stalled", Name: "by-stalled", Project: "web", Phase: "suspended", SuspendReason: "stalled", ProfileRef: ProfileRef{Profile: "local", Mapping: MappingMapped, Instance: "docker"}},
+				{ID: "a-empty", Name: "by-empty", Project: "web", Phase: "suspended", SuspendReason: "", ProfileRef: ProfileRef{Profile: "local", Mapping: MappingMapped, Instance: "docker"}},
+				{ID: "a-bogus", Name: "by-bogus", Project: "web", Phase: "suspended", SuspendReason: "untrusted_value", ProfileRef: ProfileRef{Profile: "local", Mapping: MappingMapped, Instance: "docker"}},
+			},
+		},
+	}
+	p.summarize()
+
+	human, _ := render(t, p)
+	out := string(human)
+	assert.Contains(t, out, "a-user  by-user  project web  phase suspended  target local -> docker  (suspend_reason=user; will not auto-wake)\n")
+	assert.Contains(t, out, "a-self  by-self  project web  phase suspended  target local -> docker  (suspend_reason=self; will not auto-wake)\n")
+	assert.Contains(t, out, "a-budget  by-budget  project web  phase suspended  target local -> docker  (suspend_reason=budget_exhausted; will not auto-wake)\n")
+	assert.Contains(t, out, "a-idle  by-idle  project web  phase suspended  target local -> docker\n")
+	assert.Contains(t, out, "a-stalled  by-stalled  project web  phase suspended  target local -> docker\n")
+	assert.Contains(t, out, "a-empty  by-empty  project web  phase suspended  target local -> docker\n")
+	assert.Contains(t, out, "a-bogus  by-bogus  project web  phase suspended  target local -> docker\n")
+	assert.NotContains(t, out, "untrusted_value")
 }

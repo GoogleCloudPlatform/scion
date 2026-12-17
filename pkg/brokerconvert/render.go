@@ -23,6 +23,7 @@ import (
 
 	yamlv3 "gopkg.in/yaml.v3"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
@@ -268,8 +269,9 @@ func writeAgents(b *strings.Builder, s *AgentsSection) {
 		b.WriteString("     Adoptable (suspended — will be adopted in place on --apply):\n")
 		for _, a := range s.Adoptable {
 			note := ""
-			if strings.EqualFold(strings.TrimSpace(a.SuspendReason), "user") {
-				note = "  (suspend_reason=user; will not auto-wake)"
+			reason := state.SuspendReason(strings.ToLower(strings.TrimSpace(a.SuspendReason)))
+			if reason != "" && reason.IsValid() && !reason.AutoWakes() {
+				note = fmt.Sprintf("  (suspend_reason=%s; will not auto-wake)", reason)
 			}
 			fmt.Fprintf(b, "       %s  %s  project %s  phase %s  target %s%s\n", a.ID, a.Name, a.Project, a.Phase, refText(a.ProfileRef), note)
 		}
