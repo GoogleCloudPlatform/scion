@@ -54,21 +54,26 @@ type applyHub struct {
 	*httptest.Server
 	t *testing.T
 
-	mu          sync.Mutex
-	writes      []string
-	legacy      map[string]any
-	instance    map[string]any // nil until registered
-	maxAgents   any            // the legacy row's maxAgents setting
-	canUpdate   bool           // the caller's settings capability
-	settingsErr int            // a status for the legacy settings read
-	instMax     *int64         // the instance row's maxAgents setting
-	instRev     int64
-	puts        int
-	agents      map[string][]map[string]any
-	projects    map[string]*applyProject
-	brokers     []map[string]any // other rows, for the name check
-	failNext    map[string]int   // "METHOD path" -> status, once
-	order       []string
+	mu                  sync.Mutex
+	writes              []string
+	legacy              map[string]any
+	instance            map[string]any // nil until registered
+	maxAgents           any            // the legacy row's maxAgents setting
+	canUpdate           bool           // the caller's settings capability
+	settingsErr         int            // a status for the legacy settings read
+	instMax             *int64         // the instance row's maxAgents setting
+	instRev             int64
+	puts                int
+	agents              map[string][]map[string]any
+	projects            map[string]*applyProject
+	brokers             []map[string]any // other rows, for the name check
+	failNext            map[string]int   // "METHOD path" -> status, once
+	order               []string
+	suspended           []string        // agent IDs suspended via POST /agents/{id}/suspend
+	suspendForced       map[string]bool // agent ID -> whether suspend carried force=true
+	started             []string        // agent IDs started via POST /agents/{id}/start
+	forbidForceSuspend  bool            // if true, force=true suspend returns 403 force_suspend_forbidden
+	enforceNeverSuspend map[string]bool // agent IDs that return 409 agent_never_suspend unless force=true
 }
 
 type applyProject struct {
@@ -90,7 +95,9 @@ func newApplyHub(t *testing.T) *applyHub {
 			"p-1": {name: "web", defaultID: applyLegacyID, activeProfile: "build", providers: map[string]string{applyLegacyID: ""}},
 			"p-2": {name: "api", defaultID: "b-other", providers: map[string]string{applyLegacyID: "", "b-other": ""}},
 		},
-		failNext: map[string]int{},
+		failNext:            map[string]int{},
+		suspendForced:       map[string]bool{},
+		enforceNeverSuspend: map[string]bool{},
 	}
 	h.Server = httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(h.Close)
@@ -196,6 +203,7 @@ func (h *applyHub) serve(w http.ResponseWriter, r *http.Request) {
 		for _, ag := range h.agents[applyLegacyID] {
 			id, _ := ag["id"].(string)
 			if want[id] {
+				ag["runtimeBrokerId"] = body.FlatBrokerID
 				h.agents[body.FlatBrokerID] = append(h.agents[body.FlatBrokerID], ag)
 				adopted = append(adopted, id)
 				continue
@@ -259,10 +267,66 @@ func (h *applyHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case p == "/api/v1/agents":
 		reply(map[string]any{"agents": h.agents[r.URL.Query().Get("runtimeBrokerId")]})
+	case strings.HasPrefix(p, "/api/v1/agents/"):
+		h.serveAgent(w, r, strings.Split(strings.TrimPrefix(p, "/api/v1/agents/"), "/"), reply, notFound)
 	case strings.HasPrefix(p, "/api/v1/projects/"):
 		h.serveProject(w, r, strings.Split(strings.TrimPrefix(p, "/api/v1/projects/"), "/"), reply, notFound)
 	default:
 		h.t.Errorf("unexpected request %s", key)
+		notFound()
+	}
+}
+
+func (h *applyHub) findAgent(id string) map[string]any {
+	for _, list := range h.agents {
+		for _, ag := range list {
+			if ag["id"] == id {
+				return ag
+			}
+		}
+	}
+	return nil
+}
+
+func (h *applyHub) serveAgent(w http.ResponseWriter, r *http.Request, parts []string, reply func(any), notFound func()) {
+	ag := h.findAgent(parts[0])
+	if ag == nil {
+		notFound()
+		return
+	}
+	switch {
+	case len(parts) == 1 && r.Method == http.MethodGet:
+		reply(ag)
+	case len(parts) == 2 && parts[1] == "suspend" && r.Method == http.MethodPost:
+		var body hubclient.LifecycleSuspendOptions
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		isNever := ag["suspendPolicy"] == "never" || h.enforceNeverSuspend[parts[0]]
+		if isNever && !body.Force {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"agent_never_suspend","message":"agent is marked never-suspend; PLANTED-HUB-SECRET"}}`))
+			return
+		}
+		if body.Force && h.forbidForceSuspend {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"force_suspend_forbidden","message":"only human principals may force-suspend; PLANTED-HUB-SECRET"}}`))
+			return
+		}
+		ag["phase"] = "suspended"
+		h.suspended = append(h.suspended, parts[0])
+		h.suspendForced[parts[0]] = body.Force
+		h.order = append(h.order, "suspend:"+parts[0])
+		reply(map[string]any{"status": "suspended", "agent": ag})
+	case len(parts) == 2 && parts[1] == "start" && r.Method == http.MethodPost:
+		ag["phase"] = "running"
+		h.started = append(h.started, parts[0])
+		h.order = append(h.order, "start:"+parts[0])
+		reply(map[string]any{"status": "running", "agent": ag})
+	default:
+		h.t.Errorf("unexpected agent request %s %s", r.Method, r.URL.Path)
 		notFound()
 	}
 }

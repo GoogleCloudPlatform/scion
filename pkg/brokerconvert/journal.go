@@ -193,6 +193,43 @@ type SkippedAgentItem struct {
 	Reason    string `json:"reason"`
 }
 
+// WakeOutcome is the terminal outcome of a WakeListItem once it no longer
+// requires drain or wake work. Empty while pending or in progress.
+type WakeOutcome string
+
+const (
+	// WakeOutcomeWoken records an agent resumed via Start (or already running/starting).
+	WakeOutcomeWoken WakeOutcome = "woken"
+	// WakeOutcomeGone records an agent that no longer exists on the Hub (HTTP 404).
+	WakeOutcomeGone WakeOutcome = "gone"
+	// WakeOutcomeSkipped records an agent that convert did not drain (for
+	// example, stopped/deleted before drain finished, or policy-refused during
+	// drain and later handled manually).
+	WakeOutcomeSkipped WakeOutcome = "skipped"
+)
+
+// WakeListItem records one running agent suspended by `convert --apply --drain`
+// so it can be resumed once the flat Runtime Broker instance is online (Pass 3
+// on a co-located host, or `convert --wake` on a remote host). It holds only
+// IDs, names, project metadata, states, and fixed error texts.
+type WakeListItem struct {
+	AgentID           string      `json:"agentId"`
+	ProjectID         string      `json:"projectId,omitempty"`
+	Project           string      `json:"project,omitempty"`
+	Slug              string      `json:"slug,omitempty"`
+	Name              string      `json:"name,omitempty"`
+	TargetInstanceKey string      `json:"targetInstanceKey,omitempty"`
+	Drain             ItemStatus  `json:"drain"`
+	Wake              ItemStatus  `json:"wake"`
+	Outcome           WakeOutcome `json:"outcome,omitempty"`
+}
+
+// wakePending reports whether this item was drained by convert and still needs
+// to be resumed.
+func (w WakeListItem) wakePending() bool {
+	return w.Drain.State == StepDone && w.Wake.State != StepDone && w.Outcome == ""
+}
+
 // RollbackAdoptedItem is the rollback of one adopted suspended agent.
 type RollbackAdoptedItem struct {
 	AgentID          string     `json:"agentId"`
@@ -235,6 +272,7 @@ type Journal struct {
 	Register      []RegisterItem     `json:"register"`
 	AdoptedAgents []AdoptedAgentItem `json:"adoptedAgents,omitempty"`
 	SkippedAgents []SkippedAgentItem `json:"skippedAgents,omitempty"`
+	WakeList      []WakeListItem     `json:"wakeList,omitempty"`
 	Settings      ItemStatus         `json:"settings"`
 	Projects      []ProjectItem      `json:"projects"`
 	Switch        ItemStatus         `json:"switch"`
@@ -348,6 +386,11 @@ func (j *Journal) HasStarted() bool {
 	}
 	for _, it := range j.AdoptedAgents {
 		if it.OwnershipSeeded.State == StepStarted || it.ContainerCleaned.State == StepStarted || it.HubRepinned.State == StepStarted {
+			return true
+		}
+	}
+	for _, it := range j.WakeList {
+		if it.Drain.State == StepStarted {
 			return true
 		}
 	}

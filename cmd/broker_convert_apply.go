@@ -69,11 +69,11 @@ func runBrokerConvertWriteModes(cmd *cobra.Command) error {
 		return err
 	}
 	// A co-located host (the server process runs the Hub and embeds the
-	// Runtime Broker) takes the co-located phases; --status is the same
-	// for both.
+	// Runtime Broker) takes the co-located phases; --status and --wake work
+	// directly from the journal and Hub.
 	var host colocatedHost
 	var hostMode, hostSource string
-	if !brokerConvertStatus {
+	if !brokerConvertStatus && !brokerConvertWake {
 		if host, hostMode, hostSource, err = convertHost(env.GlobalDir); err != nil {
 			return err
 		}
@@ -84,6 +84,11 @@ func runBrokerConvertWriteModes(cmd *cobra.Command) error {
 	switch {
 	case brokerConvertStatus:
 		rep, err = brokerconvert.Status(ctx, env)
+	case brokerConvertWake:
+		if !convertConfirmTo(cmd.ErrOrStderr(), "Resume the agents recorded in this host's convert wake list?") {
+			return errors.New("wake not confirmed")
+		}
+		rep, err = brokerconvert.Wake(ctx, env)
 	case brokerConvertRollback:
 		if !convertConfirmTo(cmd.ErrOrStderr(), "Roll back the recorded convert run on this host? The flat instance is deregistered and its identity moved aside.") {
 			return errors.New("rollback not confirmed")
@@ -165,6 +170,9 @@ func runConvertApply(ctx context.Context, cmd *cobra.Command, env *brokerconvert
 		return nil, err
 	}
 	prompt := "Apply this plan (digest " + digest + ") to this host? The server must be stopped; the switch takes effect at the next 'scion server start'."
+	if brokerConvertDrain && !host.Colocated {
+		prompt = "Drain running agents and apply this plan (digest " + digest + ") to this host? While the server is running, --drain suspends running agents into the wake list; stop the server and re-run --apply to finish."
+	}
 	if host.Colocated {
 		prompt = "Run the next step of this plan (digest " + digest + ") on this co-located host? With the server running, the Hub steps run; with it stopped, the settings are written."
 	}
@@ -176,7 +184,8 @@ func runConvertApply(ctx context.Context, cmd *cobra.Command, env *brokerconvert
 		defaultProfile = in.Settings.ActiveProfile
 	}
 	return convertApply(ctx, env, host, brokerconvert.ApplyInput{Plan: plan, Choices: in.Choices, LegacyDefaultProfile: defaultProfile,
-		HostMode: hostMode, HostModeSource: hostSource, LocalPlan: local})
+		HostMode: hostMode, HostModeSource: hostSource, LocalPlan: local,
+		Drain: brokerConvertDrain, Force: brokerConvertForce})
 }
 
 // newConvertEnv wires the convert engine to this host and the operator's
