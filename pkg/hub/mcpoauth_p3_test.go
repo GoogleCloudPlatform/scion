@@ -152,7 +152,7 @@ func TestMCPOAuth_SSEStreamCredentialRecheck(t *testing.T) {
 
 	userID := tid("mcpoauth-sse-user")
 	email := userID + "@example.com"
-	createTestUserWithRole(t, s, userID, email, store.UserRoleMember, store.SystemRoleMember)
+	createTestUserWithRole(t, s, userID, email, store.UserRoleMember, store.SystemRoleHubMember)
 	ensureHubMembership(ctx, s, userID)
 
 	rawAccess, grant, accessTok, _ := seedTestMCPOAuthTokens(t, s, userID, "sse1", time.Now().UTC().Add(time.Hour))
@@ -273,8 +273,8 @@ func TestMCPOAuth_ForceDeleteUserTxCascade(t *testing.T) {
 	otherID := tid("mcpoauth-del-other")
 
 	createTestUserWithRole(t, s, adminID, adminID+"@example.com", store.UserRoleAdmin, store.SystemRoleSuperAdmin)
-	createTestUserWithRole(t, s, targetID, targetID+"@example.com", store.UserRoleMember, store.SystemRoleMember)
-	createTestUserWithRole(t, s, otherID, otherID+"@example.com", store.UserRoleMember, store.SystemRoleMember)
+	createTestUserWithRole(t, s, targetID, targetID+"@example.com", store.UserRoleMember, store.SystemRoleHubMember)
+	createTestUserWithRole(t, s, otherID, otherID+"@example.com", store.UserRoleMember, store.SystemRoleHubMember)
 
 	targetUser, err := s.GetUser(ctx, targetID)
 	require.NoError(t, err)
