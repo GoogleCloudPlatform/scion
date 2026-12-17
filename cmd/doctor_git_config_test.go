@@ -340,3 +340,29 @@ func TestCheckDoctorAgentGitConfigPreflight_JSONOutputRedactsValues(t *testing.T
 	assert.Equal(t, agentGitConfigPreflightName, doc.HubHealth.Checks[0].Name)
 	assert.Equal(t, "warn", doc.HubHealth.Checks[0].Status)
 }
+
+// A docker-sandbox agent is checked as a docker one is: the runtime binds the private .git/config copy, so a
+// never-carry key is left out of the copy (not listed) and a refused key is listed.
+func TestCheckDoctorAgentGitConfigPreflight_DockerSandboxCheckedLikeDocker(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "home"))
+	proj := filepath.Join(base, "sbx-proj", ".scion")
+	require.NoError(t, os.MkdirAll(proj, 0o755))
+	settings := "schema_version: \"1\"\nactive_profile: sandboxed\nruntimes:\n  sandbox:\n    type: docker-sandbox\nprofiles:\n  sandboxed:\n    runtime: sandbox\n"
+	require.NoError(t, os.WriteFile(filepath.Join(proj, "settings.yaml"), []byte(settings), 0o644))
+
+	editorWS := filepath.Join(proj, "agents", "editor-agent", "workspace")
+	initDoctorGitRepo(t, editorWS)
+	appendFile(t, filepath.Join(editorWS, ".git", "config"), "\n[core]\n\teditor = vim\n")
+	refusedWS := filepath.Join(proj, "agents", "refused-agent", "workspace")
+	initDoctorGitRepo(t, refusedWS)
+	appendFile(t, filepath.Join(refusedWS, ".git", "config"), "\n[mytool]\n\tsetting = sbx-val\n")
+
+	res := checkDoctorAgentGitConfigPreflight(context.Background(), []string{proj}, "docker")
+	assert.Equal(t, "warn", res.Status)
+	assert.Contains(t, res.Message, "1 of 2 scanned agent checkout(s)")
+	assert.Contains(t, res.Message, "refused-agent:")
+	assert.Contains(t, res.Message, "mytool.setting")
+	assert.NotContains(t, res.Message, "editor-agent")
+	assert.NotContains(t, res.Message, "sbx-val")
+}
