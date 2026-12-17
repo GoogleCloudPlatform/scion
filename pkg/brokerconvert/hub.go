@@ -254,6 +254,11 @@ func collectProjects(ctx context.Context, client hubclient.Client, brokers hubcl
 			sec.Items = append(sec.Items, e)
 			continue
 		}
+		if info.LocalPath != "" && p.HostMode == HostModeColocated {
+			if proj, perr := client.Projects().Get(ctx, info.ProjectID); perr == nil && isSystemGlobalProject(proj) {
+				e.LegacyGlobalLocalPath = true
+			}
+		}
 		sec.Items = append(sec.Items, e)
 	}
 	sort.Slice(sec.Items, func(i, j int) bool {

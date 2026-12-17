@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/internal/writesonread"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 const (
@@ -78,6 +79,8 @@ type applyHub struct {
 
 type applyProject struct {
 	name          string
+	slug          string
+	labels        map[string]string
 	defaultID     string
 	activeProfile string
 	providers     map[string]string // broker ID -> local path
@@ -185,8 +188,12 @@ func (h *applyHub) serve(w http.ResponseWriter, r *http.Request) {
 	case p == rb+"/"+applyLegacyID+"/projects":
 		var ps []map[string]any
 		for _, id := range h.projectIDs() {
-			if _, ok := h.projects[id].providers[applyLegacyID]; ok {
-				ps = append(ps, map[string]any{"projectId": id, "projectName": h.projects[id].name})
+			if lp, ok := h.projects[id].providers[applyLegacyID]; ok {
+				entry := map[string]any{"projectId": id, "projectName": h.projects[id].name}
+				if lp != "" {
+					entry["localPath"] = lp
+				}
+				ps = append(ps, entry)
 			}
 		}
 		reply(map[string]any{"projects": ps})
@@ -339,7 +346,14 @@ func (h *applyHub) serveProject(w http.ResponseWriter, r *http.Request, parts []
 	}
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodGet:
-		reply(map[string]any{"id": parts[0], "name": pr.name, "defaultRuntimeBrokerId": pr.defaultID})
+		body := map[string]any{"id": parts[0], "name": pr.name, "defaultRuntimeBrokerId": pr.defaultID}
+		if pr.slug != "" {
+			body["slug"] = pr.slug
+		}
+		if len(pr.labels) > 0 {
+			body["labels"] = pr.labels
+		}
+		reply(body)
 	case len(parts) == 1:
 		var body struct {
 			DefaultRuntimeBrokerID string `json:"defaultRuntimeBrokerId"`
@@ -623,6 +637,15 @@ func TestApply_RefusesWithNoWrite(t *testing.T) {
 			f.hub.brokers = []map[string]any{{"id": "b-x", "name": name, "slug": name}}
 		}, RefuseNameConflict},
 		{"local path link", func(f *applyFixture) { f.hub.projects["p-2"].providers[applyLegacyID] = "/srv/api" }, RefuseLocalPath},
+		{"remote local path link on system Global project", func(f *applyFixture) {
+			f.hub.projects["p-global"] = &applyProject{
+				name:      "Global",
+				slug:      config.GlobalProjectSlug,
+				labels:    map[string]string{store.LabelSystemProject: "true", store.LabelGlobalProject: "true"},
+				defaultID: applyLegacyID,
+				providers: map[string]string{applyLegacyID: "/home/scion/.scion"},
+			}
+		}, RefuseLocalPath},
 		{"capacity write not permitted", func(f *applyFixture) { f.hub.canUpdate = false }, RefuseCapacityPermission},
 		{"capacity not readable", func(f *applyFixture) { f.hub.settingsErr = http.StatusForbidden }, RefuseCapacityUnknown},
 		{"capacity inherited: decision required", func(f *applyFixture) { f.hub.maxAgents = nil }, RefusePlanNotClean},

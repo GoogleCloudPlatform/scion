@@ -15,6 +15,7 @@
 package brokerconvert
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -26,8 +27,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/capacityplan"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 const testBrokerID = "b-legacy"
@@ -53,6 +56,7 @@ type fakeHub struct {
 	// transport failure with no HTTP status.
 	agentsHangup    bool
 	projects        []map[string]any
+	projectRows     map[string]map[string]any
 	projectSettings map[string]map[string]any
 	projectStatus   map[string]int
 }
@@ -160,6 +164,13 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/settings"):
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/settings")
 		reply(h.projectStatus[id], h.projectSettings[id])
+	case strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/"):
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/projects/")
+		if row, ok := h.projectRows[id]; ok {
+			reply(h.projectStatus[id], row)
+		} else {
+			http.NotFound(w, r)
+		}
 	default:
 		http.NotFound(w, r)
 	}
@@ -685,5 +696,65 @@ func TestCollectHub_DefaultInstanceNames(t *testing.T) {
 	require.NoError(t, CollectHub(context.Background(), h.client(t), testBrokerID, pEmpty))
 	for i := range pEmpty.Instances {
 		assert.Equal(t, pEmpty.Instances[i].Key, pEmpty.Instances[i].Name)
+	}
+}
+
+// Co-located plan output reports when the built-in system Global project links
+// the legacy broker via local_path (without leaking the raw filesystem path),
+// and omits that flag for non-Global projects and non-colocated plans.
+func TestCollectHub_LegacyGlobalLocalPathReportedInColocatedPlan(t *testing.T) {
+	setup := func(t *testing.T, hostMode string) *Plan {
+		t.Helper()
+		h := newFakeHub(t)
+		h.projects = []map[string]any{
+			{"projectId": "p-global", "projectName": "Global", "localPath": "/home/scion/.scion"},
+			{"projectId": "p-other", "projectName": "Other", "localPath": "/srv/other"},
+		}
+		h.projectRows = map[string]map[string]any{
+			"p-global": {
+				"id":     "p-global",
+				"name":   "Global",
+				"slug":   config.GlobalProjectSlug,
+				"labels": map[string]string{store.LabelSystemProject: "true", store.LabelGlobalProject: "true"},
+			},
+			"p-other": {
+				"id":   "p-other",
+				"name": "Other",
+				"slug": "other",
+			},
+		}
+		h.projectSettings = map[string]map[string]any{
+			"p-global": {},
+			"p-other":  {},
+		}
+		p, err := BuildLocal(loadInput(t, "four_profiles.yaml"))
+		require.NoError(t, err)
+		p.HostMode = hostMode
+		require.NoError(t, CollectHub(context.Background(), h.client(t), testBrokerID, p))
+		h.assertGETOnly(t)
+		return p
+	}
+
+	colocated := setup(t, HostModeColocated)
+	byID := map[string]ProjectEntry{}
+	for _, it := range colocated.Projects.Items {
+		byID[it.ID] = it
+	}
+	assert.True(t, byID["p-global"].LegacyGlobalLocalPath)
+	assert.False(t, byID["p-other"].LegacyGlobalLocalPath)
+
+	var human bytes.Buffer
+	require.NoError(t, WriteHuman(&human, colocated, HumanOptions{}))
+	assert.Contains(t, human.String(), "legacy localPath link on system Global project: will be migrated without localPath on colocated --apply")
+	assert.NotContains(t, human.String(), "/home/scion/.scion", "raw localPath must not leak into plan output")
+
+	var js bytes.Buffer
+	require.NoError(t, WriteJSON(&js, colocated))
+	assert.Contains(t, js.String(), `"legacyGlobalLocalPath": true`)
+	assert.NotContains(t, js.String(), "/home/scion/.scion", "raw localPath must not leak into JSON output")
+
+	remote := setup(t, HostModeRemote)
+	for _, it := range remote.Projects.Items {
+		assert.False(t, it.LegacyGlobalLocalPath, "remote plan must not report colocated Global migration")
 	}
 }

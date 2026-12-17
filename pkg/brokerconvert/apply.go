@@ -27,7 +27,19 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/capacityplan"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// isSystemGlobalProject reports whether p is the Hub's built-in system Global
+// project. Both the reserved "global" slug and the server-set system/global
+// labels must match so neither a user-registered project with slug "global"
+// nor a non-global project with client-supplied labels can match.
+func isSystemGlobalProject(p *hubclient.Project) bool {
+	return p != nil &&
+		config.IsGlobalProjectSlug(p.Slug) &&
+		p.Labels[store.LabelSystemProject] == "true" &&
+		p.Labels[store.LabelGlobalProject] == "true"
+}
 
 // recentHeartbeat is how recent a legacy row's heartbeat must be for an
 // "online" status to count as a running server (P-4).
@@ -119,9 +131,10 @@ type ApplyInput struct {
 
 // run is one locked operation: the env, the journal and its report.
 type run struct {
-	ctx context.Context
-	env *Env
-	j   *Journal
+	ctx       context.Context
+	env       *Env
+	j         *Journal
+	colocated bool
 }
 
 func (r *run) save() *Refusal {
@@ -391,8 +404,9 @@ func startApply(env *Env, in ApplyInput) (*applyState, *Report, error) {
 }
 
 // applyPrechecks runs P-5 (the capacity permission), P-6 (names), P-7
-// (no local path link) and the project default resolution check, and
-// returns the per-project facts for step 3.
+// (no local path link, except the system Global project on a co-located
+// conversion) and the project default resolution check, and returns the
+// per-project facts for step 3.
 func (r *run) applyPrechecks(st *applyState) ([]projectFacts, *Refusal) {
 	legacyID := st.plan.LegacyBrokerID
 	// P-5: the capacity write needs quota.update (hub-scoped), read from
@@ -683,6 +697,9 @@ type projectFacts struct {
 
 // collectProjects is P-7 plus the facts for step 3: every project the
 // legacy row provides, its providers, its default and its active profile.
+// On a co-located conversion (r.colocated), a local_path link on the built-in
+// system Global project is not refused: step 3 links the new flat instance(s)
+// without a local_path while leaving the offline legacy link intact for rollback.
 func (r *run) collectProjects(legacyID string) ([]projectFacts, *Refusal) {
 	c := r.env.Client
 	resp, err := c.RuntimeBrokers().ListProjects(r.ctx, legacyID)
@@ -703,10 +720,11 @@ func (r *run) collectProjects(legacyID string) ([]projectFacts, *Refusal) {
 		if err != nil {
 			return nil, refuseHub(RefuseHubRequest, err)
 		}
+		hasLocalPath := false
 		for _, pv := range provs.Providers {
 			f.providers[pv.BrokerID] = true
 			if pv.BrokerID == legacyID && pv.LocalPath != "" {
-				pathLinked = append(pathLinked, info.ProjectID)
+				hasLocalPath = true
 			}
 		}
 		proj, err := c.Projects().Get(r.ctx, info.ProjectID)
@@ -715,6 +733,9 @@ func (r *run) collectProjects(legacyID string) ([]projectFacts, *Refusal) {
 		}
 		if err != nil {
 			return nil, refuseHub(RefuseHubRequest, err)
+		}
+		if hasLocalPath && (!r.colocated || !isSystemGlobalProject(proj)) {
+			pathLinked = append(pathLinked, info.ProjectID)
 		}
 		f.defaultID = proj.DefaultRuntimeBrokerID
 		if _, err := c.Projects().GetSettings(r.ctx, info.ProjectID); err != nil {

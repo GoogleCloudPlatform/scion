@@ -272,6 +272,9 @@ func runBrokerConvert(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if g, gerr := config.GetGlobalDir(); gerr == nil {
+		plan.HostMode = planHostMode(g)
+	}
 
 	if !brokerConvertSkipHub && plan.Summary.ProfilesInScope > 0 {
 		client, err := convertHubClient(settings)
@@ -287,10 +290,6 @@ func runBrokerConvert(cmd *cobra.Command, _ []string) error {
 				return err
 			}
 		}
-	}
-
-	if g, gerr := config.GetGlobalDir(); gerr == nil {
-		plan.HostMode = planHostMode(g)
 	}
 
 	out := cmd.OutOrStdout()
