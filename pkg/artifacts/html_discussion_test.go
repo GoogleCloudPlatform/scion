@@ -486,12 +486,12 @@ func TestHTMLDiscussionPhase1GuardsAndAuth(t *testing.T) {
 		t.Fatalf("read-only viewer pending create = %d, want 403", writeDenied.Code)
 	}
 
-	// Structured mentions rejected on pending create.
+	// Invalid mention span (missing leading '@') rejected on pending create (SEC-4).
 	mentionRec := f.do(&userU, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending",
-		[]byte(`{"operationId":"`+uuid.NewString()+`","viewedSeq":1,"anchor":{"kind":"element","file":"index.html","tag":"card"},"body":"hi @u","mentions":[{"kind":"user","ref":"u1","start":3,"end":5}]}`),
+		[]byte(`{"operationId":"`+uuid.NewString()+`","viewedSeq":1,"anchor":{"kind":"element","file":"index.html","tag":"card"},"body":"hi u1","mentions":[{"kind":"user","ref":"u1","start":3,"end":5}]}`),
 		map[string]string{"Content-Type": "application/json"})
 	if mentionRec.Code != http.StatusBadRequest {
-		t.Fatalf("mentions pending create status = %d, want 400 (body: %s)", mentionRec.Code, mentionRec.Body.String())
+		t.Fatalf("invalid mention pending create status = %d, want 400 (body: %s)", mentionRec.Code, mentionRec.Body.String())
 	}
 
 	// Over-limit submit (>50 items) rejected with 400.

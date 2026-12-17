@@ -53,6 +53,23 @@ export interface HTMLMention {
   ref: string;
   start: number;
   end: number;
+  displayName?: string | undefined;
+}
+
+export interface HTMLPresenceParticipant {
+  displayName: string;
+  versions: number[];
+}
+
+export interface HTMLPresenceResponse {
+  artifactId: string;
+  participants: HTMLPresenceParticipant[];
+}
+
+export interface HTMLPresencePutResponse {
+  viewedSeq: number;
+  expiresAt: string;
+  ttlSeconds: number;
 }
 
 export interface HTMLAllowedActions {
@@ -353,17 +370,99 @@ export async function updateHTMLPending(
   itemId: string,
   expectedRev: number,
   body: string,
-  opts?: { viewedSeq?: number; excerpt?: string }
+  opts?: { viewedSeq?: number; excerpt?: string; mentions?: HTMLMention[] }
 ): Promise<HTMLPendingItem> {
   const payload: Record<string, unknown> = { expectedRev, body };
   if (opts?.viewedSeq !== undefined) payload.viewedSeq = opts.viewedSeq;
   if (opts?.excerpt !== undefined) payload.excerpt = opts.excerpt;
+  if (opts?.mentions !== undefined) payload.mentions = opts.mentions;
   const res = await apiFetch(`${basePath(artifactId)}/pending/${encodeURIComponent(itemId)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   return parseJSON<HTMLPendingItem>(res);
+}
+
+export async function getHTMLPresence(artifactId: string): Promise<HTMLPresenceResponse> {
+  const res = await apiFetch(`${basePath(artifactId)}/presence`);
+  return parseJSON<HTMLPresenceResponse>(res);
+}
+
+export async function putHTMLPresence(
+  artifactId: string,
+  tabId: string,
+  viewedSeq: number
+): Promise<HTMLPresencePutResponse> {
+  const res = await apiFetch(`${basePath(artifactId)}/presence/${encodeURIComponent(tabId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ viewedSeq }),
+  });
+  return parseJSON<HTMLPresencePutResponse>(res);
+}
+
+export async function deleteHTMLPresence(
+  artifactId: string,
+  tabId: string,
+  opts?: { keepalive?: boolean }
+): Promise<void> {
+  const init: RequestInit = { method: 'DELETE' };
+  if (opts?.keepalive) {
+    init.keepalive = true;
+  }
+  const res = await apiFetch(`${basePath(artifactId)}/presence/${encodeURIComponent(tabId)}`, init);
+  if (!res.ok && res.status !== 204) {
+    await parseJSON<unknown>(res);
+  }
+}
+
+/**
+ * Generates a fresh 128-bit random base64url tab ID (22 characters, matching
+ * server-side sessionIDPattern ^[A-Za-z0-9_-]{22,64}$).
+ */
+export function generateHTMLPresenceTabID(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let bin = '';
+  for (const b of bytes) {
+    bin += String.fromCharCode(b);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** Converts a JS UTF-16 code-unit index in `text` to a Unicode scalar offset. */
+export function utf16ToScalarOffset(text: string, utf16Index: number): number {
+  const clamped = Math.max(0, Math.min(utf16Index, text.length));
+  let scalars = 0;
+  let i = 0;
+  while (i < clamped) {
+    const cp = text.codePointAt(i);
+    if (cp === undefined) break;
+    i += cp > 0xffff ? 2 : 1;
+    scalars++;
+  }
+  return scalars;
+}
+
+/** Converts a Unicode scalar offset in `text` to a JS UTF-16 code-unit index. */
+export function scalarToUtf16Offset(text: string, scalarOffset: number): number {
+  if (scalarOffset <= 0) return 0;
+  let scalars = 0;
+  let i = 0;
+  while (i < text.length && scalars < scalarOffset) {
+    const cp = text.codePointAt(i);
+    if (cp === undefined) break;
+    i += cp > 0xffff ? 2 : 1;
+    scalars++;
+  }
+  return i;
 }
 
 export async function deleteHTMLPending(

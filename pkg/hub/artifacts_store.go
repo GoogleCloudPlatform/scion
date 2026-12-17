@@ -621,6 +621,10 @@ func deliverHTMLOwnerUserNotice(ctx context.Context, s *Server, p artifacthtml.O
 	if id, err := uuid.Parse(p.ProjectID); err == nil && id.String() == p.ProjectID {
 		projectID = p.ProjectID
 	}
+	notifKind := store.NotificationKindArtifactReviewSummary
+	if !p.IsOwner {
+		notifKind = store.NotificationKindArtifactReviewMention
+	}
 	notif := &store.Notification{
 		ID:             uuid.NewString(),
 		SubscriptionID: store.CreatorFallbackSubscriptionID,
@@ -629,7 +633,7 @@ func deliverHTMLOwnerUserNotice(ctx context.Context, s *Server, p artifacthtml.O
 		SubscriberType: store.SubscriberTypeUser,
 		SubscriberID:   owner.ID,
 		Status:         store.NotificationStatusArtifactReviewSubmitted,
-		Kind:           store.NotificationKindArtifactReviewSummary,
+		Kind:           notifKind,
 		ResourceType:   store.NotificationResourceArtifact,
 		ResourceID:     p.ArtifactID,
 		Message:        p.MessageText,
@@ -661,7 +665,10 @@ func deliverHTMLOwnerAgentNotice(ctx context.Context, s *Server, p artifacthtml.
 	if heldNoticeWithheld(ctx, s.store, s.recordLog(), agent, heldNoticeArtifactReview) {
 		return artifacthtml.ErrNoticeSuppressed
 	}
-	if s.canAutoWakeActionAsker(ctx, agent) {
+	// SEC-4: Only eligible system-suspended owner agents may auto-wake via
+	// canAutoWakeActionAsker. Never wake user-suspended or merely mentioned
+	// agents.
+	if p.IsOwner && s.canAutoWakeActionAsker(ctx, agent) {
 		if s.queueAutoWake(agent, artifactNoticeAutoWakeItem(s, p.ArtifactID, agent.ID, p.MessageText, "HTML discussion notice", nil)) {
 			return nil
 		}

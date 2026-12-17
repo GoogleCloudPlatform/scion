@@ -321,14 +321,19 @@ type InboxNotifier interface {
 	InboxChanged(ctx context.Context, userID string)
 }
 
+// InteractiveSessionChecker is an optional extension of Host that reports
+// whether the caller in ctx holds an interactive browser user session (as
+// opposed to an agent token or personal/user access token). Implemented by
+// ReviewRequestNotifier hosts as well.
+type InteractiveSessionChecker interface {
+	IsInteractiveSession(ctx context.Context) bool
+}
+
 // ReviewRequestNotifier is an optional extension of Host for durable artifact
 // review requests (ptone/scion#9296). A host without it sends no notifications
 // and reports notifySkipped "unavailable" (fail closed).
 type ReviewRequestNotifier interface {
-	// IsInteractiveSession reports whether the caller in ctx holds an
-	// interactive, unscoped user session. Used at the route level before
-	// charging rate limits or entering the per-reviewer loop.
-	IsInteractiveSession(ctx context.Context) bool
+	InteractiveSessionChecker
 
 	// MayNotifyReviewer checks whether the calling user may see and notify
 	// reviewerUserID (anti-spam user visibility). ok=false, err=nil means the

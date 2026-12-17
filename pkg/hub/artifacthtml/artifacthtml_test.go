@@ -713,3 +713,47 @@ func TestServeChangesMaxConnectionAgeJitterAndPerPrincipalCap(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatNoticeTextAndOwnerVsMentionFlag(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+
+	st := newFakeNoticeStore()
+	st.artifacts["a1"] = &artifacts.Artifact{
+		ID:        "a1",
+		OwnerKind: artifacts.PrincipalKindAgent,
+		OwnerRef:  "ag-owner",
+	}
+	seedNotice(st, "n-owner", "a1", artifacts.PrincipalKindUser, "u-rev", artifacts.PrincipalKindAgent, "ag-owner", t0)
+	seedNotice(st, "n-mention", "a1", artifacts.PrincipalKindUser, "u-rev", artifacts.PrincipalKindAgent, "ag-helper", t0)
+
+	byRecipient := map[string]OwnerNoticePayload{}
+	coord := NewCoordinator(NoticeDeps{
+		ArtifactStore:    func() artifacts.Store { return st },
+		FeatureEnabled:   func() bool { return true },
+		CanRecipientRead: func(context.Context, string, string, string) (bool, error) { return true, nil },
+		ActorLabel:       func(context.Context, string, string) string { return "Ada" },
+		DeliverAgentNotice: func(_ context.Context, p OwnerNoticePayload) error {
+			byRecipient[p.RecipientRef] = p
+			return nil
+		},
+	})
+	coord.SetClock(func() time.Time { return t0 })
+	coord.DrainNotices(ctx)
+
+	ownerP, ok := byRecipient["ag-owner"]
+	if !ok || !ownerP.IsOwner {
+		t.Fatalf("owner payload = (%+v, %v), want IsOwner=true", ownerP, ok)
+	}
+	if !strings.Contains(ownerP.MessageText, "posted 1 comment") || !strings.Contains(ownerP.MessageText, "--comment c-1") {
+		t.Fatalf("unexpected owner message text: %q", ownerP.MessageText)
+	}
+
+	mentionP, ok := byRecipient["ag-helper"]
+	if !ok || mentionP.IsOwner {
+		t.Fatalf("mention payload = (%+v, %v), want IsOwner=false", mentionP, ok)
+	}
+	if !strings.Contains(mentionP.MessageText, "mentioned you in 1 comment") || !strings.Contains(mentionP.MessageText, "--comment c-1") {
+		t.Fatalf("unexpected mention message text: %q", mentionP.MessageText)
+	}
+}

@@ -2845,9 +2845,17 @@ export class ScionPageArtifactDetail extends LitElement {
     return isFeatureEnabled(ARTIFACTS_REVIEW_MENTIONS_FLAG);
   }
 
+  /** Whether @mention autocomplete should load candidates for the active review format. */
+  private get activeReviewMentionsEnabled(): boolean {
+    if (this.htmlReviewOpen) {
+      return this.canPublish || this.canReviewOnly;
+    }
+    return this.reviewMentionsEnabled;
+  }
+
   /** Preloads readable agents and recent hub users for @mention autocomplete. */
   private async ensureMentionRoster(): Promise<void> {
-    if (!this.reviewMentionsEnabled || this.mentionRosterLoaded) return;
+    if (!this.activeReviewMentionsEnabled || this.mentionRosterLoaded) return;
     this.mentionRosterLoaded = true;
     const toMember = (u: DirectoryUser): MentionMember => ({
       id: u.id,
@@ -2879,7 +2887,7 @@ export class ScionPageArtifactDetail extends LitElement {
   }
 
   private onMentionSearch(query: string): void {
-    if (!this.reviewMentionsEnabled) return;
+    if (!this.activeReviewMentionsEnabled) return;
     const q = query.trim();
     if (!q) return;
     if (this.mentionSearchTimer !== null) {
@@ -4527,7 +4535,12 @@ export class ScionPageArtifactDetail extends LitElement {
               .helperReady=${this.htmlHelperReady}
               .themeChoice=${this.htmlReviewTheme}
               .activeTextSelection=${this.htmlTextSelection}
-              .mentionsEnabled=${false}
+              .mentionsEnabled=${this.canPublish || this.canReviewOnly}
+              .agents=${this.mentionAgents}
+              .members=${this.mentionMembers}
+              @mention-search=${(e: CustomEvent<{ query: string }>): void => {
+                this.onMentionSearch(e.detail.query);
+              }}
               @html-review-arm-toggle=${this.onHtmlArmToggle}
               @html-review-locate=${this.onHtmlLocate}
               @html-review-request-block-text=${this.onHtmlRequestBlockText}
@@ -4567,6 +4580,7 @@ export class ScionPageArtifactDetail extends LitElement {
     }
     const gen = ++this.htmlReviewGen;
     this.htmlReviewOpen = true;
+    void this.ensureMentionRoster();
     const loaded = await loadHTMLReview();
     if (gen !== this.htmlReviewGen || !this.htmlReviewOpen) return;
     this.htmlReviewReady = true;

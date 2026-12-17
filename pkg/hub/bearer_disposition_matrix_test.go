@@ -895,6 +895,18 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT comment reads",
 		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
 	},
+	{OperationID: "artifact.htmldiscussion.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/presence"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT reads",
+		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
+	},
+	{OperationID: "artifact.htmldiscussion.presence", Method: "PUT", Pattern: "/api/v1/artifacts/{id}/html-discussion/presence/{tabId}"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 403 browser_session_required for non-session credentials when enabled; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises presence session-only refusal",
+		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
+	},
+	{OperationID: "artifact.htmldiscussion.presence", Method: "DELETE", Pattern: "/api/v1/artifacts/{id}/html-discussion/presence/{tabId}"}: {
+		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 403 browser_session_required for non-session credentials when enabled; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises presence session-only refusal",
+		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
+	},
 	{OperationID: "artifact.htmldiscussion.changes", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/changes"}: {
 		Reason: "the SSE route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionChangesStream_ScopedUATRecheck exercises scoped UAT stream admission, live revision delivery, and revocation",
 		Pin:    "TestHTMLDiscussionChangesStream_ScopedUATRecheck",
@@ -1645,6 +1657,7 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion"}:                              "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/threads/{threadId}"}:           "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/comments"}:                     "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
+	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/presence"}:                     "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.htmldiscussion.changes", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/changes"}:                   "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.htmldiscussion.write", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/pending"}:                     "gated by project:artifact:read/create scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.version.read", http.MethodGet, "/api/v1/artifacts/{id}/versions"}:                                            "gated by project:artifact:read scope rather than project:read",

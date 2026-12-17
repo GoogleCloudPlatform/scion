@@ -909,6 +909,9 @@ type Store interface {
 	GetHTMLCommentsByIDs(ctx context.Context, artifactID string, ids []string) ([]HTMLCommentWithThread, error)
 	ClaimDueHTMLNotices(ctx context.Context, now time.Time, leaseDuration time.Duration, limit int) ([]HTMLNotice, error)
 	CompleteHTMLNotice(ctx context.Context, deliveryID, leaseToken, finalState string, nextAttempt *time.Time) error
+	UpsertHTMLPresence(ctx context.Context, row HTMLPresenceRow, now time.Time, maxTabs int) error
+	DeleteHTMLPresence(ctx context.Context, artifactID, principalKind, principalRef, tabID string) error
+	ListHTMLPresence(ctx context.Context, artifactID string, now time.Time) ([]HTMLPresenceRow, error)
 	ReapExpiredHTMLDiscussion(ctx context.Context, now time.Time) (int, error)
 }
 

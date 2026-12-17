@@ -249,19 +249,27 @@ type moduleFuncKey struct{ path, function string }
 //     under the caller's own adminAuthorityWith);
 //   - ReapReviewRequests: lost-access review-request reaper (definitive deny
 //     only);
-//   - handleListReviewRequests: advisory reviewerCanReview on publisher GET.
+//   - handleListReviewRequests: advisory reviewerCanReview on publisher GET;
+//   - handleGetHTMLPresence: filters out HTML review presence participants who
+//     no longer hold read access (non-access-granting, like readableOpenReviews);
+//   - prepareHTMLSubmitMentions: pre-resolves mentioned principals before the
+//     HTML discussion submit transaction so DB-backed grants can be revalidated
+//     under lockLiveArtifact without network calls (only rejects ineligible
+//     mentions, never grants access).
 //
 // Each entry lists the only functions in the module that may call it.
 var recipientCheckSymbols = map[string]map[moduleFuncKey]bool{
 	"RecipientMayNotRead": {{"pkg/hub/message_artifacts.go", "artifactRecipientWarning"}: true},
 	"ResolveRecipient": {
-		{"pkg/artifacts/recipient.go", "RecipientMayNotRead"}:            true,
-		{"pkg/artifacts/recipient.go", "PrincipalCanRead"}:               true,
-		{"pkg/artifacts/review_sessions.go", "readableOpenReviews"}:      true,
-		{"pkg/artifacts/review_drafts.go", "ReapLostAccessReviewDrafts"}: true,
-		{"pkg/artifacts/review_drafts.go", "ReapReviewRequests"}:         true,
-		{"pkg/artifacts/review_requests.go", "classifyReviewer"}:         true,
-		{"pkg/artifacts/review_requests.go", "handleListReviewRequests"}: true,
+		{"pkg/artifacts/recipient.go", "RecipientMayNotRead"}:             true,
+		{"pkg/artifacts/recipient.go", "PrincipalCanRead"}:                true,
+		{"pkg/artifacts/review_sessions.go", "readableOpenReviews"}:       true,
+		{"pkg/artifacts/review_drafts.go", "ReapLostAccessReviewDrafts"}:  true,
+		{"pkg/artifacts/review_drafts.go", "ReapReviewRequests"}:          true,
+		{"pkg/artifacts/review_requests.go", "classifyReviewer"}:          true,
+		{"pkg/artifacts/review_requests.go", "handleListReviewRequests"}:  true,
+		{"pkg/artifacts/html_discussion.go", "handleGetHTMLPresence"}:     true,
+		{"pkg/artifacts/html_discussion.go", "prepareHTMLSubmitMentions"}: true,
 	},
 	"PrincipalCanRead":    {{"pkg/hub/artifacts_review.go", "CanPrincipalRead"}: true},
 	"readableOpenReviews": {{"pkg/artifacts/review_sessions.go", "checkOpenReviews"}: true},

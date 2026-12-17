@@ -46,33 +46,38 @@ const (
 
 // HTML discussion retention and quota defaults.
 const (
-	HTMLPendingTTL                = 30 * 24 * time.Hour
-	HTMLOperationReceiptTTL       = 24 * time.Hour
-	HTMLNoticeTTL                 = 24 * time.Hour
-	MaxHTMLPendingPerActor        = 200
-	MaxHTMLSubmitItems            = 50
-	MaxHTMLCommentBodyRunes       = 4000
-	MaxHTMLCommentsByIDs          = 50
-	DefaultHTMLThreadLimit        = 50
-	MaxHTMLThreadLimit            = 100
-	MaxHTMLAnchorElementPathDepth = 64
-	MaxHTMLAnchorQuoteRunes       = 1024
-	MaxHTMLAnchorContextRunes     = 32
+	HTMLPendingTTL                  = 30 * 24 * time.Hour
+	HTMLOperationReceiptTTL         = 24 * time.Hour
+	HTMLNoticeTTL                   = 24 * time.Hour
+	MaxHTMLPendingPerActor          = 200
+	MaxHTMLSubmitItems              = 50
+	MaxHTMLCommentBodyRunes         = 4000
+	MaxHTMLCommentsByIDs            = 50
+	DefaultHTMLThreadLimit          = 50
+	MaxHTMLThreadLimit              = 100
+	MaxHTMLAnchorElementPathDepth   = 64
+	MaxHTMLAnchorQuoteRunes         = 1024
+	MaxHTMLAnchorContextRunes       = 32
+	HTMLPresenceTTL                 = 45 * time.Second
+	MaxHTMLPresenceTabsPerPrincipal = 8
+	MaxHTMLMentionRecipients        = 10
 )
 
 // HTML discussion store errors.
 var (
-	ErrHTMLPendingConflict   = errors.New("artifacts: html pending item conflict")
-	ErrHTMLPendingExpired    = errors.New("artifacts: html pending item expired")
-	ErrHTMLOperationConflict = errors.New("artifacts: html operation digest conflict")
-	ErrHTMLStalePublication  = errors.New("artifacts: html discussion stale publication")
-	ErrHTMLThreadClosed      = errors.New("artifacts: html discussion thread closed")
-	ErrHTMLForbidden         = errors.New("artifacts: html discussion action forbidden")
-	ErrHTMLTooManyPending    = errors.New("artifacts: too many pending html comments")
-	ErrHTMLInvalidReplyTo    = errors.New("artifacts: reply target not in thread")
-	ErrHTMLTagConflict       = errors.New("artifacts: html thread already has a conflicting tag")
-	ErrHTMLTagIneligible     = errors.New("artifacts: html thread anchor cannot be upgraded to a tag")
-	ErrHTMLThreadConflict    = errors.New("artifacts: html thread revision conflict")
+	ErrHTMLPendingConflict     = errors.New("artifacts: html pending item conflict")
+	ErrHTMLPendingExpired      = errors.New("artifacts: html pending item expired")
+	ErrHTMLOperationConflict   = errors.New("artifacts: html operation digest conflict")
+	ErrHTMLStalePublication    = errors.New("artifacts: html discussion stale publication")
+	ErrHTMLThreadClosed        = errors.New("artifacts: html discussion thread closed")
+	ErrHTMLForbidden           = errors.New("artifacts: html discussion action forbidden")
+	ErrHTMLTooManyPending      = errors.New("artifacts: too many pending html comments")
+	ErrHTMLInvalidReplyTo      = errors.New("artifacts: reply target not in thread")
+	ErrHTMLTagConflict         = errors.New("artifacts: html thread already has a conflicting tag")
+	ErrHTMLTagIneligible       = errors.New("artifacts: html thread anchor cannot be upgraded to a tag")
+	ErrHTMLThreadConflict      = errors.New("artifacts: html thread revision conflict")
+	ErrHTMLTooManyPresenceTabs = errors.New("artifacts: too many live presence tabs")
+	ErrHTMLInvalidMentions     = errors.New("artifacts: invalid or ineligible html mentions")
 )
 
 // HTMLThreadConflictError reports a thread revision mismatch on mutation.
@@ -182,13 +187,15 @@ type AssociateHTMLThreadTagInput struct {
 	Now         time.Time
 }
 
-// HTMLMention is a typed principal mention span in a comment body (Phase 4;
-// rejected on write in Phase 1).
+// HTMLMention is a typed principal mention span in a comment body.
+// DisplayName is populated on reads from PrincipalNamer and never trusted from
+// client write input.
 type HTMLMention struct {
-	Kind  string `json:"kind"`
-	Ref   string `json:"ref"`
-	Start int    `json:"start"`
-	End   int    `json:"end"`
+	Kind        string `json:"kind"`
+	Ref         string `json:"ref"`
+	Start       int    `json:"start"`
+	End         int    `json:"end"`
+	DisplayName string `json:"displayName,omitempty"`
 }
 
 // HTMLThread is a row of artifact_html_thread.
@@ -285,6 +292,11 @@ type HTMLSubmitInput struct {
 	ExpectedCurrentSeq int
 	Items              []HTMLSubmitItemSpec
 	Now                time.Time
+	// ValidateMentionsInTx, when non-nil and submitted items contain non-self
+	// mentions, is invoked under lockLiveArtifact with the artifact's current
+	// scope/owner and tx-locked grants so database-backed access conditions are
+	// revalidated without holding locks across external calls.
+	ValidateMentionsInTx func(ctx context.Context, artifact *Artifact, grants []Grant, mentions []MentionPrincipalRef) error
 }
 
 // HTMLSubmitResult is returned by Store.SubmitHTMLDiscussion (and stored in
@@ -318,6 +330,16 @@ type HTMLThreadQuery struct {
 	MineRef        string
 	After          *HTMLThreadCursor
 	Limit          int
+}
+
+// HTMLPresenceRow is a row of artifact_html_presence.
+type HTMLPresenceRow struct {
+	ArtifactID    string
+	PrincipalKind string
+	PrincipalRef  string
+	TabID         string
+	ViewedSeq     int
+	ExpiresAt     time.Time
 }
 
 // HTMLNotice is a row of artifact_html_notice.
@@ -1030,11 +1052,12 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 		return HTMLSubmitResult{}, fmt.Errorf("artifacts: lookup html submit receipt: %w", err)
 	}
 
-	// 3. Verify current publication sequence and read owner.
+	// 3. Verify current publication sequence and read owner + scope.
 	var currentSeq sql.NullInt64
-	var ownerKind, ownerRef string
-	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT current_seq, owner_kind, owner_ref
-		FROM artifact WHERE id = ?`), in.ArtifactID).Scan(&currentSeq, &ownerKind, &ownerRef); err != nil {
+	var ownerKind, ownerRef, scopeKind, scopeRef string
+	var expiresAt dbTime
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT current_seq, owner_kind, owner_ref, scope_kind, scope_ref, expires_at
+		FROM artifact WHERE id = ?`), in.ArtifactID).Scan(&currentSeq, &ownerKind, &ownerRef, &scopeKind, &scopeRef, &expiresAt); err != nil {
 		return HTMLSubmitResult{}, fmt.Errorf("artifacts: read artifact for html submit: %w", err)
 	}
 	cur := 0
@@ -1058,6 +1081,8 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 	seenThread := make(map[string]bool)
 	conflicts := make([]HTMLSubmitConflict, 0)
 	combinedBodyBytes := 0
+	seenMention := make(map[string]bool)
+	distinctMentions := make([]MentionPrincipalRef, 0)
 	for _, spec := range sortedSpecs {
 		item, err := s.getHTMLPendingTx(ctx, tx, in.ArtifactID, spec.ID, in.ActorKind, in.ActorRef)
 		if err != nil {
@@ -1113,6 +1138,16 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 			}
 		}
 		combinedBodyBytes += len(item.Body)
+		for _, m := range item.Mentions {
+			if m.Kind == in.ActorKind && m.Ref == in.ActorRef {
+				continue
+			}
+			key := PrincipalRef(m.Kind, m.Ref)
+			if !seenMention[key] {
+				seenMention[key] = true
+				distinctMentions = append(distinctMentions, MentionPrincipalRef{Kind: m.Kind, Ref: m.Ref})
+			}
+		}
 		byID[spec.ID] = item
 		if item.ThreadID != "" && !seenThread[item.ThreadID] {
 			seenThread[item.ThreadID] = true
@@ -1121,6 +1156,27 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 	}
 	if combinedBodyBytes > maxHTMLDiscussionRequestBytes {
 		return HTMLSubmitResult{}, errors.New("artifacts: combined html submission exceeds size limit")
+	}
+	if len(distinctMentions) > MaxHTMLMentionRecipients {
+		return HTMLSubmitResult{}, ErrHTMLInvalidMentions
+	}
+	if len(distinctMentions) > 0 && in.ValidateMentionsInTx != nil {
+		txGrants, err := s.listGrantsTx(ctx, tx, in.ArtifactID)
+		if err != nil {
+			return HTMLSubmitResult{}, err
+		}
+		txArt := &Artifact{
+			ID:         in.ArtifactID,
+			ScopeKind:  scopeKind,
+			ScopeRef:   scopeRef,
+			OwnerKind:  ownerKind,
+			OwnerRef:   ownerRef,
+			CurrentSeq: cur,
+			ExpiresAt:  expiresAt.ptr(),
+		}
+		if err := in.ValidateMentionsInTx(ctx, txArt, txGrants, distinctMentions); err != nil {
+			return HTMLSubmitResult{}, err
+		}
 	}
 
 	// 5. Lock existing threads in sorted ID order and verify open state.
@@ -1337,10 +1393,67 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 		}
 	}
 
-	// 9. Queue owner notice if owner is set and distinct from actor.
-	noticeQueued := false
+	// 9. Queue per-recipient notices: union of artifact owner (all posted
+	// comments) and explicitly mentioned users/agents (only the comments that
+	// mention them), excluding the submitter, deduplicated by principal.
+	type recipientPlan struct {
+		kind       string
+		ref        string
+		commentIDs []string
+		seenCID    map[string]bool
+	}
+	plans := make(map[string]*recipientPlan)
 	if ownerKind != "" && ownerRef != "" && (ownerKind != in.ActorKind || ownerRef != in.ActorRef) {
-		cidsJSON, err := json.Marshal(commentIDs)
+		okKey := PrincipalRef(ownerKind, ownerRef)
+		allIDs := make([]string, len(commentIDs))
+		copy(allIDs, commentIDs)
+		seen := make(map[string]bool, len(allIDs))
+		for _, cid := range allIDs {
+			seen[cid] = true
+		}
+		plans[okKey] = &recipientPlan{
+			kind:       ownerKind,
+			ref:        ownerRef,
+			commentIDs: allIDs,
+			seenCID:    seen,
+		}
+	}
+	for _, spec := range in.Items {
+		item := byID[spec.ID]
+		for _, m := range item.Mentions {
+			if m.Kind == "" || m.Ref == "" {
+				continue
+			}
+			if m.Kind == in.ActorKind && m.Ref == in.ActorRef {
+				continue
+			}
+			key := PrincipalRef(m.Kind, m.Ref)
+			plan := plans[key]
+			if plan == nil {
+				plan = &recipientPlan{
+					kind:    m.Kind,
+					ref:     m.Ref,
+					seenCID: make(map[string]bool),
+				}
+				plans[key] = plan
+			}
+			if !plan.seenCID[item.ID] {
+				plan.seenCID[item.ID] = true
+				plan.commentIDs = append(plan.commentIDs, item.ID)
+			}
+		}
+	}
+
+	planKeys := make([]string, 0, len(plans))
+	for k := range plans {
+		planKeys = append(planKeys, k)
+	}
+	sort.Strings(planKeys)
+
+	noticeQueued := false
+	for _, key := range planKeys {
+		plan := plans[key]
+		cidsJSON, err := json.Marshal(plan.commentIDs)
 		if err != nil {
 			return HTMLSubmitResult{}, fmt.Errorf("artifacts: marshal notice comment ids: %w", err)
 		}
@@ -1352,7 +1465,7 @@ func (s *sqlStore) SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput)
 			 created_at, expires_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?)`),
 			deliveryID, in.OperationID, in.ArtifactID, in.ActorKind, in.ActorRef,
-			ownerKind, ownerRef, string(cidsJSON), in.ViewedSeq,
+			plan.kind, plan.ref, string(cidsJSON), in.ViewedSeq,
 			HTMLNoticeStatePending, s.timeArg(at), s.timeArg(at), s.timeArg(at.Add(HTMLNoticeTTL))); err != nil {
 			return HTMLSubmitResult{}, fmt.Errorf("artifacts: queue html notice: %w", err)
 		}
@@ -1654,6 +1767,21 @@ func (s *sqlStore) ListHTMLThreads(ctx context.Context, q HTMLThreadQuery) ([]HT
 			ID:             last.Thread.ID,
 		}
 	}
+	if len(out) > 0 {
+		rootIDs := make([]string, len(out))
+		for i := range out {
+			rootIDs[i] = out[i].Root.ID
+		}
+		mentionsByCID, err := s.loadHTMLCommentMentions(ctx, q.ArtifactID, rootIDs)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range out {
+			if ms, ok := mentionsByCID[out[i].Root.ID]; ok {
+				out[i].Root.Mentions = ms
+			}
+		}
+	}
 	return out, next, nil
 }
 
@@ -1740,6 +1868,21 @@ func (s *sqlStore) GetHTMLThread(ctx context.Context, artifactID, threadID strin
 	if len(comments) > limit {
 		hasMore = true
 		comments = comments[:limit]
+	}
+	if len(comments) > 0 {
+		cids := make([]string, len(comments))
+		for i := range comments {
+			cids[i] = comments[i].ID
+		}
+		mentionsByCID, err := s.loadHTMLCommentMentions(ctx, artifactID, cids)
+		if err != nil {
+			return HTMLThread{}, nil, false, err
+		}
+		for i := range comments {
+			if ms, ok := mentionsByCID[comments[i].ID]; ok {
+				comments[i].Mentions = ms
+			}
+		}
 	}
 	return t, comments, hasMore, nil
 }
@@ -1960,9 +2103,22 @@ func (s *sqlStore) GetHTMLCommentsByIDs(ctx context.Context, artifactID string, 
 	}
 
 	out := make([]HTMLCommentWithThread, 0, len(byID))
+	foundIDs := make([]string, 0, len(byID))
 	for _, id := range ids {
 		if item, ok := byID[id]; ok {
 			out = append(out, item)
+			foundIDs = append(foundIDs, item.Comment.ID)
+		}
+	}
+	if len(foundIDs) > 0 {
+		mentionsByCID, err := s.loadHTMLCommentMentions(ctx, artifactID, foundIDs)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			if ms, ok := mentionsByCID[out[i].Comment.ID]; ok {
+				out[i].Comment.Mentions = ms
+			}
 		}
 	}
 	return out, nil
@@ -1985,15 +2141,19 @@ func (s *sqlStore) ClaimDueHTMLNotices(ctx context.Context, now time.Time, lease
 	defer func() { _ = tx.Rollback() }()
 
 	// Write-first UPDATE avoids SQLite BEGIN DEFERRED lock-upgrade hazards.
-	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_html_notice
-		SET state = ?, attempt_count = attempt_count + 1, lease_token = ?, lease_expires_at = ?
-		WHERE delivery_id IN (
-			SELECT delivery_id FROM artifact_html_notice
+	// On PostgreSQL, FOR UPDATE SKIP LOCKED prevents concurrent Hub replicas
+	// from claiming or delivering the same due notice simultaneously.
+	subselect := `SELECT delivery_id FROM artifact_html_notice
 			WHERE expires_at > ?
 			  AND ((state = ? AND next_attempt_at <= ?) OR (state = ? AND lease_expires_at <= ?))
 			ORDER BY next_attempt_at ASC, delivery_id ASC
-			LIMIT ?
-		)`),
+			LIMIT ?`
+	if s.dialect == dialectPostgres {
+		subselect += ` FOR UPDATE SKIP LOCKED`
+	}
+	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_html_notice
+		SET state = ?, attempt_count = attempt_count + 1, lease_token = ?, lease_expires_at = ?
+		WHERE delivery_id IN (`+subselect+`)`),
 		HTMLNoticeStateClaimed, leaseToken, s.timeArg(leaseUntil),
 		s.timeArg(at),
 		HTMLNoticeStatePending, s.timeArg(at),
@@ -2065,6 +2225,117 @@ func (s *sqlStore) CompleteHTMLNotice(ctx context.Context, deliveryID, leaseToke
 	return nil
 }
 
+// UpsertHTMLPresence implements Store: extends the caller's existing presence
+// lease for (artifactID, principalKind, principalRef, tabID) or inserts a new
+// lease up to maxTabs live tabs per principal per artifact.
+func (s *sqlStore) UpsertHTMLPresence(ctx context.Context, row HTMLPresenceRow, now time.Time, maxTabs int) error {
+	if row.ArtifactID == "" || row.PrincipalKind == "" || row.PrincipalRef == "" || row.TabID == "" {
+		return errors.New("artifacts: UpsertHTMLPresence requires artifact, principal, and tabID")
+	}
+	if maxTabs <= 0 {
+		maxTabs = MaxHTMLPresenceTabsPerPrincipal
+	}
+	at := now.UTC().Truncate(time.Microsecond)
+	exp := row.ExpiresAt.UTC().Truncate(time.Microsecond)
+
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return fmt.Errorf("artifacts: begin html presence upsert: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.lockLiveArtifact(ctx, tx, row.ArtifactID); err != nil {
+		return err
+	}
+
+	// Conditional update extends only the caller's own tab lease.
+	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_html_presence
+		SET viewed_seq = ?, expires_at = ?
+		WHERE artifact_id = ? AND principal_kind = ? AND principal_ref = ? AND tab_id = ?`),
+		row.ViewedSeq, s.timeArg(exp),
+		row.ArtifactID, row.PrincipalKind, row.PrincipalRef, row.TabID)
+	if err != nil {
+		return fmt.Errorf("artifacts: update html presence: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("artifacts: update html presence: %w", err)
+	} else if n == 1 {
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("artifacts: commit html presence update: %w", err)
+		}
+		return nil
+	}
+
+	// New tab: prune expired leases for this principal on this artifact first.
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_html_presence
+		WHERE artifact_id = ? AND principal_kind = ? AND principal_ref = ? AND expires_at <= ?`),
+		row.ArtifactID, row.PrincipalKind, row.PrincipalRef, s.timeArg(at)); err != nil {
+		return fmt.Errorf("artifacts: prune expired html presence: %w", err)
+	}
+
+	var liveCount int
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM artifact_html_presence
+		WHERE artifact_id = ? AND principal_kind = ? AND principal_ref = ? AND expires_at > ?`),
+		row.ArtifactID, row.PrincipalKind, row.PrincipalRef, s.timeArg(at)).Scan(&liveCount); err != nil {
+		return fmt.Errorf("artifacts: count html presence: %w", err)
+	}
+	if liveCount >= maxTabs {
+		return ErrHTMLTooManyPresenceTabs
+	}
+
+	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact_html_presence
+		(artifact_id, principal_kind, principal_ref, tab_id, viewed_seq, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?)`),
+		row.ArtifactID, row.PrincipalKind, row.PrincipalRef, row.TabID, row.ViewedSeq, s.timeArg(exp)); err != nil {
+		return fmt.Errorf("artifacts: insert html presence: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("artifacts: commit html presence insert: %w", err)
+	}
+	return nil
+}
+
+// DeleteHTMLPresence implements Store: removes only the caller's own presence
+// lease for (artifactID, principalKind, principalRef, tabID).
+func (s *sqlStore) DeleteHTMLPresence(ctx context.Context, artifactID, principalKind, principalRef, tabID string) error {
+	_, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM artifact_html_presence
+		WHERE artifact_id = ? AND principal_kind = ? AND principal_ref = ? AND tab_id = ?`),
+		artifactID, principalKind, principalRef, tabID)
+	if err != nil {
+		return fmt.Errorf("artifacts: delete html presence: %w", err)
+	}
+	return nil
+}
+
+// ListHTMLPresence implements Store: returns unexpired presence rows for artifactID.
+func (s *sqlStore) ListHTMLPresence(ctx context.Context, artifactID string, now time.Time) ([]HTMLPresenceRow, error) {
+	at := now.UTC().Truncate(time.Microsecond)
+	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT artifact_id, principal_kind, principal_ref, tab_id, viewed_seq, expires_at
+		FROM artifact_html_presence
+		WHERE artifact_id = ? AND expires_at > ?
+		ORDER BY principal_kind ASC, principal_ref ASC, viewed_seq ASC, tab_id ASC`),
+		artifactID, s.timeArg(at))
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: list html presence: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []HTMLPresenceRow{}
+	for rows.Next() {
+		var r HTMLPresenceRow
+		var exp dbTime
+		if err := rows.Scan(&r.ArtifactID, &r.PrincipalKind, &r.PrincipalRef, &r.TabID, &r.ViewedSeq, &exp); err != nil {
+			return nil, fmt.Errorf("artifacts: scan html presence: %w", err)
+		}
+		r.ExpiresAt = exp.Time
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("artifacts: list html presence: %w", err)
+	}
+	return out, nil
+}
+
 // ReapExpiredHTMLDiscussion implements Store: removes expired pending items
 // (30d), expired operation receipts (24h), expired presence leases, and expired
 // notices (24h).
@@ -2102,6 +2373,68 @@ func (s *sqlStore) getHTMLPendingTx(ctx context.Context, tx *sql.Tx, artifactID,
 		WHERE id = ? AND artifact_id = ? AND author_kind = ? AND author_ref = ?`),
 		itemID, artifactID, authorKind, authorRef)
 	return scanHTMLPendingRow(row)
+}
+
+func (s *sqlStore) listGrantsTx(ctx context.Context, tx *sql.Tx, artifactID string) ([]Grant, error) {
+	rows, err := tx.QueryContext(ctx, s.rebind("SELECT "+grantColumns+", (encrypted_token IS NOT NULL) FROM artifact_grant WHERE artifact_id = ? ORDER BY created_at, id"), artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: list grants in tx: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []Grant{}
+	for rows.Next() {
+		var (
+			g                Grant
+			expires, created dbTime
+			by               sql.NullString
+		)
+		if err := rows.Scan(&g.ID, &g.ArtifactID, &g.SubjectKind, &g.SubjectRef, &g.Permission,
+			&expires, &by, &created, &g.HasEncryptedToken); err != nil {
+			return nil, fmt.Errorf("artifacts: scan grant in tx: %w", err)
+		}
+		g.ExpiresAt = expires.ptr()
+		g.CreatedByRef = by.String
+		g.CreatedAt = created.Time
+		out = append(out, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("artifacts: list grants in tx: %w", err)
+	}
+	return out, nil
+}
+
+func (s *sqlStore) loadHTMLCommentMentions(ctx context.Context, artifactID string, commentIDs []string) (map[string][]HTMLMention, error) {
+	out := make(map[string][]HTMLMention, len(commentIDs))
+	if len(commentIDs) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(commentIDs))
+	args := make([]any, 0, len(commentIDs)+1)
+	args = append(args, artifactID)
+	for i, cid := range commentIDs {
+		placeholders[i] = "?"
+		args = append(args, cid)
+	}
+	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT comment_id, target_kind, target_ref, start_offset, end_offset
+		FROM artifact_html_mention
+		WHERE artifact_id = ? AND comment_id IN (`+strings.Join(placeholders, ",")+`)
+		ORDER BY comment_id ASC, start_offset ASC`), args...)
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: load html comment mentions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid string
+		var m HTMLMention
+		if err := rows.Scan(&cid, &m.Kind, &m.Ref, &m.Start, &m.End); err != nil {
+			return nil, fmt.Errorf("artifacts: scan html comment mention: %w", err)
+		}
+		out[cid] = append(out[cid], m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("artifacts: load html comment mentions: %w", err)
+	}
+	return out, nil
 }
 
 func scanHTMLPendingRow(rs rowScanner) (HTMLPendingItem, error) {

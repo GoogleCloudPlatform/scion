@@ -142,38 +142,87 @@ func Dispatch(ctx context.Context, deps Deps, in DispatchInput) DispatchResult {
 	}
 
 	for _, target := range targets {
-		canRead, err := deps.CanPrincipalRead(ctx, in.Notice.ArtifactID, target.Principal.Kind, target.Principal.Ref)
+		delivered, dropped, err := DeliverEligibleRecipient(
+			ctx,
+			deps.CanPrincipalRead,
+			in.Notice.ArtifactID,
+			target.Principal.Kind,
+			target.Principal.Ref,
+			func(ctx context.Context) error {
+				req := buildUserMentionNotification(in.Notice, homeScope, reviewerLabel, target)
+				return deps.SendUserMentionNotification(ctx, req)
+			},
+			func(ctx context.Context) error {
+				body := buildAgentMentionBody(in.Notice, reviewerLabel, target)
+				deps.SendAgentMentionMessage(ctx, in.Notice.ArtifactID, target.Principal.Ref, body)
+				return nil
+			},
+		)
+		if dropped {
+			res.DroppedNoRead++
+			continue
+		}
 		if err != nil {
-			slog.WarnContext(ctx, "artifactmentions: read-access check failed; dropping mention",
+			slog.WarnContext(ctx, "artifactmentions: recipient notification failed",
 				"artifact_id", in.Notice.ArtifactID, "seq", in.Notice.Seq,
 				"kind", target.Principal.Kind, "ref", target.Principal.Ref, "error", err)
-			res.DroppedNoRead++
 			continue
 		}
-		if !canRead {
-			res.DroppedNoRead++
-			continue
-		}
-
-		switch target.Principal.Kind {
-		case artifacts.PrincipalKindUser:
-			req := buildUserMentionNotification(in.Notice, homeScope, reviewerLabel, target)
-			if err := deps.SendUserMentionNotification(ctx, req); err != nil {
-				slog.WarnContext(ctx, "artifactmentions: user mention notification failed",
-					"artifact_id", in.Notice.ArtifactID, "seq", in.Notice.Seq,
-					"user_id", target.Principal.Ref, "error", err)
-				continue
+		if delivered {
+			switch target.Principal.Kind {
+			case artifacts.PrincipalKindUser:
+				res.UsersNotified++
+			case artifacts.PrincipalKindAgent:
+				res.AgentsNotified++
 			}
-			res.UsersNotified++
-
-		case artifacts.PrincipalKindAgent:
-			body := buildAgentMentionBody(in.Notice, reviewerLabel, target)
-			deps.SendAgentMentionMessage(ctx, in.Notice.ArtifactID, target.Principal.Ref, body)
-			res.AgentsNotified++
 		}
 	}
 
 	return res
+}
+
+// DeliverEligibleRecipient re-verifies non-access-granting read access for one
+// principal (kind, ref) on artifactID and dispatches to the matching user or
+// agent delivery callback. Shared between Markdown mention dispatch and HTML
+// discussion notice delivery so both enforce identical read-access gating.
+func DeliverEligibleRecipient(
+	ctx context.Context,
+	canPrincipalRead func(ctx context.Context, artifactID, kind, ref string) (bool, error),
+	artifactID, kind, ref string,
+	deliverUser func(context.Context) error,
+	deliverAgent func(context.Context) error,
+) (delivered bool, droppedNoRead bool, err error) {
+	if canPrincipalRead != nil {
+		canRead, rerr := canPrincipalRead(ctx, artifactID, kind, ref)
+		if rerr != nil {
+			slog.WarnContext(ctx, "artifactmentions: read-access check failed; dropping mention",
+				"artifact_id", artifactID, "kind", kind, "ref", ref, "error", rerr)
+			return false, true, nil
+		}
+		if !canRead {
+			return false, true, nil
+		}
+	}
+	switch kind {
+	case artifacts.PrincipalKindUser:
+		if deliverUser == nil {
+			return false, false, nil
+		}
+		if derr := deliverUser(ctx); derr != nil {
+			return false, false, derr
+		}
+		return true, false, nil
+	case artifacts.PrincipalKindAgent:
+		if deliverAgent == nil {
+			return false, false, nil
+		}
+		if derr := deliverAgent(ctx); derr != nil {
+			return false, false, derr
+		}
+		return true, false, nil
+	default:
+		return false, false, nil
+	}
 }
 
 func buildUserMentionNotification(n artifacts.ReviewNotice, projectID, reviewerLabel string, target MentionTarget) UserMentionNotification {

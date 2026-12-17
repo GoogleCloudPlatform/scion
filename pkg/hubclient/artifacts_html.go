@@ -129,14 +129,22 @@ type HTMLCommentsLookupResponse struct {
 	Comments   []HTMLCommentLookupDTO `json:"comments"`
 }
 
+// HTMLDiscussionListOptions filters GET /api/v1/artifacts/{id}/html-discussion.
+type HTMLDiscussionListOptions struct {
+	State    string // "open", "closed", or "all"
+	Location string // "all", "attached", or "detached"
+	Mine     bool
+}
+
 // CreateHTMLPendingRequest is the body of POST /api/v1/artifacts/{id}/html-discussion/pending.
 type CreateHTMLPendingRequest struct {
-	OperationID string                `json:"operationId"`
-	ViewedSeq   int                   `json:"viewedSeq"`
-	Anchor      *artifacts.HTMLAnchor `json:"anchor,omitempty"`
-	ThreadID    string                `json:"threadId,omitempty"`
-	ReplyToID   string                `json:"replyToId,omitempty"`
-	Body        string                `json:"body"`
+	OperationID string                  `json:"operationId"`
+	ViewedSeq   int                     `json:"viewedSeq"`
+	Anchor      *artifacts.HTMLAnchor   `json:"anchor,omitempty"`
+	ThreadID    string                  `json:"threadId,omitempty"`
+	ReplyToID   string                  `json:"replyToId,omitempty"`
+	Body        string                  `json:"body"`
+	Mentions    []artifacts.HTMLMention `json:"mentions,omitempty"`
 }
 
 // HTMLPendingItem is the response of POST/PUT /api/v1/artifacts/{id}/html-discussion/pending.
@@ -204,15 +212,40 @@ type AssociateHTMLThreadTagResponse struct {
 
 // GetHTMLDiscussion implements ArtifactService.
 func (s *artifactService) GetHTMLDiscussion(ctx context.Context, id string, seq int) (*HTMLDiscussionResponse, error) {
+	return s.GetHTMLDiscussionFiltered(ctx, id, seq, HTMLDiscussionListOptions{})
+}
+
+// GetHTMLDiscussionFiltered implements ArtifactService.
+func (s *artifactService) GetHTMLDiscussionFiltered(ctx context.Context, id string, seq int, opts HTMLDiscussionListOptions) (*HTMLDiscussionResponse, error) {
 	q := url.Values{}
 	if seq > 0 {
 		q.Set("version", strconv.Itoa(seq))
+	}
+	if opts.State != "" {
+		q.Set("state", opts.State)
+	}
+	if opts.Location != "" {
+		q.Set("location", opts.Location)
+	}
+	if opts.Mine {
+		q.Set("mine", "1")
 	}
 	resp, err := s.c.transport.GetWithQuery(ctx, artifactPath(id)+"/html-discussion", q, nil)
 	if err != nil {
 		return nil, err
 	}
 	return apiclient.DecodeRequired[HTMLDiscussionResponse](resp)
+}
+
+// CheckArtifactMentions implements ArtifactService: calls POST
+// /api/v1/artifacts/{id}/mentions/check with typed principals.
+func (s *artifactService) CheckArtifactMentions(ctx context.Context, id string, principals []artifacts.MentionPrincipalRef) (*artifacts.MentionsCheckResponse, error) {
+	req := artifacts.MentionsCheckRequest{Principals: principals}
+	resp, err := s.c.transport.Post(ctx, artifactPath(id)+"/mentions/check", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[artifacts.MentionsCheckResponse](resp)
 }
 
 // GetHTMLThread implements ArtifactService.

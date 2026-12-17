@@ -38,7 +38,8 @@ const (
 var ErrNoticeSuppressed = errors.New("artifacthtml: notice recipient suppressed")
 
 // OwnerNoticePayload carries the metadata for delivering one HTML discussion
-// owner notice. It intentionally carries no free-form comment text.
+// owner or mentioned-recipient notice. It intentionally carries no free-form
+// comment text.
 type OwnerNoticePayload struct {
 	DeliveryID    string
 	ArtifactID    string
@@ -49,6 +50,7 @@ type OwnerNoticePayload struct {
 	ActorLabel    string
 	RecipientKind string
 	RecipientRef  string
+	IsOwner       bool
 	CommentIDs    []string
 	MessageText   string
 }
@@ -71,6 +73,14 @@ type NoticeDeps struct {
 // HTML discussion submission. It never claims a new review version was
 // published and never embeds free-form comment text.
 func FormatOwnerNoticeText(artifactID string, viewedSeq int, commentIDs []string, actorLabel string, forAgent bool) string {
+	return FormatNoticeText(artifactID, viewedSeq, commentIDs, actorLabel, forAgent, true)
+}
+
+// FormatNoticeText builds the privileged notification text for an HTML
+// discussion owner (isOwner=true) or explicitly mentioned recipient
+// (isOwner=false). It never claims a new review version was published and
+// never embeds free-form comment text.
+func FormatNoticeText(artifactID string, viewedSeq int, commentIDs []string, actorLabel string, forAgent, isOwner bool) string {
 	who := plaintext.Clean(actorLabel, 64)
 	if who == "" {
 		who = "A reviewer"
@@ -80,8 +90,12 @@ func FormatOwnerNoticeText(artifactID string, viewedSeq int, commentIDs []string
 	if count != 1 {
 		noun = "comments"
 	}
+	verb := fmt.Sprintf("posted %d %s", count, noun)
+	if !isOwner {
+		verb = fmt.Sprintf("mentioned you in %d %s", count, noun)
+	}
 	if !forAgent {
-		return fmt.Sprintf("%s posted %d %s on HTML artifact %s (v%d).", who, count, noun, artifactID, viewedSeq)
+		return fmt.Sprintf("%s %s on HTML artifact %s (v%d).", who, verb, artifactID, viewedSeq)
 	}
 	var cmdFlags strings.Builder
 	for _, cid := range commentIDs {
@@ -89,9 +103,9 @@ func FormatOwnerNoticeText(artifactID string, viewedSeq int, commentIDs []string
 		cmdFlags.WriteString(cid)
 	}
 	return fmt.Sprintf(
-		"%s posted %d %s on HTML artifact scion://artifact/%s@%d (no new version was published).\n"+
+		"%s %s on HTML artifact scion://artifact/%s@%d (no new version was published).\n"+
 			"Retrieve with: scion artifact comments --html scion://artifact/%s@%d%s",
-		who, count, noun, artifactID, viewedSeq, artifactID, viewedSeq, cmdFlags.String(),
+		who, verb, artifactID, viewedSeq, artifactID, viewedSeq, cmdFlags.String(),
 	)
 }
 
@@ -184,6 +198,7 @@ func (c *Coordinator) deliverOne(ctx context.Context, st artifacts.Store, n arti
 		projectID = art.ScopeRef
 	}
 	forAgent := n.RecipientKind == artifacts.PrincipalKindAgent
+	isOwner := art.OwnerKind == n.RecipientKind && art.OwnerRef == n.RecipientRef
 	payload := OwnerNoticePayload{
 		DeliveryID:    n.DeliveryID,
 		ArtifactID:    n.ArtifactID,
@@ -194,8 +209,9 @@ func (c *Coordinator) deliverOne(ctx context.Context, st artifacts.Store, n arti
 		ActorLabel:    plaintext.Clean(actorLabel, 64),
 		RecipientKind: n.RecipientKind,
 		RecipientRef:  n.RecipientRef,
+		IsOwner:       isOwner,
 		CommentIDs:    n.CommentIDs,
-		MessageText:   FormatOwnerNoticeText(n.ArtifactID, n.ViewedSeq, n.CommentIDs, actorLabel, forAgent),
+		MessageText:   FormatNoticeText(n.ArtifactID, n.ViewedSeq, n.CommentIDs, actorLabel, forAgent, isOwner),
 	}
 
 	var err error

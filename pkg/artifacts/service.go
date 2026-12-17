@@ -784,6 +784,18 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 3 && segs[1] == htmlDiscussionSegment && segs[2] == "presence":
+		if !isRead(r.Method) {
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 4 && segs[1] == htmlDiscussionSegment && segs[2] == "presence":
+		if r.Method != http.MethodPut && r.Method != http.MethodDelete {
+			writeMethodNotAllowed(w, http.MethodPut, http.MethodDelete)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
 	case len(segs) == 2 && segs[1] == "versions":
 		switch {
 		case isRead(r.Method):
