@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -276,7 +277,22 @@ func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request
 	now := s.now()
 	if rt.RotatedAt != nil || rt.Revoked {
 		// Reuse detected: atomically revoke the entire grant family.
-		_ = st.RevokeMCPOAuthGrantFamily(r.Context(), rt.GrantID, now)
+		if err := st.RevokeMCPOAuthGrantFamily(r.Context(), rt.GrantID, now); err != nil {
+			slog.WarnContext(r.Context(), "mcp oauth refresh token reuse: failed to revoke grant family",
+				"grant_id", rt.GrantID,
+				"token_id", rt.ID,
+				"client_id", rt.ClientID,
+				"error", err,
+			)
+			s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.refresh_token_reuse", rt.UserID, map[string]any{
+				"grant_id":      rt.GrantID,
+				"token_id":      rt.ID,
+				"client_id":     rt.ClientID,
+				"revoke_failed": true,
+			})
+			writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to revoke compromised grant family")
+			return
+		}
 		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.refresh_token_reuse", rt.UserID, map[string]any{
 			"grant_id":  rt.GrantID,
 			"token_id":  rt.ID,
@@ -385,7 +401,23 @@ func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request
 	}
 	if !rotated {
 		// Concurrent reuse or revocation detected on atomic CAS: revoke entire family.
-		_ = st.RevokeMCPOAuthGrantFamily(r.Context(), grant.ID, now)
+		if err := st.RevokeMCPOAuthGrantFamily(r.Context(), grant.ID, now); err != nil {
+			slog.WarnContext(r.Context(), "mcp oauth concurrent refresh token reuse: failed to revoke grant family",
+				"grant_id", grant.ID,
+				"token_id", rt.ID,
+				"client_id", grant.ClientID,
+				"error", err,
+			)
+			s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.refresh_token_reuse", rt.UserID, map[string]any{
+				"grant_id":      grant.ID,
+				"token_id":      rt.ID,
+				"client_id":     grant.ClientID,
+				"concurrent":    true,
+				"revoke_failed": true,
+			})
+			writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to revoke compromised grant family")
+			return
+		}
 		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.refresh_token_reuse", rt.UserID, map[string]any{
 			"grant_id":   grant.ID,
 			"token_id":   rt.ID,
@@ -453,16 +485,24 @@ func (s *Service) HandleRevoke(w http.ResponseWriter, r *http.Request) {
 	hash := sha256Hex(rawToken)
 	now := s.now()
 
-	tryRevokeAccess := func() bool {
+	tryRevokeAccess := func() (bool, error) {
 		tok, err := st.GetMCPOAuthAccessTokenByHash(r.Context(), hash)
-		if err != nil || tok == nil {
-			return false
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		if tok == nil {
+			return false, nil
 		}
 		if tok.ClientID != clientID {
-			return true
+			return true, nil
 		}
 		if !tok.Revoked {
-			_ = st.RevokeMCPOAuthAccessToken(r.Context(), tok.ID)
+			if err := st.RevokeMCPOAuthAccessToken(r.Context(), tok.ID); err != nil {
+				return true, err
+			}
 			s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.access_token_revoked", tok.UserID, map[string]any{
 				"grant_id":   tok.GrantID,
 				"token_id":   tok.ID,
@@ -470,36 +510,59 @@ func (s *Service) HandleRevoke(w http.ResponseWriter, r *http.Request) {
 				"token_type": "access_token",
 			})
 		}
-		return true
+		return true, nil
 	}
 
-	tryRevokeRefresh := func() bool {
+	tryRevokeRefresh := func() (bool, error) {
 		rt, err := st.GetMCPOAuthRefreshTokenByHash(r.Context(), hash)
-		if err != nil || rt == nil {
-			return false
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		if rt == nil {
+			return false, nil
 		}
 		if rt.ClientID != clientID {
-			return true
+			return true, nil
 		}
-		_ = st.RevokeMCPOAuthGrantFamily(r.Context(), rt.GrantID, now)
+		if err := st.RevokeMCPOAuthGrantFamily(r.Context(), rt.GrantID, now); err != nil {
+			return true, err
+		}
 		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.grant_revoked_by_refresh_token", rt.UserID, map[string]any{
 			"grant_id":   rt.GrantID,
 			"token_id":   rt.ID,
 			"client_id":  rt.ClientID,
 			"token_type": "refresh_token",
 		})
-		return true
+		return true, nil
 	}
 
+	var revokeErr error
 	checkRefreshFirst := hint == "refresh_token" || (hint != "access_token" && strings.HasPrefix(rawToken, store.MCPOAuthRefreshTokenPrefix))
 	if checkRefreshFirst {
-		if !tryRevokeRefresh() {
-			_ = tryRevokeAccess()
+		found, err := tryRevokeRefresh()
+		if err != nil {
+			revokeErr = err
+		} else if !found {
+			_, revokeErr = tryRevokeAccess()
 		}
 	} else {
-		if !tryRevokeAccess() {
-			_ = tryRevokeRefresh()
+		found, err := tryRevokeAccess()
+		if err != nil {
+			revokeErr = err
+		} else if !found {
+			_, revokeErr = tryRevokeRefresh()
 		}
+	}
+	if revokeErr != nil {
+		slog.WarnContext(r.Context(), "mcp oauth revoke: store operation failed",
+			"client_id", clientID,
+			"error", revokeErr,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to revoke token")
+		return
 	}
 
 	// RFC 7009 §2.2: always return 200 OK (no token-existence oracle).

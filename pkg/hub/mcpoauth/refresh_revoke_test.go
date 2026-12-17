@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -42,6 +43,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type recordedAuditEvent struct {
+	eventType string
+	details   map[string]any
+}
+
 type threadSafeFakeDeps struct {
 	mu            sync.Mutex
 	st            store.Store
@@ -57,6 +63,7 @@ type threadSafeFakeDeps struct {
 	canAccessProj bool
 	now           time.Time
 	auditEvents   []string
+	auditRecords  []recordedAuditEvent
 }
 
 func (f *threadSafeFakeDeps) Store() store.Store { return f.st }
@@ -83,10 +90,22 @@ func (f *threadSafeFakeDeps) IsReservedIdentity(email string) bool {
 func (f *threadSafeFakeDeps) CanAccessProject(context.Context, principal.UserIdentity, string) (bool, error) {
 	return f.canAccessProj, nil
 }
-func (f *threadSafeFakeDeps) EmitAuditEvent(_ context.Context, eventType string, _ string, _ map[string]any) {
+func (f *threadSafeFakeDeps) EmitAuditEvent(_ context.Context, eventType string, _ string, details map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.auditEvents = append(f.auditEvents, eventType)
+	copied := make(map[string]any, len(details))
+	for k, v := range details {
+		copied[k] = v
+	}
+	f.auditRecords = append(f.auditRecords, recordedAuditEvent{eventType: eventType, details: copied})
+}
+func (f *threadSafeFakeDeps) records() []recordedAuditEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]recordedAuditEvent, len(f.auditRecords))
+	copy(out, f.auditRecords)
+	return out
 }
 func (f *threadSafeFakeDeps) Now() time.Time {
 	f.mu.Lock()
@@ -608,5 +627,151 @@ func TestHandleRevoke_RFC7009(t *testing.T) {
 			"client_id": {"client-a"},
 		})
 		assert.Equal(t, http.StatusNotFound, rec.Code)
+	})
+}
+
+type faultInjectingOAuthStore struct {
+	store.Store
+	revokeAccessErr error
+	revokeFamilyErr error
+	forceCASLoss    bool
+}
+
+func (f *faultInjectingOAuthStore) RevokeMCPOAuthAccessToken(ctx context.Context, id string) error {
+	if f.revokeAccessErr != nil {
+		return f.revokeAccessErr
+	}
+	return f.Store.RevokeMCPOAuthAccessToken(ctx, id)
+}
+
+func (f *faultInjectingOAuthStore) RevokeMCPOAuthGrantFamily(ctx context.Context, grantID string, now time.Time) error {
+	if f.revokeFamilyErr != nil {
+		return f.revokeFamilyErr
+	}
+	return f.Store.RevokeMCPOAuthGrantFamily(ctx, grantID, now)
+}
+
+func (f *faultInjectingOAuthStore) RotateMCPOAuthRefreshToken(ctx context.Context, oldID string, now time.Time, newRT *store.MCPOAuthRefreshToken, newAT *store.MCPOAuthAccessToken) (bool, error) {
+	if f.forceCASLoss {
+		return false, nil
+	}
+	return f.Store.RotateMCPOAuthRefreshToken(ctx, oldID, now, newRT, newAT)
+}
+
+func TestRevocationStoreErrors_FailClosedWith503(t *testing.T) {
+	dbErr := errors.New("transient database failure")
+
+	t.Run("revoke access token store error returns 503 and emits no revoked audit", func(t *testing.T) {
+		svc, deps, cs, _, initial := setupOAuthTestFixture(t, mcpoauth.ScopeMessaging)
+		deps.st = &faultInjectingOAuthStore{Store: cs, revokeAccessErr: dbErr}
+
+		rec := postForm(svc.HandleRevoke, "/api/v1/mcp-oauth/revoke", url.Values{
+			"token":           {initial.AccessToken},
+			"token_type_hint": {"access_token"},
+			"client_id":       {"client-a"},
+		})
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		assert.Equal(t, "no-cache", rec.Header().Get("Pragma"))
+		var errBody map[string]string
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errBody))
+		assert.Equal(t, "server_error", errBody["error"])
+		assert.NotContains(t, deps.events(), "mcp_oauth.access_token_revoked")
+
+		// Unknown token and foreign client_id still return 200 OK.
+		recUnknown := postForm(svc.HandleRevoke, "/api/v1/mcp-oauth/revoke", url.Values{
+			"token":     {"scion_oat_unknown"},
+			"client_id": {"client-a"},
+		})
+		assert.Equal(t, http.StatusOK, recUnknown.Code)
+
+		recForeign := postForm(svc.HandleRevoke, "/api/v1/mcp-oauth/revoke", url.Values{
+			"token":     {initial.AccessToken},
+			"client_id": {"client-b"},
+		})
+		assert.Equal(t, http.StatusOK, recForeign.Code)
+	})
+
+	t.Run("revoke refresh token store error returns 503 and emits no revoked audit", func(t *testing.T) {
+		svc, deps, cs, _, initial := setupOAuthTestFixture(t, mcpoauth.ScopeMessaging)
+		deps.st = &faultInjectingOAuthStore{Store: cs, revokeFamilyErr: dbErr}
+
+		rec := postForm(svc.HandleRevoke, "/api/v1/mcp-oauth/revoke", url.Values{
+			"token":           {initial.RefreshToken},
+			"token_type_hint": {"refresh_token"},
+			"client_id":       {"client-a"},
+		})
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		assert.Equal(t, "no-cache", rec.Header().Get("Pragma"))
+		var errBody map[string]string
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errBody))
+		assert.Equal(t, "server_error", errBody["error"])
+		assert.NotContains(t, deps.events(), "mcp_oauth.grant_revoked_by_refresh_token")
+
+		// Foreign client_id still returns 200 OK.
+		recForeign := postForm(svc.HandleRevoke, "/api/v1/mcp-oauth/revoke", url.Values{
+			"token":     {initial.RefreshToken},
+			"client_id": {"client-b"},
+		})
+		assert.Equal(t, http.StatusOK, recForeign.Code)
+	})
+
+	t.Run("sequential refresh reuse family revocation store error returns 503 and logs revoke_failed", func(t *testing.T) {
+		svc, deps, cs, _, initial := setupOAuthTestFixture(t, mcpoauth.ScopeMessaging)
+
+		// First rotate rt1 normally.
+		rec1 := postForm(svc.HandleToken, "/api/v1/mcp-oauth/token", url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {initial.RefreshToken},
+			"client_id":     {"client-a"},
+		})
+		require.Equal(t, http.StatusOK, rec1.Code)
+
+		// Inject failure on RevokeMCPOAuthGrantFamily and replay rt1.
+		deps.st = &faultInjectingOAuthStore{Store: cs, revokeFamilyErr: dbErr}
+		recReuse := postForm(svc.HandleToken, "/api/v1/mcp-oauth/token", url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {initial.RefreshToken},
+			"client_id":     {"client-a"},
+		})
+		require.Equal(t, http.StatusServiceUnavailable, recReuse.Code)
+		var errBody map[string]string
+		require.NoError(t, json.Unmarshal(recReuse.Body.Bytes(), &errBody))
+		assert.Equal(t, "server_error", errBody["error"])
+
+		var found bool
+		for _, ev := range deps.records() {
+			if ev.eventType == "mcp_oauth.refresh_token_reuse" {
+				found = true
+				assert.Equal(t, true, ev.details["revoke_failed"])
+			}
+		}
+		assert.True(t, found, "expected mcp_oauth.refresh_token_reuse audit event with revoke_failed=true")
+	})
+
+	t.Run("concurrent CAS-loss family revocation store error returns 503 and logs revoke_failed", func(t *testing.T) {
+		svc, deps, cs, _, initial := setupOAuthTestFixture(t, mcpoauth.ScopeMessaging)
+		deps.st = &faultInjectingOAuthStore{Store: cs, forceCASLoss: true, revokeFamilyErr: dbErr}
+
+		rec := postForm(svc.HandleToken, "/api/v1/mcp-oauth/token", url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {initial.RefreshToken},
+			"client_id":     {"client-a"},
+		})
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		var errBody map[string]string
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errBody))
+		assert.Equal(t, "server_error", errBody["error"])
+
+		var found bool
+		for _, ev := range deps.records() {
+			if ev.eventType == "mcp_oauth.refresh_token_reuse" {
+				found = true
+				assert.Equal(t, true, ev.details["concurrent"])
+				assert.Equal(t, true, ev.details["revoke_failed"])
+			}
+		}
+		assert.True(t, found, "expected mcp_oauth.refresh_token_reuse audit event with concurrent=true and revoke_failed=true")
 	})
 }
