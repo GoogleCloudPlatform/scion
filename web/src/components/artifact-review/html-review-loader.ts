@@ -115,10 +115,12 @@ export interface HTMLReviewBridgeLike {
 }
 
 export interface HTMLReviewPanelElement extends HTMLElement {
+  readonly hasPendingWork: boolean;
   handleFrameSelection(sel: HTMLSelectionEvent): Promise<void>;
   handleTextSelectionAction(sel: HTMLTextSelectionEvent): Promise<void>;
   handleBlockTextForVerification(ev: HTMLBlockTextEvent): void;
   handleGeometryFeedback(ev: HTMLGeometryEvent): void;
+  requestLeave(reason?: 'collapse' | 'version' | 'navigate'): Promise<boolean>;
 }
 
 const panelModule = import.meta.glob('./html-review-panel.ts');

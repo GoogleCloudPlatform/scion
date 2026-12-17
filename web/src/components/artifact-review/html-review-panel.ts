@@ -16,7 +16,7 @@
 
 /**
  * <scion-html-review-panel>: Lazy-loaded HTML artifact discussion gutter and
- * floating bottom toolbar (ptone/scion#11659).
+ * floating bottom toolbar (ptone/scion#11659, Phases 1–3).
  *
  * Intentionally does NOT import Milkdown or ReviewController so HTML-only
  * navigation never downloads the Markdown editor chunk.
@@ -29,10 +29,12 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import {
   createHTMLPending,
   deleteHTMLPending,
+  discardHTMLPending,
   getHTMLDiscussion,
   getHTMLThread,
   HTMLDiscussionAPIError,
   listHTMLPending,
+  patchHTMLThreadState,
   submitHTMLDiscussion,
   subscribeHTMLDiscussionChanges,
   updateHTMLPending,
@@ -40,6 +42,7 @@ import {
 import type {
   HTMLAnchor,
   HTMLChangesSubscription,
+  HTMLCommentDTO,
   HTMLDiscussionResponse,
   HTMLPendingItem,
   HTMLReviewTarget,
@@ -57,10 +60,39 @@ import type {
 } from './html-review-bridge.js';
 import type { Agent } from '../../shared/types.js';
 import type { MentionMember } from '../shared/chat/mention-autocomplete.js';
+import { formatInstant } from '../../utils/time.js';
 import './review-note-dialog.js';
 import type { ScionReviewNoteDialog } from './review-note-dialog.js';
 import '../shared/artifact-review-submit-dialog.js';
 import type { ScionReviewSubmitDialog } from '../shared/artifact-review-submit-dialog.js';
+
+const MAX_SUBMIT_ITEMS = 50;
+
+interface UnsavedDraft {
+  kind: 'root' | 'reply';
+  targetLabel: string;
+  body: string;
+  error: string;
+  anchor?: HTMLAnchor | undefined;
+  threadId?: string | undefined;
+  replyToId?: string | undefined;
+}
+
+interface PendingAck {
+  rev: number;
+  checkedAgainstSeq: number;
+}
+
+interface PendingTargetChoice {
+  heading: string;
+  description: string;
+  options: Array<{
+    label: string;
+    badge: string;
+    anchor: HTMLAnchor;
+    quote?: string | undefined;
+  }>;
+}
 
 function newUUID(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -76,15 +108,14 @@ function newUUID(): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-interface PendingTargetChoice {
-  heading: string;
-  description: string;
-  options: Array<{
-    label: string;
-    badge: string;
-    anchor: HTMLAnchor;
-    quote?: string | undefined;
-  }>;
+function formatExpiryDate(iso: string): string {
+  return formatInstant(iso, 'date') || 'in 30 days';
+}
+
+function shortQuote(text: string, maxLen = 80): string {
+  const trimmed = text.replace(/\s+/g, ' ').trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  return `${trimmed.slice(0, maxLen - 1)}…`;
 }
 
 export function anchorContinuityBadge(
@@ -133,6 +164,7 @@ export class ScionHtmlReviewPanel extends LitElement {
   @state() private reconnecting = false;
   @state() private discussion: HTMLDiscussionResponse | null = null;
   @state() private pendingItems: HTMLPendingItem[] = [];
+  @state() private pendingCurrentSeq = 0;
   @state() private activeThread: HTMLThreadDetailResponse | null = null;
   @state() private quoteChanged = false;
   @state() private targetChoice: PendingTargetChoice | null = null;
@@ -140,12 +172,27 @@ export class ScionHtmlReviewPanel extends LitElement {
   @state() private notice = '';
   @state() private srAnnouncement = '';
 
+  @state() private stateFilter: 'open' | 'closed' = 'open';
+  @state() private mineFilter = false;
+  @state() private comparingIds: Record<string, boolean> = {};
+  @state() private acknowledgedByItem: Record<string, PendingAck> = {};
+  @state() private itemConflicts: Record<string, string> = {};
+  @state() private unsavedDraft: UnsavedDraft | null = null;
+  @state() private recoveryBannerOpen = false;
+  @state() private recoveryConfirmDiscard = false;
+
+  @state() private leavePromptOpen = false;
+  @state() private leavePromptReason: 'collapse' | 'version' | 'navigate' = 'collapse';
+  @state() private leaveConfirmDiscard = false;
+
   @query('scion-review-note-dialog') private noteDialog?: ScionReviewNoteDialog;
   @query('scion-review-submit-dialog') private submitDialog?: ScionReviewSubmitDialog;
 
   private sseSub: HTMLChangesSubscription | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private loadGen = 0;
+  private initialLoadDone = false;
+  private leaveResolve: ((allow: boolean) => void) | null = null;
 
   static override styles = css`
     :host {
@@ -194,6 +241,27 @@ export class ScionHtmlReviewPanel extends LitElement {
       font-size: 0.75rem;
       color: var(--scion-text-muted);
     }
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-wrap: wrap;
+    }
+    .filter-btn {
+      font: inherit;
+      font-size: 0.75rem;
+      padding: 0.2rem 0.55rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      cursor: pointer;
+    }
+    .filter-btn[aria-pressed='true'] {
+      border-color: var(--scion-primary);
+      color: var(--scion-primary);
+      font-weight: 600;
+    }
     .section-label {
       font-size: 0.75rem;
       font-weight: 600;
@@ -201,6 +269,23 @@ export class ScionHtmlReviewPanel extends LitElement {
       letter-spacing: 0.03em;
       color: var(--scion-text-muted);
       margin: 0.25rem 0 0 0;
+    }
+    .banner {
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-bg-subtle);
+      padding: 0.6rem 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text);
+    }
+    .banner.warning {
+      border-color: var(--sl-color-warning-600);
+    }
+    .banner.danger {
+      border-color: var(--sl-color-danger-600);
     }
     .card {
       border: 1px solid var(--scion-border);
@@ -222,6 +307,9 @@ export class ScionHtmlReviewPanel extends LitElement {
       border-color: var(--scion-primary);
       background: var(--scion-primary-tint);
     }
+    .card.conflict {
+      border-color: var(--sl-color-danger-600);
+    }
     .card-head {
       display: flex;
       align-items: center;
@@ -235,6 +323,10 @@ export class ScionHtmlReviewPanel extends LitElement {
       font-weight: 600;
       color: var(--scion-text);
     }
+    .card-meta {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
     .anchor-badge {
       display: inline-flex;
       align-items: center;
@@ -245,6 +337,7 @@ export class ScionHtmlReviewPanel extends LitElement {
       color: var(--scion-text-secondary);
       border: 1px solid var(--scion-border);
       background: var(--scion-surface);
+      width: fit-content;
     }
     .anchor-badge.durable {
       border-style: solid;
@@ -283,6 +376,61 @@ export class ScionHtmlReviewPanel extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 0.15rem;
+    }
+    .warning-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--sl-color-warning-700);
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--sl-color-warning-500);
+      border-radius: var(--scion-radius-sm);
+      padding: 0.15rem 0.45rem;
+      width: fit-content;
+    }
+    .compare-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.5rem;
+      padding: 0.45rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-bg-subtle);
+      font-size: 0.75rem;
+    }
+    .compare-col {
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      min-width: 0;
+    }
+    .compare-title {
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+    .reply-quote {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      border-left: 2px solid var(--scion-border);
+      padding-left: 0.45rem;
+    }
+    .jump-link {
+      all: unset;
+      cursor: pointer;
+      color: var(--scion-primary);
+      text-decoration: underline;
+      font-size: 0.75rem;
+      flex-shrink: 0;
+    }
+    .jump-link:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+      border-radius: var(--scion-radius-sm);
     }
     .card-body {
       font-size: 0.875rem;
@@ -374,8 +522,24 @@ export class ScionHtmlReviewPanel extends LitElement {
     }
   `;
 
+  get hasPendingWork(): boolean {
+    return this.pendingItems.length > 0 || this.unsavedDraft !== null;
+  }
+
+  private get effectiveCurrentSeq(): number {
+    return Math.max(this.discussion?.currentSeq ?? 0, this.pendingCurrentSeq, this.viewedSeq);
+  }
+
+  private onBeforeUnload = (e: BeforeUnloadEvent): void => {
+    if (!this.hasPendingWork) return;
+    // Never submit on unload; request browser native leave warning only.
+    e.preventDefault();
+    e.returnValue = '';
+  };
+
   override connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener('beforeunload', this.onBeforeUnload);
     if (this.artifactId && this.viewedSeq > 0) {
       void this.refreshAll(true);
     }
@@ -383,7 +547,12 @@ export class ScionHtmlReviewPanel extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.removeEventListener('beforeunload', this.onBeforeUnload);
     this.teardownLive();
+    if (this.leaveResolve) {
+      this.leaveResolve(false);
+      this.leaveResolve = null;
+    }
   }
 
   override updated(changed: Map<string, unknown>): void {
@@ -393,10 +562,10 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.viewedSeq > 0
     ) {
       this.discussion = null;
-      this.pendingItems = [];
       this.activeThread = null;
       this.quoteChanged = false;
       this.targetChoice = null;
+      this.initialLoadDone = false;
       this.teardownLive();
       void this.refreshAll(true);
     }
@@ -409,14 +578,38 @@ export class ScionHtmlReviewPanel extends LitElement {
     });
   }
 
+  /**
+   * Prompt the user before collapsing review mode, switching versions, or
+   * navigating away when private pending work or unsaved text exists.
+   */
+  requestLeave(reason: 'collapse' | 'version' | 'navigate' = 'collapse'): Promise<boolean> {
+    if (!this.hasPendingWork) {
+      return Promise.resolve(true);
+    }
+    if (this.leaveResolve) {
+      this.leaveResolve(false);
+      this.leaveResolve = null;
+    }
+    this.leavePromptReason = reason;
+    this.leaveConfirmDiscard = false;
+    this.leavePromptOpen = true;
+    return new Promise<boolean>((resolve) => {
+      this.leaveResolve = resolve;
+    });
+  }
+
+  private resolveLeave(allow: boolean): void {
+    this.leavePromptOpen = false;
+    this.leaveConfirmDiscard = false;
+    const resolve = this.leaveResolve;
+    this.leaveResolve = null;
+    resolve?.(allow);
+  }
+
   /** Called by artifact-detail when the sandboxed iframe reports an element selection. */
   async handleFrameSelection(sel: HTMLSelectionEvent): Promise<void> {
     if (!this.discussion?.allowedActions.canComment) return;
     this.targetChoice = null;
-    if (this.pendingItems.length >= 1) {
-      this.notice = 'One pending comment at a time is supported. Submit or discard it first.';
-      return;
-    }
 
     if (sel.tag) {
       const target = this.findTarget(sel.tag, sel.file);
@@ -490,10 +683,6 @@ export class ScionHtmlReviewPanel extends LitElement {
   async handleTextSelectionAction(sel: HTMLTextSelectionEvent): Promise<void> {
     if (!this.discussion?.allowedActions.canComment) return;
     this.targetChoice = null;
-    if (this.pendingItems.length >= 1) {
-      this.notice = 'One pending comment at a time is supported. Submit or discard it first.';
-      return;
-    }
     if (sel.tooLong) {
       this.notice = `Selection is too long (${sel.scalarLength ?? '>1024'} characters). Please select up to 1,024 characters.`;
       this.announce(this.notice);
@@ -633,11 +822,7 @@ export class ScionHtmlReviewPanel extends LitElement {
     const t = this.activeThread;
     if (!t || t.anchor.kind !== 'text' || !t.anchor.quote) return;
     if (t.originalSeq === this.viewedSeq && ev.verifiedText !== undefined) {
-      if (ev.verifiedText !== t.anchor.quote) {
-        this.quoteChanged = true;
-      } else {
-        this.quoteChanged = false;
-      }
+      this.quoteChanged = ev.verifiedText !== t.anchor.quote;
     }
   }
 
@@ -645,21 +830,67 @@ export class ScionHtmlReviewPanel extends LitElement {
     return this.discussion?.targets.find((t) => t.tag === tag && t.file === file);
   }
 
-  private async refreshAll(connectLive: boolean): Promise<void> {
+  private isEarlierItem(item: HTMLPendingItem): boolean {
+    const cur = this.effectiveCurrentSeq;
+    return cur > 0 && (item.startedSeq !== cur || item.viewedSeq !== cur);
+  }
+
+  private isAcknowledged(item: HTMLPendingItem): boolean {
+    if (!this.isEarlierItem(item)) return true;
+    const ack = this.acknowledgedByItem[item.id];
+    return Boolean(
+      ack && ack.rev === item.rev && ack.checkedAgainstSeq === this.effectiveCurrentSeq
+    );
+  }
+
+  private acknowledgeKeepOnVersion(item: HTMLPendingItem): void {
+    const cur = this.effectiveCurrentSeq;
+    this.acknowledgedByItem = {
+      ...this.acknowledgedByItem,
+      [item.id]: { rev: item.rev, checkedAgainstSeq: cur },
+    };
+    const nextConflicts = { ...this.itemConflicts };
+    delete nextConflicts[item.id];
+    this.itemConflicts = nextConflicts;
+    this.notice = `Confirmed keeping item on v${item.viewedSeq} (checked against v${cur}).`;
+  }
+
+  private toggleCompare(itemId: string): void {
+    this.comparingIds = {
+      ...this.comparingIds,
+      [itemId]: !this.comparingIds[itemId],
+    };
+  }
+
+  private async refreshAll(connectLive: boolean, preserveError = false): Promise<void> {
     const gen = ++this.loadGen;
     this.loading = !this.discussion;
-    this.error = '';
+    if (!preserveError) {
+      this.error = '';
+    }
     try {
-      const disc = await getHTMLDiscussion(this.artifactId, this.viewedSeq);
+      const disc = await getHTMLDiscussion(this.artifactId, this.viewedSeq, {
+        state: this.stateFilter,
+        mine: this.mineFilter,
+      });
       if (gen !== this.loadGen) return;
       this.discussion = disc;
       if (disc.allowedActions.canComment) {
-        const pend = await listHTMLPending(this.artifactId, this.viewedSeq);
+        // Load all caller pending items across versions so earlier drafts
+        // surface with warnings on newer publications.
+        const pend = await listHTMLPending(this.artifactId);
         if (gen !== this.loadGen) return;
         this.pendingItems = pend.items;
+        this.pendingCurrentSeq = pend.currentSeq;
+        if (!this.initialLoadDone && pend.items.length > 0) {
+          this.recoveryBannerOpen = true;
+        }
       } else {
         this.pendingItems = [];
+        this.pendingCurrentSeq = disc.currentSeq;
       }
+      this.initialLoadDone = true;
+
       if (this.activeThread) {
         const updatedThread = await getHTMLThread(
           this.artifactId,
@@ -695,6 +926,9 @@ export class ScionHtmlReviewPanel extends LitElement {
         }
         if (ev.type === 'revision' || ev.type === 'publication') {
           this.reconnecting = false;
+          if (ev.type === 'publication' && ev.currentSeq) {
+            this.pendingCurrentSeq = Math.max(this.pendingCurrentSeq, ev.currentSeq);
+          }
           void this.refreshAll(false);
           return;
         }
@@ -731,12 +965,23 @@ export class ScionHtmlReviewPanel extends LitElement {
     }
   }
 
+  private async setStateFilter(next: 'open' | 'closed'): Promise<void> {
+    if (this.stateFilter === next) return;
+    this.stateFilter = next;
+    this.activeThread = null;
+    this.quoteChanged = false;
+    await this.refreshAll(false);
+  }
+
+  private async toggleMineFilter(): Promise<void> {
+    this.mineFilter = !this.mineFilter;
+    this.activeThread = null;
+    this.quoteChanged = false;
+    await this.refreshAll(false);
+  }
+
   private async composePageComment(): Promise<void> {
     if (!this.discussion?.allowedActions.canComment) return;
-    if (this.pendingItems.length >= 1) {
-      this.notice = 'One pending comment at a time is supported. Submit or discard it first.';
-      return;
-    }
     await this.composeNewRoot(
       {
         kind: 'page',
@@ -762,6 +1007,10 @@ export class ScionHtmlReviewPanel extends LitElement {
       note: '',
     });
     if (!res || !res.body.trim()) return;
+    await this.saveNewRoot(anchor, res.body.trim());
+  }
+
+  private async saveNewRoot(anchor: HTMLAnchor, body: string): Promise<void> {
     this.busy = true;
     this.error = '';
     this.notice = '';
@@ -770,59 +1019,114 @@ export class ScionHtmlReviewPanel extends LitElement {
         operationId: newUUID(),
         viewedSeq: this.viewedSeq,
         anchor,
-        body: res.body.trim(),
+        body,
       });
+      this.unsavedDraft = null;
       this.pendingItems = [...this.pendingItems, saved];
       this.notice = 'Saved privately (Pending · only you).';
       this.announce('Comment saved privately.');
     } catch (err) {
-      this.error = err instanceof Error ? err.message : 'Could not save comment';
+      const msg = err instanceof Error ? err.message : 'Could not save comment';
+      this.error = msg;
+      this.unsavedDraft = {
+        kind: 'root',
+        targetLabel: anchor.label || anchor.tag || anchor.file,
+        body,
+        error: msg,
+        anchor,
+      };
     } finally {
       this.busy = false;
     }
   }
 
-  private async composeReply(thread: HTMLThreadDetailResponse): Promise<void> {
+  private async composeReply(
+    thread: HTMLThreadDetailResponse,
+    replyToComment?: HTMLCommentDTO
+  ): Promise<void> {
     if (!this.noteDialog || !this.discussion?.allowedActions.canComment) return;
-    if (this.pendingItems.length >= 1) {
-      this.notice = 'One pending item at a time is supported. Submit or discard it first.';
+    if (thread.state === 'closed') {
+      this.notice = 'Reopen this thread before adding a reply.';
       return;
     }
-    const lastComment = thread.comments[thread.comments.length - 1];
+    const targetComment = replyToComment ?? thread.comments[thread.comments.length - 1];
     const res = await this.noteDialog.askHTML({
       title: 'Add reply',
       targetBadge: `Reply on ${thread.anchor.label || thread.anchor.tag || thread.anchor.file}`,
+      quote: targetComment ? shortQuote(targetComment.body) : undefined,
       note: '',
     });
     if (!res || !res.body.trim()) return;
+    await this.saveNewReply(
+      thread.id,
+      targetComment?.id,
+      thread.anchor.label || thread.anchor.tag || thread.anchor.file,
+      res.body.trim()
+    );
+  }
+
+  private async saveNewReply(
+    threadId: string,
+    replyToId: string | undefined,
+    targetLabel: string,
+    body: string
+  ): Promise<void> {
     this.busy = true;
     this.error = '';
+    this.notice = '';
     try {
       const saved = await createHTMLPending(this.artifactId, {
         operationId: newUUID(),
         viewedSeq: this.viewedSeq,
-        threadId: thread.id,
-        replyToId: lastComment?.id,
-        body: res.body.trim(),
+        threadId,
+        ...(replyToId ? { replyToId } : {}),
+        body,
       });
+      this.unsavedDraft = null;
       this.pendingItems = [...this.pendingItems, saved];
       this.notice = 'Reply saved privately (Pending · only you).';
     } catch (err) {
-      this.error = err instanceof Error ? err.message : 'Could not save reply';
+      const msg = err instanceof Error ? err.message : 'Could not save reply';
+      this.error = msg;
+      this.unsavedDraft = {
+        kind: 'reply',
+        targetLabel,
+        body,
+        error: msg,
+        threadId,
+        replyToId,
+      };
     } finally {
       this.busy = false;
     }
   }
 
-  private async editPending(item: HTMLPendingItem): Promise<void> {
+  private async retryUnsavedDraft(): Promise<void> {
+    const draft = this.unsavedDraft;
+    if (!draft) return;
+    if (draft.kind === 'root' && draft.anchor) {
+      await this.saveNewRoot(draft.anchor, draft.body);
+    } else if (draft.kind === 'reply' && draft.threadId) {
+      await this.saveNewReply(draft.threadId, draft.replyToId, draft.targetLabel, draft.body);
+    }
+  }
+
+  private async editPending(item: HTMLPendingItem, advanceToCurrent = false): Promise<void> {
     if (!this.noteDialog) return;
-    const badge = item.anchor
-      ? anchorContinuityBadge(item.anchor, item.startedSeq, item.anchor.tag).label
-      : 'Pending reply';
+    const cur = this.effectiveCurrentSeq;
+    const title = advanceToCurrent ? `Edit for v${cur}` : 'Edit pending comment';
+    const targetBadge = advanceToCurrent
+      ? `Previewing matched target on v${cur} · ${item.currentTargetLabel || item.anchor?.label || item.anchor?.tag || 'Thread'}`
+      : item.anchor
+        ? anchorContinuityBadge(item.anchor, item.startedSeq, item.anchor.tag).label
+        : 'Pending reply';
     const res = await this.noteDialog.askHTML({
-      title: 'Edit pending comment',
-      targetBadge: badge,
+      title,
+      targetBadge,
       quote: item.anchor?.quote || undefined,
+      context: advanceToCurrent
+        ? `Started on v${item.startedSeq} · saving will update target to v${cur} while keeping original context.`
+        : item.anchor?.file,
       note: item.body,
       editing: true,
     });
@@ -834,8 +1138,30 @@ export class ScionHtmlReviewPanel extends LitElement {
     this.busy = true;
     this.error = '';
     try {
-      const updated = await updateHTMLPending(this.artifactId, item.id, item.rev, res.body.trim());
+      const updated = await updateHTMLPending(
+        this.artifactId,
+        item.id,
+        item.rev,
+        res.body.trim(),
+        advanceToCurrent ? { viewedSeq: cur } : undefined
+      );
       this.pendingItems = this.pendingItems.map((p) => (p.id === updated.id ? updated : p));
+      // Editing clears any prior acknowledgement for the old revision; if the
+      // user explicitly saved "Edit for vM" against cur, acknowledge cur for
+      // the new revision.
+      const nextAck = { ...this.acknowledgedByItem };
+      if (advanceToCurrent) {
+        nextAck[updated.id] = { rev: updated.rev, checkedAgainstSeq: cur };
+      } else {
+        delete nextAck[updated.id];
+      }
+      this.acknowledgedByItem = nextAck;
+      const nextConflicts = { ...this.itemConflicts };
+      delete nextConflicts[updated.id];
+      this.itemConflicts = nextConflicts;
+      this.notice = advanceToCurrent
+        ? `Updated for v${cur} (started on v${updated.startedSeq}).`
+        : 'Pending comment updated.';
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Could not update pending comment';
     } finally {
@@ -849,6 +1175,12 @@ export class ScionHtmlReviewPanel extends LitElement {
     try {
       await deleteHTMLPending(this.artifactId, item.id, item.rev);
       this.pendingItems = this.pendingItems.filter((p) => p.id !== item.id);
+      const nextAck = { ...this.acknowledgedByItem };
+      delete nextAck[item.id];
+      this.acknowledgedByItem = nextAck;
+      const nextConflicts = { ...this.itemConflicts };
+      delete nextConflicts[item.id];
+      this.itemConflicts = nextConflicts;
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Could not discard pending comment';
     } finally {
@@ -856,14 +1188,118 @@ export class ScionHtmlReviewPanel extends LitElement {
     }
   }
 
-  private async submitPending(): Promise<void> {
-    if (!this.discussion || this.pendingItems.length === 0 || !this.submitDialog) return;
-    const item = this.pendingItems[0];
-    const confirmed = await this.submitDialog.askHTMLPreview({
-      viewedSeq: this.viewedSeq,
-      ownerLabel: this.ownerLabel,
-      items: [
-        {
+  private async discardAllPending(): Promise<boolean> {
+    if (this.pendingItems.length === 0) {
+      this.unsavedDraft = null;
+      return true;
+    }
+    this.busy = true;
+    this.error = '';
+    try {
+      // Discard in batches of up to 50 to honor server cap.
+      const remaining = [...this.pendingItems];
+      while (remaining.length > 0) {
+        const chunk = remaining.splice(0, MAX_SUBMIT_ITEMS);
+        await discardHTMLPending(
+          this.artifactId,
+          chunk.map((p) => ({ id: p.id, expectedRev: p.rev }))
+        );
+      }
+      this.pendingItems = [];
+      this.unsavedDraft = null;
+      this.acknowledgedByItem = {};
+      this.itemConflicts = {};
+      this.recoveryBannerOpen = false;
+      this.recoveryConfirmDiscard = false;
+      this.notice = 'Pending comments discarded.';
+      return true;
+    } catch (err) {
+      this.error = err instanceof Error ? err.message : 'Could not discard pending comments';
+      await this.refreshAll(false, true);
+      return false;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async toggleThreadState(thread: HTMLThreadDetailResponse): Promise<void> {
+    const nextState: 'open' | 'closed' = thread.state === 'open' ? 'closed' : 'open';
+    this.busy = true;
+    this.error = '';
+    try {
+      const updated = await patchHTMLThreadState(this.artifactId, thread.id, thread.rev, nextState);
+      const {
+        closedByKind: _prevClosedByKind,
+        closedByRef: _prevClosedByRef,
+        closedAt: _prevClosedAt,
+        ...threadBase
+      } = thread;
+      this.activeThread = {
+        ...threadBase,
+        state: updated.state,
+        rev: updated.rev,
+        ...(updated.closedByKind !== undefined ? { closedByKind: updated.closedByKind } : {}),
+        ...(updated.closedByRef !== undefined ? { closedByRef: updated.closedByRef } : {}),
+        ...(updated.closedAt !== undefined ? { closedAt: updated.closedAt } : {}),
+      };
+      this.notice = nextState === 'closed' ? 'Thread closed.' : 'Thread reopened.';
+      await this.refreshAll(false);
+    } catch (err) {
+      if (err instanceof HTMLDiscussionAPIError && err.code === 'thread_conflict') {
+        this.error = 'Thread changed while you were viewing it. Refreshed latest state.';
+        await this.refreshAll(false, true);
+      } else {
+        this.error = err instanceof Error ? err.message : 'Could not update thread state';
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * Groups pending items by viewedSeq and submits each version group separately
+   * with its own recipient & warning preview. Returns true only when all groups
+   * succeed.
+   */
+  private async submitPending(): Promise<boolean> {
+    if (!this.discussion || this.pendingItems.length === 0 || !this.submitDialog) return false;
+    if (this.pendingItems.length > MAX_SUBMIT_ITEMS) {
+      this.error = `At most ${MAX_SUBMIT_ITEMS} pending items can be submitted at once.`;
+      return false;
+    }
+
+    const cur = this.effectiveCurrentSeq;
+    const unacked = this.pendingItems.filter((p) => !this.isAcknowledged(p));
+    if (unacked.length > 0) {
+      const conflicts: Record<string, string> = { ...this.itemConflicts };
+      for (const p of unacked) {
+        conflicts[p.id] =
+          `Review against v${cur} using Compare, Edit for v${cur}, or Keep on v${p.viewedSeq} before submitting.`;
+      }
+      this.itemConflicts = conflicts;
+      this.error = `Check ${unacked.length} earlier-version ${unacked.length === 1 ? 'item' : 'items'} against v${cur} before submitting.`;
+      return false;
+    }
+
+    // Group items by viewedSeq ascending so each version group gets its own preview + submit.
+    const groupsMap = new Map<number, HTMLPendingItem[]>();
+    for (const item of this.pendingItems) {
+      const list = groupsMap.get(item.viewedSeq) ?? [];
+      list.push(item);
+      groupsMap.set(item.viewedSeq, list);
+    }
+    const groups = Array.from(groupsMap.entries()).sort((a, b) => a[0] - b[0]);
+
+    let totalPosted = 0;
+    for (let i = 0; i < groups.length; i++) {
+      const [groupSeq, items] = groups[i];
+      const confirmed = await this.submitDialog.askHTMLPreview({
+        viewedSeq: groupSeq,
+        currentSeq: cur,
+        groupIndex: i + 1,
+        groupTotal: groups.length,
+        ownerLabel: this.ownerLabel,
+        items: items.map((item) => ({
           id: item.id,
           targetLabel:
             item.anchor?.label ||
@@ -871,34 +1307,82 @@ export class ScionHtmlReviewPanel extends LitElement {
             (item.anchor?.kind === 'text' ? 'Selected text' : item.initialAnchor.file),
           body: item.body,
           isReply: Boolean(item.threadId),
-        },
-      ],
-    });
-    if (!confirmed) return;
-
-    this.busy = true;
-    this.error = '';
-    this.notice = '';
-    try {
-      await submitHTMLDiscussion(this.artifactId, {
-        operationId: newUUID(),
-        viewedSeq: this.viewedSeq,
-        expectedCurrentSeq: this.discussion.currentSeq,
-        items: [{ id: item.id, expectedRev: item.rev }],
+          startedSeq: item.startedSeq,
+          viewedSeq: item.viewedSeq,
+          earlierWarning: this.isEarlierItem(item)
+            ? `Started on v${item.startedSeq} · Check against v${cur}`
+            : undefined,
+        })),
       });
-      this.pendingItems = [];
-      this.notice = 'Comment posted.';
-      this.announce('Comment posted.');
-      await this.refreshAll(false);
-    } catch (err) {
-      if (err instanceof HTMLDiscussionAPIError && err.code === 'stale_publication') {
-        this.error = `A newer publication (v${err.currentSeq ?? ''}) exists. Refresh and review before submitting.`;
-      } else {
-        this.error = err instanceof Error ? err.message : 'Could not submit comment';
+      if (!confirmed) {
+        return false;
       }
-    } finally {
-      this.busy = false;
+
+      this.busy = true;
+      this.error = '';
+      this.notice = '';
+      try {
+        await submitHTMLDiscussion(this.artifactId, {
+          operationId: newUUID(),
+          viewedSeq: groupSeq,
+          expectedCurrentSeq: cur,
+          items: items.map((item) => ({
+            id: item.id,
+            expectedRev: item.rev,
+            ...(this.isEarlierItem(item) ? { checkedAgainstSeq: cur } : {}),
+          })),
+        });
+        const submittedIds = new Set(items.map((x) => x.id));
+        this.pendingItems = this.pendingItems.filter((p) => !submittedIds.has(p.id));
+        const nextAck = { ...this.acknowledgedByItem };
+        const nextConflicts = { ...this.itemConflicts };
+        for (const id of submittedIds) {
+          delete nextAck[id];
+          delete nextConflicts[id];
+        }
+        this.acknowledgedByItem = nextAck;
+        this.itemConflicts = nextConflicts;
+        totalPosted += items.length;
+      } catch (err) {
+        if (err instanceof HTMLDiscussionAPIError) {
+          if (err.conflicts && err.conflicts.length > 0) {
+            const nextConflicts: Record<string, string> = { ...this.itemConflicts };
+            for (const c of err.conflicts) {
+              nextConflicts[c.itemId] = c.message;
+            }
+            this.itemConflicts = nextConflicts;
+          }
+          if (err.code === 'stale_publication') {
+            this.error = `A newer publication (v${err.currentSeq ?? ''}) exists. Warnings refreshed — review and submit again without losing edits.`;
+            if (err.currentSeq) {
+              this.pendingCurrentSeq = Math.max(this.pendingCurrentSeq, err.currentSeq);
+            }
+            await this.refreshAll(false, true);
+          } else if (err.code === 'thread_closed') {
+            this.error =
+              'A target thread was closed before submit. Reopen it or discard the affected reply.';
+            await this.refreshAll(false, true);
+          } else if (err.code === 'pending_conflict') {
+            this.error =
+              'One or more pending items changed in another tab. Refreshed latest drafts.';
+            await this.refreshAll(false, true);
+          } else {
+            this.error = err.message;
+          }
+        } else {
+          this.error = err instanceof Error ? err.message : 'Could not submit comments';
+        }
+        return false;
+      } finally {
+        this.busy = false;
+      }
     }
+
+    this.recoveryBannerOpen = false;
+    this.notice = totalPosted === 1 ? 'Comment posted.' : `${totalPosted} comments posted.`;
+    this.announce(this.notice);
+    await this.refreshAll(false);
+    return true;
   }
 
   private locateSummary(summary: HTMLThreadSummaryDTO, scrollIntoView: boolean): void {
@@ -951,6 +1435,13 @@ export class ScionHtmlReviewPanel extends LitElement {
     }
   }
 
+  private jumpToComment(commentId: string): void {
+    const el = this.shadowRoot?.querySelector(
+      `[data-comment-id="${CSS.escape(commentId)}"]`
+    ) as HTMLElement | null;
+    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
   private emitLocate(req: HTMLLocateRequest): void {
     this.dispatchEvent(
       new CustomEvent('html-review-locate', {
@@ -994,8 +1485,11 @@ export class ScionHtmlReviewPanel extends LitElement {
     );
   }
 
-  private emitCollapse(): void {
-    this.dispatchEvent(new CustomEvent('html-review-close', { bubbles: true, composed: true }));
+  private async onCollapseClick(): Promise<void> {
+    const ok = await this.requestLeave('collapse');
+    if (ok) {
+      this.dispatchEvent(new CustomEvent('html-review-close', { bubbles: true, composed: true }));
+    }
   }
 
   private renderTargetChoice(): TemplateResult | typeof nothing {
@@ -1036,57 +1530,366 @@ export class ScionHtmlReviewPanel extends LitElement {
     `;
   }
 
-  private renderPendingSection(): TemplateResult | typeof nothing {
-    if (this.pendingItems.length === 0) return nothing;
-    return html`
-      <p class="section-label">Pending · only you (${this.pendingItems.length})</p>
-      ${this.pendingItems.map((p) => {
-        const badge = p.anchor ? anchorContinuityBadge(p.anchor, p.startedSeq, p.anchor.tag) : null;
-        return html`
-          <div class="card pending" data-pending-id=${p.id}>
-            <div class="card-head">
-              <span class="card-target">
-                ${p.threadId
-                  ? 'Pending reply'
-                  : p.anchor?.label ||
-                    p.anchor?.tag ||
-                    (p.anchor?.kind === 'text' ? 'Selected text' : 'Element')}
-              </span>
-              <span>Pending · only you</span>
-            </div>
-            ${badge
-              ? html`<span class="anchor-badge ${badge.styleClass}">${badge.label}</span>`
-              : nothing}
-            ${p.anchor?.quote
-              ? html`<blockquote class="quote-block">“${p.anchor.quote}”</blockquote>`
-              : nothing}
-            <div class="card-body">${p.body}</div>
-            <div class="card-actions">
-              <sl-button
-                size="small"
-                ?disabled=${this.busy}
-                @click=${() => void this.editPending(p)}
-              >
-                Edit
-              </sl-button>
-              <sl-button
-                size="small"
-                variant="text"
-                ?disabled=${this.busy}
-                @click=${() => void this.discardPending(p)}
-              >
-                Discard
-              </sl-button>
-            </div>
+  private renderLeavePrompt(): TemplateResult | typeof nothing {
+    if (!this.leavePromptOpen) return nothing;
+    if (this.unsavedDraft) {
+      return html`
+        <div class="banner danger" role="dialog" aria-label="Unsaved comment">
+          <strong>You have unsaved comment text that failed to save.</strong>
+          <span>Retry saving it or discard the unsaved text before leaving.</span>
+          <div class="card-actions">
+            <sl-button
+              size="small"
+              variant="primary"
+              ?disabled=${this.busy}
+              @click=${async () => {
+                await this.retryUnsavedDraft();
+                if (!this.unsavedDraft && this.pendingItems.length === 0) {
+                  this.resolveLeave(true);
+                }
+              }}
+            >
+              Retry save
+            </sl-button>
+            <sl-button
+              size="small"
+              variant="danger"
+              ?disabled=${this.busy}
+              @click=${() => {
+                this.unsavedDraft = null;
+                if (this.pendingItems.length === 0) {
+                  this.resolveLeave(true);
+                }
+              }}
+            >
+              Discard unsaved
+            </sl-button>
+            <sl-button size="small" variant="default" @click=${() => this.resolveLeave(false)}>
+              Stay
+            </sl-button>
           </div>
-        `;
-      })}
+        </div>
+      `;
+    }
+
+    const actionLabel =
+      this.leavePromptReason === 'version'
+        ? 'switching versions'
+        : this.leavePromptReason === 'navigate'
+          ? 'leaving this page'
+          : 'closing review mode';
+
+    return html`
+      <div class="banner warning" role="dialog" aria-label="Pending comments">
+        <strong>
+          You have ${this.pendingItems.length} private pending
+          ${this.pendingItems.length === 1 ? 'comment' : 'comments'} before ${actionLabel}.
+        </strong>
+        ${this.leaveConfirmDiscard
+          ? html`
+              <span
+                >Discard all ${this.pendingItems.length} pending items? This cannot be undone.</span
+              >
+              <div class="card-actions">
+                <sl-button
+                  size="small"
+                  variant="danger"
+                  ?disabled=${this.busy}
+                  @click=${async () => {
+                    const discarded = await this.discardAllPending();
+                    if (discarded) this.resolveLeave(true);
+                  }}
+                >
+                  Confirm discard
+                </sl-button>
+                <sl-button
+                  size="small"
+                  variant="default"
+                  @click=${() => {
+                    this.leaveConfirmDiscard = false;
+                  }}
+                >
+                  Back
+                </sl-button>
+              </div>
+            `
+          : html`
+              <div class="card-actions">
+                <sl-button
+                  size="small"
+                  variant="primary"
+                  ?disabled=${this.busy}
+                  @click=${async () => {
+                    const submitted = await this.submitPending();
+                    if (submitted) this.resolveLeave(true);
+                  }}
+                >
+                  Submit and leave
+                </sl-button>
+                <sl-button
+                  size="small"
+                  variant="default"
+                  ?disabled=${this.busy}
+                  @click=${() => this.resolveLeave(true)}
+                >
+                  Keep private and leave
+                </sl-button>
+                <sl-button
+                  size="small"
+                  variant="danger"
+                  ?disabled=${this.busy}
+                  @click=${() => {
+                    this.leaveConfirmDiscard = true;
+                  }}
+                >
+                  Discard
+                </sl-button>
+                <sl-button size="small" variant="text" @click=${() => this.resolveLeave(false)}>
+                  Stay
+                </sl-button>
+              </div>
+            `}
+      </div>
+    `;
+  }
+
+  private renderRecoveryBanner(): TemplateResult | typeof nothing {
+    if (!this.recoveryBannerOpen || this.pendingItems.length === 0 || this.leavePromptOpen) {
+      return nothing;
+    }
+    return html`
+      <div class="banner" role="region" aria-label="Recovered pending comments">
+        <strong>
+          Recovered ${this.pendingItems.length} saved pending
+          ${this.pendingItems.length === 1 ? 'comment' : 'comments'}
+        </strong>
+        <span>Saved privately for you (expires after 30 days of inactivity).</span>
+        ${this.recoveryConfirmDiscard
+          ? html`
+              <div class="card-actions">
+                <sl-button
+                  size="small"
+                  variant="danger"
+                  ?disabled=${this.busy}
+                  @click=${() => void this.discardAllPending()}
+                >
+                  Confirm discard all
+                </sl-button>
+                <sl-button
+                  size="small"
+                  variant="default"
+                  @click=${() => {
+                    this.recoveryConfirmDiscard = false;
+                  }}
+                >
+                  Cancel
+                </sl-button>
+              </div>
+            `
+          : html`
+              <div class="card-actions">
+                <sl-button
+                  size="small"
+                  variant="default"
+                  @click=${() => {
+                    this.recoveryBannerOpen = false;
+                  }}
+                >
+                  Resume
+                </sl-button>
+                <sl-button
+                  size="small"
+                  variant="primary"
+                  ?disabled=${this.busy}
+                  @click=${() => void this.submitPending()}
+                >
+                  Submit
+                </sl-button>
+                <sl-button
+                  size="small"
+                  variant="text"
+                  ?disabled=${this.busy}
+                  @click=${() => {
+                    this.recoveryConfirmDiscard = true;
+                  }}
+                >
+                  Discard
+                </sl-button>
+              </div>
+            `}
+      </div>
+    `;
+  }
+
+  private renderUnsavedDraft(): TemplateResult | typeof nothing {
+    if (!this.unsavedDraft) return nothing;
+    const d = this.unsavedDraft;
+    return html`
+      <div class="card conflict" data-unsaved-draft="true">
+        <div class="card-head">
+          <span class="card-target">${d.targetLabel}</span>
+          <span>Unsaved · save failed</span>
+        </div>
+        <div class="card-body">${d.body}</div>
+        <p class="error-msg">${d.error}</p>
+        <div class="card-actions">
+          <sl-button
+            size="small"
+            variant="primary"
+            ?disabled=${this.busy}
+            @click=${() => void this.retryUnsavedDraft()}
+          >
+            Retry save
+          </sl-button>
+          <sl-button
+            size="small"
+            variant="text"
+            ?disabled=${this.busy}
+            @click=${() => {
+              this.unsavedDraft = null;
+            }}
+          >
+            Discard unsaved
+          </sl-button>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderPendingCard(p: HTMLPendingItem): TemplateResult {
+    const cur = this.effectiveCurrentSeq;
+    const earlier = this.isEarlierItem(p);
+    const acked = this.isAcknowledged(p);
+    const conflictMsg = this.itemConflicts[p.id];
+    const badge = p.anchor ? anchorContinuityBadge(p.anchor, p.startedSeq, p.anchor.tag) : null;
+    const canAdvanceToCurrent =
+      earlier &&
+      p.viewedSeq < cur &&
+      p.matchStatus !== 'detached' &&
+      p.matchStatus !== 'thread_closed';
+
+    return html`
+      <div class="card pending ${conflictMsg ? 'conflict' : ''}" data-pending-id=${p.id}>
+        <div class="card-head">
+          <span class="card-target">
+            ${p.threadId
+              ? 'Pending reply'
+              : p.anchor?.label ||
+                p.anchor?.tag ||
+                (p.anchor?.kind === 'text' ? 'Selected text' : 'Element')}
+          </span>
+          <span>Pending · only you · v${p.viewedSeq}</span>
+        </div>
+        ${badge
+          ? html`<span class="anchor-badge ${badge.styleClass}">${badge.label}</span>`
+          : nothing}
+        ${p.anchor?.quote
+          ? html`<blockquote class="quote-block">“${p.anchor.quote}”</blockquote>`
+          : nothing}
+        ${earlier
+          ? html`
+              <span class="warning-badge" data-earlier-warning=${p.id}>
+                Started on v${p.startedSeq} · Check against v${cur} ${acked ? ' ✓' : ''}
+              </span>
+            `
+          : nothing}
+        ${this.comparingIds[p.id]
+          ? html`
+              <div class="compare-grid" data-compare-id=${p.id}>
+                <div class="compare-col">
+                  <span class="compare-title">Original (v${p.startedSeq})</span>
+                  <span
+                    >${p.initialAnchor.label || p.initialAnchor.tag || p.initialAnchor.file}</span
+                  >
+                  <span>${p.initialAnchor.excerpt || 'No excerpt captured'}</span>
+                </div>
+                <div class="compare-col">
+                  <span class="compare-title">Current (v${cur})</span>
+                  <span>
+                    ${p.matchStatus === 'detached'
+                      ? 'Detached · tag missing on current version'
+                      : p.matchStatus === 'thread_closed'
+                        ? 'Target thread is closed'
+                        : p.currentTargetLabel || p.anchor?.label || 'Matched target'}
+                  </span>
+                  <span>${p.currentTargetFile || p.anchor?.file || ''}</span>
+                </div>
+              </div>
+            `
+          : nothing}
+        <div class="card-body">${p.body}</div>
+        <div class="card-meta">Expires ${formatExpiryDate(p.expiresAt)}</div>
+        ${conflictMsg ? html`<p class="error-msg" role="alert">${conflictMsg}</p>` : nothing}
+        <div class="card-actions">
+          ${earlier
+            ? html`
+                <sl-button size="small" variant="default" @click=${() => this.toggleCompare(p.id)}>
+                  ${this.comparingIds[p.id] ? 'Hide compare' : 'Compare'}
+                </sl-button>
+                ${canAdvanceToCurrent
+                  ? html`
+                      <sl-button
+                        size="small"
+                        variant="default"
+                        ?disabled=${this.busy}
+                        @click=${() => void this.editPending(p, true)}
+                      >
+                        Edit for v${cur}
+                      </sl-button>
+                    `
+                  : nothing}
+                <sl-button
+                  size="small"
+                  variant=${acked ? 'success' : 'default'}
+                  ?disabled=${this.busy}
+                  @click=${() => this.acknowledgeKeepOnVersion(p)}
+                >
+                  Keep on v${p.viewedSeq}
+                </sl-button>
+              `
+            : nothing}
+          <sl-button
+            size="small"
+            ?disabled=${this.busy}
+            @click=${() => void this.editPending(p, false)}
+          >
+            Edit
+          </sl-button>
+          <sl-button
+            size="small"
+            variant="text"
+            ?disabled=${this.busy}
+            @click=${() => void this.discardPending(p)}
+          >
+            Discard
+          </sl-button>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderPendingSection(): TemplateResult | typeof nothing {
+    // When viewing a specific thread, its pending replies are rendered in context
+    // beneath that thread; show remaining pending items here.
+    const visible = this.activeThread
+      ? this.pendingItems.filter((p) => p.threadId !== this.activeThread!.id)
+      : this.pendingItems;
+    if (visible.length === 0) return nothing;
+    return html`
+      <p class="section-label">Pending · only you (${visible.length})</p>
+      ${visible.map((p) => this.renderPendingCard(p))}
     `;
   }
 
   private renderThreadDetail(t: HTMLThreadDetailResponse): TemplateResult {
     const badge = anchorContinuityBadge(t.anchor, t.originalSeq, t.followingTag);
     const upgraded = t.followingTag && t.followingFromSeq && t.followingFromSeq !== t.originalSeq;
+    const byId = new Map<string, HTMLCommentDTO>();
+    for (const c of t.comments) {
+      byId.set(c.id, c);
+    }
+    const threadPending = this.pendingItems.filter((p) => p.threadId === t.id);
+
     return html`
       <div class="card-actions">
         <sl-button
@@ -1100,15 +1903,29 @@ export class ScionHtmlReviewPanel extends LitElement {
         >
           ← All threads
         </sl-button>
+        ${t.canClose
+          ? html`
+              <sl-button
+                size="small"
+                variant="default"
+                ?disabled=${this.busy}
+                @click=${() => void this.toggleThreadState(t)}
+              >
+                ${t.state === 'open' ? 'Close thread' : 'Reopen thread'}
+              </sl-button>
+            `
+          : nothing}
       </div>
-      <div class="card ${t.attachment === 'detached' ? 'detached' : ''}">
+      <div class="card ${t.attachment === 'detached' ? 'detached' : ''}" data-active-thread=${t.id}>
         <div class="card-head">
           <span class="card-target">
             ${t.anchor.label ||
             t.anchor.tag ||
             (t.anchor.kind === 'text' ? 'Selected text' : t.anchor.file)}
           </span>
-          <span class="anchor-badge ${badge.styleClass}">${badge.label}</span>
+          <span class="anchor-badge ${badge.styleClass}">
+            ${t.state === 'closed' ? 'Closed · ' : ''}${badge.label}
+          </span>
         </div>
         <div class="detach-meta">
           <span>Origin: ${t.anchor.file} · v${t.originalSeq}</span>
@@ -1140,18 +1957,57 @@ export class ScionHtmlReviewPanel extends LitElement {
               </sl-button>
             </div>`
           : nothing}
-        ${t.comments.map(
-          (c) => html`
+        ${t.comments.map((c) => {
+          const repliedTo = c.replyToId ? byId.get(c.replyToId) : undefined;
+          return html`
             <div class="card" data-comment-id=${c.id}>
               <div class="card-head">
                 <strong>${c.authorDisplayName || `${c.authorKind}:${c.authorRef}`}</strong>
-                <span>v${c.viewedSeq}</span>
+                <span>
+                  ${c.startedSeq !== c.viewedSeq
+                    ? `Started on v${c.startedSeq} · v${c.viewedSeq}`
+                    : `v${c.viewedSeq}`}
+                </span>
               </div>
+              ${repliedTo
+                ? html`
+                    <div class="reply-quote">
+                      <span>“${shortQuote(repliedTo.body)}”</span>
+                      <button
+                        type="button"
+                        class="jump-link"
+                        @click=${() => this.jumpToComment(repliedTo.id)}
+                      >
+                        Jump
+                      </button>
+                    </div>
+                  `
+                : nothing}
               <div class="card-body">${c.body}</div>
+              ${this.discussion?.allowedActions.canComment && t.state === 'open'
+                ? html`
+                    <div class="card-actions">
+                      <sl-button
+                        size="small"
+                        variant="text"
+                        ?disabled=${this.busy}
+                        @click=${() => void this.composeReply(t, c)}
+                      >
+                        Reply to this
+                      </sl-button>
+                    </div>
+                  `
+                : nothing}
             </div>
-          `
-        )}
-        ${this.discussion?.allowedActions.canComment
+          `;
+        })}
+        ${threadPending.length > 0
+          ? html`
+              <p class="section-label">Pending replies · only you (${threadPending.length})</p>
+              ${threadPending.map((p) => this.renderPendingCard(p))}
+            `
+          : nothing}
+        ${this.discussion?.allowedActions.canComment && t.state === 'open'
           ? html`<div class="card-actions">
               <sl-button
                 size="small"
@@ -1243,22 +2099,55 @@ export class ScionHtmlReviewPanel extends LitElement {
           </span>
         </div>
 
+        <div class="filter-bar" role="group" aria-label="Thread filters">
+          <button
+            type="button"
+            class="filter-btn"
+            aria-pressed=${this.stateFilter === 'open' ? 'true' : 'false'}
+            @click=${() => void this.setStateFilter('open')}
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            class="filter-btn"
+            aria-pressed=${this.stateFilter === 'closed' ? 'true' : 'false'}
+            @click=${() => void this.setStateFilter('closed')}
+          >
+            Closed
+          </button>
+          <button
+            type="button"
+            class="filter-btn"
+            aria-pressed=${this.mineFilter ? 'true' : 'false'}
+            @click=${() => void this.toggleMineFilter()}
+          >
+            Mine
+          </button>
+        </div>
+
         ${this.error ? html`<p class="error-msg" role="alert">${this.error}</p>` : nothing}
         ${this.notice ? html`<p class="notice-msg">${this.notice}</p>` : nothing}
-        ${this.renderTargetChoice()} ${this.renderPendingSection()}
+        ${this.renderTargetChoice()} ${this.renderLeavePrompt()} ${this.renderRecoveryBanner()}
+        ${this.renderUnsavedDraft()} ${this.renderPendingSection()}
         ${this.loading
           ? html`<sl-spinner></sl-spinner>`
           : this.activeThread
             ? this.renderThreadDetail(this.activeThread)
             : html`
-                <p class="section-label">Open threads (${attachedThreads.length})</p>
+                <p class="section-label">
+                  ${this.stateFilter === 'closed' ? 'Closed threads' : 'Open threads'}
+                  (${attachedThreads.length})
+                </p>
                 ${attachedThreads.length === 0
                   ? html`<p class="empty">
-                      No attached comments on this version.
-                      ${canComment
+                      ${this.stateFilter === 'closed'
+                        ? 'No closed threads.'
+                        : 'No attached comments on this version.'}
+                      ${this.stateFilter === 'open' && canComment
                         ? this.helperReady
-                          ? 'Right-click an element, select text, or click Add comment.'
-                          : 'Use Add page comment to start a page-level thread.'
+                          ? ' Right-click an element, select text, or click Add comment.'
+                          : ' Use Add page comment to start a page-level thread.'
                         : ''}
                     </p>`
                   : attachedThreads.map((ts) => this.renderThreadCard(ts))}
@@ -1336,7 +2225,7 @@ export class ScionHtmlReviewPanel extends LitElement {
             </sl-button>`
           : nothing}
 
-        <sl-button size="small" variant="default" @click=${this.emitCollapse}
+        <sl-button size="small" variant="default" @click=${() => void this.onCollapseClick()}
           >Close review</sl-button
         >
       </div>

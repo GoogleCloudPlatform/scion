@@ -53,10 +53,16 @@ export interface HTMLSubmitPreviewItem {
   targetLabel: string;
   body: string;
   isReply: boolean;
+  startedSeq?: number | undefined;
+  viewedSeq?: number | undefined;
+  earlierWarning?: string | undefined;
 }
 
 export interface HTMLSubmitPreviewOptions {
   viewedSeq: number;
+  currentSeq?: number | undefined;
+  groupIndex?: number | undefined;
+  groupTotal?: number | undefined;
   ownerLabel: string;
   items: HTMLSubmitPreviewItem[];
 }
@@ -409,6 +415,10 @@ export class ScionReviewSubmitDialog extends LitElement {
   override render(): TemplateResult {
     if (this.htmlPreview) {
       const p = this.htmlPreview;
+      const groupSuffix =
+        p.groupTotal && p.groupTotal > 1 && p.groupIndex
+          ? ` · Group ${p.groupIndex} of ${p.groupTotal}`
+          : '';
       return html`
         <sl-dialog
           label="Submit HTML review comments"
@@ -420,7 +430,7 @@ export class ScionReviewSubmitDialog extends LitElement {
             <h3 class="section-title">
               <sl-icon name="chat-left-text"></sl-icon>
               Posting on v${p.viewedSeq} (${p.items.length}
-              ${p.items.length === 1 ? 'item' : 'items'})
+              ${p.items.length === 1 ? 'item' : 'items'}${groupSuffix})
             </h3>
             <ul class="recipient-list">
               ${p.items.map(
@@ -429,6 +439,9 @@ export class ScionReviewSubmitDialog extends LitElement {
                     <div class="recipient-text">
                       <div class="recipient-name-line">
                         <strong>${it.isReply ? 'Reply' : it.targetLabel}</strong>
+                        ${it.earlierWarning
+                          ? html`<sl-badge variant="warning" pill>${it.earlierWarning}</sl-badge>`
+                          : nothing}
                       </div>
                       <div class="recipient-note">${it.body}</div>
                     </div>

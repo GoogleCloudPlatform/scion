@@ -88,6 +88,10 @@ export interface HTMLThreadSummaryDTO {
   detachReason?: string;
   rev: number;
   lastActivityAt: string;
+  closedByKind?: string;
+  closedByRef?: string;
+  closedAt?: string;
+  canClose?: boolean;
   replyCount: number;
   root: HTMLCommentDTO;
 }
@@ -120,8 +124,29 @@ export interface HTMLThreadDetailResponse {
   detachReason?: string;
   rev: number;
   lastActivityAt: string;
+  closedByKind?: string;
+  closedByRef?: string;
+  closedAt?: string;
+  canClose?: boolean;
   comments: HTMLCommentDTO[];
   hasMore: boolean;
+}
+
+export interface PatchHTMLThreadResponse {
+  artifactId: string;
+  revision: number;
+  id: string;
+  originalSeq: number;
+  anchor: HTMLAnchor;
+  followingTag?: string;
+  followingFromSeq?: number;
+  state: 'open' | 'closed';
+  rev: number;
+  lastActivityAt: string;
+  closedByKind?: string;
+  closedByRef?: string;
+  closedAt?: string;
+  canClose?: boolean;
 }
 
 export interface HTMLPendingItem {
@@ -136,9 +161,21 @@ export interface HTMLPendingItem {
   replyToId?: string;
   body: string;
   mentions: HTMLMention[];
+  matchStatus?: 'matched' | 'detached' | 'thread_closed';
+  currentTargetLabel?: string;
+  currentTargetFile?: string;
   createdAt: string;
   updatedAt: string;
   expiresAt: string;
+}
+
+export interface HTMLSubmitConflict {
+  itemId: string;
+  code: string;
+  message: string;
+  storedRev?: number;
+  currentSeq?: number;
+  threadId?: string;
 }
 
 export interface HTMLPendingListResponse {
@@ -184,13 +221,29 @@ export class HTMLDiscussionAPIError extends Error {
   readonly status: number;
   readonly code: string;
   readonly currentSeq?: number | undefined;
+  readonly itemId?: string | undefined;
+  readonly storedRev?: number | undefined;
+  readonly conflicts?: HTMLSubmitConflict[] | undefined;
 
-  constructor(status: number, code: string, message: string, currentSeq?: number) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    opts?: {
+      currentSeq?: number | undefined;
+      itemId?: string | undefined;
+      storedRev?: number | undefined;
+      conflicts?: HTMLSubmitConflict[] | undefined;
+    }
+  ) {
     super(message);
     this.name = 'HTMLDiscussionAPIError';
     this.status = status;
     this.code = code;
-    this.currentSeq = currentSeq;
+    this.currentSeq = opts?.currentSeq;
+    this.itemId = opts?.itemId;
+    this.storedRev = opts?.storedRev;
+    this.conflicts = opts?.conflicts;
   }
 }
 
@@ -199,11 +252,17 @@ async function parseJSON<T>(res: Response): Promise<T> {
     let code = 'request_failed';
     let message = `Request failed (${res.status})`;
     let currentSeq: number | undefined;
+    let itemId: string | undefined;
+    let storedRev: number | undefined;
+    let conflicts: HTMLSubmitConflict[] | undefined;
     try {
       const data = (await res.json()) as {
         error?: string | { code?: string; message?: string };
         message?: string;
         currentSeq?: number;
+        itemId?: string;
+        storedRev?: number;
+        conflicts?: HTMLSubmitConflict[];
       };
       if (typeof data.error === 'string') {
         code = data.error;
@@ -213,10 +272,18 @@ async function parseJSON<T>(res: Response): Promise<T> {
         if (data.error.message) message = data.error.message;
       }
       if (typeof data.currentSeq === 'number') currentSeq = data.currentSeq;
+      if (typeof data.itemId === 'string') itemId = data.itemId;
+      if (typeof data.storedRev === 'number') storedRev = data.storedRev;
+      if (Array.isArray(data.conflicts)) conflicts = data.conflicts;
     } catch {
       // ignore non-JSON error body
     }
-    throw new HTMLDiscussionAPIError(res.status, code, message, currentSeq);
+    throw new HTMLDiscussionAPIError(res.status, code, message, {
+      currentSeq,
+      itemId,
+      storedRev,
+      conflicts,
+    });
   }
   return (await res.json()) as T;
 }
@@ -285,12 +352,16 @@ export async function updateHTMLPending(
   artifactId: string,
   itemId: string,
   expectedRev: number,
-  body: string
+  body: string,
+  opts?: { viewedSeq?: number; excerpt?: string }
 ): Promise<HTMLPendingItem> {
+  const payload: Record<string, unknown> = { expectedRev, body };
+  if (opts?.viewedSeq !== undefined) payload.viewedSeq = opts.viewedSeq;
+  if (opts?.excerpt !== undefined) payload.excerpt = opts.excerpt;
   const res = await apiFetch(`${basePath(artifactId)}/pending/${encodeURIComponent(itemId)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ expectedRev, body }),
+    body: JSON.stringify(payload),
   });
   return parseJSON<HTMLPendingItem>(res);
 }
@@ -307,6 +378,34 @@ export async function deleteHTMLPending(
   if (!res.ok && res.status !== 204) {
     await parseJSON<unknown>(res);
   }
+}
+
+export async function discardHTMLPending(
+  artifactId: string,
+  items: Array<{ id: string; expectedRev: number }>
+): Promise<void> {
+  const res = await apiFetch(`${basePath(artifactId)}/pending/discard`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items }),
+  });
+  if (!res.ok && res.status !== 204) {
+    await parseJSON<unknown>(res);
+  }
+}
+
+export async function patchHTMLThreadState(
+  artifactId: string,
+  threadId: string,
+  expectedRev: number,
+  state: 'open' | 'closed'
+): Promise<PatchHTMLThreadResponse> {
+  const res = await apiFetch(`${basePath(artifactId)}/threads/${encodeURIComponent(threadId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedRev, state }),
+  });
+  return parseJSON<PatchHTMLThreadResponse>(res);
 }
 
 export async function submitHTMLDiscussion(
