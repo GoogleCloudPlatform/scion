@@ -77,21 +77,21 @@ func requireOneWinner(t *testing.T, errA, errB error) {
 func TestUpsertHubSettingsGuardedConflictAndBump_Postgres(t *testing.T) {
 	s := newPostgresGuardedStore(t)
 	ctx := context.Background()
-	rt, err := s.UpsertHubSetting(ctx, "runtimes", json.RawMessage(`{"a":{"type":"docker"}}`), "admin", 0, "managed")
+	hc, err := s.UpsertHubSetting(ctx, "harness_configs", json.RawMessage(`{"a":{"harness":"claude"}}`), "admin", 0, "managed")
 	require.NoError(t, err)
 	before := settingsRevision(t, s)
 
 	_, err = s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{
-		{Section: "profiles", Value: json.RawMessage(`{"p":{"runtime":"a"}}`), ExpectedRevision: -1},
-	}, map[string]int64{"runtimes": rt.Revision + 1}, "admin", "managed")
+		{Section: "agent_defaults", Value: json.RawMessage(`{"default_model":"m1"}`), ExpectedRevision: -1},
+	}, map[string]int64{"harness_configs": hc.Revision + 1}, "admin", "managed")
 	require.True(t, errors.Is(err, store.ErrRevisionConflict), "err = %v", err)
-	_, err = s.GetHubSetting(ctx, "profiles")
+	_, err = s.GetHubSetting(ctx, "agent_defaults")
 	require.ErrorIs(t, err, store.ErrNotFound)
 	require.Equal(t, before, settingsRevision(t, s))
 
 	rows, err := s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{
-		{Section: "runtimes", Value: json.RawMessage(`{"a":{"type":"kubernetes"}}`), ExpectedRevision: rt.Revision},
-		{Section: "profiles", Value: json.RawMessage(`{"p":{"runtime":"a"}}`), ExpectedRevision: 0},
+		{Section: "harness_configs", Value: json.RawMessage(`{"a":{"harness":"gemini"}}`), ExpectedRevision: hc.Revision},
+		{Section: "agent_defaults", Value: json.RawMessage(`{"default_model":"m1"}`), ExpectedRevision: 0},
 	}, nil, "admin", "managed")
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
@@ -107,7 +107,7 @@ func TestUpsertHubSettingsGuardedAbsentRowRace_Postgres(t *testing.T) {
 	s := newPostgresGuardedStore(t)
 	ctx := context.Background()
 	clearRows := func() {
-		for _, section := range []string{"runtimes", "profiles"} {
+		for _, section := range []string{"harness_configs", "agent_defaults"} {
 			if err := s.DeleteHubSetting(ctx, section); err != nil && !errors.Is(err, store.ErrNotFound) {
 				require.NoError(t, err)
 			}
@@ -124,12 +124,12 @@ func TestUpsertHubSettingsGuardedAbsentRowRace_Postgres(t *testing.T) {
 	for i := 0; i < guardedRaceRounds; i++ {
 		clearRows()
 		errA, errB := raceGuarded(
-			create("runtimes", map[string]int64{"profiles": 0}),
-			create("profiles", map[string]int64{"runtimes": 0}),
+			create("harness_configs", map[string]int64{"agent_defaults": 0}),
+			create("agent_defaults", map[string]int64{"harness_configs": 0}),
 		)
 		requireOneWinner(t, errA, errB)
 		clearRows()
-		errA, errB = raceGuarded(create("runtimes", nil), create("runtimes", nil))
+		errA, errB = raceGuarded(create("harness_configs", nil), create("harness_configs", nil))
 		requireOneWinner(t, errA, errB)
 	}
 }
@@ -141,71 +141,71 @@ func TestUpsertHubSettingsGuardedDeleteRace_Postgres(t *testing.T) {
 	s := newPostgresGuardedStore(t)
 	ctx := context.Background()
 	for i := 0; i < guardedRaceRounds; i++ {
-		_ = s.DeleteHubSetting(ctx, "runtimes")
-		_ = s.DeleteHubSetting(ctx, "profiles")
-		rt, err := s.UpsertHubSetting(ctx, "runtimes", json.RawMessage(`{"a":{"type":"kubernetes"}}`), "admin", 0, "managed")
+		_ = s.DeleteHubSetting(ctx, "harness_configs")
+		_ = s.DeleteHubSetting(ctx, "agent_defaults")
+		hc, err := s.UpsertHubSetting(ctx, "harness_configs", json.RawMessage(`{"a":{"harness":"gemini"}}`), "admin", 0, "managed")
 		require.NoError(t, err)
-		pr, err := s.UpsertHubSetting(ctx, "profiles", json.RawMessage(`{"p":{"runtime":"a"}}`), "admin", 0, "managed")
+		ad, err := s.UpsertHubSetting(ctx, "agent_defaults", json.RawMessage(`{"default_model":"m1"}`), "admin", 0, "managed")
 		require.NoError(t, err)
 		before := settingsRevision(t, s)
 
 		errDelete, errWrite := raceGuarded(
 			func() error {
 				_, err := s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{
-					{Section: "runtimes", ExpectedRevision: rt.Revision, Delete: true},
-				}, map[string]int64{"profiles": pr.Revision}, "", "")
+					{Section: "harness_configs", ExpectedRevision: hc.Revision, Delete: true},
+				}, map[string]int64{"agent_defaults": ad.Revision}, "", "")
 				return err
 			},
 			func() error {
 				_, err := s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{
-					{Section: "profiles", Value: json.RawMessage(`{"p":{"runtime":"a","runtime_class_name":"gvisor"}}`), ExpectedRevision: pr.Revision},
-				}, map[string]int64{"runtimes": rt.Revision}, "admin", "managed")
+					{Section: "agent_defaults", Value: json.RawMessage(`{"default_model":"m2"}`), ExpectedRevision: ad.Revision},
+				}, map[string]int64{"harness_configs": hc.Revision}, "admin", "managed")
 				return err
 			},
 		)
 		requireOneWinner(t, errDelete, errWrite)
 		assert.Equal(t, before+1, settingsRevision(t, s), "one batch, one bump")
-		gotRT, errRT := s.GetHubSetting(ctx, "runtimes")
-		gotPR, errPR := s.GetHubSetting(ctx, "profiles")
-		require.NoError(t, errPR)
+		gotHC, errHC := s.GetHubSetting(ctx, "harness_configs")
+		gotAD, errAD := s.GetHubSetting(ctx, "agent_defaults")
+		require.NoError(t, errAD)
 		if errDelete == nil {
-			require.ErrorIs(t, errRT, store.ErrNotFound)
-			assert.Equal(t, pr.Revision, gotPR.Revision)
+			require.ErrorIs(t, errHC, store.ErrNotFound)
+			assert.Equal(t, ad.Revision, gotAD.Revision)
 		} else {
-			require.NoError(t, errRT)
-			assert.Equal(t, rt.Revision, gotRT.Revision)
-			assert.Equal(t, pr.Revision+1, gotPR.Revision)
+			require.NoError(t, errHC)
+			assert.Equal(t, hc.Revision, gotHC.Revision)
+			assert.Equal(t, ad.Revision+1, gotAD.Revision)
 		}
 	}
 }
 
-// Two saves that merged onto the same runtimes row revision (the runtimes
-// compare-and-swap, ptone/scion#6580) and also write profiles never both
-// commit: the loser gets a conflict and writes neither section.
+// Two saves that merged onto the same operational row revision (compare-and-swap,
+// ptone/scion#6580) and also write a second section never both commit: the loser
+// gets a conflict and writes neither section.
 func TestUpsertHubSettingsGuardedRuntimesCASRace_Postgres(t *testing.T) {
 	s := newPostgresGuardedStore(t)
 	ctx := context.Background()
 	for i := 0; i < guardedRaceRounds; i++ {
-		_ = s.DeleteHubSetting(ctx, "runtimes")
-		_ = s.DeleteHubSetting(ctx, "profiles")
-		rt, err := s.UpsertHubSetting(ctx, "runtimes", json.RawMessage(`{"a":{"type":"kubernetes"}}`), "admin", 0, "managed")
+		_ = s.DeleteHubSetting(ctx, "harness_configs")
+		_ = s.DeleteHubSetting(ctx, "agent_defaults")
+		hc, err := s.UpsertHubSetting(ctx, "harness_configs", json.RawMessage(`{"a":{"harness":"gemini"}}`), "admin", 0, "managed")
 		require.NoError(t, err)
-		save := func(ns string) func() error {
+		save := func(model string) func() error {
 			return func() error {
 				_, err := s.UpsertHubSettingsGuarded(ctx, []store.HubSettingWrite{
-					{Section: "runtimes", Value: json.RawMessage(`{"a":{"type":"kubernetes","namespace":"` + ns + `"}}`), ExpectedRevision: rt.Revision},
-					{Section: "profiles", Value: json.RawMessage(`{"p":{"runtime":"a"}}`), ExpectedRevision: -1},
+					{Section: "harness_configs", Value: json.RawMessage(`{"a":{"harness":"gemini","model":"` + model + `"}}`), ExpectedRevision: hc.Revision},
+					{Section: "agent_defaults", Value: json.RawMessage(`{"default_model":"m1"}`), ExpectedRevision: -1},
 				}, nil, "admin", "managed")
 				return err
 			}
 		}
 		errA, errB := raceGuarded(save("one"), save("two"))
 		requireOneWinner(t, errA, errB)
-		got, err := s.GetHubSetting(ctx, "runtimes")
+		got, err := s.GetHubSetting(ctx, "harness_configs")
 		require.NoError(t, err)
-		assert.Equal(t, rt.Revision+1, got.Revision, "one write, one revision bump")
-		pr, err := s.GetHubSetting(ctx, "profiles")
+		assert.Equal(t, hc.Revision+1, got.Revision, "one write, one revision bump")
+		ad, err := s.GetHubSetting(ctx, "agent_defaults")
 		require.NoError(t, err)
-		assert.Equal(t, int64(1), pr.Revision, "the loser wrote no profiles")
+		assert.Equal(t, int64(1), ad.Revision, "the loser wrote no agent_defaults")
 	}
 }
