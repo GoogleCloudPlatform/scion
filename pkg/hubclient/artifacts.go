@@ -159,6 +159,13 @@ type ArtifactService interface {
 	// backfill into the artifact service (POST /api/v1/admin/attachments/backfill,
 	// ptone/scion#4600).
 	BackfillAttachments(ctx context.Context, req *AttachmentsBackfillRequest) (*AttachmentsBackfillResult, error)
+
+	// HTML artifact interactive discussion operations (ptone/scion#11659).
+	GetHTMLDiscussion(ctx context.Context, id string, seq int) (*HTMLDiscussionResponse, error)
+	GetHTMLThread(ctx context.Context, id, threadID string, seq int) (*HTMLThreadDetailResponse, error)
+	GetHTMLCommentsByIDs(ctx context.Context, id string, seq int, commentIDs []string) (*HTMLCommentsLookupResponse, error)
+	CreateHTMLPending(ctx context.Context, id string, req *CreateHTMLPendingRequest) (*HTMLPendingItem, error)
+	SubmitHTMLDiscussion(ctx context.Context, id string, req *SubmitHTMLDiscussionRequest) (*SubmitHTMLDiscussionResponse, error)
 }
 
 // ArtifactLink describes a share link. It never carries the token.

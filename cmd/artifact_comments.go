@@ -59,6 +59,12 @@ Examples:
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Minute)
 		defer cancel()
+		if artifactCommentsHTMLFlags.html {
+			return runHTMLComments(ctx, client.Artifacts(), cmd.OutOrStdout(), args[0], artifactCommentsHTMLFlags, isJSONOutput())
+		}
+		if artifactCommentsHTMLFlags.hasHTMLOnlyFlags() {
+			return fmt.Errorf("--comment, --thread, --reply-to, --body-file, --operation-id, and --checked-against require --html")
+		}
 		return listReviewComments(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], isJSONOutput())
 	},
 }

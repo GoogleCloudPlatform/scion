@@ -48,12 +48,26 @@ export interface ReviewSubmitDialogResult {
   suppressMentionNotifications: boolean;
 }
 
+export interface HTMLSubmitPreviewItem {
+  id: string;
+  targetLabel: string;
+  body: string;
+  isReply: boolean;
+}
+
+export interface HTMLSubmitPreviewOptions {
+  viewedSeq: number;
+  ownerLabel: string;
+  items: HTMLSubmitPreviewItem[];
+}
+
 @customElement('scion-review-submit-dialog')
 export class ScionReviewSubmitDialog extends LitElement {
   readonly _dialogKeyboard = new DialogKeyboardController(this);
 
   @state() private open = false;
   @state() private check: MentionsCheckResponse | null = null;
+  @state() private htmlPreview: HTMLSubmitPreviewOptions | null = null;
   @state() private selectedGrants: Record<string, 'read' | 'review'> = {};
   @state() private grantPermissions: Record<string, 'read' | 'review'> = {};
   @state() private suppressMentionNotifications = false;
@@ -61,6 +75,7 @@ export class ScionReviewSubmitDialog extends LitElement {
   @query('sl-dialog') private dialogEl?: SlDialog;
 
   private pendingResolve: ((result: ReviewSubmitDialogResult | null) => void) | null = null;
+  private pendingHTMLResolve: ((confirmed: boolean) => void) | null = null;
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
@@ -232,16 +247,32 @@ export class ScionReviewSubmitDialog extends LitElement {
     return `${r.kind}:${r.ref}`;
   }
 
+  /** Opens the dialog in HTML discussion preview mode (hides Markdown-only controls). */
+  askHTMLPreview(opts: HTMLSubmitPreviewOptions): Promise<boolean> {
+    if (this.pendingResolve || this.pendingHTMLResolve) {
+      this.finish(null);
+    }
+    this.check = null;
+    this.htmlPreview = opts;
+    this.open = true;
+    return new Promise<boolean>((resolve) => {
+      this.pendingHTMLResolve = resolve;
+    });
+  }
+
   private finish(result: ReviewSubmitDialogResult | null): void {
     const resolve = this.pendingResolve;
+    const resolveHTML = this.pendingHTMLResolve;
     this.pendingResolve = null;
+    this.pendingHTMLResolve = null;
     this.open = false;
     if (resolve) resolve(result);
+    if (resolveHTML) resolveHTML(result !== null);
   }
 
   private onDialogHide(e: Event): void {
     if (e.composedPath()[0] !== this.dialogEl) return;
-    if (this.pendingResolve) {
+    if (this.pendingResolve || this.pendingHTMLResolve) {
       this.finish(null);
     }
   }
@@ -376,6 +407,54 @@ export class ScionReviewSubmitDialog extends LitElement {
   }
 
   override render(): TemplateResult {
+    if (this.htmlPreview) {
+      const p = this.htmlPreview;
+      return html`
+        <sl-dialog
+          label="Submit HTML review comments"
+          ?open=${this.open}
+          @sl-hide=${this.onDialogHide}
+          @sl-request-close=${this.onDialogRequestClose}
+        >
+          <div class="section">
+            <h3 class="section-title">
+              <sl-icon name="chat-left-text"></sl-icon>
+              Posting on v${p.viewedSeq} (${p.items.length}
+              ${p.items.length === 1 ? 'item' : 'items'})
+            </h3>
+            <ul class="recipient-list">
+              ${p.items.map(
+                (it) => html`
+                  <li class="recipient-row">
+                    <div class="recipient-text">
+                      <div class="recipient-name-line">
+                        <strong>${it.isReply ? 'Reply' : it.targetLabel}</strong>
+                      </div>
+                      <div class="recipient-note">${it.body}</div>
+                    </div>
+                  </li>
+                `
+              )}
+            </ul>
+            <p class="muted-note">
+              Visible to everyone with read access to this artifact. ${p.ownerLabel} will be
+              notified. No new artifact version will be published.
+            </p>
+          </div>
+
+          <div slot="footer" class="footer-actions">
+            <sl-button variant="default" @click=${() => this.finish(null)}>Cancel</sl-button>
+            <sl-button
+              variant="primary"
+              @click=${() => this.finish({ grants: [], suppressMentionNotifications: false })}
+            >
+              Submit ${p.items.length}
+            </sl-button>
+          </div>
+        </sl-dialog>
+      `;
+    }
+
     const recipients = this.check?.recipients ?? [];
     const willNotify = recipients.filter((r) => r.status === 'will_notify');
     const noAccess = recipients.filter((r) => r.status === 'no_access');

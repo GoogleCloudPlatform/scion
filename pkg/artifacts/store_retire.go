@@ -402,6 +402,21 @@ func (s *sqlStore) deleteArtifactTx(ctx context.Context, tx *sql.Tx, artifactID 
 		return DeleteResult{}, fmt.Errorf("artifacts: drop review requests: %w", err)
 	}
 	res.ReviewRequests = int(requestsRemoved)
+	// Clear all HTML discussion rows atomically in FK-safe order.
+	for _, tbl := range []string{
+		"artifact_html_mention",
+		"artifact_html_comment",
+		"artifact_html_thread",
+		"artifact_html_pending",
+		"artifact_html_presence",
+		"artifact_html_notice",
+		"artifact_html_operation",
+		"artifact_html_change",
+	} {
+		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM `+tbl+` WHERE artifact_id = ?`), artifactID); err != nil {
+			return DeleteResult{}, fmt.Errorf("artifacts: drop %s: %w", tbl, err)
+		}
+	}
 	if err := s.insertEvent(ctx, tx, artifactID, EventDeleted, opts.Actor, now,
 		map[string]any{
 			"grantsRemoved":         res.Grants,

@@ -150,6 +150,9 @@
 - [artifact.review.request.withdraw](#artifactreviewrequestwithdraw) — Withdraw an open review request on an artifact (ptone/scion#9296, ptone/scion#9307); 404 while the hub.artifacts_review_requests experiment is off, when the caller cannot read the artifact, or when the request does not exist; allowed for the request's requester when their credential permits artifact.request_review in the artifact's home scope (agents may withdraw only requests they made, subject to the same check), or for the artifact owner, admin grantee, or steward via adminAuthorityWith (which requires artifact.manage in the home scope); 409 request_closed if the request is no longer open; raised grants are left in place
 - [artifact.review.request.dismiss](#artifactreviewrequestdismiss) — Dismiss the caller's own open review request on an artifact with an optional note (ptone/scion#9296, ptone/scion#9306); 404 while the hub.artifacts_review_requests experiment is off, when the caller's credential does not permit artifact.read in the artifact's home scope, or when no open request exists for the caller; session callers who lost read access via role or grant removal can still dismiss and receive only the request row; rate limited per user (LimitReviewRequestDismiss)
 - [artifact.review.mentions.check](#artifactreviewmentionscheck) — Pre-submit @mention access and same-project grant-at-submit eligibility check for artifact reviews (ptone/scion#5114, ptone/scion#11659); 404 while both hub.artifacts_review_mentions and hub.artifacts_html_reviews are off, requires review write access on the artifact, rate limited per principal (LimitMentionsCheck)
+- [artifact.htmldiscussion.read](#artifacthtmldiscussionread) — Read HTML artifact interactive discussion threads, thread details, and comments by ID (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off, non-project scoped, or caller cannot read
+- [artifact.htmldiscussion.changes](#artifacthtmldiscussionchanges) — Authenticated SSE stream of HTML artifact discussion revision and publication invalidations (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or caller cannot read; capped at 6 concurrent streams per principal per replica with periodic reauthorization and SSEMaxConnectionAge
+- [artifact.htmldiscussion.write](#artifacthtmldiscussionwrite) — Manage caller's own private pending HTML review comments and atomically submit them to the shared discussion (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or pending item belongs to another principal; requires review write access and rate limited per principal
 - [artifact.version.upload](#artifactversionupload) — Upload one manifest file of a pending version; only the principal that started the version may upload to it
 - [artifact.version.finalize](#artifactversionfinalize) — Finalize a pending version once every file has arrived, making it ready (and current unless a later one is); only the principal that started it may finalize it, and a review is checked against its base
 - [artifact.version.view](#artifactversionview) — Get a view URL for a ready version whose entry is HTML: a capability, valid for a limited time, that serves only that version's files under /api/v1/artifacts/view/ in the sandboxed viewer (see the view exemption); the caller needs only the read check
@@ -6411,6 +6414,119 @@
 ### Tests
 
 - `pkg/hub:TestArtifactReviewMentions_CheckEndpoint`
+
+---
+
+## artifact.htmldiscussion.read
+
+**Domain:** artifact
+
+**Description:** Read HTML artifact interactive discussion threads, thread details, and comments by ID (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off, non-project scoped, or caller cannot read
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/artifacts/{id}/html-discussion` |
+| http_route | GET | `/api/v1/artifacts/{id}/html-discussion/threads/{threadId}` |
+| http_route | GET | `/api/v1/artifacts/{id}/html-discussion/comments` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+
+**Base Permission:** `artifact.read`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `read-one`
+
+**Denial Codes:** `not_found`, `experiment_disabled`
+
+### Tests
+
+- `pkg/artifacts:TestHTMLDiscussionFourFlagCombinations`
+- `pkg/artifacts:TestHTMLDiscussionPhase1GuardsAndAuth`
+
+---
+
+## artifact.htmldiscussion.changes
+
+**Domain:** artifact
+
+**Description:** Authenticated SSE stream of HTML artifact discussion revision and publication invalidations (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or caller cannot read; capped at 6 concurrent streams per principal per replica with periodic reauthorization and SSEMaxConnectionAge
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| sse | GET | `/api/v1/artifacts/{id}/html-discussion/changes` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+
+**Base Permission:** `artifact.read`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `read-one`
+
+**Denial Codes:** `not_found`, `experiment_disabled`, `rate_limited`
+
+### Tests
+
+- `pkg/hub/artifacthtml:TestServeChangesImmediateGapLocalSignalAndRevocation`
+
+---
+
+## artifact.htmldiscussion.write
+
+**Domain:** artifact
+
+**Description:** Manage caller's own private pending HTML review comments and atomically submit them to the shared discussion (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or pending item belongs to another principal; requires review write access and rate limited per principal
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/artifacts/{id}/html-discussion/pending` |
+| http_route | POST | `/api/v1/artifacts/{id}/html-discussion/pending` |
+| http_route | PUT | `/api/v1/artifacts/{id}/html-discussion/pending/{itemId}` |
+| http_route | DELETE | `/api/v1/artifacts/{id}/html-discussion/pending/{itemId}` |
+| http_route | POST | `/api/v1/artifacts/{id}/html-discussion/pending/discard` |
+| http_route | POST | `/api/v1/artifacts/{id}/html-discussion/submit` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+
+**Base Permission:** `artifact.create`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `create-resource`, `update-resource`, `delete-resource`
+
+### Audit
+
+- **Event Type:** `artifact_html_comment / artifact_html_operation (immutable posted comment + 24h operation receipt)`
+- **Context Fields:** artifact_id, author_kind, author_ref, operation_id
+- **Before Fields:** artifact_id, pending_item_id
+- **After Fields:** comment_id, thread_id, revision
+- **Atomic:** Yes
+
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `rate_limited`, `operation_conflict`, `pending_conflict`, `stale_publication`
+
+### Tests
+
+- `pkg/artifacts:TestHTMLDiscussionStoreLifecycleAndCleanup`
+- `pkg/artifacts:TestHTMLDiscussionPhase1GuardsAndAuth`
 
 ---
 

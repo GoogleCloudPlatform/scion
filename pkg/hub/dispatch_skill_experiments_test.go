@@ -84,6 +84,7 @@ func TestDispatchExperimentNames_CoverPlatformSkillGates(t *testing.T) {
 		experiments.SystemOne:               "the scion-triggers System One match rules section",
 		experiments.ChatTriggers:            "the scion-triggers Chat triggers section",
 		experiments.TriggersTargetAgentRead: "the scion-triggers Reading triggers that message you section",
+		experiments.ArtifactsHTMLReviews:    "the scion-artifacts HTML review guide and section",
 	} {
 		if _, ok := refs[id]; !ok {
 			t.Errorf("no platform skill gates on %s; %s is expected to", id, owner)
@@ -108,6 +109,7 @@ func TestSkillGateExperiments_Dispatched(t *testing.T) {
 		experiments.SystemOne,
 		experiments.ChatTriggers,
 		experiments.TriggersTargetAgentRead,
+		experiments.ArtifactsHTMLReviews,
 	} {
 		exp, ok := experiments.Default().Lookup(id)
 		if !ok {

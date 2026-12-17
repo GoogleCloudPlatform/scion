@@ -94,6 +94,8 @@ export interface MentionAcceptDetail {
   slug: string;
   /** The start index of the `@` trigger in the textarea value. */
   triggerStart: number;
+  /** Typed principal identity when the candidate carries a stable ID. */
+  principal?: { kind: 'agent' | 'user'; ref: string };
 }
 
 /** Human member for mention autocomplete (v2). */
@@ -120,6 +122,7 @@ interface MentionCandidate {
   /** True when the candidate is shown as `Name` + `email` and inserts `@email`. */
   disambiguated?: boolean | undefined;
   kind: 'agent' | 'user';
+  ref?: string | undefined;
   avatarUrl: string | undefined;
 }
 
@@ -626,6 +629,7 @@ export class ScionMentionAutocomplete extends LitElement {
         slug: rawSlug,
         name: agent.name || '',
         kind: 'agent',
+        ref: agent.id || undefined,
         avatarUrl: undefined,
       });
     }
@@ -642,6 +646,7 @@ export class ScionMentionAutocomplete extends LitElement {
             slug,
             name: member.name || member.email,
             kind: 'agent',
+            ref: member.id || undefined,
             avatarUrl: member.avatarUrl,
           });
         }
@@ -667,6 +672,7 @@ export class ScionMentionAutocomplete extends LitElement {
           email: email || undefined,
           displaySlug,
           kind: 'user',
+          ref: member.id || undefined,
           avatarUrl: member.avatarUrl,
         });
       } else if (email) {
@@ -678,6 +684,7 @@ export class ScionMentionAutocomplete extends LitElement {
           displaySlug: displaySlug || undefined,
           disambiguated: Boolean(displayName),
           kind: 'user',
+          ref: member.id || undefined,
           avatarUrl: member.avatarUrl,
         });
       } else if (displaySlug) {
@@ -686,6 +693,7 @@ export class ScionMentionAutocomplete extends LitElement {
           name: displayName,
           displaySlug,
           kind: 'user',
+          ref: member.id || undefined,
           avatarUrl: member.avatarUrl,
         });
       }
@@ -752,6 +760,7 @@ export class ScionMentionAutocomplete extends LitElement {
         detail: {
           slug: candidate.slug,
           triggerStart: this.triggerStart,
+          ...(candidate.ref ? { principal: { kind: candidate.kind, ref: candidate.ref } } : {}),
         },
         bubbles: true,
         composed: true,

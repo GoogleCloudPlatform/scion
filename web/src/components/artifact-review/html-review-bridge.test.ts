@@ -1,0 +1,365 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+
+import { HTML_REVIEW_PROTOCOL, HTMLReviewBridge } from './html-review-bridge.js';
+import type { HTMLSelectionEvent } from './html-review-bridge.js';
+
+describe('HTMLReviewBridge', () => {
+  it('bootstraps MessageChannel, validates protocol/mountId/file/rects, and destroys cleanly', async () => {
+    let transferredPort: MessagePort | null = null;
+    let bootstrapMsg: Record<string, unknown> | null = null;
+
+    const fakeIframe = {
+      contentWindow: {
+        postMessage(msg: Record<string, unknown>, targetOrigin: string, transfer?: Transferable[]) {
+          expect(targetOrigin).toBe('*');
+          bootstrapMsg = msg;
+          transferredPort = (transfer?.[0] as MessagePort) ?? null;
+        },
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const selections: HTMLSelectionEvent[] = [];
+    const readySpy = vi.fn();
+    const bridge = new HTMLReviewBridge({
+      onReady: readySpy,
+      onSelection: (sel) => selections.push(sel),
+    });
+    bridge.setAllowedFiles(['index.html']);
+
+    expect(bridge.attach(fakeIframe, 'dark')).toBe(true);
+    expect(bootstrapMsg).not.toBeNull();
+    expect(bootstrapMsg!.type).toBe(`${HTML_REVIEW_PROTOCOL}:bootstrap`);
+    expect(bootstrapMsg!.theme).toBe('dark');
+    expect(typeof bootstrapMsg!.mountId).toBe('string');
+    expect((bootstrapMsg!.mountId as string).length).toBe(32);
+    expect(transferredPort).not.toBeNull();
+
+    const port = transferredPort!;
+    port.start();
+
+    // Wrong mountId is rejected.
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: 'wrong-id',
+      generation: bootstrapMsg!.generation,
+      type: 'ready',
+      file: 'index.html',
+      capabilities: ['element-tag'],
+    });
+
+    // Valid ready message is accepted.
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'ready',
+      file: 'index.html',
+      capabilities: ['element-tag'],
+    });
+
+    // SEC-2: Unknown fields and oversized payloads are rejected.
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'hero',
+      excerpt: 'ok',
+      rects: [],
+      extraEvilField: true,
+    });
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'hero',
+      excerpt: 'x'.repeat(20000),
+      rects: [],
+    });
+
+    // Prototype-key message types must be dropped cleanly without throwing.
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'constructor',
+    });
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'toString',
+    });
+
+    // Unlisted file is rejected.
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'evil.html',
+      tag: 'hero',
+      excerpt: 'nope',
+      rects: [{ x: 1, y: 2, width: 10, height: 10 }],
+    });
+
+    // Valid selection with one nonfinite rect filters out only the bad rect.
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'pricing-annual',
+      excerpt: 'Annual Plan',
+      rects: [
+        { x: 10, y: 20, width: 200, height: 100 },
+        { x: Number.NaN, y: 0, width: 10, height: 10 },
+      ],
+    });
+
+    await vi.waitFor(() => {
+      expect(readySpy).toHaveBeenCalledWith('index.html', ['element-tag']);
+      expect(selections).toHaveLength(1);
+    });
+    expect(selections[0]).toEqual({
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'pricing-annual',
+      excerpt: 'Annual Plan',
+      rects: [{ x: 10, y: 20, width: 200, height: 100 }],
+    });
+
+    // Unconditional teardown drops subsequent messages.
+    bridge.destroy();
+    port.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'hero',
+      excerpt: 'after destroy',
+      rects: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(selections).toHaveLength(1);
+    port.close();
+  });
+
+  it('strips control and bidi formatting characters from excerpts and rejects unsafe file/tag values', async () => {
+    let transferredPort: MessagePort | null = null;
+    let bootstrapMsg: Record<string, unknown> | null = null;
+
+    const fakeIframe = {
+      contentWindow: {
+        postMessage(
+          msg: Record<string, unknown>,
+          _targetOrigin: string,
+          transfer?: Transferable[]
+        ) {
+          bootstrapMsg = msg;
+          transferredPort = (transfer?.[0] as MessagePort) ?? null;
+        },
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const selections: HTMLSelectionEvent[] = [];
+    const bridge = new HTMLReviewBridge({
+      onSelection: (sel) => selections.push(sel),
+    });
+
+    expect(bridge.attach(fakeIframe, 'light')).toBe(true);
+    const port = transferredPort!;
+    port.start();
+
+    const base = {
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+      type: 'selection',
+      selectionKind: 'element',
+      rects: [{ x: 1, y: 2, width: 30, height: 15 }],
+    };
+
+    // Unsafe file or tag with control/bidi characters is rejected even without allowedFiles.
+    port.postMessage({ ...base, file: 'index\u202E.html', tag: 'hero', excerpt: 'bad file bidi' });
+    port.postMessage({ ...base, file: 'index.html\u0000', tag: 'hero', excerpt: 'bad file nul' });
+    port.postMessage({ ...base, file: 'index.html', tag: 'hero\u2066', excerpt: 'bad tag bidi' });
+    port.postMessage({ ...base, file: 'index.html', tag: 'hero\u0007', excerpt: 'bad tag ctrl' });
+
+    // Excerpt containing U+202E, U+2066, U+200B, and NUL is cleaned before delivery.
+    port.postMessage({
+      ...base,
+      file: 'index.html',
+      tag: 'hero-title',
+      excerpt: 'Hello\u202E \u2066World\u200B!\u0000',
+    });
+
+    // Valid multi-line excerpt passes cleanly with normalized whitespace.
+    port.postMessage({
+      ...base,
+      file: 'index.html',
+      tag: 'pricing-card',
+      excerpt: 'Annual\tPlan\n$99/yr',
+    });
+
+    await vi.waitFor(() => {
+      expect(selections).toHaveLength(2);
+    });
+    expect(selections[0]).toEqual({
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'hero-title',
+      excerpt: 'Hello World!',
+      rects: [{ x: 1, y: 2, width: 30, height: 15 }],
+    });
+    expect(selections[1]).toEqual({
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'pricing-card',
+      excerpt: 'Annual Plan $99/yr',
+      rects: [{ x: 1, y: 2, width: 30, height: 15 }],
+    });
+
+    bridge.destroy();
+    port.close();
+  });
+
+  it('rejects stale mounts after re-attach, oversized nested values, and unexpected transferred ports', async () => {
+    const ports: MessagePort[] = [];
+    const bootstraps: Record<string, unknown>[] = [];
+
+    const fakeIframe = {
+      contentWindow: {
+        postMessage(
+          msg: Record<string, unknown>,
+          _targetOrigin: string,
+          transfer?: Transferable[]
+        ) {
+          bootstraps.push(msg);
+          if (transfer?.[0]) {
+            ports.push(transfer[0] as MessagePort);
+          }
+        },
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const selections: HTMLSelectionEvent[] = [];
+    const bridge = new HTMLReviewBridge({
+      onSelection: (sel) => selections.push(sel),
+    });
+
+    // Attach generation 1, then re-attach generation 2.
+    expect(bridge.attach(fakeIframe, 'light')).toBe(true);
+    expect(bridge.attach(fakeIframe, 'light')).toBe(true);
+    expect(ports).toHaveLength(2);
+    const stalePort = ports[0];
+    const activePort = ports[1];
+    stalePort.start();
+    activePort.start();
+
+    // Message on stale mount port (gen 1) must be dropped.
+    stalePort.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstraps[0].mountId,
+      generation: bootstraps[0].generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'stale-card',
+      excerpt: 'from stale mount',
+      rects: [],
+    });
+
+    // Stale generation sent on active port must also be dropped.
+    activePort.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstraps[1].mountId,
+      generation: bootstraps[0].generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'stale-gen',
+      excerpt: 'wrong generation',
+      rects: [],
+    });
+
+    // Deeply nested value (> depth 4) must be rejected.
+    activePort.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstraps[1].mountId,
+      generation: bootstraps[1].generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'deep-nest',
+      excerpt: 'ok',
+      rects: [[[[[{ x: 1 }]]]]],
+    });
+
+    // Unexpected transferred MessagePort on MessagePort must be rejected.
+    const extraChannel = new MessageChannel();
+    activePort.postMessage(
+      {
+        protocol: HTML_REVIEW_PROTOCOL,
+        mountId: bootstraps[1].mountId,
+        generation: bootstraps[1].generation,
+        type: 'selection',
+        selectionKind: 'element',
+        file: 'index.html',
+        tag: 'transferred-port',
+        excerpt: 'ok',
+        rects: [],
+      },
+      [extraChannel.port2]
+    );
+
+    // Valid message on active port (gen 2) succeeds, proving all prior ones were dropped.
+    activePort.postMessage({
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstraps[1].mountId,
+      generation: bootstraps[1].generation,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: 'active-card',
+      excerpt: 'valid',
+      rects: [],
+    });
+
+    await vi.waitFor(() => {
+      expect(selections).toHaveLength(1);
+    });
+    expect(selections[0].tag).toBe('active-card');
+
+    extraChannel.port1.close();
+    bridge.destroy();
+    stalePort.close();
+    activePort.close();
+  });
+});

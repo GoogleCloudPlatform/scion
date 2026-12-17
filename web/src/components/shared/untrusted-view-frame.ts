@@ -26,7 +26,7 @@
  * cookies or storage; the referrer is never sent.
  */
 
-import { html, css } from 'lit';
+import { html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { getBrandName } from '../../client/branding.js';
 
@@ -44,6 +44,10 @@ export interface UntrustedViewFrameOptions {
   title: string;
   /** The publisher as shown to the viewer (principalLabel). */
   owner: string;
+  /** Detail-only iframe load callback for HTML review bridge bootstrap. */
+  onLoad?: ((e: Event) => void) | undefined;
+  /** Detail-only pointer-transparent highlight overlay clipped to the frame. */
+  overlay?: TemplateResult | undefined;
 }
 
 /**
@@ -59,12 +63,16 @@ export function renderUntrustedViewFrame(opts: UntrustedViewFrameOptions): Templ
         <sl-icon name="shield-lock"></sl-icon>
         Content published by ${opts.owner} · runs sandboxed, isolated from ${getBrandName()}
       </div>
-      <iframe
-        title=${`${opts.title} (sandboxed)`}
-        sandbox=${UNTRUSTED_VIEW_SANDBOX}
-        referrerpolicy="no-referrer"
-        src=${opts.url}
-      ></iframe>
+      <div class="untrusted-frame-wrap">
+        <iframe
+          title=${`${opts.title} (sandboxed)`}
+          sandbox=${UNTRUSTED_VIEW_SANDBOX}
+          referrerpolicy="no-referrer"
+          src=${opts.url}
+          @load=${opts.onLoad ?? nothing}
+        ></iframe>
+        ${opts.overlay ?? nothing}
+      </div>
     </div>
   `;
 }
@@ -89,6 +97,10 @@ export const untrustedViewFrameStyles = css`
     background: var(--sl-color-warning-50, #fffbeb);
     border-bottom: 1px solid var(--sl-color-warning-300, #fcd34d);
   }
+  .untrusted-frame-wrap {
+    position: relative;
+    overflow: hidden;
+  }
   .untrusted iframe {
     display: block;
     width: 100%;
@@ -96,6 +108,7 @@ export const untrustedViewFrameStyles = css`
     border: none;
     background: #ffffff;
   }
+  .untrusted:fullscreen .untrusted-frame-wrap,
   .untrusted:fullscreen iframe {
     height: 100%;
     flex: 1;

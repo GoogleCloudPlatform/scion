@@ -61,6 +61,7 @@ leaf        versionskew
 
 area        analyticsexport
 area        appbinding projecttransfer
+area        artifacthtml
 area        artifactmentions
 area        authz/accessconstraint
 area        convertadopt

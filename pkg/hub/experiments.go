@@ -232,6 +232,7 @@ var dispatchExperimentNames = []string{
 	experiments.TriggersTargetAgentRead,
 	experiments.MessageDeliveryStatus,
 	experiments.SubstrateSnapshots,
+	experiments.ArtifactsHTMLReviews,
 }
 
 // dispatchExperiments returns the dispatch experiments that are enabled

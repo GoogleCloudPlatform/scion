@@ -20,15 +20,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/linkcipher"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/google/uuid"
 )
 
 // artifactStoreState tracks the startup lifecycle of the server's artifact
@@ -168,6 +174,46 @@ func (s *Server) artifactsHandler() http.Handler {
 	svc.SetSameProjectTargetChecker(func(ctx context.Context, projectID, kind, ref string) (bool, error) {
 		return isSameProjectMentionTarget(ctx, s, projectID, kind, ref)
 	})
+	htmlCoord := artifacthtml.NewCoordinator(artifacthtml.NoticeDeps{
+		ArtifactStore:    s.ArtifactStore,
+		FeatureEnabled:   func() bool { return s.experimentEnabled(experiments.ArtifactsHTMLReviews) },
+		CanRecipientRead: svc.PrincipalCanRead,
+		ActorLabel:       s.reviewerLabel,
+		DeliverUserNotice: func(ctx context.Context, p artifacthtml.OwnerNoticePayload) error {
+			return deliverHTMLOwnerUserNotice(ctx, s, p)
+		},
+		DeliverAgentNotice: func(ctx context.Context, p artifacthtml.OwnerNoticePayload) error {
+			return deliverHTMLOwnerAgentNotice(ctx, s, p)
+		},
+		MaxConnectionAge: func() time.Duration {
+			base := s.config.SSEMaxConnectionAge
+			if base <= 0 {
+				base = config.SSEDefaultMaxConnectionAge
+			}
+			u := s.config.SSEMaxAgeJitter
+			if u == nil {
+				u = mathrand.Float64
+			}
+			return config.JitterLifetime(base, 1, u())
+		},
+	})
+	svc.SetHTMLChangesHandler(func(w http.ResponseWriter, r *http.Request, req artifacts.HTMLChangesStreamRequest) {
+		baseReauth := req.Reauthorize
+		req.Reauthorize = func(ctx context.Context) (bool, error) {
+			if !s.bearerStillValid(ctx) {
+				return false, nil
+			}
+			if baseReauth == nil {
+				return true, nil
+			}
+			return baseReauth(ctx)
+		}
+		htmlCoord.ServeChanges(w, r, req)
+	})
+	svc.SetHTMLDiscussionCommitHook(htmlCoord.OnCommit)
+	s.mu.Lock()
+	s.artifactHTMLCoord = htmlCoord
+	s.mu.Unlock()
 	svc.SetLogger(s.artifactLog)
 	// Share-link reads are rate limited per client, read through the
 	// hub's trusted proxies the same way as its other pre-auth limits.
@@ -236,6 +282,9 @@ const artifactReapBatch = 500
 // uploads and expired artifacts, deletes idle review session rows and
 // reclaims unreferenced blobs.
 func (s *Server) startArtifactReaper(ctx context.Context) {
+	if coord := getArtifactHTMLCoord(s); coord != nil {
+		coord.StartNoticeWorker(ctx, artifacthtml.DefaultNoticeDrainInterval)
+	}
 	go func() {
 		// The sponsor backfill runs once at start, so artifacts of agents
 		// that are live at upgrade time get their delegating user recorded
@@ -339,6 +388,14 @@ func (s *Server) reapArtifactVersions(ctx context.Context) {
 		slog.WarnContext(ctx, "artifacts: reaping expired share links failed", "error", err)
 	} else if n > 0 {
 		slog.InfoContext(ctx, "artifacts: reaped expired share links", "count", n)
+	}
+	if n, err := st.ReapExpiredHTMLDiscussion(ctx, now); err != nil {
+		slog.WarnContext(ctx, "artifacts: reaping expired html discussion rows failed", "error", err)
+	} else if n > 0 {
+		slog.InfoContext(ctx, "artifacts: reaped expired html discussion rows", "count", n)
+	}
+	if coord := getArtifactHTMLCoord(s); coord != nil {
+		coord.DrainNotices(ctx)
 	}
 	s.backfillArtifactSponsors(ctx, st)
 	s.reconcileArtifactOwners(ctx, st, now)
@@ -535,4 +592,92 @@ func shareLinkClientKey(r *http.Request, trusted []*net.IPNet) string {
 		return key
 	}
 	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
+func getArtifactHTMLCoord(s *Server) *artifacthtml.Coordinator {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.artifactHTMLCoord
+}
+
+func deliverHTMLOwnerUserNotice(ctx context.Context, s *Server, p artifacthtml.OwnerNoticePayload) error {
+	if s == nil || s.store == nil || p.RecipientRef == "" {
+		return artifacthtml.ErrNoticeSuppressed
+	}
+	owner, err := s.store.GetUser(ctx, p.RecipientRef)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return artifacthtml.ErrNoticeSuppressed
+		}
+		return err
+	}
+	if owner == nil || (owner.Status != "" && owner.Status != "active") {
+		return artifacthtml.ErrNoticeSuppressed
+	}
+	projectID := uuid.Nil.String()
+	if id, err := uuid.Parse(p.ProjectID); err == nil && id.String() == p.ProjectID {
+		projectID = p.ProjectID
+	}
+	notif := &store.Notification{
+		ID:             uuid.NewString(),
+		SubscriptionID: store.CreatorFallbackSubscriptionID,
+		AgentID:        uuid.Nil.String(),
+		ProjectID:      projectID,
+		SubscriberType: store.SubscriberTypeUser,
+		SubscriberID:   owner.ID,
+		Status:         store.NotificationStatusArtifactReviewSubmitted,
+		Kind:           store.NotificationKindArtifactReviewSummary,
+		ResourceType:   store.NotificationResourceArtifact,
+		ResourceID:     p.ArtifactID,
+		Message:        p.MessageText,
+		CreatedAt:      time.Now().UTC(),
+	}
+	if err := s.store.CreateNotification(ctx, notif); err != nil {
+		return err
+	}
+	if s.events != nil {
+		s.events.PublishUserNotification(ctx, notif)
+	}
+	return nil
+}
+
+func deliverHTMLOwnerAgentNotice(ctx context.Context, s *Server, p artifacthtml.OwnerNoticePayload) error {
+	if s == nil || s.store == nil || p.RecipientRef == "" {
+		return artifacthtml.ErrNoticeSuppressed
+	}
+	agent, err := s.store.GetAgent(ctx, p.RecipientRef)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return artifacthtml.ErrNoticeSuppressed
+		}
+		return err
+	}
+	if agent == nil || !agent.DeletedAt.IsZero() || reincarnationInFlight(agent) {
+		return artifacthtml.ErrNoticeSuppressed
+	}
+	if heldNoticeWithheld(ctx, s.store, s.recordLog(), agent, heldNoticeArtifactReview) {
+		return artifacthtml.ErrNoticeSuppressed
+	}
+	if s.canAutoWakeActionAsker(ctx, agent) {
+		if s.queueAutoWake(agent, artifactNoticeAutoWakeItem(s, p.ArtifactID, agent.ID, p.MessageText, "HTML discussion notice", nil)) {
+			return nil
+		}
+		return errors.New("hub shutting down; could not wake agent")
+	}
+	if state.Phase(store.EffectiveRestingPhase(agent)) == state.PhaseSuspended {
+		return artifacthtml.ErrNoticeSuppressed
+	}
+	_, storeMsg, err := s.dispatchReviewRequestDismissNotice(ctx, agent, p.MessageText, nil, false)
+	if err != nil {
+		if storeMsg != nil {
+			fctx, fcancel := finalizationContext(ctx)
+			_ = s.markFailed(fctx, storeMsg.ID, err.Error())
+			fcancel()
+		}
+		return err
+	}
+	return nil
 }

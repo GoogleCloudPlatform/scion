@@ -51,6 +51,7 @@
         "experiments.hub.agent_edit_held:boolean",
         "experiments.hub.agent_secrets:boolean",
         "experiments.hub.artifact_archive:boolean",
+        "experiments.hub.artifacts_html_reviews:boolean",
         "experiments.hub.artifacts_open_review_check:boolean",
         "experiments.hub.artifacts_review_drafts:boolean",
         "experiments.hub.artifacts_review_mentions:boolean",

@@ -63,6 +63,7 @@ import {
 import { ACCOUNT_TEARDOWN_EVENT } from '../../utils/auth.js';
 import {
   ARTIFACT_MANAGE_ACCESS_FLAG,
+  ARTIFACTS_HTML_REVIEWS_FLAG,
   ARTIFACTS_OPEN_REVIEW_CHECK_FLAG,
   ARTIFACTS_REVIEW_DRAFTS_FLAG,
   ARTIFACTS_REVIEW_MENTIONS_FLAG,
@@ -70,6 +71,13 @@ import {
   CODE_SPAN_MENTIONS_FLAG,
   isFeatureEnabled,
 } from '../../utils/feature-flags.js';
+import {
+  loadHTMLReview,
+  type HTMLHighlightRect,
+  type HTMLReviewBridgeLike,
+  type HTMLReviewPanelElement,
+  type HTMLReviewThemeChoice,
+} from '../artifact-review/html-review-loader.js';
 import { formatInstant, formatRelative } from '../../utils/time.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import { touchMenuItemStyles } from '../shared/touch-styles.js';
@@ -607,6 +615,14 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private view: ViewResponse | null = null;
   @state() private viewError: string | null = null;
   @state() private viewExpired = false;
+  @state() private htmlReviewOpen = false;
+  @state() private htmlReviewReady = false;
+  @state() private htmlReviewArmed = false;
+  @state() private htmlReviewTheme: HTMLReviewThemeChoice = 'system';
+  @state() private htmlHighlightRects: HTMLHighlightRect[] = [];
+  private htmlBridge: HTMLReviewBridgeLike | null = null;
+  private htmlFrameEl: HTMLIFrameElement | null = null;
+  private htmlReviewGen = 0;
   private viewTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Generations of the page load and of the view mint. An answer that
@@ -852,6 +868,30 @@ export class ScionPageArtifactDetail extends LitElement {
       .entry-bar .buttons {
         display: flex;
         gap: 0.5rem;
+      }
+      .html-review-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem);
+        gap: 1rem;
+        align-items: start;
+      }
+      @media (max-width: 960px) {
+        .html-review-layout {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      .html-highlight-layer {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+      }
+      .html-highlight-box {
+        position: absolute;
+        border: 2px solid var(--scion-primary);
+        border-radius: var(--scion-radius-sm);
+        pointer-events: none;
+        box-sizing: border-box;
       }
       .image-frame {
         border: 1px solid var(--scion-border, #e2e8f0);
@@ -1594,6 +1634,7 @@ export class ScionPageArtifactDetail extends LitElement {
     this.view = null;
     this.viewError = null;
     this.viewExpired = false;
+    this.teardownHtmlReview();
     this.previewOpenGen++;
     this.previewFile = null;
     this.standaloneOpenGen++;
@@ -1836,6 +1877,7 @@ export class ScionPageArtifactDetail extends LitElement {
     this.removeLeaveGuard = null;
     this.draftLoadGen++;
     this.disposeDraftController();
+    this.teardownHtmlReview();
     super.disconnectedCallback();
     this.heartbeat?.stop();
     this.heartbeat = null;
@@ -4351,6 +4393,17 @@ export class ScionPageArtifactDetail extends LitElement {
         ${this.viewExpired
           ? nothing
           : html`<span class="buttons">
+              ${!this.standaloneMode && isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG)
+                ? html`<sl-button
+                    size="small"
+                    variant=${this.htmlReviewOpen ? 'primary' : 'default'}
+                    class="html-review-toggle"
+                    @click=${(): void => void this.toggleHtmlReview(v)}
+                  >
+                    <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
+                    ${this.htmlReviewOpen ? 'Review on' : 'Review'}
+                  </sl-button>`
+                : nothing}
               ${this.standaloneMode
                 ? html`<sl-button
                     size="small"
@@ -4375,9 +4428,124 @@ export class ScionPageArtifactDetail extends LitElement {
                     </sl-button>`}
             </span>`}
       </div>
-      ${renderUntrustedViewFrame({ url: this.view.url, title: this.data!.artifact.title, owner })}
+      <div class=${this.htmlReviewOpen ? 'html-review-layout' : ''}>
+        ${renderUntrustedViewFrame({
+          url: this.view.url,
+          title: this.data!.artifact.title,
+          owner,
+          onLoad: this.standaloneMode ? undefined : this.onHtmlFrameLoad,
+          overlay:
+            this.htmlReviewOpen && this.htmlHighlightRects.length > 0
+              ? html`<div class="html-highlight-layer" aria-hidden="true">
+                  ${this.htmlHighlightRects.map(
+                    (r) =>
+                      html`<div
+                        class="html-highlight-box"
+                        style=${`left:${r.x}px;top:${r.y}px;width:${r.width}px;height:${r.height}px;`}
+                      ></div>`
+                  )}
+                </div>`
+              : undefined,
+        })}
+        ${this.htmlReviewOpen && this.htmlReviewReady
+          ? html`<scion-html-review-panel
+              .artifactId=${this.data!.artifact.id}
+              .viewedSeq=${v.seq}
+              .ownerLabel=${owner}
+              .armed=${this.htmlReviewArmed}
+              .themeChoice=${this.htmlReviewTheme}
+              .mentionsEnabled=${false}
+              @html-review-arm-toggle=${this.onHtmlArmToggle}
+              @html-review-locate=${this.onHtmlLocate}
+              @html-review-theme=${this.onHtmlTheme}
+              @html-review-close=${this.teardownHtmlReview}
+            ></scion-html-review-panel>`
+          : nothing}
+      </div>
     `;
   }
+
+  private teardownHtmlReview = (): void => {
+    this.htmlReviewGen++;
+    this.htmlReviewOpen = false;
+    this.htmlReviewArmed = false;
+    this.htmlHighlightRects = [];
+    this.htmlBridge?.destroy();
+    this.htmlBridge = null;
+  };
+
+  private async toggleHtmlReview(v: ArtifactVersion): Promise<void> {
+    if (this.htmlReviewOpen) {
+      this.teardownHtmlReview();
+      return;
+    }
+    const gen = ++this.htmlReviewGen;
+    this.htmlReviewOpen = true;
+    const loaded = await loadHTMLReview();
+    if (gen !== this.htmlReviewGen || !this.htmlReviewOpen) return;
+    this.htmlReviewReady = true;
+    const bridge = loaded.createBridge({
+      onSelection: (sel) => {
+        this.htmlReviewArmed = false;
+        this.htmlHighlightRects = sel.rects;
+        const panel = this.shadowRoot?.querySelector(
+          'scion-html-review-panel'
+        ) as HTMLReviewPanelElement | null;
+        void panel?.handleFrameSelection(sel);
+      },
+      onGeometry: (geom) => {
+        this.htmlHighlightRects = geom.missing ? [] : geom.rects;
+      },
+      onCancelled: () => {
+        this.htmlReviewArmed = false;
+        this.htmlHighlightRects = [];
+      },
+    });
+    bridge.setAllowedFiles(v.files.filter((x) => x.mediaType === 'text/html').map((x) => x.path));
+    this.htmlBridge = bridge;
+    const iframe =
+      this.htmlFrameEl ??
+      (this.shadowRoot?.querySelector('.untrusted iframe') as HTMLIFrameElement | null);
+    if (iframe) {
+      this.htmlFrameEl = iframe;
+      bridge.attach(iframe, this.htmlReviewTheme);
+    }
+  }
+
+  private onHtmlFrameLoad = (e: Event): void => {
+    const iframe = e.target as HTMLIFrameElement | null;
+    if (!iframe) return;
+    this.htmlFrameEl = iframe;
+    if (this.htmlReviewOpen && this.htmlBridge) {
+      this.htmlBridge.attach(iframe, this.htmlReviewTheme);
+    }
+  };
+
+  private onHtmlArmToggle = (): void => {
+    this.htmlReviewArmed = !this.htmlReviewArmed;
+    if (this.htmlReviewArmed) {
+      this.htmlBridge?.arm();
+    } else {
+      this.htmlBridge?.cancel();
+    }
+  };
+
+  private onHtmlLocate = (e: Event): void => {
+    const detail = (e as CustomEvent<{ tag: string; scrollIntoView?: boolean }>).detail;
+    if (!detail?.tag) {
+      this.htmlHighlightRects = [];
+      this.htmlBridge?.locate('', false);
+      return;
+    }
+    this.htmlBridge?.locate(detail.tag, Boolean(detail.scrollIntoView));
+  };
+
+  private onHtmlTheme = (e: Event): void => {
+    const detail = (e as CustomEvent<{ theme: HTMLReviewThemeChoice }>).detail;
+    if (!detail?.theme) return;
+    this.htmlReviewTheme = detail.theme;
+    this.htmlBridge?.setTheme(detail.theme);
+  };
 
   private canPreviewFile(f: ArtifactFile, v: ArtifactVersion): boolean {
     const kind = rendererFor(f.mediaType);

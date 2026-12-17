@@ -582,6 +582,14 @@ const ArtifactsReviewRequests = "hub.artifacts_review_requests"
 // does not dispatch mention notifications.
 const ArtifactsReviewMentions = "hub.artifacts_review_mentions"
 
+// ArtifactsHTMLReviews gates interactive reviewer discussions on HTML
+// artifacts (ptone/scion#11659): the /html-discussion API and SSE stream,
+// the web HTML review shell and iframe bridge, owner notices, CLI --html
+// comments/replies, and HTML review guidance in the scion-artifacts skill.
+// Requires hub.artifacts. While it is off, HTML discussion routes answer 404,
+// the web HTML review controls are hidden, and skill guides are omitted.
+const ArtifactsHTMLReviews = "hub.artifacts_html_reviews"
+
 // UserDeleteForceCascade gates the forced user delete (ptone/scion#2143):
 // DELETE /api/v1/users/{id}?force=true, which revokes the user's authority,
 // records a deletion tombstone and stops the user's agents, the GET
@@ -1540,6 +1548,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#5114",
+		Owner:       "artifacts",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        ArtifactsHTMLReviews,
+		Title:       "HTML artifact interactive reviews",
+		Description: "Enables interactive comment threads on HTML artifacts without republishing (shared review shell, sandboxed iframe bridge, private pending comments, atomic submit, live SSE invalidation, owner notices, and CLI --html retrieval/reply). Requires artifacts. While off, HTML discussion routes answer 404 and the HTML review UI and skill guides are hidden.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#11659",
 		Owner:       "artifacts",
 		ReviewBy:    "2027-06-30",
 	},

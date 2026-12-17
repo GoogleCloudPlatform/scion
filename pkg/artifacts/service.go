@@ -95,6 +95,13 @@ type Service struct {
 	// sameProjectTargetChecker, when set, verifies whether a grant-at-submit
 	// target is caller-readable, active/non-deleted, and belongs to projectID.
 	sameProjectTargetChecker func(ctx context.Context, projectID, kind, ref string) (bool, error)
+	// htmlDiscussionCommitHook, when set, is notified after a non-replayed
+	// HTML discussion submit commits.
+	htmlDiscussionCommitHook func(context.Context, HTMLDiscussionCommitEvent)
+	// htmlChangesHandler, when set, serves GET /api/v1/artifacts/{id}/html-discussion/changes.
+	htmlChangesHandler func(http.ResponseWriter, *http.Request, HTMLChangesStreamRequest)
+	// htmlIndexCache caches validated scion-review.json indices by immutable version ID.
+	htmlIndexCache *htmlIndexCache
 
 	// htmlNotice remembers, by entry digest, whether an HTML entry
 	// references remote images (see entryHasRemoteImages).
@@ -211,7 +218,10 @@ const (
 // NewService returns a service that identifies and authorizes callers
 // through host.
 func NewService(host Host) *Service {
-	return &Service{host: host}
+	return &Service{
+		host:           host,
+		htmlIndexCache: newHTMLIndexCache(),
+	}
 }
 
 // ReviewNotice describes a review version that was just finalized, for the
@@ -717,6 +727,57 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleMentionsCheck(w, r, id)
+	case len(segs) == 2 && segs[1] == htmlDiscussionSegment:
+		if !isRead(r.Method) {
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, nil)
+	case len(segs) == 3 && segs[1] == htmlDiscussionSegment && segs[2] == "comments":
+		if !isRead(r.Method) {
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 3 && segs[1] == htmlDiscussionSegment && segs[2] == "changes":
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w, http.MethodGet)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 3 && segs[1] == htmlDiscussionSegment && segs[2] == "pending":
+		switch {
+		case isRead(r.Method):
+			s.handleHTMLDiscussion(w, r, id, segs[2:])
+		case r.Method == http.MethodPost:
+			s.handleHTMLDiscussion(w, r, id, segs[2:])
+		default:
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPost)
+		}
+	case len(segs) == 4 && segs[1] == htmlDiscussionSegment && segs[2] == "pending" && segs[3] == "discard":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 4 && segs[1] == htmlDiscussionSegment && segs[2] == "pending":
+		if r.Method != http.MethodPut && r.Method != http.MethodDelete {
+			writeMethodNotAllowed(w, http.MethodPut, http.MethodDelete)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 3 && segs[1] == htmlDiscussionSegment && segs[2] == "submit":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
+	case len(segs) == 4 && segs[1] == htmlDiscussionSegment && segs[2] == "threads":
+		if !isRead(r.Method) {
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+			return
+		}
+		s.handleHTMLDiscussion(w, r, id, segs[2:])
 	case len(segs) == 2 && segs[1] == "versions":
 		switch {
 		case isRead(r.Method):

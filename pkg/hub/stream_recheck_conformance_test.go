@@ -49,12 +49,13 @@ const (
 // run. The agent operations cover both PTY paths (broker and agent), which
 // share the one WebSocket entry point.
 var streamRecheckOperations = map[authzop.OperationID]streamRecheckMode{
-	"agent.logs.read":          streamRecheckToken,
-	"agent.messages.read":      streamRecheckToken,
-	"project.messagelogs.read": streamRecheckToken,
-	"agent.attach":             streamRecheckToken,
-	"hub.diagnostics.read":     streamRecheckEvery,
-	"inbox.messages.stream":    streamRecheckToken,
+	"agent.logs.read":                 streamRecheckToken,
+	"agent.messages.read":             streamRecheckToken,
+	"project.messagelogs.read":        streamRecheckToken,
+	"agent.attach":                    streamRecheckToken,
+	"hub.diagnostics.read":            streamRecheckEvery,
+	"inbox.messages.stream":           streamRecheckToken,
+	"artifact.htmldiscussion.changes": streamRecheckEvery,
 }
 
 // streamRecheckExemptCredentials lists the catalog credential kinds a

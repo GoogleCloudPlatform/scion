@@ -146,6 +146,10 @@ func (s *Service) handleMentionsCheck(w http.ResponseWriter, r *http.Request, id
 	if !ok {
 		return
 	}
+	if !s.featureEnabled(ctx, FeatureReviewMentions) && len(req.Handles) > 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "raw mention handles require Markdown review mentions; use typed principals for HTML reviews")
+		return
+	}
 
 	authority, err := s.adminAuthorityWith(ctx, a, func() ([]Grant, error) {
 		return b.store.ListGrants(ctx, a.ID)
@@ -154,7 +158,7 @@ func (s *Service) handleMentionsCheck(w http.ResponseWriter, r *http.Request, id
 		writeGrantsReadFailed(w, r, err)
 		return
 	}
-	callerCanGrant := authority != ""
+	callerCanGrant := authority != "" && s.featureEnabled(ctx, FeatureReviewMentions)
 
 	s.mu.RLock()
 	checker := s.mentionsChecker
@@ -214,7 +218,7 @@ type validatedFinalizeGrant struct {
 
 // validateFinalizeGrants enforces all grant-at-submit invariants before
 // ClaimFinalize:
-//   - gated by hub.artifacts_review_mentions or hub.artifacts_html_reviews;
+//   - gated strictly by hub.artifacts_review_mentions;
 //   - only allowed on review versions;
 //   - caller must hold adminAuthorityWith (canManage / canShare);
 //   - artifact must be project-scoped (no unhomed grant-at-submit);
@@ -234,7 +238,7 @@ func (s *Service) validateFinalizeGrants(
 		return nil, nil, "", true
 	}
 	ctx := r.Context()
-	if !s.featureEnabled(ctx, FeatureReviewMentions) && !s.featureEnabled(ctx, FeatureHTMLReviews) {
+	if !s.featureEnabled(ctx, FeatureReviewMentions) {
 		writeError(w, http.StatusNotFound, "experiment_disabled", "artifact review mentions are not enabled")
 		return nil, nil, "", false
 	}

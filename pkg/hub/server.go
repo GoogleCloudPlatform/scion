@@ -61,6 +61,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
@@ -370,6 +371,13 @@ type ServerConfig struct {
 	// SlowRequestThreshold is the duration after which an HTTP request is
 	// logged as slow. Zero uses logging.DefaultSlowRequestThreshold.
 	SlowRequestThreshold time.Duration
+	// SSEMaxConnectionAge is the effective maximum lifetime of a Hub SSE
+	// stream (after config.EffectiveSSEMaxAge clamping) before per-stream
+	// +/-20% jitter. Zero uses config.SSEDefaultMaxConnectionAge.
+	SSEMaxConnectionAge time.Duration
+	// SSEMaxAgeJitter overrides the random uniform [0,1) source used to jitter
+	// per-stream SSE lifetimes (for tests). Nil uses math/rand/v2.Float64.
+	SSEMaxAgeJitter func() float64
 	// StalledThreshold is how long an agent can go without activity events
 	// before being marked as stalled (default: 5 minutes). Only applies to
 	// agents with a recent heartbeat (not already offline).
@@ -3012,6 +3020,7 @@ type Server struct {
 	// guarded by mu.
 	artifactStore      artifacts.Store
 	artifactStoreState artifactStoreState
+	artifactHTMLCoord  *artifacthtml.Coordinator
 	// artifactBlobSweeper keeps the blob sweep's position between passes
 	// of the artifact maintenance loop (its only user).
 	artifactBlobSweeper artifacts.BlobSweeper

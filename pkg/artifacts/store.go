@@ -892,6 +892,21 @@ type Store interface {
 	// ListReviewDraftPrincipals returns the principal keys of all saved
 	// review drafts on artifactID without reading draft content.
 	ListReviewDraftPrincipals(ctx context.Context, artifactID string) ([]ReviewDraftKey, error)
+
+	// HTML artifact interactive discussion methods (ptone/scion#11659).
+	CreateHTMLPending(ctx context.Context, item HTMLPendingItem, operationID, requestDigest string, now time.Time, maxPerActor int) (HTMLPendingItem, bool, error)
+	UpdateHTMLPending(ctx context.Context, artifactID, itemID, authorKind, authorRef string, expectedRev int, body string, mentions []HTMLMention, now time.Time) (HTMLPendingItem, error)
+	DeleteHTMLPending(ctx context.Context, artifactID, itemID, authorKind, authorRef string, expectedRev int) error
+	DiscardHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, items []HTMLPendingDiscardSpec) error
+	ListHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, viewedSeq *int) ([]HTMLPendingItem, error)
+	SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput) (HTMLSubmitResult, error)
+	GetHTMLDiscussionRevision(ctx context.Context, artifactID string) (int64, int, error)
+	ListHTMLThreads(ctx context.Context, q HTMLThreadQuery) ([]HTMLThreadSummary, *HTMLThreadCursor, error)
+	GetHTMLThread(ctx context.Context, artifactID, threadID string, afterOrdinal, limit int) (HTMLThread, []HTMLComment, bool, error)
+	GetHTMLCommentsByIDs(ctx context.Context, artifactID string, ids []string) ([]HTMLCommentWithThread, error)
+	ClaimDueHTMLNotices(ctx context.Context, now time.Time, leaseDuration time.Duration, limit int) ([]HTMLNotice, error)
+	CompleteHTMLNotice(ctx context.Context, deliveryID, leaseToken, finalState string, nextAttempt *time.Time) error
+	ReapExpiredHTMLDiscussion(ctx context.Context, now time.Time) (int, error)
 }
 
 // FinalizeEffects reports review-request and draft side effects committed
