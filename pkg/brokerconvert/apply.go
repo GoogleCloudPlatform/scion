@@ -176,6 +176,9 @@ func Apply(ctx context.Context, env *Env, in ApplyInput) (*Report, error) {
 	if ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
+	if ref := r.reconcileWakeListAfterCollect(collected.adoptable); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
 	projects, ref := r.applyPrechecks(st)
 	if ref != nil {
 		return refused(ModeApply, r.j, ref)

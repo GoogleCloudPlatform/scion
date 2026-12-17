@@ -42,7 +42,7 @@ func warnRemovedMode(source string) {
 // parents are NOT implicitly allowed when a child is listed.
 //
 // Deliberately absent: "runtime-broker.convert" in every mode (--plan,
-// --apply, --status, --rollback). It is human mode only: it acts on this
+// --apply, --status, --rollback, --wake). It is human mode only: it acts on this
 // host's Runtime Broker identity, settings and Hub rows, which an agent in
 // a container must not change. cmd/platform_gate.go keeps it off Windows.
 //

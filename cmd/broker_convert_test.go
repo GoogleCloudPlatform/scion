@@ -656,7 +656,7 @@ func TestBrokerConvert_WakeMode(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runtime-brokers/b-flat-1":
 			_, _ = fmt.Fprint(w, `{"id":"b-flat-1","name":"flat","status":"online"}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents/a-1":
-			_, _ = fmt.Fprint(w, `{"id":"a-1","name":"alpha","projectId":"p-1","project":"web","phase":"suspended"}`)
+			_, _ = fmt.Fprint(w, `{"id":"a-1","name":"alpha","projectId":"p-1","project":"web","runtimeBrokerId":"b-flat-1","phase":"suspended"}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/a-1/start":
 			started = append(started, "a-1")
 			_, _ = fmt.Fprint(w, `{"status":"running"}`)

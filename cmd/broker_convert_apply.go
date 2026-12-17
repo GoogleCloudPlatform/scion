@@ -170,6 +170,9 @@ func runConvertApply(ctx context.Context, cmd *cobra.Command, env *brokerconvert
 		return nil, err
 	}
 	prompt := "Apply this plan (digest " + digest + ") to this host? The server must be stopped; the switch takes effect at the next 'scion server start'."
+	if brokerConvertDrain && !host.Colocated {
+		prompt = "Drain running agents and apply this plan (digest " + digest + ") to this host? While the server is running, --drain suspends running agents into the wake list; stop the server and re-run --apply to finish."
+	}
 	if host.Colocated {
 		prompt = "Run the next step of this plan (digest " + digest + ") on this co-located host? With the server running, the Hub steps run; with it stopped, the settings are written."
 	}

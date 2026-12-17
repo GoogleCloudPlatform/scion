@@ -193,19 +193,41 @@ type SkippedAgentItem struct {
 	Reason    string `json:"reason"`
 }
 
+// WakeOutcome is the terminal outcome of a WakeListItem once it no longer
+// requires drain or wake work. Empty while pending or in progress.
+type WakeOutcome string
+
+const (
+	// WakeOutcomeWoken records an agent resumed via Start (or already running/starting).
+	WakeOutcomeWoken WakeOutcome = "woken"
+	// WakeOutcomeGone records an agent that no longer exists on the Hub (HTTP 404).
+	WakeOutcomeGone WakeOutcome = "gone"
+	// WakeOutcomeSkipped records an agent that convert did not drain (for
+	// example, stopped/deleted before drain finished, or policy-refused during
+	// drain and later handled manually).
+	WakeOutcomeSkipped WakeOutcome = "skipped"
+)
+
 // WakeListItem records one running agent suspended by `convert --apply --drain`
 // so it can be resumed once the flat Runtime Broker instance is online (Pass 3
 // on a co-located host, or `convert --wake` on a remote host). It holds only
 // IDs, names, project metadata, states, and fixed error texts.
 type WakeListItem struct {
-	AgentID           string     `json:"agentId"`
-	ProjectID         string     `json:"projectId,omitempty"`
-	Project           string     `json:"project,omitempty"`
-	Slug              string     `json:"slug,omitempty"`
-	Name              string     `json:"name,omitempty"`
-	TargetInstanceKey string     `json:"targetInstanceKey,omitempty"`
-	Drain             ItemStatus `json:"drain"`
-	Wake              ItemStatus `json:"wake"`
+	AgentID           string      `json:"agentId"`
+	ProjectID         string      `json:"projectId,omitempty"`
+	Project           string      `json:"project,omitempty"`
+	Slug              string      `json:"slug,omitempty"`
+	Name              string      `json:"name,omitempty"`
+	TargetInstanceKey string      `json:"targetInstanceKey,omitempty"`
+	Drain             ItemStatus  `json:"drain"`
+	Wake              ItemStatus  `json:"wake"`
+	Outcome           WakeOutcome `json:"outcome,omitempty"`
+}
+
+// wakePending reports whether this item was drained by convert and still needs
+// to be resumed.
+func (w WakeListItem) wakePending() bool {
+	return w.Drain.State == StepDone && w.Wake.State != StepDone && w.Outcome == ""
 }
 
 // RollbackAdoptedItem is the rollback of one adopted suspended agent.

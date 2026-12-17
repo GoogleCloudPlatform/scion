@@ -308,9 +308,9 @@ func TestWake_PartialFailureAndIdempotentRetry(t *testing.T) {
 	af := newApplyFixture(t)
 	af.hub.instance = map[string]any{"id": applyInstanceID, "name": "build-host-docker", "status": "online"}
 	af.hub.agents[applyInstanceID] = []map[string]any{
-		{"id": "a-1", "name": "alpha", "projectId": "p-1", "project": "web", "phase": "suspended"},
-		{"id": "a-2", "name": "beta", "projectId": "p-1", "project": "web", "phase": "suspended"},
-		{"id": "a-3", "name": "gamma", "projectId": "p-1", "project": "web", "phase": "running"}, // already running
+		{"id": "a-1", "name": "alpha", "projectId": "p-1", "project": "web", "runtimeBrokerId": applyInstanceID, "phase": "suspended"},
+		{"id": "a-2", "name": "beta", "projectId": "p-1", "project": "web", "runtimeBrokerId": applyInstanceID, "phase": "suspended"},
+		{"id": "a-3", "name": "gamma", "projectId": "p-1", "project": "web", "runtimeBrokerId": applyInstanceID, "phase": "running"}, // already running
 	}
 	af.hub.failNext["POST /api/v1/agents/a-2/start"] = http.StatusInternalServerError
 
@@ -391,7 +391,7 @@ func TestWake_PreconditionsAndNonSuspendedAgent(t *testing.T) {
 		af := newApplyFixture(t)
 		af.hub.instance = map[string]any{"id": applyInstanceID, "name": "build-host-docker", "status": "online"}
 		af.hub.agents[applyInstanceID] = []map[string]any{
-			{"id": "a-stop", "name": "stopped-one", "projectId": "p-1", "project": "web", "phase": "stopped"},
+			{"id": "a-stop", "name": "stopped-one", "projectId": "p-1", "project": "web", "runtimeBrokerId": applyInstanceID, "phase": "stopped"},
 		}
 		j, err := NewJournal("d", applyLegacyID, testNow)
 		require.NoError(t, err)
@@ -419,4 +419,345 @@ func TestJournal_HasStarted_WakeList(t *testing.T) {
 
 	j.WakeList[0].Wake.State = StepStarted
 	assert.False(t, j.HasStarted(), "in-flight wake must not block server start")
+}
+
+func TestWake_DeletedAgentSettlesToGoneWithoutWedging(t *testing.T) {
+	t.Run("remote Wake settles 404 on Get and wakes remaining agent", func(t *testing.T) {
+		af := newApplyFixture(t)
+		af.hub.instance = map[string]any{"id": applyInstanceID, "name": "build-host-docker", "status": "online"}
+		// a-gone is absent from af.hub.agents -> GET returns 404.
+		af.hub.agents[applyInstanceID] = []map[string]any{
+			{"id": "a-live", "name": "live-one", "projectId": "p-1", "project": "web", "runtimeBrokerId": applyInstanceID, "phase": "suspended"},
+		}
+		j, err := NewJournal("d", applyLegacyID, testNow)
+		require.NoError(t, err)
+		j.State = JournalApplied
+		j.Register = []RegisterItem{{Key: "docker", Name: "build-host-docker", BrokerID: applyInstanceID, ItemStatus: ItemStatus{State: StepDone}}}
+		j.WakeList = []WakeListItem{
+			{AgentID: "a-gone", Name: "deleted-one", ProjectID: "p-1", Project: "web", TargetInstanceKey: "docker", Drain: ItemStatus{State: StepDone}, Wake: ItemStatus{State: StepPending}},
+			{AgentID: "a-live", Name: "live-one", ProjectID: "p-1", Project: "web", TargetInstanceKey: "docker", Drain: ItemStatus{State: StepDone}, Wake: ItemStatus{State: StepPending}},
+		}
+		require.NoError(t, SaveJournal(af.g, j, testNow))
+
+		rep, err := Wake(context.Background(), af.env)
+		require.NoError(t, err)
+		assert.Contains(t, rep.Notes, NoteWakeDone)
+		assert.Equal(t, []string{"a-live"}, af.hub.started)
+		require.Len(t, rep.WakeList, 2)
+		assert.Equal(t, WakeOutcomeGone, rep.WakeList[0].Outcome)
+		assert.Equal(t, StepDone, rep.WakeList[0].Wake)
+		assert.Equal(t, WakeOutcomeWoken, rep.WakeList[1].Outcome)
+
+		var human bytes.Buffer
+		require.NoError(t, WriteReportHuman(&human, rep))
+		assert.Contains(t, human.String(), "outcome=gone")
+
+		// Subsequent Wake is a clean no-op.
+		rep, err = Wake(context.Background(), af.env)
+		require.NoError(t, err)
+		assert.Contains(t, rep.Notes, NoteWakeDone)
+		assert.Equal(t, []string{"a-live"}, af.hub.started)
+	})
+
+	t.Run("404 on Start (concurrent delete) settles to gone", func(t *testing.T) {
+		af := newApplyFixture(t)
+		af.hub.instance = map[string]any{"id": applyInstanceID, "name": "build-host-docker", "status": "online"}
+		af.hub.agents[applyInstanceID] = []map[string]any{
+			{"id": "a-race", "name": "raced", "projectId": "p-1", "project": "web", "runtimeBrokerId": applyInstanceID, "phase": "suspended"},
+		}
+		af.hub.failNext["POST /api/v1/agents/a-race/start"] = http.StatusNotFound
+		j, err := NewJournal("d", applyLegacyID, testNow)
+		require.NoError(t, err)
+		j.State = JournalApplied
+		j.Register = []RegisterItem{{Key: "docker", Name: "build-host-docker", BrokerID: applyInstanceID, ItemStatus: ItemStatus{State: StepDone}}}
+		j.WakeList = []WakeListItem{
+			{AgentID: "a-race", Name: "raced", ProjectID: "p-1", TargetInstanceKey: "docker", Drain: ItemStatus{State: StepDone}, Wake: ItemStatus{State: StepPending}},
+		}
+		require.NoError(t, SaveJournal(af.g, j, testNow))
+
+		rep, err := Wake(context.Background(), af.env)
+		require.NoError(t, err)
+		assert.Equal(t, WakeOutcomeGone, rep.WakeList[0].Outcome)
+		assert.Equal(t, StepDone, rep.WakeList[0].Wake)
+	})
+
+	t.Run("co-located Pass 3 reaches ColocatedDone when a wake-list agent was deleted", func(t *testing.T) {
+		cf := newColocatedFixture(t)
+		cf.env.SeedOwnership = func(brokerID, projectID, agentID, slug string) error { return nil }
+		cf.env.CleanupAdoptedContainers = func(ctx context.Context, inst config.V1RuntimeBrokerInstanceConfig, adoptedAgentIDs map[string]bool) error {
+			return nil
+		}
+		cf.hub.agents[applyLegacyID] = []map[string]any{
+			{"id": "a-1", "name": "one", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"}},
+			{"id": "a-2", "name": "two", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"}},
+		}
+		_, err := cf.applyCWith(true, false)
+		require.NoError(t, err)
+		cf.serverUp = false
+		_, err = cf.applyCWith(false, false)
+		require.NoError(t, err)
+
+		// Delete a-1 on the Hub before Pass 3.
+		cf.hub.agents[applyInstanceID] = cf.hub.agents[applyInstanceID][1:]
+		cf.serverUp = true
+		cf.online = true
+		rep, err := cf.applyCWith(false, false)
+		require.NoError(t, err)
+		assert.Contains(t, rep.Notes, NoteColocatedDone)
+		assert.Equal(t, []string{"a-2"}, cf.hub.started)
+		assert.Equal(t, WakeOutcomeGone, rep.WakeList[0].Outcome)
+		assert.Equal(t, WakeOutcomeWoken, rep.WakeList[1].Outcome)
+
+		// Next Pass 3 is ColocatedDone no-op.
+		phase, ref := NextColocatedApplyPhase(cf.journal(), true)
+		require.Nil(t, ref)
+		assert.Equal(t, ColocatedDone, phase)
+	})
+}
+
+func TestDrain_InterruptedAndPolicyRefusedReconciliation(t *testing.T) {
+	t.Run("interrupted drain (StepStarted) reconciled on resume without --drain", func(t *testing.T) {
+		cf := newColocatedFixture(t)
+		cf.env.SeedOwnership = func(brokerID, projectID, agentID, slug string) error { return nil }
+		cf.env.CleanupAdoptedContainers = func(ctx context.Context, inst config.V1RuntimeBrokerInstanceConfig, adoptedAgentIDs map[string]bool) error {
+			return nil
+		}
+		cf.hub.agents[applyLegacyID] = []map[string]any{
+			{"id": "a-1", "name": "one", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"}},
+			{"id": "a-2", "name": "two", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"}},
+		}
+		// Simulate transient 500 on a-2 leaving Drain=StepStarted.
+		cf.hub.failNext["POST /api/v1/agents/a-2/suspend"] = http.StatusInternalServerError
+		_, err := cf.applyCWith(true, false)
+		require.Error(t, err)
+		jMid := cf.journal()
+		assert.Equal(t, StepStarted, jMid.WakeList[1].Drain.State)
+		assert.True(t, jMid.HasStarted())
+
+		// Hub actually completed the suspend (or operator suspended a-2), then operator resumes WITHOUT --drain.
+		cf.hub.agents[applyLegacyID][1]["phase"] = "suspended"
+		rep, err := cf.applyCWith(false, false)
+		require.NoError(t, err)
+		assert.Equal(t, JournalAwaitingStop, rep.State)
+		assert.False(t, cf.journal().HasStarted(), "reconciled drain must clear HasStarted before server stop")
+		assert.Equal(t, StepDone, cf.journal().WakeList[1].Drain.State)
+
+		// Pass 2 + Pass 3: both agents wake cleanly.
+		cf.serverUp = false
+		_, err = cf.applyCWith(false, false)
+		require.NoError(t, err)
+		assert.False(t, cf.journal().HasStarted(), "server start must not be blocked")
+		cf.serverUp = true
+		cf.online = true
+		_, err = cf.applyCWith(false, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a-1", "a-2"}, cf.hub.started)
+	})
+
+	t.Run("interrupted drain where agent was stopped/deleted settles to skipped on --drain (running=0 and running>0)", func(t *testing.T) {
+		for _, withAnotherRunning := range []bool{false, true} {
+			name := "running=0"
+			if withAnotherRunning {
+				name = "running>0"
+			}
+			t.Run(name, func(t *testing.T) {
+				cf := newColocatedFixture(t)
+				cf.env.SeedOwnership = func(brokerID, projectID, agentID, slug string) error { return nil }
+				cf.env.CleanupAdoptedContainers = func(ctx context.Context, inst config.V1RuntimeBrokerInstanceConfig, adoptedAgentIDs map[string]bool) error {
+					return nil
+				}
+				cf.hub.agents[applyLegacyID] = []map[string]any{
+					{"id": "a-1", "name": "one", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"}},
+					{"id": "a-2", "name": "two", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"}},
+				}
+				cf.hub.failNext["POST /api/v1/agents/a-2/suspend"] = http.StatusInternalServerError
+				_, err := cf.applyCWith(true, false)
+				require.Error(t, err)
+
+				// a-2 is now stopped (or deleted); optionally add a-3 still running.
+				cf.hub.agents[applyLegacyID][1]["phase"] = "stopped"
+				if withAnotherRunning {
+					cf.hub.agents[applyLegacyID] = append(cf.hub.agents[applyLegacyID], map[string]any{
+						"id": "a-3", "name": "three", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"},
+					})
+				}
+				suspendedBefore := len(cf.hub.suspended)
+				rep, err := cf.applyCWith(true, false)
+				require.NoError(t, err)
+				assert.Equal(t, JournalAwaitingStop, rep.State)
+				assert.False(t, cf.journal().HasStarted())
+				assert.Equal(t, WakeOutcomeSkipped, cf.journal().WakeList[1].Outcome)
+				assert.Equal(t, StepDone, cf.journal().WakeList[1].Drain.State)
+				assert.Equal(t, StepDone, cf.journal().WakeList[1].Wake.State)
+				if withAnotherRunning {
+					assert.Equal(t, []string{"a-3"}, cf.hub.suspended[suspendedBefore:])
+				} else {
+					assert.Len(t, cf.hub.suspended, suspendedBefore, "must not call /suspend on stopped a-2")
+				}
+			})
+		}
+	})
+
+	t.Run("policy-refused agent (409) later manually suspended is NOT woken", func(t *testing.T) {
+		cf := newColocatedFixture(t)
+		cf.env.SeedOwnership = func(brokerID, projectID, agentID, slug string) error { return nil }
+		cf.env.CleanupAdoptedContainers = func(ctx context.Context, inst config.V1RuntimeBrokerInstanceConfig, adoptedAgentIDs map[string]bool) error {
+			return nil
+		}
+		cf.hub.agents[applyLegacyID] = []map[string]any{
+			{"id": "a-1", "name": "one", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"}},
+			{"id": "a-2", "name": "pinned", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"}},
+		}
+		cf.hub.enforceNeverSuspend["a-2"] = true
+		_, err := cf.applyCWith(true, false)
+		require.Error(t, err)
+		assert.Equal(t, StepDone, cf.journal().WakeList[0].Drain.State)
+		assert.Equal(t, StepPending, cf.journal().WakeList[1].Drain.State)
+
+		// Operator manually suspends a-2 and resumes without --drain.
+		cf.hub.agents[applyLegacyID][1]["phase"] = "suspended"
+		_, err = cf.applyCWith(false, false)
+		require.NoError(t, err)
+		assert.Equal(t, WakeOutcomeSkipped, cf.journal().WakeList[1].Outcome)
+
+		// Pass 2 + Pass 3: only a-1 is woken; manually suspended a-2 stays suspended.
+		cf.serverUp = false
+		_, err = cf.applyCWith(false, false)
+		require.NoError(t, err)
+		cf.serverUp = true
+		cf.online = true
+		_, err = cf.applyCWith(false, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a-1"}, cf.hub.started, "must not wake policy-refused agent that operator suspended manually")
+	})
+}
+
+func TestWake_ChokePointValidation(t *testing.T) {
+	t.Run("missing target instance in journal refuses WakeTargetInvalid even alongside valid item", func(t *testing.T) {
+		af := newApplyFixture(t)
+		j, err := NewJournal("d", applyLegacyID, testNow)
+		require.NoError(t, err)
+		j.State = JournalApplied
+		j.Register = []RegisterItem{{Key: "docker", Name: "build-host-docker", BrokerID: applyInstanceID, ItemStatus: ItemStatus{State: StepDone}}}
+		j.WakeList = []WakeListItem{
+			{AgentID: "a-valid", Name: "valid", ProjectID: "p-1", TargetInstanceKey: "docker", Drain: ItemStatus{State: StepDone}, Wake: ItemStatus{State: StepPending}},
+			{AgentID: "a-1", Name: "alpha", ProjectID: "p-1", TargetInstanceKey: "bogus-key", Drain: ItemStatus{State: StepDone}, Wake: ItemStatus{State: StepPending}},
+		}
+		require.NoError(t, SaveJournal(af.g, j, testNow))
+
+		rep, err := Wake(context.Background(), af.env)
+		require.Error(t, err)
+		require.NotNil(t, rep.Refusal)
+		assert.Equal(t, RefuseWakeTargetInvalid, rep.Refusal.Code)
+		assert.Equal(t, []string{"bogus-key"}, rep.Refusal.Keys)
+		assert.Empty(t, af.hub.started)
+	})
+
+	t.Run("un-drained WakeList item (Drain=pending) is ignored by Wake choke point", func(t *testing.T) {
+		af := newApplyFixture(t)
+		af.hub.instance = map[string]any{"id": applyInstanceID, "name": "build-host-docker", "status": "online"}
+		af.hub.agents[applyInstanceID] = []map[string]any{
+			{"id": "a-undrained", "name": "undrained", "projectId": "p-1", "project": "web", "runtimeBrokerId": applyInstanceID, "phase": "suspended"},
+		}
+		j, err := NewJournal("d", applyLegacyID, testNow)
+		require.NoError(t, err)
+		j.State = JournalApplied
+		j.Register = []RegisterItem{{Key: "docker", Name: "build-host-docker", BrokerID: applyInstanceID, ItemStatus: ItemStatus{State: StepDone}}}
+		j.WakeList = []WakeListItem{
+			{AgentID: "a-undrained", Name: "undrained", ProjectID: "p-1", TargetInstanceKey: "docker", Drain: ItemStatus{State: StepPending}, Wake: ItemStatus{State: StepPending}},
+		}
+		require.NoError(t, SaveJournal(af.g, j, testNow))
+
+		rep, err := Wake(context.Background(), af.env)
+		require.NoError(t, err)
+		assert.Contains(t, rep.Notes, NoteWakeDone)
+		assert.Empty(t, af.hub.started, "Wake must never start an agent whose Drain.State != StepDone")
+	})
+
+	t.Run("broker binding mismatch refuses WakeBindingMismatch without starting", func(t *testing.T) {
+		af := newApplyFixture(t)
+		af.hub.instance = map[string]any{"id": applyInstanceID, "name": "build-host-docker", "status": "online"}
+		af.hub.agents["b-other"] = []map[string]any{
+			{"id": "a-1", "name": "alpha", "projectId": "p-1", "project": "web", "runtimeBrokerId": "b-other", "phase": "suspended"},
+		}
+		j, err := NewJournal("d", applyLegacyID, testNow)
+		require.NoError(t, err)
+		j.State = JournalApplied
+		j.Register = []RegisterItem{{Key: "docker", Name: "build-host-docker", BrokerID: applyInstanceID, ItemStatus: ItemStatus{State: StepDone}}}
+		j.WakeList = []WakeListItem{
+			{AgentID: "a-1", Name: "alpha", ProjectID: "p-1", TargetInstanceKey: "docker", Drain: ItemStatus{State: StepDone}, Wake: ItemStatus{State: StepPending}},
+		}
+		require.NoError(t, SaveJournal(af.g, j, testNow))
+
+		rep, err := Wake(context.Background(), af.env)
+		require.Error(t, err)
+		require.NotNil(t, rep.Refusal)
+		assert.Equal(t, RefuseWakeBindingMismatch, rep.Refusal.Code)
+		assert.Empty(t, af.hub.started)
+	})
+
+	t.Run("project binding mismatch refuses WakeBindingMismatch without starting", func(t *testing.T) {
+		af := newApplyFixture(t)
+		af.hub.instance = map[string]any{"id": applyInstanceID, "name": "build-host-docker", "status": "online"}
+		af.hub.agents[applyInstanceID] = []map[string]any{
+			{"id": "a-1", "name": "alpha", "projectId": "p-other", "project": "other", "runtimeBrokerId": applyInstanceID, "phase": "suspended"},
+		}
+		j, err := NewJournal("d", applyLegacyID, testNow)
+		require.NoError(t, err)
+		j.State = JournalApplied
+		j.Register = []RegisterItem{{Key: "docker", Name: "build-host-docker", BrokerID: applyInstanceID, ItemStatus: ItemStatus{State: StepDone}}}
+		j.WakeList = []WakeListItem{
+			{AgentID: "a-1", Name: "alpha", ProjectID: "p-1", TargetInstanceKey: "docker", Drain: ItemStatus{State: StepDone}, Wake: ItemStatus{State: StepPending}},
+		}
+		require.NoError(t, SaveJournal(af.g, j, testNow))
+
+		rep, err := Wake(context.Background(), af.env)
+		require.Error(t, err)
+		require.NotNil(t, rep.Refusal)
+		assert.Equal(t, RefuseWakeBindingMismatch, rep.Refusal.Code)
+		assert.Empty(t, af.hub.started)
+	})
+}
+
+func TestColocatedApply_Pass3PartialWakeFailureRetryAfterCredentialsDone(t *testing.T) {
+	cf := newColocatedFixture(t)
+	cf.env.SeedOwnership = func(brokerID, projectID, agentID, slug string) error { return nil }
+	cf.env.CleanupAdoptedContainers = func(ctx context.Context, inst config.V1RuntimeBrokerInstanceConfig, adoptedAgentIDs map[string]bool) error {
+		return nil
+	}
+	cf.hub.agents[applyLegacyID] = []map[string]any{
+		{"id": "a-1", "name": "one", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"}},
+		{"id": "a-2", "name": "two", "projectId": "p-1", "project": "web", "phase": "running", "appliedConfig": map[string]any{"profile": "build"}},
+	}
+	_, err := cf.applyCWith(true, false)
+	require.NoError(t, err)
+	cf.serverUp = false
+	_, err = cf.applyCWith(false, false)
+	require.NoError(t, err)
+
+	// Pass 3 first attempt: credentials cleanup completes, a-1 wakes, a-2 fails 500.
+	cf.serverUp = true
+	cf.online = true
+	cf.hub.failNext["POST /api/v1/agents/a-2/start"] = http.StatusInternalServerError
+	rep, err := cf.applyCWith(false, false)
+	require.Error(t, err)
+	require.NotNil(t, rep.Refusal)
+	assert.Equal(t, RefuseWakeFailed, rep.Refusal.Code)
+	assert.Empty(t, credentialsCleanupPending(cf.journal()), "credentials cleanup already finished")
+	assert.Len(t, wakeListPending(cf.journal()), 1, "a-2 still pending wake")
+
+	// NextColocatedApplyPhase MUST still return ColocatedCleanup (not ColocatedDone).
+	phase, ref := NextColocatedApplyPhase(cf.journal(), true)
+	require.Nil(t, ref)
+	assert.Equal(t, ColocatedCleanup, phase)
+
+	// Pass 3 retry: resumes a-2 only and reaches ColocatedDone.
+	rep, err = cf.applyCWith(false, false)
+	require.NoError(t, err)
+	assert.Contains(t, rep.Notes, NoteColocatedDone)
+	assert.Contains(t, rep.Notes, NoteWakeDone)
+	assert.Equal(t, []string{"a-1", "a-2"}, cf.hub.started)
+	phase, ref = NextColocatedApplyPhase(cf.journal(), true)
+	require.Nil(t, ref)
+	assert.Equal(t, ColocatedDone, phase)
 }

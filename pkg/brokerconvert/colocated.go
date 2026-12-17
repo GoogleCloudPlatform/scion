@@ -335,6 +335,9 @@ func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, er
 	if ref != nil {
 		return refused(ModeApply, r.j, ref)
 	}
+	if ref := r.reconcileWakeListAfterCollect(collected.adoptable); ref != nil {
+		return refused(ModeApply, r.j, ref)
+	}
 	projects, ref := r.applyPrechecks(st)
 	if ref != nil {
 		return refused(ModeApply, r.j, ref)
@@ -482,23 +485,13 @@ func colocatedCleanup(ctx context.Context, env *Env, ce *ColocatedEnv, j *Journa
 	}
 	woke := false
 	if !waiting && len(wakeListPending(j)) > 0 {
-		for _, reg := range wakeTargetInstances(j) {
-			online := false
-			if ce.InstanceOnline != nil && reg.BrokerID != "" {
-				var err error
-				if online, err = ce.InstanceOnline(ctx, reg.BrokerID); err != nil {
-					return refused(ModeApply, j, refuseHub(RefuseHubRequest, err))
-				}
-			}
-			if !online {
-				waiting = true
-				break
-			}
+		out, ref := r.wakePendingWithOnlineCheck(ce.InstanceOnline)
+		if ref != nil {
+			return refused(ModeApply, j, ref)
 		}
-		if !waiting {
-			if ref := r.wakePendingAgents(); ref != nil {
-				return refused(ModeApply, j, ref)
-			}
+		if out.waiting {
+			waiting = true
+		} else if out.attempted {
 			woke = true
 		}
 	}

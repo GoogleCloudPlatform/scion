@@ -25,27 +25,37 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 )
 
-// wakeListPending returns the indexes of journal WakeList items that have not
-// yet been resumed.
+// wakeListPending returns the indexes of journal WakeList items that were
+// drained by convert and still need to be resumed.
 func wakeListPending(j *Journal) []int {
 	if j == nil {
 		return nil
 	}
 	var out []int
 	for i := range j.WakeList {
-		if j.WakeList[i].Wake.State != StepDone {
+		if j.WakeList[i].wakePending() {
 			out = append(out, i)
 		}
 	}
 	return out
 }
 
-// wakeTargetInstances returns the registered flat instances that host pending
-// WakeList items (or all registered instances when a wake item has no
-// TargetInstanceKey).
-func wakeTargetInstances(j *Journal) []RegisterItem {
+// resolveWakeTargets validates and resolves the registered flat Runtime Broker
+// instances required by every pending WakeList item. It fails closed with
+// RefuseWakeTargetInvalid if any pending item names a TargetInstanceKey that is
+// absent from j.Register or has no BrokerID, or if no registered flat instance
+// resolves for the pending set.
+func resolveWakeTargets(j *Journal) ([]RegisterItem, map[string]string, *Refusal) {
 	if j == nil {
-		return nil
+		return nil, nil, refuse(RefuseWakeTargetInvalid)
+	}
+	regByKey := make(map[string]RegisterItem, len(j.Register))
+	allValid := make([]RegisterItem, 0, len(j.Register))
+	for _, reg := range j.Register {
+		if reg.Key != "" && reg.BrokerID != "" {
+			regByKey[reg.Key] = reg
+			allValid = append(allValid, reg)
+		}
 	}
 	neededKeys := map[string]bool{}
 	needAll := false
@@ -53,17 +63,27 @@ func wakeTargetInstances(j *Journal) []RegisterItem {
 		k := j.WakeList[idx].TargetInstanceKey
 		if k == "" {
 			needAll = true
-			break
+			continue
+		}
+		if _, ok := regByKey[k]; !ok {
+			ref := refuse(RefuseWakeTargetInvalid)
+			ref.Keys = []string{k}
+			return nil, nil, ref
 		}
 		neededKeys[k] = true
 	}
-	var out []RegisterItem
-	for _, reg := range j.Register {
+	var targets []RegisterItem
+	keyToBroker := make(map[string]string, len(regByKey))
+	for _, reg := range allValid {
+		keyToBroker[reg.Key] = reg.BrokerID
 		if needAll || neededKeys[reg.Key] {
-			out = append(out, reg)
+			targets = append(targets, reg)
 		}
 	}
-	return out
+	if len(targets) == 0 {
+		return nil, nil, refuse(RefuseWakeTargetInvalid)
+	}
+	return targets, keyToBroker, nil
 }
 
 type drainCandidate struct {
@@ -156,6 +176,58 @@ func (r *run) listDrainCandidates(brokerID string) (running []drainCandidate, ad
 	return running, adoptable, blocking, nil
 }
 
+// reconcileWakeListDrain settles any existing WakeList entries whose Drain
+// step is not yet StepDone against the live running and adoptable sets:
+//   - An item still in runningSet is left for drainRunningAgents when draining.
+//   - A StepStarted item now in adoptableSet completed its suspend on the Hub
+//     and advances to Drain=StepDone (remaining eligible to wake).
+//   - A StepPending item not in runningSet (e.g. policy-refused earlier and
+//     handled manually by the operator) or a StepStarted item in neither set
+//     (stopped/deleted before drain finished) is settled terminally as
+//     WakeOutcomeSkipped (Drain=StepDone, Wake=StepDone) so it neither leaves
+//     Journal.HasStarted() true nor gets suspended or woken later.
+func (r *run) reconcileWakeListDrain(runningSet, adoptableSet map[string]bool) *Refusal {
+	if r.j == nil || len(r.j.WakeList) == 0 {
+		return nil
+	}
+	changed := false
+	for i := range r.j.WakeList {
+		it := &r.j.WakeList[i]
+		if it.Drain.State == StepDone {
+			continue
+		}
+		if runningSet[it.AgentID] {
+			continue
+		}
+		if it.Drain.State == StepStarted && adoptableSet[it.AgentID] {
+			it.Drain = ItemStatus{State: StepDone}
+			changed = true
+			continue
+		}
+		it.Drain = ItemStatus{State: StepDone}
+		it.Wake = ItemStatus{State: StepDone}
+		it.Outcome = WakeOutcomeSkipped
+		changed = true
+	}
+	if changed {
+		return r.save()
+	}
+	return nil
+}
+
+// reconcileWakeListAfterCollect reconciles any leftover non-done Drain entries
+// when --apply resumes without --drain after an interrupted or refused drain.
+func (r *run) reconcileWakeListAfterCollect(adoptable []AgentEntry) *Refusal {
+	if r.j == nil || len(r.j.WakeList) == 0 {
+		return nil
+	}
+	adoptableSet := make(map[string]bool, len(adoptable))
+	for _, a := range adoptable {
+		adoptableSet[a.ID] = true
+	}
+	return r.reconcileWakeListDrain(nil, adoptableSet)
+}
+
 // drainRunningAgents suspends running agents bound to legacyID before adoption
 // and records them in Journal.WakeList so they can be resumed once the flat
 // Runtime Broker instance is online. Prechecks (blocking phases, never-suspend
@@ -185,30 +257,21 @@ func (r *run) drainRunningAgents(st *applyState, legacyID string, force bool) (i
 		}
 	}
 
+	runningSet := make(map[string]bool, len(running))
+	for _, c := range running {
+		runningSet[c.entry.ID] = true
+	}
 	adoptableSet := make(map[string]bool, len(adoptable))
 	for _, a := range adoptable {
 		adoptableSet[a.ID] = true
 	}
 
-	// If no agents are currently running, reconcile any journaled WakeList
-	// items left pending/started from an interrupted drain that have since
-	// transitioned to suspended.
+	// Reconcile any existing WakeList entries from a prior interrupted or
+	// policy-refused drain before deciding what to suspend.
+	if sref := r.reconcileWakeListDrain(runningSet, adoptableSet); sref != nil {
+		return 0, sref
+	}
 	if len(running) == 0 {
-		if r.j != nil {
-			changed := false
-			for i := range r.j.WakeList {
-				it := &r.j.WakeList[i]
-				if it.Drain.State != StepDone && adoptableSet[it.AgentID] {
-					it.Drain = ItemStatus{State: StepDone}
-					changed = true
-				}
-			}
-			if changed {
-				if sref := r.save(); sref != nil {
-					return 0, sref
-				}
-			}
-		}
 		return 0, nil
 	}
 
@@ -243,15 +306,7 @@ func (r *run) drainRunningAgents(st *applyState, legacyID string, force bool) (i
 	drained := 0
 	for i := range r.j.WakeList {
 		it := &r.j.WakeList[i]
-		if it.Drain.State == StepDone {
-			continue
-		}
-		if adoptableSet[it.AgentID] {
-			it.Drain = ItemStatus{State: StepDone}
-			if sref := r.save(); sref != nil {
-				return drained, sref
-			}
-			drained++
+		if it.Drain.State == StepDone || !runningSet[it.AgentID] {
 			continue
 		}
 		it.Drain = ItemStatus{State: StepStarted}
@@ -345,80 +400,172 @@ func wakeItemAgentEntry(it WakeListItem, phase string) AgentEntry {
 	}
 }
 
-// wakePendingAgents resumes every pending agent in Journal.WakeList via the
-// Hub's Start endpoint. Agents already running/starting are marked done
-// idempotently. Each agent is attempted independently so a failure on one does
-// not strand others; any failures are returned together as RefuseWakeFailed
-// so re-running Pass 3 or `convert --wake` retries only the remaining agents.
-func (r *run) wakePendingAgents() *Refusal {
+// wakeRunOutcome summarizes one invocation of wakePendingWithOnlineCheck.
+type wakeRunOutcome struct {
+	waiting     bool
+	offlineKeys []string
+	attempted   bool
+}
+
+// wakePendingWithOnlineCheck is the single choke point used by both co-located
+// Pass 3 (colocatedCleanup) and remote `convert --wake` (Wake). It validates
+// that every pending wake-list item resolves to a registered flat instance,
+// verifies all required instances are online via onlineFn, validates each live
+// agent's non-nil response, flat-broker/project binding, and phase, and settles
+// each entry into an explicit terminal outcome (woken or gone) or returns a
+// fixed refusal.
+func (r *run) wakePendingWithOnlineCheck(onlineFn func(ctx context.Context, brokerID string) (bool, error)) (wakeRunOutcome, *Refusal) {
 	if len(wakeListPending(r.j)) == 0 {
-		return nil
+		return wakeRunOutcome{}, nil
 	}
 	if r.env.Client == nil {
-		return refuse(RefuseHubRequest)
+		return wakeRunOutcome{}, refuse(RefuseHubRequest)
+	}
+	targets, keyToBroker, ref := resolveWakeTargets(r.j)
+	if ref != nil {
+		return wakeRunOutcome{}, ref
+	}
+	var offlineKeys []string
+	for _, reg := range targets {
+		online := false
+		if onlineFn != nil && reg.BrokerID != "" {
+			var err error
+			if online, err = onlineFn(r.ctx, reg.BrokerID); err != nil {
+				return wakeRunOutcome{}, refuseHub(RefuseHubRequest, err)
+			}
+		}
+		if !online {
+			offlineKeys = append(offlineKeys, reg.Key)
+		}
+	}
+	if len(offlineKeys) > 0 {
+		return wakeRunOutcome{waiting: true, offlineKeys: offlineKeys}, nil
+	}
+	if ref := r.wakePendingAgents(keyToBroker); ref != nil {
+		return wakeRunOutcome{attempted: true}, ref
+	}
+	return wakeRunOutcome{attempted: true}, nil
+}
+
+// wakePendingAgents validates and resumes every pending WakeList item against
+// the registered flat instances in keyToBroker.
+func (r *run) wakePendingAgents(keyToBroker map[string]string) *Refusal {
+	allBrokers := make(map[string]bool, len(keyToBroker))
+	for _, bid := range keyToBroker {
+		if bid != "" {
+			allBrokers[bid] = true
+		}
 	}
 	var failed []AgentEntry
+	firstCode := ""
 	firstHTTPStatus := 0
+	recordFail := func(code string, httpStatus int, entry AgentEntry) {
+		if firstCode == "" {
+			firstCode = code
+		}
+		if firstHTTPStatus == 0 && httpStatus > 0 {
+			firstHTTPStatus = httpStatus
+		}
+		failed = append(failed, entry)
+	}
+
 	for i := range r.j.WakeList {
 		it := &r.j.WakeList[i]
-		if it.Wake.State == StepDone {
+		if !it.wakePending() {
 			continue
 		}
+		allowedBrokers := allBrokers
+		if it.TargetInstanceKey != "" {
+			bid := keyToBroker[it.TargetInstanceKey]
+			if bid == "" {
+				failRef := refuse(RefuseWakeTargetInvalid)
+				it.Wake = ItemStatus{State: StepPending, Error: fixedError(failRef)}
+				if sref := r.save(); sref != nil {
+					return sref
+				}
+				recordFail(RefuseWakeTargetInvalid, 0, wakeItemAgentEntry(*it, ""))
+				continue
+			}
+			allowedBrokers = map[string]bool{bid: true}
+		}
+
 		it.Wake = ItemStatus{State: StepStarted}
 		if sref := r.save(); sref != nil {
 			return sref
 		}
 		ag, err := r.env.Client.Agents().Get(r.ctx, it.AgentID)
+		if err == nil && ag == nil {
+			err = errEmptyResponse
+		}
 		if err != nil {
-			failRef := refuseHub(RefuseWakeFailed, err)
-			if firstHTTPStatus == 0 && failRef.HTTPStatus > 0 {
-				firstHTTPStatus = failRef.HTTPStatus
+			if apiclient.IsNotFoundError(err) {
+				it.Wake = ItemStatus{State: StepDone}
+				it.Outcome = WakeOutcomeGone
+				if sref := r.save(); sref != nil {
+					return sref
+				}
+				continue
 			}
+			failRef := refuseHub(RefuseWakeFailed, err)
 			it.Wake = ItemStatus{State: StepPending, Error: fixedError(failRef)}
 			if sref := r.save(); sref != nil {
 				return sref
 			}
-			failed = append(failed, wakeItemAgentEntry(*it, ""))
+			recordFail(RefuseWakeFailed, failRef.HTTPStatus, wakeItemAgentEntry(*it, ""))
 			continue
 		}
-		if ag != nil {
-			phase := state.Phase(ag.Phase)
-			if phase == state.PhaseRunning || phase == state.PhaseStarting {
-				it.Wake = ItemStatus{State: StepDone}
-				if sref := r.save(); sref != nil {
-					return sref
-				}
-				continue
-			}
-			if phase != state.PhaseSuspended {
-				failRef := refuse(RefuseWakeFailed)
-				it.Wake = ItemStatus{State: StepPending, Error: fixedError(failRef)}
-				if sref := r.save(); sref != nil {
-					return sref
-				}
-				failed = append(failed, wakeItemAgentEntry(*it, ag.Phase))
-				continue
-			}
-		}
-		if _, err := r.env.Client.Agents().Start(r.ctx, it.AgentID); err != nil {
-			failRef := refuseHub(RefuseWakeFailed, err)
-			if firstHTTPStatus == 0 && failRef.HTTPStatus > 0 {
-				firstHTTPStatus = failRef.HTTPStatus
-			}
+		if ag.RuntimeBrokerID == "" || !allowedBrokers[ag.RuntimeBrokerID] || (it.ProjectID != "" && ag.ProjectID != it.ProjectID) {
+			failRef := refuse(RefuseWakeBindingMismatch)
 			it.Wake = ItemStatus{State: StepPending, Error: fixedError(failRef)}
 			if sref := r.save(); sref != nil {
 				return sref
 			}
-			failed = append(failed, wakeItemAgentEntry(*it, string(state.PhaseSuspended)))
+			recordFail(RefuseWakeBindingMismatch, 0, wakeItemAgentEntry(*it, ag.Phase))
+			continue
+		}
+		phase := state.Phase(ag.Phase)
+		if phase == state.PhaseRunning || phase == state.PhaseStarting {
+			it.Wake = ItemStatus{State: StepDone}
+			it.Outcome = WakeOutcomeWoken
+			if sref := r.save(); sref != nil {
+				return sref
+			}
+			continue
+		}
+		if phase != state.PhaseSuspended {
+			failRef := refuse(RefuseWakeFailed)
+			it.Wake = ItemStatus{State: StepPending, Error: fixedError(failRef)}
+			if sref := r.save(); sref != nil {
+				return sref
+			}
+			recordFail(RefuseWakeFailed, 0, wakeItemAgentEntry(*it, ag.Phase))
+			continue
+		}
+		if _, err := r.env.Client.Agents().Start(r.ctx, it.AgentID); err != nil {
+			if apiclient.IsNotFoundError(err) {
+				it.Wake = ItemStatus{State: StepDone}
+				it.Outcome = WakeOutcomeGone
+				if sref := r.save(); sref != nil {
+					return sref
+				}
+				continue
+			}
+			failRef := refuseHub(RefuseWakeFailed, err)
+			it.Wake = ItemStatus{State: StepPending, Error: fixedError(failRef)}
+			if sref := r.save(); sref != nil {
+				return sref
+			}
+			recordFail(RefuseWakeFailed, failRef.HTTPStatus, wakeItemAgentEntry(*it, string(state.PhaseSuspended)))
 			continue
 		}
 		it.Wake = ItemStatus{State: StepDone}
+		it.Outcome = WakeOutcomeWoken
 		if sref := r.save(); sref != nil {
 			return sref
 		}
 	}
 	if len(failed) > 0 {
-		ref := refuse(RefuseWakeFailed)
+		ref := refuse(firstCode)
 		ref.Agents = failed
 		ref.HTTPStatus = firstHTTPStatus
 		return ref
@@ -459,33 +606,22 @@ func Wake(ctx context.Context, env *Env) (*Report, error) {
 		}
 		return rep, nil
 	}
-	if env.Client == nil {
-		return refused(ModeWake, j, refuse(RefuseHubRequest))
-	}
-
-	var offlineKeys []string
-	for _, reg := range wakeTargetInstances(j) {
-		if reg.BrokerID == "" {
-			offlineKeys = append(offlineKeys, reg.Key)
-			continue
-		}
-		row, err := env.Client.RuntimeBrokers().Get(ctx, reg.BrokerID)
-		if err != nil {
-			return refused(ModeWake, j, refuseHub(RefuseHubRequest, err))
-		}
-		if row == nil || !strings.EqualFold(row.Status, "online") {
-			offlineKeys = append(offlineKeys, reg.Key)
-		}
-	}
-	if len(offlineKeys) > 0 {
-		ref := refuse(RefuseWakeInstanceOffline)
-		ref.Keys = offlineKeys
-		return refused(ModeWake, j, ref)
-	}
 
 	r := &run{ctx: ctx, env: env, j: j}
-	if ref := r.wakePendingAgents(); ref != nil {
+	out, ref := r.wakePendingWithOnlineCheck(func(ctx context.Context, brokerID string) (bool, error) {
+		row, err := env.Client.RuntimeBrokers().Get(ctx, brokerID)
+		if err != nil {
+			return false, err
+		}
+		return row != nil && strings.EqualFold(row.Status, "online"), nil
+	})
+	if ref != nil {
 		return refused(ModeWake, j, ref)
+	}
+	if out.waiting {
+		offRef := refuse(RefuseWakeInstanceOffline)
+		offRef.Keys = out.offlineKeys
+		return refused(ModeWake, j, offRef)
 	}
 	rep := reportFrom(ModeWake, j)
 	rep.Notes = append(rep.Notes, NoteWakeDone)

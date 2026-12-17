@@ -96,6 +96,8 @@ const (
 	RefuseForceWithoutDrain   = "force_without_drain"
 	RefuseWakeNotApplied      = "wake_not_applied"
 	RefuseWakeInstanceOffline = "wake_instance_offline"
+	RefuseWakeTargetInvalid   = "wake_target_invalid"
+	RefuseWakeBindingMismatch = "wake_binding_mismatch"
 	RefuseWakeFailed          = "wake_failed"
 )
 
@@ -154,6 +156,8 @@ var refusalTexts = map[string]string{
 	RefuseForceWithoutDrain:   "--force is accepted only with --apply --drain",
 	RefuseWakeNotApplied:      "convert --wake requires an applied conversion run; finish 'convert --apply' first",
 	RefuseWakeInstanceOffline: "one or more flat Runtime Broker instances have not reported online yet; start the server and run 'convert --wake' again once they show online in 'convert --status'",
+	RefuseWakeTargetInvalid:   "one or more wake-list entries reference a flat Runtime Broker instance that is missing from the convert journal; refusing to wake",
+	RefuseWakeBindingMismatch: "an agent in the wake list is no longer bound to the converted flat Runtime Broker instance or its recorded project; refusing to start it",
 	RefuseWakeFailed:          "resuming one or more agents from the wake list failed; run 'convert --wake' (or 'convert --apply' on a co-located host) again to retry remaining agents",
 }
 
@@ -304,14 +308,15 @@ type SkippedAgentLine struct {
 
 // WakeListLine is one drained agent in a report's wake list.
 type WakeListLine struct {
-	AgentID           string    `json:"agentId"`
-	ProjectID         string    `json:"projectId,omitempty"`
-	Project           string    `json:"project,omitempty"`
-	Slug              string    `json:"slug,omitempty"`
-	Name              string    `json:"name,omitempty"`
-	TargetInstanceKey string    `json:"targetInstanceKey,omitempty"`
-	Drain             StepState `json:"drain"`
-	Wake              StepState `json:"wake"`
+	AgentID           string      `json:"agentId"`
+	ProjectID         string      `json:"projectId,omitempty"`
+	Project           string      `json:"project,omitempty"`
+	Slug              string      `json:"slug,omitempty"`
+	Name              string      `json:"name,omitempty"`
+	TargetInstanceKey string      `json:"targetInstanceKey,omitempty"`
+	Drain             StepState   `json:"drain"`
+	Wake              StepState   `json:"wake"`
+	Outcome           WakeOutcome `json:"outcome,omitempty"`
 }
 
 // Report is the outcome of --apply, --status, --rollback, or --wake.
@@ -373,6 +378,7 @@ func reportFrom(mode string, j *Journal) *Report {
 			TargetInstanceKey: w.TargetInstanceKey,
 			Drain:             w.Drain.State,
 			Wake:              w.Wake.State,
+			Outcome:           w.Outcome,
 		})
 	}
 	r.Settings = j.Settings.State
@@ -453,12 +459,16 @@ func WriteReportHuman(w io.Writer, r *Report) error {
 			if wl.TargetInstanceKey != "" {
 				target = " -> " + wl.TargetInstanceKey
 			}
+			outcome := ""
+			if wl.Outcome != "" {
+				outcome = ", outcome=" + string(wl.Outcome)
+			}
 			if proj != "" {
-				fmt.Fprintf(&b, "  %s (%s, project %s)%s: drain=%s, wake=%s\n",
-					name, wl.AgentID, proj, target, wl.Drain, wl.Wake)
+				fmt.Fprintf(&b, "  %s (%s, project %s)%s: drain=%s, wake=%s%s\n",
+					name, wl.AgentID, proj, target, wl.Drain, wl.Wake, outcome)
 			} else {
-				fmt.Fprintf(&b, "  %s (%s)%s: drain=%s, wake=%s\n",
-					name, wl.AgentID, target, wl.Drain, wl.Wake)
+				fmt.Fprintf(&b, "  %s (%s)%s: drain=%s, wake=%s%s\n",
+					name, wl.AgentID, target, wl.Drain, wl.Wake, outcome)
 			}
 		}
 	}

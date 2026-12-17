@@ -203,6 +203,7 @@ func (h *applyHub) serve(w http.ResponseWriter, r *http.Request) {
 		for _, ag := range h.agents[applyLegacyID] {
 			id, _ := ag["id"].(string)
 			if want[id] {
+				ag["runtimeBrokerId"] = body.FlatBrokerID
 				h.agents[body.FlatBrokerID] = append(h.agents[body.FlatBrokerID], ag)
 				adopted = append(adopted, id)
 				continue
