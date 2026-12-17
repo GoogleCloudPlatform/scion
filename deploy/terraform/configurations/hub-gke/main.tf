@@ -137,6 +137,7 @@ module "hub_identity" {
   hub_name       = local.hub_id
 
   hub_workload_identity_ksa   = local.hub_ksa
+  hub_sa_minting              = var.hub_sa_minting
   enable_relay_identity       = local.external_relay
   relay_workload_identity_ksa = local.external_relay ? local.relay_ksa : null
 }

@@ -328,6 +328,30 @@ run "fresh_gke_hub_plans_clean" {
     condition     = !contains(keys(output.chart_values.hub), "testIdentities") && !contains(keys(output.chart_values.hub), "hubClass")
     error_message = "test_identities_enabled defaults to false and must leave hub.testIdentities and hub.hubClass out of the chart values."
   }
+
+  # hub_sa_minting is opt-in: by default no project-wide serviceAccountAdmin
+  # grant exists, so existing hubs plan unchanged after upgrading.
+  assert {
+    condition     = module.hub_identity.hub_sa_minting_enabled == false
+    error_message = "hub_sa_minting must default to off: no serviceAccountAdmin grant for the hub SA."
+  }
+}
+
+# hub_sa_minting = true reaches hub-identity: exactly one serviceAccountAdmin
+# grant is planned for the hub SA. hub_sa_minting_enabled is
+# length(google_project_iam_member.hub_sa_minting) == 1, so true means exactly
+# one grant (a root test cannot read the child module's resources directly).
+run "hub_sa_minting_opt_in_reaches_hub_identity" {
+  command = plan
+
+  variables {
+    hub_sa_minting = true
+  }
+
+  assert {
+    condition     = module.hub_identity.hub_sa_minting_enabled == true
+    error_message = "hub_sa_minting = true must be passed through to hub-identity and plan exactly one serviceAccountAdmin grant."
+  }
 }
 
 # iap_audience depends on the backend service's generated_id, unknown in

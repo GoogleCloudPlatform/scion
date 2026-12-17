@@ -60,3 +60,8 @@ output "relay_workload_identity_member" {
   description = "Workload Identity member granted roles/iam.workloadIdentityUser on the relay GSA, or null when disabled."
   value       = one(google_service_account_iam_member.relay_workload_identity_user[*].member)
 }
+
+output "hub_sa_minting_enabled" {
+  description = "Whether the hub SA holds the opt-in project-level roles/iam.serviceAccountAdmin grant for service account minting (var.hub_sa_minting)."
+  value       = length(google_project_iam_member.hub_sa_minting) == 1
+}

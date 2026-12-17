@@ -155,6 +155,30 @@ run "fresh_h2_plans_clean" {
     ])
     error_message = "expected a Delete lifecycle rule on the artifacts bucket with age = 8 and matches_prefix = [\"uploads-staging/\"] (ptone/scion#8654 §3.13, p4-staging-lifecycle-age)."
   }
+
+  # hub_sa_minting is opt-in: the root's default reaches hub-identity as
+  # false, so no project-wide serviceAccountAdmin grant is planned.
+  assert {
+    condition     = module.hub_identity.hub_sa_minting_enabled == false
+    error_message = "hub_sa_minting must default to off: no serviceAccountAdmin grant for the hub SA."
+  }
+}
+
+# hub_sa_minting = true reaches hub-identity: exactly one serviceAccountAdmin
+# grant is planned for the hub SA. hub_sa_minting_enabled is
+# length(google_project_iam_member.hub_sa_minting) == 1, so true means exactly
+# one grant (a root test cannot read the child module's resources directly).
+run "hub_sa_minting_opt_in_reaches_hub_identity" {
+  command = plan
+
+  variables {
+    hub_sa_minting = true
+  }
+
+  assert {
+    condition     = module.hub_identity.hub_sa_minting_enabled == true
+    error_message = "hub_sa_minting = true must be passed through to hub-identity and plan exactly one serviceAccountAdmin grant."
+  }
 }
 
 # The database DSN (including the password) is passed to the hub as a
