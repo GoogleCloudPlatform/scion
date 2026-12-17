@@ -108,6 +108,13 @@ type ApplyInput struct {
 	// stopped phase of a co-located apply only: this host's server, which
 	// is the Hub, is stopped. Every other path refuses it.
 	LocalPlan bool
+	// Drain suspends running agents bound to the legacy Runtime Broker before
+	// adoption and records them in Journal.WakeList to be resumed once the
+	// flat Runtime Broker instance is online.
+	Drain bool
+	// Force overrides never-suspend policies when Drain is true (requires
+	// human principal authorization on the Hub). Refused when Drain is false.
+	Force bool
 }
 
 // run is one locked operation: the env, the journal and its report.
@@ -144,6 +151,25 @@ func Apply(ctx context.Context, env *Env, in ApplyInput) (*Report, error) {
 	}
 	r := &run{ctx: ctx, env: env, j: st.j}
 	legacyID := st.plan.LegacyBrokerID
+	if in.Drain {
+		drained, ref := r.drainRunningAgents(st, legacyID, in.Force)
+		if ref != nil {
+			return refused(ModeApply, r.j, ref)
+		}
+		if drained > 0 {
+			// Draining running agents on a remote host requires the legacy
+			// server to be up. Once drained, if the server is still running,
+			// stop cleanly so the operator can stop it and re-run --apply.
+			if stopRef := r.checkLegacyStopped(legacyID); stopRef != nil {
+				if stopRef.Code == RefuseServerRunning {
+					rep := reportFrom(ModeApply, r.j)
+					rep.Notes = append(rep.Notes, NoteEvidenceKept, NoteRemoteDrainedAwaitingStop)
+					return rep, nil
+				}
+				return refused(ModeApply, r.j, stopRef)
+			}
+		}
+	}
 	// P-3 and P-4: refuse active/blocking agents; collect adoptable suspended
 	// agents and skipped terminal-phase agents.
 	collected, ref := r.drainedAndStoppedCollect(legacyID)
@@ -272,6 +298,10 @@ type applyState struct {
 // resume rule (section 5.2) and P-2. A non-nil report ends the apply: a
 // refusal (also returned as the error) or the no-op of an applied plan.
 func startApply(env *Env, in ApplyInput) (*applyState, *Report, error) {
+	if in.Force && !in.Drain {
+		rep, err := refused(ModeApply, nil, refuse(RefuseForceWithoutDrain))
+		return nil, rep, err
+	}
 	p := in.Plan
 	// P-1: a clean plan for at least one instance, from the Hub too. A local
 	// plan is taken only by the co-located stopped phase (startLocalApply).
@@ -424,7 +454,11 @@ func (r *run) applyFinish() (*Report, error) {
 		return refused(ModeApply, r.j, ref)
 	}
 	rep := reportFrom(ModeApply, r.j)
-	rep.Notes = append(rep.Notes, NoteEvidenceKept, NoteLegacyLinks, NoteSwitch)
+	switchNote := NoteSwitch
+	if len(wakeListPending(r.j)) > 0 {
+		switchNote = NoteSwitchWithWake
+	}
+	rep.Notes = append(rep.Notes, NoteEvidenceKept, NoteLegacyLinks, switchNote)
 	return rep, nil
 }
 

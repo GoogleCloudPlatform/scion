@@ -111,7 +111,7 @@ func NextColocatedApplyPhase(j *Journal, serverUp bool) (ColocatedPhase, *Refusa
 		if !serverUp {
 			return ColocatedStartPending, nil
 		}
-		if len(credentialsCleanupPending(j)) == 0 {
+		if len(credentialsCleanupPending(j)) == 0 && len(wakeListPending(j)) == 0 {
 			return ColocatedDone, nil
 		}
 		return ColocatedCleanup, nil
@@ -288,6 +288,9 @@ func ApplyColocated(ctx context.Context, env *Env, ce *ColocatedEnv, in ApplyInp
 	if ce.SingleHubReplica && phase != ColocatedStopped {
 		return refused(ModeApply, j, refuse(RefuseSingleHubMisplaced))
 	}
+	if in.Force && !in.Drain {
+		return refused(ModeApply, j, refuse(RefuseForceWithoutDrain))
+	}
 	switch phase {
 	case ColocatedRunning:
 		return colocatedRunning(ctx, env, in)
@@ -297,7 +300,11 @@ func ApplyColocated(ctx context.Context, env *Env, ce *ColocatedEnv, in ApplyInp
 		return colocatedCleanup(ctx, env, ce, j)
 	case ColocatedStartPending:
 		rep := reportFrom(ModeApply, j)
-		rep.Notes = append(rep.Notes, NoteColocatedStart)
+		if len(wakeListPending(j)) > 0 {
+			rep.Notes = append(rep.Notes, NoteColocatedStartWithWake)
+		} else {
+			rep.Notes = append(rep.Notes, NoteColocatedStart)
+		}
 		return rep, nil
 	default:
 		rep := reportFrom(ModeApply, j)
@@ -316,6 +323,11 @@ func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, er
 	}
 	r := &run{ctx: ctx, env: env, j: st.j}
 	legacyID := st.plan.LegacyBrokerID
+	if in.Drain {
+		if _, ref := r.drainRunningAgents(st, legacyID, in.Force); ref != nil {
+			return refused(ModeApply, r.j, ref)
+		}
+	}
 	// P-3 (the legacy Runtime Broker has no active/blocking agents; suspended
 	// agents are collected for adoption and terminal agents are recorded as
 	// skipped); the server is up.
@@ -427,7 +439,11 @@ func colocatedStopped(ctx context.Context, env *Env, ce *ColocatedEnv, in ApplyI
 		return refused(ModeApply, r.j, ref)
 	}
 	rep = reportFrom(ModeApply, r.j)
-	rep.Notes = append(rep.Notes, NoteLegacyLinks, NoteColocatedStart)
+	startNote := NoteColocatedStart
+	if len(wakeListPending(r.j)) > 0 {
+		startNote = NoteColocatedStartWithWake
+	}
+	rep.Notes = append(rep.Notes, NoteLegacyLinks, startNote)
 	return rep, nil
 }
 
@@ -464,11 +480,36 @@ func colocatedCleanup(ctx context.Context, env *Env, ce *ColocatedEnv, j *Journa
 			return refused(ModeApply, j, ref)
 		}
 	}
+	woke := false
+	if !waiting && len(wakeListPending(j)) > 0 {
+		for _, reg := range wakeTargetInstances(j) {
+			online := false
+			if ce.InstanceOnline != nil && reg.BrokerID != "" {
+				var err error
+				if online, err = ce.InstanceOnline(ctx, reg.BrokerID); err != nil {
+					return refused(ModeApply, j, refuseHub(RefuseHubRequest, err))
+				}
+			}
+			if !online {
+				waiting = true
+				break
+			}
+		}
+		if !waiting {
+			if ref := r.wakePendingAgents(); ref != nil {
+				return refused(ModeApply, j, ref)
+			}
+			woke = true
+		}
+	}
 	rep := reportFrom(ModeApply, j)
 	if waiting {
 		rep.Notes = append(rep.Notes, NoteColocatedCleanupWaiting)
 	} else {
 		rep.Notes = append(rep.Notes, NoteColocatedDone)
+		if woke {
+			rep.Notes = append(rep.Notes, NoteWakeDone)
+		}
 	}
 	return rep, nil
 }

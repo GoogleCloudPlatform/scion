@@ -34,6 +34,7 @@ const (
 	ModeApply    = "apply"
 	ModeStatus   = "status"
 	ModeRollback = "rollback"
+	ModeWake     = "wake"
 )
 
 // Refusal codes. Each has a fixed text (RefusalText).
@@ -88,6 +89,14 @@ const (
 	RefuseAdoptedAgentResumed     = "adopted_agent_resumed"
 	RefuseOwnershipSeed           = "ownership_seed_failed"
 	RefuseContainerCleanup        = "container_cleanup_failed"
+
+	// Pre-window drain and post-start wake (ptone/scion#11996).
+	RefuseNeverSuspend        = "agent_never_suspend"
+	RefuseForceSuspendDenied  = "force_suspend_forbidden"
+	RefuseForceWithoutDrain   = "force_without_drain"
+	RefuseWakeNotApplied      = "wake_not_applied"
+	RefuseWakeInstanceOffline = "wake_instance_offline"
+	RefuseWakeFailed          = "wake_failed"
 )
 
 var refusalTexts = map[string]string{
@@ -139,6 +148,13 @@ var refusalTexts = map[string]string{
 	RefuseAdoptedAgentResumed:     "rollback refused: one or more adopted agents have already been resumed or started on the flat Runtime Broker instance",
 	RefuseOwnershipSeed:           "seeding the flat Runtime Broker ownership record for an adopted agent failed; fix the cause and run again",
 	RefuseContainerCleanup:        "removing an exited legacy container for an adopted agent failed; fix the cause and run again",
+
+	RefuseNeverSuspend:        "one or more running agents are marked never-suspend; pass --force with --apply --drain to override (human principals only), or suspend them manually",
+	RefuseForceSuspendDenied:  "cannot force-suspend a never-suspend agent: only human principals may override never-suspend",
+	RefuseForceWithoutDrain:   "--force is accepted only with --apply --drain",
+	RefuseWakeNotApplied:      "convert --wake requires an applied conversion run; finish 'convert --apply' first",
+	RefuseWakeInstanceOffline: "one or more flat Runtime Broker instances have not reported online yet; start the server and run 'convert --wake' again once they show online in 'convert --status'",
+	RefuseWakeFailed:          "resuming one or more agents from the wake list failed; run 'convert --wake' (or 'convert --apply' on a co-located host) again to retry remaining agents",
 }
 
 // RefusalText returns the fixed text for a refusal code.
@@ -175,9 +191,15 @@ const (
 		"Plan a maintenance window, then stop the server ('scion server stop') and run 'scion runtime-broker convert --rollback' again."
 
 	NoteColocatedStart          = "The settings now name the flat instance. Start the server ('scion server start'): it serves the flat instance under its registered ID. Then run 'scion runtime-broker convert --apply' again to remove the unused instance credentials file."
+	NoteColocatedStartWithWake  = "The settings now name the flat instance. Start the server ('scion server start'): it serves the flat instance under its registered ID. Then run 'scion runtime-broker convert --apply' again to remove the unused instance credentials file and resume the drained agents."
 	NoteColocatedCleanupWaiting = "The flat instance has not reported online yet; its unused credentials file is kept until it does. Run 'scion runtime-broker convert --apply' again once it shows online in 'convert --status'."
 	NoteColocatedDone           = "The conversion is complete: the flat instance serves this host and no unused instance credentials file remains."
 	NoteColocatedRollbackStart  = "The flat instance is removed from the settings and its directory is moved aside, without its unused credentials file. Start the server ('scion server start'): it serves the legacy Runtime Broker again."
+
+	NoteSwitchWithWake            = "Apply is complete. Start the server ('scion server start'): it then hosts the flat instance(s) instead of the legacy Runtime Broker. Once the flat instance(s) show online in 'scion runtime-broker convert --status', run 'scion runtime-broker convert --wake' to resume the drained agents."
+	NoteRemoteDrainedAwaitingStop = "Running agents have been suspended and recorded in the wake list. Stop the server ('scion server stop') and run 'scion runtime-broker convert --apply' again to complete the conversion."
+	NoteWakeDone                  = "All agents in the wake list have been resumed."
+	NoteWakeEmpty                 = "No pending agents remain in the wake list."
 )
 
 // Refusal is a refused operation. It is an error whose text is fixed.
@@ -280,7 +302,19 @@ type SkippedAgentLine struct {
 	Reason    string `json:"reason"`
 }
 
-// Report is the outcome of --apply, --status or --rollback.
+// WakeListLine is one drained agent in a report's wake list.
+type WakeListLine struct {
+	AgentID           string    `json:"agentId"`
+	ProjectID         string    `json:"projectId,omitempty"`
+	Project           string    `json:"project,omitempty"`
+	Slug              string    `json:"slug,omitempty"`
+	Name              string    `json:"name,omitempty"`
+	TargetInstanceKey string    `json:"targetInstanceKey,omitempty"`
+	Drain             StepState `json:"drain"`
+	Wake              StepState `json:"wake"`
+}
+
+// Report is the outcome of --apply, --status, --rollback, or --wake.
 type Report struct {
 	Mode           string             `json:"mode"`
 	RunID          string             `json:"runId,omitempty"`
@@ -291,6 +325,7 @@ type Report struct {
 	Instances      []InstanceLine     `json:"instances"`
 	AdoptedAgents  []AdoptedAgentLine `json:"adoptedAgents,omitempty"`
 	SkippedAgents  []SkippedAgentLine `json:"skippedAgents,omitempty"`
+	WakeList       []WakeListLine     `json:"wakeList,omitempty"`
 	Settings       StepState          `json:"settings,omitempty"`
 	Projects       []ProjectLine      `json:"projects"`
 	Switch         StepState          `json:"switch,omitempty"`
@@ -327,6 +362,18 @@ func reportFrom(mode string, j *Journal) *Report {
 	}
 	for _, a := range j.SkippedAgents {
 		r.SkippedAgents = append(r.SkippedAgents, SkippedAgentLine(a))
+	}
+	for _, w := range j.WakeList {
+		r.WakeList = append(r.WakeList, WakeListLine{
+			AgentID:           w.AgentID,
+			ProjectID:         w.ProjectID,
+			Project:           w.Project,
+			Slug:              w.Slug,
+			Name:              w.Name,
+			TargetInstanceKey: w.TargetInstanceKey,
+			Drain:             w.Drain.State,
+			Wake:              w.Wake.State,
+		})
 	}
 	r.Settings = j.Settings.State
 	for _, p := range j.Projects {
@@ -394,6 +441,24 @@ func WriteReportHuman(w io.Writer, r *Report) error {
 			} else {
 				fmt.Fprintf(&b, "  %s (%s): phase=%s, reason=%s\n",
 					name, a.AgentID, a.Phase, a.Reason)
+			}
+		}
+	}
+	if len(r.WakeList) > 0 {
+		fmt.Fprintf(&b, "Wake list (%d):\n", len(r.WakeList))
+		for _, wl := range r.WakeList {
+			name := reportAgentDisplayName(wl.Name, wl.Slug, wl.AgentID)
+			proj := reportAgentProject(wl.Project, wl.ProjectID)
+			target := ""
+			if wl.TargetInstanceKey != "" {
+				target = " -> " + wl.TargetInstanceKey
+			}
+			if proj != "" {
+				fmt.Fprintf(&b, "  %s (%s, project %s)%s: drain=%s, wake=%s\n",
+					name, wl.AgentID, proj, target, wl.Drain, wl.Wake)
+			} else {
+				fmt.Fprintf(&b, "  %s (%s)%s: drain=%s, wake=%s\n",
+					name, wl.AgentID, target, wl.Drain, wl.Wake)
 			}
 		}
 	}

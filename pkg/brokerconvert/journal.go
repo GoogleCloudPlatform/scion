@@ -193,6 +193,21 @@ type SkippedAgentItem struct {
 	Reason    string `json:"reason"`
 }
 
+// WakeListItem records one running agent suspended by `convert --apply --drain`
+// so it can be resumed once the flat Runtime Broker instance is online (Pass 3
+// on a co-located host, or `convert --wake` on a remote host). It holds only
+// IDs, names, project metadata, states, and fixed error texts.
+type WakeListItem struct {
+	AgentID           string     `json:"agentId"`
+	ProjectID         string     `json:"projectId,omitempty"`
+	Project           string     `json:"project,omitempty"`
+	Slug              string     `json:"slug,omitempty"`
+	Name              string     `json:"name,omitempty"`
+	TargetInstanceKey string     `json:"targetInstanceKey,omitempty"`
+	Drain             ItemStatus `json:"drain"`
+	Wake              ItemStatus `json:"wake"`
+}
+
 // RollbackAdoptedItem is the rollback of one adopted suspended agent.
 type RollbackAdoptedItem struct {
 	AgentID          string     `json:"agentId"`
@@ -235,6 +250,7 @@ type Journal struct {
 	Register      []RegisterItem     `json:"register"`
 	AdoptedAgents []AdoptedAgentItem `json:"adoptedAgents,omitempty"`
 	SkippedAgents []SkippedAgentItem `json:"skippedAgents,omitempty"`
+	WakeList      []WakeListItem     `json:"wakeList,omitempty"`
 	Settings      ItemStatus         `json:"settings"`
 	Projects      []ProjectItem      `json:"projects"`
 	Switch        ItemStatus         `json:"switch"`
@@ -348,6 +364,11 @@ func (j *Journal) HasStarted() bool {
 	}
 	for _, it := range j.AdoptedAgents {
 		if it.OwnershipSeeded.State == StepStarted || it.ContainerCleaned.State == StepStarted || it.HubRepinned.State == StepStarted {
+			return true
+		}
+	}
+	for _, it := range j.WakeList {
+		if it.Drain.State == StepStarted {
 			return true
 		}
 	}
