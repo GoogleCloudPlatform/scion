@@ -161,3 +161,9 @@ func TestPlacementPreflightReportUsesConfiguredEntries(t *testing.T) {
 	require.Equal(t, 0, view.AgentsIncomplete, "%+v", view)
 	require.Equal(t, 1, view.AgentCounts[string(config.PreflightAgentSelectorConflictsOperator)], "%+v", view)
 }
+
+func publishTarget(srv *Server, overlay *config.SettingsOverlay, brokerID, globalDir string) {
+	srv.profileRefs.mu.Lock()
+	srv.profileRefs.overlay, srv.profileRefs.brokerID, srv.profileRefs.globalDir = overlay, brokerID, globalDir
+	srv.profileRefs.mu.Unlock()
+}

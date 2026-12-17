@@ -622,6 +622,10 @@ func TestReincarnateAgent_SameBrokerEmptyPerAgent_UnrecordedRuntime(t *testing.T
 					a.PinnedRuntimeBrokerID = ""
 					a.PinnedRuntimeTargetID = ""
 					a.PinnedRuntimeTargetType = ""
+				} else if broker.RuntimeTarget != nil {
+					a.PinnedRuntimeBrokerID = broker.ID
+					a.PinnedRuntimeTargetID = broker.RuntimeTarget.ID
+					a.PinnedRuntimeTargetType = broker.RuntimeTarget.Type
 				}
 				a.AppliedConfig.GitClone = nil
 				a.AppliedConfig.Workspace = ""

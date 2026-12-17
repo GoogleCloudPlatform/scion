@@ -68,8 +68,6 @@ func TestResolvePTYPath_DecidesFromStoredBrokerRow(t *testing.T) {
 	f := newPTYConduitFixture(t)
 	f.startPTYAgent(t, f.public.URL)
 	ctx := context.Background()
-	no := false
-	yes := true
 
 	f.setBrokerRow(t, attachCaps(true), "")
 	d := f.srv.resolvePTYPath(ctx, f.owner, f.launched)
@@ -78,14 +76,6 @@ func TestResolvePTYPath_DecidesFromStoredBrokerRow(t *testing.T) {
 
 	f.setBrokerRow(t, attachCaps(false), "")
 	assert.Equal(t, ptyPathAgent, f.srv.resolvePTYPath(ctx, f.owner, f.launched).Path)
-
-	f.setBrokerRow(t, attachCaps(true), "default", store.BrokerProfile{Name: "default", Attach: &no})
-	assert.Equal(t, ptyPathAgent, f.srv.resolvePTYPath(ctx, f.owner, f.launched).Path)
-
-	f.setBrokerRow(t, attachCaps(false), "default", store.BrokerProfile{Name: "default", Attach: &yes})
-	d = f.srv.resolvePTYPath(ctx, f.owner, f.launched)
-	assert.Equal(t, ptyPathNone, d.Path)
-	assert.Equal(t, ptyReasonBrokerNotConnected, d.Reason)
 }
 
 // TestPTYPath_PreflightAndOpenAgree: rule 4 and "broker first". For each

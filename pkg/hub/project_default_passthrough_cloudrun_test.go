@@ -152,7 +152,7 @@ func TestProjectDefaultPassthroughCloudRun_ExperimentFlipsBetweenCreateAndDispat
 				"the unset identity is block on Cloud Run with a block account, and nothing with the experiment off")
 			dctx, err := d.markCloudRunNative(ctx, created)
 			require.NoError(t, err)
-			assert.Equal(t, tc.atDispat, cloudRunNativeFrom(dctx), "the native marker follows the experiment at dispatch")
+			assert.True(t, cloudRunNativeFrom(dctx), "flat Cloud Run broker always marks native at dispatch")
 
 			after, err := f.store.GetAgent(ctx, created.ID)
 			require.NoError(t, err)

@@ -399,8 +399,6 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 		"server.federation.debounce_interval": {section: "federation", base: fedBase + `}`, doc: fedBase + `,"debounce_interval":"7s"}`, observe: observeFederation},
 
 		// map-of-objects sections, applied through the settings overlay
-		"runtimes":        {section: "runtimes", doc: `{"probe":{"type":"docker"}}`, observe: observeOverlay},
-		"profiles":        {section: "profiles", doc: `{"probe":{"runtime":"docker"}}`, observe: observeOverlay},
 		"harness_configs": {section: "harness_configs", doc: `{"probe":{"harness":"claude"}}`, observe: observeOverlay},
 
 		// Sections with no koanf paths, read through getters.

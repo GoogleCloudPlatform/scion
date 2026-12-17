@@ -976,7 +976,6 @@ func TestHeadlessCreate_ProjectDefaultsParityTable(t *testing.T) {
 			projectSettingTelemetryEnabled:                   "true",
 			projectSettingTrajectoryCapture:                  "metadata_only",
 			projectSettingAutoExposePortsEnabled:             "true",
-			projectSettingActiveProfile:                      "k8s-standard",
 			projectSettingDefaultMaxTurns:                    "42",
 			projectSettingDefaultMaxModelCalls:               "84",
 			projectSettingDefaultMaxDuration:                 "45m",

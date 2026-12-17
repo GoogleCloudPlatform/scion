@@ -229,8 +229,6 @@ var layer1RoundTripSamples = map[string]string{
 	"server.federation.refresh_interval":  `"2h"`,
 	"server.federation.debounce_interval": `"10s"`,
 	// map sections: the whole map is the field
-	"runtimes":        `{"rt-a":{"type":"docker"}}`,
-	"profiles":        `{"p-a":{"runtime":"rt-a"}}`,
 	"harness_configs": `{"hc-a":{"harness":"claude"}}`,
 }
 
@@ -289,7 +287,7 @@ func pairMembers(t *testing.T, pathA, pathB []string, valueA, valueB string) str
 }
 
 // mapSections are the opsettings sections whose document is one map.
-var mapSections = map[string]bool{"runtimes": true, "profiles": true, "harness_configs": true}
+var mapSections = map[string]bool{"harness_configs": true}
 
 // layer1Field locates one Layer-1 koanf key for the round trip.
 type layer1Field struct {
@@ -720,8 +718,6 @@ var pageSaveRows = map[string]string{
 	"auto_expose_ports": `{"enabled": true}`,
 	"quotas":            `{"enforce_broker_quotas": false}`,
 	"agent_secrets":     `{"user_scope_only": true}`,
-	"runtimes":          `{"rt-a": {"type": "docker"}}`,
-	"profiles":          `{"p-a": {"runtime": "rt-a"}}`,
 	"harness_configs":   `{"hc-a": {"harness": "claude"}}`,
 }
 
@@ -753,8 +749,6 @@ func TestPutServerConfigDB_PageSaveLeavesUntouchedRowsUnchanged(t *testing.T) {
 		"auto_expose_ports": {"enabled": true},
 		"quotas": {"enforce_broker_quotas": false},
 		"agent_secrets": {"user_scope_only": true},
-		"runtimes": {"rt-a": {"type": "docker"}},
-		"profiles": {"p-a": {"runtime": "rt-a"}},
 		"harness_configs": {"hc-a": {"harness": "claude"}}
 	}`
 	rr := putServerConfigDB(t, srv, ops, page)

@@ -1433,11 +1433,11 @@ func TestPassthroughGate_Surface_ReincarnateMove(t *testing.T) {
 		assert.Equal(t, store.MechanismCheckDisabled, entry.attrs["mechanism"])
 	}
 
-	// Off-mode Check 1 denial on ReincarnateMove when unlinked:
+	// Unlinked flat broker on ReincarnateMove is refused 422 (runtime_broker_not_linked):
 	_ = f.s.RemoveProjectProvider(ctx, f.project.ID, f.dst.ID)
 	code, body = moveDryRunAs(member, f.dst.ID)
-	assert.Equal(t, http.StatusForbidden, code, body)
-	assert.Contains(t, body, passthroughProviderGrantDenialSubstr)
+	assert.Equal(t, http.StatusUnprocessableEntity, code, body)
+	assert.Contains(t, body, ErrCodeRuntimeBrokerNotLinked)
 	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
 		ProjectID: f.project.ID, BrokerID: f.dst.ID, BrokerName: f.dst.Name,
 		Status: store.BrokerStatusOnline, LinkedBy: brokerOwner.ID,

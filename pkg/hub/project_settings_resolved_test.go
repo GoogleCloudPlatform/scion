@@ -253,7 +253,7 @@ func TestResolvedSettings_NoHubCounterpartIsAbsent(t *testing.T) {
 	resp := (&Server{}).resolvedProjectSettings(&store.Project{ID: "p-1"})
 
 	for _, key := range []string{
-		projectSettingActiveProfile,
+		projectSettingTemplateOverrides,
 	} {
 		assert.Equalf(t, ResolvedHubDefaultAbsent, resp.Settings[key].HubDefault,
 			"%q has no agent_defaults counterpart; that is a measured structural "+
@@ -298,7 +298,7 @@ func TestResolvedSettings_ProjectAnnotationReporting(t *testing.T) {
 		ID: "p-1",
 		Annotations: map[string]string{
 			projectSettingDefaultModel:    "sonnet",
-			projectSettingActiveProfile:   "",
+			projectSettingDefaultTemplate: "",
 			projectSettingDefaultMaxTurns: "42",
 		},
 	}
@@ -310,7 +310,7 @@ func TestResolvedSettings_ProjectAnnotationReporting(t *testing.T) {
 	require.NotNil(t, model.ProjectValue)
 	assert.Equal(t, "sonnet", *model.ProjectValue)
 
-	empty := resp.Settings[projectSettingActiveProfile]
+	empty := resp.Settings[projectSettingDefaultTemplate]
 	assert.True(t, empty.ProjectSet, "an annotation set to \"\" is still set")
 	require.NotNil(t, empty.ProjectValue)
 	assert.Equal(t, "", *empty.ProjectValue)

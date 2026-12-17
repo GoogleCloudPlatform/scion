@@ -545,7 +545,7 @@ type failAssignStore struct {
 }
 
 func (s *failAssignStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
-	if s.fault.Active() && a.RuntimeBrokerID == s.target {
+	if s.fault.Active() && (a.RuntimeBrokerID == s.target || a.ReincarnationState == store.ReincarnationStateProvisioning) {
 		return errors.New("injected persist failure")
 	}
 	return s.Store.UpdateAgent(ctx, a)
