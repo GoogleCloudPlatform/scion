@@ -823,6 +823,16 @@ func fprintReincarnationPlan(w, errW io.Writer, plan hubclient.ReincarnationPlan
 		oldHCName == newHCName && plan.HarnessCfg.Old == plan.HarnessCfg.New,
 	)
 	printChange("Model", plan.Model)
+	thinking := hubclient.FieldChange{}
+	if plan.ThinkingLevel != nil {
+		thinking = *plan.ThinkingLevel
+	}
+	printFormatted("Thinking",
+		formatPlanThinkingLevel(thinking.Old),
+		formatPlanThinkingLevel(thinking.New),
+		thinking.Reason,
+		thinking.Old == thinking.New,
+	)
 	printPatch := func(label string, c *hubclient.FieldChange) {
 		if c != nil {
 			printChange(label, *c)
@@ -830,7 +840,6 @@ func fprintReincarnationPlan(w, errW io.Writer, plan hubclient.ReincarnationPlan
 	}
 	printPatch("Role", plan.Role)
 	printPatch("Service acct", plan.ServiceAccount)
-	printPatch("Thinking", plan.ThinkingLevel)
 	printPatch("Harness auth", plan.HarnessAuth)
 	_, _ = fmt.Fprintf(w, "  %-14s %s\n", "Branch:", valueOrNone(plan.Branch))
 
@@ -853,6 +862,27 @@ func fprintReincarnationPlan(w, errW io.Writer, plan hubclient.ReincarnationPlan
 	}
 	for _, warn := range warnings {
 		_, _ = fmt.Fprintf(errW, "Warning: %s\n", warn)
+	}
+}
+
+// formatPlanThinkingLevel renders a plan thinking level for dry-run output:
+// empty falls back to valueOrNone, canonical shorthand levels (25/50/75/100)
+// render as their effort names (low/medium/high/max), and other integer levels
+// render verbatim.
+func formatPlanThinkingLevel(v string) string {
+	switch strings.TrimSpace(v) {
+	case "":
+		return valueOrNone("")
+	case "25":
+		return "low"
+	case "50":
+		return "medium"
+	case "75":
+		return "high"
+	case "100":
+		return "max"
+	default:
+		return v
 	}
 }
 

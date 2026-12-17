@@ -1760,7 +1760,8 @@ type ReincarnationPlan struct {
 	// Patched lists the patch fields the hub applied, in display order.
 	Patched []string `json:"patched,omitempty"`
 	// Old and new values of patch fields not otherwise on the plan, set
-	// only when patched.
+	// only when patched. ThinkingLevel is always populated by current hubs
+	// with the resolved effort level for both generations.
 	Role           *FieldChange `json:"role,omitempty"`
 	ServiceAccount *FieldChange `json:"serviceAccount,omitempty"`
 	ThinkingLevel  *FieldChange `json:"thinkingLevel,omitempty"`
