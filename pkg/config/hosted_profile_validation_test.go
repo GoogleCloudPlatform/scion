@@ -40,9 +40,39 @@ func TestValidateNoUnconvertedHostedProfiles(t *testing.T) {
 		assert.NoError(t, ValidateNoUnconvertedHostedProfiles(dir))
 	})
 
-	t.Run("rejects active_profile without server.broker.instances", func(t *testing.T) {
+	t.Run("allows InitMachine-seeded default workstation settings", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("CLOUD_RUN_INSTANCE", "")
+		require.NoError(t, InitMachine(nil, InitMachineOpts{SkipRuntimeCheck: true}))
+		globalDir, err := GetGlobalDir()
+		require.NoError(t, err)
+		assert.NoError(t, ValidateNoUnconvertedHostedProfiles(globalDir))
+	})
+
+	t.Run("allows shipped cloudrun-sandbox default template", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte("schema_version: \"1\"\nactive_profile: local\n"), 0o600))
+		data, err := EmbedsFS.ReadFile("embeds/default_settings_cloudrun_sandbox.yaml")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), data, 0o600))
+		assert.NoError(t, ValidateNoUnconvertedHostedProfiles(dir))
+	})
+
+	t.Run("allows shipped local profile with podman or container runtime", func(t *testing.T) {
+		for _, rt := range []string{"docker", "podman", "container"} {
+			t.Run(rt, func(t *testing.T) {
+				dir := t.TempDir()
+				data, err := getDefaultSettingsYAMLForRuntime(rt)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), data, 0o600))
+				assert.NoError(t, ValidateNoUnconvertedHostedProfiles(dir))
+			})
+		}
+	})
+
+	t.Run("rejects non-shipped active_profile without server.broker.instances", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte("schema_version: \"1\"\nactive_profile: remote\n"), 0o600))
 		err := ValidateNoUnconvertedHostedProfiles(dir)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "active_profile")
@@ -50,7 +80,29 @@ func TestValidateNoUnconvertedHostedProfiles(t *testing.T) {
 		assert.Contains(t, err.Error(), "scion runtime-broker convert")
 	})
 
-	t.Run("rejects profiles and runtimes without server.broker.instances", func(t *testing.T) {
+	t.Run("rejects customized shipped profile without server.broker.instances", func(t *testing.T) {
+		dir := t.TempDir()
+		content := "schema_version: \"1\"\nactive_profile: local\nprofiles:\n  local:\n    runtime: docker\n    image_registry: ghcr.io/custom/scion\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(content), 0o600))
+		err := ValidateNoUnconvertedHostedProfiles(dir)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "active_profile, profiles")
+		assert.Contains(t, err.Error(), "server.broker.instances")
+		assert.Contains(t, err.Error(), "scion runtime-broker convert")
+	})
+
+	t.Run("rejects customized shipped runtime without server.broker.instances", func(t *testing.T) {
+		dir := t.TempDir()
+		content := "schema_version: \"1\"\nactive_profile: local\nruntimes:\n  kubernetes:\n    type: kubernetes\n    context: prod-cluster\n    namespace: agents\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(content), 0o600))
+		err := ValidateNoUnconvertedHostedProfiles(dir)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "active_profile, runtimes")
+		assert.Contains(t, err.Error(), "server.broker.instances")
+		assert.Contains(t, err.Error(), "scion runtime-broker convert")
+	})
+
+	t.Run("rejects custom profiles and runtimes without server.broker.instances", func(t *testing.T) {
 		dir := t.TempDir()
 		content := "schema_version: \"1\"\nactive_profile: gke\nruntimes:\n  k8s:\n    type: kubernetes\nprofiles:\n  gke:\n    runtime: k8s\n"
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(content), 0o600))
