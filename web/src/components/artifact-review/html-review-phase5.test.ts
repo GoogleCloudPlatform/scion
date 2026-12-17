@@ -81,7 +81,9 @@ describe('HTML review Phase 5 — surrogate-pair initials, greedy mention batchi
     await dlg.updateComplete;
 
     // Submit is disabled while mentionCheckError is present.
-    const submitBtn = dlg.shadowRoot!.querySelector('sl-button[variant="primary"]') as HTMLElement & {
+    const submitBtn = dlg.shadowRoot!.querySelector(
+      'sl-button[variant="primary"]'
+    ) as HTMLElement & {
       disabled?: boolean;
     };
     expect(submitBtn.hasAttribute('disabled') || submitBtn.disabled).toBe(true);
@@ -123,16 +125,16 @@ describe('HTML review Phase 5 — surrogate-pair initials, greedy mention batchi
         );
       }
       if (url.includes('/pending')) {
-        return new Response(
-          JSON.stringify({ artifactId: 'art-batch', currentSeq: 1, items: [] }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+        return new Response(JSON.stringify({ artifactId: 'art-batch', currentSeq: 1, items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.includes('/presence')) {
-        return new Response(
-          JSON.stringify({ artifactId: 'art-batch', participants: [] }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+        return new Response(JSON.stringify({ artifactId: 'art-batch', participants: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       return new Response(
         JSON.stringify({
@@ -216,16 +218,16 @@ describe('HTML review Phase 5 — surrogate-pair initials, greedy mention batchi
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url.includes('/pending')) {
-        return new Response(
-          JSON.stringify({ artifactId: 'art-a11y', currentSeq: 1, items: [] }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+        return new Response(JSON.stringify({ artifactId: 'art-a11y', currentSeq: 1, items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.includes('/presence')) {
-        return new Response(
-          JSON.stringify({ artifactId: 'art-a11y', participants: [] }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+        return new Response(JSON.stringify({ artifactId: 'art-a11y', participants: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       return new Response(
         JSON.stringify({

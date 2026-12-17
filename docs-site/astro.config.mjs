@@ -46,6 +46,7 @@ const hostedUserGuide = {
 		{ label: 'Messaging & Notifications', slug: 'hosted/user/messaging' },
 		{ label: 'Approved Commands', slug: 'hosted/user/approved-commands' },
 		{ label: 'Using Artifacts', slug: 'hosted/user/artifacts' },
+		{ label: 'HTML Artifact Reviews (Experimental)', slug: 'hosted/user/html-artifact-reviews' },
 		{ label: 'Scheduling & Events', slug: 'hosted/user/scheduling' },
 		{ label: 'Triggers & Webhooks', slug: 'hosted/user/triggers' },
 		{ label: 'Route Chat Content to an Agent', slug: 'hosted/user/chat-content-routing' },

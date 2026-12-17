@@ -165,7 +165,7 @@ On the current version of a Markdown artifact, choose **Review**. The graphical 
 
 While a review is the current version, the artifact shows a *Review on latest* badge (also in the Artifacts list), and a banner names the reviewer and counts the marks. On a review, the preview's **Marks · Clean · Accepted** switch shows the marks, the text with every mark rejected, or the text with every mark accepted.
 
-**Review** is shown to people who may publish versions of the artifact and to people given review access (see [Share an artifact](#share-an-artifact)). Use **Edit** for a plain edit instead of a review.
+**Review** is shown to people who may publish versions of the artifact and to people given review access (see [Share an artifact](#share-an-artifact)). Use **Edit** for a plain edit instead of a review. For interactive element and text-range discussions on published HTML artifacts, see [HTML Artifact Reviews (Experimental)](/scion/hosted/user/html-artifact-reviews/).
 
 #### Review drafts (experimental)
 
