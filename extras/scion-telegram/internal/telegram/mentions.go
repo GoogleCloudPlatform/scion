@@ -15,7 +15,9 @@
 package telegram
 
 import (
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -670,4 +672,25 @@ func extractUnresolvedMentions(text, botUsername string, knownAgents []string) [
 		}
 	}
 	return unresolved
+}
+
+// envGroupMentionOnly names the optional environment variable that, when
+// true, makes group chats deliver to agents only messages that address the
+// bot or an agent with @, or reply to a bot message. Commands are handled
+// separately. Unaddressed text is ignored without a reply. Default: false.
+const envGroupMentionOnly = "SCION_TELEGRAM_GROUP_MENTION_ONLY"
+
+// groupMentionOnly reports whether mention-only mode is enabled.
+func groupMentionOnly() bool {
+	return envBool(envGroupMentionOnly, false)
+}
+
+// envBool reads a boolean environment variable, returning def when it is
+// unset or not a valid boolean.
+func envBool(name string, def bool) bool {
+	v, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(name)))
+	if err != nil {
+		return def
+	}
+	return v
 }

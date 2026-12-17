@@ -109,6 +109,37 @@ func (b *TelegramBrokerV2) findAgentProject(ctx context.Context, hubClient HubCl
 	return projectID, false, nil
 }
 
+// envDMOwnAgentsOnly names the optional environment variable that controls
+// whether direct messages may reach only agents created by the sender.
+// Default: false (any agent the sender can read). Set it to true when agents
+// act with their creator's own credentials, so that a direct message cannot
+// make another user's agent act for its creator.
+const envDMOwnAgentsOnly = "SCION_TELEGRAM_DM_OWN_AGENTS_ONLY"
+
+func dmOwnAgentsOnly() bool { return envBool(envDMOwnAgentsOnly, false) }
+
+// agentOwnedBy reports whether the agent slug in the project was created by
+// (or is owned by) the linked Hub user. Unknown ownership is not owned.
+func (b *TelegramBrokerV2) agentOwnedBy(ctx context.Context, hubClient HubClient, sender *senderLink, projectID, slug string) (bool, error) {
+	uid := ""
+	if sender.mapping != nil {
+		uid = sender.mapping.ScionUserID
+	}
+	if uid == "" {
+		return false, nil
+	}
+	agents, err := hubClient.ListAgents(ctx, projectID, sender.principal)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range agents {
+		if a.Slug == slug {
+			return a.CreatedBy == uid || a.OwnerID == uid, nil
+		}
+	}
+	return false, nil
+}
+
 func (b *TelegramBrokerV2) handleDirectMessage(g *configGen, tgMsg *TGMessage) {
 	chatID := tgMsg.Chat.ID
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -189,6 +220,20 @@ func (b *TelegramBrokerV2) handleDirectMessage(g *configGen, tgMsg *TGMessage) {
 			return
 		case projectID == "":
 			say("No agent named " + slug + " in your projects.")
+			return
+		}
+	}
+
+	if dmOwnAgentsOnly() {
+		owned, err := b.agentOwnedBy(ctx, g.hubClient, sender, projectID, slug)
+		switch {
+		case err != nil:
+			b.log.Error("Failed to verify agent ownership for direct message", "agent", slug, "error", err)
+			say(hubErrorText(err, sender.email(), "", "Failed to look up agents. Please try again later."))
+			return
+		case !owned:
+			b.log.Info("Direct message to a foreign agent refused", "agent", slug, "project_id", projectID)
+			say("The agent " + slug + " was not created by you, so I do not forward direct messages to it. Write to your own agent, or use the project group.")
 			return
 		}
 	}
