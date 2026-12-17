@@ -354,6 +354,7 @@ func TestFprintReincarnationPlan_ReasonsAndHarnessName(t *testing.T) {
 			"  Image:         us-docker.pkg.dev/p/r/scion-claude:latest (unchanged; registry resolved by broker)",
 			`  Harness cfg:   antigravity 3f2a -> antigravity 9c1d (harness config "antigravity" content updated)`,
 			`  Model:         Gemini 3.8 Flash (Medium) -> gemini-4-hydrogen-medium (alias "medium" re-resolved by harness config "antigravity")`,
+			"  Thinking:      (not configured) (unchanged)",
 			"  Branch:        scion/dev",
 			"",
 		}, "\n")
@@ -381,10 +382,70 @@ func TestFprintReincarnationPlan_ReasonsAndHarnessName(t *testing.T) {
 			"  Image:         src.example/scion-claude:latest -> scion-claude:latest (same image; registry resolved by target broker)",
 			"  Harness cfg:   claude h1 (unchanged)",
 			"  Model:         sonnet (unchanged)",
+			"  Thinking:      (not configured) (unchanged)",
 			"  Branch:        main",
 			"",
 		}, "\n")
 		assert.Equal(t, want, out.String())
 		assert.Empty(t, errBuf.String())
+	})
+}
+
+func TestFprintReincarnationPlan_AlwaysShowsResolvedThinkingLevel(t *testing.T) {
+	t.Run("unpatched unchanged effort renders next to model", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		fprintReincarnationPlan(&out, &errBuf, hubclient.ReincarnationPlan{
+			Template:      hubclient.FieldChange{Old: "t1", New: "t1"},
+			Image:         hubclient.FieldChange{Old: "img:1", New: "img:1"},
+			HarnessName:   "antigravity",
+			HarnessCfg:    hubclient.FieldChange{Old: "h1", New: "h1"},
+			Model:         hubclient.FieldChange{Old: "gemini-4-neon", New: "gemini-4-neon"},
+			ThinkingLevel: &hubclient.FieldChange{Old: "50", New: "50"},
+			Role:          &hubclient.FieldChange{Old: "baseline", New: "readonly", Reason: "requested"},
+			Branch:        "scion/dev",
+		})
+		want := strings.Join([]string{
+			"Reincarnation plan:",
+			"  Template:      t1 (unchanged)",
+			"  Image:         img:1 (unchanged)",
+			"  Harness cfg:   antigravity h1 (unchanged)",
+			"  Model:         gemini-4-neon (unchanged)",
+			"  Thinking:      medium (unchanged)",
+			"  Role:          baseline -> readonly (requested)",
+			"  Branch:        scion/dev",
+			"",
+		}, "\n")
+		assert.Equal(t, want, out.String())
+		assert.Empty(t, errBuf.String())
+	})
+
+	t.Run("unpatched changed effort shows shorthand names and reason", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		fprintReincarnationPlan(&out, &errBuf, hubclient.ReincarnationPlan{
+			Template:    hubclient.FieldChange{Old: "t1", New: "t1"},
+			Image:       hubclient.FieldChange{Old: "img:1", New: "img:1"},
+			HarnessName: "antigravity",
+			HarnessCfg:  hubclient.FieldChange{Old: "h1", New: "h1"},
+			Model:       hubclient.FieldChange{Old: "gemini-4-neon", New: "gemini-4-neon"},
+			ThinkingLevel: &hubclient.FieldChange{
+				Old:    "25",
+				New:    "75",
+				Reason: `resolved from harness config "antigravity"`,
+			},
+			Branch: "scion/dev",
+		})
+		assert.Contains(t, out.String(), "  Model:         gemini-4-neon (unchanged)\n")
+		assert.Contains(t, out.String(), "  Thinking:      low -> high (resolved from harness config \"antigravity\")\n")
+		assert.Empty(t, errBuf.String())
+	})
+
+	t.Run("numeric levels, zero, max, and unset render cleanly", func(t *testing.T) {
+		assert.Equal(t, "(not configured)", formatPlanThinkingLevel(""))
+		assert.Equal(t, "0", formatPlanThinkingLevel("0"))
+		assert.Equal(t, "low", formatPlanThinkingLevel("25"))
+		assert.Equal(t, "33", formatPlanThinkingLevel("33"))
+		assert.Equal(t, "medium", formatPlanThinkingLevel("50"))
+		assert.Equal(t, "high", formatPlanThinkingLevel("75"))
+		assert.Equal(t, "max", formatPlanThinkingLevel("100"))
 	})
 }

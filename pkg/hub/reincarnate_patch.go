@@ -273,9 +273,8 @@ func cloneCreateInputs(ci *store.AgentCreateInputs) *store.AgentCreateInputs {
 const reincarnateNoAuthKeptWarning = "the agent keeps running with no injected credentials: it was created with --no-auth or role none, and reincarnate keeps that setting; the new role does not restore credentials"
 
 // addPatchToPlan adds the old and new value of each patched field to plan.
-// Image and Model are always on the plan; the other patch fields appear
-// only when patched, so a request without patch flags gets the same plan as
-// before.
+// Image, Model and ThinkingLevel are always on the plan; the other patch
+// fields appear only when patched.
 func addPatchToPlan(plan *ReincarnationPlan, old, fresh *store.AgentAppliedConfig, req ReincarnateAgentRequest) {
 	plan.Patched = req.patchedFields()
 	if req.Role != "" {
@@ -291,9 +290,6 @@ func addPatchToPlan(plan *ReincarnationPlan, old, fresh *store.AgentAppliedConfi
 	}
 	if req.ServiceAccount != "" {
 		plan.ServiceAccount = &FieldChange{Old: gcpIdentityLabel(old.GCPIdentity), New: gcpIdentityLabel(fresh.GCPIdentity)}
-	}
-	if req.ThinkingLevel != nil {
-		plan.ThinkingLevel = &FieldChange{Old: thinkingLevelLabel(old.ThinkingLevel), New: thinkingLevelLabel(fresh.ThinkingLevel)}
 	}
 	if req.HarnessAuth != "" {
 		plan.HarnessAuth = &FieldChange{Old: old.HarnessAuth, New: fresh.HarnessAuth}

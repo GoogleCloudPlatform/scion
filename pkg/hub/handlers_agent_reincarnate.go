@@ -152,7 +152,9 @@ type ReincarnationPlan struct {
 	// display order. Its presence also tells a CLI the hub applied them.
 	Patched []string `json:"patched,omitempty"`
 	// Old and new values of patch fields not otherwise on the plan, set
-	// only when the request patched that field.
+	// only when the request patched that field. ThinkingLevel is always
+	// populated by computeReincarnationPlan with the resolved effort level
+	// for both generations (ptone/scion#11600).
 	Role           *FieldChange `json:"role,omitempty"`
 	ServiceAccount *FieldChange `json:"serviceAccount,omitempty"`
 	ThinkingLevel  *FieldChange `json:"thinkingLevel,omitempty"`

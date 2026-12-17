@@ -698,16 +698,65 @@ func sameImageModuloBrokerRewrite(oldImg, freshImg string) bool {
 //     an in-place match collapses to Old = New = old.Image, while a move keeps
 //     old -> short fresh because the target broker can resolve a different
 //     registry.
+//
+// modelEffortSuffixes maps trailing effort suffixes used by legacy model
+// strings (e.g. "gemini-4-neon-medium") to their canonical 0-100 thinking
+// level so computeReincarnationPlan can compare model and effort independently
+// when effort moves between a model suffix and a separate setting.
+var modelEffortSuffixes = []struct {
+	suffix string
+	level  int
+}{
+	{"-xhigh", 100},
+	{"-low", 25},
+	{"-medium", 50},
+	{"-high", 75},
+	{"-max", 100},
+}
+
+// splitModelEffortSuffix strips a trailing effort suffix from model when a
+// non-empty base remains, returning the base model and the implied thinking
+// level (nil when no suffix matched).
+func splitModelEffortSuffix(model string) (string, *int) {
+	lower := strings.ToLower(model)
+	for _, s := range modelEffortSuffixes {
+		if strings.HasSuffix(lower, s.suffix) && len(model) > len(s.suffix) {
+			level := s.level
+			return model[:len(model)-len(s.suffix)], &level
+		}
+	}
+	return model, nil
+}
+
+// planModelAndThinking resolves the normalized model name and effective
+// thinking level for one generation's AppliedConfig. An explicit, alias, or
+// default thinking level takes precedence over an effort suffix embedded in
+// the model string.
+func planModelAndThinking(ac *store.AgentAppliedConfig) (string, string) {
+	if ac == nil {
+		return "", ""
+	}
+	baseModel, suffixLevel := splitModelEffortSuffix(ac.Model)
+	level := effectiveThinkingLevel(ac)
+	if level == nil {
+		level = suffixLevel
+	}
+	return baseModel, thinkingLevelLabel(level)
+}
+
 func computeReincarnationPlan(old, fresh *store.AgentAppliedConfig, warnings []string, img planImageContext) ReincarnationPlan {
+	oldModel, oldThinking := planModelAndThinking(old)
+	freshModel, freshThinking := planModelAndThinking(fresh)
 	plan := ReincarnationPlan{
-		Template:    FieldChange{Old: old.TemplateHash, New: fresh.TemplateHash},
-		Image:       FieldChange{Old: old.Image, New: fresh.Image},
-		HarnessCfg:  FieldChange{Old: old.HarnessConfigHash, New: fresh.HarnessConfigHash},
-		HarnessName: fresh.HarnessConfig,
-		Model:       FieldChange{Old: old.Model, New: fresh.Model},
-		EnvKeys:     diffEnvKeys(old.Env, fresh.Env),
-		Branch:      fresh.Branch,
-		Warnings:    warnings,
+		Template:      FieldChange{Old: old.TemplateHash, New: fresh.TemplateHash},
+		Image:         FieldChange{Old: old.Image, New: fresh.Image},
+		HarnessCfg:    FieldChange{Old: old.HarnessConfigHash, New: fresh.HarnessConfigHash},
+		HarnessName:   fresh.HarnessConfig,
+		Model:         FieldChange{Old: oldModel, New: freshModel},
+		ThinkingLevel: &FieldChange{Old: oldThinking, New: freshThinking},
+		EnvKeys:       diffEnvKeys(old.Env, fresh.Env),
+		Branch:        fresh.Branch,
+		Warnings:      warnings,
 	}
 	if !config.IsShortFormImage(fresh.Image) || img.Registry != "" {
 		if old.Image != "" && config.RewriteImageRef(old.Image, img.Registry, img.Tag) == fresh.Image {
@@ -748,8 +797,20 @@ func (s *Server) addPlanReasons(ctx context.Context, plan *ReincarnationPlan, ol
 	if req.ServiceAccount != "" {
 		setRequested(plan.ServiceAccount)
 	}
-	if req.ThinkingLevel != nil {
-		setRequested(plan.ThinkingLevel)
+	if plan.ThinkingLevel != nil && plan.ThinkingLevel.Old != plan.ThinkingLevel.New {
+		if req.ThinkingLevel != nil {
+			plan.ThinkingLevel.Reason = "requested"
+		} else if !thinkingLevelExplicit(fresh) {
+			if fresh.ModelThinkingLevel != nil {
+				if fresh.HarnessConfig != "" {
+					plan.ThinkingLevel.Reason = fmt.Sprintf("resolved from harness config %q", fresh.HarnessConfig)
+				} else {
+					plan.ThinkingLevel.Reason = "resolved from model alias"
+				}
+			} else if fresh.ThinkingLevel != nil {
+				plan.ThinkingLevel.Reason = "not set at create; re-resolved from current project/template/hub default"
+			}
+		}
 	}
 	if req.HarnessAuth != "" {
 		setRequested(plan.HarnessAuth)

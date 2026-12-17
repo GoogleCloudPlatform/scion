@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -207,7 +208,7 @@ func TestReincarnatePatch_DryRunShowsOldAndNewPerFlag(t *testing.T) {
 }
 
 // TestReincarnatePatch_NoFlagsPlanUnchanged: without patch flags the plan
-// carries no patch entries.
+// carries no patch-only entries, while always carrying thinkingLevel.
 func TestReincarnatePatch_NoFlagsPlanUnchanged(t *testing.T) {
 	disp := newReincarnateTestDispatcher()
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
@@ -220,10 +221,194 @@ func TestReincarnatePatch_NoFlagsPlanUnchanged(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
 	require.NotEmpty(t, raw.Plan)
-	for _, k := range []string{"patched", "role", "serviceAccount", "thinkingLevel", "harnessAuth"} {
+	for _, k := range []string{"patched", "role", "serviceAccount", "harnessAuth"} {
 		_, ok := raw.Plan[k]
 		assert.False(t, ok, "plan must not carry %q without patch flags", k)
 	}
+	_, hasThinking := raw.Plan["thinkingLevel"]
+	assert.True(t, hasThinking, "plan must always carry thinkingLevel even without patch flags")
+}
+
+// TestComputeReincarnationPlan_EffortAndModelNormalization verifies that
+// computeReincarnationPlan always populates ThinkingLevel and separates
+// trailing effort suffixes from legacy model strings so an encoding change
+// does not read as a model change (ptone/scion#11600).
+func TestComputeReincarnationPlan_EffortAndModelNormalization(t *testing.T) {
+	t.Run("effort suffix moving to ModelThinkingLevel keeps model unchanged", func(t *testing.T) {
+		old := &store.AgentAppliedConfig{
+			Model: "gemini-4-neon-medium",
+		}
+		fresh := &store.AgentAppliedConfig{
+			Model:              "gemini-4-neon",
+			ModelThinkingLevel: intPtr(50),
+		}
+		plan := computeReincarnationPlan(old, fresh, nil, planImageContext{SameBroker: true})
+		assert.Equal(t, FieldChange{Old: "gemini-4-neon", New: "gemini-4-neon"}, plan.Model)
+		require.NotNil(t, plan.ThinkingLevel)
+		assert.Equal(t, FieldChange{Old: "50", New: "50"}, *plan.ThinkingLevel)
+	})
+
+	t.Run("effort suffix moving to a different ModelThinkingLevel changes only ThinkingLevel", func(t *testing.T) {
+		old := &store.AgentAppliedConfig{
+			Model: "gemini-4-neon-medium",
+		}
+		fresh := &store.AgentAppliedConfig{
+			Model:              "gemini-4-neon",
+			ModelThinkingLevel: intPtr(75),
+		}
+		plan := computeReincarnationPlan(old, fresh, nil, planImageContext{SameBroker: true})
+		assert.Equal(t, FieldChange{Old: "gemini-4-neon", New: "gemini-4-neon"}, plan.Model)
+		require.NotNil(t, plan.ThinkingLevel)
+		assert.Equal(t, FieldChange{Old: "50", New: "75"}, *plan.ThinkingLevel)
+	})
+
+	t.Run("explicit thinking level takes precedence over model effort suffix", func(t *testing.T) {
+		old := &store.AgentAppliedConfig{
+			Model:         "gemini-4-neon-medium",
+			ThinkingLevel: intPtr(25),
+			CreateInputs:  &store.AgentCreateInputs{ThinkingLevel: intPtr(25)},
+		}
+		fresh := &store.AgentAppliedConfig{
+			Model:         "gemini-4-neon",
+			ThinkingLevel: intPtr(25),
+			CreateInputs:  &store.AgentCreateInputs{ThinkingLevel: intPtr(25)},
+		}
+		plan := computeReincarnationPlan(old, fresh, nil, planImageContext{SameBroker: true})
+		assert.Equal(t, FieldChange{Old: "gemini-4-neon", New: "gemini-4-neon"}, plan.Model)
+		require.NotNil(t, plan.ThinkingLevel)
+		assert.Equal(t, FieldChange{Old: "25", New: "25"}, *plan.ThinkingLevel)
+	})
+
+	t.Run("non-suffix model strings are not stripped", func(t *testing.T) {
+		for _, raw := range []string{"", "medium", "-medium", "gemini-4-medium-preview", "claude-sonnet-4-6"} {
+			base, level := splitModelEffortSuffix(raw)
+			assert.Equal(t, raw, base, "input %q must not be stripped", raw)
+			assert.Nil(t, level, "input %q must not imply a level", raw)
+		}
+	})
+}
+
+// TestReincarnateDryRun_ResolvedThinkingLevelSources verifies that dry-run
+// plans always expose the resolved thinking level across every resolution
+// source without passing --thinking-level (ptone/scion#11600).
+func TestReincarnateDryRun_ResolvedThinkingLevelSources(t *testing.T) {
+	t.Run("harness config alias re-encoding effort keeps model unchanged", func(t *testing.T) {
+		ctx := context.Background()
+		disp := newReincarnateTestDispatcher()
+		srv, s, project, broker := setupReincarnateTestServer(t, disp)
+
+		hc := &store.HarnessConfig{
+			ID:          tid("hc-ag-effort-" + t.Name()),
+			Name:        "antigravity",
+			Slug:        "antigravity",
+			Harness:     "antigravity",
+			ContentHash: "hc-effort-v2",
+			Scope:       store.HarnessConfigScopeGlobal,
+			Status:      store.HarnessConfigStatusActive,
+			Config: &store.HarnessConfigData{
+				Image:                    "scion-antigravity:latest",
+				ModelAliases:             map[string]string{"large": "gemini-4-neon"},
+				ModelAliasThinkingLevels: map[string]int{"large": 50},
+			},
+		}
+		require.NoError(t, s.CreateHarnessConfig(ctx, hc))
+
+		agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
+			a.AppliedConfig.HarnessConfig = "antigravity"
+			a.AppliedConfig.HarnessConfigHash = "hc-effort-v1"
+			a.AppliedConfig.Model = "gemini-4-neon-medium"
+			a.AppliedConfig.CreateInputs = &store.AgentCreateInputs{
+				HarnessConfig: "antigravity",
+				InlineConfig:  &api.ScionConfig{Model: "large"},
+			}
+		})
+
+		rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{DryRun: true})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		plan := decodeReincarnateResponse(t, rec).Plan
+		assert.Empty(t, plan.Patched)
+		assert.Equal(t, FieldChange{Old: "gemini-4-neon", New: "gemini-4-neon"}, plan.Model)
+		require.NotNil(t, plan.ThinkingLevel)
+		assert.Equal(t, FieldChange{Old: "50", New: "50"}, *plan.ThinkingLevel)
+	})
+
+	t.Run("project default thinking level appears unpatched", func(t *testing.T) {
+		ctx := context.Background()
+		disp := newReincarnateTestDispatcher()
+		srv, s, project, broker := setupReincarnateTestServer(t, disp)
+		if project.Annotations == nil {
+			project.Annotations = map[string]string{}
+		}
+		project.Annotations[projectSettingDefaultThinkingLevel] = "75"
+		require.NoError(t, s.UpdateProject(ctx, project))
+
+		agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
+			a.AppliedConfig.Model = "sonnet"
+			a.AppliedConfig.ThinkingLevel = intPtr(50)
+			a.AppliedConfig.CreateInputs = &store.AgentCreateInputs{}
+		})
+
+		rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{DryRun: true})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		plan := decodeReincarnateResponse(t, rec).Plan
+		assert.Empty(t, plan.Patched)
+		require.NotNil(t, plan.ThinkingLevel)
+		assert.Equal(t, FieldChange{
+			Old:    "50",
+			New:    "75",
+			Reason: "not set at create; re-resolved from current project/template/hub default",
+		}, *plan.ThinkingLevel)
+	})
+
+	t.Run("hub default thinking level appears unpatched", func(t *testing.T) {
+		disp := newReincarnateTestDispatcher()
+		srv, s, project, broker := setupReincarnateTestServer(t, disp)
+		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultThinkingLevel: intPtr(25)})
+
+		agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
+			a.AppliedConfig.Model = "sonnet"
+			a.AppliedConfig.ThinkingLevel = intPtr(25)
+			a.AppliedConfig.CreateInputs = &store.AgentCreateInputs{}
+		})
+
+		rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{DryRun: true})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		plan := decodeReincarnateResponse(t, rec).Plan
+		require.NotNil(t, plan.ThinkingLevel)
+		assert.Equal(t, FieldChange{Old: "25", New: "25"}, *plan.ThinkingLevel)
+	})
+
+	t.Run("explicit create-time thinking level appears unpatched", func(t *testing.T) {
+		disp := newReincarnateTestDispatcher()
+		srv, s, project, broker := setupReincarnateTestServer(t, disp)
+
+		agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
+			a.AppliedConfig.Model = "sonnet"
+			a.AppliedConfig.ThinkingLevel = intPtr(60)
+			a.AppliedConfig.CreateInputs = &store.AgentCreateInputs{ThinkingLevel: intPtr(60)}
+		})
+
+		rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{DryRun: true})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		plan := decodeReincarnateResponse(t, rec).Plan
+		require.NotNil(t, plan.ThinkingLevel)
+		assert.Equal(t, FieldChange{Old: "60", New: "60"}, *plan.ThinkingLevel)
+	})
+
+	t.Run("unset thinking level still populates empty FieldChange", func(t *testing.T) {
+		disp := newReincarnateTestDispatcher()
+		srv, s, project, broker := setupReincarnateTestServer(t, disp)
+		agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
+			a.AppliedConfig.Model = "sonnet"
+			a.AppliedConfig.CreateInputs = &store.AgentCreateInputs{}
+		})
+
+		rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{DryRun: true})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		plan := decodeReincarnateResponse(t, rec).Plan
+		require.NotNil(t, plan.ThinkingLevel)
+		assert.Equal(t, FieldChange{Old: "", New: ""}, *plan.ThinkingLevel)
+	})
 }
 
 // TestReincarnatePatch_ServiceAccountRefusals: an unauthorized service
