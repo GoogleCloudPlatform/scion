@@ -417,6 +417,10 @@ func (r *run) applyBegin(st *applyState) *Refusal {
 		}
 		r.j = j
 		r.j.HostMode, r.j.HostModeSource = st.hostMode, st.hostModeSource
+		if st.plan != nil && st.plan.Agents != nil {
+			planned := len(st.plan.Agents.Adoptable)
+			r.j.PlannedAdoptable = &planned
+		}
 		for _, inst := range st.insts {
 			target, ok := st.maxAgents[inst.Key]
 			if !ok {

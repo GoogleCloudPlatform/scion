@@ -23,11 +23,14 @@ import (
 
 	yamlv3 "gopkg.in/yaml.v3"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
-// AgentsNotMovableNote closes the bound-agents section.
-const AgentsNotMovableNote = "Agents cannot be moved onto a flat Runtime Broker today: finish or recreate them before the host switches."
+// AgentsConversionNote closes the bound-agents section with guidance covering
+// in-place adoption of suspended agents, draining running agents, and handling
+// stranded non-adoptable agents.
+const AgentsConversionNote = "Suspended agents on local container runtimes (docker, podman) are adopted in place on --apply; drain running agents with --apply --drain (or stop them) and finish or recreate stranded agents before the host switches."
 
 // WriteJSON writes the plan as one indented JSON object.
 func WriteJSON(w io.Writer, p *Plan) error {
@@ -179,6 +182,12 @@ func WriteHuman(w io.Writer, p *Plan, opts HumanOptions) error {
 		if s.AdoptableAgents > 0 {
 			fmt.Fprintf(&b, ", %s", count(s.AdoptableAgents, "adoptable suspended agent"))
 		}
+		if s.StrandedAgents > 0 {
+			fmt.Fprintf(&b, ", %s", count(s.StrandedAgents, "stranded suspended agent"))
+		}
+		if s.SkippedAgents > 0 {
+			fmt.Fprintf(&b, ", %s", count(s.SkippedAgents, "skipped terminal agent"))
+		}
 		fmt.Fprintf(&b, ", %s", count(s.Projects, "providing project"))
 	}
 	b.WriteString(".\n")
@@ -247,22 +256,41 @@ func writeAgents(b *strings.Builder, s *AgentsSection) {
 	if s.Note != "" {
 		fmt.Fprintf(b, "     (%s)\n", s.Note)
 	}
-	if len(s.Items) == 0 && len(s.Adoptable) == 0 && s.Note == "" {
+	if len(s.Items) == 0 && len(s.Adoptable) == 0 && len(s.Stranded) == 0 && len(s.Skipped) == 0 && s.Note == "" {
 		b.WriteString("     (none)\n")
 	}
-	for _, a := range s.Items {
-		fmt.Fprintf(b, "     %s  %s  project %s  phase %s  %s\n", a.ID, a.Name, a.Project, a.Phase, refText(a.ProfileRef))
+	if len(s.Items) > 0 {
+		b.WriteString("     Blocking (active — drain with --apply --drain or stop before --apply):\n")
+		for _, a := range s.Items {
+			fmt.Fprintf(b, "       %s  %s  project %s  phase %s  %s\n", a.ID, a.Name, a.Project, a.Phase, refText(a.ProfileRef))
+		}
 	}
 	if len(s.Adoptable) > 0 {
 		b.WriteString("     Adoptable (suspended — will be adopted in place on --apply):\n")
 		for _, a := range s.Adoptable {
-			fmt.Fprintf(b, "       %s  %s  project %s  phase %s  target %s\n", a.ID, a.Name, a.Project, a.Phase, refText(a.ProfileRef))
+			note := ""
+			reason := state.SuspendReason(strings.ToLower(strings.TrimSpace(a.SuspendReason)))
+			if reason != "" && reason.IsValid() && !reason.AutoWakes() {
+				note = fmt.Sprintf("  (suspend_reason=%s; will not auto-wake)", reason)
+			}
+			fmt.Fprintf(b, "       %s  %s  project %s  phase %s  target %s%s\n", a.ID, a.Name, a.Project, a.Phase, refText(a.ProfileRef), note)
 		}
 	}
-	if s.TerminalCount > 0 {
+	if len(s.Stranded) > 0 {
+		b.WriteString("     Stranded (suspended — cannot be adopted in place):\n")
+		for _, a := range s.Stranded {
+			fmt.Fprintf(b, "       %s  %s  project %s  phase %s  %s\n", a.ID, a.Name, a.Project, a.Phase, refText(a.ProfileRef))
+		}
+	}
+	if len(s.Skipped) > 0 {
+		b.WriteString("     Skipped (terminal phase):\n")
+		for _, a := range s.Skipped {
+			fmt.Fprintf(b, "       %s  %s  project %s  phase %s\n", a.ID, a.Name, a.Project, a.Phase)
+		}
+	} else if s.TerminalCount > 0 {
 		fmt.Fprintf(b, "     (%s in a terminal phase not listed)\n", count(s.TerminalCount, "agent"))
 	}
-	fmt.Fprintf(b, "     %s\n", AgentsNotMovableNote)
+	fmt.Fprintf(b, "     %s\n", AgentsConversionNote)
 }
 
 func writeProjects(b *strings.Builder, s *ProjectsSection) {

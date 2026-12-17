@@ -321,19 +321,20 @@ type WakeListLine struct {
 
 // Report is the outcome of --apply, --status, --rollback, or --wake.
 type Report struct {
-	Mode           string             `json:"mode"`
-	RunID          string             `json:"runId,omitempty"`
-	PlanDigest     string             `json:"planDigest,omitempty"`
-	LegacyBrokerID string             `json:"legacyBrokerId,omitempty"`
-	State          JournalState       `json:"state,omitempty"`
-	HostMode       string             `json:"hostMode,omitempty"`
-	Instances      []InstanceLine     `json:"instances"`
-	AdoptedAgents  []AdoptedAgentLine `json:"adoptedAgents,omitempty"`
-	SkippedAgents  []SkippedAgentLine `json:"skippedAgents,omitempty"`
-	WakeList       []WakeListLine     `json:"wakeList,omitempty"`
-	Settings       StepState          `json:"settings,omitempty"`
-	Projects       []ProjectLine      `json:"projects"`
-	Switch         StepState          `json:"switch,omitempty"`
+	Mode             string             `json:"mode"`
+	RunID            string             `json:"runId,omitempty"`
+	PlanDigest       string             `json:"planDigest,omitempty"`
+	LegacyBrokerID   string             `json:"legacyBrokerId,omitempty"`
+	State            JournalState       `json:"state,omitempty"`
+	HostMode         string             `json:"hostMode,omitempty"`
+	Instances        []InstanceLine     `json:"instances"`
+	PlannedAdoptable *int               `json:"plannedAdoptable,omitempty"`
+	AdoptedAgents    []AdoptedAgentLine `json:"adoptedAgents,omitempty"`
+	SkippedAgents    []SkippedAgentLine `json:"skippedAgents,omitempty"`
+	WakeList         []WakeListLine     `json:"wakeList,omitempty"`
+	Settings         StepState          `json:"settings,omitempty"`
+	Projects         []ProjectLine      `json:"projects"`
+	Switch           StepState          `json:"switch,omitempty"`
 	// Switched is true once every instance row reports online (--status).
 	Switched bool     `json:"switched,omitempty"`
 	Notes    []string `json:"notes"`
@@ -350,6 +351,10 @@ func reportFrom(mode string, j *Journal) *Report {
 	r.HostMode = j.HostMode
 	for _, it := range j.Register {
 		r.Instances = append(r.Instances, InstanceLine{Key: it.Key, Name: it.Name, BrokerID: it.BrokerID, RuntimeTargetID: it.RuntimeTargetID, State: it.State})
+	}
+	if j.PlannedAdoptable != nil {
+		v := *j.PlannedAdoptable
+		r.PlannedAdoptable = &v
 	}
 	for _, a := range j.AdoptedAgents {
 		r.AdoptedAgents = append(r.AdoptedAgents, AdoptedAgentLine{
@@ -422,8 +427,25 @@ func WriteReportHuman(w io.Writer, r *Report) error {
 			b.WriteString("\n")
 		}
 	}
-	if len(r.AdoptedAgents) > 0 {
-		fmt.Fprintf(&b, "Adopted suspended agents (%d):\n", len(r.AdoptedAgents))
+	if len(r.AdoptedAgents) > 0 || (r.PlannedAdoptable != nil && (*r.PlannedAdoptable > 0 || r.Mode == ModeApply)) {
+		if r.PlannedAdoptable != nil {
+			drained := 0
+			for _, wl := range r.WakeList {
+				if wl.Drain == StepDone && wl.Outcome != WakeOutcomeSkipped {
+					drained++
+				}
+			}
+			if drained > 0 {
+				fmt.Fprintf(&b, "Adopted suspended agents (%d of %d planned + %d drained):\n", len(r.AdoptedAgents), *r.PlannedAdoptable, drained)
+			} else {
+				fmt.Fprintf(&b, "Adopted suspended agents (%d of %d planned):\n", len(r.AdoptedAgents), *r.PlannedAdoptable)
+			}
+		} else {
+			fmt.Fprintf(&b, "Adopted suspended agents (%d):\n", len(r.AdoptedAgents))
+		}
+		if len(r.AdoptedAgents) == 0 {
+			b.WriteString("  (none)\n")
+		}
 		for _, a := range r.AdoptedAgents {
 			name := reportAgentDisplayName(a.Name, a.Slug, a.AgentID)
 			proj := reportAgentProject(a.Project, a.ProjectID)

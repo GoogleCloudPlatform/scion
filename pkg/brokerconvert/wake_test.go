@@ -70,9 +70,12 @@ func TestColocatedApply_DrainAndPass3Wake(t *testing.T) {
 	assert.Len(t, rep.AdoptedAgents, 3, "2 drained + 1 pre-suspended adopted")
 	assert.Len(t, rep.SkippedAgents, 1, "1 stopped agent skipped")
 
-	// Human & JSON output render wake list without leaking secrets.
+	// Human & JSON output render wake list and adopted count against plan without leaking secrets.
+	require.NotNil(t, rep.PlannedAdoptable)
+	assert.Equal(t, 1, *rep.PlannedAdoptable)
 	var human bytes.Buffer
 	require.NoError(t, WriteReportHuman(&human, rep))
+	assert.Contains(t, human.String(), "Adopted suspended agents (3 of 1 planned + 2 drained):")
 	assert.Contains(t, human.String(), "Wake list (2):")
 	assert.Contains(t, human.String(), "worker-1 (a-run-1, project web) -> docker: drain=done, wake=pending")
 	assert.NotContains(t, human.String(), plantedApplyEnv)

@@ -51,11 +51,13 @@ server:
 
 5. Still bound on the Hub
    Agents:
-     a-4  delta  project api  phase created  (profile not recorded)
-     a-3  gamma  project api  phase running  legacy-podman -> (no mapping)
-     a-1  alpha  project web  phase running  local -> docker-local
-     (1 agent in a terminal phase not listed)
-     Agents cannot be moved onto a flat Runtime Broker today: finish or recreate them before the host switches.
+     Blocking (active — drain with --apply --drain or stop before --apply):
+       a-4  delta  project api  phase created  (profile not recorded)
+       a-3  gamma  project api  phase running  legacy-podman -> (no mapping)
+       a-1  alpha  project web  phase running  local -> docker-local
+     Skipped (terminal phase):
+       a-2  beta  project web  phase stopped
+     Suspended agents on local container runtimes (docker, podman) are adopted in place on --apply; drain running agents with --apply --drain (or stop them) and finish or recreate stranded agents before the host switches.
    Projects:
      p-2  api
      p-1  web
@@ -64,5 +66,5 @@ server:
        service account for profile: local -> docker-local
 
 Summary
-   4 profiles in scope, 3 mapped, 3 proposed instances, 1 blocking finding, 1 notice finding, 3 bound agents, 2 providing projects.
+   4 profiles in scope, 3 mapped, 3 proposed instances, 1 blocking finding, 1 notice finding, 3 bound agents, 1 skipped terminal agent, 2 providing projects.
    Result: 1 blocking finding.

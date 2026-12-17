@@ -513,10 +513,13 @@ func TestApplyAndColocated_ReportListsAdoptedAndSkippedAgentsByName(t *testing.T
 	assert.Equal(t, "stopped", rep.SkippedAgents[1].Phase)
 	assert.Equal(t, SkippedReasonTerminal, rep.SkippedAgents[1].Reason)
 
+	require.NotNil(t, rep.PlannedAdoptable)
+	assert.Equal(t, 2, *rep.PlannedAdoptable)
+
 	var human bytes.Buffer
 	require.NoError(t, WriteReportHuman(&human, rep))
 	hOut := human.String()
-	assert.Contains(t, hOut, "Adopted suspended agents (2):")
+	assert.Contains(t, hOut, "Adopted suspended agents (2 of 2 planned):")
 	assert.Contains(t, hOut, "explorer (a-sus-global, project global)")
 	assert.Contains(t, hOut, "sleeper-web (a-sus-web, project web)")
 	assert.Contains(t, hOut, "Skipped agents (2):")
@@ -529,6 +532,8 @@ func TestApplyAndColocated_ReportListsAdoptedAndSkippedAgentsByName(t *testing.T
 	assert.NotContains(t, js.String(), plantedApplyEnv)
 	var decoded Report
 	require.NoError(t, json.Unmarshal(js.Bytes(), &decoded))
+	require.NotNil(t, decoded.PlannedAdoptable)
+	assert.Equal(t, 2, *decoded.PlannedAdoptable)
 	require.Len(t, decoded.AdoptedAgents, 2)
 	assert.Equal(t, "explorer", decoded.AdoptedAgents[0].Name)
 	assert.Equal(t, "global", decoded.AdoptedAgents[0].Project)
@@ -536,9 +541,11 @@ func TestApplyAndColocated_ReportListsAdoptedAndSkippedAgentsByName(t *testing.T
 	assert.Equal(t, "crashed-global", decoded.SkippedAgents[0].Name)
 	assert.Equal(t, SkippedReasonTerminal, decoded.SkippedAgents[0].Reason)
 
-	// Status also surfaces adopted and skipped agents from the journal.
+	// Status also surfaces plannedAdoptable, adopted, and skipped agents from the journal.
 	statusRep, err := Status(context.Background(), env)
 	require.NoError(t, err)
+	require.NotNil(t, statusRep.PlannedAdoptable)
+	assert.Equal(t, 2, *statusRep.PlannedAdoptable)
 	assert.Len(t, statusRep.AdoptedAgents, 2)
 	assert.Len(t, statusRep.SkippedAgents, 2)
 
@@ -546,4 +553,49 @@ func TestApplyAndColocated_ReportListsAdoptedAndSkippedAgentsByName(t *testing.T
 	ref := refuse(RefuseNotDrained)
 	ref.Agents = []AgentEntry{{ID: "a-1", Name: "explorer", ProjectID: "proj-uuid-1", Phase: "suspended"}}
 	assert.Contains(t, ref.Error(), "agent explorer (a-1) in project proj-uuid-1, phase suspended")
+}
+
+func TestWriteReportHuman_AdoptedAgainstPlanVariants(t *testing.T) {
+	zero := 0
+	four := 4
+
+	t.Run("zero planned and zero adopted on apply", func(t *testing.T) {
+		var buf bytes.Buffer
+		require.NoError(t, WriteReportHuman(&buf, &Report{
+			Mode:             ModeApply,
+			PlannedAdoptable: &zero,
+		}))
+		assert.Contains(t, buf.String(), "Adopted suspended agents (0 of 0 planned):\n  (none)\n")
+	})
+
+	t.Run("planned four but zero adopted surfaces discrepancy", func(t *testing.T) {
+		var buf bytes.Buffer
+		require.NoError(t, WriteReportHuman(&buf, &Report{
+			Mode:             ModeApply,
+			PlannedAdoptable: &four,
+		}))
+		assert.Contains(t, buf.String(), "Adopted suspended agents (0 of 4 planned):\n  (none)\n")
+	})
+
+	t.Run("legacy journal without plannedAdoptable preserves count-only heading", func(t *testing.T) {
+		var buf bytes.Buffer
+		require.NoError(t, WriteReportHuman(&buf, &Report{
+			Mode: ModeApply,
+			AdoptedAgents: []AdoptedAgentLine{{
+				AgentID: "a-1", Name: "sleeper", Project: "web", TargetInstanceKey: "docker",
+				OwnershipSeeded: StepDone, ContainerCleaned: StepDone, HubRepinned: StepDone,
+			}},
+		}))
+		assert.Contains(t, buf.String(), "Adopted suspended agents (1):\n")
+		assert.NotContains(t, buf.String(), "planned")
+	})
+
+	t.Run("rollback with zero planned omits adopted section", func(t *testing.T) {
+		var buf bytes.Buffer
+		require.NoError(t, WriteReportHuman(&buf, &Report{
+			Mode:             ModeRollback,
+			PlannedAdoptable: &zero,
+		}))
+		assert.NotContains(t, buf.String(), "Adopted suspended agents")
+	})
 }
