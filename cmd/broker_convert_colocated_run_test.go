@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -102,6 +103,49 @@ func TestRunConvertApply_ColocatedStoppedPhaseNeedsNoHub(t *testing.T) {
 	got, err := brokerconvert.LoadJournal(env.GlobalDir)
 	require.NoError(t, err)
 	assert.Equal(t, brokerconvert.JournalApplied, got.State)
+}
+
+// Pass 2 via the CLI restores the journaled "<legacy-broker-name>-<key>" name
+// before rendering the human plan, computing the confirmation digest, and
+// writing server.broker.instances.
+func TestRunConvertApply_ColocatedStoppedPhasePreservesJournaledInstanceName(t *testing.T) {
+	env, settings, c, _ := colocatedStoppedSetup(t)
+	var errBuf bytes.Buffer
+	c.SetErr(&errBuf)
+
+	in, _, err := loadConvertInput(c)
+	require.NoError(t, err)
+	pass1Plan, err := brokerconvert.BuildLocal(in)
+	require.NoError(t, err)
+	brokerconvert.ApplyDefaultInstanceNames(pass1Plan, "scion-community")
+	pass1Digest, err := brokerconvert.PlanDigest(pass1Plan, in.Choices)
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	j, err := brokerconvert.NewJournal(pass1Digest, convertTestBrokerID, now)
+	require.NoError(t, err)
+	j.State = brokerconvert.JournalAwaitingStop
+	j.StopRecheckAt = &now
+	j.Register = []brokerconvert.RegisterItem{{
+		Key:             "docker",
+		Name:            "scion-community-docker",
+		BrokerID:        "b-flat-1",
+		RuntimeTargetID: "rt-flat-1",
+		ItemStatus:      brokerconvert.ItemStatus{State: brokerconvert.StepDone},
+		Capacity:        brokerconvert.ItemStatus{State: brokerconvert.StepDone},
+	}}
+	require.NoError(t, brokerconvert.SaveJournal(env.GlobalDir, j, now))
+
+	rep, err := runConvertApply(context.Background(), c, env, settings, colocatedHost{Colocated: true}, brokerconvert.HostModeColocated, brokerconvert.HostModeDetected)
+	require.NoError(t, err)
+	assert.Equal(t, brokerconvert.JournalApplied, rep.State)
+	assert.Contains(t, errBuf.String(), "name: scion-community-docker")
+
+	insts, err := env.LoadInstances()
+	require.NoError(t, err)
+	require.Len(t, insts, 1)
+	assert.Equal(t, "docker", insts[0].Key)
+	assert.Equal(t, "scion-community-docker", insts[0].Name)
 }
 
 // With the settings written and the server still down, a further --apply

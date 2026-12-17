@@ -249,11 +249,6 @@ func startLocalApply(env *Env, in ApplyInput) (*applyState, *Report, error) {
 		rep, err := refused(ModeApply, nil, refuse(RefusePlanNotClean))
 		return nil, rep, err
 	}
-	digest, err := PlanDigest(p, in.Choices)
-	if err != nil {
-		rep, err := refused(ModeApply, nil, refuse(RefuseLocalWrite))
-		return nil, rep, err
-	}
 	j, err := LoadJournal(env.GlobalDir)
 	if err != nil {
 		rep, err := refused(ModeApply, nil, refuse(RefuseLocalWrite))
@@ -261,6 +256,19 @@ func startLocalApply(env *Env, in ApplyInput) (*applyState, *Report, error) {
 	}
 	if j == nil || j.State != JournalAwaitingStop || j.Rollback != nil {
 		rep, err := refused(ModeApply, j, refuse(RefuseColocatedJournal))
+		return nil, rep, err
+	}
+	// Pass 2 runs with the co-located Hub stopped, so BuildLocal could not
+	// read the legacy Runtime Broker's name from the Hub. Restore the
+	// instance names that Pass 1 registered and journaled so PlanDigest and
+	// the written server.broker.instances match Pass 1 (and so a
+	// mid-conversion binary upgrade keeps Pass 1's names).
+	p = clonePlanForLocalNames(p)
+	ApplyJournalInstanceNames(p, j)
+	insts = p.SettingsInstances()
+	digest, err := PlanDigest(p, in.Choices)
+	if err != nil {
+		rep, err := refused(ModeApply, j, refuse(RefuseLocalWrite))
 		return nil, rep, err
 	}
 	if j.PlanDigest != digest {

@@ -155,7 +155,11 @@ func runConvertApply(ctx context.Context, cmd *cobra.Command, env *brokerconvert
 	// this host's server, which is the Hub, stopped: they plan locally, and
 	// the journal's plan digest binds them to the running phase's plan.
 	local := colocatedPlansLocally(ctx, env, host)
-	if !local {
+	if local {
+		if j, jerr := brokerconvert.LoadJournal(env.GlobalDir); jerr == nil && j != nil {
+			brokerconvert.ApplyJournalInstanceNames(plan, j)
+		}
+	} else {
 		if err := brokerconvert.CollectHub(ctx, env.Client, getCurrentHostBrokerID(settings), plan); err != nil {
 			return nil, err
 		}

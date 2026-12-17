@@ -711,3 +711,15 @@ func TestBrokerConvert_WakeMode(t *testing.T) {
 	assert.Contains(t, out, brokerconvert.NoteWakeDone)
 	assert.Contains(t, out, "alpha (a-1, project web) -> docker: drain=done, wake=done")
 }
+
+func TestBrokerConvert_SkipHubUsesConfiguredBrokerName(t *testing.T) {
+	namedSettings := strings.Replace(convertTestSettings,
+		"broker_id: "+convertTestBrokerID,
+		"broker_id: "+convertTestBrokerID+"\n    broker_name: broker-02", 1)
+	convertTestHome(t, namedSettings)
+	setConvertFlags(t, true, true, "", "build")
+	out, err := runConvertForTest(t)
+	require.NoError(t, err)
+	assert.Contains(t, out, "key: docker")
+	assert.Contains(t, out, "name: broker-02-docker")
+}
