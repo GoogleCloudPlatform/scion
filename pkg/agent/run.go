@@ -1361,7 +1361,13 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			}
 		}
 	} else {
-		h = harness.New(harnessName)
+		var ok bool
+		h, ok = harness.Lookup(harnessName)
+		if !ok && harnessName != "" {
+			slog.WarnContext(ctx, "unknown harness type with no harness-config; falling back to generic harness",
+				"agent", opts.Name, "harness", harnessName)
+			warnings = append(warnings, fmt.Sprintf("Warning: unknown harness %q; falling back to generic harness", harnessName))
+		}
 		harnessConfigSource = string(config.HarnessConfigSourceUnresolved)
 	}
 	// launchedHarness is the name of the harness implementation this start

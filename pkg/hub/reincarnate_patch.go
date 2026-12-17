@@ -17,6 +17,7 @@ package hub
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -235,8 +236,13 @@ func (s *Server) resolveReincarnatePatch(w http.ResponseWriter, r *http.Request,
 		var resolvedHarness string
 		var caps api.HarnessAdvancedCapabilities
 		if targetHC != nil {
-			resolvedHarness = targetHC.Harness
-			caps = harness.New(resolvedHarness).AdvancedCapabilities()
+			resolvedHarness = harnessTypeOfConfig(targetHC, nil)
+			h, ok := harness.Lookup(resolvedHarness)
+			if !ok && resolvedHarness != "" {
+				slog.WarnContext(r.Context(), "unknown target harness type when validating reincarnate harnessAuth; falling back to generic harness",
+					"harness", resolvedHarness, "harness_config", targetHC.Slug)
+			}
+			caps = h.AdvancedCapabilities()
 		} else {
 			resolvedHarness, caps = s.resolveAgentHarnessCapabilities(r.Context(), agent)
 		}

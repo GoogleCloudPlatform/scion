@@ -1548,11 +1548,17 @@ func (m *AgentManager) deliver(ctx context.Context, d deliveryRequest) error {
 			}
 		}
 	}
-	newHarness := m.newHarness
-	if newHarness == nil {
-		newHarness = harness.New
+	var h api.Harness
+	if m.newHarness != nil {
+		h = m.newHarness(harnessName)
+	} else {
+		var ok bool
+		h, ok = harness.Lookup(harnessName)
+		if !ok && harnessName != "" {
+			slog.WarnContext(ctx, "unknown harness type during message delivery; falling back to generic harness",
+				"agent", agent.Name, "harness", harnessName)
+		}
 	}
-	h := newHarness(harnessName)
 	ds := h.DeliverySpec()
 	if ds.Disabled {
 		return fmt.Errorf("agent %q uses harness %q which does not support message delivery", agent.Name, h.Name())
