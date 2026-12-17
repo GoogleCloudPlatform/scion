@@ -32,10 +32,13 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 type blockingMutationAuditStore struct {
@@ -566,4 +569,179 @@ func TestEmitMutationAuditSync_BestEffortStoreFailureAndNilStore(t *testing.T) {
 			"async-nil-store": "no store",
 		}, seenTargets, "both sync and async paths must log no-store warning cleanly; got:\n%s", logs.String())
 	})
+}
+
+func collectMutationAuditDropCounts(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	out := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != MetricMutationAuditDropped {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			require.True(t, ok, "expected Sum[int64] for %s", MetricMutationAuditDropped)
+			for _, dp := range sum.DataPoints {
+				attrs := dp.Attributes.ToSlice()
+				require.Len(t, attrs, 1, "expected only reason attribute, got %v", attrs)
+				require.Equal(t, "reason", string(attrs[0].Key))
+				out[attrs[0].Value.AsString()] += dp.Value
+			}
+		}
+	}
+	return out
+}
+
+// TestMutationAuditDropMetrics_ByReason verifies that every warn-only drop
+// path in recordMutationAudit increments both the in-process atomic counter
+// and the OTel scion.hub.authz.mutation_audit.dropped{reason} counter with the
+// expected bounded reason, while successful writes do not increment any drop
+// counter.
+func TestMutationAuditDropMetrics_ByReason(t *testing.T) {
+	_, err := NewOTelMutationAuditMetrics(nil)
+	require.Error(t, err, "nil MeterProvider must be rejected")
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	rec, err := NewOTelMutationAuditMetrics(mp)
+	require.NoError(t, err)
+
+	srv, _, wrapped, fault := testServerWithStoreFault(t, newBlockingMutationAuditStore)
+	SetMutationAuditMetrics(srv, rec)
+
+	// Negative case: a valid write persists and increments no drop counter.
+	srv.emitMutationAuditSync(context.Background(), &store.MutationAuditRecord{
+		MutationType:       "agent_credential_revoke",
+		TargetType:         "agent_credential",
+		TargetID:           tid("mut-audit-ok"),
+		ActorPrincipalKind: mintAuditSystemActorKind,
+		ActorPrincipalID:   mintAuditSystemActorID,
+	})
+	assert.Empty(t, collectMutationAuditDropCounts(t, reader))
+	assert.Zero(t, srv.mutationAuditDrops.counts[mutationAuditDropValidation].Load())
+	assert.Zero(t, srv.mutationAuditDrops.counts[mutationAuditDropTimeout].Load())
+	assert.Zero(t, srv.mutationAuditDrops.counts[mutationAuditDropStoreError].Load())
+	assert.Zero(t, srv.mutationAuditDrops.counts[mutationAuditDropShutdown].Load())
+
+	// Validation: Ent NotEmpty failure (missing actor) and malformed UUID (ErrInvalidInput).
+	srv.emitMutationAuditSync(context.Background(), &store.MutationAuditRecord{
+		MutationType: "agent_credential_revoke",
+		TargetType:   "agent_credential",
+		TargetID:     tid("mut-audit-missing-actor"),
+	})
+	srv.emitMutationAuditSync(context.Background(), &store.MutationAuditRecord{
+		ID:                 "not-a-uuid",
+		MutationType:       "agent_credential_revoke",
+		TargetType:         "agent_credential",
+		TargetID:           tid("mut-audit-bad-uuid"),
+		ActorPrincipalKind: mintAuditSystemActorKind,
+		ActorPrincipalID:   mintAuditSystemActorID,
+	})
+
+	// Timeout: writeCtx deadline expires while store blocks.
+	srv.mutationAuditWriteTimeout = 30 * time.Millisecond
+	fault.Arm()
+	srv.emitMutationAuditSync(context.Background(), &store.MutationAuditRecord{
+		MutationType:       "agent_credential_revoke",
+		TargetType:         "agent_credential",
+		TargetID:           tid("mut-audit-timeout"),
+		ActorPrincipalKind: mintAuditSystemActorKind,
+		ActorPrincipalID:   mintAuditSystemActorID,
+	})
+	srv.mutationAuditWriteTimeout = 0
+
+	// Store error: generic store error.
+	wrapped.err = errors.New("injected store failure")
+	close(wrapped.release)
+	srv.emitMutationAuditSync(context.Background(), &store.MutationAuditRecord{
+		MutationType:       "agent_credential_revoke",
+		TargetType:         "agent_credential",
+		TargetID:           tid("mut-audit-store-err"),
+		ActorPrincipalKind: mintAuditSystemActorKind,
+		ActorPrincipalID:   mintAuditSystemActorID,
+	})
+
+	// Shutdown: in-flight async write cancelled by CloseAuditWriter, plus
+	// post-shutdown async and sync drops.
+	cancelSrv, _, cancelWrapped, cancelFault := testServerWithStoreFault(t, newBlockingMutationAuditStore)
+	SetMutationAuditMetrics(cancelSrv, rec)
+	cancelFault.Arm()
+	t.Cleanup(func() {
+		select {
+		case <-cancelWrapped.release:
+		default:
+			close(cancelWrapped.release)
+		}
+	})
+	cancelSrv.emitMutationAudit(context.Background(), &store.MutationAuditRecord{
+		MutationType:       "agent_credential_revoke",
+		TargetType:         "agent_credential",
+		TargetID:           tid("mut-audit-shutdown-cancel"),
+		ActorPrincipalKind: mintAuditSystemActorKind,
+		ActorPrincipalID:   mintAuditSystemActorID,
+	})
+	select {
+	case <-cancelWrapped.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("emitMutationAudit goroutine did not enter CreateMutationAudit")
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	require.NoError(t, cancelSrv.CloseAuditWriter(closeCtx))
+
+	// Post-shutdown async and sync calls both drop with reason=shutdown.
+	cancelSrv.emitMutationAudit(context.Background(), &store.MutationAuditRecord{
+		MutationType:       "agent_credential_revoke",
+		TargetType:         "agent_credential",
+		TargetID:           tid("mut-audit-post-shutdown-async"),
+		ActorPrincipalKind: mintAuditSystemActorKind,
+		ActorPrincipalID:   mintAuditSystemActorID,
+	})
+	cancelSrv.emitMutationAuditSync(context.Background(), &store.MutationAuditRecord{
+		MutationType:       "agent_credential_revoke",
+		TargetType:         "agent_credential",
+		TargetID:           tid("mut-audit-post-shutdown-sync"),
+		ActorPrincipalKind: mintAuditSystemActorKind,
+		ActorPrincipalID:   mintAuditSystemActorID,
+	})
+
+	// Store error: nil store and recovered panic.
+	nilSrv := &Server{}
+	SetMutationAuditMetrics(nilSrv, rec)
+	nilSrv.emitMutationAuditSync(context.Background(), &store.MutationAuditRecord{
+		MutationType: "agent_credential_revoke",
+		TargetType:   "agent_credential",
+		TargetID:     "nil-store-drop",
+	})
+	panicSrv := &Server{
+		store: &hubstorefakes.HookStore{
+			OnCreateMutationAudit: func(context.Context, *store.MutationAuditRecord) error {
+				panic("boom")
+			},
+		},
+	}
+	SetMutationAuditMetrics(panicSrv, rec)
+	panicSrv.emitMutationAuditSync(context.Background(), &store.MutationAuditRecord{
+		MutationType: "agent_credential_revoke",
+		TargetType:   "agent_credential",
+		TargetID:     "panic-drop",
+	})
+
+	assert.Equal(t, uint64(2), srv.mutationAuditDrops.counts[mutationAuditDropValidation].Load())
+	assert.Equal(t, uint64(1), srv.mutationAuditDrops.counts[mutationAuditDropTimeout].Load())
+	assert.Equal(t, uint64(1), srv.mutationAuditDrops.counts[mutationAuditDropStoreError].Load())
+	assert.Equal(t, uint64(3), cancelSrv.mutationAuditDrops.counts[mutationAuditDropShutdown].Load())
+	assert.Equal(t, uint64(1), nilSrv.mutationAuditDrops.counts[mutationAuditDropStoreError].Load())
+	assert.Equal(t, uint64(1), panicSrv.mutationAuditDrops.counts[mutationAuditDropStoreError].Load())
+
+	got := collectMutationAuditDropCounts(t, reader)
+	assert.Equal(t, map[string]int64{
+		"validation":  2,
+		"timeout":     1,
+		"store_error": 3,
+		"shutdown":    3,
+	}, got)
 }

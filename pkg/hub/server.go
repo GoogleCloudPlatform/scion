@@ -2939,6 +2939,12 @@ type Server struct {
 	// mutationAuditWork admits and joins async emitMutationAudit writes so
 	// CloseAuditWriter drains them before the store closes (ptone/scion#8111).
 	mutationAuditWork mutationAuditTracker
+	// mutationAuditDrops counts best-effort mutation audit records dropped by
+	// recordMutationAudit, labelled by bounded reason, and mirrors them to an
+	// optional OTel counter wired via SetMutationAuditMetrics.
+	mutationAuditDrops mutationAuditDropCounts
+	// mutationAuditWriteTimeout overrides auditWriteTimeout when > 0 (tests only).
+	mutationAuditWriteTimeout time.Duration
 
 	// cloudLoggingHealth reports the direct Cloud Logging path for the
 	// cloud_logging /healthz key (P2). Injected by cmd only when a Cloud
