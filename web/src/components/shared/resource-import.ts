@@ -118,22 +118,14 @@ export class ScionResourceImport extends LitElement {
       margin-bottom: 1rem;
     }
 
-    .header {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 1rem;
-      margin-bottom: 1rem;
-    }
-
-    .header p {
-      margin: 0;
-      font-size: 0.875rem;
-      color: var(--scion-text-muted, #64748b);
-    }
-
     .controls {
-      margin-bottom: 1rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
     }
 
     .hint {
@@ -468,19 +460,6 @@ export class ScionResourceImport extends LitElement {
     const importDisabled = this.loading || (this.mode === 'url' && !this.source);
 
     return html`
-      <div class="header">
-        <sl-button
-          size="small"
-          variant="default"
-          ?loading=${this.loading}
-          ?disabled=${importDisabled}
-          @click=${() => this.handleImport()}
-        >
-          <sl-icon slot="prefix" name="download"></sl-icon>
-          Import ${this.label}
-        </sl-button>
-      </div>
-
       <div class="controls">
         ${this.allowWorkspace
           ? html`
@@ -521,6 +500,19 @@ export class ScionResourceImport extends LitElement {
               ? `Repository URL (GitHub, GitLab, Azure DevOps, or Bitbucket) to a ${this.kind} or ${this.noun} directory — supports arbitrary deep paths`
               : `GitHub URL to a ${this.kind} or ${this.noun} directory — supports arbitrary deep paths`}
         </div>
+      </div>
+
+      <div class="actions">
+        <sl-button
+          size="small"
+          variant="default"
+          ?loading=${this.loading}
+          ?disabled=${importDisabled}
+          @click=${() => this.handleImport()}
+        >
+          <sl-icon slot="prefix" name="download"></sl-icon>
+          Import ${this.label}
+        </sl-button>
       </div>
 
       ${this.loading ? this.renderProgress() : ''}
