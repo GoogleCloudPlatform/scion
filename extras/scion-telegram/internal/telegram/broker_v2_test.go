@@ -4016,3 +4016,41 @@ func TestV2_Configure_RemovedTemplateProfilesFailsLoudly(t *testing.T) {
 	t.Cleanup(func() { b.Close() })
 	assert.ErrorContains(t, b.Configure(cfg), "template_profiles")
 }
+
+func TestV2_Configure_ModeAndTokenFile(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "lead.token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("test-token\n"), 0o600))
+	cfg := map[string]string{
+		"bot_token_file": tokenFile, "api_base_url": tgSrv.srv.URL, "hub_url": "http://hub.test",
+		"broker_id": "broker-test", "db_path": filepath.Join(dir, "lead.db"),
+		"mode": "lead", "lead_templates": "alpha=lead:p",
+	}
+	b := NewV2(slog.Default())
+	t.Cleanup(func() { b.Close() })
+	require.NoError(t, b.Configure(cfg))
+	assert.Equal(t, "lead", b.gen.commands.mode)
+	assert.Equal(t, "alpha=lead:p", b.gen.commands.leadTemplates)
+
+	bad := NewV2(slog.Default())
+	t.Cleanup(func() { bad.Close() })
+	cfg["mode"] = "boss"
+	assert.ErrorContains(t, bad.Configure(cfg), "invalid mode")
+}
+
+func TestV2_Configure_TokenFileWinsAndFailsClosed(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	dir := t.TempDir()
+	cfg := map[string]string{
+		"bot_token": "MAIN-ENV-TOKEN", "bot_token_file": filepath.Join(dir, "missing"), "api_base_url": tgSrv.srv.URL,
+		"hub_url": "http://hub.test", "broker_id": "b", "db_path": filepath.Join(dir, "x.db"),
+	}
+	b := NewV2(slog.Default())
+	t.Cleanup(func() { b.Close() })
+	assert.ErrorContains(t, b.Configure(cfg), "bot_token_file", "unreadable file must not fall back to bot_token")
+	empty := filepath.Join(dir, "empty")
+	require.NoError(t, os.WriteFile(empty, []byte("\n"), 0o600))
+	cfg["bot_token_file"] = empty
+	assert.ErrorContains(t, b.Configure(cfg), "empty")
+}

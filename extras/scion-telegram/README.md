@@ -345,6 +345,10 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 | `send_min_delay` | No | `50ms` | Minimum delay between sends (rate-limit protection) |
 | `agent_cache_ttl` | No | `5m` | TTL for cached agent lists from the hub |
 | `project_notify_statuses` | No | — | JSON object mapping a project slug or ID to the notification statuses sent to Telegram for it, e.g. `{"my-project": ["COMPLETED", "WAITING_FOR_INPUT"]}`. Unlisted projects get every status. See [Per-Project Notification Filter](#per-project-notification-filter) |
+| `bot_token_file` | No | — | Path to a file holding the bot token. When set, the file wins over `bot_token`, and an unreadable or empty file stops the plugin at startup. Use it to run a second bot instance with its own token |
+| `mode` | No | — | `/new` bot mode: `main` refuses lead templates and never requests the `full` role; `lead` only starts the project's lead agent (`/new <project> <question>`) with the `full` role. Unset keeps the generic `/new`. Falls back to `SCION_TELEGRAM_MODE` |
+| `lead_templates` | No | — | Lead template and runtime broker per project, as `project=template:broker` pairs separated by commas. Used by `mode` `main` and `lead`. Falls back to `SCION_TELEGRAM_LEAD_TEMPLATES` |
+| `template_brokers` | No | — | Runtime broker per template for `/new`, as `template=broker` pairs separated by commas (see `SCION_TELEGRAM_TEMPLATE_BROKERS`) |
 | `api_base_url` | No | — | Override Telegram API base URL (for testing) |
 
 ### Hub Environment Variables
