@@ -16,8 +16,14 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { HTML_REVIEW_PROTOCOL, HTMLReviewBridge } from './html-review-bridge.js';
-import type { HTMLSelectionEvent } from './html-review-bridge.js';
+import {
+  clampFloatingButtonPosition,
+  findQuoteInBlockText,
+  HTML_REVIEW_PROTOCOL,
+  HTMLReviewBridge,
+  resolveHostThemeTokens,
+} from './html-review-bridge.js';
+import type { HTMLSelectionEvent, HTMLTextSelectionEvent } from './html-review-bridge.js';
 
 describe('HTMLReviewBridge', () => {
   it('bootstraps MessageChannel, validates protocol/mountId/file/rects, and destroys cleanly', async () => {
@@ -361,5 +367,143 @@ describe('HTMLReviewBridge', () => {
     bridge.destroy();
     stalePort.close();
     activePort.close();
+  });
+
+  it('handles untagged element selections, text ranges with emoji scalar offsets, and rejects invalid paths/offsets', async () => {
+    let transferredPort: MessagePort | null = null;
+    let bootstrapMsg: Record<string, unknown> | null = null;
+
+    const fakeIframe = {
+      contentWindow: {
+        postMessage(
+          msg: Record<string, unknown>,
+          _targetOrigin: string,
+          transfer?: Transferable[]
+        ) {
+          bootstrapMsg = msg;
+          transferredPort = (transfer?.[0] as MessagePort) ?? null;
+        },
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const selections: HTMLSelectionEvent[] = [];
+    const textSelections: HTMLTextSelectionEvent[] = [];
+    const bridge = new HTMLReviewBridge({
+      onSelection: (s) => selections.push(s),
+      onTextSelection: (ts) => textSelections.push(ts),
+    });
+    bridge.setAllowedFiles(['index.html']);
+    expect(bridge.attach(fakeIframe, 'light')).toBe(true);
+    expect(bootstrapMsg!.tokens).toBeDefined();
+
+    const port = transferredPort!;
+    port.start();
+    const env = {
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+    };
+
+    // Untagged element with elementPath > 64 is rejected.
+    port.postMessage({
+      ...env,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: '',
+      elementPath: Array.from({ length: 65 }, () => 0),
+      excerpt: 'too deep',
+      rects: [],
+    });
+
+    // Valid untagged element with bounded path, relative point, and nearestTag.
+    port.postMessage({
+      ...env,
+      type: 'selection',
+      selectionKind: 'element',
+      file: 'index.html',
+      tag: '',
+      elementPath: [1, 2, 0],
+      point: { x: 0.4, y: 0.6 },
+      nearestTag: 'pricing-annual',
+      nearestTagExcerpt: 'Annual Plan',
+      excerpt: 'Monthly note',
+      rects: [{ x: 10, y: 20, width: 100, height: 30 }],
+    });
+
+    // Text selection with mismatched scalar offset length is rejected.
+    port.postMessage({
+      ...env,
+      type: 'textSelection',
+      file: 'index.html',
+      elementPath: [1, 0],
+      quote: '🚀 ok',
+      prefix: 'Hi ',
+      suffix: '!',
+      startOffset: 3,
+      endOffset: 9, // wrong: '🚀 ok' is 4 Unicode scalars, not 6
+      rects: [{ x: 10, y: 20, width: 40, height: 14 }],
+    });
+
+    // Valid text selection with multi-byte emoji preserves exact quote and half-open scalar offsets.
+    port.postMessage({
+      ...env,
+      type: 'textSelection',
+      file: 'index.html',
+      elementPath: [1, 0],
+      quote: '🚀 ok',
+      prefix: 'Hi ',
+      suffix: '!',
+      startOffset: 3,
+      endOffset: 7,
+      nearestTag: 'hero',
+      rects: [{ x: 10, y: 20, width: 40, height: 14 }],
+      anchorRect: { x: 10, y: 20, width: 40, height: 14 },
+    });
+
+    await vi.waitFor(() => {
+      expect(selections).toHaveLength(1);
+      expect(textSelections).toHaveLength(1);
+    });
+    expect(selections[0].elementPath).toEqual([1, 2, 0]);
+    expect(selections[0].point).toEqual({ x: 0.4, y: 0.6 });
+    expect(selections[0].nearestTag).toBe('pricing-annual');
+    expect(textSelections[0].quote).toBe('🚀 ok');
+    expect(textSelections[0].startOffset).toBe(3);
+    expect(textSelections[0].endOffset).toBe(7);
+
+    bridge.destroy();
+    port.close();
+  });
+
+  it('verifies quotes with prefix/suffix disambiguation and clamps floating button bounds', () => {
+    expect(findQuoteInBlockText('Hello 🚀 world!', '🚀 world', 'Hello ', '!')).toEqual({
+      startOffset: 6,
+      endOffset: 13,
+    });
+    // Repeated quote disambiguated by prefix/suffix.
+    expect(
+      findQuoteInBlockText('one month then one month later', 'one month', 'then ', ' later')
+    ).toEqual({
+      startOffset: 15,
+      endOffset: 24,
+    });
+    // Ambiguous repeated quote without context returns null.
+    expect(findQuoteInBlockText('one month and one month', 'one month', '', '')).toBeNull();
+    // Changed quote returns null without matching unrelated words.
+    expect(findQuoteInBlockText('two months total', 'one month', '', '')).toBeNull();
+
+    // Floating button clamps within frame bounds and falls back to null when frame is too small.
+    const pos = clampFloatingButtonPosition({ x: 450, y: 380, width: 80, height: 20 }, 500, 400);
+    expect(pos).not.toBeNull();
+    expect(pos!.left).toBeLessThanOrEqual(500 - 132 - 8);
+    expect(pos!.top).toBeLessThan(380); // placed above when bottom overflows
+    expect(
+      clampFloatingButtonPosition({ x: 10, y: 10, width: 20, height: 20 }, 100, 40)
+    ).toBeNull();
+
+    // Shared theme token resolver returns a plain token map (empty when scheme differs from host).
+    expect(typeof resolveHostThemeTokens('light')).toBe('object');
+    expect(typeof resolveHostThemeTokens('dark')).toBe('object');
   });
 });

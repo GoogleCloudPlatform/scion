@@ -6500,6 +6500,7 @@
 | http_route | DELETE | `/api/v1/artifacts/{id}/html-discussion/pending/{itemId}` |
 | http_route | POST | `/api/v1/artifacts/{id}/html-discussion/pending/discard` |
 | http_route | POST | `/api/v1/artifacts/{id}/html-discussion/submit` |
+| http_route | PUT | `/api/v1/artifacts/{id}/html-discussion/threads/{threadId}/tag` |
 
 **Principals:** `user`, `agent`
 

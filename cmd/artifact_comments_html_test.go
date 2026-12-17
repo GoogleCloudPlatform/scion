@@ -32,12 +32,14 @@ import (
 
 type stubHTMLArtifactService struct {
 	hubclient.ArtifactService
-	disc      *hubclient.HTMLDiscussionResponse
-	thread    *hubclient.HTMLThreadDetailResponse
-	lookup    *hubclient.HTMLCommentsLookupResponse
-	createReq *hubclient.CreateHTMLPendingRequest
-	submitReq *hubclient.SubmitHTMLDiscussionRequest
-	pendingID string
+	disc         *hubclient.HTMLDiscussionResponse
+	thread       *hubclient.HTMLThreadDetailResponse
+	lookup       *hubclient.HTMLCommentsLookupResponse
+	createReq    *hubclient.CreateHTMLPendingRequest
+	submitReq    *hubclient.SubmitHTMLDiscussionRequest
+	associateReq *hubclient.AssociateHTMLThreadTagRequest
+	associateTID string
+	pendingID    string
 }
 
 func (s *stubHTMLArtifactService) GetHTMLDiscussion(_ context.Context, _ string, _ int) (*hubclient.HTMLDiscussionResponse, error) {
@@ -72,6 +74,24 @@ func (s *stubHTMLArtifactService) SubmitHTMLDiscussion(_ context.Context, _ stri
 		Revision:   4,
 		ViewedSeq:  req.ViewedSeq,
 		Delivery:   "none",
+	}, nil
+}
+
+func (s *stubHTMLArtifactService) AssociateHTMLThreadTag(_ context.Context, artID, threadID string, req *hubclient.AssociateHTMLThreadTagRequest) (*hubclient.AssociateHTMLThreadTagResponse, error) {
+	s.associateTID = threadID
+	s.associateReq = req
+	return &hubclient.AssociateHTMLThreadTagResponse{
+		ArtifactID:       artID,
+		Revision:         5,
+		CurrentSeq:       req.TargetSeq,
+		ViewedSeq:        req.TargetSeq,
+		ID:               threadID,
+		OriginalSeq:      1,
+		FollowingTag:     req.Tag,
+		FollowingFromSeq: req.TargetSeq,
+		State:            "open",
+		Attachment:       "attached",
+		Rev:              req.ExpectedRev + 1,
 	}, nil
 }
 
@@ -162,4 +182,66 @@ func TestRunHTMLCommentsReadAndReply(t *testing.T) {
 		t.Fatalf("reply JSON commentId = %v, want %s", res["commentId"], replyID)
 	}
 	_ = artifacts.FeatureHTMLReviews
+}
+
+func TestRunHTMLCommentsAssociateTag(t *testing.T) {
+	artID := uuid.NewString()
+	threadID := uuid.NewString()
+	refV2 := "scion://artifact/" + artID + "@2"
+	stub := &stubHTMLArtifactService{}
+
+	// Mutual exclusion: reply + associate-tag fails.
+	var out bytes.Buffer
+	if err := runHTMLComments(context.Background(), stub, &out, refV2, htmlCommentsFlags{
+		html:             true,
+		threadID:         threadID,
+		bodyFile:         "reply.txt",
+		associateTag:     "forecast",
+		file:             "index.html",
+		expectedRevision: 1,
+	}, false); err == nil {
+		t.Fatal("expected error when combining --body-file and --associate-tag")
+	}
+
+	// Mutual exclusion: --comment + --associate-tag fails.
+	if err := runHTMLComments(context.Background(), stub, &out, refV2, htmlCommentsFlags{
+		html:             true,
+		threadID:         threadID,
+		comments:         []string{uuid.NewString()},
+		associateTag:     "forecast",
+		file:             "index.html",
+		expectedRevision: 1,
+	}, false); err == nil {
+		t.Fatal("expected error when combining --comment and --associate-tag")
+	}
+
+	// Missing required flags fail.
+	if err := runHTMLComments(context.Background(), stub, &out, refV2, htmlCommentsFlags{
+		html:         true,
+		threadID:     threadID,
+		associateTag: "forecast",
+	}, false); err == nil {
+		t.Fatal("expected error when --file and --expected-revision are omitted")
+	}
+
+	// Happy path calls only AssociateHTMLThreadTag with pinned seq.
+	out.Reset()
+	if err := runHTMLComments(context.Background(), stub, &out, refV2, htmlCommentsFlags{
+		html:             true,
+		threadID:         threadID,
+		associateTag:     "forecast",
+		file:             "pricing.html",
+		expectedRevision: 1,
+	}, false); err != nil {
+		t.Fatalf("associate tag: %v", err)
+	}
+	if stub.associateReq == nil || stub.associateTID != threadID {
+		t.Fatalf("expected AssociateHTMLThreadTag call for thread %s", threadID)
+	}
+	if stub.associateReq.TargetSeq != 2 || stub.associateReq.Tag != "forecast" || stub.associateReq.File != "pricing.html" || stub.associateReq.ExpectedRev != 1 {
+		t.Fatalf("unexpected associate request: %+v", stub.associateReq)
+	}
+	if !strings.Contains(out.String(), "#forecast") || !strings.Contains(out.String(), "since v2") {
+		t.Fatalf("unexpected output: %s", out.String())
+	}
 }

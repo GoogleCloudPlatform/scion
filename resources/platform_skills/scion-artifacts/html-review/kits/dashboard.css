@@ -1,0 +1,34 @@
+/* Scion HTML Review Alternate Kit: Dashboard
+ * Load after ../scion-review.css. Retains all --scion-* semantic tokens (MR-04).
+ */
+body {
+  padding: var(--scion-space-4) var(--scion-space-3);
+}
+
+main {
+  max-width: 1120px;
+  gap: var(--scion-space-3);
+}
+
+.grid {
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--scion-space-3);
+}
+
+.card {
+  padding: var(--scion-space-3);
+}
+
+.metric-value {
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--scion-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-delta {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--scion-accent);
+}

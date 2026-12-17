@@ -4,7 +4,7 @@
     {
       "tag": "hero",
       "file": "index.html",
-      "label": "Proposal header"
+      "label": "Hero header"
     },
     {
       "tag": "pricing-annual",
@@ -12,9 +12,20 @@
       "label": "Annual plan card"
     },
     {
-      "tag": "rollout-notes",
+      "tag": "pricing-monthly",
       "file": "index.html",
-      "label": "Rollout schedule"
+      "label": "Monthly plan card"
+    },
+    {
+      "tag": "forecast-panel",
+      "file": "index.html",
+      "label": "Q4 Forecast panel",
+      "dynamic": true
+    },
+    {
+      "tag": "renewal-terms",
+      "file": "details.html",
+      "label": "Renewal terms table"
     }
   ]
 }

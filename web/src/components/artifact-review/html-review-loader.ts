@@ -21,6 +21,7 @@
  */
 
 export type HTMLReviewThemeChoice = 'system' | 'light' | 'dark';
+export type HTMLHighlightStyle = 'durable' | 'local' | 'untagged';
 
 export interface HTMLHighlightRect {
   x: number;
@@ -29,12 +30,39 @@ export interface HTMLHighlightRect {
   height: number;
 }
 
+export interface HTMLSelectionPoint {
+  x: number;
+  y: number;
+}
+
 export interface HTMLSelectionEvent {
   selectionKind: 'element';
   file: string;
   tag: string;
   excerpt: string;
   rects: HTMLHighlightRect[];
+  elementPath?: number[] | undefined;
+  point?: HTMLSelectionPoint | undefined;
+  nearestTag?: string | undefined;
+  nearestTagExcerpt?: string | undefined;
+}
+
+export interface HTMLTextSelectionEvent {
+  cleared?: boolean | undefined;
+  tooLong?: boolean | undefined;
+  multiBlock?: boolean | undefined;
+  scalarLength?: number | undefined;
+  file?: string | undefined;
+  elementPath?: number[] | undefined;
+  quote?: string | undefined;
+  prefix?: string | undefined;
+  suffix?: string | undefined;
+  startOffset?: number | undefined;
+  endOffset?: number | undefined;
+  nearestTag?: string | undefined;
+  excerpt?: string | undefined;
+  rects: HTMLHighlightRect[];
+  anchorRect?: HTMLHighlightRect | undefined;
 }
 
 export interface HTMLGeometryEvent {
@@ -42,12 +70,34 @@ export interface HTMLGeometryEvent {
   file?: string | undefined;
   rects: HTMLHighlightRect[];
   missing?: boolean | undefined;
+  ambiguous?: boolean | undefined;
+  verifiedText?: string | undefined;
+  highlightStyle?: HTMLHighlightStyle | undefined;
+}
+
+export interface HTMLBlockTextEvent {
+  tag: string;
+  file?: string | undefined;
+  text: string;
+  rects: HTMLHighlightRect[];
+  missing?: boolean | undefined;
+  ambiguous?: boolean | undefined;
+}
+
+export interface HTMLLocateRequest {
+  tag?: string | undefined;
+  elementPath?: number[] | undefined;
+  startOffset?: number | undefined;
+  endOffset?: number | undefined;
+  scrollIntoView?: boolean | undefined;
 }
 
 export interface HTMLReviewBridgeCallbacks {
   onReady?: (file: string, capabilities: string[]) => void;
   onSelection?: (sel: HTMLSelectionEvent) => void;
+  onTextSelection?: (sel: HTMLTextSelectionEvent) => void;
   onGeometry?: (geom: HTMLGeometryEvent) => void;
+  onBlockText?: (ev: HTMLBlockTextEvent) => void;
   onCancelled?: () => void;
 }
 
@@ -59,12 +109,16 @@ export interface HTMLReviewBridgeLike {
   disable(): void;
   arm(): void;
   cancel(): void;
-  locate(tag: string, scrollIntoView?: boolean): void;
+  locate(target: string | HTMLLocateRequest, scrollIntoView?: boolean): void;
+  requestBlockText(tag: string): void;
   destroy(): void;
 }
 
 export interface HTMLReviewPanelElement extends HTMLElement {
   handleFrameSelection(sel: HTMLSelectionEvent): Promise<void>;
+  handleTextSelectionAction(sel: HTMLTextSelectionEvent): Promise<void>;
+  handleBlockTextForVerification(ev: HTMLBlockTextEvent): void;
+  handleGeometryFeedback(ev: HTMLGeometryEvent): void;
 }
 
 const panelModule = import.meta.glob('./html-review-panel.ts');
@@ -72,6 +126,11 @@ const bridgeModule = import.meta.glob('./html-review-bridge.ts');
 
 export interface LoadedHTMLReview {
   createBridge(callbacks: HTMLReviewBridgeCallbacks): HTMLReviewBridgeLike;
+  clampFloatingButtonPosition(
+    anchorRect: HTMLHighlightRect,
+    frameWidth: number,
+    frameHeight: number
+  ): { left: number; top: number } | null;
 }
 
 let pending: Promise<LoadedHTMLReview> | null = null;
@@ -86,9 +145,15 @@ export function loadHTMLReview(): Promise<LoadedHTMLReview> {
         ? Promise.all([loadPanel(), loadBridge()]).then(([, mod]) => {
             const m = mod as {
               HTMLReviewBridge: new (cb: HTMLReviewBridgeCallbacks) => HTMLReviewBridgeLike;
+              clampFloatingButtonPosition: (
+                anchorRect: HTMLHighlightRect,
+                frameWidth: number,
+                frameHeight: number
+              ) => { left: number; top: number } | null;
             };
             return {
               createBridge: (cb: HTMLReviewBridgeCallbacks) => new m.HTMLReviewBridge(cb),
+              clampFloatingButtonPosition: m.clampFloatingButtonPosition,
             };
           })
         : Promise.reject(new Error('HTML review module missing'));

@@ -3,31 +3,76 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Q4 Pricing Proposal</title>
-  <link rel="stylesheet" href="scion-review.css">
+  <title>Scion HTML Review Starter</title>
+  <link rel="stylesheet" href="./scion-review.css">
 </head>
 <body>
   <main>
-    <header class="card" data-review-id="hero">
-      <span class="badge">Draft v1</span>
-      <h1>Q4 Pricing Proposal</h1>
-      <p class="muted">Reviewable HTML artifact starter example with durable <code>data-review-id</code> anchors.</p>
+    <nav class="site-nav" aria-label="Example site pages">
+      <a href="./index.html" aria-current="page">Overview</a>
+      <a href="./details.html">Redesign example (multi-page)</a>
+    </nav>
+
+    <header data-review-id="hero" tabindex="0">
+      <span class="badge">Reviewable HTML</span>
+      <h1>Quarterly Proposal</h1>
+      <p class="muted">
+        Select text in any paragraph, right-click an element (or focus a card and press
+        Shift+F10), or click blank space to leave feedback.
+      </p>
     </header>
 
     <section class="grid">
-      <article class="card" data-review-id="pricing-annual">
+      <article class="card" data-review-id="pricing-annual" tabindex="0">
         <h2>Annual Plan</h2>
-        <p><strong>$240 / seat / year</strong> billed annually.</p>
-        <p class="muted">Includes priority support and 90-day audit retention.</p>
+        <p>$99 / seat / year, billed annually with one month included on renewal.</p>
+        <!-- Nested untagged controls demonstrate choosing exact child vs nearest tagged container -->
+        <p class="muted">Includes priority support and audit history.</p>
+        <span class="badge">Recommended</span>
       </article>
 
-      <article class="card" data-review-id="rollout-notes">
-        <h2>Rollout Schedule</h2>
-        <p>Existing customers keep current pricing until their next renewal date.</p>
-        <p class="muted">Billing notices go out 30 days ahead of renewal.</p>
+      <article class="card" data-review-id="pricing-monthly" tabindex="0">
+        <h2>Monthly Plan</h2>
+        <p>$12 / seat / month, billed monthly with flexible seat counts.</p>
+        <p class="muted">Cancel or switch plans at any billing cycle.</p>
       </article>
     </section>
+
+    <section class="callout">
+      <h2>Untagged Callout</h2>
+      <p>
+        This callout intentionally has no <code>data-review-id</code>. Comments on it stay
+        local to this version until a publishing agent adds a tag and associates the thread.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>Dynamic Target Example</h2>
+      <p class="muted">
+        Dynamic targets are declared with <code>"dynamic": true</code> in
+        <code>scion-review.json</code> so the helper can attach once mounted.
+      </p>
+      <button type="button" class="btn" id="mount-forecast">Show forecast panel</button>
+      <div id="dynamic-slot" style="margin-top: 12px;"></div>
+    </section>
   </main>
-  <script src="scion-review-helper.js"></script>
+
+  <script>
+    (function () {
+      var btn = document.getElementById("mount-forecast");
+      var slot = document.getElementById("dynamic-slot");
+      if (!btn || !slot) return;
+      btn.addEventListener("click", function () {
+        if (slot.querySelector('[data-review-id="forecast-panel"]')) return;
+        var el = document.createElement("div");
+        el.className = "callout";
+        el.setAttribute("data-review-id", "forecast-panel");
+        el.setAttribute("tabindex", "0");
+        el.textContent = "Q4 Forecast: +18% projected renewal growth.";
+        slot.appendChild(el);
+      });
+    })();
+  </script>
+  <script src="./scion-review-helper.js"></script>
 </body>
 </html>

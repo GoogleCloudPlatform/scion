@@ -21,12 +21,24 @@
 
 import { apiFetch } from './api.js';
 
+export interface HTMLAnchorPoint {
+  x: number;
+  y: number;
+}
+
 export interface HTMLAnchor {
   kind: string;
   file: string;
-  tag?: string;
-  label?: string;
-  excerpt?: string;
+  tag?: string | undefined;
+  label?: string | undefined;
+  excerpt?: string | undefined;
+  elementPath?: number[] | undefined;
+  point?: HTMLAnchorPoint | undefined;
+  quote?: string | undefined;
+  prefix?: string | undefined;
+  suffix?: string | undefined;
+  startOffset?: number | undefined;
+  endOffset?: number | undefined;
 }
 
 export interface HTMLReviewTarget {
@@ -73,6 +85,7 @@ export interface HTMLThreadSummaryDTO {
   followingFromSeq?: number;
   state: 'open' | 'closed';
   attachment: 'attached' | 'detached';
+  detachReason?: string;
   rev: number;
   lastActivityAt: string;
   replyCount: number;
@@ -100,8 +113,11 @@ export interface HTMLThreadDetailResponse {
   anchor: HTMLAnchor;
   followingTag?: string;
   followingFromSeq?: number;
+  linkedByKind?: string;
+  linkedByRef?: string;
   state: 'open' | 'closed';
   attachment: 'attached' | 'detached';
+  detachReason?: string;
   rev: number;
   lastActivityAt: string;
   comments: HTMLCommentDTO[];
