@@ -16,6 +16,7 @@ package artifacts
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"io"
@@ -25,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	xhtml "golang.org/x/net/html"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/plaintext"
 )
@@ -77,8 +79,9 @@ type HTMLReviewTarget struct {
 // ValidatedHTMLIndex holds the validated target metadata for one immutable
 // ready HTML version.
 type ValidatedHTMLIndex struct {
-	Targets []HTMLReviewTarget
-	ByTag   map[string]HTMLReviewTarget
+	Targets       []HTMLReviewTarget
+	ByTag         map[string]HTMLReviewTarget
+	DuplicateTags map[string]bool
 }
 
 type rawHTMLReviewIndex struct {
@@ -86,51 +89,107 @@ type rawHTMLReviewIndex struct {
 	Targets       []HTMLReviewTarget `json:"targets"`
 }
 
+type htmlIndexLRUEntry struct {
+	key string
+	val *ValidatedHTMLIndex
+}
+
 type htmlIndexCache struct {
-	mu      sync.RWMutex
-	entries map[string]*ValidatedHTMLIndex
+	mu      sync.Mutex
+	maxSize int
+	order   *list.List
+	entries map[string]*list.Element
+	sf      singleflight.Group
 }
 
 func newHTMLIndexCache() *htmlIndexCache {
-	return &htmlIndexCache{entries: make(map[string]*ValidatedHTMLIndex)}
+	return newHTMLIndexCacheWithCap(maxHTMLIndexCacheEntries)
+}
+
+func newHTMLIndexCacheWithCap(maxSize int) *htmlIndexCache {
+	if maxSize <= 0 {
+		maxSize = maxHTMLIndexCacheEntries
+	}
+	return &htmlIndexCache{
+		maxSize: maxSize,
+		order:   list.New(),
+		entries: make(map[string]*list.Element, maxSize),
+	}
 }
 
 func (c *htmlIndexCache) get(versionID string) (*ValidatedHTMLIndex, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	v, ok := c.entries[versionID]
-	return v, ok
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elem, ok := c.entries[versionID]
+	if !ok {
+		return nil, false
+	}
+	c.order.MoveToFront(elem)
+	return elem.Value.(*htmlIndexLRUEntry).val, true
 }
 
 func (c *htmlIndexCache) put(versionID string, idx *ValidatedHTMLIndex) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.entries) >= maxHTMLIndexCacheEntries {
-		// Evict all entries when the cap is reached; immutable version
-		// indices are cheap to re-validate on demand.
-		c.entries = make(map[string]*ValidatedHTMLIndex)
+	if elem, ok := c.entries[versionID]; ok {
+		elem.Value.(*htmlIndexLRUEntry).val = idx
+		c.order.MoveToFront(elem)
+		return
 	}
-	c.entries[versionID] = idx
+	if len(c.entries) >= c.maxSize {
+		if back := c.order.Back(); back != nil {
+			evicted := back.Value.(*htmlIndexLRUEntry)
+			delete(c.entries, evicted.key)
+			c.order.Remove(back)
+		}
+	}
+	elem := c.order.PushFront(&htmlIndexLRUEntry{key: versionID, val: idx})
+	c.entries[versionID] = elem
 }
 
 func emptyHTMLIndex() *ValidatedHTMLIndex {
 	return &ValidatedHTMLIndex{
-		Targets: []HTMLReviewTarget{},
-		ByTag:   map[string]HTMLReviewTarget{},
+		Targets:       []HTMLReviewTarget{},
+		ByTag:         map[string]HTMLReviewTarget{},
+		DuplicateTags: map[string]bool{},
 	}
 }
 
 // loadValidatedHTMLIndex returns the validated scion-review.json target index
-// for a ready HTML version, caching by immutable version ID. A missing or
-// malformed index returns an empty index without error (falling back to
-// version-local commenting).
+// for a ready HTML version, caching by immutable version ID and coalescing
+// concurrent cold scans via singleflight. A missing or malformed index returns
+// an empty index without error (falling back to version-local commenting).
 func (s *Service) loadValidatedHTMLIndex(ctx context.Context, b backend, versionID string, files []File) (*ValidatedHTMLIndex, error) {
 	if s.htmlIndexCache != nil {
 		if cached, ok := s.htmlIndexCache.get(versionID); ok {
 			return cached, nil
 		}
+		ch := s.htmlIndexCache.sf.DoChan(versionID, func() (any, error) {
+			if cached, ok := s.htmlIndexCache.get(versionID); ok {
+				return cached, nil
+			}
+			scanCtx := context.WithoutCancel(ctx)
+			idx, err := s.computeValidatedHTMLIndex(scanCtx, b, files)
+			if err != nil {
+				return nil, err
+			}
+			s.htmlIndexCache.put(versionID, idx)
+			return idx, nil
+		})
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case res := <-ch:
+			if res.Err != nil {
+				return nil, res.Err
+			}
+			return res.Val.(*ValidatedHTMLIndex), nil
+		}
 	}
+	return s.computeValidatedHTMLIndex(ctx, b, files)
+}
 
+func (s *Service) computeValidatedHTMLIndex(ctx context.Context, b backend, files []File) (*ValidatedHTMLIndex, error) {
 	var indexFile *File
 	htmlFiles := make(map[string]File, len(files))
 	for i := range files {
@@ -144,11 +203,7 @@ func (s *Service) loadValidatedHTMLIndex(ctx context.Context, b backend, version
 		}
 	}
 	if indexFile == nil || indexFile.Size <= 0 || indexFile.Size > MaxHTMLReviewIndexBytes {
-		idx := emptyHTMLIndex()
-		if s.htmlIndexCache != nil {
-			s.htmlIndexCache.put(versionID, idx)
-		}
-		return idx, nil
+		return emptyHTMLIndex(), nil
 	}
 
 	rawBytes, err := readBoundedBlob(ctx, b, indexFile.SHA256, MaxHTMLReviewIndexBytes)
@@ -156,21 +211,10 @@ func (s *Service) loadValidatedHTMLIndex(ctx context.Context, b backend, version
 		return nil, err
 	}
 	if len(rawBytes) == 0 || len(rawBytes) > MaxHTMLReviewIndexBytes {
-		idx := emptyHTMLIndex()
-		if s.htmlIndexCache != nil {
-			s.htmlIndexCache.put(versionID, idx)
-		}
-		return idx, nil
+		return emptyHTMLIndex(), nil
 	}
 
-	idx, err := validateHTMLIndex(ctx, b, rawBytes, htmlFiles)
-	if err != nil {
-		return nil, err
-	}
-	if s.htmlIndexCache != nil {
-		s.htmlIndexCache.put(versionID, idx)
-	}
-	return idx, nil
+	return validateHTMLIndex(ctx, b, rawBytes, htmlFiles)
 }
 
 func readBoundedBlob(ctx context.Context, b backend, sha256Hex string, limit int64) ([]byte, error) {
@@ -199,8 +243,12 @@ func validateHTMLIndex(ctx context.Context, b backend, rawBytes []byte, htmlFile
 	// Count tag declarations in the index so any duplicate invalidates that
 	// tag across all files.
 	declaredCounts := make(map[string]int, len(raw.Targets))
+	dupTags := make(map[string]bool)
 	for _, t := range raw.Targets {
 		declaredCounts[t.Tag]++
+		if declaredCounts[t.Tag] > 1 && ValidHTMLReviewTag(t.Tag) {
+			dupTags[t.Tag] = true
+		}
 	}
 
 	// Filter to syntactically valid, unique-in-index targets whose file is an
@@ -229,7 +277,11 @@ func validateHTMLIndex(ctx context.Context, b backend, rawBytes []byte, htmlFile
 		filesToParse[t.File] = f
 	}
 	if len(candidates) == 0 {
-		return emptyHTMLIndex(), nil
+		return &ValidatedHTMLIndex{
+			Targets:       []HTMLReviewTarget{},
+			ByTag:         map[string]HTMLReviewTarget{},
+			DuplicateTags: dupTags,
+		}, nil
 	}
 
 	// Scan all HTML files in the bundle (up to total byte budget) so a tag
@@ -271,6 +323,11 @@ func validateHTMLIndex(ctx context.Context, b backend, rawBytes []byte, htmlFile
 
 	valid := make([]HTMLReviewTarget, 0, len(candidates))
 	byTag := make(map[string]HTMLReviewTarget, len(candidates))
+	for tag, total := range tagTotalCounts {
+		if total > 1 && ValidHTMLReviewTag(tag) {
+			dupTags[tag] = true
+		}
+	}
 	for _, t := range candidates {
 		total := tagTotalCounts[t.Tag]
 		inFile := 0
@@ -294,8 +351,9 @@ func validateHTMLIndex(ctx context.Context, b backend, rawBytes []byte, htmlFile
 		byTag[t.Tag] = t
 	}
 	return &ValidatedHTMLIndex{
-		Targets: valid,
-		ByTag:   byTag,
+		Targets:       valid,
+		ByTag:         byTag,
+		DuplicateTags: dupTags,
 	}, nil
 }
 

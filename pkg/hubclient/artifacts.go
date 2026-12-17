@@ -166,6 +166,7 @@ type ArtifactService interface {
 	GetHTMLCommentsByIDs(ctx context.Context, id string, seq int, commentIDs []string) (*HTMLCommentsLookupResponse, error)
 	CreateHTMLPending(ctx context.Context, id string, req *CreateHTMLPendingRequest) (*HTMLPendingItem, error)
 	SubmitHTMLDiscussion(ctx context.Context, id string, req *SubmitHTMLDiscussionRequest) (*SubmitHTMLDiscussionResponse, error)
+	AssociateHTMLThreadTag(ctx context.Context, id, threadID string, req *AssociateHTMLThreadTagRequest) (*AssociateHTMLThreadTagResponse, error)
 }
 
 // ArtifactLink describes a share link. It never carries the token.

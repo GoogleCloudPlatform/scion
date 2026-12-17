@@ -30,30 +30,37 @@ import (
 )
 
 type htmlCommentsFlags struct {
-	html           bool
-	comments       []string
-	threadID       string
-	replyToID      string
-	bodyFile       string
-	operationID    string
-	checkedAgainst int
+	html             bool
+	comments         []string
+	threadID         string
+	replyToID        string
+	bodyFile         string
+	operationID      string
+	checkedAgainst   int
+	associateTag     string
+	file             string
+	expectedRevision int
 }
 
 var artifactCommentsHTMLFlags htmlCommentsFlags
 
 func init() {
 	f := artifactCommentsCmd.Flags()
-	f.BoolVar(&artifactCommentsHTMLFlags.html, "html", false, "Read or reply to HTML artifact discussion comments (requires a pinned scion://artifact/<id>@<seq> reference)")
+	f.BoolVar(&artifactCommentsHTMLFlags.html, "html", false, "Read, reply, or associate a durable tag on HTML artifact discussion threads (requires a pinned scion://artifact/<id>@<seq> reference)")
 	f.StringSliceVar(&artifactCommentsHTMLFlags.comments, "comment", nil, "Comment ID to retrieve in --html mode (repeatable)")
-	f.StringVar(&artifactCommentsHTMLFlags.threadID, "thread", "", "Thread ID to retrieve or reply to in --html mode")
+	f.StringVar(&artifactCommentsHTMLFlags.threadID, "thread", "", "Thread ID to retrieve, reply to, or associate a tag on in --html mode")
 	f.StringVar(&artifactCommentsHTMLFlags.replyToID, "reply-to", "", "Comment ID being answered when replying in --html mode")
 	f.StringVar(&artifactCommentsHTMLFlags.bodyFile, "body-file", "", "Path to plain-text reply body file (reply mode in --html)")
 	f.StringVar(&artifactCommentsHTMLFlags.operationID, "operation-id", "", "UUID for idempotent reply submission in --html mode")
 	f.IntVar(&artifactCommentsHTMLFlags.checkedAgainst, "checked-against", 0, "Current publication sequence when replying to an earlier version in --html mode")
+	f.StringVar(&artifactCommentsHTMLFlags.associateTag, "associate-tag", "", "Durable data-review-id tag to associate one-time with an untagged element thread (tag association mode in --html)")
+	f.StringVar(&artifactCommentsHTMLFlags.file, "file", "", "Bundle HTML file path containing --associate-tag (tag association mode in --html)")
+	f.IntVar(&artifactCommentsHTMLFlags.expectedRevision, "expected-revision", 0, "Expected current revision of --thread when using --associate-tag in --html mode")
 }
 
 func (fl htmlCommentsFlags) hasHTMLOnlyFlags() bool {
-	return len(fl.comments) > 0 || fl.threadID != "" || fl.replyToID != "" || fl.bodyFile != "" || fl.operationID != "" || fl.checkedAgainst > 0
+	return len(fl.comments) > 0 || fl.threadID != "" || fl.replyToID != "" || fl.bodyFile != "" ||
+		fl.operationID != "" || fl.checkedAgainst > 0 || fl.associateTag != "" || fl.file != "" || fl.expectedRevision > 0
 }
 
 func runHTMLComments(ctx context.Context, svc hubclient.ArtifactService, stdout io.Writer, ref string, fl htmlCommentsFlags, asJSON bool) error {
@@ -66,7 +73,51 @@ func runHTMLComments(ctx context.Context, svc hubclient.ArtifactService, stdout 
 	}
 
 	isReply := fl.bodyFile != ""
+	isAssociate := fl.associateTag != ""
+	if isReply && isAssociate {
+		return fmt.Errorf("--body-file (reply mode) and --associate-tag (tag association mode) are mutually exclusive")
+	}
+
+	if isAssociate {
+		if len(fl.comments) > 0 || fl.replyToID != "" || fl.operationID != "" || fl.checkedAgainst > 0 {
+			return fmt.Errorf("--associate-tag is mutually exclusive with --comment, --reply-to, --operation-id, and --checked-against")
+		}
+		if fl.threadID == "" {
+			return fmt.Errorf("--thread is required with --associate-tag")
+		}
+		if !artifacts.ValidHTMLReviewTag(fl.associateTag) {
+			return fmt.Errorf("--associate-tag must match [A-Za-z][A-Za-z0-9_-]{0,63}")
+		}
+		if strings.TrimSpace(fl.file) == "" {
+			return fmt.Errorf("--file is required with --associate-tag")
+		}
+		if fl.expectedRevision <= 0 {
+			return fmt.Errorf("--expected-revision must be a positive integer")
+		}
+
+		resp, err := svc.AssociateHTMLThreadTag(ctx, id, fl.threadID, &hubclient.AssociateHTMLThreadTagRequest{
+			TargetSeq:   seq,
+			File:        fl.file,
+			Tag:         fl.associateTag,
+			ExpectedRev: fl.expectedRevision,
+		})
+		if err != nil {
+			return fmt.Errorf("associate tag on thread %s: %w", fl.threadID, err)
+		}
+		if asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(resp)
+		}
+		_, err = fmt.Fprintf(stdout, "Associated thread %s with tag #%s since v%d (rev %d, discussion rev %d)\n",
+			safeText(resp.ID), safeText(resp.FollowingTag), resp.FollowingFromSeq, resp.Rev, resp.Revision)
+		return err
+	}
+
 	if isReply {
+		if fl.file != "" || fl.expectedRevision > 0 {
+			return fmt.Errorf("--file and --expected-revision require --associate-tag")
+		}
 		if len(fl.comments) > 0 {
 			return fmt.Errorf("--body-file (reply mode) and --comment (read mode) are mutually exclusive")
 		}
@@ -159,6 +210,9 @@ func runHTMLComments(ctx context.Context, svc hubclient.ArtifactService, stdout 
 	// Read mode.
 	if fl.replyToID != "" || fl.operationID != "" || fl.checkedAgainst > 0 {
 		return fmt.Errorf("--reply-to, --operation-id, and --checked-against require --body-file")
+	}
+	if fl.file != "" || fl.expectedRevision > 0 {
+		return fmt.Errorf("--file and --expected-revision require --associate-tag")
 	}
 	if len(fl.comments) > 0 && fl.threadID != "" {
 		return fmt.Errorf("--comment and --thread are mutually exclusive in read mode")

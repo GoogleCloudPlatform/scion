@@ -24,6 +24,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -114,7 +115,11 @@ func (s *Service) handleHTMLDiscussion(w http.ResponseWriter, r *http.Request, i
 		}
 
 	case len(tail) == 3 && tail[0] == "threads" && tail[2] == "tag":
-		writeError(w, http.StatusBadRequest, "unsupported_feature", "tag association is not supported in Phase 1")
+		if r.Method != http.MethodPut {
+			writeMethodNotAllowed(w, http.MethodPut)
+			return
+		}
+		s.handleAssociateHTMLThreadTag(w, r, id, tail[1])
 
 	case len(tail) == 1 && tail[0] == "comments":
 		if !isRead(r.Method) {
@@ -204,6 +209,7 @@ type htmlThreadSummaryDTO struct {
 	FollowingFromSeq *int           `json:"followingFromSeq,omitempty"`
 	State            string         `json:"state"`
 	Attachment       string         `json:"attachment"`
+	DetachReason     string         `json:"detachReason,omitempty"`
 	Rev              int            `json:"rev"`
 	LastActivityAt   time.Time      `json:"lastActivityAt"`
 	ReplyCount       int            `json:"replyCount"`
@@ -231,12 +237,33 @@ type htmlThreadDetailResponse struct {
 	Anchor           HTMLAnchor       `json:"anchor"`
 	FollowingTag     string           `json:"followingTag,omitempty"`
 	FollowingFromSeq *int             `json:"followingFromSeq,omitempty"`
+	LinkedByKind     string           `json:"linkedByKind,omitempty"`
+	LinkedByRef      string           `json:"linkedByRef,omitempty"`
 	State            string           `json:"state"`
 	Attachment       string           `json:"attachment"`
+	DetachReason     string           `json:"detachReason,omitempty"`
 	Rev              int              `json:"rev"`
 	LastActivityAt   time.Time        `json:"lastActivityAt"`
 	Comments         []htmlCommentDTO `json:"comments"`
 	HasMore          bool             `json:"hasMore"`
+}
+
+type htmlAssociateThreadTagResponse struct {
+	ArtifactID       string     `json:"artifactId"`
+	Revision         int64      `json:"revision"`
+	CurrentSeq       int        `json:"currentSeq"`
+	ViewedSeq        int        `json:"viewedSeq"`
+	ID               string     `json:"id"`
+	OriginalSeq      int        `json:"originalSeq"`
+	Anchor           HTMLAnchor `json:"anchor"`
+	FollowingTag     string     `json:"followingTag"`
+	FollowingFromSeq int        `json:"followingFromSeq"`
+	LinkedByKind     string     `json:"linkedByKind,omitempty"`
+	LinkedByRef      string     `json:"linkedByRef,omitempty"`
+	State            string     `json:"state"`
+	Attachment       string     `json:"attachment"`
+	Rev              int        `json:"rev"`
+	LastActivityAt   time.Time  `json:"lastActivityAt"`
 }
 
 type htmlCommentLookupDTO struct {
@@ -441,18 +468,61 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	summaries, next, err := b.store.ListHTMLThreads(ctx, HTMLThreadQuery{
-		ArtifactID: a.ID,
-		State:      state,
-		MineKind:   mineKind,
-		MineRef:    mineRef,
-		After:      after,
-		Limit:      limit,
-	})
-	if err != nil {
-		slog.ErrorContext(ctx, "artifacts: list html threads failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal", "could not list discussion threads")
-		return
+	var matched []HTMLThreadSummary
+	var next *HTMLThreadCursor
+	cursor := after
+	for len(matched) < limit {
+		batch, batchNext, err := b.store.ListHTMLThreads(ctx, HTMLThreadQuery{
+			ArtifactID:     a.ID,
+			State:          state,
+			MaxOriginalSeq: v.Seq,
+			MineKind:       mineKind,
+			MineRef:        mineRef,
+			After:          cursor,
+			Limit:          limit,
+		})
+		if err != nil {
+			slog.ErrorContext(ctx, "artifacts: list html threads failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal", "could not list discussion threads")
+			return
+		}
+		if location == "all" {
+			matched = batch
+			next = batchNext
+			break
+		}
+		var hasMoreAfterPage bool
+		for i, ts := range batch {
+			att, _ := htmlThreadAttachment(ts.Thread, v.Seq, idx)
+			if location == "attached" && att != "attached" {
+				continue
+			}
+			if location == "detached" && att != "detached" {
+				continue
+			}
+			if len(matched) < limit {
+				matched = append(matched, ts)
+			} else {
+				hasMoreAfterPage = true
+				_ = i
+				break
+			}
+		}
+		if hasMoreAfterPage {
+			last := matched[len(matched)-1]
+			next = &HTMLThreadCursor{LastActivityAt: last.Thread.LastActivityAt, ID: last.Thread.ID}
+			break
+		}
+		if batchNext == nil {
+			next = nil
+			break
+		}
+		if len(matched) >= limit {
+			last := matched[len(matched)-1]
+			next = &HTMLThreadCursor{LastActivityAt: last.Thread.LastActivityAt, ID: last.Thread.ID}
+			break
+		}
+		cursor = batchNext
 	}
 
 	access, err := s.canWriteErr(ctx, b, a)
@@ -462,19 +532,10 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 	}
 	canComment := access.allowsKind(VersionKindReview)
 
-	names := s.resolveHTMLAuthorNames(ctx, summaries)
-	dtos := make([]htmlThreadSummaryDTO, 0, len(summaries))
-	for _, ts := range summaries {
-		if ts.Thread.OriginalSeq > v.Seq {
-			continue
-		}
-		att := htmlThreadAttachment(ts.Thread, v.Seq, idx)
-		if location == "attached" && att != "attached" {
-			continue
-		}
-		if location == "detached" && att != "detached" {
-			continue
-		}
+	names := s.resolveHTMLAuthorNames(ctx, matched)
+	dtos := make([]htmlThreadSummaryDTO, 0, len(matched))
+	for _, ts := range matched {
+		att, detachReason := htmlThreadAttachment(ts.Thread, v.Seq, idx)
 		dtos = append(dtos, htmlThreadSummaryDTO{
 			ID:               ts.Thread.ID,
 			OriginalSeq:      ts.Thread.OriginalSeq,
@@ -483,6 +544,7 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 			FollowingFromSeq: ts.Thread.FollowingFromSeq,
 			State:            ts.Thread.State,
 			Attachment:       att,
+			DetachReason:     detachReason,
 			Rev:              ts.Thread.Rev,
 			LastActivityAt:   ts.Thread.LastActivityAt,
 			ReplyCount:       ts.ReplyCount,
@@ -568,12 +630,17 @@ func (s *Service) handleGetHTMLThread(w http.ResponseWriter, r *http.Request, id
 		writeError(w, http.StatusInternalServerError, "internal", "could not read thread")
 		return
 	}
+	if t.OriginalSeq > v.Seq {
+		writeNotFound(w)
+		return
+	}
 
 	names := s.resolveHTMLCommentAuthorNames(ctx, comments)
 	commentDTOs := make([]htmlCommentDTO, 0, len(comments))
 	for _, c := range comments {
 		commentDTOs = append(commentDTOs, toHTMLCommentDTO(c, names))
 	}
+	att, detachReason := htmlThreadAttachment(t, v.Seq, idx)
 	writeJSON(w, http.StatusOK, htmlThreadDetailResponse{
 		ArtifactID:       a.ID,
 		Revision:         rev,
@@ -584,12 +651,157 @@ func (s *Service) handleGetHTMLThread(w http.ResponseWriter, r *http.Request, id
 		Anchor:           t.Anchor,
 		FollowingTag:     t.FollowingTag,
 		FollowingFromSeq: t.FollowingFromSeq,
+		LinkedByKind:     t.LinkedByKind,
+		LinkedByRef:      t.LinkedByRef,
 		State:            t.State,
-		Attachment:       htmlThreadAttachment(t, v.Seq, idx),
+		Attachment:       att,
+		DetachReason:     detachReason,
 		Rev:              t.Rev,
 		LastActivityAt:   t.LastActivityAt,
 		Comments:         commentDTOs,
 		HasMore:          hasMore,
+	})
+}
+
+type associateHTMLThreadTagRequest struct {
+	TargetSeq   int    `json:"targetSeq"`
+	File        string `json:"file"`
+	Tag         string `json:"tag"`
+	ExpectedRev int    `json:"expectedRev"`
+}
+
+func (s *Service) handleAssociateHTMLThreadTag(w http.ResponseWriter, r *http.Request, id, threadID string) {
+	ctx := r.Context()
+	if !canonicalID(threadID) {
+		writeNotFound(w)
+		return
+	}
+	b, a, access, ok := s.writableHTMLArtifact(w, r, id)
+	if !ok {
+		return
+	}
+	if !access.canPublish() {
+		writeError(w, http.StatusForbidden, "forbidden", "publish access is required to associate a durable tag")
+		return
+	}
+	kind, ref, _, _ := s.host.Principal(ctx)
+	if kind != PrincipalKindAgent {
+		writeError(w, http.StatusForbidden, "forbidden", "only the publishing agent can associate a durable tag")
+		return
+	}
+	if !s.chargePrincipal(w, LimitHTMLDiscussionPending, kind, ref) {
+		return
+	}
+
+	raw, ok := readBoundedJSONBody(w, r, maxHTMLDiscussionRequestBytes)
+	if !ok {
+		return
+	}
+	var req associateHTMLThreadTagRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "request body must be valid JSON")
+		return
+	}
+	if req.TargetSeq <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_version", "targetSeq must be a positive integer")
+		return
+	}
+	if !ValidHTMLReviewTag(req.Tag) {
+		writeError(w, http.StatusBadRequest, "invalid_tag", "tag must match [A-Za-z][A-Za-z0-9_-]{0,63}")
+		return
+	}
+	if req.File == "" {
+		writeError(w, http.StatusBadRequest, "invalid_file", "file is required")
+		return
+	}
+	if req.ExpectedRev <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_rev", "expectedRev must be a positive integer")
+		return
+	}
+
+	if req.TargetSeq != a.CurrentSeq {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":      "stale_publication",
+			"message":    "targetSeq must match the current ready HTML publication",
+			"currentSeq": a.CurrentSeq,
+		})
+		return
+	}
+
+	v, files, ok := s.resolveReadyHTMLVersion(w, r, b, a, strconv.Itoa(req.TargetSeq))
+	if !ok {
+		return
+	}
+	if v.CreatedByKind != kind || v.CreatedByRef != ref {
+		writeError(w, http.StatusForbidden, "forbidden", "only the agent that published the target version can associate a durable tag")
+		return
+	}
+
+	// Verify registered index metadata before entering the transaction.
+	idx, err := s.loadValidatedHTMLIndex(ctx, b, v.ID, files)
+	if err != nil {
+		slog.ErrorContext(ctx, "artifacts: validate html review index failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not validate HTML target index")
+		return
+	}
+	target, found := idx.ByTag[req.Tag]
+	if !found || target.Dynamic || target.File != req.File {
+		writeError(w, http.StatusBadRequest, "unknown_target", "tag must match a unique static target in scion-review.json on the declared file")
+		return
+	}
+
+	t, newRev, mutated, err := b.store.AssociateHTMLThreadTag(ctx, AssociateHTMLThreadTagInput{
+		ArtifactID:  a.ID,
+		ThreadID:    threadID,
+		TargetSeq:   v.Seq,
+		Tag:         target.Tag,
+		ExpectedRev: req.ExpectedRev,
+		ActorKind:   kind,
+		ActorRef:    ref,
+		Now:         s.now(),
+	})
+	if err != nil {
+		writeHTMLDiscussionStoreErr(w, r, err)
+		return
+	}
+
+	if mutated {
+		s.mu.RLock()
+		hook := s.htmlDiscussionCommitHook
+		s.mu.RUnlock()
+		if hook != nil {
+			hook(ctx, HTMLDiscussionCommitEvent{
+				ArtifactID:   a.ID,
+				Revision:     newRev,
+				ViewedSeq:    v.Seq,
+				CurrentSeq:   v.Seq,
+				ThreadIDs:    []string{t.ID},
+				NoticeQueued: false,
+			})
+		}
+	}
+
+	fromSeq := v.Seq
+	if t.FollowingFromSeq != nil {
+		fromSeq = *t.FollowingFromSeq
+	}
+	att, _ := htmlThreadAttachment(t, v.Seq, idx)
+	writeJSON(w, http.StatusOK, htmlAssociateThreadTagResponse{
+		ArtifactID:       a.ID,
+		Revision:         newRev,
+		CurrentSeq:       v.Seq,
+		ViewedSeq:        v.Seq,
+		ID:               t.ID,
+		OriginalSeq:      t.OriginalSeq,
+		Anchor:           t.Anchor,
+		FollowingTag:     t.FollowingTag,
+		FollowingFromSeq: fromSeq,
+		LinkedByKind:     t.LinkedByKind,
+		LinkedByRef:      t.LinkedByRef,
+		State:            t.State,
+		Attachment:       att,
+		Rev:              t.Rev,
+		LastActivityAt:   t.LastActivityAt,
 	})
 }
 
@@ -778,26 +990,10 @@ func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusInternalServerError, "internal", "could not validate target")
 			return
 		}
-		if req.Anchor.Kind != "element" || !ValidHTMLReviewTag(req.Anchor.Tag) {
-			writeError(w, http.StatusBadRequest, "unsupported_anchor", "Phase 1 requires a tagged element anchor")
+		clean, errCode, errMsg := validateHTMLAnchor(*req.Anchor, files, idx)
+		if errCode != "" {
+			writeError(w, http.StatusBadRequest, errCode, errMsg)
 			return
-		}
-		target, ok := idx.ByTag[req.Anchor.Tag]
-		if !ok || target.File != req.Anchor.File {
-			writeError(w, http.StatusBadRequest, "unknown_target", "anchor tag and file do not match a validated target in this version")
-			return
-		}
-		if !utf8.ValidString(req.Anchor.Excerpt) || strings.ContainsRune(req.Anchor.Excerpt, 0) || utf8.RuneCountInString(req.Anchor.Excerpt) > maxHTMLAnchorExcerptRunes {
-			writeError(w, http.StatusBadRequest, "invalid_anchor", "anchor excerpt is invalid or too long")
-			return
-		}
-		excerpt := plaintext.Clean(req.Anchor.Excerpt, maxHTMLAnchorExcerptRunes)
-		clean := HTMLAnchor{
-			Kind:    "element",
-			File:    target.File,
-			Tag:     target.Tag,
-			Label:   plaintext.Clean(target.Label, MaxHTMLReviewLabelRunes),
-			Excerpt: excerpt,
 		}
 		initAnchor = clean
 		itemAnchor = &clean
@@ -1170,19 +1366,169 @@ func (s *Service) handleHTMLChanges(w http.ResponseWriter, r *http.Request, id s
 
 // --- Helpers ---
 
-func htmlThreadAttachment(t HTMLThread, viewedSeq int, idx *ValidatedHTMLIndex) string {
+func htmlThreadAttachment(t HTMLThread, viewedSeq int, idx *ValidatedHTMLIndex) (string, string) {
 	if t.FollowingTag != "" && (t.FollowingFromSeq == nil || viewedSeq >= *t.FollowingFromSeq) {
 		if idx != nil {
 			if _, ok := idx.ByTag[t.FollowingTag]; ok {
-				return "attached"
+				return "attached", ""
+			}
+			if idx.DuplicateTags[t.FollowingTag] {
+				return "detached", "duplicate_tag"
 			}
 		}
-		return "detached"
+		return "detached", "missing_tag"
 	}
 	if t.OriginalSeq == viewedSeq {
-		return "attached"
+		return "attached", ""
 	}
-	return "detached"
+	return "detached", "local_anchor"
+}
+
+func validateHTMLAnchor(a HTMLAnchor, files []File, idx *ValidatedHTMLIndex) (HTMLAnchor, string, string) {
+	htmlFiles := make(map[string]bool, len(files))
+	for _, f := range files {
+		if f.MediaType == "text/html" {
+			htmlFiles[f.Path] = true
+		}
+	}
+	if !htmlFiles[a.File] {
+		return HTMLAnchor{}, "unknown_target", "anchor file does not match an HTML file in this version"
+	}
+	if !utf8.ValidString(a.Excerpt) || strings.ContainsRune(a.Excerpt, 0) || utf8.RuneCountInString(a.Excerpt) > maxHTMLAnchorExcerptRunes {
+		return HTMLAnchor{}, "invalid_anchor", "anchor excerpt is invalid or too long"
+	}
+	if !utf8.ValidString(a.Label) || strings.ContainsRune(a.Label, 0) || utf8.RuneCountInString(a.Label) > MaxHTMLReviewLabelRunes {
+		return HTMLAnchor{}, "invalid_anchor", "anchor label is invalid or too long"
+	}
+	cleanExcerpt := plaintext.Clean(a.Excerpt, maxHTMLAnchorExcerptRunes)
+	cleanLabel := plaintext.Clean(a.Label, MaxHTMLReviewLabelRunes)
+
+	validateElementPath := func(path []int) (bool, []int) {
+		if len(path) > MaxHTMLAnchorElementPathDepth {
+			return false, nil
+		}
+		if len(path) == 0 {
+			return true, nil
+		}
+		cp := make([]int, len(path))
+		for i, idxVal := range path {
+			if idxVal < 0 || idxVal > 100000 {
+				return false, nil
+			}
+			cp[i] = idxVal
+		}
+		return true, cp
+	}
+
+	switch a.Kind {
+	case "element":
+		if a.Tag != "" {
+			if !ValidHTMLReviewTag(a.Tag) {
+				return HTMLAnchor{}, "invalid_anchor", "anchor tag is invalid"
+			}
+			target, ok := idx.ByTag[a.Tag]
+			if !ok || target.File != a.File {
+				return HTMLAnchor{}, "unknown_target", "anchor tag and file do not match a validated target in this version"
+			}
+			return HTMLAnchor{
+				Kind:    "element",
+				File:    target.File,
+				Tag:     target.Tag,
+				Label:   plaintext.Clean(target.Label, MaxHTMLReviewLabelRunes),
+				Excerpt: cleanExcerpt,
+			}, "", ""
+		}
+		// Untagged element (bounded child-index path <= 64, optional relative point, or page root).
+		okPath, cleanPath := validateElementPath(a.ElementPath)
+		if !okPath {
+			return HTMLAnchor{}, "invalid_anchor", "elementPath must have at most 64 non-negative child indices"
+		}
+		var cleanPoint *HTMLAnchorPoint
+		if a.Point != nil {
+			if math.IsNaN(a.Point.X) || math.IsInf(a.Point.X, 0) || math.IsNaN(a.Point.Y) || math.IsInf(a.Point.Y, 0) ||
+				a.Point.X < 0 || a.Point.X > 1 || a.Point.Y < 0 || a.Point.Y > 1 {
+				return HTMLAnchor{}, "invalid_anchor", "point coordinates must be finite values in [0, 1]"
+			}
+			cleanPoint = &HTMLAnchorPoint{X: a.Point.X, Y: a.Point.Y}
+		}
+		return HTMLAnchor{
+			Kind:        "element",
+			File:        a.File,
+			Label:       cleanLabel,
+			Excerpt:     cleanExcerpt,
+			ElementPath: cleanPath,
+			Point:       cleanPoint,
+		}, "", ""
+
+	case "text":
+		okPath, cleanPath := validateElementPath(a.ElementPath)
+		if !okPath {
+			return HTMLAnchor{}, "invalid_anchor", "elementPath must have at most 64 non-negative child indices"
+		}
+		// SEC-7: Preserve exact quote, prefix, suffix and scalar offsets verbatim
+		// for deterministic matching while validating UTF-8, NULs, and scalar bounds.
+		if !utf8.ValidString(a.Quote) || strings.ContainsRune(a.Quote, 0) {
+			return HTMLAnchor{}, "invalid_anchor", "quote must be valid UTF-8 without NULs"
+		}
+		quoteRunes := utf8.RuneCountInString(a.Quote)
+		if quoteRunes == 0 || strings.TrimSpace(a.Quote) == "" || quoteRunes > MaxHTMLAnchorQuoteRunes {
+			return HTMLAnchor{}, "invalid_anchor", "quote must be nonempty and at most 1024 Unicode scalars"
+		}
+		if !utf8.ValidString(a.Prefix) || strings.ContainsRune(a.Prefix, 0) || utf8.RuneCountInString(a.Prefix) > MaxHTMLAnchorContextRunes {
+			return HTMLAnchor{}, "invalid_anchor", "prefix must be valid UTF-8 without NULs and at most 32 Unicode scalars"
+		}
+		if !utf8.ValidString(a.Suffix) || strings.ContainsRune(a.Suffix, 0) || utf8.RuneCountInString(a.Suffix) > MaxHTMLAnchorContextRunes {
+			return HTMLAnchor{}, "invalid_anchor", "suffix must be valid UTF-8 without NULs and at most 32 Unicode scalars"
+		}
+		if a.StartOffset == nil || a.EndOffset == nil {
+			return HTMLAnchor{}, "invalid_anchor", "startOffset and endOffset are required for text anchors"
+		}
+		startOff := *a.StartOffset
+		endOff := *a.EndOffset
+		if startOff < 0 || endOff <= startOff || (endOff-startOff) != quoteRunes {
+			return HTMLAnchor{}, "invalid_anchor", "startOffset and endOffset must be valid half-open Unicode scalar offsets matching quote length"
+		}
+		var cleanTag string
+		if a.Tag != "" {
+			if !ValidHTMLReviewTag(a.Tag) {
+				return HTMLAnchor{}, "invalid_anchor", "anchor tag is invalid"
+			}
+			target, ok := idx.ByTag[a.Tag]
+			if !ok || target.File != a.File {
+				return HTMLAnchor{}, "unknown_target", "anchor tag and file do not match a validated target in this version"
+			}
+			cleanTag = target.Tag
+			cleanLabel = plaintext.Clean(target.Label, MaxHTMLReviewLabelRunes)
+		}
+		sCopy, eCopy := startOff, endOff
+		return HTMLAnchor{
+			Kind:        "text",
+			File:        a.File,
+			Tag:         cleanTag,
+			Label:       cleanLabel,
+			Excerpt:     cleanExcerpt,
+			ElementPath: cleanPath,
+			Quote:       a.Quote,
+			Prefix:      a.Prefix,
+			Suffix:      a.Suffix,
+			StartOffset: &sCopy,
+			EndOffset:   &eCopy,
+		}, "", ""
+
+	case "page":
+		if a.Tag != "" {
+			return HTMLAnchor{}, "invalid_anchor", "page anchor cannot specify a tag"
+		}
+		return HTMLAnchor{
+			Kind:    "page",
+			File:    a.File,
+			Label:   cleanLabel,
+			Excerpt: cleanExcerpt,
+		}, "", ""
+
+	default:
+		return HTMLAnchor{}, "unsupported_anchor", "anchor kind must be element, text, or page"
+	}
 }
 
 func (s *Service) resolveHTMLAuthorNames(ctx context.Context, summaries []HTMLThreadSummary) map[string]string {
@@ -1340,6 +1686,7 @@ func decodeHTMLThreadCursor(raw string) (*HTMLThreadCursor, error) {
 func writeHTMLDiscussionStoreErr(w http.ResponseWriter, r *http.Request, err error) {
 	var staleErr *HTMLStalePublicationError
 	var conflictErr *HTMLPendingConflictError
+	var threadConflictErr *HTMLThreadConflictError
 	switch {
 	case errors.Is(err, ErrNotFound):
 		writeNotFound(w)
@@ -1358,8 +1705,19 @@ func writeHTMLDiscussionStoreErr(w http.ResponseWriter, r *http.Request, err err
 			"itemId":    conflictErr.ItemID,
 			"storedRev": conflictErr.StoredRev,
 		})
+	case errors.As(err, &threadConflictErr):
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":     "thread_conflict",
+			"message":   "thread revision changed concurrently; refresh and retry",
+			"threadId":  threadConflictErr.ThreadID,
+			"storedRev": threadConflictErr.StoredRev,
+		})
+	case errors.Is(err, ErrHTMLTagConflict):
+		writeError(w, http.StatusConflict, "tag_conflict", "thread is already associated with a different tag or version")
+	case errors.Is(err, ErrHTMLTagIneligible):
+		writeError(w, http.StatusConflict, "tag_ineligible", "only untagged element threads can be associated with a durable tag")
 	case errors.Is(err, ErrHTMLThreadClosed):
-		writeError(w, http.StatusConflict, "thread_closed", "cannot reply to a closed thread")
+		writeError(w, http.StatusConflict, "thread_closed", "cannot modify a closed thread")
 	case errors.Is(err, ErrHTMLInvalidReplyTo):
 		writeError(w, http.StatusBadRequest, "invalid_reply_to", "replyToId does not belong to the target thread")
 	case errors.Is(err, ErrHTMLTooManyPending):

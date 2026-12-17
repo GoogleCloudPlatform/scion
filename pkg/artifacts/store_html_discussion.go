@@ -46,14 +46,17 @@ const (
 
 // HTML discussion retention and quota defaults.
 const (
-	HTMLPendingTTL          = 30 * 24 * time.Hour
-	HTMLOperationReceiptTTL = 24 * time.Hour
-	HTMLNoticeTTL           = 24 * time.Hour
-	MaxHTMLPendingPerActor  = 200
-	MaxHTMLCommentBodyRunes = 4000
-	MaxHTMLCommentsByIDs    = 50
-	DefaultHTMLThreadLimit  = 50
-	MaxHTMLThreadLimit      = 100
+	HTMLPendingTTL                = 30 * 24 * time.Hour
+	HTMLOperationReceiptTTL       = 24 * time.Hour
+	HTMLNoticeTTL                 = 24 * time.Hour
+	MaxHTMLPendingPerActor        = 200
+	MaxHTMLCommentBodyRunes       = 4000
+	MaxHTMLCommentsByIDs          = 50
+	DefaultHTMLThreadLimit        = 50
+	MaxHTMLThreadLimit            = 100
+	MaxHTMLAnchorElementPathDepth = 64
+	MaxHTMLAnchorQuoteRunes       = 1024
+	MaxHTMLAnchorContextRunes     = 32
 )
 
 // HTML discussion store errors.
@@ -64,7 +67,22 @@ var (
 	ErrHTMLThreadClosed      = errors.New("artifacts: html discussion thread closed")
 	ErrHTMLTooManyPending    = errors.New("artifacts: too many pending html comments")
 	ErrHTMLInvalidReplyTo    = errors.New("artifacts: reply target not in thread")
+	ErrHTMLTagConflict       = errors.New("artifacts: html thread already has a conflicting tag")
+	ErrHTMLTagIneligible     = errors.New("artifacts: html thread anchor cannot be upgraded to a tag")
+	ErrHTMLThreadConflict    = errors.New("artifacts: html thread revision conflict")
 )
+
+// HTMLThreadConflictError reports a thread revision mismatch on mutation.
+type HTMLThreadConflictError struct {
+	ThreadID  string
+	StoredRev int
+}
+
+func (e *HTMLThreadConflictError) Error() string {
+	return fmt.Sprintf("%s: thread %s stored rev %d", ErrHTMLThreadConflict, e.ThreadID, e.StoredRev)
+}
+
+func (e *HTMLThreadConflictError) Unwrap() error { return ErrHTMLThreadConflict }
 
 // HTMLStalePublicationError is returned when expectedCurrentSeq does not match
 // the artifact's current_seq at submit time.
@@ -91,13 +109,40 @@ func (e *HTMLPendingConflictError) Error() string {
 
 func (e *HTMLPendingConflictError) Unwrap() error { return ErrHTMLPendingConflict }
 
+// HTMLAnchorPoint is an optional normalized relative point [0, 1] within an
+// untagged element anchor.
+type HTMLAnchorPoint struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
 // HTMLAnchor is the immutable anchor stored on a thread or pending root item.
 type HTMLAnchor struct {
-	Kind    string `json:"kind"`
-	File    string `json:"file"`
-	Tag     string `json:"tag,omitempty"`
-	Label   string `json:"label,omitempty"`
-	Excerpt string `json:"excerpt,omitempty"`
+	Kind        string           `json:"kind"`
+	File        string           `json:"file"`
+	Tag         string           `json:"tag,omitempty"`
+	Label       string           `json:"label,omitempty"`
+	Excerpt     string           `json:"excerpt,omitempty"`
+	ElementPath []int            `json:"elementPath,omitempty"`
+	Point       *HTMLAnchorPoint `json:"point,omitempty"`
+	Quote       string           `json:"quote,omitempty"`
+	Prefix      string           `json:"prefix,omitempty"`
+	Suffix      string           `json:"suffix,omitempty"`
+	StartOffset *int             `json:"startOffset,omitempty"`
+	EndOffset   *int             `json:"endOffset,omitempty"`
+}
+
+// AssociateHTMLThreadTagInput is passed to Store.AssociateHTMLThreadTag for the
+// one-time upgrade of an untagged element thread to a verified static tag.
+type AssociateHTMLThreadTagInput struct {
+	ArtifactID  string
+	ThreadID    string
+	TargetSeq   int
+	Tag         string
+	ExpectedRev int
+	ActorKind   string
+	ActorRef    string
+	Now         time.Time
 }
 
 // HTMLMention is a typed principal mention span in a comment body (Phase 4;
@@ -226,12 +271,13 @@ type HTMLThreadCursor struct {
 
 // HTMLThreadQuery filters ListHTMLThreads.
 type HTMLThreadQuery struct {
-	ArtifactID string
-	State      string // "open", "closed", or "all"
-	MineKind   string
-	MineRef    string
-	After      *HTMLThreadCursor
-	Limit      int
+	ArtifactID     string
+	State          string // "open", "closed", or "all"
+	MaxOriginalSeq int    // when > 0, restricts to threads with original_seq <= MaxOriginalSeq
+	MineKind       string
+	MineRef        string
+	After          *HTMLThreadCursor
+	Limit          int
 }
 
 // HTMLNotice is a row of artifact_html_notice.
@@ -1162,6 +1208,10 @@ func (s *sqlStore) ListHTMLThreads(ctx context.Context, q HTMLThreadQuery) ([]HT
 		sb.WriteString(` AND t.state = ?`)
 		args = append(args, q.State)
 	}
+	if q.MaxOriginalSeq > 0 {
+		sb.WriteString(` AND t.original_seq <= ?`)
+		args = append(args, q.MaxOriginalSeq)
+	}
 	if q.MineKind != "" && q.MineRef != "" {
 		sb.WriteString(` AND EXISTS (SELECT 1 FROM artifact_html_comment mc WHERE mc.thread_id = t.id AND mc.author_kind = ? AND mc.author_ref = ?)`)
 		args = append(args, q.MineKind, q.MineRef)
@@ -1326,6 +1376,151 @@ func (s *sqlStore) GetHTMLThread(ctx context.Context, artifactID, threadID strin
 		comments = comments[:limit]
 	}
 	return t, comments, hasMore, nil
+}
+
+// AssociateHTMLThreadTag implements Store: performs the one-time upgrade of an
+// untagged element thread to a verified static data-review-id tag on the
+// current ready HTML publication. Returns (thread, discussionRev, mutated, err).
+// A repeat of the identical binding succeeds without a write (mutated == false).
+func (s *sqlStore) AssociateHTMLThreadTag(ctx context.Context, in AssociateHTMLThreadTagInput) (HTMLThread, int64, bool, error) {
+	if in.ArtifactID == "" || in.ThreadID == "" || in.Tag == "" || in.TargetSeq <= 0 || in.ExpectedRev <= 0 || in.ActorKind == "" || in.ActorRef == "" {
+		return HTMLThread{}, 0, false, errors.New("artifacts: AssociateHTMLThreadTag missing required fields")
+	}
+	at := in.Now.UTC().Truncate(time.Microsecond)
+
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: begin html tag association: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// 1. Artifact-first lock.
+	if err := s.lockLiveArtifact(ctx, tx, in.ArtifactID); err != nil {
+		return HTMLThread{}, 0, false, err
+	}
+
+	// 2. Verify targetSeq is still the current publication sequence.
+	var currentSeq sql.NullInt64
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT current_seq FROM artifact WHERE id = ?`), in.ArtifactID).Scan(&currentSeq); err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: read artifact seq for tag association: %w", err)
+	}
+	cur := 0
+	if currentSeq.Valid {
+		cur = int(currentSeq.Int64)
+	}
+	if cur != in.TargetSeq {
+		return HTMLThread{}, 0, false, &HTMLStalePublicationError{CurrentSeq: cur}
+	}
+
+	// 3. Lock thread row.
+	q := `SELECT id, artifact_id, original_seq, anchor_json,
+		following_tag, following_from_seq, linked_by_kind, linked_by_ref,
+		state, rev, last_activity_at, closed_by_kind, closed_by_ref, closed_at, created_at
+		FROM artifact_html_thread
+		WHERE id = ? AND artifact_id = ?`
+	if s.dialect == dialectPostgres {
+		q += ` FOR UPDATE`
+	}
+	var t HTMLThread
+	var anchorJSON string
+	var followTag, linkedKind, linkedRef, closedKind, closedRef sql.NullString
+	var followFrom sql.NullInt64
+	var lastAct, closedAt, createdAt dbTime
+	err = tx.QueryRowContext(ctx, s.rebind(q), in.ThreadID, in.ArtifactID).Scan(
+		&t.ID, &t.ArtifactID, &t.OriginalSeq, &anchorJSON,
+		&followTag, &followFrom, &linkedKind, &linkedRef,
+		&t.State, &t.Rev, &lastAct, &closedKind, &closedRef, &closedAt, &createdAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return HTMLThread{}, 0, false, ErrNotFound
+	}
+	if err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: lock html thread for tag association: %w", err)
+	}
+	if err := json.Unmarshal([]byte(anchorJSON), &t.Anchor); err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: unmarshal thread anchor: %w", err)
+	}
+	t.FollowingTag = followTag.String
+	if followFrom.Valid {
+		v := int(followFrom.Int64)
+		t.FollowingFromSeq = &v
+	}
+	t.LinkedByKind = linkedKind.String
+	t.LinkedByRef = linkedRef.String
+	t.LastActivityAt = lastAct.Time
+	t.ClosedByKind = closedKind.String
+	t.ClosedByRef = closedRef.String
+	if closedAt.Valid {
+		ct := closedAt.Time
+		t.ClosedAt = &ct
+	}
+	t.CreatedAt = createdAt.Time
+
+	// 4. Repeat of identical binding succeeds without a write.
+	if t.FollowingTag != "" {
+		if t.FollowingTag == in.Tag && t.FollowingFromSeq != nil && *t.FollowingFromSeq == in.TargetSeq {
+			var rev sql.NullInt64
+			_ = tx.QueryRowContext(ctx, s.rebind(`SELECT revision FROM artifact_html_change WHERE artifact_id = ?`), in.ArtifactID).Scan(&rev)
+			return t, rev.Int64, false, nil
+		}
+		return HTMLThread{}, 0, false, ErrHTMLTagConflict
+	}
+
+	// 5. SEC-7: Reject a new tag association on a closed thread under the thread lock.
+	if t.State != HTMLThreadStateOpen {
+		return HTMLThread{}, 0, false, ErrHTMLThreadClosed
+	}
+
+	// 6. Only untagged element threads (non-empty element path, no prior tag) are eligible.
+	if t.Anchor.Kind != "element" || t.Anchor.Tag != "" || len(t.Anchor.ElementPath) == 0 {
+		return HTMLThread{}, 0, false, ErrHTMLTagIneligible
+	}
+
+	// 7. Target publication must be strictly newer than thread origin.
+	if in.TargetSeq <= t.OriginalSeq {
+		return HTMLThread{}, 0, false, &HTMLStalePublicationError{CurrentSeq: cur}
+	}
+
+	// 8. Check expected revision.
+	if t.Rev != in.ExpectedRev {
+		return HTMLThread{}, 0, false, &HTMLThreadConflictError{ThreadID: t.ID, StoredRev: t.Rev}
+	}
+
+	// 9. Atomically fill following_tag, following_from_seq, linked_by and bump rev.
+	// Never change state, last_activity_at, anchor_json, or emit a notice.
+	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_html_thread
+		SET following_tag = ?, following_from_seq = ?, linked_by_kind = ?, linked_by_ref = ?, rev = rev + 1
+		WHERE id = ? AND artifact_id = ? AND rev = ? AND following_tag IS NULL AND state = ?`),
+		in.Tag, in.TargetSeq, in.ActorKind, in.ActorRef,
+		t.ID, in.ArtifactID, in.ExpectedRev, HTMLThreadStateOpen)
+	if err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: associate html thread tag: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: associate html thread tag: %w", err)
+	}
+	if n != 1 {
+		return HTMLThread{}, 0, false, &HTMLThreadConflictError{ThreadID: t.ID, StoredRev: t.Rev}
+	}
+
+	// 10. Bump discussion revision.
+	newRev, err := s.bumpHTMLChangeRevisionTx(ctx, tx, in.ArtifactID, at)
+	if err != nil {
+		return HTMLThread{}, 0, false, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return HTMLThread{}, 0, false, fmt.Errorf("artifacts: commit html tag association: %w", err)
+	}
+
+	seqCopy := in.TargetSeq
+	t.FollowingTag = in.Tag
+	t.FollowingFromSeq = &seqCopy
+	t.LinkedByKind = in.ActorKind
+	t.LinkedByRef = in.ActorRef
+	t.Rev++
+	return t, newRev, true, nil
 }
 
 // GetHTMLCommentsByIDs implements Store: fetches up to 50 comments belonging

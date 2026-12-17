@@ -903,6 +903,7 @@ type Store interface {
 	GetHTMLDiscussionRevision(ctx context.Context, artifactID string) (int64, int, error)
 	ListHTMLThreads(ctx context.Context, q HTMLThreadQuery) ([]HTMLThreadSummary, *HTMLThreadCursor, error)
 	GetHTMLThread(ctx context.Context, artifactID, threadID string, afterOrdinal, limit int) (HTMLThread, []HTMLComment, bool, error)
+	AssociateHTMLThreadTag(ctx context.Context, in AssociateHTMLThreadTagInput) (HTMLThread, int64, bool, error)
 	GetHTMLCommentsByIDs(ctx context.Context, artifactID string, ids []string) ([]HTMLCommentWithThread, error)
 	ClaimDueHTMLNotices(ctx context.Context, now time.Time, leaseDuration time.Duration, limit int) ([]HTMLNotice, error)
 	CompleteHTMLNotice(ctx context.Context, deliveryID, leaseToken, finalState string, nextAttempt *time.Time) error

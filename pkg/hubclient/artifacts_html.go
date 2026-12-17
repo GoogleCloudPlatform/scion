@@ -59,6 +59,7 @@ type HTMLThreadSummaryDTO struct {
 	FollowingFromSeq *int                 `json:"followingFromSeq,omitempty"`
 	State            string               `json:"state"`
 	Attachment       string               `json:"attachment"`
+	DetachReason     string               `json:"detachReason,omitempty"`
 	Rev              int                  `json:"rev"`
 	LastActivityAt   time.Time            `json:"lastActivityAt"`
 	ReplyCount       int                  `json:"replyCount"`
@@ -88,8 +89,11 @@ type HTMLThreadDetailResponse struct {
 	Anchor           artifacts.HTMLAnchor `json:"anchor"`
 	FollowingTag     string               `json:"followingTag,omitempty"`
 	FollowingFromSeq *int                 `json:"followingFromSeq,omitempty"`
+	LinkedByKind     string               `json:"linkedByKind,omitempty"`
+	LinkedByRef      string               `json:"linkedByRef,omitempty"`
 	State            string               `json:"state"`
 	Attachment       string               `json:"attachment"`
+	DetachReason     string               `json:"detachReason,omitempty"`
 	Rev              int                  `json:"rev"`
 	LastActivityAt   time.Time            `json:"lastActivityAt"`
 	Comments         []HTMLCommentDTO     `json:"comments"`
@@ -171,6 +175,33 @@ type SubmitHTMLDiscussionResponse struct {
 	Replayed   bool     `json:"replayed,omitempty"`
 }
 
+// AssociateHTMLThreadTagRequest is the body of PUT /api/v1/artifacts/{id}/html-discussion/threads/{tid}/tag.
+type AssociateHTMLThreadTagRequest struct {
+	TargetSeq   int    `json:"targetSeq"`
+	File        string `json:"file"`
+	Tag         string `json:"tag"`
+	ExpectedRev int    `json:"expectedRev"`
+}
+
+// AssociateHTMLThreadTagResponse is the response of PUT /api/v1/artifacts/{id}/html-discussion/threads/{tid}/tag.
+type AssociateHTMLThreadTagResponse struct {
+	ArtifactID       string               `json:"artifactId"`
+	Revision         int64                `json:"revision"`
+	CurrentSeq       int                  `json:"currentSeq"`
+	ViewedSeq        int                  `json:"viewedSeq"`
+	ID               string               `json:"id"`
+	OriginalSeq      int                  `json:"originalSeq"`
+	Anchor           artifacts.HTMLAnchor `json:"anchor"`
+	FollowingTag     string               `json:"followingTag"`
+	FollowingFromSeq int                  `json:"followingFromSeq"`
+	LinkedByKind     string               `json:"linkedByKind,omitempty"`
+	LinkedByRef      string               `json:"linkedByRef,omitempty"`
+	State            string               `json:"state"`
+	Attachment       string               `json:"attachment"`
+	Rev              int                  `json:"rev"`
+	LastActivityAt   time.Time            `json:"lastActivityAt"`
+}
+
 // GetHTMLDiscussion implements ArtifactService.
 func (s *artifactService) GetHTMLDiscussion(ctx context.Context, id string, seq int) (*HTMLDiscussionResponse, error) {
 	q := url.Values{}
@@ -230,4 +261,13 @@ func (s *artifactService) SubmitHTMLDiscussion(ctx context.Context, id string, r
 		return nil, err
 	}
 	return apiclient.DecodeRequired[SubmitHTMLDiscussionResponse](resp)
+}
+
+// AssociateHTMLThreadTag implements ArtifactService.
+func (s *artifactService) AssociateHTMLThreadTag(ctx context.Context, id, threadID string, req *AssociateHTMLThreadTagRequest) (*AssociateHTMLThreadTagResponse, error) {
+	resp, err := s.c.transport.Put(ctx, artifactPath(id)+"/html-discussion/threads/"+url.PathEscape(threadID)+"/tag", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[AssociateHTMLThreadTagResponse](resp)
 }

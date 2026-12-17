@@ -337,4 +337,10 @@ func TestHTMLDiscussionRoutes_ScopedUATAuthorization(t *testing.T) {
 	require.NoError(t, json.Unmarshal(p2Rec.Body.Bytes(), &created2))
 	require.Equal(t, http.StatusNoContent, doUAT(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending/discard",
 		`{"items":[{"id":"`+created2.ID+`","expectedRev":1}]}`, writeTok).Code)
+
+	// User UAT cannot associate a durable tag (restricted to the publishing agent principal -> 403).
+	require.Equal(t, http.StatusForbidden, doUAT(http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+subResp.ThreadIDs[0]+"/tag",
+		`{"targetSeq":1,"file":"index.html","tag":"hero","expectedRev":1}`, writeTok).Code)
+	require.Equal(t, http.StatusNotFound, doUAT(http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+subResp.ThreadIDs[0]+"/tag",
+		`{"targetSeq":1,"file":"index.html","tag":"hero","expectedRev":1}`, wrongProjTok).Code)
 }

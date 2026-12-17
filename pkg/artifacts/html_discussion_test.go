@@ -502,11 +502,16 @@ func TestHTMLDiscussionPhase1GuardsAndAuth(t *testing.T) {
 		t.Fatalf("multi-item submit status = %d, want 400 (body: %s)", multiRec.Code, multiRec.Body.String())
 	}
 
-	// Tag association is not mounted in Phase 1 (404).
+	// Tag association rejects malformed body with 400 and non-agent user with 403.
 	tagRec := f.do(&agentA, http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+uuid.NewString()+"/tag",
 		[]byte(`{}`), map[string]string{"Content-Type": "application/json"})
-	if tagRec.Code != http.StatusNotFound {
-		t.Fatalf("tag association status = %d, want 404", tagRec.Code)
+	if tagRec.Code != http.StatusBadRequest {
+		t.Fatalf("tag association empty body status = %d, want 400 (body: %s)", tagRec.Code, tagRec.Body.String())
+	}
+	userTagRec := f.do(&userU, http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+uuid.NewString()+"/tag",
+		[]byte(`{"targetSeq":1,"file":"index.html","tag":"card","expectedRev":1}`), map[string]string{"Content-Type": "application/json"})
+	if userTagRec.Code != http.StatusForbidden {
+		t.Fatalf("tag association user principal status = %d, want 403 (body: %s)", userTagRec.Code, userTagRec.Body.String())
 	}
 
 	// Pending-item author mismatch returns 404 (never 403) even for another authorized principal.
@@ -697,4 +702,459 @@ func publishTestHTMLArtifact(t *testing.T, f *fixture, htmlBody, indexJSON strin
 	req := files.manifest("index.html")
 	req.Title = "HTML Demo"
 	return f.publishBundle(agentA, "/api/v1/artifacts", req, files).Artifact.ID
+}
+
+func publishTestHTMLVersion(t *testing.T, f *fixture, actor principal, artID, htmlBody, indexJSON string) int {
+	t.Helper()
+	files := bundle{
+		"index.html": []byte(htmlBody),
+	}
+	if indexJSON != "" {
+		files[HTMLReviewIndexFile] = []byte(indexJSON)
+	}
+	req := files.manifest("index.html")
+	return f.publishBundle(actor, "/api/v1/artifacts/"+artID+"/versions", req, files).Version.Seq
+}
+
+func createAndSubmitHTMLRoot(t *testing.T, f *fixture, actor principal, artID string, seq int, anchor HTMLAnchor, body string) (string, string) {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"operationId": uuid.NewString(),
+		"viewedSeq":   seq,
+		"anchor":      anchor,
+		"body":        body,
+	})
+	if err != nil {
+		t.Fatalf("marshal pending: %v", err)
+	}
+	pRec := f.do(&actor, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending", payload, map[string]string{"Content-Type": "application/json"})
+	if pRec.Code != http.StatusCreated && pRec.Code != http.StatusOK {
+		t.Fatalf("create pending = %d: %s", pRec.Code, pRec.Body.String())
+	}
+	var pResp struct {
+		ID  string `json:"id"`
+		Rev int    `json:"rev"`
+	}
+	if err := json.Unmarshal(pRec.Body.Bytes(), &pResp); err != nil {
+		t.Fatalf("unmarshal pending: %v", err)
+	}
+	subPayload, _ := json.Marshal(map[string]any{
+		"operationId":        uuid.NewString(),
+		"viewedSeq":          seq,
+		"expectedCurrentSeq": seq,
+		"items":              []map[string]any{{"id": pResp.ID, "expectedRev": pResp.Rev}},
+	})
+	sRec := f.do(&actor, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/submit", subPayload, map[string]string{"Content-Type": "application/json"})
+	if sRec.Code != http.StatusOK {
+		t.Fatalf("submit pending = %d: %s", sRec.Code, sRec.Body.String())
+	}
+	var sResp htmlSubmitResponse
+	if err := json.Unmarshal(sRec.Body.Bytes(), &sResp); err != nil {
+		t.Fatalf("unmarshal submit: %v", err)
+	}
+	return sResp.ThreadIDs[0], sResp.CommentIDs[0]
+}
+
+func TestHTMLDiscussionPhase2Anchors(t *testing.T) {
+	f := newFixture(t, false)
+	h := &htmlFeatureHost{
+		fakeHost: f.host,
+		features: map[string]bool{FeatureHTMLReviews: true},
+	}
+	f.svc.host = h
+
+	artID := publishTestHTMLArtifact(t, f,
+		`<html><body><section data-review-id="card"><p>Hello 🚀 world</p></section><div>Untagged</div></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"card","file":"index.html","label":"Card"}]}`)
+	f.addGrant(artID, userU, GrantReview)
+
+	// 1. Untagged element anchor with bounded path and optional relative point.
+	tUntagged, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{
+		Kind:        "element",
+		File:        "index.html",
+		ElementPath: []int{1, 1},
+		Point:       &HTMLAnchorPoint{X: 0.25, Y: 0.75},
+		Label:       "Untagged\u202Ediv",
+		Excerpt:     "Untagged\u0007text",
+	}, "Untagged note")
+	gRec := f.do(&userU, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+tUntagged+"?version=1", nil, nil)
+	if gRec.Code != http.StatusOK {
+		t.Fatalf("GET untagged thread = %d: %s", gRec.Code, gRec.Body.String())
+	}
+	var td htmlThreadDetailResponse
+	if err := json.Unmarshal(gRec.Body.Bytes(), &td); err != nil {
+		t.Fatalf("unmarshal untagged thread: %v", err)
+	}
+	if td.Anchor.Kind != "element" || td.Anchor.Tag != "" || len(td.Anchor.ElementPath) != 2 || td.Anchor.Point == nil || td.Anchor.Point.X != 0.25 {
+		t.Fatalf("unexpected untagged anchor: %+v", td.Anchor)
+	}
+	// SEC-7: control and bidi formatting characters stripped from display label & excerpt.
+	if strings.ContainsRune(td.Anchor.Label, '\u202E') || strings.ContainsRune(td.Anchor.Excerpt, '\u0007') {
+		t.Fatalf("control/bidi chars not stripped from display fields: label=%q excerpt=%q", td.Anchor.Label, td.Anchor.Excerpt)
+	}
+
+	// 2. Text-range anchor with multi-byte Unicode scalars (emoji) and durable container tag.
+	startOff, endOff := 6, 13 // "🚀 world" = 7 Unicode scalars
+	tText, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{
+		Kind:        "text",
+		File:        "index.html",
+		Tag:         "card",
+		ElementPath: []int{1, 0, 0},
+		Quote:       "🚀 world",
+		Prefix:      "Hello ",
+		Suffix:      "",
+		StartOffset: &startOff,
+		EndOffset:   &endOff,
+	}, "Check emoji spacing")
+	gTextRec := f.do(&userU, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+tText+"?version=1", nil, nil)
+	if gTextRec.Code != http.StatusOK {
+		t.Fatalf("GET text thread = %d: %s", gTextRec.Code, gTextRec.Body.String())
+	}
+	var tdText htmlThreadDetailResponse
+	if err := json.Unmarshal(gTextRec.Body.Bytes(), &tdText); err != nil {
+		t.Fatalf("unmarshal text thread: %v", err)
+	}
+	if tdText.Anchor.Kind != "text" || tdText.Anchor.Quote != "🚀 world" || tdText.Anchor.Prefix != "Hello " ||
+		tdText.Anchor.StartOffset == nil || *tdText.Anchor.StartOffset != 6 || *tdText.Anchor.EndOffset != 13 || tdText.FollowingTag != "card" {
+		t.Fatalf("unexpected text anchor: %+v (followingTag=%q)", tdText.Anchor, tdText.FollowingTag)
+	}
+
+	// 3. Page-level fallback anchor (no helper).
+	tPage, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{
+		Kind:  "page",
+		File:  "index.html",
+		Label: "Page comment",
+	}, "General feedback")
+	gPageRec := f.do(&userU, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+tPage+"?version=1", nil, nil)
+	if gPageRec.Code != http.StatusOK {
+		t.Fatalf("GET page thread = %d: %s", gPageRec.Code, gPageRec.Body.String())
+	}
+
+	// 4. Reject invalid anchors: path > 64, quote > 1024 scalars, offset mismatch, out-of-range point.
+	tooDeep := make([]int, 65)
+	badStart, badEnd := 0, 2
+	badAnchors := []HTMLAnchor{
+		{Kind: "element", File: "index.html", ElementPath: tooDeep},
+		{Kind: "element", File: "index.html", ElementPath: []int{0}, Point: &HTMLAnchorPoint{X: 1.5, Y: 0.5}},
+		{Kind: "text", File: "index.html", Quote: strings.Repeat("a", 1025), StartOffset: &badStart, EndOffset: &badEnd},
+		{Kind: "text", File: "index.html", Quote: "hello", StartOffset: &badStart, EndOffset: &badEnd}, // length mismatch
+		{Kind: "text", File: "index.html", Quote: "hi", Prefix: strings.Repeat("p", 33), StartOffset: &badStart, EndOffset: &badEnd},
+		{Kind: "page", File: "index.html", Tag: "card"},
+	}
+	for i, a := range badAnchors {
+		payload, _ := json.Marshal(map[string]any{
+			"operationId": uuid.NewString(),
+			"viewedSeq":   1,
+			"anchor":      a,
+			"body":        "nope",
+		})
+		rec := f.do(&userU, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending", payload, map[string]string{"Content-Type": "application/json"})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("badAnchor[%d] status = %d, want 400 (body: %s)", i, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestHTMLDiscussionPhase2TagAssociation(t *testing.T) {
+	f := newFixture(t, false)
+	h := &htmlFeatureHost{
+		fakeHost: f.host,
+		features: map[string]bool{FeatureHTMLReviews: true},
+	}
+	f.svc.host = h
+
+	// v1: chart has no data-review-id tag.
+	artID := publishTestHTMLArtifact(t, f, `<html><body><div class="chart">Forecast</div><p>Intro</p></body></html>`, "")
+	f.addGrant(artID, userU, GrantReview)
+	f.addGrant(artID, agentB, GrantWrite)
+
+	// Reviewer posts an untagged element thread, a page-root thread, and a text thread on v1.
+	tElem, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{
+		Kind:        "element",
+		File:        "index.html",
+		ElementPath: []int{1, 0},
+		Excerpt:     "Forecast",
+	}, "Add axis labels")
+	tBlank, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{
+		Kind: "element",
+		File: "index.html",
+	}, "Whitespace note")
+	s0, e0 := 0, 5
+	tText, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{
+		Kind:        "text",
+		File:        "index.html",
+		ElementPath: []int{1, 1},
+		Quote:       "Intro",
+		StartOffset: &s0,
+		EndOffset:   &e0,
+	}, "Text note")
+	tClosed, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{
+		Kind:        "element",
+		File:        "index.html",
+		ElementPath: []int{1, 0},
+	}, "Will be closed")
+	if _, err := f.db.Exec(`UPDATE artifact_html_thread SET state = 'closed' WHERE id = ?`, tClosed); err != nil {
+		t.Fatalf("close thread: %v", err)
+	}
+
+	// Publish v2 by agentA with static tag "forecast" and dynamic tag "dyn-chart".
+	v2 := publishTestHTMLVersion(t, f, agentA, artID,
+		`<html><body><div class="chart" data-review-id="forecast">Forecast</div><p>Intro</p></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"forecast","file":"index.html","label":"Forecast chart"},{"tag":"dyn-chart","file":"index.html","label":"Dynamic","dynamic":true}]}`)
+	if v2 != 2 {
+		t.Fatalf("v2 = %d, want 2", v2)
+	}
+
+	// Capture thread state before association.
+	beforeRec := f.do(&agentA, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+tElem+"?version=2", nil, nil)
+	var beforeTD htmlThreadDetailResponse
+	_ = json.Unmarshal(beforeRec.Body.Bytes(), &beforeTD)
+	if beforeTD.Attachment != "detached" || beforeTD.DetachReason != "local_anchor" {
+		t.Fatalf("before association on v2: att=%q reason=%q, want detached/local_anchor", beforeTD.Attachment, beforeTD.DetachReason)
+	}
+
+	putTag := func(actor principal, tid string, body map[string]any) *http.Response {
+		b, _ := json.Marshal(body)
+		return f.do(&actor, http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+tid+"/tag", b, map[string]string{"Content-Type": "application/json"}).Result()
+	}
+
+	// Non-publishing agentB (even with write grant) -> 403.
+	if resp := putTag(agentB, tElem, map[string]any{"targetSeq": 2, "file": "index.html", "tag": "forecast", "expectedRev": 1}); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-publisher agentB status = %d, want 403", resp.StatusCode)
+	}
+	// Dynamic target -> 400.
+	if resp := putTag(agentA, tElem, map[string]any{"targetSeq": 2, "file": "index.html", "tag": "dyn-chart", "expectedRev": 1}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("dynamic target status = %d, want 400", resp.StatusCode)
+	}
+	// Ineligible anchors (blank page-root and bare text range) -> 409.
+	if resp := putTag(agentA, tBlank, map[string]any{"targetSeq": 2, "file": "index.html", "tag": "forecast", "expectedRev": 1}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("blank page-root status = %d, want 409", resp.StatusCode)
+	}
+	if resp := putTag(agentA, tText, map[string]any{"targetSeq": 2, "file": "index.html", "tag": "forecast", "expectedRev": 1}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("text anchor status = %d, want 409", resp.StatusCode)
+	}
+	// Wrong expectedRev -> 409.
+	if resp := putTag(agentA, tElem, map[string]any{"targetSeq": 2, "file": "index.html", "tag": "forecast", "expectedRev": 99}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("wrong rev status = %d, want 409", resp.StatusCode)
+	}
+
+	// Drain any existing notices so we can prove tag association emits zero notices.
+	_, _ = f.store.ClaimDueHTMLNotices(context.Background(), time.Now().Add(time.Minute), time.Minute, 50)
+
+	// Happy path: agentA associates tElem with "forecast" on v2.
+	okRec := f.do(&agentA, http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+tElem+"/tag",
+		[]byte(`{"targetSeq":2,"file":"index.html","tag":"forecast","expectedRev":1}`), map[string]string{"Content-Type": "application/json"})
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("happy PUT /tag = %d: %s", okRec.Code, okRec.Body.String())
+	}
+	var assocResp htmlAssociateThreadTagResponse
+	if err := json.Unmarshal(okRec.Body.Bytes(), &assocResp); err != nil {
+		t.Fatalf("unmarshal assocResp: %v", err)
+	}
+	if assocResp.FollowingTag != "forecast" || assocResp.FollowingFromSeq != 2 || assocResp.Rev != 2 ||
+		assocResp.Attachment != "attached" || !assocResp.LastActivityAt.Equal(beforeTD.LastActivityAt) ||
+		assocResp.Revision != beforeTD.Revision+1 {
+		t.Fatalf("unexpected assocResp: %+v (before rev=%d act=%v)", assocResp, beforeTD.Revision, beforeTD.LastActivityAt)
+	}
+	// Verify zero notices were queued.
+	due, err := f.store.ClaimDueHTMLNotices(context.Background(), time.Now().Add(time.Minute), time.Minute, 50)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("tag association must not emit notices, got %d (%v)", len(due), err)
+	}
+
+	// Repeat of identical binding succeeds without a write (rev and discussion revision unchanged).
+	repRec := f.do(&agentA, http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+tElem+"/tag",
+		[]byte(`{"targetSeq":2,"file":"index.html","tag":"forecast","expectedRev":1}`), map[string]string{"Content-Type": "application/json"})
+	if repRec.Code != http.StatusOK {
+		t.Fatalf("idempotent repeat PUT /tag = %d: %s", repRec.Code, repRec.Body.String())
+	}
+	var repResp htmlAssociateThreadTagResponse
+	_ = json.Unmarshal(repRec.Body.Bytes(), &repResp)
+	if repResp.Rev != 2 || repResp.Revision != assocResp.Revision {
+		t.Fatalf("idempotent repeat mutated revisions: got rev=%d discRev=%d, want 2/%d", repResp.Rev, repResp.Revision, assocResp.Revision)
+	}
+
+	// SEC-7: Reject a new tag association on a closed thread under the thread lock.
+	if resp := putTag(agentA, tClosed, map[string]any{"targetSeq": 2, "file": "index.html", "tag": "forecast", "expectedRev": 1}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("SEC-7 closed thread PUT /tag status = %d, want 409", resp.StatusCode)
+	}
+
+	// Publish v3 with a second tag "forecast-v3"; conflicting binding on tElem -> 409, stale targetSeq=2 -> 409.
+	v3 := publishTestHTMLVersion(t, f, agentA, artID,
+		`<html><body><div data-review-id="forecast-v3">Forecast</div></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"forecast-v3","file":"index.html","label":"Forecast v3"}]}`)
+	if v3 != 3 {
+		t.Fatalf("v3 = %d, want 3", v3)
+	}
+	if resp := putTag(agentA, tElem, map[string]any{"targetSeq": 3, "file": "index.html", "tag": "forecast-v3", "expectedRev": 2}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("conflicting tag status = %d, want 409", resp.StatusCode)
+	}
+	if resp := putTag(agentA, tElem, map[string]any{"targetSeq": 2, "file": "index.html", "tag": "forecast", "expectedRev": 2}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("stale targetSeq status = %d, want 409", resp.StatusCode)
+	}
+}
+
+func TestHTMLDiscussionPhase2MultiVersionProjectionAndPagination(t *testing.T) {
+	f := newFixture(t, false)
+	h := &htmlFeatureHost{
+		fakeHost: f.host,
+		features: map[string]bool{FeatureHTMLReviews: true},
+	}
+	f.svc.host = h
+
+	artID := publishTestHTMLArtifact(t, f,
+		`<html><body><div data-review-id="alpha">A</div><div data-review-id="beta">B</div><p>Local</p></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"alpha","file":"index.html","label":"Alpha"},{"tag":"beta","file":"index.html","label":"Beta"}]}`)
+	f.addGrant(artID, userU, GrantReview)
+
+	tAlpha, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{Kind: "element", File: "index.html", Tag: "alpha"}, "On alpha")
+	tBeta, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{Kind: "element", File: "index.html", Tag: "beta"}, "On beta")
+	tLocal, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 1, HTMLAnchor{Kind: "element", File: "index.html", ElementPath: []int{1, 2}}, "On local")
+
+	// v2: alpha kept, beta duplicated in HTML, local untagged naturally detaches; add a v2-only thread.
+	_ = publishTestHTMLVersion(t, f, agentA, artID,
+		`<html><body><div data-review-id="alpha">A2</div><div data-review-id="beta">B1</div><div data-review-id="beta">B2</div></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"alpha","file":"index.html","label":"Alpha"},{"tag":"beta","file":"index.html","label":"Beta"}]}`)
+	tV2, _ := createAndSubmitHTMLRoot(t, f, userU, artID, 2, HTMLAnchor{Kind: "element", File: "index.html", Tag: "alpha"}, "Started on v2")
+
+	// Viewing v1 must exclude tV2 (both in list with limit=2 pagination and in GET /threads/{tV2}?version=1 -> 404).
+	if rec := f.do(&userU, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+tV2+"?version=1", nil, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET v2 thread on version=1 status = %d, want 404", rec.Code)
+	}
+	page1Rec := f.do(&userU, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion?version=1&limit=2", nil, nil)
+	var page1 htmlDiscussionResponse
+	_ = json.Unmarshal(page1Rec.Body.Bytes(), &page1)
+	if len(page1.Threads) != 2 || page1.NextCursor == "" {
+		t.Fatalf("v1 page 1 = len %d cursor %q, want 2 and non-empty cursor", len(page1.Threads), page1.NextCursor)
+	}
+	page2Rec := f.do(&userU, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion?version=1&limit=2&cursor="+page1.NextCursor, nil, nil)
+	var page2 htmlDiscussionResponse
+	_ = json.Unmarshal(page2Rec.Body.Bytes(), &page2)
+	if len(page2.Threads) != 1 || page2.NextCursor != "" {
+		t.Fatalf("v1 page 2 = len %d cursor %q, want 1 and empty cursor", len(page2.Threads), page2.NextCursor)
+	}
+
+	// Viewing v2 with location=detached returns tBeta (duplicate_tag) and tLocal (local_anchor).
+	detRec := f.do(&userU, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion?version=2&location=detached", nil, nil)
+	var detResp htmlDiscussionResponse
+	_ = json.Unmarshal(detRec.Body.Bytes(), &detResp)
+	if len(detResp.Threads) != 2 {
+		t.Fatalf("v2 detached threads = %d, want 2 (%+v)", len(detResp.Threads), detResp.Threads)
+	}
+	reasons := map[string]string{}
+	for _, ts := range detResp.Threads {
+		reasons[ts.ID] = ts.DetachReason
+	}
+	if reasons[tBeta] != "duplicate_tag" || reasons[tLocal] != "local_anchor" {
+		t.Fatalf("v2 detach reasons = %+v, want tBeta=duplicate_tag tLocal=local_anchor", reasons)
+	}
+
+	// v3: alpha removed (missing_tag), beta restored uniquely (reattached!).
+	_ = publishTestHTMLVersion(t, f, agentA, artID,
+		`<html><body><div data-review-id="beta">B3</div></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"beta","file":"index.html","label":"Beta"}]}`)
+	v3Rec := f.do(&userU, http.MethodGet, "/api/v1/artifacts/"+artID+"/html-discussion?version=3", nil, nil)
+	var v3Resp htmlDiscussionResponse
+	_ = json.Unmarshal(v3Rec.Body.Bytes(), &v3Resp)
+	byID := map[string]htmlThreadSummaryDTO{}
+	for _, ts := range v3Resp.Threads {
+		byID[ts.ID] = ts
+	}
+	if byID[tBeta].Attachment != "attached" {
+		t.Fatalf("tBeta on v3 should auto-reattach, got %+v", byID[tBeta])
+	}
+	if byID[tAlpha].Attachment != "detached" || byID[tAlpha].DetachReason != "missing_tag" {
+		t.Fatalf("tAlpha on v3 should be detached/missing_tag, got %+v", byID[tAlpha])
+	}
+}
+
+func TestHTMLIndexSingleflightAndLRUEviction(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, false)
+
+	// 1. Verify LRU single-entry eviction keeps MRU entry and evicts only LRU.
+	cache := newHTMLIndexCacheWithCap(2)
+	i1, i2, i3 := emptyHTMLIndex(), emptyHTMLIndex(), emptyHTMLIndex()
+	cache.put("v1", i1)
+	cache.put("v2", i2)
+	// Touch v1 so v2 becomes LRU.
+	if _, ok := cache.get("v1"); !ok {
+		t.Fatalf("expected v1 in cache")
+	}
+	cache.put("v3", i3)
+	if _, ok := cache.get("v2"); ok {
+		t.Fatalf("expected LRU entry v2 to be evicted")
+	}
+	if _, ok := cache.get("v1"); !ok {
+		t.Fatalf("expected MRU entry v1 to remain cached")
+	}
+	if _, ok := cache.get("v3"); !ok {
+		t.Fatalf("expected new entry v3 to remain cached")
+	}
+
+	// 2. Verify concurrent cold reads coalesce into one blob download via singleflight.
+	var mu sync.Mutex
+	var downloads int
+	gate := make(chan struct{})
+	started := make(chan struct{}, 1)
+	countingBlobs := &countingBlobStore{Storage: f.blobs, onDownload: func(path string) {
+		if strings.HasPrefix(path, "hubs/hub-1/artifacts/blobs/") {
+			mu.Lock()
+			downloads++
+			first := downloads == 1
+			mu.Unlock()
+			if first {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				<-gate
+			}
+		}
+	}}
+	b := backend{store: f.store, blobs: countingBlobs, hubID: "hub-1"}
+
+	putBlob := func(content string) File {
+		sum := sha256.Sum256([]byte(content))
+		hexSum := hex.EncodeToString(sum[:])
+		if _, err := f.blobs.Upload(ctx, BlobPath("hub-1", hexSum), bytes.NewReader([]byte(content)), storage.UploadOptions{}); err != nil {
+			t.Fatalf("upload blob: %v", err)
+		}
+		return File{SHA256: hexSum, Size: int64(len(content))}
+	}
+	page := putBlob(`<html><body><div data-review-id="hero">Hero</div></body></html>`)
+	page.Path = "index.html"
+	page.MediaType = "text/html"
+	idxFile := putBlob(`{"schemaVersion":1,"targets":[{"tag":"hero","file":"index.html","label":"Hero"}]}`)
+	idxFile.Path = HTMLReviewIndexFile
+	idxFile.MediaType = "application/json"
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			idx, err := f.svc.loadValidatedHTMLIndex(ctx, b, "ver-sf-1", []File{page, idxFile})
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(idx.Targets) != 1 || idx.Targets[0].Tag != "hero" {
+				errs <- fmt.Errorf("unexpected targets: %+v", idx.Targets)
+			}
+		}()
+	}
+	<-started
+	time.Sleep(20 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent loadValidatedHTMLIndex error: %v", err)
+	}
+	// Exactly 2 blob downloads total (scion-review.json + index.html), not 4*2=8.
+	if downloads != 2 {
+		t.Fatalf("concurrent cold reads downloaded %d blobs, want 2 (singleflight coalescing)", downloads)
+	}
 }
