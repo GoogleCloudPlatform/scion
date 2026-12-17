@@ -231,8 +231,8 @@ func TestHandleExperiments_FullChain(t *testing.T) {
 		if v, ok := body.Experiments[fixtureWebDefaultOn]; !ok || !v {
 			t.Errorf("expected web.fixture_default_on=true, got %v (present=%v)", v, ok)
 		}
-		if _, present := body.Experiments[experiments.MCPServer]; present {
-			t.Errorf("default GET /api/v1/experiments must omit server-only %s", experiments.MCPServer)
+		if _, present := body.Experiments[experiments.TokenomicsAnalyticsExport]; present {
+			t.Errorf("default GET /api/v1/experiments must omit server-only %s", experiments.TokenomicsAnalyticsExport)
 		}
 	})
 
