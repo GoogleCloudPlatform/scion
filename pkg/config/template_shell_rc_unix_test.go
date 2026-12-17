@@ -72,7 +72,7 @@ func TestDefaultTemplateZshrc_InteractiveZshWithDebianBashrc(t *testing.T) {
 	}
 
 	t.Run("zsh starts cleanly without sourcing .bashrc", func(t *testing.T) {
-		cmd := exec.Command(zshPath, "-i", "-c",
+		cmd := exec.Command(zshPath, "--no-globalrcs", "-i", "-c",
 			`source ~/.zshrc; print -r -- "MARKER=$SCION_TEST_MARKER"; print -r -- "BASHRC=$BASHRC_MARKER"; print -r -- "PS1=$PS1"; print -r -- "PATH=$PATH"`)
 		cmd.Env = baseEnv
 		var stdout, stderr bytes.Buffer
@@ -105,7 +105,7 @@ func TestDefaultTemplateZshrc_InteractiveZshWithDebianBashrc(t *testing.T) {
 		if err != nil {
 			t.Skip("bash not installed")
 		}
-		cmd := exec.Command(bashPath, "-i", "-c", `printf 'BASHRC=%s\n' "$BASHRC_MARKER"`)
+		cmd := exec.Command(bashPath, "--norc", "-i", "-c", `source ~/.bashrc; printf 'BASHRC=%s\n' "$BASHRC_MARKER"`)
 		cmd.Env = baseEnv
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
@@ -113,6 +113,7 @@ func TestDefaultTemplateZshrc_InteractiveZshWithDebianBashrc(t *testing.T) {
 
 		err = cmd.Run()
 		require.NoError(t, err, "bash -i failed; stderr=%q", stderr.String())
+		assert.Empty(t, stderr.String(), "bash -i must source Debian-style ~/.bashrc without errors")
 		assert.Contains(t, stdout.String(), "BASHRC=from_bashrc")
 	})
 }
