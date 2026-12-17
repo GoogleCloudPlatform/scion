@@ -33,7 +33,23 @@ const (
 	MCPOAuthClientKindStatic = "static"
 	MCPOAuthClientKindDCR    = "dcr"
 	MCPOAuthClientKindCIMD   = "cimd"
+
+	// MCPOAuthDCRClientPrefix distinguishes RFC 7591 dynamically registered
+	// MCP OAuth 2.1 public clients.
+	MCPOAuthDCRClientPrefix = "scion_dcr_"
 )
+
+// MCPOAuthClient is a dynamically registered OAuth 2.1 public client (RFC 7591).
+type MCPOAuthClient struct {
+	ID                 string
+	ClientID           string
+	ClientName         string
+	RedirectURIs       []string
+	RegistrationIPHash string
+	LastUsedAt         *time.Time
+	CreatedAt          time.Time
+	ExpiresAt          *time.Time
+}
 
 // MCPOAuthAuthRequest is a persisted short-lived pending OAuth 2.1 authorization request.
 type MCPOAuthAuthRequest struct {
@@ -152,6 +168,11 @@ func validateMCPOAuthBoundary(boundaryKind, projectID string) error {
 
 // MCPOAuthStore defines persistence operations for the MCP OAuth 2.1 Authorization Server.
 type MCPOAuthStore interface {
+	CreateMCPOAuthClient(ctx context.Context, client *MCPOAuthClient) error
+	GetMCPOAuthClientByClientID(ctx context.Context, clientID string) (*MCPOAuthClient, error)
+	CountActiveMCPOAuthClients(ctx context.Context, now time.Time) (int, error)
+	TouchMCPOAuthClientLastUsed(ctx context.Context, id string, usedAt time.Time, expiresAt time.Time) error
+
 	CreateMCPOAuthAuthRequest(ctx context.Context, req *MCPOAuthAuthRequest) error
 	GetMCPOAuthAuthRequest(ctx context.Context, id string) (*MCPOAuthAuthRequest, error)
 	ConsumeMCPOAuthAuthRequest(ctx context.Context, id string, now time.Time) (bool, error)

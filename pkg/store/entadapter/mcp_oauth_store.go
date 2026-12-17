@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthaccesstoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthauthrequest"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthgrant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpoauthrefreshtoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -62,6 +63,19 @@ func unmarshalStringSliceJSON(raw string) []string {
 		return nil
 	}
 	return out
+}
+
+func entClientToStore(e *ent.MCPOAuthClient) *store.MCPOAuthClient {
+	return &store.MCPOAuthClient{
+		ID:                 e.ID.String(),
+		ClientID:           e.ClientID,
+		ClientName:         e.ClientName,
+		RedirectURIs:       unmarshalStringSliceJSON(e.RedirectUris),
+		RegistrationIPHash: e.RegistrationIPHash,
+		LastUsedAt:         e.LastUsedAt,
+		CreatedAt:          e.CreatedAt,
+		ExpiresAt:          e.ExpiresAt,
+	}
 }
 
 func entAuthRequestToStore(e *ent.MCPOAuthAuthRequest) *store.MCPOAuthAuthRequest {
@@ -150,6 +164,91 @@ func entAccessTokenToStore(e *ent.MCPOAuthAccessToken) *store.MCPOAuthAccessToke
 		t.CeilingPermissionIDs = unmarshalStringSliceJSON(*e.CeilingPermissionIds)
 	}
 	return t
+}
+
+func (s *MCPOAuthStore) CreateMCPOAuthClient(ctx context.Context, c *store.MCPOAuthClient) error {
+	if c == nil {
+		return fmt.Errorf("%w: client is nil", store.ErrInvalidInput)
+	}
+	if strings.TrimSpace(c.ClientID) == "" || len(c.RedirectURIs) == 0 {
+		return fmt.Errorf("%w: client_id and redirect_uris are required", store.ErrInvalidInput)
+	}
+	uid, err := parseUUID(c.ID)
+	if err != nil {
+		return err
+	}
+	urisJSON, err := marshalStringSliceJSON(c.RedirectURIs)
+	if err != nil {
+		return fmt.Errorf("marshal redirect_uris: %w", err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	} else {
+		c.CreatedAt = c.CreatedAt.UTC().Truncate(time.Microsecond)
+	}
+
+	b := s.client.MCPOAuthClient.Create().
+		SetID(uid).
+		SetClientID(c.ClientID).
+		SetClientName(c.ClientName).
+		SetRedirectUris(urisJSON).
+		SetRegistrationIPHash(c.RegistrationIPHash).
+		SetCreatedAt(c.CreatedAt)
+	if c.LastUsedAt != nil {
+		t := c.LastUsedAt.UTC().Truncate(time.Microsecond)
+		c.LastUsedAt = &t
+		b = b.SetLastUsedAt(t)
+	}
+	if c.ExpiresAt != nil {
+		t := c.ExpiresAt.UTC().Truncate(time.Microsecond)
+		c.ExpiresAt = &t
+		b = b.SetExpiresAt(t)
+	}
+	_, err = b.Save(ctx)
+	return mapError(err)
+}
+
+func (s *MCPOAuthStore) GetMCPOAuthClientByClientID(ctx context.Context, clientID string) (*store.MCPOAuthClient, error) {
+	if strings.TrimSpace(clientID) == "" {
+		return nil, store.ErrNotFound
+	}
+	e, err := s.client.MCPOAuthClient.Query().
+		Where(mcpoauthclient.ClientID(clientID)).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entClientToStore(e), nil
+}
+
+func (s *MCPOAuthStore) CountActiveMCPOAuthClients(ctx context.Context, now time.Time) (int, error) {
+	now = now.UTC().Truncate(time.Microsecond)
+	n, err := s.client.MCPOAuthClient.Query().
+		Where(mcpoauthclient.Or(
+			mcpoauthclient.ExpiresAtIsNil(),
+			mcpoauthclient.ExpiresAtGT(now),
+		)).
+		Count(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
+}
+
+func (s *MCPOAuthStore) TouchMCPOAuthClientLastUsed(ctx context.Context, id string, usedAt time.Time, expiresAt time.Time) error {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return err
+	}
+	usedAt = usedAt.UTC().Truncate(time.Microsecond)
+	expiresAt = expiresAt.UTC().Truncate(time.Microsecond)
+	_, err = s.client.MCPOAuthClient.Update().
+		Where(mcpoauthclient.ID(uid)).
+		SetLastUsedAt(usedAt).
+		SetExpiresAt(expiresAt).
+		Save(ctx)
+	return mapError(err)
 }
 
 func (s *MCPOAuthStore) CreateMCPOAuthAuthRequest(ctx context.Context, req *store.MCPOAuthAuthRequest) error {

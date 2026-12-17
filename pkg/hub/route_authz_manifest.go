@@ -461,6 +461,7 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/mcp-oauth/protected-resource-metadata":   "public",        // MCP OAuth 2.1 RFC 9728 PRM
 	"/api/v1/mcp-oauth/authorization-server-metadata": "public",        // MCP OAuth 2.1 RFC 8414 AS metadata
 	"/api/v1/mcp-oauth/token":                         "public",        // MCP OAuth 2.1 token exchange endpoint
+	"/api/v1/mcp-oauth/register":                      "public",        // MCP OAuth 2.1 RFC 7591 dynamic client registration endpoint
 	"/api/v1/oauth/consent/{id}":                      "authenticated", // MCP OAuth 2.1 interactive human consent API
 
 	// ── Workstation-only system endpoints ──────────────────────────────

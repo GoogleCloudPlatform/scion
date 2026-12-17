@@ -122,10 +122,12 @@ func (d mcpOAuthDeps) EmitAuditEvent(ctx context.Context, eventType string, acto
 	)
 }
 
+func (d mcpOAuthDeps) ClientIP(r *http.Request) string { return d.s.ResolveClientIP(r) }
+
 func (d mcpOAuthDeps) Now() time.Time { return time.Now().UTC() }
 
 func (s *Server) mcpOAuthArea() *mcpoauth.Service {
-	return mcpoauth.New(mcpOAuthDeps{s})
+	return mcpoauth.NewWithRuntime(mcpOAuthDeps{s}, s.mcpOAuthRuntime)
 }
 
 func (s *Server) handleMCPOAuthPRM(w http.ResponseWriter, r *http.Request) {
@@ -138,6 +140,10 @@ func (s *Server) handleMCPOAuthASMetadata(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleMCPOAuthToken(w http.ResponseWriter, r *http.Request) {
 	s.mcpOAuthArea().HandleToken(w, r)
+}
+
+func (s *Server) handleMCPOAuthRegister(w http.ResponseWriter, r *http.Request) {
+	s.mcpOAuthArea().HandleRegister(w, r)
 }
 
 func (s *Server) handleMCPOAuthAuthorize(w http.ResponseWriter, r *http.Request) {

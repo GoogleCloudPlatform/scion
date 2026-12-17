@@ -69,11 +69,13 @@ func (s *Service) HandleAuthorizationServerMetadata(w http.ResponseWriter, r *ht
 		Issuer:                            ep.IssuerURL,
 		AuthorizationEndpoint:             ep.AuthorizationEndpoint,
 		TokenEndpoint:                     ep.TokenEndpoint,
+		RegistrationEndpoint:              ep.RegistrationEndpoint,
 		ScopesSupported:                   SupportedScopes(),
 		ResponseTypesSupported:            []string{"code"},
 		GrantTypesSupported:               []string{"authorization_code"},
 		TokenEndpointAuthMethodsSupported: []string{"none"},
 		CodeChallengeMethodsSupported:     []string{"S256"},
+		ClientIDMetadataDocumentSupported: true,
 	}
 	writeJSONResponse(w, http.StatusOK, meta)
 }

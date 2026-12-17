@@ -75,7 +75,8 @@ func (f *fakeDeps) CanAccessProject(context.Context, principal.UserIdentity, str
 func (f *fakeDeps) EmitAuditEvent(_ context.Context, eventType string, _ string, _ map[string]any) {
 	f.auditEvents = append(f.auditEvents, eventType)
 }
-func (f *fakeDeps) Now() time.Time { return f.now }
+func (f *fakeDeps) ClientIP(*http.Request) string { return "" }
+func (f *fakeDeps) Now() time.Time                { return f.now }
 
 func pkceS256(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))

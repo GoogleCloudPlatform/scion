@@ -274,6 +274,10 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/mcp-oauth/token", RouteID: "mcp-oauth.token",
 		Classification: RoutePublic,
 	},
+	"/api/v1/mcp-oauth/register": {
+		Pattern: "/api/v1/mcp-oauth/register", RouteID: "mcp-oauth.register",
+		Classification: RoutePublic,
+	},
 	"/api/v1/oauth/consent/{id}": {
 		Pattern: "/api/v1/oauth/consent/{id}", RouteID: "mcp-oauth.consent",
 		Classification: RouteAuthenticated,
