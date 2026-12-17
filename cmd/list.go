@@ -78,9 +78,9 @@ var listCmd = &cobra.Command{
 	Short:   "List running scion agents",
 	Long: `List scion agents in the current project (or across all projects with --all).
 
-By default, prints a compact table (NAME, TEMPLATE, PHASE, LAST ACTIVITY, LABELS,
-plus PROJECT with --all and DECISIONS when any agent has active decisions). Pass
---wide to show all 11 columns.
+By default, prints a compact table (NAME, TEMPLATE, PHASE, LAST ACTIVITY, LABELS),
+adding PROJECT when --all is set (or agents span multiple projects) and DECISIONS
+when any listed agent has active decisions. Pass --wide to show all 11 columns.
 
 Use --format tree to display the parent-child creation hierarchy as an indented
 tree, or --format tree --json for nested JSON with embedded children arrays.
