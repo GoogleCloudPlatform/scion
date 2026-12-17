@@ -39,6 +39,10 @@ type AgentInfo struct {
 	Slug     string `json:"slug"`
 	Activity string `json:"activity,omitempty"`
 	Phase    string `json:"phase,omitempty"`
+	// CreatedBy and OwnerID are the Hub user IDs that created / own the
+	// agent. Empty when the Hub did not report them.
+	CreatedBy string `json:"createdBy,omitempty"`
+	OwnerID   string `json:"ownerId,omitempty"`
 }
 
 // HubClient provides access to the Scion hub API for project and agent listing.
@@ -963,10 +967,12 @@ type hubAgentsResponse struct {
 }
 
 type hubAgent struct {
-	ID       string `json:"id"`
-	Slug     string `json:"slug"`
-	Activity string `json:"activity"`
-	Phase    string `json:"phase"`
+	ID        string `json:"id"`
+	Slug      string `json:"slug"`
+	Activity  string `json:"activity"`
+	Phase     string `json:"phase"`
+	CreatedBy string `json:"createdBy"`
+	OwnerID   string `json:"ownerId"`
 }
 
 func (c *httpHubClient) ListProjectsFresh(ctx context.Context) ([]ProjectOption, error) {
@@ -1087,7 +1093,7 @@ func (c *httpHubClient) ListAgents(ctx context.Context, projectID, onBehalfOf st
 			return nil, err
 		}
 		for _, a := range result.Agents {
-			agents = append(agents, AgentInfo{ID: a.ID, Slug: a.Slug, Activity: a.Activity, Phase: a.Phase})
+			agents = append(agents, AgentInfo{ID: a.ID, Slug: a.Slug, Activity: a.Activity, Phase: a.Phase, CreatedBy: a.CreatedBy, OwnerID: a.OwnerID})
 		}
 		if result.NextCursor == "" {
 			return agents, nil
