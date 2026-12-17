@@ -92,12 +92,12 @@ func runMCPGrantsList(cmd *cobra.Command, _ []string) error {
 
 func printMCPGrantsTable(out io.Writer, grants []hubclient.MCPGrantInfo) {
 	if len(grants) == 0 {
-		fmt.Fprintln(out, "No connected MCP applications.")
+		_, _ = fmt.Fprintln(out, "No connected MCP applications.")
 		return
 	}
 
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tCLIENT\tKIND\tBOUNDARY\tSCOPES\tCREATED\tLAST USED")
+	_, _ = fmt.Fprintln(tw, "ID\tCLIENT\tKIND\tBOUNDARY\tSCOPES\tCREATED\tLAST USED")
 	for _, g := range grants {
 		boundary := g.BoundaryKind
 		if boundary == hubclient.BoundaryProject && g.ProjectID != "" {
@@ -107,7 +107,7 @@ func printMCPGrantsTable(out io.Writer, grants []hubclient.MCPGrantInfo) {
 		if g.LastUsedAt != nil {
 			lastUsed = clitime.Format(*g.LastUsedAt, clitime.Full)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			g.ID,
 			g.ClientName,
 			g.ClientKind,
@@ -148,6 +148,6 @@ func runMCPGrantsRevoke(cmd *cobra.Command, args []string) error {
 		})
 	}
 
-	fmt.Fprintf(out, "Revoked MCP OAuth grant %s.\n", grantID)
+	_, _ = fmt.Fprintf(out, "Revoked MCP OAuth grant %s.\n", grantID)
 	return nil
 }
