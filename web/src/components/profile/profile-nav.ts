@@ -51,6 +51,7 @@ import {
   decisionsEnabled,
   isFeatureEnabled,
   isInboxDashboardEnabled,
+  mcpOAuthEnabled,
   tokenBudgetsEnabled,
 } from '../../utils/feature-flags.js';
 import { showToast } from '../../utils/toast.js';
@@ -167,6 +168,10 @@ export class ScionProfileNav extends LitElement {
   @state()
   private tokenBudgetsFlagEnabled = false;
 
+  /** Whether `hub.mcp_server` and `hub.mcp_oauth` are both enabled. */
+  @state()
+  private mcpOAuthFlagEnabled = false;
+
   private unsubscribeCurrentUser: (() => void) | null = null;
 
   /** Formatted total badge for the Inbox nav link (`N` / `N+` / null). */
@@ -251,6 +256,10 @@ export class ScionProfileNav extends LitElement {
     const nextTokenBudgets = tokenBudgetsEnabled();
     if (nextTokenBudgets !== this.tokenBudgetsFlagEnabled) {
       this.tokenBudgetsFlagEnabled = nextTokenBudgets;
+    }
+    const nextMcpOAuth = mcpOAuthEnabled();
+    if (nextMcpOAuth !== this.mcpOAuthFlagEnabled) {
+      this.mcpOAuthFlagEnabled = nextMcpOAuth;
     }
   };
 
@@ -729,6 +738,7 @@ export class ScionProfileNav extends LitElement {
     this.commandRequestsFlagEnabled = commandRequestsEnabled();
     this.inboxEnabled = isInboxDashboardEnabled();
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
+    this.mcpOAuthFlagEnabled = mcpOAuthEnabled();
     this.unsubscribeCurrentUser = onCurrentUserUpdated((u) => {
       if (this.user && this.user.id === u.id) {
         this.user = { ...this.user, name: u.displayName };
@@ -1040,6 +1050,22 @@ export class ScionProfileNav extends LitElement {
                     </li>
                   `
                 )}
+                ${section.title === 'Configuration' && this.mcpOAuthFlagEnabled
+                  ? html`
+                      <li class="nav-item" data-connected-mcp-apps-nav-item>
+                        <a
+                          href="/profile/connected-apps"
+                          data-connected-mcp-apps-nav-link
+                          class="nav-link ${this.isActive('/profile/connected-apps')
+                            ? 'active'
+                            : ''}"
+                        >
+                          <sl-icon name="plug"></sl-icon>
+                          <span class="nav-link-text">Connected MCP Apps</span>
+                        </a>
+                      </li>
+                    `
+                  : nothing}
                 ${section.title === 'Integrations' && this.githubAppUrl
                   ? html`
                       <li class="nav-item">

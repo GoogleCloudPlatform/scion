@@ -54,6 +54,7 @@ const PROFILE_TITLES: Record<string, string> = {
   '/profile/settings': 'Settings',
   '/profile/budgets': 'My Budgets',
   '/profile/tokens': 'Access Tokens',
+  '/profile/connected-apps': 'Connected MCP Apps',
   '/profile/skills': 'Skills',
   '/profile/templates': 'Templates',
   '/profile/telegram': 'Telegram',
