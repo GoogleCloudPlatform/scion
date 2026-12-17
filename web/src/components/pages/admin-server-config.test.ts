@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+import { render } from 'lit';
 import { clearAdminStatus } from '../../client/admin-status.js';
 import type { AdminStatus } from '../../lib/admin-permissions.js';
 import type { PageData } from '../../shared/types.js';
@@ -439,6 +440,23 @@ describe('scion-page-admin-server-config', () => {
       expect.stringContaining('/api/v1/admin/server-config'),
       expect.any(Object)
     );
+  });
+
+  it('names the role minting actually needs when minting is not configured', async () => {
+    element = await createComponent(createFetchHandler(makeBaseConfig()));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const el = element as any;
+    el.gcpQuotaData = { minting_configured: false };
+    const host = document.createElement('div');
+    render(el.renderGCPQuotaContent(), host);
+    const text = (host.textContent ?? '').replace(/\s+/g, ' ');
+    // The flow sets IAM policy on and deletes the new SA, which
+    // serviceAccountCreator cannot do.
+    expect(text).toContain('roles/iam.serviceAccountAdmin');
+    expect(text).not.toContain('serviceAccountCreator');
+    // Point at the SCION_SERVER_HUB_GCPPROJECTID env var rather than the stale hub.gcpProjectId name.
+    expect(text).toContain('SCION_SERVER_HUB_GCPPROJECTID');
+    expect(text).not.toContain('hub.gcpProjectId');
   });
 
   // ── Criterion 1: Seeded lifecycle (UI aspects) ──

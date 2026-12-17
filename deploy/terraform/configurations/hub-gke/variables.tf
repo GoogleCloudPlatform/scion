@@ -307,3 +307,10 @@ variable "max_connections_budget" {
     error_message = "max_connections_budget must be an integer >= 1."
   }
 }
+
+variable "hub_sa_minting" {
+  description = "Opt-in: grant the hub SA project-level roles/iam.serviceAccountAdmin so the hub can mint GCP service accounts for users. Project-wide (every SA in project_id, including other hubs' and shared-infra SAs) and not name-scopable; enable only in a project dedicated to this hub. Default off. See modules/hub-identity."
+  type        = bool
+  default     = false
+  nullable    = false
+}
