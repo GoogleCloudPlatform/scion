@@ -23,8 +23,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-
-	"gopkg.in/yaml.v3"
 )
 
 // ValidateNoUnconvertedHostedProfiles rejects operator-customized hosted
@@ -49,14 +47,14 @@ func ValidateNoUnconvertedHostedProfiles(dir string) error {
 		return nil
 	}
 	var raw map[string]interface{}
-	if err := yaml.Unmarshal(data, &raw); err != nil {
+	if err := unmarshalSettingsYAML(data, &raw); err != nil {
 		return fmt.Errorf("parsing %s: %w", path, err)
 	}
 	if len(raw) == 0 || rawHasBrokerInstances(raw) {
 		return nil
 	}
 	var vs VersionedSettings
-	if err := yaml.Unmarshal(data, &vs); err != nil {
+	if err := unmarshalSettingsYAML(data, &vs); err != nil {
 		return fmt.Errorf("parsing %s: %w", path, err)
 	}
 	return checkUnconvertedHostedProfileSettings(&vs, raw, path)
@@ -136,7 +134,7 @@ func shippedHostedDefaults() *hostedDefaultsCatalog {
 				continue
 			}
 			var vs VersionedSettings
-			if err := yaml.Unmarshal(data, &vs); err != nil {
+			if err := unmarshalSettingsYAML(data, &vs); err != nil {
 				continue
 			}
 			if ap := strings.TrimSpace(vs.ActiveProfile); ap != "" {
