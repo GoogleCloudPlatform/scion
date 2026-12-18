@@ -155,7 +155,7 @@ func newCmdMultiHub(t *testing.T) *cmdMultiHub {
 					s["maxAgents"] = *v
 				}
 				reply(map[string]any{"brokerId": bid, "settings": s, "revision": h.instRev[bid], "_capabilities": map[string]any{"update": true}})
-			case len(parts) == 2 && parts[1] == "settings" && r.Method == http.MethodPut:
+			case len(parts) == 2 && parts[1] == "settings" && r.Method == http.MethodPatch:
 				var body struct {
 					Settings struct {
 						MaxAgents *int64 `json:"maxAgents"`
