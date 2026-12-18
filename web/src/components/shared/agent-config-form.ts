@@ -60,6 +60,7 @@ import type {
   AgentEditTier,
   AgentFieldEditState,
   AgentInlineConfig,
+  AgentMCPServerConfig,
   AgentResourceSpec,
   AgentSecretInput,
   AgentSuspendPolicy,
@@ -98,9 +99,11 @@ import {
   renderServiceAccountOption,
 } from './gcp-sa-picker-options.js';
 import type { EnvEntry } from './env-editor.js';
+import type { MCPServersChangeDetail } from './mcp-servers-editor.js';
 import type { ScionSecretValueField, SecretValueChangeDetail } from './secret-value-field.js';
 import type { TimezoneChangeDetail } from './timezone-picker.js';
 import './env-editor.js';
+import './mcp-servers-editor.js';
 import './message-mode-badge.js';
 import './secret-value-field.js';
 import './timezone-picker.js';
@@ -119,6 +122,7 @@ export type AgentConfigTab =
   | 'prompts'
   | 'limits'
   | 'environment'
+  | 'mcp'
   | 'skills'
   | 'secrets';
 
@@ -129,6 +133,7 @@ export const AGENT_CONFIG_TABS: ReadonlyArray<{ id: AgentConfigTab; label: strin
   { id: 'prompts', label: 'Prompts' },
   { id: 'limits', label: 'Limits & Resources' },
   { id: 'environment', label: 'Environment & Labels' },
+  { id: 'mcp', label: 'MCP Servers' },
   { id: 'skills', label: 'Skills' },
   { id: 'secrets', label: 'Secrets' },
 ];
@@ -364,6 +369,7 @@ export type AgentConfigFieldDef = AgentConfigFieldBase &
       }
     | { control: 'telemetry'; configKey: 'telemetry' }
     | { control: 'resources'; configKey: 'resources' }
+    | { control: 'mcp-servers'; configKey: 'mcp_servers' }
     | {
         control:
           | 'branch'
@@ -709,6 +715,16 @@ export const AGENT_CONFIG_FIELDS: ReadonlyArray<AgentConfigFieldDef> = [
     tier: 'T0',
     help: 'Optional key-value labels to organize agents (max 16).',
   },
+  // MCP Servers
+  {
+    key: 'config.mcp_servers',
+    configKey: 'mcp_servers',
+    control: 'mcp-servers',
+    tab: 'mcp',
+    label: 'MCP Servers',
+    tier: 'T1',
+    help: '',
+  },
 ];
 
 /** Per-field edit state of a single-value control. touched is derived from it, see isTouched. */
@@ -965,11 +981,16 @@ export class ScionAgentConfigForm extends LitElement {
   /** Create mode: hide the Skills tab (e.g. when a shell harness is selected). */
   @property({ type: Boolean }) hideSkills = false;
 
+  /** Create mode: hide the MCP Servers tab (e.g. when a shell harness is selected). */
+  @property({ type: Boolean }) hideMcp = false;
+
   @state() private drafts: Record<string, FieldDraft> = {};
   @state() private resourceDrafts: Record<string, string> = {};
   @state() private autoExpose: AutoExposeDraft | null = null;
   @state() private envEntries: EnvEntry[] | null = null;
   @state() private labelEntries: Array<{ key: string; value: string }> | null = null;
+  @state() private mcpServersDraft: Record<string, AgentMCPServerConfig> | null = null;
+  @state() private mcpServersErrors: string[] = [];
   @state() private skillRows: Array<{ uri: string; error?: string | undefined }> = [];
   /**
    * Create-time agent secrets (behind hub.agent_secrets). Held strictly in
@@ -994,6 +1015,11 @@ export class ScionAgentConfigForm extends LitElement {
     this.clearSecrets();
   };
 
+  /** Whether the create-mode MCP Servers tab is shown. */
+  private get createMcpEnabled(): boolean {
+    return this.mode === 'create' && !this.hideMcp && !this.hideSkills;
+  }
+
   /** Whether the create-mode Skills tab is shown. */
   private get createSkillsEnabled(): boolean {
     return this.mode === 'create' && !this.hideSkills;
@@ -1004,13 +1030,17 @@ export class ScionAgentConfigForm extends LitElement {
     return this.mode === 'create' && isFeatureEnabled(AGENT_SECRETS_FLAG);
   }
 
-  /** The tabs create mode shows: every group except Agent, plus Skills/Secrets when enabled. */
+  /** The tabs create mode shows: every group except Agent, plus MCP/Skills/Secrets when enabled. */
   private get createTabs(): ReadonlyArray<{ id: AgentConfigTab; label: string }> {
+    const showMcp = this.createMcpEnabled;
     const showSkills = this.createSkillsEnabled;
     const showSecrets = this.createSecretsEnabled;
     return AGENT_CONFIG_TABS.filter(
       (t) =>
-        t.id !== 'agent' && (t.id !== 'skills' || showSkills) && (t.id !== 'secrets' || showSecrets)
+        t.id !== 'agent' &&
+        (t.id !== 'mcp' || showMcp) &&
+        (t.id !== 'skills' || showSkills) &&
+        (t.id !== 'secrets' || showSecrets)
     );
   }
 
@@ -1022,6 +1052,7 @@ export class ScionAgentConfigForm extends LitElement {
       if (!edit && f.editOnly) return false;
       // An agent's branch is shown read-only in edit mode whatever its project.
       if (!edit && f.control === 'branch' && !this.branchAvailable) return false;
+      if (!edit && f.control === 'mcp-servers' && !this.createMcpEnabled) return false;
       if (f.control === 'gcp-identity' && !this.gcpIdentity) return false;
       if (f.control === 'suspend-policy' && !neverSuspendEnabled()) return false;
       return true;
@@ -1073,6 +1104,8 @@ export class ScionAgentConfigForm extends LitElement {
         return this.envEntries !== null;
       case 'labels':
         return this.labelEntries !== null;
+      case 'mcp-servers':
+        return this.mcpServersDraft !== null;
       case 'fixed':
         return false;
       case 'gcp-identity':
@@ -1146,6 +1179,15 @@ export class ScionAgentConfigForm extends LitElement {
             autoExposeEnv.SCION_AUTO_EXPOSE_MODE = a.mode;
             autoExposeEnv.SCION_AUTO_EXPOSE_PORTS_LIST = a.list;
             autoExposeEnv.SCION_AUTO_EXPOSE_INTERVAL = a.interval.trim() || '3s';
+          }
+          break;
+        }
+        case 'mcp-servers': {
+          const draft = this.mcpServersDraft ?? {};
+          if (Object.keys(draft).length > 0) {
+            out.mcp_servers = draft;
+          } else if (!create) {
+            out.mcp_servers = null;
           }
           break;
         }
@@ -1267,6 +1309,12 @@ export class ScionAgentConfigForm extends LitElement {
         if (err) errors.push(err);
         continue;
       }
+      if (f.control === 'mcp-servers') {
+        if (this.fieldTouched(f) && this.fieldSaveable(f) && this.mcpServersErrors.length > 0) {
+          errors.push(...this.mcpServersErrors);
+        }
+        continue;
+      }
       const d = this.drafts[f.key];
       if (!isTouched(d) || d.cleared || d.unlimited) continue;
       const text = d.text.trim();
@@ -1345,6 +1393,8 @@ export class ScionAgentConfigForm extends LitElement {
     this.autoExpose = null;
     this.envEntries = null;
     this.labelEntries = null;
+    this.mcpServersDraft = null;
+    this.mcpServersErrors = [];
     this.skillRows = [];
     this.clearSecretFields();
     this.secretRows = [];
@@ -1372,7 +1422,7 @@ export class ScionAgentConfigForm extends LitElement {
     if (
       this.mode === 'edit' &&
       this.editValues.envVisible === false &&
-      (f.control === 'env' || f.control === 'auto-expose') &&
+      (f.control === 'env' || f.control === 'auto-expose' || f.control === 'mcp-servers') &&
       st.disposition !== 'locked'
     ) {
       st = { ...st, disposition: 'locked', reason: ENV_HIDDEN_REASON };
@@ -1795,6 +1845,9 @@ export class ScionAgentConfigForm extends LitElement {
         break;
       case 'labels':
         control = this.renderLabels(off);
+        break;
+      case 'mcp-servers':
+        control = this.renderMcpServers(off);
         break;
       case 'fixed':
         control = this.renderFixed(f, id);
@@ -2364,6 +2417,23 @@ export class ScionAgentConfigForm extends LitElement {
           this.emitChange();
         }}
       ></scion-env-editor>`;
+  }
+
+  private renderMcpServers(off: boolean) {
+    const servers = this.mcpServersDraft ?? this.values.mcp_servers ?? {};
+    const envVisible = this.mode === 'edit' ? this.editValues.envVisible !== false : true;
+    return html`<scion-mcp-servers-editor
+      .servers=${servers}
+      ?disabled=${this.disabled}
+      ?readOnly=${off}
+      .envVisible=${envVisible}
+      .mcpCapabilities=${this.harnessCapabilities?.mcp ?? null}
+      @mcp-servers-change=${(e: CustomEvent<MCPServersChangeDetail>) => {
+        this.mcpServersDraft = e.detail.servers;
+        this.mcpServersErrors = e.detail.errors;
+        this.emitChange();
+      }}
+    ></scion-mcp-servers-editor>`;
   }
 
   private renderLabels(off: boolean) {

@@ -155,6 +155,7 @@ describe('the two groupings partition the field table', () => {
       'prompts',
       'limits',
       'environment',
+      'mcp',
     ]);
     expect(sectionKeys(el).get('agent')).toEqual([
       'name',
@@ -675,6 +676,7 @@ const EDIT_CLEAR_SWEEP: Record<
   'config.resources': 'undo',
   'config.env': 'editor',
   labels: 'editor',
+  'config.mcp_servers': 'editor',
 };
 
 describe('edit-mode Clear matches what the hub does with an empty value (field table sweep)', () => {

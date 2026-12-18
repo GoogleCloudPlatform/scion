@@ -1013,13 +1013,13 @@ export type MCPTransport = 'stdio' | 'sse' | 'streamable-http';
 export type MCPScope = 'global' | 'project';
 
 export interface AgentMCPServerConfig {
-  transport: MCPTransport | string;
+  transport: string;
   command?: string;
   args?: string[];
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
-  scope?: MCPScope | string;
+  scope?: string;
   disabled?: boolean;
 }
 

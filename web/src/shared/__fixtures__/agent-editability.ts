@@ -46,6 +46,7 @@ const TIERS: Record<string, AgentEditTier> = {
   'config.max_duration': 'T1',
   'config.resources': 'T1',
   'config.env': 'T1',
+  'config.mcp_servers': 'T1',
   explicitTimezone: 'T1',
   'config.system_prompt': 'T2',
   'config.agent_instructions': 'T2',

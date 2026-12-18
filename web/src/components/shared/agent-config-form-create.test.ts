@@ -109,6 +109,7 @@ const ALL_CREATE_KEYS = [
   'config.resources',
   'config.env',
   'labels',
+  'config.mcp_servers',
 ];
 
 describe('create mode: fields and tabs', () => {
@@ -127,6 +128,7 @@ describe('create mode: fields and tabs', () => {
       'Prompts',
       'Limits & Resources',
       'Environment & Labels',
+      'MCP Servers',
       'Skills',
       'Secrets',
     ]);
@@ -328,6 +330,24 @@ const ROUND_TRIPS: Array<{
       await type(el, 'labels', ' web ', 'sl-input.label-value');
     },
     top: { labels: { team: 'web' } },
+  },
+  {
+    key: 'config.mcp_servers',
+    name: 'MCP servers',
+    act: async (el) => {
+      const editor = field(el, 'config.mcp_servers').querySelector('scion-mcp-servers-editor')!;
+      editor.dispatchEvent(
+        new CustomEvent('mcp-servers-change', {
+          detail: {
+            servers: { docs: { transport: 'stdio', command: 'npx' } },
+            valid: true,
+            errors: [],
+          },
+        })
+      );
+      await el.updateComplete;
+    },
+    config: { mcp_servers: { docs: { transport: 'stdio', command: 'npx' } } },
   },
 ];
 
