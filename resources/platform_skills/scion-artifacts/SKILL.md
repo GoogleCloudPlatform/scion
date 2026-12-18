@@ -192,6 +192,9 @@ scion artifact request-review scion://artifact/<id> --withdraw --user <user-id>
   delivers a system message with their note.
 - `--withdraw` withdraws an open request you created and removes its bounded
   grant if no human has edited it.
+- **Markdown artifacts only:** `request-review` currently supports Markdown
+  entry files only and returns `HTTP 422` (`review_not_supported`) for HTML
+  bundles and other non-Markdown artifacts.
 
 ### Act on a review of your artifact
 

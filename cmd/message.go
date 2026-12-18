@@ -221,9 +221,11 @@ including interior newlines, is sent exactly as read.
 Mentions in message body:
   Writing @<agent-name> anywhere in the message body delivers a mention
   notification to that agent (in conversations and direct messages alike).
+  With hub.code_span_mentions enabled (on by default), a standalone
+  single-token inline code span such as ` + "`@agent-name`" + ` also notifies.
   To reference an agent without notifying it (for example in example text),
-  omit @ or place it inside a fenced code block, > quote line, or multi-token
-  inline code span.
+  omit @, place it inside a fenced code block, > quote line, or multi-token
+  inline code span, or wrap literal backticks in double backticks.
 
 The shell expands backticks and $(...) inside double-quoted arguments before
 scion runs, executing them and splicing in their output. To send code or

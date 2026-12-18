@@ -36,9 +36,11 @@ Conversation subcommands accept these reference formats:
 
 - **`conv:<uuid>` or `<uuid>`**: Direct conversation ID (full 36-character UUID
   from `scion conversation list` or an inbound message envelope's
-  `conversation.id`). Truncated or 8-character UUID prefixes do not resolve.
-  Posting to another pair's direct conversation fails as if the ID did not
-  exist; see `scion-messaging`.
+  `conversation.id`). Unique prefixes of at least 8 hex characters resolve
+  against visible conversations, though full 36-character UUIDs are still
+  recommended in briefs and handoffs; message IDs (`get-message`, `react`,
+  `reactions`) require the full 36-character UUID. Posting to another pair's
+  direct conversation fails as if the ID did not exist; see `scion-messaging`.
 - **`@<agent-name>`**: The direct-message conversation with an agent.
 - **`#<thread-name>`**: A named thread conversation.
 
@@ -62,9 +64,9 @@ at 60 runes:
   or remove the default page limit (a stderr notice reports when output is
   truncated).
 - `get-message <conv-ref> <message-id>` requires the **full 36-character message
-  UUID** (8-character prefixes return HTTP 404). Pass `--body` to write exact
-  raw message bytes to stdout with no added text (for `> file` redirection or
-  large-DM offload retrieval).
+  UUID** (unlike conversation refs, 8-character message prefixes return HTTP 404).
+  Pass `--body` to write exact raw message bytes to stdout with no added text
+  (for `> file` redirection or large-DM offload retrieval).
 
 **Administration:** `create`, `join`, `leave`, `participants`, and
 `set-default` create coordination spaces and manage their membership and
@@ -175,9 +177,10 @@ skill for reading and conversation administration.
 
 ## Anti-Patterns
 
-- Shortening or truncating conversation or message UUIDs (for example passing an
-  8-character prefix in briefs, `conv:` references, or `get-message`) — always
-  use full 36-character UUIDs.
+- Shortening or truncating UUIDs in briefs, handoffs, or message commands
+  (`get-message`, `react`, `reactions` require full 36-character message UUIDs,
+  and conversation prefixes can become ambiguous) — prefer full 36-character
+  UUIDs.
 - Relying on default `messages` or `catch-up` table output for full text — bodies
   truncate at 60 runes unless `--full` or `--json` is passed, or fetched with
   `get-message --body`.
