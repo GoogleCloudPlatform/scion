@@ -375,6 +375,113 @@ describe('scion-admin-experiments', () => {
     expect(shadowText(element)).toContain('Review overdue');
   });
 
+  it('shows a warning sl-alert when entry.warning is set and omits it when absent', async () => {
+    const warningText =
+      '2 online brokers report homes: local (persistent NFS homes are not active for new agents on those brokers).';
+    const expWithWarning = makeEntry({
+      name: 'hub.k8s_nfs_home',
+      title: 'Persistent agent home on Kubernetes',
+      layers: ['server'],
+      warning: warningText,
+    });
+    const expWithoutWarning = makeEntry({
+      name: 'web.fixture_flag',
+      title: 'Fixture experiment',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse(makeResponse({ experiments: [expWithWarning, expWithoutWarning] }))
+        )
+      )
+    );
+
+    element = await createElement();
+    await activate(element);
+
+    const rows = queryAll(element, '.row');
+    expect(rows).toHaveLength(2);
+
+    const alertsInFirst = rows[0].querySelectorAll('sl-alert[variant="warning"][open]');
+    expect(alertsInFirst).toHaveLength(1);
+    expect(alertsInFirst[0].textContent?.trim()).toBe(warningText);
+
+    const alertsInSecond = rows[1].querySelectorAll('sl-alert[variant="warning"]');
+    expect(alertsInSecond).toHaveLength(0);
+  });
+
+  it('renders both entry.warning and review-overdue alerts when both are set', async () => {
+    const warningText =
+      '1 online broker reports homes: local (persistent NFS homes are not active for new agents on that broker).';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse(
+            makeResponse({
+              experiments: [makeEntry({ review_overdue: true, warning: warningText })],
+            })
+          )
+        )
+      )
+    );
+
+    element = await createElement();
+    await activate(element);
+
+    const alerts = queryAll(element, '.row sl-alert[variant="warning"][open]');
+    expect(alerts).toHaveLength(2);
+    expect(alerts[0].textContent?.trim()).toBe(warningText);
+    expect(alerts[1].textContent?.trim()).toBe('Review overdue');
+  });
+
+  it('clears entry.warning after toggling the experiment off returns no warning', async () => {
+    const warningText =
+      '1 online broker reports homes: local (persistent NFS homes are not active for new agents on that broker).';
+    const initialEntry = makeEntry({
+      name: 'hub.k8s_nfs_home',
+      title: 'Persistent agent home on Kubernetes',
+      layers: ['server'],
+      default: true,
+      override: null,
+      enabled: true,
+      warning: warningText,
+    });
+    const updatedEntry = {
+      ...initialEntry,
+      override: false,
+      enabled: false,
+      warning: undefined,
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        if (init?.method === 'PUT') {
+          return Promise.resolve(
+            jsonResponse(makeResponse({ revision: 2, experiments: [updatedEntry] }))
+          );
+        }
+        return Promise.resolve(jsonResponse(makeResponse({ experiments: [initialEntry] })));
+      })
+    );
+
+    element = await createElement();
+    await activate(element);
+    expect(queryAll(element, '.row sl-alert[variant="warning"][open]')).toHaveLength(1);
+
+    const switchEl = query(element, 'sl-switch') as HTMLElement & { checked: boolean };
+    switchEl.checked = false;
+    switchEl.dispatchEvent(new Event('sl-change'));
+    await element.updateComplete;
+    await new Promise((r) => setTimeout(r, 0));
+    await element.updateComplete;
+
+    expect(queryAll(element, '.row sl-alert[variant="warning"]')).toHaveLength(0);
+  });
+
   it('shows the unknown_overrides note when non-empty', async () => {
     vi.stubGlobal(
       'fetch',

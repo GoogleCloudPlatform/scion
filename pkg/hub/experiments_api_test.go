@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -1320,4 +1321,228 @@ func TestHandleExperiments_IncludesServerExperiments(t *testing.T) {
 	if v, ok := body.Experiments[experiments.Decisions]; !ok || !v {
 		t.Errorf("expected %s=true in the resolved map, got %v (present=%v)", experiments.Decisions, v, ok)
 	}
+}
+
+func TestHandleAdminExperiments_K8sNFSHomeWarning(t *testing.T) {
+	ctx := context.Background()
+
+	createBroker := func(t *testing.T, s store.Store, b *store.RuntimeBroker) {
+		t.Helper()
+		if b.ID == "" {
+			b.ID = api.NewUUID()
+		}
+		if err := s.CreateRuntimeBroker(ctx, b); err != nil {
+			t.Fatalf("CreateRuntimeBroker(%s): %v", b.Name, err)
+		}
+	}
+
+	getK8sEntry := func(t *testing.T, srv *Server) (*adminExperimentEntry, adminExperimentsResponse) {
+		t.Helper()
+		rec := doRequest(t, srv, http.MethodGet, "/api/v1/admin/experiments", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/admin/experiments: expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var body adminExperimentsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		entry := findEntry(body, experiments.K8sNFSHome)
+		if entry == nil {
+			t.Fatalf("expected %s in admin experiments response", experiments.K8sNFSHome)
+		}
+		return entry, body
+	}
+
+	t.Run("no warning when no online brokers exist", func(t *testing.T) {
+		srv, _ := testServerWithOps(t, productionRegistryWithFixture(t))
+		entry, _ := getK8sEntry(t, srv)
+		if !entry.Enabled {
+			t.Fatalf("expected %s to default on", experiments.K8sNFSHome)
+		}
+		if entry.Warning != "" {
+			t.Errorf("expected empty warning with no brokers, got %q", entry.Warning)
+		}
+	})
+
+	t.Run("no warning when all online k8s brokers report homes nfs", func(t *testing.T) {
+		srv, s := testServerWithOps(t, productionRegistryWithFixture(t))
+		createBroker(t, s, &store.RuntimeBroker{
+			Name:   "k8s-nfs-broker",
+			Slug:   "k8s-nfs-broker",
+			Status: store.BrokerStatusOnline,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{
+				ID:   "rt-k8s-nfs-1",
+				Type: "kubernetes",
+			},
+			WorkspaceStorage: &api.BrokerWorkspaceStorage{
+				Backend: api.WorkspaceStorageBackendNFS,
+				Homes:   api.WorkspaceStorageBackendNFS,
+			},
+		})
+		entry, _ := getK8sEntry(t, srv)
+		if entry.Warning != "" {
+			t.Errorf("expected empty warning when online k8s broker reports homes=nfs, got %q", entry.Warning)
+		}
+	})
+
+	t.Run("singular counts-only warning with no broker names or paths", func(t *testing.T) {
+		srv, s := testServerWithOps(t, productionRegistryWithFixture(t))
+		brokerID := api.NewUUID()
+		createBroker(t, s, &store.RuntimeBroker{
+			ID:     brokerID,
+			Name:   "secret-broker-name-alpha",
+			Slug:   "secret-broker-name-alpha",
+			Status: store.BrokerStatusOnline,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{
+				ID:   "rt-k8s-local-1",
+				Type: "kubernetes",
+			},
+			WorkspaceStorage: &api.BrokerWorkspaceStorage{
+				Backend: api.WorkspaceStorageBackendNFS,
+				Homes:   api.WorkspaceStorageBackendLocal,
+				NFS: &api.BrokerNFSWorkspaceStorage{
+					Server:      "10.99.88.77",
+					Export:      "/exports/secret-share",
+					SubPathRoot: "prod-subpath",
+					Healthy:     true,
+				},
+			},
+		})
+
+		entry, body := getK8sEntry(t, srv)
+		want := "1 online broker reports homes: local (persistent NFS homes are not active for new agents on that broker)."
+		if entry.Warning != want {
+			t.Errorf("warning = %q, want %q", entry.Warning, want)
+		}
+		for _, forbidden := range []string{"secret-broker-name-alpha", brokerID, "10.99.88.77", "/exports/secret-share", "prod-subpath"} {
+			if strings.Contains(entry.Warning, forbidden) {
+				t.Errorf("warning leaked %q: %q", forbidden, entry.Warning)
+			}
+		}
+		for _, other := range body.Experiments {
+			if other.Name != experiments.K8sNFSHome && other.Warning != "" {
+				t.Errorf("unexpected warning on %s: %q", other.Name, other.Warning)
+			}
+		}
+	})
+
+	t.Run("plural count excludes offline, non-k8s flat, and nfs-homes brokers", func(t *testing.T) {
+		srv, s := testServerWithOps(t, productionRegistryWithFixture(t))
+		// Included: online flat k8s with homes: local.
+		createBroker(t, s, &store.RuntimeBroker{
+			Name:   "k8s-local",
+			Slug:   "k8s-local",
+			Status: store.BrokerStatusOnline,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{
+				ID:   "rt-k8s-local",
+				Type: "kubernetes",
+			},
+			WorkspaceStorage: &api.BrokerWorkspaceStorage{
+				Backend: api.WorkspaceStorageBackendLocal,
+				Homes:   api.WorkspaceStorageBackendLocal,
+			},
+		})
+		// Included: online legacy broker (no RuntimeTarget) with nil WorkspaceStorage.
+		createBroker(t, s, &store.RuntimeBroker{
+			Name:   "legacy-nil-ws",
+			Slug:   "legacy-nil-ws",
+			Status: store.BrokerStatusOnline,
+		})
+		// Excluded: online flat k8s with homes: nfs.
+		createBroker(t, s, &store.RuntimeBroker{
+			Name:   "k8s-nfs",
+			Slug:   "k8s-nfs",
+			Status: store.BrokerStatusOnline,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{
+				ID:   "rt-k8s-nfs",
+				Type: "kubernetes",
+			},
+			WorkspaceStorage: &api.BrokerWorkspaceStorage{
+				Backend: api.WorkspaceStorageBackendNFS,
+				Homes:   api.WorkspaceStorageBackendNFS,
+			},
+		})
+		// Excluded: offline flat k8s with homes: local.
+		createBroker(t, s, &store.RuntimeBroker{
+			Name:   "k8s-offline",
+			Slug:   "k8s-offline",
+			Status: store.BrokerStatusOffline,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{
+				ID:   "rt-k8s-offline",
+				Type: "kubernetes",
+			},
+			WorkspaceStorage: &api.BrokerWorkspaceStorage{
+				Backend: api.WorkspaceStorageBackendLocal,
+				Homes:   api.WorkspaceStorageBackendLocal,
+			},
+		})
+		// Excluded: online flat cloudrun with homes: local.
+		createBroker(t, s, &store.RuntimeBroker{
+			Name:   "cloudrun-local",
+			Slug:   "cloudrun-local",
+			Status: store.BrokerStatusOnline,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{
+				ID:   "rt-cloudrun-local",
+				Type: "cloudrun",
+			},
+			WorkspaceStorage: &api.BrokerWorkspaceStorage{
+				Backend: api.WorkspaceStorageBackendLocal,
+				Homes:   api.WorkspaceStorageBackendLocal,
+			},
+		})
+		// Excluded: online flat docker with homes: local.
+		createBroker(t, s, &store.RuntimeBroker{
+			Name:   "docker-local",
+			Slug:   "docker-local",
+			Status: store.BrokerStatusOnline,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{
+				ID:   "rt-docker-local",
+				Type: "docker",
+			},
+			WorkspaceStorage: &api.BrokerWorkspaceStorage{
+				Backend: api.WorkspaceStorageBackendLocal,
+				Homes:   api.WorkspaceStorageBackendLocal,
+			},
+		})
+
+		entry, _ := getK8sEntry(t, srv)
+		want := "2 online brokers report homes: local (persistent NFS homes are not active for new agents on those brokers)."
+		if entry.Warning != want {
+			t.Errorf("warning = %q, want %q", entry.Warning, want)
+		}
+
+		// Disabling hub.k8s_nfs_home clears the warning on PUT and GET.
+		putOff := doRequest(t, srv, http.MethodPut, "/api/v1/admin/experiments", map[string]interface{}{
+			"overrides":         map[string]interface{}{experiments.K8sNFSHome: false},
+			"expected_revision": 0,
+		})
+		if putOff.Code != http.StatusOK {
+			t.Fatalf("PUT disable: expected 200, got %d: %s", putOff.Code, putOff.Body.String())
+		}
+		var offBody adminExperimentsResponse
+		if err := json.Unmarshal(putOff.Body.Bytes(), &offBody); err != nil {
+			t.Fatalf("decode PUT disable: %v", err)
+		}
+		if e := findEntry(offBody, experiments.K8sNFSHome); e == nil || e.Enabled || e.Warning != "" {
+			t.Errorf("after PUT disable: expected enabled=false and empty warning, got %+v", e)
+		}
+		if e, _ := getK8sEntry(t, srv); e.Warning != "" {
+			t.Errorf("after GET while disabled: expected empty warning, got %q", e.Warning)
+		}
+
+		// Resetting to default via DELETE restores enabled=true and the warning.
+		delRec := doRequest(t, srv, http.MethodDelete, "/api/v1/admin/experiments", map[string]interface{}{
+			"expected_revision": offBody.Revision,
+		})
+		if delRec.Code != http.StatusOK {
+			t.Fatalf("DELETE reset: expected 200, got %d: %s", delRec.Code, delRec.Body.String())
+		}
+		var delBody adminExperimentsResponse
+		if err := json.Unmarshal(delRec.Body.Bytes(), &delBody); err != nil {
+			t.Fatalf("decode DELETE reset: %v", err)
+		}
+		if e := findEntry(delBody, experiments.K8sNFSHome); e == nil || !e.Enabled || e.Warning != want {
+			t.Errorf("after DELETE reset: expected enabled=true and warning=%q, got %+v", want, e)
+		}
+	})
 }

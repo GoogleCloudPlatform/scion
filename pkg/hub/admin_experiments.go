@@ -15,13 +15,16 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -34,7 +37,7 @@ import (
 func (s *Server) handleAdminExperiments(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		s.handleGetAdminExperiments(w)
+		s.handleGetAdminExperiments(w, r)
 	case http.MethodPut:
 		s.handlePutAdminExperiments(w, r)
 	case http.MethodDelete:
@@ -58,6 +61,7 @@ type adminExperimentEntry struct {
 	Owner         string   `json:"owner"`
 	ReviewBy      string   `json:"review_by"`
 	ReviewOverdue bool     `json:"review_overdue"`
+	Warning       string   `json:"warning,omitempty"`
 }
 
 // adminExperimentsResponse is the GET/PUT/DELETE response shape.
@@ -158,7 +162,7 @@ func (s *Server) buildAdminExperimentsResponseAfterWrite(overrides map[string]bo
 // handleGetAdminExperiments returns the current experiments settings, built
 // from the cache (a lagging replica is acceptable here; PUT checks
 // authoritatively).
-func (s *Server) handleGetAdminExperiments(w http.ResponseWriter) {
+func (s *Server) handleGetAdminExperiments(w http.ResponseWriter, r *http.Request) {
 	ops := s.GetOperationalSettings()
 	if ops == nil {
 		writeError(w, http.StatusServiceUnavailable, "settings_unavailable", "Experiment settings are not available", nil)
@@ -166,6 +170,7 @@ func (s *Server) handleGetAdminExperiments(w http.ResponseWriter) {
 	}
 	snap := ops.ExperimentsSnapshot()
 	resp := s.buildAdminExperimentsResponse(snap.Overrides, snap.Revision, snap.Malformed, snap.Present, snap.UpdatedAt, snap.UpdatedBy)
+	populateAdminExperimentWarnings(r.Context(), s.store, resp.Experiments)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -287,6 +292,7 @@ func (s *Server) handlePutAdminExperiments(w http.ResponseWriter, r *http.Reques
 	logExperimentOverrideChanges(res.Overrides, merged, body.Overrides, updatedBy)
 
 	resp := s.buildAdminExperimentsResponseAfterWrite(merged, newRevision, updatedBy, ops)
+	populateAdminExperimentWarnings(ctx, s.store, resp.Experiments)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -449,5 +455,78 @@ func (s *Server) handleDeleteAdminExperiments(w http.ResponseWriter, r *http.Req
 	slog.Warn("experiments: reset all overrides to defaults", "actor", updatedBy, "was_malformed", res.Malformed)
 
 	resp := s.buildAdminExperimentsResponseAfterWrite(map[string]bool{}, newRevision, updatedBy, ops)
+	populateAdminExperimentWarnings(ctx, s.store, resp.Experiments)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// populateAdminExperimentWarnings attaches live, counts-only advisory
+// warnings to admin experiment entries where applicable.
+func populateAdminExperimentWarnings(ctx context.Context, st store.Store, entries []adminExperimentEntry) {
+	for i := range entries {
+		if entries[i].Name == experiments.K8sNFSHome && entries[i].Enabled {
+			entries[i].Warning = k8sNFSHomeBrokerWarning(ctx, st)
+		}
+	}
+}
+
+// k8sNFSHomeBrokerWarning counts online Kubernetes-applicable Runtime
+// Brokers whose last reported WorkspaceStorage.Homes is not "nfs". It
+// returns a counts-only advisory string (never broker names, hostnames,
+// paths, or NFS export values) because GET /api/v1/admin/experiments is
+// authorized on hub.experiments.update rather than broker.read.
+func k8sNFSHomeBrokerWarning(ctx context.Context, st store.Store) string {
+	if st == nil {
+		return ""
+	}
+	localCount := 0
+	cursor := ""
+	for {
+		page, err := st.ListRuntimeBrokers(
+			ctx,
+			store.RuntimeBrokerFilter{Status: store.BrokerStatusOnline},
+			store.ListOptions{Limit: 200, Cursor: cursor, SkipTotalCount: true},
+		)
+		if err != nil {
+			slog.Warn("admin experiments: failed to list online runtime brokers for k8s_nfs_home warning", "error", err)
+			return ""
+		}
+		if page == nil {
+			break
+		}
+		for i := range page.Items {
+			b := &page.Items[i]
+			if b.Status != store.BrokerStatusOnline {
+				continue
+			}
+			if !brokerApplicableToK8sNFSHome(b) {
+				continue
+			}
+			if b.WorkspaceStorage == nil || b.WorkspaceStorage.Homes != api.WorkspaceStorageBackendNFS {
+				localCount++
+			}
+		}
+		if page.NextCursor == "" || len(page.Items) == 0 {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if localCount == 0 {
+		return ""
+	}
+	if localCount == 1 {
+		return "1 online broker reports homes: local (persistent NFS homes are not active for new agents on that broker)."
+	}
+	return fmt.Sprintf("%d online brokers report homes: local (persistent NFS homes are not active for new agents on those brokers).", localCount)
+}
+
+// brokerApplicableToK8sNFSHome reports whether a Runtime Broker can run
+// Kubernetes agents where hub.k8s_nfs_home applies. Flat brokers with a
+// non-Kubernetes RuntimeTarget.Type (such as docker or cloudrun) are
+// excluded; flat Kubernetes brokers and legacy multi-profile brokers
+// (no RuntimeTarget) are included.
+func brokerApplicableToK8sNFSHome(b *store.RuntimeBroker) bool {
+	if b.RuntimeTarget == nil || strings.TrimSpace(b.RuntimeTarget.Type) == "" {
+		return true
+	}
+	return isKubernetesRuntimeType(strings.ToLower(strings.TrimSpace(b.RuntimeTarget.Type)))
 }
