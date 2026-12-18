@@ -1,6 +1,14 @@
 # Default Agent Limits & Resources at Hub and Grove Level
 
-## Status: Proposed
+> **Superseded by [`docs-site/src/content/docs/reference/settings-precedence.md`](../docs-site/src/content/docs/reference/settings-precedence.md).**
+> The precedence hierarchy proposed in this document (placing template config above project defaults)
+> does not match shipped behavior. Project `default_max_*` limits follow the uniform
+> `request > project > template > hub` job-key ladder (only Hub-level `agent_defaults` sit below
+> templates), and `resources` is an environment key whose template values are ignored (`request >
+> project` inline, interleaved with broker/Hub resource tiers). Do not use this document to guide
+> new work; it is retained only for historical context.
+
+## Status: Proposed (superseded — see notice above)
 
 ## Problem
 
