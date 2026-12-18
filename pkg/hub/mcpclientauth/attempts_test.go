@@ -34,6 +34,7 @@ type stubDeps struct {
 	hubID      string
 	grace      time.Duration
 	experiment bool
+	templates  map[string]map[string]api.MCPServerConfig
 }
 
 func (d *stubDeps) Store() store.Store              { return nil }
@@ -47,75 +48,162 @@ func (d *stubDeps) CanAttach(_ context.Context, _ principal.UserIdentity, _ *sto
 }
 func (d *stubDeps) BrokerClient() mcpauth.BrokerClient { return nil }
 func (d *stubDeps) StartGraceOverride() time.Duration  { return d.grace }
+func (d *stubDeps) TemplateMCPServers(_ context.Context, templateID string) map[string]api.MCPServerConfig {
+	if d.templates == nil {
+		return nil
+	}
+	return d.templates[templateID]
+}
 
 func TestResolveServerConfig(t *testing.T) {
-	makeAgent := func(srv api.MCPServerConfig) *store.Agent {
+	ctx := context.Background()
+	makeAgent := func(name string, srv api.MCPServerConfig) *store.Agent {
 		return &store.Agent{
 			ID: "agent-1",
 			AppliedConfig: &store.AgentAppliedConfig{
 				InlineConfig: &api.ScionConfig{
 					MCPServers: map[string]api.MCPServerConfig{
-						mcpauth.ApprovedServerName: srv,
+						name: srv,
 					},
 				},
 			},
 		}
 	}
 
-	t.Run("valid approved server", func(t *testing.T) {
-		agent := makeAgent(api.MCPServerConfig{
+	t.Run("valid arbitrary streamable-http server uses dynamic callback port 0", func(t *testing.T) {
+		svc := NewService(&stubDeps{})
+		agent := makeAgent("scion-hub", api.MCPServerConfig{
 			Transport: api.MCPTransportStreamableHTTP,
 			Scope:     api.MCPScopeGlobal,
-			URL:       " https://mcp.example.com/v1 ",
+			URL:       " https://hub.example.com/mcp ",
 		})
-		resolved, ec := ResolveServerConfig(agent, mcpauth.ApprovedServerName)
+		resolved, ec := svc.ResolveServerConfig(ctx, agent, "scion-hub")
 		require.Nil(t, ec)
 		require.NotNil(t, resolved)
-		assert.Equal(t, mcpauth.ApprovedServerName, resolved.ServerName)
-		assert.Equal(t, "https://mcp.example.com/v1", resolved.ServerURL)
-		assert.Equal(t, mcpauth.DefaultCallbackPort, resolved.CallbackPort)
+		assert.Equal(t, "scion-hub", resolved.ServerName)
+		assert.Equal(t, "https://hub.example.com/mcp", resolved.ServerURL)
+		assert.Equal(t, 0, resolved.CallbackPort)
 		assert.NotEmpty(t, resolved.ConfigSHA256)
 	})
 
-	t.Run("rejects unapproved server name", func(t *testing.T) {
-		agent := makeAgent(api.MCPServerConfig{
+	t.Run("resolves template-defined server and lets inline override template", func(t *testing.T) {
+		svc := NewService(&stubDeps{
+			templates: map[string]map[string]api.MCPServerConfig{
+				"tmpl-1": {
+					"hub-mcp": {
+						Transport: api.MCPTransportStreamableHTTP,
+						URL:       "https://tmpl.example.com/mcp",
+					},
+					"shared-mcp": {
+						Transport: api.MCPTransportStreamableHTTP,
+						URL:       "https://tmpl-shared.example.com/mcp",
+					},
+				},
+			},
+		})
+		agent := &store.Agent{
+			ID: "agent-1",
+			AppliedConfig: &store.AgentAppliedConfig{
+				TemplateID: "tmpl-1",
+				InlineConfig: &api.ScionConfig{
+					MCPServers: map[string]api.MCPServerConfig{
+						"shared-mcp": {
+							Transport: api.MCPTransportStreamableHTTP,
+							URL:       "https://inline-shared.example.com/mcp",
+						},
+					},
+				},
+			},
+		}
+
+		fromTmpl, ec := svc.ResolveServerConfig(ctx, agent, "hub-mcp")
+		require.Nil(t, ec)
+		assert.Equal(t, "https://tmpl.example.com/mcp", fromTmpl.ServerURL)
+
+		overridden, ec := svc.ResolveServerConfig(ctx, agent, "shared-mcp")
+		require.Nil(t, ec)
+		assert.Equal(t, "https://inline-shared.example.com/mcp", overridden.ServerURL)
+	})
+
+	t.Run("rejects unconfigured or invalid server name", func(t *testing.T) {
+		svc := NewService(&stubDeps{})
+		agent := makeAgent("scion-hub", api.MCPServerConfig{
 			Transport: api.MCPTransportStreamableHTTP,
 			Scope:     api.MCPScopeGlobal,
 			URL:       "https://mcp.example.com/v1",
 		})
-		_, ec := ResolveServerConfig(agent, "other-server")
+		_, ec := svc.ResolveServerConfig(ctx, agent, "other-server")
 		require.NotNil(t, ec)
 		assert.Equal(t, mcpauth.ErrConfigurationMismatch, *ec)
+
+		_, ec, reason := svc.resolveServerConfigWithReason(ctx, agent, "--no-browser")
+		require.NotNil(t, ec)
+		require.NotNil(t, reason)
+		assert.Equal(t, mcpauth.IneligibleInvalidName, *reason)
 	})
 
 	t.Run("rejects static Authorization header case-insensitively", func(t *testing.T) {
-		agent := makeAgent(api.MCPServerConfig{
+		svc := NewService(&stubDeps{})
+		agent := makeAgent("scion-hub", api.MCPServerConfig{
 			Transport: api.MCPTransportStreamableHTTP,
 			Scope:     api.MCPScopeGlobal,
 			URL:       "https://mcp.example.com/v1",
 			Headers:   map[string]string{" Authorization ": "Bearer static"},
 		})
-		_, ec := ResolveServerConfig(agent, mcpauth.ApprovedServerName)
+		_, ec, reason := svc.resolveServerConfigWithReason(ctx, agent, "scion-hub")
 		require.NotNil(t, ec)
+		require.NotNil(t, reason)
 		assert.Equal(t, mcpauth.ErrConfigurationMismatch, *ec)
+		assert.Equal(t, mcpauth.IneligibleStaticAuthorizationHeader, *reason)
 	})
 
-	t.Run("rejects empty URL or non-HTTP transport", func(t *testing.T) {
-		agent := makeAgent(api.MCPServerConfig{
+	t.Run("rejects non-HTTP transport, project scope, empty URL, and non-loopback http URL", func(t *testing.T) {
+		svc := NewService(&stubDeps{})
+		agentStdio := makeAgent("stdio-srv", api.MCPServerConfig{
 			Transport: api.MCPTransportStdio,
-			Scope:     api.MCPScopeGlobal,
+			Command:   "node",
+		})
+		_, ec, reason := svc.resolveServerConfigWithReason(ctx, agentStdio, "stdio-srv")
+		require.NotNil(t, ec)
+		require.NotNil(t, reason)
+		assert.Equal(t, mcpauth.IneligibleUnsupportedTransport, *reason)
+
+		agentProj := makeAgent("proj-srv", api.MCPServerConfig{
+			Transport: api.MCPTransportStreamableHTTP,
+			Scope:     api.MCPScopeProject,
 			URL:       "https://mcp.example.com/v1",
 		})
-		_, ec := ResolveServerConfig(agent, mcpauth.ApprovedServerName)
+		_, ec, reason = svc.resolveServerConfigWithReason(ctx, agentProj, "proj-srv")
 		require.NotNil(t, ec)
+		require.NotNil(t, reason)
+		assert.Equal(t, mcpauth.IneligibleUnsupportedScope, *reason)
 
-		agent2 := makeAgent(api.MCPServerConfig{
+		agentEmptyURL := makeAgent("empty-url", api.MCPServerConfig{
 			Transport: api.MCPTransportStreamableHTTP,
-			Scope:     api.MCPScopeGlobal,
 			URL:       "   ",
 		})
-		_, ec2 := ResolveServerConfig(agent2, mcpauth.ApprovedServerName)
-		require.NotNil(t, ec2)
+		_, ec, reason = svc.resolveServerConfigWithReason(ctx, agentEmptyURL, "empty-url")
+		require.NotNil(t, ec)
+		require.NotNil(t, reason)
+		assert.Equal(t, mcpauth.IneligibleMissingURL, *reason)
+
+		agentPlainHTTP := makeAgent("plain-http", api.MCPServerConfig{
+			Transport: api.MCPTransportStreamableHTTP,
+			URL:       "http://mcp.example.com/v1",
+		})
+		_, ec, reason = svc.resolveServerConfigWithReason(ctx, agentPlainHTTP, "plain-http")
+		require.NotNil(t, ec)
+		require.NotNil(t, reason)
+		assert.Equal(t, mcpauth.IneligibleInvalidURL, *reason)
+
+		// Loopback http is allowed.
+		agentLoopback := makeAgent("local-mcp", api.MCPServerConfig{
+			Transport: api.MCPTransportStreamableHTTP,
+			URL:       "http://127.0.0.1:8080/mcp",
+		})
+		resolved, ec := svc.ResolveServerConfig(ctx, agentLoopback, "local-mcp")
+		require.Nil(t, ec)
+		assert.Equal(t, "http://127.0.0.1:8080/mcp", resolved.ServerURL)
 	})
 }
 
@@ -164,6 +252,7 @@ func TestHandleRoute_MethodAndUnknownDispatch(t *testing.T) {
 		wantCode  int
 		wantAllow string
 	}{
+		{"servers POST", http.MethodPost, EndpointServers, http.StatusMethodNotAllowed, "GET"},
 		{"attempts PUT", http.MethodPut, EndpointAttempts, http.StatusMethodNotAllowed, "GET, POST"},
 		{"item POST", http.MethodPost, EndpointAttemptItem, http.StatusMethodNotAllowed, "GET"},
 		{"link GET", http.MethodGet, EndpointAttemptLink, http.StatusMethodNotAllowed, "POST"},

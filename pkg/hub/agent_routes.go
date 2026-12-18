@@ -91,7 +91,8 @@ const (
 	AgentRouteDelegationItem       AgentSubRouteID = "agents.delegations.byId"
 	AgentRouteDelegationCredential AgentSubRouteID = "agents.delegations.credentials.byId"
 	AgentRouteDelegationRevokeAll  AgentSubRouteID = "agents.delegations.revokeAll"
-	// MCP client auth (ptone/scion#10066).
+	// MCP client auth (ptone/scion#10066, ptone/scion#12062).
+	AgentRouteMCPAuthServers       AgentSubRouteID = "agents.mcpAuth.servers"
 	AgentRouteMCPAuthAttempts      AgentSubRouteID = "agents.mcpAuth.attempts"
 	AgentRouteMCPAuthAttemptItem   AgentSubRouteID = "agents.mcpAuth.attempts.byId"
 	AgentRouteMCPAuthAttemptLink   AgentSubRouteID = "agents.mcpAuth.attempts.authorizationLink"
@@ -375,7 +376,8 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: AgentRouteDelegationCredential, form: agentFormByID, segs: []string{"delegations", agentRouteParam, "credentials", agentRouteParam}, ops: map[string]authzop.OperationID{
 		http.MethodDelete: opAgentDelegationCredentialRevoke,
 	}, paramNames: []string{"{grantId}", "{credentialId}"}},
-	// MCP client auth (ptone/scion#10066), behind hub.mcp_client_auth.
+	// MCP client auth (ptone/scion#10066, ptone/scion#12062), behind hub.mcp_client_auth.
+	{id: AgentRouteMCPAuthServers, form: agentFormByID, segs: []string{"mcp-auth", "servers"}, ops: getOp(opAgentMCPAuthRead)},
 	{id: AgentRouteMCPAuthAttempts, form: agentFormByID, segs: []string{"mcp-auth", "attempts"}, ops: map[string]authzop.OperationID{
 		http.MethodPost: opAgentMCPAuthCreate,
 		http.MethodGet:  opAgentMCPAuthRead,

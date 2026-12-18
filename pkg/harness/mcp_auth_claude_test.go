@@ -26,30 +26,51 @@ import (
 func TestClaudeMCPAuthAdapter_VersionAndArgv(t *testing.T) {
 	a := NewClaudeMCPAuthAdapter()
 
-	require.NoError(t, a.ValidateVersion("2.1.332 (Claude Code)\n"))
-	require.NoError(t, a.ValidateVersion("\x1b[32m2.1.332 (Claude Code)\x1b[0m"))
+	for _, good := range []string{
+		"2.1.332 (Claude Code)\n",
+		"\x1b[32m2.1.332 (Claude Code)\x1b[0m",
+		"2.1.337 (Claude Code)\n",
+		"2.2.0 (Claude Code)",
+		"2.10.5 (Claude Code)",
+	} {
+		require.NoError(t, a.ValidateVersion(good), "expected %q to be accepted", good)
+	}
 
-	for _, bad := range []string{"2.1.331 (Claude Code)", "2.2.0 (Claude Code)", "", "unknown"} {
+	for _, bad := range []string{
+		"2.1.331 (Claude Code)",
+		"1.9.0 (Claude Code)",
+		"3.0.0 (Claude Code)",
+		"3.1.0 (Claude Code)",
+		"",
+		"unknown",
+	} {
 		err := a.ValidateVersion(bad)
-		require.Error(t, err)
+		require.Error(t, err, "expected %q to be rejected", bad)
 		var be *mcpauth.BrokerError
 		require.ErrorAs(t, err, &be)
 		assert.Equal(t, mcpauth.ErrUnsupportedClient, be.ErrorCode)
 	}
 
-	argv, err := a.LoginCommandArgv("auth-probe")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"claude", "mcp", "login", "auth-probe", "--no-browser"}, argv)
+	for _, validName := range []string{"auth-probe", "scion-hub", "my_mcp_1", "a"} {
+		argv, err := a.LoginCommandArgv(validName)
+		require.NoError(t, err, "valid server name %q", validName)
+		assert.Equal(t, []string{"claude", "mcp", "login", validName, "--no-browser"}, argv)
 
-	_, err = a.LoginCommandArgv("other-server")
-	require.Error(t, err)
-	var be *mcpauth.BrokerError
-	require.ErrorAs(t, err, &be)
-	assert.Equal(t, mcpauth.ErrConfigurationMismatch, be.ErrorCode)
+		getArgv, err := a.HealthCheckCommandArgv(validName)
+		require.NoError(t, err, "valid server name %q", validName)
+		assert.Equal(t, []string{"claude", "mcp", "get", validName}, getArgv)
+	}
 
-	getArgv, err := a.HealthCheckCommandArgv("auth-probe")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"claude", "mcp", "get", "auth-probe"}, getArgv)
+	for _, invalidName := range []string{"", "-v", "--no-browser", "foo bar", "../x", "foo-", "_bar", "a;id", strings.Repeat("a", 129)} {
+		_, err := a.LoginCommandArgv(invalidName)
+		require.Error(t, err, "expected invalid server name %q to be rejected", invalidName)
+		var be *mcpauth.BrokerError
+		require.ErrorAs(t, err, &be)
+		assert.Equal(t, mcpauth.ErrConfigurationMismatch, be.ErrorCode)
+
+		_, err = a.HealthCheckCommandArgv(invalidName)
+		require.Error(t, err, "expected invalid server name %q to be rejected by HealthCheckCommandArgv", invalidName)
+	}
 }
 
 func TestClaudeMCPAuthAdapter_ExtractAuthURLAndLoginExit(t *testing.T) {
@@ -65,6 +86,14 @@ func TestClaudeMCPAuthAdapter_ExtractAuthURLAndLoginExit(t *testing.T) {
 	assert.Equal(t, "auth.example.test", parsed.AuthHost)
 	assert.Equal(t, "probe:read", parsed.RequestedScope)
 	assert.Equal(t, 18541, parsed.CallbackPort)
+
+	// Ephemeral callback port (expectedCallbackPort == 0) accepts any valid loopback port.
+	ephemeralURL := "https://hub.example.test/oauth/authorize?response_type=code&client_id=dcr-client&redirect_uri=http%3A%2F%2Flocalhost%3A54321%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=mcp%3Aread&state=abc123"
+	parsedEphemeral, ok := a.ExtractAuthorizationURL("Open:\r\n"+ephemeralURL+"\r\n", 0)
+	require.True(t, ok)
+	assert.Equal(t, ephemeralURL, parsedEphemeral.URL)
+	assert.Equal(t, "hub.example.test", parsedEphemeral.AuthHost)
+	assert.Equal(t, 54321, parsedEphemeral.CallbackPort)
 
 	// Non-OAuth URLs are ignored.
 	_, ok = a.ExtractAuthorizationURL("See docs at https://docs.example.test/help\r\n", 18541)
@@ -271,7 +300,7 @@ func TestClaudeMCPAuthAdapter_ClassifyHealthCheck(t *testing.T) {
 func TestClaudeMCPAuthAdapter_UnknownVersionAndUnknownLoginOutput(t *testing.T) {
 	a := NewClaudeMCPAuthAdapter()
 
-	for _, badVer := range []string{"", "2.1.331 (Claude Code)", "2.1.333 (Claude Code)", "3.0.0", "claude: command not found"} {
+	for _, badVer := range []string{"", "1.9.9 (Claude Code)", "2.1.331 (Claude Code)", "3.0.0", "claude: command not found"} {
 		err := a.ValidateVersion(badVer)
 		var be *mcpauth.BrokerError
 		require.ErrorAs(t, err, &be, "version %q", badVer)

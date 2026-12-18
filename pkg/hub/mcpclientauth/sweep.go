@@ -65,7 +65,7 @@ func (s *Service) sweepInvalidatedAttempts(ctx context.Context) {
 			continue
 		}
 		// Server config fingerprint check.
-		resolvedSrv, cfgErr := ResolveServerConfig(agent, attempt.ServerName)
+		resolvedSrv, cfgErr := s.ResolveServerConfig(ctx, agent, attempt.ServerName)
 		if cfgErr != nil || resolvedSrv.ConfigSHA256 != attempt.ConfigSHA256 {
 			failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrConfigurationMismatch, now)
 			s.bestEffortBrokerCancel(ctx, agent, failed)

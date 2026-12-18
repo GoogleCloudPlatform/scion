@@ -22,18 +22,20 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// Endpoint identifies one of the five MCP client auth HTTP routes resolved by
+// Endpoint identifies one of the MCP client auth HTTP routes resolved by
 // the Hub agent router.
 type Endpoint int
 
 const (
 	EndpointUnknown Endpoint = iota
+	EndpointServers
 	EndpointAttempts
 	EndpointAttemptItem
 	EndpointAttemptLink
@@ -68,6 +70,7 @@ type Deps interface {
 	CanAttach(ctx context.Context, user principal.UserIdentity, agent *store.Agent) bool
 	BrokerClient() mcpauth.BrokerClient
 	StartGraceOverride() time.Duration
+	TemplateMCPServers(ctx context.Context, templateID string) map[string]api.MCPServerConfig
 }
 
 // Service is the stateless entry point for the MCP client auth Hub area.

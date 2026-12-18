@@ -54,7 +54,7 @@
 - [agent.stopall](#agentstopall) — Stop all running agents on the hub
 - [agent.stopall.project](#agentstopallproject) — Stop all running agents in a project
 - [agent.mcpauth.create](#agentmcpauthcreate) — Start a native MCP client OAuth login or health-check attempt on an agent. Requires an interactive local human session, caller == agent.created_by, live agent.attach, and hub.mcp_client_auth enabled (404 while off). Agents, visitors, and UATs are refused.
-- [agent.mcpauth.read](#agentmcpauthread) — Poll sanitized status of an MCP client auth attempt. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off). Returns nondisclosing 404 for unauthorized IDs.
+- [agent.mcpauth.read](#agentmcpauthread) — Discover effective MCP servers and poll sanitized status of an MCP client auth attempt. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off). Returns nondisclosing 404 for unauthorized IDs.
 - [agent.mcpauth.authorizationlink](#agentmcpauthauthorizationlink) — Fetch the in-memory OAuth authorization link for an awaiting MCP client auth attempt. Sets Cache-Control: no-store and Referrer-Policy: no-referrer, bypasses response compression, and never persists the URL. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off).
 - [agent.mcpauth.check](#agentmcpauthcheck) — Trigger a native MCP server health check on an authorized or verification_failed attempt. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off).
 - [agent.mcpauth.cancel](#agentmcpauthcancel) — Cancel an active MCP client auth attempt via CAS and terminate its container-side process. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off).
@@ -2390,12 +2390,13 @@
 
 **Domain:** agent
 
-**Description:** Poll sanitized status of an MCP client auth attempt. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off). Returns nondisclosing 404 for unauthorized IDs.
+**Description:** Discover effective MCP servers and poll sanitized status of an MCP client auth attempt. Requires an interactive local human session, caller == agent.created_by == attempt.owner_user_id, live agent.attach, and hub.mcp_client_auth enabled (404 while off). Returns nondisclosing 404 for unauthorized IDs.
 
 ### Entry Points
 
 | Kind | Method | Pattern |
 |------|--------|---------|
+| http_route | GET | `/api/v1/agents/{id}/mcp-auth/servers` |
 | http_route | GET | `/api/v1/agents/{id}/mcp-auth/attempts` |
 | http_route | GET | `/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}` |
 

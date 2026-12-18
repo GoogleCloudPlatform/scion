@@ -52,6 +52,7 @@ type fakeMCPAuthBrokerClient struct {
 	startHook          func(f *fakeMCPAuthBrokerClient, req mcpauth.BrokerStartRequest) (*mcpauth.BrokerAttemptReceipt, error)
 	checkErr           error
 	enforceExclusivity bool
+	callbackPort       int
 }
 
 func newFakeMCPAuthBrokerClient() *fakeMCPAuthBrokerClient {
@@ -108,13 +109,17 @@ func (f *fakeMCPAuthBrokerClient) startLocked(req mcpauth.BrokerStartRequest) (*
 	pinned := req.Binding
 	pinned.ContainerID = resolvedCID
 	f.bindings[req.Binding.AttemptID] = pinned
+	cbPort := f.callbackPort
+	if cbPort == 0 {
+		cbPort = 18541
+	}
 	r := &mcpauth.BrokerAttemptReceipt{
 		AttemptID:    req.Binding.AttemptID,
 		ProcessNonce: req.Binding.ProcessNonce,
 		ContainerID:  resolvedCID,
 		State:        st,
 		EventSeq:     1,
-		CallbackPort: 18541,
+		CallbackPort: cbPort,
 		URLAvailable: st == mcpauth.StateAwaitingAuthorization,
 		ExpiresAt:    req.Deadline,
 	}
@@ -801,7 +806,7 @@ func TestMCPAuth_ProvisionalPlacementTokenRecoveryOnGetAndCancel(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed a DB row whose Start receipt was never applied (ContainerID is still provisional "run:...").
-	resolvedSrv, cfgErr := mcpclientauth.ResolveServerConfig(env.agent, "auth-probe")
+	resolvedSrv, cfgErr := env.srv.mcpClientAuthArea().ResolveServerConfig(ctx, env.agent, "auth-probe")
 	require.Nil(t, cfgErr)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	row, created, err := env.store.CreateMCPAuthAttempt(ctx, &store.MCPAuthAttempt{
@@ -818,7 +823,7 @@ func TestMCPAuth_ProvisionalPlacementTokenRecoveryOnGetAndCancel(t *testing.T) {
 		RequestID:       uuid.NewString(),
 		ProcessNonce:    uuid.NewString(),
 		State:           mcpauth.StateStarting,
-		CallbackPort:    mcpauth.DefaultCallbackPort,
+		CallbackPort:    resolvedSrv.CallbackPort,
 		CreatedAt:       now,
 		ExpiresAt:       now.Add(mcpauth.AttemptTTL),
 	})
@@ -862,7 +867,7 @@ func TestMCPAuth_ProvisionalPlacementTokenRecoveryOnGetAndCancel(t *testing.T) {
 		RequestID:       uuid.NewString(),
 		ProcessNonce:    uuid.NewString(),
 		State:           mcpauth.StateStarting,
-		CallbackPort:    mcpauth.DefaultCallbackPort,
+		CallbackPort:    resolvedSrv.CallbackPort,
 		CreatedAt:       now,
 		ExpiresAt:       now.Add(mcpauth.AttemptTTL),
 	})
@@ -1187,7 +1192,7 @@ func TestMCPAuth_CancelVsReadyRaceAndLateReadyAfterDeadline(t *testing.T) {
 	assert.Equal(t, mcpauth.StateReady, cancelResp.State, "committed ready must not be rewritten to cancelled")
 
 	// 3. Late ready receipt after deadline -> transitions to expired, never ready.
-	resolvedSrv, _ := mcpclientauth.ResolveServerConfig(env.agent, "auth-probe")
+	resolvedSrv, _ := env.srv.mcpClientAuthArea().ResolveServerConfig(ctx, env.agent, "auth-probe")
 	past := time.Now().UTC().Truncate(time.Microsecond).Add(-10 * time.Minute)
 	expiredRow, _, err := env.store.CreateMCPAuthAttempt(ctx, &store.MCPAuthAttempt{
 		ID:              uuid.NewString(),
@@ -1203,7 +1208,7 @@ func TestMCPAuth_CancelVsReadyRaceAndLateReadyAfterDeadline(t *testing.T) {
 		RequestID:       uuid.NewString(),
 		ProcessNonce:    uuid.NewString(),
 		State:           mcpauth.StateChecking,
-		CallbackPort:    mcpauth.DefaultCallbackPort,
+		CallbackPort:    resolvedSrv.CallbackPort,
 		CreatedAt:       past,
 		ExpiresAt:       past.Add(time.Minute),
 	})
@@ -1767,7 +1772,7 @@ func TestMCPAuth_GraceExpiryBeforeLateStartFailsAndCleansUpBroker(t *testing.T) 
 func TestMCPAuth_UnacknowledgedStartPastGraceWindowFailsSessionLost(t *testing.T) {
 	ctx := context.Background()
 	env := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
-	resolvedSrv, cfgErr := mcpclientauth.ResolveServerConfig(env.agent, "auth-probe")
+	resolvedSrv, cfgErr := env.srv.mcpClientAuthArea().ResolveServerConfig(ctx, env.agent, "auth-probe")
 	require.Nil(t, cfgErr)
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -1795,7 +1800,7 @@ func TestMCPAuth_UnacknowledgedStartPastGraceWindowFailsSessionLost(t *testing.T
 				ProcessNonce:    uuid.NewString(),
 				State:           tc.initialState,
 				BrokerEventSeq:  0,
-				CallbackPort:    mcpauth.DefaultCallbackPort,
+				CallbackPort:    resolvedSrv.CallbackPort,
 				CreatedAt:       now.Add(-mcpclientauth.DefaultStartGraceWindow - time.Second),
 				ExpiresAt:       now.Add(mcpauth.AttemptTTL),
 			})
@@ -1916,4 +1921,197 @@ func TestMCPAuth_ConcreteBrokerClientsAndHybridRouting(t *testing.T) {
 	_, err = hybrid.GetMCPAuthAttempt(ctx, "broker-none", "", "agent-slug", "att-1", mcpauth.BrokerBinding{ProjectID: "p-1"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no immediate route to broker broker-none")
+}
+
+func TestMCPAuth_ListServers_DiscoveryAndAuthz(t *testing.T) {
+	ctx := context.Background()
+	env := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
+	serversPath := "/api/v1/agents/" + env.agent.ID + "/mcp-auth/servers"
+
+	// Attach a template with multiple MCP servers (including one overridden by inline config).
+	tmpl := &store.Template{
+		ID:      uuid.NewString(),
+		Name:    "mcp-multi-tmpl",
+		Slug:    "mcp-multi-tmpl",
+		Harness: "claude",
+		Scope:   store.TemplateScopeProject,
+		ScopeID: env.project.ID,
+		Status:  store.TemplateStatusActive,
+		AgentConfig: &api.ScionConfig{
+			MCPServers: map[string]api.MCPServerConfig{
+				"scion-hub": {
+					Transport: api.MCPTransportStreamableHTTP,
+					URL:       "https://hub.example.test/mcp",
+					Headers:   map[string]string{"X-Custom-Secret": "super-secret-header-val"},
+				},
+				"overridden-srv": {
+					Transport: api.MCPTransportStreamableHTTP,
+					URL:       "https://tmpl-old.example.test/mcp",
+				},
+				"stdio-tool": {
+					Transport: api.MCPTransportStdio,
+					Command:   "/usr/local/bin/secret-cmd",
+					Args:      []string{"--secret-flag"},
+					Env:       map[string]string{"API_KEY": "super-secret-env-val"},
+				},
+				"proj-scoped": {
+					Transport: api.MCPTransportStreamableHTTP,
+					Scope:     api.MCPScopeProject,
+					URL:       "https://proj.example.test/mcp",
+				},
+			},
+		},
+	}
+	require.NoError(t, env.store.CreateTemplate(ctx, tmpl))
+
+	env.agent.AppliedConfig.TemplateID = tmpl.ID
+	env.agent.AppliedConfig.InlineConfig.MCPServers = map[string]api.MCPServerConfig{
+		"overridden-srv": {
+			Transport: api.MCPTransportStreamableHTTP,
+			URL:       "https://inline-new.example.test/mcp",
+		},
+		"static-auth": {
+			Transport: api.MCPTransportStreamableHTTP,
+			URL:       "https://static.example.test/mcp",
+			Headers:   map[string]string{"Authorization": "Bearer top-secret-bearer"},
+		},
+		"plain-http": {
+			Transport: api.MCPTransportStreamableHTTP,
+			URL:       "http://insecure.example.test/mcp",
+		},
+	}
+	require.NoError(t, env.store.UpdateAgent(ctx, env.agent))
+
+	// 1. Authz parity checks.
+	agentIdent := &storedAgentIdentity{agent: env.agent}
+	rec := doMCPAuthRequest(t, env.srv, http.MethodGet, serversPath, nil, agentIdent, CredentialContext{}, nil)
+	assertMCPAuthUsersOnlyRefusal(t, rec, "agent token on /servers")
+
+	rec = doMCPAuthRequest(t, env.srv, http.MethodGet, serversPath, nil, env.ident, CredentialContext{Kind: CredentialKindUAT, Type: env.ident.Type()}, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "UAT must be denied session-only")
+
+	otherUser := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "other-servers@example.com",
+		DisplayName: "Other",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+	}
+	require.NoError(t, env.store.CreateUser(ctx, otherUser))
+	otherIdent := NewAuthenticatedUser(otherUser.ID, otherUser.Email, otherUser.DisplayName, otherUser.Role, "web")
+	rec = doMCPAuthRequest(t, env.srv, http.MethodGet, serversPath, nil, otherIdent, env.cred, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code, "non-creator admin must get nondisclosing 404")
+
+	// Method check: POST -> 405 with Allow: GET.
+	rec = doMCPAuthRequest(t, env.srv, http.MethodPost, serversPath, nil, env.ident, env.cred, nil)
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+	assert.Equal(t, http.MethodGet, rec.Header().Get("Allow"))
+
+	// 2. Creator GET /mcp-auth/servers returns merged, sanitized discovery list.
+	rec = doMCPAuthRequest(t, env.srv, http.MethodGet, serversPath, nil, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+
+	// Verify no secrets, headers, env, command, or args leak in raw JSON.
+	rawBody := rec.Body.String()
+	for _, secret := range []string{"super-secret-header-val", "super-secret-env-val", "top-secret-bearer", "secret-cmd", "secret-flag", "X-Custom-Secret", "API_KEY"} {
+		assert.NotContains(t, rawBody, secret)
+	}
+
+	var listResp mcpauth.ListServersResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Servers, 6)
+
+	byName := make(map[string]mcpauth.SanitizedServer, len(listResp.Servers))
+	for _, srv := range listResp.Servers {
+		byName[srv.Name] = srv
+	}
+
+	hubSrv := byName["scion-hub"]
+	assert.True(t, hubSrv.Eligible)
+	assert.Nil(t, hubSrv.IneligibleReason)
+	assert.Equal(t, mcpauth.ServerSourceTemplate, hubSrv.Source)
+	assert.Equal(t, "https://hub.example.test/mcp", hubSrv.URL)
+	assert.Equal(t, 0, hubSrv.CallbackPort)
+
+	ovSrv := byName["overridden-srv"]
+	assert.True(t, ovSrv.Eligible)
+	assert.Equal(t, mcpauth.ServerSourceInline, ovSrv.Source)
+	assert.Equal(t, "https://inline-new.example.test/mcp", ovSrv.URL)
+
+	stdioSrv := byName["stdio-tool"]
+	assert.False(t, stdioSrv.Eligible)
+	require.NotNil(t, stdioSrv.IneligibleReason)
+	assert.Equal(t, mcpauth.IneligibleUnsupportedTransport, *stdioSrv.IneligibleReason)
+	assert.Empty(t, stdioSrv.URL)
+
+	projSrv := byName["proj-scoped"]
+	assert.False(t, projSrv.Eligible)
+	require.NotNil(t, projSrv.IneligibleReason)
+	assert.Equal(t, mcpauth.IneligibleUnsupportedScope, *projSrv.IneligibleReason)
+
+	staticSrv := byName["static-auth"]
+	assert.False(t, staticSrv.Eligible)
+	require.NotNil(t, staticSrv.IneligibleReason)
+	assert.Equal(t, mcpauth.IneligibleStaticAuthorizationHeader, *staticSrv.IneligibleReason)
+
+	plainSrv := byName["plain-http"]
+	assert.False(t, plainSrv.Eligible)
+	require.NotNil(t, plainSrv.IneligibleReason)
+	assert.Equal(t, mcpauth.IneligibleInvalidURL, *plainSrv.IneligibleReason)
+
+	// 3. Create attempt for template-defined server ("scion-hub") with ephemeral callback port.
+	env.brokerClient.mu.Lock()
+	env.brokerClient.callbackPort = 54321
+	env.brokerClient.mu.Unlock()
+
+	rec = doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+		"server_name": "scion-hub",
+		"request_id":  uuid.NewString(),
+	}, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var createdAttempt mcpauth.SanitizedAttempt
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createdAttempt))
+	assert.Equal(t, "scion-hub", createdAttempt.ServerName)
+	assert.Equal(t, mcpauth.StateAwaitingAuthorization, createdAttempt.State)
+	assert.Equal(t, 54321, createdAttempt.CallbackPort)
+
+	// Sweep must keep template-defined server's active attempt alive (no spurious configuration_mismatch).
+	env.srv.mcpClientAuthArea().ExpireAttemptsOnce(ctx)
+	reloaded, err := env.store.GetMCPAuthAttempt(ctx, createdAttempt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateAwaitingAuthorization, reloaded.State)
+
+	// GET /servers now surfaces latest_attempt on scion-hub.
+	rec = doMCPAuthRequest(t, env.srv, http.MethodGet, serversPath, nil, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+	for _, srv := range listResp.Servers {
+		if srv.Name == "scion-hub" {
+			require.NotNil(t, srv.LatestAttempt)
+			assert.Equal(t, createdAttempt.ID, srv.LatestAttempt.ID)
+			assert.Equal(t, 54321, srv.LatestAttempt.CallbackPort)
+		}
+	}
+
+	// Mutating template URL invalidates active attempt on sweep.
+	tmpl.AgentConfig.MCPServers["scion-hub"] = api.MCPServerConfig{
+		Transport: api.MCPTransportStreamableHTTP,
+		URL:       "https://hub-changed.example.test/mcp",
+	}
+	require.NoError(t, env.store.UpdateTemplateContent(ctx, tmpl, store.TemplateContentPrecondition{
+		ContentHash: tmpl.ContentHash,
+		Layout:      tmpl.Layout,
+	}))
+	env.srv.mcpClientAuthArea().ExpireAttemptsOnce(ctx)
+	reloaded, err = env.store.GetMCPAuthAttempt(ctx, createdAttempt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateFailed, reloaded.State)
+	require.NotNil(t, reloaded.ErrorCode)
+	assert.Equal(t, mcpauth.ErrConfigurationMismatch, *reloaded.ErrorCode)
+
+	// 4. Experiment off -> 404.
+	setExperimentOverrides(t, env.srv, map[string]bool{experiments.MCPClientAuth: false})
+	rec = doMCPAuthRequest(t, env.srv, http.MethodGet, serversPath, nil, env.ident, env.cred, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
 }

@@ -31,15 +31,11 @@ import (
 	"time"
 )
 
-// MVP capability and timing constants (design.md §1–§4).
+// Capability and timing constants (design.md §1–§4).
 const (
-	// PinnedClaudeVersion is the exact Claude Code version supported by the v1
-	// native MCP auth adapter.
-	PinnedClaudeVersion = "2.1.332"
-
-	// ApprovedServerName is the single approved streamable-HTTP server name in
-	// the P1 vertical slice.
-	ApprovedServerName = "auth-probe"
+	// MinClaudeVersion is the minimum Claude Code version supported by the v1
+	// native MCP auth adapter (bounded within major version 2: 2.1.332 <= v < 3.0.0).
+	MinClaudeVersion = "2.1.332"
 
 	// AttemptTTL is the hard deadline for an MCP auth attempt (300s).
 	AttemptTTL = 300 * time.Second
@@ -57,11 +53,29 @@ const (
 
 	// MaxServerNameLen is the maximum allowed server_name length.
 	MaxServerNameLen = 128
-
-	// DefaultCallbackPort is the recommended callback port for the P1 slice
-	// when not explicitly configured.
-	DefaultCallbackPort = 18541
 )
+
+// ValidateServerName reports whether name is a safe, valid MCP server name:
+// 1..MaxServerNameLen ASCII characters starting and ending with [A-Za-z0-9]
+// and interior characters limited to [A-Za-z0-9_-]. Rejects leading '-'
+// (CLI flag injection), whitespace, path separators, NUL, and control chars.
+func ValidateServerName(name string) bool {
+	if len(name) == 0 || len(name) > MaxServerNameLen {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+		case c >= 'A' && c <= 'Z':
+		case c >= '0' && c <= '9':
+		case (c == '-' || c == '_') && i > 0 && i < len(name)-1:
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 // Mode selects whether an attempt runs native login or a check-only probe.
 type Mode string
@@ -289,6 +303,46 @@ func ComputeConfigSHA256(in ServerFingerprintInput) string {
 	b, _ := json.Marshal(norm)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// ServerSource indicates where an effective MCP server configuration originated.
+type ServerSource string
+
+const (
+	ServerSourceInline   ServerSource = "inline"
+	ServerSourceTemplate ServerSource = "template"
+)
+
+// IneligibleReason explains why a configured MCP server cannot use native OAuth sign-in.
+type IneligibleReason string
+
+const (
+	IneligibleInvalidName               IneligibleReason = "invalid_name"
+	IneligibleUnsupportedTransport      IneligibleReason = "unsupported_transport"
+	IneligibleMissingURL                IneligibleReason = "missing_url"
+	IneligibleInvalidURL                IneligibleReason = "invalid_url"
+	IneligibleStaticAuthorizationHeader IneligibleReason = "static_authorization_header"
+	IneligibleUnsupportedScope          IneligibleReason = "unsupported_scope"
+)
+
+// SanitizedServer describes one effective MCP server on an agent for the
+// GET /api/v1/agents/{id}/mcp-auth/servers discovery endpoint.
+// Security invariant: never includes headers, env, command, args, or tokens.
+type SanitizedServer struct {
+	Name             string            `json:"name"`
+	Transport        string            `json:"transport"`
+	URL              string            `json:"url,omitempty"`
+	Scope            string            `json:"scope"`
+	Source           ServerSource      `json:"source"`
+	Eligible         bool              `json:"eligible"`
+	IneligibleReason *IneligibleReason `json:"ineligible_reason,omitempty"`
+	CallbackPort     int               `json:"callback_port"`
+	LatestAttempt    *SanitizedAttempt `json:"latest_attempt,omitempty"`
+}
+
+// ListServersResponse is the response envelope for GET /api/v1/agents/{id}/mcp-auth/servers.
+type ListServersResponse struct {
+	Servers []SanitizedServer `json:"servers"`
 }
 
 // SanitizedAttempt is the public Hub API representation of an MCP auth attempt.
