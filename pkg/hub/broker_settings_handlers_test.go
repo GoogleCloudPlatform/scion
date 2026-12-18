@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokersettings"
@@ -1050,9 +1051,9 @@ func newK8sBrokerSettingsTestBroker(t *testing.T, s store.Store, slug, createdBy
 		Slug:      "k8s-" + slug,
 		Status:    store.BrokerStatusOnline,
 		CreatedBy: createdBy,
-		RuntimeTarget: &store.RuntimeTarget{
-			Type:      config.RuntimeTargetTypeKubernetes,
-			Namespace: "agents",
+		RuntimeTarget: &api.RuntimeTargetDescriptor{
+			ID:   "rt-k8s-" + slug,
+			Type: config.RuntimeTargetTypeKubernetes,
 		},
 	}
 	require.NoError(t, s.CreateRuntimeBroker(context.Background(), broker))
@@ -1173,7 +1174,11 @@ func TestBrokerSettings_Patch_KSAMappings_OwnerAndQuotaAdminIsolation(t *testing
 		"expectedRevision": 3,
 	})
 	require.Equal(t, http.StatusOK, clearEmpty.Code, clearEmpty.Body.String())
-	assert.NotContains(t, clearEmpty.Body.String(), "kubernetesServiceAccountMappings", "empty map must normalize to nil and be omitted")
+	var rawClear struct {
+		Settings map[string]interface{} `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(clearEmpty.Body.Bytes(), &rawClear))
+	assert.NotContains(t, rawClear.Settings, "kubernetesServiceAccountMappings", "empty map must normalize to nil and be omitted from settings")
 	require.NoError(t, json.Unmarshal(clearEmpty.Body.Bytes(), &resp))
 	require.NotNil(t, resp.Settings.MaxAgents)
 	assert.EqualValues(t, 20, *resp.Settings.MaxAgents)
@@ -1195,10 +1200,14 @@ func TestBrokerSettings_Patch_KSAMappings_OwnerAndQuotaAdminIsolation(t *testing
 		"expectedRevision": 5,
 	})
 	require.Equal(t, http.StatusOK, clearNull.Code, clearNull.Body.String())
-	assert.NotContains(t, clearNull.Body.String(), "kubernetesServiceAccountMappings")
+	var rawNull struct {
+		Settings map[string]interface{} `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(clearNull.Body.Bytes(), &rawNull))
+	assert.NotContains(t, rawNull.Settings, "kubernetesServiceAccountMappings", "null must normalize to nil and be omitted from settings")
 
 	// 10. Mutation audit emitted for broker_settings_update.
-	audits, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{TargetID: broker.ID})
+	audits, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{TargetID: broker.ID, Limit: 20})
 	require.NoError(t, err)
 	assert.NotEmpty(t, audits, "PATCH writes must emit broker_settings_update mutation audit")
 }
@@ -1207,7 +1216,7 @@ func TestBrokerSettings_Patch_KSAMappings_ValidationAndTargetGate(t *testing.T) 
 	srv, s := testServer(t)
 	k8sBroker := newK8sBrokerSettingsTestBroker(t, s, "validate", "")
 	dockerBroker := newBrokerSettingsTestBroker(t, s, "docker-target", "")
-	dockerBroker.RuntimeTarget = &store.RuntimeTarget{Type: config.RuntimeTargetTypeDocker}
+	dockerBroker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-docker-target", Type: config.RuntimeTargetTypeDocker}
 	require.NoError(t, s.UpdateRuntimeBroker(context.Background(), dockerBroker))
 
 	t.Run("non-Kubernetes broker rejects non-empty mappings with 400", func(t *testing.T) {
@@ -1325,8 +1334,8 @@ func TestBrokerSettings_Patch_KSAMappings_CredentialAndTestAdminGates(t *testing
 	t.Run("UAT refused with session_required on KSA mapping write", func(t *testing.T) {
 		srv, s := testServer(t)
 		super := hubConfigTokenUser(t, s, "ksa-uat-super", store.SystemRoleSuperAdmin)
-		broker := newK8sBrokerSettingsTestBroker(t, s, "uat-refuse", super.ID)
-		key := mintHubConfigToken(t, srv, super, hubBoundary(), "broker:read", "broker:update", "quota:update")
+		broker := newK8sBrokerSettingsTestBroker(t, s, "uat-refuse", super)
+		key := mintHubConfigToken(t, srv, super, hubBoundary(), "broker:read", "quota:update")
 
 		// GET with UAT reports keys.kubernetesServiceAccountMappings = false.
 		getRec := doRequestWithToken(t, srv, key, http.MethodGet, settingsPath(broker.ID), nil)

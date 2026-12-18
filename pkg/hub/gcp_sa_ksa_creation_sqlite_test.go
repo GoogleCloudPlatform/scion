@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
@@ -149,7 +150,7 @@ func TestDispatcher_MappedKubernetesServiceAccount_DispatchMatrix(t *testing.T) 
 
 	broker, err := d.store.GetRuntimeBroker(ctx, baseAgent.RuntimeBrokerID)
 	require.NoError(t, err)
-	broker.RuntimeTarget = &store.RuntimeTarget{Type: config.RuntimeTargetTypeKubernetes, Namespace: "agents"}
+	broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-k8s-dispatch", Type: config.RuntimeTargetTypeKubernetes}
 	require.NoError(t, d.store.UpdateRuntimeBroker(ctx, broker))
 
 	_, err = d.store.PutBrokerSettings(ctx, broker.ID, store.BrokerSettings{
@@ -206,7 +207,7 @@ func TestDispatcher_MappedKubernetesServiceAccount_DispatchMatrix(t *testing.T) 
 
 	t.Run("Docker broker omits MappedKubernetesServiceAccount", func(t *testing.T) {
 		dockerBroker := *broker
-		dockerBroker.RuntimeTarget = &store.RuntimeTarget{Type: config.RuntimeTargetTypeDocker}
+		dockerBroker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-docker-dispatch", Type: config.RuntimeTargetTypeDocker}
 		ag := makeAssignAgent(gsaEmail, store.GCPMetadataModeAssign)
 		assert.Empty(t, d.dispatchMappedKSA(ctx, ag, &dockerBroker))
 	})
