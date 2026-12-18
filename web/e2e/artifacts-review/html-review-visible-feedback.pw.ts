@@ -175,8 +175,8 @@ test.describe('HTML review visible feedback and expanded layout (#12091)', () =>
 
     // 4. Submit pending items -> private marks replaced with shared marks without duplicates.
     await page
-      .locator('scion-html-review-panel')
-      .getByRole('button', { name: /submit/i })
+      .locator('scion-html-review-panel .toolbar')
+      .getByRole('button', { name: /^Submit \d+$/ })
       .click();
     const submitBtn = page
       .locator('scion-review-submit-dialog')

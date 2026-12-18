@@ -654,12 +654,17 @@
   }
 
   function scalarToUtf16Offset(scalars, scalarIdx) {
-    var sum = 0;
-    var limit = Math.min(scalars.length, Math.max(0, scalarIdx));
-    for (var i = 0; i < limit; i++) {
-      sum += scalars[i].length;
+    var offsets = scalars._offsets;
+    if (!offsets) {
+      offsets = new Array(scalars.length + 1);
+      offsets[0] = 0;
+      for (var i = 0; i < scalars.length; i++) {
+        offsets[i + 1] = offsets[i] + scalars[i].length;
+      }
+      scalars._offsets = offsets;
     }
-    return sum;
+    var limit = Math.min(scalars.length, Math.max(0, scalarIdx));
+    return offsets[limit];
   }
 
   function collectNodeLineSegments(tn, baseScalar, vw, vh, rectBudget, out) {

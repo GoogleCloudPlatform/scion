@@ -465,10 +465,10 @@ export function computeHTMLOverlay(input: ComputeHTMLOverlayInput): HTMLOverlayM
       kind: 'thread',
       id: ts.id,
       authorLabel: cleanFrameDisplayText(
-        ts.root.authorDisplayName || ts.root.authorRef || 'Reviewer',
+        ts.root?.authorDisplayName || ts.root?.authorRef || 'Reviewer',
         48
       ),
-      snippet: cleanFrameDisplayText(ts.root.body || '', 120),
+      snippet: cleanFrameDisplayText(ts.root?.body || '', 120),
       targetLabel: resolved.targetLabel,
       replyCount: ts.replyCount,
       quoteChanged: resolved.quoteChanged,

@@ -5718,7 +5718,9 @@ export class ScionPageArtifactDetail extends LitElement {
       },
     });
     bridge.setAllowedFiles(
-      v.files.filter((x) => x.mediaType.toLowerCase() === 'text/html').map((x) => x.path)
+      v.files
+        .filter((x) => !isRemoteFile(x) && x.mediaType.toLowerCase() === 'text/html')
+        .map((x) => x.path)
     );
     this.htmlBridge = bridge;
     const iframe =

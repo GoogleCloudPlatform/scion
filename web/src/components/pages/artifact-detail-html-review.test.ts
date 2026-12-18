@@ -60,6 +60,7 @@ function htmlArtifactMeta(seq = 2): ArtifactResponse {
       files: [
         { path: 'index.html', size: 1000, sha256: 'aa', mediaType: 'text/html' },
         { path: 'details.html', size: 800, sha256: 'bb', mediaType: 'text/html' },
+        { path: 'remote.html', size: 100, sha256: 'dd', mediaType: 'text/html', origin: 'remote' },
         { path: 'data.json', size: 248, sha256: 'cc', mediaType: 'application/json' },
       ],
     },
@@ -476,6 +477,98 @@ describe('ScionPageArtifactDetail HTML review (#12091)', () => {
     expect(parentMsgs.slice(countAfterExpiry).some((m) => m.type === 'requestVisibleLayout')).toBe(
       false
     );
+
+    helperPort?.close();
+  });
+
+  it('excludes remote text/html files from bridge allowedFiles', async () => {
+    setFeatureFlag(ARTIFACTS_HTML_REVIEWS_FLAG, true);
+    mockHtmlHub({ seq: 2 });
+
+    const el = await mountPage(`/projects/proj-1/artifacts/${ID}/v/2`);
+    const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+
+    let helperPort: MessagePort | null = null;
+    let bootstrapMsg: Record<string, unknown> | null = null;
+    Object.defineProperty(iframe, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        width: 800,
+        height: 600,
+        toJSON: () => ({}),
+      }),
+    });
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: {
+        postMessage(
+          msg: Record<string, unknown>,
+          _targetOrigin: string,
+          transfer?: Transferable[]
+        ) {
+          bootstrapMsg = msg;
+          helperPort = (transfer?.[0] as MessagePort) ?? null;
+          helperPort?.start();
+        },
+      },
+    });
+
+    (el.shadowRoot!.querySelector('.html-review-toggle') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(helperPort).not.toBeNull();
+      expect(el.shadowRoot!.querySelector('scion-html-review-panel')).not.toBeNull();
+    });
+
+    const env = {
+      protocol: 'scion.review.v1',
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+    };
+
+    // Remote HTML file must be rejected by bridge.setAllowedFiles.
+    helperPort!.postMessage({
+      ...env,
+      type: 'ready',
+      file: 'remote.html',
+      capabilities: ['element-tag', 'visible-layout'],
+    });
+    helperPort!.postMessage({
+      ...env,
+      type: 'visibleLayout',
+      file: 'remote.html',
+      tags: [{ tag: 'pricing-annual', rect: { x: 20, y: 40, width: 240, height: 100 } }],
+      blocks: [],
+      ambiguousTags: [],
+    });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.html-comment-bubble')).toBeNull();
+
+    // Local HTML file is accepted and renders the bubble.
+    helperPort!.postMessage({
+      ...env,
+      type: 'ready',
+      file: 'index.html',
+      capabilities: ['element-tag', 'visible-layout'],
+    });
+    helperPort!.postMessage({
+      ...env,
+      type: 'visibleLayout',
+      file: 'index.html',
+      tags: [{ tag: 'pricing-annual', rect: { x: 20, y: 40, width: 240, height: 100 } }],
+      blocks: [],
+      ambiguousTags: [],
+    });
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('.html-comment-bubble[data-bubble-id="tag:pricing-annual"]')
+      ).not.toBeNull();
+    });
 
     helperPort?.close();
   });

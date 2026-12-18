@@ -1152,7 +1152,10 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.emitStateSnapshot();
     } catch (err) {
       if (gen !== this.loadGen) return;
+      this.discussion = null;
       this.openThreadsCache = [];
+      this.pendingItems = [];
+      this.activeThread = null;
       this.error = err instanceof Error ? err.message : 'Failed to load HTML discussion';
       this.emitStateSnapshot();
     } finally {

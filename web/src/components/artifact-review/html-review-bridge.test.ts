@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -694,5 +697,38 @@ describe('HTMLReviewBridge', () => {
 
     bridge.destroy();
     port.close();
+  });
+
+  it('caches UTF-16 offset table in scion-review-helper.js scalarToUtf16Offset for surrogate-pair strings', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const helperSrc = readFileSync(
+      resolve(
+        here,
+        '../../../../resources/platform_skills/scion-artifacts/html-review/scion-review-helper.js'
+      ),
+      'utf8'
+    );
+    const match = helperSrc.match(
+      /function scalarToUtf16Offset\(scalars, scalarIdx\)\s*\{[\s\S]*?\n  \}/
+    );
+    expect(match).not.toBeNull();
+    const fn = new Function(`${match![0]}; return scalarToUtf16Offset;`)() as (
+      scalars: string[] & { _offsets?: number[] },
+      scalarIdx: number
+    ) => number;
+
+    const scalars = Array.from('Hi 🚀 ok 🎉!') as string[] & { _offsets?: number[] };
+    expect(scalars._offsets).toBeUndefined();
+    expect(fn(scalars, 0)).toBe(0);
+    expect(scalars._offsets).toBeDefined();
+    const cachedRef = scalars._offsets;
+    expect(fn(scalars, 3)).toBe(3);
+    expect(fn(scalars, 4)).toBe(5);
+    expect(fn(scalars, 8)).toBe(9);
+    expect(fn(scalars, 9)).toBe(11);
+    expect(fn(scalars, scalars.length)).toBe('Hi 🚀 ok 🎉!'.length);
+    expect(fn(scalars, -5)).toBe(0);
+    expect(fn(scalars, 999)).toBe('Hi 🚀 ok 🎉!'.length);
+    expect(scalars._offsets).toBe(cachedRef);
   });
 });
