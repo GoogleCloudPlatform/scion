@@ -8048,6 +8048,14 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 		// A broker policy refused the start (operator agent_policy or
 		// host-networking metadata policy). The broker's text is fixed or
 		// bounded public text, never a host path or raw runtime error.
+	case se.StatusCode == http.StatusBadRequest && code == api.LaunchCodeWorkspaceNotPermitted:
+		// Hosted broker refused an absolute workspace path. Answer with the
+		// hub's own fixed, path-free text keyed strictly on the allowlisted
+		// details.reason enum so a broker can never leak host paths or
+		// permitted-root paths through this code.
+		reason := brokerWorkspaceNotPermittedReason(se)
+		writeError(w, se.StatusCode, code, api.WorkspaceNotPermittedMessage(reason), workspaceNotPermittedClientDetails(reason))
+		return true
 	case se.StatusCode == http.StatusPreconditionFailed && code == api.BrokerErrCodeUnsupportedCapability:
 	case se.StatusCode == http.StatusPreconditionFailed &&
 		(code == api.LaunchCodePrivateStatePermissions || code == api.LaunchCodeRetiredProjectLayout):
@@ -8109,6 +8117,40 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 	}
 	writeError(w, se.StatusCode, code, msg, nil)
 	return true
+}
+
+// brokerWorkspaceNotPermittedReason returns the allowlisted
+// workspace_not_permitted reason code from se's error.details, or "" if absent
+// or unrecognized.
+func brokerWorkspaceNotPermittedReason(se *brokerStatusError) string {
+	if se == nil {
+		return ""
+	}
+	reason, _ := se.brokerErrorDetails()[api.BrokerErrDetailReason].(string)
+	return api.NormalizeWorkspaceNotPermittedReason(reason)
+}
+
+// workspaceNotPermittedClientDetails returns the allowlisted details map for a
+// relayed workspace_not_permitted refusal, or nil when reason is empty.
+func workspaceNotPermittedClientDetails(reason string) map[string]interface{} {
+	norm := api.NormalizeWorkspaceNotPermittedReason(reason)
+	if norm == "" {
+		return nil
+	}
+	return map[string]interface{}{api.BrokerErrDetailReason: norm}
+}
+
+// brokerWorkspaceNotPermittedRefusal reports whether err carries a runtime
+// broker's 400 workspace_not_permitted refusal and returns its status, code,
+// and the hub's fixed client-safe message.
+func brokerWorkspaceNotPermittedRefusal(err error) (status int, code, message string, ok bool) {
+	var se *brokerStatusError
+	if !errors.As(err, &se) || se == nil || se.StatusCode != http.StatusBadRequest ||
+		se.brokerErrorCode() != api.LaunchCodeWorkspaceNotPermitted {
+		return 0, "", "", false
+	}
+	reason := brokerWorkspaceNotPermittedReason(se)
+	return se.StatusCode, api.LaunchCodeWorkspaceNotPermitted, api.WorkspaceNotPermittedMessage(reason), true
 }
 
 // sharedDirStorageUnconfiguredRefusalMessage is the hub's fixed, path-free

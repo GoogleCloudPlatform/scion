@@ -337,11 +337,11 @@ func ValidateHostedAbsoluteWorkspace(ctx context.Context, projectPath, workspace
 		return nil
 	}
 	if projectPath == "" {
-		return newWorkspaceNotPermittedError(errors.New("hosted workspace validation: target project is not specified"))
+		return newWorkspaceNotPermittedError(api.WorkspaceNotPermittedReasonProjectPathUnresolved, errors.New("hosted workspace validation: target project is not specified"))
 	}
 	projectDir, err := config.GetResolvedProjectDir(projectPath)
 	if err != nil {
-		return newWorkspaceNotPermittedError(fmt.Errorf("resolve project path for hosted workspace validation: %w", err))
+		return newWorkspaceNotPermittedError(api.WorkspaceNotPermittedReasonProjectPathUnresolved, fmt.Errorf("resolve project path for hosted workspace validation: %w", err))
 	}
 	return validateHostedAbsoluteWorkspace(ctx, projectPath, projectDir, workspace)
 }
@@ -359,21 +359,21 @@ func validateHostedAbsoluteWorkspace(ctx context.Context, projectPath, projectDi
 // canonical resolved workspace path from runtime.ValidateWorkspaceSource.
 func validateAndResolveHostedAbsoluteWorkspace(ctx context.Context, projectPath, projectDir, workspace string) (string, error) {
 	if err := pathcanon.ValidInputPath(workspace); err != nil {
-		return "", newWorkspaceNotPermittedError(err)
+		return "", newWorkspaceNotPermittedError(api.WorkspaceNotPermittedReasonInvalidSource, err)
 	}
 	absWorkspace, err := filepath.Abs(workspace)
 	if err != nil {
-		return "", newWorkspaceNotPermittedError(fmt.Errorf("failed to resolve absolute path for workspace %s: %w", workspace, err))
+		return "", newWorkspaceNotPermittedError(api.WorkspaceNotPermittedReasonInvalidSource, fmt.Errorf("failed to resolve absolute path for workspace %s: %w", workspace, err))
 	}
 	roots, err := hostedExplicitWorkspaceRoots(ctx, projectPath, projectDir)
 	if err != nil {
-		return "", newWorkspaceNotPermittedError(err)
+		return "", newWorkspaceNotPermittedError(api.WorkspaceNotPermittedReasonRootsUnresolved, err)
 	}
 	contained := false
 	for _, root := range roots {
 		ok, werr := pathcanon.Within(root, absWorkspace)
 		if werr != nil {
-			return "", newWorkspaceNotPermittedError(werr)
+			return "", newWorkspaceNotPermittedError(api.WorkspaceNotPermittedReasonInvalidSource, werr)
 		}
 		if ok {
 			contained = true
@@ -381,22 +381,24 @@ func validateAndResolveHostedAbsoluteWorkspace(ctx context.Context, projectPath,
 		}
 	}
 	if !contained {
-		return "", newWorkspaceNotPermittedError(fmt.Errorf("workspace %q is outside the permitted project workspace root", workspace))
+		return "", newWorkspaceNotPermittedError(api.WorkspaceNotPermittedReasonOutsidePermittedRoots, fmt.Errorf("workspace %q is outside the permitted project workspace root", workspace))
 	}
 	resolved, err := runtime.ValidateWorkspaceSource(absWorkspace, roots...)
 	if err != nil {
-		return "", newWorkspaceNotPermittedError(err)
+		return "", newWorkspaceNotPermittedError(api.WorkspaceNotPermittedReasonInvalidSource, err)
 	}
 	return resolved, nil
 }
 
 // newWorkspaceNotPermittedError wraps a hosted explicit-workspace refusal as a
-// typed LaunchFailure so async launches report workspace_not_permitted with
-// fixed public text and never leak broker host paths.
-func newWorkspaceNotPermittedError(err error) error {
+// typed LaunchFailure carrying a safe reason code so launches report
+// workspace_not_permitted with fixed public text and never leak broker host
+// paths.
+func newWorkspaceNotPermittedError(reason string, err error) error {
 	return &runtime.LaunchFailure{
-		Code: api.LaunchCodeWorkspaceNotPermitted,
-		Step: api.LaunchStepLaunching,
-		Err:  err,
+		Code:   api.LaunchCodeWorkspaceNotPermitted,
+		Step:   api.LaunchStepLaunching,
+		Reason: reason,
+		Err:    err,
 	}
 }

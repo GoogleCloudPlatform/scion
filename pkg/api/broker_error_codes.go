@@ -365,3 +365,58 @@ const (
 // on, the Hub refuses a Cloud Run dispatch from a profile whose report is
 // missing or below version 3.
 const BrokerSAReportVersion = 3
+
+// Values of BrokerErrDetailReason on a broker 400 workspace_not_permitted
+// refusal. Each is a fixed, path-free category code: the broker never includes
+// host paths or permitted-root paths in the response, and the Hub maps only
+// these allowlisted codes to client-facing messages with remediation hints.
+const (
+	// WorkspaceNotPermittedReasonProjectPathUnresolved: the target project's
+	// directory could not be resolved on the broker (missing project identity,
+	// unreadable path, or invalid project path).
+	WorkspaceNotPermittedReasonProjectPathUnresolved = "project_path_unresolved"
+	// WorkspaceNotPermittedReasonRootsUnresolved: the broker could not derive
+	// any permitted containment root for the target project (e.g. global
+	// settings or storage layout could not be resolved).
+	WorkspaceNotPermittedReasonRootsUnresolved = "roots_unresolved"
+	// WorkspaceNotPermittedReasonOutsidePermittedRoots: the requested absolute
+	// workspace path falls outside the target project's permitted containment
+	// roots on this broker.
+	WorkspaceNotPermittedReasonOutsidePermittedRoots = "outside_permitted_roots"
+	// WorkspaceNotPermittedReasonInvalidSource: the requested workspace path
+	// failed input or workspace-source validation (e.g. invalid path syntax,
+	// disallowed host floor, or control-path overlap).
+	WorkspaceNotPermittedReasonInvalidSource = "invalid_source"
+)
+
+// NormalizeWorkspaceNotPermittedReason returns reason when it is one of the
+// allowlisted WorkspaceNotPermittedReason values, and "" otherwise.
+func NormalizeWorkspaceNotPermittedReason(reason string) string {
+	switch reason {
+	case WorkspaceNotPermittedReasonProjectPathUnresolved,
+		WorkspaceNotPermittedReasonRootsUnresolved,
+		WorkspaceNotPermittedReasonOutsidePermittedRoots,
+		WorkspaceNotPermittedReasonInvalidSource:
+		return reason
+	default:
+		return ""
+	}
+}
+
+// WorkspaceNotPermittedMessage returns the fixed, path-free client-facing
+// message and remediation hint for a workspace_not_permitted reason code.
+// Unknown or empty reasons return the generic remediation message.
+func WorkspaceNotPermittedMessage(reason string) string {
+	switch reason {
+	case WorkspaceNotPermittedReasonProjectPathUnresolved:
+		return "the target project workspace path could not be resolved on this broker; verify the project is initialized or run scion doctor on the broker host"
+	case WorkspaceNotPermittedReasonRootsUnresolved:
+		return "the broker could not resolve the permitted workspace roots for this project; check the broker's project storage configuration or run scion doctor on the broker host"
+	case WorkspaceNotPermittedReasonOutsidePermittedRoots:
+		return "the agent's configured workspace is an absolute path outside this broker's permitted project workspace; remove it or use a project-relative path"
+	case WorkspaceNotPermittedReasonInvalidSource:
+		return "the agent's configured workspace path is not an allowed workspace source on this broker; remove it or use a project-relative path"
+	default:
+		return "the agent workspace path is not permitted; remove any absolute workspace path or use a project-relative path"
+	}
+}

@@ -1193,13 +1193,36 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		if !s.config.WorkstationMode && req.Config != nil && req.Config.Workspace != "" && filepath.IsAbs(req.Config.Workspace) {
 			targetProjectPath, pathErr := s.hostedWorkspaceValidationProjectPath(req)
 			if pathErr != nil {
+				s.agentLifecycleLog.Warn("Hosted workspace validation refused create: target project path unresolved",
+					"agent_id", req.ID, "project_id", req.ProjectID, "reason", api.WorkspaceNotPermittedReasonProjectPathUnresolved, "error", pathErr)
 				span.SetStatus(codes.Error, api.LaunchCodeWorkspaceNotPermitted)
-				writeWorkspaceNotPermitted(w, nil)
+				writeWorkspaceNotPermitted(w, api.WorkspaceNotPermittedReasonProjectPathUnresolved, nil)
 				return
 			}
-			if err := agent.ValidateHostedAbsoluteWorkspace(ctx, targetProjectPath, req.Config.Workspace); err != nil {
+			err := agent.ValidateHostedAbsoluteWorkspace(ctx, targetProjectPath, req.Config.Workspace)
+			if err != nil && errors.Is(err, config.ErrRetiredProjectMarker) {
+				// Pre-upgrade hub-managed projects can still carry a retired
+				// regular-file .scion marker until broker.layout_repair runs.
+				// Run the launch-time layout check/repair before failing
+				// workspace validation so repairable markers migrate cleanly
+				// and disabled/unrepairable layouts report 412 retired_project_layout.
+				layoutAgentName := req.Slug
+				if layoutAgentName == "" {
+					layoutAgentName = api.Slugify(req.Name)
+				}
+				if sce := s.checkAndRepairBrokerLayout(ctx, layoutProjectSlug(req.ProjectSlug, targetProjectPath), layoutAgentName, req.Config.HubAgentDefaults); sce != nil {
+					span.SetStatus(codes.Error, sce.Code)
+					s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID)
+					return
+				}
+				err = agent.ValidateHostedAbsoluteWorkspace(ctx, targetProjectPath, req.Config.Workspace)
+			}
+			if err != nil {
+				reason, _ := workspaceNotPermittedFrom(err)
+				s.agentLifecycleLog.Warn("Hosted workspace validation refused create",
+					"agent_id", req.ID, "project_id", req.ProjectID, "reason", reason, "error", err)
 				span.SetStatus(codes.Error, api.LaunchCodeWorkspaceNotPermitted)
-				writeWorkspaceNotPermitted(w, nil)
+				writeWorkspaceNotPermitted(w, reason, nil)
 				return
 			}
 		}
@@ -2204,9 +2227,9 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				s.writeHarnessPolicyRefusal(w, d, "provision agent", req.ID, nil)
 				return
 			}
-			if workspaceNotPermittedFrom(err) {
+			if wsReason, ok := workspaceNotPermittedFrom(err); ok {
 				span.SetStatus(codes.Error, api.LaunchCodeWorkspaceNotPermitted)
-				writeWorkspaceNotPermitted(w, nil)
+				writeWorkspaceNotPermitted(w, wsReason, nil)
 				return
 			}
 			// Design §3.4 Amendment A4.2: Reprovision wraps every refusal in
@@ -2333,7 +2356,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		hostedErr, isHostedRefusal := hostedConfigRefusalFrom(err)
 		agentPolicyErr, isAgentPolicyRefusal := agentPolicyErrorFrom(err)
 		hostNetRefusalMsg, isHostNetRefusal := agent.HostNetworkRefusalMessage(err)
-		isWorkspaceNotPermitted := workspaceNotPermittedFrom(err)
+		wsReason, isWorkspaceNotPermitted := workspaceNotPermittedFrom(err)
 		storageErr, isStorageRefusal := storageMigrationRequiredFrom(err)
 		resourceErr, isResourceRefusal := resourceLimitsErrorFrom(err)
 		imageDigestErr, isImageDigestRefusal := imageDigestErrorFrom(err)
@@ -2419,7 +2442,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		case isHostNetRefusal:
 			writeAgentPolicyRefusedMessage(w, hostNetRefusalMsg, opCreateAgent, nil)
 		case isWorkspaceNotPermitted:
-			writeWorkspaceNotPermitted(w, nil)
+			writeWorkspaceNotPermitted(w, wsReason, nil)
 		case isStorageRefusal:
 			s.writeStorageMigrationRequired(w, storageErr, "create agent", req.ID, nil)
 		case isResourceRefusal:
@@ -4719,7 +4742,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		hostedErr, isHostedRefusal := hostedConfigRefusalFrom(err)
 		agentPolicyErr, isAgentPolicyRefusal := agentPolicyErrorFrom(err)
 		hostNetRefusalMsg, isHostNetRefusal := agent.HostNetworkRefusalMessage(err)
-		isWorkspaceNotPermitted := workspaceNotPermittedFrom(err)
+		wsReason, isWorkspaceNotPermitted := workspaceNotPermittedFrom(err)
 		gitRefusal, isGitRefusal := util.StartRefusalText(err)
 		storageErr, isStorageRefusal := storageMigrationRequiredFrom(err)
 		resourceErr, isResourceRefusal := resourceLimitsErrorFrom(err)
@@ -4736,7 +4759,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		case isHostNetRefusal:
 			writeAgentPolicyRefusedMessage(w, hostNetRefusalMsg, "start agent", details)
 		case isWorkspaceNotPermitted:
-			writeWorkspaceNotPermitted(w, details)
+			writeWorkspaceNotPermitted(w, wsReason, details)
 		case isStorageRefusal:
 			s.writeStorageMigrationRequired(w, storageErr, "start agent", id, details)
 		case isResourceRefusal:
@@ -5913,8 +5936,8 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 			writeAgentPolicyRefusedMessage(w, msg, "restart agent", details)
 			return
 		}
-		if workspaceNotPermittedFrom(err) {
-			writeWorkspaceNotPermitted(w, details)
+		if wsReason, ok := workspaceNotPermittedFrom(err); ok {
+			writeWorkspaceNotPermitted(w, wsReason, details)
 			return
 		}
 		if se, ok := storageMigrationRequiredFrom(err); ok {

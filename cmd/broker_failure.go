@@ -143,6 +143,8 @@ func brokerFailureCategory(bf brokerFailure) string {
 		return api.ReloadUnconfirmedMessage
 	case api.LaunchCodePrivateStatePermissions, api.LaunchCodeRetiredProjectLayout, api.LaunchCodeImageDigestRequired, api.LaunchCodeSharedDirStorageUnconfigured:
 		return launchCodeLabel(bf.Code)
+	case api.LaunchCodeWorkspaceNotPermitted:
+		return api.WorkspaceNotPermittedMessage(detail(api.BrokerErrDetailReason))
 	case api.BrokerErrCodeLocalWorktreeRefused:
 		// The broker's reason is built from fixed templates that name the
 		// cause and the fix, filled in with paths, remotes (shown without

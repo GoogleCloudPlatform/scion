@@ -290,6 +290,9 @@ func dispatchFailureTextWithDefaultTier(err error, tier *defaultTier, mode strin
 	if _, code, msg, ok := brokerSharedDirStorageRefusal(err); ok {
 		return code + ": " + msg
 	}
+	if _, code, msg, ok := brokerWorkspaceNotPermittedRefusal(err); ok {
+		return code + ": " + msg
+	}
 	// The broker's project_path_not_initialized text names a host path; the
 	// recorded text is the hub's own (ptone/scion#6647).
 	if isProjectPathNotInitialized(err) {

@@ -100,17 +100,30 @@ func writeHostedConfigRefusalDetails(w http.ResponseWriter, re *hostedguard.Refu
 }
 
 // workspaceNotPermittedFrom reports whether err is (or wraps) a typed
-// workspace_not_permitted LaunchFailure raised on a hosted broker.
-func workspaceNotPermittedFrom(err error) bool {
+// workspace_not_permitted LaunchFailure raised on a hosted broker and returns
+// its normalized safe reason code (or "" if unset/unrecognized).
+func workspaceNotPermittedFrom(err error) (string, bool) {
 	var lf *scionrt.LaunchFailure
-	return errors.As(err, &lf) && lf.Code == api.LaunchCodeWorkspaceNotPermitted
+	if !errors.As(err, &lf) || lf.Code != api.LaunchCodeWorkspaceNotPermitted {
+		return "", false
+	}
+	return api.NormalizeWorkspaceNotPermittedReason(lf.Reason), true
 }
 
 // writeWorkspaceNotPermitted writes a hosted explicit-workspace refusal as a
-// 400 with the workspace_not_permitted code and fixed public text (never
-// leaking broker host paths).
-func writeWorkspaceNotPermitted(w http.ResponseWriter, details map[string]interface{}) {
-	writeError(w, http.StatusBadRequest, api.LaunchCodeWorkspaceNotPermitted, launchFailureText[api.LaunchCodeWorkspaceNotPermitted], details)
+// 400 with the workspace_not_permitted code, a safe reason code in details
+// (when known), and fixed public text (never leaking broker host paths).
+func writeWorkspaceNotPermitted(w http.ResponseWriter, reason string, details map[string]interface{}) {
+	norm := api.NormalizeWorkspaceNotPermittedReason(reason)
+	out := details
+	if norm != "" {
+		out = make(map[string]interface{}, len(details)+1)
+		for k, v := range details {
+			out[k] = v
+		}
+		out[api.BrokerErrDetailReason] = norm
+	}
+	writeError(w, http.StatusBadRequest, api.LaunchCodeWorkspaceNotPermitted, api.WorkspaceNotPermittedMessage(norm), out)
 }
 
 // hostedWorkspaceValidationProjectPath derives the target project's root path

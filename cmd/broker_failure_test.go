@@ -486,3 +486,56 @@ func TestWrapHubError_SharedDirStorageUnconfigured(t *testing.T) {
 		assert.Contains(t, text, "broker code: "+api.LaunchCodeSharedDirStorageUnconfigured)
 	})
 }
+
+func TestWrapHubError_WorkspaceNotPermitted(t *testing.T) {
+	reasons := []string{
+		api.WorkspaceNotPermittedReasonProjectPathUnresolved,
+		api.WorkspaceNotPermittedReasonRootsUnresolved,
+		api.WorkspaceNotPermittedReasonOutsidePermittedRoots,
+		api.WorkspaceNotPermittedReasonInvalidSource,
+		"",
+	}
+	for _, reason := range reasons {
+		name := reason
+		if name == "" {
+			name = "no_reason"
+		}
+		t.Run("relayed_400_"+name, func(t *testing.T) {
+			details := map[string]interface{}(nil)
+			if reason != "" {
+				details = map[string]interface{}{api.BrokerErrDetailReason: reason}
+			}
+			apiErr := &apiclient.APIError{
+				StatusCode: http.StatusBadRequest,
+				Code:       api.LaunchCodeWorkspaceNotPermitted,
+				Message:    api.WorkspaceNotPermittedMessage(reason),
+				Details:    details,
+				RequestID:  "req-ws-400",
+			}
+			wrapped := wrapHubError(fmt.Errorf("failed to create agent via Hub: %w", apiErr))
+			require.Error(t, wrapped)
+			text := wrapped.Error()
+			assert.Contains(t, text, api.LaunchCodeWorkspaceNotPermitted)
+			assert.Contains(t, text, api.WorkspaceNotPermittedMessage(reason))
+			assert.Contains(t, text, "status: 400")
+		})
+		t.Run("502_fallback_"+name, func(t *testing.T) {
+			details := map[string]interface{}(nil)
+			if reason != "" {
+				details = map[string]interface{}{api.BrokerErrDetailReason: reason}
+			}
+			apiErr := &apiclient.APIError{
+				StatusCode: http.StatusBadGateway,
+				Code:       "runtime_error",
+				Message:    fmt.Sprintf("Failed to dispatch to runtime broker: runtime broker returned error 400 (%s)", api.LaunchCodeWorkspaceNotPermitted),
+				Details:    details,
+				RequestID:  "req-ws-502",
+			}
+			wrapped := wrapHubError(fmt.Errorf("failed to create agent via Hub: %w", apiErr))
+			require.Error(t, wrapped)
+			text := wrapped.Error()
+			assert.Contains(t, text, api.WorkspaceNotPermittedMessage(reason))
+			assert.Contains(t, text, "broker code: "+api.LaunchCodeWorkspaceNotPermitted)
+		})
+	}
+}
