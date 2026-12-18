@@ -221,7 +221,7 @@ func runTrigramIndexDDL(ctx context.Context, conn *sql.Conn, schemaName, extSche
 	rebuilt := false
 	if dropInvalid {
 		logger.Warn("chat search: dropping invalid trigram index from an interrupted build before rebuilding",
-			"index", ChatSearchTrigramIndexName,
+			"index_name", ChatSearchTrigramIndexName,
 			"schema", schemaName,
 		)
 		dropStmt := fmt.Sprintf(`DROP INDEX CONCURRENTLY IF EXISTS %s`,

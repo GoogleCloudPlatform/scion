@@ -217,5 +217,5 @@ func (e *deletionEngine) recheckInDoubt() (deletionOutcome, bool) {
 
 func (s *Server) logInDoubtOutcome(agentID string, claim int64, out deletionOutcome) {
 	s.agentLifecycleLog.Info("in_doubt delete: engine finished",
-		"agent_id", agentID, "claim", claim, "outcome", int(out.kind), "code", out.code)
+		"agent_id", agentID, "claim", claim, "outcome_kind", int(out.kind), "code", out.code)
 }

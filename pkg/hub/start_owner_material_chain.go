@@ -240,7 +240,7 @@ func (g *ownerMaterialGate) flush(ctx context.Context, site string) {
 		}
 		log.WarnContext(ctx, ownerMaterialWithheldMsg,
 			"site", site, "agent_id", agent.ID, "reason", k.reason,
-			"secrets", c.Secrets(), "env_vars", c.EnvVars())
+			"secret_count", c.Secrets(), "env_var_count", c.EnvVars())
 	}
 	g.counts = nil
 }

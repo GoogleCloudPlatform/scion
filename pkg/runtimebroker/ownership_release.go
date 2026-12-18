@@ -321,7 +321,7 @@ func (s *Server) abandonOwnedCreate(ctx context.Context, a *ownedCreateAbandon) 
 			"agent_id", a.key.agentID, "project_id", a.key.projectID, "run_id", a.key.runID, "slug", a.slug, "name", a.name)
 	case outcome == abandonRunRemoved:
 		s.agentLifecycleLog.Info("Failed create: run removed; the slug stays reserved until the agent's files are removed by its delete",
-			"agent_id", a.key.agentID, "project_id", a.key.projectID, "run_id", a.key.runID, "slug", a.slug, "files", files.String())
+			"agent_id", a.key.agentID, "project_id", a.key.projectID, "run_id", a.key.runID, "slug", a.slug, "files_proof", files.String())
 	}
 }
 

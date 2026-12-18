@@ -361,7 +361,7 @@ func (r *CloudRunRuntime) DeleteResource(ctx context.Context, h api.ResourceHand
 			d := cloudRunRefusalBackoff[min(refusals, len(cloudRunRefusalBackoff)-1)]
 			refusals++
 			runtimeLog().Info("Launch cleanup: Cloud Run refused the delete; retrying",
-				"instance", h.Name, "run_id", h.UID, "after", d, "error", err)
+				"instance", h.Name, "run_id", h.UID, "retry_in", d, "error", err)
 			if serr := cloudRunSleep(budget, d); serr != nil {
 				return overBudget(serr, err)
 			}

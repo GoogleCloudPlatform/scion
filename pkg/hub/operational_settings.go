@@ -2271,7 +2271,7 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	if defaultRole != "" && !s.experimentEnabled(experiments.CustomDefaultUserRole) {
 		if n := normalizedDefaultRole(defaultRole); n != defaultRole {
 			slog.Warn("invalid default_user_role, using member",
-				"configured", defaultRole, "allowed", []string{store.UserRoleMember, store.UserRoleViewer})
+				"configured", defaultRole, "allowed_roles", []string{store.UserRoleMember, store.UserRoleViewer})
 			defaultRole = n
 		}
 	}
@@ -2639,7 +2639,7 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 			}
 			slog.Info("Settings overlay updated with DB-backed runtimes/profiles/harness_configs",
 				"runtimes", len(snap.Runtimes),
-				"profiles", len(snap.Profiles),
+				"profile_count", len(snap.Profiles),
 				"harness_configs", len(snap.HarnessConfigs),
 			)
 		}

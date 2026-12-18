@@ -117,7 +117,7 @@ func PruneSQLiteSnapshots(file string, labelPatterns, keep []string, maxAge time
 			continue
 		}
 		slog.Info("database snapshot retention: removed a database snapshot unused for more than the retention period",
-			"path", path, "age", age.Round(time.Second).String(), "bytes", info.Size(), "retention", maxAge.String())
+			"path", path, "age", age.Round(time.Second), "bytes", info.Size(), "retention", maxAge)
 		removed = append(removed, path)
 	}
 	return removed

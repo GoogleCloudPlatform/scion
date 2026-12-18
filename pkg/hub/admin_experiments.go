@@ -337,11 +337,11 @@ func logExperimentOverrideChanges(before, after map[string]bool, req map[string]
 		afterVal, hasAfter := after[name]
 		switch {
 		case hadBefore && !hasAfter:
-			slog.Info("experiment override removed", "experiment", name, "from", beforeVal, "actor", actor)
+			slog.Info("experiment override removed", "experiment", name, "from_enabled", beforeVal, "actor", actor)
 		case !hadBefore && hasAfter:
-			slog.Info("experiment override set", "experiment", name, "to", afterVal, "actor", actor)
+			slog.Info("experiment override set", "experiment", name, "to_enabled", afterVal, "actor", actor)
 		case hadBefore && hasAfter && beforeVal != afterVal:
-			slog.Info("experiment override changed", "experiment", name, "from", beforeVal, "to", afterVal, "actor", actor)
+			slog.Info("experiment override changed", "experiment", name, "from_enabled", beforeVal, "to_enabled", afterVal, "actor", actor)
 		}
 	}
 }

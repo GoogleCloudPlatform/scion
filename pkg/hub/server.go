@@ -7208,7 +7208,7 @@ func (s *Server) agentStalledDetectionHandler() func(ctx context.Context) {
 
 		if len(agents) > 0 {
 			slog.Info("Scheduler: marked stalled agents",
-				"count", len(agents), "threshold", stalledThreshold, "thinking_threshold", thinkingThreshold)
+				"count", len(agents), "stalled_threshold", stalledThreshold, "thinking_threshold", thinkingThreshold)
 		}
 
 		// Auto-suspend stalled agents if enabled.

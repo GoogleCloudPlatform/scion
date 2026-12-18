@@ -492,8 +492,8 @@ func (s *Server) handleCreateProjectJiraBinding(w http.ResponseWriter, r *http.R
 		"project_id", project.ID,
 		"jira_project_id", res.Binding.JiraProjectID,
 		"jira_project_key", res.Binding.JiraProjectKey,
-		"created", res.Created,
-		"updated", res.Updated,
+		"binding_created", res.Created,
+		"binding_updated", res.Updated,
 	)
 
 	linkStatus := res.DerivedStatus

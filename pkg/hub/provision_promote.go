@@ -121,7 +121,7 @@ func (s *Server) promoteLegacyProvisionMarkers(ctx context.Context) legacyPromot
 	}
 	if counts.promoted+counts.cleaned+counts.failed+counts.notReached > 0 {
 		logger.Info("provisioning state promotion: pass finished",
-			"promoted", counts.promoted, "cleaned", counts.cleaned, "unchanged", counts.unchanged,
+			"promoted_count", counts.promoted, "cleaned", counts.cleaned, "unchanged_count", counts.unchanged,
 			"failed", counts.failed, "not_reached", counts.notReached)
 	}
 	return counts

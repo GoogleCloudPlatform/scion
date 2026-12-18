@@ -418,5 +418,5 @@ func warnProjectGuardKeysOnce(files, keys []string) {
 		extra := len(displayKeys) - maxProjectGuardWarnKeys
 		displayKeys = append(append([]string(nil), displayKeys[:maxProjectGuardWarnKeys]...), fmt.Sprintf("+%d more", extra))
 	}
-	slog.Warn(projectGuardWarnMessage, "keys", displayKeys, "files", sortedFiles)
+	slog.Warn(projectGuardWarnMessage, "keys", displayKeys, "settings_files", sortedFiles)
 }

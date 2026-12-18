@@ -246,7 +246,7 @@ func (s *Sweeper) RunTick(ctx context.Context) TickStats {
 			"reconciled", stats.Reconciled,
 			"none", stats.None,
 			"unrecoverable", stats.Unrecoverable,
-			"error", stats.Error,
+			"errored", stats.Error,
 		)
 	}
 	return stats

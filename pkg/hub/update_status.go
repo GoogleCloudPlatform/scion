@@ -397,7 +397,7 @@ func (s *Server) reconcilePendingUpdate(ctx context.Context, running string) err
 			}
 		}
 		log.Info("Reconciled pending update", "run_id", p.RunID, "from", p.From, "to", p.To,
-			"running", running, "status", status)
+			"running_version", running, "status", status)
 	}
 
 	if found {

@@ -579,7 +579,7 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 		// already recorded this launch as over; the broker must remove what
 		// it just started rather than leave it running.
 		s.agentLifecycleLog.Warn("runLaunch: succeeded report was answered after the Hub ended the launch; cleaning up",
-			"agent_id", rec.AgentID, "launch_id", rec.ID, "result", result)
+			"agent_id", rec.AgentID, "launch_id", rec.ID, "launch_result", result)
 		s.cleanupAbortedLaunch(lc.mgr, rec, lc)
 		return
 	}

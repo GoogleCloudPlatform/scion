@@ -630,7 +630,7 @@ func TestUTCTimestampAutoRun_UnparseableLeftover(t *testing.T) {
 
 // TestUTCTimestampAutoRun_ReusesEarlierSnapshot: a snapshot left by an
 // earlier run or boot repair is reused, logged with its path and its age
-// from the file name; a name without a time logs age=unknown.
+// from the file name; a name without a time logs snapshot_age=unknown.
 func TestUTCTimestampAutoRun_ReusesEarlierSnapshot(t *testing.T) {
 	for _, c := range []struct {
 		suffix  string
@@ -651,10 +651,10 @@ func TestUTCTimestampAutoRun_ReusesEarlierSnapshot(t *testing.T) {
 			assert.Contains(t, out, "reusing the database snapshot")
 			assert.Contains(t, out, earlier)
 			if c.unknown {
-				assert.Contains(t, out, "age=unknown")
+				assert.Contains(t, out, "snapshot_age=unknown")
 			} else {
-				assert.NotContains(t, out, "age=unknown")
-				assert.Contains(t, out, " age=")
+				assert.NotContains(t, out, "snapshot_age=unknown")
+				assert.Contains(t, out, " snapshot_age=")
 			}
 			m, err := filepath.Glob(path + "." + entadapter.UTCTimestampSnapshotLabel + "-*.bak")
 			require.NoError(t, err)
