@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -191,6 +192,34 @@ type TriggerActionSpec struct {
 	// react action fields (ptone/scion#12066).
 	Emoji     string `json:"emoji,omitempty"`
 	EmojiName string `json:"emojiName,omitempty"`
+
+	// unknownFields records any unrecognised JSON keys present when decoding a
+	// react action so validateActionSpecFields enforces a strict allowlist at
+	// the HTTP authoring boundary.
+	unknownFields []string
+}
+
+// UnmarshalJSON decodes TriggerActionSpec and, for react actions, records any
+// unknown top-level JSON keys so authoring rejects them with 400.
+func (s *TriggerActionSpec) UnmarshalJSON(data []byte) error {
+	type alias TriggerActionSpec
+	var dec alias
+	if err := json.Unmarshal(data, &dec); err != nil {
+		return err
+	}
+	*s = TriggerActionSpec(dec)
+	if s.Type == store.TriggerActionReact {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(data, &raw); err == nil {
+			for k := range raw {
+				if k != "type" && k != "emoji" && k != "emojiName" {
+					s.unknownFields = append(s.unknownFields, k)
+				}
+			}
+			sort.Strings(s.unknownFields)
+		}
+	}
+	return nil
 }
 
 // TriggerSubjectSpec configures per-subject handling for a trigger.

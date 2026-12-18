@@ -418,6 +418,7 @@ type TriggerRenderSlots struct {
 	ReuseMessage *TriggerRenderSlotResult           `json:"reuseMessage,omitempty"`
 	Message      *TriggerRenderSlotResult           `json:"message,omitempty"`
 	Body         *TriggerRenderSlotResult           `json:"body,omitempty"`
+	Emoji        *TriggerRenderSlotResult           `json:"emoji,omitempty"`
 }
 
 // TriggerRenderError describes one compile or render failure for a slot.

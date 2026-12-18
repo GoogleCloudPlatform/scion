@@ -16,6 +16,7 @@ pkg/hub/action_github_comment.go | 8
 pkg/hub/action_inbox.go | 10
 pkg/hub/action_message.go | 3
 pkg/hub/action_provider_fire.go | 1
+pkg/hub/action_react.go | 0
 pkg/hub/admin_allow_list.go | 6
 pkg/hub/admin_chat_retention.go | 5
 pkg/hub/admin_decision_retention.go | 5

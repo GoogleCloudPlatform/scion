@@ -112,11 +112,11 @@ type reactAction struct {
 }
 
 var (
-	_ FireAction           = (*reactAction)(nil)
-	_ FirePayloadValidator = (*reactAction)(nil)
-	_ FirePreauthorizer    = (*reactAction)(nil)
-	_ FireErrorSanitizer   = (*reactAction)(nil)
-	_ FirePreFireGuarded   = (*reactAction)(nil)
+	_ FireAction            = (*reactAction)(nil)
+	_ FirePayloadValidator  = (*reactAction)(nil)
+	_ FirePreauthorizer     = (*reactAction)(nil)
+	_ FireErrorSanitizer    = (*reactAction)(nil)
+	_ FirePreFireGuarded    = (*reactAction)(nil)
 	_ FireDeliveryGateOwner = (*reactAction)(nil)
 )
 

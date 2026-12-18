@@ -39,7 +39,8 @@ func effectiveTriggerActions(tr *hubclient.Trigger) []hubclient.TriggerActionSpe
 		tr.Action.AgentName != "" ||
 		tr.Action.Message != "" ||
 		tr.Action.Template != "" ||
-		tr.Action.Body != "" {
+		tr.Action.Body != "" ||
+		tr.Action.Emoji != "" {
 		act := tr.Action
 		if strings.TrimSpace(act.Type) == "" {
 			act.Type = "message"
@@ -65,6 +66,7 @@ type triggerActionGroup struct {
 	historySince  string
 	comment       string
 	replyInThread bool
+	emoji         string
 	dispatch      dispatchAgentFlagValues
 	changed       map[string]bool
 }
@@ -225,9 +227,10 @@ func bindGroupedTriggerActionFlags(
 	dispatchTarget *dispatchAgentFlagValues,
 	commentTarget *string,
 	replyInThreadTarget *bool,
+	emojiTarget *string,
 ) {
 	bindGroupedString(fs, actionTarget, "action", actionDefault,
-		"Action kind (message, dispatch-agent, or github.comment; repeatable with per-action flags grouped after each --action)",
+		"Action kind (message, dispatch-agent, github.comment, or react; repeatable with per-action flags grouped after each --action)",
 		func(v string) { c.startAction(v) })
 	bindGroupedString(fs, agentTarget, "agent", "",
 		"Target agent name or ID (message action)",
@@ -318,6 +321,11 @@ func bindGroupedTriggerActionFlags(
 			"Reply under the review comment thread instead of the PR/issue conversation (requires --comment)",
 			func(v bool) { g := c.current(); g.replyInThread = v; g.markChanged("reply-in-thread") })
 	}
+	if emojiTarget != nil {
+		bindGroupedString(fs, emojiTarget, "emoji", "",
+			"Emoji glyph or shortcode for react actions (chat triggers only)",
+			func(v string) { g := c.current(); g.emoji = v; g.markChanged("emoji") })
+	}
 }
 
 func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubclient.TriggerActionSpec, []string, error) {
@@ -359,6 +367,9 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 		}
 		if ackCommentExplicit {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--ack-comment cannot be used with --action message")
+		}
+		if g.changed["emoji"] || strings.TrimSpace(g.emoji) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action message")
 		}
 		agentRef := strings.TrimSpace(g.agent)
 		if agentRef == "" {
@@ -433,6 +444,9 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 		if ackCommentExplicit && strings.TrimSpace(g.dispatch.ackComment) == "" {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--ack-comment cannot be empty")
 		}
+		if g.changed["emoji"] || strings.TrimSpace(g.emoji) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action dispatch-agent")
+		}
 		return buildDispatchAgentActionSpec(&g.dispatch, allowExplicit)
 
 	case store.TriggerActionGitHubComment:
@@ -457,7 +471,44 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 		if ackCommentExplicit {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--ack-comment cannot be used with --action github.comment")
 		}
+		if g.changed["emoji"] || strings.TrimSpace(g.emoji) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action github.comment")
+		}
 		return buildGitHubCommentActionSpec(g.comment, g.replyInThread, g.dispatch.allow, allowExplicit)
+
+	case store.TriggerActionReact:
+		if badFlag, ok := hasMessageFlagValues(g.agent, g.message, g.interrupt, g.wake, g.plain); ok {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("%s cannot be used with --action react", badFlag)
+		}
+		if strings.TrimSpace(g.offline) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--offline cannot be used with --action react")
+		}
+		if strings.TrimSpace(g.queueTTL) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--queue-ttl cannot be used with --action react")
+		}
+		if strings.TrimSpace(g.history) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--history cannot be used with --action react")
+		}
+		if strings.TrimSpace(g.historySince) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--history-since cannot be used with --action react")
+		}
+		if badFlag, ok := hasDispatchAgentFlagValues(&g.dispatch); ok {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("%s cannot be used with --action react", badFlag)
+		}
+		if ackCommentExplicit {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--ack-comment cannot be used with --action react")
+		}
+		if allowExplicit || len(g.dispatch.allow) > 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--allow cannot be used with --action react")
+		}
+		emoji := strings.TrimSpace(g.emoji)
+		if emoji == "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji is required for --action react")
+		}
+		return hubclient.TriggerActionSpec{
+			Type:  store.TriggerActionReact,
+			Emoji: emoji,
+		}, nil, nil
 
 	default:
 		return hubclient.TriggerActionSpec{}, nil, newUsageError("unsupported --action %q", triggerTerminalText(g.kind, false))
