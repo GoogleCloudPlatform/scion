@@ -100,6 +100,23 @@ func TestDefaultTemplateZshrc_InteractiveZshWithDebianBashrc(t *testing.T) {
 		assert.Equal(t, 1, countString(pathEntries, userBin), "PATH should include ~/bin exactly once even after re-sourcing")
 	})
 
+	t.Run("zsh does not add empty PATH entry when PATH starts empty", func(t *testing.T) {
+		cmd := exec.Command(zshPath, "--no-globalrcs", "-i", "-c",
+			`PATH=""; source ~/.zshrc; print -r -- "PATH=$PATH"`)
+		cmd.Env = baseEnv
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+
+		err := cmd.Run()
+		require.NoError(t, err, "zsh -i with empty PATH failed; stderr=%q", stderr.String())
+		assert.Empty(t, stderr.String())
+
+		gotPath := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stdout.String()), "PATH="))
+		assert.Equal(t, localBin+":"+userBin, gotPath,
+			"PATH should contain only the user bin directories without leading or trailing colons")
+	})
+
 	t.Run("bash still sources .bashrc as before", func(t *testing.T) {
 		bashPath, err := exec.LookPath("bash")
 		if err != nil {

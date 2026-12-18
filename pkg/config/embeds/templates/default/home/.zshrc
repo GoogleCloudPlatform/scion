@@ -6,7 +6,7 @@
 for _scion_bin in "$HOME/bin" "$HOME/.local/bin"; do
     case ":$PATH:" in
         *":$_scion_bin:"*) ;;
-        *) [ -d "$_scion_bin" ] && PATH="$_scion_bin:$PATH" ;;
+        *) [ -d "$_scion_bin" ] && PATH="$_scion_bin${PATH:+:$PATH}" ;;
     esac
 done
 unset _scion_bin
