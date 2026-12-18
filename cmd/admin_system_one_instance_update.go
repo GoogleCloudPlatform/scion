@@ -306,7 +306,9 @@ func runAdminSystemOneInstanceUpdate(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	// If --quota-project was supplied without --option or --clear-options,
-	// preserve any other stored user-visible options by reading the current instance.
+	// preserve any other stored user-visible options by reading the current
+	// instance, and default expectedRevision from that read to prevent a
+	// concurrent options edit from being silently overwritten.
 	if hasQuotaProject && !hasOption && !hasClearOptions {
 		existing, getErr := svc.GetInstance(ctx, name)
 		if getErr != nil {
@@ -320,6 +322,10 @@ func runAdminSystemOneInstanceUpdate(cmd *cobra.Command, args []string) error {
 			delete(merged, provider.OptionQuotaProject)
 		}
 		req.Options = &merged
+		if req.ExpectedRevision == nil && existing.Revision > 0 {
+			rev := existing.Revision
+			req.ExpectedRevision = &rev
+		}
 	} else if hasQuotaProject && hasClearOptions && qp != "" {
 		merged := map[string]string{provider.OptionQuotaProject: qp}
 		req.Options = &merged

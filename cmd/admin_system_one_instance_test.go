@@ -730,6 +730,7 @@ func TestAdminSystemOne_AgentModeHidden(t *testing.T) {
 		"admin.system-one",
 		"admin.system-one.instance",
 		"admin.system-one.instance.create",
+		"admin.system-one.instance.update",
 		"admin.system-one.instance.list",
 		"admin.system-one.instance.delete",
 		"admin.system-one.instance.probe",
@@ -745,6 +746,7 @@ func TestAdminSystemOne_AgentModeHidden(t *testing.T) {
 		"admin.system-one",
 		"admin.system-one.instance",
 		"admin.system-one.instance.create",
+		"admin.system-one.instance.update",
 		"admin.system-one.instance.list",
 		"admin.system-one.instance.delete",
 		"admin.system-one.instance.probe",
@@ -759,6 +761,7 @@ func TestAdminSystemOne_WindowsGateAllowsSystemOneWhileGatingPromote(t *testing.
 		path string
 	}{
 		{[]string{"admin", "system-one", "instance", "create"}, "admin.system-one.instance.create"},
+		{[]string{"admin", "system-one", "instance", "update"}, "admin.system-one.instance.update"},
 		{[]string{"admin", "system-one", "instance", "list"}, "admin.system-one.instance.list"},
 		{[]string{"admin", "system-one", "instance", "delete"}, "admin.system-one.instance.delete"},
 		{[]string{"admin", "system-one", "instance", "probe"}, "admin.system-one.instance.probe"},
@@ -1564,10 +1567,11 @@ func TestAdminSystemOneUpdate(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method == http.MethodGet {
 				_ = json.NewEncoder(w).Encode(hubclient.SystemOneInstance{
-					ID:      "inst-3",
-					Name:    "gem-adc",
-					Adapter: "gemini_decisions",
-					Options: map[string]string{"existing_opt": "keep"},
+					ID:       "inst-3",
+					Name:     "gem-adc",
+					Adapter:  "gemini_decisions",
+					Options:  map[string]string{"existing_opt": "keep"},
+					Revision: 4,
 				})
 				return
 			}
@@ -1599,5 +1603,7 @@ func TestAdminSystemOneUpdate(t *testing.T) {
 		require.NotNil(t, adcCaptured.Options)
 		assert.Equal(t, "keep", (*adcCaptured.Options)["existing_opt"])
 		assert.Equal(t, "billing-proj-99", (*adcCaptured.Options)["quota_project"])
+		require.NotNil(t, adcCaptured.ExpectedRevision)
+		assert.Equal(t, int64(4), *adcCaptured.ExpectedRevision)
 	})
 }

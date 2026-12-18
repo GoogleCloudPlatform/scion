@@ -135,21 +135,45 @@ func TestSystemOneInstances_AuthzAndGating(t *testing.T) {
 		superAdmin, err := s.GetUser(ctx, hubConfigTokenUser(t, s, "s1-off-super", store.SystemRoleSuperAdmin))
 		require.NoError(t, err)
 
+		// Seed inst-a in the store so GET/PATCH/DELETE/probe/projects on
+		// /instances/inst-a can only answer 404 via the hub.system_one gate,
+		// not via a missing-instance lookup.
+		require.NoError(t, s.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
+			ID:       uuid.NewString(),
+			Name:     "inst-a",
+			Adapter:  "typesafe",
+			Model:    "jev-1.14.0",
+			Endpoint: "https://api.typesafe.ai",
+			Auth: store.SystemOneInstanceAuth{
+				Kind:       store.SystemOneAuthKindAPIKey,
+				SecretName: "systemone.instance.seeded-inst-a",
+			},
+			Enabled:   true,
+			CreatedBy: superAdmin.ID,
+			UpdatedBy: superAdmin.ID,
+		}))
+
 		for _, tc := range []struct {
 			method string
 			path   string
 			body   any
 		}{
 			{http.MethodGet, systemOneAdminPath, nil},
-			{http.MethodPost, systemOneAdminPath, map[string]any{"name": "inst-a", "adapter": "typesafe", "model": "jev-1.14.0", "auth": map[string]any{"kind": "api_key", "apiKey": "k"}}},
+			{http.MethodPost, systemOneAdminPath, map[string]any{"name": "inst-b", "adapter": "typesafe", "model": "jev-1.14.0", "auth": map[string]any{"kind": "api_key", "apiKey": "k"}}},
 			{http.MethodGet, systemOneAdminPath + "/inst-a", nil},
 			{http.MethodPatch, systemOneAdminPath + "/inst-a", map[string]any{"enabled": false}},
 			{http.MethodDelete, systemOneAdminPath + "/inst-a", nil},
+			{http.MethodGet, systemOneAdminPath + "/inst-a/projects", nil},
 			{http.MethodPost, systemOneAdminPath + "/inst-a/probe", map[string]any{"models": true}},
 		} {
 			rec := doRequestAsUser(t, srv, superAdmin, tc.method, tc.path, tc.body)
 			assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s when hub.system_one is off: %s", tc.method, tc.path, rec.Body.String())
 		}
+
+		// Confirm inst-a was neither mutated by PATCH nor deleted by DELETE.
+		stillThere, err := s.GetSystemOneInstanceByName(ctx, "inst-a")
+		require.NoError(t, err)
+		assert.True(t, stillThere.Enabled)
 	})
 
 	t.Run("role seeding permissions", func(t *testing.T) {
