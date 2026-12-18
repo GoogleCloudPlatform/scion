@@ -539,8 +539,18 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 					if proxyUser != nil {
 						// A driver principal is a transport, never a user
 						// (WS2): refused before provisioning, and never
-						// served as itself.
+						// served as itself. Opaque-origin artifact view
+						// subresources (GET/HEAD /api/v1/artifacts/view/...)
+						// carry no session cookie or Hub bearer token under
+						// an authenticating proxy; dispatch them without any
+						// identity (AuthTypeSignedURL) so the artifact view
+						// handler validates the HMAC capability itself.
 						if cfg.DriverPrincipals.contains(proxyUser.Email) {
+							if isArtifactViewRequest(r) {
+								ctx = contextWithAuthType(ctx, AuthTypeSignedURL)
+								serveAfterAuth(w, next, r.WithContext(ctx))
+								return
+							}
 							log.Warn("Proxy auth: refusing a driver principal on the API",
 								"reason", driverPrincipalNoSessionReason,
 								"path", logging.RequestPath(r))
