@@ -146,9 +146,9 @@ var settingsAPICoverage = map[string]settingsAPIUse{
 	"DELETE /api/v1/users/me/injected-skills/{id}": {op: "user.skillinjection.update", cli: [][]string{{"user", "skills", "remove"}}},
 	"PUT /api/v1/users/me/injected-skills":         {op: "user.skillinjection.update", webOnly: "replaces the whole list; the CLI edits entries with user skills add and remove"},
 
-	"GET /api/v1/runtime-brokers/{id}/settings":   {op: "broker.read", cli: [][]string{{"runtime-broker", "convert"}}},
+	"GET /api/v1/runtime-brokers/{id}/settings":   {op: "broker.read", cli: [][]string{{"runtime-broker", "convert"}, {"runtime-broker", "sa-mappings", "list"}, {"runtime-broker", "sa-mappings", "set"}, {"runtime-broker", "sa-mappings", "unset"}, {"runtime-broker", "sa-mappings", "clear"}}},
 	"PUT /api/v1/runtime-brokers/{id}/settings":   {op: "quota.brokersettings.update", webOnly: settingsNoCLIYet},
-	"PATCH /api/v1/runtime-brokers/{id}/settings": {op: "quota.brokersettings.update", webOnly: settingsNoCLIYet},
+	"PATCH /api/v1/runtime-brokers/{id}/settings": {op: "quota.brokersettings.update", cli: [][]string{{"runtime-broker", "sa-mappings", "set"}, {"runtime-broker", "sa-mappings", "unset"}, {"runtime-broker", "sa-mappings", "clear"}}},
 
 	"GET /api/v1/hub/settings/injected-skills": {op: "hub.injectedskills.read", webOnly: settingsNoCLIYet},
 	"PUT /api/v1/hub/settings/injected-skills": {op: "hub.settings.update", webOnly: settingsNoCLIYet},

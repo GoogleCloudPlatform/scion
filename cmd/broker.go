@@ -123,7 +123,8 @@ Commands:
   provide      Add this broker as a provider for a project
   withdraw     Remove this broker as a provider from a project
   prewarm      Prewarm rootless Podman keep-id image layers
-  convert      Plan, apply or roll back a move to flat Runtime Brokers (experimental)`,
+  convert      Plan, apply or roll back a move to flat Runtime Brokers (experimental)
+  sa-mappings  Manage Hub-managed Kubernetes ServiceAccount mappings`,
 }
 
 // brokerRegisterCmd registers this broker with the Hub

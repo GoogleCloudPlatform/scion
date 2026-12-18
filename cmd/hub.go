@@ -2333,6 +2333,13 @@ func runHubBrokersInfo(cmd *cobra.Command, args []string) error {
 	if broker.RuntimeTarget != nil {
 		fmt.Println()
 		writeRuntimeTargetSections(os.Stdout, broker.RuntimeTarget, broker.RuntimeTargetPresentation, broker.RuntimeTargetPresentationObservedAt)
+		if broker.RuntimeTarget.Type == config.RuntimeTargetTypeKubernetes {
+			if getter, ok := client.RuntimeBrokers().(hubclient.RuntimeBrokerSettingsGetter); ok {
+				if brokerSettings, err := getter.GetSettings(ctx, broker.ID); err == nil && brokerSettings != nil {
+					fmt.Printf("KSA Mappings: %d Hub-managed\n", len(brokerSettings.Settings.KubernetesServiceAccountMappings))
+				}
+			}
+		}
 	}
 
 	// Show projects
