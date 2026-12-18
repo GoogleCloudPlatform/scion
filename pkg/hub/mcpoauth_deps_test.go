@@ -65,7 +65,7 @@ func TestMCPOAuthDeps_InteractiveHumanCaller(t *testing.T) {
 	deps := mcpOAuthDeps{s: srv}
 	baseUser := NewAuthenticatedUser(activeUser.ID, activeUser.Email, activeUser.DisplayName, activeUser.Role, "session")
 	suspendedIdent := NewAuthenticatedUser(suspendedUser.ID, suspendedUser.Email, suspendedUser.DisplayName, suspendedUser.Role, "session")
-	reservedIdent := NewAuthenticatedUser(activeUser.ID, "test-admin@scion-test.local", "Reserved", "admin", "session")
+	reservedIdent := NewAuthenticatedUser(activeUser.ID, "test-admin@"+store.TestHubAdminEmailDomain, "Reserved", "admin", "session")
 
 	ceiling, ok := mcpoauth.CeilingForScopes([]string{mcpoauth.ScopeMessaging})
 	require.True(t, ok)
