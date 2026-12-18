@@ -82,7 +82,7 @@ run_script() {
     local script="$1"
     shift
     OUT="$(cd "${REPO_ROOT}" && env \
-        -u CERT_EMAIL -u SKIP_TLS -u HEALTH_CHECK_INSECURE -u HUB_BASE_URL \
+        -u CERT_EMAIL -u SKIP_TLS -u SKIP_PLUGINS -u HEALTH_CHECK_INSECURE -u HUB_BASE_URL \
         -u DNS_ZONE_DESCRIPTION -u PROJECT_ID -u HUB_NAME -u BASE_DOMAIN \
         -u HUB_DOMAIN -u CERT_DOMAIN -u ENABLE_GKE -u IMAGE_REGISTRY \
         -u SSH_USER \
@@ -2225,6 +2225,476 @@ STUBEOF
     assert_contains "$repair_out" "FAST_DEPLOY_SERVICE_STARTED" "fast deploy reaches service start after unit repair"
     assert_contains "$(cat "${chown_log}")" "root:root ${unit_path}" "fast deploy invokes chown root:root on unit"
     assert_eq "644" "$(stat -c '%a' "${unit_path}")" "fast deploy repairs unit mode to 644"
+}
+
+test_install_perms_plugin_binaries_valid_and_absent() {
+    # Zero installed plugins passes gracefully.
+    perms_fake_root
+    run_perms_check --require-sudoers
+    assert_eq 0 "$RC" "zero installed plugin binaries passes (${OUT})"
+
+    # All four canonical broker plugins installed root:root 0755 pass.
+    local plugin
+    for plugin in telegram discord slack teams; do
+        printf '#!/bin/sh\n' > "${PERMS_ROOT}/usr/local/bin/scion-plugin-${plugin}"
+        chmod 0755 "${PERMS_ROOT}/usr/local/bin/scion-plugin-${plugin}"
+    done
+    # Unrelated binary with permissive mode does not trigger a false positive.
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/usr/local/bin/other-tool"
+    chmod 0777 "${PERMS_ROOT}/usr/local/bin/other-tool"
+    # Plugin filename containing spaces is handled safely when mode is valid.
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/usr/local/bin/scion-plugin-my broker"
+    chmod 0755 "${PERMS_ROOT}/usr/local/bin/scion-plugin-my broker"
+    run_perms_check --require-sudoers
+    assert_eq 0 "$RC" "all four valid plugin binaries and spaced name pass (${OUT})"
+
+    # Spaced plugin filename with bad mode fails closed.
+    chmod 0775 "${PERMS_ROOT}/usr/local/bin/scion-plugin-my broker"
+    run_perms_check --require-sudoers
+    assert_eq 1 "$RC" "spaced plugin filename with mode 0775 fails"
+    assert_contains "$OUT" "/usr/local/bin/scion-plugin-my broker: mode is 0775, expected 0755" "reports spaced plugin filename mode"
+
+    # Symlinked PLUGIN_BIN_DIR (/usr/local/bin -> /opt/local/bin) scans plugins inside target.
+    perms_fake_root
+    mkdir -p "${PERMS_ROOT}/opt/local/bin"
+    chmod 0755 "${PERMS_ROOT}/opt" "${PERMS_ROOT}/opt/local" "${PERMS_ROOT}/opt/local/bin"
+    mv "${PERMS_ROOT}/usr/local/bin/scion" "${PERMS_ROOT}/opt/local/bin/scion"
+    rmdir "${PERMS_ROOT}/usr/local/bin"
+    ln -s ../../opt/local/bin "${PERMS_ROOT}/usr/local/bin"
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/opt/local/bin/scion-plugin-telegram"
+    chmod 0755 "${PERMS_ROOT}/opt/local/bin/scion-plugin-telegram"
+    run_perms_check --require-sudoers
+    assert_eq 0 "$RC" "symlinked PLUGIN_BIN_DIR with valid plugin passes (${OUT})"
+    chmod 0775 "${PERMS_ROOT}/opt/local/bin/scion-plugin-telegram"
+    run_perms_check --require-sudoers
+    assert_eq 1 "$RC" "symlinked PLUGIN_BIN_DIR catches bad plugin mode"
+    assert_contains "$OUT" "/usr/local/bin/scion-plugin-telegram: mode is 0775, expected 0755" "reports bad plugin mode under symlinked bin dir"
+
+    # Custom --scion-bin directory also validates sibling scion-plugin-* files.
+    perms_fake_root
+    mkdir -p "${PERMS_ROOT}/opt/custom/bin"
+    chmod 0755 "${PERMS_ROOT}/opt" "${PERMS_ROOT}/opt/custom" "${PERMS_ROOT}/opt/custom/bin"
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/opt/custom/bin/scion"
+    chmod 0755 "${PERMS_ROOT}/opt/custom/bin/scion"
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/opt/custom/bin/scion-plugin-telegram"
+    chmod 0775 "${PERMS_ROOT}/opt/custom/bin/scion-plugin-telegram"
+    run_perms_check --scion-bin /opt/custom/bin/scion
+    assert_eq 1 "$RC" "custom --scion-bin checks sibling plugin binary"
+    assert_contains "$OUT" "/opt/custom/bin/scion-plugin-telegram: mode is 0775, expected 0755" "reports bad plugin mode in custom bin dir"
+}
+
+test_install_perms_rejects_bad_plugin_binaries() {
+    # Wrong owner UID on plugin binary.
+    perms_fake_root
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/usr/local/bin/scion-plugin-telegram"
+    chmod 0755 "${PERMS_ROOT}/usr/local/bin/scion-plugin-telegram"
+    local wrong_uid=$((PERMS_UID + 1))
+    OUT="$(bash "${STARTER_DIR}/check-install-perms.sh" \
+        --root "${PERMS_ROOT}" \
+        --expected-uid "${wrong_uid}" \
+        --expected-gid "${PERMS_GID}" \
+        --require-sudoers 2>&1)"
+    RC=$?
+    assert_eq 1 "$RC" "wrong owner UID on plugin binary fails"
+    assert_contains "$OUT" "/usr/local/bin/scion-plugin-telegram: owner uid is ${PERMS_UID}, expected ${wrong_uid}" "reports plugin owner mismatch"
+
+    # Wrong group GID on plugin binary.
+    local wrong_gid=$((PERMS_GID + 1))
+    OUT="$(bash "${STARTER_DIR}/check-install-perms.sh" \
+        --root "${PERMS_ROOT}" \
+        --expected-uid "${PERMS_UID}" \
+        --expected-gid "${wrong_gid}" \
+        --require-sudoers 2>&1)"
+    RC=$?
+    assert_eq 1 "$RC" "wrong group GID on plugin binary fails"
+    assert_contains "$OUT" "/usr/local/bin/scion-plugin-telegram: group gid is ${PERMS_GID}, expected ${wrong_gid}" "reports plugin group mismatch"
+
+    # Group-writable plugin binary (0775).
+    perms_fake_root
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/usr/local/bin/scion-plugin-discord"
+    chmod 0775 "${PERMS_ROOT}/usr/local/bin/scion-plugin-discord"
+    run_perms_check --require-sudoers
+    assert_eq 1 "$RC" "group-writable plugin binary fails"
+    assert_contains "$OUT" "/usr/local/bin/scion-plugin-discord: mode is 0775, expected 0755" "reports group-writable plugin binary"
+
+    # World-writable plugin binary (0757).
+    perms_fake_root
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/usr/local/bin/scion-plugin-slack"
+    chmod 0757 "${PERMS_ROOT}/usr/local/bin/scion-plugin-slack"
+    run_perms_check --require-sudoers
+    assert_eq 1 "$RC" "world-writable plugin binary fails"
+    assert_contains "$OUT" "/usr/local/bin/scion-plugin-slack: mode is 0757, expected 0755" "reports world-writable plugin binary"
+
+    # Non-0755 mode (0644).
+    perms_fake_root
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/usr/local/bin/scion-plugin-teams"
+    chmod 0644 "${PERMS_ROOT}/usr/local/bin/scion-plugin-teams"
+    run_perms_check --require-sudoers
+    assert_eq 1 "$RC" "mode 0644 plugin binary fails"
+    assert_contains "$OUT" "/usr/local/bin/scion-plugin-teams: mode is 0644, expected 0755" "reports non-0755 plugin binary"
+
+    # Valid symlink as plugin binary fails closed.
+    perms_fake_root
+    ln -s /usr/bin/install "${PERMS_ROOT}/usr/local/bin/scion-plugin-telegram"
+    run_perms_check --require-sudoers
+    assert_eq 1 "$RC" "symlinked plugin binary fails"
+    assert_contains "$OUT" "/usr/local/bin/scion-plugin-telegram: must be a regular file, not a symlink" "reports symlinked plugin binary"
+
+    # Broken symlink as plugin binary fails closed (must not be skipped by -e).
+    perms_fake_root
+    ln -s /nonexistent/plugin-target "${PERMS_ROOT}/usr/local/bin/scion-plugin-broken"
+    run_perms_check --require-sudoers
+    assert_eq 1 "$RC" "broken symlink plugin binary fails"
+    assert_contains "$OUT" "/usr/local/bin/scion-plugin-broken: must be a regular file, not a symlink" "reports broken symlink plugin binary"
+
+    # Directory matching scion-plugin-* fails closed.
+    perms_fake_root
+    mkdir -p "${PERMS_ROOT}/usr/local/bin/scion-plugin-dir"
+    chmod 0755 "${PERMS_ROOT}/usr/local/bin/scion-plugin-dir"
+    run_perms_check --require-sudoers
+    assert_eq 1 "$RC" "directory matching scion-plugin-* fails"
+    assert_contains "$OUT" "/usr/local/bin/scion-plugin-dir: must be a regular file" "reports directory matching plugin pattern"
+
+    # Trailing newline in plugin filename must not collapse onto a valid sibling binary.
+    perms_fake_root
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/usr/local/bin/scion-plugin-telegram"
+    chmod 0755 "${PERMS_ROOT}/usr/local/bin/scion-plugin-telegram"
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/usr/local/bin/scion-plugin-telegram"$'\n'
+    chmod 0777 "${PERMS_ROOT}/usr/local/bin/scion-plugin-telegram"$'\n'
+    run_perms_check --require-sudoers
+    assert_eq 1 "$RC" "plugin filename with trailing newline fails closed"
+    assert_contains "$OUT" "plugin filename contains newline" "reports newline in plugin filename"
+
+    # Unreadable (0111) PLUGIN_BIN_DIR fails closed (cannot silently skip plugin scan).
+    perms_fake_root
+    printf '#!/bin/sh\n' > "${PERMS_ROOT}/usr/local/bin/scion-plugin-telegram"
+    chmod 0777 "${PERMS_ROOT}/usr/local/bin/scion-plugin-telegram"
+    chmod 0111 "${PERMS_ROOT}/usr/local/bin"
+    run_perms_check --require-sudoers
+    chmod 0755 "${PERMS_ROOT}/usr/local/bin"
+    assert_eq 1 "$RC" "unreadable 0111 PLUGIN_BIN_DIR fails closed"
+    assert_contains "$OUT" "/usr/local/bin: cannot list directory to verify plugin binaries" "reports unreadable PLUGIN_BIN_DIR"
+
+    # Non-zero exit from find during plugin scan fails closed.
+    perms_fake_root
+    local fail_find_bin="${STATE_DIR}/fail-find-bin"
+    mkdir -p "${fail_find_bin}"
+    cat > "${fail_find_bin}/find" <<'FINDEOF'
+#!/usr/bin/env bash
+echo "find: simulated I/O error" >&2
+exit 1
+FINDEOF
+    chmod +x "${fail_find_bin}/find"
+    OUT="$(PATH="${fail_find_bin}:${PATH}" bash "${STARTER_DIR}/check-install-perms.sh" \
+        --root "${PERMS_ROOT}" \
+        --expected-uid "${PERMS_UID}" \
+        --expected-gid "${PERMS_GID}" \
+        --require-sudoers 2>&1)"
+    RC=$?
+    assert_eq 1 "$RC" "find failure during plugin scan fails closed"
+    assert_contains "$OUT" "/usr/local/bin: failed to scan for plugin binaries" "reports find failure"
+    assert_contains "$OUT" "simulated I/O error" "includes find stderr in failure report"
+}
+
+# plugin_run_emitted_remote [GCE_START_HUB_ARGS...] -- captures the real remote
+# SSH script emitted by gce-start-hub.sh, rewrites VM paths into a fake root,
+# and executes it end-to-end against stubbed sudo/git/make/systemctl/curl/go.
+# Sets REMOTE_OUT and REMOTE_RC, plus VM_ROOT, VM_SUDO_LOG, VM_SYSTEMCTL_LOG.
+plugin_run_emitted_remote() {
+    perms_fake_root
+    VM_ROOT="${PERMS_ROOT}"
+    VM_BIN="${STATE_DIR}/vm-bin"
+    VM_SUDO_LOG="${STATE_DIR}/vm-sudo.log"
+    VM_SYSTEMCTL_LOG="${STATE_DIR}/vm-systemctl.log"
+    mkdir -p "${VM_BIN}" \
+        "${VM_ROOT}/home/scion/scion/extras/scion-telegram/cmd/scion-plugin-telegram" \
+        "${VM_ROOT}/home/scion/scion/extras/scion-slack/cmd/scion-plugin-slack" \
+        "${VM_ROOT}/home/scion/.scion/plugins/broker" \
+        "${VM_ROOT}/usr/local/go/bin"
+    chmod 0755 "${VM_ROOT}/home" "${VM_ROOT}/home/scion" "${VM_ROOT}/home/scion/scion"
+    printf 'module example.com/telegram\n' > "${VM_ROOT}/home/scion/scion/extras/scion-telegram/go.mod"
+    printf 'module example.com/slack\n' > "${VM_ROOT}/home/scion/scion/extras/scion-slack/go.mod"
+    : > "${VM_SUDO_LOG}"
+    : > "${VM_SYSTEMCTL_LOG}"
+
+    # Optional pre-existing shadowing user-level plugin binary.
+    if [[ "${SIM_SHADOW_TELEGRAM:-false}" == "true" ]]; then
+        printf '#!/bin/sh\necho old-user-plugin\n' > "${VM_ROOT}/home/scion/.scion/plugins/broker/scion-plugin-telegram"
+        chmod 0755 "${VM_ROOT}/home/scion/.scion/plugins/broker/scion-plugin-telegram"
+    fi
+
+    cat > "${VM_ROOT}/usr/local/go/bin/go" <<'GOEOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+pkg=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        *) pkg="$1"; shift ;;
+    esac
+done
+if [[ -n "${FAKE_GO_FAIL_PLUGIN:-}" && "$pkg" == "./cmd/scion-plugin-${FAKE_GO_FAIL_PLUGIN}" ]]; then
+    echo "simulated go build failure for ${pkg}" >&2
+    exit 1
+fi
+if [[ -n "${FAKE_GO_SYMLINK_PLUGIN:-}" && "$pkg" == "./cmd/scion-plugin-${FAKE_GO_SYMLINK_PLUGIN}" ]]; then
+    ln -s /etc/passwd "$out"
+    exit 0
+fi
+printf '#!/bin/sh\necho built %s\n' "$pkg" > "$out"
+chmod 0755 "$out"
+GOEOF
+    chmod +x "${VM_ROOT}/usr/local/go/bin/go"
+
+    cat > "${VM_BIN}/sudo" <<SUDOEOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${VM_SUDO_LOG}"
+if [[ "\${1:-}" == "-u" ]]; then
+    shift 2
+fi
+case "\${1:-}" in
+    install)
+        shift
+        args=()
+        while [[ \$# -gt 0 ]]; do
+            case "\$1" in
+                -o|-g) shift 2 ;;
+                *) args+=("\$1"); shift ;;
+            esac
+        done
+        exec install "\${args[@]}"
+        ;;
+    chown)
+        exit 0
+        ;;
+    *)
+        exec "\$@"
+        ;;
+esac
+SUDOEOF
+    cat > "${VM_BIN}/git" <<'GITEOF'
+#!/usr/bin/env bash
+exit 0
+GITEOF
+    cat > "${VM_BIN}/make" <<'MAKEEOF'
+#!/usr/bin/env bash
+exit 0
+MAKEEOF
+    cat > "${VM_BIN}/systemctl" <<SYSCTLEOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${VM_SYSTEMCTL_LOG}"
+case "\${1:-}" in
+    is-active) exit 0 ;;
+    *) exit 0 ;;
+esac
+SYSCTLEOF
+    cat > "${VM_BIN}/curl" <<'CURLEOF'
+#!/usr/bin/env bash
+printf '{"status":"healthy"}\n'
+CURLEOF
+    chmod +x "${VM_BIN}/sudo" "${VM_BIN}/git" "${VM_BIN}/make" "${VM_BIN}/systemctl" "${VM_BIN}/curl"
+
+    EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}")
+    run_script gce-start-hub.sh "$@"
+    assert_eq 0 "$RC" "gce-start-hub.sh $* succeeds"
+    if bash -n "${STUB_SSH_LOG}"; then pass; else fail "emitted remote SSH script is valid bash syntax"; fi
+
+    python3 - "${STUB_SSH_LOG}" "${STATE_DIR}/emitted-remote.sh" "${VM_ROOT}" "${PERMS_UID}" "${PERMS_GID}" <<'PY'
+import pathlib, sys
+ssh_log, out_path, vm_root, uid, gid = sys.argv[1:6]
+text = pathlib.Path(ssh_log).read_text(encoding="utf-8")
+# Split off the embedded check-install-perms.sh heredoc body so we only rewrite
+# the outer remote deploy commands (check-install-perms.sh uses --root instead).
+marker = "sudo bash -s -- ${CHECK_PERMS_ARGS[@]+\"${CHECK_PERMS_ARGS[@]}\"} <<'SCION_CHECK_INSTALL_PERMS_EOF'"
+before, sep, after = text.partition(marker)
+assert sep, "expected check-install-perms.sh heredoc in emitted SSH script"
+body, end_sep, tail = after.partition("\nSCION_CHECK_INSTALL_PERMS_EOF\n")
+assert end_sep, "expected SCION_CHECK_INSTALL_PERMS_EOF terminator"
+
+for prefix in ("/home/scion", "/usr/local/go", "/usr/local/bin", "/etc/systemd/system", "/etc/sudoers.d"):
+    before = before.replace(prefix, vm_root + prefix)
+
+rewritten_marker = (
+    f"sudo bash -s -- --root '{vm_root}' --expected-uid '{uid}' --expected-gid '{gid}' "
+    '${CHECK_PERMS_ARGS[@]+"${CHECK_PERMS_ARGS[@]}"} <<\'SCION_CHECK_INSTALL_PERMS_EOF\''
+)
+pathlib.Path(out_path).write_text(before + rewritten_marker + body + end_sep + tail, encoding="utf-8")
+PY
+    if bash -n "${STATE_DIR}/emitted-remote.sh"; then pass; else fail "rewritten emitted remote script is valid bash"; fi
+
+    REMOTE_OUT="$(PATH="${VM_BIN}:${PATH}" bash "${STATE_DIR}/emitted-remote.sh" 2>&1)"
+    REMOTE_RC=$?
+}
+
+test_start_hub_builds_and_installs_broker_plugins() {
+    local mode ssh build_scion_line build_plugins_line stop_line install_scion_line install_plugins_line check_line start_line trap_count
+    for mode in full fast; do
+        fresh_state
+        EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}")
+        if [[ "$mode" == "full" ]]; then
+            run_script gce-start-hub.sh --full
+        else
+            run_script gce-start-hub.sh
+        fi
+        assert_eq 0 "$RC" "${mode}: gce-start-hub.sh succeeds"
+        if bash -n "${STUB_SSH_LOG}"; then pass; else fail "${mode}: remote SSH script is valid bash syntax"; fi
+
+        ssh="$(cat "${STUB_SSH_LOG}")"
+        assert_contains "$ssh" "SKIP_PLUGINS=false" "${mode}: broker plugins enabled by default"
+        assert_contains "$ssh" "for plugin in telegram discord slack teams; do" "${mode}: iterates canonical broker plugins"
+        # shellcheck disable=SC2016 # literal remote command text captured by ssh stub
+        assert_contains "$ssh" 'sudo -u scion sh -c '\''cd "/home/scion/scion/extras/scion-$1" && CGO_ENABLED=0 /usr/local/go/bin/go build -o "$2/scion-plugin-$1" "./cmd/scion-plugin-$1"'\'' _ "$plugin" "$PLUGIN_BUILD_DIR"' \
+            "${mode}: builds plugins as non-root scion user with CGO_ENABLED=0"
+        # shellcheck disable=SC2016 # literal remote command text captured by ssh stub
+        assert_contains "$ssh" 'sudo -u scion test -f "/home/scion/scion/extras/scion-${plugin}/go.mod"' \
+            "${mode}: checks plugin module presence as scion user"
+        # shellcheck disable=SC2016 # literal remote command text captured by ssh stub
+        assert_contains "$ssh" 'PLUGIN_BUILD_DIR=$(sudo -u scion mktemp -d /home/scion/.scion-plugin-build.XXXXXX)' \
+            "${mode}: stages plugin builds outside git checkout under /home/scion"
+        # shellcheck disable=SC2016 # literal remote command text captured by ssh stub
+        assert_contains "$ssh" 'sudo python3 -I - "${PLUGIN_BUILD_DIR}" "scion-plugin-${plugin}" "/usr/local/bin/scion-plugin-${plugin}"' \
+            "${mode}: installs plugin binaries via FD-validated atomic python installer"
+        assert_contains "$ssh" "os.O_NOFOLLOW" "${mode}: installer opens staging dir and binary with O_NOFOLLOW"
+        assert_contains "$ssh" "os.replace(tmp_path, dest)" "${mode}: installer atomically replaces target binary"
+        # shellcheck disable=SC2016 # literal remote command text captured by ssh stub
+        assert_contains "$ssh" 'sudo -u scion rm -rf -- "${PLUGIN_BUILD_DIR}"' \
+            "${mode}: cleans up staging dir as scion user"
+        # shellcheck disable=SC2016 # literal remote command text captured by ssh stub
+        assert_not_contains "$ssh" 'sudo rm -rf "${PLUGIN_BUILD_DIR}"' \
+            "${mode}: never runs root rm -rf on scion-owned staging dir"
+        # shellcheck disable=SC2016 # literal remote command text captured by ssh stub
+        assert_contains "$ssh" 'sudo -u scion test -e "/home/scion/.scion/plugins/broker/scion-plugin-${plugin}"' \
+            "${mode}: checks for shadowing user-level broker plugin binary"
+
+        # Single composed EXIT trap in outer remote script (never clobbers
+        # cleanup_uploaded_settings in --full mode; excludes embedded check-install-perms.sh).
+        assert_contains "$ssh" "trap cleanup_remote_temp EXIT" "${mode}: registers unified cleanup_remote_temp EXIT trap"
+        trap_count="$(awk '
+            /SCION_CHECK_INSTALL_PERMS_EOF/ && !in_body { in_body=1; next }
+            /^SCION_CHECK_INSTALL_PERMS_EOF$/ && in_body { in_body=0; next }
+            !in_body { print }
+        ' "${STUB_SSH_LOG}" | grep -c '^[[:space:]]*trap .* EXIT$')"
+        assert_eq "1" "$trap_count" "${mode}: outer remote script sets exactly one EXIT trap"
+
+        # Verify ordering: build scion -> build plugins -> stop service -> install scion -> install plugins -> check perms -> start service.
+        build_scion_line="$(grep -n "Building scion binary..." "${STUB_SSH_LOG}" | head -n 1 | cut -d: -f1)"
+        build_plugins_line="$(grep -n "Building broker plugins..." "${STUB_SSH_LOG}" | head -n 1 | cut -d: -f1)"
+        stop_line="$(grep -n "sudo systemctl stop scion-hub" "${STUB_SSH_LOG}" | head -n 1 | cut -d: -f1)"
+        install_scion_line="$(grep -n "sudo install -o root -g root -m 0755 /home/scion/scion/scion /usr/local/bin/scion" "${STUB_SSH_LOG}" | head -n 1 | cut -d: -f1)"
+        install_plugins_line="$(grep -n "Installing broker plugins..." "${STUB_SSH_LOG}" | head -n 1 | cut -d: -f1)"
+        check_line="$(grep -n "Verifying installed binary, unit, and sudoers permissions..." "${STUB_SSH_LOG}" | head -n 1 | cut -d: -f1)"
+        start_line="$(grep -n "sudo systemctl enable scion-hub" "${STUB_SSH_LOG}" | head -n 1 | cut -d: -f1)"
+        if [[ -n "$build_scion_line" && -n "$build_plugins_line" && -n "$stop_line" && -n "$install_scion_line" && -n "$install_plugins_line" && -n "$check_line" && -n "$start_line" ]] && \
+           (( build_scion_line < build_plugins_line && build_plugins_line < stop_line && stop_line < install_scion_line && install_scion_line < install_plugins_line && install_plugins_line < check_line && check_line < start_line )); then
+            pass
+        else
+            fail "${mode}: expected order build_scion(${build_scion_line}) < build_plugins(${build_plugins_line}) < stop(${stop_line}) < install_scion(${install_scion_line}) < install_plugins(${install_plugins_line}) < check(${check_line}) < start(${start_line})"
+        fi
+
+        # Verify sudoers drop-in is never widened for plugins (only the 3 exact rules in --full).
+        if [[ "$mode" == "full" ]]; then
+            local sudoers_block nopasswd_count
+            sudoers_block="$(awk '
+                /SUDOERS_EOF/ && !in_body { in_body=1; next }
+                /^SUDOERS_EOF$/ && in_body { in_body=0; exit }
+                in_body { print }
+            ' "${STUB_SSH_LOG}")"
+            assert_not_contains "$sudoers_block" "scion-plugin" "${mode}: sudoers drop-in does not reference plugin binaries"
+            nopasswd_count="$(printf '%s\n' "$sudoers_block" | grep -c 'NOPASSWD:')"
+            assert_eq "3" "$nopasswd_count" "${mode}: sudoers drop-in keeps exact 3 NOPASSWD rules"
+        fi
+    done
+
+    # Execute the ACTUAL emitted remote deploy script end-to-end:
+    # (a) Normal deploy: builds present modules, skips absent ones, installs via
+    #     FD-validated atomic python installer, warns on shadowing user-level
+    #     plugin, cleans staging dir as scion, passes embedded check-install-perms.sh.
+    SIM_SHADOW_TELEGRAM=true plugin_run_emitted_remote
+    assert_eq 0 "$REMOTE_RC" "emitted normal deploy succeeds (${REMOTE_OUT})"
+    assert_contains "$REMOTE_OUT" "Skipping scion-plugin-discord" "emitted deploy skips absent discord module"
+    assert_contains "$REMOTE_OUT" "Skipping scion-plugin-teams" "emitted deploy skips absent teams module"
+    assert_contains "$REMOTE_OUT" "WARNING: ${VM_ROOT}/home/scion/.scion/plugins/broker/scion-plugin-telegram exists and takes precedence" "emitted deploy warns when user-level telegram plugin shadows /usr/local/bin"
+    assert_not_contains "$REMOTE_OUT" "plugins/broker/scion-plugin-slack exists" "no shadow warning when user-level slack plugin is absent"
+    assert_contains "$REMOTE_OUT" "Install ownership and permissions verified" "embedded check-install-perms verifies installed plugins"
+    assert_eq "755" "$(stat -c '%a' "${VM_ROOT}/usr/local/bin/scion-plugin-telegram")" "telegram plugin installed 0755"
+    assert_eq "755" "$(stat -c '%a' "${VM_ROOT}/usr/local/bin/scion-plugin-slack")" "slack plugin installed 0755"
+    if [[ ! -e "${VM_ROOT}/usr/local/bin/scion-plugin-discord" ]]; then pass; else fail "absent discord plugin must not be installed"; fi
+    assert_contains "$(cat "${VM_SUDO_LOG}")" "-u scion rm -rf -- ${VM_ROOT}/home/scion/.scion-plugin-build." "staging dir cleaned up as scion user"
+    assert_eq "0" "$(find "${VM_ROOT}/home/scion" -maxdepth 1 -name '.scion-plugin-build.*' | wc -l | tr -d ' ')" "no plugin staging dir left behind after deploy"
+    assert_contains "$(cat "${VM_SYSTEMCTL_LOG}")" "start scion-hub" "normal deploy starts scion-hub"
+
+    # (b) --no-plugins runtime branch skips plugin build & install cleanly.
+    SIM_SHADOW_TELEGRAM=false plugin_run_emitted_remote --no-plugins
+    assert_eq 0 "$REMOTE_RC" "emitted --no-plugins deploy succeeds (${REMOTE_OUT})"
+    assert_contains "$REMOTE_OUT" "Skipping broker plugin builds (--no-plugins)" "emitted --no-plugins prints skip message"
+    if [[ ! -e "${VM_ROOT}/usr/local/bin/scion-plugin-telegram" && ! -e "${VM_ROOT}/usr/local/bin/scion-plugin-slack" ]]; then
+        pass
+    else
+        fail "--no-plugins must not install plugin binaries"
+    fi
+    assert_not_contains "$(cat "${VM_SUDO_LOG}")" ".scion-plugin-build." "--no-plugins creates no staging directory"
+    assert_contains "$(cat "${VM_SYSTEMCTL_LOG}")" "start scion-hub" "--no-plugins still builds scion and starts scion-hub"
+
+    # (c) Build failure triggers EXIT trap cleanup as scion WITHOUT stopping scion-hub.
+    FAKE_GO_FAIL_PLUGIN=slack SIM_SHADOW_TELEGRAM=false plugin_run_emitted_remote
+    assert_ne 0 "$REMOTE_RC" "emitted deploy fails when a plugin build fails"
+    assert_contains "$REMOTE_OUT" "simulated go build failure for ./cmd/scion-plugin-slack" "propagates go build error"
+    assert_not_contains "$(cat "${VM_SYSTEMCTL_LOG}")" "stop scion-hub" "plugin build failure never stops running scion-hub"
+    if [[ ! -e "${VM_ROOT}/usr/local/bin/scion-plugin-telegram" ]]; then pass; else fail "partial plugin build does not install earlier plugin"; fi
+    assert_contains "$(cat "${VM_SUDO_LOG}")" "-u scion rm -rf -- ${VM_ROOT}/home/scion/.scion-plugin-build." "EXIT trap cleans staging dir as scion on build failure"
+    assert_eq "0" "$(find "${VM_ROOT}/home/scion" -maxdepth 1 -name '.scion-plugin-build.*' | wc -l | tr -d ' ')" "EXIT trap removes staging dir on build failure"
+
+    # (d) Symlink swap on staged plugin binary is rejected by O_NOFOLLOW installer.
+    FAKE_GO_SYMLINK_PLUGIN=telegram SIM_SHADOW_TELEGRAM=false plugin_run_emitted_remote
+    assert_ne 0 "$REMOTE_RC" "emitted deploy rejects symlinked staged plugin binary"
+    assert_contains "$REMOTE_OUT" "must not be a symlink" "FD-validated installer reports symlink rejection"
+    if [[ ! -e "${VM_ROOT}/usr/local/bin/scion-plugin-telegram" ]]; then pass; else fail "symlinked staged plugin must not be installed"; fi
+    assert_eq "0" "$(find "${VM_ROOT}/usr/local/bin" -maxdepth 1 -name '.scion-plugin-*' | wc -l | tr -d ' ')" "no orphan temp file left in /usr/local/bin"
+    assert_not_contains "$(cat "${VM_SYSTEMCTL_LOG}")" "start scion-hub" "symlink rejection aborts before starting scion-hub"
+    assert_eq "0" "$(find "${VM_ROOT}/home/scion" -maxdepth 1 -name '.scion-plugin-build.*' | wc -l | tr -d ' ')" "EXIT trap removes staging dir after symlink rejection"
+
+    # (e) Wrong owner UID on staged plugin directory/binary is rejected by FD-validated installer.
+    SCION_TEST_PLUGIN_UID="$(( $(id -u) + 1 ))" SIM_SHADOW_TELEGRAM=false plugin_run_emitted_remote
+    assert_ne 0 "$REMOTE_RC" "emitted deploy rejects wrong-owner staged plugin"
+    assert_contains "$REMOTE_OUT" "owned by uid $(( $(id -u) + 1 ))" "FD-validated installer reports owner mismatch"
+    if [[ ! -e "${VM_ROOT}/usr/local/bin/scion-plugin-telegram" ]]; then pass; else fail "wrong-owner staged plugin must not be installed"; fi
+    assert_not_contains "$(cat "${VM_SYSTEMCTL_LOG}")" "start scion-hub" "owner mismatch aborts before starting scion-hub"
+}
+
+test_start_hub_no_plugins_flag_and_env() {
+    # --help documents --no-plugins and SKIP_PLUGINS.
+    fresh_state
+    EXTRA_ENV=()
+    run_script gce-start-hub.sh --help
+    assert_eq 0 "$RC" "--help exits 0"
+    assert_contains "$OUT" "--no-plugins" "help documents --no-plugins"
+    assert_contains "$OUT" "SKIP_PLUGINS" "help documents SKIP_PLUGINS"
+
+    # --no-plugins sets SKIP_PLUGINS=true in the remote script.
+    fresh_state
+    EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}")
+    run_script gce-start-hub.sh --no-plugins
+    assert_eq 0 "$RC" "gce-start-hub.sh --no-plugins succeeds"
+    if bash -n "${STUB_SSH_LOG}"; then pass; else fail "--no-plugins remote script is valid bash syntax"; fi
+    assert_contains "$(cat "${STUB_SSH_LOG}")" "SKIP_PLUGINS=true" "--no-plugins sets SKIP_PLUGINS=true"
+
+    # SKIP_PLUGINS=true env var has the same effect.
+    fresh_state
+    EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}" "SKIP_PLUGINS=true")
+    run_script gce-start-hub.sh --full
+    assert_eq 0 "$RC" "SKIP_PLUGINS=true gce-start-hub.sh --full succeeds"
+    if bash -n "${STUB_SSH_LOG}"; then pass; else fail "SKIP_PLUGINS=true remote script is valid bash syntax"; fi
+    assert_contains "$(cat "${STUB_SSH_LOG}")" "SKIP_PLUGINS=true" "SKIP_PLUGINS=true propagates to remote script"
+
+    # Invalid SKIP_PLUGINS value is rejected before contacting GCE.
+    fresh_state
+    EXTRA_ENV=("SKIP_PLUGINS=bogus")
+    run_script gce-start-hub.sh
+    assert_eq 1 "$RC" "invalid SKIP_PLUGINS fails"
+    assert_contains "$OUT" "SKIP_PLUGINS must be 'true' or 'false'" "reports invalid SKIP_PLUGINS"
+    assert_not_contains "$CALLS" "compute ssh" "invalid SKIP_PLUGINS fails before gcloud compute ssh"
+    assert_not_contains "$CALLS" "compute scp" "invalid SKIP_PLUGINS fails before gcloud compute scp"
 }
 
 mapfile -t TESTS < <(declare -F | awk '{print $3}' | grep '^test_' | sort)
