@@ -20,12 +20,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -54,7 +56,10 @@ import (
 // mounted on the web server, which is where an in-process broker's reports
 // arrive, see hubListenPort).
 
-const drainTestWait = 10 * time.Second
+const (
+	drainTestWait            = 10 * time.Second
+	drainTestMaxBindAttempts = 8
+)
 
 // drainTestFreePort returns a free 127.0.0.1 port.
 func drainTestFreePort(t *testing.T) int {
@@ -64,6 +69,103 @@ func drainTestFreePort(t *testing.T) int {
 	port := ln.Addr().(*net.TCPAddr).Port
 	require.NoError(t, ln.Close())
 	return port
+}
+
+// drainTestIsAddrInUse reports whether err is a bind "address already in use"
+// error, portably across Unix (EADDRINUSE) and Windows (WSAEADDRINUSE = 10048).
+func drainTestIsAddrInUse(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "listen" {
+		var errno syscall.Errno
+		if errors.As(opErr, &errno) && errno == syscall.Errno(10048) { // WSAEADDRINUSE on Windows
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "address already in use") ||
+		strings.Contains(msg, "only one usage of each socket address")
+}
+
+// drainTestStartAttempt describes one server-start attempt for
+// drainTestStartOnFreePort.
+type drainTestStartAttempt[T any] struct {
+	value     T
+	listening <-chan struct{} // closed once the server has bound its listener
+	errCh     <-chan error    // buffered channel receiving the server's Start/Run error
+	cleanup   func()          // called before retrying or returning a start error
+}
+
+// drainTestTryStartWithPorts runs start on ports returned by nextPort,
+// retrying up to maxAttempts times when start fails with "address already in
+// use" before its listener binds. Any other error fails immediately.
+func drainTestTryStartWithPorts[T any](
+	what string,
+	maxAttempts int,
+	nextPort func() int,
+	start func(port int, addr string) (drainTestStartAttempt[T], error),
+) (T, string, error) {
+	var zero T
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		port := nextPort()
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		a, err := start(port, addr)
+		if err != nil {
+			if a.cleanup != nil {
+				a.cleanup()
+			}
+			if drainTestIsAddrInUse(err) && attempt < maxAttempts {
+				lastErr = err
+				continue
+			}
+			return zero, "", fmt.Errorf("%s failed to start on %s (attempt %d/%d): %w", what, addr, attempt, maxAttempts, err)
+		}
+		select {
+		case <-a.listening:
+			return a.value, addr, nil
+		case err, ok := <-a.errCh:
+			if a.cleanup != nil {
+				a.cleanup()
+			}
+			if !ok || err == nil {
+				return zero, "", fmt.Errorf("%s exited before listening on %s", what, addr)
+			}
+			if drainTestIsAddrInUse(err) && attempt < maxAttempts {
+				lastErr = err
+				continue
+			}
+			return zero, "", fmt.Errorf("%s failed to listen on %s (attempt %d/%d): %w", what, addr, attempt, maxAttempts, err)
+		case <-time.After(drainTestWait):
+			if a.cleanup != nil {
+				a.cleanup()
+			}
+			return zero, "", fmt.Errorf("%s timed out waiting to bind %s", what, addr)
+		}
+	}
+	return zero, "", fmt.Errorf("%s failed to bind after %d attempts: %w", what, maxAttempts, lastErr)
+}
+
+// drainTestStartOnFreePort picks a free 127.0.0.1 port and starts a server on
+// it, retrying with a fresh port if another process or parallel test claimed
+// the port between drainTestFreePort and bind.
+func drainTestStartOnFreePort[T any](
+	t *testing.T,
+	what string,
+	start func(port int, addr string) (drainTestStartAttempt[T], error),
+) (T, string) {
+	t.Helper()
+	v, addr, err := drainTestTryStartWithPorts(what, drainTestMaxBindAttempts, func() int {
+		return drainTestFreePort(t)
+	}, start)
+	require.NoError(t, err)
+	drainTestAwaitListening(t, addr, what)
+	return v, addr
 }
 
 // drainTestDialable reports whether addr accepts a TCP connection.
@@ -135,6 +237,7 @@ type drainTestFront struct {
 	addr       string
 	web        *hub.WebServer
 	ctx        context.Context
+	cancel     context.CancelFunc
 	q          *serverShutdownSequence
 	brokerStop *colocatedBrokerStop
 
@@ -156,48 +259,58 @@ type drainTestFront struct {
 // under; the shutdown sequence cancels it.
 func startDrainTestFront(t *testing.T, hubSrv *hub.Server, atWaitEnd func()) *drainTestFront {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	port := drainTestFreePort(t)
-	f := &drainTestFront{
-		addr:       fmt.Sprintf("127.0.0.1:%d", port),
-		ctx:        ctx,
-		q:          newServerShutdownSequence(cancel, shutdownClock),
-		brokerStop: newColocatedBrokerStop(),
-		entered:    make(chan struct{}),
-		waited:     make(chan struct{}),
-		served:     make(chan error, 1),
-		atWaitEnd:  atWaitEnd,
-	}
-	plan := serverShutdownPlan{q: f.q, budget: serverShutdownBudget{}}
-	web := hub.NewWebServer(hub.WebServerConfig{Host: "127.0.0.1", Port: port})
-	f.web = web
-	if hubSrv != nil {
-		// As production does: the hub is the access settings provider, which
-		// also supplies the content host guard Start requires.
-		web.SetAccessSettingsProvider(hubSrv)
-		web.MountHubAPI(hubSrv.Handler(), hubSrv.CleanupBackgroundResources)
-	}
-	wait := f.brokerStop.beforeHTTPDrain(shutdownClock, brokerStopWaitFallback, plan.brokerContext)
-	var waitedOnce sync.Once
-	web.SetShutdownHooks(hub.ShutdownHooks{
-		Context:          plan.teardownContext,
-		HTTPDrainContext: plan.httpDrainContext,
-		BeforeHTTPDrain: func(ctx context.Context) {
-			f.enteredOnce.Do(func() { close(f.entered) })
-			wait(ctx)
-			waitedOnce.Do(func() {
-				f.openAtWaitEnd.Store(drainTestDialable(f.addr))
-				if f.atWaitEnd != nil {
-					f.atWaitEnd()
-				}
-				close(f.waited)
-			})
-		},
+	f, _ := drainTestStartOnFreePort(t, "the hub front", func(port int, addr string) (drainTestStartAttempt[*drainTestFront], error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		f := &drainTestFront{
+			addr:       addr,
+			ctx:        ctx,
+			cancel:     cancel,
+			q:          newServerShutdownSequence(cancel, shutdownClock),
+			brokerStop: newColocatedBrokerStop(),
+			entered:    make(chan struct{}),
+			waited:     make(chan struct{}),
+			served:     make(chan error, 1),
+			atWaitEnd:  atWaitEnd,
+		}
+		plan := serverShutdownPlan{q: f.q, budget: serverShutdownBudget{}}
+		web := hub.NewWebServer(hub.WebServerConfig{Host: "127.0.0.1", Port: port})
+		f.web = web
+		if hubSrv != nil {
+			// As production does: the hub is the access settings provider, which
+			// also supplies the content host guard Start requires.
+			web.SetAccessSettingsProvider(hubSrv)
+			web.MountHubAPI(hubSrv.Handler(), hubSrv.CleanupBackgroundResources)
+		}
+		wait := f.brokerStop.beforeHTTPDrain(shutdownClock, brokerStopWaitFallback, plan.brokerContext)
+		var waitedOnce sync.Once
+		web.SetShutdownHooks(hub.ShutdownHooks{
+			Context:          plan.teardownContext,
+			HTTPDrainContext: plan.httpDrainContext,
+			BeforeHTTPDrain: func(ctx context.Context) {
+				f.enteredOnce.Do(func() { close(f.entered) })
+				wait(ctx)
+				waitedOnce.Do(func() {
+					f.openAtWaitEnd.Store(drainTestDialable(f.addr))
+					if f.atWaitEnd != nil {
+						f.atWaitEnd()
+					}
+					close(f.waited)
+				})
+			},
+		})
+		listening := make(chan struct{})
+		var listenOnce sync.Once
+		web.SetOnListening(func() { listenOnce.Do(func() { close(listening) }) })
+		f.q.addStep(shutdownPhaseMark, web.BeginShutdown)
+		go func() { f.served <- web.Start(ctx) }()
+		return drainTestStartAttempt[*drainTestFront]{
+			value:     f,
+			listening: listening,
+			errCh:     f.served,
+			cleanup:   cancel,
+		}, nil
 	})
-	f.q.addStep(shutdownPhaseMark, web.BeginShutdown)
-	go func() { f.served <- web.Start(ctx) }()
-	drainTestAwaitListening(t, f.addr, "the hub front")
+	t.Cleanup(f.cancel)
 	return f
 }
 
@@ -283,21 +396,42 @@ func TestColocatedShutdown_FlatHostInBrokerWait(t *testing.T) {
 	hubSrv := flatAuthTestHub(t, s)
 	f := startDrainTestFront(t, hubSrv, nil)
 
-	brokerPort := drainTestFreePort(t)
-	brokerAddr := fmt.Sprintf("127.0.0.1:%d", brokerPort)
-	cfg := &config.GlobalConfig{RuntimeBroker: config.RuntimeBrokerConfig{
-		Enabled: true, Host: "127.0.0.1", Port: brokerPort, HubEndpoint: "http://" + f.addr,
-	}}
-	var brokerWG sync.WaitGroup
+	type flatHostAttempt struct {
+		wg     *sync.WaitGroup
+		errCh  chan error
+		cancel context.CancelFunc
+	}
+	started, brokerAddr := drainTestStartOnFreePort(t, "the flat Runtime Broker host", func(brokerPort int, _ string) (drainTestStartAttempt[flatHostAttempt], error) {
+		attemptCtx, attemptCancel := context.WithCancel(f.ctx)
+		cfg := &config.GlobalConfig{RuntimeBroker: config.RuntimeBrokerConfig{
+			Enabled: true, Host: "127.0.0.1", Port: brokerPort, HubEndpoint: "http://" + f.addr,
+		}}
+		wg := &sync.WaitGroup{}
+		errCh := make(chan error, 4)
+		before := len(brokerListeners.snapshot())
+		if err := startFlatRuntimeBrokerHost(attemptCtx, flatHostParams{
+			cfg: cfg, hubSrv: hubSrv, webSrv: f.web, store: s, instances: drainTestDockerInstances(),
+			hubEndpoint: "http://" + f.addr, settings: &config.Settings{}, globalDir: globalDir,
+			wg: wg, errCh: errCh,
+		}); err != nil {
+			attemptCancel()
+			return drainTestStartAttempt[flatHostAttempt]{}, err
+		}
+		sn := brokerListeners.snapshot()
+		require.Greater(t, len(sn), before, "startFlatRuntimeBrokerHost did not register a listener")
+		return drainTestStartAttempt[flatHostAttempt]{
+			value:     flatHostAttempt{wg: wg, errCh: errCh, cancel: attemptCancel},
+			listening: sn[len(sn)-1],
+			errCh:     errCh,
+			cleanup: func() {
+				attemptCancel()
+				wg.Wait()
+			},
+		}, nil
+	})
+	t.Cleanup(started.cancel)
 	f.brokerStop.markStarted()
-	errCh := make(chan error, 4)
-	require.NoError(t, startFlatRuntimeBrokerHost(f.ctx, flatHostParams{
-		cfg: cfg, hubSrv: hubSrv, webSrv: f.web, store: s, instances: drainTestDockerInstances(),
-		hubEndpoint: "http://" + f.addr, settings: &config.Settings{}, globalDir: globalDir,
-		wg: &brokerWG, errCh: errCh,
-	}))
-	f.awaitBrokers(&brokerWG)
-	drainTestAwaitListening(t, brokerAddr, "the flat Runtime Broker host")
+	f.awaitBrokers(started.wg)
 	require.Equal(t, []string{string(brokerhost.StateActive), string(brokerhost.StateActive)}, drainTestHealthStates(f.addr),
 		"both flat instances serve before the shutdown")
 	hold := drainTestHold(t, brokerAddr)
@@ -314,9 +448,9 @@ func TestColocatedShutdown_FlatHostInBrokerWait(t *testing.T) {
 	})
 	// Every broker goroutine has returned (each sends its error before
 	// its Done), so errCh holds any error they reported.
-	brokerWG.Wait()
+	started.wg.Wait()
 	select {
-	case err := <-errCh:
+	case err := <-started.errCh:
 		t.Fatalf("broker error: %v", err)
 	default:
 	}
@@ -333,7 +467,6 @@ func TestColocatedShutdown_FlatServersDrainBeforeHubHTTPDrain(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newTestStore(t)
 	hubSrv := flatAuthTestHub(t, s)
-	globalDir := t.TempDir()
 
 	var active []brokerhost.ActiveInstance
 	drainedAtWaitEnd := map[string]bool{}
@@ -343,49 +476,75 @@ func TestColocatedShutdown_FlatServersDrainBeforeHubHTTPDrain(t *testing.T) {
 		}
 	})
 
-	brokerPort := drainTestFreePort(t)
-	brokerAddr := fmt.Sprintf("127.0.0.1:%d", brokerPort)
-	h, err := brokerhost.New(brokerhost.Config{
-		GlobalDir: globalDir,
-		Instances: drainTestDockerInstances(),
-		Mode:      brokerhost.ModeColocated,
-		NewRuntime: func(context.Context, config.V1RuntimeBrokerInstanceConfig) (runtime.Runtime, error) {
-			return &runtime.MockRuntime{NameFunc: func() string { return "docker" }}, nil
-		},
-		ProbeScope: func(_ context.Context, inst config.V1RuntimeBrokerInstanceConfig, _ runtime.Runtime) (brokeridentity.ExecutionScope, error) {
-			return brokeridentity.ExecutionScope{Type: "docker", Docker: &brokeridentity.DockerScope{DaemonID: "daemon-" + inst.Key}}, nil
-		},
-		Activator: &colocatedFlatActivator{hubSrv: hubSrv, endpoint: "http://" + brokerAddr},
-		BuildServer: func(ic brokerhost.InstanceContext) (*runtimebroker.Server, error) {
-			cfg := runtimebroker.DefaultServerConfig()
-			cfg.BrokerID = ic.Identity.RuntimeBrokerID
-			cfg.StateDir = filepath.Join(globalDir, "state", ic.Identity.RuntimeBrokerID)
-			// A Hub connection, as every instance of a multi-instance host
-			// needs to serve (Run stops one without); its endpoint is never
-			// dialled successfully, so nothing else runs.
-			cfg.HubEnabled = true
-			cfg.HubEndpoint = "http://127.0.0.1:1"
-			cfg.InMemoryCredentials = ic.Activation.InMemoryCredentials
-			cfg.FlatInstance = &runtimebroker.FlatInstanceConfig{Identity: ic.Identity, Instance: ic.Instance, HubInProcess: true}
-			return runtimebroker.New(cfg, ic.Manager, ic.Runtime, config.RuntimeBuildRecord{}), nil
-		},
-		Listener: brokerhost.ListenerConfig{Host: "127.0.0.1", Port: brokerPort},
+	type flatServerAttempt struct {
+		host   *brokerhost.Host
+		active []brokerhost.ActiveInstance
+		wg     *sync.WaitGroup
+		errCh  chan error
+		cancel context.CancelFunc
+	}
+	started, brokerAddr := drainTestStartOnFreePort(t, "the flat Runtime Broker host", func(brokerPort int, addr string) (drainTestStartAttempt[flatServerAttempt], error) {
+		attemptCtx, attemptCancel := context.WithCancel(f.ctx)
+		attemptDir := t.TempDir()
+		h, err := brokerhost.New(brokerhost.Config{
+			GlobalDir: attemptDir,
+			Instances: drainTestDockerInstances(),
+			Mode:      brokerhost.ModeColocated,
+			NewRuntime: func(context.Context, config.V1RuntimeBrokerInstanceConfig) (runtime.Runtime, error) {
+				return &runtime.MockRuntime{NameFunc: func() string { return "docker" }}, nil
+			},
+			ProbeScope: func(_ context.Context, inst config.V1RuntimeBrokerInstanceConfig, _ runtime.Runtime) (brokeridentity.ExecutionScope, error) {
+				return brokeridentity.ExecutionScope{Type: "docker", Docker: &brokeridentity.DockerScope{DaemonID: "daemon-" + inst.Key}}, nil
+			},
+			Activator: &colocatedFlatActivator{hubSrv: hubSrv, endpoint: "http://" + addr},
+			BuildServer: func(ic brokerhost.InstanceContext) (*runtimebroker.Server, error) {
+				cfg := runtimebroker.DefaultServerConfig()
+				cfg.BrokerID = ic.Identity.RuntimeBrokerID
+				cfg.StateDir = filepath.Join(attemptDir, "state", ic.Identity.RuntimeBrokerID)
+				// A Hub connection, as every instance of a multi-instance host
+				// needs to serve (Run stops one without); its endpoint is never
+				// dialled successfully, so nothing else runs.
+				cfg.HubEnabled = true
+				cfg.HubEndpoint = "http://127.0.0.1:1"
+				cfg.InMemoryCredentials = ic.Activation.InMemoryCredentials
+				cfg.FlatInstance = &runtimebroker.FlatInstanceConfig{Identity: ic.Identity, Instance: ic.Instance, HubInProcess: true}
+				return runtimebroker.New(cfg, ic.Manager, ic.Runtime, config.RuntimeBuildRecord{}), nil
+			},
+			Listener: brokerhost.ListenerConfig{Host: "127.0.0.1", Port: brokerPort},
+		})
+		if err != nil {
+			attemptCancel()
+			return drainTestStartAttempt[flatServerAttempt]{}, err
+		}
+		if err := h.Prepare(context.Background()); err != nil {
+			attemptCancel()
+			return drainTestStartAttempt[flatServerAttempt]{}, err
+		}
+		wg := &sync.WaitGroup{}
+		errCh := make(chan error, 1)
+		// Mirrors startFlatRuntimeBrokerHost (cmd/server_flat_host.go:497-503).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errCh <- h.Run(attemptCtx)
+		}()
+		return drainTestStartAttempt[flatServerAttempt]{
+			value:     flatServerAttempt{host: h, active: h.Active(), wg: wg, errCh: errCh, cancel: attemptCancel},
+			listening: h.Listening(),
+			errCh:     errCh,
+			cleanup: func() {
+				attemptCancel()
+				wg.Wait()
+			},
+		}, nil
 	})
-	require.NoError(t, err)
-	require.NoError(t, h.Prepare(context.Background()))
-	active = h.Active()
+	t.Cleanup(started.cancel)
+	h := started.host
+	active = started.active
 	require.Len(t, active, 2)
 
-	var brokerWG sync.WaitGroup
 	f.brokerStop.markStarted()
-	// Mirrors startFlatRuntimeBrokerHost (cmd/server_flat_host.go:497-503).
-	brokerWG.Add(1)
-	go func() {
-		defer brokerWG.Done()
-		assert.NoError(t, h.Run(f.ctx))
-	}()
-	f.awaitBrokers(&brokerWG)
-	drainTestAwaitListening(t, brokerAddr, "the flat Runtime Broker host")
+	f.awaitBrokers(started.wg)
 	for _, st := range h.Status() {
 		require.Equal(t, brokerhost.StateActive, st.State, "flat instance %s serves before the shutdown: %s", st.Key, st.Error)
 	}
@@ -407,7 +566,8 @@ func TestColocatedShutdown_FlatServersDrainBeforeHubHTTPDrain(t *testing.T) {
 			return true
 		}, drainTestWait, 10*time.Millisecond, "flat instances did not stop during the hub front's broker wait")
 	})
-	brokerWG.Wait()
+	started.wg.Wait()
+	assert.NoError(t, <-started.errCh)
 	require.Len(t, drainedAtWaitEnd, 2)
 	for id, drained := range drainedAtWaitEnd {
 		assert.True(t, drained, "flat instance %s had not run DrainLaunches before the hub HTTP drain", id)
@@ -424,37 +584,159 @@ func TestColocatedShutdown_FlatServersDrainBeforeHubHTTPDrain(t *testing.T) {
 // a detected runtime).
 func TestColocatedShutdown_LegacyBrokerDrainsBeforeHubHTTPDrain(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	brokerPort := drainTestFreePort(t)
-	brokerAddr := fmt.Sprintf("127.0.0.1:%d", brokerPort)
-	rt := &runtime.MockRuntime{NameFunc: func() string { return "docker" }}
-	cfg := runtimebroker.DefaultServerConfig()
-	cfg.Host = "127.0.0.1"
-	cfg.Port = brokerPort
-	cfg.BrokerID = "legacy-colocated"
-	cfg.StateDir = t.TempDir()
-	rhSrv := runtimebroker.New(cfg, agent.NewManager(rt), rt, config.RuntimeBuildRecord{})
-
+	var rhSrv *runtimebroker.Server
 	var drainedAtWaitEnd atomic.Bool
 	f := startDrainTestFront(t, nil, func() { drainedAtWaitEnd.Store(rhSrv.Draining()) })
 	plan := serverShutdownPlan{q: f.q}
-	rhSrv.SetShutdownContext(plan.brokerContext)
 
-	var brokerWG sync.WaitGroup
+	type legacyBrokerAttempt struct {
+		srv    *runtimebroker.Server
+		wg     *sync.WaitGroup
+		errCh  chan error
+		cancel context.CancelFunc
+	}
+	started, brokerAddr := drainTestStartOnFreePort(t, "the legacy Runtime Broker", func(brokerPort int, _ string) (drainTestStartAttempt[legacyBrokerAttempt], error) {
+		attemptCtx, attemptCancel := context.WithCancel(f.ctx)
+		rt := &runtime.MockRuntime{NameFunc: func() string { return "docker" }}
+		cfg := runtimebroker.DefaultServerConfig()
+		cfg.Host = "127.0.0.1"
+		cfg.Port = brokerPort
+		cfg.BrokerID = "legacy-colocated"
+		cfg.StateDir = t.TempDir()
+		srv := runtimebroker.New(cfg, agent.NewManager(rt), rt, config.RuntimeBuildRecord{})
+		srv.SetShutdownContext(plan.brokerContext)
+
+		wg := &sync.WaitGroup{}
+		errCh := make(chan error, 1)
+		// Mirrors startRuntimeBroker (cmd/server_foreground.go:4385-4391).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errCh <- srv.Start(attemptCtx)
+		}()
+		return drainTestStartAttempt[legacyBrokerAttempt]{
+			value:     legacyBrokerAttempt{srv: srv, wg: wg, errCh: errCh, cancel: attemptCancel},
+			listening: srv.Listening(),
+			errCh:     errCh,
+			cleanup: func() {
+				attemptCancel()
+				wg.Wait()
+			},
+		}, nil
+	})
+	t.Cleanup(started.cancel)
+	rhSrv = started.srv
 	f.brokerStop.markStarted()
-	// Mirrors startRuntimeBroker (cmd/server_foreground.go:4385-4391).
-	brokerWG.Add(1)
-	go func() {
-		defer brokerWG.Done()
-		assert.NoError(t, rhSrv.Start(f.ctx))
-	}()
-	f.awaitBrokers(&brokerWG)
-	drainTestAwaitListening(t, brokerAddr, "the legacy Runtime Broker")
+	f.awaitBrokers(started.wg)
 	require.False(t, rhSrv.Draining(), "the legacy broker drains before the shutdown")
 	hold := drainTestHold(t, brokerAddr)
 
 	f.shutdownHolding(t, hold, nil)
-	brokerWG.Wait()
+	started.wg.Wait()
+	assert.NoError(t, <-started.errCh)
 	assert.True(t, drainedAtWaitEnd.Load(), "legacy broker had not run DrainLaunches before the hub HTTP drain")
+}
+
+func TestDrainTestStartWithPorts_RetriesOccupiedPort(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = busy.Close() })
+	busyPort := busy.Addr().(*net.TCPAddr).Port
+
+	var attempts, cleanups int
+	boundCh, addr, err := drainTestTryStartWithPorts("test server", 3, func() int {
+		if attempts == 0 {
+			return busyPort
+		}
+		return drainTestFreePort(t)
+	}, func(_ int, addr string) (drainTestStartAttempt[chan net.Listener], error) {
+		attempts++
+		listening := make(chan struct{})
+		errCh := make(chan error, 1)
+		bound := make(chan net.Listener, 1)
+		go func() {
+			l, lerr := net.Listen("tcp", addr)
+			if lerr != nil {
+				errCh <- lerr
+				return
+			}
+			bound <- l
+			close(listening)
+		}()
+		return drainTestStartAttempt[chan net.Listener]{
+			value:     bound,
+			listening: listening,
+			errCh:     errCh,
+			cleanup:   func() { cleanups++ },
+		}, nil
+	})
+	require.NoError(t, err)
+	ln := <-boundCh
+	t.Cleanup(func() { _ = ln.Close() })
+	assert.Equal(t, 2, attempts, "expected retry after occupied port")
+	assert.Equal(t, 1, cleanups, "expected cleanup on failed attempt")
+	assert.Equal(t, ln.Addr().String(), addr)
+	assert.NotEqual(t, fmt.Sprintf("127.0.0.1:%d", busyPort), addr)
+}
+
+func TestDrainTestStartWithPorts_FailsImmediatelyOnNonAddrInUseError(t *testing.T) {
+	boom := errors.New("boom")
+	var attempts, cleanups int
+	_, _, err := drainTestTryStartWithPorts("test server", 4, func() int {
+		return drainTestFreePort(t)
+	}, func(_ int, _ string) (drainTestStartAttempt[struct{}], error) {
+		attempts++
+		errCh := make(chan error, 1)
+		errCh <- boom
+		return drainTestStartAttempt[struct{}]{
+			listening: make(chan struct{}),
+			errCh:     errCh,
+			cleanup:   func() { cleanups++ },
+		}, nil
+	})
+	require.ErrorIs(t, err, boom)
+	assert.Equal(t, 1, attempts, "non-EADDRINUSE error must not retry")
+	assert.Equal(t, 1, cleanups, "cleanup must run on failed attempt")
+}
+
+func TestDrainTestStartWithPorts_ExhaustsAttemptsOnOccupiedPort(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = busy.Close() })
+	busyPort := busy.Addr().(*net.TCPAddr).Port
+
+	var attempts, cleanups int
+	_, _, err = drainTestTryStartWithPorts("test server", 3, func() int {
+		return busyPort
+	}, func(_ int, addr string) (drainTestStartAttempt[struct{}], error) {
+		attempts++
+		errCh := make(chan error, 1)
+		go func() {
+			l, lerr := net.Listen("tcp", addr)
+			if lerr != nil {
+				errCh <- lerr
+				return
+			}
+			_ = l.Close()
+		}()
+		return drainTestStartAttempt[struct{}]{
+			listening: make(chan struct{}),
+			errCh:     errCh,
+			cleanup:   func() { cleanups++ },
+		}, nil
+	})
+	require.Error(t, err)
+	assert.True(t, drainTestIsAddrInUse(err), "expected address-already-in-use error, got: %v", err)
+	assert.Equal(t, 3, attempts)
+	assert.Equal(t, 3, cleanups)
+}
+
+func TestDrainTestIsAddrInUse(t *testing.T) {
+	assert.False(t, drainTestIsAddrInUse(nil))
+	assert.False(t, drainTestIsAddrInUse(errors.New("permission denied")))
+	assert.True(t, drainTestIsAddrInUse(fmt.Errorf("bind: %w", syscall.EADDRINUSE)))
+	assert.True(t, drainTestIsAddrInUse(&net.OpError{Op: "listen", Err: &os.SyscallError{Syscall: "bind", Err: syscall.Errno(10048)}}))
+	assert.True(t, drainTestIsAddrInUse(errors.New("listen tcp 127.0.0.1:8080: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.")))
 }
 
 // drainTestHealthStates reads the flat instances' states from a web
