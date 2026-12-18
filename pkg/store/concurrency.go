@@ -422,6 +422,12 @@ const (
 	// claiming hub instance is no longer live.
 	LockMaintenanceClaimReaper AdvisoryLockKey = 0x5C100043
 
+	// LockAgentEODShutoff guards the periodic end-of-day automatic agent
+	// shut-off singleton ("agent-eod-shutoff", GoogleCloudPlatform/scion#4789),
+	// ensuring at most one replica evaluates the daily fire window and stops
+	// eligible running agents per local calendar day.
+	LockAgentEODShutoff AdvisoryLockKey = 0x5C100044
+
 	// LockJiraHealthCheck guards the periodic Jira Cloud health sweep (Phase A4)
 	// and serializes site-change / disconnect operational-settings writes
 	// against the sweep (ptone/scion#10054, §3.3).

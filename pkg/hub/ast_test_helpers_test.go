@@ -39,6 +39,7 @@ import (
 var guardScanSubdirs = []string{
 	"apierr",
 	"authz/accessconstraint",
+	"eodshutoff",
 	"gcp",
 	"internal/agentrole",
 	"internal/authorize",

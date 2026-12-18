@@ -73,6 +73,9 @@ export class ScionTimezonePicker extends LitElement {
   /** Input label. */
   @property() label = 'Timezone';
 
+  /** Visually hide the inner `<sl-input>` label while keeping its accessible name. */
+  @property({ type: Boolean, attribute: 'hide-label' }) hideLabel = false;
+
   /** Placeholder override. */
   @property() placeholder = 'Search for a timezone...';
 
@@ -226,6 +229,18 @@ export class ScionTimezonePicker extends LitElement {
       position: relative;
     }
 
+    sl-input.sr-label::part(form-control-label) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
     .timezone-search-dropdown {
       position: absolute;
       top: 100%;
@@ -347,6 +362,7 @@ export class ScionTimezonePicker extends LitElement {
     return html`
       <div class="timezone-search-container">
         <sl-input
+          class=${this.hideLabel ? 'sr-label' : nothing}
           label=${this.label}
           size=${this.size}
           placeholder=${this.placeholder}

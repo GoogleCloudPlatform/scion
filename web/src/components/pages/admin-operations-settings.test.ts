@@ -32,6 +32,10 @@ const SCHEMA_RESPONSE = {
         'server.hub.stalled_threshold',
         'server.hub.auto_suspend_idle',
         'server.hub.idle_suspend_after',
+        'server.hub.auto_shutoff_enabled',
+        'server.hub.auto_shutoff_time',
+        'server.hub.auto_shutoff_timezone',
+        'server.hub.auto_shutoff_exempt_projects',
         'server.hub.soft_delete_retention',
         'server.hub.soft_delete_retain_files',
         'server.hub.start_claim_lease_ttl',
@@ -87,6 +91,10 @@ const SCHEMA_RESPONSE = {
     'server.hub.stalled_threshold',
     'server.hub.auto_suspend_idle',
     'server.hub.idle_suspend_after',
+    'server.hub.auto_shutoff_enabled',
+    'server.hub.auto_shutoff_time',
+    'server.hub.auto_shutoff_timezone',
+    'server.hub.auto_shutoff_exempt_projects',
     'server.hub.soft_delete_retention',
     'server.hub.soft_delete_retain_files',
     'server.hub.start_claim_lease_ttl',
@@ -1114,6 +1122,10 @@ describe('scion-page-admin-operations-settings', () => {
           stalled_threshold: '10m',
           auto_suspend_idle: true,
           idle_suspend_after: '30m',
+          auto_shutoff_enabled: true,
+          auto_shutoff_time: '17:00',
+          auto_shutoff_timezone: 'America/Edmonton',
+          auto_shutoff_exempt_projects: ['proj-1'],
           start_max_duration: '15m',
           gcp_iam_check_mode: 'enforce',
           gcp_iam_deny_unknown_policy: 'fail-closed',
@@ -1176,6 +1188,10 @@ describe('scion-page-admin-operations-settings', () => {
       hubTracingEnabled: boolean | null;
       hubUploads: Record<string, string>;
       hubStartTimings: Record<string, string>;
+      hubAutoShutoffEnabled: boolean;
+      hubAutoShutoffTime: string;
+      hubAutoShutoffTimezone: string;
+      hubAutoShutoffExemptProjects: string[];
       hubGcpIamCheckMode: string;
       hubGcpIamDenyUnknownPolicy: string;
       autoExposePortsEnabled: boolean | null;
@@ -1199,6 +1215,10 @@ describe('scion-page-admin-operations-settings', () => {
     host.hubTracingEnabled = true;
     host.hubUploads = { ...host.hubUploads, max_attachment_size: '2048' };
     host.hubStartTimings = { ...host.hubStartTimings, start_max_duration: '20m' };
+    host.hubAutoShutoffEnabled = false;
+    host.hubAutoShutoffTime = '18:00';
+    host.hubAutoShutoffTimezone = 'UTC';
+    host.hubAutoShutoffExemptProjects = ['proj-2'];
     host.hubGcpIamCheckMode = 'off';
     host.hubGcpIamDenyUnknownPolicy = 'fail-open';
     host.autoExposePortsEnabled = false;

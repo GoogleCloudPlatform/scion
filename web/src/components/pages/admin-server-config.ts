@@ -212,6 +212,10 @@ interface V1ServerHubConfig {
   stalled_threshold?: string;
   auto_suspend_idle?: boolean;
   idle_suspend_after?: string;
+  auto_shutoff_enabled?: boolean;
+  auto_shutoff_time?: string;
+  auto_shutoff_timezone?: string;
+  auto_shutoff_exempt_projects?: string[];
   start_claim_lease_ttl?: string;
   start_max_duration?: string;
   start_unconfirmed_hold?: string;
@@ -799,6 +803,10 @@ const KOANF_KEY_LABELS: Record<string, string> = {
   'server.hub.stalled_threshold': 'Stalled Threshold',
   'server.hub.auto_suspend_idle': 'Auto-Suspend Idle Agents',
   'server.hub.idle_suspend_after': 'Idle Suspend After',
+  'server.hub.auto_shutoff_enabled': 'Automatic End-of-Day Shut-off',
+  'server.hub.auto_shutoff_time': 'End-of-Day Shut-off Time',
+  'server.hub.auto_shutoff_timezone': 'End-of-Day Shut-off Timezone',
+  'server.hub.auto_shutoff_exempt_projects': 'End-of-Day Shut-off Exempt Projects',
   'server.hub.start_claim_lease_ttl': 'Start Claim Lease',
   'server.hub.start_max_duration': 'Start Deadline',
   'server.hub.start_unconfirmed_hold': 'Unconfirmed Start Hold',
@@ -1655,8 +1663,57 @@ const LIFECYCLE_PAYLOAD_KEYS: readonly string[] = [
   'server.hub.stalled_threshold',
   'server.hub.auto_suspend_idle',
   'server.hub.idle_suspend_after',
+  'server.hub.auto_shutoff_enabled',
+  'server.hub.auto_shutoff_time',
+  'server.hub.auto_shutoff_timezone',
+  'server.hub.auto_shutoff_exempt_projects',
   ...START_TIMINGS.map((t) => `server.hub.${t.key}`),
 ];
+
+interface HubProjectSummary {
+  id: string;
+  name?: string;
+  slug?: string;
+}
+
+const HUB_PROJECTS_PAGE_SIZE = 200;
+const HUB_PROJECTS_MAX_PAGES = 10;
+const AUTO_SHUTOFF_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const NON_PORTABLE_AUTO_SHUTOFF_TIMEZONES = new Set([
+  'Local',
+  'localtime',
+  'posixrules',
+  'Factory',
+]);
+
+function isValidAutoShutoffTimezone(tz: string): boolean {
+  if (tz.length === 0 || tz.length > 64) return false;
+  if (tz.trim() !== tz) return false;
+  if (
+    NON_PORTABLE_AUTO_SHUTOFF_TIMEZONES.has(tz) ||
+    tz.startsWith('right/') ||
+    tz.startsWith('posix/')
+  ) {
+    return false;
+  }
+  return isValidTimeZone(tz);
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function formatHubProjectLabel(project: HubProjectSummary): string {
+  const name = project.name?.trim() || '';
+  const slug = project.slug?.trim() || '';
+  if (name && slug && slug !== name) return `${name} (${slug})`;
+  if (name && name !== project.id) return `${name} (${project.id})`;
+  return name || slug || project.id;
+}
 
 export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConfigTabDef[]> = {
   configuration: [
@@ -1926,6 +1983,8 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           id: 'hub.lifecycle',
           render: (host) => host.renderAgentLifecycleSection(),
           payloadKeys: LIFECYCLE_PAYLOAD_KEYS,
+          blockers: [(host): ServerConfigBlocker[] => host.getAutoShutoffBlockers()],
+          loads: [(host): Promise<void> => host.loadHubProjects()],
         },
         {
           id: 'hub.chat_retention',
@@ -2129,6 +2188,58 @@ export class ScionPageAdminServerConfig extends LitElement {
   @state() private hubAutoSuspendIdle = false;
   private loadedHubAutoSuspendIdle = false;
   @state() private hubIdleSuspendAfter = '';
+  // Automatic end-of-day agent shut-off (server.hub.auto_shutoff_*, lifecycle section).
+  // Sent only when changed from loaded values so untouched carried-forward values
+  // never interfere with unrelated lifecycle saves.
+  @state() private hubAutoShutoffEnabled = false;
+  private loadedHubAutoShutoffEnabled = false;
+  @state() private hubAutoShutoffTime = '';
+  private loadedHubAutoShutoffTime = '';
+  @state() private hubAutoShutoffTimezone = '';
+  private loadedHubAutoShutoffTimezone = '';
+  @state() private hubAutoShutoffExemptProjects: string[] = [];
+  private loadedHubAutoShutoffExemptProjects: string[] = [];
+  @state() private availableProjects: HubProjectSummary[] = [];
+  @state() private availableProjectsLoaded = false;
+  @state() private availableProjectsTruncated = false;
+  @state() private availableProjectsError: string | null = null;
+
+  private get autoShutoffDirty(): boolean {
+    return (
+      this.hubAutoShutoffEnabled !== this.loadedHubAutoShutoffEnabled ||
+      this.hubAutoShutoffTime !== this.loadedHubAutoShutoffTime ||
+      this.hubAutoShutoffTimezone !== this.loadedHubAutoShutoffTimezone ||
+      !sameStringList(this.hubAutoShutoffExemptProjects, this.loadedHubAutoShutoffExemptProjects)
+    );
+  }
+
+  private get autoShutoffTimeError(): string | null {
+    const value = this.hubAutoShutoffTime;
+    if (value === '') {
+      if (this.hubAutoShutoffEnabled) {
+        return 'End-of-day shut-off time is required when automatic shut-off is enabled.';
+      }
+      return null;
+    }
+    if (!AUTO_SHUTOFF_TIME_RE.test(value)) {
+      return 'Must be a valid 24-hour time in HH:MM format (00:00 to 23:59).';
+    }
+    return null;
+  }
+
+  private get autoShutoffTimezoneError(): string | null {
+    const value = this.hubAutoShutoffTimezone;
+    if (value === '') {
+      if (this.hubAutoShutoffEnabled) {
+        return 'End-of-day shut-off timezone is required when automatic shut-off is enabled.';
+      }
+      return null;
+    }
+    if (!isValidAutoShutoffTimezone(value)) {
+      return `"${value}" is not a recognized portable IANA timezone (e.g. America/Edmonton, UTC).`;
+    }
+    return null;
+  }
   // Agent start timing (server.hub.start_*, lifecycle section;
   // ptone/scion#3925). "" is unset: the hub's coded default applies.
   @state() private hubStartTimings: Record<StartTimingKey, string> = emptyStartTimings();
@@ -2525,15 +2636,63 @@ export class ScionPageAdminServerConfig extends LitElement {
       gap: 0.125rem;
     }
 
-    .start-timings {
+    .start-timings,
+    .auto-shutoff {
       margin-top: 1.25rem;
     }
 
-    .start-timings .subsection-label {
+    .start-timings .subsection-label,
+    .auto-shutoff .subsection-label {
       display: block;
       font-size: 0.875rem;
       font-weight: 600;
       color: var(--scion-text, #1e293b);
+    }
+
+    .auto-shutoff .form-grid {
+      margin-top: 0.75rem;
+    }
+
+    .exempt-projects-control {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .exempt-projects-picker-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .exempt-projects-picker-row sl-select {
+      flex: 1;
+    }
+
+    .exempt-projects-tags {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .exempt-projects-load-warning {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .sr-label-control::part(form-control-label) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
     }
 
     .version-label {
@@ -3531,6 +3690,16 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.hubAutoSuspendIdle = hubBlock.auto_suspend_idle || false;
     this.loadedHubAutoSuspendIdle = this.hubAutoSuspendIdle;
     this.hubIdleSuspendAfter = hubBlock.idle_suspend_after || '';
+    this.hubAutoShutoffEnabled = hubBlock.auto_shutoff_enabled || false;
+    this.loadedHubAutoShutoffEnabled = this.hubAutoShutoffEnabled;
+    this.hubAutoShutoffTime = hubBlock.auto_shutoff_time || '';
+    this.loadedHubAutoShutoffTime = this.hubAutoShutoffTime;
+    this.hubAutoShutoffTimezone = hubBlock.auto_shutoff_timezone || '';
+    this.loadedHubAutoShutoffTimezone = this.hubAutoShutoffTimezone;
+    this.hubAutoShutoffExemptProjects = Array.isArray(hubBlock.auto_shutoff_exempt_projects)
+      ? hubBlock.auto_shutoff_exempt_projects.filter((id): id is string => typeof id === 'string')
+      : [];
+    this.loadedHubAutoShutoffExemptProjects = [...this.hubAutoShutoffExemptProjects];
     this.hubStartTimings = startTimingsFrom(hubBlock);
     this.loadedStartTimings = { ...this.hubStartTimings };
     this.hubGcpIamCheckMode = hubBlock.gcp_iam_check_mode || 'off';
@@ -3807,6 +3976,71 @@ export class ScionPageAdminServerConfig extends LitElement {
     } catch {
       // Non-critical — dropdown falls back to an empty list
     }
+  }
+
+  /** @internal */
+  async loadHubProjects(): Promise<void> {
+    const collected: HubProjectSummary[] = [];
+    const seenIds = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor = '';
+    let truncated = false;
+    let loadError: string | null = null;
+    try {
+      for (let page = 0; page < HUB_PROJECTS_MAX_PAGES; page++) {
+        const params = new URLSearchParams({ limit: String(HUB_PROJECTS_PAGE_SIZE) });
+        if (cursor) params.set('cursor', cursor);
+        const res = await apiFetch(`/api/v1/projects?${params.toString()}`, {
+          suppressAccessDeniedToast: true,
+        });
+        if (!res.ok) {
+          loadError =
+            res.status === 403
+              ? 'You do not have permission to list projects. Existing exemptions are preserved.'
+              : `Could not load the full project list (HTTP ${res.status}). Existing exemptions are preserved.`;
+          cursor = '';
+          break;
+        }
+        const data = (await res.json()) as
+          | { projects?: HubProjectSummary[]; nextCursor?: string }
+          | HubProjectSummary[];
+        const items = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.projects)
+            ? data.projects
+            : [];
+        if (items.length === 0) {
+          cursor = '';
+          break;
+        }
+        for (const item of items) {
+          if (!item || typeof item.id !== 'string' || !item.id || seenIds.has(item.id)) continue;
+          seenIds.add(item.id);
+          collected.push({
+            id: item.id,
+            ...(typeof item.name === 'string' ? { name: item.name } : {}),
+            ...(typeof item.slug === 'string' ? { slug: item.slug } : {}),
+          });
+        }
+        const nextCursor =
+          !Array.isArray(data) && typeof data?.nextCursor === 'string' ? data.nextCursor : '';
+        if (!nextCursor || seenCursors.has(nextCursor)) {
+          cursor = '';
+          break;
+        }
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+      }
+      truncated = loadError === null && cursor !== '';
+    } catch {
+      loadError = 'Could not load the project list. Existing exemptions are preserved.';
+    }
+    if (!this.isConnected) return;
+    collected.sort((a, b) => formatHubProjectLabel(a).localeCompare(formatHubProjectLabel(b)));
+    this.availableProjects = collected;
+    this.availableProjectsTruncated = truncated;
+    this.availableProjectsError = loadError;
+    this.availableProjectsLoaded = true;
   }
 
   private syncHarnessConfigSelection(): void {
@@ -4238,6 +4472,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     )
       hub.auto_suspend_idle = this.hubAutoSuspendIdle;
     if (ok('server.hub.idle_suspend_after')) hub.idle_suspend_after = this.hubIdleSuspendAfter;
+    this.addHubAutoShutoff(hub, ok);
     for (const t of START_TIMINGS) {
       if (ok(`server.hub.${t.key}`)) hub[t.key] = this.hubStartTimings[t.key];
     }
@@ -4468,6 +4703,38 @@ export class ScionPageAdminServerConfig extends LitElement {
       }
     }
     if (Object.keys(uploads).length > 0) hub.uploads = uploads;
+  }
+
+  /**
+   * Adds changed server.hub.auto_shutoff_* fields to a hub payload block.
+   * Untouched fields are omitted so unrelated lifecycle saves never send or
+   * revalidate carried-forward values.
+   */
+  private addHubAutoShutoff(hub: Record<string, unknown>, ok: (key: string) => boolean): void {
+    if (
+      ok('server.hub.auto_shutoff_enabled') &&
+      this.hubAutoShutoffEnabled !== this.loadedHubAutoShutoffEnabled
+    ) {
+      hub.auto_shutoff_enabled = this.hubAutoShutoffEnabled;
+    }
+    if (
+      ok('server.hub.auto_shutoff_time') &&
+      this.hubAutoShutoffTime !== this.loadedHubAutoShutoffTime
+    ) {
+      hub.auto_shutoff_time = this.hubAutoShutoffTime;
+    }
+    if (
+      ok('server.hub.auto_shutoff_timezone') &&
+      this.hubAutoShutoffTimezone !== this.loadedHubAutoShutoffTimezone
+    ) {
+      hub.auto_shutoff_timezone = this.hubAutoShutoffTimezone;
+    }
+    if (
+      ok('server.hub.auto_shutoff_exempt_projects') &&
+      !sameStringList(this.hubAutoShutoffExemptProjects, this.loadedHubAutoShutoffExemptProjects)
+    ) {
+      hub.auto_shutoff_exempt_projects = [...this.hubAutoShutoffExemptProjects];
+    }
   }
 
   /**
@@ -4797,6 +5064,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     )
       hub.auto_suspend_idle = this.hubAutoSuspendIdle;
     if (ok('server.hub.idle_suspend_after')) hub.idle_suspend_after = this.hubIdleSuspendAfter;
+    this.addHubAutoShutoff(hub, ok);
     // Only a start timing the user changed is sent: a settings.yaml save
     // that sends any start key is range-checked on the merged values, so
     // sending them all would let a stored out-of-range value block an
@@ -5791,6 +6059,20 @@ export class ScionPageAdminServerConfig extends LitElement {
         className: 'error artifacts-blocked',
         message:
           'Cannot save: fix the Artifacts settings errors on the Data & Storage tab before saving.',
+      },
+    ];
+  }
+
+  /** @internal */
+  getAutoShutoffBlockers(): ServerConfigBlocker[] {
+    if (!this.autoShutoffDirty) return [];
+    if (this.autoShutoffTimeError === null && this.autoShutoffTimezoneError === null) return [];
+    return [
+      {
+        id: 'auto-shutoff',
+        className: 'error auto-shutoff-blocked',
+        message:
+          'Cannot save: fix the Automatic End-of-Day Shut-off validation errors before saving.',
       },
     ];
   }
@@ -7656,9 +7938,248 @@ export class ScionPageAdminServerConfig extends LitElement {
             )}
           </div>
         </div>
-        ${this.renderStartTimings()}
+        ${this.renderAutoShutoff()} ${this.renderStartTimings()}
       </div>
     `;
+  }
+
+  private renderAutoShutoff(): ReturnType<typeof html> {
+    const projectById = new Map<string, HubProjectSummary>(
+      this.availableProjects.map((p) => [p.id, p])
+    );
+    const exemptSet = new Set(this.hubAutoShutoffExemptProjects);
+    const selectableProjects = this.availableProjects.filter((p) => !exemptSet.has(p.id));
+    const exemptDisplay =
+      this.hubAutoShutoffExemptProjects.length === 0
+        ? 'None'
+        : this.hubAutoShutoffExemptProjects
+            .map((id) => {
+              const p = projectById.get(id);
+              return p ? formatHubProjectLabel(p) : id;
+            })
+            .join(', ');
+    const pickerPlaceholder = !this.availableProjectsLoaded
+      ? 'Loading projects...'
+      : this.availableProjects.length === 0 && this.availableProjectsError
+        ? 'Project list unavailable'
+        : selectableProjects.length === 0
+          ? this.availableProjects.length === 0
+            ? 'No projects available'
+            : 'All loaded projects exempted'
+          : 'Select a project to exempt...';
+
+    return html`<div class="auto-shutoff" data-testid="auto-shutoff-subsection">
+      <label class="subsection-label">Automatic End-of-Day Shut-off</label>
+      <span class="hint" data-testid="auto-shutoff-hint"
+        >Stop-only compute cost saver: automatically stops running agents once per local calendar
+        day at the configured time and timezone, and never auto-starts or auto-wakes them. Agents in
+        exempt projects are left running.</span
+      >
+      <div class="form-grid">
+        <div class="form-field full-width">
+          ${this.renderFieldValue(
+            'server.hub.auto_shutoff_enabled',
+            this.hubAutoShutoffEnabled ? 'Enabled' : 'Disabled',
+            html`${this.renderEnvBadge('server.hub.auto_shutoff_enabled')}<sl-switch
+                data-field="server.hub.auto_shutoff_enabled"
+                ?checked=${this.hubAutoShutoffEnabled}
+                @sl-change=${(e: Event): void => {
+                  this.hubAutoShutoffEnabled = (e.target as HTMLInputElement).checked;
+                }}
+                >Enable automatic end-of-day agent shut-off</sl-switch
+              >`
+          )}
+        </div>
+        <div class="form-field">
+          <label>End-of-Day Shut-off Time</label>
+          <span class="hint"
+            >Local 24-hour time in <code>HH:MM</code> format (<code>00:00</code> to
+            <code>23:59</code>, e.g. <code>17:00</code>). Required when enabled.</span
+          >
+          ${this.renderFieldValue(
+            'server.hub.auto_shutoff_time',
+            this.hubAutoShutoffTime || 'Not set',
+            html`${this.renderEnvBadge('server.hub.auto_shutoff_time')}<sl-input
+                class="sr-label-control"
+                data-field="server.hub.auto_shutoff_time"
+                label="End-of-Day Shut-off Time"
+                type="text"
+                inputmode="numeric"
+                .value=${this.hubAutoShutoffTime}
+                placeholder="17:00"
+                clearable
+                @sl-input=${(e: Event): void => {
+                  this.hubAutoShutoffTime = (e.target as HTMLInputElement).value;
+                }}
+                @sl-clear=${(): void => {
+                  this.hubAutoShutoffTime = '';
+                }}
+              ></sl-input>`
+          )}
+          ${this.autoShutoffTimeError
+            ? this.autoShutoffDirty
+              ? html`<div class="field-error" data-client-error="server.hub.auto_shutoff_time">
+                  ${this.autoShutoffTimeError}
+                </div>`
+              : html`<div
+                  class="hint field-warning"
+                  data-client-warning="server.hub.auto_shutoff_time"
+                >
+                  ${this.autoShutoffTimeError}
+                </div>`
+            : nothing}
+        </div>
+        <div class="form-field">
+          <label>End-of-Day Shut-off Timezone</label>
+          <span class="hint"
+            >Portable IANA timezone name (e.g. <code>America/Edmonton</code>, <code>UTC</code>) used
+            to evaluate the shut-off time. Required when enabled.</span
+          >
+          ${this.renderFieldValue(
+            'server.hub.auto_shutoff_timezone',
+            this.hubAutoShutoffTimezone || 'Not set',
+            html`${this.renderEnvBadge('server.hub.auto_shutoff_timezone')}<scion-timezone-picker
+                data-field="server.hub.auto_shutoff_timezone"
+                label="End-of-Day Shut-off Timezone"
+                hide-label
+                placeholder="Search for a timezone (e.g. America/Edmonton, UTC)..."
+                .value=${this.hubAutoShutoffTimezone}
+                @timezone-change=${(e: CustomEvent<TimezoneChangeDetail>): void => {
+                  this.hubAutoShutoffTimezone = e.detail.timezone;
+                }}
+              ></scion-timezone-picker>`
+          )}
+          ${this.autoShutoffTimezoneError
+            ? this.autoShutoffDirty
+              ? html`<div class="field-error" data-client-error="server.hub.auto_shutoff_timezone">
+                  ${this.autoShutoffTimezoneError}
+                </div>`
+              : html`<div
+                  class="hint field-warning"
+                  data-client-warning="server.hub.auto_shutoff_timezone"
+                >
+                  ${this.autoShutoffTimezoneError}
+                </div>`
+            : nothing}
+        </div>
+        <div class="form-field full-width">
+          <label>End-of-Day Shut-off Exempt Projects</label>
+          <span class="hint" data-testid="exempt-projects-hint"
+            >Projects whose running agents are skipped by automatic end-of-day shut-off. Leave empty
+            to apply to all
+            projects.${this.availableProjectsTruncated
+              ? ' Showing the first 2,000 projects; previously stored exemptions remain preserved.'
+              : ''}</span
+          >
+          ${this.renderFieldValue(
+            'server.hub.auto_shutoff_exempt_projects',
+            exemptDisplay,
+            html`${this.renderEnvBadge('server.hub.auto_shutoff_exempt_projects')}
+              <div
+                class="exempt-projects-control"
+                data-field="server.hub.auto_shutoff_exempt_projects"
+              >
+                <div class="exempt-projects-picker-row">
+                  <sl-select
+                    class="sr-label-control"
+                    data-exempt-project-picker
+                    label="End-of-Day Shut-off Exempt Projects"
+                    placeholder=${pickerPlaceholder}
+                    hoist
+                    ?disabled=${selectableProjects.length === 0}
+                    .value=${''}
+                    @sl-change=${(e: Event): void => {
+                      const sel = e.target as HTMLElement & { value?: string };
+                      const id = typeof sel.value === 'string' ? sel.value : '';
+                      if (id && !this.hubAutoShutoffExemptProjects.includes(id)) {
+                        this.hubAutoShutoffExemptProjects = [
+                          ...this.hubAutoShutoffExemptProjects,
+                          id,
+                        ];
+                      }
+                      sel.value = '';
+                    }}
+                  >
+                    ${selectableProjects.map(
+                      (project) =>
+                        html`<sl-option value=${project.id}
+                          >${formatHubProjectLabel(project)}</sl-option
+                        >`
+                    )}
+                  </sl-select>
+                </div>
+                ${this.availableProjectsError
+                  ? html`<div
+                      class="hint field-warning exempt-projects-load-warning"
+                      data-testid="exempt-projects-load-warning"
+                    >
+                      <span>${this.availableProjectsError}</span>
+                      <sl-button
+                        size="small"
+                        variant="text"
+                        data-action="retry-load-projects"
+                        @click=${(): void => {
+                          void this.loadHubProjects();
+                        }}
+                        >Retry</sl-button
+                      >
+                    </div>`
+                  : nothing}
+                ${this.hubAutoShutoffExemptProjects.length > 0
+                  ? html`<div
+                      class="exempt-projects-tags"
+                      role="list"
+                      aria-label="Exempt projects"
+                      data-testid="exempt-projects-tags"
+                    >
+                      ${this.hubAutoShutoffExemptProjects.map((id) => {
+                        const project = projectById.get(id);
+                        let chipLabel: string;
+                        let isUnknown = false;
+                        if (project) {
+                          chipLabel = formatHubProjectLabel(project);
+                        } else if (!this.availableProjectsLoaded) {
+                          chipLabel = id;
+                        } else if (this.availableProjectsError) {
+                          chipLabel = `${id} (project list unavailable)`;
+                          isUnknown = true;
+                        } else if (this.availableProjectsTruncated) {
+                          chipLabel = id;
+                          isUnknown = true;
+                        } else {
+                          chipLabel = `${id} (not found)`;
+                          isUnknown = true;
+                        }
+                        return html`<sl-tag
+                          role="listitem"
+                          size="small"
+                          variant=${isUnknown ? 'warning' : 'neutral'}
+                          removable
+                          data-exempt-project=${id}
+                          data-unknown-exempt-project=${isUnknown ? id : nothing}
+                          @sl-remove=${(): void => {
+                            this.hubAutoShutoffExemptProjects =
+                              this.hubAutoShutoffExemptProjects.filter((item) => item !== id);
+                          }}
+                          >${chipLabel}</sl-tag
+                        >`;
+                      })}
+                      <sl-button
+                        size="small"
+                        variant="text"
+                        data-action="clear-exempt-projects"
+                        @click=${(): void => {
+                          this.hubAutoShutoffExemptProjects = [];
+                        }}
+                        >Clear all</sl-button
+                      >
+                    </div>`
+                  : nothing}
+              </div>`
+          )}
+        </div>
+      </div>
+    </div>`;
   }
 
   /** @internal */

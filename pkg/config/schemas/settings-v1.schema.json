@@ -2074,6 +2074,34 @@
           "x-env-var": "SCION_SERVER_HUB_IDLESUSPENDAFTER",
           "x-since": "1"
         },
+        "auto_shutoff_enabled": {
+          "type": "boolean",
+          "description": "Automatically stop running agents once per local day at auto_shutoff_time in auto_shutoff_timezone (stop-only; agents do not auto-wake).",
+          "x-env-var": "SCION_SERVER_HUB_AUTOSHUTOFFENABLED",
+          "x-since": "1"
+        },
+        "auto_shutoff_time": {
+          "type": "string",
+          "description": "Local 24-hour end-of-day shut-off time in HH:MM format (00:00 to 23:59, e.g. '17:00'). Required when auto_shutoff_enabled is true.",
+          "x-env-var": "SCION_SERVER_HUB_AUTOSHUTOFFTIME",
+          "x-since": "1"
+        },
+        "auto_shutoff_timezone": {
+          "type": "string",
+          "description": "Portable IANA time zone name for auto_shutoff_time (e.g. 'America/Edmonton', 'UTC'). Required when auto_shutoff_enabled is true.",
+          "x-env-var": "SCION_SERVER_HUB_AUTOSHUTOFFTIMEZONE",
+          "x-since": "1"
+        },
+        "auto_shutoff_exempt_projects": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Project IDs exempted from automatic end-of-day agent shut-off.",
+          "x-env-var": "SCION_SERVER_HUB_AUTOSHUTOFFEXEMPTPROJECTS",
+          "x-since": "1"
+        },
         "background_liveness_cap_local": {
           "type": "string",
           "description": "Maximum duration a low-CPU post-startup background process keeps a local-runtime agent (docker, podman, container) from auto-suspending after its last activity or CPU work (default '2h', '0s' disables).",
