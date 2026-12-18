@@ -18,7 +18,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -47,6 +49,12 @@ type expectedVersionRequest struct {
 // experiment gate and resolved the canonical route.
 func (s *Service) HandleRoute(w http.ResponseWriter, r *http.Request, route Route) {
 	switch route.Endpoint {
+	case EndpointServers:
+		if r.Method != http.MethodGet {
+			apierr.MethodNotAllowed(w, http.MethodGet)
+			return
+		}
+		s.handleListServers(w, r, route.AgentID)
 	case EndpointAttempts:
 		switch r.Method {
 		case http.MethodPost:
@@ -195,6 +203,82 @@ func (s *Service) loadAuthorizedAttempt(w http.ResponseWriter, ctx context.Conte
 	return attempt, true
 }
 
+func (s *Service) handleListServers(w http.ResponseWriter, r *http.Request, agentID string) {
+	user := s.humanCaller(w, r)
+	if user == nil {
+		return
+	}
+	ctx := r.Context()
+	agent, ok := s.authorizeAgent(w, ctx, user, agentID)
+	if !ok {
+		return
+	}
+
+	eff := s.effectiveMCPServers(ctx, agent)
+	latestByServer := make(map[string]*store.MCPAuthAttempt)
+	if st := s.deps.Store(); st != nil {
+		rows, err := st.ListMCPAuthAttemptsForOwner(ctx, agent.ID, user.ID(), "", 50)
+		if err != nil {
+			apierr.WriteErrorFromErr(w, err, "")
+			return
+		}
+		// Rows are ordered newest-first. Prefer an active non-terminal attempt
+		// if one exists for a server; otherwise keep the newest attempt.
+		for _, a := range rows {
+			prev, exists := latestByServer[a.ServerName]
+			if !exists {
+				latestByServer[a.ServerName] = a
+				continue
+			}
+			if prev.State.IsTerminal() && !a.State.IsTerminal() {
+				latestByServer[a.ServerName] = a
+			}
+		}
+	}
+
+	names := make([]string, 0, len(eff))
+	for name := range eff {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	servers := make([]mcpauth.SanitizedServer, 0, len(names))
+	for _, name := range names {
+		entry := eff[name]
+		elig := evaluateServerEligibility(name, entry.cfg)
+		scope := strings.TrimSpace(string(entry.cfg.Scope))
+		if scope == "" {
+			scope = mcpauth.CanonicalHubScope
+		}
+		transport := strings.TrimSpace(string(entry.cfg.Transport))
+		if elig.eligible && elig.transport != "" {
+			transport = elig.transport
+		}
+		srv := mcpauth.SanitizedServer{
+			Name:             name,
+			Transport:        transport,
+			Scope:            scope,
+			Source:           entry.source,
+			Eligible:         elig.eligible,
+			IneligibleReason: elig.reason,
+			CallbackPort:     elig.callbackPort,
+		}
+		if isHTTPTransport(string(entry.cfg.Transport)) {
+			srv.URL = sanitizeServerDisplayURL(entry.cfg.URL)
+		}
+		if latest, ok := latestByServer[name]; ok && latest != nil {
+			san := latest.ToSanitized()
+			srv.LatestAttempt = &san
+		}
+		servers = append(servers, srv)
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	apierr.WriteJSON(w, http.StatusOK, mcpauth.ListServersResponse{
+		Servers: servers,
+	})
+}
+
 func (s *Service) handleCreateAttempt(w http.ResponseWriter, r *http.Request, agentID string) {
 	if rejectCrossSiteMutation(w, r) {
 		return
@@ -258,9 +342,13 @@ func (s *Service) handleCreateAttempt(w http.ResponseWriter, r *http.Request, ag
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeRuntimeBrokerUnavail, "agent has no assigned runtime broker", nil)
 		return
 	}
-	resolvedSrv, cfgErr := ResolveServerConfig(agent, req.ServerName)
+	resolvedSrv, cfgErr, ineligibleReason := s.resolveServerConfigWithReason(ctx, agent, req.ServerName)
 	if cfgErr != nil {
-		apierr.WriteError(w, http.StatusUnprocessableEntity, string(*cfgErr), "MCP server configuration does not match approved auth-probe profile", nil)
+		msg := "MCP server configuration is not eligible for OAuth sign-in"
+		if ineligibleReason != nil {
+			msg = fmt.Sprintf("%s (%s)", msg, *ineligibleReason)
+		}
+		apierr.WriteError(w, http.StatusUnprocessableEntity, string(*cfgErr), msg, nil)
 		return
 	}
 
@@ -511,7 +599,7 @@ func (s *Service) handleGetAuthorizationLink(w http.ResponseWriter, r *http.Requ
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeRuntimeBrokerUnavail, "runtime broker unavailable", nil)
 		return
 	}
-	resolvedSrv, cfgErr := ResolveServerConfig(agent, attempt.ServerName)
+	resolvedSrv, cfgErr := s.ResolveServerConfig(ctx, agent, attempt.ServerName)
 	if cfgErr != nil || resolvedSrv.ConfigSHA256 != attempt.ConfigSHA256 {
 		s.failSingleAttempt(ctx, attempt, mcpauth.ErrConfigurationMismatch, now)
 		apierr.WriteError(w, http.StatusGone, string(mcpauth.ErrConfigurationMismatch), "server configuration changed", nil)
@@ -607,7 +695,7 @@ func (s *Service) handleCheckAttempt(w http.ResponseWriter, r *http.Request, age
 		return
 	}
 
-	resolvedSrv, cfgErr := ResolveServerConfig(agent, attempt.ServerName)
+	resolvedSrv, cfgErr := s.ResolveServerConfig(ctx, agent, attempt.ServerName)
 	if cfgErr != nil || resolvedSrv.ConfigSHA256 != attempt.ConfigSHA256 {
 		s.failSingleAttempt(ctx, attempt, mcpauth.ErrConfigurationMismatch, now)
 		apierr.WriteError(w, http.StatusConflict, string(mcpauth.ErrConfigurationMismatch), "server configuration changed", nil)

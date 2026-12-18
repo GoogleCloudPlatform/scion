@@ -24,20 +24,21 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
 )
 
-// ClaudeMCPAuthAdapter encapsulates version-pinned Claude Code 2.1.332
+// ClaudeMCPAuthAdapter encapsulates Claude Code (>= 2.1.332, < 3.0.0)
 // command construction and bounded output classification for native MCP
-// OAuth login and health checks (ptone/scion#10066, design.md §1–§2).
+// OAuth login and health checks (ptone/scion#10066, ptone/scion#12062).
 //
 // Security invariant: raw output bytes are inspected only inside this adapter
 // and never returned in errors or structured results.
 type ClaudeMCPAuthAdapter struct {
-	PinnedVersion string
+	MinVersion string
 }
 
-// NewClaudeMCPAuthAdapter returns the v1 adapter pinned to Claude Code 2.1.332.
+// NewClaudeMCPAuthAdapter returns the v1 adapter enforcing the bounded
+// Claude Code semver floor (MinClaudeVersion <= v < next major).
 func NewClaudeMCPAuthAdapter() *ClaudeMCPAuthAdapter {
 	return &ClaudeMCPAuthAdapter{
-		PinnedVersion: mcpauth.PinnedClaudeVersion,
+		MinVersion: mcpauth.MinClaudeVersion,
 	}
 }
 
@@ -54,12 +55,14 @@ func StripANSI(s string) string {
 	return ansiEscapeRe.ReplaceAllString(s, "")
 }
 
-// ValidateServerName enforces the P1 server name contract.
+// ValidateServerName enforces safe MCP server names (alphanumeric start/end,
+// interior [A-Za-z0-9_-], max 128 chars, never starting with '-' to prevent
+// CLI flag injection).
 func (a *ClaudeMCPAuthAdapter) ValidateServerName(name string) error {
-	if name != mcpauth.ApprovedServerName {
+	if !mcpauth.ValidateServerName(name) {
 		return &mcpauth.BrokerError{
 			ErrorCode: mcpauth.ErrConfigurationMismatch,
-			Message:   "server name is not approved for this slice",
+			Message:   "invalid MCP server name",
 		}
 	}
 	return nil
@@ -70,15 +73,48 @@ func (a *ClaudeMCPAuthAdapter) VersionCommandArgv() []string {
 	return []string{"claude", "--version"}
 }
 
-// ValidateVersion checks `claude --version` output against PinnedVersion.
-// Returns nil on exact match, or a bounded unsupported_client error.
+func parseSemverTriple(raw string) (major, minor, patch int, ok bool) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return 0, 0, 0, false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	pat, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil || maj < 0 || min < 0 || pat < 0 {
+		return 0, 0, 0, false
+	}
+	return maj, min, pat, true
+}
+
+// ValidateVersion checks `claude --version` output against the bounded semver
+// floor: MinVersion <= v < (minMajor + 1).0.0.
+// Returns nil when supported, or a bounded unsupported_client error.
 func (a *ClaudeMCPAuthAdapter) ValidateVersion(rawOutput string) error {
-	clean := strings.TrimSpace(StripANSI(rawOutput))
-	m := claudeVersionRe.FindStringSubmatch(clean)
-	if len(m) < 2 || m[1] != a.PinnedVersion {
+	minVer := a.MinVersion
+	if minVer == "" {
+		minVer = mcpauth.MinClaudeVersion
+	}
+	minMaj, minMin, minPat, minOK := parseSemverTriple(minVer)
+	if !minOK {
 		return &mcpauth.BrokerError{
 			ErrorCode: mcpauth.ErrUnsupportedClient,
-			Message:   fmt.Sprintf("unsupported Claude Code version; required %s", a.PinnedVersion),
+			Message:   "invalid minimum Claude Code version configuration",
+		}
+	}
+	clean := strings.TrimSpace(StripANSI(rawOutput))
+	m := claudeVersionRe.FindStringSubmatch(clean)
+	if len(m) < 2 {
+		return &mcpauth.BrokerError{
+			ErrorCode: mcpauth.ErrUnsupportedClient,
+			Message:   fmt.Sprintf("unsupported Claude Code version; required >= %s and < %d.0.0", minVer, minMaj+1),
+		}
+	}
+	maj, min, pat, ok := parseSemverTriple(m[1])
+	if !ok || maj != minMaj || min < minMin || (min == minMin && pat < minPat) {
+		return &mcpauth.BrokerError{
+			ErrorCode: mcpauth.ErrUnsupportedClient,
+			Message:   fmt.Sprintf("unsupported Claude Code version; required >= %s and < %d.0.0", minVer, minMaj+1),
 		}
 	}
 	return nil

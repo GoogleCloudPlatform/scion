@@ -36,7 +36,7 @@ func newTestMCPAuthAttempt(ownerID, requestID string, mode mcpauth.Mode, now tim
 		ProjectID:       uuid.NewString(),
 		AgentID:         uuid.NewString(),
 		OwnerUserID:     ownerID,
-		ServerName:      mcpauth.ApprovedServerName,
+		ServerName:      "auth-probe",
 		Mode:            mode,
 		BrokerID:        "broker-1",
 		ContainerID:     "run:r1",

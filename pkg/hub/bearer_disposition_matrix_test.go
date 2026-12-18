@@ -104,6 +104,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.workspace_migration experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.workspace_migration and drives POST with project.update authorization",
 		Pin:    "TestProjectWorkspaceMigration_BatchReincarnate",
 	},
+	{OperationID: "agent.mcpauth.read", Method: "GET", Pattern: "/api/v1/agents/{id}/mcp-auth/servers"}: {
+		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission, bearer/agent refusal, and owner isolation",
+		Pin:    "TestMCPAuth_ListServers_DiscoveryAndAuthz",
+	},
 	{OperationID: "agent.mcpauth.create", Method: "POST", Pattern: "/api/v1/agents/{id}/mcp-auth/attempts"}: {
 		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission and bearer/agent refusal",
 		Pin:    "TestMCPAuth_EndToEndAndAuthz",

@@ -17,9 +17,11 @@ package mcpclientauth
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -37,7 +39,7 @@ func (s *Service) startGrace() time.Duration {
 }
 
 // ResolvedServer holds the validated MCP server configuration and fingerprint
-// for an approved auth-probe server.
+// for an eligible OAuth MCP server.
 type ResolvedServer struct {
 	ServerName   string
 	ServerURL    string
@@ -45,56 +47,173 @@ type ResolvedServer struct {
 	CallbackPort int
 }
 
-// ResolveServerConfig validates that agent's applied configuration contains
-// the approved auth-probe MCP server with an eligible HTTP transport, scope,
-// non-empty URL, and no static Authorization header.
-func ResolveServerConfig(agent *store.Agent, serverName string) (*ResolvedServer, *mcpauth.ErrorCode) {
-	if serverName != mcpauth.ApprovedServerName {
-		ec := mcpauth.ErrConfigurationMismatch
-		return nil, &ec
+type effectiveServer struct {
+	cfg    api.MCPServerConfig
+	source mcpauth.ServerSource
+}
+
+type serverEligibility struct {
+	eligible     bool
+	reason       *mcpauth.IneligibleReason
+	transport    string
+	trimmedURL   string
+	callbackPort int
+	configSHA256 string
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+func isHTTPTransport(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case mcpauth.CanonicalHubTransport, mcpauth.NativeClaudeHTTPTransport, string(api.MCPTransportSSE):
+		return true
+	default:
+		return false
 	}
-	if agent == nil || agent.AppliedConfig == nil || agent.AppliedConfig.InlineConfig == nil {
-		ec := mcpauth.ErrConfigurationMismatch
-		return nil, &ec
+}
+
+// sanitizeServerDisplayURL strips userinfo, query parameters, and fragments
+// from an HTTP MCP server URL before exposing it in discovery responses.
+func sanitizeServerDisplayURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
 	}
-	cfg, ok := agent.AppliedConfig.InlineConfig.MCPServers[serverName]
-	if !ok {
-		ec := mcpauth.ErrConfigurationMismatch
-		return nil, &ec
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	return u.String()
+}
+
+func evaluateServerEligibility(name string, cfg api.MCPServerConfig) serverEligibility {
+	if !mcpauth.ValidateServerName(name) {
+		r := mcpauth.IneligibleInvalidName
+		return serverEligibility{reason: &r}
 	}
 	transport, ok := mcpauth.NormalizeHTTPTransport(string(cfg.Transport))
 	if !ok {
-		ec := mcpauth.ErrConfigurationMismatch
-		return nil, &ec
+		r := mcpauth.IneligibleUnsupportedTransport
+		return serverEligibility{reason: &r}
 	}
 	if _, _, scopeOK := mcpauth.NormalizeMCPAuthScope(string(cfg.Scope)); !scopeOK {
-		ec := mcpauth.ErrConfigurationMismatch
-		return nil, &ec
+		r := mcpauth.IneligibleUnsupportedScope
+		return serverEligibility{reason: &r}
 	}
-	if strings.TrimSpace(cfg.URL) == "" {
-		ec := mcpauth.ErrConfigurationMismatch
-		return nil, &ec
+	trimmedURL := strings.TrimSpace(cfg.URL)
+	if trimmedURL == "" {
+		r := mcpauth.IneligibleMissingURL
+		return serverEligibility{reason: &r}
 	}
-	// Reject static Authorization header on the approved OAuth probe server (design.md §2).
+	u, err := url.Parse(trimmedURL)
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil {
+		r := mcpauth.IneligibleInvalidURL
+		return serverEligibility{reason: &r}
+	}
+	switch u.Scheme {
+	case "https":
+		// Allowed for any non-empty host.
+	case "http":
+		if !isLoopbackHost(u.Hostname()) {
+			r := mcpauth.IneligibleInvalidURL
+			return serverEligibility{reason: &r}
+		}
+	default:
+		r := mcpauth.IneligibleInvalidURL
+		return serverEligibility{reason: &r}
+	}
+	// Reject static Authorization header on OAuth MCP servers.
 	for k := range cfg.Headers {
 		if strings.EqualFold(strings.TrimSpace(k), "authorization") {
-			ec := mcpauth.ErrConfigurationMismatch
-			return nil, &ec
+			r := mcpauth.IneligibleStaticAuthorizationHeader
+			return serverEligibility{reason: &r}
 		}
 	}
-	callbackPort := mcpauth.DefaultCallbackPort
+	// Ephemeral/dynamic callback port (0); broker populates the live port on
+	// awaiting_authorization.
+	callbackPort := 0
 	sha := mcpauth.ComputeConfigSHA256(mcpauth.ServerFingerprintInput{
-		ServerName:   serverName,
+		ServerName:   name,
 		Transport:    transport,
-		URL:          cfg.URL,
+		URL:          trimmedURL,
 		CallbackPort: callbackPort,
 	})
+	return serverEligibility{
+		eligible:     true,
+		transport:    transport,
+		trimmedURL:   trimmedURL,
+		callbackPort: callbackPort,
+		configSHA256: sha,
+	}
+}
+
+// effectiveMCPServers merges template-defined and inline MCP servers for agent,
+// with inline entries overriding same-named template entries (matching broker
+// provisioning).
+func (s *Service) effectiveMCPServers(ctx context.Context, agent *store.Agent) map[string]effectiveServer {
+	out := make(map[string]effectiveServer)
+	if agent == nil || agent.AppliedConfig == nil {
+		return out
+	}
+	if agent.AppliedConfig.TemplateID != "" && s.deps != nil {
+		for name, cfg := range s.deps.TemplateMCPServers(ctx, agent.AppliedConfig.TemplateID) {
+			out[name] = effectiveServer{
+				cfg:    cfg,
+				source: mcpauth.ServerSourceTemplate,
+			}
+		}
+	}
+	if agent.AppliedConfig.InlineConfig != nil {
+		for name, cfg := range agent.AppliedConfig.InlineConfig.MCPServers {
+			out[name] = effectiveServer{
+				cfg:    cfg,
+				source: mcpauth.ServerSourceInline,
+			}
+		}
+	}
+	return out
+}
+
+// ResolveServerConfig validates that agent's effective MCP configuration
+// (template merged with inline overrides) contains serverName with an eligible
+// streamable-HTTP transport, supported scope, valid URL, and no static
+// Authorization header.
+func (s *Service) ResolveServerConfig(ctx context.Context, agent *store.Agent, serverName string) (*ResolvedServer, *mcpauth.ErrorCode) {
+	resolved, ec, _ := s.resolveServerConfigWithReason(ctx, agent, serverName)
+	return resolved, ec
+}
+
+func (s *Service) resolveServerConfigWithReason(ctx context.Context, agent *store.Agent, serverName string) (*ResolvedServer, *mcpauth.ErrorCode, *mcpauth.IneligibleReason) {
+	if !mcpauth.ValidateServerName(serverName) {
+		ec := mcpauth.ErrConfigurationMismatch
+		r := mcpauth.IneligibleInvalidName
+		return nil, &ec, &r
+	}
+	servers := s.effectiveMCPServers(ctx, agent)
+	entry, ok := servers[serverName]
+	if !ok {
+		ec := mcpauth.ErrConfigurationMismatch
+		return nil, &ec, nil
+	}
+	elig := evaluateServerEligibility(serverName, entry.cfg)
+	if !elig.eligible {
+		ec := mcpauth.ErrConfigurationMismatch
+		return nil, &ec, elig.reason
+	}
 	return &ResolvedServer{
 		ServerName:   serverName,
-		ServerURL:    strings.TrimSpace(cfg.URL),
-		ConfigSHA256: sha,
-		CallbackPort: callbackPort,
-	}, nil
+		ServerURL:    elig.trimmedURL,
+		ConfigSHA256: elig.configSHA256,
+		CallbackPort: elig.callbackPort,
+	}, nil, nil
 }
 
 // AgentPlacementToken returns the provisional placement token recorded in
@@ -180,7 +299,7 @@ func (s *Service) reconcileAttempt(ctx context.Context, agent *store.Agent, atte
 	}
 
 	// 3. Configured server fingerprint check.
-	resolvedSrv, cfgErr := ResolveServerConfig(agent, attempt.ServerName)
+	resolvedSrv, cfgErr := s.ResolveServerConfig(ctx, agent, attempt.ServerName)
 	if cfgErr != nil || resolvedSrv.ConfigSHA256 != attempt.ConfigSHA256 {
 		failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrConfigurationMismatch, now)
 		s.bestEffortBrokerCancel(ctx, agent, failed)
@@ -267,7 +386,7 @@ func (s *Service) ApplyBrokerReceipt(ctx context.Context, attempt *store.MCPAuth
 		VerifiedAt:            receipt.VerifiedAt,
 		Now:                   now,
 	}
-	if receipt.CallbackPort > 0 && receipt.CallbackPort != attempt.CallbackPort {
+	if receipt.CallbackPort >= 1 && receipt.CallbackPort <= 65535 && receipt.CallbackPort != attempt.CallbackPort {
 		cp := receipt.CallbackPort
 		tr.CallbackPort = &cp
 	}

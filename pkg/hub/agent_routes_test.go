@@ -101,6 +101,8 @@ func agentRouteCases() []agentRouteCase {
 		byID(post, "/delegations/revoke-all", AgentRouteDelegationRevokeAll, opAgentDelegationRevokeAll, none),
 		byID(get, "/delegations/revoke-all", AgentRouteDelegationRevokeAll, "", none),
 		byID(http.MethodDelete, "/delegations/revoke-all", AgentRouteDelegationRevokeAll, "", none),
+		byID(get, "/mcp-auth/servers", AgentRouteMCPAuthServers, opAgentMCPAuthRead, none),
+		byID(post, "/mcp-auth/servers", AgentRouteMCPAuthServers, "", none),
 		byID(post, "/mcp-auth/attempts", AgentRouteMCPAuthAttempts, opAgentMCPAuthCreate, none),
 		byID(get, "/mcp-auth/attempts", AgentRouteMCPAuthAttempts, opAgentMCPAuthRead, none),
 		byID(http.MethodPut, "/mcp-auth/attempts", AgentRouteMCPAuthAttempts, "", none),

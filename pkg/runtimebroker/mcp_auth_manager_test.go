@@ -609,3 +609,95 @@ func TestDockerMCPAuthLoginPTYArgs_SuppressesHooks(t *testing.T) {
 		assert.Equal(t, want, got)
 	})
 }
+
+func TestMCPAuthManager_ArbitraryServerAndEphemeralCallbackPort(t *testing.T) {
+	ephemeralURL := "https://hub.example.test/oauth/authorize?response_type=code&client_id=dcr-client&redirect_uri=http%3A%2F%2Flocalhost%3A54321%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=mcp%3Aread&state=ephemeral_state"
+
+	exec := &fakeMCPAuthExecutor{
+		containerAlive: true,
+		versionOut:     "2.2.0 (Claude Code)\n",
+		healthOut:      "scion-hub:\n  Status: ✓ Connected\n  URL: https://hub.example.test/mcp\n",
+		healthExit:     0,
+		onStart: func(p *fakeLoginProc) {
+			_, _ = io.WriteString(p.pw, "Open this URL:\n"+ephemeralURL+"\nWaiting...\n")
+		},
+	}
+	mgr := newTestMCPAuthManager(exec)
+	target := mcpAuthTarget{RuntimeCmd: "docker", ContainerID: "cid-eph", RunID: "run-eph", ExecUser: "scion", WorkDir: "/workspace"}
+	ctx := context.Background()
+
+	// Rejects flag-like server names with configuration_mismatch.
+	badBinding := mcpauth.BrokerBinding{
+		HubID:             "hub-1",
+		ProjectID:         uuid.NewString(),
+		AgentID:           uuid.NewString(),
+		ContainerID:       "cid-eph",
+		AgentRunID:        "run-eph",
+		AttemptID:         uuid.NewString(),
+		ProcessNonce:      uuid.NewString(),
+		ServerName:        "--no-browser",
+		ExpectedServerURL: "https://hub.example.test/mcp",
+		ConfigSHA256:      "sha-bad",
+	}
+	_, err := mgr.Start(ctx, target, mcpauth.BrokerStartRequest{
+		Binding:  badBinding,
+		Mode:     mcpauth.ModeLogin,
+		Deadline: time.Now().UTC().Add(2 * time.Minute),
+	})
+	require.Error(t, err)
+	var be *mcpauth.BrokerError
+	require.ErrorAs(t, err, &be)
+	assert.Equal(t, mcpauth.ErrConfigurationMismatch, be.ErrorCode)
+
+	// Accepts arbitrary valid server name with ExpectedCallbackPort == 0 and captures port 54321.
+	binding := mcpauth.BrokerBinding{
+		HubID:                "hub-1",
+		ProjectID:            uuid.NewString(),
+		AgentID:              uuid.NewString(),
+		ContainerID:          "cid-eph",
+		AgentRunID:           "run-eph",
+		AttemptID:            uuid.NewString(),
+		ProcessNonce:         uuid.NewString(),
+		ServerName:           "scion-hub",
+		ExpectedServerURL:    "https://hub.example.test/mcp",
+		ExpectedCallbackPort: 0,
+		ConfigSHA256:         "sha-eph",
+	}
+	_, err = mgr.Start(ctx, target, mcpauth.BrokerStartRequest{
+		Binding:  binding,
+		Mode:     mcpauth.ModeLogin,
+		Deadline: time.Now().UTC().Add(2 * time.Minute),
+	})
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		rec, gerr := mgr.GetStatus(binding)
+		return gerr == nil && rec.State == mcpauth.StateAwaitingAuthorization && rec.CallbackPort == 54321
+	}, 2*time.Second, 10*time.Millisecond)
+
+	link, err := mgr.GetAuthorizationLink(binding)
+	require.NoError(t, err)
+	assert.Equal(t, ephemeralURL, link.URL)
+	assert.Equal(t, "hub.example.test", link.AuthHost)
+
+	exec.mu.Lock()
+	proc := exec.lastProc
+	exec.mu.Unlock()
+	proc.finish(0)
+
+	require.Eventually(t, func() bool {
+		rec, gerr := mgr.GetStatus(binding)
+		return gerr == nil && rec.State == mcpauth.StateAuthorized
+	}, 2*time.Second, 10*time.Millisecond)
+
+	_, err = mgr.TriggerCheck(mcpauth.BrokerCheckRequest{
+		Binding:  binding,
+		Deadline: time.Now().UTC().Add(2 * time.Minute),
+	})
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		rec, gerr := mgr.GetStatus(binding)
+		return gerr == nil && rec.State == mcpauth.StateReady
+	}, 2*time.Second, 10*time.Millisecond)
+}

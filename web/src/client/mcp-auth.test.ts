@@ -24,6 +24,7 @@ import {
   checkMcpAuthAttempt,
   createMcpAuthAttempt,
   describeMcpAuthError,
+  describeMcpAuthIneligibleReason,
   evaluateMcpAuthSupport,
   fetchMcpAuthAuthorizationLink,
   generateRequestId,
@@ -31,13 +32,17 @@ import {
   isActivePollingState,
   isAttemptReadyFresh,
   isTerminalMcpAuthState,
+  isValidMcpServerName,
   listMcpAuthAttempts,
+  listMcpAuthServers,
   mcpAuthHref,
   parseMcpAuthReturnContext,
   sanitizeMcpAuthReturnPath,
   selectCurrentMcpAuthAttempt,
   type McpAuthAttempt,
   type McpAuthErrorCode,
+  type McpAuthIneligibleReason,
+  type McpAuthServerInfo,
 } from './mcp-auth.js';
 
 function bodyAsString(body: BodyInit | null | undefined): string {
@@ -118,13 +123,43 @@ describe('mcp-auth client helpers', () => {
     expect(isTerminalMcpAuthState('authorized')).toBe(false);
   });
 
-  it('provides distinct user-facing descriptions for every bounded error code', () => {
+  it('provides distinct user-facing descriptions for every bounded error code and ineligible reason', () => {
     for (const code of ALL_BOUNDED_ERROR_CODES) {
-      const desc = describeMcpAuthError(code);
+      const desc = describeMcpAuthError(code, 'scion-hub');
       expect(desc.title.length).toBeGreaterThan(0);
       expect(desc.detail.length).toBeGreaterThan(0);
       expect(desc.title).not.toBe('Authorization error');
+      expect(desc.detail).not.toContain('auth-probe');
     }
+    expect(describeMcpAuthError('configuration_mismatch', 'scion-hub').detail).toContain(
+      'scion-hub'
+    );
+    expect(describeMcpAuthError('login_required', 'scion-hub').detail).toContain('scion-hub');
+    expect(describeMcpAuthError('login_required').detail).toContain('this MCP server');
+
+    const reasons: McpAuthIneligibleReason[] = [
+      'invalid_name',
+      'unsupported_transport',
+      'missing_url',
+      'invalid_url',
+      'static_authorization_header',
+      'unsupported_scope',
+    ];
+    for (const r of reasons) {
+      expect(describeMcpAuthIneligibleReason(r).length).toBeGreaterThan(0);
+    }
+  });
+
+  it('validates MCP server names strictly', () => {
+    expect(isValidMcpServerName('scion-hub')).toBe(true);
+    expect(isValidMcpServerName('my_mcp_1')).toBe(true);
+    expect(isValidMcpServerName('a')).toBe(true);
+    expect(isValidMcpServerName('')).toBe(false);
+    expect(isValidMcpServerName('-v')).toBe(false);
+    expect(isValidMcpServerName('--no-browser')).toBe(false);
+    expect(isValidMcpServerName('foo bar')).toBe(false);
+    expect(isValidMcpServerName('../x')).toBe(false);
+    expect(isValidMcpServerName('a'.repeat(129))).toBe(false);
   });
 
   it('generates UUID-formatted request IDs', () => {
@@ -138,10 +173,16 @@ describe('mcp-auth client helpers', () => {
       mcpAuthHref('agent-1', {
         returnTo: '/chat/dm/dm%3Aagent%3Aagent-1%3Auser%3Auser-1',
         conversationKey: 'dm:agent:agent-1:user:user-1',
+        serverName: 'scion-hub',
       })
     ).toBe(
-      '/agents/agent-1/mcp-auth?returnTo=%2Fchat%2Fdm%2Fdm%253Aagent%253Aagent-1%253Auser%253Auser-1&conv=dm%3Aagent%3Aagent-1%3Auser%3Auser-1'
+      '/agents/agent-1/mcp-auth?returnTo=%2Fchat%2Fdm%2Fdm%253Aagent%253Aagent-1%253Auser%253Auser-1&conv=dm%3Aagent%3Aagent-1%3Auser%3Auser-1&server=scion-hub'
     );
+    expect(
+      mcpAuthHref('agent-1', {
+        serverName: '--invalid',
+      })
+    ).toBe('/agents/agent-1/mcp-auth');
 
     // Reject external, protocol-relative, backslash, control-char, and encoded-slash return URLs.
     expect(sanitizeMcpAuthReturnPath('https://evil.example/phish')).toBeNull();
@@ -169,33 +210,40 @@ describe('mcp-auth client helpers', () => {
 
     expect(
       parseMcpAuthReturnContext(
-        '?returnTo=%2Fchat%2Fspace%2Fp1%2Fthread%2Ft1&conv=t1&attempt=att_1'
+        '?returnTo=%2Fchat%2Fspace%2Fp1%2Fthread%2Ft1&conv=t1&attempt=att_1&server=scion-hub'
       )
     ).toEqual({
       returnTo: '/chat/space/p1/thread/t1',
       conversationKey: 't1',
       attemptId: 'att_1',
+      serverName: 'scion-hub',
     });
-    expect(parseMcpAuthReturnContext('?returnTo=//evil.example&attempt=bad/id')).toEqual({
+    expect(
+      parseMcpAuthReturnContext('?returnTo=//evil.example&attempt=bad/id&server=--bad')
+    ).toEqual({
       returnTo: null,
       conversationKey: null,
       attemptId: null,
+      serverName: null,
     });
   });
 
-  it('builds non-secret continuation draft text', () => {
-    const draft = buildMcpAuthContinuationDraft('auth-probe');
-    expect(draft).toContain('auth-probe');
-    expect(draft).toContain('auth_probe');
+  it('builds generic non-secret continuation draft text without auth_probe hardcoding', () => {
+    const draft = buildMcpAuthContinuationDraft('scion-hub');
+    expect(draft).toBe('MCP server scion-hub is connected and verified. Please continue.');
+    expect(draft).not.toContain('auth_probe');
     expect(draft).not.toContain('http://');
     expect(draft).not.toContain('https://');
+    expect(buildMcpAuthContinuationDraft('')).toBe(
+      'MCP server is connected and verified. Please continue.'
+    );
   });
 
-  it('evaluates unsupported states accurately without false positives on partial agents', () => {
+  it('evaluates agent-level unsupported states without requiring inline auth-probe', () => {
     const validAgent: Agent = {
       id: 'a-1',
-      name: 'Claude Probe',
-      slug: 'claude-probe',
+      name: 'Claude Agent',
+      slug: 'claude-agent',
       projectId: 'p-1',
       template: 'claude',
       phase: 'running',
@@ -204,14 +252,7 @@ describe('mcp-auth client helpers', () => {
       createdBy: 'user-1',
       _capabilities: { actions: ['attach'] },
       appliedConfig: {
-        inlineConfig: {
-          mcp_servers: {
-            'auth-probe': {
-              transport: 'streamable-http',
-              url: 'https://probe.example/mcp',
-            },
-          },
-        },
+        inlineConfig: {},
       },
     };
 
@@ -227,28 +268,6 @@ describe('mcp-auth client helpers', () => {
     expect(
       evaluateMcpAuthSupport({ ...validAgent, resolvedHarness: 'gemini' }, 'user-1')?.code
     ).toBe('unsupported_client');
-    expect(
-      evaluateMcpAuthSupport(
-        {
-          ...validAgent,
-          appliedConfig: {
-            inlineConfig: {
-              mcp_servers: {
-                'auth-probe': {
-                  transport: 'streamable-http',
-                  url: 'https://probe.example/mcp',
-                  headers: { Authorization: 'Bearer static' },
-                },
-              },
-            },
-          },
-        },
-        'user-1'
-      )?.code
-    ).toBe('configuration_mismatch');
-    expect(
-      evaluateMcpAuthSupport({ ...validAgent, appliedConfig: { inlineConfig: {} } }, 'user-1')?.code
-    ).toBe('configuration_mismatch');
     expect(evaluateMcpAuthSupport({ ...validAgent, phase: 'stopped' }, 'user-1')?.code).toBe(
       'agent_not_running'
     );
@@ -279,6 +298,29 @@ describe('mcp-auth client helpers', () => {
     expect(selectCurrentMcpAuthAttempt([])).toBeNull();
     expect(selectCurrentMcpAuthAttempt([terminalNewer, active, terminalOlder])?.id).toBe('att-2');
     expect(selectCurrentMcpAuthAttempt([terminalNewer, terminalOlder])?.id).toBe('att-3');
+  });
+
+  it('GETs /servers with no-store cache', async () => {
+    const sampleServer: McpAuthServerInfo = {
+      name: 'scion-hub',
+      transport: 'streamable-http',
+      url: 'https://hub.example/mcp',
+      scope: 'global',
+      source: 'template',
+      eligible: true,
+      callback_port: 0,
+    };
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ servers: [sampleServer] }));
+
+    const result = await listMcpAuthServers('agent-1');
+    expect(result).toEqual([sampleServer]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('/api/v1/agents/agent-1/mcp-auth/servers');
+    expect(init?.method).toBe('GET');
+    expect(init?.cache).toBe('no-store');
   });
 
   it('GETs /attempts with optional server_name filter and no-store cache', async () => {

@@ -19,7 +19,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chatDraftStorageKey } from '../../client/chat-drafts.js';
 import { browserPath, stripBasePath } from '../../client/navigation.js';
-import { mcpAuthHref, type McpAuthAttempt, type McpAuthErrorCode } from '../../client/mcp-auth.js';
+import {
+  mcpAuthHref,
+  type McpAuthAttempt,
+  type McpAuthErrorCode,
+  type McpAuthServerInfo,
+} from '../../client/mcp-auth.js';
 import { stateManager } from '../../client/state.js';
 import {
   MCP_CLIENT_AUTH_FLAG,
@@ -65,6 +70,18 @@ const TEST_AGENT = {
   },
 };
 
+const TEST_SERVERS: McpAuthServerInfo[] = [
+  {
+    name: 'auth-probe',
+    transport: 'streamable-http',
+    url: 'https://probe.example/mcp',
+    scope: 'global',
+    source: 'inline',
+    eligible: true,
+    callback_port: 0,
+  },
+];
+
 function makeAttempt(overrides: Partial<McpAuthAttempt> = {}): McpAuthAttempt {
   return {
     id: 'attempt-abc',
@@ -73,7 +90,7 @@ function makeAttempt(overrides: Partial<McpAuthAttempt> = {}): McpAuthAttempt {
     state: 'starting',
     version: 1,
     expires_at: new Date(Date.now() + 300_000).toISOString(),
-    callback_port: 18541,
+    callback_port: 0,
     can_check: false,
     ...overrides,
   };
@@ -123,11 +140,14 @@ describe('scion-page-agent-mcp-auth', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('shows server summary, Unknown destination/scope, and explicit tunnel command before starting', async () => {
+  it('shows server summary, Unknown destination/scope, and dynamic tunnel explanation before starting (no hardcoded 18541)', async () => {
     setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
         return Promise.resolve(jsonResponse({ attempts: [] }));
       }
@@ -160,15 +180,18 @@ describe('scion-page-agent-mcp-auth', () => {
       el.shadowRoot?.querySelector('[data-testid="mcp-auth-scope"]')?.textContent?.trim()
     ).toBe('Unknown');
 
-    const tunnelCmd = el.shadowRoot?.querySelector(
-      '[data-testid="mcp-auth-tunnel-command"] code'
-    )?.textContent;
-    expect(tunnelCmd).toBe('scion tunnel claude-probe --port 18541 --local-port 18541');
-    expect(text).toContain('localhost');
+    // Dynamic callback port: must not display hardcoded 18541 before Connect.
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-tunnel-command"]')).toBeNull();
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-testid="mcp-auth-tunnel-prereq"]')
+        ?.getAttribute('data-mode')
+    ).toBe('dynamic');
+    expect(text).not.toContain('18541');
     expect(text).toContain('local Scion CLI');
   });
 
-  it('runs full login -> open link (noopener,noreferrer, never stored) -> authorized -> check -> ready -> stale flow', async () => {
+  it('runs full login -> ephemeral tunnel port -> open link (noopener,noreferrer, never stored) -> authorized -> check -> ready -> stale flow', async () => {
     vi.useFakeTimers();
     const baseTime = Date.parse('2026-11-29T18:00:00.000Z');
     vi.setSystemTime(baseTime);
@@ -183,6 +206,9 @@ describe('scion-page-agent-mcp-auth', () => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') {
         return Promise.resolve(jsonResponse(TEST_AGENT));
+      }
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
       }
       if (
         url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe' &&
@@ -210,14 +236,19 @@ describe('scion-page-agent-mcp-auth', () => {
         );
       }
       if (url === '/api/v1/agents/agent-123/mcp-auth/attempts/attempt-abc') {
-        // Poll 1 -> awaiting_authorization, Poll 2 -> authorized, Poll 3 -> ready
+        // Poll 1 -> awaiting_authorization (ephemeral port 54321), Poll 2 -> authorized, Poll 3 -> ready
         const pollCount = fetchSpy.mock.calls.filter(
           ([u]) => requestUrl(u) === '/api/v1/agents/agent-123/mcp-auth/attempts/attempt-abc'
         ).length;
         if (pollCount === 1) {
           return Promise.resolve(
             jsonResponse(
-              makeAttempt({ state: 'awaiting_authorization', version: 2, expires_at: expiresAt })
+              makeAttempt({
+                state: 'awaiting_authorization',
+                version: 2,
+                callback_port: 54321,
+                expires_at: expiresAt,
+              })
             )
           );
         }
@@ -227,6 +258,7 @@ describe('scion-page-agent-mcp-auth', () => {
               makeAttempt({
                 state: 'authorized',
                 version: 3,
+                callback_port: 54321,
                 can_check: true,
                 expires_at: expiresAt,
               })
@@ -238,6 +270,7 @@ describe('scion-page-agent-mcp-auth', () => {
             makeAttempt({
               state: 'ready',
               version: 5,
+              callback_port: 54321,
               can_check: false,
               verified_at: verifiedAt,
               expires_at: expiresAt,
@@ -284,10 +317,13 @@ describe('scion-page-agent-mcp-auth', () => {
       ).not.toBeNull();
     });
 
-    // 2. Advance 2s poll -> awaiting_authorization
+    // 2. Advance 2s poll -> awaiting_authorization with live ephemeral callback port 54321
     await vi.advanceTimersByTimeAsync(2000);
     await flush(el);
     expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-awaiting"]')).not.toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-tunnel-command"] code')?.textContent
+    ).toBe('scion tunnel claude-probe --port 54321 --local-port 54321');
 
     // 3. Click Open authorization -> POST /authorization-link -> window.open with noopener,noreferrer
     (el.shadowRoot?.querySelector('[data-testid="mcp-auth-open-link-btn"]') as HTMLElement).click();
@@ -367,6 +403,9 @@ describe('scion-page-agent-mcp-auth', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (
         url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe' &&
         (!init?.method || init.method === 'GET')
@@ -433,6 +472,9 @@ describe('scion-page-agent-mcp-auth', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (
         url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe' &&
         (!init?.method || init.method === 'GET')
@@ -482,6 +524,9 @@ describe('scion-page-agent-mcp-auth', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (
         url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe' &&
         (!init?.method || init.method === 'GET')
@@ -537,6 +582,9 @@ describe('scion-page-agent-mcp-auth', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
         return Promise.resolve(
           jsonResponse({ error: { code: 'not_found', message: 'not found' } }, 404)
@@ -562,6 +610,9 @@ describe('scion-page-agent-mcp-auth', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (
         url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe' &&
         (!init?.method || init.method === 'GET')
@@ -629,6 +680,9 @@ describe('scion-page-agent-mcp-auth', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (
         url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe' &&
         (!init?.method || init.method === 'GET')
@@ -702,6 +756,9 @@ describe('scion-page-agent-mcp-auth', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
         return Promise.resolve(
           jsonResponse({
@@ -747,8 +804,8 @@ describe('scion-page-agent-mcp-auth', () => {
       ).click();
 
       const seeded = localStorage.getItem(chatDraftStorageKey(convKey));
-      expect(seeded).toContain('auth-probe');
-      expect(seeded).toContain('auth_probe');
+      expect(seeded).toBe('MCP server auth-probe is connected and verified. Please continue.');
+      expect(seeded).not.toContain('auth_probe');
       expect(seeded).not.toContain('http://');
       expect(seeded).not.toContain('https://');
       expect(navPaths).toEqual(['/chat/dm/dm%3Aagent%3Aagent-123%3Auser%3Auser-1']);
@@ -781,11 +838,9 @@ describe('scion-page-agent-mcp-auth', () => {
         ?.querySelector('[data-testid="mcp-auth-unsupported"]')
         ?.getAttribute('data-reason')
     ).toBe('non_creator');
-    // Tunnel command should be hidden for ineligible non-creator users.
+    // Tunnel command and Connect button should be hidden for ineligible non-creator users.
     expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-tunnel-prereq"]')).toBeNull();
-    expect(
-      el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]')?.hasAttribute('disabled')
-    ).toBe(true);
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]')).toBeNull();
   });
 
   it('surfaces explicit error state on 405 reload failure instead of rendering idle Connect button (R1)', async () => {
@@ -795,6 +850,9 @@ describe('scion-page-agent-mcp-auth', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
         listCalls++;
         if (listCalls === 1) {
@@ -852,6 +910,9 @@ describe('scion-page-agent-mcp-auth', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
         return Promise.resolve(
           jsonResponse({ error: { code: 'internal_error', message: 'db unavailable' } }, 500)
@@ -880,6 +941,9 @@ describe('scion-page-agent-mcp-auth', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (
         url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe' &&
         (!init?.method || init.method === 'GET')
@@ -942,6 +1006,9 @@ describe('scion-page-agent-mcp-auth', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
         return Promise.resolve(
           jsonResponse({
@@ -1013,6 +1080,9 @@ describe('scion-page-agent-mcp-auth', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = requestUrl(input);
       if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: TEST_SERVERS }));
+      }
       if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
         return Promise.resolve(
           jsonResponse({
@@ -1059,5 +1129,146 @@ describe('scion-page-agent-mcp-auth', () => {
     } finally {
       document.removeEventListener('nav-click', onNav);
     }
+  });
+
+  it('renders multi-server selector with ?server= pre-selection, ineligibility reasons, and server switching', async () => {
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+    window.history.replaceState({}, '', '/agents/agent-123/mcp-auth?server=scion-hub');
+
+    const multiServers: McpAuthServerInfo[] = [
+      {
+        name: 'other-oauth',
+        transport: 'streamable-http',
+        url: 'https://other.example/mcp',
+        scope: 'global',
+        source: 'inline',
+        eligible: true,
+        callback_port: 0,
+      },
+      {
+        name: 'scion-hub',
+        transport: 'streamable-http',
+        url: 'https://hub.example/mcp',
+        scope: 'global',
+        source: 'template',
+        eligible: true,
+        callback_port: 0,
+      },
+      {
+        name: 'stdio-tool',
+        transport: 'stdio',
+        scope: 'global',
+        source: 'template',
+        eligible: false,
+        ineligible_reason: 'unsupported_transport',
+        callback_port: 0,
+      },
+      {
+        name: 'static-auth',
+        transport: 'streamable-http',
+        url: 'https://static.example/mcp',
+        scope: 'global',
+        source: 'inline',
+        eligible: false,
+        ineligible_reason: 'static_authorization_header',
+        callback_port: 0,
+      },
+    ];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = requestUrl(input);
+      if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: multiServers }));
+      }
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=scion-hub') {
+        return Promise.resolve(jsonResponse({ attempts: [] }));
+      }
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=other-oauth') {
+        return Promise.resolve(
+          jsonResponse({
+            attempts: [
+              makeAttempt({
+                id: 'att-other',
+                server_name: 'other-oauth',
+                state: 'awaiting_authorization',
+                callback_port: 49152,
+                version: 2,
+              }),
+            ],
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+
+    // Pre-selected scion-hub from ?server=scion-hub.
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-server-name"]')?.textContent?.trim()
+      ).toBe('scion-hub');
+    });
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-testid="mcp-auth-server-option-scion-hub"]')
+        ?.getAttribute('aria-pressed')
+    ).toBe('true');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-server-ineligible-stdio-tool"]')
+        ?.textContent
+    ).toContain('Only streamable-HTTP MCP servers support OAuth sign-in.');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-server-ineligible-static-auth"]')
+        ?.textContent
+    ).toContain('static Authorization header');
+
+    // Switch to other-oauth -> loads its active attempt and shows its ephemeral tunnel command.
+    (
+      el.shadowRoot?.querySelector(
+        '[data-testid="mcp-auth-server-option-other-oauth"]'
+      ) as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-awaiting"]')
+      ).not.toBeNull();
+    });
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-server-name"]')?.textContent?.trim()
+    ).toBe('other-oauth');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-tunnel-command"] code')?.textContent
+    ).toBe('scion tunnel claude-probe --port 49152 --local-port 49152');
+    expect(
+      fetchSpy.mock.calls.some(
+        ([u]) =>
+          requestUrl(u) === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=other-oauth'
+      )
+    ).toBe(true);
+  });
+
+  it('renders empty state when agent has no configured MCP servers', async () => {
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = requestUrl(input);
+      if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/servers') {
+        return Promise.resolve(jsonResponse({ servers: [] }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-empty-servers"]')).not.toBeNull();
+    });
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]')).toBeNull();
   });
 });

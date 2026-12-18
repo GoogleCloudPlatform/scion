@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
@@ -94,9 +95,19 @@ func (d mcpClientAuthDeps) StartGraceOverride() time.Duration {
 	return override
 }
 
+func (d mcpClientAuthDeps) TemplateMCPServers(ctx context.Context, templateID string) map[string]api.MCPServerConfig {
+	cfg := d.s.templateJobConfigByID(ctx, templateID)
+	if cfg == nil {
+		return nil
+	}
+	return cfg.MCPServers
+}
+
 func mapMCPAuthRoute(route AgentSubRoute) mcpclientauth.Route {
 	ep := mcpclientauth.EndpointUnknown
 	switch route.RouteID {
+	case AgentRouteMCPAuthServers:
+		ep = mcpclientauth.EndpointServers
 	case AgentRouteMCPAuthAttempts:
 		ep = mcpclientauth.EndpointAttempts
 	case AgentRouteMCPAuthAttemptItem:
