@@ -42,7 +42,7 @@ Follow these steps whenever moving one of these CLIs to a newer release (or when
 
 Capture live outputs against a local mock or test endpoint (scrubbing host paths, UUIDs, timestamps, and any credentials):
 
-- **Antigravity (`agy`):** inspect a real conversation SQLite database (`gen_metadata`, `steps`, `trajectory_metadata_blob`) from the new `agy` release and confirm the protobuf wire layout matches `pkg/trajectory/agydecode/testdata/README.md`. Update `pkg/trajectory/agydecode/fixture_test.go` if wire fields changed, then regenerate goldens:
+- **Antigravity (`agy`):** inspect a real conversation SQLite database (`gen_metadata`, `steps`, `trajectory_metadata_blob`) from the new `agy` release and confirm the protobuf wire layout matches `pkg/trajectory/agydecode/testdata/README.md`. Update `pkg/trajectory/agydecode/fixture_test.go` if wire fields changed, then regenerate goldens (when wire fields are unchanged and no new golden fixture is committed, record raw `agy --version`, `shipper.ValidateSQLiteSchema` against `PinnedAntigravitySQLiteSchema()`, `sciontool internal decode-agy-db` full and `--skip-steps` parity output, and backend provider in the PR or verification log):
   ```bash
   UPDATE_GOLDEN=1 go test -buildvcs=false ./pkg/trajectory/agydecode/...
   ```
