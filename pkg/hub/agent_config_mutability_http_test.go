@@ -983,9 +983,7 @@ func TestAgentMCPServersValidation_CreateAndPatch(t *testing.T) {
 			},
 		},
 	}
-	raw, err := json.Marshal(createReqBody)
-	require.NoError(t, err)
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", raw)
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", createReqBody)
 	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "mcp_servers")
 }
