@@ -44,6 +44,11 @@ func (d mcpOAuthDeps) MCPPath() string { return d.s.config.MCPPath }
 func (d mcpOAuthDeps) WebPublicURL() string { return d.s.HubEndpoints().Public }
 
 func (d mcpOAuthDeps) StaticClients() []config.MCPOAuthStaticClientConfig {
+	if ops := d.s.GetOperationalSettings(); ops != nil {
+		if clients, ok := ops.MCPOAuthStaticClients(); ok {
+			return clients
+		}
+	}
 	return d.s.config.MCPOAuthStaticClients
 }
 

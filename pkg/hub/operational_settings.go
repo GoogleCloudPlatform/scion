@@ -252,6 +252,16 @@ type Layer1Snapshot struct {
 	JiraAPIBaseURL      string
 	JiraAuthURL         string
 
+	// MCP server (mcp section: server.mcp.*, excluding Layer-0 host/port/hub_endpoint)
+	MCPEnabled                *bool
+	MCPPath                   string
+	MCPPublicURL              string
+	MCPAllowedOrigins         []string
+	MCPMaxStreamsPerPrincipal *int
+	MCPStreamWait             string
+	MCPOAuthStaticClients     []config.MCPOAuthStaticClientConfig
+	MCPHasOAuthStaticClients  bool
+
 	// SCIM 2.0 provisioning (non-secret fields only)
 	SCIMEnabled            bool
 	SCIMMaxTokens          int
@@ -1695,6 +1705,35 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 	snap.SCIMRateLimitPerMinute = scimEff.RateLimitPerMinute
 	snap.SCIMDeleteMode = scimEff.DeleteMode
 
+	// MCP server (server.mcp.*)
+	if k.Exists("server.mcp.enabled") {
+		v := k.Bool("server.mcp.enabled")
+		snap.MCPEnabled = &v
+	}
+	snap.MCPPath = k.String("server.mcp.path")
+	snap.MCPPublicURL = k.String("server.mcp.public_url")
+	snap.MCPAllowedOrigins = k.Strings("server.mcp.allowed_origins")
+	if k.Exists("server.mcp.max_streams_per_principal") {
+		v := k.Int("server.mcp.max_streams_per_principal")
+		snap.MCPMaxStreamsPerPrincipal = &v
+	}
+	snap.MCPStreamWait = k.String("server.mcp.stream_wait")
+	if k.Exists("server.mcp.oauth.static_clients") {
+		raw := k.Get("server.mcp.oauth.static_clients")
+		data, err := json.Marshal(raw)
+		if err != nil {
+			slog.Warn("operational settings: failed to marshal server.mcp.oauth.static_clients", "error", err)
+		} else {
+			var v1Clients []config.V1ServerMCPOAuthStaticClientConfig
+			if err := json.Unmarshal(data, &v1Clients); err != nil {
+				slog.Warn("operational settings: failed to unmarshal server.mcp.oauth.static_clients", "error", err)
+			} else {
+				snap.MCPOAuthStaticClients = convertV1MCPOAuthStaticClients(v1Clients)
+				snap.MCPHasOAuthStaticClients = true
+			}
+		}
+	}
+
 	// Notifications
 	if k.Exists("server.notification_channels") {
 		raw := k.Get("server.notification_channels")
@@ -1833,6 +1872,26 @@ func BuildLayer1SnapshotFromFile(gc *config.GlobalConfig) Layer1Snapshot {
 	snap.SCIMTokenMaxExpiryDays = gc.SCIM.TokenMaxExpiryDays
 	snap.SCIMRateLimitPerMinute = gc.SCIM.RateLimitPerMinute
 	snap.SCIMDeleteMode = gc.SCIM.DeleteMode
+
+	// MCP server (Layer-1 fields)
+	if gc.MCP.Enabled {
+		v := true
+		snap.MCPEnabled = &v
+	}
+	snap.MCPPath = gc.MCP.Path
+	snap.MCPPublicURL = gc.MCP.PublicURL
+	snap.MCPAllowedOrigins = slices.Clone(gc.MCP.AllowedOrigins)
+	if gc.MCP.MaxStreamsPerPrincipal != 0 {
+		v := gc.MCP.MaxStreamsPerPrincipal
+		snap.MCPMaxStreamsPerPrincipal = &v
+	}
+	if gc.MCP.StreamWait > 0 {
+		snap.MCPStreamWait = gc.MCP.StreamWait.String()
+	}
+	if len(gc.MCP.OAuth.StaticClients) > 0 {
+		snap.MCPOAuthStaticClients = cloneMCPOAuthStaticClients(gc.MCP.OAuth.StaticClients)
+		snap.MCPHasOAuthStaticClients = true
+	}
 
 	// Project defaults — read from settings.yaml project_defaults section
 	snap.DefaultScratchpad = gc.DefaultScratchpad
@@ -3416,4 +3475,86 @@ func ExtractNotificationChannelSeed(ctx context.Context, srv *Server, bootstrapD
 		OpenHubSecret: srv.openHubSecret,
 	}
 	return notifsecrets.ExtractSeedDoc(ctx, hs, bootstrapDoc, existingValue, log)
+}
+
+func convertV1MCPOAuthStaticClients(in []config.V1ServerMCPOAuthStaticClientConfig) []config.MCPOAuthStaticClientConfig {
+	out := make([]config.MCPOAuthStaticClientConfig, len(in))
+	for i, c := range in {
+		out[i] = config.MCPOAuthStaticClientConfig{
+			ClientID:      c.ClientID,
+			ClientName:    c.ClientName,
+			RedirectURIs:  slices.Clone(c.RedirectURIs),
+			AllowedScopes: slices.Clone(c.AllowedScopes),
+		}
+	}
+	return out
+}
+
+func convertMCPOAuthStaticClientsToV1(in []config.MCPOAuthStaticClientConfig) []config.V1ServerMCPOAuthStaticClientConfig {
+	out := make([]config.V1ServerMCPOAuthStaticClientConfig, len(in))
+	for i, c := range in {
+		out[i] = config.V1ServerMCPOAuthStaticClientConfig{
+			ClientID:      c.ClientID,
+			ClientName:    c.ClientName,
+			RedirectURIs:  slices.Clone(c.RedirectURIs),
+			AllowedScopes: slices.Clone(c.AllowedScopes),
+		}
+	}
+	return out
+}
+
+func cloneMCPOAuthStaticClients(in []config.MCPOAuthStaticClientConfig) []config.MCPOAuthStaticClientConfig {
+	if in == nil {
+		return nil
+	}
+	out := make([]config.MCPOAuthStaticClientConfig, len(in))
+	for i, c := range in {
+		out[i] = config.MCPOAuthStaticClientConfig{
+			ClientID:      c.ClientID,
+			ClientName:    c.ClientName,
+			RedirectURIs:  slices.Clone(c.RedirectURIs),
+			AllowedScopes: slices.Clone(c.AllowedScopes),
+		}
+	}
+	return out
+}
+
+// MCPOAuthStaticClients returns the live-reloaded MCP OAuth 2.1 static clients
+// from the merged Layer-1 snapshot (DB > bootstrap). ok is true when
+// static_clients is defined in the merged snapshot OR when an admin has saved
+// a managed "mcp" row (so clearing oauth returns nil rather than falling back
+// to startup config). An empty seeded row returns ok=false so startup
+// ServerConfig.MCPOAuthStaticClients remains active.
+func (o *OperationalSettings) MCPOAuthStaticClients() ([]config.MCPOAuthStaticClientConfig, bool) {
+	snap := o.Snapshot()
+	if snap.MCPHasOAuthStaticClients {
+		return cloneMCPOAuthStaticClients(snap.MCPOAuthStaticClients), true
+	}
+	o.mu.RLock()
+	st, ok := o.cache[opsettings.MCPSectionName]
+	o.mu.RUnlock()
+	if ok && st.Origin == "managed" {
+		return nil, true
+	}
+	return nil, false
+}
+
+// ApplyStartupMCPFromSnapshot applies the RestartRequired MCP listener URL and
+// path from the initial Layer-1 snapshot onto s.config once at startup. Live
+// reloads do not call this so RestartRequired semantics remain honest.
+func ApplyStartupMCPFromSnapshot(s *Server, snap Layer1Snapshot) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if snap.MCPPublicURL != "" {
+		s.config.MCPPublicURL = snap.MCPPublicURL
+	}
+	if snap.MCPPath != "" {
+		s.config.MCPPath = snap.MCPPath
+	}
+	if snap.MCPHasOAuthStaticClients {
+		s.config.MCPOAuthStaticClients = cloneMCPOAuthStaticClients(snap.MCPOAuthStaticClients)
+	}
 }

@@ -159,8 +159,11 @@ var Layer0Prefixes = []string{
 	// Separate relay process settings (scion server --role relay) — read
 	// at startup.
 	"server.relay",
-	// MCP server listener settings (server.mcp) — read at startup.
-	"server.mcp",
+	// MCP server bootstrap listener bind settings and standalone hub endpoint
+	// (read at startup; server.mcp.hub_endpoint is never API-writable).
+	"server.mcp.host",
+	"server.mcp.port",
+	MCPHubEndpointKey,
 }
 
 // IsLayer0Key reports whether key belongs to the Layer-0 bootstrap set.

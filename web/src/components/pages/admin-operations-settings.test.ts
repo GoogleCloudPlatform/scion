@@ -287,6 +287,7 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
       'hub.api_server',
       'hub.message_broker',
       'hub.native_chat',
+      'hub.mcp',
       'general.agent_defaults',
       'general.agent_limits',
       'general.project_defaults',
@@ -341,7 +342,13 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
       {
         id: 'general',
         label: 'General',
-        sections: ['general.core', 'hub.api_server', 'hub.message_broker', 'hub.native_chat'],
+        sections: [
+          'general.core',
+          'hub.api_server',
+          'hub.message_broker',
+          'hub.native_chat',
+          'hub.mcp',
+        ],
       },
       {
         id: 'agent-defaults',

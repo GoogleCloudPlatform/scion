@@ -262,6 +262,8 @@ func ExtractSectionFromKoanf(k *koanf.Koanf, sectionName string) (json.RawMessag
 		return extractSubtreeExcluding(k, "telemetry", sec.SeedExcludedKeys)
 	case BrandingSectionName:
 		return extractSubtree(k, config.BrandingSectionKey)
+	case MCPSectionName:
+		return extractSubtreeExcluding(k, "server.mcp", []string{"server.mcp.host", "server.mcp.port", config.MCPHubEndpointKey})
 	case "harness_configs":
 		return extractSubtree(k, "harness_configs")
 	case "agent_defaults":
@@ -372,6 +374,8 @@ func loadSectionIntoKoanf(k *koanf.Koanf, sectionName string, doc json.RawMessag
 		return loadPrefixed(k, "telemetry", raw)
 	case BrandingSectionName:
 		return loadPrefixed(k, config.BrandingSectionKey, raw)
+	case MCPSectionName:
+		return loadPrefixed(k, "server.mcp", raw)
 	case "harness_configs":
 		return loadPrefixed(k, "harness_configs", raw)
 	case "agent_defaults":
@@ -530,6 +534,7 @@ func init() {
 // not "<section>." to their koanf root prefix.
 var subtreeSectionPrefixes = map[string]string{
 	BrandingSectionName: config.BrandingSectionKey,
+	MCPSectionName:      "server.mcp",
 }
 
 // SectionKeyFromKoanfPath returns the JSON field name (section-level key) for a

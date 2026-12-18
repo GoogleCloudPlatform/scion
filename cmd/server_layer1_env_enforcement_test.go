@@ -94,6 +94,17 @@ func TestCheckLayer1ServerEnv_BrokerOnlyAcceptsHubEndpointAndWarnsOthers(t *test
 	assert.Equal(t, 1, strings.Count(logOut, "level=WARN"), "expected exactly one WARN record: %s", logOut)
 	assert.Contains(t, logOut, "SCION_SERVER_HUB_ADMINEMAILS")
 	assert.NotContains(t, logOut, "SCION_SERVER_HUB_ENDPOINT")
+
+	// Standalone MCP (!hubEnabled) with SCION_SERVER_MCP_PUBLICURL alone: no error, no warning.
+	buf.Reset()
+	err = checkLayer1ServerEnv(logger, []string{"SCION_SERVER_MCP_PUBLICURL=https://mcp.example.com"}, serverRoleHub, false)
+	require.NoError(t, err)
+	assert.Empty(t, buf.String())
+
+	// Hub-enabled process with SCION_SERVER_MCP_PUBLICURL: fails startup.
+	err = checkLayer1ServerEnv(logger, []string{"SCION_SERVER_MCP_PUBLICURL=https://mcp.example.com"}, serverRoleHub, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "SCION_SERVER_MCP_PUBLICURL")
 }
 
 func TestCheckLayer1ServerEnv_RelayWarnsAllIncludingHubEndpoint(t *testing.T) {

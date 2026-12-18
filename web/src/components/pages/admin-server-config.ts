@@ -113,6 +113,8 @@ import {
   trajectoryCaptureEnabled,
   CUSTOM_DEFAULT_USER_ROLE_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
+  MCP_OAUTH_FLAG,
+  MCP_SERVER_FLAG,
   isFeatureEnabled,
 } from '../../utils/feature-flags.js';
 
@@ -361,6 +363,41 @@ interface V1NativeChatConfig {
   enabled?: boolean;
 }
 
+interface V1ServerMCPOAuthStaticClientConfig {
+  client_id?: string;
+  client_name?: string;
+  redirect_uris?: string[];
+  allowed_scopes?: string[];
+}
+
+interface V1ServerMCPOAuthConfig {
+  static_clients?: V1ServerMCPOAuthStaticClientConfig[];
+}
+
+interface V1ServerMCPConfig {
+  enabled?: boolean;
+  host?: string;
+  port?: number;
+  path?: string;
+  public_url?: string;
+  allowed_origins?: string[];
+  max_streams_per_principal?: number;
+  stream_wait?: string;
+  oauth?: V1ServerMCPOAuthConfig;
+}
+
+interface MCPStaticClientDraft {
+  client_id: string;
+  client_name: string;
+  redirect_uris_text: string;
+  allowed_scopes: string[];
+}
+
+const MCP_OAUTH_SCOPES: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'mcp:messaging:read', label: 'mcp:messaging:read (read-only)' },
+  { value: 'mcp:messaging', label: 'mcp:messaging (read & send)' },
+];
+
 interface V1GitHubAppConfig {
   app_id?: number;
   api_base_url?: string;
@@ -381,6 +418,7 @@ interface V1ServerConfig {
   notification_channels?: V1NotificationChannelConfig[];
   message_broker?: V1MessageBrokerConfig;
   native_chat?: V1NativeChatConfig;
+  mcp?: V1ServerMCPConfig;
   github_app?: V1GitHubAppConfig;
 }
 
@@ -845,6 +883,15 @@ const KOANF_KEY_LABELS: Record<string, string> = {
   'server.github_app.webhooks_enabled': 'GitHub App Webhooks',
   'server.github_app.installation_url': 'GitHub App Installation URL',
   'server.github_app.private_key_path': 'GitHub App Private Key Path',
+  // mcp section
+  'server.mcp.enabled': 'MCP Server Enabled',
+  'server.mcp.path': 'MCP Server Path',
+  'server.mcp.public_url': 'MCP Public URL',
+  'server.mcp.allowed_origins': 'MCP Allowed Origins',
+  'server.mcp.max_streams_per_principal': 'MCP Max Streams Per Principal',
+  'server.mcp.stream_wait': 'MCP Stream Wait',
+  'server.mcp.oauth': 'MCP OAuth',
+  'server.mcp.oauth.static_clients': 'MCP OAuth Static Clients',
   // notifications section
   'server.notification_channels': 'Notification Channels',
   // runtimes / profiles / harness_configs section
@@ -1645,6 +1692,22 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           render: (host) => host.renderNativeChatSection(),
           payloadKeys: ['server.native_chat'],
         },
+        {
+          id: 'hub.mcp',
+          render: (host) => host.renderMCPSection(),
+          payloadKeys: [
+            'server.mcp.enabled',
+            'server.mcp.host',
+            'server.mcp.port',
+            'server.mcp.path',
+            'server.mcp.public_url',
+            'server.mcp.allowed_origins',
+            'server.mcp.max_streams_per_principal',
+            'server.mcp.stream_wait',
+            'server.mcp.oauth',
+            'server.mcp.oauth.static_clients',
+          ],
+        },
       ],
     },
     {
@@ -2174,6 +2237,24 @@ export class ScionPageAdminServerConfig extends LitElement {
   // Native Chat — default ON, matching the server's absent-means-enabled rule.
   @state() private nativeChatEnabled = true;
   private loadedNativeChatEnabled = true;
+
+  // MCP Server (server.mcp.*) — host/port are Layer-0; hub_endpoint is never API-writable.
+  @state() private mcpEnabled = false;
+  @state() private mcpHost = '';
+  @state() private mcpPort: number | null = null;
+  @state() private mcpPath = '';
+  @state() private mcpPublicUrl = '';
+  @state() private mcpAllowedOrigins = '';
+  @state() private mcpMaxStreamsPerPrincipal = '';
+  @state() private mcpStreamWait = '';
+  @state() private mcpStaticClients: MCPStaticClientDraft[] = [];
+  private loadedMcpEnabled = false;
+  private loadedMcpPath = '';
+  private loadedMcpPublicUrl = '';
+  private loadedMcpAllowedOrigins = '';
+  private loadedMcpMaxStreamsPerPrincipal = '';
+  private loadedMcpStreamWait = '';
+  private loadedMcpStaticClientsJson = '[]';
   /**
    * The Layer-0 / file-only part of the save payload as built right after
    * the form was populated. A workstation save sends only the leaves that
@@ -3527,6 +3608,33 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.nativeChatEnabled = srv.native_chat?.enabled ?? true;
     this.loadedNativeChatEnabled = this.nativeChatEnabled;
 
+    // MCP Server (host/port Layer-0; hub_endpoint is never API-writable).
+    const mcpBlock = srv.mcp ?? {};
+    this.mcpEnabled = mcpBlock.enabled || false;
+    this.mcpHost = mcpBlock.host || '';
+    this.mcpPort = mcpBlock.port || null;
+    this.mcpPath = mcpBlock.path || '';
+    this.mcpPublicUrl = mcpBlock.public_url || '';
+    this.mcpAllowedOrigins = (mcpBlock.allowed_origins || []).join('\n');
+    this.mcpMaxStreamsPerPrincipal =
+      mcpBlock.max_streams_per_principal !== undefined && mcpBlock.max_streams_per_principal !== 0
+        ? String(mcpBlock.max_streams_per_principal)
+        : '';
+    this.mcpStreamWait = mcpBlock.stream_wait || '';
+    this.mcpStaticClients = (mcpBlock.oauth?.static_clients || []).map((c) => ({
+      client_id: c.client_id || '',
+      client_name: c.client_name || '',
+      redirect_uris_text: (c.redirect_uris || []).join('\n'),
+      allowed_scopes: [...(c.allowed_scopes || [])],
+    }));
+    this.loadedMcpEnabled = this.mcpEnabled;
+    this.loadedMcpPath = this.mcpPath;
+    this.loadedMcpPublicUrl = this.mcpPublicUrl;
+    this.loadedMcpAllowedOrigins = this.mcpAllowedOrigins;
+    this.loadedMcpMaxStreamsPerPrincipal = this.mcpMaxStreamsPerPrincipal;
+    this.loadedMcpStreamWait = this.mcpStreamWait;
+    this.loadedMcpStaticClientsJson = JSON.stringify(this.serializeMcpStaticClients());
+
     // Telemetry
     const tel = data.telemetry;
     this.telemetryEnabled = tel?.enabled ?? null;
@@ -4176,6 +4284,10 @@ export class ScionPageAdminServerConfig extends LitElement {
     // Broker, database, storage, secrets, message_broker, native_chat —
     // all Layer-0, omitted
 
+    // MCP Server (Layer-1 fields only; host/port are Layer-0 and hub_endpoint is never API-writable).
+    const mcpL1 = this.buildMcpLayer1Block(ok);
+    if (Object.keys(mcpL1).length > 0) server.mcp = mcpL1;
+
     // Preserve notification channels from raw config
     // (server.oauth is Layer-0 / secrets stack — excluded from DB payload;
     // server.github_app is managed under Integrations → GitHub and omitted
@@ -4537,6 +4649,10 @@ export class ScionPageAdminServerConfig extends LitElement {
     if (ok('server.native_chat.enabled')) {
       server.native_chat = { enabled: this.nativeChatEnabled };
     }
+    const mcpL0: Record<string, unknown> = {};
+    if (ok('server.mcp.host')) mcpL0.host = this.mcpHost || '';
+    if (ok('server.mcp.port') && this.mcpPort !== null) mcpL0.port = this.mcpPort;
+    if (Object.keys(mcpL0).length > 0) server.mcp = mcpL0;
     const oauth = this.rawConfig?.server?.oauth;
     if (oauth && !containsMaskedValue(oauth)) server.oauth = oauth;
 
@@ -4791,6 +4907,12 @@ export class ScionPageAdminServerConfig extends LitElement {
     ) {
       server.native_chat = { enabled: this.nativeChatEnabled };
     }
+
+    // MCP Server (file mode — omit hub_endpoint, which is never API-writable).
+    const mcpFile: Record<string, unknown> = this.buildMcpLayer1Block(ok);
+    if (ok('server.mcp.host') && this.mcpHost) mcpFile.host = this.mcpHost;
+    if (ok('server.mcp.port') && this.mcpPort !== null) mcpFile.port = this.mcpPort;
+    if (Object.keys(mcpFile).length > 0) server.mcp = mcpFile;
 
     // Preserve notification channels and OAuth from raw config
     // (server.github_app is managed under Integrations → GitHub and omitted
@@ -6899,6 +7021,406 @@ export class ScionPageAdminServerConfig extends LitElement {
             >
           </div>
         </div>
+      </div>
+    `;
+  }
+
+  private parseMcpList(raw: string): string[] {
+    return raw
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  private serializeMcpStaticClients(): V1ServerMCPOAuthStaticClientConfig[] {
+    return this.mcpStaticClients.map((c) => {
+      const entry: V1ServerMCPOAuthStaticClientConfig = {
+        client_id: c.client_id.trim(),
+        redirect_uris: c.redirect_uris_text
+          .split('\n')
+          .map((u) => u.trim())
+          .filter(Boolean),
+      };
+      const name = c.client_name.trim();
+      if (name) entry.client_name = name;
+      if (c.allowed_scopes.length > 0) entry.allowed_scopes = [...c.allowed_scopes];
+      return entry;
+    });
+  }
+
+  private buildMcpLayer1Block(ok: (key: string) => boolean): Record<string, unknown> {
+    const mcp: Record<string, unknown> = {};
+    if (ok('server.mcp.enabled') && this.mcpEnabled !== this.loadedMcpEnabled) {
+      mcp.enabled = this.mcpEnabled;
+    }
+    if (ok('server.mcp.path') && this.mcpPath.trim() !== this.loadedMcpPath.trim()) {
+      mcp.path = this.mcpPath.trim();
+    }
+    if (
+      ok('server.mcp.public_url') &&
+      this.mcpPublicUrl.trim() !== this.loadedMcpPublicUrl.trim()
+    ) {
+      mcp.public_url = this.mcpPublicUrl.trim();
+    }
+    if (
+      ok('server.mcp.allowed_origins') &&
+      this.mcpAllowedOrigins.trim() !== this.loadedMcpAllowedOrigins.trim()
+    ) {
+      mcp.allowed_origins = this.parseMcpList(this.mcpAllowedOrigins);
+    }
+    if (
+      ok('server.mcp.max_streams_per_principal') &&
+      this.mcpMaxStreamsPerPrincipal.trim() !== this.loadedMcpMaxStreamsPerPrincipal.trim()
+    ) {
+      const trimmed = this.mcpMaxStreamsPerPrincipal.trim();
+      if (trimmed === '') {
+        mcp.max_streams_per_principal = null;
+      } else {
+        const parsed = Number(trimmed);
+        mcp.max_streams_per_principal = Number.isFinite(parsed) ? Math.trunc(parsed) : trimmed;
+      }
+    }
+    if (
+      ok('server.mcp.stream_wait') &&
+      this.mcpStreamWait.trim() !== this.loadedMcpStreamWait.trim()
+    ) {
+      mcp.stream_wait = this.mcpStreamWait.trim();
+    }
+    if (ok('server.mcp.oauth.static_clients')) {
+      const serialized = this.serializeMcpStaticClients();
+      if (JSON.stringify(serialized) !== this.loadedMcpStaticClientsJson) {
+        mcp.oauth = { static_clients: serialized };
+      }
+    }
+    return mcp;
+  }
+
+  private addMcpStaticClient(): void {
+    this.mcpStaticClients = [
+      ...this.mcpStaticClients,
+      {
+        client_id: '',
+        client_name: '',
+        redirect_uris_text: '',
+        allowed_scopes: [],
+      },
+    ];
+  }
+
+  private removeMcpStaticClient(idx: number): void {
+    this.mcpStaticClients = this.mcpStaticClients.filter((_, i) => i !== idx);
+  }
+
+  private updateMcpStaticClient(idx: number, patch: Partial<MCPStaticClientDraft>): void {
+    this.mcpStaticClients = this.mcpStaticClients.map((c, i) =>
+      i === idx ? { ...c, ...patch } : c
+    );
+  }
+
+  private toggleMcpStaticClientScope(idx: number, scope: string, checked: boolean): void {
+    const client = this.mcpStaticClients[idx];
+    if (!client) return;
+    const next = checked
+      ? Array.from(new Set([...client.allowed_scopes, scope]))
+      : client.allowed_scopes.filter((s) => s !== scope);
+    this.updateMcpStaticClient(idx, { allowed_scopes: next });
+  }
+
+  /** @internal */
+  renderMCPSection() {
+    if (!isFeatureEnabled(MCP_SERVER_FLAG)) return nothing;
+    const oauthVisible = isFeatureEnabled(MCP_OAUTH_FLAG);
+    const oauthReadOnly = this.readOnlyReason('server.mcp.oauth.static_clients') !== null;
+
+    return html`
+      <div class="section" data-section-id="hub.mcp">
+        ${this.renderSectionHeader('MCP Server', 'mcp')} ${this.renderSectionMeta('mcp')}
+        <div class="form-grid">
+          <div class="form-field full-width">
+            ${this.renderFieldValue(
+              'server.mcp.enabled',
+              this.mcpEnabled ? 'Enabled' : 'Disabled',
+              html`<sl-switch
+                data-mcp-field="enabled"
+                ?checked=${this.mcpEnabled}
+                @sl-change=${(e: Event) => {
+                  this.mcpEnabled = (e.target as HTMLInputElement).checked;
+                }}
+                >Enable MCP server listener</sl-switch
+              >`
+            )}
+            <span class="hint"
+              >Equivalent to <code>--enable-mcp</code>. Requires a server restart to take effect.
+              Standalone <code>hub_endpoint</code> is configured via <code>settings.yaml</code> or
+              <code>SCION_SERVER_MCP_HUBENDPOINT</code> and is never writable via the API.</span
+            >
+          </div>
+          <div class="form-field">
+            <label>Listen Host</label>
+            <span class="hint">Bootstrap setting; requires restart</span>
+            ${this.renderFieldValue(
+              'server.mcp.host',
+              this.mcpHost || '0.0.0.0',
+              html`<sl-input
+                data-mcp-field="host"
+                value=${this.mcpHost}
+                placeholder="Defaults to server.hub.host"
+                @sl-input=${(e: Event) => {
+                  this.mcpHost = (e.target as HTMLInputElement).value;
+                }}
+              ></sl-input>`
+            )}
+          </div>
+          <div class="form-field">
+            <label>Listen Port</label>
+            <span class="hint">Bootstrap setting; requires restart</span>
+            ${this.renderFieldValue(
+              'server.mcp.port',
+              String(this.mcpPort ?? 9820),
+              html`<sl-input
+                data-mcp-field="port"
+                type="number"
+                value=${this.mcpPort !== null ? String(this.mcpPort) : ''}
+                placeholder="9820"
+                @sl-input=${(e: Event) => {
+                  const raw = (e.target as HTMLInputElement).value.trim();
+                  this.mcpPort = raw === '' ? null : Number(raw);
+                }}
+              ></sl-input>`
+            )}
+          </div>
+          <div class="form-field">
+            <label>Endpoint Path</label>
+            <span class="hint">Requires restart</span>
+            ${this.renderFieldValue(
+              'server.mcp.path',
+              this.mcpPath || '/mcp',
+              html`<sl-input
+                data-mcp-field="path"
+                value=${this.mcpPath}
+                placeholder="/mcp"
+                @sl-input=${(e: Event) => {
+                  this.mcpPath = (e.target as HTMLInputElement).value;
+                }}
+              ></sl-input>`
+            )}
+          </div>
+          <div class="form-field">
+            <label>Public URL</label>
+            <span class="hint"
+              >HTTPS or loopback HTTP; no query or fragment. Requires restart.</span
+            >
+            ${this.renderFieldValue(
+              'server.mcp.public_url',
+              this.mcpPublicUrl || '—',
+              html`<sl-input
+                data-mcp-field="public_url"
+                value=${this.mcpPublicUrl}
+                placeholder="https://mcp.example.com"
+                @sl-input=${(e: Event) => {
+                  this.mcpPublicUrl = (e.target as HTMLInputElement).value;
+                }}
+              ></sl-input>`
+            )}
+          </div>
+          <div class="form-field">
+            <label>Max Streams Per Principal</label>
+            <span class="hint">Non-negative integer (default 8). Requires restart.</span>
+            ${this.renderFieldValue(
+              'server.mcp.max_streams_per_principal',
+              this.mcpMaxStreamsPerPrincipal || '8',
+              html`<sl-input
+                data-mcp-field="max_streams_per_principal"
+                type="number"
+                min="0"
+                value=${this.mcpMaxStreamsPerPrincipal}
+                placeholder="8"
+                @sl-input=${(e: Event) => {
+                  this.mcpMaxStreamsPerPrincipal = (e.target as HTMLInputElement).value;
+                }}
+              ></sl-input>`
+            )}
+          </div>
+          <div class="form-field">
+            <label>Stream Wait</label>
+            <span class="hint"
+              >Go duration &gt; 0 and &le; 55s (default 30s). Requires restart.</span
+            >
+            ${this.renderFieldValue(
+              'server.mcp.stream_wait',
+              this.mcpStreamWait || '30s',
+              html`<sl-input
+                data-mcp-field="stream_wait"
+                value=${this.mcpStreamWait}
+                placeholder="30s"
+                @sl-input=${(e: Event) => {
+                  this.mcpStreamWait = (e.target as HTMLInputElement).value;
+                }}
+              ></sl-input>`
+            )}
+          </div>
+          <div class="form-field full-width">
+            <label>Allowed Origins</label>
+            <span class="hint"
+              >Comma- or newline-separated browser Origin values accepted on MCP requests. Requires
+              restart.</span
+            >
+            ${this.renderFieldValue(
+              'server.mcp.allowed_origins',
+              this.mcpAllowedOrigins || '—',
+              html`<sl-textarea
+                data-mcp-field="allowed_origins"
+                rows="3"
+                value=${this.mcpAllowedOrigins}
+                placeholder="https://app.example.com"
+                @sl-input=${(e: Event) => {
+                  this.mcpAllowedOrigins = (e.target as HTMLTextAreaElement).value;
+                }}
+              ></sl-textarea>`
+            )}
+          </div>
+        </div>
+
+        ${oauthVisible
+          ? html`
+              <div class="subsection" data-mcp-oauth-static-clients style="margin-top:1.25rem;">
+                <div
+                  style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.5rem;"
+                >
+                  <div>
+                    <h4 style="margin:0;font-size:0.95rem;">OAuth 2.1 Static Clients</h4>
+                    <span class="hint"
+                      >Preregistered public PKCE (S256) clients. Changes apply immediately without
+                      restarting the Hub.</span
+                    >
+                  </div>
+                  ${!oauthReadOnly
+                    ? html`<sl-button
+                        size="small"
+                        variant="default"
+                        data-add-mcp-static-client
+                        @click=${() => this.addMcpStaticClient()}
+                      >
+                        <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                        Add Static Client
+                      </sl-button>`
+                    : nothing}
+                </div>
+                ${this.mcpStaticClients.length === 0
+                  ? html`<p class="hint">No static OAuth clients configured.</p>`
+                  : this.mcpStaticClients.map(
+                      (client, idx) => html`
+                        <sl-card
+                          class="runtime-card"
+                          data-mcp-static-client-card=${String(idx)}
+                          style="margin-top:0.75rem;"
+                        >
+                          <div
+                            slot="header"
+                            style="display:flex;align-items:center;justify-content:space-between;"
+                          >
+                            <div style="display:flex;align-items:center;gap:0.5rem;">
+                              <strong
+                                >${client.client_name ||
+                                client.client_id ||
+                                `Client #${idx + 1}`}</strong
+                              >
+                              ${client.client_id && client.client_name
+                                ? html`<code>${client.client_id}</code>`
+                                : nothing}
+                            </div>
+                            ${!oauthReadOnly
+                              ? html`<sl-button
+                                  size="small"
+                                  variant="danger"
+                                  data-remove-mcp-static-client=${String(idx)}
+                                  @click=${() => this.removeMcpStaticClient(idx)}
+                                >
+                                  <sl-icon slot="prefix" name="trash"></sl-icon>
+                                  Remove
+                                </sl-button>`
+                              : nothing}
+                          </div>
+                          <div class="form-grid">
+                            <div class="form-field">
+                              <label>Client ID</label>
+                              <sl-input
+                                data-mcp-client-field="client_id"
+                                value=${client.client_id}
+                                placeholder="e.g. claude-desktop"
+                                ?disabled=${oauthReadOnly}
+                                @sl-input=${(e: Event) => {
+                                  this.updateMcpStaticClient(idx, {
+                                    client_id: (e.target as HTMLInputElement).value,
+                                  });
+                                }}
+                              ></sl-input>
+                            </div>
+                            <div class="form-field">
+                              <label>Client Name</label>
+                              <sl-input
+                                data-mcp-client-field="client_name"
+                                value=${client.client_name}
+                                placeholder="Display name on consent screen"
+                                ?disabled=${oauthReadOnly}
+                                @sl-input=${(e: Event) => {
+                                  this.updateMcpStaticClient(idx, {
+                                    client_name: (e.target as HTMLInputElement).value,
+                                  });
+                                }}
+                              ></sl-input>
+                            </div>
+                            <div class="form-field full-width">
+                              <label>Redirect URIs</label>
+                              <span class="hint"
+                                >One URI per line (HTTPS or RFC 8252 loopback HTTP; no
+                                fragment).</span
+                              >
+                              <sl-textarea
+                                data-mcp-client-field="redirect_uris"
+                                rows="2"
+                                value=${client.redirect_uris_text}
+                                placeholder="http://127.0.0.1:8765/callback"
+                                ?disabled=${oauthReadOnly}
+                                @sl-input=${(e: Event) => {
+                                  this.updateMcpStaticClient(idx, {
+                                    redirect_uris_text: (e.target as HTMLTextAreaElement).value,
+                                  });
+                                }}
+                              ></sl-textarea>
+                            </div>
+                            <div class="form-field full-width">
+                              <label>Allowed Scopes</label>
+                              <span class="hint"
+                                >Leave all unchecked to permit all supported MCP OAuth scopes.</span
+                              >
+                              <div style="display:flex;gap:1rem;flex-wrap:wrap;margin-top:0.25rem;">
+                                ${MCP_OAUTH_SCOPES.map(
+                                  (s) => html`
+                                    <sl-checkbox
+                                      data-mcp-client-scope=${s.value}
+                                      ?checked=${client.allowed_scopes.includes(s.value)}
+                                      ?disabled=${oauthReadOnly}
+                                      @sl-change=${(e: Event) => {
+                                        this.toggleMcpStaticClientScope(
+                                          idx,
+                                          s.value,
+                                          (e.target as HTMLInputElement).checked
+                                        );
+                                      }}
+                                      >${s.label}</sl-checkbox
+                                    >
+                                  `
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </sl-card>
+                      `
+                    )}
+              </div>
+            `
+          : nothing}
       </div>
     `;
   }

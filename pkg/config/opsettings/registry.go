@@ -294,6 +294,31 @@ func init() {
 			New: func() any { return &SCIMSettings{} },
 		},
 		{
+			Name: MCPSectionName,
+			KoanfPaths: []string{
+				"server.mcp.enabled",
+				"server.mcp.path",
+				"server.mcp.public_url",
+				"server.mcp.allowed_origins",
+				"server.mcp.max_streams_per_principal",
+				"server.mcp.stream_wait",
+				"server.mcp.oauth",
+				"server.mcp.oauth.static_clients",
+			},
+			New: func() any { return &MCPSettings{} },
+			// Listener options are bound once at startup; oauth.static_clients
+			// is live-reloadable via OperationalSettings.
+			RestartRequired: []string{
+				"server.mcp.enabled",
+				"server.mcp.path",
+				"server.mcp.public_url",
+				"server.mcp.allowed_origins",
+				"server.mcp.max_streams_per_principal",
+				"server.mcp.stream_wait",
+			},
+			Durations: []string{"server.mcp.stream_wait"},
+		},
+		{
 			Name:       "notifications",
 			KoanfPaths: []string{"server.notification_channels"},
 			New:        func() any { return &NotificationsSettings{} },
@@ -777,7 +802,9 @@ func compileSchemas() {
 		"jira": withoutProperties(schemaObject(getSchemaProperty(root, "server", "jira")), "webhook_secret", "client_secret", "mcp_api_key", "mcp_read_api_key", "allow_non_atlassian_endpoints"),
 		// scim has no secret fields; bearer tokens live in scim_tokens. Strip
 		// common secret names defensively so secrets can never surface here.
-		SCIMSectionName:    withoutProperties(schemaObject(getSchemaProperty(root, "server", "scim")), "token", "bearer_token", "api_key", "secret"),
+		SCIMSectionName: withoutProperties(schemaObject(getSchemaProperty(root, "server", "scim")), "token", "bearer_token", "api_key", "secret"),
+		// mcp omits Layer-0 bind host/port and never-writable hub_endpoint.
+		MCPSectionName:     withoutProperties(schemaObject(getSchemaProperty(root, "server", "mcp")), "host", "port", "hub_endpoint"),
 		"notifications":    buildNotificationsSchema(),
 		"project_defaults": schemaObject(getSchemaProperty(root, "project_defaults")),
 		// harness_configs: map-of-objects — keys are harness config names,
@@ -1223,6 +1250,13 @@ func validateCrossField(section string, doc json.RawMessage) []config.Validation
 			return nil
 		}
 		return ss.Validate()
+	case MCPSectionName:
+		var ms MCPSettings
+		if err := json.Unmarshal(doc, &ms); err != nil {
+			// ValidateSchema already reported any JSON or field-type error.
+			return nil
+		}
+		return ms.Validate()
 	default:
 		return nil
 	}

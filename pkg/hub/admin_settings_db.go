@@ -474,6 +474,44 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 		}
 	}
 
+	// MCP server (overlay Layer-1 fields while preserving Layer-0 host/port;
+	// hub_endpoint stays blanked by maskServerConfigResponse).
+	if resp.Server.MCP != nil ||
+		snap.MCPEnabled != nil ||
+		snap.MCPPath != "" ||
+		snap.MCPPublicURL != "" ||
+		len(snap.MCPAllowedOrigins) > 0 ||
+		snap.MCPMaxStreamsPerPrincipal != nil ||
+		snap.MCPStreamWait != "" ||
+		snap.MCPHasOAuthStaticClients {
+		var mcpCfg config.V1ServerMCPConfig
+		if resp.Server.MCP != nil {
+			mcpCfg = *resp.Server.MCP
+		}
+		if snap.MCPEnabled != nil {
+			mcpCfg.Enabled = *snap.MCPEnabled
+		} else {
+			mcpCfg.Enabled = false
+		}
+		mcpCfg.Path = snap.MCPPath
+		mcpCfg.PublicURL = snap.MCPPublicURL
+		mcpCfg.AllowedOrigins = slices.Clone(snap.MCPAllowedOrigins)
+		if snap.MCPMaxStreamsPerPrincipal != nil {
+			mcpCfg.MaxStreamsPerPrincipal = *snap.MCPMaxStreamsPerPrincipal
+		} else {
+			mcpCfg.MaxStreamsPerPrincipal = 0
+		}
+		mcpCfg.StreamWait = snap.MCPStreamWait
+		if snap.MCPHasOAuthStaticClients {
+			mcpCfg.OAuth = &config.V1ServerMCPOAuthConfig{
+				StaticClients: convertMCPOAuthStaticClientsToV1(snap.MCPOAuthStaticClients),
+			}
+		} else {
+			mcpCfg.OAuth = nil
+		}
+		resp.Server.MCP = &mcpCfg
+	}
+
 	// Notifications — always set from snapshot so an explicit empty DB
 	// value overrides file-loaded channels. Synthesize masked placeholders for
 	// sensitive params stored in the Hub secret store without mutating snap.
@@ -3228,6 +3266,38 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 		if srv.Jira != nil {
 			keys = append(keys, "server.jira")
 		}
+		if srv.MCP != nil {
+			if srv.MCP.Host != "" {
+				keys = append(keys, "server.mcp.host")
+			}
+			if srv.MCP.Port != 0 {
+				keys = append(keys, "server.mcp.port")
+			}
+			if srv.MCP.HubEndpoint != "" {
+				keys = append(keys, config.MCPHubEndpointKey)
+			}
+			if srv.MCP.Enabled {
+				keys = append(keys, "server.mcp.enabled")
+			}
+			if srv.MCP.Path != "" {
+				keys = append(keys, "server.mcp.path")
+			}
+			if srv.MCP.PublicURL != "" {
+				keys = append(keys, "server.mcp.public_url")
+			}
+			if len(srv.MCP.AllowedOrigins) > 0 {
+				keys = append(keys, "server.mcp.allowed_origins")
+			}
+			if srv.MCP.MaxStreamsPerPrincipal != 0 {
+				keys = append(keys, "server.mcp.max_streams_per_principal")
+			}
+			if srv.MCP.StreamWait != "" {
+				keys = append(keys, "server.mcp.stream_wait")
+			}
+			if srv.MCP.OAuth != nil {
+				keys = append(keys, "server.mcp.oauth")
+			}
+		}
 		if len(srv.NotificationChannels) > 0 {
 			keys = append(keys, "server.notification_channels")
 		}
@@ -3594,6 +3664,42 @@ func buildSingleSectionDoc(req *ServerConfigUpdateRequest, secName string, fp *f
 			d.MCPURL = jc.MCPURL
 			d.APIBaseURL = jc.APIBaseURL
 			d.AuthURL = jc.AuthURL
+		}
+		doc = d
+
+	case opsettings.MCPSectionName:
+		d := &opsettings.MCPSettings{}
+		if req.Server != nil && req.Server.MCP != nil {
+			mc := req.Server.MCP
+			mp := mcpPresenceFromTop(fp)
+			if v, sent := mp.sentFold("enabled"); mc.Enabled || (sent && !isJSONNull(v)) {
+				en := mc.Enabled
+				d.Enabled = &en
+			}
+			d.Path = mc.Path
+			d.PublicURL = mc.PublicURL
+			if len(mc.AllowedOrigins) > 0 {
+				d.AllowedOrigins = slices.Clone(mc.AllowedOrigins)
+			}
+			if v, sent := mp.sentFold("max_streams_per_principal"); mc.MaxStreamsPerPrincipal != 0 || (sent && !isJSONNull(v)) {
+				ms := mc.MaxStreamsPerPrincipal
+				d.MaxStreamsPerPrincipal = &ms
+			}
+			d.StreamWait = mc.StreamWait
+			if mc.OAuth != nil {
+				clients := make([]config.V1ServerMCPOAuthStaticClientConfig, len(mc.OAuth.StaticClients))
+				for i, c := range mc.OAuth.StaticClients {
+					clients[i] = config.V1ServerMCPOAuthStaticClientConfig{
+						ClientID:      c.ClientID,
+						ClientName:    c.ClientName,
+						RedirectURIs:  slices.Clone(c.RedirectURIs),
+						AllowedScopes: slices.Clone(c.AllowedScopes),
+					}
+				}
+				d.OAuth = &opsettings.MCPOAuthSettings{
+					StaticClients: clients,
+				}
+			}
 		}
 		doc = d
 
@@ -4112,31 +4218,32 @@ const (
 // token resets through DELETE /api/v1/admin/server-config/sections/{name}.
 // A section that contains a refused key cannot be reset by a token.
 var serverConfigTokenSections = map[string]settingsTokenClass{
-	"access":            settingsTokenRefused,       // administrators, sign-in mode, default user role, sign-in domains
-	"federation":        settingsTokenRefused,       // trusted external issuers
-	"github_app":        settingsTokenRefused,       // the hub's GitHub App credential
-	"jira":              settingsTokenRefused,       // the hub's Jira Cloud site integration
-	"scim":              settingsTokenRefused,       // written through PUT /api/v1/admin/scim/config
-	"agent_secrets":     settingsTokenRefused,       // which secret scopes agents may write
-	"broker_policy":     settingsTokenRefused,       // which Runtime Brokers may register and run agents
-	"auto_expose_ports": settingsTokenRefused,       // whether agent ports are reachable
-	"harness_configs":   settingsTokenRefused,       // harness code and images agents run with
-	"maintenance":       settingsTokenRefused,       // admin mode, a session-only host operation
-	"messaging":         settingsTokenRefused,       // written through PUT /api/v1/admin/messaging
-	"experiments":       settingsTokenRefused,       // written through /api/v1/admin/experiments
-	"profiling":         settingsTokenRefused,       // written through PUT /api/v1/admin/profiling
-	"agent_defaults":    settingsTokenPerKey,        // see serverConfigTokenKeys
-	"endpoints":         settingsTokenPerKey,        // see serverConfigTokenKeys
-	"lifecycle":         settingsTokenConfiguration, // stall, retention and start timing
-	"telemetry":         settingsTokenConfiguration, // telemetry export
-	"quotas":            settingsTokenConfiguration, // broker quota enforcement switch
-	"hub_observability": settingsTokenRefused,       // where the hub's own metrics and traces go
-	"branding":          settingsTokenRefused,       // unauthenticated /login content, logos, icons and palette
-	"uploads":           settingsTokenConfiguration, // per-file web upload limits and chunked-upload quotas
-	"gcp_iam":           settingsTokenRefused,       // service account permission check
-	"notifications":     settingsTokenConfiguration, // notification channels
-	"project_defaults":  settingsTokenConfiguration, // see projectDefaultsTokenKeys
-	"artifacts":         settingsTokenConfiguration, // artifact limits
+	"access":                  settingsTokenRefused,       // administrators, sign-in mode, default user role, sign-in domains
+	"federation":              settingsTokenRefused,       // trusted external issuers
+	"github_app":              settingsTokenRefused,       // the hub's GitHub App credential
+	"jira":                    settingsTokenRefused,       // the hub's Jira Cloud site integration
+	"scim":                    settingsTokenRefused,       // written through PUT /api/v1/admin/scim/config
+	opsettings.MCPSectionName: settingsTokenRefused,       // MCP listener and OAuth 2.1 static client trust
+	"agent_secrets":           settingsTokenRefused,       // which secret scopes agents may write
+	"broker_policy":           settingsTokenRefused,       // which Runtime Brokers may register and run agents
+	"auto_expose_ports":       settingsTokenRefused,       // whether agent ports are reachable
+	"harness_configs":         settingsTokenRefused,       // harness code and images agents run with
+	"maintenance":             settingsTokenRefused,       // admin mode, a session-only host operation
+	"messaging":               settingsTokenRefused,       // written through PUT /api/v1/admin/messaging
+	"experiments":             settingsTokenRefused,       // written through /api/v1/admin/experiments
+	"profiling":               settingsTokenRefused,       // written through PUT /api/v1/admin/profiling
+	"agent_defaults":          settingsTokenPerKey,        // see serverConfigTokenKeys
+	"endpoints":               settingsTokenPerKey,        // see serverConfigTokenKeys
+	"lifecycle":               settingsTokenConfiguration, // stall, retention and start timing
+	"telemetry":               settingsTokenConfiguration, // telemetry export
+	"quotas":                  settingsTokenConfiguration, // broker quota enforcement switch
+	"hub_observability":       settingsTokenRefused,       // where the hub's own metrics and traces go
+	"branding":                settingsTokenRefused,       // unauthenticated /login content, logos, icons and palette
+	"uploads":                 settingsTokenConfiguration, // per-file web upload limits and chunked-upload quotas
+	"gcp_iam":                 settingsTokenRefused,       // service account permission check
+	"notifications":           settingsTokenConfiguration, // notification channels
+	"project_defaults":        settingsTokenConfiguration, // see projectDefaultsTokenKeys
+	"artifacts":               settingsTokenConfiguration, // artifact limits
 
 	"agent_delegation_policy":           settingsTokenRefused, // which permissions may be delegated to agents
 	"chat_retention":                    settingsTokenRefused, // written through PUT /api/v1/admin/chat-retention
