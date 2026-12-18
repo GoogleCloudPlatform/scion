@@ -28,8 +28,8 @@ import (
 )
 
 func TestEnvVersion3_EventListsInCEL(t *testing.T) {
-	assert.Equal(t, 3, triggerrule.EnvironmentVersion)
-	assert.Equal(t, 3, triggerrule.Env().Version)
+	assert.Equal(t, 4, triggerrule.EnvironmentVersion)
+	assert.Equal(t, 4, triggerrule.Env().Version)
 
 	rules, err := triggerrule.NewDefault()
 	require.NoError(t, err)

@@ -329,6 +329,7 @@ var TestAdminPermissionPolicy = map[string]TestAdminPolicy{
 	// of project-member stays working.
 	"github_trigger.comment":   TestAdminPolicyDeny,
 	"github_trigger.configure": TestAdminPolicyDeny,
+	"trigger.react_as_agent":   TestAdminPolicyDeny,
 
 	// Cross-consumer direct rule authoring for agents (ptone/scion#10464):
 	// custom roles only; test admins neither exercise nor delegate it.
@@ -371,6 +372,7 @@ var TestAdminGrantableAtProjectScope = map[string]bool{
 	"project.trajectory.force_delete":     true,
 	"github_trigger.comment":              true,
 	"github_trigger.configure":            true,
+	"trigger.react_as_agent":              true,
 }
 
 // TestAdminGrantRefuses reports whether an admin-kind test identity is

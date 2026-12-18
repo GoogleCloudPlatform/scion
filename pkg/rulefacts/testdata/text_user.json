@@ -1,6 +1,6 @@
 {
   "name": "text_user",
-  "schema_version": 1,
+  "schema_version": 2,
   "facts": {
     "message": {
       "id": "msg-text-user-1",
@@ -213,6 +213,10 @@
         "slug": "alice"
       },
       "message": {
+        "addressee": {
+          "agent_ids": [],
+          "basis": "none"
+        },
         "artifact_count": 2,
         "attachment_count": 1,
         "body": "Hey @dev-worker please review the spec",

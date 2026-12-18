@@ -38,11 +38,11 @@ import (
 // trigger_chat.{Message,MessageContext,End,Reaction,...}, and `trigger` stays
 // map(string, dyn).
 func TestTriggerEnvV3_VersionAndTypedEventRoot(t *testing.T) {
-	assert.Equal(t, 3, triggerrule.EnvironmentVersion, "R4-1 bumps EnvironmentVersion 2 -> 3 in place")
+	assert.Equal(t, 4, triggerrule.EnvironmentVersion, "R4-1 bumps EnvironmentVersion 2 -> 3 in place")
 
 	env := triggerrule.Env()
 	assert.Equal(t, triggerrule.EnvironmentName, env.Name)
-	assert.Equal(t, 3, env.Version)
+	assert.Equal(t, 4, env.Version)
 
 	var eventVar, triggerVar *celengine.Variable
 	for i := range env.Variables {
@@ -129,7 +129,7 @@ func TestTriggerEnvV3_RootMapOnlyFormsRefused(t *testing.T) {
 // trigger rules compile and evaluate under v3 with identical MatchResult,
 // matched_through, decided_dialect, and normalized RuleTrace JSON.
 func TestTriggerEnvV3_CompatGuard_ByteIdenticalTraces(t *testing.T) {
-	require.Equal(t, 3, triggerrule.EnvironmentVersion, "compat guard requires env v3")
+	require.Equal(t, 4, triggerrule.EnvironmentVersion, "compat guard requires env v3")
 
 	rules, err := triggerrule.NewDefault()
 	require.NoError(t, err)
@@ -181,7 +181,7 @@ func TestTriggerEnvV3_CompatGuard_ByteIdenticalTraces(t *testing.T) {
 // and asserts byte-identical MatchResult (Matched, Through, Dialect, Class) and
 // normalized RuleTrace JSON against a reference v2 map(string, dyn) environment.
 func TestTriggerEnvV3_CompatGuard_AllRepoPresetsAndFixtures(t *testing.T) {
-	require.Equal(t, 3, triggerrule.EnvironmentVersion)
+	require.Equal(t, 4, triggerrule.EnvironmentVersion)
 
 	v3Rules, err := triggerrule.NewDefault()
 	require.NoError(t, err)
@@ -435,7 +435,7 @@ func TestTriggerEnvV3_CompatGuard_AllRepoPresetsAndFixtures(t *testing.T) {
 // with message.reaction.{type,emoji,emoji_name,target_message_id} and NO
 // message.body (has(event.message.body) == false).
 func TestTriggerEnvV3_ReactionEvent_A4(t *testing.T) {
-	require.Equal(t, 3, triggerrule.EnvironmentVersion, "A4 reaction oracle requires env v3")
+	require.Equal(t, 4, triggerrule.EnvironmentVersion, "A4 reaction oracle requires env v3")
 
 	now := time.Date(2026, 12, 4, 7, 0, 0, 0, time.UTC)
 	facts, err := rulefacts.FromMessage(

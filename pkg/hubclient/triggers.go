@@ -391,6 +391,10 @@ type TriggerActionSpec struct {
 	CommandRedacted   bool     `json:"commandRedacted,omitempty"`
 	Argc              int      `json:"argc,omitempty"`
 	CommandSHA256     string   `json:"commandSha256,omitempty"`
+
+	// react action fields (ptone/scion#12066).
+	Emoji     string `json:"emoji,omitempty"`
+	EmojiName string `json:"emojiName,omitempty"`
 }
 
 // TriggerRenderUsedVar describes one placeholder path expanded during trigger render preview.

@@ -25,7 +25,7 @@ import (
 
 func TestSchema_Valid(t *testing.T) {
 	require.NoError(t, rulefacts.Schema.Validate())
-	assert.Equal(t, 1, rulefacts.Schema.Version)
+	assert.Equal(t, 2, rulefacts.Schema.Version)
 	assert.NotEmpty(t, rulefacts.Schema.Fields)
 }
 
@@ -185,7 +185,9 @@ func TestSchema_IdentityCarrierCensus(t *testing.T) {
 		"mentions.user_ids":                    {wantRef: rulefacts.IdentityRefThirdParty, absentOutIn: true},
 		"conversation.agent_participant_ids":   {wantRef: rulefacts.IdentityRefThirdParty, absentOutIn: true},
 		"conversation.user_participant_ids":    {wantRef: rulefacts.IdentityRefThirdParty, absentOutIn: true},
+		"conversation.default_agent_id":        {wantRef: rulefacts.IdentityRefThirdParty, absentOutIn: true},
 		"conversation.unmentioned_agent_slugs": {wantRef: rulefacts.IdentityRefThirdParty, absentOutIn: true, contentOnly: true},
+		"message.addressee.agent_ids":          {wantRef: rulefacts.IdentityRefThirdParty, absentOutIn: true},
 		"message.body":                         {wantRef: rulefacts.IdentityRefNone, isContentCat: true},
 
 		// Same-end fields (sender.* absent in policy_in; recipient.* absent in policy_out):
@@ -239,6 +241,7 @@ func TestSchema_IdentityCarrierCensus(t *testing.T) {
 		"message.reaction.emoji":             {wantRef: rulefacts.IdentityRefNone},
 		"message.reaction.emoji_name":        {wantRef: rulefacts.IdentityRefNone},
 		"message.reaction.target_message_id": {wantRef: rulefacts.IdentityRefNone},
+		"message.addressee.basis":            {wantRef: rulefacts.IdentityRefNone, absentOutIn: true},
 		"conversation.kind":                  {wantRef: rulefacts.IdentityRefNone},
 		"conversation.surface":               {wantRef: rulefacts.IdentityRefNone},
 		"conversation.project_id":            {wantRef: rulefacts.IdentityRefNone},

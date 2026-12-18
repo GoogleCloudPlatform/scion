@@ -902,6 +902,18 @@ func (d triggerDeps) AuthorizeTriggerGitHubCommentAuthoring(
 	return d.s.authorizeTriggerGitHubCommentAuthoring(w, r, projectID, sourceKind, matchTypes, spec)
 }
 
+func (d triggerDeps) AuthorizeTriggerReactAuthoring(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID, sourceKind string,
+	spec *TriggerActionSpec,
+) (string, bool) {
+	if d.s == nil {
+		return "", false
+	}
+	return (&reactAction{srv: d.s}).authorizeAuthoring(w, r, projectID, sourceKind, spec)
+}
+
 func (d triggerDeps) EmitTriggerAgentRoleChangeAudits(
 	ctx context.Context,
 	projectID, triggerID string,

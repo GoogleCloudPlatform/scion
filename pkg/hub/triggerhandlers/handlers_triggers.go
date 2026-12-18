@@ -339,9 +339,11 @@ func (svc Service) AuthorizeTriggerActionSpecs(
 			actionPayload, _, ok = svc.d.AuthorizeTriggerExecAuthoring(w, r, projectID, sourceKind, ep, subjectMode, &spec, ceiling, prov)
 		case store.TriggerActionGitHubComment:
 			actionPayload, ok = svc.d.AuthorizeTriggerGitHubCommentAuthoring(w, r, projectID, sourceKind, matchTypes, &spec)
+		case store.TriggerActionReact:
+			actionPayload, ok = svc.d.AuthorizeTriggerReactAuthoring(w, r, projectID, sourceKind, &spec)
 		default:
-			apierr.ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s)",
-				actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment), nil)
+			apierr.ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s, %s)",
+				actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment, store.TriggerActionReact), nil)
 			return nil, nil, false
 		}
 		if !ok {
@@ -916,6 +918,10 @@ func ValidateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "target"
 		case spec.ReplyInThread:
 			badField = "replyInThread"
+		case spec.Emoji != "":
+			badField = "emoji"
+		case spec.EmojiName != "":
+			badField = "emojiName"
 		}
 	case store.TriggerActionDispatchAgent:
 		if spec.History != nil {
@@ -945,6 +951,10 @@ func ValidateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "target"
 		case spec.ReplyInThread:
 			badField = "replyInThread"
+		case spec.Emoji != "":
+			badField = "emoji"
+		case spec.EmojiName != "":
+			badField = "emojiName"
 		}
 	case store.TriggerActionGitHubComment:
 		switch {
@@ -990,6 +1000,79 @@ func ValidateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "ackComment"
 		case spec.NoAuth:
 			badField = "noAuth"
+		case spec.Emoji != "":
+			badField = "emoji"
+		case spec.EmojiName != "":
+			badField = "emojiName"
+		}
+	case store.TriggerActionReact:
+		switch {
+		case spec.AgentID != "":
+			badField = "agentId"
+		case spec.AgentName != "":
+			badField = "agentName"
+		case spec.Message != "":
+			badField = "message"
+		case spec.Interrupt:
+			badField = "interrupt"
+		case spec.Plain:
+			badField = "plain"
+		case spec.Wake:
+			badField = "wake"
+		case spec.Offline != "":
+			badField = "offline"
+		case spec.QueueTTLSeconds != 0:
+			badField = "queueTtlSeconds"
+		case spec.History != nil:
+			badField = "history"
+		case spec.NameConflict != "":
+			badField = "nameConflict"
+		case spec.Template != "":
+			badField = "template"
+		case spec.Task != "":
+			badField = "task"
+		case spec.Branch != "":
+			badField = "branch"
+		case len(spec.Labels) > 0:
+			badField = "labels"
+		case spec.Ephemeral:
+			badField = "ephemeral"
+		case spec.GithubToken != "":
+			badField = "githubToken"
+		case spec.AgentRole != "":
+			badField = "agentRole"
+		case spec.AgentRoleSource != "":
+			badField = "agentRoleSource"
+		case spec.EffectiveAgentRole != "":
+			badField = "effectiveAgentRole"
+		case spec.ReuseMessage != "":
+			badField = "reuseMessage"
+		case spec.AckComment != nil:
+			badField = "ackComment"
+		case len(spec.UntrustedVars) > 0:
+			badField = "untrustedVars"
+		case spec.NoAuth:
+			badField = "noAuth"
+		case spec.Body != "":
+			badField = "body"
+		case spec.Target != "":
+			badField = "target"
+		case spec.ReplyInThread:
+			badField = "replyInThread"
+		case len(spec.Command) > 0:
+			badField = "command"
+		case spec.TimeoutSeconds != 0:
+			badField = "timeoutSeconds"
+		case len(spec.ContextAttributes) > 0:
+			badField = "contextAttributes"
+		case spec.CommandRedacted:
+			badField = "commandRedacted"
+		case spec.Argc != 0:
+			badField = "argc"
+		case spec.CommandSHA256 != "":
+			badField = "commandSha256"
+		case spec.EmojiName != "":
+			badField = "emojiName"
 		}
 	default:
 		return true
@@ -1531,9 +1614,12 @@ func (svc Service) AuthorizeStoredTriggerAction(
 	case store.TriggerActionGitHubComment:
 		payload, ok := svc.d.AuthorizeTriggerGitHubCommentAuthoring(w, r, projectID, sourceKind, matchTypes, &spec)
 		return payload, nil, ok
+	case store.TriggerActionReact:
+		payload, ok := svc.d.AuthorizeTriggerReactAuthoring(w, r, projectID, sourceKind, &spec)
+		return payload, nil, ok
 	default:
-		apierr.ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s)",
-			actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment), nil)
+		apierr.ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s, %s)",
+			actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment, store.TriggerActionReact), nil)
 		return "", nil, false
 	}
 }
@@ -1858,9 +1944,10 @@ func (svc Service) UpdateTriggerCore(
 			if actionType != store.TriggerActionMessage &&
 				actionType != store.TriggerActionDispatchAgent &&
 				actionType != store.TriggerActionExec &&
-				actionType != store.TriggerActionGitHubComment {
-				apierr.ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s)",
-					actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment), nil)
+				actionType != store.TriggerActionGitHubComment &&
+				actionType != store.TriggerActionReact {
+				apierr.ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s, %s)",
+					actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment, store.TriggerActionReact), nil)
 				return nil, false
 			}
 		}

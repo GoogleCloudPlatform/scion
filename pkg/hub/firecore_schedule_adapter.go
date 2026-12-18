@@ -48,6 +48,7 @@ func (s *Server) registerFireActions() {
 	s.RegisterAction(&dispatchAgentAction{srv: s})
 	s.RegisterAction(&execAction{srv: s})
 	s.RegisterAction(s.newGitHubCommentFireAction())
+	s.RegisterAction(&reactAction{srv: s})
 }
 
 func scheduledDetachesRequest(evt store.ScheduledEvent, actionType string) hubfire.FireRequest {

@@ -297,6 +297,15 @@ func hydrateTriggerChatMessage(raw map[string]any) (*Object, error) {
 				return nil, err
 			}
 			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "Reaction"), normalizeSnapshotScalarMap(m))
+		case "addressee":
+			m, ok := v.(map[string]any)
+			if !ok {
+				return nil, errors.New("rulefacts: message.addressee must be an object")
+			}
+			if err := validateAllowedSnapshotFields("Addressee", m); err != nil {
+				return nil, err
+			}
+			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "Addressee"), normalizeSnapshotScalarMap(m))
 		default:
 			fields[k] = normalizeSnapshotValue(v)
 		}

@@ -147,8 +147,9 @@ const (
 	// ActionComment and ActionConfigure are the GitHub trigger action
 	// authoring/execution and project source settings actions
 	// (ptone/scion#836, ptone/scion#8090).
-	ActionComment   = "comment"
-	ActionConfigure = "configure"
+	ActionComment      = "comment"
+	ActionConfigure    = "configure"
+	ActionReactAsAgent = "react_as_agent"
 	// ActionAuthorDirect permits an agent principal to author rules
 	// (triggers and message policies) directly without creating a
 	// rule_proposal (ptone/scion#10464). Grantable via custom roles only;
@@ -473,6 +474,7 @@ var Registry = []Permission{
 	{ID: "trigger.create", Resource: ResourceTrigger, Action: ActionCreate, CapabilityKind: CapabilityScope, UATScope: "trigger:create", Description: "Create a trigger definition", Enforcement: []string{"pkg/hub/triggerhandlers/handlers_triggers.go", "pkg/hub/handlers_webhook_endpoints.go"}},
 	{ID: "trigger.delete", Resource: ResourceTrigger, Action: ActionDelete, CapabilityKind: CapabilityResource, UATScope: "trigger:delete", Description: "Delete a trigger definition", Enforcement: []string{"pkg/hub/triggerhandlers/handlers_triggers.go"}},
 	{ID: "trigger.update", Resource: ResourceTrigger, Action: ActionUpdate, CapabilityKind: CapabilityResource, UATScope: "trigger:update", Description: "Update, pause or resume a trigger definition", Enforcement: []string{"pkg/hub/triggerhandlers/handlers_triggers.go"}},
+	{ID: "trigger.react_as_agent", Resource: ResourceTrigger, Action: ActionReactAsAgent, CapabilityKind: CapabilityScope, UATScope: "trigger:react_as_agent", Description: "React to chat messages as the hub-resolved addressee agent through project triggers", NonRouteUse: []string{"Phase 1 react chat trigger action author and execution check (ptone/scion#12066)"}},
 	{ID: "webhook_endpoint.read", Resource: ResourceWebhookEndpoint, Action: ActionRead, CapabilityKind: CapabilityResource, UATScope: "webhook_endpoint:read", Description: "Read a webhook endpoint", Enforcement: []string{"pkg/hub/handlers_webhook_endpoints.go"}},
 	{ID: "webhook_endpoint.list", Resource: ResourceWebhookEndpoint, Action: ActionList, CapabilityKind: CapabilityScope, UATScope: "webhook_endpoint:list", Description: "List webhook endpoints", Enforcement: []string{"pkg/hub/handlers_webhook_endpoints.go"}},
 	{ID: "webhook_endpoint.create", Resource: ResourceWebhookEndpoint, Action: ActionCreate, CapabilityKind: CapabilityScope, UATScope: "webhook_endpoint:create", Description: "Create a webhook endpoint", Enforcement: []string{"pkg/hub/handlers_webhook_endpoints.go"}},

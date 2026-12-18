@@ -31,7 +31,7 @@ import (
 )
 
 // SchemaVersion is the current version of the message-facts contract registry.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // MaxBodyBytes is the UTF-8 safe cap applied to message.body in projected
 // activations (16 KiB, matching messagepolicy.MaxBodyBytes).
@@ -610,6 +610,12 @@ func buildSchema() Registry {
 		{Path: "message.reaction.emoji", Type: TypeString(), Grade: GradeAsserted, IdentityRef: IdentityRefNone, Producer: "hub:reaction", Visible: ScopesAll, Since: 1},
 		{Path: "message.reaction.emoji_name", Type: TypeString(), Grade: GradeAsserted, IdentityRef: IdentityRefNone, Producer: "hub:reaction", Visible: ScopesAll, Since: 1},
 		{Path: "message.reaction.target_message_id", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:reaction", Visible: ScopesAll, Since: 1},
+
+		// message.addressee.* (hub-resolved addressee list for trigger_chat; ptone/scion#12066)
+		// Closed basis set: dm_peer | mention | default_agent | none.
+		{Path: "message.addressee", Type: TypeObject("Addressee"), Grade: GradeAuthority, IdentityRef: IdentityRefThirdParty, Producer: "hub:derived", Visible: ScopeBitTriggerChat, Since: 2, Derived: true},
+		{Path: "message.addressee.agent_ids", Type: TypeList(TypeString()), Grade: GradeAuthority, IdentityRef: IdentityRefThirdParty, Producer: "hub:derived", Visible: ScopeBitTriggerChat, Since: 2, Derived: true},
+		{Path: "message.addressee.basis", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:derived", Visible: ScopeBitTriggerChat, Since: 2, Derived: true},
 	}
 
 	// sender.* and recipient.*
@@ -627,6 +633,7 @@ func buildSchema() Registry {
 		// Amendment A3 §2.1: thread_id carries a DM key on broker-inbound DMs,
 		// so it is statically invisible in policy_out and policy_in.
 		{Path: "conversation.thread_id", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefValueDependent, Producer: "hub:conversation", Visible: a2aAndTrigger, Since: 1},
+		{Path: "conversation.default_agent_id", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefThirdParty, Producer: "hub:conversation", Visible: ScopeBitTriggerChat, Since: 2},
 		{Path: "conversation.agent_count", Type: TypeInt(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:conversation", Visible: ScopesAll, Since: 1},
 		{Path: "conversation.user_count", Type: TypeInt(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:conversation", Visible: ScopesAll, Since: 1},
 		{Path: "conversation.agent_participant_ids", Type: TypeList(TypeString()), Grade: GradeAuthority, IdentityRef: IdentityRefThirdParty, Producer: "hub:conversation", Visible: a2aAndTrigger, Since: 1},
