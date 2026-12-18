@@ -696,6 +696,27 @@ func TestRemovedEntriesWarnings(t *testing.T) {
 	emptied := &api.ScionConfig{Env: map[string]string{}, MCPServers: map[string]api.MCPServerConfig{}, Volumes: []api.VolumeMount{}}
 	assert.Empty(t, warnings(old, emptied, all, true), "an emptied key is the cleared warning's case")
 	assert.Empty(t, warnings(nil, req, all, true))
+
+	// Disabling a previously enabled MCP server triggers the same reincarnation
+	// warning as removing it; keeping it disabled or re-enabling does not.
+	oldWithDisabled := &api.ScionConfig{
+		MCPServers: map[string]api.MCPServerConfig{
+			"enabled-to-disabled":  {Transport: api.MCPTransportStdio, Command: "a"},
+			"disabled-to-enabled":  {Transport: api.MCPTransportStdio, Command: "b", Disabled: true},
+			"disabled-to-disabled": {Transport: api.MCPTransportStdio, Command: "c", Disabled: true},
+			"stays-enabled":        {Transport: api.MCPTransportStdio, Command: "d"},
+		},
+	}
+	reqWithDisabled := &api.ScionConfig{
+		MCPServers: map[string]api.MCPServerConfig{
+			"enabled-to-disabled":  {Transport: api.MCPTransportStdio, Command: "a", Disabled: true},
+			"disabled-to-enabled":  {Transport: api.MCPTransportStdio, Command: "b", Disabled: false},
+			"disabled-to-disabled": {Transport: api.MCPTransportStdio, Command: "c", Disabled: true},
+			"stays-enabled":        {Transport: api.MCPTransportStdio, Command: "d"},
+		},
+	}
+	assert.Equal(t, map[string][]string{"mcp_servers": {"enabled-to-disabled"}},
+		removedConfigEntries(oldWithDisabled, reqWithDisabled, map[string]bool{"mcp_servers": true}, true))
 }
 
 // TestStartMergeKeepsBase_ValuesThatApply: a value the start merge applies is

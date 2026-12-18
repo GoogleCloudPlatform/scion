@@ -265,7 +265,11 @@ def read_mcp_servers(bundle_path: str) -> dict[str, dict[str, Any]]:
     servers = payload.get("mcp_servers") or {}
     if not isinstance(servers, dict):
         raise ValueError("mcp-servers.json: mcp_servers must be an object")
-    return {str(k): v for k, v in servers.items() if isinstance(v, dict)}
+    return {
+        str(k): v
+        for k, v in servers.items()
+        if isinstance(v, dict) and v.get("disabled") is not True and v.get("enabled") is not False
+    }
 
 
 def _walk_dotted_path(root: dict[str, Any], dotted: str) -> dict[str, Any]:
@@ -304,8 +308,8 @@ def _translate_simple(spec: dict[str, Any], mapping: dict[str, Any]) -> dict[str
         if key == "transport":
             native_value = transport_map.get(value, value)
             out[transport_field] = native_value
-        elif key == "scope":
-            # Scope is consumed by the merger to choose global vs project,
+        elif key in ("scope", "disabled", "enabled"):
+            # Scope and enable/disable state are consumed by the merger/filter,
             # not propagated to the native server entry.
             continue
         else:
@@ -335,6 +339,8 @@ def apply_mcp_servers_simple(bundle_path: str, mcp_mapping: dict[str, Any], agen
     project_entries: dict[str, dict[str, Any]] = {}
 
     for name, spec in servers.items():
+        if spec.get("disabled") is True or spec.get("enabled") is False:
+            continue
         scope = (spec.get("scope") or "global").lower()
         native = _translate_simple(spec, mcp_mapping)
         if scope == "project" and project_file:

@@ -31,6 +31,7 @@ import type {
   AgentAppliedConfig,
   AgentLaunch,
   AgentInlineConfig,
+  AgentMCPServerConfig,
   AgentKubernetesIdentity,
   TelemetryConfig,
   GCPIdentityConfig,
@@ -152,6 +153,7 @@ import {
   execContainersEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
   idleSuspendEnabled,
+  AGENT_EDIT_FLAG,
   isFeatureEnabled,
   mcpClientAuthEnabled,
   neverSuspendEnabled,
@@ -964,6 +966,67 @@ export class ScionPageAgentDetail extends LitElement {
         font-size: 0.875rem;
         color: var(--scion-text-muted, #64748b);
         font-style: italic;
+      }
+      .mcp-card-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-bottom: 0.5rem;
+      }
+      .mcp-card-header .card-title {
+        margin-bottom: 0;
+      }
+      .mcp-card-note {
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted);
+        margin-bottom: 0.75rem;
+      }
+      .mcp-server-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+      .mcp-server-item {
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        padding: 0.75rem;
+        background: var(--scion-surface);
+      }
+      .mcp-server-item.is-disabled {
+        opacity: 0.72;
+        background: var(--scion-bg-subtle);
+      }
+      .mcp-server-item-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+        margin-bottom: 0.5rem;
+      }
+      .mcp-server-name {
+        font-family: var(--scion-font-mono);
+        font-weight: 600;
+        font-size: 0.9rem;
+        color: var(--scion-text);
+      }
+      .mcp-kv-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        font-family: var(--scion-font-mono);
+        font-size: 0.8125rem;
+        color: var(--scion-text-secondary);
+        word-break: break-all;
+      }
+      .mcp-kv-hidden {
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted);
+        font-style: italic;
+      }
+      .mcp-empty {
+        font-size: 0.875rem;
+        color: var(--scion-text-muted);
       }
 
       /* ---- Progress bars ---- */
@@ -3568,7 +3631,7 @@ export class ScionPageAgentDetail extends LitElement {
         contextId=${this.agentId}
       ></scion-effective-access-boundary-notice>
       ${this.renderMessagingCard()} ${this.renderHarnessModelCard(agent, cfg, inline)}
-      ${this.renderRuntimeCard(agent, inline)}
+      ${this.renderRuntimeCard(agent, inline)} ${this.renderMCPServersCard(agent, inline)}
       ${this.renderGCPIdentityCard(
         cfg?.gcpIdentity,
         this.gcpServiceAccount,
@@ -4148,6 +4211,136 @@ export class ScionPageAgentDetail extends LitElement {
               `
             : ''}
         </div>
+      </div>
+    `;
+  }
+
+  private renderMCPServersCard(agent: Agent, inline: AgentInlineConfig | undefined) {
+    const servers: Record<string, AgentMCPServerConfig> = inline?.mcp_servers ?? {};
+    const entries = Object.entries(servers);
+    const canAttach = can(agent._capabilities, 'attach');
+    const showEditLink = isFeatureEnabled(AGENT_EDIT_FLAG) && can(agent._capabilities, 'update');
+
+    return html`
+      <div class="card" data-testid="mcp-servers-card">
+        <div class="mcp-card-header">
+          <h3 class="card-title">MCP Servers</h3>
+          ${showEditLink
+            ? html`
+                <a
+                  href="/agents/${this.agentId}/edit"
+                  style="text-decoration: none;"
+                  data-testid="mcp-servers-edit-link"
+                >
+                  <sl-button variant="default" size="small">
+                    <sl-icon slot="prefix" name="pencil-square"></sl-icon>
+                    Edit
+                  </sl-button>
+                </a>
+              `
+            : nothing}
+        </div>
+        <div class="mcp-card-note">
+          Agent-level <code>mcp_servers</code> overrides (template-defined servers continue to apply
+          unless overridden by name).
+        </div>
+        ${entries.length === 0
+          ? html`<div class="mcp-empty" data-testid="mcp-servers-empty">
+              No agent-level MCP servers configured.
+            </div>`
+          : html`
+              <div class="mcp-server-list">
+                ${entries.map(([name, srv]) => {
+                  const isStdio = srv.transport === 'stdio';
+                  const commandLine = [srv.command ?? '', ...(srv.args ?? [])]
+                    .filter((part) => part.length > 0)
+                    .join(' ');
+                  const envEntries = Object.entries(srv.env ?? {});
+                  const headerEntries = Object.entries(srv.headers ?? {});
+                  return html`
+                    <div
+                      class="mcp-server-item ${srv.disabled ? 'is-disabled' : ''}"
+                      data-testid="mcp-detail-server"
+                      data-server-name=${name}
+                    >
+                      <div class="mcp-server-item-header">
+                        <span class="mcp-server-name">${name}</span>
+                        <sl-badge variant=${srv.disabled ? 'neutral' : 'success'}>
+                          ${srv.disabled ? 'Disabled' : 'Enabled'}
+                        </sl-badge>
+                        <sl-badge variant="primary">${srv.transport}</sl-badge>
+                        ${srv.scope === 'project'
+                          ? html`<sl-badge variant="neutral">project</sl-badge>`
+                          : nothing}
+                      </div>
+                      <div class="info-grid">
+                        ${isStdio
+                          ? html`
+                              <div class="info-item">
+                                <span class="info-label">Command</span>
+                                <span class="info-value mono">${commandLine}</span>
+                              </div>
+                              ${canAttach
+                                ? envEntries.length > 0
+                                  ? html`
+                                      <div class="info-item">
+                                        <span class="info-label">Environment Variables</span>
+                                        <div class="mcp-kv-list" data-testid="mcp-detail-env">
+                                          ${envEntries.map(
+                                            ([k, v]) => html`<div><code>${k}</code>=${v}</div>`
+                                          )}
+                                        </div>
+                                      </div>
+                                    `
+                                  : nothing
+                                : html`
+                                    <div class="info-item">
+                                      <span class="info-label">Environment Variables</span>
+                                      <span
+                                        class="mcp-kv-hidden"
+                                        data-testid="mcp-detail-env-hidden"
+                                      >
+                                        Hidden (requires attach permission)
+                                      </span>
+                                    </div>
+                                  `}
+                            `
+                          : html`
+                              <div class="info-item">
+                                <span class="info-label">URL</span>
+                                <span class="info-value mono">${srv.url ?? ''}</span>
+                              </div>
+                              ${canAttach
+                                ? headerEntries.length > 0
+                                  ? html`
+                                      <div class="info-item">
+                                        <span class="info-label">Headers</span>
+                                        <div class="mcp-kv-list" data-testid="mcp-detail-headers">
+                                          ${headerEntries.map(
+                                            ([k, v]) => html`<div><code>${k}</code>: ${v}</div>`
+                                          )}
+                                        </div>
+                                      </div>
+                                    `
+                                  : nothing
+                                : html`
+                                    <div class="info-item">
+                                      <span class="info-label">Headers</span>
+                                      <span
+                                        class="mcp-kv-hidden"
+                                        data-testid="mcp-detail-headers-hidden"
+                                      >
+                                        Hidden (requires attach permission)
+                                      </span>
+                                    </div>
+                                  `}
+                            `}
+                      </div>
+                    </div>
+                  `;
+                })}
+              </div>
+            `}
       </div>
     `;
   }

@@ -92,6 +92,7 @@ type MCPServerConfig struct {
 	URL       string            `json:"url,omitempty" yaml:"url,omitempty"`
 	Headers   map[string]string `json:"headers,omitempty" yaml:"headers,omitempty"`
 	Scope     MCPScope          `json:"scope,omitempty" yaml:"scope,omitempty"`
+	Disabled  bool              `json:"disabled,omitempty" yaml:"disabled,omitempty"`
 }
 
 // ValidateMCPServers validates an MCP server map per the rules in

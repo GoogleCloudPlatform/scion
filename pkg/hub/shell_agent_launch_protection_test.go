@@ -106,7 +106,7 @@ func TestShellAgentPatch_S7_EveryFieldTable(t *testing.T) {
 		{field: "config.max_turns", configKey: "max_turns", body: `{"config":{"max_turns":10}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
 		{field: "config.max_model_calls", configKey: "max_model_calls", body: `{"config":{"max_model_calls":10}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
 		{field: "config.telemetry", configKey: "telemetry", body: `{"config":{"telemetry":{"enabled":true}}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusOK},
-		{field: "config.mcp_servers", configKey: "mcp_servers", body: `{"config":{"mcp_servers":{"s":{"command":"echo"}}}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusOK},
+		{field: "config.mcp_servers", configKey: "mcp_servers", body: `{"config":{"mcp_servers":{"s":{"transport":"stdio","command":"echo"}}}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusOK},
 		{field: "config.services", configKey: "services", body: `{"config":{"services":[{"name":"svc","command":["sleep","1"]}]}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusOK},
 		{field: "config.secrets", configKey: "secrets", body: `{"config":{"secrets":[{"key":"K"}]}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusOK},
 		{field: "config.skills", configKey: "skills", body: `{"config":{"skills":[{"name":"sk"}]}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusOK},

@@ -2955,6 +2955,15 @@ func (s *Server) createAgentInProject(
 			})
 			return
 		}
+		if len(req.Config.MCPServers) > 0 {
+			if err := api.ValidateMCPServers(req.Config.MCPServers); err != nil {
+				writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), map[string]interface{}{
+					"field":  "mcp_servers",
+					"fields": map[string]interface{}{"mcp_servers": err.Error()},
+				})
+				return
+			}
+		}
 		if ceilings := s.agentLimitCeilings(); !ceilings.IsEmpty() {
 			if v := validateScionConfigAgainstCeilings(req.Config, ceilings); v != nil {
 				writeLimitCeilingRefusal(w, v)
@@ -6626,8 +6635,9 @@ func removedConfigEntries(old, req *api.ScionConfig, present map[string]bool, ca
 	}
 	if present["mcp_servers"] && len(req.MCPServers) > 0 {
 		var removed []string
-		for k := range old.MCPServers {
-			if _, kept := req.MCPServers[k]; !kept {
+		for k, oldSrv := range old.MCPServers {
+			newSrv, kept := req.MCPServers[k]
+			if !kept || (!oldSrv.Disabled && newSrv.Disabled) {
 				removed = append(removed, k)
 			}
 		}

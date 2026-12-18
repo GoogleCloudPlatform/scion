@@ -1897,6 +1897,28 @@ class TestApplyMcpTranslated(unittest.TestCase):
         self.assertIn("good", results)
         self.assertNotIn("bad", results)
 
+    def test_disabled_servers_filtered_and_stripped(self):
+        ctx = _make_ctx()
+        inputs = ctx.inputs_dir
+        with open(os.path.join(inputs, "mcp-servers.json"), "w") as f:
+            json.dump({"mcp_servers": {
+                "active": {"transport": "stdio", "command": "cmd-active", "disabled": False},
+                "disabled_bool": {"transport": "stdio", "command": "cmd-disabled", "disabled": True},
+                "enabled_false": {"transport": "sse", "url": "https://example.com", "enabled": False},
+            }}, f)
+
+        servers = sh.read_mcp_servers(ctx.bundle_dir)
+        self.assertEqual(list(servers.keys()), ["active"])
+
+        translated = sh._translate_simple(
+            {"transport": "stdio", "command": "cmd-active", "scope": "global", "disabled": False, "enabled": True},
+            {"transport_field": "type", "transport_map": {"stdio": "stdio"}},
+        )
+        self.assertEqual(translated, {"type": "stdio", "command": "cmd-active"})
+        self.assertNotIn("disabled", translated)
+        self.assertNotIn("enabled", translated)
+        self.assertNotIn("scope", translated)
+
 
 # ---------------------------------------------------------------------------
 # run() scaffold

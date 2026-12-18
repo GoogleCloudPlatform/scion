@@ -686,11 +686,18 @@ func TestAgentPendingConfig_ResponsesRedactPendingSecretsForNonAttachViewer(t *t
 				"Headers":  map[string]string{"Authorization": "Bearer pending-secret"},
 			}},
 			"ENV": map[string]string{"PENDING_KEY": "pending-env-secret"},
-			"mcp_servers": map[string]any{"docs": map[string]any{
-				"transport": "http", "url": "https://mcp.example",
-				"Headers": map[string]string{"Authorization": "Bearer mcp-pending-secret"},
-				"env":     map[string]string{"MCP_TOKEN": "mcp-env-pending-secret"},
-			}},
+			"mcp_servers": map[string]any{
+				"docs": map[string]any{
+					"transport": "streamable-http",
+					"url":       "https://mcp.example",
+					"Headers":   map[string]string{"Authorization": "Bearer mcp-pending-secret"},
+				},
+				"local": map[string]any{
+					"transport": "stdio",
+					"command":   "local-mcp",
+					"env":       map[string]string{"MCP_TOKEN": "mcp-env-pending-secret"},
+				},
+			},
 			"services": []map[string]any{{
 				"name": "db", "command": []string{"run"},
 				"env": map[string]string{"DB_PASSWORD": "svc-pending-secret"},
