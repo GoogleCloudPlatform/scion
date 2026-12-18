@@ -127,14 +127,35 @@ func (s *Service) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Re
 
 	codeRow, err := st.GetMCPOAuthAuthCodeByHash(r.Context(), sha256Hex(code))
 	if err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "invalid authorization code")
+		if errors.Is(err, store.ErrNotFound) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "invalid authorization code")
+			return
+		}
+		slog.WarnContext(r.Context(), "mcp oauth auth code exchange: failed to load authorization code",
+			"client_id", clientID,
+			"error", err,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to load authorization code")
 		return
 	}
 
 	now := s.now()
 	if codeRow.ConsumedAt != nil {
 		// Replay detected: revoke the entire grant family and emit security audit event.
-		_ = st.RevokeMCPOAuthGrantFamily(r.Context(), codeRow.GrantID, now)
+		if err := st.RevokeMCPOAuthGrantFamily(r.Context(), codeRow.GrantID, now); err != nil {
+			slog.WarnContext(r.Context(), "mcp oauth auth code replay: failed to revoke grant family",
+				"grant_id", codeRow.GrantID,
+				"client_id", codeRow.ClientID,
+				"error", err,
+			)
+			s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.auth_code_replay", codeRow.UserID, map[string]any{
+				"grant_id":      codeRow.GrantID,
+				"client_id":     codeRow.ClientID,
+				"revoke_failed": true,
+			})
+			writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to revoke compromised grant family")
+			return
+		}
 		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.auth_code_replay", codeRow.UserID, map[string]any{
 			"grant_id":  codeRow.GrantID,
 			"client_id": codeRow.ClientID,
@@ -148,6 +169,28 @@ func (s *Service) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if clientID != codeRow.ClientID || redirectURI != codeRow.RedirectURI {
+		// Burn the grant so mismatched client_id / redirect_uri attempts cannot
+		// be replayed indefinitely against an intercepted authorization code.
+		if err := st.RevokeMCPOAuthGrantFamily(r.Context(), codeRow.GrantID, now); err != nil {
+			slog.WarnContext(r.Context(), "mcp oauth auth code binding mismatch: failed to revoke grant family",
+				"grant_id", codeRow.GrantID,
+				"client_id", codeRow.ClientID,
+				"error", err,
+			)
+			s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.auth_code_verification_failed", codeRow.UserID, map[string]any{
+				"grant_id":      codeRow.GrantID,
+				"client_id":     codeRow.ClientID,
+				"reason":        "client_or_redirect_mismatch",
+				"revoke_failed": true,
+			})
+			writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to invalidate authorization code")
+			return
+		}
+		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.auth_code_verification_failed", codeRow.UserID, map[string]any{
+			"grant_id":  codeRow.GrantID,
+			"client_id": codeRow.ClientID,
+			"reason":    "client_or_redirect_mismatch",
+		})
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "client_id or redirect_uri mismatch")
 		return
 	}
@@ -160,18 +203,66 @@ func (s *Service) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if !verifyPKCES256(codeVerifier, codeRow.CodeChallenge) {
+		// Burn the grant on PKCE verification failure so the authorization code
+		// cannot be brute-forced or replayed after a failed verifier attempt.
+		if err := st.RevokeMCPOAuthGrantFamily(r.Context(), codeRow.GrantID, now); err != nil {
+			slog.WarnContext(r.Context(), "mcp oauth auth code PKCE failure: failed to revoke grant family",
+				"grant_id", codeRow.GrantID,
+				"client_id", codeRow.ClientID,
+				"error", err,
+			)
+			s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.auth_code_verification_failed", codeRow.UserID, map[string]any{
+				"grant_id":      codeRow.GrantID,
+				"client_id":     codeRow.ClientID,
+				"reason":        "pkce_failed",
+				"revoke_failed": true,
+			})
+			writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to invalidate authorization code")
+			return
+		}
+		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.auth_code_verification_failed", codeRow.UserID, map[string]any{
+			"grant_id":  codeRow.GrantID,
+			"client_id": codeRow.ClientID,
+			"reason":    "pkce_failed",
+		})
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "PKCE code_verifier verification failed")
 		return
 	}
 
 	grant, err := st.GetMCPOAuthGrant(r.Context(), codeRow.GrantID)
-	if err != nil || grant.Revoked || grant.ValidateBoundary() != nil {
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "grant is no longer valid")
+			return
+		}
+		slog.WarnContext(r.Context(), "mcp oauth auth code exchange: failed to load grant",
+			"grant_id", codeRow.GrantID,
+			"client_id", codeRow.ClientID,
+			"error", err,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to load grant")
+		return
+	}
+	if grant == nil || grant.Revoked || grant.ValidateBoundary() != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "grant is no longer valid")
 		return
 	}
 
 	user, err := st.GetUser(r.Context(), codeRow.UserID)
-	if err != nil || !isEligibleOAuthUser(user, s.deps.IsReservedIdentity) {
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "user account is not eligible")
+			return
+		}
+		slog.WarnContext(r.Context(), "mcp oauth auth code exchange: failed to load user",
+			"grant_id", codeRow.GrantID,
+			"user_id", codeRow.UserID,
+			"error", err,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to load user")
+		return
+	}
+	if !isEligibleOAuthUser(user, s.deps.IsReservedIdentity) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "user account is not eligible")
 		return
 	}
@@ -222,15 +313,35 @@ func (s *Service) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Re
 
 	minted, err := st.ConsumeMCPOAuthAuthCodeAndMintTokens(r.Context(), codeRow.ID, now, tokenRow, refreshRow)
 	if err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to exchange authorization code")
+		slog.WarnContext(r.Context(), "mcp oauth auth code exchange: failed to consume code and mint tokens",
+			"grant_id", codeRow.GrantID,
+			"client_id", codeRow.ClientID,
+			"error", err,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to exchange authorization code")
 		return
 	}
 	if !minted {
 		// Concurrent replay detected on atomic CAS.
-		_ = st.RevokeMCPOAuthGrantFamily(r.Context(), codeRow.GrantID, now)
+		if err := st.RevokeMCPOAuthGrantFamily(r.Context(), codeRow.GrantID, now); err != nil {
+			slog.WarnContext(r.Context(), "mcp oauth concurrent auth code replay: failed to revoke grant family",
+				"grant_id", codeRow.GrantID,
+				"client_id", codeRow.ClientID,
+				"error", err,
+			)
+			s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.auth_code_replay", codeRow.UserID, map[string]any{
+				"grant_id":      codeRow.GrantID,
+				"client_id":     codeRow.ClientID,
+				"concurrent":    true,
+				"revoke_failed": true,
+			})
+			writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to revoke compromised grant family")
+			return
+		}
 		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.auth_code_replay", codeRow.UserID, map[string]any{
-			"grant_id":  codeRow.GrantID,
-			"client_id": codeRow.ClientID,
+			"grant_id":   codeRow.GrantID,
+			"client_id":  codeRow.ClientID,
+			"concurrent": true,
 		})
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "authorization code has already been used")
 		return
@@ -270,7 +381,15 @@ func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request
 
 	rt, err := st.GetMCPOAuthRefreshTokenByHash(r.Context(), sha256Hex(refreshToken))
 	if err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "invalid refresh token")
+		if errors.Is(err, store.ErrNotFound) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "invalid refresh token")
+			return
+		}
+		slog.WarnContext(r.Context(), "mcp oauth refresh token exchange: failed to load refresh token",
+			"client_id", clientID,
+			"error", err,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to load refresh token")
 		return
 	}
 
@@ -312,7 +431,20 @@ func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request
 	}
 
 	grant, err := st.GetMCPOAuthGrant(r.Context(), rt.GrantID)
-	if err != nil || grant.Revoked || grant.ValidateBoundary() != nil {
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "grant is no longer valid")
+			return
+		}
+		slog.WarnContext(r.Context(), "mcp oauth refresh token exchange: failed to load grant",
+			"grant_id", rt.GrantID,
+			"client_id", clientID,
+			"error", err,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to load grant")
+		return
+	}
+	if grant == nil || grant.Revoked || grant.ValidateBoundary() != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "grant is no longer valid")
 		return
 	}
@@ -344,7 +476,20 @@ func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request
 	}
 
 	user, err := st.GetUser(r.Context(), rt.UserID)
-	if err != nil || !isEligibleOAuthUser(user, s.deps.IsReservedIdentity) {
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "user account is not eligible")
+			return
+		}
+		slog.WarnContext(r.Context(), "mcp oauth refresh token exchange: failed to load user",
+			"grant_id", rt.GrantID,
+			"user_id", rt.UserID,
+			"error", err,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to load user")
+		return
+	}
+	if !isEligibleOAuthUser(user, s.deps.IsReservedIdentity) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "user account is not eligible")
 		return
 	}
@@ -396,7 +541,13 @@ func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request
 
 	rotated, err := st.RotateMCPOAuthRefreshToken(r.Context(), rt.ID, now, newRefreshRow, newAccessRow)
 	if err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to rotate refresh token")
+		slog.WarnContext(r.Context(), "mcp oauth refresh token exchange: failed to rotate refresh token",
+			"grant_id", grant.ID,
+			"token_id", rt.ID,
+			"client_id", grant.ClientID,
+			"error", err,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to rotate refresh token")
 		return
 	}
 	if !rotated {

@@ -35,7 +35,12 @@ import (
 	"github.com/google/uuid"
 )
 
-const maxConsentBodyBytes = 16 << 10
+const (
+	maxConsentBodyBytes           = 16 << 10
+	defaultAuthorizeRatePerMin    = 30.0
+	defaultAuthorizeBurst         = 60
+	defaultAuthorizeLimiterMaxIPs = 10000
+)
 
 // HandleAuthorize handles GET /oauth/authorize on the Web origin.
 // Any failure in client_id or redirect_uri renders an error directly without
@@ -53,6 +58,13 @@ func (s *Service) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		renderDirectError(w, http.StatusMethodNotAllowed, "Method not allowed.")
+		return
+	}
+
+	now := s.now()
+	if s.rt != nil && s.rt.authorizeLimiter != nil && !s.rt.authorizeLimiter.allow(s.extractClientIP(r), now) {
+		w.Header().Set("Retry-After", "2")
+		renderDirectError(w, http.StatusTooManyRequests, "Too many authorization requests. Please try again shortly.")
 		return
 	}
 
@@ -103,7 +115,6 @@ func (s *Service) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := s.now()
 	reqID := uuid.NewString()
 	authReq := &store.MCPOAuthAuthRequest{
 		ID:            reqID,
@@ -406,16 +417,16 @@ func isCrossSiteConsentRequest(r *http.Request) bool {
 		return true
 	case "same-origin", "none":
 		if origin != "" {
-			return !originMatchesHost(origin, r.Host)
+			return !originMatchesRequest(origin, r)
 		}
 		return false
 	case "same-site":
-		return !originMatchesHost(origin, r.Host)
+		return !originMatchesRequest(origin, r)
 	case "":
 		if origin == "" {
 			return false
 		}
-		return !originMatchesHost(origin, r.Host)
+		return !originMatchesRequest(origin, r)
 	default:
 		return true
 	}
@@ -434,14 +445,47 @@ func isJSONContentType(r *http.Request) bool {
 	return strings.EqualFold(mt, "application/json")
 }
 
+// isHTTPSRequest reports whether r arrived over HTTPS (directly via TLS, an
+// https request URL, or an X-Forwarded-Proto: https proxy header).
+func isHTTPSRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	if r.URL != nil && strings.EqualFold(r.URL.Scheme, "https") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
+// originMatchesRequest reports whether the Origin header names the same host
+// (and non-default port) as the request's Host header, and uses https when the
+// request itself is HTTPS.
+func originMatchesRequest(origin string, r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	return originMatchesHost(origin, r.Host, isHTTPSRequest(r))
+}
+
 // originMatchesHost reports whether the Origin header names the same host (and
-// non-default port) as the request's Host header.
-func originMatchesHost(origin, host string) bool {
+// non-default port) as host. When requireHTTPS is true, only https:// origins
+// are accepted.
+func originMatchesHost(origin, host string, requireHTTPS bool) bool {
 	if origin == "" || host == "" || strings.EqualFold(origin, "null") {
 		return false
 	}
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return false
+	}
+	if requireHTTPS && scheme != "https" {
 		return false
 	}
 	originHost, originPort, ok := splitHostAndPort(u.Host)

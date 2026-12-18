@@ -33,11 +33,13 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 const (
 	cimdFetchTimeout          = 5 * time.Second
 	maxCIMDBodyBytes          = 64 << 10 // 64 KiB
+	maxCIMDClientNameRunes    = 200
 	cimdCacheMaxEntries       = 256
 	cimdCacheMinTTL           = time.Minute
 	cimdCacheDefaultTTL       = 5 * time.Minute
@@ -279,10 +281,7 @@ func (s *Service) resolveCIMDClient(ctx context.Context, clientID string) (*Reso
 		}
 	}
 
-	name := strings.TrimSpace(doc.ClientName)
-	if name == "" {
-		name = doc.ClientID
-	}
+	name := sanitizeCIMDClientName(doc.ClientName, doc.ClientID)
 	resolved := &ResolvedClient{
 		ClientID:     doc.ClientID,
 		ClientName:   name,
@@ -295,6 +294,26 @@ func (s *Service) resolveCIMDClient(ctx context.Context, clientID string) (*Reso
 		s.rt.cimdCache.put(clientID, resolved.clone(), now.Add(ttl))
 	}
 	return resolved, true
+}
+
+// sanitizeCIMDClientName strips control and Unicode bidi/format characters from
+// a CIMD client_name, collapses newlines, caps the display name at 200 runes,
+// and falls back to fallbackClientID if the sanitized name is empty.
+func sanitizeCIMDClientName(raw, fallbackClientID string) string {
+	cleaned := util.StripControlChars(raw)
+	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return fallbackClientID
+	}
+	runes := []rune(cleaned)
+	if len(runes) > maxCIMDClientNameRunes {
+		cleaned = strings.TrimSpace(string(runes[:maxCIMDClientNameRunes]))
+		if cleaned == "" {
+			return fallbackClientID
+		}
+	}
+	return cleaned
 }
 
 func (s *Service) cimdHTTPClient() *http.Client {

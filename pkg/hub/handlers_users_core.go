@@ -2030,6 +2030,12 @@ func deleteUserRowCascadeModeTx(ctx context.Context, tx store.Store, userID stri
 		return err
 	}
 
+	// Revoke any MCP OAuth grants and tokens for this user so orphaned rows
+	// are marked revoked and eligible for retention sweep.
+	if _, err := tx.RevokeMCPOAuthForUser(ctx, userID, at.UTC()); err != nil {
+		return fmt.Errorf("revoke mcp oauth grants: %w", err)
+	}
+
 	// Delete the user record.
 	if err := tx.DeleteUser(ctx, userID); err != nil {
 		return fmt.Errorf("delete user: %w", err)

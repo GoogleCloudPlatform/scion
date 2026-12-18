@@ -1147,6 +1147,9 @@ func (h *SCIMHandlers) revokeUserSessionsAndTokensTx(ctx context.Context, tx sto
 	if _, err := h.d.RevokeUserAccessTokensForUserTx(ctx, tx, userID); err != nil {
 		return fmt.Errorf("revoke user access tokens: %w", err)
 	}
+	if _, err := tx.RevokeMCPOAuthForUser(ctx, userID, h.d.Now().UTC()); err != nil {
+		return fmt.Errorf("revoke mcp oauth grants: %w", err)
+	}
 	return nil
 }
 

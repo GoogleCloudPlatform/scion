@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -246,14 +247,15 @@ func validateDCRRedirectURIs(in []string) ([]string, bool) {
 	return out, true
 }
 
-type dcrIPBucket struct {
-	ip       string
+type ipBucket struct {
+	key      string
 	tokens   float64
 	lastTime time.Time
 }
 
-// dcrIPRateLimiter is a bounded LRU token-bucket rate limiter keyed by client IP.
-type dcrIPRateLimiter struct {
+// ipRateLimiter is a bounded LRU token-bucket rate limiter keyed by client IP
+// (exact address for IPv4; /64 prefix for IPv6).
+type ipRateLimiter struct {
 	mu           sync.Mutex
 	ratePerSec   float64
 	burst        float64
@@ -262,7 +264,7 @@ type dcrIPRateLimiter struct {
 	bucketsByKey map[string]*list.Element
 }
 
-func newDCRIPRateLimiter(perMinute float64, burst int, maxEntries int) *dcrIPRateLimiter {
+func newIPRateLimiter(perMinute float64, burst int, maxEntries int) *ipRateLimiter {
 	if perMinute <= 0 {
 		perMinute = defaultDCRRatePerMin
 	}
@@ -272,7 +274,7 @@ func newDCRIPRateLimiter(perMinute float64, burst int, maxEntries int) *dcrIPRat
 	if maxEntries <= 0 {
 		maxEntries = defaultDCRLimiterMaxIPs
 	}
-	return &dcrIPRateLimiter{
+	return &ipRateLimiter{
 		ratePerSec:   perMinute / 60.0,
 		burst:        float64(burst),
 		maxEntries:   maxEntries,
@@ -281,15 +283,41 @@ func newDCRIPRateLimiter(perMinute float64, burst int, maxEntries int) *dcrIPRat
 	}
 }
 
-func (l *dcrIPRateLimiter) allow(ip string, now time.Time) bool {
+// rateLimitIPKey normalizes a client IP into a rate-limiter bucket key:
+// exact IPv4 address for IPv4 (including IPv4-mapped IPv6), and the /64 prefix
+// for IPv6 so clients within a single /64 allocation share one bucket.
+func rateLimitIPKey(rawIP string) string {
+	ip := strings.TrimSpace(rawIP)
 	if ip == "" {
-		ip = "unknown"
+		return "unknown"
 	}
+	if host, _, err := net.SplitHostPort(ip); err == nil && host != "" {
+		ip = host
+	}
+	if strings.HasPrefix(ip, "[") && strings.HasSuffix(ip, "]") {
+		ip = ip[1 : len(ip)-1]
+	}
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	if pfx, err := addr.Prefix(64); err == nil {
+		return pfx.Masked().String()
+	}
+	return addr.String()
+}
+
+func (l *ipRateLimiter) allow(ip string, now time.Time) bool {
+	key := rateLimitIPKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if elem, ok := l.bucketsByKey[ip]; ok {
-		b := elem.Value.(*dcrIPBucket)
+	if elem, ok := l.bucketsByKey[key]; ok {
+		b := elem.Value.(*ipBucket)
 		l.ll.MoveToFront(elem)
 		if now.After(b.lastTime) {
 			elapsed := now.Sub(b.lastTime).Seconds()
@@ -306,21 +334,21 @@ func (l *dcrIPRateLimiter) allow(ip string, now time.Time) bool {
 		return true
 	}
 
-	b := &dcrIPBucket{
-		ip:       ip,
+	b := &ipBucket{
+		key:      key,
 		tokens:   l.burst - 1.0,
 		lastTime: now,
 	}
 	elem := l.ll.PushFront(b)
-	l.bucketsByKey[ip] = elem
+	l.bucketsByKey[key] = elem
 	for l.ll.Len() > l.maxEntries {
 		back := l.ll.Back()
 		if back == nil {
 			break
 		}
-		evicted := back.Value.(*dcrIPBucket)
+		evicted := back.Value.(*ipBucket)
 		l.ll.Remove(back)
-		delete(l.bucketsByKey, evicted.ip)
+		delete(l.bucketsByKey, evicted.key)
 	}
 	return true
 }
