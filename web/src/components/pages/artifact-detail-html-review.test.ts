@@ -570,6 +570,31 @@ describe('ScionPageArtifactDetail HTML review (#12091)', () => {
       ).not.toBeNull();
     });
 
+    // Hovering a pending item shows emphasized-hover; selecting it without an
+    // intervening mouseleave clears hover and transitions cleanly to emphasized-selected.
+    const panel = el.shadowRoot!.querySelector('scion-html-review-panel')!;
+    panel.dispatchEvent(
+      new CustomEvent('html-review-hover', {
+        detail: { threadId: null, pendingId: 'pend-1' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.html-mark-box.emphasized-hover')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.html-mark-box.emphasized-selected')).toBeNull();
+
+    panel.dispatchEvent(
+      new CustomEvent('html-review-select', {
+        detail: { threadId: null, pendingId: 'pend-1' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.html-mark-box.emphasized-selected')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.html-mark-box.emphasized-hover')).toBeNull();
+
     helperPort?.close();
   });
 });

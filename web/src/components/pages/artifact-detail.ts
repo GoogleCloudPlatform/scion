@@ -5750,6 +5750,10 @@ export class ScionPageArtifactDetail extends LitElement {
   private onHtmlPanelSelect = (e: Event): void => {
     const detail = (e as CustomEvent<{ threadId: string | null; pendingId: string | null }>).detail;
     if (!detail) return;
+    // Clear hover state on selection so unmounting the clicked card (which does not
+    // dispatch mouseleave in Firefox) transitions emphasis cleanly to selected.
+    this.htmlHoveredThreadId = null;
+    this.htmlHoveredPendingId = null;
     this.htmlSelectedThreadId = detail.threadId;
     this.htmlSelectedPendingId = detail.pendingId;
     this.recomputeHtmlOverlay();

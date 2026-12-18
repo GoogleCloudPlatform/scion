@@ -29,7 +29,7 @@ import { expect, test } from '@playwright/test';
 import { admin, createProject, openArtifact, publish } from './fixtures.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const KIT_DIR = resolve(HERE, '../../../resources/platform_skills/scion-artifacts/html-review');
+const KIT_DIR = resolve(HERE, '../../../pkg/artifacts/testdata/html-review');
 
 async function setHtmlReviewsExperiment(value: boolean | null): Promise<void> {
   const read = await admin('GET', '/api/v1/admin/experiments');

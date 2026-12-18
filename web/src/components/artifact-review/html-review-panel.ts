@@ -1758,6 +1758,7 @@ export class ScionHtmlReviewPanel extends LitElement {
 
   private async openThread(summary: HTMLThreadSummaryDTO): Promise<void> {
     this.quoteChanged = false;
+    this.emitHover(null, null);
     this.emitSelect(summary.id, null);
     this.locateSummary(summary, true);
     try {

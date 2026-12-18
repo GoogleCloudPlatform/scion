@@ -703,10 +703,7 @@ describe('HTMLReviewBridge', () => {
   it('caches UTF-16 offset table in scion-review-helper.js scalarToUtf16Offset for surrogate-pair strings', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const helperSrc = readFileSync(
-      resolve(
-        here,
-        '../../../../resources/platform_skills/scion-artifacts/html-review/scion-review-helper.js'
-      ),
+      resolve(here, '../../../../pkg/artifacts/testdata/html-review/scion-review-helper.js'),
       'utf8'
     );
     const match = helperSrc.match(

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Details · Scion HTML Review Starter</title>
+  <link rel="stylesheet" href="./scion-review.css">
+  <link rel="stylesheet" href="./kits/report.css">
+</head>
+<body>
+  <main>
+    <nav class="site-nav" aria-label="Example site pages">
+      <a href="./index.html">Overview</a>
+      <a href="./details.html" aria-current="page">Redesign example (multi-page)</a>
+    </nav>
+
+    <header>
+      <span class="badge">Multi-page · Report Kit</span>
+      <h1>Renewal Schedule Details</h1>
+      <p class="muted">
+        Demonstrates an alternate kit stylesheet (<code>kits/report.css</code>) and a
+        <code>data-review-id</code> tag that survives a layout redesign.
+      </p>
+    </header>
+
+    <!-- Keeping data-review-id="renewal-terms" preserves its thread even if this table becomes cards. -->
+    <section class="card" data-review-id="renewal-terms" tabindex="0">
+      <h2>Renewal Terms</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Plan</th>
+            <th>Notice window</th>
+            <th>Auto-renewal</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Annual</td>
+            <td>30 days before term end</td>
+            <td>Optional</td>
+          </tr>
+          <tr>
+            <td>Monthly</td>
+            <td>Before next billing date</td>
+            <td>Monthly</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="./scion-review-helper.js"></script>
+</body>
+</html>
