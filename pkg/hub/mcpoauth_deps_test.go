@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,7 +70,7 @@ func TestMCPOAuthDeps_InteractiveHumanCaller(t *testing.T) {
 	ceiling, ok := mcpoauth.CeilingForScopes([]string{mcpoauth.ScopeMessaging})
 	require.True(t, ok)
 
-	uatIdent := NewScopedUserIdentity(
+	uatIdent := NewScopedUserIdentityWithBoundary(
 		baseUser,
 		TokenBoundary{Kind: BoundaryKindHub},
 		[]string{"project:read"},
@@ -86,10 +87,10 @@ func TestMCPOAuthDeps_InteractiveHumanCaller(t *testing.T) {
 		nil,
 	)
 	federatedIdent := NewFederatedUserIdentity("https://issuer.example.com", "sub-1", activeUser.Email, activeUser.DisplayName, "member", nil)
-	agentIdent := NewAuthenticatedAgent(&AgentTokenClaims{
-		AgentID:   uuid.NewString(),
+	agentIdent := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: uuid.NewString()},
 		ProjectID: uuid.NewString(),
-	})
+	}}
 
 	cases := []struct {
 		name       string
@@ -119,7 +120,7 @@ func TestMCPOAuthDeps_InteractiveHumanCaller(t *testing.T) {
 			name: "agent_token_403",
 			buildReq: func() *http.Request {
 				req := httptest.NewRequest(http.MethodGet, "/api/v1/users/me/oauth-grants", nil)
-				c := contextWithCredentialContext(contextWithIdentity(req.Context(), agentIdent), CredentialContext{Kind: CredentialKindAgent})
+				c := contextWithCredentialContext(contextWithIdentity(req.Context(), agentIdent), CredentialContext{Kind: CredentialKindAgentJWT})
 				return req.WithContext(c)
 			},
 			wantErr:    mcpoauth.ErrCallerForbidden,
