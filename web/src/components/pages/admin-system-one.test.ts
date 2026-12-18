@@ -31,6 +31,7 @@ const mod = await import('./admin-system-one.js');
 const {
   formatElapsedNs,
   formatCredentialStatus,
+  instanceAuthMode,
   hasInvalidSecretBinding,
   instanceNeedsProjectSelectorForTest,
   OTHER_MODEL_OPTION,
@@ -204,6 +205,12 @@ describe('admin-system-one helpers', () => {
       modeLabel: 'Owned API key',
       statusText: 'Instance key set',
     });
+  });
+
+  it('resolves canonical instanceAuthMode for all supported auth modes', () => {
+    expect(instanceAuthMode(SAMPLE_INSTANCES[0]!)).toBe('secret_ref');
+    expect(instanceAuthMode(SAMPLE_INSTANCES[1]!)).toBe('google_access_token');
+    expect(instanceAuthMode(SAMPLE_INSTANCES[2]!)).toBe('owned_api_key');
   });
 
   it('detects invalid named secret bindings when operator removes an extra name', () => {
@@ -1091,5 +1098,389 @@ describe('scion-page-admin-system-one', () => {
     const resultEl = el.shadowRoot?.querySelector('[data-testid="probe-result"]');
     expect(resultEl?.textContent).toContain('jev-1.15.0');
     expect(resultEl?.textContent).toContain('served version mismatch');
+  });
+
+  it('edits owned_api_key instance: immutable fields read-only, write-only key optional, clears key on submit/error', async () => {
+    setFeatureFlag(SYSTEM_ONE_FLAG, true);
+    const patchRequests: Array<{ path: string; body: Record<string, unknown> }> = [];
+    let failNextPatch = false;
+
+    apiFetch.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/v1/admin/system-one/adapters') {
+        return Promise.resolve(json({ adapters: SAMPLE_ADAPTERS }));
+      }
+      if (path === '/api/v1/admin/system-one/instances' && !init?.method) {
+        return Promise.resolve(json({ instances: SAMPLE_INSTANCES, totalCount: 3 }));
+      }
+      if (path === '/api/v1/admin/system-one/instances/typesafe-owned' && !init?.method) {
+        return Promise.resolve(json({ ...SAMPLE_INSTANCES[2]!, revision: 3 }));
+      }
+      if (
+        path === '/api/v1/admin/system-one/instances/typesafe-owned' &&
+        init?.method === 'PATCH'
+      ) {
+        const raw = typeof init.body === 'string' ? init.body : '{}';
+        patchRequests.push({ path, body: JSON.parse(raw) as Record<string, unknown> });
+        if (failNextPatch) {
+          failNextPatch = false;
+          return Promise.resolve(json({ error: { message: 'invalid endpoint' } }, 400));
+        }
+        return Promise.resolve(json({ ...SAMPLE_INSTANCES[2]!, revision: 4 }));
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const el = await mount();
+    const row = el.shadowRoot?.querySelector('tr[data-instance-name="typesafe-owned"]');
+    const editBtn = Array.from(row?.querySelectorAll('sl-button') ?? []).find((b) =>
+      b.textContent?.includes('Edit')
+    ) as HTMLElement;
+    expect(editBtn).toBeDefined();
+    editBtn.click();
+    await settle();
+
+    const dlg = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: typesafe-owned"]'
+    )!;
+    expect(dlg.hasAttribute('open')).toBe(true);
+
+    // Name, adapter, and auth mode are read-only (no editable controls)
+    expect(dlg.querySelector('sl-input[name="name"]')).toBeNull();
+    expect(dlg.querySelector('sl-select[name="adapter"]')).toBeNull();
+    expect(dlg.querySelector('sl-radio-group[name="authMode"]')).toBeNull();
+    const immutable = dlg.querySelector('[data-testid="edit-immutable-fields"]');
+    expect(immutable?.textContent).toContain('typesafe-owned');
+    expect(immutable?.textContent).toContain('TypeSafe (typesafe)');
+    expect(immutable?.textContent).toContain('Instance-owned API key');
+
+    // Write-only API key input starts empty and is optional
+    const apiKeyInput = dlg.querySelector('sl-input[name="apiKey"]') as HTMLElement & {
+      value: string;
+    };
+    expect(apiKeyInput).not.toBeNull();
+    expect(apiKeyInput.value).toBe('');
+    expect(apiKeyInput.hasAttribute('required')).toBe(false);
+
+    // Endpoint is editable for owned_api_key
+    const endpointInput = dlg.querySelector('sl-input[name="endpoint"]') as HTMLElement & {
+      value: string;
+    };
+    expect(endpointInput.hasAttribute('disabled')).toBe(false);
+    expect(endpointInput.value).toBe('https://custom.typesafe.example');
+
+    // 1. Update model + endpoint without rotating API key -> auth omitted, expectedRevision sent
+    const modelInput = dlg.querySelector('sl-input[name="model"]') as HTMLElement & {
+      value: string;
+    };
+    modelInput.value = 'jev-1.15.0';
+    modelInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    endpointInput.value = '';
+    endpointInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await settle();
+
+    dlg.querySelector('form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+
+    expect(patchRequests).toHaveLength(1);
+    expect(patchRequests[0]?.body).toEqual({
+      model: 'jev-1.15.0',
+      endpoint: '',
+      enabled: true,
+      expectedRevision: 3,
+    });
+    expect(patchRequests[0]?.body).not.toHaveProperty('auth');
+    expect(patchRequests[0]?.body).not.toHaveProperty('name');
+    expect(patchRequests[0]?.body).not.toHaveProperty('adapter');
+    expect(dlg.hasAttribute('open')).toBe(false);
+
+    // 2. Reopen and rotate key: error path still clears key immediately, then success sends auth.apiKey (no kind)
+    failNextPatch = true;
+    editBtn.click();
+    await settle();
+    const dlg2 = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: typesafe-owned"]'
+    )!;
+    const keyInput2 = dlg2.querySelector('sl-input[name="apiKey"]') as HTMLElement & {
+      value: string;
+    };
+    keyInput2.value = 'synthetic-rotated-key-err';
+    keyInput2.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await settle();
+    dlg2.querySelector('form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+
+    expect(keyInput2.value).toBe('');
+    expect(shadowText(el)).toContain('invalid endpoint');
+
+    keyInput2.value = 'synthetic-rotated-key-ok';
+    keyInput2.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await settle();
+    dlg2.querySelector('form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+
+    expect(patchRequests[2]?.body).toEqual({
+      model: 'jev-1.14.0',
+      endpoint: 'https://custom.typesafe.example',
+      enabled: true,
+      expectedRevision: 3,
+      auth: { apiKey: 'synthetic-rotated-key-ok' },
+    });
+    expect(patchRequests[2]?.body.auth).not.toHaveProperty('kind');
+  });
+
+  it('edits secret_ref and google_access_token instances with locked endpoints and in-place credentials', async () => {
+    setFeatureFlag(SYSTEM_ONE_FLAG, true);
+    const patchRequests: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const adcWithOptions: Instance = {
+      ...SAMPLE_INSTANCES[1]!,
+      options: { quota_project: 'old-gcp-proj', custom_flag: 'keep-me' },
+      revision: 2,
+    };
+
+    apiFetch.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/v1/admin/system-one/adapters') {
+        return Promise.resolve(json({ adapters: SAMPLE_ADAPTERS }));
+      }
+      if (path === '/api/v1/admin/system-one/instances' && !init?.method) {
+        return Promise.resolve(
+          json({ instances: [SAMPLE_INSTANCES[0]!, adcWithOptions], totalCount: 2 })
+        );
+      }
+      if (path === '/api/v1/admin/system-one/instances/gemini-named' && !init?.method) {
+        return Promise.resolve(json({ ...SAMPLE_INSTANCES[0]!, model: 'gemini-custom-9' }));
+      }
+      if (path === '/api/v1/admin/system-one/instances/gemini-adc' && !init?.method) {
+        return Promise.resolve(json(adcWithOptions));
+      }
+      if (path.startsWith('/api/v1/admin/system-one/instances/') && init?.method === 'PATCH') {
+        const raw = typeof init.body === 'string' ? init.body : '{}';
+        patchRequests.push({ path, body: JSON.parse(raw) as Record<string, unknown> });
+        return Promise.resolve(json(SAMPLE_INSTANCES[0]));
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const el = await mount();
+
+    // 1. secret_ref instance: custom model opens in Other mode, endpoint locked, secretRef updated
+    const namedRow = el.shadowRoot?.querySelector('tr[data-instance-name="gemini-named"]');
+    Array.from(namedRow?.querySelectorAll('sl-button') ?? [])
+      .find((b) => b.textContent?.includes('Edit'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+
+    const namedDlg = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: gemini-named"]'
+    )!;
+    const namedEndpoint = namedDlg.querySelector('sl-input[name="endpoint"]')!;
+    expect(namedEndpoint.hasAttribute('disabled')).toBe(true);
+    expect(namedEndpoint.hasAttribute('readonly')).toBe(true);
+
+    // Unknown model initializes into OTHER_MODEL_OPTION via initModelFieldState
+    expect(
+      (namedDlg.querySelector('sl-select[name="modelSelect"]') as HTMLElement & { value: string })
+        .value
+    ).toBe(OTHER_MODEL_OPTION);
+    expect(
+      (namedDlg.querySelector('sl-input[name="model"]') as HTMLElement & { value: string }).value
+    ).toBe('gemini-custom-9');
+
+    // Update secretName and secretScope
+    const secName = namedDlg.querySelector('sl-select[name="secretName"]') as HTMLElement & {
+      value: string;
+    };
+    secName.value = 'GEMINI_TEAM_KEY';
+    secName.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    const secScope = namedDlg.querySelector('sl-select[name="secretScope"]') as HTMLElement & {
+      value: string;
+    };
+    secScope.value = 'hub';
+    secScope.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await settle();
+
+    namedDlg.querySelector('form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+
+    expect(patchRequests[0]).toEqual({
+      path: '/api/v1/admin/system-one/instances/gemini-named',
+      body: {
+        model: 'gemini-custom-9',
+        enabled: true,
+        expectedRevision: 1,
+        auth: {
+          secretRef: { name: 'GEMINI_TEAM_KEY', scope: 'hub' },
+        },
+      },
+    });
+    expect(patchRequests[0]?.body).not.toHaveProperty('endpoint');
+
+    // 2. google_access_token instance: endpoint locked, quotaProject initialized from options, preserves sibling options
+    const adcRow = el.shadowRoot?.querySelector('tr[data-instance-name="gemini-adc"]');
+    Array.from(adcRow?.querySelectorAll('sl-button') ?? [])
+      .find((b) => b.textContent?.includes('Edit'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+
+    const adcDlg = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: gemini-adc"]'
+    )!;
+    expect(adcDlg.querySelector('sl-input[name="endpoint"]')?.hasAttribute('disabled')).toBe(true);
+    const qpInput = adcDlg.querySelector('sl-input[name="quotaProject"]') as HTMLElement & {
+      value: string;
+    };
+    expect(qpInput.value).toBe('old-gcp-proj');
+
+    qpInput.value = 'new-gcp-proj';
+    qpInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    const scopesInput = adcDlg.querySelector('sl-textarea[name="scopes"]') as HTMLElement & {
+      value: string;
+    };
+    scopesInput.value =
+      'https://www.googleapis.com/auth/generative-language https://www.googleapis.com/auth/cloud-platform';
+    scopesInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await settle();
+
+    adcDlg.querySelector('form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+
+    expect(patchRequests[1]).toEqual({
+      path: '/api/v1/admin/system-one/instances/gemini-adc',
+      body: {
+        model: 'gemini-decision-1',
+        enabled: true,
+        expectedRevision: 2,
+        auth: {
+          scopes: [
+            'https://www.googleapis.com/auth/generative-language',
+            'https://www.googleapis.com/auth/cloud-platform',
+          ],
+        },
+        options: {
+          custom_flag: 'keep-me',
+          quota_project: 'new-gcp-proj',
+        },
+      },
+    });
+  });
+
+  it('handles 409 revision conflict clearly and reloads latest revision on demand', async () => {
+    setFeatureFlag(SYSTEM_ONE_FLAG, true);
+    let currentRevision = 1;
+    const patchRevisions: number[] = [];
+
+    apiFetch.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/v1/admin/system-one/adapters') {
+        return Promise.resolve(json({ adapters: SAMPLE_ADAPTERS }));
+      }
+      if (path === '/api/v1/admin/system-one/instances' && !init?.method) {
+        return Promise.resolve(json({ instances: SAMPLE_INSTANCES, totalCount: 3 }));
+      }
+      if (path === '/api/v1/admin/system-one/instances/typesafe-owned' && !init?.method) {
+        return Promise.resolve(json({ ...SAMPLE_INSTANCES[2]!, revision: currentRevision }));
+      }
+      if (
+        path === '/api/v1/admin/system-one/instances/typesafe-owned' &&
+        init?.method === 'PATCH'
+      ) {
+        const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as {
+          expectedRevision?: number;
+        };
+        patchRevisions.push(body.expectedRevision ?? -1);
+        if (body.expectedRevision !== currentRevision) {
+          return Promise.resolve(
+            json(
+              {
+                error: {
+                  message:
+                    'System One instance "typesafe-owned" was modified concurrently (revision conflict)',
+                },
+              },
+              409
+            )
+          );
+        }
+        currentRevision++;
+        return Promise.resolve(json({ ...SAMPLE_INSTANCES[2]!, revision: currentRevision }));
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const el = await mount();
+    const row = el.shadowRoot?.querySelector('tr[data-instance-name="typesafe-owned"]');
+    Array.from(row?.querySelectorAll('sl-button') ?? [])
+      .find((b) => b.textContent?.includes('Edit'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+
+    // Another admin bumps the revision while our Edit dialog is open
+    currentRevision = 5;
+
+    const dlg = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: typesafe-owned"]'
+    )!;
+    dlg.querySelector('form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+
+    expect(patchRevisions).toEqual([1]);
+    expect(dlg.hasAttribute('open')).toBe(true);
+    expect(shadowText(el)).toContain('Revision conflict');
+    expect(shadowText(el)).toContain('Reload Latest');
+
+    // Click Reload Latest -> fetches revision 5 and clears conflict
+    const reloadBtn = Array.from(dlg.querySelectorAll('sl-button')).find((b) =>
+      b.textContent?.includes('Reload Latest')
+    ) as HTMLElement;
+    expect(reloadBtn).toBeDefined();
+    reloadBtn.click();
+    await settle();
+
+    expect(shadowText(el)).not.toContain('Revision conflict');
+
+    // Save again -> sends expectedRevision: 5 and succeeds
+    dlg.querySelector('form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+
+    expect(patchRevisions).toEqual([1, 5]);
+    expect(dlg.hasAttribute('open')).toBe(false);
+  });
+
+  it('nested sl-select sl-after-hide does not close Edit dialog', async () => {
+    setFeatureFlag(SYSTEM_ONE_FLAG, true);
+    apiFetch.mockImplementation((path: string) => {
+      if (path === '/api/v1/admin/system-one/adapters') {
+        return Promise.resolve(json({ adapters: SAMPLE_ADAPTERS }));
+      }
+      if (path === '/api/v1/admin/system-one/instances') {
+        return Promise.resolve(json({ instances: SAMPLE_INSTANCES, totalCount: 3 }));
+      }
+      if (path === '/api/v1/admin/system-one/instances/gemini-named') {
+        return Promise.resolve(json(SAMPLE_INSTANCES[0]));
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const el = await mount();
+    const row = el.shadowRoot?.querySelector('tr[data-instance-name="gemini-named"]');
+    Array.from(row?.querySelectorAll('sl-button') ?? [])
+      .find((b) => b.textContent?.includes('Edit'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+
+    const editDlg = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: gemini-named"]'
+    )!;
+    expect(editDlg.hasAttribute('open')).toBe(true);
+
+    const secretSelect = editDlg.querySelector('sl-select[name="secretName"]');
+    secretSelect?.dispatchEvent(
+      new CustomEvent('sl-after-hide', { bubbles: true, composed: true })
+    );
+    await settle();
+    expect(editDlg.hasAttribute('open')).toBe(true);
+
+    // Legitimate dialog close clears open state
+    editDlg.dispatchEvent(new CustomEvent('sl-after-hide', { bubbles: false }));
+    await settle();
+    expect(editDlg.hasAttribute('open')).toBe(false);
   });
 });

@@ -21,7 +21,7 @@
  * while the web flag is off. All authorization, endpoint pinning, secret-name
  * allowlists, and credential rules are enforced server-side by the Hub.
  *
- * Opening, listing, inspecting, or creating instances never contacts a provider.
+ * Opening, listing, inspecting, creating, or editing instances never contacts a provider.
  * Provider requests occur only via the explicit user-initiated Test dialog.
  */
 
@@ -206,6 +206,17 @@ export function authModeLabel(mode: string): string {
     default:
       return mode;
   }
+}
+
+/** Resolve the canonical auth mode string for an existing instance. */
+export function instanceAuthMode(inst: SystemOneInstance): string {
+  if (inst.auth.kind === 'google_access_token') {
+    return 'google_access_token';
+  }
+  if (inst.auth.secretRef) {
+    return 'secret_ref';
+  }
+  return 'owned_api_key';
 }
 
 /** Human-readable credential status for a persisted instance (never includes secret values). */
@@ -447,6 +458,23 @@ export class ScionPageAdminSystemOne extends LitElement {
   @state() private createSubmitting = false;
   @state() private createError: string | null = null;
 
+  // Edit dialog state
+  @state() private editDialogOpen = false;
+  @state() private editLoading = false;
+  @state() private editInstance: SystemOneInstance | null = null;
+  @state() private editModelState: ModelFieldState = initModelFieldState(undefined);
+  @state() private editApiKey = '';
+  @state() private editSecretName = '';
+  @state() private editSecretScope = 'project_or_hub';
+  @state() private editScopesText = '';
+  @state() private editQuotaProject = '';
+  @state() private editEndpoint = '';
+  @state() private editEnabled = true;
+  @state() private editSubmitting = false;
+  @state() private editError: string | null = null;
+  @state() private editConflict = false;
+  private editLoadSeq = 0;
+
   // Test (probe) dialog state
   @state() private testDialogOpen = false;
   @state() private testInstance: SystemOneInstance | null = null;
@@ -616,7 +644,7 @@ export class ScionPageAdminSystemOne extends LitElement {
       .row-actions {
         display: flex;
         gap: 0.25rem;
-        flex-wrap: nowrap;
+        flex-wrap: wrap;
         align-items: center;
       }
 
@@ -794,6 +822,17 @@ export class ScionPageAdminSystemOne extends LitElement {
 
   private get selectedCreateAuthMode(): SystemOneAdapterAuthMode | undefined {
     return this.selectedCreateAdapter?.authModes.find((m) => m.mode === this.createAuthMode);
+  }
+
+  private get selectedEditAdapter(): SystemOneAdapterCapability | undefined {
+    if (!this.editInstance) return undefined;
+    return this.adapters.find((a) => a.id === this.editInstance?.adapter);
+  }
+
+  private get selectedEditAuthMode(): SystemOneAdapterAuthMode | undefined {
+    if (!this.editInstance) return undefined;
+    const mode = instanceAuthMode(this.editInstance);
+    return this.selectedEditAdapter?.authModes.find((m) => m.mode === mode);
   }
 
   private async loadData(): Promise<void> {
@@ -1077,6 +1116,177 @@ export class ScionPageAdminSystemOne extends LitElement {
     }
   }
 
+  private populateEditForm(inst: SystemOneInstance): void {
+    const cap = this.adapters.find((a) => a.id === inst.adapter);
+    this.editModelState = initModelFieldState(cap, inst.model);
+    this.editEndpoint = inst.endpoint ?? cap?.defaultEndpoint ?? '';
+    this.editEnabled = inst.enabled;
+    // Write-only credential: never prefill an existing secret value.
+    this.editApiKey = '';
+    this.editSecretName = inst.auth.secretRef?.name ?? '';
+    this.editSecretScope =
+      inst.auth.secretRef?.scope || cap?.defaultSecretScope || 'project_or_hub';
+    this.editScopesText = (inst.auth.scopes ?? []).join('\n');
+    this.editQuotaProject = inst.options?.quota_project ?? '';
+  }
+
+  private async openEdit(inst: SystemOneInstance): Promise<void> {
+    this.editDialogOpen = true;
+    this.editLoading = true;
+    this.editError = null;
+    this.editConflict = false;
+    this.editSubmitting = false;
+    this.editInstance = inst;
+    this.populateEditForm(inst);
+    const seq = ++this.editLoadSeq;
+
+    try {
+      const res = await apiFetch(`${INSTANCES_PATH}/${encodeURIComponent(inst.name)}`);
+      if (seq !== this.editLoadSeq || !this.editDialogOpen) return;
+      if (!res.ok) {
+        throw new Error(
+          await extractApiError(res, `Failed to load instance details (HTTP ${res.status})`)
+        );
+      }
+      const fresh = (await res.json()) as SystemOneInstance;
+      if (seq !== this.editLoadSeq || !this.editDialogOpen) return;
+      this.editInstance = fresh;
+      this.populateEditForm(fresh);
+    } catch (err) {
+      if (seq !== this.editLoadSeq || !this.editDialogOpen) return;
+      this.editError = err instanceof Error ? err.message : 'Failed to load instance details';
+    } finally {
+      if (seq === this.editLoadSeq) {
+        this.editLoading = false;
+      }
+    }
+  }
+
+  private closeEdit(): void {
+    this.editLoadSeq++;
+    this.editDialogOpen = false;
+    this.editLoading = false;
+    this.editInstance = null;
+    // Clear write-only credential immediately when closing.
+    this.editApiKey = '';
+    this.editError = null;
+    this.editConflict = false;
+  }
+
+  private async submitEdit(e: Event): Promise<void> {
+    e.preventDefault();
+    const inst = this.editInstance;
+    if (!inst || this.editSubmitting || this.editLoading) return;
+
+    const cap = this.selectedEditAdapter;
+    const mode = instanceAuthMode(inst);
+    const modeCap = this.selectedEditAuthMode;
+
+    const model = effectiveModelValue(this.editModelState, cap);
+    if (cap?.modelRequired && !model) {
+      this.editError = `Model is required for adapter "${cap.id}".`;
+      return;
+    }
+
+    const body: Record<string, unknown> = {
+      model,
+      enabled: this.editEnabled,
+    };
+    if (inst.revision > 0) {
+      body.expectedRevision = inst.revision;
+    }
+
+    const customEndpointAllowed = modeCap
+      ? modeCap.customEndpointAllowed
+      : mode === 'owned_api_key';
+    if (customEndpointAllowed) {
+      body.endpoint = this.editEndpoint.trim();
+    }
+
+    if (mode === 'owned_api_key') {
+      const apiKey = this.editApiKey;
+      if (apiKey.length > 0 && !apiKey.trim()) {
+        this.editError = 'API key cannot be whitespace only.';
+        return;
+      }
+      if (apiKey.trim().length > 0) {
+        body.auth = { apiKey };
+      }
+    } else if (mode === 'secret_ref') {
+      if (!this.editSecretName) {
+        this.editError = 'Select an allowed secret name.';
+        return;
+      }
+      const nextScope = this.editSecretScope || cap?.defaultSecretScope || 'project_or_hub';
+      const prevName = inst.auth.secretRef?.name ?? '';
+      const prevScope = inst.auth.secretRef?.scope || 'project_or_hub';
+      if (this.editSecretName !== prevName || nextScope !== prevScope) {
+        body.auth = {
+          secretRef: {
+            name: this.editSecretName,
+            scope: nextScope,
+          },
+        };
+      }
+    } else if (mode === 'google_access_token') {
+      const scopes = this.editScopesText
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (scopes.length === 0) {
+        this.editError = 'At least one OAuth2 scope is required for ADC authentication.';
+        return;
+      }
+      body.auth = { scopes };
+      const prevQP = (inst.options?.quota_project ?? '').trim();
+      const nextQP = this.editQuotaProject.trim();
+      if (nextQP !== prevQP) {
+        const nextOptions: Record<string, string> = { ...(inst.options ?? {}) };
+        if (nextQP) {
+          nextOptions.quota_project = nextQP;
+        } else {
+          delete nextOptions.quota_project;
+        }
+        body.options = nextOptions;
+      }
+    }
+
+    this.editSubmitting = true;
+    this.editError = null;
+    this.editConflict = false;
+    // Clear write-only credential from component state immediately on submit.
+    this.editApiKey = '';
+
+    try {
+      const res = await apiFetch(`${INSTANCES_PATH}/${encodeURIComponent(inst.name)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (res.status === 409) {
+        const detail = await extractApiError(
+          res,
+          `System One instance "${inst.name}" was modified concurrently.`
+        );
+        this.editConflict = true;
+        this.editError = `Revision conflict: ${detail} Reload the latest configuration before saving again.`;
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          await extractApiError(res, `Failed to update instance (HTTP ${res.status})`)
+        );
+      }
+      this.editDialogOpen = false;
+      this.editInstance = null;
+      await this.loadData();
+    } catch (err) {
+      this.editError = err instanceof Error ? err.message : 'Failed to update instance';
+    } finally {
+      this.editSubmitting = false;
+    }
+  }
+
   private openTest(inst: SystemOneInstance): void {
     this.testAbortController?.abort();
     this.testAbortController = null;
@@ -1297,7 +1507,7 @@ export class ScionPageAdminSystemOne extends LitElement {
       </div>
 
       ${this.renderBody()} ${this.renderInspectDialog()} ${this.renderCreateDialog()}
-      ${this.renderTestDialog()} ${this.renderDeleteDialog()}
+      ${this.renderEditDialog()} ${this.renderTestDialog()} ${this.renderDeleteDialog()}
     `;
   }
 
@@ -1364,11 +1574,11 @@ export class ScionPageAdminSystemOne extends LitElement {
           </caption>
           <colgroup>
             <col style="width: 13%;" />
-            <col style="width: 12%;" />
+            <col style="width: 11%;" />
             <col style="width: 13%;" />
-            <col style="width: 18%;" />
-            <col style="width: 21%;" />
-            <col style="width: 23%;" />
+            <col style="width: 17%;" />
+            <col style="width: 20%;" />
+            <col style="width: 26%;" />
           </colgroup>
           <thead>
             <tr>
@@ -1444,6 +1654,13 @@ export class ScionPageAdminSystemOne extends LitElement {
                         @click=${() => void this.openInspect(inst)}
                       >
                         Inspect<span class="sr-only"> ${inst.name}</span>
+                      </sl-button>
+                      <sl-button
+                        size="small"
+                        variant="default"
+                        @click=${() => void this.openEdit(inst)}
+                      >
+                        Edit<span class="sr-only"> ${inst.name}</span>
                       </sl-button>
                       <sl-button size="small" variant="default" @click=${() => this.openTest(inst)}>
                         Test<span class="sr-only"> ${inst.name}</span>
@@ -1668,7 +1885,9 @@ export class ScionPageAdminSystemOne extends LitElement {
                 <strong>Provider retention:</strong> ${cap.providerRetention}
               </p>`
             : nothing}
-          ${this.renderCreateModelField(cap)}
+          ${this.renderModelField(cap, this.createModelState, (next) => {
+            this.createModelState = next;
+          })}
           ${cap && cap.authModes.length > 0
             ? html`
                 <sl-radio-group
@@ -1758,10 +1977,14 @@ export class ScionPageAdminSystemOne extends LitElement {
     `;
   }
 
-  private renderCreateModelField(cap: SystemOneAdapterCapability | undefined): TemplateResult {
+  private renderModelField(
+    cap: SystemOneAdapterCapability | undefined,
+    modelState: ModelFieldState,
+    onChange: (next: ModelFieldState) => void
+  ): TemplateResult {
     const knownModels = cap?.knownModels ?? [];
     const hasCatalog = knownModels.length > 0;
-    const isOther = hasCatalog && this.createModelState.selection === OTHER_MODEL_OPTION;
+    const isOther = hasCatalog && modelState.selection === OTHER_MODEL_OPTION;
     const modelLabel = cap?.modelRequired ? 'Configured Model (Required)' : 'Configured Model';
 
     return html`
@@ -1775,12 +1998,9 @@ export class ScionPageAdminSystemOne extends LitElement {
                 ?required=${Boolean(cap?.modelRequired)}
                 placeholder="Select a model"
                 help-text=${KNOWN_MODELS_HELP_TEXT}
-                .value=${this.createModelState.selection}
+                .value=${modelState.selection}
                 @sl-change=${(e: Event) => {
-                  this.createModelState = selectModelOption(
-                    this.createModelState,
-                    (e.target as HTMLSelectElement).value
-                  );
+                  onChange(selectModelOption(modelState, (e.target as HTMLSelectElement).value));
                 }}
               >
                 ${knownModels.map(
@@ -1799,12 +2019,14 @@ export class ScionPageAdminSystemOne extends LitElement {
                       name="model"
                       ?required=${Boolean(cap?.modelRequired)}
                       placeholder="Enter model ID"
-                      .value=${this.createModelState.customValue}
+                      .value=${modelState.customValue}
                       @sl-input=${(e: Event) => {
-                        this.createModelState = updateCustomModelInput(
-                          this.createModelState,
-                          (e.target as HTMLInputElement).value,
-                          true
+                        onChange(
+                          updateCustomModelInput(
+                            modelState,
+                            (e.target as HTMLInputElement).value,
+                            true
+                          )
                         );
                       }}
                     ></sl-input>
@@ -1817,23 +2039,271 @@ export class ScionPageAdminSystemOne extends LitElement {
                 name="model"
                 ?required=${Boolean(cap?.modelRequired)}
                 placeholder="Enter model ID"
-                .value=${this.createModelState.customValue}
+                .value=${modelState.customValue}
                 @sl-input=${(e: Event) => {
-                  this.createModelState = updateCustomModelInput(
-                    this.createModelState,
-                    (e.target as HTMLInputElement).value,
-                    false
+                  onChange(
+                    updateCustomModelInput(modelState, (e.target as HTMLInputElement).value, false)
                   );
                 }}
               ></sl-input>
             `}
-        ${this.createModelState.switchHint
+        ${modelState.switchHint
           ? html`<p class="field-note" data-testid="model-switch-hint" role="status">
-              ${this.createModelState.switchHint}
+              ${modelState.switchHint}
             </p>`
           : nothing}
       </div>
     `;
+  }
+
+  private renderEditDialog(): TemplateResult {
+    const inst = this.editInstance;
+    const cap = this.selectedEditAdapter;
+    const mode = inst ? instanceAuthMode(inst) : '';
+    const modeCap = this.selectedEditAuthMode;
+    const endpointLocked = modeCap ? !modeCap.customEndpointAllowed : mode !== 'owned_api_key';
+
+    return html`
+      <sl-dialog
+        label=${inst ? `Edit Provider Instance: ${inst.name}` : 'Edit Provider Instance'}
+        ?open=${this.editDialogOpen}
+        @sl-after-hide=${(e: Event) => {
+          if (e.target === e.currentTarget) this.closeEdit();
+        }}
+      >
+        ${this.editLoading
+          ? html`
+              <div style="display:flex;align-items:center;gap:0.75rem;padding:1rem 0;">
+                <sl-spinner></sl-spinner>
+                <span>Loading latest instance configuration…</span>
+              </div>
+            `
+          : nothing}
+        ${inst
+          ? html`
+              <form
+                id="edit-system-one-form"
+                class="form-fields"
+                @submit=${(e: Event) => void this.submitEdit(e)}
+              >
+                ${this.editError
+                  ? html`
+                      <div class="notice-box danger" role="alert">
+                        <div>${this.editError}</div>
+                        ${this.editConflict
+                          ? html`
+                              <div style="margin-top: 0.5rem;">
+                                <sl-button
+                                  size="small"
+                                  variant="default"
+                                  @click=${() => void this.openEdit(inst)}
+                                >
+                                  Reload Latest
+                                </sl-button>
+                              </div>
+                            `
+                          : nothing}
+                      </div>
+                    `
+                  : nothing}
+
+                <div class="detail-grid" data-testid="edit-immutable-fields">
+                  <div class="detail-label">Instance Name</div>
+                  <div class="detail-value mono">${inst.name}</div>
+
+                  <div class="detail-label">Adapter</div>
+                  <div class="detail-value">
+                    ${cap?.displayName ? `${cap.displayName} (${inst.adapter})` : inst.adapter}
+                  </div>
+
+                  <div class="detail-label">Authentication Mode</div>
+                  <div class="detail-value">
+                    ${authModeLabel(mode)}
+                    ${modeCap?.transportScheme
+                      ? html` <span class="muted">(${modeCap.transportScheme})</span>`
+                      : nothing}
+                  </div>
+                </div>
+                <p class="field-note" style="margin-top: -0.5rem;">
+                  Name, adapter, and authentication mode are immutable after creation.
+                </p>
+
+                ${cap?.providerRetention
+                  ? html`<p class="field-note">
+                      <strong>Provider retention:</strong> ${cap.providerRetention}
+                    </p>`
+                  : nothing}
+                ${this.renderModelField(cap, this.editModelState, (next) => {
+                  this.editModelState = next;
+                })}
+                ${this.renderEditAuthFields(inst, cap, mode)}
+
+                <div>
+                  <sl-input
+                    label="Endpoint"
+                    name="endpoint"
+                    type="url"
+                    ?readonly=${endpointLocked}
+                    ?disabled=${endpointLocked}
+                    placeholder=${cap?.defaultEndpoint || 'https://...'}
+                    .value=${this.editEndpoint}
+                    @sl-input=${(e: Event) => {
+                      this.editEndpoint = (e.target as HTMLInputElement).value;
+                    }}
+                  ></sl-input>
+                  ${endpointLocked
+                    ? html`
+                        <p class="field-note">
+                          ${mode === 'google_access_token'
+                            ? 'ADC instances are pinned to the adapter’s canonical default endpoint to protect Hub-host credentials. Custom endpoints require an instance-owned API key. Enforced by the Hub.'
+                            : 'Named-secret instances are pinned to the adapter’s canonical default endpoint to protect shared Hub/project secrets. Custom endpoints require an instance-owned API key. Enforced by the Hub.'}
+                        </p>
+                      `
+                    : html`
+                        <p class="field-note">
+                          Leave blank to reset to the adapter’s canonical default HTTPS endpoint.
+                          Custom HTTPS endpoints remain subject to Hub egress policy.
+                        </p>
+                      `}
+                </div>
+
+                <sl-switch
+                  name="enabled"
+                  ?checked=${this.editEnabled}
+                  @sl-change=${(e: Event) => {
+                    this.editEnabled = (e.target as HTMLInputElement).checked;
+                  }}
+                >
+                  Enabled
+                </sl-switch>
+
+                <div class="notice-box">
+                  <strong>Configuration check only:</strong> Saving changes validates static
+                  configuration and (for <code>hub</code> or <code>project_or_hub</code> named refs)
+                  any existing Hub secret type, but
+                  <strong>does not validate project secrets or call the provider</strong>.
+                </div>
+              </form>
+            `
+          : nothing}
+
+        <div slot="footer" class="dialog-footer">
+          <sl-button variant="default" @click=${() => this.closeEdit()}>Cancel</sl-button>
+          <sl-button
+            variant="primary"
+            type="submit"
+            form="edit-system-one-form"
+            ?loading=${this.editSubmitting}
+            ?disabled=${this.editSubmitting || this.editLoading || !inst}
+          >
+            Save Changes
+          </sl-button>
+        </div>
+      </sl-dialog>
+    `;
+  }
+
+  private renderEditAuthFields(
+    inst: SystemOneInstance,
+    cap: SystemOneAdapterCapability | undefined,
+    mode: string
+  ): TemplateResult | typeof nothing {
+    if (mode === 'owned_api_key') {
+      return html`
+        <sl-input
+          label="API Key (Write-Only, Optional)"
+          name="apiKey"
+          type="password"
+          password-toggle
+          autocomplete="new-password"
+          placeholder="Leave blank to keep existing API key"
+          help-text="Leave blank to keep the existing instance-owned API key. Entering a new value rotates the Hub-scoped internal secret. Never prefilled, echoed, or stored in browser storage."
+          .value=${this.editApiKey}
+          @sl-input=${(e: Event) => {
+            this.editApiKey = (e.target as HTMLInputElement).value;
+          }}
+        ></sl-input>
+      `;
+    }
+
+    if (mode === 'secret_ref') {
+      const allowedNames = cap?.allowedSecretNames ?? [];
+      const allowedScopes = cap?.allowedSecretScopes ?? ['hub', 'project', 'project_or_hub'];
+      const invalidBinding = hasInvalidSecretBinding(inst, this.adaptersById);
+      return html`
+        ${invalidBinding
+          ? html`
+              <div class="notice-box danger">
+                Invalid binding: <code>${inst.auth.secretRef?.name}</code> is no longer in the Hub’s
+                effective allowlist for <code>${inst.adapter}</code>. Select an allowed secret name
+                below to repair the binding.
+              </div>
+            `
+          : nothing}
+        <sl-select
+          label="Allowed Secret Name"
+          name="secretName"
+          hoist
+          required
+          help-text="Restricted to Hub-approved secret names for this adapter. Only environment and on_demand secrets are permitted; internal and file secrets are refused."
+          .value=${this.editSecretName}
+          @sl-change=${(e: Event) => {
+            this.editSecretName = (e.target as HTMLSelectElement).value;
+          }}
+        >
+          ${allowedNames.map((n) => html`<sl-option value=${n}>${n}</sl-option>`)}
+        </sl-select>
+
+        <sl-select
+          label="Secret Resolution Scope"
+          name="secretScope"
+          hoist
+          required
+          help-text="Default is project_or_hub: resolves the evaluating project’s secret first and falls back to Hub only when definitively absent."
+          .value=${this.editSecretScope}
+          @sl-change=${(e: Event) => {
+            this.editSecretScope = (e.target as HTMLSelectElement).value;
+          }}
+        >
+          ${allowedScopes.map((sc) => html`<sl-option value=${sc}>${sc}</sl-option>`)}
+        </sl-select>
+      `;
+    }
+
+    if (mode === 'google_access_token') {
+      return html`
+        <div class="notice-box">
+          <strong>Hub process identity:</strong> Keyless Application Default Credentials (ADC) use
+          the Hub process identity — not your browser user or calling agent identity.
+        </div>
+
+        <sl-textarea
+          label="OAuth2 Scopes (Required)"
+          name="scopes"
+          required
+          rows="2"
+          placeholder="https://www.googleapis.com/auth/..."
+          help-text="One or more https://www.googleapis.com/auth/ scopes (no default)."
+          .value=${this.editScopesText}
+          @sl-input=${(e: Event) => {
+            this.editScopesText = (e.target as HTMLTextAreaElement).value;
+          }}
+        ></sl-textarea>
+
+        <sl-input
+          label="Quota Project (Optional)"
+          name="quotaProject"
+          placeholder="e.g. my-gcp-project-123"
+          help-text="Explicit GCP billing/quota project ID (required when Hub ADC uses authorized_user credentials; leave blank for implicit service-account association)."
+          .value=${this.editQuotaProject}
+          @sl-input=${(e: Event) => {
+            this.editQuotaProject = (e.target as HTMLInputElement).value;
+          }}
+        ></sl-input>
+      `;
+    }
+
+    return nothing;
   }
 
   private renderCreateAuthFields(

@@ -117,6 +117,7 @@ async function installMockHub(page: Page) {
     },
   ];
   const probePayloads: Array<{ name: string; body: Record<string, unknown> }> = [];
+  const patchPayloads: Array<{ name: string; body: Record<string, unknown> }> = [];
   const deletedNames: string[] = [];
 
   await installEventSourceStub(page);
@@ -170,6 +171,7 @@ async function installMockHub(page: Page) {
           permissions: [
             'system_one_instance.read',
             'system_one_instance.create',
+            'system_one_instance.update',
             'system_one_instance.delete',
             'system_one_instance.execute',
           ],
@@ -267,6 +269,68 @@ async function installMockHub(page: Page) {
       });
     }
     const nameMatch = p.match(/^\/api\/v1\/admin\/system-one\/instances\/([^/]+)$/);
+    if (nameMatch && req.method() === 'GET') {
+      const name = decodeURIComponent(nameMatch[1] || '');
+      const found = instances.find((i) => i.name === name);
+      if (!found) {
+        return route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { message: 'not found' } }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(found),
+      });
+    }
+    if (nameMatch && req.method() === 'PATCH') {
+      const name = decodeURIComponent(nameMatch[1] || '');
+      const found = instances.find((i) => i.name === name);
+      if (!found) {
+        return route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { message: 'not found' } }),
+        });
+      }
+      const body = JSON.parse(req.postData() || '{}') as {
+        model?: string;
+        endpoint?: string;
+        enabled?: boolean;
+        expectedRevision?: number;
+        auth?: { secretRef?: { name: string; scope: string } };
+      };
+      patchPayloads.push({ name, body });
+      if (body.expectedRevision !== undefined && body.expectedRevision !== found.revision) {
+        return route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: {
+              message: `System One instance "${name}" was modified concurrently (revision conflict)`,
+            },
+          }),
+        });
+      }
+      if (body.model !== undefined) found.model = body.model;
+      if (body.endpoint !== undefined) found.endpoint = body.endpoint;
+      if (body.enabled !== undefined) found.enabled = body.enabled;
+      if (body.auth?.secretRef) {
+        found.auth = {
+          ...found.auth,
+          secretRef: body.auth.secretRef,
+        };
+      }
+      found.revision += 1;
+      found.updatedAt = '2026-11-22T10:00:00Z';
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(found),
+      });
+    }
     if (nameMatch && req.method() === 'DELETE') {
       const name = decodeURIComponent(nameMatch[1] || '');
       deletedNames.push(name);
@@ -277,7 +341,7 @@ async function installMockHub(page: Page) {
     return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
   });
 
-  return { probePayloads, deletedNames };
+  return { probePayloads, patchPayloads, deletedNames };
 }
 
 /**
@@ -286,11 +350,7 @@ async function installMockHub(page: Page) {
  * If the enclosing `<sl-dialog>` lacks an `e.target === e.currentTarget` guard,
  * the dialog will already be closed by the time this helper resolves (C1).
  */
-async function selectOptionAndWaitAfterHide(
-  page: Page,
-  select: Locator,
-  optionValue: string
-): Promise<void> {
+async function selectOptionAndWaitAfterHide(select: Locator, optionValue: string): Promise<void> {
   const afterHidePromise = select.evaluate(
     (el) =>
       new Promise<void>((resolve) => {
@@ -304,14 +364,14 @@ async function selectOptionAndWaitAfterHide(
       })
   );
   await select.click();
-  await page.locator(`sl-option[value="${optionValue}"]`).click();
+  await select.locator(`sl-option[value="${optionValue}"]`).click();
   await afterHidePromise;
 }
 
-test('list -> create (real sl-select) -> Test (required project via real sl-select) -> delete', async ({
+test('list -> create (real sl-select) -> edit (real sl-select) -> Test (required project via real sl-select) -> delete', async ({
   page,
 }) => {
-  const { probePayloads, deletedNames } = await installMockHub(page);
+  const { probePayloads, patchPayloads, deletedNames } = await installMockHub(page);
 
   await page.goto('/admin/system-one', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('tr[data-instance-name="gemini-named"]')).toBeVisible();
@@ -327,7 +387,6 @@ test('list -> create (real sl-select) -> Test (required project via real sl-sele
   const apiKeyInput = createDialog.locator('sl-input[name="apiKey"] input');
   await apiKeyInput.fill('synthetic-c1-key');
   await selectOptionAndWaitAfterHide(
-    page,
     createDialog.locator('sl-select[name="adapter"]'),
     'gemini_decisions'
   );
@@ -337,14 +396,12 @@ test('list -> create (real sl-select) -> Test (required project via real sl-sele
   // 2) Named secret ref: secretName and secretScope selects must not close the dialog.
   await createDialog.locator('sl-radio[value="secret_ref"]').click();
   await selectOptionAndWaitAfterHide(
-    page,
     createDialog.locator('sl-select[name="secretName"]'),
     'GEMINI_TEAM_KEY'
   );
   await expect(createDialog).toHaveAttribute('open', '');
 
   await selectOptionAndWaitAfterHide(
-    page,
     createDialog.locator('sl-select[name="secretScope"]'),
     'project_or_hub'
   );
@@ -356,6 +413,42 @@ test('list -> create (real sl-select) -> Test (required project via real sl-sele
 
   await expect(page.locator('tr[data-instance-name="gemini-e2e"]')).toBeVisible();
 
+  // Edit dialog: immutable fields read-only, endpoint locked for secret_ref,
+  // real sl-select dropdowns inside Edit dialog must not close it (C1).
+  await page.locator('tr[data-instance-name="gemini-e2e"] sl-button:has-text("Edit")').click();
+  const editDialog = page.locator('sl-dialog[label="Edit Provider Instance: gemini-e2e"]');
+  await expect(editDialog).toHaveAttribute('open', '');
+  await expect(editDialog.locator('[data-testid="edit-immutable-fields"]')).toContainText(
+    'gemini-e2e'
+  );
+  await expect(editDialog.locator('sl-input[name="endpoint"]')).toHaveAttribute('disabled', '');
+
+  await selectOptionAndWaitAfterHide(
+    editDialog.locator('sl-select[name="secretName"]'),
+    'GEMINI_API_KEY'
+  );
+  await expect(editDialog).toHaveAttribute('open', '');
+
+  await selectOptionAndWaitAfterHide(editDialog.locator('sl-select[name="secretScope"]'), 'hub');
+  await expect(editDialog).toHaveAttribute('open', '');
+
+  await editDialog.locator('sl-input[name="model"] input').fill('gemini-decision-2');
+  await editDialog.locator('sl-button:has-text("Save Changes")').click();
+  await expect(editDialog).toHaveCount(0);
+  expect(patchPayloads).toHaveLength(1);
+  expect(patchPayloads[0]?.name).toBe('gemini-e2e');
+  expect(patchPayloads[0]?.body).toMatchObject({
+    model: 'gemini-decision-2',
+    expectedRevision: 1,
+    auth: { secretRef: { name: 'GEMINI_API_KEY', scope: 'hub' } },
+  });
+  await expect(page.locator('tr[data-instance-name="gemini-e2e"]')).toContainText(
+    'gemini-decision-2'
+  );
+  await expect(page.locator('tr[data-instance-name="gemini-e2e"]')).toContainText(
+    'Named: GEMINI_API_KEY (hub)'
+  );
+
   // Test dialog: Run Test disabled until project selected via real sl-select click;
   // wait for sl-after-hide and assert dialog stays open (C1).
   await page.locator('tr[data-instance-name="gemini-named"] sl-button:has-text("Test")').click();
@@ -366,7 +459,6 @@ test('list -> create (real sl-select) -> Test (required project via real sl-sele
   await expect(runBtn).toHaveAttribute('disabled', '');
 
   await selectOptionAndWaitAfterHide(
-    page,
     testDialog.locator('sl-select[name="testProject"]'),
     'proj-alpha'
   );
