@@ -355,4 +355,128 @@ describe('ScionPageArtifactDetail HTML review (#12091)', () => {
     expect(el.shadowRoot!.querySelector('scion-html-review-panel')).toBeNull();
     expect(el.shadowRoot!.querySelector('.html-highlight-layer')).toBeNull();
   });
+
+  it('clears persistent overlays, destroys the bridge, and prevents stale marks on re-mint when the view expires', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    setFeatureFlag(ARTIFACTS_HTML_REVIEWS_FLAG, true);
+    mockHtmlHub({ seq: 2, expiresInMs: 5000 });
+
+    const el = await mountPage(`/projects/proj-1/artifacts/${ID}/v/2`);
+    const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    expect(iframe).not.toBeNull();
+
+    let helperPort: MessagePort | null = null;
+    let bootstrapMsg: Record<string, unknown> | null = null;
+    const parentMsgs: Array<Record<string, unknown>> = [];
+
+    Object.defineProperty(iframe, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        width: 800,
+        height: 600,
+        toJSON: () => ({}),
+      }),
+    });
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: {
+        postMessage(
+          msg: Record<string, unknown>,
+          _targetOrigin: string,
+          transfer?: Transferable[]
+        ) {
+          bootstrapMsg = msg;
+          helperPort = (transfer?.[0] as MessagePort) ?? null;
+          if (helperPort) {
+            helperPort.onmessage = (ev: MessageEvent) => {
+              if (ev.data && typeof ev.data === 'object') {
+                parentMsgs.push(ev.data as Record<string, unknown>);
+              }
+            };
+            helperPort.start();
+          }
+        },
+      },
+    });
+
+    // Enter Review mode and push a visibleLayout snapshot so a real bubble & mark render.
+    (el.shadowRoot!.querySelector('.html-review-toggle') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(helperPort).not.toBeNull();
+      expect(el.shadowRoot!.querySelector('scion-html-review-panel')).not.toBeNull();
+    });
+
+    const env = {
+      protocol: 'scion.review.v1',
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+    };
+    helperPort!.postMessage({
+      ...env,
+      type: 'ready',
+      file: 'index.html',
+      capabilities: ['element-tag', 'visible-layout'],
+    });
+    helperPort!.postMessage({
+      ...env,
+      type: 'visibleLayout',
+      file: 'index.html',
+      tags: [{ tag: 'pricing-annual', rect: { x: 20, y: 40, width: 240, height: 100 } }],
+      blocks: [],
+      ambiguousTags: [],
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('.html-comment-bubble[data-bubble-id="tag:pricing-annual"]')
+      ).not.toBeNull();
+      expect(el.shadowRoot!.querySelector('.html-mark-box')).not.toBeNull();
+    });
+
+    // Advance past view expiry.
+    await vi.advanceTimersByTimeAsync(5500);
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('.notice.expired')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.html-comment-bubble')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.html-highlight-layer')).toBeNull();
+
+    // Bridge destroy() must have sent disable and detached the port.
+    await vi.waitFor(() => {
+      expect(parentMsgs.some((m) => m.type === 'disable')).toBe(true);
+    });
+    const countAfterExpiry = parentMsgs.length;
+
+    // Late layout message on the expired port must be ignored.
+    helperPort!.postMessage({
+      ...env,
+      type: 'visibleLayout',
+      file: 'index.html',
+      tags: [{ tag: 'pricing-annual', rect: { x: 20, y: 40, width: 240, height: 100 } }],
+      blocks: [],
+      ambiguousTags: [],
+    });
+    await el.updateComplete;
+
+    // Re-mint the view via "Reload view": viewExpired clears, and no stale marks reappear.
+    (el.shadowRoot!.querySelector('.notice.expired sl-button') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('.notice.expired')).toBeNull();
+    });
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('.html-comment-bubble')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.html-mark-box')).toBeNull();
+    expect(parentMsgs.slice(countAfterExpiry).some((m) => m.type === 'requestVisibleLayout')).toBe(
+      false
+    );
+
+    helperPort?.close();
+  });
 });

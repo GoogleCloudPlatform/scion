@@ -12,9 +12,12 @@
   var MAX_CONTEXT_SCALARS = 32;
   var MAX_BLOCK_TEXT_CHARS = 16384;
   var MAX_RECTS = 100;
+  // Helper layout caps stay conservatively below the parent bridge's ceilings
+  // (48 blocks / 12288 chars / 32 KiB structured-clone budget) so dense
+  // viewports with nested paths and line rects remain well within the wire limit.
   var MAX_LAYOUT_TAGS = 64;
-  var MAX_LAYOUT_BLOCKS = 40;
-  var MAX_LAYOUT_TEXT_CHARS = 8192;
+  var MAX_LAYOUT_BLOCKS = 30;
+  var MAX_LAYOUT_TEXT_CHARS = 4096;
   var MAX_LAYOUT_AMBIGUOUS = 32;
   var LAYOUT_VIEWPORT_MARGIN = 64;
   var LAYOUT_THROTTLE_MS = 64;

@@ -665,6 +665,33 @@ describe('HTMLReviewBridge', () => {
     expect(layouts[0].blocks[0].lines).toHaveLength(1);
     expect(layouts[0].ambiguousTags).toEqual(['dup-tag']);
 
+    // Worst-case helper-max snapshot (20 tags + 30 blocks x 136 chars, path depth 10,
+    // 1 line each = 80 total rects, 4080 chars <= 4096 helper cap) fits under 32 KiB.
+    port.postMessage({
+      ...env,
+      type: 'visibleLayout',
+      file: 'index.html',
+      tags: Array.from({ length: 20 }, (_, i) => ({
+        tag: `card-${i}`,
+        rect: { x: 10, y: i * 20, width: 200, height: 18 },
+        elementPath: [1, 0, i],
+      })),
+      blocks: Array.from({ length: 30 }, (_, i) => ({
+        elementPath: [1, 0, 0, 0, 0, 0, 0, 0, 0, i],
+        rect: { x: 10, y: i * 20, width: 300, height: 18 },
+        nearestTag: `card-${i % 20}`,
+        text: 'a'.repeat(136),
+        lines: [{ start: 0, end: 136, x: 10, y: i * 20, width: 300, height: 18 }],
+      })),
+      ambiguousTags: [],
+    });
+
+    await vi.waitFor(() => {
+      expect(layouts).toHaveLength(2);
+    });
+    expect(layouts[1].tags).toHaveLength(20);
+    expect(layouts[1].blocks).toHaveLength(30);
+
     bridge.destroy();
     port.close();
   });
