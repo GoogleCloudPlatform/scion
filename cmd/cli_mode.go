@@ -46,6 +46,11 @@ func warnRemovedMode(source string) {
 // host's Runtime Broker identity, settings and Hub rows, which an agent in
 // a container must not change. cmd/platform_gate.go keeps it off Windows.
 //
+// Deliberately absent: "runtime-broker.sa-mappings" (list, set, unset, clear)
+// (ptone/scion#12041). Human-mode only: agents in containers must never alter
+// broker Workload Identity ServiceAccount mappings; the Hub PATCH endpoint also
+// enforces session-only credentials. cmd/platform_gate.go keeps it off Windows.
+//
 // Deliberately absent: "admin", "admin.promote", "admin.settings.reset",
 // "admin.system-one.instance.*" (create, list, delete, probe),
 // "admin.pricing.*" (export, import), and "admin.attachments.*" (backfill).

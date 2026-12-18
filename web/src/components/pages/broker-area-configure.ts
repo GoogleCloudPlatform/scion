@@ -20,8 +20,10 @@
  *
  * - Identity: name, labels, GCP host service account and project
  *   (PATCH /api/v1/runtime-brokers/{id}).
- * - Capacity: max concurrent agents (PUT .../settings, the same rules as
+ * - Capacity: max concurrent agents (PATCH .../settings, the same rules as
  *   the existing broker page).
+ * - Kubernetes Service Account Mappings: GSA -> KSA mappings for Kubernetes
+ *   brokers (PATCH .../settings).
  * - Instance config (read-only): where the Runtime Broker instance is
  *   configured on its host.
  * - Danger zone: Unregister (DELETE), gated on the broker's delete
@@ -45,6 +47,14 @@ import { copyWithToast } from '../../utils/clipboard.js';
 import { navigateTo } from '../../client/navigation.js';
 import { brokerAreaStyles } from '../shared/broker-area-styles.js';
 import { effectiveLimitText, limitSourceLabel } from '../../shared/broker-capacity.js';
+import '../shared/k8s-sa-mappings-editor.js';
+import {
+  mappingsToRows,
+  rowsToMappings,
+  validateK8sSaMappingRows,
+  type SaMappingRow,
+  type SaMappingsChangeDetail,
+} from '../shared/k8s-sa-mappings-editor.js';
 
 /** The neutral hint shown on registration-managed fields of a Runtime Broker. */
 export const REGISTRATION_HINT = 'Set by the broker on registration.';
@@ -97,6 +107,10 @@ export class ScionBrokerAreaConfigure extends LitElement {
   @state() private capacitySaving = false;
   @state() private capacityError: string | null = null;
 
+  @state() private saMappingRows: SaMappingRow[] = [];
+  @state() private saMappingsSaving = false;
+  @state() private saMappingsError: string | null = null;
+
   @state() private unregistering = false;
 
   private formBrokerId = '';
@@ -131,9 +145,10 @@ export class ScionBrokerAreaConfigure extends LitElement {
     // arrives, so typing is not clobbered by re-renders.
     if (changed.has('broker') && this.broker && this.broker.id !== this.formBrokerId) {
       this.resetIdentityForm();
+      this.formSettingsRevision = -1;
     }
     if (changed.has('settings') && this.settings) {
-      if (this.settings.revision !== this.formSettingsRevision) this.resetCapacityForm();
+      if (this.settings.revision !== this.formSettingsRevision) this.resetSettingsForms();
     }
   }
 
@@ -148,7 +163,7 @@ export class ScionBrokerAreaConfigure extends LitElement {
     this.identityError = null;
   }
 
-  private resetCapacityForm(): void {
+  private resetSettingsForms(): void {
     const s = this.settings;
     if (!s) return;
     this.formSettingsRevision = s.revision;
@@ -161,6 +176,8 @@ export class ScionBrokerAreaConfigure extends LitElement {
       this.capacityValue = String(stored);
     }
     this.capacityError = null;
+    this.saMappingRows = mappingsToRows(s.settings.kubernetesServiceAccountMappings);
+    this.saMappingsError = null;
   }
 
   private get canUpdate(): boolean {
@@ -169,6 +186,18 @@ export class ScionBrokerAreaConfigure extends LitElement {
 
   private get canDelete(): boolean {
     return can(this.broker?._capabilities, 'delete');
+  }
+
+  private get isKubernetesBroker(): boolean {
+    return this.broker?.runtimeTarget?.type === 'kubernetes';
+  }
+
+  private get canEditMappings(): boolean {
+    return this.settings?._capabilities?.keys?.kubernetesServiceAccountMappings ?? this.canUpdate;
+  }
+
+  private get saMappingErrors(): string[] {
+    return validateK8sSaMappingRows(this.saMappingRows);
   }
 
   /** The PATCH body: only the fields that changed. */
@@ -280,6 +309,45 @@ export class ScionBrokerAreaConfigure extends LitElement {
       this.capacityError = err instanceof Error ? err.message : 'Failed to save broker settings';
     } finally {
       this.capacitySaving = false;
+    }
+  }
+
+  private async saveSaMappings(): Promise<void> {
+    if (!this.broker || !this.settings) return;
+    if (this.saMappingErrors.length > 0) return;
+    const mappings = rowsToMappings(this.saMappingRows);
+    this.saMappingsSaving = true;
+    this.saMappingsError = null;
+    try {
+      const res = await apiFetch(`/api/v1/runtime-brokers/${this.broker.id}/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          settings: { kubernetesServiceAccountMappings: mappings },
+          expectedRevision: this.settings.revision,
+        }),
+      });
+      if (res.status === 409) {
+        this.saMappingsError = 'Settings were changed by someone else. Reload the page.';
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(await extractApiError(res, 'Failed to save service account mappings'));
+      }
+      const saved = (await res.json()) as BrokerSettingsResponse;
+      this.dispatchEvent(
+        new CustomEvent<BrokerSettingsResponse>('broker-settings-updated', {
+          detail: saved,
+          bubbles: true,
+          composed: true,
+        })
+      );
+      showToast('Service account mappings saved.', 'success');
+    } catch (err) {
+      this.saMappingsError =
+        err instanceof Error ? err.message : 'Failed to save service account mappings';
+    } finally {
+      this.saMappingsSaving = false;
     }
   }
 
@@ -437,6 +505,49 @@ export class ScionBrokerAreaConfigure extends LitElement {
     `;
   }
 
+  private renderSaMappings() {
+    if (!this.isKubernetesBroker || !this.settings) return nothing;
+    const canEdit = this.canEditMappings;
+    const hasErrors = this.saMappingErrors.length > 0;
+    return html`
+      <div class="section config-section sa-mappings-config">
+        <div class="section-header"><h2>Kubernetes Service Account Mappings</h2></div>
+        <p class="tab-note sa-mappings-helper">
+          Maps a GCP service account (GSA email) to a Kubernetes ServiceAccount (KSA) for GCP
+          identity mode Assign. Takes effect on subsequent agent starts/restarts and overrides
+          host-file entries for the same GSA. Granting
+          <code>roles/iam.workloadIdentityUser</code> on bring-your-own GSAs is managed separately
+          in GCP IAM.
+        </p>
+        ${this.saMappingsError
+          ? html`<div class="form-error">${this.saMappingsError}</div>`
+          : nothing}
+        <scion-k8s-sa-mappings-editor
+          .rows=${this.saMappingRows}
+          ?readOnly=${!canEdit}
+          ?disabled=${this.saMappingsSaving}
+          @sa-mappings-change=${(e: CustomEvent<SaMappingsChangeDetail>) => {
+            this.saMappingRows = e.detail.rows;
+            this.saMappingsError = null;
+          }}
+        ></scion-k8s-sa-mappings-editor>
+        ${canEdit
+          ? html`<sl-button
+              class="save-sa-mappings"
+              variant="primary"
+              size="small"
+              ?loading=${this.saMappingsSaving}
+              ?disabled=${this.saMappingsSaving || hasErrors}
+              @click=${() => this.saveSaMappings()}
+              >Save</sl-button
+            >`
+          : html`<p class="tab-note sa-mappings-readonly-note">
+              Requires broker update permission to edit.
+            </p>`}
+      </div>
+    `;
+  }
+
   private renderInstanceConfig() {
     const key = this.broker?.runtimeTargetPresentation?.key;
     if (!this.broker?.runtimeTarget || !key) return nothing;
@@ -479,8 +590,8 @@ export class ScionBrokerAreaConfigure extends LitElement {
   override render() {
     if (!this.broker) return nothing;
     return html`
-      ${this.renderIdentity()} ${this.renderCapacity()} ${this.renderInstanceConfig()}
-      ${this.renderDangerZone()}
+      ${this.renderIdentity()} ${this.renderCapacity()} ${this.renderSaMappings()}
+      ${this.renderInstanceConfig()} ${this.renderDangerZone()}
     `;
   }
 }
