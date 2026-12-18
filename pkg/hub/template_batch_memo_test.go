@@ -486,6 +486,10 @@ func TestTemplateBatchMemo_PrincipalIsolationAndDenialPurge(t *testing.T) {
 func TestTemplateBatchMemo_DriftUsesCachedRootTree(t *testing.T) {
 	srv, s, _ := testTemplateBootstrapServer(t)
 	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	srv.ghNow = func() time.Time { return now }
+	srv.ghRandFloat64 = func() float64 { return 0.5 }
+	srv.templateDrift.now = func() time.Time { return now }
 	ctx := context.Background()
 
 	const (
@@ -512,7 +516,6 @@ func TestTemplateBatchMemo_DriftUsesCachedRootTree(t *testing.T) {
 	rtB, err := client.ListRootTree(ctx, src, commitB, githubfetch.Credential{})
 	require.NoError(t, err)
 
-	now := srv.ghClockNow()
 	apiHost := client.Endpoint().APIHost()
 	kA := newTemplateBatchTreeKey(apiHost, "acme", "repo", commitA, githubfetch.AnonScope)
 	kB := newTemplateBatchTreeKey(apiHost, "acme", "repo", commitB, githubfetch.AnonScope)

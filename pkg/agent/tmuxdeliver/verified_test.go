@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -542,6 +543,7 @@ func TestDeliverVerified_RealTmux(t *testing.T) {
 		readyPath := filepath.Join(dir, "ready")
 		eventsPath := filepath.Join(dir, "events")
 		lockPath := filepath.Join(dir, "deliver.lock")
+		gatePath := filepath.Join(dir, "reader-gate")
 		const nonce = "22222222222222222222222222222222"
 
 		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
@@ -555,12 +557,21 @@ func TestDeliverVerified_RealTmux(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Shell sleeps 700ms (past the 500ms first-attempt confirm window) before
-		// reading from the cooked-mode PTY (which buffers input until read); once
-		// it reads a line containing "hello-delayed", it writes the prompt-events
-		// file, exercising the late-confirmation + retry path.
-		script := fmt.Sprintf(`sleep 0.7; while read -r line; do case "$line" in *hello-delayed*) printf '{"nonce":"%s","seq":1,"at_ms":1,"event":"prompt-submit","event_seq":{"prompt-submit":1}}\n' > %q; break;; esac; done; sleep 10`, nonce, eventsPath)
-		runner := newIsolatedTmux(t, script)
+		// Gate the reader on an explicit file signal rather than a wall-clock
+		// sleep so attempt 1 is guaranteed to expire its verify window before
+		// the reader consumes from the cooked-mode PTY and writes the
+		// prompt-events confirmation on attempt 2.
+		script := fmt.Sprintf(`while [ ! -f %q ]; do sleep 0.01; done; while read -r line; do case "$line" in *hello-delayed*) printf '{"nonce":"%s","seq":1,"at_ms":1,"event":"prompt-submit","event_seq":{"prompt-submit":1}}\n' > %q; break;; esac; done; sleep 10`, gatePath, nonce, eventsPath)
+		baseRunner := newIsolatedTmux(t, script)
+		var pasteCalls atomic.Int32
+		runner := RunnerFunc(func(ctx context.Context, argv []string, stdin io.Reader) (string, error) {
+			if len(argv) >= 2 && argv[1] == "paste-buffer" && pasteCalls.Add(1) == 2 {
+				if err := os.WriteFile(gatePath, []byte("go"), 0o644); err != nil {
+					return "", err
+				}
+			}
+			return baseRunner.Run(ctx, argv, stdin)
+		})
 
 		res := DeliverVerified(context.Background(), VerifiedSpec{
 			ReadyStrategy: state.ReadyStrategyHook,
