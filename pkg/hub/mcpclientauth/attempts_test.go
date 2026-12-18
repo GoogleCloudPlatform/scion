@@ -228,6 +228,26 @@ func TestResolveServerConfig(t *testing.T) {
 			assert.Equal(t, mcpauth.IneligibleInvalidURL, *reason)
 		}
 	})
+
+	t.Run("rejects URLs with empty hostname", func(t *testing.T) {
+		svc := NewService(&stubDeps{})
+		for _, rawURL := range []string{
+			"https://:8080/mcp",
+			"https://:/mcp",
+			"http://:8080/mcp",
+		} {
+			agent := makeAgent("empty-host-srv", api.MCPServerConfig{
+				Transport: api.MCPTransportStreamableHTTP,
+				Scope:     api.MCPScopeGlobal,
+				URL:       rawURL,
+			})
+			_, ec, reason := svc.resolveServerConfigWithReason(ctx, agent, "empty-host-srv")
+			require.NotNil(t, ec, "expected error for %s", rawURL)
+			require.NotNil(t, reason, "expected ineligible reason for %s", rawURL)
+			assert.Equal(t, mcpauth.ErrConfigurationMismatch, *ec)
+			assert.Equal(t, mcpauth.IneligibleInvalidURL, *reason)
+		}
+	})
 }
 
 type stubUserIdentity struct {

@@ -114,7 +114,7 @@ func evaluateServerEligibility(name string, cfg api.MCPServerConfig) serverEligi
 		return serverEligibility{reason: &r}
 	}
 	u, err := url.Parse(trimmedURL)
-	if err != nil || u.Host == "" || u.User != nil {
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil {
 		r := mcpauth.IneligibleInvalidURL
 		return serverEligibility{reason: &r}
 	}
