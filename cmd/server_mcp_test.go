@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
@@ -276,4 +277,77 @@ func TestComposeBeforeHTTPDrain_OrdersBrokerThenMCPBeforeHubTeardown(t *testing.
 	if got := strings.Join(events, ","); got != want {
 		t.Fatalf("drain order = %q, want %q", got, want)
 	}
+}
+
+func TestApplyStartupMCPLayer1_SnapshotOverridesAndClearsFileValues(t *testing.T) {
+	t.Run("db_clear_overrides_nonempty_file_values", func(t *testing.T) {
+		cfg := &config.GlobalConfig{
+			MCP: config.MCPServerConfig{
+				Enabled:                true,
+				Host:                   "127.0.0.1",
+				Port:                   9821,
+				Path:                   "/custom",
+				PublicURL:              "https://old.example.com",
+				AllowedOrigins:         []string{"https://old-origin.example.com"},
+				MaxStreamsPerPrincipal: 16,
+				StreamWait:             45 * time.Second,
+			},
+		}
+		// Merged snapshot where DB cleared all Layer-1 MCP fields.
+		applyStartupMCPLayer1(cfg, hub.Layer1Snapshot{}, false)
+
+		if cfg.MCP.Enabled {
+			t.Errorf("Enabled = true, want false when cleared in snapshot")
+		}
+		if cfg.MCP.Path != "" {
+			t.Errorf("Path = %q, want empty when cleared in snapshot", cfg.MCP.Path)
+		}
+		if cfg.MCP.PublicURL != "" {
+			t.Errorf("PublicURL = %q, want empty when cleared in snapshot", cfg.MCP.PublicURL)
+		}
+		if len(cfg.MCP.AllowedOrigins) != 0 {
+			t.Errorf("AllowedOrigins = %v, want empty when cleared in snapshot", cfg.MCP.AllowedOrigins)
+		}
+		if cfg.MCP.MaxStreamsPerPrincipal != 0 {
+			t.Errorf("MaxStreamsPerPrincipal = %d, want 0 when cleared in snapshot", cfg.MCP.MaxStreamsPerPrincipal)
+		}
+		if cfg.MCP.StreamWait != 0 {
+			t.Errorf("StreamWait = %s, want 0 when cleared in snapshot", cfg.MCP.StreamWait)
+		}
+		// Layer-0 bind settings remain untouched.
+		if cfg.MCP.Host != "127.0.0.1" || cfg.MCP.Port != 9821 {
+			t.Errorf("Layer-0 Host/Port mutated: %s:%d", cfg.MCP.Host, cfg.MCP.Port)
+		}
+	})
+
+	t.Run("enable_mcp_flag_retains_precedence", func(t *testing.T) {
+		disabled := false
+		maxStreams := 12
+		cfg := &config.GlobalConfig{
+			MCP: config.MCPServerConfig{
+				Enabled: true,
+			},
+		}
+		applyStartupMCPLayer1(cfg, hub.Layer1Snapshot{
+			MCPEnabled:                &disabled,
+			MCPPath:                   "/v2",
+			MCPPublicURL:              "https://mcp.example.com",
+			MCPAllowedOrigins:         []string{"https://app.example.com"},
+			MCPMaxStreamsPerPrincipal: &maxStreams,
+			MCPStreamWait:             "20s",
+		}, true)
+
+		if !cfg.MCP.Enabled {
+			t.Errorf("Enabled = false, want true when --enable-mcp flag is explicitly set")
+		}
+		if cfg.MCP.Path != "/v2" || cfg.MCP.PublicURL != "https://mcp.example.com" {
+			t.Errorf("unexpected Path/PublicURL: %q / %q", cfg.MCP.Path, cfg.MCP.PublicURL)
+		}
+		if len(cfg.MCP.AllowedOrigins) != 1 || cfg.MCP.AllowedOrigins[0] != "https://app.example.com" {
+			t.Errorf("AllowedOrigins = %v, want [https://app.example.com]", cfg.MCP.AllowedOrigins)
+		}
+		if cfg.MCP.MaxStreamsPerPrincipal != 12 || cfg.MCP.StreamWait != 20*time.Second {
+			t.Errorf("unexpected MaxStreams/StreamWait: %d / %s", cfg.MCP.MaxStreamsPerPrincipal, cfg.MCP.StreamWait)
+		}
+	})
 }

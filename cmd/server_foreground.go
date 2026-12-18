@@ -2423,33 +2423,35 @@ func validateMCPStartup(cfg *config.GlobalConfig, hubEnabled bool) error {
 	return err
 }
 
-// applyStartupMCPLayer1 overlays DB-backed Layer-1 MCP listener settings from
-// the initial OperationalSettings snapshot onto cfg.MCP before launching the
-// embedded MCP listener. An explicit --enable-mcp CLI flag retains precedence
-// over the stored enabled boolean.
+// applyStartupMCPLayer1 applies the merged DB > bootstrap Layer-1 MCP listener
+// settings from the initial OperationalSettings snapshot onto cfg.MCP before
+// launching the embedded MCP listener. Because snap already merges DB over
+// bootstrap (settings.yaml), every Layer-1 field is assigned unconditionally so
+// clearing a value in DB overrides a non-empty file value. An explicit
+// --enable-mcp CLI flag retains precedence over the stored enabled boolean.
 func applyStartupMCPLayer1(cfg *config.GlobalConfig, snap hub.Layer1Snapshot, enableMCPFlagSet bool) {
 	if cfg == nil {
 		return
 	}
-	if !enableMCPFlagSet && snap.MCPEnabled != nil {
-		cfg.MCP.Enabled = *snap.MCPEnabled
+	if !enableMCPFlagSet {
+		if snap.MCPEnabled != nil {
+			cfg.MCP.Enabled = *snap.MCPEnabled
+		} else {
+			cfg.MCP.Enabled = false
+		}
 	}
-	if snap.MCPPath != "" {
-		cfg.MCP.Path = snap.MCPPath
-	}
-	if snap.MCPPublicURL != "" {
-		cfg.MCP.PublicURL = snap.MCPPublicURL
-	}
-	if len(snap.MCPAllowedOrigins) > 0 {
-		cfg.MCP.AllowedOrigins = append([]string(nil), snap.MCPAllowedOrigins...)
-	}
+	cfg.MCP.Path = snap.MCPPath
+	cfg.MCP.PublicURL = snap.MCPPublicURL
+	cfg.MCP.AllowedOrigins = append([]string(nil), snap.MCPAllowedOrigins...)
 	if snap.MCPMaxStreamsPerPrincipal != nil {
 		cfg.MCP.MaxStreamsPerPrincipal = *snap.MCPMaxStreamsPerPrincipal
+	} else {
+		cfg.MCP.MaxStreamsPerPrincipal = 0
 	}
-	if snap.MCPStreamWait != "" {
-		if d, err := time.ParseDuration(snap.MCPStreamWait); err == nil && d > 0 && d <= config.MaxMCPStreamWait {
-			cfg.MCP.StreamWait = d
-		}
+	if snap.MCPStreamWait == "" {
+		cfg.MCP.StreamWait = 0
+	} else if d, err := time.ParseDuration(snap.MCPStreamWait); err == nil && d > 0 && d <= config.MaxMCPStreamWait {
+		cfg.MCP.StreamWait = d
 	}
 }
 
