@@ -98,6 +98,10 @@ func TestDisplayAgents_RowsAndMissingValues(t *testing.T) {
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 
+	prevWide := listWide
+	listWide = true
+	t.Cleanup(func() { listWide = prevWide })
+
 	err := displayAgents(agents, false)
 	_ = w.Close()
 	os.Stdout = old
@@ -156,6 +160,10 @@ func TestDisplayAgents_BrokerColumn(t *testing.T) {
 			LastSeen:          time.Now().Add(-2 * time.Minute),
 		},
 	}
+
+	prevWide := listWide
+	listWide = true
+	t.Cleanup(func() { listWide = prevWide })
 
 	old := os.Stdout
 	r, w, _ := os.Pipe()
@@ -699,6 +707,10 @@ func TestDisplayAgentsStartingPhase(t *testing.T) {
 			old := os.Stdout
 			r, w, _ := os.Pipe()
 			os.Stdout = w
+
+			prevWide := listWide
+			listWide = true
+			t.Cleanup(func() { listWide = prevWide })
 
 			err := displayAgents([]api.AgentInfo{tc.agent}, false)
 			_ = w.Close()
@@ -3303,9 +3315,20 @@ func TestListAgentsViaHub_ProvenanceJSONAndTable(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(tableOut), "\n")
 	require.Len(t, lines, 4, tableOut)
 	assert.Contains(t, lines[0], "NAME")
-	assert.Contains(t, lines[0], "HARNESS-CFG")
+	assert.Contains(t, lines[0], "PHASE")
 	assert.Contains(t, lines[1], "reincarnated-dev")
 	assert.NotContains(t, tableOut, "@sha256:", "table should not be broken by full digest strings")
+
+	prevWide := listWide
+	listWide = true
+	t.Cleanup(func() { listWide = prevWide })
+	wideOut, _ := captureStdoutStderr(t, func() {
+		require.NoError(t, listAgentsViaHub(hubCtx))
+	})
+	wideLines := strings.Split(strings.TrimSpace(wideOut), "\n")
+	require.Len(t, wideLines, 4, wideOut)
+	assert.Contains(t, wideLines[0], "HARNESS-CFG")
+	assert.NotContains(t, wideOut, "@sha256:", "wide table should not be broken by full digest strings")
 }
 
 func TestFormatAgentDecisions(t *testing.T) {
@@ -3399,4 +3422,254 @@ func TestListAgentsViaHub_DecisionStateTableAndJSON(t *testing.T) {
 		"answeredCount": float64(1),
 	}, byName["asker-answered"]["decisions"])
 	assert.NotContains(t, byName["no-decisions"], "decisions")
+}
+
+func TestDisplayAgents_CompactDefaultAndWide(t *testing.T) {
+	prevFormat, prevWide, prevTermWidth := outputFormat, listWide, listTerminalWidth
+	outputFormat = ""
+	listWide = false
+	listTerminalWidth = func() int { return 0 }
+	t.Cleanup(func() {
+		outputFormat = prevFormat
+		listWide = prevWide
+		listTerminalWidth = prevTermWidth
+	})
+
+	agents := []api.AgentInfo{
+		{
+			Name:              "coordinator",
+			Template:          "coordinator",
+			HarnessConfig:     "claude",
+			Runtime:           "docker",
+			Project:           "acme-api",
+			RuntimeBrokerName: "broker-01",
+			Phase:             "running",
+			Activity:          "executing",
+			ContainerStatus:   "Up 2 hours",
+			LastSeen:          time.Now(),
+			Labels:            map[string]string{"role": "lead"},
+		},
+		{
+			Name:              "docs-sync",
+			Template:          "doc-writer",
+			HarnessConfig:     "gemini",
+			Runtime:           "docker",
+			Project:           "acme-api",
+			RuntimeBrokerName: "broker-01",
+			Phase:             "error",
+			ExitReason:        "crashed",
+			ContainerStatus:   "Exited (1) 12m ago",
+			LastSeen:          time.Now().Add(-12 * time.Minute),
+		},
+	}
+
+	// Default compact view: 5 columns (NAME, TEMPLATE, PHASE, LAST ACTIVITY, LABELS).
+	var err error
+	compactOut := captureStdout(t, func() { err = displayAgents(agents, false) })
+	require.NoError(t, err)
+	compactLines := strings.Split(strings.TrimSpace(compactOut), "\n")
+	require.Len(t, compactLines, 3, compactOut)
+	assert.Equal(t, []string{"NAME", "TEMPLATE", "PHASE", "LAST", "ACTIVITY", "LABELS"}, strings.Fields(compactLines[0]))
+	for _, omitted := range []string{"HARNESS-CFG", "RUNTIME", "PROJECT", "BROKER", "CONTAINER", "DECISIONS"} {
+		assert.NotContains(t, compactLines[0], omitted)
+	}
+	assert.Contains(t, compactLines[1], "role=lead")
+
+	// --wide restores all 11 columns in canonical order.
+	listWide = true
+	wideOut := captureStdout(t, func() { err = displayAgents(agents, false) })
+	require.NoError(t, err)
+	wideLines := strings.Split(strings.TrimSpace(wideOut), "\n")
+	require.Len(t, wideLines, 3, wideOut)
+	assert.Equal(t,
+		[]string{"NAME", "TEMPLATE", "HARNESS-CFG", "RUNTIME", "PROJECT", "BROKER", "PHASE", "CONTAINER", "LAST", "ACTIVITY", "DECISIONS", "LABELS"},
+		strings.Fields(wideLines[0]),
+	)
+	assert.Contains(t, wideLines[1], "broker-01")
+	assert.Contains(t, wideLines[1], "Up 2 hours")
+}
+
+func TestDisplayAgents_ConditionalColumns(t *testing.T) {
+	prevFormat, prevWide, prevTermWidth := outputFormat, listWide, listTerminalWidth
+	outputFormat = ""
+	listWide = false
+	listTerminalWidth = func() int { return 0 }
+	t.Cleanup(func() {
+		outputFormat = prevFormat
+		listWide = prevWide
+		listTerminalWidth = prevTermWidth
+	})
+
+	base := api.AgentInfo{
+		Name:     "worker-1",
+		Template: "developer",
+		Project:  "proj-a",
+		Phase:    "running",
+	}
+
+	t.Run("all flag adds PROJECT even for single project", func(t *testing.T) {
+		var err error
+		out := captureStdout(t, func() { err = displayAgents([]api.AgentInfo{base}, true) })
+		require.NoError(t, err)
+		header := strings.Split(strings.TrimSpace(out), "\n")[0]
+		assert.Equal(t, []string{"NAME", "TEMPLATE", "PROJECT", "PHASE", "LAST", "ACTIVITY", "LABELS"}, strings.Fields(header))
+		assert.Contains(t, out, "proj-a")
+	})
+
+	t.Run("multiple distinct projects add PROJECT without --all", func(t *testing.T) {
+		second := base
+		second.Name = "worker-2"
+		second.Project = "proj-b"
+		var err error
+		out := captureStdout(t, func() { err = displayAgents([]api.AgentInfo{base, second}, false) })
+		require.NoError(t, err)
+		header := strings.Split(strings.TrimSpace(out), "\n")[0]
+		assert.Equal(t, []string{"NAME", "TEMPLATE", "PROJECT", "PHASE", "LAST", "ACTIVITY", "LABELS"}, strings.Fields(header))
+	})
+
+	t.Run("active decision adds DECISIONS column", func(t *testing.T) {
+		withDecision := base
+		withDecision.Decisions = &api.AgentDecisionSummary{
+			State:     api.AgentDecisionStateOpen,
+			OpenCount: 1,
+		}
+		var err error
+		out := captureStdout(t, func() { err = displayAgents([]api.AgentInfo{withDecision, base}, false) })
+		require.NoError(t, err)
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		assert.Equal(t, []string{"NAME", "TEMPLATE", "PHASE", "LAST", "ACTIVITY", "DECISIONS", "LABELS"}, strings.Fields(lines[0]))
+		assert.Contains(t, lines[1], "1 open")
+	})
+
+	t.Run("answered decision also adds DECISIONS column", func(t *testing.T) {
+		withAnswered := base
+		withAnswered.Decisions = &api.AgentDecisionSummary{
+			State:         api.AgentDecisionStateAnswered,
+			AnsweredCount: 2,
+		}
+		var err error
+		out := captureStdout(t, func() { err = displayAgents([]api.AgentInfo{withAnswered}, false) })
+		require.NoError(t, err)
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		assert.Contains(t, lines[0], "DECISIONS")
+		assert.Contains(t, lines[1], "2 answered")
+	})
+}
+
+func TestDisplayAgents_TTYWidthDropAndNonTTYUnchanged(t *testing.T) {
+	prevFormat, prevWide, prevTermWidth := outputFormat, listWide, listTerminalWidth
+	outputFormat = ""
+	listWide = false
+	t.Cleanup(func() {
+		outputFormat = prevFormat
+		listWide = prevWide
+		listTerminalWidth = prevTermWidth
+	})
+
+	now := time.Now()
+	agents := []api.AgentInfo{
+		{
+			Name:            "feat-auth-oauth-dev",
+			Template:        "developer",
+			Project:         "acme-api",
+			Phase:           "running",
+			Activity:        "waiting_for_input",
+			ContainerStatus: "Up 18 minutes",
+			LastSeen:        now.Add(-4 * time.Minute),
+			Decisions:       &api.AgentDecisionSummary{State: api.AgentDecisionStateOpen, OpenCount: 1},
+			Labels:          map[string]string{"issue": "org/repo#412"},
+		},
+		{
+			Name:          "feat-auth-oauth-rev",
+			Template:      "code-reviewer",
+			Project:       "acme-api",
+			Phase:         "suspended",
+			Activity:      "completed",
+			SuspendReason: "idle",
+			LastSeen:      now.Add(-2 * time.Hour),
+			Labels:        map[string]string{"issue": "org/repo#412"},
+		},
+	}
+
+	t.Run("120-col TTY drops LABELS first when DECISIONS pushes over width", func(t *testing.T) {
+		listTerminalWidth = func() int { return 120 }
+		var err error
+		out := captureStdout(t, func() { err = displayAgents(agents, false) })
+		require.NoError(t, err)
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		assert.Equal(t, []string{"NAME", "TEMPLATE", "PHASE", "LAST", "ACTIVITY", "DECISIONS"}, strings.Fields(lines[0]))
+		for _, line := range lines {
+			assert.LessOrEqual(t, len([]rune(line)), 120, line)
+		}
+	})
+
+	t.Run("80-col TTY drops LABELS and TEMPLATE without truncating NAME", func(t *testing.T) {
+		noDecisions := []api.AgentInfo{
+			{
+				Name:     "feat-auth-oauth-dev",
+				Template: "developer",
+				Project:  "acme-api",
+				Phase:    "running",
+				Activity: "waiting_for_input",
+				LastSeen: now.Add(-4 * time.Minute),
+				Labels:   map[string]string{"issue": "org/repo#412"},
+			},
+			{
+				Name:          "feat-auth-oauth-rev",
+				Template:      "code-reviewer",
+				Project:       "acme-api",
+				Phase:         "suspended",
+				Activity:      "completed",
+				SuspendReason: "idle",
+				LastSeen:      now.Add(-2 * time.Hour),
+				Labels:        map[string]string{"issue": "org/repo#412"},
+			},
+		}
+		listTerminalWidth = func() int { return 80 }
+		var err error
+		out := captureStdout(t, func() { err = displayAgents(noDecisions, false) })
+		require.NoError(t, err)
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		assert.Equal(t, []string{"NAME", "PHASE", "LAST", "ACTIVITY"}, strings.Fields(lines[0]))
+		assert.Contains(t, lines[1], "feat-auth-oauth-dev")
+		assert.Contains(t, lines[2], "feat-auth-oauth-rev")
+		for _, line := range lines {
+			assert.LessOrEqual(t, len([]rune(line)), 80, line)
+		}
+	})
+
+	t.Run("long NAME is never truncated even on narrow TTY", func(t *testing.T) {
+		longName := "very-long-agent-name-that-must-stay-copy-pasteable-for-scion-look"
+		listTerminalWidth = func() int { return 50 }
+		var err error
+		out := captureStdout(t, func() {
+			err = displayAgents([]api.AgentInfo{{Name: longName, Template: "dev", Phase: "running"}}, false)
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, longName)
+		header := strings.Split(strings.TrimSpace(out), "\n")[0]
+		assert.Equal(t, []string{"NAME", "PHASE", "LAST", "ACTIVITY"}, strings.Fields(header))
+	})
+
+	t.Run("--wide ignores TTY width and keeps all 11 columns", func(t *testing.T) {
+		listTerminalWidth = func() int { return 80 }
+		listWide = true
+		t.Cleanup(func() { listWide = false })
+		var err error
+		out := captureStdout(t, func() { err = displayAgents(agents, false) })
+		require.NoError(t, err)
+		header := strings.Split(strings.TrimSpace(out), "\n")[0]
+		assert.Contains(t, header, "HARNESS-CFG")
+		assert.Contains(t, header, "LABELS")
+	})
+
+	t.Run("non-TTY piped output is unchanged by row width", func(t *testing.T) {
+		// Restore the production listTerminalWidth, which sees os.Pipe() as non-TTY.
+		listTerminalWidth = prevTermWidth
+		var err error
+		out := captureStdout(t, func() { err = displayAgents(agents, false) })
+		require.NoError(t, err)
+		header := strings.Split(strings.TrimSpace(out), "\n")[0]
+		assert.Equal(t, []string{"NAME", "TEMPLATE", "PHASE", "LAST", "ACTIVITY", "DECISIONS", "LABELS"}, strings.Fields(header))
+	})
 }

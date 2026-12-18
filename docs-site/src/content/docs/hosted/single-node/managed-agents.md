@@ -112,7 +112,7 @@ The following commands work with managed agents:
 | `scion look <name>` | View the agent's status and latest output (step types and token usage). |
 | `scion stop <name>` | Cancel the running interaction. |
 | `scion delete <name>` | Delete the agent and its cloud-side resources. |
-| `scion list` | List agents; managed agents show a `managed:google` runtime. |
+| `scion list` | List agents; managed agents show a `managed:google` runtime (pass `--wide` to display the `RUNTIME` column). |
 | `scion logs <name>` | Read logs from the cloud provider (GCP Cloud Logging), not local files. |
 
 ## Limitations
