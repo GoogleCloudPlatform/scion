@@ -552,22 +552,42 @@ function measureAllowedPayload(
     seen.add(val);
     budget.remaining -= 8;
     for (let i = 0; i < val.length; i++) {
-      if (!(i in val)) return false;
-      if (!measureAllowedPayload(val[i], depth + 1, seen, budget)) return false;
+      if (!(i in val)) {
+        seen.delete(val);
+        return false;
+      }
+      if (!measureAllowedPayload(val[i], depth + 1, seen, budget)) {
+        seen.delete(val);
+        return false;
+      }
     }
+    seen.delete(val);
     return true;
   }
   if (isPlainObject(val)) {
     if (seen.has(val)) return false;
     seen.add(val);
     const keys = Object.keys(val);
-    if (keys.length > 20) return false;
-    for (const k of keys) {
-      if (FORBIDDEN_KEYS.has(k)) return false;
-      budget.remaining -= k.length * 2 + 8;
-      if (budget.remaining < 0) return false;
-      if (!measureAllowedPayload(val[k], depth + 1, seen, budget)) return false;
+    if (keys.length > 20) {
+      seen.delete(val);
+      return false;
     }
+    for (const k of keys) {
+      if (FORBIDDEN_KEYS.has(k)) {
+        seen.delete(val);
+        return false;
+      }
+      budget.remaining -= k.length * 2 + 8;
+      if (budget.remaining < 0) {
+        seen.delete(val);
+        return false;
+      }
+      if (!measureAllowedPayload(val[k], depth + 1, seen, budget)) {
+        seen.delete(val);
+        return false;
+      }
+    }
+    seen.delete(val);
     return true;
   }
   return false;

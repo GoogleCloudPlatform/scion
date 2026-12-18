@@ -23,7 +23,11 @@ import {
   HTMLReviewBridge,
   resolveHostThemeTokens,
 } from './html-review-bridge.js';
-import type { HTMLSelectionEvent, HTMLTextSelectionEvent } from './html-review-bridge.js';
+import type {
+  HTMLSelectionEvent,
+  HTMLTextSelectionEvent,
+  HTMLVisibleLayoutEvent,
+} from './html-review-bridge.js';
 
 describe('HTMLReviewBridge', () => {
   it('bootstraps MessageChannel, validates protocol/mountId/file/rects, and destroys cleanly', async () => {
@@ -505,5 +509,163 @@ describe('HTMLReviewBridge', () => {
     // Shared theme token resolver returns a plain token map (empty when scheme differs from host).
     expect(typeof resolveHostThemeTokens('light')).toBe('object');
     expect(typeof resolveHostThemeTokens('dark')).toBe('object');
+  });
+
+  it('accepts valid visibleLayout snapshots and rejects >100 total rects, bad capabilities, NUL bytes, and invalid files (INV-1, INV-2)', async () => {
+    let transferredPort: MessagePort | null = null;
+    let bootstrapMsg: Record<string, unknown> | null = null;
+
+    const fakeIframe = {
+      contentWindow: {
+        postMessage(
+          msg: Record<string, unknown>,
+          _targetOrigin: string,
+          transfer?: Transferable[]
+        ) {
+          bootstrapMsg = msg;
+          transferredPort = (transfer?.[0] as MessagePort) ?? null;
+        },
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const readyEvents: Array<{ file: string; caps: string[] }> = [];
+    const layouts: HTMLVisibleLayoutEvent[] = [];
+    const bridge = new HTMLReviewBridge({
+      onReady: (file, caps) => readyEvents.push({ file, caps }),
+      onVisibleLayout: (ev) => layouts.push(ev),
+    });
+    bridge.setAllowedFiles(['index.html']);
+    expect(bridge.attach(fakeIframe, 'system')).toBe(true);
+
+    const port = transferredPort!;
+    port.start();
+    const env = {
+      protocol: HTML_REVIEW_PROTOCOL,
+      mountId: bootstrapMsg!.mountId,
+      generation: bootstrapMsg!.generation,
+    };
+
+    // Reject ready with control char capability.
+    port.postMessage({
+      ...env,
+      type: 'ready',
+      file: 'index.html',
+      capabilities: ['visible-layout', 'bad\u0007cap'],
+    });
+
+    // Reject ready with > 32 capabilities.
+    port.postMessage({
+      ...env,
+      type: 'ready',
+      file: 'index.html',
+      capabilities: Array.from({ length: 33 }, (_, i) => `cap-${i}`),
+    });
+
+    // Valid ready with visible-layout capability.
+    port.postMessage({
+      ...env,
+      type: 'ready',
+      file: 'index.html',
+      capabilities: ['element-tag', 'visible-layout'],
+    });
+
+    // Reject visibleLayout with > 100 total rects across nested tags + blocks + lines.
+    port.postMessage({
+      ...env,
+      type: 'visibleLayout',
+      file: 'index.html',
+      tags: Array.from({ length: 50 }, (_, i) => ({
+        tag: `t${i}`,
+        rect: { x: 0, y: i, width: 10, height: 10 },
+      })),
+      blocks: [
+        {
+          elementPath: [1, 0],
+          rect: { x: 0, y: 0, width: 100, height: 100 },
+          text: 'hello',
+          lines: Array.from({ length: 50 }, (_, i) => ({
+            start: 0,
+            end: 5,
+            x: 0,
+            y: i,
+            width: 50,
+            height: 10,
+          })),
+        },
+      ],
+      ambiguousTags: [],
+    });
+
+    // Reject visibleLayout with invalid file outside allowedFiles.
+    port.postMessage({
+      ...env,
+      type: 'visibleLayout',
+      file: '../etc/passwd',
+      tags: [],
+      blocks: [],
+      ambiguousTags: [],
+    });
+
+    // Reject visibleLayout with NUL byte in text.
+    port.postMessage({
+      ...env,
+      type: 'visibleLayout',
+      file: 'index.html',
+      tags: [],
+      blocks: [
+        {
+          elementPath: [1, 0],
+          rect: { x: 0, y: 0, width: 50, height: 20 },
+          text: 'bad\0text',
+        },
+      ],
+      ambiguousTags: [],
+    });
+
+    // Reject visibleLayout with unknown field on nested tag item.
+    port.postMessage({
+      ...env,
+      type: 'visibleLayout',
+      file: 'index.html',
+      tags: [
+        {
+          tag: 'pricing-annual',
+          rect: { x: 0, y: 0, width: 50, height: 20 },
+          extraField: 'nope',
+        },
+      ],
+      blocks: [],
+      ambiguousTags: [],
+    });
+
+    // Valid visibleLayout passes.
+    port.postMessage({
+      ...env,
+      type: 'visibleLayout',
+      file: 'index.html',
+      tags: [{ tag: 'pricing-annual', rect: { x: 10, y: 20, width: 200, height: 80 } }],
+      blocks: [
+        {
+          elementPath: [1, 2],
+          rect: { x: 10, y: 120, width: 200, height: 40 },
+          nearestTag: 'pricing-annual',
+          text: 'Annual pricing copy',
+          lines: [{ start: 0, end: 19, x: 10, y: 120, width: 180, height: 18 }],
+        },
+      ],
+      ambiguousTags: ['dup-tag'],
+    });
+
+    await vi.waitFor(() => {
+      expect(readyEvents).toHaveLength(1);
+      expect(layouts).toHaveLength(1);
+    });
+    expect(readyEvents[0].caps).toEqual(['element-tag', 'visible-layout']);
+    expect(layouts[0].tags).toHaveLength(1);
+    expect(layouts[0].blocks[0].lines).toHaveLength(1);
+    expect(layouts[0].ambiguousTags).toEqual(['dup-tag']);
+
+    bridge.destroy();
+    port.close();
   });
 });

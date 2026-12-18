@@ -1271,6 +1271,9 @@ export class ScionPageArtifactDetail extends LitElement {
         gap: 0.4rem;
         font-size: 0.75rem;
       }
+      .html-bubble-popover[data-popover-mode='preview'] {
+        pointer-events: none;
+      }
       .html-bubble-popover-title {
         font-weight: 600;
         color: var(--scion-text);
@@ -5566,17 +5569,17 @@ export class ScionPageArtifactDetail extends LitElement {
       this.htmlPreviewBubbleId = null;
       return;
     }
+    if (this.htmlReviewExpanded && this.htmlMobileRailOpen) {
+      e.preventDefault();
+      this.htmlMobileRailOpen = false;
+      return;
+    }
     if (this.htmlReviewArmed || this.htmlTextSelection) {
       e.preventDefault();
       this.htmlReviewArmed = false;
       this.htmlTextSelection = null;
       this.htmlFloatingPos = null;
       this.htmlBridge?.cancel();
-      return;
-    }
-    if (this.htmlReviewExpanded && this.htmlMobileRailOpen) {
-      e.preventDefault();
-      this.htmlMobileRailOpen = false;
       return;
     }
     if (this.htmlReviewExpanded) {

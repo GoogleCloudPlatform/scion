@@ -403,7 +403,13 @@
 
     var rects = rangeRects(range);
     if (rects.length === 0) return;
-    var anchorRect = rects[rects.length - 1];
+    var lastRect = rects[rects.length - 1];
+    var anchorRect = {
+      x: lastRect.x,
+      y: lastRect.y,
+      width: lastRect.width,
+      height: lastRect.height
+    };
     var startBlock = containingBlock(range.startContainer);
     var endBlock = containingBlock(range.endContainer);
 
