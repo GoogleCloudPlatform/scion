@@ -210,6 +210,9 @@ func WriteHuman(w io.Writer, p *Plan, opts HumanOptions) error {
 		verdict = append(verdict, "capacity not planned (the Runtime Broker's settings were not read)")
 	}
 	fmt.Fprintf(&b, "   Result: %s.\n", strings.Join(verdict, "; "))
+	if p.Refusal != nil {
+		fmt.Fprintf(&b, "\nRefused: %s\n", p.Refusal.Error())
+	}
 
 	_, err := io.WriteString(w, b.String())
 	return err

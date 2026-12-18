@@ -22,6 +22,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 // Co-located conversion (design section 4.8). On a host whose server
@@ -77,6 +80,11 @@ type ColocatedEnv struct {
 	// RemoveCredentials removes one instance's unused credentials files
 	// (privatefs, no link followed).
 	RemoveCredentials func(key string) error
+	// RunningLegacyContainers, when set, lists running scion agent containers
+	// on local container runtimes (Docker/Podman) that carry no flat Runtime
+	// Broker owner label. Used to refuse before Pass 2 writes settings or
+	// flatOwnershipPreflight is reached.
+	RunningLegacyContainers func(ctx context.Context, insts []config.V1RuntimeBrokerInstanceConfig) ([]AgentEntry, error)
 }
 
 // NextColocatedApplyPhase returns the phase a co-located '--apply' runs,
@@ -293,7 +301,7 @@ func ApplyColocated(ctx context.Context, env *Env, ce *ColocatedEnv, in ApplyInp
 	}
 	switch phase {
 	case ColocatedRunning:
-		return colocatedRunning(ctx, env, in)
+		return colocatedRunning(ctx, env, ce, in)
 	case ColocatedStopped:
 		return colocatedStopped(ctx, env, ce, in)
 	case ColocatedCleanup:
@@ -313,10 +321,63 @@ func ApplyColocated(ctx context.Context, env *Env, ce *ColocatedEnv, in ApplyInp
 	}
 }
 
+// CheckColocatedPlanRunningAgents checks a co-located conversion plan for
+// agents that are still running on the legacy Runtime Broker. When any are
+// present, it records a RefuseColocatedRunningAgents refusal on p naming them
+// and returns it; otherwise it returns nil.
+func CheckColocatedPlanRunningAgents(p *Plan) *Refusal {
+	if p == nil || p.HostMode != HostModeColocated || p.Agents == nil {
+		return nil
+	}
+	running := filterRunningAgents(p.Agents.Items)
+	if len(running) == 0 {
+		return nil
+	}
+	ref := refuse(RefuseColocatedRunningAgents)
+	ref.Agents = running
+	p.Refusal = ref
+	return ref
+}
+
+func filterRunningAgents(agents []AgentEntry) []AgentEntry {
+	var running []AgentEntry
+	for _, a := range agents {
+		if state.Phase(a.Phase) == state.PhaseRunning {
+			running = append(running, a)
+		}
+	}
+	return running
+}
+
+func matchCallerRunningAgents(candidates []drainCandidate, callerRefs []string) []AgentEntry {
+	if len(callerRefs) == 0 {
+		return nil
+	}
+	refs := make(map[string]bool, len(callerRefs))
+	for _, raw := range callerRefs {
+		if s := strings.ToLower(strings.TrimSpace(raw)); s != "" {
+			refs[s] = true
+		}
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	var matched []AgentEntry
+	for _, c := range candidates {
+		a := c.entry
+		if refs[strings.ToLower(strings.TrimSpace(a.ID))] ||
+			refs[strings.ToLower(strings.TrimSpace(a.Name))] ||
+			refs[strings.ToLower(strings.TrimSpace(a.Slug))] {
+			matched = append(matched, a)
+		}
+	}
+	return matched
+}
+
 // colocatedRunning: steps 1 and 3 with the server up (P-4 is replaced by
 // "the server is running"), the drained re-checks, then awaiting-stop and
 // the outage text.
-func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, error) {
+func colocatedRunning(ctx context.Context, env *Env, ce *ColocatedEnv, in ApplyInput) (*Report, error) {
 	st, rep, err := startApply(env, in)
 	if rep != nil {
 		return rep, err
@@ -324,6 +385,17 @@ func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, er
 	r := &run{ctx: ctx, env: env, j: st.j, colocated: true}
 	legacyID := st.plan.LegacyBrokerID
 	if in.Drain {
+		if len(in.CallerAgentRefs) > 0 {
+			running, _, _, lref := r.listDrainCandidates(legacyID)
+			if lref != nil {
+				return refused(ModeApply, r.j, lref)
+			}
+			if self := matchCallerRunningAgents(running, in.CallerAgentRefs); len(self) > 0 {
+				ref := refuse(RefuseColocatedRunningAgents)
+				ref.Agents = self
+				return refused(ModeApply, r.j, ref)
+			}
+		}
 		if _, ref := r.drainRunningAgents(st, legacyID, in.Force); ref != nil {
 			return refused(ModeApply, r.j, ref)
 		}
@@ -333,7 +405,19 @@ func colocatedRunning(ctx context.Context, env *Env, in ApplyInput) (*Report, er
 	// skipped); the server is up.
 	collected, ref := r.drainedCollect(legacyID, RefuseNotDrained)
 	if ref != nil {
+		if running := filterRunningAgents(ref.Agents); len(running) > 0 {
+			rref := refuse(RefuseColocatedRunningAgents)
+			rref.Agents = running
+			return refused(ModeApply, r.j, rref)
+		}
 		return refused(ModeApply, r.j, ref)
+	}
+	if !in.Drain && ce != nil && ce.RunningLegacyContainers != nil {
+		if running, cerr := ce.RunningLegacyContainers(ctx, st.insts); cerr == nil && len(running) > 0 {
+			rref := refuse(RefuseColocatedRunningAgents)
+			rref.Agents = running
+			return refused(ModeApply, r.j, rref)
+		}
 	}
 	if ref := r.reconcileWakeListAfterCollect(collected.adoptable); ref != nil {
 		return refused(ModeApply, r.j, ref)
@@ -420,6 +504,13 @@ func colocatedStopped(ctx context.Context, env *Env, ce *ColocatedEnv, in ApplyI
 	q.Now = env.now().UTC()
 	if ref := Q7Check(q); ref != nil {
 		return refused(ModeApply, r.j, ref)
+	}
+	if ce.RunningLegacyContainers != nil {
+		if running, cerr := ce.RunningLegacyContainers(ctx, st.insts); cerr == nil && len(running) > 0 {
+			rref := refuse(RefuseColocatedRunningAgents)
+			rref.Agents = running
+			return refused(ModeApply, r.j, rref)
+		}
 	}
 	if ce.SingleHubReplica {
 		r.j.SingleHubReplica = true

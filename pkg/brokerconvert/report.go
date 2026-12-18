@@ -99,6 +99,9 @@ const (
 	RefuseWakeTargetInvalid   = "wake_target_invalid"
 	RefuseWakeBindingMismatch = "wake_binding_mismatch"
 	RefuseWakeFailed          = "wake_failed"
+
+	// Co-located running agent refusal (ptone/scion#11991).
+	RefuseColocatedRunningAgents = "colocated_running_agents"
 )
 
 var refusalTexts = map[string]string{
@@ -159,6 +162,8 @@ var refusalTexts = map[string]string{
 	RefuseWakeTargetInvalid:   "one or more wake-list entries reference a flat Runtime Broker instance that is missing from the convert journal; refusing to wake",
 	RefuseWakeBindingMismatch: "an agent in the wake list is no longer bound to the converted flat Runtime Broker instance or its recorded project; refusing to start it",
 	RefuseWakeFailed:          "resuming one or more agents from the wake list failed; run 'convert --wake' (or 'convert --apply' on a co-located host) again to retry remaining agents",
+
+	RefuseColocatedRunningAgents: "running agents are still bound to the legacy Runtime Broker; stop or suspend them (or use '--apply --drain' from outside this Hub's agents), or run colocated convert from outside this Hub's agents, then run again",
 }
 
 // RefusalText returns the fixed text for a refusal code.

@@ -120,6 +120,18 @@ Each Runtime Broker instance reports a read-only presentation of its runtime tar
 1. **Remove any remaining agents pinned to the legacy Runtime Broker** — including terminal-phase agents (`stopped`, `error`, `halted`) listed under `Skipped (terminal phase)` in `scion runtime-broker convert --plan` (and `Skipped agents` in `--apply` / `--status`) — using `scion delete <agent>`. Removing them before deleting the broker row avoids stranding them as `runtime_broker_missing` (see [Inconsistent agent placement](#inconsistent-agent-placement)).
 2. **Delete the legacy Runtime Broker row** with `scion hub brokers delete <legacy-broker>` (or `scion runtime-broker deregister` on a standalone broker host). Both commands check for any agents still referencing that broker (including terminal ones) and refuse before prompting or deleting if any remain, naming each agent and pointing to `scion delete`.
 
+##### Running co-located conversion from outside the Hub's agents
+
+Do not drive a co-located conversion from an agent running on the Hub being converted. Because Pass 2 stops the combined Hub and Runtime Broker server and switches the host onto flat instances, `scion runtime-broker convert --plan` and `--apply` detect any agents still running on the legacy Runtime Broker (including an executor agent driving the conversion) and refuse up front (`colocated_running_agents`), naming them before Pass 2 writes `settings.yaml` or flat ownership preflight runs.
+
+To convert a co-located host cleanly:
+
+1. Open an operator shell directly on the co-located host (for example via SSH or a local terminal — never from inside one of the Hub's agents) with a human Hub admin login.
+2. Run `scion runtime-broker convert --plan`. Stop or suspend any running agents named in the output (or plan to use `--apply --drain` in step 3 to suspend them automatically into the wake list; add `--force` only as a human principal if overriding `never-suspend`).
+3. Run Pass 1 while `scion server` is up: `scion runtime-broker convert --apply` (or `scion runtime-broker convert --apply --drain`).
+4. Stop the server (`scion server stop`) and run Pass 2: `scion runtime-broker convert --apply` (add `--single-hub-replica` when the Hub database is Postgres).
+5. Start the converted server (`scion server start`) and run Pass 3 (`scion runtime-broker convert --apply`) to remove unused instance credentials files and resume drained agents.
+
 #### Inconsistent agent placement
 
 Every operation that reaches a Runtime Broker for an existing pinned agent first checks the agent's saved placement: start, restart, stop, suspend, delete, reset-auth, messages, keys, logs, exec, attach, conduit streams and port proxying, workspace sync, and dispatches queued for a Runtime Broker that was offline. Reading the agent (get, list, status) is not checked. The placement is inconsistent when the agent's pin does not name the Runtime Broker it is assigned to, the pin is incomplete, the agent has no Runtime Broker, the Runtime Broker no longer serves a single runtime target, or that Runtime Broker serves another runtime target. The Hub then refuses the operation with `409 runtime_target_pin_stale` (or `409 runtime_target_mismatch`), or with `409 runtime_broker_missing` when the Runtime Broker the agent is pinned to is no longer registered. Nothing is sent to any Runtime Broker, and Scion never looks for another one to run the agent on.
