@@ -252,7 +252,7 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/env/{key}", methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/secrets", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/secrets/{key}", methods: []string{http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete}},
-	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/settings", methods: []string{http.MethodGet, http.MethodPut}},
+	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/settings", methods: []string{http.MethodGet, http.MethodPut, http.MethodPatch}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/conversion-adoption/apply", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/conversion-adoption/rollback", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/agents/{agentId}/launch", methods: []string{http.MethodPost}},
