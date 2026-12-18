@@ -325,7 +325,7 @@ Examples:
 	cmd.Flags().StringVar(&inlineName, "name", "", "Inline policy slug name (default: inline-test)")
 	cmd.Flags().StringVar(&inlineMode, "mode", "", "Inline or override mode: shadow or enforce")
 	cmd.Flags().StringSliceVar(&inlineSurfaces, "policy-surface", nil, "Inline or override policy scope surface(s)")
-	cmd.Flags().StringVar(&stepsFile, "steps-file", "", "YAML or JSON ordered steps file (- for stdin)")
+	cmd.Flags().StringVar(&stepsFile, "steps-file", "", "YAML or JSON ordered steps file (- for stdin); guard: true continues, false skips the policy")
 	cmd.Flags().StringVar(&rule, "rule", "", "Shorthand for a one-step inline/override CEL violation chain")
 	cmd.Flags().StringVar(&ruleFile, "rule-file", "", "Read shorthand one-step inline/override CEL expression from file")
 	cmd.Flags().StringVar(&onUncertain, "on-uncertain", "", "Inline or override fallback outcome on uncertain evaluation")
