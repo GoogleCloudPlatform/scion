@@ -53,6 +53,7 @@ func (s *Shell) AdvancedCapabilities() api.HarnessAdvancedCapabilities {
 			AuthFile:   api.CapabilityField{Support: api.SupportNo, Reason: noLLM},
 			OAuthToken: api.CapabilityField{Support: api.SupportNo, Reason: noLLM},
 			VertexAI:   api.CapabilityField{Support: api.SupportNo, Reason: noLLM},
+			Bedrock:    api.CapabilityField{Support: api.SupportNo, Reason: noLLM},
 		},
 		MCP: api.HarnessMCPCapabilities{
 			Stdio:          api.CapabilityField{Support: api.SupportNo, Reason: noLLM},

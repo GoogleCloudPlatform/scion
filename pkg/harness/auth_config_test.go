@@ -83,6 +83,7 @@ func TestRequiredAuthEnvKeysFromConfig_BuiltInHarnesses(t *testing.T) {
 		{"claude", "api-key", [][]string{{"ANTHROPIC_API_KEY"}}},
 		{"claude", "oauth-token", [][]string{{"CLAUDE_CODE_OAUTH_TOKEN"}}},
 		{"claude", "auth-file", nil},
+		{"claude", "bedrock", [][]string{{"AWS_BEARER_TOKEN_BEDROCK"}, {"AWS_REGION", "AWS_DEFAULT_REGION"}}},
 		{"claude", "vertex-ai", [][]string{{"GOOGLE_CLOUD_PROJECT"}, {"GOOGLE_CLOUD_REGION", "CLOUD_ML_REGION", "GOOGLE_CLOUD_LOCATION"}}},
 		{"claude", "unknown", nil},
 
@@ -124,6 +125,7 @@ func TestRequiredAuthSecretsFromConfig_BuiltInHarnesses(t *testing.T) {
 		{"claude", "", false, true, ""},
 		{"claude", "api-key", false, true, ""},
 		{"claude", "auth-file", false, true, ""},
+		{"claude", "bedrock", false, true, ""},
 		{"claude", "vertex-ai", false, false, "gcloud-adc"},
 		{"claude", "vertex-ai", true, true, ""},
 
@@ -169,9 +171,17 @@ func TestDetectAuthTypeFromEnvVarsFromConfig_Claude(t *testing.T) {
 	}{
 		{"empty", nil, ""},
 		{"only api key", []string{"ANTHROPIC_API_KEY"}, ""},
+		{"only bedrock bearer token", []string{"AWS_BEARER_TOKEN_BEDROCK"}, "bedrock"},
+		{"CLAUDE_CODE_USE_BEDROCK alone does not trigger bedrock", []string{"CLAUDE_CODE_USE_BEDROCK"}, ""},
+		{"CLAUDE_CODE_USE_BEDROCK with oauth picks oauth", []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_OAUTH_TOKEN"}, "oauth-token"},
+		{"CLAUDE_CODE_USE_BEDROCK with GCP picks vertex-ai", []string{"CLAUDE_CODE_USE_BEDROCK", "GOOGLE_CLOUD_PROJECT"}, "vertex-ai"},
+		{"AWS_REGION alone does not trigger bedrock", []string{"AWS_REGION"}, ""},
 		{"only oauth", []string{"CLAUDE_CODE_OAUTH_TOKEN"}, "oauth-token"},
 		{"only GAC", []string{"GOOGLE_APPLICATION_CREDENTIALS"}, "vertex-ai"},
 		{"only GCP_PROJECT", []string{"GOOGLE_CLOUD_PROJECT"}, "vertex-ai"},
+		{"bedrock wins over oauth", []string{"AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_OAUTH_TOKEN"}, "bedrock"},
+		{"bedrock wins over GCP", []string{"AWS_BEARER_TOKEN_BEDROCK", "GOOGLE_CLOUD_PROJECT"}, "bedrock"},
+		{"api key wins over bedrock", []string{"ANTHROPIC_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"}, ""},
 		{"oauth wins over GAC", []string{"CLAUDE_CODE_OAUTH_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"}, "oauth-token"},
 		{"oauth wins over GCP", []string{"CLAUDE_CODE_OAUTH_TOKEN", "GOOGLE_CLOUD_PROJECT"}, "oauth-token"},
 		{"api key wins over GAC", []string{"ANTHROPIC_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"}, ""},

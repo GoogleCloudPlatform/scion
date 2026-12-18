@@ -575,6 +575,23 @@ describe('scion-agent-config-form does not echo an untouched auth type (ptone/sc
     await el.updateComplete;
     expect(el.collectConfigPatch()).toEqual({ auth_selectedType: 'api-key' });
   });
+
+  it('offers and collects bedrock auth type', async () => {
+    const el = await mountAuth();
+    const select = field(el, 'config.auth_selectedType').querySelector(
+      'sl-select'
+    ) as HTMLElement & {
+      value: string;
+    };
+    const values = Array.from(select.querySelectorAll('sl-option')).map((opt) =>
+      opt.getAttribute('value')
+    );
+    expect(values).toContain('bedrock');
+    select.value = 'bedrock';
+    select.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(el.collectConfigPatch()).toEqual({ auth_selectedType: 'bedrock' });
+  });
 });
 
 describe('scion-agent-config-form limitCeilings', () => {

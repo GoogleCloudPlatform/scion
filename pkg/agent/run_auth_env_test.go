@@ -887,3 +887,41 @@ func TestResolveAuthEnvOverlay_MutatesCallerOptsEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestStripProvisionerOwnedBedrockToggle(t *testing.T) {
+	claudeMeta := embeddedHarnessAuthMeta(t, "claude")
+	codexMeta := embeddedHarnessAuthMeta(t, "codex")
+
+	t.Run("strips CLAUDE_CODE_USE_BEDROCK from opts.Env and env secrets for claude", func(t *testing.T) {
+		opts := &api.StartOptions{
+			Env: map[string]string{
+				"CLAUDE_CODE_USE_BEDROCK": "0",
+				"AWS_REGION":              "us-east-1",
+			},
+			ResolvedSecrets: []api.ResolvedSecret{
+				{Name: "CLAUDE_CODE_USE_BEDROCK", Type: "environment", Target: "CLAUDE_CODE_USE_BEDROCK", Value: "1"},
+				{Name: "AWS_BEARER_TOKEN_BEDROCK", Type: "environment", Target: "AWS_BEARER_TOKEN_BEDROCK", Value: "tok"},
+			},
+		}
+		stripProvisionerOwnedBedrockToggle(opts, claudeMeta)
+		if _, exists := opts.Env["CLAUDE_CODE_USE_BEDROCK"]; exists {
+			t.Errorf("CLAUDE_CODE_USE_BEDROCK still in opts.Env: %v", opts.Env)
+		}
+		if opts.Env["AWS_REGION"] != "us-east-1" {
+			t.Errorf("AWS_REGION = %q, want us-east-1", opts.Env["AWS_REGION"])
+		}
+		if len(opts.ResolvedSecrets) != 1 || opts.ResolvedSecrets[0].Name != "AWS_BEARER_TOKEN_BEDROCK" {
+			t.Errorf("ResolvedSecrets = %+v, want only AWS_BEARER_TOKEN_BEDROCK", opts.ResolvedSecrets)
+		}
+	})
+
+	t.Run("leaves harnesses without bedrock auth untouched", func(t *testing.T) {
+		opts := &api.StartOptions{
+			Env: map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"},
+		}
+		stripProvisionerOwnedBedrockToggle(opts, codexMeta)
+		if opts.Env["CLAUDE_CODE_USE_BEDROCK"] != "1" {
+			t.Errorf("expected non-bedrock harness env untouched, got %v", opts.Env)
+		}
+	})
+}

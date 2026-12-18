@@ -60,8 +60,9 @@ Auth type can be explicitly set via `auth_selectedType` in your Scion settings p
 A harness for Anthropic's "Claude Code" agent.
 
 ### Authentication
-Claude supports four authentication methods (auto-detected in this precedence order):
+Claude supports five authentication methods (auto-detected in this precedence order):
 - **API Key** (`api-key`): Set `ANTHROPIC_API_KEY` in your host environment. Scion propagates this to the agent and pre-approves it in `.claude.json` so Claude Code does not prompt for confirmation.
+- **AWS Bedrock** (`bedrock`): Set `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION` (or `AWS_DEFAULT_REGION`; `AWS_REGION` wins when both are set). Scion sets `CLAUDE_CODE_USE_BEDROCK=1`, injects `AWS_BEARER_TOKEN_BEDROCK` from its staged secret file, and exports the resolved region as `AWS_REGION` (see [AWS Bedrock](/scion/local/agent-credentials/#aws-bedrock-bedrock)).
 - **OAuth Token** (`oauth-token`): Set `CLAUDE_CODE_OAUTH_TOKEN` (generate with `claude setup-token`). This is also the token captured automatically after an in-agent `claude setup-token` login.
 - **Auth File** (`auth-file`): Uses `~/.claude/.credentials.json` (file-secret key `CLAUDE_AUTH`) if available.
 - **Vertex AI** (`vertex-ai`): Uses Google Cloud's Vertex AI endpoint with ADC, a GCP project (`GOOGLE_CLOUD_PROJECT`) and a region. Both the project and the region are required. The region is read from `GOOGLE_CLOUD_LOCATION`, then `GOOGLE_CLOUD_REGION`, then `CLOUD_ML_REGION`, with a warning when the first two are set to different values (see [Vertex Model Garden](/scion/local/agent-credentials/#vertex-model-garden-vertex-ai)). Scion translates the project to `ANTHROPIC_VERTEX_PROJECT_ID` and the region to `CLOUD_ML_REGION` during container provisioning, for Claude Code's native Vertex AI client.
@@ -433,6 +434,7 @@ The following table summarizes the capabilities supported by each agent harness 
 | **Auth: OAuth Token** | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **Auth: Auth File** | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅² | ✅ | ❌ | ✅ |
 | **Auth: Vertex AI** | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ |
+| **Auth: AWS Bedrock** | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
 * **Resume with Prompt**: Ability to provide a new task/prompt when resuming an existing session.
 * **Interject**: Interrupt an active agent turn before delivering a message (`scion message <agent> --interrupt`), using the harness's configured `interrupt_key` or `interrupt_sequence` via tmux.
@@ -441,7 +443,7 @@ The following table summarizes the capabilities supported by each agent harness 
 * **OpenTelemetry**: Specific events vary by harness and native emitter schema.
 * **MCP**: Universal `mcp_servers` provisioning via each harness's `provision.py`. Only Claude Code (`claude`) supports project-scoped MCP (`~/.claude.json`); all other MCP-capable harnesses merge project-scoped entries into their user-level global MCP config. ◐ = *partial*: Codex and Muse Code map `sse` onto their HTTP / `streamable_http` transport, and pi supports `stdio` and `streamable-http` only (skipping legacy `sse`).
 * **System Prompt Override**: Support for providing a custom system prompt to the agent (e.g. via `system_prompt.md`). The `gemini-cli` harness has full support via `~/.gemini/system_prompt.md`. ◐ = *partial* — the harness has no native system-prompt flag, so Scion prepends the system prompt to the harness's instructions file: `AGENTS.md` for Hermes and Muse Code, `GEMINI.md` for Antigravity, and `copilot-instructions.md` for Copilot. pi is also ◐ for a different reason: it reads the system prompt natively from `~/.pi/agent/APPEND_SYSTEM.md`, which pi *appends to its own default system prompt* rather than replacing it.
-* **Auth types**: The universal auth types (`api-key`, `oauth-token`, `auth-file`, `vertex-ai`) each harness accepts. Set an explicit type with `--harness-auth` or `auth_selectedType`; otherwise Scion auto-detects. See [Harness Authentication](/scion/local/agent-credentials/).
+* **Auth types**: The universal auth types (`api-key`, `oauth-token`, `auth-file`, `vertex-ai`, `bedrock`) each harness accepts. Set an explicit type with `--harness-auth` or `auth_selectedType`; otherwise Scion auto-detects. See [Harness Authentication](/scion/local/agent-credentials/).
     * ¹ **Copilot** authenticates with a **GitHub token** (`COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`) under the `api-key` type, not an LLM-provider key.
     * ² **Antigravity**'s `oauth-token` default type is a **file-based** OAuth token (`AGY_TOKEN` at `~/.gemini/antigravity-cli/antigravity-oauth-token`), captured under the auth-file capability — it does not accept a raw injected OAuth token the way Claude does.
 * ³ **Pi column**: taken from `harnesses/pi/config.yaml` and the bundle's unit tests; none of it has yet been verified against a live pi under Scion. `?` marks cells that need that live check (interjecting with Escape, enqueueing through terminal paste/Enter delivery, resuming with a new prompt, and hook support beyond the bridge's unit-tested events).

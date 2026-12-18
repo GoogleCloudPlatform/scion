@@ -6141,6 +6141,7 @@ export class ScionPageAdminServerConfig extends LitElement {
                               'oauth-token': 'OAuth Token',
                               'auth-file': 'Harness credential file',
                               'vertex-ai': 'Vertex Model Garden',
+                              bedrock: 'AWS Bedrock',
                               none: 'No Authentication',
                             }[this.defaultHarnessAuth] || this.defaultHarnessAuth
                           : 'None',
@@ -6156,6 +6157,7 @@ export class ScionPageAdminServerConfig extends LitElement {
                             <sl-option value="oauth-token">OAuth Token</sl-option>
                             <sl-option value="auth-file">Harness credential file</sl-option>
                             <sl-option value="vertex-ai">Vertex Model Garden</sl-option>
+                            <sl-option value="bedrock">AWS Bedrock</sl-option>
                             <sl-option value="none">No Authentication</sl-option>
                           </sl-select>`
                       )
@@ -6166,6 +6168,7 @@ export class ScionPageAdminServerConfig extends LitElement {
                               'oauth-token': 'OAuth Token',
                               'auth-file': 'Harness credential file',
                               'vertex-ai': 'Vertex Model Garden',
+                              bedrock: 'AWS Bedrock',
                               none: 'No Authentication',
                             }[this.defaultHarnessAuth] || this.defaultHarnessAuth
                           : 'None'

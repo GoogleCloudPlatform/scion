@@ -415,6 +415,7 @@ const HARNESS_AUTH_OPTIONS: ReadonlyArray<AgentConfigOption> = [
   { value: 'api-key', label: 'Provider API Key' },
   { value: 'oauth-token', label: 'OAuth Token (env var)' },
   { value: 'vertex-ai', label: 'Vertex Model Garden' },
+  { value: 'bedrock', label: 'AWS Bedrock' },
   { value: 'auth-file', label: 'Harness credential file' },
   { value: 'none', label: 'No Authentication' },
 ];

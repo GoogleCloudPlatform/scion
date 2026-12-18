@@ -17,6 +17,8 @@ package runtime
 import (
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -428,6 +430,37 @@ func TestSubstrateEgressHostnames_ClaudeResolveAuthEndToEnd(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("staged bedrock secret suppresses vertex egress host when GCP env also present", func(t *testing.T) {
+		homeDir := t.TempDir()
+		inputsDir := filepath.Join(homeDir, ".scion", "harness", "inputs")
+		if err := os.MkdirAll(inputsDir, 0o700); err != nil {
+			t.Fatalf("mkdir inputs: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(inputsDir, "auth-candidates.json"),
+			[]byte(`{"env_secret_files":{"AWS_BEARER_TOKEN_BEDROCK":"$HOME/.scion/harness/secrets/AWS_BEARER_TOKEN_BEDROCK"}}`), 0o600); err != nil {
+			t.Fatalf("write auth-candidates.json: %v", err)
+		}
+		cfg := RunConfig{
+			Name:         "test-agent-bedrock-staged",
+			UnixUsername: "scion",
+			HomeDir:      homeDir,
+			Harness:      claudeHarness,
+			Env: []string{
+				"GOOGLE_CLOUD_PROJECT=my-project",
+				"GOOGLE_CLOUD_LOCATION=us-east5",
+				"AWS_REGION=us-east-1",
+			},
+		}
+		env := buildBootstrapEnv(cfg)
+		hosts, err := substrateEgressHostnames(cfg, env, config.V1SubstrateConfig{})
+		if err != nil {
+			t.Fatalf("substrateEgressHostnames() error = %v", err)
+		}
+		if containsHost(hosts, "us-east5-aiplatform.googleapis.com") {
+			t.Errorf("substrateEgressHostnames() = %v, Vertex host should be suppressed by staged Bedrock credentials", hosts)
+		}
+	})
 }
 
 // TestSubstrateEgressHostnames_InvalidVertexRegionRefused is the

@@ -587,6 +587,7 @@ func printHarnessConfigCapabilities(w io.Writer, caps *api.HarnessAdvancedCapabi
 		{"auth.auth_file", caps.Auth.AuthFile},
 		{"auth.oauth_token", caps.Auth.OAuthToken},
 		{"auth.vertex_ai", caps.Auth.VertexAI},
+		{"auth.bedrock", caps.Auth.Bedrock},
 		{"mcp.stdio", caps.MCP.Stdio},
 		{"mcp.sse", caps.MCP.SSE},
 		{"mcp.streamable_http", caps.MCP.StreamableHTTP},

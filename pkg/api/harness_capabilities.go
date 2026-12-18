@@ -54,6 +54,7 @@ type HarnessAuthCapabilities struct {
 	AuthFile   CapabilityField `json:"auth_file" yaml:"auth_file" koanf:"auth_file"`
 	OAuthToken CapabilityField `json:"oauth_token" yaml:"oauth_token" koanf:"oauth_token"`
 	VertexAI   CapabilityField `json:"vertex_ai" yaml:"vertex_ai" koanf:"vertex_ai"`
+	Bedrock    CapabilityField `json:"bedrock" yaml:"bedrock" koanf:"bedrock"`
 }
 
 // HarnessMCPCapabilities describes MCP transport support for a harness.

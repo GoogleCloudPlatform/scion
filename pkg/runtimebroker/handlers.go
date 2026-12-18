@@ -7543,9 +7543,10 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 			// ANTHROPIC_API_KEY for claude) always wins over the identity
 			// leg — shared with pkg/agent's Start(), which uses the same
 			// function to select the auth type actually wired into the
-			// container. One exception to file-first: for an api-key
+			// container. Two exceptions to file-first: for an api-key
 			// default harness, an API key beats a gcloud-adc (vertex-ai)
-			// file credential (ptone/scion#4559).
+			// file credential (ptone/scion#4559), and bedrock
+			// (AWS_BEARER_TOKEN_BEDROCK) beats both auth-file and gcloud-adc.
 			if detected := harness.AutoDetectAuthType(authMeta, fileSecretNames, resolvedEnvKeys, gcpSAAssigned); detected != "" {
 				authType = detected
 			} else if satisfied := harness.SatisfiedAuthType(authMeta, resolvedEnvKeys, fileSecretNames, nil, fileSecretTargets, gcpSAAssigned); satisfied != "" {

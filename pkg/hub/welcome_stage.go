@@ -733,7 +733,7 @@ func welcomeAgentConfigFile(root *os.Root, tpl string) (string, error) {
 
 // welcomeAllowedAuthTypes is the agent schema's auth_selectedType enum
 // (pkg/config/schemas/agent-v1.schema.json).
-var welcomeAllowedAuthTypes = map[string]bool{"api-key": true, "oauth-token": true, "auth-file": true, "vertex-ai": true}
+var welcomeAllowedAuthTypes = map[string]bool{"api-key": true, "oauth-token": true, "auth-file": true, "vertex-ai": true, "bedrock": true}
 
 // welcomeCheckTemplateAuth refuses a staged template whose agent config sets
 // an auth type outside the agent schema's enum, so the no-auth sentinel

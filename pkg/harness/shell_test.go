@@ -60,7 +60,8 @@ func TestShellHarness(t *testing.T) {
 		t.Errorf("Resume.Support = %q, want %q", caps.Resume.Support, api.SupportYes)
 	}
 	if caps.Auth.APIKey.Support != api.SupportNo || caps.Auth.AuthFile.Support != api.SupportNo ||
-		caps.Auth.OAuthToken.Support != api.SupportNo || caps.Auth.VertexAI.Support != api.SupportNo {
+		caps.Auth.OAuthToken.Support != api.SupportNo || caps.Auth.VertexAI.Support != api.SupportNo ||
+		caps.Auth.Bedrock.Support != api.SupportNo {
 		t.Errorf("expected all Auth capabilities SupportNo, got %+v", caps.Auth)
 	}
 	if caps.Limits.MaxTurns.Support != api.SupportNo || caps.Limits.MaxModelCalls.Support != api.SupportNo {

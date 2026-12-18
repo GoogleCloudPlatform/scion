@@ -331,15 +331,16 @@ func buildBootstrapEnvForSubstrate(cfg RunConfig, sc config.V1SubstrateConfig) m
 // declarative config.HarnessAuthMetadata (for example builtin harnesses in
 // tests). ContainerScriptHarness instances use their live AuthMetadata() table.
 var fallbackHarnessAuthPlaceholderTypes = map[string]string{
-	"ANTHROPIC_API_KEY":       "api-key",
-	"OPENAI_API_KEY":          "api-key",
-	"CODEX_API_KEY":           "api-key",
-	"GEMINI_API_KEY":          "api-key",
-	"GOOGLE_API_KEY":          "api-key",
-	"XAI_API_KEY":             "api-key",
-	"META_API_KEY":            "api-key",
-	"COPILOT_GITHUB_TOKEN":    "api-key",
-	"CLAUDE_CODE_OAUTH_TOKEN": "oauth-token",
+	"ANTHROPIC_API_KEY":        "api-key",
+	"OPENAI_API_KEY":           "api-key",
+	"CODEX_API_KEY":            "api-key",
+	"GEMINI_API_KEY":           "api-key",
+	"GOOGLE_API_KEY":           "api-key",
+	"XAI_API_KEY":              "api-key",
+	"META_API_KEY":             "api-key",
+	"COPILOT_GITHUB_TOKEN":     "api-key",
+	"CLAUDE_CODE_OAUTH_TOKEN":  "oauth-token",
+	"AWS_BEARER_TOKEN_BEDROCK": "bedrock",
 }
 
 func shouldSuppressEgressPlaceholder(key string, cfg RunConfig, prePlaceholderEnv map[string]string) bool {
@@ -431,7 +432,7 @@ func hasCompetingHarnessAuth(key string, cfg RunConfig, authMeta *config.Harness
 		if cfg.ResolvedAuth != nil {
 			resolvedFiles = cfg.ResolvedAuth.Files
 		}
-		if _, usesVertex, err := harness.ResolveVertexAIHost(harnessName, prePlaceholderEnv, resolvedFiles); err == nil && usesVertex {
+		if _, usesVertex, err := harness.ResolveVertexAIHostWithStaged(harnessName, prePlaceholderEnv, stagedEnv, resolvedFiles); err == nil && usesVertex {
 			return true
 		}
 	}
@@ -467,7 +468,10 @@ func hasCompetingFallbackAuth(key string, cfg RunConfig, prePlaceholderEnv map[s
 
 	switch key {
 	case "ANTHROPIC_API_KEY":
-		if _, usesVertex, err := harness.ResolveVertexAIHost(harnessName, prePlaceholderEnv, resolvedFiles); err == nil && usesVertex {
+		if _, usesVertex, err := harness.ResolveVertexAIHostWithStaged(harnessName, prePlaceholderEnv, stagedEnv, resolvedFiles); err == nil && usesVertex {
+			return true
+		}
+		if harness.IsClaudeBedrockRuntimeActive(prePlaceholderEnv, stagedEnv) {
 			return true
 		}
 		if prePlaceholderEnv["CLAUDE_CODE_OAUTH_TOKEN"] != "" {

@@ -2061,3 +2061,63 @@ func TestContainerScriptHarness_ManifestCarriesThinkingBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestContainerScriptHarness_ApplyAuthSettings_AWSRegionNotStagedForNonBedrock(t *testing.T) {
+	t.Run("non-bedrock api-key does not stage AWS_REGION or AWS_DEFAULT_REGION", func(t *testing.T) {
+		h := newClaudeHarness(t)
+		agentHome := t.TempDir()
+		resolved, err := h.ResolveAuth(api.AuthConfig{
+			SelectedType: "api-key",
+			EnvVars: map[string]string{
+				"ANTHROPIC_API_KEY":  "sk-ant-test",
+				"AWS_REGION":         "us-west-2",
+				"AWS_DEFAULT_REGION": "eu-west-1",
+			},
+		})
+		if err != nil {
+			t.Fatalf("ResolveAuth: %v", err)
+		}
+		if _, exists := resolved.EnvVars["CLAUDE_CODE_USE_BEDROCK"]; exists {
+			t.Error("ResolveAuth must not synthesise CLAUDE_CODE_USE_BEDROCK")
+		}
+		if err := h.ApplyAuthSettings(agentHome, resolved); err != nil {
+			t.Fatalf("ApplyAuthSettings: %v", err)
+		}
+		for _, k := range []string{"AWS_REGION", "AWS_DEFAULT_REGION"} {
+			if _, err := os.Stat(filepath.Join(agentHome, ".scion", "harness", "secrets", k)); !os.IsNotExist(err) {
+				t.Errorf("secret file %s should not exist for non-bedrock auth (stat err=%v)", k, err)
+			}
+		}
+		for _, name := range h.StagedSecretNames() {
+			if name == "AWS_REGION" || name == "AWS_DEFAULT_REGION" {
+				t.Errorf("StagedSecretNames() unexpectedly contains %s: %v", name, h.StagedSecretNames())
+			}
+		}
+	})
+
+	t.Run("bedrock stages AWS_REGION alongside AWS_BEARER_TOKEN_BEDROCK", func(t *testing.T) {
+		h := newClaudeHarness(t)
+		agentHome := t.TempDir()
+		resolved, err := h.ResolveAuth(api.AuthConfig{
+			SelectedType: "bedrock",
+			EnvVars: map[string]string{
+				"AWS_BEARER_TOKEN_BEDROCK": "bedrock-token",
+				"AWS_REGION":               "us-east-1",
+			},
+		})
+		if err != nil {
+			t.Fatalf("ResolveAuth: %v", err)
+		}
+		if _, exists := resolved.EnvVars["CLAUDE_CODE_USE_BEDROCK"]; exists {
+			t.Error("ResolveAuth must not synthesise CLAUDE_CODE_USE_BEDROCK")
+		}
+		if err := h.ApplyAuthSettings(agentHome, resolved); err != nil {
+			t.Fatalf("ApplyAuthSettings: %v", err)
+		}
+		for _, k := range []string{"AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION"} {
+			if _, err := os.Stat(filepath.Join(agentHome, ".scion", "harness", "secrets", k)); err != nil {
+				t.Errorf("expected staged secret file %s for bedrock auth: %v", k, err)
+			}
+		}
+	})
+}
