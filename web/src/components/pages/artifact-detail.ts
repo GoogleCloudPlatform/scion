@@ -5761,6 +5761,7 @@ export class ScionPageArtifactDetail extends LitElement {
     if (!sel) return;
     this.htmlTextSelection = null;
     this.htmlFloatingPos = null;
+    this.htmlBridge?.cancel();
     const panel = this.shadowRoot?.querySelector(
       'scion-html-review-panel'
     ) as HTMLReviewPanelElement | null;
