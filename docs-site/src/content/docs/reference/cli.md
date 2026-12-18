@@ -2300,6 +2300,24 @@ Manage Hub-scoped System One provider instances through the running Hub's admini
         - `--max-input-tokens <int>`: Maximum input token ceiling.
         - `--call-timeout <duration>`: Per-call timeout ceiling as a Go duration (for example `5s`).
         - `--enabled=<true|false>`: Enable the instance immediately upon creation (default `true`).
+    - `update <name>`: Partially update mutable configuration or rotate credentials in place on an existing System One provider instance (`PATCH /api/v1/admin/system-one/instances/{name}`). Instance name, adapter, and authentication mode are immutable. Omitted flags preserve their stored values.
+        - `--model <id>`: Provider model identifier.
+        - `--endpoint <https-url>`: Provider base HTTPS URL (owned API-key instances only; empty string resets to the adapter default; custom endpoints are refused for named-secret and `google_access_token` instances).
+        - `--location <string>`: Provider location or region.
+        - `--key-file <path|->`: Path to a file containing the replacement provider API key, or `-` for standard input (owned API-key instances only; never passed via value-bearing flags or positional arguments).
+        - `--key-stdin`: Read the replacement provider API key from standard input (owned API-key instances only).
+        - `--secret-name <name>`: Provider-approved named Hub/project secret key (named-secret instances only).
+        - `--secret-scope <hub|project|project_or_hub>`: Named-secret lookup scope (named-secret instances only).
+        - `--auth-scope <url>`: OAuth2 scope URL for `google_access_token` instances (repeatable; replaces stored scopes).
+        - `--quota-project <id>`: GCP billing/quota project ID for `google_access_token` instances (pass `""` to clear).
+        - `--option <key=value>`: Non-secret adapter option (repeatable; replaces stored user-visible options).
+        - `--clear-options`: Clear all stored user-visible adapter options (mutually exclusive with `--option`).
+        - `--max-in-flight <int>`: Maximum concurrent evaluations (`0` resets to default).
+        - `--rate-per-sec <float>`: Sustained evaluation rate limit per second (`0` resets to default).
+        - `--max-input-tokens <int>`: Maximum input token ceiling (`0` resets to default).
+        - `--call-timeout <duration>`: Per-call timeout ceiling as a Go duration (empty string resets to default).
+        - `--enabled=<true|false>`: Enable or disable the instance.
+        - `--expected-revision <int>`: Require the stored revision to match before updating (`409` on mismatch).
     - `list`: List configured System One provider instances (`GET /api/v1/admin/system-one/instances`), printing credential-free metadata (`name`, `adapter`, `model`, `endpoint`, `auth.kind`, `auth.secretName`, `enabled`, `updatedAt`).
         - `--adapter <name>`: Filter by provider adapter name.
         - `--enabled=<true|false>`: Filter by enabled state.
@@ -2316,7 +2334,7 @@ Manage Hub-scoped System One provider instances through the running Hub's admini
         - `--rule-id <string>`: Optional rule identifier recorded in evaluation provenance.
         - `--param <key=value>`: Optional rule parameter binding (repeatable).
 
-All four subcommands honor `--format json`.
+All five subcommands honor `--format json`.
 
 **Examples:**
 
@@ -2330,6 +2348,12 @@ scion admin system-one instance create gemini-main --adapter gemini_decisions --
 
 # List configured instances
 scion admin system-one instance list
+
+# Update model and concurrency limit on an existing instance
+scion admin system-one instance update typesafe-main --model jev-1.15.0 --max-in-flight 16
+
+# Rotate an owned API key from stdin with optimistic concurrency
+scion admin system-one instance update typesafe-main --key-stdin --expected-revision 2 < /path/to/new-typesafe.key
 
 # List models reported by a TypeSafe provider instance
 scion admin system-one instance probe typesafe-main --models

@@ -208,9 +208,10 @@ var CollectionTargetClasses = map[string][]TargetClassKind{
 	// issuance and revoke-all target the same hub-level collection.
 	"test_identity.issue_admin": {TargetClassKindHubResource}, "test_identity.issue_super_admin": {TargetClassKindHubResource},
 	// system_one_instance.* — read/create authorize against the hub-scoped
-	// collection target; delete/execute target an existing named instance.
+	// collection target; update/delete/execute target an existing named instance.
 	"system_one_instance.read":    {TargetClassKindHubResource},
 	"system_one_instance.create":  {TargetClassKindHubResource},
+	"system_one_instance.update":  {},
 	"system_one_instance.delete":  {},
 	"system_one_instance.execute": {},
 	"hub.github_app.read":         {TargetClassKindHubResource}, "hub.github_app.update": {TargetClassKindHubResource},

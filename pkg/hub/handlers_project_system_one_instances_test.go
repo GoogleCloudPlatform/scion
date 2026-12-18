@@ -386,15 +386,17 @@ func TestProjectSystemOneInstances_UnknownInstanceAndDeletePrune(t *testing.T) {
 	addRec := doRequestAsUser(t, srv, admin, http.MethodPut, basePath+"/reusable-inst", nil)
 	require.Equal(t, http.StatusOK, addRec.Code, addRec.Body.String())
 
-	// Handler-level immutability check (rev3-hub O3 addendum): PUT/PATCH on the
-	// admin instance endpoint are refused (405 Method Not Allowed) and leave
-	// both the instance and project allowlist intact.
-	for _, method := range []string{http.MethodPut, http.MethodPatch} {
-		renameRec := doRequestAsUser(t, srv, admin, method, systemOneAdminPath+"/reusable-inst", map[string]any{
-			"name": "reusable-inst-renamed",
-		})
-		assert.Equal(t, http.StatusMethodNotAllowed, renameRec.Code, "method=%s body=%s", method, renameRec.Body.String())
-	}
+	// Handler-level immutability check: PUT is refused (405 Method Not Allowed)
+	// and PATCH attempting to rename the instance is refused (400 Bad Request),
+	// leaving both the instance and project allowlist intact.
+	putRenameRec := doRequestAsUser(t, srv, admin, http.MethodPut, systemOneAdminPath+"/reusable-inst", map[string]any{
+		"name": "reusable-inst-renamed",
+	})
+	assert.Equal(t, http.StatusMethodNotAllowed, putRenameRec.Code, "method=PUT body=%s", putRenameRec.Body.String())
+	patchRenameRec := doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/reusable-inst", map[string]any{
+		"name": "reusable-inst-renamed",
+	})
+	assert.Equal(t, http.StatusBadRequest, patchRenameRec.Code, "method=PATCH body=%s", patchRenameRec.Body.String())
 	gotBeforeDelete, err := s.GetProjectSystemOneInstances(ctx, proj.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"reusable-inst"}, gotBeforeDelete)

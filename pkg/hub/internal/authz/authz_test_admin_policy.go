@@ -284,6 +284,7 @@ var TestAdminPermissionPolicy = map[string]TestAdminPolicy{
 	// admin test identities.
 	"system_one_instance.read":    TestAdminPolicyDeny,
 	"system_one_instance.create":  TestAdminPolicyDeny,
+	"system_one_instance.update":  TestAdminPolicyDeny,
 	"system_one_instance.delete":  TestAdminPolicyDeny,
 	"system_one_instance.execute": TestAdminPolicyDeny,
 

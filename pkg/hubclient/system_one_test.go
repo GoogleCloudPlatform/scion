@@ -114,6 +114,31 @@ func TestSystemOne_CreateListGetDelete(t *testing.T) {
 				CreatedAt: now,
 				UpdatedAt: now,
 			})
+		case http.MethodPatch:
+			var req UpdateSystemOneInstanceRequest
+			dec := json.NewDecoder(r.Body)
+			dec.DisallowUnknownFields()
+			require.NoError(t, dec.Decode(&req))
+			require.NotNil(t, req.Model)
+			assert.Equal(t, "jev-1.15.0", *req.Model)
+			require.NotNil(t, req.ExpectedRevision)
+			assert.Equal(t, int64(2), *req.ExpectedRevision)
+			require.NotNil(t, req.Auth)
+			assert.Equal(t, fakeSecret, req.Auth.APIKey)
+
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(SystemOneInstance{
+				ID:        "inst-123",
+				Name:      "ts-main",
+				Adapter:   "typesafe",
+				Model:     *req.Model,
+				Endpoint:  "https://api.typesafe.ai",
+				Auth:      SystemOneInstanceAuthDTO{Kind: "api_key", SecretName: "systemone.instance.inst-123"},
+				Enabled:   true,
+				Revision:  3,
+				CreatedAt: now,
+				UpdatedAt: now,
+			})
 		case http.MethodDelete:
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -166,6 +191,17 @@ func TestSystemOne_CreateListGetDelete(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ts-main", got.Name)
 	assert.Equal(t, int64(2), got.Revision)
+
+	newModel := "jev-1.15.0"
+	expRev := int64(2)
+	updated, err := c.SystemOne().UpdateInstance(ctx, "ts-main", &UpdateSystemOneInstanceRequest{
+		Model:            &newModel,
+		ExpectedRevision: &expRev,
+		Auth:             &UpdateSystemOneInstanceAuthRequest{APIKey: fakeSecret},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "jev-1.15.0", updated.Model)
+	assert.Equal(t, int64(3), updated.Revision)
 
 	require.NoError(t, c.SystemOne().DeleteInstance(ctx, "ts-main"))
 
@@ -358,6 +394,11 @@ func TestSystemOne_WritesDoNotRetry(t *testing.T) {
 	assert.Equal(t, int32(1), hits.Load())
 
 	hits.Store(0)
+	_, err = c.SystemOne().UpdateInstance(ctx, "ts", &UpdateSystemOneInstanceRequest{})
+	require.Error(t, err)
+	assert.Equal(t, int32(1), hits.Load())
+
+	hits.Store(0)
 	_, err = c.SystemOne().ProbeInstance(ctx, "ts", &ProbeSystemOneInstanceRequest{Models: true})
 	require.Error(t, err)
 	assert.Equal(t, int32(1), hits.Load())
@@ -371,6 +412,10 @@ func TestSystemOne_ValidationAndRedaction(t *testing.T) {
 	_, err = c.SystemOne().CreateInstance(ctx, nil)
 	require.Error(t, err)
 	_, err = c.SystemOne().GetInstance(ctx, "")
+	require.Error(t, err)
+	_, err = c.SystemOne().UpdateInstance(ctx, "", &UpdateSystemOneInstanceRequest{})
+	require.Error(t, err)
+	_, err = c.SystemOne().UpdateInstance(ctx, "ts", nil)
 	require.Error(t, err)
 	err = c.SystemOne().DeleteInstance(ctx, "")
 	require.Error(t, err)
@@ -401,9 +446,17 @@ func TestSystemOne_ValidationAndRedaction(t *testing.T) {
 		Probe:     &ProbeSystemOneInput{Text: sentinelText},
 		ProbeText: &sentinelText,
 	}
+	updReq := UpdateSystemOneInstanceRequest{
+		APIKey: sentinelKey,
+		Auth: &UpdateSystemOneInstanceAuthRequest{
+			APIKey: sentinelKey,
+		},
+	}
 	logger.Info("requests",
 		slog.Any("create", createReq),
 		slog.Any("auth", *createReq.Auth),
+		slog.Any("update", updReq),
+		slog.Any("update_auth", *updReq.Auth),
 		slog.Any("probe", probeReq),
 		slog.Any("probe_input", *probeReq.Probe),
 	)

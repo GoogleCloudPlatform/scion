@@ -456,6 +456,7 @@ var windowsAllowed = map[string]bool{
 	"admin.system-one":                 true,
 	"admin.system-one.instance":        true,
 	"admin.system-one.instance.create": true,
+	"admin.system-one.instance.update": true,
 	"admin.system-one.instance.list":   true,
 	"admin.system-one.instance.delete": true,
 	"admin.system-one.instance.probe":  true,
