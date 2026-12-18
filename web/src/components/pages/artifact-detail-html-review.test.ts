@@ -208,6 +208,7 @@ describe('ScionPageArtifactDetail HTML review (#12091)', () => {
     await vi.waitFor(() => {
       expect(el.shadowRoot!.querySelector('.html-expand-toggle')).not.toBeNull();
       expect(el.shadowRoot!.querySelector('.html-show-feedback-toggle')).not.toBeNull();
+      expect(el.shadowRoot!.querySelector('scion-html-review-panel')).not.toBeNull();
     });
 
     // Review ON: Open in new tab points to pinned /v/2?review=expanded with no capability or draft text.
