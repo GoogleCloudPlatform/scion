@@ -286,6 +286,15 @@ func (s *Server) validateAgentConfigPatch(ctx context.Context, w http.ResponseWr
 			})
 			return false
 		}
+		if len(cfg.MCPServers) > 0 {
+			if err := api.ValidateMCPServers(cfg.MCPServers); err != nil {
+				writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), map[string]interface{}{
+					"field":  "mcp_servers",
+					"fields": map[string]interface{}{"mcp_servers": err.Error()},
+				})
+				return false
+			}
+		}
 	}
 	resolvedHarness, harnessCaps := s.resolveAgentHarnessCapabilities(ctx, agent)
 	if issues := validateConfigAgainstHarnessCapabilities(cfg, harnessCaps); len(issues) > 0 {

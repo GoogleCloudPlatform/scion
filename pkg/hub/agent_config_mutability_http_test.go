@@ -920,6 +920,74 @@ func TestAgentConfigPatch_RemovedEntriesWarnings(t *testing.T) {
 	assert.Empty(t, resp.Warnings, "%v", resp.Warnings)
 	assert.Equal(t, []string{"config.mcp_servers", "config.volumes"}, resp.Disposition.Applied)
 	assert.Empty(t, resp.Disposition.HeldForReincarnate)
+
+	// Disabling a previously enabled MCP server triggers the reincarnation warning
+	// and heldForReincarnate classification.
+	resp, code, body = patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+		"config": map[string]interface{}{
+			"mcp_servers": map[string]interface{}{
+				"docs": map[string]interface{}{"transport": "stdio", "command": "docs"},
+				"wiki": map[string]interface{}{"transport": "stdio", "command": "wiki", "disabled": true},
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, code, body)
+	require.Len(t, resp.Warnings, 1, "%v", resp.Warnings)
+	assert.Contains(t, resp.Warnings[0], "config.mcp_servers: removed wiki now; the agent keeps those MCP servers until the next reincarnation")
+	assert.Equal(t, []string{"config.mcp_servers"}, resp.Disposition.HeldForReincarnate)
+}
+
+func TestAgentMCPServersValidation_CreateAndPatch(t *testing.T) {
+	disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
+	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	agent := newEditTestAgent(t, s, project, broker, state.PhaseStopped)
+
+	// PATCH rejects invalid mcp_servers (missing transport, cross-transport fields, bad name) with 422.
+	for _, tc := range []struct {
+		name string
+		mcp  map[string]interface{}
+	}{
+		{"missing transport", map[string]interface{}{"docs": map[string]interface{}{"command": "docs"}}},
+		{"stdio with url", map[string]interface{}{"docs": map[string]interface{}{"transport": "stdio", "command": "docs", "url": "https://example.com"}}},
+		{"sse missing url", map[string]interface{}{"docs": map[string]interface{}{"transport": "sse"}}},
+		{"invalid name", map[string]interface{}{"bad name": map[string]interface{}{"transport": "stdio", "command": "docs"}}},
+		{"disabled invalid server", map[string]interface{}{"docs": map[string]interface{}{"transport": "stdio", "disabled": true}}},
+	} {
+		t.Run("patch_"+tc.name, func(t *testing.T) {
+			_, code, body := patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+				"config": map[string]interface{}{"mcp_servers": tc.mcp},
+			})
+			assert.Equal(t, http.StatusUnprocessableEntity, code, body)
+			assert.Contains(t, body, "mcp_servers")
+		})
+	}
+
+	// PATCH accepts valid mcp_servers including disabled:true.
+	_, code, body := patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+		"config": map[string]interface{}{
+			"mcp_servers": map[string]interface{}{
+				"docs": map[string]interface{}{"transport": "stdio", "command": "npx", "args": []string{"-y", "docs-mcp"}},
+				"api":  map[string]interface{}{"transport": "streamable-http", "url": "https://example.com/mcp", "disabled": true},
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, code, body)
+
+	// POST /api/v1/agents rejects invalid mcp_servers with 422.
+	createReqBody := map[string]interface{}{
+		"name":      "mcp-invalid-agent",
+		"projectId": project.ID,
+		"config": map[string]interface{}{
+			"mcp_servers": map[string]interface{}{
+				"broken": map[string]interface{}{"transport": "stdio"},
+			},
+		},
+	}
+	raw, err := json.Marshal(createReqBody)
+	require.NoError(t, err)
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", raw)
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "mcp_servers")
 }
 
 // TestAgentConfigPatch_TaskSetReplaceClearAbsent verifies ptone/scion#5647:

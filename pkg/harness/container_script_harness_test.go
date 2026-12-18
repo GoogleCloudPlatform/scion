@@ -1400,6 +1400,64 @@ func TestContainerScriptHarness_ApplyMCPSettings_NoOpEmpty(t *testing.T) {
 	}
 }
 
+func TestContainerScriptHarness_ApplyMCPSettings_FiltersDisabled(t *testing.T) {
+	h, _ := newTestContainerScriptHarness(t)
+	agentHome := t.TempDir()
+
+	servers := map[string]api.MCPServerConfig{
+		"active": {
+			Transport: api.MCPTransportStdio,
+			Command:   "mcp-active",
+		},
+		"paused": {
+			Transport: api.MCPTransportSSE,
+			URL:       "https://paused.example.com/mcp",
+			Disabled:  true,
+		},
+	}
+	if err := h.ApplyMCPSettings(agentHome, servers); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(agentHome, ".scion", "harness", "inputs", "mcp-servers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		MCPServers map[string]api.MCPServerConfig `json:"mcp_servers"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if len(payload.MCPServers) != 1 {
+		t.Fatalf("expected 1 active server, got %d (%v)", len(payload.MCPServers), payload.MCPServers)
+	}
+	if _, ok := payload.MCPServers["active"]; !ok {
+		t.Errorf("expected active server to be staged")
+	}
+	if _, ok := payload.MCPServers["paused"]; ok {
+		t.Errorf("disabled server must not be staged")
+	}
+}
+
+func TestContainerScriptHarness_ApplyMCPSettings_NoOpAllDisabled(t *testing.T) {
+	h, _ := newTestContainerScriptHarness(t)
+	agentHome := t.TempDir()
+
+	servers := map[string]api.MCPServerConfig{
+		"paused": {
+			Transport: api.MCPTransportStdio,
+			Command:   "mcp-paused",
+			Disabled:  true,
+		},
+	}
+	if err := h.ApplyMCPSettings(agentHome, servers); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(agentHome, ".scion", "harness", "inputs", "mcp-servers.json")); !os.IsNotExist(err) {
+		t.Errorf("all-disabled mcp servers should not write file; stat err=%v", err)
+	}
+}
+
 func TestContainerScriptHarness_StagesScionHarnessHelper(t *testing.T) {
 	h, _ := newTestContainerScriptHarness(t)
 	agentHome := t.TempDir()

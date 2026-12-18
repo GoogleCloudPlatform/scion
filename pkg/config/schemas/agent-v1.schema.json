@@ -350,6 +350,11 @@
           "enum": ["global", "project"],
           "default": "global",
           "description": "Whether to register the server globally for the agent or scoped to its workspace project. Harnesses that do not distinguish project scope (Gemini, OpenCode) treat 'project' as 'global'."
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, the server configuration is preserved but excluded from runtime provisioning."
         }
       },
       "additionalProperties": false,

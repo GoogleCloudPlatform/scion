@@ -39,6 +39,7 @@ func mcpServersFixture() map[string]api.MCPServerConfig {
 			Transport: api.MCPTransportStreamableHTTP,
 			URL:       "https://mcp.example.com/mcp",
 			Headers:   map[string]string{"Authorization": "Bearer header-value"},
+			Disabled:  true,
 		},
 	}
 }
@@ -60,6 +61,7 @@ type mcpServerView struct {
 	URL       string            `json:"url"`
 	Headers   map[string]string `json:"headers"`
 	Scope     string            `json:"scope"`
+	Disabled  bool              `json:"disabled"`
 }
 
 // decodeMCPServers marshals view and returns the mcp_servers maps of
@@ -97,11 +99,13 @@ func TestResponseViewMCPServers_NoAttachOmitsEnvAndHeaders(t *testing.T) {
 		assert.Equal(t, "local-tool", local.Command, where)
 		assert.Equal(t, []string{"--serve"}, local.Args, where)
 		assert.Equal(t, "project", local.Scope, where)
+		assert.False(t, local.Disabled, where)
 
 		remote := servers["remote-tool"]
 		assert.Nil(t, remote.Headers, "%s: headers must be omitted without attach", where)
 		assert.Equal(t, "streamable-http", remote.Transport, where)
 		assert.Equal(t, "https://mcp.example.com/mcp", remote.URL, where)
+		assert.True(t, remote.Disabled, where)
 	}
 }
 
@@ -112,6 +116,8 @@ func TestResponseViewMCPServers_AttachKeepsValues(t *testing.T) {
 	for where, servers := range map[string]map[string]mcpServerView{"inlineConfig": inline, "createInputs.inlineConfig": createInputs} {
 		testutil.AssertEnvMapEqual(t, map[string]string{"TOOL_API_KEY": "stdio-env-value"}, servers["local-tool"].Env, where)
 		assert.Equal(t, map[string]string{"Authorization": "Bearer header-value"}, servers["remote-tool"].Headers, where)
+		assert.False(t, servers["local-tool"].Disabled, where)
+		assert.True(t, servers["remote-tool"].Disabled, where)
 	}
 }
 

@@ -1009,14 +1009,18 @@ export interface AgentServiceSpec {
   ready_check?: { type: string; target: string; timeout: string };
 }
 
+export type MCPTransport = 'stdio' | 'sse' | 'streamable-http';
+export type MCPScope = 'global' | 'project';
+
 export interface AgentMCPServerConfig {
-  transport: string;
+  transport: MCPTransport | string;
   command?: string;
   args?: string[];
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
-  scope?: string;
+  scope?: MCPScope | string;
+  disabled?: boolean;
 }
 
 export interface AgentRequiredSecret {
@@ -1063,6 +1067,12 @@ export interface HarnessAdvancedCapabilities {
     vertex_ai: CapabilityField;
   };
   resume?: CapabilityField;
+  mcp?: {
+    stdio: CapabilityField;
+    sse: CapabilityField;
+    streamable_http: CapabilityField;
+    project_scope: CapabilityField;
+  };
 }
 
 /**

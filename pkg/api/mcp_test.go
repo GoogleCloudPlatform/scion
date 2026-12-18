@@ -15,6 +15,7 @@
 package api
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -157,6 +158,19 @@ func TestValidateMCPServers(t *testing.T) {
 				"x": {Transport: MCPTransportStdio, Command: "y", Scope: MCPScopeGlobal},
 			},
 		},
+		{
+			name: "valid disabled server",
+			servers: map[string]MCPServerConfig{
+				"paused": {Transport: MCPTransportStdio, Command: "npx", Disabled: true},
+			},
+		},
+		{
+			name: "invalid disabled server still rejected",
+			servers: map[string]MCPServerConfig{
+				"paused": {Transport: MCPTransportStdio, Disabled: true},
+			},
+			wantErr: "requires command",
+		},
 	}
 
 	for _, tt := range tests {
@@ -199,5 +213,32 @@ func TestIsValidMCPName(t *testing.T) {
 		if got := isValidMCPName(name); got != want {
 			t.Errorf("isValidMCPName(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+func TestMCPServerConfig_DisabledJSONOmitEmpty(t *testing.T) {
+	enabled := MCPServerConfig{Transport: MCPTransportStdio, Command: "npx"}
+	rawEnabled, err := json.Marshal(enabled)
+	if err != nil {
+		t.Fatalf("marshal enabled: %v", err)
+	}
+	if strings.Contains(string(rawEnabled), "disabled") {
+		t.Errorf("expected disabled to be omitted when false, got %s", rawEnabled)
+	}
+
+	disabled := MCPServerConfig{Transport: MCPTransportStdio, Command: "npx", Disabled: true}
+	rawDisabled, err := json.Marshal(disabled)
+	if err != nil {
+		t.Fatalf("marshal disabled: %v", err)
+	}
+	if !strings.Contains(string(rawDisabled), `"disabled":true`) {
+		t.Errorf("expected disabled:true in JSON, got %s", rawDisabled)
+	}
+	var roundTrip MCPServerConfig
+	if err := json.Unmarshal(rawDisabled, &roundTrip); err != nil {
+		t.Fatalf("unmarshal disabled: %v", err)
+	}
+	if !roundTrip.Disabled {
+		t.Errorf("expected roundTrip.Disabled=true")
 	}
 }

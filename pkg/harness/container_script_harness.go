@@ -1351,16 +1351,27 @@ func (c *ContainerScriptHarness) isRequiredFileSecret(name string) bool {
 
 // ApplyMCPSettings stages the universal mcp_servers map into
 // agent_home/.scion/harness/inputs/mcp-servers.json so the container-side
-// provision.py can translate it into the harness's native MCP config. An empty
-// or nil map is a no-op (no file written) so existing inline harness MCP
+// provision.py can translate it into the harness's native MCP config. Disabled
+// entries are filtered out. An empty or nil map (or one where every entry is
+// disabled) is a no-op (no file written) so existing inline harness MCP
 // configuration in home/ files keeps working unchanged.
 func (c *ContainerScriptHarness) ApplyMCPSettings(agentHome string, mcpServers map[string]api.MCPServerConfig) error {
 	if len(mcpServers) == 0 {
 		return nil
 	}
+	active := make(map[string]api.MCPServerConfig, len(mcpServers))
+	for name, srv := range mcpServers {
+		if srv.Disabled {
+			continue
+		}
+		active[name] = srv
+	}
+	if len(active) == 0 {
+		return nil
+	}
 	payload := map[string]interface{}{
 		"schema_version": 1,
-		"mcp_servers":    mcpServers,
+		"mcp_servers":    active,
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
