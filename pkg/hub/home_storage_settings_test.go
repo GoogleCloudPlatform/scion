@@ -192,7 +192,8 @@ func TestHomeStorage_DescriptorDiffSeparation(t *testing.T) {
 
 	// Create a shared-plain project and broker reporting startup homes = local.
 	broker := &store.RuntimeBroker{
-		ID:       "broker-homes-sep",
+		ID:       "11111111-1111-4111-8111-111111111111",
+		Slug:     "broker-homes-sep",
 		Name:     "broker-homes-sep",
 		Endpoint: "http://127.0.0.1:9999",
 		Status:   store.BrokerStatusOnline,
@@ -209,7 +210,7 @@ func TestHomeStorage_DescriptorDiffSeparation(t *testing.T) {
 	require.NoError(t, srv.store.CreateRuntimeBroker(ctx, broker))
 
 	proj := &store.Project{
-		ID:                     "proj-homes-sep",
+		ID:                     "22222222-2222-4222-8222-222222222222",
 		Slug:                   "proj-homes-sep",
 		Name:                   "proj-homes-sep",
 		Labels:                 map[string]string{store.LabelWorkspaceMode: store.WorkspaceModeShared},
@@ -218,7 +219,7 @@ func TestHomeStorage_DescriptorDiffSeparation(t *testing.T) {
 	require.NoError(t, srv.store.CreateProject(ctx, proj))
 
 	agent := &store.Agent{
-		ID:              "agent-homes-sep",
+		ID:              "33333333-3333-4333-8333-333333333333",
 		Slug:            "agent-homes-sep",
 		Name:            "agent-homes-sep",
 		ProjectID:       proj.ID,
@@ -274,5 +275,5 @@ func TestHomeStorage_DispatchWire(t *testing.T) {
 	assert.Equal(t, int64(128<<20), decoded.HomeStorage.SkeletonMaxBytes)
 
 	// Test-admin policy must classify home_storage as deny.
-	assert.Equal(t, testAdminPolicyDeny, testAdminOpsettingsSectionPolicy[opsettings.HomeStorageSectionName])
+	assert.Equal(t, testAdminPolicyDeny, testAdminSettingsSectionPolicy[opsettings.HomeStorageSectionName])
 }
