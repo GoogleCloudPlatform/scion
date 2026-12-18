@@ -61,7 +61,7 @@ type DeliveryEnvelope struct {
 	// workspace (ptone/scion#5827).
 	AttachmentMounts map[string]string `json:"attachment_mounts,omitempty"`
 	ReplyTo          *string           `json:"reply_to,omitempty"`      // msg ID
-	ReplyContext     string            `json:"reply_context,omitempty"` // first 32 chars of replied-to message
+	ReplyContext     string            `json:"reply_context,omitempty"` // preview/context of replied-to message
 }
 
 // DeliveryOptions captures transport-level options that are not part of the

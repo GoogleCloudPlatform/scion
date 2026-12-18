@@ -578,9 +578,12 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Set IsMention for mention-type messages (secondary recipients
-	// in the additive model).
+	// in the additive model) and IsReply for reply-type messages carrying
+	// non-empty reply context (external bridge replies without a Hub ReplyToID).
 	if req.Message.Type == messages.TypeMention {
 		renderInput.IsMention = true
+	} else if req.Message.Type == messages.TypeReply && strings.TrimSpace(req.Message.Metadata["RE-to"]) != "" {
+		renderInput.IsReply = true
 	}
 	req.Message.DeliveryText = messaging.RenderDeliveryText(renderInput)
 

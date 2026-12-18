@@ -458,6 +458,73 @@ func TestRenderDeliveryText_FirstDeliveryPreamble(t *testing.T) {
 	})
 }
 
+func TestRenderDeliveryText_IsReplyPromotesReplyContextWithoutReplyTo(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	msg := &messages.StructuredMessage{
+		Version:   messages.Version,
+		Timestamp: now.Format(time.RFC3339),
+		Sender:    "user:alice@example.com",
+		Recipient: "agent:reviewer",
+		Msg:       "yes, looks good to me",
+		Type:      messages.TypeReply,
+		Channel:   "telegram",
+		Metadata: map[string]string{
+			"RE-to":            "agent:reviewer: Please review the PR",
+			"telegram_chat_id": "-200",
+		},
+	}
+
+	result := RenderDeliveryText(RenderDeliveryInput{
+		MessageID: "msg-reply-no-parent",
+		Msg:       msg,
+		CreatedAt: now,
+		IsReply:   true,
+	})
+
+	env := extractDeliveryEnvelope(t, result)
+	if env.Type != "reply" {
+		t.Errorf("type = %q, want %q", env.Type, "reply")
+	}
+	if env.ReplyContext != "agent:reviewer: Please review the PR" {
+		t.Errorf("reply_context = %q, want %q", env.ReplyContext, "agent:reviewer: Please review the PR")
+	}
+	if env.ReplyTo != nil {
+		t.Errorf("reply_to = %v, want nil (honest absence without Hub parent ID)", env.ReplyTo)
+	}
+	if _, ok := env.Metadata["RE-to"]; ok {
+		t.Error("metadata still contains RE-to; want promoted to top-level reply_context")
+	}
+	raw := extractRawJSON(t, result)
+	if strings.Contains(raw, `"reply_to"`) {
+		t.Errorf("raw JSON unexpectedly contains reply_to:\n%s", raw)
+	}
+}
+
+func TestRenderDeliveryText_IsMentionKeepsMentionTypeWithReplyContext(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	msg := messages.NewMention("user:alice@example.com", "agent:reviewer", "cc @reviewer", "agent:coder")
+	msg.Metadata["RE-to"] = "@bob: check the migration"
+
+	result := RenderDeliveryText(RenderDeliveryInput{
+		MessageID: "msg-mention-reply",
+		Msg:       msg,
+		CreatedAt: now,
+		IsMention: true,
+		IsReply:   true,
+	})
+
+	env := extractDeliveryEnvelope(t, result)
+	if env.Type != "mention" {
+		t.Errorf("type = %q, want %q", env.Type, "mention")
+	}
+	if env.ReplyContext != "@bob: check the migration" {
+		t.Errorf("reply_context = %q, want %q", env.ReplyContext, "@bob: check the migration")
+	}
+	if _, ok := env.Metadata["RE-to"]; ok {
+		t.Error("metadata still contains RE-to; want promoted to top-level reply_context")
+	}
+}
+
 // ---------- Helpers (render_delivery_test only) ----------
 
 // extractDeliveryEnvelope parses a DeliveryEnvelope from the render output.

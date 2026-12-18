@@ -1880,3 +1880,63 @@ func TestDeliverToAgent_DoesNotMutateSharedMessageConversationID(t *testing.T) {
 	require.NotEmpty(t, deliveredLine, "expected 'broker message delivered' log line, got:\n%s", logBuf.String())
 	assert.Contains(t, deliveredLine, "conversation_id=", "delivery log line must still record the resolved conversation_id")
 }
+
+func TestDeliverToAgent_ReplyContextSetsEnvelopeType(t *testing.T) {
+	s := newBrokerTestStore(t)
+	projectID := setupBrokerTestProject(t, s)
+	setupBrokerTestAgent(t, s, projectID, "test-agent", "running")
+
+	events := NewChannelEventPublisher()
+	defer events.Close()
+
+	b := eventbus.NewInProcessEventBus(slog.Default())
+	defer func() { _ = b.Close() }()
+
+	dispatcher := &brokerMockDispatcher{}
+	proxy := NewMessageBrokerProxy(b, s, events, func() AgentDispatcher { return dispatcher }, slog.Default())
+
+	// 1. TypeReply with non-empty RE-to renders envelope type "reply" with reply_context.
+	withCtx := &messages.StructuredMessage{
+		Version:   messages.Version,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Sender:    "user:alice@example.com",
+		SenderID:  tid("user-alice-reply"),
+		Recipient: "agent:test-agent",
+		Msg:       "yes, proceed",
+		Type:      messages.TypeReply,
+		Channel:   "telegram",
+		Metadata:  map[string]string{"RE-to": "agent:test-agent: Proceed with deploy?"},
+	}
+	proxy.deliverToAgent(context.Background(), projectID, "test-agent", withCtx)
+
+	// 2. TypeReply without RE-to keeps envelope type "message".
+	withoutCtx := &messages.StructuredMessage{
+		Version:   messages.Version,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Sender:    "user:alice@example.com",
+		SenderID:  tid("user-alice-reply"),
+		Recipient: "agent:test-agent",
+		Msg:       "no context",
+		Type:      messages.TypeReply,
+		Channel:   "telegram",
+	}
+	proxy.deliverToAgent(context.Background(), projectID, "test-agent", withoutCtx)
+
+	dispatcher.mu.Lock()
+	got := append([]brokerDispatchedMsg(nil), dispatcher.messages...)
+	dispatcher.mu.Unlock()
+	require.Len(t, got, 2)
+
+	var envWith messaging.DeliveryEnvelope
+	require.NoError(t, json.Unmarshal([]byte(extractEnvelopeJSON(t, got[0].structured.DeliveryText)), &envWith))
+	assert.Equal(t, "reply", envWith.Type)
+	assert.Equal(t, "agent:test-agent: Proceed with deploy?", envWith.ReplyContext)
+	assert.Nil(t, envWith.ReplyTo)
+	_, hasRETo := envWith.Metadata["RE-to"]
+	assert.False(t, hasRETo)
+
+	var envWithout messaging.DeliveryEnvelope
+	require.NoError(t, json.Unmarshal([]byte(extractEnvelopeJSON(t, got[1].structured.DeliveryText)), &envWithout))
+	assert.Equal(t, "message", envWithout.Type)
+	assert.Empty(t, envWithout.ReplyContext)
+}

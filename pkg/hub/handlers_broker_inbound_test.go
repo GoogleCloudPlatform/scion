@@ -2486,3 +2486,168 @@ func TestHandleAgentMessage_Phase11_ThreadKeyAndLegacyFallback(t *testing.T) {
 	}
 	assert.True(t, foundLegacyStored, "expected stored message for legacy_ref agent-message request")
 }
+
+func TestHandleBrokerInbound_PreservesReplyContext(t *testing.T) {
+	t.Parallel()
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	dispatcher := &recordingDispatcher{}
+	srv.SetDispatcher(dispatcher)
+
+	broker := &store.RuntimeBroker{
+		ID:      tid("broker-reply-ctx"),
+		Slug:    "reply-ctx-broker",
+		Name:    "Reply Context Broker",
+		Status:  store.BrokerStatusOnline,
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+
+	user := &store.User{
+		ID:          tid("user-reply-ctx"),
+		Email:       "reply-ctx@example.com",
+		DisplayName: "Reply Context User",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Created:     time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, user))
+	ensureHubMembership(ctx, s, user.ID)
+
+	project := &store.Project{
+		ID:        tid("proj-reply-ctx"),
+		Slug:      "reply-ctx-proj",
+		Name:      "Reply Context Project",
+		OwnerID:   user.ID,
+		CreatedBy: user.ID,
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	require.NoError(t, s.CreateProject(ctx, project))
+	srv.seedProjectCreatorMembership(ctx, project)
+	msgAuthzAddProjectMember(t, s, user.ID, project.ID, project.Slug, store.GroupMemberRoleMember)
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  project.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	agent := &store.Agent{
+		ID:              tid("agent-reply-ctx"),
+		Slug:            "reviewer",
+		Name:            "Reviewer",
+		ProjectID:       project.ID,
+		RuntimeBrokerID: broker.ID,
+		Phase:           string(state.PhaseRunning),
+		MessageMode:     store.MessageModeProject,
+		StateVersion:    1,
+		Created:         time.Now(),
+		Updated:         time.Now(),
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+
+	topic := "scion.project." + project.ID + ".agent." + agent.Slug + ".messages"
+
+	tests := []struct {
+		name             string
+		msgType          string
+		msgText          string
+		replyContext     string
+		wantEnvelopeType string
+	}{
+		{
+			name:             "reply message promotes RE-to to reply_context and sets type reply",
+			msgType:          messages.TypeReply,
+			msgText:          "yes, looks good to me",
+			replyContext:     "agent:reviewer (2026-05-13T14:30:00Z): Please review the PR",
+			wantEnvelopeType: "reply",
+		},
+		{
+			name:             "reply message without RE-to keeps type message",
+			msgType:          messages.TypeReply,
+			msgText:          "reply without context",
+			replyContext:     "",
+			wantEnvelopeType: "message",
+		},
+		{
+			name:             "reply message with whitespace-only RE-to keeps type message",
+			msgType:          messages.TypeReply,
+			msgText:          "reply with blank context",
+			replyContext:     "   \n\t  ",
+			wantEnvelopeType: "message",
+		},
+		{
+			name:             "mention message with RE-to keeps type mention and preserves reply_context",
+			msgType:          messages.TypeMention,
+			msgText:          "cc @reviewer",
+			replyContext:     "@bob: Check the migration script",
+			wantEnvelopeType: "mention",
+		},
+		{
+			name:             "group-set message with RE-to preserves reply_context",
+			msgType:          messages.TypeGroupSet,
+			msgText:          "please coordinate on this",
+			replyContext:     "@bob: API schema mismatch",
+			wantEnvelopeType: "message",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := len(dispatcher.getCalls())
+			meta := map[string]string{
+				"telegram_chat_id":    "-100123456",
+				"telegram_message_id": "99",
+			}
+			if tt.replyContext != "" {
+				meta["RE-to"] = tt.replyContext
+			}
+			payload := inboundMessageRequest{
+				Surface:     "telegram",
+				ExternalRef: "42",
+				ParentRef:   "-100123456",
+				Topic:       topic,
+				Message: &messages.StructuredMessage{
+					Version:   messages.Version,
+					Timestamp: time.Now().UTC().Format(time.RFC3339),
+					Channel:   "telegram",
+					Sender:    "user:" + user.Email,
+					Recipient: "agent:" + agent.Slug,
+					Msg:       tt.msgText,
+					Type:      tt.msgType,
+					Metadata:  meta,
+				},
+			}
+			body, err := json.Marshal(payload)
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
+
+			rec := httptest.NewRecorder()
+			srv.mux.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+			calls := dispatcher.getCalls()
+			require.Len(t, calls, before+1)
+			dispatched := calls[before].StructuredMessage
+			require.NotNil(t, dispatched)
+			require.NotEmpty(t, dispatched.DeliveryText)
+
+			rawJSON := extractEnvelopeJSON(t, dispatched.DeliveryText)
+			var env messaging.DeliveryEnvelope
+			require.NoError(t, json.Unmarshal([]byte(rawJSON), &env))
+
+			assert.Equal(t, tt.wantEnvelopeType, env.Type)
+			assert.Equal(t, tt.msgText, env.Msg)
+			assert.Equal(t, tt.replyContext, env.ReplyContext)
+			assert.Nil(t, env.ReplyTo, "reply_to must stay omitted without a Hub parent message UUID")
+			_, hasREToInMeta := env.Metadata["RE-to"]
+			assert.False(t, hasREToInMeta, "RE-to must be promoted out of metadata into reply_context")
+		})
+	}
+}

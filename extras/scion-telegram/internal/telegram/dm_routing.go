@@ -164,7 +164,7 @@ func (b *TelegramBrokerV2) handleDirectMessage(g *configGen, tgMsg *TGMessage) {
 			slug = name
 		}
 	case b.isReplyToBot(tgMsg):
-		slug = extractAgentFromBotMessage(tgMsg.ReplyToMessage.Text)
+		slug = extractAgentFromBotMessage(tgMessageTextOrCaption(tgMsg.ReplyToMessage))
 	default:
 		if t, ok := b.dmLastTarget.Load(userID); ok {
 			projectID, slug = t.(dmTarget).projectID, t.(dmTarget).agentSlug
@@ -193,6 +193,12 @@ func (b *TelegramBrokerV2) handleDirectMessage(g *configGen, tgMsg *TGMessage) {
 		}
 	}
 
+	replyContext := b.formatReplyContext(tgMsg)
+	msgType := messages.TypeInstruction
+	if replyContext != "" {
+		msgType = messages.TypeReply
+	}
+
 	hubSenderID := userID
 	if sender.mapping.ScionUserID != "" {
 		hubSenderID = sender.mapping.ScionUserID
@@ -204,13 +210,16 @@ func (b *TelegramBrokerV2) handleDirectMessage(g *configGen, tgMsg *TGMessage) {
 		SenderID:  hubSenderID,
 		Recipient: "agent:" + slug,
 		Msg:       text,
-		Type:      messages.TypeInstruction,
+		Type:      msgType,
 		Channel:   "telegram",
 		Metadata: map[string]string{
 			"telegram_chat_id":    strconv.FormatInt(chatID, 10),
 			"telegram_message_id": strconv.FormatInt(tgMsg.MessageID, 10),
 			"project_id":          projectID,
 		},
+	}
+	if replyContext != "" {
+		msg.Metadata["RE-to"] = replyContext
 	}
 	topic := projectkeys.AgentTopic(projectID, slug)
 	b.log.Debug("Delivering direct message", "topic", topic, "sender", sender.principal, "agent", slug)
