@@ -57,6 +57,11 @@ Supply steps via --steps-file (YAML/JSON list or {"steps":[...]}), a full policy
 spec file via --file (- for stdin), or --rule / --rule-file as shorthand for a
 one-step CEL violation chain.
 
+Step roles: guard is an optional CEL precondition (true continues the chain,
+false skips the policy for that message, evaluation errors follow --on-failed);
+violation is a CEL check (true rejects, false continues); judgment is a
+System One step.
+
 Examples:
   # Create a shadow policy using --rule shorthand (one-step violation chain)
   scion message-policy create no-prose-choices \
@@ -201,7 +206,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVarP(&specFile, "file", "f", "", "YAML or JSON policy specification file (- for stdin)")
-	cmd.Flags().StringVar(&stepsFile, "steps-file", "", "YAML or JSON ordered steps file (- for stdin)")
+	cmd.Flags().StringVar(&stepsFile, "steps-file", "", "YAML or JSON ordered steps file (- for stdin); guard: true continues, false skips the policy")
 	cmd.Flags().StringVar(&description, "description", "", "Human-readable policy description")
 	cmd.Flags().StringVar(&mode, "mode", "", "Enforcement mode: shadow (default) or enforce")
 	cmd.Flags().BoolVar(&enabled, "enabled", true, "Whether the policy is active")

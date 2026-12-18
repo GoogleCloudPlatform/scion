@@ -53,6 +53,11 @@ Only specified flags (or fields present in --file) are modified; omitted fields
 preserve their stored values. Every update increments the policy's revision.
 Use --expected-revision for optimistic concurrency control.
 
+When updating steps via --steps-file or --file, guard is an optional CEL
+precondition (true continues the chain, false skips the policy for that message,
+evaluation errors follow --on-failed); violation rejects on true and continues
+on false; judgment is a System One step.
+
 Requires project owner/admin or Hub admin permissions (human mode only).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -189,7 +194,7 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 	}
 
 	cmd.Flags().StringVarP(&specFile, "file", "f", "", "YAML or JSON policy patch file (- for stdin)")
-	cmd.Flags().StringVar(&stepsFile, "steps-file", "", "YAML or JSON ordered steps file (- for stdin)")
+	cmd.Flags().StringVar(&stepsFile, "steps-file", "", "YAML or JSON ordered steps file (- for stdin); guard: true continues, false skips the policy")
 	cmd.Flags().StringVar(&name, "name", "", "New canonical policy slug name")
 	cmd.Flags().StringVar(&description, "description", "", "Human-readable policy description")
 	cmd.Flags().StringVar(&mode, "mode", "", "Enforcement mode: shadow or enforce")
