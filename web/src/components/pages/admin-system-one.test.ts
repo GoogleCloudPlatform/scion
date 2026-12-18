@@ -1483,4 +1483,177 @@ describe('scion-page-admin-system-one', () => {
     await settle();
     expect(editDlg.hasAttribute('open')).toBe(false);
   });
+
+  it('clears write-only edit API key and ignores stale edit GET on disconnect', async () => {
+    setFeatureFlag(SYSTEM_ONE_FLAG, true);
+    let resolveEditGet!: (res: Response) => void;
+    let firstEditGet = true;
+
+    apiFetch.mockImplementation((path: string) => {
+      if (path === '/api/v1/admin/system-one/adapters') {
+        return Promise.resolve(json({ adapters: SAMPLE_ADAPTERS }));
+      }
+      if (path === '/api/v1/admin/system-one/instances') {
+        return Promise.resolve(json({ instances: SAMPLE_INSTANCES, totalCount: 3 }));
+      }
+      if (path === '/api/v1/admin/system-one/instances/typesafe-owned') {
+        if (firstEditGet) {
+          firstEditGet = false;
+          return Promise.resolve(json(SAMPLE_INSTANCES[2]));
+        }
+        return new Promise<Response>((resolve) => {
+          resolveEditGet = resolve;
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const el = await mount();
+    const row = el.shadowRoot?.querySelector('tr[data-instance-name="typesafe-owned"]');
+    const editBtn = Array.from(row?.querySelectorAll('sl-button') ?? []).find((b) =>
+      b.textContent?.includes('Edit')
+    ) as HTMLElement;
+
+    // 1. Enter a write-only API key, then disconnect the element -> key must be cleared immediately
+    editBtn.click();
+    await settle();
+    const dlg = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: typesafe-owned"]'
+    )!;
+    const apiKeyInput = dlg.querySelector('sl-input[name="apiKey"]') as HTMLElement & {
+      value: string;
+    };
+    apiKeyInput.value = 'synthetic-disconnect-key';
+    apiKeyInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await settle();
+    expect(apiKeyInput.value).toBe('synthetic-disconnect-key');
+
+    el.remove();
+    document.body.appendChild(el);
+    await settle();
+
+    const apiKeyAfterReconnect = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: typesafe-owned"] sl-input[name="apiKey"]'
+    ) as (HTMLElement & { value: string }) | null;
+    expect(apiKeyAfterReconnect?.value).toBe('');
+
+    // 2. Start a second edit GET, disconnect before it resolves -> stale response must be ignored
+    const rowAfter = el.shadowRoot?.querySelector('tr[data-instance-name="typesafe-owned"]');
+    Array.from(rowAfter?.querySelectorAll('sl-button') ?? [])
+      .find((b) => b.textContent?.includes('Edit'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+
+    el.remove();
+    resolveEditGet(json({ ...SAMPLE_INSTANCES[2]!, model: 'stale-after-disconnect' }));
+    await settle();
+
+    document.body.appendChild(el);
+    await settle();
+    expect(shadowText(el)).not.toContain('stale-after-disconnect');
+  });
+
+  it('blocks editing inputs while initial edit GET is loading', async () => {
+    setFeatureFlag(SYSTEM_ONE_FLAG, true);
+    let resolveEditGet!: (res: Response) => void;
+
+    apiFetch.mockImplementation((path: string) => {
+      if (path === '/api/v1/admin/system-one/adapters') {
+        return Promise.resolve(json({ adapters: SAMPLE_ADAPTERS }));
+      }
+      if (path === '/api/v1/admin/system-one/instances') {
+        return Promise.resolve(json({ instances: SAMPLE_INSTANCES, totalCount: 3 }));
+      }
+      if (path === '/api/v1/admin/system-one/instances/typesafe-owned') {
+        return new Promise<Response>((resolve) => {
+          resolveEditGet = resolve;
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const el = await mount();
+    const row = el.shadowRoot?.querySelector('tr[data-instance-name="typesafe-owned"]');
+    Array.from(row?.querySelectorAll('sl-button') ?? [])
+      .find((b) => b.textContent?.includes('Edit'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+
+    const dlg = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: typesafe-owned"]'
+    )!;
+    expect(dlg.hasAttribute('open')).toBe(true);
+    expect(dlg.querySelector('[data-testid="edit-loading"]')).not.toBeNull();
+    // Form and inputs must not be rendered while initial GET is in flight
+    expect(dlg.querySelector('#edit-system-one-form')).toBeNull();
+    expect(dlg.querySelector('sl-input[name="model"]')).toBeNull();
+    const saveBtn = Array.from(dlg.querySelectorAll('sl-button')).find((b) =>
+      b.textContent?.includes('Save Changes')
+    );
+    expect(saveBtn?.hasAttribute('disabled')).toBe(true);
+
+    // Once GET resolves, loading indicator disappears and form is populated
+    resolveEditGet(json({ ...SAMPLE_INSTANCES[2]!, model: 'jev-1.16.0' }));
+    await settle();
+
+    expect(dlg.querySelector('[data-testid="edit-loading"]')).toBeNull();
+    const modelInput = dlg.querySelector('sl-input[name="model"]') as HTMLElement & {
+      value: string;
+    };
+    expect(modelInput).not.toBeNull();
+    expect(modelInput.value).toBe('jev-1.16.0');
+    expect(saveBtn?.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('omits unchanged auth.scopes on an ADC PATCH when only enabled changes', async () => {
+    setFeatureFlag(SYSTEM_ONE_FLAG, true);
+    const patchBodies: Array<Record<string, unknown>> = [];
+
+    apiFetch.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/v1/admin/system-one/adapters') {
+        return Promise.resolve(json({ adapters: SAMPLE_ADAPTERS }));
+      }
+      if (path === '/api/v1/admin/system-one/instances' && !init?.method) {
+        return Promise.resolve(json({ instances: SAMPLE_INSTANCES, totalCount: 3 }));
+      }
+      if (path === '/api/v1/admin/system-one/instances/gemini-adc' && !init?.method) {
+        return Promise.resolve(json(SAMPLE_INSTANCES[1]));
+      }
+      if (path === '/api/v1/admin/system-one/instances/gemini-adc' && init?.method === 'PATCH') {
+        const raw = typeof init.body === 'string' ? init.body : '{}';
+        patchBodies.push(JSON.parse(raw) as Record<string, unknown>);
+        return Promise.resolve(json({ ...SAMPLE_INSTANCES[1]!, enabled: false }));
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const el = await mount();
+    const adcRow = el.shadowRoot?.querySelector('tr[data-instance-name="gemini-adc"]');
+    Array.from(adcRow?.querySelectorAll('sl-button') ?? [])
+      .find((b) => b.textContent?.includes('Edit'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+
+    const adcDlg = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: gemini-adc"]'
+    )!;
+    const enabledSwitch = adcDlg.querySelector('sl-switch[name="enabled"]') as HTMLElement & {
+      checked: boolean;
+    };
+    enabledSwitch.checked = false;
+    enabledSwitch.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await settle();
+
+    adcDlg.querySelector('form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+
+    expect(patchBodies).toHaveLength(1);
+    expect(patchBodies[0]).toEqual({
+      model: 'gemini-decision-1',
+      enabled: false,
+      expectedRevision: 1,
+    });
+    expect(patchBodies[0]).not.toHaveProperty('auth');
+    expect(patchBodies[0]).not.toHaveProperty('options');
+  });
 });

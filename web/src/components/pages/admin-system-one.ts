@@ -806,6 +806,9 @@ export class ScionPageAdminSystemOne extends LitElement {
 
   override disconnectedCallback(): void {
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
+    this.createApiKey = '';
+    this.editApiKey = '';
+    this.editLoadSeq++;
     this.testAbortController?.abort();
     this.testAbortController = null;
     this.testRequestSeq++;
@@ -1237,7 +1240,12 @@ export class ScionPageAdminSystemOne extends LitElement {
         this.editError = 'At least one OAuth2 scope is required for ADC authentication.';
         return;
       }
-      body.auth = { scopes };
+      const prevScopes = inst.auth.scopes ?? [];
+      const scopesChanged =
+        scopes.length !== prevScopes.length || scopes.some((s, i) => s !== prevScopes[i]);
+      if (scopesChanged) {
+        body.auth = { scopes };
+      }
       const prevQP = (inst.options?.quota_project ?? '').trim();
       const nextQP = this.editQuotaProject.trim();
       if (nextQP !== prevQP) {
@@ -2073,119 +2081,121 @@ export class ScionPageAdminSystemOne extends LitElement {
       >
         ${this.editLoading
           ? html`
-              <div style="display:flex;align-items:center;gap:0.75rem;padding:1rem 0;">
+              <div
+                data-testid="edit-loading"
+                style="display:flex;align-items:center;gap:0.75rem;padding:1rem 0;"
+              >
                 <sl-spinner></sl-spinner>
                 <span>Loading latest instance configuration…</span>
               </div>
             `
-          : nothing}
-        ${inst
-          ? html`
-              <form
-                id="edit-system-one-form"
-                class="form-fields"
-                @submit=${(e: Event) => void this.submitEdit(e)}
-              >
-                ${this.editError
-                  ? html`
-                      <div class="notice-box danger" role="alert">
-                        <div>${this.editError}</div>
-                        ${this.editConflict
-                          ? html`
-                              <div style="margin-top: 0.5rem;">
-                                <sl-button
-                                  size="small"
-                                  variant="default"
-                                  @click=${() => void this.openEdit(inst)}
-                                >
-                                  Reload Latest
-                                </sl-button>
-                              </div>
-                            `
-                          : nothing}
-                      </div>
-                    `
-                  : nothing}
-
-                <div class="detail-grid" data-testid="edit-immutable-fields">
-                  <div class="detail-label">Instance Name</div>
-                  <div class="detail-value mono">${inst.name}</div>
-
-                  <div class="detail-label">Adapter</div>
-                  <div class="detail-value">
-                    ${cap?.displayName ? `${cap.displayName} (${inst.adapter})` : inst.adapter}
-                  </div>
-
-                  <div class="detail-label">Authentication Mode</div>
-                  <div class="detail-value">
-                    ${authModeLabel(mode)}
-                    ${modeCap?.transportScheme
-                      ? html` <span class="muted">(${modeCap.transportScheme})</span>`
-                      : nothing}
-                  </div>
-                </div>
-                <p class="field-note" style="margin-top: -0.5rem;">
-                  Name, adapter, and authentication mode are immutable after creation.
-                </p>
-
-                ${cap?.providerRetention
-                  ? html`<p class="field-note">
-                      <strong>Provider retention:</strong> ${cap.providerRetention}
-                    </p>`
-                  : nothing}
-                ${this.renderModelField(cap, this.editModelState, (next) => {
-                  this.editModelState = next;
-                })}
-                ${this.renderEditAuthFields(inst, cap, mode)}
-
-                <div>
-                  <sl-input
-                    label="Endpoint"
-                    name="endpoint"
-                    type="url"
-                    ?readonly=${endpointLocked}
-                    ?disabled=${endpointLocked}
-                    placeholder=${cap?.defaultEndpoint || 'https://...'}
-                    .value=${this.editEndpoint}
-                    @sl-input=${(e: Event) => {
-                      this.editEndpoint = (e.target as HTMLInputElement).value;
-                    }}
-                  ></sl-input>
-                  ${endpointLocked
-                    ? html`
-                        <p class="field-note">
-                          ${mode === 'google_access_token'
-                            ? 'ADC instances are pinned to the adapter’s canonical default endpoint to protect Hub-host credentials. Custom endpoints require an instance-owned API key. Enforced by the Hub.'
-                            : 'Named-secret instances are pinned to the adapter’s canonical default endpoint to protect shared Hub/project secrets. Custom endpoints require an instance-owned API key. Enforced by the Hub.'}
-                        </p>
-                      `
-                    : html`
-                        <p class="field-note">
-                          Leave blank to reset to the adapter’s canonical default HTTPS endpoint.
-                          Custom HTTPS endpoints remain subject to Hub egress policy.
-                        </p>
-                      `}
-                </div>
-
-                <sl-switch
-                  name="enabled"
-                  ?checked=${this.editEnabled}
-                  @sl-change=${(e: Event) => {
-                    this.editEnabled = (e.target as HTMLInputElement).checked;
-                  }}
+          : inst
+            ? html`
+                <form
+                  id="edit-system-one-form"
+                  class="form-fields"
+                  @submit=${(e: Event) => void this.submitEdit(e)}
                 >
-                  Enabled
-                </sl-switch>
+                  ${this.editError
+                    ? html`
+                        <div class="notice-box danger" role="alert">
+                          <div>${this.editError}</div>
+                          ${this.editConflict
+                            ? html`
+                                <div style="margin-top: 0.5rem;">
+                                  <sl-button
+                                    size="small"
+                                    variant="default"
+                                    @click=${() => void this.openEdit(inst)}
+                                  >
+                                    Reload Latest
+                                  </sl-button>
+                                </div>
+                              `
+                            : nothing}
+                        </div>
+                      `
+                    : nothing}
 
-                <div class="notice-box">
-                  <strong>Configuration check only:</strong> Saving changes validates static
-                  configuration and (for <code>hub</code> or <code>project_or_hub</code> named refs)
-                  any existing Hub secret type, but
-                  <strong>does not validate project secrets or call the provider</strong>.
-                </div>
-              </form>
-            `
-          : nothing}
+                  <div class="detail-grid" data-testid="edit-immutable-fields">
+                    <div class="detail-label">Instance Name</div>
+                    <div class="detail-value mono">${inst.name}</div>
+
+                    <div class="detail-label">Adapter</div>
+                    <div class="detail-value">
+                      ${cap?.displayName ? `${cap.displayName} (${inst.adapter})` : inst.adapter}
+                    </div>
+
+                    <div class="detail-label">Authentication Mode</div>
+                    <div class="detail-value">
+                      ${authModeLabel(mode)}
+                      ${modeCap?.transportScheme
+                        ? html` <span class="muted">(${modeCap.transportScheme})</span>`
+                        : nothing}
+                    </div>
+                  </div>
+                  <p class="field-note" style="margin-top: -0.5rem;">
+                    Name, adapter, and authentication mode are immutable after creation.
+                  </p>
+
+                  ${cap?.providerRetention
+                    ? html`<p class="field-note">
+                        <strong>Provider retention:</strong> ${cap.providerRetention}
+                      </p>`
+                    : nothing}
+                  ${this.renderModelField(cap, this.editModelState, (next) => {
+                    this.editModelState = next;
+                  })}
+                  ${this.renderEditAuthFields(inst, cap, mode)}
+
+                  <div>
+                    <sl-input
+                      label="Endpoint"
+                      name="endpoint"
+                      type="url"
+                      ?readonly=${endpointLocked}
+                      ?disabled=${endpointLocked}
+                      placeholder=${cap?.defaultEndpoint || 'https://...'}
+                      .value=${this.editEndpoint}
+                      @sl-input=${(e: Event) => {
+                        this.editEndpoint = (e.target as HTMLInputElement).value;
+                      }}
+                    ></sl-input>
+                    ${endpointLocked
+                      ? html`
+                          <p class="field-note">
+                            ${mode === 'google_access_token'
+                              ? 'ADC instances are pinned to the adapter’s canonical default endpoint to protect Hub-host credentials. Custom endpoints require an instance-owned API key. Enforced by the Hub.'
+                              : 'Named-secret instances are pinned to the adapter’s canonical default endpoint to protect shared Hub/project secrets. Custom endpoints require an instance-owned API key. Enforced by the Hub.'}
+                          </p>
+                        `
+                      : html`
+                          <p class="field-note">
+                            Leave blank to reset to the adapter’s canonical default HTTPS endpoint.
+                            Custom HTTPS endpoints remain subject to Hub egress policy.
+                          </p>
+                        `}
+                  </div>
+
+                  <sl-switch
+                    name="enabled"
+                    ?checked=${this.editEnabled}
+                    @sl-change=${(e: Event) => {
+                      this.editEnabled = (e.target as HTMLInputElement).checked;
+                    }}
+                  >
+                    Enabled
+                  </sl-switch>
+
+                  <div class="notice-box">
+                    <strong>Configuration check only:</strong> Saving changes validates static
+                    configuration and (for <code>hub</code> or <code>project_or_hub</code> named
+                    refs) any existing Hub secret type, but
+                    <strong>does not validate project secrets or call the provider</strong>.
+                  </div>
+                </form>
+              `
+            : nothing}
 
         <div slot="footer" class="dialog-footer">
           <sl-button variant="default" @click=${() => this.closeEdit()}>Cancel</sl-button>
