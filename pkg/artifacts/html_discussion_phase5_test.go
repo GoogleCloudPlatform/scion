@@ -21,6 +21,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -424,4 +425,190 @@ func TestHTMLDiscussionCrossBackendConcurrentNoticeClaimAndRollback(t *testing.T
 			t.Fatalf("discussion revision = %d, want >= 6 preserved after reap", rev)
 		}
 	})
+}
+
+type panicInTxRecipientSubject struct {
+	permits  bool
+	authHome bool
+	inTx     *atomic.Bool
+}
+
+func (s panicInTxRecipientSubject) Permits(_ context.Context, _, _ string) (bool, error) {
+	if s.inTx.Load() {
+		panic("RecipientSubject.Permits called inside SubmitHTMLDiscussion transaction")
+	}
+	return s.permits, nil
+}
+
+func (s panicInTxRecipientSubject) Authorize(_ context.Context, _, _ string) (bool, error) {
+	if s.inTx.Load() {
+		panic("RecipientSubject.Authorize called inside SubmitHTMLDiscussion transaction")
+	}
+	return s.authHome, nil
+}
+
+type noInTxAuthHost struct {
+	*htmlPhase4Host
+	inTx    *atomic.Bool
+	permits map[string]bool
+	authz   map[string]bool
+}
+
+func (h *noInTxAuthHost) ResolveRecipient(_ context.Context, kind, ref string) (RecipientSubject, error) {
+	if h.inTx.Load() {
+		panic("RecipientAuthority.ResolveRecipient called inside SubmitHTMLDiscussion transaction")
+	}
+	key := PrincipalRef(kind, ref)
+	p, ok := h.permits[key]
+	if !ok {
+		return nil, nil
+	}
+	return panicInTxRecipientSubject{
+		permits:  p,
+		authHome: h.authz[key],
+		inTx:     h.inTx,
+	}, nil
+}
+
+func TestHTMLDiscussionSubmitValidateInTxMakesZeroPolicyCallsAndEnforcesRevokedGrant(t *testing.T) {
+	f, p4 := newHTMLPhase4Fixture(t)
+	now := time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC)
+	f.svc.nowFn = func() time.Time { return now }
+
+	var inTx atomic.Bool
+	host := &noInTxAuthHost{
+		htmlPhase4Host: p4,
+		inTx:           &inTx,
+		permits: map[string]bool{
+			PrincipalRef(PrincipalKindUser, "user-grant-only"): true,
+		},
+		authz: map[string]bool{
+			// Not authorized via home-project policy; relies strictly on artifact_grant.
+			PrincipalRef(PrincipalKindUser, "user-grant-only"): false,
+		},
+	}
+	f.svc.host = host
+
+	userAda := principal{kind: PrincipalKindUser, ref: "user-ada"}
+	f.host.allow(userAda, "project-1", PermissionRead, PermissionCreate, PermissionUpdate)
+
+	artID := publishTestHTMLArtifact(t, f,
+		`<html><body><div data-review-id="card">Card</div></body></html>`,
+		`{"schemaVersion":1,"targets":[{"tag":"card","file":"index.html","label":"Card"}]}`,
+	)
+	grantID := uuid.NewString()
+	if _, err := f.store.PutGrant(context.Background(), &Grant{
+		ID:          grantID,
+		ArtifactID:  artID,
+		SubjectKind: SubjectPrincipal,
+		SubjectRef:  PrincipalRef(PrincipalKindUser, "user-grant-only"),
+		Permission:  GrantRead,
+		CreatedAt:   now,
+	}, MaxGrantsPerArtifact, true, &Actor{Kind: agentA.kind, Ref: agentA.ref, Authority: "owner"}); err != nil {
+		t.Fatalf("PutGrant: %v", err)
+	}
+
+	// Build a pending item mentioning user-grant-only.
+	anchor := HTMLAnchor{Kind: "element", File: "index.html", Tag: "card", Label: "Card"}
+	pending, _, err := f.store.CreateHTMLPending(context.Background(), HTMLPendingItem{
+		ArtifactID:    artID,
+		AuthorKind:    userAda.kind,
+		AuthorRef:     userAda.ref,
+		StartedSeq:    1,
+		InitialAnchor: anchor,
+		ViewedSeq:     1,
+		Anchor:        &anchor,
+		Body:          "@Grant check this",
+		Mentions:      []HTMLMention{{Kind: PrincipalKindUser, Ref: "user-grant-only", Start: 0, End: 6}},
+	}, uuid.NewString(), uuid.NewString(), now, MaxHTMLPendingPerActor)
+	if err != nil {
+		t.Fatalf("CreateHTMLPending: %v", err)
+	}
+
+	a, err := f.store.GetArtifact(context.Background(), artID)
+	if err != nil {
+		t.Fatalf("GetArtifact: %v", err)
+	}
+	b, _ := f.svc.backend()
+
+	// Prepare mention validation BEFORE entering tx.
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "/", nil)
+	rec := httptest.NewRecorder()
+	validateInTx, ok := f.svc.prepareHTMLSubmitMentions(rec, req, b, a, userAda.kind, userAda.ref, []HTMLSubmitItemSpec{{
+		ID:          pending.ID,
+		ExpectedRev: pending.Rev,
+	}})
+	if !ok || validateInTx == nil {
+		t.Fatalf("prepareHTMLSubmitMentions failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Now flip inTx=true: ANY call to ResolveRecipient/Permits/Authorize inside
+	// SubmitHTMLDiscussion will panic immediately.
+	inTx.Store(true)
+	defer inTx.Store(false)
+
+	// 1. Revoke the grant between precheck and tx -> must fail closed with
+	// ErrHTMLInvalidMentions, keeping pending item intact and zero notices.
+	if err := f.store.DeleteGrant(context.Background(), artID, grantID, &Actor{Kind: agentA.kind, Ref: agentA.ref, Authority: "owner"}); err != nil {
+		t.Fatalf("DeleteGrant: %v", err)
+	}
+	_, err = f.store.SubmitHTMLDiscussion(context.Background(), HTMLSubmitInput{
+		ArtifactID:           artID,
+		ActorKind:            userAda.kind,
+		ActorRef:             userAda.ref,
+		OperationID:          uuid.NewString(),
+		RequestDigest:        uuid.NewString(),
+		ViewedSeq:            1,
+		ExpectedCurrentSeq:   1,
+		Items:                []HTMLSubmitItemSpec{{ID: pending.ID, ExpectedRev: pending.Rev}},
+		Now:                  now,
+		ValidateMentionsInTx: validateInTx,
+	})
+	if err != ErrHTMLInvalidMentions {
+		t.Fatalf("submit after grant revocation err = %v, want ErrHTMLInvalidMentions", err)
+	}
+	// Pending draft must still exist and zero notices queued.
+	if _, gerr := f.store.GetHTMLPending(context.Background(), artID, pending.ID, userAda.kind, userAda.ref, now); gerr != nil {
+		t.Fatalf("pending draft lost after denied submit: %v", gerr)
+	}
+	notices, nerr := f.store.ClaimDueHTMLNotices(context.Background(), now.Add(time.Minute), 30*time.Second, 10)
+	if nerr != nil || len(notices) != 0 {
+		t.Fatalf("expected 0 notices after denied submit, got (%d, %v)", len(notices), nerr)
+	}
+
+	// 2. Scope mismatch fails closed inside tx without calling policy.
+	if err := validateInTx(context.Background(), &Artifact{
+		ID: artID, ScopeKind: ScopeKindProject, ScopeRef: "different-project", CurrentSeq: 1,
+	}, []Grant{{
+		SubjectKind: SubjectPrincipal, SubjectRef: PrincipalRef(PrincipalKindUser, "user-grant-only"), Permission: GrantRead,
+	}}, []MentionPrincipalRef{{Kind: PrincipalKindUser, Ref: "user-grant-only"}}); err != ErrHTMLInvalidMentions {
+		t.Fatalf("scope mismatch err = %v, want ErrHTMLInvalidMentions", err)
+	}
+
+	// 3. Re-add grant and submit with inTx=true -> succeeds with ZERO policy calls!
+	if _, err := f.store.PutGrant(context.Background(), &Grant{
+		ID:          uuid.NewString(),
+		ArtifactID:  artID,
+		SubjectKind: SubjectPrincipal,
+		SubjectRef:  PrincipalRef(PrincipalKindUser, "user-grant-only"),
+		Permission:  GrantRead,
+		CreatedAt:   now,
+	}, MaxGrantsPerArtifact, true, &Actor{Kind: agentA.kind, Ref: agentA.ref, Authority: "owner"}); err != nil {
+		t.Fatalf("PutGrant restore: %v", err)
+	}
+	res, err := f.store.SubmitHTMLDiscussion(context.Background(), HTMLSubmitInput{
+		ArtifactID:           artID,
+		ActorKind:            userAda.kind,
+		ActorRef:             userAda.ref,
+		OperationID:          uuid.NewString(),
+		RequestDigest:        uuid.NewString(),
+		ViewedSeq:            1,
+		ExpectedCurrentSeq:   1,
+		Items:                []HTMLSubmitItemSpec{{ID: pending.ID, ExpectedRev: pending.Rev}},
+		Now:                  now,
+		ValidateMentionsInTx: validateInTx,
+	})
+	if err != nil || len(res.CommentIDs) != 1 {
+		t.Fatalf("submit with restored grant = (%+v, %v), want 1 comment", res, err)
+	}
 }
