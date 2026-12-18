@@ -11,9 +11,9 @@
       "url": "https://github.com/GoogleCloudPlatform/scion/releases/tag/v0.5.0-preview.1"
     },
     "nightly": {
-      "version": "nightly-20261217",
-      "date": "2026-12-17T03:19:52Z",
-      "url": "https://github.com/GoogleCloudPlatform/scion/releases/tag/nightly-20261217"
+      "version": "nightly-20261218",
+      "date": "2026-12-18T03:20:27Z",
+      "url": "https://github.com/GoogleCloudPlatform/scion/releases/tag/nightly-20261218"
     }
   }
 }
