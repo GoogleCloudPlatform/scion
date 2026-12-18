@@ -95,6 +95,9 @@ func sanitizeServerDisplayURL(raw string) string {
 }
 
 func evaluateServerEligibility(name string, cfg api.MCPServerConfig) serverEligibility {
+	if cfg.Disabled {
+		return serverEligibility{}
+	}
 	if !mcpauth.ValidateServerName(name) {
 		r := mcpauth.IneligibleInvalidName
 		return serverEligibility{reason: &r}
@@ -157,7 +160,7 @@ func evaluateServerEligibility(name string, cfg api.MCPServerConfig) serverEligi
 
 // effectiveMCPServers merges template-defined and inline MCP servers for agent,
 // with inline entries overriding same-named template entries (matching broker
-// provisioning).
+// provisioning), and filters out entries marked Disabled.
 func (s *Service) effectiveMCPServers(ctx context.Context, agent *store.Agent) map[string]effectiveServer {
 	out := make(map[string]effectiveServer)
 	if agent == nil || agent.AppliedConfig == nil {
@@ -179,13 +182,18 @@ func (s *Service) effectiveMCPServers(ctx context.Context, agent *store.Agent) m
 			}
 		}
 	}
+	for name, entry := range out {
+		if entry.cfg.Disabled {
+			delete(out, name)
+		}
+	}
 	return out
 }
 
 // ResolveServerConfig validates that agent's effective MCP configuration
-// (template merged with inline overrides) contains serverName with an eligible
-// streamable-HTTP transport, supported scope, valid URL, and no static
-// Authorization header.
+// (template merged with inline overrides, excluding disabled entries) contains
+// serverName with an eligible streamable-HTTP transport, supported scope, valid
+// URL, and no static Authorization header.
 func (s *Service) ResolveServerConfig(ctx context.Context, agent *store.Agent, serverName string) (*ResolvedServer, *mcpauth.ErrorCode) {
 	resolved, ec, _ := s.resolveServerConfigWithReason(ctx, agent, serverName)
 	return resolved, ec
