@@ -264,7 +264,7 @@ func (s *Service) handleListServers(w http.ResponseWriter, r *http.Request, agen
 			CallbackPort:     elig.callbackPort,
 		}
 		if isHTTPTransport(string(entry.cfg.Transport)) {
-			srv.URL = strings.TrimSpace(entry.cfg.URL)
+			srv.URL = sanitizeServerDisplayURL(entry.cfg.URL)
 		}
 		if latest, ok := latestByServer[name]; ok && latest != nil {
 			san := latest.ToSanitized()

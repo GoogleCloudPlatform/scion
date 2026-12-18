@@ -75,6 +75,25 @@ func isHTTPTransport(raw string) bool {
 	}
 }
 
+// sanitizeServerDisplayURL strips userinfo, query parameters, and fragments
+// from an HTTP MCP server URL before exposing it in discovery responses.
+func sanitizeServerDisplayURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	return u.String()
+}
+
 func evaluateServerEligibility(name string, cfg api.MCPServerConfig) serverEligibility {
 	if !mcpauth.ValidateServerName(name) {
 		r := mcpauth.IneligibleInvalidName
@@ -95,7 +114,7 @@ func evaluateServerEligibility(name string, cfg api.MCPServerConfig) serverEligi
 		return serverEligibility{reason: &r}
 	}
 	u, err := url.Parse(trimmedURL)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil {
 		r := mcpauth.IneligibleInvalidURL
 		return serverEligibility{reason: &r}
 	}
@@ -367,7 +386,7 @@ func (s *Service) ApplyBrokerReceipt(ctx context.Context, attempt *store.MCPAuth
 		VerifiedAt:            receipt.VerifiedAt,
 		Now:                   now,
 	}
-	if receipt.CallbackPort > 0 && receipt.CallbackPort != attempt.CallbackPort {
+	if receipt.CallbackPort >= 1 && receipt.CallbackPort <= 65535 && receipt.CallbackPort != attempt.CallbackPort {
 		cp := receipt.CallbackPort
 		tr.CallbackPort = &cp
 	}
