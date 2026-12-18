@@ -60,7 +60,7 @@ function settings(over: Partial<BrokerSettingsResponse> = {}): BrokerSettingsRes
 
 let fetchMock: ReturnType<typeof vi.fn>;
 let patchStatus = 200;
-let putStatus = 200;
+let settingsPatchStatus = 200;
 const mounted: HTMLElement[] = [];
 
 async function mount(broker: RuntimeBroker, s: BrokerSettingsResponse | null = settings()) {
@@ -90,8 +90,14 @@ describe('scion-broker-area-configure', () => {
 
   beforeEach(() => {
     patchStatus = 200;
-    putStatus = 200;
-    fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+    settingsPatchStatus = 200;
+    fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH' && url.endsWith('/settings')) {
+        if (settingsPatchStatus !== 200) {
+          return jsonResponse({ error: { message: 'stale' } }, settingsPatchStatus);
+        }
+        return jsonResponse(settings({ revision: 4 }));
+      }
       if (init?.method === 'PATCH') {
         if (patchStatus !== 200) {
           return jsonResponse(
@@ -100,10 +106,6 @@ describe('scion-broker-area-configure', () => {
           );
         }
         return jsonResponse(LEGACY);
-      }
-      if (init?.method === 'PUT') {
-        if (putStatus !== 200) return jsonResponse({ error: { message: 'stale' } }, putStatus);
-        return jsonResponse(settings({ revision: 4 }));
       }
       return jsonResponse(LEGACY);
     });
@@ -149,18 +151,18 @@ describe('scion-broker-area-configure', () => {
     await el.updateComplete;
     click(el, 'sl-button.save-capacity');
     await settle(el);
-    expect(bodyOf('PUT')).toEqual({ settings: { maxAgents: 7 }, expectedRevision: 3 });
+    expect(bodyOf('PATCH')).toEqual({ settings: { maxAgents: 7 }, expectedRevision: 3 });
 
     fetchMock.mockClear();
     el.capacityMode = 'default';
     await el.updateComplete;
     click(el, 'sl-button.save-capacity');
     await settle(el);
-    expect(bodyOf('PUT')).toEqual({ settings: { maxAgents: null }, expectedRevision: 3 });
+    expect(bodyOf('PATCH')).toEqual({ settings: { maxAgents: null }, expectedRevision: 3 });
   });
 
   it('capacity: a 409 says the settings changed', async () => {
-    putStatus = 409;
+    settingsPatchStatus = 409;
     const el = await mount({ ...LEGACY, _capabilities: { actions: ['read', 'update'] } });
     el.capacityMode = 'custom';
     el.capacityValue = '5';
