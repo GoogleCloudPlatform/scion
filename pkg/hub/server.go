@@ -62,6 +62,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/eodshutoff"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
@@ -416,6 +417,19 @@ type ServerConfig struct {
 	// activity before idle auto-suspend applies (default: 15 minutes,
 	// minimum: 5 minutes; lower values use the default).
 	IdleSuspendAfter time.Duration
+	// AutoShutoffEnabled controls whether running agents are automatically
+	// stopped once per local day at AutoShutoffTime in AutoShutoffTimezone.
+	// Stop-only (agents do not auto-wake). Default: false.
+	AutoShutoffEnabled bool
+	// AutoShutoffTime is the local 24-hour HH:MM time (00:00..23:59) for
+	// automatic end-of-day agent shut-off.
+	AutoShutoffTime string
+	// AutoShutoffTimezone is the portable IANA timezone name for
+	// AutoShutoffTime (e.g. "America/Edmonton", "UTC").
+	AutoShutoffTimezone string
+	// AutoShutoffExemptProjects lists project IDs exempted from automatic
+	// end-of-day agent shut-off.
+	AutoShutoffExemptProjects []string
 	// BackgroundLivenessCapLocal caps how long a low-CPU post-startup
 	// background process keeps a local-runtime agent (docker, podman,
 	// container) from auto-suspending after its last activity/CPU work.
@@ -2921,6 +2935,11 @@ type Server struct {
 	// idle-suspend sweeps hand eligible agents to (auto_suspend_worker.go).
 	autoSuspend    autoSuspendWorker
 	autoSuspending autoSuspendTracker
+
+	// eodShutoff is the async worker for automatic end-of-day agent shut-off
+	// sweeps (pkg/hub/eodshutoff), initialized lazily via eodShutoffOnce.
+	eodShutoffOnce sync.Once
+	eodShutoff     *eodshutoff.Worker
 
 	// autoWakeWork admits and joins background auto-wakes, and autoWakes
 	// holds the one in flight per agent (auto_wake.go, ptone/scion#7826).
@@ -8509,6 +8528,7 @@ func (s *Server) registerSchedulerHandlers() {
 	s.scheduler.RegisterRecurringSingleton("agent-heartbeat-timeout", 5, store.LockAgentHeartbeatTimeout, s.agentHeartbeatTimeoutHandler())
 	s.scheduler.RegisterRecurringSingleton("agent-stalled-detection", 5, store.LockAgentStalledDetection, s.agentStalledDetectionHandler())
 	s.scheduler.RegisterRecurringSingleton("agent-idle-suspend", 5, store.LockAgentIdleSuspend, s.agentIdleSuspendHandler())
+	s.scheduler.RegisterRecurringSingleton(eodshutoff.JobName, 1, store.LockAgentEODShutoff, s.agentEODShutoffHandler())
 	// Registered whatever the startup retention: soft_delete_retention is
 	// applied live, and the handler skips the agent purge while it is 0.
 	// The scheduled-event purge inside it always runs.
@@ -9228,9 +9248,10 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		}
 		s.unbindProxyUserCacheInvalidationEvents()
 
-		// Likewise for an auto-suspend in flight; the cancelled ctx above
-		// already stops new ones from starting.
+		// Likewise for an auto-suspend or EOD shut-off sweep in flight; the
+		// cancelled ctx above already stops new agent stops from starting.
 		s.stopAutoSuspendWorker(ctx)
+		s.stopEODShutoffWorker(ctx)
 
 		// Background auto-wakes (auto_wake.go) resume agents and deliver
 		// through the broker connections and the store: stop them first.

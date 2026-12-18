@@ -65,6 +65,7 @@ area        artifacthtml
 area        artifactmentions
 area        authz/accessconstraint
 area        convertadopt
+area        eodshutoff
 area        gcp internal/authz
 area        internal/authorize internal/authz
 area        internal/authz authz/accessconstraint

@@ -961,6 +961,13 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if autoShutoffKeysSent(rawBody) {
+		if errs := fileAutoShutoffLifecycle(raw).ValidateAutoShutoff(); len(errs) > 0 {
+			writeSettingsValidation(w, "", sectionValidationEntries("lifecycle", errs), nil)
+			return
+		}
+		normalizeAutoShutoffExemptInRaw(raw)
+	}
 
 	// Validate the effective hub default GCP identity: the merged result, so
 	// a PUT that changes only one of the pair is checked against the other's

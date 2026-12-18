@@ -399,6 +399,11 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 	bIdle := snap.AutoSuspendIdle
 	resp.Server.Hub.AutoSuspendIdle = &bIdle
 	resp.Server.Hub.IdleSuspendAfter = snap.IdleSuspendAfter
+	bShutoff := snap.AutoShutoffEnabled
+	resp.Server.Hub.AutoShutoffEnabled = &bShutoff
+	resp.Server.Hub.AutoShutoffTime = snap.AutoShutoffTime
+	resp.Server.Hub.AutoShutoffTimezone = snap.AutoShutoffTimezone
+	resp.Server.Hub.AutoShutoffExemptProjects = slices.Clone(snap.AutoShutoffExemptProjects)
 	resp.Server.Hub.BackgroundLivenessCapLocal = snap.BackgroundLivenessCapLocal
 	resp.Server.Hub.BackgroundLivenessCapReserved = snap.BackgroundLivenessCapReserved
 	resp.Server.Hub.SoftDeleteRetention = snap.SoftDeleteRetention
@@ -2147,12 +2152,16 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// (telemetryTLSSaveErrors).
 	allValidationErrors := make(map[string][]config.ValidationError)
 	tlsTouched := telemetryTLSTouched(rawBody)
+	autoShutoffTouched := autoShutoffKeysSent(rawBody)
 	for secName, doc := range sectionDocs {
 		errs := opsettings.Validate(secName, doc)
 		if secName == "telemetry" {
 			errs = append(errs, telemetryTLSSaveErrors(doc, tlsTouched, slog.Default())...)
 			errs = append(errs, opsettings.ValidateTelemetryRetention(doc)...)
 			errs = append(errs, opsettings.ValidateTelemetryAnalyticsExport(doc)...)
+		}
+		if secName == "lifecycle" {
+			errs = append(errs, autoShutoffSaveErrors(doc, autoShutoffTouched, slog.Default())...)
 		}
 		if len(errs) > 0 {
 			allValidationErrors[secName] = errs
@@ -2165,6 +2174,10 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	if len(allValidationErrors) > 0 {
 		writeSettingsValidation(w, "", sortedSectionValidationEntries(allValidationErrors), nil)
 		return
+	}
+
+	if doc, ok := sectionDocs["lifecycle"]; ok && autoShutoffTouched {
+		sectionDocs["lifecycle"] = normalizeAutoShutoffExemptInDoc(doc)
 	}
 
 	// harness_configs.<name>.args is honoured only by the "generic" harness;
@@ -3091,6 +3104,18 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 			if hub.IdleSuspendAfter != "" {
 				keys = append(keys, "server.hub.idle_suspend_after")
 			}
+			if hub.AutoShutoffEnabled != nil {
+				keys = append(keys, "server.hub.auto_shutoff_enabled")
+			}
+			if hub.AutoShutoffTime != "" {
+				keys = append(keys, "server.hub.auto_shutoff_time")
+			}
+			if hub.AutoShutoffTimezone != "" {
+				keys = append(keys, "server.hub.auto_shutoff_timezone")
+			}
+			if len(hub.AutoShutoffExemptProjects) > 0 {
+				keys = append(keys, "server.hub.auto_shutoff_exempt_projects")
+			}
 			if hub.BackgroundLivenessCapLocal != "" {
 				keys = append(keys, "server.hub.background_liveness_cap_local")
 			}
@@ -3536,6 +3561,16 @@ func buildSingleSectionDoc(req *ServerConfigUpdateRequest, secName string, fp *f
 			d.AutoSuspendIdle = req.Server.Hub.AutoSuspendIdle
 			if req.Server.Hub.IdleSuspendAfter != "" {
 				d.IdleSuspendAfter = req.Server.Hub.IdleSuspendAfter
+			}
+			d.AutoShutoffEnabled = req.Server.Hub.AutoShutoffEnabled
+			if req.Server.Hub.AutoShutoffTime != "" {
+				d.AutoShutoffTime = req.Server.Hub.AutoShutoffTime
+			}
+			if req.Server.Hub.AutoShutoffTimezone != "" {
+				d.AutoShutoffTimezone = req.Server.Hub.AutoShutoffTimezone
+			}
+			if len(req.Server.Hub.AutoShutoffExemptProjects) > 0 {
+				d.AutoShutoffExemptProjects = req.Server.Hub.AutoShutoffExemptProjects
 			}
 			if req.Server.Hub.BackgroundLivenessCapLocal != "" {
 				d.BackgroundLivenessCapLocal = req.Server.Hub.BackgroundLivenessCapLocal
