@@ -1,1 +1,2 @@
+== tests run: 1
 == skipped tests: none
