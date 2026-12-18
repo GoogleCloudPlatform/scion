@@ -216,7 +216,42 @@ func isLoopbackHostname(host string) bool {
 
 func (s *Server) oauthExperimentEnabled(ctx context.Context, cred Credential) bool {
 	enabled, err := s.backend.ExperimentEnabled(ctx, cred, experiments.MCPOAuth)
-	return err == nil && enabled
+	if err == nil {
+		return enabled
+	}
+	// In standalone mode, unauthenticated POST /mcp requests arrive with an
+	// empty Credential before any OAuth token exists. Fall back to probing the
+	// Hub's unauthenticated PRM endpoint over ProxyOAuth (which uses configured
+	// bridge transportauth and returns 200 iff hub.mcp_server && hub.mcp_oauth
+	// && valid PublicURL, or 404 when disabled), cached for 30s.
+	if cred.Bearer != "" || cred.Federation != "" {
+		return false
+	}
+	if s.oauthProbeCache != nil {
+		if val, ok := s.oauthProbeCache.get(experiments.MCPOAuth); ok {
+			return val
+		}
+	}
+	resp, probeErr := s.backend.ProxyOAuth(ctx, http.MethodGet, "/api/v1/mcp-oauth/protected-resource-metadata", nil, nil)
+	if probeErr != nil || resp == nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		if s.oauthProbeCache != nil {
+			s.oauthProbeCache.set(experiments.MCPOAuth, true)
+		}
+		return true
+	case http.StatusNotFound:
+		if s.oauthProbeCache != nil {
+			s.oauthProbeCache.set(experiments.MCPOAuth, false)
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 // buildWWWAuthenticate formats the RFC 9728 / RFC 6750 WWW-Authenticate header.

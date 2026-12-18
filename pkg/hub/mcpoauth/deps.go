@@ -73,23 +73,26 @@ type Deps interface {
 type RuntimeOption func(*Runtime)
 
 // Runtime holds per-server bounded in-memory state shared across requests
-// (CIMD LRU cache and DCR per-IP rate limiter).
+// (CIMD LRU cache, DCR per-IP rate limiter, and /oauth/authorize per-IP rate limiter).
 type Runtime struct {
-	cimdCache     *cimdCache
-	cimdClient    *http.Client
-	dcrLimiter    *dcrIPRateLimiter
-	maxDCRClients int
+	cimdCache        *cimdCache
+	cimdClient       *http.Client
+	dcrLimiter       *ipRateLimiter
+	authorizeLimiter *ipRateLimiter
+	maxDCRClients    int
 }
 
 // NewRuntime constructs a Runtime with production defaults (256-entry CIMD LRU
 // cache, SSRF-hardened 5s CIMD HTTP client, 10/min burst 20 bounded DCR IP
-// rate limiter, 5,000 active DCR client cap).
+// rate limiter, 30/min burst 60 bounded /oauth/authorize IP rate limiter, and
+// 5,000 active DCR client cap).
 func NewRuntime(opts ...RuntimeOption) *Runtime {
 	rt := &Runtime{
-		cimdCache:     newCIMDCache(cimdCacheMaxEntries),
-		cimdClient:    newSSRFHardenedHTTPClient(nil),
-		dcrLimiter:    newDCRIPRateLimiter(defaultDCRRatePerMin, defaultDCRBurst, defaultDCRLimiterMaxIPs),
-		maxDCRClients: defaultMaxActiveDCRClients,
+		cimdCache:        newCIMDCache(cimdCacheMaxEntries),
+		cimdClient:       newSSRFHardenedHTTPClient(nil),
+		dcrLimiter:       newIPRateLimiter(defaultDCRRatePerMin, defaultDCRBurst, defaultDCRLimiterMaxIPs),
+		authorizeLimiter: newIPRateLimiter(defaultAuthorizeRatePerMin, defaultAuthorizeBurst, defaultAuthorizeLimiterMaxIPs),
+		maxDCRClients:    defaultMaxActiveDCRClients,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -128,7 +131,14 @@ func WithCIMDTransport(transport http.RoundTripper) RuntimeOption {
 // WithDCRRateLimit overrides the per-IP DCR rate limiter parameters.
 func WithDCRRateLimit(perMinute float64, burst int, maxIPs int) RuntimeOption {
 	return func(rt *Runtime) {
-		rt.dcrLimiter = newDCRIPRateLimiter(perMinute, burst, maxIPs)
+		rt.dcrLimiter = newIPRateLimiter(perMinute, burst, maxIPs)
+	}
+}
+
+// WithAuthorizeRateLimit overrides the per-IP /oauth/authorize rate limiter parameters.
+func WithAuthorizeRateLimit(perMinute float64, burst int, maxIPs int) RuntimeOption {
+	return func(rt *Runtime) {
+		rt.authorizeLimiter = newIPRateLimiter(perMinute, burst, maxIPs)
 	}
 }
 
