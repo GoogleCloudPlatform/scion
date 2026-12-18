@@ -1410,7 +1410,7 @@ func TestHandleAdminExperiments_K8sNFSHomeWarning(t *testing.T) {
 		})
 
 		entry, body := getK8sEntry(t, srv)
-		want := "1 online broker reports homes: local (persistent NFS homes are not active for new agents on that broker)."
+		want := "1 online broker does not report homes: nfs (persistent NFS homes are not active for new agents on that broker)."
 		if entry.Warning != want {
 			t.Errorf("warning = %q, want %q", entry.Warning, want)
 		}
@@ -1447,6 +1447,21 @@ func TestHandleAdminExperiments_K8sNFSHomeWarning(t *testing.T) {
 			Name:   "legacy-nil-ws",
 			Slug:   "legacy-nil-ws",
 			Status: store.BrokerStatusOnline,
+		})
+		// Included: online flat k8s with invalid WorkspaceStorage (must still be warned even if Homes was nfs).
+		createBroker(t, s, &store.RuntimeBroker{
+			Name:   "k8s-invalid-ws",
+			Slug:   "k8s-invalid-ws",
+			Status: store.BrokerStatusOnline,
+			RuntimeTarget: &api.RuntimeTargetDescriptor{
+				ID:   "rt-k8s-invalid-ws",
+				Type: "kubernetes",
+			},
+			WorkspaceStorage: &api.BrokerWorkspaceStorage{
+				Backend: api.WorkspaceStorageBackendNFS,
+				Homes:   api.WorkspaceStorageBackendNFS,
+				Invalid: true,
+			},
 		})
 		// Excluded: online flat k8s with homes: nfs.
 		createBroker(t, s, &store.RuntimeBroker{
@@ -1506,7 +1521,7 @@ func TestHandleAdminExperiments_K8sNFSHomeWarning(t *testing.T) {
 		})
 
 		entry, _ := getK8sEntry(t, srv)
-		want := "2 online brokers report homes: local (persistent NFS homes are not active for new agents on those brokers)."
+		want := "3 online brokers do not report homes: nfs (persistent NFS homes are not active for new agents on those brokers)."
 		if entry.Warning != want {
 			t.Errorf("warning = %q, want %q", entry.Warning, want)
 		}

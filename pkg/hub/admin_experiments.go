@@ -478,7 +478,7 @@ func k8sNFSHomeBrokerWarning(ctx context.Context, st store.Store) string {
 	if st == nil {
 		return ""
 	}
-	localCount := 0
+	nonNFSCount := 0
 	cursor := ""
 	for {
 		page, err := st.ListRuntimeBrokers(
@@ -501,8 +501,8 @@ func k8sNFSHomeBrokerWarning(ctx context.Context, st store.Store) string {
 			if !brokerApplicableToK8sNFSHome(b) {
 				continue
 			}
-			if b.WorkspaceStorage == nil || b.WorkspaceStorage.Homes != api.WorkspaceStorageBackendNFS {
-				localCount++
+			if b.WorkspaceStorage == nil || b.WorkspaceStorage.Invalid || b.WorkspaceStorage.Homes != api.WorkspaceStorageBackendNFS {
+				nonNFSCount++
 			}
 		}
 		if page.NextCursor == "" || len(page.Items) == 0 {
@@ -510,13 +510,13 @@ func k8sNFSHomeBrokerWarning(ctx context.Context, st store.Store) string {
 		}
 		cursor = page.NextCursor
 	}
-	if localCount == 0 {
+	if nonNFSCount == 0 {
 		return ""
 	}
-	if localCount == 1 {
-		return "1 online broker reports homes: local (persistent NFS homes are not active for new agents on that broker)."
+	if nonNFSCount == 1 {
+		return "1 online broker does not report homes: nfs (persistent NFS homes are not active for new agents on that broker)."
 	}
-	return fmt.Sprintf("%d online brokers report homes: local (persistent NFS homes are not active for new agents on those brokers).", localCount)
+	return fmt.Sprintf("%d online brokers do not report homes: nfs (persistent NFS homes are not active for new agents on those brokers).", nonNFSCount)
 }
 
 // brokerApplicableToK8sNFSHome reports whether a Runtime Broker can run

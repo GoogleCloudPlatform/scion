@@ -377,7 +377,7 @@ describe('scion-admin-experiments', () => {
 
   it('shows a warning sl-alert when entry.warning is set and omits it when absent', async () => {
     const warningText =
-      '2 online brokers report homes: local (persistent NFS homes are not active for new agents on those brokers).';
+      '2 online brokers do not report homes: nfs (persistent NFS homes are not active for new agents on those brokers).';
     const expWithWarning = makeEntry({
       name: 'hub.k8s_nfs_home',
       title: 'Persistent agent home on Kubernetes',
@@ -414,7 +414,7 @@ describe('scion-admin-experiments', () => {
 
   it('renders both entry.warning and review-overdue alerts when both are set', async () => {
     const warningText =
-      '1 online broker reports homes: local (persistent NFS homes are not active for new agents on that broker).';
+      '1 online broker does not report homes: nfs (persistent NFS homes are not active for new agents on that broker).';
     vi.stubGlobal(
       'fetch',
       vi.fn(() =>
@@ -439,7 +439,7 @@ describe('scion-admin-experiments', () => {
 
   it('clears entry.warning after toggling the experiment off returns no warning', async () => {
     const warningText =
-      '1 online broker reports homes: local (persistent NFS homes are not active for new agents on that broker).';
+      '1 online broker does not report homes: nfs (persistent NFS homes are not active for new agents on that broker).';
     const initialEntry = makeEntry({
       name: 'hub.k8s_nfs_home',
       title: 'Persistent agent home on Kubernetes',
