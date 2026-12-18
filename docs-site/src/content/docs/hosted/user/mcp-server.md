@@ -4,7 +4,7 @@ description: Connect external MCP clients and Scion harnesses to Scion agents fo
 ---
 
 :::caution[Experimental]
-The MCP server is gated by the `hub.mcp_server` [experiment](/scion/reference/experiments/) (off by default). While it is off, `/mcp` and `GET /api/v1/users/me/messages/stream` answer `404` and project visitors are not admitted to conversation message, watch, or inbox stream routes. Because `hub.mcp_server` is classified `deny` for test-admin identities, a human hub administrator must enable it on the Hub.
+The MCP server is gated by the `hub.mcp_server` [experiment](/scion/reference/experiments/) (off by default). While it is off, `/mcp` and `GET /api/v1/users/me/messages/stream` answer `404` and project visitors are not admitted to conversation message, watch, or inbox stream routes. OAuth 2.1 Hub-as-Authorization-Server support is separately gated by `hub.mcp_oauth` (off by default, requires `hub.mcp_server`). Because both `hub.mcp_server` and `hub.mcp_oauth` are classified `deny` for test-admin identities, a human hub administrator must enable them on the Hub.
 :::
 
 ## Overview
@@ -34,11 +34,13 @@ server:
     host: ""                   # default: server.hub.host
     port: 9820                 # dedicated MCP listener port
     path: /mcp                 # MCP Streamable HTTP endpoint path
-    public_url: ""             # external URL used in logs (reserved for OAuth resource ID)
+    public_url: ""             # external canonical URL (required for hub.mcp_oauth; HTTPS outside loopback)
     hub_endpoint: ""           # required in standalone mode; ignored when --enable-hub is set
     allowed_origins: []        # browser Origins allowed by DNS-rebinding check (absent Origin is allowed)
     max_streams_per_principal: 8  # max concurrent wait_for_messages + events/stream per principal per replica
     stream_wait: 30s           # Hub watch wait per events/stream iteration (heartbeat cadence)
+    oauth:
+      static_clients: []       # optional preregistered public OAuth 2.1 clients (see OAuth 2.1 below)
 ```
 
 Enabling the listener (`server.mcp.enabled: true` or `--enable-mcp`) binds the port at startup, while the `hub.mcp_server` experiment controls whether `/mcp` serves requests or answers `404`. A hub administrator must enable `hub.mcp_server` through the Hub admin settings or `/api/v1/admin/experiments`; test identities (`scion hub test-identity`) cannot toggle it.
@@ -47,7 +49,81 @@ Enabling the listener (`server.mcp.enabled: true` or `--enable-mcp`) binds the p
 
 The MCP server accepts exactly one credential header per request (providing neither or both returns `401` with `WWW-Authenticate: Bearer realm="scion-mcp"`). Agent JWTs, broker HMAC tokens, `scion_adt_*` tokens, and hosted dev tokens are refused at the front door with `401`.
 
-### User access tokens (recommended)
+### OAuth 2.1 (Hub-as-Authorization-Server)
+
+When both `hub.mcp_server` and `hub.mcp_oauth` are enabled and `server.mcp.public_url` is configured, the Scion Hub acts as an OAuth 2.1 Authorization Server conforming to the MCP Authorization Specification. OAuth-native MCP clients — such as `claude.ai` connectors, Claude Code, MCP Inspector, and Scion's native MCP client auth flow — can discover metadata, register or identify themselves, obtain interactive user consent, and mint audience-bound `scion_oat_*` access tokens without manually creating a Personal Access Token.
+
+#### Setup and canonical URL
+
+Set `server.mcp.public_url` to the external URL of the MCP endpoint (must be `https://` outside loopback; `http://localhost`, `http://127.0.0.1`, and `http://[::1]` are permitted for local development) and enable both experiments:
+
+```yaml
+schema_version: "1"
+server:
+  mcp:
+    enabled: true
+    public_url: "https://mcp.example.com/mcp"
+    oauth:
+      static_clients:
+        - client_id: "scion-mcp-static"
+          client_name: "Preregistered MCP Client"
+          redirect_uris:
+            - "http://127.0.0.1/callback"
+          allowed_scopes:
+            - "mcp:messaging"
+            - "mcp:messaging:read"
+```
+
+```bash
+scion hub experiments enable hub.mcp_server hub.mcp_oauth
+```
+
+If `server.mcp.public_url` is unset or non-HTTPS outside loopback, all OAuth endpoints fail closed (`404`) and `401` challenges omit `resource_metadata`.
+
+#### Client identification modes
+
+The Authorization Server supports public clients (`token_endpoint_auth_method: "none"`) with mandatory PKCE `S256` and RFC 8707 `resource` binding in three modes, resolved in strict priority order:
+
+1. **Preregistered static clients (`server.mcp.oauth.static_clients`):** Operator-configured `client_id`, `client_name`, `redirect_uris`, and optional `allowed_scopes`.
+2. **Dynamic Client Registration (DCR, RFC 7591):** `POST /oauth/register` issues `scion_dcr_<uuid>` public clients with `grant_types` in `["authorization_code", "refresh_token"]`, `response_types: ["code"]`, HTTPS or RFC 8252 loopback redirect URIs, per-IP rate limiting (keyed by exact IPv4 or IPv6 `/64` prefix), a 5,000 active client cap, and 30-day unused expiry.
+3. **Client ID Metadata Documents (CIMD):** An HTTPS URL `client_id` with a non-empty path (no IP literals, localhost, userinfo, dot-segments, or fragments). The Hub fetches the JSON document through an SSRF-hardened dialer that blocks private, loopback, link-local, CGNAT, and cloud metadata IPs after DNS resolution, disallows HTTP redirects, enforces a 5-second timeout and 64 KiB body cap, sanitizes and caps `client_name` at 200 runes, and caches valid documents in a bounded 256-entry LRU cache.
+
+For all modes, non-loopback `redirect_uri` values must use `https://` with exact string matching; RFC 8252 loopback URIs (`http://127.0.0.1`, `http://[::1]`, `http://localhost`) allow any ephemeral port while matching scheme, host, path, and query verbatim.
+
+#### Scopes, consent, and token lifecycle
+
+| OAuth scope | Effective Hub permission ceiling |
+| :--- | :--- |
+| `mcp:messaging:read` | `project:read`, `project:list`, `agent:read`, `agent:list`, `inbox:read` |
+| `mcp:messaging` | All read scopes above, plus `agent:message` and `inbox:write` |
+
+- **Consent and boundary:** `GET /oauth/authorize` (rate-limited per IP / IPv6 `/64`) validates client, redirect URI, PKCE `S256`, `resource`, and `scope`, persists a 10-minute pending request, and redirects unauthenticated browsers through the Hub's existing login flow (Google, GitHub, OIDC, IAP/proxy, or workstation dev-signin) to `/oauth/consent/<id>`. Only an active human interactive web session can approve or deny consent (agent tokens, UATs, OAuth tokens, federated identities, and reserved/test identities are refused). At consent time, the user chooses either a **Hub-wide** boundary ("All projects I can access") or a **single-project** boundary.
+- **Authorization codes and tokens:** Approving consent mints a 60-second single-use authorization code. Exchanging it at `POST /oauth/token` requires matching `client_id`, `redirect_uri`, `resource`, and `code_verifier`; failed PKCE or binding verification burns the grant immediately, and replaying a consumed code revokes the entire grant family. Access tokens (`scion_oat_*`) have a 1-hour lifetime, are audience-bound to `server.mcp.public_url` (cross-resource tokens receive `401 invalid_token`), and are re-checked every 15 seconds on open SSE streams (`events/stream`, `/watch`, `/messages/stream`).
+- **Rotating refresh tokens and revocation:** Refresh tokens (`scion_ort_*`) rotate atomically on every use (30-day sliding idle TTL, 90-day absolute max lifetime from grant creation) and support optional scope down-scoping. Presenting an already-rotated or revoked refresh token triggers reuse detection and revokes the entire grant family. Clients can revoke tokens via RFC 7009 `POST /oauth/revoke`.
+
+#### Standalone and IAP split-origin topology
+
+In deployments where the Hub Web UI sits behind Google IAP or Cloud Run invoker IAM (`server.hub.public_url`, for example `https://hub.example.com`) and the standalone MCP listener is exposed on a separate non-IAP origin (`server.mcp.public_url`, for example `https://mcp.example.com/mcp`), OAuth 2.1 uses an RFC 8414 split-origin layout:
+
+- **MCP listener (`server.mcp.public_url`):** Serves and proxies all non-browser endpoints — `GET /.well-known/oauth-protected-resource` (and path-scoped `/.well-known/oauth-protected-resource<path>`), `GET /.well-known/oauth-authorization-server`, `POST /oauth/token`, `POST /oauth/register`, and `POST /oauth/revoke` — to the Hub over `InProcessTransport` (embedded) or `SCION_TRANSPORT_MODE` (`iap` / `cloudrun_invoker`) in standalone mode. MCP client backends never need IAP credentials.
+- **Web server (`server.hub.public_url`):** Serves the browser-driven `GET /oauth/authorize`, the `/oauth/consent/<id>` consent page, and the session-authenticated `/api/v1/oauth/consent/<id>` and `/api/v1/users/me/oauth-grants*` APIs same-origin with `scion_sess` and IAP.
+
+See [Standalone MCP Server](/scion/hosted/ha/mcp-standalone/) for Cloud Run and GKE deployment recipes.
+
+#### Managing connected MCP apps (Web UI & CLI)
+
+Users can inspect and immediately revoke their active OAuth grants (invalidating all associated access and refresh tokens and terminating open SSE streams within 15 seconds) from:
+
+- **Web UI:** **Profile → Connected MCP Apps** (backed by `GET /api/v1/users/me/oauth-grants` and `DELETE /api/v1/users/me/oauth-grants/{id}`, interactive human session only).
+- **CLI:**
+
+```bash
+scion hub mcp-grants list
+scion hub mcp-grants list --format json
+scion hub mcp-grants revoke <grant-id>
+```
+
+### User access tokens (static credentials)
 
 For an agent or client acting on behalf of a Scion user, mint a least-privilege [User Access Token](/scion/hosted/user/personal-access-tokens/) (UAT) and pass it in `Authorization: Bearer <token>`.
 
