@@ -1144,6 +1144,16 @@ class ProvisionModelWiringTest(unittest.TestCase):
             argv, _ = self._run_wrapper(tmp, [], scion_model="Gemini 4 Hydrogen (Medium)")
         self.assertEqual(argv[1:3], ["--model", "Gemini 4 Hydrogen (Medium)"])
 
+    def test_gcp_wrapper_does_not_write_enable_telemetry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, settings = self._run_wrapper(tmp, [])
+            wrapper_path = os.path.join(tmp, ".scion", "harness", "agy-wrapper.sh")
+            with open(wrapper_path, "r", encoding="utf-8") as f:
+                wrapper_text = f.read()
+        self.assertEqual(settings.get("gcp"), {"project": "test-proj", "location": "global"})
+        self.assertNotIn("enableTelemetry", settings)
+        self.assertNotIn("enableTelemetry", wrapper_text)
+
 
 
 # Mirrors harnesses/antigravity/config.yaml's `thinking:` block exactly. The
