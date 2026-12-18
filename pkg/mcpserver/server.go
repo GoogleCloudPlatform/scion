@@ -76,16 +76,17 @@ type Options struct {
 // Server serves the Scion MCP endpoint on its own HTTP listener alongside
 // /healthz and /readyz.
 type Server struct {
-	opts           Options
-	backend        HubBackend
-	logger         *slog.Logger
-	allowedOrigins map[string]struct{}
-	principalCache *principalCache
-	streams        *StreamLimiter
-	hubHealth      *hubHealthTracker
-	streamWait     time.Duration
-	mcpServer      *mcp.Server
-	handler        http.Handler
+	opts            Options
+	backend         HubBackend
+	logger          *slog.Logger
+	allowedOrigins  map[string]struct{}
+	principalCache  *principalCache
+	oauthProbeCache *experimentCache
+	streams         *StreamLimiter
+	hubHealth       *hubHealthTracker
+	streamWait      time.Duration
+	mcpServer       *mcp.Server
+	handler         http.Handler
 
 	shuttingDown atomic.Bool
 	shutdownCh   chan struct{}
@@ -145,14 +146,15 @@ func New(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
-		opts:           opts,
-		backend:        opts.Backend,
-		logger:         opts.Logger,
-		allowedOrigins: origins,
-		principalCache: newPrincipalCache(opts.PrincipalTTL),
-		streams:        NewStreamLimiter(opts.MaxStreamsPerPrincipal),
-		streamWait:     streamWait,
-		shutdownCh:     make(chan struct{}),
+		opts:            opts,
+		backend:         opts.Backend,
+		logger:          opts.Logger,
+		allowedOrigins:  origins,
+		principalCache:  newPrincipalCache(opts.PrincipalTTL),
+		oauthProbeCache: newExperimentCache(DefaultExperimentCacheTTL, opts.Now),
+		streams:         NewStreamLimiter(opts.MaxStreamsPerPrincipal),
+		streamWait:      streamWait,
+		shutdownCh:      make(chan struct{}),
 	}
 	if opts.HubHealthProbe != nil {
 		s.hubHealth = newHubHealthTracker(opts.HubHealthProbe, opts.HubHealthInterval, opts.HubUnhealthyAfter, opts.Now)

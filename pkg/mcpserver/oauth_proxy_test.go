@@ -490,3 +490,62 @@ func TestOAuthProxy_UpstreamAuthFailedReturns503(t *testing.T) {
 		}
 	})
 }
+
+func TestStandaloneUnauthenticatedChallenge_IncludesResourceMetadataViaPRMProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		prmStatus        int
+		wantResourceMeta bool
+	}{
+		{name: "oauth_enabled_200", prmStatus: http.StatusOK, wantResourceMeta: true},
+		{name: "oauth_disabled_404", prmStatus: http.StatusNotFound, wantResourceMeta: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hubTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/mcp-oauth/protected-resource-metadata" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.prmStatus)
+					if tc.prmStatus == http.StatusOK {
+						_, _ = w.Write([]byte(`{"resource":"https://mcp.example.com/mcp"}`))
+					}
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer hubTS.Close()
+
+			// Standalone backend (no ExpCheck): ExperimentEnabled fails closed on empty cred.
+			backend := NewBackend(BackendOptions{
+				HubBaseURL:           hubTS.URL,
+				DisableTransportAuth: true,
+			})
+			srv, err := New(Options{
+				Backend:   backend,
+				Path:      "/mcp",
+				PublicURL: "https://mcp.example.com/mcp",
+			})
+			if err != nil {
+				t.Fatalf("mcpserver.New: %v", err)
+			}
+			mcpTS := httptest.NewServer(srv.Handler())
+			defer mcpTS.Close()
+
+			resp, err := http.Post(mcpTS.URL+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+			if err != nil {
+				t.Fatalf("POST /mcp: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401", resp.StatusCode)
+			}
+			wwwAuth := resp.Header.Get("WWW-Authenticate")
+			wantSub := `resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"`
+			if tc.wantResourceMeta && !strings.Contains(wwwAuth, wantSub) {
+				t.Fatalf("WWW-Authenticate = %q, want substring %q", wwwAuth, wantSub)
+			}
+			if !tc.wantResourceMeta && strings.Contains(wwwAuth, "resource_metadata=") {
+				t.Fatalf("WWW-Authenticate = %q, must not include resource_metadata when disabled", wwwAuth)
+			}
+		})
+	}
+}
