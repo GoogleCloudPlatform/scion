@@ -3520,14 +3520,23 @@ func cloneMCPOAuthStaticClients(in []config.MCPOAuthStaticClientConfig) []config
 }
 
 // MCPOAuthStaticClients returns the live-reloaded MCP OAuth 2.1 static clients
-// from the merged Layer-1 snapshot (DB > bootstrap). ok is false when neither
-// DB nor bootstrap defines server.mcp.oauth.static_clients.
+// from the merged Layer-1 snapshot (DB > bootstrap). ok is true when
+// static_clients is defined in the merged snapshot OR when an admin has saved
+// a managed "mcp" row (so clearing oauth returns nil rather than falling back
+// to startup config). An empty seeded row returns ok=false so startup
+// ServerConfig.MCPOAuthStaticClients remains active.
 func (o *OperationalSettings) MCPOAuthStaticClients() ([]config.MCPOAuthStaticClientConfig, bool) {
 	snap := o.Snapshot()
-	if !snap.MCPHasOAuthStaticClients {
-		return nil, false
+	if snap.MCPHasOAuthStaticClients {
+		return cloneMCPOAuthStaticClients(snap.MCPOAuthStaticClients), true
 	}
-	return cloneMCPOAuthStaticClients(snap.MCPOAuthStaticClients), true
+	o.mu.RLock()
+	st, ok := o.cache[opsettings.MCPSectionName]
+	o.mu.RUnlock()
+	if ok && st.Origin == "managed" {
+		return nil, true
+	}
+	return nil, false
 }
 
 // ApplyStartupMCPFromSnapshot applies the RestartRequired MCP listener URL and
