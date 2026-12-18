@@ -1550,7 +1550,10 @@ describe('scion-page-admin-system-one', () => {
 
     document.body.appendChild(el);
     await settle();
-    expect(shadowText(el)).not.toContain('stale-after-disconnect');
+    const modelInputAfterReconnect = el.shadowRoot!.querySelector(
+      'sl-dialog[label="Edit Provider Instance: typesafe-owned"] sl-input[name="model"]'
+    ) as (HTMLElement & { value: string }) | null;
+    expect(modelInputAfterReconnect?.value).not.toBe('stale-after-disconnect');
   });
 
   it('blocks editing inputs while initial edit GET is loading', async () => {
