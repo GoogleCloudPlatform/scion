@@ -112,7 +112,7 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	{prefix: "/api/v1/admin/server-config/sections/", pattern: "/api/v1/admin/server-config/sections/{id}", methods: []string{http.MethodDelete}},
 
 	// /api/v1/admin/system-one/instances/
-	{prefix: "/api/v1/admin/system-one/instances/", pattern: "/api/v1/admin/system-one/instances/{name}", methods: []string{http.MethodGet, http.MethodDelete}},
+	{prefix: "/api/v1/admin/system-one/instances/", pattern: "/api/v1/admin/system-one/instances/{name}", methods: []string{http.MethodGet, http.MethodPatch, http.MethodDelete}},
 	{prefix: "/api/v1/admin/system-one/instances/", pattern: "/api/v1/admin/system-one/instances/{name}/probe", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/admin/system-one/instances/", pattern: "/api/v1/admin/system-one/instances/{name}/projects", methods: []string{http.MethodGet}},
 

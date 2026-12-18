@@ -1504,9 +1504,8 @@ func updateSystemOneInstance(s *Server, w http.ResponseWriter, r *http.Request, 
 		newAPIKey = req.Auth.APIKey
 	}
 
-	nextAuth := existing.Auth
-	nextAuth.Kind = existingAuthKind
-	nextAuth.Scopes = slices.Clone(existing.Auth.Scopes)
+	secretName := existing.Auth.SecretName
+	authScopes := slices.Clone(existing.Auth.Scopes)
 	storedOpts := maps.Clone(userOpts)
 	var rotateOwnedKey bool
 
@@ -1594,7 +1593,7 @@ func updateSystemOneInstance(s *Server, w http.ResponseWriter, r *http.Request, 
 				return
 			}
 		}
-		nextAuth.SecretName = refName
+		secretName = refName
 		if storedOpts == nil {
 			storedOpts = make(map[string]string, 1)
 		}
@@ -1615,14 +1614,14 @@ func updateSystemOneInstance(s *Server, w http.ResponseWriter, r *http.Request, 
 				ValidationError(w, scopeErr.Error(), nil)
 				return
 			}
-			nextAuth.Scopes = cleanScopes
+			authScopes = cleanScopes
 		}
 		if qp, hasQP := userOpts[systemoneprovider.OptionQuotaProject]; hasQP {
 			if err := egress.ValidateQuotaProject(qp); err != nil {
 				ValidationError(w, "invalid options.quota_project: must be a valid GCP project ID (6..30 lowercase letters, digits, or hyphens)", nil)
 				return
 			}
-		} else if meta, ok := s.peekSystemOneADCMetadata(nextAuth.Scopes); ok && meta.CredentialType == SystemOneADCTypeAuthorizedUser {
+		} else if meta, ok := s.peekSystemOneADCMetadata(authScopes); ok && meta.CredentialType == SystemOneADCTypeAuthorizedUser {
 			ValidationError(w, "options.quota_project is required when using authorized_user Application Default Credentials", map[string]any{
 				"reason": string(systemoneprovider.FailInvalidRequest),
 			})
@@ -1662,7 +1661,13 @@ func updateSystemOneInstance(s *Server, w http.ResponseWriter, r *http.Request, 
 	next.Model = model
 	next.Endpoint = endpoint
 	next.Location = location
-	next.Auth = nextAuth
+	next.Auth = store.SystemOneInstanceAuth{
+		Kind:       existingAuthKind,
+		SecretName: secretName,
+		HeaderName: existing.Auth.HeaderName,
+		Scopes:     authScopes,
+		Audience:   existing.Auth.Audience,
+	}
 	next.Options = storedOpts
 	next.Limits = limits
 	next.Enabled = enabled
