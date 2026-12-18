@@ -474,6 +474,7 @@
 - [hub.policies.removed](#hubpoliciesremoved) — Removed policy API; every method and sub-path answers 410 Gone and points callers to role bindings
 - [systemone.instance.read](#systemoneinstanceread) — List and read hub-scoped System One provider instances (redacted; stored API keys are never returned); interactive session only
 - [systemone.instance.create](#systemoneinstancecreate) — Create a hub-scoped System One provider instance and store its API key as an internal hub secret; interactive session only
+- [systemone.instance.update](#systemoneinstanceupdate) — Update a hub-scoped System One provider instance and optionally rotate its credentials within the existing auth mode; interactive session only
 - [systemone.instance.delete](#systemoneinstancedelete) — Delete a hub-scoped System One provider instance and remove its internal secret; interactive session only
 - [systemone.instance.execute](#systemoneinstanceexecute) — Probe a hub-scoped System One provider instance with a model list query or a stateless inline portable spec evaluation; interactive session only
 - [skill.list](#skilllist) — List skills; each row is filtered by skill read. A user access token needs skill:list on either boundary; its page, total and cursor count only the rows it may read. An agent delegated credential lists project-scoped skills only: its scope is the authorizing user's skill list scope within the grant boundary, and each item is also decided for skill.read
@@ -18118,6 +18119,47 @@
 
 - `pkg/hub:TestSystemOneInstances_AuthzAndGating`
 - `pkg/hub:TestSystemOneInstances_CRUDAndProbe`
+
+---
+
+## systemone.instance.update
+
+**Domain:** systemone.instance
+
+**Description:** Update a hub-scoped System One provider instance and optionally rotate its credentials within the existing auth mode; interactive session only
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PATCH | `/api/v1/admin/system-one/instances/{name}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `system_one_instance.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `systemone.instance.update`
+- **Context Fields:** actor_id
+- **After Fields:** instance_id, instance_name, revision, key_rotated
+- **Atomic:** No
+- **Non-Atomic Justification:** Instance row update in the store and optional internal API-key rotation in the secret backend span two stores; structured audit log is emitted on completion
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestSystemOneInstances_AuthzAndGating`
+- `pkg/hub:TestSystemOneInstances_Update`
 
 ---
 

@@ -143,6 +143,7 @@ func TestSystemOneInstances_AuthzAndGating(t *testing.T) {
 			{http.MethodGet, systemOneAdminPath, nil},
 			{http.MethodPost, systemOneAdminPath, map[string]any{"name": "inst-a", "adapter": "typesafe", "model": "jev-1.14.0", "auth": map[string]any{"kind": "api_key", "apiKey": "k"}}},
 			{http.MethodGet, systemOneAdminPath + "/inst-a", nil},
+			{http.MethodPatch, systemOneAdminPath + "/inst-a", map[string]any{"enabled": false}},
 			{http.MethodDelete, systemOneAdminPath + "/inst-a", nil},
 			{http.MethodPost, systemOneAdminPath + "/inst-a/probe", map[string]any{"models": true}},
 		} {
@@ -156,6 +157,7 @@ func TestSystemOneInstances_AuthzAndGating(t *testing.T) {
 		wantPerms := []string{
 			"system_one_instance.read",
 			"system_one_instance.create",
+			"system_one_instance.update",
 			"system_one_instance.delete",
 			"system_one_instance.execute",
 		}
@@ -228,6 +230,7 @@ func TestSystemOneInstances_AuthzAndGating(t *testing.T) {
 			{http.MethodGet, systemOneAdminPath},
 			{http.MethodPost, systemOneAdminPath},
 			{http.MethodGet, systemOneAdminPath + "/inst-a"},
+			{http.MethodPatch, systemOneAdminPath + "/inst-a"},
 			{http.MethodDelete, systemOneAdminPath + "/inst-a"},
 			{http.MethodPost, systemOneAdminPath + "/inst-a/probe"},
 		} {
@@ -242,12 +245,16 @@ func TestSystemOneInstances_AuthzAndGating(t *testing.T) {
 				"name": "denied-inst", "adapter": "typesafe", "model": "jev-1.14.0",
 				"auth": map[string]any{"kind": "api_key", "apiKey": "sentinel"},
 			}).Code)
+			assert.Equal(t, http.StatusForbidden, doRequestAsUser(t, srv, caller, http.MethodPatch, systemOneAdminPath+"/inst-a", map[string]any{
+				"enabled": false,
+			}).Code)
 		}
 
-		// Admin test-identity policy classifies all 4 System One permissions as deny.
+		// Admin test-identity policy classifies all 5 System One permissions as deny.
 		for _, perm := range []string{
 			"system_one_instance.read",
 			"system_one_instance.create",
+			"system_one_instance.update",
 			"system_one_instance.delete",
 			"system_one_instance.execute",
 		} {
@@ -268,6 +275,14 @@ func TestSystemOneInstances_AuthzAndGating(t *testing.T) {
 
 		rec = doRequestAsUser(t, srv, superAdmin, http.MethodGet, systemOneAdminPath+"/hubadmin-inst", nil)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, srv, hubAdmin, http.MethodPatch, systemOneAdminPath+"/hubadmin-inst", map[string]any{
+			"enabled": false,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var patched SystemOneInstanceResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &patched))
+		assert.False(t, patched.Enabled)
 
 		// Unsupported methods -> 405; unknown subpaths -> 404.
 		assert.Equal(t, http.StatusMethodNotAllowed, doRequestAsUser(t, srv, hubAdmin, http.MethodPut, systemOneAdminPath, map[string]any{}).Code)
@@ -5193,5 +5208,340 @@ func TestSystemOneInstances_ProbeProjectSecretRead_UAT(t *testing.T) {
 		assert.False(t, ok, "turning hub.uat_secret_read_selector off must strip project.secret_read via E3")
 		assert.Empty(t, gotProjID)
 		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+}
+
+func TestSystemOneInstances_Update(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("owned_api_key_partial_updates_limits_key_rotation_and_concurrency", func(t *testing.T) {
+		srv, s, localBackend := newSystemOneTestServer(t, true)
+		admin, err := s.GetUser(ctx, hubConfigTokenUser(t, s, "s1-upd-admin", store.SystemRoleHubAdmin))
+		require.NoError(t, err)
+
+		// Seed an owned API-key typesafe instance and bind it to a project allowlist.
+		createRec := doRequestAsUser(t, srv, admin, http.MethodPost, systemOneAdminPath, map[string]any{
+			"name":     "ts-edit",
+			"adapter":  "typesafe",
+			"model":    "jev-1.14.0",
+			"endpoint": "https://custom.typesafe.example",
+			"location": "us-central1",
+			"auth":     map[string]any{"kind": "api_key", "apiKey": "initial-secret-value-111"},
+			"options":  map[string]string{"tier": "alpha"},
+			"limits": map[string]any{
+				"maxInFlight":    8,
+				"ratePerSec":     5.5,
+				"maxInputTokens": 4096,
+				"callTimeout":    "4s",
+			},
+			"enabled": true,
+		})
+		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+		var created SystemOneInstanceResponse
+		require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+		require.Equal(t, int64(1), created.Revision)
+
+		proj := &store.Project{
+			ID:      tid("s1-upd-proj"),
+			Name:    "Update Binding Project",
+			Slug:    "s1-upd-proj",
+			OwnerID: admin.ID,
+			Created: time.Now(),
+			Updated: time.Now(),
+		}
+		require.NoError(t, s.CreateProject(ctx, proj))
+		_, _, err = s.SetProjectSystemOneInstances(ctx, proj.ID, []string{"ts-edit"})
+		require.NoError(t, err)
+
+		// Toggle enabled only -> revision stays 1.
+		rec := doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/ts-edit", map[string]any{
+			"enabled": false,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var afterToggle SystemOneInstanceResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &afterToggle))
+		assert.False(t, afterToggle.Enabled)
+		assert.Equal(t, int64(1), afterToggle.Revision)
+		assert.Equal(t, "jev-1.14.0", afterToggle.Model)
+		assert.Equal(t, "https://custom.typesafe.example", afterToggle.Endpoint)
+		assert.Equal(t, map[string]string{"tier": "alpha"}, afterToggle.Options)
+		assert.Equal(t, 8, afterToggle.Limits.MaxInFlight)
+		assert.Equal(t, 5.5, afterToggle.Limits.RatePerSec)
+
+		// Partial limits update + model update -> revision bumps to 2, untouched limits preserved.
+		rec = doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/ts-edit", map[string]any{
+			"model":            "jev-1.15.0",
+			"location":         "europe-west4",
+			"expectedRevision": 1,
+			"limits": map[string]any{
+				"maxInFlight": 16,
+			},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var afterConfig SystemOneInstanceResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &afterConfig))
+		assert.Equal(t, int64(2), afterConfig.Revision)
+		assert.Equal(t, "jev-1.15.0", afterConfig.Model)
+		assert.Equal(t, "europe-west4", afterConfig.Location)
+		assert.Equal(t, 16, afterConfig.Limits.MaxInFlight)
+		assert.Equal(t, 5.5, afterConfig.Limits.RatePerSec)
+		assert.Equal(t, 4096, afterConfig.Limits.MaxInputTokens)
+		assert.Equal(t, "4s", afterConfig.Limits.CallTimeout)
+
+		// Empty endpoint resets owned-key instance to adapter default -> revision bumps to 3.
+		rec = doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/ts-edit", map[string]any{
+			"endpoint": "",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var afterResetEndpoint SystemOneInstanceResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &afterResetEndpoint))
+		assert.Equal(t, "https://api.typesafe.ai", afterResetEndpoint.Endpoint)
+		assert.Equal(t, int64(3), afterResetEndpoint.Revision)
+
+		// Stale expectedRevision -> 409 Conflict and must NOT rotate secret.
+		rec = doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/ts-edit", map[string]any{
+			"expectedRevision": 2,
+			"auth":             map[string]any{"apiKey": "should-not-be-written-999"},
+		})
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		sv, err := localBackend.Get(ctx, created.Auth.SecretName, store.ScopeHub, srv.hubID)
+		require.NoError(t, err)
+		assert.Equal(t, "initial-secret-value-111", sv.Value)
+
+		// Rotate owned API key with matching expectedRevision -> 200, secret updated, never echoed.
+		rotatedKey := "rotated-secret-value-222"
+		rec = doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/ts-edit", map[string]any{
+			"expectedRevision": 3,
+			"auth":             map[string]any{"apiKey": rotatedKey},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), rotatedKey, "rotated API key must never appear in response")
+		sv, err = localBackend.Get(ctx, created.Auth.SecretName, store.ScopeHub, srv.hubID)
+		require.NoError(t, err)
+		assert.Equal(t, rotatedKey, sv.Value)
+
+		// LogValue redacts API keys on UpdateSystemOneInstanceRequest and AuthRequest.
+		updReq := UpdateSystemOneInstanceRequest{
+			APIKey: rotatedKey,
+			Auth:   &UpdateSystemOneInstanceAuthRequest{APIKey: rotatedKey},
+		}
+		assert.NotContains(t, updReq.LogValue().String(), rotatedKey)
+		assert.NotContains(t, updReq.Auth.LogValue().String(), rotatedKey)
+
+		// Project allowlist binding remains intact.
+		refs, err := s.ListSystemOneInstanceProjects(ctx, "ts-edit")
+		require.NoError(t, err)
+		require.Len(t, refs, 1)
+		assert.Equal(t, proj.ID, refs[0].ID)
+
+		// Immutable fields and auth-mode switching are rejected with 400.
+		for _, tc := range []struct {
+			label string
+			body  string
+		}{
+			{"id", `{"id":"other-id"}`},
+			{"name", `{"name":"renamed-inst"}`},
+			{"adapter", `{"adapter":"gemini_decisions"}`},
+			{"allowPrivateNetwork", `{"allowPrivateNetwork":true}`},
+			{"auth.kind", `{"auth":{"kind":"google_access_token"}}`},
+			{"auth.secretRef on owned key", `{"auth":{"secretRef":{"name":"GEMINI_API_KEY","scope":"hub"}}}`},
+			{"auth.scopes on owned key", `{"auth":{"scopes":["https://www.googleapis.com/auth/cloud-platform"]}}`},
+			{"options.quota_project on owned key", `{"options":{"quota_project":"my-gcp-project"}}`},
+			{"conflicting apiKey", `{"apiKey":"key-a","auth":{"apiKey":"key-b"}}`},
+			{"whitespace apiKey", `{"apiKey":"   "}`},
+			{"control char apiKey", `{"apiKey":"bad\nkey"}`},
+			{"non-positive expectedRevision", `{"expectedRevision":0}`},
+			{"negative maxInFlight", `{"limits":{"maxInFlight":-1}}`},
+			{"forbidden option key", `{"options":{"my_api_key":"x"}}`},
+		} {
+			badRec := doRawJSONAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/ts-edit", tc.body)
+			assert.Equal(t, http.StatusBadRequest, badRec.Code, "case %s: %s", tc.label, badRec.Body.String())
+		}
+
+		// Nonexistent or invalid slug -> 404.
+		assert.Equal(t, http.StatusNotFound, doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/does-not-exist", map[string]any{"enabled": false}).Code)
+		assert.Equal(t, http.StatusNotFound, doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/INVALID_SLUG", map[string]any{"enabled": false}).Code)
+	})
+
+	t.Run("secret_ref_preserves_scope_pins_endpoint_and_validates_ref_updates", func(t *testing.T) {
+		srv, s, localBackend := newSystemOneTestServer(t, true)
+		admin, err := s.GetUser(ctx, hubConfigTokenUser(t, s, "s1-upd-ref-admin", store.SystemRoleHubAdmin))
+		require.NoError(t, err)
+
+		createRec := doRequestAsUser(t, srv, admin, http.MethodPost, systemOneAdminPath, map[string]any{
+			"name":    "gem-ref-edit",
+			"adapter": "gemini_decisions",
+			"model":   "gemini-decision-2",
+			"auth": map[string]any{
+				"kind":      "api_key",
+				"secretRef": map[string]any{"name": "GEMINI_API_KEY", "scope": "project_or_hub"},
+			},
+		})
+		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+
+		// Updating options must preserve internal OptionSecretScope and never expose it.
+		rec := doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/gem-ref-edit", map[string]any{
+			"model":   "gemini-decision-1",
+			"options": map[string]string{"env": "staging"},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var updated SystemOneInstanceResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
+		assert.Equal(t, "gemini-decision-1", updated.Model)
+		assert.Equal(t, map[string]string{"env": "staging"}, updated.Options)
+		require.NotNil(t, updated.Auth.SecretRef)
+		assert.Equal(t, "GEMINI_API_KEY", updated.Auth.SecretRef.Name)
+		assert.Equal(t, "project_or_hub", updated.Auth.SecretRef.Scope)
+
+		// Verify store still carries OptionSecretScope.
+		stored, err := s.GetSystemOneInstanceByName(ctx, "gem-ref-edit")
+		require.NoError(t, err)
+		scope, isRef := systemoneprovider.SecretRefModeFromOptions(stored.Options)
+		assert.True(t, isRef)
+		assert.Equal(t, "project_or_hub", scope)
+
+		// Custom endpoint is rejected on secret_ref instances.
+		rec = doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/gem-ref-edit", map[string]any{
+			"endpoint": "https://evil.example.com",
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+		// Mode switch to owned apiKey or ADC scopes is rejected.
+		rec = doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/gem-ref-edit", map[string]any{
+			"auth": map[string]any{"apiKey": "inline-key-nope"},
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+		// Updating secretRef.scope to "hub" succeeds when secret type is allowed.
+		rec = doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/gem-ref-edit", map[string]any{
+			"auth": map[string]any{
+				"secretRef": map[string]any{"scope": "hub"},
+			},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var afterScope SystemOneInstanceResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &afterScope))
+		require.NotNil(t, afterScope.Auth.SecretRef)
+		assert.Equal(t, "GEMINI_API_KEY", afterScope.Auth.SecretRef.Name)
+		assert.Equal(t, "hub", afterScope.Auth.SecretRef.Scope)
+
+		// Disallowed secretRef.name is rejected.
+		rec = doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/gem-ref-edit", map[string]any{
+			"auth": map[string]any{
+				"secretRef": map[string]any{"name": "UNAPPROVED_KEY"},
+			},
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+		// If a Hub secret with disallowed type ("internal") exists for GEMINI_API_KEY, updating to hub scope is rejected.
+		_, _, err = localBackend.Set(ctx, &secret.SetSecretInput{
+			Name:       "GEMINI_API_KEY",
+			Value:      "not-allowed-type",
+			SecretType: store.SecretTypeInternal,
+			Scope:      store.ScopeHub,
+			ScopeID:    srv.hubID,
+		})
+		require.NoError(t, err)
+		rec = doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/gem-ref-edit", map[string]any{
+			"auth": map[string]any{
+				"secretRef": map[string]any{"scope": "hub"},
+			},
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	})
+
+	t.Run("google_access_token_updates_scopes_and_quota_project_and_pins_endpoint", func(t *testing.T) {
+		srv, s, _ := newSystemOneTestServer(t, true)
+		admin, err := s.GetUser(ctx, hubConfigTokenUser(t, s, "s1-upd-adc-admin", store.SystemRoleHubAdmin))
+		require.NoError(t, err)
+
+		createRec := doRequestAsUser(t, srv, admin, http.MethodPost, systemOneAdminPath, map[string]any{
+			"name":    "gem-adc-edit",
+			"adapter": "gemini_decisions",
+			"model":   "gemini-decision-2",
+			"auth": map[string]any{
+				"kind":   "google_access_token",
+				"scopes": []string{"https://www.googleapis.com/auth/generative-language"},
+			},
+		})
+		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+
+		// Update scopes and quota_project.
+		rec := doRequestAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/gem-adc-edit", map[string]any{
+			"auth": map[string]any{
+				"scopes": []string{"https://www.googleapis.com/auth/cloud-platform"},
+			},
+			"options": map[string]string{
+				"quota_project": "billing-proj-123",
+			},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var updated SystemOneInstanceResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
+		assert.Equal(t, []string{"https://www.googleapis.com/auth/cloud-platform"}, updated.Auth.Scopes)
+		assert.Equal(t, "billing-proj-123", updated.Options["quota_project"])
+		assert.Equal(t, "explicit: billing-proj-123", updated.Auth.QuotaProject)
+
+		// Empty scopes, invalid quota_project, custom endpoint, apiKey, and secretRef are rejected.
+		for _, body := range []string{
+			`{"auth":{"scopes":[]}}`,
+			`{"auth":{"scopes":["https://evil.example/scope"]}}`,
+			`{"options":{"quota_project":"BAD_PROJECT!"}}`,
+			`{"endpoint":"https://evil.example.com"}`,
+			`{"apiKey":"nope"}`,
+			`{"auth":{"secretRef":{"name":"GEMINI_API_KEY","scope":"hub"}}}`,
+		} {
+			badRec := doRawJSONAsUser(t, srv, admin, http.MethodPatch, systemOneAdminPath+"/gem-adc-edit", body)
+			assert.Equal(t, http.StatusBadRequest, badRec.Code, "body=%s resp=%s", body, badRec.Body.String())
+		}
+	})
+
+	t.Run("rbac_read_without_update_permission_gets_403", func(t *testing.T) {
+		srv, s, _ := newSystemOneTestServer(t, true)
+		admin, err := s.GetUser(ctx, hubConfigTokenUser(t, s, "s1-upd-rbac-admin", store.SystemRoleHubAdmin))
+		require.NoError(t, err)
+
+		createRec := doRequestAsUser(t, srv, admin, http.MethodPost, systemOneAdminPath, map[string]any{
+			"name":    "rbac-edit-inst",
+			"adapter": "typesafe",
+			"model":   "jev-1.14.0",
+			"auth":    map[string]any{"kind": "api_key", "apiKey": "k-123"},
+		})
+		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+
+		// Create a custom role with ONLY system_one_instance.read (no update).
+		readOnlyRole := &store.RoleDefinition{
+			ID:          uuid.NewString(),
+			Name:        "s1-readonly-custom",
+			Description: "Read-only System One instances",
+			ScopeType:   store.RoleScopeSystem,
+			Permissions: []string{"system_one_instance.read"},
+			CreatedAt:   time.Now(),
+			UpdatedAt:   time.Now(),
+		}
+		createdRole, err := s.CreateRoleDefinition(ctx, readOnlyRole)
+		require.NoError(t, err)
+		reader := &store.User{
+			ID:          uuid.NewString(),
+			Email:       "s1-reader@example.com",
+			DisplayName: "S1 Reader",
+			Role:        store.UserRoleMember,
+			Status:      "active",
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, reader))
+		_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               uuid.NewString(),
+			RoleDefinitionID: createdRole.ID,
+			PrincipalType:    "user",
+			PrincipalID:      reader.ID,
+			ScopeType:        store.RoleScopeSystem,
+			CreatedAt:        time.Now(),
+		})
+		require.NoError(t, err)
+
+		// GET succeeds, PATCH is refused with 403.
+		assert.Equal(t, http.StatusOK, doRequestAsUser(t, srv, reader, http.MethodGet, systemOneAdminPath+"/rbac-edit-inst", nil).Code)
+		assert.Equal(t, http.StatusForbidden, doRequestAsUser(t, srv, reader, http.MethodPatch, systemOneAdminPath+"/rbac-edit-inst", map[string]any{"enabled": false}).Code)
 	})
 }

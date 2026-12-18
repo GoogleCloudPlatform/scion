@@ -506,6 +506,10 @@ func TestPathEscape_SystemOne(t *testing.T) {
 	runPathEscapeCases(t, []pathEscapeCase{
 		{"GetInstance", "/api/v1/admin/system-one/instances/{id}",
 			func(ctx context.Context, c Client, id string) { _, _ = c.SystemOne().GetInstance(ctx, id) }},
+		{"UpdateInstance", "/api/v1/admin/system-one/instances/{id}",
+			func(ctx context.Context, c Client, id string) {
+				_, _ = c.SystemOne().UpdateInstance(ctx, id, &UpdateSystemOneInstanceRequest{})
+			}},
 		{"DeleteInstance", "/api/v1/admin/system-one/instances/{id}",
 			func(ctx context.Context, c Client, id string) { _ = c.SystemOne().DeleteInstance(ctx, id) }},
 		{"ProbeInstance", "/api/v1/admin/system-one/instances/{id}/probe",

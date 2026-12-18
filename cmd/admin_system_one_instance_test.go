@@ -45,6 +45,7 @@ func resetAdminSystemOneFlags(t *testing.T) {
 	prevLoader := systemOneAdminClientLoader
 	prevFormat := outputFormat
 	prevCreate := adminSystemOneCreateOpts
+	prevUpdate := adminSystemOneUpdateOpts
 	prevList := adminSystemOneListOpts
 	prevProbe := adminSystemOneProbeOpts
 
@@ -56,6 +57,7 @@ func resetAdminSystemOneFlags(t *testing.T) {
 	}
 	for _, c := range []*cobra.Command{
 		adminSystemOneInstanceCreateCmd,
+		adminSystemOneInstanceUpdateCmd,
 		adminSystemOneInstanceListCmd,
 		adminSystemOneInstanceDeleteCmd,
 		adminSystemOneInstanceProbeCmd,
@@ -64,16 +66,20 @@ func resetAdminSystemOneFlags(t *testing.T) {
 	}
 	adminSystemOneCreateOpts.authScopes = nil
 	adminSystemOneCreateOpts.options = nil
+	adminSystemOneUpdateOpts.authScopes = nil
+	adminSystemOneUpdateOpts.options = nil
 	adminSystemOneProbeOpts.params = nil
 
 	t.Cleanup(func() {
 		systemOneAdminClientLoader = prevLoader
 		outputFormat = prevFormat
 		adminSystemOneCreateOpts = prevCreate
+		adminSystemOneUpdateOpts = prevUpdate
 		adminSystemOneListOpts = prevList
 		adminSystemOneProbeOpts = prevProbe
 		for _, c := range []*cobra.Command{
 			adminSystemOneInstanceCreateCmd,
+			adminSystemOneInstanceUpdateCmd,
 			adminSystemOneInstanceListCmd,
 			adminSystemOneInstanceDeleteCmd,
 			adminSystemOneInstanceProbeCmd,
@@ -319,6 +325,10 @@ type errEchoingSystemOneService struct {
 }
 
 func (s errEchoingSystemOneService) CreateInstance(_ context.Context, _ *hubclient.CreateSystemOneInstanceRequest) (*hubclient.SystemOneInstance, error) {
+	return nil, errors.New(s.errMsg)
+}
+
+func (s errEchoingSystemOneService) UpdateInstance(_ context.Context, _ string, _ *hubclient.UpdateSystemOneInstanceRequest) (*hubclient.SystemOneInstance, error) {
 	return nil, errors.New(s.errMsg)
 }
 
@@ -1376,5 +1386,218 @@ func TestAdminSystemOne_NamedSecretFlagsOutputAndValidation(t *testing.T) {
 		assert.Equal(t, "my-project", capturedProbe.Project)
 		assert.Contains(t, probeOut, "Secret Ref:           GEMINI_API_KEY (scope: project_or_hub, scope_used: project)")
 		assert.Contains(t, probeOut, "Secret Version:       3")
+	})
+}
+
+func TestAdminSystemOneUpdate(t *testing.T) {
+	now := time.Date(2026, 12, 17, 22, 0, 0, 0, time.UTC)
+
+	t.Run("no_value_bearing_api_key_flag", func(t *testing.T) {
+		assert.Nil(t, adminSystemOneInstanceUpdateCmd.Flags().Lookup("api-key"))
+		assert.Nil(t, adminSystemOneInstanceUpdateCmd.Flags().Lookup("key"))
+	})
+
+	t.Run("rejects_extra_args_and_empty_update", func(t *testing.T) {
+		resetAdminSystemOneFlags(t)
+		_, _, err := executeAdminSystemOneSubcmd(t, []string{"update", "ts-main", "secret-on-cmdline"}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "never on the command line")
+
+		resetAdminSystemOneFlags(t)
+		_, _, err = executeAdminSystemOneSubcmd(t, []string{"update", "ts-main"}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "at least one field")
+
+		resetAdminSystemOneFlags(t)
+		_, _, err = executeAdminSystemOneSubcmd(t, []string{"update", "ts-main", "--option", "a=1", "--clear-options"}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "mutually exclusive")
+
+		resetAdminSystemOneFlags(t)
+		_, _, err = executeAdminSystemOneSubcmd(t, []string{"update", "ts-main", "--key-stdin", "--secret-scope", "hub"}, strings.NewReader("k\n"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "different auth modes")
+
+		resetAdminSystemOneFlags(t)
+		_, _, err = executeAdminSystemOneSubcmd(t, []string{"update", "ts-main", "--model", "jev-2", "--expected-revision", "0"}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--expected-revision")
+	})
+
+	t.Run("partial_config_and_limits_update_human_and_json", func(t *testing.T) {
+		resetAdminSystemOneFlags(t)
+		var captured hubclient.UpdateSystemOneInstanceRequest
+		var gotMethod, gotPath string
+		useMockSystemOneServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotMethod = r.Method
+			gotPath = r.URL.Path
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.SystemOneInstance{
+				ID:        "inst-1",
+				Name:      "ts-main",
+				Adapter:   "typesafe",
+				Model:     "jev-1.15.0",
+				Endpoint:  "https://api.typesafe.ai",
+				Auth:      hubclient.SystemOneInstanceAuthDTO{Kind: "api_key", SecretName: "systemone.instance.inst-1"},
+				Enabled:   false,
+				Revision:  2,
+				UpdatedAt: now,
+			})
+		}))
+
+		stdout, _, err := executeAdminSystemOneSubcmd(t, []string{
+			"update", "ts-main",
+			"--model", "jev-1.15.0",
+			"--max-in-flight", "16",
+			"--enabled=false",
+			"--expected-revision", "1",
+		}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, http.MethodPatch, gotMethod)
+		assert.Equal(t, "/api/v1/admin/system-one/instances/ts-main", gotPath)
+		require.NotNil(t, captured.Model)
+		assert.Equal(t, "jev-1.15.0", *captured.Model)
+		require.NotNil(t, captured.Limits)
+		require.NotNil(t, captured.Limits.MaxInFlight)
+		assert.Equal(t, 16, *captured.Limits.MaxInFlight)
+		assert.Nil(t, captured.Limits.RatePerSec)
+		require.NotNil(t, captured.Enabled)
+		assert.False(t, *captured.Enabled)
+		require.NotNil(t, captured.ExpectedRevision)
+		assert.Equal(t, int64(1), *captured.ExpectedRevision)
+		assert.Contains(t, stdout, "Updated System One instance ts-main (revision 2)")
+		assert.Contains(t, stdout, "Model:    jev-1.15.0")
+
+		// JSON output
+		resetAdminSystemOneFlags(t)
+		outputFormat = "json"
+		useMockSystemOneServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.SystemOneInstance{
+				ID:       "inst-1",
+				Name:     "ts-main",
+				Adapter:  "typesafe",
+				Model:    "jev-1.15.0",
+				Endpoint: "https://api.typesafe.ai",
+				Enabled:  true,
+				Revision: 3,
+			})
+		}))
+		jsonOut, _, err := executeAdminSystemOneSubcmd(t, []string{"update", "ts-main", "--enabled=true"}, nil)
+		require.NoError(t, err)
+		var decoded hubclient.SystemOneInstance
+		require.NoError(t, json.Unmarshal([]byte(jsonOut), &decoded))
+		assert.Equal(t, int64(3), decoded.Revision)
+		assert.True(t, decoded.Enabled)
+	})
+
+	t.Run("owned_key_rotation_stdin_file_and_error_redaction", func(t *testing.T) {
+		sentinelKey := "rotated-super-secret-key-xyz"
+
+		resetAdminSystemOneFlags(t)
+		var captured hubclient.UpdateSystemOneInstanceRequest
+		useMockSystemOneServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.SystemOneInstance{
+				ID:       "inst-1",
+				Name:     "ts-main",
+				Adapter:  "typesafe",
+				Endpoint: "https://api.typesafe.ai",
+				Auth:     hubclient.SystemOneInstanceAuthDTO{Kind: "api_key", SecretName: "systemone.instance.inst-1"},
+				Enabled:  true,
+				Revision: 1,
+			})
+		}))
+		stdout, stderr, err := executeAdminSystemOneSubcmd(t, []string{"update", "ts-main", "--key-stdin"}, strings.NewReader(sentinelKey+"\n"))
+		require.NoError(t, err)
+		require.NotNil(t, captured.Auth)
+		assert.Equal(t, sentinelKey, captured.Auth.APIKey)
+		assert.NotContains(t, stdout, sentinelKey)
+		assert.NotContains(t, stderr, sentinelKey)
+
+		// Error redaction when upstream echoes key bytes.
+		resetAdminSystemOneFlags(t)
+		keyPath := filepath.Join(t.TempDir(), "new.key")
+		require.NoError(t, os.WriteFile(keyPath, []byte(sentinelKey+"\n"), 0o600))
+		systemOneAdminClientLoader = func() (hubclient.SystemOneService, error) {
+			return errEchoingSystemOneService{errMsg: "proxy echoed: " + sentinelKey}, nil
+		}
+		stdout, stderr, err = executeAdminSystemOneSubcmd(t, []string{"update", "ts-main", "--key-file", keyPath}, nil)
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), sentinelKey)
+		assert.Contains(t, err.Error(), "[REDACTED]")
+		assert.NotContains(t, stdout, sentinelKey)
+		assert.NotContains(t, stderr, sentinelKey)
+	})
+
+	t.Run("secret_ref_and_adc_updates", func(t *testing.T) {
+		resetAdminSystemOneFlags(t)
+		var captured hubclient.UpdateSystemOneInstanceRequest
+		useMockSystemOneServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.SystemOneInstance{
+				ID:       "inst-2",
+				Name:     "gem-ref",
+				Adapter:  "gemini_decisions",
+				Endpoint: "https://generativelanguage.googleapis.com",
+				Auth: hubclient.SystemOneInstanceAuthDTO{
+					Kind:      "api_key",
+					SecretRef: &hubclient.SystemOneSecretRefDTO{Name: "GEMINI_API_KEY", Scope: "hub"},
+				},
+				Enabled:  true,
+				Revision: 2,
+			})
+		}))
+		_, _, err := executeAdminSystemOneSubcmd(t, []string{"update", "gem-ref", "--secret-scope", "hub"}, nil)
+		require.NoError(t, err)
+		require.NotNil(t, captured.Auth)
+		require.NotNil(t, captured.Auth.SecretRef)
+		assert.Equal(t, "hub", captured.Auth.SecretRef.Scope)
+
+		// ADC scopes + quota-project preserving existing options via GET.
+		resetAdminSystemOneFlags(t)
+		var adcCaptured hubclient.UpdateSystemOneInstanceRequest
+		useMockSystemOneServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode(hubclient.SystemOneInstance{
+					ID:      "inst-3",
+					Name:    "gem-adc",
+					Adapter: "gemini_decisions",
+					Options: map[string]string{"existing_opt": "keep"},
+				})
+				return
+			}
+			require.Equal(t, http.MethodPatch, r.Method)
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&adcCaptured))
+			_ = json.NewEncoder(w).Encode(hubclient.SystemOneInstance{
+				ID:       "inst-3",
+				Name:     "gem-adc",
+				Adapter:  "gemini_decisions",
+				Endpoint: "https://generativelanguage.googleapis.com",
+				Auth: hubclient.SystemOneInstanceAuthDTO{
+					Kind:         "google_access_token",
+					Scopes:       []string{"https://www.googleapis.com/auth/cloud-platform"},
+					QuotaProject: "billing-proj-99",
+				},
+				Options:  map[string]string{"existing_opt": "keep", "quota_project": "billing-proj-99"},
+				Enabled:  true,
+				Revision: 2,
+			})
+		}))
+		_, _, err = executeAdminSystemOneSubcmd(t, []string{
+			"update", "gem-adc",
+			"--auth-scope", "https://www.googleapis.com/auth/cloud-platform",
+			"--quota-project", "billing-proj-99",
+		}, nil)
+		require.NoError(t, err)
+		require.NotNil(t, adcCaptured.Auth)
+		assert.Equal(t, []string{"https://www.googleapis.com/auth/cloud-platform"}, adcCaptured.Auth.Scopes)
+		require.NotNil(t, adcCaptured.Options)
+		assert.Equal(t, "keep", (*adcCaptured.Options)["existing_opt"])
+		assert.Equal(t, "billing-proj-99", (*adcCaptured.Options)["quota_project"])
 	})
 }

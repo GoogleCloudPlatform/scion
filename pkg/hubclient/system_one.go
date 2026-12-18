@@ -50,6 +50,10 @@ type SystemOneService interface {
 	// GetInstance returns the credential-free representation of a named instance.
 	GetInstance(ctx context.Context, name string) (*SystemOneInstance, error)
 
+	// UpdateInstance partially updates a named System One provider instance
+	// (PATCH /api/v1/admin/system-one/instances/{name}) using no-retry transport.
+	UpdateInstance(ctx context.Context, name string, req *UpdateSystemOneInstanceRequest) (*SystemOneInstance, error)
+
 	// DeleteInstance deletes a named instance and removes its managed secret.
 	DeleteInstance(ctx context.Context, name string) error
 
@@ -93,6 +97,15 @@ type SystemOneInstanceLimitsDTO struct {
 	RatePerSec     float64 `json:"ratePerSec,omitempty"`
 	MaxInputTokens int     `json:"maxInputTokens,omitempty"`
 	CallTimeout    string  `json:"callTimeout,omitempty"`
+}
+
+// UpdateSystemOneInstanceLimitsDTO carries partial updates to per-instance
+// operational bounds on PATCH /api/v1/admin/system-one/instances/{name}.
+type UpdateSystemOneInstanceLimitsDTO struct {
+	MaxInFlight    *int     `json:"maxInFlight,omitempty"`
+	RatePerSec     *float64 `json:"ratePerSec,omitempty"`
+	MaxInputTokens *int     `json:"maxInputTokens,omitempty"`
+	CallTimeout    *string  `json:"callTimeout,omitempty"`
 }
 
 // SystemOneSecretRefDTO is the credential-free JSON wire representation of a
@@ -148,6 +161,52 @@ func (r CreateSystemOneInstanceRequest) LogValue() slog.Value {
 		slog.String("model", r.Model),
 		slog.String("endpoint", r.Endpoint),
 		slog.Bool("has_api_key", r.APIKey != "" || (r.Auth != nil && r.Auth.APIKey != "")),
+	)
+}
+
+// UpdateSystemOneInstanceAuthRequest carries optional in-place credential
+// updates for PATCH /api/v1/admin/system-one/instances/{name}. Auth mode
+// switching is not permitted. APIKey is write-only and never returned or logged.
+type UpdateSystemOneInstanceAuthRequest struct {
+	APIKey    string                 `json:"apiKey,omitempty"`
+	SecretRef *SystemOneSecretRefDTO `json:"secretRef,omitempty"`
+	Scopes    []string               `json:"scopes,omitempty"`
+}
+
+// LogValue redacts APIKey if the request struct is ever passed to slog.
+func (a UpdateSystemOneInstanceAuthRequest) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Bool("has_api_key", a.APIKey != ""),
+		slog.Bool("has_secret_ref", a.SecretRef != nil),
+		slog.Int("scopes_count", len(a.Scopes)),
+	)
+}
+
+// UpdateSystemOneInstanceRequest is the request body for
+// PATCH /api/v1/admin/system-one/instances/{name}.
+type UpdateSystemOneInstanceRequest struct {
+	Model            *string                             `json:"model,omitempty"`
+	Endpoint         *string                             `json:"endpoint,omitempty"`
+	Location         *string                             `json:"location,omitempty"`
+	APIKey           string                              `json:"apiKey,omitempty"`
+	Auth             *UpdateSystemOneInstanceAuthRequest `json:"auth,omitempty"`
+	Options          *map[string]string                  `json:"options,omitempty"`
+	Limits           *UpdateSystemOneInstanceLimitsDTO   `json:"limits,omitempty"`
+	Enabled          *bool                               `json:"enabled,omitempty"`
+	ExpectedRevision *int64                              `json:"expectedRevision,omitempty"`
+}
+
+// LogValue redacts credential fields if the request struct is ever passed to slog.
+func (r UpdateSystemOneInstanceRequest) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Bool("has_model", r.Model != nil),
+		slog.Bool("has_endpoint", r.Endpoint != nil),
+		slog.Bool("has_location", r.Location != nil),
+		slog.Bool("has_api_key", r.APIKey != "" || (r.Auth != nil && r.Auth.APIKey != "")),
+		slog.Bool("has_options", r.Options != nil),
+		slog.Bool("has_limits", r.Limits != nil),
+		slog.Bool("has_enabled", r.Enabled != nil),
+		slog.Bool("has_expected_revision", r.ExpectedRevision != nil),
 	)
 }
 
@@ -368,6 +427,20 @@ func (s *systemOneService) GetInstance(ctx context.Context, name string) (*Syste
 		return nil, errors.New("instance name is required")
 	}
 	resp, err := s.c.get(ctx, systemOneInstancePath(name), nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[SystemOneInstance](resp)
+}
+
+func (s *systemOneService) UpdateInstance(ctx context.Context, name string, req *UpdateSystemOneInstanceRequest) (*SystemOneInstance, error) {
+	if name == "" {
+		return nil, errors.New("instance name is required")
+	}
+	if req == nil {
+		return nil, errors.New("update instance request is required")
+	}
+	resp, err := s.c.patchNoRetry(ctx, systemOneInstancePath(name), req, nil)
 	if err != nil {
 		return nil, err
 	}

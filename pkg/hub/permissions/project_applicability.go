@@ -171,6 +171,7 @@ var ProjectTargetApplicability = map[string]bool{
 	// (ptone/scion#8044); never project-scoped.
 	"system_one_instance.read":    false,
 	"system_one_instance.create":  false,
+	"system_one_instance.update":  false,
 	"system_one_instance.delete":  false,
 	"system_one_instance.execute": false,
 

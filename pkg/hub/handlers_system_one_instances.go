@@ -83,6 +83,17 @@ type SystemOneInstanceLimitsDTO struct {
 	CallTimeout    string  `json:"callTimeout,omitempty"`
 }
 
+// UpdateSystemOneInstanceLimitsDTO carries partial updates to per-instance
+// operational bounds on PATCH /api/v1/admin/system-one/instances/{name}.
+// Omitted (nil) fields preserve their stored values; zero values (or "" for
+// CallTimeout) reset the corresponding bound to the runtime/adapter default.
+type UpdateSystemOneInstanceLimitsDTO struct {
+	MaxInFlight    *int     `json:"maxInFlight,omitempty"`
+	RatePerSec     *float64 `json:"ratePerSec,omitempty"`
+	MaxInputTokens *int     `json:"maxInputTokens,omitempty"`
+	CallTimeout    *string  `json:"callTimeout,omitempty"`
+}
+
 // SystemOneSecretRefDTO is the credential-free JSON wire representation of a
 // named Hub/project secret reference on a System One provider instance
 // (PV3 Addendum F §§F2, F7).
@@ -137,6 +148,57 @@ func (r CreateSystemOneInstanceRequest) LogValue() slog.Value {
 		slog.String("model", r.Model),
 		slog.String("endpoint", r.Endpoint),
 		slog.Bool("has_api_key", r.APIKey != "" || (r.Auth != nil && r.Auth.APIKey != "")),
+	)
+}
+
+// UpdateSystemOneInstanceAuthRequest carries optional in-place credential
+// updates for PATCH /api/v1/admin/system-one/instances/{name}. Auth mode
+// switching is not permitted: only fields valid for the instance's existing
+// auth mode may be supplied. APIKey is write-only and never returned or logged.
+type UpdateSystemOneInstanceAuthRequest struct {
+	APIKey    string                 `json:"apiKey,omitempty"`
+	SecretRef *SystemOneSecretRefDTO `json:"secretRef,omitempty"`
+	Scopes    []string               `json:"scopes,omitempty"`
+}
+
+// LogValue redacts APIKey if the request struct is ever passed to slog.
+func (a UpdateSystemOneInstanceAuthRequest) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Bool("has_api_key", a.APIKey != ""),
+		slog.Bool("has_secret_ref", a.SecretRef != nil),
+		slog.Int("scopes_count", len(a.Scopes)),
+	)
+}
+
+// UpdateSystemOneInstanceRequest is the request body for
+// PATCH /api/v1/admin/system-one/instances/{name}.
+//
+// All fields are optional (partial update). Immutable fields (id, name,
+// adapter, allowPrivateNetwork, auth kind/mode) are intentionally omitted and
+// rejected by strict JSON decoding.
+type UpdateSystemOneInstanceRequest struct {
+	Model            *string                             `json:"model,omitempty"`
+	Endpoint         *string                             `json:"endpoint,omitempty"`
+	Location         *string                             `json:"location,omitempty"`
+	APIKey           string                              `json:"apiKey,omitempty"`
+	Auth             *UpdateSystemOneInstanceAuthRequest `json:"auth,omitempty"`
+	Options          *map[string]string                  `json:"options,omitempty"`
+	Limits           *UpdateSystemOneInstanceLimitsDTO   `json:"limits,omitempty"`
+	Enabled          *bool                               `json:"enabled,omitempty"`
+	ExpectedRevision *int64                              `json:"expectedRevision,omitempty"`
+}
+
+// LogValue redacts credential fields if the request struct is ever passed to slog.
+func (r UpdateSystemOneInstanceRequest) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Bool("has_model", r.Model != nil),
+		slog.Bool("has_endpoint", r.Endpoint != nil),
+		slog.Bool("has_location", r.Location != nil),
+		slog.Bool("has_api_key", r.APIKey != "" || (r.Auth != nil && r.Auth.APIKey != "")),
+		slog.Bool("has_options", r.Options != nil),
+		slog.Bool("has_limits", r.Limits != nil),
+		slog.Bool("has_enabled", r.Enabled != nil),
+		slog.Bool("has_expected_revision", r.ExpectedRevision != nil),
 	)
 }
 
@@ -559,8 +621,9 @@ func (s *Server) handleAdminSystemOneInstances(w http.ResponseWriter, r *http.Re
 	}
 }
 
-// handleAdminSystemOneInstanceByName serves GET and DELETE on
-// /api/v1/admin/system-one/instances/{name}, and POST on
+// handleAdminSystemOneInstanceByName serves GET, PATCH, and DELETE on
+// /api/v1/admin/system-one/instances/{name}, GET on
+// /api/v1/admin/system-one/instances/{name}/projects, and POST on
 // /api/v1/admin/system-one/instances/{name}/probe.
 func (s *Server) handleAdminSystemOneInstanceByName(w http.ResponseWriter, r *http.Request) {
 	if !s.experimentEnabled(experiments.SystemOne) {
@@ -582,6 +645,12 @@ func (s *Server) handleAdminSystemOneInstanceByName(w http.ResponseWriter, r *ht
 		switch r.Method {
 		case http.MethodGet:
 			s.getSystemOneInstance(w, r, name)
+		case http.MethodPatch:
+			user, ok := s.requireSystemOneInstancePermission(w, r, name, "system_one_instance.update", "update")
+			if !ok {
+				return
+			}
+			updateSystemOneInstance(s, w, r, name, user)
 		case http.MethodDelete:
 			user, ok := s.requireSystemOneInstancePermission(w, r, name, "system_one_instance.delete", "delete")
 			if !ok {
@@ -589,7 +658,7 @@ func (s *Server) handleAdminSystemOneInstanceByName(w http.ResponseWriter, r *ht
 			}
 			s.deleteSystemOneInstance(w, r, name, user)
 		default:
-			MethodNotAllowed(w, http.MethodGet, http.MethodDelete)
+			MethodNotAllowed(w, http.MethodGet, http.MethodPatch, http.MethodDelete)
 		}
 	case "probe":
 		if r.Method != http.MethodPost {
@@ -1279,6 +1348,376 @@ func (s *Server) getSystemOneInstance(w http.ResponseWriter, r *http.Request, na
 		return
 	}
 	writeJSON(w, http.StatusOK, s.toSystemOneInstanceResponse(r.Context(), inst))
+}
+
+func updateSystemOneInstance(s *Server, w http.ResponseWriter, r *http.Request, name string, user UserIdentity) {
+	ctx := r.Context()
+	if !store.IsValidSystemOneInstanceName(name) {
+		NotFound(w, "system_one_instance")
+		return
+	}
+
+	var req UpdateSystemOneInstanceRequest
+	if !readBoundedJSONStrict(w, r, maxCreateSystemOneInstanceBodyBytes, &req) {
+		return
+	}
+
+	if req.ExpectedRevision != nil && *req.ExpectedRevision <= 0 {
+		ValidationError(w, "expectedRevision must be a positive integer", nil)
+		return
+	}
+
+	existing, err := s.store.GetSystemOneInstanceByName(ctx, name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "system_one_instance")
+			return
+		}
+		InternalError(w)
+		return
+	}
+
+	adapter, ok := s.SystemOneProviderRegistry().Lookup(existing.Adapter)
+	if !ok {
+		ValidationError(w, fmt.Sprintf("unknown System One adapter %q", existing.Adapter), nil)
+		return
+	}
+
+	existingAuthKind := existing.Auth.Kind
+	if existingAuthKind == "" {
+		existingAuthKind = store.SystemOneAuthKindAPIKey
+	}
+	if existingAuthKind != store.SystemOneAuthKindAPIKey && existingAuthKind != store.SystemOneAuthKindGoogleAccessToken {
+		ValidationError(w, fmt.Sprintf("auth kind %q: auth kind not yet supported", existingAuthKind), nil)
+		return
+	}
+	existingSecScope, isNamedRef := systemoneprovider.SecretRefModeFromOptions(existing.Options)
+
+	model := existing.Model
+	if req.Model != nil {
+		model = strings.TrimSpace(*req.Model)
+		if len(model) > maxSystemOneModelBytes || !utf8.ValidString(model) || hasControlChars(model) {
+			ValidationError(w, "invalid model identifier", nil)
+			return
+		}
+	}
+
+	location := existing.Location
+	if req.Location != nil {
+		location = strings.TrimSpace(*req.Location)
+		if len(location) > maxSystemOneLocationBytes || !utf8.ValidString(location) || hasControlChars(location) {
+			ValidationError(w, "invalid location", nil)
+			return
+		}
+	}
+
+	enabled := existing.Enabled
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+
+	limits := existing.Limits
+	if req.Limits != nil {
+		merged := SystemOneInstanceLimitsDTO{
+			MaxInFlight:    existing.Limits.MaxInFlight,
+			RatePerSec:     existing.Limits.RatePerSec,
+			MaxInputTokens: existing.Limits.MaxInputTokens,
+		}
+		if existing.Limits.CallTimeout > 0 {
+			merged.CallTimeout = existing.Limits.CallTimeout.String()
+		}
+		if req.Limits.MaxInFlight != nil {
+			merged.MaxInFlight = *req.Limits.MaxInFlight
+		}
+		if req.Limits.RatePerSec != nil {
+			merged.RatePerSec = *req.Limits.RatePerSec
+		}
+		if req.Limits.MaxInputTokens != nil {
+			merged.MaxInputTokens = *req.Limits.MaxInputTokens
+		}
+		if req.Limits.CallTimeout != nil {
+			merged.CallTimeout = *req.Limits.CallTimeout
+		}
+		limits, err = parseSystemOneLimits(&merged)
+		if err != nil {
+			ValidationError(w, err.Error(), nil)
+			return
+		}
+	}
+
+	// Build user-visible options (never containing internal OptionSecretScope).
+	var userOpts map[string]string
+	if req.Options != nil {
+		userOpts, err = validateSystemOneOptions(*req.Options)
+		if err != nil {
+			ValidationError(w, err.Error(), nil)
+			return
+		}
+	} else if len(existing.Options) > 0 {
+		for k, v := range existing.Options {
+			if k == systemoneprovider.OptionSecretScope {
+				continue
+			}
+			if userOpts == nil {
+				userOpts = make(map[string]string, len(existing.Options))
+			}
+			userOpts[k] = v
+		}
+	}
+
+	endpoint := existing.Endpoint
+	switch {
+	case existingAuthKind == store.SystemOneAuthKindAPIKey && !isNamedRef:
+		if req.Endpoint != nil {
+			endpoint, err = validateSystemOneEndpoint(*req.Endpoint, defaultSystemOneAdapterEndpoint(adapter), existing.Adapter)
+			if err != nil {
+				ValidationError(w, err.Error(), nil)
+				return
+			}
+		}
+	case existingAuthKind == store.SystemOneAuthKindAPIKey && isNamedRef:
+		if req.Endpoint != nil {
+			canonEndpoint, pinnedOK := systemoneprovider.MatchesAdapterDefaultEndpoint(adapter, *req.Endpoint)
+			if !pinnedOK {
+				ValidationError(w, "custom endpoints require an owned API-key credential; named-secret instances must use the adapter's default endpoint", nil)
+				return
+			}
+			endpoint = canonEndpoint
+		}
+	case existingAuthKind == store.SystemOneAuthKindGoogleAccessToken:
+		if req.Endpoint != nil {
+			canonEndpoint, pinnedOK := systemoneprovider.MatchesAdapterDefaultEndpoint(adapter, *req.Endpoint)
+			if !pinnedOK {
+				ValidationError(w, "custom endpoints require an owned API-key credential; google_access_token instances must use the adapter's default endpoint", nil)
+				return
+			}
+			endpoint = canonEndpoint
+		}
+	}
+
+	if req.APIKey != "" && req.Auth != nil && req.Auth.APIKey != "" && req.APIKey != req.Auth.APIKey {
+		ValidationError(w, "conflicting apiKey values in request", nil)
+		return
+	}
+	newAPIKey := req.APIKey
+	if newAPIKey == "" && req.Auth != nil {
+		newAPIKey = req.Auth.APIKey
+	}
+
+	nextAuth := existing.Auth
+	nextAuth.Kind = existingAuthKind
+	nextAuth.Scopes = slices.Clone(existing.Auth.Scopes)
+	storedOpts := maps.Clone(userOpts)
+	var rotateOwnedKey bool
+
+	switch {
+	case existingAuthKind == store.SystemOneAuthKindAPIKey && !isNamedRef:
+		if req.Auth != nil {
+			if req.Auth.SecretRef != nil {
+				ValidationError(w, "cannot set auth.secretRef on an owned API-key instance; auth mode cannot be changed", nil)
+				return
+			}
+			if req.Auth.Scopes != nil {
+				ValidationError(w, "auth.scopes is only supported when auth.kind is \"google_access_token\"", nil)
+				return
+			}
+		}
+		if _, hasQP := userOpts[systemoneprovider.OptionQuotaProject]; hasQP {
+			ValidationError(w, "options.quota_project is only supported when auth.kind is \"google_access_token\"", nil)
+			return
+		}
+		if newAPIKey != "" {
+			if len(newAPIKey) > maxSystemOneAPIKeyBytes || !isValidSystemOneAPIKey(newAPIKey) {
+				ValidationError(w, "apiKey must be a non-empty credential free of control characters", nil)
+				return
+			}
+			if s.secretBackend == nil {
+				writeError(w, http.StatusNotImplemented, ErrCodeNotImplemented, "Secret backend is not configured", nil)
+				return
+			}
+			expectedSecretName := systemOneInstanceSecretName(existing.ID)
+			if existing.Auth.SecretName != expectedSecretName {
+				ValidationError(w, "instance does not own a rotatable internal API-key secret", nil)
+				return
+			}
+			rotateOwnedKey = true
+		}
+
+	case existingAuthKind == store.SystemOneAuthKindAPIKey && isNamedRef:
+		if newAPIKey != "" {
+			ValidationError(w, "cannot set apiKey on a named-secret instance; auth mode cannot be changed", nil)
+			return
+		}
+		if req.Auth != nil && req.Auth.Scopes != nil {
+			ValidationError(w, "auth.scopes is only supported when auth.kind is \"google_access_token\"", nil)
+			return
+		}
+		if _, hasQP := userOpts[systemoneprovider.OptionQuotaProject]; hasQP {
+			ValidationError(w, "options.quota_project is only supported when auth.kind is \"google_access_token\"", nil)
+			return
+		}
+		refName := existing.Auth.SecretName
+		refScope := existingSecScope
+		if req.Auth != nil && req.Auth.SecretRef != nil {
+			allowedSecretNames := s.allowedSecretNamesFor(adapter)
+			if len(allowedSecretNames) == 0 {
+				ValidationError(w, fmt.Sprintf("adapter %q does not support named secret references", existing.Adapter), nil)
+				return
+			}
+			if req.Auth.SecretRef.Name != "" {
+				refName = req.Auth.SecretRef.Name
+			}
+			if rawScope := strings.TrimSpace(req.Auth.SecretRef.Scope); rawScope != "" {
+				refScope = rawScope
+			}
+			if !systemoneprovider.IsValidSecretRefName(refName) ||
+				isSystemOneReservedSecretKey(refName) ||
+				isHubInfrastructureSecretKey(refName) {
+				ValidationError(w, "invalid auth.secretRef.name: must match ^[A-Za-z_][A-Za-z0-9_]{0,127}$ and must not reference reserved or Hub-internal secrets", nil)
+				return
+			}
+			if !slices.Contains(allowedSecretNames, refName) {
+				ValidationError(w, fmt.Sprintf("invalid auth.secretRef.name: secret name is not permitted for adapter %q", existing.Adapter), nil)
+				return
+			}
+			if !systemoneprovider.IsValidSecretRefScope(refScope) {
+				ValidationError(w, "invalid auth.secretRef.scope: must be \"hub\", \"project\", or \"project_or_hub\"", nil)
+				return
+			}
+			allowedRef, checkErr := s.validateNamedSecretRefAtCreate(ctx, refName, refScope)
+			if checkErr != nil {
+				InternalError(w)
+				return
+			}
+			if !allowedRef {
+				ValidationError(w, "invalid auth.secretRef: named secret must have type \"environment\" or \"variable\" (internal and file secrets are refused)", nil)
+				return
+			}
+		}
+		nextAuth.SecretName = refName
+		if storedOpts == nil {
+			storedOpts = make(map[string]string, 1)
+		}
+		storedOpts[systemoneprovider.OptionSecretScope] = refScope
+
+	case existingAuthKind == store.SystemOneAuthKindGoogleAccessToken:
+		if newAPIKey != "" {
+			ValidationError(w, "apiKey must not be provided when auth.kind is \"google_access_token\"", nil)
+			return
+		}
+		if req.Auth != nil && req.Auth.SecretRef != nil {
+			ValidationError(w, "auth.secretRef is not supported when auth.kind is \"google_access_token\"", nil)
+			return
+		}
+		if req.Auth != nil && req.Auth.Scopes != nil {
+			cleanScopes, scopeErr := validateSystemOneGoogleScopes(&CreateSystemOneInstanceAuthRequest{Scopes: req.Auth.Scopes})
+			if scopeErr != nil {
+				ValidationError(w, scopeErr.Error(), nil)
+				return
+			}
+			nextAuth.Scopes = cleanScopes
+		}
+		if qp, hasQP := userOpts[systemoneprovider.OptionQuotaProject]; hasQP {
+			if err := egress.ValidateQuotaProject(qp); err != nil {
+				ValidationError(w, "invalid options.quota_project: must be a valid GCP project ID (6..30 lowercase letters, digits, or hyphens)", nil)
+				return
+			}
+		} else if meta, ok := s.peekSystemOneADCMetadata(nextAuth.Scopes); ok && meta.CredentialType == SystemOneADCTypeAuthorizedUser {
+			ValidationError(w, "options.quota_project is required when using authorized_user Application Default Credentials", map[string]any{
+				"reason": string(systemoneprovider.FailInvalidRequest),
+			})
+			return
+		}
+	}
+
+	instView := systemoneprovider.InstanceView{
+		Name:     existing.Name,
+		Model:    model,
+		Endpoint: endpoint,
+		Location: location,
+		Options:  maps.Clone(userOpts),
+	}
+	caps, err := adapter.Capabilities(instView)
+	if err != nil {
+		ValidationError(w, safeSystemOneAdapterConfigMessage(err), nil)
+		return
+	}
+	if !caps.SideEffectFree {
+		ValidationError(w, "adapter must be side-effect-free", nil)
+		return
+	}
+	if _, supported := resolveAdapterAuthSchemeForCreate(caps, existingAuthKind); !supported {
+		ValidationError(w, fmt.Sprintf("adapter %q does not support auth kind %q", existing.Adapter, existingAuthKind), nil)
+		return
+	}
+	if validator, ok := adapter.(systemoneprovider.InstanceValidator); ok {
+		if err := validator.ValidateInstance(instView); err != nil {
+			ValidationError(w, safeSystemOneAdapterConfigMessage(err), nil)
+			return
+		}
+	}
+
+	actorID := user.ID()
+	next := existing.Clone()
+	next.Model = model
+	next.Endpoint = endpoint
+	next.Location = location
+	next.Auth = nextAuth
+	next.Options = storedOpts
+	next.Limits = limits
+	next.Enabled = enabled
+	next.UpdatedBy = actorID
+	if req.ExpectedRevision != nil {
+		next.Revision = *req.ExpectedRevision
+	} else {
+		next.Revision = 0
+	}
+
+	if err := s.store.UpdateSystemOneInstance(ctx, next); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "system_one_instance")
+			return
+		}
+		if errors.Is(err, store.ErrRevisionConflict) {
+			Conflict(w, fmt.Sprintf("System One instance %q was modified concurrently (revision conflict)", existing.Name))
+			return
+		}
+		if errors.Is(err, store.ErrInvalidInput) {
+			ValidationError(w, "invalid System One instance configuration", nil)
+			return
+		}
+		InternalError(w)
+		return
+	}
+
+	if rotateOwnedKey {
+		if _, err := s.setSystemOneInstanceSecret(ctx, existing.ID, newAPIKey, actorID); err != nil {
+			s.logSystemOneAudit().Error("Failed to rotate System One instance credential",
+				"instance_id", existing.ID,
+				"instance_name", existing.Name,
+				"secret_name", existing.Auth.SecretName,
+				"actor_id", actorID,
+			)
+			InternalError(w)
+			return
+		}
+	}
+
+	s.logSystemOneAudit().Info("System One instance updated",
+		"instance_id", next.ID,
+		"instance_name", next.Name,
+		"adapter", next.Adapter,
+		"model", next.Model,
+		"endpoint", next.Endpoint,
+		"auth_kind", next.Auth.Kind,
+		"secret_name", next.Auth.SecretName,
+		"enabled", next.Enabled,
+		"revision", next.Revision,
+		"key_rotated", rotateOwnedKey,
+		"actor_id", actorID,
+	)
+
+	writeJSON(w, http.StatusOK, s.toSystemOneInstanceResponse(ctx, next))
 }
 
 func (s *Server) listSystemOneInstanceProjects(w http.ResponseWriter, r *http.Request, name string) {
