@@ -248,6 +248,280 @@ func TestResolveServerConfig(t *testing.T) {
 			assert.Equal(t, mcpauth.IneligibleInvalidURL, *reason)
 		}
 	})
+
+	t.Run("rejects disabled inline and template servers", func(t *testing.T) {
+		svc := NewService(&stubDeps{
+			templates: map[string]map[string]api.MCPServerConfig{
+				"tmpl-1": {
+					"tmpl-disabled": {
+						Transport: api.MCPTransportStreamableHTTP,
+						Scope:     api.MCPScopeGlobal,
+						URL:       "https://tmpl-disabled.example.com/mcp",
+						Disabled:  true,
+					},
+					"disabled-by-inline": {
+						Transport: api.MCPTransportStreamableHTTP,
+						Scope:     api.MCPScopeGlobal,
+						URL:       "https://shared.example.com/mcp",
+					},
+					"reenabled-by-inline": {
+						Transport: api.MCPTransportStreamableHTTP,
+						Scope:     api.MCPScopeGlobal,
+						URL:       "https://reenabled.example.com/mcp",
+						Disabled:  true,
+					},
+				},
+			},
+		})
+		agent := &store.Agent{
+			ID: "agent-1",
+			AppliedConfig: &store.AgentAppliedConfig{
+				TemplateID: "tmpl-1",
+				InlineConfig: &api.ScionConfig{
+					MCPServers: map[string]api.MCPServerConfig{
+						"inline-disabled": {
+							Transport: api.MCPTransportStreamableHTTP,
+							Scope:     api.MCPScopeGlobal,
+							URL:       "https://inline-disabled.example.com/mcp",
+							Disabled:  true,
+						},
+						"disabled-by-inline": {
+							Transport: api.MCPTransportStreamableHTTP,
+							Scope:     api.MCPScopeGlobal,
+							URL:       "https://shared.example.com/mcp",
+							Disabled:  true,
+						},
+						"reenabled-by-inline": {
+							Transport: api.MCPTransportStreamableHTTP,
+							Scope:     api.MCPScopeGlobal,
+							URL:       "https://reenabled.example.com/mcp",
+							Disabled:  false,
+						},
+					},
+				},
+			},
+		}
+
+		for _, name := range []string{"inline-disabled", "tmpl-disabled", "disabled-by-inline"} {
+			resolved, ec := svc.ResolveServerConfig(ctx, agent, name)
+			assert.Nil(t, resolved, "expected nil resolved config for %s", name)
+			require.NotNil(t, ec, "expected error for disabled server %s", name)
+			assert.Equal(t, mcpauth.ErrConfigurationMismatch, *ec)
+		}
+
+		reenabled, ec := svc.ResolveServerConfig(ctx, agent, "reenabled-by-inline")
+		require.Nil(t, ec)
+		require.NotNil(t, reenabled)
+		assert.Equal(t, "https://reenabled.example.com/mcp", reenabled.ServerURL)
+	})
+}
+
+func TestEvaluateServerEligibility_Disabled(t *testing.T) {
+	elig := evaluateServerEligibility("scion-hub", api.MCPServerConfig{
+		Transport: api.MCPTransportStreamableHTTP,
+		Scope:     api.MCPScopeGlobal,
+		URL:       "https://hub.example.com/mcp",
+		Disabled:  true,
+	})
+	assert.False(t, elig.eligible)
+	assert.Empty(t, elig.configSHA256)
+}
+
+func TestEffectiveMCPServers_SkipsDisabled(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(&stubDeps{
+		templates: map[string]map[string]api.MCPServerConfig{
+			"tmpl-1": {
+				"tmpl-active": {
+					Transport: api.MCPTransportStreamableHTTP,
+					URL:       "https://tmpl-active.example.com/mcp",
+				},
+				"tmpl-disabled": {
+					Transport: api.MCPTransportStreamableHTTP,
+					URL:       "https://tmpl-disabled.example.com/mcp",
+					Disabled:  true,
+				},
+				"tmpl-disabled-by-inline": {
+					Transport: api.MCPTransportStreamableHTTP,
+					URL:       "https://tmpl-override.example.com/mcp",
+				},
+				"tmpl-reenabled-by-inline": {
+					Transport: api.MCPTransportStreamableHTTP,
+					URL:       "https://tmpl-reenabled.example.com/mcp",
+					Disabled:  true,
+				},
+			},
+		},
+	})
+	agent := &store.Agent{
+		ID: "agent-1",
+		AppliedConfig: &store.AgentAppliedConfig{
+			TemplateID: "tmpl-1",
+			InlineConfig: &api.ScionConfig{
+				MCPServers: map[string]api.MCPServerConfig{
+					"inline-active": {
+						Transport: api.MCPTransportStreamableHTTP,
+						URL:       "https://inline-active.example.com/mcp",
+					},
+					"inline-disabled": {
+						Transport: api.MCPTransportStreamableHTTP,
+						URL:       "https://inline-disabled.example.com/mcp",
+						Disabled:  true,
+					},
+					"tmpl-disabled-by-inline": {
+						Transport: api.MCPTransportStreamableHTTP,
+						URL:       "https://tmpl-override.example.com/mcp",
+						Disabled:  true,
+					},
+					"tmpl-reenabled-by-inline": {
+						Transport: api.MCPTransportStreamableHTTP,
+						URL:       "https://tmpl-reenabled.example.com/mcp",
+						Disabled:  false,
+					},
+				},
+			},
+		},
+	}
+
+	eff := svc.effectiveMCPServers(ctx, agent)
+	assert.Contains(t, eff, "tmpl-active")
+	assert.Contains(t, eff, "inline-active")
+	assert.Contains(t, eff, "tmpl-reenabled-by-inline")
+	assert.NotContains(t, eff, "tmpl-disabled")
+	assert.NotContains(t, eff, "inline-disabled")
+	assert.NotContains(t, eff, "tmpl-disabled-by-inline")
+}
+
+func TestHandleListServers_SkipsDisabled(t *testing.T) {
+	st := &stubMCPAuthStore{
+		user: &store.User{ID: "user-1", Status: "active"},
+		agent: &store.Agent{
+			ID:        "agent-1",
+			CreatedBy: "user-1",
+			AppliedConfig: &store.AgentAppliedConfig{
+				TemplateID: "tmpl-1",
+				InlineConfig: &api.ScionConfig{
+					MCPServers: map[string]api.MCPServerConfig{
+						"enabled-srv": {
+							Transport: api.MCPTransportStreamableHTTP,
+							Scope:     api.MCPScopeGlobal,
+							URL:       "https://enabled.example.com/mcp",
+						},
+						"disabled-srv": {
+							Transport: api.MCPTransportStreamableHTTP,
+							Scope:     api.MCPScopeGlobal,
+							URL:       "https://disabled.example.com/mcp",
+							Disabled:  true,
+						},
+						"tmpl-overridden-disabled": {
+							Transport: api.MCPTransportStreamableHTTP,
+							Scope:     api.MCPScopeGlobal,
+							URL:       "https://tmpl.example.com/mcp",
+							Disabled:  true,
+						},
+					},
+				},
+			},
+		},
+	}
+	svc := NewService(&stubDeps{
+		store: st,
+		templates: map[string]map[string]api.MCPServerConfig{
+			"tmpl-1": {
+				"tmpl-overridden-disabled": {
+					Transport: api.MCPTransportStreamableHTTP,
+					Scope:     api.MCPScopeGlobal,
+					URL:       "https://tmpl.example.com/mcp",
+				},
+			},
+		},
+		caller: Caller{
+			User:                 principal.NewAuthenticatedUser("user-1", "user@example.com", "Test User", "member", ""),
+			IsInteractiveSession: true,
+		},
+	})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent-1/mcp-auth/servers", nil)
+	svc.HandleRoute(rec, req, Route{Endpoint: EndpointServers, AgentID: "agent-1"})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp mcpauth.ListServersResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Servers, 1)
+	assert.Equal(t, "enabled-srv", resp.Servers[0].Name)
+	assert.True(t, resp.Servers[0].Eligible)
+}
+
+func TestReconcileAttempt_FailsWhenServerDisabled(t *testing.T) {
+	ctx := context.Background()
+	st := &stubMCPAuthStore{}
+	svc := NewService(&stubDeps{store: st})
+
+	// Compute the fingerprint while the server is enabled.
+	enabledAgent := &store.Agent{
+		ID:              "agent-1",
+		Slug:            "agent-1",
+		RuntimeBrokerID: "broker-1",
+		Generation:      1,
+		RunID:           "run-1",
+		AppliedConfig: &store.AgentAppliedConfig{
+			InlineConfig: &api.ScionConfig{
+				MCPServers: map[string]api.MCPServerConfig{
+					"scion-hub": {
+						Transport: api.MCPTransportStreamableHTTP,
+						Scope:     api.MCPScopeGlobal,
+						URL:       "https://hub.example.com/mcp",
+					},
+				},
+			},
+		},
+	}
+	resolved, ec := svc.ResolveServerConfig(ctx, enabledAgent, "scion-hub")
+	require.Nil(t, ec)
+	require.NotNil(t, resolved)
+
+	attempt := &store.MCPAuthAttempt{
+		ID:              "att-1",
+		AgentID:         "agent-1",
+		ServerName:      "scion-hub",
+		BrokerID:        "broker-1",
+		ContainerID:     "run:run-1",
+		AgentGeneration: 1,
+		ConfigSHA256:    resolved.ConfigSHA256,
+		State:           mcpauth.StateAwaitingAuthorization,
+		Version:         1,
+		ExpiresAt:       time.Now().UTC().Add(5 * time.Minute),
+	}
+
+	// Mark the server disabled and reconcile the active attempt.
+	disabledAgent := &store.Agent{
+		ID:              "agent-1",
+		Slug:            "agent-1",
+		RuntimeBrokerID: "broker-1",
+		Generation:      1,
+		RunID:           "run-1",
+		AppliedConfig: &store.AgentAppliedConfig{
+			InlineConfig: &api.ScionConfig{
+				MCPServers: map[string]api.MCPServerConfig{
+					"scion-hub": {
+						Transport: api.MCPTransportStreamableHTTP,
+						Scope:     api.MCPScopeGlobal,
+						URL:       "https://hub.example.com/mcp",
+						Disabled:  true,
+					},
+				},
+			},
+		},
+	}
+
+	reconciled := svc.reconcileAttempt(ctx, disabledAgent, attempt)
+	require.NotNil(t, reconciled)
+	assert.Equal(t, mcpauth.StateFailed, reconciled.State)
+	require.NotNil(t, st.lastTransition)
+	assert.Equal(t, mcpauth.StateFailed, st.lastTransition.ToState)
+	require.NotNil(t, st.lastTransition.ErrorCode)
+	assert.Equal(t, mcpauth.ErrConfigurationMismatch, *st.lastTransition.ErrorCode)
 }
 
 type stubMCPAuthStore struct {
