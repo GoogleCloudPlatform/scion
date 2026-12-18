@@ -103,7 +103,7 @@ func TestRuntimeBrokerPutMaxAgents_SendsValueAndRevision(t *testing.T) {
 	got, err := putter.PutMaxAgents(context.Background(), "b-1", &zero, 3)
 	require.NoError(t, err)
 
-	assert.Equal(t, http.MethodPut, method)
+	assert.Equal(t, http.MethodPatch, method)
 	assert.Equal(t, "/api/v1/runtime-brokers/b-1/settings", path)
 	assert.Equal(t, map[string]any{"maxAgents": float64(0)}, body["settings"], "an explicit 0 is sent, not omitted")
 	assert.Equal(t, float64(3), body["expectedRevision"])
@@ -111,4 +111,74 @@ func TestRuntimeBrokerPutMaxAgents_SendsValueAndRevision(t *testing.T) {
 	assert.Equal(t, int64(0), *got.Settings.MaxAgents)
 	assert.True(t, got.Capabilities.Update)
 	assert.Equal(t, int64(4), got.Revision)
+}
+
+func TestRuntimeBrokerGetSettings_WithKSAMappingsAndKeyCapabilities(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"brokerId":"b-k8s",
+			"settings":{
+				"maxAgents":10,
+				"kubernetesServiceAccountMappings":{"worker@proj.iam.gserviceaccount.com":"worker-ksa"}
+			},
+			"effective":{"maxAgents":{"value":10,"source":"broker","inherited":{"value":25,"source":"default"}}},
+			"revision":5,
+			"_capabilities":{
+				"update":false,
+				"keys":{"maxAgents":false,"kubernetesServiceAccountMappings":true}
+			}
+		}`))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	got, err := c.RuntimeBrokers().(RuntimeBrokerSettingsGetter).GetSettings(context.Background(), "b-k8s")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"worker@proj.iam.gserviceaccount.com": "worker-ksa"}, got.Settings.KubernetesServiceAccountMappings)
+	assert.False(t, got.Capabilities.Update)
+	assert.Equal(t, map[string]bool{"maxAgents": false, "kubernetesServiceAccountMappings": true}, got.Capabilities.Keys)
+}
+
+func TestRuntimeBrokerPatchSettings_SendsPartialSettingsAndRevision(t *testing.T) {
+	var method, path string
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"brokerId":"b-k8s",
+			"settings":{
+				"maxAgents":10,
+				"kubernetesServiceAccountMappings":{"worker@proj.iam.gserviceaccount.com":"worker-ksa"}
+			},
+			"effective":{"maxAgents":{"value":10,"source":"broker","inherited":{"value":25,"source":"default"}}},
+			"revision":6,
+			"_capabilities":{"update":false,"keys":{"maxAgents":false,"kubernetesServiceAccountMappings":true}}
+		}`))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	patcher, ok := c.RuntimeBrokers().(RuntimeBrokerSettingsPatcher)
+	require.True(t, ok, "the package's RuntimeBrokerService implements RuntimeBrokerSettingsPatcher")
+	got, err := patcher.PatchSettings(context.Background(), "b-k8s", map[string]any{
+		"kubernetesServiceAccountMappings": map[string]string{
+			"worker@proj.iam.gserviceaccount.com": "worker-ksa",
+		},
+	}, 5)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.MethodPatch, method)
+	assert.Equal(t, "/api/v1/runtime-brokers/b-k8s/settings", path)
+	assert.Equal(t, float64(5), body["expectedRevision"])
+	settingsBody, ok := body["settings"].(map[string]any)
+	require.True(t, ok)
+	assert.NotContains(t, settingsBody, "maxAgents", "omitted keys must not be sent on PATCH")
+	assert.Equal(t, map[string]any{"worker@proj.iam.gserviceaccount.com": "worker-ksa"}, settingsBody["kubernetesServiceAccountMappings"])
+	assert.Equal(t, int64(6), got.Revision)
+	assert.Equal(t, map[string]string{"worker@proj.iam.gserviceaccount.com": "worker-ksa"}, got.Settings.KubernetesServiceAccountMappings)
 }

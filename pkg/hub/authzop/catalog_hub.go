@@ -1613,12 +1613,13 @@ var hubOperations = []OperationSpec{
 	{
 		ID:          "quota.brokersettings.update",
 		Domain:      "quota",
-		Description: "Replace a runtime broker's settings document. Requires broker.read on the broker and quota.update on the hub-scoped quota target for every write, including one that changes no key, and each changed key's declared permission (maxAgents declares quota.update)",
+		Description: "Replace (PUT) or merge-patch (PATCH) a runtime broker's settings document. Requires broker.read on the broker and each changed key's declared permission and credential policy (maxAgents: quota.update on the hub-scoped quota target, session JWT or scoped UAT; kubernetesServiceAccountMappings: broker.update on the broker, interactive session or dev credential only); a no-op write requires write permission on at least one registered key",
 		EntryPoints: []EntryPoint{
-			// ptone/scion#2061 P2, ptone/scion#2177: the per-broker
-			// settings PUT (design.md §5.3/§5.4) is dispatched inside
+			// ptone/scion#2061 P2, ptone/scion#2177, ptone/scion#12041: the
+			// per-broker settings PUT/PATCH are dispatched inside
 			// handleRuntimeBrokerRoutes, not a separate mux pattern.
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/runtime-brokers/{id}/settings", Method: "PUT"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/runtime-brokers/{id}/settings", Method: "PATCH"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser},
 		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},

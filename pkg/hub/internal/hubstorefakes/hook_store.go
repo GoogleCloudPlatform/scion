@@ -102,6 +102,7 @@ type HookStore struct {
 	OnGetAgentsByIDs                                   func(ctx context.Context, ids []string) (map[string]*store.Agent, error)
 	OnGetBrokerProjects                                func(ctx context.Context, brokerID string) ([]store.ProjectProvider, error)
 	OnGetBrokerSecret                                  func(ctx context.Context, brokerID string) (*store.BrokerSecret, error)
+	OnGetBrokerSettings                                func(ctx context.Context, brokerID string) (*store.BrokerSettingsRecord, error)
 	OnGetChatTriggerBindingByConversation              func(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error)
 	OnGetTriggerEvent                                  func(ctx context.Context, id string) (*store.TriggerEvent, error)
 	OnGetConversation                                  func(ctx context.Context, id string) (*store.Conversation, error)
@@ -1901,4 +1902,11 @@ func (h *HookStore) CreateTrigger(ctx context.Context, trigger *store.Trigger) e
 		return h.OnCreateTrigger(ctx, trigger)
 	}
 	return h.Store.CreateTrigger(ctx, trigger)
+}
+
+func (h *HookStore) GetBrokerSettings(ctx context.Context, brokerID string) (*store.BrokerSettingsRecord, error) {
+	if h.OnGetBrokerSettings != nil && h.Fault.Active() {
+		return h.OnGetBrokerSettings(ctx, brokerID)
+	}
+	return h.Store.GetBrokerSettings(ctx, brokerID)
 }

@@ -85,3 +85,28 @@ func TestHubAgentDefaults_CreateKSA(t *testing.T) {
 		t.Errorf("false CreateKSA must be omitted: %s", blob)
 	}
 }
+
+func TestHubAgentDefaults_MappedKubernetesServiceAccount(t *testing.T) {
+	d := &HubAgentDefaults{MappedKubernetesServiceAccount: "agent-worker-ksa"}
+	if d.IsEmpty() {
+		t.Error("a value with only MappedKubernetesServiceAccount must not be empty")
+	}
+	got := HubAgentDefaultsFromContext(ContextWithHubAgentDefaults(context.Background(), d))
+	if got == nil || got.MappedKubernetesServiceAccount != "agent-worker-ksa" {
+		t.Fatalf("MappedKubernetesServiceAccount from context = %+v, want agent-worker-ksa", got)
+	}
+	blob, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(blob) != `{"mappedKubernetesServiceAccount":"agent-worker-ksa"}` {
+		t.Errorf("JSON = %s, want {\"mappedKubernetesServiceAccount\":\"agent-worker-ksa\"}", blob)
+	}
+	blob, err = json.Marshal(&HubAgentDefaults{MaxTurns: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(blob), "mappedKubernetesServiceAccount") {
+		t.Errorf("empty MappedKubernetesServiceAccount must be omitted: %s", blob)
+	}
+}

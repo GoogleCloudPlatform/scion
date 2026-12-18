@@ -345,13 +345,17 @@ func (s *Server) resolveFlatKubernetesAssignIdentity(ctx context.Context, mgr ag
 	policy := s.flatKubernetesPolicy()
 	explicitKSA, explicitNamespace := explicitKubernetesIdentity(in)
 	ns := s.flatInstanceNamespace()
-	ksaName, mapped := policy.mappedServiceAccount(saEmail)
+	ksaName := hubMappedKSA(ctx, in)
+	mapped := ksaName != ""
+	if !mapped {
+		ksaName, mapped = policy.mappedServiceAccount(saEmail)
+	}
 	if !mapped {
 		if !policy.createServiceAccounts || !hubAuthorizedCreateKSA(ctx, in) {
 			return kubernetesAssignIdentity{}, &startContextError{
 				Status: http.StatusBadRequest,
 				Message: fmt.Sprintf(
-					"GCP identity mode %q on the Kubernetes runtime has no Kubernetes ServiceAccount mapped for %q; add it to kubernetes_service_account_mappings in this flat Runtime Broker instance's runtime_target",
+					"GCP identity mode %q on the Kubernetes runtime has no Kubernetes ServiceAccount mapped for %q; configure it in Hub broker settings (kubernetesServiceAccountMappings) or add it to kubernetes_service_account_mappings in this flat Runtime Broker instance's runtime_target",
 					store.GCPMetadataModeAssign, saEmail),
 				Code:    ErrCodeIdentityNotMapped,
 				Details: s.identityMappingErrorDetails(saEmail, sel),
@@ -512,6 +516,20 @@ func hubAuthorizedCreateKSA(ctx context.Context, in startContextInputs) bool {
 		return true
 	}
 	return in.Config != nil && in.Config.HubAgentDefaults != nil && in.Config.HubAgentDefaults.CreateKSA
+}
+
+// hubMappedKSA returns the Hub-managed Kubernetes ServiceAccount name mapped
+// to this dispatch's assigned GCP service account (ptone/scion#12041), reading
+// api.HubAgentDefaultsFromContext(ctx) first (start/restart) and falling back
+// to in.Config.HubAgentDefaults (create).
+func hubMappedKSA(ctx context.Context, in startContextInputs) string {
+	if d := api.HubAgentDefaultsFromContext(ctx); d != nil && d.MappedKubernetesServiceAccount != "" {
+		return d.MappedKubernetesServiceAccount
+	}
+	if in.Config != nil && in.Config.HubAgentDefaults != nil {
+		return in.Config.HubAgentDefaults.MappedKubernetesServiceAccount
+	}
+	return ""
 }
 
 // createOrReuseAssignKSA creates the conventional Kubernetes ServiceAccount

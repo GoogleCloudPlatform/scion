@@ -253,7 +253,7 @@ export class ScionBrokerAreaConfigure extends LitElement {
     this.capacityError = null;
     try {
       const res = await apiFetch(`/api/v1/runtime-brokers/${this.broker.id}/settings`, {
-        method: 'PUT',
+        method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           settings: { maxAgents },

@@ -458,7 +458,7 @@
 - [quota.read](#quotaread) — Read limit definitions, entitlements, and usage. The route guard checks quota.read on the hub-scoped quota target
 - [quota.create](#quotacreate) — Create limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:create
 - [quota.update](#quotaupdate) — Update limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:update
-- [quota.brokersettings.update](#quotabrokersettingsupdate) — Replace a runtime broker's settings document. Requires broker.read on the broker and quota.update on the hub-scoped quota target for every write, including one that changes no key, and each changed key's declared permission (maxAgents declares quota.update)
+- [quota.brokersettings.update](#quotabrokersettingsupdate) — Replace (PUT) or merge-patch (PATCH) a runtime broker's settings document. Requires broker.read on the broker and each changed key's declared permission and credential policy (maxAgents: quota.update on the hub-scoped quota target, session JWT or scoped UAT; kubernetesServiceAccountMappings: broker.update on the broker, interactive session or dev credential only); a no-op write requires write permission on at least one registered key
 - [quota.delete](#quotadelete) — Delete limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:delete
 - [quota.usage.self.read](#quotausageselfread) — Read the caller's own quota usage: each limit's effective value and active count for the caller only (distinct from GET /api/v1/me/usage, which returns Track 1 token usage)
 - [hub.usage.self.read](#hubusageselfread) — Read the caller's own Track 1 token usage summary by billing_user_id (behind tokenomics.usage_ledger; distinct from GET /api/v1/usage/me, which returns quota usage). A project-boundary user access token is restricted to its boundary project
@@ -17566,13 +17566,14 @@
 
 **Domain:** quota
 
-**Description:** Replace a runtime broker's settings document. Requires broker.read on the broker and quota.update on the hub-scoped quota target for every write, including one that changes no key, and each changed key's declared permission (maxAgents declares quota.update)
+**Description:** Replace (PUT) or merge-patch (PATCH) a runtime broker's settings document. Requires broker.read on the broker and each changed key's declared permission and credential policy (maxAgents: quota.update on the hub-scoped quota target, session JWT or scoped UAT; kubernetesServiceAccountMappings: broker.update on the broker, interactive session or dev credential only); a no-op write requires write permission on at least one registered key
 
 ### Entry Points
 
 | Kind | Method | Pattern |
 |------|--------|---------|
 | http_route | PUT | `/api/v1/runtime-brokers/{id}/settings` |
+| http_route | PATCH | `/api/v1/runtime-brokers/{id}/settings` |
 
 **Principals:** `user`
 

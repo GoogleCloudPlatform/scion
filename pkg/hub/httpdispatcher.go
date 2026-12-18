@@ -1247,9 +1247,12 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		// lowest tier.
 		req.Config.HubAgentDefaults = withDispatchImageDigests(
 			withDispatchLimitCeilings(
-				withDispatchCreateKSA(
-					withDispatchImageTag(remoteHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), experiments, tel.wireTelemetry()), imageTag),
-					d.shouldCreateKSA(ctx, agent, experiments),
+				withDispatchMappedKSA(
+					withDispatchCreateKSA(
+						withDispatchImageTag(remoteHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), experiments, tel.wireTelemetry()), imageTag),
+						d.shouldCreateKSA(ctx, agent, experiments),
+					),
+					d.dispatchMappedKSA(ctx, agent, nil),
 				),
 				d.agentLimitCeilings(),
 			),
@@ -4842,9 +4845,12 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		Workspace:            startEnv.workspace,
 		HubAgentDefaults: withDispatchImageDigests(
 			withDispatchLimitCeilings(
-				withDispatchCreateKSA(
-					withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
-					d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+				withDispatchMappedKSA(
+					withDispatchCreateKSA(
+						withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
+						d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+					),
+					d.dispatchMappedKSA(ctx, agent, nil),
 				),
 				d.agentLimitCeilings(),
 			),
@@ -5201,9 +5207,12 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		Workspace:            startEnv.workspace,
 		HubAgentDefaults: withDispatchImageDigests(
 			withDispatchLimitCeilings(
-				withDispatchCreateKSA(
-					withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
-					d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+				withDispatchMappedKSA(
+					withDispatchCreateKSA(
+						withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
+						d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+					),
+					d.dispatchMappedKSA(ctx, agent, nil),
 				),
 				d.agentLimitCeilings(),
 			),

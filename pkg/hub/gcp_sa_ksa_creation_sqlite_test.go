@@ -18,13 +18,17 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -132,5 +136,104 @@ func TestDispatcher_CreateKSA_MintedAndExperimentMatrix(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, req.Config.HubAgentDefaults)
 		assert.False(t, req.Config.HubAgentDefaults.CreateKSA)
+	})
+}
+
+func TestDispatcher_MappedKubernetesServiceAccount_DispatchMatrix(t *testing.T) {
+	ctx := context.Background()
+	d, client, baseAgent := autoExposeDispatchFixture(t)
+
+	const (
+		gsaEmail = "worker@my-proj.iam.gserviceaccount.com"
+		ksaName  = "worker-hub-ksa"
+	)
+
+	origBroker, err := d.store.GetRuntimeBroker(ctx, baseAgent.RuntimeBrokerID)
+	require.NoError(t, err)
+	broker := &store.RuntimeBroker{
+		ID:            tid("k8s-dispatch-broker"),
+		Name:          "K8s Dispatch Broker",
+		Slug:          "k8s-dispatch-broker",
+		Status:        store.BrokerStatusOnline,
+		Endpoint:      origBroker.Endpoint,
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-dispatch", Type: config.RuntimeTargetTypeKubernetes},
+	}
+	require.NoError(t, d.store.CreateRuntimeBroker(ctx, broker))
+
+	_, err = d.store.PutBrokerSettings(ctx, broker.ID, store.BrokerSettings{
+		KubernetesServiceAccountMappings: map[string]string{gsaEmail: ksaName},
+	}, 0, "admin")
+	require.NoError(t, err)
+
+	makeAssignAgent := func(email, mode string) *store.Agent {
+		cp := *baseAgent
+		cp.RuntimeBrokerID = broker.ID
+		cp.PinnedRuntimeBrokerID = broker.ID
+		cp.PinnedRuntimeTargetID = broker.RuntimeTarget.ID
+		cp.PinnedRuntimeTargetType = broker.RuntimeTarget.Type
+		cp.AppliedConfig = &store.AgentAppliedConfig{
+			GCPIdentity: &store.GCPIdentityConfig{
+				MetadataMode:        mode,
+				ServiceAccountEmail: email,
+				ProjectID:           "my-proj",
+			},
+		}
+		return &cp
+	}
+
+	t.Run("K8s broker + assign mode attaches MappedKubernetesServiceAccount on create, start, and restart", func(t *testing.T) {
+		// Mixed-case email with surrounding whitespace must normalize on lookup.
+		ag := makeAssignAgent("  Worker@My-Proj.iam.gserviceaccount.com ", store.GCPMetadataModeAssign)
+
+		req, err := d.buildCreateRequest(ctx, ag, "test")
+		require.NoError(t, err)
+		require.NotNil(t, req.Config)
+		require.NotNil(t, req.Config.HubAgentDefaults)
+		assert.Equal(t, ksaName, req.Config.HubAgentDefaults.MappedKubernetesServiceAccount)
+
+		require.NoError(t, d.DispatchAgentStart(ctx, ag, "", false))
+		require.NotNil(t, client.lastStartExtras.HubAgentDefaults)
+		assert.Equal(t, ksaName, client.lastStartExtras.HubAgentDefaults.MappedKubernetesServiceAccount)
+
+		require.NoError(t, d.DispatchAgentRestart(ctx, ag))
+		require.NotNil(t, client.lastRestartExtras.HubAgentDefaults)
+		assert.Equal(t, ksaName, client.lastRestartExtras.HubAgentDefaults.MappedKubernetesServiceAccount)
+	})
+
+	t.Run("unmapped GSA omits MappedKubernetesServiceAccount", func(t *testing.T) {
+		ag := makeAssignAgent("unmapped@my-proj.iam.gserviceaccount.com", store.GCPMetadataModeAssign)
+		req, err := d.buildCreateRequest(ctx, ag, "test")
+		require.NoError(t, err)
+		if req.Config != nil && req.Config.HubAgentDefaults != nil {
+			assert.Empty(t, req.Config.HubAgentDefaults.MappedKubernetesServiceAccount)
+		}
+	})
+
+	t.Run("non-assign mode short-circuits and omits MappedKubernetesServiceAccount", func(t *testing.T) {
+		for _, mode := range []string{store.GCPMetadataModeBlock, store.GCPMetadataModePassthrough} {
+			ag := makeAssignAgent(gsaEmail, mode)
+			assert.Empty(t, d.dispatchMappedKSA(ctx, ag, broker))
+		}
+	})
+
+	t.Run("Docker broker omits MappedKubernetesServiceAccount", func(t *testing.T) {
+		dockerBroker := *broker
+		dockerBroker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-docker-dispatch", Type: config.RuntimeTargetTypeDocker}
+		ag := makeAssignAgent(gsaEmail, store.GCPMetadataModeAssign)
+		assert.Empty(t, d.dispatchMappedKSA(ctx, ag, &dockerBroker))
+	})
+
+	t.Run("transient GetBrokerSettings error fails closed to empty string", func(t *testing.T) {
+		faulted := &HTTPAgentDispatcher{
+			store: &hubstorefakes.HookStore{
+				Store: d.store,
+				OnGetBrokerSettings: func(context.Context, string) (*store.BrokerSettingsRecord, error) {
+					return nil, errors.New("db unavailable")
+				},
+			},
+			log: d.log,
+		}
+		ag := makeAssignAgent(gsaEmail, store.GCPMetadataModeAssign)
+		assert.Empty(t, faulted.dispatchMappedKSA(ctx, ag, broker))
 	})
 }
