@@ -430,6 +430,14 @@ func init() {
 			KoanfPaths: nil,
 			New:        func() any { return &RuleProposalsSettings{} },
 		},
+		{
+			// home_storage is durable via DB but has no settings.yaml
+			// representation. Absent DB row = inherit broker config. Seeding
+			// skips this section (KoanfPaths nil).
+			Name:       HomeStorageSectionName,
+			KoanfPaths: nil,
+			New:        func() any { return &HomeStorageSettings{} },
+		},
 	}
 
 	ensureIndexes()
@@ -740,6 +748,9 @@ func compileSchemas() {
 		// rule_proposals schema is hand-written -- runtime state with no
 		// $defs in settings-v1.schema.json.
 		RuleProposalsSectionName: ruleProposalsSchema(),
+		// home_storage schema is hand-written -- runtime state with no
+		// $defs in settings-v1.schema.json.
+		HomeStorageSectionName: homeStorageSchema(),
 		"artifacts": {
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -1223,6 +1234,11 @@ func validateCrossField(section string, doc json.RawMessage) []config.Validation
 		return nil
 	case AgentLimitsSectionName:
 		if _, err := ParseAgentLimitsDoc(doc); err != nil {
+			return []config.ValidationError{{Message: err.Error()}}
+		}
+		return nil
+	case HomeStorageSectionName:
+		if _, err := ParseHomeStorageDoc(doc); err != nil {
 			return []config.ValidationError{{Message: err.Error()}}
 		}
 		return nil

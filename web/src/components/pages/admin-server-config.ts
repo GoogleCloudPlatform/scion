@@ -579,6 +579,21 @@ interface ServerConfigResponse {
 
   artifacts?: ArtifactsSettings;
 
+  home_storage?: {
+    homes?: string;
+    homes_options?: {
+      leaf?: string;
+      stop_grace_seconds?: number;
+      termination_wait_seconds?: number;
+      skeleton_max_bytes?: number;
+    };
+  };
+
+  project_storage_homes_eligibility?: {
+    eligible: boolean;
+    experiment_enabled: boolean;
+  };
+
   // Settings-DB metadata (DB-backed hubs, any driver; absent when the hub has no operational settings)
   settings_tier?: 'db' | 'file';
   // True on workstation hubs: Layer-0 and file-only settings are editable and
@@ -831,6 +846,13 @@ const KOANF_KEY_LABELS: Record<string, string> = {
   'agent_limits.max_turns': 'Agent Limit Ceilings: Max Turns',
   'agent_limits.max_model_calls': 'Agent Limit Ceilings: Max Model Calls',
   'agent_limits.max_duration': 'Agent Limit Ceilings: Max Duration',
+  // home_storage section
+  'home_storage.homes': 'Agent Home Storage: Backend',
+  'home_storage.homes_options.leaf': 'Agent Home Storage: Leaf Mode',
+  'home_storage.homes_options.stop_grace_seconds': 'Agent Home Storage: Stop Grace Seconds',
+  'home_storage.homes_options.termination_wait_seconds':
+    'Agent Home Storage: Termination Wait Seconds',
+  'home_storage.homes_options.skeleton_max_bytes': 'Agent Home Storage: Skeleton Max Bytes',
   // artifacts section
   artifacts: 'Artifacts',
   'artifacts.default_retention_days': 'Artifacts: Default Retention (days)',
@@ -1833,6 +1855,11 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           payloadKeys: ['artifacts'],
           blockers: [(host) => host.getArtifactsBlockers()],
         },
+        {
+          id: 'data.home_storage',
+          render: (host) => host.renderHomeStorageSection(),
+          payloadKeys: ['home_storage'],
+        },
       ],
     },
   ],
@@ -2047,6 +2074,21 @@ export class ScionPageAdminServerConfig extends LitElement {
   private loadedAgentLimitMaxTurns = 0;
   private loadedAgentLimitMaxModelCalls = 0;
   private loadedAgentLimitMaxDuration = '';
+  // Hub live agent home storage override (DB-only home_storage section)
+  @state() private homeStorageHomes = '';
+  @state() private homeStorageLeaf = '';
+  @state() private homeStorageStopGraceSeconds = 0;
+  @state() private homeStorageTerminationWaitSeconds = 0;
+  @state() private homeStorageSkeletonMaxBytes = 0;
+  @state() private projectStorageHomesEligibility: {
+    eligible: boolean;
+    experiment_enabled: boolean;
+  } | null = null;
+  private loadedHomeStorageHomes = '';
+  private loadedHomeStorageLeaf = '';
+  private loadedHomeStorageStopGraceSeconds = 0;
+  private loadedHomeStorageTerminationWaitSeconds = 0;
+  private loadedHomeStorageSkeletonMaxBytes = 0;
   @state() private defaultResCpuReq = '';
   @state() private defaultResMemReq = '';
   @state() private defaultResCpuLim = '';
@@ -3464,6 +3506,19 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.loadedAgentLimitMaxTurns = this.agentLimitMaxTurns;
     this.loadedAgentLimitMaxModelCalls = this.agentLimitMaxModelCalls;
     this.loadedAgentLimitMaxDuration = this.agentLimitMaxDuration;
+    // Hub live agent home storage override
+    this.homeStorageHomes = data.home_storage?.homes || '';
+    this.homeStorageLeaf = data.home_storage?.homes_options?.leaf || '';
+    this.homeStorageStopGraceSeconds = data.home_storage?.homes_options?.stop_grace_seconds || 0;
+    this.homeStorageTerminationWaitSeconds =
+      data.home_storage?.homes_options?.termination_wait_seconds || 0;
+    this.homeStorageSkeletonMaxBytes = data.home_storage?.homes_options?.skeleton_max_bytes || 0;
+    this.loadedHomeStorageHomes = this.homeStorageHomes;
+    this.loadedHomeStorageLeaf = this.homeStorageLeaf;
+    this.loadedHomeStorageStopGraceSeconds = this.homeStorageStopGraceSeconds;
+    this.loadedHomeStorageTerminationWaitSeconds = this.homeStorageTerminationWaitSeconds;
+    this.loadedHomeStorageSkeletonMaxBytes = this.homeStorageSkeletonMaxBytes;
+    this.projectStorageHomesEligibility = data.project_storage_homes_eligibility ?? null;
     const defRes = data.default_resources;
     this.defaultResCpuReq = defRes?.requests?.cpu || '';
     this.defaultResMemReq = defRes?.requests?.memory || '';
@@ -4426,6 +4481,37 @@ export class ScionPageAdminServerConfig extends LitElement {
     payload.expected_revisions = expectedRevisions;
   }
 
+  private addHomeStorageToPayload(payload: Record<string, unknown>): void {
+    const changed =
+      this.homeStorageHomes !== this.loadedHomeStorageHomes ||
+      this.homeStorageLeaf !== this.loadedHomeStorageLeaf ||
+      this.homeStorageStopGraceSeconds !== this.loadedHomeStorageStopGraceSeconds ||
+      this.homeStorageTerminationWaitSeconds !== this.loadedHomeStorageTerminationWaitSeconds ||
+      this.homeStorageSkeletonMaxBytes !== this.loadedHomeStorageSkeletonMaxBytes;
+    if (!changed) return;
+    const opts: Record<string, unknown> = {};
+    if (this.homeStorageLeaf) opts.leaf = this.homeStorageLeaf;
+    if (this.homeStorageStopGraceSeconds > 0) {
+      opts.stop_grace_seconds = this.homeStorageStopGraceSeconds;
+    }
+    if (this.homeStorageTerminationWaitSeconds > 0) {
+      opts.termination_wait_seconds = this.homeStorageTerminationWaitSeconds;
+    }
+    if (this.homeStorageSkeletonMaxBytes > 0) {
+      opts.skeleton_max_bytes = this.homeStorageSkeletonMaxBytes;
+    }
+    const block: Record<string, unknown> = {};
+    if (this.homeStorageHomes) block.homes = this.homeStorageHomes;
+    if (Object.keys(opts).length > 0) block.homes_options = opts;
+    // Send explicit null for a full clear so it is never dropped as an empty
+    // object, and carry expected_revisions.home_storage for optimistic CAS.
+    payload.home_storage = Object.keys(block).length > 0 ? block : null;
+    const expectedRevisions =
+      (payload.expected_revisions as Record<string, number> | undefined) ?? {};
+    expectedRevisions.home_storage = this.loadedRevisions['home_storage'] ?? 0;
+    payload.expected_revisions = expectedRevisions;
+  }
+
   /**
    * Adds the hub observability export switches to a hub payload block, each
    * only when it changed: a switch stays unset until an admin sets it, and
@@ -4521,6 +4607,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     // clears and omit their expected_revisions entries).
     this.addAgentLimitsToPayload(payload);
     this.addArtifactsToPayload(payload);
+    this.addHomeStorageToPayload(payload);
     if (this.layer0Editable) mergePayload(payload, this.buildLayer0Payload());
     return filterPayloadToScope(payload, this.inScopePayloadKeys, this.sectionKoanfPaths);
   }
@@ -6907,6 +6994,173 @@ export class ScionPageAdminServerConfig extends LitElement {
             ></sl-input>
           </div>
         </div>
+      </div>
+    `;
+  }
+
+  /** @internal */
+  renderHomeStorageSection() {
+    if (this.settingsTier !== 'db') {
+      return nothing;
+    }
+    const eligible = this.projectStorageHomesEligibility?.eligible === true;
+    const expEnabled = this.projectStorageHomesEligibility?.experiment_enabled === true;
+    const hasStored =
+      this.loadedHomeStorageHomes !== '' ||
+      this.loadedHomeStorageLeaf !== '' ||
+      this.loadedHomeStorageStopGraceSeconds > 0 ||
+      this.loadedHomeStorageTerminationWaitSeconds > 0 ||
+      this.loadedHomeStorageSkeletonMaxBytes > 0;
+    if (!eligible && !hasStored) {
+      return nothing;
+    }
+    const effectiveStopGrace =
+      this.homeStorageStopGraceSeconds > 0 ? this.homeStorageStopGraceSeconds : 30;
+    const effectiveTermWait =
+      this.homeStorageTerminationWaitSeconds > 0 ? this.homeStorageTerminationWaitSeconds : 15;
+    const windowTotal = effectiveStopGrace + effectiveTermWait;
+    const windowWarning = windowTotal >= 90;
+    return html`
+      <!-- Card: Agent Home Storage -->
+      <div class="section" data-section="home-storage">
+        ${this.renderSectionHeader('Agent Home Storage', 'home_storage')}
+        ${this.renderSectionMeta('home_storage')}
+        <p class="hint" style="margin: 0 0 1rem 0;">
+          Live Hub override pushed to Kubernetes Runtime Brokers for newly created agents (no
+          restart required). Existing agents keep their recorded <code>home-storage.json</code> (no
+          migration), so switching with running agents is safe.
+        </p>
+        ${!expEnabled
+          ? html`
+              <sl-alert
+                variant="warning"
+                open
+                data-home-storage-experiment-off
+                style="margin-bottom: 1rem;"
+              >
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                Experiment <code>hub.k8s_nfs_home</code> is off on this Hub. Persistent NFS homes
+                cannot be enabled until the experiment is turned on in
+                <a href="/admin/experiments">Admin &gt; Experiments</a>.
+              </sl-alert>
+            `
+          : nothing}
+        ${!eligible && hasStored
+          ? html`
+              <sl-alert
+                variant="warning"
+                open
+                data-home-storage-ineligible
+                style="margin-bottom: 1rem;"
+              >
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                This Hub&rsquo;s <code>server.project_storage</code> does not have
+                <code>backend: nfs</code> with a claim-backed share (<code>shares[0].pv_name</code>
+                ). Persistent NFS homes cannot be selected; you can switch back to Local or Inherit
+                broker config.
+              </sl-alert>
+            `
+          : nothing}
+        <div class="form-grid">
+          <div class="form-field">
+            <sl-select
+              label="Agent Home Backend"
+              help-text="Where newly created Kubernetes agent homes live"
+              data-field="home_storage.homes"
+              value=${this.homeStorageHomes}
+              @sl-change=${(e: Event) => {
+                this.homeStorageHomes = (e.target as HTMLSelectElement).value;
+              }}
+            >
+              <sl-option value="">Inherit broker config</sl-option>
+              <sl-option value="local">Local (ephemeral pod home)</sl-option>
+              <sl-option value="nfs" ?disabled=${!eligible || !expEnabled}>
+                Persistent NFS (shared export)
+              </sl-option>
+            </sl-select>
+          </div>
+          <div class="form-field">
+            <sl-select
+              label="NFS Leaf Provisioning Mode"
+              help-text="How a new NFS home directory is created (default: pod)"
+              data-field="home_storage.homes_options.leaf"
+              value=${this.homeStorageLeaf}
+              @sl-change=${(e: Event) => {
+                this.homeStorageLeaf = (e.target as HTMLSelectElement).value;
+              }}
+            >
+              <sl-option value="">Inherit / default (pod)</sl-option>
+              <sl-option value="pod">pod (init container)</sl-option>
+              <sl-option value="broker">broker (host NFS mount)</sl-option>
+            </sl-select>
+          </div>
+          <div class="form-field">
+            <sl-input
+              label="Stop Grace Seconds"
+              help-text="Pod termination grace period for NFS homes (0 or empty = default 30s)"
+              type="number"
+              min="0"
+              data-field="home_storage.homes_options.stop_grace_seconds"
+              value=${this.homeStorageStopGraceSeconds
+                ? String(this.homeStorageStopGraceSeconds)
+                : ''}
+              placeholder="30 (default)"
+              @sl-input=${(e: Event) => {
+                const raw = parseInt((e.target as HTMLInputElement).value, 10);
+                this.homeStorageStopGraceSeconds = Number.isFinite(raw) && raw > 0 ? raw : 0;
+              }}
+            ></sl-input>
+          </div>
+          <div class="form-field">
+            <sl-input
+              label="Termination Wait Seconds"
+              help-text="Extra wait beyond grace for a previous pod to stop (0 or empty = default 15s)"
+              type="number"
+              min="0"
+              data-field="home_storage.homes_options.termination_wait_seconds"
+              value=${this.homeStorageTerminationWaitSeconds
+                ? String(this.homeStorageTerminationWaitSeconds)
+                : ''}
+              placeholder="15 (default)"
+              @sl-input=${(e: Event) => {
+                const raw = parseInt((e.target as HTMLInputElement).value, 10);
+                this.homeStorageTerminationWaitSeconds = Number.isFinite(raw) && raw > 0 ? raw : 0;
+              }}
+            ></sl-input>
+          </div>
+          <div class="form-field full-width">
+            <sl-input
+              label="Skeleton Max Bytes"
+              help-text="Cap on image home skeleton copied into a new NFS home (0 or empty = default 256 MiB / 268435456)"
+              type="number"
+              min="0"
+              data-field="home_storage.homes_options.skeleton_max_bytes"
+              value=${this.homeStorageSkeletonMaxBytes
+                ? String(this.homeStorageSkeletonMaxBytes)
+                : ''}
+              placeholder="268435456 (256 MiB default)"
+              @sl-input=${(e: Event) => {
+                const raw = parseInt((e.target as HTMLInputElement).value, 10);
+                this.homeStorageSkeletonMaxBytes = Number.isFinite(raw) && raw > 0 ? raw : 0;
+              }}
+            ></sl-input>
+          </div>
+        </div>
+        ${windowWarning
+          ? html`
+              <sl-alert
+                variant="warning"
+                open
+                data-home-storage-window-warning
+                style="margin-top: 1rem;"
+              >
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                <code>stop_grace_seconds + termination_wait_seconds</code> is ${windowTotal}s (&ge;
+                90s). Starts that wait for a previous pod may exceed the Hub&rsquo;s 90s rolling
+                start window (120s broker request timeout).
+              </sl-alert>
+            `
+          : nothing}
       </div>
     `;
   }

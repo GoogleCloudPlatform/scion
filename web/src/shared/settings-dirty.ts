@@ -184,7 +184,11 @@ export function dirtySectionsPayload(
  * registry (`GET /api/v1/admin/server-config/schema`), so their top-level key
  * in a filtered payload is the section name itself.
  */
-const DB_ONLY_PAYLOAD_SECTIONS: ReadonlySet<string> = new Set(['agent_limits', 'artifacts']);
+const DB_ONLY_PAYLOAD_SECTIONS: ReadonlySet<string> = new Set([
+  'agent_limits',
+  'artifacts',
+  'home_storage',
+]);
 
 /**
  * Filters a server-config PUT payload down to the dotted koanf keys/prefixes

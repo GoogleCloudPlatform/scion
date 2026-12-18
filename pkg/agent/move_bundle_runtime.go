@@ -151,9 +151,6 @@ func k8sMoveBundleConfigured() bool {
 	if ws == nil || ws.Backend != config.WorkspaceStorageBackendNFS {
 		return false
 	}
-	if gs.ResolveHomeStorage().Backend != config.HomeStorageBackendNFS {
-		return false
-	}
 	hl, err := homeShareLayout(gs, "")
 	if err != nil || hl.Share.PVName == "" {
 		return false

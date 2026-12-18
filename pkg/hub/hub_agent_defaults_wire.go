@@ -186,6 +186,22 @@ func withDispatchLimitCeilings(h *RemoteHubAgentDefaults, ceilings opsettings.Ag
 	return h
 }
 
+// withDispatchHomeStorage returns h with HomeStorage set when hs has at least
+// one configured override field (ptone/scion#12085), allocating the wire value
+// when the hub has no other default to send. When hs is empty it returns h
+// unchanged so file-mode and unconfigured dispatches remain byte-identical.
+func withDispatchHomeStorage(h *RemoteHubAgentDefaults, hs opsettings.HomeStorageSettings) *RemoteHubAgentDefaults {
+	wire := hs.ToAPI()
+	if wire == nil {
+		return h
+	}
+	if h == nil {
+		h = &RemoteHubAgentDefaults{}
+	}
+	h.HomeStorage = wire
+	return h
+}
+
 // shouldCreateKSA reports whether the Hub authorizes opt-in broker KSA
 // creation for agent's dispatch: hub.k8s_workload_identity_setup is enabled
 // in enabledExperiments, the agent's GCP identity mode is "assign", and the
@@ -291,6 +307,15 @@ func (d *HTTPAgentDispatcher) agentLimitCeilings() opsettings.AgentLimitsSetting
 		return opsettings.AgentLimitsSettings{}
 	}
 	return d.agentLimitsProvider()
+}
+
+// homeStorageOverride returns the hub's active home_storage override, or the
+// zero value when no provider is wired or no override is active.
+func (d *HTTPAgentDispatcher) homeStorageOverride() opsettings.HomeStorageSettings {
+	if d.homeStorageProvider == nil {
+		return opsettings.HomeStorageSettings{}
+	}
+	return d.homeStorageProvider()
 }
 
 func copyBoolPtr(b *bool) *bool {

@@ -2367,6 +2367,10 @@ type RemoteHubAgentDefaults struct {
 	// ptone/scion#12041). Set only for Kubernetes Runtime Brokers on GCP
 	// identity mode "assign" when broker_settings maps the agent's GSA.
 	MappedKubernetesServiceAccount string `json:"mappedKubernetesServiceAccount,omitempty"`
+	// HomeStorage carries the Hub's live operational home_storage override
+	// (api.HubAgentDefaults.HomeStorage; ptone/scion#12085). Omitted when no
+	// override is configured or when homes="nfs" and hub.k8s_nfs_home is off.
+	HomeStorage *api.HubHomeStorageOverride `json:"homeStorage,omitempty"`
 }
 
 // RemoteGCPIdentityConfig holds GCP identity configuration sent from Hub to Broker.
@@ -7099,6 +7103,17 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	// is then omitted and broker behaviour is unchanged.
 	dispatcher.SetHubAgentDefaultsProvider(s.hubAgentDefaults)
 	dispatcher.SetAgentLimitsProvider(s.agentLimitCeilings)
+	dispatcher.SetHomeStorageProvider(func() opsettings.HomeStorageSettings {
+		ops := s.operationalSettings.Load()
+		if ops == nil {
+			return opsettings.HomeStorageSettings{}
+		}
+		hs := ops.HomeStorage()
+		if hs.Homes == config.HomeStorageBackendNFS && !s.experimentEnabled(experiments.K8sNFSHome) {
+			return opsettings.HomeStorageSettings{}
+		}
+		return hs
+	})
 
 	// Hub telemetry default and template job config (ptone/scion#4222).
 	dispatcher.SetHubTelemetryProvider(s.hubTelemetryDefault)

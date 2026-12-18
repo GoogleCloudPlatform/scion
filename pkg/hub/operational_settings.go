@@ -3069,6 +3069,26 @@ func (o *OperationalSettings) AgentLimits() opsettings.AgentLimitsSettings {
 	return limits
 }
 
+// HomeStorage returns the Hub-level live agent home storage override (the
+// "home_storage" section). An absent or unreadable document returns the zero
+// value (inherit broker settings.yaml).
+//
+// Hot-reloadable: reads from the DB-backed cache.
+func (o *OperationalSettings) HomeStorage() opsettings.HomeStorageSettings {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+
+	state, ok := o.cache[opsettings.HomeStorageSectionName]
+	if !ok || state.Malformed {
+		return opsettings.HomeStorageSettings{}
+	}
+	hs, err := opsettings.ParseHomeStorageDoc(state.Value)
+	if err != nil {
+		return opsettings.HomeStorageSettings{}
+	}
+	return hs
+}
+
 // validateAgentLimitsCrossSection enforces that agent_defaults limit defaults
 // do not exceed (or set unlimited while a ceiling exists for) agent_limits
 // ceilings when either section is written.

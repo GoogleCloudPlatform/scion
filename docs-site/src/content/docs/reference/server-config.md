@@ -1292,7 +1292,7 @@ server:
 - **Kubernetes only**: agents on any other runtime always get a local home, whatever the settings say.
 - **Share**: the home uses the first share and claim of the `server.project_storage` `nfs` block.
 - **Hub agents only**: an NFS home is named after the agent's hub ID, at `<subpath_root>/<project id>/agents/<agent slug>/home-<agent id>` on the export. A start without a hub agent ID fails.
-- **Read from global settings**: like the rest of `server.project_storage`, `homes` and `homes_options` are read from the global `settings.yaml` only, and a change needs a restart.
+- **Read from global settings (Layer-0) or live Hub override (`home_storage`)**: `server.project_storage` itself is Layer-0 (read from `settings.yaml` at startup, restart-only). On DB-backed Hubs with `server.project_storage.backend: nfs` and `shares[0].pv_name` set (and `hub.k8s_nfs_home` enabled), Hub administrators can also configure the DB-only operational section `home_storage` (`homes`, `homes_options`) in **Admin → Server Config → Data & Storage** (`PUT /api/v1/admin/server-config`). The Hub pushes this override per dispatch to Kubernetes Runtime Brokers with no Hub or broker restart required. Existing agents keep their recorded `home-storage.json` (no migration), so switching with running agents is safe; newly created Kubernetes agents adopt the live override, and recorded NFS agents pick up updated timing/skeleton knobs on their next start.
 - **Startup summary**: the startup log has a warning for each invalid value.
 
 ### Scheduler (`server.scheduler`)

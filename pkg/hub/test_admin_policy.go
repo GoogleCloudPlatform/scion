@@ -237,6 +237,7 @@ var testAdminSettingsSectionPolicy = map[string]testAdminPolicy{
 	"decision_retention":                testAdminPolicyDeny,
 	opsettings.AgentLimitsSectionName:   testAdminPolicyDeny,
 	opsettings.RuleProposalsSectionName: testAdminPolicyDeny,
+	opsettings.HomeStorageSectionName:   testAdminPolicyDeny,
 }
 
 // testAdminSettingsKeyPolicy classifies every operational settings key
