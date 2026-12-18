@@ -148,10 +148,17 @@ func TestDispatcher_MappedKubernetesServiceAccount_DispatchMatrix(t *testing.T) 
 		ksaName  = "worker-hub-ksa"
 	)
 
-	broker, err := d.store.GetRuntimeBroker(ctx, baseAgent.RuntimeBrokerID)
+	origBroker, err := d.store.GetRuntimeBroker(ctx, baseAgent.RuntimeBrokerID)
 	require.NoError(t, err)
-	broker.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-k8s-dispatch", Type: config.RuntimeTargetTypeKubernetes}
-	require.NoError(t, d.store.UpdateRuntimeBroker(ctx, broker))
+	broker := &store.RuntimeBroker{
+		ID:            tid("k8s-dispatch-broker"),
+		Name:          "K8s Dispatch Broker",
+		Slug:          "k8s-dispatch-broker",
+		Status:        store.BrokerStatusOnline,
+		Endpoint:      origBroker.Endpoint,
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-k8s-dispatch", Type: config.RuntimeTargetTypeKubernetes},
+	}
+	require.NoError(t, d.store.CreateRuntimeBroker(ctx, broker))
 
 	_, err = d.store.PutBrokerSettings(ctx, broker.ID, store.BrokerSettings{
 		KubernetesServiceAccountMappings: map[string]string{gsaEmail: ksaName},
@@ -160,6 +167,7 @@ func TestDispatcher_MappedKubernetesServiceAccount_DispatchMatrix(t *testing.T) 
 
 	makeAssignAgent := func(email, mode string) *store.Agent {
 		cp := *baseAgent
+		cp.RuntimeBrokerID = broker.ID
 		cp.AppliedConfig = &store.AgentAppliedConfig{
 			GCPIdentity: &store.GCPIdentityConfig{
 				MetadataMode:        mode,
