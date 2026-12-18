@@ -112,6 +112,11 @@ type TelegramBrokerV2 struct {
 	// from the plugin config keys mode and lead_templates.
 	mode          string
 	leadTemplates string
+	// leadTplCache holds per-project agent templates for the lead/main
+	// notification split (see notify_lead_filter.go).
+	leadTplMu    sync.Mutex
+	leadTplCache map[string]leadTplEntry
+	leadTplWarn  map[string]bool
 
 	// Webhook mode fields.
 	inboundMode   string // "poll" (default) or "webhook"
@@ -1120,6 +1125,12 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	// Notification statuses the project does not send to Telegram
 	// (project_notify_statuses) stay in the Hub's web inbox only.
 	if b.notifySuppressed(ctx, store, notifyFilter, msg, projectID, agentSlug) {
+		return nil
+	}
+
+	// Lead and main bots share a project: a lead agent's notifications go
+	// to the lead bot only.
+	if b.notifyOtherBot(ctx, store, hubClient, msg, projectID, agentSlug) {
 		return nil
 	}
 
