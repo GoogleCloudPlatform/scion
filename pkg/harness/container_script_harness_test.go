@@ -1458,6 +1458,45 @@ func TestContainerScriptHarness_ApplyMCPSettings_NoOpAllDisabled(t *testing.T) {
 	}
 }
 
+func TestContainerScriptHarness_ApplyMCPSettings_RemovesStaleInputWhenAllDisabledOrEmpty(t *testing.T) {
+	h, _ := newTestContainerScriptHarness(t)
+	agentHome := t.TempDir()
+	stagedPath := filepath.Join(agentHome, ".scion", "harness", "inputs", "mcp-servers.json")
+
+	// Initial start stages an enabled server.
+	if err := h.ApplyMCPSettings(agentHome, map[string]api.MCPServerConfig{
+		"docs": {Transport: api.MCPTransportStdio, Command: "mcp-docs"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stagedPath); err != nil {
+		t.Fatalf("expected staged mcp-servers.json: %v", err)
+	}
+
+	// Disabling all servers removes the stale staged file.
+	if err := h.ApplyMCPSettings(agentHome, map[string]api.MCPServerConfig{
+		"docs": {Transport: api.MCPTransportStdio, Command: "mcp-docs", Disabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stagedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale mcp-servers.json to be removed when all servers disabled; stat err=%v", err)
+	}
+
+	// Re-stage, then verify empty/nil map also removes stale file.
+	if err := h.ApplyMCPSettings(agentHome, map[string]api.MCPServerConfig{
+		"docs": {Transport: api.MCPTransportStdio, Command: "mcp-docs"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ApplyMCPSettings(agentHome, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stagedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale mcp-servers.json to be removed on empty map; stat err=%v", err)
+	}
+}
+
 func TestContainerScriptHarness_StagesScionHarnessHelper(t *testing.T) {
 	h, _ := newTestContainerScriptHarness(t)
 	agentHome := t.TempDir()

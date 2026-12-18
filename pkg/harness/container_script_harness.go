@@ -1352,13 +1352,10 @@ func (c *ContainerScriptHarness) isRequiredFileSecret(name string) bool {
 // ApplyMCPSettings stages the universal mcp_servers map into
 // agent_home/.scion/harness/inputs/mcp-servers.json so the container-side
 // provision.py can translate it into the harness's native MCP config. Disabled
-// entries are filtered out. An empty or nil map (or one where every entry is
-// disabled) is a no-op (no file written) so existing inline harness MCP
-// configuration in home/ files keeps working unchanged.
+// entries are filtered out. When the map is empty/nil or every entry is
+// disabled, no new file is written and any previously staged mcp-servers.json
+// is removed so stale servers are not re-staged on restart.
 func (c *ContainerScriptHarness) ApplyMCPSettings(agentHome string, mcpServers map[string]api.MCPServerConfig) error {
-	if len(mcpServers) == 0 {
-		return nil
-	}
 	active := make(map[string]api.MCPServerConfig, len(mcpServers))
 	for name, srv := range mcpServers {
 		if srv.Disabled {
@@ -1367,7 +1364,7 @@ func (c *ContainerScriptHarness) ApplyMCPSettings(agentHome string, mcpServers m
 		active[name] = srv
 	}
 	if len(active) == 0 {
-		return nil
+		return removeInputFileInHome(agentHome, "mcp-servers.json")
 	}
 	payload := map[string]interface{}{
 		"schema_version": 1,
@@ -1404,6 +1401,20 @@ func stageInputFileInHome(agentHome, name string, content []byte) error {
 	}
 	defer func() { _ = home.Close() }()
 	return stageInputFile(home, name, content)
+}
+
+// removeInputFileInHome removes agent_home/.scion/harness/inputs/<name> if it
+// exists, without creating agentHome or any subdirectories when absent.
+func removeInputFileInHome(agentHome, name string) error {
+	home, err := agenthome.Open(agentHome)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = home.Close() }()
+	return home.Remove(path.Join(inputsRel, name))
 }
 
 // stageInputFile writes content under agent_home/.scion/harness/inputs/<name>,
