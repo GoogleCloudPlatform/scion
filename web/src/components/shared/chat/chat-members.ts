@@ -43,7 +43,7 @@ import { apiFetch } from '../../../client/api.js';
 import { navigateTo } from '../../../client/main.js';
 import { openTerminal, terminalHref, agentGraphHref } from '../../../client/open-terminal.js';
 import { touchMenuItemStyles } from '../touch-styles.js';
-import { RECENT_USERS_LIMIT } from '../../../client/user-directory.js';
+import { RECENT_USERS_LIMIT, userDisplayName } from '../../../client/user-directory.js';
 import { LongPressController, type LongPressPoint } from './long-press.js';
 import {
   MenuFocus,
@@ -858,11 +858,9 @@ export class ScionChatMembers extends LitElement {
 
   /** Display name of a member, for the sheet heading. */
   private memberName(peerId: string): string {
-    return (
-      this.humans.find((m) => m.id === peerId)?.displayName ??
-      this.agents.find((a) => a.id === peerId)?.displayName ??
-      ''
-    );
+    const human = this.humans.find((m) => m.id === peerId);
+    if (human) return userDisplayName(human);
+    return this.agents.find((a) => a.id === peerId)?.displayName ?? '';
   }
 
   private renderContextMenu() {
@@ -1017,10 +1015,10 @@ export class ScionChatMembers extends LitElement {
         const aActive = a.presenceState === 'active' ? 0 : a.presenceState === 'idle' ? 1 : 2;
         const bActive = b.presenceState === 'active' ? 0 : b.presenceState === 'idle' ? 1 : 2;
         if (aActive !== bActive) return aActive - bActive;
-        return a.displayName.localeCompare(b.displayName);
+        return userDisplayName(a).localeCompare(userDisplayName(b));
       }
       // Alphabetical
-      return a.displayName.localeCompare(b.displayName);
+      return userDisplayName(a).localeCompare(userDisplayName(b));
     });
 
     // Unread counts every other person, not just the search matches, so a
@@ -1059,17 +1057,20 @@ export class ScionChatMembers extends LitElement {
     const isActive = this.dmPeerId === m.id;
     const isTyping = this.typingUserIds.includes(m.id);
     const hasUnread = this.unreadFromIds.includes(m.id);
+    // IAP proxy users and invited accounts without a profile name have an empty displayName.
+    // Reuse userDisplayName here so space members stay raw for mention disambiguation in chat.ts.
+    const label = userDisplayName(m);
     return html`
       <div
         class="member-item ${isActive ? 'active-peer' : ''}"
-        @click=${() => this.handleMemberClick(m.id, 'user', m.displayName)}
+        @click=${() => this.handleMemberClick(m.id, 'user', label)}
         @pointerdown=${(e: PointerEvent): void => this.handleMemberPointerDown(e, m.id)}
         @contextmenu=${(e: MouseEvent) => this.handleContextMenu(e, m.id)}
-        title="${m.email || m.displayName}"
+        title="${m.email || label}"
       >
         <div class="avatar-wrapper">
           <scion-chat-avatar
-            name="${m.displayName}"
+            name="${label}"
             color-seed="${m.id}"
             avatar-url="${m.avatarUrl || ''}"
             size="28"
@@ -1081,7 +1082,7 @@ export class ScionChatMembers extends LitElement {
             : nothing}
         </div>
         <div class="member-info">
-          <div class="member-name">${m.displayName}</div>
+          <div class="member-name">${label}</div>
           ${m.role ? html`<div class="member-role">${m.role}</div>` : nothing}
         </div>
       </div>
