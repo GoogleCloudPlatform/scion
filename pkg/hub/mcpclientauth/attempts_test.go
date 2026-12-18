@@ -250,16 +250,6 @@ func TestResolveServerConfig(t *testing.T) {
 	})
 }
 
-type stubUserIdentity struct {
-	id string
-}
-
-func (u stubUserIdentity) ID() string          { return u.id }
-func (u stubUserIdentity) Type() string        { return "user" }
-func (u stubUserIdentity) Email() string       { return "user@example.com" }
-func (u stubUserIdentity) DisplayName() string { return "Test User" }
-func (u stubUserIdentity) Role() string        { return "member" }
-
 type stubMCPAuthStore struct {
 	store.Store
 	agent          *store.Agent
@@ -328,7 +318,7 @@ func TestHandleListServers_SanitizesURLs(t *testing.T) {
 	svc := NewService(&stubDeps{
 		store: st,
 		caller: Caller{
-			User:                 stubUserIdentity{id: "user-1"},
+			User:                 principal.NewAuthenticatedUser("user-1", "user@example.com", "Test User", "member", ""),
 			IsInteractiveSession: true,
 		},
 	})
