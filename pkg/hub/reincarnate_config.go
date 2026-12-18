@@ -95,7 +95,10 @@ func fixedImageRegistry(registry string) imageRegistryResolver {
 //
 // resolveRegistry and resolveTag (nil = no tag) are called once the new
 // generation's profile is settled, so the stored image is rewritten for
-// that profile and the target broker.
+// that profile and the target broker. targetBroker is the Runtime Broker the
+// new generation runs on (the current broker for in-place reincarnation or
+// the destination broker for a move); when it is a flat Runtime Broker, any
+// stored legacy Runtime Broker Profile is dropped with a warning.
 func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Agent, project *store.Project, resolveRegistry imageRegistryResolver, resolveTag imageTagResolver, patch *reincarnatePatch, targetBroker *store.RuntimeBroker) (*store.AgentAppliedConfig, []string, error) {
 	old := agent.AppliedConfig
 	if old == nil {
