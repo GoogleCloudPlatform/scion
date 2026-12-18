@@ -37,8 +37,6 @@ import { apiFetch } from '../../client/api.js';
 import { chatDraftStorageKey, seedChatDraft } from '../../client/chat-drafts.js';
 import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.js';
 import {
-  MCP_AUTH_APPROVED_SERVER,
-  MCP_AUTH_DEFAULT_CALLBACK_PORT,
   MCP_AUTH_POLL_INTERVAL_MS,
   McpAuthApiError,
   buildMcpAuthContinuationDraft,
@@ -47,6 +45,7 @@ import {
   checkMcpAuthAttempt,
   createMcpAuthAttempt,
   describeMcpAuthError,
+  describeMcpAuthIneligibleReason,
   evaluateMcpAuthSupport,
   fetchMcpAuthAuthorizationLink,
   generateRequestId,
@@ -55,18 +54,20 @@ import {
   isAttemptReadyFresh,
   isTerminalMcpAuthState,
   listMcpAuthAttempts,
+  listMcpAuthServers,
   parseMcpAuthReturnContext,
   selectCurrentMcpAuthAttempt,
   type McpAuthAttempt,
   type McpAuthAttemptState,
   type McpAuthErrorCode,
   type McpAuthReturnContext,
+  type McpAuthServerInfo,
   type McpAuthUnsupportedReason,
 } from '../../client/mcp-auth.js';
 import { navigateTo, openInNewTab, stripBasePath } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { stateManager } from '../../client/state.js';
-import type { Agent, AgentMCPServerConfig } from '../../shared/types.js';
+import type { Agent } from '../../shared/types.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, mcpClientAuthEnabled } from '../../utils/feature-flags.js';
 import { formatInstantWithZone } from '../../utils/time.js';
 import './not-found.js';
@@ -94,6 +95,18 @@ export class ScionPageAgentMcpAuth extends LitElement {
 
   @state()
   private agent: Agent | null = null;
+
+  @state()
+  private servers: McpAuthServerInfo[] = [];
+
+  @state()
+  private loadingServers = false;
+
+  @state()
+  private serversLoadError = false;
+
+  @state()
+  private selectedServerName: string | null = null;
 
   @state()
   private attempt: McpAuthAttempt | null = null;
@@ -141,6 +154,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
     returnTo: null,
     conversationKey: null,
     attemptId: null,
+    serverName: null,
   };
 
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -388,6 +402,82 @@ export class ScionPageAgentMcpAuth extends LitElement {
       font-size: var(--scion-font-size-sm);
       color: var(--scion-text);
     }
+
+    .server-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .server-row {
+      width: 100%;
+      text-align: left;
+      font: inherit;
+      color: var(--scion-text);
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-sm);
+      padding: 0.75rem 0.9rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      cursor: pointer;
+    }
+
+    .server-row:hover:not(:disabled) {
+      border-color: var(--scion-primary);
+    }
+
+    .server-row:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+
+    .server-row.selected {
+      border-color: var(--scion-primary);
+      background: var(--scion-bg-subtle);
+    }
+
+    .server-row.ineligible {
+      cursor: default;
+      opacity: 0.8;
+      background: var(--scion-bg-subtle);
+    }
+
+    .server-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .server-row-title {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .server-name {
+      font-weight: 600;
+      font-size: var(--scion-font-size-sm);
+      color: var(--scion-text);
+    }
+
+    .server-url {
+      font-family: var(--scion-font-mono);
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .server-ineligible-reason {
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-text-muted);
+    }
   `;
 
   override connectedCallback(): void {
@@ -455,7 +545,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
       const loaded = 'agent' in data && data.agent ? data.agent : (data as Agent);
       this.agent = loaded;
       dispatchPageTitle(this, `MCP Authorization — ${loaded.name || loaded.slug || this.agentId}`);
-      await this.restoreSavedAttempt();
+      await this.loadServersAndRestoreAttempt();
     } catch {
       if (!this.destroyed) {
         this.agentLoadError = 'Unable to reach the Hub to load agent details.';
@@ -480,11 +570,90 @@ export class ScionPageAgentMcpAuth extends LitElement {
     return evaluateMcpAuthSupport(this.agent, this.resolveCurrentUserId());
   }
 
+  private selectInitialServer(servers: McpAuthServerInfo[]): string | null {
+    const requested = this.returnContext.serverName;
+    if (requested) {
+      const match = servers.find((s) => s.name === requested);
+      if (match) {
+        return match.eligible ? match.name : null;
+      }
+    }
+    const activeServer = servers.find(
+      (s) => s.eligible && s.latest_attempt && !isTerminalMcpAuthState(s.latest_attempt.state)
+    );
+    if (activeServer) return activeServer.name;
+    const eligible = servers.filter((s) => s.eligible);
+    if (eligible.length >= 1) {
+      return eligible[0].name;
+    }
+    return null;
+  }
+
+  private async loadServersAndRestoreAttempt(): Promise<void> {
+    if (!this.agentId || this.destroyed) return;
+    const unsupported = this.unsupportedReason;
+    if (unsupported?.code === 'non_creator' || unsupported?.code === 'no_attach_permission') {
+      return;
+    }
+
+    this.loadingServers = true;
+    this.serversLoadError = false;
+    try {
+      const servers = await listMcpAuthServers(this.agentId);
+      if (this.destroyed) return;
+      this.servers = servers;
+    } catch (err) {
+      if (this.destroyed) return;
+      if (err instanceof McpAuthApiError && err.status === 404) {
+        this.servers = [];
+      } else {
+        this.serversLoadError = true;
+        this.setErrorFromApi(err);
+      }
+    } finally {
+      if (!this.destroyed) {
+        this.loadingServers = false;
+      }
+    }
+
+    if (this.returnContext.attemptId) {
+      const restored = await this.restoreSavedAttempt();
+      if (this.destroyed) return;
+      if (restored && this.attempt) {
+        this.selectedServerName = this.attempt.server_name;
+        return;
+      }
+    }
+
+    this.selectedServerName = this.selectInitialServer(this.servers);
+    if (this.selectedServerName) {
+      await this.restoreSavedAttempt();
+    }
+  }
+
+  private handleSelectServer(name: string): void {
+    if (this.actionPending !== null || name === this.selectedServerName) return;
+    const target = this.servers.find((s) => s.name === name);
+    if (!target || !target.eligible) return;
+
+    this.stopPolling();
+    this.clearFreshnessTimer();
+    this.selectedServerName = name;
+    this.attempt = null;
+    this.authHost = null;
+    this.requestedScope = null;
+    this.authorizationOpened = false;
+    this.inlineError = null;
+    this.restoredFromReload = false;
+    this.restoreError = false;
+    void this.restoreSavedAttempt();
+  }
+
   /**
    * Restores the creator-owned current attempt on mount/reload via
-   * `GET /api/v1/agents/{id}/mcp-auth/attempts?server_name=auth-probe`
+   * `GET /api/v1/agents/{id}/mcp-auth/attempts?server_name=<selected>`
    * (or explicit `?attempt=<id>`), never silently starting a second login
-   * or storing attempt state in browser storage (p1-functional-assessment.md #1).
+   * or storing attempt state in browser storage.
    *
    * Returns true if an attempt was restored. Only `404` is treated as benign
    * (no attempt / experiment disabled); `405` and other `4xx/5xx` errors are
@@ -497,19 +666,25 @@ export class ScionPageAgentMcpAuth extends LitElement {
     if (unsupported?.code === 'non_creator' || unsupported?.code === 'no_attach_permission') {
       return false;
     }
+    const targetServer = this.selectedServerName;
+    if (!this.returnContext.attemptId && !targetServer) {
+      return false;
+    }
 
     this.restoringAttempt = true;
     this.restoreError = false;
     this.inlineError = null;
     try {
       let current: McpAuthAttempt | null = null;
-      if (this.returnContext.attemptId) {
+      if (this.returnContext.attemptId && !targetServer) {
         current = await getMcpAuthAttempt(this.agentId, this.returnContext.attemptId);
-      } else {
-        const attempts = await listMcpAuthAttempts(this.agentId, MCP_AUTH_APPROVED_SERVER);
+      } else if (targetServer) {
+        const attempts = await listMcpAuthAttempts(this.agentId, targetServer);
         current = selectCurrentMcpAuthAttempt(attempts);
       }
       if (this.destroyed || !current) return false;
+      // Ignore stale responses if the user switched servers while the request was in flight.
+      if (targetServer && this.selectedServerName !== targetServer) return false;
       this.restoredFromReload = !isTerminalMcpAuthState(current.state) || current.state === 'ready';
       this.applyAttemptUpdate(current);
       return true;
@@ -530,17 +705,23 @@ export class ScionPageAgentMcpAuth extends LitElement {
     }
   }
 
-  private get configuredProbeServer(): AgentMCPServerConfig | null {
-    const servers = this.agent?.appliedConfig?.inlineConfig?.mcp_servers;
-    if (!servers) return null;
-    return servers[MCP_AUTH_APPROVED_SERVER] ?? null;
+  private get selectedServer(): McpAuthServerInfo | null {
+    if (!this.selectedServerName) return null;
+    return this.servers.find((s) => s.name === this.selectedServerName) ?? null;
+  }
+
+  private get effectiveServerName(): string | null {
+    return this.attempt?.server_name || this.selectedServerName || null;
   }
 
   private get effectiveCallbackPort(): number {
     if (this.attempt?.callback_port && this.attempt.callback_port > 0) {
       return this.attempt.callback_port;
     }
-    return MCP_AUTH_DEFAULT_CALLBACK_PORT;
+    if (this.selectedServer?.callback_port && this.selectedServer.callback_port > 0) {
+      return this.selectedServer.callback_port;
+    }
+    return 0;
   }
 
   private get validatedTunnelCommand(): string | null {
@@ -653,7 +834,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
   private setErrorFromApi(err: unknown): void {
     if (err instanceof McpAuthApiError) {
       if (err.boundedCode) {
-        const desc = describeMcpAuthError(err.boundedCode);
+        const desc = describeMcpAuthError(err.boundedCode, this.effectiveServerName);
         this.inlineError = {
           code: err.boundedCode,
           title: desc.title,
@@ -701,7 +882,9 @@ export class ScionPageAgentMcpAuth extends LitElement {
   }
 
   private async handleStartAttempt(mode: 'login' | 'check'): Promise<void> {
-    if (!this.agentId || this.actionPending) return;
+    const serverName = this.selectedServerName;
+    if (!this.agentId || !serverName || this.actionPending) return;
+    if (this.selectedServer && !this.selectedServer.eligible) return;
     this.stopPolling();
     this.clearFreshnessTimer();
     this.actionPending = mode === 'login' ? 'connect' : 'recheck';
@@ -714,7 +897,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
     }
     try {
       const created = await createMcpAuthAttempt(this.agentId, {
-        serverName: MCP_AUTH_APPROVED_SERVER,
+        serverName,
         requestId: generateRequestId(),
         mode,
       });
@@ -862,8 +1045,10 @@ export class ScionPageAgentMcpAuth extends LitElement {
       this.authHost = null;
       this.requestedScope = null;
       this.authorizationOpened = false;
+      const serverName = this.attempt?.server_name || this.selectedServerName;
+      if (!serverName) return;
       const created = await createMcpAuthAttempt(this.agentId, {
-        serverName: MCP_AUTH_APPROVED_SERVER,
+        serverName,
         requestId: generateRequestId(),
         mode: 'login',
       });
@@ -889,7 +1074,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
    * navigates back to chat without ever sending a message automatically.
    */
   private handleContinueInChat(): void {
-    const serverName = this.attempt?.server_name || MCP_AUTH_APPROVED_SERVER;
+    const serverName = this.attempt?.server_name || this.selectedServerName;
     const draft = buildMcpAuthContinuationDraft(serverName);
     const currentUserId = this.resolveCurrentUserId();
     const conversationKey =
@@ -978,15 +1163,150 @@ export class ScionPageAgentMcpAuth extends LitElement {
     `;
   }
 
+  private renderAttemptBadge(attempt: McpAuthAttempt): TemplateResult {
+    switch (attempt.state) {
+      case 'ready':
+        return isAttemptReadyFresh(attempt)
+          ? html`<sl-badge variant="success" pill>Ready</sl-badge>`
+          : html`<sl-badge variant="neutral" pill>Previously verified</sl-badge>`;
+      case 'awaiting_authorization':
+        return html`<sl-badge variant="primary" pill>Awaiting authorization</sl-badge>`;
+      case 'starting':
+      case 'checking':
+        return html`<sl-badge variant="primary" pill>In progress</sl-badge>`;
+      case 'authorized':
+        return html`<sl-badge variant="primary" pill>Account connected</sl-badge>`;
+      case 'verification_failed':
+        return html`<sl-badge variant="warning" pill>Not verified</sl-badge>`;
+      case 'expired':
+        return html`<sl-badge variant="warning" pill>Expired</sl-badge>`;
+      case 'cancelled':
+        return html`<sl-badge variant="neutral" pill>Cancelled</sl-badge>`;
+      case 'failed':
+        return html`<sl-badge variant="danger" pill>Failed</sl-badge>`;
+    }
+  }
+
+  private renderServerSelector(): TemplateResult | typeof nothing {
+    if (this.loadingServers) {
+      return html`
+        <div class="card" data-testid="mcp-auth-servers-loading">
+          <div class="progress-row">
+            <sl-spinner></sl-spinner>
+            <p class="muted">Loading configured MCP servers…</p>
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.servers.length === 0) {
+      if (this.serversLoadError) {
+        return nothing;
+      }
+      return html`
+        <div class="card" data-testid="mcp-auth-empty-servers">
+          <h3>Configured MCP servers</h3>
+          <div class="callout">
+            <div class="callout-header">
+              <sl-icon name="shield-lock"></sl-icon>
+              <span>No MCP servers configured on this agent</span>
+            </div>
+            <p>
+              Add a <code>streamable-http</code> MCP server in the agent template's
+              <code>scion-agent.yaml</code> or inline <code>mcp_servers</code> configuration
+              (without a static <code>Authorization</code> header) to sign in here.
+            </p>
+          </div>
+        </div>
+      `;
+    }
+
+    const hasEligible = this.servers.some((s) => s.eligible);
+
+    return html`
+      <div class="card" data-testid="mcp-auth-server-selector">
+        <h3>Configured MCP servers</h3>
+        <div class="server-list">
+          ${this.servers.map((srv) => {
+            if (!srv.eligible) {
+              return html`
+                <div
+                  class="server-row ineligible"
+                  data-testid="mcp-auth-server-ineligible-${srv.name}"
+                >
+                  <div class="server-row-top">
+                    <div class="server-row-title">
+                      <span class="server-name">${srv.name}</span>
+                      <sl-badge variant="neutral" pill>${srv.source}</sl-badge>
+                      <sl-badge variant="warning" pill>Not eligible</sl-badge>
+                    </div>
+                  </div>
+                  ${srv.url ? html`<div class="server-url">${srv.url}</div>` : nothing}
+                  <div class="server-ineligible-reason">
+                    ${describeMcpAuthIneligibleReason(srv.ineligible_reason)}
+                  </div>
+                </div>
+              `;
+            }
+
+            const isSelected = srv.name === this.selectedServerName;
+            const liveAttempt =
+              isSelected && this.attempt && this.attempt.server_name === srv.name
+                ? this.attempt
+                : srv.latest_attempt;
+            return html`
+              <button
+                type="button"
+                class="server-row ${isSelected ? 'selected' : ''}"
+                aria-pressed=${isSelected ? 'true' : 'false'}
+                ?disabled=${this.actionPending !== null}
+                data-testid="mcp-auth-server-option-${srv.name}"
+                @click=${(): void => {
+                  this.handleSelectServer(srv.name);
+                }}
+              >
+                <div class="server-row-top">
+                  <div class="server-row-title">
+                    <span class="server-name">${srv.name}</span>
+                    <sl-badge variant="neutral" pill>${srv.source}</sl-badge>
+                  </div>
+                  ${liveAttempt ? this.renderAttemptBadge(liveAttempt) : nothing}
+                </div>
+                ${srv.url ? html`<div class="server-url">${srv.url}</div>` : nothing}
+              </button>
+            `;
+          })}
+        </div>
+        ${!hasEligible
+          ? html`
+              <div class="callout callout-warning" data-testid="mcp-auth-no-eligible-servers">
+                <div class="callout-header">
+                  <sl-icon name="exclamation-triangle"></sl-icon>
+                  <span>No eligible OAuth MCP servers</span>
+                </div>
+                <p>
+                  None of the configured MCP servers on this agent support native OAuth sign-in.
+                  Configure a global-scope <code>streamable-http</code> server with an
+                  <code>https://</code> URL and no static <code>Authorization</code> header.
+                </p>
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
   private renderReviewSummary(): TemplateResult {
-    const probeCfg = this.configuredProbeServer;
-    const configuredUrl = probeCfg?.url?.trim() || null;
+    const serverName = this.effectiveServerName;
+    const configuredUrl = this.selectedServer?.url?.trim() || null;
 
     return html`
       <div class="kv-list" data-testid="mcp-auth-review-summary">
         <div class="kv-row">
           <span class="kv-key">Configured MCP server</span>
-          <span class="kv-val" data-testid="mcp-auth-server-name">${MCP_AUTH_APPROVED_SERVER}</span>
+          <span class="kv-val" data-testid="mcp-auth-server-name">
+            ${serverName ? serverName : html`<span class="kv-unknown">None selected</span>`}
+          </span>
         </div>
         <div class="kv-row">
           <span class="kv-key">Configured server URL</span>
@@ -1019,17 +1339,35 @@ export class ScionPageAgentMcpAuth extends LitElement {
   private renderTunnelPrerequisite(): TemplateResult {
     const cmd = this.validatedTunnelCommand;
     const port = this.effectiveCallbackPort;
+
+    if (port <= 0) {
+      return html`
+        <div class="callout" data-testid="mcp-auth-tunnel-prereq" data-mode="dynamic">
+          <div class="callout-header">
+            <sl-icon name="terminal"></sl-icon>
+            <span>Local tunnel required during sign-in</span>
+          </div>
+          <p>
+            This native-login route requires a local Scion CLI on the machine running this browser.
+            Click <strong>Connect</strong> to start native sign-in — the exact
+            <code>scion tunnel</code> command for Claude Code's callback port will appear before you
+            open the authorization link.
+          </p>
+        </div>
+      `;
+    }
+
     return html`
-      <div class="callout callout-warning" data-testid="mcp-auth-tunnel-prereq">
+      <div class="callout callout-warning" data-testid="mcp-auth-tunnel-prereq" data-mode="port">
         <div class="callout-header">
           <sl-icon name="terminal"></sl-icon>
           <span>Local tunnel required before signing in</span>
         </div>
         <p>
           This native-login compatibility route requires a local Scion CLI on the machine running
-          this browser. Before starting, start the loopback tunnel so
-          <code>localhost:${port}</code> on this browser's machine reaches the agent's callback
-          listener:
+          this browser. Start the loopback tunnel so <code>localhost:${port}</code> on this
+          browser's machine reaches the agent's callback listener before clicking
+          <strong>Open authorization</strong>:
         </p>
         ${cmd
           ? html`
@@ -1364,7 +1702,10 @@ export class ScionPageAgentMcpAuth extends LitElement {
         `;
 
       case 'verification_failed': {
-        const desc = describeMcpAuthError(attempt.error_code ?? 'verification_failed');
+        const desc = describeMcpAuthError(
+          attempt.error_code ?? 'verification_failed',
+          this.effectiveServerName
+        );
         return html`
           <div class="status-row" data-testid="mcp-auth-state-verification-failed">
             <sl-badge variant="warning" pill>Account connected · Not verified</sl-badge>
@@ -1571,7 +1912,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
             : attempt.state === 'expired'
               ? 'expired'
               : undefined);
-        const desc = describeMcpAuthError(errorCode);
+        const desc = describeMcpAuthError(errorCode, this.effectiveServerName);
         const badgeVariant =
           attempt.state === 'cancelled'
             ? 'neutral'
@@ -1643,8 +1984,18 @@ export class ScionPageAgentMcpAuth extends LitElement {
       unsupported?.code === 'unsupported_client' ||
       unsupported?.code === 'unsupported_runtime';
 
+    const hideServersForUnsupported =
+      unsupported?.code === 'non_creator' || unsupported?.code === 'no_attach_permission';
+
+    const showConnectionCard =
+      this.selectedServerName !== null ||
+      this.attempt !== null ||
+      unsupported !== null ||
+      this.serversLoadError;
+
     const showTunnelPrereq =
       !hideTunnelForUnsupported &&
+      this.selectedServerName !== null &&
       (!this.attempt ||
         this.attempt.state === 'starting' ||
         this.attempt.state === 'awaiting_authorization' ||
@@ -1655,12 +2006,16 @@ export class ScionPageAgentMcpAuth extends LitElement {
       ? 'Back to chat'
       : 'Back to agent';
 
+    const headingText = this.effectiveServerName
+      ? `Authorize ${this.effectiveServerName}`
+      : 'MCP Client Authorization';
+
     return html`
       <div class="page" data-testid="mcp-auth-review-page">
         <div class="top-bar">
           <div>
             <div class="eyebrow">Private MCP Client Authorization</div>
-            <h2>Authorize ${MCP_AUTH_APPROVED_SERVER}</h2>
+            <h2>${headingText}</h2>
           </div>
           ${this.agentId
             ? html`
@@ -1706,13 +2061,20 @@ export class ScionPageAgentMcpAuth extends LitElement {
               `
             : html`
                 ${this.renderSteps()}
-                <div class="card">
-                  <h3>Connection summary</h3>
-                  ${this.renderReviewSummary()} ${this.renderUnsupportedNotice()}
-                  ${showTunnelPrereq ? this.renderTunnelPrerequisite() : nothing}
-                  ${this.renderRestoredNotice()} ${this.renderInlineError()}
-                  ${this.renderStateBody()}
-                </div>
+                ${!hideServersForUnsupported ? this.renderServerSelector() : nothing}
+                ${showConnectionCard
+                  ? html`
+                      <div class="card">
+                        <h3>Connection summary</h3>
+                        ${this.renderReviewSummary()} ${this.renderUnsupportedNotice()}
+                        ${showTunnelPrereq ? this.renderTunnelPrerequisite() : nothing}
+                        ${this.renderRestoredNotice()} ${this.renderInlineError()}
+                        ${this.selectedServerName !== null || this.attempt !== null
+                          ? this.renderStateBody()
+                          : nothing}
+                      </div>
+                    `
+                  : nothing}
               `}
       </div>
     `;

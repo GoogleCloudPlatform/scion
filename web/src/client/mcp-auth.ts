@@ -26,28 +26,34 @@
 import { apiFetch } from './api.js';
 import { can, type Agent } from '../shared/types.js';
 
-/** Single approved streamable-HTTP server name in the P1 vertical slice. */
-export const MCP_AUTH_APPROVED_SERVER = 'auth-probe';
-
-/** Recommended default loopback callback port for the P1 vertical slice. */
-export const MCP_AUTH_DEFAULT_CALLBACK_PORT = 18541;
-
 /** Polling interval while an attempt is in an active state (design.md §3). */
 export const MCP_AUTH_POLL_INTERVAL_MS = 2000;
 
 const VALID_ATTEMPT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const VALID_MCP_SERVER_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,126}[A-Za-z0-9])?$/;
+
+/**
+ * Validates an MCP server name (1-128 ASCII chars, alphanumeric start/end,
+ * interior `[A-Za-z0-9_-]`, matching `pkg/mcpauth.ValidateServerName`).
+ */
+export function isValidMcpServerName(name: string | null | undefined): name is string {
+  return typeof name === 'string' && VALID_MCP_SERVER_NAME_RE.test(name);
+}
 
 export interface McpAuthHrefOptions {
   /** Safe relative in-app path (e.g. `/chat/dm/...` or `/chat/space/.../thread/...`). */
   returnTo?: string | null;
   /** Conversation key used to seed a non-secret continuation draft on explicit return. */
   conversationKey?: string | null;
+  /** Optional MCP server name to pre-select on `/agents/:id/mcp-auth`. */
+  serverName?: string | null;
 }
 
 export interface McpAuthReturnContext {
   returnTo: string | null;
   conversationKey: string | null;
   attemptId: string | null;
+  serverName: string | null;
 }
 
 export type McpAuthUnsupportedCode =
@@ -105,11 +111,15 @@ export function mcpAuthHref(agentId: string, options?: McpAuthHrefOptions): stri
   if (conv && !/[\r\n]/.test(conv)) {
     params.set('conv', conv);
   }
+  const server = options.serverName?.trim();
+  if (isValidMcpServerName(server)) {
+    params.set('server', server);
+  }
   const q = params.toString();
   return q ? `${base}?${q}` : base;
 }
 
-/** Parses optional return context and attempt ID from `window.location.search`. */
+/** Parses optional return context, attempt ID, and server name from `window.location.search`. */
 export function parseMcpAuthReturnContext(search: string): McpAuthReturnContext {
   const params = new URLSearchParams(search);
   const returnTo = sanitizeMcpAuthReturnPath(params.get('returnTo'));
@@ -117,7 +127,9 @@ export function parseMcpAuthReturnContext(search: string): McpAuthReturnContext 
   const conversationKey = rawConv && !/[\r\n]/.test(rawConv) ? rawConv : null;
   const rawAttempt = params.get('attempt')?.trim() ?? '';
   const attemptId = VALID_ATTEMPT_ID_RE.test(rawAttempt) ? rawAttempt : null;
-  return { returnTo, conversationKey, attemptId };
+  const rawServer = params.get('server')?.trim() ?? '';
+  const serverName = isValidMcpServerName(rawServer) ? rawServer : null;
+  return { returnTo, conversationKey, attemptId, serverName };
 }
 
 /**
@@ -135,13 +147,12 @@ export function selectCurrentMcpAuthAttempt(attempts: McpAuthAttempt[]): McpAuth
  * Returns a non-secret suggested continuation draft for the chat composer
  * after an attempt reaches `ready` (design.md §2). Never auto-sent.
  */
-export function buildMcpAuthContinuationDraft(
-  serverName: string = MCP_AUTH_APPROVED_SERVER
-): string {
-  const safeName = /^[a-zA-Z0-9._-]{1,128}$/.test(serverName)
-    ? serverName
-    : MCP_AUTH_APPROVED_SERVER;
-  return `MCP server ${safeName} is connected and verified. Please continue and run the auth_probe check.`;
+export function buildMcpAuthContinuationDraft(serverName?: string | null): string {
+  const trimmed = serverName?.trim();
+  if (isValidMcpServerName(trimmed)) {
+    return `MCP server ${trimmed} is connected and verified. Please continue.`;
+  }
+  return 'MCP server is connected and verified. Please continue.';
 }
 
 /**
@@ -188,26 +199,8 @@ export function evaluateMcpAuthSupport(
     return {
       code: 'unsupported_client',
       title: 'Unsupported MCP client',
-      detail: `Native MCP client authorization is currently supported only for pinned Claude Code agents (this agent uses ${harness}).`,
+      detail: `Native MCP client authorization is currently supported only for Claude Code agents (this agent uses ${harness}).`,
     };
-  }
-
-  if (agent.appliedConfig !== undefined) {
-    // Keep transport/header checks aligned with `pkg/hub/handlers_mcp_auth.go:resolveMCPAuthServerConfig`.
-    const cfg = agent.appliedConfig?.inlineConfig?.mcp_servers?.[MCP_AUTH_APPROVED_SERVER];
-    const transport = cfg?.transport?.trim().toLowerCase() ?? '';
-    const hasStaticAuthHeader = Object.keys(cfg?.headers ?? {}).some(
-      (k) => k.trim().toLowerCase() === 'authorization'
-    );
-    const validTransport = transport === 'streamable-http' || transport === 'http';
-    if (!cfg || !validTransport || !cfg.url?.trim() || hasStaticAuthHeader) {
-      return {
-        code: 'configuration_mismatch',
-        title: 'Server configuration mismatch',
-        detail:
-          'This agent must be configured with the approved streamable-HTTP auth-probe MCP server and no static Authorization header before connecting.',
-      };
-    }
   }
 
   if (agent.phase && agent.phase !== 'running') {
@@ -248,6 +241,54 @@ export type McpAuthErrorCode =
   | 'permission_revoked'
   | 'session_lost'
   | 'verification_failed';
+
+export type McpAuthServerSource = 'inline' | 'template';
+
+export type McpAuthIneligibleReason =
+  | 'invalid_name'
+  | 'unsupported_transport'
+  | 'missing_url'
+  | 'invalid_url'
+  | 'static_authorization_header'
+  | 'unsupported_scope';
+
+/**
+ * Sanitized effective MCP server returned by `GET /api/v1/agents/{id}/mcp-auth/servers`
+ * (mirrors `pkg/mcpauth.SanitizedServer`). Never includes headers, env, command, or args.
+ */
+export interface McpAuthServerInfo {
+  name: string;
+  transport: string;
+  url?: string;
+  scope: string;
+  source: McpAuthServerSource;
+  eligible: boolean;
+  ineligible_reason?: McpAuthIneligibleReason;
+  callback_port: number;
+  latest_attempt?: McpAuthAttempt;
+}
+
+/** Human-readable explanation for why a configured MCP server is ineligible for OAuth sign-in. */
+export function describeMcpAuthIneligibleReason(
+  reason: McpAuthIneligibleReason | undefined
+): string {
+  switch (reason) {
+    case 'invalid_name':
+      return 'Server name contains unsupported characters for native OAuth sign-in.';
+    case 'unsupported_transport':
+      return 'Only streamable-HTTP MCP servers support OAuth sign-in.';
+    case 'missing_url':
+      return 'No server URL is configured for this MCP server.';
+    case 'invalid_url':
+      return 'Server URL must use https:// (or loopback http:// for local testing).';
+    case 'static_authorization_header':
+      return 'This server already uses a static Authorization header instead of OAuth.';
+    case 'unsupported_scope':
+      return 'Project-scoped MCP servers are not yet supported; use global scope.';
+    default:
+      return 'This MCP server is not eligible for native OAuth sign-in.';
+  }
+}
 
 /** Sanitized attempt payload returned by the Hub (mirrors `pkg/mcpauth.SanitizedAttempt`). */
 export interface McpAuthAttempt {
@@ -387,13 +428,18 @@ export function generateRequestId(): string {
  * Maps every bounded `McpAuthErrorCode` from `pkg/mcpauth/types.go` to clear,
  * user-facing guidance without exposing internal details.
  */
-export function describeMcpAuthError(code: string | undefined): McpAuthErrorDescription {
+export function describeMcpAuthError(
+  code: string | undefined,
+  serverName?: string | null
+): McpAuthErrorDescription {
+  const trimmedServer = serverName?.trim();
+  const target = isValidMcpServerName(trimmedServer) ? trimmedServer : 'this MCP server';
   switch (code) {
     case 'unsupported_client':
       return {
         title: 'Unsupported MCP client',
         detail:
-          'This agent is not running the supported native Claude Code build required for MCP client authorization.',
+          'This agent is not running a supported native Claude Code build required for MCP client authorization.',
         retryable: false,
       };
     case 'unsupported_runtime':
@@ -406,15 +452,13 @@ export function describeMcpAuthError(code: string | undefined): McpAuthErrorDesc
     case 'configuration_mismatch':
       return {
         title: 'Server configuration mismatch',
-        detail:
-          'The configured auth-probe server definition does not match the approved streamable-HTTP OAuth profile or changed during the attempt.',
+        detail: `The configured server definition for ${target} is not eligible for streamable-HTTP OAuth sign-in or changed during the attempt.`,
         retryable: false,
       };
     case 'login_required':
       return {
         title: 'Sign-in required',
-        detail:
-          'No valid authenticated session was found for auth-probe. Connect your account to sign in.',
+        detail: `No valid authenticated session was found for ${target}. Connect your account to sign in.`,
         retryable: true,
       };
     case 'busy':
@@ -516,6 +560,23 @@ async function parseApiError(res: Response, fallbackMessage: string): Promise<Mc
 
 function mcpAuthBasePath(agentId: string): string {
   return `/api/v1/agents/${encodeURIComponent(agentId)}/mcp-auth`;
+}
+
+/**
+ * Lists the agent's effective MCP servers (template merged with inline overrides)
+ * with eligibility metadata (`GET /servers`, `Cache-Control: no-store`).
+ */
+export async function listMcpAuthServers(agentId: string): Promise<McpAuthServerInfo[]> {
+  const res = await apiFetch(`${mcpAuthBasePath(agentId)}/servers`, {
+    method: 'GET',
+    cache: 'no-store',
+    suppressAccessDeniedToast: true,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res, 'Failed to load configured MCP servers');
+  }
+  const body = (await res.json()) as { servers?: McpAuthServerInfo[] };
+  return Array.isArray(body?.servers) ? body.servers : [];
 }
 
 /**
