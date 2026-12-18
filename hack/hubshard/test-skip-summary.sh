@@ -95,6 +95,7 @@ EOF
 cat >"$tmp/want.txt" <<'EOF'
 direct stdout from A
 PASS
+== tests run: 2
 == skipped tests: none
 EOF
 check "no skips" 0
@@ -138,6 +139,7 @@ PASS
 EOF
 cat >"$tmp/want.txt" <<'EOF'
 PASS
+== tests run: 5
 == skipped tests: 5
   TestB: (b_test.go:6)
   TestC: subtest TestC/two: no docker (c_test.go:13)
@@ -176,6 +178,7 @@ cat >"$tmp/want.txt" <<'EOF'
 --- FAIL: TestG (0.00s)
     g_test.go:3: top-level failure
 FAIL
+== tests run: 3
 == skipped tests: 1
   TestB: needs postgres (b_test.go:10)
 EOF
@@ -214,6 +217,7 @@ direct stdout from P3
     p_test.go:2: p2 log
     p_test.go:2: p2 broke
 FAIL
+== tests run: 3
 == skipped tests: 1
   TestP1: p1 skipping (p_test.go:1)
 EOF
@@ -223,7 +227,10 @@ check "parallel" 1
 # the status is kept and the summary still printed.
 : >"$tmp/verbose.txt"
 : >"$tmp/stderr.txt"
-echo '== skipped tests: none' >"$tmp/want.txt"
+cat >"$tmp/want.txt" <<'EOF'
+== tests run: 0
+== skipped tests: none
+EOF
 check "killed, no output" 124
 
 # 6. A log-shaped line printed between top-level tests (after one test's
@@ -242,6 +249,7 @@ EOF
 cat >"$tmp/want.txt" <<'EOF'
     main_test.go:5: between tests
 PASS
+== tests run: 2
 == skipped tests: none
 EOF
 check "log-shaped line between tests" 0
@@ -285,6 +293,7 @@ cat >"$tmp/want.txt" <<'EOF'
         toy_test.go:180: a log
         toy_test.go:181: s fails
 FAIL
+== tests run: 1
 == skipped tests: none
 EOF
 check "documented limit: log-shaped print in a failing test" 1
@@ -335,14 +344,14 @@ for src in hack/hubshard/testdata/skip-summary/*/; do
 	got_last=$(tail -n 1 "$tmp/v.out" | no_time)
 	want_last=$(tail -n 1 "$tmp/p.out" | no_time)
 	[ "$got_last" = "$want_last" ] || fail "scenario $name: last line '$got_last', want '$want_last'"
-	sed '$d' "$tmp/v.out" | sed '/^== skipped tests:/,$d' >"$tmp/v.body"
+	sed '$d' "$tmp/v.out" | sed '/^== tests run:/,$d' >"$tmp/v.body"
 	sed '$d' "$tmp/p.out" >"$tmp/p.body"
 	cmp -s "$dir/plain.txt" "$tmp/p.body" || fail "scenario $name: output without -test.v is not plain.txt"
 	if ! diff -u "$tmp/p.body" "$tmp/v.body" >"$tmp/diff"; then
 		fail "scenario $name: stdout differs from the output without -test.v (- want, + got)"
 		cut -c 1-200 "$tmp/diff" >&2
 	fi
-	sed '$d' "$tmp/v.out" | sed -n '/^== skipped tests:/,$p' >"$tmp/v.summary"
+	sed '$d' "$tmp/v.out" | sed -n '/^== tests run:/,$p' >"$tmp/v.summary"
 	if ! diff -u "$dir/summary.txt" "$tmp/v.summary" >"$tmp/diff"; then
 		fail "scenario $name: summary differs (- want, + got)"
 		cat "$tmp/diff" >&2

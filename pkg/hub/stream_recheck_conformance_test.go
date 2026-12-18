@@ -17,16 +17,27 @@
 package hub
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -39,8 +50,9 @@ const (
 	// streamRecheckToken: the stream re-checks a user access token
 	// (streamTokenRecheck for SSE, ptyTokenCredentialCheck for PTY).
 	streamRecheckToken streamRecheckMode = "token"
-	// streamRecheckEvery: the stream re-checks every credential
-	// (streamCredentialStillAuthorized on each tick).
+	// streamRecheckEvery: the stream re-checks every admitted credential on
+	// each tick, backed by a per-entry behavioral verifier in
+	// streamRecheckEveryVerifiers.
 	streamRecheckEvery streamRecheckMode = "every"
 )
 
@@ -74,13 +86,22 @@ var streamRecheckExemptPerOperation = map[authzop.OperationID]map[authzop.Creden
 	},
 }
 
+// streamRecheckEveryVerifiers maps each streamRecheckEvery operation to a
+// behavioral/wiring check proving that the live stream handler re-checks every
+// admitted credential kind on each tick.
+var streamRecheckEveryVerifiers = map[authzop.OperationID]func(*testing.T){
+	"hub.diagnostics.read":            verifyHubDiagnosticsReadStreamRecheck,
+	"artifact.htmldiscussion.changes": verifyArtifactHTMLDiscussionChangesStreamRecheck,
+}
+
 // streamRecheckViolations returns, for each operation in ops, every
 // problem with its streams' credential coverage: an operation that admits
-// a token on an SSE or WebSocket entry point but is not in modes, and,
-// for a token-re-checked operation, an admitted credential kind that is
-// neither the token kind nor exempt, globally (exempt) or for that
+// a token on an SSE or WebSocket entry point but is not in modes, a
+// streamRecheckEvery operation without a registered per-entry behavioral
+// verifier, and, for a token-re-checked operation, an admitted credential kind
+// that is neither the token kind nor exempt, globally (exempt) or for that
 // operation (perOp).
-func streamRecheckViolations(specs []authzop.OperationSpec, modes map[authzop.OperationID]streamRecheckMode, exempt map[authzop.CredentialKind]string, perOp map[authzop.OperationID]map[authzop.CredentialKind]string) []string {
+func streamRecheckViolations(specs []authzop.OperationSpec, modes map[authzop.OperationID]streamRecheckMode, everyVerifiers map[authzop.OperationID]func(*testing.T), exempt map[authzop.CredentialKind]string, perOp map[authzop.OperationID]map[authzop.CredentialKind]string) []string {
 	var problems []string
 	for _, spec := range specs {
 		streaming := false
@@ -98,7 +119,16 @@ func streamRecheckViolations(specs []authzop.OperationSpec, modes map[authzop.Op
 			problems = append(problems, fmt.Sprintf("%s: admits a token on a stream entry point and names no re-check", spec.ID))
 			continue
 		}
-		if mode == streamRecheckEvery {
+		switch mode {
+		case streamRecheckEvery:
+			if everyVerifiers[spec.ID] == nil {
+				problems = append(problems, fmt.Sprintf("%s: declares %s re-check without a per-entry behavioral verifier", spec.ID, streamRecheckEvery))
+			}
+			continue
+		case streamRecheckToken:
+			// Checked below against exempt / perOp.
+		default:
+			problems = append(problems, fmt.Sprintf("%s: unknown stream re-check mode %q", spec.ID, mode))
 			continue
 		}
 		for _, ck := range spec.Credentials {
@@ -122,13 +152,18 @@ func streamRecheckViolations(specs []authzop.OperationSpec, modes map[authzop.Op
 // select exactly the user access token kind, and the rule to reject an
 // unclassified stream operation and an uncovered credential kind.
 func TestStreamRecheck_CoversEveryAdmittedCredentialKind(t *testing.T) {
-	assert.Empty(t, streamRecheckViolations(authzop.Catalog, streamRecheckOperations, streamRecheckExemptCredentials, streamRecheckExemptPerOperation))
+	assert.Empty(t, streamRecheckViolations(authzop.Catalog, streamRecheckOperations, streamRecheckEveryVerifiers, streamRecheckExemptCredentials, streamRecheckExemptPerOperation))
 
 	byID := map[authzop.OperationID]authzop.OperationSpec{}
 	for _, spec := range authzop.Catalog {
 		byID[spec.ID] = spec
 	}
-	for id := range streamRecheckOperations {
+	for id, verify := range streamRecheckEveryVerifiers {
+		assert.Equal(t, streamRecheckEvery, streamRecheckOperations[id], "%s verifier matches a streamRecheckEvery operation", id)
+		assert.NotNil(t, verify, "%s verifier is non-nil", id)
+	}
+	var everyIDs []authzop.OperationID
+	for id, mode := range streamRecheckOperations {
 		spec, ok := byID[id]
 		require.True(t, ok, "%s is a catalog operation", id)
 		assert.True(t, spec.Bearer.Kind.AdmitsToken(), "%s admits a token", id)
@@ -140,6 +175,15 @@ func TestStreamRecheck_CoversEveryAdmittedCredentialKind(t *testing.T) {
 			}
 		}
 		assert.True(t, streaming, "%s has a stream entry point", id)
+		if mode == streamRecheckEvery {
+			everyIDs = append(everyIDs, id)
+		}
+	}
+	sort.Slice(everyIDs, func(i, j int) bool { return everyIDs[i] < everyIDs[j] })
+	for _, id := range everyIDs {
+		verify := streamRecheckEveryVerifiers[id]
+		require.NotNil(t, verify, "%s has a per-entry verifier", id)
+		t.Run("every/"+string(id), verify)
 	}
 	for ck, reason := range streamRecheckExemptCredentials {
 		assert.NotEqual(t, authzop.CredentialScopedUAT, ck, "the token kind is re-checked, never exempt")
@@ -188,16 +232,257 @@ func TestStreamRecheck_CoversEveryAdmittedCredentialKind(t *testing.T) {
 		Credentials: []authzop.CredentialKind{authzop.CredentialScopedUAT},
 		Bearer:      authzop.AdmitOn(authzop.BearerTargetAgentRecord, authzop.BearerBoundaryProject),
 	}
-	assert.Len(t, streamRecheckViolations([]authzop.OperationSpec{unclassified}, streamRecheckOperations, streamRecheckExemptCredentials, streamRecheckExemptPerOperation), 1)
+	assert.Len(t, streamRecheckViolations([]authzop.OperationSpec{unclassified}, streamRecheckOperations, streamRecheckEveryVerifiers, streamRecheckExemptCredentials, streamRecheckExemptPerOperation), 1)
 	uncovered := unclassified
 	uncovered.ID = "agent.logs.read"
 	uncovered.Credentials = []authzop.CredentialKind{authzop.CredentialScopedUAT, authzop.CredentialDelegatedAgent}
-	assert.Len(t, streamRecheckViolations([]authzop.OperationSpec{uncovered}, streamRecheckOperations, streamRecheckExemptCredentials, streamRecheckExemptPerOperation), 1)
+	assert.Len(t, streamRecheckViolations([]authzop.OperationSpec{uncovered}, streamRecheckOperations, streamRecheckEveryVerifiers, streamRecheckExemptCredentials, streamRecheckExemptPerOperation), 1)
 	selfAdmitted := unclassified
 	selfAdmitted.ID = "proof.stream.self"
 	selfAdmitted.Bearer = authzop.BearerDisposition{Kind: authzop.BearerAdmitSelf}
-	assert.Len(t, streamRecheckViolations([]authzop.OperationSpec{selfAdmitted}, streamRecheckOperations, streamRecheckExemptCredentials, streamRecheckExemptPerOperation), 1,
+	assert.Len(t, streamRecheckViolations([]authzop.OperationSpec{selfAdmitted}, streamRecheckOperations, streamRecheckEveryVerifiers, streamRecheckExemptCredentials, streamRecheckExemptPerOperation), 1,
 		"an admit_self stream operation also names its re-check")
+	unverifiedEvery := unclassified
+	unverifiedEvery.ID = "proof.stream.every_unverified"
+	everyModes := map[authzop.OperationID]streamRecheckMode{unverifiedEvery.ID: streamRecheckEvery}
+	assert.Len(t, streamRecheckViolations([]authzop.OperationSpec{unverifiedEvery}, everyModes, map[authzop.OperationID]func(*testing.T){}, streamRecheckExemptCredentials, streamRecheckExemptPerOperation), 1,
+		"a streamRecheckEvery operation without a per-entry verifier is rejected")
+}
+
+type recheckBlockingLogQuerier struct{ fakeLogQuerier }
+
+func (b *recheckBlockingLogQuerier) Tail(ctx context.Context, _ LogQueryOptions) (<-chan CloudLogEntry, func(), error) {
+	return make(chan CloudLogEntry), func() {}, nil
+}
+
+// verifyHubDiagnosticsReadStreamRecheck verifies that hub.diagnostics.read's
+// live SSE stream re-checks both admitted credential kinds (scoped UAT and
+// session JWT) on each tick and terminates with streamCredentialEndedEvent
+// once authorization ends.
+func verifyHubDiagnosticsReadStreamRecheck(t *testing.T) {
+	prev := streamCredentialRecheckInterval
+	streamCredentialRecheckInterval = 15 * time.Millisecond
+	t.Cleanup(func() { streamCredentialRecheckInterval = prev })
+
+	srv, s := testServer(t)
+	srv.logQueryService = &recheckBlockingLogQuerier{}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	ctx := context.Background()
+	const streamPath = "/api/v1/admin/diagnostics/logs/stream"
+
+	t.Run("scoped_uat_revoked", func(t *testing.T) {
+		userID := tid("recheck-diag-uat")
+		createTestUserWithRole(t, s, userID, userID+"@test.com", "member", store.SystemRoleSuperAdmin)
+		ensureHubMembership(ctx, s, userID)
+		key, tok, err := srv.uatService.CreateTokenWithParams(rs4MintContext(userID), CreateTokenParams{
+			UserID:   userID,
+			Name:     "recheck-" + tid("diag-uat"),
+			Boundary: hubBoundary(),
+			Scopes:   []string{"hub_diagnostics:read"},
+		})
+		require.NoError(t, err)
+
+		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(sctx, http.MethodGet, ts.URL+streamPath, nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := ts.Client().Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		require.NoError(t, srv.uatService.RevokeToken(rs4MintContext(userID), userID, tok.ID))
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, sctx.Err(), "diagnostics UAT stream should close before timeout")
+		assert.Contains(t, string(body), streamCredentialEndedEvent)
+	})
+
+	t.Run("session_jwt_role_removed", func(t *testing.T) {
+		userID := tid("recheck-diag-sess")
+		createTestUserWithRole(t, s, userID, userID+"@test.com", "member", store.SystemRoleSuperAdmin)
+		ensureHubMembership(ctx, s, userID)
+		u, err := s.GetUser(ctx, userID)
+		require.NoError(t, err)
+		sessionTok, _, _, err := srv.userTokenService.GenerateTokenPair(u.ID, u.Email, u.DisplayName, u.Role, ClientTypeWeb)
+		require.NoError(t, err)
+
+		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(sctx, http.MethodGet, ts.URL+streamPath, nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+sessionTok)
+		resp, err := ts.Client().Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		bindings, err := s.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, userID)
+		require.NoError(t, err)
+		require.NotEmpty(t, bindings)
+		for _, b := range bindings {
+			require.NoError(t, s.DeleteRoleBinding(ctx, b.ID))
+		}
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, sctx.Err(), "diagnostics session stream should close before timeout")
+		assert.Contains(t, string(body), streamCredentialEndedEvent)
+	})
+}
+
+// verifyArtifactHTMLDiscussionChangesStreamRecheck verifies that
+// artifact.htmldiscussion.changes wires SetHTMLChangesHandler with live
+// reauthorization for all three admitted credential kinds (scoped UAT,
+// session JWT, and agent JWT) and closes with a revoked event when
+// authorization ends.
+func verifyArtifactHTMLDiscussionChangesStreamRecheck(t *testing.T) {
+	srv, s := testServer(t)
+	enableArtifactsForTest(t, srv)
+	var active []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		if e.Name == experiments.ArtifactsHTMLReviews {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+	require.True(t, srv.experimentEnabled(experiments.ArtifactsHTMLReviews))
+
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "recheck-html-stream.db")+"?_pragma=busy_timeout(5000)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	artStore := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, artStore.Init(context.Background()))
+	srv.SetArtifactStore(artStore)
+
+	srv.mu.RLock()
+	coord := srv.artifactHTMLCoord
+	srv.mu.RUnlock()
+	require.NotNil(t, coord, "artifactsHandler must wire artifactHTMLCoord")
+	coord.SetIntervals(20*time.Millisecond, 20*time.Millisecond)
+
+	ctx := context.Background()
+	proj := artifactProject(t, s, "recheck-html-proj")
+	_, ownerTok := artifactAgent(t, srv, s, proj.ID, "recheck-html-owner", AgentRoleBaseline)
+
+	const htmlBody = `<html><body><section data-review-id="hero">Hero</section></body></html>`
+	htmlSum := sha256.Sum256([]byte(htmlBody))
+	manifestBytes, err := json.Marshal(artifacts.CreateVersionRequest{
+		Key:   "recheck-html-demo",
+		Entry: "index.html",
+		Files: []artifacts.ManifestFile{{
+			Path:   "index.html",
+			Size:   int64(len(htmlBody)),
+			SHA256: hex.EncodeToString(htmlSum[:]),
+		}},
+	})
+	require.NoError(t, err)
+	rec := doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts", manifestBytes, ownerTok)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var pend artifacts.PendingVersionResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pend))
+	artID := pend.Artifact.ID
+	require.Equal(t, http.StatusNoContent, doRawAgentRequest(t, srv, http.MethodPut, "/api/v1/artifacts/"+artID+"/versions/1/files/index.html", []byte(htmlBody), ownerTok).Code)
+	require.Equal(t, http.StatusOK, doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts/"+artID+"/versions/1/finalize", nil, ownerTok).Code)
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	openStream := func(t *testing.T, reqCtx context.Context, bearer string) *http.Response {
+		t.Helper()
+		req, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, ts.URL+"/api/v1/artifacts/"+artID+"/html-discussion/changes?after=0", nil)
+		require.NoError(t, rErr)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, dErr := ts.Client().Do(req)
+		require.NoError(t, dErr)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		return resp
+	}
+	readUntilEvent := func(sc *bufio.Scanner, want string) string {
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.TrimSpace(line) == "event: "+want {
+				return line
+			}
+		}
+		return ""
+	}
+
+	t.Run("scoped_uat_revoked", func(t *testing.T) {
+		userID := tid("recheck-html-uat")
+		createTestUserWithProjectRole(t, s, userID, userID+"@test.com", proj.ID, store.ProjectRoleMember)
+		bearer, tok, mErr := srv.uatService.CreateTokenWithParams(rs4MintContext(userID), CreateTokenParams{
+			UserID:   userID,
+			Name:     "recheck-" + tid("html-uat"),
+			Boundary: projectBoundary(proj.ID),
+			Scopes:   []string{"artifact:read"},
+		})
+		require.NoError(t, mErr)
+
+		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		resp := openStream(t, sctx, bearer)
+		defer func() { _ = resp.Body.Close() }()
+		sc := bufio.NewScanner(resp.Body)
+
+		require.NotEmpty(t, readUntilEvent(sc, "init"))
+		require.NoError(t, s.RevokeUserAccessToken(ctx, tok.ID))
+		require.NotEmpty(t, readUntilEvent(sc, "revoked"))
+		for sc.Scan() {
+		}
+		require.NoError(t, sctx.Err())
+	})
+
+	t.Run("session_jwt_role_removed", func(t *testing.T) {
+		userID := tid("recheck-html-sess")
+		createTestUserWithProjectRole(t, s, userID, userID+"@test.com", proj.ID, store.ProjectRoleMember)
+		u, gErr := s.GetUser(ctx, userID)
+		require.NoError(t, gErr)
+		sessionTok, _, _, tErr := srv.userTokenService.GenerateTokenPair(u.ID, u.Email, u.DisplayName, u.Role, ClientTypeWeb)
+		require.NoError(t, tErr)
+
+		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		resp := openStream(t, sctx, sessionTok)
+		defer func() { _ = resp.Body.Close() }()
+		sc := bufio.NewScanner(resp.Body)
+
+		require.NotEmpty(t, readUntilEvent(sc, "init"))
+		bindings, bErr := s.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, userID)
+		require.NoError(t, bErr)
+		require.NotEmpty(t, bindings)
+		for _, b := range bindings {
+			require.NoError(t, s.DeleteRoleBinding(ctx, b.ID))
+		}
+		require.NotEmpty(t, readUntilEvent(sc, "revoked"))
+		for sc.Scan() {
+		}
+		require.NoError(t, sctx.Err())
+	})
+
+	t.Run("agent_jwt_artifact_deleted", func(t *testing.T) {
+		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		resp := openStream(t, sctx, ownerTok)
+		defer func() { _ = resp.Body.Close() }()
+		sc := bufio.NewScanner(resp.Body)
+
+		require.NotEmpty(t, readUntilEvent(sc, "init"))
+		_, delErr := artStore.DeleteArtifact(ctx, artID, artifacts.DeleteOptions{
+			Actor: &artifacts.Actor{Kind: "user", Ref: "recheck-test", Authority: "project_admin"},
+			Now:   time.Now().UTC(),
+		})
+		require.NoError(t, delErr)
+		require.NotEmpty(t, readUntilEvent(sc, "revoked"))
+		for sc.Scan() {
+		}
+		require.NoError(t, sctx.Err())
+	})
 }
 
 // TestAgentMessageLogParticipant_NonUserWithoutFullHistoryRefused requires

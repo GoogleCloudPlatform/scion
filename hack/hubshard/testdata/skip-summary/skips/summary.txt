@@ -1,3 +1,4 @@
+== tests run: 4
 == skipped tests: 4
   TestSkipEmpty: (toy_test.go:56)
   TestSkipNow: (no reason)

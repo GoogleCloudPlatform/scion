@@ -75,7 +75,8 @@ build_hubshard() {
 #     --- FAIL block in one that fails; so is an 8-space indented direct
 #     print right after a t.Log line.
 #
-# The summary lists, sorted, one line per top-level test that skipped or
+# The summary prints the count of top-level tests started ("== tests run: N"),
+# then lists, sorted, one line per top-level test that skipped or
 # has a skipped subtest, with the skip message and its file:line, then
 # the count; with no skip it prints one line saying so. The message is
 # the test's last t.Log line, used only when nothing else of that test
@@ -181,6 +182,7 @@ nb && !/^ +--- (PASS|FAIL|SKIP): / { finish() }
 	if ($2 == "RUN") {
 		seen[cur] = 1
 		p = parent(cur)
+		if (p == "") top_run++
 		# A subtest start clears the reason of every test it may be under.
 		for (q = p; q != ""; q = parent(q)) delete last[q]
 		for (; p != ""; p = parent(p)) held(p, "\001" cur)
@@ -229,6 +231,7 @@ cur != "" && inlog && /^        / { held(cur, $0); next }
 }
 END {
 	if (nb) finish()
+	emit("== tests run: " (top_run + 0))
 	count = 0
 	for (t in tops) count++
 	if (count == 0) {

@@ -178,6 +178,7 @@ rc=0
 run_shard "$tmp/out5" "$tmp/err5" test 1 || rc=$?
 [ "$rc" -eq 0 ] || fail "normal shard run: expected exit 0, got $rc (stderr: $(cat "$tmp/err5"))"
 assert_contains "normal shard run" "$tmp/out5" "ok  	pkg/hub shard 1"
+assert_contains "normal shard run" "$tmp/out5" "== tests run: "
 assert_contains "normal shard run" "$tmp/out5" "== skipped tests: none"
 
 # 6. Non-existent -run pattern fails non-zero cleanly.
@@ -230,6 +231,7 @@ run_shard "$tmp/out12" "$tmp/err12" test "$other_shard" -v -run "^${other_test}\
 [ "$rc" -eq 0 ] || fail "verbose test: expected exit 0, got $rc (stderr: $(cat "$tmp/err12"))"
 assert_contains "verbose test" "$tmp/out12" "=== RUN   $other_test"
 assert_contains "verbose test" "$tmp/out12" "--- PASS: $other_test"
+assert_not_contains "verbose test" "$tmp/out12" "== tests run:"
 assert_not_contains "verbose test" "$tmp/out12" "== skipped tests:"
 rc=0
 run_shard "$tmp/out12b" "$tmp/err12b" build 1 -v || rc=$?

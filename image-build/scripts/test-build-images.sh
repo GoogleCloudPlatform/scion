@@ -1671,6 +1671,14 @@ check_rc "fd3 closed: docker build succeeds without inherited fd 3" 0 "${RC}"
 check_contains "fd3 closed: normal stdout preserved" "Done." "${OUT}"
 
 # 9. Step-log temp file is cleaned up on SIGINT and SIGTERM with conventional exit codes.
+# Non-interactive background runners (e.g. nohup / '&') start children with
+# SIGINT ignored, which survives exec and makes bash's INT trap a no-op.
+# Probe GNU coreutils env --default-signal=INT (matching hack/ci/hangwatch.sh)
+# so the child restores default SIGINT delivery when supported.
+sigreset=(env "--default-signal=INT")
+if ! "${sigreset[@]}" true >/dev/null 2>&1; then
+  sigreset=()
+fi
 for sig_case in "INT:130" "TERM:143"; do
   sig_name="${sig_case%%:*}"
   sig_want_rc="${sig_case#*:}"
@@ -1678,7 +1686,8 @@ for sig_case in "INT:130" "TERM:143"; do
   mkdir -p "${sig_tmp}"
   present
   set +e
-  OUT="$(cd "${TMP}" && bash -c 'echo "$$" > "$1"; shift; exec "$@"' _ "${sig_tmp}/bi.pid" \
+  # shellcheck disable=SC2016 # inner bash -c expands $$, $1, "$@"
+  OUT="$(cd "${TMP}" && ${sigreset[@]+"${sigreset[@]}"} bash -c 'echo "$$" > "$1"; shift; exec "$@"' _ "${sig_tmp}/bi.pid" \
     env -i PATH="${STUBBIN}:${TOOLBIN}" HOME="${TMP}/home" TMPDIR="${sig_tmp}" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GCLOUD_PROJECT=p \
     STUB_CTR_LOG="${TMP}/ctr.log" STUB_PRESENT="${TMP}/present" STUB_ENV_LOG="${TMP}/env.log" \

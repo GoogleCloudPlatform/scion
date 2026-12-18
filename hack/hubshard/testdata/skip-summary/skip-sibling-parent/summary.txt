@@ -1,2 +1,3 @@
+== tests run: 1
 == skipped tests: 1
   TestSkipSiblingParent: (no reason)

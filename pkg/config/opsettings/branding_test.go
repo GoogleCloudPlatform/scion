@@ -16,6 +16,8 @@ package opsettings
 
 import (
 	"encoding/json"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -154,5 +156,71 @@ func TestBrandingSection_KoanfRoundTripAndValidation(t *testing.T) {
 	}
 	if got := KoanfPathFromSectionKey(BrandingSectionName, "name"); got != "server.hub.branding.name" {
 		t.Errorf("KoanfPathFromSectionKey(branding, name) = %q, want server.hub.branding.name", got)
+	}
+}
+
+func TestBrandingKoanfPaths_Exhaustive(t *testing.T) {
+	wantSet := map[string]struct{}{}
+	var walk func(typ reflect.Type, prefix string)
+	walk = func(typ reflect.Type, prefix string) {
+		for typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		if typ.Kind() != reflect.Struct {
+			return
+		}
+		wantSet[prefix] = struct{}{}
+		for i := 0; i < typ.NumField(); i++ {
+			f := typ.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			tag := f.Tag.Get("koanf")
+			if tag == "" || tag == "-" {
+				continue
+			}
+			name := strings.Split(tag, ",")[0]
+			if name == "" {
+				continue
+			}
+			childPath := prefix + "." + name
+			wantSet[childPath] = struct{}{}
+			ft := f.Type
+			for ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Struct {
+				walk(ft, childPath)
+			}
+		}
+	}
+	walk(reflect.TypeOf(config.BrandingConfig{}), config.BrandingSectionKey)
+
+	gotSet := make(map[string]struct{}, len(BrandingKoanfPaths))
+	for _, p := range BrandingKoanfPaths {
+		if _, dup := gotSet[p]; dup {
+			t.Errorf("duplicate path in BrandingKoanfPaths: %q", p)
+		}
+		gotSet[p] = struct{}{}
+	}
+
+	var missing, extra []string
+	for p := range wantSet {
+		if _, ok := gotSet[p]; !ok {
+			missing = append(missing, p)
+		}
+	}
+	for p := range gotSet {
+		if _, ok := wantSet[p]; !ok {
+			extra = append(extra, p)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(extra)
+	if len(missing) > 0 {
+		t.Errorf("BrandingKoanfPaths missing config.BrandingConfig paths: %v", missing)
+	}
+	if len(extra) > 0 {
+		t.Errorf("BrandingKoanfPaths has paths absent from config.BrandingConfig: %v", extra)
 	}
 }
