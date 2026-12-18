@@ -152,4 +152,8 @@ func TestMessageHelpDocumentsBodyMentions(t *testing.T) {
 		"messageCmd.Long must state that @<agent-name> in the body delivers a mention notification")
 	assert.Contains(t, long, "omit @",
 		"messageCmd.Long must state how to reference an agent without notifying it")
+	assert.Contains(t, long, "hub.code_span_mentions",
+		"messageCmd.Long must document default-ON hub.code_span_mentions behavior for standalone inline code spans")
+	assert.Contains(t, long, "`@agent-name`",
+		"messageCmd.Long must show a standalone inline code span example that notifies")
 }

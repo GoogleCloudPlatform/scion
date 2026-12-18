@@ -543,7 +543,7 @@ Sends a message to a running agent or user.
 
 **Message body input:** for `--body-file` and stdin (`-` or `--body-file -`), trailing CR/LF characters are trimmed and everything else, including interior newlines, is sent exactly as read. An inline `<message>` is sent as given. An empty body is an error.
 
-**Mentions in message body:** writing `@<agent-name>` anywhere in the message body delivers a mention notification to that agent, in both conversations and direct messages. To reference an agent without notifying it (for example in example text or status notes), omit `@`, or place it inside a fenced code block, `>` quote line, or multi-token inline code span.
+**Mentions in message body:** writing `@<agent-name>` anywhere in the message body delivers a mention notification to that agent, in both conversations and direct messages; when `hub.code_span_mentions` is enabled (on by default), a standalone single-token inline code span such as `` `@agent-name` `` also notifies. To reference an agent without notifying it (for example in example text or status notes), omit `@`, place it inside a fenced code block, `>` quote line, or multi-token inline code span, or wrap literal backticks in double backticks (`` `` `@agent-name` `` ``).
 
 :::caution[Backticks and `$(...)` in double-quoted messages]
 Your shell expands backticks and `$(...)` inside double-quoted arguments **before** `scion` runs: it executes the command and splices its output into the message. `scion` cannot detect or undo this. To send code or shell snippets verbatim, use `--body-file`, or stdin with a quoted heredoc (`<<'EOF'`):
