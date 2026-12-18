@@ -194,6 +194,22 @@ export class ScionApp extends LitElement {
     }
 
     /* Desktop sidebar */
+    :host([immersive]) scion-header,
+    :host([immersive]) .sidebar {
+      display: none;
+    }
+    :host([immersive]) .content {
+      padding: 0;
+      overflow: hidden;
+    }
+    :host([immersive]) .content-inner {
+      max-width: none;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
     .sidebar {
       display: flex;
       flex-shrink: 0;
@@ -342,6 +358,16 @@ export class ScionApp extends LitElement {
 
   private _unsubscribeCurrentUser: (() => void) | null = null;
 
+  private _immersiveHandler = (e: CustomEvent<{ active: boolean }>): void => {
+    const active = Boolean(e.detail?.active);
+    if (active) {
+      this.setAttribute('immersive', '');
+      this._drawerOpen = false;
+    } else {
+      this.removeAttribute('immersive');
+    }
+  };
+
   override connectedCallback(): void {
     super.connectedCallback();
     enterAppFrame();
@@ -350,6 +376,7 @@ export class ScionApp extends LitElement {
     stateManager.addEventListener('sse-paused', this._ssePausedHandler);
     window.addEventListener('scion:access-denied', this._accessDeniedHandler as EventListener);
     this.addEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
+    this.addEventListener('scion-immersive-mode', this._immersiveHandler as EventListener);
     this._unsubscribeCurrentUser = onCurrentUserUpdated((u) => {
       if (this.user && this.user.id === u.id) {
         this.user = { ...this.user, name: u.displayName };
@@ -369,6 +396,8 @@ export class ScionApp extends LitElement {
     stateManager.removeEventListener('sse-paused', this._ssePausedHandler);
     window.removeEventListener('scion:access-denied', this._accessDeniedHandler as EventListener);
     this.removeEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
+    this.removeEventListener('scion-immersive-mode', this._immersiveHandler as EventListener);
+    this.removeAttribute('immersive');
     this._unsubscribeCurrentUser?.();
     this._unsubscribeCurrentUser = null;
   }

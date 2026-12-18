@@ -164,6 +164,9 @@ export class ScionHtmlReviewPanel extends LitElement {
   @property({ type: String }) ownerLabel = 'the artifact owner';
   @property({ type: Boolean }) armed = false;
   @property({ type: Boolean }) helperReady = false;
+  @property({ type: Boolean }) hasVisibleLayout = false;
+  @property({ type: Boolean, reflect: true }) expanded = false;
+  @property({ type: String }) initialThreadId = '';
   @property({ type: String }) themeChoice: HTMLReviewThemeChoice = 'system';
   @property({ type: Boolean }) mentionsEnabled = false;
   @property({ attribute: false }) activeTextSelection: HTMLTextSelectionEvent | null = null;
@@ -174,6 +177,7 @@ export class ScionHtmlReviewPanel extends LitElement {
   @state() private error = '';
   @state() private reconnecting = false;
   @state() private discussion: HTMLDiscussionResponse | null = null;
+  @state() private openThreadsCache: HTMLThreadSummaryDTO[] = [];
   @state() private pendingItems: HTMLPendingItem[] = [];
   @state() private pendingCurrentSeq = 0;
   @state() private activeThread: HTMLThreadDetailResponse | null = null;
@@ -208,6 +212,7 @@ export class ScionHtmlReviewPanel extends LitElement {
   private presenceArtifactId = '';
   private loadGen = 0;
   private initialLoadDone = false;
+  private initialThreadConsumed = false;
   private leaveResolve: ((allow: boolean) => void) | null = null;
 
   static override styles = css`
@@ -216,6 +221,44 @@ export class ScionHtmlReviewPanel extends LitElement {
       flex-direction: column;
       gap: 0.75rem;
       min-width: 0;
+    }
+    :host([expanded]) {
+      height: 100%;
+      min-height: 0;
+      gap: 0;
+    }
+    :host([expanded]) .gutter {
+      max-height: none;
+      flex: 1;
+      min-height: 0;
+      border-radius: 0;
+      border-top: none;
+      border-right: none;
+    }
+    :host([expanded]) .toolbar {
+      border-radius: 0;
+      border-right: none;
+      border-bottom: none;
+    }
+    .pending-target-btn {
+      all: unset;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      width: 100%;
+      text-align: left;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+    .pending-target-btn:hover .card-target {
+      color: var(--scion-primary);
+    }
+    .pending-target-btn:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+      border-radius: var(--scion-radius-sm);
     }
     .sr-only {
       position: absolute;
@@ -661,6 +704,7 @@ export class ScionHtmlReviewPanel extends LitElement {
     ) {
       const artifactChanged = changed.has('artifactId');
       this.discussion = null;
+      this.openThreadsCache = [];
       this.activeThread = null;
       this.quoteChanged = false;
       this.targetChoice = null;
@@ -675,6 +719,15 @@ export class ScionHtmlReviewPanel extends LitElement {
       } else {
         this.startPresence();
       }
+    }
+    if (
+      changed.has('discussion') ||
+      changed.has('openThreadsCache') ||
+      changed.has('pendingItems') ||
+      changed.has('activeThread') ||
+      changed.has('busy')
+    ) {
+      this.emitStateSnapshot();
     }
   }
 
@@ -1043,6 +1096,22 @@ export class ScionHtmlReviewPanel extends LitElement {
       });
       if (gen !== this.loadGen) return;
       this.discussion = disc;
+      if (this.stateFilter === 'open' && !this.mineFilter) {
+        this.openThreadsCache = disc.threads;
+      } else {
+        // Keep openThreadsCache synced so persistent inline marks stay accurate
+        // even while the user browses Closed or Mine in the gutter.
+        try {
+          const openDisc = await getHTMLDiscussion(this.artifactId, this.viewedSeq, {
+            state: 'open',
+            mine: false,
+          });
+          if (gen !== this.loadGen) return;
+          this.openThreadsCache = openDisc.threads;
+        } catch {
+          // Retain previous openThreadsCache if background open-list fetch fails.
+        }
+      }
       if (disc.allowedActions.canComment) {
         // Load all caller pending items across versions so earlier drafts
         // surface with warnings on newer publications.
@@ -1067,13 +1136,25 @@ export class ScionHtmlReviewPanel extends LitElement {
         );
         if (gen !== this.loadGen) return;
         this.activeThread = updatedThread;
+      } else if (this.initialThreadId && !this.initialThreadConsumed) {
+        this.initialThreadConsumed = true;
+        const targetSummary =
+          disc.threads.find((t) => t.id === this.initialThreadId) ??
+          this.openThreadsCache.find((t) => t.id === this.initialThreadId);
+        if (targetSummary) {
+          void this.openThread(targetSummary);
+        }
+        // Unknown or inaccessible thread IDs are silently ignored (INV-8).
       }
       if (connectLive) {
         this.connectLive(disc.revision);
       }
+      this.emitStateSnapshot();
     } catch (err) {
       if (gen !== this.loadGen) return;
+      this.openThreadsCache = [];
       this.error = err instanceof Error ? err.message : 'Failed to load HTML discussion';
+      this.emitStateSnapshot();
     } finally {
       if (gen === this.loadGen) {
         this.loading = false;
@@ -1103,9 +1184,11 @@ export class ScionHtmlReviewPanel extends LitElement {
         if (ev.type === 'revoked') {
           this.teardownLive();
           this.discussion = null;
+          this.openThreadsCache = [];
           this.pendingItems = [];
           this.activeThread = null;
           this.error = 'Access to this discussion ended.';
+          this.emitStateSnapshot();
         }
       },
       () => {
@@ -1672,10 +1755,12 @@ export class ScionHtmlReviewPanel extends LitElement {
 
   private async openThread(summary: HTMLThreadSummaryDTO): Promise<void> {
     this.quoteChanged = false;
+    this.emitSelect(summary.id, null);
     this.locateSummary(summary, true);
     try {
       const detail = await getHTMLThread(this.artifactId, summary.id, this.viewedSeq);
       this.activeThread = detail;
+      this.emitStateSnapshot();
       if (
         detail.attachment === 'attached' &&
         detail.anchor.kind === 'text' &&
@@ -1687,6 +1772,141 @@ export class ScionHtmlReviewPanel extends LitElement {
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Could not open thread';
     }
+  }
+
+  private locatePending(p: HTMLPendingItem, scrollIntoView: boolean): void {
+    if (p.threadId) {
+      const parent =
+        this.openThreadsCache.find((t) => t.id === p.threadId) ??
+        this.discussion?.threads.find((t) => t.id === p.threadId);
+      if (parent) {
+        this.locateSummary(parent, scrollIntoView);
+        return;
+      }
+    }
+    const anchor = p.anchor;
+    if (!anchor || p.matchStatus === 'detached') {
+      if (!this.hasVisibleLayout) this.emitLocate({});
+      return;
+    }
+    if (anchor.kind === 'text') {
+      if (p.viewedSeq === this.viewedSeq && anchor.elementPath?.length) {
+        this.emitLocate({
+          tag: anchor.tag || undefined,
+          elementPath: anchor.elementPath,
+          startOffset: anchor.startOffset,
+          endOffset: anchor.endOffset,
+          scrollIntoView,
+        });
+      } else if (anchor.tag) {
+        this.emitLocate({ tag: anchor.tag, scrollIntoView });
+      }
+      return;
+    }
+    if (anchor.tag) {
+      this.emitLocate({ tag: anchor.tag, scrollIntoView });
+      return;
+    }
+    if (p.viewedSeq === this.viewedSeq && anchor.elementPath?.length) {
+      this.emitLocate({ elementPath: anchor.elementPath, scrollIntoView });
+    }
+  }
+
+  public async selectThreadById(threadId: string): Promise<void> {
+    const summary =
+      this.discussion?.threads.find((t) => t.id === threadId) ??
+      this.openThreadsCache.find((t) => t.id === threadId);
+    if (summary) {
+      await this.openThread(summary);
+    } else {
+      try {
+        const detail = await getHTMLThread(this.artifactId, threadId, this.viewedSeq);
+        this.activeThread = detail;
+        this.emitSelect(detail.id, null);
+        this.emitStateSnapshot();
+      } catch {
+        return;
+      }
+    }
+    await this.updateComplete;
+    const gutter = this.shadowRoot?.querySelector('.gutter') as HTMLElement | null;
+    if (gutter) gutter.scrollTop = 0;
+    const backBtn = this.shadowRoot?.querySelector('[data-active-thread]') as HTMLElement | null;
+    backBtn?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  public focusPendingItem(pendingId: string): void {
+    const item = this.pendingItems.find((p) => p.id === pendingId);
+    if (!item) return;
+    if (item.threadId && this.activeThread?.id !== item.threadId) {
+      void this.selectThreadById(item.threadId);
+      return;
+    }
+    if (!item.threadId && this.activeThread) {
+      this.activeThread = null;
+      this.emitStateSnapshot();
+    }
+    this.emitSelect(item.threadId ?? null, item.id);
+    void this.updateComplete.then(() => {
+      const card = this.shadowRoot?.querySelector(
+        `[data-pending-id="${CSS.escape(pendingId)}"]`
+      ) as HTMLElement | null;
+      card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      const editBtn = card?.querySelector('sl-button') as HTMLElement | null;
+      editBtn?.focus();
+    });
+  }
+
+  public async openSubmitDialog(): Promise<void> {
+    await this.submitPending();
+  }
+
+  public async openPageComment(): Promise<void> {
+    await this.composePageComment();
+  }
+
+  public clearActiveThread(): void {
+    this.activeThread = null;
+    this.quoteChanged = false;
+    this.emitSelect(null, null);
+    this.emitStateSnapshot();
+  }
+
+  private emitStateSnapshot(): void {
+    this.dispatchEvent(
+      new CustomEvent('html-review-state', {
+        detail: {
+          canComment: Boolean(this.discussion?.allowedActions.canComment),
+          busy: this.busy,
+          openThreads: this.openThreadsCache,
+          validTargets: this.discussion?.targets ?? [],
+          pendingItems: this.pendingItems,
+          activeThreadId: this.activeThread?.id ?? null,
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private emitHover(threadId: string | null, pendingId: string | null): void {
+    this.dispatchEvent(
+      new CustomEvent('html-review-hover', {
+        detail: { threadId, pendingId },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private emitSelect(threadId: string | null, pendingId: string | null): void {
+    this.dispatchEvent(
+      new CustomEvent('html-review-select', {
+        detail: { threadId, pendingId },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   private jumpToComment(commentId: string): void {
@@ -2132,8 +2352,32 @@ export class ScionHtmlReviewPanel extends LitElement {
       p.matchStatus !== 'thread_closed';
 
     return html`
-      <div class="card pending ${conflictMsg ? 'conflict' : ''}" data-pending-id=${p.id}>
-        <div class="card-head">
+      <div
+        class="card pending ${conflictMsg ? 'conflict' : ''}"
+        data-pending-id=${p.id}
+        @mouseenter=${() => {
+          this.emitHover(p.threadId ?? null, p.id);
+          if (!this.hasVisibleLayout) this.locatePending(p, false);
+        }}
+        @focusin=${() => {
+          this.emitHover(p.threadId ?? null, p.id);
+          if (!this.hasVisibleLayout) this.locatePending(p, false);
+        }}
+        @mouseleave=${() => {
+          this.emitHover(null, null);
+        }}
+        @focusout=${() => {
+          this.emitHover(null, null);
+        }}
+      >
+        <button
+          type="button"
+          class="pending-target-btn"
+          @click=${() => {
+            this.emitSelect(p.threadId ?? null, p.id);
+            this.locatePending(p, true);
+          }}
+        >
           <span class="card-target">
             ${p.threadId
               ? 'Pending reply'
@@ -2142,7 +2386,7 @@ export class ScionHtmlReviewPanel extends LitElement {
                 (p.anchor?.kind === 'text' ? 'Selected text' : 'Element')}
           </span>
           <span>Pending · only you · v${p.viewedSeq}</span>
-        </div>
+        </button>
         ${badge
           ? html`<span class="anchor-badge ${badge.styleClass}">${badge.label}</span>`
           : nothing}
@@ -2261,7 +2505,9 @@ export class ScionHtmlReviewPanel extends LitElement {
           @click=${() => {
             this.activeThread = null;
             this.quoteChanged = false;
+            this.emitSelect(null, null);
             this.emitLocate({});
+            this.emitStateSnapshot();
           }}
         >
           ← All threads
@@ -2393,9 +2639,21 @@ export class ScionHtmlReviewPanel extends LitElement {
         class="card ${isDetached ? 'detached' : ''}"
         data-thread-id=${ts.id}
         data-attachment=${ts.attachment}
-        @mouseenter=${() => this.locateSummary(ts, false)}
-        @focusin=${() => this.locateSummary(ts, false)}
-        @mouseleave=${() => this.emitLocate({})}
+        @mouseenter=${() => {
+          this.emitHover(ts.id, null);
+          if (!this.hasVisibleLayout) this.locateSummary(ts, false);
+        }}
+        @focusin=${() => {
+          this.emitHover(ts.id, null);
+          if (!this.hasVisibleLayout) this.locateSummary(ts, false);
+        }}
+        @mouseleave=${() => {
+          this.emitHover(null, null);
+          if (!this.hasVisibleLayout) this.emitLocate({});
+        }}
+        @focusout=${() => {
+          this.emitHover(null, null);
+        }}
       >
         <button type="button" class="thread-btn" @click=${() => void this.openThread(ts)}>
           <div class="card-head">

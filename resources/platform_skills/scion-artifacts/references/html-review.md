@@ -8,6 +8,13 @@ When `hub.artifacts_html_reviews` is enabled on the Hub, reviewers can attach
 comment threads to tagged elements, untagged elements, text selections, or pages
 in a published HTML artifact without creating a new version.
 
+> **Standalone view is view-only.** Opening the standalone HTML artifact URL
+> directly renders the published site with ordinary browser interactions (and the
+> native context menu); `scion-review-helper.js` stays inert outside Scion's
+> viewer. To leave comments, open the artifact in Scion and enable **Review**
+> (or use **Open in new tab** while **Review** is active to launch the expanded
+> Scion reviewer directly).
+
 ## Authoring a reviewable HTML bundle
 
 Copy the starter files from `html-review/` in this skill directory into your
