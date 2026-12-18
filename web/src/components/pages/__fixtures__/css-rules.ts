@@ -103,3 +103,18 @@ export function elementStyleRules(tagName: string): Map<string, string> {
   const list = (Array.isArray(raw) ? raw.flat(Infinity) : [raw]) as CssLike[];
   return styleRules(list.map((s) => s?.cssText ?? '').join('\n'));
 }
+
+/**
+ * Last value assigned to `prop` in a CSS declaration block body (matching
+ * cascade order when rules were merged with `;`).
+ */
+export function cssDeclaration(body: string | undefined, prop: string): string | undefined {
+  if (!body) return undefined;
+  let value: string | undefined;
+  for (const part of body.split(';')) {
+    const i = part.indexOf(':');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === prop) value = part.slice(i + 1).trim();
+  }
+  return value;
+}

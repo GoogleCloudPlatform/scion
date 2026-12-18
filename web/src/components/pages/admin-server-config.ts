@@ -26,6 +26,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
+import { autoResizeTextareaStyles } from '../shared/styles.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
@@ -2352,6 +2353,7 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   static override styles = css`
     ${keyboardSafeDialogStyles}
+    ${autoResizeTextareaStyles}
 
     ${settingsErrorStyles}
     ${envBadgeStyles}
