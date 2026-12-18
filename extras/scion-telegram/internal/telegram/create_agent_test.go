@@ -1,0 +1,109 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParseNewArgs(t *testing.T) {
+	cases := []struct{ in, name, tpl, task string }{
+		{"/new", "", "", ""},
+		{"/new fix-bug", "fix-bug", "", ""},
+		{"/new fix-bug fix the login page", "fix-bug", "", "fix the login page"},
+		{"/new@scion_bot fix-bug  fix it", "fix-bug", "", "fix it"},
+		{"/new fix-bug template=fast-dev fix it", "fix-bug", "fast-dev", "fix it"},
+		{"/new fix-bug template=fast-dev", "fix-bug", "fast-dev", ""},
+	}
+	for _, c := range cases {
+		name, tpl, task := parseNewArgs(c.in)
+		if name != c.name || tpl != c.tpl || task != c.task {
+			t.Errorf("parseNewArgs(%q) = %q, %q, %q; want %q, %q, %q", c.in, name, tpl, task, c.name, c.tpl, c.task)
+		}
+	}
+}
+
+func TestProjectDefaults(t *testing.T) {
+	spec := "alpha=dev-template:gpu, beta=:small"
+	if tpl, prof := projectDefaults(spec, "alpha"); tpl != "dev-template" || prof != "gpu" {
+		t.Fatalf("alpha: got %q %q", tpl, prof)
+	}
+	if tpl, prof := projectDefaults(spec, "ALPHA"); tpl != "dev-template" || prof != "gpu" {
+		t.Fatalf("case: got %q %q", tpl, prof)
+	}
+	if tpl, prof := projectDefaults(spec, "beta"); tpl != "" || prof != "small" {
+		t.Fatalf("beta: got %q %q", tpl, prof)
+	}
+	if tpl, prof := projectDefaults(spec, "gamma"); tpl != "" || prof != "" {
+		t.Fatalf("unknown project: got %q %q", tpl, prof)
+	}
+	if tpl, prof := projectDefaults("", "alpha"); tpl != "" || prof != "" {
+		t.Fatalf("empty spec: got %q %q", tpl, prof)
+	}
+}
+
+func TestHTTPHubClient_CreateAgent(t *testing.T) {
+	var gotBody CreateAgentRequest
+	var gotPath, gotOnBehalf, gotSigned string
+	status := http.StatusCreated
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotOnBehalf = r.URL.Path, r.Header.Get(onBehalfOfHeader)
+		gotSigned = r.Header.Get("X-Scion-Signed-Headers")
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		switch status {
+		case http.StatusCreated:
+			_, _ = w.Write([]byte(`{"agent":{"id":"a-1","slug":"bug","name":"bug"}}`))
+		case http.StatusForbidden:
+			_, _ = w.Write([]byte(`{"error":{"code":"forbidden","message":"You don't have permission to create agents in this project"}}`))
+		case http.StatusGatewayTimeout:
+			_, _ = w.Write([]byte(`{"error":{"code":"start_outcome_unknown","message":"still starting"}}`))
+		}
+	}))
+	defer hub.Close()
+	c := NewHTTPHubClient(hub.URL, "", "", nil).(AgentCreator)
+	req := CreateAgentRequest{Name: "bug", Template: "t", Task: "do it", Notify: true}
+
+	agent, err := c.CreateAgent(context.Background(), "proj-1", req, "user:alice@example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "a-1", agent.ID)
+	assert.Equal(t, "/api/v1/projects/proj-1/agents", gotPath)
+	assert.Equal(t, req, gotBody)
+	assert.Equal(t, "user:alice@example.com", gotOnBehalf)
+	assert.Contains(t, gotSigned, "x-scion-on-behalf-of")
+
+	status = http.StatusOK
+	_, err = c.CreateAgent(context.Background(), "proj-1", req, "user:alice@example.com")
+	assert.ErrorIs(t, err, errAgentExists)
+
+	status = http.StatusForbidden
+	_, err = c.CreateAgent(context.Background(), "proj-1", req, "user:alice@example.com")
+	var he *HubError
+	require.ErrorAs(t, err, &he)
+	assert.Equal(t, "forbidden", he.Code)
+
+	status = http.StatusGatewayTimeout
+	_, err = c.CreateAgent(context.Background(), "proj-1", req, "user:alice@example.com")
+	require.ErrorAs(t, err, &he)
+	assert.Equal(t, "start_outcome_unknown", he.Code)
+}
