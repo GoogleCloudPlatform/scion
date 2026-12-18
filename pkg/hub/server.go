@@ -3735,6 +3735,10 @@ type Server struct {
 	// (ptone/scion#8082) so CleanupBackgroundResources can join it.
 	decisionIndexer decisionIndexerRuntime
 
+	// mcpOAuthSweeper tracks the background MCP OAuth 2.1 lifecycle sweep loop
+	// (ptone/scion#11963) so CleanupBackgroundResources can stop and join it.
+	mcpOAuthSweeper *mcpoauth.Sweeper
+
 	// messageStarUpkeep is the starred-message upkeep loop
 	// (chat_star_upkeep.go), joined by CleanupResources.
 	messageStarUpkeep messageStarUpkeepRuntime
@@ -8885,6 +8889,11 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	// when ctx is cancelled.
 	s.startDecisionIndexer(ctx)
 
+	// Start the MCP OAuth 2.1 background lifecycle sweeper (ptone/scion#11963).
+	// Purges past-retention expired and terminal OAuth rows; exits when ctx is
+	// cancelled and is joined in CleanupBackgroundResources.
+	s.startMCPOAuthSweeper(ctx)
+
 	// Start notification dispatcher (uses the current event publisher).
 	// The dispatcher is resolved lazily so it works even if SetDispatcher
 	// is called after Start().
@@ -9192,6 +9201,9 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		// Stop the periodic message-policy decision retention trim loop and
 		// wait for any bounded batch in progress while the store is open.
 		s.stopMessagePolicyDecisionTrim()
+
+		// Stop and join the MCP OAuth 2.1 lifecycle sweep loop while the store is open.
+		s.stopMCPOAuthSweeper()
 
 		// Drain and join the bounded message-policy shadow worker pool while
 		// the store is still open.
@@ -9980,6 +9992,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/mcp-oauth/authorization-server-metadata", s.guarded("/api/v1/mcp-oauth/authorization-server-metadata", s.handleMCPOAuthASMetadata))
 	s.mux.HandleFunc("/api/v1/mcp-oauth/token", s.guarded("/api/v1/mcp-oauth/token", s.handleMCPOAuthToken))
 	s.mux.HandleFunc("/api/v1/mcp-oauth/register", s.guarded("/api/v1/mcp-oauth/register", s.handleMCPOAuthRegister))
+	s.mux.HandleFunc("/api/v1/mcp-oauth/revoke", s.guarded("/api/v1/mcp-oauth/revoke", s.handleMCPOAuthRevoke))
 	s.mux.HandleFunc("/oauth/authorize", s.guarded("/oauth/authorize", s.handleMCPOAuthAuthorize))
 	s.mux.HandleFunc("/api/v1/oauth/consent/{id}", s.guarded("/api/v1/oauth/consent/{id}", s.handleMCPOAuthConsent))
 

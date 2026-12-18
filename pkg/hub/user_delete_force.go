@@ -300,6 +300,10 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 	if err != nil {
 		return nil, false, err
 	}
+	oauthGrants, err := tx.RevokeMCPOAuthForUser(ctx, user.ID, ts.UTC())
+	if err != nil {
+		return nil, false, fmt.Errorf("revoke mcp oauth grants of user: %w", err)
+	}
 	if err := tx.MarkUserDeleting(ctx, user.ID); err != nil {
 		return nil, false, fmt.Errorf("mark user deleting: %w", err)
 	}
@@ -355,13 +359,14 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 	}
 
 	summary, err := json.Marshal(map[string]interface{}{
-		"deletionId":  d.ID,
-		"email":       current.Email,
-		"role":        current.Role,
-		"status":      current.Status,
-		"agents":      len(cur.agents),
-		"edges":       len(cur.edges),
-		"uatsRevoked": tokens,
+		"deletionId":         d.ID,
+		"email":              current.Email,
+		"role":               current.Role,
+		"status":             current.Status,
+		"agents":             len(cur.agents),
+		"edges":              len(cur.edges),
+		"uatsRevoked":        tokens,
+		"oauthGrantsRevoked": oauthGrants,
 	})
 	if err != nil {
 		return nil, false, err

@@ -16,7 +16,6 @@ package hub
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -115,11 +114,15 @@ func (d mcpOAuthDeps) CanAccessProject(ctx context.Context, user principal.UserI
 }
 
 func (d mcpOAuthDeps) EmitAuditEvent(ctx context.Context, eventType string, actorUserID string, details map[string]any) {
-	slog.Default().InfoContext(ctx, "mcp oauth audit event",
-		"event_type", eventType,
-		"actor_user_id", actorUserID,
-		"details", details,
-	)
+	d.s.mu.RLock()
+	logger := d.s.auditLogger
+	d.s.mu.RUnlock()
+	LogMCPOAuthAuditEvent(ctx, logger, &MCPOAuthAuditEvent{
+		EventType:   eventType,
+		ActorUserID: actorUserID,
+		Details:     details,
+		Timestamp:   d.Now(),
+	})
 }
 
 func (d mcpOAuthDeps) ClientIP(r *http.Request) string { return d.s.ResolveClientIP(r) }
@@ -144,6 +147,29 @@ func (s *Server) handleMCPOAuthToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMCPOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	s.mcpOAuthArea().HandleRegister(w, r)
+}
+
+func (s *Server) handleMCPOAuthRevoke(w http.ResponseWriter, r *http.Request) {
+	s.mcpOAuthArea().HandleRevoke(w, r)
+}
+
+func (s *Server) startMCPOAuthSweeper(ctx context.Context) {
+	s.mu.Lock()
+	if s.mcpOAuthSweeper == nil {
+		s.mcpOAuthSweeper = mcpoauth.NewSweeper(mcpOAuthDeps{s}, 0)
+	}
+	sw := s.mcpOAuthSweeper
+	s.mu.Unlock()
+	sw.Start(ctx)
+}
+
+func (s *Server) stopMCPOAuthSweeper() {
+	s.mu.RLock()
+	sw := s.mcpOAuthSweeper
+	s.mu.RUnlock()
+	if sw != nil {
+		sw.Stop()
+	}
 }
 
 func (s *Server) handleMCPOAuthAuthorize(w http.ResponseWriter, r *http.Request) {

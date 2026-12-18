@@ -262,3 +262,173 @@ func TestMCPOAuthStore_DCRClients(t *testing.T) {
 	_, err = cs.GetMCPOAuthClientByClientID(ctx, "scion_dcr_missing")
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
+
+func TestMCPOAuthStore_RefreshRotationAndUserRevoke(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+
+	mintForUser := func(uid, suffix string) (*store.MCPOAuthGrant, *store.MCPOAuthAccessToken, *store.MCPOAuthRefreshToken) {
+		req := &store.MCPOAuthAuthRequest{
+			ID:            uuid.NewString(),
+			ClientID:      "client-" + suffix,
+			ClientKind:    store.MCPOAuthClientKindStatic,
+			RedirectURI:   "http://127.0.0.1/cb",
+			CodeChallenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+			Resource:      "https://mcp.example.com/mcp",
+			Scopes:        []string{"mcp:messaging"},
+			ExpiresAt:     now.Add(10 * time.Minute),
+		}
+		require.NoError(t, cs.CreateMCPOAuthAuthRequest(ctx, req))
+		grant := &store.MCPOAuthGrant{
+			ID:                      uuid.NewString(),
+			UserID:                  uid,
+			ClientID:                req.ClientID,
+			ClientKind:              req.ClientKind,
+			Resource:                req.Resource,
+			BoundaryKind:            string(permissions.BoundaryKindHub),
+			Scopes:                  req.Scopes,
+			CeilingVersion:          int(permissions.CeilingVersionV1),
+			CeilingPermissionIDs:    []string{"inbox.read", "inbox.write"},
+			CeilingPermissionIDsSet: true,
+		}
+		code := &store.MCPOAuthAuthCode{
+			ID:            uuid.NewString(),
+			CodeHash:      "code-hash-" + suffix,
+			GrantID:       grant.ID,
+			UserID:        uid,
+			ClientID:      req.ClientID,
+			RedirectURI:   req.RedirectURI,
+			CodeChallenge: req.CodeChallenge,
+			Resource:      req.Resource,
+			Scopes:        req.Scopes,
+			ExpiresAt:     now.Add(time.Minute),
+		}
+		ok, err := cs.ApproveMCPOAuthConsent(ctx, req.ID, now, grant, code)
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		at := &store.MCPOAuthAccessToken{
+			ID:                      uuid.NewString(),
+			GrantID:                 grant.ID,
+			UserID:                  uid,
+			ClientID:                req.ClientID,
+			KeyHash:                 "at-hash-" + suffix,
+			Prefix:                  "scion_oat_" + suffix,
+			Resource:                req.Resource,
+			BoundaryKind:            grant.BoundaryKind,
+			Scopes:                  grant.Scopes,
+			CeilingVersion:          grant.CeilingVersion,
+			CeilingPermissionIDs:    grant.CeilingPermissionIDs,
+			CeilingPermissionIDsSet: true,
+			ExpiresAt:               now.Add(time.Hour),
+		}
+		rt := &store.MCPOAuthRefreshToken{
+			ID:        uuid.NewString(),
+			GrantID:   grant.ID,
+			UserID:    uid,
+			ClientID:  req.ClientID,
+			TokenHash: "rt-hash-" + suffix,
+			Resource:  req.Resource,
+			ExpiresAt: now.Add(30 * 24 * time.Hour),
+		}
+		ok, err = cs.ConsumeMCPOAuthAuthCodeAndMintTokens(ctx, code.ID, now, at, rt)
+		require.NoError(t, err)
+		require.True(t, ok)
+		return grant, at, rt
+	}
+
+	grantA, atA, rtA := mintForUser(userA, "a")
+	grantB, atB, rtB := mintForUser(userB, "b")
+
+	// GetMCPOAuthAccessToken by ID works.
+	gotAT, err := cs.GetMCPOAuthAccessToken(ctx, atA.ID)
+	require.NoError(t, err)
+	assert.Equal(t, atA.ID, gotAT.ID)
+	assert.False(t, gotAT.Revoked)
+
+	// Rotate refresh token for userA.
+	rtA2 := &store.MCPOAuthRefreshToken{
+		ID:        uuid.NewString(),
+		GrantID:   grantA.ID,
+		ParentID:  rtA.ID,
+		UserID:    userA,
+		ClientID:  grantA.ClientID,
+		TokenHash: "rt-hash-a2",
+		Resource:  grantA.Resource,
+		ExpiresAt: now.Add(31 * 24 * time.Hour),
+	}
+	atA2 := &store.MCPOAuthAccessToken{
+		ID:                      uuid.NewString(),
+		GrantID:                 grantA.ID,
+		UserID:                  userA,
+		ClientID:                grantA.ClientID,
+		KeyHash:                 "at-hash-a2",
+		Prefix:                  "scion_oat_a2",
+		Resource:                grantA.Resource,
+		BoundaryKind:            grantA.BoundaryKind,
+		Scopes:                  []string{"mcp:messaging:read"},
+		CeilingVersion:          int(permissions.CeilingVersionV1),
+		CeilingPermissionIDs:    []string{"inbox.read"},
+		CeilingPermissionIDsSet: true,
+		ExpiresAt:               now.Add(2 * time.Hour),
+	}
+	rotated, err := cs.RotateMCPOAuthRefreshToken(ctx, rtA.ID, now.Add(time.Minute), rtA2, atA2)
+	require.NoError(t, err)
+	require.True(t, rotated)
+
+	// Second rotation on already-rotated rtA must fail CAS.
+	rtA3 := *rtA2
+	rtA3.ID = uuid.NewString()
+	rtA3.TokenHash = "rt-hash-a3"
+	atA3 := *atA2
+	atA3.ID = uuid.NewString()
+	atA3.KeyHash = "at-hash-a3"
+	rotated2, err := cs.RotateMCPOAuthRefreshToken(ctx, rtA.ID, now.Add(2*time.Minute), &rtA3, &atA3)
+	require.NoError(t, err)
+	assert.False(t, rotated2)
+
+	// Verify old refresh token has rotated_at set and successor has parent_id set.
+	oldRT, err := cs.GetMCPOAuthRefreshTokenByHash(ctx, "rt-hash-a")
+	require.NoError(t, err)
+	assert.NotNil(t, oldRT.RotatedAt)
+	newRT, err := cs.GetMCPOAuthRefreshTokenByHash(ctx, "rt-hash-a2")
+	require.NoError(t, err)
+	assert.Equal(t, rtA.ID, newRT.ParentID)
+
+	// Revoke single access token.
+	require.NoError(t, cs.RevokeMCPOAuthAccessToken(ctx, atA.ID))
+	gotAT, err = cs.GetMCPOAuthAccessToken(ctx, atA.ID)
+	require.NoError(t, err)
+	assert.True(t, gotAT.Revoked)
+
+	// RevokeMCPOAuthForUser revokes all userA grants/tokens and leaves userB untouched.
+	n, err := cs.RevokeMCPOAuthForUser(ctx, userA, now.Add(5*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	gotGrantA, err := cs.GetMCPOAuthGrant(ctx, grantA.ID)
+	require.NoError(t, err)
+	assert.True(t, gotGrantA.Revoked)
+	gotATA2, err := cs.GetMCPOAuthAccessToken(ctx, atA2.ID)
+	require.NoError(t, err)
+	assert.True(t, gotATA2.Revoked)
+	gotRTA2, err := cs.GetMCPOAuthRefreshTokenByHash(ctx, "rt-hash-a2")
+	require.NoError(t, err)
+	assert.True(t, gotRTA2.Revoked)
+
+	// UserB remains untouched.
+	gotGrantB, err := cs.GetMCPOAuthGrant(ctx, grantB.ID)
+	require.NoError(t, err)
+	assert.False(t, gotGrantB.Revoked)
+	gotATB, err := cs.GetMCPOAuthAccessToken(ctx, atB.ID)
+	require.NoError(t, err)
+	assert.False(t, gotATB.Revoked)
+	gotRTB, err := cs.GetMCPOAuthRefreshTokenByHash(ctx, rtB.TokenHash)
+	require.NoError(t, err)
+	assert.False(t, gotRTB.Revoked)
+}

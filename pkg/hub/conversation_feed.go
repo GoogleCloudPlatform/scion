@@ -807,7 +807,7 @@ func (s *Server) handleConvWatchSSE(
 					return
 				}
 			case <-recheck:
-				if requestCredentialIsUAT(ctx) && !s.bearerStillValid(ctx) {
+				if requestCredentialIsRecheckedBearer(ctx) && !s.bearerStillValid(ctx) {
 					credEnded.Store(true)
 					return
 				}
@@ -820,7 +820,7 @@ func (s *Server) handleConvWatchSSE(
 		if !s.experimentEnabled(experiments.MCPServer) {
 			return nil, errStreamExperimentOff
 		}
-		if requestCredentialIsUAT(authCtx) && !s.bearerStillValid(authCtx) {
+		if requestCredentialIsRecheckedBearer(authCtx) && !s.bearerStillValid(authCtx) {
 			credEnded.Store(true)
 			return nil, errStreamCredentialEnded
 		}

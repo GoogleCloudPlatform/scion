@@ -94,6 +94,62 @@ func ValidateAndNormalizeScopes(raw string, allowedScopes []string) ([]string, e
 	return out, nil
 }
 
+// ResolveRefreshScopes resolves the optional space-delimited scope parameter
+// for a grant_type=refresh_token request against grantScopes. When raw is
+// empty, grantScopes are preserved verbatim (in canonical order). When raw is
+// non-empty, every requested scope must be supported and permitted by
+// grantScopes (allowing down-scoping from mcp:messaging to mcp:messaging:read,
+// while rejecting up-scoping or unknown scopes).
+func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
+	allowed := make(map[string]bool, len(grantScopes)+1)
+	for _, s := range grantScopes {
+		if !isSupportedScope(s) {
+			return nil, fmt.Errorf("grant contains unsupported scope %q", s)
+		}
+		allowed[s] = true
+		if s == ScopeMessaging {
+			allowed[ScopeMessagingRead] = true
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, fmt.Errorf("grant has no valid scopes")
+	}
+
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		out := make([]string, 0, len(grantScopes))
+		grantSet := make(map[string]bool, len(grantScopes))
+		for _, s := range grantScopes {
+			grantSet[s] = true
+		}
+		for _, canonical := range SupportedScopes() {
+			if grantSet[canonical] {
+				out = append(out, canonical)
+			}
+		}
+		return out, nil
+	}
+
+	seen := make(map[string]bool, len(fields))
+	for _, s := range fields {
+		if !isSupportedScope(s) {
+			return nil, fmt.Errorf("unsupported scope %q", s)
+		}
+		if !allowed[s] {
+			return nil, fmt.Errorf("requested scope %q exceeds granted scopes", s)
+		}
+		seen[s] = true
+	}
+
+	out := make([]string, 0, len(seen))
+	for _, canonical := range SupportedScopes() {
+		if seen[canonical] {
+			out = append(out, canonical)
+		}
+	}
+	return out, nil
+}
+
 // CeilingForScopes computes the frozen CeilingVersionV1 permission ceiling for
 // a validated set of OAuth scopes.
 func CeilingForScopes(scopes []string) (permissions.FrozenPermissionCeiling, bool) {
