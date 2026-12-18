@@ -149,7 +149,7 @@ writes YAML by default. The JSON schema lives at
   `DOCS_BASE=/scion/v0.3.0 DOCS_CHANNEL=stable DOCS_VERSION=v0.3.0 npm run build && DOCS_BASE=/scion/v0.3.0 npm run verify-snapshot`.
 - **Link Check**: `starlight-links-validator` runs during `npm run build` (Node ≥ 22).
   Fix every reported broken link.
-- **Fast Link Check**: Run `make check-docs-links` (or `node hack/check-docs-links.mjs`) for a fast, zero-dependency check of internal links, `#heading` anchors, `/scion/` prefixes, and legacy redirects without `node_modules` or `d2`. Docs edits can also trip Go doc-example/guard tests outside `docs-site/` (e.g., `pkg/triggerrule`); grep `*_test.go` for scanners of edited doc paths when changing syntax examples or skill/experiment references.
+- **Fast Link Check**: Run `make check-docs-links` (or `node hack/check-docs-links.mjs`) for a fast, zero-dependency check of internal links, `#heading` anchors, `/scion/` prefixes, and legacy redirects without `node_modules` or `d2` (scans `docs-site/` only; grep `docs/` separately when removing commands or runbooks). Docs edits can also trip Go doc-example/guard tests outside `docs-site/` (e.g., `pkg/triggerrule`); grep `*_test.go` for scanners of edited doc paths when changing syntax examples or skill/experiment references.
 - **Formatting**: Standard Markdown. Starlight supports
   [Callouts](https://starlight.astro.build/guides/authoring-content/#asides) (Note,
   Tip, Caution, Danger).

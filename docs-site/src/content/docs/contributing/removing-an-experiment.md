@@ -20,6 +20,7 @@ For how experiments work, see the [Experiments reference](/scion/reference/exper
 - [ ] Search for the name and its exported constant: `git grep -n '<name>'` and `git grep -n '<CONST>'`. Web gates go through `isFeatureEnabled(<CONST>)`, with the constant exported from `web/src/utils/feature-flags.ts`.
 - [ ] Search the hub for `requireExperiment` and `experimentEnabled` calls naming the experiment or its Go constant.
 - [ ] Look for code whose only purpose is the other state: legacy routes and page adapters, fallbacks (popups, alternate links), and visibility branches that can no longer be reached. For example, a "neither mode is on" branch can't run once one mode is always on.
+- [ ] When deleting legacy UI, grep `web/e2e/` for any removed CSS classes or exported selectors.
 - [ ] Look for rollout notes next to the tests, such as a `ROLLOUT.md`.
 
 ## 3. Delete the other state
