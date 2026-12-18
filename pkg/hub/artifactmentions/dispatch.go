@@ -183,8 +183,9 @@ func Dispatch(ctx context.Context, deps Deps, in DispatchInput) DispatchResult {
 
 // DeliverEligibleRecipient re-verifies non-access-granting read access for one
 // principal (kind, ref) on artifactID and dispatches to the matching user or
-// agent delivery callback. Shared between Markdown mention dispatch and HTML
-// discussion notice delivery so both enforce identical read-access gating.
+// agent delivery callback for Markdown review mention notifications. HTML
+// discussion notice delivery enforces its own read-access check in
+// artifacthtml.Coordinator.deliverOne.
 func DeliverEligibleRecipient(
 	ctx context.Context,
 	canPrincipalRead func(ctx context.Context, artifactID, kind, ref string) (bool, error),

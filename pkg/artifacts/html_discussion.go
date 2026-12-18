@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1095,12 +1096,28 @@ func (s *Service) handleListHTMLPending(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	// Batch-fetch thread states for reply pending items to avoid N+1 queries.
+	var replyThreadIDs []string
+	seenReplyThread := make(map[string]bool)
+	for _, it := range items {
+		if it.ThreadID != "" && !seenReplyThread[it.ThreadID] {
+			seenReplyThread[it.ThreadID] = true
+			replyThreadIDs = append(replyThreadIDs, it.ThreadID)
+		}
+	}
+	var threadStates map[string]string
+	if len(replyThreadIDs) > 0 {
+		if ts, terr := b.store.GetHTMLThreadStates(ctx, a.ID, replyThreadIDs); terr == nil {
+			threadStates = ts
+		}
+	}
+
 	dtos := make([]htmlPendingDTO, 0, len(items))
 	for _, it := range items {
 		dto := toHTMLPendingDTO(it)
 		if it.ThreadID != "" {
-			if t, _, _, terr := b.store.GetHTMLThread(ctx, a.ID, it.ThreadID, 0, 1); terr == nil {
-				if t.State == HTMLThreadStateClosed {
+			if st, ok := threadStates[it.ThreadID]; ok {
+				if st == HTMLThreadStateClosed {
 					dto.MatchStatus = "thread_closed"
 				} else {
 					dto.MatchStatus = "matched"
@@ -1558,6 +1575,30 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	digest := hashHTMLSubmit(req)
+
+	// Check for an existing idempotency receipt before mention pre-checks so a
+	// lost-response retry replays cleanly even if a mentioned principal later
+	// lost read access or became inactive.
+	if prior, found, rerr := b.store.GetHTMLSubmitReceipt(ctx, a.ID, kind, ref, req.OperationID, digest); rerr != nil {
+		writeHTMLDiscussionStoreErr(w, r, rerr)
+		return
+	} else if found {
+		delivery := "none"
+		if prior.NoticeQueued {
+			delivery = "queued"
+		}
+		writeJSON(w, http.StatusOK, htmlSubmitResponse{
+			CommentIDs: prior.CommentIDs,
+			ThreadIDs:  prior.ThreadIDs,
+			Revision:   prior.Revision,
+			ViewedSeq:  prior.ViewedSeq,
+			Delivery:   delivery,
+			Replayed:   true,
+		})
+		return
+	}
+
 	// Pre-transaction mention validation: collect distinct non-self mentions
 	// across the requested pending items, verify eligibility via
 	// artifactmentions.Check (CallerCanGrant: false) and resolve
@@ -1568,7 +1609,6 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	digest := hashHTMLSubmit(req)
 	res, err := b.store.SubmitHTMLDiscussion(ctx, HTMLSubmitInput{
 		ArtifactID:           a.ID,
 		ActorKind:            kind,
@@ -1793,6 +1833,10 @@ func (s *Service) handleGetHTMLPresence(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	b, a, ok := s.readableHTMLArtifact(w, r, id)
 	if !ok {
+		return
+	}
+	callerKind, callerRef, _, _ := s.host.Principal(ctx)
+	if !s.chargePrincipal(w, LimitHTMLDiscussionPresenceRead, callerKind, callerRef) {
 		return
 	}
 	now := s.now()
@@ -2351,15 +2395,33 @@ func (s *Service) prepareHTMLSubmitMentions(
 		}
 	}
 
-	// Pre-resolve RecipientSubjects before entering the transaction so local
-	// DB grants can be revalidated inside the submit lock without network calls.
+	// Pre-resolve RecipientSubjects and evaluate ALL DB-backed policy and
+	// credential checks BEFORE entering SubmitHTMLDiscussion's transaction.
+	// Calling RecipientSubject.Permits / Authorize inside tx would acquire a
+	// second connection from the Hub DB pool and self-deadlock single-connection
+	// SQLite Hubs (MaxOpenConns=1).
 	auth, hasAuth := s.host.(RecipientAuthority)
 	if !hasAuth && checker == nil {
 		writeError(w, http.StatusBadRequest, "invalid_mentions", "mention verification is unavailable")
 		return nil, false
 	}
-	subjects := make(map[string]RecipientSubject, len(principals))
+	facts := make(map[string]precomputedRecipientRead, len(principals))
 	if hasAuth {
+		preGrants, gerr := b.store.ListGrants(ctx, a.ID)
+		if gerr != nil {
+			slog.WarnContext(ctx, "artifacts: list grants for submit mention precheck failed", "error", gerr)
+			writeError(w, http.StatusInternalServerError, "internal", "could not verify mentioned recipients")
+			return nil, false
+		}
+		var grantScopes []string
+		seenScope := make(map[string]bool)
+		for _, g := range preGrants {
+			if g.SubjectKind == SubjectScope && g.SubjectRef != "" && g.SubjectRef != a.ScopeRef && !seenScope[g.SubjectRef] {
+				seenScope[g.SubjectRef] = true
+				grantScopes = append(grantScopes, g.SubjectRef)
+			}
+		}
+
 		for _, p := range principals {
 			subj, rerr := auth.ResolveRecipient(ctx, p.Kind, p.Ref)
 			if rerr != nil {
@@ -2371,32 +2433,132 @@ func (s *Service) prepareHTMLSubmitMentions(
 				writeError(w, http.StatusBadRequest, "invalid_mentions", "one or more mentioned principals could not be resolved")
 				return nil, false
 			}
-			subjects[PrincipalRef(p.Kind, p.Ref)] = subj
+			permitsHome, perr := subj.Permits(ctx, a.ScopeRef, PermissionRead)
+			if perr != nil {
+				slog.WarnContext(ctx, "artifacts: recipient permits check failed", "error", perr)
+				writeError(w, http.StatusInternalServerError, "internal", "could not verify mentioned recipients")
+				return nil, false
+			}
+			authzHome, aerr := subj.Authorize(ctx, a.ScopeRef, PermissionRead)
+			if aerr != nil {
+				slog.WarnContext(ctx, "artifacts: recipient authorize check failed", "error", aerr)
+				writeError(w, http.StatusInternalServerError, "internal", "could not verify mentioned recipients")
+				return nil, false
+			}
+			scopeAuth := make(map[string]bool, len(grantScopes))
+			for _, scRef := range grantScopes {
+				okScope, serr := subj.Authorize(ctx, scRef, PermissionRead)
+				if serr != nil {
+					slog.WarnContext(ctx, "artifacts: recipient scope grant authorize check failed", "error", serr)
+					writeError(w, http.StatusInternalServerError, "internal", "could not verify mentioned recipients")
+					return nil, false
+				}
+				scopeAuth[scRef] = okScope
+			}
+			facts[PrincipalRef(p.Kind, p.Ref)] = precomputedRecipientRead{
+				kind:            p.Kind,
+				ref:             p.Ref,
+				artifactID:      a.ID,
+				scopeKind:       a.ScopeKind,
+				scopeRef:        a.ScopeRef,
+				permitsHomeRead: permitsHome,
+				authzHomeRead:   authzHome,
+				authzGrantScope: scopeAuth,
+			}
 		}
 	}
 
 	now := s.now()
-	validateInTx := func(txCtx context.Context, txArt *Artifact, txGrants []Grant, txMentions []MentionPrincipalRef) error {
+	validateInTx := func(_ context.Context, txArt *Artifact, txGrants []Grant, txMentions []MentionPrincipalRef) error {
 		if !hasAuth {
 			return nil
 		}
-		loadGrants := func() ([]Grant, error) { return txGrants, nil }
 		for _, p := range txMentions {
-			subj, ok := subjects[PrincipalRef(p.Kind, p.Ref)]
-			if !ok || subj == nil {
+			fact, ok := facts[PrincipalRef(p.Kind, p.Ref)]
+			if !ok {
 				return ErrHTMLInvalidMentions
 			}
-			canRead, cerr := principalCanRead(txCtx, subj, txArt, p.Kind, p.Ref, now, loadGrants)
-			if cerr != nil {
-				return cerr
-			}
-			if !canRead {
+			if !canReadFromPrecomputed(fact, txArt, txGrants, now) {
 				return ErrHTMLInvalidMentions
 			}
 		}
 		return nil
 	}
 	return validateInTx, true
+}
+
+// precomputedRecipientRead freezes all DB-backed policy and credential checks
+// for one typed recipient before SubmitHTMLDiscussion opens its database
+// transaction. Binding the facts to (artifactID, scopeKind, scopeRef) lets
+// validateInTx re-evaluate live txArt and txGrants under lockLiveArtifact
+// purely in memory, preventing single-connection SQLite pool self-deadlocks.
+type precomputedRecipientRead struct {
+	kind            string
+	ref             string
+	artifactID      string
+	scopeKind       string
+	scopeRef        string
+	permitsHomeRead bool
+	authzHomeRead   bool
+	authzGrantScope map[string]bool
+}
+
+func canReadFromPrecomputed(fact precomputedRecipientRead, txArt *Artifact, txGrants []Grant, now time.Time) bool {
+	if txArt == nil {
+		return false
+	}
+	if txArt.ID != fact.artifactID || txArt.ScopeKind != fact.scopeKind || txArt.ScopeRef != fact.scopeRef {
+		return false
+	}
+	if txArt.ExpiresAt != nil && !now.Before(*txArt.ExpiresAt) {
+		return false
+	}
+	if IsAttachmentScope(txArt.ScopeKind) {
+		return false
+	}
+	// 1. Credential.
+	if !fact.permitsHomeRead {
+		return false
+	}
+	// 2. Owner or home-scope policy.
+	if fact.kind == txArt.OwnerKind && fact.ref == txArt.OwnerRef {
+		return true
+	}
+	if txArt.CurrentSeq == 0 {
+		return false
+	}
+	if fact.authzHomeRead {
+		return true
+	}
+	// 3. Live artifact grants loaded inside the submit transaction under
+	// lockLiveArtifact (catches revoked or expired grants fail-closed).
+	principalKey := PrincipalRef(fact.kind, fact.ref)
+	for _, g := range txGrants {
+		if g.ExpiresAt != nil && !now.Before(*g.ExpiresAt) {
+			continue
+		}
+		if !slices.Contains(grantsForRead, g.Permission) {
+			continue
+		}
+		switch g.SubjectKind {
+		case SubjectPrincipal:
+			if g.SubjectRef != principalKey {
+				continue
+			}
+			if isRoleGated(g) && !fact.authzHomeRead {
+				continue
+			}
+			return true
+		case SubjectScope:
+			if g.SubjectRef == "" || g.SubjectRef == txArt.ScopeRef {
+				continue
+			}
+			if fact.authzGrantScope[g.SubjectRef] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hashHTMLSubmit(req submitHTMLDiscussionRequest) string {

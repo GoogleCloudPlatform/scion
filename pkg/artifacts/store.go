@@ -901,10 +901,12 @@ type Store interface {
 	DiscardHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, items []HTMLPendingDiscardSpec) error
 	ListHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, viewedSeq *int, now time.Time) ([]HTMLPendingItem, error)
 	SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput) (HTMLSubmitResult, error)
+	GetHTMLSubmitReceipt(ctx context.Context, artifactID, actorKind, actorRef, operationID, requestDigest string) (HTMLSubmitResult, bool, error)
 	SetHTMLThreadState(ctx context.Context, artifactID, threadID, state string, expectedRev int, actorKind, actorRef string, canPublish bool, now time.Time) (HTMLThread, int64, bool, error)
 	GetHTMLDiscussionRevision(ctx context.Context, artifactID string) (int64, int, error)
 	ListHTMLThreads(ctx context.Context, q HTMLThreadQuery) ([]HTMLThreadSummary, *HTMLThreadCursor, error)
 	GetHTMLThread(ctx context.Context, artifactID, threadID string, afterOrdinal, limit int) (HTMLThread, []HTMLComment, bool, error)
+	GetHTMLThreadStates(ctx context.Context, artifactID string, threadIDs []string) (map[string]string, error)
 	AssociateHTMLThreadTag(ctx context.Context, in AssociateHTMLThreadTagInput) (HTMLThread, int64, bool, error)
 	GetHTMLCommentsByIDs(ctx context.Context, artifactID string, ids []string) ([]HTMLCommentWithThread, error)
 	ClaimDueHTMLNotices(ctx context.Context, now time.Time, leaseDuration time.Duration, limit int) ([]HTMLNotice, error)

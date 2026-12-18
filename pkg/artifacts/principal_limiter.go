@@ -70,6 +70,9 @@ const (
 	// LimitHTMLDiscussionPresence covers PUT and DELETE /html-discussion/presence/{tabID}:
 	// 60/m per principal (burst 30), 2400/m global (up to 8 live tabs renewing every 15s).
 	LimitHTMLDiscussionPresence LimitFamily = "html_discussion_presence"
+	// LimitHTMLDiscussionPresenceRead covers GET /html-discussion/presence:
+	// 120/m per principal (burst 60), 4800/m global (read-side protection against tight-loop polling).
+	LimitHTMLDiscussionPresenceRead LimitFamily = "html_discussion_presence_read"
 )
 
 // familyLimit is one family's rates: a principal's sustained rate and
@@ -92,19 +95,20 @@ type familyLimit struct {
 // 30/h per user, 300/h global. review_request and review_request_dismiss
 // follow design §4.7 (30/h per user, 600/h global).
 var principalFamilyLimits = map[LimitFamily]familyLimit{
-	LimitReviewBeat:             {perPeriod: 24, burst: 24, globalPerPeriod: 2400, period: time.Minute},
-	LimitReviewList:             {perPeriod: 10, burst: 10, globalPerPeriod: 1000, period: time.Minute},
-	LimitDraftWrite:             {perPeriod: 12, burst: 12, globalPerPeriod: 1200, period: time.Minute},
-	LimitTransfer:               {perPeriod: 30, burst: 30, globalPerPeriod: 300, period: time.Hour},
-	LimitReviewRequest:          {perPeriod: 30, burst: 30, globalPerPeriod: 600, period: time.Hour},
-	LimitReviewRequestAgent:     {perPeriod: 10, burst: 10, globalPerPeriod: 600, period: time.Hour},
-	LimitReviewRequestDismiss:   {perPeriod: 30, burst: 30, globalPerPeriod: 600, period: time.Hour},
-	LimitLinkReveal:             {perPeriod: 30, burst: 10, globalPerPeriod: 600, period: time.Hour},
-	LimitLinkExtend:             {perPeriod: 30, burst: 10, globalPerPeriod: 600, period: time.Hour},
-	LimitMentionsCheck:          {perPeriod: 60, burst: 20, globalPerPeriod: 2400, period: time.Minute},
-	LimitHTMLDiscussionPending:  {perPeriod: 60, burst: 20, globalPerPeriod: 2400, period: time.Minute},
-	LimitHTMLDiscussionSubmit:   {perPeriod: 20, burst: 10, globalPerPeriod: 1000, period: time.Minute},
-	LimitHTMLDiscussionPresence: {perPeriod: 60, burst: 30, globalPerPeriod: 2400, period: time.Minute},
+	LimitReviewBeat:                 {perPeriod: 24, burst: 24, globalPerPeriod: 2400, period: time.Minute},
+	LimitReviewList:                 {perPeriod: 10, burst: 10, globalPerPeriod: 1000, period: time.Minute},
+	LimitDraftWrite:                 {perPeriod: 12, burst: 12, globalPerPeriod: 1200, period: time.Minute},
+	LimitTransfer:                   {perPeriod: 30, burst: 30, globalPerPeriod: 300, period: time.Hour},
+	LimitReviewRequest:              {perPeriod: 30, burst: 30, globalPerPeriod: 600, period: time.Hour},
+	LimitReviewRequestAgent:         {perPeriod: 10, burst: 10, globalPerPeriod: 600, period: time.Hour},
+	LimitReviewRequestDismiss:       {perPeriod: 30, burst: 30, globalPerPeriod: 600, period: time.Hour},
+	LimitLinkReveal:                 {perPeriod: 30, burst: 10, globalPerPeriod: 600, period: time.Hour},
+	LimitLinkExtend:                 {perPeriod: 30, burst: 10, globalPerPeriod: 600, period: time.Hour},
+	LimitMentionsCheck:              {perPeriod: 60, burst: 20, globalPerPeriod: 2400, period: time.Minute},
+	LimitHTMLDiscussionPending:      {perPeriod: 60, burst: 20, globalPerPeriod: 2400, period: time.Minute},
+	LimitHTMLDiscussionSubmit:       {perPeriod: 20, burst: 10, globalPerPeriod: 1000, period: time.Minute},
+	LimitHTMLDiscussionPresence:     {perPeriod: 60, burst: 30, globalPerPeriod: 2400, period: time.Minute},
+	LimitHTMLDiscussionPresenceRead: {perPeriod: 120, burst: 60, globalPerPeriod: 4800, period: time.Minute},
 }
 
 // principalMaxClients caps the principals one family tracks at once. As

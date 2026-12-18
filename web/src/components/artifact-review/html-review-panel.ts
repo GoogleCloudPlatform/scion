@@ -76,6 +76,7 @@ import '../shared/artifact-review-submit-dialog.js';
 import type { ScionReviewSubmitDialog } from '../shared/artifact-review-submit-dialog.js';
 
 const MAX_SUBMIT_ITEMS = 50;
+const MAX_SUBMIT_MENTIONS = 10;
 
 interface UnsavedDraft {
   kind: 'root' | 'reply';
@@ -1445,7 +1446,32 @@ export class ScionHtmlReviewPanel extends LitElement {
   private async submitPending(): Promise<boolean> {
     if (!this.discussion || this.pendingItems.length === 0 || !this.submitDialog) return false;
     const totalPending = this.pendingItems.length;
-    const batch = this.pendingItems.slice(0, MAX_SUBMIT_ITEMS);
+    // Build the batch greedily so it stays within both MAX_SUBMIT_ITEMS (50)
+    // and the server's 10-distinct-mentions cap. If the very first item alone
+    // exceeds 10 mentions, include just that item so the preview dialog opens
+    // and guides the reviewer to edit it.
+    const batch: HTMLPendingItem[] = [];
+    const batchMentions = new Set<string>();
+    for (const item of this.pendingItems) {
+      if (batch.length >= MAX_SUBMIT_ITEMS) break;
+      const itemKeys = new Set<string>();
+      for (const m of item.mentions ?? []) {
+        if ((m.kind === 'agent' || m.kind === 'user') && m.ref) {
+          itemKeys.add(`${m.kind}:${m.ref}`);
+        }
+      }
+      let added = 0;
+      for (const k of itemKeys) {
+        if (!batchMentions.has(k)) added++;
+      }
+      if (batch.length > 0 && batchMentions.size + added > MAX_SUBMIT_MENTIONS) {
+        break;
+      }
+      batch.push(item);
+      for (const k of itemKeys) {
+        batchMentions.add(k);
+      }
+    }
 
     const cur = this.effectiveCurrentSeq;
     const unacked = batch.filter((p) => !this.isAcknowledged(p));
@@ -1483,19 +1509,30 @@ export class ScionHtmlReviewPanel extends LitElement {
           principals.push({ kind: m.kind, ref: m.ref });
         }
       }
-      const truncatedLocally = principals.length > 10;
-      let mentionCheck: MentionsCheckResponse | null = null;
-      let mentionCheckError: string | undefined;
-      if (principals.length > 0) {
-        try {
-          mentionCheck = await checkArtifactMentions(this.artifactId, {
-            principals: principals.slice(0, 10),
-          });
-        } catch (err) {
-          mentionCheckError =
-            err instanceof Error ? err.message : 'Could not verify mentioned recipients';
+      const truncatedLocally = principals.length > MAX_SUBMIT_MENTIONS;
+      const runMentionCheck = async (): Promise<{
+        mentionCheck: MentionsCheckResponse | null;
+        mentionCheckError?: string | undefined;
+      }> => {
+        if (principals.length === 0) {
+          return { mentionCheck: null };
         }
-      }
+        try {
+          const resp = await checkArtifactMentions(this.artifactId, {
+            principals: principals.slice(0, MAX_SUBMIT_MENTIONS),
+          });
+          return { mentionCheck: resp };
+        } catch (err) {
+          return {
+            mentionCheck: null,
+            mentionCheckError:
+              err instanceof Error ? err.message : 'Could not verify mentioned recipients',
+          };
+        }
+      };
+      const initialCheck = await runMentionCheck();
+      const mentionCheck = initialCheck.mentionCheck;
+      const mentionCheckError = initialCheck.mentionCheckError;
 
       const confirmed = await this.submitDialog.askHTMLPreview({
         viewedSeq: groupSeq,
@@ -1521,6 +1558,7 @@ export class ScionHtmlReviewPanel extends LitElement {
         mentionCheck,
         mentionCheckError,
         mentionsTruncatedLocally: truncatedLocally,
+        onRetryMentionCheck: principals.length > 0 ? runMentionCheck : undefined,
       });
       if (!confirmed) {
         return false;
@@ -1782,8 +1820,10 @@ export class ScionHtmlReviewPanel extends LitElement {
   private initialsFor(name: string): string {
     const words = name.trim().split(/\s+/).filter(Boolean);
     if (words.length === 0) return '?';
-    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-    return `${words[0][0] ?? ''}${words[words.length - 1][0] ?? ''}`.toUpperCase();
+    if (words.length === 1) return [...words[0]].slice(0, 2).join('').toUpperCase();
+    const first = [...words[0]][0] ?? '';
+    const last = [...words[words.length - 1]][0] ?? '';
+    return `${first}${last}`.toUpperCase();
   }
 
   private renderPresenceRoster(): TemplateResult | typeof nothing {

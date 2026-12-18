@@ -1012,6 +1012,37 @@ func (s *sqlStore) ListHTMLPending(ctx context.Context, artifactID, authorKind, 
 	return out, nil
 }
 
+// GetHTMLSubmitReceipt implements Store: looks up an existing submit operation
+// receipt for (artifactID, actorKind, actorRef, operationID). Returns
+// (result, true, nil) when found with a matching requestDigest,
+// (zero, false, ErrHTMLOperationConflict) when found with a different digest,
+// or (zero, false, nil) when no receipt exists.
+func (s *sqlStore) GetHTMLSubmitReceipt(ctx context.Context, artifactID, actorKind, actorRef, operationID, requestDigest string) (HTMLSubmitResult, bool, error) {
+	if artifactID == "" || actorKind == "" || actorRef == "" || operationID == "" {
+		return HTMLSubmitResult{}, false, nil
+	}
+	var storedDigest, resultJSON string
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT request_digest, result_json
+		FROM artifact_html_operation
+		WHERE artifact_id = ? AND actor_kind = ? AND actor_ref = ? AND operation_id = ?`),
+		artifactID, actorKind, actorRef, operationID).Scan(&storedDigest, &resultJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return HTMLSubmitResult{}, false, nil
+	}
+	if err != nil {
+		return HTMLSubmitResult{}, false, fmt.Errorf("artifacts: lookup html submit receipt: %w", err)
+	}
+	if storedDigest != requestDigest {
+		return HTMLSubmitResult{}, false, ErrHTMLOperationConflict
+	}
+	var prior HTMLSubmitResult
+	if uerr := json.Unmarshal([]byte(resultJSON), &prior); uerr != nil {
+		return HTMLSubmitResult{}, false, fmt.Errorf("artifacts: decode html submit receipt: %w", uerr)
+	}
+	prior.Replayed = true
+	return prior, true, nil
+}
+
 // SubmitHTMLDiscussion implements Store: atomically posts the listed pending
 // items, increments artifact_html_change, queues an owner notice when the owner
 // is distinct from the actor, and records an idempotent operation receipt.
@@ -1885,6 +1916,51 @@ func (s *sqlStore) GetHTMLThread(ctx context.Context, artifactID, threadID strin
 		}
 	}
 	return t, comments, hasMore, nil
+}
+
+// GetHTMLThreadStates implements Store: batch-fetches the state ("open" or
+// "closed") for the given deduplicated thread IDs belonging to artifactID.
+func (s *sqlStore) GetHTMLThreadStates(ctx context.Context, artifactID string, threadIDs []string) (map[string]string, error) {
+	out := make(map[string]string)
+	if artifactID == "" || len(threadIDs) == 0 {
+		return out, nil
+	}
+	unique := make([]string, 0, len(threadIDs))
+	seen := make(map[string]bool, len(threadIDs))
+	for _, tid := range threadIDs {
+		if tid == "" || seen[tid] {
+			continue
+		}
+		seen[tid] = true
+		unique = append(unique, tid)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(unique))
+	args := make([]any, 0, len(unique)+1)
+	args = append(args, artifactID)
+	for i, tid := range unique {
+		placeholders[i] = "?"
+		args = append(args, tid)
+	}
+	q := `SELECT id, state FROM artifact_html_thread WHERE artifact_id = ? AND id IN (` + strings.Join(placeholders, ",") + `)`
+	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: batch get html thread states: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var tid, state string
+		if err := rows.Scan(&tid, &state); err != nil {
+			return nil, fmt.Errorf("artifacts: scan html thread state: %w", err)
+		}
+		out[tid] = state
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("artifacts: iterate html thread states: %w", err)
+	}
+	return out, nil
 }
 
 // AssociateHTMLThreadTag implements Store: performs the one-time upgrade of an
