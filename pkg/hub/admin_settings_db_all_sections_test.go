@@ -218,6 +218,14 @@ var layer1RoundTripSamples = map[string]string{
 	"server.jira.mcp_url":          `"https://mcp.atlassian.com/v2/mcp"`,
 	"server.jira.api_base_url":     `"https://api.atlassian.com"`,
 	"server.jira.auth_url":         `"https://auth.atlassian.com"`,
+	// mcp
+	"server.mcp.enabled":                   `true`,
+	"server.mcp.path":                      `"/custom-mcp"`,
+	"server.mcp.public_url":                `"https://mcp.example.com"`,
+	"server.mcp.allowed_origins":           `["https://app.example.com"]`,
+	"server.mcp.max_streams_per_principal": `12`,
+	"server.mcp.stream_wait":               `"45s"`,
+	"server.mcp.oauth":                     `{"static_clients":[{"client_id":"cli-1","redirect_uris":["https://app.example.com/cb"]}]}`,
 	// notifications
 	"server.notification_channels": `[{"type":"slack","params":{"channel":"#ops"}}]`,
 	// project_defaults (PUT /api/v1/admin/project-defaults)
@@ -238,6 +246,7 @@ var layer1RoundTripExempt = map[string]string{
 	"default_installation_agent_role": "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"server.github_app":               "the whole github_app object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
 	"server.jira":                     "the whole jira object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
+	"server.mcp.oauth.static_clients": "nested under server.mcp.oauth (shallow-merged container); covered via server.mcp.oauth round-trip and admin_settings_mcp_test.go",
 	"server.hub.branding":             "the whole branding object; each of its fields is covered on its own",
 	"server.hub.gcp_iam_check_mode": "gcp_iam is built by buildGCPIAMDoc: a sent key must carry a recognised value (validateGCPIAMRequest), so it has no explicit clear, " +
 		"and changes are audited; covered by gcp_iam_settings_test.go",

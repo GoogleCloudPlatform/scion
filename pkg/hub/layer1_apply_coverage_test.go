@@ -461,6 +461,14 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 			observe: func(_ *Server, o *OperationalSettings) any {
 				return o.Uploads().MaxPendingBytesHub
 			}},
+		"server.mcp.oauth": {section: opsettings.MCPSectionName, doc: `{"oauth":{"static_clients":[{"client_id":"live-client","redirect_uris":["https://app.example.com/cb"]}]}}`,
+			observe: func(s *Server, _ *OperationalSettings) any {
+				return mcpOAuthDeps{s: s}.StaticClients()
+			}},
+		"server.mcp.oauth.static_clients": {section: opsettings.MCPSectionName, doc: `{"oauth":{"static_clients":[{"client_id":"live-client-2","redirect_uris":["https://app.example.com/cb"]}]}}`,
+			observe: func(s *Server, _ *OperationalSettings) any {
+				return mcpOAuthDeps{s: s}.StaticClients()
+			}},
 	}
 	for path, doc := range telemetryProbeDocs {
 		p[path] = layer1LiveProbe{section: "telemetry", doc: doc, observe: observeTelemetry}
