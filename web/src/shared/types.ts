@@ -1931,6 +1931,7 @@ export interface BrokerHostIdentity {
  */
 export interface BrokerSettings {
   maxAgents?: number;
+  kubernetesServiceAccountMappings?: Record<string, string>;
 }
 
 /**
@@ -1987,6 +1988,10 @@ export interface BrokerSettingsResponse {
   /** Per-key write permission for the caller. */
   _capabilities: {
     update: boolean;
+    keys?: {
+      maxAgents?: boolean;
+      kubernetesServiceAccountMappings?: boolean;
+    };
   };
 }
 
