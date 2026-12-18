@@ -17,6 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -709,10 +710,10 @@ describe('HTMLReviewBridge', () => {
       'utf8'
     );
     const match = helperSrc.match(
-      /function scalarToUtf16Offset\(scalars, scalarIdx\)\s*\{[\s\S]*?\n  \}/
+      /function scalarToUtf16Offset\(scalars, scalarIdx\)\s*\{[\s\S]*?\n {2}\}/
     );
     expect(match).not.toBeNull();
-    const fn = new Function(`${match![0]}; return scalarToUtf16Offset;`)() as (
+    const fn = runInNewContext(`(${match![0]})`) as (
       scalars: string[] & { _offsets?: number[] },
       scalarIdx: number
     ) => number;
