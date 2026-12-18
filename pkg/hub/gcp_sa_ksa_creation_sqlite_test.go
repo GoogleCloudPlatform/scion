@@ -168,6 +168,8 @@ func TestDispatcher_MappedKubernetesServiceAccount_DispatchMatrix(t *testing.T) 
 	makeAssignAgent := func(email, mode string) *store.Agent {
 		cp := *baseAgent
 		cp.RuntimeBrokerID = broker.ID
+		cp.PinnedRuntimeBrokerID = broker.ID
+		cp.PinnedRuntimeTargetID = broker.RuntimeTarget.ID
 		cp.AppliedConfig = &store.AgentAppliedConfig{
 			GCPIdentity: &store.GCPIdentityConfig{
 				MetadataMode:        mode,
