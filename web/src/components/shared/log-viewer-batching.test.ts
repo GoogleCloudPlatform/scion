@@ -33,6 +33,7 @@ vi.mock('../../client/api.js', () => ({
   extractApiError: vi.fn(() => 'error'),
 }));
 
+import { apiFetch } from '../../client/api.js';
 import { setPreferredTimeZone } from '../../utils/time.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -427,5 +428,58 @@ describe('date dividers with sorted ingest', () => {
       el.shadowRoot.querySelectorAll('td.date-divider') as NodeListOf<HTMLElement>
     ).map((n) => (n.textContent ?? '').trim());
     expect(dividers).toEqual(['Sep 24, 2026 (Asia/Tokyo)', 'Sep 23, 2026 (Asia/Tokyo)']);
+  });
+});
+
+describe('null or missing entries payloads and OTel agent labels', () => {
+  it('agent log viewer renders empty state when cloud-logs returns entries: null', async () => {
+    vi.mocked(apiFetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ entries: null, hasMore: false }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const el: AnyEl = document.createElement('scion-agent-log-viewer');
+    el.agentId = 'a1';
+    el.cloudLogging = true;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    await el.fetchLogs();
+    await el.updateComplete;
+
+    expect(el.error).toBeNull();
+    expect(el.shadowRoot.textContent).toContain('No log entries found');
+  });
+
+  it('unified log viewer ignores null or undefined entries without throwing', async () => {
+    const el: AnyEl = document.createElement('scion-unified-log-viewer');
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(() => el.mergeEntries(null)).not.toThrow();
+    expect(() => el.mergeEntries(undefined)).not.toThrow();
+  });
+
+  it('agent log viewer reads scion.broker.id and service.name from OTel logs', async () => {
+    const el: AnyEl = document.createElement('scion-agent-log-viewer');
+    el.agentId = 'a1';
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    el.mergeEntries([
+      logLine(0, {
+        labels: {
+          'scion.agent.id': 'a1',
+          'scion.broker.id': 'broker-otel-1',
+          'service.name': 'sciontool',
+        },
+      }),
+    ]);
+    await settle(el);
+
+    expect(el.brokers['broker-otel-1']).toBe('broker-otel-1');
+    const sub = (el.shadowRoot.querySelector('td.sub')?.textContent ?? '').trim();
+    expect(sub).toBe('sciontool');
   });
 });

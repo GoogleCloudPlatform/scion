@@ -68,7 +68,7 @@ interface LogRow {
 }
 
 interface DiagnosticsLogResponse {
-  entries: DiagnosticLogEntry[];
+  entries?: DiagnosticLogEntry[] | null;
   hasMore: boolean;
   gcpProjectId?: string;
 }
@@ -529,7 +529,7 @@ export class ScionUnifiedLogViewer extends LitElement {
         );
       }
       const data = (await res.json()) as DiagnosticsLogResponse;
-      this.mergeEntries(data.entries);
+      this.mergeEntries(data.entries ?? []);
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Failed to fetch logs';
     } finally {
@@ -622,7 +622,7 @@ export class ScionUnifiedLogViewer extends LitElement {
             const res = await apiFetch(`/api/v1/admin/diagnostics/logs?${params}`);
             if (res.ok) {
               const data = (await res.json()) as DiagnosticsLogResponse;
-              this.mergeEntries(data.entries);
+              this.mergeEntries(data.entries ?? []);
             }
           } catch {
             // Gap-fill failed, but we'll still try to reconnect the stream
@@ -641,7 +641,8 @@ export class ScionUnifiedLogViewer extends LitElement {
    * Adds entries to the sorted buffer (formatting each new one once) and
    * schedules one render for the next animation frame.
    */
-  private mergeEntries(newEntries: DiagnosticLogEntry[]): void {
+  private mergeEntries(newEntries: DiagnosticLogEntry[] | null | undefined): void {
+    if (!Array.isArray(newEntries) || newEntries.length === 0) return;
     const zone = effectiveTimeZone();
     let added = false;
     for (const entry of newEntries) {

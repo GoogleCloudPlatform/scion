@@ -159,7 +159,7 @@ func (s *LogQueryService) Query(ctx context.Context, opts LogQueryOptions) (*Log
 		logadmin.NewestFirst(),
 	)
 
-	var entries []CloudLogEntry
+	entries := make([]CloudLogEntry, 0)
 	for len(entries) < tail {
 		entry, err := it.Next()
 		if err == iterator.Done {
@@ -174,6 +174,20 @@ func (s *LogQueryService) Query(ctx context.Context, opts LogQueryOptions) (*Log
 	return &LogQueryResult{
 		Entries: entries,
 	}, nil
+}
+
+// normalizeLogQueryResult ensures JSON responses serialize an empty array ([])
+// rather than null when a query returns zero matches.
+func normalizeLogQueryResult(result *LogQueryResult) *LogQueryResult {
+	if result == nil {
+		return &LogQueryResult{Entries: []CloudLogEntry{}}
+	}
+	if result.Entries == nil {
+		copied := *result
+		copied.Entries = []CloudLogEntry{}
+		return &copied
+	}
+	return result
 }
 
 // logSeverityNames is the closed set of Cloud Logging severity names a log
@@ -252,7 +266,11 @@ func BuildLogFilter(opts LogQueryOptions, projectID ...string) string {
 			`(labels.recipient_id = %q OR labels.sender_id = %q)`,
 			opts.AgentID, opts.AgentID))
 	} else if opts.AgentID != "" {
-		parts = append(parts, fmt.Sprintf(`labels.agent_id = %q`, opts.AgentID))
+		// Server logs (scion-server, scion-artifacts) promote agent_id, while
+		// sciontool OTel logs (scion-agents) carry receiver-stamped scion.agent.id.
+		parts = append(parts, fmt.Sprintf(
+			`(labels.agent_id = %q OR labels."scion.agent.id" = %q)`,
+			opts.AgentID, opts.AgentID))
 	}
 	if opts.LogID == logging.MessageLogID {
 		parts = append(parts, messageRecordFilter)
@@ -274,7 +292,10 @@ func BuildLogFilter(opts LogQueryOptions, projectID ...string) string {
 		parts = append(parts, fmt.Sprintf(`labels.project_id = %q`, opts.ProjectID))
 	}
 	if opts.BrokerID != "" {
-		parts = append(parts, fmt.Sprintf(`labels.broker_id = %q`, opts.BrokerID))
+		// Server logs promote broker_id, while sciontool OTel logs carry scion.broker.id.
+		parts = append(parts, fmt.Sprintf(
+			`(labels.broker_id = %q OR labels."scion.broker.id" = %q)`,
+			opts.BrokerID, opts.BrokerID))
 	}
 	if !opts.Since.IsZero() {
 		parts = append(parts, fmt.Sprintf(`timestamp >= %q`, opts.Since.UTC().Format(time.RFC3339Nano)))

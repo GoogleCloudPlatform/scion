@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func TestBuildLogFilter(t *testing.T) {
 			opts: LogQueryOptions{
 				AgentID: "agent-123",
 			},
-			expected: `labels.agent_id = "agent-123"`,
+			expected: `(labels.agent_id = "agent-123" OR labels."scion.agent.id" = "agent-123")`,
 		},
 		{
 			name: "agent ID with severity",
@@ -53,7 +54,7 @@ func TestBuildLogFilter(t *testing.T) {
 				AgentID:  "agent-123",
 				Severity: "ERROR",
 			},
-			expected: `labels.agent_id = "agent-123" AND severity >= ERROR`,
+			expected: `(labels.agent_id = "agent-123" OR labels."scion.agent.id" = "agent-123") AND severity >= ERROR`,
 		},
 		{
 			name: "all filters",
@@ -63,7 +64,7 @@ func TestBuildLogFilter(t *testing.T) {
 				Until:    time.Date(2026, 3, 7, 11, 0, 0, 0, time.UTC),
 				Severity: "INFO",
 			},
-			expected: `labels.agent_id = "agent-123" AND timestamp >= "2026-03-07T10:00:00Z" AND timestamp < "2026-03-07T11:00:00Z" AND severity >= INFO`,
+			expected: `(labels.agent_id = "agent-123" OR labels."scion.agent.id" = "agent-123") AND timestamp >= "2026-03-07T10:00:00Z" AND timestamp < "2026-03-07T11:00:00Z" AND severity >= INFO`,
 		},
 		{
 			name: "severity case normalization",
@@ -78,7 +79,7 @@ func TestBuildLogFilter(t *testing.T) {
 				AgentID:  "agent-123",
 				BrokerID: "broker-west-1",
 			},
-			expected: `labels.agent_id = "agent-123" AND labels.broker_id = "broker-west-1"`,
+			expected: `(labels.agent_id = "agent-123" OR labels."scion.agent.id" = "agent-123") AND (labels.broker_id = "broker-west-1" OR labels."scion.broker.id" = "broker-west-1")`,
 		},
 		{
 			name: "all filters with broker",
@@ -88,7 +89,7 @@ func TestBuildLogFilter(t *testing.T) {
 				Since:    time.Date(2026, 3, 7, 10, 0, 0, 0, time.UTC),
 				Severity: "ERROR",
 			},
-			expected: `labels.agent_id = "agent-123" AND labels.broker_id = "broker-east-1" AND timestamp >= "2026-03-07T10:00:00Z" AND severity >= ERROR`,
+			expected: `(labels.agent_id = "agent-123" OR labels."scion.agent.id" = "agent-123") AND (labels.broker_id = "broker-east-1" OR labels."scion.broker.id" = "broker-east-1") AND timestamp >= "2026-03-07T10:00:00Z" AND severity >= ERROR`,
 		},
 		{
 			name: "project ID filter",
@@ -96,7 +97,7 @@ func TestBuildLogFilter(t *testing.T) {
 				AgentID:   "agent-123",
 				ProjectID: "project-abc",
 			},
-			expected: `labels.agent_id = "agent-123" AND labels.project_id = "project-abc"`,
+			expected: `(labels.agent_id = "agent-123" OR labels."scion.agent.id" = "agent-123") AND labels.project_id = "project-abc"`,
 		},
 		{
 			name:     "severity clause uses the table constant",
@@ -106,7 +107,7 @@ func TestBuildLogFilter(t *testing.T) {
 		{
 			name:     "unknown severity writes no clause",
 			opts:     LogQueryOptions{AgentID: "agent-123", Severity: "INFO OR true"},
-			expected: `labels.agent_id = "agent-123"`,
+			expected: `(labels.agent_id = "agent-123" OR labels."scion.agent.id" = "agent-123")`,
 		},
 		{
 			name:     "non-ASCII severity writes no clause",
@@ -203,7 +204,7 @@ func TestBuildLogFilter_LogID(t *testing.T) {
 				AgentID: "agent-123",
 			},
 			projectID: "my-project",
-			expected:  `(logName = "projects/my-project/logs/scion-server" OR logName = "projects/my-project/logs/scion-agents" OR logName = "projects/my-project/logs/scion-messages" OR logName = "projects/my-project/logs/scion-artifacts") AND labels.agent_id = "agent-123"`,
+			expected:  `(logName = "projects/my-project/logs/scion-server" OR logName = "projects/my-project/logs/scion-agents" OR logName = "projects/my-project/logs/scion-messages" OR logName = "projects/my-project/logs/scion-artifacts") AND (labels.agent_id = "agent-123" OR labels."scion.agent.id" = "agent-123")`,
 		},
 		{
 			name: "message log uses ID-based sender and recipient filter",
@@ -328,7 +329,7 @@ func TestBuildLogFilter_HubName(t *testing.T) {
 				Severity: "ERROR",
 			},
 			projectID: "my-project",
-			expected:  `(logName = "projects/my-project/logs/scion-server" OR logName = "projects/my-project/logs/scion-agents" OR logName = "projects/my-project/logs/scion-messages" OR logName = "projects/my-project/logs/scion-artifacts") AND labels.agent_id = "agent-123" AND severity >= ERROR AND labels.hub = "scion-gteam"`,
+			expected:  `(logName = "projects/my-project/logs/scion-server" OR logName = "projects/my-project/logs/scion-agents" OR logName = "projects/my-project/logs/scion-messages" OR logName = "projects/my-project/logs/scion-artifacts") AND (labels.agent_id = "agent-123" OR labels."scion.agent.id" = "agent-123") AND severity >= ERROR AND labels.hub = "scion-gteam"`,
 		},
 		{
 			name: "HubName filter without project ID",
@@ -504,8 +505,36 @@ func TestLogQueryOptionsTailCapping(t *testing.T) {
 	}
 	filter := BuildLogFilter(opts)
 	// Tail should not appear in the filter string
-	if filter != `labels.agent_id = "test"` {
+	if filter != `(labels.agent_id = "test" OR labels."scion.agent.id" = "test")` {
 		t.Errorf("BuildLogFilter() = %q, tail should not be in filter", filter)
+	}
+}
+
+func TestNormalizeLogQueryResult_EmptyEntriesEncodesJSONArray(t *testing.T) {
+	tests := []struct {
+		name string
+		in   *LogQueryResult
+	}{
+		{name: "nil result", in: nil},
+		{name: "nil entries slice", in: &LogQueryResult{}},
+		{name: "empty entries slice", in: &LogQueryResult{Entries: []CloudLogEntry{}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := normalizeLogQueryResult(tt.in)
+			if got.Entries == nil {
+				t.Fatal("normalized Entries slice is nil, want non-nil empty slice")
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			const want = `{"entries":[],"hasMore":false}`
+			if string(raw) != want {
+				t.Errorf("JSON = %s, want %s", raw, want)
+			}
+		})
 	}
 }
 
