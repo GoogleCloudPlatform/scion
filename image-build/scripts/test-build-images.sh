@@ -1686,6 +1686,7 @@ for sig_case in "INT:130" "TERM:143"; do
   mkdir -p "${sig_tmp}"
   present
   set +e
+  # shellcheck disable=SC2016 # inner bash -c expands $$, $1, "$@"
   OUT="$(cd "${TMP}" && ${sigreset[@]+"${sigreset[@]}"} bash -c 'echo "$$" > "$1"; shift; exec "$@"' _ "${sig_tmp}/bi.pid" \
     env -i PATH="${STUBBIN}:${TOOLBIN}" HOME="${TMP}/home" TMPDIR="${sig_tmp}" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GCLOUD_PROJECT=p \
