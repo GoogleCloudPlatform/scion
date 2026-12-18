@@ -84,18 +84,35 @@ ipv6_enabled() {
     return 1
 }
 
-resolv_conf_ipv6_nameservers() {
+# resolv_conf_nameservers prints each distinct nameserver address in
+# resolv.conf (SCION_FW_RESOLV_CONF overrides the path) that the validator
+# function named by $1 accepts, in file order. Comments, other keywords,
+# malformed lines and addresses the validator rejects are skipped.
+resolv_conf_nameservers() {
+    local validator="$1"
     local resolv_conf="${SCION_FW_RESOLV_CONF:-/etc/resolv.conf}"
     [ -r "$resolv_conf" ] || return 0
-    local line kw addr
+    local line kw addr seen=" "
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%%#*}"
         line="${line%%;*}"
         IFS=$' \t' read -r kw addr _ <<< "$line" || continue
-        if [ "${kw:-}" = "nameserver" ] && [ -n "${addr:-}" ] && valid_ipv6 "$addr"; then
+        if [ "${kw:-}" = "nameserver" ] && [ -n "${addr:-}" ] && "$validator" "$addr"; then
+            case "$seen" in
+                *" $addr "*) continue ;;
+            esac
+            seen+="$addr "
             printf '%s\n' "$addr"
         fi
     done < "$resolv_conf"
+}
+
+resolv_conf_ipv4_nameservers() {
+    resolv_conf_nameservers valid_ipv4
+}
+
+resolv_conf_ipv6_nameservers() {
+    resolv_conf_nameservers valid_ipv6
 }
 
 # 0. Validate optional policy environment inputs before touching any rules or network
@@ -136,6 +153,23 @@ case "${SCION_INIT_FIREWALL_ALLOW_SSH:-}" in
         ;;
 esac
 
+# DNS egress is allowed only to the nameservers in resolv.conf, so refuse
+# before touching any rules when it lists none that can be used. The arrays are
+# filled with read loops rather than mapfile so the script also runs under
+# bash 3.2 (the macOS /bin/bash used by the firewalltest harness).
+IPV4_NAMESERVERS=()
+while IFS= read -r ns; do
+    IPV4_NAMESERVERS+=("$ns")
+done < <(resolv_conf_ipv4_nameservers)
+IPV6_NAMESERVERS=()
+while IFS= read -r ns; do
+    IPV6_NAMESERVERS+=("$ns")
+done < <(resolv_conf_ipv6_nameservers)
+if [ "${#IPV4_NAMESERVERS[@]}" -eq 0 ] && [ "${#IPV6_NAMESERVERS[@]}" -eq 0 ]; then
+    echo "ERROR: no valid IPv4 or IPv6 nameserver in ${SCION_FW_RESOLV_CONF:-/etc/resolv.conf}; refusing to install the egress firewall" >&2
+    exit 1
+fi
+
 # 1. Configure IPv6 default-drop first so IPv6 is never left open during setup
 IPV6_FILTERED=0
 if command -v ip6tables >/dev/null 2>&1 && ip6tables -w -S >/dev/null 2>&1; then
@@ -145,10 +179,12 @@ if command -v ip6tables >/dev/null 2>&1 && ip6tables -w -S >/dev/null 2>&1; then
     ip6tables -w -A OUTPUT -o lo -j ACCEPT
     ip6tables -w -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
     ip6tables -w -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
-    while IFS= read -r ns; do
-        [ -n "$ns" ] || continue
-        ip6tables -w -A OUTPUT -p udp -d "$ns" --dport 53 -j ACCEPT
-    done < <(resolv_conf_ipv6_nameservers)
+    if [ "${#IPV6_NAMESERVERS[@]}" -gt 0 ]; then
+        for ns in "${IPV6_NAMESERVERS[@]}"; do
+            ip6tables -w -A OUTPUT -p udp -d "$ns" --dport 53 -j ACCEPT
+            ip6tables -w -A OUTPUT -p tcp -d "$ns" --dport 53 -j ACCEPT
+        done
+    fi
     ip6tables -w -P INPUT DROP
     ip6tables -w -P FORWARD DROP
     ip6tables -w -P OUTPUT DROP
@@ -183,11 +219,20 @@ else
     echo "No Docker DNS rules to restore"
 fi
 
-# Allow DNS and localhost before any restrictions
-# Allow outbound DNS
-iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
-# Allow inbound DNS responses
-iptables -A INPUT -p udp --sport 53 -j ACCEPT
+# Allow DNS only to the resolv.conf nameservers (UDP, and TCP for truncated
+# answers), never to port 53 on any host. Replies match the
+# ESTABLISHED,RELATED rule below, so there is no inbound source-port rule.
+# Scion agents use Docker's default bridge, where resolv.conf lists the
+# host's upstream nameservers. On a user-defined Docker network it lists only
+# the embedded resolver 127.0.0.11, which forwards to non-loopback upstreams
+# from inside this namespace; those queries are rejected, so the
+# api.github.com check at the end fails and the install fails closed.
+if [ "${#IPV4_NAMESERVERS[@]}" -gt 0 ]; then
+    for ns in "${IPV4_NAMESERVERS[@]}"; do
+        iptables -A OUTPUT -p udp -d "$ns" --dport 53 -j ACCEPT
+        iptables -A OUTPUT -p tcp -d "$ns" --dport 53 -j ACCEPT
+    done
+fi
 # Allow outbound SSH only when explicitly enabled
 if [ "$ALLOW_SSH" -eq 1 ]; then
     iptables -A OUTPUT -p tcp --dport 22 -j ACCEPT
