@@ -783,6 +783,9 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 		}
 
 		// 11b. Start embedded MCP server listener if configured (server.mcp.enabled / --enable-mcp).
+		if ops := hubSrv.GetOperationalSettings(); ops != nil {
+			applyStartupMCPLayer1(cfg, ops.Snapshot(), cmd.Flags().Changed("enable-mcp"))
+		}
 		if cfg.MCP.Enabled {
 			if err := startEmbeddedMCPServer(ctx, shutdownSeq, shutdownPlan.httpDrainContext, mcpStop, cfg, hubSrv, &wg, errCh); err != nil {
 				return shutdownSeq.startupErr(ctx, err)
@@ -2420,6 +2423,36 @@ func validateMCPStartup(cfg *config.GlobalConfig, hubEnabled bool) error {
 	return err
 }
 
+// applyStartupMCPLayer1 overlays DB-backed Layer-1 MCP listener settings from
+// the initial OperationalSettings snapshot onto cfg.MCP before launching the
+// embedded MCP listener. An explicit --enable-mcp CLI flag retains precedence
+// over the stored enabled boolean.
+func applyStartupMCPLayer1(cfg *config.GlobalConfig, snap hub.Layer1Snapshot, enableMCPFlagSet bool) {
+	if cfg == nil {
+		return
+	}
+	if !enableMCPFlagSet && snap.MCPEnabled != nil {
+		cfg.MCP.Enabled = *snap.MCPEnabled
+	}
+	if snap.MCPPath != "" {
+		cfg.MCP.Path = snap.MCPPath
+	}
+	if snap.MCPPublicURL != "" {
+		cfg.MCP.PublicURL = snap.MCPPublicURL
+	}
+	if len(snap.MCPAllowedOrigins) > 0 {
+		cfg.MCP.AllowedOrigins = append([]string(nil), snap.MCPAllowedOrigins...)
+	}
+	if snap.MCPMaxStreamsPerPrincipal != nil {
+		cfg.MCP.MaxStreamsPerPrincipal = *snap.MCPMaxStreamsPerPrincipal
+	}
+	if snap.MCPStreamWait != "" {
+		if d, err := time.ParseDuration(snap.MCPStreamWait); err == nil && d > 0 && d <= config.MaxMCPStreamWait {
+			cfg.MCP.StreamWait = d
+		}
+	}
+}
+
 func mcpListenParams(cfg *config.GlobalConfig) (host string, port int, path string) {
 	host = cfg.MCP.Host
 	if host == "" {
@@ -2449,13 +2482,19 @@ func launchMCPServer(
 	errCh chan<- error,
 ) error {
 	mcpHost, mcpPort, mcpPath := mcpListenParams(cfg)
+	mcpPublicURL := cfg.MCP.PublicURL
+	if hubEndpoint != "" {
+		if envPublicURL := strings.TrimSpace(os.Getenv(mcpPublicURLEnvVar)); envPublicURL != "" {
+			mcpPublicURL = envPublicURL
+		}
+	}
 	ver := version.Short()
 
 	mcpSrv, err := mcpserver.New(mcpserver.Options{
 		Host:                   mcpHost,
 		Port:                   mcpPort,
 		Path:                   mcpPath,
-		PublicURL:              cfg.MCP.PublicURL,
+		PublicURL:              mcpPublicURL,
 		AllowedOrigins:         cfg.MCP.AllowedOrigins,
 		MaxStreamsPerPrincipal: cfg.MCP.MaxStreamsPerPrincipal,
 		StreamWait:             cfg.MCP.StreamWait,
@@ -2477,8 +2516,8 @@ func launchMCPServer(
 		modeLabel = "standalone MCP server"
 		extra = fmt.Sprintf(", hub_endpoint=%s", hubEndpoint)
 	}
-	if cfg.MCP.PublicURL != "" {
-		log.Printf("Starting %s on %s:%d (path=%s%s, public_url=%s)", modeLabel, mcpHost, mcpPort, mcpPath, extra, cfg.MCP.PublicURL)
+	if mcpPublicURL != "" {
+		log.Printf("Starting %s on %s:%d (path=%s%s, public_url=%s)", modeLabel, mcpHost, mcpPort, mcpPath, extra, mcpPublicURL)
 	} else {
 		log.Printf("Starting %s on %s:%d (path=%s%s)", modeLabel, mcpHost, mcpPort, mcpPath, extra)
 	}
@@ -3038,6 +3077,10 @@ func (e operatorHubEndpoint) sourceLabel() string {
 // hubEndpointEnvVar is the environment variable that sets
 // server.hub.public_url (GlobalConfig hub.endpoint).
 const hubEndpointEnvVar = "SCION_SERVER_HUB_ENDPOINT"
+
+// mcpPublicURLEnvVar is the environment variable that sets
+// server.mcp.public_url on DB-less standalone MCP processes (!hubEnabled).
+const mcpPublicURLEnvVar = "SCION_SERVER_MCP_PUBLICURL"
 
 // resolveHubEndpoints reads the server.hub.public_url saved in the settings
 // database (hub processes only) and resolves the hub's endpoints from it and
@@ -4491,6 +4534,7 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 
 	snap := ops.Snapshot()
 	hub.ApplySnapshot(hubSrv, snap)
+	hub.ApplyStartupMCPFromSnapshot(hubSrv, snap)
 	hub.ApplyMaintenanceFromSnapshot(hubSrv, snap)
 
 	hubSrv.SetOperationalSettings(ops)
@@ -4566,7 +4610,7 @@ func checkLayer1ServerEnv(logger *slog.Logger, environ []string, role string, hu
 	if role != serverRoleRelay {
 		filtered := violations[:0]
 		for _, v := range violations {
-			if strings.EqualFold(v.Name, hubEndpointEnvVar) {
+			if strings.EqualFold(v.Name, hubEndpointEnvVar) || strings.EqualFold(v.Name, mcpPublicURLEnvVar) {
 				continue
 			}
 			filtered = append(filtered, v)

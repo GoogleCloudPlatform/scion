@@ -54,6 +54,10 @@ var layer1ServerEnvGuardAllowlist = map[string]map[string]bool{
 		"SCION_SERVER_ADMIN_MODE":          true,
 		"SCION_SERVER_MAINTENANCE_MESSAGE": true,
 	},
+	// Docs: standalone MCP container (no Hub/DB) uses SCION_SERVER_MCP_PUBLICURL.
+	"docs-site/src/content/docs/hosted/ha/mcp-standalone.md": {
+		"SCION_SERVER_MCP_PUBLICURL": true,
+	},
 	// Docs: broker-only SCION_SERVER_HUB_ENDPOINT exception + verbatim deprecation warning quote.
 	"docs-site/src/content/docs/hosted/user/multiple-hubs.md": {
 		"SCION_SERVER_HUB_ENDPOINT": true,

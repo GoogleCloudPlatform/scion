@@ -154,6 +154,16 @@
       "server.hub.start_create_unconfirmed_hold"
     ],
     "maintenance": [],
+    "mcp": [
+      "server.mcp.enabled",
+      "server.mcp.path",
+      "server.mcp.public_url",
+      "server.mcp.allowed_origins",
+      "server.mcp.max_streams_per_principal",
+      "server.mcp.stream_wait",
+      "server.mcp.oauth",
+      "server.mcp.oauth.static_clients"
+    ],
     "messaging": [],
     "notifications": [
       "server.notification_channels"
@@ -297,7 +307,9 @@
     "server.hub.image_digests_file",
     "server.hub.init_firewall",
     "server.relay",
-    "server.mcp"
+    "server.mcp.host",
+    "server.mcp.port",
+    "server.mcp.hub_endpoint"
   ],
   "file_keys": [
     "active_profile",

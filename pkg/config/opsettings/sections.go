@@ -209,6 +209,29 @@ func (j JiraSettings) WithDefaults() JiraSettings {
 // SCIMSectionName is the Layer-1 operational settings section name for SCIM 2.0.
 const SCIMSectionName = "scim"
 
+// MCPSectionName is the Layer-1 operational settings section name for the MCP server.
+const MCPSectionName = "mcp"
+
+// MCPOAuthSettings holds the Layer-1 MCP OAuth 2.1 Authorization Server settings
+// (server.mcp.oauth). Static clients are live-reloadable across replicas via
+// OperationalSettings.
+type MCPOAuthSettings struct {
+	StaticClients []config.V1ServerMCPOAuthStaticClientConfig `json:"static_clients,omitempty"`
+}
+
+// MCPSettings holds the Layer-1 MCP server settings (server.mcp).
+// Listener bind host/port and standalone hub_endpoint remain Layer-0;
+// hub_endpoint is never API-writable.
+type MCPSettings struct {
+	Enabled                *bool             `json:"enabled,omitempty"`
+	Path                   string            `json:"path,omitempty"`
+	PublicURL              string            `json:"public_url,omitempty"`
+	AllowedOrigins         []string          `json:"allowed_origins,omitempty"`
+	MaxStreamsPerPrincipal *int              `json:"max_streams_per_principal,omitempty"`
+	StreamWait             string            `json:"stream_wait,omitempty"`
+	OAuth                  *MCPOAuthSettings `json:"oauth,omitempty"`
+}
+
 // Compiled defaults and bounds for SCIMSettings.
 const (
 	SCIMDefaultEnabled = false

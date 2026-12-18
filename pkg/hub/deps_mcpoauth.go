@@ -22,6 +22,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -44,6 +45,14 @@ func (d mcpOAuthDeps) MCPPath() string { return d.s.config.MCPPath }
 func (d mcpOAuthDeps) WebPublicURL() string { return d.s.HubEndpoints().Public }
 
 func (d mcpOAuthDeps) StaticClients() []config.MCPOAuthStaticClientConfig {
+	if ops := d.s.GetOperationalSettings(); ops != nil {
+		if clients, ok := ops.MCPOAuthStaticClients(); ok {
+			return clients
+		}
+		if _, inDB := ops.rawSection(opsettings.MCPSectionName); inDB {
+			return nil
+		}
+	}
 	return d.s.config.MCPOAuthStaticClients
 }
 
