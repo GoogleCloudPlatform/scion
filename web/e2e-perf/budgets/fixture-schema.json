@@ -74,6 +74,8 @@
         "experiments.hub.k8s_workload_identity_setup:boolean",
         "experiments.hub.large_uploads:boolean",
         "experiments.hub.mcp_client_auth:boolean",
+        "experiments.hub.mcp_oauth:boolean",
+        "experiments.hub.mcp_server:boolean",
         "experiments.hub.message_policies:boolean",
         "experiments.hub.project_template_overrides:boolean",
         "experiments.hub.scim_provisioning:boolean",

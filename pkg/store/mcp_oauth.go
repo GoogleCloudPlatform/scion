@@ -219,8 +219,10 @@ type MCPOAuthStore interface {
 	ConsumeMCPOAuthAuthCodeAndMintTokens(ctx context.Context, codeID string, now time.Time, accessToken *MCPOAuthAccessToken, refreshToken *MCPOAuthRefreshToken) (bool, error)
 
 	GetMCPOAuthGrant(ctx context.Context, id string) (*MCPOAuthGrant, error)
+	ListMCPOAuthGrantsByUser(ctx context.Context, userID string) ([]*MCPOAuthGrant, error)
 	RevokeMCPOAuthGrantFamily(ctx context.Context, grantID string, now time.Time) error
 	RevokeMCPOAuthForUser(ctx context.Context, userID string, now time.Time) (int, error)
+	RevokeMCPOAuthGrantFamilyForUser(ctx context.Context, grantID, userID string, now time.Time) (bool, error)
 
 	GetMCPOAuthAccessToken(ctx context.Context, id string) (*MCPOAuthAccessToken, error)
 	GetMCPOAuthAccessTokenByHash(ctx context.Context, keyHash string) (*MCPOAuthAccessToken, error)

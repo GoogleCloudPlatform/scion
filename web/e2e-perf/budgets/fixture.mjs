@@ -207,6 +207,8 @@ export function buildFixture() {
           'hub.k8s_workload_identity_setup': false,
           'hub.large_uploads': false,
           'hub.mcp_client_auth': false,
+          'hub.mcp_oauth': false,
+          'hub.mcp_server': false,
           'hub.message_policies': false,
           'hub.project_template_overrides': false,
           'hub.scim_provisioning': false,

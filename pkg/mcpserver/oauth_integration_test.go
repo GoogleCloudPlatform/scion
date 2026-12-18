@@ -902,3 +902,239 @@ func TestOAuth21_RefreshRotationAndRevokeProxy(t *testing.T) {
 		t.Fatalf("expected 401 after /oauth/revoke, got %d: %s", mcpRec.Code, mcpRec.Body.String())
 	}
 }
+
+func TestMCPOAuth_GrantsAPI_SessionOnlyAndRevocation(t *testing.T) {
+	ctx := context.Background()
+	const publicURL = "https://mcp.example.com/mcp"
+	const clientID = "scion-grants-e2e"
+	const redirectURI = "http://127.0.0.1:41239/callback"
+
+	hubSrv, mcpSrv, st, ops := newOAuthIntegrationStack(t, publicURL, []config.MCPOAuthStaticClientConfig{
+		{
+			ClientID:     clientID,
+			ClientName:   "Grants E2E Client",
+			RedirectURIs: []string{"http://127.0.0.1/callback"},
+		},
+	})
+	setExperiments(t, st, ops, map[string]bool{
+		experiments.MCPServer: true,
+		experiments.MCPOAuth:  true,
+	})
+
+	aliceID := uuid.NewString()
+	bobID := uuid.NewString()
+	for _, u := range []*store.User{
+		{ID: aliceID, Email: "alice@example.com", DisplayName: "Alice", Role: store.UserRoleAdmin, Status: "active", Kind: store.UserKindHuman},
+		{ID: bobID, Email: "bob@example.com", DisplayName: "Bob", Role: store.UserRoleMember, Status: "active", Kind: store.UserKindHuman},
+	} {
+		if err := st.CreateUser(ctx, u); err != nil {
+			t.Fatalf("CreateUser %s: %v", u.Email, err)
+		}
+	}
+
+	aliceJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID: aliceID, Email: "alice@example.com", DisplayName: "Alice", Role: store.UserRoleAdmin, ClientType: hub.ClientTypeWeb,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken alice: %v", err)
+	}
+	bobJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID: bobID, Email: "bob@example.com", DisplayName: "Bob", Role: store.UserRoleMember, ClientType: hub.ClientTypeWeb,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken bob: %v", err)
+	}
+
+	// Mint an OAuth grant + scion_oat_* token for Alice through the real OAuth flow.
+	verifier := "grants-e2e-verifier-012345678901234567890123456789012"
+	authQ := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {clientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {oauthPKCES256(verifier)},
+		"code_challenge_method": {"S256"},
+		"resource":              {publicURL},
+		"scope":                 {"mcp:messaging"},
+	}
+	authReq := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQ.Encode(), nil)
+	authReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	rec := httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, authReq)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("authorize status = %d, want 302", rec.Code)
+	}
+	consentID := strings.TrimPrefix(rec.Header().Get("Location"), "/oauth/consent/")
+
+	approveReq := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+consentID, strings.NewReader(`{"decision":"approve","boundary_kind":"hub"}`))
+	approveReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	approveReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, approveReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var approveOut struct {
+		RedirectURL string `json:"redirect_url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &approveOut); err != nil {
+		t.Fatalf("unmarshal approve: %v", err)
+	}
+	cbURL, _ := url.Parse(approveOut.RedirectURL)
+	code := cbURL.Query().Get("code")
+
+	tokForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"client_id":     {clientID},
+		"code_verifier": {verifier},
+		"resource":      {publicURL},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(rec, tokReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("token status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var tokResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tokResp); err != nil {
+		t.Fatalf("unmarshal token: %v", err)
+	}
+	oauthToken := tokResp.AccessToken
+
+	// Add Alice to hub-members and create a project via Hub API so she gets a
+	// project-owner binding and can mint a valid UAT (scion_pat_*).
+	if grp, err := st.GetGroupBySlug(ctx, "hub-members"); err == nil && grp != nil {
+		_ = st.AddGroupMember(ctx, &store.GroupMember{
+			GroupID:    grp.ID,
+			MemberType: "user",
+			MemberID:   aliceID,
+			Role:       store.GroupMemberRoleMember,
+		})
+	}
+	createProjReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(`{"name":"Grants Test Project","slug":"grants-test-project"}`))
+	createProjReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	createProjReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, createProjReq)
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("create project status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var projOut struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &projOut); err != nil {
+		t.Fatalf("unmarshal project: %v", err)
+	}
+	uatBody := `{"name":"test-pat","boundary":{"kind":"project","projectId":"` + projOut.ID + `"},"scopes":["project:read"]}`
+	uatReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens", strings.NewReader(uatBody))
+	uatReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	uatReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, uatReq)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create UAT status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var uatResp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &uatResp); err != nil {
+		t.Fatalf("unmarshal UAT: %v", err)
+	}
+
+	// Create a valid recorded agent JWT to verify agent refusal (403, not 401).
+	agentID := uuid.NewString()
+	if err := st.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "grants-agent",
+		Name:      "grants-agent",
+		ProjectID: projOut.ID,
+		Phase:     "running",
+	}); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	agentToken, agentCred, err := hubSrv.GetAgentTokenService().SignAgentToken(hub.AgentTokenGrant{
+		AgentID:   agentID,
+		ProjectID: projOut.ID,
+		Scopes:    []hub.AgentTokenScope{hub.ScopeAgentStatusUpdate},
+	}, "run-1")
+	if err != nil {
+		t.Fatalf("SignAgentToken: %v", err)
+	}
+	if err := st.CreateAgentCredential(ctx, agentCred); err != nil {
+		t.Fatalf("CreateAgentCredential: %v", err)
+	}
+
+	// 1. Non-session credentials (OAuth token, UAT, agent token) are refused on GET /api/v1/users/me/oauth-grants.
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{name: "oauth_access_token", token: oauthToken},
+		{name: "uat_pat", token: uatResp.Token},
+		{name: "agent_token", token: agentToken},
+	} {
+		t.Run("refuse_"+tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/users/me/oauth-grants", nil)
+			r.Header.Set("Authorization", "Bearer "+tc.token)
+			rec := httptest.NewRecorder()
+			hubSrv.Handler().ServeHTTP(rec, r)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("GET oauth-grants with %s: status = %d, want 403 (%s)", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// 2. Interactive user JWT lists Alice's grant.
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/users/me/oauth-grants", nil)
+	listReq.Header.Set("Authorization", "Bearer "+aliceJWT)
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, listReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET oauth-grants status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Grants []struct {
+			ID         string `json:"id"`
+			ClientID   string `json:"client_id"`
+			ClientName string `json:"client_name"`
+		} `json:"grants"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal grants: %v", err)
+	}
+	if len(listResp.Grants) != 1 || listResp.Grants[0].ClientID != clientID {
+		t.Fatalf("unexpected grants list: %+v", listResp.Grants)
+	}
+	grantID := listResp.Grants[0].ID
+
+	// 3. Bob cannot delete Alice's grant (404).
+	bobDel := httptest.NewRequest(http.MethodDelete, "/api/v1/users/me/oauth-grants/"+grantID, nil)
+	bobDel.Header.Set("Authorization", "Bearer "+bobJWT)
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, bobDel)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("Bob DELETE Alice's grant status = %d, want 404", rec.Code)
+	}
+
+	// 4. Alice revokes her grant; subsequent MCP request with the scion_oat_* token fails with 401.
+	aliceDel := httptest.NewRequest(http.MethodDelete, "/api/v1/users/me/oauth-grants/"+grantID, nil)
+	aliceDel.Header.Set("Authorization", "Bearer "+aliceJWT)
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, aliceDel)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("Alice DELETE grant status = %d, want 204 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Verify /api/v1/auth/me immediately rejects the revoked scion_oat_* token.
+	meReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+oauthToken)
+	rec = httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(rec, meReq)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked scion_oat_* on /api/v1/auth/me: status = %d, want 401", rec.Code)
+	}
+}

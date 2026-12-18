@@ -306,6 +306,8 @@ var EntryPointExemptions = []EntryPointExemption{
 	{Pattern: "/api/v1/mcp-oauth/register", Kind: ExemptionPublicEndpoint, Reason: "MCP OAuth 2.1 RFC 7591 dynamic client registration, public clients only, rate-limited, experiment-gated", Owner: "route_metadata.go"},
 	{Pattern: "/api/v1/mcp-oauth/revoke", Kind: ExemptionPublicEndpoint, Reason: "MCP OAuth 2.1 RFC 7009 token revocation, pre-authentication (client_id + token ownership check, 200 OK no-oracle), experiment-gated", Owner: "route_metadata.go"},
 	{Pattern: "/api/v1/oauth/consent/{id}", Kind: ExemptionAuthenticationOnly, Reason: "MCP OAuth 2.1 interactive human web-session consent view and approval, inline session and project-membership checks in handler, experiment-gated", Owner: "route_metadata.go", Response: ResponseCredential},
+	{Pattern: "/api/v1/users/me/oauth-grants", Kind: ExemptionAuthenticationOnly, Reason: "List caller's own MCP OAuth 2.1 connected-app grants, interactive human session-only, experiment-gated", Owner: "route_metadata.go"},
+	{Pattern: "/api/v1/users/me/oauth-grants/{id}", Kind: ExemptionAuthenticationOnly, Reason: "Revoke caller's own MCP OAuth 2.1 connected-app grant and tokens atomically, interactive human session-only with CSRF guard, experiment-gated", Owner: "route_metadata.go"},
 	{Pattern: "GET /.well-known/openid-configuration", Kind: ExemptionPublicEndpoint, Reason: "OIDC discovery, public standard", Owner: "route_metadata.go"},
 	{Pattern: "GET /.well-known/jwks.json", Kind: ExemptionPublicEndpoint, Reason: "OIDC JWKS, public standard", Owner: "route_metadata.go"},
 

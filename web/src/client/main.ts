@@ -54,6 +54,7 @@ import {
   ACCESS_CONSTRAINTS_FLAG,
   MCP_CLIENT_AUTH_FLAG,
   isFeatureEnabled,
+  mcpOAuthEnabled,
 } from '../utils/feature-flags.js';
 import { resolveBrokerRoute } from './broker-routes.js';
 import { applyServerFeatureFlags } from './server-feature-flags.js';
@@ -734,6 +735,11 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/profile-tokens.js'),
   },
   {
+    pattern: /^\/profile\/connected-apps$/,
+    tag: 'scion-page-profile-connected-apps',
+    load: () => import('../components/pages/profile-connected-apps.js'),
+  },
+  {
     pattern: /^\/profile\/telegram$/,
     tag: 'scion-page-profile-telegram',
     load: () => import('../components/pages/profile-telegram.js'),
@@ -895,6 +901,12 @@ const ROUTES: RouteConfig[] = [
     tag: 'scion-page-command-request',
     load: () => import('../components/pages/command-request.js'),
   },
+  {
+    // Standalone MCP OAuth 2.1 consent page.
+    pattern: /^\/oauth\/consent\/[^/]+$/,
+    tag: 'scion-page-oauth-consent',
+    load: () => import('../components/pages/oauth-consent.js'),
+  },
   // Chat mode routes (Phase 5 — top-level chat)
   {
     pattern: /^\/chat$/,
@@ -939,6 +951,7 @@ const STANDALONE_ROUTE_TITLES = new Map<string, string>([
   ['scion-login-page', 'Login'],
   ['scion-page-invite', 'Invite'],
   ['scion-page-onboarding', 'Setup'],
+  ['scion-page-oauth-consent', 'Authorize MCP App'],
 ]);
 
 /**
@@ -954,6 +967,7 @@ const PROFILE_ROUTES = new Set([
   'scion-page-profile-settings',
   'scion-page-profile-budgets',
   'scion-page-profile-tokens',
+  'scion-page-profile-connected-apps',
   'scion-page-profile-telegram',
   'scion-page-profile-teams',
   'scion-page-profile-discord',
@@ -1276,6 +1290,9 @@ function resolveRoute(path: string): RouteConfig {
         return NOT_FOUND_ROUTE;
       }
       if (route.tag === 'scion-page-agent-mcp-auth' && !isFeatureEnabled(MCP_CLIENT_AUTH_FLAG)) {
+        return NOT_FOUND_ROUTE;
+      }
+      if (route.tag === 'scion-page-profile-connected-apps' && !mcpOAuthEnabled()) {
         return NOT_FOUND_ROUTE;
       }
       return route;

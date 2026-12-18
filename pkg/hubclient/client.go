@@ -80,6 +80,9 @@ type Client interface {
 	// Tokens returns the user access token operations interface.
 	Tokens() TokenService
 
+	// MCPGrants returns the user MCP OAuth 2.1 connected-apps grant operations interface.
+	MCPGrants() MCPGrantService
+
 	// Subscriptions returns the notification subscription operations interface.
 	Subscriptions() SubscriptionService
 
@@ -423,6 +426,11 @@ func (c *client) Auth() AuthService {
 // Tokens returns the user access token operations interface.
 func (c *client) Tokens() TokenService {
 	return c.tokens
+}
+
+// MCPGrants returns the user MCP OAuth 2.1 connected-apps grant operations interface.
+func (c *client) MCPGrants() MCPGrantService {
+	return &mcpGrantService{c: c}
 }
 
 // Notifications returns the notification operations interface.

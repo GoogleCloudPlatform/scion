@@ -594,6 +594,32 @@ export function mcpClientAuthEnabled(): boolean {
 }
 
 /**
+ * MCP OAuth 2.1 Authorization Server (hub.mcp_oauth, ptone/scion#11964):
+ * gates the Settings -> Connected MCP Apps UI for managing authorized MCP
+ * clients. Requires `hub.mcp_server` as well: the hub enforces both
+ * experiments on all MCP OAuth and grant-management routes (404 while off).
+ * Presentation only. Default OFF.
+ */
+export const MCP_OAUTH_FLAG = 'hub.mcp_oauth';
+
+/** Whether MCP OAuth Connected Apps UI surfaces are enabled in this session. */
+export function mcpOAuthEnabled(): boolean {
+  return mcpServerEnabled() && isFeatureEnabled(MCP_OAUTH_FLAG);
+}
+
+/**
+ * MCP server (hub.mcp_server, ptone/scion#8137): exposes the server-layer
+ * MCP server experiment flag for UI presentation alongside `hub.mcp_oauth`.
+ * Presentation only. Default OFF.
+ */
+export const MCP_SERVER_FLAG = 'hub.mcp_server';
+
+/** Whether the MCP server experiment is enabled in this session. */
+export function mcpServerEnabled(): boolean {
+  return isFeatureEnabled(MCP_SERVER_FLAG);
+}
+
+/**
  * Project message policies (hub.message_policies, ptone/scion#8047):
  * exposes the message-policies experiment flag for UI presentation.
  * Presentation only: the hub enforces the experiment (404 when off) and

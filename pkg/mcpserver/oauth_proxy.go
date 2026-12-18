@@ -16,8 +16,11 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -32,19 +35,22 @@ const (
 	oauthScopeMessaging    = "mcp:messaging"
 )
 
+var errOAuthProxyTransportAuth = errors.New("mcpserver: bridge transport auth failed")
+
 // ProxyOAuth forwards a non-browser OAuth 2.1 AS/PRM request from the MCP
 // listener to the Hub's internal /api/v1/mcp-oauth/* endpoint over the
 // configured RoundTripper (InProcessTransport in embedded mode; transportauth
 // HTTP in standalone mode).
 func (b *hubBackend) ProxyOAuth(ctx context.Context, method, hubPath string, headers http.Header, body io.Reader) (*http.Response, error) {
 	if b.transportAuthErr != nil {
-		return nil, b.transportAuthErr
+		return nil, fmt.Errorf("%w: %v", errOAuthProxyTransportAuth, b.transportAuthErr)
 	}
 	targetURL := strings.TrimRight(b.baseURL, "/") + hubPath
 	req, err := http.NewRequestWithContext(ctx, method, targetURL, body)
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set(HeaderScionClient, ClientHeaderValue)
 	if headers != nil {
 		if ct := headers.Get("Content-Type"); ct != "" {
 			req.Header.Set("Content-Type", ct)
@@ -55,17 +61,38 @@ func (b *hubBackend) ProxyOAuth(ctx context.Context, method, hubPath string, hea
 	}
 	if b.transportAuthSrc != nil {
 		if err := transportauth.ApplyHeaders(req.Header, b.transportAuthSrc, b.transportAuthMode); err != nil {
-			return nil, fmt.Errorf("mcpserver: acquire transport auth token: %w", err)
+			return nil, fmt.Errorf("%w: acquire transport auth token: %v", errOAuthProxyTransportAuth, err)
 		}
 	}
 	return b.newHTTPClient().Do(req)
 }
 
+// isJSONMediaType reports whether the Content-Type header declares JSON
+// (application/json or any +json structured syntax suffix).
+func isJSONMediaType(contentType string) bool {
+	ct := strings.TrimSpace(contentType)
+	if ct == "" {
+		return false
+	}
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	mt = strings.ToLower(mt)
+	return mt == "application/json" || strings.HasSuffix(mt, "+json")
+}
+
 // handleOAuthProxy mounts a non-browser OAuth endpoint on the MCP listener and
 // proxies it to hubPath on the Hub.
 func (s *Server) handleOAuthProxy(hubPath string) http.HandlerFunc {
+	requireNoStore := strings.HasPrefix(hubPath, "/api/v1/mcp-oauth/token") ||
+		strings.HasPrefix(hubPath, "/api/v1/mcp-oauth/register") ||
+		strings.HasPrefix(hubPath, "/api/v1/mcp-oauth/revoke")
+
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.shuttingDown.Load() {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Pragma", "no-cache")
 			writeJSONError(w, http.StatusServiceUnavailable, "service_unavailable", "MCP server is shutting down")
 			return
 		}
@@ -76,19 +103,55 @@ func (s *Server) handleOAuthProxy(hubPath string) http.HandlerFunc {
 		})
 		resp, err := s.backend.ProxyOAuth(ctx, r.Method, hubPath, r.Header, io.LimitReader(r.Body, MaxRequestBodyBytes))
 		if err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Pragma", "no-cache")
+			if errors.Is(err, errOAuthProxyTransportAuth) {
+				s.logger.Warn("MCP OAuth proxy transport auth failed", "hub_path", hubPath, "error", err)
+				writeJSONError(w, http.StatusServiceUnavailable, "upstream_auth_failed", "upstream Hub proxy rejected bridge transport credentials")
+				return
+			}
 			s.logger.Warn("MCP OAuth proxy request failed", "hub_path", hubPath, "error", err)
 			writeJSONError(w, http.StatusBadGateway, "upstream_unavailable", "unable to reach Hub OAuth endpoint")
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
 
+		bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, MaxRequestBodyBytes))
+		if err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Pragma", "no-cache")
+			s.logger.Warn("MCP OAuth proxy failed reading Hub response", "hub_path", hubPath, "error", err)
+			writeJSONError(w, http.StatusBadGateway, "upstream_unavailable", "failed to read Hub OAuth response")
+			return
+		}
+
+		// Preserve standalone upstream_auth_failed semantics: non-JSON 401/403
+		// responses come from an upstream proxy (IAP or Cloud Run invoker IAM)
+		// rejecting the bridge's transport credentials rather than Hub OAuth
+		// RFC 6749 JSON errors.
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			if !isJSONMediaType(resp.Header.Get("Content-Type")) || !json.Valid(bodyBytes) {
+				s.logger.Warn("MCP OAuth proxy upstream rejected bridge transport credentials",
+					"hub_path", hubPath,
+					"status", resp.StatusCode,
+				)
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Pragma", "no-cache")
+				writeJSONError(w, http.StatusServiceUnavailable, "upstream_auth_failed", "upstream Hub proxy rejected bridge transport credentials")
+				return
+			}
+		}
 		for _, h := range []string{"Content-Type", "Cache-Control", "Pragma", "Allow", "Retry-After"} {
 			if v := resp.Header.Get(h); v != "" {
 				w.Header().Set(h, v)
 			}
 		}
+		if requireNoStore {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Pragma", "no-cache")
+		}
 		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, io.LimitReader(resp.Body, MaxRequestBodyBytes))
+		_, _ = w.Write(bodyBytes)
 	}
 }
 

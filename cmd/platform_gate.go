@@ -361,6 +361,10 @@ var windowsAllowed = map[string]bool{
 	"hub.scim.tokens.create": true,
 	"hub.scim.tokens.revoke": true,
 	"hub.scim.tokens.delete": true,
+	// MCP OAuth 2.1 connected-apps grant management: pure Hub API calls, no local writes.
+	"hub.mcp-grants":        true,
+	"hub.mcp-grants.list":   true,
+	"hub.mcp-grants.revoke": true,
 	// hub.secret.migrate is deliberately absent: it is a hub-server-host admin
 	// tool that opens the local hub database read-write (schema migration, WAL)
 	// and can write a foreign-key snapshot next to it

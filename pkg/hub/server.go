@@ -9995,6 +9995,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/mcp-oauth/revoke", s.guarded("/api/v1/mcp-oauth/revoke", s.handleMCPOAuthRevoke))
 	s.mux.HandleFunc("/oauth/authorize", s.guarded("/oauth/authorize", s.handleMCPOAuthAuthorize))
 	s.mux.HandleFunc("/api/v1/oauth/consent/{id}", s.guarded("/api/v1/oauth/consent/{id}", s.handleMCPOAuthConsent))
+	s.mux.HandleFunc("/api/v1/users/me/oauth-grants", s.guarded("/api/v1/users/me/oauth-grants", s.handleUserMeOAuthGrants))
+	s.mux.HandleFunc("/api/v1/users/me/oauth-grants/{id}", s.guarded("/api/v1/users/me/oauth-grants/{id}", s.handleUserMeOAuthGrantByID))
 
 	// Generic signed webhook ingress (unauthenticated — scion_v1 HMAC signature,
 	// hub.triggers experiment-gated). Checked per request inside handleWebhookIngress
