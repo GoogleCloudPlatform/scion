@@ -57,6 +57,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
@@ -288,8 +289,9 @@ func (r *KubernetesRuntime) ExecUser() string {
 // resolveNamespace determines the authoritative namespace for a pod across
 // managedNamespaces() (DefaultNamespace plus any AllowedNamespaces), or across
 // all namespaces when ListAllNamespaces is enabled. It returns pod.Namespace
-// directly (never trusting pod annotations) and fails closed if the same bare
-// pod name matches pods in more than one namespace. Falls back to
+// directly (never trusting pod annotations), fails closed if the same bare pod
+// name matches pods in more than one namespace, and returns cluster-wide list
+// errors rather than falling back silently. Falls back to
 // effectiveDefaultNamespace() when no matching pod is found.
 func (r *KubernetesRuntime) resolveNamespace(ctx context.Context, podName string) (string, error) {
 	defaultNS := r.effectiveDefaultNamespace()
@@ -306,41 +308,41 @@ func (r *KubernetesRuntime) resolveNamespace(ctx context.Context, podName string
 		matches = append(matches, ns)
 	}
 
-	for _, ns := range r.managedNamespaces() {
-		pod, err := r.Client.Clientset.CoreV1().Pods(ns).Get(ctx, podName, metav1.GetOptions{})
-		if err == nil {
-			podNS := pod.Namespace
-			if podNS == "" {
-				podNS = ns
+	if r.ListAllNamespaces {
+		// Search across all namespaces in a single cluster-wide list call.
+		// Project-scoped pods have Name="<project>--<agent>" while their
+		// scion.name label holds only the bare slug "<agent>", so select by
+		// scion.name label presence and metadata.name field selector.
+		pods, err := r.Client.Clientset.CoreV1().Pods("").List(ctx, metav1.ListOptions{
+			LabelSelector: "scion.name",
+			FieldSelector: fields.OneTermEqualSelector("metadata.name", podName).String(),
+		})
+		if err != nil {
+			return "", fmt.Errorf("listing pods across namespaces to resolve %q: %w", podName, err)
+		}
+		for _, p := range pods.Items {
+			if p.Name == podName {
+				recordMatch(p.Namespace)
 			}
-			recordMatch(podNS)
+		}
+	} else {
+		for _, ns := range r.managedNamespaces() {
+			pod, err := r.Client.Clientset.CoreV1().Pods(ns).Get(ctx, podName, metav1.GetOptions{})
+			if err == nil {
+				podNS := pod.Namespace
+				if podNS == "" {
+					podNS = ns
+				}
+				recordMatch(podNS)
+			}
 		}
 	}
+
 	if len(matches) == 1 {
 		return matches[0], nil
 	}
 	if len(matches) > 1 {
 		return "", fmt.Errorf("ambiguous pod name %q found in multiple namespaces (%s); specify namespace/pod", podName, strings.Join(matches, ", "))
-	}
-
-	// If ListAllNamespaces is enabled, search across all namespaces.
-	if r.ListAllNamespaces {
-		pods, err := r.Client.Clientset.CoreV1().Pods("").List(ctx, metav1.ListOptions{
-			LabelSelector: fmt.Sprintf("scion.name=%s", podName),
-		})
-		if err == nil {
-			for _, p := range pods.Items {
-				if p.Name == podName {
-					recordMatch(p.Namespace)
-				}
-			}
-			if len(matches) == 1 {
-				return matches[0], nil
-			}
-			if len(matches) > 1 {
-				return "", fmt.Errorf("ambiguous pod name %q found in multiple namespaces (%s); specify namespace/pod", podName, strings.Join(matches, ", "))
-			}
-		}
 	}
 
 	return defaultNS, nil
@@ -4735,6 +4737,13 @@ func k8sAttachCommand(annotations map[string]string) ([]string, error) {
 	return ExecAsUserCmd(username, "tmux attach -t scion"), nil
 }
 
+func (r *KubernetesRuntime) agentNamespace(a api.AgentInfo) string {
+	if a.Kubernetes != nil && a.Kubernetes.Namespace != "" {
+		return a.Kubernetes.Namespace
+	}
+	return r.effectiveDefaultNamespace()
+}
+
 func (r *KubernetesRuntime) Attach(ctx context.Context, id string) error {
 	var namespace string
 	podName := id
@@ -4765,7 +4774,8 @@ func (r *KubernetesRuntime) Attach(ctx context.Context, id string) error {
 
 	var matched []api.AgentInfo
 	for _, a := range agents {
-		if explicitNamespace && a.Kubernetes != nil && a.Kubernetes.Namespace != "" && a.Kubernetes.Namespace != namespace {
+		agentNS := r.agentNamespace(a)
+		if explicitNamespace && agentNS != namespace {
 			continue
 		}
 		if a.ContainerID == podName || a.Name == podName {
@@ -4779,11 +4789,7 @@ func (r *KubernetesRuntime) Attach(ctx context.Context, id string) error {
 	if len(matched) > 1 && !explicitNamespace {
 		var namespaces []string
 		for _, a := range matched {
-			ns := r.effectiveDefaultNamespace()
-			if a.Kubernetes != nil && a.Kubernetes.Namespace != "" {
-				ns = a.Kubernetes.Namespace
-			}
-			namespaces = append(namespaces, ns)
+			namespaces = append(namespaces, r.agentNamespace(a))
 		}
 		return fmt.Errorf("ambiguous agent %q found in multiple namespaces (%s); specify namespace/pod", id, strings.Join(namespaces, ", "))
 	}
@@ -4793,11 +4799,7 @@ func (r *KubernetesRuntime) Attach(ctx context.Context, id string) error {
 	// (e.g., "sciontest--hello" instead of just "hello") and its listed namespace.
 	podName = agent.ContainerID
 	if !explicitNamespace {
-		if agent.Kubernetes != nil && agent.Kubernetes.Namespace != "" {
-			namespace = agent.Kubernetes.Namespace
-		} else {
-			namespace = r.effectiveDefaultNamespace()
-		}
+		namespace = r.agentNamespace(*agent)
 	}
 
 	// For Kubernetes, we want to ensure it is in Running phase

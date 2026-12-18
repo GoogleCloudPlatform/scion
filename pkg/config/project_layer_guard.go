@@ -106,14 +106,64 @@ func projectTierAllowed(root string) bool {
 	return projectTierRoots[strings.ToLower(root)] == classAllow
 }
 
-// isDeniedProjectNestedKey reports whether a dot-delimited koanf leaf path
-// under an otherwise-allowed top-level root is operator-only and must not be
-// read from project-tier settings files.
-func isDeniedProjectNestedKey(key string) bool {
-	parts := strings.Split(key, ".")
-	return len(parts) == 3 &&
-		strings.EqualFold(parts[0], "runtimes") &&
-		strings.EqualFold(parts[2], "allowed_namespaces")
+// deniedRuntimeFieldKey identifies an operator-only field under a runtime entry
+// (runtimes.<name>.allowed_namespaces) directly in k.Raw(), preserving exact
+// map keys including dotted runtime names (e.g. "prod.k8s") and case variants.
+type deniedRuntimeFieldKey struct {
+	root    string
+	runtime string
+	field   string
+}
+
+func (k deniedRuntimeFieldKey) path() string {
+	return k.root + "." + k.runtime + "." + k.field
+}
+
+// collectDeniedRuntimeFields walks raw directly (without dot-splitting) and
+// returns every operator-only runtime field (runtimes.<name>.allowed_namespaces,
+// including dotted runtime names, nested maps/slices, and case variants) with
+// deep-copied values.
+func collectDeniedRuntimeFields(raw map[string]any) map[deniedRuntimeFieldKey]any {
+	found := make(map[deniedRuntimeFieldKey]any)
+	for root, rootVal := range raw {
+		if !strings.EqualFold(root, "runtimes") {
+			continue
+		}
+		runtimesMap, ok := rootVal.(map[string]any)
+		if !ok {
+			continue
+		}
+		for rtName, rtVal := range runtimesMap {
+			rtEntry, ok := rtVal.(map[string]any)
+			if !ok {
+				continue
+			}
+			for field, fieldVal := range rtEntry {
+				if !strings.EqualFold(field, "allowed_namespaces") {
+					continue
+				}
+				fk := deniedRuntimeFieldKey{root: root, runtime: rtName, field: field}
+				found[fk] = deepCopyKoanfValue(fieldVal)
+			}
+		}
+	}
+	return found
+}
+
+func sortDeniedRuntimeFieldKeys(keys []deniedRuntimeFieldKey) {
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].root != keys[j].root {
+			return keys[i].root < keys[j].root
+		}
+		if keys[i].runtime != keys[j].runtime {
+			return keys[i].runtime < keys[j].runtime
+		}
+		return keys[i].field < keys[j].field
+	})
+}
+
+func matchesPathPrefix(key, prefix string) bool {
+	return key == prefix || strings.HasPrefix(key, prefix+".")
 }
 
 // projectLayerGuard snapshots denied top-level roots and operator-only nested
@@ -130,28 +180,27 @@ type projectLayerGuard struct {
 	// snapSources holds source attributions of keys under denied roots before
 	// project layers loaded.
 	snapSources map[string]string
-	// snapNested holds deep-copied values of operator-only nested keys (such
-	// as runtimes.<name>.allowed_namespaces) present before project layers
-	// loaded.
-	snapNested map[string]any
-	// snapNestedSources holds source attributions of operator-only nested keys
-	// before project layers loaded.
-	snapNestedSources map[string]string
+	// snapRuntimeFields holds deep-copied values of operator-only runtime
+	// fields (such as runtimes.<name>.allowed_namespaces, including dotted
+	// runtime names) present before project layers loaded.
+	snapRuntimeFields map[deniedRuntimeFieldKey]any
+	// snapRuntimeSources holds source attributions of operator-only runtime
+	// fields before project layers loaded.
+	snapRuntimeSources map[string]string
 	// restoreRootFn defaults to defaultRestoreProjectRoot and may be
 	// overridden in tests to exercise restore-failure handling.
 	restoreRootFn func(k *koanf.Koanf, root string, val any) error
 }
 
 // guardProjectLayers captures every non-allowed top-level root and operator-only
-// nested key currently in k (defaults and global layers) along with its source
-// attribution.
+// runtime field currently in k (defaults and global layers) along with its
+// source attribution.
 func guardProjectLayers(k *koanf.Koanf, sources map[string]string) *projectLayerGuard {
 	g := &projectLayerGuard{
-		snapRaw:           make(map[string]any),
-		snapLeaves:        make(map[string]any),
-		snapSources:       make(map[string]string),
-		snapNested:        make(map[string]any),
-		snapNestedSources: make(map[string]string),
+		snapRaw:            make(map[string]any),
+		snapLeaves:         make(map[string]any),
+		snapSources:        make(map[string]string),
+		snapRuntimeSources: make(map[string]string),
 	}
 	raw := k.Raw()
 	for root := range topLevelRoots(k, raw) {
@@ -162,21 +211,23 @@ func guardProjectLayers(k *koanf.Koanf, sources map[string]string) *projectLayer
 			g.snapRaw[root] = deepCopyKoanfValue(val)
 		}
 	}
+	g.snapRuntimeFields = collectDeniedRuntimeFields(raw)
 	for _, key := range k.Keys() {
 		root := rootOfKey(key)
 		if !projectTierAllowed(root) {
 			g.snapLeaves[key] = deepCopyKoanfValue(k.Get(key))
-			continue
-		}
-		if isDeniedProjectNestedKey(key) {
-			g.snapNested[key] = deepCopyKoanfValue(k.Get(key))
 		}
 	}
 	for key, src := range sources {
 		if !projectTierAllowed(rootOfKey(key)) {
 			g.snapSources[key] = src
-		} else if isDeniedProjectNestedKey(key) {
-			g.snapNestedSources[key] = src
+			continue
+		}
+		for fk := range g.snapRuntimeFields {
+			if matchesPathPrefix(key, fk.path()) {
+				g.snapRuntimeSources[key] = src
+				break
+			}
 		}
 	}
 	return g
@@ -237,7 +288,7 @@ func (g *projectLayerGuard) restore(k *koanf.Koanf, sources map[string]string, f
 
 		k.Delete(root)
 		for src := range sources {
-			if src == root || strings.HasPrefix(src, root+".") {
+			if matchesPathPrefix(src, root) {
 				delete(sources, src)
 			}
 		}
@@ -248,7 +299,7 @@ func (g *projectLayerGuard) restore(k *koanf.Koanf, sources map[string]string, f
 			}
 			if sources != nil {
 				for key, src := range g.snapSources {
-					if key == root || strings.HasPrefix(key, root+".") {
+					if matchesPathPrefix(key, root) {
 						sources[key] = src
 					}
 				}
@@ -256,39 +307,84 @@ func (g *projectLayerGuard) restore(k *koanf.Koanf, sources map[string]string, f
 		}
 	}
 
-	nestedSet := make(map[string]struct{})
-	for _, key := range k.Keys() {
-		if isDeniedProjectNestedKey(key) {
-			nestedSet[key] = struct{}{}
-		}
+	// Strip and restore operator-only runtime fields directly on k.Raw() so
+	// dotted runtime names (e.g. "prod.k8s"), nested maps, slices, and case
+	// variants are handled uniformly without duplicating child subkeys in
+	// droppedKeys.
+	raw = k.Raw()
+	curFields := collectDeniedRuntimeFields(raw)
+	fieldSet := make(map[deniedRuntimeFieldKey]struct{}, len(curFields)+len(g.snapRuntimeFields))
+	for fk := range curFields {
+		fieldSet[fk] = struct{}{}
 	}
-	for key := range g.snapNested {
-		nestedSet[key] = struct{}{}
+	for fk := range g.snapRuntimeFields {
+		fieldSet[fk] = struct{}{}
 	}
-	sortedNested := make([]string, 0, len(nestedSet))
-	for key := range nestedSet {
-		sortedNested = append(sortedNested, key)
+	sortedFields := make([]deniedRuntimeFieldKey, 0, len(fieldSet))
+	for fk := range fieldSet {
+		sortedFields = append(sortedFields, fk)
 	}
-	sort.Strings(sortedNested)
-	for _, key := range sortedNested {
-		hasCur := k.Exists(key)
-		curVal := k.Get(key)
-		snapVal, hasSnap := g.snapNested[key]
+	sortDeniedRuntimeFieldKeys(sortedFields)
+
+	dirtyRoots := make(map[string]struct{})
+	for _, fk := range sortedFields {
+		curVal, hasCur := curFields[fk]
+		snapVal, hasSnap := g.snapRuntimeFields[fk]
+		path := fk.path()
 		if hasCur && (!hasSnap || !reflect.DeepEqual(curVal, snapVal)) {
-			droppedKeys = append(droppedKeys, key)
+			droppedKeys = append(droppedKeys, path)
 		}
-		k.Delete(key)
-		if sources != nil {
-			delete(sources, key)
+		for src := range sources {
+			if matchesPathPrefix(src, path) {
+				delete(sources, src)
+			}
 		}
 		if hasSnap {
-			if err := k.Load(confmap.Provider(map[string]any{key: deepCopyKoanfValue(snapVal)}, "."), nil); err != nil {
-				return fmt.Errorf("restoring %s: %w", key, err)
+			if hasCur && reflect.DeepEqual(curVal, snapVal) {
+				continue
 			}
-			if sources != nil {
-				if src, ok := g.snapNestedSources[key]; ok {
-					sources[key] = src
+			rtMap, ok := raw[fk.root].(map[string]any)
+			if !ok {
+				rtMap = make(map[string]any)
+				raw[fk.root] = rtMap
+			}
+			rtEntry, ok := rtMap[fk.runtime].(map[string]any)
+			if !ok {
+				rtEntry = make(map[string]any)
+				rtMap[fk.runtime] = rtEntry
+			}
+			rtEntry[fk.field] = deepCopyKoanfValue(snapVal)
+			dirtyRoots[fk.root] = struct{}{}
+			continue
+		}
+		// Project-only denied field: remove it and prune empty runtime entry.
+		if rtMap, ok := raw[fk.root].(map[string]any); ok {
+			if rtEntry, ok := rtMap[fk.runtime].(map[string]any); ok {
+				delete(rtEntry, fk.field)
+				if len(rtEntry) == 0 {
+					delete(rtMap, fk.runtime)
 				}
+			}
+		}
+		dirtyRoots[fk.root] = struct{}{}
+	}
+
+	if sources != nil {
+		for key, src := range g.snapRuntimeSources {
+			sources[key] = src
+		}
+	}
+
+	sortedDirtyRoots := make([]string, 0, len(dirtyRoots))
+	for rtRoot := range dirtyRoots {
+		sortedDirtyRoots = append(sortedDirtyRoots, rtRoot)
+	}
+	sort.Strings(sortedDirtyRoots)
+	for _, rtRoot := range sortedDirtyRoots {
+		k.Delete(rtRoot)
+		if rtMap, ok := raw[rtRoot].(map[string]any); ok && len(rtMap) > 0 {
+			if err := restoreFn(k, rtRoot, rtMap); err != nil {
+				return fmt.Errorf("restoring %s: %w", rtRoot, err)
 			}
 		}
 	}
@@ -297,9 +393,9 @@ func (g *projectLayerGuard) restore(k *koanf.Koanf, sources map[string]string, f
 	return nil
 }
 
-// stripDeniedProjectRoots removes every non-allowed top-level root from a
-// single-file project-tier koanf instance (used by LoadProjectSettingsFromDir)
-// and emits the same deduped warning.
+// stripDeniedProjectRoots removes every non-allowed top-level root and
+// operator-only runtime field from a single-file project-tier koanf instance
+// (used by LoadProjectSettingsFromDir) and emits the same deduped warning.
 func stripDeniedProjectRoots(k *koanf.Koanf, files []string) {
 	raw := k.Raw()
 	roots := topLevelRoots(k, raw)
@@ -330,16 +426,38 @@ func stripDeniedProjectRoots(k *koanf.Koanf, files []string) {
 		k.Delete(root)
 	}
 
-	var deniedNested []string
-	for _, key := range k.Keys() {
-		if isDeniedProjectNestedKey(key) {
-			deniedNested = append(deniedNested, key)
-		}
+	raw = k.Raw()
+	curFields := collectDeniedRuntimeFields(raw)
+	sortedFields := make([]deniedRuntimeFieldKey, 0, len(curFields))
+	for fk := range curFields {
+		sortedFields = append(sortedFields, fk)
 	}
-	sort.Strings(deniedNested)
-	for _, key := range deniedNested {
-		droppedKeys = append(droppedKeys, key)
-		k.Delete(key)
+	sortDeniedRuntimeFieldKeys(sortedFields)
+
+	dirtyRoots := make(map[string]struct{})
+	for _, fk := range sortedFields {
+		droppedKeys = append(droppedKeys, fk.path())
+		if rtMap, ok := raw[fk.root].(map[string]any); ok {
+			if rtEntry, ok := rtMap[fk.runtime].(map[string]any); ok {
+				delete(rtEntry, fk.field)
+				if len(rtEntry) == 0 {
+					delete(rtMap, fk.runtime)
+				}
+			}
+		}
+		dirtyRoots[fk.root] = struct{}{}
+	}
+
+	sortedDirtyRoots := make([]string, 0, len(dirtyRoots))
+	for rtRoot := range dirtyRoots {
+		sortedDirtyRoots = append(sortedDirtyRoots, rtRoot)
+	}
+	sort.Strings(sortedDirtyRoots)
+	for _, rtRoot := range sortedDirtyRoots {
+		k.Delete(rtRoot)
+		if rtMap, ok := raw[rtRoot].(map[string]any); ok && len(rtMap) > 0 {
+			_ = defaultRestoreProjectRoot(k, rtRoot, rtMap)
+		}
 	}
 
 	warnProjectGuardKeysOnce(files, droppedKeys)
