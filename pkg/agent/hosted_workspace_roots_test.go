@@ -863,3 +863,57 @@ func TestHostedExternalProjectConfigDir_StrictRejectsOversizeAndSymlinkScion(t *
 		assert.Equal(t, filepath.Join(tmpHome, ".scion", "project-configs", "valid-app__11111111", ".scion"), extDir)
 	})
 }
+
+func TestValidateHostedAbsoluteWorkspace_ReasonCodes(t *testing.T) {
+	ctx := context.Background()
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	projA := filepath.Join(tmpHome, ".scion", "projects", "proj-a")
+	projAWS := filepath.Join(projA, "workspace")
+	require.NoError(t, os.MkdirAll(projAWS, 0o755))
+	outsideDir := filepath.Join(t.TempDir(), "outside")
+	require.NoError(t, os.MkdirAll(outsideDir, 0o755))
+
+	assertReason := func(t *testing.T, err error, wantReason string) {
+		t.Helper()
+		require.Error(t, err)
+		var lf *runtime.LaunchFailure
+		require.ErrorAs(t, err, &lf)
+		assert.Equal(t, api.LaunchCodeWorkspaceNotPermitted, lf.Code)
+		assert.Equal(t, wantReason, lf.Reason)
+	}
+
+	t.Run("project_path_unresolved for empty projectPath", func(t *testing.T) {
+		assertReason(t, ValidateHostedAbsoluteWorkspace(ctx, "", projAWS), api.WorkspaceNotPermittedReasonProjectPathUnresolved)
+	})
+
+	t.Run("project_path_unresolved preserves retired marker error for unwrapping", func(t *testing.T) {
+		retiredProj := filepath.Join(tmpHome, ".scion", "projects", "retired-proj")
+		require.NoError(t, os.MkdirAll(retiredProj, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(retiredProj, ".scion"), []byte("project-id: 11111111-2222-3333-4444-555555555555\nproject-slug: retired-proj\n"), 0o644))
+
+		err := ValidateHostedAbsoluteWorkspace(ctx, retiredProj, retiredProj)
+		assertReason(t, err, api.WorkspaceNotPermittedReasonProjectPathUnresolved)
+		assert.ErrorIs(t, err, config.ErrRetiredProjectMarker)
+	})
+
+	t.Run("roots_unresolved for uninitialized outside project", func(t *testing.T) {
+		assertReason(t, ValidateHostedAbsoluteWorkspace(ctx, outsideDir, outsideDir), api.WorkspaceNotPermittedReasonRootsUnresolved)
+	})
+
+	t.Run("outside_permitted_roots for path outside project root", func(t *testing.T) {
+		assertReason(t, ValidateHostedAbsoluteWorkspace(ctx, projA, outsideDir), api.WorkspaceNotPermittedReasonOutsidePermittedRoots)
+	})
+
+	t.Run("invalid_source for NUL byte in workspace path", func(t *testing.T) {
+		assertReason(t, ValidateHostedAbsoluteWorkspace(ctx, projA, projAWS+"\x00bad"), api.WorkspaceNotPermittedReasonInvalidSource)
+	})
+
+	t.Run("invalid_source for disallowed path under project root", func(t *testing.T) {
+		disallowed := filepath.Join(projA, ".scion", "settings.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(disallowed), 0o755))
+		assertReason(t, ValidateHostedAbsoluteWorkspace(ctx, projA, disallowed), api.WorkspaceNotPermittedReasonInvalidSource)
+	})
+}

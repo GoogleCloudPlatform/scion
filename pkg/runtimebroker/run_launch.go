@@ -1081,6 +1081,11 @@ func classifyStartError(ctx context.Context, err error, templateSlug, lastStep, 
 			if lf.Step != "" {
 				step = lf.Step
 			}
+			if lf.Code == api.LaunchCodeWorkspaceNotPermitted {
+				if reason := api.NormalizeWorkspaceNotPermittedReason(lf.Reason); reason != "" {
+					return lf.Code, step, api.WorkspaceNotPermittedMessage(reason)
+				}
+			}
 			if reason := launchReasonEnum(lf.Reason); reason != "" {
 				if lf.Code == api.LaunchCodePodDisrupted {
 					// The fixed text stays the prefix (the CLI matches it to

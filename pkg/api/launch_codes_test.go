@@ -14,7 +14,10 @@
 
 package api
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestLaunchVocabularyValues pins the wire values of the launch steps and
 // codes: they are stored by the hub and shown to clients, and the existing
@@ -93,6 +96,52 @@ func TestLaunchVocabularyValues(t *testing.T) {
 	} {
 		if c.got != c.want {
 			t.Errorf("constant value %q, want %q", c.got, c.want)
+		}
+	}
+}
+
+func TestWorkspaceNotPermittedReasons(t *testing.T) {
+	reasons := []struct {
+		got  string
+		want string
+	}{
+		{WorkspaceNotPermittedReasonProjectPathUnresolved, "project_path_unresolved"},
+		{WorkspaceNotPermittedReasonRootsUnresolved, "roots_unresolved"},
+		{WorkspaceNotPermittedReasonOutsidePermittedRoots, "outside_permitted_roots"},
+		{WorkspaceNotPermittedReasonInvalidSource, "invalid_source"},
+	}
+	seenMessages := make(map[string]string, len(reasons))
+	for _, r := range reasons {
+		if r.got != r.want {
+			t.Errorf("constant = %q, want %q", r.got, r.want)
+		}
+		if norm := NormalizeWorkspaceNotPermittedReason(r.got); norm != r.got {
+			t.Errorf("NormalizeWorkspaceNotPermittedReason(%q) = %q, want %q", r.got, norm, r.got)
+		}
+		msg := WorkspaceNotPermittedMessage(r.got)
+		if msg == "" {
+			t.Errorf("WorkspaceNotPermittedMessage(%q) returned empty string", r.got)
+		}
+		if strings.ContainsAny(msg, `/\`) {
+			t.Errorf("WorkspaceNotPermittedMessage(%q) = %q must not contain path separators", r.got, msg)
+		}
+		if prev, dup := seenMessages[msg]; dup {
+			t.Errorf("WorkspaceNotPermittedMessage(%q) duplicates message for %q: %q", r.got, prev, msg)
+		}
+		seenMessages[msg] = r.got
+	}
+
+	// Unrecognized or path-bearing reasons normalize to "" and fall back to the generic message.
+	for _, bad := range []string{"", "unknown_reason", "/home/scion/.scion/projects/foo", "outside_permitted_roots\n"} {
+		if norm := NormalizeWorkspaceNotPermittedReason(bad); norm != "" {
+			t.Errorf("NormalizeWorkspaceNotPermittedReason(%q) = %q, want empty", bad, norm)
+		}
+		msg := WorkspaceNotPermittedMessage(bad)
+		if msg != WorkspaceNotPermittedMessage("") {
+			t.Errorf("WorkspaceNotPermittedMessage(%q) = %q, want generic fallback", bad, msg)
+		}
+		if strings.ContainsAny(msg, `/\`) {
+			t.Errorf("generic fallback message %q must not contain path separators", msg)
 		}
 	}
 }

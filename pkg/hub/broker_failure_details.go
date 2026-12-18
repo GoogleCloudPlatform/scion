@@ -116,6 +116,13 @@ func brokerFailureDetails(err error) map[string]interface{} {
 			return nil
 		}
 		return map[string]interface{}{api.BrokerErrorDetailCurrentRunID: current}
+	case api.LaunchCodeWorkspaceNotPermitted:
+		if reason, ok := str(api.BrokerErrDetailReason); ok {
+			if norm := api.NormalizeWorkspaceNotPermittedReason(reason); norm != "" {
+				return map[string]interface{}{api.BrokerErrDetailReason: norm}
+			}
+		}
+		return nil
 	}
 	return nil
 }

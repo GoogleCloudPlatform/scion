@@ -27,9 +27,26 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
+
+func decodeWorkspaceNotPermittedError(t *testing.T, w *httptest.ResponseRecorder) (code, msg, reason string) {
+	t.Helper()
+	var resp struct {
+		Error struct {
+			Code    string                 `json:"code"`
+			Message string                 `json:"message"`
+			Details map[string]interface{} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode error body %q: %v", w.Body.String(), err)
+	}
+	reason, _ = resp.Error.Details[api.BrokerErrDetailReason].(string)
+	return resp.Error.Code, resp.Error.Message, reason
+}
 
 // TestCreateAgent_HostedBrokerRefusesExternalAbsoluteWorkspace verifies L3: a
 // hosted broker given an absolute workspace outside its permitted roots via a
@@ -78,12 +95,15 @@ func TestCreateAgent_HostedBrokerRefusesExternalAbsoluteWorkspace(t *testing.T) 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
 	}
-	code, msg := decodeError(t, w)
+	code, msg, reason := decodeWorkspaceNotPermittedError(t, w)
 	if code != api.LaunchCodeWorkspaceNotPermitted {
 		t.Fatalf("code = %q, want %q", code, api.LaunchCodeWorkspaceNotPermitted)
 	}
-	if msg != launchFailureText[api.LaunchCodeWorkspaceNotPermitted] {
-		t.Fatalf("message = %q, want %q", msg, launchFailureText[api.LaunchCodeWorkspaceNotPermitted])
+	if reason != api.WorkspaceNotPermittedReasonProjectPathUnresolved {
+		t.Fatalf("reason = %q, want %q", reason, api.WorkspaceNotPermittedReasonProjectPathUnresolved)
+	}
+	if msg != api.WorkspaceNotPermittedMessage(reason) {
+		t.Fatalf("message = %q, want %q", msg, api.WorkspaceNotPermittedMessage(reason))
 	}
 	if strings.Contains(msg, outsideDir) || strings.Contains(msg, "external-host-dir") {
 		t.Fatalf("message %q must not leak host path", msg)
@@ -162,12 +182,15 @@ func TestCreateAgent_HostedBrokerRefusesExternalAbsoluteWorkspaceWithProjectPath
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
 			}
-			code, msg := decodeError(t, w)
+			code, msg, reason := decodeWorkspaceNotPermittedError(t, w)
 			if code != api.LaunchCodeWorkspaceNotPermitted {
 				t.Fatalf("code = %q, want %q", code, api.LaunchCodeWorkspaceNotPermitted)
 			}
-			if msg != launchFailureText[api.LaunchCodeWorkspaceNotPermitted] {
-				t.Fatalf("message = %q, want %q", msg, launchFailureText[api.LaunchCodeWorkspaceNotPermitted])
+			if reason != api.WorkspaceNotPermittedReasonRootsUnresolved {
+				t.Fatalf("reason = %q, want %q", reason, api.WorkspaceNotPermittedReasonRootsUnresolved)
+			}
+			if msg != api.WorkspaceNotPermittedMessage(reason) {
+				t.Fatalf("message = %q, want %q", msg, api.WorkspaceNotPermittedMessage(reason))
 			}
 			if strings.Contains(msg, outsideDir) || strings.Contains(msg, "external-host-dir") {
 				t.Fatalf("message %q must not leak host path", msg)
@@ -242,12 +265,15 @@ func TestReprovision_HostedBrokerRefusesExternalAbsoluteWorkspace(t *testing.T) 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
 	}
-	code, msg := decodeError(t, w)
+	code, msg, reason := decodeWorkspaceNotPermittedError(t, w)
 	if code != api.LaunchCodeWorkspaceNotPermitted {
 		t.Fatalf("code = %q, want %q", code, api.LaunchCodeWorkspaceNotPermitted)
 	}
-	if msg != launchFailureText[api.LaunchCodeWorkspaceNotPermitted] {
-		t.Fatalf("message = %q, want %q", msg, launchFailureText[api.LaunchCodeWorkspaceNotPermitted])
+	if reason != api.WorkspaceNotPermittedReasonOutsidePermittedRoots {
+		t.Fatalf("reason = %q, want %q", reason, api.WorkspaceNotPermittedReasonOutsidePermittedRoots)
+	}
+	if msg != api.WorkspaceNotPermittedMessage(reason) {
+		t.Fatalf("message = %q, want %q", msg, api.WorkspaceNotPermittedMessage(reason))
 	}
 	if strings.Contains(msg, outsideDir) || strings.Contains(msg, "external-reprov-dir") {
 		t.Fatalf("message %q must not leak host path", msg)
@@ -332,12 +358,15 @@ func TestRestartAgent_HostedBrokerRefusesExternalAbsoluteWorkspace(t *testing.T)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
 	}
-	code, msg := decodeError(t, w)
+	code, msg, reason := decodeWorkspaceNotPermittedError(t, w)
 	if code != api.LaunchCodeWorkspaceNotPermitted {
 		t.Fatalf("code = %q, want %q", code, api.LaunchCodeWorkspaceNotPermitted)
 	}
-	if msg != launchFailureText[api.LaunchCodeWorkspaceNotPermitted] {
-		t.Fatalf("message = %q, want %q", msg, launchFailureText[api.LaunchCodeWorkspaceNotPermitted])
+	if reason != api.WorkspaceNotPermittedReasonOutsidePermittedRoots {
+		t.Fatalf("reason = %q, want %q", reason, api.WorkspaceNotPermittedReasonOutsidePermittedRoots)
+	}
+	if msg != api.WorkspaceNotPermittedMessage(reason) {
+		t.Fatalf("message = %q, want %q", msg, api.WorkspaceNotPermittedMessage(reason))
 	}
 	if strings.Contains(msg, outsideDir) || strings.Contains(msg, "external-restart-dir") {
 		t.Fatalf("message %q must not leak host path", msg)
@@ -423,12 +452,15 @@ func TestCreateAgent_HostedBrokerPerProjectWorkspaceScoping(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
 		}
-		code, msg := decodeError(t, w)
+		code, msg, reason := decodeWorkspaceNotPermittedError(t, w)
 		if code != api.LaunchCodeWorkspaceNotPermitted {
 			t.Fatalf("code = %q, want %q", code, api.LaunchCodeWorkspaceNotPermitted)
 		}
-		if msg != launchFailureText[api.LaunchCodeWorkspaceNotPermitted] {
-			t.Fatalf("message = %q, want %q", msg, launchFailureText[api.LaunchCodeWorkspaceNotPermitted])
+		if reason == "" || api.NormalizeWorkspaceNotPermittedReason(reason) != reason {
+			t.Fatalf("reason = %q, want normalized WorkspaceNotPermittedReason", reason)
+		}
+		if msg != api.WorkspaceNotPermittedMessage(reason) {
+			t.Fatalf("message = %q, want %q", msg, api.WorkspaceNotPermittedMessage(reason))
 		}
 		if forbiddenSubstr != "" && strings.Contains(msg, forbiddenSubstr) {
 			t.Fatalf("message %q must not leak host path %q", msg, forbiddenSubstr)
@@ -640,12 +672,15 @@ func TestRestartAgent_HostedBrokerRefusesSiblingProjectWorkspace(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
 	}
-	code, msg := decodeError(t, w)
+	code, msg, reason := decodeWorkspaceNotPermittedError(t, w)
 	if code != api.LaunchCodeWorkspaceNotPermitted {
 		t.Fatalf("code = %q, want %q", code, api.LaunchCodeWorkspaceNotPermitted)
 	}
-	if msg != launchFailureText[api.LaunchCodeWorkspaceNotPermitted] {
-		t.Fatalf("message = %q, want %q", msg, launchFailureText[api.LaunchCodeWorkspaceNotPermitted])
+	if reason != api.WorkspaceNotPermittedReasonOutsidePermittedRoots {
+		t.Fatalf("reason = %q, want %q", reason, api.WorkspaceNotPermittedReasonOutsidePermittedRoots)
+	}
+	if msg != api.WorkspaceNotPermittedMessage(reason) {
+		t.Fatalf("message = %q, want %q", msg, api.WorkspaceNotPermittedMessage(reason))
 	}
 	if strings.Contains(msg, "proj-b") {
 		t.Fatalf("message %q must not leak sibling project path", msg)
@@ -653,4 +688,184 @@ func TestRestartAgent_HostedBrokerRefusesSiblingProjectWorkspace(t *testing.T) {
 	if runCalled {
 		t.Fatalf("runtime.Run must not be called when sibling workspace is refused on restart")
 	}
+}
+
+// TestCreateAgent_HostedBrokerMigratesRetiredMarkerBeforeWorkspaceCheck
+// verifies that a hosted broker create request carrying an absolute project
+// workspace for a pre-upgrade hub-managed project with a retired regular-file
+// .scion marker triggers launch-time layout repair before workspace validation:
+//   - with broker.layout_repair enabled, the marker is migrated to
+//     broker-workspaces and the legitimate project workspace clears the guard;
+//   - with broker.layout_repair disabled, the broker returns 412
+//     retired_project_layout without modifying disk (never 400
+//     workspace_not_permitted);
+//   - even when broker.layout_repair migrates the marker, an out-of-root
+//     absolute workspace is still refused with 400 workspace_not_permitted
+//     (outside_permitted_roots).
+func TestCreateAgent_HostedBrokerMigratesRetiredMarkerBeforeWorkspaceCheck(t *testing.T) {
+	const (
+		projSlug = "ptone-builder"
+		projID   = "b396d82e-b778-46a2-a185-5f4ca65cbcad"
+	)
+
+	setupRetiredProject := func(t *testing.T) (globalDir, projDir, extScionDir string, srv *Server) {
+		t.Helper()
+		setupTestScionEnv(t)
+
+		homeDir, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatalf("UserHomeDir: %v", err)
+		}
+		globalDir = filepath.Join(homeDir, ".scion")
+		projDir = filepath.Join(globalDir, "projects", projSlug)
+		extScionDir = filepath.Join(globalDir, "project-configs", projSlug+"__b396d82e", ".scion")
+		if err := os.MkdirAll(projDir, 0o755); err != nil {
+			t.Fatalf("mkdir projDir: %v", err)
+		}
+		if err := os.MkdirAll(extScionDir, 0o755); err != nil {
+			t.Fatalf("mkdir extScionDir: %v", err)
+		}
+		marker := "project-id: " + projID + "\nproject-name: " + projSlug + "\nproject-slug: " + projSlug + "\n"
+		if err := os.WriteFile(filepath.Join(projDir, ".scion"), []byte(marker), 0o644); err != nil {
+			t.Fatalf("write retired marker: %v", err)
+		}
+		settingsYAML := "workspace_path: " + projDir + "\n"
+		if err := os.WriteFile(filepath.Join(extScionDir, "settings.yaml"), []byte(settingsYAML), 0o644); err != nil {
+			t.Fatalf("write settings.yaml: %v", err)
+		}
+
+		rt := &runtime.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			RunFunc: func(_ context.Context, _ runtime.RunConfig) (string, error) {
+				return "unexpected-container", nil
+			},
+		}
+		mgr := agent.NewManager(rt)
+		cfg := testServerConfig()
+		cfg.BrokerID = "hosted-retired-marker-broker"
+		cfg.WorkstationMode = false
+		cfg.ForceRuntime = "docker"
+		srv = New(cfg, mgr, rt, config.RuntimeBuildRecord{})
+		endAsyncLaunchesAtCleanup(t, srv)
+		if err := srv.scanBrokerLayoutAtStartup(globalDir); err != nil {
+			t.Fatalf("scanBrokerLayoutAtStartup: %v", err)
+		}
+		return globalDir, projDir, extScionDir, srv
+	}
+
+	postCreate := func(t *testing.T, srv *Server, reqBody CreateAgentRequest) *httptest.ResponseRecorder {
+		t.Helper()
+		bodyBytes, err := json.Marshal(reqBody)
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(string(bodyBytes)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		return w
+	}
+
+	t.Run("layout_repair enabled migrates marker and passes workspace guard", func(t *testing.T) {
+		globalDir, projDir, _, srv := setupRetiredProject(t)
+
+		// Reprovision of a non-existent agent fails later with 409 conflict,
+		// proving the request migrated the marker and cleared the workspace guard.
+		w := postCreate(t, srv, CreateAgentRequest{
+			Name:          "coordinator",
+			ProjectID:     projID,
+			ProjectSlug:   projSlug,
+			ProvisionOnly: true,
+			Reprovision:   true,
+			Config: &CreateAgentConfig{
+				Workspace: projDir,
+				HubAgentDefaults: &api.HubAgentDefaults{
+					Experiments: []string{experiments.BrokerLayoutRepair},
+				},
+			},
+		})
+		if w.Code == http.StatusBadRequest {
+			code, _, _ := decodeWorkspaceNotPermittedError(t, w)
+			if code == api.LaunchCodeWorkspaceNotPermitted {
+				t.Fatalf("expected retired marker to migrate and clear workspace guard, got 400 workspace_not_permitted: %s", w.Body.String())
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(projDir, ".scion")); !os.IsNotExist(err) {
+			t.Fatalf("expected retired .scion marker to be removed after migration, lstat err = %v", err)
+		}
+		recordBytes, err := os.ReadFile(filepath.Join(globalDir, config.BrokerWorkspacesDir, projSlug))
+		if err != nil {
+			t.Fatalf("expected migrated broker-workspaces record: %v", err)
+		}
+		if strings.TrimSpace(string(recordBytes)) != projID {
+			t.Fatalf("broker-workspaces record = %q, want %q", strings.TrimSpace(string(recordBytes)), projID)
+		}
+	})
+
+	t.Run("layout_repair disabled returns 412 retired_project_layout without modifying disk", func(t *testing.T) {
+		_, projDir, _, srv := setupRetiredProject(t)
+
+		w := postCreate(t, srv, CreateAgentRequest{
+			Name:          "coordinator",
+			ProjectID:     projID,
+			ProjectSlug:   projSlug,
+			ProvisionOnly: true,
+			Reprovision:   true,
+			Config: &CreateAgentConfig{
+				Workspace:        projDir,
+				HubAgentDefaults: &api.HubAgentDefaults{},
+			},
+		})
+		if w.Code != http.StatusPreconditionFailed {
+			t.Fatalf("status = %d, want 412: %s", w.Code, w.Body.String())
+		}
+		code, msg := decodeError(t, w)
+		if code != api.LaunchCodeRetiredProjectLayout {
+			t.Fatalf("code = %q, want %q", code, api.LaunchCodeRetiredProjectLayout)
+		}
+		if !strings.Contains(msg, experiments.BrokerLayoutRepair) {
+			t.Fatalf("message %q must mention experiment %s", msg, experiments.BrokerLayoutRepair)
+		}
+		if _, err := os.Lstat(filepath.Join(projDir, ".scion")); err != nil {
+			t.Fatalf("expected retired marker to remain untouched when repair is disabled: %v", err)
+		}
+	})
+
+	t.Run("out-of-root workspace still refused after marker migration", func(t *testing.T) {
+		_, _, _, srv := setupRetiredProject(t)
+		outsideDir := filepath.Join(t.TempDir(), "outside-host-dir")
+		if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+			t.Fatalf("mkdir outsideDir: %v", err)
+		}
+
+		w := postCreate(t, srv, CreateAgentRequest{
+			Name:          "coordinator",
+			ProjectID:     projID,
+			ProjectSlug:   projSlug,
+			ProvisionOnly: true,
+			Reprovision:   true,
+			Config: &CreateAgentConfig{
+				Workspace: outsideDir,
+				HubAgentDefaults: &api.HubAgentDefaults{
+					Experiments: []string{experiments.BrokerLayoutRepair},
+				},
+			},
+		})
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+		}
+		code, msg, reason := decodeWorkspaceNotPermittedError(t, w)
+		if code != api.LaunchCodeWorkspaceNotPermitted {
+			t.Fatalf("code = %q, want %q", code, api.LaunchCodeWorkspaceNotPermitted)
+		}
+		if reason != api.WorkspaceNotPermittedReasonOutsidePermittedRoots {
+			t.Fatalf("reason = %q, want %q", reason, api.WorkspaceNotPermittedReasonOutsidePermittedRoots)
+		}
+		if msg != api.WorkspaceNotPermittedMessage(reason) {
+			t.Fatalf("message = %q, want %q", msg, api.WorkspaceNotPermittedMessage(reason))
+		}
+		if strings.Contains(msg, outsideDir) || strings.Contains(msg, "outside-host-dir") {
+			t.Fatalf("message %q must not leak host path", msg)
+		}
+	})
 }
