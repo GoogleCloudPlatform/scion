@@ -19,16 +19,20 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/spf13/cobra"
 )
 
+var validateBundleSource bool
+
 var projectBundleValidateCmd = &cobra.Command{
 	Use:   "validate <file|dir>",
 	Short: "Validate a project template bundle archive or directory offline",
 	Long: `Validate a project template bundle (.scion-project.tgz archive or unpacked
-directory) completely offline without contacting a Hub.
+directory) or a source-mode Scion Application directory (--source) completely
+offline without contacting a Hub.
 
 Runs structural checks against the bundle:
   - Size, file count, path length, and per-kind file limits
@@ -36,43 +40,66 @@ Runs structural checks against the bundle:
     custom tags, or multi-document streams)
   - Supported apiVersion and required manifest metadata
   - Integrity verification of every file (sha256, size, mode) against the
-    manifest files index
+    manifest files index (archive/directory mode)
+  - Source-mode tree safety (no symlinks or hardlinks), control-plane vs
+    data-plane indexing, skill version resolution, and hosted + default
+    data-plane limits (--source mode)
 
 Prints a manifest summary and canonical content digest on success.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runProjectBundleValidate(args[0], isJSONOutput(), cmd.OutOrStdout())
+		return runProjectBundleValidateWithOptions(args[0], projectBundleValidateOptions{
+			Source:  validateBundleSource,
+			JSONOut: isJSONOutput(),
+			Out:     cmd.OutOrStdout(),
+		})
 	},
 }
 
 func init() {
+	projectBundleValidateCmd.Flags().BoolVar(&validateBundleSource, "source", false, "Validate a source-mode Scion Application directory instead of a bundle archive")
+}
+
+type projectBundleValidateOptions struct {
+	Source  bool
+	JSONOut bool
+	Out     io.Writer
+}
+
+type bundleValidateAppSummary struct {
+	MountName   string   `json:"mountName"`
+	PathEnabled bool     `json:"pathEnabled"`
+	Platforms   []string `json:"platforms,omitempty"`
 }
 
 type bundleValidateSummary struct {
-	APIVersion          string   `json:"apiVersion"`
-	Name                string   `json:"name"`
-	DisplayName         string   `json:"displayName,omitempty"`
-	Version             string   `json:"version,omitempty"`
-	Description         string   `json:"description,omitempty"`
-	License             string   `json:"license,omitempty"`
-	Homepage            string   `json:"homepage,omitempty"`
-	Tags                []string `json:"tags,omitempty"`
-	TemplateCount       int      `json:"templateCount"`
-	HarnessConfigCount  int      `json:"harnessConfigCount"`
-	SkillCount          int      `json:"skillCount"`
-	SkillInjectionCount int      `json:"skillInjectionCount"`
-	EnvVarCount         int      `json:"envVarCount"`
-	RequiredSecretCount int      `json:"requiredSecretCount"`
-	SettingCount        int      `json:"settingCount"`
-	HasPreStartHook     bool     `json:"hasPreStartHook"`
-	HasReadme           bool     `json:"hasReadme"`
-	FileCount           int      `json:"fileCount"`
+	APIVersion            string                    `json:"apiVersion"`
+	Name                  string                    `json:"name"`
+	DisplayName           string                    `json:"displayName,omitempty"`
+	Version               string                    `json:"version,omitempty"`
+	Description           string                    `json:"description,omitempty"`
+	License               string                    `json:"license,omitempty"`
+	Homepage              string                    `json:"homepage,omitempty"`
+	Tags                  []string                  `json:"tags,omitempty"`
+	TemplateCount         int                       `json:"templateCount"`
+	HarnessConfigCount    int                       `json:"harnessConfigCount"`
+	SkillCount            int                       `json:"skillCount"`
+	SkillInjectionCount   int                       `json:"skillInjectionCount"`
+	EnvVarCount           int                       `json:"envVarCount"`
+	RequiredSecretCount   int                       `json:"requiredSecretCount"`
+	SettingCount          int                       `json:"settingCount"`
+	HasPreStartHook       bool                      `json:"hasPreStartHook"`
+	HasReadme             bool                      `json:"hasReadme"`
+	FileCount             int                       `json:"fileCount"`
+	ControlPlaneFileCount *int                      `json:"controlPlaneFileCount,omitempty"`
+	DataPlaneFileCount    *int                      `json:"dataPlaneFileCount,omitempty"`
+	Application           *bundleValidateAppSummary `json:"application,omitempty"`
 }
 
 type bundleValidateResult struct {
 	Valid     bool                   `json:"valid"`
 	Path      string                 `json:"path"`
-	Source    string                 `json:"source,omitempty"` // "file" or "directory"
+	Source    string                 `json:"source,omitempty"` // "file", "directory", or "source-directory"
 	Digest    string                 `json:"digest,omitempty"`
 	Manifest  *bundleValidateSummary `json:"manifest,omitempty"`
 	Error     string                 `json:"error,omitempty"`
@@ -81,9 +108,18 @@ type bundleValidateResult struct {
 }
 
 func runProjectBundleValidate(target string, jsonOut bool, out io.Writer) error {
+	return runProjectBundleValidateWithOptions(target, projectBundleValidateOptions{
+		JSONOut: jsonOut,
+		Out:     out,
+	})
+}
+
+func runProjectBundleValidateWithOptions(target string, opts projectBundleValidateOptions) error {
+	out := opts.Out
 	if out == nil {
 		out = os.Stdout
 	}
+	jsonOut := opts.JSONOut
 
 	info, err := os.Stat(target)
 	if err != nil {
@@ -91,21 +127,38 @@ func runProjectBundleValidate(target string, jsonOut bool, out io.Writer) error 
 	}
 
 	var (
-		source string
-		bundle *projectbundle.Bundle
+		source   string
+		bundle   *projectbundle.Bundle
+		idx      projectbundle.Index
+		hasIndex bool
 	)
-	limits := projectbundle.WorkstationLimits()
-	if info.IsDir() {
-		source = "directory"
-		bundle, err = projectbundle.ReadDir(target, limits)
-	} else {
-		source = "file"
-		f, openErr := os.Open(target)
-		if openErr != nil {
-			return emitBundleValidateError(out, target, source, jsonOut, fmt.Errorf("open bundle file %s: %w", target, openErr))
+	if opts.Source {
+		source = "source-directory"
+		if !info.IsDir() {
+			return emitBundleValidateError(out, target, source, jsonOut, &projectbundle.Error{
+				Code:    projectbundle.ErrCodeInvalidBundle,
+				Path:    target,
+				Message: "--source requires a directory path",
+			})
 		}
-		bundle, err = projectbundle.Read(f, limits)
-		_ = f.Close()
+		bundle, idx, err = projectbundle.ReadSourceDir(target, projectbundle.SourceLimits{
+			Limits: projectbundle.HostedLimits(),
+		})
+		hasIndex = true
+	} else {
+		limits := projectbundle.WorkstationLimits()
+		if info.IsDir() {
+			source = "directory"
+			bundle, err = projectbundle.ReadDir(target, limits)
+		} else {
+			source = "file"
+			f, openErr := os.Open(target)
+			if openErr != nil {
+				return emitBundleValidateError(out, target, source, jsonOut, fmt.Errorf("open bundle file %s: %w", target, openErr))
+			}
+			bundle, err = projectbundle.Read(f, limits)
+			_ = f.Close()
+		}
 	}
 	if err != nil {
 		return emitBundleValidateError(out, target, source, jsonOut, err)
@@ -133,6 +186,19 @@ func runProjectBundleValidate(target string, jsonOut bool, out io.Writer) error 
 		HasReadme:           bundle.Readme != "",
 		FileCount:           len(m.Files),
 	}
+	if hasIndex {
+		cpCount := len(idx.ControlPlane)
+		dpCount := len(idx.DataPlane)
+		summary.ControlPlaneFileCount = &cpCount
+		summary.DataPlaneFileCount = &dpCount
+	}
+	if m.Application != nil {
+		summary.Application = &bundleValidateAppSummary{
+			MountName:   m.Application.EffectiveMountName(m.Metadata.Name),
+			PathEnabled: m.Application.PathEnabled(),
+			Platforms:   m.Application.Platforms,
+		}
+	}
 
 	if jsonOut {
 		return writeJSONTo(out, bundleValidateResult{
@@ -158,6 +224,21 @@ func runProjectBundleValidate(target string, jsonOut bool, out io.Writer) error 
 		_, _ = fmt.Fprintf(out, "  Description: %s\n", safeLine(summary.Description))
 	}
 	_, _ = fmt.Fprintf(out, "  Digest:      %s\n", bundle.Digest)
+	if summary.Application != nil {
+		pathState := "disabled"
+		if summary.Application.PathEnabled {
+			pathState = "enabled"
+		}
+		appLine := fmt.Sprintf("mount /scion-volumes/%s, PATH %s", safeLine(summary.Application.MountName), pathState)
+		if len(summary.Application.Platforms) > 0 {
+			safePlats := make([]string, len(summary.Application.Platforms))
+			for i, p := range summary.Application.Platforms {
+				safePlats[i] = safeLine(p)
+			}
+			appLine += fmt.Sprintf(", platforms: %s", strings.Join(safePlats, ", "))
+		}
+		_, _ = fmt.Fprintf(out, "  Application: %s\n", appLine)
+	}
 	_, _ = fmt.Fprintf(out, "  Contents:    %d templates, %d harness configs, %d skills, %d skill injections, %d env vars, %d required secrets, %d settings",
 		summary.TemplateCount, summary.HarnessConfigCount, summary.SkillCount,
 		summary.SkillInjectionCount, summary.EnvVarCount, summary.RequiredSecretCount,
@@ -165,7 +246,12 @@ func runProjectBundleValidate(target string, jsonOut bool, out io.Writer) error 
 	if summary.HasPreStartHook {
 		_, _ = fmt.Fprint(out, ", pre-start hook")
 	}
-	_, _ = fmt.Fprintf(out, " (%d files)\n", summary.FileCount)
+	if summary.ControlPlaneFileCount != nil && summary.DataPlaneFileCount != nil {
+		_, _ = fmt.Fprintf(out, " (%d files: %d control-plane, %d data-plane)\n",
+			summary.FileCount, *summary.ControlPlaneFileCount, *summary.DataPlaneFileCount)
+	} else {
+		_, _ = fmt.Fprintf(out, " (%d files)\n", summary.FileCount)
+	}
 	return nil
 }
 

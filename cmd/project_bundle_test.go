@@ -794,6 +794,272 @@ func TestRunProjectBundleValidate_InvalidBundles(t *testing.T) {
 	}
 }
 
+func writeTestSourceAppDir(t *testing.T, manifestYAML string, extraFiles map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, projectbundle.ManifestFilename), []byte(manifestYAML), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	for rel, content := range extraFiles {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	return dir
+}
+
+func TestRunProjectBundleValidate_SourceMode_Valid(t *testing.T) {
+	manifestYAML := `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: agent-team
+  displayName: Agent Team
+  version: "0.1.0"
+  description: Source-mode Scion Application
+application:
+  mountName: agent-team
+  path: false
+  platforms:
+    - linux/amd64
+templates:
+  - slug: developer
+    path: templates/developer
+  - slug: reviewer
+    path: templates/reviewer
+skills:
+  - slug: code-review
+`
+	dir := writeTestSourceAppDir(t, manifestYAML, map[string]string{
+		"templates/developer/scion-agent.yaml": "harness: claude\n",
+		"templates/reviewer/scion-agent.yaml":  "harness: claude\n",
+		"skills/code-review/SKILL.md":          "---\nname: code-review\n---\n# Code Review\n",
+	})
+
+	// 1. Text mode output.
+	var textOut bytes.Buffer
+	if err := runProjectBundleValidateWithOptions(dir, projectBundleValidateOptions{
+		Source:  true,
+		JSONOut: false,
+		Out:     &textOut,
+	}); err != nil {
+		t.Fatalf("validate --source text: %v", err)
+	}
+	for _, want := range []string{
+		"Valid project template bundle (source-directory)",
+		"API Version: scion.dev/v1alpha2",
+		"agent-team (Agent Team) v0.1.0",
+		"Digest:      sha256:",
+		"Application: mount /scion-volumes/agent-team, PATH disabled, platforms: linux/amd64",
+		"2 templates",
+		"1 skills",
+		"3 files: 3 control-plane, 0 data-plane",
+	} {
+		if !strings.Contains(textOut.String(), want) {
+			t.Fatalf("expected %q in --source text output, got:\n%s", want, textOut.String())
+		}
+	}
+
+	// 2. JSON mode output (including explicit dataPlaneFileCount: 0 and pathEnabled: false).
+	var jsonOut bytes.Buffer
+	if err := runProjectBundleValidateWithOptions(dir, projectBundleValidateOptions{
+		Source:  true,
+		JSONOut: true,
+		Out:     &jsonOut,
+	}); err != nil {
+		t.Fatalf("validate --source json: %v", err)
+	}
+	if !strings.Contains(jsonOut.String(), `"dataPlaneFileCount": 0`) {
+		t.Fatalf("expected explicit dataPlaneFileCount: 0 in JSON output, got:\n%s", jsonOut.String())
+	}
+	var got bundleValidateResult
+	if err := json.Unmarshal(jsonOut.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal --source json: %v\n%s", err, jsonOut.String())
+	}
+	if !got.Valid || got.Source != "source-directory" || !strings.HasPrefix(got.Digest, "sha256:") {
+		t.Fatalf("unexpected --source json envelope: %+v", got)
+	}
+	if got.Manifest == nil {
+		t.Fatal("expected non-nil manifest summary")
+	}
+	if got.Manifest.APIVersion != projectbundle.APIVersionV1Alpha2 ||
+		got.Manifest.TemplateCount != 2 ||
+		got.Manifest.SkillCount != 1 ||
+		got.Manifest.FileCount != 3 {
+		t.Fatalf("unexpected --source manifest counts: %+v", got.Manifest)
+	}
+	if got.Manifest.ControlPlaneFileCount == nil || *got.Manifest.ControlPlaneFileCount != 3 ||
+		got.Manifest.DataPlaneFileCount == nil || *got.Manifest.DataPlaneFileCount != 0 {
+		t.Fatalf("unexpected cp/dp counts: cp=%v dp=%v", got.Manifest.ControlPlaneFileCount, got.Manifest.DataPlaneFileCount)
+	}
+	if got.Manifest.Application == nil ||
+		got.Manifest.Application.MountName != "agent-team" ||
+		got.Manifest.Application.PathEnabled ||
+		!slices.Equal(got.Manifest.Application.Platforms, []string{"linux/amd64"}) {
+		t.Fatalf("unexpected application summary: %+v", got.Manifest.Application)
+	}
+
+	// 3. Data-plane files + default path: true + Cobra --source flag end-to-end.
+	dpDir := writeTestSourceAppDir(t, `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: cli-app
+  version: "1.0.0"
+application: {}
+templates:
+  - slug: coder
+    path: templates/coder
+`, map[string]string{
+		"templates/coder/scion-agent.yaml": "harness: claude\n",
+		"bin/hello":                        "#!/bin/sh\necho hi\n",
+	})
+
+	origFormat := outputFormat
+	origJSON := outputJSONFlag
+	origSource := validateBundleSource
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		outputFormat = origFormat
+		outputJSONFlag = origJSON
+		validateBundleSource = origSource
+		_ = projectBundleValidateCmd.Flags().Set("json", "false")
+		_ = projectBundleValidateCmd.Flags().Set("source", "false")
+	})
+
+	var cobraOut, cobraErr bytes.Buffer
+	outputFormat = ""
+	outputJSONFlag = false
+	validateBundleSource = false
+	rootCmd.SetOut(&cobraOut)
+	rootCmd.SetErr(&cobraErr)
+	rootCmd.SetArgs([]string{"project", "bundle", "validate", "--source", "--json", dpDir})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("cobra Execute 'project bundle validate --source --json' failed: %v (stderr: %s)", err, cobraErr.String())
+	}
+	var gotDP bundleValidateResult
+	if err := json.Unmarshal(cobraOut.Bytes(), &gotDP); err != nil {
+		t.Fatalf("unmarshal cobra --source json: %v\n%s", err, cobraOut.String())
+	}
+	if !gotDP.Valid || gotDP.Source != "source-directory" ||
+		gotDP.Manifest == nil ||
+		gotDP.Manifest.ControlPlaneFileCount == nil || *gotDP.Manifest.ControlPlaneFileCount != 1 ||
+		gotDP.Manifest.DataPlaneFileCount == nil || *gotDP.Manifest.DataPlaneFileCount != 1 ||
+		gotDP.Manifest.Application == nil ||
+		gotDP.Manifest.Application.MountName != "cli-app" ||
+		!gotDP.Manifest.Application.PathEnabled {
+		t.Fatalf("unexpected cobra --source json result: %+v", gotDP)
+	}
+}
+
+func TestRunProjectBundleValidate_SourceMode_Invalid(t *testing.T) {
+	baseManifest := `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: bad-app
+  version: "0.1.0"
+application:
+  mountName: bad-app
+  path: false
+templates:
+  - slug: coder
+    path: templates/coder
+`
+
+	assertSourceFails := func(t *testing.T, target, wantCode, wantSubstr string) {
+		t.Helper()
+		var textOut bytes.Buffer
+		textErr := runProjectBundleValidateWithOptions(target, projectBundleValidateOptions{
+			Source:  true,
+			JSONOut: false,
+			Out:     &textOut,
+		})
+		if textErr == nil {
+			t.Fatalf("expected text-mode error containing %q, got nil", wantSubstr)
+		}
+		if wantSubstr != "" && !strings.Contains(textErr.Error(), wantSubstr) {
+			t.Fatalf("expected text error containing %q, got %q", wantSubstr, textErr.Error())
+		}
+
+		var jsonOut bytes.Buffer
+		jsonErr := runProjectBundleValidateWithOptions(target, projectBundleValidateOptions{
+			Source:  true,
+			JSONOut: true,
+			Out:     &jsonOut,
+		})
+		if jsonErr == nil || !isReportedInJSON(jsonErr) {
+			t.Fatalf("expected jsonReportedError, got %v", jsonErr)
+		}
+		var res bundleValidateResult
+		if err := json.Unmarshal(jsonOut.Bytes(), &res); err != nil {
+			t.Fatalf("unmarshal error json: %v\n%s", err, jsonOut.String())
+		}
+		if res.Valid || res.ErrorCode != wantCode {
+			t.Fatalf("expected valid=false and errorCode=%q, got %+v", wantCode, res)
+		}
+	}
+
+	t.Run("symlink in tree", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation requires elevated privileges on Windows")
+		}
+		dir := writeTestSourceAppDir(t, baseManifest, map[string]string{
+			"templates/coder/scion-agent.yaml": "harness: claude\n",
+		})
+		if err := os.Symlink("/nonexistent/target", filepath.Join(dir, "dangling-link")); err != nil {
+			t.Fatalf("create symlink: %v", err)
+		}
+		assertSourceFails(t, dir, projectbundle.ErrCodeInvalidBundle, "symlink")
+	})
+
+	t.Run("files index present in manifest", func(t *testing.T) {
+		manifestWithFiles := baseManifest + `files:
+  - path: templates/coder/scion-agent.yaml
+    sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    size: 16
+    mode: "0644"
+`
+		dir := writeTestSourceAppDir(t, manifestWithFiles, map[string]string{
+			"templates/coder/scion-agent.yaml": "harness: claude\n",
+		})
+		assertSourceFails(t, dir, projectbundle.ErrCodeInvalidBundle, "files index is forbidden in source mode")
+	})
+
+	t.Run("application section with v1alpha1", func(t *testing.T) {
+		v1Manifest := strings.Replace(baseManifest, "scion.dev/v1alpha2", "scion.dev/v1alpha1", 1)
+		dir := writeTestSourceAppDir(t, v1Manifest, map[string]string{
+			"templates/coder/scion-agent.yaml": "harness: claude\n",
+		})
+		assertSourceFails(t, dir, projectbundle.ErrCodeInvalidBundle, "application section requires apiVersion")
+	})
+
+	t.Run("skill lacking both front-matter version and metadata.version", func(t *testing.T) {
+		noVerManifest := `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: no-ver-app
+application:
+  mountName: no-ver-app
+  path: false
+skills:
+  - slug: my-skill
+`
+		dir := writeTestSourceAppDir(t, noVerManifest, map[string]string{
+			"skills/my-skill/SKILL.md": "---\nname: my-skill\n---\n# Skill without version\n",
+		})
+		assertSourceFails(t, dir, projectbundle.ErrCodeInvalidBundle, "has no version")
+	})
+
+	t.Run("file path passed to --source", func(t *testing.T) {
+		archivePath, _, _ := writeTestBundleArchiveAndDir(t)
+		assertSourceFails(t, archivePath, projectbundle.ErrCodeInvalidBundle, "--source requires a directory path")
+	})
+}
+
 func TestProjectBundleCommands_CobraJSONFlagParsing(t *testing.T) {
 	archivePath, _, wantDigest := writeTestBundleArchiveAndDir(t)
 
