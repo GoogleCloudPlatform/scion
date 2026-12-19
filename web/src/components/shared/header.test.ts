@@ -2211,3 +2211,41 @@ it('switches theme from the header outside the account menu', async () => {
   expect(button.getAttribute('name')).toBe(before === 'moon' ? 'sun' : 'moon');
   button.click();
 });
+
+describe('account avatar rendering', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('renders the profile image when user.avatar is set', async () => {
+    const avatarUrl = 'https://lh3.googleusercontent.com/a/example-photo';
+    const el = await mountHeader({
+      user: { id: 'u1', email: 'preston@example.com', name: 'Preston', avatar: avatarUrl },
+    });
+    const trigger = el.shadowRoot!.querySelector('.user-trigger');
+    expect(trigger).not.toBeNull();
+    expect(trigger?.textContent?.trim()).toBe('P');
+
+    const img = trigger?.querySelector<HTMLImageElement>('img');
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute('src')).toBe(avatarUrl);
+    expect(img?.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(img?.hidden).toBe(false);
+
+    img!.dispatchEvent(new Event('error'));
+    expect(img!.hidden).toBe(true);
+
+    img!.dispatchEvent(new Event('load'));
+    expect(img!.hidden).toBe(false);
+  });
+
+  it('renders only the initial without an img when user.avatar is absent', async () => {
+    const el = await mountHeader({
+      user: { id: 'u2', email: 'proxy@example.com', name: 'Proxy User' },
+    });
+    const trigger = el.shadowRoot!.querySelector('.user-trigger');
+    expect(trigger).not.toBeNull();
+    expect(trigger?.textContent?.trim()).toBe('P');
+    expect(trigger?.querySelector('img')).toBeNull();
+  });
+});

@@ -159,7 +159,7 @@ func applySignInUserPatch(fresh *store.User, p signInUserPatch) {
 		}
 		if avatarURL != "" {
 			fresh.AvatarURL = avatarURL
-		} else if isUnauthenticatedAvatarURL(fresh.AvatarURL) {
+		} else if isInvalidStoredAvatarURL(fresh.AvatarURL) {
 			fresh.AvatarURL = ""
 		}
 	} else {
@@ -169,7 +169,7 @@ func applySignInUserPatch(fresh *store.User, p signInUserPatch) {
 		if p.idpDisplayName != "" && fresh.DisplayName == "" {
 			fresh.DisplayName = p.idpDisplayName
 		}
-		if isUnauthenticatedAvatarURL(fresh.AvatarURL) {
+		if isInvalidStoredAvatarURL(fresh.AvatarURL) {
 			fresh.AvatarURL = avatarURL
 		} else if avatarURL != "" && fresh.AvatarURL == "" {
 			fresh.AvatarURL = avatarURL
@@ -259,7 +259,7 @@ func applyLiveSignInPolicy(
 		}
 		if avatarURL != "" {
 			user.AvatarURL = avatarURL
-		} else if isUnauthenticatedAvatarURL(user.AvatarURL) {
+		} else if isInvalidStoredAvatarURL(user.AvatarURL) {
 			user.AvatarURL = ""
 		}
 
@@ -278,7 +278,7 @@ func applyLiveSignInPolicy(
 			deps.auditActivated(ctx, user.Email, user.ID)
 		}
 	} else {
-		if isUnauthenticatedAvatarURL(user.AvatarURL) {
+		if isInvalidStoredAvatarURL(user.AvatarURL) {
 			user.AvatarURL = avatarURL
 			profileChanged = true
 		} else if avatarURL != "" && user.AvatarURL == "" {

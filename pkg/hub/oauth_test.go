@@ -1171,6 +1171,61 @@ func TestSanitizeAvatarURL(t *testing.T) {
 			in:   "",
 			want: "",
 		},
+		{
+			name: "whitespace only",
+			in:   "   ",
+			want: "",
+		},
+		{
+			name: "surrounding whitespace trimmed",
+			in:   "  https://lh3.googleusercontent.com/a/example  ",
+			want: "https://lh3.googleusercontent.com/a/example",
+		},
+		{
+			name: "http scheme rejected",
+			in:   "http://cdn.example.com/avatar.png",
+			want: "",
+		},
+		{
+			name: "relative path rejected",
+			in:   "/images/avatar.png",
+			want: "",
+		},
+		{
+			name: "protocol relative url rejected",
+			in:   "//cdn.example.com/avatar.png",
+			want: "",
+		},
+		{
+			name: "data scheme rejected",
+			in:   "data:image/png;base64,AAAA",
+			want: "",
+		},
+		{
+			name: "javascript scheme rejected",
+			in:   "javascript:void(0)",
+			want: "",
+		},
+		{
+			name: "userinfo rejected",
+			in:   "https://user@cdn.example.com/avatar.png",
+			want: "",
+		},
+		{
+			name: "empty host rejected",
+			in:   "https:///avatar.png",
+			want: "",
+		},
+		{
+			name: "control character rejected",
+			in:   "https://cdn.example.com/avatar\n.png",
+			want: "",
+		},
+		{
+			name: "del control character rejected",
+			in:   "https://cdn.example.com/avatar\x7f.png",
+			want: "",
+		},
 	}
 
 	for _, tc := range tests {

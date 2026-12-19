@@ -1206,13 +1206,37 @@ func isUnauthenticatedAvatarURL(rawURL string) bool {
 	return host == "graph.microsoft.com" || strings.HasSuffix(host, ".graph.microsoft.com")
 }
 
-// sanitizeAvatarURL returns rawURL unchanged unless it points to a known
-// authentication-gated avatar endpoint, in which case it returns "".
+// sanitizeAvatarURL returns a trimmed HTTPS avatar URL, or "" if rawURL is
+// empty, malformed, contains control characters or userinfo, does not use the
+// https scheme with a non-empty host, or points to a known authentication-gated
+// avatar endpoint.
 func sanitizeAvatarURL(rawURL string) string {
-	if isUnauthenticatedAvatarURL(rawURL) {
+	for i := 0; i < len(rawURL); i++ {
+		if rawURL[i] < 0x20 || rawURL[i] == 0x7f {
+			return ""
+		}
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
 		return ""
 	}
-	return rawURL
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	if !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil {
+		return ""
+	}
+	if isUnauthenticatedAvatarURL(trimmed) {
+		return ""
+	}
+	return trimmed
+}
+
+// isInvalidStoredAvatarURL reports whether an existing non-empty stored avatar
+// URL fails sanitizeAvatarURL and should be cleared or replaced on sign-in.
+func isInvalidStoredAvatarURL(rawURL string) bool {
+	return rawURL != "" && sanitizeAvatarURL(rawURL) == ""
 }
 
 // validateOIDCLoginConfig validates the OIDC login configuration at startup.

@@ -2149,6 +2149,16 @@ func resolveAPIPath(urlPath string) string {
 	}
 }
 
+// resolveLiveAvatarURL returns the sanitized live users-row avatar URL when
+// non-empty, falling back to the sanitized session avatar URL only when the
+// row value is empty.
+func resolveLiveAvatarURL(rowAvatarURL, sessionAvatarURL string) string {
+	if rowAvatarURL != "" {
+		return sanitizeAvatarURL(rowAvatarURL)
+	}
+	return sanitizeAvatarURL(sessionAvatarURL)
+}
+
 // prefetchPageData builds the initial page data JSON for the __SCION_DATA__
 // script tag. It always includes user info from the session, and optionally
 // prefetches page data from the Hub API via an in-process call.
@@ -2192,20 +2202,23 @@ func (ws *WebServer) prefetchPageData(r *http.Request) template.JS {
 	}
 
 	// Populate user from session context, preferring the live users row for
-	// Name so renames take effect without re-login.
+	// Name and AvatarURL so profile updates take effect without re-login.
 	if u := getWebSessionUser(r.Context()); u != nil {
 		liveName := u.Name
+		var rowAvatar string
 		dbRow, hasDBRow := r.Context().Value(dbUserContextKey{}).(*store.User)
 		if hasDBRow && dbRow != nil && dbRow.ID == u.UserID {
 			liveName = dbRow.DisplayName
+			rowAvatar = dbRow.AvatarURL
 		} else if profile, ok := loadUserProfile(r.Context(), ws.store, u.UserID); ok {
 			liveName = profile.DisplayName
+			rowAvatar = profile.AvatarURL
 		}
 		envelope.User = &pageUser{
 			ID:           u.UserID,
 			Email:        u.Email,
 			Name:         liveName,
-			AvatarURL:    u.AvatarURL,
+			AvatarURL:    resolveLiveAvatarURL(rowAvatar, u.AvatarURL),
 			Role:         u.Role,
 			ViewAsMember: u.ViewAsMember,
 		}
@@ -4828,7 +4841,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			}
 			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); avatarURL != "" {
 				user.AvatarURL = avatarURL
-			} else if isUnauthenticatedAvatarURL(user.AvatarURL) {
+			} else if isInvalidStoredAvatarURL(user.AvatarURL) {
 				user.AvatarURL = ""
 			}
 			user.LastLogin = time.Now()
@@ -4850,7 +4863,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 		} else {
 			// Update last login
 			user.LastLogin = time.Now()
-			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); isUnauthenticatedAvatarURL(user.AvatarURL) {
+			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); isInvalidStoredAvatarURL(user.AvatarURL) {
 				user.AvatarURL = avatarURL
 			} else if avatarURL != "" && user.AvatarURL == "" {
 				user.AvatarURL = avatarURL
@@ -5147,12 +5160,16 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	// Check context first (set by devAuthMiddleware or sessionAuthMiddleware)
 	if sessUser := getWebSessionUser(r.Context()); sessUser != nil {
 		resp := *sessUser
+		var rowAvatar string
 		if profile, ok := loadUserProfile(r.Context(), ws.store, sessUser.UserID); ok {
 			resp.Name = profile.DisplayName
 			resp.Preferences = profile.Preferences
 			resp.SCIMManaged = profile.SCIMManaged
+			rowAvatar = profile.AvatarURL
 		}
+		resp.AvatarURL = resolveLiveAvatarURL(rowAvatar, sessUser.AvatarURL)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", perUserPageCacheControl)
 		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
@@ -5175,13 +5192,17 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := ws.webSessionUserFromCookie(session, uid, "")
+	var rowAvatar string
 	if profile, ok := loadUserProfile(r.Context(), ws.store, uid); ok {
 		user.Name = profile.DisplayName
 		user.Preferences = profile.Preferences
 		user.SCIMManaged = profile.SCIMManaged
+		rowAvatar = profile.AvatarURL
 	}
+	user.AvatarURL = resolveLiveAvatarURL(rowAvatar, user.AvatarURL)
 
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", perUserPageCacheControl)
 	_ = json.NewEncoder(w).Encode(user)
 }
 
