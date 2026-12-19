@@ -215,11 +215,13 @@ test('project list keeps suspended actions beside the status on phones', async (
     expect(status!.height).toBeLessThanOrEqual(44);
     const buttons = row.locator('.agent-message, .agent-terminal, .agent-play, .agent-more');
     await expect(buttons).toHaveCount(4);
+    let previousRight = status!.x + status!.width;
     for (const button of await buttons.all()) {
       const box = await button.boundingBox();
-      expect(box!.width).toBeGreaterThanOrEqual(44);
+      expect(box!.width).toBe(36);
       expect(box!.height).toBeGreaterThanOrEqual(44);
-      expect(box!.x).toBeGreaterThanOrEqual(status!.x + status!.width);
+      expect(box!.x).toBeGreaterThanOrEqual(previousRight);
+      previousRight = box!.x + box!.width;
       expect(Math.abs(box!.y + box!.height / 2 - status!.y - status!.height / 2)).toBeLessThan(5);
     }
   }

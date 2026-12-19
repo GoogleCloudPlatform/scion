@@ -576,12 +576,11 @@ export const agentListStyles = css`
       gap: 0;
       margin-inline-end: -0.375rem;
     }
-  }
-  @container agent-list (max-width: 320px) {
-    .agent-list td > scion-status-badge::part(badge) {
-      font-size: 0.75rem;
-      padding-inline: 0.25rem;
-      gap: 0.125rem;
+    /* Keep the 44px height and center each 16px icon in its own column. */
+    .agent-list .table-actions button.agent-message,
+    .agent-list .table-actions > button,
+    .agent-list .table-actions > .agent-terminal::part(base) {
+      min-width: 36px;
     }
   }
   @container agent-list (max-width: 880px) {
