@@ -397,8 +397,9 @@ var grantWindowMin = 100
 // page that fills early reads few grants and a long walk reads a few
 // windows. A failed grants read fails the request instead of hiding rows.
 func (s *Service) collect(ctx context.Context, host Host, b backend, q CandidateQuery, limit int) ([]ArtifactListItem, *Position, error) {
+	now := s.now()
 	q.Limit = maxListScan
-	q.Now = time.Now()
+	q.Now = now
 	rows, err := b.store.ListCandidates(ctx, q)
 	if err != nil {
 		return nil, nil, err
@@ -409,7 +410,7 @@ func (s *Service) collect(ctx context.Context, host Host, b backend, q Candidate
 	for i := range rows {
 		c := &rows[i]
 		last = &Position{UpdatedAt: c.UpdatedAt, ID: c.ID}
-		readable := canReadWith(ctx, host, &c.Artifact, func() ([]Grant, error) { return grants.forRow(i) })
+		readable := canReadWithAt(ctx, host, &c.Artifact, now, func() ([]Grant, error) { return grants.forRow(i) })
 		if grants.err != nil {
 			return nil, nil, grants.err
 		}
@@ -1081,10 +1082,11 @@ func (s *Service) ReadableArtifacts(ctx context.Context, ids []string) (map[stri
 		return out, capped, nil
 	}
 
+	now := s.now()
 	grants := newGrantsWindow(ctx, b.store, candidates, min(max(len(candidates), grantWindowMin), MaxGrantsForIDs))
 	for i := range candidates {
 		a := &candidates[i].Artifact
-		readable := canReadWith(ctx, host, a, func() ([]Grant, error) { return grants.forRow(i) })
+		readable := canReadWithAt(ctx, host, a, now, func() ([]Grant, error) { return grants.forRow(i) })
 		if grants.err != nil {
 			return nil, false, grants.err
 		}
