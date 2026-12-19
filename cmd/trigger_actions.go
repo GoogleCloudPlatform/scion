@@ -40,7 +40,8 @@ func effectiveTriggerActions(tr *hubclient.Trigger) []hubclient.TriggerActionSpe
 		tr.Action.Message != "" ||
 		tr.Action.Template != "" ||
 		tr.Action.Body != "" ||
-		tr.Action.Emoji != "" {
+		tr.Action.Emoji != "" ||
+		len(tr.Action.ByAnswer) > 0 {
 		act := tr.Action
 		if strings.TrimSpace(act.Type) == "" {
 			act.Type = "message"
@@ -67,6 +68,7 @@ type triggerActionGroup struct {
 	comment       string
 	replyInThread bool
 	emoji         string
+	byAnswer      []string
 	dispatch      dispatchAgentFlagValues
 	changed       map[string]bool
 }
@@ -228,6 +230,7 @@ func bindGroupedTriggerActionFlags(
 	commentTarget *string,
 	replyInThreadTarget *bool,
 	emojiTarget *string,
+	byAnswerTarget *[]string,
 ) {
 	bindGroupedString(fs, actionTarget, "action", actionDefault,
 		"Action kind (message, dispatch-agent, github.comment, or react; repeatable with per-action flags grouped after each --action)",
@@ -326,6 +329,35 @@ func bindGroupedTriggerActionFlags(
 			"Emoji glyph or shortcode for react actions (chat triggers only)",
 			func(v string) { g := c.current(); g.emoji = v; g.markChanged("emoji") })
 	}
+	if byAnswerTarget != nil {
+		bindGroupedStringArray(fs, byAnswerTarget, "by-answer",
+			"Map a choice answer ID to a reaction emoji as <answer>=<emoji> (react actions; repeatable)",
+			func(v string) {
+				g := c.current()
+				g.byAnswer = append(g.byAnswer, v)
+				g.markChanged("by-answer")
+			})
+	}
+}
+
+func parseTriggerByAnswerFlags(entries []string) (map[string]string, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(entries))
+	for _, raw := range entries {
+		k, v, ok := strings.Cut(raw, "=")
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if !ok || k == "" || v == "" {
+			return nil, newUsageError("invalid --by-answer %q: expected <answer>=<emoji>", triggerTerminalText(raw, false))
+		}
+		if _, dup := out[k]; dup {
+			return nil, newUsageError("duplicate --by-answer key %q", triggerTerminalText(k, false))
+		}
+		out[k] = v
+	}
+	return out, nil
 }
 
 func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubclient.TriggerActionSpec, []string, error) {
@@ -370,6 +402,9 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 		}
 		if g.changed["emoji"] || strings.TrimSpace(g.emoji) != "" {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action message")
+		}
+		if g.changed["by-answer"] || len(g.byAnswer) > 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--by-answer cannot be used with --action message")
 		}
 		agentRef := strings.TrimSpace(g.agent)
 		if agentRef == "" {
@@ -447,6 +482,9 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 		if g.changed["emoji"] || strings.TrimSpace(g.emoji) != "" {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action dispatch-agent")
 		}
+		if g.changed["by-answer"] || len(g.byAnswer) > 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--by-answer cannot be used with --action dispatch-agent")
+		}
 		return buildDispatchAgentActionSpec(&g.dispatch, allowExplicit)
 
 	case store.TriggerActionGitHubComment:
@@ -473,6 +511,9 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 		}
 		if g.changed["emoji"] || strings.TrimSpace(g.emoji) != "" {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action github.comment")
+		}
+		if g.changed["by-answer"] || len(g.byAnswer) > 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--by-answer cannot be used with --action github.comment")
 		}
 		return buildGitHubCommentActionSpec(g.comment, g.replyInThread, g.dispatch.allow, allowExplicit)
 
@@ -502,12 +543,17 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--allow cannot be used with --action react")
 		}
 		emoji := strings.TrimSpace(g.emoji)
-		if emoji == "" {
-			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji is required for --action react")
+		byAnswer, baErr := parseTriggerByAnswerFlags(g.byAnswer)
+		if baErr != nil {
+			return hubclient.TriggerActionSpec{}, nil, baErr
+		}
+		if emoji == "" && len(byAnswer) == 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji or --by-answer is required for --action react")
 		}
 		return hubclient.TriggerActionSpec{
-			Type:  store.TriggerActionReact,
-			Emoji: emoji,
+			Type:     store.TriggerActionReact,
+			Emoji:    emoji,
+			ByAnswer: byAnswer,
 		}, nil, nil
 
 	default:
