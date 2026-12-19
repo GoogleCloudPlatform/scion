@@ -161,12 +161,6 @@ func (s *Service) appFeatureEnabled(ctx context.Context) bool {
 
 // --- DTOs ---
 
-type appLoadRequest struct {
-	Seq     int    `json:"seq"`
-	MountID string `json:"mountId"`
-	Surface string `json:"surface"`
-}
-
 type appLoadResponse struct {
 	Seq              int                 `json:"seq"`
 	OwnerDisplayName string              `json:"ownerDisplayName,omitempty"`
