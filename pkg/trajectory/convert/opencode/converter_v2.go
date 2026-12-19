@@ -28,6 +28,10 @@ import (
 // ParserVersionV2 is the ATIF-v2.0 converter parser version for OpenCode 2.x.
 const ParserVersionV2 = "opencode-2"
 
+// opencodeExtensionNamespace is the reverse-DNS ATIF-v2.0 extension namespace
+// for OpenCode-specific step provenance (copied fork context, subagent metadata).
+const opencodeExtensionNamespace = "io.scion.opencode"
+
 // ConverterV2 implements convert.Converter for OpenCode 2.x emitting Track 2 L1
 // usage_records (byte-identical to opencode-1) and native ATIF-v2.0 steps and
 // session metadata (interface_version 2).
@@ -137,6 +141,32 @@ func truncatedOutputTextPartV2(raw string, limit int) atifv2.OutputContentPart {
 	return part
 }
 
+func ensureOpenCodeExtV2(step *atifv2.Step) map[string]any {
+	if step.Extensions == nil {
+		step.Extensions = make(map[string]map[string]any)
+	}
+	ext := step.Extensions[opencodeExtensionNamespace]
+	if ext == nil {
+		ext = make(map[string]any)
+		step.Extensions[opencodeExtensionNamespace] = ext
+	}
+	return ext
+}
+
+func applyCopiedContextV2(step *atifv2.Step, forkOriginID string, isForkNotice bool) {
+	if forkOriginID != "" {
+		orig := forkOriginID
+		reason := "fork"
+		step.OriginalTrajectoryID = &orig
+		step.OriginalTrajectoryReason = &reason
+	}
+	ext := ensureOpenCodeExtV2(step)
+	ext["is_copied_context"] = true
+	if isForkNotice {
+		ext["fork_notice"] = true
+	}
+}
+
 func emitMessageV2(
 	sink *snapshotSink,
 	sess *kit.Session,
@@ -144,6 +174,7 @@ func emitMessageV2(
 	sessDefaultModel string,
 	forceUnverified bool,
 	isCopied bool,
+	forkOriginID string,
 	emittedAny *bool,
 ) error {
 	switch msg.msgType {
@@ -161,6 +192,9 @@ func emitMessageV2(
 			StartTime: kit.OptStrPtr(startTS),
 			Content:   []atifv2.ContentPart{part},
 		}
+		if isCopied {
+			applyCopiedContextV2(step, forkOriginID, false)
+		}
 		if emittedAny != nil {
 			*emittedAny = true
 		}
@@ -172,6 +206,8 @@ func emitMessageV2(
 	case "synthetic":
 		var d syntheticMsgJSON
 		_ = kit.DecodeJSONObjectIfObject([]byte(msg.data), &d)
+		isForkNotice := msg.msgID == "msg_fork_notice_"+msg.sessionID ||
+			strings.EqualFold(strings.TrimSpace(string(d.Description)), "Fork notice")
 		rawText := kit.FirstNonEmpty(string(d.Text), string(d.Description))
 		part := truncatedTextPartV2(rawText, maxFieldTextBytes)
 		startTS := firstValidEpochMillis(d.Time.Created.Val, &msg.timeCreated)
@@ -180,6 +216,25 @@ func emitMessageV2(
 			Source:    "system",
 			StartTime: kit.OptStrPtr(startTS),
 			Content:   []atifv2.ContentPart{part},
+		}
+		if isForkNotice || isCopied {
+			applyCopiedContextV2(step, forkOriginID, isForkNotice)
+		}
+		if kit.HasNonNullJSON(d.Metadata) {
+			var meta syntheticMetaJSON
+			if kit.DecodeJSONObjectIfObject(d.Metadata, &meta) && strings.TrimSpace(string(meta.Source)) == "subagent" {
+				ext := ensureOpenCodeExtV2(step)
+				ext["source"] = "subagent"
+				if cid := strings.TrimSpace(string(meta.ChildID)); cid != "" {
+					ext["child_session_id"] = sink.sessions().NormalizeID(cid)
+				}
+				if ag := strings.TrimSpace(string(meta.Agent)); ag != "" {
+					ext["agent"] = kit.CapIdentifier(ag, kit.DefaultMaxIdentifierBytes)
+				}
+				if st := strings.TrimSpace(string(meta.State)); st != "" {
+					ext["state"] = kit.CapIdentifier(st, kit.DefaultMaxIdentifierBytes)
+				}
+			}
 		}
 		if emittedAny != nil {
 			*emittedAny = true
@@ -190,7 +245,7 @@ func emitMessageV2(
 		return nil
 
 	case "assistant":
-		return emitAssistantMessageV2(sink, sess, msg, sessDefaultModel, forceUnverified, isCopied, emittedAny)
+		return emitAssistantMessageV2(sink, sess, msg, sessDefaultModel, forceUnverified, isCopied, forkOriginID, emittedAny)
 
 	default:
 		sess.AddStat("unknown_message_types", 1)
@@ -205,6 +260,7 @@ func emitAssistantMessageV2(
 	sessDefaultModel string,
 	forceUnverified bool,
 	isCopied bool,
+	forkOriginID string,
 	emittedAny *bool,
 ) error {
 	parsed := parseAssistantEnvelope(sess, msg, sessDefaultModel, forceUnverified, isCopied)
@@ -293,6 +349,21 @@ func emitAssistantMessageV2(
 				}
 				if obsContent != "" {
 					act.Output = []atifv2.OutputContentPart{truncatedOutputTextPartV2(obsContent, maxFieldTextBytes)}
+				}
+			}
+
+			if strings.TrimSpace(string(tp.Name)) == "subagent" && kit.HasNonNullJSON(st.Metadata) {
+				var tm toolMetadataJSON
+				if kit.DecodeJSONObjectIfObject(st.Metadata, &tm) {
+					if childSID := strings.TrimSpace(string(tm.SessionID)); childSID != "" {
+						canonicalChild := sink.sessions().NormalizeID(childSID)
+						act.Canonical = &atifv2.CanonicalAction{
+							Type: "subagent",
+							Subagent: &atifv2.CanonicalSubagent{
+								TrajectoryID: &canonicalChild,
+							},
+						}
+					}
 				}
 			}
 
@@ -393,6 +464,9 @@ func emitAssistantMessageV2(
 		Error:      stepErr,
 		StopReason: stopReason,
 		Metrics:    metrics,
+	}
+	if isCopied {
+		applyCopiedContextV2(step, forkOriginID, false)
 	}
 
 	if emittedAny != nil {

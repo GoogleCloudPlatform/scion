@@ -378,3 +378,159 @@ func TestOpenCodeV2_GenerationFallback(t *testing.T) {
 		t.Fatalf("expected clean fallback trajectory, got %+v", res)
 	}
 }
+
+func TestOpenCodeV2_ForkCopiedContextAndSubagentProvenance(t *testing.T) {
+	ctx := context.Background()
+	var lines [][]byte
+	stepsBySess := make(map[string][]*atifv2.Step)
+
+	if err := opencode.NewV2().Convert(ctx, convert.Input{
+		Files:          []convert.File{loadOpenCodeFixtureFile(t, "fork_and_subagent.db")},
+		WorkDir:        t.TempDir(),
+		HarnessVersion: "2.5.0",
+		RunID:          "run-fork-subagent",
+		AgentID:        "agent-fork-subagent",
+	}, func(rec convert.Record) error {
+		b, err := convert.MarshalRecord(rec)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, b)
+		if rec.Type == convert.RecordTypeATIFV2Step && rec.ATIFV2Step != nil {
+			stepsBySess[rec.SessionID] = append(stepsBySess[rec.SessionID], rec.ATIFV2Step)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("opencode-2 Convert(fork_and_subagent.db): %v", err)
+	}
+
+	// 1. Origin session: subagent tool action + synthetic subagent completion metadata.
+	originSteps := stepsBySess["ses_origin"]
+	if len(originSteps) != 3 {
+		t.Fatalf("ses_origin step count = %d, want 3", len(originSteps))
+	}
+	subToolStep := originSteps[1]
+	if len(subToolStep.Actions) != 1 || subToolStep.Actions[0].Canonical == nil ||
+		subToolStep.Actions[0].Canonical.Type != "subagent" ||
+		subToolStep.Actions[0].Canonical.Subagent == nil ||
+		subToolStep.Actions[0].Canonical.Subagent.TrajectoryID == nil ||
+		*subToolStep.Actions[0].Canonical.Subagent.TrajectoryID != "ses_child" {
+		t.Fatalf("expected canonical subagent trajectory_id=ses_child on ses_origin step 2, got %+v", subToolStep.Actions)
+	}
+	subSynthStep := originSteps[2]
+	if _, reserved := subSynthStep.Extensions["io.scion.trajectory"]; reserved {
+		t.Fatal("step extensions must never use reserved io.scion.trajectory namespace")
+	}
+	subExt := subSynthStep.Extensions["io.scion.opencode"]
+	if subExt == nil || subExt["source"] != "subagent" || subExt["child_session_id"] != "ses_child" ||
+		subExt["agent"] != "General" || subExt["state"] != "completed" {
+		t.Fatalf("expected subagent provenance in io.scion.opencode extension, got %+v", subSynthStep.Extensions)
+	}
+
+	// 2. First-hop fork (ses_fork1): copied steps + fork notice carry origin lineage; post-fork steps do not.
+	fork1Steps := stepsBySess["ses_fork1"]
+	if len(fork1Steps) < 5 {
+		t.Fatalf("ses_fork1 step count = %d, want >= 5", len(fork1Steps))
+	}
+	for _, idx := range []int{0, 1} {
+		st := fork1Steps[idx]
+		if st.OriginalTrajectoryID == nil || *st.OriginalTrajectoryID != "ses_origin" {
+			t.Fatalf("ses_fork1 copied step[%d] OriginalTrajectoryID = %v, want ses_origin", idx, st.OriginalTrajectoryID)
+		}
+		if st.OriginalTrajectoryReason == nil || *st.OriginalTrajectoryReason != "fork" {
+			t.Fatalf("ses_fork1 copied step[%d] OriginalTrajectoryReason = %v, want fork", idx, st.OriginalTrajectoryReason)
+		}
+		ext := st.Extensions["io.scion.opencode"]
+		if ext == nil || ext["is_copied_context"] != true {
+			t.Fatalf("ses_fork1 copied step[%d] missing is_copied_context=true in io.scion.opencode: %+v", idx, st.Extensions)
+		}
+		if st.Metrics != nil {
+			t.Fatalf("ses_fork1 copied step[%d] must omit Metrics, got %+v", idx, st.Metrics)
+		}
+	}
+	forkNotice := fork1Steps[2]
+	if forkNotice.Source != "system" ||
+		forkNotice.OriginalTrajectoryID == nil || *forkNotice.OriginalTrajectoryID != "ses_origin" ||
+		forkNotice.OriginalTrajectoryReason == nil || *forkNotice.OriginalTrajectoryReason != "fork" {
+		t.Fatalf("ses_fork1 fork notice missing origin lineage: %+v", forkNotice)
+	}
+	fnExt := forkNotice.Extensions["io.scion.opencode"]
+	if fnExt == nil || fnExt["is_copied_context"] != true || fnExt["fork_notice"] != true {
+		t.Fatalf("ses_fork1 fork notice missing is_copied_context/fork_notice markers: %+v", forkNotice.Extensions)
+	}
+	// Native post-fork steps must NOT carry copied-context provenance.
+	for _, idx := range []int{3, 4} {
+		st := fork1Steps[idx]
+		if st.OriginalTrajectoryID != nil || st.OriginalTrajectoryReason != nil {
+			t.Fatalf("ses_fork1 post-fork step[%d] unexpectedly has OriginalTrajectory lineage: %+v", idx, st)
+		}
+		if ext := st.Extensions["io.scion.opencode"]; ext != nil && ext["is_copied_context"] == true {
+			t.Fatalf("ses_fork1 post-fork step[%d] unexpectedly marked is_copied_context: %+v", idx, st.Extensions)
+		}
+	}
+	if fork1Steps[4].Metrics == nil || fork1Steps[4].Metrics.InputTokens == nil {
+		t.Fatalf("ses_fork1 post-fork assistant step must carry Metrics, got %+v", fork1Steps[4].Metrics)
+	}
+
+	// 3. Second-hop fork (ses_fork2): copied steps reference ses_fork1.
+	fork2Steps := stepsBySess["ses_fork2"]
+	if len(fork2Steps) == 0 {
+		t.Fatal("expected steps for ses_fork2")
+	}
+	if fork2Steps[0].OriginalTrajectoryID == nil || *fork2Steps[0].OriginalTrajectoryID != "ses_fork1" ||
+		fork2Steps[0].OriginalTrajectoryReason == nil || *fork2Steps[0].OriginalTrajectoryReason != "fork" {
+		t.Fatalf("ses_fork2 copied step[0] lineage = (%v, %v), want (ses_fork1, fork)",
+			fork2Steps[0].OriginalTrajectoryID, fork2Steps[0].OriginalTrajectoryReason)
+	}
+
+	// 4. Full convjob stream + ATIF-v2.0 NDJSON validation across all sessions.
+	workDir := t.TempDir()
+	parser, err := stream.NewParser(opencode.HarnessName, workDir, filepath.Join(workDir, "usage.jsonl"), 0, 0, 0)
+	if err != nil {
+		t.Fatalf("NewParser: %v", err)
+	}
+	defer func() { _ = parser.Close() }()
+	parser.SetATIFSchemaVersion(telemetrycontract.ATIFSchemaVersionV20)
+	for _, line := range lines {
+		if err := parser.ProcessLine(line); err != nil {
+			t.Fatalf("ProcessLine: %v", err)
+		}
+	}
+	_ = parser.ProcessLine([]byte(`{"type":"parsed_offsets","offsets":{}}`))
+	_ = parser.ProcessLine([]byte(`{"type":"state","state":{}}`))
+	parsed, err := parser.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	attr := l1.RunAttribution{
+		HubID:         "hub-test",
+		OriginHubID:   "hub-test",
+		ProjectID:     "proj-test",
+		AgentID:       "agent-fork-subagent",
+		RunID:         "run-fork-subagent",
+		Harness:       opencode.HarnessName,
+		HarnessConfig: opencode.HarnessName,
+		Template:      "default",
+	}
+	for _, sa := range stream.OrderSessions(parsed.Sessions, opencode.HarnessName, "2.5.0") {
+		if !sa.ShouldEmitATIF() {
+			continue
+		}
+		var gzBuf bytes.Buffer
+		if _, _, err := stream.BuildAndValidateATIFV2ToHandle(sa, attr, opencode.ParserVersionV2, &gzBuf); err != nil {
+			t.Fatalf("BuildAndValidateATIFV2ToHandle(%s): %v", sa.Meta.SessionID, err)
+		}
+		gzr, err := gzip.NewReader(bytes.NewReader(gzBuf.Bytes()))
+		if err != nil {
+			t.Fatalf("gzip.NewReader: %v", err)
+		}
+		ndjson, err := io.ReadAll(gzr)
+		_ = gzr.Close()
+		if err != nil {
+			t.Fatalf("decompress .atif.jsonl.gz: %v", err)
+		}
+		if err := atifv2.ValidateTrajectoriesStream(bytes.NewReader(ndjson)); err != nil {
+			t.Fatalf("ValidateTrajectoriesStream(%s): %v\n%s", sa.Meta.SessionID, err, string(ndjson))
+		}
+	}
+}
