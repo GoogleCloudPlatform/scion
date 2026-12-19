@@ -7,7 +7,7 @@ description: Run the standalone storage-to-storage trajectory converter on GCP (
 
 - `analytics/v1/usage_records/` (Tier A usage records)
 - `analytics/v1/run_inventories/` (Tier A run release inventories)
-- `trajectories/v1/atif/` (Tier B ATIF trajectories and per-release completion markers)
+- `trajectories/v1/atif/` (Tier B ATIF trajectories and per-release completion markers: defaults to `ATIF-v1.8` `.atif.json.gz` via `<harness>-1` parsers, with selectable `ATIF-v2.0` `.atif.jsonl.gz` via `<harness>-2` parsers using the `--atif-version` flag or `SCION_ATIF_VERSION` environment variable)
 
 The job never contacts the Hub, holds no Hub credentials, and is never scheduled or waited on by the Hub or Runtime Brokers.
 
