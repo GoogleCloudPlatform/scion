@@ -23,6 +23,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -47,6 +49,10 @@ const (
 	// reactRefusalAddresseeLimitExceeded rather than failing the whole fire.
 	MaxReactAddressees = 8
 
+	// MaxReactByAnswerEntries caps react action by_answer map entries to the
+	// curated allowlist size (len(webchat.AllowedReactionEmojis()) == 12).
+	MaxReactByAnswerEntries = 12
+
 	reactRefusalReactionsDisabled       = "reactions_disabled"
 	reactRefusalUnsupportedSource       = "unsupported_source"
 	reactRefusalUnsupportedSurface      = "unsupported_surface"
@@ -55,9 +61,15 @@ const (
 	reactRefusalAddresseeInactive       = "addressee_inactive"
 	reactRefusalAddresseeLimitExceeded  = "addressee_limit_exceeded"
 	reactRefusalNotAuthorized           = "not_authorized"
+	reactRefusalNoMatchAnswer           = "no_match_answer"
+	reactRefusalUnmappedAnswer          = "unmapped_answer"
 	reactRefusalInvalidPayload          = "invalid react payload"
 	reactFallbackError                  = "react failed"
 )
+
+// reactByAnswerKeyRE matches closed system_one choice option IDs
+// (pkg/systemone/spec/validate.go).
+var reactByAnswerKeyRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 func init() {
 	trigger.RegisterActionPolicy(store.TriggerActionReact, trigger.ActionPolicy{
@@ -66,43 +78,113 @@ func init() {
 }
 
 type reactActionPayload struct {
-	Emoji     string `json:"emoji"`
-	EmojiName string `json:"emojiName,omitempty"`
+	Emoji     string            `json:"emoji,omitempty"`
+	EmojiName string            `json:"emojiName,omitempty"`
+	ByAnswer  map[string]string `json:"by_answer,omitempty"`
 }
 
-func decodeReactActionPayload(raw string) (glyph, emojiName string, err error) {
+func decodeReactActionPayload(raw string) (reactActionPayload, error) {
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var p reactActionPayload
 	if err := dec.Decode(&p); err != nil {
-		return "", "", errors.New(reactRefusalInvalidPayload)
+		return reactActionPayload{}, errors.New(reactRefusalInvalidPayload)
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		return "", "", errors.New(reactRefusalInvalidPayload)
+		return reactActionPayload{}, errors.New(reactRefusalInvalidPayload)
 	}
-	if strings.TrimSpace(p.Emoji) == "" {
-		return "", "", errors.New(reactRefusalInvalidPayload)
-	}
-	glyph, name, ok := webchat.NormalizeReactionEmoji(p.Emoji)
-	if !ok {
-		return "", "", errors.New(reactRefusalInvalidPayload)
-	}
-	if p.EmojiName != "" && p.EmojiName != name {
-		return "", "", errors.New(reactRefusalInvalidPayload)
-	}
-	return glyph, name, nil
+	return normalizeReactActionPayload(p)
 }
 
-func marshalReactActionPayload(glyph, emojiName string) (string, error) {
-	raw, err := json.Marshal(reactActionPayload{
-		Emoji:     glyph,
-		EmojiName: emojiName,
-	})
+func normalizeReactActionPayload(p reactActionPayload) (reactActionPayload, error) {
+	var out reactActionPayload
+	if strings.TrimSpace(p.Emoji) != "" {
+		glyph, name, ok := webchat.NormalizeReactionEmoji(p.Emoji)
+		if !ok {
+			return reactActionPayload{}, errors.New(reactRefusalInvalidPayload)
+		}
+		if p.EmojiName != "" && p.EmojiName != name {
+			return reactActionPayload{}, errors.New(reactRefusalInvalidPayload)
+		}
+		out.Emoji = glyph
+		out.EmojiName = name
+	} else if p.EmojiName != "" {
+		return reactActionPayload{}, errors.New(reactRefusalInvalidPayload)
+	}
+
+	if len(p.ByAnswer) > MaxReactByAnswerEntries {
+		return reactActionPayload{}, errors.New(reactRefusalInvalidPayload)
+	}
+	if len(p.ByAnswer) > 0 {
+		out.ByAnswer = make(map[string]string, len(p.ByAnswer))
+		for k, v := range p.ByAnswer {
+			if !reactByAnswerKeyRE.MatchString(k) {
+				return reactActionPayload{}, errors.New(reactRefusalInvalidPayload)
+			}
+			glyph, _, ok := webchat.NormalizeReactionEmoji(v)
+			if !ok {
+				return reactActionPayload{}, errors.New(reactRefusalInvalidPayload)
+			}
+			out.ByAnswer[k] = glyph
+		}
+	}
+
+	if out.Emoji == "" && len(out.ByAnswer) == 0 {
+		return reactActionPayload{}, errors.New(reactRefusalInvalidPayload)
+	}
+	return out, nil
+}
+
+func marshalReactActionPayload(p reactActionPayload) (string, error) {
+	raw, err := json.Marshal(p)
 	if err != nil {
 		return "", err
 	}
 	return string(raw), nil
+}
+
+// resolveReactEmoji selects the canonical emoji glyph and shortcode for a react
+// fire from the normalized payload and req.Match provenance (feature-design
+// Addendum F §2, C4 Addendum A). It never interpolates Match.Answer into any
+// refusal reason.
+func resolveReactEmoji(p reactActionPayload, req hubfire.FireRequest) (glyph, emojiName, refusal string) {
+	if len(p.ByAnswer) == 0 {
+		if p.Emoji != "" {
+			return p.Emoji, p.EmojiName, ""
+		}
+		return "", "", reactRefusalNoMatchAnswer
+	}
+
+	// Retry safety (C4 Addendum A): when by_answer is configured and Match
+	// provenance is absent on a retry, fail closed with no fallback so retries
+	// cannot drift to the fallback emoji and add a second reaction.
+	if req.Attempts > 1 && req.Match == nil {
+		return "", "", reactRefusalNoMatchAnswer
+	}
+
+	hasAnswer := req.Match != nil &&
+		req.Match.Dialect == "system_one" &&
+		req.Match.Class == "success" &&
+		req.Match.Answer != ""
+	if !hasAnswer {
+		if p.Emoji != "" {
+			return p.Emoji, p.EmojiName, ""
+		}
+		return "", "", reactRefusalNoMatchAnswer
+	}
+
+	if mapped, ok := p.ByAnswer[req.Match.Answer]; ok {
+		g, name, normOK := webchat.NormalizeReactionEmoji(mapped)
+		if !normOK {
+			return "", "", reactRefusalInvalidPayload
+		}
+		return g, name, ""
+	}
+	if p.Emoji != "" {
+		return p.Emoji, p.EmojiName, ""
+	}
+	return "", "", reactRefusalUnmappedAnswer
 }
 
 // reactAction implements FireAction for chat trigger emoji reactions attributed
@@ -157,12 +239,14 @@ func (a *reactAction) SanitizedReasons() ([]string, string) {
 		reactRefusalAddresseeInactive,
 		reactRefusalAddresseeLimitExceeded,
 		reactRefusalNotAuthorized,
+		reactRefusalNoMatchAnswer,
+		reactRefusalUnmappedAnswer,
 		reactRefusalInvalidPayload,
 	}, reactFallbackError
 }
 
 func (a *reactAction) ValidatePayload(req hubfire.FireRequest) error {
-	_, _, err := decodeReactActionPayload(req.Payload)
+	_, err := decodeReactActionPayload(req.Payload)
 	return err
 }
 
@@ -201,11 +285,11 @@ func (a *reactAction) Validate(ctx context.Context, caller Identity, projectID s
 		// Agents and unknown principal kinds cannot author react triggers in Phase 1.
 		return "", errors.New(reactRefusalNotAuthorized)
 	}
-	glyph, emojiName, err := decodeReactActionPayload(payload)
+	p, err := decodeReactActionPayload(payload)
 	if err != nil {
 		return "", err
 	}
-	return marshalReactActionPayload(glyph, emojiName)
+	return marshalReactActionPayload(p)
 }
 
 func (a *reactAction) authorizeAuthoring(
@@ -275,26 +359,69 @@ func (a *reactAction) authorizeAuthoring(
 		return "", false
 	}
 
-	if spec == nil || strings.TrimSpace(spec.Emoji) == "" {
-		ValidationError(w, "action.emoji is required for react actions", map[string]any{
+	if spec == nil || (strings.TrimSpace(spec.Emoji) == "" && len(spec.ByAnswer) == 0) {
+		ValidationError(w, "action.emoji or action.by_answer is required for react actions", map[string]any{
 			"field": "action.emoji",
 		})
 		return "", false
 	}
-	glyph, emojiName, ok := webchat.NormalizeReactionEmoji(spec.Emoji)
-	if !ok {
-		ValidationError(w, "action.emoji is not in the allowed reaction set", map[string]any{
-			"field": "action.emoji",
-		})
-		return "", false
-	}
-	if spec.EmojiName != "" && spec.EmojiName != emojiName {
-		ValidationError(w, "action.emojiName does not match action.emoji", map[string]any{
+
+	var p reactActionPayload
+	if strings.TrimSpace(spec.Emoji) != "" {
+		glyph, emojiName, ok := webchat.NormalizeReactionEmoji(spec.Emoji)
+		if !ok {
+			ValidationError(w, "action.emoji is not in the allowed reaction set", map[string]any{
+				"field": "action.emoji",
+			})
+			return "", false
+		}
+		if spec.EmojiName != "" && spec.EmojiName != emojiName {
+			ValidationError(w, "action.emojiName does not match action.emoji", map[string]any{
+				"field": "action.emojiName",
+			})
+			return "", false
+		}
+		p.Emoji = glyph
+		p.EmojiName = emojiName
+	} else if spec.EmojiName != "" {
+		ValidationError(w, "action.emojiName requires action.emoji", map[string]any{
 			"field": "action.emojiName",
 		})
 		return "", false
 	}
-	normalized, err := marshalReactActionPayload(glyph, emojiName)
+
+	if len(spec.ByAnswer) > MaxReactByAnswerEntries {
+		ValidationError(w, fmt.Sprintf("action.by_answer must contain at most %d entries", MaxReactByAnswerEntries), map[string]any{
+			"field": "action.by_answer",
+		})
+		return "", false
+	}
+	if len(spec.ByAnswer) > 0 {
+		keys := make([]string, 0, len(spec.ByAnswer))
+		for k := range spec.ByAnswer {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		p.ByAnswer = make(map[string]string, len(spec.ByAnswer))
+		for _, k := range keys {
+			if !reactByAnswerKeyRE.MatchString(k) {
+				ValidationError(w, "action.by_answer keys must match ^[a-z0-9][a-z0-9_-]{0,63}$", map[string]any{
+					"field": "action.by_answer",
+				})
+				return "", false
+			}
+			glyph, _, ok := webchat.NormalizeReactionEmoji(spec.ByAnswer[k])
+			if !ok {
+				ValidationError(w, "action.by_answer values must be in the allowed reaction set", map[string]any{
+					"field": "action.by_answer",
+				})
+				return "", false
+			}
+			p.ByAnswer[k] = glyph
+		}
+	}
+
+	normalized, err := marshalReactActionPayload(p)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to encode react action payload", nil)
 		return "", false
@@ -333,7 +460,7 @@ func (a *reactAction) Authorize(
 	if a == nil || a.srv == nil || a.srv.store == nil {
 		return nil, nil, errors.New("react action: server not configured")
 	}
-	glyph, emojiName, err := decodeReactActionPayload(req.Payload)
+	payload, err := decodeReactActionPayload(req.Payload)
 	if err != nil {
 		return nil, &FireRefusal{Reason: reactRefusalInvalidPayload}, nil
 	}
@@ -364,6 +491,11 @@ func (a *reactAction) Authorize(
 	}
 	if err := a.srv.fireStanding(ctx, auth, nil); err != nil {
 		return nil, &FireRefusal{Reason: reactRefusalNotAuthorized}, nil
+	}
+
+	glyph, emojiName, refusal := resolveReactEmoji(payload, req)
+	if refusal != "" {
+		return nil, &FireRefusal{Reason: refusal}, nil
 	}
 
 	// SEC-1.3 & SEC-6.1: Extract addressee, message ID, and conversation ID

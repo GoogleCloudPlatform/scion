@@ -76,6 +76,27 @@ scion trigger create \
 
 `react` triggers require `trigger.react_as_agent` (held by project owners, project admins, and hub admins; not available to agents). Every active mentioned agent (or the conversation's active default agent when no agent was mentioned) reacts, up to 8 agents per fire.
 
+### Auto-react with the `chat.auto_react` preset
+
+Instead of installing separate binary rules per reaction type, use the `chat.auto_react` preset to classify each addressed user message once into `ack` (`👍`), `agree` (`❤️`), `humor` (`😄`), or `none` (abstain with no reaction). Pass your project's configured System One `instance` or `pool`:
+
+```bash
+# Preview the compiled [CEL prefilter, System One choice] rule chain
+scion trigger preset apply chat.auto_react \
+  --field instance=<instance-name> \
+  --dry-run
+
+# Apply the preset with a fail-closed by-answer reaction map (no fallback emoji)
+scion trigger preset apply chat.auto_react \
+  --name auto-react-group \
+  --field instance=<instance-name> \
+  --field conversation_id=<conversation-id> \
+  --action react \
+  --by-answer ack=👍 --by-answer agree=❤️ --by-answer humor=😄
+```
+
+Optional preset fields include `reactions` (`core` default, `core_celebrate` adding `celebrate` → `🎉`, `core_looking` adding `looking` → `👀`, or `all`), `conversation_id`, and `strict_direct_address` (`"false"` or `"true"`, skipping messages that also mention human users). Because the preset omits a fallback `--emoji`, unmapped or missing answers fail closed without adding a reaction.
+
 ## Route messages with the `chat.content_router` preset
 
 The `chat.content_router` preset compiles a regex pattern and optional conversation filter into a typed env v3 CEL rule with subject `event.subject` (`reuse` mode) and a suggested `message` action.

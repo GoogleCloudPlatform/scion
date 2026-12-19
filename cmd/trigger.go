@@ -65,6 +65,7 @@ var (
 	triggerComment           string
 	triggerReplyInThread     bool
 	triggerEmoji             string
+	triggerByAnswer          []string
 	createActionCollector    triggerActionGroupCollector
 	triggerSubjectExpr       string
 	triggerOnSubject         string
@@ -669,6 +670,9 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 			if strings.TrimSpace(triggerEmoji) != "" {
 				return nil, nil, newUsageError("--emoji cannot be used with --action message")
 			}
+			if len(triggerByAnswer) > 0 {
+				return nil, nil, newUsageError("--by-answer cannot be used with --action message")
+			}
 			agentRef := strings.TrimSpace(triggerAgent)
 			if agentRef == "" {
 				return nil, nil, newUsageError("--agent is required")
@@ -743,6 +747,9 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 			if strings.TrimSpace(triggerEmoji) != "" {
 				return nil, nil, newUsageError("--emoji cannot be used with --action dispatch-agent")
 			}
+			if len(triggerByAnswer) > 0 {
+				return nil, nil, newUsageError("--by-answer cannot be used with --action dispatch-agent")
+			}
 			action, derivedUntrusted, err = buildDispatchAgentActionSpec(&triggerDispatch, allowExplicit)
 			if err != nil {
 				return nil, nil, err
@@ -771,6 +778,9 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 			}
 			if strings.TrimSpace(triggerEmoji) != "" {
 				return nil, nil, newUsageError("--emoji cannot be used with --action github.comment")
+			}
+			if len(triggerByAnswer) > 0 {
+				return nil, nil, newUsageError("--by-answer cannot be used with --action github.comment")
 			}
 			action, derivedUntrusted, err = buildGitHubCommentActionSpec(triggerComment, triggerReplyInThread, triggerDispatch.allow, allowExplicit)
 			if err != nil {
@@ -805,12 +815,17 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 				return nil, nil, newUsageError("--allow cannot be used with --action react")
 			}
 			emoji := strings.TrimSpace(triggerEmoji)
-			if emoji == "" {
-				return nil, nil, newUsageError("--emoji is required for --action react")
+			byAnswer, baErr := parseTriggerByAnswerFlags(triggerByAnswer)
+			if baErr != nil {
+				return nil, nil, baErr
+			}
+			if emoji == "" && len(byAnswer) == 0 {
+				return nil, nil, newUsageError("--emoji or --by-answer is required for --action react")
 			}
 			action = hubclient.TriggerActionSpec{
-				Type:  "react",
-				Emoji: emoji,
+				Type:     "react",
+				Emoji:    emoji,
+				ByAnswer: byAnswer,
 			}
 		}
 	}
@@ -1484,7 +1499,7 @@ func init() {
 		&triggerOffline, &triggerQueueTTL,
 		&triggerHistory, &triggerHistorySince,
 		&triggerDispatch,
-		&triggerComment, &triggerReplyInThread, &triggerEmoji,
+		&triggerComment, &triggerReplyInThread, &triggerEmoji, &triggerByAnswer,
 	)
 	triggerCreateCmd.Flags().StringVar(&triggerSubjectExpr, "subject", "", "Optional CEL expression deriving the concurrency subject (string, <= 1024B)")
 	triggerCreateCmd.Flags().StringVar(&triggerOnSubject, "on-subject", "", "Subject concurrency policy (new, skip, or reuse; default new)")

@@ -1867,3 +1867,562 @@ func TestReactAction_PartialStoreFailureSanitizesFiredError(t *testing.T) {
 	assert.Equal(t, 1, okCount)
 	assert.Equal(t, 0, failCount)
 }
+
+// ---------------------------------------------------------------------------
+// Phase 2a: by_answer payload validation, cross-action rejection, allowlist cap
+// ---------------------------------------------------------------------------
+
+func TestReactAction_Phase2a_ByAnswerPayloadValidation(t *testing.T) {
+	f := newReactTestFixture(t)
+	adminIdent := userIdent(f.projectAdmin)
+	ctx := context.Background()
+
+	// Security Delta Item 1: MaxReactByAnswerEntries matches curated allowlist size.
+	assert.Equal(t, len(webchat.AllowedReactionEmojis()), MaxReactByAnswerEntries)
+	assert.Equal(t, 12, MaxReactByAnswerEntries)
+
+	// Direct ValidatePayload checks.
+	action := &reactAction{srv: f.srv}
+	require.NoError(t, action.ValidatePayload(hubfire.FireRequest{Payload: `{"by_answer":{"ack":"+1","agree":"heart"}}`}))
+	require.NoError(t, action.ValidatePayload(hubfire.FireRequest{Payload: `{"emoji":"eyes","by_answer":{"ack":"👍"}}`}))
+	require.NoError(t, action.ValidatePayload(hubfire.FireRequest{Payload: `{"emoji":"👍","by_answer":{}}`}))
+
+	badPayloads := []struct {
+		name string
+		raw  string
+	}{
+		{"neither_emoji_nor_by_answer", `{}`},
+		{"empty_by_answer_without_emoji", `{"by_answer":{}}`},
+		{"unknown_json_field", `{"by_answer":{"ack":"👍"},"extra":true}`},
+		{"non_allowlisted_emoji", `{"by_answer":{"ack":"🔥"}}`},
+		{"colon_wrapped_shortcode", `{"by_answer":{"ack":":+1:"}}`},
+		{"empty_emoji_value", `{"by_answer":{"ack":""}}`},
+		{"uppercase_key", `{"by_answer":{"Ack":"👍"}}`},
+		{"leading_hyphen_key", `{"by_answer":{"-ack":"👍"}}`},
+		{"key_with_space", `{"by_answer":{"ack 1":"👍"}}`},
+		{"key_too_long", fmt.Sprintf(`{"by_answer":{%q:"👍"}}`, strings.Repeat("a", 65))},
+		{"too_many_entries", func() string {
+			m := make(map[string]string, MaxReactByAnswerEntries+1)
+			for i := 0; i <= MaxReactByAnswerEntries; i++ {
+				m[fmt.Sprintf("k%d", i)] = "👍"
+			}
+			b, _ := json.Marshal(map[string]any{"by_answer": m})
+			return string(b)
+		}()},
+	}
+	for _, tc := range badPayloads {
+		t.Run("validate_payload_"+tc.name, func(t *testing.T) {
+			assert.Error(t, action.ValidatePayload(hubfire.FireRequest{Payload: tc.raw}))
+		})
+	}
+
+	// Shortcode canonicalization persisted on POST /triggers.
+	createRec := doIdentReq(t, f.srv, adminIdent, http.MethodPost, "/api/v1/projects/"+f.projA.ID+"/triggers", map[string]any{
+		"name":   "p2a-canon-react",
+		"source": map[string]any{"kind": store.TriggerSourceKindChat, "id": f.conv.ID},
+		"match":  map[string]any{"types": []string{"chat.message.text"}},
+		"action": map[string]any{
+			"type":      store.TriggerActionReact,
+			"emoji":     "eyes",
+			"by_answer": map[string]string{"ack": "+1", "agree": "heart"},
+		},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var created TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+	tr, err := f.s.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	var storedPayload reactActionPayload
+	require.NoError(t, json.Unmarshal([]byte(reactActionPayloadFromTrigger(tr)), &storedPayload))
+	assert.Equal(t, "👀", storedPayload.Emoji)
+	assert.Equal(t, map[string]string{"ack": "👍", "agree": "❤️"}, storedPayload.ByAnswer)
+
+	// Authoring-layer rejection: invalid keys, over-cap maps, and non-allowlisted emojis
+	// must fail with 400 on both POST /triggers and PATCH /triggers/{id}.
+	overCapByAnswer := make(map[string]string, MaxReactByAnswerEntries+1)
+	for i := 0; i <= MaxReactByAnswerEntries; i++ {
+		overCapByAnswer[fmt.Sprintf("k%d", i)] = "👍"
+	}
+	badAuthoringByAnswer := []struct {
+		name     string
+		byAnswer map[string]string
+	}{
+		{"bad_key", map[string]string{"Ack": "👍"}},
+		{"over_cap", overCapByAnswer},
+		{"non_allowlisted_emoji", map[string]string{"ack": "🔥"}},
+	}
+	for _, tc := range badAuthoringByAnswer {
+		t.Run("authoring_post_"+tc.name, func(t *testing.T) {
+			rec := doIdentReq(t, f.srv, adminIdent, http.MethodPost, "/api/v1/projects/"+f.projA.ID+"/triggers", map[string]any{
+				"name":   "bad-authoring-" + tc.name,
+				"source": map[string]any{"kind": store.TriggerSourceKindChat, "id": f.conv.ID},
+				"match":  map[string]any{"types": []string{"chat.message.text"}},
+				"action": map[string]any{
+					"type":      store.TriggerActionReact,
+					"by_answer": tc.byAnswer,
+				},
+			})
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		})
+		t.Run("authoring_patch_"+tc.name, func(t *testing.T) {
+			rec := doIdentReq(t, f.srv, adminIdent, http.MethodPatch, "/api/v1/projects/"+f.projA.ID+"/triggers/"+created.ID, map[string]any{
+				"action": map[string]any{
+					"type":      store.TriggerActionReact,
+					"by_answer": tc.byAnswer,
+				},
+			})
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		})
+	}
+
+	// Cross-field rejection: by_answer rejected on message, dispatch_agent, github.comment
+	// across POST /triggers and PATCH /triggers/{id}.
+	ag := f.addAgent(t, f.projA.ID, "cross-field-ag", "running", "", true)
+	nonReactActions := []struct {
+		name   string
+		action map[string]any
+	}{
+		{"message", map[string]any{"type": store.TriggerActionMessage, "agent": ag.ID, "message": "hi", "by_answer": map[string]string{"ack": "👍"}}},
+		{"dispatch_agent", map[string]any{"type": store.TriggerActionDispatchAgent, "agent": ag.ID, "task": "hi", "by_answer": map[string]string{"ack": "👍"}}},
+		{"github_comment", map[string]any{"type": store.TriggerActionGitHubComment, "body": "hi", "by_answer": map[string]string{"ack": "👍"}}},
+	}
+	for _, tc := range nonReactActions {
+		t.Run("cross_field_post_"+tc.name, func(t *testing.T) {
+			rec := doIdentReq(t, f.srv, adminIdent, http.MethodPost, "/api/v1/projects/"+f.projA.ID+"/triggers", map[string]any{
+				"name":   "bad-cross-" + tc.name,
+				"source": map[string]any{"kind": store.TriggerSourceKindChat, "id": f.conv.ID},
+				"match":  map[string]any{"types": []string{"chat.message.text"}},
+				"action": tc.action,
+			})
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		})
+		t.Run("cross_field_patch_"+tc.name, func(t *testing.T) {
+			rec := doIdentReq(t, f.srv, adminIdent, http.MethodPatch, "/api/v1/projects/"+f.projA.ID+"/triggers/"+created.ID, map[string]any{
+				"action": tc.action,
+			})
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2a: Match consumption, fallback matrix, retry guard, sanitized reasons
+// ---------------------------------------------------------------------------
+
+func TestReactAction_Phase2a_MatchConsumptionAndFallbackMatrix(t *testing.T) {
+	f := newReactTestFixture(t)
+	ctx := context.Background()
+	adminIdent := userIdent(f.projectAdmin)
+	ag := f.addAgent(t, f.projA.ID, "matrix-ag", "running", "", true)
+
+	// Verify both new refusal reasons are in SanitizedReasons().
+	reasons, _ := (&reactAction{srv: f.srv}).SanitizedReasons()
+	assert.Contains(t, reasons, reactRefusalNoMatchAnswer)
+	assert.Contains(t, reasons, reactRefusalUnmappedAnswer)
+
+	// Create three triggers: (1) by_answer only, (2) by_answer + fallback emoji, (3) static emoji only.
+	createTrig := func(name string, action map[string]any) *store.Trigger {
+		rec := doIdentReq(t, f.srv, adminIdent, http.MethodPost, "/api/v1/projects/"+f.projA.ID+"/triggers", map[string]any{
+			"name":   name,
+			"source": map[string]any{"kind": store.TriggerSourceKindChat, "id": f.conv.ID},
+			"match":  map[string]any{"types": []string{"chat.message.text"}},
+			"action": action,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var resp TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		tr, err := f.s.GetTrigger(ctx, resp.ID)
+		require.NoError(t, err)
+		return tr
+	}
+
+	trMapOnly := createTrig("p2a-map-only", map[string]any{
+		"type":      store.TriggerActionReact,
+		"by_answer": map[string]string{"ack": "👍", "agree": "❤️"},
+	})
+	trMapFallback := createTrig("p2a-map-fallback", map[string]any{
+		"type":      store.TriggerActionReact,
+		"emoji":     "👀",
+		"by_answer": map[string]string{"ack": "👍", "agree": "❤️"},
+	})
+	trStaticOnly := createTrig("p2a-static-only", map[string]any{
+		"type":  store.TriggerActionReact,
+		"emoji": "👍",
+	})
+
+	fireWith := func(tr *store.Trigger, match *hubfire.MatchProvenance, attempts int) (string, hubfire.FireOutcome) {
+		msgID, ev := f.postUserMessageAndEmit(t, "@matrix-ag matrix case "+uuid.NewString(), []string{ag.ID})
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, hubfire.FireRequest{
+			ProjectID: f.projA.ID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution:    tr.InitiatorAttribution,
+				Ceiling:        tr.AuthorityCeiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   tr.ID,
+				FireID:         uuid.NewString(),
+			},
+			ActionType: store.TriggerActionReact,
+			Payload:    reactActionPayloadFromTrigger(tr),
+			Event:      trigger.FireEventFromStored(ev, &hubfire.FireTriggerRef{ID: tr.ID, Name: tr.Name}),
+			Match:      match,
+			Attempts:   attempts,
+		})
+		return msgID, out
+	}
+
+	reactionGlyphs := func(msgID string) []string {
+		rows, err := f.sqlDB.QueryContext(ctx, `SELECT emoji FROM webchat_message_reaction WHERE message_id = ?`, msgID)
+		require.NoError(t, err)
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var g string
+			require.NoError(t, rows.Scan(&g))
+			out = append(out, g)
+		}
+		return out
+	}
+
+	t.Run("mapped_answer_wins_over_fallback", func(t *testing.T) {
+		msgID, out := fireWith(trMapFallback, &hubfire.MatchProvenance{
+			Dialect: "system_one", Class: "success", Answer: "agree",
+		}, 1)
+		assert.Equal(t, hubfire.FireStatusFired, out.Status)
+		assert.Equal(t, []string{"❤️"}, reactionGlyphs(msgID))
+	})
+
+	t.Run("unmapped_answer_without_fallback_refuses_sanitized", func(t *testing.T) {
+		const canaryAnswer = "CANARY_UNMAPPED_ANSWER_991"
+		msgID, out := fireWith(trMapOnly, &hubfire.MatchProvenance{
+			Dialect: "system_one", Class: "success", Answer: canaryAnswer,
+		}, 1)
+		assert.Equal(t, hubfire.FireStatusRefused, out.Status)
+		assert.Equal(t, reactRefusalUnmappedAnswer, out.Error)
+		assert.NotContains(t, out.Error, canaryAnswer, "refusal reason must never interpolate Match.Answer")
+		assert.Empty(t, reactionGlyphs(msgID))
+	})
+
+	t.Run("unmapped_answer_with_fallback_uses_fallback", func(t *testing.T) {
+		msgID, out := fireWith(trMapFallback, &hubfire.MatchProvenance{
+			Dialect: "system_one", Class: "success", Answer: "other",
+		}, 1)
+		assert.Equal(t, hubfire.FireStatusFired, out.Status)
+		assert.Equal(t, []string{"👀"}, reactionGlyphs(msgID))
+	})
+
+	noAnswerCases := []struct {
+		name  string
+		match *hubfire.MatchProvenance
+	}{
+		{"nil_match", nil},
+		{"wrong_dialect", &hubfire.MatchProvenance{Dialect: "cel", Class: "success", Answer: "ack"}},
+		{"non_success_class", &hubfire.MatchProvenance{Dialect: "system_one", Class: "uncertain", Answer: "ack"}},
+		{"empty_answer", &hubfire.MatchProvenance{Dialect: "system_one", Class: "success", Answer: ""}},
+	}
+	for _, tc := range noAnswerCases {
+		t.Run("no_answer_without_fallback_"+tc.name, func(t *testing.T) {
+			msgID, out := fireWith(trMapOnly, tc.match, 1)
+			assert.Equal(t, hubfire.FireStatusRefused, out.Status)
+			assert.Equal(t, reactRefusalNoMatchAnswer, out.Error)
+			assert.Empty(t, reactionGlyphs(msgID))
+		})
+		t.Run("no_answer_with_fallback_first_attempt_"+tc.name, func(t *testing.T) {
+			msgID, out := fireWith(trMapFallback, tc.match, 1)
+			assert.Equal(t, hubfire.FireStatusFired, out.Status)
+			assert.Equal(t, []string{"👀"}, reactionGlyphs(msgID))
+		})
+	}
+
+	t.Run("retry_with_nil_match_refuses_even_when_fallback_emoji_set", func(t *testing.T) {
+		msgID, out := fireWith(trMapFallback, nil, 2)
+		assert.Equal(t, hubfire.FireStatusRefused, out.Status)
+		assert.Equal(t, reactRefusalNoMatchAnswer, out.Error)
+		assert.Empty(t, reactionGlyphs(msgID))
+	})
+
+	t.Run("static_emoji_retry_with_nil_match_still_fires", func(t *testing.T) {
+		msgID, out := fireWith(trStaticOnly, nil, 2)
+		assert.Equal(t, hubfire.FireStatusFired, out.Status)
+		assert.Equal(t, []string{"👍"}, reactionGlyphs(msgID))
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2a: End-to-end chat.auto_react v2 preset, choice classification,
+// abstain, unmapped, render round-trip, PATCH revision bump, and idempotency
+// ---------------------------------------------------------------------------
+
+func TestReactAction_Phase2a_EndToEndChoiceRuleAndIdempotency(t *testing.T) {
+	f := newReactTestFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	adminIdent := userIdent(f.projectAdmin)
+	ag := f.addAgent(t, f.projA.ID, "p2a-e2e-ag", "running", "", true)
+
+	const (
+		apiKey       = "sk-p2a-e2e-key"
+		instanceName = "ts-p2a-e2e"
+	)
+
+	var (
+		mu              sync.Mutex
+		nextChoice      = "agree"
+		nextProbs       = `{"ack":0.01,"agree":0.97,"humor":0.01,"none":0.01}`
+		classifierCalls int32
+	)
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&classifierCalls, 1)
+		mu.Lock()
+		ans := nextChoice
+		probs := nextProbs
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		resp := fmt.Sprintf(
+			`{"model":"jev-1.14.0","answers":{"reaction_kind":{"type":"choice","choice":%q,"confidence":0.97,"probabilities":%s}},"usage":{"input_tokens":20,"output_tokens":2}}`,
+			ans, probs,
+		)
+		_, _ = w.Write([]byte(resp))
+	}))
+	t.Cleanup(tlsSrv.Close)
+
+	instID := uuid.NewString()
+	secretName := "systemone.instance." + instID
+	f.srv.secretBackend = &stubSystemOneSecretBackend{
+		getFn: func(_ context.Context, name, scope, scopeID string) (*secret.SecretWithValue, error) {
+			if name == secretName && scope == store.ScopeHub && scopeID == f.srv.hubID {
+				return &secret.SecretWithValue{SecretMeta: secret.SecretMeta{SecretType: store.SecretTypeInternal}, Value: apiKey}, nil
+			}
+			return nil, store.ErrNotFound
+		},
+	}
+	f.srv.setSystemOneRuntimeOptions(systemoneruntime.WithEgressOptionsForTesting(egress.WithLoopbackServerForTesting(tlsSrv.URL, tlsSrv.Client())))
+	require.NoError(t, f.s.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
+		ID: instID, Name: instanceName, Adapter: "typesafe", Endpoint: tlsSrv.URL, Model: "jev-1.14.0",
+		Auth:    store.SystemOneInstanceAuth{Kind: store.SystemOneAuthKindAPIKey, SecretName: secretName},
+		Enabled: true, CreatedAt: now, UpdatedAt: now,
+	}))
+	_, _, err := f.s.AddProjectSystemOneInstance(ctx, f.projA.ID, instanceName)
+	require.NoError(t, err)
+
+	// 1. Compile chat.auto_react v2 preset over HTTP.
+	compileRec := doIdentReq(t, f.srv, adminIdent, http.MethodPost, "/api/v1/trigger-presets/compile", map[string]any{
+		"preset": "chat.auto_react",
+		"fields": map[string]any{
+			"instance":  instanceName,
+			"reactions": "core",
+		},
+	})
+	require.Equal(t, http.StatusOK, compileRec.Code, compileRec.Body.String())
+	var compiled struct {
+		Match struct {
+			Types []string `json:"types"`
+			Rules []struct {
+				Dialect string `json:"dialect"`
+				Expr    string `json:"expr"`
+			} `json:"rules"`
+		} `json:"match"`
+		Form struct {
+			Preset  string         `json:"preset"`
+			Version int            `json:"version"`
+			Fields  map[string]any `json:"fields"`
+		} `json:"form"`
+		SuggestedAction struct {
+			Type     string            `json:"type"`
+			ByAnswer map[string]string `json:"by_answer"`
+		} `json:"suggested_action"`
+	}
+	require.NoError(t, json.Unmarshal(compileRec.Body.Bytes(), &compiled))
+	require.Equal(t, "chat.auto_react", compiled.Form.Preset)
+	require.Equal(t, 2, compiled.Form.Version)
+	require.Len(t, compiled.Match.Rules, 2)
+	require.Equal(t, "react", compiled.SuggestedAction.Type)
+	require.Equal(t, map[string]string{"ack": "👍", "agree": "❤️", "humor": "😄"}, compiled.SuggestedAction.ByAnswer)
+
+	// 2. Create trigger from compiled preset output (fail-closed: no fallback emoji).
+	createRec := doIdentReq(t, f.srv, adminIdent, http.MethodPost, "/api/v1/projects/"+f.projA.ID+"/triggers", map[string]any{
+		"name":   "p2a-auto-react-e2e",
+		"source": map[string]any{"kind": store.TriggerSourceKindChat, "id": f.conv.ID},
+		"match": map[string]any{
+			"types": compiled.Match.Types,
+			"rules": compiled.Match.Rules,
+			"form":  compiled.Form,
+		},
+		"action": map[string]any{
+			"type":      compiled.SuggestedAction.Type,
+			"by_answer": compiled.SuggestedAction.ByAnswer,
+		},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var created TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+
+	// 3. Render endpoint round-trip for by_answer.
+	msgAgreeID, evAgree := f.postUserMessageAndEmit(t, "@p2a-e2e-ag thanks, worked great!", []string{ag.ID})
+	renderRec := doIdentReq(t, f.srv, adminIdent, http.MethodPost,
+		"/api/v1/projects/"+f.projA.ID+"/triggers/"+created.ID+"/render?eventId="+evAgree.ID, nil)
+	require.Equal(t, http.StatusOK, renderRec.Code, renderRec.Body.String())
+	var renderResp TriggerRenderResponse
+	require.NoError(t, json.Unmarshal(renderRec.Body.Bytes(), &renderResp))
+	assert.Empty(t, renderResp.Errors)
+	require.NotNil(t, renderResp.Slots.Emoji)
+	assert.Equal(t, "ack=👍, agree=❤️, humor=😄", renderResp.Slots.Emoji.Rendered)
+
+	// 4. Dispatch choice "agree" -> ❤️ with provenance source "trigger:<id>", 1 classifier call.
+	atomic.StoreInt32(&classifierCalls, 0)
+	f.dispatchEvent(t, evAgree)
+	assert.Equal(t, int32(1), atomic.LoadInt32(&classifierCalls))
+
+	var gotEmoji, gotSource string
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx,
+		`SELECT emoji, source FROM webchat_message_reaction WHERE message_id = ? AND actor_id = ?`,
+		msgAgreeID, ag.ID,
+	).Scan(&gotEmoji, &gotSource))
+	assert.Equal(t, "❤️", gotEmoji)
+	assert.Equal(t, "trigger:"+created.ID, gotSource)
+
+	var agreeTrace string
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx,
+		`SELECT COALESCE(rule_trace, '') FROM trigger_fires WHERE event_id = ? AND trigger_id = ?`,
+		evAgree.ID, created.ID,
+	).Scan(&agreeTrace))
+	assert.Contains(t, agreeTrace, `"answer":"agree"`)
+
+	// 5. Idempotency: re-firing same trigger on same message leaves 1 reaction;
+	// a second trigger with a different emoji adds a 2nd distinct reaction.
+	tr1, err := f.s.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	reFireOut := serverTriggerCore{srv: f.srv}.Fire(ctx, hubfire.FireRequest{
+		ProjectID: f.projA.ID,
+		Authority: hubfire.RecordedAuthority{
+			Attribution:    tr1.InitiatorAttribution,
+			Ceiling:        tr1.AuthorityCeiling,
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   tr1.ID,
+			FireID:         uuid.NewString(),
+		},
+		ActionType: store.TriggerActionReact,
+		Payload:    reactActionPayloadFromTrigger(tr1),
+		Event:      trigger.FireEventFromStored(evAgree, &hubfire.FireTriggerRef{ID: tr1.ID, Name: tr1.Name}),
+		Match:      &hubfire.MatchProvenance{Dialect: "system_one", Class: "success", Answer: "agree"},
+		Attempts:   1,
+	})
+	assert.Equal(t, hubfire.FireStatusFired, reFireOut.Status)
+
+	var countAfterRefire int
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM webchat_message_reaction WHERE message_id = ?`, msgAgreeID).Scan(&countAfterRefire))
+	assert.Equal(t, 1, countAfterRefire)
+
+	// Second trigger mapping "agree" -> 👍 adds a second distinct emoji on the same message.
+	tr2Rec := doIdentReq(t, f.srv, adminIdent, http.MethodPost, "/api/v1/projects/"+f.projA.ID+"/triggers", map[string]any{
+		"name":   "p2a-second-trig",
+		"source": map[string]any{"kind": store.TriggerSourceKindChat, "id": f.conv.ID},
+		"match":  map[string]any{"types": []string{"chat.message.text"}},
+		"action": map[string]any{"type": store.TriggerActionReact, "by_answer": map[string]string{"agree": "👍"}},
+	})
+	require.Equal(t, http.StatusCreated, tr2Rec.Code, tr2Rec.Body.String())
+	var tr2Resp TriggerResponse
+	require.NoError(t, json.Unmarshal(tr2Rec.Body.Bytes(), &tr2Resp))
+	tr2, err := f.s.GetTrigger(ctx, tr2Resp.ID)
+	require.NoError(t, err)
+	tr2Out := serverTriggerCore{srv: f.srv}.Fire(ctx, hubfire.FireRequest{
+		ProjectID: f.projA.ID,
+		Authority: hubfire.RecordedAuthority{
+			Attribution:    tr2.InitiatorAttribution,
+			Ceiling:        tr2.AuthorityCeiling,
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   tr2.ID,
+			FireID:         uuid.NewString(),
+		},
+		ActionType: store.TriggerActionReact,
+		Payload:    reactActionPayloadFromTrigger(tr2),
+		Event:      trigger.FireEventFromStored(evAgree, &hubfire.FireTriggerRef{ID: tr2.ID, Name: tr2.Name}),
+		Match:      &hubfire.MatchProvenance{Dialect: "system_one", Class: "success", Answer: "agree"},
+		Attempts:   1,
+	})
+	assert.Equal(t, hubfire.FireStatusFired, tr2Out.Status)
+
+	var countAfterSecondTrig int
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM webchat_message_reaction WHERE message_id = ?`, msgAgreeID).Scan(&countAfterSecondTrig))
+	assert.Equal(t, 2, countAfterSecondTrig)
+
+	// 6. Abstain ("none"): no reaction added, audit trace records class:"uncertain" & reason:"abstained".
+	// Disable tr2 so only the choice trigger evaluates.
+	patchDisable := doIdentReq(t, f.srv, adminIdent, http.MethodPatch, "/api/v1/projects/"+f.projA.ID+"/triggers/"+tr2.ID, map[string]any{"enabled": false})
+	require.Equal(t, http.StatusOK, patchDisable.Code, patchDisable.Body.String())
+
+	mu.Lock()
+	nextChoice = "none"
+	nextProbs = `{"ack":0.01,"agree":0.01,"humor":0.01,"none":0.97}`
+	mu.Unlock()
+	msgAbstainID, evAbstain := f.postUserMessageAndEmit(t, "@p2a-e2e-ag why did the build fail?", []string{ag.ID})
+	f.dispatchEvent(t, evAbstain)
+
+	var abstainReactCount int
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM webchat_message_reaction WHERE message_id = ?`, msgAbstainID).Scan(&abstainReactCount))
+	assert.Equal(t, 0, abstainReactCount)
+
+	var abstainTrace string
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx,
+		`SELECT COALESCE(rule_trace, '') FROM trigger_fires WHERE event_id = ? AND trigger_id = ?`,
+		evAbstain.ID, created.ID,
+	).Scan(&abstainTrace))
+	assert.Contains(t, abstainTrace, `"class":"uncertain"`)
+	assert.Contains(t, abstainTrace, `"reason":"abstained"`)
+
+	// 7. PATCH preset fields updates compiled rules and bumps trigger revision (cache invalidation).
+	revBefore := tr1.Revision
+	compileAllRec := doIdentReq(t, f.srv, adminIdent, http.MethodPost, "/api/v1/trigger-presets/compile", map[string]any{
+		"preset": "chat.auto_react",
+		"fields": map[string]any{
+			"instance":  instanceName,
+			"reactions": "core_celebrate",
+		},
+	})
+	require.Equal(t, http.StatusOK, compileAllRec.Code, compileAllRec.Body.String())
+	var compiledCeleb struct {
+		Match struct {
+			Types []string `json:"types"`
+			Rules []struct {
+				Dialect string `json:"dialect"`
+				Expr    string `json:"expr"`
+			} `json:"rules"`
+		} `json:"match"`
+		Form map[string]any `json:"form"`
+	}
+	require.NoError(t, json.Unmarshal(compileAllRec.Body.Bytes(), &compiledCeleb))
+
+	// Deliberately keep by_answer to core-only while match rules allow "celebrate"
+	// so we also verify end-to-end unmapped answer refusal on the updated revision.
+	patchRec := doIdentReq(t, f.srv, adminIdent, http.MethodPatch, "/api/v1/projects/"+f.projA.ID+"/triggers/"+created.ID, map[string]any{
+		"match": map[string]any{
+			"types": compiledCeleb.Match.Types,
+			"rules": compiledCeleb.Match.Rules,
+			"form":  compiledCeleb.Form,
+		},
+	})
+	require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
+	trAfterPatch, err := f.s.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Greater(t, trAfterPatch.Revision, revBefore, "PATCH updating preset match rules must bump trigger revision")
+
+	// 8. Unmapped answer end-to-end: provider returns "celebrate" (matched by updated choice rule,
+	// but absent from by_answer without fallback) -> fire refused with "unmapped_answer", 0 reactions.
+	mu.Lock()
+	nextChoice = "celebrate"
+	nextProbs = `{"ack":0.01,"agree":0.01,"humor":0.01,"celebrate":0.96,"none":0.01}`
+	mu.Unlock()
+	msgUnmappedID, evUnmapped := f.postUserMessageAndEmit(t, "@p2a-e2e-ag we shipped the release!", []string{ag.ID})
+	f.dispatchEvent(t, evUnmapped)
+
+	var unmappedReactCount int
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM webchat_message_reaction WHERE message_id = ?`, msgUnmappedID).Scan(&unmappedReactCount))
+	assert.Equal(t, 0, unmappedReactCount)
+
+	var unmappedStatus, unmappedErr string
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx,
+		`SELECT status, COALESCE(error, '') FROM trigger_fires WHERE event_id = ? AND trigger_id = ?`,
+		evUnmapped.ID, created.ID,
+	).Scan(&unmappedStatus, &unmappedErr))
+	assert.Equal(t, string(store.TriggerFireStatusRefused), unmappedStatus)
+	assert.Equal(t, reactRefusalUnmappedAnswer, unmappedErr)
+}

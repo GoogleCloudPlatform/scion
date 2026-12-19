@@ -138,7 +138,7 @@ When a `dispatch_agent` trigger creates you:
   silent non-match; `Uncertain`, `Failed`, or budget exhaustion records
   `skipped` with `matched_through` (`n/N`) and `decided_dialect` in
   `scion trigger history`.
-- **Ordered `--action` list:** repeat `--action <type>` (1–8 actions: `message`, `dispatch-agent`, `github.comment`, or `react`) and group each action's flags after it. The Hub matches once per event and runs each action independently with its own `action_index` in history. For `--chat` triggers, `--action react --emoji <emoji>` adds a reaction on behalf of each resolved addressee agent (up to 8 per fire; user-only).
+- **Ordered `--action` list:** repeat `--action <type>` (1–8 actions: `message`, `dispatch-agent`, `github.comment`, or `react`) and group each action's flags after it. The Hub matches once per event and runs each action independently with its own `action_index` in history. For `--chat` triggers, `--action react` with `--emoji <emoji>` and/or repeatable `--by-answer <answer>=<emoji>` adds a reaction on behalf of each resolved addressee agent (up to 8 per fire; user-only). When `by_answer` is set, the classifier's choice answer selects the emoji (falling back to `--emoji` if set, or refusing fail-closed; retries without match provenance always refuse without falling back).
 - **Templates:** use `${<path>}` (required) or `${<path>?}` (optional); escape
   literal `${` as `$${`. For payload arrays, always use the canonical bracket
   form `event.payload.items[0]` (not `event.payload.items.[0]`) so `--allow`
@@ -319,6 +319,7 @@ When `hub.chat_triggers` is enabled, triggers can watch a bound group/topic conv
     --agent "$(scion whoami)" --message 'Matched chat message in ${event.subject}' --wake
   ```
 
+- **`chat.auto_react` preset (user-only):** compiles a CEL prefilter plus a System One `choice` rule (`reactions`: `core` (`ack`→`👍`, `agree`→`❤️`, `humor`→`😄`), `core_celebrate`, `core_looking`, or `all`; `none` abstain always appended; optional `strict_direct_address` `"false"`/`"true"`) bound to a project-configured `instance` or `pool`, with a fail-closed `react` `by_answer` map and no fallback emoji.
 - **Typed CEL fields (`trigger_chat` scope):**
   - `event.message.body`, `event.message.kind` (`"text"`, `"event"`, `"reaction"`), `event.message.origin`, `event.message.id`, `event.message.type`, `event.message.urgent`, `event.message.bytes`
   - `event.message.context.conversation.{id,kind,thread_id,surface,ref,agent_count,user_count}`

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -273,23 +274,23 @@ func validateUpdateCrossActionFlags(flags *pflag.FlagSet, targetType string, all
 			disallowed = []string{
 				"task", "task-file", "agent-name", "on-name-conflict",
 				"branch", "label", "ephemeral", "reuse-message", "ack-comment",
-				"comment", "reply-in-thread", "emoji",
+				"comment", "reply-in-thread", "emoji", "by-answer",
 			}
 		} else {
 			disallowed = []string{
 				"template", "task", "task-file", "agent-name", "on-name-conflict",
 				"branch", "label", "ephemeral", "reuse-message", "ack-comment",
-				"github-token", "agent-role", "comment", "reply-in-thread", "emoji",
+				"github-token", "agent-role", "comment", "reply-in-thread", "emoji", "by-answer",
 			}
 		}
 	case "dispatch_agent":
-		disallowed = []string{"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "history", "history-since", "comment", "reply-in-thread", "emoji"}
+		disallowed = []string{"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "history", "history-since", "comment", "reply-in-thread", "emoji", "by-answer"}
 	case store.TriggerActionGitHubComment:
 		disallowed = []string{
 			"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "history", "history-since",
 			"template", "task", "task-file", "agent-name", "on-name-conflict",
 			"branch", "label", "ephemeral", "reuse-message", "ack-comment",
-			"github-token", "agent-role", "emoji",
+			"github-token", "agent-role", "emoji", "by-answer",
 		}
 	case store.TriggerActionReact:
 		disallowed = []string{
@@ -581,6 +582,7 @@ var (
 	triggerUpdateComment       string
 	triggerUpdateReplyInThread bool
 	triggerUpdateEmoji         string
+	triggerUpdateByAnswer      []string
 	updateActionCollector      triggerActionGroupCollector
 	triggerUpdateNotifyUser    bool
 	triggerUpdateNotifyAgent   string
@@ -758,7 +760,7 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 		flags.Changed("template") || flags.Changed("task") || flags.Changed("task-file") || flags.Changed("agent-name") ||
 		flags.Changed("on-name-conflict") || flags.Changed("branch") || flags.Changed("label") || flags.Changed("ephemeral") ||
 		flags.Changed("reuse-message") || flags.Changed("ack-comment") || flags.Changed("github-token") || flags.Changed("agent-role") || flags.Changed("allow") ||
-		flags.Changed("comment") || flags.Changed("reply-in-thread")
+		flags.Changed("comment") || flags.Changed("reply-in-thread") || flags.Changed("emoji") || flags.Changed("by-answer")
 
 	if actionFlagsChanged {
 		existing, gErr := hubCtx.Client.Triggers(projectID).Get(ctx, fullID)
@@ -1092,15 +1094,25 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 				}
 				if existingFirst.Type == store.TriggerActionReact && len(existingActions) <= 1 {
 					spec.Emoji = existingFirst.Emoji
+					if len(existingFirst.ByAnswer) > 0 {
+						spec.ByAnswer = make(map[string]string, len(existingFirst.ByAnswer))
+						for k, v := range existingFirst.ByAnswer {
+							spec.ByAnswer[k] = v
+						}
+					}
 				}
 				if flags.Changed("emoji") {
-					if strings.TrimSpace(triggerUpdateEmoji) == "" {
-						return newUsageError("--emoji cannot be empty")
-					}
 					spec.Emoji = strings.TrimSpace(triggerUpdateEmoji)
 				}
-				if strings.TrimSpace(spec.Emoji) == "" {
-					return newUsageError("--emoji is required for --action react")
+				if flags.Changed("by-answer") {
+					byAnswer, baErr := parseTriggerByAnswerFlags(triggerUpdateByAnswer)
+					if baErr != nil {
+						return baErr
+					}
+					spec.ByAnswer = byAnswer
+				}
+				if strings.TrimSpace(spec.Emoji) == "" && len(spec.ByAnswer) == 0 {
+					return newUsageError("--emoji or --by-answer is required for --action react")
 				}
 				req.Action = &spec
 
@@ -1197,6 +1209,18 @@ func printTriggerActionSummary(action hubclient.TriggerActionSpec) {
 	}
 	if action.Type == store.TriggerActionReact {
 		fmt.Printf("  Action:  react\n")
+		if len(action.ByAnswer) > 0 {
+			keys := make([]string, 0, len(action.ByAnswer))
+			for k := range action.ByAnswer {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			parts := make([]string, 0, len(keys))
+			for _, k := range keys {
+				parts = append(parts, fmt.Sprintf("%s=%s", triggerTerminalText(k, false), triggerTerminalText(action.ByAnswer[k], false)))
+			}
+			fmt.Printf("  Map:     %s\n", strings.Join(parts, ", "))
+		}
 		if action.Emoji != "" {
 			if action.EmojiName != "" {
 				fmt.Printf("  Emoji:   %s (%s)\n", triggerTerminalText(action.Emoji, false), triggerTerminalText(action.EmojiName, false))
@@ -1244,6 +1268,6 @@ func init() {
 		&triggerUpdateOffline, &triggerUpdateQueueTTL,
 		&triggerUpdateHistory, &triggerUpdateHistorySince,
 		&triggerUpdateDispatch,
-		&triggerUpdateComment, &triggerUpdateReplyInThread, &triggerUpdateEmoji,
+		&triggerUpdateComment, &triggerUpdateReplyInThread, &triggerUpdateEmoji, &triggerUpdateByAnswer,
 	)
 }

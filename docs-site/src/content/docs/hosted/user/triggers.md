@@ -420,8 +420,18 @@ scion trigger create --name ack-chat --chat <conversation-id> \
   --action react --emoji 👍
 ```
 
-- **Emoji (`--emoji`):** a single supported emoji glyph or shortcode (for example `👍` or `+1`); templating is not permitted in `--emoji`.
-- **Addressee resolution & bounds:** resolves addressee agents from `event.message.addressee.agent_ids` (all active mentioned agents in first-mention order, deduplicated, or the conversation's active default agent when no agent was mentioned). At most **8** agents react per fire; any extra mentioned agents beyond that limit are skipped without failing earlier agents. Each applied reaction performs one idempotent reaction write, records one conversation history entry, and sends rate-limited reaction notices to the usual authorized recipients, with each acting agent's live participation and message-mode standing re-checked at fire time. When a rule uses a classifier, evaluation runs at most **one classifier call per message per matching trigger** regardless of how many agents are addressed.
+When the rule ends with a System One `choice` classification question, map each non-abstain answer ID to an emoji with repeatable `--by-answer <answer>=<emoji>` flags (or the `by_answer` map in the API):
+
+```bash
+scion trigger create --name auto-react-chat --chat <conversation-id> \
+  --where 'event.attributes.origin == "user" && event.attributes.addressee_basis != "none"' \
+  --where-file ./choice-rule.json \
+  --action react --by-answer ack=👍 --by-answer agree=❤️ --by-answer humor=😄
+```
+
+- **Emoji (`--emoji`) and answer mapping (`--by-answer`):** at least one of `--emoji` or `--by-answer` is required. Each emoji must be a supported glyph or shortcode (for example `👍` or `+1`); templating is not permitted. `--by-answer` accepts up to 12 entries whose keys are lowercase option IDs (`[a-z0-9][a-z0-9_-]{0,63}`).
+- **Answer resolution and fallback semantics:** when `by_answer` is set, the Hub looks up the classifier's chosen answer ID in `by_answer` and reacts with that emoji. If the classifier answer is not in `by_answer`, the action falls back to `emoji` when set, or refuses the fire (`unmapped_answer`) when omitted. If no classifier answer is available (for example, a non-classifier rule or non-success classification), the action falls back to `emoji` on the first attempt when set, or refuses (`no_match_answer`). On a delivery retry where match provenance is unavailable, a `by_answer` action always refuses (`no_match_answer`) without falling back so retries never add a second, different emoji.
+- **Addressee resolution & bounds:** resolves addressee agents from `event.message.addressee.agent_ids` (all active mentioned agents in first-mention order, deduplicated, or the conversation's active default agent when no agent was mentioned). At most **8** agents react per fire; any extra mentioned agents beyond that limit are skipped without failing earlier agents. Each applied reaction performs one idempotent reaction write, records one conversation history entry, and sends rate-limited reaction notices to the usual authorized recipients, with each acting agent's live participation and message-mode standing re-checked at fire time. When a rule uses a classifier, evaluation runs at most **one classifier call per message per matching trigger** regardless of how many agents are addressed. One trigger produces at most one emoji per message per addressee; a separate trigger with a different map may add another emoji, bounded by the supported reaction set and conversation rate limits.
 - **No self-triggering loops:** `react` acts only on user-origin text-message events (`chat.message.text`); reaction events and non-user events are refused, so a trigger-applied reaction cannot re-trigger `react`.
 
 ### `github.comment` action

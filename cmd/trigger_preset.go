@@ -58,6 +58,8 @@ var (
 	triggerPresetApplyDispatchFlags dispatchAgentFlagValues
 	triggerPresetApplyComment       string
 	triggerPresetApplyReplyInThread bool
+	triggerPresetApplyEmoji         string
+	triggerPresetApplyByAnswer      []string
 	triggerPresetApplyDryRun        bool
 	triggerPresetApplyStrict        bool
 )
@@ -516,6 +518,12 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		if ackCommentExplicit && strings.TrimSpace(triggerPresetApplyDispatchFlags.ackComment) == "" {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--ack-comment cannot be empty")
 		}
+		if (cmd != nil && cmd.Flags().Changed("emoji")) || strings.TrimSpace(triggerPresetApplyEmoji) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action dispatch-agent")
+		}
+		if (cmd != nil && cmd.Flags().Changed("by-answer")) || len(triggerPresetApplyByAnswer) > 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--by-answer cannot be used with --action dispatch-agent")
+		}
 		allowExplicit := cmd != nil && cmd.Flags().Changed("allow")
 		return buildDispatchAgentActionSpec(&triggerPresetApplyDispatchFlags, allowExplicit)
 
@@ -529,8 +537,41 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		if ackCommentExplicit {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--ack-comment cannot be used with --action github.comment")
 		}
+		if (cmd != nil && cmd.Flags().Changed("emoji")) || strings.TrimSpace(triggerPresetApplyEmoji) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action github.comment")
+		}
+		if (cmd != nil && cmd.Flags().Changed("by-answer")) || len(triggerPresetApplyByAnswer) > 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--by-answer cannot be used with --action github.comment")
+		}
 		allowExplicit := cmd != nil && cmd.Flags().Changed("allow")
 		return buildGitHubCommentActionSpec(triggerPresetApplyComment, triggerPresetApplyReplyInThread, triggerPresetApplyDispatchFlags.allow, allowExplicit)
+
+	case "react":
+		if badFlag, ok := hasMessageFlagValues(triggerPresetApplyAgent, triggerPresetApplyMessage, triggerPresetApplyInterrupt, triggerPresetApplyWake, triggerPresetApplyPlain); ok {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("%s cannot be used with --action react", badFlag)
+		}
+		if badFlag, ok := hasDispatchAgentFlagValues(&triggerPresetApplyDispatchFlags); ok {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("%s cannot be used with --action react", badFlag)
+		}
+		if ackCommentExplicit {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--ack-comment cannot be used with --action react")
+		}
+		if cmd != nil && cmd.Flags().Changed("allow") {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--allow cannot be used with --action react")
+		}
+		emoji := strings.TrimSpace(triggerPresetApplyEmoji)
+		byAnswer, baErr := parseTriggerByAnswerFlags(triggerPresetApplyByAnswer)
+		if baErr != nil {
+			return hubclient.TriggerActionSpec{}, nil, baErr
+		}
+		if emoji == "" && len(byAnswer) == 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji or --by-answer is required for --action react")
+		}
+		return hubclient.TriggerActionSpec{
+			Type:     "react",
+			Emoji:    emoji,
+			ByAnswer: byAnswer,
+		}, nil, nil
 
 	default:
 		if badFlag, ok := hasDispatchAgentFlagValues(&triggerPresetApplyDispatchFlags); ok {
@@ -541,6 +582,12 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		}
 		if cmd != nil && cmd.Flags().Changed("allow") {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--allow cannot be used with --action message")
+		}
+		if (cmd != nil && cmd.Flags().Changed("emoji")) || strings.TrimSpace(triggerPresetApplyEmoji) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action message")
+		}
+		if (cmd != nil && cmd.Flags().Changed("by-answer")) || len(triggerPresetApplyByAnswer) > 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--by-answer cannot be used with --action message")
 		}
 		if triggerPresetApplyMessageSelf {
 			selfID := strings.TrimSpace(os.Getenv("SCION_AGENT_ID"))
@@ -1026,7 +1073,9 @@ func init() {
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyDescription, "description", "", "Optional trigger description")
 	triggerPresetApplyCmd.Flags().StringArrayVar(&triggerPresetApplyFields, "field", nil, "Preset field in key=value form (repeatable)")
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyPR, "pr", "", "Pull request target in <owner>/<repo>#<n> form (shorthand for --field pr=...)")
-	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyAction, "action", "message", `Action kind ("message", "dispatch-agent", or "github.comment")`)
+	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyAction, "action", "message", `Action kind ("message", "dispatch-agent", "github.comment", or "react")`)
+	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyEmoji, "emoji", "", "Emoji glyph or shortcode for --action react")
+	triggerPresetApplyCmd.Flags().StringArrayVar(&triggerPresetApplyByAnswer, "by-answer", nil, "Map a choice answer ID to a reaction emoji as <answer>=<emoji> for --action react (repeatable)")
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyAgent, "agent", "", "Target agent name or ID (required for --action message unless --dry-run or --message-self)")
 	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyMessageSelf, "message-self", false, "Send a waking message to the current agent (SCION_AGENT_ID) with offline=queue and 6h queue TTL (wakes if suspended; queues up to 6h if stopped); defaults --name to ci-<owner>-<repo>-<n> when --pr is set (use --name to subscribe twice to the same PR)")
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyMessage, "message", "", "Message delivered to the target agent (required for --action message unless --dry-run or --message-self)")
