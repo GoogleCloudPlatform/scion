@@ -4005,10 +4005,15 @@ describe('Text selection hint (ptone/scion#7577)', () => {
     expect(hintBar()).toBeNull();
     expect(localStorage.getItem(STORAGE_KEY)).toBe('true');
 
-    // A newly mounted pane starts dismissed.
-    const other = document.createElement('scion-terminal-pane');
+    // A newly mounted pane starts dismissed once past the loading state.
+    const other = document.createElement('scion-terminal-pane') as unknown as HTMLElement & {
+      loading: boolean;
+      updateComplete: Promise<boolean>;
+    };
     document.body.append(other);
-    await (other as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    other.loading = false;
+    await other.updateComplete;
+    expect(other.shadowRoot?.querySelector('.terminal-wrapper')).not.toBeNull();
     expect(
       other.shadowRoot?.querySelector('[data-testid="terminal-selection-hint"]') ?? null
     ).toBeNull();
