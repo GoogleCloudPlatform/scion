@@ -3262,6 +3262,12 @@ const (
 	// (50%, 80%) or hard (100%) threshold. ResourceType is
 	// NotificationResourceBudget and ResourceID is the usage_budget_state UUID.
 	NotificationKindBudgetThreshold = "budget_threshold"
+	// NotificationKindScheduleWakeFailed: a capacity-blocked scheduled wake
+	// reached final failure (30m retry window exhausted, queue drop, or
+	// superseded by the next recurring tick; ptone/scion#12075). ResourceType
+	// is NotificationResourceScheduledEvent and ResourceID is the
+	// scheduled_events UUID.
+	NotificationKindScheduleWakeFailed = "schedule_wake_failed"
 )
 
 // Notification.ResourceType values.
@@ -3277,6 +3283,8 @@ const (
 	NotificationResourceTrigger = "trigger"
 	// NotificationResourceBudget: ResourceID is a usage_budget_state UUID.
 	NotificationResourceBudget = "usage_budget"
+	// NotificationResourceScheduledEvent: ResourceID is a scheduled_events UUID.
+	NotificationResourceScheduledEvent = "scheduled_event"
 )
 
 // Notification.Status values of NotificationKindArtifactGrant rows.
@@ -3313,6 +3321,10 @@ const NotificationStatusDecisionsWaiting = "DECISIONS_WAITING"
 // NotificationStatusTriggerFireFailed is the Status of a
 // NotificationKindTriggerFireFailed row (Stage 2 §10).
 const NotificationStatusTriggerFireFailed = "TRIGGER_FIRE_FAILED"
+
+// NotificationStatusScheduleWakeFailed is the Status of a
+// NotificationKindScheduleWakeFailed row (ptone/scion#12075).
+const NotificationStatusScheduleWakeFailed = "SCHEDULE_WAKE_FAILED"
 
 // Notification.Status values of NotificationKindBudgetThreshold rows.
 const (

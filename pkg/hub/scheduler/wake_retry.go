@@ -379,19 +379,27 @@ func (m *WakeRetryManager) HandleItem(ctx context.Context, item durablequeue.Ite
 		loaded, sErr := m.store.GetSchedule(ctx, evt.ScheduleID)
 		if sErr != nil {
 			if errors.Is(sErr, store.ErrNotFound) || errors.Is(sErr, store.ErrInvalidInput) {
-				_, _ = m.store.CompleteWaitingScheduledEvent(
+				if _, cErr := m.store.CompleteWaitingScheduledEvent(
 					ctx, evt.ID, store.ScheduledEventCancelled, now, "", ErrWakeRetrySchedulePausedOrDeleted, "", time.Time{},
-				)
+				); cErr != nil {
+					m.logger.Warn("scheduler: failed to cancel waiting event for missing parent schedule",
+						"event_id", evt.ID, "schedule_id", evt.ScheduleID, "error", cErr)
+					return durablequeue.Result{Err: errors.New("scheduler: cancel waiting event for missing schedule failed")}
+				}
 				return durablequeue.Result{Done: true}
 			}
 			m.logger.Warn("scheduler: failed to load parent schedule for waiting event",
 				"event_id", evt.ID, "schedule_id", evt.ScheduleID, "error", sErr)
 			return durablequeue.Result{Err: errors.New("scheduler: load parent schedule failed")}
 		}
-		if loaded.Status != store.ScheduleStatusActive {
-			_, _ = m.store.CompleteWaitingScheduledEvent(
+		if loaded.Status != store.ScheduleStatusActive && !evt.Manual {
+			if _, cErr := m.store.CompleteWaitingScheduledEvent(
 				ctx, evt.ID, store.ScheduledEventCancelled, now, "", ErrWakeRetrySchedulePausedOrDeleted, "", time.Time{},
-			)
+			); cErr != nil {
+				m.logger.Warn("scheduler: failed to cancel waiting event for inactive parent schedule",
+					"event_id", evt.ID, "schedule_id", evt.ScheduleID, "error", cErr)
+				return durablequeue.Result{Err: errors.New("scheduler: cancel waiting event for inactive schedule failed")}
+			}
 			return durablequeue.Result{Done: true}
 		}
 		sched = loaded

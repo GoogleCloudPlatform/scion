@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 func TestWakeRetryBackoff(t *testing.T) {
@@ -43,4 +45,57 @@ func TestWakeCapacityError_Format(t *testing.T) {
 	}
 	assert.Equal(t, "failed to wake agent worker-1: quota_exceeded: broker limit reached", err.Error())
 	assert.True(t, strings.HasPrefix(err.Error(), "failed to wake agent "))
+}
+
+func TestFormatWakeFailureMessage_TemplatesAndNoBodyLeak(t *testing.T) {
+	secretPayload := `{"agentId":"a1","message":"DO_NOT_LEAK_THIS_SECRET_BODY","wake":true}`
+
+	t.Run("recurring capacity exhausted", func(t *testing.T) {
+		evt := store.ScheduledEvent{
+			ID:         "11111111-2222-3333-4444-555555555555",
+			ScheduleID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			Payload:    secretPayload,
+			RetryCount: 7,
+		}
+		sched := &store.Schedule{ID: evt.ScheduleID, Name: "daily-standup"}
+		msg := FormatWakeFailureMessage(evt, sched, "worker-1", store.ScheduledEventFailureReasonBrokerCapacity)
+		assert.Equal(t, `Schedule "daily-standup" could not wake agent "worker-1" after 7 retries (broker at max_agents_per_broker capacity).`, msg)
+		assert.NotContains(t, msg, "DO_NOT_LEAK_THIS_SECRET_BODY")
+	})
+
+	t.Run("recurring superseded", func(t *testing.T) {
+		evt := store.ScheduledEvent{
+			ID:         "11111111-2222-3333-4444-555555555555",
+			ScheduleID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			Payload:    secretPayload,
+			RetryCount: 2,
+		}
+		sched := &store.Schedule{ID: evt.ScheduleID, Name: "every-5m"}
+		msg := FormatWakeFailureMessage(evt, sched, "worker-2", store.ScheduledEventFailureReasonSuperseded)
+		assert.Equal(t, `Schedule "every-5m" could not wake agent "worker-2" (superseded by the next run while waiting for broker capacity).`, msg)
+		assert.NotContains(t, msg, "DO_NOT_LEAK_THIS_SECRET_BODY")
+	})
+
+	t.Run("one-shot named", func(t *testing.T) {
+		evt := store.ScheduledEvent{
+			ID:         "12345678-2222-3333-4444-555555555555",
+			Name:       "deploy-ping",
+			Payload:    secretPayload,
+			RetryCount: 6,
+		}
+		msg := FormatWakeFailureMessage(evt, nil, "worker-3", store.ScheduledEventFailureReasonBrokerCapacity)
+		assert.Equal(t, `Scheduled event "deploy-ping" could not wake agent "worker-3" after 6 retries (broker at max_agents_per_broker capacity).`, msg)
+		assert.NotContains(t, msg, "DO_NOT_LEAK_THIS_SECRET_BODY")
+	})
+
+	t.Run("one-shot unnamed falls back to short ID", func(t *testing.T) {
+		evt := store.ScheduledEvent{
+			ID:         "12345678-2222-3333-4444-555555555555",
+			Payload:    secretPayload,
+			RetryCount: 5,
+		}
+		msg := FormatWakeFailureMessage(evt, nil, "worker-4", store.ScheduledEventFailureReasonBrokerCapacity)
+		assert.Equal(t, `Scheduled event "12345678" could not wake agent "worker-4" after 5 retries (broker at max_agents_per_broker capacity).`, msg)
+		assert.NotContains(t, msg, "DO_NOT_LEAK_THIS_SECRET_BODY")
+	})
 }
