@@ -54,6 +54,10 @@ type DockerRuntime struct {
 	// gitSSHDirs tracks host tmpfs staging directories by container ID/name so
 	// Stop and Delete remove them promptly.
 	gitSSHDirs hostGitSSHTracker
+
+	// envSecretsDirs tracks host staging directories for environment-type
+	// secrets by container ID/name so Stop and Delete remove them promptly.
+	envSecretsDirs hostEnvSecretsTracker
 }
 
 func NewDockerRuntime() *DockerRuntime {
@@ -98,6 +102,21 @@ func (r *DockerRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 		defer func() {
 			if hostGitSSHDir != "" {
 				_ = os.RemoveAll(hostGitSSHDir)
+			}
+		}()
+	}
+
+	var hostEnvSecretsDir string
+	if stagedEnv := collectStagedEnvSecrets(config); len(stagedEnv) > 0 {
+		var err error
+		hostEnvSecretsDir, err = stageHostEnvSecretsDir(r.Name(), stagedEnv)
+		if err != nil {
+			return "", err
+		}
+		config.envSecretsHostStagingDir = hostEnvSecretsDir
+		defer func() {
+			if hostEnvSecretsDir != "" {
+				_ = os.RemoveAll(hostEnvSecretsDir)
 			}
 		}()
 	}
@@ -185,6 +204,10 @@ func (r *DockerRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 		r.gitSSHDirs.Track(id, config.Name, hostGitSSHDir)
 		hostGitSSHDir = ""
 	}
+	if hostEnvSecretsDir != "" {
+		r.envSecretsDirs.Track(id, config.Name, hostEnvSecretsDir)
+		hostEnvSecretsDir = ""
+	}
 	reportContainerCreated(hooks, config.Name, out)
 	return id, nil
 }
@@ -221,6 +244,7 @@ func stopTimeoutArgs(ref RunRef) []string {
 // targeting is enforced by the caller resolving the ID from List.
 func (r *DockerRuntime) Stop(ctx context.Context, ref RunRef) error {
 	defer r.gitSSHDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
+	defer r.envSecretsDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
 	args := append([]string{"stop"}, stopTimeoutArgs(ref)...)
 	out, err := runSimpleCommand(ctx, r.Command, append(args, ref.ID)...)
 	if err != nil && out != "" {
@@ -237,6 +261,7 @@ func (r *DockerRuntime) Stop(ctx context.Context, ref RunRef) error {
 // enforced by the caller resolving the ID from List.
 func (r *DockerRuntime) Delete(ctx context.Context, ref RunRef) error {
 	r.gitSSHDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
+	r.envSecretsDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
 	removeNetnsSetupContainers(ctx, r.Command, ref.ID)
 	_, err := runSimpleCommand(ctx, r.Command, "rm", "-f", ref.ID)
 	return err

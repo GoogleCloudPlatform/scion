@@ -67,6 +67,12 @@ func TestLateTelemetrySecretTargetsChangeReceiverMode(t *testing.T) {
 					continue
 				}
 				if key == "SCION_TELEMETRY_CLOUD_PROVIDER" || key == "SCION_OTEL_GCP_CREDENTIALS" {
+					t.Errorf("environment secret %s must not be passed via container -e args", key)
+					t.Setenv(key, value)
+				}
+			}
+			for key, value := range collectStagedEnvSecrets(cfg) {
+				if key == "SCION_TELEMETRY_CLOUD_PROVIDER" || key == "SCION_OTEL_GCP_CREDENTIALS" {
 					t.Setenv(key, value)
 				}
 			}
@@ -463,12 +469,24 @@ func TestBuildCommonRunArgs_EnvironmentSecrets(t *testing.T) {
 
 	argsStr := joinArgs(args)
 
-	// Environment secrets should be injected
-	if !containsArg(args, "-e", "API_KEY=sk-123") {
-		t.Errorf("expected environment secret API_KEY in args, got: %s", argsStr)
+	// Environment secrets must NOT be emitted as -e KEY=VALUE args (#4773);
+	// they are staged out-of-band via collectStagedEnvSecrets.
+	if containsArg(args, "-e", "API_KEY=sk-123") || strings.Contains(argsStr, "sk-123") {
+		t.Errorf("environment secret API_KEY must not appear in container -e args, got: %s", argsStr)
 	}
-	if !containsArg(args, "-e", "DATABASE_PASSWORD=secret") {
-		t.Errorf("expected environment secret DATABASE_PASSWORD in args, got: %s", argsStr)
+	if containsArg(args, "-e", "DATABASE_PASSWORD=secret") || strings.Contains(argsStr, "DATABASE_PASSWORD=secret") {
+		t.Errorf("environment secret DATABASE_PASSWORD must not appear in container -e args, got: %s", argsStr)
+	}
+
+	staged := collectStagedEnvSecrets(config)
+	if staged["API_KEY"] != "sk-123" {
+		t.Errorf("staged API_KEY = %q, want %q", staged["API_KEY"], "sk-123")
+	}
+	if staged["DATABASE_PASSWORD"] != "secret" {
+		t.Errorf("staged DATABASE_PASSWORD = %q, want %q", staged["DATABASE_PASSWORD"], "secret")
+	}
+	if len(staged) != 2 {
+		t.Errorf("staged env secrets count = %d, want 2 (keys: %v)", len(staged), staged)
 	}
 
 	// on_demand, unknown, and file secrets must NOT be injected as env vars
@@ -486,11 +504,10 @@ func TestBuildCommonRunArgs_EnvironmentSecrets(t *testing.T) {
 // TestBuildCommonRunArgs_ResolvedSecretCollidingWithConfigEnv_SystemEnvWins
 // verifies that when an environment-type resolved secret targets the same
 // name as an entry already in config.Env, the config.Env value is the one
-// that reaches the container: the colliding secret is skipped rather than
-// emitted as a second, later "-e" for the same name. config.Env is where the
-// runtime's caller (the broker) places values it has already authoritatively
-// decided, such as SCION_METADATA_MODE, so a later-emitted secret must not be
-// able to re-decide them.
+// that reaches the container: the colliding secret is skipped from staged env
+// secrets as well as container -e args. config.Env is where the runtime's
+// caller (the broker) places values it has already authoritatively decided,
+// such as SCION_METADATA_MODE, so a secret must not be able to re-decide them.
 func TestBuildCommonRunArgs_ResolvedSecretCollidingWithConfigEnv_SystemEnvWins(t *testing.T) {
 	config := RunConfig{
 		Name:         "test-agent",
@@ -517,9 +534,16 @@ func TestBuildCommonRunArgs_ResolvedSecretCollidingWithConfigEnv_SystemEnvWins(t
 	if containsArg(args, "-e", "SCION_METADATA_MODE=passthrough") {
 		t.Errorf("colliding secret value must not reach argv, got: %s", argsStr)
 	}
-	// A non-colliding secret should still be injected normally.
-	if !containsArg(args, "-e", "API_KEY=sk-123") {
-		t.Errorf("expected non-colliding environment secret API_KEY in args, got: %s", argsStr)
+	if containsArg(args, "-e", "API_KEY=sk-123") || strings.Contains(argsStr, "sk-123") {
+		t.Errorf("environment secret API_KEY must not appear in argv, got: %s", argsStr)
+	}
+	staged := collectStagedEnvSecrets(config)
+	if _, collides := staged["SCION_METADATA_MODE"]; collides {
+		t.Errorf("colliding secret SCION_METADATA_MODE must not be staged")
+	}
+	// A non-colliding secret should be staged via the out-of-band file.
+	if staged["API_KEY"] != "sk-123" {
+		t.Errorf("expected non-colliding environment secret API_KEY in staged secrets, got: %q", staged["API_KEY"])
 	}
 }
 
