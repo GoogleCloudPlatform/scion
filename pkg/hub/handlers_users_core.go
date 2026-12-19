@@ -34,15 +34,16 @@ import (
 // for /auth/me and HTML shell hydration.
 type userProfileSnapshot struct {
 	DisplayName string
+	AvatarURL   string
 	Preferences *store.UserPreferences
 	SCIMManaged bool
 }
 
-// loadUserProfile reads a user's display name, preferences, and SCIM-managed
-// flag live from the store (no caching), for /auth/me on both the web server
-// and the Hub API as well as HTML shell prefetch: a PATCH from another tab,
-// device or client is visible on the very next load. A nil store or a
-// store.ErrNotFound degrades cleanly (ok=false) rather than failing the
+// loadUserProfile reads a user's display name, avatar URL, preferences, and
+// SCIM-managed flag live from the store (no caching), for /auth/me on both the
+// web server and the Hub API as well as HTML shell prefetch: a PATCH from
+// another tab, device or client is visible on the very next load. A nil store
+// or a store.ErrNotFound degrades cleanly (ok=false) rather than failing the
 // request (the caller's response then falls back to the session or token
 // fields alone). Any other store error also degrades, but is logged, so a
 // broken store does not silently masquerade as missing data.
@@ -63,6 +64,7 @@ func loadUserProfile(ctx context.Context, st store.Store, uid string) (userProfi
 	}
 	return userProfileSnapshot{
 		DisplayName: dbUser.DisplayName,
+		AvatarURL:   dbUser.AvatarURL,
 		Preferences: dbUser.Preferences,
 		SCIMManaged: dbUser.SCIMManaged,
 	}, true

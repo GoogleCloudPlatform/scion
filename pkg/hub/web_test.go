@@ -5286,3 +5286,159 @@ func TestSPAShellCacheControl(t *testing.T) {
 	assert.Equal(t, "no-cache", bareResp.Header.Get("Cache-Control"))
 	assert.NotContains(t, rec.Body.String(), "__SCION_DATA__")
 }
+
+func TestWebAvatarURL_LiveRowFreshness(t *testing.T) {
+	const (
+		rowAvatar         = "https://lh3.googleusercontent.com/a/live-row-avatar"
+		sessionAvatar     = "https://lh3.googleusercontent.com/a/stale-session-avatar"
+		unsanitizedAvatar = "https://graph.microsoft.com/v1.0/me/photo/$value"
+	)
+
+	makeSessionCookies := func(t *testing.T, ws *WebServer, avatarInSession string) []*http.Cookie {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		sess, err := ws.sessionStore.Get(req, webSessionName)
+		require.NoError(t, err)
+		sess.Values[sessKeyUserID] = DevUserID
+		sess.Values[sessKeyUserEmail] = "dev@localhost"
+		sess.Values[sessKeyUserName] = "Dev User"
+		sess.Values[sessKeyUserAvatar] = avatarInSession
+		sess.Values[sessKeyUserRole] = "admin"
+		require.NoError(t, sess.Save(req, rec))
+		return rec.Result().Cookies()
+	}
+
+	callAuthMeCookie := func(t *testing.T, ws *WebServer, cookies []*http.Cookie) (string, http.Header) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		ws.handleAuthMe(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp struct {
+			AvatarURL string `json:"avatarUrl"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp.AvatarURL, rec.Header()
+	}
+
+	callAuthMeContext := func(t *testing.T, ws *WebServer, sessionAvatarVal string) string {
+		t.Helper()
+		ctx := context.WithValue(context.Background(), webUserContextKey{}, &webSessionUser{
+			UserID:    DevUserID,
+			Email:     "dev@localhost",
+			Name:      "Dev User",
+			AvatarURL: sessionAvatarVal,
+			Role:      "admin",
+		})
+		req := httptest.NewRequest(http.MethodGet, "/auth/me", nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		ws.handleAuthMe(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp struct {
+			AvatarURL string `json:"avatarUrl"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp.AvatarURL
+	}
+
+	callPrefetch := func(t *testing.T, ws *WebServer, sessionAvatarVal string, dbRow *store.User) string {
+		t.Helper()
+		ctx := context.WithValue(context.Background(), webUserContextKey{}, &webSessionUser{
+			UserID:    DevUserID,
+			Email:     "dev@localhost",
+			Name:      "Dev User",
+			AvatarURL: sessionAvatarVal,
+			Role:      "admin",
+		})
+		if dbRow != nil {
+			ctx = context.WithValue(ctx, dbUserContextKey{}, dbRow)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+		rawJS := ws.prefetchPageData(req)
+		var env struct {
+			User *struct {
+				AvatarURL string `json:"avatarUrl"`
+			} `json:"user"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(rawJS), &env))
+		require.NotNil(t, env.User)
+		return env.User.AvatarURL
+	}
+
+	cases := []struct {
+		name          string
+		rowAvatar     string
+		sessionAvatar string
+		wantAvatar    string
+	}{
+		{
+			name:          "live row avatar overrides stale session avatar",
+			rowAvatar:     rowAvatar,
+			sessionAvatar: sessionAvatar,
+			wantAvatar:    rowAvatar,
+		},
+		{
+			name:          "live row avatar overrides empty session avatar",
+			rowAvatar:     rowAvatar,
+			sessionAvatar: "",
+			wantAvatar:    rowAvatar,
+		},
+		{
+			name:          "empty row falls back to session avatar",
+			rowAvatar:     "",
+			sessionAvatar: sessionAvatar,
+			wantAvatar:    sessionAvatar,
+		},
+		{
+			name:          "unsanitized row avatar is sanitized to empty without falling back to session",
+			rowAvatar:     unsanitizedAvatar,
+			sessionAvatar: sessionAvatar,
+			wantAvatar:    "",
+		},
+		{
+			name:          "empty row with unsanitized session avatar is sanitized to empty",
+			rowAvatar:     "",
+			sessionAvatar: unsanitizedAvatar,
+			wantAvatar:    "",
+		},
+		{
+			name:          "both empty returns empty",
+			rowAvatar:     "",
+			sessionAvatar: "",
+			wantAvatar:    "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := newDevAuthWebServer(t)
+			devStore, ok := ws.store.(*proxyAuthStore)
+			require.True(t, ok, "newDevAuthWebServer installs a *proxyAuthStore")
+			devStore.users[DevUserID].AvatarURL = tc.rowAvatar
+
+			cookies := makeSessionCookies(t, ws, tc.sessionAvatar)
+
+			gotCookieMe, hdrs := callAuthMeCookie(t, ws, cookies)
+			assert.Equal(t, tc.wantAvatar, gotCookieMe)
+			assert.Empty(t, hdrs.Values("Set-Cookie"), "/auth/me must not mutate session cookies")
+
+			gotCtxMe := callAuthMeContext(t, ws, tc.sessionAvatar)
+			assert.Equal(t, tc.wantAvatar, gotCtxMe)
+
+			gotPrefetchStore := callPrefetch(t, ws, tc.sessionAvatar, nil)
+			assert.Equal(t, tc.wantAvatar, gotPrefetchStore)
+
+			gotPrefetchCtxRow := callPrefetch(t, ws, tc.sessionAvatar, &store.User{
+				ID:          DevUserID,
+				Email:       "dev@localhost",
+				DisplayName: "Dev User",
+				AvatarURL:   tc.rowAvatar,
+			})
+			assert.Equal(t, tc.wantAvatar, gotPrefetchCtxRow)
+		})
+	}
+}

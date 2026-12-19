@@ -107,7 +107,14 @@ export function readInitialPageData(doc: Document): PageData | null {
   }
 
   try {
-    return JSON.parse(script.textContent || '{}') as PageData;
+    const parsed = JSON.parse(script.textContent || '{}') as PageData;
+    if (parsed.user) {
+      const rawUser = parsed.user as User & { avatarUrl?: string };
+      if (!rawUser.avatar && rawUser.avatarUrl) {
+        parsed.user = { ...rawUser, avatar: rawUser.avatarUrl };
+      }
+    }
+    return parsed;
   } catch (e) {
     console.error('[Scion] Failed to parse initial data:', e);
     return null;
