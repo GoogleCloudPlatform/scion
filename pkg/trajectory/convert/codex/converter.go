@@ -101,6 +101,9 @@ func (*Converter) Harness() string { return HarnessName }
 // ParserVersion returns "codex-1".
 func (*Converter) ParserVersion() string { return ParserVersion }
 
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
+
 // --- Native Codex JSONL wire types (type-tolerant via kit.Flex*) ---
 
 type rawLine struct {

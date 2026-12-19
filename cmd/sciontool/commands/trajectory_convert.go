@@ -42,6 +42,7 @@ type trajectoryConvertFlags struct {
 	since                       string
 	until                       string
 	settle                      time.Duration
+	atifVersion                 string
 	parserVersion               string
 	reconvert                   bool
 	maxRuns                     int
@@ -126,6 +127,7 @@ Exit codes:
 	f.StringVar(&flags.since, "since", "", "Include runs with newest manifest committed_at >= RFC3339 timestamp")
 	f.StringVar(&flags.until, "until", "", "Include runs with newest manifest committed_at <= RFC3339 timestamp")
 	f.DurationVar(&flags.settle, "settle", convjob.DefaultSettleDuration, "Minimum age of newest manifest committed_at before a run is eligible")
+	f.StringVar(&flags.atifVersion, "atif-version", "", "Target ATIF schema version: v1.8 / ATIF-v1.8 (default) or v2.0 / ATIF-v2.0 (falls back to SCION_ATIF_VERSION)")
 	f.StringVar(&flags.parserVersion, "parser-version", "", "Override the registry parser_version (must be implemented by this binary)")
 	f.BoolVar(&flags.reconvert, "reconvert", false, "Ignore existing completion markers (writes remain create-if-absent with hash verification)")
 	f.IntVar(&flags.maxRuns, "max-runs", 0, "Maximum number of eligible runs to process in this invocation (0 = unlimited)")
@@ -156,6 +158,14 @@ func runTrajectoryConvert(cmd *cobra.Command, flags *trajectoryConvertFlags) err
 		return fmt.Errorf("--storage is required")
 	}
 
+	rawATIFVersion := flags.atifVersion
+	if !cmd.Flags().Changed("atif-version") && rawATIFVersion == "" {
+		rawATIFVersion = os.Getenv("SCION_ATIF_VERSION")
+	}
+	if _, err := convjob.NormalizeATIFVersionFlag(rawATIFVersion); err != nil {
+		return err
+	}
+
 	opts := convjob.Options{
 		StorageURL:             flags.storageURL,
 		ProjectID:              flags.projectID,
@@ -163,6 +173,7 @@ func runTrajectoryConvert(cmd *cobra.Command, flags *trajectoryConvertFlags) err
 		Harness:                flags.harness,
 		Settle:                 flags.settle,
 		SettleSet:              cmd.Flags().Changed("settle"),
+		ATIFVersion:            rawATIFVersion,
 		ParserVersion:          flags.parserVersion,
 		Reconvert:              flags.reconvert,
 		MaxRuns:                flags.maxRuns,

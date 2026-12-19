@@ -83,6 +83,9 @@ func (*Converter) Harness() string { return HarnessName }
 // ParserVersion returns "opencode-1".
 func (*Converter) ParserVersion() string { return ParserVersionName }
 
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
+
 type snapshotGroup struct {
 	relPath string
 	gens    []convert.File

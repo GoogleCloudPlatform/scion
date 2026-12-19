@@ -143,6 +143,9 @@ func (*Converter) Harness() string { return HarnessName }
 // ParserVersion implements convert.Converter.
 func (*Converter) ParserVersion() string { return ParserVersion }
 
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
+
 // IsTestedHarnessVersion reports whether ver matches TestedHarnessVersions.
 // An empty version returns true (no mismatch override triggered).
 func IsTestedHarnessVersion(ver string) bool {
