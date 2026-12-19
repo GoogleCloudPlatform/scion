@@ -2023,7 +2023,11 @@ func (s *Server) failMoveAndRollBack(ctx context.Context, md agentMoveDispatcher
 			PinnedPlacement:    srcPlacement,
 		}
 	}
-	if !s.writeFailedAgentWithMoveRestore(ctx, agentID, reincarnationID, store.EdgeDeactivationReincarnateFailed, errMsg, "", previous, moveRestore, failNow) {
+	var agentMsg string
+	if outcome == rollbackMoveRestored {
+		agentMsg = reincarnationFailureMessage(errMsg, previous != nil, true)
+	}
+	if !s.writeFailedAgentWithMoveRestore(ctx, agentID, reincarnationID, store.EdgeDeactivationReincarnateFailed, errMsg, agentMsg, previous, moveRestore, failNow) {
 		return
 	}
 	policy := failedMoveReservationChecked
@@ -2092,9 +2096,28 @@ func (s *Server) writeFailedAgentWithMessage(ctx context.Context, agentID, reinc
 	return s.writeFailedAgentWithMoveRestore(ctx, agentID, reincarnationID, cause, errMsg, agentMsg, restoreConfig, nil, now)
 }
 
+// reincarnationFailureMessage builds the agent row's failure message. When
+// configRestored is true, the previous generation's configuration and
+// container (and broker assignment when brokerRestored is true) were restored,
+// so the message includes a recovery hint pointing operators to
+// 'scion resume --force' or retrying once the cause is fixed. When
+// configRestored is false, only the plain failure cause is returned.
+func reincarnationFailureMessage(errMsg string, configRestored, brokerRestored bool) string {
+	base := "reincarnation failed: " + errMsg
+	if !configRestored {
+		return base
+	}
+	restored := "previous generation's configuration and container were restored"
+	if brokerRestored {
+		restored = "previous generation's configuration, container, and broker assignment were restored"
+	}
+	return base + "; " + restored + "; run 'scion resume --force' to resume on the previous generation, or retry the reincarnation once the cause is fixed"
+}
+
 func (s *Server) writeFailedAgentWithMoveRestore(ctx context.Context, agentID, reincarnationID string, cause store.EdgeDeactivationCause, errMsg, agentMsg string, restoreConfig *store.AgentAppliedConfig, moveRestore *store.MoveRestore, now time.Time) bool {
 	if agentMsg == "" {
-		agentMsg = "reincarnation failed: " + errMsg
+		brokerRestored := moveRestore != nil && moveRestore.RuntimeBrokerID != ""
+		agentMsg = reincarnationFailureMessage(errMsg, restoreConfig != nil, brokerRestored)
 	}
 	upd := reincarnationStepUpdate{
 		reincarnationState: store.ReincarnationStateFailed,
