@@ -1555,7 +1555,7 @@ func (s *Server) releaseAgentQuotas(ctx context.Context, resourceID, runtimeBrok
 	ctx, cancel := detachedCleanupContext(ctx, quotaReleaseTimeout)
 	defer cancel()
 	if runtimeBrokerID != "" {
-		s.quotaService.Release(ctx, store.LimitMaxAgentsPerBroker, resourceID)
+		releaseBrokerQuotaByID(ctx, s, resourceID, runtimeBrokerID)
 	}
 	s.quotaService.Release(ctx, store.LimitMaxAgentsPerProject, resourceID)
 }

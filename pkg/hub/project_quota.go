@@ -173,7 +173,10 @@ func (s *Server) releaseOwnedReservationIfIdle(ctx context.Context, limitName, a
 	if row == nil {
 		return
 	}
-	s.releaseReservationIfIdleAt(ctx, limitName, agentID, row.RunID, reservationID)
+	if s.releaseReservationIfIdleAt(ctx, limitName, agentID, row.RunID, reservationID) &&
+		limitName == store.LimitMaxAgentsPerBroker {
+		nudgeWakeRetryForBroker(ctx, s, row.RuntimeBrokerID)
+	}
 }
 
 // activeReservationID returns the ID of agentID's active reservation of

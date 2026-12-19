@@ -471,6 +471,107 @@ func (_u *ScheduledEventUpdate) SetNillableManual(v *bool) *ScheduledEventUpdate
 	return _u
 }
 
+// SetRetryCount sets the "retry_count" field.
+func (_u *ScheduledEventUpdate) SetRetryCount(v int) *ScheduledEventUpdate {
+	_u.mutation.ResetRetryCount()
+	_u.mutation.SetRetryCount(v)
+	return _u
+}
+
+// SetNillableRetryCount sets the "retry_count" field if the given value is not nil.
+func (_u *ScheduledEventUpdate) SetNillableRetryCount(v *int) *ScheduledEventUpdate {
+	if v != nil {
+		_u.SetRetryCount(*v)
+	}
+	return _u
+}
+
+// AddRetryCount adds value to the "retry_count" field.
+func (_u *ScheduledEventUpdate) AddRetryCount(v int) *ScheduledEventUpdate {
+	_u.mutation.AddRetryCount(v)
+	return _u
+}
+
+// SetNextRetryAt sets the "next_retry_at" field.
+func (_u *ScheduledEventUpdate) SetNextRetryAt(v time.Time) *ScheduledEventUpdate {
+	_u.mutation.SetNextRetryAt(v)
+	return _u
+}
+
+// SetNillableNextRetryAt sets the "next_retry_at" field if the given value is not nil.
+func (_u *ScheduledEventUpdate) SetNillableNextRetryAt(v *time.Time) *ScheduledEventUpdate {
+	if v != nil {
+		_u.SetNextRetryAt(*v)
+	}
+	return _u
+}
+
+// ClearNextRetryAt clears the value of the "next_retry_at" field.
+func (_u *ScheduledEventUpdate) ClearNextRetryAt() *ScheduledEventUpdate {
+	_u.mutation.ClearNextRetryAt()
+	return _u
+}
+
+// SetRetryDeadlineAt sets the "retry_deadline_at" field.
+func (_u *ScheduledEventUpdate) SetRetryDeadlineAt(v time.Time) *ScheduledEventUpdate {
+	_u.mutation.SetRetryDeadlineAt(v)
+	return _u
+}
+
+// SetNillableRetryDeadlineAt sets the "retry_deadline_at" field if the given value is not nil.
+func (_u *ScheduledEventUpdate) SetNillableRetryDeadlineAt(v *time.Time) *ScheduledEventUpdate {
+	if v != nil {
+		_u.SetRetryDeadlineAt(*v)
+	}
+	return _u
+}
+
+// ClearRetryDeadlineAt clears the value of the "retry_deadline_at" field.
+func (_u *ScheduledEventUpdate) ClearRetryDeadlineAt() *ScheduledEventUpdate {
+	_u.mutation.ClearRetryDeadlineAt()
+	return _u
+}
+
+// SetFailureReason sets the "failure_reason" field.
+func (_u *ScheduledEventUpdate) SetFailureReason(v string) *ScheduledEventUpdate {
+	_u.mutation.SetFailureReason(v)
+	return _u
+}
+
+// SetNillableFailureReason sets the "failure_reason" field if the given value is not nil.
+func (_u *ScheduledEventUpdate) SetNillableFailureReason(v *string) *ScheduledEventUpdate {
+	if v != nil {
+		_u.SetFailureReason(*v)
+	}
+	return _u
+}
+
+// ClearFailureReason clears the value of the "failure_reason" field.
+func (_u *ScheduledEventUpdate) ClearFailureReason() *ScheduledEventUpdate {
+	_u.mutation.ClearFailureReason()
+	return _u
+}
+
+// SetWaitingBrokerID sets the "waiting_broker_id" field.
+func (_u *ScheduledEventUpdate) SetWaitingBrokerID(v string) *ScheduledEventUpdate {
+	_u.mutation.SetWaitingBrokerID(v)
+	return _u
+}
+
+// SetNillableWaitingBrokerID sets the "waiting_broker_id" field if the given value is not nil.
+func (_u *ScheduledEventUpdate) SetNillableWaitingBrokerID(v *string) *ScheduledEventUpdate {
+	if v != nil {
+		_u.SetWaitingBrokerID(*v)
+	}
+	return _u
+}
+
+// ClearWaitingBrokerID clears the value of the "waiting_broker_id" field.
+func (_u *ScheduledEventUpdate) ClearWaitingBrokerID() *ScheduledEventUpdate {
+	_u.mutation.ClearWaitingBrokerID()
+	return _u
+}
+
 // SetExecRunID sets the "exec_run" edge to the ScheduledExecRun entity by ID.
 func (_u *ScheduledEventUpdate) SetExecRunID(id uuid.UUID) *ScheduledEventUpdate {
 	_u.mutation.SetExecRunID(id)
@@ -677,6 +778,36 @@ func (_u *ScheduledEventUpdate) sqlSave(ctx context.Context) (_node int, err err
 	}
 	if value, ok := _u.mutation.Manual(); ok {
 		_spec.SetField(scheduledevent.FieldManual, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.RetryCount(); ok {
+		_spec.SetField(scheduledevent.FieldRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedRetryCount(); ok {
+		_spec.AddField(scheduledevent.FieldRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.NextRetryAt(); ok {
+		_spec.SetField(scheduledevent.FieldNextRetryAt, field.TypeTime, value)
+	}
+	if _u.mutation.NextRetryAtCleared() {
+		_spec.ClearField(scheduledevent.FieldNextRetryAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.RetryDeadlineAt(); ok {
+		_spec.SetField(scheduledevent.FieldRetryDeadlineAt, field.TypeTime, value)
+	}
+	if _u.mutation.RetryDeadlineAtCleared() {
+		_spec.ClearField(scheduledevent.FieldRetryDeadlineAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.FailureReason(); ok {
+		_spec.SetField(scheduledevent.FieldFailureReason, field.TypeString, value)
+	}
+	if _u.mutation.FailureReasonCleared() {
+		_spec.ClearField(scheduledevent.FieldFailureReason, field.TypeString)
+	}
+	if value, ok := _u.mutation.WaitingBrokerID(); ok {
+		_spec.SetField(scheduledevent.FieldWaitingBrokerID, field.TypeString, value)
+	}
+	if _u.mutation.WaitingBrokerIDCleared() {
+		_spec.ClearField(scheduledevent.FieldWaitingBrokerID, field.TypeString)
 	}
 	if _u.mutation.ExecRunCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -1168,6 +1299,107 @@ func (_u *ScheduledEventUpdateOne) SetNillableManual(v *bool) *ScheduledEventUpd
 	return _u
 }
 
+// SetRetryCount sets the "retry_count" field.
+func (_u *ScheduledEventUpdateOne) SetRetryCount(v int) *ScheduledEventUpdateOne {
+	_u.mutation.ResetRetryCount()
+	_u.mutation.SetRetryCount(v)
+	return _u
+}
+
+// SetNillableRetryCount sets the "retry_count" field if the given value is not nil.
+func (_u *ScheduledEventUpdateOne) SetNillableRetryCount(v *int) *ScheduledEventUpdateOne {
+	if v != nil {
+		_u.SetRetryCount(*v)
+	}
+	return _u
+}
+
+// AddRetryCount adds value to the "retry_count" field.
+func (_u *ScheduledEventUpdateOne) AddRetryCount(v int) *ScheduledEventUpdateOne {
+	_u.mutation.AddRetryCount(v)
+	return _u
+}
+
+// SetNextRetryAt sets the "next_retry_at" field.
+func (_u *ScheduledEventUpdateOne) SetNextRetryAt(v time.Time) *ScheduledEventUpdateOne {
+	_u.mutation.SetNextRetryAt(v)
+	return _u
+}
+
+// SetNillableNextRetryAt sets the "next_retry_at" field if the given value is not nil.
+func (_u *ScheduledEventUpdateOne) SetNillableNextRetryAt(v *time.Time) *ScheduledEventUpdateOne {
+	if v != nil {
+		_u.SetNextRetryAt(*v)
+	}
+	return _u
+}
+
+// ClearNextRetryAt clears the value of the "next_retry_at" field.
+func (_u *ScheduledEventUpdateOne) ClearNextRetryAt() *ScheduledEventUpdateOne {
+	_u.mutation.ClearNextRetryAt()
+	return _u
+}
+
+// SetRetryDeadlineAt sets the "retry_deadline_at" field.
+func (_u *ScheduledEventUpdateOne) SetRetryDeadlineAt(v time.Time) *ScheduledEventUpdateOne {
+	_u.mutation.SetRetryDeadlineAt(v)
+	return _u
+}
+
+// SetNillableRetryDeadlineAt sets the "retry_deadline_at" field if the given value is not nil.
+func (_u *ScheduledEventUpdateOne) SetNillableRetryDeadlineAt(v *time.Time) *ScheduledEventUpdateOne {
+	if v != nil {
+		_u.SetRetryDeadlineAt(*v)
+	}
+	return _u
+}
+
+// ClearRetryDeadlineAt clears the value of the "retry_deadline_at" field.
+func (_u *ScheduledEventUpdateOne) ClearRetryDeadlineAt() *ScheduledEventUpdateOne {
+	_u.mutation.ClearRetryDeadlineAt()
+	return _u
+}
+
+// SetFailureReason sets the "failure_reason" field.
+func (_u *ScheduledEventUpdateOne) SetFailureReason(v string) *ScheduledEventUpdateOne {
+	_u.mutation.SetFailureReason(v)
+	return _u
+}
+
+// SetNillableFailureReason sets the "failure_reason" field if the given value is not nil.
+func (_u *ScheduledEventUpdateOne) SetNillableFailureReason(v *string) *ScheduledEventUpdateOne {
+	if v != nil {
+		_u.SetFailureReason(*v)
+	}
+	return _u
+}
+
+// ClearFailureReason clears the value of the "failure_reason" field.
+func (_u *ScheduledEventUpdateOne) ClearFailureReason() *ScheduledEventUpdateOne {
+	_u.mutation.ClearFailureReason()
+	return _u
+}
+
+// SetWaitingBrokerID sets the "waiting_broker_id" field.
+func (_u *ScheduledEventUpdateOne) SetWaitingBrokerID(v string) *ScheduledEventUpdateOne {
+	_u.mutation.SetWaitingBrokerID(v)
+	return _u
+}
+
+// SetNillableWaitingBrokerID sets the "waiting_broker_id" field if the given value is not nil.
+func (_u *ScheduledEventUpdateOne) SetNillableWaitingBrokerID(v *string) *ScheduledEventUpdateOne {
+	if v != nil {
+		_u.SetWaitingBrokerID(*v)
+	}
+	return _u
+}
+
+// ClearWaitingBrokerID clears the value of the "waiting_broker_id" field.
+func (_u *ScheduledEventUpdateOne) ClearWaitingBrokerID() *ScheduledEventUpdateOne {
+	_u.mutation.ClearWaitingBrokerID()
+	return _u
+}
+
 // SetExecRunID sets the "exec_run" edge to the ScheduledExecRun entity by ID.
 func (_u *ScheduledEventUpdateOne) SetExecRunID(id uuid.UUID) *ScheduledEventUpdateOne {
 	_u.mutation.SetExecRunID(id)
@@ -1404,6 +1636,36 @@ func (_u *ScheduledEventUpdateOne) sqlSave(ctx context.Context) (_node *Schedule
 	}
 	if value, ok := _u.mutation.Manual(); ok {
 		_spec.SetField(scheduledevent.FieldManual, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.RetryCount(); ok {
+		_spec.SetField(scheduledevent.FieldRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedRetryCount(); ok {
+		_spec.AddField(scheduledevent.FieldRetryCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.NextRetryAt(); ok {
+		_spec.SetField(scheduledevent.FieldNextRetryAt, field.TypeTime, value)
+	}
+	if _u.mutation.NextRetryAtCleared() {
+		_spec.ClearField(scheduledevent.FieldNextRetryAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.RetryDeadlineAt(); ok {
+		_spec.SetField(scheduledevent.FieldRetryDeadlineAt, field.TypeTime, value)
+	}
+	if _u.mutation.RetryDeadlineAtCleared() {
+		_spec.ClearField(scheduledevent.FieldRetryDeadlineAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.FailureReason(); ok {
+		_spec.SetField(scheduledevent.FieldFailureReason, field.TypeString, value)
+	}
+	if _u.mutation.FailureReasonCleared() {
+		_spec.ClearField(scheduledevent.FieldFailureReason, field.TypeString)
+	}
+	if value, ok := _u.mutation.WaitingBrokerID(); ok {
+		_spec.SetField(scheduledevent.FieldWaitingBrokerID, field.TypeString, value)
+	}
+	if _u.mutation.WaitingBrokerIDCleared() {
+		_spec.ClearField(scheduledevent.FieldWaitingBrokerID, field.TypeString)
 	}
 	if _u.mutation.ExecRunCleared() {
 		edge := &sqlgraph.EdgeSpec{

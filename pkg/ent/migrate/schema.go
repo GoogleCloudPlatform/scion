@@ -4457,6 +4457,7 @@ var (
 		{Name: "last_run_error", Type: field.TypeString, Nullable: true},
 		{Name: "run_count", Type: field.TypeInt, Default: 0},
 		{Name: "error_count", Type: field.TypeInt, Default: 0},
+		{Name: "last_wake_failure_notified_at", Type: field.TypeTime, Nullable: true},
 		{Name: "created_by", Type: field.TypeString, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
 		{Name: "updated", Type: field.TypeTime},
@@ -4516,6 +4517,11 @@ var (
 		{Name: "error", Type: field.TypeString, Nullable: true},
 		{Name: "schedule_id", Type: field.TypeString, Nullable: true},
 		{Name: "manual", Type: field.TypeBool, Default: false},
+		{Name: "retry_count", Type: field.TypeInt, Default: 0},
+		{Name: "next_retry_at", Type: field.TypeTime, Nullable: true},
+		{Name: "retry_deadline_at", Type: field.TypeTime, Nullable: true},
+		{Name: "failure_reason", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "waiting_broker_id", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "created", Type: field.TypeTime},
 	}
 	// ScheduledEventsTable holds the schema information for the "scheduled_events" table.
@@ -4538,6 +4544,11 @@ var (
 				Name:    "scheduledevent_status",
 				Unique:  false,
 				Columns: []*schema.Column{ScheduledEventsColumns[19]},
+			},
+			{
+				Name:    "scheduledevent_status_waiting_broker_id",
+				Unique:  false,
+				Columns: []*schema.Column{ScheduledEventsColumns[19], ScheduledEventsColumns[29]},
 			},
 		},
 	}

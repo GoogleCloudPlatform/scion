@@ -246,6 +246,10 @@ func (r *ReadOnlyStore) ClaimRuntimeBrokerConnection(_ context.Context, _ string
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) ClaimScheduleWakeFailureNotifyCooldown(_ context.Context, _ string, _ time.Time, _ time.Duration) (bool, error) {
+	return false, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ClaimScheduledExecRunsForPoll(_ context.Context, _ time.Time, _ int, _ []string) ([]store.ScheduledExecRun, error) {
 	return nil, ErrReadOnly
 }
@@ -359,6 +363,10 @@ func (r *ReadOnlyStore) CompleteUnadmittedExecEvent(_ context.Context, _ string,
 }
 
 func (r *ReadOnlyStore) CompleteUserDeletion(_ context.Context, _ string, _ time.Time) (bool, error) {
+	return false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) CompleteWaitingScheduledEvent(_ context.Context, _ string, _ string, _ time.Time, _ string, _ string, _ string, _ time.Time) (bool, error) {
 	return false, ErrReadOnly
 }
 
@@ -1038,6 +1046,10 @@ func (r *ReadOnlyStore) DeactivateDelegationEdgesForDelegate(_ context.Context, 
 
 func (r *ReadOnlyStore) DeactivateDelegationEdgesForDelegator(_ context.Context, _ string, _ string, _ store.Deactivation) (int, error) {
 	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeferFiringScheduledEvent(_ context.Context, _ string, _ time.Time, _ time.Time, _ string, _ string, _ string) (bool, error) {
+	return false, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) DeferTriggerFire(_ context.Context, _ string, _ time.Time, _ time.Time, _ time.Time, _ string) (bool, error) {
@@ -4363,6 +4375,10 @@ func (r *ReadOnlyStore) ListWaitingFiresForTarget(p0 context.Context, p1 string,
 	return r.inner.ListWaitingFiresForTarget(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) ListWaitingScheduledEventsByBroker(_ context.Context, _ string, _ int) ([]string, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ListWebhookEndpoints(p0 context.Context, p1 store.WebhookEndpointFilter, p2 store.ListOptions) (*store.ListResult[store.WebhookEndpoint], error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -5284,6 +5300,10 @@ func (r *ReadOnlyStore) SumUsageScopeCounterWindowByPrefix(p0 context.Context, p
 	return r.inner.SumUsageScopeCounterWindowByPrefix(p0, p1, p2, p3, p4)
 }
 
+func (r *ReadOnlyStore) SupersedeWaitingScheduledEvents(_ context.Context, _ string, _ time.Time, _ string) ([]store.ScheduledEvent, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) SwapAutoSuspendRunIntent(_ context.Context, _ string, _ store.RunIntent, _ bool) (store.RunIntent, time.Time, error) {
 	return "", time.Time{}, ErrReadOnly
 }
@@ -5782,6 +5802,10 @@ func (r *ReadOnlyStore) UpdateUserLastSeen(_ context.Context, _ string, _ time.T
 
 func (r *ReadOnlyStore) UpdateVisitorRoleBindingWindow(_ context.Context, _ string, _ *time.Time, _ *time.Time) (*store.RoleBinding, error) {
 	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpdateWaitingScheduledEventRetry(_ context.Context, _ string, _ int, _ time.Time, _ string, _ string) (bool, error) {
+	return false, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) UpdateWebhookEndpoint(_ context.Context, _ *store.WebhookEndpoint, _ store.WebhookEndpointFieldMask) error {

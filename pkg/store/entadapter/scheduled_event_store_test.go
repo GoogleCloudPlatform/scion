@@ -560,3 +560,284 @@ func TestScheduledEvent_ManualRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, gotManual.Manual)
 }
+
+func TestDeferUpdateCompleteWaitingScheduledEvent(t *testing.T) {
+	s := newTestScheduleStore(t)
+	ctx := context.Background()
+	projectID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// One-shot firing -> waiting -> retry update -> fired.
+	evt := newTestScheduledEvent(projectID)
+	evt.Status = store.ScheduledEventFiring
+	evt.FiredAt = &now
+	require.NoError(t, s.CreateScheduledEvent(ctx, evt))
+
+	nextRetry := now.Add(30 * time.Second)
+	deadline := now.Add(30 * time.Minute)
+	ok, err := s.DeferFiringScheduledEvent(ctx, evt.ID, nextRetry, deadline, store.ScheduledEventFailureReasonBrokerCapacity, "broker-1", "quota exceeded")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// Second defer loses race because status is now waiting, not firing.
+	ok, err = s.DeferFiringScheduledEvent(ctx, evt.ID, nextRetry.Add(time.Minute), deadline, store.ScheduledEventFailureReasonBrokerCapacity, "broker-1", "dup")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	// CompleteFiringScheduledEvent cannot clobber waiting.
+	ok, err = s.CompleteFiringScheduledEvent(ctx, evt.ID, store.ScheduledEventFailed, now.Add(time.Minute), "shutdown", "", time.Time{})
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	got, err := s.GetScheduledEvent(ctx, evt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventWaiting, got.Status)
+	assert.Equal(t, 0, got.RetryCount)
+	require.NotNil(t, got.NextRetryAt)
+	assert.True(t, nextRetry.Equal(*got.NextRetryAt))
+	require.NotNil(t, got.RetryDeadlineAt)
+	assert.True(t, deadline.Equal(*got.RetryDeadlineAt))
+	assert.Equal(t, store.ScheduledEventFailureReasonBrokerCapacity, got.FailureReason)
+	assert.Equal(t, "broker-1", got.WaitingBrokerID)
+	assert.Equal(t, "quota exceeded", got.Error)
+
+	// Update retry metadata while waiting.
+	nextRetry2 := now.Add(90 * time.Second)
+	ok, err = s.UpdateWaitingScheduledEventRetry(ctx, evt.ID, 1, nextRetry2, "broker-2", "still full")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	got, err = s.GetScheduledEvent(ctx, evt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, got.RetryCount)
+	require.NotNil(t, got.NextRetryAt)
+	assert.True(t, nextRetry2.Equal(*got.NextRetryAt))
+	assert.Equal(t, "broker-2", got.WaitingBrokerID)
+	assert.Equal(t, "still full", got.Error)
+
+	// Complete waiting -> fired clears next_retry_at, waiting_broker_id, failure_reason, error.
+	firedAt := now.Add(2 * time.Minute)
+	ok, err = s.CompleteWaitingScheduledEvent(ctx, evt.ID, store.ScheduledEventFired, firedAt, "", "", "", time.Time{})
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// Second completion loses race.
+	ok, err = s.CompleteWaitingScheduledEvent(ctx, evt.ID, store.ScheduledEventFailed, firedAt.Add(time.Second), store.ScheduledEventFailureReasonBrokerCapacity, "late", "", time.Time{})
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	// Update retry after completion returns false.
+	ok, err = s.UpdateWaitingScheduledEventRetry(ctx, evt.ID, 2, now.Add(3*time.Minute), "broker-2", "late")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	got, err = s.GetScheduledEvent(ctx, evt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventFired, got.Status)
+	assert.Nil(t, got.NextRetryAt)
+	assert.Empty(t, got.WaitingBrokerID)
+	assert.Empty(t, got.FailureReason)
+	assert.Empty(t, got.Error)
+
+	// Recurring waiting event: CompleteWaitingScheduledEvent updates schedule stats on failure,
+	// but NOT on cancelled.
+	sched := newTestSchedule(projectID, "rec-waiting")
+	require.NoError(t, s.CreateSchedule(ctx, sched))
+
+	recFail := newTestScheduledEvent(projectID)
+	recFail.Status = store.ScheduledEventFiring
+	recFail.ScheduleID = sched.ID
+	recFail.FiredAt = &now
+	require.NoError(t, s.CreateScheduledEvent(ctx, recFail))
+	ok, err = s.DeferFiringScheduledEvent(ctx, recFail.ID, nextRetry, deadline, store.ScheduledEventFailureReasonBrokerCapacity, "broker-1", "full")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	ok, err = s.CompleteWaitingScheduledEvent(ctx, recFail.ID, store.ScheduledEventFailed, now.Add(30*time.Minute), store.ScheduledEventFailureReasonBrokerCapacity, "exhausted", sched.ID, now)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	gotSched, err := s.GetSchedule(ctx, sched.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, gotSched.RunCount)
+	assert.Equal(t, 1, gotSched.ErrorCount)
+	assert.Equal(t, store.ScheduleRunError, gotSched.LastRunStatus)
+
+	// Cancelled waiting event does NOT increment schedule run/error counters.
+	recCancel := newTestScheduledEvent(projectID)
+	recCancel.Status = store.ScheduledEventFiring
+	recCancel.ScheduleID = sched.ID
+	recCancel.FiredAt = &now
+	require.NoError(t, s.CreateScheduledEvent(ctx, recCancel))
+	ok, err = s.DeferFiringScheduledEvent(ctx, recCancel.ID, nextRetry, deadline, store.ScheduledEventFailureReasonBrokerCapacity, "broker-1", "full")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	ok, err = s.CompleteWaitingScheduledEvent(ctx, recCancel.ID, store.ScheduledEventCancelled, now.Add(time.Minute), "", "paused", sched.ID, now.Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	gotSched, err = s.GetSchedule(ctx, sched.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, gotSched.RunCount)
+	assert.Equal(t, 1, gotSched.ErrorCount)
+}
+
+func TestCancelAndPurgeWaitingScheduledEvent(t *testing.T) {
+	s := newTestScheduleStore(t)
+	ctx := context.Background()
+	projectID := uuid.NewString()
+	old := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Microsecond)
+	nextRetry := old.Add(30 * time.Second)
+
+	waitingEvt := newTestScheduledEvent(projectID)
+	waitingEvt.Status = store.ScheduledEventWaiting
+	waitingEvt.CreatedAt = old
+	waitingEvt.FiredAt = &old
+	waitingEvt.NextRetryAt = &nextRetry
+	waitingEvt.WaitingBrokerID = "broker-1"
+	waitingEvt.FailureReason = store.ScheduledEventFailureReasonBrokerCapacity
+	require.NoError(t, s.CreateScheduledEvent(ctx, waitingEvt))
+
+	// Purge must NOT delete waiting events even if timestamps are older than cutoff.
+	purged, err := s.PurgeOldScheduledEvents(ctx, time.Now().UTC())
+	require.NoError(t, err)
+	assert.Equal(t, 0, purged)
+
+	// CancelScheduledEventWithReason cancels waiting events and clears next_retry_at & waiting_broker_id.
+	require.NoError(t, s.CancelScheduledEventWithReason(ctx, waitingEvt.ID, "user cancelled"))
+	got, err := s.GetScheduledEvent(ctx, waitingEvt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventCancelled, got.Status)
+	assert.Equal(t, "user cancelled", got.Error)
+	assert.Nil(t, got.NextRetryAt)
+	assert.Empty(t, got.WaitingBrokerID)
+
+	// Second cancel returns ErrNotFound.
+	assert.ErrorIs(t, s.CancelScheduledEventWithReason(ctx, waitingEvt.ID, "again"), store.ErrNotFound)
+}
+
+func TestSupersedeWaitingScheduledEvents(t *testing.T) {
+	s := newTestScheduleStore(t)
+	ctx := context.Background()
+	projectID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	sched1 := newTestSchedule(projectID, "sched-1")
+	require.NoError(t, s.CreateSchedule(ctx, sched1))
+	sched2 := newTestSchedule(projectID, "sched-2")
+	require.NoError(t, s.CreateSchedule(ctx, sched2))
+
+	nextRetry := now.Add(time.Minute)
+	w1 := newTestScheduledEvent(projectID)
+	w1.ScheduleID = sched1.ID
+	w1.Status = store.ScheduledEventWaiting
+	w1.FireAt = now.Add(-10 * time.Minute)
+	w1.NextRetryAt = &nextRetry
+	w1.WaitingBrokerID = "broker-1"
+	require.NoError(t, s.CreateScheduledEvent(ctx, w1))
+
+	// Non-waiting row for sched1 and waiting row for sched2 must be untouched.
+	f1 := newTestScheduledEvent(projectID)
+	f1.ScheduleID = sched1.ID
+	f1.Status = store.ScheduledEventFired
+	require.NoError(t, s.CreateScheduledEvent(ctx, f1))
+
+	w2 := newTestScheduledEvent(projectID)
+	w2.ScheduleID = sched2.ID
+	w2.Status = store.ScheduledEventWaiting
+	w2.WaitingBrokerID = "broker-1"
+	require.NoError(t, s.CreateScheduledEvent(ctx, w2))
+
+	superseded, err := s.SupersedeWaitingScheduledEvents(ctx, sched1.ID, now, "superseded by next occurrence")
+	require.NoError(t, err)
+	require.Len(t, superseded, 1)
+	assert.Equal(t, w1.ID, superseded[0].ID)
+	assert.Equal(t, store.ScheduledEventExpired, superseded[0].Status)
+	assert.Equal(t, store.ScheduledEventFailureReasonSuperseded, superseded[0].FailureReason)
+	assert.Nil(t, superseded[0].NextRetryAt)
+	assert.Empty(t, superseded[0].WaitingBrokerID)
+
+	// Second call is a no-op.
+	superseded2, err := s.SupersedeWaitingScheduledEvents(ctx, sched1.ID, now.Add(time.Second), "again")
+	require.NoError(t, err)
+	assert.Empty(t, superseded2)
+
+	gotSched1, err := s.GetSchedule(ctx, sched1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, gotSched1.RunCount)
+	assert.Equal(t, 1, gotSched1.ErrorCount)
+	assert.Equal(t, store.ScheduleRunError, gotSched1.LastRunStatus)
+
+	gotW2, err := s.GetScheduledEvent(ctx, w2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventWaiting, gotW2.Status)
+}
+
+func TestListWaitingScheduledEventsByBroker(t *testing.T) {
+	s := newTestScheduleStore(t)
+	ctx := context.Background()
+	projectID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	eLate := newTestScheduledEvent(projectID)
+	eLate.Status = store.ScheduledEventWaiting
+	eLate.WaitingBrokerID = "broker-A"
+	eLate.FireAt = now.Add(-1 * time.Minute)
+	require.NoError(t, s.CreateScheduledEvent(ctx, eLate))
+
+	eEarly := newTestScheduledEvent(projectID)
+	eEarly.Status = store.ScheduledEventWaiting
+	eEarly.WaitingBrokerID = "broker-A"
+	eEarly.FireAt = now.Add(-5 * time.Minute)
+	require.NoError(t, s.CreateScheduledEvent(ctx, eEarly))
+
+	eOtherBroker := newTestScheduledEvent(projectID)
+	eOtherBroker.Status = store.ScheduledEventWaiting
+	eOtherBroker.WaitingBrokerID = "broker-B"
+	eOtherBroker.FireAt = now.Add(-10 * time.Minute)
+	require.NoError(t, s.CreateScheduledEvent(ctx, eOtherBroker))
+
+	ePending := newTestScheduledEvent(projectID)
+	ePending.Status = store.ScheduledEventPending
+	ePending.WaitingBrokerID = "broker-A"
+	require.NoError(t, s.CreateScheduledEvent(ctx, ePending))
+
+	ids, err := s.ListWaitingScheduledEventsByBroker(ctx, "broker-A", 50)
+	require.NoError(t, err)
+	assert.Equal(t, []string{eEarly.ID, eLate.ID}, ids)
+
+	limited, err := s.ListWaitingScheduledEventsByBroker(ctx, "broker-A", 1)
+	require.NoError(t, err)
+	assert.Equal(t, []string{eEarly.ID}, limited)
+}
+
+func TestClaimScheduleWakeFailureNotifyCooldown(t *testing.T) {
+	s := newTestScheduleStore(t)
+	ctx := context.Background()
+	projectID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	sched := newTestSchedule(projectID, "cooldown-test")
+	require.NoError(t, s.CreateSchedule(ctx, sched))
+
+	// First claim succeeds.
+	claimed, err := s.ClaimScheduleWakeFailureNotifyCooldown(ctx, sched.ID, now, time.Hour)
+	require.NoError(t, err)
+	assert.True(t, claimed)
+
+	// Within cooldown fails.
+	claimed, err = s.ClaimScheduleWakeFailureNotifyCooldown(ctx, sched.ID, now.Add(30*time.Minute), time.Hour)
+	require.NoError(t, err)
+	assert.False(t, claimed)
+
+	// At/after cooldown succeeds.
+	claimed, err = s.ClaimScheduleWakeFailureNotifyCooldown(ctx, sched.ID, now.Add(time.Hour), time.Hour)
+	require.NoError(t, err)
+	assert.True(t, claimed)
+
+	// Missing schedule returns false, nil.
+	claimed, err = s.ClaimScheduleWakeFailureNotifyCooldown(ctx, uuid.NewString(), now.Add(2*time.Hour), time.Hour)
+	require.NoError(t, err)
+	assert.False(t, claimed)
+}

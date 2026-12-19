@@ -129822,6 +129822,7 @@ type ScheduleMutation struct {
 	addrun_count                          *int
 	error_count                           *int
 	adderror_count                        *int
+	last_wake_failure_notified_at         *time.Time
 	created_by                            *string
 	created                               *time.Time
 	updated                               *time.Time
@@ -131289,6 +131290,55 @@ func (m *ScheduleMutation) ResetErrorCount() {
 	m.adderror_count = nil
 }
 
+// SetLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field.
+func (m *ScheduleMutation) SetLastWakeFailureNotifiedAt(t time.Time) {
+	m.last_wake_failure_notified_at = &t
+}
+
+// LastWakeFailureNotifiedAt returns the value of the "last_wake_failure_notified_at" field in the mutation.
+func (m *ScheduleMutation) LastWakeFailureNotifiedAt() (r time.Time, exists bool) {
+	v := m.last_wake_failure_notified_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastWakeFailureNotifiedAt returns the old "last_wake_failure_notified_at" field's value of the Schedule entity.
+// If the Schedule object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ScheduleMutation) OldLastWakeFailureNotifiedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastWakeFailureNotifiedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastWakeFailureNotifiedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastWakeFailureNotifiedAt: %w", err)
+	}
+	return oldValue.LastWakeFailureNotifiedAt, nil
+}
+
+// ClearLastWakeFailureNotifiedAt clears the value of the "last_wake_failure_notified_at" field.
+func (m *ScheduleMutation) ClearLastWakeFailureNotifiedAt() {
+	m.last_wake_failure_notified_at = nil
+	m.clearedFields[schedule.FieldLastWakeFailureNotifiedAt] = struct{}{}
+}
+
+// LastWakeFailureNotifiedAtCleared returns if the "last_wake_failure_notified_at" field was cleared in this mutation.
+func (m *ScheduleMutation) LastWakeFailureNotifiedAtCleared() bool {
+	_, ok := m.clearedFields[schedule.FieldLastWakeFailureNotifiedAt]
+	return ok
+}
+
+// ResetLastWakeFailureNotifiedAt resets all changes to the "last_wake_failure_notified_at" field.
+func (m *ScheduleMutation) ResetLastWakeFailureNotifiedAt() {
+	m.last_wake_failure_notified_at = nil
+	delete(m.clearedFields, schedule.FieldLastWakeFailureNotifiedAt)
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (m *ScheduleMutation) SetCreatedBy(s string) {
 	m.created_by = &s
@@ -131444,7 +131494,7 @@ func (m *ScheduleMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ScheduleMutation) Fields() []string {
-	fields := make([]string, 0, 32)
+	fields := make([]string, 0, 33)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, schedule.FieldInitiatorPrincipalKind)
 	}
@@ -131532,6 +131582,9 @@ func (m *ScheduleMutation) Fields() []string {
 	if m.error_count != nil {
 		fields = append(fields, schedule.FieldErrorCount)
 	}
+	if m.last_wake_failure_notified_at != nil {
+		fields = append(fields, schedule.FieldLastWakeFailureNotifiedAt)
+	}
 	if m.created_by != nil {
 		fields = append(fields, schedule.FieldCreatedBy)
 	}
@@ -131607,6 +131660,8 @@ func (m *ScheduleMutation) Field(name string) (ent.Value, bool) {
 		return m.RunCount()
 	case schedule.FieldErrorCount:
 		return m.ErrorCount()
+	case schedule.FieldLastWakeFailureNotifiedAt:
+		return m.LastWakeFailureNotifiedAt()
 	case schedule.FieldCreatedBy:
 		return m.CreatedBy()
 	case schedule.FieldCreated:
@@ -131680,6 +131735,8 @@ func (m *ScheduleMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldRunCount(ctx)
 	case schedule.FieldErrorCount:
 		return m.OldErrorCount(ctx)
+	case schedule.FieldLastWakeFailureNotifiedAt:
+		return m.OldLastWakeFailureNotifiedAt(ctx)
 	case schedule.FieldCreatedBy:
 		return m.OldCreatedBy(ctx)
 	case schedule.FieldCreated:
@@ -131898,6 +131955,13 @@ func (m *ScheduleMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetErrorCount(v)
 		return nil
+	case schedule.FieldLastWakeFailureNotifiedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastWakeFailureNotifiedAt(v)
+		return nil
 	case schedule.FieldCreatedBy:
 		v, ok := value.(string)
 		if !ok {
@@ -132060,6 +132124,9 @@ func (m *ScheduleMutation) ClearedFields() []string {
 	if m.FieldCleared(schedule.FieldLastRunError) {
 		fields = append(fields, schedule.FieldLastRunError)
 	}
+	if m.FieldCleared(schedule.FieldLastWakeFailureNotifiedAt) {
+		fields = append(fields, schedule.FieldLastWakeFailureNotifiedAt)
+	}
 	if m.FieldCleared(schedule.FieldCreatedBy) {
 		fields = append(fields, schedule.FieldCreatedBy)
 	}
@@ -132124,6 +132191,9 @@ func (m *ScheduleMutation) ClearField(name string) error {
 		return nil
 	case schedule.FieldLastRunError:
 		m.ClearLastRunError()
+		return nil
+	case schedule.FieldLastWakeFailureNotifiedAt:
+		m.ClearLastWakeFailureNotifiedAt()
 		return nil
 	case schedule.FieldCreatedBy:
 		m.ClearCreatedBy()
@@ -132223,6 +132293,9 @@ func (m *ScheduleMutation) ResetField(name string) error {
 	case schedule.FieldErrorCount:
 		m.ResetErrorCount()
 		return nil
+	case schedule.FieldLastWakeFailureNotifiedAt:
+		m.ResetLastWakeFailureNotifiedAt()
+		return nil
 	case schedule.FieldCreatedBy:
 		m.ResetCreatedBy()
 		return nil
@@ -132317,6 +132390,12 @@ type ScheduledEventMutation struct {
 	error                                 *string
 	schedule_id                           *string
 	manual                                *bool
+	retry_count                           *int
+	addretry_count                        *int
+	next_retry_at                         *time.Time
+	retry_deadline_at                     *time.Time
+	failure_reason                        *string
+	waiting_broker_id                     *string
 	created                               *time.Time
 	clearedFields                         map[string]struct{}
 	exec_run                              *uuid.UUID
@@ -133538,6 +133617,258 @@ func (m *ScheduledEventMutation) ResetManual() {
 	m.manual = nil
 }
 
+// SetRetryCount sets the "retry_count" field.
+func (m *ScheduledEventMutation) SetRetryCount(i int) {
+	m.retry_count = &i
+	m.addretry_count = nil
+}
+
+// RetryCount returns the value of the "retry_count" field in the mutation.
+func (m *ScheduledEventMutation) RetryCount() (r int, exists bool) {
+	v := m.retry_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRetryCount returns the old "retry_count" field's value of the ScheduledEvent entity.
+// If the ScheduledEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ScheduledEventMutation) OldRetryCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRetryCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRetryCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRetryCount: %w", err)
+	}
+	return oldValue.RetryCount, nil
+}
+
+// AddRetryCount adds i to the "retry_count" field.
+func (m *ScheduledEventMutation) AddRetryCount(i int) {
+	if m.addretry_count != nil {
+		*m.addretry_count += i
+	} else {
+		m.addretry_count = &i
+	}
+}
+
+// AddedRetryCount returns the value that was added to the "retry_count" field in this mutation.
+func (m *ScheduledEventMutation) AddedRetryCount() (r int, exists bool) {
+	v := m.addretry_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRetryCount resets all changes to the "retry_count" field.
+func (m *ScheduledEventMutation) ResetRetryCount() {
+	m.retry_count = nil
+	m.addretry_count = nil
+}
+
+// SetNextRetryAt sets the "next_retry_at" field.
+func (m *ScheduledEventMutation) SetNextRetryAt(t time.Time) {
+	m.next_retry_at = &t
+}
+
+// NextRetryAt returns the value of the "next_retry_at" field in the mutation.
+func (m *ScheduledEventMutation) NextRetryAt() (r time.Time, exists bool) {
+	v := m.next_retry_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNextRetryAt returns the old "next_retry_at" field's value of the ScheduledEvent entity.
+// If the ScheduledEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ScheduledEventMutation) OldNextRetryAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNextRetryAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNextRetryAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNextRetryAt: %w", err)
+	}
+	return oldValue.NextRetryAt, nil
+}
+
+// ClearNextRetryAt clears the value of the "next_retry_at" field.
+func (m *ScheduledEventMutation) ClearNextRetryAt() {
+	m.next_retry_at = nil
+	m.clearedFields[scheduledevent.FieldNextRetryAt] = struct{}{}
+}
+
+// NextRetryAtCleared returns if the "next_retry_at" field was cleared in this mutation.
+func (m *ScheduledEventMutation) NextRetryAtCleared() bool {
+	_, ok := m.clearedFields[scheduledevent.FieldNextRetryAt]
+	return ok
+}
+
+// ResetNextRetryAt resets all changes to the "next_retry_at" field.
+func (m *ScheduledEventMutation) ResetNextRetryAt() {
+	m.next_retry_at = nil
+	delete(m.clearedFields, scheduledevent.FieldNextRetryAt)
+}
+
+// SetRetryDeadlineAt sets the "retry_deadline_at" field.
+func (m *ScheduledEventMutation) SetRetryDeadlineAt(t time.Time) {
+	m.retry_deadline_at = &t
+}
+
+// RetryDeadlineAt returns the value of the "retry_deadline_at" field in the mutation.
+func (m *ScheduledEventMutation) RetryDeadlineAt() (r time.Time, exists bool) {
+	v := m.retry_deadline_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRetryDeadlineAt returns the old "retry_deadline_at" field's value of the ScheduledEvent entity.
+// If the ScheduledEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ScheduledEventMutation) OldRetryDeadlineAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRetryDeadlineAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRetryDeadlineAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRetryDeadlineAt: %w", err)
+	}
+	return oldValue.RetryDeadlineAt, nil
+}
+
+// ClearRetryDeadlineAt clears the value of the "retry_deadline_at" field.
+func (m *ScheduledEventMutation) ClearRetryDeadlineAt() {
+	m.retry_deadline_at = nil
+	m.clearedFields[scheduledevent.FieldRetryDeadlineAt] = struct{}{}
+}
+
+// RetryDeadlineAtCleared returns if the "retry_deadline_at" field was cleared in this mutation.
+func (m *ScheduledEventMutation) RetryDeadlineAtCleared() bool {
+	_, ok := m.clearedFields[scheduledevent.FieldRetryDeadlineAt]
+	return ok
+}
+
+// ResetRetryDeadlineAt resets all changes to the "retry_deadline_at" field.
+func (m *ScheduledEventMutation) ResetRetryDeadlineAt() {
+	m.retry_deadline_at = nil
+	delete(m.clearedFields, scheduledevent.FieldRetryDeadlineAt)
+}
+
+// SetFailureReason sets the "failure_reason" field.
+func (m *ScheduledEventMutation) SetFailureReason(s string) {
+	m.failure_reason = &s
+}
+
+// FailureReason returns the value of the "failure_reason" field in the mutation.
+func (m *ScheduledEventMutation) FailureReason() (r string, exists bool) {
+	v := m.failure_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFailureReason returns the old "failure_reason" field's value of the ScheduledEvent entity.
+// If the ScheduledEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ScheduledEventMutation) OldFailureReason(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFailureReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFailureReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFailureReason: %w", err)
+	}
+	return oldValue.FailureReason, nil
+}
+
+// ClearFailureReason clears the value of the "failure_reason" field.
+func (m *ScheduledEventMutation) ClearFailureReason() {
+	m.failure_reason = nil
+	m.clearedFields[scheduledevent.FieldFailureReason] = struct{}{}
+}
+
+// FailureReasonCleared returns if the "failure_reason" field was cleared in this mutation.
+func (m *ScheduledEventMutation) FailureReasonCleared() bool {
+	_, ok := m.clearedFields[scheduledevent.FieldFailureReason]
+	return ok
+}
+
+// ResetFailureReason resets all changes to the "failure_reason" field.
+func (m *ScheduledEventMutation) ResetFailureReason() {
+	m.failure_reason = nil
+	delete(m.clearedFields, scheduledevent.FieldFailureReason)
+}
+
+// SetWaitingBrokerID sets the "waiting_broker_id" field.
+func (m *ScheduledEventMutation) SetWaitingBrokerID(s string) {
+	m.waiting_broker_id = &s
+}
+
+// WaitingBrokerID returns the value of the "waiting_broker_id" field in the mutation.
+func (m *ScheduledEventMutation) WaitingBrokerID() (r string, exists bool) {
+	v := m.waiting_broker_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldWaitingBrokerID returns the old "waiting_broker_id" field's value of the ScheduledEvent entity.
+// If the ScheduledEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ScheduledEventMutation) OldWaitingBrokerID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldWaitingBrokerID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldWaitingBrokerID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldWaitingBrokerID: %w", err)
+	}
+	return oldValue.WaitingBrokerID, nil
+}
+
+// ClearWaitingBrokerID clears the value of the "waiting_broker_id" field.
+func (m *ScheduledEventMutation) ClearWaitingBrokerID() {
+	m.waiting_broker_id = nil
+	m.clearedFields[scheduledevent.FieldWaitingBrokerID] = struct{}{}
+}
+
+// WaitingBrokerIDCleared returns if the "waiting_broker_id" field was cleared in this mutation.
+func (m *ScheduledEventMutation) WaitingBrokerIDCleared() bool {
+	_, ok := m.clearedFields[scheduledevent.FieldWaitingBrokerID]
+	return ok
+}
+
+// ResetWaitingBrokerID resets all changes to the "waiting_broker_id" field.
+func (m *ScheduledEventMutation) ResetWaitingBrokerID() {
+	m.waiting_broker_id = nil
+	delete(m.clearedFields, scheduledevent.FieldWaitingBrokerID)
+}
+
 // SetCreated sets the "created" field.
 func (m *ScheduledEventMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -133647,7 +133978,7 @@ func (m *ScheduledEventMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ScheduledEventMutation) Fields() []string {
-	fields := make([]string, 0, 25)
+	fields := make([]string, 0, 30)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, scheduledevent.FieldInitiatorPrincipalKind)
 	}
@@ -133720,6 +134051,21 @@ func (m *ScheduledEventMutation) Fields() []string {
 	if m.manual != nil {
 		fields = append(fields, scheduledevent.FieldManual)
 	}
+	if m.retry_count != nil {
+		fields = append(fields, scheduledevent.FieldRetryCount)
+	}
+	if m.next_retry_at != nil {
+		fields = append(fields, scheduledevent.FieldNextRetryAt)
+	}
+	if m.retry_deadline_at != nil {
+		fields = append(fields, scheduledevent.FieldRetryDeadlineAt)
+	}
+	if m.failure_reason != nil {
+		fields = append(fields, scheduledevent.FieldFailureReason)
+	}
+	if m.waiting_broker_id != nil {
+		fields = append(fields, scheduledevent.FieldWaitingBrokerID)
+	}
 	if m.created != nil {
 		fields = append(fields, scheduledevent.FieldCreated)
 	}
@@ -133779,6 +134125,16 @@ func (m *ScheduledEventMutation) Field(name string) (ent.Value, bool) {
 		return m.ScheduleID()
 	case scheduledevent.FieldManual:
 		return m.Manual()
+	case scheduledevent.FieldRetryCount:
+		return m.RetryCount()
+	case scheduledevent.FieldNextRetryAt:
+		return m.NextRetryAt()
+	case scheduledevent.FieldRetryDeadlineAt:
+		return m.RetryDeadlineAt()
+	case scheduledevent.FieldFailureReason:
+		return m.FailureReason()
+	case scheduledevent.FieldWaitingBrokerID:
+		return m.WaitingBrokerID()
 	case scheduledevent.FieldCreated:
 		return m.Created()
 	}
@@ -133838,6 +134194,16 @@ func (m *ScheduledEventMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldScheduleID(ctx)
 	case scheduledevent.FieldManual:
 		return m.OldManual(ctx)
+	case scheduledevent.FieldRetryCount:
+		return m.OldRetryCount(ctx)
+	case scheduledevent.FieldNextRetryAt:
+		return m.OldNextRetryAt(ctx)
+	case scheduledevent.FieldRetryDeadlineAt:
+		return m.OldRetryDeadlineAt(ctx)
+	case scheduledevent.FieldFailureReason:
+		return m.OldFailureReason(ctx)
+	case scheduledevent.FieldWaitingBrokerID:
+		return m.OldWaitingBrokerID(ctx)
 	case scheduledevent.FieldCreated:
 		return m.OldCreated(ctx)
 	}
@@ -134017,6 +134383,41 @@ func (m *ScheduledEventMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetManual(v)
 		return nil
+	case scheduledevent.FieldRetryCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRetryCount(v)
+		return nil
+	case scheduledevent.FieldNextRetryAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNextRetryAt(v)
+		return nil
+	case scheduledevent.FieldRetryDeadlineAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRetryDeadlineAt(v)
+		return nil
+	case scheduledevent.FieldFailureReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFailureReason(v)
+		return nil
+	case scheduledevent.FieldWaitingBrokerID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetWaitingBrokerID(v)
+		return nil
 	case scheduledevent.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -134041,6 +134442,9 @@ func (m *ScheduledEventMutation) AddedFields() []string {
 	if m.addauthority_ceiling_version != nil {
 		fields = append(fields, scheduledevent.FieldAuthorityCeilingVersion)
 	}
+	if m.addretry_count != nil {
+		fields = append(fields, scheduledevent.FieldRetryCount)
+	}
 	return fields
 }
 
@@ -134055,6 +134459,8 @@ func (m *ScheduledEventMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedAuthorizationRevision()
 	case scheduledevent.FieldAuthorityCeilingVersion:
 		return m.AddedAuthorityCeilingVersion()
+	case scheduledevent.FieldRetryCount:
+		return m.AddedRetryCount()
 	}
 	return nil, false
 }
@@ -134084,6 +134490,13 @@ func (m *ScheduledEventMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddAuthorityCeilingVersion(v)
+		return nil
+	case scheduledevent.FieldRetryCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRetryCount(v)
 		return nil
 	}
 	return fmt.Errorf("unknown ScheduledEvent numeric field %s", name)
@@ -134134,6 +134547,18 @@ func (m *ScheduledEventMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(scheduledevent.FieldScheduleID) {
 		fields = append(fields, scheduledevent.FieldScheduleID)
+	}
+	if m.FieldCleared(scheduledevent.FieldNextRetryAt) {
+		fields = append(fields, scheduledevent.FieldNextRetryAt)
+	}
+	if m.FieldCleared(scheduledevent.FieldRetryDeadlineAt) {
+		fields = append(fields, scheduledevent.FieldRetryDeadlineAt)
+	}
+	if m.FieldCleared(scheduledevent.FieldFailureReason) {
+		fields = append(fields, scheduledevent.FieldFailureReason)
+	}
+	if m.FieldCleared(scheduledevent.FieldWaitingBrokerID) {
+		fields = append(fields, scheduledevent.FieldWaitingBrokerID)
 	}
 	return fields
 }
@@ -134190,6 +134615,18 @@ func (m *ScheduledEventMutation) ClearField(name string) error {
 		return nil
 	case scheduledevent.FieldScheduleID:
 		m.ClearScheduleID()
+		return nil
+	case scheduledevent.FieldNextRetryAt:
+		m.ClearNextRetryAt()
+		return nil
+	case scheduledevent.FieldRetryDeadlineAt:
+		m.ClearRetryDeadlineAt()
+		return nil
+	case scheduledevent.FieldFailureReason:
+		m.ClearFailureReason()
+		return nil
+	case scheduledevent.FieldWaitingBrokerID:
+		m.ClearWaitingBrokerID()
 		return nil
 	}
 	return fmt.Errorf("unknown ScheduledEvent nullable field %s", name)
@@ -134270,6 +134707,21 @@ func (m *ScheduledEventMutation) ResetField(name string) error {
 		return nil
 	case scheduledevent.FieldManual:
 		m.ResetManual()
+		return nil
+	case scheduledevent.FieldRetryCount:
+		m.ResetRetryCount()
+		return nil
+	case scheduledevent.FieldNextRetryAt:
+		m.ResetNextRetryAt()
+		return nil
+	case scheduledevent.FieldRetryDeadlineAt:
+		m.ResetRetryDeadlineAt()
+		return nil
+	case scheduledevent.FieldFailureReason:
+		m.ResetFailureReason()
+		return nil
+	case scheduledevent.FieldWaitingBrokerID:
+		m.ResetWaitingBrokerID()
 		return nil
 	case scheduledevent.FieldCreated:
 		m.ResetCreated()

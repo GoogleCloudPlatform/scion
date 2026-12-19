@@ -191,6 +191,15 @@ func (s FireStatus) String() string {
 	return string(s)
 }
 
+// WakeDeferral carries structured metadata when a scheduled message fire
+// defers because the target's Runtime Broker is at max_agents_per_broker
+// capacity.
+type WakeDeferral struct {
+	RuntimeBrokerID string
+	Reason          string // e.g., store.ScheduledEventFailureReasonBrokerCapacity ("broker_capacity")
+	Error           string
+}
+
 // FireOutcome is the result returned by the fire core for a single FireRequest.
 type FireOutcome struct {
 	Status        FireStatus
@@ -198,6 +207,9 @@ type FireOutcome struct {
 	ResultRef     string // message id, created agent id, or exec run id
 	DeliveredVia  string // optional delivery mechanism ("message" | "dispatch_agent")
 	TargetAgentID string // optional created/targeted agent UUID (trigger_fires.target_agent_id)
+	// Deferral is populated when Status == FireStatusWaiting for a scheduled
+	// message fire blocked at max_agents_per_broker capacity.
+	Deferral *WakeDeferral
 	// Content-free chat history window metrics recorded on trigger_fires (ptone/scion#10794, H1).
 	HistoryIncluded  int
 	HistoryBytes     int

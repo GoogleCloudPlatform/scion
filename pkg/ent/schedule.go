@@ -76,6 +76,8 @@ type Schedule struct {
 	RunCount int `json:"run_count,omitempty"`
 	// ErrorCount holds the value of the "error_count" field.
 	ErrorCount int `json:"error_count,omitempty"`
+	// LastWakeFailureNotifiedAt holds the value of the "last_wake_failure_notified_at" field.
+	LastWakeFailureNotifiedAt *time.Time `json:"last_wake_failure_notified_at,omitempty"`
 	// CreatedBy holds the value of the "created_by" field.
 	CreatedBy string `json:"created_by,omitempty"`
 	// Created holds the value of the "created" field.
@@ -96,7 +98,7 @@ func (*Schedule) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullInt64)
 		case schedule.FieldInitiatorPrincipalKind, schedule.FieldInitiatorPrincipalID, schedule.FieldInitiatorCredentialKind, schedule.FieldInitiatorCredentialID, schedule.FieldInitiatorCredentialSnapshot, schedule.FieldAuthorityCeilingKind, schedule.FieldAuthorityCeilingPermissionIds, schedule.FieldAuthorityCeilingBoundaryKind, schedule.FieldAuthorityCeilingBoundaryProjectID, schedule.FieldName, schedule.FieldCronExpr, schedule.FieldTimeZone, schedule.FieldEventType, schedule.FieldPayload, schedule.FieldStatus, schedule.FieldStatusReason, schedule.FieldLastRunStatus, schedule.FieldLastRunError, schedule.FieldCreatedBy:
 			values[i] = new(sql.NullString)
-		case schedule.FieldAuthorityCeilingSourceExpiresAt, schedule.FieldNextRunAt, schedule.FieldLastRunAt, schedule.FieldCreated, schedule.FieldUpdated:
+		case schedule.FieldAuthorityCeilingSourceExpiresAt, schedule.FieldNextRunAt, schedule.FieldLastRunAt, schedule.FieldLastWakeFailureNotifiedAt, schedule.FieldCreated, schedule.FieldUpdated:
 			values[i] = new(sql.NullTime)
 		case schedule.FieldID, schedule.FieldProjectID:
 			values[i] = new(uuid.UUID)
@@ -308,6 +310,13 @@ func (_m *Schedule) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.ErrorCount = int(value.Int64)
 			}
+		case schedule.FieldLastWakeFailureNotifiedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field last_wake_failure_notified_at", values[i])
+			} else if value.Valid {
+				_m.LastWakeFailureNotifiedAt = new(time.Time)
+				*_m.LastWakeFailureNotifiedAt = value.Time
+			}
 		case schedule.FieldCreatedBy:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field created_by", values[i])
@@ -474,6 +483,11 @@ func (_m *Schedule) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("error_count=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ErrorCount))
+	builder.WriteString(", ")
+	if v := _m.LastWakeFailureNotifiedAt; v != nil {
+		builder.WriteString("last_wake_failure_notified_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created_by=")
 	builder.WriteString(_m.CreatedBy)

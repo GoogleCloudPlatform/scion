@@ -4608,19 +4608,24 @@ type ScheduleFieldMask struct {
 
 // ScheduledEvent represents a one-shot timer persisted in the database.
 type ScheduledEvent struct {
-	ID         string     `json:"id"`
-	ProjectID  string     `json:"projectId"`
-	Name       string     `json:"name,omitempty"`
-	EventType  string     `json:"eventType"` // "message", "status_update"
-	FireAt     time.Time  `json:"fireAt"`    // When to fire (UTC)
-	Payload    string     `json:"payload"`   // JSON blob (handler-specific)
-	Status     string     `json:"status"`    // pending, firing, fired, cancelled, expired, failed
-	CreatedAt  time.Time  `json:"createdAt"`
-	CreatedBy  string     `json:"createdBy"`
-	FiredAt    *time.Time `json:"firedAt,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	ScheduleID string     `json:"scheduleId,omitempty"` // FK to schedules.id for recurring schedule fires
-	Manual     bool       `json:"manual,omitempty"`     // True when triggered via "Run now" on a recurring schedule
+	ID              string     `json:"id"`
+	ProjectID       string     `json:"projectId"`
+	Name            string     `json:"name,omitempty"`
+	EventType       string     `json:"eventType"` // "message", "status_update"
+	FireAt          time.Time  `json:"fireAt"`    // When to fire (UTC)
+	Payload         string     `json:"payload"`   // JSON blob (handler-specific)
+	Status          string     `json:"status"`    // pending, firing, waiting, fired, cancelled, expired, failed, skipped
+	CreatedAt       time.Time  `json:"createdAt"`
+	CreatedBy       string     `json:"createdBy"`
+	FiredAt         *time.Time `json:"firedAt,omitempty"`
+	Error           string     `json:"error,omitempty"`
+	ScheduleID      string     `json:"scheduleId,omitempty"` // FK to schedules.id for recurring schedule fires
+	Manual          bool       `json:"manual,omitempty"`     // True when triggered via "Run now" on a recurring schedule
+	RetryCount      int        `json:"retryCount,omitempty"`
+	NextRetryAt     *time.Time `json:"nextRetryAt,omitempty"`
+	RetryDeadlineAt *time.Time `json:"retryDeadlineAt,omitempty"`
+	FailureReason   string     `json:"failureReason,omitempty"`
+	WaitingBrokerID string     `json:"-"`
 
 	// InitiatorAttribution is set at authoring time (one-shot create) or
 	// copied from the parent schedule at each recurrence (E.2b). See the
@@ -4641,15 +4646,22 @@ type ScheduledEvent struct {
 // ScheduledEventStatus constants
 const (
 	ScheduledEventPending   = "pending"
-	ScheduledEventFiring    = "firing" // Claimed/created for a wake fire whose outcome is not yet recorded
+	ScheduledEventFiring    = "firing"  // Claimed/created for a wake fire whose outcome is not yet recorded
+	ScheduledEventWaiting   = "waiting" // Deferred awaiting broker capacity (max_agents_per_broker)
 	ScheduledEventFired     = "fired"
 	ScheduledEventCancelled = "cancelled"
-	ScheduledEventExpired   = "expired" // Loaded on startup past its fire time
+	ScheduledEventExpired   = "expired" // Loaded on startup past its fire time, or superseded
 	ScheduledEventFailed    = "failed"
 	// ScheduledEventSkipped: the fire ran nothing because a precondition
 	// did not hold (target not running, no executor, experiment off,
 	// capacity, missed window). It is not an error (ptone/scion#7883, D4).
 	ScheduledEventSkipped = "skipped"
+)
+
+// ScheduledEventFailureReason constants classify structured failure/expiry reasons.
+const (
+	ScheduledEventFailureReasonBrokerCapacity = "broker_capacity"
+	ScheduledEventFailureReasonSuperseded     = "superseded"
 )
 
 // ScheduledExecRun is the durable record of one admitted run of a scheduled
@@ -4809,24 +4821,25 @@ type ScheduledEventFilter struct {
 
 // Schedule represents a user-defined recurring schedule backed by a cron expression.
 type Schedule struct {
-	ID            string     `json:"id"`
-	ProjectID     string     `json:"projectId"`
-	Name          string     `json:"name"`
-	CronExpr      string     `json:"cronExpr"`               // Standard 5-field cron expression, evaluated in TimeZone
-	TimeZone      string     `json:"timeZone,omitempty"`     // IANA time zone for CronExpr; empty means UTC
-	EventType     string     `json:"eventType"`              // "message", "dispatch_agent", "exec"
-	Payload       string     `json:"payload"`                // JSON: handler-specific configuration
-	Status        string     `json:"status"`                 // active, paused, deleted
-	StatusReason  string     `json:"statusReason,omitempty"` // system pause reason (ScheduleStatusReason*); empty otherwise
-	NextRunAt     *time.Time `json:"nextRunAt,omitempty"`
-	LastRunAt     *time.Time `json:"lastRunAt,omitempty"`
-	LastRunStatus string     `json:"lastRunStatus,omitempty"` // success, error, skipped
-	LastRunError  string     `json:"lastRunError,omitempty"`
-	RunCount      int        `json:"runCount"`
-	ErrorCount    int        `json:"errorCount"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	CreatedBy     string     `json:"createdBy,omitempty"`
-	UpdatedAt     time.Time  `json:"updatedAt"`
+	ID                        string     `json:"id"`
+	ProjectID                 string     `json:"projectId"`
+	Name                      string     `json:"name"`
+	CronExpr                  string     `json:"cronExpr"`               // Standard 5-field cron expression, evaluated in TimeZone
+	TimeZone                  string     `json:"timeZone,omitempty"`     // IANA time zone for CronExpr; empty means UTC
+	EventType                 string     `json:"eventType"`              // "message", "dispatch_agent", "exec"
+	Payload                   string     `json:"payload"`                // JSON: handler-specific configuration
+	Status                    string     `json:"status"`                 // active, paused, deleted
+	StatusReason              string     `json:"statusReason,omitempty"` // system pause reason (ScheduleStatusReason*); empty otherwise
+	NextRunAt                 *time.Time `json:"nextRunAt,omitempty"`
+	LastRunAt                 *time.Time `json:"lastRunAt,omitempty"`
+	LastRunStatus             string     `json:"lastRunStatus,omitempty"` // success, error, skipped
+	LastRunError              string     `json:"lastRunError,omitempty"`
+	RunCount                  int        `json:"runCount"`
+	ErrorCount                int        `json:"errorCount"`
+	LastWakeFailureNotifiedAt *time.Time `json:"-"`
+	CreatedAt                 time.Time  `json:"createdAt"`
+	CreatedBy                 string     `json:"createdBy,omitempty"`
+	UpdatedAt                 time.Time  `json:"updatedAt"`
 
 	// InitiatorAttribution is set at authoring time and replaced atomically
 	// (together with AuthorizationRevision) whenever a fully reauthorized

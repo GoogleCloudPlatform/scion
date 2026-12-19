@@ -135,6 +135,9 @@ func (s *Server) launchReaperTickHandler() func(ctx context.Context) {
 		// is fire-and-forget over in-memory subscriber channels — so there is
 		// nothing to check or that could feed back into arming state here.
 		for i := range result.Reaped {
+			if s.wakeRetry != nil && result.Reaped[i].RuntimeBrokerID != "" {
+				s.wakeRetry.NudgeForBroker(ctx, result.Reaped[i].RuntimeBrokerID)
+			}
 			// A start launch the reaper ended (timed out or lost) from a
 			// provisioned prior returns the agent to rest, as an applied
 			// failed report does (ptone/scion#4669).

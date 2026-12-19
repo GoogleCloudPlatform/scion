@@ -4241,30 +4241,60 @@ type ScheduledEventStore interface {
 	// did not exist or was no longer in status "firing".
 	CompleteFiringScheduledEvent(ctx context.Context, id string, status string, firedAt time.Time, errMsg string, scheduleID string, ranAt time.Time) (bool, error)
 
+	// DeferFiringScheduledEvent atomically transitions an event in status
+	// "firing" to "waiting" with retry_count=0, next_retry_at, retry_deadline_at,
+	// failure_reason, waiting_broker_id, and errMsg. Returns true when the row
+	// was still "firing" and updated, or false when another writer won first.
+	DeferFiringScheduledEvent(ctx context.Context, id string, nextRetryAt time.Time, retryDeadlineAt time.Time, failureReason string, waitingBrokerID string, errMsg string) (bool, error)
+
+	// UpdateWaitingScheduledEventRetry updates retry_count, next_retry_at,
+	// waiting_broker_id, and errMsg for an event still in status "waiting".
+	// Returns true when updated, or false if the event is no longer "waiting".
+	UpdateWaitingScheduledEventRetry(ctx context.Context, id string, retryCount int, nextRetryAt time.Time, waitingBrokerID string, errMsg string) (bool, error)
+
+	// CompleteWaitingScheduledEvent atomically transitions an event in status
+	// "waiting" to status (fired, failed, skipped, expired, or cancelled),
+	// setting fired_at, failure_reason, and errMsg, clearing next_retry_at and
+	// waiting_broker_id, and when scheduleID is non-empty (and status is not
+	// cancelled) also recording the run on that schedule in the same transaction.
+	// Returns true when the event was still "waiting" and updated.
+	CompleteWaitingScheduledEvent(ctx context.Context, id string, status string, firedAt time.Time, failureReason string, errMsg string, scheduleID string, ranAt time.Time) (bool, error)
+
+	// SupersedeWaitingScheduledEvents atomically transitions any events for
+	// scheduleID in status "waiting" to status "expired" with failure_reason
+	// "superseded" and errMsg, clearing next_retry_at and waiting_broker_id,
+	// and updates the parent schedule's error stats for each superseded row.
+	// Returns the superseded events (ordered oldest fire_at first).
+	SupersedeWaitingScheduledEvents(ctx context.Context, scheduleID string, now time.Time, errMsg string) ([]ScheduledEvent, error)
+
+	// ListWaitingScheduledEventsByBroker returns up to limit IDs of events in
+	// status "waiting" with waiting_broker_id == brokerID, ordered oldest
+	// fire_at first.
+	ListWaitingScheduledEventsByBroker(ctx context.Context, brokerID string, limit int) ([]string, error)
+
 	// ListFiringScheduledEvents returns up to limit events in status "firing"
 	// whose fired_at (or fire_at when fired_at is nil) is at or before cutoff,
 	// ordered oldest-first.
 	ListFiringScheduledEvents(ctx context.Context, cutoff time.Time, limit int) ([]ScheduledEvent, error)
 
-	// CancelScheduledEvent marks an event as cancelled.
-	// Returns ErrNotFound if the event doesn't exist or is not pending.
+	// CancelScheduledEvent marks a pending or waiting event as cancelled.
+	// Returns ErrNotFound if the event doesn't exist or is not pending/waiting.
 	CancelScheduledEvent(ctx context.Context, id string) error
 
-	// CancelScheduledEventWithReason marks a pending event as cancelled and,
-	// when reason is not empty, records it as the event's error. Like
-	// CancelScheduledEvent, it changes the event only while it is still
-	// pending, and returns ErrNotFound if the event doesn't exist or is no
-	// longer pending (for example, fired or claimed), leaving that event's
-	// status as it was.
+	// CancelScheduledEventWithReason marks a pending or waiting event as
+	// cancelled, clearing next_retry_at and waiting_broker_id, and when reason
+	// is not empty, records it as the event's error. Returns ErrNotFound if the
+	// event doesn't exist or is no longer pending/waiting.
 	CancelScheduledEventWithReason(ctx context.Context, id string, reason string) error
 
 	// ListScheduledEvents returns events matching the filter criteria.
 	ListScheduledEvents(ctx context.Context, filter ScheduledEventFilter, opts ListOptions) (*ListResult[ScheduledEvent], error)
 
-	// PurgeOldScheduledEvents removes completed events (excluding pending and
-	// firing) before cutoff: fired_at before cutoff, or, for an event with no
-	// fired_at (a cancelled one), created before cutoff. The scheduled exec
-	// run of each removed event is removed in the same transaction, first.
+	// PurgeOldScheduledEvents removes completed events (excluding pending,
+	// firing, and waiting) before cutoff: fired_at before cutoff, or, for an
+	// event with no fired_at (a cancelled one), created before cutoff. The
+	// scheduled exec run of each removed event is removed in the same
+	// transaction, first.
 	PurgeOldScheduledEvents(ctx context.Context, cutoff time.Time) (int, error)
 }
 
@@ -4470,6 +4500,11 @@ type ScheduleStore interface {
 
 	// ListDueSchedules returns active schedules whose next_run_at has passed.
 	ListDueSchedules(ctx context.Context, now time.Time) ([]Schedule, error)
+
+	// ClaimScheduleWakeFailureNotifyCooldown atomically claims the per-schedule
+	// wake-failure notification cooldown when last_wake_failure_notified_at is
+	// NULL or <= now-cooldown, updating it to now. Returns true if claimed.
+	ClaimScheduleWakeFailureNotifyCooldown(ctx context.Context, scheduleID string, now time.Time, cooldown time.Duration) (bool, error)
 }
 
 // =============================================================================

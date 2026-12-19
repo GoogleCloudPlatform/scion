@@ -468,7 +468,7 @@ func (svc Service) ListScheduledEvents(w http.ResponseWriter, r *http.Request, p
 			}
 		}
 	case "pending":
-		statusesFilter = []string{store.ScheduledEventPending, store.ScheduledEventFiring}
+		statusesFilter = []string{store.ScheduledEventPending, store.ScheduledEventFiring, store.ScheduledEventWaiting}
 	case "past":
 		statusesFilter = []string{
 			store.ScheduledEventFired,

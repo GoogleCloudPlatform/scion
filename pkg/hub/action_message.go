@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -596,6 +597,8 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		scheduleID = req.Authority.DefinitionID
 	}
 	isEventFire := isDispatchedEventFire(req)
+	isScheduledFire := req.Authority.DefinitionKind == hubfire.DefinitionKindSchedule ||
+		req.Authority.DefinitionKind == hubfire.DefinitionKindScheduledEvent
 	isOfflineQueue := isEventFire && payload.Offline == MessageOfflineQueue
 
 	// Render message-slot template for event fires before waking or queueing so
@@ -663,6 +666,19 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 				if out, ok := s.offlineQueueOutcomeForAgent(ctx, agent, true); ok {
 					return out, nil
 				}
+			}
+			var capErr *scheduler.WakeCapacityError
+			if isScheduledFire && errors.As(wakeErr, &capErr) {
+				return hubfire.FireOutcome{
+					Status:        hubfire.FireStatusWaiting,
+					Error:         capErr.Error(),
+					TargetAgentID: agent.ID,
+					Deferral: &hubfire.WakeDeferral{
+						RuntimeBrokerID: capErr.RuntimeBrokerID,
+						Reason:          store.ScheduledEventFailureReasonBrokerCapacity,
+						Error:           capErr.Error(),
+					},
+				}, nil
 			}
 			return hubfire.FireOutcome{}, wakeErr
 		}
@@ -948,6 +964,19 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		}
 		if storeMsg != nil {
 			_ = s.markFailed(retryCtx, storeMsg.ID, err.Error())
+		}
+		var capErr *scheduler.WakeCapacityError
+		if isScheduledFire && errors.As(err, &capErr) {
+			return hubfire.FireOutcome{
+				Status:        hubfire.FireStatusWaiting,
+				Error:         capErr.Error(),
+				TargetAgentID: agent.ID,
+				Deferral: &hubfire.WakeDeferral{
+					RuntimeBrokerID: capErr.RuntimeBrokerID,
+					Reason:          store.ScheduledEventFailureReasonBrokerCapacity,
+					Error:           capErr.Error(),
+				},
+			}, nil
 		}
 		if errors.Is(err, errScheduledWakeShuttingDown) || errors.Is(err, errScheduledWakeShutdown) || errors.Is(err, errScheduledWakeNotReady) {
 			return hubfire.FireOutcome{}, err

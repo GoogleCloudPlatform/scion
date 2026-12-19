@@ -96,17 +96,20 @@ func (s *Server) rollbackReincarnationCapacity(ctx context.Context, agent *store
 	}
 	ctx, cancel := detachedCleanupContext(ctx, quotaReleaseTimeout)
 	defer cancel()
-	s.releaseReservationIfIdleAt(ctx, store.LimitMaxAgentsPerBroker, agent.ID, agent.RunID, c.brokerReservationID)
+	if s.releaseReservationIfIdleAt(ctx, store.LimitMaxAgentsPerBroker, agent.ID, agent.RunID, c.brokerReservationID) {
+		nudgeWakeRetryForBroker(ctx, s, agent.RuntimeBrokerID)
+	}
 	s.releaseReservationIfIdleAt(ctx, store.LimitMaxAgentsPerProject, agent.ID, agent.RunID, c.projectReservationID)
 }
 
 // releaseReservationIfIdleAt releases agentID's active reservation
 // reservationID of limitName if the stored agent row has run runID, no
 // start-kind claim and holds no capacity, in one conditional store write. An
-// empty reservationID is a no-op. Best-effort.
-func (s *Server) releaseReservationIfIdleAt(ctx context.Context, limitName, agentID, runID, reservationID string) {
+// empty reservationID is a no-op. Best-effort; reports whether a reservation
+// was released.
+func (s *Server) releaseReservationIfIdleAt(ctx context.Context, limitName, agentID, runID, reservationID string) bool {
 	if reservationID == "" || s.quotaService == nil {
-		return
+		return false
 	}
 	def, err := s.store.GetLimitDefinitionByName(ctx, limitName)
 	if err != nil {
@@ -114,19 +117,21 @@ func (s *Server) releaseReservationIfIdleAt(ctx context.Context, limitName, agen
 			s.agentLifecycleLog.Warn("quota: reincarnation capacity release: limit lookup failed",
 				"limit", limitName, "agent_id", agentID, "error", err)
 		}
-		return
+		return false
 	}
-	if _, err := s.store.ReleaseReservationIfAgent(ctx, def.ID, agentID, store.AgentReleaseCond{
+	released, err := s.store.ReleaseReservationIfAgent(ctx, def.ID, agentID, store.AgentReleaseCond{
 		ExpectedRunID:      runID,
 		NoStartKindClaim:   true,
 		NotCounted:         true,
 		LegacyRunningGrace: legacyRunningCreatedGrace,
 		CountPreDispatch:   !s.launchCommitQuotaAllowed(ctx),
 		ReservationID:      reservationID,
-	}); err != nil && !errors.Is(err, store.ErrNotFound) {
+	})
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.agentLifecycleLog.Warn("quota: reincarnation capacity release failed",
 			"limit", limitName, "agent_id", agentID, "reservation_id", reservationID, "error", err)
 	}
+	return released
 }
 
 // releaseFailedReincarnationCapacity runs when a reincarnation failed after

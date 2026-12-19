@@ -329,6 +329,76 @@ func (_c *ScheduledEventCreate) SetNillableManual(v *bool) *ScheduledEventCreate
 	return _c
 }
 
+// SetRetryCount sets the "retry_count" field.
+func (_c *ScheduledEventCreate) SetRetryCount(v int) *ScheduledEventCreate {
+	_c.mutation.SetRetryCount(v)
+	return _c
+}
+
+// SetNillableRetryCount sets the "retry_count" field if the given value is not nil.
+func (_c *ScheduledEventCreate) SetNillableRetryCount(v *int) *ScheduledEventCreate {
+	if v != nil {
+		_c.SetRetryCount(*v)
+	}
+	return _c
+}
+
+// SetNextRetryAt sets the "next_retry_at" field.
+func (_c *ScheduledEventCreate) SetNextRetryAt(v time.Time) *ScheduledEventCreate {
+	_c.mutation.SetNextRetryAt(v)
+	return _c
+}
+
+// SetNillableNextRetryAt sets the "next_retry_at" field if the given value is not nil.
+func (_c *ScheduledEventCreate) SetNillableNextRetryAt(v *time.Time) *ScheduledEventCreate {
+	if v != nil {
+		_c.SetNextRetryAt(*v)
+	}
+	return _c
+}
+
+// SetRetryDeadlineAt sets the "retry_deadline_at" field.
+func (_c *ScheduledEventCreate) SetRetryDeadlineAt(v time.Time) *ScheduledEventCreate {
+	_c.mutation.SetRetryDeadlineAt(v)
+	return _c
+}
+
+// SetNillableRetryDeadlineAt sets the "retry_deadline_at" field if the given value is not nil.
+func (_c *ScheduledEventCreate) SetNillableRetryDeadlineAt(v *time.Time) *ScheduledEventCreate {
+	if v != nil {
+		_c.SetRetryDeadlineAt(*v)
+	}
+	return _c
+}
+
+// SetFailureReason sets the "failure_reason" field.
+func (_c *ScheduledEventCreate) SetFailureReason(v string) *ScheduledEventCreate {
+	_c.mutation.SetFailureReason(v)
+	return _c
+}
+
+// SetNillableFailureReason sets the "failure_reason" field if the given value is not nil.
+func (_c *ScheduledEventCreate) SetNillableFailureReason(v *string) *ScheduledEventCreate {
+	if v != nil {
+		_c.SetFailureReason(*v)
+	}
+	return _c
+}
+
+// SetWaitingBrokerID sets the "waiting_broker_id" field.
+func (_c *ScheduledEventCreate) SetWaitingBrokerID(v string) *ScheduledEventCreate {
+	_c.mutation.SetWaitingBrokerID(v)
+	return _c
+}
+
+// SetNillableWaitingBrokerID sets the "waiting_broker_id" field if the given value is not nil.
+func (_c *ScheduledEventCreate) SetNillableWaitingBrokerID(v *string) *ScheduledEventCreate {
+	if v != nil {
+		_c.SetWaitingBrokerID(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *ScheduledEventCreate) SetCreated(v time.Time) *ScheduledEventCreate {
 	_c.mutation.SetCreated(v)
@@ -435,6 +505,18 @@ func (_c *ScheduledEventCreate) defaults() {
 		v := scheduledevent.DefaultManual
 		_c.mutation.SetManual(v)
 	}
+	if _, ok := _c.mutation.RetryCount(); !ok {
+		v := scheduledevent.DefaultRetryCount
+		_c.mutation.SetRetryCount(v)
+	}
+	if _, ok := _c.mutation.FailureReason(); !ok {
+		v := scheduledevent.DefaultFailureReason
+		_c.mutation.SetFailureReason(v)
+	}
+	if _, ok := _c.mutation.WaitingBrokerID(); !ok {
+		v := scheduledevent.DefaultWaitingBrokerID
+		_c.mutation.SetWaitingBrokerID(v)
+	}
 	if _, ok := _c.mutation.Created(); !ok {
 		v := scheduledevent.DefaultCreated()
 		_c.mutation.SetCreated(v)
@@ -486,6 +568,9 @@ func (_c *ScheduledEventCreate) check() error {
 	}
 	if _, ok := _c.mutation.Manual(); !ok {
 		return &ValidationError{Name: "manual", err: errors.New(`ent: missing required field "ScheduledEvent.manual"`)}
+	}
+	if _, ok := _c.mutation.RetryCount(); !ok {
+		return &ValidationError{Name: "retry_count", err: errors.New(`ent: missing required field "ScheduledEvent.retry_count"`)}
 	}
 	if _, ok := _c.mutation.Created(); !ok {
 		return &ValidationError{Name: "created", err: errors.New(`ent: missing required field "ScheduledEvent.created"`)}
@@ -621,6 +706,26 @@ func (_c *ScheduledEventCreate) createSpec() (*ScheduledEvent, *sqlgraph.CreateS
 	if value, ok := _c.mutation.Manual(); ok {
 		_spec.SetField(scheduledevent.FieldManual, field.TypeBool, value)
 		_node.Manual = value
+	}
+	if value, ok := _c.mutation.RetryCount(); ok {
+		_spec.SetField(scheduledevent.FieldRetryCount, field.TypeInt, value)
+		_node.RetryCount = value
+	}
+	if value, ok := _c.mutation.NextRetryAt(); ok {
+		_spec.SetField(scheduledevent.FieldNextRetryAt, field.TypeTime, value)
+		_node.NextRetryAt = &value
+	}
+	if value, ok := _c.mutation.RetryDeadlineAt(); ok {
+		_spec.SetField(scheduledevent.FieldRetryDeadlineAt, field.TypeTime, value)
+		_node.RetryDeadlineAt = &value
+	}
+	if value, ok := _c.mutation.FailureReason(); ok {
+		_spec.SetField(scheduledevent.FieldFailureReason, field.TypeString, value)
+		_node.FailureReason = value
+	}
+	if value, ok := _c.mutation.WaitingBrokerID(); ok {
+		_spec.SetField(scheduledevent.FieldWaitingBrokerID, field.TypeString, value)
+		_node.WaitingBrokerID = value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(scheduledevent.FieldCreated, field.TypeTime, value)
@@ -1081,6 +1186,96 @@ func (u *ScheduledEventUpsert) SetManual(v bool) *ScheduledEventUpsert {
 // UpdateManual sets the "manual" field to the value that was provided on create.
 func (u *ScheduledEventUpsert) UpdateManual() *ScheduledEventUpsert {
 	u.SetExcluded(scheduledevent.FieldManual)
+	return u
+}
+
+// SetRetryCount sets the "retry_count" field.
+func (u *ScheduledEventUpsert) SetRetryCount(v int) *ScheduledEventUpsert {
+	u.Set(scheduledevent.FieldRetryCount, v)
+	return u
+}
+
+// UpdateRetryCount sets the "retry_count" field to the value that was provided on create.
+func (u *ScheduledEventUpsert) UpdateRetryCount() *ScheduledEventUpsert {
+	u.SetExcluded(scheduledevent.FieldRetryCount)
+	return u
+}
+
+// AddRetryCount adds v to the "retry_count" field.
+func (u *ScheduledEventUpsert) AddRetryCount(v int) *ScheduledEventUpsert {
+	u.Add(scheduledevent.FieldRetryCount, v)
+	return u
+}
+
+// SetNextRetryAt sets the "next_retry_at" field.
+func (u *ScheduledEventUpsert) SetNextRetryAt(v time.Time) *ScheduledEventUpsert {
+	u.Set(scheduledevent.FieldNextRetryAt, v)
+	return u
+}
+
+// UpdateNextRetryAt sets the "next_retry_at" field to the value that was provided on create.
+func (u *ScheduledEventUpsert) UpdateNextRetryAt() *ScheduledEventUpsert {
+	u.SetExcluded(scheduledevent.FieldNextRetryAt)
+	return u
+}
+
+// ClearNextRetryAt clears the value of the "next_retry_at" field.
+func (u *ScheduledEventUpsert) ClearNextRetryAt() *ScheduledEventUpsert {
+	u.SetNull(scheduledevent.FieldNextRetryAt)
+	return u
+}
+
+// SetRetryDeadlineAt sets the "retry_deadline_at" field.
+func (u *ScheduledEventUpsert) SetRetryDeadlineAt(v time.Time) *ScheduledEventUpsert {
+	u.Set(scheduledevent.FieldRetryDeadlineAt, v)
+	return u
+}
+
+// UpdateRetryDeadlineAt sets the "retry_deadline_at" field to the value that was provided on create.
+func (u *ScheduledEventUpsert) UpdateRetryDeadlineAt() *ScheduledEventUpsert {
+	u.SetExcluded(scheduledevent.FieldRetryDeadlineAt)
+	return u
+}
+
+// ClearRetryDeadlineAt clears the value of the "retry_deadline_at" field.
+func (u *ScheduledEventUpsert) ClearRetryDeadlineAt() *ScheduledEventUpsert {
+	u.SetNull(scheduledevent.FieldRetryDeadlineAt)
+	return u
+}
+
+// SetFailureReason sets the "failure_reason" field.
+func (u *ScheduledEventUpsert) SetFailureReason(v string) *ScheduledEventUpsert {
+	u.Set(scheduledevent.FieldFailureReason, v)
+	return u
+}
+
+// UpdateFailureReason sets the "failure_reason" field to the value that was provided on create.
+func (u *ScheduledEventUpsert) UpdateFailureReason() *ScheduledEventUpsert {
+	u.SetExcluded(scheduledevent.FieldFailureReason)
+	return u
+}
+
+// ClearFailureReason clears the value of the "failure_reason" field.
+func (u *ScheduledEventUpsert) ClearFailureReason() *ScheduledEventUpsert {
+	u.SetNull(scheduledevent.FieldFailureReason)
+	return u
+}
+
+// SetWaitingBrokerID sets the "waiting_broker_id" field.
+func (u *ScheduledEventUpsert) SetWaitingBrokerID(v string) *ScheduledEventUpsert {
+	u.Set(scheduledevent.FieldWaitingBrokerID, v)
+	return u
+}
+
+// UpdateWaitingBrokerID sets the "waiting_broker_id" field to the value that was provided on create.
+func (u *ScheduledEventUpsert) UpdateWaitingBrokerID() *ScheduledEventUpsert {
+	u.SetExcluded(scheduledevent.FieldWaitingBrokerID)
+	return u
+}
+
+// ClearWaitingBrokerID clears the value of the "waiting_broker_id" field.
+func (u *ScheduledEventUpsert) ClearWaitingBrokerID() *ScheduledEventUpsert {
+	u.SetNull(scheduledevent.FieldWaitingBrokerID)
 	return u
 }
 
@@ -1587,6 +1782,111 @@ func (u *ScheduledEventUpsertOne) SetManual(v bool) *ScheduledEventUpsertOne {
 func (u *ScheduledEventUpsertOne) UpdateManual() *ScheduledEventUpsertOne {
 	return u.Update(func(s *ScheduledEventUpsert) {
 		s.UpdateManual()
+	})
+}
+
+// SetRetryCount sets the "retry_count" field.
+func (u *ScheduledEventUpsertOne) SetRetryCount(v int) *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetRetryCount(v)
+	})
+}
+
+// AddRetryCount adds v to the "retry_count" field.
+func (u *ScheduledEventUpsertOne) AddRetryCount(v int) *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.AddRetryCount(v)
+	})
+}
+
+// UpdateRetryCount sets the "retry_count" field to the value that was provided on create.
+func (u *ScheduledEventUpsertOne) UpdateRetryCount() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateRetryCount()
+	})
+}
+
+// SetNextRetryAt sets the "next_retry_at" field.
+func (u *ScheduledEventUpsertOne) SetNextRetryAt(v time.Time) *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetNextRetryAt(v)
+	})
+}
+
+// UpdateNextRetryAt sets the "next_retry_at" field to the value that was provided on create.
+func (u *ScheduledEventUpsertOne) UpdateNextRetryAt() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateNextRetryAt()
+	})
+}
+
+// ClearNextRetryAt clears the value of the "next_retry_at" field.
+func (u *ScheduledEventUpsertOne) ClearNextRetryAt() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.ClearNextRetryAt()
+	})
+}
+
+// SetRetryDeadlineAt sets the "retry_deadline_at" field.
+func (u *ScheduledEventUpsertOne) SetRetryDeadlineAt(v time.Time) *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetRetryDeadlineAt(v)
+	})
+}
+
+// UpdateRetryDeadlineAt sets the "retry_deadline_at" field to the value that was provided on create.
+func (u *ScheduledEventUpsertOne) UpdateRetryDeadlineAt() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateRetryDeadlineAt()
+	})
+}
+
+// ClearRetryDeadlineAt clears the value of the "retry_deadline_at" field.
+func (u *ScheduledEventUpsertOne) ClearRetryDeadlineAt() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.ClearRetryDeadlineAt()
+	})
+}
+
+// SetFailureReason sets the "failure_reason" field.
+func (u *ScheduledEventUpsertOne) SetFailureReason(v string) *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetFailureReason(v)
+	})
+}
+
+// UpdateFailureReason sets the "failure_reason" field to the value that was provided on create.
+func (u *ScheduledEventUpsertOne) UpdateFailureReason() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateFailureReason()
+	})
+}
+
+// ClearFailureReason clears the value of the "failure_reason" field.
+func (u *ScheduledEventUpsertOne) ClearFailureReason() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.ClearFailureReason()
+	})
+}
+
+// SetWaitingBrokerID sets the "waiting_broker_id" field.
+func (u *ScheduledEventUpsertOne) SetWaitingBrokerID(v string) *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetWaitingBrokerID(v)
+	})
+}
+
+// UpdateWaitingBrokerID sets the "waiting_broker_id" field to the value that was provided on create.
+func (u *ScheduledEventUpsertOne) UpdateWaitingBrokerID() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateWaitingBrokerID()
+	})
+}
+
+// ClearWaitingBrokerID clears the value of the "waiting_broker_id" field.
+func (u *ScheduledEventUpsertOne) ClearWaitingBrokerID() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.ClearWaitingBrokerID()
 	})
 }
 
@@ -2260,6 +2560,111 @@ func (u *ScheduledEventUpsertBulk) SetManual(v bool) *ScheduledEventUpsertBulk {
 func (u *ScheduledEventUpsertBulk) UpdateManual() *ScheduledEventUpsertBulk {
 	return u.Update(func(s *ScheduledEventUpsert) {
 		s.UpdateManual()
+	})
+}
+
+// SetRetryCount sets the "retry_count" field.
+func (u *ScheduledEventUpsertBulk) SetRetryCount(v int) *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetRetryCount(v)
+	})
+}
+
+// AddRetryCount adds v to the "retry_count" field.
+func (u *ScheduledEventUpsertBulk) AddRetryCount(v int) *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.AddRetryCount(v)
+	})
+}
+
+// UpdateRetryCount sets the "retry_count" field to the value that was provided on create.
+func (u *ScheduledEventUpsertBulk) UpdateRetryCount() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateRetryCount()
+	})
+}
+
+// SetNextRetryAt sets the "next_retry_at" field.
+func (u *ScheduledEventUpsertBulk) SetNextRetryAt(v time.Time) *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetNextRetryAt(v)
+	})
+}
+
+// UpdateNextRetryAt sets the "next_retry_at" field to the value that was provided on create.
+func (u *ScheduledEventUpsertBulk) UpdateNextRetryAt() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateNextRetryAt()
+	})
+}
+
+// ClearNextRetryAt clears the value of the "next_retry_at" field.
+func (u *ScheduledEventUpsertBulk) ClearNextRetryAt() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.ClearNextRetryAt()
+	})
+}
+
+// SetRetryDeadlineAt sets the "retry_deadline_at" field.
+func (u *ScheduledEventUpsertBulk) SetRetryDeadlineAt(v time.Time) *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetRetryDeadlineAt(v)
+	})
+}
+
+// UpdateRetryDeadlineAt sets the "retry_deadline_at" field to the value that was provided on create.
+func (u *ScheduledEventUpsertBulk) UpdateRetryDeadlineAt() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateRetryDeadlineAt()
+	})
+}
+
+// ClearRetryDeadlineAt clears the value of the "retry_deadline_at" field.
+func (u *ScheduledEventUpsertBulk) ClearRetryDeadlineAt() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.ClearRetryDeadlineAt()
+	})
+}
+
+// SetFailureReason sets the "failure_reason" field.
+func (u *ScheduledEventUpsertBulk) SetFailureReason(v string) *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetFailureReason(v)
+	})
+}
+
+// UpdateFailureReason sets the "failure_reason" field to the value that was provided on create.
+func (u *ScheduledEventUpsertBulk) UpdateFailureReason() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateFailureReason()
+	})
+}
+
+// ClearFailureReason clears the value of the "failure_reason" field.
+func (u *ScheduledEventUpsertBulk) ClearFailureReason() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.ClearFailureReason()
+	})
+}
+
+// SetWaitingBrokerID sets the "waiting_broker_id" field.
+func (u *ScheduledEventUpsertBulk) SetWaitingBrokerID(v string) *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetWaitingBrokerID(v)
+	})
+}
+
+// UpdateWaitingBrokerID sets the "waiting_broker_id" field to the value that was provided on create.
+func (u *ScheduledEventUpsertBulk) UpdateWaitingBrokerID() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateWaitingBrokerID()
+	})
+}
+
+// ClearWaitingBrokerID clears the value of the "waiting_broker_id" field.
+func (u *ScheduledEventUpsertBulk) ClearWaitingBrokerID() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.ClearWaitingBrokerID()
 	})
 }
 

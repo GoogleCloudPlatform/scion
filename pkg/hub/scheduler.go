@@ -1000,6 +1000,7 @@ func (s *Scheduler) fireEvent(ctx context.Context, evt store.ScheduledEvent, was
 	}
 
 	var errMsg string
+	var deferred *hubfire.WakeDeferral
 	skipped := false
 	recorded := false
 	func() {
@@ -1012,6 +1013,12 @@ func (s *Scheduler) fireEvent(ctx context.Context, evt store.ScheduledEvent, was
 		}()
 
 		if err := s.executeEvent(handlerCtx, evt); err != nil {
+			if deferral, ok := asWakeDeferred(err); ok {
+				deferred = deferral
+				s.log.Info("Scheduler: event wake deferred awaiting broker capacity",
+					"eventID", evt.ID, "type", evt.EventType, "brokerID", deferral.RuntimeBrokerID)
+				return
+			}
 			if outcome, ok := asOutcomeRecorded(err); ok {
 				// The handler recorded the outcome itself.
 				recorded = true
@@ -1067,6 +1074,19 @@ func (s *Scheduler) fireEvent(ctx context.Context, evt store.ScheduledEvent, was
 		now := time.Now()
 		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
 		defer cancelRecord()
+		if deferred != nil && s.srv != nil && s.srv.wakeRetry != nil {
+			if _, derr := s.srv.wakeRetry.DeferEvent(recordCtx, evt, deferred); derr == nil {
+				return
+			} else {
+				s.log.Warn("Scheduler: failed to defer capacity-blocked wake; recording failure",
+					"eventID", evt.ID, "error", derr)
+				status = store.ScheduledEventFailed
+				errMsg = deferred.Error
+			}
+		} else if deferred != nil {
+			status = store.ScheduledEventFailed
+			errMsg = deferred.Error
+		}
 		if detachedFire {
 			_, _ = s.store.CompleteFiringScheduledEvent(recordCtx, evt.ID, status, now, errMsg, "", time.Time{})
 			return

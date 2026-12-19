@@ -14,12 +14,20 @@
 
 package hub
 
-import "context"
+import (
+	"context"
+	"log/slog"
+)
 
 // startScheduler pauses zone-prefixed schedules and then starts the
 // scheduler, so the evaluator's first tick never sees an active prefixed row.
 func (s *Server) startScheduler(ctx context.Context) {
 	s.pauseZonePrefixedSchedules(ctx)
 	s.recoverAbandonedDetachedFiresOnStart(ctx)
+	if s.wakeRetry != nil {
+		if err := s.wakeRetry.Start(ctx); err != nil {
+			slog.Warn("Scheduler: failed to start wake retry drainer", "error", err)
+		}
+	}
 	s.scheduler.Start(ctx)
 }
