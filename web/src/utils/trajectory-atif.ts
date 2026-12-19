@@ -27,32 +27,48 @@ import type {
   TrajectoryRunsListResponse,
   TrajectorySessionATIFDownloadResponse,
 } from '../shared/types.js';
-import type { AtifStep, AtifSubagentTrajectoryRef, AtifTrajectory } from '../shared/atif-types.js';
+import type {
+  AtifStep,
+  AtifSubagentTrajectoryRef,
+  AtifTrajectory,
+  NormalizedAtifStep,
+  NormalizedAtifTrajectory,
+} from '../shared/atif-types.js';
 import type { AtifWorkerRequest, AtifWorkerResponse } from './atif-parse-worker.js';
 import {
   AtifTooLargeError,
+  EVENT_MODE_UNSUPPORTED_ERROR,
   MAX_ATIF_DECOMPRESSED_BYTES,
   MAX_ATIF_JSON_DEPTH,
   MAX_ATIF_JSON_NODES,
+  MAX_ATIF_NDJSON_LINE_BYTES,
   MAX_ATIF_STEPS,
   countJsonNodesBounded,
+  detectAtifFormat,
   gunzipBytes,
   isGzipBytes,
+  normalizeV18Trajectory,
   parseAndValidateAtifPayload,
   type AtifTooLargeReason,
+  type DetectedAtifFormat,
 } from './atif-parse-core.js';
 
 export {
   AtifTooLargeError,
+  EVENT_MODE_UNSUPPORTED_ERROR,
   MAX_ATIF_DECOMPRESSED_BYTES,
   MAX_ATIF_JSON_DEPTH,
   MAX_ATIF_JSON_NODES,
+  MAX_ATIF_NDJSON_LINE_BYTES,
   MAX_ATIF_STEPS,
   countJsonNodesBounded,
+  detectAtifFormat,
   gunzipBytes,
   isGzipBytes,
+  normalizeV18Trajectory,
   parseAndValidateAtifPayload,
   type AtifTooLargeReason,
+  type DetectedAtifFormat,
 };
 
 /** Default maximum characters rendered before requiring an explicit Expand click. */
@@ -112,6 +128,7 @@ export interface FetchSessionDownloadOptions {
 
 export interface DecodeAtifOptions {
   maxDecompressedBytes?: number;
+  maxLineBytes?: number;
   maxSteps?: number;
   maxNodes?: number;
   maxDepth?: number;
@@ -301,13 +318,14 @@ function decodeAtifInWorker(
   rawBytes: Uint8Array,
   contentEncoding: string | undefined,
   maxDecompressedBytes: number,
+  maxLineBytes: number,
   maxSteps: number,
   maxNodes: number,
   maxDepth: number,
   timeoutMs: number,
   signal?: AbortSignal
-): Promise<AtifTrajectory> {
-  return new Promise<AtifTrajectory>((resolve, reject) => {
+): Promise<NormalizedAtifTrajectory> {
+  return new Promise<NormalizedAtifTrajectory>((resolve, reject) => {
     if (signal?.aborted) {
       reject(new DOMException('The operation was aborted.', 'AbortError'));
       return;
@@ -388,6 +406,7 @@ function decodeAtifInWorker(
       buffer: transferable.buffer,
       contentEncoding,
       maxDecompressedBytes,
+      maxLineBytes,
       maxSteps,
       maxNodes,
       maxDepth,
@@ -407,12 +426,13 @@ export async function decodeAtifPayload(
   buffer: ArrayBuffer | Uint8Array,
   contentEncoding?: string,
   maxBytesOrOpts: number | DecodeAtifOptions = MAX_ATIF_DECOMPRESSED_BYTES
-): Promise<AtifTrajectory> {
+): Promise<NormalizedAtifTrajectory> {
   const rawBytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   const opts: DecodeAtifOptions =
     typeof maxBytesOrOpts === 'number' ? { maxDecompressedBytes: maxBytesOrOpts } : maxBytesOrOpts;
 
   const maxDecompressedBytes = opts.maxDecompressedBytes ?? MAX_ATIF_DECOMPRESSED_BYTES;
+  const maxLineBytes = opts.maxLineBytes ?? MAX_ATIF_NDJSON_LINE_BYTES;
   const maxSteps = opts.maxSteps ?? MAX_ATIF_STEPS;
   const maxNodes = opts.maxNodes ?? MAX_ATIF_JSON_NODES;
   const maxDepth = opts.maxDepth ?? MAX_ATIF_JSON_DEPTH;
@@ -423,6 +443,7 @@ export async function decodeAtifPayload(
       rawBytes,
       contentEncoding,
       maxDecompressedBytes,
+      maxLineBytes,
       maxSteps,
       maxNodes,
       maxDepth,
@@ -434,6 +455,7 @@ export async function decodeAtifPayload(
   return parseAndValidateAtifPayload(rawBytes, {
     contentEncoding,
     maxDecompressedBytes,
+    maxLineBytes,
     maxSteps,
     maxNodes,
     maxDepth,
@@ -443,12 +465,12 @@ export async function decodeAtifPayload(
 /**
  * Fetches an ATIF trajectory directly from a Hub-issued capability URL without
  * attaching Hub credentials, streams the compressed body under a byte bound,
- * decompresses gzip if needed, and parses JSON.
+ * decompresses gzip if needed, and parses JSON/NDJSON.
  */
 export async function fetchAndDecodeAtifFromSignedUrl(
   download: TrajectorySessionATIFDownloadResponse,
   signalOrOpts?: AbortSignal | FetchAtifOptions
-): Promise<AtifTrajectory> {
+): Promise<NormalizedAtifTrajectory> {
   if (!download.url || !isSafeDownloadUrl(download.url)) {
     throw new Error('Download response did not include a valid signed URL');
   }
@@ -480,7 +502,9 @@ export function buildAtifDownloadFilename(
 ): string {
   const safeId = sessionId.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'session';
   const encoding = (download.content_encoding ?? '').trim().toLowerCase();
-  const ext = encoding === 'gzip' ? '.atif.json.gz' : '.atif.json';
+  const rawFormat = (download.file_format ?? '').trim().toLowerCase();
+  const fmt = rawFormat === 'jsonl' ? 'jsonl' : 'json';
+  const ext = encoding === 'gzip' ? `.atif.${fmt}.gz` : `.atif.${fmt}`;
   return `${safeId}${ext}`;
 }
 
@@ -560,13 +584,33 @@ export function formatAtifCost(costUsd?: number | null): string | null {
 
 /**
  * Resolves an embedded subagent reference strictly via trajectory_id per
- * ATIF-v1.8 schema rules (session_id is informational only and never a key).
+ * ATIF schema rules (session_id is informational only and never a key).
  */
+function isNormalizedAtifTrajectory(
+  root: AtifTrajectory | NormalizedAtifTrajectory
+): root is NormalizedAtifTrajectory {
+  return typeof (root as Partial<NormalizedAtifTrajectory>).schemaVersion === 'string';
+}
+
 export function resolveEmbeddedSubagent(
-  root: AtifTrajectory,
+  root: AtifTrajectory | NormalizedAtifTrajectory,
   ref: AtifSubagentTrajectoryRef
-): AtifTrajectory | null {
-  if (!ref.trajectory_id || !Array.isArray(root.subagent_trajectories)) {
+): AtifTrajectory | NormalizedAtifTrajectory | null {
+  if (!ref.trajectory_id) {
+    return null;
+  }
+  if (isNormalizedAtifTrajectory(root)) {
+    if (!Array.isArray(root.subagentTrajectories)) {
+      return null;
+    }
+    return (
+      root.subagentTrajectories.find(
+        (sub) =>
+          sub && typeof sub.trajectoryId === 'string' && sub.trajectoryId === ref.trajectory_id
+      ) ?? null
+    );
+  }
+  if (!Array.isArray(root.subagent_trajectories)) {
     return null;
   }
   return (
@@ -580,15 +624,18 @@ export function resolveEmbeddedSubagent(
 /**
  * Filters ATIF steps by source ('all' | 'user' | 'agent' | 'system').
  */
-export function filterAtifSteps(steps: readonly AtifStep[], sourceFilter: string): AtifStep[] {
+export function filterAtifSteps<T extends Pick<AtifStep | NormalizedAtifStep, 'source'>>(
+  steps: readonly T[],
+  sourceFilter: string
+): T[] {
   if (!sourceFilter || sourceFilter === 'all') {
     return [...steps];
   }
   return steps.filter((step) => step && step.source === sourceFilter);
 }
 
-export interface PaginatedStepsResult {
-  items: AtifStep[];
+export interface PaginatedStepsResult<T = NormalizedAtifStep> {
+  items: T[];
   page: number;
   totalPages: number;
   totalItems: number;
@@ -599,11 +646,11 @@ export interface PaginatedStepsResult {
 /**
  * Returns a bounded slice of steps for the given 1-based page number.
  */
-export function paginateAtifSteps(
-  steps: readonly AtifStep[],
+export function paginateAtifSteps<T>(
+  steps: readonly T[],
   requestedPage: number,
   pageSize = DEFAULT_STEPS_PAGE_SIZE
-): PaginatedStepsResult {
+): PaginatedStepsResult<T> {
   const safePageSize = Math.max(1, Math.floor(pageSize));
   const totalItems = steps.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / safePageSize));
