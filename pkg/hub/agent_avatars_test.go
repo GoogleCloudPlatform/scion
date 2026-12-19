@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -216,4 +218,217 @@ func TestAgentAvatars_SettingsEndpointsAndExplicitEdit(t *testing.T) {
 	require.NotNil(t, detailRestored.Avatar)
 	assert.Equal(t, "crab", detailRestored.Avatar.Body)
 	assert.Equal(t, "honey", detailRestored.Avatar.Palette)
+}
+
+type failingAvatarUpsertStore struct {
+	store.Store
+	fault *storeFaultSwitch
+	err   error
+}
+
+func (w *failingAvatarUpsertStore) UpsertAgentAvatar(ctx context.Context, avatar *store.AgentAvatar) error {
+	if w.fault.Active() {
+		return w.err
+	}
+	return w.Store.UpsertAgentAvatar(ctx, avatar)
+}
+
+func attachBrokerForAvatarCreateTest(t *testing.T, srv *Server, st store.Store, project *store.Project) {
+	t.Helper()
+	ctx := context.Background()
+	broker := &store.RuntimeBroker{
+		ID:     uuid.NewString(),
+		Name:   "avatar-create-broker",
+		Slug:   "avatar-create-broker",
+		Status: store.BrokerStatusOnline,
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  project.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		LocalPath:  "/tmp/avatar-create-proj",
+		Status:     store.BrokerStatusOnline,
+	}))
+	project.DefaultRuntimeBrokerID = broker.ID
+	require.NoError(t, st.UpdateProject(ctx, project))
+	srv.SetEmbeddedBrokerID(broker.ID)
+}
+
+func TestAgentAvatars_CreateExplicitInvalidAutoAndStoreFailure(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("explicit, invalid, and auto create across global and project routes", func(t *testing.T) {
+		srv, st := testServer(t)
+		srv.mu.Lock()
+		srv.applyBrandingLocked(&config.BrandingConfig{AgentAvatars: config.AgentAvatarsPocketBots})
+		srv.mu.Unlock()
+
+		project := &store.Project{
+			ID:   uuid.NewString(),
+			Slug: "avatar-create-proj",
+			Name: "Avatar Create Project",
+		}
+		require.NoError(t, st.CreateProject(ctx, project))
+		attachBrokerForAvatarCreateTest(t, srv, st, project)
+
+		// 1. Valid explicit avatar via global POST /api/v1/agents.
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "explicit-global",
+			ProjectID:     project.ID,
+			ProvisionOnly: true,
+			Avatar: &avatars.ExplicitRequest{
+				Family:  "pocket-bots",
+				Body:    "rover",
+				Palette: "copper",
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var createGlobal CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createGlobal))
+		require.NotNil(t, createGlobal.Agent)
+		require.NotNil(t, createGlobal.Agent.Avatar)
+		assert.Equal(t, &store.ResolvedAgentAvatar{
+			Family:  "pocket-bots",
+			Version: "1",
+			Body:    "rover",
+			Palette: "copper",
+		}, createGlobal.Agent.Avatar)
+
+		// 2. Valid explicit avatar via project-scoped POST /api/v1/projects/{id}/agents.
+		rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", CreateAgentRequest{
+			Name:          "explicit-project",
+			ProvisionOnly: true,
+			Avatar: &avatars.ExplicitRequest{
+				Family:  "pocket-bots",
+				Body:    "luma",
+				Palette: "iris",
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var createProj CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createProj))
+		require.NotNil(t, createProj.Agent)
+		require.NotNil(t, createProj.Agent.Avatar)
+		assert.Equal(t, &store.ResolvedAgentAvatar{
+			Family:  "pocket-bots",
+			Version: "1",
+			Body:    "luma",
+			Palette: "iris",
+		}, createProj.Agent.Avatar)
+
+		// Confirm subsequent detail and list endpoints return the exact explicit assignments.
+		rec = doRequest(t, srv, http.MethodGet, "/api/v1/agents/"+createGlobal.Agent.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var detailGlobal struct {
+			Avatar *store.ResolvedAgentAvatar `json:"avatar"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &detailGlobal))
+		assert.Equal(t, createGlobal.Agent.Avatar, detailGlobal.Avatar)
+
+		// 3. Invalid explicit avatar on both global and project-scoped routes returns 400 and persists no agent.
+		for _, tc := range []struct {
+			name string
+			path string
+			req  CreateAgentRequest
+		}{
+			{
+				name: "global invalid body",
+				path: "/api/v1/agents",
+				req: CreateAgentRequest{
+					Name:          "bad-global",
+					ProjectID:     project.ID,
+					ProvisionOnly: true,
+					Avatar:        &avatars.ExplicitRequest{Family: "pocket-bots", Body: "nonexistent", Palette: "jade"},
+				},
+			},
+			{
+				name: "project invalid palette",
+				path: "/api/v1/projects/" + project.ID + "/agents",
+				req: CreateAgentRequest{
+					Name:          "bad-project",
+					ProvisionOnly: true,
+					Avatar:        &avatars.ExplicitRequest{Family: "pocket-bots", Body: "pip", Palette: "neon"},
+				},
+			},
+		} {
+			rec = doRequest(t, srv, http.MethodPost, tc.path, tc.req)
+			require.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", tc.name, rec.Body.String())
+		}
+
+		// Verify neither invalid create persisted an agent.
+		beforeAuto, err := st.ListAgents(ctx, store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
+		require.NoError(t, err)
+		assert.Len(t, beforeAuto.Items, 2, "invalid avatar creates must persist zero agents")
+
+		// 4. Omitted avatar falls back to automatic unique project-wide assignment.
+		rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", CreateAgentRequest{
+			Name:          "auto-project",
+			ProvisionOnly: true,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var createAuto CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createAuto))
+		require.NotNil(t, createAuto.Agent)
+		require.NotNil(t, createAuto.Agent.Avatar)
+		assert.Equal(t, "pocket-bots", createAuto.Agent.Avatar.Family)
+		assert.NotEqual(t, "rover", createAuto.Agent.Avatar.Body, "auto assignment must prefer unused silhouettes")
+		assert.NotEqual(t, "luma", createAuto.Agent.Avatar.Body, "auto assignment must prefer unused silhouettes")
+
+		// Confirm list endpoint matches all 3 agents' assignments.
+		rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+project.ID+"/agents", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var listResp struct {
+			Agents []struct {
+				ID     string                     `json:"id"`
+				Avatar *store.ResolvedAgentAvatar `json:"avatar"`
+			} `json:"agents"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+		require.Len(t, listResp.Agents, 3)
+		byID := map[string]*store.ResolvedAgentAvatar{}
+		for _, a := range listResp.Agents {
+			byID[a.ID] = a.Avatar
+		}
+		assert.Equal(t, createGlobal.Agent.Avatar, byID[createGlobal.Agent.ID])
+		assert.Equal(t, createProj.Agent.Avatar, byID[createProj.Agent.ID])
+		assert.Equal(t, createAuto.Agent.Avatar, byID[createAuto.Agent.ID])
+	})
+
+	t.Run("SetExplicit persistence failure compensates created agent and returns 500", func(t *testing.T) {
+		injectedErr := errors.New("avatar store write failed")
+		srv, rawStore, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *failingAvatarUpsertStore {
+			return &failingAvatarUpsertStore{Store: inner, fault: f, err: injectedErr}
+		})
+		srv.avatarService = avatars.NewService(wrapped, nil)
+		srv.mu.Lock()
+		srv.applyBrandingLocked(&config.BrandingConfig{AgentAvatars: config.AgentAvatarsPocketBots})
+		srv.mu.Unlock()
+
+		project := &store.Project{
+			ID:   uuid.NewString(),
+			Slug: "avatar-fail-proj",
+			Name: "Avatar Fail Project",
+		}
+		require.NoError(t, rawStore.CreateProject(ctx, project))
+		attachBrokerForAvatarCreateTest(t, srv, rawStore, project)
+
+		fault.Arm()
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "explicit-fail",
+			ProjectID:     project.ID,
+			ProvisionOnly: true,
+			Avatar: &avatars.ExplicitRequest{
+				Family:  "pocket-bots",
+				Body:    "pip",
+				Palette: "jade",
+			},
+		})
+		require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+
+		// Compensation must have rolled back the agent row so no orphaned agent remains.
+		remaining, err := rawStore.ListAgents(ctx, store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
+		require.NoError(t, err)
+		assert.Empty(t, remaining.Items, "failed explicit avatar persistence must compensate and remove the created agent")
+	})
 }
