@@ -902,7 +902,7 @@ type Store interface {
 	ListHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, viewedSeq *int, now time.Time) ([]HTMLPendingItem, error)
 	SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput) (HTMLSubmitResult, error)
 	GetHTMLSubmitReceipt(ctx context.Context, artifactID, actorKind, actorRef, operationID, requestDigest string) (HTMLSubmitResult, bool, error)
-	SetHTMLThreadState(ctx context.Context, artifactID, threadID, state string, expectedRev int, actorKind, actorRef string, canPublish bool, now time.Time) (HTMLThread, int64, bool, error)
+	SetHTMLThreadState(ctx context.Context, in SetHTMLThreadStateInput) (SetHTMLThreadStateResult, error)
 	GetHTMLDiscussionRevision(ctx context.Context, artifactID string) (int64, int, error)
 	ListHTMLThreads(ctx context.Context, q HTMLThreadQuery) ([]HTMLThreadSummary, *HTMLThreadCursor, error)
 	GetHTMLThread(ctx context.Context, artifactID, threadID string, afterOrdinal, limit int) (HTMLThread, []HTMLComment, bool, error)
