@@ -419,6 +419,99 @@ func TestSimulatorBoundedIdleTimeoutAndReconnectAudioGate(t *testing.T) {
 	}
 }
 
+func TestPlaybackAckRangeValidationAndStaleCloseAndInputEndGuards(t *testing.T) {
+	ctx := context.Background()
+	clk := newFakeClock()
+	sess, _, _, epoch := newConnectedSimSession(t, clk)
+
+	// Start a 30-frame reply (12 frames emitted initially: seq 0..11).
+	if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+		MessageID: "msg_ack_bounds", Sender: "build-red", Project: "red", Summary: "Long output", FrameCount: 30,
+	}); err != nil {
+		t.Fatalf("DeliverDelayedReply: %v", err)
+	}
+	pb := lastPlaybackStart(t, sess.OutboundMessages())
+	framesBefore := len(framesForStream(sess.OutboundFrames(), pb.StreamID))
+
+	// Early completion at seq 0 must be rejected.
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+		PlaybackID: pb.PlaybackID, Generation: pb.Generation, Seq: 0, Status: PlaybackAckCompleted,
+	}); err == nil {
+		t.Fatalf("expected early completion at seq 0 to be rejected")
+	}
+	// Completion at unsent final seq 29 must be rejected.
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+		PlaybackID: pb.PlaybackID, Generation: pb.Generation, Seq: 29, Status: PlaybackAckCompleted,
+	}); err == nil {
+		t.Fatalf("expected completion at unsent seq 29 to be rejected")
+	}
+	// Progress past sent seq (29 > 11) must be rejected without emitting more frames.
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+		PlaybackID: pb.PlaybackID, Generation: pb.Generation, Seq: 29, Status: PlaybackAckProgress,
+	}); err == nil {
+		t.Fatalf("expected progress past sent seq to be rejected")
+	}
+	if got := len(framesForStream(sess.OutboundFrames(), pb.StreamID)); got != framesBefore {
+		t.Fatalf("rejected acks must not advance credit window: got %d frames, want %d", got, framesBefore)
+	}
+	if rec, _ := sess.Reply("msg_ack_bounds"); rec.Completed {
+		t.Fatalf("reply must remain incomplete after rejected acks")
+	}
+
+	// Background navigation while present keeps playback working.
+	if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+		V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch,
+		Presence: PresenceBackground, ActiveView: "chat",
+	}); err != nil {
+		t.Fatalf("activity background: %v", err)
+	}
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+		PlaybackID: pb.PlaybackID, Generation: pb.Generation, Seq: 11, Status: PlaybackAckProgress,
+	}); err != nil {
+		t.Fatalf("progress ack during background navigation should succeed: %v", err)
+	}
+	if got := len(framesForStream(sess.OutboundFrames(), pb.StreamID)); got != 24 {
+		t.Fatalf("expected 24 frames after valid progress ack during background navigation, got %d", got)
+	}
+
+	// Mismatched input.end must not clobber live input turn.
+	if err := sess.HandleInputStart(InputStartMessage{
+		V: ProtocolVersion, Type: TypeInputStart, Epoch: epoch,
+		UtteranceID: "utt_live", StreamID: 9, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+	}, "req_live", "Hello"); err != nil {
+		t.Fatalf("HandleInputStart: %v", err)
+	}
+	if err := sess.HandleInputEnd(ctx, InputEndMessage{
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: epoch,
+		UtteranceID: "utt_wrong", StreamID: 9, Disposition: InputDispositionDiscard, Reason: InputEndCancel,
+	}); err == nil {
+		t.Fatalf("expected mismatched input.end to fail")
+	}
+	// Original live turn should still end cleanly.
+	if err := sess.HandleInputEnd(ctx, InputEndMessage{
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: epoch,
+		UtteranceID: "utt_live", StreamID: 9, Disposition: InputDispositionDiscard, Reason: InputEndCancel,
+	}); err != nil {
+		t.Fatalf("original live input turn should still be active: %v", err)
+	}
+
+	// Stale-epoch session.close must be rejected without tearing down the live session.
+	if err := sess.HandleClose(SessionCloseMessage{
+		V: ProtocolVersion, Type: TypeSessionClose, Epoch: epoch + 1, Code: CloseCodeNormal,
+	}); err == nil {
+		t.Fatalf("expected stale-epoch session.close to be rejected")
+	}
+	if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+		V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceActive,
+	}); err != nil {
+		t.Fatalf("session should still be live after rejected stale close: %v", err)
+	}
+}
+
 // --- Test helpers ---
 
 func findToolResult(t *testing.T, msgs []Message, reqID string) ToolResultMessage {

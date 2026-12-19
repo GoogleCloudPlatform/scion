@@ -299,6 +299,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.reconciled = true
 	s.lastActivity = s.clock()
 	s.audioFormat = hello.Audio
+	if s.presence == PresenceTalking {
+		s.presence = PresenceActive
+	}
 
 	if hello.RequestedCreditWindow > 0 {
 		cw := hello.RequestedCreditWindow
@@ -311,56 +314,73 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	var resumeFromSeq int64
 	var playbackToResume *activePlaybackState
 
-	if hello.Cursor != nil {
-		for _, cid := range hello.Cursor.CompletedIDs {
-			if rec, ok := s.replies[cid]; ok && !rec.Completed {
-				rec.Completed = true
-				rec.PlaybackState = CardPlaybackCompleted
-				s.removePendingLocked(cid)
-				s.recordTimelineLocked(TimelineCompletion, hello.Cursor.Generation, cid, hello.Cursor.PlaybackID, "reconciled_via_hello_completed_ids")
+	if s.unackedPlayback != nil {
+		upb := s.unackedPlayback
+		s.unackedPlayback = nil
+
+		if upb.Kind != PlaybackKindReply {
+			// Offer/cue/receipt streams never consume underlying pending replies on reconnect.
+			if s.pendingCountLocked() > 0 {
+				s.returnedWithPending = true
 			}
-		}
-		if s.unackedPlayback != nil {
-			upb := s.unackedPlayback
-			allCompleted := len(upb.MessageIDs) > 0
-			for _, mid := range upb.MessageIDs {
-				if rec, ok := s.replies[mid]; !ok || !rec.Completed {
-					allCompleted = false
-					break
+		} else if hello.Cursor != nil &&
+			hello.Cursor.PlaybackID == upb.PlaybackID &&
+			hello.Cursor.Generation == upb.Generation &&
+			hello.Cursor.LastAckedSeq <= upb.LastSentSeq &&
+			hello.Cursor.CommittedSeq <= upb.LastSentSeq &&
+			hello.Cursor.BufferedSeq <= upb.LastSentSeq {
+			lastFrameIdx := int64(len(upb.Frames) - 1)
+			allCompletedInCursor := upb.GeneratedSent &&
+				hello.Cursor.LastAckedSeq == lastFrameIdx &&
+				len(upb.MessageIDs) > 0
+			if !allCompletedInCursor && upb.GeneratedSent && len(hello.Cursor.CompletedIDs) > 0 && len(upb.MessageIDs) > 0 {
+				matched := true
+				for _, mid := range upb.MessageIDs {
+					if !slices.Contains(hello.Cursor.CompletedIDs, mid) {
+						matched = false
+						break
+					}
+				}
+				if matched && hello.Cursor.LastAckedSeq == lastFrameIdx {
+					allCompletedInCursor = true
 				}
 			}
-			if allCompleted || slices.Contains(hello.Cursor.SupersededIDs, upb.PlaybackID) {
-				s.unackedPlayback = nil
-			} else if hello.Cursor.PlaybackID == upb.PlaybackID {
-				nextSeq := hello.Cursor.HighestKnownSeq() + 1
-				if nextSeq >= int64(len(upb.Frames)) {
-					// Client already rendered/buffered the final frame before disconnect.
-					for _, mid := range upb.MessageIDs {
-						if rec, ok := s.replies[mid]; ok {
-							rec.Completed = true
-							rec.PlaybackState = CardPlaybackCompleted
-							s.removePendingLocked(mid)
-							s.recordTimelineLocked(TimelineCompletion, upb.Generation, mid, upb.PlaybackID, "reconciled_via_hello_cursor_eof")
-						}
+
+			switch {
+			case slices.Contains(hello.Cursor.SupersededIDs, upb.PlaybackID):
+				// Explicitly superseded on client; keep reply recoverable if not completed.
+				s.markRepliesPendingLocked(upb.MessageIDs)
+				s.returnedWithPending = true
+			case allCompletedInCursor:
+				for _, mid := range upb.MessageIDs {
+					if rec, ok := s.replies[mid]; ok && !rec.Completed {
+						rec.Completed = true
+						rec.HasRemainder = false
+						rec.PlaybackState = CardPlaybackCompleted
+						s.removePendingLocked(mid)
+						s.recordTimelineLocked(TimelineCompletion, upb.Generation, mid, upb.PlaybackID, "reconciled_via_hello_acked_eof")
 					}
-					s.unackedPlayback = nil
-				} else {
+				}
+			default:
+				nextSeq := hello.Cursor.HighestKnownSeq() + 1
+				if nextSeq < int64(len(upb.Frames)) {
+					// Valid partial continuation where client buffer survives.
 					resumeFromSeq = nextSeq
 					playbackToResume = upb
-					s.unackedPlayback = nil
+				} else {
+					// Final frame was buffered/committed without a completed ack: completion
+					// is uncertain, so retain recoverability and offer replay rather than
+					// consuming the reply or auto-replaying.
+					s.markRepliesPendingLocked(upb.MessageIDs)
+					s.returnedWithPending = true
 				}
-			} else {
-				// Client has no cursor for the unacked playback: recover from seq 0.
-				resumeFromSeq = 0
-				playbackToResume = upb
-				s.unackedPlayback = nil
 			}
+		} else {
+			// Missing cursor, mismatched playback_id/generation, or out-of-range seq:
+			// preserve recoverability and offer replay on return without auto-replaying.
+			s.markRepliesPendingLocked(upb.MessageIDs)
+			s.returnedWithPending = true
 		}
-	} else if s.unackedPlayback != nil {
-		// Reconnected without cursor: recover the unacked item from seq 0.
-		resumeFromSeq = 0
-		playbackToResume = s.unackedPlayback
-		s.unackedPlayback = nil
 	}
 
 	pendingCount := s.pendingCountLocked()
@@ -411,6 +431,32 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	s.presence = msg.Presence
 	if msg.ActiveView != "" {
 		s.activeView = msg.ActiveView
+	}
+
+	if msg.Presence == PresenceAway {
+		if s.activePlayback != nil {
+			pb := s.activePlayback
+			s.emitMessageLocked(PlaybackEndMessage{
+				V:           ProtocolVersion,
+				Type:        TypePlaybackEnd,
+				Epoch:       s.epoch,
+				PlaybackID:  pb.PlaybackID,
+				Generation:  pb.Generation,
+				Reason:      PlaybackEndCancelled,
+				LastSentSeq: pb.LastSentSeq,
+				Message:     "stopped because client presence became away",
+			})
+			s.recordTimelineLocked(TimelineStop, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, "presence_away")
+			if pb.Kind == PlaybackKindReply {
+				s.markRepliesPendingLocked(pb.MessageIDs)
+			}
+			s.activePlayback = nil
+			s.unackedPlayback = nil
+		}
+		if s.pendingCountLocked() > 0 {
+			s.returnedWithPending = true
+		}
+		return nil
 	}
 
 	if prev == PresenceAway && msg.Presence == PresenceActive && s.pendingCountLocked() > 0 {
@@ -467,12 +513,11 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 	s.lastActivity = s.clock()
 
 	in := s.activeInput
-	s.activeInput = nil
-	s.presence = PresenceActive
-
-	if in == nil || in.UtteranceID != msg.UtteranceID {
+	if in == nil || in.UtteranceID != msg.UtteranceID || in.StreamID != msg.StreamID {
 		return errors.New("no matching active input utterance")
 	}
+	s.activeInput = nil
+	s.presence = PresenceActive
 
 	if msg.Disposition == InputDispositionDiscard {
 		// Explicitly discarded input: zero provider call, zero dispatch.
@@ -595,6 +640,13 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// Redelivery of an existing message_id in the same session is idempotent for
+	// active, pending, dismissed, and completed replies. Explicit replay is a
+	// separate user action (card.action selected).
+	if _, exists := s.replies[reply.MessageID]; exists {
+		return nil
+	}
 
 	s.nextArrivalSeq++
 	rec := &ReplyRecord{
@@ -765,33 +817,54 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		return fmt.Errorf("stale generation %d (active %d)", ack.Generation, pb.Generation)
 	}
 
-	if ack.Seq > pb.LastAckedSeq {
-		pb.LastAckedSeq = ack.Seq
+	if ack.Seq > pb.LastSentSeq {
+		s.recordTimelineLocked(TimelineStaleRejected, ack.Generation, firstID(pb.MessageIDs), ack.PlaybackID, fmt.Sprintf("ack_seq_%d_exceeds_sent_%d", ack.Seq, pb.LastSentSeq))
+		s.emitErrorLocked(ErrCodeInvalidMessage, fmt.Sprintf("ack seq %d exceeds last sent seq %d", ack.Seq, pb.LastSentSeq), true, "")
+		return fmt.Errorf("ack seq %d exceeds last sent seq %d", ack.Seq, pb.LastSentSeq)
 	}
 
 	switch ack.Status {
 	case PlaybackAckProgress:
+		if ack.Seq > pb.LastAckedSeq {
+			pb.LastAckedSeq = ack.Seq
+		}
 		s.pumpPlaybackFramesLocked()
 		return nil
 
 	case PlaybackAckInterrupted:
+		if ack.Seq > pb.LastAckedSeq {
+			pb.LastAckedSeq = ack.Seq
+		}
 		s.recordTimelineLocked(TimelineStop, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, "client_interrupted")
 		s.activePlayback = nil
 		return nil
 
 	case PlaybackAckCompleted:
+		lastFrameIdx := int64(len(pb.Frames) - 1)
+		if !pb.GeneratedSent || ack.Seq != lastFrameIdx {
+			s.recordTimelineLocked(TimelineStaleRejected, ack.Generation, firstID(pb.MessageIDs), ack.PlaybackID, fmt.Sprintf("early_completion_seq_%d_want_%d", ack.Seq, lastFrameIdx))
+			s.emitErrorLocked(ErrCodeInvalidMessage, fmt.Sprintf("completed ack seq %d requires final emitted frame seq %d", ack.Seq, lastFrameIdx), true, "")
+			return fmt.Errorf("completed ack seq %d requires final emitted frame seq %d (generated=%t)", ack.Seq, lastFrameIdx, pb.GeneratedSent)
+		}
+		if ack.Seq > pb.LastAckedSeq {
+			pb.LastAckedSeq = ack.Seq
+		}
 		s.recordTimelineLocked(TimelineCompletion, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, "client_playback_completed")
 		finishedKind := pb.Kind
 		finishedMsgIDs := pb.MessageIDs
 		s.activePlayback = nil
 
-		for _, mid := range finishedMsgIDs {
-			if rec, ok := s.replies[mid]; ok {
-				rec.Completed = true
-				rec.HasRemainder = false
-				rec.PlaybackState = CardPlaybackCompleted
-				s.removePendingLocked(mid)
-				s.emitReplyCardLocked(rec)
+		// Only genuine completion of a reply's own playback consumes the reply card.
+		// Offer/cue/receipt streams reference replies without marking them heard.
+		if finishedKind == PlaybackKindReply {
+			for _, mid := range finishedMsgIDs {
+				if rec, ok := s.replies[mid]; ok {
+					rec.Completed = true
+					rec.HasRemainder = false
+					rec.PlaybackState = CardPlaybackCompleted
+					s.removePendingLocked(mid)
+					s.emitReplyCardLocked(rec)
+				}
 			}
 		}
 
@@ -812,8 +885,10 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			return nil
 		}
 
-		// Otherwise, play next queued reply if present and quiet.
-		if s.presence == PresenceActive && s.activeInput == nil {
+		// For offer playbacks, wait for explicit user action rather than auto-playing
+		// queued items. Otherwise, play next queued reply if present and quiet.
+		if finishedKind != PlaybackKindCatchupOffer && finishedKind != PlaybackKindRemainderOffer &&
+			s.presence == PresenceActive && s.activeInput == nil {
 			s.maybeStartNextPendingReplyLocked(ctx)
 		}
 		return nil
@@ -859,6 +934,11 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if msg.Epoch != 0 && s.connected && msg.Epoch != s.epoch {
+		s.recordTimelineLocked(TimelineStaleRejected, 0, "", "", fmt.Sprintf("stale_epoch_close_%d_want_%d", msg.Epoch, s.epoch))
+		s.emitErrorLocked(ErrCodeStaleEpoch, fmt.Sprintf("close epoch %d does not match active epoch %d", msg.Epoch, s.epoch), true, "")
+		return fmt.Errorf("stale close epoch %d (active %d)", msg.Epoch, s.epoch)
+	}
 	if s.activePlayback != nil {
 		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "session_close")
 		s.activePlayback = nil
@@ -1088,7 +1168,7 @@ func (s *Session) resumePlaybackLocked(prev *activePlaybackState, resumeFromSeq 
 // credit pacing window (default 12 frames ahead of LastAckedSeq).
 func (s *Session) pumpPlaybackFramesLocked() {
 	pb := s.activePlayback
-	if pb == nil || !s.connected || !s.reconciled {
+	if pb == nil || !s.connected || !s.reconciled || s.presence == PresenceAway {
 		return
 	}
 
@@ -1211,6 +1291,14 @@ func (s *Session) removePendingLocked(messageID string) {
 	s.pendingOrder = slices.DeleteFunc(s.pendingOrder, func(id string) bool {
 		return id == messageID
 	})
+}
+
+func (s *Session) markRepliesPendingLocked(messageIDs []string) {
+	for _, mid := range messageIDs {
+		if rec, ok := s.replies[mid]; ok && !rec.Completed && !rec.Dismissed {
+			rec.PlaybackState = CardPlaybackPending
+		}
+	}
 }
 
 func firstID(ids []string) string {

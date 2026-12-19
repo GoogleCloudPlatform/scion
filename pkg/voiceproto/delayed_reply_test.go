@@ -438,6 +438,301 @@ func TestDelayedReplyMatrix1D(t *testing.T) {
 	})
 }
 
+func TestOfferCompletionAndReconnectPreserveUnheardReplies(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("catchup_offer_completion_leaves_pending_replies_unheard", func(t *testing.T) {
+		clk := newFakeClock()
+		sess, prov, _, epoch := newConnectedSimSession(t, clk)
+		prov.RegisterUtteranceRoute("red build", ProviderToolCall{TargetHint: "build-red", ProjectHint: "red"})
+
+		if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceAway,
+		}); err != nil {
+			t.Fatalf("set away: %v", err)
+		}
+		for _, id := range []string{"msg_cu_1", "msg_cu_2"} {
+			if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+				MessageID: id, Sender: "build-red", Project: "red", Summary: "Pending update " + id, FrameCount: 6,
+			}); err != nil {
+				t.Fatalf("DeliverDelayedReply(%s): %v", id, err)
+			}
+		}
+
+		// Return active, complete a new user turn -> catchup_offer starts.
+		if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceActive,
+		}); err != nil {
+			t.Fatalf("return active: %v", err)
+		}
+		runCommittedTurn(t, sess, epoch, "utt_cu", 1, "req_cu", "Ask red build for status")
+		receiptPB := lastPlaybackStart(t, sess.OutboundMessages())
+		if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+			PlaybackID: receiptPB.PlaybackID, Generation: receiptPB.Generation,
+			Seq: int64(receiptPB.TotalFrames - 1), Status: PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("complete receipt: %v", err)
+		}
+
+		offerPB := lastPlaybackStart(t, sess.OutboundMessages())
+		if offerPB.Kind != PlaybackKindCatchupOffer {
+			t.Fatalf("expected catchup_offer, got %+v", offerPB)
+		}
+		framesBeforeOfferAck := len(sess.OutboundFrames())
+
+		// Ack the catch-up offer itself as completed: unheard replies must remain pending and not auto-play.
+		if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+			PlaybackID: offerPB.PlaybackID, Generation: offerPB.Generation,
+			Seq: int64(offerPB.TotalFrames - 1), Status: PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("complete catchup_offer: %v", err)
+		}
+
+		for _, id := range []string{"msg_cu_1", "msg_cu_2"} {
+			rec, ok := sess.Reply(id)
+			if !ok || rec.Completed || rec.PlaybackState == CardPlaybackCompleted {
+				t.Fatalf("reply %s must remain unheard after catchup_offer completion: %+v", id, rec)
+			}
+		}
+		if pending := sess.PendingReplyIDs(); len(pending) != 2 {
+			t.Fatalf("pending = %v, want 2 unheard replies", pending)
+		}
+		if len(sess.OutboundFrames()) != framesBeforeOfferAck {
+			t.Fatalf("completing catchup_offer must not auto-play queued replies")
+		}
+	})
+
+	t.Run("remainder_offer_completion_leaves_interrupted_reply_incomplete", func(t *testing.T) {
+		clk := newFakeClock()
+		sess, _, _, epoch := newConnectedSimSession(t, clk)
+
+		if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "msg_rem_1", Sender: "build-red", Project: "red", Summary: "First reply.", FrameCount: 8,
+		}); err != nil {
+			t.Fatalf("deliver r1: %v", err)
+		}
+		if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "msg_rem_2", Sender: "build-blue", Project: "blue", Summary: "Second reply.", FrameCount: 6,
+		}); err != nil {
+			t.Fatalf("deliver r2: %v", err)
+		}
+		if err := sess.HandleCardAction(ctx, CardActionMessage{
+			V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+			MessageID: "msg_rem_2", Action: CardActionSelected,
+		}); err != nil {
+			t.Fatalf("select r2: %v", err)
+		}
+		pb2 := lastPlaybackStart(t, sess.OutboundMessages())
+		if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+			PlaybackID: pb2.PlaybackID, Generation: pb2.Generation,
+			Seq: int64(pb2.TotalFrames - 1), Status: PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("complete r2: %v", err)
+		}
+
+		remOfferPB := lastPlaybackStart(t, sess.OutboundMessages())
+		if remOfferPB.Kind != PlaybackKindRemainderOffer {
+			t.Fatalf("expected remainder_offer, got %+v", remOfferPB)
+		}
+		if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+			PlaybackID: remOfferPB.PlaybackID, Generation: remOfferPB.Generation,
+			Seq: int64(remOfferPB.TotalFrames - 1), Status: PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("complete remainder_offer: %v", err)
+		}
+
+		rec1, ok := sess.Reply("msg_rem_1")
+		if !ok || rec1.Completed || rec1.PlaybackState == CardPlaybackCompleted {
+			t.Fatalf("interrupted reply msg_rem_1 must remain incomplete after remainder_offer completion: %+v", rec1)
+		}
+	})
+
+	t.Run("reconnect_during_catchup_offer_preserves_pending_replies", func(t *testing.T) {
+		clk := newFakeClock()
+		sess, prov, _, epoch := newConnectedSimSession(t, clk)
+		prov.RegisterUtteranceRoute("red build", ProviderToolCall{TargetHint: "build-red", ProjectHint: "red"})
+
+		_ = sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceAway,
+		})
+		_ = sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "msg_off_rc", Sender: "build-red", Project: "red", Summary: "Build failed", FrameCount: 8,
+		})
+		sess.Disconnect()
+		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+		})
+		if err != nil {
+			t.Fatalf("reconnect hello: %v", err)
+		}
+		runCommittedTurn(t, sess, ready.Epoch, "utt_off", 1, "req_off", "Ask red build for commit")
+		receiptPB := lastPlaybackStart(t, sess.OutboundMessages())
+		_ = sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready.Epoch,
+			PlaybackID: receiptPB.PlaybackID, Generation: receiptPB.Generation,
+			Seq: int64(receiptPB.TotalFrames - 1), Status: PlaybackAckCompleted,
+		})
+		offerPB := lastPlaybackStart(t, sess.OutboundMessages())
+		if offerPB.Kind != PlaybackKindCatchupOffer {
+			t.Fatalf("expected catchup_offer, got %+v", offerPB)
+		}
+
+		// Disconnect and reconnect with cursor at end of the offer stream.
+		sess.Disconnect()
+		if _, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+			Cursor: &PlaybackCursor{
+				PlaybackID:   offerPB.PlaybackID,
+				Generation:   offerPB.Generation,
+				LastAckedSeq: 0,
+				CommittedSeq: 1,
+				BufferedSeq:  int64(offerPB.TotalFrames - 1),
+			},
+		}); err != nil {
+			t.Fatalf("reconnect during offer: %v", err)
+		}
+		rec, ok := sess.Reply("msg_off_rc")
+		if !ok || rec.Completed {
+			t.Fatalf("unheard reply msg_off_rc must stay recoverable after offer reconnect: %+v", rec)
+		}
+	})
+}
+
+func TestReconnectCursorValidationAndDuplicateDeliveryIdempotency(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("buffered_final_frame_without_ack_remains_recoverable", func(t *testing.T) {
+		sess, _, _, _ := newConnectedSimSession(t, newFakeClock())
+		_ = sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "m_buf", Sender: "build-red", Project: "red", Summary: "Done", FrameCount: 8,
+		})
+		pb := lastPlaybackStart(t, sess.OutboundMessages())
+		sess.Disconnect()
+		_, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+			Cursor: &PlaybackCursor{
+				PlaybackID: pb.PlaybackID, Generation: pb.Generation,
+				LastAckedSeq: 0, CommittedSeq: 1, BufferedSeq: 7,
+			},
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		if rec, ok := sess.Reply("m_buf"); !ok || rec.Completed {
+			t.Fatalf("buffering final frame without completion ack must not consume reply: %+v", rec)
+		}
+	})
+
+	t.Run("missing_cursor_retains_reply_without_auto_replay", func(t *testing.T) {
+		sess, _, _, _ := newConnectedSimSession(t, newFakeClock())
+		_ = sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "m_nocurs", Sender: "build-red", Project: "red", Summary: "Done", FrameCount: 8,
+		})
+		sess.Disconnect()
+		before := len(sess.OutboundMessages())
+		if _, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+		}); err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		for _, m := range sess.OutboundMessages()[before:] {
+			if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply {
+				t.Fatalf("missing cursor must not auto-replay reply audio")
+			}
+		}
+		if rec, ok := sess.Reply("m_nocurs"); !ok || rec.Completed {
+			t.Fatalf("reply must stay recoverable when cursor is absent: %+v", rec)
+		}
+	})
+
+	t.Run("stale_cursor_generation_and_unrelated_completed_ids_cannot_consume_replies", func(t *testing.T) {
+		sess, _, _, _ := newConnectedSimSession(t, newFakeClock())
+		_ = sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "m_gen1", Sender: "build-red", Project: "red", Summary: "First", FrameCount: 8,
+		})
+		_ = sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "m_gen2", Sender: "build-blue", Project: "blue", Summary: "Second", FrameCount: 8,
+		})
+		pb := lastPlaybackStart(t, sess.OutboundMessages())
+		sess.Disconnect()
+		_, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+			Cursor: &PlaybackCursor{
+				PlaybackID: pb.PlaybackID, Generation: pb.Generation + 10,
+				LastAckedSeq: 0, CommittedSeq: 1, BufferedSeq: 2,
+				CompletedIDs: []string{"m_gen2"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		for _, id := range []string{"m_gen1", "m_gen2"} {
+			if rec, ok := sess.Reply(id); !ok || rec.Completed {
+				t.Fatalf("reply %s must not be consumed by stale generation or unrelated completed_ids: %+v", id, rec)
+			}
+		}
+	})
+
+	t.Run("duplicate_message_id_redelivery_is_idempotent", func(t *testing.T) {
+		sess, _, _, epoch := newConnectedSimSession(t, newFakeClock())
+		r := IncomingReply{MessageID: "m_dup", Sender: "build-red", Project: "red", Summary: "Done", FrameCount: 8}
+		if err := sess.DeliverDelayedReply(ctx, r); err != nil {
+			t.Fatalf("first deliver: %v", err)
+		}
+		pb := lastPlaybackStart(t, sess.OutboundMessages())
+		if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+			PlaybackID: pb.PlaybackID, Generation: pb.Generation, Seq: 7, Status: PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("complete: %v", err)
+		}
+		framesBefore := len(sess.OutboundFrames())
+		if err := sess.DeliverDelayedReply(ctx, r); err != nil {
+			t.Fatalf("duplicate deliver: %v", err)
+		}
+		if rec, ok := sess.Reply("m_dup"); !ok || !rec.Completed || len(sess.OutboundFrames()) != framesBefore {
+			t.Fatalf("duplicate delivery must preserve completed state and emit 0 frames: rec=%+v extraFrames=%d", rec, len(sess.OutboundFrames())-framesBefore)
+		}
+	})
+
+	t.Run("away_during_active_reply_stops_stream_and_blocks_late_progress_ack", func(t *testing.T) {
+		sess, _, _, epoch := newConnectedSimSession(t, newFakeClock())
+		if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "m_away_mid", Sender: "build-red", Project: "red", Summary: "Long reply", FrameCount: 30,
+		}); err != nil {
+			t.Fatalf("deliver: %v", err)
+		}
+		pb := lastPlaybackStart(t, sess.OutboundMessages())
+		if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceAway,
+		}); err != nil {
+			t.Fatalf("activity away: %v", err)
+		}
+		framesBefore := len(sess.OutboundFrames())
+		if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+			PlaybackID: pb.PlaybackID, Generation: pb.Generation, Seq: 11, Status: PlaybackAckProgress,
+		}); err == nil {
+			t.Fatalf("expected late progress ack after away to be rejected")
+		}
+		if len(sess.OutboundFrames()) != framesBefore {
+			t.Fatalf("late progress ack after away emitted %d extra frames", len(sess.OutboundFrames())-framesBefore)
+		}
+		if rec, ok := sess.Reply("m_away_mid"); !ok || rec.Completed {
+			t.Fatalf("reply must remain recoverable after away: %+v", rec)
+		}
+	})
+}
+
 func hasReplyCard(msgs []Message, msgID string, state CardPlaybackState) bool {
 	for _, m := range msgs {
 		if rc, ok := m.(ReplyCardMessage); ok && rc.MessageID == msgID && rc.PlaybackState == state {
