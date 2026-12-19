@@ -29,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -220,19 +221,6 @@ func TestAgentAvatars_SettingsEndpointsAndExplicitEdit(t *testing.T) {
 	assert.Equal(t, "honey", detailRestored.Avatar.Palette)
 }
 
-type failingAvatarUpsertStore struct {
-	store.Store
-	fault *storeFaultSwitch
-	err   error
-}
-
-func (w *failingAvatarUpsertStore) UpsertAgentAvatar(ctx context.Context, avatar *store.AgentAvatar) error {
-	if w.fault.Active() {
-		return w.err
-	}
-	return w.Store.UpsertAgentAvatar(ctx, avatar)
-}
-
 func attachBrokerForAvatarCreateTest(t *testing.T, srv *Server, st store.Store, project *store.Project) {
 	t.Helper()
 	ctx := context.Background()
@@ -397,8 +385,14 @@ func TestAgentAvatars_CreateExplicitInvalidAutoAndStoreFailure(t *testing.T) {
 
 	t.Run("SetExplicit persistence failure compensates created agent and returns 500", func(t *testing.T) {
 		injectedErr := errors.New("avatar store write failed")
-		srv, rawStore, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *failingAvatarUpsertStore {
-			return &failingAvatarUpsertStore{Store: inner, fault: f, err: injectedErr}
+		srv, rawStore, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnUpsertAgentAvatar: func(context.Context, *store.AgentAvatar) error {
+					return injectedErr
+				},
+			}
 		})
 		srv.avatarService = avatars.NewService(wrapped, nil)
 		srv.mu.Lock()
