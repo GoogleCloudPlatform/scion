@@ -204,6 +204,7 @@ export class ScionChatAvatar extends LitElement {
           ? html`<img
               src="${this.avatarUrl}"
               alt="${this.name}"
+              referrerpolicy="no-referrer"
               @error=${(): void => {
                 this.imageFailed = true;
               }}

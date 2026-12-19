@@ -166,6 +166,7 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 
 	for i := range users {
 		stripPreferencesForViewer(ctx, &users[i].User, users[i].Cap)
+		users[i].AvatarURL = sanitizeAvatarURL(users[i].AvatarURL)
 	}
 
 	writeJSON(w, http.StatusOK, ListUsersResponse{
@@ -340,6 +341,7 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 	stripPreferencesForViewer(ctx, &resp.User, resp.Cap)
+	resp.AvatarURL = sanitizeAvatarURL(resp.AvatarURL)
 
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -1114,6 +1116,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		cap = s.authzService.ComputeCapabilities(ctx, actor, userResource(user))
 	}
 	stripPreferencesForViewer(ctx, user, cap)
+	user.AvatarURL = sanitizeAvatarURL(user.AvatarURL)
 
 	scimEnabled := s.isSCIMProvisioningEnabled()
 	writeJSON(w, http.StatusOK, UserWithCapabilities{
