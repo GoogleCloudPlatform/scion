@@ -84,9 +84,9 @@ func interactiveSelection(t *testing.T, f *bypassAgentsFixture, evt store.Schedu
 	proj, err := f.store.GetProject(ctx, f.proj.ID)
 	require.NoError(t, err)
 	rec := httptest.NewRecorder()
-	id, err := f.srv.resolveRuntimeBroker(contextWithIdentity(ctx, creator.Identity), rec, "", proj)
+	sel, err := f.srv.resolveRuntimeBroker(contextWithIdentity(ctx, creator.Identity), rec, "", proj)
 	if err == nil {
-		return id, ""
+		return sel.BrokerID, ""
 	}
 	var body struct {
 		Error struct {
