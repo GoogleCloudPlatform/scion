@@ -42,7 +42,16 @@ import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state, query } from 'lit/decorators.js';
 
-import type { PageData, Agent, Project, DeletionInfo } from '../../shared/types.js';
+import type {
+  PageData,
+  Agent,
+  Project,
+  DeletionInfo,
+  ResolvedAgentAvatar,
+} from '../../shared/types.js';
+import '../shared/avatars/agent-avatar.js';
+import { resolveRenderableAvatar } from '../shared/avatars/resolve.js';
+import type { AgentAvatarAssignment } from '../shared/avatars/types.js';
 import { agentMemberBadgeStatus, suspendedStatusLabel } from '../../shared/agent-state-display.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import '../shared/status-badge.js';
@@ -565,6 +574,10 @@ interface V2ConversationState {
    * the members sidebar) and may belong to a different project than the peer.
    */
   peerProjectId?: string;
+  /**
+   * Resolved avatar of the DM peer agent when populated via `peer-agent-resolved`.
+   */
+  peerAvatar?: ResolvedAgentAvatar;
   /**
    * Muted state of this conversation for the current user. Resolved from the
    * DM list; a DM that does not exist yet is unmuted.
@@ -1686,6 +1699,10 @@ export class ScionPageChat extends LitElement {
       gap: 0.375rem;
       min-width: 0;
       max-width: 100%;
+    }
+
+    .conv-hero-avatar {
+      flex-shrink: 0;
     }
 
     /* Right-hand agent context (agent status badge + project/agent breadcrumb),
@@ -5900,13 +5917,17 @@ export class ScionPageChat extends LitElement {
     const nextPeerProjectId = detail.projectId || conv.peerProjectId || '';
     const peerProjectChanged =
       !!nextPeerProjectId && nextPeerProjectId !== (conv.peerProjectId || '');
-    if (peerName === conv.peerName && !takeProject && !peerProjectChanged) return;
+    const peerAvatarChanged = Boolean(detail.avatar) && detail.avatar !== conv.peerAvatar;
+    if (peerName === conv.peerName && !takeProject && !peerProjectChanged && !peerAvatarChanged) {
+      return;
+    }
     this.v2Conversation = {
       ...conv,
       peerName,
       peerId: conv.peerId || detail.agentId,
       peerKind: 'agent',
       ...(nextPeerProjectId ? { peerProjectId: nextPeerProjectId } : {}),
+      ...(detail.avatar ? { peerAvatar: detail.avatar } : {}),
       ...(takeProject ? { projectId: detail.projectId, takesPeerProject: false } : {}),
     };
     if (peerName !== conv.peerName) dispatchPageTitle(this, peerName, 'Chat');
@@ -7783,12 +7804,42 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
+   * Resolve the conversation hero portrait for an agent DM peer or a group's
+   * visible default agent. Returns null for human DMs, groups without a
+   * default agent, or when the target agent is deleted, invisible, or has no
+   * renderable avatar.
+   */
+  private resolveConversationHero(
+    conv: V2ConversationState
+  ): { avatar: AgentAvatarAssignment; seed: string } | null {
+    if (conv.isDM) {
+      if (conv.peerKind !== 'agent') return null;
+      const peerId = conv.peerId || '';
+      if (peerId && stateManager.getDeletedAgentIds().has(peerId)) return null;
+      const member = peerId ? this.v2AgentMembers.find((a) => a.id === peerId) : undefined;
+      const raw =
+        member?.avatar ?? (peerId ? stateManager.getAgent(peerId)?.avatar : undefined) ?? conv.peerAvatar;
+      const resolved = resolveRenderableAvatar(raw);
+      return resolved ? { avatar: resolved, seed: peerId || conv.peerName } : null;
+    }
+    if (!conv.defaultAgent) return null;
+    const member = this.findDefaultAgentMember(conv.defaultAgent);
+    if (!member || stateManager.getDeletedAgentIds().has(member.id)) return null;
+    const resolved = resolveRenderableAvatar(member.avatar);
+    return resolved ? { avatar: resolved, seed: member.id } : null;
+  }
+
+  /**
    * Render the right-hand agent context cluster (agent status badge +
    * project/agent breadcrumb links) immediately left of the terminal icon.
    * Shared by agent DMs and group conversations with a default agent; omitted
    * for user DMs and group conversations without a default agent.
    */
-  private renderHeaderAgentContext(conv: V2ConversationState): TemplateResult | typeof nothing {
+  private renderHeaderAgentContext(
+    conv: V2ConversationState,
+    groupHero: { avatar: AgentAvatarAssignment; seed: string } | null,
+    heroSize: number
+  ): TemplateResult | typeof nothing {
     let agent: ChatAgentMember | undefined;
     let agentId: string;
     let agentName: string;
@@ -7853,11 +7904,33 @@ export class ScionPageChat extends LitElement {
           ${agentName
             ? agentHref
               ? html`<a class="conv-agent-crumb" href=${agentHref} title=${agentName}>
-                  <sl-icon name="robot" aria-hidden="true"></sl-icon>
+                  ${groupHero
+                    ? html`<scion-agent-avatar
+                        class="conv-hero-avatar"
+                        family=${groupHero.avatar.family}
+                        body=${groupHero.avatar.body}
+                        finish=${groupHero.avatar.finish}
+                        placement="conversation"
+                        size=${heroSize}
+                        state="static"
+                        phase-seed=${groupHero.seed}
+                      ></scion-agent-avatar>`
+                    : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
                   <span class="conv-text">${agentName}</span>
                 </a>`
               : html`<span class="conv-agent-crumb" title=${agentName}>
-                  <sl-icon name="robot" aria-hidden="true"></sl-icon>
+                  ${groupHero
+                    ? html`<scion-agent-avatar
+                        class="conv-hero-avatar"
+                        family=${groupHero.avatar.family}
+                        body=${groupHero.avatar.body}
+                        finish=${groupHero.avatar.finish}
+                        placement="conversation"
+                        size=${heroSize}
+                        state="static"
+                        phase-seed=${groupHero.seed}
+                      ></scion-agent-avatar>`
+                    : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
                   <span class="conv-text">${agentName}</span>
                 </span>`
             : nothing}
@@ -7869,13 +7942,16 @@ export class ScionPageChat extends LitElement {
   private renderV2Conversation() {
     if (!this.v2Conversation) return nothing;
     const conv = this.v2Conversation;
+    const compact = this.isHeaderCompact(conv);
+    const heroSize = compact ? 40 : 56;
+    const hero = this.resolveConversationHero(conv);
 
     // The header renders for every open conversation, not only once the name
     // has resolved: on a deep link or reload the name arrives from the topic
     // endpoint a moment later, and until then the back / search / members
     // controls are the only way out of the conversation on mobile.
     return html`
-      <div class="v2-thread-header ${this.isHeaderCompact(conv) ? 'compact' : ''}">
+      <div class="v2-thread-header ${compact ? 'compact' : ''}">
         ${this.renderMobileBackButton()}
         ${conv.isDM
           ? html`<div class="conv-title">
@@ -7885,7 +7961,18 @@ export class ScionPageChat extends LitElement {
                       name="person"
                       style="font-size: var(--chat-fs-lg); color: var(--scion-text-muted)"
                     ></sl-icon>`
-                  : nothing}
+                  : hero
+                    ? html`<scion-agent-avatar
+                        class="conv-hero-avatar"
+                        family=${hero.avatar.family}
+                        body=${hero.avatar.body}
+                        finish=${hero.avatar.finish}
+                        placement="conversation"
+                        size=${heroSize}
+                        state="static"
+                        phase-seed=${hero.seed}
+                      ></scion-agent-avatar>`
+                    : nothing}
                 <span class="conv-text">${conv.peerName}</span>
               </span>
             </div>`
@@ -7899,7 +7986,7 @@ export class ScionPageChat extends LitElement {
                   </div>`
                 : nothing}
             `}
-        ${this.renderHeaderAgentContext(conv)}
+        ${this.renderHeaderAgentContext(conv, conv.isDM ? null : hero, heroSize)}
         <div class="header-actions">
           <span class="header-secondary">
             ${conv.isDM && conv.peerKind === 'agent' && conv.peerId

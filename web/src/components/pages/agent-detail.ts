@@ -59,6 +59,8 @@ import {
 import { agentParentTrail, current, type Named } from '../../client/crumbs.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import { isZeroDurationLimit } from '../../shared/duration-limit.js';
+import '../shared/avatars/agent-avatar.js';
+import { resolveRenderableAvatar } from '../shared/avatars/resolve.js';
 
 const IDLE_SUSPEND_ACTIVITIES = new Set<string>([
   'idle',
@@ -2811,13 +2813,25 @@ export class ScionPageAgentDetail extends LitElement {
     // "error" with launch.resumePhase === "suspended", so offer Resume rather
     // than Resume (best effort).
     const restingPhase = effectiveRestingPhase(agent);
+    const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
     return html`
       <scion-detail-header heading=${agent.name}>
         <scion-breadcrumb
           slot="back"
           .crumbs=${[...agentParentTrail(this.projectNamed), current(agent.name)]}
         ></scion-breadcrumb>
-        <sl-icon slot="icon" name="cpu"></sl-icon>
+        ${resolvedAvatar
+          ? html`<scion-agent-avatar
+              slot="icon"
+              family=${resolvedAvatar.family}
+              body=${resolvedAvatar.body}
+              finish=${resolvedAvatar.finish}
+              placement="hero"
+              size="88"
+              state="static"
+              phase-seed=${agent.id}
+            ></scion-agent-avatar>`
+          : html`<sl-icon slot="icon" name="cpu"></sl-icon>`}
         ${agentStatusBadge(agent)} ${neverSuspendBadge(agent)}
         ${isShell && execContainersEnabled()
           ? html`

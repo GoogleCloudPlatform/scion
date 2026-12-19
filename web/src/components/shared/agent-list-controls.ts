@@ -371,6 +371,9 @@ export class AgentListControls implements ReactiveController {
     </sl-dropdown>`;
   }
 
+  get isCompact(): boolean {
+    return this.compact;
+  }
   get tableClass(): string {
     return this.compact ? 'agent-list compact' : 'agent-list';
   }

@@ -50,6 +50,7 @@ import type {
   DecisionUpdatedEvent,
   DecisionView,
   Message,
+  ResolvedAgentAvatar,
 } from '../../../shared/types.js';
 import {
   ANSWERABLE,
@@ -702,6 +703,7 @@ export interface PeerAgentResolvedDetail {
   /** The agent's name, or its slug; empty when the row carries neither. */
   name: string;
   projectId: string;
+  avatar?: ResolvedAgentAvatar;
 }
 
 @customElement('scion-chat-thread')
@@ -1007,6 +1009,9 @@ export class ScionChatThread extends LitElement {
       this._memberIndex = null;
       this._senderCache = new WeakMap();
     }
+    if (changedProperties.has('agentMembers')) {
+      this._agentAvatarIndex = null;
+    }
     // Memoize the human email -> mention-slug map on its contents so agent-only
     // roster snapshots without handle collisions keep the same Map identity and
     // do not re-render every bubble's markdown.
@@ -1049,6 +1054,11 @@ export class ScionChatThread extends LitElement {
   private _senderCache = new WeakMap<Message, SenderInfo>();
   /** `members` indexed by id and by email; null until first needed. */
   private _memberIndex: MemberIndex | null = null;
+  /** Cached agent avatars indexed by id and lowercase slug; null until first needed. */
+  private _agentAvatarIndex: {
+    byId: Map<string, ResolvedAgentAvatar>;
+    bySlug: Map<string, ResolvedAgentAvatar>;
+  } | null = null;
   /** Memoized lowercase-email -> canonical-mention-slug map passed to bubbles. */
   private _knownUsersByEmail: ReadonlyMap<string, string> = EMPTY_KNOWN_USERS_BY_EMAIL;
   private _knownUsersByEmailKey = '';
@@ -7649,6 +7659,31 @@ export class ScionChatThread extends LitElement {
    * and fills the members sidebar from it when it had no row for the agent
    * of its own when the DM opened (a DM opened by URL).
    */
+  private resolveSenderAvatar(msg: Message): ResolvedAgentAvatar | undefined {
+    if (!this._agentAvatarIndex) {
+      const byId = new Map<string, ResolvedAgentAvatar>();
+      const bySlug = new Map<string, ResolvedAgentAvatar>();
+      for (const m of this.agentMembers) {
+        if (!m.avatar) continue;
+        byId.set(m.id, m.avatar);
+        if (m.slug) bySlug.set(m.slug.toLowerCase(), m.avatar);
+      }
+      this._agentAvatarIndex = { byId, bySlug };
+    }
+    if (msg.senderId) {
+      const byId = this._agentAvatarIndex.byId.get(msg.senderId);
+      if (byId) return byId;
+      const fromState = stateManager.getAgent(msg.senderId)?.avatar;
+      if (fromState) return fromState;
+    }
+    if (msg.sender?.startsWith('agent:')) {
+      const slug = msg.sender.slice(6).toLowerCase();
+      const bySlug = this._agentAvatarIndex.bySlug.get(slug);
+      if (bySlug) return bySlug;
+    }
+    return undefined;
+  }
+
   private reportPeerAgent(
     conversationKey: string,
     agentId: string,
@@ -7657,7 +7692,13 @@ export class ScionChatThread extends LitElement {
   ): void {
     this.dispatchEvent(
       new CustomEvent<PeerAgentResolvedDetail>('peer-agent-resolved', {
-        detail: { conversationKey, agentId, name: agent.name || agent.slug || '', projectId },
+        detail: {
+          conversationKey,
+          agentId,
+          name: agent.name || agent.slug || '',
+          projectId,
+          ...(agent.avatar ? { avatar: agent.avatar } : {}),
+        },
         bubbles: true,
         composed: true,
       })
@@ -8598,6 +8639,7 @@ export class ScionChatThread extends LitElement {
             sender=${msg.sender}
             senderId=${msg.senderId || ''}
             senderName=${senderDisplayName}
+            .senderAvatar=${isAgentSender ? this.resolveSenderAvatar(msg) : undefined}
             ?fromAgent=${isFromAgent}
             ?senderIsAgent=${isAgentSender}
             ?senderDeleted=${senderDeleted}

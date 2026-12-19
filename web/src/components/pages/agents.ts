@@ -91,6 +91,8 @@ import { runAgentDelete, lifecycleActionErrorMessage } from '../../client/agent-
 import type { AgentDeleteRequest } from '../../client/agent-delete.js';
 import '../shared/message-mode-badge.js';
 import { agentBadges } from '../shared/agent-badges.js';
+import '../shared/avatars/agent-avatar.js';
+import { resolveRenderableAvatar } from '../shared/avatars/resolve.js';
 import {
   AGENT_BADGES_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
@@ -2161,12 +2163,28 @@ export class ScionPageAgents extends LitElement {
   }
 
   private renderAgentCard(agent: Agent, badgesOn: boolean) {
+    const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
     return html`
       <div class="agent-card">
         <div class="agent-header">
           <div>
             <h3 class="resource-name">
-              ${badgesOn ? agentBadges(agent) : html`<sl-icon name="cpu"></sl-icon>`}
+              ${resolvedAvatar
+                ? html`<scion-agent-avatar
+                    family=${resolvedAvatar.family}
+                    body=${resolvedAvatar.body}
+                    finish=${resolvedAvatar.finish}
+                    placement="list"
+                    size="24"
+                    state="static"
+                    phase-seed=${agent.id}
+                  ></scion-agent-avatar>`
+                : nothing}
+              ${badgesOn
+                ? agentBadges(agent)
+                : resolvedAvatar
+                  ? nothing
+                  : html`<sl-icon name="cpu"></sl-icon>`}
               <a href="/agents/${agent.id}" style="color: inherit; text-decoration: none;">
                 ${agent.name}
               </a>
@@ -2402,16 +2420,34 @@ export class ScionPageAgents extends LitElement {
     statusVisible: boolean
   ): TemplateResult {
     switch (col.id) {
-      case 'name':
+      case 'name': {
+        const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
+        const dense = this.controls.isCompact;
         return html`
           <td>
             <span class="name-cell">
-              ${badgesOn ? agentBadges(agent) : html`<sl-icon name="cpu"></sl-icon>`}
+              ${resolvedAvatar
+                ? html`<scion-agent-avatar
+                    family=${resolvedAvatar.family}
+                    body=${resolvedAvatar.body}
+                    finish=${resolvedAvatar.finish}
+                    placement=${dense ? 'dense' : 'list'}
+                    size=${dense ? 16 : 24}
+                    state="static"
+                    phase-seed=${agent.id}
+                  ></scion-agent-avatar>`
+                : nothing}
+              ${badgesOn
+                ? agentBadges(agent)
+                : resolvedAvatar
+                  ? nothing
+                  : html`<sl-icon name="cpu"></sl-icon>`}
               <a href="/agents/${agent.id}">${agent.name}</a>
             </span>
             ${statusVisible ? nothing : this.renderDeletionBanner(agent, true)}
           </td>
         `;
+      }
       case 'project':
         return html`
           <td class="agent-project">
