@@ -388,9 +388,19 @@ func fpCreateAllWithClientStamp(t *testing.T, e fpEnv, token, projectID, prefix,
 		tiAddProvider(t, e.store, p.ID)
 	}
 
+	// Agent create rejects unknown top-level fields with 400 (so client-supplied
+	// stamp fields cannot be accepted or persisted), then a valid create
+	// confirms server-side stamping.
 	rec := doRequestWithToken(t, e.srv, token, http.MethodPost, "/api/v1/projects/"+projectID+"/agents",
 		fpClientStampFields(t, CreateAgentRequest{Name: prefix + "-agent"}, clientRoot, clientIssuer))
-	out["agent"] = fpAgent(t, e.store, fpCreatedAgentID(t, rec)).Fixture
+	require.Equal(t, http.StatusBadRequest, rec.Code, "agent create with unknown stamp fields: %s", rec.Body.String())
+	var agentErr ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &agentErr))
+	assert.Equal(t, ErrCodeInvalidRequest, agentErr.Error.Code)
+	assert.Contains(t, agentErr.Error.Message, "unknown field ")
+	_, err := e.store.GetAgentBySlug(ctx, projectID, prefix+"-agent")
+	assert.ErrorIs(t, err, store.ErrNotFound, "rejected agent create must not persist an agent")
+	out["agent"] = fpAgent(t, e.store, fpCreateAgent(t, e.srv, token, projectID, prefix+"-agent")).Fixture
 
 	rec = doRequestWithToken(t, e.srv, token, http.MethodPost, "/api/v1/projects/"+projectID+"/schedules",
 		fpClientStampFields(t, fpScheduleBody(prefix+"-sched"), clientRoot, clientIssuer))
