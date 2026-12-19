@@ -168,6 +168,10 @@ var harnessModelAliases = map[string]string{
 	"gemini-4-neon-low":        "gemini-4-neon",
 	"gemini-4-neon-medium":     "gemini-4-neon",
 	"gemini-4-neon-high":       "gemini-4-neon",
+	"gemini-helium-low":        "gemini-helium",
+	"gemini-helium-medium":     "gemini-helium",
+	"gemini-helium-high":       "gemini-helium",
+	"gemini-helium-xhigh":      "gemini-helium",
 
 	// Display-name variants (lowercase trimmed; Resolver and usage_priced
 	// normalize input case and outer whitespace before alias lookup).
@@ -195,6 +199,12 @@ var harnessModelAliases = map[string]string{
 	"gemini 4 neon (low)":        "gemini-4-neon",
 	"gemini 4 neon (medium)":     "gemini-4-neon",
 	"gemini 4 neon (high)":       "gemini-4-neon",
+	"gemini helium":              "gemini-helium",
+	"gemini helium (low)":        "gemini-helium",
+	"gemini helium (medium)":     "gemini-helium",
+	"gemini helium (high)":       "gemini-helium",
+	"gemini helium (extra high)": "gemini-helium",
+	"gemini helium (xhigh)":      "gemini-helium",
 
 	// Antigravity numeric fallback ID (pkg/trajectory/agydecode/models.go: 1466 -> gemini-4-neon).
 	"antigravity-model-1466": "gemini-4-neon",

@@ -41,8 +41,8 @@ command:
 # display labels only, whereas --model accepts model IDs (ptone/scion#9679).
 model: medium
 model_aliases:
-  small: "gemini-4-hydrogen"
-  medium: "gemini-4-hydrogen"
+  small: "gemini-helium"
+  medium: "gemini-helium"
   large: "gemini-4-neon"
   extra-large: "gemini-4-neon"
 
@@ -50,7 +50,7 @@ model_aliases:
 # Applied by scion_harness.resolve_thinking in provision.py. Each level maps
 # to the value of the first entry whose max (inclusive) is >= the level.
 # `xhigh` is only sent to model families that accept it (gemini-4-neon,
-# gemini-4-hydrogen); other and unknown models fall back to `high`.
+# gemini-helium); other and unknown models fall back to `high`.
 # No default: when the level is unset, no --effort is passed and AGY's default applies.
 thinking:
   levels:

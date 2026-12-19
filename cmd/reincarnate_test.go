@@ -343,7 +343,7 @@ func TestFprintReincarnationPlan_ReasonsAndHarnessName(t *testing.T) {
 			},
 			Model: hubclient.FieldChange{
 				Old:    "Gemini 3.8 Flash (Medium)",
-				New:    "gemini-4-hydrogen-medium",
+				New:    "gemini-helium-medium",
 				Reason: `alias "medium" re-resolved by harness config "antigravity"`,
 			},
 			Branch: "scion/dev",
@@ -353,7 +353,7 @@ func TestFprintReincarnationPlan_ReasonsAndHarnessName(t *testing.T) {
 			"  Template:      t1 (unchanged)",
 			"  Image:         us-docker.pkg.dev/p/r/scion-claude:latest (unchanged; registry resolved by broker)",
 			`  Harness cfg:   antigravity 3f2a -> antigravity 9c1d (harness config "antigravity" content updated)`,
-			`  Model:         Gemini 3.8 Flash (Medium) -> gemini-4-hydrogen-medium (alias "medium" re-resolved by harness config "antigravity")`,
+			`  Model:         Gemini 3.8 Flash (Medium) -> gemini-helium-medium (alias "medium" re-resolved by harness config "antigravity")`,
 			"  Thinking:      (not configured) (unchanged)",
 			"  Branch:        scion/dev",
 			"",
