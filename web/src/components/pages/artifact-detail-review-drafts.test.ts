@@ -61,15 +61,22 @@ if (!customElements.get('scion-review-editor')) {
 }
 
 const PROJECT_ID = '11111111-1111-1111-1111-111111111111';
-const ARTIFACT_ID = '22222222-2222-2222-2222-222222222222';
+let artifactSeq = 0;
+let currentArtifactId = '22222222-2222-2222-2222-000000000000';
 const BASE_TEXT = 'We ship in Q3.\n';
 const MARKED_TEXT = 'We ship in {~~Q3~>Q4~~}{>>move out a quarter<<}.\n';
 
-function artifact(seq = 1): ArtifactResponse {
+function nextArtifactId(): string {
+  artifactSeq += 1;
+  currentArtifactId = `22222222-2222-2222-2222-${String(artifactSeq).padStart(12, '0')}`;
+  return currentArtifactId;
+}
+
+function artifact(seq = 1, artifactId = currentArtifactId): ArtifactResponse {
   return {
     artifact: {
-      id: ARTIFACT_ID,
-      ref: `art:${ARTIFACT_ID}`,
+      id: artifactId,
+      ref: `art:${artifactId}`,
       scopeKind: 'project',
       scopeRef: PROJECT_ID,
       ownerKind: 'user',
@@ -81,7 +88,7 @@ function artifact(seq = 1): ArtifactResponse {
     },
     version: {
       seq,
-      ref: `art:${ARTIFACT_ID}@${seq}`,
+      ref: `art:${artifactId}@${seq}`,
       kind: 'publish',
       entryPath: 'plan.md',
       totalBytes: BASE_TEXT.length,
@@ -111,6 +118,15 @@ async function settle(el: ScionPageArtifactDetail): Promise<void> {
   }
 }
 
+async function waitForPageIdle(el: ScionPageArtifactDetail): Promise<void> {
+  await vi.waitFor(() => {
+    const internal = el as unknown as { loading: boolean; reviewBusy: boolean };
+    expect(internal.loading).toBe(false);
+    expect(internal.reviewBusy).toBe(false);
+  });
+  await settle(el);
+}
+
 function findButton(
   el: ScionPageArtifactDetail,
   selector: string,
@@ -136,12 +152,16 @@ interface DraftServerState {
 }
 
 function mockHub(state: DraftServerState): void {
-  const meta = artifact(state.currentSeq);
+  const expectedArtifactId = currentArtifactId;
+  const meta = artifact(state.currentSeq, expectedArtifactId);
   if (state.canPublish !== undefined) meta.canPublish = state.canPublish;
   if (state.canReview !== undefined) meta.canReview = state.canReview;
   vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (!url.includes(expectedArtifactId)) {
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    }
     const method = (init?.method ?? 'GET').toUpperCase();
     const rawBody = typeof init?.body === 'string' ? init.body : undefined;
     state.requests.push({ method, url, body: rawBody });
@@ -265,7 +285,7 @@ function mockHub(state: DraftServerState): void {
       const versions = Array.from({ length: state.currentSeq }, (_, i) => ({
         ...meta.version!,
         seq: state.currentSeq - i,
-        ref: `art:${ARTIFACT_ID}@${state.currentSeq - i}`,
+        ref: `art:${expectedArtifactId}@${state.currentSeq - i}`,
       }));
       return reply(
         new Response(JSON.stringify({ versions, discarded: [] }), {
@@ -286,16 +306,17 @@ function mockHub(state: DraftServerState): void {
 async function mountPage(): Promise<ScionPageArtifactDetail> {
   const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
   el.pageData = {
-    path: `/projects/${PROJECT_ID}/artifacts/${ARTIFACT_ID}`,
+    path: `/projects/${PROJECT_ID}/artifacts/${currentArtifactId}`,
     user: { id: 'u1', email: 'rev@test', name: 'Reviewer', role: 'member' },
   } as unknown as ScionPageArtifactDetail['pageData'];
   document.body.appendChild(el);
-  await settle(el);
+  await waitForPageIdle(el);
   return el;
 }
 
 describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
   beforeEach(() => {
+    nextArtifactId();
     window.localStorage.clear();
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     window.sessionStorage.clear();
@@ -305,8 +326,9 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
     };
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     document.body.innerHTML = '';
+    await new Promise((r) => setTimeout(r, 0));
     vi.restoreAllMocks();
     delete window.__SCION_FEATURES__;
     resetServerFlagStateForTests();
@@ -398,7 +420,7 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
     const submitReview = findButton(el, '.edit-footer sl-button', 'Submit Review')!;
     expect(submitReview.hasAttribute('disabled')).toBe(false);
     submitReview.click();
-    await settle(el);
+    await waitForPageIdle(el);
 
     const delReq = state.requests.find(
       (r) => r.method === 'DELETE' && r.url.includes('/review-draft')
@@ -582,7 +604,7 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
     await el.updateComplete;
 
     findButton(el, '.edit-footer sl-button', 'Submit Review')!.click();
-    await settle(el);
+    await waitForPageIdle(el);
 
     // 1. No DELETE /review-draft sent.
     expect(
@@ -612,7 +634,7 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
       );
 
     findButton(el, '.edit-footer sl-button', 'Submit Review')!.click();
-    await settle(el);
+    await waitForPageIdle(el);
 
     expect(
       state.requests.some((r) => r.method === 'DELETE' && r.url.includes('/review-draft'))
@@ -740,7 +762,7 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
 
     releasePut();
     await submitPromise;
-    await settle(el);
+    await waitForPageIdle(el);
 
     const delReq = state.requests.find(
       (r) => r.method === 'DELETE' && r.url.includes('/review-draft')
@@ -822,6 +844,7 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
 
 describe('ScionPageArtifactDetail review drafts (Phase 3)', () => {
   beforeEach(() => {
+    nextArtifactId();
     window.localStorage.clear();
     window.localStorage.setItem('scion:artifact-review-view', 'source');
     window.sessionStorage.clear();
@@ -831,8 +854,9 @@ describe('ScionPageArtifactDetail review drafts (Phase 3)', () => {
     };
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     document.body.innerHTML = '';
+    await new Promise((r) => setTimeout(r, 0));
     vi.restoreAllMocks();
     delete window.__SCION_FEATURES__;
     resetServerFlagStateForTests();
@@ -1267,7 +1291,7 @@ describe('ScionPageArtifactDetail review drafts (Phase 3)', () => {
     await el.updateComplete;
 
     findButton(el, '.edit-footer sl-button', 'Submit Review')!.click();
-    await settle(el);
+    await waitForPageIdle(el);
 
     const moveBtn = el.shadowRoot!.querySelector<HTMLElement>('sl-button.move-review-btn')!;
     expect(moveBtn).not.toBeNull();

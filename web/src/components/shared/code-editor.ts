@@ -206,6 +206,8 @@ export class ScionCodeEditor extends LitElement {
   private measureRaf: number | null = null;
   /** Bumped per language request; only the latest request may apply. */
   private languageRequest = 0;
+  /** Bumped on each connect/disconnect/init so stale async inits never mount after teardown. */
+  private initGeneration = 0;
 
   private readonly handleEditorScroll = (): void => {
     if (this.outOfMarkEdits.length > 0) {
@@ -433,13 +435,16 @@ export class ScionCodeEditor extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    const generation = ++this.initGeneration;
     void this.updateComplete.then(() => {
+      if (!this.isConnected || generation !== this.initGeneration) return;
       void this.initEditor();
     });
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.initGeneration++;
     this.languageRequest++;
     this.detachScrollListener();
     if (this.editorView) {
@@ -748,6 +753,8 @@ export class ScionCodeEditor extends LitElement {
   }
 
   private async initEditor(): Promise<void> {
+    if (!this.isConnected) return;
+    const generation = ++this.initGeneration;
     this.loading = true;
     this.error = null;
     // Start the language chunk download alongside the editor core; the
@@ -757,6 +764,7 @@ export class ScionCodeEditor extends LitElement {
 
     try {
       const cm = await loadCodeMirror();
+      if (!this.isConnected || generation !== this.initGeneration) return;
       const {
         EditorView,
         keymap,
@@ -793,6 +801,7 @@ export class ScionCodeEditor extends LitElement {
       // Build a dark-mode-aware highlight style
       const { HighlightStyle } = cm.language;
       const { tags } = await import('@lezer/highlight');
+      if (!this.isConnected || generation !== this.initGeneration) return;
 
       const darkHighlightStyle = HighlightStyle.define([
         { tag: tags.keyword, color: '#c678dd' },
@@ -952,10 +961,11 @@ export class ScionCodeEditor extends LitElement {
       this.detachScrollListener();
       if (this.editorView) {
         this.editorView.destroy();
+        this.editorView = null;
       }
 
       const container = this.shadowRoot?.querySelector('.editor-mount');
-      if (!container) return;
+      if (!container || !this.isConnected || generation !== this.initGeneration) return;
 
       // Clear mount point
       container.replaceChildren();
@@ -979,10 +989,13 @@ export class ScionCodeEditor extends LitElement {
         language === this.language ? languageReady : languageFor(this.language)
       );
     } catch (err) {
+      if (!this.isConnected || generation !== this.initGeneration) return;
       console.error('Failed to initialize code editor:', err);
       this.error = 'Failed to load editor';
     } finally {
-      this.loading = false;
+      if (generation === this.initGeneration) {
+        this.loading = false;
+      }
     }
   }
 

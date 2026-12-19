@@ -2429,6 +2429,8 @@ export class ScionPageArtifactDetail extends LitElement {
     window.removeEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardown);
     this.removeLeaveGuard?.();
     this.removeLeaveGuard = null;
+    this.loadGen++;
+    this.viewGen++;
     this.draftLoadGen++;
     this.disposeDraftController();
     this.teardownHtmlReview();
@@ -3548,7 +3550,7 @@ export class ScionPageArtifactDetail extends LitElement {
     try {
       if (draftCtrl) {
         await draftCtrl.quiesce();
-        if (!this.reviewing || this.draftController !== draftCtrl) return;
+        if (!this.isConnected || !this.reviewing || this.draftController !== draftCtrl) return;
       }
 
       let submitGrants: FinalizeGrant[] | undefined;
@@ -3666,7 +3668,9 @@ export class ScionPageArtifactDetail extends LitElement {
       this.reviewing = false;
       this.carriedReview = null;
       this.staleReviewError = false;
-      this.showCurrentVersion();
+      if (this.isConnected) {
+        this.showCurrentVersion();
+      }
     } catch (err) {
       if (draftCtrl && this.draftController === draftCtrl) {
         draftCtrl.resumeFromQuiesce();
