@@ -4841,7 +4841,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			}
 			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); avatarURL != "" {
 				user.AvatarURL = avatarURL
-			} else if isUnauthenticatedAvatarURL(user.AvatarURL) {
+			} else if isInvalidStoredAvatarURL(user.AvatarURL) {
 				user.AvatarURL = ""
 			}
 			user.LastLogin = time.Now()
@@ -4863,7 +4863,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 		} else {
 			// Update last login
 			user.LastLogin = time.Now()
-			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); isUnauthenticatedAvatarURL(user.AvatarURL) {
+			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); isInvalidStoredAvatarURL(user.AvatarURL) {
 				user.AvatarURL = avatarURL
 			} else if avatarURL != "" && user.AvatarURL == "" {
 				user.AvatarURL = avatarURL
@@ -5169,6 +5169,7 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.AvatarURL = resolveLiveAvatarURL(rowAvatar, sessUser.AvatarURL)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", perUserPageCacheControl)
 		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
@@ -5201,6 +5202,7 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	user.AvatarURL = resolveLiveAvatarURL(rowAvatar, user.AvatarURL)
 
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", perUserPageCacheControl)
 	_ = json.NewEncoder(w).Encode(user)
 }
 

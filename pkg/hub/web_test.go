@@ -5325,7 +5325,7 @@ func TestWebAvatarURL_LiveRowFreshness(t *testing.T) {
 		return resp.AvatarURL, rec.Header()
 	}
 
-	callAuthMeContext := func(t *testing.T, ws *WebServer, sessionAvatarVal string) string {
+	callAuthMeContext := func(t *testing.T, ws *WebServer, sessionAvatarVal string) (string, http.Header) {
 		t.Helper()
 		ctx := context.WithValue(context.Background(), webUserContextKey{}, &webSessionUser{
 			UserID:    DevUserID,
@@ -5342,7 +5342,7 @@ func TestWebAvatarURL_LiveRowFreshness(t *testing.T) {
 			AvatarURL string `json:"avatarUrl"`
 		}
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		return resp.AvatarURL
+		return resp.AvatarURL, rec.Header()
 	}
 
 	callPrefetch := func(t *testing.T, ws *WebServer, sessionAvatarVal string, dbRow *store.User) string {
@@ -5406,6 +5406,12 @@ func TestWebAvatarURL_LiveRowFreshness(t *testing.T) {
 			wantAvatar:    "",
 		},
 		{
+			name:          "non-https row avatar is sanitized to empty without falling back to session",
+			rowAvatar:     "http://cdn.example.com/avatar.png",
+			sessionAvatar: sessionAvatar,
+			wantAvatar:    "",
+		},
+		{
 			name:          "both empty returns empty",
 			rowAvatar:     "",
 			sessionAvatar: "",
@@ -5425,9 +5431,11 @@ func TestWebAvatarURL_LiveRowFreshness(t *testing.T) {
 			gotCookieMe, hdrs := callAuthMeCookie(t, ws, cookies)
 			assert.Equal(t, tc.wantAvatar, gotCookieMe)
 			assert.Empty(t, hdrs.Values("Set-Cookie"), "/auth/me must not mutate session cookies")
+			assert.Equal(t, perUserPageCacheControl, hdrs.Get("Cache-Control"))
 
-			gotCtxMe := callAuthMeContext(t, ws, tc.sessionAvatar)
+			gotCtxMe, ctxHdrs := callAuthMeContext(t, ws, tc.sessionAvatar)
 			assert.Equal(t, tc.wantAvatar, gotCtxMe)
+			assert.Equal(t, perUserPageCacheControl, ctxHdrs.Get("Cache-Control"))
 
 			gotPrefetchStore := callPrefetch(t, ws, tc.sessionAvatar, nil)
 			assert.Equal(t, tc.wantAvatar, gotPrefetchStore)
