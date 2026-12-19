@@ -2943,7 +2943,8 @@ export class ScionPageChat extends LitElement {
           } else {
             const human = this.v2HumanMembers.find((h) => h.id === segment);
             const cached = human ? undefined : peekUser(segment);
-            peerName = human?.displayName || (cached ? userDisplayName(cached) : '');
+            // Fall back to email or id when a space member has an empty displayName.
+            peerName = human ? userDisplayName(human) : cached ? userDisplayName(cached) : '';
           }
 
           this.v2Conversation = {
@@ -5837,7 +5838,7 @@ export class ScionPageChat extends LitElement {
   ): { displayName: string; projectId: string } | null {
     if (peerKind === 'user') {
       const human = this.v2HumanMembers.find((h) => h.id === peerId);
-      if (human) return { displayName: human.displayName, projectId: '' };
+      if (human) return { displayName: userDisplayName(human), projectId: '' };
       // The hub view lists only a bounded page of users; a user seen by any
       // earlier read (search, a by-id lookup) is still known by name.
       const cached = peekUser(peerId);

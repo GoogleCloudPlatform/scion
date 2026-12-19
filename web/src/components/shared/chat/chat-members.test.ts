@@ -40,7 +40,12 @@ vi.mock('../../../client/main.js', () => import('../../../client/__fixtures__/ma
 // fails to upgrade once it is defined.
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import './chat-members.js';
-import type { ScionChatMembers, ChatAgentMember } from './chat-members.js';
+import type {
+  ScionChatMembers,
+  ChatAgentMember,
+  ChatHumanMember,
+  MemberClickDetail,
+} from './chat-members.js';
 
 function agent(overrides: Partial<ChatAgentMember> = {}): ChatAgentMember {
   return {
@@ -653,5 +658,107 @@ describe('scion-chat-members async/failed deletion badge', () => {
     expect(failBadge?.shadowRoot?.textContent).toContain('Delete failed');
     // Once failed (no active delete), terminal gating reverts to canAttach.
     expect(failedEl.shadowRoot?.querySelector('a.agent-terminal')).not.toBeNull();
+  });
+});
+
+describe('scion-chat-members empty displayName fallback', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  function humanNames(el: ScionChatMembers): string[] {
+    return Array.from(el.shadowRoot?.querySelectorAll('.people-section .member-name') ?? []).map(
+      (n) => n.textContent?.trim() ?? ''
+    );
+  }
+
+  it('falls back to email or id for row label, avatar, DM click, and context menu', async () => {
+    const alice: ChatHumanMember = {
+      id: 'u-alice',
+      kind: 'user',
+      displayName: '',
+      email: 'alice@example.com',
+      role: 'project-owner',
+    };
+    const noEmail: ChatHumanMember = {
+      id: 'u-no-email',
+      kind: 'user',
+      displayName: '',
+    };
+    const el = await mount([]);
+    el.currentUserId = 'u-me';
+    el.humans = [alice, noEmail];
+    el.dmInfoByPeerId = {
+      'u-alice': { key: 'dm:user:u-alice:user:u-me', muted: false, hasUnread: false },
+    };
+    await el.updateComplete;
+
+    expect(humanNames(el)).toEqual(['alice@example.com', 'u-no-email']);
+
+    const rows = Array.from(
+      el.shadowRoot?.querySelectorAll<HTMLElement>('.people-section .member-item') ?? []
+    );
+    expect(rows[0]?.getAttribute('title')).toBe('alice@example.com');
+    expect(rows[1]?.getAttribute('title')).toBe('u-no-email');
+
+    const avatar = rows[0]?.querySelector('scion-chat-avatar') as
+      | (HTMLElement & { updateComplete: Promise<unknown> })
+      | null;
+    await avatar?.updateComplete;
+    expect(avatar?.getAttribute('name')).toBe('alice@example.com');
+    expect(avatar?.shadowRoot?.querySelector('.avatar')?.textContent?.trim()).toBe('AL');
+
+    const clicks: MemberClickDetail[] = [];
+    el.addEventListener('member-click', (e) => {
+      clicks.push((e as CustomEvent<MemberClickDetail>).detail);
+    });
+    rows[0]?.click();
+    expect(clicks).toEqual([
+      { memberId: 'u-alice', memberKind: 'user', displayName: 'alice@example.com' },
+    ]);
+
+    rows[0]?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await el.updateComplete;
+    const menu = el.shadowRoot?.querySelector('[role="menu"]');
+    expect(menu?.getAttribute('aria-label')).toBe('Actions for alice@example.com');
+  });
+
+  it('sorts empty-displayName humans by their fallback label', async () => {
+    const el = await mount([]);
+    el.humans = [
+      {
+        id: 'u-zoe',
+        kind: 'user',
+        displayName: '',
+        email: 'zoe@example.com',
+        presenceState: 'idle',
+      },
+      {
+        id: 'u-bea',
+        kind: 'user',
+        displayName: 'bea',
+        email: 'z-bea@example.com',
+        presenceState: 'idle',
+      },
+      {
+        id: 'u-ada',
+        kind: 'user',
+        displayName: '',
+        email: 'ada@example.com',
+        presenceState: 'idle',
+      },
+    ];
+    await el.updateComplete;
+
+    expect(humanNames(el)).toEqual(['ada@example.com', 'bea', 'zoe@example.com']);
+
+    const menu = el.shadowRoot?.querySelector('.members-header sl-menu');
+    const activityItem = menu?.querySelector('sl-menu-item[value="activity"]') as HTMLElement;
+    menu?.dispatchEvent(
+      new CustomEvent('sl-select', { detail: { item: activityItem }, bubbles: true })
+    );
+    await el.updateComplete;
+
+    expect(humanNames(el)).toEqual(['ada@example.com', 'bea', 'zoe@example.com']);
   });
 });
