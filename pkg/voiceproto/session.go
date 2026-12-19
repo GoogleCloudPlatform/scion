@@ -528,8 +528,12 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 		if s.handleReturnIfPendingLocked(ctx, true) {
 			return nil
 		}
-		if wasTalking && s.canEmitAudioLocked() && s.activePlayback == nil {
-			s.maybeStartNextPendingReplyLocked(ctx)
+		if wasTalking && s.canEmitAudioLocked() {
+			if s.activePlayback != nil {
+				s.pumpPlaybackFramesLocked()
+			} else {
+				s.maybeStartNextPendingReplyLocked(ctx)
+			}
 		}
 		return nil
 	}

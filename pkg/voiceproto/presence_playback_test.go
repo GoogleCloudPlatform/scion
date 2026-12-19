@@ -464,6 +464,107 @@ func TestPresenceAndPlaybackTransitionMatrix(t *testing.T) {
 			t.Fatalf("expected original stream to remain live after rejected cancel: %v", err)
 		}
 	})
+
+	t.Run("talking_across_credit_boundary_resumes_same_generation", func(t *testing.T) {
+		for _, mode := range []string{"talking_ack_active", "talking_active_ack"} {
+			t.Run(mode, func(t *testing.T) {
+				sess, _, _, ep := newConnectedSimSession(t, newFakeClock())
+				activity := func(p PresenceState) {
+					t.Helper()
+					if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+						V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: ep, Presence: p,
+					}); err != nil {
+						t.Fatalf("activity %s: %v", p, err)
+					}
+				}
+
+				if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+					MessageID: "first", Sender: "build-red", Project: "red", Summary: "Build completed", FrameCount: 30,
+				}); err != nil {
+					t.Fatalf("deliver first: %v", err)
+				}
+				if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+					MessageID: "second", Sender: "build-blue", Project: "blue", Summary: "Follow-up", FrameCount: 6,
+				}); err != nil {
+					t.Fatalf("deliver second: %v", err)
+				}
+
+				pb := lastPlaybackStart(t, sess.OutboundMessages())
+				if pb.Kind != PlaybackKindReply || len(pb.MessageIDs) != 1 || pb.MessageIDs[0] != "first" {
+					t.Fatalf("expected first reply playing, got %+v", pb)
+				}
+				if got := len(framesForStream(sess.OutboundFrames(), pb.StreamID)); got != 12 {
+					t.Fatalf("initial stream frames = %d, want 12", got)
+				}
+
+				ackProgress := func(seq int64) {
+					t.Helper()
+					if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+						V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ep,
+						PlaybackID: pb.PlaybackID, Generation: pb.Generation, Seq: seq, Status: PlaybackAckProgress,
+					}); err != nil {
+						t.Fatalf("progress ack seq=%d: %v", seq, err)
+					}
+				}
+
+				// Bare PresenceTalking pauses credit emission without cancelling playback.
+				activity(PresenceTalking)
+				if mode == "talking_ack_active" {
+					ackProgress(11)
+				}
+				if got := len(framesForStream(sess.OutboundFrames(), pb.StreamID)); got != 12 {
+					t.Fatalf("frames emitted while talking: got %d, want 12", got)
+				}
+
+				activity(PresenceActive)
+				if mode == "talking_active_ack" {
+					ackProgress(11)
+				}
+				if got := len(framesForStream(sess.OutboundFrames(), pb.StreamID)); got != 24 {
+					t.Fatalf("frames after active + seq 11 ack = %d, want 24", got)
+				}
+
+				// Stale generation ack remains rejected while stream is active.
+				if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+					V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ep,
+					PlaybackID: pb.PlaybackID, Generation: pb.Generation + 1, Seq: 23, Status: PlaybackAckProgress,
+				}); err == nil {
+					t.Fatalf("expected stale-generation progress ack to be rejected")
+				}
+
+				// Pump remaining frames 24..29 under the same generation and stream.
+				ackProgress(23)
+				streamFrames := framesForStream(sess.OutboundFrames(), pb.StreamID)
+				if len(streamFrames) != 30 {
+					t.Fatalf("total stream frames = %d, want 30", len(streamFrames))
+				}
+				for i, f := range streamFrames {
+					if f.Generation != pb.Generation {
+						t.Fatalf("frame %d generation = %d, want %d", i, f.Generation, pb.Generation)
+					}
+					if f.Sequence != uint64(i) {
+						t.Fatalf("frame %d sequence = %d, want %d", i, f.Sequence, i)
+					}
+				}
+
+				// Complete first reply -> releases and plays the queued second reply.
+				if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+					V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ep,
+					PlaybackID: pb.PlaybackID, Generation: pb.Generation, Seq: 29, Status: PlaybackAckCompleted,
+				}); err != nil {
+					t.Fatalf("complete first: %v", err)
+				}
+				rec1, _ := sess.Reply("first")
+				if !rec1.Completed || rec1.PlaybackState != CardPlaybackCompleted {
+					t.Fatalf("first reply should be completed: %+v", rec1)
+				}
+				pb2 := lastPlaybackStart(t, sess.OutboundMessages())
+				if pb2.Kind != PlaybackKindReply || len(pb2.MessageIDs) != 1 || pb2.MessageIDs[0] != "second" {
+					t.Fatalf("expected queued second reply to start after first completed, got %+v", pb2)
+				}
+			})
+		}
+	})
 }
 
 type stubDispatcher struct {
