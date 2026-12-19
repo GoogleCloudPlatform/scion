@@ -2772,11 +2772,11 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 //     a refusal
 //
 // allProviders is every provider of the project; availableBrokers is the
-// subset returned by getAvailableBrokersForProject. On refusal it returns an
-// empty brokerSelectionResult and a non-empty message for the caller to report.
-func (s *Server) selectProjectRuntimeBroker(ctx context.Context, project *store.Project, allProviders []store.ProjectProvider, availableBrokers []store.RuntimeBroker) (sel brokerSelectionResult, refusal string) {
-	sel, refusal, _ = s.selectProjectRuntimeBrokerInternal(ctx, project, allProviders, availableBrokers)
-	return sel, refusal
+// subset returned by getAvailableBrokersForProject. On refusal it returns ""
+// and a non-empty message for the caller to report.
+func (s *Server) selectProjectRuntimeBroker(ctx context.Context, project *store.Project, allProviders []store.ProjectProvider, availableBrokers []store.RuntimeBroker) (brokerID, refusal string) {
+	sel, refusal, _ := s.selectProjectRuntimeBrokerInternal(ctx, project, allProviders, availableBrokers)
+	return sel.BrokerID, refusal
 }
 
 func selectionBrokerPolicyError(b *store.RuntimeBroker) *brokerPolicyError {

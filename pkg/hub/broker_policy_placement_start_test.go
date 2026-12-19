@@ -232,8 +232,8 @@ func TestBrokerPolicy_Placement_SelectProjectRuntimeBroker(t *testing.T) {
 		avail, err := srv.getAvailableBrokersForProject(ctx, project.ID)
 		require.NoError(t, err)
 
-		sel, refusal := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
-		assert.Empty(t, sel.BrokerID)
+		id, refusal := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
+		assert.Empty(t, id)
 		assert.Contains(t, refusal, brokerPolicySettingKey)
 		assert.Contains(t, refusal, "0 eligible")
 		assert.Contains(t, refusal, unmanaged.Name)
@@ -252,8 +252,8 @@ func TestBrokerPolicy_Placement_SelectProjectRuntimeBroker(t *testing.T) {
 
 		// Policy off: selects the single unmanaged provider as before.
 		setBrokerPolicyStateP4(t, srv, s, true, false)
-		selOff, refusalOff := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
-		assert.Equal(t, unmanaged.ID, selOff.BrokerID)
+		idOff, refusalOff := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
+		assert.Equal(t, unmanaged.ID, idOff)
 		assert.Empty(t, refusalOff)
 	})
 
@@ -288,8 +288,8 @@ func TestBrokerPolicy_Placement_SelectProjectRuntimeBroker(t *testing.T) {
 		avail, err := srv.getAvailableBrokersForProject(ctx, project.ID)
 		require.NoError(t, err)
 
-		sel, refusal := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
-		assert.Equal(t, approved.ID, sel.BrokerID)
+		id, refusal := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
+		assert.Equal(t, approved.ID, id)
 		assert.Empty(t, refusal)
 	})
 
