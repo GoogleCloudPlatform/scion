@@ -568,9 +568,13 @@ func (s *Server) evaluateH2MessagePolicies(ctx context.Context, w http.ResponseW
 // seam for interactive artifact app invocations (ptone/scion#12159). It runs
 // the same policy evaluator as evaluateH2MessagePolicies against canonical
 // action and input under the real viewer sender and owning agent recipient,
-// fails closed if a policy requires copying content, visible history, or
-// unsupported facts, and writes zero private data into chat audit or shadow
-// queues.
+// failing closed if a policy requires copying content, visible history, or
+// unsupported facts.
+//
+// Unlike ordinary chat admission (which honours per-policy on_uncertain and
+// on_failed outcomes), this seam intentionally fails closed on any non-Pass
+// evaluation class and never writes chat audit (MessagePolicyDecision) rows or
+// enqueues shadow evaluation jobs.
 func evaluateAppInputMessagePolicies(
 	ctx context.Context,
 	s *Server,
