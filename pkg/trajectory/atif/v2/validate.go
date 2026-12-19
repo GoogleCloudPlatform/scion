@@ -111,28 +111,36 @@ func compileSchemas() (*jsonschema.Schema, *jsonschema.Schema, error) {
 // wire ranges, extension namespace syntax, multi-environment names, root
 // lineage consistency, and inline ContentPart action_id resolution).
 func ValidateRecordJSON(data []byte) error {
+	_, err := validateAndParseRecordJSON(data)
+	return err
+}
+
+func validateAndParseRecordJSON(data []byte) (*AtifRecord, error) {
 	if err := rejectLoneUTF16Surrogates(data); err != nil {
-		return fmt.Errorf("ATIF-v2.0 record JSON validation failed: %w", err)
+		return nil, fmt.Errorf("ATIF-v2.0 record JSON validation failed: %w", err)
 	}
 	schema, _, err := compileSchemas()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("decode ATIF-v2.0 record JSON: %w", err)
+		return nil, fmt.Errorf("decode ATIF-v2.0 record JSON: %w", err)
 	}
 	if err := schema.Validate(v); err != nil {
-		return fmt.Errorf("ATIF-v2.0 record schema validation failed: %w", err)
+		return nil, fmt.Errorf("ATIF-v2.0 record schema validation failed: %w", err)
 	}
 	if err := validateRawIntegerRanges(v); err != nil {
-		return fmt.Errorf("ATIF-v2.0 record integer range validation failed: %w", err)
+		return nil, fmt.Errorf("ATIF-v2.0 record integer range validation failed: %w", err)
 	}
 	rec, err := ParseRecord(data)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return validateRecordSemantics(rec)
+	if err := validateRecordSemantics(rec); err != nil {
+		return nil, err
+	}
+	return rec, nil
 }
 
 // ValidateStepJSON strictly validates a single consolidated ATIF-v2.0 Step JSON
@@ -217,10 +225,7 @@ func ValidateTrajectoriesStream(r io.Reader) error {
 			continue
 		}
 
-		if err := ValidateRecordJSON(trimmed); err != nil {
-			return fmt.Errorf("line %d: %w", lineNum, err)
-		}
-		rec, err := ParseRecord(trimmed)
+		rec, err := validateAndParseRecordJSON(trimmed)
 		if err != nil {
 			return fmt.Errorf("line %d: %w", lineNum, err)
 		}
@@ -301,24 +306,37 @@ func ValidateTrajectoriesStream(r io.Reader) error {
 	}
 
 	// Cross-trajectory checks: step_count, parent cycles, and delta-mode parent step continuity.
+	// Detect parent_trajectory_id cycles via iterative 3-color DFS (0=unseen, 1=visiting, 2=done)
+	// so every trajectory is visited at most once in O(T) time and memory.
+	color := make(map[string]uint8, len(trajectoryOrder))
+	var path []string
 	for _, tid := range trajectoryOrder {
 		st := trajectories[tid]
 		if st.declaredCount != nil && *st.declaredCount != st.actualSteps {
 			return fmt.Errorf("trajectory %q: declared step_count %d does not match serialized step count %d", tid, *st.declaredCount, st.actualSteps)
 		}
-		// Detect parent_trajectory_id cycles.
-		visited := map[string]bool{tid: true}
-		curr := st.parentTrajID
-		for curr != "" {
-			if visited[curr] {
-				return fmt.Errorf("trajectory %q: parent_trajectory_id cycle detected at %q", tid, curr)
+		if color[tid] == 0 {
+			path = path[:0]
+			curr := tid
+			for curr != "" {
+				switch color[curr] {
+				case 1:
+					return fmt.Errorf("trajectory %q: parent_trajectory_id cycle detected at %q", tid, curr)
+				case 2:
+					curr = ""
+					continue
+				}
+				color[curr] = 1
+				path = append(path, curr)
+				parentSt, ok := trajectories[curr]
+				if !ok {
+					break
+				}
+				curr = parentSt.parentTrajID
 			}
-			visited[curr] = true
-			parent, ok := trajectories[curr]
-			if !ok {
-				break
+			for _, node := range path {
+				color[node] = 2
 			}
-			curr = parent.parentTrajID
 		}
 		// Delta mode: parent_steps_excluded == true requires parent trajectory
 		// to exist and supply steps covering [1 .. firstStepID-1].
@@ -366,32 +384,16 @@ func ValidateEventsStream(r io.Reader) error {
 	)
 
 	type trajEventState struct {
-		lastSeq    *int64
-		eventKinds map[string]eventKind
-		// Track which response_id owns each declared action_id, and the
-		// active response_id / action set per event for lightweight branch
-		// and cross-step action-ref checks.
-		actionOwnerResp    map[string]string
-		activeRespID       string
-		eventRespID        map[string]string
-		eventActiveActions map[string]*actionSetNode
-		activeActions      *actionSetNode
-		lastAgentRespID    string
-		lastAgentActions   *actionSetNode
-	}
-
-	getTraj := func(m map[string]*trajEventState, tid string) *trajEventState {
-		st, ok := m[tid]
-		if !ok {
-			st = &trajEventState{
-				eventKinds:         make(map[string]eventKind),
-				actionOwnerResp:    make(map[string]string),
-				eventRespID:        make(map[string]string),
-				eventActiveActions: make(map[string]*actionSetNode),
-			}
-			m[tid] = st
-		}
-		return st
+		lastSeq         *int64
+		eventKinds      map[string]eventKind
+		actionOwnerResp map[string]string
+		activeRespID    string
+		eventRespID     map[string]string
+		eventNode       map[string]*actionTreeNode
+		activeNode      *actionTreeNode
+		lastAgentRespID string
+		lastAgentNode   *actionTreeNode
+		roots           []*actionTreeNode
 	}
 
 	var (
@@ -399,7 +401,37 @@ func ValidateEventsStream(r io.Reader) error {
 		sawMeta      bool
 		forwardMinor bool
 		trajStates   = make(map[string]*trajEventState)
+		trajOrder    []string
 	)
+
+	getTraj := func(tid string) *trajEventState {
+		st, ok := trajStates[tid]
+		if !ok {
+			st = &trajEventState{
+				eventKinds:      make(map[string]eventKind),
+				actionOwnerResp: make(map[string]string),
+				eventRespID:     make(map[string]string),
+				eventNode:       make(map[string]*actionTreeNode),
+			}
+			trajStates[tid] = st
+			trajOrder = append(trajOrder, tid)
+		}
+		return st
+	}
+
+	attachNode := func(st *trajEventState, parent *actionTreeNode, added, checks []string) *actionTreeNode {
+		node := &actionTreeNode{
+			added:  added,
+			checks: checks,
+			hasAny: len(added) > 0 || (parent != nil && parent.hasAny),
+		}
+		if parent == nil {
+			st.roots = append(st.roots, node)
+		} else {
+			parent.children = append(parent.children, node)
+		}
+		return node
+	}
 
 	for {
 		line, _, err := readBoundedLine(br, MaxReaderLineBytes)
@@ -415,15 +447,14 @@ func ValidateEventsStream(r io.Reader) error {
 			continue
 		}
 
-		if err := rejectLoneUTF16Surrogates(trimmed); err != nil {
-			return fmt.Errorf("line %d: %w", lineNum, err)
-		}
-		rawObj, err := decodeObjectUseNumber(trimmed)
-		if err != nil {
-			return fmt.Errorf("line %d: %w", lineNum, err)
-		}
-
 		if !sawMeta {
+			if err := rejectLoneUTF16Surrogates(trimmed); err != nil {
+				return fmt.Errorf("line %d: %w", lineNum, err)
+			}
+			rawObj, err := decodeObjectUseNumber(trimmed)
+			if err != nil {
+				return fmt.Errorf("line %d: %w", lineNum, err)
+			}
 			if rawObj["type"] != RecordTypeMeta {
 				return fmt.Errorf("line %d: events stream must begin with type='meta'", lineNum)
 			}
@@ -451,14 +482,18 @@ func ValidateEventsStream(r io.Reader) error {
 
 		if forwardMinor {
 			// Forward-compatible ATIF-v2.x minor stream: accept unknown record
-			// types and unknown future fields/variants per SPEC.md.
+			// types and unknown future fields/variants per SPEC.md while still
+			// enforcing JSON object syntax and surrogate safety.
+			if err := rejectLoneUTF16Surrogates(trimmed); err != nil {
+				return fmt.Errorf("line %d: %w", lineNum, err)
+			}
+			if _, err := decodeObjectUseNumber(trimmed); err != nil {
+				return fmt.Errorf("line %d: %w", lineNum, err)
+			}
 			continue
 		}
 
-		if err := ValidateRecordJSON(trimmed); err != nil {
-			return fmt.Errorf("line %d: %w", lineNum, err)
-		}
-		rec, err := ParseRecord(trimmed)
+		rec, err := validateAndParseRecordJSON(trimmed)
 		if err != nil {
 			return fmt.Errorf("line %d: %w", lineNum, err)
 		}
@@ -476,7 +511,7 @@ func ValidateEventsStream(r io.Reader) error {
 				continue
 			}
 			tid := derefStr(rec.TrajectoryID)
-			st := getTraj(trajStates, tid)
+			st := getTraj(tid)
 
 			// Monotonic non-decreasing explicit event.seq per trajectory.
 			if ev.Seq != nil {
@@ -499,12 +534,12 @@ func ValidateEventsStream(r io.Reader) error {
 					if kind == evKindTrajectoryPatch {
 						return fmt.Errorf("line %d: trajectory %q branch.after_event_id %q cannot target a trajectory patch event", lineNum, tid, target)
 					}
-					// Restore active step response_id and action set from target event.
+					// Restore active step response_id and action tree node from target event.
 					st.activeRespID = st.eventRespID[target]
-					st.activeActions = st.eventActiveActions[target]
+					st.activeNode = st.eventNode[target]
 				} else {
 					st.activeRespID = ""
-					st.activeActions = nil
+					st.activeNode = nil
 				}
 			}
 
@@ -524,39 +559,45 @@ func ValidateEventsStream(r io.Reader) error {
 					// R9: late metrics-only agent event aliases its response_id
 					// to the most recent agent step's actions.
 					st.activeRespID = respID
-					st.activeActions = st.lastAgentActions
+					st.activeNode = st.lastAgentNode
 				} else if ev.Step.Source == "agent" {
 					sameStep := (respID != "" && respID == st.activeRespID) ||
-						(respID == "" && st.activeRespID == "" && !st.activeActions.isEmpty())
+						(respID == "" && st.activeRespID == "" && st.activeNode != nil && st.activeNode.hasAny)
 					if !sameStep {
 						st.activeRespID = respID
-						st.activeActions = nil
+						st.activeNode = nil
 					}
-					for _, act := range ev.Step.Actions {
-						if prevResp, exists := st.actionOwnerResp[act.ActionID]; exists && respID != "" && prevResp != "" && prevResp != respID {
-							return fmt.Errorf("line %d: trajectory %q duplicate action_id %q across distinct response_ids (%q vs %q)", lineNum, tid, act.ActionID, prevResp, respID)
-						}
-						if respID != "" {
-							st.actionOwnerResp[act.ActionID] = respID
+					var added []string
+					if len(ev.Step.Actions) > 0 {
+						added = make([]string, 0, len(ev.Step.Actions))
+						for _, act := range ev.Step.Actions {
+							if prevResp, exists := st.actionOwnerResp[act.ActionID]; exists && respID != "" && prevResp != "" && prevResp != respID {
+								return fmt.Errorf("line %d: trajectory %q duplicate action_id %q across distinct response_ids (%q vs %q)", lineNum, tid, act.ActionID, prevResp, respID)
+							}
+							if respID != "" {
+								st.actionOwnerResp[act.ActionID] = respID
+							}
+							added = append(added, act.ActionID)
 						}
 					}
-					st.activeActions = st.activeActions.withActions(ev.Step.Actions)
+					var checks []string
 					for _, part := range ev.Step.Content {
 						if part.ActionID != nil {
-							if !st.activeActions.contains(*part.ActionID) {
-								return fmt.Errorf("line %d: trajectory %q content action_id %q does not resolve in active step", lineNum, tid, *part.ActionID)
-							}
+							checks = append(checks, *part.ActionID)
 						}
 					}
+					if len(added) > 0 || len(checks) > 0 {
+						st.activeNode = attachNode(st, st.activeNode, added, checks)
+					}
 					st.lastAgentRespID = st.activeRespID
-					st.lastAgentActions = st.activeActions
+					st.lastAgentNode = st.activeNode
 				} else {
 					// Non-agent step closes any open agent step.
 					st.activeRespID = ""
-					st.activeActions = nil
+					st.activeNode = nil
 				}
 				st.eventRespID[ev.EventID] = st.activeRespID
-				st.eventActiveActions[ev.EventID] = st.activeActions
+				st.eventNode[ev.EventID] = st.activeNode
 			case ev.Action != nil:
 				st.eventKinds[ev.EventID] = evKindStepOrAction
 				actID := ev.Action.ActionID
@@ -571,16 +612,17 @@ func ValidateEventsStream(r io.Reader) error {
 				// this event so a later rewind onto this event restores them.
 				if ownerResp, exists := st.actionOwnerResp[actID]; exists && ownerResp != "" {
 					st.eventRespID[ev.EventID] = ownerResp
-					st.eventActiveActions[ev.EventID] = st.activeActions.withOne(actID)
+					st.eventNode[ev.EventID] = attachNode(st, st.activeNode, []string{actID}, nil)
 				} else {
-					st.activeActions = st.activeActions.withOne(actID)
+					node := attachNode(st, st.activeNode, []string{actID}, nil)
+					st.activeNode = node
 					st.eventRespID[ev.EventID] = st.activeRespID
-					st.eventActiveActions[ev.EventID] = st.activeActions
+					st.eventNode[ev.EventID] = node
 				}
 			case ev.Branch != nil:
 				st.eventKinds[ev.EventID] = evKindBranch
 				st.eventRespID[ev.EventID] = st.activeRespID
-				st.eventActiveActions[ev.EventID] = st.activeActions
+				st.eventNode[ev.EventID] = st.activeNode
 			}
 		}
 	}
@@ -588,63 +630,67 @@ func ValidateEventsStream(r io.Reader) error {
 	if !sawMeta {
 		return errors.New("ATIF-v2.0 events stream is empty (missing line-1 meta)")
 	}
+
+	// Verify all content[].action_id references via a single iterative DFS per
+	// trajectory using one mutable active-action hash set (O(N) time and memory).
+	for _, tid := range trajOrder {
+		if err := verifyActionTree(tid, trajStates[tid].roots); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
-// actionSetNode is an immutable persistent set node forming a parent-pointer
-// DAG of active action_ids. Sharing nodes across events avoids copying the
-// entire active action set on every event.
-type actionSetNode struct {
-	parent *actionSetNode
-	single string
-	many   map[string]struct{}
+// actionTreeNode records per-event action deltas and content[].action_id
+// lookups in an event tree so ValidateEventsStream can verify every branch
+// path in a single iterative DFS with one mutable map (O(N) time and memory).
+type actionTreeNode struct {
+	added    []string
+	checks   []string
+	children []*actionTreeNode
+	hasAny   bool
 }
 
-func (n *actionSetNode) isEmpty() bool {
-	return n == nil
-}
-
-func (n *actionSetNode) contains(id string) bool {
-	for cur := n; cur != nil; cur = cur.parent {
-		if cur.many != nil {
-			if _, ok := cur.many[id]; ok {
-				return true
+func verifyActionTree(tid string, roots []*actionTreeNode) error {
+	type frame struct {
+		node       *actionTreeNode
+		childIdx   int
+		entered    bool
+		newlyAdded []string
+	}
+	active := make(map[string]struct{})
+	var stack []frame
+	for _, root := range roots {
+		stack = append(stack[:0], frame{node: root})
+		for len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			if !top.entered {
+				top.entered = true
+				for _, id := range top.node.added {
+					if _, exists := active[id]; !exists {
+						active[id] = struct{}{}
+						top.newlyAdded = append(top.newlyAdded, id)
+					}
+				}
+				for _, chk := range top.node.checks {
+					if _, ok := active[chk]; !ok {
+						return fmt.Errorf("trajectory %q: content action_id %q does not resolve in active step", tid, chk)
+					}
+				}
 			}
-		} else if cur.single == id {
-			return true
+			if top.childIdx < len(top.node.children) {
+				child := top.node.children[top.childIdx]
+				top.childIdx++
+				stack = append(stack, frame{node: child})
+				continue
+			}
+			for _, id := range top.newlyAdded {
+				delete(active, id)
+			}
+			stack = stack[:len(stack)-1]
 		}
 	}
-	return false
-}
-
-func (n *actionSetNode) withOne(id string) *actionSetNode {
-	if n.contains(id) {
-		return n
-	}
-	return &actionSetNode{parent: n, single: id}
-}
-
-func (n *actionSetNode) withActions(acts []ActionEvent) *actionSetNode {
-	if len(acts) == 0 {
-		return n
-	}
-	if len(acts) == 1 {
-		return n.withOne(acts[0].ActionID)
-	}
-	var added map[string]struct{}
-	for _, a := range acts {
-		if n.contains(a.ActionID) {
-			continue
-		}
-		if added == nil {
-			added = make(map[string]struct{}, len(acts))
-		}
-		added[a.ActionID] = struct{}{}
-	}
-	if len(added) == 0 {
-		return n
-	}
-	return &actionSetNode{parent: n, many: added}
+	return nil
 }
 
 func derefStr(s *string) string {

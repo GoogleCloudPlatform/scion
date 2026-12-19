@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGeneratedTypesUpToDate(t *testing.T) {
@@ -544,6 +545,104 @@ func TestValidateEventsStream_BoundedMemoryOnManyActionsAndBranches(t *testing.T
 	if allocDelta > maxAllowedAlloc {
 		t.Fatalf("ValidateEventsStream allocated %d MiB (limit %d MiB) for %d actions + %d branches; expected bounded allocation",
 			allocDelta>>20, maxAllowedAlloc>>20, numActions, numBranches)
+	}
+}
+
+func TestValidateTrajectoriesStream_LinearChainAndCycles(t *testing.T) {
+	t.Run("50k_linear_chain_bounded_time", func(t *testing.T) {
+		const numTraj = 50000
+		var b strings.Builder
+		b.Grow(numTraj * 110)
+		b.WriteString(`{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}` + "\n")
+		b.WriteString(`{"type":"trajectory","trajectory_id":"t0","trajectory":{"agent":{"name":"a"}}}` + "\n")
+		for i := 1; i < numTraj; i++ {
+			b.WriteString(`{"type":"trajectory","trajectory_id":"t`)
+			b.WriteString(strconv.Itoa(i))
+			b.WriteString(`","trajectory":{"parent_trajectory_id":"t`)
+			b.WriteString(strconv.Itoa(i - 1))
+			b.WriteString(`","agent":{"name":"a"}}}` + "\n")
+		}
+		payload := b.String()
+
+		if _, _, err := compileSchemas(); err != nil {
+			t.Fatalf("compileSchemas: %v", err)
+		}
+		start := time.Now()
+		if err := ValidateTrajectoriesStream(strings.NewReader(payload)); err != nil {
+			t.Fatalf("ValidateTrajectoriesStream failed on 50k linear chain: %v", err)
+		}
+		elapsed := time.Since(start)
+		if elapsed > 5*time.Second {
+			t.Fatalf("ValidateTrajectoriesStream took %v on %d-trajectory chain (limit 5s)", elapsed, numTraj)
+		}
+	})
+
+	cycleCases := []struct {
+		name    string
+		payload string
+	}{
+		{
+			name: "self_parent",
+			payload: strings.Join([]string{
+				`{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}`,
+				`{"type":"trajectory","trajectory_id":"a","trajectory":{"parent_trajectory_id":"a","agent":{"name":"x"}}}`,
+			}, "\n") + "\n",
+		},
+		{
+			name: "two_cycle",
+			payload: strings.Join([]string{
+				`{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}`,
+				`{"type":"trajectory","trajectory_id":"a","trajectory":{"parent_trajectory_id":"b","agent":{"name":"x"}}}`,
+				`{"type":"trajectory","trajectory_id":"b","trajectory":{"parent_trajectory_id":"a","agent":{"name":"x"}}}`,
+			}, "\n") + "\n",
+		},
+		{
+			name: "cycle_reachable_from_tail",
+			payload: strings.Join([]string{
+				`{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}`,
+				`{"type":"trajectory","trajectory_id":"tail","trajectory":{"parent_trajectory_id":"a","agent":{"name":"x"}}}`,
+				`{"type":"trajectory","trajectory_id":"a","trajectory":{"parent_trajectory_id":"b","agent":{"name":"x"}}}`,
+				`{"type":"trajectory","trajectory_id":"b","trajectory":{"parent_trajectory_id":"a","agent":{"name":"x"}}}`,
+			}, "\n") + "\n",
+		},
+	}
+	for _, tc := range cycleCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateTrajectoriesStream(strings.NewReader(tc.payload)); err == nil {
+				t.Fatalf("ValidateTrajectoriesStream unexpectedly accepted %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestValidateEventsStream_LongActionChain(t *testing.T) {
+	const numActions = 80000
+	var b strings.Builder
+	b.Grow(numActions * 130)
+	b.WriteString(`{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}` + "\n")
+	b.WriteString(`{"type":"event","trajectory_id":"t1","event":{"event_id":"ev-0","timestamp":"2026-10-30T10:00:00Z","step":{"source":"agent","actions":[{"action_id":"a0","name":"t"}]}}}` + "\n")
+	for i := 1; i <= numActions; i++ {
+		id := strconv.Itoa(i)
+		b.WriteString(`{"type":"event","trajectory_id":"t1","event":{"event_id":"ev-`)
+		b.WriteString(id)
+		b.WriteString(`","timestamp":"2026-10-30T10:00:01Z","action":{"action_id":"a`)
+		b.WriteString(id)
+		b.WriteString(`","name":"t"}}}` + "\n")
+	}
+	// Verify content[].action_id lookup against both the earliest and latest action in the chain.
+	b.WriteString(`{"type":"event","trajectory_id":"t1","event":{"event_id":"ev-ref","timestamp":"2026-10-30T10:00:02Z","step":{"source":"agent","content":[{"type":"action","action_id":"a0"},{"type":"action","action_id":"a80000"}]}}}` + "\n")
+	payload := b.String()
+
+	if _, _, err := compileSchemas(); err != nil {
+		t.Fatalf("compileSchemas: %v", err)
+	}
+	start := time.Now()
+	if err := ValidateEventsStream(strings.NewReader(payload)); err != nil {
+		t.Fatalf("ValidateEventsStream failed on %d sequential action events: %v", numActions, err)
+	}
+	elapsed := time.Since(start)
+	if elapsed > 5*time.Second {
+		t.Fatalf("ValidateEventsStream took %v on %d sequential action events (limit 5s)", elapsed, numActions)
 	}
 }
 
