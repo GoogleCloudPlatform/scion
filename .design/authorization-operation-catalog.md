@@ -533,6 +533,7 @@
 - [broker.agent.launchreport](#brokeragentlaunchreport) — Record a broker's launch report for an agent it runs
 - [broker.agent.deliver](#brokeragentdeliver) — Relay one deliver-message flush from a broker to an agent it runs, over the agent's conduit session (design v2.22 deliver-message)
 - [broker.agent.workspacedownload](#brokeragentworkspacedownload) — Issue signed download URLs for the uploaded workspace files of an agent the broker runs
+- [broker.agent.workspaceupload](#brokeragentworkspaceupload) — Issue signed PUT URLs for uploading workspace files of a running agent the broker runs
 - [broker.agent.movebundle.uploadurl](#brokeragentmovebundleuploadurl) — Issue a signed PUT URL for one compressed part of an agent's move bundle
 - [broker.agent.movebundle.downloadurls](#brokeragentmovebundledownloadurls) — Issue signed GET URLs for the manifest parts of an agent's move bundle
 - [broker.messagefailures.report](#brokermessagefailuresreport) — Record buffered message delivery failures reported by a broker
@@ -20214,6 +20215,41 @@
 ### Exemptions
 
 - **internal_only:** The broker authenticates with its own HMAC credential for an agent assigned to it in a project it still provides for; no user permission applies (scope: broker self access) — waives: `base_permission`
+
+---
+
+## broker.agent.workspaceupload
+
+**Domain:** broker
+
+**Description:** Issue signed PUT URLs for uploading workspace files of a running agent the broker runs
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-upload` |
+
+**Principals:** `broker`
+
+**Credentials:** `broker_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** broker-self
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDisposition_EveryRoutePatternCovered`
+- `pkg/hub/workspacesync:TestHandleUpload_AuthzMatrix`
+
+### Exemptions
+
+- **internal_only:** The broker authenticates with its own HMAC credential for a running agent assigned to it in a project it still provides for; no user permission applies (scope: broker self access) — waives: `base_permission`
 
 ---
 

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
 	"github.com/stretchr/testify/assert"
@@ -62,7 +63,9 @@ func TestWorkspaceSyncFrom_BrokerReplyWithoutManifest_BadGateway(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, s, project := setupCreateAgentServer(t, &slowLaunchDispatcher{})
 	shortenSyncDispatchTimeout(t, 3*time.Second)
-	srv.SetStorage(newContentMockStorage("test-bucket"))
+	stor := newContentMockStorage("test-bucket")
+	stor.provider = storage.ProviderGCS
+	srv.SetStorage(stor)
 	agent := createSiteAgent(t, s, project, "sync-from-no-manifest", state.PhaseRunning, store.RunIntentRunning)
 	broker := connectFakeBroker(t, srv, agent.RuntimeBrokerID)
 	uploaded := answerBrokerUploadWith(t, broker, http.StatusOK, []byte(`{}`))

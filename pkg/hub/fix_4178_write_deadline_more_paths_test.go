@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
@@ -117,7 +118,9 @@ func TestSlowLifecycleSuspend_AfterWriteTimeout_GetsResponse(t *testing.T) {
 // channel; the fake broker answers after slowPathDelay.
 func TestSlowWorkspaceApplyRunning_AfterWriteTimeout_GetsResponse(t *testing.T) {
 	srv, s, project := setupSlowLaunchServer(t)
-	srv.SetStorage(newContentMockStorage("test-bucket"))
+	stor := newContentMockStorage("test-bucket")
+	stor.provider = storage.ProviderGCS
+	srv.SetStorage(stor)
 	agent := createSiteAgent(t, s, project, "slow-apply", state.PhaseRunning, store.RunIntentRunning)
 
 	broker := connectFakeBroker(t, srv, agent.RuntimeBrokerID)

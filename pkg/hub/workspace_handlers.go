@@ -190,7 +190,7 @@ func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request, a
 	stor := s.GetStorage()
 	storageURI := ""
 	if stor != nil {
-		storageURI = storage.WorkspaceStorageURI(stor.Provider(), s.HubID(), stor.Bucket(), agent.ProjectID, agentID)
+		storageURI = storage.WorkspaceStorageURI(stor.Provider(), s.HubID(), stor.Bucket(), agent.ProjectID, agent.ID)
 	}
 
 	// TODO: Fetch last sync info from storage metadata
@@ -244,17 +244,21 @@ func (s *Server) handleWorkspaceSyncFrom(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// Check storage is configured
+	// Check storage is configured and supports remote signed URLs
 	stor := s.GetStorage()
 	if stor == nil {
 		RuntimeError(w, "Storage not configured")
 		return
 	}
+	if !storage.SupportsRemoteSignedURLs(stor) {
+		writeError(w, http.StatusConflict, ErrCodeWorkspaceDownloadUnsupported, workspaceSyncUnsupportedMessage, nil)
+		return
+	}
 
-	// Get workspace storage path
-	storagePath := storage.WorkspaceStoragePath(s.HubID(), agent.ProjectID, agentID)
+	// Get workspace storage path (canonical agent.ID)
+	storagePath := storage.WorkspaceStoragePath(s.HubID(), agent.ProjectID, agent.ID)
 
-	// Tunnel request to Runtime Broker to upload workspace to GCS
+	// Tunnel request to Runtime Broker to upload workspace via Hub-issued signed URLs
 	cc := s.GetControlChannelManager()
 	if cc == nil {
 		RuntimeError(w, "Control channel not available")
@@ -263,6 +267,7 @@ func (s *Server) handleWorkspaceSyncFrom(w http.ResponseWriter, r *http.Request,
 
 	// Build request for Runtime Broker
 	uploadReq := RuntimeBrokerWorkspaceUploadRequest{
+		AgentID:         agent.ID,
 		Slug:            agentID, // agentID parameter is the URL slug
 		StoragePath:     storagePath,
 		ExcludePatterns: req.ExcludePatterns,
@@ -364,15 +369,27 @@ func (s *Server) handleWorkspaceSyncTo(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 
+	// Validate all file paths before touching storage
+	for _, file := range req.Files {
+		if err := validateWorkspaceSyncFilePath(file.Path); err != nil {
+			ValidationError(w, "invalid file path: "+err.Error(), nil)
+			return
+		}
+	}
+
 	// Check storage is configured
 	stor := s.GetStorage()
 	if stor == nil {
 		RuntimeError(w, "Storage not configured")
 		return
 	}
+	if agent.Phase != string(state.PhaseProvisioning) && !storage.SupportsRemoteSignedURLs(stor) {
+		writeError(w, http.StatusConflict, ErrCodeWorkspaceDownloadUnsupported, workspaceSyncUnsupportedMessage, nil)
+		return
+	}
 
-	// Get workspace storage path
-	storagePath := storage.WorkspaceStoragePath(s.HubID(), agent.ProjectID, agentID)
+	// Get workspace storage path (canonical agent.ID)
+	storagePath := storage.WorkspaceStoragePath(s.HubID(), agent.ProjectID, agent.ID)
 
 	// Check for existing files with matching hashes (incremental sync)
 	expires := time.Now().Add(SignedURLExpiry)
@@ -474,15 +491,27 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// Validate all manifest file paths before touching storage
+	for _, file := range req.Manifest.Files {
+		if err := validateWorkspaceSyncFilePath(file.Path); err != nil {
+			ValidationError(w, "invalid file path: "+err.Error(), nil)
+			return
+		}
+	}
+
 	// Check storage is configured
 	stor := s.GetStorage()
 	if stor == nil {
 		RuntimeError(w, "Storage not configured")
 		return
 	}
+	if agent.Phase != string(state.PhaseProvisioning) && !storage.SupportsRemoteSignedURLs(stor) {
+		writeError(w, http.StatusConflict, ErrCodeWorkspaceDownloadUnsupported, workspaceSyncUnsupportedMessage, nil)
+		return
+	}
 
-	// Get workspace storage path
-	storagePath := storage.WorkspaceStoragePath(s.HubID(), agent.ProjectID, agentID)
+	// Get workspace storage path (canonical agent.ID)
+	storagePath := storage.WorkspaceStoragePath(s.HubID(), agent.ProjectID, agent.ID)
 
 	// Verify all files exist in storage
 	for _, file := range req.Manifest.Files {
@@ -680,6 +709,7 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 	}
 
 	applyReq := RuntimeBrokerWorkspaceApplyRequest{
+		AgentID:     agent.ID,
 		Slug:        agentID, // agentID parameter is the URL slug
 		StoragePath: storagePath,
 		Manifest:    req.Manifest,
@@ -752,12 +782,29 @@ func generateWorkspaceUploadURLs(ctx context.Context, stor storage.Storage, stor
 	return uploadURLs, existingFiles, nil
 }
 
+// workspaceSyncUnsupportedMessage is the 409 message returned when a Hub's
+// storage backend cannot issue remote signed URLs (e.g. local storage).
+const workspaceSyncUnsupportedMessage = "This Hub's storage cannot issue workspace sync signed URLs; remote object storage (GCS or S3) is required"
+
+// validateWorkspaceSyncFilePath ensures a workspace sync file path is a clean
+// relative path and does not target an excluded workspace entry (such as .scion).
+func validateWorkspaceSyncFilePath(p string) error {
+	if err := transfer.ValidateRelPath(p); err != nil {
+		return err
+	}
+	if transfer.ExcludeWorkspaceObject(p) != transfer.WorkspaceObjectKept {
+		return errors.New("path is excluded from workspace sync")
+	}
+	return nil
+}
+
 // Runtime Broker request/response types for control channel tunneling
 
-// RuntimeBrokerWorkspaceUploadRequest is sent to Runtime Broker to upload workspace to GCS.
+// RuntimeBrokerWorkspaceUploadRequest is sent to Runtime Broker to upload workspace via signed URLs.
 type RuntimeBrokerWorkspaceUploadRequest struct {
+	AgentID         string   `json:"agentId,omitempty"`
 	Slug            string   `json:"slug"`
-	StoragePath     string   `json:"storagePath"`
+	StoragePath     string   `json:"storagePath,omitempty"`
 	ExcludePatterns []string `json:"excludePatterns,omitempty"`
 }
 
@@ -768,18 +815,19 @@ type RuntimeBrokerWorkspaceUploadResponse struct {
 	UploadedBytes int64              `json:"uploadedBytes"`
 }
 
-// RuntimeBrokerWorkspaceApplyRequest is sent to Runtime Broker to apply workspace from GCS.
+// RuntimeBrokerWorkspaceApplyRequest is sent to Runtime Broker to apply workspace via signed URLs.
 type RuntimeBrokerWorkspaceApplyRequest struct {
+	AgentID     string             `json:"agentId,omitempty"`
 	Slug        string             `json:"slug"`
-	StoragePath string             `json:"storagePath"`
+	StoragePath string             `json:"storagePath,omitempty"`
 	Manifest    *transfer.Manifest `json:"manifest"`
 }
 
 // RuntimeBrokerWorkspaceApplyResponse is the response from Runtime Broker after workspace apply.
 type RuntimeBrokerWorkspaceApplyResponse struct {
-	Applied      bool  `json:"applied"`
-	FilesApplied int   `json:"filesApplied"`
-	BytesApplied int64 `json:"bytesApplied"`
+	Applied          bool  `json:"applied"`
+	FilesApplied     int   `json:"filesApplied"`
+	BytesTransferred int64 `json:"bytesTransferred"`
 }
 
 // tunnelAgentWorkspaceRequest is tunnelWorkspaceRequest for a request

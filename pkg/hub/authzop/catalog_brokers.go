@@ -267,6 +267,32 @@ var brokerOperations = []OperationSpec{
 		Bearer: NonUser(),
 	},
 	{
+		ID:          "broker.agent.workspaceupload",
+		Domain:      "broker",
+		Description: "Issue signed PUT URLs for uploading workspace files of a running agent the broker runs",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-upload", Method: "POST", Response: ResponseCredential},
+		},
+		Principals:       []PrincipalKind{PrincipalBroker},
+		Credentials:      []CredentialKind{CredentialBrokerToken},
+		ResourceResolver: "broker-self",
+		Effects:          []SecurityEffect{EffectUpdateResource},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestBearerDisposition_EveryRoutePatternCovered"},
+			{Package: "pkg/hub/workspacesync", Function: "TestHandleUpload_AuthzMatrix"},
+		},
+		Exemptions: []Exemption{{
+			Kind:   ExemptionInternalOnly,
+			Reason: "The broker authenticates with its own HMAC credential for a running agent assigned to it in a project it still provides for; no user permission applies",
+			Scope:  "broker self access",
+			Waives: []WaivedObligation{WaiveBasePermission},
+		}},
+		Bearer: NonUser(),
+	},
+	{
 		ID:          "broker.agent.movebundle.uploadurl",
 		Domain:      "broker",
 		Description: "Issue a signed PUT URL for one compressed part of an agent's move bundle",

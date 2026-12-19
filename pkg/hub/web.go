@@ -3814,10 +3814,10 @@ func isCompressBypassPath(path string) bool {
 				switch segs[i+2] {
 				case "pty", "ports", "workspace", "pending-config", "labels":
 					return true
-				case "workspace-download":
-					// The broker-self signed workspace download
-					// (/api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-download)
-					// answers with signed object URLs.
+				case "workspace-download", "workspace-upload":
+					// The broker-self signed workspace download and upload
+					// (/api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-{download,upload})
+					// answer with signed object URLs.
 					return true
 				case "move-bundle":
 					// The broker-self move-bundle signed URL endpoints

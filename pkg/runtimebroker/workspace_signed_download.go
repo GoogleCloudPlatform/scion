@@ -137,11 +137,28 @@ type signedDownloadResult struct {
 	bytes int64
 }
 
+// signedDownloadTarget identifies the agent and Hub connection for a
+// signed-URL workspace download (shared by create-time bootstrap and
+// running-agent workspace/apply).
+type signedDownloadTarget struct {
+	AgentID       string
+	HubConnection string
+}
+
 // signedWorkspaceDownload downloads the agent's uploaded workspace files
 // into the staging directory dir through the Hub's signed URLs and returns
 // the relative paths it wrote and their total size. It never reads the
 // bucket with this broker's credentials.
 func (s *Server) signedWorkspaceDownload(ctx context.Context, req CreateAgentRequest, dir string) (signedDownloadResult, error) {
+	return s.signedWorkspaceDownloadTarget(ctx, signedDownloadTarget{
+		AgentID:       req.ID,
+		HubConnection: req.workspaceHubConn,
+	}, dir)
+}
+
+// signedWorkspaceDownloadTarget downloads the target agent's workspace files
+// into dir through the Hub's broker-self workspace-download signed URLs.
+func (s *Server) signedWorkspaceDownloadTarget(ctx context.Context, target signedDownloadTarget, dir string) (signedDownloadResult, error) {
 	st := s.signedDownload.resolved()
 	if st.fetchPage == nil {
 		st.fetchPage = s.fetchSignedWorkspacePage
@@ -151,7 +168,11 @@ func (s *Server) signedWorkspaceDownload(ctx context.Context, req CreateAgentReq
 		return signedDownloadResult{}, &signedDownloadError{Stage: "file", Page: 0, File: -1, Class: signedClassWrite}
 	}
 	defer func() { _ = root.Close() }()
-	d := &signedDownloader{st: st, req: req, root: root}
+	d := &signedDownloader{
+		st:   st,
+		req:  CreateAgentRequest{ID: target.AgentID, workspaceHubConn: target.HubConnection},
+		root: root,
+	}
 	if err := d.run(ctx); err != nil {
 		return signedDownloadResult{}, err
 	}
