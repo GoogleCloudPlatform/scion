@@ -241,6 +241,26 @@ func StampUsageRecordMap(
 	}
 }
 
+// ATIFV2ExtensionNamespace is the reverse-DNS extension namespace stamped onto
+// ATIF-v2.0 trajectory records to carry authoritative Scion run attribution.
+const ATIFV2ExtensionNamespace = "io.scion.trajectory"
+
+// StampATIFV2Extensions returns a new ATIF-v2.0 extensions map preserving all
+// non-reserved extension namespaces from existing while dropping any key that
+// case-insensitively matches ATIFV2ExtensionNamespace ("io.scion.trajectory"),
+// and sets ATIFV2ExtensionNamespace to the authoritative BuildATIFScionMeta map.
+func StampATIFV2Extensions(existing map[string]map[string]any, attr RunAttribution, parserVersion string) map[string]map[string]any {
+	out := make(map[string]map[string]any, len(existing)+1)
+	for k, v := range existing {
+		if strings.EqualFold(k, ATIFV2ExtensionNamespace) {
+			continue
+		}
+		out[k] = v
+	}
+	out[ATIFV2ExtensionNamespace] = BuildATIFScionMeta(attr, parserVersion)
+	return out
+}
+
 // StampATIFAgentExtra returns a new agent.extra map preserving non-reserved
 // keys from existing while dropping every key that case-insensitively matches
 // "scion", and sets "scion" to the authoritative BuildATIFScionMeta map.

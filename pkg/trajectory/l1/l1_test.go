@@ -56,6 +56,19 @@ func TestObjectPathsAndIDs(t *testing.T) {
 		t.Fatalf("ATIFObjectPath = %q, want %q", gotATIF, wantATIF)
 	}
 
+	gotATIFV2 := ATIFObjectPath("hub-1", "proj-1", "agent-1", "run-1", sk, "claude-2", 3, telemetrycontract.ATIFFileFormatJSONL, telemetrycontract.TrajectoryContentEncodingGzip)
+	wantATIFV2 := "hub-1/trajectories/v1/atif/project=proj-1/agent=agent-1/run=run-1/" + sk + ".pclaude-2.s3.atif.jsonl.gz"
+	if gotATIFV2 != wantATIFV2 {
+		t.Fatalf("ATIFObjectPath(jsonl) = %q, want %q", gotATIFV2, wantATIFV2)
+	}
+
+	if got := ATIFFileExtension("../evil", telemetrycontract.TrajectoryContentEncodingGzip); got != "json.gz" {
+		t.Fatalf("ATIFFileExtension(untrusted, gzip) = %q, want json.gz", got)
+	}
+	if got := ATIFFileExtension(telemetrycontract.ATIFFileFormatJSONL, "identity"); got != "jsonl" {
+		t.Fatalf("ATIFFileExtension(jsonl, identity) = %q, want jsonl", got)
+	}
+
 	gotMarker := CompletionMarkerObjectPath("hub-1", "proj-1", "agent-1", "run-1", "claude-1", 3)
 	wantMarker := "hub-1/trajectories/v1/atif/project=proj-1/agent=agent-1/run=run-1/sessions.pclaude-1.s3.json"
 	if gotMarker != wantMarker {
@@ -591,6 +604,25 @@ func TestStamping_CaseInsensitiveReservedKeysDropped(t *testing.T) {
 		scionMeta, ok := out["scion"].(map[string]any)
 		if !ok || scionMeta["hub_id"] != "hub-auth" || scionMeta["parser_version"] != "claude-1" {
 			t.Fatalf("unexpected agent.extra.scion: %+v", out["scion"])
+		}
+	})
+
+	t.Run("ATIF v2 extensions drops case-variant io.scion.trajectory keys", func(t *testing.T) {
+		existing := map[string]map[string]any{
+			"IO.Scion.Trajectory": {"hub_id": "evil-1"},
+			"io.scion.trajectory": {"hub_id": "evil-2"},
+			"com.vendor.custom":   {"keep": true},
+		}
+		out := StampATIFV2Extensions(existing, attr, "claude-2")
+		if _, exists := out["IO.Scion.Trajectory"]; exists {
+			t.Errorf("case-variant key IO.Scion.Trajectory survived StampATIFV2Extensions")
+		}
+		if out["com.vendor.custom"]["keep"] != true {
+			t.Errorf("com.vendor.custom = %+v, want keep=true", out["com.vendor.custom"])
+		}
+		scionMeta := out[ATIFV2ExtensionNamespace]
+		if scionMeta == nil || scionMeta["hub_id"] != "hub-auth" || scionMeta["parser_version"] != "claude-2" {
+			t.Fatalf("unexpected extensions[io.scion.trajectory]: %+v", scionMeta)
 		}
 	})
 }
