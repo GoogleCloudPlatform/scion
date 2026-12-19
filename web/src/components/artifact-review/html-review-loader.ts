@@ -53,13 +53,23 @@ export interface HTMLOverlayBubbleItem {
 
 export interface HTMLOverlayBubble {
   id: string;
+  groupKey: string;
   left: number;
   top: number;
   sharedCount: number;
   privateCount: number;
   emphasized: HTMLOverlayEmphasis;
   targetLabel: string;
+  threadIds: string[];
+  pendingIds: string[];
   items: HTMLOverlayBubbleItem[];
+}
+
+export interface HTMLTargetScope {
+  groupKey: string;
+  targetLabel: string;
+  threadIds: string[];
+  pendingIds: string[];
 }
 
 export interface HTMLOverlayModel {
@@ -225,6 +235,8 @@ export interface HTMLReviewPanelElement extends HTMLElement {
   handleGeometryFeedback(ev: HTMLGeometryEvent): void;
   selectThreadById(threadId: string): Promise<void>;
   focusPendingItem(pendingId: string): void;
+  openTargetScope(scope: HTMLTargetScope): Promise<void>;
+  clearTargetScope(restorePrior?: boolean): void;
   openSubmitDialog(): Promise<void>;
   openPageComment(): Promise<void>;
   clearActiveThread(): void;

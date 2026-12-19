@@ -535,7 +535,8 @@ test.describe('Mobile HTML review follow-up (#12135)', () => {
       await noteDialogA.locator('sl-button[variant="primary"]').click();
       await expect(noteTaA).toBeHidden();
 
-      // Open multi-thread bubble chooser on pricing-annual.
+      // Clicking the multi-thread bubble on pricing-annual opens the scoped rail directly
+      // with NO intermediate chooser popover (ptone/scion#12164).
       const annualBubble = pageA.locator(
         '.html-comment-bubble[data-bubble-id="tag:pricing-annual"]'
       );
@@ -543,40 +544,44 @@ test.describe('Mobile HTML review follow-up (#12135)', () => {
       await expect(annualBubble).toHaveAttribute('data-private-count', '1');
       await annualBubble.click();
 
-      const chooser = pageA.locator('.html-bubble-popover[data-popover-mode="chooser"]');
-      await expect(chooser).toBeVisible();
-      const chooserText = (await chooser.textContent()) ?? '';
-      expect(chooserText).toContain('Ada Reviewer (#1)');
-      expect(chooserText).toContain('Ada Reviewer (#2)');
-      expect(chooserText).toContain('Confirm enterprise seat cap');
-      expect(chooserText).toContain('Pending · only you');
-      expect(chooserText).not.toMatch(UUID_RE);
-      expect(chooserText).not.toContain('user:');
-      expect(chooserText).not.toContain('agent:');
+      await expect(pageA.locator('.html-bubble-popover[data-popover-mode="chooser"]')).toHaveCount(
+        0
+      );
+      const scopeHeading = pageA.locator('scion-html-review-panel [data-target-scope-heading]');
+      await expect(scopeHeading).toBeVisible();
+      await expect(scopeHeading).toContainText('3 threads');
+      await expect(scopeHeading).toBeFocused();
 
-      // Accessible names of chooser buttons contain no raw UIDs or thread IDs.
-      const chooserBtns = chooser.locator('.html-bubble-chooser-btn');
-      const btnCount = await chooserBtns.count();
-      expect(btnCount).toBe(4);
-      for (let i = 0; i < btnCount; i++) {
-        const text = (await chooserBtns.nth(i).textContent()) ?? '';
-        const aria = (await chooserBtns.nth(i).getAttribute('aria-label')) ?? '';
+      const scopedGutter = pageA.locator('scion-html-review-panel .gutter');
+      const scopedText = (await scopedGutter.textContent()) ?? '';
+      expect(scopedText).toContain('Ada Reviewer (#1)');
+      expect(scopedText).toContain('Ada Reviewer (#2)');
+      expect(scopedText).toContain('Confirm enterprise seat cap');
+      expect(scopedText).toContain('Pending · only you');
+      expect(scopedText).not.toMatch(UUID_RE);
+      expect(scopedText).not.toContain('user:');
+      expect(scopedText).not.toContain('agent:');
+
+      // Accessible names of scoped thread cards contain no raw UIDs or thread IDs.
+      const scopedCards = pageA.locator('scion-html-review-panel [data-thread-id]');
+      await expect(scopedCards).toHaveCount(3);
+      for (let i = 0; i < 3; i++) {
+        const text = (await scopedCards.nth(i).textContent()) ?? '';
+        const aria = (await scopedCards.nth(i).getAttribute('aria-label')) ?? '';
         expect(`${text} ${aria}`).not.toMatch(UUID_RE);
       }
 
-      // Click the distinct thread in chooser -> opens the exact right thread.
-      await chooser
-        .locator('.html-bubble-chooser-btn', { hasText: 'Confirm enterprise seat cap' })
-        .click();
+      // Click the distinct thread in the scoped rail -> opens the exact right thread.
+      await scopedCards.filter({ hasText: 'Confirm enterprise seat cap' }).click();
       await expect(pageA.locator('scion-html-review-panel [data-active-thread]')).toContainText(
         'Confirm enterprise seat cap'
       );
 
-      // Thread list also shows human-readable labels with no UIDs.
-      await pageA
-        .locator('scion-html-review-panel')
-        .getByRole('button', { name: /all threads/i })
-        .click();
+      // Back returns to the scoped list; All threads restores the full thread list.
+      await pageA.locator('scion-html-review-panel [data-action="back-from-detail"]').click();
+      await expect(scopeHeading).toBeVisible();
+      await pageA.locator('scion-html-review-panel [data-action="all-threads"]').click();
+      await expect(scopeHeading).toHaveCount(0);
       const gutterText =
         (await pageA.locator('scion-html-review-panel .gutter').textContent()) ?? '';
       expect(gutterText).toContain('Ada Reviewer (#1)');
