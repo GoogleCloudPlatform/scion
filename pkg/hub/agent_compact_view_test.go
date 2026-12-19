@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -309,6 +310,9 @@ func TestAgentCompactView_KeySetIsAllowlist(t *testing.T) {
 	require.NoError(t, f.store.CreateAgent(ctx, full))
 	setRawAgentTimes(t, f.store, full.ID, "2026-03-04 05:07:00 +0000 UTC", "2026-03-04 05:08:00 +0000 UTC", "2026-03-04 05:09:00 +0000 UTC")
 	seedAgentDeletion(t, f.store, full.ID, deleteSeed{state: store.DeletionStateDeleting, leaseIn: time.Hour})
+	f.srv.mu.Lock()
+	f.srv.applyBrandingLocked(&config.BrandingConfig{AgentAvatars: config.AgentAvatarsPocketBots})
+	f.srv.mu.Unlock()
 
 	var tagNames []string
 	rt := reflect.TypeOf(AgentCompactItem{})

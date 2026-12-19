@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery/schemas"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
@@ -632,6 +633,10 @@ type CreateAgentRequest struct {
 	// and before dispatch; never copied into AppliedConfig, CreateInputs, logs
 	// or audit payloads.
 	Secrets []AgentSecretInput `json:"secrets,omitempty"`
+	// Avatar specifies an optional explicit avatar assignment (family, body,
+	// palette) validated against the Hub's installed avatar catalog. When
+	// omitted, automatic project-wide unique assignment applies.
+	Avatar *avatars.ExplicitRequest `json:"avatar,omitempty"`
 }
 
 // GCPIdentityAssignment specifies GCP identity configuration for agent creation.
@@ -2290,6 +2295,14 @@ func (s *Server) createAgentInProject(
 		return
 	}
 
+	// Validate optional explicit avatar selection before any persistence.
+	if req.Avatar != nil && s.avatarService != nil {
+		if _, err := s.avatarService.ValidateExplicit(*req.Avatar); err != nil {
+			ValidationError(w, err.Error(), map[string]interface{}{"field": "avatar"})
+			return
+		}
+	}
+
 	// Validate create-time agent secrets before any persistence or existing-agent
 	// mutation (design §4.5 step 1). Both create routes reach it here.
 	validatedSecrets, secErr := s.validateCreateAgentSecrets(req.Secrets)
@@ -3591,6 +3604,13 @@ func (s *Server) createAgentInProject(
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	if req.Avatar != nil && s.avatarService != nil {
+		if _, err := s.avatarService.SetExplicit(ctx, agent.ProjectID, agent.ID, *req.Avatar); err != nil {
+			slog.WarnContext(ctx, "agent create: failed to persist explicit avatar; continuing",
+				"agent_id", agent.ID, "error", err)
+		}
+	}
+	agent.Avatar = resolveAgentAvatar(ctx, s, agent)
 	// cleanup rolls back the committed create through compensateAgentCreate
 	// (see cleanupFailedCreate) and reports a compensation correlation ID,
 	// or "" when the rollback succeeded.
@@ -5558,6 +5578,7 @@ func (s *Server) writeAgentResponse(w http.ResponseWriter, r *http.Request, agen
 	// Enrich agent with project and broker names
 	s.enrichAgent(ctx, agent, nil, nil)
 	s.setDeletionBlocksStart(ctx, agent)
+	agent.Avatar = resolveAgentAvatar(ctx, s, agent)
 	resolvedHarness, harnessCaps := s.resolveAgentHarnessCapabilities(ctx, agent)
 	var activitySince *time.Time
 	if agent.ActivitySince != nil {
@@ -5826,6 +5847,9 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		// ("auto" or "never"). Tier-T0 immediate metadata, gated by the
 		// lifecycle.never_suspend experiment.
 		SuspendPolicy *string `json:"suspendPolicy,omitempty"`
+		// Avatar specifies an optional explicit avatar assignment (family,
+		// body, palette) validated against the Hub's installed catalog.
+		Avatar *avatars.ExplicitRequest `json:"avatar,omitempty"`
 	}
 
 	// The body is read into a buffer, rather than decoded straight off
@@ -5960,6 +5984,13 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		}
 	}
 
+	if updates.Avatar != nil && s.avatarService != nil {
+		if _, err := s.avatarService.ValidateExplicit(*updates.Avatar); err != nil {
+			ValidationError(w, err.Error(), map[string]interface{}{"field": "avatar"})
+			return
+		}
+	}
+
 	// Refuse, before anything is written, a request that names a key the
 	// mutability table locks for this agent (agent_config_mutability.go):
 	// the same rule GET editability reports.
@@ -5968,7 +5999,7 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		resolvedHarness, _ := s.resolveAgentHarnessCapabilities(ctx, agent)
 		appliedFixed = appliedFixedValues(agent, resolvedHarness)
 	}
-	if ref := lockedPatchKeysFor(agent, heldEdits, presentAgentPatchKeys(updates.Name, updates.Labels, updates.Annotations, updates.TaskSummary, updates.GCPIdentity != nil, updates.ExplicitTimezone != nil, updates.SuspendPolicy != nil), rawFields, updates.Config, appliedFixed); ref != nil {
+	if ref := lockedPatchKeysFor(agent, heldEdits, presentAgentPatchKeys(updates.Name, updates.Labels, updates.Annotations, updates.TaskSummary, updates.GCPIdentity != nil, updates.ExplicitTimezone != nil, updates.SuspendPolicy != nil, updates.Avatar != nil), rawFields, updates.Config, appliedFixed); ref != nil {
 		writePatchRefusal(w, agent, ref, updates.Config != nil)
 		return
 	}
@@ -6523,7 +6554,19 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		s.auditPendingConfig(ctx, agent.ID, mutationTypeAgentPendingConfigDiscarded, pendingExperimentOff, pendingDiscardTriggerExperimentOff)
 	}
 
+	if updates.Avatar != nil && s.avatarService != nil {
+		if _, err := s.avatarService.SetExplicit(ctx, agent.ProjectID, agent.ID, *updates.Avatar); err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+	}
+	agent.Avatar = resolveAgentAvatar(ctx, s, agent)
+
 	disposition := agentUpdateDisposition(before, agent, configApplied, configHeldForReincarnate, timezoneChanged, saWrite != nil && saWrite.Assignment != nil)
+	if updates.Avatar != nil {
+		disposition.Applied = append(disposition.Applied, "avatar")
+		sort.Strings(disposition.Applied)
+	}
 	if len(configHeld) > 0 {
 		disposition.Held = configHeld
 	}
@@ -6552,7 +6595,7 @@ func isAutoSuspendInFlight(a *store.Agent) bool {
 
 // presentAgentPatchKeys lists the top-level wire keys an agent PATCH names,
 // by the same presence rules applyAgentUpdate writes them with.
-func presentAgentPatchKeys(name string, lbls, annotations map[string]string, taskSummary string, hasGCPIdentity, hasTimezone, hasSuspendPolicy bool) []string {
+func presentAgentPatchKeys(name string, lbls, annotations map[string]string, taskSummary string, hasGCPIdentity, hasTimezone, hasSuspendPolicy, hasAvatar bool) []string {
 	var keys []string
 	if name != "" {
 		keys = append(keys, "name")
@@ -6574,6 +6617,9 @@ func presentAgentPatchKeys(name string, lbls, annotations map[string]string, tas
 	}
 	if hasSuspendPolicy {
 		keys = append(keys, "suspendPolicy")
+	}
+	if hasAvatar {
+		keys = append(keys, "avatar")
 	}
 	return keys
 }
