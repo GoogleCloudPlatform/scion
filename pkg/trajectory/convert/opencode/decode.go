@@ -188,6 +188,7 @@ func decodeSnapshotDB(
 		curSessRow      sessionRow
 		curSessModel    string
 		curForceUnverif bool
+		curForkOriginID string
 
 		curMsg *messageAccum
 	)
@@ -204,6 +205,7 @@ func decodeSnapshotDB(
 			curSessModel,
 			curForceUnverif,
 			isCopied,
+			curForkOriginID,
 			emittedAny,
 		)
 		curMsg = nil
@@ -241,6 +243,10 @@ func decodeSnapshotDB(
 				subID = kit.CapIdentifier(sid, kit.DefaultMaxIdentifierBytes)
 			}
 			curSess = sink.sessions().Ensure(sid, relPath, isSub, parentNorm, subID)
+			curForkOriginID = ""
+			if curSessRow.forkSessionID != "" {
+				curForkOriginID = sink.sessions().NormalizeID(curSessRow.forkSessionID)
+			}
 
 			// Attach any pending failed-generation errors to the first ensured session.
 			if pendingErrors != nil && len(*pendingErrors) > 0 {
@@ -517,10 +523,11 @@ func emitMessage(
 	sessDefaultModel string,
 	forceUnverified bool,
 	isCopied bool,
+	forkOriginID string,
 	emittedAny *bool,
 ) error {
 	if sink.isV2() {
-		return emitMessageV2(sink, sess, msg, sessDefaultModel, forceUnverified, isCopied, emittedAny)
+		return emitMessageV2(sink, sess, msg, sessDefaultModel, forceUnverified, isCopied, forkOriginID, emittedAny)
 	}
 	em := sink.em
 	switch msg.msgType {
