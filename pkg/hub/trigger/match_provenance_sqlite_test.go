@@ -271,3 +271,168 @@ func TestDispatcher_MatchProvenanceParityWithPersistedRuleTrace(t *testing.T) {
 		assert.Nil(t, trigger.MatchProvenanceFromStoredTrace(fires.Items[0].RuleTrace, fires.Items[0].DecidedDialect))
 	})
 }
+
+// TestHandleFireRetryItem_PopulatesMatchFromStoredTrace verifies that the
+// retry drainer populates FireRequest.Match from the persisted trigger_fires
+// row's RuleTrace and DecidedDialect, and honours DecidedDialect when it does
+// not match any element in the stored trace.
+func TestHandleFireRetryItem_PopulatesMatchFromStoredTrace(t *testing.T) {
+	ctx := context.Background()
+	cs, projID, epID := setupRealFireRetryStore(t)
+	t0 := time.Date(2026, 12, 19, 9, 45, 0, 0, time.UTC)
+	clock := func() time.Time { return t0 }
+
+	storedTrace := triggerrule.EncodeRuleTrace(triggerrule.RuleTrace{
+		Elements: []triggerrule.RuleTraceElement{
+			{
+				Index:   1,
+				Dialect: "cel",
+				Class:   triggerrule.MatchClassMatched,
+			},
+			{
+				Index:          2,
+				Dialect:        "system_one",
+				Class:          triggerrule.MatchClassMatched,
+				ProvenanceData: map[string]any{"class": "success", "answer": true, "p_top": 0.81},
+			},
+			{
+				Index:          3,
+				Dialect:        "system_one",
+				Class:          triggerrule.MatchClassMatched,
+				ProvenanceData: map[string]any{"class": "success", "answer": "bug", "p_top": 0.94},
+			},
+		},
+	})
+
+	runRetryWithRow := func(t *testing.T, name, decidedDialect string) (*store.TriggerFire, hubfire.FireRequest) {
+		t.Helper()
+		targetID := uuid.NewString()
+		tr := &store.Trigger{
+			ID:             uuid.NewString(),
+			ProjectID:      projID,
+			Name:           "retry-match-" + name,
+			SourceKind:     store.TriggerSourceKindWebhook,
+			SourceID:       epID,
+			MatchTypes:     []string{"webhook.received"},
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + targetID + `","message":"hello","offline":"queue"}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         store.TriggerStatusActive,
+			CreatedAt:      t0,
+			UpdatedAt:      t0,
+		}
+		require.NoError(t, cs.CreateTrigger(ctx, tr))
+
+		ev := &store.TriggerEvent{
+			ID:         uuid.NewString(),
+			ProjectID:  projID,
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   epID,
+			Type:       "webhook.received",
+			Subject:    "crash on startup",
+			DedupKey:   "retry-match-" + name + "-" + uuid.NewString(),
+			Payload:    `{}`,
+			Status:     store.TriggerEventStatusPending,
+			OccurredAt: t0,
+			ReceivedAt: t0,
+			CreatedAt:  t0,
+		}
+		require.NoError(t, cs.CreateTriggerEvent(ctx, ev))
+
+		fire := &store.TriggerFire{
+			ID:             uuid.NewString(),
+			ProjectID:      projID,
+			TriggerID:      tr.ID,
+			EventID:        ev.ID,
+			Subject:        "crash on startup",
+			ActionType:     store.TriggerActionMessage,
+			DecidedDialect: decidedDialect,
+			RuleTrace:      storedTrace,
+			LeaseUntil:     t0.Add(10 * time.Minute),
+			StartedAt:      t0,
+			CreatedAt:      t0,
+		}
+		claimed, _, err := cs.ClaimTriggerFire(ctx, fire)
+		require.NoError(t, err)
+		require.True(t, claimed)
+
+		parked, capHit, err := cs.ParkTriggerFireWaiting(ctx, fire.ID, projID, targetID, "target not running", t0.Add(time.Hour), 100, 1000)
+		require.NoError(t, err)
+		require.True(t, parked)
+		require.False(t, capHit)
+
+		row, err := cs.GetTriggerFire(ctx, fire.ID)
+		require.NoError(t, err)
+		require.Equal(t, storedTrace, row.RuleTrace)
+		require.Equal(t, decidedDialect, row.DecidedDialect)
+
+		var (
+			mu          sync.Mutex
+			capturedReq hubfire.FireRequest
+			seen        bool
+		)
+		core := &fakeRetryCore{
+			fireFn: func(_ context.Context, req hubfire.FireRequest) hubfire.FireOutcome {
+				mu.Lock()
+				capturedReq = req
+				seen = true
+				mu.Unlock()
+				return hubfire.FireOutcome{
+					Status:        hubfire.FireStatusFired,
+					ResultRef:     "msg-" + fire.ID,
+					TargetAgentID: targetID,
+				}
+			},
+		}
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core:  core,
+			Store: cs,
+			Now:   clock,
+		})
+		require.NoError(t, err)
+
+		payloadBytes, err := json.Marshal(trigger.FireRetryQueuePayload{
+			Version: trigger.FireRetryQueuePayloadVersion,
+			FireID:  fire.ID,
+		})
+		require.NoError(t, err)
+
+		res := disp.HandleFireRetryItem(ctx, durablequeue.Item{
+			Seq:      1,
+			Kind:     trigger.FireRetryQueueKind,
+			DedupKey: trigger.FireRetryDedupPrefix + fire.ID,
+			Payload:  payloadBytes,
+			Attempts: 1,
+		}, nil)
+		require.True(t, res.Done, "retry dispatch result: %+v", res)
+		require.Equal(t, int32(1), core.fireCalls.Load())
+
+		mu.Lock()
+		defer mu.Unlock()
+		require.True(t, seen, "recording core must receive FireRequest")
+		return row, capturedReq
+	}
+
+	t.Run("deciding_system_one_element_populates_match", func(t *testing.T) {
+		row, req := runRetryWithRow(t, "deciding", "system_one")
+
+		want := trigger.MatchProvenanceFromStoredTrace(row.RuleTrace, row.DecidedDialect)
+		require.NotNil(t, want)
+		require.NotNil(t, req.Match)
+		assert.Equal(t, want, req.Match)
+		assert.Equal(t, "system_one", req.Match.Dialect)
+		assert.Equal(t, 3, req.Match.ElementIndex)
+		assert.Equal(t, "success", req.Match.Class)
+		assert.Equal(t, "bug", req.Match.Answer)
+		require.NotNil(t, req.Match.PTop)
+		assert.InDelta(t, 0.94, *req.Match.PTop, 1e-9)
+	})
+
+	t.Run("mismatched_decided_dialect_yields_nil_match", func(t *testing.T) {
+		row, req := runRetryWithRow(t, "mismatched-dialect", "unmatched_dialect")
+
+		assert.Nil(t, trigger.MatchProvenanceFromStoredTrace(row.RuleTrace, row.DecidedDialect))
+		assert.Nil(t, req.Match)
+	})
+}
