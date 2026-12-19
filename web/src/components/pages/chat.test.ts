@@ -1472,16 +1472,20 @@ describe('chat page — DM mute toggle', () => {
     expect(el.v2Conversation.muted).toBe(true);
   });
 
-  it('renders the bell as filled-through only while muted', () => {
-    const quiet = renderToFragment(
-      pageOnDM(true).renderDMMuteButton(pageOnDM(true).v2Conversation)
-    );
-    expect(quiet.querySelector('.dm-mute')?.getAttribute('name')).toBe('bell-slash');
+  it('renders the mute action with bell-slash only while muted', () => {
+    const quietPage = pageOnDM(true);
+    const quietMute = quietPage
+      .headerMoreActions(quietPage.v2Conversation)
+      .find((a: { id: string }) => a.id === 'mute');
+    expect(quietMute?.icon).toBe('bell-slash');
+    expect(quietMute?.label).toBe('Unmute conversation');
 
-    const loud = renderToFragment(
-      pageOnDM(false).renderDMMuteButton(pageOnDM(false).v2Conversation)
-    );
-    expect(loud.querySelector('.dm-mute')?.getAttribute('name')).toBe('bell');
+    const loudPage = pageOnDM(false);
+    const loudMute = loudPage
+      .headerMoreActions(loudPage.v2Conversation)
+      .find((a: { id: string }) => a.id === 'mute');
+    expect(loudMute?.icon).toBe('bell');
+    expect(loudMute?.label).toBe('Mute conversation');
   });
 });
 
@@ -4206,22 +4210,31 @@ describe('conversation header More menu', () => {
       'export-print',
       'export-clipboard',
     ]);
-    // Mobile has both the back button and the density dropdown.
-    expect(page.fullHeaderActionCount(conv)).toBe(11);
-    // Desktop omits the mobile back button while keeping density.
+    // Mobile has back + terminal + graph + stars + search + more + members.
+    expect(page.fullHeaderActionCount(conv)).toBe(7);
+    // Wide desktop shows terminal + graph in the toolbar, so the More menu
+    // omits them while still keeping density, promote, mute, chime, and export.
     page.isMobileLayout = false;
-    expect(page.headerMoreActions(conv).map((a: { id: string }) => a.id)).toEqual(
-      expect.arrayContaining(['density-dense', 'density-comfy', 'density-expanded'])
-    );
-    expect(page.fullHeaderActionCount(conv)).toBe(10);
+    expect(page.headerMoreActions(conv).map((a: { id: string }) => a.id)).toEqual([
+      'density-dense',
+      'density-comfy',
+      'density-expanded',
+      'promote',
+      'mute',
+      'chime',
+      'export-md',
+      'export-print',
+      'export-clipboard',
+    ]);
+    expect(page.fullHeaderActionCount(conv)).toBe(6);
     (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> }).__SCION_FEATURES__ = {
       'web.decisions': true,
     };
     try {
       // Agent DM counts +1 when web.decisions is on.
-      expect(page.fullHeaderActionCount(conv)).toBe(11);
+      expect(page.fullHeaderActionCount(conv)).toBe(7);
       // User-to-user DM never renders open decisions (+0).
-      expect(page.fullHeaderActionCount({ ...conv, peerKind: 'user' })).toBe(7);
+      expect(page.fullHeaderActionCount({ ...conv, peerKind: 'user' })).toBe(4);
     } finally {
       delete (window as unknown as { __SCION_FEATURES__?: unknown }).__SCION_FEATURES__;
     }
@@ -4231,6 +4244,214 @@ describe('conversation header More menu', () => {
     page.runHeaderMoreAction('export-md');
     expect(exportMarkdown).toHaveBeenCalledOnce();
     expect(page.headerSheetOpen).toBe(false);
+  });
+
+  it('shows only terminal, graph, decisions, star, search, More, and members at wide width, and folds terminal/graph at narrow width', () => {
+    (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> }).__SCION_FEATURES__ = {
+      'web.decisions': true,
+      'hub.mcp_client_auth': false,
+    };
+    try {
+      const page = createPage();
+      page.isMobileLayout = false;
+      page.headerWidth = 1000; // wide
+      page.projectChimeOn = true;
+      const conv = {
+        conversationKey: 'dm:agent:a:user:u',
+        projectId: 'p1',
+        projectSlug: 'proj-one',
+        peerProjectId: 'p1',
+        threadName: '',
+        defaultAgent: '',
+        isDM: true,
+        peerKind: 'agent',
+        peerId: 'a',
+        peerName: 'Coder',
+        muted: false,
+      };
+      page.v2Conversation = conv;
+
+      // Wide header: not compact; .header-secondary holds only terminal & graph;
+      // More actions sits between Search messages and Show/Hide members.
+      const wideHeader = renderToFragment(page.renderV2Conversation()).querySelector(
+        '.v2-thread-header'
+      );
+      expect(wideHeader).not.toBeNull();
+      expect(wideHeader!.classList.contains('compact')).toBe(false);
+
+      const wideSecondaryLabels = Array.from(
+        wideHeader!.querySelectorAll('.header-secondary sl-icon-button')
+      ).map((b) => b.getAttribute('label'));
+      expect(wideSecondaryLabels).toEqual(['Open terminal', 'Open in graph']);
+
+      // Direct toolbar children in order (decisions, star, search, More, members).
+      const wideActionChildren = Array.from(wideHeader!.querySelector('.header-actions')!.children);
+      const wideSummary = wideActionChildren.map((el) => {
+        if (el.classList.contains('header-secondary')) return 'secondary';
+        if (el.localName === 'scion-chat-open-decisions') return 'decisions';
+        if (el.localName === 'scion-chat-starred-list') return 'star';
+        if (el.querySelector('sl-icon-button[name="search"]')) return 'search';
+        if (el.querySelector('.header-more')) return 'more';
+        if (el.classList.contains('desktop-members')) return 'desktop-members';
+        if (el.classList.contains('mobile-members')) return 'mobile-members';
+        return el.localName;
+      });
+      expect(wideSummary).toEqual([
+        'secondary',
+        'decisions',
+        'star',
+        'search',
+        'more',
+        'desktop-members',
+        'mobile-members',
+      ]);
+
+      // Old standalone toolbar buttons must not exist anywhere in the header.
+      for (const removedLabel of [
+        'Display density',
+        'Promote to thread',
+        'Mute conversation',
+        'Unmute conversation',
+        'Options',
+        'Export conversation',
+        'MCP Authorization',
+      ]) {
+        expect(
+          wideHeader!.querySelector(`sl-icon-button[label="${removedLabel}"]`),
+          `removed toolbar button: ${removedLabel}`
+        ).toBeNull();
+      }
+
+      // Moved items are reachable in the always-present More menu.
+      const wideMenuValues = Array.from(
+        wideHeader!.querySelectorAll('.header-more sl-menu-item')
+      ).map((item) => item.getAttribute('value'));
+      expect(wideMenuValues).toEqual([
+        'density-dense',
+        'density-comfy',
+        'density-expanded',
+        'promote',
+        'mute',
+        'chime',
+        'export-md',
+        'export-print',
+        'export-clipboard',
+      ]);
+
+      // Narrow header: compact class hides .header-secondary (terminal & graph)
+      // and folds terminal & graph into the More menu.
+      page.headerWidth = 300;
+      const narrowHeader = renderToFragment(page.renderV2Conversation()).querySelector(
+        '.v2-thread-header'
+      );
+      expect(narrowHeader!.classList.contains('compact')).toBe(true);
+      const narrowMenuValues = Array.from(
+        narrowHeader!.querySelectorAll('.header-more sl-menu-item')
+      ).map((item) => item.getAttribute('value'));
+      expect(narrowMenuValues).toEqual([
+        'terminal',
+        'graph',
+        'density-dense',
+        'density-comfy',
+        'density-expanded',
+        'promote',
+        'mute',
+        'chime',
+        'export-md',
+        'export-print',
+        'export-clipboard',
+      ]);
+      // Decisions, star, search, More, and members remain outside .header-secondary.
+      expect(narrowHeader!.querySelector('scion-chat-open-decisions')).not.toBeNull();
+      expect(narrowHeader!.querySelector('scion-chat-starred-list')).not.toBeNull();
+      expect(narrowHeader!.querySelector('sl-icon-button[label="Search messages"]')).not.toBeNull();
+      expect(narrowHeader!.querySelector('.header-more')).not.toBeNull();
+      expect(narrowHeader!.querySelector('.desktop-members')).not.toBeNull();
+    } finally {
+      delete (window as unknown as { __SCION_FEATURES__?: unknown }).__SCION_FEATURES__;
+    }
+  });
+
+  it('preserves existing gating for More menu items across conversation types and feature flags', () => {
+    const page = createPage();
+    page.isMobileLayout = false;
+    page.headerWidth = 1000;
+
+    // User-to-user DM without projectId: only density, mute, and export.
+    const userDM = {
+      conversationKey: 'dm:user:u2:user:u1',
+      projectId: '',
+      projectSlug: '',
+      threadName: '',
+      defaultAgent: '',
+      isDM: true,
+      peerKind: 'user',
+      peerId: 'u2',
+      peerName: 'Ada',
+      muted: false,
+    };
+    page.v2Conversation = userDM;
+    expect(page.headerMoreActions(userDM).map((a: { id: string }) => a.id)).toEqual([
+      'density-dense',
+      'density-comfy',
+      'density-expanded',
+      'mute',
+      'export-md',
+      'export-print',
+      'export-clipboard',
+    ]);
+
+    // Group thread without default agent: density, chime, and export (no promote, no mute).
+    const thread = {
+      conversationKey: 'thread:p1:general',
+      projectId: 'p1',
+      projectSlug: 'p1',
+      threadName: 'general',
+      defaultAgent: '',
+      isDM: false,
+      peerKind: 'user',
+      peerId: '',
+      peerName: '',
+    };
+    page.v2Conversation = thread;
+    expect(page.headerMoreActions(thread).map((a: { id: string }) => a.id)).toEqual([
+      'density-dense',
+      'density-comfy',
+      'density-expanded',
+      'chime',
+      'export-md',
+      'export-print',
+      'export-clipboard',
+    ]);
+
+    // Agent DM with web.mcp_client_auth enabled surfaces MCP Authorization in the More menu only.
+    const agentDM = {
+      conversationKey: 'dm:agent:a:user:u',
+      projectId: 'p1',
+      peerProjectId: 'p1',
+      threadName: '',
+      defaultAgent: '',
+      isDM: true,
+      peerKind: 'agent',
+      peerId: 'a',
+      peerName: 'Coder',
+      muted: false,
+    };
+    page.v2Conversation = agentDM;
+    (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> }).__SCION_FEATURES__ = {
+      'hub.mcp_client_auth': true,
+    };
+    try {
+      expect(page.headerMoreActions(agentDM).map((a: { id: string }) => a.id)).toContain(
+        'mcp-auth'
+      );
+      const header = renderToFragment(page.renderV2Conversation()).querySelector(
+        '.v2-thread-header'
+      );
+      expect(header?.querySelector('.header-secondary [label="MCP Authorization"]')).toBeNull();
+    } finally {
+      delete (window as unknown as { __SCION_FEATURES__?: unknown }).__SCION_FEATURES__;
+    }
   });
 
   it('persists density dropdown selections and supports mobile default + explicit switching', async () => {
@@ -4288,14 +4509,14 @@ describe('conversation header More menu', () => {
       expect(page.getAttribute('data-density')).toBe('dense');
       expect(localStorage.getItem('scion.chat.density')).toBe('dense');
 
-      // Selecting Comfortable via the toolbar dropdown menu works and persists.
+      // Selecting Comfortable via the More dropdown menu works and persists.
       page.isMobileLayout = false;
       await page.updateComplete;
-      const densityMenu = page.shadowRoot?.querySelector('.density-toggle sl-menu');
-      expect(densityMenu).not.toBeNull();
-      const comfyItem = densityMenu?.querySelector('sl-menu-item[value="comfy"]');
+      const moreMenu = page.shadowRoot?.querySelector('.header-more sl-menu');
+      expect(moreMenu).not.toBeNull();
+      const comfyItem = moreMenu?.querySelector('sl-menu-item[value="density-comfy"]');
       expect(comfyItem).not.toBeNull();
-      densityMenu!.dispatchEvent(
+      moreMenu!.dispatchEvent(
         new CustomEvent('sl-select', { detail: { item: comfyItem }, bubbles: true, composed: true })
       );
       await page.updateComplete;
@@ -4349,26 +4570,9 @@ describe('conversation header More menu', () => {
       };
       await page.updateComplete;
 
-      // 1. Toolbar density dropdown: clicking Dense while unset on desktop
-      // (already checked as the desktop default). Simulate Shoelace 2.x
-      // flipping checked to false before firing sl-select.
-      const densityMenu = page.shadowRoot?.querySelector('.density-toggle sl-menu');
-      expect(densityMenu).not.toBeNull();
-      const denseItem = densityMenu?.querySelector('sl-menu-item[value="dense"]') as
-        | (HTMLElement & { checked?: boolean })
-        | null;
-      expect(denseItem).not.toBeNull();
-      expect(denseItem!.hasAttribute('checked')).toBe(true);
-      denseItem!.checked = false;
-      denseItem!.removeAttribute('checked');
-      densityMenu!.dispatchEvent(
-        new CustomEvent('sl-select', { detail: { item: denseItem }, bubbles: true, composed: true })
-      );
-      await page.updateComplete;
-      expect(denseItem!.checked).toBe(true);
-      expect(denseItem!.hasAttribute('checked')).toBe(true);
-
-      // 2. Compact header More dropdown: re-clicking the already-active density item.
+      // Header More dropdown: re-clicking the already-active density item
+      // while unset on desktop (already checked as the desktop default).
+      // Simulate Shoelace 2.x flipping checked to false before firing sl-select.
       const moreMenu = page.shadowRoot?.querySelector('.header-more sl-menu');
       expect(moreMenu).not.toBeNull();
       const moreDenseItem = moreMenu?.querySelector('sl-menu-item[value="density-dense"]') as
@@ -4881,8 +5085,9 @@ describe('chat page — cross-conversation star jump closes search', () => {
     expect(scrollToMessageById).toHaveBeenCalledWith('msg-same', true, true);
   });
 
-  it('anchors the export dropdown directly on sl-icon-button instead of a display:contents sl-tooltip', () => {
+  it('anchors the More actions dropdown directly on sl-icon-button instead of a display:contents sl-tooltip', () => {
     const el = createPage();
+    el.isMobileLayout = false;
     el.v2Conversation = {
       conversationKey: 'topic-1',
       projectId: 'p1',
@@ -4896,7 +5101,7 @@ describe('chat page — cross-conversation star jump closes search', () => {
     expect(header?.querySelector('sl-tooltip[slot="trigger"]')).toBeNull();
 
     const trigger = header?.querySelector(
-      'sl-dropdown > sl-icon-button[slot="trigger"][name="download"][label="Export conversation"]'
+      'sl-dropdown.header-more > sl-icon-button[slot="trigger"][name="three-dots-vertical"][label="More actions"]'
     );
     expect(trigger).not.toBeNull();
 
@@ -4908,7 +5113,7 @@ describe('chat page — cross-conversation star jump closes search', () => {
       | (HTMLElement & { disabled?: boolean; open?: boolean; hide?: () => Promise<void> })
       | null;
     expect(tooltip?.localName).toBe('sl-tooltip');
-    expect(tooltip?.getAttribute('content')).toBe('Export conversation');
+    expect(tooltip?.getAttribute('content')).toBe('More actions');
 
     // Opening the dropdown disables/hides the wrapping tooltip; closing re-enables it.
     const hideSpy = vi.fn().mockResolvedValue(undefined);

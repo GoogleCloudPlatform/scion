@@ -300,10 +300,10 @@ describe('phone conversation header — style contract', () => {
   });
 
   it('keeps the compact row rules minimal so header geometry stays stable', () => {
+    expect(decl(rules.get('.header-more'), 'display')).toBe('inline-flex');
     const allowed: Record<string, string[]> = {
       '.v2-thread-header.compact': ['flex-wrap', 'row-gap'],
       '.v2-thread-header.compact .header-secondary': ['display'],
-      '.v2-thread-header.compact .header-more': ['display'],
       '.v2-thread-header.compact .conv-title': ['flex'],
       '.v2-thread-header.compact .conv-agent-context': ['order', 'flex', 'margin-left'],
       '.v2-thread-header.compact .conv-agent-breadcrumb': ['font-size'],

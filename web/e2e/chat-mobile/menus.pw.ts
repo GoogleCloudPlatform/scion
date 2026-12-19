@@ -555,39 +555,40 @@ test.describe('on desktop, menus are clamped inside the viewport', () => {
     expect(Math.abs((menuBox?.y ?? -99) - at.y)).toBeLessThanOrEqual(1);
   });
 
-  test('export conversation dropdown anchors under its trigger at desktop and narrow widths and keeps hover tooltip', async ({
+  test('More actions dropdown anchors under its trigger at desktop and narrow widths, keeps hover tooltip, and exposes export items', async ({
     page,
   }, testInfo) => {
     onlyDesktop(testInfo);
     await openChatRail(page);
     await openGeneralThread(page);
 
-    async function assertExportDropdownAnchoredAndTooltipWorks(): Promise<void> {
+    async function assertMoreDropdownAnchoredAndTooltipWorks(): Promise<void> {
       const vp = viewport(page);
       const trigger = page.locator(
-        '.v2-thread-header sl-icon-button[name="download"][label="Export conversation"]'
+        '.v2-thread-header sl-icon-button[name="three-dots-vertical"][label="More actions"]'
       );
       await expect(trigger).toBeVisible();
 
       const triggerBox = await trigger.boundingBox();
-      if (!triggerBox) throw new Error('export trigger has no bounding box');
-      // Sanity: the download icon sits in the right half of the header, nowhere near (0, 0).
+      if (!triggerBox) throw new Error('More actions trigger has no bounding box');
+      // Sanity: the More icon sits in the right half of the header, nowhere near (0, 0).
       expect(triggerBox.x).toBeGreaterThan(200);
       expect(triggerBox.y).toBeGreaterThan(20);
 
-      // Hovering the trigger shows the Export conversation tooltip.
+      // Hovering the trigger shows the More actions tooltip.
       await trigger.hover();
-      const tooltipBody = page.locator(
-        '.v2-thread-header sl-tooltip[content="Export conversation"]'
-      );
+      const tooltipBody = page.locator('.v2-thread-header sl-tooltip[content="More actions"]');
       await expect(tooltipBody).toHaveAttribute('open', '');
 
-      // Clicking opens the export menu anchored directly beneath the trigger, not at (0, 0).
+      // Clicking opens the More menu anchored directly beneath the trigger, not at (0, 0).
       await trigger.click();
-      const menu = page.locator('.v2-thread-header sl-dropdown[open] sl-menu');
+      const menu = page.locator('.v2-thread-header sl-dropdown.header-more[open] sl-menu');
       await expect(menu).toBeVisible();
+      await expect(menu.getByRole('menuitem', { name: 'Download as Markdown' })).toBeVisible();
+      await expect(menu.getByRole('menuitem', { name: 'Print / Save as PDF' })).toBeVisible();
+      await expect(menu.getByRole('menuitem', { name: 'Copy to clipboard' })).toBeVisible();
       const menuBox = await menu.boundingBox();
-      if (!menuBox) throw new Error('export menu has no bounding box');
+      if (!menuBox) throw new Error('More menu has no bounding box');
 
       expect(menuBox.x).toBeGreaterThan(100);
       expect(menuBox.x).toBeGreaterThanOrEqual(0);
@@ -613,11 +614,11 @@ test.describe('on desktop, menus are clamped inside the viewport', () => {
     }
 
     // Desktop width (1440x900).
-    await assertExportDropdownAnchoredAndTooltipWorks();
+    await assertMoreDropdownAnchoredAndTooltipWorks();
 
     // Narrower desktop width where the header still renders the full action row
-    // (including the default-on web.decisions button without collapsing into More actions).
+    // (including the default-on web.decisions button).
     await page.setViewportSize({ width: 1024, height: 720 });
-    await assertExportDropdownAnchoredAndTooltipWorks();
+    await assertMoreDropdownAnchoredAndTooltipWorks();
   });
 });
