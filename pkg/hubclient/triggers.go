@@ -93,15 +93,6 @@ type TriggerService interface {
 
 	// Dialects returns the admitted-dialect capability list for authoring new trigger match rules.
 	Dialects(ctx context.Context) ([]TriggerDialectCapability, error)
-
-	// CreateChatBinding binds a group/topic conversation as a chat trigger source.
-	CreateChatBinding(ctx context.Context, conversationID string) (*ChatTriggerBinding, error)
-
-	// ListChatBindings lists bound conversations for the project's chat trigger source.
-	ListChatBindings(ctx context.Context) (*ListChatTriggerBindingsResponse, error)
-
-	// DeleteChatBinding unbinds a conversation from the project's chat trigger source.
-	DeleteChatBinding(ctx context.Context, idOrConversationID string) error
 }
 
 // TriggerEventService handles read-only trigger event operations scoped to a project.

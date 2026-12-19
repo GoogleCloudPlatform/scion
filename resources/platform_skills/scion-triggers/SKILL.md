@@ -303,9 +303,9 @@ scion trigger create --name triage-chat --chat <conversation-id> \
 <!-- chat-triggers -->
 ## Chat triggers (`--chat`)
 
-When `hub.chat_triggers` is enabled, triggers can watch a bound group/topic conversation for new messages (`--chat <conversation-id>` or `conv:<uuid>`; default `--type` is `chat.message.text`, or pass `--type chat.message.*` for text, events, and reactions).
+When `hub.chat_triggers` is enabled, triggers can watch group/topic conversations for new messages (`--chat <conversation-id>` or `conv:<uuid>`; default `--type` is `chat.message.text`, or pass `--type chat.message.*` for text, events, and reactions).
 
-- **Human-only binding prerequisite:** a human project participant with `trigger.create` must bind the conversation first with `scion trigger chat bind <conversation-id>` (group/topic conversations only; 1:1 DMs cannot be bound; `--chat` never binds implicitly). Agents can only list existing bindings with `scion trigger chat bindings` (alias `list`). When handing `scion trigger chat bind <conversation-id>` to a human via `--command-request`, pass `--project <slug>` and `--share-output`.
+- **Project-level chat source prerequisite:** a project administrator holding `trigger.chat_manage` must enable chat trigger sources for the project first (`--chat` never enables chat trigger sources implicitly).
 - **`--chat` flags:**
   - `--history <1..50>` and `--history-since <duration>` (`> 0` and `<= 24h`, e.g. `30m`, `2h`): chat-source `message` actions only; attach preceding conversation messages in `external_payload.history`.
   - `--include-agent-messages`: default `false` (agent-sent messages are ignored unless you opt in; guard on `event.actor.slug` or `event.actor.id` to avoid feedback loops).

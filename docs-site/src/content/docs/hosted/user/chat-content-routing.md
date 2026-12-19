@@ -13,23 +13,8 @@ Chat triggers require both `hub.triggers` and `hub.chat_triggers` to be enabled 
 
 A conversation emits `chat.message.*` trigger events **only** after a human project participant with `trigger.create` explicitly binds it to the project:
 
-- **Group conversations only:** direct (1:1) conversations cannot be bound.
-- **Explicit binding required:** `scion trigger create --chat <conversation>` never binds a conversation implicitly for any principal (human or agent). If the conversation is not bound yet, the Hub refuses the request and prints the bind command.
-- **Unbinding fails closed:** unbinding a conversation stops future event emission and fire-time authorization while leaving existing triggers and historical records intact.
-
-### 1. Bind a group conversation
-
-Run `scion trigger chat bind` as a human participant who holds `trigger.create` in the conversation's project:
-
-```bash
-scion trigger chat bind <conversation-id>
-```
-
-List active conversation bindings in the current project:
-
-```bash
-scion trigger chat bindings
-```
+- **Explicit project enablement required:** `scion trigger create --chat <conversation>` never enables chat trigger sources implicitly for any principal (human or agent). If the project's chat trigger source is not enabled yet, the Hub refuses the request.
+- **Disabling fails closed:** disabling chat trigger sources stops future event emission and fire-time authorization while leaving existing triggers and historical group records intact.
 
 ## Route messages with the CLI
 
