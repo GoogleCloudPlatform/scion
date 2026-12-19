@@ -117,12 +117,15 @@ export interface HTMLOverlayBubbleItem {
 
 export interface HTMLOverlayBubble {
   id: string;
+  groupKey: string;
   left: number;
   top: number;
   sharedCount: number;
   privateCount: number;
   emphasized: HTMLOverlayEmphasis;
   targetLabel: string;
+  threadIds: string[];
+  pendingIds: string[];
   items: HTMLOverlayBubbleItem[];
 }
 
@@ -615,12 +618,15 @@ export function computeHTMLOverlay(input: ComputeHTMLOverlayInput): HTMLOverlayM
       const top = Math.round(Math.max(FRAME_EDGE_PAD, Math.min(maxBubbleTop, rawTop)));
       rawBubbles.push({
         id: g.key,
+        groupKey: g.key,
         left,
         top,
         sharedCount: g.sharedCount,
         privateCount: g.privateCount,
         emphasized: g.emphasized,
         targetLabel: g.targetLabel,
+        threadIds: [...g.threadIds],
+        pendingIds: [...g.pendingIds],
         items: g.items,
       });
     }
@@ -636,9 +642,12 @@ export function computeHTMLOverlay(input: ComputeHTMLOverlayInput): HTMLOverlayM
         Math.abs(existing.left - b.left) < CLUSTER_DX &&
         Math.abs(existing.top - b.top) < CLUSTER_DY
       ) {
+        existing.groupKey = `${existing.groupKey}+${b.groupKey}`;
         existing.sharedCount += b.sharedCount;
         existing.privateCount += b.privateCount;
         existing.emphasized = strongestEmphasis(existing.emphasized, b.emphasized);
+        existing.threadIds = existing.threadIds.concat(b.threadIds);
+        existing.pendingIds = existing.pendingIds.concat(b.pendingIds);
         existing.items = existing.items.concat(b.items);
         if (existing.targetLabel !== b.targetLabel) {
           existing.targetLabel = `${existing.items.length} comments`;
