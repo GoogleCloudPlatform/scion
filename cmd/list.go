@@ -761,6 +761,9 @@ func hubAgentToAgentInfo(a hubclient.Agent) api.AgentInfo {
 		if info.HarnessAuth == "" && a.AppliedConfig.HarnessAuth != "" {
 			info.HarnessAuth = a.AppliedConfig.HarnessAuth
 		}
+		if info.Profile == "" && a.AppliedConfig.Profile != "" {
+			info.Profile = a.AppliedConfig.Profile
+		}
 		if info.TemplateContentHash == "" && a.AppliedConfig.TemplateHash != "" {
 			info.TemplateContentHash = a.AppliedConfig.TemplateHash
 		}
