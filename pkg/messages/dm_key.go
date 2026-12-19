@@ -23,8 +23,9 @@ import (
 
 // validDMKinds enumerates the principal kinds allowed in a DM key.
 var validDMKinds = map[string]bool{
-	"user":  true,
-	"agent": true,
+	"user":     true,
+	"agent":    true,
+	"delegate": true,
 }
 
 // DMConversationKey builds a deterministic, order-independent external
@@ -44,10 +45,10 @@ var validDMKinds = map[string]bool{
 func DMConversationKey(kindA, idA, kindB, idB string) (string, error) {
 	// No normalisation — reject non-canonical input.
 	if !validDMKinds[kindA] {
-		return "", fmt.Errorf("dm key: unknown kind %q (must be user or agent)", kindA)
+		return "", fmt.Errorf("dm key: unknown kind %q (must be user, agent, or delegate)", kindA)
 	}
 	if !validDMKinds[kindB] {
-		return "", fmt.Errorf("dm key: unknown kind %q (must be user or agent)", kindB)
+		return "", fmt.Errorf("dm key: unknown kind %q (must be user, agent, or delegate)", kindB)
 	}
 
 	uA, err := uuid.Parse(idA)
