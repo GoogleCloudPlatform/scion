@@ -1068,7 +1068,7 @@ describe('theme', () => {
     pane.terminal = realTerminal;
     delete (page as unknown as { session?: unknown }).session;
 
-    // The 9 chrome buttons across the three branches (the inactive window
+    // The 10 chrome buttons across the three branches (the inactive window
     // toggle has no class, so it is labelled by its parent).
     expect([...seen].sort()).toEqual([
       'active',
@@ -1079,6 +1079,7 @@ describe('theme', () => {
       'pane-action-btn toolbar-overflow-btn',
       'port-dropdown-trigger',
       'reconnect-btn',
+      'selection-hint-dismiss',
       'toggle-group > button',
     ]);
     expect(unstyled).toEqual([]);
@@ -3908,5 +3909,147 @@ describe('Exposed port links capability gate (ptone/scion#2939)', () => {
     } finally {
       openSpy.mockRestore();
     }
+  });
+});
+
+describe('Text selection hint (ptone/scion#7577)', () => {
+  const STORAGE_KEY = 'scion-terminal-selection-hint-dismissed';
+  let store: Map<string, string>;
+  let originalPlatformDescriptor: PropertyDescriptor | undefined;
+  let originalUaDataDescriptor: PropertyDescriptor | undefined;
+
+  function hintBar(): HTMLElement | null {
+    return (
+      page.shadowRoot?.querySelector<HTMLElement>('[data-testid="terminal-selection-hint"]') ?? null
+    );
+  }
+
+  function dismissButton(): HTMLButtonElement | null {
+    return (
+      page.shadowRoot?.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-selection-hint-dismiss"]'
+      ) ?? null
+    );
+  }
+
+  function setPlatform(platform: string): void {
+    Object.defineProperty(navigator, 'userAgentData', {
+      configurable: true,
+      value: undefined,
+    });
+    Object.defineProperty(navigator, 'platform', {
+      configurable: true,
+      value: platform,
+    });
+  }
+
+  beforeEach(() => {
+    store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    originalPlatformDescriptor = Object.getOwnPropertyDescriptor(navigator, 'platform');
+    originalUaDataDescriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgentData');
+    setPlatform('Linux x86_64');
+  });
+
+  afterEach(() => {
+    if (originalPlatformDescriptor) {
+      Object.defineProperty(navigator, 'platform', originalPlatformDescriptor);
+    } else {
+      delete (navigator as unknown as Record<string, unknown>).platform;
+    }
+    if (originalUaDataDescriptor) {
+      Object.defineProperty(navigator, 'userAgentData', originalUaDataDescriptor);
+    } else {
+      delete (navigator as unknown as Record<string, unknown>).userAgentData;
+    }
+  });
+
+  it('renders the Shift+drag selection hint below the terminal on non-macOS platforms', async () => {
+    await mountConnected();
+    const hint = hintBar();
+    expect(hint).not.toBeNull();
+    expect(hint!.textContent).toContain('Shift+drag to select text');
+    expect(hint!.textContent).not.toContain('Option');
+
+    const btn = dismissButton();
+    expect(btn).not.toBeNull();
+    expect(btn!.getAttribute('aria-label')).toBe('Dismiss selection hint');
+    expect(btn!.querySelector('sl-icon')?.getAttribute('name')).toBe('x-lg');
+  });
+
+  it('includes the Option+drag note on macOS platforms', async () => {
+    setPlatform('MacIntel');
+    await mountConnected();
+    const hint = hintBar();
+    expect(hint).not.toBeNull();
+    expect(hint!.textContent).toContain('Shift+drag');
+    expect(hint!.textContent).toContain('Option+drag');
+    expect(hint!.textContent).toContain('select text');
+  });
+
+  it('dismisses the hint, persists dismissal in localStorage, and syncs across panes', async () => {
+    await mountConnected();
+    expect(hintBar()).not.toBeNull();
+
+    // Pressing mousedown on the dismiss button prevents stealing focus from xterm.
+    const downEvent = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    dismissButton()!.dispatchEvent(downEvent);
+    expect(downEvent.defaultPrevented).toBe(true);
+
+    dismissButton()!.click();
+    await page.updateComplete;
+    expect(hintBar()).toBeNull();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('true');
+
+    // A newly mounted pane starts dismissed.
+    const other = document.createElement('scion-terminal-pane');
+    document.body.append(other);
+    await (other as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(
+      other.shadowRoot?.querySelector('[data-testid="terminal-selection-hint"]') ?? null
+    ).toBeNull();
+    other.remove();
+
+    // A retained pane re-read on setVisible(true) also picks up dismissal.
+    store.delete(STORAGE_KEY);
+    page.setVisible(true);
+    await page.updateComplete;
+    expect(hintBar()).not.toBeNull();
+
+    store.set(STORAGE_KEY, 'true');
+    page.setVisible(true);
+    await page.updateComplete;
+    expect(hintBar()).toBeNull();
+  });
+
+  it('does not render the hint in loading state', async () => {
+    await mountConnected();
+    const internal = page as unknown as { loading: boolean };
+    internal.loading = true;
+    await page.updateComplete;
+    expect(hintBar()).toBeNull();
+  });
+
+  it('handles unavailable localStorage without throwing', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      setItem: () => {
+        throw new Error('SecurityError');
+      },
+      removeItem: () => {
+        throw new Error('SecurityError');
+      },
+    });
+    await mountConnected();
+    expect(hintBar()).not.toBeNull();
+    expect(() => dismissButton()!.click()).not.toThrow();
+    await page.updateComplete;
+    expect(hintBar()).toBeNull();
   });
 });
