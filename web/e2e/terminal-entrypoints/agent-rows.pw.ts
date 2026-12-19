@@ -24,7 +24,13 @@ async function setupRows(page: Page): Promise<void> {
   });
   const agents = [
     { ...defaultAgents[agentA], activity: 'waiting_for_input' },
-    { ...defaultAgents[agentB], phase: 'suspended', name: 'beta'.repeat(16) },
+    {
+      ...defaultAgents[agentB],
+      phase: 'suspended',
+      activity: 'idle',
+      suspendReason: 'idle',
+      name: 'beta'.repeat(16),
+    },
   ].map((a) => ({ ...a, _capabilities: { actions: ['attach', 'lifecycle', 'delete'] } }));
   await setup(page, { agents: Object.fromEntries(agents.map((a) => [a.id, a])) });
 }
@@ -189,5 +195,33 @@ test('Display preferences still work when storage is unavailable', async ({ page
   await page.locator('.agent-options [value="colors"]').click();
   await expect(page.locator('.row-tools.colored')).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('scion-agent-colors'))).toBeNull();
+  expect(errors).toEqual([]);
+});
+
+test('project list keeps suspended actions beside the status on phones', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await setupRows(page);
+  await page.addInitScript(() => localStorage.setItem('scion-theme', 'dark'));
+  await page.goto('/projects/' + projectId, { waitUntil: 'domcontentloaded' });
+  const row = page.locator('tbody tr').filter({ has: page.locator('.agent-play[title="Resume"]') });
+  const badge = row.locator('scion-status-badge');
+  await expect(badge).toHaveAttribute('label', 'suspended · idle (idle)');
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [402, 390, 375, 360, 320]) {
+    await page.setViewportSize({ width, height: 874 });
+    await row.scrollIntoViewIfNeeded();
+    const status = await badge.boundingBox();
+    expect(status!.height).toBeLessThanOrEqual(44);
+    const buttons = row.locator('.agent-message, .agent-terminal, .agent-play, .agent-more');
+    await expect(buttons).toHaveCount(4);
+    for (const button of await buttons.all()) {
+      const box = await button.boundingBox();
+      expect(box!.width).toBeGreaterThanOrEqual(44);
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      expect(box!.x).toBeGreaterThanOrEqual(status!.x + status!.width);
+      expect(Math.abs(box!.y + box!.height / 2 - status!.y - status!.height / 2)).toBeLessThan(5);
+    }
+  }
   expect(errors).toEqual([]);
 });
