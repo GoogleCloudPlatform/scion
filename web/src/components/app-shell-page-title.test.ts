@@ -67,6 +67,7 @@ describe('app-shell page title with a query string', () => {
 
   it('returns real titles for Hub Resources and admin routes', () => {
     expect(titleFor('/settings')).toBe('Hub Resources');
+    expect(titleFor('/admin/branding')).toBe('Appearance');
     expect(titleFor('/admin/maintenance')).toBe('Maintenance');
     expect(titleFor('/admin/access-boundaries')).toBe('Access Constraints');
     expect(titleFor('/admin/access-boundaries/new')).toBe('New Access Constraint');

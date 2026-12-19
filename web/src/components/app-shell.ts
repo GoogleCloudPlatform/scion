@@ -90,7 +90,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/admin/server-config': 'Server Config',
   '/admin/access-settings': 'Access Settings',
   '/admin/operations-settings': 'Operations Settings',
-  '/admin/branding': 'Branding',
+  '/admin/branding': 'Appearance',
   '/admin/federation': 'Federation',
   '/admin/integrations': 'Integrations',
   '/admin/integrations/chat': 'Integrations',
