@@ -717,6 +717,161 @@ func hasSessionErrorCode(msgs []Message, code ErrorCode) bool {
 	return false
 }
 
+func TestLiveStaleEpochRejectedAcrossAllHandlers(t *testing.T) {
+	ctx := context.Background()
+	clk := newFakeClock()
+	sess, _, _, epoch1 := newConnectedSimSession(t, clk)
+
+	if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+		MessageID: "msg_ep", Sender: "build-red", Project: "red", Summary: "Epoch fenced", FrameCount: 20,
+	}); err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	pb1 := lastPlaybackStart(t, sess.OutboundMessages())
+
+	// Reconnect to epoch 2, resuming pb2 from seq 6.
+	sess.Disconnect()
+	ready2, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+		ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+		Cursor: &PlaybackCursor{
+			PlaybackID: pb1.PlaybackID, Generation: pb1.Generation,
+			LastAckedSeq: 3, CommittedSeq: 4, BufferedSeq: 5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("reconnect hello: %v", err)
+	}
+	epoch2 := ready2.Epoch
+	if epoch2 <= epoch1 {
+		t.Fatalf("expected epoch2 > epoch1, got %d <= %d", epoch2, epoch1)
+	}
+	pb2 := lastPlaybackStart(t, sess.OutboundMessages())
+
+	// Positive control: current-epoch message is accepted.
+	if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+		V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch2, Presence: PresenceActive, ActiveView: "voice",
+	}); err != nil {
+		t.Fatalf("current-epoch activity.update failed: %v", err)
+	}
+
+	framesBefore := len(framesForStream(sess.OutboundFrames(), pb2.StreamID))
+
+	cases := []struct {
+		name string
+		call func() error
+	}{
+		{
+			name: "playback_ack_progress",
+			call: func() error {
+				return sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+					V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch1,
+					PlaybackID: pb2.PlaybackID, Generation: pb2.Generation, Seq: 17, Status: PlaybackAckProgress,
+				})
+			},
+		},
+		{
+			name: "playback_ack_completed",
+			call: func() error {
+				return sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+					V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch1,
+					PlaybackID: pb2.PlaybackID, Generation: pb2.Generation, Seq: 19, Status: PlaybackAckCompleted,
+				})
+			},
+		},
+		{
+			name: "session_cancel",
+			call: func() error {
+				return sess.HandleSessionCancel(SessionCancelMessage{
+					V: ProtocolVersion, Type: TypeSessionCancel, Epoch: epoch1,
+					Generation: pb2.Generation, PlaybackID: pb2.PlaybackID, Reason: "stale_cancel",
+				})
+			},
+		},
+		{
+			name: "card_action_dismiss",
+			call: func() error {
+				return sess.HandleCardAction(ctx, CardActionMessage{
+					V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch1,
+					MessageID: "msg_ep", Action: CardActionDismissed,
+				})
+			},
+		},
+		{
+			name: "input_start",
+			call: func() error {
+				return sess.HandleInputStart(InputStartMessage{
+					V: ProtocolVersion, Type: TypeInputStart, Epoch: epoch1,
+					UtteranceID: "utt_stale", StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+				}, "req_stale", "stale")
+			},
+		},
+		{
+			name: "input_end",
+			call: func() error {
+				return sess.HandleInputEnd(ctx, InputEndMessage{
+					V: ProtocolVersion, Type: TypeInputEnd, Epoch: epoch1,
+					UtteranceID: "utt_stale", StreamID: 1, Disposition: InputDispositionDiscard, Reason: InputEndCancel,
+				})
+			},
+		},
+		{
+			name: "activity_update_away",
+			call: func() error {
+				return sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+					V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch1, Presence: PresenceAway,
+				})
+			},
+		},
+		{
+			name: "session_close",
+			call: func() error {
+				return sess.HandleClose(SessionCloseMessage{
+					V: ProtocolVersion, Type: TypeSessionClose, Epoch: epoch1, Code: CloseCodeNormal,
+				})
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msgsBefore := len(sess.OutboundMessages())
+			if err := tc.call(); err == nil {
+				t.Fatalf("expected stale-epoch %s to be rejected", tc.name)
+			}
+			if !hasSessionErrorCode(sess.OutboundMessages()[msgsBefore:], ErrCodeStaleEpoch) {
+				t.Fatalf("expected ErrCodeStaleEpoch for %s", tc.name)
+			}
+		})
+	}
+
+	// Verify live state was completely untouched by all stale-epoch calls.
+	if got := len(framesForStream(sess.OutboundFrames(), pb2.StreamID)); got != framesBefore {
+		t.Fatalf("stale-epoch calls mutated credit window: got %d frames, want %d", got, framesBefore)
+	}
+	rec, ok := sess.Reply("msg_ep")
+	if !ok || rec.Completed || rec.Dismissed {
+		t.Fatalf("stale-epoch calls must not consume or dismiss reply: %+v", rec)
+	}
+
+	// Positive control: current-epoch playback is still live and completable.
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch2,
+		PlaybackID: pb2.PlaybackID, Generation: pb2.Generation, Seq: 17, Status: PlaybackAckProgress,
+	}); err != nil {
+		t.Fatalf("current-epoch progress ack failed: %v", err)
+	}
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch2,
+		PlaybackID: pb2.PlaybackID, Generation: pb2.Generation, Seq: 19, Status: PlaybackAckCompleted,
+	}); err != nil {
+		t.Fatalf("current-epoch completed ack failed: %v", err)
+	}
+	if rec, _ := sess.Reply("msg_ep"); !rec.Completed {
+		t.Fatalf("expected msg_ep completed under current epoch")
+	}
+}
+
 // --- Test helpers ---
 
 func findToolResult(t *testing.T, msgs []Message, reqID string) ToolResultMessage {
