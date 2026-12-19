@@ -91,6 +91,46 @@ type snapshotGroup struct {
 	gens    []convert.File
 }
 
+type snapshotSink struct {
+	em            *kit.Emitter
+	emV2          *kit.EmitterV2
+	seenActionIDs map[string]map[string]int
+}
+
+func (s *snapshotSink) isV2() bool { return s.emV2 != nil }
+
+func (s *snapshotSink) sessions() *kit.SessionTracker {
+	if s.emV2 != nil {
+		return s.emV2.Sessions()
+	}
+	return s.em.Sessions()
+}
+
+func (s *snapshotSink) emitUsage(rec telemetrycontract.UsageRecordInput) error {
+	if s.emV2 != nil {
+		return s.emV2.EmitUsage(rec)
+	}
+	return s.em.EmitUsage(rec)
+}
+
+// uniqueActionID guarantees action_id uniqueness within a trajectory for ATIF-v2.0.
+func (s *snapshotSink) uniqueActionID(sessionID, baseID string) string {
+	if s.seenActionIDs == nil {
+		s.seenActionIDs = make(map[string]map[string]int)
+	}
+	perSess := s.seenActionIDs[sessionID]
+	if perSess == nil {
+		perSess = make(map[string]int)
+		s.seenActionIDs[sessionID] = perSess
+	}
+	n := perSess[baseID]
+	perSess[baseID] = n + 1
+	if n == 0 {
+		return baseID
+	}
+	return kit.CapIdentifier(fmt.Sprintf("%s#%d", baseID, n+1), kit.DefaultMaxIdentifierBytes)
+}
+
 // Convert transforms a run's OpenCode 2.x allowlist_copy SQLite snapshots into
 // canonical Track 2 L1 usage_record, atif_step, and session_meta records.
 func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(convert.Record) error) error {
@@ -104,6 +144,15 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		return err
 	}
 
+	sink := &snapshotSink{em: em}
+	agentVersion, err := runConvertSnapshots(ctx, in, c.opts, sink)
+	if err != nil {
+		return err
+	}
+	return em.EmitAllSessionMeta(agentVersion, nil)
+}
+
+func runConvertSnapshots(ctx context.Context, in convert.Input, opts Options, sink *snapshotSink) (string, error) {
 	sorted := kit.SortFiles(in.Files)
 
 	groupIdx := make(map[string]int)
@@ -136,15 +185,15 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	}
 
 	for _, f := range unsupported {
-		sess := em.Sessions().Ensure(fallbackSessionID, f.NativeRelativePath, false, "", "")
+		sess := sink.sessions().Ensure(fallbackSessionID, f.NativeRelativePath, false, "", "")
 		sess.RecordParseError(fmt.Sprintf("unsupported artifact kind %q for %s", f.Kind, path.Base(f.NativeRelativePath)))
 	}
 
-	remainingWorkDirBytes := c.opts.MaxWorkDirBytes
+	remainingWorkDirBytes := opts.MaxWorkDirBytes
 	if remainingWorkDirBytes <= 0 {
 		remainingWorkDirBytes = defaultMaxWorkDirBytes
 	}
-	maxSnapshotBytes := c.opts.MaxSnapshotBytes
+	maxSnapshotBytes := opts.MaxSnapshotBytes
 	if maxSnapshotBytes <= 0 {
 		maxSnapshotBytes = defaultMaxSnapshotBytes
 	}
@@ -153,7 +202,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 
 	for _, grp := range groups {
 		if err := ctx.Err(); err != nil {
-			return err
+			return "", err
 		}
 
 		stableName := path.Base(grp.relPath)
@@ -166,7 +215,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 
 		for _, f := range grp.gens {
 			if err := ctx.Err(); err != nil {
-				return err
+				return "", err
 			}
 
 			mat, err := materializeSnapshot(
@@ -181,7 +230,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 			)
 			if err != nil {
 				if ctx.Err() != nil {
-					return ctx.Err()
+					return "", ctx.Err()
 				}
 				pendingErrors = append(pendingErrors, fmt.Sprintf("gen %d: %s", f.Generation, sanitizeSnapshotError(err.Error(), "", in.WorkDir, stableName)))
 				continue
@@ -192,25 +241,25 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 				dbPath := mat.DBPath
 				mat.Close()
 				if ctx.Err() != nil {
-					return ctx.Err()
+					return "", ctx.Err()
 				}
 				pendingErrors = append(pendingErrors, fmt.Sprintf("gen %d: %s", f.Generation, sanitizeSnapshotError(err.Error(), dbPath, in.WorkDir, stableName)))
 				continue
 			}
 
 			var emittedAny bool
-			decodeErr := decodeSnapshotDB(ctx, db, grp.relPath, in.HarnessVersion, em, &pendingErrors, &firstDBVersion, &emittedAny)
+			decodeErr := decodeSnapshotDB(ctx, db, grp.relPath, in.HarnessVersion, sink, &pendingErrors, &firstDBVersion, &emittedAny)
 			dbPath := mat.DBPath
 			_ = db.Close()
 			mat.Close()
 
 			if decodeErr != nil {
 				if ctx.Err() != nil {
-					return ctx.Err()
+					return "", ctx.Err()
 				}
 				var fatalEmit *fatalEmitError
 				if isFatalEmitError(decodeErr, &fatalEmit) {
-					return fatalEmit.err
+					return "", fatalEmit.err
 				}
 				// Record sanitized parse error. Only fall back to an older
 				// generation if this generation has not already emitted records
@@ -230,7 +279,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		// Attach any remaining generation errors (e.g. all generations failed,
 		// or valid DB had zero sessions) to a deterministic fallback session.
 		if len(pendingErrors) > 0 || !decoded {
-			sess := em.Sessions().Ensure(fallbackSessionID, grp.relPath, false, "", "")
+			sess := sink.sessions().Ensure(fallbackSessionID, grp.relPath, false, "", "")
 			for _, msg := range pendingErrors {
 				sess.RecordParseError(msg)
 			}
@@ -241,5 +290,5 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		kit.FirstNonEmpty(strings.TrimSpace(in.HarnessVersion), firstDBVersion),
 		kit.DefaultMaxIdentifierBytes,
 	)
-	return em.EmitAllSessionMeta(agentVersion, nil)
+	return agentVersion, nil
 }
