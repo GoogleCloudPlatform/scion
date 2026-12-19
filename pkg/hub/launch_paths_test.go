@@ -98,7 +98,7 @@ func TestCreateAgent_AsyncLaunch(t *testing.T) {
 	})
 
 	// Flag off with opt-in, and flag on without opt-in, are synchronous and
-	// answer the pre-change shape: only the agent, no launch view.
+	// answer the synchronous create shape: agent and brokerSelectionTier, no launch view.
 	for _, tc := range []struct {
 		name  string
 		flag  bool
@@ -122,7 +122,7 @@ func TestCreateAgent_AsyncLaunch(t *testing.T) {
 			for k := range top {
 				keys = append(keys, k)
 			}
-			assert.ElementsMatch(t, []string{"agent"}, keys)
+			assert.ElementsMatch(t, []string{"agent", "brokerSelectionTier"}, keys)
 			var agentJSON map[string]json.RawMessage
 			require.NoError(t, json.Unmarshal(top["agent"], &agentJSON))
 			assert.NotContains(t, agentJSON, "launch")
