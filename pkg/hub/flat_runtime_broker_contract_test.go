@@ -199,13 +199,13 @@ func TestFlatCreate_CheckPrecedence(t *testing.T) {
 		f.project.Labels = map[string]string{store.LabelWorkspaceMode: string(store.SharingModeEmptyPerAgent)}
 		require.NoError(t, f.s.UpdateProject(ctx, f.project))
 		rec := f.create(t, map[string]interface{}{"name": "p1", "runtimeBrokerId": f.flat.ID, "task": "t",
-			"profile": "local", "expectedRuntimeTargetId": "other"})
+			"expectedRuntimeTargetId": "other"})
 		requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeUnsupportedCapability)
 		// With the capability present, the flat refusal is runtime_target_mismatch.
 		f.flat.Capabilities.EmptyPerAgentWorkspace = true
 		require.NoError(t, f.s.UpdateRuntimeBroker(ctx, f.flat))
 		rec = f.create(t, map[string]interface{}{"name": "p1", "runtimeBrokerId": f.flat.ID, "task": "t",
-			"profile": "local", "expectedRuntimeTargetId": "other"})
+			"expectedRuntimeTargetId": "other"})
 		requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetMismatch)
 		f.noAgentWritten(t, "p1")
 	})
@@ -568,11 +568,11 @@ func TestFlatCreate_UnlinkedFlatRowNotReachedThroughDefaults(t *testing.T) {
 }
 
 func TestFlatCreate_AuthorizationBeforeFlatChecks(t *testing.T) {
-	// Fixture: a linked flat row, experiment off, with a profile and a
-	// mismatching expected target: every flat check would fail.
+	// Fixture: a linked flat row, experiment off, with a mismatching expected
+	// target: flat checks would fail.
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: false, linkFlat: true})
 	body := map[string]interface{}{"name": "authz-first", "runtimeBrokerId": f.flat.ID, "task": "t",
-		"profile": "local", "expectedRuntimeTargetId": "other"}
+		"expectedRuntimeTargetId": "other"}
 	member := flatMemberUser(t, f.s, f.project.ID, "flat-authz-member")
 	rec := doRequestAsUser(t, f.srv, member, http.MethodPost, "/api/v1/projects/"+f.project.ID+"/agents", body)
 	assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())

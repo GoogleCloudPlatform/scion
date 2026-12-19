@@ -298,11 +298,51 @@ const (
 var errCreateAgentScanAborted = errors.New("create agent scan aborted")
 
 type createAgentJSONScanner struct {
-	dec              *json.Decoder
-	totalValues      int
-	onProjectID      func(projectID string) error
-	seenProjectIDKey bool
-	seenProjectID    bool
+	dec               *json.Decoder
+	totalValues       int
+	onProjectID       func(projectID string) error
+	seenProjectIDKey  bool
+	seenProjectID     bool
+	firstUnknownField string
+}
+
+var (
+	createAgentKnownFieldsExact map[string]struct{}
+	createAgentKnownFieldNames  []string
+)
+
+func init() {
+	t := reflect.TypeOf(CreateAgentRequest{})
+	createAgentKnownFieldsExact = make(map[string]struct{}, t.NumField())
+	createAgentKnownFieldNames = make([]string, 0, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = f.Name
+		}
+		createAgentKnownFieldsExact[name] = struct{}{}
+		createAgentKnownFieldNames = append(createAgentKnownFieldNames, name)
+	}
+}
+
+func isKnownCreateAgentField(key string) bool {
+	if _, ok := createAgentKnownFieldsExact[key]; ok {
+		return true
+	}
+	for _, known := range createAgentKnownFieldNames {
+		if strings.EqualFold(key, known) {
+			return true
+		}
+	}
+	return false
 }
 
 func (sc *createAgentJSONScanner) countValue() error {
@@ -365,6 +405,9 @@ func (sc *createAgentJSONScanner) scanValueAfterToken(tok json.Token, depth int,
 			key, ok := keyTok.(string)
 			if !ok {
 				return fmt.Errorf("expected JSON object key")
+			}
+			if depth == 0 && sc.firstUnknownField == "" && !isKnownCreateAgentField(key) {
+				sc.firstUnknownField = key
 			}
 			if depth == 0 && strings.EqualFold(key, "projectId") && sc.onProjectID != nil {
 				if sc.seenProjectIDKey {
@@ -466,6 +509,11 @@ func readBoundedCreateAgentRequest(
 			return false
 		}
 		BadRequest(w, "Invalid request body: "+err.Error())
+		return false
+	}
+
+	if sc.firstUnknownField != "" {
+		BadRequest(w, fmt.Sprintf("Invalid request body: unknown field %q", sc.firstUnknownField))
 		return false
 	}
 
