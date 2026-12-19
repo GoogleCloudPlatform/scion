@@ -179,6 +179,7 @@ type AdminExperiment struct {
 	Owner         string   `json:"owner"`
 	ReviewBy      string   `json:"review_by"`
 	ReviewOverdue bool     `json:"review_overdue"`
+	Warning       string   `json:"warning,omitempty"`
 }
 
 // AdminExperiments is the experiment settings document.

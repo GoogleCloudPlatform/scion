@@ -53,6 +53,7 @@ interface ExperimentEntry {
   owner: string;
   review_by: string;
   review_overdue: boolean;
+  warning?: string;
 }
 
 interface AdminExperimentsResponse {
@@ -132,6 +133,10 @@ export class ScionAdminExperiments extends LitElement {
       }
       sl-alert {
         margin-bottom: 1rem;
+      }
+      .row sl-alert {
+        margin-top: 0.75rem;
+        margin-bottom: 0;
       }
       .filter-bar {
         display: flex;
@@ -567,6 +572,7 @@ export class ScionAdminExperiments extends LitElement {
               `
             : nothing}
         </div>
+        ${exp.warning ? html`<sl-alert variant="warning" open>${exp.warning}</sl-alert>` : nothing}
         ${exp.review_overdue
           ? html`<sl-alert variant="warning" open>Review overdue</sl-alert>`
           : nothing}
