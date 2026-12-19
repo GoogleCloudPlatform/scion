@@ -1758,7 +1758,7 @@ export class ScionPageChat extends LitElement {
     }
 
     .header-more {
-      display: none;
+      display: inline-flex;
     }
 
     .v2-thread-header.compact {
@@ -1768,10 +1768,6 @@ export class ScionPageChat extends LitElement {
 
     .v2-thread-header.compact .header-secondary {
       display: none;
-    }
-
-    .v2-thread-header.compact .header-more {
-      display: inline-flex;
     }
 
     .v2-thread-header.compact .conv-title {
@@ -2431,13 +2427,6 @@ export class ScionPageChat extends LitElement {
     } else {
       setChatCurrentAgent(null);
     }
-  }
-
-  /** Handle selections from the rail header's options menu (currently: chime toggle). */
-  private handleRailMenuSelect(e: Event): void {
-    const detail = (e as CustomEvent<{ item?: HTMLElement }>).detail;
-    const value = detail?.item?.getAttribute('value');
-    if (value === 'toggle-chime') this.toggleProjectChime();
   }
 
   private toggleProjectChime(): void {
@@ -7513,30 +7502,6 @@ export class ScionPageChat extends LitElement {
             </sl-tooltip>
           `
         : nothing}
-      ${this.renderMcpAuthButton(agentId)}
-    `;
-  }
-
-  private renderMcpAuthButton(agentId: string): TemplateResult | typeof nothing {
-    if (!mcpClientAuthEnabled()) return nothing;
-    const href = mcpAuthHref(agentId, {
-      returnTo: stripBasePath(window.location.pathname),
-      conversationKey: this.v2Conversation?.conversationKey ?? null,
-    });
-    return html`
-      <sl-tooltip content="MCP Authorization">
-        <sl-icon-button
-          name="shield-lock"
-          label="MCP Authorization"
-          data-testid="chat-agent-mcp-auth-btn"
-          href=${href}
-          @click=${(e: MouseEvent) => {
-            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-            e.preventDefault();
-            navigateTo(href);
-          }}
-        ></sl-icon-button>
-      </sl-tooltip>
     `;
   }
 
@@ -7714,28 +7679,9 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
-   * Mute toggle for a DM. Threads carry theirs in the rail's context menu;
-   * a DM has no rail row, so the conversation header is the only place a
-   * user can silence one.
-   */
-  private renderDMMuteButton(conv: V2ConversationState): TemplateResult {
-    const muted = conv.muted === true;
-    return html`
-      <sl-tooltip content=${muted ? 'Unmute conversation' : 'Mute conversation'}>
-        <sl-icon-button
-          class="dm-mute"
-          name=${muted ? 'bell-slash' : 'bell'}
-          label=${muted ? 'Unmute conversation' : 'Mute conversation'}
-          @click=${(): void => void this.toggleDMMute()}
-        ></sl-icon-button>
-      </sl-tooltip>
-    `;
-  }
-
-  /**
    * Flip the open DM's muted state. Applied locally first and rolled back if
-   * the server refuses, so the bell never claims a state the server does not
-   * have.
+   * the server refuses, so the menu item never claims a state the server does
+   * not have.
    */
   private async toggleDMMute(): Promise<void> {
     const conv = this.v2Conversation;
@@ -7898,144 +7844,6 @@ export class ScionPageChat extends LitElement {
             ${!conv.isDM && conv.defaultAgent
               ? this.renderAgentToolbarButtons(this.resolveDefaultAgentId(conv.defaultAgent), conv)
               : nothing}
-            <sl-tooltip class="density-toggle" content="Display density">
-              <sl-dropdown
-                placement="bottom-end"
-                @sl-show=${(e: Event): void => {
-                  if (e.target !== e.currentTarget) return;
-                  const parent = (e.currentTarget as HTMLElement).parentElement;
-                  if (parent?.localName === 'sl-tooltip') {
-                    const tip = parent as HTMLElement & {
-                      disabled: boolean;
-                      hide?: () => Promise<void>;
-                    };
-                    tip.disabled = true;
-                    void tip.hide?.();
-                  }
-                }}
-                @sl-hide=${(e: Event): void => {
-                  if (e.target !== e.currentTarget) return;
-                  const parent = (e.currentTarget as HTMLElement).parentElement;
-                  if (parent?.localName === 'sl-tooltip') {
-                    const tip = parent as HTMLElement & {
-                      disabled: boolean;
-                      open: boolean;
-                    };
-                    tip.disabled = false;
-                    tip.open = false;
-                  }
-                }}
-              >
-                <sl-icon-button
-                  slot="trigger"
-                  name="arrows-angle-expand"
-                  label="Display density"
-                ></sl-icon-button>
-                <sl-menu
-                  @sl-select=${(e: CustomEvent<{ item?: SlCheckboxMenuItem }>): void => {
-                    const item = e.detail?.item;
-                    const value = item?.getAttribute('value');
-                    if (value === 'dense' || value === 'comfy' || value === 'expanded') {
-                      this.setDensity(value);
-                      syncSingleSelectMenuChecked(item, this.checkedDensity() === value);
-                    }
-                  }}
-                >
-                  ${CHAT_DENSITY_OPTIONS.map(
-                    (opt) => html`
-                      <sl-menu-item
-                        type="checkbox"
-                        value=${opt.value}
-                        ?checked=${this.checkedDensity() === opt.value}
-                      >
-                        ${opt.label}
-                      </sl-menu-item>
-                    `
-                  )}
-                </sl-menu>
-              </sl-dropdown>
-            </sl-tooltip>
-            ${conv.isDM && conv.peerKind === 'agent'
-              ? html`
-                  <sl-tooltip content="Promote to thread">
-                    <sl-icon-button
-                      name="box-arrow-up-right"
-                      label="Promote to thread"
-                      @click=${() => void this.openPromoteDialog()}
-                    ></sl-icon-button>
-                  </sl-tooltip>
-                `
-              : nothing}
-            ${conv.isDM ? this.renderDMMuteButton(conv) : nothing}
-            ${conv.projectId
-              ? html`
-                  <sl-dropdown>
-                    <sl-icon-button
-                      slot="trigger"
-                      name="three-dots-vertical"
-                      label="Options"
-                    ></sl-icon-button>
-                    <sl-menu @sl-select=${this.handleRailMenuSelect}>
-                      <sl-menu-item value="toggle-chime">
-                        <sl-icon
-                          slot="prefix"
-                          name=${this.projectChimeOn ? 'volume-up' : 'volume-mute'}
-                        ></sl-icon>
-                        ${this.projectChimeOn ? 'Chime on' : 'Chime off'}
-                      </sl-menu-item>
-                    </sl-menu>
-                  </sl-dropdown>
-                `
-              : nothing}
-            <sl-tooltip content="Export conversation">
-              <sl-dropdown
-                placement="bottom-end"
-                @sl-show=${(e: Event): void => {
-                  if (e.target !== e.currentTarget) return;
-                  const parent = (e.currentTarget as HTMLElement).parentElement;
-                  if (parent?.localName === 'sl-tooltip') {
-                    const tip = parent as HTMLElement & {
-                      disabled: boolean;
-                      hide?: () => Promise<void>;
-                    };
-                    tip.disabled = true;
-                    void tip.hide?.();
-                  }
-                }}
-                @sl-hide=${(e: Event): void => {
-                  if (e.target !== e.currentTarget) return;
-                  const parent = (e.currentTarget as HTMLElement).parentElement;
-                  if (parent?.localName === 'sl-tooltip') {
-                    const tip = parent as HTMLElement & {
-                      disabled: boolean;
-                      open: boolean;
-                    };
-                    tip.disabled = false;
-                    tip.open = false;
-                  }
-                }}
-              >
-                <sl-icon-button
-                  slot="trigger"
-                  name="download"
-                  label="Export conversation"
-                ></sl-icon-button>
-                <sl-menu>
-                  <sl-menu-item @click=${() => this.exportMarkdown()}>
-                    <sl-icon slot="prefix" name="filetype-md"></sl-icon>
-                    Download as Markdown
-                  </sl-menu-item>
-                  <sl-menu-item @click=${() => this.exportPrint()}>
-                    <sl-icon slot="prefix" name="printer"></sl-icon>
-                    Print / Save as PDF
-                  </sl-menu-item>
-                  <sl-menu-item @click=${() => void this.exportClipboard()}>
-                    <sl-icon slot="prefix" name="clipboard"></sl-icon>
-                    Copy to clipboard
-                  </sl-menu-item>
-                </sl-menu>
-              </sl-dropdown>
-            </sl-tooltip>
           </span>
           ${this.headerShowsOpenDecisions(conv)
             ? html`<scion-chat-open-decisions
@@ -8057,7 +7865,7 @@ export class ScionPageChat extends LitElement {
               @click=${() => void this.openSearch()}
             ></sl-icon-button>
           </sl-tooltip>
-          ${this.renderMembersButtons()} ${this.renderHeaderMore(conv)}
+          ${this.renderHeaderMore(conv)} ${this.renderMembersButtons()}
         </div>
       </div>
       ${this.v2SearchActive && this.v2SearchLoaded
@@ -8306,13 +8114,10 @@ export class ScionPageChat extends LitElement {
         : !conv.isDM && conv.defaultAgent
           ? this.resolveDefaultAgentId(conv.defaultAgent)
           : '';
-    let count = 4; // density, export, search, members
+    let count = 3; // search, more, members
     if (this.headerShowsOpenDecisions(conv)) count += 1; // open decisions
     if (this.headerShowsStars(conv)) count += 1; // starred messages
     if (agentId) count += this.getAgentProjectId(agentId, conv) ? 2 : 1; // terminal, graph
-    if (conv.isDM && conv.peerKind === 'agent') count += 1; // promote
-    if (conv.isDM) count += 1; // mute
-    if (conv.projectId) count += 1; // options
     if (this.isMobileLayout) count += 1; // back
     return count;
   }
@@ -8332,8 +8137,8 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
-   * The header actions that fold into the More menu when the header is
-   * narrow: everything but search and members. Order follows the full row.
+   * The actions hosted in the always-visible More menu. At narrow widths
+   * (compact header), terminal and graph fold here too.
    */
   private headerMoreActions(conv: V2ConversationState): HeaderMoreAction[] {
     const actions: HeaderMoreAction[] = [];
@@ -8343,7 +8148,7 @@ export class ScionPageChat extends LitElement {
         : !conv.isDM && conv.defaultAgent
           ? this.resolveDefaultAgentId(conv.defaultAgent)
           : '';
-    if (agentId) {
+    if (agentId && this.isHeaderCompact(conv)) {
       actions.push({
         id: 'terminal',
         label: 'Open terminal',
@@ -8361,6 +8166,19 @@ export class ScionPageChat extends LitElement {
           href: agentGraphHref(agentProjectId, agentId),
         });
       }
+    }
+    if (agentId && mcpClientAuthEnabled()) {
+      const href = mcpAuthHref(agentId, {
+        returnTo: stripBasePath(window.location.pathname),
+        conversationKey: this.v2Conversation?.conversationKey ?? null,
+      });
+      actions.push({
+        id: 'mcp-auth',
+        label: 'MCP Authorization',
+        icon: 'shield-lock',
+        run: () => navigateTo(href),
+        href,
+      });
     }
     const activeDensity = this.checkedDensity();
     for (const opt of CHAT_DENSITY_OPTIONS) {
@@ -8473,9 +8291,9 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
-   * The More button, shown only while the header is too narrow for the
-   * full row. In the mobile layout it opens the action sheet, as the other
-   * chat menus do there; otherwise a dropdown.
+   * The always-visible More button, placed between the visible tools and
+   * the members toggle. In the mobile layout it opens the action sheet, as
+   * the other chat menus do there; otherwise a dropdown.
    */
   private renderHeaderMore(conv: V2ConversationState): TemplateResult {
     if (this.isMobileLayout) {
@@ -8492,57 +8310,84 @@ export class ScionPageChat extends LitElement {
       `;
     }
     return html`
-      <sl-dropdown
-        class="header-more"
-        placement="bottom-end"
-        @sl-show=${(e: Event): void => this.fitHeaderMoreMenu(e.currentTarget as HTMLElement)}
-      >
-        <sl-icon-button
-          slot="trigger"
-          name="three-dots-vertical"
-          label="More actions"
-        ></sl-icon-button>
-        <sl-menu
-          @sl-select=${(e: CustomEvent<{ item?: SlCheckboxMenuItem }>): void => {
-            const item = e.detail?.item;
-            const id = item?.getAttribute('value');
-            if (id) {
-              this.runHeaderMoreAction(id);
-              if (item?.getAttribute('type') === 'checkbox') {
-                const updated = this.v2Conversation
-                  ? this.headerMoreActions(this.v2Conversation).find((a) => a.id === id)
-                  : undefined;
-                syncSingleSelectMenuChecked(item, updated?.checked === true);
-              }
+      <sl-tooltip content="More actions">
+        <sl-dropdown
+          class="header-more"
+          placement="bottom-end"
+          @sl-show=${(e: Event): void => {
+            if (e.target !== e.currentTarget) return;
+            const dropdown = e.currentTarget as HTMLElement;
+            this.fitHeaderMoreMenu(dropdown);
+            const parent = dropdown.parentElement;
+            if (parent?.localName === 'sl-tooltip') {
+              const tip = parent as HTMLElement & {
+                disabled: boolean;
+                hide?: () => Promise<void>;
+              };
+              tip.disabled = true;
+              void tip.hide?.();
+            }
+          }}
+          @sl-hide=${(e: Event): void => {
+            if (e.target !== e.currentTarget) return;
+            const parent = (e.currentTarget as HTMLElement).parentElement;
+            if (parent?.localName === 'sl-tooltip') {
+              const tip = parent as HTMLElement & {
+                disabled: boolean;
+                open: boolean;
+              };
+              tip.disabled = false;
+              tip.open = false;
             }
           }}
         >
-          ${this.headerMoreActions(conv).map((a) =>
-            a.checked !== undefined
-              ? html`
-                  <sl-menu-item
-                    type="checkbox"
-                    ?checked=${a.checked}
-                    value=${a.id}
-                    @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
-                    @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
-                  >
-                    ${a.label}
-                  </sl-menu-item>
-                `
-              : html`
-                  <sl-menu-item
-                    value=${a.id}
-                    @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
-                    @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
-                  >
-                    <sl-icon slot="prefix" name=${a.icon}></sl-icon>
-                    ${a.label}
-                  </sl-menu-item>
-                `
-          )}
-        </sl-menu>
-      </sl-dropdown>
+          <sl-icon-button
+            slot="trigger"
+            name="three-dots-vertical"
+            label="More actions"
+          ></sl-icon-button>
+          <sl-menu
+            @sl-select=${(e: CustomEvent<{ item?: SlCheckboxMenuItem }>): void => {
+              const item = e.detail?.item;
+              const id = item?.getAttribute('value');
+              if (id) {
+                this.runHeaderMoreAction(id);
+                if (item?.getAttribute('type') === 'checkbox') {
+                  const updated = this.v2Conversation
+                    ? this.headerMoreActions(this.v2Conversation).find((a) => a.id === id)
+                    : undefined;
+                  syncSingleSelectMenuChecked(item, updated?.checked === true);
+                }
+              }
+            }}
+          >
+            ${this.headerMoreActions(conv).map((a) =>
+              a.checked !== undefined
+                ? html`
+                    <sl-menu-item
+                      type="checkbox"
+                      ?checked=${a.checked}
+                      value=${a.id}
+                      @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                      @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                    >
+                      ${a.label}
+                    </sl-menu-item>
+                  `
+                : html`
+                    <sl-menu-item
+                      value=${a.id}
+                      @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                      @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                    >
+                      <sl-icon slot="prefix" name=${a.icon}></sl-icon>
+                      ${a.label}
+                    </sl-menu-item>
+                  `
+            )}
+          </sl-menu>
+        </sl-dropdown>
+      </sl-tooltip>
     `;
   }
 
