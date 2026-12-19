@@ -592,12 +592,12 @@ func TestAgentCompactView_FieldParityPerCallerClass(t *testing.T) {
 	for _, cell := range []string{"other-project-agent-jwt other-project", "agent-binding global", "hub-uat global"} {
 		assert.Positive(t, tally.cellRows[cell], "%s: rows compared", cell)
 	}
-	// The other project's messages were compared on the agent token path.
-	for _, msg := range otherMessages {
-		if msg != "" {
-			assert.True(t, tally.cellVals["other-project-agent-jwt other-project"][rawMessage(msg)], "other project message %q compared for its agent token", msg)
-		}
-	}
+	// For the other project's agent token, the self row (cv-other-0) retains
+	// its message while peer row (cv-other-1) omits message in both views;
+	// a project member still receives both.
+	assert.True(t, tally.cellVals["other-project-agent-jwt other-project"][rawMessage(otherMessages[0])], "self message %q compared for its agent token", otherMessages[0])
+	assert.False(t, tally.cellVals["other-project-agent-jwt other-project"][rawMessage(otherMessages[1])], "peer message %q omitted for agent token", otherMessages[1])
+	assert.True(t, tally.cellVals["other-project-member other-project"][rawMessage(otherMessages[1])], "peer message %q compared for project member", otherMessages[1])
 
 	// Deletion: compact equals full for every caller class (the harness
 	// compared the deletion field on every row, null views included), and

@@ -659,13 +659,24 @@ func TestInstallationAgent_CrossAgentAttachAndLifecycleRefused(t *testing.T) {
 		}
 		require.NoError(t, f.store.UpdateAgent(ctx, f.child))
 
-		// Control: user_preferred caller sees non-installation peer plain and GH_TOKEN env
-		// in project agent list, while GITHUB_TOKEN is always stripped by the store serializer.
+		// Control: project list projects non-descendant peer rows (omitting
+		// appliedConfig) while preserving descendant rows; envViewAllowed still
+		// permits a user_preferred caller with attach capability on a
+		// non-installation target.
+		callerIdent := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: f.caller.ID},
+			ProjectID: f.proj.ID,
+			Scopes:    scopes,
+		}}
+		attachCap := &Capabilities{Actions: []string{string(ActionAttach)}}
+		assert.True(t, f.srv.envViewAllowed(ctx, callerIdent, f.sibling, attachCap), "control user_preferred caller passes envViewAllowed on non-installation peer")
+
 		recCtrl := f.asAgent(t, http.MethodGet, "/api/v1/projects/"+f.proj.ID+"/agents", nil, scopes...)
 		require.Equal(t, http.StatusOK, recCtrl.Code, recCtrl.Body.String())
-		assert.Contains(t, recCtrl.Body.String(), peerPlainEnv, "control user_preferred caller sees peer plain env")
-		assert.Contains(t, recCtrl.Body.String(), peerGHToken, "control user_preferred caller sees non-installation peer GH_TOKEN")
+		assert.NotContains(t, recCtrl.Body.String(), peerPlainEnv, "project list projects peer appliedConfig for agent-JWT caller")
+		assert.NotContains(t, recCtrl.Body.String(), peerGHToken, "project list projects peer appliedConfig for agent-JWT caller")
 		assert.NotContains(t, recCtrl.Body.String(), "ghp_peer_pat_never_serialized")
+		assert.Contains(t, recCtrl.Body.String(), childAllowedEnv, "project list preserves descendant env for agent-JWT caller")
 
 		// Switch caller to installation-only: peer env is redacted in project list,
 		// global list, and single-agent GET, while own installation child env stays visible.
@@ -686,12 +697,6 @@ func TestInstallationAgent_CrossAgentAttachAndLifecycleRefused(t *testing.T) {
 
 		// Direct helper parity check for single-agent GET / PendingConfig / EffectiveNextRun
 		// and indeterminate propagation on transient lookup fault.
-		callerIdent := &agentIdentityWrapper{&AgentTokenClaims{
-			Claims:    jwt.Claims{Subject: f.caller.ID},
-			ProjectID: f.proj.ID,
-			Scopes:    scopes,
-		}}
-		attachCap := &Capabilities{Actions: []string{string(ActionAttach)}}
 		assert.False(t, f.srv.envViewAllowed(ctx, callerIdent, f.sibling, attachCap), "envViewAllowed must deny installation caller viewing non-installation peer")
 		assert.True(t, f.srv.envViewAllowed(ctx, callerIdent, f.child, attachCap), "envViewAllowed must allow installation caller viewing own installation child")
 
