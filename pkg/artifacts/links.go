@@ -314,7 +314,7 @@ func (s *Service) managerAuthorityWith(ctx context.Context, a *Artifact, grants 
 	if err != nil {
 		return "", err
 	}
-	if grantAllows(ctx, s.host, a, gs, time.Now(), kind, ref, grantsForAdmin, PermissionManage, false) {
+	if grantAllows(ctx, s.host, a, gs, s.now(), kind, ref, grantsForAdmin, PermissionManage, false) {
 		return AuthorityAdminGrant, nil
 	}
 	return "", nil

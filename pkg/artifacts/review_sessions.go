@@ -212,6 +212,7 @@ func (s *Service) readableOpenReviews(ctx context.Context, b backend, a *Artifac
 		return grants, grantsErr
 	}
 	kept := make([]openReview, 0, len(reviews))
+	now := s.now()
 	for _, o := range reviews {
 		if o.kind == "" || o.id == "" {
 			continue
@@ -224,7 +225,7 @@ func (s *Service) readableOpenReviews(ctx context.Context, b backend, a *Artifac
 		if subject == nil {
 			continue
 		}
-		can, err := principalCanRead(ctx, subject, a, o.kind, o.id, time.Now(), loadGrants)
+		can, err := principalCanRead(ctx, subject, a, o.kind, o.id, now, loadGrants)
 		if err != nil {
 			slog.WarnContext(ctx, "artifacts: checking open reviewer access failed", "error", err)
 			continue
