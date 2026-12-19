@@ -421,8 +421,8 @@ scion trigger create --name ack-chat --chat <conversation-id> \
 ```
 
 - **Emoji (`--emoji`):** a single supported emoji glyph or shortcode (for example `👍` or `+1`); templating is not permitted in `--emoji`.
-- **Addressee resolution & bounds:** resolves addressee agents from `event.message.addressee.agent_ids` (all active mentioned agents in first-mention order, deduplicated, or the conversation's active default agent when no agent was mentioned). At most **8** addressee agents are processed per fire (`MaxReactAddressees = 8`); any overflow addressees beyond 8 are refused per agent (`addressee_limit_exceeded`) without failing the earlier addressees. Each applied reaction performs one idempotent reaction write and one conversation history notice (worst-case 8 reaction writes and 8 notices per fire), and each agent's live participation and message-mode standing are re-checked at fire time.
-- **No self-triggering loops:** reactions applied by a `react` trigger are recorded with provenance so they do not re-trigger chat triggers.
+- **Addressee resolution & bounds:** resolves addressee agents from `event.message.addressee.agent_ids` (all active mentioned agents in first-mention order, deduplicated, or the conversation's active default agent when no agent was mentioned). At most **8** agents react per fire; any extra mentioned agents beyond that limit are skipped without failing earlier agents. Each applied reaction performs one idempotent reaction write, records one conversation history entry, and sends rate-limited reaction notices to the usual authorized recipients, with each acting agent's live participation and message-mode standing re-checked at fire time. When a rule uses a classifier, evaluation runs at most **one classifier call per message per matching trigger** regardless of how many agents are addressed.
+- **No self-triggering loops:** `react` acts only on user-origin text-message events (`chat.message.text`); reaction events and non-user events are refused, so a trigger-applied reaction cannot re-trigger `react`.
 
 ### `github.comment` action
 
