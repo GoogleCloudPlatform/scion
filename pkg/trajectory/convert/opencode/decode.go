@@ -107,7 +107,7 @@ func decodeSnapshotDB(
 	db *sql.DB,
 	relPath string,
 	harnessVersion string,
-	em *kit.Emitter,
+	sink *snapshotSink,
 	pendingErrors *[]string,
 	firstDBVersion *string,
 	emittedAny *bool,
@@ -198,7 +198,7 @@ func decodeSnapshotDB(
 		}
 		isCopied := hasCopiedBoundary[curMsg.sessionID] && curMsg.seq <= copiedMaxSeq[curMsg.sessionID]
 		err := emitMessage(
-			em,
+			sink,
 			curSess,
 			curMsg,
 			curSessModel,
@@ -237,10 +237,10 @@ func decodeSnapshotDB(
 			isSub := curSessRow.parentID != ""
 			var parentNorm, subID string
 			if isSub {
-				parentNorm = em.Sessions().NormalizeID(curSessRow.parentID)
+				parentNorm = sink.sessions().NormalizeID(curSessRow.parentID)
 				subID = kit.CapIdentifier(sid, kit.DefaultMaxIdentifierBytes)
 			}
-			curSess = em.Sessions().Ensure(sid, relPath, isSub, parentNorm, subID)
+			curSess = sink.sessions().Ensure(sid, relPath, isSub, parentNorm, subID)
 
 			// Attach any pending failed-generation errors to the first ensured session.
 			if pendingErrors != nil && len(*pendingErrors) > 0 {
@@ -511,7 +511,7 @@ type toolMetadataJSON struct {
 }
 
 func emitMessage(
-	em *kit.Emitter,
+	sink *snapshotSink,
 	sess *kit.Session,
 	msg *messageAccum,
 	sessDefaultModel string,
@@ -519,6 +519,10 @@ func emitMessage(
 	isCopied bool,
 	emittedAny *bool,
 ) error {
+	if sink.isV2() {
+		return emitMessageV2(sink, sess, msg, sessDefaultModel, forceUnverified, isCopied, emittedAny)
+	}
+	em := sink.em
 	switch msg.msgType {
 	case "idle":
 		return nil
@@ -592,7 +596,7 @@ func emitMessage(
 		return nil
 
 	case "assistant":
-		return emitAssistantMessage(em, sess, msg, sessDefaultModel, forceUnverified, isCopied, emittedAny)
+		return emitAssistantMessage(sink, sess, msg, sessDefaultModel, forceUnverified, isCopied, emittedAny)
 
 	default:
 		sess.AddStat("unknown_message_types", 1)
@@ -600,8 +604,195 @@ func emitMessage(
 	}
 }
 
+type parsedAssistantMsg struct {
+	d               assistantMsgJSON
+	model           string
+	modelSource     string
+	finish          string
+	isAborted       bool
+	isError         bool
+	sanitizedErr    string
+	inTok           *int64
+	outTok          *int64
+	cacheRead       *int64
+	cacheWrite      *int64
+	reasTok         *int64
+	contextInput    *int64
+	cost            *float64
+	hasPositiveCost bool
+	unknownUsage    bool
+	tokenStatus     string
+	dedupeKey       string
+	emitUsage       bool
+	eventTS         string
+}
+
+func parseAssistantEnvelope(
+	sess *kit.Session,
+	msg *messageAccum,
+	sessDefaultModel string,
+	forceUnverified bool,
+	isCopied bool,
+) parsedAssistantMsg {
+	var p parsedAssistantMsg
+	_ = kit.DecodeJSONObjectIfObject([]byte(msg.data), &p.d)
+
+	// 1. Model resolution cascade (§3.3).
+	if msgModel := parseModelRaw(p.d.Model); msgModel != "" {
+		p.model = msgModel
+		p.modelSource = telemetrycontract.ModelSourceEvent
+	} else if sessDefaultModel != "" {
+		p.model = sessDefaultModel
+		p.modelSource = telemetrycontract.ModelSourceConfigured
+	} else {
+		p.model = "unknown"
+		p.modelSource = telemetrycontract.ModelSourceUnknown
+	}
+	p.model = kit.CapIdentifier(p.model, kit.DefaultMaxIdentifierBytes)
+
+	// 2. Finish & secret-safe error parsing (§3.5).
+	p.finish = strings.TrimSpace(string(p.d.Finish))
+	hasErrObj := false
+	var errObj errorObjJSON
+	if kit.HasNonNullJSON(p.d.Error) {
+		hasErrObj = true
+		_ = kit.DecodeJSONObjectIfObject(p.d.Error, &errObj)
+	}
+	p.isAborted = strings.TrimSpace(string(errObj.Type)) == "aborted" || p.finish == "aborted"
+	p.isError = !p.isAborted && (p.finish == "error" || hasErrObj)
+	if p.isError {
+		p.sanitizedErr = sessionErrorText(string(errObj.Type), errObj.Status.Val)
+	}
+
+	// 3. Token math (§4.4 A).
+	if kit.HasNonNullJSON(p.d.Tokens) {
+		var tok tokensJSON
+		if kit.DecodeJSONObjectIfObject(p.d.Tokens, &tok) {
+			p.inTok = kit.NonNegPtr(tok.Input.Val)
+			rawOut := kit.NonNegPtr(tok.Output.Val)
+			p.reasTok = kit.NonNegPtr(tok.Reasoning.Val)
+			if kit.HasNonNullJSON(tok.Cache) {
+				var cache tokenCacheJSON
+				if kit.DecodeJSONObjectIfObject(tok.Cache, &cache) {
+					p.cacheRead = kit.NonNegPtr(cache.Read.Val)
+					p.cacheWrite = kit.NonNegPtr(cache.Write.Val)
+				}
+			}
+			if rawOut != nil {
+				reasVal := int64(0)
+				if p.reasTok != nil {
+					reasVal = *p.reasTok
+				}
+				sum, ok := checkedAddInt64(*rawOut, reasVal)
+				if !ok {
+					sess.RecordParseError(fmt.Sprintf("token output+reasoning int64 overflow on message %s", kit.CapIdentifier(msg.msgID, 64)))
+					p.inTok, p.outTok, p.cacheRead, p.cacheWrite, p.reasTok = nil, nil, nil, nil, nil
+				} else {
+					p.outTok = &sum
+				}
+			}
+		}
+	}
+
+	// Guard context_input_total (input + cache_read + cache_write) against int64 overflow.
+	if p.inTok != nil || p.cacheRead != nil || p.cacheWrite != nil {
+		s1, ok1 := checkedAddInt64(kit.PtrVal(p.inTok), kit.PtrVal(p.cacheRead))
+		s2, ok2 := checkedAddInt64(s1, kit.PtrVal(p.cacheWrite))
+		if !ok1 || !ok2 {
+			sess.RecordParseError(fmt.Sprintf("token context_input int64 overflow on message %s", kit.CapIdentifier(msg.msgID, 64)))
+			p.inTok, p.outTok, p.cacheRead, p.cacheWrite, p.reasTok = nil, nil, nil, nil, nil
+		} else {
+			p.contextInput = &s2
+		}
+	}
+
+	p.cost = p.d.Cost.Val
+	p.hasPositiveCost = p.cost != nil && !math.IsNaN(*p.cost) && !math.IsInf(*p.cost, 0) && *p.cost > 0
+
+	presentCount := 0
+	allZero := true
+	for _, ptr := range []*int64{p.inTok, p.outTok, p.cacheRead, p.cacheWrite, p.reasTok} {
+		if ptr != nil {
+			presentCount++
+			if *ptr != 0 {
+				allZero = false
+			}
+		}
+	}
+	p.unknownUsage = presentCount == 0 || (allZero && !p.hasPositiveCost)
+	if p.unknownUsage {
+		p.inTok, p.outTok, p.cacheRead, p.cacheWrite, p.reasTok = nil, nil, nil, nil, nil
+		p.contextInput = nil
+		p.tokenStatus = telemetrycontract.TokenStatusNotReported
+	} else if presentCount == 5 {
+		p.tokenStatus = telemetrycontract.TokenStatusReported
+	} else {
+		p.tokenStatus = telemetrycontract.TokenStatusPartial
+	}
+	if forceUnverified {
+		p.tokenStatus = telemetrycontract.TokenStatusUnverified
+	}
+
+	// 4. Determine whether a usage_record will be emitted (§4.4 A).
+	p.dedupeKey = kit.BuildDedupeKeyLengthPrefixed(HarnessName, msg.sessionID, msg.msgID)
+	p.emitUsage = true
+	if isCopied {
+		p.emitUsage = false
+		sess.AddStat("copied_fork_usage_skipped", 1)
+	} else if p.isAborted && p.unknownUsage {
+		p.emitUsage = false
+	} else if !p.isError && !p.isAborted && p.finish == "" && p.unknownUsage && !p.hasPositiveCost {
+		// Incomplete streaming row captured mid-turn.
+		p.emitUsage = false
+	}
+
+	if p.emitUsage {
+		p.eventTS = firstValidEpochMillis(p.d.Time.Completed.Val, p.d.Time.Created.Val, &msg.timeCreated)
+		if p.eventTS == "" {
+			sess.RecordParseError(fmt.Sprintf("assistant message %s missing valid timestamp; usage_record skipped", kit.CapIdentifier(msg.msgID, 64)))
+			p.emitUsage = false
+		}
+	}
+	return p
+}
+
+func emitAssistantUsage(sink *snapshotSink, sess *kit.Session, p *parsedAssistantMsg) error {
+	if !p.emitUsage {
+		return nil
+	}
+	status := telemetrycontract.UsageRecordStatusOK
+	if p.isError || p.isAborted {
+		status = telemetrycontract.UsageRecordStatusError
+	}
+
+	rec := telemetrycontract.UsageRecordInput{
+		SessionID:       sess.SessionID,
+		DedupeKey:       p.dedupeKey,
+		EventTS:         p.eventTS,
+		Model:           p.model,
+		ModelSource:     p.modelSource,
+		Status:          status,
+		Calls:           1,
+		Input:           p.inTok,
+		Output:          p.outTok,
+		CacheRead:       p.cacheRead,
+		CacheWrite:      p.cacheWrite,
+		Reasoning:       p.reasTok,
+		InputDerivation: telemetrycontract.InputDerivationReported,
+		TokenStatus:     p.tokenStatus,
+		IsSubagent:      sess.IsSubagent,
+		SubagentID:      sess.SubagentID,
+	}
+	applyHarnessCostUSD(&rec, p.cost)
+
+	if err := sink.emitUsage(rec); err != nil {
+		return &fatalEmitError{err: err}
+	}
+	return nil
+}
+
 func emitAssistantMessage(
-	em *kit.Emitter,
+	sink *snapshotSink,
 	sess *kit.Session,
 	msg *messageAccum,
 	sessDefaultModel string,
@@ -609,122 +800,27 @@ func emitAssistantMessage(
 	isCopied bool,
 	emittedAny *bool,
 ) error {
-	var d assistantMsgJSON
-	_ = kit.DecodeJSONObjectIfObject([]byte(msg.data), &d)
-
-	// 1. Model resolution cascade (§3.3).
-	var model, modelSource string
-	if msgModel := parseModelRaw(d.Model); msgModel != "" {
-		model = msgModel
-		modelSource = telemetrycontract.ModelSourceEvent
-	} else if sessDefaultModel != "" {
-		model = sessDefaultModel
-		modelSource = telemetrycontract.ModelSourceConfigured
-	} else {
-		model = "unknown"
-		modelSource = telemetrycontract.ModelSourceUnknown
-	}
-	model = kit.CapIdentifier(model, kit.DefaultMaxIdentifierBytes)
-
-	// 2. Finish & secret-safe error parsing (§3.5).
-	finish := strings.TrimSpace(string(d.Finish))
-	hasErrObj := false
-	var errObj errorObjJSON
-	if kit.HasNonNullJSON(d.Error) {
-		hasErrObj = true
-		_ = kit.DecodeJSONObjectIfObject(d.Error, &errObj)
-	}
-	isAborted := strings.TrimSpace(string(errObj.Type)) == "aborted" || finish == "aborted"
-	isError := !isAborted && (finish == "error" || hasErrObj)
-	var sanitizedErr string
-	if isError {
-		sanitizedErr = sessionErrorText(string(errObj.Type), errObj.Status.Val)
-	}
-
-	// 3. Token math (§4.4 A).
-	var inTok, outTok, cacheRead, cacheWrite, reasTok *int64
-	if kit.HasNonNullJSON(d.Tokens) {
-		var tok tokensJSON
-		if kit.DecodeJSONObjectIfObject(d.Tokens, &tok) {
-			inTok = kit.NonNegPtr(tok.Input.Val)
-			rawOut := kit.NonNegPtr(tok.Output.Val)
-			reasTok = kit.NonNegPtr(tok.Reasoning.Val)
-			if kit.HasNonNullJSON(tok.Cache) {
-				var cache tokenCacheJSON
-				if kit.DecodeJSONObjectIfObject(tok.Cache, &cache) {
-					cacheRead = kit.NonNegPtr(cache.Read.Val)
-					cacheWrite = kit.NonNegPtr(cache.Write.Val)
-				}
-			}
-			if rawOut != nil {
-				reasVal := int64(0)
-				if reasTok != nil {
-					reasVal = *reasTok
-				}
-				sum, ok := checkedAddInt64(*rawOut, reasVal)
-				if !ok {
-					sess.RecordParseError(fmt.Sprintf("token output+reasoning int64 overflow on message %s", kit.CapIdentifier(msg.msgID, 64)))
-					inTok, outTok, cacheRead, cacheWrite, reasTok = nil, nil, nil, nil, nil
-				} else {
-					outTok = &sum
-				}
-			}
-		}
-	}
-
-	// Guard context_input_total (input + cache_read + cache_write) against int64 overflow.
-	var contextInput *int64
-	if inTok != nil || cacheRead != nil || cacheWrite != nil {
-		s1, ok1 := checkedAddInt64(kit.PtrVal(inTok), kit.PtrVal(cacheRead))
-		s2, ok2 := checkedAddInt64(s1, kit.PtrVal(cacheWrite))
-		if !ok1 || !ok2 {
-			sess.RecordParseError(fmt.Sprintf("token context_input int64 overflow on message %s", kit.CapIdentifier(msg.msgID, 64)))
-			inTok, outTok, cacheRead, cacheWrite, reasTok = nil, nil, nil, nil, nil
-		} else {
-			contextInput = &s2
-		}
-	}
-
-	cost := d.Cost.Val
-	hasPositiveCost := cost != nil && !math.IsNaN(*cost) && !math.IsInf(*cost, 0) && *cost > 0
-
-	presentCount := 0
-	allZero := true
-	for _, p := range []*int64{inTok, outTok, cacheRead, cacheWrite, reasTok} {
-		if p != nil {
-			presentCount++
-			if *p != 0 {
-				allZero = false
-			}
-		}
-	}
-	unknownUsage := presentCount == 0 || (allZero && !hasPositiveCost)
-	var tokenStatus string
-	if unknownUsage {
-		inTok, outTok, cacheRead, cacheWrite, reasTok = nil, nil, nil, nil, nil
-		contextInput = nil
-		tokenStatus = telemetrycontract.TokenStatusNotReported
-	} else if presentCount == 5 {
-		tokenStatus = telemetrycontract.TokenStatusReported
-	} else {
-		tokenStatus = telemetrycontract.TokenStatusPartial
-	}
-	if forceUnverified {
-		tokenStatus = telemetrycontract.TokenStatusUnverified
-	}
-
-	// 4. Determine whether a usage_record will be emitted (§4.4 A).
-	dedupeKey := kit.BuildDedupeKeyLengthPrefixed(HarnessName, msg.sessionID, msg.msgID)
-	emitUsage := true
-	if isCopied {
-		emitUsage = false
-		sess.AddStat("copied_fork_usage_skipped", 1)
-	} else if isAborted && unknownUsage {
-		emitUsage = false
-	} else if !isError && !isAborted && finish == "" && unknownUsage && !hasPositiveCost {
-		// Incomplete streaming row captured mid-turn.
-		emitUsage = false
-	}
+	em := sink.em
+	parsed := parseAssistantEnvelope(sess, msg, sessDefaultModel, forceUnverified, isCopied)
+	d := parsed.d
+	model := parsed.model
+	modelSource := parsed.modelSource
+	finish := parsed.finish
+	isAborted := parsed.isAborted
+	isError := parsed.isError
+	sanitizedErr := parsed.sanitizedErr
+	inTok := parsed.inTok
+	outTok := parsed.outTok
+	cacheRead := parsed.cacheRead
+	cacheWrite := parsed.cacheWrite
+	reasTok := parsed.reasTok
+	contextInput := parsed.contextInput
+	cost := parsed.cost
+	hasPositiveCost := parsed.hasPositiveCost
+	unknownUsage := parsed.unknownUsage
+	tokenStatus := parsed.tokenStatus
+	dedupeKey := parsed.dedupeKey
+	emitUsage := parsed.emitUsage
 
 	// 5. Build ATIF-v1.8 agent step (§4.4 B).
 	var (
@@ -872,17 +968,6 @@ func emitAssistantMessage(
 		}
 	}
 
-	// Resolve usage event timestamp up front so ATIF step metrics only attach
-	// dedupe_key when a matching usage_record will actually be emitted.
-	var eventTS string
-	if emitUsage {
-		eventTS = firstValidEpochMillis(d.Time.Completed.Val, d.Time.Created.Val, &msg.timeCreated)
-		if eventTS == "" {
-			sess.RecordParseError(fmt.Sprintf("assistant message %s missing valid timestamp; usage_record skipped", kit.CapIdentifier(msg.msgID, 64)))
-			emitUsage = false
-		}
-	}
-
 	// Populate ATIF Step.Metrics ONLY when !isCopied and tokens/cost are present (§3.1, §4.4 B).
 	if !isCopied && (!unknownUsage || hasPositiveCost) {
 		m := &atifv18.Metrics{
@@ -928,39 +1013,7 @@ func emitAssistantMessage(
 	}
 
 	// 6. Emit usage_record (§3.7, §4.4 A).
-	if !emitUsage {
-		return nil
-	}
-
-	status := telemetrycontract.UsageRecordStatusOK
-	if isError || isAborted {
-		status = telemetrycontract.UsageRecordStatusError
-	}
-
-	rec := telemetrycontract.UsageRecordInput{
-		SessionID:       sess.SessionID,
-		DedupeKey:       dedupeKey,
-		EventTS:         eventTS,
-		Model:           model,
-		ModelSource:     modelSource,
-		Status:          status,
-		Calls:           1,
-		Input:           inTok,
-		Output:          outTok,
-		CacheRead:       cacheRead,
-		CacheWrite:      cacheWrite,
-		Reasoning:       reasTok,
-		InputDerivation: telemetrycontract.InputDerivationReported,
-		TokenStatus:     tokenStatus,
-		IsSubagent:      sess.IsSubagent,
-		SubagentID:      sess.SubagentID,
-	}
-	applyHarnessCostUSD(&rec, cost)
-
-	if err := em.EmitUsage(rec); err != nil {
-		return &fatalEmitError{err: err}
-	}
-	return nil
+	return emitAssistantUsage(sink, sess, &parsed)
 }
 
 // applyHarnessCostUSD populates ReportedCostMicros, ReportedCostCurrency ("USD"),
