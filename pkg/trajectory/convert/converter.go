@@ -26,12 +26,15 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
+	atifv2 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v2"
 )
 
-// Record type constants matching contract v1 §2 JSONL framing.
+// Record type constants matching contract v1 §2 (interface_version 1) and
+// ATIF-v2.0 (interface_version 2) JSONL framing.
 const (
 	RecordTypeUsage       = "usage_record"
 	RecordTypeATIFStep    = "atif_step"
+	RecordTypeATIFV2Step  = "atif_v2_step"
 	RecordTypeSessionMeta = "session_meta"
 )
 
@@ -102,27 +105,49 @@ type SessionMeta struct {
 	Stats              map[string]any `json:"stats,omitempty"`
 }
 
+// SessionMetaV2 carries per-session metadata emitted by an ATIF-v2.0 Converter
+// (interface_version 2).
+type SessionMetaV2 struct {
+	SessionID          string                         `json:"session_id"`
+	TrajectoryID       string                         `json:"trajectory_id"`
+	NativeRelativePath string                         `json:"native_relative_path"`
+	Agent              atifv2.AgentMetadata           `json:"agent"`
+	Environments       []atifv2.EnvironmentDefinition `json:"environments,omitempty"`
+	IsSubagent         bool                           `json:"is_subagent"`
+	ParentSessionID    *string                        `json:"parent_session_id"`
+	Stats              map[string]any                 `json:"stats,omitempty"`
+}
+
 // Record is one streamed output record from a Converter.
 type Record struct {
-	// Type is one of RecordTypeUsage, RecordTypeATIFStep, or RecordTypeSessionMeta.
+	// Type is one of RecordTypeUsage, RecordTypeATIFStep, RecordTypeATIFV2Step,
+	// or RecordTypeSessionMeta.
 	Type string
 	// Usage is populated when Type == RecordTypeUsage.
 	Usage *telemetrycontract.UsageRecordInput
-	// SessionID identifies the session for Type == RecordTypeATIFStep.
+	// SessionID identifies the session for Type == RecordTypeATIFStep or
+	// Type == RecordTypeATIFV2Step.
 	SessionID string
-	// ATIFStep is populated when Type == RecordTypeATIFStep.
+	// TrajectoryID identifies the trajectory for Type == RecordTypeATIFV2Step.
+	TrajectoryID string
+	// ATIFStep is populated when Type == RecordTypeATIFStep (v1.8).
 	ATIFStep *atifv18.Step
-	// SessionMeta is populated when Type == RecordTypeSessionMeta.
+	// ATIFV2Step is populated when Type == RecordTypeATIFV2Step (v2.0).
+	ATIFV2Step *atifv2.Step
+	// SessionMeta is populated when Type == RecordTypeSessionMeta (v1.8).
 	SessionMeta *SessionMeta
+	// SessionMetaV2 is populated when Type == RecordTypeSessionMeta (v2.0).
+	SessionMetaV2 *SessionMetaV2
 }
 
 // Converter transforms a run's native L0 transcript files into canonical L1
-// usage records, ATIF-v1.8 steps, and session metadata.
+// usage records, ATIF steps (v1.8 or v2.0), and session metadata.
 //
 // Implementations must be whole-run, stateless, streaming (bounded memory),
 // and deterministic (identical inputs produce byte-identical outputs).
 type Converter interface {
 	Harness() string
 	ParserVersion() string
+	ATIFSchemaVersion() string
 	Convert(ctx context.Context, in Input, emit func(Record) error) error
 }

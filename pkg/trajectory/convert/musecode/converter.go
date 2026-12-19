@@ -97,6 +97,9 @@ func (*Converter) Harness() string { return HarnessName }
 // ParserVersion returns "muse-code-1".
 func (*Converter) ParserVersion() string { return ParserVersionName }
 
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
+
 // pathSessionInfo holds session metadata derived from a native_relative_path.
 type pathSessionInfo struct {
 	rawSessionID       string

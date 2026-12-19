@@ -50,6 +50,9 @@ type fakeSecondHarnessConverter struct {
 
 func (*fakeSecondHarnessConverter) Harness() string       { return "antigravity" }
 func (*fakeSecondHarnessConverter) ParserVersion() string { return "antigravity-1" }
+func (*fakeSecondHarnessConverter) ATIFSchemaVersion() string {
+	return telemetrycontract.ATIFSchemaVersionV18
+}
 
 func (f *fakeSecondHarnessConverter) Convert(ctx context.Context, in convert.Input, emit func(convert.Record) error) error {
 	f.calls.Add(1)

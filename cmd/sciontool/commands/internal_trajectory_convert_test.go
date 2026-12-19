@@ -535,6 +535,9 @@ type seekSnapshotProbeConverter struct {
 
 func (c *seekSnapshotProbeConverter) Harness() string       { return c.harness }
 func (c *seekSnapshotProbeConverter) ParserVersion() string { return c.pv }
+func (c *seekSnapshotProbeConverter) ATIFSchemaVersion() string {
+	return telemetrycontract.ATIFSchemaVersionV18
+}
 func (c *seekSnapshotProbeConverter) Convert(_ context.Context, in convert.Input, _ func(convert.Record) error) error {
 	c.seenIn = in
 	if len(in.Files) != 1 {

@@ -143,6 +143,9 @@ func (*Converter) Harness() string { return HarnessName }
 // ParserVersion implements convert.Converter.
 func (*Converter) ParserVersion() string { return ParserVersion }
 
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
+
 // IsTestedHarnessVersion reports whether ver matches TestedHarnessVersions.
 // An empty version returns true (no mismatch override triggered).
 func IsTestedHarnessVersion(ver string) bool {
@@ -247,6 +250,7 @@ type runSharedState struct {
 	firstTranscriptVersion string
 	sessions               *kit.SessionTracker
 	emitter                *kit.Emitter
+	emitterV2              *kit.EmitterV2
 	curSession             *kit.Session
 	curFile                *fileState
 	baseKeyFlags           map[[16]byte]uint8
@@ -517,12 +521,16 @@ type toolCallState struct {
 	call      atifv18.ToolCall
 	hasResult bool
 	result    atifv18.ObservationResult
+	isError   bool
+	resultTS  string
 }
 
 type turnState struct {
 	msgID              string
 	timestamp          string
+	endTimestamp       string
 	modelName          string
+	stopReason         string
 	textParts          []string
 	textBytes          int
 	reasonPart         []string
@@ -832,6 +840,9 @@ func (st *fileState) processEvent(ev *rawEvent) error {
 			return err
 		}
 		if strings.TrimSpace(ev.Summary) != "" {
+			if st.run.emitterV2 != nil {
+				return st.emitCompactionStepV2(ev)
+			}
 			copied := true
 			summaryText, wasTrunc := kit.TruncateText(ev.Summary, maxFieldTextBytes)
 			step := &atifv18.Step{
@@ -927,14 +938,22 @@ func (st *fileState) handleAssistant(ev *rawEvent, isAPIError bool) error {
 		}
 		extra := buildAssistantExtra(ev, st.isSubagent, st.subagentID)
 		turn = &turnState{
-			msgID:     msg.ID,
-			timestamp: kit.NormalizeTimestampStrict(ev.Timestamp),
-			modelName: modelName,
-			extra:     extra,
+			msgID:      msg.ID,
+			timestamp:  kit.NormalizeTimestampStrict(ev.Timestamp),
+			modelName:  modelName,
+			stopReason: msg.StopReason,
+			extra:      extra,
 		}
 		st.openTurns = append(st.openTurns, turn)
 		if msg.ID != "" {
 			st.turnByMsgID[msg.ID] = turn
+		}
+	} else {
+		if ts := kit.NormalizeTimestampStrict(ev.Timestamp); ts != "" {
+			turn.endTimestamp = ts
+		}
+		if msg.StopReason != "" {
+			turn.stopReason = msg.StopReason
 		}
 	}
 
@@ -1062,6 +1081,10 @@ func (st *fileState) handleUser(ev *rawEvent) error {
 					resExtra := map[string]any{}
 					if isErr, ok := m["is_error"].(bool); ok {
 						resExtra["tool_result_is_error"] = isErr
+						tc.isError = isErr
+					}
+					if resTS := kit.NormalizeTimestampStrict(ev.Timestamp); resTS != "" {
+						tc.resultTS = resTS
 					}
 					if wasTrunc {
 						resExtra["truncated"] = true
@@ -1091,6 +1114,9 @@ func (st *fileState) handleUser(ev *rawEvent) error {
 }
 
 func (st *fileState) emitUserStep(ev *rawEvent, text string) error {
+	if st.run.emitterV2 != nil {
+		return st.emitUserStepV2(ev, text)
+	}
 	text, wasTrunc := kit.TruncateText(text, maxFieldTextBytes)
 	extra := map[string]any{
 		"scion": map[string]any{
@@ -1160,6 +1186,9 @@ func (st *fileState) flushOldestTurn() error {
 	}
 	for _, tc := range turn.toolCalls {
 		delete(st.pendingCalls, tc.call.ToolCallID)
+	}
+	if st.run.emitterV2 != nil {
+		return st.flushTurnV2(turn)
 	}
 
 	metrics, llmCalls := st.buildStepMetrics(turn.usageBaseKeys)
@@ -1514,7 +1543,7 @@ func (st *fileState) emitBaseUsageEntry(entry *baseUsageEntry) error {
 	st.run.baseKeyFlags[bkh] |= baseKeyUsageEmitted
 
 	for _, rec := range recs {
-		if err := st.run.emitter.EmitUsage(rec); err != nil {
+		if err := st.run.emitUsage(rec); err != nil {
 			return err
 		}
 	}

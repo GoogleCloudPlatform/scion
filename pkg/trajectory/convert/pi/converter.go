@@ -123,6 +123,9 @@ func (*Converter) Harness() string { return HarnessName }
 // ParserVersion returns "pi-1".
 func (*Converter) ParserVersion() string { return ParserVersion }
 
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
+
 // --- Native Pi JSONL wire types (type-tolerant via kit.Flex*) ---
 
 type rawEntry struct {

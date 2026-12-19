@@ -108,6 +108,9 @@ func (*Converter) Harness() string { return HarnessName }
 // ParserVersion returns "gemini-cli-1".
 func (*Converter) ParserVersion() string { return ParserVersion }
 
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
+
 // rawLine is the type-tolerant envelope for any JSONL line in a Gemini CLI
 // session file: header, $set mutation, $rewindTo mutation, message_update, or
 // user/gemini/info/error/warning message record.

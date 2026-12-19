@@ -409,3 +409,74 @@ func TestReassembleSegments_ResumedJSONLContiguityEnforcement(t *testing.T) {
 		})
 	}
 }
+
+// TestConvertJob_ResumedJSONL_ATIFV2 verifies that resumed / mid-file
+// jsonl_append generations (byte_start > 0) reassemble and convert cleanly
+// under ATIF-v2.0 (claude-2) without assuming a session header at byte 0.
+func TestConvertJob_ResumedJSONL_ATIFV2(t *testing.T) {
+	const (
+		hubID      = "hub-resumed-v2"
+		resumeBase = int64(8192)
+		relPath    = ".claude/projects/-workspace/resumed-v2.jsonl"
+	)
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+
+	seg1 := []byte(`{"type":"user","uuid":"u1","sessionId":"sess-resumed-v2","timestamp":"2026-12-10T13:55:00Z","message":{"role":"user","content":"continue work"}}` + "\n")
+	seg2 := []byte(`{"type":"assistant","uuid":"a1","requestId":"req_011CV1ResumeV2Test000001","sessionId":"sess-resumed-v2","timestamp":"2026-12-10T13:55:01Z","message":{"id":"msg_resv2","role":"assistant","model":"claude-sonnet-4-6","stop_reason":"end_turn","content":[{"type":"text","text":"continuing"}],"usage":{"input_tokens":80,"output_tokens":12,"cache_read_input_tokens":40,"cache_creation_input_tokens":10}}}` + "\n")
+
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "p1", agentID: "a-resumed-v2", runID: "run-resumed-v2",
+		harness: "claude", relPath: relPath, generation: 0, byteStart: resumeBase,
+		raw: seg1, committedAt: tCommit, v2: true,
+	})
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "p1", agentID: "a-resumed-v2", runID: "run-resumed-v2",
+		harness: "claude", relPath: relPath, generation: 0, byteStart: resumeBase + int64(len(seg1)),
+		raw: seg2, committedAt: tCommit.Add(time.Minute), v2: true,
+	})
+
+	capExec := &capturingExecutor{inner: &registryDispatchExecutor{}}
+	sum, err := Run(context.Background(), Options{
+		Storage:          loc,
+		HubID:            hubID,
+		ATIFVersion:      "v2.0",
+		Settle:           time.Hour,
+		SettleSet:        true,
+		Now:              func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:         capExec,
+		ConverterCommand: func(h, pv string) ([]string, error) { return []string{"/in-process", h, pv}, nil },
+	})
+	if err != nil {
+		t.Fatalf("Run(v2.0 resumed): %v", err)
+	}
+	if sum.ConvertedRuns != 1 || sum.ParseFailedRuns != 0 {
+		t.Fatalf("expected 1 converted run, got %+v", sum)
+	}
+	if sum.Runs[0].ParserVersion != "claude-2" {
+		t.Fatalf("parser_version = %q, want claude-2", sum.Runs[0].ParserVersion)
+	}
+	if len(capExec.reqs) != 1 || len(capExec.reqs[0].Artifacts) != 1 {
+		t.Fatalf("unexpected captured requests: %+v", capExec.reqs)
+	}
+	art := capExec.reqs[0].Artifacts[0]
+	wantSize := int64(len(seg1) + len(seg2))
+	if art.FileOffsetBase != resumeBase || art.ParsedOffset != resumeBase || art.Size != wantSize || art.EndOffset != resumeBase+wantSize {
+		t.Fatalf("resumed v2 artifact = %+v, want base=%d size=%d end=%d", art, resumeBase, wantSize, resumeBase+wantSize)
+	}
+	markerPath := l1.CompletionMarkerObjectPath(hubID, "p1", "a-resumed-v2", "run-resumed-v2", "claude-2", 2)
+	var idx l1.SessionIndex
+	if err := json.Unmarshal(readStorageObject(t, loc, markerPath), &idx); err != nil {
+		t.Fatalf("unmarshal v2 SessionIndex: %v", err)
+	}
+	if idx.ATIFSchemaVersion != telemetrycontract.ATIFSchemaVersionV20 || idx.FileFormat != telemetrycontract.ATIFFileFormatJSONL {
+		t.Fatalf("unexpected v2 SessionIndex metadata: schema=%q format=%q", idx.ATIFSchemaVersion, idx.FileFormat)
+	}
+	if len(idx.Sessions) != 1 || idx.Sessions[0].StepCount != 2 || idx.Sessions[0].ATIFObject == nil || !strings.HasSuffix(*idx.Sessions[0].ATIFObject, ".atif.jsonl.gz") {
+		t.Fatalf("unexpected v2 resumed session entry: %+v", idx.Sessions)
+	}
+}

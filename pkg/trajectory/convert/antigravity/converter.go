@@ -131,6 +131,9 @@ func (*Converter) Harness() string { return HarnessName }
 // ParserVersion returns "antigravity-1".
 func (*Converter) ParserVersion() string { return ParserVersionName }
 
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
+
 // dbStepUsage holds the compact decoded DB usage summary joined onto a
 // matching transcript PLANNER_RESPONSE step.
 type dbStepUsage struct {

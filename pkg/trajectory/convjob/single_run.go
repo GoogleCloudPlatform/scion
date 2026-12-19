@@ -97,6 +97,7 @@ func ParseRunKey(s string) (RunKey, error) {
 type SingleRunInput struct {
 	Candidate                RunCandidate  `json:"candidate"`
 	ParserVersion            string        `json:"parser_version"`
+	ATIFVersion              string        `json:"atif_version,omitempty"`
 	Since                    *time.Time    `json:"since,omitempty"`
 	Until                    *time.Time    `json:"until,omitempty"`
 	Settle                   time.Duration `json:"settle"`
@@ -199,6 +200,13 @@ func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Rea
 	if hasInput {
 		cand = input.Candidate
 		pv = input.ParserVersion
+		if input.ATIFVersion != "" {
+			normVer, avErr := NormalizeATIFVersionFlag(input.ATIFVersion)
+			if avErr != nil {
+				return nil, fmt.Errorf("invalid single-run input atif_version: %w", avErr)
+			}
+			opts.ATIFVersion = normVer
+		}
 		if input.Since != nil {
 			since = input.Since
 		}
@@ -245,7 +253,13 @@ func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Rea
 			return nil, fmt.Errorf("run %s not found in storage", runKeyStr)
 		}
 		cand = foundCand
-		resolvedPV, supported := resolveParserVersion(cand.Harness, opts.ParserVersion, opts.SupportedParserVersions)
+		atifVerExplicit := strings.TrimSpace(opts.ATIFVersion) != ""
+		atifVer, avErr := NormalizeATIFVersionFlag(opts.ATIFVersion)
+		if avErr != nil {
+			return nil, avErr
+		}
+		opts.ATIFVersion = atifVer
+		resolvedPV, supported := resolveParserVersionForATIF(cand.Harness, opts.ParserVersion, atifVer, atifVerExplicit, opts.SupportedParserVersions)
 		if resolvedPV == "" || !supported {
 			return nil, fmt.Errorf("no supported parser_version for harness %q", cand.Harness)
 		}
@@ -443,6 +457,7 @@ func executeSingleRunChild(
 		"trajectory", "convert",
 		"--single-run", FormatRunKey(cand.Key),
 		"--storage", storageURL,
+		"--atif-version", cfg.atifVersion,
 		"--parser-version", pv,
 		"--work-dir", workDir,
 		"--settle", settle.String(),
@@ -461,6 +476,7 @@ func executeSingleRunChild(
 	input := SingleRunInput{
 		Candidate:                cand,
 		ParserVersion:            pv,
+		ATIFVersion:              cfg.atifVersion,
 		Since:                    opts.Since,
 		Until:                    opts.Until,
 		Settle:                   settle,

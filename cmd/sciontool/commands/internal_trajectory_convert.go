@@ -35,18 +35,22 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const trajectoryConvertInterfaceVersion = 1
+const (
+	trajectoryConvertInterfaceVersionV1 = 1
+	trajectoryConvertInterfaceVersionV2 = 2
+)
 
 type trajectoryConvertRequest struct {
-	InterfaceVersion int                         `json:"interface_version"`
-	Harness          string                      `json:"harness"`
-	HarnessVersion   string                      `json:"harness_version"`
-	ParserVersion    string                      `json:"parser_version"`
-	Mode             string                      `json:"mode"` // ignored (contract-v2/v3)
-	Run              trajectoryConvertRunInfo    `json:"run"`
-	Artifacts        []trajectoryConvertArtifact `json:"artifacts"`
-	WorkDir          string                      `json:"work_dir,omitempty"`
-	State            json.RawMessage             `json:"state"`
+	InterfaceVersion  int                         `json:"interface_version"`
+	ATIFSchemaVersion string                      `json:"atif_schema_version,omitempty"`
+	Harness           string                      `json:"harness"`
+	HarnessVersion    string                      `json:"harness_version"`
+	ParserVersion     string                      `json:"parser_version"`
+	Mode              string                      `json:"mode"` // ignored (contract-v2/v3)
+	Run               trajectoryConvertRunInfo    `json:"run"`
+	Artifacts         []trajectoryConvertArtifact `json:"artifacts"`
+	WorkDir           string                      `json:"work_dir,omitempty"`
+	State             json.RawMessage             `json:"state"`
 }
 
 type trajectoryConvertRunInfo struct {
@@ -123,8 +127,17 @@ func runInternalTrajectoryConvert(cmd *cobra.Command, harnessFlag, parserVersion
 	if err := dec.Decode(&req); err != nil {
 		return fmt.Errorf("decode stdin request: %w", err)
 	}
-	if req.InterfaceVersion != 0 && req.InterfaceVersion != trajectoryConvertInterfaceVersion {
-		return fmt.Errorf("unsupported interface_version %d (want %d)", req.InterfaceVersion, trajectoryConvertInterfaceVersion)
+	expectedInterfaceVersion := trajectoryConvertInterfaceVersionV1
+	if conv.ATIFSchemaVersion() == telemetrycontract.ATIFSchemaVersionV20 {
+		expectedInterfaceVersion = trajectoryConvertInterfaceVersionV2
+	}
+	if req.InterfaceVersion != 0 && req.InterfaceVersion != expectedInterfaceVersion {
+		return fmt.Errorf("unsupported interface_version %d for %s converter %q (want %d)",
+			req.InterfaceVersion, conv.ATIFSchemaVersion(), conv.ParserVersion(), expectedInterfaceVersion)
+	}
+	if req.ATIFSchemaVersion != "" && req.ATIFSchemaVersion != conv.ATIFSchemaVersion() {
+		return fmt.Errorf("request atif_schema_version %q does not match converter %q (%s)",
+			req.ATIFSchemaVersion, conv.ParserVersion(), conv.ATIFSchemaVersion())
 	}
 	if req.Harness != "" && req.Harness != harness {
 		return fmt.Errorf("request harness %q does not match --harness %q", req.Harness, harness)
