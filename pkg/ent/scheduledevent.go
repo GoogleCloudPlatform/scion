@@ -67,6 +67,16 @@ type ScheduledEvent struct {
 	ScheduleID string `json:"schedule_id,omitempty"`
 	// Manual holds the value of the "manual" field.
 	Manual bool `json:"manual,omitempty"`
+	// RetryCount holds the value of the "retry_count" field.
+	RetryCount int `json:"retry_count,omitempty"`
+	// NextRetryAt holds the value of the "next_retry_at" field.
+	NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
+	// RetryDeadlineAt holds the value of the "retry_deadline_at" field.
+	RetryDeadlineAt *time.Time `json:"retry_deadline_at,omitempty"`
+	// FailureReason holds the value of the "failure_reason" field.
+	FailureReason string `json:"failure_reason,omitempty"`
+	// WaitingBrokerID holds the value of the "waiting_broker_id" field.
+	WaitingBrokerID string `json:"waiting_broker_id,omitempty"`
 	// Created holds the value of the "created" field.
 	Created time.Time `json:"created,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
@@ -102,11 +112,11 @@ func (*ScheduledEvent) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case scheduledevent.FieldManual:
 			values[i] = new(sql.NullBool)
-		case scheduledevent.FieldAttributionVersion, scheduledevent.FieldAuthorizationRevision, scheduledevent.FieldAuthorityCeilingVersion:
+		case scheduledevent.FieldAttributionVersion, scheduledevent.FieldAuthorizationRevision, scheduledevent.FieldAuthorityCeilingVersion, scheduledevent.FieldRetryCount:
 			values[i] = new(sql.NullInt64)
-		case scheduledevent.FieldInitiatorPrincipalKind, scheduledevent.FieldInitiatorPrincipalID, scheduledevent.FieldInitiatorCredentialKind, scheduledevent.FieldInitiatorCredentialID, scheduledevent.FieldInitiatorCredentialSnapshot, scheduledevent.FieldAuthorityCeilingKind, scheduledevent.FieldAuthorityCeilingPermissionIds, scheduledevent.FieldAuthorityCeilingBoundaryKind, scheduledevent.FieldAuthorityCeilingBoundaryProjectID, scheduledevent.FieldName, scheduledevent.FieldEventType, scheduledevent.FieldPayload, scheduledevent.FieldStatus, scheduledevent.FieldCreatedBy, scheduledevent.FieldError, scheduledevent.FieldScheduleID:
+		case scheduledevent.FieldInitiatorPrincipalKind, scheduledevent.FieldInitiatorPrincipalID, scheduledevent.FieldInitiatorCredentialKind, scheduledevent.FieldInitiatorCredentialID, scheduledevent.FieldInitiatorCredentialSnapshot, scheduledevent.FieldAuthorityCeilingKind, scheduledevent.FieldAuthorityCeilingPermissionIds, scheduledevent.FieldAuthorityCeilingBoundaryKind, scheduledevent.FieldAuthorityCeilingBoundaryProjectID, scheduledevent.FieldName, scheduledevent.FieldEventType, scheduledevent.FieldPayload, scheduledevent.FieldStatus, scheduledevent.FieldCreatedBy, scheduledevent.FieldError, scheduledevent.FieldScheduleID, scheduledevent.FieldFailureReason, scheduledevent.FieldWaitingBrokerID:
 			values[i] = new(sql.NullString)
-		case scheduledevent.FieldAuthorityCeilingSourceExpiresAt, scheduledevent.FieldFireAt, scheduledevent.FieldFiredAt, scheduledevent.FieldCreated:
+		case scheduledevent.FieldAuthorityCeilingSourceExpiresAt, scheduledevent.FieldFireAt, scheduledevent.FieldFiredAt, scheduledevent.FieldNextRetryAt, scheduledevent.FieldRetryDeadlineAt, scheduledevent.FieldCreated:
 			values[i] = new(sql.NullTime)
 		case scheduledevent.FieldID, scheduledevent.FieldProjectID:
 			values[i] = new(uuid.UUID)
@@ -285,6 +295,38 @@ func (_m *ScheduledEvent) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.Manual = value.Bool
 			}
+		case scheduledevent.FieldRetryCount:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field retry_count", values[i])
+			} else if value.Valid {
+				_m.RetryCount = int(value.Int64)
+			}
+		case scheduledevent.FieldNextRetryAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field next_retry_at", values[i])
+			} else if value.Valid {
+				_m.NextRetryAt = new(time.Time)
+				*_m.NextRetryAt = value.Time
+			}
+		case scheduledevent.FieldRetryDeadlineAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field retry_deadline_at", values[i])
+			} else if value.Valid {
+				_m.RetryDeadlineAt = new(time.Time)
+				*_m.RetryDeadlineAt = value.Time
+			}
+		case scheduledevent.FieldFailureReason:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field failure_reason", values[i])
+			} else if value.Valid {
+				_m.FailureReason = value.String
+			}
+		case scheduledevent.FieldWaitingBrokerID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field waiting_broker_id", values[i])
+			} else if value.Valid {
+				_m.WaitingBrokerID = value.String
+			}
 		case scheduledevent.FieldCreated:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created", values[i])
@@ -423,6 +465,25 @@ func (_m *ScheduledEvent) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("manual=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Manual))
+	builder.WriteString(", ")
+	builder.WriteString("retry_count=")
+	builder.WriteString(fmt.Sprintf("%v", _m.RetryCount))
+	builder.WriteString(", ")
+	if v := _m.NextRetryAt; v != nil {
+		builder.WriteString("next_retry_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.RetryDeadlineAt; v != nil {
+		builder.WriteString("retry_deadline_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("failure_reason=")
+	builder.WriteString(_m.FailureReason)
+	builder.WriteString(", ")
+	builder.WriteString("waiting_broker_id=")
+	builder.WriteString(_m.WaitingBrokerID)
 	builder.WriteString(", ")
 	builder.WriteString("created=")
 	builder.WriteString(_m.Created.Format(time.ANSIC))

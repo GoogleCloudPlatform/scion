@@ -177,6 +177,28 @@ func scheduledKnownError(msg string) error {
 	}
 }
 
+// wakeDeferredError carries a scheduled wake deferral from executeEvent back
+// to Scheduler.fireEvent so it can atomically transition firing -> waiting and
+// enqueue the durable schedule.wake_retry item.
+type wakeDeferredError struct {
+	deferral *hubfire.WakeDeferral
+}
+
+func (e wakeDeferredError) Error() string {
+	if e.deferral != nil {
+		return e.deferral.Error
+	}
+	return "scheduled wake deferred"
+}
+
+func asWakeDeferred(err error) (*hubfire.WakeDeferral, bool) {
+	var wd wakeDeferredError
+	if errors.As(err, &wd) && wd.deferral != nil {
+		return wd.deferral, true
+	}
+	return nil, false
+}
+
 func scheduledFireError(eventType string, out hubfire.FireOutcome) error {
 	if out.Detached {
 		switch out.Status {
@@ -191,6 +213,11 @@ func scheduledFireError(eventType string, out hubfire.FireOutcome) error {
 	switch out.Status {
 	case hubfire.FireStatusFired:
 		return nil
+	case hubfire.FireStatusWaiting:
+		if out.Deferral != nil {
+			return wakeDeferredError{deferral: out.Deferral}
+		}
+		return scheduledKnownError(out.Error)
 	case hubfire.FireStatusSkipped:
 		return skipScheduledFire(out.Error)
 	default:

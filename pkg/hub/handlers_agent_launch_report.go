@@ -178,6 +178,10 @@ func (s *Server) handleAgentLaunchReport(w http.ResponseWriter, r *http.Request,
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	if sr.State == store.LaunchReportStateFailed && answer.HTTPStatus == 0 && answer.Result == store.LaunchReportResultApplied &&
+		s.wakeRetry != nil && brokerID != "" {
+		s.wakeRetry.NudgeForBroker(ctx, brokerID)
+	}
 
 	// A succeeded report carries the launch's start echo: record where it
 	// placed the agent's workspace (narrow write, see

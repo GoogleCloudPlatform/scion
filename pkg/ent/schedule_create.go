@@ -398,6 +398,20 @@ func (_c *ScheduleCreate) SetNillableErrorCount(v *int) *ScheduleCreate {
 	return _c
 }
 
+// SetLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field.
+func (_c *ScheduleCreate) SetLastWakeFailureNotifiedAt(v time.Time) *ScheduleCreate {
+	_c.mutation.SetLastWakeFailureNotifiedAt(v)
+	return _c
+}
+
+// SetNillableLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field if the given value is not nil.
+func (_c *ScheduleCreate) SetNillableLastWakeFailureNotifiedAt(v *time.Time) *ScheduleCreate {
+	if v != nil {
+		_c.SetLastWakeFailureNotifiedAt(*v)
+	}
+	return _c
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_c *ScheduleCreate) SetCreatedBy(v string) *ScheduleCreate {
 	_c.mutation.SetCreatedBy(v)
@@ -752,6 +766,10 @@ func (_c *ScheduleCreate) createSpec() (*Schedule, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ErrorCount(); ok {
 		_spec.SetField(schedule.FieldErrorCount, field.TypeInt, value)
 		_node.ErrorCount = value
+	}
+	if value, ok := _c.mutation.LastWakeFailureNotifiedAt(); ok {
+		_spec.SetField(schedule.FieldLastWakeFailureNotifiedAt, field.TypeTime, value)
+		_node.LastWakeFailureNotifiedAt = &value
 	}
 	if value, ok := _c.mutation.CreatedBy(); ok {
 		_spec.SetField(schedule.FieldCreatedBy, field.TypeString, value)
@@ -1252,6 +1270,24 @@ func (u *ScheduleUpsert) UpdateErrorCount() *ScheduleUpsert {
 // AddErrorCount adds v to the "error_count" field.
 func (u *ScheduleUpsert) AddErrorCount(v int) *ScheduleUpsert {
 	u.Add(schedule.FieldErrorCount, v)
+	return u
+}
+
+// SetLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field.
+func (u *ScheduleUpsert) SetLastWakeFailureNotifiedAt(v time.Time) *ScheduleUpsert {
+	u.Set(schedule.FieldLastWakeFailureNotifiedAt, v)
+	return u
+}
+
+// UpdateLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field to the value that was provided on create.
+func (u *ScheduleUpsert) UpdateLastWakeFailureNotifiedAt() *ScheduleUpsert {
+	u.SetExcluded(schedule.FieldLastWakeFailureNotifiedAt)
+	return u
+}
+
+// ClearLastWakeFailureNotifiedAt clears the value of the "last_wake_failure_notified_at" field.
+func (u *ScheduleUpsert) ClearLastWakeFailureNotifiedAt() *ScheduleUpsert {
+	u.SetNull(schedule.FieldLastWakeFailureNotifiedAt)
 	return u
 }
 
@@ -1850,6 +1886,27 @@ func (u *ScheduleUpsertOne) AddErrorCount(v int) *ScheduleUpsertOne {
 func (u *ScheduleUpsertOne) UpdateErrorCount() *ScheduleUpsertOne {
 	return u.Update(func(s *ScheduleUpsert) {
 		s.UpdateErrorCount()
+	})
+}
+
+// SetLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field.
+func (u *ScheduleUpsertOne) SetLastWakeFailureNotifiedAt(v time.Time) *ScheduleUpsertOne {
+	return u.Update(func(s *ScheduleUpsert) {
+		s.SetLastWakeFailureNotifiedAt(v)
+	})
+}
+
+// UpdateLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field to the value that was provided on create.
+func (u *ScheduleUpsertOne) UpdateLastWakeFailureNotifiedAt() *ScheduleUpsertOne {
+	return u.Update(func(s *ScheduleUpsert) {
+		s.UpdateLastWakeFailureNotifiedAt()
+	})
+}
+
+// ClearLastWakeFailureNotifiedAt clears the value of the "last_wake_failure_notified_at" field.
+func (u *ScheduleUpsertOne) ClearLastWakeFailureNotifiedAt() *ScheduleUpsertOne {
+	return u.Update(func(s *ScheduleUpsert) {
+		s.ClearLastWakeFailureNotifiedAt()
 	})
 }
 
@@ -2620,6 +2677,27 @@ func (u *ScheduleUpsertBulk) AddErrorCount(v int) *ScheduleUpsertBulk {
 func (u *ScheduleUpsertBulk) UpdateErrorCount() *ScheduleUpsertBulk {
 	return u.Update(func(s *ScheduleUpsert) {
 		s.UpdateErrorCount()
+	})
+}
+
+// SetLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field.
+func (u *ScheduleUpsertBulk) SetLastWakeFailureNotifiedAt(v time.Time) *ScheduleUpsertBulk {
+	return u.Update(func(s *ScheduleUpsert) {
+		s.SetLastWakeFailureNotifiedAt(v)
+	})
+}
+
+// UpdateLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field to the value that was provided on create.
+func (u *ScheduleUpsertBulk) UpdateLastWakeFailureNotifiedAt() *ScheduleUpsertBulk {
+	return u.Update(func(s *ScheduleUpsert) {
+		s.UpdateLastWakeFailureNotifiedAt()
+	})
+}
+
+// ClearLastWakeFailureNotifiedAt clears the value of the "last_wake_failure_notified_at" field.
+func (u *ScheduleUpsertBulk) ClearLastWakeFailureNotifiedAt() *ScheduleUpsertBulk {
+	return u.Update(func(s *ScheduleUpsert) {
+		s.ClearLastWakeFailureNotifiedAt()
 	})
 }
 

@@ -441,6 +441,10 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 				}
 				if errors.Is(err, store.ErrQuotaExceeded) {
 					message, details := quotaRefusal(store.LimitMaxAgentsPerBroker, err)
+					if details == nil {
+						details = map[string]interface{}{}
+					}
+					details["limitName"] = store.LimitMaxAgentsPerBroker
 					return nil, &AgentDMError{
 						Code:       ErrCodeQuotaExceeded,
 						Message:    message,

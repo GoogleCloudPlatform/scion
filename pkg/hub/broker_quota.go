@@ -198,6 +198,9 @@ func (s *Server) releaseBrokerQuota(ctx context.Context, agent *store.Agent) {
 		return
 	}
 	s.quotaService.Release(ctx, store.LimitMaxAgentsPerBroker, agent.ID)
+	if s.wakeRetry != nil {
+		s.wakeRetry.NudgeForBroker(ctx, agent.RuntimeBrokerID)
+	}
 }
 
 // releaseBrokerQuotaIf releases agent's max_agents_per_broker reservation
@@ -238,6 +241,9 @@ func (s *Server) releaseBrokerQuotaIf(ctx context.Context, agent *store.Agent, c
 			released = rel
 			return nil
 		})
+	if released && s.wakeRetry != nil {
+		s.wakeRetry.NudgeForBroker(ctx, agent.RuntimeBrokerID)
+	}
 	return released, stepErr
 }
 

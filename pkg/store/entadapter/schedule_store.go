@@ -72,25 +72,26 @@ func clampLimit(limit int) int {
 
 func entScheduleToStore(e *ent.Schedule) *store.Schedule {
 	sc := &store.Schedule{
-		ID:            e.ID.String(),
-		ProjectID:     e.ProjectID.String(),
-		Name:          e.Name,
-		CronExpr:      e.CronExpr,
-		TimeZone:      e.TimeZone,
-		EventType:     e.EventType,
-		Payload:       e.Payload,
-		Status:        e.Status,
-		StatusReason:  e.StatusReason,
-		NextRunAt:     e.NextRunAt,
-		LastRunAt:     e.LastRunAt,
-		LastRunStatus: e.LastRunStatus,
-		LastRunError:  e.LastRunError,
-		RunCount:      e.RunCount,
-		ErrorCount:    e.ErrorCount,
-		CreatedAt:     e.Created,
-		CreatedBy:     e.CreatedBy,
-		UpdatedAt:     e.Updated,
-		Fixture:       fixtureProvenanceFromColumns(e.FixtureRootID, e.FixtureIssuerID),
+		ID:                        e.ID.String(),
+		ProjectID:                 e.ProjectID.String(),
+		Name:                      e.Name,
+		CronExpr:                  e.CronExpr,
+		TimeZone:                  e.TimeZone,
+		EventType:                 e.EventType,
+		Payload:                   e.Payload,
+		Status:                    e.Status,
+		StatusReason:              e.StatusReason,
+		NextRunAt:                 e.NextRunAt,
+		LastRunAt:                 e.LastRunAt,
+		LastRunStatus:             e.LastRunStatus,
+		LastRunError:              e.LastRunError,
+		RunCount:                  e.RunCount,
+		ErrorCount:                e.ErrorCount,
+		LastWakeFailureNotifiedAt: e.LastWakeFailureNotifiedAt,
+		CreatedAt:                 e.Created,
+		CreatedBy:                 e.CreatedBy,
+		UpdatedAt:                 e.Updated,
+		Fixture:                   fixtureProvenanceFromColumns(e.FixtureRootID, e.FixtureIssuerID),
 	}
 	sc.InitiatorAttribution = initiatorAttributionFromColumns(
 		e.InitiatorPrincipalKind, e.InitiatorPrincipalID,
@@ -866,19 +867,24 @@ func (s *ScheduleStore) ListDueSchedules(ctx context.Context, now time.Time) ([]
 
 func entScheduledEventToStore(e *ent.ScheduledEvent) *store.ScheduledEvent {
 	evt := &store.ScheduledEvent{
-		ID:         e.ID.String(),
-		ProjectID:  e.ProjectID.String(),
-		Name:       e.Name,
-		EventType:  e.EventType,
-		FireAt:     e.FireAt,
-		Payload:    e.Payload,
-		Status:     e.Status,
-		CreatedAt:  e.Created,
-		CreatedBy:  e.CreatedBy,
-		FiredAt:    e.FiredAt,
-		Error:      e.Error,
-		ScheduleID: e.ScheduleID,
-		Manual:     e.Manual,
+		ID:              e.ID.String(),
+		ProjectID:       e.ProjectID.String(),
+		Name:            e.Name,
+		EventType:       e.EventType,
+		FireAt:          e.FireAt,
+		Payload:         e.Payload,
+		Status:          e.Status,
+		CreatedAt:       e.Created,
+		CreatedBy:       e.CreatedBy,
+		FiredAt:         e.FiredAt,
+		Error:           e.Error,
+		ScheduleID:      e.ScheduleID,
+		Manual:          e.Manual,
+		RetryCount:      e.RetryCount,
+		NextRetryAt:     e.NextRetryAt,
+		RetryDeadlineAt: e.RetryDeadlineAt,
+		FailureReason:   e.FailureReason,
+		WaitingBrokerID: e.WaitingBrokerID,
 	}
 	evt.InitiatorAttribution = initiatorAttributionFromColumns(
 		e.InitiatorPrincipalKind, e.InitiatorPrincipalID,
@@ -942,6 +948,21 @@ func (s *ScheduleStore) CreateScheduledEvent(ctx context.Context, event *store.S
 	}
 	if event.Manual {
 		create.SetManual(true)
+	}
+	if event.RetryCount != 0 {
+		create.SetRetryCount(event.RetryCount)
+	}
+	if event.NextRetryAt != nil {
+		create.SetNextRetryAt(event.NextRetryAt.UTC().Truncate(time.Microsecond))
+	}
+	if event.RetryDeadlineAt != nil {
+		create.SetRetryDeadlineAt(event.RetryDeadlineAt.UTC().Truncate(time.Microsecond))
+	}
+	if event.FailureReason != "" {
+		create.SetFailureReason(event.FailureReason)
+	}
+	if event.WaitingBrokerID != "" {
+		create.SetWaitingBrokerID(event.WaitingBrokerID)
 	}
 	if !event.CreatedAt.IsZero() {
 		create.SetCreated(event.CreatedAt)
@@ -1129,6 +1150,294 @@ func (s *ScheduleStore) CompleteFiringScheduledEvent(
 	return updated, nil
 }
 
+// DeferFiringScheduledEvent atomically transitions an event in status "firing"
+// to "waiting" with retry metadata. When called inside Store.WithTx, it runs
+// on the caller's transaction so durableQueue.Enqueue commits atomically with
+// the state transition.
+func (s *ScheduleStore) DeferFiringScheduledEvent(
+	ctx context.Context,
+	id string,
+	nextRetryAt time.Time,
+	retryDeadlineAt time.Time,
+	failureReason string,
+	waitingBrokerID string,
+	errMsg string,
+) (bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return false, err
+	}
+	nextRetryUTC := nextRetryAt.UTC().Truncate(time.Microsecond)
+	deadlineUTC := retryDeadlineAt.UTC().Truncate(time.Microsecond)
+	upd := s.client.ScheduledEvent.Update().
+		Where(
+			scheduledevent.IDEQ(uid),
+			scheduledevent.StatusEQ(store.ScheduledEventFiring),
+		).
+		SetStatus(store.ScheduledEventWaiting).
+		SetRetryCount(0).
+		SetNextRetryAt(nextRetryUTC).
+		SetRetryDeadlineAt(deadlineUTC).
+		SetFailureReason(failureReason).
+		SetWaitingBrokerID(waitingBrokerID)
+	if errMsg != "" {
+		upd.SetError(errMsg)
+	} else {
+		upd.ClearError()
+	}
+	n, err := upd.Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return n == 1, nil
+}
+
+// UpdateWaitingScheduledEventRetry updates retry metadata for an event still
+// in status "waiting". Returns false if the event was concurrently cancelled,
+// superseded, or completed.
+func (s *ScheduleStore) UpdateWaitingScheduledEventRetry(
+	ctx context.Context,
+	id string,
+	retryCount int,
+	nextRetryAt time.Time,
+	waitingBrokerID string,
+	errMsg string,
+) (bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return false, err
+	}
+	nextRetryUTC := nextRetryAt.UTC().Truncate(time.Microsecond)
+	upd := s.client.ScheduledEvent.Update().
+		Where(
+			scheduledevent.IDEQ(uid),
+			scheduledevent.StatusEQ(store.ScheduledEventWaiting),
+		).
+		SetRetryCount(retryCount).
+		SetNextRetryAt(nextRetryUTC).
+		SetWaitingBrokerID(waitingBrokerID)
+	if errMsg != "" {
+		upd.SetError(errMsg)
+	} else {
+		upd.ClearError()
+	}
+	n, err := upd.Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return n == 1, nil
+}
+
+// CompleteWaitingScheduledEvent atomically transitions an event in status
+// "waiting" to a terminal status, clearing next_retry_at and waiting_broker_id,
+// and optionally updating the parent schedule's run stats in the same
+// transaction (skipped when status == cancelled or scheduleID == "").
+func (s *ScheduleStore) CompleteWaitingScheduledEvent(
+	ctx context.Context,
+	id string,
+	status string,
+	firedAt time.Time,
+	failureReason string,
+	errMsg string,
+	scheduleID string,
+	ranAt time.Time,
+) (bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return false, err
+	}
+	var schedUID uuid.UUID
+	if scheduleID != "" {
+		schedUID, err = parseUUID(scheduleID)
+		if err != nil {
+			return false, err
+		}
+	}
+	firedAtUTC := firedAt.UTC().Truncate(time.Microsecond)
+	var updated bool
+	err = runInEntTx(ctx, s.client, s.inTx, func(c *ent.Client) error {
+		upd := c.ScheduledEvent.Update().
+			Where(
+				scheduledevent.IDEQ(uid),
+				scheduledevent.StatusEQ(store.ScheduledEventWaiting),
+			).
+			SetStatus(status).
+			SetFiredAt(firedAtUTC).
+			ClearNextRetryAt().
+			SetWaitingBrokerID("")
+		if failureReason != "" {
+			upd.SetFailureReason(failureReason)
+		} else {
+			upd.SetFailureReason("")
+		}
+		if errMsg != "" {
+			upd.SetError(errMsg)
+		} else {
+			upd.ClearError()
+		}
+		n, err := upd.Save(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if n == 0 {
+			return nil
+		}
+		updated = true
+		if scheduleID != "" && status != store.ScheduledEventCancelled {
+			runStatus := store.ScheduleRunSuccess
+			switch {
+			case status == store.ScheduledEventSkipped:
+				runStatus = store.ScheduleRunSkipped
+			case status == store.ScheduledEventFailed || status == store.ScheduledEventExpired || errMsg != "":
+				runStatus = store.ScheduleRunError
+			}
+			if err := recordScheduleRunStatusOnClient(ctx, c, schedUID, ranAt, runStatus, errMsg); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return updated, nil
+}
+
+// SupersedeWaitingScheduledEvents atomically transitions all "waiting" events
+// for scheduleID to "expired" with failure_reason="superseded", updates parent
+// schedule error stats for each superseded row, and returns the superseded rows.
+func (s *ScheduleStore) SupersedeWaitingScheduledEvents(
+	ctx context.Context,
+	scheduleID string,
+	now time.Time,
+	errMsg string,
+) ([]store.ScheduledEvent, error) {
+	if scheduleID == "" {
+		return nil, nil
+	}
+	schedUID, err := parseUUID(scheduleID)
+	if err != nil {
+		return nil, err
+	}
+	nowUTC := now.UTC().Truncate(time.Microsecond)
+	var superseded []store.ScheduledEvent
+	err = runInEntTx(ctx, s.client, s.inTx, func(c *ent.Client) error {
+		entities, err := c.ScheduledEvent.Query().
+			Where(
+				scheduledevent.ScheduleIDEQ(scheduleID),
+				scheduledevent.StatusEQ(store.ScheduledEventWaiting),
+			).
+			Order(scheduledevent.ByFireAt(), scheduledevent.ByID()).
+			All(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if len(entities) == 0 {
+			return nil
+		}
+		for _, e := range entities {
+			upd := c.ScheduledEvent.Update().
+				Where(
+					scheduledevent.IDEQ(e.ID),
+					scheduledevent.StatusEQ(store.ScheduledEventWaiting),
+				).
+				SetStatus(store.ScheduledEventExpired).
+				SetFiredAt(nowUTC).
+				SetFailureReason(store.ScheduledEventFailureReasonSuperseded).
+				ClearNextRetryAt().
+				SetWaitingBrokerID("")
+			if errMsg != "" {
+				upd.SetError(errMsg)
+			} else {
+				upd.ClearError()
+			}
+			n, err := upd.Save(ctx)
+			if err != nil {
+				return mapError(err)
+			}
+			if n == 0 {
+				continue
+			}
+			ranAt := e.FireAt
+			if e.FiredAt != nil {
+				ranAt = *e.FiredAt
+			}
+			if err := recordScheduleRunStatusOnClient(ctx, c, schedUID, ranAt, store.ScheduleRunError, errMsg); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			ev := *entScheduledEventToStore(e)
+			ev.Status = store.ScheduledEventExpired
+			ev.FiredAt = &nowUTC
+			ev.FailureReason = store.ScheduledEventFailureReasonSuperseded
+			ev.Error = errMsg
+			ev.NextRetryAt = nil
+			ev.WaitingBrokerID = ""
+			superseded = append(superseded, ev)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return superseded, nil
+}
+
+// ListWaitingScheduledEventsByBroker returns up to limit IDs of events in
+// status "waiting" for brokerID, ordered oldest fire_at first.
+func (s *ScheduleStore) ListWaitingScheduledEventsByBroker(ctx context.Context, brokerID string, limit int) ([]string, error) {
+	if brokerID == "" {
+		return nil, nil
+	}
+	limit = clampLimit(limit)
+	ids, err := s.client.ScheduledEvent.Query().
+		Where(
+			scheduledevent.StatusEQ(store.ScheduledEventWaiting),
+			scheduledevent.WaitingBrokerIDEQ(brokerID),
+		).
+		Order(scheduledevent.ByFireAt(), scheduledevent.ByID()).
+		Limit(limit).
+		IDs(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id.String())
+	}
+	return out, nil
+}
+
+// ClaimScheduleWakeFailureNotifyCooldown atomically claims the per-schedule
+// wake-failure notification cooldown when last_wake_failure_notified_at is
+// NULL or <= now-cooldown.
+func (s *ScheduleStore) ClaimScheduleWakeFailureNotifyCooldown(
+	ctx context.Context,
+	scheduleID string,
+	now time.Time,
+	cooldown time.Duration,
+) (bool, error) {
+	uid, err := parseUUID(scheduleID)
+	if err != nil {
+		return false, err
+	}
+	nowUTC := now.UTC().Truncate(time.Microsecond)
+	cutoff := nowUTC.Add(-cooldown)
+	n, err := s.client.Schedule.Update().
+		Where(
+			schedule.IDEQ(uid),
+			schedule.Or(
+				schedule.LastWakeFailureNotifiedAtIsNil(),
+				schedule.LastWakeFailureNotifiedAtLTE(cutoff),
+			),
+		).
+		SetLastWakeFailureNotifiedAt(nowUTC).
+		Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return n == 1, nil
+}
+
 // ListFiringScheduledEvents returns up to limit events in status "firing"
 // whose fired_at (or fire_at when fired_at is nil) is at or before cutoff,
 // ordered oldest-first.
@@ -1197,11 +1506,11 @@ func (s *ScheduleStore) CancelScheduledEvent(ctx context.Context, id string) err
 	return s.CancelScheduledEventWithReason(ctx, id, "")
 }
 
-// CancelScheduledEventWithReason marks a pending event as cancelled and, when
-// reason is not empty, records it as the event's error. The UPDATE is
-// conditional on status = 'pending', so it cannot overwrite an event that
-// was fired or claimed first. Returns ErrNotFound if the event doesn't exist
-// or is not pending.
+// CancelScheduledEventWithReason marks a pending or waiting event as cancelled
+// and, when reason is not empty, records it as the event's error. The UPDATE
+// is conditional on status IN ('pending', 'waiting'), so it cannot overwrite
+// an event that was fired or claimed first. Returns ErrNotFound if the event
+// doesn't exist or is not pending/waiting.
 func (s *ScheduleStore) CancelScheduledEventWithReason(ctx context.Context, id string, reason string) error {
 	uid, err := parseUUID(id)
 	if err != nil {
@@ -1210,9 +1519,11 @@ func (s *ScheduleStore) CancelScheduledEventWithReason(ctx context.Context, id s
 	update := s.client.ScheduledEvent.Update().
 		Where(
 			scheduledevent.IDEQ(uid),
-			scheduledevent.StatusEQ(store.ScheduledEventPending),
+			scheduledevent.StatusIn(store.ScheduledEventPending, store.ScheduledEventWaiting),
 		).
-		SetStatus(store.ScheduledEventCancelled)
+		SetStatus(store.ScheduledEventCancelled).
+		ClearNextRetryAt().
+		SetWaitingBrokerID("")
 	if reason != "" {
 		update.SetError(reason)
 	}
@@ -1432,7 +1743,7 @@ func eventCursorAdvances(sortMode string, row store.ScheduledEvent, ts time.Time
 // cascade is relied on.
 func (s *ScheduleStore) PurgeOldScheduledEvents(ctx context.Context, cutoff time.Time) (int, error) {
 	purgeable := []predicate.ScheduledEvent{
-		scheduledevent.StatusNotIn(store.ScheduledEventPending, store.ScheduledEventFiring),
+		scheduledevent.StatusNotIn(store.ScheduledEventPending, store.ScheduledEventFiring, store.ScheduledEventWaiting),
 		scheduledevent.Or(
 			scheduledevent.FiredAtLT(cutoff),
 			scheduledevent.And(

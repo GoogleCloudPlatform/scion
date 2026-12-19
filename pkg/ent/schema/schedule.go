@@ -94,6 +94,9 @@ func (Schedule) Fields() []ent.Field {
 			Default(0),
 		field.Int("error_count").
 			Default(0),
+		field.Time("last_wake_failure_notified_at").
+			Optional().
+			Nillable(),
 		field.String("created_by").
 			Optional(),
 		field.Time("created").

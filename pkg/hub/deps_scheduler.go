@@ -22,10 +22,14 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
 // errNilSchedulerServer is returned by fail-closed error-returning
@@ -459,4 +463,46 @@ func (s *Server) pauseScheduleIfTargetGone(ctx context.Context, sched store.Sche
 
 func (s *Server) pauseZonePrefixedSchedules(ctx context.Context) {
 	s.schedSvc().PauseZonePrefixedSchedules(ctx)
+}
+
+// initWakeRetryManager constructs the hub's schedule.wake_retry manager over
+// Server.durableQueue and Server.fireAction.
+func initWakeRetryManager(s *Server, dqs store.DurableQueueStore) *scheduler.WakeRetryManager {
+	if s == nil || s.store == nil || s.durableQueue == nil || dqs == nil {
+		return nil
+	}
+	log := logging.Subsystem("hub.scheduler")
+	return scheduler.NewWakeRetryManager(scheduler.WakeRetryConfig{
+		Store:      s.store,
+		Queue:      s.durableQueue,
+		QueueStore: dqs,
+		FireAction: func(ctx context.Context, evt store.ScheduledEvent, sched *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome {
+			req := scheduledFireRequestWithSchedule(ctx, s, s.store, evt, sched, exec)
+			fireCtx := withFireHistoryCreator(ContextWithExecutor(ctx, exec), evt.CreatedBy)
+			return s.fireAction(fireCtx, req)
+		},
+		CancelIfCreatorGone: func(ctx context.Context, evt store.ScheduledEvent) bool {
+			gone, err := s.eventAuthorityAgentGone(ctx, evt)
+			if err != nil {
+				log.Warn("Scheduler: creating agent lookup failed during wake retry; proceeding",
+					"eventID", evt.ID, "type", evt.EventType, "error", err)
+				return false
+			}
+			if !gone {
+				return false
+			}
+			if err := s.store.CancelScheduledEventWithReason(ctx, evt.ID, scheduledEventReasonCreatorDeleted); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return true
+				}
+				log.Warn("Scheduler: failed to cancel waiting event whose creating agent was deleted",
+					"eventID", evt.ID, "error", err)
+				return false
+			}
+			log.Warn("Scheduler: cancelled waiting scheduled event because its creating agent was deleted",
+				"eventID", evt.ID, "reason", scheduledEventReasonCreatorDeleted)
+			return true
+		},
+		Logger: log,
+	})
 }

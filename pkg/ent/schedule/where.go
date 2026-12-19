@@ -200,6 +200,11 @@ func ErrorCount(v int) predicate.Schedule {
 	return predicate.Schedule(sql.FieldEQ(FieldErrorCount, v))
 }
 
+// LastWakeFailureNotifiedAt applies equality check predicate on the "last_wake_failure_notified_at" field. It's identical to LastWakeFailureNotifiedAtEQ.
+func LastWakeFailureNotifiedAt(v time.Time) predicate.Schedule {
+	return predicate.Schedule(sql.FieldEQ(FieldLastWakeFailureNotifiedAt, v))
+}
+
 // CreatedBy applies equality check predicate on the "created_by" field. It's identical to CreatedByEQ.
 func CreatedBy(v string) predicate.Schedule {
 	return predicate.Schedule(sql.FieldEQ(FieldCreatedBy, v))
@@ -1983,6 +1988,56 @@ func ErrorCountLT(v int) predicate.Schedule {
 // ErrorCountLTE applies the LTE predicate on the "error_count" field.
 func ErrorCountLTE(v int) predicate.Schedule {
 	return predicate.Schedule(sql.FieldLTE(FieldErrorCount, v))
+}
+
+// LastWakeFailureNotifiedAtEQ applies the EQ predicate on the "last_wake_failure_notified_at" field.
+func LastWakeFailureNotifiedAtEQ(v time.Time) predicate.Schedule {
+	return predicate.Schedule(sql.FieldEQ(FieldLastWakeFailureNotifiedAt, v))
+}
+
+// LastWakeFailureNotifiedAtNEQ applies the NEQ predicate on the "last_wake_failure_notified_at" field.
+func LastWakeFailureNotifiedAtNEQ(v time.Time) predicate.Schedule {
+	return predicate.Schedule(sql.FieldNEQ(FieldLastWakeFailureNotifiedAt, v))
+}
+
+// LastWakeFailureNotifiedAtIn applies the In predicate on the "last_wake_failure_notified_at" field.
+func LastWakeFailureNotifiedAtIn(vs ...time.Time) predicate.Schedule {
+	return predicate.Schedule(sql.FieldIn(FieldLastWakeFailureNotifiedAt, vs...))
+}
+
+// LastWakeFailureNotifiedAtNotIn applies the NotIn predicate on the "last_wake_failure_notified_at" field.
+func LastWakeFailureNotifiedAtNotIn(vs ...time.Time) predicate.Schedule {
+	return predicate.Schedule(sql.FieldNotIn(FieldLastWakeFailureNotifiedAt, vs...))
+}
+
+// LastWakeFailureNotifiedAtGT applies the GT predicate on the "last_wake_failure_notified_at" field.
+func LastWakeFailureNotifiedAtGT(v time.Time) predicate.Schedule {
+	return predicate.Schedule(sql.FieldGT(FieldLastWakeFailureNotifiedAt, v))
+}
+
+// LastWakeFailureNotifiedAtGTE applies the GTE predicate on the "last_wake_failure_notified_at" field.
+func LastWakeFailureNotifiedAtGTE(v time.Time) predicate.Schedule {
+	return predicate.Schedule(sql.FieldGTE(FieldLastWakeFailureNotifiedAt, v))
+}
+
+// LastWakeFailureNotifiedAtLT applies the LT predicate on the "last_wake_failure_notified_at" field.
+func LastWakeFailureNotifiedAtLT(v time.Time) predicate.Schedule {
+	return predicate.Schedule(sql.FieldLT(FieldLastWakeFailureNotifiedAt, v))
+}
+
+// LastWakeFailureNotifiedAtLTE applies the LTE predicate on the "last_wake_failure_notified_at" field.
+func LastWakeFailureNotifiedAtLTE(v time.Time) predicate.Schedule {
+	return predicate.Schedule(sql.FieldLTE(FieldLastWakeFailureNotifiedAt, v))
+}
+
+// LastWakeFailureNotifiedAtIsNil applies the IsNil predicate on the "last_wake_failure_notified_at" field.
+func LastWakeFailureNotifiedAtIsNil() predicate.Schedule {
+	return predicate.Schedule(sql.FieldIsNull(FieldLastWakeFailureNotifiedAt))
+}
+
+// LastWakeFailureNotifiedAtNotNil applies the NotNil predicate on the "last_wake_failure_notified_at" field.
+func LastWakeFailureNotifiedAtNotNil() predicate.Schedule {
+	return predicate.Schedule(sql.FieldNotNull(FieldLastWakeFailureNotifiedAt))
 }
 
 // CreatedByEQ applies the EQ predicate on the "created_by" field.

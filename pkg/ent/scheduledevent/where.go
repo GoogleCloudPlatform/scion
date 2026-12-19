@@ -176,6 +176,31 @@ func Manual(v bool) predicate.ScheduledEvent {
 	return predicate.ScheduledEvent(sql.FieldEQ(FieldManual, v))
 }
 
+// RetryCount applies equality check predicate on the "retry_count" field. It's identical to RetryCountEQ.
+func RetryCount(v int) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldRetryCount, v))
+}
+
+// NextRetryAt applies equality check predicate on the "next_retry_at" field. It's identical to NextRetryAtEQ.
+func NextRetryAt(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldNextRetryAt, v))
+}
+
+// RetryDeadlineAt applies equality check predicate on the "retry_deadline_at" field. It's identical to RetryDeadlineAtEQ.
+func RetryDeadlineAt(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldRetryDeadlineAt, v))
+}
+
+// FailureReason applies equality check predicate on the "failure_reason" field. It's identical to FailureReasonEQ.
+func FailureReason(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldFailureReason, v))
+}
+
+// WaitingBrokerID applies equality check predicate on the "waiting_broker_id" field. It's identical to WaitingBrokerIDEQ.
+func WaitingBrokerID(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldWaitingBrokerID, v))
+}
+
 // Created applies equality check predicate on the "created" field. It's identical to CreatedEQ.
 func Created(v time.Time) predicate.ScheduledEvent {
 	return predicate.ScheduledEvent(sql.FieldEQ(FieldCreated, v))
@@ -1649,6 +1674,296 @@ func ManualEQ(v bool) predicate.ScheduledEvent {
 // ManualNEQ applies the NEQ predicate on the "manual" field.
 func ManualNEQ(v bool) predicate.ScheduledEvent {
 	return predicate.ScheduledEvent(sql.FieldNEQ(FieldManual, v))
+}
+
+// RetryCountEQ applies the EQ predicate on the "retry_count" field.
+func RetryCountEQ(v int) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldRetryCount, v))
+}
+
+// RetryCountNEQ applies the NEQ predicate on the "retry_count" field.
+func RetryCountNEQ(v int) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNEQ(FieldRetryCount, v))
+}
+
+// RetryCountIn applies the In predicate on the "retry_count" field.
+func RetryCountIn(vs ...int) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIn(FieldRetryCount, vs...))
+}
+
+// RetryCountNotIn applies the NotIn predicate on the "retry_count" field.
+func RetryCountNotIn(vs ...int) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotIn(FieldRetryCount, vs...))
+}
+
+// RetryCountGT applies the GT predicate on the "retry_count" field.
+func RetryCountGT(v int) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGT(FieldRetryCount, v))
+}
+
+// RetryCountGTE applies the GTE predicate on the "retry_count" field.
+func RetryCountGTE(v int) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGTE(FieldRetryCount, v))
+}
+
+// RetryCountLT applies the LT predicate on the "retry_count" field.
+func RetryCountLT(v int) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLT(FieldRetryCount, v))
+}
+
+// RetryCountLTE applies the LTE predicate on the "retry_count" field.
+func RetryCountLTE(v int) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLTE(FieldRetryCount, v))
+}
+
+// NextRetryAtEQ applies the EQ predicate on the "next_retry_at" field.
+func NextRetryAtEQ(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldNextRetryAt, v))
+}
+
+// NextRetryAtNEQ applies the NEQ predicate on the "next_retry_at" field.
+func NextRetryAtNEQ(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNEQ(FieldNextRetryAt, v))
+}
+
+// NextRetryAtIn applies the In predicate on the "next_retry_at" field.
+func NextRetryAtIn(vs ...time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIn(FieldNextRetryAt, vs...))
+}
+
+// NextRetryAtNotIn applies the NotIn predicate on the "next_retry_at" field.
+func NextRetryAtNotIn(vs ...time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotIn(FieldNextRetryAt, vs...))
+}
+
+// NextRetryAtGT applies the GT predicate on the "next_retry_at" field.
+func NextRetryAtGT(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGT(FieldNextRetryAt, v))
+}
+
+// NextRetryAtGTE applies the GTE predicate on the "next_retry_at" field.
+func NextRetryAtGTE(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGTE(FieldNextRetryAt, v))
+}
+
+// NextRetryAtLT applies the LT predicate on the "next_retry_at" field.
+func NextRetryAtLT(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLT(FieldNextRetryAt, v))
+}
+
+// NextRetryAtLTE applies the LTE predicate on the "next_retry_at" field.
+func NextRetryAtLTE(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLTE(FieldNextRetryAt, v))
+}
+
+// NextRetryAtIsNil applies the IsNil predicate on the "next_retry_at" field.
+func NextRetryAtIsNil() predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIsNull(FieldNextRetryAt))
+}
+
+// NextRetryAtNotNil applies the NotNil predicate on the "next_retry_at" field.
+func NextRetryAtNotNil() predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotNull(FieldNextRetryAt))
+}
+
+// RetryDeadlineAtEQ applies the EQ predicate on the "retry_deadline_at" field.
+func RetryDeadlineAtEQ(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldRetryDeadlineAt, v))
+}
+
+// RetryDeadlineAtNEQ applies the NEQ predicate on the "retry_deadline_at" field.
+func RetryDeadlineAtNEQ(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNEQ(FieldRetryDeadlineAt, v))
+}
+
+// RetryDeadlineAtIn applies the In predicate on the "retry_deadline_at" field.
+func RetryDeadlineAtIn(vs ...time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIn(FieldRetryDeadlineAt, vs...))
+}
+
+// RetryDeadlineAtNotIn applies the NotIn predicate on the "retry_deadline_at" field.
+func RetryDeadlineAtNotIn(vs ...time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotIn(FieldRetryDeadlineAt, vs...))
+}
+
+// RetryDeadlineAtGT applies the GT predicate on the "retry_deadline_at" field.
+func RetryDeadlineAtGT(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGT(FieldRetryDeadlineAt, v))
+}
+
+// RetryDeadlineAtGTE applies the GTE predicate on the "retry_deadline_at" field.
+func RetryDeadlineAtGTE(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGTE(FieldRetryDeadlineAt, v))
+}
+
+// RetryDeadlineAtLT applies the LT predicate on the "retry_deadline_at" field.
+func RetryDeadlineAtLT(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLT(FieldRetryDeadlineAt, v))
+}
+
+// RetryDeadlineAtLTE applies the LTE predicate on the "retry_deadline_at" field.
+func RetryDeadlineAtLTE(v time.Time) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLTE(FieldRetryDeadlineAt, v))
+}
+
+// RetryDeadlineAtIsNil applies the IsNil predicate on the "retry_deadline_at" field.
+func RetryDeadlineAtIsNil() predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIsNull(FieldRetryDeadlineAt))
+}
+
+// RetryDeadlineAtNotNil applies the NotNil predicate on the "retry_deadline_at" field.
+func RetryDeadlineAtNotNil() predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotNull(FieldRetryDeadlineAt))
+}
+
+// FailureReasonEQ applies the EQ predicate on the "failure_reason" field.
+func FailureReasonEQ(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldFailureReason, v))
+}
+
+// FailureReasonNEQ applies the NEQ predicate on the "failure_reason" field.
+func FailureReasonNEQ(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNEQ(FieldFailureReason, v))
+}
+
+// FailureReasonIn applies the In predicate on the "failure_reason" field.
+func FailureReasonIn(vs ...string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIn(FieldFailureReason, vs...))
+}
+
+// FailureReasonNotIn applies the NotIn predicate on the "failure_reason" field.
+func FailureReasonNotIn(vs ...string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotIn(FieldFailureReason, vs...))
+}
+
+// FailureReasonGT applies the GT predicate on the "failure_reason" field.
+func FailureReasonGT(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGT(FieldFailureReason, v))
+}
+
+// FailureReasonGTE applies the GTE predicate on the "failure_reason" field.
+func FailureReasonGTE(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGTE(FieldFailureReason, v))
+}
+
+// FailureReasonLT applies the LT predicate on the "failure_reason" field.
+func FailureReasonLT(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLT(FieldFailureReason, v))
+}
+
+// FailureReasonLTE applies the LTE predicate on the "failure_reason" field.
+func FailureReasonLTE(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLTE(FieldFailureReason, v))
+}
+
+// FailureReasonContains applies the Contains predicate on the "failure_reason" field.
+func FailureReasonContains(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldContains(FieldFailureReason, v))
+}
+
+// FailureReasonHasPrefix applies the HasPrefix predicate on the "failure_reason" field.
+func FailureReasonHasPrefix(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldHasPrefix(FieldFailureReason, v))
+}
+
+// FailureReasonHasSuffix applies the HasSuffix predicate on the "failure_reason" field.
+func FailureReasonHasSuffix(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldHasSuffix(FieldFailureReason, v))
+}
+
+// FailureReasonIsNil applies the IsNil predicate on the "failure_reason" field.
+func FailureReasonIsNil() predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIsNull(FieldFailureReason))
+}
+
+// FailureReasonNotNil applies the NotNil predicate on the "failure_reason" field.
+func FailureReasonNotNil() predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotNull(FieldFailureReason))
+}
+
+// FailureReasonEqualFold applies the EqualFold predicate on the "failure_reason" field.
+func FailureReasonEqualFold(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEqualFold(FieldFailureReason, v))
+}
+
+// FailureReasonContainsFold applies the ContainsFold predicate on the "failure_reason" field.
+func FailureReasonContainsFold(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldContainsFold(FieldFailureReason, v))
+}
+
+// WaitingBrokerIDEQ applies the EQ predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDEQ(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldWaitingBrokerID, v))
+}
+
+// WaitingBrokerIDNEQ applies the NEQ predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDNEQ(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNEQ(FieldWaitingBrokerID, v))
+}
+
+// WaitingBrokerIDIn applies the In predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDIn(vs ...string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIn(FieldWaitingBrokerID, vs...))
+}
+
+// WaitingBrokerIDNotIn applies the NotIn predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDNotIn(vs ...string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotIn(FieldWaitingBrokerID, vs...))
+}
+
+// WaitingBrokerIDGT applies the GT predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDGT(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGT(FieldWaitingBrokerID, v))
+}
+
+// WaitingBrokerIDGTE applies the GTE predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDGTE(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGTE(FieldWaitingBrokerID, v))
+}
+
+// WaitingBrokerIDLT applies the LT predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDLT(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLT(FieldWaitingBrokerID, v))
+}
+
+// WaitingBrokerIDLTE applies the LTE predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDLTE(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLTE(FieldWaitingBrokerID, v))
+}
+
+// WaitingBrokerIDContains applies the Contains predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDContains(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldContains(FieldWaitingBrokerID, v))
+}
+
+// WaitingBrokerIDHasPrefix applies the HasPrefix predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDHasPrefix(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldHasPrefix(FieldWaitingBrokerID, v))
+}
+
+// WaitingBrokerIDHasSuffix applies the HasSuffix predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDHasSuffix(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldHasSuffix(FieldWaitingBrokerID, v))
+}
+
+// WaitingBrokerIDIsNil applies the IsNil predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDIsNil() predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIsNull(FieldWaitingBrokerID))
+}
+
+// WaitingBrokerIDNotNil applies the NotNil predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDNotNil() predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotNull(FieldWaitingBrokerID))
+}
+
+// WaitingBrokerIDEqualFold applies the EqualFold predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDEqualFold(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEqualFold(FieldWaitingBrokerID, v))
+}
+
+// WaitingBrokerIDContainsFold applies the ContainsFold predicate on the "waiting_broker_id" field.
+func WaitingBrokerIDContainsFold(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldContainsFold(FieldWaitingBrokerID, v))
 }
 
 // CreatedEQ applies the EQ predicate on the "created" field.

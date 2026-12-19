@@ -73,6 +73,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scimserver"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
@@ -3811,6 +3812,7 @@ type Server struct {
 	// and githubWebhookIngress holds the Stage 3 verified token bucket and
 	// rate-limited audit/warn state for POST /api/v1/webhooks/github (github_webhook_ingress.go).
 	durableQueue           *durablequeue.StoreQueue
+	wakeRetry              *scheduler.WakeRetryManager
 	webhookIngress         *trigger.Ingress
 	githubWebhookIngress   githubWebhookIngressState
 	jiraWebhookIngress     jiraWebhookIngressState
@@ -5142,6 +5144,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.triggerMetricsSnapshot = NewTriggerSnapshotMetrics()
 	if dqs, ok := s.(store.DurableQueueStore); ok {
 		srv.durableQueue = durablequeue.NewQueue(dqs, durablequeue.WithQueueMetrics(serverTriggerMetrics{srv: srv}))
+		srv.wakeRetry = initWakeRetryManager(srv, dqs)
 		srv.webhookIngress = newWebhookIngress(srv, cfg.TrustedProxies)
 	}
 
@@ -8222,6 +8225,12 @@ func (s *Server) executeSchedule(ctx context.Context, sched store.Schedule, now 
 		return
 	}
 
+	// Supersede any still-waiting earlier occurrence of this recurring schedule
+	// so capacity-blocked ticks do not pile up duplicate retries.
+	if s.wakeRetry != nil {
+		s.wakeRetry.SupersedeForSchedule(ctx, sched, now)
+	}
+
 	// Create a one-shot event from the schedule. A recurring fire is already
 	// claimed for immediate execution (never a future pending timer), so
 	// non-exec fires start in provisional status "firing" (ptone/scion#7734,
@@ -8342,6 +8351,7 @@ func (s *Server) runScheduleFire(ctx context.Context, log *slog.Logger, sched st
 	detachedFire := run != nil
 	var (
 		errMsg   string
+		deferral *hubfire.WakeDeferral
 		skipped  bool
 		recorded bool
 		afterFn  func(context.Context)
@@ -8392,6 +8402,10 @@ func (s *Server) runScheduleFire(ctx context.Context, log *slog.Logger, sched st
 		case out.Error == unknownActionTypeError(req.ActionType):
 			errMsg = fmt.Sprintf("unknown event type: %s", req.ActionType)
 			log.Error("schedule-evaluator: unknown event type", "event_type", req.ActionType)
+		case out.Status == hubfire.FireStatusWaiting && out.Deferral != nil:
+			deferral = out.Deferral
+			log.Info("schedule-evaluator: schedule wake deferred awaiting broker capacity",
+				"event_id", evt.ID, "broker_id", out.Deferral.RuntimeBrokerID)
 		case out.Status == hubfire.FireStatusSkipped:
 			skipped, errMsg = true, out.Error
 			log.Info("schedule-evaluator: schedule fire skipped", "reason", out.Error)
@@ -8412,6 +8426,28 @@ func (s *Server) runScheduleFire(ctx context.Context, log *slog.Logger, sched st
 			// with this no-op is not recovered by the shutdown abandon sweep
 			// (recordAbandonedDetachedFires).
 			run.tryRecord(func() {})
+		}
+		return
+	}
+
+	if deferral != nil {
+		persistDefer := func() {
+			recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
+			defer cancelRecord()
+			if s.wakeRetry != nil {
+				if _, derr := s.wakeRetry.DeferEvent(recordCtx, evt, deferral); derr == nil {
+					return
+				} else {
+					log.Warn("schedule-evaluator: failed to defer capacity-blocked wake; recording failure",
+						"event_id", evt.ID, "error", derr)
+				}
+			}
+			_, _ = s.store.CompleteFiringScheduledEvent(recordCtx, evt.ID, store.ScheduledEventFailed, time.Now(), deferral.Error, sched.ID, now)
+		}
+		if detachedFire {
+			run.tryRecord(persistDefer)
+		} else {
+			persistDefer()
 		}
 		return
 	}
@@ -9282,6 +9318,9 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		s.stopWorkspaceMigrationWork(ctx)
 		s.stopTriggerDrainer(ctx)
 		s.stopGroupBudgetSeedDrainer(ctx)
+		if s.wakeRetry != nil {
+			s.wakeRetry.Stop()
+		}
 		s.stopScheduledDetachedFires(ctx)
 		s.stopScheduledExecRuns(ctx)
 		s.stopCommandRuns(ctx)

@@ -63,6 +63,16 @@ const (
 	FieldScheduleID = "schedule_id"
 	// FieldManual holds the string denoting the manual field in the database.
 	FieldManual = "manual"
+	// FieldRetryCount holds the string denoting the retry_count field in the database.
+	FieldRetryCount = "retry_count"
+	// FieldNextRetryAt holds the string denoting the next_retry_at field in the database.
+	FieldNextRetryAt = "next_retry_at"
+	// FieldRetryDeadlineAt holds the string denoting the retry_deadline_at field in the database.
+	FieldRetryDeadlineAt = "retry_deadline_at"
+	// FieldFailureReason holds the string denoting the failure_reason field in the database.
+	FieldFailureReason = "failure_reason"
+	// FieldWaitingBrokerID holds the string denoting the waiting_broker_id field in the database.
+	FieldWaitingBrokerID = "waiting_broker_id"
 	// FieldCreated holds the string denoting the created field in the database.
 	FieldCreated = "created"
 	// EdgeExecRun holds the string denoting the exec_run edge name in mutations.
@@ -105,6 +115,11 @@ var Columns = []string{
 	FieldError,
 	FieldScheduleID,
 	FieldManual,
+	FieldRetryCount,
+	FieldNextRetryAt,
+	FieldRetryDeadlineAt,
+	FieldFailureReason,
+	FieldWaitingBrokerID,
 	FieldCreated,
 }
 
@@ -135,6 +150,12 @@ var (
 	DefaultStatus string
 	// DefaultManual holds the default value on creation for the "manual" field.
 	DefaultManual bool
+	// DefaultRetryCount holds the default value on creation for the "retry_count" field.
+	DefaultRetryCount int
+	// DefaultFailureReason holds the default value on creation for the "failure_reason" field.
+	DefaultFailureReason string
+	// DefaultWaitingBrokerID holds the default value on creation for the "waiting_broker_id" field.
+	DefaultWaitingBrokerID string
 	// DefaultCreated holds the default value on creation for the "created" field.
 	DefaultCreated func() time.Time
 	// DefaultID holds the default value on creation for the "id" field.
@@ -267,6 +288,31 @@ func ByScheduleID(opts ...sql.OrderTermOption) OrderOption {
 // ByManual orders the results by the manual field.
 func ByManual(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldManual, opts...).ToFunc()
+}
+
+// ByRetryCount orders the results by the retry_count field.
+func ByRetryCount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRetryCount, opts...).ToFunc()
+}
+
+// ByNextRetryAt orders the results by the next_retry_at field.
+func ByNextRetryAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldNextRetryAt, opts...).ToFunc()
+}
+
+// ByRetryDeadlineAt orders the results by the retry_deadline_at field.
+func ByRetryDeadlineAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRetryDeadlineAt, opts...).ToFunc()
+}
+
+// ByFailureReason orders the results by the failure_reason field.
+func ByFailureReason(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldFailureReason, opts...).ToFunc()
+}
+
+// ByWaitingBrokerID orders the results by the waiting_broker_id field.
+func ByWaitingBrokerID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldWaitingBrokerID, opts...).ToFunc()
 }
 
 // ByCreated orders the results by the created field.

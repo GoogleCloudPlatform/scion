@@ -4421,11 +4421,11 @@ func init() {
 	// schedule.DefaultErrorCount holds the default value on creation for the error_count field.
 	schedule.DefaultErrorCount = scheduleDescErrorCount.Default.(int)
 	// scheduleDescCreated is the schema descriptor for created field.
-	scheduleDescCreated := scheduleFields[16].Descriptor()
+	scheduleDescCreated := scheduleFields[17].Descriptor()
 	// schedule.DefaultCreated holds the default value on creation for the created field.
 	schedule.DefaultCreated = scheduleDescCreated.Default.(func() time.Time)
 	// scheduleDescUpdated is the schema descriptor for updated field.
-	scheduleDescUpdated := scheduleFields[17].Descriptor()
+	scheduleDescUpdated := scheduleFields[18].Descriptor()
 	// schedule.DefaultUpdated holds the default value on creation for the updated field.
 	schedule.DefaultUpdated = scheduleDescUpdated.Default.(func() time.Time)
 	// schedule.UpdateDefaultUpdated holds the default value on update for the updated field.
@@ -4471,8 +4471,20 @@ func init() {
 	scheduledeventDescManual := scheduledeventFields[11].Descriptor()
 	// scheduledevent.DefaultManual holds the default value on creation for the manual field.
 	scheduledevent.DefaultManual = scheduledeventDescManual.Default.(bool)
+	// scheduledeventDescRetryCount is the schema descriptor for retry_count field.
+	scheduledeventDescRetryCount := scheduledeventFields[12].Descriptor()
+	// scheduledevent.DefaultRetryCount holds the default value on creation for the retry_count field.
+	scheduledevent.DefaultRetryCount = scheduledeventDescRetryCount.Default.(int)
+	// scheduledeventDescFailureReason is the schema descriptor for failure_reason field.
+	scheduledeventDescFailureReason := scheduledeventFields[15].Descriptor()
+	// scheduledevent.DefaultFailureReason holds the default value on creation for the failure_reason field.
+	scheduledevent.DefaultFailureReason = scheduledeventDescFailureReason.Default.(string)
+	// scheduledeventDescWaitingBrokerID is the schema descriptor for waiting_broker_id field.
+	scheduledeventDescWaitingBrokerID := scheduledeventFields[16].Descriptor()
+	// scheduledevent.DefaultWaitingBrokerID holds the default value on creation for the waiting_broker_id field.
+	scheduledevent.DefaultWaitingBrokerID = scheduledeventDescWaitingBrokerID.Default.(string)
 	// scheduledeventDescCreated is the schema descriptor for created field.
-	scheduledeventDescCreated := scheduledeventFields[12].Descriptor()
+	scheduledeventDescCreated := scheduledeventFields[17].Descriptor()
 	// scheduledevent.DefaultCreated holds the default value on creation for the created field.
 	scheduledevent.DefaultCreated = scheduledeventDescCreated.Default.(func() time.Time)
 	// scheduledeventDescID is the schema descriptor for id field.
