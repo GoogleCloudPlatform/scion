@@ -18,9 +18,12 @@ package hub
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -184,6 +187,73 @@ func TestWriteFailedAgentWithMoveRestore_RecoveryHint(t *testing.T) {
 		assert.Contains(t, got.Message, "previous generation's configuration, container, and broker assignment were restored")
 		assert.Contains(t, got.Message, "'scion resume --force'")
 		assert.Contains(t, got.Message, "retry the reincarnation once the cause is fixed")
+	})
+
+	t.Run("failMoveAndRollBack when broker assignment rollback fails omits recovery hint", func(t *testing.T) {
+		ctx := context.Background()
+		srv, s, project, srcBroker := setupReincarnateTestServer(t, newReincarnateTestDispatcher())
+		var failedOnce atomic.Bool
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+					if f.Active() && failedOnce.CompareAndSwap(false, true) {
+						// Fail rollbackMove's initial GetAgent once so it returns
+						// rollbackMoveAssignmentFailed while writeFailedAgentWithMoveRestore
+						// still succeeds on its subsequent write.
+						return nil, errors.New("transient store read error")
+					}
+					return inner.GetAgent(ctx, id)
+				},
+			}
+		})
+
+		prevCfg := &store.AgentAppliedConfig{Image: "img:gen1", Model: "model-gen1"}
+		agent := newReincarnateTestAgent(t, s, project, srcBroker, func(a *store.Agent) {
+			a.AppliedConfig = &store.AgentAppliedConfig{Image: "img:gen2", Model: "model-gen2"}
+			a.Phase = "provisioning"
+		})
+		agent.ReincarnationState = store.ReincarnationStateProvisioning
+		require.NoError(t, s.UpdateAgent(ctx, agent))
+
+		now := time.Now().UTC()
+		rec := &store.AgentReincarnation{
+			ID:                    uuid.NewString(),
+			AgentID:               agent.ID,
+			FromGeneration:        1,
+			ToGeneration:          2,
+			State:                 store.AgentReincarnationStateProvisioning,
+			PreviousAppliedConfig: prevCfg,
+			RequestedAt:           now,
+			UpdatedAt:             now,
+		}
+		require.NoError(t, s.CreateAgentReincarnation(ctx, rec))
+
+		srcSnapshot := *agent
+		agent.RuntimeBrokerID = "target-broker-id"
+		require.NoError(t, s.UpdateAgent(ctx, agent))
+
+		move := &reincarnationMove{
+			SourceBrokerID: srcBroker.ID,
+			TargetBrokerID: "target-broker-id",
+			ProjectID:      agent.ProjectID,
+		}
+		fault.Arm()
+		srv.failMoveAndRollBack(
+			ctx, nil, agent.ID, rec.ID,
+			store.AgentReincarnationStateProvisioning,
+			"target provision refused",
+			prevCfg, move, &srcSnapshot, true,
+		)
+
+		got, err := s.GetAgent(ctx, agent.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.ReincarnationStateFailed, got.ReincarnationState)
+		assert.Equal(t, "error", got.Phase)
+		assert.Equal(t, "target-broker-id", got.RuntimeBrokerID, "agent stays assigned to target when broker rollback fails")
+		assert.Equal(t, "reincarnation failed: target provision refused", got.Message)
+		assert.NotContains(t, got.Message, "scion resume --force")
+		assert.NotContains(t, got.Message, "restored")
 	})
 
 	t.Run("custom agentMsg is preserved verbatim", func(t *testing.T) {

@@ -2024,8 +2024,13 @@ func (s *Server) failMoveAndRollBack(ctx context.Context, md agentMoveDispatcher
 		}
 	}
 	var agentMsg string
-	if outcome == rollbackMoveRestored {
+	switch outcome {
+	case rollbackMoveRestored:
 		agentMsg = reincarnationFailureMessage(errMsg, previous != nil, true)
+	case rollbackMoveAssignmentFailed:
+		// Broker rollback did not complete and the agent still points at the
+		// target broker, so omit the restored-state recovery hint.
+		agentMsg = reincarnationFailureMessage(errMsg, false, false)
 	}
 	if !s.writeFailedAgentWithMoveRestore(ctx, agentID, reincarnationID, store.EdgeDeactivationReincarnateFailed, errMsg, agentMsg, previous, moveRestore, failNow) {
 		return
