@@ -185,6 +185,7 @@ var agentEditFields = []agentEditField{
 	{Key: "branch", Tier: EditTierImmutable, LockedReason: editReasonWorkspace},
 	{Key: "config.branch", Tier: EditTierImmutable, LockedReason: editReasonWorkspace},
 	{Key: "config.clone_depth", Tier: EditTierImmutable, LockedReason: editReasonWorkspace},
+	{Key: "config.sparse_paths", Tier: EditTierImmutable, LockedReason: editReasonWorkspace},
 	{Key: "config.explicit_workspace", Tier: EditTierImmutable, LockedReason: editReasonWorkspace},
 	// Provisioning resolves only each template's own agent_plugins (inline
 	// entries are ignored with a start warning), so an edit of the agent's

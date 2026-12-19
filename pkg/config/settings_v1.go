@@ -1089,6 +1089,38 @@ func (vs *VersionedSettings) ResolveSubstrateSourceTag(profileName string) strin
 	return ""
 }
 
+// ResolveSparsePathsWithSource returns the profile's sparse_paths and the
+// settings key it came from ("profiles.NAME.sparse_paths"). If profileName
+// is empty, ActiveProfile is used. An unknown profile, or a profile without
+// sparse_paths, yields nil and an empty source.
+//
+// This is a default only: a template's or agent's sparse_paths wins over it.
+// Values are returned as written (cloned); callers validate with
+// api.NormalizeSparsePaths so errors can name their source.
+//
+// On a flat instance view (ForFlatInstance) the value is the instance's
+// agent_defaults.sparse_paths, with source
+// "server.broker.instances[KEY].agent_defaults.sparse_paths".
+func (vs *VersionedSettings) ResolveSparsePathsWithSource(profileName string) (paths []string, source string) {
+	if vs == nil {
+		return nil, ""
+	}
+	if vs.flat != nil {
+		if sp := vs.flat.Defaults.SparsePaths; len(sp) > 0 {
+			return append([]string(nil), sp...), vs.flat.path("agent_defaults.sparse_paths")
+		}
+		return nil, ""
+	}
+	if profileName == "" {
+		profileName = vs.ActiveProfile
+	}
+	profile, ok := vs.Profiles[profileName]
+	if !ok || len(profile.SparsePaths) == 0 {
+		return nil, ""
+	}
+	return append([]string(nil), profile.SparsePaths...), "profiles." + profileName + ".sparse_paths"
+}
+
 // ApplySafeToEvictDefault returns base with SafeToEvict filled from the
 // settings default when base leaves it unset, so a template's or agent's
 // explicit value (true or false) always wins. base is never modified; a
@@ -2601,6 +2633,7 @@ type V1InstanceAgentDefaults struct {
 	HarnessOverrides     map[string]V1HarnessOverride `json:"harness_overrides,omitempty" yaml:"harness_overrides,omitempty" koanf:"harness_overrides"`
 	Secrets              []api.RequiredSecret         `json:"secrets,omitempty" yaml:"secrets,omitempty" koanf:"secrets"`
 	CloneDepth           api.CloneDepth               `json:"clone_depth,omitempty" yaml:"clone_depth,omitempty" koanf:"clone_depth"`
+	SparsePaths          []string                     `json:"sparse_paths,omitempty" yaml:"sparse_paths,omitempty" koanf:"sparse_paths"`
 }
 
 // V1RuntimeTargetConfig declares a flat Runtime Broker's runtime target.
@@ -4753,6 +4786,11 @@ type V1ProfileConfig struct {
 	// wins over it. Empty keeps the default shallow clone. See
 	// ResolveCloneDepthWithSource.
 	CloneDepth api.CloneDepth `json:"clone_depth,omitempty" yaml:"clone_depth,omitempty" koanf:"clone_depth"`
+	// SparsePaths lists cone-mode git sparse-checkout directory paths for
+	// clone-per-agent workspaces using this profile. A template's or agent's
+	// sparse_paths wins over it. Empty keeps a full working tree. See
+	// ResolveSparsePathsWithSource.
+	SparsePaths []string `json:"sparse_paths,omitempty" yaml:"sparse_paths,omitempty" koanf:"sparse_paths"`
 	// SharedDirStorageBackend, SharedDirStorageBackends, HomeStorageBackend
 	// and HomeStorageLeaf are removed per-profile storage overrides
 	// (design: no per-runtime storage overrides): server.project_storage places every agent's storage.

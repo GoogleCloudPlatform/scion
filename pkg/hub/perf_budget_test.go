@@ -168,9 +168,11 @@ var perfBudgets = []perfBudget{
 		// ptone/scion#5605). 15068: measured with the TX config.persistence
 		// editability row (ptone/scion#7953). 15335: measured with the TX
 		// config.substrate editability row (+267 bytes measured,
-		// GoogleCloudPlatform/scion#7085).
+		// GoogleCloudPlatform/scion#7085). 15493: measured with the
+		// config.sparse_paths editability row (+158 bytes measured,
+		// GoogleCloudPlatform/scion#4774).
 		// Store calls: the invited-user account-status check reads the user record per decision; this route has no request-local authz memo (ptone/scion#3684).
-		baseline: perfBudgetCounts{authzStoreCalls: 20, decisions: 10, dbReads: 0, bytes: 15335},
+		baseline: perfBudgetCounts{authzStoreCalls: 20, decisions: 10, dbReads: 0, bytes: 15493},
 	},
 	{
 		// Store calls: per-request sender standing (upstream #3101).
@@ -191,9 +193,11 @@ var perfBudgets = []perfBudget{
 		// ptone/scion#5605). 15068: measured with the TX config.persistence
 		// editability row (ptone/scion#7953). 15335: measured with the TX
 		// config.substrate editability row (+267 bytes measured,
-		// GoogleCloudPlatform/scion#7085).
+		// GoogleCloudPlatform/scion#7085). 15493: measured with the
+		// config.sparse_paths editability row (+158 bytes measured,
+		// GoogleCloudPlatform/scion#4774).
 		// Store calls: the invited-user account-status check reads the user record per decision; this route has no request-local authz memo (ptone/scion#3684).
-		baseline: perfBudgetCounts{authzStoreCalls: 19, decisions: 10, dbReads: 0, bytes: 15335},
+		baseline: perfBudgetCounts{authzStoreCalls: 19, decisions: 10, dbReads: 0, bytes: 15493},
 	},
 }
 

@@ -1237,3 +1237,33 @@ func TestPatchAgent_AliasThinkingLevelMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateAgent_SparsePathsValidation(t *testing.T) {
+	srv, s, project, _ := setupThinkingLevelDispatch(t)
+	ctx := context.Background()
+
+	for _, bad := range []string{`["../escape"]`, `["-flag"]`, `["services/api /"]`, `[".git"]`} {
+		t.Run("reject_"+bad, func(t *testing.T) {
+			body := fmt.Sprintf(
+				`{"name":"sp-bad","projectId":%q,"task":"do something","config":{"sparse_paths":%s}}`,
+				project.ID, bad,
+			)
+			rec := doRequestRaw(t, srv, http.MethodPost, "/api/v1/agents", []byte(body), "application/json")
+			require.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "sparse_paths")
+
+			// Verify nothing was persisted to the store.
+			_, err := s.GetAgentBySlug(ctx, project.ID, "sp-bad")
+			assert.Error(t, err)
+		})
+	}
+
+	t.Run("accept_valid", func(t *testing.T) {
+		body := fmt.Sprintf(
+			`{"name":"sp-good","projectId":%q,"task":"do something","config":{"sparse_paths":["services/api","pkg/core"]}}`,
+			project.ID,
+		)
+		rec := doRequestRaw(t, srv, http.MethodPost, "/api/v1/agents", []byte(body), "application/json")
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+	})
+}

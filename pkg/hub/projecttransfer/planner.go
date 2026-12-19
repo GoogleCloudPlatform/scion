@@ -1726,6 +1726,7 @@ var scionConfigAckExemptFields = map[string]bool{
 	"max_duration":           true,
 	"persistence":            true,
 	"clone_depth":            true,
+	"sparse_paths":           true,
 	"secrets":                true,
 	"branch":                 true,
 	"resources":              true,

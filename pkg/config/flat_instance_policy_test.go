@@ -389,6 +389,7 @@ func TestFlatBranches_NeverReachProfileTier(t *testing.T) {
 		// agent_defaults
 		"VersionedSettings.ResolveHarnessConfig",
 		"VersionedSettings.ResolveCloneDepthWithSource",
+		"VersionedSettings.ResolveSparsePathsWithSource",
 		"VersionedSettings.ImageRegistryLayers",
 		"VersionedSettings.ProfileHarnessOverrideImage",
 		"VersionedSettings.ProfileHarnessOverrideImagePullPolicy",
