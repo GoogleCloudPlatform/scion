@@ -2262,8 +2262,8 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
       return banner?.shadowRoot?.querySelector('.title')?.textContent?.trim() ?? '';
     }
 
-    function icons(row: Element | null, name: string): number {
-      return row?.querySelectorAll(`sl-icon[name="${name}"]`).length ?? 0;
+    function menus(row: Element | null): number {
+      return row?.querySelectorAll('.agent-more').length ?? 0;
     }
 
     /** Whether agent `id` is a row of the current window, and its stored deletion state. */
@@ -2305,8 +2305,11 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
         const rowsBefore = win.items.length;
         const statsBefore = { ...win.stats };
         const requestsBefore = fake.requests.length;
-        expect(icons(rowOf(el, id), 'trash')).toBe(1);
-        expect(icons(rowOf(el, id), 'stop-circle')).toBe(1);
+        const row = rowOf(el, id)!;
+        row.querySelector<HTMLButtonElement>('.agent-more')!.click();
+        await el.updateComplete;
+        expect(row.querySelector('[data-action="delete"]')).toBeTruthy();
+        expect(row.querySelector('[data-action="stop"]')).toBeTruthy();
 
         await internals(el).handleAgentAction(id, 'delete', altClick);
         await flushLive(el);
@@ -2315,8 +2318,7 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
         expect(shownDeletion(el, id)).toBe('deleting');
         expect(win.items).toHaveLength(rowsBefore);
         expect(await badgeText(rowOf(el, id))).toBe('Deleting…');
-        expect(icons(rowOf(el, id), 'trash')).toBe(0);
-        expect(icons(rowOf(el, id), 'stop-circle')).toBe(0);
+        expect(menus(rowOf(el, id))).toBe(0);
         // Not a dropped row: no chip, unchanged counts, no refresh.
         expect(win.updatesAvailable).toBe(false);
         expect(win.stats).toEqual(statsBefore);
@@ -2324,7 +2326,7 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
         expect(fake.requests.length).toBe(requestsBefore);
         // Other rows keep their actions.
         const other = win.items[1].id;
-        expect(icons(rowOf(el, other), 'trash')).toBe(1);
+        expect(menus(rowOf(el, other))).toBe(1);
         expect(await badgeText(rowOf(el, other))).toBe('');
 
         handleUpdate(`agent.${id}.deleted`, {});
@@ -2365,7 +2367,7 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
       expect(shownDeletion(el, id)).toBe('deleting');
       expect(win.items).toHaveLength(25);
       expect(await badgeText(rowOf(el, id))).toBe('Deleting…');
-      expect(icons(rowOf(el, id), 'trash')).toBe(0);
+      expect(menus(rowOf(el, id))).toBe(0);
       expect(win.updatesAvailable).toBe(false);
       await settle(el);
       expect(fake.requests.length).toBe(before);
@@ -2458,7 +2460,7 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
       expect(stateManager.getAgent(id)?.deletion?.state).toBe('deleting');
       expect(shownDeletion(el, id)).toBe('deleting');
       expect(await badgeText(rowOf(el, id))).toBe('Deleting…');
-      expect(icons(rowOf(el, id), 'trash')).toBe(0);
+      expect(menus(rowOf(el, id))).toBe(0);
       expect(win.items).toHaveLength(25);
       expect(win.updatesAvailable).toBe(false);
       expect(win.stats.total).toBe(total);
@@ -2501,7 +2503,7 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
       expect(internals(el).agents.find((a) => a.id === id)?.deletion?.state).toBe('deleting');
       expect(stateManager.getAgent(id)?.deletion?.state).toBe('deleting');
       expect(await badgeText(rowOf(el, id))).toBe('Deleting…');
-      expect(icons(rowOf(el, id), 'trash')).toBe(0);
+      expect(menus(rowOf(el, id))).toBe(0);
 
       handleUpdate(`agent.${id}.deleted`, {});
       await flushLive(el);
@@ -2521,7 +2523,7 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
       // Fake clock only after mount (mount waits on real timers).
       let badge: string;
       let banner: string;
-      let trash: number;
+      let menuCount: number;
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       try {
         handleUpdate(`agent.${id}.status`, {
@@ -2545,7 +2547,7 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
         await el.updateComplete;
         badge = await badgeText(rowOf(el, id));
         banner = await bannerText(rowOf(el, id));
-        trash = icons(rowOf(el, id), 'trash');
+        menuCount = menus(rowOf(el, id));
       } finally {
         vi.useRealTimers();
       }
@@ -2553,7 +2555,7 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
       // banner; the badge is for a live delete only.
       expect(badge).toBe('');
       expect(banner).toBe('Delete interrupted');
-      expect(trash).toBe(1);
+      expect(menuCount).toBe(1);
     });
   });
 });

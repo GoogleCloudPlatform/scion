@@ -9,7 +9,12 @@ export default defineConfig({
   // Besides the terminal entry points, this suite covers the graph views'
   // "Jump to agent" palette and the quick message dialog's "Open agent DM"
   // button, which share their fixtures.
-  testMatch: ['entrypoints.pw.ts', 'graph-palette.pw.ts', 'quick-message-dm.pw.ts'],
+  testMatch: [
+    'entrypoints.pw.ts',
+    'graph-palette.pw.ts',
+    'quick-message-dm.pw.ts',
+    'agent-rows.pw.ts',
+  ],
   workers: 1,
   forbidOnly: CI,
   // CI-only settings (local runs are unchanged), as in e2e/chat-mobile: one

@@ -239,11 +239,11 @@ describe('single-select checkbox menus keep active item checked on re-click', ()
     document.body.appendChild(el);
     el.viewMode = 'grid';
     await vi.waitFor(() => {
-      expect(el.shadowRoot?.querySelector('sl-menu')).not.toBeNull();
+      expect(el.shadowRoot?.querySelector('.filter-bar sl-menu')).not.toBeNull();
     });
     await el.updateComplete;
 
-    const menu = el.shadowRoot!.querySelector('sl-menu')!;
+    const menu = el.shadowRoot!.querySelector('.filter-bar sl-menu')!;
     const initialField = el.sortField;
     const initialDir = el.sortDir;
     expect(checkedValues(menu)).toEqual([initialField]);
@@ -332,11 +332,11 @@ describe('single-select checkbox menus keep active item checked on re-click', ()
     document.body.appendChild(el);
     el.viewMode = 'grid';
     await vi.waitFor(() => {
-      expect(el.shadowRoot?.querySelector('sl-menu')).not.toBeNull();
+      expect(el.shadowRoot?.querySelector('.filter-bar sl-menu')).not.toBeNull();
     });
     await el.updateComplete;
 
-    const menu = el.shadowRoot!.querySelector('sl-menu')!;
+    const menu = el.shadowRoot!.querySelector('.filter-bar sl-menu')!;
     const initialField = el.sortField;
     const initialDir = el.sortDir;
     expect(checkedValues(menu)).toEqual([initialField]);

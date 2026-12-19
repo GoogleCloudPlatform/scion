@@ -46,6 +46,7 @@ export interface AgentFixture {
   projectSlug?: string;
   slug?: string;
   canAttach?: boolean;
+  _capabilities?: { actions: string[] };
   activity?: string;
   ancestry?: string[];
 }
@@ -73,7 +74,8 @@ export const defaultAgents: Record<string, AgentFixture> = {
 export function apiAgent(a: AgentFixture): Record<string, unknown> {
   return {
     ...a,
-    _capabilities: a.canAttach !== false ? { actions: ['attach'] } : { actions: [] },
+    _capabilities:
+      a._capabilities ?? (a.canAttach !== false ? { actions: ['attach'] } : { actions: [] }),
   };
 }
 
