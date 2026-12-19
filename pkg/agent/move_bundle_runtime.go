@@ -633,6 +633,11 @@ func (kubernetesMoveBundleRuntime) ProvisionTarget(ctx context.Context, opts api
 	if runtimeName == "" {
 		runtimeName = "kubernetes"
 	}
+	hubDefaultsForHome := api.HubAgentDefaultsFromContext(ctx)
+	var hubHomeOverride *api.HubHomeStorageOverride
+	if hubDefaultsForHome != nil {
+		hubHomeOverride = hubDefaultsForHome.HomeStorage
+	}
 	homePlan, err := resolveHomeStorage(homeStorageInput{
 		AgentDir:     agentDir,
 		AgentName:    opts.Name,
@@ -641,7 +646,8 @@ func (kubernetesMoveBundleRuntime) ProvisionTarget(ctx context.Context, opts api
 		Profile:      opts.Profile,
 		AgentID:      agentID,
 		ProjectID:    projectID,
-		ExperimentOn: api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.K8sNFSHome),
+		ExperimentOn: hubDefaultsForHome.ExperimentEnabled(experiments.K8sNFSHome),
+		HubOverride:  hubHomeOverride,
 		LoadSettings: func() (*config.VersionedSettings, error) {
 			return loadHomeStorageSettings(ctx)
 		},
