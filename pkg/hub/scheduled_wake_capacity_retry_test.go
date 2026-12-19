@@ -501,59 +501,86 @@ func TestScheduledWakeCapacityRetry_SupersedeEmitsHubUserNoticeWithCooldown(t *t
 
 func TestScheduledWakeCapacityRetry_LiveAgentCreatorAndSelfCallback_EndToEnd(t *testing.T) {
 	ctx := context.Background()
-	srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+	srv, s, _, fixtureTarget := createWakeDMFixtures(t, string(state.PhaseSuspended))
 	disp := &wakeTrackingDispatcher{}
 	srv.SetDispatcher(disp)
 	nd := NewNotificationDispatcher(s, srv.events, srv.GetDispatcher, slog.Default())
 	srv.notificationDispatcher = nd
 
-	owner := wakeLifecycleUser(t, s, "sw-cap-agent-owner", target.ProjectID, "agent.message", "agent.read", "agent.lifecycle")
-	// Attach owner to both sender (live creating agent) and target.
-	sender.OwnerID = owner.ID
-	sender.Ancestry = []string{owner.ID}
-	sender.Phase = string(state.PhaseRunning)
-	require.NoError(t, s.UpdateAgent(ctx, sender))
-	target.OwnerID = owner.ID
-	target.Ancestry = []string{owner.ID}
-	require.NoError(t, s.UpdateAgent(ctx, target))
+	owner := wakeLifecycleUser(t, s, "sw-cap-agent-owner", fixtureTarget.ProjectID, "agent.message", "agent.read", "agent.lifecycle")
+	sender := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "creator-agent-notify",
+		Name:            "creator-agent-notify",
+		ProjectID:       fixtureTarget.ProjectID,
+		RuntimeBrokerID: fixtureTarget.RuntimeBrokerID,
+		Phase:           string(state.PhaseRunning),
+		OwnerID:         owner.ID,
+		Ancestry:        []string{owner.ID},
+	}
+	require.NoError(t, s.CreateAgent(ctx, sender))
+	target := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "target-agent-notify",
+		Name:            "target-agent-notify",
+		ProjectID:       fixtureTarget.ProjectID,
+		RuntimeBrokerID: fixtureTarget.RuntimeBrokerID,
+		Phase:           string(state.PhaseSuspended),
+		OwnerID:         owner.ID,
+		Ancestry:        []string{owner.ID},
+	}
+	require.NoError(t, s.CreateAgent(ctx, target))
 
 	payload, err := json.Marshal(MessageEventPayload{AgentID: target.ID, Message: "SECRET_LIVE_AGENT_BODY", Wake: true})
 	require.NoError(t, err)
 
-	// 1. Live creating agent distinct from target: both owning user Hub notice AND creating agent notification are emitted.
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	pastRetry := now.Add(-2 * time.Minute)
 	pastDeadline := now.Add(-time.Minute)
-	evt := store.ScheduledEvent{
-		ID:              api.NewUUID(),
-		ProjectID:       target.ProjectID,
-		Name:            "agent-wake-test",
-		EventType:       "message",
-		FireAt:          now.Add(-31 * time.Minute),
-		FiredAt:         &now,
-		Payload:         string(payload),
-		Status:          store.ScheduledEventWaiting,
-		RetryCount:      6,
-		RetryDeadlineAt: &pastDeadline,
-		FailureReason:   store.ScheduledEventFailureReasonBrokerCapacity,
-		WaitingBrokerID: target.RuntimeBrokerID,
-		CreatedBy:       sender.ID,
+	seedExhaustedWaitingEvent := func(name, createdBy string, retries int) store.ScheduledEvent {
+		t.Helper()
+		ev := store.ScheduledEvent{
+			ID:        api.NewUUID(),
+			ProjectID: target.ProjectID,
+			Name:      name,
+			EventType: "message",
+			FireAt:    now.Add(-31 * time.Minute),
+			FiredAt:   &now,
+			Payload:   string(payload),
+			Status:    store.ScheduledEventFiring,
+			CreatedBy: createdBy,
+		}
+		require.NoError(t, s.CreateScheduledEvent(ctx, &ev))
+		ok, derr := s.DeferFiringScheduledEvent(
+			ctx, ev.ID, pastRetry, pastDeadline,
+			store.ScheduledEventFailureReasonBrokerCapacity, target.RuntimeBrokerID, "broker full",
+		)
+		require.NoError(t, derr)
+		require.True(t, ok)
+		if retries > 0 {
+			uok, uerr := s.UpdateWaitingScheduledEventRetry(ctx, ev.ID, retries, pastRetry, target.RuntimeBrokerID, "broker full")
+			require.NoError(t, uerr)
+			require.True(t, uok)
+		}
+		qp, merr := json.Marshal(struct {
+			V       int    `json:"v"`
+			EventID string `json:"event_id"`
+		}{V: 1, EventID: ev.ID})
+		require.NoError(t, merr)
+		_, qerr := srv.durableQueue.Enqueue(ctx, nil, durablequeue.Item{
+			Kind:      "schedule.wake_retry",
+			DedupKey:  "evt:" + ev.ID,
+			ProjectID: target.ProjectID,
+			Payload:   qp,
+			NotBefore: now.Add(-time.Second),
+			CreatedAt: now.Add(-31 * time.Minute),
+		})
+		require.NoError(t, qerr)
+		return ev
 	}
-	require.NoError(t, s.CreateScheduledEvent(ctx, &evt))
 
-	qPayload, err := json.Marshal(struct {
-		V       int    `json:"v"`
-		EventID string `json:"event_id"`
-	}{V: 1, EventID: evt.ID})
-	require.NoError(t, err)
-	_, err = srv.durableQueue.Enqueue(ctx, nil, durablequeue.Item{
-		Kind:      "schedule.wake_retry",
-		DedupKey:  "evt:" + evt.ID,
-		ProjectID: target.ProjectID,
-		Payload:   qPayload,
-		NotBefore: now.Add(-time.Second),
-		CreatedAt: now.Add(-31 * time.Minute),
-	})
-	require.NoError(t, err)
+	// 1. Live creating agent distinct from target: both owning user Hub notice AND creating agent notification are emitted.
+	evt := seedExhaustedWaitingEvent("agent-wake-test", sender.ID, 6)
 
 	drainer, err := srv.wakeRetry.NewDrainer()
 	require.NoError(t, err)
@@ -580,36 +607,7 @@ func TestScheduledWakeCapacityRetry_LiveAgentCreatorAndSelfCallback_EndToEnd(t *
 	assert.NotContains(t, agentNotifs[0].Message, "SECRET_LIVE_AGENT_BODY")
 
 	// 2. Self-callback (creator == target): user notice sent, NO agent notification to target.
-	selfEvt := store.ScheduledEvent{
-		ID:              api.NewUUID(),
-		ProjectID:       target.ProjectID,
-		Name:            "self-wake-test",
-		EventType:       "message",
-		FireAt:          now.Add(-31 * time.Minute),
-		FiredAt:         &now,
-		Payload:         string(payload),
-		Status:          store.ScheduledEventWaiting,
-		RetryCount:      5,
-		RetryDeadlineAt: &pastDeadline,
-		FailureReason:   store.ScheduledEventFailureReasonBrokerCapacity,
-		WaitingBrokerID: target.RuntimeBrokerID,
-		CreatedBy:       target.ID,
-	}
-	require.NoError(t, s.CreateScheduledEvent(ctx, &selfEvt))
-	qPayload2, err := json.Marshal(struct {
-		V       int    `json:"v"`
-		EventID string `json:"event_id"`
-	}{V: 1, EventID: selfEvt.ID})
-	require.NoError(t, err)
-	_, err = srv.durableQueue.Enqueue(ctx, nil, durablequeue.Item{
-		Kind:      "schedule.wake_retry",
-		DedupKey:  "evt:" + selfEvt.ID,
-		ProjectID: target.ProjectID,
-		Payload:   qPayload2,
-		NotBefore: now.Add(-time.Second),
-		CreatedAt: now.Add(-31 * time.Minute),
-	})
-	require.NoError(t, err)
+	_ = seedExhaustedWaitingEvent("self-wake-test", target.ID, 5)
 
 	res, err = drainer.DrainOnce(ctx)
 	require.NoError(t, err)
@@ -624,36 +622,7 @@ func TestScheduledWakeCapacityRetry_LiveAgentCreatorAndSelfCallback_EndToEnd(t *
 	assert.Empty(t, targetNotifs, "self-callback must not dispatch recursive agent notification")
 
 	// 3. Orphan/deleted creator: falls back to target agent's owner for Hub user notice.
-	orphanEvt := store.ScheduledEvent{
-		ID:              api.NewUUID(),
-		ProjectID:       target.ProjectID,
-		Name:            "orphan-wake-test",
-		EventType:       "message",
-		FireAt:          now.Add(-31 * time.Minute),
-		FiredAt:         &now,
-		Payload:         string(payload),
-		Status:          store.ScheduledEventWaiting,
-		RetryCount:      4,
-		RetryDeadlineAt: &pastDeadline,
-		FailureReason:   store.ScheduledEventFailureReasonBrokerCapacity,
-		WaitingBrokerID: target.RuntimeBrokerID,
-		CreatedBy:       api.NewUUID(), // nonexistent user/agent
-	}
-	require.NoError(t, s.CreateScheduledEvent(ctx, &orphanEvt))
-	qPayload3, err := json.Marshal(struct {
-		V       int    `json:"v"`
-		EventID string `json:"event_id"`
-	}{V: 1, EventID: orphanEvt.ID})
-	require.NoError(t, err)
-	_, err = srv.durableQueue.Enqueue(ctx, nil, durablequeue.Item{
-		Kind:      "schedule.wake_retry",
-		DedupKey:  "evt:" + orphanEvt.ID,
-		ProjectID: target.ProjectID,
-		Payload:   qPayload3,
-		NotBefore: now.Add(-time.Second),
-		CreatedAt: now.Add(-31 * time.Minute),
-	})
-	require.NoError(t, err)
+	_ = seedExhaustedWaitingEvent("orphan-wake-test", api.NewUUID(), 4)
 
 	res, err = drainer.DrainOnce(ctx)
 	require.NoError(t, err)
