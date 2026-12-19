@@ -111,6 +111,21 @@ type activePlaybackState struct {
 // Session implements the Hub-side v1 voice session state machine, enforcing
 // epoch/generation fencing, reconnect reconciliation, bounded credit pacing,
 // idle timeout, receipt ordering, and the 1D delayed-reply matrix.
+//
+// Transport & Presence Transition Map:
+//   - disconnected -> BeginTransportConnect -> connected(reconciled=false), resetting
+//     lastActivity so a fresh transport gets a full bounded idleTimeout before hello.
+//   - connected(reconciled=false) -> HandleHello -> connected(reconciled=true, epoch++),
+//     re-emitting pending cards and invoking handleReturnIfPendingLocked when not resuming.
+//   - connected -> Disconnect / HandleClose / CheckIdleTimeout -> disconnected(reconciled=false),
+//     preserving unfinished replies and setting returnedWithPending when pending > 0.
+//   - PresenceAway holds all pending/new replies (AwaitExplicitSelection=true) and sets
+//     returnedWithPending=true. PresenceBackground alone does not establish active presence.
+//   - Return handling is driven strictly by returnedWithPending through the single shared
+//     helper handleReturnIfPendingLocked across HandleHello, HandleActivityUpdate, and
+//     HandleInputEnd (never keyed on prev==PresenceAway), restoring cards, chiming once
+//     when safe (never over active input or twice on repeated activity), prioritizing the
+//     user's request, and leaving catch-up available afterward.
 type Session struct {
 	mu                 sync.Mutex
 	sessionID          string
@@ -257,7 +272,8 @@ func (s *Session) PendingReplyIDs() []string {
 }
 
 // BeginTransportConnect simulates accepting a new WebSocket connection prior to
-// receiving session.hello. Outbound audio is strictly gated until HandleHello reconciles.
+// receiving session.hello. Outbound audio is strictly gated until HandleHello reconciles,
+// and lastActivity is reset so the new transport gets a full bounded idleTimeout window.
 func (s *Session) BeginTransportConnect() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -267,6 +283,7 @@ func (s *Session) BeginTransportConnect() {
 	}
 	s.connected = true
 	s.reconciled = false
+	s.lastActivity = s.clock()
 }
 
 // Disconnect simulates an abrupt transport drop before playback completion.
@@ -420,13 +437,8 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	if playbackToResume != nil {
 		s.resumePlaybackLocked(playbackToResume, resumeFromSeq)
 	} else if s.returnedWithPending && pendingCount > 0 {
-		// Returning from away/expired: hold backlog for explicit selection/catch-up,
-		// emit 1 cue, let user's new request go first, then offer catch-up.
-		s.markPendingAwaitSelectionLocked()
-		s.returnedWithPending = false
-		s.catchupAfterNextTurn = true
 		s.presence = PresenceActive
-		_ = s.emitCueLocked(ctx, "return_catchup_cue")
+		s.handleReturnIfPendingLocked(ctx, false)
 	}
 
 	return ready, nil
@@ -476,15 +488,10 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 		return nil
 	}
 
-	if prev == PresenceAway && msg.Presence == PresenceActive && s.pendingCountLocked() > 0 {
-		// User returned from away: hold backlog for explicit selection/catch-up,
-		// re-emit pending cards, emit 1 cue, allow new request first, then offer catch-up.
-		s.markPendingAwaitSelectionLocked()
-		s.returnedWithPending = false
-		s.catchupAfterNextTurn = true
-		s.emitPendingCardsLocked()
-		_ = s.emitCueLocked(ctx, "return_from_away_cue")
-		return nil
+	if msg.Presence == PresenceActive {
+		if s.handleReturnIfPendingLocked(ctx, true) {
+			return nil
+		}
 	}
 
 	if prev == PresenceTalking && msg.Presence == PresenceActive && s.activeInput == nil && s.activePlayback == nil {
@@ -538,6 +545,11 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 	}
 	s.activeInput = nil
 	s.presence = PresenceActive
+
+	// If the user started speaking directly from away, run the shared return
+	// transition now that active input has ended (safe to restore cards & chime
+	// once without speaking over input, leaving catch-up available after the turn).
+	s.handleReturnIfPendingLocked(ctx, true)
 
 	if msg.Disposition == InputDispositionDiscard {
 		// Explicitly discarded input: zero provider call, zero dispatch.
@@ -1374,6 +1386,31 @@ func (s *Session) markPendingAwaitSelectionLocked() {
 			rec.AwaitExplicitSelection = true
 		}
 	}
+}
+
+// handleReturnIfPendingLocked is the single shared return-from-away/offline
+// transition used by HandleHello, HandleActivityUpdate, and HandleInputEnd.
+// It consumes returnedWithPending at most once (preventing duplicate cues on
+// repeated activity updates), keeps backlog items held until explicit choice,
+// optionally re-emits pending cards, chimes once when safe (no active input or
+// playback), and arms catchupAfterNextTurn so the user's request goes first.
+func (s *Session) handleReturnIfPendingLocked(ctx context.Context, reemitCards bool) bool {
+	if !s.connected || !s.reconciled || !s.returnedWithPending || s.pendingCountLocked() == 0 {
+		return false
+	}
+	if s.presence != PresenceActive || s.activeInput != nil {
+		return false
+	}
+	s.markPendingAwaitSelectionLocked()
+	s.returnedWithPending = false
+	s.catchupAfterNextTurn = true
+	if reemitCards {
+		s.emitPendingCardsLocked()
+	}
+	if s.activePlayback == nil {
+		_ = s.emitCueLocked(ctx, "return_catchup_cue")
+	}
+	return true
 }
 
 func firstID(ids []string) string {

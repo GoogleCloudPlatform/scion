@@ -1117,6 +1117,160 @@ func TestReconnectCursorValidationAndDuplicateDeliveryIdempotency(t *testing.T) 
 			t.Fatalf("expected m_after_takeover to play immediately under epoch 2, got %+v", pb)
 		}
 	})
+
+	t.Run("away_background_active_and_repeated_activity_without_duplicate_cue", func(t *testing.T) {
+		sess, prov, _, epoch := newConnectedSimSession(t, newFakeClock())
+		prov.RegisterUtteranceRoute("red build", ProviderToolCall{TargetHint: "build-red", ProjectHint: "red"})
+
+		if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceAway,
+		}); err != nil {
+			t.Fatalf("away: %v", err)
+		}
+		framesBefore := len(sess.OutboundFrames())
+		if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "m_bg", Sender: "build-red", Project: "red", Summary: "Background return item", FrameCount: 8,
+		}); err != nil {
+			t.Fatalf("deliver: %v", err)
+		}
+
+		// Background alone must NOT establish active presence or emit cue/audio.
+		if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceBackground, ActiveView: "chat",
+		}); err != nil {
+			t.Fatalf("background: %v", err)
+		}
+		if len(sess.OutboundFrames()) != framesBefore {
+			t.Fatalf("background alone must not emit audio/cue")
+		}
+
+		// Transitioning to active restores card and emits exactly 1 cue without auto-playing m_bg.
+		msgsBeforeActive := len(sess.OutboundMessages())
+		if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceActive, ActiveView: "voice",
+		}); err != nil {
+			t.Fatalf("active: %v", err)
+		}
+		if !hasReplyCard(sess.OutboundMessages()[msgsBeforeActive:], "m_bg", CardPlaybackPending) {
+			t.Fatalf("expected pending reply.card restored on background->active")
+		}
+		if got := countPlaybacksByKind(sess.OutboundMessages()[msgsBeforeActive:], PlaybackKindCue); got != 1 {
+			t.Fatalf("expected 1 return cue, got %d", got)
+		}
+		if got := countPlaybacksByKind(sess.OutboundMessages()[msgsBeforeActive:], PlaybackKindReply); got != 0 {
+			t.Fatalf("expected 0 auto-played replies on return, got %d", got)
+		}
+
+		// Repeated activity.update(active) must NOT emit a duplicate cue.
+		msgsBeforeRepeat := len(sess.OutboundMessages())
+		if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceActive, ActiveView: "voice",
+		}); err != nil {
+			t.Fatalf("repeat active: %v", err)
+		}
+		if got := countPlaybacksByKind(sess.OutboundMessages()[msgsBeforeRepeat:], PlaybackKindCue); got != 0 {
+			t.Fatalf("repeated activity.update emitted %d duplicate cues", got)
+		}
+
+		// Next user request goes first, then catch-up is offered.
+		runCommittedTurn(t, sess, epoch, "u_bg", 1, "r_bg", "Ask red build for logs")
+		pbReceipt := lastPlaybackStart(t, sess.OutboundMessages())
+		if pbReceipt.Kind != PlaybackKindReceipt {
+			t.Fatalf("expected user receipt first, got %+v", pbReceipt)
+		}
+		if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+			PlaybackID: pbReceipt.PlaybackID, Generation: pbReceipt.Generation,
+			Seq: int64(pbReceipt.TotalFrames - 1), Status: PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("complete receipt: %v", err)
+		}
+		if offerPB := lastPlaybackStart(t, sess.OutboundMessages()); offerPB.Kind != PlaybackKindCatchupOffer {
+			t.Fatalf("expected catchup_offer after user request, got %+v", offerPB)
+		}
+	})
+
+	t.Run("direct_speech_from_away_commit_and_discard", func(t *testing.T) {
+		for _, disp := range []InputDisposition{InputDispositionCommit, InputDispositionDiscard} {
+			t.Run(string(disp), func(t *testing.T) {
+				sess, prov, _, epoch := newConnectedSimSession(t, newFakeClock())
+				prov.RegisterUtteranceRoute("red build", ProviderToolCall{TargetHint: "build-red", ProjectHint: "red"})
+
+				_ = sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+					V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceAway,
+				})
+				_ = sess.DeliverDelayedReply(ctx, IncomingReply{
+					MessageID: "m_direct", Sender: "build-red", Project: "red", Summary: "Waiting item", FrameCount: 8,
+				})
+
+				// Direct speech from away: NO audio/cue over active input!
+				framesAtStart := len(sess.OutboundFrames())
+				if err := sess.HandleInputStart(InputStartMessage{
+					V: ProtocolVersion, Type: TypeInputStart, Epoch: epoch,
+					UtteranceID: "u_dir", StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+				}, "r_dir", "Ask red build what failed"); err != nil {
+					t.Fatalf("input start: %v", err)
+				}
+				if len(sess.OutboundFrames()) != framesAtStart {
+					t.Fatalf("must not emit audio/cue over active input")
+				}
+
+				reason := InputEndRelease
+				if disp == InputDispositionDiscard {
+					reason = InputEndCancel
+				}
+				msgsBeforeEnd := len(sess.OutboundMessages())
+				if err := sess.HandleInputEnd(ctx, InputEndMessage{
+					V: ProtocolVersion, Type: TypeInputEnd, Epoch: epoch,
+					UtteranceID: "u_dir", StreamID: 1, Disposition: disp, Reason: reason,
+				}); err != nil {
+					t.Fatalf("input end: %v", err)
+				}
+				if !hasReplyCard(sess.OutboundMessages()[msgsBeforeEnd:], "m_direct", CardPlaybackPending) {
+					t.Fatalf("expected pending reply.card restored after direct speech from away")
+				}
+				if got := countPlaybacksByKind(sess.OutboundMessages()[msgsBeforeEnd:], PlaybackKindCue); got != 1 {
+					t.Fatalf("expected 1 return cue after input end, got %d", got)
+				}
+				if got := countPlaybacksByKind(sess.OutboundMessages()[msgsBeforeEnd:], PlaybackKindReply); got != 0 {
+					t.Fatalf("held backlog must not auto-play after direct speech from away")
+				}
+
+				if disp == InputDispositionDiscard {
+					if prov.ToolCallsCreated() != 0 {
+						t.Fatalf("discard must make 0 provider calls, got %d", prov.ToolCallsCreated())
+					}
+					// Catch-up must still be available for the next committed request.
+					runCommittedTurn(t, sess, epoch, "u_next", 2, "r_next", "Ask red build what failed")
+				}
+
+				pbReceipt := lastPlaybackStart(t, sess.OutboundMessages())
+				if pbReceipt.Kind != PlaybackKindReceipt {
+					t.Fatalf("expected user receipt prioritized first, got %+v", pbReceipt)
+				}
+				if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+					V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+					PlaybackID: pbReceipt.PlaybackID, Generation: pbReceipt.Generation,
+					Seq: int64(pbReceipt.TotalFrames - 1), Status: PlaybackAckCompleted,
+				}); err != nil {
+					t.Fatalf("complete receipt: %v", err)
+				}
+				if offerPB := lastPlaybackStart(t, sess.OutboundMessages()); offerPB.Kind != PlaybackKindCatchupOffer {
+					t.Fatalf("expected catchup_offer after user request completed, got %+v", offerPB)
+				}
+			})
+		}
+	})
+}
+
+func countPlaybacksByKind(msgs []Message, kind PlaybackKind) int {
+	n := 0
+	for _, m := range msgs {
+		if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == kind {
+			n++
+		}
+	}
+	return n
 }
 
 func hasReplyCard(msgs []Message, msgID string, state CardPlaybackState) bool {

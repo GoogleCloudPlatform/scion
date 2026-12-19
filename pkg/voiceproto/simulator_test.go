@@ -872,6 +872,38 @@ func TestLiveStaleEpochRejectedAcrossAllHandlers(t *testing.T) {
 	}
 }
 
+func TestBeginTransportConnectIdleClockAndNoHelloExpiry(t *testing.T) {
+	clk := newFakeClock()
+	sess, _, _, _ := newConnectedSimSession(t, clk)
+
+	// Idle close after 31s (idleTimeout=30s).
+	clk.Advance(31 * time.Second)
+	if !sess.CheckIdleTimeout() {
+		t.Fatalf("expected initial idle close")
+	}
+
+	// Long gap (1 hour), then fresh transport connect before session.hello.
+	clk.Advance(time.Hour)
+	sess.BeginTransportConnect()
+
+	// Immediate CheckIdleTimeout tick must NOT kill the fresh pre-hello transport.
+	if sess.CheckIdleTimeout() {
+		t.Fatalf("fresh BeginTransportConnect must receive a full idleTimeout window before expiring")
+	}
+
+	// Still alive just before idleTimeout (29s).
+	clk.Advance(29 * time.Second)
+	if sess.CheckIdleTimeout() {
+		t.Fatalf("pre-hello transport should remain alive at 29s (< 30s idleTimeout)")
+	}
+
+	// Bounded no-hello expiry: expires once idleTimeout elapses without session.hello.
+	clk.Advance(2 * time.Second)
+	if !sess.CheckIdleTimeout() {
+		t.Fatalf("hello-less transport must expire after idleTimeout")
+	}
+}
+
 // --- Test helpers ---
 
 func findToolResult(t *testing.T, msgs []Message, reqID string) ToolResultMessage {
