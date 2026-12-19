@@ -189,18 +189,35 @@ func (s *Server) writeCapacityAudit(ctx context.Context, mutationType, agentID s
 	}
 }
 
+// nudgeWakeRetryForBroker notifies the wake retry manager (if configured) that
+// a max_agents_per_broker slot on brokerID may have opened up.
+func nudgeWakeRetryForBroker(ctx context.Context, s *Server, brokerID string) {
+	if s == nil || s.wakeRetry == nil || brokerID == "" {
+		return
+	}
+	s.wakeRetry.NudgeForBroker(ctx, brokerID)
+}
+
+// releaseBrokerQuotaByID releases resourceID's max_agents_per_broker
+// reservation and nudges waiting scheduled wakes on runtimeBrokerID. Callers
+// pass runtimeBrokerID directly because the agent row may already be deleted.
+func releaseBrokerQuotaByID(ctx context.Context, s *Server, resourceID, runtimeBrokerID string) {
+	if s == nil || s.quotaService == nil || resourceID == "" || runtimeBrokerID == "" {
+		return
+	}
+	s.quotaService.Release(ctx, store.LimitMaxAgentsPerBroker, resourceID)
+	nudgeWakeRetryForBroker(ctx, s, runtimeBrokerID)
+}
+
 // releaseBrokerQuota releases agent's max_agents_per_broker reservation, if
 // any. Best-effort and safe to call unconditionally (e.g. on every stop or
 // suspend) — a no-op when the agent has no runtime broker assigned, and
 // QuotaService.Release itself is a no-op when no reservation exists.
 func (s *Server) releaseBrokerQuota(ctx context.Context, agent *store.Agent) {
-	if s.quotaService == nil || agent == nil || agent.RuntimeBrokerID == "" {
+	if agent == nil {
 		return
 	}
-	s.quotaService.Release(ctx, store.LimitMaxAgentsPerBroker, agent.ID)
-	if s.wakeRetry != nil {
-		s.wakeRetry.NudgeForBroker(ctx, agent.RuntimeBrokerID)
-	}
+	releaseBrokerQuotaByID(ctx, s, agent.ID, agent.RuntimeBrokerID)
 }
 
 // releaseBrokerQuotaIf releases agent's max_agents_per_broker reservation
@@ -241,8 +258,8 @@ func (s *Server) releaseBrokerQuotaIf(ctx context.Context, agent *store.Agent, c
 			released = rel
 			return nil
 		})
-	if released && s.wakeRetry != nil {
-		s.wakeRetry.NudgeForBroker(ctx, agent.RuntimeBrokerID)
+	if released {
+		nudgeWakeRetryForBroker(ctx, s, agent.RuntimeBrokerID)
 	}
 	return released, stepErr
 }
@@ -349,6 +366,7 @@ func (s *Server) releaseIdleSlotOn(ctx context.Context, row *store.Agent, broker
 	if released {
 		s.lifecycleLogger().Info("quota: released the slot of an agent left idle when its claim cleared",
 			"agent_id", row.ID, "runtime_broker_id", broker)
+		nudgeWakeRetryForBroker(ctx, s, broker)
 	}
 }
 
@@ -785,6 +803,9 @@ func (s *Server) releaseObservedReservation(ctx context.Context, res *store.Usag
 		}
 		return false
 	}
+	if res.ScopeType == store.QuotaScopeBroker {
+		nudgeWakeRetryForBroker(ctx, s, res.ScopeID)
+	}
 	return true
 }
 
@@ -806,6 +827,9 @@ func (s *Server) releaseObservedIdleReservation(ctx context.Context, limitDefID 
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.agentLifecycleLog.Warn("quota reconcile: failed to release reservation",
 			"agent_id", agent.ID, "reservation_id", res.ID, "error", err)
+	}
+	if released && res.ScopeType == store.QuotaScopeBroker {
+		nudgeWakeRetryForBroker(ctx, s, res.ScopeID)
 	}
 	return released
 }

@@ -131,6 +131,7 @@ type WakeRetryManager struct {
 
 	nudgeMu       sync.Mutex
 	lastNudgeAt   map[string]time.Time
+	nudgeTrailing map[string]bool
 	nudgeWG       sync.WaitGroup
 	nudgeStopCtx  context.Context
 	nudgeStopFunc context.CancelFunc
@@ -165,6 +166,7 @@ func NewWakeRetryManager(cfg WakeRetryConfig) *WakeRetryManager {
 		nudgeDebounce:       debounce,
 		drainerOpts:         cfg,
 		lastNudgeAt:         make(map[string]time.Time),
+		nudgeTrailing:       make(map[string]bool),
 		nudgeStopCtx:        nudgeCtx,
 		nudgeStopFunc:       nudgeCancel,
 	}
@@ -402,9 +404,15 @@ func (m *WakeRetryManager) HandleItem(ctx context.Context, item durablequeue.Ite
 		ranAt = *evt.FiredAt
 	}
 
-	// Check deadline before attempting another wake.
+	// Check deadline before attempting another wake, allowing a clamped final
+	// attempt scheduled at RetryDeadlineAt to run within one poll interval.
 	if evt.RetryDeadlineAt != nil && !now.Before(*evt.RetryDeadlineAt) {
-		return m.finalizeCapacityExhausted(ctx, *evt, sched, now, ranAt, evt.RetryCount, evt.Error)
+		clampedFinal := evt.NextRetryAt != nil &&
+			evt.NextRetryAt.Equal(*evt.RetryDeadlineAt) &&
+			now.Sub(*evt.RetryDeadlineAt) <= WakeRetryPollInterval
+		if !clampedFinal {
+			return m.finalizeCapacityExhausted(ctx, *evt, sched, now, ranAt, evt.RetryCount, evt.Error)
+		}
 	}
 
 	exec := principal.ExecutorContext{
@@ -614,7 +622,10 @@ func (m *WakeRetryManager) invokeExhaustedHook(ctx context.Context, evt store.Sc
 }
 
 // NudgeForBroker schedules a best-effort, non-blocking, per-broker debounced
-// nudge of waiting scheduled wake retries targeting brokerID.
+// nudge of waiting scheduled wake retries targeting brokerID. Leading-edge
+// calls fire immediately; any calls arriving during the debounce window
+// coalesce into one trailing-edge follow-up nudge when the window expires so
+// a wake that parks between two rapid releases is not stranded until backoff.
 func (m *WakeRetryManager) NudgeForBroker(ctx context.Context, brokerID string) {
 	if m == nil || m.store == nil || m.queue == nil || brokerID == "" {
 		return
@@ -628,9 +639,44 @@ func (m *WakeRetryManager) NudgeForBroker(ctx context.Context, brokerID string) 
 		m.nudgeMu.Unlock()
 		return
 	}
-	if last, ok := m.lastNudgeAt[brokerID]; ok && now.Sub(last) < m.nudgeDebounce {
-		m.nudgeMu.Unlock()
-		return
+	if last, ok := m.lastNudgeAt[brokerID]; ok {
+		elapsed := now.Sub(last)
+		if elapsed < m.nudgeDebounce {
+			if !m.nudgeTrailing[brokerID] {
+				m.nudgeTrailing[brokerID] = true
+				wait := m.nudgeDebounce - elapsed
+				if wait <= 0 {
+					wait = m.nudgeDebounce
+				}
+				m.nudgeWG.Add(1)
+				m.nudgeMu.Unlock()
+				go func() {
+					defer m.nudgeWG.Done()
+					timer := time.NewTimer(wait)
+					defer timer.Stop()
+					select {
+					case <-m.nudgeStopCtx.Done():
+						m.nudgeMu.Lock()
+						delete(m.nudgeTrailing, brokerID)
+						m.nudgeMu.Unlock()
+						return
+					case <-timer.C:
+					}
+					m.nudgeMu.Lock()
+					delete(m.nudgeTrailing, brokerID)
+					if m.nudgeStopCtx.Err() != nil {
+						m.nudgeMu.Unlock()
+						return
+					}
+					m.lastNudgeAt[brokerID] = m.now().UTC()
+					m.nudgeMu.Unlock()
+					m.runNudge(brokerID)
+				}()
+				return
+			}
+			m.nudgeMu.Unlock()
+			return
+		}
 	}
 	m.lastNudgeAt[brokerID] = now
 	m.nudgeWG.Add(1)
@@ -638,13 +684,17 @@ func (m *WakeRetryManager) NudgeForBroker(ctx context.Context, brokerID string) 
 
 	go func() {
 		defer m.nudgeWG.Done()
-		nudgeCtx, cancel := context.WithTimeout(m.nudgeStopCtx, WakeRetryNudgeTimeout)
-		defer cancel()
-		if _, err := m.NudgeForBrokerSync(nudgeCtx, brokerID); err != nil && !errors.Is(err, context.Canceled) {
-			m.logger.Debug("scheduler: broker slot-freed wake retry nudge failed",
-				"broker_id", brokerID, "error", err)
-		}
+		m.runNudge(brokerID)
 	}()
+}
+
+func (m *WakeRetryManager) runNudge(brokerID string) {
+	nudgeCtx, cancel := context.WithTimeout(m.nudgeStopCtx, WakeRetryNudgeTimeout)
+	defer cancel()
+	if _, err := m.NudgeForBrokerSync(nudgeCtx, brokerID); err != nil && !errors.Is(err, context.Canceled) {
+		m.logger.Debug("scheduler: broker slot-freed wake retry nudge failed",
+			"broker_id", brokerID, "error", err)
+	}
 }
 
 // NudgeForBrokerSync synchronously queries waiting scheduled events for

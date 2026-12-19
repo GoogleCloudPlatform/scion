@@ -320,3 +320,67 @@ func TestScheduledWakeCapacityRetry_RecurringSupersede_EndToEnd(t *testing.T) {
 	assert.Equal(t, 1, gotSched.ErrorCount)
 	assert.Equal(t, store.ScheduleRunError, gotSched.LastRunStatus)
 }
+
+func TestScheduledWakeCapacityRetry_ReleaseAgentQuotasNudgesWaitingEvent(t *testing.T) {
+	ctx := context.Background()
+	srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+	disp := &wakeTrackingDispatcher{}
+	srv.SetDispatcher(disp)
+	setBrokerAgentCeiling(t, s, 1)
+
+	// Occupy the single broker slot with sender.
+	_, err := srv.quotaService.Reserve(ctx, store.LimitMaxAgentsPerBroker, target.RuntimeBrokerID, store.QuotaScopeBroker, target.RuntimeBrokerID, sender.ID)
+	require.NoError(t, err)
+
+	u := wakeLifecycleUser(t, s, "sw-cap-delete-nudge", target.ProjectID, "agent.message", "agent.read", "agent.lifecycle")
+	payload, err := json.Marshal(MessageEventPayload{AgentID: target.ID, Message: "wake-after-delete", Wake: true})
+	require.NoError(t, err)
+
+	evt := store.ScheduledEvent{
+		ID:        api.NewUUID(),
+		ProjectID: target.ProjectID,
+		EventType: "message",
+		FireAt:    time.Now().UTC().Add(-time.Second),
+		Payload:   string(payload),
+		Status:    store.ScheduledEventPending,
+		CreatedBy: u.ID,
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+			InitiatorPrincipalID:    u.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+		},
+		AuthorityCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+	}
+	require.NoError(t, s.CreateScheduledEvent(ctx, &evt))
+
+	// Fire while broker is saturated -> enters waiting with 30s backoff.
+	sch := NewScheduler(s, slog.Default())
+	sch.srv = srv
+	sch.fireEvent(ctx, evt, false)
+	require.Eventually(t, func() bool {
+		got, gerr := s.GetScheduledEvent(ctx, evt.ID)
+		return gerr == nil && got.Status == store.ScheduledEventWaiting
+	}, 5*time.Second, 25*time.Millisecond)
+
+	// Simulate the agent-delete path: delete the occupant row first, then call
+	// releaseAgentQuotas with its runtimeBrokerID. This must release the broker
+	// reservation AND immediately nudge the waiting queue item's not_before
+	// forward without waiting for the 30s backoff.
+	require.NoError(t, s.DeleteAgent(ctx, sender.ID))
+	startReadyReporterForWakeRetryTest(t, s, target.ID)
+	srv.releaseAgentQuotas(ctx, sender.ID, target.RuntimeBrokerID)
+
+	drainer, err := srv.wakeRetry.NewDrainer()
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		res, derr := drainer.DrainOnce(ctx)
+		return derr == nil && res.Done == 1
+	}, 5*time.Second, 25*time.Millisecond)
+
+	got, err := s.GetScheduledEvent(ctx, evt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventFired, got.Status)
+	assert.Len(t, disp.getMessageCalls(), 1)
+}

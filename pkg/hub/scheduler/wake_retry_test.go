@@ -542,6 +542,115 @@ func TestWakeRetry_SlotFreedNudge(t *testing.T) {
 	assert.Equal(t, store.ScheduledEventWaiting, gotB.Status)
 }
 
+func TestWakeRetryManager_FinalAttemptDeadlineClamp(t *testing.T) {
+	ctx := context.Background()
+	f := newWakeRetryFixture(t)
+	evt := f.createFiringEvent(t, uuid.NewString(), "")
+
+	var attempts int
+	var exhaustedReason string
+	mgr := NewWakeRetryManager(WakeRetryConfig{
+		Store:      f.cs,
+		Queue:      f.queue,
+		QueueStore: f.cs,
+		Now:        f.clock,
+		ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+			attempts++
+			return hubfire.FireOutcome{
+				Status:   hubfire.FireStatusWaiting,
+				Deferral: &hubfire.WakeDeferral{RuntimeBrokerID: "broker-1", Error: "still full"},
+			}
+		},
+		OnCapacityExhausted: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, reason string) {
+			exhaustedReason = reason
+		},
+	})
+	drainer, err := mgr.NewDrainer()
+	require.NoError(t, err)
+
+	_, err = mgr.DeferEvent(ctx, evt, &hubfire.WakeDeferral{RuntimeBrokerID: "broker-1", Error: "full"})
+	require.NoError(t, err)
+
+	deferred, err := f.cs.GetScheduledEvent(ctx, evt.ID)
+	require.NoError(t, err)
+	require.NotNil(t, deferred.RetryDeadlineAt)
+	deadline := *deferred.RetryDeadlineAt
+
+	// Advance to 20s before RetryDeadlineAt: next backoff (60s) exceeds deadline,
+	// but >= WakeRetryFinalClampMin (10s) remains so NextRetryAt clamps to deadline.
+	f.advance(WakeRetryWindow - 20*time.Second)
+	res, err := drainer.DrainOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Claimed)
+	assert.Equal(t, 0, res.Done)
+	assert.Empty(t, exhaustedReason)
+
+	clamped, err := f.cs.GetScheduledEvent(ctx, evt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventWaiting, clamped.Status)
+	assert.Equal(t, 1, clamped.RetryCount)
+	require.NotNil(t, clamped.NextRetryAt)
+	assert.True(t, clamped.NextRetryAt.Equal(deadline), "expected NextRetryAt %v to clamp to deadline %v", *clamped.NextRetryAt, deadline)
+
+	// Advance to the clamped final attempt at RetryDeadlineAt; still full -> exhausts.
+	f.advance(20 * time.Second)
+	res, err = drainer.DrainOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done)
+	assert.Equal(t, store.ScheduledEventFailureReasonBrokerCapacity, exhaustedReason)
+
+	final, err := f.cs.GetScheduledEvent(ctx, evt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 2, attempts)
+	assert.Equal(t, store.ScheduledEventFailed, final.Status)
+	assert.Contains(t, final.Error, "after 2 retries over 30m")
+}
+
+func TestWakeRetryManager_NudgeForBrokerTrailingEdgeCoalescing(t *testing.T) {
+	ctx := context.Background()
+	f := newWakeRetryFixture(t)
+	evt := f.createFiringEvent(t, uuid.NewString(), "")
+
+	var fired int
+	mgr := NewWakeRetryManager(WakeRetryConfig{
+		Store:         f.cs,
+		Queue:         f.queue,
+		QueueStore:    f.cs,
+		Now:           f.clock,
+		NudgeDebounce: 40 * time.Millisecond,
+		ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+			fired++
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
+		},
+	})
+	defer mgr.Stop()
+	drainer, err := mgr.NewDrainer()
+	require.NoError(t, err)
+
+	// Leading-edge nudge fires while no event is waiting yet.
+	mgr.NudgeForBroker(ctx, "broker-A")
+
+	// Event parks between the first and second rapid release (backoff = 30s).
+	_, err = mgr.DeferEvent(ctx, evt, &hubfire.WakeDeferral{RuntimeBrokerID: "broker-A", Error: "full"})
+	require.NoError(t, err)
+
+	// Second release within the 40ms debounce window schedules a trailing-edge nudge.
+	mgr.NudgeForBroker(ctx, "broker-A")
+	mgr.NudgeForBroker(ctx, "broker-A")
+
+	// Without advancing the fake clock past the 30s backoff, the trailing nudge
+	// must pull not_before forward so DrainOnce claims and completes the event.
+	require.Eventually(t, func() bool {
+		res, derr := drainer.DrainOnce(ctx)
+		return derr == nil && res.Done == 1
+	}, 3*time.Second, 20*time.Millisecond)
+	assert.Equal(t, 1, fired)
+
+	got, err := f.cs.GetScheduledEvent(ctx, evt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventFired, got.Status)
+}
+
 func TestWakeRetry_PayloadRedactsSecrets(t *testing.T) {
 	b, err := json.Marshal(WakeRetryQueuePayload{Version: WakeRetryQueuePayloadVersion, EventID: "evt-123"})
 	require.NoError(t, err)
