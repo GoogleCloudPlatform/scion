@@ -19,6 +19,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestPresenceAndPlaybackTransitionMatrix verifies the presence-vs-view and
@@ -561,6 +562,61 @@ func TestPresenceAndPlaybackTransitionMatrix(t *testing.T) {
 				pb2 := lastPlaybackStart(t, sess.OutboundMessages())
 				if pb2.Kind != PlaybackKindReply || len(pb2.MessageIDs) != 1 || pb2.MessageIDs[0] != "second" {
 					t.Fatalf("expected queued second reply to start after first completed, got %+v", pb2)
+				}
+			})
+		}
+	})
+
+	t.Run("disconnect_reconnect_unreconciled_idle_or_close_transitions_unacked_reply_to_pending", func(t *testing.T) {
+		for _, mode := range []string{"idle_timeout", "session_close"} {
+			t.Run(mode, func(t *testing.T) {
+				clk := newFakeClock()
+				sess, _, _, _ := newConnectedSimSession(t, clk)
+				if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+					MessageID: "m_unacked", Sender: "build-red", Project: "red", Summary: "In flight", FrameCount: 20,
+				}); err != nil {
+					t.Fatalf("deliver: %v", err)
+				}
+				rec, _ := sess.Reply("m_unacked")
+				if rec.PlaybackState != CardPlaybackPlaying {
+					t.Fatalf("expected playing state before disconnect, got %s", rec.PlaybackState)
+				}
+
+				sess.Disconnect()
+				sess.BeginTransportConnect()
+
+				switch mode {
+				case "idle_timeout":
+					clk.Advance(31 * time.Second)
+					if !sess.CheckIdleTimeout() {
+						t.Fatalf("expected idle timeout on unreconciled transport")
+					}
+				case "session_close":
+					if err := sess.HandleClose(SessionCloseMessage{
+						V: ProtocolVersion, Type: TypeSessionClose, Code: CloseCodeClientExit,
+					}); err != nil {
+						t.Fatalf("HandleClose: %v", err)
+					}
+				}
+
+				rec, ok := sess.Reply("m_unacked")
+				if !ok || rec.Completed || rec.PlaybackState != CardPlaybackPending || !rec.AwaitExplicitSelection {
+					t.Fatalf("after %s with unackedPlayback, reply must transition to pending/awaiting selection: %+v", mode, rec)
+				}
+
+				msgsBefore := len(sess.OutboundMessages())
+				ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+					V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+					ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+				})
+				if err != nil {
+					t.Fatalf("reconnect hello: %v", err)
+				}
+				if ready.PendingCount != 1 {
+					t.Fatalf("PendingCount = %d, want 1", ready.PendingCount)
+				}
+				if !hasReplyCard(sess.OutboundMessages()[msgsBefore:], "m_unacked", CardPlaybackPending) {
+					t.Fatalf("expected pending reply.card on reconnect, not stuck playing")
 				}
 			})
 		}

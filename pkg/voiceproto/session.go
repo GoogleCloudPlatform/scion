@@ -500,7 +500,10 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 			hasRemainder:   false,
 			emitCard:       true,
 		})
-		s.unackedPlayback = nil
+		if s.unackedPlayback != nil {
+			s.transitionIncompleteReplyLocked(s.unackedPlayback, CardPlaybackPending, false, true, "", false)
+			s.unackedPlayback = nil
+		}
 		if s.pendingCountLocked() > 0 {
 			s.markPendingAwaitSelectionLocked()
 			s.returnedWithPending = true
@@ -1084,7 +1087,10 @@ func (s *Session) CheckIdleTimeout() bool {
 		hasRemainder:   false,
 		emitCard:       false,
 	})
-	s.unackedPlayback = nil
+	if s.unackedPlayback != nil {
+		s.transitionIncompleteReplyLocked(s.unackedPlayback, CardPlaybackPending, false, false, "", false)
+		s.unackedPlayback = nil
+	}
 	s.activeInput = nil
 	s.talking = false
 
@@ -1122,7 +1128,10 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 		hasRemainder:   false,
 		emitCard:       false,
 	})
-	s.unackedPlayback = nil
+	if s.unackedPlayback != nil {
+		s.transitionIncompleteReplyLocked(s.unackedPlayback, CardPlaybackPending, false, false, "", false)
+		s.unackedPlayback = nil
+	}
 	s.activeInput = nil
 	s.talking = false
 	s.connected = false
