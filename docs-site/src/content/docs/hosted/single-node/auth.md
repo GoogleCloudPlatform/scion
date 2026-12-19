@@ -57,7 +57,7 @@ The default user access mode is `open`: once OAuth is configured, any account th
 | Mode | Who can sign in |
 |------|-----------------|
 | `open` (default) | Any account the identity provider accepts, limited to `authorized_domains` when that list is set. |
-| `domain_restricted` | Only accounts from `authorized_domains`. With an empty list, no one except `admin_emails` can sign in. |
+| `domain_restricted` | Only accounts from `authorized_domains` (and `admin_emails`). Saving `domain_restricted` with an empty `authorized_domains` list is refused with `422 validation_error`. |
 | `invite_only` | Only users who were invited or already have an account, still limited to `authorized_domains` when set. |
 
 Accounts in `admin_emails` can always sign in. On a single-node Hub, set the initial values in `hub.env`; an admin can change them later in **Admin > Access Settings > Sign-in**:
@@ -268,7 +268,7 @@ export SCION_SEED_SERVER_AUTH_AUTHORIZEDDOMAINS="example.com,mycompany.org"
 1. **Database (`managed`)**: A list saved through the Web UI (**Admin -> Access Settings -> Sign-in**), `PUT /api/v1/admin/server-config`, or `scion hub settings set` is loaded at startup and applied live across replicas without a restart.
 2. **Seeded / bootstrap**: When no managed `access` row exists, the Hub uses the seeded `access` row (`settings.yaml` > `SCION_SEED_SERVER_AUTH_AUTHORIZEDDOMAINS` > defaults).
 
-A save of `authorized_domains` or `admin_emails` (or a reset of the `access` section via `DELETE /api/v1/admin/server-config/sections/access`) that would leave the saving administrator's own email rejected is refused with `422 validation_error` (`"This authorized_domains list would refuse sign-in for your account. Include your email domain, or add your email to admin_emails."`). For emergency lockout recovery, use `scion admin settings reset --section access` (see [Break-glass Admin Recovery](/scion/reference/admin-settings/#break-glass-admin-recovery)).
+A save of `authorized_domains`, `user_access_mode`, or `admin_emails` (or a reset of the `access` section via `DELETE /api/v1/admin/server-config/sections/access`) that would leave the saving administrator's own email rejected is refused with `422 validation_error` (`"This authorized_domains list would refuse sign-in for your account. Include your email domain, or add your email to admin_emails."`), and saving `user_access_mode: domain_restricted` with no non-blank `authorized_domains` entries is likewise refused with `422 validation_error` naming `server.auth.authorized_domains`. If the saved settings would refuse sign-in for other active human administrators, the save succeeds with an advisory warning reporting the count of affected administrators (without naming emails or domains). For emergency lockout recovery, use `scion admin settings reset --section access` (see [Break-glass Admin Recovery](/scion/reference/admin-settings/#break-glass-admin-recovery)).
 
 ### Behavior
 
