@@ -595,6 +595,7 @@ function measureAllowedPayload(
 
 export class HTMLReviewBridge {
   private port: MessagePort | null = null;
+  private ownsPort = true;
   private mountId = '';
   private generation = 0;
   private allowedFiles = new Set<string>();
@@ -626,6 +627,7 @@ export class HTMLReviewBridge {
     this.generation += 1;
 
     const channel = new MessageChannel();
+    this.ownsPort = true;
     this.port = channel.port1;
     this.port.onmessage = (e: MessageEvent): void => this.handleMessage(e);
     this.port.start();
@@ -648,6 +650,31 @@ export class HTMLReviewBridge {
     );
     this.observeHostTheme();
     return true;
+  }
+
+  /**
+   * Binds the review parser to a MessagePort owned by an outer scion.app.v1
+   * bridge without replacing bootstrap or adding fields to flat scion.review.v1
+   * envelopes. Destroying this bridge sends disable without closing the shared port.
+   */
+  attachSharedPort(
+    port: MessagePort,
+    mountId: string,
+    generation: number,
+    themeChoice: HTMLReviewThemeChoice = 'system'
+  ): void {
+    this.detachPort();
+    this.ownsPort = false;
+    this.port = port;
+    this.mountId = mountId;
+    this.generation = generation;
+    this.themeChoice = themeChoice;
+  }
+
+  /** Processes a flat scion.review.v1 MessageEvent forwarded from a shared port. */
+  handleSharedMessage(e: MessageEvent): void {
+    if (!this.port || this.ownsPort) return;
+    this.handleMessage(e);
   }
 
   setTheme(choice: HTMLReviewThemeChoice): void {
@@ -719,14 +746,17 @@ export class HTMLReviewBridge {
 
   private detachPort(): void {
     if (this.port) {
-      this.port.onmessage = null;
-      try {
-        this.port.close();
-      } catch {
-        // ignore
+      if (this.ownsPort) {
+        this.port.onmessage = null;
+        try {
+          this.port.close();
+        } catch {
+          // ignore
+        }
       }
       this.port = null;
     }
+    this.ownsPort = true;
     this.mountId = '';
   }
 

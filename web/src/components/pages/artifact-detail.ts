@@ -63,6 +63,7 @@ import {
 import { ACCOUNT_TEARDOWN_EVENT } from '../../utils/auth.js';
 import {
   ARTIFACT_MANAGE_ACCESS_FLAG,
+  ARTIFACTS_APPS_FLAG,
   ARTIFACTS_HTML_REVIEWS_FLAG,
   ARTIFACTS_OPEN_REVIEW_CHECK_FLAG,
   ARTIFACTS_REVIEW_DRAFTS_FLAG,
@@ -88,6 +89,11 @@ import {
   type HTMLTextSelectionEvent,
   type HTMLVisibleLayoutEvent,
 } from '../artifact-review/html-review-loader.js';
+import {
+  loadArtifactAppModule,
+  type ArtifactAppController,
+  type ArtifactAppStateSnapshot,
+} from '../artifact-app/app-loader.js';
 import { formatInstant, formatRelative } from '../../utils/time.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import { touchMenuItemStyles } from '../shared/touch-styles.js';
@@ -661,6 +667,9 @@ export class ScionPageArtifactDetail extends LitElement {
   private htmlReviewIntentThread: string | null = null;
   private htmlReviewIntentConsumed = false;
   private htmlBridge: HTMLReviewBridgeLike | null = null;
+  @state() private appState: ArtifactAppStateSnapshot | null = null;
+  private appController: ArtifactAppController | null = null;
+  private appMountGen = 0;
   private htmlClampFn:
     | ((
         anchorRect: HTMLHighlightRect,
@@ -2124,6 +2133,7 @@ export class ScionPageArtifactDetail extends LitElement {
     this.viewExpired = false;
     this.htmlReviewLaunchError = null;
     this.htmlTargetFile = null;
+    this.teardownArtifactApp('reset');
     this.teardownHtmlReview();
     this.previewOpenGen++;
     this.previewFile = null;
@@ -2383,6 +2393,7 @@ export class ScionPageArtifactDetail extends LitElement {
         this.viewTimer = setTimeout(
           () => {
             this.viewExpired = true;
+            this.teardownArtifactApp('capability_expired');
             this.clearHtmlReviewOverlays();
             this.htmlBridge?.destroy();
             this.htmlBridge = null;
@@ -2411,6 +2422,7 @@ export class ScionPageArtifactDetail extends LitElement {
     this.viewGen++;
     this.draftLoadGen++;
     this.disposeDraftController();
+    this.teardownArtifactApp('unmount');
     this.teardownHtmlReview();
     super.disconnectedCallback();
     this.heartbeat?.stop();
@@ -3029,6 +3041,7 @@ export class ScionPageArtifactDetail extends LitElement {
   private onAccountTeardown = (): void => {
     this.draftLoadGen++;
     this.disposeDraftController();
+    this.teardownArtifactApp('identity_change');
     this.teardownHtmlReview();
     this.clearPreviewTimer();
     this.releaseChoice();
@@ -5726,6 +5739,7 @@ export class ScionPageArtifactDetail extends LitElement {
                   .themeChoice=${this.htmlReviewTheme}
                   .activeTextSelection=${this.htmlTextSelection}
                   .mentionsEnabled=${this.canPublish || this.canReviewOnly}
+                  .appVersion=${Boolean(this.appState?.appVersionDetected)}
                   .agents=${this.mentionAgents}
                   .members=${this.mentionMembers}
                   @mention-search=${(e: CustomEvent<{ query: string }>): void => {
@@ -5744,6 +5758,36 @@ export class ScionPageArtifactDetail extends LitElement {
               </div>`
             : nothing}
         </div>
+        ${this.appState?.panelOpen
+          ? html`<scion-app-panel
+              .artifactId=${this.data!.artifact.id}
+              .viewedSeq=${v.seq}
+              .isCurrentVersion=${v.seq === this.data!.artifact.currentSeq}
+              .ownerDisplayName=${this.appState.ownerDisplayName}
+              .actions=${this.appState.actions}
+              .appEnabled=${this.appState.appEnabled}
+              .bridgeReady=${this.appState.bridgeReady}
+              .bridgeTimedOut=${this.appState.bridgeTimedOut}
+              .bindingExpired=${this.appState.bindingExpired}
+              .activeRequest=${this.appState.activeRequest}
+              .polling=${this.appState.polling}
+              .statusError=${this.appState.statusError}
+              @app-panel-close=${(): void => this.appController?.closePanel()}
+            ></scion-app-panel>`
+          : nothing}
+        ${this.appState?.pendingProposal
+          ? html`<scion-app-confirm-dialog
+              ?open=${true}
+              .proposal=${this.appState.pendingProposal}
+              .submitting=${this.appState.submitting}
+              .unavailableRetry=${this.appState.unavailableRetry}
+              .errorMessage=${this.appState.dialogError}
+              @app-confirm-submit=${(): void => void this.appController?.confirmProposal()}
+              @app-confirm-retry=${(): void => void this.appController?.manualRetryProposal()}
+              @app-confirm-cancel=${(): void =>
+                this.appController?.cancelPendingProposal('user_declined')}
+            ></scion-app-confirm-dialog>`
+          : nothing}
       </div>
     `;
   }
@@ -5794,6 +5838,7 @@ export class ScionPageArtifactDetail extends LitElement {
       hoveredThreadId: this.htmlHoveredThreadId,
       hoveredPendingId: this.htmlHoveredPendingId,
       showFeedback: this.htmlShowFeedback,
+      appVersion: Boolean(this.appState?.appVersionDetected),
     });
     this.htmlOverlayModel = next;
     if (this.htmlPreviewBubbleId && !next.bubbles.some((b) => b.id === this.htmlPreviewBubbleId)) {
@@ -5874,6 +5919,9 @@ export class ScionPageArtifactDetail extends LitElement {
       activeThreadId: null,
     };
     this.clearHtmlReviewOverlays();
+    this.appController?.setReviewGestureBlocking(false);
+    this.appController?.cancelPendingProposal('mode_change');
+    this.appController?.setReviewBridge(null, false);
     this.htmlBridge?.destroy();
     this.htmlBridge = null;
   };
@@ -5922,6 +5970,7 @@ export class ScionPageArtifactDetail extends LitElement {
         this.recomputeHtmlOverlay();
       },
       onSelection: (sel) => {
+        this.appController?.setReviewGestureBlocking(true, 'review_selection');
         const wasArmed = this.htmlReviewArmed;
         if (!this.htmlPanelState.canComment || this.viewExpired) {
           this.htmlReviewArmed = false;
@@ -5943,8 +5992,10 @@ export class ScionPageArtifactDetail extends LitElement {
         if (sel.cleared) {
           this.htmlTextSelection = null;
           this.htmlFloatingPos = null;
+          this.appController?.setReviewGestureBlocking(this.htmlReviewArmed);
           return;
         }
+        this.appController?.setReviewGestureBlocking(true, 'review_text_selection');
         this.htmlTextSelection = sel;
         if (sel.anchorRect && this.htmlFrameEl && this.htmlClampFn) {
           const rect = this.htmlFrameEl.getBoundingClientRect();
@@ -5989,7 +6040,17 @@ export class ScionPageArtifactDetail extends LitElement {
       (this.shadowRoot?.querySelector('.untrusted iframe') as HTMLIFrameElement | null);
     if (iframe) {
       this.htmlFrameEl = iframe;
-      bridge.attach(iframe, this.htmlReviewTheme);
+      if (this.isAppBundleCandidate(v)) {
+        this.appController?.cancelPendingProposal('mode_change');
+        if (this.appController) {
+          this.appController.setReviewBridge(bridge, true);
+          bridge.enable();
+        } else {
+          void this.mountArtifactApp(iframe, v);
+        }
+      } else {
+        bridge.attach(iframe, this.htmlReviewTheme);
+      }
     }
   }
 
@@ -6069,13 +6130,64 @@ export class ScionPageArtifactDetail extends LitElement {
     this.htmlHelperReady = false;
     this.htmlHasVisibleLayout = false;
     this.clearHtmlReviewOverlays();
+    const v = this.data?.version;
+    if (v && this.isAppBundleCandidate(v)) {
+      void this.mountArtifactApp(iframe, v);
+      return;
+    }
+    this.teardownArtifactApp('non_app_frame');
     if (this.htmlReviewOpen && this.htmlBridge) {
       this.htmlBridge.attach(iframe, this.htmlReviewTheme);
     }
   };
 
+  private isAppBundleCandidate(v: ArtifactVersion): boolean {
+    if (this.standaloneMode || !isFeatureEnabled(ARTIFACTS_APPS_FLAG)) return false;
+    return v.files.some((f) => !isRemoteFile(f) && f.path === 'scion-app.json');
+  }
+
+  private async mountArtifactApp(iframe: HTMLIFrameElement, v: ArtifactVersion): Promise<void> {
+    const gen = ++this.appMountGen;
+    const artifactId = this.data?.artifact.id ?? '';
+    const currentSeq = this.data?.artifact.currentSeq ?? 0;
+    if (!artifactId) return;
+    const loaded = await loadArtifactAppModule();
+    if (gen !== this.appMountGen || !this.isConnected || this.viewExpired) return;
+    if ((this.data?.artifact.id ?? '') !== artifactId || (this.data?.version?.seq ?? 0) !== v.seq) {
+      return;
+    }
+    if (!this.appController) {
+      this.appController = loaded.createController((snap) => {
+        this.appState = snap;
+      });
+    }
+    await this.appController.mount(iframe, {
+      artifactId,
+      seq: v.seq,
+      isCurrentVersion: v.seq === currentSeq,
+      allowedFiles: v.files
+        .filter((x) => !isRemoteFile(x) && x.mediaType.toLowerCase() === 'text/html')
+        .map((x) => x.path),
+      themeChoice: this.htmlReviewTheme,
+      reviewBridge: this.htmlReviewOpen ? this.htmlBridge : null,
+      reviewEnabled: this.htmlReviewOpen,
+    });
+  }
+
+  private teardownArtifactApp(reason: string): void {
+    this.appMountGen++;
+    if (this.appController) {
+      this.appController.invalidate(reason);
+    }
+    this.appState = null;
+  }
+
   private onHtmlArmToggle = (): void => {
     this.htmlReviewArmed = !this.htmlReviewArmed;
+    this.appController?.setReviewGestureBlocking(
+      this.htmlReviewArmed || Boolean(this.htmlTextSelection),
+      'review_arm'
+    );
     if (this.htmlReviewArmed) {
       this.htmlBridge?.arm();
     } else {
@@ -6112,6 +6224,7 @@ export class ScionPageArtifactDetail extends LitElement {
     if (!detail?.theme) return;
     this.htmlReviewTheme = detail.theme;
     this.htmlBridge?.setTheme(detail.theme);
+    this.appController?.setTheme(detail.theme);
   };
 
   private canPreviewFile(f: ArtifactFile, v: ArtifactVersion): boolean {

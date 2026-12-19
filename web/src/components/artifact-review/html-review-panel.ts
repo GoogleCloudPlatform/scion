@@ -102,6 +102,7 @@ interface PendingAck {
 interface PendingTargetChoice {
   heading: string;
   description: string;
+  disclosureQuote?: string | undefined;
   options: Array<{
     label: string;
     badge: string;
@@ -174,6 +175,7 @@ export class ScionHtmlReviewPanel extends LitElement {
   @property({ type: String }) initialThreadId = '';
   @property({ type: String }) themeChoice: HTMLReviewThemeChoice = 'system';
   @property({ type: Boolean }) mentionsEnabled = false;
+  @property({ type: Boolean }) appVersion = false;
   @property({ attribute: false }) activeTextSelection: HTMLTextSelectionEvent | null = null;
   @property({ attribute: false }) agents: Agent[] = [];
   @property({ attribute: false }) members: MentionMember[] = [];
@@ -932,6 +934,22 @@ export class ScionHtmlReviewPanel extends LitElement {
     resolve?.(allow);
   }
 
+  /**
+   * Resolves the visible target label for an anchor. On interactive app
+   * versions, restricts shared labels strictly to verified public labels from
+   * `scion-review.json` and file names (never live DOM excerpts).
+   */
+  private publicAnchorLabel(anchor: HTMLAnchor, fallbackKindLabel?: string): string {
+    if (this.appVersion) {
+      if (anchor.tag) {
+        const verified = this.findTarget(anchor.tag, anchor.file);
+        if (verified) return verified.label || verified.file;
+      }
+      return anchor.file || this.entryPath;
+    }
+    return anchor.label || anchor.tag || fallbackKindLabel || anchor.file;
+  }
+
   /** Called by artifact-detail when the sandboxed iframe reports an element selection. */
   async handleFrameSelection(sel: HTMLSelectionEvent): Promise<void> {
     if (!this.discussion?.allowedActions.canComment) return;
@@ -946,10 +964,10 @@ export class ScionHtmlReviewPanel extends LitElement {
             file: target.file,
             tag: target.tag,
             label: target.label,
-            excerpt: sel.excerpt,
+            excerpt: this.appVersion ? undefined : sel.excerpt,
           },
           `Follows this element · ${target.label}`,
-          sel.excerpt
+          this.appVersion ? undefined : sel.excerpt
         );
         return;
       }
@@ -961,8 +979,12 @@ export class ScionHtmlReviewPanel extends LitElement {
       file: sel.file,
       elementPath: sel.elementPath,
       point: sel.point,
-      label: sel.elementPath && sel.elementPath.length > 0 ? 'Untagged element' : 'Page area',
-      excerpt: sel.excerpt,
+      label: this.appVersion
+        ? sel.file
+        : sel.elementPath && sel.elementPath.length > 0
+          ? 'Untagged element'
+          : 'Page area',
+      excerpt: this.appVersion ? undefined : sel.excerpt,
     };
     const nearest = sel.nearestTag ? this.findTarget(sel.nearestTag, sel.file) : undefined;
     if (nearest) {
@@ -979,7 +1001,7 @@ export class ScionHtmlReviewPanel extends LitElement {
               file: nearest.file,
               tag: nearest.tag,
               label: nearest.label,
-              excerpt: sel.nearestTagExcerpt || sel.excerpt,
+              excerpt: this.appVersion ? undefined : sel.nearestTagExcerpt || sel.excerpt,
             },
           },
           {
@@ -999,7 +1021,7 @@ export class ScionHtmlReviewPanel extends LitElement {
     await this.composeNewRoot(
       untaggedAnchor,
       'Not following · No durable tag (stays open in Detached after a republish)',
-      sel.excerpt
+      this.appVersion ? undefined : sel.excerpt
     );
   }
 
@@ -1045,7 +1067,7 @@ export class ScionHtmlReviewPanel extends LitElement {
             file: nearest.file,
             tag: nearest.tag,
             label: nearest.label,
-            excerpt: sel.excerpt,
+            excerpt: this.appVersion ? undefined : sel.excerpt,
           },
         });
       }
@@ -1056,8 +1078,8 @@ export class ScionHtmlReviewPanel extends LitElement {
           kind: 'element',
           file: sel.file,
           elementPath: sel.elementPath,
-          label: 'Enclosing element',
-          excerpt: sel.excerpt,
+          label: this.appVersion ? sel.file : 'Enclosing element',
+          excerpt: this.appVersion ? undefined : sel.excerpt,
         },
       });
       this.targetChoice = {
@@ -1076,6 +1098,65 @@ export class ScionHtmlReviewPanel extends LitElement {
     if (!sel.file || !sel.quote || sel.startOffset === undefined || sel.endOffset === undefined) {
       return;
     }
+    const nearest = sel.nearestTag ? this.findTarget(sel.nearestTag, sel.file) : undefined;
+
+    // On interactive app versions, never save a selected text quote — even
+    // privately — without showing the exact proposed disclosure outside the
+    // frame and getting explicit affirmative consent. If declined, fall back to
+    // a public tag or page anchor only (no quote, no live excerpt).
+    if (this.appVersion) {
+      const approvedTextAnchor: HTMLAnchor = {
+        kind: 'text',
+        file: sel.file,
+        elementPath: sel.elementPath,
+        quote: sel.quote,
+        prefix: sel.prefix ?? '',
+        suffix: sel.suffix ?? '',
+        startOffset: sel.startOffset,
+        endOffset: sel.endOffset,
+        tag: nearest?.tag,
+        label: nearest ? nearest.label : sel.file,
+      };
+      const publicFallbackAnchor: HTMLAnchor = nearest
+        ? {
+            kind: 'element',
+            file: nearest.file,
+            tag: nearest.tag,
+            label: nearest.label,
+          }
+        : {
+            kind: 'page',
+            file: sel.file,
+            label: sel.file,
+          };
+      this.targetChoice = {
+        heading: 'Confirm text quote disclosure',
+        description:
+          'This artifact is an interactive app. Selected text may contain private output and will be saved with your comment if you approve it below. Decline to comment on the public anchor only.',
+        disclosureQuote: sel.quote,
+        options: [
+          {
+            label: 'Include quote (confirm disclosure)',
+            badge: nearest ? `Follows ${nearest.label}` : `Only on v${this.viewedSeq}`,
+            anchor: approvedTextAnchor,
+            quote: sel.quote,
+          },
+          {
+            label: nearest
+              ? `Decline quote · use ${nearest.label}`
+              : 'Decline quote · use page anchor',
+            badge: nearest ? 'Follows this element' : 'Page comment',
+            anchor: publicFallbackAnchor,
+          },
+        ],
+      };
+      this.announce(
+        'Confirm whether to disclose the selected text quote in a comment, or decline to use a public anchor only.'
+      );
+      await this.focusTargetChoice();
+      return;
+    }
+
     const localTextAnchor: HTMLAnchor = {
       kind: 'text',
       file: sel.file,
@@ -1087,7 +1168,6 @@ export class ScionHtmlReviewPanel extends LitElement {
       endOffset: sel.endOffset,
       excerpt: sel.quote.slice(0, 240),
     };
-    const nearest = sel.nearestTag ? this.findTarget(sel.nearestTag, sel.file) : undefined;
     if (nearest) {
       this.targetChoice = {
         heading: 'Comment on selected text',
@@ -2358,6 +2438,11 @@ export class ScionHtmlReviewPanel extends LitElement {
           <span class="card-target">${choice.heading}</span>
         </div>
         <p class="notice-msg">${choice.description}</p>
+        ${choice.disclosureQuote
+          ? html`<blockquote class="quote-block" data-quote-disclosure-preview>
+              ${choice.disclosureQuote}
+            </blockquote>`
+          : nothing}
         <div class="card-actions">
           ${choice.options.map(
             (opt) => html`
@@ -2908,13 +2993,12 @@ export class ScionHtmlReviewPanel extends LitElement {
     const threadPending = this.pendingItems.filter((p) => p.threadId === t.id);
     const canComment = Boolean(this.discussion?.allowedActions.canComment);
     const targetDisplay = cleanFrameDisplayText(
-      t.anchor.label ||
-        t.anchor.tag ||
-        (t.anchor.kind === 'text' ? 'Selected text' : t.anchor.file),
+      this.publicAnchorLabel(t.anchor, t.anchor.kind === 'text' ? 'Selected text' : undefined),
       80
     );
     const quoteDisplay = t.anchor.quote ? cleanFrameDisplayText(t.anchor.quote, 300) : '';
-    const excerptDisplay = t.anchor.excerpt ? cleanFrameDisplayText(t.anchor.excerpt, 300) : '';
+    const excerptDisplay =
+      !this.appVersion && t.anchor.excerpt ? cleanFrameDisplayText(t.anchor.excerpt, 300) : '';
 
     return html`
       <div class="card-actions">
@@ -3091,13 +3175,12 @@ export class ScionHtmlReviewPanel extends LitElement {
       authorLabels.get(ts.id) ??
       formatHTMLAuthorLabel(ts.root?.authorDisplayName, ts.root?.authorKind);
     const targetDisplay = cleanFrameDisplayText(
-      ts.anchor.label ||
-        ts.anchor.tag ||
-        (ts.anchor.kind === 'text' ? 'Selected text' : ts.anchor.file),
+      this.publicAnchorLabel(ts.anchor, ts.anchor.kind === 'text' ? 'Selected text' : undefined),
       80
     );
     const quoteDisplay = ts.anchor.quote ? cleanFrameDisplayText(ts.anchor.quote, 300) : '';
-    const excerptDisplay = ts.anchor.excerpt ? cleanFrameDisplayText(ts.anchor.excerpt, 300) : '';
+    const excerptDisplay =
+      !this.appVersion && ts.anchor.excerpt ? cleanFrameDisplayText(ts.anchor.excerpt, 300) : '';
 
     return html`
       <div
