@@ -64,6 +64,10 @@ interface ScheduledEvent {
   createdBy: string;
   firedAt?: string;
   error?: string;
+  retryCount?: number;
+  nextRetryAt?: string;
+  retryDeadlineAt?: string;
+  failureReason?: string;
   execSummary?: ExecRunSummary;
 }
 
@@ -208,6 +212,11 @@ export class ScionScheduledEventList extends LitElement {
       .load-more-error {
         font-size: 0.8125rem;
         color: var(--scion-error-text, #991b1b);
+      }
+      .status-meta {
+        font-size: 0.75rem;
+        color: var(--scion-text-muted);
+        margin-top: 0.125rem;
       }
     `,
   ];
@@ -744,8 +753,9 @@ export class ScionScheduledEventList extends LitElement {
   }
 
   private renderEventRow(evt: ScheduledEvent) {
-    const isPending = evt.status === 'pending';
-    const isActivePending = evt.status === 'pending' || evt.status === 'firing';
+    const isCancellable = evt.status === 'pending' || evt.status === 'waiting';
+    const isActivePending =
+      evt.status === 'pending' || evt.status === 'firing' || evt.status === 'waiting';
     const fireInstant = isActivePending ? evt.fireAt : (evt.firedAt ?? evt.createdAt);
     const fireTimeDisplay = isActivePending
       ? this.formatFutureTime(evt.fireAt)
@@ -756,7 +766,7 @@ export class ScionScheduledEventList extends LitElement {
     return html`
       <tr @click=${(): void => this.showDetail(evt)} style="cursor: pointer;">
         <td><span class="type-badge environment">${evt.eventType}</span></td>
-        <td><span class="badge ${this.statusBadgeClass(evt.status)}">${evt.status}</span></td>
+        <td>${this.renderStatusCell(evt)}</td>
         <td>
           <span class="meta-text" title=${formatInstantWithZone(fireInstant)}
             >${fireTimeDisplay}</span
@@ -767,7 +777,7 @@ export class ScionScheduledEventList extends LitElement {
           <span class="meta-text">${formatRelative(evt.createdAt)}</span>
         </td>
         <td class="actions-cell" @click=${(e: Event): void => e.stopPropagation()}>
-          ${isPending
+          ${isCancellable
             ? html`
                 <sl-icon-button
                   name="x-circle"
@@ -782,11 +792,43 @@ export class ScionScheduledEventList extends LitElement {
     `;
   }
 
+  private renderStatusCell(evt: ScheduledEvent) {
+    const isWaiting = evt.status === 'waiting';
+    const badgeLabel = isWaiting
+      ? evt.retryCount && evt.retryCount > 0
+        ? `Waiting (retry ${evt.retryCount})`
+        : 'Waiting'
+      : evt.status;
+    const tooltip =
+      isWaiting && evt.nextRetryAt
+        ? `Next retry: ${formatInstantWithZone(evt.nextRetryAt)}`
+        : evt.failureReason || '';
+
+    const metaParts: string[] = [];
+    if (evt.failureReason) {
+      metaParts.push(evt.failureReason);
+    }
+    if (!isWaiting && evt.retryCount && evt.retryCount > 0) {
+      metaParts.push(`${evt.retryCount} ${evt.retryCount === 1 ? 'retry' : 'retries'}`);
+    }
+    if (isWaiting && evt.nextRetryAt) {
+      metaParts.push(`next retry ${this.formatFutureTime(evt.nextRetryAt)}`);
+    }
+
+    return html`
+      <span class="badge ${this.statusBadgeClass(evt.status)}" title=${tooltip}>${badgeLabel}</span>
+      ${metaParts.length > 0
+        ? html`<div class="status-meta">${metaParts.join(' · ')}</div>`
+        : nothing}
+    `;
+  }
+
   private statusBadgeClass(status: string): string {
     switch (status) {
       case 'pending':
         return 'inject-always';
       case 'firing':
+      case 'waiting':
         return 'sensitive';
       case 'fired':
         return 'variable';
@@ -986,8 +1028,36 @@ export class ScionScheduledEventList extends LitElement {
           </div>
           <div class="detail-row">
             <strong>Status:</strong>
-            <span class="badge ${this.statusBadgeClass(evt.status)}">${evt.status}</span>
+            <span class="badge ${this.statusBadgeClass(evt.status)}"
+              >${evt.status === 'waiting' ? 'Waiting' : evt.status}</span
+            >
           </div>
+          ${evt.retryCount || evt.nextRetryAt || evt.retryDeadlineAt || evt.failureReason
+            ? html`
+                <div class="detail-row"><strong>Retries:</strong> ${evt.retryCount ?? 0}</div>
+                ${evt.status === 'waiting' && evt.nextRetryAt
+                  ? html`<div class="detail-row">
+                      <strong>Next Retry:</strong> ${this.formatFutureTime(evt.nextRetryAt)} ·
+                      <span class="next-retry-absolute"
+                        >${formatInstantWithZone(evt.nextRetryAt)}</span
+                      >
+                    </div>`
+                  : nothing}
+                ${evt.retryDeadlineAt
+                  ? html`<div class="detail-row">
+                      <strong>Retry Until:</strong> ${formatRelative(evt.retryDeadlineAt)} ·
+                      <span class="retry-deadline-absolute"
+                        >${formatInstantWithZone(evt.retryDeadlineAt)}</span
+                      >
+                    </div>`
+                  : nothing}
+                ${evt.failureReason
+                  ? html`<div class="detail-row">
+                      <strong>Reason:</strong> ${evt.failureReason}
+                    </div>`
+                  : nothing}
+              `
+            : nothing}
           <div class="detail-row"><strong>Event Type:</strong> ${evt.eventType}</div>
           <div class="detail-row">
             <strong>Fire At:</strong> ${isPending ? `${this.formatFutureTime(evt.fireAt)} · ` : ''}

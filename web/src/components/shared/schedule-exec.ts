@@ -56,6 +56,10 @@ export interface ExecHistoryEvent {
   firedAt?: string | undefined;
   error?: string | undefined;
   manual?: boolean | undefined;
+  retryCount?: number | undefined;
+  nextRetryAt?: string | undefined;
+  retryDeadlineAt?: string | undefined;
+  failureReason?: string | undefined;
   execSummary?: ExecRunSummary | undefined;
 }
 
@@ -799,6 +803,7 @@ export function renderExecHistorySection(opts: {
                     ${opts.events.map((evt) => {
                       const instant = evt.firedAt ?? evt.fireAt;
                       const outcome = evt.execSummary?.outcome ?? evt.status;
+                      const isWaiting = evt.status === 'waiting' && !evt.execSummary?.outcome;
                       const exitCode =
                         evt.execSummary?.exitCode !== undefined
                           ? String(evt.execSummary.exitCode)
@@ -806,6 +811,15 @@ export function renderExecHistorySection(opts: {
                       const duration = formatExecDuration(evt.execSummary?.durationMs);
                       const hasCapture = Boolean(evt.execSummary?.captureMode);
                       const isExpanded = opts.expandedOutputEventId === evt.id;
+                      const retryMeta: string[] = [];
+                      if (evt.failureReason) {
+                        retryMeta.push(evt.failureReason);
+                      }
+                      if (evt.retryCount && evt.retryCount > 0) {
+                        retryMeta.push(
+                          `${evt.retryCount} ${evt.retryCount === 1 ? 'retry' : 'retries'}`
+                        );
+                      }
                       return html`
                         <tr class="exec-history-row" data-event-id=${evt.id}>
                           <td>
@@ -819,7 +833,14 @@ export function renderExecHistorySection(opts: {
                               ? html`<div class="exec-history-error">${evt.error}</div>`
                               : nothing}
                           </td>
-                          <td><code>${outcome}</code></td>
+                          <td>
+                            ${isWaiting
+                              ? html`<span class="badge sensitive">Waiting</span>`
+                              : html`<code>${outcome}</code>`}
+                            ${retryMeta.length > 0
+                              ? html`<div class="meta-text">${retryMeta.join(' · ')}</div>`
+                              : nothing}
+                          </td>
                           <td>${exitCode}</td>
                           <td>${duration}</td>
                           ${showOutputCol
