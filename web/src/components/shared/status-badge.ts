@@ -235,6 +235,8 @@ export class ScionStatusBadge extends LitElement {
   static override styles = css`
     :host {
       display: inline-flex;
+      max-width: 100%;
+      min-width: 0;
     }
 
     sl-tooltip::part(body) {
@@ -247,11 +249,22 @@ export class ScionStatusBadge extends LitElement {
       display: inline-flex;
       align-items: center;
       gap: 0.375rem;
+      max-width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
+      overflow: hidden;
       padding: 0.25rem 0.625rem;
       border-radius: 9999px;
       font-weight: 500;
       text-transform: capitalize;
       white-space: nowrap;
+    }
+
+    .badge-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
     }
 
     .badge:focus-visible {
@@ -277,11 +290,13 @@ export class ScionStatusBadge extends LitElement {
 
     .badge sl-icon {
       font-size: 1.125em;
+      flex-shrink: 0;
     }
 
     .badge .emoji {
       font-size: 1.125em;
       line-height: 1;
+      flex-shrink: 0;
     }
 
     .badge.small sl-icon,
@@ -381,6 +396,7 @@ export class ScionStatusBadge extends LitElement {
         part="badge"
         class="badge ${config.variant} ${this.size} ${shouldPulse ? 'pulse' : ''}"
         tabindex=${hasTooltip ? '0' : nothing}
+        title=${hasTooltip ? nothing : displayLabel}
         aria-label=${hasTooltip ? `${displayLabel}: ${this.tooltip}` : nothing}
         @pointerenter=${hasTooltip && !mountTooltip ? this.handleTooltipPointerEnter : nothing}
         @pointerleave=${hasTooltip && !mountTooltip ? this.handleTooltipPointerLeave : nothing}
@@ -392,7 +408,7 @@ export class ScionStatusBadge extends LitElement {
           : this.showIcon && config.icon
             ? html`<sl-icon name="${config.icon}" aria-hidden="true"></sl-icon>`
             : ''}
-        ${displayLabel}
+        <span class="badge-label">${displayLabel}</span>
       </span>
     `;
 
