@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "tool.result",
+  "epoch": 1,
+  "request_id": "req_01JREQ00000000000000000003",
+  "utterance_id": "utt_01JUTT00000000000000000004",
+  "outcome": "denied",
+  "recipient": "ops-prod",
+  "project": "prod",
+  "reason": "permission denied for project prod"
+}

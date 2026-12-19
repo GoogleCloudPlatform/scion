@@ -1,0 +1,944 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package voiceproto defines the versioned v1 Voice Mode session protocol,
+// binary audio frame codec, deterministic provider simulator, and delayed-reply
+// test harness.
+package voiceproto
+
+import (
+	"errors"
+	"fmt"
+)
+
+const (
+	// ProtocolVersion is the current Voice Mode control and media protocol version.
+	ProtocolVersion = 1
+
+	// DefaultCreditWindowFrames is the initial bounded playback credit window
+	// (12 frames = 240ms at 20ms/frame).
+	DefaultCreditWindowFrames = 12
+	// MinCreditWindowFrames is the smallest valid playback credit window.
+	MinCreditWindowFrames = 1
+	// MaxCreditWindowFrames is the largest valid playback credit window.
+	MaxCreditWindowFrames = 64
+
+	// DefaultFrameDurationMs is the default audio frame duration in milliseconds.
+	DefaultFrameDurationMs = 20
+	// MinFrameDurationMs is the smallest negotiable frame duration.
+	MinFrameDurationMs = 10
+	// MaxFrameDurationMs is the largest negotiable frame duration.
+	MaxFrameDurationMs = 60
+
+	// DefaultSampleRateHz is the default PCM16 sample rate.
+	DefaultSampleRateHz = 24000
+	// DefaultChannels is mono audio.
+	DefaultChannels = 1
+
+	// DefaultIdleTimeoutMs is the default bounded session idle timeout (60s).
+	DefaultIdleTimeoutMs = 60000
+	// MinIdleTimeoutMs is the shortest valid idle timeout.
+	MinIdleTimeoutMs = 1000
+	// MaxIdleTimeoutMs is the longest valid idle timeout (10m).
+	MaxIdleTimeoutMs = 600000
+)
+
+// MessageType identifies a v1 control envelope on the Voice Mode WebSocket.
+type MessageType string
+
+const (
+	// Client -> Hub control messages.
+	TypeSessionHello   MessageType = "session.hello"
+	TypeInputStart     MessageType = "input.start"
+	TypeInputEnd       MessageType = "input.end"
+	TypePlaybackAck    MessageType = "playback.ack"
+	TypeCardAction     MessageType = "card.action"
+	TypeActivityUpdate MessageType = "activity.update"
+	TypeSessionCancel  MessageType = "session.cancel"
+
+	// Bidirectional control messages.
+	TypeSessionClose MessageType = "session.close"
+
+	// Hub -> Client control messages.
+	TypeSessionReady  MessageType = "session.ready"
+	TypeToolResult    MessageType = "tool.result"
+	TypeReplyCard     MessageType = "reply.card"
+	TypePlaybackStart MessageType = "playback.start"
+	TypePlaybackEnd   MessageType = "playback.end"
+	TypeCaptionUpdate MessageType = "caption.update"
+	TypeSessionError  MessageType = "session.error"
+)
+
+// ClientKind identifies the connecting client surface.
+type ClientKind string
+
+const (
+	ClientKindWeb ClientKind = "web"
+	ClientKindCLI ClientKind = "cli"
+)
+
+// AudioEncoding identifies the wire audio encoding.
+type AudioEncoding string
+
+const (
+	AudioEncodingPCM16 AudioEncoding = "pcm16"
+)
+
+// AudioFormat describes negotiated audio parameters.
+type AudioFormat struct {
+	Encoding        AudioEncoding `json:"encoding"`
+	SampleRateHz    int           `json:"sample_rate_hz"`
+	Channels        int           `json:"channels"`
+	FrameDurationMs int           `json:"frame_duration_ms"`
+}
+
+// Validate checks that AudioFormat fields are within supported v1 bounds.
+func (f AudioFormat) Validate() error {
+	if f.Encoding != AudioEncodingPCM16 {
+		return fmt.Errorf("unsupported audio encoding %q", f.Encoding)
+	}
+	if f.SampleRateHz != 16000 && f.SampleRateHz != 24000 && f.SampleRateHz != 48000 {
+		return fmt.Errorf("unsupported sample_rate_hz %d", f.SampleRateHz)
+	}
+	if f.Channels != 1 {
+		return fmt.Errorf("unsupported channels %d (must be 1)", f.Channels)
+	}
+	if f.FrameDurationMs < MinFrameDurationMs || f.FrameDurationMs > MaxFrameDurationMs {
+		return fmt.Errorf("frame_duration_ms %d out of range [%d,%d]", f.FrameDurationMs, MinFrameDurationMs, MaxFrameDurationMs)
+	}
+	return nil
+}
+
+// SamplesPerFrame returns the number of PCM samples in a single frame.
+func (f AudioFormat) SamplesPerFrame() int {
+	return (f.SampleRateHz * f.FrameDurationMs) / 1000
+}
+
+// BytesPerFrame returns the byte length of one PCM16 frame.
+func (f AudioFormat) BytesPerFrame() int {
+	return f.SamplesPerFrame() * f.Channels * 2
+}
+
+// DefaultAudioFormat returns the standard v1 audio format (24kHz mono PCM16, 20ms).
+func DefaultAudioFormat() AudioFormat {
+	return AudioFormat{
+		Encoding:        AudioEncodingPCM16,
+		SampleRateHz:    DefaultSampleRateHz,
+		Channels:        DefaultChannels,
+		FrameDurationMs: DefaultFrameDurationMs,
+	}
+}
+
+// PlaybackCursor reports the client's playback position on reconnect so the Hub
+// can reconcile without duplicating or skipping frames.
+type PlaybackCursor struct {
+	PlaybackID    string   `json:"playback_id,omitempty"`
+	Generation    uint64   `json:"generation,omitempty"`
+	LastAckedSeq  int64    `json:"last_acked_seq"`
+	CommittedSeq  int64    `json:"committed_seq"`
+	BufferedSeq   int64    `json:"buffered_seq"`
+	CompletedIDs  []string `json:"completed_ids,omitempty"`
+	SupersededIDs []string `json:"superseded_ids,omitempty"`
+}
+
+// Validate checks cursor invariants.
+func (c PlaybackCursor) Validate() error {
+	if c.LastAckedSeq < -1 || c.CommittedSeq < -1 || c.BufferedSeq < -1 {
+		return errors.New("playback cursor sequences must be >= -1")
+	}
+	if c.CommittedSeq < c.LastAckedSeq {
+		return fmt.Errorf("committed_seq (%d) cannot be less than last_acked_seq (%d)", c.CommittedSeq, c.LastAckedSeq)
+	}
+	if c.BufferedSeq < c.CommittedSeq {
+		return fmt.Errorf("buffered_seq (%d) cannot be less than committed_seq (%d)", c.BufferedSeq, c.CommittedSeq)
+	}
+	return nil
+}
+
+// HighestKnownSeq returns the highest frame sequence already rendered, committed,
+// or buffered on the client.
+func (c PlaybackCursor) HighestKnownSeq() int64 {
+	best := c.LastAckedSeq
+	if c.CommittedSeq > best {
+		best = c.CommittedSeq
+	}
+	if c.BufferedSeq > best {
+		best = c.BufferedSeq
+	}
+	return best
+}
+
+// InputTrigger identifies how a voice turn was initiated.
+type InputTrigger string
+
+const (
+	TriggerPTT     InputTrigger = "ptt"
+	TriggerToggle  InputTrigger = "toggle"
+	TriggerHotword InputTrigger = "hotword"
+)
+
+// InputDisposition explicitly declares whether ended input should be committed
+// for processing or discarded.
+type InputDisposition string
+
+const (
+	InputDispositionCommit  InputDisposition = "commit"
+	InputDispositionDiscard InputDisposition = "discard"
+)
+
+// InputEndReason explains why input capture stopped.
+type InputEndReason string
+
+const (
+	InputEndRelease       InputEndReason = "release"
+	InputEndStop          InputEndReason = "stop"
+	InputEndCancel        InputEndReason = "cancel"
+	InputEndFocusLost     InputEndReason = "focus_lost"
+	InputEndEOF           InputEndReason = "eof"
+	InputEndTransportLost InputEndReason = "transport_lost"
+)
+
+// PlaybackAckStatus reports client-side playback progress.
+type PlaybackAckStatus string
+
+const (
+	PlaybackAckProgress    PlaybackAckStatus = "progress"
+	PlaybackAckCompleted   PlaybackAckStatus = "completed"
+	PlaybackAckInterrupted PlaybackAckStatus = "interrupted"
+)
+
+// CardActionKind reports user or UI interactions on a reply card.
+// CardActionDisplayed never implies playback completion.
+type CardActionKind string
+
+const (
+	CardActionDisplayed CardActionKind = "displayed"
+	CardActionSelected  CardActionKind = "selected"
+	CardActionDismissed CardActionKind = "dismissed"
+)
+
+// PresenceState represents client activity/presence for delayed-reply gating.
+type PresenceState string
+
+const (
+	PresenceActive     PresenceState = "active"
+	PresenceTalking    PresenceState = "talking"
+	PresenceAway       PresenceState = "away"
+	PresenceBackground PresenceState = "background"
+)
+
+// MicState uses the canonical three-state privacy labels.
+type MicState string
+
+const (
+	MicStateOff      MicState = "mic_off"
+	MicStateOnDevice MicState = "on_device"
+	MicStateSending  MicState = "sending"
+)
+
+// ToolOutcome classifies the Hub's authoritative result for a routing/send action.
+// Ambiguity is distinct from send outcomes and never carries a message_id.
+type ToolOutcome string
+
+const (
+	ToolOutcomeAccepted  ToolOutcome = "accepted"
+	ToolOutcomeDenied    ToolOutcome = "denied"
+	ToolOutcomeUnknown   ToolOutcome = "unknown"
+	ToolOutcomeAmbiguous ToolOutcome = "ambiguous"
+)
+
+// RecipientCandidate describes one candidate when ToolOutcome is ambiguous.
+type RecipientCandidate struct {
+	AgentID     string `json:"agent_id"`
+	Project     string `json:"project"`
+	DisplayName string `json:"display_name,omitempty"`
+}
+
+// CardPlaybackState tracks spoken playback state independently of card visibility.
+type CardPlaybackState string
+
+const (
+	CardPlaybackPending      CardPlaybackState = "pending"
+	CardPlaybackQueued       CardPlaybackState = "queued"
+	CardPlaybackPlaying      CardPlaybackState = "playing"
+	CardPlaybackInterrupted  CardPlaybackState = "interrupted"
+	CardPlaybackCompleted    CardPlaybackState = "completed"
+	CardPlaybackSpeechFailed CardPlaybackState = "speech_failed"
+)
+
+// PlaybackKind describes the semantic purpose of a playback stream.
+type PlaybackKind string
+
+const (
+	PlaybackKindReply          PlaybackKind = "reply"
+	PlaybackKindClarification  PlaybackKind = "clarification"
+	PlaybackKindReceipt        PlaybackKind = "receipt"
+	PlaybackKindCue            PlaybackKind = "cue"
+	PlaybackKindCatchupOffer   PlaybackKind = "catchup_offer"
+	PlaybackKindRemainderOffer PlaybackKind = "remainder_offer"
+)
+
+// PlaybackEndReason explains why the Hub stopped generating/sending playback frames.
+// PlaybackEndGenerated never equals client PlaybackAckCompleted.
+type PlaybackEndReason string
+
+const (
+	PlaybackEndGenerated PlaybackEndReason = "generated"
+	PlaybackEndCancelled PlaybackEndReason = "cancelled"
+	PlaybackEndError     PlaybackEndReason = "error"
+)
+
+// CaptionSpeaker identifies who spoke a caption span.
+type CaptionSpeaker string
+
+const (
+	CaptionSpeakerUser      CaptionSpeaker = "user"
+	CaptionSpeakerAssistant CaptionSpeaker = "assistant"
+)
+
+// CloseCode classifies why a session closed.
+type CloseCode string
+
+const (
+	CloseCodeNormal      CloseCode = "normal"
+	CloseCodeIdleTimeout CloseCode = "idle_timeout"
+	CloseCodeSuperseded  CloseCode = "superseded"
+	CloseCodeClientExit  CloseCode = "client_exit"
+	CloseCodeError       CloseCode = "error"
+)
+
+// ErrorCode classifies protocol and session errors.
+type ErrorCode string
+
+const (
+	ErrCodeUnsupportedVersion ErrorCode = "unsupported_version"
+	ErrCodeInvalidMessage     ErrorCode = "invalid_message"
+	ErrCodeStaleEpoch         ErrorCode = "stale_epoch"
+	ErrCodeStaleGeneration    ErrorCode = "stale_generation"
+	ErrCodeNotReconciled      ErrorCode = "not_reconciled"
+	ErrCodeCreditExceeded     ErrorCode = "credit_exceeded"
+	ErrCodeIdleTimeout        ErrorCode = "idle_timeout"
+	ErrCodeProviderError      ErrorCode = "provider_error"
+	ErrCodeSpeechFailed       ErrorCode = "speech_failed"
+)
+
+// Message is implemented by every v1 control envelope.
+type Message interface {
+	MessageType() MessageType
+	Version() int
+	Validate() error
+}
+
+// EnvelopeHeader is the common prefix on every JSON control envelope.
+type EnvelopeHeader struct {
+	V    int         `json:"v"`
+	Type MessageType `json:"type"`
+}
+
+// SessionHelloMessage is sent by the client to negotiate parameters and reconcile
+// any prior playback cursor before audio is admitted.
+type SessionHelloMessage struct {
+	V                     int             `json:"v"`
+	Type                  MessageType     `json:"type"`
+	SessionID             string          `json:"session_id,omitempty"`
+	ClientKind            ClientKind      `json:"client_kind"`
+	Audio                 AudioFormat     `json:"audio"`
+	RequestedCreditWindow int             `json:"requested_credit_window,omitempty"`
+	Cursor                *PlaybackCursor `json:"cursor,omitempty"`
+}
+
+func (m SessionHelloMessage) MessageType() MessageType { return TypeSessionHello }
+func (m SessionHelloMessage) Version() int             { return m.V }
+
+func (m SessionHelloMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeSessionHello); err != nil {
+		return err
+	}
+	if m.ClientKind != ClientKindWeb && m.ClientKind != ClientKindCLI {
+		return fmt.Errorf("invalid client_kind %q", m.ClientKind)
+	}
+	if err := m.Audio.Validate(); err != nil {
+		return fmt.Errorf("audio: %w", err)
+	}
+	if m.RequestedCreditWindow < 0 || m.RequestedCreditWindow > MaxCreditWindowFrames {
+		return fmt.Errorf("requested_credit_window %d out of range [0,%d]", m.RequestedCreditWindow, MaxCreditWindowFrames)
+	}
+	if m.Cursor != nil {
+		if err := m.Cursor.Validate(); err != nil {
+			return fmt.Errorf("cursor: %w", err)
+		}
+	}
+	return nil
+}
+
+// SessionReadyMessage is sent by the Hub after reconciling session.hello.
+// It issues the authoritative session/ownership epoch and negotiated parameters.
+type SessionReadyMessage struct {
+	V                  int         `json:"v"`
+	Type               MessageType `json:"type"`
+	SessionID          string      `json:"session_id"`
+	Epoch              uint64      `json:"epoch"`
+	Audio              AudioFormat `json:"audio"`
+	CreditWindowFrames int         `json:"credit_window_frames"`
+	IdleTimeoutMs      int         `json:"idle_timeout_ms"`
+	PendingCount       int         `json:"pending_count"`
+	Reconciled         bool        `json:"reconciled"`
+	ResumeFromSeq      int64       `json:"resume_from_seq,omitempty"`
+}
+
+func (m SessionReadyMessage) MessageType() MessageType { return TypeSessionReady }
+func (m SessionReadyMessage) Version() int             { return m.V }
+
+func (m SessionReadyMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeSessionReady); err != nil {
+		return err
+	}
+	if m.SessionID == "" {
+		return errors.New("session_id is required")
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if err := m.Audio.Validate(); err != nil {
+		return fmt.Errorf("audio: %w", err)
+	}
+	if m.CreditWindowFrames < MinCreditWindowFrames || m.CreditWindowFrames > MaxCreditWindowFrames {
+		return fmt.Errorf("credit_window_frames %d out of range [%d,%d]", m.CreditWindowFrames, MinCreditWindowFrames, MaxCreditWindowFrames)
+	}
+	if m.IdleTimeoutMs < MinIdleTimeoutMs || m.IdleTimeoutMs > MaxIdleTimeoutMs {
+		return fmt.Errorf("idle_timeout_ms %d out of range [%d,%d]", m.IdleTimeoutMs, MinIdleTimeoutMs, MaxIdleTimeoutMs)
+	}
+	if m.PendingCount < 0 {
+		return errors.New("pending_count must be >= 0")
+	}
+	if m.ResumeFromSeq < 0 {
+		return errors.New("resume_from_seq must be >= 0")
+	}
+	return nil
+}
+
+// InputStartMessage opens a new user audio utterance stream.
+type InputStartMessage struct {
+	V           int          `json:"v"`
+	Type        MessageType  `json:"type"`
+	Epoch       uint64       `json:"epoch"`
+	UtteranceID string       `json:"utterance_id"`
+	StreamID    uint32       `json:"stream_id"`
+	Trigger     InputTrigger `json:"trigger"`
+	Audio       AudioFormat  `json:"audio"`
+}
+
+func (m InputStartMessage) MessageType() MessageType { return TypeInputStart }
+func (m InputStartMessage) Version() int             { return m.V }
+
+func (m InputStartMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeInputStart); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.UtteranceID == "" {
+		return errors.New("utterance_id is required")
+	}
+	if m.StreamID == 0 {
+		return errors.New("stream_id must be >= 1")
+	}
+	switch m.Trigger {
+	case TriggerPTT, TriggerToggle, TriggerHotword:
+	default:
+		return fmt.Errorf("invalid trigger %q", m.Trigger)
+	}
+	if err := m.Audio.Validate(); err != nil {
+		return fmt.Errorf("audio: %w", err)
+	}
+	return nil
+}
+
+// InputEndMessage closes a user utterance stream with an explicit commit or discard
+// disposition.
+type InputEndMessage struct {
+	V           int              `json:"v"`
+	Type        MessageType      `json:"type"`
+	Epoch       uint64           `json:"epoch"`
+	UtteranceID string           `json:"utterance_id"`
+	StreamID    uint32           `json:"stream_id"`
+	Disposition InputDisposition `json:"disposition"`
+	Reason      InputEndReason   `json:"reason"`
+}
+
+func (m InputEndMessage) MessageType() MessageType { return TypeInputEnd }
+func (m InputEndMessage) Version() int             { return m.V }
+
+func (m InputEndMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeInputEnd); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.UtteranceID == "" {
+		return errors.New("utterance_id is required")
+	}
+	if m.StreamID == 0 {
+		return errors.New("stream_id must be >= 1")
+	}
+	switch m.Disposition {
+	case InputDispositionCommit, InputDispositionDiscard:
+	default:
+		return fmt.Errorf("invalid disposition %q", m.Disposition)
+	}
+	switch m.Reason {
+	case InputEndRelease, InputEndStop, InputEndCancel, InputEndFocusLost, InputEndEOF, InputEndTransportLost:
+	default:
+		return fmt.Errorf("invalid input end reason %q", m.Reason)
+	}
+	if m.Disposition == InputDispositionCommit && (m.Reason == InputEndCancel || m.Reason == InputEndTransportLost) {
+		return fmt.Errorf("reason %q requires discard disposition", m.Reason)
+	}
+	return nil
+}
+
+// PlaybackAckMessage is sent by the client to acknowledge rendered audio frames
+// and advance the bounded pacing window.
+type PlaybackAckMessage struct {
+	V           int               `json:"v"`
+	Type        MessageType       `json:"type"`
+	Epoch       uint64            `json:"epoch"`
+	PlaybackID  string            `json:"playback_id"`
+	Generation  uint64            `json:"generation"`
+	Seq         int64             `json:"seq"`
+	Status      PlaybackAckStatus `json:"status"`
+	CreditGrant int               `json:"credit_grant,omitempty"`
+}
+
+func (m PlaybackAckMessage) MessageType() MessageType { return TypePlaybackAck }
+func (m PlaybackAckMessage) Version() int             { return m.V }
+
+func (m PlaybackAckMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypePlaybackAck); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.PlaybackID == "" {
+		return errors.New("playback_id is required")
+	}
+	if m.Generation == 0 {
+		return errors.New("generation must be >= 1")
+	}
+	if m.Seq < -1 {
+		return errors.New("seq must be >= -1")
+	}
+	switch m.Status {
+	case PlaybackAckProgress, PlaybackAckCompleted, PlaybackAckInterrupted:
+	default:
+		return fmt.Errorf("invalid playback ack status %q", m.Status)
+	}
+	if m.CreditGrant < 0 || m.CreditGrant > MaxCreditWindowFrames {
+		return fmt.Errorf("credit_grant %d out of range [0,%d]", m.CreditGrant, MaxCreditWindowFrames)
+	}
+	return nil
+}
+
+// CardActionMessage reports UI state changes on a reply card.
+// Displaying a card is strictly separate from playback completion.
+type CardActionMessage struct {
+	V         int            `json:"v"`
+	Type      MessageType    `json:"type"`
+	Epoch     uint64         `json:"epoch"`
+	MessageID string         `json:"message_id"`
+	Action    CardActionKind `json:"action"`
+}
+
+func (m CardActionMessage) MessageType() MessageType { return TypeCardAction }
+func (m CardActionMessage) Version() int             { return m.V }
+
+func (m CardActionMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeCardAction); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.MessageID == "" {
+		return errors.New("message_id is required")
+	}
+	switch m.Action {
+	case CardActionDisplayed, CardActionSelected, CardActionDismissed:
+	default:
+		return fmt.Errorf("invalid card action %q", m.Action)
+	}
+	return nil
+}
+
+// ActivityUpdateMessage reports client presence and mic privacy state.
+type ActivityUpdateMessage struct {
+	V          int           `json:"v"`
+	Type       MessageType   `json:"type"`
+	Epoch      uint64        `json:"epoch"`
+	Presence   PresenceState `json:"presence"`
+	ActiveView string        `json:"active_view,omitempty"`
+	MicState   MicState      `json:"mic_state,omitempty"`
+}
+
+func (m ActivityUpdateMessage) MessageType() MessageType { return TypeActivityUpdate }
+func (m ActivityUpdateMessage) Version() int             { return m.V }
+
+func (m ActivityUpdateMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeActivityUpdate); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	switch m.Presence {
+	case PresenceActive, PresenceTalking, PresenceAway, PresenceBackground:
+	default:
+		return fmt.Errorf("invalid presence %q", m.Presence)
+	}
+	if m.MicState != "" {
+		switch m.MicState {
+		case MicStateOff, MicStateOnDevice, MicStateSending:
+		default:
+			return fmt.Errorf("invalid mic_state %q", m.MicState)
+		}
+	}
+	return nil
+}
+
+// SessionCancelMessage cancels an active playback generation.
+type SessionCancelMessage struct {
+	V          int         `json:"v"`
+	Type       MessageType `json:"type"`
+	Epoch      uint64      `json:"epoch"`
+	Generation uint64      `json:"generation"`
+	PlaybackID string      `json:"playback_id,omitempty"`
+	Reason     string      `json:"reason"`
+}
+
+func (m SessionCancelMessage) MessageType() MessageType { return TypeSessionCancel }
+func (m SessionCancelMessage) Version() int             { return m.V }
+
+func (m SessionCancelMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeSessionCancel); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.Generation == 0 {
+		return errors.New("generation must be >= 1")
+	}
+	if m.Reason == "" {
+		return errors.New("reason is required")
+	}
+	return nil
+}
+
+// SessionCloseMessage cleanly terminates a session from either side.
+type SessionCloseMessage struct {
+	V      int         `json:"v"`
+	Type   MessageType `json:"type"`
+	Epoch  uint64      `json:"epoch,omitempty"`
+	Code   CloseCode   `json:"code"`
+	Reason string      `json:"reason,omitempty"`
+}
+
+func (m SessionCloseMessage) MessageType() MessageType { return TypeSessionClose }
+func (m SessionCloseMessage) Version() int             { return m.V }
+
+func (m SessionCloseMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeSessionClose); err != nil {
+		return err
+	}
+	switch m.Code {
+	case CloseCodeNormal, CloseCodeIdleTimeout, CloseCodeSuperseded, CloseCodeClientExit, CloseCodeError:
+	default:
+		return fmt.Errorf("invalid close code %q", m.Code)
+	}
+	return nil
+}
+
+// ToolResultMessage conveys the Hub's authoritative routing/send outcome.
+// Provider-internal tool call IDs are intentionally kept inside the Hub boundary
+// and omitted from this client-facing envelope.
+type ToolResultMessage struct {
+	V           int                  `json:"v"`
+	Type        MessageType          `json:"type"`
+	Epoch       uint64               `json:"epoch"`
+	RequestID   string               `json:"request_id"`
+	UtteranceID string               `json:"utterance_id,omitempty"`
+	Outcome     ToolOutcome          `json:"outcome"`
+	MessageID   string               `json:"message_id,omitempty"`
+	Recipient   string               `json:"recipient,omitempty"`
+	Project     string               `json:"project,omitempty"`
+	Candidates  []RecipientCandidate `json:"candidates,omitempty"`
+	Reason      string               `json:"reason,omitempty"`
+}
+
+func (m ToolResultMessage) MessageType() MessageType { return TypeToolResult }
+func (m ToolResultMessage) Version() int             { return m.V }
+
+func (m ToolResultMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeToolResult); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.RequestID == "" {
+		return errors.New("request_id is required")
+	}
+	switch m.Outcome {
+	case ToolOutcomeAccepted:
+		if m.MessageID == "" {
+			return errors.New("accepted tool.result requires non-empty message_id")
+		}
+		if m.Recipient == "" {
+			return errors.New("accepted tool.result requires non-empty recipient")
+		}
+	case ToolOutcomeAmbiguous:
+		if m.MessageID != "" {
+			return errors.New("ambiguous tool.result must have empty message_id")
+		}
+		if len(m.Candidates) < 2 {
+			return errors.New("ambiguous tool.result requires at least 2 candidates")
+		}
+	case ToolOutcomeDenied:
+		if m.MessageID != "" {
+			return errors.New("denied tool.result must have empty message_id")
+		}
+	case ToolOutcomeUnknown:
+		if m.MessageID != "" {
+			return errors.New("unknown tool.result must have empty message_id")
+		}
+	default:
+		return fmt.Errorf("invalid tool outcome %q", m.Outcome)
+	}
+	return nil
+}
+
+// ReplyCardMessage delivers a visual reply card for a delayed or attributed agent reply.
+type ReplyCardMessage struct {
+	V             int               `json:"v"`
+	Type          MessageType       `json:"type"`
+	Epoch         uint64            `json:"epoch"`
+	MessageID     string            `json:"message_id"`
+	Sender        string            `json:"sender"`
+	Project       string            `json:"project"`
+	Summary       string            `json:"summary"`
+	Link          string            `json:"link,omitempty"`
+	ArrivalSeq    uint64            `json:"arrival_seq"`
+	PlaybackState CardPlaybackState `json:"playback_state"`
+	HasRemainder  bool              `json:"has_remainder,omitempty"`
+}
+
+func (m ReplyCardMessage) MessageType() MessageType { return TypeReplyCard }
+func (m ReplyCardMessage) Version() int             { return m.V }
+
+func (m ReplyCardMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeReplyCard); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.MessageID == "" {
+		return errors.New("message_id is required")
+	}
+	if m.Sender == "" {
+		return errors.New("sender is required")
+	}
+	if m.Project == "" {
+		return errors.New("project is required")
+	}
+	if m.Summary == "" {
+		return errors.New("summary is required")
+	}
+	if m.ArrivalSeq == 0 {
+		return errors.New("arrival_seq must be >= 1")
+	}
+	switch m.PlaybackState {
+	case CardPlaybackPending, CardPlaybackQueued, CardPlaybackPlaying, CardPlaybackInterrupted, CardPlaybackCompleted, CardPlaybackSpeechFailed:
+	default:
+		return fmt.Errorf("invalid playback_state %q", m.PlaybackState)
+	}
+	return nil
+}
+
+// PlaybackStartMessage announces a new generation-fenced outbound audio playback stream.
+type PlaybackStartMessage struct {
+	V           int          `json:"v"`
+	Type        MessageType  `json:"type"`
+	Epoch       uint64       `json:"epoch"`
+	PlaybackID  string       `json:"playback_id"`
+	StreamID    uint32       `json:"stream_id"`
+	Generation  uint64       `json:"generation"`
+	MessageIDs  []string     `json:"message_ids,omitempty"`
+	Kind        PlaybackKind `json:"kind"`
+	Audio       AudioFormat  `json:"audio"`
+	TotalFrames int          `json:"total_frames,omitempty"`
+	StartSeq    int64        `json:"start_seq"`
+}
+
+func (m PlaybackStartMessage) MessageType() MessageType { return TypePlaybackStart }
+func (m PlaybackStartMessage) Version() int             { return m.V }
+
+func (m PlaybackStartMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypePlaybackStart); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.PlaybackID == "" {
+		return errors.New("playback_id is required")
+	}
+	if m.StreamID == 0 {
+		return errors.New("stream_id must be >= 1")
+	}
+	if m.Generation == 0 {
+		return errors.New("generation must be >= 1")
+	}
+	switch m.Kind {
+	case PlaybackKindReply, PlaybackKindClarification, PlaybackKindReceipt, PlaybackKindCue, PlaybackKindCatchupOffer, PlaybackKindRemainderOffer:
+	default:
+		return fmt.Errorf("invalid playback kind %q", m.Kind)
+	}
+	if err := m.Audio.Validate(); err != nil {
+		return fmt.Errorf("audio: %w", err)
+	}
+	if m.TotalFrames < 0 {
+		return errors.New("total_frames must be >= 0")
+	}
+	if m.StartSeq < 0 {
+		return errors.New("start_seq must be >= 0")
+	}
+	return nil
+}
+
+// PlaybackEndMessage signals that the Hub finished generating or cancelled audio
+// for a playback stream. PlaybackEndGenerated does NOT mark the reply completed;
+// only a valid client playback.ack(completed) does.
+type PlaybackEndMessage struct {
+	V           int               `json:"v"`
+	Type        MessageType       `json:"type"`
+	Epoch       uint64            `json:"epoch"`
+	PlaybackID  string            `json:"playback_id"`
+	Generation  uint64            `json:"generation"`
+	Reason      PlaybackEndReason `json:"reason"`
+	LastSentSeq int64             `json:"last_sent_seq"`
+	Message     string            `json:"message,omitempty"`
+}
+
+func (m PlaybackEndMessage) MessageType() MessageType { return TypePlaybackEnd }
+func (m PlaybackEndMessage) Version() int             { return m.V }
+
+func (m PlaybackEndMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypePlaybackEnd); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.PlaybackID == "" {
+		return errors.New("playback_id is required")
+	}
+	if m.Generation == 0 {
+		return errors.New("generation must be >= 1")
+	}
+	switch m.Reason {
+	case PlaybackEndGenerated, PlaybackEndCancelled, PlaybackEndError:
+	default:
+		return fmt.Errorf("invalid playback end reason %q", m.Reason)
+	}
+	if m.LastSentSeq < -1 {
+		return errors.New("last_sent_seq must be >= -1")
+	}
+	return nil
+}
+
+// CaptionUpdateMessage streams live transcript captions.
+// Captions are informational only and never prove Hub message dispatch.
+type CaptionUpdateMessage struct {
+	V           int            `json:"v"`
+	Type        MessageType    `json:"type"`
+	Epoch       uint64         `json:"epoch"`
+	Speaker     CaptionSpeaker `json:"speaker"`
+	SpanID      string         `json:"span_id"`
+	Seq         uint64         `json:"seq"`
+	Text        string         `json:"text"`
+	Final       bool           `json:"final"`
+	Interrupted bool           `json:"interrupted,omitempty"`
+	PlaybackID  string         `json:"playback_id,omitempty"`
+	Generation  uint64         `json:"generation,omitempty"`
+}
+
+func (m CaptionUpdateMessage) MessageType() MessageType { return TypeCaptionUpdate }
+func (m CaptionUpdateMessage) Version() int             { return m.V }
+
+func (m CaptionUpdateMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeCaptionUpdate); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.Speaker != CaptionSpeakerUser && m.Speaker != CaptionSpeakerAssistant {
+		return fmt.Errorf("invalid speaker %q", m.Speaker)
+	}
+	if m.SpanID == "" {
+		return errors.New("span_id is required")
+	}
+	return nil
+}
+
+// SessionErrorMessage reports a protocol or runtime error to the client.
+type SessionErrorMessage struct {
+	V           int         `json:"v"`
+	Type        MessageType `json:"type"`
+	Epoch       uint64      `json:"epoch,omitempty"`
+	Code        ErrorCode   `json:"code"`
+	Message     string      `json:"message"`
+	Recoverable bool        `json:"recoverable"`
+	RequestID   string      `json:"request_id,omitempty"`
+}
+
+func (m SessionErrorMessage) MessageType() MessageType { return TypeSessionError }
+func (m SessionErrorMessage) Version() int             { return m.V }
+
+func (m SessionErrorMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeSessionError); err != nil {
+		return err
+	}
+	if m.Code == "" {
+		return errors.New("code is required")
+	}
+	if m.Message == "" {
+		return errors.New("message is required")
+	}
+	return nil
+}
+
+func validateHeader(v int, got, want MessageType) error {
+	if v != ProtocolVersion {
+		return fmt.Errorf("unsupported protocol version %d (want %d)", v, ProtocolVersion)
+	}
+	if got != want {
+		return fmt.Errorf("message type %q does not match %q", got, want)
+	}
+	return nil
+}

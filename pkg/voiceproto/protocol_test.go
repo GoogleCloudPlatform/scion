@@ -1,0 +1,124 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestUnmarshalMessageValidationRejections(t *testing.T) {
+	cases := []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{
+			name:    "unsupported_version",
+			raw:     `{"v":2,"type":"session.close","code":"normal"}`,
+			wantErr: "unsupported protocol version",
+		},
+		{
+			name:    "unknown_message_type",
+			raw:     `{"v":1,"type":"session.magic"}`,
+			wantErr: "unknown message type",
+		},
+		{
+			name:    "leaked_provider_tool_call_id_rejected",
+			raw:     `{"v":1,"type":"tool.result","epoch":1,"request_id":"req-1","tool_call_id":"call_abc","outcome":"accepted","message_id":"msg-1","recipient":"build-red"}`,
+			wantErr: "unknown field",
+		},
+		{
+			name:    "ambiguous_with_message_id_rejected",
+			raw:     `{"v":1,"type":"tool.result","epoch":1,"request_id":"req-2","outcome":"ambiguous","message_id":"msg-bad","candidates":[{"agent_id":"a","project":"p1"},{"agent_id":"b","project":"p2"}]}`,
+			wantErr: "must have empty message_id",
+		},
+		{
+			name:    "ambiguous_with_single_candidate_rejected",
+			raw:     `{"v":1,"type":"tool.result","epoch":1,"request_id":"req-2","outcome":"ambiguous","candidates":[{"agent_id":"a","project":"p1"}]}`,
+			wantErr: "at least 2 candidates",
+		},
+		{
+			name:    "accepted_without_message_id_rejected",
+			raw:     `{"v":1,"type":"tool.result","epoch":1,"request_id":"req-3","outcome":"accepted","recipient":"build-red"}`,
+			wantErr: "requires non-empty message_id",
+		},
+		{
+			name:    "denied_with_message_id_rejected",
+			raw:     `{"v":1,"type":"tool.result","epoch":1,"request_id":"req-4","outcome":"denied","message_id":"msg-bad"}`,
+			wantErr: "must have empty message_id",
+		},
+		{
+			name:    "unknown_with_message_id_rejected",
+			raw:     `{"v":1,"type":"tool.result","epoch":1,"request_id":"req-5","outcome":"unknown","message_id":"msg-bad"}`,
+			wantErr: "must have empty message_id",
+		},
+		{
+			name:    "input_end_commit_with_cancel_reason_rejected",
+			raw:     `{"v":1,"type":"input.end","epoch":1,"utterance_id":"u1","stream_id":1,"disposition":"commit","reason":"cancel"}`,
+			wantErr: "requires discard disposition",
+		},
+		{
+			name:    "session_ready_zero_epoch_rejected",
+			raw:     `{"v":1,"type":"session.ready","session_id":"s1","epoch":0,"audio":{"encoding":"pcm16","sample_rate_hz":24000,"channels":1,"frame_duration_ms":20},"credit_window_frames":12,"idle_timeout_ms":60000}`,
+			wantErr: "epoch must be >= 1",
+		},
+		{
+			name:    "session_ready_excessive_credit_window_rejected",
+			raw:     `{"v":1,"type":"session.ready","session_id":"s1","epoch":1,"audio":{"encoding":"pcm16","sample_rate_hz":24000,"channels":1,"frame_duration_ms":20},"credit_window_frames":128,"idle_timeout_ms":60000}`,
+			wantErr: "credit_window_frames",
+		},
+		{
+			name:    "playback_ack_zero_generation_rejected",
+			raw:     `{"v":1,"type":"playback.ack","epoch":1,"playback_id":"pb1","generation":0,"seq":0,"status":"progress"}`,
+			wantErr: "generation must be >= 1",
+		},
+		{
+			name:    "cursor_committed_behind_acked_rejected",
+			raw:     `{"v":1,"type":"session.hello","client_kind":"web","audio":{"encoding":"pcm16","sample_rate_hz":24000,"channels":1,"frame_duration_ms":20},"cursor":{"last_acked_seq":5,"committed_seq":4,"buffered_seq":5}}`,
+			wantErr: "committed_seq",
+		},
+		{
+			name:    "trailing_json_rejected",
+			raw:     `{"v":1,"type":"session.close","code":"normal"}{"extra":1}`,
+			wantErr: "after top-level value",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := UnmarshalMessage([]byte(tc.raw))
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestAudioFormatHelpers(t *testing.T) {
+	f := DefaultAudioFormat()
+	if err := f.Validate(); err != nil {
+		t.Fatalf("default format invalid: %v", err)
+	}
+	if got := f.SamplesPerFrame(); got != 480 {
+		t.Fatalf("SamplesPerFrame = %d, want 480", got)
+	}
+	if got := f.BytesPerFrame(); got != 960 {
+		t.Fatalf("BytesPerFrame = %d, want 960", got)
+	}
+}

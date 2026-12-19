@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "session.ready",
+  "session_id": "vs_01JVOICE000000000000000001",
+  "epoch": 2,
+  "audio": {
+    "encoding": "pcm16",
+    "sample_rate_hz": 24000,
+    "channels": 1,
+    "frame_duration_ms": 20
+  },
+  "credit_window_frames": 12,
+  "idle_timeout_ms": 60000,
+  "pending_count": 1,
+  "reconciled": true,
+  "resume_from_seq": 12
+}

@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "tool.result",
+  "epoch": 1,
+  "request_id": "req_01JREQ00000000000000000004",
+  "utterance_id": "utt_01JUTT00000000000000000005",
+  "outcome": "unknown",
+  "recipient": "build-red",
+  "project": "red",
+  "reason": "hub dispatch timed out; reconciling delivery status"
+}
