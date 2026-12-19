@@ -338,6 +338,27 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'artifact:app:invoke',
+    label: 'artifact:app:invoke',
+    description: 'Load bindings and invoke interactive artifact app actions',
+    resource: 'artifact',
+    isAlias: false,
+  },
+  {
+    value: 'artifact:app:publish',
+    label: 'artifact:app:publish',
+    description: 'Publish interactive app declarations on HTML artifacts',
+    resource: 'artifact',
+    isAlias: false,
+  },
+  {
+    value: 'artifact:app:respond',
+    label: 'artifact:app:respond',
+    description: 'Fetch and respond to interactive artifact app requests',
+    resource: 'artifact',
+    isAlias: false,
+  },
+  {
     value: 'artifact:create',
     label: 'artifact:create',
     description: 'Publish artifacts',

@@ -277,6 +277,21 @@ export function agentSecretsEnabled(): boolean {
 }
 
 /**
+ * Interactive artifact apps (hub.artifacts_apps, ptone/scion#12159): enables
+ * the negotiated scion.app.v1 bridge, trusted action confirmation dialog,
+ * private request/result panel, and app-version review isolation on opted-in
+ * HTML artifacts. Presentation only: the hub enforces the experiment on every
+ * /api/v1/artifacts/{id}/app/* route (404 while off). Independent of
+ * hub.artifacts_html_reviews. Default OFF.
+ */
+export const ARTIFACTS_APPS_FLAG = 'hub.artifacts_apps';
+
+/** Whether interactive artifact apps UI surfaces are enabled in this session. */
+export function artifactsAppsEnabled(): boolean {
+  return isFeatureEnabled(ARTIFACTS_APPS_FLAG);
+}
+
+/**
  * Interactive reviews for HTML artifacts (ptone/scion#11659): enables the
  * HTML review toolbar, discussion gutter, sandboxed iframe bridge, private
  * pending comments, and atomic submission on HTML artifacts. Presentation
