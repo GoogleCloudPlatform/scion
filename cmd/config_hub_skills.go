@@ -28,14 +28,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var (
-	configHubSkillsAddAs       string
-	configHubSkillsAddOptional bool
-
-	configHubSkillsSetFile  string
-	configHubSkillsSetClear bool
-)
-
 var configHubSkillsCmd = &cobra.Command{
 	Use:   "skills",
 	Short: "Manage Hub-level injected skills",
@@ -78,12 +70,20 @@ var configHubSkillsAddCmd = &cobra.Command{
 	Short: "Add a skill to the Hub user_defined injected-skills list",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		as, err := cmd.Flags().GetString("as")
+		if err != nil {
+			return err
+		}
+		optional, err := cmd.Flags().GetBool("optional")
+		if err != nil {
+			return err
+		}
 		svc, ctx, cancel, err := adminSettingsClient(cmd)
 		if err != nil {
 			return err
 		}
 		defer cancel()
-		return runConfigHubSkillsAdd(ctx, svc, cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], configHubSkillsAddAs, configHubSkillsAddOptional)
+		return runConfigHubSkillsAdd(ctx, svc, cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], as, optional)
 	},
 }
 
@@ -117,7 +117,15 @@ Examples:
   scion config hub skills set --file hub-skills.yaml
   scion config hub skills set --clear`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		refs, err := parseHubSkillsSetInput(args, configHubSkillsSetFile, configHubSkillsSetClear, cmd.InOrStdin(), cmd.ErrOrStderr())
+		filePath, err := cmd.Flags().GetString("file")
+		if err != nil {
+			return err
+		}
+		clearFlag, err := cmd.Flags().GetBool("clear")
+		if err != nil {
+			return err
+		}
+		refs, err := parseHubSkillsSetInput(args, filePath, clearFlag, cmd.InOrStdin(), cmd.ErrOrStderr())
 		if err != nil {
 			return err
 		}
@@ -137,11 +145,11 @@ func init() {
 	configHubSkillsCmd.AddCommand(configHubSkillsRemoveCmd)
 	configHubSkillsCmd.AddCommand(configHubSkillsSetCmd)
 
-	configHubSkillsAddCmd.Flags().StringVar(&configHubSkillsAddAs, "as", "", "Alias for the skill")
-	configHubSkillsAddCmd.Flags().BoolVar(&configHubSkillsAddOptional, "optional", false, "Mark the skill as optional (failure does not abort provisioning)")
+	configHubSkillsAddCmd.Flags().String("as", "", "Alias for the skill")
+	configHubSkillsAddCmd.Flags().Bool("optional", false, "Mark the skill as optional (failure does not abort provisioning)")
 
-	configHubSkillsSetCmd.Flags().StringVar(&configHubSkillsSetFile, "file", "", "YAML or JSON file containing user_defined skill references (\"-\" for stdin)")
-	configHubSkillsSetCmd.Flags().BoolVar(&configHubSkillsSetClear, "clear", false, "Clear all user_defined injected skills")
+	configHubSkillsSetCmd.Flags().String("file", "", "YAML or JSON file containing user_defined skill references (\"-\" for stdin)")
+	configHubSkillsSetCmd.Flags().Bool("clear", false, "Clear all user_defined injected skills")
 }
 
 func runConfigHubSkillsList(ctx context.Context, svc hubclient.AdminSettingsService, out, errw io.Writer) error {
@@ -172,6 +180,14 @@ func runConfigHubSkillsAdd(ctx context.Context, svc hubclient.AdminSettingsServi
 	current, err := svc.GetHubInjectedSkills(ctx)
 	if err != nil {
 		return reportSettingsError(out, errw, format, err, settingsScopeHint{})
+	}
+	if current == nil {
+		return fmt.Errorf("hub returned an empty injected skills setting")
+	}
+	for _, sysRef := range current.System {
+		if sysRef.URI == normalized {
+			return fmt.Errorf("skill %q is already present in hub system injected skills", normalized)
+		}
 	}
 	for _, ref := range current.UserDefined {
 		if ref.URI == normalized {
@@ -208,6 +224,9 @@ func runConfigHubSkillsRemove(ctx context.Context, svc hubclient.AdminSettingsSe
 	current, err := svc.GetHubInjectedSkills(ctx)
 	if err != nil {
 		return reportSettingsError(out, errw, format, err, settingsScopeHint{})
+	}
+	if current == nil {
+		return fmt.Errorf("hub returned an empty injected skills setting")
 	}
 
 	next := make([]api.SkillReference, 0, len(current.UserDefined))
@@ -247,6 +266,9 @@ func runConfigHubSkillsSet(ctx context.Context, svc hubclient.AdminSettingsServi
 	updated, err := svc.UpdateHubInjectedSkills(ctx, refs)
 	if err != nil {
 		return reportSettingsError(out, errw, format, err, settingsScopeHint{})
+	}
+	if updated == nil {
+		return fmt.Errorf("hub returned an empty injected skills setting")
 	}
 	if format != "" {
 		return writeStructured(out, format, updated)
@@ -375,6 +397,9 @@ func decodeHubSkillReferences(data []byte) ([]api.SkillReference, error) {
 }
 
 func writeHubInjectedSkills(out io.Writer, format string, setting *api.HubSkillInjectionSetting) error {
+	if setting == nil {
+		return fmt.Errorf("hub returned an empty injected skills setting")
+	}
 	if format != "" {
 		return writeStructured(out, format, setting)
 	}

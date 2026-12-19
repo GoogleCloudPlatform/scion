@@ -23,18 +23,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	configHubMaintenanceSetEnabled      bool
-	configHubMaintenanceSetMessage      string
-	configHubMaintenanceSetClearMessage bool
-
-	configHubMaintenanceOnMessage      string
-	configHubMaintenanceOnClearMessage bool
-
-	configHubMaintenanceOffMessage      string
-	configHubMaintenanceOffClearMessage bool
-)
-
 var configHubMaintenanceCmd = &cobra.Command{
 	Use:   "maintenance",
 	Short: "Manage Hub maintenance (admin) mode",
@@ -79,30 +67,10 @@ Examples:
   scion config hub maintenance set --clear-message`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		enabledChanged := cmd.Flags().Changed("enabled")
-		messageChanged := cmd.Flags().Changed("message")
-		clearChanged := configHubMaintenanceSetClearMessage
-
-		if messageChanged && clearChanged {
-			return newUsageError("--message and --clear-message cannot be used together")
+		req, err := buildMaintenanceUpdateRequest(cmd, nil)
+		if err != nil {
+			return err
 		}
-		if !enabledChanged && !messageChanged && !clearChanged {
-			return newUsageError("specify at least one of --enabled, --message, or --clear-message")
-		}
-
-		req := &hubclient.UpdateMaintenanceRequest{}
-		if enabledChanged {
-			v := configHubMaintenanceSetEnabled
-			req.Enabled = &v
-		}
-		if messageChanged {
-			msg := configHubMaintenanceSetMessage
-			req.Message = &msg
-		} else if clearChanged {
-			empty := ""
-			req.Message = &empty
-		}
-
 		svc, ctx, cancel, err := adminSettingsClient(cmd)
 		if err != nil {
 			return err
@@ -117,21 +85,11 @@ var configHubMaintenanceOnCmd = &cobra.Command{
 	Short: "Enable Hub maintenance mode",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		messageChanged := cmd.Flags().Changed("message")
-		if messageChanged && configHubMaintenanceOnClearMessage {
-			return newUsageError("--message and --clear-message cannot be used together")
-		}
-
 		enabled := true
-		req := &hubclient.UpdateMaintenanceRequest{Enabled: &enabled}
-		if messageChanged {
-			msg := configHubMaintenanceOnMessage
-			req.Message = &msg
-		} else if configHubMaintenanceOnClearMessage {
-			empty := ""
-			req.Message = &empty
+		req, err := buildMaintenanceUpdateRequest(cmd, &enabled)
+		if err != nil {
+			return err
 		}
-
 		svc, ctx, cancel, err := adminSettingsClient(cmd)
 		if err != nil {
 			return err
@@ -146,21 +104,11 @@ var configHubMaintenanceOffCmd = &cobra.Command{
 	Short: "Disable Hub maintenance mode",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		messageChanged := cmd.Flags().Changed("message")
-		if messageChanged && configHubMaintenanceOffClearMessage {
-			return newUsageError("--message and --clear-message cannot be used together")
-		}
-
 		enabled := false
-		req := &hubclient.UpdateMaintenanceRequest{Enabled: &enabled}
-		if messageChanged {
-			msg := configHubMaintenanceOffMessage
-			req.Message = &msg
-		} else if configHubMaintenanceOffClearMessage {
-			empty := ""
-			req.Message = &empty
+		req, err := buildMaintenanceUpdateRequest(cmd, &enabled)
+		if err != nil {
+			return err
 		}
-
 		svc, ctx, cancel, err := adminSettingsClient(cmd)
 		if err != nil {
 			return err
@@ -177,15 +125,62 @@ func init() {
 	configHubMaintenanceCmd.AddCommand(configHubMaintenanceOnCmd)
 	configHubMaintenanceCmd.AddCommand(configHubMaintenanceOffCmd)
 
-	configHubMaintenanceSetCmd.Flags().BoolVar(&configHubMaintenanceSetEnabled, "enabled", false, "Enable or disable maintenance mode")
-	configHubMaintenanceSetCmd.Flags().StringVar(&configHubMaintenanceSetMessage, "message", "", "Maintenance banner message")
-	configHubMaintenanceSetCmd.Flags().BoolVar(&configHubMaintenanceSetClearMessage, "clear-message", false, "Clear the custom maintenance banner message")
+	configHubMaintenanceSetCmd.Flags().Bool("enabled", false, "Enable or disable maintenance mode")
+	configHubMaintenanceSetCmd.Flags().String("message", "", "Maintenance banner message")
+	configHubMaintenanceSetCmd.Flags().Bool("clear-message", false, "Clear the custom maintenance banner message")
 
-	configHubMaintenanceOnCmd.Flags().StringVar(&configHubMaintenanceOnMessage, "message", "", "Maintenance banner message")
-	configHubMaintenanceOnCmd.Flags().BoolVar(&configHubMaintenanceOnClearMessage, "clear-message", false, "Clear the custom maintenance banner message")
+	configHubMaintenanceOnCmd.Flags().String("message", "", "Maintenance banner message")
+	configHubMaintenanceOnCmd.Flags().Bool("clear-message", false, "Clear the custom maintenance banner message")
 
-	configHubMaintenanceOffCmd.Flags().StringVar(&configHubMaintenanceOffMessage, "message", "", "Maintenance banner message")
-	configHubMaintenanceOffCmd.Flags().BoolVar(&configHubMaintenanceOffClearMessage, "clear-message", false, "Clear the custom maintenance banner message")
+	configHubMaintenanceOffCmd.Flags().String("message", "", "Maintenance banner message")
+	configHubMaintenanceOffCmd.Flags().Bool("clear-message", false, "Clear the custom maintenance banner message")
+}
+
+// buildMaintenanceUpdateRequest builds a maintenance update request from cmd's
+// parsed flags. When forcedEnabled is non-nil (for on/off), Enabled is set to
+// *forcedEnabled; otherwise --enabled is read when explicitly provided and at
+// least one flag must be set.
+func buildMaintenanceUpdateRequest(cmd *cobra.Command, forcedEnabled *bool) (*hubclient.UpdateMaintenanceRequest, error) {
+	flags := cmd.Flags()
+	messageChanged := flags.Changed("message")
+	clearMessage, err := flags.GetBool("clear-message")
+	if err != nil {
+		return nil, err
+	}
+	if messageChanged && clearMessage {
+		return nil, newUsageError("--message and --clear-message cannot be used together")
+	}
+
+	req := &hubclient.UpdateMaintenanceRequest{}
+	if forcedEnabled != nil {
+		v := *forcedEnabled
+		req.Enabled = &v
+	} else {
+		enabledChanged := flags.Changed("enabled")
+		if !enabledChanged && !messageChanged && !clearMessage {
+			return nil, newUsageError("specify at least one of --enabled, --message, or --clear-message")
+		}
+		if enabledChanged {
+			v, err := flags.GetBool("enabled")
+			if err != nil {
+				return nil, err
+			}
+			req.Enabled = &v
+		}
+	}
+
+	if messageChanged {
+		msg, err := flags.GetString("message")
+		if err != nil {
+			return nil, err
+		}
+		req.Message = &msg
+	} else if clearMessage {
+		empty := ""
+		req.Message = &empty
+	}
+
+	return req, nil
 }
 
 func runConfigHubMaintenanceGet(ctx context.Context, svc hubclient.AdminSettingsService, out, errw io.Writer) error {
@@ -213,6 +208,9 @@ func runConfigHubMaintenanceUpdate(ctx context.Context, svc hubclient.AdminSetti
 }
 
 func writeMaintenanceState(out io.Writer, format string, state *hubclient.MaintenanceState) error {
+	if state == nil {
+		return fmt.Errorf("hub returned an empty maintenance state")
+	}
 	if format != "" {
 		return writeStructured(out, format, state)
 	}

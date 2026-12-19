@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -205,6 +206,49 @@ func TestConfigHubMaintenance_FlagValidation(t *testing.T) {
 		err := configHubMaintenanceSetCmd.RunE(configHubMaintenanceSetCmd, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "--message and --clear-message cannot be used together")
+	})
+
+	t.Run("buildMaintenanceUpdateRequest reads cmd flags cleanly", func(t *testing.T) {
+		newSetCmd := func() *cobra.Command {
+			c := &cobra.Command{Use: "set"}
+			c.Flags().Bool("enabled", false, "")
+			c.Flags().String("message", "", "")
+			c.Flags().Bool("clear-message", false, "")
+			return c
+		}
+
+		c1 := newSetCmd()
+		require.NoError(t, c1.Flags().Set("enabled", "true"))
+		req, err := buildMaintenanceUpdateRequest(c1, nil)
+		require.NoError(t, err)
+		require.NotNil(t, req.Enabled)
+		assert.True(t, *req.Enabled)
+		assert.Nil(t, req.Message)
+
+		c2 := newSetCmd()
+		require.NoError(t, c2.Flags().Set("clear-message", "true"))
+		req, err = buildMaintenanceUpdateRequest(c2, nil)
+		require.NoError(t, err)
+		assert.Nil(t, req.Enabled)
+		require.NotNil(t, req.Message)
+		assert.Equal(t, "", *req.Message)
+
+		c3 := newSetCmd()
+		require.NoError(t, c3.Flags().Set("message", "Scheduled upgrade"))
+		forced := true
+		req, err = buildMaintenanceUpdateRequest(c3, &forced)
+		require.NoError(t, err)
+		require.NotNil(t, req.Enabled)
+		assert.True(t, *req.Enabled)
+		require.NotNil(t, req.Message)
+		assert.Equal(t, "Scheduled upgrade", *req.Message)
+	})
+
+	t.Run("writeMaintenanceState rejects nil state", func(t *testing.T) {
+		var out bytes.Buffer
+		err := writeMaintenanceState(&out, "", nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "empty maintenance state")
 	})
 }
 

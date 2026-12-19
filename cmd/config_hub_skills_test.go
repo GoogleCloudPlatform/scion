@@ -155,6 +155,16 @@ func TestConfigHubSkills_Add(t *testing.T) {
 		assert.Equal(t, []string{http.MethodGet}, f.methods, "must not PUT on duplicate")
 	})
 
+	t.Run("rejects duplicate system skill", func(t *testing.T) {
+		withOutputFormat(t, "")
+		f, svc := newFakeHubSkillsServer(t, []api.SkillReference{{URI: "skill://scion-core"}}, nil)
+		var out, errw bytes.Buffer
+		err := runConfigHubSkillsAdd(context.Background(), svc, &out, &errw, "skill://scion-core", "", false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "already present in hub system injected skills")
+		assert.Equal(t, []string{http.MethodGet}, f.methods, "must not PUT when already a system skill")
+	})
+
 	t.Run("rejects invalid URI before calling Hub", func(t *testing.T) {
 		withOutputFormat(t, "")
 		f, svc := newFakeHubSkillsServer(t, nil, nil)
@@ -283,4 +293,38 @@ func TestConfigHubSkills_SetAndInputParsing(t *testing.T) {
 		assert.Empty(t, f.userDefined)
 		assert.Contains(t, out.String(), "Cleared hub user_defined injected skills.")
 	})
+}
+
+type nilHubSkillsService struct {
+	hubclient.AdminSettingsService
+}
+
+func (nilHubSkillsService) GetHubInjectedSkills(context.Context) (*api.HubSkillInjectionSetting, error) {
+	return nil, nil
+}
+
+func (nilHubSkillsService) UpdateHubInjectedSkills(context.Context, []api.SkillReference) (*api.HubSkillInjectionSetting, error) {
+	return nil, nil
+}
+
+func TestConfigHubSkills_NilResponses(t *testing.T) {
+	withOutputFormat(t, "")
+	svc := nilHubSkillsService{}
+	var out, errw bytes.Buffer
+
+	err := writeHubInjectedSkills(&out, "", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "empty injected skills setting")
+
+	err = runConfigHubSkillsAdd(context.Background(), svc, &out, &errw, "skill://a", "", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "empty injected skills setting")
+
+	err = runConfigHubSkillsRemove(context.Background(), svc, &out, &errw, "skill://a")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "empty injected skills setting")
+
+	err = runConfigHubSkillsSet(context.Background(), svc, &out, &errw, []api.SkillReference{{URI: "skill://a"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "empty injected skills setting")
 }
