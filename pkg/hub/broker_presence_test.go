@@ -467,13 +467,13 @@ func TestPlacement_SingleProviderAutoSelectUsesPresence(t *testing.T) {
 	w := httptest.NewRecorder()
 	got, err := f.srv.resolveRuntimeBroker(ctx, w, "", p)
 	require.NoError(t, err, w.Body.String())
-	assert.Equal(t, b.ID, got)
+	assert.Equal(t, b.ID, got.BrokerID)
 
 	setConduitExperiment(t, f.srv, false)
 	w = httptest.NewRecorder()
 	got, err = f.srv.resolveRuntimeBroker(ctx, w, "", p)
 	require.Error(t, err)
-	assert.Empty(t, got)
+	assert.Empty(t, got.BrokerID)
 	assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
 	assert.Contains(t, w.Body.String(), "only runtime broker is offline")
 }

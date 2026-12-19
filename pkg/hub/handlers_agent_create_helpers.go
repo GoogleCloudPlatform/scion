@@ -2568,21 +2568,31 @@ func (s *Server) handleExistingAgent(
 	return existingAgentConflict
 }
 
+// brokerSelectionResult captures the resolved runtime broker ID, the
+// precedence tier that chose it, and an optional user-facing warning when the
+// hub-level default broker fell through to automatic selection.
+type brokerSelectionResult struct {
+	BrokerID           string
+	Tier               string // one of api.BrokerSelectionTier*
+	HubDefaultFallback string // non-empty warning message when hub_default fell through
+}
+
 // resolveRuntimeBroker determines which runtime broker should run the agent.
 // Priority order:
 //  1. Explicitly specified broker (requestedBrokerID) - verified to be a provider
 //  2. Project's default runtime broker - verified to be available (online)
-//  3. Single provider (any status) - used automatically
-//  4. Multiple providers with online brokers - returns error requiring explicit selection
-//  5. No providers - returns error
+//  3. Hub-level default runtime broker - verified to serve the project, online,
+//     and dispatchable; otherwise falls through visibly to automatic selection
+//  4. Single provider or single online dispatchable provider (auto)
+//  5. Multiple usable providers or none - returns error
 //
-// Returns the runtime broker ID or an error (after writing the HTTP error response).
-func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter, requestedBrokerID string, project *store.Project) (string, error) {
+// Returns the brokerSelectionResult or an error (after writing the HTTP error response).
+func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter, requestedBrokerID string, project *store.Project) (brokerSelectionResult, error) {
 	// Get ALL providers for this project (regardless of status)
 	allProviders, err := s.store.GetProjectProviders(ctx, project.ID)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
-		return "", err
+		return brokerSelectionResult{}, err
 	}
 
 	// Get available brokers (online provider rows whose broker is present)
@@ -2590,7 +2600,7 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 	availableBrokers, err := s.getAvailableBrokersForProject(ctx, project.ID)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
-		return "", err
+		return brokerSelectionResult{}, err
 	}
 
 	slog.Debug("Resolving runtime broker",
@@ -2637,7 +2647,7 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 		// refusing it with 503 if its broker record shows it offline. If the
 		// broker record cannot be read (rec == nil), let it through, as
 		// brokerReachable does.
-		acceptProvider := func(brokerID string, rec *store.RuntimeBroker) (string, error) {
+		acceptProvider := func(brokerID string, rec *store.RuntimeBroker) (brokerSelectionResult, error) {
 			if rec != nil && !s.brokerRecordReachable(ctx, rec) {
 				// The broker exists but is offline: refuse at resolution,
 				// before any agent row is created (ptone/scion#2715).
@@ -2645,9 +2655,12 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 					"requestedBrokerID", requestedBrokerID, "brokerID", rec.ID,
 					"status", rec.Status, "project_id", project.ID)
 				RuntimeBrokerUnavailable(w, requestedBrokerID, usableBrokers())
-				return "", store.ErrNotFound
+				return brokerSelectionResult{}, store.ErrNotFound
 			}
-			return brokerID, nil
+			return brokerSelectionResult{
+				BrokerID: brokerID,
+				Tier:     api.BrokerSelectionTierExplicit,
+			}, nil
 		}
 
 		// Check if the requested broker is a provider to this project. Match
@@ -2664,10 +2677,8 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 			return acceptProvider(matchedID, matched)
 		}
 
-		// Broker is not yet a provider — try to auto-link it.
-		// The user explicitly selected this broker, so we honor that by linking it
-		// to the project as a provider. This is common for hub-managed projects where
-		// providers aren't established via CLI registration.
+		// Broker is not yet a provider — look it up globally to return an
+		// accurate policy/dispatch (403) or not-linked (422) refusal.
 		broker, err := s.findBrokerByIDOrSlug(ctx, requestedBrokerID)
 		if errors.Is(err, store.ErrNotFound) {
 			// Exact ID, name, and slug all missed — check for a unique prefix
@@ -2679,11 +2690,11 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 			broker, candidates, err = s.findBrokerByPrefix(ctx, requestedBrokerID, project)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				writeErrorFromErr(w, err, "")
-				return "", err
+				return brokerSelectionResult{}, err
 			}
 			if len(candidates) > 1 {
 				writeRuntimeBrokerPrefixAmbiguous(w, requestedBrokerID, candidates, project.DefaultRuntimeBrokerID)
-				return "", store.ErrNotFound
+				return brokerSelectionResult{}, store.ErrNotFound
 			}
 		}
 		if err == nil && broker != nil {
@@ -2708,14 +2719,14 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 			// probe project-link state on private brokers.
 			if s.brokerPolicyRefuses(broker) {
 				writeBrokerPolicyDenialCtx(ctx, w, nil, brokerPolicyOpDispatch, broker, "", nil)
-				return "", store.ErrNotFound
+				return brokerSelectionResult{}, store.ErrNotFound
 			}
 			if !s.canDispatchToBroker(ctx, broker) {
 				writeBrokerDispatchForbidden(w)
-				return "", store.ErrNotFound
+				return brokerSelectionResult{}, store.ErrNotFound
 			}
 			writeRuntimeTargetRefusal(w, runtimeBrokerNotLinkedRefusal(broker.ID, project.ID))
-			return "", store.ErrNotFound
+			return brokerSelectionResult{}, store.ErrNotFound
 		}
 
 		// Broker doesn't exist at all (not by ID, name or slug). This is a
@@ -2726,22 +2737,22 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 			"requestedBrokerID", requestedBrokerID, "project_id", project.ID,
 			"providerCount", len(allProviders))
 		RuntimeBrokerNotFound(w, requestedBrokerID, usableBrokers())
-		return "", store.ErrNotFound
+		return brokerSelectionResult{}, store.ErrNotFound
 	}
 
 	// Cases 2-4: no explicit broker. selectProjectRuntimeBroker is shared
 	// with scheduled dispatch (ptone/scion#7868), so both paths pick the same
 	// broker.
-	brokerID, refusal, policyErr := s.selectProjectRuntimeBrokerInternal(ctx, project, allProviders, availableBrokers)
+	sel, refusal, policyErr := s.selectProjectRuntimeBrokerInternal(ctx, project, allProviders, availableBrokers)
 	if policyErr != nil {
 		writeBrokerPolicyErrorCtx(ctx, w, nil, policyErr)
-		return "", store.ErrNotFound
+		return brokerSelectionResult{}, store.ErrNotFound
 	}
 	if refusal != "" {
 		NoRuntimeBroker(w, refusal, usableBrokers())
-		return "", store.ErrNotFound
+		return brokerSelectionResult{}, store.ErrNotFound
 	}
-	return brokerID, nil
+	return sel, nil
 }
 
 // selectProjectRuntimeBroker picks the runtime broker for an agent created in
@@ -2752,17 +2763,17 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 //  1. Project's default runtime broker - must be online and usable; when it
 //     is not, there is no fallback
 //  2. Hub-level default broker - used only if it is a provider of the
-//     project and is online and usable; otherwise fall through
+//     project and is online and usable; otherwise fall through visibly
 //  3. Single provider (any status) - used if its broker is present and usable
 //  4. Multiple providers - the single online, usable one; none or several is
 //     a refusal
 //
 // allProviders is every provider of the project; availableBrokers is the
-// subset returned by getAvailableBrokersForProject. On refusal it returns ""
-// and a non-empty message for the caller to report.
-func (s *Server) selectProjectRuntimeBroker(ctx context.Context, project *store.Project, allProviders []store.ProjectProvider, availableBrokers []store.RuntimeBroker) (brokerID, refusal string) {
-	brokerID, refusal, _ = s.selectProjectRuntimeBrokerInternal(ctx, project, allProviders, availableBrokers)
-	return brokerID, refusal
+// subset returned by getAvailableBrokersForProject. On refusal it returns an
+// empty brokerSelectionResult and a non-empty message for the caller to report.
+func (s *Server) selectProjectRuntimeBroker(ctx context.Context, project *store.Project, allProviders []store.ProjectProvider, availableBrokers []store.RuntimeBroker) (sel brokerSelectionResult, refusal string) {
+	sel, refusal, _ = s.selectProjectRuntimeBrokerInternal(ctx, project, allProviders, availableBrokers)
+	return sel, refusal
 }
 
 func selectionBrokerPolicyError(b *store.RuntimeBroker) *brokerPolicyError {
@@ -2775,7 +2786,7 @@ func selectionBrokerPolicyError(b *store.RuntimeBroker) *brokerPolicyError {
 	}
 }
 
-func (s *Server) selectProjectRuntimeBrokerInternal(ctx context.Context, project *store.Project, allProviders []store.ProjectProvider, availableBrokers []store.RuntimeBroker) (brokerID, refusal string, policyErr *brokerPolicyError) {
+func (s *Server) selectProjectRuntimeBrokerInternal(ctx context.Context, project *store.Project, allProviders []store.ProjectProvider, availableBrokers []store.RuntimeBroker) (sel brokerSelectionResult, refusal string, policyErr *brokerPolicyError) {
 	// anyUsable reports whether an online provider passes
 	// canUseBrokerForProject. Computed only on refusal paths: it costs a
 	// dispatch check per online provider.
@@ -2796,41 +2807,62 @@ func (s *Server) selectProjectRuntimeBrokerInternal(ctx context.Context, project
 			if availableBrokers[i].ID == project.DefaultRuntimeBrokerID {
 				h := availableBrokers[i]
 				if s.canUseBrokerForProject(ctx, &h, project) {
-					return project.DefaultRuntimeBrokerID, "", nil
+					return brokerSelectionResult{
+						BrokerID: project.DefaultRuntimeBrokerID,
+						Tier:     api.BrokerSelectionTierProjectDefault,
+					}, "", nil
 				}
 				defaultBroker = &h
-				// Default broker exists but user can't dispatch to it — fall through
+				// Default broker exists but user can't dispatch to it — refuse
 				break
 			}
 		}
 		// Default broker is not available or not dispatchable
 		if anyUsable() {
-			return "", "Default runtime broker is unavailable; specify an alternative", nil
+			return brokerSelectionResult{}, "Default runtime broker is unavailable; specify an alternative", nil
 		}
 		if defaultBroker != nil && s.brokerRejectedOnlyByPolicy(ctx, defaultBroker, project) {
 			pe := selectionBrokerPolicyError(defaultBroker)
-			return "", pe.Error(), pe
+			return brokerSelectionResult{}, pe.Error(), pe
 		}
-		return "", "Default runtime broker is unavailable and no alternatives found", nil
+		return brokerSelectionResult{}, "Default runtime broker is unavailable and no alternatives found", nil
 	}
 
 	// Case 2: Hub-level default broker (from hub operational agent_defaults).
 	// Used when the project has no default broker set. The hub default must be a
 	// provider for this project and must be online and dispatchable.
+	var hubDefaultFallback string
 	if hubDefault := s.hubAgentDefaults().DefaultRuntimeBroker; hubDefault != "" {
-		for _, h := range availableBrokers {
+		matchedAvailable := false
+		for i := range availableBrokers {
+			h := availableBrokers[i]
 			if h.ID == hubDefault || strings.EqualFold(h.Name, hubDefault) || strings.EqualFold(h.Slug, hubDefault) {
 				if s.canUseBrokerForProject(ctx, &h, project) {
 					slog.Info("Using hub-level default runtime broker",
 						"broker", h.Name, "brokerID", h.ID, "project_id", project.ID)
-					return h.ID, "", nil
+					return brokerSelectionResult{
+						BrokerID: h.ID,
+						Tier:     api.BrokerSelectionTierHubDefault,
+					}, "", nil
 				}
+				matchedAvailable = true
 				break
 			}
 		}
-		// Hub default is set but not available/dispatchable for this project — fall through.
-		slog.Debug("Hub-level default broker not available for project, falling through to auto-select",
-			"hubDefault", hubDefault, "project_id", project.ID)
+		// Hub default is set but not available/dispatchable for this project — fall through visibly.
+		var reason string
+		if matchedAvailable {
+			reason = "not_dispatchable"
+			hubDefaultFallback = "Hub default runtime broker is not permitted for this request; fell back to automatic selection."
+		} else if _, matchedBroker, matchedErr, ok := s.matchProjectProviderBroker(ctx, allProviders, hubDefault); ok && matchedErr == nil && matchedBroker != nil {
+			reason = "offline"
+			hubDefaultFallback = "Hub default runtime broker is offline; fell back to automatic selection."
+		} else {
+			reason = "not_serving_or_unknown"
+			hubDefaultFallback = "Hub default runtime broker does not serve this project (or is unavailable); fell back to automatic selection."
+		}
+		slog.Warn("Hub-level default broker not available for project, falling through to auto-select",
+			"hubDefault", hubDefault, "project_id", project.ID, "reason", reason)
 	}
 
 	// Case 3: No default and no explicit broker - auto-select only when there is
@@ -2840,16 +2872,20 @@ func (s *Server) selectProjectRuntimeBrokerInternal(ctx context.Context, project
 		broker, brokerErr := s.store.GetRuntimeBroker(ctx, allProviders[0].BrokerID)
 		present := brokerErr == nil && s.brokerPresence(ctx, broker).Connected
 		if present && s.canUseBrokerForProject(ctx, broker, project) {
-			return allProviders[0].BrokerID, "", nil
+			return brokerSelectionResult{
+				BrokerID:           allProviders[0].BrokerID,
+				Tier:               api.BrokerSelectionTierAuto,
+				HubDefaultFallback: hubDefaultFallback,
+			}, "", nil
 		}
 		if present {
 			if s.brokerRejectedOnlyByPolicy(ctx, broker, project) {
 				pe := selectionBrokerPolicyError(broker)
-				return "", pe.Error(), pe
+				return brokerSelectionResult{}, pe.Error(), pe
 			}
-			return "", "No runtime brokers available for this project that you have permission to use", nil
+			return brokerSelectionResult{}, "No runtime brokers available for this project that you have permission to use", nil
 		}
-		return "", "This project's only runtime broker is offline", nil
+		return brokerSelectionResult{}, "This project's only runtime broker is offline", nil
 	}
 
 	// Case 4: Multiple providers - filter to dispatchable brokers, then require selection
@@ -2879,18 +2915,22 @@ func (s *Server) selectProjectRuntimeBrokerInternal(ctx context.Context, project
 					single = &policyRejected[0]
 				}
 				pe := selectionBrokerPolicyError(single)
-				return "", pe.Error(), pe
+				return brokerSelectionResult{}, pe.Error(), pe
 			}
-			return "", "No runtime brokers available for this project that you have permission to use", nil
+			return brokerSelectionResult{}, "No runtime brokers available for this project that you have permission to use", nil
 		} else if len(allProviders) == 0 {
-			return "", "No runtime brokers available for this project; register a runtime broker first", nil
+			return brokerSelectionResult{}, "No runtime brokers available for this project; register a runtime broker first", nil
 		}
-		return "", "None of this project's runtime brokers are online", nil
+		return brokerSelectionResult{}, "None of this project's runtime brokers are online", nil
 	case 1:
-		return dispatchable[0].ID, "", nil
+		return brokerSelectionResult{
+			BrokerID:           dispatchable[0].ID,
+			Tier:               api.BrokerSelectionTierAuto,
+			HubDefaultFallback: hubDefaultFallback,
+		}, "", nil
 	default:
 		// Multiple dispatchable brokers - require explicit selection
-		return "", "Multiple runtime brokers available for this project; specify runtimeBrokerId to select one", nil
+		return brokerSelectionResult{}, "Multiple runtime brokers available for this project; specify runtimeBrokerId to select one", nil
 	}
 }
 

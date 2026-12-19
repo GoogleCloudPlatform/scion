@@ -232,16 +232,16 @@ func TestBrokerPolicy_Placement_SelectProjectRuntimeBroker(t *testing.T) {
 		avail, err := srv.getAvailableBrokersForProject(ctx, project.ID)
 		require.NoError(t, err)
 
-		id, refusal := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
-		assert.Empty(t, id)
+		sel, refusal := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
+		assert.Empty(t, sel.BrokerID)
 		assert.Contains(t, refusal, brokerPolicySettingKey)
 		assert.Contains(t, refusal, "0 eligible")
 		assert.Contains(t, refusal, unmanaged.Name)
 
 		rec := httptest.NewRecorder()
-		resolvedID, err := srv.resolveRuntimeBroker(ownerCtx, rec, "", project)
+		resolved, err := srv.resolveRuntimeBroker(ownerCtx, rec, "", project)
 		assert.Error(t, err)
-		assert.Empty(t, resolvedID)
+		assert.Empty(t, resolved.BrokerID)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 		code, msg, details := decodePolicyError(t, rec)
 		assert.Equal(t, ErrCodeBrokerPolicyAdminManagedOnly, code)
@@ -252,8 +252,8 @@ func TestBrokerPolicy_Placement_SelectProjectRuntimeBroker(t *testing.T) {
 
 		// Policy off: selects the single unmanaged provider as before.
 		setBrokerPolicyStateP4(t, srv, s, true, false)
-		idOff, refusalOff := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
-		assert.Equal(t, unmanaged.ID, idOff)
+		selOff, refusalOff := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
+		assert.Equal(t, unmanaged.ID, selOff.BrokerID)
 		assert.Empty(t, refusalOff)
 	})
 
@@ -266,9 +266,9 @@ func TestBrokerPolicy_Placement_SelectProjectRuntimeBroker(t *testing.T) {
 
 		setBrokerPolicyStateP4(t, srv, s, true, true)
 		rec := httptest.NewRecorder()
-		resolvedID, err := srv.resolveRuntimeBroker(ownerCtx, rec, "", project)
+		resolved, err := srv.resolveRuntimeBroker(ownerCtx, rec, "", project)
 		assert.Error(t, err)
-		assert.Empty(t, resolvedID)
+		assert.Empty(t, resolved.BrokerID)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 		code, msg, details := decodePolicyError(t, rec)
 		assert.Equal(t, ErrCodeBrokerPolicyAdminManagedOnly, code)
@@ -288,8 +288,8 @@ func TestBrokerPolicy_Placement_SelectProjectRuntimeBroker(t *testing.T) {
 		avail, err := srv.getAvailableBrokersForProject(ctx, project.ID)
 		require.NoError(t, err)
 
-		id, refusal := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
-		assert.Equal(t, approved.ID, id)
+		sel, refusal := srv.selectProjectRuntimeBroker(ownerCtx, project, allProviders, avail)
+		assert.Equal(t, approved.ID, sel.BrokerID)
 		assert.Empty(t, refusal)
 	})
 
@@ -301,9 +301,9 @@ func TestBrokerPolicy_Placement_SelectProjectRuntimeBroker(t *testing.T) {
 
 		setBrokerPolicyStateP4(t, srv, s, true, true)
 		rec := httptest.NewRecorder()
-		resolvedID, err := srv.resolveRuntimeBroker(ownerCtx, rec, "", project)
+		resolved, err := srv.resolveRuntimeBroker(ownerCtx, rec, "", project)
 		assert.Error(t, err)
-		assert.Empty(t, resolvedID)
+		assert.Empty(t, resolved.BrokerID)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 		code, msg, details := decodePolicyError(t, rec)
 		assert.Equal(t, ErrCodeBrokerPolicyAdminManagedOnly, code)
@@ -341,9 +341,9 @@ func TestBrokerPolicy_Placement_SelectProjectRuntimeBroker(t *testing.T) {
 
 		setBrokerPolicyStateP4(t, srv, s, true, true)
 		rec := httptest.NewRecorder()
-		resolvedID, err := srv.resolveRuntimeBroker(ownerCtx, rec, "", project)
+		resolved, err := srv.resolveRuntimeBroker(ownerCtx, rec, "", project)
 		assert.Error(t, err)
-		assert.Empty(t, resolvedID)
+		assert.Empty(t, resolved.BrokerID)
 		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 		code, msg, _ := decodePolicyError(t, rec)
 		assert.NotEqual(t, ErrCodeBrokerPolicyAdminManagedOnly, code)
