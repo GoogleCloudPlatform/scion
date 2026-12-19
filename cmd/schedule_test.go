@@ -2134,3 +2134,302 @@ func TestScheduleCancel_ByIDPrefixAndName(t *testing.T) {
 		assert.Contains(t, err.Error(), "held by this agent")
 	})
 }
+
+func TestScheduleList_RecurringLastRunAndErrorsAndWaitingStatus(t *testing.T) {
+	origFormat := outputFormat
+	origStatus := scheduleStatus
+	origType := scheduleType
+	origListType := scheduleListType
+	origListAgent := scheduleListAgent
+	origListLimit := scheduleListLimit
+	origListAll := scheduleListAll
+	defer func() {
+		outputFormat = origFormat
+		scheduleStatus = origStatus
+		scheduleType = origType
+		scheduleListType = origListType
+		scheduleListAgent = origListAgent
+		scheduleListLimit = origListLimit
+		scheduleListAll = origListAll
+	}()
+
+	now := time.Now().UTC()
+	fiveMinAgo := now.Add(-5 * time.Minute)
+	tenMinAgo := now.Add(-10 * time.Minute)
+	nextRun := now.Add(30 * time.Minute)
+
+	t.Run("recurring table shows LAST RUN and ERRORS columns", func(t *testing.T) {
+		outputFormat = ""
+		scheduleStatus = ""
+		scheduleType = ""
+		scheduleListType = "recurring"
+		scheduleListAgent = ""
+		scheduleListLimit = 50
+		scheduleListAll = false
+
+		hubCtx := newScheduleTestHubContext(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/projects/proj-1/schedules":
+				_ = json.NewEncoder(w).Encode(hubclient.ListSchedulesResponse{
+					Schedules: []hubclient.Schedule{
+						{
+							ID:            "11111111-1111-1111-1111-111111111111",
+							ProjectID:     "proj-1",
+							Name:          "nightly-wake",
+							CronExpr:      "0 2 * * *",
+							EventType:     "message",
+							Status:        "active",
+							NextRunAt:     &nextRun,
+							LastRunAt:     &fiveMinAgo,
+							LastRunStatus: "error",
+							RunCount:      4,
+							ErrorCount:    3,
+							CreatedAt:     now.Add(-24 * time.Hour),
+						},
+						{
+							ID:            "22222222-2222-2222-2222-222222222222",
+							ProjectID:     "proj-1",
+							Name:          "healthy-check",
+							CronExpr:      "*/15 * * * *",
+							EventType:     "message",
+							Status:        "active",
+							NextRunAt:     &nextRun,
+							LastRunAt:     &tenMinAgo,
+							LastRunStatus: "success",
+							RunCount:      10,
+							ErrorCount:    0,
+							CreatedAt:     now.Add(-24 * time.Hour),
+						},
+						{
+							ID:        "33333333-3333-3333-3333-333333333333",
+							ProjectID: "proj-1",
+							Name:      "fresh-sched",
+							CronExpr:  "0 9 * * *",
+							EventType: "message",
+							Status:    "active",
+							NextRunAt: &nextRun,
+							CreatedAt: now.Add(-1 * time.Hour),
+						},
+					},
+					TotalCount: 3,
+					ServerTime: now,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}, hubsync.CredentialKindOAuth)
+
+		out := captureStdout(t, func() {
+			require.NoError(t, scheduleListViaHub(context.Background(), hubCtx, "proj-1"))
+		})
+		assert.Contains(t, out, "LAST RUN")
+		assert.Contains(t, out, "ERRORS")
+		assert.Contains(t, out, "5m ago (error)")
+		assert.Contains(t, out, "10m ago (success)")
+		assert.Regexp(t, `nightly-wake.*5m ago \(error\)\s+3\s+active`, out)
+		assert.Regexp(t, `healthy-check.*10m ago \(success\)\s+0\s+active`, out)
+		assert.Regexp(t, `fresh-sched.*-\s+0\s+active`, out)
+	})
+
+	t.Run("--status waiting passes query param and renders waiting events", func(t *testing.T) {
+		outputFormat = ""
+		scheduleStatus = "waiting"
+		scheduleType = ""
+		scheduleListType = "events"
+		scheduleListAgent = ""
+		scheduleListLimit = 50
+		scheduleListAll = false
+
+		var gotStatus string
+		hubCtx := newScheduleTestHubContext(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api/v1/projects/proj-1/scheduled-events" {
+				gotStatus = r.URL.Query().Get("status")
+				_ = json.NewEncoder(w).Encode(hubclient.ListScheduledEventsResponse{
+					Events: []hubclient.ScheduledEvent{
+						{
+							ID:            "aaaaaaaa-1111-2222-3333-444444444444",
+							ProjectID:     "proj-1",
+							Name:          "deferred-wake",
+							EventType:     "message",
+							FireAt:        fiveMinAgo,
+							Payload:       `{"agentName":"worker-1","message":"wake up","wake":true}`,
+							Status:        "waiting",
+							CreatedAt:     tenMinAgo,
+							RetryCount:    2,
+							FailureReason: "broker_capacity",
+						},
+					},
+					TotalCount: 1,
+					ServerTime: now,
+				})
+				return
+			}
+			http.NotFound(w, r)
+		}, hubsync.CredentialKindOAuth)
+
+		out := captureStdout(t, func() {
+			require.NoError(t, scheduleListViaHub(context.Background(), hubCtx, "proj-1"))
+		})
+		assert.Equal(t, "waiting", gotStatus)
+		assert.Contains(t, out, "deferred-wake")
+		assert.Contains(t, out, "waiting")
+
+		statusFlag := scheduleListCmd.Flags().Lookup("status")
+		require.NotNil(t, statusFlag)
+		assert.Contains(t, statusFlag.Usage, "waiting")
+	})
+}
+
+func TestSchedulePrintEventDetail_RetryAndReasonFields(t *testing.T) {
+	now := time.Now().UTC()
+	nextRetry := now.Add(2 * time.Minute)
+	deadline := now.Add(25 * time.Minute)
+
+	t.Run("waiting event prints retries, next retry, retry until, and reason", func(t *testing.T) {
+		evt := &hubclient.ScheduledEvent{
+			ID:              "evt-wait-1",
+			ProjectID:       "proj-1",
+			EventType:       "message",
+			FireAt:          now.Add(-5 * time.Minute),
+			Payload:         `{"agentName":"worker-1","message":"ping","wake":true}`,
+			Status:          "waiting",
+			CreatedAt:       now.Add(-10 * time.Minute),
+			RetryCount:      3,
+			NextRetryAt:     &nextRetry,
+			RetryDeadlineAt: &deadline,
+			FailureReason:   "broker_capacity",
+			Error:           "failed to wake agent worker-1: quota_exceeded: broker at capacity",
+		}
+		out := captureStdout(t, func() { printEventDetail(evt) })
+		assert.Contains(t, out, "Status:     waiting")
+		assert.Contains(t, out, "Retries:     3")
+		assert.Contains(t, out, "Next Retry:")
+		assert.Contains(t, out, "Retry Until:")
+		assert.Contains(t, out, "Reason:      broker_capacity")
+	})
+
+	t.Run("failed event prints retries, retry until, and reason without next retry", func(t *testing.T) {
+		evt := &hubclient.ScheduledEvent{
+			ID:              "evt-fail-1",
+			ProjectID:       "proj-1",
+			EventType:       "message",
+			FireAt:          now.Add(-35 * time.Minute),
+			Payload:         `{"agentName":"worker-1","message":"ping","wake":true}`,
+			Status:          "failed",
+			CreatedAt:       now.Add(-40 * time.Minute),
+			RetryCount:      6,
+			NextRetryAt:     &nextRetry,
+			RetryDeadlineAt: &deadline,
+			FailureReason:   "broker_capacity",
+			Error:           "scheduled wake failed after 6 retries over 30m",
+		}
+		out := captureStdout(t, func() { printEventDetail(evt) })
+		assert.Contains(t, out, "Retries:     6")
+		assert.NotContains(t, out, "Next Retry:")
+		assert.Contains(t, out, "Retry Until:")
+		assert.Contains(t, out, "Reason:      broker_capacity")
+	})
+
+	t.Run("normal pending event omits retry and reason lines", func(t *testing.T) {
+		evt := &hubclient.ScheduledEvent{
+			ID:        "evt-pend-1",
+			ProjectID: "proj-1",
+			EventType: "message",
+			FireAt:    now.Add(10 * time.Minute),
+			Payload:   `{"agentName":"worker-1","message":"ping"}`,
+			Status:    "pending",
+			CreatedAt: now,
+		}
+		out := captureStdout(t, func() { printEventDetail(evt) })
+		assert.NotContains(t, out, "Retries:")
+		assert.NotContains(t, out, "Next Retry:")
+		assert.NotContains(t, out, "Retry Until:")
+		assert.NotContains(t, out, "Reason:")
+	})
+}
+
+func TestSchedulePrintHistory_WaitingRetriesAndFailureReason(t *testing.T) {
+	now := time.Now().UTC()
+	firedAt := now.Add(-2 * time.Minute)
+
+	out := captureStdout(t, func() {
+		printScheduleHistory([]hubclient.ScheduledEvent{
+			{
+				ID:            "11111111-aaaa-bbbb-cccc-111111111111",
+				EventType:     "message",
+				Status:        "waiting",
+				RetryCount:    2,
+				FailureReason: "broker_capacity",
+				Error:         "broker at capacity",
+			},
+			{
+				ID:            "22222222-aaaa-bbbb-cccc-222222222222",
+				EventType:     "message",
+				Status:        "failed",
+				FiredAt:       &firedAt,
+				RetryCount:    6,
+				FailureReason: "broker_capacity",
+				Error:         "exhausted 30m retry window",
+			},
+			{
+				ID:            "33333333-aaaa-bbbb-cccc-333333333333",
+				EventType:     "message",
+				Status:        "expired",
+				FiredAt:       &firedAt,
+				RetryCount:    1,
+				FailureReason: "superseded",
+			},
+			{
+				ID:        "44444444-aaaa-bbbb-cccc-444444444444",
+				EventType: "message",
+				Status:    "fired",
+				FiredAt:   &firedAt,
+			},
+		})
+	})
+
+	assert.Contains(t, out, "waiting (broker_capacity, 2 retries)")
+	assert.Contains(t, out, "failed (broker_capacity, 6 retries)")
+	assert.Contains(t, out, "expired (superseded, 1 retry)")
+	assert.Regexp(t, `44444444\s+fired\s+2m ago`, out)
+}
+
+func TestScheduleCancel_WaitingEventByName(t *testing.T) {
+	now := time.Now().UTC()
+	waitID := "cccccccc-1111-2222-3333-444444444444"
+	var cancelledID string
+
+	hubCtx := newScheduleTestHubContext(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/scheduled-events":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.ListScheduledEventsResponse{
+				Events: []hubclient.ScheduledEvent{
+					{
+						ID:        waitID,
+						ProjectID: "proj-1",
+						Name:      "blocked-wake",
+						EventType: "message",
+						FireAt:    now.Add(-3 * time.Minute),
+						Status:    "waiting",
+						CreatedAt: now.Add(-5 * time.Minute),
+					},
+				},
+				TotalCount: 1,
+				ServerTime: now,
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/projects/proj-1/scheduled-events/"+waitID:
+			cancelledID = waitID
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}, hubsync.CredentialKindOAuth)
+
+	_ = captureStdout(t, func() {
+		require.NoError(t, scheduleCancelViaHub(context.Background(), hubCtx, "proj-1", "blocked-wake"))
+	})
+	assert.Equal(t, waitID, cancelledID)
+}
