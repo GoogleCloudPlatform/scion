@@ -8115,7 +8115,7 @@ func (s *Server) resolveScheduledRuntimeBroker(ctx context.Context, project *sto
 	if err != nil {
 		return "", fmt.Errorf("failed to list available runtime brokers for project %q: %w", project.ID, err)
 	}
-	brokerID, refusal, policyErr := s.selectProjectRuntimeBrokerInternal(ctx, project, allProviders, availableBrokers)
+	sel, refusal, policyErr := s.selectProjectRuntimeBrokerInternal(ctx, project, allProviders, availableBrokers)
 	if policyErr != nil {
 		logBrokerPolicyDenial(ctx, policyErr.Operation, policyErr.Broker)
 		return "", errors.New(policyErr.Error())
@@ -8123,7 +8123,7 @@ func (s *Server) resolveScheduledRuntimeBroker(ctx context.Context, project *sto
 	if refusal != "" {
 		return "", fmt.Errorf("%s; %s", refusal, scheduledBrokerRemedy(project, len(allProviders)))
 	}
-	return brokerID, nil
+	return sel.BrokerID, nil
 }
 
 // Remedies a schedule owner can act on when a scheduled fire selects no

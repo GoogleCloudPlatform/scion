@@ -81,9 +81,9 @@ func TestResolveRuntimeBroker_UnknownBroker_NoUsableBrokers(t *testing.T) {
 	require.NoError(t, s.CreateProject(ctx, project))
 
 	w := httptest.NewRecorder()
-	brokerID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "ghost", project)
+	sel, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "ghost", project)
 	require.Error(t, err)
-	assert.Empty(t, brokerID)
+	assert.Empty(t, sel.BrokerID)
 	require.Equal(t, http.StatusNotFound, w.Code)
 	var resp ErrorResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
@@ -113,9 +113,9 @@ func TestResolveRuntimeBroker_ExistingOfflineProvider_Returns503(t *testing.T) {
 
 	for _, ref := range []string{offline.ID, offline.Name, offline.Slug} {
 		w := httptest.NewRecorder()
-		brokerID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, ref, project)
+		sel, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, ref, project)
 		require.Error(t, err, "ref=%q", ref)
-		assert.Empty(t, brokerID, "ref=%q", ref)
+		assert.Empty(t, sel.BrokerID, "ref=%q", ref)
 		require.Equal(t, http.StatusServiceUnavailable, w.Code, "ref=%q", ref)
 		var resp ErrorResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
@@ -169,9 +169,9 @@ func TestResolveRuntimeBroker_ExistingOfflineNonProvider_Returns503NoLink(t *tes
 	require.NoError(t, s.CreateRuntimeBroker(ctx, offline))
 
 	w := httptest.NewRecorder()
-	brokerID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, offline.Slug, project)
+	sel, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, offline.Slug, project)
 	require.Error(t, err)
-	assert.Empty(t, brokerID)
+	assert.Empty(t, sel.BrokerID)
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 
 	_, err = s.GetProjectProvider(ctx, project.ID, offline.ID)
@@ -197,9 +197,9 @@ func TestResolveRuntimeBroker_ExplicitSlugNotYetProvider_RefusesNotLinked(t *tes
 
 	w := httptest.NewRecorder()
 	callerCtx := devUserContext(ctx)
-	brokerID, err := srv.resolveRuntimeBroker(callerCtx, w, "slug-only-broker", project)
+	sel, err := srv.resolveRuntimeBroker(callerCtx, w, "slug-only-broker", project)
 	require.Error(t, err)
-	assert.Empty(t, brokerID)
+	assert.Empty(t, sel.BrokerID)
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), ErrCodeRuntimeBrokerNotLinked)
 
@@ -253,9 +253,9 @@ func TestResolveRuntimeBroker_ProviderCaseVariant_DoesNotRelink(t *testing.T) {
 	for caller, cctx := range callers {
 		for _, ref := range []string{"CASE-BROKER", "CASE BROKER", "case broker"} {
 			w := httptest.NewRecorder()
-			brokerID, err := srv.resolveRuntimeBroker(cctx, w, ref, project)
+			sel, err := srv.resolveRuntimeBroker(cctx, w, ref, project)
 			require.NoError(t, err, "caller=%s ref=%q body=%s", caller, ref, w.Body.String())
-			assert.Equal(t, broker.ID, brokerID, "caller=%s ref=%q", caller, ref)
+			assert.Equal(t, broker.ID, sel.BrokerID, "caller=%s ref=%q", caller, ref)
 
 			provider, err := s.GetProjectProvider(ctx, project.ID, broker.ID)
 			require.NoError(t, err)
@@ -371,9 +371,9 @@ func TestResolveRuntimeBroker_RenamedProvider_DoesNotRelink(t *testing.T) {
 	for caller, cctx := range callers {
 		for _, ref := range []string{"New Name", "new name"} {
 			w := httptest.NewRecorder()
-			brokerID, err := srv.resolveRuntimeBroker(cctx, w, ref, project)
+			sel, err := srv.resolveRuntimeBroker(cctx, w, ref, project)
 			require.NoError(t, err, "caller=%s ref=%q body=%s", caller, ref, w.Body.String())
-			assert.Equal(t, broker.ID, brokerID, "caller=%s ref=%q", caller, ref)
+			assert.Equal(t, broker.ID, sel.BrokerID, "caller=%s ref=%q", caller, ref)
 
 			provider, err := s.GetProjectProvider(ctx, project.ID, broker.ID)
 			require.NoError(t, err)
@@ -431,14 +431,14 @@ func TestResolveRuntimeBroker_RenamedProvider_StaleNameDoesNotMatch(t *testing.T
 		}))
 
 		w := httptest.NewRecorder()
-		gotID, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "Alpha", project)
+		got, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "Alpha", project)
 		require.NoError(t, err, w.Body.String())
-		assert.Equal(t, brokerB.ID, gotID, "old name must resolve to broker B, not renamed broker A")
+		assert.Equal(t, brokerB.ID, got.BrokerID, "old name must resolve to broker B, not renamed broker A")
 
 		w2 := httptest.NewRecorder()
-		gotRenamedID, err := srv.resolveRuntimeBroker(memberContext(ctx), w2, "Alpha Renamed", project)
+		gotRenamed, err := srv.resolveRuntimeBroker(memberContext(ctx), w2, "Alpha Renamed", project)
 		require.NoError(t, err, w2.Body.String())
-		assert.Equal(t, brokerA.ID, gotRenamedID, "new name must resolve to renamed broker A")
+		assert.Equal(t, brokerA.ID, gotRenamed.BrokerID, "new name must resolve to renamed broker A")
 	})
 
 	t.Run("old name reused by unlinked broker refuses 422", func(t *testing.T) {
@@ -468,9 +468,9 @@ func TestResolveRuntimeBroker_RenamedProvider_StaleNameDoesNotMatch(t *testing.T
 		require.NoError(t, s.CreateRuntimeBroker(ctx, brokerB))
 
 		w := httptest.NewRecorder()
-		gotID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "Beta", project)
+		got, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "Beta", project)
 		require.Error(t, err)
-		assert.Empty(t, gotID)
+		assert.Empty(t, got.BrokerID)
 		require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 
 		_, err = s.GetProjectProvider(ctx, project.ID, brokerB.ID)
@@ -500,9 +500,9 @@ func TestResolveRuntimeBroker_RenamedProvider_StaleNameDoesNotMatch(t *testing.T
 		require.NoError(t, s.UpdateRuntimeBroker(ctx, brokerA))
 
 		w := httptest.NewRecorder()
-		gotID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "Gamma", project)
+		got, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "Gamma", project)
 		require.Error(t, err)
-		assert.Empty(t, gotID)
+		assert.Empty(t, got.BrokerID)
 		assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 	})
 
@@ -550,16 +550,16 @@ func TestResolveRuntimeBroker_RenamedProvider_StaleNameDoesNotMatch(t *testing.T
 		fault.Arm()
 
 		w := httptest.NewRecorder()
-		gotID, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "Delta", project)
+		got, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "Delta", project)
 		require.NoError(t, err, w.Body.String())
-		assert.Equal(t, brokerB.ID, gotID, "missing broker record must be skipped so matching live broker B resolves")
+		assert.Equal(t, brokerB.ID, got.BrokerID, "missing broker record must be skipped so matching live broker B resolves")
 
 		// A missing record with no other live match must not fall back to its
 		// stale p.BrokerName.
 		w2 := httptest.NewRecorder()
-		gotID2, err := srv.resolveRuntimeBroker(devUserContext(ctx), w2, "StaleDelta", project)
+		got2, err := srv.resolveRuntimeBroker(devUserContext(ctx), w2, "StaleDelta", project)
 		require.Error(t, err)
-		assert.Empty(t, gotID2)
+		assert.Empty(t, got2.BrokerID)
 		assert.Equal(t, http.StatusNotFound, w2.Code, w2.Body.String())
 	})
 
@@ -610,9 +610,9 @@ func TestResolveRuntimeBroker_RenamedProvider_StaleNameDoesNotMatch(t *testing.T
 		require.NoError(t, s.UpdateRuntimeBroker(ctx, later))
 
 		w := httptest.NewRecorder()
-		gotID, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "shared-ref", project)
+		got, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "shared-ref", project)
 		require.NoError(t, err, w.Body.String())
-		assert.Equal(t, later.ID, gotID, "live Name match on later provider must win over live Slug match on earlier provider")
+		assert.Equal(t, later.ID, got.BrokerID, "live Name match on later provider must win over live Slug match on earlier provider")
 	})
 }
 
@@ -653,9 +653,9 @@ func TestResolveRuntimeBroker_NoRuntimeBroker_ListsOnlyUsableBrokers(t *testing.
 	resolve422 := func(t *testing.T, project *store.Project) ErrorResponse {
 		t.Helper()
 		w := httptest.NewRecorder()
-		brokerID, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "", project)
+		sel, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "", project)
 		require.Error(t, err)
-		assert.Empty(t, brokerID)
+		assert.Empty(t, sel.BrokerID)
 		require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 		var resp ErrorResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
@@ -789,9 +789,9 @@ func TestResolveRuntimeBroker_UniqueNamePrefix(t *testing.T) {
 	for caller, cctx := range callers {
 		for _, ref := range []string{"GPU US", "gpu us", "gpu-us"} {
 			w := httptest.NewRecorder()
-			brokerID, err := srv.resolveRuntimeBroker(cctx, w, ref, project)
+			sel, err := srv.resolveRuntimeBroker(cctx, w, ref, project)
 			require.NoError(t, err, "caller=%s ref=%q body=%s", caller, ref, w.Body.String())
-			assert.Equal(t, linked.ID, brokerID, "caller=%s ref=%q", caller, ref)
+			assert.Equal(t, linked.ID, sel.BrokerID, "caller=%s ref=%q", caller, ref)
 
 			provider, err := s.GetProjectProvider(ctx, project.ID, linked.ID)
 			require.NoError(t, err)
@@ -808,9 +808,9 @@ func TestResolveRuntimeBroker_UniqueNamePrefix(t *testing.T) {
 	require.NoError(t, s.CreateRuntimeBroker(ctx, unlinked))
 
 	w := httptest.NewRecorder()
-	brokerID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "TPU Europe", project)
+	sel, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "TPU Europe", project)
 	require.Error(t, err)
-	assert.Empty(t, brokerID)
+	assert.Empty(t, sel.BrokerID)
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	_, err = s.GetProjectProvider(ctx, project.ID, unlinked.ID)
 	assert.True(t, errors.Is(err, store.ErrNotFound), "unique prefix on unlinked broker must not auto-link")
@@ -854,15 +854,15 @@ func TestResolveRuntimeBroker_ExactMatchBeatsPrefix(t *testing.T) {
 
 	// "gpu" matches shortBroker exactly, so it is not rejected as ambiguous.
 	w := httptest.NewRecorder()
-	brokerID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "gpu", project)
+	sel, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "gpu", project)
 	require.NoError(t, err, w.Body.String())
-	assert.Equal(t, shortBroker.ID, brokerID)
+	assert.Equal(t, shortBroker.ID, sel.BrokerID)
 
 	// "gpu-" only matches longBroker by prefix.
 	w = httptest.NewRecorder()
-	brokerID, err = srv.resolveRuntimeBroker(devUserContext(ctx), w, "gpu-", project)
+	sel, err = srv.resolveRuntimeBroker(devUserContext(ctx), w, "gpu-", project)
 	require.NoError(t, err, w.Body.String())
-	assert.Equal(t, longBroker.ID, brokerID)
+	assert.Equal(t, longBroker.ID, sel.BrokerID)
 }
 
 // An ambiguous prefix fails with 409 runtime_broker_ambiguous and suggests
@@ -904,9 +904,9 @@ func TestResolveRuntimeBroker_AmbiguousPrefix_Returns409(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	brokerID, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "gpu-us", project)
+	sel, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "gpu-us", project)
 	require.Error(t, err)
-	assert.Empty(t, brokerID)
+	assert.Empty(t, sel.BrokerID)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 
 	var resp ErrorResponse
@@ -937,14 +937,14 @@ func TestResolveRuntimeBroker_AmbiguousPrefix_Returns409(t *testing.T) {
 	}
 
 	w = httptest.NewRecorder()
-	brokerID, err = srv.resolveRuntimeBroker(memberContext(ctx), w, "priv-", project)
+	sel, err = srv.resolveRuntimeBroker(memberContext(ctx), w, "priv-", project)
 	require.NoError(t, err, w.Body.String())
-	assert.Equal(t, solo.ID, brokerID)
+	assert.Equal(t, solo.ID, sel.BrokerID)
 
 	w = httptest.NewRecorder()
-	brokerID, err = srv.resolveRuntimeBroker(memberContext(ctx), w, "priv-hid", project)
+	sel, err = srv.resolveRuntimeBroker(memberContext(ctx), w, "priv-hid", project)
 	require.Error(t, err)
-	assert.Empty(t, brokerID)
+	assert.Empty(t, sel.BrokerID)
 	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 	assert.NotContains(t, w.Body.String(), "priv-hidden")
 }

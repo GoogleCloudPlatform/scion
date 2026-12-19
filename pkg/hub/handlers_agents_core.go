@@ -665,6 +665,10 @@ type CreateAgentResponse struct {
 	// TrajectoryCapture reports the effective Track 2 capture policy for the
 	// agent's project when experiment tokenomics.trajectory_capture is on.
 	TrajectoryCapture *telemetrycontract.TrajectoryCapturePolicyStatus `json:"trajectory_capture,omitempty"`
+	// BrokerSelectionTier reports which precedence tier chose the agent's
+	// runtime broker: "explicit", "project_default", "hub_default", or "auto".
+	// Omitted for managed (hub-direct) agents.
+	BrokerSelectionTier string `json:"brokerSelectionTier,omitempty"`
 }
 
 func (s *Server) trajectoryCaptureStatusForProject(ctx context.Context, project *store.Project) *telemetrycontract.TrajectoryCapturePolicyStatus {
@@ -2558,13 +2562,15 @@ func (s *Server) createAgentInProject(
 
 	// Resolve the runtime broker unless this is a hub-direct managed agent,
 	// which executes directly via the Hub's managed backend without a Runtime Broker.
+	var brokerSel brokerSelectionResult
 	var runtimeBrokerID string
 	if !req.ManagedAgent {
-		runtimeBrokerID, err = s.resolveRuntimeBroker(ctx, w, req.RuntimeBrokerID, project)
+		brokerSel, err = s.resolveRuntimeBroker(ctx, w, req.RuntimeBrokerID, project)
 		if err != nil {
 			// Error response already written by resolveRuntimeBroker
 			return
 		}
+		runtimeBrokerID = brokerSel.BrokerID
 
 		// Enforce broker-level dispatch authorization: an auto-provide broker, a
 		// broker associated with this project with its owner's consent, or
@@ -3669,6 +3675,9 @@ func (s *Server) createAgentInProject(
 	// is ignored with a warning rather than rejected: a 400 would break
 	// `scion start` run from a linked non-git directory.
 	var warnings []string
+	if brokerSel.HubDefaultFallback != "" {
+		warnings = append(warnings, brokerSel.HubDefaultFallback)
+	}
 	if roleCapWarn != "" {
 		s.agentLifecycleLog.Info("Agent role capped by UAT delegation ceiling",
 			"agent_id", agent.ID, "project_id", project.ID, "effective_role", effectiveRole, "warning", roleCapWarn)
@@ -3766,11 +3775,12 @@ func (s *Server) createAgentInProject(
 			}
 
 			writeJSON(w, http.StatusCreated, CreateAgentResponse{
-				Agent:             redactedAgentCopy(ctx, s, agent),
-				Warnings:          warnings,
-				UploadURLs:        uploadURLs,
-				Expires:           &expires,
-				TrajectoryCapture: s.trajectoryCaptureStatusForProject(ctx, project),
+				Agent:               redactedAgentCopy(ctx, s, agent),
+				Warnings:            warnings,
+				UploadURLs:          uploadURLs,
+				Expires:             &expires,
+				TrajectoryCapture:   s.trajectoryCaptureStatusForProject(ctx, project),
+				BrokerSelectionTier: brokerSel.Tier,
 			})
 			return
 		}
@@ -4074,10 +4084,11 @@ func (s *Server) createAgentInProject(
 					}
 
 					writeJSON(w, http.StatusAccepted, CreateAgentResponse{
-						Agent:             redactedAgentCopy(ctx, s, agent),
-						Warnings:          append(warnings, dispatchWarns.Warnings()...),
-						EnvGather:         hubEnvGather,
-						TrajectoryCapture: s.trajectoryCaptureStatusForProject(ctx, project),
+						Agent:               redactedAgentCopy(ctx, s, agent),
+						Warnings:            append(warnings, dispatchWarns.Warnings()...),
+						EnvGather:           hubEnvGather,
+						TrajectoryCapture:   s.trajectoryCaptureStatusForProject(ctx, project),
+						BrokerSelectionTier: brokerSel.Tier,
 					})
 					return
 				}
@@ -4295,10 +4306,11 @@ func (s *Server) createAgentInProject(
 	}
 
 	writeJSON(w, http.StatusCreated, CreateAgentResponse{
-		Agent:             redactedAgentCopy(ctx, s, agent),
-		Warnings:          append(warnings, dispatchWarns.Warnings()...),
-		Provisioned:       provisioned,
-		TrajectoryCapture: s.trajectoryCaptureStatusForProject(ctx, project),
+		Agent:               redactedAgentCopy(ctx, s, agent),
+		Warnings:            append(warnings, dispatchWarns.Warnings()...),
+		Provisioned:         provisioned,
+		TrajectoryCapture:   s.trajectoryCaptureStatusForProject(ctx, project),
+		BrokerSelectionTier: brokerSel.Tier,
 	})
 }
 

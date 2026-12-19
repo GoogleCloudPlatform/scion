@@ -376,6 +376,11 @@ type CreateAgentResponse struct {
 	// TrajectoryCapture reports the effective Track 2 trajectory capture policy
 	// for the agent's project when experiment tokenomics.trajectory_capture is on.
 	TrajectoryCapture *telemetrycontract.TrajectoryCapturePolicyStatus `json:"trajectory_capture,omitempty"`
+
+	// BrokerSelectionTier reports which precedence tier chose the agent's
+	// runtime broker: "explicit", "project_default", "hub_default", or "auto".
+	// Omitted for managed (hub-direct) agents.
+	BrokerSelectionTier string `json:"brokerSelectionTier,omitempty"`
 }
 
 // EnvGatherResponse contains env requirements returned by the Hub when the
