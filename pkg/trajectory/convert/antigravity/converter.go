@@ -154,6 +154,19 @@ type classifiedFile struct {
 	convID string
 }
 
+type usageEmitter interface {
+	Sessions() *kit.SessionTracker
+	EmitUsage(telemetrycontract.UsageRecordInput) error
+}
+
+type transcriptProcessor func(
+	ctx context.Context,
+	sess *kit.Session,
+	file convert.File,
+	dbUsageByIdx map[int64][]dbStepUsage,
+	emittedKeys *kit.BoundedSet,
+) error
+
 // Convert transforms a run's Antigravity SQLite conversation snapshots and
 // brain transcript_full.jsonl files into canonical Track 2 L1 records.
 func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(convert.Record) error) error {
@@ -167,6 +180,28 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		return err
 	}
 
+	agentVersion, err := runConvert(ctx, in, em, c.opts, func(
+		ctx context.Context,
+		sess *kit.Session,
+		file convert.File,
+		dbUsageByIdx map[int64][]dbStepUsage,
+		emittedKeys *kit.BoundedSet,
+	) error {
+		return c.processTranscriptFile(ctx, em, sess, file, dbUsageByIdx, emittedKeys)
+	})
+	if err != nil {
+		return err
+	}
+	return em.EmitAllSessionMeta(agentVersion, nil)
+}
+
+func runConvert(
+	ctx context.Context,
+	in convert.Input,
+	em usageEmitter,
+	opts Options,
+	processTranscript transcriptProcessor,
+) (string, error) {
 	sorted := kit.SortFiles(in.Files)
 
 	// Classify files into DB snapshots vs JSONL transcripts. For each .db
@@ -235,7 +270,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	// via DedupeUnverified.
 	resolvedVersion := strings.TrimSpace(in.HarnessVersion)
 
-	remainingWorkDirBytes := c.opts.MaxWorkDirBytes
+	remainingWorkDirBytes := opts.MaxWorkDirBytes
 	if remainingWorkDirBytes <= 0 {
 		remainingWorkDirBytes = defaultMaxWorkDirBytes
 	}
@@ -254,7 +289,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 
 	for _, grp := range dbGroups {
 		if err := ctx.Err(); err != nil {
-			return err
+			return "", err
 		}
 		relPath := prefPathByID[grp.convID]
 		sess := em.Sessions().Ensure(grp.convID, relPath, false, "", "")
@@ -273,9 +308,9 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 			return grp.gens[i].Generation > grp.gens[j].Generation
 		})
 		for _, genFile := range grp.gens {
-			decoded, err := c.processDBFile(ctx, em, sess, genFile, resolvedVersion, in.WorkDir, &remainingWorkDirBytes, sharedDedupe, joinMap)
+			decoded, err := processDBFile(ctx, em, sess, genFile, resolvedVersion, in.WorkDir, opts.MaxSnapshotBytes, &remainingWorkDirBytes, sharedDedupe, joinMap)
 			if err != nil {
-				return err
+				return "", err
 			}
 			if decoded || strings.TrimSpace(in.WorkDir) == "" {
 				break
@@ -288,12 +323,12 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	sharedDedupe = nil
 
 	// Phase 2: Stream all transcript_full.jsonl files in deterministic sorted
-	// (NativeRelativePath, Generation) order, emitting ATIF-v1.8 steps and
+	// (NativeRelativePath, Generation) order, emitting ATIF steps and
 	// joining DB metrics when present.
 	emittedKeysBySess := make(map[string]*kit.BoundedSet)
 	for i, cf := range transcripts {
 		if err := ctx.Err(); err != nil {
-			return err
+			return "", err
 		}
 		relPath := prefPathByID[cf.convID]
 		sess := em.Sessions().Ensure(cf.convID, relPath, false, "", "")
@@ -302,8 +337,8 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 			emittedKeys = kit.NewBoundedSet(maxEmittedKeysPerSession)
 			emittedKeysBySess[sess.SessionID] = emittedKeys
 		}
-		if err := c.processTranscriptFile(ctx, em, sess, cf.file, dbUsageBySession[sess.SessionID], emittedKeys); err != nil {
-			return err
+		if err := processTranscript(ctx, sess, cf.file, dbUsageBySession[sess.SessionID], emittedKeys); err != nil {
+			return "", err
 		}
 		// Release per-session DB join map once all transcripts for this convID
 		// have been processed (sorted order groups identical relPaths together).
@@ -312,21 +347,22 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		}
 	}
 
-	// Phase 3: Emit exactly one session_meta per session_id across the run.
+	// Phase 3: Return resolved agent version for session_meta emission.
 	agentVersion := agydecode.NormalizeVersion(resolvedVersion)
 	if agentVersion == "" && resolvedVersion != "" {
 		agentVersion = kit.CapIdentifier(resolvedVersion, kit.DefaultMaxIdentifierBytes)
 	}
-	return em.EmitAllSessionMeta(agentVersion, nil)
+	return agentVersion, nil
 }
 
-func (c *Converter) processDBFile(
+func processDBFile(
 	ctx context.Context,
-	em *kit.Emitter,
+	em usageEmitter,
 	sess *kit.Session,
 	file convert.File,
 	harnessVersion string,
 	workDir string,
+	maxSnapshotBytes int64,
 	remainingWorkDirBytes *int64,
 	sharedDedupe *agydecode.DedupeState,
 	dbUsageBySession map[string]map[int64][]dbStepUsage,
@@ -340,7 +376,7 @@ func (c *Converter) processDBFile(
 	// Materialize snapshot (vacuum_into or raw_copy_tar) into a private 0700
 	// subdirectory of workDir and run PRAGMA integrity_check before decoding.
 	// If workDir is empty, materializeSnapshot fails without writing outside it.
-	snap, err := materializeSnapshot(ctx, file.Reader, file.SnapshotMethod, file.Size, sess.SessionID, workDir, c.opts.MaxSnapshotBytes, remainingWorkDirBytes)
+	snap, err := materializeSnapshot(ctx, file.Reader, file.SnapshotMethod, file.Size, sess.SessionID, workDir, maxSnapshotBytes, remainingWorkDirBytes)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return false, err
