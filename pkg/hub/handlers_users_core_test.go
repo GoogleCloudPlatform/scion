@@ -18,6 +18,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -165,4 +166,103 @@ func TestUpdateUser_PromoteSuperAdminRoleLookupNilOrErrorIsInternalError(t *test
 			assert.Equal(t, store.UserRoleMember, got.Role, "failed promotion must leave user role unchanged")
 		})
 	}
+}
+
+func TestUsersCore_ReadTimeSanitizeAvatarURL(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	const (
+		safeAvatar  = "https://lh3.googleusercontent.com/a/valid-avatar"
+		graphAvatar = "https://graph.microsoft.com/v1.0/me/photo/$value"
+		httpAvatar  = "http://example.com/avatar.png"
+	)
+
+	safeUser := &store.User{
+		ID:          tid("user-avatar-safe"),
+		Email:       "avatar-safe@example.com",
+		DisplayName: "Safe Avatar",
+		AvatarURL:   safeAvatar,
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	graphUser := &store.User{
+		ID:          tid("user-avatar-graph"),
+		Email:       "avatar-graph@example.com",
+		DisplayName: "Graph Avatar",
+		AvatarURL:   graphAvatar,
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	httpUser := &store.User{
+		ID:          tid("user-avatar-http"),
+		Email:       "avatar-http@example.com",
+		DisplayName: "HTTP Avatar",
+		AvatarURL:   httpAvatar,
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	require.NoError(t, s.CreateUser(ctx, safeUser))
+	require.NoError(t, s.CreateUser(ctx, graphUser))
+	require.NoError(t, s.CreateUser(ctx, httpUser))
+
+	t.Run("listUsers", func(t *testing.T) {
+		rec := doRequest(t, srv, http.MethodGet, "/api/v1/users", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp ListUsersResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+		byID := make(map[string]string, len(resp.Users))
+		for _, u := range resp.Users {
+			byID[u.ID] = u.AvatarURL
+		}
+		assert.Equal(t, safeAvatar, byID[safeUser.ID])
+		assert.Equal(t, "", byID[graphUser.ID])
+		assert.Equal(t, "", byID[httpUser.ID])
+	})
+
+	t.Run("getUser", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			id   string
+			want string
+		}{
+			{name: "safe", id: safeUser.ID, want: safeAvatar},
+			{name: "graph", id: graphUser.ID, want: ""},
+			{name: "http", id: httpUser.ID, want: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := doRequest(t, srv, http.MethodGet, "/api/v1/users/"+tc.id, nil)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				var resp UserWithCapabilities
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+				assert.Equal(t, tc.want, resp.AvatarURL)
+			})
+		}
+	})
+
+	t.Run("updateUser", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			id      string
+			newName string
+			want    string
+		}{
+			{name: "safe", id: safeUser.ID, newName: "Safe Avatar Updated", want: safeAvatar},
+			{name: "graph", id: graphUser.ID, newName: "Graph Avatar Updated", want: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := doRequest(t, srv, http.MethodPatch, "/api/v1/users/"+tc.id, map[string]string{
+					"displayName": tc.newName,
+				})
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				var resp UserWithCapabilities
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+				assert.Equal(t, tc.want, resp.AvatarURL)
+			})
+		}
+	})
 }

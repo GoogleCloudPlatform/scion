@@ -5833,7 +5833,7 @@ func (s *Server) handleSpaceMembers(w http.ResponseWriter, r *http.Request, proj
 			ID:          u.ID,
 			DisplayName: u.DisplayName,
 			Email:       u.Email,
-			AvatarURL:   u.AvatarURL,
+			AvatarURL:   sanitizeAvatarURL(u.AvatarURL),
 			Role:        m.role,
 		}
 		if pm != nil {
