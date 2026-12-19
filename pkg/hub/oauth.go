@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -1202,14 +1203,14 @@ func isUnauthenticatedAvatarURL(rawURL string) bool {
 	if err != nil {
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
+	host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
 	return host == "graph.microsoft.com" || strings.HasSuffix(host, ".graph.microsoft.com")
 }
 
 // sanitizeAvatarURL returns a trimmed HTTPS avatar URL, or "" if rawURL is
-// empty, malformed, contains control characters or userinfo, does not use the
-// https scheme with a non-empty host, or points to a known authentication-gated
-// avatar endpoint.
+// empty, malformed, contains control characters, quotes, angle brackets,
+// internal whitespace, or userinfo, does not use the https scheme with a
+// non-empty host, or points to a known authentication-gated avatar endpoint.
 func sanitizeAvatarURL(rawURL string) string {
 	for i := 0; i < len(rawURL); i++ {
 		if rawURL[i] < 0x20 || rawURL[i] == 0x7f {
@@ -1219,6 +1220,11 @@ func sanitizeAvatarURL(rawURL string) string {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
 		return ""
+	}
+	for _, r := range trimmed {
+		if unicode.IsSpace(r) || r == '"' || r == '\'' || r == '<' || r == '>' {
+			return ""
+		}
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {

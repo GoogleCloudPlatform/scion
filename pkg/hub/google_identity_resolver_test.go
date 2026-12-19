@@ -300,3 +300,66 @@ func TestGoogleIdentityResolver_Resolve_ExistingUserByEmail_Links(t *testing.T) 
 		t.Fatalf("expected exactly 1 binding in the store, got %d", bindingCount)
 	}
 }
+
+// TestGoogleIdentityResolver_Resolve_NewUser_SanitizesAvatarURL verifies that
+// new-user creation stores the sanitized avatar URL, matching the other user
+// provisioning paths.
+func TestGoogleIdentityResolver_Resolve_NewUser_SanitizesAvatarURL(t *testing.T) {
+	tests := []struct {
+		name      string
+		avatarURL string
+		want      string
+	}{
+		{
+			name:      "trimmed valid google avatar",
+			avatarURL: "  https://lh3.googleusercontent.com/a/ACg8ocJ-example=s96-c  ",
+			want:      "https://lh3.googleusercontent.com/a/ACg8ocJ-example=s96-c",
+		},
+		{
+			name:      "non-https url cleared",
+			avatarURL: "http://cdn.example.com/avatar.png",
+			want:      "",
+		},
+		{
+			name:      "url with quotes and angle brackets cleared",
+			avatarURL: `https://cdn.example.com/avatar.png?q="<a>"`,
+			want:      "",
+		},
+		{
+			name:      "url with internal whitespace cleared",
+			avatarURL: "https://cdn.example.com/my avatar.png",
+			want:      "",
+		},
+		{
+			name:      "trailing dot graph microsoft url cleared",
+			avatarURL: "https://graph.microsoft.com./v1.0/me/photo/$value",
+			want:      "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			userStore := newFakeUserStore()
+			extStore := newMemExtIDStore()
+			resolver := newTestResolver(userStore, extStore, alwaysAuthorized, nil)
+
+			identity := validGmailIdentity()
+			identity.AvatarURL = tc.avatarURL
+
+			user, err := resolver.Resolve(context.Background(), identity, ResolvePolicy{})
+			if err != nil {
+				t.Fatalf("Resolve() error = %v", err)
+			}
+			if user.AvatarURL != tc.want {
+				t.Errorf("returned user.AvatarURL = %q, want %q", user.AvatarURL, tc.want)
+			}
+			persisted, err := userStore.GetUserByEmail(context.Background(), identity.Email)
+			if err != nil {
+				t.Fatalf("GetUserByEmail() error = %v", err)
+			}
+			if persisted.AvatarURL != tc.want {
+				t.Errorf("persisted user.AvatarURL = %q, want %q", persisted.AvatarURL, tc.want)
+			}
+		})
+	}
+}
