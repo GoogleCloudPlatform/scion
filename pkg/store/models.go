@@ -141,6 +141,11 @@ type Agent struct {
 	// applied from a request.
 	PinnedRuntimeTarget *api.PinnedRuntimeTarget `json:"pinnedRuntimeTarget,omitempty"`
 
+	// Avatar is the resolved Hub-managed agent avatar assignment populated on
+	// API responses when Hub agent avatars are enabled; never persisted on the
+	// agents table (stored separately in agent_avatars).
+	Avatar *ResolvedAgentAvatar `json:"avatar,omitempty"`
+
 	// Enriched fields (populated by Hub when returning data, not persisted)
 	Project           string `json:"project,omitempty"`           // Project name (resolved from ProjectID)
 	ProjectSlug       string `json:"projectSlug,omitempty"`       // Project slug (resolved from ProjectID)

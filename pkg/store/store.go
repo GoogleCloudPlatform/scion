@@ -638,6 +638,9 @@ type Store interface {
 	// Agent Identity Key operations (per-project display-name / slug uniqueness)
 	AgentIdentityKeyStore
 
+	// Agent Avatar operations (stable per-agent avatar assignments)
+	AgentAvatarStore
+
 	// Mutation Audit operations (Authorization Mutation Audit Phase 1I)
 	MutationAuditStore
 
