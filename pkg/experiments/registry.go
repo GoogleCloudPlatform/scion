@@ -437,11 +437,6 @@ const ProfileDisplayName = "web.profile_display_name"
 // presentation-only: the hub is unaffected whether or not it is on.
 const TerminalKeyBar = "web.terminal_key_bar"
 
-// AgentsColumnPicker gates the column visibility picker on the hub-wide and
-// project agents list tables (ptone/scion#9577). It is web-only and
-// presentation-only: the hub is unaffected whether or not it is on.
-const AgentsColumnPicker = "web.agents_column_picker"
-
 // SecretRotation gates opt-in Hub server keyring configuration
 // (server.keyring_file, ptone/scion#1530): a hub configured with a keyring
 // file refuses to start while it is off. For the keyring it is checked once
@@ -1483,17 +1478,6 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-02-26",
 	},
 	{
-		Name:        AgentsColumnPicker,
-		Title:       "Agents list column picker",
-		Description: "Adds a column visibility picker to the hub-wide and project agents list tables so users can show or hide non-pinned columns, persisted per browser in localStorage. Web only; the hub is unaffected.",
-		Default:     false,
-		Layers:      []Layer{LayerWeb},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#9577",
-		Owner:       "web",
-		ReviewBy:    "2027-02-27",
-	},
-	{
 		Name:        ArtifactManageAccess,
 		Title:       "Manage access dialog",
 		Description: "Replaces Share, Grant review access and Retention… on the artifact page with one Manage access button and dialog for review access, link sharing and retention. Web only; the hub decides every change the same way whether or not it is on.",
@@ -2153,6 +2137,8 @@ var compiledRetired = []string{
 	"hub.flat_runtime_brokers",
 	// Graduated: graphical artifact review editor is always on (ptone/scion#5920).
 	"web.artifact_review_editor",
+	// Graduated: agents list column picker is always on (ptone/scion#12178).
+	"web.agents_column_picker",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way

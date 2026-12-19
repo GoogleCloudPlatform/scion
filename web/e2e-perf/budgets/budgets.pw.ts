@@ -45,9 +45,11 @@
  * Baselines (Chromium headless shell, one worker):
  * - domElements: measured on BASELINE_COMMIT against the built production
  *   bundle served by serve-dist.mjs; identical on all loads per view,
- *   4x-slowed loads included: grid 2209, list 2148, graph 3081. The
+ *   4x-slowed loads included: grid 2209, list 2238, graph 3081. The
  *   shared agent controls mount secondary actions and the message dialog
- *   on demand. Display preferences mount once per list or grid.
+ *   on demand. Display preferences mount once per list or grid; list view
+ *   also mounts the graduated column visibility picker (Broker and Task
+ *   hidden by default).
  * - longTasks: retained from main 48a6715 — the median of the 6 normal
  *   loads of 2 runs on main 48a6715, rounded up (grid 3-7, list 3-7,
  *   graph 4-9 per load), so that no run median (up to 7 in every view)
@@ -77,7 +79,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { median } from '../lib.mjs';
 import { loadFixture, setupBudgetMocks } from './mock-api.js';
 
-const BASELINE_COMMIT = '3771dd1d + agent list controls';
+const BASELINE_COMMIT = '8da468b1 + graduated agents column picker';
 const LOADS = 3;
 const DOM_MARGIN = 10;
 // The page's Date, a few minutes after the fixture's agent times, so
@@ -103,7 +105,7 @@ const VIEWS: ViewBudget[] = [
     view: 'list',
     selector: '.agent-table-container tbody tr',
     expected: 25,
-    baseline: { domElements: 2148, longTasks: 6 },
+    baseline: { domElements: 2238, longTasks: 6 },
   },
   {
     view: 'graph',

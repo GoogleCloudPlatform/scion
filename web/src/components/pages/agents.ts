@@ -94,7 +94,6 @@ import { agentBadges } from '../shared/agent-badges.js';
 import {
   AGENT_BADGES_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
-  agentsColumnPickerEnabled,
   isFeatureEnabled,
   neverSuspendEnabled,
 } from '../../utils/feature-flags.js';
@@ -297,7 +296,7 @@ export class ScionPageAgents extends LitElement {
   @state()
   private sortDir: SortDir = 'desc';
 
-  /** Visible columns for the hub-wide agents table, lazily loaded under `scion-columns-agents` when enabled. */
+  /** Visible columns for the hub-wide agents table, persisted under `scion-columns-agents`. */
   @state()
   private visibleColumns: Set<AgentColumnId> = defaultVisibleAgentColumns();
 
@@ -1559,7 +1558,7 @@ export class ScionPageAgents extends LitElement {
 
   override willUpdate(changed: Map<string, unknown>): void {
     super.willUpdate(changed);
-    if (agentsColumnPickerEnabled() && !this.visibleColumnsLoaded) {
+    if (!this.visibleColumnsLoaded) {
       this.visibleColumnsLoaded = true;
       this.visibleColumns = loadVisibleAgentColumns();
     }
@@ -1812,9 +1811,7 @@ export class ScionPageAgents extends LitElement {
               </sl-dropdown>
             `
           : nothing}
-        ${this.viewMode === 'list' && agentsColumnPickerEnabled()
-          ? this.renderColumnPicker()
-          : nothing}
+        ${this.viewMode === 'list' ? this.renderColumnPicker() : nothing}
       </div>
     `;
   }
@@ -2249,10 +2246,7 @@ export class ScionPageAgents extends LitElement {
     // Read once per list render, not per row (web.agent_badges, ptone/scion#5503).
     const badgesOn = isFeatureEnabled(AGENT_BADGES_FLAG);
     const neverSuspendOn = neverSuspendEnabled();
-    const columnPickerOn = agentsColumnPickerEnabled();
-    const activeColumns = columnPickerOn
-      ? AGENT_COLUMNS.filter((col) => this.visibleColumns.has(col.id))
-      : AGENT_COLUMNS;
+    const activeColumns = AGENT_COLUMNS.filter((col) => this.visibleColumns.has(col.id));
     return html`
       <div class="resource-table-container ${this.controls.tableClass}">
         <table>

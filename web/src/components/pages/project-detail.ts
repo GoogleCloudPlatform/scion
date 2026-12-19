@@ -181,7 +181,6 @@ import {
 import {
   AGENT_BADGES_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
-  agentsColumnPickerEnabled,
   isFeatureEnabled,
   projectApplicationsEnabled,
   projectTemplateBundlesEnabled,
@@ -259,10 +258,6 @@ function listViewOf(mode: ViewMode): AgentListView {
 // User-level (not per-project) sticky preference for the agents section height.
 const AGENTS_EXPANDED_STORAGE_KEY = 'scion-project-agents-expanded';
 const PAGER_PAGE_SIZE_STORAGE_KEY = 'scion-pagesize-project-agents';
-
-const ALL_PROJECT_AGENT_COLUMN_IDS: ReadonlySet<ProjectAgentColumnId> = new Set(
-  PROJECT_AGENT_COLUMNS.map((col) => col.id)
-);
 
 /**
  * The server-prefetched project in `pageData.data`, when it is the project
@@ -560,7 +555,7 @@ export class ScionPageProjectDetail extends LitElement {
   @state()
   private pagerPageSize: AgentPagerPageSize = 25;
 
-  /** Visible columns for the project agents table, lazily loaded under `scion-columns-project-agents` when enabled. */
+  /** Visible columns for the project agents table, persisted under `scion-columns-project-agents`. */
   @state()
   private visibleColumns: Set<ProjectAgentColumnId> = defaultVisibleProjectAgentColumns();
 
@@ -1697,7 +1692,7 @@ export class ScionPageProjectDetail extends LitElement {
     if (this.pendingFilesScroll && this.shouldShowFilesSection() && !this.filesSectionVisible) {
       this.revealFilesSection();
     }
-    if (agentsColumnPickerEnabled() && !this.visibleColumnsLoaded) {
+    if (!this.visibleColumnsLoaded) {
       this.visibleColumnsLoaded = true;
       this.visibleColumns = loadVisibleProjectAgentColumns();
     }
@@ -3521,9 +3516,7 @@ export class ScionPageProjectDetail extends LitElement {
               </sl-dropdown>
             `
           : nothing}
-        ${this.viewMode === 'list' && agentsColumnPickerEnabled()
-          ? this.renderColumnPicker()
-          : nothing}
+        ${this.viewMode === 'list' ? this.renderColumnPicker() : nothing}
       </div>
     `;
   }
@@ -5000,11 +4993,8 @@ export class ScionPageProjectDetail extends LitElement {
     const items = this.agentWindow.items;
     // Read once per list render, not per row (web.agent_badges, ptone/scion#5503).
     const badgesOn = isFeatureEnabled(AGENT_BADGES_FLAG);
-    const columnPickerOn = agentsColumnPickerEnabled();
-    const visibleColumns = columnPickerOn ? this.visibleColumns : ALL_PROJECT_AGENT_COLUMN_IDS;
-    const activeColumns = columnPickerOn
-      ? PROJECT_AGENT_COLUMNS.filter((col) => visibleColumns.has(col.id))
-      : PROJECT_AGENT_COLUMNS;
+    const visibleColumns = this.visibleColumns;
+    const activeColumns = PROJECT_AGENT_COLUMNS.filter((col) => visibleColumns.has(col.id));
     return html`
       <div
         class="agent-table-container ${this.controls.tableClass} ${this.agentsExpanded

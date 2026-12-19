@@ -40,7 +40,7 @@ export function renderColumnPicker<T extends string>(opts: ColumnPickerOptions<T
   const { columns, visible, onToggle, onReset } = opts;
   const toggleable = columns.filter((col) => !col.pinned);
   const visibleToggleableCount = toggleable.filter((col) => visible.has(col.id)).length;
-  const isDefault = visibleToggleableCount === toggleable.length;
+  const isDefault = toggleable.every((col) => visible.has(col.id) === col.defaultVisible);
 
   return html`
     <sl-dropdown class="columns-picker" placement="bottom-end" stay-open-on-select hoist>

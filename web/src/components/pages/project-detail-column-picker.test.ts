@@ -15,13 +15,12 @@
  */
 
 /**
- * Project-specific agents list column picker tests (ptone/scion#9577, web.agents_column_picker):
- * - Hidden when experiment is off (even if localStorage has hidden columns)
- * - Shown in list view only when experiment is on
- * - Hides toggled columns from both <thead> and <tbody>, keeps Name and Actions pinned
+ * Project-specific agents list column picker tests (ptone/scion#9577, ptone/scion#12178):
+ * - Always shown in list view (no experiment gate); Broker and Task hidden by default
+ * - Hides/shows toggled columns from both <thead> and <tbody>, keeps Name and Actions pinned
  * - Persists to localStorage under `scion-columns-project-agents` independently of `scion-columns-agents`
- * - Ignores invalid / unknown / hub-only / pinned stored keys gracefully
- * - Reset to defaults restores all columns and clears storage
+ * - Ignores invalid / unknown / hub-only / pinned stored keys gracefully (and preserves saved Broker/Task)
+ * - Reset to defaults restores default columns (excluding Broker and Task) and clears storage
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
@@ -32,11 +31,6 @@ import {
   AGENT_COLUMNS_STORAGE_KEY,
   PROJECT_AGENT_COLUMNS_STORAGE_KEY,
 } from '../../shared/agent-columns.js';
-import {
-  AGENTS_COLUMN_PICKER_FLAG,
-  resetServerFlagStateForTests,
-  setFeatureFlag,
-} from '../../utils/feature-flags.js';
 import { stateManager } from '../../client/state.js';
 
 vi.mock('../../client/navigation.js', async (importOriginal) => {
@@ -107,8 +101,6 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
   beforeEach(() => {
     localStorage.clear();
     localStorage.setItem('scion-view-project-agents', 'list');
-    delete window.__SCION_FEATURES__;
-    resetServerFlagStateForTests();
     window.history.pushState({}, '', '/projects/proj-1');
     vi.stubGlobal('EventSource', FakeEventSource);
     stateManager.setScope({ type: 'project', projectId: 'proj-1' });
@@ -148,8 +140,6 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
     vi.unstubAllGlobals();
     document.body.innerHTML = '';
     localStorage.clear();
-    delete window.__SCION_FEATURES__;
-    resetServerFlagStateForTests();
   });
 
   async function mountProjectDetail(): Promise<ScionPageProjectDetail> {
@@ -166,61 +156,16 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
     return el;
   }
 
-  it('hides the picker, never reads scion-columns-project-agents, and renders all 7 columns when web.agents_column_picker is off', async () => {
-    localStorage.setItem(
-      PROJECT_AGENT_COLUMNS_STORAGE_KEY,
-      JSON.stringify({ hidden: ['broker', 'task'] })
-    );
-    const getItemSpy = vi.spyOn(localStorage, 'getItem');
-    try {
-      const el = await mountProjectDetail();
-
-      expect(getItemSpy.mock.calls.some(([key]) => key === PROJECT_AGENT_COLUMNS_STORAGE_KEY)).toBe(
-        false
-      );
-      expect(el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')).toBeNull();
-      expect(headerLabels(el)).toEqual([
-        'Name',
-        'Template',
-        'Broker',
-        'Status',
-        'Updated',
-        'Task',
-        'Actions',
-      ]);
-      expect(
-        el.shadowRoot!.querySelectorAll('.agent-table-container table tbody tr td').length
-      ).toBe(7);
-
-      // Late flag enable hydrates persisted hidden columns on demand
-      setFeatureFlag(AGENTS_COLUMN_PICKER_FLAG, true);
-      await el.updateComplete;
-      expect(getItemSpy.mock.calls.some(([key]) => key === PROJECT_AGENT_COLUMNS_STORAGE_KEY)).toBe(
-        true
-      );
-      expect(el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')).not.toBeNull();
-      expect(headerLabels(el)).toEqual(['Name', 'Template', 'Status', 'Updated', 'Actions']);
-    } finally {
-      getItemSpy.mockRestore();
-    }
-  });
-
-  it('renders the picker in list view when enabled with both Name and Actions pinned and disabled', async () => {
-    setFeatureFlag(AGENTS_COLUMN_PICKER_FLAG, true);
+  it('renders the picker in list view by default with Broker and Task hidden and Name/Actions pinned and disabled', async () => {
     const el = await mountProjectDetail();
 
     const trigger = el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]');
     expect(trigger).not.toBeNull();
     expect(trigger?.textContent?.trim()).toBe('Columns');
-    expect(headerLabels(el)).toEqual([
-      'Name',
-      'Template',
-      'Broker',
-      'Status',
-      'Updated',
-      'Task',
-      'Actions',
-    ]);
+    expect(headerLabels(el)).toEqual(['Name', 'Template', 'Status', 'Updated', 'Actions']);
+    expect(el.shadowRoot!.querySelectorAll('.agent-table-container table tbody tr td').length).toBe(
+      5
+    );
 
     const nameToggle = el.shadowRoot?.querySelector('[data-testid="column-toggle-name"]');
     expect(nameToggle?.hasAttribute('disabled')).toBe(true);
@@ -228,13 +173,19 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
     const actionsToggle = el.shadowRoot?.querySelector('[data-testid="column-toggle-actions"]');
     expect(actionsToggle?.hasAttribute('disabled')).toBe(true);
     expect(actionsToggle?.hasAttribute('checked')).toBe(true);
+    const brokerToggle = el.shadowRoot?.querySelector('[data-testid="column-toggle-broker"]');
+    expect(brokerToggle?.hasAttribute('checked')).toBe(false);
+    const taskToggle = el.shadowRoot?.querySelector('[data-testid="column-toggle-task"]');
+    expect(taskToggle?.hasAttribute('checked')).toBe(false);
+    const resetItem = el.shadowRoot?.querySelector('[data-testid="column-toggle-reset"]');
+    expect(resetItem?.hasAttribute('disabled')).toBe(true);
   });
 
-  it('hides toggled columns, persists under scion-columns-project-agents, keeps Name and Actions pinned, and resets', async () => {
-    setFeatureFlag(AGENTS_COLUMN_PICKER_FLAG, true);
+  it('toggles columns, persists under scion-columns-project-agents, keeps Name and Actions pinned, and resets', async () => {
     const el = await mountProjectDetail();
 
     const menu = el.shadowRoot!.querySelector('.columns-picker sl-menu')!;
+    // Turn ON Broker and Task -> all 7 columns visible, persisted as {"hidden":[]}
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
         detail: { item: { value: 'broker' } },
@@ -251,17 +202,39 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
     );
     await el.updateComplete;
 
-    expect(headerLabels(el)).toEqual(['Name', 'Template', 'Status', 'Updated', 'Actions']);
+    expect(headerLabels(el)).toEqual([
+      'Name',
+      'Template',
+      'Broker',
+      'Status',
+      'Updated',
+      'Task',
+      'Actions',
+    ]);
     expect(el.shadowRoot!.querySelectorAll('.agent-table-container table tbody tr td').length).toBe(
-      5
+      7
     );
     expect(localStorage.getItem(PROJECT_AGENT_COLUMNS_STORAGE_KEY)).toBe(
-      JSON.stringify({ hidden: ['broker', 'task'] })
+      JSON.stringify({ hidden: [] })
     );
     expect(localStorage.getItem(AGENT_COLUMNS_STORAGE_KEY)).toBeNull();
     expect(
       el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')?.textContent?.trim()
-    ).toBe('Columns (3/5)');
+    ).toBe('Columns (5/5)');
+
+    // Hide Template
+    menu.dispatchEvent(
+      new CustomEvent('sl-select', {
+        detail: { item: { value: 'template' } },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(headerLabels(el)).toEqual(['Name', 'Broker', 'Status', 'Updated', 'Task', 'Actions']);
+    expect(localStorage.getItem(PROJECT_AGENT_COLUMNS_STORAGE_KEY)).toBe(
+      JSON.stringify({ hidden: ['template'] })
+    );
 
     // Attempting to toggle Name or Actions leaves them visible
     menu.dispatchEvent(
@@ -282,7 +255,7 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
     expect(headerLabels(el)).toContain('Name');
     expect(headerLabels(el)).toContain('Actions');
 
-    // Reset restores all 7 columns and clears localStorage
+    // Reset restores default columns (excluding Broker and Task) and clears localStorage
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
         detail: { item: { value: '__reset__' } },
@@ -291,20 +264,11 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
       })
     );
     await el.updateComplete;
-    expect(headerLabels(el)).toEqual([
-      'Name',
-      'Template',
-      'Broker',
-      'Status',
-      'Updated',
-      'Task',
-      'Actions',
-    ]);
+    expect(headerLabels(el)).toEqual(['Name', 'Template', 'Status', 'Updated', 'Actions']);
     expect(localStorage.getItem(PROJECT_AGENT_COLUMNS_STORAGE_KEY)).toBeNull();
   });
 
-  it('restores persisted hidden columns on mount and ignores unknown, hub-only, or pinned keys', async () => {
-    setFeatureFlag(AGENTS_COLUMN_PICKER_FLAG, true);
+  it('restores persisted preferences on mount (including Broker and Task) and ignores unknown, hub-only, or pinned keys', async () => {
     localStorage.setItem(
       PROJECT_AGENT_COLUMNS_STORAGE_KEY,
       JSON.stringify({ hidden: ['name', 'actions', 'project', 'traits', 'unknown', 'template'] })
@@ -318,7 +282,6 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
   });
 
   it('keeps the failed-deletion banner visible when the Status column is hidden', async () => {
-    setFeatureFlag(AGENTS_COLUMN_PICKER_FLAG, true);
     const failedAgent = makeAgent({
       deletion: {
         state: 'failed',
@@ -378,7 +341,6 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
   });
 
   it('does not render the picker in grid view', async () => {
-    setFeatureFlag(AGENTS_COLUMN_PICKER_FLAG, true);
     localStorage.setItem('scion-view-project-agents', 'grid');
     const el = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
     el.pageData = {
