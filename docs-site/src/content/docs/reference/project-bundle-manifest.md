@@ -25,21 +25,22 @@ Entries are written deterministically: sorted by path, Unix epoch `mtime`, `uid`
 
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| `apiVersion` | string | Yes | Schema version. Currently `scion.dev/v1alpha1`. Unknown values are rejected. |
+| `apiVersion` | string | Yes | Schema version: `scion.dev/v1alpha1` or `scion.dev/v1alpha2` (`application` requires `scion.dev/v1alpha2`). Unknown values are rejected. |
 | `kind` | string | Yes | Must be `ProjectTemplateBundle`. |
 | `metadata` | object | Yes | Bundle identity and descriptive metadata. |
+| `application` | object | No | Scion Application metadata (requires `apiVersion: scion.dev/v1alpha2`). |
 | `generator` | object | No | Information about the exporting Scion binary (`scionVersion`). |
 | `requirements` | object | No | Advisory prerequisites checked at import time (warn-only, never blocking). |
 | `project` | object | No | Portable project-level workspace, shared-dir declarations, and custom labels. |
 | `settings` | map | No | Portable subset of project settings (keyed by API JSON names). |
 | `templates` | list | No | Bundled agent templates under `templates/<slug>`. |
 | `harnessConfigs` | list | No | Bundled project harness-configs under `harness-configs/<slug>`. |
-| `skills` | list | No | Bundled project-scoped skills under `skills/<slug>/<version>`. |
+| `skills` | list | No | Bundled project-scoped skills under `skills/<slug>/<version>` (archive mode) or `skills/<slug>` (source mode). |
 | `skillInjections` | list | No | Skill injections to apply on the imported project. |
 | `envVars` | list | No | Project environment variables (plain with values, or sensitive declaration-only). |
 | `requiredSecrets` | list | No | Secret declarations the importer must supply after import (no secret values). |
 | `preStartHook` | object | No | Active project pre-start hook script under `hooks/pre-start/<slug>.sh`. |
-| `files` | list | No | Integrity index listing every regular file in the bundle other than `scion-project.yaml` and `README.md`. |
+| `files` | list | No | Integrity index listing every regular file in an archive-mode bundle other than `scion-project.yaml` and `README.md`. Forbidden in source mode. |
 
 ## Section Details
 
@@ -49,13 +50,24 @@ Entries are written deterministically: sorted by path, Unix epoch `mtime`, `uid`
 | :--- | :--- | :--- | :--- |
 | `name` | string | Yes | Valid slug (`<= 63` characters, lowercase alphanumeric and hyphens). Default project slug seed on import. |
 | `displayName` | string | No | Human-readable display name. Default project name on import. |
-| `version` | string | No | Author-supplied version string (e.g., `1.2.0`). Informational in v1. |
+| `version` | string | No | Author-supplied version string (e.g., `1.2.0`). Informational in `v1alpha1`; in source mode, also serves as the fallback semver for skills that omit `version:` in `SKILL.md` front matter. |
 | `description` | string | No | Short summary of what the template provides. |
 | `authors` | list | No | Free-text author entries (`{name, url?}`). Never mapped to Hub users or groups. |
 | `license` | string | No | License identifier (e.g., `Apache-2.0`). |
 | `homepage` | string | No | Project or template homepage URL. |
 | `tags` | list of string | No | Free-form discovery tags. |
 | `exportedAt` | RFC 3339 timestamp | No | Informational export timestamp. Excluded from the canonical digest. |
+
+### `application`
+
+Requires `apiVersion: scion.dev/v1alpha2`. Declares runtime mount and packaging metadata for a **Scion Application**:
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `mountName` | string | No | Valid slug (`<= 63` characters, lowercase alphanumeric and hyphens) mounted read-only at `/scion-volumes/<mountName>`. Defaults to `metadata.name`. |
+| `path` | bool | No | Whether `/scion-volumes/<mountName>/bin` is appended to agent `PATH` via `SCION_APPEND_PATH`. Defaults to `true`. |
+| `platforms` | list of string | No | Advisory list of target platforms (e.g., `linux/amd64`, `linux/arm64`). |
+| `source` | object | No | Pinned upstream SCM source (`url`, optional `ref`, `commit`, `digest` as `sha256:<64 hex>`) populated in reference-exported archives (`--app-mode reference`). Forbidden in source mode. |
 
 ### `generator`
 
@@ -178,6 +190,68 @@ Bundle readers (`pkg/projectbundle`) enforce strict parsing and integrity checks
 | Per-file: `README.md` | 256 KiB | 256 KiB |
 | Item counts: templates / harness-configs | 500 / 500 | 500 / 500 |
 | Item counts: skills / env vars | 200 / 1,000 | 200 / 1,000 |
+
+## Source Mode (Scion Applications)
+
+A **Scion Application** can be authored directly in a Git repository or local directory ("source mode") with a root `scion-project.yaml` (`apiVersion: scion.dev/v1alpha2`) and validated offline with `scion project bundle validate --source <dir>`.
+
+### Source Layout
+
+```text
+<app-root>/
+├── scion-project.yaml              # Manifest (required, <= 1 MiB; no files: index)
+├── README.md                       # Optional plain text / Markdown (<= 256 KiB)
+├── templates/<slug>/...            # Control-plane: agent template tree
+├── harness-configs/<slug>/...      # Control-plane: project harness-config tree
+├── skills/<slug>/SKILL.md          # Control-plane: skill tree (no <version>/ subdir)
+├── hooks/pre-start/<slug>.sh       # Control-plane: active pre-start hook script
+├── bin/...                         # Data-plane: executables mounted read-only in agents
+├── scripts/...                     # Data-plane: helper scripts mounted read-only in agents
+└── files/...                       # Data-plane: static assets mounted read-only in agents
+```
+
+- **Control-plane files** are files under declared `templates/<slug>/`, `harness-configs/<slug>/`, `skills/<slug>/`, and `hooks/pre-start/<slug>.sh`.
+- **Data-plane files** are regular files under `bin/`, `scripts/`, and `files/`. They are captured into the immutable application snapshot and mounted read-only inside agent containers.
+- **Other repository files** outside control-plane and data-plane paths (for example CI files or documentation) are ignored during indexing, but tree-safety checks still scan the entire directory outside `.git/`.
+
+### Source-Mode Restrictions
+
+- `files` must be omitted from `scion-project.yaml` (the file index is computed from the source tree).
+- `application.source` is forbidden in source mode (it is reserved for reference-exported archives).
+- `project.workspace.gitRemote` and `project.workspace.defaultBranch` are forbidden in source mode.
+- Symlinks, hardlinks, devices, and FIFOs are forbidden anywhere in the source tree outside `.git/`.
+
+### Skill Version Resolution
+
+In source mode, skills live at `skills/<slug>/` without a `<version>/` subdirectory and typically omit `versions:` in `scion-project.yaml`. For each skill without explicit `versions`, the reader resolves a single version by:
+
+1. Reading `version:` from the YAML front matter of `skills/<slug>/SKILL.md`.
+2. Falling back to `metadata.version` in `scion-project.yaml` when `SKILL.md` does not specify `version:`.
+
+The resolved version must be non-empty and valid semver, or validation fails with `invalid_bundle`.
+
+### Data-Plane Limits
+
+Control-plane files in source mode are checked against the hosted bundle limits (`128 MiB` total, `2,000` files, and the per-kind file caps above). Data-plane files (`bin/`, `scripts/`, `files/`) have separate defaults:
+
+| Data-Plane Limit | Default |
+| :--- | :--- |
+| Total data-plane size | 256 MiB |
+| Data-plane file count | 20,000 |
+| Per-file data-plane size | 64 MiB |
+
+### Runtime Mount and Environment Contract
+
+When a project is bound to a Scion Application (`scion project import <url|dir> --bind-app`), the Runtime Broker mounts the immutable application snapshot read-only into each agent container at `/scion-volumes/<mountName>` (where `<mountName>` is `application.mountName` or `metadata.name`) and injects these platform-set environment variables:
+
+| Variable | Value |
+| :--- | :--- |
+| `SCION_APP_DIR` | `/scion-volumes/<mountName>` |
+| `SCION_APP_NAME` | Application name (`metadata.name`) |
+| `SCION_APP_DIGEST` | Canonical `sha256:<hex>` content digest of the snapshot |
+| `SCION_APP_VERSION` | Application version (`metadata.version`), when set |
+| `SCION_APP_COMMIT` | Pinned SCM commit SHA, when bound to a remote Git source |
+| `SCION_APPEND_PATH` | `/scion-volumes/<mountName>/bin`, set only when `application.path` is enabled (the default) |
 
 ## Canonical Digest
 
