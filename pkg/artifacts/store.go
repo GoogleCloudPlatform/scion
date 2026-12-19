@@ -922,6 +922,7 @@ type Store interface {
 	GetAppVersionByID(ctx context.Context, versionID string) (*AppVersion, error)
 	AdmitAppRequest(ctx context.Context, in AdmitAppRequestInput) (*AppRequest, bool, error)
 	GetAppRequest(ctx context.Context, artifactID, requestID string) (*AppRequest, error)
+	GetAppRequestByOperation(ctx context.Context, artifactID, viewerID, operationID string) (*AppRequest, error)
 	ListViewerAppRequests(ctx context.Context, artifactID, versionID, viewerID string, limit int, beforeCreatedAt *time.Time, beforeID string) ([]AppRequest, bool, error)
 	ListEligibleAppTargets(ctx context.Context, now time.Time, limit int) ([]string, error)
 	ClaimNextAppRequest(ctx context.Context, targetAgentID, runID, brokerID string, leaseTTL time.Duration, now time.Time) (*AppRequest, error)

@@ -612,24 +612,25 @@ func (s *Service) handleAppCreateRequest(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		// Check if this (artifact, viewer, operationId) was already admitted.
-		reqs, _, lerr := b.store.ListViewerAppRequests(ctx, a.ID, appVer.VersionID, ref, 50, nil, "")
-		if lerr == nil {
-			for i := range reqs {
-				if reqs[i].OperationID == opID {
-					if reqs[i].IntentDigest != intentDigest {
-						writeError(w, http.StatusConflict, "conflict", "operationId already used with different intent")
-						return
-					}
-					writeJSON(w, http.StatusAccepted, appCreateRequestResponse{
-						ID:       reqs[i].ID,
-						Seq:      reqs[i].Seq,
-						State:    reqs[i].State,
-						Revision: reqs[i].Revision,
-						Deadline: reqs[i].Deadline.UTC().Format(time.RFC3339),
-					})
-					return
-				}
+		existing, gerr := b.store.GetAppRequestByOperation(ctx, a.ID, ref, opID)
+		if gerr == nil {
+			if existing.IntentDigest != intentDigest {
+				writeError(w, http.StatusConflict, "conflict", "operationId already used with different intent")
+				return
 			}
+			writeJSON(w, http.StatusAccepted, appCreateRequestResponse{
+				ID:       existing.ID,
+				Seq:      existing.Seq,
+				State:    existing.State,
+				Revision: existing.Revision,
+				Deadline: existing.Deadline.UTC().Format(time.RFC3339),
+			})
+			return
+		}
+		if !errors.Is(gerr, ErrNotFound) {
+			slog.ErrorContext(ctx, "artifacts: lookup app request by operation failed", "error", gerr)
+			writeError(w, http.StatusInternalServerError, "internal", "could not look up existing app request")
+			return
 		}
 		writeError(w, http.StatusServiceUnavailable, "agent_temporarily_unavailable", "owning agent is not currently running")
 		return

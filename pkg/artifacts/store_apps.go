@@ -670,6 +670,22 @@ func (s *sqlStore) GetAppRequest(ctx context.Context, artifactID, requestID stri
 	return r, nil
 }
 
+// GetAppRequestByOperation implements Store.
+func (s *sqlStore) GetAppRequestByOperation(ctx context.Context, artifactID, viewerID, operationID string) (*AppRequest, error) {
+	r, err := scanAppRequest(s.db.QueryRowContext(ctx, s.rebind(
+		`SELECT `+appRequestSelectCols+`
+		FROM artifact_app_requests r
+		JOIN artifact_app_versions v ON v.version_id = r.version_id
+		WHERE r.artifact_id = ? AND r.viewer_id = ? AND r.operation_id = ?`), artifactID, viewerID, operationID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: get app request by operation: %w", err)
+	}
+	return r, nil
+}
+
 // ListViewerAppRequests implements Store.
 func (s *sqlStore) ListViewerAppRequests(ctx context.Context, artifactID, versionID, viewerID string, limit int, beforeCreatedAt *time.Time, beforeID string) ([]AppRequest, bool, error) {
 	if limit <= 0 {

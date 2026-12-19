@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build !no_sqlite
+
 package artifacts
 
 import (
@@ -28,6 +30,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/google/uuid"
 )
 
@@ -264,6 +267,16 @@ func TestAppStore_LifecycleQuotasClaimsAndPurge(t *testing.T) {
 			if err != nil || !replayed || reqReplay.ID != req1.ID {
 				t.Fatalf("AdmitAppRequest replay: req=%v replayed=%v err=%v", reqReplay, replayed, err)
 			}
+			gotByOp, err := st.GetAppRequestByOperation(ctx, artID, "user-ada", opID)
+			if err != nil || gotByOp.ID != req1.ID {
+				t.Fatalf("GetAppRequestByOperation: got=%v err=%v", gotByOp, err)
+			}
+			if _, err := st.GetAppRequestByOperation(ctx, artID, "user-ada", uuid.NewString()); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("GetAppRequestByOperation missing op: got err=%v, want ErrNotFound", err)
+			}
+			if _, err := st.GetAppRequestByOperation(ctx, artID, "user-other", opID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("GetAppRequestByOperation wrong viewer: got err=%v, want ErrNotFound", err)
+			}
 			conflictIn := in
 			conflictIn.IntentDigest = "intent-q3"
 			if _, _, err := st.AdmitAppRequest(ctx, conflictIn); !errors.Is(err, ErrConflict) {
@@ -422,6 +435,7 @@ type stubAppHost struct {
 	enabled         bool
 	keys            AppBindingKeys
 	viewerErr       error
+	stoppedOwner    bool
 	policyErr       error
 	deferredAllowed bool
 	deferredTempErr error
@@ -430,7 +444,10 @@ type stubAppHost struct {
 
 func (h *stubAppHost) AppFeatureEnabled(context.Context) bool { return h.enabled }
 func (h *stubAppHost) AppBindingKeys() AppBindingKeys         { return h.keys }
-func (h *stubAppHost) CheckViewerCanInvoke(context.Context, string, string, bool) (AppViewerCheckResult, error) {
+func (h *stubAppHost) CheckViewerCanInvoke(_ context.Context, _, _ string, requireRunning bool) (AppViewerCheckResult, error) {
+	if h.stoppedOwner && requireRunning {
+		return AppViewerCheckResult{}, ErrAppAgentTemporarilyUnavailable
+	}
 	return AppViewerCheckResult{OwnerDisplayName: "Analyst Agent"}, h.viewerErr
 }
 func (h *stubAppHost) EvaluateAppInputPolicy(context.Context, string, string, string, string) error {
@@ -501,5 +518,207 @@ func TestAppHTTP_DisabledAndUnauthenticated(t *testing.T) {
 	var parsed map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
 		t.Fatalf("response not valid JSON: %v", err)
+	}
+}
+
+func TestAppHTTP_StoppedOwnerReplayBeyond50Requests(t *testing.T) {
+	for _, tb := range testBackends() {
+		t.Run(tb.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, _ := tb.open(t)
+			st := NewStore(db, tb.driver)
+			if err := st.Init(ctx); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			artID := uuid.NewString()
+			verID := uuid.NewString()
+			v := &Version{
+				ID:            verID,
+				ArtifactID:    artID,
+				Seq:           1,
+				Kind:          VersionKindPublish,
+				EntryPath:     "index.html",
+				CreatedByKind: PrincipalKindAgent,
+				CreatedByRef:  "agent-1",
+				CreatedAt:     now,
+				State:         VersionStatePending,
+			}
+			if err := st.CreatePending(ctx, &Artifact{
+				ID:        artID,
+				ScopeKind: ScopeKindProject,
+				ScopeRef:  "proj-1",
+				OwnerKind: PrincipalKindAgent,
+				OwnerRef:  "agent-1",
+				Title:     "Dashboard",
+				CreatedAt: now,
+				UpdatedAt: now,
+			}, v, []File{{
+				VersionID: verID,
+				Path:      "index.html",
+				Size:      10,
+				SHA256:    strings.Repeat("a", 64),
+				MediaType: "text/html",
+				Origin:    FileOriginUpload,
+				Pending:   false,
+			}}, nil); err != nil {
+				t.Fatalf("CreatePending: %v", err)
+			}
+			claim, err := st.ClaimFinalize(ctx, artID, v.Seq, now.Add(-time.Hour))
+			if err != nil {
+				t.Fatalf("ClaimFinalize: %v", err)
+			}
+			const contractJSON = `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"explainVariance","label":"Explain variance","mode":"typed","input":{"quarter":{"kind":"enum","enum":["Q1","Q2","Q3","Q4"]}},"output":{"explanation":{"kind":"string","type":"string","maxLength":2000}}}]}`
+			if _, _, err := st.FinalizeVersionWithApp(ctx, artID, v.Seq, claim, nil, 0, &AppVersionDecl{
+				ProjectID:      "proj-1",
+				OwnerAgentID:   "agent-1",
+				ManifestDigest: "digest-1",
+				ContractJSON:   contractJSON,
+			}); err != nil {
+				t.Fatalf("FinalizeVersionWithApp: %v", err)
+			}
+
+			// Admit an initial request op0, then 55 newer requests so op0 falls
+			// outside the 50-row ListViewerAppRequests page.
+			t0 := now.Add(-2 * time.Hour)
+			op0 := uuid.NewString()
+			canonicalQ4 := `{"quarter":"Q4"}`
+			intentQ4 := ComputeAppIntentDigest(verID, "agent-1", "digest-1", "explainVariance", canonicalQ4)
+			req0, replayed, err := st.AdmitAppRequest(ctx, AdmitAppRequestInput{
+				ArtifactID:        artID,
+				VersionID:         verID,
+				Seq:               v.Seq,
+				ProjectID:         "proj-1",
+				ViewerID:          "user-ada",
+				TargetAgentID:     "agent-1",
+				ManifestDigest:    "digest-1",
+				AuthoritySnapshot: `{"principalKind":"user","principalId":"user-ada","credentialKind":"session","projectId":"proj-1"}`,
+				OperationID:       op0,
+				IntentDigest:      intentQ4,
+				Action:            "explainVariance",
+				InputJSON:         canonicalQ4,
+				Now:               t0,
+			})
+			if err != nil || replayed {
+				t.Fatalf("admit op0: req=%v replayed=%v err=%v", req0, replayed, err)
+			}
+			if ok, err := st.FailOrCancelAppRequest(ctx, req0.ID, req0.Revision, AppRequestStateCanceled, "", t0); err != nil || !ok {
+				t.Fatalf("cancel op0: ok=%v err=%v", ok, err)
+			}
+
+			for i := 1; i <= 55; i++ {
+				ts := t0.Add(time.Duration(i) * time.Minute)
+				r, _, err := st.AdmitAppRequest(ctx, AdmitAppRequestInput{
+					ArtifactID:        artID,
+					VersionID:         verID,
+					Seq:               v.Seq,
+					ProjectID:         "proj-1",
+					ViewerID:          "user-ada",
+					TargetAgentID:     "agent-1",
+					ManifestDigest:    "digest-1",
+					AuthoritySnapshot: `{"principalKind":"user","principalId":"user-ada","credentialKind":"session","projectId":"proj-1"}`,
+					OperationID:       uuid.NewString(),
+					IntentDigest:      intentQ4,
+					Action:            "explainVariance",
+					InputJSON:         canonicalQ4,
+					Now:               ts,
+				})
+				if err != nil {
+					t.Fatalf("admit req %d: %v", i, err)
+				}
+				if ok, err := st.FailOrCancelAppRequest(ctx, r.ID, r.Revision, AppRequestStateCanceled, "", ts); err != nil || !ok {
+					t.Fatalf("cancel req %d: ok=%v err=%v", i, ok, err)
+				}
+			}
+
+			// Wire Service + stopped owner + valid app binding token.
+			appPurpose := keyring.NewPurpose("artifact_app_binding_signing_key", func(s []byte) []byte {
+				sum := sha256.Sum256(append([]byte("app:"), s...))
+				return sum[:]
+			})
+			ring := keyring.Legacy("super-secret-ring-material-32bytes").Signing()
+			keys := AppBindingKeys{Ring: ring, Purpose: appPurpose}
+			bindingToken, _, err := SignAppBinding(keys, AppBindingClaims{
+				ViewerID:       "user-ada",
+				ProjectID:      "proj-1",
+				OwnerAgentID:   "agent-1",
+				ArtifactID:     artID,
+				VersionID:      verID,
+				Seq:            v.Seq,
+				ManifestDigest: "digest-1",
+				MountID:        "mount-1",
+				Surface:        AppSurfaceWeb,
+			})
+			if err != nil {
+				t.Fatalf("SignAppBinding: %v", err)
+			}
+
+			host := &appTestHost{
+				kind: PrincipalKindUser,
+				ref:  "user-ada",
+				perms: map[string]bool{
+					PermissionRead:      true,
+					PermissionAppInvoke: true,
+				},
+			}
+			local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("storage.NewLocal: %v", err)
+			}
+			svc := NewService(host)
+			svc.SetStore(st)
+			svc.SetBlobStorage(local, "hub-1")
+			svc.SetAppHost(&stubAppHost{
+				enabled:      true,
+				keys:         keys,
+				stoppedOwner: true,
+			})
+			h := svc.Handler()
+
+			postReq := func(opID, quarter string) *httptest.ResponseRecorder {
+				t.Helper()
+				payload, err := json.Marshal(map[string]any{
+					"binding":     bindingToken,
+					"mountId":     "mount-1",
+					"operationId": opID,
+					"action":      "explainVariance",
+					"input":       map[string]any{"quarter": quarter},
+				})
+				if err != nil {
+					t.Fatalf("marshal payload: %v", err)
+				}
+				req := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/requests", bytes.NewReader(payload))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				return rec
+			}
+
+			// 1. Replay of op0 (older than 50 recent requests) succeeds with 202 and original ID.
+			rec := postReq(op0, "Q4")
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("stopped-owner replay status = %d body=%s, want 202", rec.Code, rec.Body.String())
+			}
+			var resp appCreateRequestResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal replay response: %v", err)
+			}
+			if resp.ID != req0.ID {
+				t.Fatalf("replay id = %q, want %q", resp.ID, req0.ID)
+			}
+
+			// 2. Replay of op0 with different intent returns 409 conflict.
+			recConflict := postReq(op0, "Q3")
+			if recConflict.Code != http.StatusConflict {
+				t.Fatalf("stopped-owner intent conflict status = %d body=%s, want 409", recConflict.Code, recConflict.Body.String())
+			}
+
+			// 3. Brand-new operationId against stopped owner returns 503.
+			recNew := postReq(uuid.NewString(), "Q4")
+			if recNew.Code != http.StatusServiceUnavailable {
+				t.Fatalf("stopped-owner new op status = %d body=%s, want 503", recNew.Code, recNew.Body.String())
+			}
+		})
 	}
 }
