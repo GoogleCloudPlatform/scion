@@ -57,6 +57,20 @@ const (
 	BrandPaletteModeAccentOnly = "accent_only"
 	BrandPaletteModeDerived    = "derived"
 
+	// AgentAvatarsOff, AgentAvatarsMix, and AgentAvatarsPocketBots are the
+	// valid string enum values for BrandingConfig.AgentAvatars. An empty
+	// value ("") defaults to AgentAvatarsOff on existing Hubs.
+	AgentAvatarsOff        = "off"
+	AgentAvatarsMix        = "mix"
+	AgentAvatarsPocketBots = "pocket-bots"
+
+	// AgentAvatarMotionEnabled and AgentAvatarMotionDisabled are the valid
+	// string enum values for BrandingConfig.AgentAvatarMotion. An empty value
+	// ("") defaults to AgentAvatarMotionEnabled so rail motion is enabled when
+	// avatars are turned on unless explicitly disabled. No boolean is used.
+	AgentAvatarMotionEnabled  = "enabled"
+	AgentAvatarMotionDisabled = "disabled"
+
 	// BrandFontSansDefault, BrandFontSansSystem, and the curated preset slugs
 	// are built-in values for BrandingConfig.FontSans. Any other string matching
 	// googleFontFamilyRe is treated as a Google Fonts family name.
@@ -282,17 +296,19 @@ func (p *BrandingPaletteConfig) Clone() *BrandingPaletteConfig {
 
 // BrandingConfig holds Hub-wide UI branding settings (server.hub.branding).
 type BrandingConfig struct {
-	Name        string                 `json:"name,omitempty" yaml:"name,omitempty" koanf:"name"`
-	ShortName   string                 `json:"short_name,omitempty" yaml:"short_name,omitempty" koanf:"short_name"`
-	Subtitle    string                 `json:"subtitle,omitempty" yaml:"subtitle,omitempty" koanf:"subtitle"`
-	Attribution string                 `json:"attribution,omitempty" yaml:"attribution,omitempty" koanf:"attribution"`
-	Corners     string                 `json:"corners,omitempty" yaml:"corners,omitempty" koanf:"corners"`
-	FontSans    string                 `json:"font_sans,omitempty" yaml:"font_sans,omitempty" koanf:"font_sans"`
-	Logo        *BrandingLogoConfig    `json:"logo,omitempty" yaml:"logo,omitempty" koanf:"logo"`
-	Icons       *BrandingIconsConfig   `json:"icons,omitempty" yaml:"icons,omitempty" koanf:"icons"`
-	AccentColor string                 `json:"accent_color,omitempty" yaml:"accent_color,omitempty" koanf:"accent_color"`
-	PaletteMode string                 `json:"palette_mode,omitempty" yaml:"palette_mode,omitempty" koanf:"palette_mode"`
-	Palette     *BrandingPaletteConfig `json:"palette,omitempty" yaml:"palette,omitempty" koanf:"palette"`
+	Name              string                 `json:"name,omitempty" yaml:"name,omitempty" koanf:"name"`
+	ShortName         string                 `json:"short_name,omitempty" yaml:"short_name,omitempty" koanf:"short_name"`
+	Subtitle          string                 `json:"subtitle,omitempty" yaml:"subtitle,omitempty" koanf:"subtitle"`
+	Attribution       string                 `json:"attribution,omitempty" yaml:"attribution,omitempty" koanf:"attribution"`
+	Corners           string                 `json:"corners,omitempty" yaml:"corners,omitempty" koanf:"corners"`
+	FontSans          string                 `json:"font_sans,omitempty" yaml:"font_sans,omitempty" koanf:"font_sans"`
+	AgentAvatars      string                 `json:"agent_avatars,omitempty" yaml:"agent_avatars,omitempty" koanf:"agent_avatars"`
+	AgentAvatarMotion string                 `json:"agent_avatar_motion,omitempty" yaml:"agent_avatar_motion,omitempty" koanf:"agent_avatar_motion"`
+	Logo              *BrandingLogoConfig    `json:"logo,omitempty" yaml:"logo,omitempty" koanf:"logo"`
+	Icons             *BrandingIconsConfig   `json:"icons,omitempty" yaml:"icons,omitempty" koanf:"icons"`
+	AccentColor       string                 `json:"accent_color,omitempty" yaml:"accent_color,omitempty" koanf:"accent_color"`
+	PaletteMode       string                 `json:"palette_mode,omitempty" yaml:"palette_mode,omitempty" koanf:"palette_mode"`
+	Palette           *BrandingPaletteConfig `json:"palette,omitempty" yaml:"palette,omitempty" koanf:"palette"`
 }
 
 // IsZero reports whether no branding fields are configured.
@@ -303,6 +319,8 @@ func (c BrandingConfig) IsZero() bool {
 		c.Attribution == "" &&
 		c.Corners == "" &&
 		c.FontSans == "" &&
+		c.AgentAvatars == "" &&
+		c.AgentAvatarMotion == "" &&
 		c.Logo.IsZero() &&
 		c.Icons.IsZero() &&
 		c.AccentColor == "" &&
@@ -316,17 +334,19 @@ func (c *BrandingConfig) Clone() *BrandingConfig {
 		return nil
 	}
 	return &BrandingConfig{
-		Name:        c.Name,
-		ShortName:   c.ShortName,
-		Subtitle:    c.Subtitle,
-		Attribution: c.Attribution,
-		Corners:     c.Corners,
-		FontSans:    c.FontSans,
-		Logo:        c.Logo.Clone(),
-		Icons:       c.Icons.Clone(),
-		AccentColor: c.AccentColor,
-		PaletteMode: c.PaletteMode,
-		Palette:     c.Palette.Clone(),
+		Name:              c.Name,
+		ShortName:         c.ShortName,
+		Subtitle:          c.Subtitle,
+		Attribution:       c.Attribution,
+		Corners:           c.Corners,
+		FontSans:          c.FontSans,
+		AgentAvatars:      c.AgentAvatars,
+		AgentAvatarMotion: c.AgentAvatarMotion,
+		Logo:              c.Logo.Clone(),
+		Icons:             c.Icons.Clone(),
+		AccentColor:       c.AccentColor,
+		PaletteMode:       c.PaletteMode,
+		Palette:           c.Palette.Clone(),
 	}
 }
 
@@ -360,6 +380,8 @@ type PublicBranding struct {
 	Attribution         string                   `json:"attribution"`
 	Corners             string                   `json:"corners,omitempty"`
 	FontSans            string                   `json:"fontSans,omitempty"`
+	AgentAvatars        string                   `json:"agentAvatars,omitempty"`
+	AgentAvatarMotion   string                   `json:"agentAvatarMotion,omitempty"`
 	LogoLight           string                   `json:"logoLight,omitempty"`
 	LogoDark            string                   `json:"logoDark,omitempty"`
 	FaviconURL          string                   `json:"faviconUrl,omitempty"`
@@ -383,6 +405,8 @@ type ResolvedBranding struct {
 	FontSans              string
 	FontSansStack         string
 	FontSansStylesheetURL string
+	AgentAvatars          string
+	AgentAvatarMotion     string
 	LogoLight             string
 	LogoDark              string
 	FaviconURL            string
@@ -414,6 +438,8 @@ func DefaultResolvedBranding() *ResolvedBranding {
 		FontSans:              BrandFontSansDefault,
 		FontSansStack:         DefaultBrandFontSansStack,
 		FontSansStylesheetURL: DefaultBrandFontSansURL,
+		AgentAvatars:          AgentAvatarsOff,
+		AgentAvatarMotion:     AgentAvatarMotionEnabled,
 		ThemeColor:            DefaultBrandThemeColor,
 		Light:                 DefaultLightSemanticMode(),
 		Dark:                  DefaultDarkSemanticMode(),
@@ -427,6 +453,17 @@ func DefaultResolvedBranding() *ResolvedBranding {
 	}
 }
 
+// AgentAvatarsEnabled reports whether Hub-wide agent avatars are turned on.
+func (r *ResolvedBranding) AgentAvatarsEnabled() bool {
+	return r != nil && r.AgentAvatars != "" && r.AgentAvatars != AgentAvatarsOff
+}
+
+// AgentAvatarMotionEnabled reports whether animated agent avatar loops are
+// enabled for the Hub.
+func (r *ResolvedBranding) AgentAvatarMotionEnabled() bool {
+	return r.AgentAvatarsEnabled() && r.AgentAvatarMotion != AgentAvatarMotionDisabled
+}
+
 // IsCustomized reports whether any effective branding value differs from
 // compiled stock Scion defaults.
 func (r *ResolvedBranding) IsCustomized() bool {
@@ -437,6 +474,8 @@ func (r *ResolvedBranding) IsCustomized() bool {
 		r.ShortName != DefaultBrandName ||
 		r.Subtitle != "" ||
 		r.Attribution != AttributionShown ||
+		(r.AgentAvatars != "" && r.AgentAvatars != AgentAvatarsOff) ||
+		(r.AgentAvatarMotion != "" && r.AgentAvatarMotion != AgentAvatarMotionEnabled) ||
 		r.LogoLight != "" ||
 		r.LogoDark != "" ||
 		r.FaviconURL != "" ||
@@ -471,6 +510,12 @@ func (r *ResolvedBranding) Public() *PublicBranding {
 	}
 	if r.FontSans != "" && r.FontSans != BrandFontSansDefault {
 		out.FontSans = r.FontSans
+	}
+	if r.AgentAvatars != "" && r.AgentAvatars != AgentAvatarsOff {
+		out.AgentAvatars = r.AgentAvatars
+	}
+	if r.AgentAvatarMotion != "" && (r.AgentAvatarMotion != AgentAvatarMotionEnabled || out.AgentAvatars != "") {
+		out.AgentAvatarMotion = r.AgentAvatarMotion
 	}
 	if r.HasCustomPalette || r.HasCustomStyle {
 		out.CSSText = r.CSSText
@@ -613,6 +658,32 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 	}
 	hasCustomStyle := corners != BrandCornersDefault || fontSans != BrandFontSansDefault
 
+	agentAvatars := AgentAvatarsOff
+	if cfg.AgentAvatars != "" {
+		switch cfg.AgentAvatars {
+		case AgentAvatarsOff, AgentAvatarsMix, AgentAvatarsPocketBots:
+			agentAvatars = cfg.AgentAvatars
+		default:
+			errs = append(errs, ValidationError{
+				Path:    BrandingSectionKey + ".agent_avatars",
+				Message: fmt.Sprintf("must be %q, %q, or %q", AgentAvatarsOff, AgentAvatarsPocketBots, AgentAvatarsMix),
+			})
+		}
+	}
+
+	agentAvatarMotion := AgentAvatarMotionEnabled
+	if cfg.AgentAvatarMotion != "" {
+		switch cfg.AgentAvatarMotion {
+		case AgentAvatarMotionEnabled, AgentAvatarMotionDisabled:
+			agentAvatarMotion = cfg.AgentAvatarMotion
+		default:
+			errs = append(errs, ValidationError{
+				Path:    BrandingSectionKey + ".agent_avatar_motion",
+				Message: fmt.Sprintf("must be %q or %q", AgentAvatarMotionEnabled, AgentAvatarMotionDisabled),
+			})
+		}
+	}
+
 	paletteMode := ""
 	if cfg.PaletteMode != "" {
 		switch cfg.PaletteMode {
@@ -715,6 +786,8 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 		FontSans:              fontSans,
 		FontSansStack:         fontSansStack,
 		FontSansStylesheetURL: fontSansURL,
+		AgentAvatars:          agentAvatars,
+		AgentAvatarMotion:     agentAvatarMotion,
 		LogoLight:             logoLight,
 		LogoDark:              logoDark,
 		FaviconURL:            faviconURL,
