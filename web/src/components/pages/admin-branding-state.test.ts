@@ -26,6 +26,7 @@ import {
   buildFileModeResetPayload,
   cloneBrandingFormState,
   countPaletteOverrides,
+  defaultBrandingFormState,
   defaultPaletteFormState,
   formatKiB,
   hasAnyConfiguredBranding,
@@ -63,6 +64,8 @@ describe('admin-branding-state', () => {
         attribution: 'shown',
         corners: 'default',
         font_sans: 'default',
+        agent_avatars: 'off',
+        agent_avatar_motion: 'enabled',
         accent_color: '',
         palette_mode: '',
         logo: { light: '', dark: '' },
@@ -175,6 +178,8 @@ describe('admin-branding-state', () => {
         attribution: 'shown',
         corners: 'default',
         font_sans: 'default',
+        agent_avatars: 'off',
+        agent_avatar_motion: 'enabled',
         accent_color: '',
         palette_mode: '',
         logo: { light: '', dark: '' },
@@ -528,6 +533,46 @@ describe('admin-branding-state', () => {
       expect(validateAccentColorInput('#0d9488')).toBeNull();
       expect(validateAccentColorInput('#FFF')).toMatch(/#RRGGBB/);
       expect(validateAccentColorInput('teal')).toMatch(/#RRGGBB/);
+    });
+
+    it('defaults, diffs, and resets agent_avatars and agent_avatar_motion independently', () => {
+      const def = defaultBrandingFormState();
+      expect(def.agent_avatars).toBe('off');
+      expect(def.agent_avatar_motion).toBe('enabled');
+      expect(hasAnyConfiguredBranding(def, false)).toBe(false);
+
+      const loaded = brandingFromConfig({
+        agent_avatars: 'pocket-bots',
+        agent_avatar_motion: 'disabled',
+      });
+      expect(loaded.agent_avatars).toBe('pocket-bots');
+      expect(loaded.agent_avatar_motion).toBe('disabled');
+      expect(hasAnyConfiguredBranding(loaded, false)).toBe(true);
+
+      // Independent motion change while avatars stay off.
+      const motionOnly = { ...def, agent_avatar_motion: 'disabled' as const };
+      expect(hasAnyConfiguredBranding(motionOnly, false)).toBe(true);
+      expect(buildBrandingDiff(motionOnly, def, new Set())).toEqual({
+        agent_avatar_motion: 'disabled',
+      });
+
+      // Resetting back to defaults emits '' to clear stored overrides.
+      expect(buildBrandingDiff(def, loaded, new Set())).toEqual({
+        agent_avatars: '',
+        agent_avatar_motion: '',
+      });
+
+      // File-mode reset payload includes both avatar keys unless env-locked.
+      const resetAll = buildFileModeResetPayload(new Set(), false);
+      expect(resetAll.agent_avatars).toBe('');
+      expect(resetAll.agent_avatar_motion).toBe('');
+
+      const resetLocked = buildFileModeResetPayload(
+        new Set(['server.hub.branding.agent_avatars']),
+        false
+      );
+      expect('agent_avatars' in resetLocked).toBe(false);
+      expect(resetLocked.agent_avatar_motion).toBe('');
     });
   });
 });

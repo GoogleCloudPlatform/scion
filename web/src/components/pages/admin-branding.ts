@@ -51,6 +51,7 @@ import {
   settingsErrorStyles,
 } from '../shared/settings-error-views.js';
 import {
+  AGENT_AVATAR_OPTIONS,
   ASSET_SLOTS,
   BRANDING_KOANF_PREFIX,
   BRANDING_PRESETS,
@@ -89,6 +90,7 @@ import {
   validateAssetUrlInput,
   validateFontSansInput,
   type AssetSlotDef,
+  type BrandAgentAvatars,
   type BrandCorners,
   type BrandPaletteMode,
   type BrandingFormState,
@@ -2698,7 +2700,84 @@ export class ScionPageAdminBranding extends LitElement {
         </div>
       </section>
 
-      <!-- Group 3: Logos & Icons -->
+      <!-- Group 3: Agent Avatars -->
+      <section class="section" aria-labelledby="branding-avatars-heading">
+        <div class="section-header">
+          <h2 id="branding-avatars-heading" class="section-title">Agent Avatars</h2>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-field">
+            <div class="field-label-row">
+              <span class="field-label-text">Avatar Style</span>
+              ${this.renderPerKeyReset('Avatar Style', this.draft.agent_avatars !== 'off', () =>
+                this.updateField('agent_avatars', 'off')
+              )}
+            </div>
+            <sl-select
+              class="sr-control-label"
+              label="Avatar Style"
+              data-field="agent_avatars"
+              .value=${this.draft.agent_avatars}
+              hoist
+              ?disabled=${!this.canEdit || this.saving}
+              @sl-change=${(e: Event) => {
+                const v = (e.target as HTMLSelectElement).value;
+                const next: BrandAgentAvatars = v === 'pocket-bots' || v === 'mix' ? v : 'off';
+                this.updateField('agent_avatars', next);
+              }}
+            >
+              ${AGENT_AVATAR_OPTIONS.map(
+                (opt) => html`<sl-option value=${opt.value}>${opt.label}</sl-option>`
+              )}
+            </sl-select>
+            <span class="hint">
+              Choose Off for stock icons, a named avatar family, or Mix across installed families.
+              Existing agent assignments are retained if you turn avatars off.
+            </span>
+            ${renderFieldErrorMessages(this.fieldErrors('agent_avatars'), 'agent_avatars')}
+          </div>
+
+          <div class="form-field">
+            <div class="field-label-row">
+              <span class="field-label-text">Animate Agent Avatars</span>
+              ${this.renderPerKeyReset(
+                'Animate Agent Avatars',
+                this.draft.agent_avatar_motion !== 'enabled',
+                () => this.updateField('agent_avatar_motion', 'enabled')
+              )}
+            </div>
+            <sl-radio-group
+              class="sr-control-label"
+              label="Animate Agent Avatars"
+              data-field="agent_avatar_motion"
+              .value=${this.draft.agent_avatar_motion}
+              @sl-change=${(e: Event) =>
+                this.updateField(
+                  'agent_avatar_motion',
+                  (e.target as HTMLInputElement).value === 'disabled' ? 'disabled' : 'enabled'
+                )}
+            >
+              <sl-radio-button value="enabled" ?disabled=${!this.canEdit || this.saving}>
+                Enabled
+              </sl-radio-button>
+              <sl-radio-button value="disabled" ?disabled=${!this.canEdit || this.saving}>
+                Disabled
+              </sl-radio-button>
+            </sl-radio-group>
+            <span class="hint">
+              Controls animated rail loops independently of the avatar style above. Respects browser
+              reduced-motion preferences.
+            </span>
+            ${renderFieldErrorMessages(
+              this.fieldErrors('agent_avatar_motion'),
+              'agent_avatar_motion'
+            )}
+          </div>
+        </div>
+      </section>
+
+      <!-- Group 4: Logos & Icons -->
       <section class="section" aria-labelledby="branding-assets-heading">
         <div class="section-header">
           <h2 id="branding-assets-heading" class="section-title">Logos &amp; Icons</h2>
