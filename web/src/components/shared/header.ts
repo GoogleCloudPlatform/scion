@@ -1100,6 +1100,7 @@ export class ScionHeader extends LitElement {
   }
 
   private async openNarrowTerminals(): Promise<void> {
+    if (this.isTerminalView()) return;
     const mod = await this.ensureTerminalsMenuMod();
     if (mod) this.narrowTerminalsMounted = true;
   }
@@ -1171,7 +1172,7 @@ export class ScionHeader extends LitElement {
               : ''}
             ${this.renderMenuShortcutHint('terminals')}
           </sl-menu-item>
-          ${this.narrowTerminalsMounted && this.terminalsMenuMod
+          ${!isTerminal && this.narrowTerminalsMounted && this.terminalsMenuMod
             ? this.terminalsMenuMod.renderNarrowTerminalsSection(this.terminalsMenuCtx())
             : nothing}
         </sl-menu>
