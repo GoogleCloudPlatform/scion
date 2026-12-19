@@ -103,3 +103,28 @@ func TestHTMLReviewSkillProvisioningAndDisablement(t *testing.T) {
 		}
 	})
 }
+
+func TestHTMLReviewTestdataMatchesEmbeddedKit(t *testing.T) {
+	files := []string{
+		"scion-review-helper.js",
+		"scion-review.css",
+		"scion-review.json",
+		"index.html",
+		"details.html",
+	}
+	for _, name := range files {
+		resPath := filepath.Join("..", "..", "resources", "platform_skills", "scion-artifacts", "html-review", name)
+		tdPath := filepath.Join("..", "artifacts", "testdata", "html-review", name)
+		want, err := os.ReadFile(resPath)
+		if err != nil {
+			t.Fatalf("read resource %s: %v", resPath, err)
+		}
+		got, err := os.ReadFile(tdPath)
+		if err != nil {
+			t.Fatalf("read testdata %s: %v", tdPath, err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("testdata %s drifted from %s; keep them identical", tdPath, resPath)
+		}
+	}
+}

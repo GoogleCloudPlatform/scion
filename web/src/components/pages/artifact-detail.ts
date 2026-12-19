@@ -73,13 +73,19 @@ import {
 } from '../../utils/feature-flags.js';
 import {
   loadHTMLReview,
+  type ComputeHTMLOverlayInput,
   type HTMLHighlightRect,
   type HTMLHighlightStyle,
   type HTMLLocateRequest,
+  type HTMLOverlayBubble,
+  type HTMLOverlayBubbleItem,
+  type HTMLOverlayModel,
   type HTMLReviewBridgeLike,
   type HTMLReviewPanelElement,
+  type HTMLReviewPanelStateSnapshot,
   type HTMLReviewThemeChoice,
   type HTMLTextSelectionEvent,
+  type HTMLVisibleLayoutEvent,
 } from '../artifact-review/html-review-loader.js';
 import { formatInstant, formatRelative } from '../../utils/time.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
@@ -622,11 +628,38 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private htmlReviewReady = false;
   @state() private htmlReviewArmed = false;
   @state() private htmlHelperReady = false;
+  @state() private htmlHasVisibleLayout = false;
+  @state() private htmlReviewExpanded = false;
+  @state() private htmlShowFeedback = true;
+  @state() private htmlMobileRailOpen = false;
+  @state() private htmlCurrentFile = '';
   @state() private htmlReviewTheme: HTMLReviewThemeChoice = 'system';
   @state() private htmlHighlightRects: HTMLHighlightRect[] = [];
   @state() private htmlHighlightStyle: HTMLHighlightStyle = 'durable';
   @state() private htmlTextSelection: HTMLTextSelectionEvent | null = null;
   @state() private htmlFloatingPos: { left: number; top: number } | null = null;
+  @state() private htmlVisibleLayout: HTMLVisibleLayoutEvent | null = null;
+  @state() private htmlOverlayModel: HTMLOverlayModel = { marks: [], bubbles: [] };
+  @state() private htmlPanelState: HTMLReviewPanelStateSnapshot = {
+    canComment: false,
+    busy: false,
+    openThreads: [],
+    validTargets: [],
+    pendingItems: [],
+    activeThreadId: null,
+  };
+  @state() private htmlSelectedThreadId: string | null = null;
+  @state() private htmlSelectedPendingId: string | null = null;
+  @state() private htmlHoveredThreadId: string | null = null;
+  @state() private htmlHoveredPendingId: string | null = null;
+  @state() private htmlPreviewBubbleId: string | null = null;
+  @state() private htmlChooserBubbleId: string | null = null;
+  @state() private htmlReviewLaunchError: string | null = null;
+  @state() private htmlTargetFile: ArtifactFile | null = null;
+  private htmlReviewIntentExpanded = false;
+  private htmlReviewIntentFile: string | null = null;
+  private htmlReviewIntentThread: string | null = null;
+  private htmlReviewIntentConsumed = false;
   private htmlBridge: HTMLReviewBridgeLike | null = null;
   private htmlClampFn:
     | ((
@@ -634,6 +667,18 @@ export class ScionPageArtifactDetail extends LitElement {
         frameWidth: number,
         frameHeight: number
       ) => { left: number; top: number } | null)
+    | null = null;
+  private htmlComputeOverlayFn: ((input: ComputeHTMLOverlayInput) => HTMLOverlayModel) | null =
+    null;
+  private htmlClampPopoverFn:
+    | ((
+        bubbleLeft: number,
+        bubbleTop: number,
+        frameWidth: number,
+        frameHeight: number,
+        popoverWidth?: number,
+        popoverHeight?: number
+      ) => { left: number; top: number })
     | null = null;
   private htmlFrameEl: HTMLIFrameElement | null = null;
   private htmlReviewGen = 0;
@@ -894,11 +939,213 @@ export class ScionPageArtifactDetail extends LitElement {
           grid-template-columns: minmax(0, 1fr);
         }
       }
+      /* Expanded in-place HTML review layout (ptone/scion#12091) */
+      :host([html-review-expanded]) {
+        display: flex;
+        flex-direction: column;
+        height: 100dvh;
+        width: 100%;
+        min-height: 0;
+        overflow: hidden;
+      }
+      :host([html-review-expanded]) scion-detail-header,
+      :host([html-review-expanded]) scion-breadcrumb,
+      :host([html-review-expanded]) .notice,
+      :host([html-review-expanded]) .review-banner,
+      :host([html-review-expanded]) .review-notice,
+      :host([html-review-expanded]) .reviewer-request-banner,
+      :host([html-review-expanded]) .review-requests-panel,
+      :host([html-review-expanded]) sl-tab-group::part(nav) {
+        display: none;
+      }
+      :host([html-review-expanded]) sl-tab-group,
+      :host([html-review-expanded]) sl-tab-group::part(base),
+      :host([html-review-expanded]) sl-tab-group::part(body),
+      :host([html-review-expanded]) sl-tab-panel[active],
+      :host([html-review-expanded]) sl-tab-panel[active]::part(base) {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        height: 100%;
+        padding: 0;
+        margin: 0;
+      }
+      .html-review-workspace.expanded {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 0;
+        height: 100%;
+        width: 100%;
+        background: var(--scion-bg);
+      }
+      .html-expanded-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.45rem 0.75rem;
+        border-bottom: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        flex-shrink: 0;
+        flex-wrap: wrap;
+        z-index: 20;
+      }
+      .html-expanded-meta {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        min-width: 0;
+        flex-wrap: wrap;
+        font-size: 0.8125rem;
+        color: var(--scion-text-secondary);
+      }
+      .html-expanded-title {
+        font-weight: 600;
+        color: var(--scion-text);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 24rem;
+      }
+      .html-expanded-sandbox {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        font-size: 0.75rem;
+        padding: 0.1rem 0.45rem;
+        border-radius: var(--scion-radius-sm);
+        background: var(--sl-color-warning-50);
+        color: var(--sl-color-warning-800);
+        border: 1px solid var(--sl-color-warning-300);
+      }
+      .html-expanded-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        flex-wrap: wrap;
+      }
+      .html-toggle-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        font: inherit;
+        font-size: 0.75rem;
+        font-weight: 500;
+        padding: 0.28rem 0.6rem;
+        border-radius: var(--scion-radius-sm);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        color: var(--scion-text);
+        cursor: pointer;
+        line-height: 1.25;
+      }
+      .html-toggle-btn[aria-pressed='true'] {
+        border-color: var(--scion-primary);
+        color: var(--scion-primary);
+        background: var(--scion-primary-tint);
+      }
+      .html-toggle-btn:focus-visible {
+        outline: 2px solid var(--scion-primary);
+        outline-offset: 2px;
+      }
+      .html-review-layout.expanded {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+        height: 100%;
+        gap: 0;
+        align-items: stretch;
+        position: relative;
+        overflow: hidden;
+      }
+      .html-review-layout.expanded .untrusted {
+        flex: 1;
+        min-width: 0;
+        min-height: 0;
+        height: 100%;
+        border-radius: 0;
+        border-left: none;
+        border-top: none;
+        border-bottom: none;
+      }
+      .html-review-layout.expanded .untrusted-frame-wrap {
+        flex: 1;
+        min-height: 0;
+        height: 100%;
+      }
+      .html-review-layout.expanded .untrusted iframe {
+        height: 100%;
+      }
+      .html-review-rail {
+        min-width: 0;
+      }
+      .html-review-layout.expanded .html-review-rail {
+        width: 22rem;
+        min-width: 20rem;
+        max-width: 24rem;
+        flex-shrink: 0;
+        height: 100%;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: var(--scion-surface);
+      }
+      .html-rail-sheet-toggle {
+        display: none;
+      }
+      .html-rail-sheet-header {
+        display: none;
+      }
+      .html-rail-sheet-backdrop {
+        display: none;
+      }
+      @media (max-width: 960px) {
+        .html-rail-sheet-toggle {
+          display: inline-flex;
+        }
+        .html-review-layout.expanded .html-review-rail {
+          display: none;
+        }
+        .html-review-layout.expanded .html-review-rail.sheet-open {
+          display: flex;
+          position: fixed;
+          top: 0;
+          right: 0;
+          bottom: 0;
+          width: min(22rem, 92vw);
+          min-width: 0;
+          max-width: 92vw;
+          z-index: 40;
+          box-shadow: var(--scion-shadow-md);
+          border-left: 1px solid var(--scion-border);
+        }
+        .html-review-layout.expanded .html-rail-sheet-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 0.45rem 0.75rem;
+          border-bottom: 1px solid var(--scion-border);
+          background: var(--scion-surface);
+          font-size: 0.8125rem;
+          font-weight: 600;
+        }
+        .html-review-layout.expanded .html-rail-sheet-backdrop {
+          display: block;
+          position: fixed;
+          inset: 0;
+          z-index: 35;
+          background: color-mix(in srgb, var(--scion-text) 35%, transparent);
+        }
+      }
       .html-highlight-layer {
         position: absolute;
         inset: 0;
         pointer-events: none;
         overflow: hidden;
+        z-index: 4;
       }
       .html-highlight-box {
         position: absolute;
@@ -911,8 +1158,168 @@ export class ScionPageArtifactDetail extends LitElement {
         border-style: dashed;
       }
       .html-highlight-box.untagged {
-        border-style: dotted;
+        border-style: dashed;
         border-color: var(--scion-border-hover);
+      }
+      .html-mark-box {
+        position: absolute;
+        pointer-events: none;
+        box-sizing: border-box;
+        border-radius: var(--scion-radius-sm);
+        transition:
+          background-color 120ms ease,
+          border-color 120ms ease,
+          box-shadow 120ms ease;
+      }
+      .html-mark-box.text {
+        background: color-mix(in srgb, var(--scion-primary) 18%, transparent);
+        border-bottom: 2px solid color-mix(in srgb, var(--scion-primary) 65%, transparent);
+      }
+      .html-mark-box.text.private {
+        background: color-mix(in srgb, var(--sl-color-warning-500) 20%, transparent);
+        border-bottom: 2px dashed var(--sl-color-warning-600);
+      }
+      .html-mark-box.untagged {
+        border: 2px dashed var(--scion-primary);
+        background: color-mix(in srgb, var(--scion-primary) 7%, transparent);
+      }
+      .html-mark-box.untagged.private {
+        border-color: var(--sl-color-warning-600);
+        background: color-mix(in srgb, var(--sl-color-warning-500) 10%, transparent);
+      }
+      .html-mark-box.tagged {
+        border: 1px solid color-mix(in srgb, var(--scion-primary) 35%, transparent);
+      }
+      .html-mark-box.tagged.private {
+        border: 1px dashed var(--sl-color-warning-600);
+      }
+      .html-mark-box.emphasized-hover {
+        border: 2px solid var(--scion-primary);
+        background: color-mix(in srgb, var(--scion-primary) 22%, transparent);
+      }
+      .html-mark-box.emphasized-selected {
+        border: 2px solid var(--scion-primary);
+        background: color-mix(in srgb, var(--scion-primary) 28%, transparent);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--scion-primary) 25%, transparent);
+      }
+      .html-comment-bubble {
+        position: absolute;
+        pointer-events: auto;
+        z-index: 6;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.2rem;
+        font: inherit;
+        font-size: 0.6875rem;
+        font-weight: 600;
+        line-height: 1;
+        padding: 0.22rem 0.45rem;
+        border-radius: 9999px;
+        border: 1px solid var(--scion-primary);
+        background: var(--scion-surface);
+        color: var(--scion-primary);
+        box-shadow: var(--scion-shadow-md);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .html-comment-bubble.private-only {
+        border-style: dashed;
+        border-color: var(--sl-color-warning-600);
+        background: var(--sl-color-warning-50);
+        color: var(--sl-color-warning-800);
+      }
+      .html-comment-bubble.emphasized-hover,
+      .html-comment-bubble.emphasized-selected,
+      .html-comment-bubble:hover {
+        background: var(--scion-primary);
+        color: var(--scion-surface);
+      }
+      .html-comment-bubble.private-only.emphasized-hover,
+      .html-comment-bubble.private-only.emphasized-selected,
+      .html-comment-bubble.private-only:hover {
+        background: var(--sl-color-warning-600);
+        color: var(--scion-surface);
+      }
+      .html-comment-bubble:focus-visible {
+        outline: 2px solid var(--scion-primary);
+        outline-offset: 2px;
+      }
+      .html-bubble-private-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.15rem;
+        padding-left: 0.2rem;
+        border-left: 1px solid currentColor;
+        font-size: 0.625rem;
+      }
+      .html-bubble-popover {
+        position: absolute;
+        pointer-events: auto;
+        z-index: 8;
+        width: 16rem;
+        max-width: calc(100% - 1rem);
+        max-height: 13rem;
+        overflow-y: auto;
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        background: var(--scion-surface);
+        color: var(--scion-text);
+        box-shadow: var(--scion-shadow-md);
+        padding: 0.5rem 0.6rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        font-size: 0.75rem;
+      }
+      .html-bubble-popover[data-popover-mode='preview'] {
+        pointer-events: none;
+      }
+      .html-bubble-popover-title {
+        font-weight: 600;
+        color: var(--scion-text);
+        border-bottom: 1px solid var(--scion-border);
+        padding-bottom: 0.25rem;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.4rem;
+      }
+      .html-bubble-preview-item {
+        display: flex;
+        flex-direction: column;
+        gap: 0.12rem;
+      }
+      .html-bubble-preview-author {
+        font-weight: 600;
+        font-size: 0.6875rem;
+        color: var(--scion-text-secondary);
+      }
+      .html-bubble-preview-author.private {
+        color: var(--sl-color-warning-800);
+      }
+      .html-bubble-preview-snippet {
+        color: var(--scion-text);
+        overflow-wrap: anywhere;
+      }
+      .html-bubble-chooser-btn {
+        all: unset;
+        box-sizing: border-box;
+        width: 100%;
+        padding: 0.35rem 0.45rem;
+        border-radius: var(--scion-radius-sm);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-bg);
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        gap: 0.12rem;
+        text-align: left;
+      }
+      .html-bubble-chooser-btn:hover,
+      .html-bubble-chooser-btn:focus-visible {
+        border-color: var(--scion-primary);
+        background: var(--scion-primary-tint);
+        outline: none;
       }
       .html-floating-add-btn {
         position: absolute;
@@ -1620,6 +2027,20 @@ export class ScionPageArtifactDetail extends LitElement {
       this.artifactId = parsed.id;
       this.seq = parsed.seq;
     }
+    const qIdx = pagePath.indexOf('?');
+    if (qIdx >= 0) {
+      const params = new URLSearchParams(pagePath.slice(qIdx + 1));
+      if (params.get('review') === 'expanded') {
+        this.htmlReviewIntentExpanded = true;
+        this.htmlReviewIntentFile = params.get('file');
+        const rawThread = params.get('thread');
+        this.htmlReviewIntentThread =
+          rawThread &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawThread)
+            ? rawThread
+            : null;
+      }
+    }
     if (!this.artifactId) {
       this.loading = false;
       this.notFound = true;
@@ -1677,6 +2098,8 @@ export class ScionPageArtifactDetail extends LitElement {
     this.view = null;
     this.viewError = null;
     this.viewExpired = false;
+    this.htmlReviewLaunchError = null;
+    this.htmlTargetFile = null;
     this.teardownHtmlReview();
     this.previewOpenGen++;
     this.previewFile = null;
@@ -1718,6 +2141,43 @@ export class ScionPageArtifactDetail extends LitElement {
         this.reviewRequestsError = null;
       }
       const kind = this.entry ? rendererFor(this.entry.mediaType) : 'download';
+      if (this.htmlReviewIntentExpanded && !this.htmlReviewIntentConsumed && gen === this.loadGen) {
+        this.htmlReviewIntentConsumed = true;
+        if (!isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG)) {
+          this.htmlReviewLaunchError =
+            'HTML reviews are not enabled on this server. This review link cannot be opened.';
+          return;
+        }
+        if (this.seq <= 0 || !version || kind !== 'html') {
+          this.htmlReviewLaunchError =
+            'The requested artifact version is not an available HTML review publish.';
+          return;
+        }
+        if (this.htmlReviewIntentFile !== null) {
+          const requested = this.htmlReviewIntentFile;
+          const matched = version.files.find(
+            (file) =>
+              file.path === requested &&
+              !isRemoteFile(file) &&
+              file.mediaType.toLowerCase() === 'text/html'
+          );
+          if (!matched) {
+            this.htmlReviewLaunchError = `The requested HTML file (${requested}) is not available in v${version.seq}.`;
+            return;
+          }
+          this.htmlTargetFile = matched;
+          this.htmlCurrentFile = matched.path;
+        } else {
+          this.htmlCurrentFile = version.entryPath;
+        }
+        void this.loadView(version.seq).then(() => {
+          if (gen !== this.loadGen || !this.view || this.viewError || this.htmlReviewLaunchError) {
+            return;
+          }
+          void this.toggleHtmlReview(version, true);
+        });
+        return;
+      }
       if ((kind === 'markdown' || kind === 'text') && this.entry) {
         if (this.entry.size <= MAX_INLINE_TEXT_BYTES) {
           await this.loadText(this.entry, gen);
@@ -1899,6 +2359,11 @@ export class ScionPageArtifactDetail extends LitElement {
         this.viewTimer = setTimeout(
           () => {
             this.viewExpired = true;
+            this.clearHtmlReviewOverlays();
+            this.htmlBridge?.destroy();
+            this.htmlBridge = null;
+            this.htmlHelperReady = false;
+            this.htmlHasVisibleLayout = false;
             if (this.standaloneView?.kind === 'html') {
               this.standaloneOpenGen++;
               this.standaloneView = null;
@@ -2538,6 +3003,7 @@ export class ScionPageArtifactDetail extends LitElement {
   private onAccountTeardown = (): void => {
     this.draftLoadGen++;
     this.disposeDraftController();
+    this.teardownHtmlReview();
     this.clearPreviewTimer();
     this.releaseChoice();
     this.reviewing = false;
@@ -3720,6 +4186,15 @@ export class ScionPageArtifactDetail extends LitElement {
       `;
     }
     if (!this.data) return nothing;
+    if (this.htmlReviewLaunchError) {
+      return html`
+        <scion-breadcrumb .crumbs=${this.parentCrumbs(false)}></scion-breadcrumb>
+        <div class="error-state" role="alert" data-html-review-launch-error>
+          <sl-icon name="exclamation-triangle"></sl-icon>
+          <p>${this.htmlReviewLaunchError}</p>
+        </div>
+      `;
+    }
     return html`
       ${this.renderHeader()}
       ${this.editing
@@ -4419,9 +4894,340 @@ export class ScionPageArtifactDetail extends LitElement {
     void this.untrustedFrame?.requestFullscreen?.();
   };
 
+  private resolvedHtmlFrameUrl(v: ArtifactVersion): string {
+    if (!this.view) return '';
+    if (!this.htmlTargetFile || this.htmlTargetFile.path === v.entryPath) {
+      return this.view.url;
+    }
+    const marker = '/api/v1/artifacts/view/';
+    const idx = this.view.url.indexOf(marker);
+    if (idx < 0) return this.view.url;
+    const rest = this.view.url.slice(idx + marker.length);
+    const slash = rest.indexOf('/');
+    if (slash < 0) return this.view.url;
+    const prefix = this.view.url.slice(0, idx + marker.length + slash + 1);
+    const encoded = this.htmlTargetFile.path
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return prefix + encoded;
+  }
+
+  private htmlOpenInNewTabHref(v: ArtifactVersion): string {
+    if (!this.htmlReviewOpen || !this.data) {
+      return this.view?.url ?? '';
+    }
+    const base = artifactPagePath(this.data.artifact, v.seq, this.origin);
+    const params = new URLSearchParams();
+    params.set('review', 'expanded');
+    const activeFile = this.htmlCurrentFile || this.htmlTargetFile?.path || v.entryPath;
+    if (activeFile && activeFile !== v.entryPath) {
+      params.set('file', activeFile);
+    }
+    const threadId = this.htmlPanelState.activeThreadId;
+    if (
+      threadId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId)
+    ) {
+      params.set('thread', threadId);
+    }
+    return `${base}?${params.toString()}`;
+  }
+
+  private setHtmlReviewExpanded(next: boolean, restoreFocus = false): void {
+    const active = next && this.htmlReviewOpen;
+    if (this.htmlReviewExpanded === active) return;
+    this.htmlReviewExpanded = active;
+    if (!active) {
+      this.htmlMobileRailOpen = false;
+    }
+    if (active) {
+      this.setAttribute('html-review-expanded', '');
+    } else {
+      this.removeAttribute('html-review-expanded');
+    }
+    this.dispatchEvent(
+      new CustomEvent('scion-immersive-mode', {
+        detail: { active },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        this.recomputeHtmlOverlay();
+        this.htmlBridge?.requestVisibleLayout();
+      });
+    } else {
+      this.recomputeHtmlOverlay();
+      this.htmlBridge?.requestVisibleLayout();
+    }
+    if (!active && restoreFocus) {
+      void this.updateComplete.then(() => {
+        const expandBtn = this.shadowRoot?.querySelector(
+          '.html-expand-toggle'
+        ) as HTMLElement | null;
+        expandBtn?.focus();
+      });
+    }
+  }
+
+  private toggleHtmlShowFeedback = (): void => {
+    this.htmlShowFeedback = !this.htmlShowFeedback;
+    if (!this.htmlShowFeedback) {
+      this.htmlPreviewBubbleId = null;
+      this.htmlChooserBubbleId = null;
+    }
+    this.recomputeHtmlOverlay();
+  };
+
+  private onHtmlToolbarAddComment = (): void => {
+    if (this.htmlHelperReady) {
+      this.onHtmlArmToggle();
+      return;
+    }
+    const panel = this.shadowRoot?.querySelector(
+      'scion-html-review-panel'
+    ) as HTMLReviewPanelElement | null;
+    void panel?.openPageComment();
+  };
+
+  private onHtmlToolbarSubmit = (): void => {
+    const panel = this.shadowRoot?.querySelector(
+      'scion-html-review-panel'
+    ) as HTMLReviewPanelElement | null;
+    void panel?.openSubmitDialog();
+  };
+
+  private onHtmlBubbleActivate(bubble: HTMLOverlayBubble): void {
+    this.htmlPreviewBubbleId = null;
+    if (bubble.items.length > 1) {
+      this.htmlChooserBubbleId = this.htmlChooserBubbleId === bubble.id ? null : bubble.id;
+      return;
+    }
+    this.htmlChooserBubbleId = null;
+    const only = bubble.items[0];
+    if (only) {
+      this.activateHtmlBubbleItem(only);
+    }
+  }
+
+  private activateHtmlBubbleItem(item: HTMLOverlayBubbleItem): void {
+    this.htmlChooserBubbleId = null;
+    this.htmlPreviewBubbleId = null;
+    if (this.htmlReviewExpanded) {
+      this.htmlMobileRailOpen = true;
+    }
+    const panel = this.shadowRoot?.querySelector(
+      'scion-html-review-panel'
+    ) as HTMLReviewPanelElement | null;
+    if (item.kind === 'thread') {
+      this.htmlSelectedThreadId = item.id;
+      this.htmlSelectedPendingId = null;
+      this.recomputeHtmlOverlay();
+      void panel?.selectThreadById(item.id);
+    } else if (item.threadId) {
+      this.htmlSelectedThreadId = item.threadId;
+      this.htmlSelectedPendingId = item.id;
+      this.recomputeHtmlOverlay();
+      void panel?.selectThreadById(item.threadId);
+    } else {
+      this.htmlSelectedThreadId = null;
+      this.htmlSelectedPendingId = item.id;
+      this.recomputeHtmlOverlay();
+      panel?.focusPendingItem(item.id);
+    }
+  }
+
+  private renderHtmlBubblePopover(
+    bubble: HTMLOverlayBubble,
+    mode: 'preview' | 'chooser'
+  ): TemplateResult | typeof nothing {
+    const rect = this.htmlFrameEl?.getBoundingClientRect();
+    const fw = rect?.width || this.htmlFrameEl?.offsetWidth || 640;
+    const fh = rect?.height || this.htmlFrameEl?.offsetHeight || 480;
+    const pos = this.htmlClampPopoverFn
+      ? this.htmlClampPopoverFn(bubble.left, bubble.top, fw, fh)
+      : { left: Math.max(6, bubble.left - 268), top: Math.max(6, bubble.top) };
+    const shown = mode === 'preview' ? bubble.items.slice(0, 3) : bubble.items;
+    const extra = mode === 'preview' ? Math.max(0, bubble.items.length - shown.length) : 0;
+
+    return html`
+      <div
+        class="html-bubble-popover"
+        role=${mode === 'chooser' ? 'dialog' : 'tooltip'}
+        aria-label=${mode === 'chooser'
+          ? `Choose thread for ${bubble.targetLabel}`
+          : `Comments on ${bubble.targetLabel}`}
+        data-popover-mode=${mode}
+        style=${`left:${Math.round(pos.left)}px;top:${Math.round(pos.top)}px;`}
+      >
+        <div class="html-bubble-popover-title">
+          <span>${bubble.targetLabel}</span>
+          ${mode === 'chooser'
+            ? html`<button
+                type="button"
+                class="html-toggle-btn"
+                aria-label="Close thread chooser"
+                @click=${(): void => {
+                  this.htmlChooserBubbleId = null;
+                }}
+              >
+                <sl-icon name="x-lg"></sl-icon>
+              </button>`
+            : nothing}
+        </div>
+        ${mode === 'chooser'
+          ? shown.map(
+              (item) => html`
+                <button
+                  type="button"
+                  class="html-bubble-chooser-btn"
+                  @click=${(): void => this.activateHtmlBubbleItem(item)}
+                >
+                  <span
+                    class="html-bubble-preview-author ${item.kind === 'pending' ? 'private' : ''}"
+                  >
+                    ${item.authorLabel}
+                  </span>
+                  <span class="html-bubble-preview-snippet">${item.snippet}</span>
+                </button>
+              `
+            )
+          : html`
+              ${shown.map(
+                (item) => html`
+                  <div class="html-bubble-preview-item">
+                    <span
+                      class="html-bubble-preview-author ${item.kind === 'pending' ? 'private' : ''}"
+                    >
+                      ${item.authorLabel}${item.quoteChanged ? ' · Original text changed' : ''}
+                    </span>
+                    <span class="html-bubble-preview-snippet">${item.snippet}</span>
+                  </div>
+                `
+              )}
+              ${extra > 0
+                ? html`<span class="html-bubble-preview-author">+${extra} more</span>`
+                : nothing}
+            `}
+      </div>
+    `;
+  }
+
+  private renderHtmlOverlay(): TemplateResult | undefined {
+    if (!this.htmlReviewOpen || this.viewExpired) return undefined;
+    const hasPersistent =
+      this.htmlOverlayModel.marks.length > 0 || this.htmlOverlayModel.bubbles.length > 0;
+    const hasTransient = this.htmlHighlightRects.length > 0 || this.htmlFloatingPos !== null;
+    if (!hasPersistent && !hasTransient) return undefined;
+
+    const previewBubble =
+      this.htmlPreviewBubbleId && !this.htmlChooserBubbleId
+        ? (this.htmlOverlayModel.bubbles.find((b) => b.id === this.htmlPreviewBubbleId) ?? null)
+        : null;
+    const chooserBubble = this.htmlChooserBubbleId
+      ? (this.htmlOverlayModel.bubbles.find((b) => b.id === this.htmlChooserBubbleId) ?? null)
+      : null;
+
+    return html`<div class="html-highlight-layer">
+      ${this.htmlOverlayModel.marks.map((mark) =>
+        mark.rects.map(
+          (r) =>
+            html`<div
+              class="html-mark-box ${mark.kind} ${mark.isPrivateOnly
+                ? 'private'
+                : ''} ${mark.emphasized !== 'none' ? `emphasized-${mark.emphasized}` : ''}"
+              data-mark-kind=${mark.kind}
+              data-mark-private=${mark.isPrivateOnly ? 'true' : 'false'}
+              data-mark-emphasis=${mark.emphasized}
+              aria-hidden="true"
+              style=${`left:${Math.round(r.x)}px;top:${Math.round(r.y)}px;width:${Math.round(r.width)}px;height:${Math.round(r.height)}px;`}
+            ></div>`
+        )
+      )}
+      ${this.htmlOverlayModel.bubbles.map((b) => {
+        const privateOnly = b.sharedCount === 0 && b.privateCount > 0;
+        const label =
+          b.sharedCount > 0 && b.privateCount > 0
+            ? `${b.sharedCount} open, ${b.privateCount} private pending on ${b.targetLabel}`
+            : privateOnly
+              ? `${b.privateCount} private pending on ${b.targetLabel}`
+              : `${b.sharedCount} open on ${b.targetLabel}`;
+        return html`<button
+          type="button"
+          class="html-comment-bubble ${privateOnly ? 'private-only' : ''} ${b.emphasized !== 'none'
+            ? `emphasized-${b.emphasized}`
+            : ''}"
+          data-bubble-id=${b.id}
+          data-shared-count=${String(b.sharedCount)}
+          data-private-count=${String(b.privateCount)}
+          aria-label=${label}
+          style=${`left:${Math.round(b.left)}px;top:${Math.round(b.top)}px;`}
+          @mouseenter=${(): void => {
+            if (!this.htmlChooserBubbleId) this.htmlPreviewBubbleId = b.id;
+          }}
+          @mouseleave=${(): void => {
+            if (this.htmlPreviewBubbleId === b.id) this.htmlPreviewBubbleId = null;
+          }}
+          @focus=${(): void => {
+            if (!this.htmlChooserBubbleId) this.htmlPreviewBubbleId = b.id;
+          }}
+          @blur=${(): void => {
+            if (this.htmlPreviewBubbleId === b.id) this.htmlPreviewBubbleId = null;
+          }}
+          @click=${(): void => this.onHtmlBubbleActivate(b)}
+        >
+          <sl-icon name=${privateOnly ? 'lock' : 'chat-left-text'}></sl-icon>
+          ${b.sharedCount > 0 ? html`<span>${b.sharedCount}</span>` : nothing}
+          ${b.privateCount > 0
+            ? html`<span class=${b.sharedCount > 0 ? 'html-bubble-private-pill' : ''}>
+                ${b.sharedCount > 0
+                  ? html`<sl-icon name="lock"></sl-icon>`
+                  : nothing}${b.privateCount}
+              </span>`
+            : nothing}
+        </button>`;
+      })}
+      ${previewBubble ? this.renderHtmlBubblePopover(previewBubble, 'preview') : nothing}
+      ${chooserBubble ? this.renderHtmlBubblePopover(chooserBubble, 'chooser') : nothing}
+      ${!this.htmlHasVisibleLayout
+        ? this.htmlHighlightRects.map(
+            (r) =>
+              html`<div
+                class="html-highlight-box ${this.htmlHighlightStyle}"
+                aria-hidden="true"
+                style=${`left:${Math.round(r.x)}px;top:${Math.round(r.y)}px;width:${Math.round(r.width)}px;height:${Math.round(r.height)}px;`}
+              ></div>`
+          )
+        : nothing}
+      ${this.htmlFloatingPos && this.htmlTextSelection
+        ? html`<button
+            type="button"
+            class="html-floating-add-btn"
+            style=${`left:${Math.round(this.htmlFloatingPos.left)}px;top:${Math.round(this.htmlFloatingPos.top)}px;`}
+            @click=${this.onHtmlFloatingAddComment}
+            @keydown=${(e: KeyboardEvent) => {
+              if (e.key === 'Escape') {
+                this.htmlTextSelection = null;
+                this.htmlFloatingPos = null;
+              }
+            }}
+          >
+            Add comment
+          </button>`
+        : nothing}
+    </div>`;
+  }
+
   private renderHtmlView(v: ArtifactVersion, f: ArtifactFile): TemplateResult {
     const count = v.files.filter((x) => !isRemoteFile(x)).length;
     const owner = this.label(this.data!.artifact.ownerKind, this.data!.artifact.ownerRef);
+    const activeFilePath = this.htmlCurrentFile || this.htmlTargetFile?.path || f.path;
+    const canComment = this.htmlPanelState.canComment;
+    const pendingCount = this.htmlPanelState.pendingItems.length;
+    const openCount = this.htmlPanelState.openThreads.length;
+
     if (this.viewError) {
       return html`<div class="error-state">
         <sl-icon name="exclamation-triangle"></sl-icon>
@@ -4433,7 +5239,7 @@ export class ScionPageArtifactDetail extends LitElement {
       return html`<div class="loading-state"><sl-spinner></sl-spinner></div>`;
     }
     return html`
-      ${this.view.remoteImages
+      ${this.view.remoteImages && !this.htmlReviewExpanded
         ? html`<sl-alert class="notice" variant="warning" open>
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
             Remote images are not loaded in HTML artifacts; include them in the bundle.
@@ -4448,125 +5254,381 @@ export class ScionPageArtifactDetail extends LitElement {
             >
           </sl-alert>`
         : nothing}
-      <div class="entry-bar">
-        <span>${f.path} · ${count === 1 ? '1 file' : `bundle of ${count} files`}</span>
-        ${this.viewExpired
-          ? nothing
-          : html`<span class="buttons">
-              ${!this.standaloneMode && isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG)
-                ? html`<sl-button
-                    size="small"
-                    variant=${this.htmlReviewOpen ? 'primary' : 'default'}
-                    class="html-review-toggle"
-                    @click=${(): void => void this.toggleHtmlReview(v)}
+      <div class="html-review-workspace ${this.htmlReviewExpanded ? 'expanded' : ''}">
+        ${this.htmlReviewExpanded
+          ? html`
+              <div
+                class="html-expanded-toolbar"
+                role="toolbar"
+                aria-label="Expanded HTML review toolbar"
+              >
+                <div class="html-expanded-meta">
+                  <span class="html-expanded-title">${this.data!.artifact.title}</span>
+                  <span>v${v.seq} · ${activeFilePath}</span>
+                  <span>Published by ${owner}</span>
+                  <span class="html-expanded-sandbox">
+                    <sl-icon name="shield-lock"></sl-icon>
+                    Sandboxed
+                  </span>
+                </div>
+                <div class="html-expanded-actions">
+                  ${canComment
+                    ? html`<sl-button
+                        size="small"
+                        class="html-toolbar-add-comment"
+                        variant=${this.htmlReviewArmed ? 'primary' : 'default'}
+                        ?disabled=${this.htmlPanelState.busy || this.viewExpired}
+                        @click=${this.onHtmlToolbarAddComment}
+                      >
+                        <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                        ${this.htmlReviewArmed
+                          ? 'Click an element…'
+                          : this.htmlHelperReady
+                            ? 'Add comment'
+                            : 'Add page comment'}
+                      </sl-button>`
+                    : nothing}
+                  <button
+                    type="button"
+                    class="html-toggle-btn html-show-feedback-toggle"
+                    aria-pressed=${this.htmlShowFeedback ? 'true' : 'false'}
+                    @click=${this.toggleHtmlShowFeedback}
                   >
-                    <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
-                    ${this.htmlReviewOpen ? 'Review on' : 'Review'}
-                  </sl-button>`
-                : nothing}
-              ${this.standaloneMode
-                ? html`<sl-button
+                    <sl-icon name=${this.htmlShowFeedback ? 'eye' : 'eye-slash'}></sl-icon>
+                    Show feedback
+                  </button>
+                  ${canComment && pendingCount > 0
+                    ? html`<sl-button
+                        size="small"
+                        variant="primary"
+                        class="html-expanded-submit"
+                        ?disabled=${this.htmlPanelState.busy}
+                        @click=${this.onHtmlToolbarSubmit}
+                      >
+                        Submit ${pendingCount}
+                      </sl-button>`
+                    : nothing}
+                  <button
+                    type="button"
+                    class="html-toggle-btn html-rail-sheet-toggle"
+                    aria-pressed=${this.htmlMobileRailOpen ? 'true' : 'false'}
+                    @click=${(): void => {
+                      this.htmlMobileRailOpen = !this.htmlMobileRailOpen;
+                    }}
+                  >
+                    <sl-icon name="chat-left-text"></sl-icon>
+                    Discussion (${openCount + pendingCount})
+                  </button>
+                  <sl-button
                     size="small"
-                    class="standalone-open-view"
-                    @click=${(): void => this.openStandaloneHtml(f)}
+                    class="html-open-new-tab"
+                    href=${this.htmlOpenInNewTabHref(v)}
+                    target="_blank"
+                    rel="noopener noreferrer"
                   >
                     <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-                    Open in full view
-                  </sl-button>`
-                : html`<sl-button size="small" @click=${this.fullScreen}>
-                      <sl-icon slot="prefix" name="arrows-fullscreen"></sl-icon>
-                      Full screen
-                    </sl-button>
-                    <sl-button
-                      size="small"
-                      href=${this.view.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-                      Open in new tab
-                    </sl-button>`}
-            </span>`}
-      </div>
-      <div class=${this.htmlReviewOpen ? 'html-review-layout' : ''}>
-        ${renderUntrustedViewFrame({
-          url: this.view.url,
-          title: this.data!.artifact.title,
-          owner,
-          onLoad: this.standaloneMode ? undefined : this.onHtmlFrameLoad,
-          overlay:
-            this.htmlReviewOpen &&
-            (this.htmlHighlightRects.length > 0 || this.htmlFloatingPos !== null)
-              ? html`<div class="html-highlight-layer">
-                  ${this.htmlHighlightRects.map(
-                    (r) =>
-                      html`<div
-                        class="html-highlight-box ${this.htmlHighlightStyle}"
-                        aria-hidden="true"
-                        style=${`left:${r.x}px;top:${r.y}px;width:${r.width}px;height:${r.height}px;`}
-                      ></div>`
-                  )}
-                  ${this.htmlFloatingPos && this.htmlTextSelection
-                    ? html`<button
+                    Open in new tab
+                  </sl-button>
+                  <sl-button
+                    size="small"
+                    class="html-exit-expanded"
+                    @click=${(): void => this.setHtmlReviewExpanded(false, true)}
+                  >
+                    <sl-icon slot="prefix" name="arrows-angle-contract"></sl-icon>
+                    Exit expanded view
+                  </sl-button>
+                </div>
+              </div>
+            `
+          : html`
+              <div class="entry-bar">
+                <span
+                  >${activeFilePath} · ${count === 1 ? '1 file' : `bundle of ${count} files`}</span
+                >
+                ${this.viewExpired
+                  ? nothing
+                  : html`<span class="buttons">
+                      ${!this.standaloneMode && isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG)
+                        ? html`<sl-button
+                            size="small"
+                            variant=${this.htmlReviewOpen ? 'primary' : 'default'}
+                            class="html-review-toggle"
+                            @click=${(): void => void this.toggleHtmlReview(v)}
+                          >
+                            <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
+                            ${this.htmlReviewOpen ? 'Review on' : 'Review'}
+                          </sl-button>`
+                        : nothing}
+                      ${this.htmlReviewOpen && canComment
+                        ? html`<sl-button
+                            size="small"
+                            class="html-toolbar-add-comment"
+                            variant=${this.htmlReviewArmed ? 'primary' : 'default'}
+                            ?disabled=${this.htmlPanelState.busy}
+                            @click=${this.onHtmlToolbarAddComment}
+                          >
+                            <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                            ${this.htmlReviewArmed
+                              ? 'Click an element…'
+                              : this.htmlHelperReady
+                                ? 'Add comment'
+                                : 'Add page comment'}
+                          </sl-button>`
+                        : nothing}
+                      ${this.htmlReviewOpen
+                        ? html`<button
+                              type="button"
+                              class="html-toggle-btn html-show-feedback-toggle"
+                              aria-pressed=${this.htmlShowFeedback ? 'true' : 'false'}
+                              @click=${this.toggleHtmlShowFeedback}
+                            >
+                              <sl-icon
+                                name=${this.htmlShowFeedback ? 'eye' : 'eye-slash'}
+                              ></sl-icon>
+                              Show feedback
+                            </button>
+                            <sl-button
+                              size="small"
+                              class="html-expand-toggle"
+                              @click=${(): void => this.setHtmlReviewExpanded(true)}
+                            >
+                              <sl-icon slot="prefix" name="arrows-angle-expand"></sl-icon>
+                              Expand review
+                            </sl-button>`
+                        : nothing}
+                      ${this.standaloneMode
+                        ? html`<sl-button
+                            size="small"
+                            class="standalone-open-view"
+                            @click=${(): void => this.openStandaloneHtml(f)}
+                          >
+                            <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                            Open in full view
+                          </sl-button>`
+                        : html`${!this.htmlReviewOpen
+                              ? html`<sl-button size="small" @click=${this.fullScreen}>
+                                  <sl-icon slot="prefix" name="arrows-fullscreen"></sl-icon>
+                                  Full screen
+                                </sl-button>`
+                              : nothing}
+                            <sl-button
+                              size="small"
+                              class="html-open-new-tab"
+                              href=${this.htmlOpenInNewTabHref(v)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                              Open in new tab
+                            </sl-button>`}
+                    </span>`}
+              </div>
+            `}
+        <div
+          class=${this.htmlReviewOpen
+            ? `html-review-layout ${this.htmlReviewExpanded ? 'expanded' : ''}`
+            : ''}
+        >
+          ${renderUntrustedViewFrame({
+            url: this.resolvedHtmlFrameUrl(v),
+            title: this.data!.artifact.title,
+            owner,
+            onLoad: this.standaloneMode ? undefined : this.onHtmlFrameLoad,
+            overlay: this.renderHtmlOverlay(),
+          })}
+          ${this.htmlReviewOpen && this.htmlReviewExpanded && this.htmlMobileRailOpen
+            ? html`<div
+                class="html-rail-sheet-backdrop"
+                @click=${(): void => {
+                  this.htmlMobileRailOpen = false;
+                }}
+              ></div>`
+            : nothing}
+          ${this.htmlReviewOpen && this.htmlReviewReady
+            ? html`<div class="html-review-rail ${this.htmlMobileRailOpen ? 'sheet-open' : ''}">
+                ${this.htmlReviewExpanded
+                  ? html`<div class="html-rail-sheet-header">
+                      <span>Discussion</span>
+                      <button
                         type="button"
-                        class="html-floating-add-btn"
-                        style=${`left:${this.htmlFloatingPos.left}px;top:${this.htmlFloatingPos.top}px;`}
-                        @click=${this.onHtmlFloatingAddComment}
-                        @keydown=${(e: KeyboardEvent) => {
-                          if (e.key === 'Escape') {
-                            this.htmlTextSelection = null;
-                            this.htmlFloatingPos = null;
-                          }
+                        class="html-toggle-btn"
+                        aria-label="Close discussion sheet"
+                        @click=${(): void => {
+                          this.htmlMobileRailOpen = false;
                         }}
                       >
-                        Add comment
-                      </button>`
-                    : nothing}
-                </div>`
-              : undefined,
-        })}
-        ${this.htmlReviewOpen && this.htmlReviewReady
-          ? html`<scion-html-review-panel
-              .artifactId=${this.data!.artifact.id}
-              .viewedSeq=${v.seq}
-              .entryPath=${v.entryPath}
-              .ownerLabel=${owner}
-              .armed=${this.htmlReviewArmed}
-              .helperReady=${this.htmlHelperReady}
-              .themeChoice=${this.htmlReviewTheme}
-              .activeTextSelection=${this.htmlTextSelection}
-              .mentionsEnabled=${this.canPublish || this.canReviewOnly}
-              .agents=${this.mentionAgents}
-              .members=${this.mentionMembers}
-              @mention-search=${(e: CustomEvent<{ query: string }>): void => {
-                this.onMentionSearch(e.detail.query);
-              }}
-              @html-review-arm-toggle=${this.onHtmlArmToggle}
-              @html-review-locate=${this.onHtmlLocate}
-              @html-review-request-block-text=${this.onHtmlRequestBlockText}
-              @html-review-navigate-version=${this.onHtmlNavigateVersion}
-              @html-review-theme=${this.onHtmlTheme}
-              @html-review-close=${this.teardownHtmlReview}
-            ></scion-html-review-panel>`
-          : nothing}
+                        <sl-icon name="x-lg"></sl-icon>
+                      </button>
+                    </div>`
+                  : nothing}
+                <scion-html-review-panel
+                  .artifactId=${this.data!.artifact.id}
+                  .viewedSeq=${v.seq}
+                  .entryPath=${v.entryPath}
+                  .ownerLabel=${owner}
+                  .armed=${this.htmlReviewArmed}
+                  .helperReady=${this.htmlHelperReady}
+                  .hasVisibleLayout=${this.htmlHasVisibleLayout}
+                  ?expanded=${this.htmlReviewExpanded}
+                  .initialThreadId=${this.htmlReviewIntentThread ?? ''}
+                  .themeChoice=${this.htmlReviewTheme}
+                  .activeTextSelection=${this.htmlTextSelection}
+                  .mentionsEnabled=${this.canPublish || this.canReviewOnly}
+                  .agents=${this.mentionAgents}
+                  .members=${this.mentionMembers}
+                  @mention-search=${(e: CustomEvent<{ query: string }>): void => {
+                    this.onMentionSearch(e.detail.query);
+                  }}
+                  @html-review-state=${this.onHtmlPanelState}
+                  @html-review-hover=${this.onHtmlPanelHover}
+                  @html-review-select=${this.onHtmlPanelSelect}
+                  @html-review-arm-toggle=${this.onHtmlArmToggle}
+                  @html-review-locate=${this.onHtmlLocate}
+                  @html-review-request-block-text=${this.onHtmlRequestBlockText}
+                  @html-review-navigate-version=${this.onHtmlNavigateVersion}
+                  @html-review-theme=${this.onHtmlTheme}
+                  @html-review-close=${this.teardownHtmlReview}
+                ></scion-html-review-panel>
+              </div>`
+            : nothing}
+        </div>
       </div>
     `;
   }
 
-  private teardownHtmlReview = (): void => {
-    this.htmlReviewGen++;
-    this.htmlReviewOpen = false;
-    this.htmlReviewArmed = false;
-    this.htmlHelperReady = false;
+  private clearHtmlReviewOverlays(): void {
     this.htmlHighlightRects = [];
     this.htmlHighlightStyle = 'durable';
     this.htmlTextSelection = null;
     this.htmlFloatingPos = null;
+    this.htmlVisibleLayout = null;
+    this.htmlOverlayModel = { marks: [], bubbles: [] };
+    this.htmlSelectedThreadId = null;
+    this.htmlSelectedPendingId = null;
+    this.htmlHoveredThreadId = null;
+    this.htmlHoveredPendingId = null;
+    this.htmlPreviewBubbleId = null;
+    this.htmlChooserBubbleId = null;
+  }
+
+  private recomputeHtmlOverlay(): void {
+    if (!this.htmlReviewOpen || !this.htmlComputeOverlayFn || !this.htmlVisibleLayout) {
+      this.htmlOverlayModel = { marks: [], bubbles: [] };
+      return;
+    }
+    const v = this.data?.version;
+    if (!v) {
+      this.htmlOverlayModel = { marks: [], bubbles: [] };
+      return;
+    }
+    const rect = this.htmlFrameEl?.getBoundingClientRect();
+    const frameWidth = rect?.width || this.htmlFrameEl?.offsetWidth || 0;
+    const frameHeight = rect?.height || this.htmlFrameEl?.offsetHeight || 0;
+    const currentFile = this.htmlCurrentFile || this.htmlTargetFile?.path || v.entryPath;
+    const next = this.htmlComputeOverlayFn({
+      layout: this.htmlVisibleLayout,
+      currentFile,
+      viewedSeq: v.seq,
+      validTargets: this.htmlPanelState.validTargets,
+      openThreads: this.htmlPanelState.openThreads,
+      pendingItems: this.htmlPanelState.pendingItems,
+      frameWidth,
+      frameHeight,
+      selectedThreadId: this.htmlSelectedThreadId,
+      selectedPendingId: this.htmlSelectedPendingId,
+      hoveredThreadId: this.htmlHoveredThreadId,
+      hoveredPendingId: this.htmlHoveredPendingId,
+      showFeedback: this.htmlShowFeedback,
+    });
+    this.htmlOverlayModel = next;
+    if (this.htmlPreviewBubbleId && !next.bubbles.some((b) => b.id === this.htmlPreviewBubbleId)) {
+      this.htmlPreviewBubbleId = null;
+    }
+    if (this.htmlChooserBubbleId && !next.bubbles.some((b) => b.id === this.htmlChooserBubbleId)) {
+      this.htmlChooserBubbleId = null;
+    }
+  }
+
+  private onHtmlKeyDown = (e: KeyboardEvent): void => {
+    if (!this.htmlReviewOpen || e.key !== 'Escape') return;
+    // Let open modal dialogs handle Escape first.
+    const panel = this.shadowRoot?.querySelector('scion-html-review-panel');
+    const panelOpenDialog = panel?.shadowRoot?.querySelector(
+      'scion-review-note-dialog, scion-review-submit-dialog'
+    );
+    if (panelOpenDialog?.shadowRoot?.querySelector('sl-dialog[open]')) {
+      return;
+    }
+    if (this.htmlChooserBubbleId) {
+      e.preventDefault();
+      this.htmlChooserBubbleId = null;
+      return;
+    }
+    if (this.htmlPreviewBubbleId) {
+      e.preventDefault();
+      this.htmlPreviewBubbleId = null;
+      return;
+    }
+    if (this.htmlReviewExpanded && this.htmlMobileRailOpen) {
+      e.preventDefault();
+      this.htmlMobileRailOpen = false;
+      return;
+    }
+    if (this.htmlReviewArmed || this.htmlTextSelection) {
+      e.preventDefault();
+      this.htmlReviewArmed = false;
+      this.htmlTextSelection = null;
+      this.htmlFloatingPos = null;
+      this.htmlBridge?.cancel();
+      return;
+    }
+    if (this.htmlReviewExpanded) {
+      e.preventDefault();
+      this.setHtmlReviewExpanded(false, true);
+      return;
+    }
+    if (this.htmlSelectedThreadId || this.htmlSelectedPendingId) {
+      e.preventDefault();
+      this.htmlSelectedThreadId = null;
+      this.htmlSelectedPendingId = null;
+      this.recomputeHtmlOverlay();
+    }
+  };
+
+  private teardownHtmlReview = (): void => {
+    window.removeEventListener('keydown', this.onHtmlKeyDown);
+    if (this.htmlReviewExpanded) {
+      this.htmlReviewExpanded = false;
+      this.htmlMobileRailOpen = false;
+      this.removeAttribute('html-review-expanded');
+      this.dispatchEvent(
+        new CustomEvent('scion-immersive-mode', {
+          detail: { active: false },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+    this.htmlReviewGen++;
+    this.htmlReviewOpen = false;
+    this.htmlReviewArmed = false;
+    this.htmlHelperReady = false;
+    this.htmlHasVisibleLayout = false;
+    this.htmlCurrentFile = '';
+    this.htmlPanelState = {
+      canComment: false,
+      busy: false,
+      openThreads: [],
+      validTargets: [],
+      pendingItems: [],
+      activeThreadId: null,
+    };
+    this.clearHtmlReviewOverlays();
     this.htmlBridge?.destroy();
     this.htmlBridge = null;
   };
 
-  private async toggleHtmlReview(v: ArtifactVersion): Promise<void> {
+  private async toggleHtmlReview(v: ArtifactVersion, startExpanded = false): Promise<void> {
     if (this.htmlReviewOpen) {
       const panel = this.shadowRoot?.querySelector(
         'scion-html-review-panel'
@@ -4580,14 +5642,30 @@ export class ScionPageArtifactDetail extends LitElement {
     }
     const gen = ++this.htmlReviewGen;
     this.htmlReviewOpen = true;
+    this.htmlShowFeedback = true;
+    this.htmlCurrentFile = this.htmlTargetFile?.path || v.entryPath;
+    window.addEventListener('keydown', this.onHtmlKeyDown);
+    if (startExpanded) {
+      this.setHtmlReviewExpanded(true);
+    }
     void this.ensureMentionRoster();
     const loaded = await loadHTMLReview();
     if (gen !== this.htmlReviewGen || !this.htmlReviewOpen) return;
     this.htmlReviewReady = true;
     this.htmlClampFn = loaded.clampFloatingButtonPosition;
+    this.htmlComputeOverlayFn = loaded.computeHTMLOverlay;
+    this.htmlClampPopoverFn = loaded.clampPopoverPosition;
     const bridge = loaded.createBridge({
-      onReady: () => {
+      onReady: (file, caps) => {
         this.htmlHelperReady = true;
+        if (file) this.htmlCurrentFile = file;
+        this.htmlHasVisibleLayout = caps.includes('visible-layout');
+      },
+      onVisibleLayout: (ev) => {
+        this.htmlHasVisibleLayout = true;
+        this.htmlCurrentFile = ev.file;
+        this.htmlVisibleLayout = ev;
+        this.recomputeHtmlOverlay();
       },
       onSelection: (sel) => {
         this.htmlReviewArmed = false;
@@ -4639,7 +5717,11 @@ export class ScionPageArtifactDetail extends LitElement {
         this.htmlFloatingPos = null;
       },
     });
-    bridge.setAllowedFiles(v.files.filter((x) => x.mediaType === 'text/html').map((x) => x.path));
+    bridge.setAllowedFiles(
+      v.files
+        .filter((x) => !isRemoteFile(x) && x.mediaType.toLowerCase() === 'text/html')
+        .map((x) => x.path)
+    );
     this.htmlBridge = bridge;
     const iframe =
       this.htmlFrameEl ??
@@ -4650,11 +5732,40 @@ export class ScionPageArtifactDetail extends LitElement {
     }
   }
 
-  private onHtmlFloatingAddComment = (): void => {
+  private onHtmlPanelState = (e: Event): void => {
+    const detail = (e as CustomEvent<HTMLReviewPanelStateSnapshot>).detail;
+    if (!detail) return;
+    this.htmlPanelState = detail;
+    this.recomputeHtmlOverlay();
+  };
+
+  private onHtmlPanelHover = (e: Event): void => {
+    const detail = (e as CustomEvent<{ threadId: string | null; pendingId: string | null }>).detail;
+    if (!detail) return;
+    this.htmlHoveredThreadId = detail.threadId;
+    this.htmlHoveredPendingId = detail.pendingId;
+    this.recomputeHtmlOverlay();
+  };
+
+  private onHtmlPanelSelect = (e: Event): void => {
+    const detail = (e as CustomEvent<{ threadId: string | null; pendingId: string | null }>).detail;
+    if (!detail) return;
+    // Clear hover state on selection so unmounting the clicked card (which does not
+    // dispatch mouseleave in Firefox) transitions emphasis cleanly to selected.
+    this.htmlHoveredThreadId = null;
+    this.htmlHoveredPendingId = null;
+    this.htmlSelectedThreadId = detail.threadId;
+    this.htmlSelectedPendingId = detail.pendingId;
+    this.recomputeHtmlOverlay();
+  };
+
+  private onHtmlFloatingAddComment = (e: Event): void => {
+    if (!e.isTrusted) return;
     const sel = this.htmlTextSelection;
     if (!sel) return;
     this.htmlTextSelection = null;
     this.htmlFloatingPos = null;
+    this.htmlBridge?.cancel();
     const panel = this.shadowRoot?.querySelector(
       'scion-html-review-panel'
     ) as HTMLReviewPanelElement | null;
@@ -4666,8 +5777,8 @@ export class ScionPageArtifactDetail extends LitElement {
     if (!iframe) return;
     this.htmlFrameEl = iframe;
     this.htmlHelperReady = false;
-    this.htmlTextSelection = null;
-    this.htmlFloatingPos = null;
+    this.htmlHasVisibleLayout = false;
+    this.clearHtmlReviewOverlays();
     if (this.htmlReviewOpen && this.htmlBridge) {
       this.htmlBridge.attach(iframe, this.htmlReviewTheme);
     }

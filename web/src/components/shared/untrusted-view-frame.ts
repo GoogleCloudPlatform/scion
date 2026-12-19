@@ -100,6 +100,7 @@ export const untrustedViewFrameStyles = css`
   .untrusted-frame-wrap {
     position: relative;
     overflow: hidden;
+    isolation: isolate;
   }
   .untrusted iframe {
     display: block;

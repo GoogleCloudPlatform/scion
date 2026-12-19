@@ -12,7 +12,23 @@
   var MAX_CONTEXT_SCALARS = 32;
   var MAX_BLOCK_TEXT_CHARS = 16384;
   var MAX_RECTS = 100;
-  var CAPABILITIES = ["element-tag", "element-untagged", "text-range", "page", "theme-tokens"];
+  // Helper layout caps stay conservatively below the parent bridge's ceilings
+  // (48 blocks / 12288 chars / 32 KiB structured-clone budget) so dense
+  // viewports with nested paths and line rects remain well within the wire limit.
+  var MAX_LAYOUT_TAGS = 64;
+  var MAX_LAYOUT_BLOCKS = 30;
+  var MAX_LAYOUT_TEXT_CHARS = 4096;
+  var MAX_LAYOUT_AMBIGUOUS = 32;
+  var LAYOUT_VIEWPORT_MARGIN = 64;
+  var LAYOUT_THROTTLE_MS = 64;
+  var CAPABILITIES = [
+    "element-tag",
+    "element-untagged",
+    "text-range",
+    "page",
+    "theme-tokens",
+    "visible-layout"
+  ];
 
   var ALLOWED_THEME_TOKENS = {
     "--scion-surface": true,
@@ -52,6 +68,8 @@
   var armed = false;
   var locatedSpec = null;
   var lastGeometryAt = 0;
+  var lastLayoutAt = 0;
+  var layoutTimer = null;
   var selectionTimer = null;
   var mutationObserver = null;
   var hasActiveTextSelection = false;
@@ -388,7 +406,13 @@
 
     var rects = rangeRects(range);
     if (rects.length === 0) return;
-    var anchorRect = rects[rects.length - 1];
+    var lastRect = rects[rects.length - 1];
+    var anchorRect = {
+      x: lastRect.x,
+      y: lastRect.y,
+      width: lastRect.width,
+      height: lastRect.height
+    };
     var startBlock = containingBlock(range.startContainer);
     var endBlock = containingBlock(range.endContainer);
 
@@ -512,6 +536,10 @@
       clearTimeout(selectionTimer);
       selectionTimer = null;
     }
+    if (layoutTimer) {
+      clearTimeout(layoutTimer);
+      layoutTimer = null;
+    }
     if (immediate) {
       evaluateTextSelection();
     } else {
@@ -615,6 +643,288 @@
     });
   }
 
+  function isRectInViewport(r, vw, vh) {
+    if (!r || (r.width <= 0 && r.height <= 0)) return false;
+    return (
+      r.y + r.height >= -LAYOUT_VIEWPORT_MARGIN &&
+      r.y <= vh + LAYOUT_VIEWPORT_MARGIN &&
+      r.x + r.width >= -LAYOUT_VIEWPORT_MARGIN &&
+      r.x <= vw + LAYOUT_VIEWPORT_MARGIN
+    );
+  }
+
+  function scalarToUtf16Offset(scalars, scalarIdx) {
+    var offsets = scalars._offsets;
+    if (!offsets) {
+      offsets = new Array(scalars.length + 1);
+      offsets[0] = 0;
+      for (var i = 0; i < scalars.length; i++) {
+        offsets[i + 1] = offsets[i] + scalars[i].length;
+      }
+      scalars._offsets = offsets;
+    }
+    var limit = Math.min(scalars.length, Math.max(0, scalarIdx));
+    return offsets[limit];
+  }
+
+  function collectNodeLineSegments(tn, baseScalar, vw, vh, rectBudget, out) {
+    var val = tn.nodeValue || "";
+    var scalars = Array.from(val);
+    var len = scalars.length;
+    if (len === 0 || rectBudget.remaining <= 0) return len;
+
+    var range = document.createRange();
+    range.selectNodeContents(tn);
+    var fullRects = range.getClientRects ? range.getClientRects() : [];
+    var visibleCount = 0;
+    var singleRect = null;
+    for (var k = 0; k < fullRects.length; k++) {
+      var rp = rectPayload(fullRects[k]);
+      if (rp && rp.width > 0 && rp.height > 0) {
+        visibleCount++;
+        if (visibleCount === 1) singleRect = rp;
+      }
+    }
+    if (visibleCount === 0) return len;
+    if (visibleCount === 1) {
+      if (isRectInViewport(singleRect, vw, vh) && rectBudget.remaining > 0) {
+        out.push({
+          start: baseScalar,
+          end: baseScalar + len,
+          x: singleRect.x,
+          y: singleRect.y,
+          width: singleRect.width,
+          height: singleRect.height
+        });
+        rectBudget.remaining--;
+      }
+      return len;
+    }
+
+    var start = 0;
+    while (start < len && rectBudget.remaining > 0) {
+      var startU16 = scalarToUtf16Offset(scalars, start);
+      var firstEndU16 = scalarToUtf16Offset(scalars, start + 1);
+      range.setStart(tn, startU16);
+      range.setEnd(tn, firstEndU16);
+      var seedRects = range.getClientRects();
+      var seed = seedRects.length > 0 ? rectPayload(seedRects[0]) : null;
+      if (!seed) {
+        start++;
+        continue;
+      }
+      var lo = start + 1;
+      var hi = len;
+      var best = start + 1;
+      var bestRect = seed;
+      while (lo <= hi) {
+        var mid = (lo + hi) >> 1;
+        range.setStart(tn, startU16);
+        range.setEnd(tn, scalarToUtf16Offset(scalars, mid));
+        var cr = range.getClientRects();
+        var sameLine = true;
+        var merged = null;
+        for (var j = 0; j < cr.length; j++) {
+          var p = rectPayload(cr[j]);
+          if (!p || (p.width <= 0 && p.height <= 0)) continue;
+          if (Math.abs(p.y - seed.y) > 4) {
+            sameLine = false;
+            break;
+          }
+          if (!merged) {
+            merged = p;
+          } else {
+            var left = Math.min(merged.x, p.x);
+            var top = Math.min(merged.y, p.y);
+            var right = Math.max(merged.x + merged.width, p.x + p.width);
+            var bottom = Math.max(merged.y + merged.height, p.y + p.height);
+            merged = {
+              x: Math.round(left * 100) / 100,
+              y: Math.round(top * 100) / 100,
+              width: Math.round((right - left) * 100) / 100,
+              height: Math.round((bottom - top) * 100) / 100
+            };
+          }
+        }
+        if (sameLine && merged) {
+          best = mid;
+          bestRect = merged;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      if (isRectInViewport(bestRect, vw, vh) && rectBudget.remaining > 0) {
+        out.push({
+          start: baseScalar + start,
+          end: baseScalar + best,
+          x: bestRect.x,
+          y: bestRect.y,
+          width: bestRect.width,
+          height: bestRect.height
+        });
+        rectBudget.remaining--;
+      }
+      start = best;
+    }
+    return len;
+  }
+
+  function isBlockElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (BLOCK_TAGS[el.tagName]) return true;
+    try {
+      var d = window.getComputedStyle(el).display;
+      return d === "block" || d === "flex" || d === "grid" || d === "list-item" || d === "table-cell";
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function emitVisibleLayout() {
+    if (!enabled || !activePort || !document.body) return;
+    lastLayoutAt = Date.now();
+    var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (vw <= 0 || vh <= 0) return;
+
+    var rectBudget = { remaining: MAX_RECTS };
+    var textRemaining = MAX_LAYOUT_TEXT_CHARS;
+
+    // Pass 1: Count all [data-review-id] tags across the document for uniqueness.
+    var tagNodes = document.querySelectorAll("[data-review-id]");
+    var tagCounts = Object.create(null);
+    for (var i = 0; i < tagNodes.length; i++) {
+      var tv = tagNodes[i].getAttribute("data-review-id");
+      if (!tv) continue;
+      tagCounts[tv] = (tagCounts[tv] || 0) + 1;
+    }
+
+    var tags = [];
+    var ambiguousTags = [];
+    var seenAmbiguous = Object.create(null);
+    for (var t = 0; t < tagNodes.length; t++) {
+      var el = tagNodes[t];
+      var tag = el.getAttribute("data-review-id");
+      if (!tag) continue;
+      if (tagCounts[tag] > 1) {
+        if (!seenAmbiguous[tag] && ambiguousTags.length < MAX_LAYOUT_AMBIGUOUS) {
+          seenAmbiguous[tag] = true;
+          ambiguousTags.push(tag);
+        }
+        continue;
+      }
+      if (tags.length >= MAX_LAYOUT_TAGS || rectBudget.remaining <= 0) continue;
+      if (isExcludedElement(el)) continue;
+      var tr = elementRect(el);
+      if (!isRectInViewport(tr, vw, vh)) continue;
+      tags.push({
+        tag: tag,
+        rect: tr,
+        elementPath: computeElementPath(el)
+      });
+      rectBudget.remaining--;
+    }
+
+    // Pass 2: Collect visible public block elements (untagged & text-bearing).
+    var blocks = [];
+    var blockEls = [];
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
+      acceptNode: function (node) {
+        if (isExcludedElement(node)) return NodeFilter.FILTER_REJECT;
+        return isBlockElement(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      }
+    });
+    var cur;
+    while ((cur = walker.nextNode()) && blocks.length < MAX_LAYOUT_BLOCKS && rectBudget.remaining > 0) {
+      var br = elementRect(cur);
+      if (!isRectInViewport(br, vw, vh)) continue;
+      var bPath = computeElementPath(cur);
+      if (bPath.length === 0) continue;
+      var directTag = "";
+      if (cur.hasAttribute && cur.hasAttribute("data-review-id")) {
+        var dt = cur.getAttribute("data-review-id");
+        if (dt && tagCounts[dt] === 1) directTag = dt;
+      }
+      var nearest = directTag ? null : nearestTaggedAncestor(cur, true);
+      var entry = {
+        elementPath: bPath,
+        rect: br
+      };
+      if (directTag) entry.tag = directTag;
+      if (nearest) entry.nearestTag = nearest.tag;
+      blocks.push(entry);
+      blockEls.push(cur);
+      rectBudget.remaining--;
+    }
+
+    // Pass 3: Populate eligible text and per-line rects for leaf text-bearing blocks.
+    for (var b = 0; b < blockEls.length; b++) {
+      if (textRemaining <= 0) break;
+      var bel = blockEls[b];
+      var allTextNodes = collectEligibleTextNodes(bel);
+      if (allTextNodes.length === 0) continue;
+      // Only attach text/lines to blocks that directly own at least one eligible text node
+      // (matching evaluateTextSelection's containingBlock(node) === bel).
+      var ownsText = false;
+      for (var n = 0; n < allTextNodes.length; n++) {
+        if (containingBlock(allTextNodes[n]) === bel) {
+          ownsText = true;
+          break;
+        }
+      }
+      if (!ownsText) continue;
+
+      var fullText = "";
+      var acc = 0;
+      var lines = [];
+      for (var m = 0; m < allTextNodes.length; m++) {
+        var tn = allTextNodes[m];
+        var val = tn.nodeValue || "";
+        if (fullText.length + val.length > textRemaining) {
+          var allowed = Math.max(0, textRemaining - fullText.length);
+          fullText += val.slice(0, allowed);
+          break;
+        }
+        fullText += val;
+        acc += collectNodeLineSegments(tn, acc, vw, vh, rectBudget, lines);
+      }
+      if (fullText.length > 0) {
+        blocks[b].text = fullText;
+        textRemaining -= fullText.length;
+        if (lines.length > 0) {
+          blocks[b].lines = lines;
+        }
+      }
+    }
+
+    send({
+      type: "visibleLayout",
+      file: currentFileName(),
+      tags: tags,
+      blocks: blocks,
+      ambiguousTags: ambiguousTags
+    });
+  }
+
+  function scheduleVisibleLayout(immediate) {
+    if (!enabled) return;
+    if (layoutTimer) {
+      clearTimeout(layoutTimer);
+      layoutTimer = null;
+    }
+    if (immediate) {
+      emitVisibleLayout();
+      return;
+    }
+    var elapsed = Date.now() - lastLayoutAt;
+    var delay = elapsed >= LAYOUT_THROTTLE_MS ? 16 : LAYOUT_THROTTLE_MS - elapsed;
+    layoutTimer = setTimeout(function () {
+      layoutTimer = null;
+      emitVisibleLayout();
+    }, delay);
+  }
+
   function setArmed(next) {
     armed = !!next;
     if (armed) {
@@ -675,6 +985,7 @@
     if (hasActiveTextSelection) {
       scheduleTextSelectionEval(false);
     }
+    scheduleVisibleLayout(false);
   }
 
   function attachReviewListeners() {
@@ -692,6 +1003,7 @@
         if (locatedSpec && locatedSpec.tag) {
           emitGeometry(locatedSpec, "layout");
         }
+        scheduleVisibleLayout(false);
       });
       mutationObserver.observe(document.body, {
         childList: true,
@@ -715,6 +1027,10 @@
     if (selectionTimer) {
       clearTimeout(selectionTimer);
       selectionTimer = null;
+    }
+    if (layoutTimer) {
+      clearTimeout(layoutTimer);
+      layoutTimer = null;
     }
     if (mutationObserver) {
       mutationObserver.disconnect();
@@ -771,6 +1087,7 @@
           attachReviewListeners();
         }
         send({ type: "ready", file: currentFileName(), capabilities: CAPABILITIES });
+        scheduleVisibleLayout(true);
         break;
       case "disable":
         enabled = false;
@@ -810,6 +1127,10 @@
         if (!enabled || typeof msg.tag !== "string" || !msg.tag) break;
         emitBlockText(msg.tag);
         break;
+      case "requestVisibleLayout":
+        if (!enabled) break;
+        scheduleVisibleLayout(true);
+        break;
       default:
         break;
     }
@@ -837,5 +1158,6 @@
     enabled = true;
     attachReviewListeners();
     send({ type: "ready", file: currentFileName(), capabilities: CAPABILITIES });
+    scheduleVisibleLayout(true);
   });
 })();
