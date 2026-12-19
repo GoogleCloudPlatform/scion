@@ -1,0 +1,360 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// @vitest-environment happy-dom
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import './agent-avatar.js';
+import { resolveAvatarVariant, type ScionAgentAvatar } from './agent-avatar.js';
+import { POCKET_BOT_BODIES, POCKET_BOT_BODY_IDS } from './pocket-bots.js';
+import {
+  POCKET_BOT_CATALOG,
+  SAMPLE_AGENT_ASSIGNMENTS,
+  computePhaseOffset,
+} from './pocket-bots-fixture.js';
+import { POCKET_BOT_FINISH_IDS } from './pocket-bots-palettes.js';
+import type { AvatarRailState } from './types.js';
+
+async function mountAvatar(
+  attrs: Partial<{
+    body: string;
+    finish: string;
+    variant: 'flat' | 'shaded' | '';
+    placement: 'hero' | 'conversation' | 'rail' | 'message' | 'list' | 'graph' | 'dense';
+    size: number;
+    state: AvatarRailState;
+    animated: boolean;
+    phaseSeed: string;
+    decorative: boolean;
+    label: string;
+  }> = {}
+): Promise<ScionAgentAvatar> {
+  const el = document.createElement('scion-agent-avatar');
+  if (attrs.body !== undefined) el.body = attrs.body;
+  if (attrs.finish !== undefined) el.finish = attrs.finish as ScionAgentAvatar['finish'];
+  if (attrs.variant !== undefined) el.variant = attrs.variant;
+  if (attrs.placement !== undefined) el.placement = attrs.placement;
+  if (attrs.size !== undefined) el.size = attrs.size;
+  if (attrs.state !== undefined) el.state = attrs.state;
+  if (attrs.animated !== undefined) el.animated = attrs.animated;
+  if (attrs.phaseSeed !== undefined) el.phaseSeed = attrs.phaseSeed;
+  if (attrs.decorative !== undefined) el.decorative = attrs.decorative;
+  if (attrs.label !== undefined) el.label = attrs.label;
+  document.body.appendChild(el);
+  await el.updateComplete;
+  return el;
+}
+
+afterEach(() => {
+  document.body.innerHTML = '';
+  vi.restoreAllMocks();
+});
+
+describe('Pocket Bots catalog and body definitions', () => {
+  it('defines 20 unique bodies × 5 finishes = 100 catalog combinations', () => {
+    expect(POCKET_BOT_BODY_IDS).toHaveLength(20);
+    expect(POCKET_BOT_FINISH_IDS).toHaveLength(5);
+    expect(POCKET_BOT_CATALOG).toHaveLength(100);
+
+    const uniqueIds = new Set(POCKET_BOT_CATALOG.map((entry) => entry.id));
+    expect(uniqueIds.size).toBe(100);
+  });
+
+  it('gives every body a unique character-specific gesture preset bound to a rendered part', async () => {
+    const presets = new Set<string>();
+    for (const bodyId of POCKET_BOT_BODY_IDS) {
+      const def = POCKET_BOT_BODIES[bodyId];
+      expect(def.gesture.part.length).toBeGreaterThan(0);
+      expect(def.gesture.preset.length).toBeGreaterThan(0);
+      presets.add(def.gesture.preset);
+
+      const el = await mountAvatar({
+        body: bodyId,
+        finish: def.defaultFinish,
+        variant: 'shaded',
+        size: 88,
+        state: 'active',
+        animated: true,
+      });
+      const svgEl = el.shadowRoot?.querySelector('svg');
+      expect(svgEl).not.toBeNull();
+      expect(svgEl?.querySelector('[data-layer="shell"]')).not.toBeNull();
+      expect(svgEl?.querySelector('[data-layer="face"]')).not.toBeNull();
+      expect(svgEl?.querySelector('[data-layer="eyes"]')).not.toBeNull();
+
+      const gestureNodes = svgEl?.querySelectorAll(`[data-part="${def.gesture.part}"]`);
+      expect(
+        gestureNodes?.length ?? 0,
+        `${bodyId} gesture part ${def.gesture.part}`
+      ).toBeGreaterThan(0);
+      expect(
+        svgEl?.querySelector(`.gesture-${def.gesture.preset}`),
+        `${bodyId} gesture class .gesture-${def.gesture.preset}`
+      ).not.toBeNull();
+
+      el.remove();
+    }
+    expect(presets.size).toBe(20);
+  });
+
+  it('renders all 100 combinations in both flat and shaded variants cleanly', async () => {
+    for (const entry of POCKET_BOT_CATALOG) {
+      const el = await mountAvatar({
+        body: entry.body,
+        finish: entry.finish,
+        variant: 'flat',
+        size: 28,
+      });
+      const svgEl = el.shadowRoot?.querySelector('svg');
+      expect(svgEl?.getAttribute('data-body')).toBe(entry.body);
+      expect(svgEl?.getAttribute('data-finish')).toBe(entry.finish);
+      expect(svgEl?.querySelectorAll('linearGradient').length).toBe(0);
+
+      el.variant = 'shaded';
+      el.size = 88;
+      await el.updateComplete;
+      expect(svgEl?.querySelectorAll('linearGradient').length).toBe(5);
+      el.remove();
+    }
+  });
+});
+
+describe('<scion-agent-avatar> variant, sizing, and SVG ID scoping', () => {
+  it('resolves placement to flat or shaded and allows explicit variant overrides', () => {
+    expect(resolveAvatarVariant('', 'hero')).toBe('shaded');
+    expect(resolveAvatarVariant('', 'conversation')).toBe('shaded');
+    expect(resolveAvatarVariant('', 'rail')).toBe('flat');
+    expect(resolveAvatarVariant('', 'message')).toBe('flat');
+    expect(resolveAvatarVariant('', 'list')).toBe('flat');
+    expect(resolveAvatarVariant('', 'graph')).toBe('flat');
+    expect(resolveAvatarVariant('', 'dense')).toBe('flat');
+    expect(resolveAvatarVariant('flat', 'hero')).toBe('flat');
+    expect(resolveAvatarVariant('shaded', 'rail')).toBe('shaded');
+  });
+
+  it('scopes linearGradient IDs uniquely across duplicate instances on the same page', async () => {
+    const a = await mountAvatar({ body: 'pip', finish: 'jade', variant: 'shaded', size: 88 });
+    const b = await mountAvatar({ body: 'pip', finish: 'jade', variant: 'shaded', size: 88 });
+
+    const idsA = [...(a.shadowRoot?.querySelectorAll('linearGradient') ?? [])].map((g) => g.id);
+    const idsB = [...(b.shadowRoot?.querySelectorAll('linearGradient') ?? [])].map((g) => g.id);
+
+    expect(idsA).toHaveLength(5);
+    expect(idsB).toHaveLength(5);
+    for (const id of idsA) {
+      expect(idsB).not.toContain(id);
+    }
+
+    const htmlA = a.shadowRoot?.innerHTML ?? '';
+    const htmlB = b.shadowRoot?.innerHTML ?? '';
+    const refsA = [...htmlA.matchAll(/url\(#([^)]+)\)/g)].map((m) => m[1]);
+    const refsB = [...htmlB.matchAll(/url\(#([^)]+)\)/g)].map((m) => m[1]);
+
+    expect(refsA.length).toBeGreaterThan(0);
+    expect(refsB.length).toBeGreaterThan(0);
+    for (const ref of refsA) {
+      expect(idsA).toContain(ref);
+      expect(idsB).not.toContain(ref);
+    }
+    for (const ref of refsB) {
+      expect(idsB).toContain(ref);
+      expect(idsA).not.toContain(ref);
+    }
+  });
+
+  it('omits fine decorative details at 16 px while retaining core silhouette layers', async () => {
+    const hero = await mountAvatar({ body: 'mox', finish: 'copper', variant: 'flat', size: 88 });
+    const dense = await mountAvatar({ body: 'mox', finish: 'copper', variant: 'flat', size: 16 });
+
+    const heroPrimitives =
+      hero.shadowRoot?.querySelectorAll('[data-layer="accessories-front"] *').length ?? 0;
+    const densePrimitives =
+      dense.shadowRoot?.querySelectorAll('[data-layer="accessories-front"] *').length ?? 0;
+
+    expect(heroPrimitives).toBeGreaterThan(densePrimitives);
+    expect(dense.shadowRoot?.querySelector('[data-layer="shell"] *')).not.toBeNull();
+    expect(dense.shadowRoot?.querySelector('[data-layer="face"] rect')).not.toBeNull();
+    expect(dense.shadowRoot?.querySelectorAll('.eye').length).toBe(2);
+  });
+
+  it('uses 0 0 100 100 viewBox for static placements and constant padded viewBox for rail placement', async () => {
+    const hero = await mountAvatar({ body: 'pip', placement: 'hero', size: 88 });
+    expect(hero.shadowRoot?.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 100 100');
+
+    const dense = await mountAvatar({ body: 'relay', placement: 'dense', size: 16 });
+    expect(dense.shadowRoot?.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 100 100');
+
+    const railStatic = await mountAvatar({
+      body: 'fin',
+      placement: 'rail',
+      size: 28,
+      state: 'static',
+      animated: false,
+    });
+    expect(railStatic.shadowRoot?.querySelector('svg')?.getAttribute('viewBox')).toBe(
+      '-8 -8 116 116'
+    );
+
+    railStatic.state = 'active';
+    railStatic.animated = true;
+    await railStatic.updateComplete;
+    expect(railStatic.shadowRoot?.querySelector('svg')?.getAttribute('viewBox')).toBe(
+      '-8 -8 116 116'
+    );
+  });
+
+  it('falls back safely on unknown body or finish values', async () => {
+    const el = await mountAvatar({ body: 'nonexistent', finish: 'ultraviolet', size: 28 });
+    const svgEl = el.shadowRoot?.querySelector('svg');
+    expect(svgEl?.getAttribute('data-body')).toBe('pip');
+    expect(svgEl?.getAttribute('data-finish')).toBe('jade');
+  });
+});
+
+describe('<scion-agent-avatar> motion contract and accessibility', () => {
+  it('defaults to static (animated=false) even for non-static states', async () => {
+    const el = await mountAvatar({ body: 'fin', finish: 'jade', state: 'active' });
+    const svgEl = el.shadowRoot?.querySelector('svg');
+    expect(el.animated).toBe(false);
+    expect(svgEl?.classList.contains('motion-static')).toBe(true);
+    expect(svgEl?.classList.contains('motion-enabled')).toBe(false);
+  });
+
+  it('enables motion for non-static states when animated=true and keeps static still', async () => {
+    const el = await mountAvatar({
+      body: 'rotor',
+      finish: 'honey',
+      state: 'active',
+      animated: true,
+    });
+    const svgEl = el.shadowRoot?.querySelector('svg');
+    expect(svgEl?.classList.contains('motion-enabled')).toBe(true);
+    expect(svgEl?.classList.contains('state-active')).toBe(true);
+
+    el.state = 'static';
+    await el.updateComplete;
+    expect(svgEl?.classList.contains('motion-enabled')).toBe(false);
+    expect(svgEl?.classList.contains('motion-static')).toBe(true);
+  });
+
+  it('renders steady error badge and closed suspended eyes regardless of animated flag', async () => {
+    const err = await mountAvatar({ body: 'bit', state: 'error', animated: false });
+    expect(err.shadowRoot?.querySelector('[data-layer="status-error"]')).not.toBeNull();
+
+    const susp = await mountAvatar({ body: 'pip', state: 'suspended', animated: false });
+    const eyePaths = susp.shadowRoot?.querySelectorAll('.eye path') ?? [];
+    expect(eyePaths.length).toBe(2);
+    expect(susp.shadowRoot?.querySelector('.eye rect')).toBeNull();
+  });
+
+  it('respects prefers-reduced-motion: reduce and cleans up media query listener on unmount', async () => {
+    const listenerHolder: { fn: ((event: MediaQueryListEvent) => void) | null } = { fn: null };
+    const removeEventListener = vi.fn();
+    const mql = {
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      addEventListener: vi.fn((_type: string, fn: (event: MediaQueryListEvent) => void) => {
+        listenerHolder.fn = fn;
+      }),
+      removeEventListener,
+    };
+    vi.spyOn(window, 'matchMedia').mockReturnValue(mql as unknown as MediaQueryList);
+
+    const el = await mountAvatar({ body: 'pip', state: 'idle', animated: true });
+    const svgEl = el.shadowRoot?.querySelector('svg');
+    expect(svgEl?.classList.contains('motion-enabled')).toBe(false);
+
+    listenerHolder.fn?.({ matches: false } as MediaQueryListEvent);
+    await el.updateComplete;
+    expect(svgEl?.classList.contains('motion-enabled')).toBe(true);
+
+    el.remove();
+    expect(removeEventListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('suspends animation when IntersectionObserver reports offscreen and disconnects on unmount', async () => {
+    const observerHolder: { cb: IntersectionObserverCallback | null } = { cb: null };
+    const disconnect = vi.fn();
+    const observe = vi.fn();
+
+    class MockIntersectionObserver {
+      constructor(cb: IntersectionObserverCallback) {
+        observerHolder.cb = cb;
+      }
+      observe = observe;
+      disconnect = disconnect;
+      unobserve = vi.fn();
+    }
+
+    vi.stubGlobal('IntersectionObserver', MockIntersectionObserver);
+
+    const el = await mountAvatar({ body: 'fin', state: 'active', animated: true });
+    const svgEl = el.shadowRoot?.querySelector('svg');
+    expect(observe).toHaveBeenCalledWith(el);
+    expect(svgEl?.classList.contains('offscreen')).toBe(false);
+
+    observerHolder.cb?.(
+      [{ target: el, isIntersecting: false } as unknown as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    );
+    await el.updateComplete;
+    expect(svgEl?.classList.contains('offscreen')).toBe(true);
+
+    observerHolder.cb?.(
+      [{ target: el, isIntersecting: true } as unknown as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    );
+    await el.updateComplete;
+    expect(svgEl?.classList.contains('offscreen')).toBe(false);
+
+    el.remove();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
+  it('computes deterministic per-agent phase offsets across sample assignments', () => {
+    const offsets = SAMPLE_AGENT_ASSIGNMENTS.map((sample) => computePhaseOffset(sample.agentId));
+    expect(new Set(offsets).size).toBe(SAMPLE_AGENT_ASSIGNMENTS.length);
+    for (const offset of offsets) {
+      expect(offset).toBeLessThanOrEqual(0);
+      expect(offset).toBeGreaterThan(-5.2);
+    }
+    expect(computePhaseOffset('agent-coordinator')).toBe(computePhaseOffset('agent-coordinator'));
+  });
+
+  it('applies decorative aria-hidden by default and role="img" with aria-label when standalone', async () => {
+    const dec = await mountAvatar({ body: 'pip' });
+    const decSvg = dec.shadowRoot?.querySelector('svg');
+    expect(decSvg?.getAttribute('aria-hidden')).toBe('true');
+    expect(decSvg?.getAttribute('role')).toBeNull();
+    expect(decSvg?.getAttribute('aria-label')).toBeNull();
+
+    const standalone = await mountAvatar({
+      body: 'rotor',
+      decorative: false,
+      label: 'Builder agent portrait',
+    });
+    const imgSvg = standalone.shadowRoot?.querySelector('svg');
+    expect(imgSvg?.getAttribute('aria-hidden')).toBeNull();
+    expect(imgSvg?.getAttribute('role')).toBe('img');
+    expect(imgSvg?.getAttribute('aria-label')).toBe('Builder agent portrait');
+
+    standalone.label = '';
+    await standalone.updateComplete;
+    expect(imgSvg?.getAttribute('aria-label')).toBe('Rotor avatar');
+  });
+});
