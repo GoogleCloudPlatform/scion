@@ -486,8 +486,22 @@ func crossProjectDeliveryFixture(t *testing.T) (*sendFixture, *store.Agent, *sto
 	mk := func(slug, projectID, owner string) *store.Agent {
 		a := &store.Agent{ID: uuid.NewString(), ProjectID: projectID, Name: slug, Slug: slug, Phase: "running",
 			OwnerID: owner, CreatedBy: owner, RuntimeBrokerID: f.brokerID,
-			MessageMode: store.MessageModeHub, Ancestry: []string{owner}}
+			MessageMode: store.MessageModeHub, Ancestry: []string{owner},
+			AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(AgentRoleBaseline)}}
 		require.NoError(t, f.st.CreateAgent(ctx, a))
+		require.NoError(t, f.st.CreateDelegationEdge(ctx, &store.DelegationEdge{
+			DelegatorType: store.DelegationPrincipalUser, DelegatorID: owner,
+			DelegateType: store.DelegationPrincipalAgent, DelegateID: a.ID,
+			ScopeType: store.RoleScopeProject, ScopeID: projectID,
+			Role: string(AgentRoleBaseline), Active: true,
+			AuthorityProvenance: store.AuthorityProvenance{
+				ProvenanceVersion:    store.ProvenanceVersionV1,
+				SourcePrincipalKind:  store.DelegationPrincipalUser,
+				SourcePrincipalID:    owner,
+				SourceCredentialKind: store.SourceCredentialSession,
+			},
+			EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+		}))
 		return a
 	}
 	f.sender = mk("xsnd", f.projA.ID, f.ua.ID)

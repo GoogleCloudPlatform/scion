@@ -119,13 +119,28 @@ const (
 	ServeWritten
 )
 
+// attachmentCreatePrincipal returns the caller's principal for creating an
+// attachment artifact. Users need only be served by Principal; agents must
+// also be permitted PermissionCreate (project:artifact:write) in their home
+// scope (ptone/scion#7366).
+func (s *Service) attachmentCreatePrincipal(ctx context.Context) (kind, ref string, ok bool) {
+	kind, ref, homeScope, ok := s.host.Principal(ctx)
+	if !ok {
+		return "", "", false
+	}
+	if kind == PrincipalKindAgent && !s.host.Permits(ctx, homeScope, PermissionCreate) {
+		return "", "", false
+	}
+	return kind, ref, true
+}
+
 // CreateAttachment stores body, a file named name of media type mediaType
 // (both already validated and classified by the host), as an upload of the
 // caller: a new artifact in the caller's upload scope with one ready
 // version of kind attachment. The size limit is the artifact file size
 // limit.
 func (s *Service) CreateAttachment(ctx context.Context, name, mediaType string, body io.Reader) (AttachmentInfo, error) {
-	kind, ref, _, ok := s.host.Principal(ctx)
+	kind, ref, ok := s.attachmentCreatePrincipal(ctx)
 	if !ok {
 		return AttachmentInfo{}, errNoPrincipal
 	}
@@ -195,7 +210,7 @@ type StagedAttachment struct {
 // a unique conflict for the same owner/digest/size as an idempotent retry), and
 // deletes the staging prefix best-effort.
 func (s *Service) CreateAttachmentFromStaged(ctx context.Context, in StagedAttachment) (AttachmentInfo, error) {
-	kind, ref, _, ok := s.host.Principal(ctx)
+	kind, ref, ok := s.attachmentCreatePrincipal(ctx)
 	if !ok {
 		return AttachmentInfo{}, errNoPrincipal
 	}

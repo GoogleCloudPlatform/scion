@@ -113,8 +113,22 @@ func newRefFixture(t *testing.T) *refFixture {
 		as: as,
 	}
 	f.aa = &store.Agent{ID: tid("ref-agent-a"), ProjectID: projA.ID, Name: "aa", Slug: "aa",
-		Phase: "running", OwnerID: ua.ID, CreatedBy: ua.ID}
+		Phase: "running", OwnerID: ua.ID, CreatedBy: ua.ID,
+		AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(AgentRoleBaseline)}}
 	require.NoError(t, st.CreateAgent(ctx, f.aa))
+	require.NoError(t, st.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		DelegatorType: store.DelegationPrincipalUser, DelegatorID: ua.ID,
+		DelegateType: store.DelegationPrincipalAgent, DelegateID: f.aa.ID,
+		ScopeType: store.RoleScopeProject, ScopeID: projA.ID,
+		Role: string(AgentRoleBaseline), Active: true,
+		AuthorityProvenance: store.AuthorityProvenance{
+			ProvenanceVersion:    store.ProvenanceVersionV1,
+			SourcePrincipalKind:  store.DelegationPrincipalUser,
+			SourcePrincipalID:    ua.ID,
+			SourceCredentialKind: store.SourceCredentialSession,
+		},
+		EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+	}))
 	for _, tp := range []struct {
 		id, project, by string
 	}{{f.topicA, projA.ID, ua.ID}, {f.topicB, projB.ID, ub.ID}} {

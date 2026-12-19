@@ -485,6 +485,14 @@ func (s *Server) succeedAgentArtifacts(ctx context.Context, child *store.Agent, 
 	newArtifactHost(s).succeedAgentArtifacts(ctx, st, child, trigger)
 }
 
+// agentCanCreateAttachment reports whether the calling agent in ctx is admitted
+// by the artifact service to create a chat attachment (ptone/scion#7366).
+// Built here so newArtifactHost(s) remains confined to artifacts_store.go
+// (TestArtifactServiceReachableOnlyThroughHTTPAuth).
+func agentCanCreateAttachment(ctx context.Context, s *Server) bool {
+	return newArtifactHost(s).agentCanCreateAttachment(ctx)
+}
+
 // SecretKeyArtifactViewKey is the secret key name of the key that signs
 // artifact view capabilities. It is separate from every other hub key.
 const SecretKeyArtifactViewKey = "artifact_view_signing_key"

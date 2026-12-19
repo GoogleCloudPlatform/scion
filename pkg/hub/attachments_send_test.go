@@ -64,6 +64,19 @@ func newSendFixture(t *testing.T) *sendFixture {
 			OwnerID: f.ua.ID, CreatedBy: f.ua.ID, RuntimeBrokerID: brokerID,
 			MessageMode: store.MessageModeProject, Ancestry: []string{f.ua.ID}}
 		require.NoError(t, f.st.CreateAgent(ctx, a))
+		require.NoError(t, f.st.CreateDelegationEdge(ctx, &store.DelegationEdge{
+			DelegatorType: store.DelegationPrincipalUser, DelegatorID: f.ua.ID,
+			DelegateType: store.DelegationPrincipalAgent, DelegateID: a.ID,
+			ScopeType: store.RoleScopeProject, ScopeID: a.ProjectID,
+			Role: string(AgentRoleBaseline), Active: true,
+			AuthorityProvenance: store.AuthorityProvenance{
+				ProvenanceVersion:    store.ProvenanceVersionV1,
+				SourcePrincipalKind:  store.DelegationPrincipalUser,
+				SourcePrincipalID:    f.ua.ID,
+				SourceCredentialKind: store.SourceCredentialSession,
+			},
+			EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+		}))
 		return a
 	}
 	sf := &sendFixture{refFixture: f, art: art, brokerID: brokerID, sender: mk("snd"), target: mk("tgt")}
@@ -429,8 +442,22 @@ func TestAgentSend_CrossProjectIDsAllowedPathsRefused(t *testing.T) {
 	mk := func(slug, projectID, owner string) *store.Agent {
 		a := &store.Agent{ID: uuid.NewString(), ProjectID: projectID, Name: slug, Slug: slug, Phase: "running",
 			OwnerID: owner, CreatedBy: owner, RuntimeBrokerID: f.brokerID,
-			MessageMode: store.MessageModeHub, Ancestry: []string{owner}}
+			MessageMode: store.MessageModeHub, Ancestry: []string{owner},
+			AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(AgentRoleBaseline)}}
 		require.NoError(t, f.st.CreateAgent(ctx, a))
+		require.NoError(t, f.st.CreateDelegationEdge(ctx, &store.DelegationEdge{
+			DelegatorType: store.DelegationPrincipalUser, DelegatorID: owner,
+			DelegateType: store.DelegationPrincipalAgent, DelegateID: a.ID,
+			ScopeType: store.RoleScopeProject, ScopeID: projectID,
+			Role: string(AgentRoleBaseline), Active: true,
+			AuthorityProvenance: store.AuthorityProvenance{
+				ProvenanceVersion:    store.ProvenanceVersionV1,
+				SourcePrincipalKind:  store.DelegationPrincipalUser,
+				SourcePrincipalID:    owner,
+				SourceCredentialKind: store.SourceCredentialSession,
+			},
+			EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+		}))
 		return a
 	}
 	sender := mk("hubsnd", f.projA.ID, f.ua.ID)
