@@ -1367,7 +1367,8 @@ func TestIdleSuspend_UserRestartDuringActiveClaimPreempts(t *testing.T) {
 	ctx := context.Background()
 	srvA, s := testServer(t)
 	isoEnableIdleSweep(t, srvA, 15*time.Minute)
-	srvB := isoSecondReplica(t, s, &isoCallbackDispatcher{})
+	dispB := &isoCallbackDispatcher{}
+	srvB := isoSecondReplica(t, s, dispB)
 	regStore := isoEnableSharedConduitRedrive(t, srvA, srvB)
 
 	_, _, agent := isoSetupIdleAgent(t, s, "urestart", string(state.ActivityIdle))
@@ -1399,11 +1400,17 @@ func TestIdleSuspend_UserRestartDuringActiveClaimPreempts(t *testing.T) {
 	assert.Equal(t, oldRunID, preRedrive.HoldLaunchID, "restart must not rebind old-run held messages")
 
 	isoRegisterDeliverSession(t, regStore, "iso-relay-1", final)
-	srvB.redriveAgentHeldMessagesOnce(ctx, agent.ID)
+	// Schedule through the coalesced production entry point and wait for all
+	// holdRuntime workers to drain so the post-restart background
+	// maybeScheduleHeldMessageRedriveIfConnected nudge cannot contend on the
+	// per-agent redrive lease with a direct redriveAgentHeldMessagesOnce call.
+	srvB.scheduleHeldMessageRedrive(agent.ID)
+	isoWaitHeldMessageRedriveIdle(t, srvB)
 
 	gotMsg, err := s.GetMessage(ctx, heldMsg.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.MessageDispatchFailed, gotMsg.DispatchState)
+	assert.Empty(t, dispB.deliveredMessages(), "old-run held message must not be dispatched after restart")
 }
 
 // TestIdleSuspend_UserDeleteDuringActiveClaimPreempts pins Writer Audit Row 23:
