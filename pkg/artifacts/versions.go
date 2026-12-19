@@ -999,7 +999,15 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 			priorWasReview = true
 		}
 	}
-	updated, finEffects, err := b.store.FinalizeVersionWithApp(work, a.ID, seq, claim, extra, base, appDecl)
+	var (
+		updated    *Artifact
+		finEffects FinalizeEffects
+	)
+	if appDecl != nil {
+		updated, finEffects, err = b.store.FinalizeVersionWithApp(work, a.ID, seq, claim, extra, base, appDecl)
+	} else {
+		updated, finEffects, err = b.store.FinalizeVersionWithEffects(work, a.ID, seq, claim, extra, base)
+	}
 	if errors.Is(err, ErrStaleBase) {
 		// A version was published between the review check and now.
 		s.discardStaleReview(w, r, b, a, seq, claim)
