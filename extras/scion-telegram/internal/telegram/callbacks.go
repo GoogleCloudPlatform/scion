@@ -200,8 +200,6 @@ func (h *CallbackHandler) handleSetupProject(ctx context.Context, cb *CallbackQu
 		h.answerCallback(ctx, cb.ID, hubErrorText(err, mapping.ScionEmail, h.projectDisplayName(projectID), "Failed to fetch agents. Try again."), isForbiddenHubError(err))
 		return err
 	}
-	agents := agentSlugs(agentInfos)
-
 	// Look up the project slug from cached list or fresh hub fetch.
 	projectSlug := projectID
 	h.mu.Lock()
@@ -224,6 +222,10 @@ func (h *CallbackHandler) handleSetupProject(ctx context.Context, cb *CallbackQu
 			}
 		}
 	}
+
+	// Group template: the default agent is offered among its agents only.
+	agentInfos = filterAgentsByTemplate(agentInfos, groupTemplateOf(projectSlug, projectID))
+	agents := agentSlugs(agentInfos)
 
 	h.mu.Lock()
 	h.pendingSetups[chatID] = &pendingSetup{
@@ -269,7 +271,38 @@ func (h *CallbackHandler) handleSetupDefaultAgent(ctx context.Context, cb *Callb
 		return nil
 	}
 
+	if agentSlug != "" && !h.groupAgentAllowed(ctx, cb, setup.projectID, setup.projectSlug, agentSlug) {
+		h.answerCallback(ctx, cb.ID, "In a group only the group agent can be the default.", true)
+		return nil
+	}
 	return h.finishSetup(ctx, cb, chatID, messageID, setup.projectID, setup.projectSlug, agentSlug, "")
+}
+
+// groupAgentAllowed reports whether the agent may be chosen in a group of the
+// project: always without a group template, else only an agent created from it
+// (asked as the user who pressed the button; unknown is refused).
+func (h *CallbackHandler) groupAgentAllowed(ctx context.Context, cb *CallbackQuery, projectID, projectSlug, agentSlug string) bool {
+	want := groupTemplateOf(projectSlug, projectID)
+	if want == "" || agentSlug == "__none__" {
+		return true
+	}
+	if cb.From == nil {
+		return false
+	}
+	m, err := h.store.GetUserMapping(ctx, strconv.FormatInt(cb.From.ID, 10))
+	if err != nil || linkedUserPrincipal(m) == "" {
+		return false
+	}
+	agents, err := h.hubClient.ListAgents(ctx, projectID, linkedUserPrincipal(m))
+	if err != nil {
+		return false
+	}
+	for _, a := range agents {
+		if a.Slug == agentSlug {
+			return a.Template == want
+		}
+	}
+	return false
 }
 
 func (h *CallbackHandler) finishSetup(ctx context.Context, cb *CallbackQuery, chatID, messageID int64, projectID, projectSlug, agentSlug, chatTitle string) error {
@@ -388,6 +421,11 @@ func (h *CallbackHandler) handleDefaultCallback(ctx context.Context, cb *Callbac
 	if err != nil || link == nil {
 		h.answerCallback(ctx, cb.ID, "Group is not linked to a project.", false)
 		return err
+	}
+
+	if !h.groupAgentAllowed(ctx, cb, link.ProjectID, link.ProjectSlug, agentSlug) {
+		h.answerCallback(ctx, cb.ID, "In a group only the group agent can be the default.", true)
+		return nil
 	}
 
 	if threadID != 0 {

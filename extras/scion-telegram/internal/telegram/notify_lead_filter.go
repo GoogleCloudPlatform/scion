@@ -92,6 +92,12 @@ func (b *TelegramBrokerV2) agentTemplate(ctx context.Context, store Store, hub H
 	if principal == "" {
 		return "", false
 	}
+	return b.agentTemplateAs(ctx, hub, projectID, principal, slug)
+}
+
+// agentTemplateAs is agentTemplate for a known principal (also used by the
+// group template check, which asks as the group message's sender).
+func (b *TelegramBrokerV2) agentTemplateAs(ctx context.Context, hub HubClient, projectID, principal, slug string) (string, bool) {
 	key := projectID + "\x00" + principal
 	b.leadTplMu.Lock()
 	e, ok := b.leadTplCache[key]
