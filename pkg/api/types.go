@@ -1726,6 +1726,35 @@ type HubAgentDefaults struct {
 	// runtime_target.kubernetes_service_account_mappings entry for the same
 	// GSA on this dispatch.
 	MappedKubernetesServiceAccount string `json:"mappedKubernetesServiceAccount,omitempty"`
+	// HomeStorage carries the Hub's live operational home_storage override
+	// (ptone/scion#12085). Applied per start on Kubernetes Runtime Brokers:
+	// for pending agents (first start) it overrides the broker's
+	// server.project_storage.homes and homes_options (while the broker still
+	// validates its own Layer-0 NFS share and pv_name); for already-recorded
+	// NFS agents it keeps the recorded share/claim/subpath/leaf and applies
+	// only operational timing/skeleton knobs on next start. Older brokers
+	// ignore the unknown JSON field.
+	HomeStorage *HubHomeStorageOverride `json:"homeStorage,omitempty"`
+}
+
+// HubHomeStorageOverride carries the Hub's live operational home_storage
+// setting to a Runtime Broker per dispatch. Zero/empty fields inherit the
+// broker's configured value or built-in default.
+type HubHomeStorageOverride struct {
+	Homes                  string `json:"homes,omitempty"`
+	Leaf                   string `json:"leaf,omitempty"`
+	StopGraceSeconds       int    `json:"stopGraceSeconds,omitempty"`
+	TerminationWaitSeconds int    `json:"terminationWaitSeconds,omitempty"`
+	SkeletonMaxBytes       int64  `json:"skeletonMaxBytes,omitempty"`
+}
+
+// IsEmpty reports whether no home storage override field is set.
+func (h *HubHomeStorageOverride) IsEmpty() bool {
+	if h == nil {
+		return true
+	}
+	return h.Homes == "" && h.Leaf == "" &&
+		h.StopGraceSeconds == 0 && h.TerminationWaitSeconds == 0 && h.SkeletonMaxBytes == 0
 }
 
 // ResolvedImageTag returns the hub-resolved image tag, or "" when the hub
@@ -1777,7 +1806,8 @@ func (d *HubAgentDefaults) IsEmpty() bool {
 	}
 	return d.MaxTurns == 0 && d.MaxModelCalls == 0 && d.MaxDuration == "" && d.Resources == nil &&
 		d.AutoExposePorts == nil && len(d.Experiments) == 0 && d.Telemetry == nil && d.ImageTag == "" &&
-		len(d.ImageDigests) == 0 && !d.CreateKSA && d.LimitCeilings.IsEmpty() && d.MappedKubernetesServiceAccount == ""
+		len(d.ImageDigests) == 0 && !d.CreateKSA && d.LimitCeilings.IsEmpty() && d.MappedKubernetesServiceAccount == "" &&
+		d.HomeStorage.IsEmpty()
 }
 
 // EnvAutoExposePorts is the env key that enables in-container port

@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
@@ -566,4 +567,132 @@ func TestResolveHomeStorage_RecordedShareMustBeProjectShare(t *testing.T) {
 	_, err := resolveHomeStorage(h.input("kubernetes", "gke"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "recorded home share share-1 not configured")
+}
+
+func TestResolveHomeStorage_HubOverride(t *testing.T) {
+	t.Run("pending agent adopts Hub nfs override and options over broker local", func(t *testing.T) {
+		h := newHSHarness(t)
+		h.gs.Server.HomeStorage.Backend = config.HomeStorageBackendLocal
+		h.gs.Server.HomeStorage.Leaf = config.HomeStorageLeafPod
+
+		in := h.input("kubernetes", "gke")
+		in.HubOverride = &api.HubHomeStorageOverride{
+			Homes:                  config.HomeStorageBackendNFS,
+			Leaf:                   config.HomeStorageLeafBroker,
+			StopGraceSeconds:       45,
+			TerminationWaitSeconds: 20,
+			SkeletonMaxBytes:       128 << 20,
+		}
+		plan, err := resolveHomeStorage(in)
+		require.NoError(t, err)
+		assert.Equal(t, config.HomeStorageBackendNFS, plan.Backend)
+		assert.Equal(t, config.HomeStorageLeafBroker, plan.Leaf)
+		assert.Equal(t, "share-1", plan.ShareID)
+		assert.Equal(t, "pv-1", plan.PVClaimName)
+		require.NotNil(t, plan.Settings)
+		assert.Equal(t, 45, plan.Settings.StopGraceSeconds)
+		assert.Equal(t, 20, plan.Settings.TerminationWaitSeconds)
+		assert.Equal(t, int64(128<<20), plan.Settings.SkeletonMaxBytes)
+
+		rec, err := readHomeStorageRecord(h.agentDir)
+		require.NoError(t, err)
+		require.NotNil(t, rec)
+		assert.Equal(t, config.HomeStorageBackendNFS, rec.Backend)
+		assert.Equal(t, config.HomeStorageLeafBroker, rec.Leaf)
+	})
+
+	t.Run("pending agent adopts Hub local override over broker nfs", func(t *testing.T) {
+		h := newHSHarness(t)
+		in := h.input("kubernetes", "gke")
+		in.HubOverride = &api.HubHomeStorageOverride{Homes: config.HomeStorageBackendLocal}
+
+		plan, err := resolveHomeStorage(in)
+		require.NoError(t, err)
+		assert.Equal(t, config.HomeStorageBackendLocal, plan.Backend)
+
+		rec, err := readHomeStorageRecord(h.agentDir)
+		require.NoError(t, err)
+		require.NotNil(t, rec)
+		assert.Equal(t, config.HomeStorageBackendLocal, rec.Backend)
+	})
+
+	t.Run("pending agent refuses Hub nfs override when broker lacks Layer-0 pv_name", func(t *testing.T) {
+		h := newHSHarness(t)
+		h.gs.Server.HomeStorage.Backend = config.HomeStorageBackendLocal
+		h.gs.Server.SharedDirStorage.NFS.Shares[0].PVName = ""
+
+		in := h.input("kubernetes", "gke")
+		in.HubOverride = &api.HubHomeStorageOverride{Homes: config.HomeStorageBackendNFS}
+
+		_, err := resolveHomeStorage(in)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "home_storage_unavailable")
+	})
+
+	t.Run("pending agent gets local when experiment is off even with Hub nfs override", func(t *testing.T) {
+		h := newHSHarness(t)
+		h.gs.Server.HomeStorage.Backend = config.HomeStorageBackendLocal
+		in := h.input("kubernetes", "gke")
+		in.ExperimentOn = false
+		in.HubOverride = &api.HubHomeStorageOverride{Homes: config.HomeStorageBackendNFS}
+
+		plan, err := resolveHomeStorage(in)
+		require.NoError(t, err)
+		assert.Equal(t, config.HomeStorageBackendLocal, plan.Backend)
+	})
+
+	t.Run("recorded local agent is not migrated by Hub nfs override", func(t *testing.T) {
+		h := newHSHarness(t)
+		require.NoError(t, writeHomeStorageRecord(h.agentDir, homeStorageRecord{Backend: config.HomeStorageBackendLocal}))
+
+		in := h.input("kubernetes", "gke")
+		in.HubOverride = &api.HubHomeStorageOverride{Homes: config.HomeStorageBackendNFS}
+
+		plan, err := resolveHomeStorage(in)
+		require.NoError(t, err)
+		assert.Equal(t, config.HomeStorageBackendLocal, plan.Backend)
+	})
+
+	t.Run("recorded nfs agent keeps share/leaf and applies live timing overrides", func(t *testing.T) {
+		h := newHSHarness(t)
+		require.NoError(t, writeHomeStorageRecord(h.agentDir, homeStorageRecord{
+			Backend:     config.HomeStorageBackendNFS,
+			Leaf:        config.HomeStorageLeafPod,
+			ShareID:     "share-1",
+			PVClaimName: "pv-1",
+			SubPathRoot: "trees",
+		}))
+
+		in := h.input("kubernetes", "gke")
+		in.HubOverride = &api.HubHomeStorageOverride{
+			Homes:                  config.HomeStorageBackendLocal,
+			Leaf:                   config.HomeStorageLeafBroker,
+			StopGraceSeconds:       55,
+			TerminationWaitSeconds: 25,
+			SkeletonMaxBytes:       64 << 20,
+		}
+
+		plan, err := resolveHomeStorage(in)
+		require.NoError(t, err)
+		assert.Equal(t, config.HomeStorageBackendNFS, plan.Backend)
+		assert.Equal(t, config.HomeStorageLeafPod, plan.Leaf, "recorded leaf must not change")
+		assert.Equal(t, "share-1", plan.ShareID)
+		assert.Equal(t, "pv-1", plan.PVClaimName)
+		require.NotNil(t, plan.Settings)
+		assert.Equal(t, 55, plan.Settings.StopGraceSeconds)
+		assert.Equal(t, 25, plan.Settings.TerminationWaitSeconds)
+		assert.Equal(t, int64(64<<20), plan.Settings.SkeletonMaxBytes)
+	})
+
+	t.Run("negative timing override rejected", func(t *testing.T) {
+		h := newHSHarness(t)
+		in := h.input("kubernetes", "gke")
+		in.HubOverride = &api.HubHomeStorageOverride{
+			Homes:            config.HomeStorageBackendNFS,
+			StopGraceSeconds: -1,
+		}
+		_, err := resolveHomeStorage(in)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "stop_grace_seconds")
+	})
 }

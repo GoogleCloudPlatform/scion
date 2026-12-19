@@ -125,6 +125,7 @@
     "harness_configs": [
       "harness_configs"
     ],
+    "home_storage": [],
     "hub_observability": [
       "server.hub.observability.metrics_enabled",
       "server.hub.observability.tracing_enabled"

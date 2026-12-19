@@ -346,7 +346,11 @@ func resolveK8sNFSHomeRollbackPaths(ctx context.Context, projectID, agentName, h
 			"project_id", projectID, "agent", agentName, "error", err)
 		return "", "", "", false, fmt.Errorf("load global settings for NFS home rollback: %w", err)
 	}
-	if gs == nil || gs.ResolveHomeStorage().Backend != config.HomeStorageBackendNFS {
+	hubOverridesNFS := false
+	if hd := api.HubAgentDefaultsFromContext(ctx); hd != nil && hd.HomeStorage != nil && hd.HomeStorage.Homes == config.HomeStorageBackendNFS {
+		hubOverridesNFS = true
+	}
+	if gs == nil || (gs.ResolveHomeStorage().Backend != config.HomeStorageBackendNFS && deleteHomeSubPathRootFrom(ctx) == "" && !hubOverridesNFS) {
 		return "", "", "", false, nil
 	}
 	hl, err := homeShareLayout(gs, "")

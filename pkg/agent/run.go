@@ -2548,6 +2548,11 @@ authDone:
 	// server.shared_dir_storage. Chosen at the agent's first start
 	// and recorded, before any pod exists; later starts use the record.
 	homeStorageProfile := startProfile
+	hubDefaultsForHome := api.HubAgentDefaultsFromContext(ctx)
+	var hubHomeOverride *api.HubHomeStorageOverride
+	if hubDefaultsForHome != nil {
+		hubHomeOverride = hubDefaultsForHome.HomeStorage
+	}
 	homePlan, err := resolveHomeStorage(homeStorageInput{
 		AgentDir:     agentDir,
 		AgentName:    opts.Name,
@@ -2556,7 +2561,8 @@ authDone:
 		Profile:      homeStorageProfile,
 		AgentID:      hubDispatchedAgentID,
 		ProjectID:    hubDispatchedProjectID,
-		ExperimentOn: api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.K8sNFSHome),
+		ExperimentOn: hubDefaultsForHome.ExperimentEnabled(experiments.K8sNFSHome),
+		HubOverride:  hubHomeOverride,
 		LoadSettings: func() (*config.VersionedSettings, error) {
 			if startGlobalSettings != nil {
 				return checkHomeStorageLoaded(startGlobalSettings)

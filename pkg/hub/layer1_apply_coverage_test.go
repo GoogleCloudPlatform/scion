@@ -429,6 +429,10 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 			observe: func(_ *Server, o *OperationalSettings) any {
 				return o.AgentLimits()
 			}},
+		"home_storage": {section: opsettings.HomeStorageSectionName, doc: `{"homes":"nfs"}`,
+			observe: func(_ *Server, o *OperationalSettings) any {
+				return o.HomeStorage()
+			}},
 		"server.hub.uploads.max_attachment_size": {section: opsettings.UploadsSectionName, doc: `{"max_attachment_size":20971520}`,
 			observe: func(s *Server, _ *OperationalSettings) any {
 				return s.ResolvedUploads().MaxAttachmentSize
