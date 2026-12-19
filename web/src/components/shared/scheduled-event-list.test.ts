@@ -974,3 +974,143 @@ describe('scion-scheduled-event-list exec authoring and detail (ptone/scion#7886
     expect(text).not.toContain(sentinel);
   });
 });
+
+describe('scion-scheduled-event-list waiting status and retry metadata (ptone/scion#12075)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    setPreferredTimeZone('');
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders Waiting badge, retry count, next-retry time, failureReason, and enables Cancel on waiting rows', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-01T12:00:00Z'));
+
+    const deletedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit): Promise<Response> => {
+        if (init?.method === 'DELETE') {
+          deletedUrls.push(url);
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ events: [], totalCount: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-scheduled-event-list') as AnyEl;
+    el.projectId = 'p1';
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    el.updateTab('pending', {
+      loading: false,
+      loaded: true,
+      events: [
+        {
+          id: 'evt-wait-1',
+          projectId: 'p1',
+          eventType: 'message',
+          fireAt: '2026-10-01T11:55:00Z',
+          payload: JSON.stringify({ agentName: 'worker-1', message: 'wake up', wake: true }),
+          status: 'waiting',
+          createdAt: '2026-10-01T11:50:00Z',
+          createdBy: 'u1',
+          retryCount: 3,
+          nextRetryAt: '2026-10-01T12:04:00Z',
+          retryDeadlineAt: '2026-10-01T12:25:00Z',
+          failureReason: 'broker_capacity',
+          error: 'failed to wake agent worker-1: quota_exceeded: broker at capacity',
+        },
+      ],
+    });
+    await el.updateComplete;
+
+    const row = el.shadowRoot!.querySelector('tbody tr') as HTMLElement;
+    const badge = row.querySelector('.badge');
+    expect(badge?.classList.contains('sensitive')).toBe(true);
+    expect(badge?.textContent?.trim()).toBe('Waiting (retry 3)');
+    expect(row.textContent).toContain('broker_capacity');
+    expect(row.textContent).toContain('next retry in 4 minutes');
+
+    const cancelBtn = row.querySelector('sl-icon-button[label="Cancel"]') as HTMLElement | null;
+    expect(cancelBtn).not.toBeNull();
+    cancelBtn!.click();
+    await vi.waitFor(() => {
+      expect(deletedUrls).toEqual(['/api/v1/projects/p1/scheduled-events/evt-wait-1']);
+    });
+  });
+
+  it('displays retry metadata in detail dialog for waiting and failed events', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-01T12:00:00Z'));
+
+    const el = document.createElement('scion-scheduled-event-list') as AnyEl;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    el.updateTab('pending', {
+      loading: false,
+      loaded: true,
+      events: [
+        {
+          id: 'evt-wait-detail',
+          projectId: 'p1',
+          eventType: 'message',
+          fireAt: '2026-10-01T11:55:00Z',
+          payload: JSON.stringify({ agentName: 'worker-1', message: 'wake up', wake: true }),
+          status: 'waiting',
+          createdAt: '2026-10-01T11:50:00Z',
+          createdBy: 'u1',
+          retryCount: 2,
+          nextRetryAt: '2026-10-01T12:02:00Z',
+          retryDeadlineAt: '2026-10-01T12:25:00Z',
+          failureReason: 'broker_capacity',
+        },
+        {
+          id: 'evt-fail-detail',
+          projectId: 'p1',
+          eventType: 'message',
+          fireAt: '2026-10-01T11:00:00Z',
+          firedAt: '2026-10-01T11:30:00Z',
+          payload: JSON.stringify({ agentName: 'worker-1', message: 'wake up', wake: true }),
+          status: 'failed',
+          createdAt: '2026-10-01T10:55:00Z',
+          createdBy: 'u1',
+          retryCount: 6,
+          retryDeadlineAt: '2026-10-01T11:30:00Z',
+          failureReason: 'broker_capacity',
+        },
+      ],
+    });
+    await el.updateComplete;
+
+    const rows = el.shadowRoot!.querySelectorAll('tbody tr');
+    (rows[0] as HTMLElement).click();
+    await el.updateComplete;
+
+    let dialog = el.shadowRoot!.querySelector('sl-dialog[label="Scheduled Event"]')!;
+    let text = dialog.textContent ?? '';
+    expect(text).toContain('Retries:');
+    expect(text).toContain('2');
+    expect(text).toContain('Next Retry:');
+    expect(text).toContain('Retry Until:');
+    expect(text).toContain('broker_capacity');
+
+    (rows[1] as HTMLElement).click();
+    await el.updateComplete;
+
+    dialog = el.shadowRoot!.querySelector('sl-dialog[label="Scheduled Event"]')!;
+    text = dialog.textContent ?? '';
+    expect(text).toContain('Retries:');
+    expect(text).toContain('6');
+    expect(text).not.toContain('Next Retry:');
+    expect(text).toContain('broker_capacity');
+  });
+});

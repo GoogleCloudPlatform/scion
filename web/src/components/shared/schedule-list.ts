@@ -1077,6 +1077,8 @@ export class ScionScheduleList extends LitElement {
     switch (status) {
       case 'active':
         return 'variable';
+      case 'waiting':
+        return 'sensitive';
       case 'paused':
         return 'inject-as-needed';
       default:
@@ -1829,17 +1831,28 @@ export class ScionScheduleList extends LitElement {
     const evt = this.runNowEvent;
     if (!evt) return nothing;
     const summary = evt.execSummary;
+    const isWaiting = !this.runNowPolling && !summary?.outcome && evt.status === 'waiting';
     const statusLabel = this.runNowPolling
       ? 'Running…'
       : (summary?.outcome ?? evt.status ?? 'fired');
     const terminal = !isExec || isExecRunTerminal(evt);
+    const retryParts: string[] = [];
+    if (evt.failureReason) retryParts.push(evt.failureReason);
+    if (evt.retryCount && evt.retryCount > 0) {
+      retryParts.push(`${evt.retryCount} ${evt.retryCount === 1 ? 'retry' : 'retries'}`);
+    }
 
     return html`
       <div class="manual-run-panel" data-manual-event-id=${evt.id}>
         <div class="manual-run-header">
           <span>Manual run</span>
-          <code>${statusLabel}</code>
+          ${isWaiting
+            ? html`<span class="badge sensitive">Waiting</span>`
+            : html`<code>${statusLabel}</code>`}
         </div>
+        ${retryParts.length > 0
+          ? html`<div class="meta-text">${retryParts.join(' · ')}</div>`
+          : nothing}
         ${isExec
           ? html`
               <div class="manual-run-meta">
