@@ -17,6 +17,7 @@ package triggerhandlers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -57,6 +58,7 @@ type TriggerRenderSlots struct {
 	ReuseMessage *TriggerRenderSlotResult           `json:"reuseMessage,omitempty"`
 	Message      *TriggerRenderSlotResult           `json:"message,omitempty"`
 	Body         *TriggerRenderSlotResult           `json:"body,omitempty"`
+	Emoji        *TriggerRenderSlotResult           `json:"emoji,omitempty"`
 }
 
 // TriggerRenderError describes one content-free compile or render failure for a slot.
@@ -361,6 +363,29 @@ func (svc Service) RenderTrigger(w http.ResponseWriter, r *http.Request, project
 			resp.Errors = append(resp.Errors, toTriggerRenderError(firepayload.TriggerTemplateSlotGitHubCommentBody, rErr))
 		} else {
 			resp.Slots.Body = &res
+		}
+
+	case store.TriggerActionReact:
+		var p struct {
+			Emoji     string `json:"emoji"`
+			EmojiName string `json:"emojiName,omitempty"`
+		}
+		if err := json.Unmarshal([]byte(selectedAction.Payload), &p); err != nil || strings.TrimSpace(p.Emoji) == "" {
+			resp.Errors = append(resp.Errors, TriggerRenderError{
+				Slot:    "action",
+				Kind:    "invalid_payload",
+				Message: "stored react action payload could not be decoded",
+			})
+			apierr.WriteJSON(w, http.StatusOK, resp)
+			return
+		}
+		rendered := p.Emoji
+		if p.EmojiName != "" {
+			rendered = fmt.Sprintf("%s (%s)", p.Emoji, p.EmojiName)
+		}
+		resp.Slots.Emoji = &TriggerRenderSlotResult{
+			Rendered: rendered,
+			Used:     []TriggerRenderUsedVar{},
 		}
 
 	default:

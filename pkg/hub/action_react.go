@@ -1,0 +1,844 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/go-jose/go-jose/v4/jwt"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
+	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+const (
+	triggerReactAsAgentPermission = "trigger.react_as_agent"
+
+	// MaxReactAddressees bounds per-fire reaction fan-out (Addendum C).
+	// Addressees beyond this cap are refused individually with
+	// reactRefusalAddresseeLimitExceeded rather than failing the whole fire.
+	MaxReactAddressees = 8
+
+	reactRefusalReactionsDisabled       = "reactions_disabled"
+	reactRefusalUnsupportedSource       = "unsupported_source"
+	reactRefusalUnsupportedSurface      = "unsupported_surface"
+	reactRefusalNoAddressee             = "no_addressee"
+	reactRefusalAddresseeNotParticipant = "addressee_not_participant"
+	reactRefusalAddresseeInactive       = "addressee_inactive"
+	reactRefusalAddresseeLimitExceeded  = "addressee_limit_exceeded"
+	reactRefusalNotAuthorized           = "not_authorized"
+	reactRefusalInvalidPayload          = "invalid react payload"
+	reactFallbackError                  = "react failed"
+)
+
+func init() {
+	trigger.RegisterActionPolicy(store.TriggerActionReact, trigger.ActionPolicy{
+		SubjectToPreFireGuards: true,
+	})
+}
+
+type reactActionPayload struct {
+	Emoji     string `json:"emoji"`
+	EmojiName string `json:"emojiName,omitempty"`
+}
+
+func decodeReactActionPayload(raw string) (glyph, emojiName string, err error) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var p reactActionPayload
+	if err := dec.Decode(&p); err != nil {
+		return "", "", errors.New(reactRefusalInvalidPayload)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return "", "", errors.New(reactRefusalInvalidPayload)
+	}
+	if strings.TrimSpace(p.Emoji) == "" {
+		return "", "", errors.New(reactRefusalInvalidPayload)
+	}
+	glyph, name, ok := webchat.NormalizeReactionEmoji(p.Emoji)
+	if !ok {
+		return "", "", errors.New(reactRefusalInvalidPayload)
+	}
+	if p.EmojiName != "" && p.EmojiName != name {
+		return "", "", errors.New(reactRefusalInvalidPayload)
+	}
+	return glyph, name, nil
+}
+
+func marshalReactActionPayload(glyph, emojiName string) (string, error) {
+	raw, err := json.Marshal(reactActionPayload{
+		Emoji:     glyph,
+		EmojiName: emojiName,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// reactAction implements FireAction for chat trigger emoji reactions attributed
+// to the hub-resolved addressee agent (ptone/scion#12066).
+type reactAction struct {
+	srv *Server
+}
+
+var (
+	_ FireAction            = (*reactAction)(nil)
+	_ FirePayloadValidator  = (*reactAction)(nil)
+	_ FirePreauthorizer     = (*reactAction)(nil)
+	_ FireErrorSanitizer    = (*reactAction)(nil)
+	_ FirePreFireGuarded    = (*reactAction)(nil)
+	_ FireDeliveryGateOwner = (*reactAction)(nil)
+)
+
+type authorizedReactTarget struct {
+	agent             *store.Agent
+	addresseeIdentity Identity
+}
+
+type authorizedReactFire struct {
+	glyph           string
+	emojiName       string
+	projectID       string
+	conv            *store.Conversation
+	conversationKey string
+	targetMsg       *store.Message
+	targets         []authorizedReactTarget
+	refusedReasons  []string
+	wcs             webchat.WebChatStore
+}
+
+func (a *reactAction) Type() string { return store.TriggerActionReact }
+
+func (a *reactAction) Permission() string { return triggerReactAsAgentPermission }
+
+func (a *reactAction) Detaches(hubfire.FireRequest) bool { return false }
+
+func (a *reactAction) OwnsBeforeDelivery() bool { return false }
+
+func (a *reactAction) SubjectToPreFireGuards() bool { return true }
+
+func (a *reactAction) SanitizedReasons() ([]string, string) {
+	return []string{
+		reactRefusalReactionsDisabled,
+		reactRefusalUnsupportedSource,
+		reactRefusalUnsupportedSurface,
+		reactRefusalNoAddressee,
+		reactRefusalAddresseeNotParticipant,
+		reactRefusalAddresseeInactive,
+		reactRefusalAddresseeLimitExceeded,
+		reactRefusalNotAuthorized,
+		reactRefusalInvalidPayload,
+	}, reactFallbackError
+}
+
+func (a *reactAction) ValidatePayload(req hubfire.FireRequest) error {
+	_, _, err := decodeReactActionPayload(req.Payload)
+	return err
+}
+
+func (a *reactAction) Validate(ctx context.Context, caller Identity, projectID string, payload string) (string, error) {
+	if a == nil || a.srv == nil {
+		return "", errors.New("react action: server not configured")
+	}
+	if !a.srv.experimentEnabled(experiments.ChatReactions) || !a.srv.chatTriggersEnabled() {
+		return "", errors.New(reactRefusalReactionsDisabled)
+	}
+	if caller == nil {
+		return "", errors.New(reactRefusalNotAuthorized)
+	}
+	switch caller.Type() {
+	case "user", "dev", "federated_user":
+		userIdent, ok := caller.(UserIdentity)
+		if !ok || a.srv.authzService == nil {
+			return "", errors.New(reactRefusalNotAuthorized)
+		}
+		decision := a.srv.authzService.Decide(ctx, AuthzRequest{
+			Principal:  principalContextForIdentity(userIdent),
+			Credential: credentialContextForIdentity(userIdent),
+			Resource: Resource{
+				Type:       permissions.ResourceTrigger,
+				ID:         projectID,
+				ParentType: permissions.ResourceProject,
+				ParentID:   projectID,
+			},
+			Action:     Action(permissions.ActionReactAsAgent),
+			Permission: triggerReactAsAgentPermission,
+		})
+		if !decision.Allowed {
+			return "", errors.New(reactRefusalNotAuthorized)
+		}
+	default:
+		// Agents and unknown principal kinds cannot author react triggers in Phase 1.
+		return "", errors.New(reactRefusalNotAuthorized)
+	}
+	glyph, emojiName, err := decodeReactActionPayload(payload)
+	if err != nil {
+		return "", err
+	}
+	return marshalReactActionPayload(glyph, emojiName)
+}
+
+func (a *reactAction) authorizeAuthoring(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID string,
+	sourceKind string,
+	spec *TriggerActionSpec,
+) (string, bool) {
+	if a == nil || a.srv == nil {
+		writeError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "Trigger service unavailable", nil)
+		return "", false
+	}
+	ctx := r.Context()
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil {
+		Unauthorized(w)
+		return "", false
+	}
+	if sourceKind != store.TriggerSourceKindChat {
+		ValidationError(w, "react action requires a chat trigger source", map[string]any{
+			"field": "action.type",
+		})
+		return "", false
+	}
+	if !a.srv.experimentEnabled(experiments.ChatReactions) {
+		writeError(w, http.StatusNotFound, "reactions_disabled", "chat reactions are not enabled", nil)
+		return "", false
+	}
+	if !a.srv.chatTriggersEnabled() {
+		writeError(w, http.StatusNotFound, "chat_triggers_disabled", "chat triggers are not enabled", nil)
+		return "", false
+	}
+
+	res := Resource{
+		Type:       permissions.ResourceTrigger,
+		ID:         projectID,
+		ParentType: permissions.ResourceProject,
+		ParentID:   projectID,
+	}
+	switch identity.Type() {
+	case "user", "dev", "federated_user":
+		userIdent, ok := identity.(UserIdentity)
+		if !ok || a.srv.authzService == nil {
+			writeForbidden(w, "You don't have permission to react as an agent through triggers in this project")
+			return "", false
+		}
+		decision := a.srv.authzService.Decide(ctx, AuthzRequest{
+			Principal:  principalContextForIdentity(userIdent),
+			Credential: credentialContextForIdentity(userIdent),
+			Resource:   res,
+			Action:     Action(permissions.ActionReactAsAgent),
+			Permission: triggerReactAsAgentPermission,
+		})
+		if !decision.Allowed {
+			logAuthzDenial(r, identity, res, Action(permissions.ActionReactAsAgent), decision.Reason)
+			writeForbidden(w, "You don't have permission to react as an agent through triggers in this project")
+			return "", false
+		}
+	case "agent":
+		logAuthzDenial(r, identity, res, Action(permissions.ActionReactAsAgent), "agent callers cannot author react triggers")
+		writeForbidden(w, "Agent callers cannot author react triggers")
+		return "", false
+	default:
+		logAuthzDenial(r, identity, res, Action(permissions.ActionReactAsAgent), "identity type may not author react triggers")
+		writeForbidden(w, "")
+		return "", false
+	}
+
+	if spec == nil || strings.TrimSpace(spec.Emoji) == "" {
+		ValidationError(w, "action.emoji is required for react actions", map[string]any{
+			"field": "action.emoji",
+		})
+		return "", false
+	}
+	glyph, emojiName, ok := webchat.NormalizeReactionEmoji(spec.Emoji)
+	if !ok {
+		ValidationError(w, "action.emoji is not in the allowed reaction set", map[string]any{
+			"field": "action.emoji",
+		})
+		return "", false
+	}
+	if spec.EmojiName != "" && spec.EmojiName != emojiName {
+		ValidationError(w, "action.emojiName does not match action.emoji", map[string]any{
+			"field": "action.emojiName",
+		})
+		return "", false
+	}
+	normalized, err := marshalReactActionPayload(glyph, emojiName)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to encode react action payload", nil)
+		return "", false
+	}
+	return normalized, true
+}
+
+func (a *reactAction) Preauthorize(_ context.Context, req hubfire.FireRequest) (*FireRefusal, error) {
+	if a == nil || a.srv == nil {
+		return nil, errors.New("react action: server not configured")
+	}
+	if !a.srv.experimentEnabled(experiments.ChatReactions) || !a.srv.chatTriggersEnabled() {
+		return &FireRefusal{Reason: reactRefusalReactionsDisabled}, nil
+	}
+	if req.Event == nil || req.Event.SourceKind != store.TriggerSourceKindChat {
+		return &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
+	if req.Event.Attributes["stale"] == "true" {
+		return &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
+	if req.Event.Type != "chat.message.text" {
+		return &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
+	if req.Event.Origin != string(rulefacts.OriginUser) {
+		return &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
+	return nil, nil
+}
+
+func (a *reactAction) Authorize(
+	ctx context.Context,
+	req hubfire.FireRequest,
+	auth FireAuthority,
+	identity Identity,
+) (FireAuthorized, *FireRefusal, error) {
+	if a == nil || a.srv == nil || a.srv.store == nil {
+		return nil, nil, errors.New("react action: server not configured")
+	}
+	glyph, emojiName, err := decodeReactActionPayload(req.Payload)
+	if err != nil {
+		return nil, &FireRefusal{Reason: reactRefusalInvalidPayload}, nil
+	}
+
+	// SEC-2.4: Recorded authority must be a user principal with trigger.react_as_agent
+	// allowed by both the frozen effect ceiling and live authzService.Decide.
+	if authErr := a.srv.authorizeProviderFire(
+		ctx,
+		req.ProjectID,
+		store.TriggerActionReact,
+		triggerReactAsAgentPermission,
+		permissions.ResourceTrigger,
+		Action(permissions.ActionReactAsAgent),
+		auth,
+		identity,
+	); authErr != nil {
+		if !isDryRunPreview(ctx) {
+			slog.WarnContext(ctx, "react action fire refused at authorization",
+				"fire_id", req.Authority.FireID,
+				"trigger_id", req.Authority.DefinitionID,
+				"project_id", req.ProjectID,
+				"principal_kind", auth.PrincipalKind,
+				"principal_id", auth.PrincipalID,
+				"authorization_revision", auth.Revision,
+				"error", authErr)
+		}
+		return nil, &FireRefusal{Reason: reactRefusalNotAuthorized}, nil
+	}
+	if err := a.srv.fireStanding(ctx, auth, nil); err != nil {
+		return nil, &FireRefusal{Reason: reactRefusalNotAuthorized}, nil
+	}
+
+	// SEC-1.3 & SEC-6.1: Extract addressee, message ID, and conversation ID
+	// exclusively from the persisted FactsJSON snapshot.
+	if req.Event == nil || len(bytes.TrimSpace(req.Event.FactsJSON)) == 0 {
+		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+	}
+	objs, err := rulefacts.UnmarshalTriggerChatSnapshot(req.Event.FactsJSON, store.MaxTriggerEventFactsBytes)
+	if err != nil {
+		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+	}
+	msgObj := objs["message"]
+	if msgObj == nil {
+		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+	}
+	msgKind, _ := objectStringField(msgObj, "kind")
+	msgType, _ := objectStringField(msgObj, "type")
+	if msgKind != string(rulefacts.KindText) ||
+		msgType == messages.TypeReaction ||
+		msgType == messages.TypeReactionNotice {
+		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
+	messageID, _ := objectStringField(msgObj, "id")
+	if messageID == "" {
+		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+	}
+
+	ctxObj, _ := objectNestedField(msgObj, "context")
+	convObj, _ := objectNestedField(ctxObj, "conversation")
+	convID, _ := objectStringField(convObj, "id")
+	if convID == "" || convID != req.Event.SourceID {
+		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+	}
+
+	addrObj, _ := objectNestedField(msgObj, "addressee")
+	addresseeAgentIDs, _ := objectStringSliceField(addrObj, "agent_ids")
+	addresseeBasis, _ := objectStringField(addrObj, "basis")
+	if len(addresseeAgentIDs) == 0 ||
+		(addresseeBasis != rulefacts.AddresseeBasisMention &&
+			addresseeBasis != rulefacts.AddresseeBasisDefaultAgent) {
+		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+	}
+	if attrBasis, hasBasis := req.Event.Attributes["addressee_basis"]; hasBasis && attrBasis != addresseeBasis {
+		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+	}
+	if attrCount, hasCount := req.Event.Attributes["addressee_count"]; hasCount && attrCount != strconv.Itoa(len(addresseeAgentIDs)) {
+		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+	}
+
+	// SEC-3.2: Live conversation liveness, kind, project equality, native surface, and binding.
+	conv, err := a.srv.store.GetConversation(ctx, convID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+		}
+		return nil, nil, fmt.Errorf("react action: load conversation: %w", err)
+	}
+	if conv == nil || conv.DeletedAt != nil {
+		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
+	if mapHubConversationKind(conv.Kind) != "group" {
+		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
+	if conv.ProjectID == nil || *conv.ProjectID != req.ProjectID {
+		return nil, &FireRefusal{Reason: reactRefusalNotAuthorized}, nil
+	}
+	if conv.Surface != "native" {
+		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSurface}, nil
+	}
+	binding, err := a.srv.store.GetChatTriggerBindingByConversation(ctx, conv.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+		}
+		return nil, nil, fmt.Errorf("react action: load binding: %w", err)
+	}
+	if binding == nil || binding.ProjectID != req.ProjectID {
+		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
+
+	var conversationKey string
+	if _, topicID, parseErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); parseErr == nil && topicID != "" {
+		conversationKey = topicID
+	} else {
+		conversationKey = conv.ExternalRef
+	}
+
+	// Verify target message exists, belongs to conv, and is live.
+	targetMsg, err := a.srv.store.GetMessage(ctx, messageID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+		}
+		return nil, nil, fmt.Errorf("react action: load target message: %w", err)
+	}
+	if targetMsg == nil || targetMsg.ConversationID != conv.ID {
+		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
+	if targetMsg.Type == messages.TypeReaction || targetMsg.Type == messages.TypeReactionNotice {
+		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
+
+	a.srv.mu.RLock()
+	wcs := a.srv.webChatStore
+	a.srv.mu.RUnlock()
+	if wcs != nil {
+		ext, extErr := wcs.GetMessageExt(ctx, targetMsg.ID)
+		if extErr != nil {
+			return nil, nil, fmt.Errorf("react action: load message ext: %w", extErr)
+		}
+		if ext != nil && ext.DeletedAt != nil {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+		}
+		if conversationKey != "" && !strings.HasPrefix(conversationKey, "dm:") {
+			topic, tErr := wcs.GetTopic(ctx, conversationKey)
+			if tErr != nil {
+				return nil, nil, fmt.Errorf("react action: load topic: %w", tErr)
+			}
+			if topic == nil {
+				return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+			}
+		}
+	}
+
+	// SEC-3.4: Load active conversation participants once for per-agent checks.
+	participants, err := a.srv.store.ListParticipants(ctx, conv.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("react action: list participants: %w", err)
+	}
+	activeAgentParticipants := make(map[string]struct{}, len(participants))
+	for _, p := range participants {
+		if p.PrincipalKind == "agent" && p.LeftAt == nil {
+			activeAgentParticipants[p.PrincipalID] = struct{}{}
+		}
+	}
+
+	// Deduplicate addresseeAgentIDs in mention order, enforcing MaxReactAddressees
+	// and per-agent SEC-3.3 / SEC-3.4 / SEC-9.2 checks. Overflow and per-agent
+	// standing failures refuse only that agent, never the whole fire.
+	seenAddressees := make(map[string]struct{}, len(addresseeAgentIDs))
+	targets := make([]authorizedReactTarget, 0, min(len(addresseeAgentIDs), MaxReactAddressees))
+	var refusedReasons []string
+	admittedSlot := 0
+
+	for _, rawID := range addresseeAgentIDs {
+		aid := strings.TrimSpace(rawID)
+		if aid == "" {
+			refusedReasons = append(refusedReasons, reactRefusalNoAddressee)
+			continue
+		}
+		if _, dup := seenAddressees[aid]; dup {
+			continue
+		}
+		seenAddressees[aid] = struct{}{}
+
+		if admittedSlot >= MaxReactAddressees {
+			refusedReasons = append(refusedReasons, reactRefusalAddresseeLimitExceeded)
+			continue
+		}
+		admittedSlot++
+
+		// SEC-3.3: Live addressee agent liveness, project equality, standing, phase, and message mode.
+		agent, gErr := a.srv.store.GetAgent(ctx, aid)
+		if gErr != nil {
+			if errors.Is(gErr, store.ErrNotFound) || errors.Is(gErr, store.ErrInvalidInput) {
+				refusedReasons = append(refusedReasons, reactRefusalAddresseeInactive)
+				continue
+			}
+			return nil, nil, fmt.Errorf("react action: load addressee agent: %w", gErr)
+		}
+		if agent == nil || !agent.DeletedAt.IsZero() {
+			refusedReasons = append(refusedReasons, reactRefusalAddresseeInactive)
+			continue
+		}
+		if agent.ProjectID != req.ProjectID {
+			refusedReasons = append(refusedReasons, reactRefusalNotAuthorized)
+			continue
+		}
+		if standingErr := a.srv.evaluateAgentRowStanding(ctx, agent, false); standingErr != nil {
+			refusedReasons = append(refusedReasons, reactRefusalAddresseeInactive)
+			continue
+		}
+		if !isLiveTriggerAgentPhase(agent.Phase) {
+			refusedReasons = append(refusedReasons, reactRefusalAddresseeInactive)
+			continue
+		}
+
+		// SEC-3.4: Live conversation participation check (LeftAt == nil).
+		if _, isParticipant := activeAgentParticipants[agent.ID]; !isParticipant {
+			refusedReasons = append(refusedReasons, reactRefusalAddresseeNotParticipant)
+			continue
+		}
+
+		// SEC-3.3: Respect agent thread post policy (specifically refuses MessageModeNone).
+		access, pErr := a.srv.agentThreadPostPolicy(ctx, agent, conv.ID)
+		if pErr != nil {
+			return nil, nil, fmt.Errorf("react action: evaluate thread post policy: %w", pErr)
+		}
+		if !access.Can(ChatActionReact) {
+			refusedReasons = append(refusedReasons, reactRefusalNotAuthorized)
+			continue
+		}
+
+		// SEC-9.2: Construct addressee agent's own AgentIdentity (with live
+		// CeilingFilteredAgentScopes and stored Ancestry) for notice authorization.
+		scopes, sErr := a.srv.authzService.CeilingFilteredAgentScopes(ctx, agent, a.srv.authzService.MintCandidateScopes(agent))
+		if sErr != nil {
+			refusedReasons = append(refusedReasons, reactRefusalAddresseeInactive)
+			continue
+		}
+		ancestry := make([]string, len(agent.Ancestry))
+		copy(ancestry, agent.Ancestry)
+		addresseeIdentity := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: agent.ID},
+			ProjectID: agent.ProjectID,
+			Scopes:    scopes,
+			Ancestry:  ancestry,
+		}}
+
+		targets = append(targets, authorizedReactTarget{
+			agent:             agent,
+			addresseeIdentity: addresseeIdentity,
+		})
+	}
+
+	if len(targets) == 0 {
+		reason := reactRefusalNoAddressee
+		if len(refusedReasons) > 0 {
+			reason = joinSanitizedReactReasons(refusedReasons)
+		}
+		return nil, &FireRefusal{Reason: reason}, nil
+	}
+
+	return &authorizedReactFire{
+		glyph:           glyph,
+		emojiName:       emojiName,
+		projectID:       req.ProjectID,
+		conv:            conv,
+		conversationKey: conversationKey,
+		targetMsg:       targetMsg,
+		targets:         targets,
+		refusedReasons:  refusedReasons,
+		wcs:             wcs,
+	}, nil, nil
+}
+
+func (a *reactAction) Fire(
+	ctx context.Context,
+	req hubfire.FireRequest,
+	authorized FireAuthorized,
+) (hubfire.FireOutcome, error) {
+	if a == nil || a.srv == nil || a.srv.store == nil {
+		return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: reactFallbackError}, errors.New("react action: server not configured")
+	}
+	authz, ok := authorized.(*authorizedReactFire)
+	if !ok || authz == nil || len(authz.targets) == 0 || authz.conv == nil || authz.targetMsg == nil {
+		return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: reactFallbackError}, errors.New("react action: invalid authorized payload")
+	}
+
+	rw, ok := a.srv.store.(store.ReactionWriter)
+	if !ok {
+		return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: reactFallbackError}, errors.New("react action: store does not implement ReactionWriter")
+	}
+
+	var source string
+	if req.Authority.DefinitionID != "" {
+		source = "trigger:" + req.Authority.DefinitionID
+	}
+
+	appliedCount := 0
+	var (
+		firstHistoryID string
+		firstAgentID   string
+		lastErr        error
+		fireReasons    = append([]string(nil), authz.refusedReasons...)
+	)
+
+	for _, target := range authz.targets {
+		agent := target.agent
+		agentSnap := agent.Slug
+		if agentSnap == "" {
+			agentSnap = agent.Name
+		}
+		if agentSnap == "" {
+			agentSnap = agent.ID
+		}
+		actor := store.ReactionActor{
+			Kind: "agent",
+			ID:   agent.ID,
+			Ref:  "agent:" + agentSnap,
+		}
+		displayActor := agent.Name
+		if displayActor == "" {
+			displayActor = agentSnap
+		}
+
+		// SEC-4.5: Content-free history body (never includes target message text).
+		historyBody := fmt.Sprintf("%s reacted %s (%s)", displayActor, authz.glyph, authz.emojiName)
+
+		// SEC-9.1 / SEC-9.2 / SEC-9.3: Compute notice recipients using the addressee
+		// agent's identity (never the authoring admin's) and excluding actor itself.
+		noticeRecipients, recipientAgents, _ := a.srv.computeReactionNoticeRecipients(
+			ctx, target.addresseeIdentity, actor, store.ReactionOpAdd, displayActor, authz.glyph, authz.emojiName, authz.targetMsg, authz.wcs,
+		)
+
+		// SEC-4.1 / SEC-4.2 / SEC-5.1 / SEC-5.2 / SEC-5.3: Add-only, write-once
+		// provenance, default flap throttle preserved (FlapThrottleLimit/Window = 0).
+		change, err := rw.ApplyReaction(ctx, store.ApplyReactionInput{
+			Op:               store.ReactionOpAdd,
+			MessageID:        authz.targetMsg.ID,
+			ConversationID:   authz.conv.ID,
+			ConversationKey:  authz.conversationKey,
+			ProjectID:        authz.projectID,
+			Emoji:            authz.glyph,
+			EmojiName:        authz.emojiName,
+			Actor:            actor,
+			Source:           source,
+			HistoryMsgBody:   historyBody,
+			NoticeRecipients: noticeRecipients,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrReactionUnsupportedSurface):
+				fireReasons = append(fireReasons, reactRefusalUnsupportedSurface)
+			case errors.Is(err, store.ErrReactionInvalidTarget):
+				fireReasons = append(fireReasons, reactRefusalUnsupportedSource)
+			default:
+				slog.WarnContext(ctx, "react action: ApplyReaction failed",
+					"fire_id", req.Authority.FireID,
+					"trigger_id", req.Authority.DefinitionID,
+					"project_id", authz.projectID,
+					"conversation_id", authz.conv.ID,
+					"message_id", authz.targetMsg.ID,
+					"error", err)
+				fireReasons = append(fireReasons, reactFallbackError)
+				lastErr = err
+			}
+			continue
+		}
+
+		appliedCount++
+		if firstAgentID == "" {
+			firstAgentID = agent.ID
+		}
+		if firstHistoryID == "" && change.HistoryMessageID != "" {
+			firstHistoryID = change.HistoryMessageID
+		}
+
+		// SEC-5.1 & SEC-9.1: Publish SSE and dispatch notices ONLY when Changed == true.
+		if change.Changed {
+			var noticeJobs []reactionNoticeJob
+			for _, noticeRow := range change.NoticeRows {
+				a.srv.logMessageEnteredPending(pendingPathReactionNotice, noticeRow)
+				ag := recipientAgents[noticeRow.RecipientID]
+				if unreachable, why := a.srv.isAgentUnreachable(ag); unreachable && !a.srv.canAutoWakeActionAsker(ctx, ag) {
+					fctx, fcancel := finalizationContext(ctx)
+					if mfErr := a.srv.markFailed(fctx, noticeRow.ID, agentUnreachableReason(why)); mfErr != nil {
+						slog.WarnContext(ctx, "react action: mark unreachable notice failed",
+							"message_id", noticeRow.ID, "error", mfErr)
+					}
+					fcancel()
+				} else {
+					noticeJobs = append(noticeJobs, reactionNoticeJob{
+						agent: ag,
+						row:   noticeRow,
+						event: &webchat.ReactionEventRecord{
+							MessageID:       noticeRow.ID,
+							EventID:         change.HistoryMessageID,
+							TargetMessageID: authz.targetMsg.ID,
+							Emoji:           authz.glyph,
+							Op:              string(store.ReactionOpAdd),
+							ActorKind:       actor.Kind,
+							ActorID:         actor.ID,
+							Source:          source,
+						},
+					})
+				}
+			}
+
+			a.srv.enrichReactionSummaries(ctx, []*store.MessageReactions{&change.Summary})
+			if a.srv.events != nil {
+				a.srv.events.PublishChatMessageReactions(ctx, authz.projectID, authz.conversationKey, ChatMessageReactionsEvent{
+					ConversationKey: authz.conversationKey,
+					ConversationID:  authz.conv.ID,
+					MessageID:       authz.targetMsg.ID,
+					Rev:             change.Rev,
+					Op:              string(store.ReactionOpAdd),
+					Emoji:           authz.glyph,
+					Actor: &ChatReactionEventActor{
+						Kind: actor.Kind,
+						ID:   actor.ID,
+						Name: displayActor,
+					},
+					Reactions: change.Summary.WithoutMine(),
+				})
+			}
+			a.srv.dispatchReactionNoticesAsync(authz.conv, noticeJobs)
+		}
+	}
+
+	if appliedCount == 0 {
+		if lastErr != nil {
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: reactFallbackError}, lastErr
+		}
+		reason := reactFallbackError
+		if len(fireReasons) > 0 {
+			reason = joinSanitizedReactReasons(fireReasons)
+		}
+		return hubfire.FireOutcome{Status: hubfire.FireStatusRefused, Error: reason}, nil
+	}
+
+	targetAgentID := ""
+	if len(authz.targets) == 1 {
+		targetAgentID = firstAgentID
+	}
+
+	return hubfire.FireOutcome{
+		Status:        hubfire.FireStatusFired,
+		ResultRef:     firstHistoryID,
+		TargetAgentID: targetAgentID,
+		Error:         joinSanitizedReactReasons(fireReasons),
+	}, nil
+}
+
+func joinSanitizedReactReasons(reasons []string) string {
+	if len(reasons) == 0 {
+		return ""
+	}
+	seen := make(map[string]struct{}, len(reasons))
+	unique := make([]string, 0, len(reasons))
+	for _, r := range reasons {
+		if r == "" {
+			continue
+		}
+		if _, dup := seen[r]; dup {
+			continue
+		}
+		seen[r] = struct{}{}
+		unique = append(unique, r)
+	}
+	return strings.Join(unique, ",")
+}
+
+func objectStringSliceField(obj *rulefacts.Object, name string) ([]string, bool) {
+	if obj == nil {
+		return nil, false
+	}
+	v, ok := obj.Get(name)
+	if !ok {
+		return nil, false
+	}
+	ss, ok := v.([]string)
+	return ss, ok
+}
+
+func objectStringField(obj *rulefacts.Object, name string) (string, bool) {
+	if obj == nil {
+		return "", false
+	}
+	v, ok := obj.Get(name)
+	if !ok {
+		return "", false
+	}
+	s, ok := v.(string)
+	return s, ok
+}
+
+func objectNestedField(obj *rulefacts.Object, name string) (*rulefacts.Object, bool) {
+	if obj == nil {
+		return nil, false
+	}
+	v, ok := obj.Get(name)
+	if !ok {
+		return nil, false
+	}
+	nested, ok := v.(*rulefacts.Object)
+	return nested, ok
+}

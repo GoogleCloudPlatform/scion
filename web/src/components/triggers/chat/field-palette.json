@@ -110,6 +110,14 @@
       "description": "string (descriptor)"
     },
     {
+      "path": "event.message.addressee.agent_ids",
+      "description": "list(string) (authority)"
+    },
+    {
+      "path": "event.message.addressee.basis",
+      "description": "string (authority)"
+    },
+    {
       "path": "event.message.artifact_count",
       "description": "int (authority)"
     },
@@ -140,6 +148,10 @@
     {
       "path": "event.message.context.conversation.agent_participant_ids",
       "description": "list(string) (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.default_agent_id",
+      "description": "string (authority)"
     },
     {
       "path": "event.message.context.conversation.id",

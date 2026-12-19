@@ -1703,7 +1703,7 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "trigger.create",
 		Domain:      "trigger",
-		Description: "Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id=\"\") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); all actions pass their target checks. When hub.rule_proposals is enabled, agent creates outside the keep_direct carve-out return 202 Accepted with a pending rule proposal",
+		Description: "Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id=\"\") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); a react action (chat source only, requires web.chat_reactions) requires trigger.react_as_agent (project-admin/owner/hub-admin/super-admin users only; agents cannot author react triggers); all actions pass their target checks. When hub.rule_proposals is enabled, agent creates outside the keep_direct carve-out return 202 Accepted with a pending rule proposal",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{projectId}/triggers", Method: "POST"},
 		},
@@ -1727,12 +1727,12 @@ var projectOperations = []OperationSpec{
 		},
 		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
 		DelegationDescription: "Authoring a trigger records the author's initiator attribution and frozen effect ceiling (triggerRevisionAuthorityCeiling) on the trigger row. " +
-			"A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling and creates agents bounded by the recorded principal's current authority and frozen ceiling (when agentRole is omitted and resolved githubToken is installation, the role resolves via the installation default ladder — project setting defaultInstallationAgentRole (projectSettingDefaultInstallationAgentRole), then hub agent_defaults.default_installation_agent_role, then baseline — capped by existing ceilings and stored with agentRoleSource); a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents are refused because github_trigger.comment has no agent scope)",
+			"A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling and creates agents bounded by the recorded principal's current authority and frozen ceiling (when agentRole is omitted and resolved githubToken is installation, the role resolves via the installation default ladder — project setting defaultInstallationAgentRole (projectSettingDefaultInstallationAgentRole), then hub agent_defaults.default_installation_agent_role, then baseline — capped by existing ceilings and stored with agentRoleSource); a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents are refused because github_trigger.comment has no agent scope); a react action requires trigger.react_as_agent (users only; agents are refused because trigger.react_as_agent has no agent scope) and fires hub-minted reactions attributed to the hub-resolved addressee agent with trigger provenance",
 	},
 	{
 		ID:          "trigger.update",
 		Domain:      "trigger",
-		Description: "Update or resume a trigger in a project. Agents cannot directly PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3) and record the caller's attribution and frozen ceiling. When hub.rule_proposals is enabled, agent PATCHes (and agent resumes outside keep_direct) on readable targets return 202 Accepted with a pending rule proposal",
+		Description: "Update or resume a trigger in a project. Agents cannot directly PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3; a react action requires trigger.react_as_agent, users only) and record the caller's attribution and frozen ceiling. When hub.rule_proposals is enabled, agent PATCHes (and agent resumes outside keep_direct) on readable targets return 202 Accepted with a pending rule proposal",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{projectId}/triggers/{id}", Method: "PATCH"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{projectId}/triggers/{id}/resume", Method: "POST"},
@@ -1758,7 +1758,7 @@ var projectOperations = []OperationSpec{
 		},
 		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
 		DelegationDescription: "A resume, and an update that changes the source, match rules, action, subject rules or status, records the caller's initiator attribution and frozen effect ceiling " +
-			"(triggerRevisionAuthorityCeiling) in place of the stored ones; a metadata-only update changes neither. A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents have no github_trigger.comment scope)",
+			"(triggerRevisionAuthorityCeiling) in place of the stored ones; a metadata-only update changes neither. A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents have no github_trigger.comment scope); a react action requires trigger.react_as_agent (users only; agents have no trigger.react_as_agent scope) and fires hub-minted reactions attributed to the hub-resolved addressee agent with trigger provenance",
 	},
 	{
 		ID:          "trigger.pause",
@@ -1920,7 +1920,7 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "trigger.fire",
 		Domain:      "trigger",
-		Description: "Fire a matched event trigger's message, dispatch_agent, or github.comment action through the shared fire core under the authority recorded by the trigger's current revision; a dispatch_agent fire re-checks agent.create, CanDelegate, the frozen ceiling and standing, and creates the agent under the recorded principal",
+		Description: "Fire a matched event trigger's message, dispatch_agent, github.comment, or react action through the shared fire core under the authority recorded by the trigger's current revision; a dispatch_agent fire re-checks agent.create, CanDelegate, the frozen ceiling and standing, and creates the agent under the recorded principal; a react fire re-checks trigger.react_as_agent (user principal, frozen ceiling, live Decide), web.chat_reactions, and live conversation/addressee-agent standing before writing a hub-minted reaction attributed to the addressee agent with trigger provenance",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointSchedulerJob, Pattern: "triggerDrainer:message"},
 			{Kind: EntryPointSchedulerJob, Pattern: "triggerRetryDrainer:message"},
@@ -1928,6 +1928,7 @@ var projectOperations = []OperationSpec{
 			{Kind: EntryPointSchedulerJob, Pattern: "triggerDrainer:dispatch_agent"},
 			{Kind: EntryPointSchedulerJob, Pattern: "triggerDrainer:exec"},
 			{Kind: EntryPointSchedulerJob, Pattern: "triggerDrainer:github.comment"},
+			{Kind: EntryPointSchedulerJob, Pattern: "triggerDrainer:react"},
 		},
 		Principals:       []PrincipalKind{PrincipalSystem},
 		Credentials:      []CredentialKind{CredentialSystemInternal},

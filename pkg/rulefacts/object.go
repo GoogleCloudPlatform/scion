@@ -290,6 +290,10 @@ func messageObjectFields(scope Scope, m MessageFacts, visibleEnd *End) map[strin
 			if rm, ok := v.(map[string]any); ok {
 				fields[k] = NewObject(ScopedTypeName(scope, "Reaction"), rm)
 			}
+		case "addressee":
+			if am, ok := v.(map[string]any); ok {
+				fields[k] = NewObject(ScopedTypeName(scope, "Addressee"), am)
+			}
 		default:
 			fields[k] = v
 		}

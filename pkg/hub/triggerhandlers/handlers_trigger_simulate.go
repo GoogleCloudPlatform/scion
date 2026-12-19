@@ -766,6 +766,8 @@ func summarizeActionPreviewNote(act store.TriggerAction) string {
 		return "would send message"
 	case store.TriggerActionGitHubComment:
 		return "would post GitHub comment"
+	case store.TriggerActionReact:
+		return "would react to message"
 	case store.TriggerActionExec:
 		return "would execute command on agent"
 	default:

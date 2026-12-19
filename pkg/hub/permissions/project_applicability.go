@@ -206,6 +206,7 @@ var ProjectTargetApplicability = map[string]bool{
 
 	// github_trigger.* — always scoped to an existing project.
 	"github_trigger.comment": true, "github_trigger.configure": true,
+	"trigger.react_as_agent": true,
 
 	// trigger.* and webhook_endpoint.* — always scoped to a project.
 	"trigger.read": true, "trigger.list": true, "trigger.create": true,
@@ -358,6 +359,7 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	// github_trigger.* act on one project's GitHub App trigger actions and
 	// source settings.
 	"github_trigger.comment": {BoundaryKindProject, BoundaryKindHub}, "github_trigger.configure": {BoundaryKindProject, BoundaryKindHub},
+	"trigger.react_as_agent": {BoundaryKindProject, BoundaryKindHub},
 
 	// trigger.* and webhook_endpoint.* act on one project's triggers and
 	// webhook endpoints.
@@ -601,6 +603,7 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 
 	// github_trigger.* target a project's GitHub trigger actions and source settings.
 	"github_trigger.comment": {TargetClassKindProjectScoped}, "github_trigger.configure": {TargetClassKindProjectScoped},
+	"trigger.react_as_agent": {TargetClassKindProjectScoped},
 
 	// trigger.* and webhook_endpoint.* target a project's triggers and
 	// webhook endpoints.

@@ -36,11 +36,11 @@ func TestAgentEnv_IsSupersetOfTriggerV3(t *testing.T) {
 	v3 := triggerrule.Env()
 	ag := triggerrule.AgentEnv()
 
-	assert.Equal(t, 3, triggerrule.EnvironmentVersion)
+	assert.Equal(t, 4, triggerrule.EnvironmentVersion)
 	assert.Equal(t, triggerrule.EnvironmentName, v3.Name)
-	assert.Equal(t, 3, v3.Version)
+	assert.Equal(t, 4, v3.Version)
 	assert.Equal(t, triggerrule.AgentEnvironmentName, ag.Name)
-	assert.Equal(t, 1, ag.Version)
+	assert.Equal(t, 2, ag.Version)
 
 	v3Types := make(map[string]celengine.ObjectTypeDecl, len(v3.Types))
 	for _, td := range v3.Types {

@@ -190,6 +190,20 @@ type ReactionFacts struct {
 	TargetMessageID string       `json:"target_message_id,omitempty"`
 }
 
+// AddresseeBasis constants for AddresseeFacts.Basis (closed enum).
+const (
+	AddresseeBasisDMPeer       = "dm_peer"
+	AddresseeBasisMention      = "mention"
+	AddresseeBasisDefaultAgent = "default_agent"
+	AddresseeBasisNone         = "none"
+)
+
+// AddresseeFacts carries the hub-resolved addressee list for a chat trigger message.
+type AddresseeFacts struct {
+	AgentIDs []string `json:"agent_ids"`
+	Basis    string   `json:"basis"`
+}
+
 // MessageFacts holds all message-level facts (v1 §3.1, §3.2, §3.2a, Amendment A4).
 type MessageFacts struct {
 	ID              string            `json:"id,omitempty"`
@@ -210,6 +224,7 @@ type MessageFacts struct {
 	Interaction     *InteractionFacts `json:"interaction,omitempty"`
 	System          *SystemFacts      `json:"system,omitempty"`
 	Reaction        *ReactionFacts    `json:"reaction,omitempty"`
+	Addressee       *AddresseeFacts   `json:"addressee,omitempty"`
 }
 
 // ConversationFacts holds conversation metadata and participant lists (v1 §3.1).
@@ -220,6 +235,7 @@ type ConversationFacts struct {
 	Surface               string   `json:"surface,omitempty"`
 	ProjectID             string   `json:"project_id,omitempty"`
 	ThreadID              string   `json:"thread_id,omitempty"`
+	DefaultAgentID        string   `json:"default_agent_id,omitempty"`
 	AgentCount            int64    `json:"agent_count"`
 	UserCount             int64    `json:"user_count"`
 	AgentParticipantIDs   []string `json:"agent_participant_ids,omitempty"`

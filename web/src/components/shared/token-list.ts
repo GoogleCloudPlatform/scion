@@ -1168,6 +1168,13 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'trigger:react_as_agent',
+    label: 'trigger:react_as_agent',
+    description: 'React to conversation messages as the addressed agent through project triggers',
+    resource: 'trigger',
+    isAlias: false,
+  },
+  {
     value: 'trigger:read',
     label: 'trigger:read',
     description: 'Read triggers, trigger history and trigger events',

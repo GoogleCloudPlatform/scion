@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -192,6 +193,77 @@ func mapHubConversationSurface(raw string) string {
 	return s
 }
 
+// resolveChatTriggerAddressee computes the authoritative addressee list for a
+// chat trigger event from stored conversation/participant rows and resolved
+// mentions (single decision point for multi-mention policy: all active
+// mentioned agents in mention order, deduplicated; otherwise default_agent if
+// active participant; otherwise none).
+func resolveChatTriggerAddressee(
+	mappedKind string,
+	recipientKind, recipientID string,
+	mentionAgentIDs []string,
+	activeAgentIDs []string,
+	defaultAgentID string,
+) *rulefacts.AddresseeFacts {
+	if mappedKind == "direct" {
+		if recipientKind == "agent" && recipientID != "" {
+			return &rulefacts.AddresseeFacts{
+				AgentIDs: []string{recipientID},
+				Basis:    rulefacts.AddresseeBasisDMPeer,
+			}
+		}
+		return &rulefacts.AddresseeFacts{AgentIDs: []string{}, Basis: rulefacts.AddresseeBasisNone}
+	}
+
+	activeAgents := make(map[string]struct{}, len(activeAgentIDs))
+	for _, id := range activeAgentIDs {
+		if id != "" {
+			activeAgents[id] = struct{}{}
+		}
+	}
+
+	seenMentions := make(map[string]struct{}, len(mentionAgentIDs))
+	uniqueMentions := make([]string, 0, len(mentionAgentIDs))
+	activeMentions := make([]string, 0, len(mentionAgentIDs))
+	for _, id := range mentionAgentIDs {
+		if id == "" {
+			continue
+		}
+		if _, dup := seenMentions[id]; dup {
+			continue
+		}
+		seenMentions[id] = struct{}{}
+		uniqueMentions = append(uniqueMentions, id)
+		if _, active := activeAgents[id]; active {
+			activeMentions = append(activeMentions, id)
+		}
+	}
+
+	if len(uniqueMentions) > 0 {
+		if len(activeMentions) > 0 {
+			const maxChatTriggerMentionAddressees = 1 + messages.MaxMentionRecipients
+			if len(activeMentions) > maxChatTriggerMentionAddressees {
+				activeMentions = activeMentions[:maxChatTriggerMentionAddressees]
+			}
+			return &rulefacts.AddresseeFacts{
+				AgentIDs: activeMentions,
+				Basis:    rulefacts.AddresseeBasisMention,
+			}
+		}
+		return &rulefacts.AddresseeFacts{AgentIDs: []string{}, Basis: rulefacts.AddresseeBasisNone}
+	}
+
+	if defaultAgentID != "" {
+		if _, active := activeAgents[defaultAgentID]; active {
+			return &rulefacts.AddresseeFacts{
+				AgentIDs: []string{defaultAgentID},
+				Basis:    rulefacts.AddresseeBasisDefaultAgent,
+			}
+		}
+	}
+	return &rulefacts.AddresseeFacts{AgentIDs: []string{}, Basis: rulefacts.AddresseeBasisNone}
+}
+
 // emitChatTriggerEvent is the single R4-1 post-persist emission adapter for
 // group conversation posts (v1 §3.4, triggers-arch GO #2/#5):
 //   - Checks hub.triggers + hub.chat_triggers FIRST (zero store reads when off).
@@ -340,6 +412,18 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		canonicalRecipient = in.RecipientKind + ":" + in.RecipientID
 	}
 
+	var defaultAgentID string
+	if conv.DefaultAgentID != nil {
+		defaultAgentID = strings.TrimSpace(*conv.DefaultAgentID)
+	}
+	addressee := resolveChatTriggerAddressee(
+		mappedKind,
+		in.RecipientKind, in.RecipientID,
+		in.MentionAgentIDs,
+		agentIDs,
+		defaultAgentID,
+	)
+
 	msgInput := rulefacts.MessageInput{
 		ID:              in.MessageID,
 		CreatedAt:       createdAt.UTC(),
@@ -360,7 +444,8 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 			AgentIDs:   in.MentionAgentIDs,
 			UserIDs:    in.MentionUserIDs,
 		},
-		Reaction: in.Reaction,
+		Reaction:  in.Reaction,
+		Addressee: addressee,
 	}
 	// [D2] & A4: text/event messages carry persisted Msg with BodySourcePersisted;
 	// reactions are content-free (no body, no body_source).
@@ -376,6 +461,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		Kind:                mappedKind,
 		Surface:             convSurface,
 		ProjectID:           *conv.ProjectID, // strictly from conversation row (A2/F-1)
+		DefaultAgentID:      defaultAgentID,
 		AgentCount:          len(agentIDs),
 		UserCount:           len(userIDs),
 		AgentParticipantIDs: agentIDs,
@@ -446,6 +532,8 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		"mention_agent_count": strconv.Itoa(len(in.MentionAgentIDs)),
 		"mention_user_count":  strconv.Itoa(len(in.MentionUserIDs)),
 		"has_attachments":     strconv.FormatBool(in.AttachmentCount > 0 || in.ArtifactCount > 0),
+		"addressee_basis":     addressee.Basis,
+		"addressee_count":     strconv.Itoa(len(addressee.AgentIDs)),
 	}
 
 	dedupKey := in.DedupKey

@@ -351,6 +351,10 @@ func TestRegisteredPermissionsConsumed(t *testing.T) {
 		// trigger action at rule save/update and fire time (Stage 3 G3-action,
 		// ptone/scion#8090), NonRouteUse only.
 		"github_trigger.comment": "Checked by the github.comment trigger action at rule save/update and fire time (Stage 3 G3-action, ptone/scion#8090), NonRouteUse only",
+		// Chat trigger react-as-agent permission — checked by the react
+		// trigger action at rule save/update and fire time (ptone/scion#12066),
+		// NonRouteUse only.
+		"trigger.react_as_agent": "Checked by the react chat trigger action at rule save/update and fire time (ptone/scion#12066), NonRouteUse only",
 		// Direct rule authoring permission for agent principals across triggers
 		// and message policies (ptone/scion#10464, enforced for triggers in #10466).
 		"rule.author_direct": "Direct rule authoring permission for agent principals (ptone/scion#10464/#10466), NonRouteUse only; checked inline by agentAuthoringFlip, D2/re-attribution hooks, and M1 fire-time authority gates",

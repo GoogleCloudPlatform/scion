@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS webchat_message_reaction (
     conversation_id  TEXT NOT NULL,
     project_id       TEXT,
     reacted_at       TIMESTAMPTZ NOT NULL,
+    source           TEXT,
     PRIMARY KEY (message_id, emoji, actor_kind, actor_id)
 );
 
@@ -62,7 +63,8 @@ CREATE TABLE IF NOT EXISTS webchat_reaction_event (
     emoji             TEXT NOT NULL,
     op                TEXT NOT NULL,
     actor_kind        TEXT NOT NULL,
-    actor_id          TEXT NOT NULL
+    actor_id          TEXT NOT NULL,
+    source            TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_webchat_reaction_event_target
@@ -84,6 +86,14 @@ CREATE TABLE IF NOT EXISTS webchat_message_recipient (
 func (s *PgWebChatStore) initMessageReactions() error {
 	if _, err := s.db.Exec(pgMessageReactionDDL); err != nil {
 		return fmt.Errorf("webchat store: create message reaction tables: %w", err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE webchat_message_reaction ADD COLUMN IF NOT EXISTS source TEXT`,
+		`ALTER TABLE webchat_reaction_event ADD COLUMN IF NOT EXISTS source TEXT`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("webchat store: add reaction source column: %w", err)
+		}
 	}
 	if err := s.markMigrationCompleted(messageReactionTablesMigration); err != nil {
 		return fmt.Errorf("webchat store: record message reaction migration: %w", err)
@@ -236,7 +246,7 @@ func (s *PgWebChatStore) ListReactionEvents(ctx context.Context, rowIDs []string
 		}
 
 		rows, err := s.db.QueryContext(ctx, `
-SELECT message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id
+SELECT message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id, COALESCE(source, '')
   FROM webchat_reaction_event
  WHERE message_id IN (`+ph+`)`, args...)
 		if err != nil {
@@ -244,7 +254,7 @@ SELECT message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id
 		}
 		for rows.Next() {
 			var rec ReactionEventRecord
-			if err := rows.Scan(&rec.MessageID, &rec.EventID, &rec.TargetMessageID, &rec.Emoji, &rec.Op, &rec.ActorKind, &rec.ActorID); err != nil {
+			if err := rows.Scan(&rec.MessageID, &rec.EventID, &rec.TargetMessageID, &rec.Emoji, &rec.Op, &rec.ActorKind, &rec.ActorID, &rec.Source); err != nil {
 				_ = rows.Close()
 				return nil, fmt.Errorf("webchat store: scan reaction event: %w", err)
 			}

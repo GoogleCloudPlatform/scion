@@ -1,6 +1,6 @@
 {
   "name": "reaction_added",
-  "schema_version": 1,
+  "schema_version": 2,
   "facts": {
     "message": {
       "id": "msg-reaction-added-1",
@@ -277,6 +277,10 @@
         "slug": "alice"
       },
       "message": {
+        "addressee": {
+          "agent_ids": [],
+          "basis": "none"
+        },
         "artifact_count": 0,
         "attachment_count": 0,
         "body_truncated": false,

@@ -645,6 +645,9 @@ func validateTriggerActionSpecsSubmissionOnly(w http.ResponseWriter, specs []Tri
 			store.TriggerActionDispatchAgent,
 			store.TriggerActionExec,
 			store.TriggerActionGitHubComment:
+		case store.TriggerActionReact:
+			writeForbidden(w, "Agent callers cannot author react trigger actions")
+			return false
 		default:
 			ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s)",
 				actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment), nil)

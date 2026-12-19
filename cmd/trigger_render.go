@@ -140,6 +140,7 @@ func printTriggerRenderResult(resp *hubclient.TriggerRenderResponse) {
 	printSlot("reuseMessage", resp.Slots.ReuseMessage, true)
 	printSlot("message", resp.Slots.Message, true)
 	printSlot("body", resp.Slots.Body, true)
+	printSlot("emoji", resp.Slots.Emoji, false)
 
 	if len(resp.Errors) > 0 {
 		if printedAny {

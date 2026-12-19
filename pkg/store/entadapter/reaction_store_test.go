@@ -64,6 +64,7 @@ func initReactionTablesForTest(t *testing.T, db *sql.DB, isPG bool) {
 			conversation_id  TEXT NOT NULL,
 			project_id       TEXT,
 			reacted_at       ` + tsType + ` NOT NULL,
+			source           TEXT,
 			PRIMARY KEY (message_id, emoji, actor_kind, actor_id)
 		)`,
 		`CREATE TABLE IF NOT EXISTS webchat_message_reaction_rev (
@@ -77,7 +78,8 @@ func initReactionTablesForTest(t *testing.T, db *sql.DB, isPG bool) {
 			emoji             TEXT NOT NULL,
 			op                TEXT NOT NULL,
 			actor_kind        TEXT NOT NULL,
-			actor_id          TEXT NOT NULL
+			actor_id          TEXT NOT NULL,
+			source            TEXT
 		)`,
 		`CREATE TABLE IF NOT EXISTS webchat_message_recipient (
 			message_id TEXT NOT NULL,

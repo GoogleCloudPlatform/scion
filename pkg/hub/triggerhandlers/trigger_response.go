@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -187,6 +188,38 @@ type TriggerActionSpec struct {
 	CommandRedacted   bool     `json:"commandRedacted,omitempty"`
 	Argc              int      `json:"argc,omitempty"`
 	CommandSHA256     string   `json:"commandSha256,omitempty"`
+
+	// react action fields (ptone/scion#12066).
+	Emoji     string `json:"emoji,omitempty"`
+	EmojiName string `json:"emojiName,omitempty"`
+
+	// unknownFields records any unrecognised JSON keys present when decoding a
+	// react action so validateActionSpecFields enforces a strict allowlist at
+	// the HTTP authoring boundary.
+	unknownFields []string
+}
+
+// UnmarshalJSON decodes TriggerActionSpec and, for react actions, records any
+// unknown top-level JSON keys so authoring rejects them with 400.
+func (s *TriggerActionSpec) UnmarshalJSON(data []byte) error {
+	type alias TriggerActionSpec
+	var dec alias
+	if err := json.Unmarshal(data, &dec); err != nil {
+		return err
+	}
+	*s = TriggerActionSpec(dec)
+	if s.Type == store.TriggerActionReact {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(data, &raw); err == nil {
+			for k := range raw {
+				if k != "type" && k != "emoji" && k != "emojiName" {
+					s.unknownFields = append(s.unknownFields, k)
+				}
+			}
+			sort.Strings(s.unknownFields)
+		}
+	}
+	return nil
 }
 
 // TriggerSubjectSpec configures per-subject handling for a trigger.
@@ -481,6 +514,15 @@ func buildTriggerActionSpec(rev TriggerRevealer, actionType, rawPayload string) 
 			if len(p.UntrustedVars) > 0 {
 				spec.UntrustedVars = append([]string(nil), p.UntrustedVars...)
 			}
+		}
+	case store.TriggerActionReact:
+		var p struct {
+			Emoji     string `json:"emoji"`
+			EmojiName string `json:"emojiName,omitempty"`
+		}
+		if json.Unmarshal([]byte(rawPayload), &p) == nil {
+			spec.Emoji = p.Emoji
+			spec.EmojiName = p.EmojiName
 		}
 	}
 	return spec

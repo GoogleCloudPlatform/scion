@@ -94,6 +94,7 @@ const (
 	TriggerActionDispatchAgent = "dispatch_agent"
 	TriggerActionExec          = "exec"
 	TriggerActionGitHubComment = "github.comment"
+	TriggerActionReact         = "react"
 	// TriggerActionNotify marks a hub-authored failure-notification fire row
 	// recorded in trigger_fires (Stage 2 §10). Notify rows never re-notify and
 	// are excluded from per-trigger fire-rate limits.

@@ -78,8 +78,10 @@ func normalizeTriggerActionKind(raw string) (string, error) {
 		return "dispatch_agent", nil
 	case store.TriggerActionGitHubComment:
 		return store.TriggerActionGitHubComment, nil
+	case store.TriggerActionReact:
+		return store.TriggerActionReact, nil
 	default:
-		return "", newUsageError("unsupported --action %q (supported: message, dispatch-agent, github.comment)", triggerTerminalText(raw, false))
+		return "", newUsageError("unsupported --action %q (supported: message, dispatch-agent, github.comment, react)", triggerTerminalText(raw, false))
 	}
 }
 
@@ -271,23 +273,30 @@ func validateUpdateCrossActionFlags(flags *pflag.FlagSet, targetType string, all
 			disallowed = []string{
 				"task", "task-file", "agent-name", "on-name-conflict",
 				"branch", "label", "ephemeral", "reuse-message", "ack-comment",
-				"comment", "reply-in-thread",
+				"comment", "reply-in-thread", "emoji",
 			}
 		} else {
 			disallowed = []string{
 				"template", "task", "task-file", "agent-name", "on-name-conflict",
 				"branch", "label", "ephemeral", "reuse-message", "ack-comment",
-				"github-token", "agent-role", "comment", "reply-in-thread",
+				"github-token", "agent-role", "comment", "reply-in-thread", "emoji",
 			}
 		}
 	case "dispatch_agent":
-		disallowed = []string{"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "history", "history-since", "comment", "reply-in-thread"}
+		disallowed = []string{"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "history", "history-since", "comment", "reply-in-thread", "emoji"}
 	case store.TriggerActionGitHubComment:
 		disallowed = []string{
 			"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "history", "history-since",
 			"template", "task", "task-file", "agent-name", "on-name-conflict",
 			"branch", "label", "ephemeral", "reuse-message", "ack-comment",
-			"github-token", "agent-role",
+			"github-token", "agent-role", "emoji",
+		}
+	case store.TriggerActionReact:
+		disallowed = []string{
+			"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "history", "history-since",
+			"template", "task", "task-file", "agent-name", "on-name-conflict",
+			"branch", "label", "ephemeral", "reuse-message", "ack-comment",
+			"github-token", "agent-role", "comment", "reply-in-thread", "allow",
 		}
 	default:
 		return nil
@@ -571,6 +580,7 @@ var (
 	triggerUpdateDispatch      dispatchAgentFlagValues
 	triggerUpdateComment       string
 	triggerUpdateReplyInThread bool
+	triggerUpdateEmoji         string
 	updateActionCollector      triggerActionGroupCollector
 	triggerUpdateNotifyUser    bool
 	triggerUpdateNotifyAgent   string
@@ -1073,6 +1083,27 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 				}
 				req.Action = &spec
 
+			case store.TriggerActionReact:
+				if existing.Source.Kind != store.TriggerSourceKindChat {
+					return newUsageError("--action react requires a chat trigger source")
+				}
+				spec := hubclient.TriggerActionSpec{
+					Type: store.TriggerActionReact,
+				}
+				if existingFirst.Type == store.TriggerActionReact && len(existingActions) <= 1 {
+					spec.Emoji = existingFirst.Emoji
+				}
+				if flags.Changed("emoji") {
+					if strings.TrimSpace(triggerUpdateEmoji) == "" {
+						return newUsageError("--emoji cannot be empty")
+					}
+					spec.Emoji = strings.TrimSpace(triggerUpdateEmoji)
+				}
+				if strings.TrimSpace(spec.Emoji) == "" {
+					return newUsageError("--emoji is required for --action react")
+				}
+				req.Action = &spec
+
 			default:
 				return newUsageError("unsupported action type %q for update", triggerTerminalText(targetType, false))
 			}
@@ -1164,6 +1195,17 @@ func printTriggerActionSummary(action hubclient.TriggerActionSpec) {
 		}
 		return
 	}
+	if action.Type == store.TriggerActionReact {
+		fmt.Printf("  Action:  react\n")
+		if action.Emoji != "" {
+			if action.EmojiName != "" {
+				fmt.Printf("  Emoji:   %s (%s)\n", triggerTerminalText(action.Emoji, false), triggerTerminalText(action.EmojiName, false))
+			} else {
+				fmt.Printf("  Emoji:   %s\n", triggerTerminalText(action.Emoji, false))
+			}
+		}
+		return
+	}
 	agentLabel := action.AgentName
 	if agentLabel == "" {
 		agentLabel = action.AgentID
@@ -1202,6 +1244,6 @@ func init() {
 		&triggerUpdateOffline, &triggerUpdateQueueTTL,
 		&triggerUpdateHistory, &triggerUpdateHistorySince,
 		&triggerUpdateDispatch,
-		&triggerUpdateComment, &triggerUpdateReplyInThread,
+		&triggerUpdateComment, &triggerUpdateReplyInThread, &triggerUpdateEmoji,
 	)
 }

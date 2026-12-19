@@ -136,7 +136,7 @@ func TestTriggerEnvV3_DynAdvisoryLint(t *testing.T) {
 // single-quoted `--where '...'` and double-quoted `--where "..."`) in the
 // user-facing trigger documentation compiles cleanly under trigger env v3.
 func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
-	require.Equal(t, 3, triggerrule.EnvironmentVersion)
+	require.Equal(t, 4, triggerrule.EnvironmentVersion)
 
 	rules, err := triggerrule.NewDefault()
 	require.NoError(t, err)

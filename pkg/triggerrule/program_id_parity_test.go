@@ -54,14 +54,14 @@ func TestMatchChainElementSource_ProgramIDParity(t *testing.T) {
 			sourceKind: "webhook",
 			expr:       `event.type == "webhook.event"`,
 			wantEnv:    EnvironmentName,
-			wantVer:    3,
+			wantVer:    4,
 		},
 		{
 			name:       "trigger_agent_v1_lifecycle",
 			sourceKind: SourceKindAgentLifecycle,
 			expr:       `event.agent.stage == "stopped" && event.cause.depth < 2`,
 			wantEnv:    AgentEnvironmentName,
-			wantVer:    1,
+			wantVer:    2,
 		},
 	}
 

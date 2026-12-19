@@ -56,6 +56,7 @@ type ReactionEventRecord struct {
 	Op              string
 	ActorKind       string
 	ActorID         string
+	Source          string
 }
 
 // MessageRecipient is one row from webchat_message_recipient, recording an
@@ -148,6 +149,7 @@ CREATE TABLE IF NOT EXISTS webchat_message_reaction (
     conversation_id  TEXT NOT NULL,
     project_id       TEXT,
     reacted_at       TEXT NOT NULL,
+    source           TEXT,
     PRIMARY KEY (message_id, emoji, actor_kind, actor_id)
 );
 
@@ -172,7 +174,8 @@ CREATE TABLE IF NOT EXISTS webchat_reaction_event (
     emoji             TEXT NOT NULL,
     op                TEXT NOT NULL,
     actor_kind        TEXT NOT NULL,
-    actor_id          TEXT NOT NULL
+    actor_id          TEXT NOT NULL,
+    source            TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_webchat_reaction_event_target
@@ -194,6 +197,14 @@ CREATE TABLE IF NOT EXISTS webchat_message_recipient (
 func (s *SqliteWebChatStore) initMessageReactions() error {
 	if _, err := s.db.Exec(sqliteMessageReactionDDL); err != nil {
 		return fmt.Errorf("webchat store: create message reaction tables: %w", err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE webchat_message_reaction ADD COLUMN source TEXT`,
+		`ALTER TABLE webchat_reaction_event ADD COLUMN source TEXT`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			return fmt.Errorf("webchat store: add reaction source column: %w", err)
+		}
 	}
 	const query = `INSERT INTO webchat_migrations (name, completed_at) VALUES (?, ?) ON CONFLICT (name) DO NOTHING`
 	if _, err := s.db.Exec(query, messageReactionTablesMigration, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
@@ -350,7 +361,7 @@ func (s *SqliteWebChatStore) ListReactionEvents(ctx context.Context, rowIDs []st
 		}
 
 		rows, err := s.db.QueryContext(ctx, `
-SELECT message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id
+SELECT message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id, COALESCE(source, '')
   FROM webchat_reaction_event
  WHERE message_id IN (`+ph+`)`, args...)
 		if err != nil {
@@ -358,7 +369,7 @@ SELECT message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id
 		}
 		for rows.Next() {
 			var rec ReactionEventRecord
-			if err := rows.Scan(&rec.MessageID, &rec.EventID, &rec.TargetMessageID, &rec.Emoji, &rec.Op, &rec.ActorKind, &rec.ActorID); err != nil {
+			if err := rows.Scan(&rec.MessageID, &rec.EventID, &rec.TargetMessageID, &rec.Emoji, &rec.Op, &rec.ActorKind, &rec.ActorID, &rec.Source); err != nil {
 				_ = rows.Close()
 				return nil, fmt.Errorf("webchat store: scan reaction event: %w", err)
 			}

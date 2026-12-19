@@ -1,6 +1,6 @@
 {
   "name": "text_agent_instruction",
-  "schema_version": 1,
+  "schema_version": 2,
   "facts": {
     "message": {
       "created_at": "0001-01-01T00:00:00Z",
@@ -271,6 +271,10 @@
         "slug": "dev-worker"
       },
       "message": {
+        "addressee": {
+          "agent_ids": [],
+          "basis": "none"
+        },
         "artifact_count": 0,
         "attachment_count": 0,
         "body": "Build is green; ready for approval.",

@@ -138,9 +138,7 @@ When a `dispatch_agent` trigger creates you:
   silent non-match; `Uncertain`, `Failed`, or budget exhaustion records
   `skipped` with `matched_through` (`n/N`) and `decided_dialect` in
   `scion trigger history`.
-- **Ordered `--action` list:** repeat `--action <type>` (1–8 actions) and group
-  each action's flags after it. The Hub matches once per event and runs each
-  action independently with its own `action_index` in history.
+- **Ordered `--action` list:** repeat `--action <type>` (1–8 actions: `message`, `dispatch-agent`, `github.comment`, or `react`) and group each action's flags after it. The Hub matches once per event and runs each action independently with its own `action_index` in history. For `--chat` triggers, `--action react --emoji <emoji>` adds a reaction on behalf of each resolved addressee agent (up to 8 per fire; user-only).
 - **Templates:** use `${<path>}` (required) or `${<path>?}` (optional); escape
   literal `${` as `$${`. For payload arrays, always use the canonical bracket
   form `event.payload.items[0]` (not `event.payload.items.[0]`) so `--allow`
@@ -187,6 +185,7 @@ When a `dispatch_agent` trigger creates you:
 | `webhook update`, `disable`, `enable`, `rotate-secret`, `delete` | Allowed on endpoints you own (binding changes are user-only; `readonly`/`none` may still read, `disable`, and `delete` their own endpoints, while widening/enabling requires `baseline`) |
 | Create a `message` trigger | Allowed at `baseline` and above (`readonly` and `none` receive `403`; agent-authored triggers whose author later drops below `baseline` are refused at fire time; `pause`/`delete` of own triggers stay allowed). On webhook sources you may target any agent you are allowed to message; on `github` sources you may target only yourself. `--wake` permission (`agent.lifecycle`) is checked at **fire time** (not authoring), so a missing permission refuses the wake when the trigger fires |
 | Create a `dispatch-agent` trigger | Requires `full` role within your delegation ceiling and a replay-protected source (`scion_v1`, `stripe_v1`, `hub_token`, or `github`). Senders on `scion_v1`/`stripe_v1` endpoints must always send a unique `X-Scion-Delivery` (or `--dedup-path` value) or the fire is refused (`missing delivery id`) |
+| Create a `react` trigger | Not allowed (user-only: requires `trigger.react_as_agent`, held by project owners, project admins, and hub admins; agent authoring is refused) |
 | `scion trigger update` (`PATCH`) | User-only (not available in agent mode) |
 | Visibility (`list` / `get` / `event`) | You see only triggers you own, endpoints you own or are bound to, and events for those endpoints, events that fired a trigger you hold, or events that dispatched you |
 

@@ -1,6 +1,6 @@
 {
   "name": "event_system_delivery_unconfirmed",
-  "schema_version": 1,
+  "schema_version": 2,
   "facts": {
     "message": {
       "id": "msg-event-delivery-unconfirmed-1",
@@ -245,6 +245,10 @@
     },
     "trigger_chat": {
       "message": {
+        "addressee": {
+          "agent_ids": [],
+          "basis": "none"
+        },
         "artifact_count": 0,
         "attachment_count": 0,
         "body": "Message delivery to agent \"tech-lead\" is unconfirmed",

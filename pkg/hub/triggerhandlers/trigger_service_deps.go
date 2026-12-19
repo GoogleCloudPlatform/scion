@@ -253,6 +253,7 @@ type Deps interface {
 	AuthorizeTriggerDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request, projectID, prevSourceKind, sourceKind string, ep *store.WebhookEndpoint, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance, prevPayload *firepayload.DispatchAgentEventPayload, pairingMode int) (payload string, changed bool, cause string, ok bool)
 	AuthorizeTriggerExecAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, ep *store.WebhookEndpoint, subjectMode string, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance) (payload string, targetAgentID string, ok bool)
 	AuthorizeTriggerGitHubCommentAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, matchTypes []string, spec *TriggerActionSpec) (payload string, ok bool)
+	AuthorizeTriggerReactAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, spec *TriggerActionSpec) (payload string, ok bool)
 	EmitTriggerAgentRoleChangeAudits(ctx context.Context, projectID, triggerID string, newActions []store.TriggerAction, records []TriggerDispatchRoleChangeRecord)
 	ValidateTriggerSourceCreate(w http.ResponseWriter, r *http.Request, sourceKind, reqSourceID string) bool
 	AuthorizeTriggerSourceCreate(w http.ResponseWriter, r *http.Request, sourceKind string, project *store.Project, reqSourceID string) (resolvedSourceID string, ok bool)
