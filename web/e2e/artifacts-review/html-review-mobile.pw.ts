@@ -264,11 +264,16 @@ test.describe('Mobile HTML review follow-up (#12135)', () => {
       await expect(unsavedCard).toBeVisible();
       await expect(unsavedCard).toContainText('Mobile draft preserved on dismiss');
 
-      // Verify X button dismissal closes drawer without losing unsaved text.
+      // Verify X button dismissal closes drawer without losing unsaved text and restores focus.
       await pageA
         .locator('.html-rail-sheet-header button[aria-label="Close discussion sheet"]')
         .click();
       await expect(pageA.locator('.html-review-rail.sheet-open')).toHaveCount(0);
+      const focusAfterX = await pageA.evaluate(() => {
+        const host = document.querySelector('scion-page-artifact-detail');
+        return host?.shadowRoot?.activeElement?.className ?? '';
+      });
+      expect(focusAfterX).toBeTruthy();
 
       // Reopen drawer -> unsaved text is still present; resume editing and save privately.
       await pageA.locator('.html-rail-sheet-toggle').click();
@@ -311,14 +316,45 @@ test.describe('Mobile HTML review follow-up (#12135)', () => {
       );
       await expect(pageB.locator('scion-html-review-panel [data-pending-id]')).toHaveCount(0);
 
-      // 4. Verify backdrop dismissal closes drawer independently in ordinary Review.
+      // 4. Verify backdrop dismissal closes drawer independently in ordinary Review and preserves scroll/focus.
+      const scrollBeforeBackdrop = await pageA.evaluate(() => {
+        const shellMain = document
+          .querySelector('scion-app-shell')
+          ?.shadowRoot?.querySelector('main');
+        return { mainTop: shellMain?.scrollTop ?? 0, winY: window.scrollY };
+      });
+      await pageA.locator('.html-rail-sheet-backdrop').click({ position: { x: 10, y: 100 } });
+      await expect(pageA.locator('.html-review-rail.sheet-open')).toHaveCount(0);
+      const scrollAfterBackdrop = await pageA.evaluate(() => {
+        const shellMain = document
+          .querySelector('scion-app-shell')
+          ?.shadowRoot?.querySelector('main');
+        const host = document.querySelector('scion-page-artifact-detail');
+        return {
+          mainTop: shellMain?.scrollTop ?? 0,
+          winY: window.scrollY,
+          focusedClass: host?.shadowRoot?.activeElement?.className ?? '',
+        };
+      });
+      expect(scrollAfterBackdrop.mainTop).toBe(scrollBeforeBackdrop.mainTop);
+      expect(scrollAfterBackdrop.winY).toBe(scrollBeforeBackdrop.winY);
+      expect(scrollAfterBackdrop.focusedClass).toBeTruthy();
+
+      // 4b. Exiting Review with pending work from a closed narrow drawer reveals the drawer & leave prompt.
+      await pageA.locator('.html-review-toggle').click();
+      await expect(pageA.locator('.html-review-rail.sheet-open')).toBeVisible();
+      const leaveDialog = pageA.locator(
+        'scion-html-review-panel [role="dialog"][aria-label="Pending comments"]'
+      );
+      await expect(leaveDialog).toBeVisible();
+      await leaveDialog.locator('sl-button', { hasText: 'Stay' }).click();
+      await expect(leaveDialog).toHaveCount(0);
       await pageA.locator('.html-rail-sheet-backdrop').click({ position: { x: 10, y: 100 } });
       await expect(pageA.locator('.html-review-rail.sheet-open')).toHaveCount(0);
 
-      // Reopen drawer and explicitly submit -> single thread posted, no duplicates.
-      await pageA.locator('.html-rail-sheet-toggle').click();
+      // 4c. Clicking toolbar Submit N from a closed narrow drawer reveals the drawer & opens submit dialog.
+      await pageA.locator('.html-toolbar-submit').click();
       await expect(pageA.locator('.html-review-rail.sheet-open')).toBeVisible();
-      await submitToolbarBtn.click();
       const confirmSubmit = pageA
         .locator('scion-review-submit-dialog')
         .locator('sl-button[variant="primary"]');
@@ -340,16 +376,31 @@ test.describe('Mobile HTML review follow-up (#12135)', () => {
         'Clarify monthly billing anchor'
       );
 
-      // 6. Verify toolbar Add comment with text selection in BOTH ordinary and expanded narrow layouts.
+      // 6. Verify unarmed iframe selection cannot open closed narrow drawer, while armed picking works.
       await pageA
         .locator('.html-rail-sheet-header button[aria-label="Close discussion sheet"]')
         .click();
       await expect(pageA.locator('.html-review-rail.sheet-open')).toHaveCount(0);
 
-      // Ordinary layout: toolbar Add comment with NO selection keeps element picking.
+      const frameA = pageA.frameLocator('.untrusted iframe');
+      await frameA
+        .locator('[data-review-id="pricing-annual"]')
+        .click({ button: 'right', position: { x: 8, y: 8 } });
+      await expect(pageA.locator('.html-review-rail.sheet-open')).toHaveCount(0);
+      await expect(noteTextarea).toBeHidden();
+
+      // Ordinary layout: toolbar Add comment with NO selection arms element picking and reveals drawer on tap.
       await pageA.locator('.html-toolbar-add-comment').click();
       await expect(pageA.locator('.html-toolbar-add-comment')).toContainText('Click an element');
-      await pageA.locator('.html-toolbar-add-comment').click(); // disarm
+      await frameA.locator('.callout h2').click();
+      await expect(pageA.locator('.html-review-rail.sheet-open')).toBeVisible();
+      await expect(noteTextarea).toBeVisible();
+      await noteDialog.locator('sl-button', { hasText: 'Cancel' }).click();
+      await expect(noteTextarea).toBeHidden();
+      await pageA
+        .locator('.html-rail-sheet-header button[aria-label="Close discussion sheet"]')
+        .click();
+      await expect(pageA.locator('.html-review-rail.sheet-open')).toHaveCount(0);
 
       // Ordinary layout: select text -> toolbar Add comment reveals drawer & opens choice.
       await selectParagraphText(pageA, '[data-review-id="pricing-annual"] p');
@@ -374,6 +425,19 @@ test.describe('Mobile HTML review follow-up (#12135)', () => {
       await expect(floatingAdd).toBeVisible();
       await expect(pageA.locator('.html-review-rail.sheet-open')).toHaveCount(0);
       await pageA.locator('.html-toolbar-add-comment').click();
+      await expect(pageA.locator('.html-review-rail.sheet-open')).toBeVisible();
+      await expect(choiceCard).toBeVisible();
+      await choiceCard.locator('sl-button', { hasText: 'Cancel' }).click();
+
+      // Expanded narrow layout: floating Add comment also reveals drawer on text selection.
+      await pageA
+        .locator('.html-rail-sheet-header button[aria-label="Close discussion sheet"]')
+        .click();
+      await expect(pageA.locator('.html-review-rail.sheet-open')).toHaveCount(0);
+      await selectParagraphText(pageA, '[data-review-id="pricing-annual"] p');
+      await expect(floatingAdd).toBeVisible();
+      await expect(pageA.locator('.html-review-rail.sheet-open')).toHaveCount(0);
+      await floatingAdd.click();
       await expect(pageA.locator('.html-review-rail.sheet-open')).toBeVisible();
       await expect(choiceCard).toBeVisible();
       await choiceCard.locator('sl-button', { hasText: 'Cancel' }).click();

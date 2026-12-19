@@ -3087,6 +3087,9 @@ export class ScionPageArtifactDetail extends LitElement {
         'scion-html-review-panel'
       ) as HTMLReviewPanelElement | null;
       if (panel?.hasPendingWork) {
+        if (this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
+          this.openHtmlMobileRail();
+        }
         void panel.requestLeave('navigate');
         return false;
       }
@@ -5141,6 +5144,7 @@ export class ScionPageArtifactDetail extends LitElement {
 
   private async activateHtmlTextSelectionComment(e: Event): Promise<void> {
     if (!e.isTrusted) return;
+    if (!this.htmlPanelState.canComment || this.viewExpired) return;
     const sel = this.htmlTextSelection;
     if (!sel || sel.cleared) return;
     const snapshot: HTMLTextSelectionEvent = { ...sel };
@@ -5192,6 +5196,8 @@ export class ScionPageArtifactDetail extends LitElement {
   }
 
   private onHtmlToolbarAddComment = (e: Event): void => {
+    if (!e.isTrusted) return;
+    if (!this.htmlPanelState.canComment || this.viewExpired) return;
     if (this.htmlTextSelection && !this.htmlTextSelection.cleared) {
       void this.activateHtmlTextSelectionComment(e);
       return;
@@ -5205,10 +5211,11 @@ export class ScionPageArtifactDetail extends LitElement {
   };
 
   private async openHtmlPageComment(triggerEl: HTMLElement | null): Promise<void> {
+    if (!this.htmlPanelState.canComment || this.viewExpired) return;
     const expectedGen = this.htmlReviewGen;
     const expectedArtifactId = this.data?.artifact.id ?? '';
     const expectedSeq = this.data?.version?.seq ?? 0;
-    if (this.isNarrowHtmlReviewViewport()) {
+    if (this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
       this.openHtmlMobileRail(triggerEl);
       await this.awaitHtmlDiscussionLayout();
     }
@@ -5226,15 +5233,44 @@ export class ScionPageArtifactDetail extends LitElement {
     const panel = this.shadowRoot?.querySelector(
       'scion-html-review-panel'
     ) as HTMLReviewPanelElement | null;
-    await panel?.openPageComment();
+    if (!panel || !panel.isConnected) return;
+    await panel.updateComplete;
+    await panel.openPageComment();
   }
 
-  private onHtmlToolbarSubmit = (): void => {
+  private onHtmlToolbarSubmit = (e: Event): void => {
+    if (!e.isTrusted) return;
+    const triggerEl = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
+    void this.openHtmlSubmitDialog(triggerEl);
+  };
+
+  private async openHtmlSubmitDialog(triggerEl: HTMLElement | null): Promise<void> {
+    if (!this.htmlPanelState.canComment || this.viewExpired) return;
+    const expectedGen = this.htmlReviewGen;
+    const expectedArtifactId = this.data?.artifact.id ?? '';
+    const expectedSeq = this.data?.version?.seq ?? 0;
+    if (this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
+      this.openHtmlMobileRail(triggerEl);
+      await this.awaitHtmlDiscussionLayout();
+    }
+    if (
+      !this.isConnected ||
+      !this.htmlReviewOpen ||
+      this.viewExpired ||
+      this.htmlReviewGen !== expectedGen ||
+      (this.data?.artifact.id ?? '') !== expectedArtifactId ||
+      (this.data?.version?.seq ?? 0) !== expectedSeq ||
+      !this.htmlPanelState.canComment
+    ) {
+      return;
+    }
     const panel = this.shadowRoot?.querySelector(
       'scion-html-review-panel'
     ) as HTMLReviewPanelElement | null;
-    void panel?.openSubmitDialog();
-  };
+    if (!panel || !panel.isConnected) return;
+    await panel.updateComplete;
+    await panel.openSubmitDialog();
+  }
 
   private onHtmlBubbleActivate(bubble: HTMLOverlayBubble): void {
     this.htmlPreviewBubbleId = null;
@@ -5609,7 +5645,7 @@ export class ScionPageArtifactDetail extends LitElement {
                             size="small"
                             class="html-toolbar-add-comment"
                             variant=${this.htmlReviewArmed ? 'primary' : 'default'}
-                            ?disabled=${this.htmlPanelState.busy}
+                            ?disabled=${this.htmlPanelState.busy || this.viewExpired}
                             @click=${this.onHtmlToolbarAddComment}
                           >
                             <sl-icon slot="prefix" name="plus-lg"></sl-icon>
@@ -5908,6 +5944,10 @@ export class ScionPageArtifactDetail extends LitElement {
         'scion-html-review-panel'
       ) as HTMLReviewPanelElement | null;
       if (panel?.hasPendingWork) {
+        if (this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
+          this.openHtmlMobileRail();
+          await this.awaitHtmlDiscussionLayout();
+        }
         const allow = await panel.requestLeave('collapse');
         if (!allow) return;
       }
@@ -5942,12 +5982,22 @@ export class ScionPageArtifactDetail extends LitElement {
         this.recomputeHtmlOverlay();
       },
       onSelection: (sel) => {
+        const wasArmed = this.htmlReviewArmed;
+        if (!this.htmlPanelState.canComment || this.viewExpired) {
+          this.htmlReviewArmed = false;
+          return;
+        }
+        // On narrow viewports with a closed drawer, require explicit host arming
+        // so an unsolicited iframe selection message cannot open the drawer or composer.
+        if (!wasArmed && this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
+          return;
+        }
         this.htmlReviewArmed = false;
         this.htmlTextSelection = null;
         this.htmlFloatingPos = null;
         this.htmlHighlightStyle = sel.tag ? 'durable' : 'untagged';
         this.htmlHighlightRects = sel.rects;
-        void this.handleHtmlElementSelection(sel);
+        void this.handleHtmlElementSelection(sel, wasArmed);
       },
       onTextSelection: (sel) => {
         if (sel.cleared) {
@@ -6030,13 +6080,17 @@ export class ScionPageArtifactDetail extends LitElement {
     this.recomputeHtmlOverlay();
   };
 
-  private async handleHtmlElementSelection(sel: HTMLSelectionEvent): Promise<void> {
+  private async handleHtmlElementSelection(
+    sel: HTMLSelectionEvent,
+    wasArmed: boolean
+  ): Promise<void> {
+    if (!this.htmlPanelState.canComment || this.viewExpired) return;
     const expectedGen = this.htmlReviewGen;
     const expectedArtifactId = this.data?.artifact.id ?? '';
     const expectedSeq = this.data?.version?.seq ?? 0;
     const expectedFile =
       this.htmlCurrentFile || this.htmlTargetFile?.path || this.data?.version?.entryPath || '';
-    if (this.isNarrowHtmlReviewViewport()) {
+    if (wasArmed && this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
       this.openHtmlMobileRail();
       await this.awaitHtmlDiscussionLayout();
     }
