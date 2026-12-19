@@ -1563,7 +1563,7 @@ var (
 	ConversationParticipantsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
 		{Name: "conversation_id", Type: field.TypeUUID},
-		{Name: "principal_kind", Type: field.TypeEnum, Enums: []string{"user", "agent"}},
+		{Name: "principal_kind", Type: field.TypeEnum, Enums: []string{"user", "agent", "delegate"}},
 		{Name: "principal_id", Type: field.TypeString},
 		{Name: "role", Type: field.TypeEnum, Enums: []string{"member", "observer"}, Default: "member"},
 		{Name: "joined_at", Type: field.TypeTime},
@@ -1828,6 +1828,44 @@ var (
 				Name:    "decisionretentionrun_started_at",
 				Unique:  false,
 				Columns: []*schema.Column{DecisionRetentionRunsColumns[3]},
+			},
+		},
+	}
+	// DelegatePendingRepliesColumns holds the columns for the "delegate_pending_replies" table.
+	DelegatePendingRepliesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "delegate_id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "conversation_id", Type: field.TypeUUID},
+		{Name: "message_id", Type: field.TypeUUID, Unique: true},
+		{Name: "sender_agent_id", Type: field.TypeUUID},
+		{Name: "sender_agent_slug", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "state", Type: field.TypeEnum, Enums: []string{"pending", "presented", "acknowledged", "revoked"}, Default: "pending"},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "presented_at", Type: field.TypeTime, Nullable: true},
+		{Name: "acknowledged_at", Type: field.TypeTime, Nullable: true},
+	}
+	// DelegatePendingRepliesTable holds the schema information for the "delegate_pending_replies" table.
+	DelegatePendingRepliesTable = &schema.Table{
+		Name:       "delegate_pending_replies",
+		Columns:    DelegatePendingRepliesColumns,
+		PrimaryKey: []*schema.Column{DelegatePendingRepliesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "delegatependingreply_delegate_id_state_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{DelegatePendingRepliesColumns[1], DelegatePendingRepliesColumns[8], DelegatePendingRepliesColumns[9]},
+			},
+			{
+				Name:    "delegatependingreply_owner_user_id_state",
+				Unique:  false,
+				Columns: []*schema.Column{DelegatePendingRepliesColumns[2], DelegatePendingRepliesColumns[8]},
+			},
+			{
+				Name:    "delegatependingreply_conversation_id",
+				Unique:  false,
+				Columns: []*schema.Column{DelegatePendingRepliesColumns[3]},
 			},
 		},
 	}
@@ -3279,7 +3317,7 @@ var (
 	MessageAddresseesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
 		{Name: "message_id", Type: field.TypeUUID},
-		{Name: "principal_kind", Type: field.TypeEnum, Enums: []string{"user", "agent"}},
+		{Name: "principal_kind", Type: field.TypeEnum, Enums: []string{"user", "agent", "delegate"}},
 		{Name: "principal_id", Type: field.TypeString},
 		{Name: "via", Type: field.TypeEnum, Enums: []string{"explicit", "body-mention", "default-agent", "direct"}},
 		{Name: "delivery_state", Type: field.TypeEnum, Enums: []string{"pending", "delivered", "failed"}, Default: "pending"},
@@ -3665,6 +3703,29 @@ var (
 				Name:    "pendingsecret_expires_at",
 				Unique:  false,
 				Columns: []*schema.Column{PendingSecretsColumns[19]},
+			},
+		},
+	}
+	// PersonalDelegatesColumns holds the columns for the "personal_delegates" table.
+	PersonalDelegatesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "kind", Type: field.TypeEnum, Enums: []string{"live_agent"}, Default: "live_agent"},
+		{Name: "display_name", Type: field.TypeString, Nullable: true, Default: "Live Agent"},
+		{Name: "config", Type: field.TypeJSON, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// PersonalDelegatesTable holds the schema information for the "personal_delegates" table.
+	PersonalDelegatesTable = &schema.Table{
+		Name:       "personal_delegates",
+		Columns:    PersonalDelegatesColumns,
+		PrimaryKey: []*schema.Column{PersonalDelegatesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "personaldelegate_owner_user_id",
+				Unique:  true,
+				Columns: []*schema.Column{PersonalDelegatesColumns[1]},
 			},
 		},
 	}
@@ -6462,6 +6523,7 @@ var (
 		DecisionFacetEntriesTable,
 		DecisionKeyCountersTable,
 		DecisionRetentionRunsTable,
+		DelegatePendingRepliesTable,
 		DelegationAdoptionsTable,
 		DelegationEdgesTable,
 		DurableQueueItemsTable,
@@ -6509,6 +6571,7 @@ var (
 		NotificationsTable,
 		NotificationSubscriptionsTable,
 		PendingSecretsTable,
+		PersonalDelegatesTable,
 		PolicyBindingsTable,
 		PricingAliasesTable,
 		PricingConfigRevisionsTable,
@@ -6685,6 +6748,9 @@ func init() {
 	DecisionRetentionRunsTable.Annotation = &entsql.Annotation{
 		Table: "decision_retention_runs",
 	}
+	DelegatePendingRepliesTable.Annotation = &entsql.Annotation{
+		Table: "delegate_pending_replies",
+	}
 	DurableQueueItemsTable.Annotation = &entsql.Annotation{
 		Table: "durable_queue_items",
 	}
@@ -6817,6 +6883,9 @@ func init() {
 	}
 	PendingSecretsTable.Annotation = &entsql.Annotation{
 		Table: "pending_secrets",
+	}
+	PersonalDelegatesTable.Annotation = &entsql.Annotation{
+		Table: "personal_delegates",
 	}
 	PolicyBindingsTable.ForeignKeys[0].RefTable = AccessPoliciesTable
 	PolicyBindingsTable.ForeignKeys[1].RefTable = UsersTable

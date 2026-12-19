@@ -66,8 +66,9 @@ type PrincipalKind string
 
 // PrincipalKind values.
 const (
-	PrincipalKindUser  PrincipalKind = "user"
-	PrincipalKindAgent PrincipalKind = "agent"
+	PrincipalKindUser     PrincipalKind = "user"
+	PrincipalKindAgent    PrincipalKind = "agent"
+	PrincipalKindDelegate PrincipalKind = "delegate"
 )
 
 func (pk PrincipalKind) String() string {
@@ -77,7 +78,7 @@ func (pk PrincipalKind) String() string {
 // PrincipalKindValidator is a validator for the "principal_kind" field enum values. It is called by the builders before save.
 func PrincipalKindValidator(pk PrincipalKind) error {
 	switch pk {
-	case PrincipalKindUser, PrincipalKindAgent:
+	case PrincipalKindUser, PrincipalKindAgent, PrincipalKindDelegate:
 		return nil
 	default:
 		return fmt.Errorf("conversationparticipant: invalid enum value for principal_kind field: %q", pk)

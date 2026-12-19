@@ -153,6 +153,7 @@ type CompositeStore struct {
 	*SCIMTokenStore
 	*MCPOAuthStore
 	*JiraProjectLinkStore
+	*PersonalDelegateStore
 
 	client *ent.Client
 	inTx   bool // true when this CompositeStore wraps a transaction
@@ -426,6 +427,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		SCIMTokenStore:                 NewSCIMTokenStore(client),
 		MCPOAuthStore:                  NewMCPOAuthStore(client),
 		JiraProjectLinkStore:           NewJiraProjectLinkStore(client),
+		PersonalDelegateStore:          NewPersonalDelegateStore(client),
 		client:                         client,
 	}
 }

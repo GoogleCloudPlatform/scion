@@ -55,6 +55,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionfacetentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionkeycounter"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
@@ -102,6 +103,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
@@ -266,6 +268,7 @@ func checkColumn(t, c string) error {
 			decisionfacetentry.Table:            decisionfacetentry.ValidColumn,
 			decisionkeycounter.Table:            decisionkeycounter.ValidColumn,
 			decisionretentionrun.Table:          decisionretentionrun.ValidColumn,
+			delegatependingreply.Table:          delegatependingreply.ValidColumn,
 			delegationadoption.Table:            delegationadoption.ValidColumn,
 			delegationedge.Table:                delegationedge.ValidColumn,
 			durablequeueitem.Table:              durablequeueitem.ValidColumn,
@@ -313,6 +316,7 @@ func checkColumn(t, c string) error {
 			notification.Table:                  notification.ValidColumn,
 			notificationsubscription.Table:      notificationsubscription.ValidColumn,
 			pendingsecret.Table:                 pendingsecret.ValidColumn,
+			personaldelegate.Table:              personaldelegate.ValidColumn,
 			policybinding.Table:                 policybinding.ValidColumn,
 			pricingalias.Table:                  pricingalias.ValidColumn,
 			pricingconfigrevision.Table:         pricingconfigrevision.ValidColumn,

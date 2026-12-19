@@ -98,6 +98,8 @@ type Tx struct {
 	DecisionKeyCounter *DecisionKeyCounterClient
 	// DecisionRetentionRun is the client for interacting with the DecisionRetentionRun builders.
 	DecisionRetentionRun *DecisionRetentionRunClient
+	// DelegatePendingReply is the client for interacting with the DelegatePendingReply builders.
+	DelegatePendingReply *DelegatePendingReplyClient
 	// DelegationAdoption is the client for interacting with the DelegationAdoption builders.
 	DelegationAdoption *DelegationAdoptionClient
 	// DelegationEdge is the client for interacting with the DelegationEdge builders.
@@ -192,6 +194,8 @@ type Tx struct {
 	NotificationSubscription *NotificationSubscriptionClient
 	// PendingSecret is the client for interacting with the PendingSecret builders.
 	PendingSecret *PendingSecretClient
+	// PersonalDelegate is the client for interacting with the PersonalDelegate builders.
+	PersonalDelegate *PersonalDelegateClient
 	// PolicyBinding is the client for interacting with the PolicyBinding builders.
 	PolicyBinding *PolicyBindingClient
 	// PricingAlias is the client for interacting with the PricingAlias builders.
@@ -488,6 +492,7 @@ func (tx *Tx) init() {
 	tx.DecisionFacetEntry = NewDecisionFacetEntryClient(tx.config)
 	tx.DecisionKeyCounter = NewDecisionKeyCounterClient(tx.config)
 	tx.DecisionRetentionRun = NewDecisionRetentionRunClient(tx.config)
+	tx.DelegatePendingReply = NewDelegatePendingReplyClient(tx.config)
 	tx.DelegationAdoption = NewDelegationAdoptionClient(tx.config)
 	tx.DelegationEdge = NewDelegationEdgeClient(tx.config)
 	tx.DurableQueueItem = NewDurableQueueItemClient(tx.config)
@@ -535,6 +540,7 @@ func (tx *Tx) init() {
 	tx.Notification = NewNotificationClient(tx.config)
 	tx.NotificationSubscription = NewNotificationSubscriptionClient(tx.config)
 	tx.PendingSecret = NewPendingSecretClient(tx.config)
+	tx.PersonalDelegate = NewPersonalDelegateClient(tx.config)
 	tx.PolicyBinding = NewPolicyBindingClient(tx.config)
 	tx.PricingAlias = NewPricingAliasClient(tx.config)
 	tx.PricingConfigRevision = NewPricingConfigRevisionClient(tx.config)

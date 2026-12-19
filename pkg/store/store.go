@@ -43,6 +43,10 @@ var (
 	// exceeded its maximum age window.
 	ErrMessageHoldAgeExceeded = errors.New("agent message hold queue has exceeded max age")
 
+	// ErrDelegateReplyQueueFull is returned by EnqueueDelegateReply when the
+	// delegate's pending reply queue has reached its configured depth cap.
+	ErrDelegateReplyQueueFull = errors.New("delegate pending reply queue is full")
+
 	// ErrInvalidCursor is returned for every pagination cursor a list call
 	// cannot use: malformed, bound to another list, or naming no row. It
 	// wraps ErrInvalidInput, so checks for that still match; the hub maps it
@@ -710,6 +714,9 @@ type Store interface {
 
 	// In-place project workspace mode migrations (ptone/scion#10857)
 	ProjectWorkspaceMigrationStore
+
+	// Personal live-agent delegates and containerless pending reply queue (ptone/scion#12181)
+	PersonalDelegateStore
 }
 
 // StallCutoffs holds the activity-age cutoffs used by MarkStalledAgents.
@@ -6480,4 +6487,102 @@ type ProjectAppBindingStore interface {
 
 	// DeleteProjectAppBinding deletes the binding for projectID (idempotent on ErrNotFound).
 	DeleteProjectAppBinding(ctx context.Context, projectID string) error
+}
+
+// Personal delegate kinds and pending reply states (ptone/scion#12181).
+const (
+	PersonalDelegateKindLiveAgent = "live_agent"
+
+	DelegateReplyStatePending      = "pending"
+	DelegateReplyStatePresented    = "presented"
+	DelegateReplyStateAcknowledged = "acknowledged"
+	DelegateReplyStateRevoked      = "revoked"
+
+	// DefaultMaxDelegatePendingReplies bounds containerless pending reply
+	// queue depth per owner/delegate so a runaway agent cannot exhaust Hub
+	// storage or session buffers.
+	DefaultMaxDelegatePendingReplies = 100
+)
+
+// PersonalDelegate represents a user-owned, containerless personal delegate
+// principal (one stable record per owning user).
+type PersonalDelegate struct {
+	ID          string            `json:"id"`
+	OwnerUserID string            `json:"ownerUserId"`
+	Kind        string            `json:"kind"`
+	DisplayName string            `json:"displayName"`
+	Config      map[string]string `json:"config,omitempty"`
+	CreatedAt   time.Time         `json:"createdAt"`
+	UpdatedAt   time.Time         `json:"updatedAt"`
+}
+
+// DelegatePendingReply represents an agent reply durably persisted for
+// containerless delivery to a user's personal delegate.
+type DelegatePendingReply struct {
+	ID              string     `json:"id"`
+	DelegateID      string     `json:"delegateId"`
+	OwnerUserID     string     `json:"ownerUserId"`
+	ConversationID  string     `json:"conversationId"`
+	MessageID       string     `json:"messageId"`
+	SenderAgentID   string     `json:"senderAgentId"`
+	SenderAgentSlug string     `json:"senderAgentSlug"`
+	ProjectID       string     `json:"projectId,omitempty"`
+	State           string     `json:"state"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	PresentedAt     *time.Time `json:"presentedAt,omitempty"`
+	AcknowledgedAt  *time.Time `json:"acknowledgedAt,omitempty"`
+}
+
+// PersonalDelegateStore persists user-owned personal delegates and their
+// bounded containerless pending reply queues.
+type PersonalDelegateStore interface {
+	// GetOrCreatePersonalDelegate returns the one stable personal delegate
+	// owned by ownerUserID, creating it idempotently if absent.
+	GetOrCreatePersonalDelegate(ctx context.Context, ownerUserID string) (*PersonalDelegate, error)
+
+	// GetPersonalDelegate returns the personal delegate with the given ID, or
+	// ErrNotFound if absent.
+	GetPersonalDelegate(ctx context.Context, delegateID string) (*PersonalDelegate, error)
+
+	// GetPersonalDelegateByOwner returns the personal delegate owned by
+	// ownerUserID, or ErrNotFound if absent.
+	GetPersonalDelegateByOwner(ctx context.Context, ownerUserID string) (*PersonalDelegate, error)
+
+	// DeletePersonalDelegateByOwner deletes the personal delegate owned by
+	// ownerUserID (idempotent when absent).
+	DeletePersonalDelegateByOwner(ctx context.Context, ownerUserID string) error
+
+	// EnqueueDelegateReply durably persists a pending reply for a delegate.
+	// When maxPending > 0 and the delegate already has at least maxPending
+	// active (pending or presented) replies, returns ErrDelegateReplyQueueFull.
+	EnqueueDelegateReply(ctx context.Context, reply *DelegatePendingReply, maxPending int) error
+
+	// ListDelegatePendingReplies returns active (pending or presented) replies
+	// for delegateID in arrival order (created_at ASC), capped by limit (<= 0
+	// defaults to DefaultMaxDelegatePendingReplies).
+	ListDelegatePendingReplies(ctx context.Context, delegateID string, limit int) ([]DelegatePendingReply, error)
+
+	// GetDelegatePendingReply returns a single delegate reply by ID, or
+	// ErrNotFound if absent.
+	GetDelegatePendingReply(ctx context.Context, replyID string) (*DelegatePendingReply, error)
+
+	// MarkDelegateReplyPresented transitions a pending reply to presented and
+	// records presented_at. Idempotent if already presented; returns
+	// ErrNotFound if absent or already acknowledged/revoked.
+	MarkDelegateReplyPresented(ctx context.Context, replyID string, at time.Time) error
+
+	// AckDelegateReply transitions a pending or presented reply to acknowledged
+	// and records acknowledged_at. Idempotent if already acknowledged; returns
+	// ErrNotFound if absent or revoked.
+	AckDelegateReply(ctx context.Context, replyID string, at time.Time) error
+
+	// PurgeDelegateRepliesByOwner deletes all pending/presented replies owned
+	// by ownerUserID (used on user suspension and deletion) and returns the
+	// number of deleted rows.
+	PurgeDelegateRepliesByOwner(ctx context.Context, ownerUserID string) (int, error)
+
+	// ConversationHasDelegateMessage reports whether conversationID contains at
+	// least one persisted message sent by delegate:<delegateID>. Used to
+	// enforce the Phase 1 reply-only invariant on delegate DMs.
+	ConversationHasDelegateMessage(ctx context.Context, conversationID, delegateID string) (bool, error)
 }

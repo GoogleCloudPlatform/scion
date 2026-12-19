@@ -135,6 +135,9 @@ type DecisionKeyCounter func(*sql.Selector)
 // DecisionRetentionRun is the predicate function for decisionretentionrun builders.
 type DecisionRetentionRun func(*sql.Selector)
 
+// DelegatePendingReply is the predicate function for delegatependingreply builders.
+type DelegatePendingReply func(*sql.Selector)
+
 // DelegationAdoption is the predicate function for delegationadoption builders.
 type DelegationAdoption func(*sql.Selector)
 
@@ -275,6 +278,9 @@ type NotificationSubscription func(*sql.Selector)
 
 // PendingSecret is the predicate function for pendingsecret builders.
 type PendingSecret func(*sql.Selector)
+
+// PersonalDelegate is the predicate function for personaldelegate builders.
+type PersonalDelegate func(*sql.Selector)
 
 // PolicyBinding is the predicate function for policybinding builders.
 type PolicyBinding func(*sql.Selector)

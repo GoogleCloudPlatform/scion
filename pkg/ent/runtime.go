@@ -49,6 +49,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionfacetentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionkeycounter"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
@@ -95,6 +96,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
@@ -1813,6 +1815,20 @@ func init() {
 	decisionretentionrunDescID := decisionretentionrunFields[0].Descriptor()
 	// decisionretentionrun.DefaultID holds the default value on creation for the id field.
 	decisionretentionrun.DefaultID = decisionretentionrunDescID.Default.(func() uuid.UUID)
+	delegatependingreplyFields := schema.DelegatePendingReply{}.Fields()
+	_ = delegatependingreplyFields
+	// delegatependingreplyDescSenderAgentSlug is the schema descriptor for sender_agent_slug field.
+	delegatependingreplyDescSenderAgentSlug := delegatependingreplyFields[6].Descriptor()
+	// delegatependingreply.DefaultSenderAgentSlug holds the default value on creation for the sender_agent_slug field.
+	delegatependingreply.DefaultSenderAgentSlug = delegatependingreplyDescSenderAgentSlug.Default.(string)
+	// delegatependingreplyDescCreatedAt is the schema descriptor for created_at field.
+	delegatependingreplyDescCreatedAt := delegatependingreplyFields[9].Descriptor()
+	// delegatependingreply.DefaultCreatedAt holds the default value on creation for the created_at field.
+	delegatependingreply.DefaultCreatedAt = delegatependingreplyDescCreatedAt.Default.(func() time.Time)
+	// delegatependingreplyDescID is the schema descriptor for id field.
+	delegatependingreplyDescID := delegatependingreplyFields[0].Descriptor()
+	// delegatependingreply.DefaultID holds the default value on creation for the id field.
+	delegatependingreply.DefaultID = delegatependingreplyDescID.Default.(func() uuid.UUID)
 	delegationadoptionFields := schema.DelegationAdoption{}.Fields()
 	_ = delegationadoptionFields
 	// delegationadoptionDescCohortID is the schema descriptor for cohort_id field.
@@ -3602,6 +3618,26 @@ func init() {
 	pendingsecretDescID := pendingsecretFields[0].Descriptor()
 	// pendingsecret.DefaultID holds the default value on creation for the id field.
 	pendingsecret.DefaultID = pendingsecretDescID.Default.(func() uuid.UUID)
+	personaldelegateFields := schema.PersonalDelegate{}.Fields()
+	_ = personaldelegateFields
+	// personaldelegateDescDisplayName is the schema descriptor for display_name field.
+	personaldelegateDescDisplayName := personaldelegateFields[3].Descriptor()
+	// personaldelegate.DefaultDisplayName holds the default value on creation for the display_name field.
+	personaldelegate.DefaultDisplayName = personaldelegateDescDisplayName.Default.(string)
+	// personaldelegateDescCreatedAt is the schema descriptor for created_at field.
+	personaldelegateDescCreatedAt := personaldelegateFields[5].Descriptor()
+	// personaldelegate.DefaultCreatedAt holds the default value on creation for the created_at field.
+	personaldelegate.DefaultCreatedAt = personaldelegateDescCreatedAt.Default.(func() time.Time)
+	// personaldelegateDescUpdatedAt is the schema descriptor for updated_at field.
+	personaldelegateDescUpdatedAt := personaldelegateFields[6].Descriptor()
+	// personaldelegate.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	personaldelegate.DefaultUpdatedAt = personaldelegateDescUpdatedAt.Default.(func() time.Time)
+	// personaldelegate.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	personaldelegate.UpdateDefaultUpdatedAt = personaldelegateDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// personaldelegateDescID is the schema descriptor for id field.
+	personaldelegateDescID := personaldelegateFields[0].Descriptor()
+	// personaldelegate.DefaultID holds the default value on creation for the id field.
+	personaldelegate.DefaultID = personaldelegateDescID.Default.(func() uuid.UUID)
 	policybindingFields := schema.PolicyBinding{}.Fields()
 	_ = policybindingFields
 	// policybindingDescCreated is the schema descriptor for created field.
