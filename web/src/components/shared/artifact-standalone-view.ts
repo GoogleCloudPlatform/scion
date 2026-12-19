@@ -132,6 +132,13 @@ export class ScionArtifactStandaloneView extends LitElement {
         --untrusted-frame-height: 100%;
       }
 
+      .standalone-body .untrusted-frame-wrap {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+
       .standalone-body .untrusted iframe {
         flex: 1;
         height: 100%;
