@@ -73,7 +73,29 @@ To avoid re-running it, install it as a LaunchDaemon; see [Apple Container DNS](
 
 ### 4. Image registry
 
-Enter the container image registry that hosts the Scion harness images. When no registry is configured yet, the wizard pre-fills `ghcr.io/homebrew-scion` for public release images; you can accept it or replace it with your own registry (for example `us-central1-docker.pkg.dev/my-project/scion` or `localhost/scion`). On a release build (`vX.Y.Z`, `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N`, or `nightly-YYYYMMDD`), bundled `scion-*` images such as `<registry>/scion-claude:<version>` are pulled at the binary's version tag in the next step when `image_tag` is unset and `hub.image_tag_version_default` is on (development builds, or `image_tag: latest`, pull `:latest`; see [Image tag](/scion/reference/settings-precedence/#image-tag-experimental)). If you are not ready, choose **Skip for now** and set it later.
+Enter the container image registry that hosts the Scion harness images. When no registry is configured yet, the wizard pre-fills `ghcr.io/homebrew-scion` for public release images (stable, release-candidate, and preview releases publish images there; nightly builds leave the field blank because official nightlies do not publish images). You can accept `ghcr.io/homebrew-scion` or replace it with your own registry (for example `us-central1-docker.pkg.dev/my-project/scion` or `localhost/scion`).
+
+Your container image tag should match your installed `scion` version (`scion version`). On a release build (`vX.Y.Z`, `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N`, or `nightly-YYYYMMDD`), bundled `scion-*` images such as `<registry>/scion-claude:<version>` are pulled at the binary's version tag in the next step when `image_tag` is unset and `hub.image_tag_version_default` is on. Development builds — or setting `image_tag: latest` — pull `:latest`. Note that `:latest` in `ghcr.io/homebrew-scion` is not updated for new releases (it may be an older image, and newer harnesses have no `:latest` tag there), so if you use `:latest`, build images locally or point `image_registry` at a registry with current images. See [Image tag](/scion/reference/settings-precedence/#image-tag-experimental) for the full resolution rules.
+
+:::tip[Building images locally instead]
+If you prefer to build agent images on your own machine (or are running a nightly or development build), you need `bash`, `git`, and either **Docker** (with `docker buildx`) or **Podman**.
+
+From a git checkout of Scion, build all layers locally with `image-build/scripts/build-images.sh`:
+
+```bash
+# Docker (default local-docker builder)
+image-build/scripts/build-images.sh --target all --registry localhost/scion --tag <version>
+
+# Podman
+image-build/scripts/build-images.sh --builder local-podman --target all --registry localhost/scion --tag <version>
+```
+
+Use the release version from `scion version` for `<version>` on a release build, or omit `--tag` to tag `:latest` for a development build. To build images matching a release binary without cloning the repo first, use [`build-release-images.sh`](/scion/getting-started/install/#build-container-images).
+
+Then enter `localhost/scion` in this step (or run `scion config set --global image_registry localhost/scion`), and the next step will detect your local images as **ready**. See [Build container images](/scion/getting-started/install/#build-container-images) and [Building Custom Images](/scion/local/custom-images/) for more options.
+:::
+
+If you are not ready, choose **Skip for now** and set it later.
 
 ### 5. AI harnesses
 

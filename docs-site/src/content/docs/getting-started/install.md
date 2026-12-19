@@ -42,10 +42,15 @@ and Discord are not included; their setup guides explain how to install them.
 The tap follows the preview channel only: stable releases are published on [GitHub Releases](https://github.com/GoogleCloudPlatform/scion/releases), not to Homebrew.
 
 :::note[Which image tag agents use]
-A release build of `scion` (`vX.Y.Z`, `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N` as Homebrew installs, or
-`nightly-YYYYMMDD`) uses its own version as the tag of the bundled `scion-*` images whose tag is
-`latest` or absent; development builds keep `:latest`.
+The image tag should match your installed `scion` version (`scion version`). A release build of
+`scion` (`vX.Y.Z`, `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N` as Homebrew installs, or `nightly-YYYYMMDD`)
+uses its own version as the tag of the bundled `scion-*` images whose tag is `latest` or absent;
+development builds keep `:latest`.
 
+- `:latest` in `ghcr.io/homebrew-scion` is **not** updated for new releases — it may be an older
+  image, and newer harnesses have no `:latest` tag there. If you run a development build or opt
+  into `:latest`, [build images locally](#build-container-images) or set `image_registry` to a
+  registry with current images.
 - An image you name explicitly with `--image scion-claude:latest`, or a bare name such as
   `scion-claude`, is retagged the same way, to `scion-claude:<version>`.
 - Official nightly releases do not publish container images; build matching images with
@@ -199,15 +204,43 @@ scion version
 
 ## Build container images
 
-Agents run in container images. The Homebrew onboarding suggests the `ghcr.io/homebrew-scion`
-registry. Images there are tagged with the release tag, and a release build of `scion` pulls the
-images tagged with its own version (see
-[Which image tag agents use](#install-with-homebrew-recommended)). You can also build the images
-locally with the scripts in the repository.
+Agents run in container images. The [Onboarding Wizard](/scion/getting-started/onboarding/#4-image-registry)
+pre-fills `ghcr.io/homebrew-scion` as the default image registry (nightly builds leave it blank
+because official nightlies do not publish images). Images at `ghcr.io/homebrew-scion` are tagged
+with the release tag (`vX.Y.Z`, `vX.Y.Z-preview.N`, or `vX.Y.Z-rc.N`), and a release build of
+`scion` pulls the images tagged with its own version (see
+[Which image tag agents use](#install-with-homebrew-recommended)). `:latest` in
+`ghcr.io/homebrew-scion` is not updated for new releases and may not match your installed version.
 
-To build the images that match your `scion` binary, run the release image driver. It clones the
-release tag and builds the full image set from that release's own image specs, tagged
-`:<version>`. It needs only bash, git, and Docker or Podman, and runs from a checkout or as a single
+You can also build the images locally instead — for example, for a nightly or development build,
+an air-gapped machine, or your own registry. Local builds require `bash`, `git`, and either
+**Docker** (with `docker buildx`) or **Podman**.
+
+### Build from a local checkout (`build-images.sh`)
+
+From a clone of the repository, run `image-build/scripts/build-images.sh`:
+
+```bash
+# Docker (default local-docker builder): build all layers into your local image store
+image-build/scripts/build-images.sh --target all --registry localhost/scion --tag <version>
+
+# Podman: pass --builder local-podman
+image-build/scripts/build-images.sh --builder local-podman --target all --registry localhost/scion --tag <version>
+
+# Point Scion at the local prefix (or enter localhost/scion in Step 4 of the Onboarding Wizard)
+scion config set --global image_registry localhost/scion
+```
+
+Replace `<version>` with the release version `scion version` reports so the tag matches your
+installed binary, or omit `--tag` to tag `:latest` for a development build. To push to your own
+registry instead, replace `localhost/scion` with your registry path (for example `ghcr.io/myorg`)
+and add `--push`.
+
+### Build images matching a release (`build-release-images.sh`)
+
+To build the images that match a release `scion` binary without checking out that tag yourself,
+run the standalone release image driver. It clones the release tag and builds the full image set
+from that release's own image specs, tagged `:<version>`. It runs from a checkout or as a single
 downloaded file:
 
 ```bash
