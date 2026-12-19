@@ -1116,6 +1116,7 @@ export class ScionHtmlReviewPanel extends LitElement {
         endOffset: sel.endOffset,
         tag: nearest?.tag,
         label: nearest ? nearest.label : sel.file,
+        quoteConsent: true,
       };
       const publicFallbackAnchor: HTMLAnchor = nearest
         ? {

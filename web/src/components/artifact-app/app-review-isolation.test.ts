@@ -203,12 +203,21 @@ describe('Review Isolation on Interactive App Versions', () => {
       'Private explanation: 20 seats from enterprise expansion'
     );
 
+    const noteDialog = panel.shadowRoot?.querySelector('scion-review-note-dialog') as
+      | (HTMLElement & {
+          askHTML: () => Promise<{ body: string; mentions?: unknown[] } | null>;
+        })
+      | null;
+    expect(noteDialog).not.toBeNull();
+    noteDialog!.askHTML = vi.fn().mockResolvedValue({ body: 'Public anchor note' });
+
     const buttons = Array.from(panel.shadowRoot?.querySelectorAll('.card.choice sl-button') ?? []);
     const declineBtn = buttons.find((b) => b.textContent?.includes('Decline quote'));
     expect(declineBtn).toBeDefined();
 
-    // Clicking Decline chooses public tag anchor ONLY (no quote, no excerpt)
+    // Clicking Decline chooses public tag anchor ONLY (no quote, no excerpt, no quoteConsent)
     (declineBtn as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
     await panel.updateComplete;
 
     // After declining, disclosure preview is gone and no private quote text remains in composer
@@ -216,5 +225,42 @@ describe('Review Isolation on Interactive App Versions', () => {
     expect(panel.shadowRoot?.textContent).not.toContain(
       'Private explanation: 20 seats from enterprise expansion'
     );
+    expect(savedPayloads).toHaveLength(1);
+    const declinedAnchor = savedPayloads[0]?.anchor as Record<string, unknown>;
+    expect(declinedAnchor.kind).toBe('element');
+    expect(declinedAnchor.tag).toBe('variance-q4');
+    expect(declinedAnchor.quote).toBeUndefined();
+    expect(declinedAnchor.excerpt).toBeUndefined();
+    expect(declinedAnchor.quoteConsent).toBeUndefined();
+
+    // Trigger text selection again and explicitly approve quote disclosure
+    noteDialog!.askHTML = vi.fn().mockResolvedValue({ body: 'Approved quote note' });
+    await panel.handleTextSelectionAction({
+      file: 'index.html',
+      elementPath: [0, 1],
+      quote: 'Private explanation: 20 seats from enterprise expansion',
+      prefix: '',
+      suffix: '',
+      startOffset: 0,
+      endOffset: 55,
+      nearestTag: 'variance-q4',
+      rects: [{ x: 10, y: 10, width: 100, height: 18 }],
+    });
+    await panel.updateComplete;
+
+    const approveButtons = Array.from(
+      panel.shadowRoot?.querySelectorAll('.card.choice sl-button') ?? []
+    );
+    const approveBtn = approveButtons.find((b) => b.textContent?.includes('Include quote'));
+    expect(approveBtn).toBeDefined();
+    (approveBtn as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+    await panel.updateComplete;
+
+    expect(savedPayloads).toHaveLength(2);
+    const approvedAnchor = savedPayloads[1]?.anchor as Record<string, unknown>;
+    expect(approvedAnchor.kind).toBe('text');
+    expect(approvedAnchor.quote).toBe('Private explanation: 20 seats from enterprise expansion');
+    expect(approvedAnchor.quoteConsent).toBe(true);
   });
 });
