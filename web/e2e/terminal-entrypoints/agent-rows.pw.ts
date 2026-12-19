@@ -161,3 +161,33 @@ for (const path of ['/agents', '/projects/' + projectId]) {
     expect(errors).toEqual([]);
   });
 }
+
+test('Display preferences still work when storage is unavailable', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await setupRows(page);
+  await page.addInitScript(() => {
+    const read = Storage.prototype.getItem.bind(localStorage);
+    const write = Storage.prototype.setItem.bind(localStorage);
+    const readSession = Storage.prototype.getItem.bind(sessionStorage);
+    const writeSession = Storage.prototype.setItem.bind(sessionStorage);
+    Storage.prototype.getItem = function (key: string): string | null {
+      if (this === sessionStorage) return readSession(key);
+      if (key === 'scion-agent-compact') throw new DOMException('Blocked', 'SecurityError');
+      return read(key);
+    };
+    Storage.prototype.setItem = function (key: string, value: string): void {
+      if (this === sessionStorage) return writeSession(key, value);
+      if (key === 'scion-agent-colors') throw new DOMException('Full', 'QuotaExceededError');
+      write(key, value);
+    };
+  });
+  await page.goto('/agents', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('.agent-list.compact')).toBeVisible();
+  await expect(page.locator('.row-tools.colored').first()).toBeVisible();
+  await page.locator('.agent-options sl-button').click();
+  await page.locator('.agent-options [value="colors"]').click();
+  await expect(page.locator('.row-tools.colored')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('scion-agent-colors'))).toBeNull();
+  expect(errors).toEqual([]);
+});

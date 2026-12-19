@@ -62,6 +62,16 @@ function secondaryActions(agent: Agent, lifecycle: boolean): Action[] {
   return items;
 }
 
+type DisplayOption = 'compact' | 'colors';
+
+function readDisplayOption(option: DisplayOption): boolean {
+  try {
+    return localStorage.getItem(`scion-agent-${option}`) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
 // One transient menu per page. Keep the trigger identity as well as the id:
 // project rows can be reused for another agent when a live sort changes.
 export class AgentListControls implements ReactiveController {
@@ -71,8 +81,8 @@ export class AgentListControls implements ReactiveController {
   private menu?: HTMLElement | undefined;
   private listeners?: AbortController;
   private messageTarget?: { id: string; name: string; opener: HTMLButtonElement } | undefined;
-  private compact = localStorage.getItem('scion-agent-compact') !== 'false';
-  private colored = localStorage.getItem('scion-agent-colors') !== 'false';
+  private compact = readDisplayOption('compact');
+  private colored = readDisplayOption('colors');
 
   constructor(
     private host: LitElement,
@@ -337,12 +347,14 @@ export class AgentListControls implements ReactiveController {
       </sl-button>
       <sl-menu
         @sl-select=${(event: CustomEvent<{ item: { value: string } }>): void => {
-          if (event.detail.item.value === 'compact') {
-            this.compact = !this.compact;
-            localStorage.setItem('scion-agent-compact', String(this.compact));
-          } else {
-            this.colored = !this.colored;
-            localStorage.setItem('scion-agent-colors', String(this.colored));
+          const option = event.detail?.item?.value;
+          if (option !== 'compact' && option !== 'colors') return;
+          const key = option === 'compact' ? 'compact' : 'colored';
+          this[key] = !this[key];
+          try {
+            localStorage.setItem(`scion-agent-${option}`, String(this[key]));
+          } catch {
+            // Keep the in-memory choice when storage is blocked or full.
           }
           this.host.requestUpdate();
         }}
