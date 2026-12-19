@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -2207,9 +2206,6 @@ type MaintenanceResult struct {
 	ClaimsReleased        int
 	ClaimsPurged          int
 	RotatedSecretsPurged  int
-	ChatBindingsPurged    int
-	ChatSweepSkipped      bool
-	ChatSweepSkipReason   string
 }
 
 // MaintenanceOptions configures optional overflow-object maintenance behaviour.
@@ -2328,94 +2324,5 @@ func RunMaintenanceWithStorage(ctx context.Context, ts store.TriggerStore, stor 
 		errs = append(errs, fmt.Errorf("purge expired rotated webhook secrets: %w", err))
 	}
 
-	// triggers-arch H2 ruling + R-P3-5: backstop sweep for chat trigger bindings
-	// whose conversation is missing/soft-deleted and direct opt-in rows whose
-	// project no longer exists. Uses explicit capability probing (preferring
-	// store.ChatTriggerBindingStoreProvider) with an observable skip when no
-	// chat-binding backing store is available; never swallows panics.
-	bDel, eDel, fDel, oDel, oErrs, chatSkipped, chatSkipReason, chatErr := sweepOrphanChatTriggerBindings(ctx, ts, stor, logger)
-	out.ChatBindingsPurged += bDel
-	out.EventsPurged += eDel
-	out.FiresPurged += fDel
-	out.OverflowObjectsPurged += oDel
-	out.OverflowDeleteErrors += oErrs
-	out.ChatSweepSkipped = chatSkipped
-	out.ChatSweepSkipReason = chatSkipReason
-	if chatErr != nil {
-		errs = append(errs, chatErr)
-	}
-
 	return out, errors.Join(errs...)
-}
-
-func resolveChatTriggerBindingStore(ts store.TriggerStore) (store.ChatTriggerBindingStore, string) {
-	if p, ok := ts.(store.ChatTriggerBindingStoreProvider); ok && p != nil && !isNilReflectValue(reflect.ValueOf(p)) {
-		cb := p.ChatTriggerBindingStore()
-		if cb == nil || isNilReflectValue(reflect.ValueOf(cb)) {
-			return nil, "chat_trigger_binding_store_provider_nil"
-		}
-		return cb, ""
-	}
-	cb, ok := ts.(store.ChatTriggerBindingStore)
-	if !ok || cb == nil || isNilReflectValue(reflect.ValueOf(cb)) {
-		return nil, "chat_trigger_binding_store_unsupported"
-	}
-	return cb, ""
-}
-
-func sweepOrphanChatTriggerBindings(ctx context.Context, ts store.TriggerStore, stor storage.Storage, logger *slog.Logger) (bindingsPurged, eventsPurged, firesPurged, overflowPurged, overflowErrs int, skipped bool, skipReason string, err error) {
-	cbStore, reason := resolveChatTriggerBindingStore(ts)
-	if cbStore == nil {
-		if logger == nil {
-			logger = slog.Default()
-		}
-		logger.Warn("trigger maintenance: skipping orphan chat trigger binding sweep", "reason", reason)
-		return 0, 0, 0, 0, 0, true, reason, nil
-	}
-
-	var errs []error
-	orphanConvIDs, oErr := cbStore.ListOrphanChatTriggerBindingConversationIDs(ctx)
-	if oErr != nil {
-		errs = append(errs, fmt.Errorf("list orphan chat trigger bindings: %w", oErr))
-	} else {
-		for _, convID := range orphanConvIDs {
-			bDel, eDel, fDel, dErr := cbStore.DeleteChatTriggerDataForConversation(ctx, convID)
-			bindingsPurged += bDel
-			eventsPurged += eDel
-			firesPurged += fDel
-			if dErr != nil {
-				errs = append(errs, fmt.Errorf("delete orphan chat trigger data for conversation %s: %w", convID, dErr))
-			}
-		}
-	}
-
-	orphanProjectIDs, dpErr := cbStore.ListOrphanChatTriggerDirectOptInProjectIDs(ctx)
-	if dpErr != nil {
-		errs = append(errs, fmt.Errorf("list orphan chat trigger direct opt-ins: %w", dpErr))
-	} else {
-		var allPayloadRefs []string
-		for _, projectID := range orphanProjectIDs {
-			oDel, eDel, fDel, pRefs, dErr := cbStore.DeleteChatTriggerDirectDataForProject(ctx, projectID)
-			bindingsPurged += oDel
-			eventsPurged += eDel
-			firesPurged += fDel
-			allPayloadRefs = append(allPayloadRefs, pRefs...)
-			if dErr != nil {
-				errs = append(errs, fmt.Errorf("delete orphan chat trigger direct data for project %s: %w", projectID, dErr))
-			}
-		}
-		if stor != nil && len(allPayloadRefs) > 0 {
-			overflowPurged, overflowErrs = PurgeOverflowObjects(ctx, stor, allPayloadRefs, logger)
-		}
-	}
-	return bindingsPurged, eventsPurged, firesPurged, overflowPurged, overflowErrs, false, "", errors.Join(errs...)
-}
-
-func isNilReflectValue(v reflect.Value) bool {
-	switch v.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		return v.IsNil()
-	default:
-		return false
-	}
 }

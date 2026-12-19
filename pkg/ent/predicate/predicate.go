@@ -99,11 +99,8 @@ type ChatRetentionCursor func(*sql.Selector)
 // ChatRetentionRun is the predicate function for chatretentionrun builders.
 type ChatRetentionRun func(*sql.Selector)
 
-// ChatTriggerBinding is the predicate function for chattriggerbinding builders.
-type ChatTriggerBinding func(*sql.Selector)
-
-// ChatTriggerDirectOptIn is the predicate function for chattriggerdirectoptin builders.
-type ChatTriggerDirectOptIn func(*sql.Selector)
+// ChatTriggerProjectSource is the predicate function for chattriggerprojectsource builders.
+type ChatTriggerProjectSource func(*sql.Selector)
 
 // CommandRequest is the predicate function for commandrequest builders.
 type CommandRequest func(*sql.Selector)

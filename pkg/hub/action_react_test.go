@@ -206,13 +206,7 @@ func TestReactAction_StageAVerticalSliceEndToEnd(t *testing.T) {
 		PrincipalID:    agentA.ID,
 		JoinedAt:       now,
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             uuid.NewString(),
-		ProjectID:      projA.ID,
-		ConversationID: conv.ID,
-		BoundBy:        projectAdmin.ID,
-		CreatedAt:      now,
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: projectAdmin.ID}))
 
 	// Author the chat trigger as project-admin with:
 	//   1) CEL prefilter (user origin + resolved addressee)
@@ -549,13 +543,7 @@ func newReactTestFixture(t *testing.T) *reactTestFixture {
 		PrincipalID:    owner.ID,
 		JoinedAt:       now,
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             uuid.NewString(),
-		ProjectID:      projA.ID,
-		ConversationID: conv.ID,
-		BoundBy:        projectAdmin.ID,
-		CreatedAt:      now,
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: projectAdmin.ID}))
 
 	dbProvider, ok := s.(interface{ DB() *sql.DB })
 	require.True(t, ok)

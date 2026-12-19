@@ -104,8 +104,7 @@ type HookStore struct {
 	OnGetBrokerProjects                                func(ctx context.Context, brokerID string) ([]store.ProjectProvider, error)
 	OnGetBrokerSecret                                  func(ctx context.Context, brokerID string) (*store.BrokerSecret, error)
 	OnGetBrokerSettings                                func(ctx context.Context, brokerID string) (*store.BrokerSettingsRecord, error)
-	OnGetChatTriggerBindingByConversation              func(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error)
-	OnGetChatTriggerDirectOptIn                        func(ctx context.Context, projectID string) (*store.ChatTriggerDirectOptIn, error)
+	OnGetChatTriggerProjectSource                      func(ctx context.Context, projectID string) (*store.ChatTriggerProjectSource, error)
 	OnGetTriggerEvent                                  func(ctx context.Context, id string) (*store.TriggerEvent, error)
 	OnGetConversation                                  func(ctx context.Context, id string) (*store.Conversation, error)
 	OnGetConversationByExternalRef                     func(ctx context.Context, surface, externalRef string) (*store.Conversation, error)
@@ -1598,18 +1597,11 @@ func (h *HookStore) DeleteSecret(ctx context.Context, key, scope, scopeID string
 	return h.Store.DeleteSecret(ctx, key, scope, scopeID)
 }
 
-func (h *HookStore) GetChatTriggerBindingByConversation(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {
-	if h.OnGetChatTriggerBindingByConversation != nil && h.Fault.Active() {
-		return h.OnGetChatTriggerBindingByConversation(ctx, conversationID)
+func (h *HookStore) GetChatTriggerProjectSource(ctx context.Context, projectID string) (*store.ChatTriggerProjectSource, error) {
+	if h.OnGetChatTriggerProjectSource != nil && h.Fault.Active() {
+		return h.OnGetChatTriggerProjectSource(ctx, projectID)
 	}
-	return h.Store.GetChatTriggerBindingByConversation(ctx, conversationID)
-}
-
-func (h *HookStore) GetChatTriggerDirectOptIn(ctx context.Context, projectID string) (*store.ChatTriggerDirectOptIn, error) {
-	if h.OnGetChatTriggerDirectOptIn != nil && h.Fault.Active() {
-		return h.OnGetChatTriggerDirectOptIn(ctx, projectID)
-	}
-	return h.Store.GetChatTriggerDirectOptIn(ctx, projectID)
+	return h.Store.GetChatTriggerProjectSource(ctx, projectID)
 }
 
 func (h *HookStore) GetEncryptionPolicy(ctx context.Context) (*store.EncryptionPolicy, error) {

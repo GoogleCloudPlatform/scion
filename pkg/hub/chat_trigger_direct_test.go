@@ -203,8 +203,10 @@ func (e *directTriggerTestEnv) makeGroupConversation(t *testing.T, projectID, to
 		}))
 	}
 	if bind {
-		require.NoError(t, e.store.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-			ProjectID: projectID, ConversationID: conv.ID, BoundBy: e.owner.ID,
+		existing, _ := e.store.GetChatTriggerProjectSource(ctx, projectID)
+		directEnabled := existing != nil && existing.DirectEnabled
+		require.NoError(t, e.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+			ProjectID: projectID, GroupEnabled: true, DirectEnabled: directEnabled, UpdatedBy: e.owner.ID,
 		}))
 	}
 	return conv
@@ -268,10 +270,12 @@ func TestChatTriggerDirect_Stop1EndToEnd_And_Scenario3_4B(t *testing.T) {
 	ctx := context.Background()
 	env := newDirectTriggerTestEnv(t)
 
-	// Opt projA into direct chat triggers via store directly (Slice 1).
-	require.NoError(t, env.store.CreateChatTriggerDirectOptIn(ctx, &store.ChatTriggerDirectOptIn{
-		ProjectID: env.projA.ID,
-		EnabledBy: env.owner.ID,
+	// Enable direct chat triggers on projA via project source switch.
+	require.NoError(t, env.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID:     env.projA.ID,
+		GroupEnabled:  false,
+		DirectEnabled: true,
+		UpdatedBy:     env.owner.ID,
 	}))
 
 	// Subscribe to SSE for DM user and for projA to verify reaction SSE privacy (SEC3-6.3).
@@ -557,29 +561,23 @@ func TestChatTriggerDirect_EmitNegativeGates_And_StoreReadCounts(t *testing.T) {
 	env := newDirectTriggerTestEnv(t)
 
 	boundGroup := env.makeGroupConversation(t, env.projA.ID, "bound-cnt", []*store.Agent{env.agentA}, []*store.User{env.owner}, true)
-	unboundGroup := env.makeGroupConversation(t, env.projA.ID, "unbound-cnt", []*store.Agent{env.agentA}, []*store.User{env.owner}, false)
 	dmConv := env.makeDMConversation(t, env.agentA, env.owner)
 
-	var bindingReads, convReads, optInReads, agentReads atomic.Int32
+	var sourceReads, convReads, agentReads atomic.Int32
 	resetCounts := func() {
-		bindingReads.Store(0)
+		sourceReads.Store(0)
 		convReads.Store(0)
-		optInReads.Store(0)
 		agentReads.Store(0)
 	}
 
 	hooked := &hubstorefakes.HookStore{Store: env.store}
-	hooked.OnGetChatTriggerBindingByConversation = func(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {
-		bindingReads.Add(1)
-		return env.store.GetChatTriggerBindingByConversation(ctx, conversationID)
+	hooked.OnGetChatTriggerProjectSource = func(ctx context.Context, projectID string) (*store.ChatTriggerProjectSource, error) {
+		sourceReads.Add(1)
+		return env.store.GetChatTriggerProjectSource(ctx, projectID)
 	}
 	hooked.OnGetConversation = func(ctx context.Context, id string) (*store.Conversation, error) {
 		convReads.Add(1)
 		return env.store.GetConversation(ctx, id)
-	}
-	hooked.OnGetChatTriggerDirectOptIn = func(ctx context.Context, projectID string) (*store.ChatTriggerDirectOptIn, error) {
-		optInReads.Add(1)
-		return env.store.GetChatTriggerDirectOptIn(ctx, projectID)
 	}
 	hooked.OnGetAgent = func(ctx context.Context, id string) (*store.Agent, error) {
 		agentReads.Add(1)
@@ -587,26 +585,16 @@ func TestChatTriggerDirect_EmitNegativeGates_And_StoreReadCounts(t *testing.T) {
 	}
 	countedSrv := &Server{store: hooked, experiments: env.srv.experiments}
 
-	// 1. Experiment OFF: unbound group = 1 read; bound group = 2 reads; direct = 1 read (0 opt-in reads, SEC3-2.1).
+	// 1. Direct experiment OFF: group = 1 conv + 1 source read; direct = 1 conv read and 0 source reads (Ruling 3 / SEC3-2.1).
 	setDirectTriggerExperiments(t, countedSrv, true, true, false, true)
-
-	resetCounts()
-	countedSrv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
-		ProjectID: env.projA.ID, ConversationID: unboundGroup.ID, MessageID: uuid.NewString(),
-		Body: "hi", SenderKind: "user", SenderID: env.owner.ID,
-	})
-	assert.Equal(t, int32(1), bindingReads.Load(), "unbound group with exp off: 1 binding read")
-	assert.Equal(t, int32(0), convReads.Load())
-	assert.Equal(t, int32(0), optInReads.Load())
 
 	resetCounts()
 	countedSrv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
 		ProjectID: env.projA.ID, ConversationID: boundGroup.ID, MessageID: uuid.NewString(),
 		Body: "hi", SenderKind: "user", SenderID: env.owner.ID,
 	})
-	assert.Equal(t, int32(1), bindingReads.Load(), "bound group: 1 binding read")
-	assert.Equal(t, int32(1), convReads.Load(), "bound group: 1 conv read (2 total)")
-	assert.Equal(t, int32(0), optInReads.Load(), "bound group never queries direct opt-in")
+	assert.Equal(t, int32(1), convReads.Load(), "group: 1 conv read")
+	assert.Equal(t, int32(1), sourceReads.Load(), "group: 1 project-source read")
 
 	resetCounts()
 	countedSrv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
@@ -614,11 +602,10 @@ func TestChatTriggerDirect_EmitNegativeGates_And_StoreReadCounts(t *testing.T) {
 		Body: "hi dm", SenderKind: "user", SenderID: env.owner.ID,
 		RecipientKind: "agent", RecipientID: env.agentA.ID,
 	})
-	assert.Equal(t, int32(1), bindingReads.Load())
-	assert.Equal(t, int32(0), convReads.Load())
-	assert.Equal(t, int32(0), optInReads.Load(), "SEC3-2.1: zero opt-in reads when hub.chat_triggers_direct is off")
+	assert.Equal(t, int32(1), convReads.Load())
+	assert.Equal(t, int32(0), sourceReads.Load(), "Ruling 3 / SEC3-2.1: zero project-source reads for DM when hub.chat_triggers_direct is off")
 
-	// 2. Experiment ON, project NOT opted in: 1 binding + 1 conv + 1 opt-in = 3 gate reads, 0 GetAgent reads.
+	// 2. Direct experiment ON, direct_enabled=false: 1 conv + 1 source read, 0 GetAgent reads.
 	setDirectTriggerExperiments(t, countedSrv, true, true, true, true)
 	resetCounts()
 	countedSrv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
@@ -626,14 +613,13 @@ func TestChatTriggerDirect_EmitNegativeGates_And_StoreReadCounts(t *testing.T) {
 		Body: "hi dm not opted in", SenderKind: "user", SenderID: env.owner.ID,
 		RecipientKind: "agent", RecipientID: env.agentA.ID,
 	})
-	assert.Equal(t, int32(1), bindingReads.Load())
 	assert.Equal(t, int32(1), convReads.Load())
-	assert.Equal(t, int32(1), optInReads.Load())
+	assert.Equal(t, int32(1), sourceReads.Load())
 	assert.Equal(t, int32(0), agentReads.Load(), "non-opted-in project exits before GetAgent")
 
-	// 3. Opt projA in and test all negative emit gates.
-	require.NoError(t, env.store.CreateChatTriggerDirectOptIn(ctx, &store.ChatTriggerDirectOptIn{
-		ProjectID: env.projA.ID, EnabledBy: env.owner.ID,
+	// 3. Enable direct_enabled on projA and test all negative emit gates.
+	require.NoError(t, env.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID: env.projA.ID, GroupEnabled: true, DirectEnabled: true, UpdatedBy: env.owner.ID,
 	}))
 
 	// Clear events count baseline (only boundGroup emitted 1 event above).
@@ -852,8 +838,8 @@ func TestChatTriggerDirect_FireTimeRefusals_And_BasisCrossWiring(t *testing.T) {
 	ctx := context.Background()
 	env := newDirectTriggerTestEnv(t)
 
-	require.NoError(t, env.store.CreateChatTriggerDirectOptIn(ctx, &store.ChatTriggerDirectOptIn{
-		ProjectID: env.projA.ID, EnabledBy: env.owner.ID,
+	require.NoError(t, env.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID: env.projA.ID, GroupEnabled: false, DirectEnabled: true, UpdatedBy: env.owner.ID,
 	}))
 	dmConv := env.makeDMConversation(t, env.agentA, env.owner)
 	unboundGroup := env.makeGroupConversation(t, env.projA.ID, "unbound-q4", []*store.Agent{env.agentA}, []*store.User{env.owner}, false)
@@ -990,13 +976,22 @@ func TestChatTriggerDirect_FireTimeRefusals_And_BasisCrossWiring(t *testing.T) {
 	require.NotNil(t, refusal)
 	assert.Equal(t, reactRefusalNotAuthorized, refusal.Reason)
 
-	// Opt-out between emit and fire -> both authorizeChatEventSource and reactAction.Authorize refuse (SEC3-7.1).
-	_, _, _, _, err = env.store.DeleteChatTriggerDirectDataForProject(ctx, env.projA.ID)
+	// Disable direct between emit and fire -> both authorizeChatEventSource and reactAction.Authorize refuse (SEC3-7.1).
+	require.NoError(t, env.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID: env.projA.ID, GroupEnabled: false, DirectEnabled: false, UpdatedBy: env.owner.ID,
+	}))
+	_, _, _, err = env.store.DeleteChatTriggerDirectDataForProject(ctx, env.projA.ID)
 	require.NoError(t, err)
 	ok, err = authorizeChatEventSource(ctx, env.srv, dmEv)
 	require.NoError(t, err)
 	assert.False(t, ok)
 	_, refusal, err = react.Authorize(ctx, makeFireReq(dmConv.ID, rulefacts.AddresseeBasisDMPeer, []string{env.agentA.ID}), auth, ownerIdent)
+	require.NoError(t, err)
+	require.NotNil(t, refusal)
+	assert.Equal(t, reactRefusalUnsupportedSource, refusal.Reason)
+
+	// Group flag off -> reactAction.Authorize refuses group conversation with reactRefusalUnsupportedSource.
+	_, refusal, err = react.Authorize(ctx, makeFireReq(unboundGroup.ID, rulefacts.AddresseeBasisMention, []string{env.agentA.ID}), auth, ownerIdent)
 	require.NoError(t, err)
 	require.NotNil(t, refusal)
 	assert.Equal(t, reactRefusalUnsupportedSource, refusal.Reason)

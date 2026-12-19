@@ -489,11 +489,10 @@ func (s *Server) deleteChatTriggerDataOfConversation(ctx context.Context, conver
 	}
 	finCtx, finCancel := finalizationContext(ctx)
 	defer finCancel()
-	bindings, events, fires, err := s.store.DeleteChatTriggerDataForConversation(finCtx, conversationID)
+	events, fires, err := s.store.DeleteChatTriggerDataForConversation(finCtx, conversationID)
 	if err != nil {
 		slog.WarnContext(finCtx, "trigger.chat.conversation_delete_cleanup_failed",
 			"conversation_id", conversationID,
-			"bindings_deleted", bindings,
 			"events_deleted", events,
 			"fires_deleted", fires,
 			"error", err,

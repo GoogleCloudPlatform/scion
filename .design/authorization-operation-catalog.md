@@ -207,9 +207,9 @@
 - [project.triggersources.github.update](#projecttriggersourcesgithubupdate) — Update a project's GitHub trigger source unmatched-command reply settings
 - [project.triggersources.jira.read](#projecttriggersourcesjiraread) — Read a project's Jira trigger source settings (triggers_enabled and link presence); requires hub.jira_triggers, hub.jira_integration, and hub.triggers; refuses agent identities
 - [project.triggersources.jira.update](#projecttriggersourcesjiraupdate) — Toggle triggers_enabled on a project's Jira link; requires hub.jira_triggers, hub.jira_integration, and hub.triggers; refuses agent identities
-- [trigger.chat.bindings.read](#triggerchatbindingsread) — List conversation bindings for the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers)
-- [trigger.chat.bindings.create](#triggerchatbindingscreate) — Bind a group/topic conversation as a chat trigger source in its project (gated by hub.triggers and hub.chat_triggers; user participants holding trigger.create only; direct conversations refused 409)
-- [trigger.chat.bindings.delete](#triggerchatbindingsdelete) — Unbind a group/topic conversation from the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers; user participant with trigger.create OR project trigger.delete)
+- [project.triggersources.chat.read](#projecttriggersourceschatread) — Read the project-level chat trigger source switch (group and direct flags) for a project (gated by hub.triggers and hub.chat_triggers)
+- [trigger.chat.sources.update](#triggerchatsourcesupdate) — Replace the project-level chat trigger source flags (group and direct) for a project (gated by hub.triggers and hub.chat_triggers; direct=true requires hub.chat_triggers_direct; admin users holding trigger.chat_manage only; direct true->false atomically purges direct chat trigger events/fires)
+- [trigger.chat.sources.delete](#triggerchatsourcesdelete) — Disable all project-level chat trigger sources (group=false, direct=false) for a project (gated by hub.triggers and hub.chat_triggers; admin users holding trigger.chat_manage only; purges direct chat trigger events/fires when direct was enabled)
 - [agent.message.send](#agentmessagesend) — Send a message to an agent
 - [inbox.summary.read](#inboxsummaryread) — Read the caller's aggregated inbox summary across categories (pending_secrets, waiting agents, artifact reviews, chat, decisions). Interactive web sessions and dev credentials receive the full view; user access tokens with inbox:read receive the token view (pending_secrets marked unavailable, excluded from total). Agents, visitors, federated users, and UATs without inbox:read get 403; unsupported methods get 405; 404 while web.inbox_dashboard is off
 - [inbox.messages.stream](#inboxmessagesstream) — Stream best-effort inbox messages for the authenticated user across conversations over SSE (user.<id>.chat.message, user.<id>.chat.dm, user.<id>.message), carrying each message's per-conversation eventfeed cursor. Admits interactive sessions, dev credentials, user access tokens with inbox:read (each delivered message is additionally checked against the token's REST conversation read rules — agent:read for agent DMs, project:read for project topics, hub boundary for user-to-user DMs and projectless groups, project-boundary containment — every token strips session-only metadata, and streams terminate on token revocation or lost project membership), and project visitors while both federation.project_visitors and hub.mcp_server are enabled (delivering only messages in the visitor's own DMs with agents in projects where the visitor holds an active grant, and terminating on grant revocation or user suspension). Refuses agents, non-visitor federated users, and UATs without inbox:read with 403; unsupported methods get 405; 404 while hub.mcp_server is off
@@ -8468,17 +8468,17 @@
 
 ---
 
-## trigger.chat.bindings.read
+## project.triggersources.chat.read
 
-**Domain:** trigger
+**Domain:** project
 
-**Description:** List conversation bindings for the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers)
+**Description:** Read the project-level chat trigger source switch (group and direct flags) for a project (gated by hub.triggers and hub.chat_triggers)
 
 ### Entry Points
 
 | Kind | Method | Pattern |
 |------|--------|---------|
-| http_route | GET | `/api/v1/projects/{id}/trigger-sources/chat/bindings` |
+| http_route | GET | `/api/v1/projects/{id}/trigger-sources/chat` |
 
 **Principals:** `user`, `agent`
 
@@ -8486,31 +8486,31 @@
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
-**Base Permission:** `trigger.read`
+**Base Permission:** `project.read`
 
 **Resource Resolver:** project-from-url
 
-**Effects:** `list-scoped`
+**Effects:** `read-one`
 
 **Denial Codes:** `forbidden`
 
 ### Tests
 
-- `pkg/hub:TestChatTriggerBinding_AuthzMatrix`
+- `pkg/hub:TestChatTriggerSources_AuthzMatrix`
 
 ---
 
-## trigger.chat.bindings.create
+## trigger.chat.sources.update
 
 **Domain:** trigger
 
-**Description:** Bind a group/topic conversation as a chat trigger source in its project (gated by hub.triggers and hub.chat_triggers; user participants holding trigger.create only; direct conversations refused 409)
+**Description:** Replace the project-level chat trigger source flags (group and direct) for a project (gated by hub.triggers and hub.chat_triggers; direct=true requires hub.chat_triggers_direct; admin users holding trigger.chat_manage only; direct true->false atomically purges direct chat trigger events/fires)
 
 ### Entry Points
 
 | Kind | Method | Pattern |
 |------|--------|---------|
-| http_route | POST | `/api/v1/projects/{id}/trigger-sources/chat/bindings` |
+| http_route | PUT | `/api/v1/projects/{id}/trigger-sources/chat` |
 
 **Principals:** `user`
 
@@ -8518,39 +8518,40 @@
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
-**Base Permission:** `trigger.create`
+**Base Permission:** `trigger.chat_manage`
 
 **Resource Resolver:** project-from-url
 
-**Effects:** `create-resource`
+**Effects:** `update-resource`
 
 ### Audit
 
-- **Event Type:** `trigger.chat.binding.created`
-- **Context Fields:** project_id, conversation_id, binding_id, bound_by
-- **After Fields:** binding_id, conversation_id, bound_by
+- **Event Type:** `trigger.chat.sources.updated`
+- **Context Fields:** project_id, actor_id
+- **Before Fields:** group_before, direct_before
+- **After Fields:** group_after, direct_after
 - **Atomic:** No
-- **Non-Atomic Justification:** Structured slog audit emitted immediately after binding row commit; binding row itself durably records bound_by and created_at.
+- **Non-Atomic Justification:** Durable MutationAuditRecord emitted synchronously via emitMutationAuditSync immediately after transaction commit.
 
-**Denial Codes:** `forbidden`, `conflict`
+**Denial Codes:** `forbidden`
 
 ### Tests
 
-- `pkg/hub:TestChatTriggerBinding_AuthzMatrix`
+- `pkg/hub:TestChatTriggerSources_AuthzMatrix`
 
 ---
 
-## trigger.chat.bindings.delete
+## trigger.chat.sources.delete
 
 **Domain:** trigger
 
-**Description:** Unbind a group/topic conversation from the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers; user participant with trigger.create OR project trigger.delete)
+**Description:** Disable all project-level chat trigger sources (group=false, direct=false) for a project (gated by hub.triggers and hub.chat_triggers; admin users holding trigger.chat_manage only; purges direct chat trigger events/fires when direct was enabled)
 
 ### Entry Points
 
 | Kind | Method | Pattern |
 |------|--------|---------|
-| http_route | DELETE | `/api/v1/projects/{id}/trigger-sources/chat/bindings/{bindingId}` |
+| http_route | DELETE | `/api/v1/projects/{id}/trigger-sources/chat` |
 
 **Principals:** `user`
 
@@ -8558,7 +8559,7 @@
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
-**Base Permission:** `trigger.delete`
+**Base Permission:** `trigger.chat_manage`
 
 **Resource Resolver:** project-from-url
 
@@ -8566,17 +8567,18 @@
 
 ### Audit
 
-- **Event Type:** `trigger.chat.binding.deleted`
-- **Context Fields:** project_id, conversation_id, binding_id, bound_by
-- **Before Fields:** binding_id, conversation_id
+- **Event Type:** `trigger.chat.sources.deleted`
+- **Context Fields:** project_id, actor_id
+- **Before Fields:** group_before, direct_before
+- **After Fields:** group_after, direct_after
 - **Atomic:** No
-- **Non-Atomic Justification:** Structured slog audit emitted immediately after binding row deletion succeeds.
+- **Non-Atomic Justification:** Durable MutationAuditRecord emitted synchronously via emitMutationAuditSync immediately after transaction commit.
 
-**Denial Codes:** `forbidden`, `not_found`
+**Denial Codes:** `forbidden`
 
 ### Tests
 
-- `pkg/hub:TestChatTriggerBinding_AuthzMatrix`
+- `pkg/hub:TestChatTriggerSources_AuthzMatrix`
 
 ---
 

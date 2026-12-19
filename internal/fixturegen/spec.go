@@ -67,8 +67,7 @@ const (
 	triggerEventID           = "e0300000-0000-0000-0000-000000000001"
 	triggerFireID            = "e0400000-0000-0000-0000-000000000001"
 	triggerSubjectClaimID    = "e0500000-0000-0000-0000-000000000001"
-	chatTriggerBindingID     = "e0600000-0000-0000-0000-000000000001"
-	chatTriggerDirectOptInID = "e0700000-0000-0000-0000-000000000001"
+	chatTriggerProjectSourceID = "e0600000-0000-0000-0000-000000000001"
 )
 
 // baseTime is a fixed timestamp so the generated fixture is byte-reproducible
@@ -1686,17 +1685,11 @@ func Spec() []TableFixture {
 				"claimed_at": baseTime, "bound_at": baseTime.Add(time.Second), "released_at": nil,
 			},
 		}},
-		{Table: "chat_trigger_bindings", Rows: []row{
+		{Table: "chat_trigger_project_sources", Rows: []row{
 			{
-				"id": chatTriggerBindingID, "project_id": projectID,
-				"conversation_id": groupConversationID,
-				"bound_by":        userID, "created_at": baseTime,
-			},
-		}},
-		{Table: "chat_trigger_direct_opt_ins", Rows: []row{
-			{
-				"id": chatTriggerDirectOptInID, "project_id": projectID,
-				"enabled_by": userID, "created_at": baseTime,
+				"id": chatTriggerProjectSourceID, "project_id": projectID,
+				"group_enabled": true, "direct_enabled": false,
+				"updated_by": userID, "updated_at": baseTime,
 			},
 		}},
 

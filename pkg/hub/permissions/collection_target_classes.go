@@ -270,6 +270,7 @@ var CollectionTargetClasses = map[string][]TargetClassKind{
 	// against the existing project's github_trigger settings instance.
 	"github_trigger.comment": {TargetClassKindProjectScoped}, "github_trigger.configure": {},
 	"trigger.react_as_agent": {TargetClassKindProjectScoped},
+	"trigger.chat_manage":    {TargetClassKindProjectScoped},
 
 	// trigger.* and webhook_endpoint.* — list/create are CapabilityScope;
 	// read/delete/update target an existing trigger or webhook endpoint.

@@ -809,13 +809,7 @@ func TestTriggerOfflineStart_Oracle_C2_ChatSourceAcceptedAndNonReplayWebhookRefu
 			Role:           "member",
 			JoinedAt:       time.Now().UTC(),
 		}))
-		require.NoError(t, f.sched.store.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-			ID:             api.NewUUID(),
-			ProjectID:      projID,
-			ConversationID: conv.ID,
-			BoundBy:        f.sched.creator.ID,
-			CreatedAt:      time.Now().UTC(),
-		}))
+		require.NoError(t, f.sched.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projID, GroupEnabled: true, UpdatedBy: f.sched.creator.ID}))
 
 		stoppedTarget := seedOfflineStartTargetAgent(t, f, "chat-stopped-bot", state.PhaseStopped)
 

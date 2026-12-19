@@ -70,7 +70,6 @@ type idFixtures struct {
 	skillDel                string
 	projectSkill            string
 	projectSkillDel         string
-	chatTriggerBinding      string
 	skillRegistry           string
 	template                string
 	templateDel             string
@@ -1091,13 +1090,12 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 
 	// Inbox, conversation and notification records of the dev user.
 	f.inbox = seedInboxRecords(t, ctx, s, DevUserID, f.project, f.agent)
-	chatBinding := &store.ChatTriggerBinding{
-		ProjectID:      f.project,
-		ConversationID: f.inbox.groupConversation,
-		BoundBy:        DevUserID,
-	}
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, chatBinding))
-	f.chatTriggerBinding = chatBinding.ID
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID:     f.project,
+		GroupEnabled:  true,
+		DirectEnabled: false,
+		UpdatedBy:     DevUserID,
+	}))
 	f.inbox.groupMessageAttachment = seedInboxMessageAttachment(t, ctx, srv, DevUserID, f.project, f.inbox.groupMessage)
 	f.chat = seedChatRecords(t, ctx, s, srv.webChatStore, DevUserID, f.project, f.chatTopic, f.agent, f.user)
 	f.userSkillInjection = seedUserSkillInjection(t, ctx, s, DevUserID)
@@ -1592,8 +1590,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/git/ssh-known-hosts":                       {"id": f.project},
 		"/api/v1/projects/{id}/git/ssh-known-hosts/scan":                  {"id": f.project},
 		"/api/v1/projects/{id}/trigger-sources/github":                    {"id": f.project},
-		"/api/v1/projects/{id}/trigger-sources/chat/bindings":             {"id": f.project},
-		"/api/v1/projects/{id}/trigger-sources/chat/bindings/{bindingId}": {"id": f.project, "bindingId": f.chatTriggerBinding},
+		"/api/v1/projects/{id}/trigger-sources/chat":                      {"id": f.project},
 		"/api/v1/projects/{id}/jira":                                      {"id": f.project},
 		"/api/v1/projects/{id}/jira/bindings":                             {"id": f.project},
 		"/api/v1/projects/{id}/jira/bindings/{jira_project_id}":           {"id": f.project, "jira_project_id": "10001"},

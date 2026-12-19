@@ -381,28 +381,16 @@ func (f ChatRetentionRunFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.V
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatRetentionRunMutation", m)
 }
 
-// The ChatTriggerBindingFunc type is an adapter to allow the use of ordinary
-// function as ChatTriggerBinding mutator.
-type ChatTriggerBindingFunc func(context.Context, *ent.ChatTriggerBindingMutation) (ent.Value, error)
+// The ChatTriggerProjectSourceFunc type is an adapter to allow the use of ordinary
+// function as ChatTriggerProjectSource mutator.
+type ChatTriggerProjectSourceFunc func(context.Context, *ent.ChatTriggerProjectSourceMutation) (ent.Value, error)
 
 // Mutate calls f(ctx, m).
-func (f ChatTriggerBindingFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
-	if mv, ok := m.(*ent.ChatTriggerBindingMutation); ok {
+func (f ChatTriggerProjectSourceFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ChatTriggerProjectSourceMutation); ok {
 		return f(ctx, mv)
 	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatTriggerBindingMutation", m)
-}
-
-// The ChatTriggerDirectOptInFunc type is an adapter to allow the use of ordinary
-// function as ChatTriggerDirectOptIn mutator.
-type ChatTriggerDirectOptInFunc func(context.Context, *ent.ChatTriggerDirectOptInMutation) (ent.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f ChatTriggerDirectOptInFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
-	if mv, ok := m.(*ent.ChatTriggerDirectOptInMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatTriggerDirectOptInMutation", m)
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatTriggerProjectSourceMutation", m)
 }
 
 // The CommandRequestFunc type is an adapter to allow the use of ordinary

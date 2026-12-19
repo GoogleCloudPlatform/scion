@@ -575,14 +575,14 @@ func (a *reactAction) Authorize(
 		if conv.Surface != "native" {
 			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSurface}, nil
 		}
-		binding, bErr := a.srv.store.GetChatTriggerBindingByConversation(ctx, conv.ID)
-		if bErr != nil {
-			if errors.Is(bErr, store.ErrNotFound) || errors.Is(bErr, store.ErrInvalidInput) {
+		src, sErr := a.srv.store.GetChatTriggerProjectSource(ctx, req.ProjectID)
+		if sErr != nil {
+			if errors.Is(sErr, store.ErrNotFound) || errors.Is(sErr, store.ErrInvalidInput) {
 				return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 			}
-			return nil, nil, fmt.Errorf("react action: load binding: %w", bErr)
+			return nil, nil, fmt.Errorf("react action: load chat trigger project source: %w", sErr)
 		}
-		if binding == nil || binding.ProjectID != req.ProjectID {
+		if src == nil || !src.GroupEnabled {
 			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 		}
 		if _, topicID, parseErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); parseErr == nil && topicID != "" {
@@ -613,14 +613,14 @@ func (a *reactAction) Authorize(
 		if strings.TrimSpace(addresseeAgentIDs[0]) != idA {
 			return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
 		}
-		optIn, optErr := a.srv.store.GetChatTriggerDirectOptIn(ctx, req.ProjectID)
-		if optErr != nil {
-			if errors.Is(optErr, store.ErrNotFound) || errors.Is(optErr, store.ErrInvalidInput) {
+		src, sErr := a.srv.store.GetChatTriggerProjectSource(ctx, req.ProjectID)
+		if sErr != nil {
+			if errors.Is(sErr, store.ErrNotFound) || errors.Is(sErr, store.ErrInvalidInput) {
 				return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 			}
-			return nil, nil, fmt.Errorf("react action: load direct opt-in: %w", optErr)
+			return nil, nil, fmt.Errorf("react action: load chat trigger project source: %w", sErr)
 		}
-		if optIn == nil || optIn.ProjectID != req.ProjectID {
+		if src == nil || !src.DirectEnabled {
 			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 		}
 		conversationKey = conv.ExternalRef

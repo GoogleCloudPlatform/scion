@@ -130,31 +130,31 @@ func doChatTriggerOracleReq(t *testing.T, srv *Server, user *store.User, method,
 }
 
 // TestChatTriggerFlagOff_ZeroStoreReadsAndRoutes404 pins triggers-arch GO #2:
-// when hub.chat_triggers is off (even with hub.triggers on), binding routes
+// when hub.chat_triggers is off (even with hub.triggers on), source routes
 // answer 404 and emitChatTriggerEvent performs zero store reads.
 func TestChatTriggerFlagOff_ZeroStoreReadsAndRoutes404(t *testing.T) {
 	srv, baseStore, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
 	setChatTriggerExperimentsForTest(t, srv, true, false)
 
-	bindPath := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat/bindings"
-	rr := doChatTriggerOracleReq(t, srv, owner, http.MethodGet, bindPath, nil)
+	sourcesPath := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat"
+	rr := doChatTriggerOracleReq(t, srv, owner, http.MethodGet, sourcesPath, nil)
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 
-	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodPost, bindPath, map[string]any{"conversationId": uuid.NewString()})
+	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodPut, sourcesPath, map[string]any{"group": true, "direct": false})
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 
-	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodDelete, bindPath+"/"+uuid.NewString(), nil)
+	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodDelete, sourcesPath, nil)
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 
 	// Construct a separate Server wrapping a HookStore with hub.chat_triggers off
 	// and verify emitChatTriggerEvent performs zero store reads.
-	var bindingLookups atomic.Int64
+	var sourceLookups atomic.Int64
 	var convLookups atomic.Int64
 	hs := &hubstorefakes.HookStore{
 		Store: baseStore,
-		OnGetChatTriggerBindingByConversation: func(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {
-			bindingLookups.Add(1)
-			return baseStore.GetChatTriggerBindingByConversation(ctx, conversationID)
+		OnGetChatTriggerProjectSource: func(ctx context.Context, projectID string) (*store.ChatTriggerProjectSource, error) {
+			sourceLookups.Add(1)
+			return baseStore.GetChatTriggerProjectSource(ctx, projectID)
 		},
 		OnGetConversation: func(ctx context.Context, id string) (*store.Conversation, error) {
 			convLookups.Add(1)
@@ -173,177 +173,100 @@ func TestChatTriggerFlagOff_ZeroStoreReadsAndRoutes404(t *testing.T) {
 		SenderKind:     "user",
 		SenderID:       owner.ID,
 	})
-	assert.Equal(t, int64(0), bindingLookups.Load(), "hub.chat_triggers off must perform zero binding lookups")
+	assert.Equal(t, int64(0), sourceLookups.Load(), "hub.chat_triggers off must perform zero project-source lookups")
 	assert.Equal(t, int64(0), convLookups.Load(), "hub.chat_triggers off must perform zero conversation lookups")
 }
 
-// TestChatTriggerBinding_AuthzMatrix is the R4-1 oracle test for conversation
-// binding authorization (r4-typed-trigger-env-design.v1.md §3.4 + A1.1/A1.4 + GO #3):
-//   - participant with trigger.create in conversation's project -> 201 Created, listable, deletable
-//   - participant without trigger.create -> 403 Forbidden
-//   - non-participant with trigger.create -> 403 Forbidden on POST
-//   - agent principal -> 403 Forbidden on POST/DELETE
-//   - cross-project binding (project != conversation.project_id [D3]) -> 400 refused
-//   - direct (1:1) conversation -> 409 conversation_not_bindable
-//   - unknown binding on DELETE -> 404
-//   - non-participant holding project trigger.delete -> 204 on DELETE (GO #3)
-func TestChatTriggerBinding_AuthzMatrix(t *testing.T) {
+// TestChatTriggerSources_AuthzMatrix verifies Rev 4 §2, Addendum A Rulings 2–5,
+// and SEC3R4-1A..4B for GET/PUT/DELETE /api/v1/projects/{id}/trigger-sources/chat
+// and uniform non-oracle refusal in authorizeChatTriggerSource.
+func TestChatTriggerSources_AuthzMatrix(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
-	srv, s, projA, projB, owner, viewer, outsider := newChatTriggerOracleServer(t)
+	srv, s, projA, projB, owner, viewer, projAdmin := newChatTriggerOracleServer(t)
 
-	groupConv := &store.Conversation{
-		ID:          uuid.NewString(),
-		Kind:        "group",
-		Surface:     "native",
-		ExternalRef: "thread:" + projA.ID + ":ops-group",
-		ProjectID:   &projA.ID,
-		DriftState:  "active",
-	}
-	require.NoError(t, s.CreateConversation(ctx, groupConv))
-	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
-		ID:             uuid.NewString(),
-		ConversationID: groupConv.ID,
-		PrincipalKind:  "user",
-		PrincipalID:    owner.ID,
-		Role:           "member",
-		JoinedAt:       now,
-	}))
-	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
-		ID:             uuid.NewString(),
-		ConversationID: groupConv.ID,
-		PrincipalKind:  "user",
-		PrincipalID:    viewer.ID,
-		Role:           "member",
-		JoinedAt:       now,
-	}))
-
-	directConv := &store.Conversation{
-		ID:          uuid.NewString(),
-		Kind:        "direct",
-		Surface:     "native",
-		ExternalRef: "dm:user:" + owner.ID + ":user:" + viewer.ID,
-		DriftState:  "active",
-	}
-	require.NoError(t, s.CreateConversation(ctx, directConv))
-	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
-		ID:             uuid.NewString(),
-		ConversationID: directConv.ID,
-		PrincipalKind:  "user",
-		PrincipalID:    owner.ID,
-		Role:           "member",
-		JoinedAt:       now,
-	}))
-	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
-		ID:             uuid.NewString(),
-		ConversationID: directConv.ID,
-		PrincipalKind:  "user",
-		PrincipalID:    viewer.ID,
-		Role:           "member",
-		JoinedAt:       now,
-	}))
-
-	bindPathA := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat/bindings"
-	bindPathB := "/api/v1/projects/" + projB.ID + "/trigger-sources/chat/bindings"
-
-	// 1. Participant without trigger.create -> 403.
-	rr := doChatTriggerOracleReq(t, srv, viewer, http.MethodPost, bindPathA, map[string]any{"conversationId": groupConv.ID})
-	assert.Equal(t, http.StatusForbidden, rr.Code, "participant without trigger.create must be refused 403; body=%s", rr.Body.String())
-
-	// 2. Non-participant with trigger.create -> 404 (M1: no existence oracle on POST).
-	rr = doChatTriggerOracleReq(t, srv, outsider, http.MethodPost, bindPathA, map[string]any{"conversationId": groupConv.ID})
-	assert.Equal(t, http.StatusNotFound, rr.Code, "non-participant with trigger.create must receive 404 (no existence oracle); body=%s", rr.Body.String())
-
-	// 2b. M1 POST probing: missing UUID, other-user DM, and other-project group all answer 404 for non-participant with trigger.create.
-	nonMember := &store.User{ID: uuid.NewString(), Email: "stranger-m1@example.com", DisplayName: "Stranger M1", Role: store.UserRoleMember, Status: "active", Created: now}
-	require.NoError(t, s.CreateUser(ctx, nonMember))
-	otherGroupB := &store.Conversation{
-		ID: uuid.NewString(), Kind: "group", Surface: "native",
-		ExternalRef: "thread:" + projB.ID + ":secret-b", ProjectID: &projB.ID, DriftState: "active",
-	}
-	require.NoError(t, s.CreateConversation(ctx, otherGroupB))
-	assert.Equal(t, http.StatusNotFound, doChatTriggerOracleReq(t, srv, outsider, http.MethodPost, bindPathA, map[string]any{"conversationId": uuid.NewString()}).Code, "missing UUID must answer 404")
-	assert.Equal(t, http.StatusNotFound, doChatTriggerOracleReq(t, srv, outsider, http.MethodPost, bindPathA, map[string]any{"conversationId": directConv.ID}).Code, "other-user DM must answer 404 to non-participant")
-	assert.Equal(t, http.StatusNotFound, doChatTriggerOracleReq(t, srv, outsider, http.MethodPost, bindPathA, map[string]any{"conversationId": otherGroupB.ID}).Code, "other-project group must answer 404 to non-participant")
-
-	// 3. Agent principal -> 403 on POST and DELETE (triggers-arch GO #3 + rev10048 R4).
-	agIdent := &agentIdentityWrapper{
-		AgentTokenClaims: &AgentTokenClaims{
-			ProjectID: projA.ID,
-			Scopes:    []AgentTokenScope{ScopeAgentNotify},
-		},
-	}
-	agIdent.Subject = uuid.NewString()
-	{
-		var buf bytes.Buffer
-		require.NoError(t, json.NewEncoder(&buf).Encode(map[string]any{"conversationId": groupConv.ID}))
-		req := httptest.NewRequest(http.MethodPost, bindPathA, &buf)
-		req.Header.Set("Content-Type", "application/json")
-		req = req.WithContext(contextWithIdentity(req.Context(), agIdent))
-		rec := httptest.NewRecorder()
-		srv.mux.ServeHTTP(rec, req)
-		assert.Equal(t, http.StatusForbidden, rec.Code, "agent principal must be refused 403 on bind; body=%s", rec.Body.String())
-
-		delReq := httptest.NewRequest(http.MethodDelete, bindPathA+"/"+groupConv.ID, nil)
-		delReq = delReq.WithContext(contextWithIdentity(delReq.Context(), agIdent))
-		delRec := httptest.NewRecorder()
-		srv.mux.ServeHTTP(delRec, delReq)
-		assert.Equal(t, http.StatusForbidden, delRec.Code, "R4: agent principal must be refused 403 on unbind; body=%s", delRec.Body.String())
-	}
-
-	// 4. Cross-project binding [D3]: projB != groupConv.ProjectID (projA) -> 400.
-	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodPost, bindPathB, map[string]any{"conversationId": groupConv.ID})
-	assert.Equal(t, http.StatusBadRequest, rr.Code, "cross-project binding must be refused 400; body=%s", rr.Body.String())
-	assert.Contains(t, rr.Body.String(), "conversation_project_mismatch")
-
-	// 5. Direct / non-group conversations ("direct" and legacy/unknown "dm" kind, O2) -> 409 conversation_not_bindable (A1.1).
-	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodPost, bindPathA, map[string]any{"conversationId": directConv.ID})
-	assert.Equal(t, http.StatusConflict, rr.Code, "direct conversation must be refused 409; body=%s", rr.Body.String())
-	assert.Contains(t, rr.Body.String(), "conversation_not_bindable")
-
-	{
-		// Exercise positive mapHubConversationKind(conv.Kind) == "group" check on a
-		// legacy "dm" / unknown kind without triggering ent's enum validator.
-		nonGroupSrv := &Server{
-			store: &hubstorefakes.HookStore{
-				Store: s,
-				OnGetConversation: func(ctx context.Context, id string) (*store.Conversation, error) {
-					if id == groupConv.ID {
-						return &store.Conversation{
-							ID:        groupConv.ID,
-							Kind:      "dm",
-							Surface:   "native",
-							ProjectID: &projA.ID,
-						}, nil
-					}
-					return s.GetConversation(ctx, id)
-				},
-			},
-			experiments:  srv.experiments,
-			authzService: srv.authzService,
+	setDirectExp := func(direct bool) {
+		var active []experiments.Experiment
+		for _, e := range srv.experimentRegistry().All() {
+			switch e.Name {
+			case experiments.Triggers, experiments.ChatTriggers, experiments.WebChatReactions:
+				e.Default = true
+			case experiments.ChatTriggersDirect:
+				e.Default = direct
+			}
+			active = append(active, e)
 		}
-		var buf bytes.Buffer
-		require.NoError(t, json.NewEncoder(&buf).Encode(map[string]any{"conversationId": groupConv.ID}))
-		req := httptest.NewRequest(http.MethodPost, bindPathA, &buf)
-		req.Header.Set("Content-Type", "application/json")
-		req = req.WithContext(contextWithIdentity(req.Context(), NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "session")))
-		rec := httptest.NewRecorder()
-		nonGroupSrv.createChatTriggerBinding(rec, req, projA.ID)
-		assert.Equal(t, http.StatusConflict, rec.Code, "O2: non-group (dm) conversation must be refused 409; body=%s", rec.Body.String())
-		assert.Contains(t, rec.Body.String(), "conversation_not_bindable")
+		srv.experiments = experiments.NewRegistry(active)
+	}
+	setDirectExp(false)
+
+	mkUserWithProjectRole := func(email, displayName, sysRole, projRole string) *store.User {
+		u := &store.User{
+			ID:          uuid.NewString(),
+			Email:       email,
+			DisplayName: displayName,
+			Role:        sysRole,
+			Status:      "active",
+			Created:     now,
+		}
+		require.NoError(t, s.CreateUser(ctx, u))
+		if projRole != "" {
+			rd, err := s.GetRoleDefinitionByName(ctx, projRole, store.RoleScopeProject)
+			require.NoError(t, err)
+			_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+				RoleDefinitionID: rd.ID,
+				PrincipalType:    store.RoleBindingPrincipalUser,
+				PrincipalID:      u.ID,
+				ScopeType:        store.RoleScopeProject,
+				ScopeID:          projA.ID,
+				CreatedBy:        owner.ID,
+				CreatedAt:        now,
+			})
+			require.NoError(t, err)
+		}
+		return u
 	}
 
-	// 6. Participant with trigger.create in conversation's project -> 201 Created.
-	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodPost, bindPathA, map[string]any{"conversationId": groupConv.ID})
-	require.Equal(t, http.StatusCreated, rr.Code, "authorized participant must bind group conversation; body=%s", rr.Body.String())
+	projOwner := mkUserWithProjectRole("proj-owner-r4@example.com", "Proj Owner R4", store.UserRoleMember, store.ProjectRoleOwner)
+	projMember := mkUserWithProjectRole("proj-member-r4@example.com", "Proj Member R4", store.UserRoleMember, store.ProjectRoleMember)
+	projVisitor := mkUserWithProjectRole("proj-visitor-r4@example.com", "Proj Visitor R4", store.UserRoleMember, store.ProjectRoleVisitor)
+	stranger := mkUserWithProjectRole("stranger-r4@example.com", "Stranger R4", store.UserRoleMember, "")
+	hubAdmin := mkUserWithProjectRole("hub-admin-pii@example.com", "Secret HubAdmin Name", store.UserRoleAdmin, "")
+	hubAdminRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: hubAdminRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      hubAdmin.ID,
+		ScopeType:        store.RoleScopeSystem,
+		ScopeID:          "",
+		CreatedBy:        owner.ID,
+		CreatedAt:        now,
+	})
+	require.NoError(t, err)
 
-	// 7. List bindings returns the bound conversation for authorized user.
-	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodGet, bindPathA, nil)
-	require.Equal(t, http.StatusOK, rr.Code, "list bindings must return 200; body=%s", rr.Body.String())
-	assert.Contains(t, rr.Body.String(), groupConv.ID)
+	sourcesPathA := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat"
 
-	// 7b. H1: Agent GET isolation and project:read scope enforcement.
-	doAgentGet := func(agentProjID string, scopes []AgentTokenScope) *httptest.ResponseRecorder {
+	// 1. Fresh project (missing row): GET returns 200 {group:false, direct:false} with updatedBy/updatedAt omitted (Ruling 5 / SEC3R4-4B).
+	rr := doChatTriggerOracleReq(t, srv, viewer, http.MethodGet, sourcesPathA, nil)
+	require.Equal(t, http.StatusOK, rr.Code, "project-viewer GET must return 200; body=%s", rr.Body.String())
+	var rawMap map[string]any
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &rawMap))
+	assert.Equal(t, false, rawMap["group"])
+	assert.Equal(t, false, rawMap["direct"])
+	_, hasUpdatedBy := rawMap["updatedBy"]
+	_, hasUpdatedAt := rawMap["updatedAt"]
+	assert.False(t, hasUpdatedBy, "updatedBy must be omitted when no row exists")
+	assert.False(t, hasUpdatedAt, "updatedAt must be omitted when no row exists")
+
+	// 2. GET authz matrix (SEC3R4-4A).
+	for _, u := range []*store.User{owner, hubAdmin, projOwner, projAdmin, projMember, viewer} {
+		assert.Equal(t, http.StatusOK, doChatTriggerOracleReq(t, srv, u, http.MethodGet, sourcesPathA, nil).Code, "GET should be 200 for %s", u.Email)
+	}
+	assert.Equal(t, http.StatusForbidden, doChatTriggerOracleReq(t, srv, projVisitor, http.MethodGet, sourcesPathA, nil).Code, "project-visitor GET must be 403")
+	assert.Equal(t, http.StatusForbidden, doChatTriggerOracleReq(t, srv, stranger, http.MethodGet, sourcesPathA, nil).Code, "stranger GET must be 403")
+
+	doAgentReq := func(method, path, agentProjID string, scopes []AgentTokenScope, body any) *httptest.ResponseRecorder {
 		ag := &agentIdentityWrapper{
 			AgentTokenClaims: &AgentTokenClaims{
 				ProjectID: agentProjID,
@@ -351,97 +274,236 @@ func TestChatTriggerBinding_AuthzMatrix(t *testing.T) {
 			},
 		}
 		ag.Subject = uuid.NewString()
-		req := httptest.NewRequest(http.MethodGet, bindPathA, nil)
+		var buf bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		req = req.WithContext(contextWithIdentity(req.Context(), ag))
 		rec := httptest.NewRecorder()
 		srv.mux.ServeHTTP(rec, req)
 		return rec
 	}
-	assert.Equal(t, http.StatusForbidden, doAgentGet(projB.ID, []AgentTokenScope{ScopeProjectRead}).Code, "H1: cross-project agent with project:read must be refused 403")
-	assert.Equal(t, http.StatusForbidden, doAgentGet(projB.ID, nil).Code, "H1: cross-project scope-less agent must be refused 403")
-	assert.Equal(t, http.StatusForbidden, doAgentGet(projA.ID, []AgentTokenScope{ScopeAgentNotify}).Code, "H1: same-project agent without project:read must be refused 403")
-	sameProjReadRec := doAgentGet(projA.ID, []AgentTokenScope{ScopeProjectRead})
-	assert.Equal(t, http.StatusOK, sameProjReadRec.Code, "H1: same-project agent with project:read must return 200; body=%s", sameProjReadRec.Body.String())
-	assert.Contains(t, sameProjReadRec.Body.String(), groupConv.ID)
+	assert.Equal(t, http.StatusForbidden, doAgentReq(http.MethodGet, sourcesPathA, projB.ID, []AgentTokenScope{ScopeProjectRead}, nil).Code)
+	assert.Equal(t, http.StatusForbidden, doAgentReq(http.MethodGet, sourcesPathA, projA.ID, []AgentTokenScope{ScopeAgentNotify}, nil).Code)
+	assert.Equal(t, http.StatusOK, doAgentReq(http.MethodGet, sourcesPathA, projA.ID, []AgentTokenScope{ScopeProjectRead}, nil).Code)
 
-	// 7c. L2: Scoped UAT coverage (project-boundary, hub-boundary, missing scope, wrong-project boundary).
+	// 3. PUT/DELETE role & principal matrix (SEC3R4-1A).
+	for _, u := range []*store.User{projMember, viewer, projVisitor, stranger} {
+		assert.Equal(t, http.StatusForbidden, doChatTriggerOracleReq(t, srv, u, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": false}).Code, "PUT must be 403 for %s", u.Email)
+		assert.Equal(t, http.StatusForbidden, doChatTriggerOracleReq(t, srv, u, http.MethodDelete, sourcesPathA, nil).Code, "DELETE must be 403 for %s", u.Email)
+	}
+	assert.Equal(t, http.StatusForbidden, doAgentReq(http.MethodPut, sourcesPathA, projA.ID, []AgentTokenScope{ScopeProjectRead}, map[string]any{"group": true, "direct": false}).Code)
+	assert.Equal(t, http.StatusForbidden, doAgentReq(http.MethodDelete, sourcesPathA, projA.ID, []AgentTokenScope{ScopeProjectRead}, nil).Code)
+
+	// 4. Ruling 3 / SEC3R4-1C: PUT direct:true while hub.chat_triggers_direct is off -> 400 ValidationError naming experiment.
+	rr = doChatTriggerOracleReq(t, srv, hubAdmin, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": true})
+	assert.Equal(t, http.StatusBadRequest, rr.Code, "PUT direct:true with experiment off must return 400; body=%s", rr.Body.String())
+	assert.Contains(t, rr.Body.String(), experiments.ChatTriggersDirect)
+	_, err = s.GetChatTriggerProjectSource(ctx, projA.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "refused PUT must not persist a row")
+
+	// 5. Ruling 2: no-op PUT (false, false when no row) -> 200, NO audit record, NO row written.
+	rr = doChatTriggerOracleReq(t, srv, hubAdmin, http.MethodPut, sourcesPathA, map[string]any{"group": false, "direct": false})
+	assert.Equal(t, http.StatusOK, rr.Code)
+	audits, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{TargetID: projA.ID})
+	require.NoError(t, err)
+	assert.Empty(t, audits, "no-op PUT must emit zero audit records")
+
+	// 6. Hub-admin PUT {group: true, direct: false} -> 200, durable audit emitted,
+	// GET as project-viewer returns opaque UUID updatedBy without PII (Ruling 5 / SEC3R4-4B).
+	rr = doChatTriggerOracleReq(t, srv, hubAdmin, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": false})
+	require.Equal(t, http.StatusOK, rr.Code, "hub-admin PUT group:true must succeed; body=%s", rr.Body.String())
+	rr = doChatTriggerOracleReq(t, srv, viewer, http.MethodGet, sourcesPathA, nil)
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Contains(t, rr.Body.String(), hubAdmin.ID)
+	assert.NotContains(t, rr.Body.String(), hubAdmin.Email)
+	assert.NotContains(t, rr.Body.String(), hubAdmin.DisplayName)
+
+	audits, _, err = s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: mutationTypeChatTriggerSourcesUpdated, TargetID: projA.ID})
+	require.NoError(t, err)
+	require.Len(t, audits, 1)
+	assert.Contains(t, audits[0].AfterSummary, `"group_before":false`)
+	assert.Contains(t, audits[0].AfterSummary, `"group_after":true`)
+
+	// No-op PUT with same flags (true, false) writes NO additional audit record.
+	rr = doChatTriggerOracleReq(t, srv, projAdmin, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": false})
+	require.Equal(t, http.StatusOK, rr.Code)
+	audits, _, err = s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: mutationTypeChatTriggerSourcesUpdated, TargetID: projA.ID})
+	require.NoError(t, err)
+	assert.Len(t, audits, 1, "no-op PUT must not write a second audit record")
+
+	// 7. Enable hub.chat_triggers_direct, PUT {group:true, direct:true} as project-owner,
+	// verify GET reports direct:false when experiment is toggled off (Ruling 3).
+	setDirectExp(true)
+	rr = doChatTriggerOracleReq(t, srv, projOwner, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": true})
+	require.Equal(t, http.StatusOK, rr.Code, "project-owner PUT {true,true} must succeed; body=%s", rr.Body.String())
+
+	setDirectExp(false)
+	rr = doChatTriggerOracleReq(t, srv, viewer, http.MethodGet, sourcesPathA, nil)
+	require.Equal(t, http.StatusOK, rr.Code)
+	var clampedResp ChatTriggerSourcesResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &clampedResp))
+	assert.True(t, clampedResp.Group)
+	assert.False(t, clampedResp.Direct, "Ruling 3: GET must report direct:false while hub.chat_triggers_direct is off")
+	setDirectExp(true)
+
+	// 8. Ruling 2 / SEC3R4-1D per-kind purge matrix.
+	seedChatEvFire := func(convID, convKind string) string {
+		ev := &store.TriggerEvent{
+			ID: uuid.NewString(), ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat,
+			SourceID: convID, Type: "chat.message.text", Subject: "chat:" + convID,
+			DedupKey: uuid.NewString(), OccurredAt: now, ReceivedAt: now,
+			Attributes: map[string]string{"conversation_kind": convKind},
+			Payload:    `{"body":"hi"}`, Facts: `{"message":{"kind":"text","body":"hi"}}`,
+			Origin: "user", Status: store.TriggerEventStatusProcessed, CreatedAt: now,
+		}
+		require.NoError(t, s.CreateTriggerEvent(ctx, ev))
+		return ev.ID
+	}
+	grpEvID := seedChatEvFire(uuid.NewString(), "group")
+	dmEv1ID := seedChatEvFire(uuid.NewString(), "direct")
+	dmEv2ID := seedChatEvFire(uuid.NewString(), "direct")
+
+	// PUT {group: true, direct: false} (direct true->false): purges direct events, preserves group event.
+	rr = doChatTriggerOracleReq(t, srv, projAdmin, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": false})
+	require.Equal(t, http.StatusOK, rr.Code)
+	_, err = s.GetTriggerEvent(ctx, dmEv1ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "direct true->false must purge direct event 1")
+	_, err = s.GetTriggerEvent(ctx, dmEv2ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "direct true->false must purge direct event 2")
+	_, err = s.GetTriggerEvent(ctx, grpEvID)
+	assert.NoError(t, err, "direct true->false must preserve group event")
+
+	// PUT {group: false, direct: false} (group true->false): does NOT purge group event (Ruling 2).
+	rr = doChatTriggerOracleReq(t, srv, projAdmin, http.MethodPut, sourcesPathA, map[string]any{"group": false, "direct": false})
+	require.Equal(t, http.StatusOK, rr.Code)
+	_, err = s.GetTriggerEvent(ctx, grpEvID)
+	assert.NoError(t, err, "group true->false must NOT purge group event")
+
+	// Re-enable both, seed a new direct event, then DELETE -> purges direct event, preserves group event, writes deleted audit.
+	rr = doChatTriggerOracleReq(t, srv, projOwner, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": true})
+	require.Equal(t, http.StatusOK, rr.Code)
+	dmEv3ID := seedChatEvFire(uuid.NewString(), "direct")
+	rr = doChatTriggerOracleReq(t, srv, projOwner, http.MethodDelete, sourcesPathA, nil)
+	require.Equal(t, http.StatusOK, rr.Code)
+	_, err = s.GetTriggerEvent(ctx, dmEv3ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "DELETE with direct=true must purge direct event")
+	_, err = s.GetTriggerEvent(ctx, grpEvID)
+	assert.NoError(t, err, "DELETE must preserve group event")
+	delAudits, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: mutationTypeChatTriggerSourcesDeleted, TargetID: projA.ID})
+	require.NoError(t, err)
+	require.Len(t, delAudits, 1)
+
+	// 9. Scoped UAT coverage (SEC3R4-1A & SEC3R4-4A).
 	if srv.uatService != nil {
 		mintProj := func(targetProjID string, scopes ...string) string {
 			key, _, mErr := srv.uatService.CreateTokenWithParams(rs4MintContext(owner.ID), CreateTokenParams{
-				UserID: owner.ID, Name: "chat-bind-proj-" + uuid.NewString()[:8], Boundary: projectBoundary(targetProjID), Scopes: scopes,
+				UserID: owner.ID, Name: "chat-src-proj-" + uuid.NewString()[:8], Boundary: projectBoundary(targetProjID), Scopes: scopes,
 			})
 			require.NoError(t, mErr)
 			return key
 		}
-		mintHub := func(scopes ...string) string {
-			key, _, mErr := srv.uatService.CreateTokenWithParams(rs4MintContext(owner.ID), CreateTokenParams{
-				UserID: owner.ID, Name: "chat-bind-hub-" + uuid.NewString()[:8], Boundary: hubBoundary(), Scopes: scopes,
-			})
-			require.NoError(t, mErr)
-			return key
-		}
+		projReadTok := mintProj(projA.ID, "project:read")
+		projManageTok := mintProj(projA.ID, "trigger:chat_manage")
+		otherProjTok := mintProj(projB.ID, "project:read", "trigger:chat_manage")
 
-		projReadTok := mintProj(projA.ID, "trigger:read")
-		projCreateTok := mintProj(projA.ID, "trigger:create")
-		projDeleteTok := mintProj(projA.ID, "trigger:delete")
-		otherProjAllTok := mintProj(projB.ID, "trigger:read", "trigger:create", "trigger:delete")
-		hubReadTok := mintHub("trigger:read")
-		hubUnrelatedTok := mintHub("template:read")
-
-		// GET requires trigger:read on covering boundary.
-		assert.Equal(t, http.StatusOK, doRequestWithToken(t, srv, projReadTok, http.MethodGet, bindPathA, nil).Code)
-		assert.Equal(t, http.StatusOK, doRequestWithToken(t, srv, hubReadTok, http.MethodGet, bindPathA, nil).Code)
-		assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, projCreateTok, http.MethodGet, bindPathA, nil).Code)
-		assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, otherProjAllTok, http.MethodGet, bindPathA, nil).Code)
-		assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, hubUnrelatedTok, http.MethodGet, bindPathA, nil).Code)
-
-		// POST requires trigger:create on covering boundary.
-		uatConv := &store.Conversation{
-			ID: uuid.NewString(), Kind: "group", Surface: "native",
-			ExternalRef: "thread:" + projA.ID + ":uat-group", ProjectID: &projA.ID, DriftState: "active",
-		}
-		require.NoError(t, s.CreateConversation(ctx, uatConv))
-		require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
-			ID: uuid.NewString(), ConversationID: uatConv.ID, PrincipalKind: "user", PrincipalID: owner.ID, Role: "member", JoinedAt: now,
-		}))
-		assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, projReadTok, http.MethodPost, bindPathA, map[string]any{"conversationId": uatConv.ID}).Code)
-		assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, otherProjAllTok, http.MethodPost, bindPathA, map[string]any{"conversationId": uatConv.ID}).Code)
-		assert.Equal(t, http.StatusCreated, doRequestWithToken(t, srv, projCreateTok, http.MethodPost, bindPathA, map[string]any{"conversationId": uatConv.ID}).Code)
-
-		// DELETE requires trigger:delete (or participant + trigger:create) on covering boundary.
-		assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, projReadTok, http.MethodDelete, bindPathA+"/"+uatConv.ID, nil).Code)
-		assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, otherProjAllTok, http.MethodDelete, bindPathA+"/"+uatConv.ID, nil).Code)
-		assert.Equal(t, http.StatusNoContent, doRequestWithToken(t, srv, projDeleteTok, http.MethodDelete, bindPathA+"/"+uatConv.ID, nil).Code)
+		assert.Equal(t, http.StatusOK, doRequestWithToken(t, srv, projReadTok, http.MethodGet, sourcesPathA, nil).Code)
+		assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, otherProjTok, http.MethodGet, sourcesPathA, nil).Code)
+		assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, projReadTok, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": false}).Code)
+		assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, otherProjTok, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": false}).Code)
+		assert.Equal(t, http.StatusOK, doRequestWithToken(t, srv, projManageTok, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": false}).Code)
+		assert.Equal(t, http.StatusOK, doRequestWithToken(t, srv, projManageTok, http.MethodDelete, sourcesPathA, nil).Code)
 	}
 
-	// 8. Delete unknown binding -> 404 for authorized caller; M1: non-member receives 403 identically for unknown and bound (no oracle).
-	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodDelete, bindPathA+"/"+uuid.NewString(), nil)
-	assert.Equal(t, http.StatusNotFound, rr.Code)
-	assert.Equal(t, http.StatusForbidden, doChatTriggerOracleReq(t, srv, nonMember, http.MethodDelete, bindPathA+"/"+uuid.NewString(), nil).Code, "M1: non-member DELETE unknown must answer 403")
-	assert.Equal(t, http.StatusForbidden, doChatTriggerOracleReq(t, srv, nonMember, http.MethodDelete, bindPathA+"/"+groupConv.ID, nil).Code, "M1: non-member DELETE bound must answer 403 (same as unknown)")
+	// 10. Ruling 4 / SEC3R4-2B & 2C: uniform non-oracle 404 on authorizeChatTriggerSource.
+	projBGroup := &store.Conversation{
+		ID: uuid.NewString(), Kind: "group", Surface: "native",
+		ExternalRef: "thread:" + projB.ID + ":secret-b", ProjectID: &projB.ID, DriftState: "active",
+	}
+	require.NoError(t, s.CreateConversation(ctx, projBGroup))
 
-	// 9. M1: Non-participant project admin (holds trigger.create, lacks trigger.delete) -> 404 on DELETE (same as missing);
-	// non-participant project owner (holds trigger.delete) -> 204 (GO #3).
-	rr = doChatTriggerOracleReq(t, srv, outsider, http.MethodDelete, bindPathA+"/"+groupConv.ID, nil)
-	assert.Equal(t, http.StatusNotFound, rr.Code, "M1: non-participant lacking trigger.delete must answer 404 (no existence oracle); body=%s", rr.Body.String())
-
-	projOwner := &store.User{ID: uuid.NewString(), Email: "proj-owner@example.com", DisplayName: "Proj Owner", Role: store.UserRoleMember, Status: "active", Created: now}
-	require.NoError(t, s.CreateUser(ctx, projOwner))
-	ownerRD, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	agentA := &store.Agent{
+		ID: uuid.NewString(), Slug: "ag-r4", Name: "Ag R4", ProjectID: projA.ID, Phase: "running", CreatedBy: owner.ID,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agentA))
+	dmKey, err := messages.DMConversationKey("agent", agentA.ID, "user", owner.ID)
 	require.NoError(t, err)
-	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
-		RoleDefinitionID: ownerRD.ID,
-		PrincipalType:    store.RoleBindingPrincipalUser,
-		PrincipalID:      projOwner.ID,
-		ScopeType:        store.RoleScopeProject,
-		ScopeID:          projA.ID,
-		CreatedBy:        owner.ID,
-		CreatedAt:        now,
+	dmConv := &store.Conversation{
+		ID: uuid.NewString(), Kind: "direct", Surface: "native", ExternalRef: dmKey, DriftState: "active",
+	}
+	require.NoError(t, s.CreateConversation(ctx, dmConv))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: uuid.NewString(), ConversationID: dmConv.ID, PrincipalKind: "user", PrincipalID: owner.ID, Role: "member", JoinedAt: now,
+	}))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: uuid.NewString(), ConversationID: dmConv.ID, PrincipalKind: "agent", PrincipalID: agentA.ID, Role: "member", JoinedAt: now,
+	}))
+
+	triggersPathA := "/api/v1/projects/" + projA.ID + "/triggers"
+	mkMsgTrigger := func(name, sourceID string) map[string]any {
+		return map[string]any{
+			"name":   name,
+			"source": map[string]any{"kind": store.TriggerSourceKindChat, "id": sourceID},
+			"match":  map[string]any{"types": []string{"chat.message.text"}},
+			"action": map[string]any{"type": store.TriggerActionMessage, "agentId": agentA.ID, "message": "hi"},
+		}
+	}
+
+	r1 := doChatTriggerOracleReq(t, srv, projMember, http.MethodPost, triggersPathA, mkMsgTrigger("probe-1", uuid.NewString()))
+	r2 := doChatTriggerOracleReq(t, srv, projMember, http.MethodPost, triggersPathA, mkMsgTrigger("probe-2", projBGroup.ID))
+	r3 := doChatTriggerOracleReq(t, srv, projMember, http.MethodPost, triggersPathA, mkMsgTrigger("probe-3", dmConv.ID))
+	assert.Equal(t, http.StatusNotFound, r1.Code)
+	assert.Equal(t, r1.Code, r2.Code)
+	assert.Equal(t, r1.Code, r3.Code)
+	assert.JSONEq(t, r1.Body.String(), r2.Body.String(), "nonexistent vs ProjB group must return identical 404")
+	assert.JSONEq(t, r1.Body.String(), r3.Body.String(), "nonexistent vs ProjA DM must return identical 404")
+
+	// Empty source.id succeeds as dormant trigger while both flags remain false (SEC3R4-2C).
+	dormantRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, triggersPathA, mkMsgTrigger("dormant-proj-wide", ""))
+	assert.Equal(t, http.StatusCreated, dormantRR.Code, "dormant empty source.id must succeed with flags off; body=%s", dormantRR.Body.String())
+	_, err = s.GetChatTriggerProjectSource(ctx, projA.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "dormant trigger create must leave flags off")
+
+	// DM user participant with react-only trigger while direct_enabled=false -> 400 with `--direct` hint, never enables implicitly.
+	reactDM := map[string]any{
+		"name":   "dm-react-hint",
+		"source": map[string]any{"kind": store.TriggerSourceKindChat, "id": dmConv.ID},
+		"match":  map[string]any{"types": []string{"chat.message.text"}},
+		"action": map[string]any{"type": store.TriggerActionReact, "emoji": "👍"},
+	}
+	dmHintRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, triggersPathA, reactDM)
+	assert.Equal(t, http.StatusBadRequest, dmHintRR.Code, "DM react create while direct_enabled=false must return 400; body=%s", dmHintRR.Body.String())
+	assert.Contains(t, dmHintRR.Body.String(), "scion trigger chat enable --direct")
+	_, err = s.GetChatTriggerProjectSource(ctx, projA.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "DM hint refusal must never enable implicitly")
+
+	// 11. SEC3R4-1C [D3]: with group_enabled=true on projA, a projectless legacy group
+	// (conv.ProjectID == nil) and a Project B group emit 0 events in Project A.
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID: projA.ID, GroupEnabled: true, DirectEnabled: false, UpdatedBy: owner.ID,
+	}))
+	projectlessGroup := &store.Conversation{
+		ID: uuid.NewString(), Kind: "group", Surface: "native",
+		ExternalRef: "thread:legacy-projectless-" + uuid.NewString()[:8], DriftState: "active",
+	}
+	require.NoError(t, s.CreateConversation(ctx, projectlessGroup))
+	srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID: projA.ID, ConversationID: projectlessGroup.ID, MessageID: uuid.NewString(),
+		Body: "projectless legacy group", SenderKind: "user", SenderID: owner.ID,
 	})
-	require.NoError(t, err)
-
-	rr = doChatTriggerOracleReq(t, srv, projOwner, http.MethodDelete, bindPathA+"/"+groupConv.ID, nil)
-	assert.Equal(t, http.StatusNoContent, rr.Code, "non-participant project owner holding trigger.delete must unbind; body=%s", rr.Body.String())
+	srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID: projA.ID, ConversationID: projBGroup.ID, MessageID: uuid.NewString(),
+		Body: "project B group", SenderKind: "user", SenderID: owner.ID,
+	})
+	for _, cid := range []string{projectlessGroup.ID, projBGroup.ID} {
+		evs, listErr := s.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat, SourceID: cid}, store.ListOptions{Limit: 10})
+		require.NoError(t, listErr)
+		assert.Empty(t, evs.Items, "[D3]: conversation %s must emit 0 events in projA", cid)
+	}
 }
 
 // TestChatTriggerEmission_Invariants is the R4-1 oracle + e2e test for group
@@ -500,14 +562,15 @@ func TestChatTriggerEmission_Invariants(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, evs.Items, "unbound conversation must emit zero trigger_events")
 
-	// 2. Bind conversation, create a target agent + active chat trigger (with
+	// 2. Enable group chat trigger source, create a target agent + active chat trigger (with
 	// real InitiatorAttribution and offline="queue" for live e2e delivery, R2),
 	// and post a message with an @email mention [D2].
-	bindPath := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat/bindings"
-	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodPost, bindPath, map[string]any{
-		"conversationId": groupConv.ID,
+	sourcesPath := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat"
+	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodPut, sourcesPath, map[string]any{
+		"group":  true,
+		"direct": false,
 	})
-	require.Equal(t, http.StatusCreated, rr.Code, "binding must succeed; body=%s", rr.Body.String())
+	require.Equal(t, http.StatusOK, rr.Code, "enabling group chat source must succeed; body=%s", rr.Body.String())
 
 	recDisp := &recordingDispatcher{}
 	srv.SetDispatcher(recDisp)
@@ -744,9 +807,9 @@ func TestChatTriggerEmission_Invariants(t *testing.T) {
 	assert.Equal(t, trigger.CandidateReasonAgentMessagesExcluded, agentEvalRes.Candidates[0].Reason)
 	assert.Equal(t, trigger.CandidateOutcomeMatched, agentEvalRes.Candidates[1].Outcome)
 
-	// 6. Unbind conversation -> association auth fails closed on later evaluation (GO #3).
-	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodDelete, bindPath+"/"+groupConv.ID, nil)
-	require.Equal(t, http.StatusNoContent, rr.Code)
+	// 6. Disable group chat source -> association auth fails closed on later evaluation (GO #3).
+	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodDelete, sourcesPath, nil)
+	require.Equal(t, http.StatusOK, rr.Code)
 
 	unboundEvalRes, err := trigger.Evaluate(ctx, trigger.EvalInput{
 		Event:       trigger.FireEventFromStored(&userEv, nil),
@@ -830,9 +893,9 @@ func TestChatTriggerDeleteTopic_PurgesBindingsEventsFiresAndRefusesAuth(t *testi
 			}))
 		}
 
-		bindPath := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat/bindings"
-		rr := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, bindPath, map[string]any{"conversationId": conv.ID})
-		require.Equal(t, http.StatusCreated, rr.Code, "bind failed: %s", rr.Body.String())
+		sourcesPath := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat"
+		rr := doChatTriggerOracleReq(t, srv, owner, http.MethodPut, sourcesPath, map[string]any{"group": true, "direct": false})
+		require.Equal(t, http.StatusOK, rr.Code, "enable group chat source failed: %s", rr.Body.String())
 
 		rr = doChatTriggerOracleReq(t, srv, owner, http.MethodPost, "/api/v1/chat/conversations/"+topicID+"/messages", map[string]any{
 			"content": secretBody,
@@ -890,8 +953,6 @@ func TestChatTriggerDeleteTopic_PurgesBindingsEventsFiresAndRefusesAuth(t *testi
 	delResp := doChatTriggerOracleReq(t, srv, owner, http.MethodDelete, "/api/v1/chat/topics/"+topic1ID, nil)
 	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, delResp.Code, "delete topic failed: %s", delResp.Body.String())
 
-	_, bindErr := s.GetChatTriggerBinding(ctx, projA.ID, conv1.ID)
-	assert.ErrorIs(t, bindErr, store.ErrNotFound, "chat_trigger_binding must be deleted on topic delete")
 	remEvs, err := s.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat, SourceID: conv1.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	assert.Empty(t, remEvs.Items, "chat trigger_events must be deleted on topic delete")
@@ -907,8 +968,6 @@ func TestChatTriggerDeleteTopic_PurgesBindingsEventsFiresAndRefusesAuth(t *testi
 	delResp = doChatTriggerOracleReq(t, srv, owner, http.MethodDelete, "/api/v1/conversations/"+conv2.ID, nil)
 	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, delResp.Code, "delete conversation failed: %s", delResp.Body.String())
 
-	_, bindErr = s.GetChatTriggerBinding(ctx, projA.ID, conv2.ID)
-	assert.ErrorIs(t, bindErr, store.ErrNotFound, "chat_trigger_binding must be deleted on conversation delete")
 	remEvs, err = s.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat, SourceID: conv2.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	assert.Empty(t, remEvs.Items, "chat trigger_events must be deleted on conversation delete")
@@ -919,32 +978,14 @@ func TestChatTriggerDeleteTopic_PurgesBindingsEventsFiresAndRefusesAuth(t *testi
 	require.NoError(t, authErr)
 	assert.False(t, authOK, "authorizeChatEventSource must refuse after conversation delete")
 
-	// 3. Backstops: simulate post-commit cleanup failure by soft-deleting via webChatStore directly.
-	topic3ID, conv3, tr3, ev3 := createBoundTopicWithEventAndFire("backstop-route", "SECRET_BACKSTOP_BODY")
+	// 3. Backstop: soft-deleting a conversation via webChatStore directly still causes
+	// authorizeChatEventSource to re-load the conversation and refuse (H2 ruling).
+	topic3ID, _, _, ev3 := createBoundTopicWithEventAndFire("backstop-route", "SECRET_BACKSTOP_BODY")
 	require.NoError(t, srv.webChatStore.DeleteTopicWithOptions(ctx, topic3ID, DeleteTopicOptions{}))
 
-	// Even with the binding row still present, authorizeChatEventSource MUST re-load the conversation and refuse.
-	stillBound, err := s.GetChatTriggerBinding(ctx, projA.ID, conv3.ID)
-	require.NoError(t, err)
-	require.NotNil(t, stillBound)
 	authOK, authErr = authorizeChatEventSource(ctx, srv, &ev3)
 	require.NoError(t, authErr)
-	assert.False(t, authOK, "authorizeChatEventSource must refuse when conversation is soft-deleted even if binding row remains")
-
-	// Retention sweep must clean up the orphan binding, event, and fire.
-	maintRes, err := trigger.RunMaintenance(ctx, s, time.Now().UTC())
-	require.NoError(t, err)
-	assert.False(t, maintRes.ChatSweepSkipped, "production store must not skip orphan chat-binding sweep")
-	assert.Empty(t, maintRes.ChatSweepSkipReason)
-	assert.Equal(t, 1, maintRes.ChatBindingsPurged)
-	_, bindErr = s.GetChatTriggerBinding(ctx, projA.ID, conv3.ID)
-	assert.ErrorIs(t, bindErr, store.ErrNotFound)
-	remEvs, err = s.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat, SourceID: conv3.ID}, store.ListOptions{Limit: 10})
-	require.NoError(t, err)
-	assert.Empty(t, remEvs.Items)
-	remFires, err = s.ListTriggerFires(ctx, store.TriggerFireFilter{ProjectID: projA.ID, TriggerID: tr3.ID}, store.ListOptions{Limit: 10})
-	require.NoError(t, err)
-	assert.Empty(t, remFires.Items)
+	assert.False(t, authOK, "authorizeChatEventSource must refuse when conversation is soft-deleted")
 }
 
 func TestEmitChatTriggerEvent_ReplyIntentPreservesRequestForAgentRecipient(t *testing.T) {
@@ -963,12 +1004,10 @@ func TestEmitChatTriggerEvent_ReplyIntentPreservesRequestForAgentRecipient(t *te
 		CreatedAt:   now,
 	}
 	require.NoError(t, s.CreateConversation(ctx, groupConv))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             uuid.NewString(),
-		ProjectID:      projA.ID,
-		ConversationID: groupConv.ID,
-		BoundBy:        owner.ID,
-		CreatedAt:      now,
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID:    projA.ID,
+		GroupEnabled: true,
+		UpdatedBy:    owner.ID,
 	}))
 
 	targetAgent := &store.Agent{

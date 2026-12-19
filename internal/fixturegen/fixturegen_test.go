@@ -45,6 +45,7 @@ func TestFixtureCoverage(t *testing.T) {
 	t.Logf("fixture covers %d domain tables", report.TotalTables())
 	for _, c := range report.Counts {
 		assert.NotEqual(t, "decision_audits", c.Table, "retired decision audit table must be absent")
+		assert.NotEqual(t, "chat_trigger_bindings", c.Table, "retired chat_trigger_bindings table must be absent")
 		t.Logf("  %-32s %d row(s)", c.Table, c.Count)
 	}
 
@@ -358,20 +359,15 @@ func TestFixtureLoadable(t *testing.T) {
 	require.NoError(t, err, "usage_group_rollups_daily fixture row must be readable via UsageBudgetStore")
 	assert.Equal(t, int64(185), groupRollupSum.TokensSummable)
 
-	// The chat_trigger_bindings row must be readable through the real store
-	// adapter (field.UUID id, project_id, and conversation_id columns).
-	chatBinding, err := entadapter.NewTriggerStore(client).GetChatTriggerBinding(ctx, projectID, chatTriggerBindingID)
-	require.NoError(t, err, "chat_trigger_bindings fixture row must be readable via TriggerStore")
-	assert.Equal(t, groupConversationID, chatBinding.ConversationID)
-	assert.Equal(t, userID, chatBinding.BoundBy)
-
-	// The chat_trigger_direct_opt_ins row must be readable through the real store
+	// The chat_trigger_project_sources row must be readable through the real store
 	// adapter (field.UUID id and project_id columns).
-	directOptIn, err := entadapter.NewTriggerStore(client).GetChatTriggerDirectOptIn(ctx, projectID)
-	require.NoError(t, err, "chat_trigger_direct_opt_ins fixture row must be readable via TriggerStore")
-	assert.Equal(t, chatTriggerDirectOptInID, directOptIn.ID)
-	assert.Equal(t, projectID, directOptIn.ProjectID)
-	assert.Equal(t, userID, directOptIn.EnabledBy)
+	chatSource, err := entadapter.NewTriggerStore(client).GetChatTriggerProjectSource(ctx, projectID)
+	require.NoError(t, err, "chat_trigger_project_sources fixture row must be readable via TriggerStore")
+	assert.Equal(t, chatTriggerProjectSourceID, chatSource.ID)
+	assert.Equal(t, projectID, chatSource.ProjectID)
+	assert.True(t, chatSource.GroupEnabled)
+	assert.False(t, chatSource.DirectEnabled)
+	assert.Equal(t, userID, chatSource.UpdatedBy)
 }
 
 // TestFixtureDeterministic verifies the spec produces a stable set of row

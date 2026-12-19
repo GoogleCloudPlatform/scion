@@ -44,8 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerdirectoptin"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerprojectsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -214,8 +213,7 @@ const (
 	TypeChatLinkCode                  = "ChatLinkCode"
 	TypeChatRetentionCursor           = "ChatRetentionCursor"
 	TypeChatRetentionRun              = "ChatRetentionRun"
-	TypeChatTriggerBinding            = "ChatTriggerBinding"
-	TypeChatTriggerDirectOptIn        = "ChatTriggerDirectOptIn"
+	TypeChatTriggerProjectSource      = "ChatTriggerProjectSource"
 	TypeCommandRequest                = "CommandRequest"
 	TypeCommandRun                    = "CommandRun"
 	TypeConduitPrincipalEpoch         = "ConduitPrincipalEpoch"
@@ -39719,33 +39717,34 @@ func (m *ChatRetentionRunMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown ChatRetentionRun edge %s", name)
 }
 
-// ChatTriggerBindingMutation represents an operation that mutates the ChatTriggerBinding nodes in the graph.
-type ChatTriggerBindingMutation struct {
+// ChatTriggerProjectSourceMutation represents an operation that mutates the ChatTriggerProjectSource nodes in the graph.
+type ChatTriggerProjectSourceMutation struct {
 	config
-	op              Op
-	typ             string
-	id              *uuid.UUID
-	project_id      *uuid.UUID
-	conversation_id *uuid.UUID
-	bound_by        *string
-	created_at      *time.Time
-	clearedFields   map[string]struct{}
-	done            bool
-	oldValue        func(context.Context) (*ChatTriggerBinding, error)
-	predicates      []predicate.ChatTriggerBinding
+	op             Op
+	typ            string
+	id             *uuid.UUID
+	project_id     *uuid.UUID
+	group_enabled  *bool
+	direct_enabled *bool
+	updated_by     *string
+	updated_at     *time.Time
+	clearedFields  map[string]struct{}
+	done           bool
+	oldValue       func(context.Context) (*ChatTriggerProjectSource, error)
+	predicates     []predicate.ChatTriggerProjectSource
 }
 
-var _ ent.Mutation = (*ChatTriggerBindingMutation)(nil)
+var _ ent.Mutation = (*ChatTriggerProjectSourceMutation)(nil)
 
-// chattriggerbindingOption allows management of the mutation configuration using functional options.
-type chattriggerbindingOption func(*ChatTriggerBindingMutation)
+// chattriggerprojectsourceOption allows management of the mutation configuration using functional options.
+type chattriggerprojectsourceOption func(*ChatTriggerProjectSourceMutation)
 
-// newChatTriggerBindingMutation creates new mutation for the ChatTriggerBinding entity.
-func newChatTriggerBindingMutation(c config, op Op, opts ...chattriggerbindingOption) *ChatTriggerBindingMutation {
-	m := &ChatTriggerBindingMutation{
+// newChatTriggerProjectSourceMutation creates new mutation for the ChatTriggerProjectSource entity.
+func newChatTriggerProjectSourceMutation(c config, op Op, opts ...chattriggerprojectsourceOption) *ChatTriggerProjectSourceMutation {
+	m := &ChatTriggerProjectSourceMutation{
 		config:        c,
 		op:            op,
-		typ:           TypeChatTriggerBinding,
+		typ:           TypeChatTriggerProjectSource,
 		clearedFields: make(map[string]struct{}),
 	}
 	for _, opt := range opts {
@@ -39754,20 +39753,20 @@ func newChatTriggerBindingMutation(c config, op Op, opts ...chattriggerbindingOp
 	return m
 }
 
-// withChatTriggerBindingID sets the ID field of the mutation.
-func withChatTriggerBindingID(id uuid.UUID) chattriggerbindingOption {
-	return func(m *ChatTriggerBindingMutation) {
+// withChatTriggerProjectSourceID sets the ID field of the mutation.
+func withChatTriggerProjectSourceID(id uuid.UUID) chattriggerprojectsourceOption {
+	return func(m *ChatTriggerProjectSourceMutation) {
 		var (
 			err   error
 			once  sync.Once
-			value *ChatTriggerBinding
+			value *ChatTriggerProjectSource
 		)
-		m.oldValue = func(ctx context.Context) (*ChatTriggerBinding, error) {
+		m.oldValue = func(ctx context.Context) (*ChatTriggerProjectSource, error) {
 			once.Do(func() {
 				if m.done {
 					err = errors.New("querying old values post mutation is not allowed")
 				} else {
-					value, err = m.Client().ChatTriggerBinding.Get(ctx, id)
+					value, err = m.Client().ChatTriggerProjectSource.Get(ctx, id)
 				}
 			})
 			return value, err
@@ -39776,10 +39775,10 @@ func withChatTriggerBindingID(id uuid.UUID) chattriggerbindingOption {
 	}
 }
 
-// withChatTriggerBinding sets the old ChatTriggerBinding of the mutation.
-func withChatTriggerBinding(node *ChatTriggerBinding) chattriggerbindingOption {
-	return func(m *ChatTriggerBindingMutation) {
-		m.oldValue = func(context.Context) (*ChatTriggerBinding, error) {
+// withChatTriggerProjectSource sets the old ChatTriggerProjectSource of the mutation.
+func withChatTriggerProjectSource(node *ChatTriggerProjectSource) chattriggerprojectsourceOption {
+	return func(m *ChatTriggerProjectSourceMutation) {
+		m.oldValue = func(context.Context) (*ChatTriggerProjectSource, error) {
 			return node, nil
 		}
 		m.id = &node.ID
@@ -39788,7 +39787,7 @@ func withChatTriggerBinding(node *ChatTriggerBinding) chattriggerbindingOption {
 
 // Client returns a new `ent.Client` from the mutation. If the mutation was
 // executed in a transaction (ent.Tx), a transactional client is returned.
-func (m ChatTriggerBindingMutation) Client() *Client {
+func (m ChatTriggerProjectSourceMutation) Client() *Client {
 	client := &Client{config: m.config}
 	client.init()
 	return client
@@ -39796,7 +39795,7 @@ func (m ChatTriggerBindingMutation) Client() *Client {
 
 // Tx returns an `ent.Tx` for mutations that were executed in transactions;
 // it returns an error otherwise.
-func (m ChatTriggerBindingMutation) Tx() (*Tx, error) {
+func (m ChatTriggerProjectSourceMutation) Tx() (*Tx, error) {
 	if _, ok := m.driver.(*txDriver); !ok {
 		return nil, errors.New("ent: mutation is not running in a transaction")
 	}
@@ -39806,14 +39805,14 @@ func (m ChatTriggerBindingMutation) Tx() (*Tx, error) {
 }
 
 // SetID sets the value of the id field. Note that this
-// operation is only accepted on creation of ChatTriggerBinding entities.
-func (m *ChatTriggerBindingMutation) SetID(id uuid.UUID) {
+// operation is only accepted on creation of ChatTriggerProjectSource entities.
+func (m *ChatTriggerProjectSourceMutation) SetID(id uuid.UUID) {
 	m.id = &id
 }
 
 // ID returns the ID value in the mutation. Note that the ID is only available
 // if it was provided to the builder or after it was returned from the database.
-func (m *ChatTriggerBindingMutation) ID() (id uuid.UUID, exists bool) {
+func (m *ChatTriggerProjectSourceMutation) ID() (id uuid.UUID, exists bool) {
 	if m.id == nil {
 		return
 	}
@@ -39824,7 +39823,7 @@ func (m *ChatTriggerBindingMutation) ID() (id uuid.UUID, exists bool) {
 // That means, if the mutation is applied within a transaction with an isolation level such
 // as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
 // or updated by the mutation.
-func (m *ChatTriggerBindingMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+func (m *ChatTriggerProjectSourceMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
 	switch {
 	case m.op.Is(OpUpdateOne | OpDeleteOne):
 		id, exists := m.ID()
@@ -39833,19 +39832,19 @@ func (m *ChatTriggerBindingMutation) IDs(ctx context.Context) ([]uuid.UUID, erro
 		}
 		fallthrough
 	case m.op.Is(OpUpdate | OpDelete):
-		return m.Client().ChatTriggerBinding.Query().Where(m.predicates...).IDs(ctx)
+		return m.Client().ChatTriggerProjectSource.Query().Where(m.predicates...).IDs(ctx)
 	default:
 		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
 	}
 }
 
 // SetProjectID sets the "project_id" field.
-func (m *ChatTriggerBindingMutation) SetProjectID(u uuid.UUID) {
+func (m *ChatTriggerProjectSourceMutation) SetProjectID(u uuid.UUID) {
 	m.project_id = &u
 }
 
 // ProjectID returns the value of the "project_id" field in the mutation.
-func (m *ChatTriggerBindingMutation) ProjectID() (r uuid.UUID, exists bool) {
+func (m *ChatTriggerProjectSourceMutation) ProjectID() (r uuid.UUID, exists bool) {
 	v := m.project_id
 	if v == nil {
 		return
@@ -39853,10 +39852,10 @@ func (m *ChatTriggerBindingMutation) ProjectID() (r uuid.UUID, exists bool) {
 	return *v, true
 }
 
-// OldProjectID returns the old "project_id" field's value of the ChatTriggerBinding entity.
-// If the ChatTriggerBinding object wasn't provided to the builder, the object is fetched from the database.
+// OldProjectID returns the old "project_id" field's value of the ChatTriggerProjectSource entity.
+// If the ChatTriggerProjectSource object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *ChatTriggerBindingMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+func (m *ChatTriggerProjectSourceMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
 	}
@@ -39871,127 +39870,163 @@ func (m *ChatTriggerBindingMutation) OldProjectID(ctx context.Context) (v uuid.U
 }
 
 // ResetProjectID resets all changes to the "project_id" field.
-func (m *ChatTriggerBindingMutation) ResetProjectID() {
+func (m *ChatTriggerProjectSourceMutation) ResetProjectID() {
 	m.project_id = nil
 }
 
-// SetConversationID sets the "conversation_id" field.
-func (m *ChatTriggerBindingMutation) SetConversationID(u uuid.UUID) {
-	m.conversation_id = &u
+// SetGroupEnabled sets the "group_enabled" field.
+func (m *ChatTriggerProjectSourceMutation) SetGroupEnabled(b bool) {
+	m.group_enabled = &b
 }
 
-// ConversationID returns the value of the "conversation_id" field in the mutation.
-func (m *ChatTriggerBindingMutation) ConversationID() (r uuid.UUID, exists bool) {
-	v := m.conversation_id
+// GroupEnabled returns the value of the "group_enabled" field in the mutation.
+func (m *ChatTriggerProjectSourceMutation) GroupEnabled() (r bool, exists bool) {
+	v := m.group_enabled
 	if v == nil {
 		return
 	}
 	return *v, true
 }
 
-// OldConversationID returns the old "conversation_id" field's value of the ChatTriggerBinding entity.
-// If the ChatTriggerBinding object wasn't provided to the builder, the object is fetched from the database.
+// OldGroupEnabled returns the old "group_enabled" field's value of the ChatTriggerProjectSource entity.
+// If the ChatTriggerProjectSource object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *ChatTriggerBindingMutation) OldConversationID(ctx context.Context) (v uuid.UUID, err error) {
+func (m *ChatTriggerProjectSourceMutation) OldGroupEnabled(ctx context.Context) (v bool, err error) {
 	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldConversationID is only allowed on UpdateOne operations")
+		return v, errors.New("OldGroupEnabled is only allowed on UpdateOne operations")
 	}
 	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldConversationID requires an ID field in the mutation")
+		return v, errors.New("OldGroupEnabled requires an ID field in the mutation")
 	}
 	oldValue, err := m.oldValue(ctx)
 	if err != nil {
-		return v, fmt.Errorf("querying old value for OldConversationID: %w", err)
+		return v, fmt.Errorf("querying old value for OldGroupEnabled: %w", err)
 	}
-	return oldValue.ConversationID, nil
+	return oldValue.GroupEnabled, nil
 }
 
-// ResetConversationID resets all changes to the "conversation_id" field.
-func (m *ChatTriggerBindingMutation) ResetConversationID() {
-	m.conversation_id = nil
+// ResetGroupEnabled resets all changes to the "group_enabled" field.
+func (m *ChatTriggerProjectSourceMutation) ResetGroupEnabled() {
+	m.group_enabled = nil
 }
 
-// SetBoundBy sets the "bound_by" field.
-func (m *ChatTriggerBindingMutation) SetBoundBy(s string) {
-	m.bound_by = &s
+// SetDirectEnabled sets the "direct_enabled" field.
+func (m *ChatTriggerProjectSourceMutation) SetDirectEnabled(b bool) {
+	m.direct_enabled = &b
 }
 
-// BoundBy returns the value of the "bound_by" field in the mutation.
-func (m *ChatTriggerBindingMutation) BoundBy() (r string, exists bool) {
-	v := m.bound_by
+// DirectEnabled returns the value of the "direct_enabled" field in the mutation.
+func (m *ChatTriggerProjectSourceMutation) DirectEnabled() (r bool, exists bool) {
+	v := m.direct_enabled
 	if v == nil {
 		return
 	}
 	return *v, true
 }
 
-// OldBoundBy returns the old "bound_by" field's value of the ChatTriggerBinding entity.
-// If the ChatTriggerBinding object wasn't provided to the builder, the object is fetched from the database.
+// OldDirectEnabled returns the old "direct_enabled" field's value of the ChatTriggerProjectSource entity.
+// If the ChatTriggerProjectSource object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *ChatTriggerBindingMutation) OldBoundBy(ctx context.Context) (v string, err error) {
+func (m *ChatTriggerProjectSourceMutation) OldDirectEnabled(ctx context.Context) (v bool, err error) {
 	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldBoundBy is only allowed on UpdateOne operations")
+		return v, errors.New("OldDirectEnabled is only allowed on UpdateOne operations")
 	}
 	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldBoundBy requires an ID field in the mutation")
+		return v, errors.New("OldDirectEnabled requires an ID field in the mutation")
 	}
 	oldValue, err := m.oldValue(ctx)
 	if err != nil {
-		return v, fmt.Errorf("querying old value for OldBoundBy: %w", err)
+		return v, fmt.Errorf("querying old value for OldDirectEnabled: %w", err)
 	}
-	return oldValue.BoundBy, nil
+	return oldValue.DirectEnabled, nil
 }
 
-// ResetBoundBy resets all changes to the "bound_by" field.
-func (m *ChatTriggerBindingMutation) ResetBoundBy() {
-	m.bound_by = nil
+// ResetDirectEnabled resets all changes to the "direct_enabled" field.
+func (m *ChatTriggerProjectSourceMutation) ResetDirectEnabled() {
+	m.direct_enabled = nil
 }
 
-// SetCreatedAt sets the "created_at" field.
-func (m *ChatTriggerBindingMutation) SetCreatedAt(t time.Time) {
-	m.created_at = &t
+// SetUpdatedBy sets the "updated_by" field.
+func (m *ChatTriggerProjectSourceMutation) SetUpdatedBy(s string) {
+	m.updated_by = &s
 }
 
-// CreatedAt returns the value of the "created_at" field in the mutation.
-func (m *ChatTriggerBindingMutation) CreatedAt() (r time.Time, exists bool) {
-	v := m.created_at
+// UpdatedBy returns the value of the "updated_by" field in the mutation.
+func (m *ChatTriggerProjectSourceMutation) UpdatedBy() (r string, exists bool) {
+	v := m.updated_by
 	if v == nil {
 		return
 	}
 	return *v, true
 }
 
-// OldCreatedAt returns the old "created_at" field's value of the ChatTriggerBinding entity.
-// If the ChatTriggerBinding object wasn't provided to the builder, the object is fetched from the database.
+// OldUpdatedBy returns the old "updated_by" field's value of the ChatTriggerProjectSource entity.
+// If the ChatTriggerProjectSource object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *ChatTriggerBindingMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+func (m *ChatTriggerProjectSourceMutation) OldUpdatedBy(ctx context.Context) (v string, err error) {
 	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+		return v, errors.New("OldUpdatedBy is only allowed on UpdateOne operations")
 	}
 	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+		return v, errors.New("OldUpdatedBy requires an ID field in the mutation")
 	}
 	oldValue, err := m.oldValue(ctx)
 	if err != nil {
-		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+		return v, fmt.Errorf("querying old value for OldUpdatedBy: %w", err)
 	}
-	return oldValue.CreatedAt, nil
+	return oldValue.UpdatedBy, nil
 }
 
-// ResetCreatedAt resets all changes to the "created_at" field.
-func (m *ChatTriggerBindingMutation) ResetCreatedAt() {
-	m.created_at = nil
+// ResetUpdatedBy resets all changes to the "updated_by" field.
+func (m *ChatTriggerProjectSourceMutation) ResetUpdatedBy() {
+	m.updated_by = nil
 }
 
-// Where appends a list predicates to the ChatTriggerBindingMutation builder.
-func (m *ChatTriggerBindingMutation) Where(ps ...predicate.ChatTriggerBinding) {
+// SetUpdatedAt sets the "updated_at" field.
+func (m *ChatTriggerProjectSourceMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *ChatTriggerProjectSourceMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the ChatTriggerProjectSource entity.
+// If the ChatTriggerProjectSource object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChatTriggerProjectSourceMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *ChatTriggerProjectSourceMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the ChatTriggerProjectSourceMutation builder.
+func (m *ChatTriggerProjectSourceMutation) Where(ps ...predicate.ChatTriggerProjectSource) {
 	m.predicates = append(m.predicates, ps...)
 }
 
-// WhereP appends storage-level predicates to the ChatTriggerBindingMutation builder. Using this method,
+// WhereP appends storage-level predicates to the ChatTriggerProjectSourceMutation builder. Using this method,
 // users can use type-assertion to append predicates that do not depend on any generated package.
-func (m *ChatTriggerBindingMutation) WhereP(ps ...func(*sql.Selector)) {
-	p := make([]predicate.ChatTriggerBinding, len(ps))
+func (m *ChatTriggerProjectSourceMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ChatTriggerProjectSource, len(ps))
 	for i := range ps {
 		p[i] = ps[i]
 	}
@@ -39999,36 +40034,39 @@ func (m *ChatTriggerBindingMutation) WhereP(ps ...func(*sql.Selector)) {
 }
 
 // Op returns the operation name.
-func (m *ChatTriggerBindingMutation) Op() Op {
+func (m *ChatTriggerProjectSourceMutation) Op() Op {
 	return m.op
 }
 
 // SetOp allows setting the mutation operation.
-func (m *ChatTriggerBindingMutation) SetOp(op Op) {
+func (m *ChatTriggerProjectSourceMutation) SetOp(op Op) {
 	m.op = op
 }
 
-// Type returns the node type of this mutation (ChatTriggerBinding).
-func (m *ChatTriggerBindingMutation) Type() string {
+// Type returns the node type of this mutation (ChatTriggerProjectSource).
+func (m *ChatTriggerProjectSourceMutation) Type() string {
 	return m.typ
 }
 
 // Fields returns all fields that were changed during this mutation. Note that in
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
-func (m *ChatTriggerBindingMutation) Fields() []string {
-	fields := make([]string, 0, 4)
+func (m *ChatTriggerProjectSourceMutation) Fields() []string {
+	fields := make([]string, 0, 5)
 	if m.project_id != nil {
-		fields = append(fields, chattriggerbinding.FieldProjectID)
+		fields = append(fields, chattriggerprojectsource.FieldProjectID)
 	}
-	if m.conversation_id != nil {
-		fields = append(fields, chattriggerbinding.FieldConversationID)
+	if m.group_enabled != nil {
+		fields = append(fields, chattriggerprojectsource.FieldGroupEnabled)
 	}
-	if m.bound_by != nil {
-		fields = append(fields, chattriggerbinding.FieldBoundBy)
+	if m.direct_enabled != nil {
+		fields = append(fields, chattriggerprojectsource.FieldDirectEnabled)
 	}
-	if m.created_at != nil {
-		fields = append(fields, chattriggerbinding.FieldCreatedAt)
+	if m.updated_by != nil {
+		fields = append(fields, chattriggerprojectsource.FieldUpdatedBy)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, chattriggerprojectsource.FieldUpdatedAt)
 	}
 	return fields
 }
@@ -40036,16 +40074,18 @@ func (m *ChatTriggerBindingMutation) Fields() []string {
 // Field returns the value of a field with the given name. The second boolean
 // return value indicates that this field was not set, or was not defined in the
 // schema.
-func (m *ChatTriggerBindingMutation) Field(name string) (ent.Value, bool) {
+func (m *ChatTriggerProjectSourceMutation) Field(name string) (ent.Value, bool) {
 	switch name {
-	case chattriggerbinding.FieldProjectID:
+	case chattriggerprojectsource.FieldProjectID:
 		return m.ProjectID()
-	case chattriggerbinding.FieldConversationID:
-		return m.ConversationID()
-	case chattriggerbinding.FieldBoundBy:
-		return m.BoundBy()
-	case chattriggerbinding.FieldCreatedAt:
-		return m.CreatedAt()
+	case chattriggerprojectsource.FieldGroupEnabled:
+		return m.GroupEnabled()
+	case chattriggerprojectsource.FieldDirectEnabled:
+		return m.DirectEnabled()
+	case chattriggerprojectsource.FieldUpdatedBy:
+		return m.UpdatedBy()
+	case chattriggerprojectsource.FieldUpdatedAt:
+		return m.UpdatedAt()
 	}
 	return nil, false
 }
@@ -40053,604 +40093,176 @@ func (m *ChatTriggerBindingMutation) Field(name string) (ent.Value, bool) {
 // OldField returns the old value of the field from the database. An error is
 // returned if the mutation operation is not UpdateOne, or the query to the
 // database failed.
-func (m *ChatTriggerBindingMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+func (m *ChatTriggerProjectSourceMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
 	switch name {
-	case chattriggerbinding.FieldProjectID:
+	case chattriggerprojectsource.FieldProjectID:
 		return m.OldProjectID(ctx)
-	case chattriggerbinding.FieldConversationID:
-		return m.OldConversationID(ctx)
-	case chattriggerbinding.FieldBoundBy:
-		return m.OldBoundBy(ctx)
-	case chattriggerbinding.FieldCreatedAt:
-		return m.OldCreatedAt(ctx)
+	case chattriggerprojectsource.FieldGroupEnabled:
+		return m.OldGroupEnabled(ctx)
+	case chattriggerprojectsource.FieldDirectEnabled:
+		return m.OldDirectEnabled(ctx)
+	case chattriggerprojectsource.FieldUpdatedBy:
+		return m.OldUpdatedBy(ctx)
+	case chattriggerprojectsource.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
 	}
-	return nil, fmt.Errorf("unknown ChatTriggerBinding field %s", name)
+	return nil, fmt.Errorf("unknown ChatTriggerProjectSource field %s", name)
 }
 
 // SetField sets the value of a field with the given name. It returns an error if
 // the field is not defined in the schema, or if the type mismatched the field
 // type.
-func (m *ChatTriggerBindingMutation) SetField(name string, value ent.Value) error {
+func (m *ChatTriggerProjectSourceMutation) SetField(name string, value ent.Value) error {
 	switch name {
-	case chattriggerbinding.FieldProjectID:
+	case chattriggerprojectsource.FieldProjectID:
 		v, ok := value.(uuid.UUID)
 		if !ok {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetProjectID(v)
 		return nil
-	case chattriggerbinding.FieldConversationID:
-		v, ok := value.(uuid.UUID)
+	case chattriggerprojectsource.FieldGroupEnabled:
+		v, ok := value.(bool)
 		if !ok {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
-		m.SetConversationID(v)
+		m.SetGroupEnabled(v)
 		return nil
-	case chattriggerbinding.FieldBoundBy:
+	case chattriggerprojectsource.FieldDirectEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDirectEnabled(v)
+		return nil
+	case chattriggerprojectsource.FieldUpdatedBy:
 		v, ok := value.(string)
 		if !ok {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
-		m.SetBoundBy(v)
+		m.SetUpdatedBy(v)
 		return nil
-	case chattriggerbinding.FieldCreatedAt:
+	case chattriggerprojectsource.FieldUpdatedAt:
 		v, ok := value.(time.Time)
 		if !ok {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
-		m.SetCreatedAt(v)
+		m.SetUpdatedAt(v)
 		return nil
 	}
-	return fmt.Errorf("unknown ChatTriggerBinding field %s", name)
+	return fmt.Errorf("unknown ChatTriggerProjectSource field %s", name)
 }
 
 // AddedFields returns all numeric fields that were incremented/decremented during
 // this mutation.
-func (m *ChatTriggerBindingMutation) AddedFields() []string {
+func (m *ChatTriggerProjectSourceMutation) AddedFields() []string {
 	return nil
 }
 
 // AddedField returns the numeric value that was incremented/decremented on a field
 // with the given name. The second boolean return value indicates that this field
 // was not set, or was not defined in the schema.
-func (m *ChatTriggerBindingMutation) AddedField(name string) (ent.Value, bool) {
+func (m *ChatTriggerProjectSourceMutation) AddedField(name string) (ent.Value, bool) {
 	return nil, false
 }
 
 // AddField adds the value to the field with the given name. It returns an error if
 // the field is not defined in the schema, or if the type mismatched the field
 // type.
-func (m *ChatTriggerBindingMutation) AddField(name string, value ent.Value) error {
+func (m *ChatTriggerProjectSourceMutation) AddField(name string, value ent.Value) error {
 	switch name {
 	}
-	return fmt.Errorf("unknown ChatTriggerBinding numeric field %s", name)
+	return fmt.Errorf("unknown ChatTriggerProjectSource numeric field %s", name)
 }
 
 // ClearedFields returns all nullable fields that were cleared during this
 // mutation.
-func (m *ChatTriggerBindingMutation) ClearedFields() []string {
+func (m *ChatTriggerProjectSourceMutation) ClearedFields() []string {
 	return nil
 }
 
 // FieldCleared returns a boolean indicating if a field with the given name was
 // cleared in this mutation.
-func (m *ChatTriggerBindingMutation) FieldCleared(name string) bool {
+func (m *ChatTriggerProjectSourceMutation) FieldCleared(name string) bool {
 	_, ok := m.clearedFields[name]
 	return ok
 }
 
 // ClearField clears the value of the field with the given name. It returns an
 // error if the field is not defined in the schema.
-func (m *ChatTriggerBindingMutation) ClearField(name string) error {
-	return fmt.Errorf("unknown ChatTriggerBinding nullable field %s", name)
+func (m *ChatTriggerProjectSourceMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown ChatTriggerProjectSource nullable field %s", name)
 }
 
 // ResetField resets all changes in the mutation for the field with the given name.
 // It returns an error if the field is not defined in the schema.
-func (m *ChatTriggerBindingMutation) ResetField(name string) error {
+func (m *ChatTriggerProjectSourceMutation) ResetField(name string) error {
 	switch name {
-	case chattriggerbinding.FieldProjectID:
+	case chattriggerprojectsource.FieldProjectID:
 		m.ResetProjectID()
 		return nil
-	case chattriggerbinding.FieldConversationID:
-		m.ResetConversationID()
+	case chattriggerprojectsource.FieldGroupEnabled:
+		m.ResetGroupEnabled()
 		return nil
-	case chattriggerbinding.FieldBoundBy:
-		m.ResetBoundBy()
+	case chattriggerprojectsource.FieldDirectEnabled:
+		m.ResetDirectEnabled()
 		return nil
-	case chattriggerbinding.FieldCreatedAt:
-		m.ResetCreatedAt()
+	case chattriggerprojectsource.FieldUpdatedBy:
+		m.ResetUpdatedBy()
+		return nil
+	case chattriggerprojectsource.FieldUpdatedAt:
+		m.ResetUpdatedAt()
 		return nil
 	}
-	return fmt.Errorf("unknown ChatTriggerBinding field %s", name)
+	return fmt.Errorf("unknown ChatTriggerProjectSource field %s", name)
 }
 
 // AddedEdges returns all edge names that were set/added in this mutation.
-func (m *ChatTriggerBindingMutation) AddedEdges() []string {
+func (m *ChatTriggerProjectSourceMutation) AddedEdges() []string {
 	edges := make([]string, 0, 0)
 	return edges
 }
 
 // AddedIDs returns all IDs (to other nodes) that were added for the given edge
 // name in this mutation.
-func (m *ChatTriggerBindingMutation) AddedIDs(name string) []ent.Value {
+func (m *ChatTriggerProjectSourceMutation) AddedIDs(name string) []ent.Value {
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
-func (m *ChatTriggerBindingMutation) RemovedEdges() []string {
+func (m *ChatTriggerProjectSourceMutation) RemovedEdges() []string {
 	edges := make([]string, 0, 0)
 	return edges
 }
 
 // RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
 // the given name in this mutation.
-func (m *ChatTriggerBindingMutation) RemovedIDs(name string) []ent.Value {
+func (m *ChatTriggerProjectSourceMutation) RemovedIDs(name string) []ent.Value {
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
-func (m *ChatTriggerBindingMutation) ClearedEdges() []string {
+func (m *ChatTriggerProjectSourceMutation) ClearedEdges() []string {
 	edges := make([]string, 0, 0)
 	return edges
 }
 
 // EdgeCleared returns a boolean which indicates if the edge with the given name
 // was cleared in this mutation.
-func (m *ChatTriggerBindingMutation) EdgeCleared(name string) bool {
+func (m *ChatTriggerProjectSourceMutation) EdgeCleared(name string) bool {
 	return false
 }
 
 // ClearEdge clears the value of the edge with the given name. It returns an error
 // if that edge is not defined in the schema.
-func (m *ChatTriggerBindingMutation) ClearEdge(name string) error {
-	return fmt.Errorf("unknown ChatTriggerBinding unique edge %s", name)
+func (m *ChatTriggerProjectSourceMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown ChatTriggerProjectSource unique edge %s", name)
 }
 
 // ResetEdge resets all changes to the edge with the given name in this mutation.
 // It returns an error if the edge is not defined in the schema.
-func (m *ChatTriggerBindingMutation) ResetEdge(name string) error {
-	return fmt.Errorf("unknown ChatTriggerBinding edge %s", name)
-}
-
-// ChatTriggerDirectOptInMutation represents an operation that mutates the ChatTriggerDirectOptIn nodes in the graph.
-type ChatTriggerDirectOptInMutation struct {
-	config
-	op            Op
-	typ           string
-	id            *uuid.UUID
-	project_id    *uuid.UUID
-	enabled_by    *string
-	created_at    *time.Time
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*ChatTriggerDirectOptIn, error)
-	predicates    []predicate.ChatTriggerDirectOptIn
-}
-
-var _ ent.Mutation = (*ChatTriggerDirectOptInMutation)(nil)
-
-// chattriggerdirectoptinOption allows management of the mutation configuration using functional options.
-type chattriggerdirectoptinOption func(*ChatTriggerDirectOptInMutation)
-
-// newChatTriggerDirectOptInMutation creates new mutation for the ChatTriggerDirectOptIn entity.
-func newChatTriggerDirectOptInMutation(c config, op Op, opts ...chattriggerdirectoptinOption) *ChatTriggerDirectOptInMutation {
-	m := &ChatTriggerDirectOptInMutation{
-		config:        c,
-		op:            op,
-		typ:           TypeChatTriggerDirectOptIn,
-		clearedFields: make(map[string]struct{}),
-	}
-	for _, opt := range opts {
-		opt(m)
-	}
-	return m
-}
-
-// withChatTriggerDirectOptInID sets the ID field of the mutation.
-func withChatTriggerDirectOptInID(id uuid.UUID) chattriggerdirectoptinOption {
-	return func(m *ChatTriggerDirectOptInMutation) {
-		var (
-			err   error
-			once  sync.Once
-			value *ChatTriggerDirectOptIn
-		)
-		m.oldValue = func(ctx context.Context) (*ChatTriggerDirectOptIn, error) {
-			once.Do(func() {
-				if m.done {
-					err = errors.New("querying old values post mutation is not allowed")
-				} else {
-					value, err = m.Client().ChatTriggerDirectOptIn.Get(ctx, id)
-				}
-			})
-			return value, err
-		}
-		m.id = &id
-	}
-}
-
-// withChatTriggerDirectOptIn sets the old ChatTriggerDirectOptIn of the mutation.
-func withChatTriggerDirectOptIn(node *ChatTriggerDirectOptIn) chattriggerdirectoptinOption {
-	return func(m *ChatTriggerDirectOptInMutation) {
-		m.oldValue = func(context.Context) (*ChatTriggerDirectOptIn, error) {
-			return node, nil
-		}
-		m.id = &node.ID
-	}
-}
-
-// Client returns a new `ent.Client` from the mutation. If the mutation was
-// executed in a transaction (ent.Tx), a transactional client is returned.
-func (m ChatTriggerDirectOptInMutation) Client() *Client {
-	client := &Client{config: m.config}
-	client.init()
-	return client
-}
-
-// Tx returns an `ent.Tx` for mutations that were executed in transactions;
-// it returns an error otherwise.
-func (m ChatTriggerDirectOptInMutation) Tx() (*Tx, error) {
-	if _, ok := m.driver.(*txDriver); !ok {
-		return nil, errors.New("ent: mutation is not running in a transaction")
-	}
-	tx := &Tx{config: m.config}
-	tx.init()
-	return tx, nil
-}
-
-// SetID sets the value of the id field. Note that this
-// operation is only accepted on creation of ChatTriggerDirectOptIn entities.
-func (m *ChatTriggerDirectOptInMutation) SetID(id uuid.UUID) {
-	m.id = &id
-}
-
-// ID returns the ID value in the mutation. Note that the ID is only available
-// if it was provided to the builder or after it was returned from the database.
-func (m *ChatTriggerDirectOptInMutation) ID() (id uuid.UUID, exists bool) {
-	if m.id == nil {
-		return
-	}
-	return *m.id, true
-}
-
-// IDs queries the database and returns the entity ids that match the mutation's predicate.
-// That means, if the mutation is applied within a transaction with an isolation level such
-// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
-// or updated by the mutation.
-func (m *ChatTriggerDirectOptInMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
-	switch {
-	case m.op.Is(OpUpdateOne | OpDeleteOne):
-		id, exists := m.ID()
-		if exists {
-			return []uuid.UUID{id}, nil
-		}
-		fallthrough
-	case m.op.Is(OpUpdate | OpDelete):
-		return m.Client().ChatTriggerDirectOptIn.Query().Where(m.predicates...).IDs(ctx)
-	default:
-		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
-	}
-}
-
-// SetProjectID sets the "project_id" field.
-func (m *ChatTriggerDirectOptInMutation) SetProjectID(u uuid.UUID) {
-	m.project_id = &u
-}
-
-// ProjectID returns the value of the "project_id" field in the mutation.
-func (m *ChatTriggerDirectOptInMutation) ProjectID() (r uuid.UUID, exists bool) {
-	v := m.project_id
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldProjectID returns the old "project_id" field's value of the ChatTriggerDirectOptIn entity.
-// If the ChatTriggerDirectOptIn object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *ChatTriggerDirectOptInMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldProjectID requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
-	}
-	return oldValue.ProjectID, nil
-}
-
-// ResetProjectID resets all changes to the "project_id" field.
-func (m *ChatTriggerDirectOptInMutation) ResetProjectID() {
-	m.project_id = nil
-}
-
-// SetEnabledBy sets the "enabled_by" field.
-func (m *ChatTriggerDirectOptInMutation) SetEnabledBy(s string) {
-	m.enabled_by = &s
-}
-
-// EnabledBy returns the value of the "enabled_by" field in the mutation.
-func (m *ChatTriggerDirectOptInMutation) EnabledBy() (r string, exists bool) {
-	v := m.enabled_by
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldEnabledBy returns the old "enabled_by" field's value of the ChatTriggerDirectOptIn entity.
-// If the ChatTriggerDirectOptIn object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *ChatTriggerDirectOptInMutation) OldEnabledBy(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldEnabledBy is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldEnabledBy requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldEnabledBy: %w", err)
-	}
-	return oldValue.EnabledBy, nil
-}
-
-// ResetEnabledBy resets all changes to the "enabled_by" field.
-func (m *ChatTriggerDirectOptInMutation) ResetEnabledBy() {
-	m.enabled_by = nil
-}
-
-// SetCreatedAt sets the "created_at" field.
-func (m *ChatTriggerDirectOptInMutation) SetCreatedAt(t time.Time) {
-	m.created_at = &t
-}
-
-// CreatedAt returns the value of the "created_at" field in the mutation.
-func (m *ChatTriggerDirectOptInMutation) CreatedAt() (r time.Time, exists bool) {
-	v := m.created_at
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldCreatedAt returns the old "created_at" field's value of the ChatTriggerDirectOptIn entity.
-// If the ChatTriggerDirectOptIn object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *ChatTriggerDirectOptInMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
-	}
-	return oldValue.CreatedAt, nil
-}
-
-// ResetCreatedAt resets all changes to the "created_at" field.
-func (m *ChatTriggerDirectOptInMutation) ResetCreatedAt() {
-	m.created_at = nil
-}
-
-// Where appends a list predicates to the ChatTriggerDirectOptInMutation builder.
-func (m *ChatTriggerDirectOptInMutation) Where(ps ...predicate.ChatTriggerDirectOptIn) {
-	m.predicates = append(m.predicates, ps...)
-}
-
-// WhereP appends storage-level predicates to the ChatTriggerDirectOptInMutation builder. Using this method,
-// users can use type-assertion to append predicates that do not depend on any generated package.
-func (m *ChatTriggerDirectOptInMutation) WhereP(ps ...func(*sql.Selector)) {
-	p := make([]predicate.ChatTriggerDirectOptIn, len(ps))
-	for i := range ps {
-		p[i] = ps[i]
-	}
-	m.Where(p...)
-}
-
-// Op returns the operation name.
-func (m *ChatTriggerDirectOptInMutation) Op() Op {
-	return m.op
-}
-
-// SetOp allows setting the mutation operation.
-func (m *ChatTriggerDirectOptInMutation) SetOp(op Op) {
-	m.op = op
-}
-
-// Type returns the node type of this mutation (ChatTriggerDirectOptIn).
-func (m *ChatTriggerDirectOptInMutation) Type() string {
-	return m.typ
-}
-
-// Fields returns all fields that were changed during this mutation. Note that in
-// order to get all numeric fields that were incremented/decremented, call
-// AddedFields().
-func (m *ChatTriggerDirectOptInMutation) Fields() []string {
-	fields := make([]string, 0, 3)
-	if m.project_id != nil {
-		fields = append(fields, chattriggerdirectoptin.FieldProjectID)
-	}
-	if m.enabled_by != nil {
-		fields = append(fields, chattriggerdirectoptin.FieldEnabledBy)
-	}
-	if m.created_at != nil {
-		fields = append(fields, chattriggerdirectoptin.FieldCreatedAt)
-	}
-	return fields
-}
-
-// Field returns the value of a field with the given name. The second boolean
-// return value indicates that this field was not set, or was not defined in the
-// schema.
-func (m *ChatTriggerDirectOptInMutation) Field(name string) (ent.Value, bool) {
-	switch name {
-	case chattriggerdirectoptin.FieldProjectID:
-		return m.ProjectID()
-	case chattriggerdirectoptin.FieldEnabledBy:
-		return m.EnabledBy()
-	case chattriggerdirectoptin.FieldCreatedAt:
-		return m.CreatedAt()
-	}
-	return nil, false
-}
-
-// OldField returns the old value of the field from the database. An error is
-// returned if the mutation operation is not UpdateOne, or the query to the
-// database failed.
-func (m *ChatTriggerDirectOptInMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
-	switch name {
-	case chattriggerdirectoptin.FieldProjectID:
-		return m.OldProjectID(ctx)
-	case chattriggerdirectoptin.FieldEnabledBy:
-		return m.OldEnabledBy(ctx)
-	case chattriggerdirectoptin.FieldCreatedAt:
-		return m.OldCreatedAt(ctx)
-	}
-	return nil, fmt.Errorf("unknown ChatTriggerDirectOptIn field %s", name)
-}
-
-// SetField sets the value of a field with the given name. It returns an error if
-// the field is not defined in the schema, or if the type mismatched the field
-// type.
-func (m *ChatTriggerDirectOptInMutation) SetField(name string, value ent.Value) error {
-	switch name {
-	case chattriggerdirectoptin.FieldProjectID:
-		v, ok := value.(uuid.UUID)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetProjectID(v)
-		return nil
-	case chattriggerdirectoptin.FieldEnabledBy:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetEnabledBy(v)
-		return nil
-	case chattriggerdirectoptin.FieldCreatedAt:
-		v, ok := value.(time.Time)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetCreatedAt(v)
-		return nil
-	}
-	return fmt.Errorf("unknown ChatTriggerDirectOptIn field %s", name)
-}
-
-// AddedFields returns all numeric fields that were incremented/decremented during
-// this mutation.
-func (m *ChatTriggerDirectOptInMutation) AddedFields() []string {
-	return nil
-}
-
-// AddedField returns the numeric value that was incremented/decremented on a field
-// with the given name. The second boolean return value indicates that this field
-// was not set, or was not defined in the schema.
-func (m *ChatTriggerDirectOptInMutation) AddedField(name string) (ent.Value, bool) {
-	return nil, false
-}
-
-// AddField adds the value to the field with the given name. It returns an error if
-// the field is not defined in the schema, or if the type mismatched the field
-// type.
-func (m *ChatTriggerDirectOptInMutation) AddField(name string, value ent.Value) error {
-	switch name {
-	}
-	return fmt.Errorf("unknown ChatTriggerDirectOptIn numeric field %s", name)
-}
-
-// ClearedFields returns all nullable fields that were cleared during this
-// mutation.
-func (m *ChatTriggerDirectOptInMutation) ClearedFields() []string {
-	return nil
-}
-
-// FieldCleared returns a boolean indicating if a field with the given name was
-// cleared in this mutation.
-func (m *ChatTriggerDirectOptInMutation) FieldCleared(name string) bool {
-	_, ok := m.clearedFields[name]
-	return ok
-}
-
-// ClearField clears the value of the field with the given name. It returns an
-// error if the field is not defined in the schema.
-func (m *ChatTriggerDirectOptInMutation) ClearField(name string) error {
-	return fmt.Errorf("unknown ChatTriggerDirectOptIn nullable field %s", name)
-}
-
-// ResetField resets all changes in the mutation for the field with the given name.
-// It returns an error if the field is not defined in the schema.
-func (m *ChatTriggerDirectOptInMutation) ResetField(name string) error {
-	switch name {
-	case chattriggerdirectoptin.FieldProjectID:
-		m.ResetProjectID()
-		return nil
-	case chattriggerdirectoptin.FieldEnabledBy:
-		m.ResetEnabledBy()
-		return nil
-	case chattriggerdirectoptin.FieldCreatedAt:
-		m.ResetCreatedAt()
-		return nil
-	}
-	return fmt.Errorf("unknown ChatTriggerDirectOptIn field %s", name)
-}
-
-// AddedEdges returns all edge names that were set/added in this mutation.
-func (m *ChatTriggerDirectOptInMutation) AddedEdges() []string {
-	edges := make([]string, 0, 0)
-	return edges
-}
-
-// AddedIDs returns all IDs (to other nodes) that were added for the given edge
-// name in this mutation.
-func (m *ChatTriggerDirectOptInMutation) AddedIDs(name string) []ent.Value {
-	return nil
-}
-
-// RemovedEdges returns all edge names that were removed in this mutation.
-func (m *ChatTriggerDirectOptInMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 0)
-	return edges
-}
-
-// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
-// the given name in this mutation.
-func (m *ChatTriggerDirectOptInMutation) RemovedIDs(name string) []ent.Value {
-	return nil
-}
-
-// ClearedEdges returns all edge names that were cleared in this mutation.
-func (m *ChatTriggerDirectOptInMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 0)
-	return edges
-}
-
-// EdgeCleared returns a boolean which indicates if the edge with the given name
-// was cleared in this mutation.
-func (m *ChatTriggerDirectOptInMutation) EdgeCleared(name string) bool {
-	return false
-}
-
-// ClearEdge clears the value of the edge with the given name. It returns an error
-// if that edge is not defined in the schema.
-func (m *ChatTriggerDirectOptInMutation) ClearEdge(name string) error {
-	return fmt.Errorf("unknown ChatTriggerDirectOptIn unique edge %s", name)
-}
-
-// ResetEdge resets all changes to the edge with the given name in this mutation.
-// It returns an error if the edge is not defined in the schema.
-func (m *ChatTriggerDirectOptInMutation) ResetEdge(name string) error {
-	return fmt.Errorf("unknown ChatTriggerDirectOptIn edge %s", name)
+func (m *ChatTriggerProjectSourceMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown ChatTriggerProjectSource edge %s", name)
 }
 
 // CommandRequestMutation represents an operation that mutates the CommandRequest nodes in the graph.

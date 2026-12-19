@@ -1276,49 +1276,25 @@ var (
 			},
 		},
 	}
-	// ChatTriggerBindingsColumns holds the columns for the "chat_trigger_bindings" table.
-	ChatTriggerBindingsColumns = []*schema.Column{
+	// ChatTriggerProjectSourcesColumns holds the columns for the "chat_trigger_project_sources" table.
+	ChatTriggerProjectSourcesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
 		{Name: "project_id", Type: field.TypeUUID},
-		{Name: "conversation_id", Type: field.TypeUUID},
-		{Name: "bound_by", Type: field.TypeString},
-		{Name: "created_at", Type: field.TypeTime},
+		{Name: "group_enabled", Type: field.TypeBool, Default: false},
+		{Name: "direct_enabled", Type: field.TypeBool, Default: false},
+		{Name: "updated_by", Type: field.TypeString},
+		{Name: "updated_at", Type: field.TypeTime},
 	}
-	// ChatTriggerBindingsTable holds the schema information for the "chat_trigger_bindings" table.
-	ChatTriggerBindingsTable = &schema.Table{
-		Name:       "chat_trigger_bindings",
-		Columns:    ChatTriggerBindingsColumns,
-		PrimaryKey: []*schema.Column{ChatTriggerBindingsColumns[0]},
+	// ChatTriggerProjectSourcesTable holds the schema information for the "chat_trigger_project_sources" table.
+	ChatTriggerProjectSourcesTable = &schema.Table{
+		Name:       "chat_trigger_project_sources",
+		Columns:    ChatTriggerProjectSourcesColumns,
+		PrimaryKey: []*schema.Column{ChatTriggerProjectSourcesColumns[0]},
 		Indexes: []*schema.Index{
 			{
-				Name:    "chattriggerbinding_project_id_conversation_id",
+				Name:    "chattriggerprojectsource_project_id",
 				Unique:  true,
-				Columns: []*schema.Column{ChatTriggerBindingsColumns[1], ChatTriggerBindingsColumns[2]},
-			},
-			{
-				Name:    "chattriggerbinding_conversation_id",
-				Unique:  false,
-				Columns: []*schema.Column{ChatTriggerBindingsColumns[2]},
-			},
-		},
-	}
-	// ChatTriggerDirectOptInsColumns holds the columns for the "chat_trigger_direct_opt_ins" table.
-	ChatTriggerDirectOptInsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeUUID},
-		{Name: "project_id", Type: field.TypeUUID},
-		{Name: "enabled_by", Type: field.TypeString},
-		{Name: "created_at", Type: field.TypeTime},
-	}
-	// ChatTriggerDirectOptInsTable holds the schema information for the "chat_trigger_direct_opt_ins" table.
-	ChatTriggerDirectOptInsTable = &schema.Table{
-		Name:       "chat_trigger_direct_opt_ins",
-		Columns:    ChatTriggerDirectOptInsColumns,
-		PrimaryKey: []*schema.Column{ChatTriggerDirectOptInsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "chattriggerdirectoptin_project_id",
-				Unique:  true,
-				Columns: []*schema.Column{ChatTriggerDirectOptInsColumns[1]},
+				Columns: []*schema.Column{ChatTriggerProjectSourcesColumns[1]},
 			},
 		},
 	}
@@ -6531,8 +6507,7 @@ var (
 		ChatLinkCodesTable,
 		ChatRetentionCursorsTable,
 		ChatRetentionRunsTable,
-		ChatTriggerBindingsTable,
-		ChatTriggerDirectOptInsTable,
+		ChatTriggerProjectSourcesTable,
 		CommandRequestsTable,
 		CommandRunsTable,
 		ConduitPrincipalEpochsTable,
@@ -6732,11 +6707,8 @@ func init() {
 	ChatRetentionRunsTable.Annotation = &entsql.Annotation{
 		Table: "chat_retention_runs",
 	}
-	ChatTriggerBindingsTable.Annotation = &entsql.Annotation{
-		Table: "chat_trigger_bindings",
-	}
-	ChatTriggerDirectOptInsTable.Annotation = &entsql.Annotation{
-		Table: "chat_trigger_direct_opt_ins",
+	ChatTriggerProjectSourcesTable.Annotation = &entsql.Annotation{
+		Table: "chat_trigger_project_sources",
 	}
 	CommandRequestsTable.Annotation = &entsql.Annotation{
 		Table: "command_requests",

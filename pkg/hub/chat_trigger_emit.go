@@ -356,42 +356,39 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		}
 	}
 
-	// Q3 binding-first with fall-through: check conversation binding first.
-	// - Binding found -> existing group path unchanged (2 reads).
-	// - Binding absent -> if hub.chat_triggers_direct is off, return (1 read).
-	// - Binding absent & hub.chat_triggers_direct on -> load conversation; only
-	//   native user->agent direct conversations enter the DM opt-in branch.
+	// Rev 4 §3: load conversation first (for both group and direct), map kind,
+	// and check the project-level singleton switch keyed by kind.
 	var (
 		conv           *store.Conversation
 		mappedKind     string
 		limiterAgentID string
 	)
-	binding, err := s.store.GetChatTriggerBindingByConversation(ctx, in.ConversationID)
-	if err == nil && binding != nil {
-		if binding.ProjectID != in.ProjectID {
+	var err error
+	conv, err = s.store.GetConversation(ctx, in.ConversationID)
+	if err != nil || conv == nil || conv.DeletedAt != nil {
+		return
+	}
+	mappedKind = mapHubConversationKind(conv.Kind)
+	switch mappedKind {
+	case "group":
+		// [D3]: group conversations must carry matching conv.ProjectID.
+		if conv.ProjectID == nil || *conv.ProjectID != in.ProjectID {
 			return
 		}
-		conv, err = s.store.GetConversation(ctx, in.ConversationID)
-		if err != nil || conv == nil || conv.DeletedAt != nil {
+		src, srcErr := s.store.GetChatTriggerProjectSource(ctx, *conv.ProjectID)
+		if srcErr != nil {
+			if !errors.Is(srcErr, store.ErrNotFound) && !errors.Is(srcErr, store.ErrInvalidInput) {
+				slog.WarnContext(ctx, "trigger.chat.project_source_lookup_failed",
+					"project_id", *conv.ProjectID, "conversation_id", conv.ID, "message_id", in.MessageID)
+			}
 			return
 		}
-		mappedKind = mapHubConversationKind(conv.Kind)
-		if mappedKind != "group" {
+		if src == nil || !src.GroupEnabled {
 			return
 		}
-	} else {
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return
-		}
+	case "direct":
+		// Ruling 3: check hub.chat_triggers_direct experiment BEFORE flag lookup.
 		if !chatDirectTriggersEnabled(s) {
-			return
-		}
-		conv, err = s.store.GetConversation(ctx, in.ConversationID)
-		if err != nil || conv == nil || conv.DeletedAt != nil {
-			return
-		}
-		mappedKind = mapHubConversationKind(conv.Kind)
-		if mappedKind != "direct" {
 			return
 		}
 		// Non-native / bridge DMs are excluded in Phase 3 (SEC3-2.2).
@@ -409,16 +406,16 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		if canonical, cErr := messages.DMConversationKey(kindA, idA, kindB, idB); cErr != nil || canonical != conv.ExternalRef {
 			return
 		}
-		// Project-wide DM opt-in lookup (SEC3-2.3).
-		optIn, optErr := s.store.GetChatTriggerDirectOptIn(ctx, in.ProjectID)
-		if optErr != nil {
-			if !errors.Is(optErr, store.ErrNotFound) && !errors.Is(optErr, store.ErrInvalidInput) {
-				slog.WarnContext(ctx, "trigger.chat.direct_opt_in_lookup_failed",
+		// Project-level switch lookup (Rev 4 §3 / SEC3R4-1.3).
+		src, srcErr := s.store.GetChatTriggerProjectSource(ctx, in.ProjectID)
+		if srcErr != nil {
+			if !errors.Is(srcErr, store.ErrNotFound) && !errors.Is(srcErr, store.ErrInvalidInput) {
+				slog.WarnContext(ctx, "trigger.chat.project_source_lookup_failed",
 					"project_id", in.ProjectID, "conversation_id", conv.ID, "message_id", in.MessageID)
 			}
 			return
 		}
-		if optIn == nil || optIn.ProjectID != in.ProjectID {
+		if src == nil || !src.DirectEnabled {
 			return
 		}
 		// Load authoritative peer agent row fresh from store (SEC3-2.3, SEC3-2.4, SEC3-2.5).
@@ -444,6 +441,8 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		}
 		in.RecipientAgent = agent
 		limiterAgentID = agent.ID
+	default:
+		return
 	}
 
 	// [D3]: group conversations must carry matching conv.ProjectID; global DMs

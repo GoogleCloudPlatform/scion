@@ -69,6 +69,25 @@ const (
 	CandidateReasonSelfCause              = "self_cause"
 )
 
+type authoringActionsOnlyReactKey struct{}
+
+// WithAuthoringActionsOnlyReact annotates ctx with whether the trigger being
+// authored has normalized actions that are exclusively `react` (ptone/scion#12066
+// Rev 4 Ruling 4, R-P3-1).
+func WithAuthoringActionsOnlyReact(ctx context.Context, reactOnly bool) context.Context {
+	return context.WithValue(ctx, authoringActionsOnlyReactKey{}, reactOnly)
+}
+
+// AuthoringActionsOnlyReact reports whether ctx was annotated with
+// react-only authoring actions.
+func AuthoringActionsOnlyReact(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(authoringActionsOnlyReactKey{}).(bool)
+	return v
+}
+
 // DirectChatEventExcluded reports whether tr must not match ev because ev is
 // a direct (1:1 DM) chat event and tr is not a user-initiated react-only
 // trigger (ptone/scion#12066, R-P3-1). Decided strictly from the trigger row

@@ -63,6 +63,7 @@ func registerChatTriggerSource() {
 			Catalog: &trigchat.PresetCatalog{},
 			Compile: compileChatTriggerPreset,
 		},
+		SettingsHandler: handleProjectChatTriggerSources,
 	})
 }
 
@@ -148,14 +149,14 @@ func authorizeChatEventSource(ctx context.Context, srv *Server, ev *store.Trigge
 		if conv.ProjectID == nil || *conv.ProjectID != ev.ProjectID {
 			return false, nil
 		}
-		b, err := srv.store.GetChatTriggerBinding(ctx, ev.ProjectID, ev.SourceID)
+		src, err := srv.store.GetChatTriggerProjectSource(ctx, ev.ProjectID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 				return false, nil
 			}
 			return false, err
 		}
-		if b == nil || b.ProjectID != ev.ProjectID || b.ConversationID != ev.SourceID {
+		if src == nil || !src.GroupEnabled {
 			return false, nil
 		}
 		return true, nil
@@ -176,14 +177,14 @@ func authorizeChatEventSource(ctx context.Context, srv *Server, ev *store.Trigge
 		if canonical, cErr := messages.DMConversationKey(kindA, idA, kindB, idB); cErr != nil || canonical != conv.ExternalRef {
 			return false, nil
 		}
-		optIn, err := srv.store.GetChatTriggerDirectOptIn(ctx, ev.ProjectID)
+		src, err := srv.store.GetChatTriggerProjectSource(ctx, ev.ProjectID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 				return false, nil
 			}
 			return false, err
 		}
-		if optIn == nil || optIn.ProjectID != ev.ProjectID {
+		if src == nil || !src.DirectEnabled {
 			return false, nil
 		}
 		agent, err := srv.store.GetAgent(ctx, idA)
@@ -213,48 +214,192 @@ func validateChatTriggerCreate(w http.ResponseWriter, _ *http.Request, _ *Server
 	return true
 }
 
-func authorizeChatTriggerSource(w http.ResponseWriter, r *http.Request, srv *Server, projectID, reqSourceID string) (string, bool) {
+func authorizeChatTriggerSource(w http.ResponseWriter, r *http.Request, srv *Server, projectID, reqSourceID string, reactOnly bool) (string, bool) {
 	if srv == nil || !srv.chatTriggersEnabled() {
 		ValidationError(w, "Chat triggers require the "+experiments.ChatTriggers+" experiment to be enabled", nil)
 		return "", false
 	}
 	id := normalizeChatSourceID(reqSourceID)
+	// Empty source.id is a dormant project-wide chat trigger allowed regardless of flags.
 	if id == "" {
 		return "", true
 	}
+	// Ruling 4 step 1: parse UUID (400).
 	if _, err := uuid.Parse(id); err != nil {
 		ValidationError(w, "source.id for chat triggers must be a valid conversation UUID or empty", nil)
 		return "", false
 	}
-	b, err := srv.store.GetChatTriggerBinding(r.Context(), projectID, id)
+
+	// Ruling 4 step 2: load conversation and enforce active participant oracle guard
+	// BEFORE revealing kind (409) or project ownership (400). Missing, soft-deleted,
+	// or non-participant callers all receive uniform 404 Conversation.
+	identity := GetIdentityFromContext(r.Context())
+	if identity == nil {
+		Unauthorized(w)
+		return "", false
+	}
+	conv, err := srv.store.GetConversation(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			// 994-rescope §6.5 (ptone/scion#10797): NEVER bind implicitly for any
-			// principal. Refuse with the exact status/shape `trigger chat bind`
-			// produces for this principal, and print the bind hint when a human
-			// participant could bind the conversation.
-			userIdent, ok := validateChatTriggerBindPrincipal(w, r)
-			if !ok {
-				return "", false
-			}
-			if _, ok := srv.validateChatTriggerBindConversation(w, r, projectID, id, userIdent); !ok {
-				return "", false
-			}
-			bindCmd := "scion trigger chat bind " + id
-			ValidationError(w, "conversation is not bound as a chat trigger source in this project; bind it first with: "+bindCmd, map[string]any{
-				"conversationId": id,
-				"bindCommand":    bindCmd,
-			})
+			NotFound(w, "Conversation")
 			return "", false
 		}
 		writeErrorFromErr(w, err, "")
 		return "", false
 	}
-	return b.ConversationID, true
+	if conv == nil || conv.DeletedAt != nil {
+		NotFound(w, "Conversation")
+		return "", false
+	}
+	mappedKind := mapHubConversationKind(conv.Kind)
+	switch ident := identity.(type) {
+	case UserIdentity:
+		isPart, pErr := srv.isActiveUserConversationParticipant(r.Context(), conv.ID, ident.ID())
+		if pErr != nil {
+			writeErrorFromErr(w, pErr, "")
+			return "", false
+		}
+		if !isPart {
+			NotFound(w, "Conversation")
+			return "", false
+		}
+	case AgentIdentity:
+		// For a DM the caller must be the DM's user participant (Ruling 4 step 2),
+		// so agents always get uniform 404 for DMs. For groups, check active agent participation.
+		if mappedKind == "direct" {
+			NotFound(w, "Conversation")
+			return "", false
+		}
+		participants, pErr := srv.store.ListParticipants(r.Context(), conv.ID)
+		if pErr != nil {
+			writeErrorFromErr(w, pErr, "")
+			return "", false
+		}
+		isPart := false
+		for _, p := range participants {
+			if p.PrincipalKind == "agent" && p.PrincipalID == ident.ID() && p.LeftAt == nil {
+				isPart = true
+				break
+			}
+		}
+		if !isPart {
+			NotFound(w, "Conversation")
+			return "", false
+		}
+	default:
+		NotFound(w, "Conversation")
+		return "", false
+	}
+
+	// Ruling 4 step 3: caller is an active participant, so specific kind/project errors
+	// are not an oracle.
+	if mapHubConversationSurface(conv.Surface) != "native" {
+		writeError(w, http.StatusConflict, "conversation_not_bindable",
+			"only native conversations can be used as chat trigger sources", nil)
+		return "", false
+	}
+
+	switch mappedKind {
+	case "group":
+		if conv.ProjectID == nil || *conv.ProjectID != projectID {
+			writeError(w, http.StatusBadRequest, "conversation_project_mismatch",
+				"conversation does not belong to this project", nil)
+			return "", false
+		}
+		src, sErr := srv.store.GetChatTriggerProjectSource(r.Context(), projectID)
+		if sErr != nil && !errors.Is(sErr, store.ErrNotFound) {
+			writeErrorFromErr(w, sErr, "")
+			return "", false
+		}
+		if src == nil || !src.GroupEnabled {
+			enableCmd := "scion trigger chat enable --group"
+			ValidationError(w, "group chat trigger source is not enabled for this project; enable it first with: "+enableCmd, map[string]any{
+				"conversationId": conv.ID,
+				"enableCommand":  enableCmd,
+			})
+			return "", false
+		}
+		return conv.ID, true
+
+	case "direct":
+		if !reactOnly {
+			writeError(w, http.StatusConflict, "conversation_not_bindable",
+				"direct conversations can only be targeted by react-only triggers", nil)
+			return "", false
+		}
+		kindA, idA, kindB, idB, parseErr := messages.ParseDMKey(conv.ExternalRef)
+		if parseErr != nil || kindA != "agent" || kindB != "user" {
+			writeError(w, http.StatusConflict, "conversation_not_bindable",
+				"only user-to-agent direct conversations can be used as chat trigger sources", nil)
+			return "", false
+		}
+		if canonical, cErr := messages.DMConversationKey(kindA, idA, kindB, idB); cErr != nil || canonical != conv.ExternalRef {
+			writeError(w, http.StatusConflict, "conversation_not_bindable",
+				"only user-to-agent direct conversations can be used as chat trigger sources", nil)
+			return "", false
+		}
+		// DM project ownership is the peer agent's agent.ProjectID (conv.ProjectID is nil).
+		agent, aErr := srv.store.GetAgent(r.Context(), idA)
+		if aErr != nil {
+			if errors.Is(aErr, store.ErrNotFound) || errors.Is(aErr, store.ErrInvalidInput) {
+				writeError(w, http.StatusBadRequest, "conversation_project_mismatch",
+					"conversation does not belong to this project", nil)
+				return "", false
+			}
+			writeErrorFromErr(w, aErr, "")
+			return "", false
+		}
+		if agent == nil || !agent.DeletedAt.IsZero() || agent.ProjectID != projectID {
+			writeError(w, http.StatusBadRequest, "conversation_project_mismatch",
+				"conversation does not belong to this project", nil)
+			return "", false
+		}
+		if !chatDirectTriggersEnabled(srv) {
+			ValidationError(w, "Direct chat triggers require the "+experiments.ChatTriggersDirect+" experiment to be enabled", map[string]any{
+				"experiment": experiments.ChatTriggersDirect,
+			})
+			return "", false
+		}
+		src, sErr := srv.store.GetChatTriggerProjectSource(r.Context(), projectID)
+		if sErr != nil && !errors.Is(sErr, store.ErrNotFound) {
+			writeErrorFromErr(w, sErr, "")
+			return "", false
+		}
+		if src == nil || !src.DirectEnabled {
+			enableCmd := "scion trigger chat enable --direct"
+			ValidationError(w, "direct chat trigger source is not enabled for this project; enable it first with: "+enableCmd, map[string]any{
+				"conversationId": conv.ID,
+				"enableCommand":  enableCmd,
+			})
+			return "", false
+		}
+		return conv.ID, true
+
+	default:
+		writeError(w, http.StatusConflict, "conversation_not_bindable",
+			"only group or direct conversations can be used as chat trigger sources", nil)
+		return "", false
+	}
+}
+
+func triggerIsReactOnly(tr *store.Trigger) bool {
+	if tr == nil {
+		return false
+	}
+	actions, err := trigger.Actions(*tr)
+	if err != nil || len(actions) == 0 {
+		return false
+	}
+	for _, a := range actions {
+		if a.Type != store.TriggerActionReact {
+			return false
+		}
+	}
+	return true
 }
 
 func authorizeChatTriggerCreate(w http.ResponseWriter, r *http.Request, srv *Server, project *store.Project, reqSourceID string) (string, bool) {
-	return authorizeChatTriggerSource(w, r, srv, project.ID, reqSourceID)
+	return authorizeChatTriggerSource(w, r, srv, project.ID, reqSourceID, trigger.AuthoringActionsOnlyReact(r.Context()))
 }
 
 func validateAndAuthorizeChatTriggerUpdate(
@@ -268,16 +413,16 @@ func validateAndAuthorizeChatTriggerUpdate(
 		ValidationError(w, "match.types is required when changing source.kind to chat", nil)
 		return "", false
 	}
-	return authorizeChatTriggerSource(w, r, srv, projectID, reqSourceID)
+	return authorizeChatTriggerSource(w, r, srv, projectID, reqSourceID, trigger.AuthoringActionsOnlyReact(r.Context()))
 }
 
 func reauthorizeChatTriggerStored(w http.ResponseWriter, r *http.Request, srv *Server, projectID string, tr *store.Trigger) bool {
-	_, ok := authorizeChatTriggerSource(w, r, srv, projectID, tr.SourceID)
+	_, ok := authorizeChatTriggerSource(w, r, srv, projectID, tr.SourceID, triggerIsReactOnly(tr))
 	return ok
 }
 
 func authorizeChatTriggerResume(w http.ResponseWriter, r *http.Request, srv *Server, projectID string, tr *store.Trigger) bool {
-	_, ok := authorizeChatTriggerSource(w, r, srv, projectID, tr.SourceID)
+	_, ok := authorizeChatTriggerSource(w, r, srv, projectID, tr.SourceID, triggerIsReactOnly(tr))
 	return ok
 }
 
