@@ -250,4 +250,44 @@ describe('isExecRunTerminal and formatCapturedExecOutput', () => {
       '{\n  "ok": true,\n  "n": 2\n}'
     );
   });
+
+  it('renders waiting badge, failureReason, and retryCount in history rows', async () => {
+    const { render } = await import('lit');
+    const { renderExecHistorySection } = await import('./schedule-exec.js');
+    const host = document.createElement('div');
+    render(
+      renderExecHistorySection({
+        loading: false,
+        error: null,
+        events: [
+          {
+            id: 'evt-hist-wait',
+            fireAt: '2026-10-01T12:00:00Z',
+            status: 'waiting',
+            retryCount: 2,
+            failureReason: 'broker_capacity',
+          },
+          {
+            id: 'evt-hist-superseded',
+            fireAt: '2026-10-01T11:00:00Z',
+            firedAt: '2026-10-01T11:15:00Z',
+            status: 'expired',
+            retryCount: 1,
+            failureReason: 'superseded',
+          },
+        ],
+      }),
+      host
+    );
+
+    const waitRow = host.querySelector('tr[data-event-id="evt-hist-wait"]')!;
+    expect(waitRow.querySelector('.badge.sensitive')?.textContent?.trim()).toBe('Waiting');
+    expect(waitRow.textContent).toContain('broker_capacity');
+    expect(waitRow.textContent).toContain('2 retries');
+
+    const supersededRow = host.querySelector('tr[data-event-id="evt-hist-superseded"]')!;
+    expect(supersededRow.textContent).toContain('expired');
+    expect(supersededRow.textContent).toContain('superseded');
+    expect(supersededRow.textContent).toContain('1 retry');
+  });
 });

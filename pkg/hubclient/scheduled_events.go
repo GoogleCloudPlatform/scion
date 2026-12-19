@@ -96,20 +96,24 @@ type ExecOutput struct {
 
 // ScheduledEvent represents a scheduled event returned by the Hub API.
 type ScheduledEvent struct {
-	ID          string       `json:"id"`
-	ProjectID   string       `json:"projectId"`
-	Name        string       `json:"name,omitempty"`
-	EventType   string       `json:"eventType"`
-	FireAt      time.Time    `json:"fireAt"`
-	Payload     string       `json:"payload"`
-	Status      string       `json:"status"`
-	CreatedAt   time.Time    `json:"createdAt"`
-	CreatedBy   string       `json:"createdBy"`
-	FiredAt     *time.Time   `json:"firedAt,omitempty"`
-	Error       string       `json:"error,omitempty"`
-	ScheduleID  string       `json:"scheduleId,omitempty"`
-	Manual      bool         `json:"manual,omitempty"`
-	ExecSummary *ExecSummary `json:"execSummary,omitempty"`
+	ID              string       `json:"id"`
+	ProjectID       string       `json:"projectId"`
+	Name            string       `json:"name,omitempty"`
+	EventType       string       `json:"eventType"`
+	FireAt          time.Time    `json:"fireAt"`
+	Payload         string       `json:"payload"`
+	Status          string       `json:"status"`
+	CreatedAt       time.Time    `json:"createdAt"`
+	CreatedBy       string       `json:"createdBy"`
+	FiredAt         *time.Time   `json:"firedAt,omitempty"`
+	Error           string       `json:"error,omitempty"`
+	ScheduleID      string       `json:"scheduleId,omitempty"`
+	Manual          bool         `json:"manual,omitempty"`
+	RetryCount      int          `json:"retryCount,omitempty"`
+	NextRetryAt     *time.Time   `json:"nextRetryAt,omitempty"`
+	RetryDeadlineAt *time.Time   `json:"retryDeadlineAt,omitempty"`
+	FailureReason   string       `json:"failureReason,omitempty"`
+	ExecSummary     *ExecSummary `json:"execSummary,omitempty"`
 }
 
 // ListScheduledEventsOptions configures scheduled event listing.
