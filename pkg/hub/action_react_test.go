@@ -1945,7 +1945,7 @@ func TestReactAction_Phase2a_ByAnswerPayloadValidation(t *testing.T) {
 		action map[string]any
 	}{
 		{"message", map[string]any{"type": store.TriggerActionMessage, "agent": ag.ID, "message": "hi", "by_answer": map[string]string{"ack": "👍"}}},
-		{"dispatch_agent", map[string]any{"type": store.TriggerActionDispatchAgent, "agent": ag.ID, "message": "hi", "by_answer": map[string]string{"ack": "👍"}}},
+		{"dispatch_agent", map[string]any{"type": store.TriggerActionDispatchAgent, "agent": ag.ID, "task": "hi", "by_answer": map[string]string{"ack": "👍"}}},
 		{"github_comment", map[string]any{"type": store.TriggerActionGitHubComment, "body": "hi", "by_answer": map[string]string{"ack": "👍"}}},
 	}
 	for _, tc := range nonReactActions {
