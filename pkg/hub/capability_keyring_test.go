@@ -1382,12 +1382,12 @@ func TestCapabilityKeyring_UnusableRingRefusesWithoutAliasReads(t *testing.T) {
 	counting := &aliasCountingStore{Store: s}
 	srv := &Server{config: ServerConfig{Keyring: &keyring.Keyring{}}, store: counting, hubID: "test-hub-id"}
 	for name, init := range map[string]func(context.Context) error{
-		"download":   srv.initDownloadSigningKey,
+		"download":    srv.initDownloadSigningKey,
 		"view":        srv.initArtifactViewKey,
 		"app binding": func(ctx context.Context) error { return initArtifactAppBindingKey(ctx, srv) },
-		"cursor":     srv.initListCursorSealer,
-		"attachment": srv.initAttachmentDeliveryKey,
-		"port view":  srv.initPortViewKey,
+		"cursor":      srv.initListCursorSealer,
+		"attachment":  srv.initAttachmentDeliveryKey,
+		"port view":   srv.initPortViewKey,
 	} {
 		err := init(ctx)
 		require.Error(t, err, name)

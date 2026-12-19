@@ -199,7 +199,7 @@ var ProjectTargetApplicability = map[string]bool{
 	"artifact.read": true, "artifact.create": true, "artifact.update": true,
 	"artifact.delete": true, "artifact.manage": true, "artifact.steward": true,
 	"artifact.request_review": true,
-	"artifact.app.publish": true, "artifact.app.invoke": true, "artifact.app.respond": true,
+	"artifact.app.publish":    true, "artifact.app.invoke": true, "artifact.app.respond": true,
 
 	// scheduled_event.* — always scoped to a project.
 	"scheduled_event.read": true, "scheduled_event.list": true, "scheduled_event.create": true,

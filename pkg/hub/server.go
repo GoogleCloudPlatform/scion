@@ -61,6 +61,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
@@ -3041,6 +3042,7 @@ type Server struct {
 	artifactStore      artifacts.Store
 	artifactStoreState artifactStoreState
 	artifactHTMLCoord  *artifacthtml.Coordinator
+	artifactAppDisp    *artifactapps.Dispatcher
 	// artifactBlobSweeper keeps the blob sweep's position between passes
 	// of the artifact maintenance loop (its only user).
 	artifactBlobSweeper artifacts.BlobSweeper

@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/linkcipher"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -211,8 +212,26 @@ func (s *Server) artifactsHandler() http.Handler {
 		htmlCoord.ServeChanges(w, r, req)
 	})
 	svc.SetHTMLDiscussionCommitHook(htmlCoord.OnCommit)
+	appDisp := artifactapps.NewDispatcher(artifactapps.Deps{
+		ArtifactStore:  s.ArtifactStore,
+		FeatureEnabled: func() bool { return s.experimentEnabled(experiments.ArtifactsApps) },
+		RevalidateViewer: func(ctx context.Context, projectID, ownerAgentID string, snap artifacts.AppAuthoritySnapshot) (bool, error) {
+			return revalidateDeferredAppViewer(ctx, s, projectID, ownerAgentID, snap)
+		},
+		EvaluatePolicy: func(ctx context.Context, projectID, ownerAgentID, action, canonicalInputJSON string, snap artifacts.AppAuthoritySnapshot) error {
+			targetAgent, err := s.store.GetAgent(ctx, ownerAgentID)
+			if err != nil {
+				return artifacts.ErrAppPolicyDenied
+			}
+			return evaluateAppInputMessagePolicies(ctx, s, projectID, snap.PrincipalID, ownerAgentID, targetAgent.Slug, action, canonicalInputJSON)
+		},
+		OnRequestChanged: svc.NotifyAppRequestChanged,
+		Logger:           s.artifactLog(),
+	})
+	svc.SetAppHost(newArtifactAppHost(s))
 	s.mu.Lock()
 	s.artifactHTMLCoord = htmlCoord
+	s.artifactAppDisp = appDisp
 	s.mu.Unlock()
 	svc.SetLogger(s.artifactLog)
 	// Share-link reads are rate limited per client, read through the

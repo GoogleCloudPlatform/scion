@@ -915,6 +915,30 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact or the thread does not exist; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT thread reads",
 		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
 	},
+	{OperationID: "artifact.app.load", Method: "POST", Pattern: "/api/v1/artifacts/{id}/app/load"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
+	{OperationID: "artifact.app.invoke", Method: "POST", Pattern: "/api/v1/artifacts/{id}/app/requests"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
+	{OperationID: "artifact.app.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/app/requests"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
+	{OperationID: "artifact.app.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/app/requests/{requestId}"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact or does not own the request",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
+	{OperationID: "artifact.app.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/app/requests/{requestId}/wait"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact or does not own the request",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
+	{OperationID: "artifact.app.respond", Method: "POST", Pattern: "/api/v1/artifacts/{id}/app/requests/{requestId}/response"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and restricted to the owning agent principal with artifact.app.respond",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
 	{OperationID: "artifact.htmldiscussion.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/comments"}: {
 		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT comment reads",
 		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
@@ -1678,6 +1702,9 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"artifact.review.draft.list", http.MethodGet, "/api/v1/artifacts/review-drafts"}:                                       "gated per row by project:artifact:read/create scope rather than project:read",
 	{"artifact.review.draft.read", http.MethodGet, "/api/v1/artifacts/{id}/review-draft"}:                                   "gated by project:artifact:read/create scope rather than project:read",
 	{"artifact.review.request.list", http.MethodGet, "/api/v1/artifacts/{id}/review-requests"}:                              "gated by project:artifact:read scope rather than project:read",
+	{"artifact.app.read", http.MethodGet, "/api/v1/artifacts/{id}/app/requests"}:                                            "gated by project:artifact:read/app scope (and default-off hub.artifacts_apps) rather than project:read",
+	{"artifact.app.read", http.MethodGet, "/api/v1/artifacts/{id}/app/requests/{requestId}"}:                                "gated by project:artifact:read/app scope (and default-off hub.artifacts_apps) rather than project:read",
+	{"artifact.app.read", http.MethodGet, "/api/v1/artifacts/{id}/app/requests/{requestId}/wait"}:                           "gated by project:artifact:read/app scope (and default-off hub.artifacts_apps) rather than project:read",
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion"}:                              "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/threads/{threadId}"}:           "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/comments"}:                     "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",

@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -561,6 +562,90 @@ func (s *Server) evaluateH2MessagePolicies(ctx context.Context, w http.ResponseW
 		return h2PolicyOutcome{}, false
 	}
 	return out, true
+}
+
+// evaluateAppInputMessagePolicies is the shared evaluate-only message policy
+// seam for interactive artifact app invocations (ptone/scion#12159). It runs
+// the same policy evaluator as evaluateH2MessagePolicies against canonical
+// action and input under the real viewer sender and owning agent recipient,
+// fails closed if a policy requires copying content, visible history, or
+// unsupported facts, and writes zero private data into chat audit or shadow
+// queues.
+func evaluateAppInputMessagePolicies(
+	ctx context.Context,
+	s *Server,
+	projectID, viewerID, ownerAgentID, ownerSlug, action, canonicalInputJSON string,
+) error {
+	if s == nil || !s.experimentEnabled(experiments.MessagePolicies) {
+		return nil
+	}
+	if s.messagePolicyStartupFailed() {
+		return artifacts.ErrAppPolicyDenied
+	}
+	if ctx.Err() != nil {
+		return artifacts.ErrAppPolicyDenied
+	}
+	enabledTrue := true
+	polList, err := s.store.ListMessagePolicies(ctx, store.MessagePolicyFilter{
+		ProjectID: projectID,
+		Enabled:   &enabledTrue,
+	}, store.ListOptions{
+		Limit:          store.MaxMessagePoliciesPerProject,
+		SkipTotalCount: true,
+	})
+	if err != nil {
+		return artifacts.ErrAppPolicyDenied
+	}
+	body := action + "\n" + canonicalInputJSON
+	snap := h2FactSnapshot{
+		surface:       messagepolicy.SurfaceAgentDM,
+		projectID:     projectID,
+		senderID:      viewerID,
+		recipientKind: "agent",
+		recipientID:   ownerAgentID,
+		recipientSlug: ownerSlug,
+		msgType:       "app_action",
+		introBody:     body,
+		msgBody:       body,
+	}
+	var matched []*store.MessagePolicy
+	for i := range polList.Items {
+		p := &polList.Items[i]
+		if p.Mode != store.MessagePolicyModeEnforce {
+			continue
+		}
+		if p.Matches(snap.surface, snap.senderID, snap.recipientKind, snap.recipientID) {
+			matched = append(matched, p)
+		}
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+
+	builtFacts, _, _, factsErr, _ := s.buildH2MessagePolicyFacts(ctx, snap, nil, false, false)
+	if factsErr != nil {
+		return artifacts.ErrAppPolicyDenied
+	}
+	unit := &policyEvalUnit{
+		isOrigin: true,
+		snap:     snap,
+		facts:    builtFacts,
+		act:      messagepolicy.NewChainBaseActivation(builtFacts),
+		hasFacts: true,
+	}
+	budget := s.messagePolicyGate.makeSendBudget()
+	for _, pol := range matched {
+		// Fail closed if policy requires visible conversation history / roster
+		// facts or has no supported chain.
+		if !pol.HasChain() || policyUsesUnmentionedAgentSlugs(pol) {
+			return artifacts.ErrAppPolicyDenied
+		}
+		cls, _ := s.evaluateChainPolicyOnUnit(ctx, pol, store.MessagePolicyModeEnforce, 0, snap, unit, budget)
+		if cls.Class != messagepolicy.ClassPass {
+			return artifacts.ErrAppPolicyDenied
+		}
+	}
+	return nil
 }
 
 // recordAdmittedH2PolicyDecisions persists admitted enforce decisions and
