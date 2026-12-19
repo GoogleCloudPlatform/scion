@@ -378,6 +378,7 @@ export class ScionStatusBadge extends LitElement {
 
     const badge = html`
       <span
+        part="badge"
         class="badge ${config.variant} ${this.size} ${shouldPulse ? 'pulse' : ''}"
         tabindex=${hasTooltip ? '0' : nothing}
         aria-label=${hasTooltip ? `${displayLabel}: ${this.tooltip}` : nothing}

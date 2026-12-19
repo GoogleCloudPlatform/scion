@@ -552,6 +552,37 @@ export const agentListStyles = css`
       flex: 1 1 12rem;
     }
   }
+  @container agent-list (max-width: 480px) {
+    /* Reserve a single line for the controls. Long status text can use
+       the height already occupied by the 44px touch targets. */
+    .agent-list td:has(> scion-status-badge) {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      flex: 1 1 0;
+    }
+    .agent-list td > scion-status-badge {
+      max-width: 100%;
+    }
+    .agent-list td > scion-status-badge::part(badge) {
+      min-width: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-wrap: balance;
+      border-radius: var(--scion-radius-lg);
+    }
+    .agent-list .actions-cell .table-actions {
+      flex-wrap: nowrap;
+      gap: 0;
+      margin-inline-end: -0.375rem;
+    }
+    /* Keep the 44px height and center each 16px icon in its own column. */
+    .agent-list .table-actions button.agent-message,
+    .agent-list .table-actions > button,
+    .agent-list .table-actions > .agent-terminal::part(base) {
+      min-width: 36px;
+    }
+  }
   @container agent-list (max-width: 880px) {
     .agent-task-column[data-empty] {
       display: none;
