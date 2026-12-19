@@ -37,6 +37,7 @@ import (
 // bundlePublishOptions are the flags of a two-step publish.
 type bundlePublishOptions struct {
 	Title, Key, Note, Entry, Scope, ExpiresIn string
+	App                                       bool
 }
 
 // localFile is one file of a bundle on disk.
@@ -185,7 +186,12 @@ func publishBundle(ctx context.Context, svc hubclient.ArtifactService, out, errO
 	if err := uploadRequired(ctx, svc, id, seq, pend.Upload.Required, byPath); err != nil {
 		return err
 	}
-	resp, err := svc.FinalizeVersion(ctx, id, seq)
+	var resp *hubclient.ArtifactResponse
+	if opts.App {
+		resp, err = svc.FinalizeAppVersion(ctx, id, seq)
+	} else {
+		resp, err = svc.FinalizeVersion(ctx, id, seq)
+	}
 	if err != nil {
 		return fmt.Errorf("finalize failed: %w%s", err, artifactErrorHint(err, true))
 	}
