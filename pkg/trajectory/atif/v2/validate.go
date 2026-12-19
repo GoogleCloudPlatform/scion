@@ -374,10 +374,10 @@ func ValidateEventsStream(r io.Reader) error {
 		actionOwnerResp    map[string]string
 		activeRespID       string
 		eventRespID        map[string]string
-		eventActiveActions map[string]map[string]struct{}
-		activeActions      map[string]struct{}
+		eventActiveActions map[string]*actionSetNode
+		activeActions      *actionSetNode
 		lastAgentRespID    string
-		lastAgentActions   map[string]struct{}
+		lastAgentActions   *actionSetNode
 	}
 
 	getTraj := func(m map[string]*trajEventState, tid string) *trajEventState {
@@ -387,8 +387,7 @@ func ValidateEventsStream(r io.Reader) error {
 				eventKinds:         make(map[string]eventKind),
 				actionOwnerResp:    make(map[string]string),
 				eventRespID:        make(map[string]string),
-				eventActiveActions: make(map[string]map[string]struct{}),
-				activeActions:      make(map[string]struct{}),
+				eventActiveActions: make(map[string]*actionSetNode),
 			}
 			m[tid] = st
 		}
@@ -502,10 +501,10 @@ func ValidateEventsStream(r io.Reader) error {
 					}
 					// Restore active step response_id and action set from target event.
 					st.activeRespID = st.eventRespID[target]
-					st.activeActions = cloneStringSet(st.eventActiveActions[target])
+					st.activeActions = st.eventActiveActions[target]
 				} else {
 					st.activeRespID = ""
-					st.activeActions = make(map[string]struct{})
+					st.activeActions = nil
 				}
 			}
 
@@ -525,13 +524,13 @@ func ValidateEventsStream(r io.Reader) error {
 					// R9: late metrics-only agent event aliases its response_id
 					// to the most recent agent step's actions.
 					st.activeRespID = respID
-					st.activeActions = cloneStringSet(st.lastAgentActions)
+					st.activeActions = st.lastAgentActions
 				} else if ev.Step.Source == "agent" {
 					sameStep := (respID != "" && respID == st.activeRespID) ||
-						(respID == "" && st.activeRespID == "" && len(st.activeActions) > 0)
+						(respID == "" && st.activeRespID == "" && !st.activeActions.isEmpty())
 					if !sameStep {
 						st.activeRespID = respID
-						st.activeActions = make(map[string]struct{})
+						st.activeActions = nil
 					}
 					for _, act := range ev.Step.Actions {
 						if prevResp, exists := st.actionOwnerResp[act.ActionID]; exists && respID != "" && prevResp != "" && prevResp != respID {
@@ -540,24 +539,24 @@ func ValidateEventsStream(r io.Reader) error {
 						if respID != "" {
 							st.actionOwnerResp[act.ActionID] = respID
 						}
-						st.activeActions[act.ActionID] = struct{}{}
 					}
+					st.activeActions = st.activeActions.withActions(ev.Step.Actions)
 					for _, part := range ev.Step.Content {
 						if part.ActionID != nil {
-							if _, ok := st.activeActions[*part.ActionID]; !ok {
+							if !st.activeActions.contains(*part.ActionID) {
 								return fmt.Errorf("line %d: trajectory %q content action_id %q does not resolve in active step", lineNum, tid, *part.ActionID)
 							}
 						}
 					}
 					st.lastAgentRespID = st.activeRespID
-					st.lastAgentActions = cloneStringSet(st.activeActions)
+					st.lastAgentActions = st.activeActions
 				} else {
 					// Non-agent step closes any open agent step.
 					st.activeRespID = ""
-					st.activeActions = make(map[string]struct{})
+					st.activeActions = nil
 				}
 				st.eventRespID[ev.EventID] = st.activeRespID
-				st.eventActiveActions[ev.EventID] = cloneStringSet(st.activeActions)
+				st.eventActiveActions[ev.EventID] = st.activeActions
 			case ev.Action != nil:
 				st.eventKinds[ev.EventID] = evKindStepOrAction
 				actID := ev.Action.ActionID
@@ -572,18 +571,16 @@ func ValidateEventsStream(r io.Reader) error {
 				// this event so a later rewind onto this event restores them.
 				if ownerResp, exists := st.actionOwnerResp[actID]; exists && ownerResp != "" {
 					st.eventRespID[ev.EventID] = ownerResp
-					s := cloneStringSet(st.activeActions)
-					s[actID] = struct{}{}
-					st.eventActiveActions[ev.EventID] = s
+					st.eventActiveActions[ev.EventID] = st.activeActions.withOne(actID)
 				} else {
-					st.activeActions[actID] = struct{}{}
+					st.activeActions = st.activeActions.withOne(actID)
 					st.eventRespID[ev.EventID] = st.activeRespID
-					st.eventActiveActions[ev.EventID] = cloneStringSet(st.activeActions)
+					st.eventActiveActions[ev.EventID] = st.activeActions
 				}
 			case ev.Branch != nil:
 				st.eventKinds[ev.EventID] = evKindBranch
 				st.eventRespID[ev.EventID] = st.activeRespID
-				st.eventActiveActions[ev.EventID] = cloneStringSet(st.activeActions)
+				st.eventActiveActions[ev.EventID] = st.activeActions
 			}
 		}
 	}
@@ -594,12 +591,60 @@ func ValidateEventsStream(r io.Reader) error {
 	return nil
 }
 
-func cloneStringSet(src map[string]struct{}) map[string]struct{} {
-	out := make(map[string]struct{}, len(src))
-	for k := range src {
-		out[k] = struct{}{}
+// actionSetNode is an immutable persistent set node forming a parent-pointer
+// DAG of active action_ids. Sharing nodes across events avoids copying the
+// entire active action set on every event.
+type actionSetNode struct {
+	parent *actionSetNode
+	single string
+	many   map[string]struct{}
+}
+
+func (n *actionSetNode) isEmpty() bool {
+	return n == nil
+}
+
+func (n *actionSetNode) contains(id string) bool {
+	for cur := n; cur != nil; cur = cur.parent {
+		if cur.many != nil {
+			if _, ok := cur.many[id]; ok {
+				return true
+			}
+		} else if cur.single == id {
+			return true
+		}
 	}
-	return out
+	return false
+}
+
+func (n *actionSetNode) withOne(id string) *actionSetNode {
+	if n.contains(id) {
+		return n
+	}
+	return &actionSetNode{parent: n, single: id}
+}
+
+func (n *actionSetNode) withActions(acts []ActionEvent) *actionSetNode {
+	if len(acts) == 0 {
+		return n
+	}
+	if len(acts) == 1 {
+		return n.withOne(acts[0].ActionID)
+	}
+	var added map[string]struct{}
+	for _, a := range acts {
+		if n.contains(a.ActionID) {
+			continue
+		}
+		if added == nil {
+			added = make(map[string]struct{}, len(acts))
+		}
+		added[a.ActionID] = struct{}{}
+	}
+	if len(added) == 0 {
+		return n
+	}
+	return &actionSetNode{parent: n, many: added}
 }
 
 func derefStr(s *string) string {

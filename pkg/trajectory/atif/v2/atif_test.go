@@ -23,6 +23,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -496,6 +498,53 @@ func TestContentPart_EmptyDataObjectRoundTrip(t *testing.T) {
 			t.Fatalf("re-encoded event ValidateRecordJSON failed: %v\nencoded: %s", err, encoded)
 		}
 	})
+}
+
+func TestValidateEventsStream_BoundedMemoryOnManyActionsAndBranches(t *testing.T) {
+	const (
+		numActions  = 20000
+		numBranches = 200
+	)
+	var b strings.Builder
+	b.Grow(2 << 20)
+	b.WriteString(`{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}` + "\n")
+	b.WriteString(`{"type":"event","trajectory_id":"t1","event":{"event_id":"ev-1","timestamp":"2026-10-30T10:00:00Z","step":{"source":"agent","actions":[`)
+	for i := 0; i < numActions; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"action_id":"a`)
+		b.WriteString(strconv.Itoa(i))
+		b.WriteString(`","name":"t"}`)
+	}
+	b.WriteString(`]}}}` + "\n")
+	for i := 0; i < numBranches; i++ {
+		b.WriteString(`{"type":"event","trajectory_id":"t1","event":{"event_id":"br-`)
+		b.WriteString(strconv.Itoa(i))
+		b.WriteString(`","timestamp":"2026-10-30T10:00:01Z","branch":{"after_event_id":"ev-1","reason":"rewind"}}}` + "\n")
+	}
+	payload := b.String()
+
+	// Warm schema compilation before measuring allocations.
+	if _, _, err := compileSchemas(); err != nil {
+		t.Fatalf("compileSchemas: %v", err)
+	}
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	if err := ValidateEventsStream(strings.NewReader(payload)); err != nil {
+		t.Fatalf("ValidateEventsStream failed: %v", err)
+	}
+
+	runtime.ReadMemStats(&after)
+	allocDelta := after.TotalAlloc - before.TotalAlloc
+	const maxAllowedAlloc = 150 << 20 // 150 MiB ceiling (O(K*N) cloning exceeds 400 MiB)
+	if allocDelta > maxAllowedAlloc {
+		t.Fatalf("ValidateEventsStream allocated %d MiB (limit %d MiB) for %d actions + %d branches; expected bounded allocation",
+			allocDelta>>20, maxAllowedAlloc>>20, numActions, numBranches)
+	}
 }
 
 func TestStrictVsLenientBoundary(t *testing.T) {
