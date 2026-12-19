@@ -196,6 +196,7 @@ func noMatchReasonRank(reason string) int {
 	case CandidateReasonPaused,
 		CandidateReasonSourceMismatch,
 		CandidateReasonAgentMessagesExcluded,
+		CandidateReasonDirectExcluded,
 		CandidateReasonSourceKindDisabled:
 		return 2
 	case CandidateReasonTypes:

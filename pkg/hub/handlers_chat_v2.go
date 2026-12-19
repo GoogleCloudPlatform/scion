@@ -2189,12 +2189,16 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		opts.OnPersisted(storeMsg.ID)
 	}
 	recordedRefs := s.recordMessageArtifacts(ctx, storeMsg.ID, artifactRefs)
-	if !strings.HasPrefix(key, "dm:") && projectID != "" && storeMsg.ConversationID != "" {
+	if projectID != "" && storeMsg.ConversationID != "" {
 		mentionAgentIDs := make([]string, 0, len(agents))
 		for _, ag := range agents {
 			if ag != nil {
 				mentionAgentIDs = append(mentionAgentIDs, ag.ID)
 			}
+		}
+		var dmRecipientAgent *store.Agent
+		if strings.HasPrefix(key, "dm:") {
+			dmRecipientAgent = primaryAgent
 		}
 		s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
 			ProjectID:       projectID,
@@ -2212,6 +2216,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			SenderProjectID: projectID,
 			RecipientKind:   "agent",
 			RecipientID:     primaryAgent.ID,
+			RecipientAgent:  dmRecipientAgent,
 			DeliverySurface: "web_chat",
 			DeliveryVia:     "explicit",
 			MentionAgentIDs: mentionAgentIDs,

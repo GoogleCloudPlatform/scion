@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	trigchat "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/chat"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -100,14 +101,25 @@ func (s *Server) chatTriggersEnabled() bool {
 	return s.experimentEnabled(experiments.Triggers) && s.experimentEnabled(experiments.ChatTriggers)
 }
 
+func chatDirectTriggersEnabled(s *Server) bool {
+	if s == nil {
+		return false
+	}
+	return s.chatTriggersEnabled() && s.experimentEnabled(experiments.ChatTriggersDirect)
+}
+
 func normalizeChatSourceID(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	return strings.TrimPrefix(trimmed, "conv:")
 }
 
 // authorizeChatEventSource checks at fire time that the event's conversation
-// is still bound to the event's project (triggers-arch GO #3: unbind leaves
-// triggers and past events intact, and later fires fail closed via association auth).
+// is still authorized for the event's project:
+//   - group conversations: active chat_trigger_bindings row + matching conv.ProjectID
+//     (triggers-arch GO #3 / H2 ruling).
+//   - direct conversations: hub.chat_triggers_direct enabled, native surface,
+//     canonical dm:agent:<id>:user:<id> key, active project opt-in, and live
+//     peer agent in ev.ProjectID (ptone/scion#12066 Q4 / SEC3-6.1).
 func authorizeChatEventSource(ctx context.Context, srv *Server, ev *store.TriggerEvent) (bool, error) {
 	if ev == nil || ev.SourceKind != store.TriggerSourceKindChat {
 		return true, nil
@@ -118,18 +130,8 @@ func authorizeChatEventSource(ctx context.Context, srv *Server, ev *store.Trigge
 	if strings.TrimSpace(ev.SourceID) == "" || strings.TrimSpace(ev.ProjectID) == "" {
 		return false, nil
 	}
-	b, err := srv.store.GetChatTriggerBinding(ctx, ev.ProjectID, ev.SourceID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			return false, nil
-		}
-		return false, err
-	}
-	if b == nil || b.ProjectID != ev.ProjectID || b.ConversationID != ev.SourceID {
-		return false, nil
-	}
-	// triggers-arch H2 ruling: re-load the conversation and refuse when missing
-	// or soft-deleted so a delayed/failed post-commit cleanup never authorizes a fire.
+	// triggers-arch H2 ruling + Q4: load the conversation first and refuse when
+	// missing or soft-deleted, then branch on conversation kind.
 	conv, err := srv.store.GetConversation(ctx, ev.SourceID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
@@ -140,7 +142,64 @@ func authorizeChatEventSource(ctx context.Context, srv *Server, ev *store.Trigge
 	if conv == nil || conv.DeletedAt != nil {
 		return false, nil
 	}
-	return true, nil
+
+	switch mapHubConversationKind(conv.Kind) {
+	case "group":
+		if conv.ProjectID == nil || *conv.ProjectID != ev.ProjectID {
+			return false, nil
+		}
+		b, err := srv.store.GetChatTriggerBinding(ctx, ev.ProjectID, ev.SourceID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				return false, nil
+			}
+			return false, err
+		}
+		if b == nil || b.ProjectID != ev.ProjectID || b.ConversationID != ev.SourceID {
+			return false, nil
+		}
+		return true, nil
+	case "direct":
+		if !chatDirectTriggersEnabled(srv) {
+			return false, nil
+		}
+		if mapHubConversationSurface(conv.Surface) != "native" {
+			return false, nil
+		}
+		if conv.ProjectID != nil && *conv.ProjectID != ev.ProjectID {
+			return false, nil
+		}
+		kindA, idA, kindB, idB, parseErr := messages.ParseDMKey(conv.ExternalRef)
+		if parseErr != nil || kindA != "agent" || kindB != "user" {
+			return false, nil
+		}
+		if canonical, cErr := messages.DMConversationKey(kindA, idA, kindB, idB); cErr != nil || canonical != conv.ExternalRef {
+			return false, nil
+		}
+		optIn, err := srv.store.GetChatTriggerDirectOptIn(ctx, ev.ProjectID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				return false, nil
+			}
+			return false, err
+		}
+		if optIn == nil || optIn.ProjectID != ev.ProjectID {
+			return false, nil
+		}
+		agent, err := srv.store.GetAgent(ctx, idA)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				return false, nil
+			}
+			return false, err
+		}
+		if agent == nil || !agent.DeletedAt.IsZero() || agent.ProjectID != ev.ProjectID {
+			return false, nil
+		}
+		return true, nil
+	default:
+		return false, nil
+	}
 }
 
 func validateChatTriggerCreate(w http.ResponseWriter, _ *http.Request, _ *Server, reqSourceID string) bool {

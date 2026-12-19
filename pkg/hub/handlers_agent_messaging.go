@@ -3810,10 +3810,41 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			// Attachments stored as artifacts the user named are bound to the
 			// stored message and delivered into the agent's home
 			// (ptone/scion#4596). An unpersisted message binds nothing.
-			if user := GetUserIdentityFromContext(ctx); user != nil && len(attachRefs) > 0 {
-				boundUserAttachments, userAttachWarnings = s.bindChatAttachments(ctx, artifacts.PrincipalKindUser, user.ID(), storeMsg.ID,
-					s.bindProject(ctx, storeMsg, attachRefs), attachRefs)
-				structuredMsg.AttachmentDeliveries = attachmentDeliveries(storeMsg.ID, boundUserAttachments)
+			if user := GetUserIdentityFromContext(ctx); user != nil {
+				if len(attachRefs) > 0 {
+					boundUserAttachments, userAttachWarnings = s.bindChatAttachments(ctx, artifacts.PrincipalKindUser, user.ID(), storeMsg.ID,
+						s.bindProject(ctx, storeMsg, attachRefs), attachRefs)
+					structuredMsg.AttachmentDeliveries = attachmentDeliveries(storeMsg.ID, boundUserAttachments)
+				}
+				// Q1 / Addendum B / SEC3-2.6: emit direct user->agent DM trigger event
+				// on the CLI/API path with the exact same emitter gates as web chat.
+				// In the rulefacts delivery.surface enum, "web_chat" means native
+				// human-sent chat irrespective of client (already used for human<->human
+				// DMs at handlers_chat_v2.go:3359); origin="user" carries the trust
+				// classification.
+				if !delegatedSender && convResult != nil && mapHubConversationKind(convResult.Kind) == "direct" && agent.ProjectID != "" && storeMsg.ConversationID != "" {
+					s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+						ProjectID:       agent.ProjectID,
+						ConversationID:  storeMsg.ConversationID,
+						MessageID:       storeMsg.ID,
+						CreatedAt:       storeMsg.CreatedAt,
+						MessageType:     storeMsg.Type,
+						Body:            storeMsg.Msg,
+						Urgent:          structuredMsg.Urgent,
+						AttachmentCount: len(attachRefs),
+						ArtifactCount:   len(recordedRefs),
+						SenderKind:      "user",
+						SenderID:        user.ID(),
+						SenderSlug:      user.Email(),
+						SenderName:      user.DisplayName(),
+						SenderProjectID: agent.ProjectID,
+						RecipientKind:   "agent",
+						RecipientID:     agent.ID,
+						RecipientAgent:  agent,
+						DeliverySurface: "web_chat",
+						DeliveryVia:     "explicit",
+					})
+				}
 			}
 		}
 		messaging.RecordStep(ctx, "message_persisted")
