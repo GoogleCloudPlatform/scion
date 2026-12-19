@@ -85,6 +85,7 @@ type HookStore struct {
 	OnGetSecret                                        func(ctx context.Context, key, scope, scopeID string) (*store.Secret, error)
 	OnGetSecretValue                                   func(ctx context.Context, key, scope, scopeID string) (string, error)
 	OnUpsertSecret                                     func(ctx context.Context, s *store.Secret) (bool, error)
+	OnUpsertAgentAvatar                                func(ctx context.Context, avatar *store.AgentAvatar) error
 	OnDeleteSecret                                     func(ctx context.Context, key, scope, scopeID string) error
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
@@ -1580,6 +1581,13 @@ func (h *HookStore) UpsertSecret(ctx context.Context, s *store.Secret) (bool, er
 		return h.OnUpsertSecret(ctx, s)
 	}
 	return h.Store.UpsertSecret(ctx, s)
+}
+
+func (h *HookStore) UpsertAgentAvatar(ctx context.Context, avatar *store.AgentAvatar) error {
+	if h.OnUpsertAgentAvatar != nil && h.Fault.Active() {
+		return h.OnUpsertAgentAvatar(ctx, avatar)
+	}
+	return h.Store.UpsertAgentAvatar(ctx, avatar)
 }
 
 func (h *HookStore) DeleteSecret(ctx context.Context, key, scope, scopeID string) error {
