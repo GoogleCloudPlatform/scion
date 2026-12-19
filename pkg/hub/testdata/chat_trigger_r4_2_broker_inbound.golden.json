@@ -1,5 +1,7 @@
 {
   "attributes": {
+    "addressee_basis": "default_agent",
+    "addressee_count": "1",
     "conversation_id": "\u003cCONV_ID\u003e",
     "conversation_kind": "group",
     "has_attachments": "false",
@@ -23,6 +25,12 @@
       "slug": "r42-owner@example.com"
     },
     "message": {
+      "addressee": {
+        "agent_ids": [
+          "\u003cAGENT1_ID\u003e"
+        ],
+        "basis": "default_agent"
+      },
       "artifact_count": 0,
       "attachment_count": 0,
       "body": "golden slack inbound",
@@ -35,6 +43,7 @@
           "agent_participant_ids": [
             "\u003cAGENT1_ID\u003e"
           ],
+          "default_agent_id": "\u003cAGENT1_ID\u003e",
           "id": "\u003cCONV_ID\u003e",
           "kind": "group",
           "project_id": "\u003cPROJECT_ID\u003e",
