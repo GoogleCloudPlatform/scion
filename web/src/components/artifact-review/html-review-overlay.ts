@@ -44,6 +44,54 @@ const FRAME_EDGE_PAD = 6;
 const CLUSTER_DX = 36;
 const CLUSTER_DY = 24;
 
+/**
+ * Returns a human-readable author label from the authorized server-resolved
+ * display name, falling back to "Agent" or "Reviewer". Never exposes raw
+ * identity keys (`authorRef`) or thread IDs.
+ */
+export function formatHTMLAuthorLabel(authorDisplayName?: string, authorKind?: string): string {
+  const cleaned = cleanFrameDisplayText(authorDisplayName ?? '', 48);
+  if (cleaned) return cleaned;
+  return authorKind === 'agent' ? 'Agent' : 'Reviewer';
+}
+
+/**
+ * Collapses whitespace and strips control/bidi characters to produce a short
+ * plain-text opening excerpt for multi-thread choosers and thread lists.
+ */
+export function formatHTMLOpeningExcerpt(body?: string, maxLen = 80): string {
+  const collapsed = (body ?? '').replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  const cleaned = cleanFrameDisplayText(collapsed, maxLen + 1);
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+/**
+ * Appends local ordinals (`(#1)`, `(#2)`, ...) to items whose visible
+ * `(authorLabel, snippet)` pair collides within the same target group or
+ * bubble. Keeps identity and thread keys strictly internal.
+ */
+export function disambiguateOverlayItems(items: HTMLOverlayBubbleItem[]): HTMLOverlayBubbleItem[] {
+  if (items.length < 2) return items;
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const key = `${item.authorLabel}\0${item.snippet}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  return items.map((item) => {
+    const key = `${item.authorLabel}\0${item.snippet}`;
+    if ((counts.get(key) ?? 0) < 2) return item;
+    const ordinal = (seen.get(key) ?? 0) + 1;
+    seen.set(key, ordinal);
+    return {
+      ...item,
+      authorLabel: `${item.authorLabel} (#${ordinal})`,
+    };
+  });
+}
+
 export type HTMLOverlayEmphasis = 'none' | 'hover' | 'selected';
 
 export interface HTMLOverlayMark {
@@ -464,11 +512,8 @@ export function computeHTMLOverlay(input: ComputeHTMLOverlayInput): HTMLOverlayM
     group.items.push({
       kind: 'thread',
       id: ts.id,
-      authorLabel: cleanFrameDisplayText(
-        ts.root?.authorDisplayName || ts.root?.authorRef || 'Reviewer',
-        48
-      ),
-      snippet: cleanFrameDisplayText(ts.root?.body || '', 120),
+      authorLabel: formatHTMLAuthorLabel(ts.root?.authorDisplayName, ts.root?.authorKind),
+      snippet: formatHTMLOpeningExcerpt(ts.root?.body, 80),
       targetLabel: resolved.targetLabel,
       replyCount: ts.replyCount,
       quoteChanged: resolved.quoteChanged,
@@ -497,7 +542,7 @@ export function computeHTMLOverlay(input: ComputeHTMLOverlayInput): HTMLOverlayM
         id: p.id,
         threadId: p.threadId,
         authorLabel: 'Pending reply · only you',
-        snippet: cleanFrameDisplayText(p.body || '', 120),
+        snippet: formatHTMLOpeningExcerpt(p.body, 80),
         targetLabel: group.targetLabel,
       });
       continue;
@@ -527,7 +572,7 @@ export function computeHTMLOverlay(input: ComputeHTMLOverlayInput): HTMLOverlayM
       kind: 'pending',
       id: p.id,
       authorLabel: 'Pending · only you',
-      snippet: cleanFrameDisplayText(p.body || '', 120),
+      snippet: formatHTMLOpeningExcerpt(p.body, 80),
       targetLabel: resolved.targetLabel,
       quoteChanged: resolved.quoteChanged,
     });
@@ -604,6 +649,12 @@ export function computeHTMLOverlay(input: ComputeHTMLOverlayInput): HTMLOverlayM
     }
     if (!clustered) {
       bubbles.push(b);
+    }
+  }
+
+  for (const b of bubbles) {
+    if (b.items.length > 1) {
+      b.items = disambiguateOverlayItems(b.items);
     }
   }
 

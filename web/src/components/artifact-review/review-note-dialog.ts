@@ -51,6 +51,7 @@ export interface HTMLNoteRequest {
   note: string;
   mentions?: HTMLMention[] | undefined;
   editing?: boolean | undefined;
+  onDismiss?: ((draft: HTMLNoteResult) => void) | undefined;
 }
 
 export interface HTMLNoteResult {
@@ -265,10 +266,34 @@ export class ScionReviewNoteDialog extends LitElement {
     });
   }
 
+  private buildHTMLResult(note: string): HTMLNoteResult {
+    // Trim leading/trailing whitespace safely while shifting mention offsets
+    // so serialized spans match the trimmed body submitted to the server.
+    const leadingTrim = note.length - note.trimStart().length;
+    const trimmed = note.trim();
+    const mentions: HTMLMention[] = [];
+    for (const chip of this.trackedMentions) {
+      const s16 = chip.startUtf16 - leadingTrim;
+      const e16 = chip.endUtf16 - leadingTrim;
+      if (s16 < 0 || e16 <= s16 || e16 > trimmed.length) continue;
+      if (trimmed[s16] !== '@') continue;
+      mentions.push({
+        kind: chip.kind,
+        ref: chip.ref,
+        start: utf16ToScalarOffset(trimmed, s16),
+        end: utf16ToScalarOffset(trimmed, e16),
+      });
+    }
+    mentions.sort((a, b) => a.start - b.start || a.end - b.end);
+    return { body: trimmed, mentions };
+  }
+
   private finish(note: string | null): void {
     this.autocomplete?.dismiss?.();
     const r = this.resolve;
     const rHTML = this.resolveHTML;
+    const onDismiss = this.htmlReq?.onDismiss;
+    const currentValue = this.value;
     this.resolve = null;
     this.resolveHTML = null;
     this.open = false;
@@ -276,27 +301,12 @@ export class ScionReviewNoteDialog extends LitElement {
     r?.(note);
     if (rHTML) {
       if (note === null) {
+        if (onDismiss && currentValue.trim().length > 0) {
+          onDismiss(this.buildHTMLResult(currentValue));
+        }
         rHTML(null);
       } else {
-        // Trim leading/trailing whitespace safely while shifting mention offsets
-        // so serialized spans match the trimmed body submitted to the server.
-        const leadingTrim = note.length - note.trimStart().length;
-        const trimmed = note.trim();
-        const mentions: HTMLMention[] = [];
-        for (const chip of this.trackedMentions) {
-          const s16 = chip.startUtf16 - leadingTrim;
-          const e16 = chip.endUtf16 - leadingTrim;
-          if (s16 < 0 || e16 <= s16 || e16 > trimmed.length) continue;
-          if (trimmed[s16] !== '@') continue;
-          mentions.push({
-            kind: chip.kind,
-            ref: chip.ref,
-            start: utf16ToScalarOffset(trimmed, s16),
-            end: utf16ToScalarOffset(trimmed, e16),
-          });
-        }
-        mentions.sort((a, b) => a.start - b.start || a.end - b.end);
-        rHTML({ body: trimmed, mentions });
+        rHTML(this.buildHTMLResult(note));
       }
     }
   }

@@ -350,4 +350,228 @@ describe('ScionHtmlReviewPanel (Phase 2)', () => {
     expect(last.pendingItems).toEqual([]);
     expect(last.activeThreadId).toBeNull();
   });
+
+  it('renders human-readable multi-thread labels without raw authorRef, focuses target choice/validation notice, and preserves unsaved draft on dismissal', async () => {
+    const rawUserUid = '9f4a2e10-8b77-4b66-a555-1234567890ab';
+    const rawAgentUid = 'agent-8f8e-raw-uid';
+
+    apiMocks.getHTMLDiscussion.mockResolvedValue({
+      artifactId: 'art-1',
+      revision: 4,
+      currentSeq: 1,
+      viewedSeq: 1,
+      allowedActions: { canComment: true, canSubmit: true, canClose: true },
+      targets: [{ tag: 'card', file: 'index.html', label: 'Pricing Card' }],
+      threads: [
+        {
+          id: 'th-dup-1',
+          originalSeq: 1,
+          anchor: { kind: 'element', file: 'index.html', tag: 'card', label: 'Pricing Card' },
+          followingTag: 'card',
+          followingFromSeq: 1,
+          state: 'open',
+          attachment: 'attached',
+          rev: 1,
+          lastActivityAt: '2026-12-19T10:00:00Z',
+          replyCount: 0,
+          root: {
+            id: 'c-dup-1',
+            threadId: 'th-dup-1',
+            ordinal: 1,
+            startedSeq: 1,
+            viewedSeq: 1,
+            authorKind: 'user',
+            authorRef: 'u-ada-1',
+            authorDisplayName: 'Ada',
+            body: 'Same note',
+            mentions: [],
+            composedAt: '2026-12-19T10:00:00Z',
+            postedAt: '2026-12-19T10:00:00Z',
+          },
+        },
+        {
+          id: 'th-dup-2',
+          originalSeq: 1,
+          anchor: { kind: 'element', file: 'index.html', tag: 'card', label: 'Pricing Card' },
+          followingTag: 'card',
+          followingFromSeq: 1,
+          state: 'open',
+          attachment: 'attached',
+          rev: 1,
+          lastActivityAt: '2026-12-19T10:01:00Z',
+          replyCount: 0,
+          root: {
+            id: 'c-dup-2',
+            threadId: 'th-dup-2',
+            ordinal: 1,
+            startedSeq: 1,
+            viewedSeq: 1,
+            authorKind: 'user',
+            authorRef: 'u-ada-2',
+            authorDisplayName: 'Ada',
+            body: 'Same note',
+            mentions: [],
+            composedAt: '2026-12-19T10:01:00Z',
+            postedAt: '2026-12-19T10:01:00Z',
+          },
+        },
+        {
+          id: 'th-unnamed-user',
+          originalSeq: 1,
+          anchor: { kind: 'element', file: 'index.html', tag: 'card', label: 'Pricing Card' },
+          followingTag: 'card',
+          followingFromSeq: 1,
+          state: 'open',
+          attachment: 'attached',
+          rev: 1,
+          lastActivityAt: '2026-12-19T10:02:00Z',
+          replyCount: 0,
+          root: {
+            id: 'c-u',
+            threadId: 'th-unnamed-user',
+            ordinal: 1,
+            startedSeq: 1,
+            viewedSeq: 1,
+            authorKind: 'user',
+            authorRef: rawUserUid,
+            body: 'Unnamed user note',
+            mentions: [],
+            composedAt: '2026-12-19T10:02:00Z',
+            postedAt: '2026-12-19T10:02:00Z',
+          },
+        },
+      ],
+    });
+    apiMocks.listHTMLPending.mockResolvedValue({ artifactId: 'art-1', currentSeq: 1, items: [] });
+    apiMocks.getHTMLThread.mockResolvedValue({
+      artifactId: 'art-1',
+      revision: 4,
+      currentSeq: 1,
+      viewedSeq: 1,
+      id: 'th-unnamed-user',
+      originalSeq: 1,
+      anchor: { kind: 'element', file: 'index.html', tag: 'card', label: 'Pricing Card' },
+      followingTag: 'card',
+      followingFromSeq: 1,
+      state: 'open',
+      attachment: 'attached',
+      rev: 1,
+      lastActivityAt: '2026-12-19T10:02:00Z',
+      comments: [
+        {
+          id: 'c-u',
+          threadId: 'th-unnamed-user',
+          ordinal: 1,
+          startedSeq: 1,
+          viewedSeq: 1,
+          authorKind: 'user',
+          authorRef: rawUserUid,
+          body: 'Unnamed user note',
+          mentions: [],
+          composedAt: '2026-12-19T10:02:00Z',
+          postedAt: '2026-12-19T10:02:00Z',
+        },
+        {
+          id: 'c-a',
+          threadId: 'th-unnamed-user',
+          ordinal: 2,
+          startedSeq: 1,
+          viewedSeq: 1,
+          authorKind: 'agent',
+          authorRef: rawAgentUid,
+          body: 'Unnamed agent reply',
+          mentions: [],
+          composedAt: '2026-12-19T10:03:00Z',
+          postedAt: '2026-12-19T10:03:00Z',
+        },
+      ],
+      hasMore: false,
+    });
+
+    const panel = document.createElement('scion-html-review-panel') as ScionHtmlReviewPanel;
+    panel.artifactId = 'art-1';
+    panel.viewedSeq = 1;
+    panel.helperReady = true;
+    document.body.appendChild(panel);
+
+    await vi.waitFor(() => {
+      expect(panel.shadowRoot?.querySelector('[data-thread-id="th-dup-1"]')).not.toBeNull();
+    });
+
+    const listText = panel.shadowRoot!.textContent ?? '';
+    expect(listText).toContain('Ada (#1)');
+    expect(listText).toContain('Ada (#2)');
+    expect(listText).toContain('Reviewer');
+    expect(listText).not.toContain(rawUserUid);
+    expect(listText).not.toContain(`user:${rawUserUid}`);
+
+    // Open thread detail and confirm unnamed user/agent fall back to Reviewer / Agent without raw refs.
+    (
+      panel.shadowRoot!.querySelector(
+        '[data-thread-id="th-unnamed-user"] .thread-btn'
+      ) as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(
+        panel.shadowRoot?.querySelector('[data-active-thread="th-unnamed-user"]')
+      ).not.toBeNull();
+    });
+    const detailText = panel.shadowRoot!.textContent ?? '';
+    expect(detailText).toContain('Reviewer');
+    expect(detailText).toContain('Agent');
+    expect(detailText).not.toContain(rawUserUid);
+    expect(detailText).not.toContain(rawAgentUid);
+
+    // Validation notice (tooLong) receives focus.
+    await panel.handleTextSelectionAction({
+      tooLong: true,
+      scalarLength: 1400,
+      rects: [],
+    });
+    await panel.updateComplete;
+    const noticeEl = panel.shadowRoot!.querySelector('[data-selection-notice]') as HTMLElement;
+    expect(noticeEl).not.toBeNull();
+    expect(panel.shadowRoot!.activeElement).toBe(noticeEl);
+
+    // Target choice receives focus on first option.
+    await panel.handleTextSelectionAction({
+      file: 'index.html',
+      elementPath: [1, 0],
+      quote: 'annual pricing',
+      startOffset: 0,
+      endOffset: 14,
+      nearestTag: 'card',
+      rects: [{ x: 10, y: 10, width: 80, height: 18 }],
+    });
+    await panel.updateComplete;
+    const firstChoiceBtn = panel.shadowRoot!.querySelector('.card.choice sl-button') as HTMLElement;
+    expect(firstChoiceBtn).not.toBeNull();
+    expect(panel.shadowRoot!.activeElement).toBe(firstChoiceBtn);
+
+    // Dismissing composer with unsaved text preserves it in unsavedDraft without submitting.
+    const noteDialog = panel.shadowRoot!.querySelector('scion-review-note-dialog')!;
+    const composePromise = panel.handleTextSelectionAction({
+      file: 'index.html',
+      elementPath: [1, 2],
+      quote: 'local quote',
+      startOffset: 0,
+      endOffset: 11,
+      rects: [{ x: 10, y: 10, width: 80, height: 18 }],
+    });
+    await panel.updateComplete;
+    const ta = noteDialog.shadowRoot!.querySelector('textarea')!;
+    ta.value = 'Unsaved mobile draft';
+    ta.dispatchEvent(new Event('input'));
+    noteDialog
+      .shadowRoot!.querySelector('sl-dialog')!
+      .dispatchEvent(new CustomEvent('sl-request-close'));
+    await composePromise;
+    await panel.updateComplete;
+
+    const unsavedCard = panel.shadowRoot!.querySelector('[data-unsaved-draft="true"]');
+    expect(unsavedCard).not.toBeNull();
+    expect(unsavedCard!.textContent).toContain('Unsaved mobile draft');
+    expect(unsavedCard!.textContent).toContain('Resume editing');
+    expect(panel.hasPendingWork).toBe(true);
+  });
 });

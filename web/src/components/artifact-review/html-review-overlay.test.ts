@@ -19,6 +19,9 @@ import {
   clampPopoverPosition,
   computeHTMLOverlay,
   computeTextRangeRects,
+  disambiguateOverlayItems,
+  formatHTMLAuthorLabel,
+  formatHTMLOpeningExcerpt,
 } from './html-review-overlay.js';
 import type { HTMLVisibleLayoutEvent } from './html-review-bridge.js';
 import type {
@@ -384,5 +387,125 @@ describe('html-review-overlay', () => {
     const lineRects = computeTextRangeRects(BASE_LAYOUT.blocks[0], 0, 15);
     expect(lineRects).toHaveLength(1);
     expect(lineRects[0].width).toBe(120);
+  });
+
+  it('uses human-readable multi-thread labels without exposing authorRef or thread IDs', () => {
+    const rawUserUid = '9f4a2e10-8b77-4b66-a555-1234567890ab';
+    const rawAgentUid = 'agent-uuid-7777-8888';
+
+    // Missing authorDisplayName falls back to Reviewer / Agent, never authorRef.
+    expect(formatHTMLAuthorLabel('', 'user')).toBe('Reviewer');
+    expect(formatHTMLAuthorLabel('   ', 'agent')).toBe('Agent');
+    expect(formatHTMLAuthorLabel('Ada Lovelace', 'user')).toBe('Ada Lovelace');
+    expect(formatHTMLOpeningExcerpt('  Line 1\n\tLine 2  ', 80)).toBe('Line 1 Line 2');
+
+    const tNoNameUser = makeThread({
+      id: 'thread-uuid-1111',
+      root: {
+        ...makeThread().root,
+        id: 'c-1',
+        threadId: 'thread-uuid-1111',
+        authorKind: 'user',
+        authorRef: rawUserUid,
+        authorDisplayName: '',
+        body: 'Check renewal terms',
+      },
+    });
+    const { authorDisplayName: _omit, ...baseRootNoName } = makeThread().root;
+    const tNoNameAgent = makeThread({
+      id: 'thread-uuid-2222',
+      root: {
+        ...baseRootNoName,
+        id: 'c-2',
+        threadId: 'thread-uuid-2222',
+        authorKind: 'agent',
+        authorRef: rawAgentUid,
+        body: 'Updated copy for v2',
+      },
+    });
+    const tDup1 = makeThread({
+      id: 'thread-uuid-3333',
+      root: {
+        ...makeThread().root,
+        id: 'c-3',
+        threadId: 'thread-uuid-3333',
+        authorKind: 'user',
+        authorRef: 'u-ada-1',
+        authorDisplayName: 'Ada',
+        body: 'Please verify pricing',
+      },
+    });
+    const tDup2 = makeThread({
+      id: 'thread-uuid-4444',
+      root: {
+        ...makeThread().root,
+        id: 'c-4',
+        threadId: 'thread-uuid-4444',
+        authorKind: 'user',
+        authorRef: 'u-ada-2',
+        authorDisplayName: 'Ada',
+        body: 'Please verify pricing',
+      },
+    });
+    const privateNote = makePending({
+      id: 'pending-uuid-5555',
+      body: 'Private follow-up note',
+    });
+
+    const model = computeHTMLOverlay({
+      layout: BASE_LAYOUT,
+      currentFile: 'index.html',
+      viewedSeq: 1,
+      validTargets: BASE_TARGETS,
+      openThreads: [tNoNameUser, tNoNameAgent, tDup1, tDup2],
+      pendingItems: [privateNote],
+      frameWidth: 800,
+      frameHeight: 600,
+      selectedThreadId: null,
+      selectedPendingId: null,
+      hoveredThreadId: null,
+      hoveredPendingId: null,
+      showFeedback: true,
+    });
+
+    const bubble = model.bubbles.find((b) => b.id === 'tag:pricing-annual');
+    expect(bubble).toBeDefined();
+    expect(bubble!.items).toHaveLength(5);
+
+    const byId = new Map(bubble!.items.map((it) => [it.id, it]));
+    expect(byId.get('thread-uuid-1111')?.authorLabel).toBe('Reviewer');
+    expect(byId.get('thread-uuid-1111')?.snippet).toBe('Check renewal terms');
+    expect(byId.get('thread-uuid-2222')?.authorLabel).toBe('Agent');
+    expect(byId.get('thread-uuid-3333')?.authorLabel).toBe('Ada (#1)');
+    expect(byId.get('thread-uuid-4444')?.authorLabel).toBe('Ada (#2)');
+    expect(byId.get('pending-uuid-5555')?.authorLabel).toBe('Pending · only you');
+
+    // No raw authorRef or thread ID leaks into any visible label.
+    for (const item of bubble!.items) {
+      expect(item.authorLabel).not.toContain(rawUserUid);
+      expect(item.authorLabel).not.toContain(rawAgentUid);
+      expect(item.authorLabel).not.toContain('thread-uuid');
+      expect(item.snippet).not.toContain(rawUserUid);
+    }
+
+    // Reordering input preserves internal id mapping cleanly.
+    const reordered = disambiguateOverlayItems([
+      {
+        kind: 'thread',
+        id: 'thread-b',
+        authorLabel: 'Ada',
+        snippet: 'Same',
+        targetLabel: 'Annual plan',
+      },
+      {
+        kind: 'thread',
+        id: 'thread-a',
+        authorLabel: 'Ada',
+        snippet: 'Same',
+        targetLabel: 'Annual plan',
+      },
+    ]);
+    expect(reordered[0]).toMatchObject({ id: 'thread-b', authorLabel: 'Ada (#1)' });
+    expect(reordered[1]).toMatchObject({ id: 'thread-a', authorLabel: 'Ada (#2)' });
   });
 });
