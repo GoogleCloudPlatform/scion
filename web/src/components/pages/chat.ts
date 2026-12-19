@@ -171,6 +171,10 @@ import {
   takeChatScrollAnchor,
   type ChatScrollAnchor,
 } from '../shared/chat/chat-scroll-anchor.js';
+import {
+  loadParticipantsFilterPref,
+  saveParticipantsFilterPref,
+} from '../../client/chat-participants-filter-pref.js';
 import { syncSingleSelectMenuChecked, type SlCheckboxMenuItem } from '../../utils/menu-checkbox.js';
 
 /**
@@ -706,6 +710,8 @@ export class ScionPageChat extends LitElement {
   @state() private v2ParticipantAgentIds: ReadonlySet<string> | null = null;
   private _participantsLoadSeq = 0;
   private _participantsLoadedForKey = '';
+  private _participantsFilterLoadedKey: string | null = null;
+  private _participantsFilterLoadedUser: string | null = null;
   @state() private v2MembersExpanded = true;
 
   /** Width of the members panel in px. Persisted per browser. */
@@ -2341,6 +2347,27 @@ export class ScionPageChat extends LitElement {
       const filter = this.urlMessageFilter();
       if (this.centerMessageFilter !== filter) this.centerMessageFilter = filter;
     }
+    // Restore the per-user, per-conversation "Show only participants" toggle
+    // before render so switching conversations or hydrating user data never
+    // flashes the wrong state.
+    const filterConvKey = this.v2Conversation?.conversationKey || '';
+    const filterUserId = this.pageData?.user?.id || '';
+    if (
+      filterConvKey !== this._participantsFilterLoadedKey ||
+      filterUserId !== this._participantsFilterLoadedUser
+    ) {
+      this._participantsFilterLoadedKey = filterConvKey;
+      this._participantsFilterLoadedUser = filterUserId;
+      const restored = filterConvKey
+        ? loadParticipantsFilterPref(filterUserId, filterConvKey)
+        : false;
+      if (this.v2ShowOnlyParticipants !== restored) {
+        this.v2ShowOnlyParticipants = restored;
+        if (!restored) {
+          this._participantsLoadSeq++;
+        }
+      }
+    }
     if (changedProperties.has('v2Conversation') && this.v2Conversation) {
       this.v2ExpandedSpaceId = '';
     }
@@ -2390,14 +2417,6 @@ export class ScionPageChat extends LitElement {
         this.projectChimeOn = projectId ? isProjectChimeEnabled(projectId) : true;
       }
 
-      if (
-        this.v2ShowOnlyParticipants &&
-        this.v2Conversation &&
-        this._participantsLoadedForKey !== this.v2Conversation.conversationKey
-      ) {
-        void this.loadConversationParticipants(this.v2Conversation);
-      }
-
       // Any assignment of v2Conversation to a truthy value — not only an
       // actual "open a conversation" navigation, but also e.g. a mute toggle
       // or default-agent edit on the conversation already open — retires any
@@ -2412,6 +2431,15 @@ export class ScionPageChat extends LitElement {
         // Found users belong to the hub view just retired. The query stays:
         // a DM opened from the hub view keeps showing it in the sidebar.
         this._resetHubSearch({ keepQuery: true });
+      }
+    }
+    if (changedProperties.has('v2Conversation') || changedProperties.has('pageData')) {
+      if (
+        this.v2ShowOnlyParticipants &&
+        this.v2Conversation &&
+        this._participantsLoadedForKey !== this.v2Conversation.conversationKey
+      ) {
+        void this.loadConversationParticipants(this.v2Conversation);
       }
     }
     if (changedProperties.has('v2Conversation') || changedProperties.has('v2AgentMembers')) {
@@ -8734,6 +8762,10 @@ export class ScionPageChat extends LitElement {
   ): void => {
     const next = Boolean(e.detail?.showOnlyParticipants);
     this.v2ShowOnlyParticipants = next;
+    const convKey = this.v2Conversation?.conversationKey;
+    if (convKey) {
+      saveParticipantsFilterPref(this.pageData?.user?.id || '', convKey, next);
+    }
     if (next) {
       void this.loadConversationParticipants(this.v2Conversation);
     } else {

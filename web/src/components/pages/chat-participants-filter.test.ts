@@ -29,6 +29,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { apiFetch } from '../../client/api.js';
 import { FakeEventSource } from '../../client/__fixtures__/agent-store-harness.js';
+import {
+  participantsFilterStorageKey,
+  saveParticipantsFilterPref,
+} from '../../client/chat-participants-filter-pref.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -106,15 +110,21 @@ function installApiRouter(
   return calls;
 }
 
-async function mountPage() {
+async function mountPage(
+  opts: { userId?: string; conversationKey?: string; conversationId?: string } = {}
+) {
   const page = document.createElement('scion-page-chat') as any;
   page.initV2 = async () => {};
+  page.parseV2Route = () => {};
+  if (opts.userId !== undefined) {
+    page.pageData = { user: { id: opts.userId } };
+  }
   page.v2Members = makeMembers();
   page.v2AgentMembers = makeAgentMembers();
   page.v2HumanMembers = makeHumanMembers();
   page.v2Conversation = {
-    conversationKey: 'project:p1:topic:general',
-    conversationId: 'conv-1',
+    conversationKey: opts.conversationKey ?? 'project:p1:topic:general',
+    conversationId: opts.conversationId ?? 'conv-1',
     projectId: 'p1',
     projectSlug: 'alpha',
     threadName: 'general',
@@ -161,12 +171,14 @@ describe('chat page participants filter & mention candidates', () => {
   const origEventSource = (globalThis as any).EventSource;
 
   beforeEach(() => {
+    localStorage.clear();
     (globalThis as any).EventSource = FakeEventSource;
     vi.mocked(apiFetch).mockReset();
   });
 
   afterEach(() => {
     document.body.innerHTML = '';
+    localStorage.clear();
     (globalThis as any).EventSource = origEventSource;
     vi.restoreAllMocks();
   });
@@ -281,6 +293,11 @@ describe('chat page participants filter & mention candidates', () => {
     expect(deferred).toHaveLength(1);
     expect(deferred[0].url).toBe('/api/v1/conversations/conv-1');
 
+    // Pre-enable conv-2 and conv-3 so switching conversations immediately
+    // triggers participant loads for each.
+    saveParticipantsFilterPref('', 'project:p1:topic:design', true);
+    saveParticipantsFilterPref('', 'project:p1:topic:ops', true);
+
     // Switch to conv-2 before conv-1 resolves.
     page.v2Conversation = {
       ...page.v2Conversation,
@@ -354,6 +371,7 @@ describe('chat page participants filter & mention candidates', () => {
     ]);
 
     mode = 'reject';
+    saveParticipantsFilterPref('', 'project:p1:topic:other', true);
     page.v2Conversation = {
       ...page.v2Conversation,
       conversationKey: 'project:p1:topic:other',
@@ -396,6 +414,7 @@ describe('chat page participants filter & mention candidates', () => {
       peerName: 'Ada',
     };
     await page.updateComplete;
+    toggleParticipantsFilter(page, true);
     await flushMicrotasks();
     await page.updateComplete;
     expect(calls).toEqual([]);
@@ -431,5 +450,188 @@ describe('chat page participants filter & mention candidates', () => {
     await flushMicrotasks();
     await page.updateComplete;
     expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a1', 'a3']);
+  });
+
+  it('persists the toggle across re-render and reload for the same conversation and restores @ autocomplete', async () => {
+    installApiRouter(
+      () =>
+        new Response(
+          JSON.stringify({
+            id: 'conv-1',
+            participants: [{ principalKind: 'agent', principalId: 'a2' }],
+          }),
+          { status: 200 }
+        )
+    );
+
+    const first = await mountPage({ userId: 'u1' });
+    toggleParticipantsFilter(first, true);
+    await flushMicrotasks();
+    await first.updateComplete;
+    expect(first.getMentionAgents().map((a: any) => a.id)).toEqual(['a2']);
+
+    // Simulate leaving chat mode / full page reload by unmounting and mounting fresh.
+    document.body.innerHTML = '';
+    const reloaded = await mountPage({ userId: 'u1' });
+    await flushMicrotasks();
+    await reloaded.updateComplete;
+
+    const rail = reloaded.shadowRoot?.querySelector('scion-chat-members') as any;
+    await rail.updateComplete;
+    expect(rail.showOnlyParticipants).toBe(true);
+    expect(reloaded.getMentionAgents().map((a: any) => a.id)).toEqual(['a2']);
+    expect(await autocompleteSlugs(reloaded)).toEqual(['@reviewer', '@ada', '@grace']);
+
+    // Turning it back off persists the off state across reload too.
+    toggleParticipantsFilter(reloaded, false);
+    await reloaded.updateComplete;
+    document.body.innerHTML = '';
+
+    const afterOff = await mountPage({ userId: 'u1' });
+    await flushMicrotasks();
+    await afterOff.updateComplete;
+    const railAfterOff = afterOff.shadowRoot?.querySelector('scion-chat-members') as any;
+    await railAfterOff.updateComplete;
+    expect(railAfterOff.showOnlyParticipants).toBe(false);
+    expect(afterOff.getMentionAgents().map((a: any) => a.id)).toEqual(['a1', 'a2', 'a3']);
+  });
+
+  it('keeps different conversations independent and preserves default off for unvisited conversations', async () => {
+    installApiRouter((url) => {
+      if (url.endsWith('/conv-1')) {
+        return new Response(
+          JSON.stringify({
+            id: 'conv-1',
+            participants: [{ principalKind: 'agent', principalId: 'a1' }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: 'conv-2',
+          participants: [{ principalKind: 'agent', principalId: 'a3' }],
+        }),
+        { status: 200 }
+      );
+    });
+
+    const page = await mountPage({ userId: 'u1' });
+    toggleParticipantsFilter(page, true);
+    await flushMicrotasks();
+    await page.updateComplete;
+    expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a1']);
+
+    // Switching to conv-2 (no stored choice) resets to default off.
+    page.v2Conversation = {
+      ...page.v2Conversation,
+      conversationKey: 'project:p1:topic:design',
+      conversationId: 'conv-2',
+      threadName: 'design',
+    };
+    await flushMicrotasks();
+    await page.updateComplete;
+    const rail = page.shadowRoot?.querySelector('scion-chat-members') as any;
+    await rail.updateComplete;
+    expect(rail.showOnlyParticipants).toBe(false);
+    expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a1', 'a2', 'a3']);
+
+    // Switching back to conv-1 restores on and re-filters.
+    page.v2Conversation = {
+      ...page.v2Conversation,
+      conversationKey: 'project:p1:topic:general',
+      conversationId: 'conv-1',
+      threadName: 'general',
+    };
+    await flushMicrotasks();
+    await page.updateComplete;
+    await rail.updateComplete;
+    expect(rail.showOnlyParticipants).toBe(true);
+    expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a1']);
+  });
+
+  it('does not leak one user choice to another user in the same browser', async () => {
+    installApiRouter(
+      () =>
+        new Response(
+          JSON.stringify({
+            id: 'conv-1',
+            participants: [{ principalKind: 'agent', principalId: 'a2' }],
+          }),
+          { status: 200 }
+        )
+    );
+
+    const user1Page = await mountPage({ userId: 'u1' });
+    toggleParticipantsFilter(user1Page, true);
+    await flushMicrotasks();
+    await user1Page.updateComplete;
+    expect(user1Page.getMentionAgents().map((a: any) => a.id)).toEqual(['a2']);
+    document.body.innerHTML = '';
+
+    // Different user opening the same conversation in the same browser sees default off.
+    const user2Page = await mountPage({ userId: 'u2' });
+    await flushMicrotasks();
+    await user2Page.updateComplete;
+    const rail2 = user2Page.shadowRoot?.querySelector('scion-chat-members') as any;
+    await rail2.updateComplete;
+    expect(rail2.showOnlyParticipants).toBe(false);
+    expect(user2Page.getMentionAgents().map((a: any) => a.id)).toEqual(['a1', 'a2', 'a3']);
+
+    // Switching pageData.user in-place also loads the new user's preference.
+    user2Page.pageData = { user: { id: 'u1' } };
+    await flushMicrotasks();
+    await user2Page.updateComplete;
+    await rail2.updateComplete;
+    expect(rail2.showOnlyParticipants).toBe(true);
+    expect(user2Page.getMentionAgents().map((a: any) => a.id)).toEqual(['a2']);
+  });
+
+  it('falls back to default off without errors when storage is corrupt or unavailable', async () => {
+    installApiRouter(
+      () =>
+        new Response(
+          JSON.stringify({
+            id: 'conv-1',
+            participants: [{ principalKind: 'agent', principalId: 'a2' }],
+          }),
+          { status: 200 }
+        )
+    );
+
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // Corrupt JSON in localStorage.
+    localStorage.setItem(participantsFilterStorageKey('u1'), '{corrupt json');
+    const corruptPage = await mountPage({ userId: 'u1' });
+    await flushMicrotasks();
+    await corruptPage.updateComplete;
+    const corruptRail = corruptPage.shadowRoot?.querySelector('scion-chat-members') as any;
+    await corruptRail.updateComplete;
+    expect(corruptRail.showOnlyParticipants).toBe(false);
+    expect(corruptPage.getMentionAgents().map((a: any) => a.id)).toEqual(['a1', 'a2', 'a3']);
+    document.body.innerHTML = '';
+
+    // Storage throws on getItem and setItem for the preference key.
+    const prefKey = participantsFilterStorageKey('u1');
+    const origGetItem = localStorage.getItem.bind(localStorage);
+    vi.spyOn(localStorage, 'getItem').mockImplementation((key: string) => {
+      if (key === prefKey) throw new Error('storage unavailable');
+      return origGetItem(key);
+    });
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+    const throwingPage = await mountPage({ userId: 'u1' });
+    await flushMicrotasks();
+    await throwingPage.updateComplete;
+    expect(throwingPage.getMentionAgents().map((a: any) => a.id)).toEqual(['a1', 'a2', 'a3']);
+
+    // Toggling still works in-memory for the session when setItem throws.
+    toggleParticipantsFilter(throwingPage, true);
+    await flushMicrotasks();
+    await throwingPage.updateComplete;
+    expect(throwingPage.getMentionAgents().map((a: any) => a.id)).toEqual(['a2']);
+    expect(consoleError).not.toHaveBeenCalled();
   });
 });
