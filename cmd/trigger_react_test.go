@@ -31,14 +31,19 @@ import (
 
 func resetTriggerReactCLIFlags(t *testing.T) {
 	t.Helper()
-	t.Cleanup(func() {
+	reset := func() {
 		createActionCollector.reset()
 		triggerCreateCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
 		triggerName = ""
+		triggerDescription = ""
 		triggerChatRef = ""
 		triggerWebhookRef = ""
 		triggerGitHubSource = false
+		triggerLifecycleSource = false
+		triggerIncludeAgentMsgs = false
 		triggerMatchTypes = nil
+		triggerWhereRules = nil
+		triggerWhereFile = ""
 		triggerAction = "message"
 		triggerAgent = ""
 		triggerMessage = ""
@@ -46,7 +51,9 @@ func resetTriggerReactCLIFlags(t *testing.T) {
 		triggerComment = ""
 		triggerReplyInThread = false
 		triggerDispatch = dispatchAgentFlagValues{}
-	})
+	}
+	reset()
+	t.Cleanup(reset)
 }
 
 func TestTriggerCreateCLI_ReactActionAndValidation(t *testing.T) {

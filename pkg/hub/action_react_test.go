@@ -1582,6 +1582,14 @@ func TestReactAction_SEC6_LoopGuardPrefilterOverflowAndMultiMention(t *testing.T
 		{"agent_origin", func(e *hubfire.FireEvent) { e.Origin = "agent" }},
 		{"bridge_origin", func(e *hubfire.FireEvent) { e.Origin = "bridge" }},
 		{"non_chat_source", func(e *hubfire.FireEvent) { e.SourceKind = store.TriggerSourceKindWebhook }},
+		{"stale_event", func(e *hubfire.FireEvent) {
+			attrs := make(map[string]string, len(e.Attributes)+1)
+			for k, v := range e.Attributes {
+				attrs[k] = v
+			}
+			attrs["stale"] = "true"
+			e.Attributes = attrs
+		}},
 		{"facts_reaction_type", func(e *hubfire.FireEvent) {
 			var sm map[string]any
 			require.NoError(t, json.Unmarshal(e.FactsJSON, &sm))
@@ -1802,4 +1810,60 @@ func TestReactAction_RenderEndpoint(t *testing.T) {
 	assert.Empty(t, resp.Errors)
 	require.NotNil(t, resp.Slots.Emoji)
 	assert.Equal(t, "👍 (+1)", resp.Slots.Emoji.Rendered)
+}
+
+// ---------------------------------------------------------------------------
+// Mixed partial-success store failure sanitization on Fired.Error
+// ---------------------------------------------------------------------------
+
+func TestReactAction_PartialStoreFailureSanitizesFiredError(t *testing.T) {
+	f := newReactTestFixture(t)
+	ctx := context.Background()
+	adminIdent := userIdent(f.projectAdmin)
+
+	agOK := f.addAgent(t, f.projA.ID, "partial-ok", "running", "", true)
+	agFail := f.addAgent(t, f.projA.ID, "partial-fail-secret-slug", "running", "", true)
+	tr := f.createReactTrigger(t, adminIdent, "partial-store-fail-trig", "👍")
+
+	msgID, ev := f.postUserMessageAndEmit(t, "@partial-ok @partial-fail-secret-slug partial test", []string{agOK.ID, agFail.ID})
+
+	// Fail ApplyReaction for agFail only, while agOK succeeds.
+	triggerSQL := fmt.Sprintf(
+		`CREATE TRIGGER fail_react_insert_partial BEFORE INSERT ON webchat_message_reaction WHEN NEW.actor_id = '%s' BEGIN SELECT RAISE(ABORT, 'sql: partial-fail-secret-slug-999 failed'); END;`,
+		strings.ReplaceAll(agFail.ID, "'", "''"),
+	)
+	_, err := f.sqlDB.ExecContext(ctx, triggerSQL)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = f.sqlDB.ExecContext(context.Background(), `DROP TRIGGER IF EXISTS fail_react_insert_partial`)
+	})
+
+	out := serverTriggerCore{srv: f.srv}.Fire(ctx, hubfire.FireRequest{
+		ProjectID: f.projA.ID,
+		Authority: hubfire.RecordedAuthority{
+			Attribution:    tr.InitiatorAttribution,
+			Ceiling:        tr.AuthorityCeiling,
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   tr.ID,
+			FireID:         uuid.NewString(),
+		},
+		ActionType: store.TriggerActionReact,
+		Payload:    reactActionPayloadFromTrigger(tr),
+		Event:      trigger.FireEventFromStored(ev, &hubfire.FireTriggerRef{ID: tr.ID, Name: tr.Name}),
+		Attempts:   1,
+	})
+
+	// One agent succeeded and one failed in ApplyReaction -> FireStatusFired with
+	// Fired.Error containing only closed reason codes (never raw errors or agent IDs).
+	assert.Equal(t, hubfire.FireStatusFired, out.Status)
+	assert.Equal(t, reactFallbackError, out.Error)
+	assert.NotContains(t, out.Error, agFail.ID)
+	assert.NotContains(t, out.Error, agFail.Name)
+	assert.NotContains(t, out.Error, "partial-fail-secret-slug-999")
+
+	var okCount, failCount int
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM webchat_message_reaction WHERE message_id = ? AND actor_id = ?`, msgID, agOK.ID).Scan(&okCount))
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM webchat_message_reaction WHERE message_id = ? AND actor_id = ?`, msgID, agFail.ID).Scan(&failCount))
+	assert.Equal(t, 1, okCount)
+	assert.Equal(t, 0, failCount)
 }

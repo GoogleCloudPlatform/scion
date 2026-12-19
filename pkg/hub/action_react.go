@@ -312,6 +312,9 @@ func (a *reactAction) Preauthorize(_ context.Context, req hubfire.FireRequest) (
 	if req.Event == nil || req.Event.SourceKind != store.TriggerSourceKindChat {
 		return &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 	}
+	if req.Event.Attributes["stale"] == "true" {
+		return &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+	}
 	if req.Event.Type != "chat.message.text" {
 		return &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 	}

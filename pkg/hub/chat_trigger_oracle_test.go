@@ -21,6 +21,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1039,4 +1040,128 @@ func TestEmitChatTriggerEvent_ReplyIntentPreservesRequestForAgentRecipient(t *te
 		"agent-addressed TypeReply in a bound group conversation must keep intent=request")
 	assert.Equal(t, "inform", intentsByBody["fyi to the room"],
 		"human-addressed TypeReply must map to intent=inform")
+}
+
+func TestResolveChatTriggerAddressee(t *testing.T) {
+	manyActive := make([]string, 14)
+	for i := range manyActive {
+		manyActive[i] = fmt.Sprintf("ag-%02d", i+1)
+	}
+	wantTruncated := append([]string(nil), manyActive[:1+messages.MaxMentionRecipients]...)
+
+	tests := []struct {
+		name           string
+		mappedKind     string
+		recipientKind  string
+		recipientID    string
+		mentions       []string
+		activeAgents   []string
+		defaultAgentID string
+		wantBasis      string
+		wantAgentIDs   []string
+	}{
+		{
+			name:           "non-participant mention filtered out among active mentions",
+			mappedKind:     "group",
+			mentions:       []string{"ag-nonpart", "ag-b", "ag-a"},
+			activeAgents:   []string{"ag-a", "ag-b"},
+			defaultAgentID: "ag-default",
+			wantBasis:      rulefacts.AddresseeBasisMention,
+			wantAgentIDs:   []string{"ag-b", "ag-a"},
+		},
+		{
+			name:           "only non-participant mentions returns none without default fallback",
+			mappedKind:     "group",
+			mentions:       []string{"ag-nonpart-1", "ag-nonpart-2"},
+			activeAgents:   []string{"ag-default"},
+			defaultAgentID: "ag-default",
+			wantBasis:      rulefacts.AddresseeBasisNone,
+			wantAgentIDs:   []string{},
+		},
+		{
+			name:           "duplicates deduplicated preserving first-mention order",
+			mappedKind:     "group",
+			mentions:       []string{"ag-c", "ag-a", "ag-c", "ag-b", "ag-a"},
+			activeAgents:   []string{"ag-a", "ag-b", "ag-c"},
+			defaultAgentID: "ag-default",
+			wantBasis:      rulefacts.AddresseeBasisMention,
+			wantAgentIDs:   []string{"ag-c", "ag-a", "ag-b"},
+		},
+		{
+			name:           "more than 11 active mentions truncated to 1+MaxMentionRecipients in mention order",
+			mappedKind:     "group",
+			mentions:       manyActive,
+			activeAgents:   manyActive,
+			defaultAgentID: "ag-default",
+			wantBasis:      rulefacts.AddresseeBasisMention,
+			wantAgentIDs:   wantTruncated,
+		},
+		{
+			name:           "no mentions with active default agent resolves default_agent",
+			mappedKind:     "group",
+			mentions:       nil,
+			activeAgents:   []string{"ag-default", "ag-other"},
+			defaultAgentID: "ag-default",
+			wantBasis:      rulefacts.AddresseeBasisDefaultAgent,
+			wantAgentIDs:   []string{"ag-default"},
+		},
+		{
+			name:           "no mentions with inactive default agent returns none",
+			mappedKind:     "group",
+			mentions:       nil,
+			activeAgents:   []string{"ag-other"},
+			defaultAgentID: "ag-default",
+			wantBasis:      rulefacts.AddresseeBasisNone,
+			wantAgentIDs:   []string{},
+		},
+		{
+			name:           "no mentions and no default agent returns none",
+			mappedKind:     "group",
+			mentions:       nil,
+			activeAgents:   []string{"ag-other"},
+			defaultAgentID: "",
+			wantBasis:      rulefacts.AddresseeBasisNone,
+			wantAgentIDs:   []string{},
+		},
+		{
+			name:          "direct conversation with agent recipient resolves dm_peer",
+			mappedKind:    "direct",
+			recipientKind: "agent",
+			recipientID:   "ag-dm",
+			wantBasis:     rulefacts.AddresseeBasisDMPeer,
+			wantAgentIDs:  []string{"ag-dm"},
+		},
+		{
+			name:          "direct conversation with non-agent recipient returns none",
+			mappedKind:    "direct",
+			recipientKind: "user",
+			recipientID:   "user-1",
+			wantBasis:     rulefacts.AddresseeBasisNone,
+			wantAgentIDs:  []string{},
+		},
+		{
+			name:          "direct conversation with empty recipient returns none",
+			mappedKind:    "direct",
+			recipientKind: "agent",
+			recipientID:   "",
+			wantBasis:     rulefacts.AddresseeBasisNone,
+			wantAgentIDs:  []string{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveChatTriggerAddressee(
+				tc.mappedKind,
+				tc.recipientKind,
+				tc.recipientID,
+				tc.mentions,
+				tc.activeAgents,
+				tc.defaultAgentID,
+			)
+			require.NotNil(t, got)
+			assert.Equal(t, tc.wantBasis, got.Basis)
+			assert.Equal(t, tc.wantAgentIDs, got.AgentIDs)
+		})
+	}
 }

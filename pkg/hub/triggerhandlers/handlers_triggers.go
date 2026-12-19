@@ -922,8 +922,6 @@ func ValidateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "emoji"
 		case spec.EmojiName != "":
 			badField = "emojiName"
-		case len(spec.unknownFields) > 0:
-			badField = spec.unknownFields[0]
 		}
 	case store.TriggerActionDispatchAgent:
 		if spec.History != nil {
@@ -957,8 +955,6 @@ func ValidateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "emoji"
 		case spec.EmojiName != "":
 			badField = "emojiName"
-		case len(spec.unknownFields) > 0:
-			badField = spec.unknownFields[0]
 		}
 	case store.TriggerActionGitHubComment:
 		switch {
@@ -1008,8 +1004,6 @@ func ValidateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "emoji"
 		case spec.EmojiName != "":
 			badField = "emojiName"
-		case len(spec.unknownFields) > 0:
-			badField = spec.unknownFields[0]
 		}
 	case store.TriggerActionReact:
 		switch {
