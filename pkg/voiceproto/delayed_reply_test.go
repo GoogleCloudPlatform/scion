@@ -731,6 +731,144 @@ func TestReconnectCursorValidationAndDuplicateDeliveryIdempotency(t *testing.T) 
 			t.Fatalf("reply must remain recoverable after away: %+v", rec)
 		}
 	})
+
+	t.Run("progress_ack_at_eof_without_explicit_completion_keeps_reply_pending_on_reconnect", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			completedIDs []string
+			wantComplete bool
+		}{
+			{name: "no_completed_ids", completedIDs: nil, wantComplete: false},
+			{name: "unrelated_completed_id", completedIDs: []string{"other_reply"}, wantComplete: false},
+			{name: "matching_completed_id", completedIDs: []string{"m_eof"}, wantComplete: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sess, _, _, epoch := newConnectedSimSession(t, newFakeClock())
+				if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+					MessageID: "m_eof", Sender: "build-red", Project: "red", Summary: "Done", FrameCount: 8,
+				}); err != nil {
+					t.Fatalf("deliver: %v", err)
+				}
+				pb := lastPlaybackStart(t, sess.OutboundMessages())
+				end := int64(pb.TotalFrames - 1)
+				if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+					V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+					PlaybackID: pb.PlaybackID, Generation: pb.Generation, Seq: end, Status: PlaybackAckProgress,
+				}); err != nil {
+					t.Fatalf("progress at eof: %v", err)
+				}
+				sess.Disconnect()
+				ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+					V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+					ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+					Cursor: &PlaybackCursor{
+						PlaybackID:   pb.PlaybackID,
+						Generation:   pb.Generation,
+						LastAckedSeq: end,
+						CommittedSeq: end,
+						BufferedSeq:  end,
+						CompletedIDs: tc.completedIDs,
+					},
+				})
+				if err != nil {
+					t.Fatalf("HandleHello: %v", err)
+				}
+				rec, ok := sess.Reply("m_eof")
+				if !ok {
+					t.Fatalf("reply missing")
+				}
+				if rec.Completed != tc.wantComplete {
+					t.Fatalf("Completed = %v, want %v (pending=%d)", rec.Completed, tc.wantComplete, ready.PendingCount)
+				}
+			})
+		}
+	})
+
+	t.Run("offered_items_stay_held_across_unrelated_turns_and_fresh_arrivals_until_selected", func(t *testing.T) {
+		for _, mode := range []string{"unrelated_turn", "new_arrival", "explicit_select"} {
+			t.Run(mode, func(t *testing.T) {
+				sess, prov, _, epoch := newConnectedSimSession(t, newFakeClock())
+				prov.RegisterUtteranceRoute("red build", ProviderToolCall{TargetHint: "build-red", ProjectHint: "red"})
+				_ = sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+					V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceAway,
+				})
+				_ = sess.DeliverDelayedReply(ctx, IncomingReply{
+					MessageID: "m_old", Sender: "build-red", Project: "red", Summary: "Old update", FrameCount: 8,
+				})
+				_ = sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+					V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceActive,
+				})
+				runCommittedTurn(t, sess, epoch, "u1", 1, "r1", "Ask red build for status")
+				pbReceipt := lastPlaybackStart(t, sess.OutboundMessages())
+				_ = sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+					V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+					PlaybackID: pbReceipt.PlaybackID, Generation: pbReceipt.Generation,
+					Seq: int64(pbReceipt.TotalFrames - 1), Status: PlaybackAckCompleted,
+				})
+				pbOffer := lastPlaybackStart(t, sess.OutboundMessages())
+				if pbOffer.Kind != PlaybackKindCatchupOffer {
+					t.Fatalf("expected catchup_offer, got %+v", pbOffer)
+				}
+				_ = sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+					V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+					PlaybackID: pbOffer.PlaybackID, Generation: pbOffer.Generation,
+					Seq: int64(pbOffer.TotalFrames - 1), Status: PlaybackAckCompleted,
+				})
+
+				before := len(sess.OutboundMessages())
+				switch mode {
+				case "explicit_select":
+					if err := sess.HandleCardAction(ctx, CardActionMessage{
+						V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+						MessageID: "m_old", Action: CardActionSelected,
+					}); err != nil {
+						t.Fatalf("select m_old: %v", err)
+					}
+					pbOld := lastPlaybackStart(t, sess.OutboundMessages())
+					if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+						V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+						PlaybackID: pbOld.PlaybackID, Generation: pbOld.Generation,
+						Seq: int64(pbOld.TotalFrames - 1), Status: PlaybackAckCompleted,
+					}); err != nil {
+						t.Fatalf("complete m_old: %v", err)
+					}
+					if rec, _ := sess.Reply("m_old"); !rec.Completed {
+						t.Fatalf("explicit selection must play and complete m_old")
+					}
+					return
+
+				case "unrelated_turn":
+					runCommittedTurn(t, sess, epoch, "u2", 2, "r2", "Ask red build for commit")
+					pb2 := lastPlaybackStart(t, sess.OutboundMessages())
+					_ = sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+						V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+						PlaybackID: pb2.PlaybackID, Generation: pb2.Generation,
+						Seq: int64(pb2.TotalFrames - 1), Status: PlaybackAckCompleted,
+					})
+
+				case "new_arrival":
+					_ = sess.DeliverDelayedReply(ctx, IncomingReply{
+						MessageID: "m_fresh", Sender: "build-blue", Project: "blue", Summary: "Fresh update", FrameCount: 8,
+					})
+					pbFresh := lastPlaybackStart(t, sess.OutboundMessages())
+					if len(pbFresh.MessageIDs) != 1 || pbFresh.MessageIDs[0] != "m_fresh" {
+						t.Fatalf("expected fresh arrival to play, got %+v", pbFresh)
+					}
+					_ = sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+						V: ProtocolVersion, Type: TypePlaybackAck, Epoch: epoch,
+						PlaybackID: pbFresh.PlaybackID, Generation: pbFresh.Generation,
+						Seq: int64(pbFresh.TotalFrames - 1), Status: PlaybackAckCompleted,
+					})
+				}
+
+				for _, msg := range sess.OutboundMessages()[before:] {
+					if pb, ok := msg.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply && len(pb.MessageIDs) > 0 && pb.MessageIDs[0] == "m_old" {
+						t.Fatalf("offered item m_old auto-played without explicit selection during %s", mode)
+					}
+				}
+			})
+		}
+	})
 }
 
 func hasReplyCard(msgs []Message, msgID string, state CardPlaybackState) bool {

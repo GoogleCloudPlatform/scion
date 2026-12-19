@@ -67,13 +67,14 @@ type IncomingReply struct {
 // ReplyRecord tracks the durable state of a reply within the session.
 type ReplyRecord struct {
 	IncomingReply
-	ArrivalSeq    uint64
-	PlaybackState CardPlaybackState
-	CardDisplayed bool
-	CardPreserved bool
-	HasRemainder  bool
-	Completed     bool
-	Dismissed     bool
+	ArrivalSeq             uint64
+	PlaybackState          CardPlaybackState
+	CardDisplayed          bool
+	CardPreserved          bool
+	HasRemainder           bool
+	AwaitExplicitSelection bool
+	Completed              bool
+	Dismissed              bool
 }
 
 // SessionConfig configures a deterministic Hub Voice Session.
@@ -330,32 +331,33 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 			hello.Cursor.CommittedSeq <= upb.LastSentSeq &&
 			hello.Cursor.BufferedSeq <= upb.LastSentSeq {
 			lastFrameIdx := int64(len(upb.Frames) - 1)
+			// Require explicit matching completion evidence (all reply IDs present in
+			// CompletedIDs alongside a matching playback/generation and final-frame ack).
+			// A progress ack at EOF alone does not prove completion.
 			allCompletedInCursor := upb.GeneratedSent &&
 				hello.Cursor.LastAckedSeq == lastFrameIdx &&
-				len(upb.MessageIDs) > 0
-			if !allCompletedInCursor && upb.GeneratedSent && len(hello.Cursor.CompletedIDs) > 0 && len(upb.MessageIDs) > 0 {
-				matched := true
+				len(upb.MessageIDs) > 0 &&
+				len(hello.Cursor.CompletedIDs) > 0
+			if allCompletedInCursor {
 				for _, mid := range upb.MessageIDs {
 					if !slices.Contains(hello.Cursor.CompletedIDs, mid) {
-						matched = false
+						allCompletedInCursor = false
 						break
 					}
-				}
-				if matched && hello.Cursor.LastAckedSeq == lastFrameIdx {
-					allCompletedInCursor = true
 				}
 			}
 
 			switch {
 			case slices.Contains(hello.Cursor.SupersededIDs, upb.PlaybackID):
-				// Explicitly superseded on client; keep reply recoverable if not completed.
-				s.markRepliesPendingLocked(upb.MessageIDs)
+				// Explicitly superseded on client; keep reply recoverable and wait for explicit selection.
+				s.markRepliesPendingLocked(upb.MessageIDs, true)
 				s.returnedWithPending = true
 			case allCompletedInCursor:
 				for _, mid := range upb.MessageIDs {
 					if rec, ok := s.replies[mid]; ok && !rec.Completed {
 						rec.Completed = true
 						rec.HasRemainder = false
+						rec.AwaitExplicitSelection = false
 						rec.PlaybackState = CardPlaybackCompleted
 						s.removePendingLocked(mid)
 						s.recordTimelineLocked(TimelineCompletion, upb.Generation, mid, upb.PlaybackID, "reconciled_via_hello_acked_eof")
@@ -368,17 +370,17 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 					resumeFromSeq = nextSeq
 					playbackToResume = upb
 				} else {
-					// Final frame was buffered/committed without a completed ack: completion
-					// is uncertain, so retain recoverability and offer replay rather than
-					// consuming the reply or auto-replaying.
-					s.markRepliesPendingLocked(upb.MessageIDs)
+					// Final frame was buffered/committed or only progress-acked without
+					// explicit completion evidence: retain recoverability and hold for
+					// replay offer / explicit user selection.
+					s.markRepliesPendingLocked(upb.MessageIDs, true)
 					s.returnedWithPending = true
 				}
 			}
 		} else {
 			// Missing cursor, mismatched playback_id/generation, or out-of-range seq:
-			// preserve recoverability and offer replay on return without auto-replaying.
-			s.markRepliesPendingLocked(upb.MessageIDs)
+			// preserve recoverability and hold for replay offer / explicit selection.
+			s.markRepliesPendingLocked(upb.MessageIDs, true)
 			s.returnedWithPending = true
 		}
 	}
@@ -448,7 +450,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 			})
 			s.recordTimelineLocked(TimelineStop, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, "presence_away")
 			if pb.Kind == PlaybackKindReply {
-				s.markRepliesPendingLocked(pb.MessageIDs)
+				s.markRepliesPendingLocked(pb.MessageIDs, true)
 			}
 			s.activePlayback = nil
 			s.unackedPlayback = nil
@@ -744,6 +746,7 @@ func (s *Session) HandleCardAction(ctx context.Context, msg CardActionMessage) e
 			}
 			s.activePlayback = nil
 		}
+		rec.AwaitExplicitSelection = false
 		s.playReplyLocked(ctx, rec)
 		return nil
 	}
@@ -873,6 +876,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			intID := s.interruptedReplyID
 			s.interruptedReplyID = ""
 			if intRec, ok := s.replies[intID]; ok && !intRec.Completed && !intRec.Dismissed {
+				intRec.AwaitExplicitSelection = true
 				offer := fmt.Sprintf("Would you like to hear the rest of the reply from %s in project %s?", intRec.Sender, intRec.Project)
 				_ = s.startPlaybackLocked(ctx, PlaybackKindRemainderOffer, []string{intID}, "remainder_"+intID, offer, 4)
 				return nil
@@ -1043,6 +1047,7 @@ func (s *Session) startCatchupOfferLocked(ctx context.Context) {
 	ids := make([]string, 0, pending)
 	for _, id := range s.pendingOrder {
 		if rec, ok := s.replies[id]; ok && !rec.Completed && !rec.Dismissed {
+			rec.AwaitExplicitSelection = true
 			ids = append(ids, id)
 		}
 	}
@@ -1059,7 +1064,7 @@ func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
 	}
 	for _, id := range s.pendingOrder {
 		rec, ok := s.replies[id]
-		if !ok || rec.Completed || rec.Dismissed || rec.PlaybackState == CardPlaybackSpeechFailed {
+		if !ok || rec.Completed || rec.Dismissed || rec.AwaitExplicitSelection || rec.PlaybackState == CardPlaybackSpeechFailed {
 			continue
 		}
 		_ = s.emitCueLocked(ctx, "queued_cue_"+rec.MessageID)
@@ -1293,10 +1298,13 @@ func (s *Session) removePendingLocked(messageID string) {
 	})
 }
 
-func (s *Session) markRepliesPendingLocked(messageIDs []string) {
+func (s *Session) markRepliesPendingLocked(messageIDs []string, awaitSelection bool) {
 	for _, mid := range messageIDs {
 		if rec, ok := s.replies[mid]; ok && !rec.Completed && !rec.Dismissed {
 			rec.PlaybackState = CardPlaybackPending
+			if awaitSelection {
+				rec.AwaitExplicitSelection = true
+			}
 		}
 	}
 }
