@@ -94,7 +94,7 @@ type WakeRetryConfig struct {
 	Store               store.Store
 	Queue               durablequeue.Queue
 	QueueStore          store.DurableQueueStore
-	FireAction          func(ctx context.Context, evt store.ScheduledEvent, sched *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome
+	ExecuteRetry        func(ctx context.Context, evt store.ScheduledEvent, sched *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome
 	CancelIfCreatorGone func(ctx context.Context, evt store.ScheduledEvent) bool
 	OnCapacityExhausted WakeRetryExhaustedHook
 	Now                 func() time.Time
@@ -120,7 +120,7 @@ type WakeRetryManager struct {
 	store               store.Store
 	queue               durablequeue.Queue
 	queueStore          store.DurableQueueStore
-	fireAction          func(ctx context.Context, evt store.ScheduledEvent, sched *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome
+	executeRetry        func(ctx context.Context, evt store.ScheduledEvent, sched *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome
 	cancelIfCreatorGone func(ctx context.Context, evt store.ScheduledEvent) bool
 	onCapacityExhausted WakeRetryExhaustedHook
 	now                 func() time.Time
@@ -157,7 +157,7 @@ func NewWakeRetryManager(cfg WakeRetryConfig) *WakeRetryManager {
 		store:               cfg.Store,
 		queue:               cfg.Queue,
 		queueStore:          cfg.QueueStore,
-		fireAction:          cfg.FireAction,
+		executeRetry:        cfg.ExecuteRetry,
 		cancelIfCreatorGone: cfg.CancelIfCreatorGone,
 		onCapacityExhausted: cfg.OnCapacityExhausted,
 		now:                 cfg.Now,
@@ -411,7 +411,7 @@ func (m *WakeRetryManager) HandleItem(ctx context.Context, item durablequeue.Ite
 		Kind: ExecutorKindSchedulerRetry,
 		ID:   ExecutorIDPrefixEvent + evt.ID,
 	}
-	out := m.fireAction(ctx, *evt, sched, exec)
+	out := m.executeRetry(ctx, *evt, sched, exec)
 	finishedAt := m.now().UTC().Truncate(time.Microsecond)
 
 	switch out.Status {

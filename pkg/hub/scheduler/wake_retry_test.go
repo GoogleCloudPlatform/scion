@@ -115,7 +115,7 @@ func TestWakeRetry_DeferAndRetrySuccess(t *testing.T) {
 		Queue:      f.queue,
 		QueueStore: f.cs,
 		Now:        f.clock,
-		FireAction: func(_ context.Context, e store.ScheduledEvent, s *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome {
+		ExecuteRetry: func(_ context.Context, e store.ScheduledEvent, s *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome {
 			calls++
 			gotExec = exec
 			assert.Equal(t, evt.ID, e.ID)
@@ -191,7 +191,7 @@ func TestWakeRetry_BackoffAndDeadlineExhaustion(t *testing.T) {
 		Queue:      f.queue,
 		QueueStore: f.cs,
 		Now:        f.clock,
-		FireAction: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+		ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
 			return hubfire.FireOutcome{
 				Status: hubfire.FireStatusWaiting,
 				Error:  "failed to wake agent a: quota_exceeded: still full",
@@ -268,7 +268,7 @@ func TestWakeRetry_OnDropFinalizesAndNotifies(t *testing.T) {
 		QueueStore: f.cs,
 		Now:        f.clock,
 		MaxAge:     2 * time.Hour,
-		FireAction: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+		ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
 			t.Fatal("fireAction should not run for age-dropped item")
 			return hubfire.FireOutcome{}
 		},
@@ -324,7 +324,7 @@ func TestWakeRetry_LiveReauthRefusalAndNonCapacityFailure(t *testing.T) {
 				Queue:      f.queue,
 				QueueStore: f.cs,
 				Now:        f.clock,
-				FireAction: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+				ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
 					return hubfire.FireOutcome{Status: tc.status, Error: tc.errMsg}
 				},
 				OnCapacityExhausted: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ string) {
@@ -375,7 +375,7 @@ func TestWakeRetry_PausedOrDeletedScheduleCancels(t *testing.T) {
 		Queue:      f.queue,
 		QueueStore: f.cs,
 		Now:        f.clock,
-		FireAction: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+		ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
 			fired++
 			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
 		},
@@ -427,7 +427,7 @@ func TestWakeRetry_CreatorGoneCancels(t *testing.T) {
 			require.NoError(t, f.cs.CancelScheduledEventWithReason(ctx, e.ID, "creator_deleted"))
 			return true
 		},
-		FireAction: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+		ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
 			fired++
 			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
 		},
@@ -464,7 +464,7 @@ func TestWakeRetry_RecurringSuperseding(t *testing.T) {
 		Queue:      f.queue,
 		QueueStore: f.cs,
 		Now:        f.clock,
-		FireAction: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+		ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
 			fired++
 			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
 		},
@@ -509,7 +509,7 @@ func TestWakeRetry_SlotFreedNudge(t *testing.T) {
 		Queue:      f.queue,
 		QueueStore: f.cs,
 		Now:        f.clock,
-		FireAction: func(_ context.Context, e store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+		ExecuteRetry: func(_ context.Context, e store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
 			firedIDs = append(firedIDs, e.ID)
 			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
 		},

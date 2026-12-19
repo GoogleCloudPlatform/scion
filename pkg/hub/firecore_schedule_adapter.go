@@ -118,6 +118,18 @@ func scheduledFireRequestWithSchedule(
 	return req
 }
 
+func fireScheduledWakeRetry(
+	ctx context.Context,
+	s *Server,
+	evt store.ScheduledEvent,
+	sched *store.Schedule,
+	exec ExecutorContext,
+) hubfire.FireOutcome {
+	req := scheduledFireRequestWithSchedule(ctx, s, s.store, evt, sched, exec)
+	fireCtx := withFireHistoryCreator(ContextWithExecutor(ctx, exec), evt.CreatedBy)
+	return s.fireAction(fireCtx, req)
+}
+
 func scheduledMessageFireEvent(ctx context.Context, st store.Store, evt store.ScheduledEvent, sched *store.Schedule) *hubfire.FireEvent {
 	schedID := evt.ScheduleID
 	schedName := ""

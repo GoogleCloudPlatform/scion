@@ -476,10 +476,8 @@ func initWakeRetryManager(s *Server, dqs store.DurableQueueStore) *scheduler.Wak
 		Store:      s.store,
 		Queue:      s.durableQueue,
 		QueueStore: dqs,
-		FireAction: func(ctx context.Context, evt store.ScheduledEvent, sched *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome {
-			req := scheduledFireRequestWithSchedule(ctx, s, s.store, evt, sched, exec)
-			fireCtx := withFireHistoryCreator(ContextWithExecutor(ctx, exec), evt.CreatedBy)
-			return s.fireAction(fireCtx, req)
+		ExecuteRetry: func(ctx context.Context, evt store.ScheduledEvent, sched *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome {
+			return fireScheduledWakeRetry(ctx, s, evt, sched, exec)
 		},
 		CancelIfCreatorGone: func(ctx context.Context, evt store.ScheduledEvent) bool {
 			gone, err := s.eventAuthorityAgentGone(ctx, evt)
