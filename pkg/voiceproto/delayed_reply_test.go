@@ -869,6 +869,64 @@ func TestReconnectCursorValidationAndDuplicateDeliveryIdempotency(t *testing.T) 
 			})
 		}
 	})
+
+	t.Run("cards_emitted_for_away_and_disconnected_replies_on_return", func(t *testing.T) {
+		// Away path: silent card emitted while away, zero audio, card re-emitted on return.
+		sess, _, _, epoch := newConnectedSimSession(t, newFakeClock())
+		if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceAway,
+		}); err != nil {
+			t.Fatalf("away: %v", err)
+		}
+		framesBefore := len(sess.OutboundFrames())
+		if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "m_away_card", Sender: "build-red", Project: "red", Summary: "Away summary", Link: "/red#m_away_card", FrameCount: 6,
+		}); err != nil {
+			t.Fatalf("deliver away: %v", err)
+		}
+		if len(sess.OutboundFrames()) != framesBefore {
+			t.Fatalf("expected zero audio while away")
+		}
+		if !hasReplyCard(sess.OutboundMessages(), "m_away_card", CardPlaybackPending) {
+			t.Fatalf("expected silent reply.card while connected and away")
+		}
+		msgsBeforeReturn := len(sess.OutboundMessages())
+		if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: epoch, Presence: PresenceActive,
+		}); err != nil {
+			t.Fatalf("return active: %v", err)
+		}
+		if !hasReplyCard(sess.OutboundMessages()[msgsBeforeReturn:], "m_away_card", CardPlaybackPending) {
+			t.Fatalf("expected pending reply.card re-emitted on away->active return")
+		}
+
+		// Disconnect path: zero cards/audio while disconnected, card emitted on HandleHello without auto-playing.
+		sess.Disconnect()
+		framesBeforeDC := len(sess.OutboundFrames())
+		msgsBeforeDC := len(sess.OutboundMessages())
+		if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "m_dc_card", Sender: "build-blue", Project: "blue", Summary: "Disconnected summary", Link: "/blue#m_dc_card", FrameCount: 6,
+		}); err != nil {
+			t.Fatalf("deliver disconnected: %v", err)
+		}
+		if len(sess.OutboundFrames()) != framesBeforeDC || len(sess.OutboundMessages()) != msgsBeforeDC {
+			t.Fatalf("expected zero wire output while disconnected")
+		}
+		if _, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+		}); err != nil {
+			t.Fatalf("reconnect hello: %v", err)
+		}
+		if !hasReplyCard(sess.OutboundMessages()[msgsBeforeDC:], "m_dc_card", CardPlaybackPending) {
+			t.Fatalf("expected reply.card for m_dc_card on reconnect")
+		}
+		for _, m := range sess.OutboundMessages()[msgsBeforeDC:] {
+			if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply {
+				t.Fatalf("reconnect without cursor must not auto-play reply audio")
+			}
+		}
+	})
 }
 
 func hasReplyCard(msgs []Message, msgID string, state CardPlaybackState) bool {

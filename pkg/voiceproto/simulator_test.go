@@ -512,6 +512,211 @@ func TestPlaybackAckRangeValidationAndStaleCloseAndInputEndGuards(t *testing.T) 
 	}
 }
 
+func TestStalledPlaybackAndInputTimeoutAndCloseMidPlaybackRecovery(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("stalled_playback_times_out_and_recovers_on_reconnect", func(t *testing.T) {
+		clk := newFakeClock()
+		sess, _, _, _ := newConnectedSimSession(t, clk)
+
+		if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "msg_stall_pb", Sender: "build-red", Project: "red", Summary: "Stalled reply", FrameCount: 20,
+		}); err != nil {
+			t.Fatalf("deliver: %v", err)
+		}
+		clk.Advance(31 * time.Second)
+		if !sess.CheckIdleTimeout() {
+			t.Fatalf("expected stalled active playback to time out after idle duration")
+		}
+		rec, ok := sess.Reply("msg_stall_pb")
+		if !ok || rec.Completed || rec.PlaybackState != CardPlaybackPending {
+			t.Fatalf("timed-out reply must transition back to pending/recoverable: %+v", rec)
+		}
+
+		msgsBefore := len(sess.OutboundMessages())
+		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+		})
+		if err != nil {
+			t.Fatalf("reconnect hello: %v", err)
+		}
+		if ready.PendingCount != 1 {
+			t.Fatalf("PendingCount = %d, want 1", ready.PendingCount)
+		}
+		if !hasReplyCard(sess.OutboundMessages()[msgsBefore:], "msg_stall_pb", CardPlaybackPending) {
+			t.Fatalf("expected recovered pending reply.card on reconnect")
+		}
+		if pb := lastPlaybackStart(t, sess.OutboundMessages()); pb.Kind != PlaybackKindCue {
+			t.Fatalf("expected return cue on reconnect, got %+v", pb)
+		}
+	})
+
+	t.Run("stalled_input_times_out", func(t *testing.T) {
+		clk := newFakeClock()
+		sess, _, _, epoch := newConnectedSimSession(t, clk)
+
+		if err := sess.HandleInputStart(InputStartMessage{
+			V: ProtocolVersion, Type: TypeInputStart, Epoch: epoch,
+			UtteranceID: "utt_stall", StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+		}, "req_stall", "unfinished"); err != nil {
+			t.Fatalf("input start: %v", err)
+		}
+		clk.Advance(31 * time.Second)
+		if !sess.CheckIdleTimeout() {
+			t.Fatalf("expected stalled active input to time out")
+		}
+	})
+
+	t.Run("close_mid_playback_transitions_reply_pending_and_offers_on_return", func(t *testing.T) {
+		clk := newFakeClock()
+		sess, prov, _, epoch := newConnectedSimSession(t, clk)
+		prov.RegisterUtteranceRoute("red build", ProviderToolCall{TargetHint: "build-red", ProjectHint: "red"})
+
+		if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "msg_close_mid", Sender: "build-red", Project: "red", Summary: "Interrupted by close", FrameCount: 20,
+		}); err != nil {
+			t.Fatalf("deliver: %v", err)
+		}
+		if err := sess.HandleClose(SessionCloseMessage{
+			V: ProtocolVersion, Type: TypeSessionClose, Epoch: epoch, Code: CloseCodeClientExit,
+		}); err != nil {
+			t.Fatalf("HandleClose: %v", err)
+		}
+		rec, ok := sess.Reply("msg_close_mid")
+		if !ok || rec.Completed || rec.PlaybackState != CardPlaybackPending {
+			t.Fatalf("reply must become pending/recoverable after HandleClose mid-playback: %+v", rec)
+		}
+
+		msgsBefore := len(sess.OutboundMessages())
+		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+		})
+		if err != nil {
+			t.Fatalf("reconnect hello: %v", err)
+		}
+		if !hasReplyCard(sess.OutboundMessages()[msgsBefore:], "msg_close_mid", CardPlaybackPending) {
+			t.Fatalf("expected pending reply.card on reconnect after close")
+		}
+		runCommittedTurn(t, sess, ready.Epoch, "utt_after_close", 1, "req_after_close", "Ask red build for status")
+		receiptPB := lastPlaybackStart(t, sess.OutboundMessages())
+		if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready.Epoch,
+			PlaybackID: receiptPB.PlaybackID, Generation: receiptPB.Generation,
+			Seq: int64(receiptPB.TotalFrames - 1), Status: PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("ack receipt: %v", err)
+		}
+		if offerPB := lastPlaybackStart(t, sess.OutboundMessages()); offerPB.Kind != PlaybackKindCatchupOffer {
+			t.Fatalf("expected catchup_offer on return after close mid-playback, got %+v", offerPB)
+		}
+	})
+}
+
+func TestLiveStaleGenerationAckAndCancelFences(t *testing.T) {
+	ctx := context.Background()
+	clk := newFakeClock()
+	sess, _, _, _ := newConnectedSimSession(t, clk)
+
+	// Start a 20-frame reply, disconnect, and resume so pbResumed keeps the SAME
+	// PlaybackID with a strictly newer Generation.
+	if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+		MessageID: "msg_fence", Sender: "build-red", Project: "red", Summary: "Fenced reply", FrameCount: 20,
+	}); err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	pb1 := lastPlaybackStart(t, sess.OutboundMessages())
+	sess.Disconnect()
+	ready2, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
+		ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
+		Cursor: &PlaybackCursor{
+			PlaybackID: pb1.PlaybackID, Generation: pb1.Generation,
+			LastAckedSeq: 3, CommittedSeq: 4, BufferedSeq: 5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("resume hello: %v", err)
+	}
+	pb2 := lastPlaybackStart(t, sess.OutboundMessages())
+	if pb2.PlaybackID != pb1.PlaybackID || pb2.Generation <= pb1.Generation {
+		t.Fatalf("expected same playback_id with higher generation: pb1=%+v pb2=%+v", pb1, pb2)
+	}
+	framesBefore := len(framesForStream(sess.OutboundFrames(), pb2.StreamID))
+
+	// 1. Same PlaybackID, stale Generation -> MUST reject with stale_generation and leave playback/credit untouched.
+	msgsBefore := len(sess.OutboundMessages())
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready2.Epoch,
+		PlaybackID: pb2.PlaybackID, Generation: pb1.Generation, Seq: 17, Status: PlaybackAckProgress,
+	}); err == nil {
+		t.Fatalf("expected stale-generation ack (same playback_id) to be rejected")
+	}
+	if !hasSessionErrorCode(sess.OutboundMessages()[msgsBefore:], ErrCodeStaleGeneration) {
+		t.Fatalf("expected stale_generation error for same-id/old-gen ack")
+	}
+	if got := len(framesForStream(sess.OutboundFrames(), pb2.StreamID)); got != framesBefore {
+		t.Fatalf("stale-generation ack mutated credit window: got %d frames, want %d", got, framesBefore)
+	}
+
+	// 2. Matching Generation, wrong PlaybackID -> MUST reject with stale_generation and leave playback/credit untouched.
+	msgsBefore = len(sess.OutboundMessages())
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready2.Epoch,
+		PlaybackID: "pb_wrong_id", Generation: pb2.Generation, Seq: 17, Status: PlaybackAckProgress,
+	}); err == nil {
+		t.Fatalf("expected wrong-playback_id ack (matching generation) to be rejected")
+	}
+	if !hasSessionErrorCode(sess.OutboundMessages()[msgsBefore:], ErrCodeStaleGeneration) {
+		t.Fatalf("expected stale_generation error for wrong-id/matching-gen ack")
+	}
+	if got := len(framesForStream(sess.OutboundFrames(), pb2.StreamID)); got != framesBefore {
+		t.Fatalf("wrong-id ack mutated credit window: got %d frames, want %d", got, framesBefore)
+	}
+
+	// 3. Stale-generation session.cancel -> MUST reject with stale_generation and keep pb2 alive.
+	msgsBefore = len(sess.OutboundMessages())
+	if err := sess.HandleSessionCancel(SessionCancelMessage{
+		V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready2.Epoch,
+		Generation: pb1.Generation, PlaybackID: pb2.PlaybackID, Reason: "stale_barge_in",
+	}); err == nil {
+		t.Fatalf("expected stale-generation session.cancel to be rejected")
+	}
+	if !hasSessionErrorCode(sess.OutboundMessages()[msgsBefore:], ErrCodeStaleGeneration) {
+		t.Fatalf("expected stale_generation error for stale cancel")
+	}
+	if hasPlaybackEndReason(sess.OutboundMessages()[msgsBefore:], pb2.PlaybackID, PlaybackEndCancelled) {
+		t.Fatalf("stale cancel must not emit playback.end(cancelled)")
+	}
+
+	// Positive control: pb2 is still alive and completable with current generation & ID.
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready2.Epoch,
+		PlaybackID: pb2.PlaybackID, Generation: pb2.Generation, Seq: 17, Status: PlaybackAckProgress,
+	}); err != nil {
+		t.Fatalf("valid progress ack on live pb2 failed: %v", err)
+	}
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready2.Epoch,
+		PlaybackID: pb2.PlaybackID, Generation: pb2.Generation, Seq: 19, Status: PlaybackAckCompleted,
+	}); err != nil {
+		t.Fatalf("valid completed ack on live pb2 failed: %v", err)
+	}
+	if rec, _ := sess.Reply("msg_fence"); !rec.Completed {
+		t.Fatalf("expected msg_fence completed after valid current-generation ack")
+	}
+}
+
+func hasSessionErrorCode(msgs []Message, code ErrorCode) bool {
+	for _, m := range msgs {
+		if em, ok := m.(SessionErrorMessage); ok && em.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
 // --- Test helpers ---
 
 func findToolResult(t *testing.T, msgs []Message, reqID string) ToolResultMessage {

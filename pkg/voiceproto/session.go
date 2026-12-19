@@ -401,6 +401,10 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.emitMessageLocked(ready)
 	s.recordTimelineLocked(TimelineReconciled, s.generation, "", "", fmt.Sprintf("epoch=%d pending=%d resume_from=%d", s.epoch, pendingCount, resumeFromSeq))
 
+	// Re-emit cards for all pending replies so reconnecting clients can render
+	// and explicitly select recovered items.
+	s.emitPendingCardsLocked()
+
 	// Resume unacked playback under a fresh generation fence if needed.
 	if playbackToResume != nil {
 		s.resumePlaybackLocked(playbackToResume, resumeFromSeq)
@@ -462,9 +466,11 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	}
 
 	if prev == PresenceAway && msg.Presence == PresenceActive && s.pendingCountLocked() > 0 {
-		// User returned from away: 1 cue, allow new request first, then offer catch-up.
+		// User returned from away: re-emit pending cards, emit 1 cue, allow new
+		// request first, then offer catch-up.
 		s.returnedWithPending = false
 		s.catchupAfterNextTurn = true
+		s.emitPendingCardsLocked()
 		_ = s.emitCueLocked(ctx, "return_from_away_cue")
 		return nil
 	}
@@ -662,8 +668,13 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 	s.recordTimelineLocked(TimelineArrival, s.generation, reply.MessageID, "", fmt.Sprintf("sender=%s project=%s", reply.Sender, reply.Project))
 
 	// Case 4: Away, disconnected, or not reconciled -> retain pending, emit ZERO audio.
+	// If connected and reconciled while away, emit the card silently so the client
+	// can display/select it without generating audio.
 	if !s.connected || !s.reconciled || s.presence == PresenceAway {
 		s.returnedWithPending = true
+		if s.connected && s.reconciled && s.presence == PresenceAway {
+			s.emitReplyCardLocked(rec)
+		}
 		return nil
 	}
 
@@ -900,9 +911,11 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 	return nil
 }
 
-// CheckIdleTimeout enforces the bounded idle/session timeout.
+// CheckIdleTimeout enforces the bounded idle/session timeout, including stalled
+// active playback or input streams that stop receiving client activity/acks.
 // If idle duration >= idleTimeout, emits session.close(idle_timeout), disconnects,
-// retains pending replies, and suppresses further audio.
+// transitions any unfinished reply playback back to pending/recoverable, and
+// suppresses further audio.
 func (s *Session) CheckIdleTimeout() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -910,12 +923,20 @@ func (s *Session) CheckIdleTimeout() bool {
 	if !s.connected {
 		return false
 	}
-	if s.activeInput != nil || s.activePlayback != nil {
-		return false
-	}
 	if s.clock().Sub(s.lastActivity) < s.idleTimeout {
 		return false
 	}
+
+	if s.activePlayback != nil {
+		pb := s.activePlayback
+		s.recordTimelineLocked(TimelineStop, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, "idle_timeout")
+		if pb.Kind == PlaybackKindReply {
+			s.markRepliesPendingLocked(pb.MessageIDs, true)
+		}
+		s.activePlayback = nil
+		s.unackedPlayback = nil
+	}
+	s.activeInput = nil
 
 	s.emitMessageLocked(SessionCloseMessage{
 		V:      ProtocolVersion,
@@ -931,7 +952,8 @@ func (s *Session) CheckIdleTimeout() bool {
 	return true
 }
 
-// HandleClose processes a client-initiated session.close.
+// HandleClose processes a client-initiated session.close, preserving any
+// unfinished reply playback as pending/recoverable for the next reconnect.
 func (s *Session) HandleClose(msg SessionCloseMessage) error {
 	if err := msg.Validate(); err != nil {
 		return err
@@ -944,12 +966,18 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 		return fmt.Errorf("stale close epoch %d (active %d)", msg.Epoch, s.epoch)
 	}
 	if s.activePlayback != nil {
-		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "session_close")
+		pb := s.activePlayback
+		s.recordTimelineLocked(TimelineStop, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, "session_close")
+		if pb.Kind == PlaybackKindReply {
+			s.markRepliesPendingLocked(pb.MessageIDs, true)
+		}
 		s.activePlayback = nil
+		s.unackedPlayback = nil
 	}
 	s.activeInput = nil
 	s.connected = false
 	s.reconciled = false
+	s.returnedWithPending = s.pendingCountLocked() > 0
 	s.recordTimelineLocked(TimelineSessionClosed, s.generation, "", "", string(msg.Code))
 	return nil
 }
@@ -1238,6 +1266,14 @@ func (s *Session) emitReplyCardLocked(rec *ReplyRecord) {
 		HasRemainder:  rec.HasRemainder,
 	})
 	s.recordTimelineLocked(TimelineCardEmitted, s.generation, rec.MessageID, "", string(rec.PlaybackState))
+}
+
+func (s *Session) emitPendingCardsLocked() {
+	for _, id := range s.pendingOrder {
+		if rec, ok := s.replies[id]; ok && !rec.Completed && !rec.Dismissed {
+			s.emitReplyCardLocked(rec)
+		}
+	}
 }
 
 func (s *Session) emitErrorLocked(code ErrorCode, message string, recoverable bool, requestID string) {
