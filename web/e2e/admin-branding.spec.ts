@@ -44,7 +44,7 @@ test.describe('Admin Branding (/admin/branding)', () => {
       await page.goto('/admin/branding', { waitUntil: 'domcontentloaded' });
 
       // Wait for page heading and initial form load
-      await expect(page.getByRole('heading', { name: 'Branding', level: 1 })).toBeVisible({
+      await expect(page.getByRole('heading', { name: 'Appearance', level: 1 })).toBeVisible({
         timeout: 15_000,
       });
 
@@ -179,7 +179,7 @@ test.describe('Admin Branding (/admin/branding)', () => {
 
       // Confirm cleared scale persisted on server after reload
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await expect(page.getByRole('heading', { name: 'Branding', level: 1 })).toBeVisible({
+      await expect(page.getByRole('heading', { name: 'Appearance', level: 1 })).toBeVisible({
         timeout: 15_000,
       });
       await expect(page.locator('[data-palette-override-count]')).toHaveCount(0);

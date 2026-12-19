@@ -187,6 +187,9 @@ describe('sidebar Admin sub-groups, Directory, and Orchestration', () => {
       },
     ]);
 
+    const appearanceText = el.shadowRoot!.querySelector('a[href="/admin/branding"] .nav-link-text');
+    expect(appearanceText?.textContent?.trim()).toBe('Appearance');
+
     const links = adminLinks(el);
     expect(links).not.toContain('/settings');
     expect(links).not.toContain('/health');

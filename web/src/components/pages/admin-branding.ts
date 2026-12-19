@@ -2411,7 +2411,7 @@ export class ScionPageAdminBranding extends LitElement {
       <div class="header">
         <div class="header-left">
           <sl-icon name="palette"></sl-icon>
-          <h1>Branding</h1>
+          <h1>Appearance</h1>
         </div>
         <sl-button
           variant="danger"

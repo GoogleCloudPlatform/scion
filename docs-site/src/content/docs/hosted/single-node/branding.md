@@ -5,7 +5,7 @@ description: Customize a Scion Hub's product name, logos, icons, color palette, 
 
 Hub administrators can white-label a Scion Hub's web interface, pre-auth pages, PWA manifest, and CLI login callback using the `server.hub.branding.*` operational settings. Branding is **hub-wide** and works in Workstation, Single-node hosted, and HA hosted deployments.
 
-Configure and manage branding in the Web Admin UI at **Admin > Branding** (`/admin/branding`), or via `scion hub settings`, the [Admin Server Config API](#admin-server-config-api), `settings.yaml`, or `SCION_SEED_*` environment variables.
+Configure and manage branding in the Web Admin UI at **Admin > Appearance** (`/admin/branding`), or via `scion hub settings`, the [Admin Server Config API](#admin-server-config-api), `settings.yaml`, or `SCION_SEED_*` environment variables.
 
 ## What Branding Covers
 
@@ -128,7 +128,7 @@ Writing or resetting the `branding` section requires Hub administrator privilege
 
 ### Using the Web Admin UI (`/admin/branding`)
 
-Navigate to **Admin > Branding** (`/admin/branding`) to configure branding interactively with instant pre-save feedback. Viewing the page requires `hub.config.read`; editing and resetting require `hub.config.update` (read-only administrators see a read-only banner with save and reset controls disabled).
+Navigate to **Admin > Appearance** (`/admin/branding`) to configure branding interactively with instant pre-save feedback. Viewing the page requires `hub.config.read`; editing and resetting require `hub.config.update` (read-only administrators see a read-only banner with save and reset controls disabled).
 
 - **Scoped Live Preview**: The top of the page renders side-by-side **Light Mode** and **Dark Mode** previews (`<scion-branding-preview>`) of your unsaved draft (product name, subtitle, logo, corners, typeface, primary controls, status badges, and attribution footer) along with an advisory WCAG 2.1 AA contrast summary. Preview tokens are scoped inline to the preview panes only; live Hub styling updates only when you click **Save Branding**.
 - **Identity & Attribution**: Edit `name`, `short_name`, `subtitle`, and `attribution` (`shown` or `hidden`).

@@ -186,7 +186,7 @@ const ADMIN_GROUPS: AdminGroup[] = [
     title: 'Configuration',
     items: [
       { path: '/admin/server-config', label: 'Server Config', icon: 'sliders' },
-      { path: '/admin/branding', label: 'Branding', icon: 'palette' },
+      { path: '/admin/branding', label: 'Appearance', icon: 'palette' },
       { path: '/admin/integrations', label: 'Integrations', icon: 'plug' },
       {
         path: '/admin/system-one',
