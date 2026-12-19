@@ -844,3 +844,110 @@ func TestConvert_AllowedNamespaces(t *testing.T) {
 		}
 	})
 }
+
+func TestConvert_DockerHardened(t *testing.T) {
+	hasBlocking := func(findings []ConversionFinding) bool {
+		for _, f := range findings {
+			if f.Severity == ConversionSeverityBlocking {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("docker hardened converts to runtime_target.hardened", func(t *testing.T) {
+		vs := &VersionedSettings{
+			Runtimes: map[string]V1RuntimeConfig{
+				"local": {Type: "docker", Hardened: true},
+			},
+			Profiles: map[string]V1ProfileConfig{
+				"secure": {Runtime: "local"},
+			},
+		}
+		got := ConvertProfilesToInstances(ProfileConversionInput{Settings: vs})
+		if hasBlocking(got.Findings) {
+			t.Fatalf("expected no blocking findings, got %+v", got.Findings)
+		}
+		if len(got.Instances) != 1 {
+			t.Fatalf("expected 1 converted instance, got %d (%+v)", len(got.Instances), got.Instances)
+		}
+		if got.ProfileMap["secure"] != got.Instances[0].Key {
+			t.Errorf("ProfileMap[secure] = %q, want %q", got.ProfileMap["secure"], got.Instances[0].Key)
+		}
+		rt := got.Instances[0].RuntimeTarget
+		if rt == nil || rt.Type != RuntimeTargetTypeDocker || !rt.Hardened {
+			t.Fatalf("converted runtime_target = %+v, want docker with Hardened == true", rt)
+		}
+		if errs := ValidateRuntimeBrokerInstances(got.Instances); len(errs) != 0 {
+			t.Errorf("converted instance failed validation: %v", errs)
+		}
+	})
+
+	t.Run("mixed hardened and non-hardened docker profiles split into separate instances", func(t *testing.T) {
+		vs := &VersionedSettings{
+			Runtimes: map[string]V1RuntimeConfig{
+				"docker-plain":    {Type: "docker"},
+				"docker-hardened": {Type: "docker", Hardened: true},
+			},
+			Profiles: map[string]V1ProfileConfig{
+				"standard": {Runtime: "docker-plain"},
+				"secure":   {Runtime: "docker-hardened"},
+			},
+		}
+		got := ConvertProfilesToInstances(ProfileConversionInput{Settings: vs})
+		if hasBlocking(got.Findings) {
+			t.Fatalf("expected no blocking findings, got %+v", got.Findings)
+		}
+		if len(got.Instances) != 2 {
+			t.Fatalf("expected 2 instances (hardened vs plain split), got %d (%+v)", len(got.Instances), got.Instances)
+		}
+		byKey := map[string]*V1RuntimeTargetConfig{}
+		for _, inst := range got.Instances {
+			byKey[inst.Key] = inst.RuntimeTarget
+		}
+		stdTarget := byKey[got.ProfileMap["standard"]]
+		secTarget := byKey[got.ProfileMap["secure"]]
+		if stdTarget == nil || secTarget == nil {
+			t.Fatalf("missing converted targets: profile_map=%v", got.ProfileMap)
+		}
+		if got.ProfileMap["standard"] == got.ProfileMap["secure"] {
+			t.Fatalf("hardened and non-hardened profiles must not share one instance key (%q)", got.ProfileMap["secure"])
+		}
+		if stdTarget.Hardened {
+			t.Errorf("standard profile instance unexpectedly has Hardened == true")
+		}
+		if !secTarget.Hardened {
+			t.Errorf("secure profile instance expected Hardened == true, got false")
+		}
+		if errs := ValidateRuntimeBrokerInstances(got.Instances); len(errs) != 0 {
+			t.Errorf("converted instances failed validation: %v", errs)
+		}
+	})
+
+	t.Run("kubernetes hardened reports field_not_valid_for_target_type", func(t *testing.T) {
+		vs := &VersionedSettings{
+			Runtimes: map[string]V1RuntimeConfig{
+				"k8s": {Type: "kubernetes", Namespace: "scion-agents", Hardened: true},
+			},
+			Profiles: map[string]V1ProfileConfig{
+				"prod": {Runtime: "k8s"},
+			},
+		}
+		got := ConvertProfilesToInstances(ProfileConversionInput{Settings: vs})
+		if hasBlocking(got.Findings) {
+			t.Fatalf("expected no blocking findings, got %+v", got.Findings)
+		}
+		if len(got.Instances) != 1 || got.Instances[0].RuntimeTarget == nil || got.Instances[0].RuntimeTarget.Hardened {
+			t.Fatalf("expected converted kubernetes instance with Hardened == false, got %+v", got.Instances)
+		}
+		found := false
+		for _, f := range got.Findings {
+			if f.Path == "runtimes.k8s.hardened" && f.Code == ConversionFieldNotValidForTargetType {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("expected field_not_valid_for_target_type on runtimes.k8s.hardened, got %+v", got.Findings)
+		}
+	})
+}

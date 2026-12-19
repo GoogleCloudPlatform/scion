@@ -67,6 +67,9 @@ runtimes:
   k8s:
     type: kubernetes
     list_all_namespaces: true
+  docker-hardened:
+    type: docker
+    hardened: true
   cr:
     type: cloudrun
     cloudrun:
@@ -185,6 +188,7 @@ func TestValidateSettings_DriftKeysValidate(t *testing.T) {
 	assert.Equal(t, "binary", vs.Server.Maintenance.DeploymentTier)
 	assert.Equal(t, 6, vs.Server.Maintenance.CheckIntervalHours)
 	assert.True(t, vs.Runtimes["k8s"].ListAllNamespaces)
+	assert.True(t, vs.Runtimes["docker-hardened"].Hardened)
 	require.NotNil(t, vs.Runtimes["cri"].CloudRunInstances)
 	assert.Equal(t, "us-central1", vs.Runtimes["cri"].CloudRunInstances.Region)
 	require.NotNil(t, vs.Runtimes["crs"].CloudRunSandbox)
@@ -215,6 +219,7 @@ func TestValidateSettings_DriftKeysRejectBadInput(t *testing.T) {
 		{"server.maintenance unknown field", "server:\n  maintenance:\n    unknown_field: x\n", "server/maintenance"},
 		{"server.mode unknown value", "server:\n  mode: cluster\n", "server/mode"},
 		{"runtimes.*.list_all_namespaces non-boolean", "runtimes:\n  k8s:\n    type: kubernetes\n    list_all_namespaces: \"yes\"\n", "runtimes/k8s/list_all_namespaces"},
+		{"runtimes.*.hardened non-boolean", "runtimes:\n  docker:\n    type: docker\n    hardened: \"yes\"\n", "runtimes/docker/hardened"},
 		{"runtimes.*.cloudrun unknown field", "runtimes:\n  cr:\n    type: cloudrun\n    cloudrun:\n      region: us-central1\n", "runtimes/cr/cloudrun"},
 		{"runtimes.*.cloudrun_instances unknown field", "runtimes:\n  cri:\n    type: cloudrun-instances\n    cloudrun_instances:\n      location: us-central1\n", "runtimes/cri/cloudrun_instances"},
 		{"runtimes.*.cloudrun_sandbox unknown field", "runtimes:\n  crs:\n    type: cloudrun-sandbox\n    cloudrun_sandbox:\n      bin: x\n", "runtimes/crs/cloudrun_sandbox"},

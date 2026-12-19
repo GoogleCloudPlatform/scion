@@ -220,3 +220,149 @@ func TestResolveSafeToEvict_FlatBranch(t *testing.T) {
 		t.Fatalf("legacy resolution changed: %v %q", v, src)
 	}
 }
+
+const flatDockerHardenedYAML = `schema_version: "1"
+server:
+  broker:
+    instances:
+      - key: docker-hardened
+        name: Hardened Docker
+        runtime_target:
+          type: docker
+          hardened: true
+`
+
+// TestDockerHardened_FlatRuntimeTargetRoundTrip verifies runtime_target.hardened
+// validates via JSON schema, loads strictly, mirrors into server config,
+// round-trips back unchanged, and copies into FlatInstancePolicy.
+func TestDockerHardened_FlatRuntimeTargetRoundTrip(t *testing.T) {
+	if errs, err := ValidateSettings([]byte(flatDockerHardenedYAML), "1"); err != nil || len(errs) != 0 {
+		t.Fatalf("ValidateSettings failed: err=%v errs=%v", err, errs)
+	}
+	bad := strings.Replace(flatDockerHardenedYAML, "hardened: true", `hardened: "yes"`, 1)
+	if errs, err := ValidateSettings([]byte(bad), "1"); err != nil || len(errs) == 0 {
+		t.Fatalf("schema accepted non-boolean runtime_target.hardened: err=%v errs=%v", err, errs)
+	}
+
+	global := flatTestHome(t)
+	writeFlatTestFile(t, filepath.Join(global, "settings.yaml"), flatDockerHardenedYAML)
+
+	strict, err := LoadRuntimeBrokerInstances("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strict) != 1 || strict[0].RuntimeTarget == nil || !strict[0].RuntimeTarget.Hardened {
+		t.Fatalf("strict load lost hardened: %+v", strict)
+	}
+	gc, err := LoadGlobalConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gc.RuntimeBroker.Instances) != 1 || gc.RuntimeBroker.Instances[0].RuntimeTarget == nil || !gc.RuntimeBroker.Instances[0].RuntimeTarget.Hardened {
+		t.Fatalf("server config mirror lost hardened: %+v", gc.RuntimeBroker.Instances)
+	}
+	if !reflect.DeepEqual(RuntimeBrokerInstancesToGlobal(strict), gc.RuntimeBroker.Instances) {
+		t.Fatal("startup comparison must find strict and lenient results equal")
+	}
+	back := ConvertGlobalToV1ServerConfig(gc)
+	if !reflect.DeepEqual(back.Broker.Instances, strict) {
+		t.Fatalf("back-conversion differs: %+v", back.Broker.Instances[0].RuntimeTarget)
+	}
+	if policy := NewFlatInstancePolicy(strict[0]); !policy.Target.Hardened {
+		t.Fatal("NewFlatInstancePolicy lost Hardened")
+	}
+}
+
+func TestDockerHardened_FlatStrictLoaderRefusesNonBool(t *testing.T) {
+	for _, rawVal := range []string{`"yes"`, `"true"`, `1`, `null`} {
+		t.Run(rawVal, func(t *testing.T) {
+			global := flatTestHome(t)
+			writeFlatTestFile(t, filepath.Join(global, "settings.yaml"),
+				strings.Replace(flatDockerHardenedYAML, "hardened: true", "hardened: "+rawVal, 1))
+			_, err := LoadRuntimeBrokerInstances("")
+			if err == nil || !strings.Contains(err.Error(), "hardened must be true or false") {
+				t.Fatalf("hardened: %s: got %v, want boolean type error", rawVal, err)
+			}
+		})
+	}
+}
+
+func TestValidateRuntimeBrokerInstances_DockerHardened(t *testing.T) {
+	t.Run("docker accepts hardened true and false", func(t *testing.T) {
+		for _, hardened := range []bool{false, true} {
+			inst := V1RuntimeBrokerInstanceConfig{
+				Key:           "docker-1",
+				Name:          "Docker 1",
+				RuntimeTarget: &V1RuntimeTargetConfig{Type: RuntimeTargetTypeDocker, Hardened: hardened},
+			}
+			if errs := ValidateRuntimeBrokerInstances([]V1RuntimeBrokerInstanceConfig{inst}); len(errs) != 0 {
+				t.Errorf("docker hardened=%v: unexpected errors %v", hardened, errs)
+			}
+		}
+	})
+
+	t.Run("kubernetes refuses hardened true", func(t *testing.T) {
+		inst := V1RuntimeBrokerInstanceConfig{
+			Key:           "k8s-1",
+			Name:          "K8s 1",
+			RuntimeTarget: &V1RuntimeTargetConfig{Type: RuntimeTargetTypeKubernetes, Hardened: true},
+		}
+		errs := ValidateRuntimeBrokerInstances([]V1RuntimeBrokerInstanceConfig{inst})
+		if len(errs) != 1 || errs[0].Path != "server.broker.instances[0].runtime_target.hardened" || errs[0].Message != "field not valid for runtime target type kubernetes" {
+			t.Fatalf("kubernetes hardened=true: got %v", errs)
+		}
+		k8sYAML := `schema_version: "1"
+server:
+  broker:
+    instances:
+      - key: k8s-1
+        name: K8s 1
+        runtime_target:
+          type: kubernetes
+          hardened: true
+`
+		if serr, err := ValidateSettings([]byte(k8sYAML), "1"); err != nil || len(serr) == 0 {
+			t.Fatalf("schema accepted hardened: true on kubernetes runtime_target: err=%v errs=%v", err, serr)
+		}
+	})
+
+	t.Run("cloudrun refuses hardened true", func(t *testing.T) {
+		inst := V1RuntimeBrokerInstanceConfig{
+			Key:  "cr-1",
+			Name: "Cloud Run 1",
+			RuntimeTarget: &V1RuntimeTargetConfig{
+				Type:                RuntimeTargetTypeCloudRun,
+				Hardened:            true,
+				ProjectID:           "my-proj-123",
+				Region:              "us-central1",
+				ServiceAccount:      "agent-sa@my-proj-123.iam.gserviceaccount.com",
+				BlockServiceAccount: "block-sa@my-proj-123.iam.gserviceaccount.com",
+				Network:             "default",
+				CredentialsFile:     "/etc/scion/creds.json",
+			},
+		}
+		errs := ValidateRuntimeBrokerInstances([]V1RuntimeBrokerInstanceConfig{inst})
+		if len(errs) != 1 || errs[0].Path != "server.broker.instances[0].runtime_target.hardened" || errs[0].Message != "field not valid for runtime target type cloudrun" {
+			t.Fatalf("cloudrun hardened=true: got %v", errs)
+		}
+		crYAML := `schema_version: "1"
+server:
+  broker:
+    instances:
+      - key: cr-1
+        name: Cloud Run 1
+        runtime_target:
+          type: cloudrun
+          hardened: true
+          project_id: my-proj-123
+          region: us-central1
+          service_account: agent-sa@my-proj-123.iam.gserviceaccount.com
+          block_service_account: block-sa@my-proj-123.iam.gserviceaccount.com
+          network: default
+          credentials_file: /etc/scion/creds.json
+`
+		if serr, err := ValidateSettings([]byte(crYAML), "1"); err != nil || len(serr) == 0 {
+			t.Fatalf("schema accepted hardened: true on cloudrun runtime_target: err=%v errs=%v", err, serr)
+		}
+	})
+}

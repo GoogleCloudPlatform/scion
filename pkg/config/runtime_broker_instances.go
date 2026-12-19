@@ -111,6 +111,7 @@ func ValidateRuntimeBrokerInstances(instances []V1RuntimeBrokerInstanceConfig) [
 			errs = append(errs, fieldsNotValidFor(p, t.Type, cloudRunOnlyFieldsSet(t))...)
 			errs = append(errs, validateInstanceRemovedStorageOverrides(p, t)...)
 		case RuntimeTargetTypeKubernetes:
+			errs = append(errs, fieldsNotValidFor(p, t.Type, dockerOnlyFieldsSet(t))...)
 			errs = append(errs, fieldsNotValidFor(p, t.Type, cloudRunOnlyFieldsSet(t))...)
 			if t.Kubeconfig != "" && !validInstanceKubeconfigPath(t.Kubeconfig) {
 				errs = append(errs, ValidationError{Path: p + ".runtime_target.kubeconfig",
@@ -139,6 +140,7 @@ func ValidateRuntimeBrokerInstances(instances []V1RuntimeBrokerInstanceConfig) [
 			errs = append(errs, ValidatePlacementFields(p+".runtime_target", t.NodeSelector, t.Tolerations, t.RuntimeClassName)...)
 			errs = append(errs, validateInstanceRemovedStorageOverrides(p, t)...)
 		case RuntimeTargetTypeCloudRun:
+			errs = append(errs, fieldsNotValidFor(p, t.Type, dockerOnlyFieldsSet(t))...)
 			errs = append(errs, fieldsNotValidFor(p, t.Type, kubernetesOnlyFieldsSet(t))...)
 			errs = append(errs, validateCloudRunTarget(p+".runtime_target", t)...)
 			errs = append(errs, validateInstanceRemovedStorageOverrides(p, t)...)
@@ -149,6 +151,17 @@ func ValidateRuntimeBrokerInstances(instances []V1RuntimeBrokerInstanceConfig) [
 	}
 	sort.SliceStable(errs, func(a, b int) bool { return errs[a].Path < errs[b].Path })
 	return errs
+}
+
+// dockerOnlyFieldsSet returns the settings names of the Docker-only
+// runtime_target fields t sets, in a fixed order. hardened false is unset;
+// true is set.
+func dockerOnlyFieldsSet(t *V1RuntimeTargetConfig) []string {
+	var set []string
+	if t.Hardened {
+		set = append(set, "hardened")
+	}
+	return set
 }
 
 // kubernetesOnlyFieldsSet returns the settings names of the Kubernetes-only
@@ -632,6 +645,11 @@ func checkInstanceScalarsAreStrings(instRaw interface{}) error {
 			// bool, so only a YAML boolean is accepted, as in the schema:
 			// gke must be true or false; safe_to_evict may also be null
 			// (unset).
+			if v, present := tm["hardened"]; present {
+				if _, isBool := v.(bool); !isBool {
+					return fmt.Errorf("%s.runtime_target.hardened must be true or false", p)
+				}
+			}
 			if v, present := tm["gke"]; present {
 				if _, isBool := v.(bool); !isBool {
 					return fmt.Errorf("%s.runtime_target.gke must be true or false", p)
@@ -1074,6 +1092,7 @@ func v1InstancesToGlobal(in []V1RuntimeBrokerInstanceConfig) []RuntimeBrokerInst
 			o.RuntimeTarget = &RuntimeTargetConfig{
 				Type:                             i.RuntimeTarget.Type,
 				DisplayName:                      i.RuntimeTarget.DisplayName,
+				Hardened:                         i.RuntimeTarget.Hardened,
 				Context:                          i.RuntimeTarget.Context,
 				Namespace:                        i.RuntimeTarget.Namespace,
 				Kubeconfig:                       i.RuntimeTarget.Kubeconfig,
@@ -1131,6 +1150,7 @@ func globalInstancesToV1(in []RuntimeBrokerInstanceConfig) []V1RuntimeBrokerInst
 			o.RuntimeTarget = &V1RuntimeTargetConfig{
 				Type:                             i.RuntimeTarget.Type,
 				DisplayName:                      i.RuntimeTarget.DisplayName,
+				Hardened:                         i.RuntimeTarget.Hardened,
 				Context:                          i.RuntimeTarget.Context,
 				Namespace:                        i.RuntimeTarget.Namespace,
 				Kubeconfig:                       i.RuntimeTarget.Kubeconfig,

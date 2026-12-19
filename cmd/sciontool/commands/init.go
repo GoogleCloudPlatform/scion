@@ -541,8 +541,17 @@ func RunInit(args []string, opts InitRunOptions) int {
 		log.Info("nfs shared-dir groups granted: umask %04o (was %04o)", current, previous)
 	}
 
+	// When the runtime opted into hardened container mode (SCION_HARDENED=1),
+	// neutralize sudo (strip setuid bits and remove /etc/sudoers.d grants) and
+	// unconditionally unset SCION_HARDENED before user setup or any child
+	// process runs. When running as root (euid == 0) in hardened mode, also
+	// enforce a non-zero privilege-drop target so the agent workload can never
+	// launch as UID 0 with init's capabilities.
+	hardenedActive := applyHardenedContainerSudoHardening()
+	hardenedRootDrop := hardenedActive && runInitGeteuid() == 0
+
 	// Set up scion user UID/GID to match host user
-	targetUID, targetGID, rootless := runSetupHostUser(opts.RequirePrivilegeDrop)
+	targetUID, targetGID, rootless := runSetupHostUser(opts.RequirePrivilegeDrop || hardenedRootDrop)
 	euid, egid := runInitGeteuid(), runInitGetegid()
 	log.Info("setupHostUser result: targetUID=%d, targetGID=%d, rootless=%v (now euid=%d, egid=%d)", targetUID, targetGID, rootless, euid, egid)
 
@@ -557,10 +566,11 @@ func RunInit(args []string, opts InitRunOptions) int {
 	}
 
 	// Fail closed rather than start the harness as root (see
-	// InitRunOptions.RequirePrivilegeDrop's doc comment). No secrets in this
-	// error: setupHostUser's own preceding log lines carry the specific
-	// reason (missing capability, unmapped UID, etc.).
-	if err := requirePrivilegeDropOrFail(targetUID, targetGID, opts.RequirePrivilegeDrop); err != nil {
+	// InitRunOptions.RequirePrivilegeDrop's doc comment, plus hardened
+	// container mode when PID 1 is root). No secrets in this error:
+	// setupHostUser's own preceding log lines carry the specific reason
+	// (missing capability, unmapped UID, etc.).
+	if err := requirePrivilegeDropOrFail(targetUID, targetGID, opts.RequirePrivilegeDrop || hardenedRootDrop); err != nil {
 		log.Error("%v", err)
 		// Report the failure the same way the git-clone failure path below
 		// does (local agent-info state to PhaseError, plus a best-effort
