@@ -295,6 +295,20 @@ var windowsAllowed = map[string]bool{
 	"config.cd-config":  true,
 	"config.cd-project": true,
 	"config.schema":     true,
+	// Hub-level configuration documents under 'scion config hub'
+	// (ptone/scion#7371): pure Hub API calls and read-only user input files
+	// (--file on skills set); no local writes. Human-mode only (cmd/cli_mode.go).
+	"config.hub":                 true,
+	"config.hub.maintenance":     true,
+	"config.hub.maintenance.get": true,
+	"config.hub.maintenance.set": true,
+	"config.hub.maintenance.on":  true,
+	"config.hub.maintenance.off": true,
+	"config.hub.skills":          true,
+	"config.hub.skills.list":     true,
+	"config.hub.skills.add":      true,
+	"config.hub.skills.remove":   true,
+	"config.hub.skills.set":      true,
 
 	// Top-level alias of 'hub auth login' (ptone/scion#9744): client-side only;
 	// local writes go through pkg/credentials (credentials.json) and

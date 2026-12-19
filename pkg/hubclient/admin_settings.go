@@ -21,13 +21,16 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
 // AdminSettingsService covers the hub's administrative settings: the
 // server configuration (/api/v1/admin/server-config), the hub's defaults for
-// new projects (/api/v1/admin/project-defaults) and experiment overrides
-// (/api/v1/admin/experiments). Write refusals are returned as
-// *SettingsError.
+// new projects (/api/v1/admin/project-defaults), experiment overrides
+// (/api/v1/admin/experiments), hub maintenance mode (/api/v1/admin/maintenance),
+// and hub-scope injected skills (/api/v1/hub/settings/injected-skills).
+// Write refusals are returned as *SettingsError.
 type AdminSettingsService interface {
 	// GetServerConfig returns the hub's server configuration.
 	GetServerConfig(ctx context.Context) (*ServerConfig, error)
@@ -63,6 +66,34 @@ type AdminSettingsService interface {
 	// ResetExperiments clears every experiment override. confirmMalformed
 	// is required when the stored overrides are unreadable.
 	ResetExperiments(ctx context.Context, expectedRevision int64, confirmMalformed bool) (*AdminExperiments, error)
+
+	// GetMaintenance returns the hub's maintenance (admin) mode state.
+	GetMaintenance(ctx context.Context) (*MaintenanceState, error)
+
+	// UpdateMaintenance updates the hub's maintenance (admin) mode state.
+	UpdateMaintenance(ctx context.Context, req *UpdateMaintenanceRequest) (*MaintenanceState, error)
+
+	// GetHubInjectedSkills returns the hub-scope injected skills document
+	// (both immutable system skills and admin-managed user_defined skills).
+	GetHubInjectedSkills(ctx context.Context) (*api.HubSkillInjectionSetting, error)
+
+	// UpdateHubInjectedSkills replaces the user_defined portion of the
+	// hub-scope injected skills document; system entries are preserved.
+	UpdateHubInjectedSkills(ctx context.Context, userDefined []api.SkillReference) (*api.HubSkillInjectionSetting, error)
+}
+
+// MaintenanceState is the hub's maintenance (admin) mode document.
+type MaintenanceState struct {
+	Enabled bool   `json:"enabled"`
+	Message string `json:"message"`
+}
+
+// UpdateMaintenanceRequest is a partial update to hub maintenance mode.
+// Omitting Enabled preserves the current enabled state. Omitting Message
+// preserves the current message; setting Message to a pointer to "" clears it.
+type UpdateMaintenanceRequest struct {
+	Enabled *bool   `json:"enabled,omitempty"`
+	Message *string `json:"message,omitempty"`
 }
 
 // ServerConfigSectionMetadata is a section's provenance in the server
@@ -197,9 +228,11 @@ type adminSettingsService struct {
 }
 
 const (
-	serverConfigPath    = "/api/v1/admin/server-config"
-	projectDefaultsPath = "/api/v1/admin/project-defaults"
-	adminExperimentPath = "/api/v1/admin/experiments"
+	serverConfigPath      = "/api/v1/admin/server-config"
+	projectDefaultsPath   = "/api/v1/admin/project-defaults"
+	adminExperimentPath   = "/api/v1/admin/experiments"
+	adminMaintenancePath  = "/api/v1/admin/maintenance"
+	hubInjectedSkillsPath = "/api/v1/hub/settings/injected-skills"
 )
 
 func (s *adminSettingsService) GetServerConfig(ctx context.Context) (*ServerConfig, error) {
@@ -311,4 +344,45 @@ func (s *adminSettingsService) ResetExperiments(ctx context.Context, expectedRev
 		return nil, err
 	}
 	return decodeSettingsResponse[AdminExperiments](resp)
+}
+
+func (s *adminSettingsService) GetMaintenance(ctx context.Context) (*MaintenanceState, error) {
+	resp, err := s.c.get(ctx, adminMaintenancePath, nil)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSettingsResponse[MaintenanceState](resp)
+}
+
+func (s *adminSettingsService) UpdateMaintenance(ctx context.Context, req *UpdateMaintenanceRequest) (*MaintenanceState, error) {
+	if req == nil {
+		req = &UpdateMaintenanceRequest{}
+	}
+	resp, err := s.c.put(ctx, adminMaintenancePath, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSettingsResponse[MaintenanceState](resp)
+}
+
+func (s *adminSettingsService) GetHubInjectedSkills(ctx context.Context) (*api.HubSkillInjectionSetting, error) {
+	resp, err := s.c.get(ctx, hubInjectedSkillsPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSettingsResponse[api.HubSkillInjectionSetting](resp)
+}
+
+func (s *adminSettingsService) UpdateHubInjectedSkills(ctx context.Context, userDefined []api.SkillReference) (*api.HubSkillInjectionSetting, error) {
+	if userDefined == nil {
+		userDefined = []api.SkillReference{}
+	}
+	req := struct {
+		UserDefined []api.SkillReference `json:"user_defined"`
+	}{UserDefined: userDefined}
+	resp, err := s.c.put(ctx, hubInjectedSkillsPath, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSettingsResponse[api.HubSkillInjectionSetting](resp)
 }

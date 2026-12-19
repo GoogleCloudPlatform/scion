@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -312,4 +313,101 @@ func TestSettingsError_Non409RevisionConflictsAreNotRevisionConflicts(t *testing
 	// A revision_conflict code on another status is not one.
 	se = settingsErrorFrom(t, http.StatusBadRequest, `{"error":{"code":"revision_conflict","message":"m"}}`)
 	assert.False(t, se.IsRevisionConflict())
+}
+
+func TestGetMaintenance(t *testing.T) {
+	svc, got := settingsTestServer(t, http.StatusOK, `{"enabled":true,"message":"Upgrading DB"}`)
+	state, err := svc.GetMaintenance(context.Background())
+	require.NoError(t, err)
+
+	require.Len(t, *got, 1)
+	assert.Equal(t, http.MethodGet, (*got)[0].Method)
+	assert.Equal(t, "/api/v1/admin/maintenance", (*got)[0].Path)
+	assert.True(t, state.Enabled)
+	assert.Equal(t, "Upgrading DB", state.Message)
+}
+
+func TestUpdateMaintenance_PresenceAwareFields(t *testing.T) {
+	t.Run("enabled only omits message", func(t *testing.T) {
+		svc, got := settingsTestServer(t, http.StatusOK, `{"enabled":true,"message":"existing"}`)
+		enabled := true
+		state, err := svc.UpdateMaintenance(context.Background(), &UpdateMaintenanceRequest{Enabled: &enabled})
+		require.NoError(t, err)
+		require.Len(t, *got, 1)
+		assert.Equal(t, http.MethodPut, (*got)[0].Method)
+		assert.Equal(t, "/api/v1/admin/maintenance", (*got)[0].Path)
+		assert.JSONEq(t, `true`, string((*got)[0].Body["enabled"]))
+		_, hasMessage := (*got)[0].Body["message"]
+		assert.False(t, hasMessage, "nil Message must be omitted so Hub preserves existing message")
+		assert.True(t, state.Enabled)
+	})
+
+	t.Run("explicit empty message clears message", func(t *testing.T) {
+		svc, got := settingsTestServer(t, http.StatusOK, `{"enabled":false,"message":"default"}`)
+		empty := ""
+		_, err := svc.UpdateMaintenance(context.Background(), &UpdateMaintenanceRequest{Message: &empty})
+		require.NoError(t, err)
+		require.Len(t, *got, 1)
+		_, hasEnabled := (*got)[0].Body["enabled"]
+		assert.False(t, hasEnabled, "nil Enabled must be omitted")
+		rawMsg, hasMessage := (*got)[0].Body["message"]
+		require.True(t, hasMessage, "non-nil pointer to empty string must be sent to clear message")
+		assert.JSONEq(t, `""`, string(rawMsg))
+	})
+
+	t.Run("enabled false and custom message", func(t *testing.T) {
+		svc, got := settingsTestServer(t, http.StatusOK, `{"enabled":false,"message":"Back online"}`)
+		enabled := false
+		msg := "Back online"
+		state, err := svc.UpdateMaintenance(context.Background(), &UpdateMaintenanceRequest{
+			Enabled: &enabled,
+			Message: &msg,
+		})
+		require.NoError(t, err)
+		require.Len(t, *got, 1)
+		assert.JSONEq(t, `false`, string((*got)[0].Body["enabled"]))
+		assert.JSONEq(t, `"Back online"`, string((*got)[0].Body["message"]))
+		assert.False(t, state.Enabled)
+		assert.Equal(t, "Back online", state.Message)
+	})
+}
+
+func TestGetHubInjectedSkills(t *testing.T) {
+	svc, got := settingsTestServer(t, http.StatusOK,
+		`{"system":[{"uri":"skill://scion-core","scope":"platform"}],"user_defined":[{"uri":"skill://team-guide","as":"guide","optional":true}]}`)
+	setting, err := svc.GetHubInjectedSkills(context.Background())
+	require.NoError(t, err)
+
+	require.Len(t, *got, 1)
+	assert.Equal(t, http.MethodGet, (*got)[0].Method)
+	assert.Equal(t, "/api/v1/hub/settings/injected-skills", (*got)[0].Path)
+	require.Len(t, setting.System, 1)
+	assert.Equal(t, "skill://scion-core", setting.System[0].URI)
+	require.Len(t, setting.UserDefined, 1)
+	assert.Equal(t, api.SkillReference{URI: "skill://team-guide", As: "guide", Optional: true}, setting.UserDefined[0])
+}
+
+func TestUpdateHubInjectedSkills(t *testing.T) {
+	t.Run("non-empty list", func(t *testing.T) {
+		svc, got := settingsTestServer(t, http.StatusOK,
+			`{"system":[{"uri":"skill://scion-core"}],"user_defined":[{"uri":"skill://org-rules","as":"rules","optional":true}]}`)
+		updated, err := svc.UpdateHubInjectedSkills(context.Background(), []api.SkillReference{
+			{URI: "skill://org-rules", As: "rules", Optional: true},
+		})
+		require.NoError(t, err)
+		require.Len(t, *got, 1)
+		assert.Equal(t, http.MethodPut, (*got)[0].Method)
+		assert.Equal(t, "/api/v1/hub/settings/injected-skills", (*got)[0].Path)
+		assert.JSONEq(t, `[{"uri":"skill://org-rules","as":"rules","optional":true}]`, string((*got)[0].Body["user_defined"]))
+		require.Len(t, updated.System, 1)
+		require.Len(t, updated.UserDefined, 1)
+	})
+
+	t.Run("nil list sends empty JSON array", func(t *testing.T) {
+		svc, got := settingsTestServer(t, http.StatusOK, `{"system":[],"user_defined":[]}`)
+		_, err := svc.UpdateHubInjectedSkills(context.Background(), nil)
+		require.NoError(t, err)
+		require.Len(t, *got, 1)
+		assert.JSONEq(t, `[]`, string((*got)[0].Body["user_defined"]))
+	})
 }

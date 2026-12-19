@@ -89,6 +89,10 @@ func warnRemovedMode(source string) {
 // Deliberately absent: "project.migrate-workspace" (ptone/scion#10857).
 // Human-mode only: operator-managed workspace migration that changes sibling
 // agents' workspace layout; the Hub route also refuses agent identities.
+//
+// Deliberately absent: "config" and all subcommands, including "config.hub.*"
+// (maintenance get/set/on/off, skills list/add/remove/set; ptone/scion#7371).
+// Hub-level configuration documents are human-mode only on all platforms.
 var agentAllowed = map[string]bool{
 	"create":                      true,
 	"delete":                      true,
