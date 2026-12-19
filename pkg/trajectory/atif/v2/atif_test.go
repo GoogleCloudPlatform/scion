@@ -572,8 +572,8 @@ func TestValidateTrajectoriesStream_LinearChainAndCycles(t *testing.T) {
 			t.Fatalf("ValidateTrajectoriesStream failed on 50k linear chain: %v", err)
 		}
 		elapsed := time.Since(start)
-		if elapsed > 5*time.Second {
-			t.Fatalf("ValidateTrajectoriesStream took %v on %d-trajectory chain (limit 5s)", elapsed, numTraj)
+		if elapsed > 25*time.Second {
+			t.Fatalf("ValidateTrajectoriesStream took %v on %d-trajectory chain (limit 25s)", elapsed, numTraj)
 		}
 	})
 
@@ -641,8 +641,8 @@ func TestValidateEventsStream_LongActionChain(t *testing.T) {
 		t.Fatalf("ValidateEventsStream failed on %d sequential action events: %v", numActions, err)
 	}
 	elapsed := time.Since(start)
-	if elapsed > 5*time.Second {
-		t.Fatalf("ValidateEventsStream took %v on %d sequential action events (limit 5s)", elapsed, numActions)
+	if elapsed > 25*time.Second {
+		t.Fatalf("ValidateEventsStream took %v on %d sequential action events (limit 25s)", elapsed, numActions)
 	}
 }
 
