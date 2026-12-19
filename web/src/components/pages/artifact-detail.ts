@@ -46,6 +46,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 
 import type { Agent, PageData } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
@@ -84,6 +85,7 @@ import {
   type HTMLReviewPanelElement,
   type HTMLReviewPanelStateSnapshot,
   type HTMLReviewThemeChoice,
+  type HTMLSelectionEvent,
   type HTMLTextSelectionEvent,
   type HTMLVisibleLayoutEvent,
 } from '../artifact-review/html-review-loader.js';
@@ -682,6 +684,13 @@ export class ScionPageArtifactDetail extends LitElement {
     | null = null;
   private htmlFrameEl: HTMLIFrameElement | null = null;
   private htmlReviewGen = 0;
+  private htmlDrawerReturnFocusEl: HTMLElement | null = null;
+  private htmlDrawerScrollSnapshot: {
+    scrollEl: Element | null;
+    scrollTop: number;
+    windowY: number;
+  } | null = null;
+  private htmlSheetViewportCleanup: (() => void) | null = null;
   private viewTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Generations of the page load and of the view mint. An answer that
@@ -919,14 +928,25 @@ export class ScionPageArtifactDetail extends LitElement {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 1rem;
+        flex-wrap: wrap;
+        gap: 0.5rem 0.75rem;
         margin-bottom: 0.5rem;
         font-size: 0.8125rem;
         color: var(--sl-color-neutral-600);
+        max-width: 100%;
+      }
+      .entry-bar > span:first-child {
+        min-width: 0;
+        max-width: 100%;
+        overflow-wrap: anywhere;
       }
       .entry-bar .buttons {
         display: flex;
-        gap: 0.5rem;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        min-width: 0;
+        max-width: 100%;
       }
       .html-review-layout {
         display: grid;
@@ -984,12 +1004,14 @@ export class ScionPageArtifactDetail extends LitElement {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 0.75rem;
+        gap: 0.5rem 0.75rem;
         padding: 0.45rem 0.75rem;
         border-bottom: 1px solid var(--scion-border);
         background: var(--scion-surface);
         flex-shrink: 0;
         flex-wrap: wrap;
+        max-width: 100%;
+        box-sizing: border-box;
         z-index: 20;
       }
       .html-expanded-meta {
@@ -997,9 +1019,15 @@ export class ScionPageArtifactDetail extends LitElement {
         align-items: center;
         gap: 0.5rem;
         min-width: 0;
+        max-width: 100%;
         flex-wrap: wrap;
         font-size: 0.8125rem;
         color: var(--scion-text-secondary);
+      }
+      .html-expanded-meta > span {
+        min-width: 0;
+        max-width: 100%;
+        overflow-wrap: anywhere;
       }
       .html-expanded-title {
         font-weight: 600;
@@ -1007,7 +1035,8 @@ export class ScionPageArtifactDetail extends LitElement {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        max-width: 24rem;
+        max-width: min(24rem, 100%);
+        min-width: 0;
       }
       .html-expanded-sandbox {
         display: inline-flex;
@@ -1025,6 +1054,8 @@ export class ScionPageArtifactDetail extends LitElement {
         align-items: center;
         gap: 0.45rem;
         flex-wrap: wrap;
+        min-width: 0;
+        max-width: 100%;
       }
       .html-toggle-btn {
         display: inline-flex;
@@ -1106,24 +1137,38 @@ export class ScionPageArtifactDetail extends LitElement {
         .html-rail-sheet-toggle {
           display: inline-flex;
         }
+        .html-review-layout .html-review-rail,
         .html-review-layout.expanded .html-review-rail {
           display: none;
         }
+        .html-review-layout .html-review-rail.sheet-open,
         .html-review-layout.expanded .html-review-rail.sheet-open {
           display: flex;
+          flex-direction: column;
           position: fixed;
-          top: 0;
+          top: var(--scion-html-sheet-top, 0px);
           right: 0;
-          bottom: 0;
+          height: var(--scion-html-sheet-height, 100dvh);
+          max-height: 100dvh;
           width: min(22rem, 92vw);
           min-width: 0;
           max-width: 92vw;
           z-index: 40;
+          background: var(--scion-surface);
           box-shadow: var(--scion-shadow-md);
           border-left: 1px solid var(--scion-border);
+          overflow: hidden;
         }
+        .html-review-layout .html-review-rail.sheet-open scion-html-review-panel,
+        .html-review-layout.expanded .html-review-rail.sheet-open scion-html-review-panel {
+          flex: 1;
+          min-height: 0;
+          overflow: hidden;
+        }
+        .html-review-layout .html-rail-sheet-header,
         .html-review-layout.expanded .html-rail-sheet-header {
           display: flex;
+          flex-shrink: 0;
           align-items: center;
           justify-content: space-between;
           padding: 0.45rem 0.75rem;
@@ -1132,6 +1177,7 @@ export class ScionPageArtifactDetail extends LitElement {
           font-size: 0.8125rem;
           font-weight: 600;
         }
+        .html-review-layout .html-rail-sheet-backdrop,
         .html-review-layout.expanded .html-rail-sheet-backdrop {
           display: block;
           position: fixed;
@@ -3041,6 +3087,9 @@ export class ScionPageArtifactDetail extends LitElement {
         'scion-html-review-panel'
       ) as HTMLReviewPanelElement | null;
       if (panel?.hasPendingWork) {
+        if (this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
+          this.openHtmlMobileRail();
+        }
         void panel.requestLeave('navigate');
         return false;
       }
@@ -4939,7 +4988,7 @@ export class ScionPageArtifactDetail extends LitElement {
     if (this.htmlReviewExpanded === active) return;
     this.htmlReviewExpanded = active;
     if (!active) {
-      this.htmlMobileRailOpen = false;
+      this.closeHtmlMobileRail(false);
     }
     if (active) {
       this.setAttribute('html-review-expanded', '');
@@ -4981,23 +5030,247 @@ export class ScionPageArtifactDetail extends LitElement {
     this.recomputeHtmlOverlay();
   };
 
-  private onHtmlToolbarAddComment = (): void => {
-    if (this.htmlHelperReady) {
-      this.onHtmlArmToggle();
+  private isNarrowHtmlReviewViewport(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-width: 960px)').matches
+    );
+  }
+
+  private findMainScrollContainer(): Element | null {
+    if (typeof document === 'undefined') return null;
+    const shell = document.querySelector('scion-app-shell');
+    const shellMain = shell?.shadowRoot?.querySelector('main');
+    if (shellMain) return shellMain;
+    return this.closest('main');
+  }
+
+  private startHtmlSheetViewportTracking(): void {
+    this.stopHtmlSheetViewportTracking();
+    if (typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = (): void => {
+      if (!this.htmlMobileRailOpen || !this.isConnected) return;
+      if (Number.isFinite(vv.height) && vv.height > 0) {
+        this.style.setProperty('--scion-html-sheet-height', `${Math.round(vv.height)}px`);
+      }
+      if (Number.isFinite(vv.offsetTop)) {
+        this.style.setProperty('--scion-html-sheet-top', `${Math.round(vv.offsetTop)}px`);
+      }
+    };
+    sync();
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    this.htmlSheetViewportCleanup = () => {
+      vv.removeEventListener('resize', sync);
+      vv.removeEventListener('scroll', sync);
+      this.style.removeProperty('--scion-html-sheet-height');
+      this.style.removeProperty('--scion-html-sheet-top');
+    };
+  }
+
+  private stopHtmlSheetViewportTracking(): void {
+    if (this.htmlSheetViewportCleanup) {
+      this.htmlSheetViewportCleanup();
+      this.htmlSheetViewportCleanup = null;
+    }
+  }
+
+  private openHtmlMobileRail(triggerEl?: HTMLElement | null): void {
+    if (!this.htmlMobileRailOpen) {
+      const candidate =
+        triggerEl ??
+        ((this.shadowRoot?.activeElement instanceof HTMLElement
+          ? this.shadowRoot.activeElement
+          : null) ||
+          (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null));
+      this.htmlDrawerReturnFocusEl = candidate;
+      const scrollEl = this.findMainScrollContainer();
+      this.htmlDrawerScrollSnapshot = {
+        scrollEl,
+        scrollTop: scrollEl ? scrollEl.scrollTop : 0,
+        windowY: typeof window !== 'undefined' ? window.scrollY : 0,
+      };
+    }
+    this.htmlMobileRailOpen = true;
+    this.startHtmlSheetViewportTracking();
+  }
+
+  private closeHtmlMobileRail(restoreFocus = true): void {
+    const wasOpen = this.htmlMobileRailOpen;
+    this.htmlMobileRailOpen = false;
+    this.stopHtmlSheetViewportTracking();
+    if (!wasOpen) return;
+    const snap = this.htmlDrawerScrollSnapshot;
+    const returnEl = this.htmlDrawerReturnFocusEl;
+    this.htmlDrawerScrollSnapshot = null;
+    this.htmlDrawerReturnFocusEl = null;
+
+    void this.updateComplete.then(() => {
+      if (snap) {
+        if (snap.scrollEl && snap.scrollEl.isConnected) {
+          snap.scrollEl.scrollTop = snap.scrollTop;
+        }
+        if (typeof window !== 'undefined' && window.scrollY !== snap.windowY) {
+          window.scrollTo(window.scrollX, snap.windowY);
+        }
+      }
+      if (!restoreFocus) return;
+      if (returnEl && returnEl.isConnected && returnEl.offsetParent !== null) {
+        returnEl.focus({ preventScroll: true });
+        return;
+      }
+      const fallback =
+        (this.shadowRoot?.querySelector('.html-rail-sheet-toggle') as HTMLElement | null) ??
+        (this.shadowRoot?.querySelector('.html-toolbar-add-comment') as HTMLElement | null);
+      fallback?.focus({ preventScroll: true });
+    });
+  }
+
+  private async awaitHtmlDiscussionLayout(): Promise<void> {
+    await this.updateComplete;
+    await new Promise<void>((resolve) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => resolve());
+      } else {
+        queueMicrotask(() => resolve());
+      }
+    });
+  }
+
+  private async activateHtmlTextSelectionComment(e: Event): Promise<void> {
+    if (!e.isTrusted) return;
+    if (!this.htmlPanelState.canComment || this.viewExpired) return;
+    const sel = this.htmlTextSelection;
+    if (!sel || sel.cleared) return;
+    const snapshot: HTMLTextSelectionEvent = { ...sel };
+    const expectedGen = this.htmlReviewGen;
+    const expectedArtifactId = this.data?.artifact.id ?? '';
+    const expectedSeq = this.data?.version?.seq ?? 0;
+    const expectedFile =
+      this.htmlCurrentFile || this.htmlTargetFile?.path || this.data?.version?.entryPath || '';
+    const triggerEl = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
+
+    // Snapshot before clearing; cancel element picking synchronously so repeated
+    // activations cannot invoke handleTextSelectionAction twice.
+    this.htmlTextSelection = null;
+    this.htmlFloatingPos = null;
+    this.htmlReviewArmed = false;
+    this.htmlBridge?.cancel();
+
+    const needsReveal = this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen;
+    if (needsReveal) {
+      this.openHtmlMobileRail(triggerEl);
+      await this.awaitHtmlDiscussionLayout();
+    }
+
+    // Recheck mount, review state, version, file, and write permission after waiting.
+    if (
+      !this.isConnected ||
+      !this.htmlReviewOpen ||
+      this.viewExpired ||
+      this.htmlReviewGen !== expectedGen ||
+      (this.data?.artifact.id ?? '') !== expectedArtifactId ||
+      (this.data?.version?.seq ?? 0) !== expectedSeq
+    ) {
+      return;
+    }
+    const currentFile =
+      this.htmlCurrentFile || this.htmlTargetFile?.path || this.data?.version?.entryPath || '';
+    if (currentFile !== expectedFile || (snapshot.file && snapshot.file !== currentFile)) {
+      return;
+    }
+    if (!this.htmlPanelState.canComment) {
       return;
     }
     const panel = this.shadowRoot?.querySelector(
       'scion-html-review-panel'
     ) as HTMLReviewPanelElement | null;
-    void panel?.openPageComment();
+    if (!panel || !panel.isConnected) return;
+    await panel.updateComplete;
+    await panel.handleTextSelectionAction(snapshot);
+  }
+
+  private onHtmlToolbarAddComment = (e: Event): void => {
+    if (!e.isTrusted) return;
+    if (!this.htmlPanelState.canComment || this.viewExpired) return;
+    if (this.htmlTextSelection && !this.htmlTextSelection.cleared) {
+      void this.activateHtmlTextSelectionComment(e);
+      return;
+    }
+    if (this.htmlHelperReady) {
+      this.onHtmlArmToggle();
+      return;
+    }
+    const triggerEl = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
+    void this.openHtmlPageComment(triggerEl);
   };
 
-  private onHtmlToolbarSubmit = (): void => {
+  private async openHtmlPageComment(triggerEl: HTMLElement | null): Promise<void> {
+    if (!this.htmlPanelState.canComment || this.viewExpired) return;
+    const expectedGen = this.htmlReviewGen;
+    const expectedArtifactId = this.data?.artifact.id ?? '';
+    const expectedSeq = this.data?.version?.seq ?? 0;
+    if (this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
+      this.openHtmlMobileRail(triggerEl);
+      await this.awaitHtmlDiscussionLayout();
+    }
+    if (
+      !this.isConnected ||
+      !this.htmlReviewOpen ||
+      this.viewExpired ||
+      this.htmlReviewGen !== expectedGen ||
+      (this.data?.artifact.id ?? '') !== expectedArtifactId ||
+      (this.data?.version?.seq ?? 0) !== expectedSeq ||
+      !this.htmlPanelState.canComment
+    ) {
+      return;
+    }
     const panel = this.shadowRoot?.querySelector(
       'scion-html-review-panel'
     ) as HTMLReviewPanelElement | null;
-    void panel?.openSubmitDialog();
+    if (!panel || !panel.isConnected) return;
+    await panel.updateComplete;
+    await panel.openPageComment();
+  }
+
+  private onHtmlToolbarSubmit = (e: Event): void => {
+    if (!e.isTrusted) return;
+    const triggerEl = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
+    void this.openHtmlSubmitDialog(triggerEl);
   };
+
+  private async openHtmlSubmitDialog(triggerEl: HTMLElement | null): Promise<void> {
+    if (!this.htmlPanelState.canComment || this.viewExpired) return;
+    const expectedGen = this.htmlReviewGen;
+    const expectedArtifactId = this.data?.artifact.id ?? '';
+    const expectedSeq = this.data?.version?.seq ?? 0;
+    if (this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
+      this.openHtmlMobileRail(triggerEl);
+      await this.awaitHtmlDiscussionLayout();
+    }
+    if (
+      !this.isConnected ||
+      !this.htmlReviewOpen ||
+      this.viewExpired ||
+      this.htmlReviewGen !== expectedGen ||
+      (this.data?.artifact.id ?? '') !== expectedArtifactId ||
+      (this.data?.version?.seq ?? 0) !== expectedSeq ||
+      !this.htmlPanelState.canComment
+    ) {
+      return;
+    }
+    const panel = this.shadowRoot?.querySelector(
+      'scion-html-review-panel'
+    ) as HTMLReviewPanelElement | null;
+    if (!panel || !panel.isConnected) return;
+    await panel.updateComplete;
+    await panel.openSubmitDialog();
+  }
 
   private onHtmlBubbleActivate(bubble: HTMLOverlayBubble): void {
     this.htmlPreviewBubbleId = null;
@@ -5015,8 +5288,8 @@ export class ScionPageArtifactDetail extends LitElement {
   private activateHtmlBubbleItem(item: HTMLOverlayBubbleItem): void {
     this.htmlChooserBubbleId = null;
     this.htmlPreviewBubbleId = null;
-    if (this.htmlReviewExpanded) {
-      this.htmlMobileRailOpen = true;
+    if (this.isNarrowHtmlReviewViewport()) {
+      this.openHtmlMobileRail();
     }
     const panel = this.shadowRoot?.querySelector(
       'scion-html-review-panel'
@@ -5078,7 +5351,9 @@ export class ScionPageArtifactDetail extends LitElement {
             : nothing}
         </div>
         ${mode === 'chooser'
-          ? shown.map(
+          ? repeat(
+              shown,
+              (item) => `${item.kind}:${item.id}`,
               (item) => html`
                 <button
                   type="button"
@@ -5312,8 +5587,14 @@ export class ScionPageArtifactDetail extends LitElement {
                     type="button"
                     class="html-toggle-btn html-rail-sheet-toggle"
                     aria-pressed=${this.htmlMobileRailOpen ? 'true' : 'false'}
-                    @click=${(): void => {
-                      this.htmlMobileRailOpen = !this.htmlMobileRailOpen;
+                    @click=${(e: Event): void => {
+                      if (this.htmlMobileRailOpen) {
+                        this.closeHtmlMobileRail(true);
+                      } else {
+                        this.openHtmlMobileRail(
+                          e.currentTarget instanceof HTMLElement ? e.currentTarget : null
+                        );
+                      }
                     }}
                   >
                     <sl-icon name="chat-left-text"></sl-icon>
@@ -5364,7 +5645,7 @@ export class ScionPageArtifactDetail extends LitElement {
                             size="small"
                             class="html-toolbar-add-comment"
                             variant=${this.htmlReviewArmed ? 'primary' : 'default'}
-                            ?disabled=${this.htmlPanelState.busy}
+                            ?disabled=${this.htmlPanelState.busy || this.viewExpired}
                             @click=${this.onHtmlToolbarAddComment}
                           >
                             <sl-icon slot="prefix" name="plus-lg"></sl-icon>
@@ -5386,6 +5667,34 @@ export class ScionPageArtifactDetail extends LitElement {
                                 name=${this.htmlShowFeedback ? 'eye' : 'eye-slash'}
                               ></sl-icon>
                               Show feedback
+                            </button>
+                            ${canComment && pendingCount > 0
+                              ? html`<sl-button
+                                  size="small"
+                                  variant="primary"
+                                  class="html-toolbar-submit"
+                                  ?disabled=${this.htmlPanelState.busy}
+                                  @click=${this.onHtmlToolbarSubmit}
+                                >
+                                  Submit ${pendingCount}
+                                </sl-button>`
+                              : nothing}
+                            <button
+                              type="button"
+                              class="html-toggle-btn html-rail-sheet-toggle"
+                              aria-pressed=${this.htmlMobileRailOpen ? 'true' : 'false'}
+                              @click=${(e: Event): void => {
+                                if (this.htmlMobileRailOpen) {
+                                  this.closeHtmlMobileRail(true);
+                                } else {
+                                  this.openHtmlMobileRail(
+                                    e.currentTarget instanceof HTMLElement ? e.currentTarget : null
+                                  );
+                                }
+                              }}
+                            >
+                              <sl-icon name="chat-left-text"></sl-icon>
+                              Discussion (${openCount + pendingCount})
                             </button>
                             <sl-button
                               size="small"
@@ -5436,31 +5745,29 @@ export class ScionPageArtifactDetail extends LitElement {
             onLoad: this.standaloneMode ? undefined : this.onHtmlFrameLoad,
             overlay: this.renderHtmlOverlay(),
           })}
-          ${this.htmlReviewOpen && this.htmlReviewExpanded && this.htmlMobileRailOpen
+          ${this.htmlReviewOpen && this.htmlMobileRailOpen
             ? html`<div
                 class="html-rail-sheet-backdrop"
                 @click=${(): void => {
-                  this.htmlMobileRailOpen = false;
+                  this.closeHtmlMobileRail(true);
                 }}
               ></div>`
             : nothing}
           ${this.htmlReviewOpen && this.htmlReviewReady
             ? html`<div class="html-review-rail ${this.htmlMobileRailOpen ? 'sheet-open' : ''}">
-                ${this.htmlReviewExpanded
-                  ? html`<div class="html-rail-sheet-header">
-                      <span>Discussion</span>
-                      <button
-                        type="button"
-                        class="html-toggle-btn"
-                        aria-label="Close discussion sheet"
-                        @click=${(): void => {
-                          this.htmlMobileRailOpen = false;
-                        }}
-                      >
-                        <sl-icon name="x-lg"></sl-icon>
-                      </button>
-                    </div>`
-                  : nothing}
+                <div class="html-rail-sheet-header">
+                  <span>Discussion</span>
+                  <button
+                    type="button"
+                    class="html-toggle-btn"
+                    aria-label="Close discussion sheet"
+                    @click=${(): void => {
+                      this.closeHtmlMobileRail(true);
+                    }}
+                  >
+                    <sl-icon name="x-lg"></sl-icon>
+                  </button>
+                </div>
                 <scion-html-review-panel
                   .artifactId=${this.data!.artifact.id}
                   .viewedSeq=${v.seq}
@@ -5569,9 +5876,9 @@ export class ScionPageArtifactDetail extends LitElement {
       this.htmlPreviewBubbleId = null;
       return;
     }
-    if (this.htmlReviewExpanded && this.htmlMobileRailOpen) {
+    if (this.htmlMobileRailOpen) {
       e.preventDefault();
-      this.htmlMobileRailOpen = false;
+      this.closeHtmlMobileRail(true);
       return;
     }
     if (this.htmlReviewArmed || this.htmlTextSelection) {
@@ -5597,9 +5904,12 @@ export class ScionPageArtifactDetail extends LitElement {
 
   private teardownHtmlReview = (): void => {
     window.removeEventListener('keydown', this.onHtmlKeyDown);
+    this.stopHtmlSheetViewportTracking();
+    this.htmlMobileRailOpen = false;
+    this.htmlDrawerReturnFocusEl = null;
+    this.htmlDrawerScrollSnapshot = null;
     if (this.htmlReviewExpanded) {
       this.htmlReviewExpanded = false;
-      this.htmlMobileRailOpen = false;
       this.removeAttribute('html-review-expanded');
       this.dispatchEvent(
         new CustomEvent('scion-immersive-mode', {
@@ -5634,6 +5944,10 @@ export class ScionPageArtifactDetail extends LitElement {
         'scion-html-review-panel'
       ) as HTMLReviewPanelElement | null;
       if (panel?.hasPendingWork) {
+        if (this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
+          this.openHtmlMobileRail();
+          await this.awaitHtmlDiscussionLayout();
+        }
         const allow = await panel.requestLeave('collapse');
         if (!allow) return;
       }
@@ -5668,15 +5982,22 @@ export class ScionPageArtifactDetail extends LitElement {
         this.recomputeHtmlOverlay();
       },
       onSelection: (sel) => {
+        const wasArmed = this.htmlReviewArmed;
+        if (!this.htmlPanelState.canComment || this.viewExpired) {
+          this.htmlReviewArmed = false;
+          return;
+        }
+        // On narrow viewports with a closed drawer, require explicit host arming
+        // so an unsolicited iframe selection message cannot open the drawer or composer.
+        if (!wasArmed && this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
+          return;
+        }
         this.htmlReviewArmed = false;
         this.htmlTextSelection = null;
         this.htmlFloatingPos = null;
         this.htmlHighlightStyle = sel.tag ? 'durable' : 'untagged';
         this.htmlHighlightRects = sel.rects;
-        const panel = this.shadowRoot?.querySelector(
-          'scion-html-review-panel'
-        ) as HTMLReviewPanelElement | null;
-        void panel?.handleFrameSelection(sel);
+        void this.handleHtmlElementSelection(sel, wasArmed);
       },
       onTextSelection: (sel) => {
         if (sel.cleared) {
@@ -5759,17 +6080,46 @@ export class ScionPageArtifactDetail extends LitElement {
     this.recomputeHtmlOverlay();
   };
 
-  private onHtmlFloatingAddComment = (e: Event): void => {
-    if (!e.isTrusted) return;
-    const sel = this.htmlTextSelection;
-    if (!sel) return;
-    this.htmlTextSelection = null;
-    this.htmlFloatingPos = null;
-    this.htmlBridge?.cancel();
+  private async handleHtmlElementSelection(
+    sel: HTMLSelectionEvent,
+    wasArmed: boolean
+  ): Promise<void> {
+    if (!this.htmlPanelState.canComment || this.viewExpired) return;
+    const expectedGen = this.htmlReviewGen;
+    const expectedArtifactId = this.data?.artifact.id ?? '';
+    const expectedSeq = this.data?.version?.seq ?? 0;
+    const expectedFile =
+      this.htmlCurrentFile || this.htmlTargetFile?.path || this.data?.version?.entryPath || '';
+    if (wasArmed && this.isNarrowHtmlReviewViewport() && !this.htmlMobileRailOpen) {
+      this.openHtmlMobileRail();
+      await this.awaitHtmlDiscussionLayout();
+    }
+    if (
+      !this.isConnected ||
+      !this.htmlReviewOpen ||
+      this.viewExpired ||
+      this.htmlReviewGen !== expectedGen ||
+      (this.data?.artifact.id ?? '') !== expectedArtifactId ||
+      (this.data?.version?.seq ?? 0) !== expectedSeq ||
+      !this.htmlPanelState.canComment
+    ) {
+      return;
+    }
+    const currentFile =
+      this.htmlCurrentFile || this.htmlTargetFile?.path || this.data?.version?.entryPath || '';
+    if (currentFile !== expectedFile || (sel.file && sel.file !== currentFile)) {
+      return;
+    }
     const panel = this.shadowRoot?.querySelector(
       'scion-html-review-panel'
     ) as HTMLReviewPanelElement | null;
-    void panel?.handleTextSelectionAction(sel);
+    if (!panel || !panel.isConnected) return;
+    await panel.updateComplete;
+    await panel.handleFrameSelection(sel);
+  }
+
+  private onHtmlFloatingAddComment = (e: Event): void => {
+    void this.activateHtmlTextSelectionComment(e);
   };
 
   private onHtmlFrameLoad = (e: Event): void => {

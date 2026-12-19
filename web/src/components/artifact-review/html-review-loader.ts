@@ -218,6 +218,7 @@ export interface HTMLReviewBridgeLike {
 
 export interface HTMLReviewPanelElement extends HTMLElement {
   readonly hasPendingWork: boolean;
+  readonly updateComplete?: Promise<boolean>;
   handleFrameSelection(sel: HTMLSelectionEvent): Promise<void>;
   handleTextSelectionAction(sel: HTMLTextSelectionEvent): Promise<void>;
   handleBlockTextForVerification(ev: HTMLBlockTextEvent): void;

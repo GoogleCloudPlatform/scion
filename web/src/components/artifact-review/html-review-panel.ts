@@ -25,6 +25,7 @@
 import { LitElement, css, html, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 
 import {
   createHTMLPending,
@@ -67,6 +68,7 @@ import type {
   HTMLSelectionEvent,
   HTMLTextSelectionEvent,
 } from './html-review-bridge.js';
+import { formatHTMLAuthorLabel, formatHTMLOpeningExcerpt } from './html-review-overlay.js';
 import type { Agent } from '../../shared/types.js';
 import type { MentionMember } from '../shared/chat/mention-autocomplete.js';
 import { formatInstant } from '../../utils/time.js';
@@ -81,6 +83,8 @@ const MAX_SUBMIT_MENTIONS = 10;
 interface UnsavedDraft {
   kind: 'root' | 'reply';
   targetLabel: string;
+  targetBadge?: string | undefined;
+  quote?: string | undefined;
   body: string;
   mentions?: HTMLMention[] | undefined;
   error: string;
@@ -386,6 +390,11 @@ export class ScionHtmlReviewPanel extends LitElement {
       font-size: 0.75rem;
       color: var(--scion-text-muted);
     }
+    .card-author {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--scion-text-secondary);
+    }
     .anchor-badge {
       display: inline-flex;
       align-items: center;
@@ -568,6 +577,11 @@ export class ScionHtmlReviewPanel extends LitElement {
       color: var(--scion-text-muted);
       margin: 0;
     }
+    .notice-msg[data-selection-notice]:focus {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+      border-radius: var(--scion-radius-sm);
+    }
     .presence-disclosure {
       font-size: 0.75rem;
       color: var(--scion-text-muted);
@@ -636,15 +650,27 @@ export class ScionHtmlReviewPanel extends LitElement {
       color: var(--scion-primary);
       font-weight: 500;
     }
-    @media (max-width: 768px) {
+    @media (max-width: 960px) {
+      :host {
+        height: 100%;
+        min-height: 0;
+        gap: 0;
+      }
       .gutter {
-        max-height: 45vh;
-        border-radius: var(--scion-radius) var(--scion-radius) 0 0;
+        flex: 1;
+        min-height: 0;
+        max-height: none;
+        border-radius: 0;
+        border-top: none;
+        border-right: none;
+        border-left: none;
       }
       .toolbar {
-        position: sticky;
-        bottom: 0;
-        z-index: 10;
+        flex-shrink: 0;
+        border-radius: 0;
+        border-right: none;
+        border-left: none;
+        border-bottom: none;
       }
     }
   `;
@@ -887,6 +913,7 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.announce(
         'Choose whether to follow the nearest tagged container or comment on the untagged element.'
       );
+      await this.focusTargetChoice();
       return;
     }
 
@@ -895,6 +922,23 @@ export class ScionHtmlReviewPanel extends LitElement {
       'Not following · No durable tag (stays open in Detached after a republish)',
       sel.excerpt
     );
+  }
+
+  private async focusTargetChoice(): Promise<void> {
+    await this.updateComplete;
+    const choiceCard = this.shadowRoot?.querySelector('.card.choice') as HTMLElement | null;
+    choiceCard?.scrollIntoView({ block: 'nearest' });
+    const firstBtn = choiceCard?.querySelector('sl-button, button') as HTMLElement | null;
+    firstBtn?.focus();
+  }
+
+  private async focusSelectionNotice(): Promise<void> {
+    await this.updateComplete;
+    const noticeEl = this.shadowRoot?.querySelector(
+      '[data-selection-notice]'
+    ) as HTMLElement | null;
+    noticeEl?.scrollIntoView({ block: 'nearest' });
+    noticeEl?.focus();
   }
 
   /**
@@ -907,6 +951,7 @@ export class ScionHtmlReviewPanel extends LitElement {
     if (sel.tooLong) {
       this.notice = `Selection is too long (${sel.scalarLength ?? '>1024'} characters). Please select up to 1,024 characters.`;
       this.announce(this.notice);
+      await this.focusSelectionNotice();
       return;
     }
     if (sel.multiBlock && sel.file) {
@@ -945,6 +990,7 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.announce(
         'Selection spans multiple blocks. Choose the enclosing element or select within one block.'
       );
+      await this.focusTargetChoice();
       return;
     }
 
@@ -1001,6 +1047,7 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.announce(
         'Choose whether to follow the tagged container or keep the text comment on this version.'
       );
+      await this.focusTargetChoice();
       return;
     }
 
@@ -1250,7 +1297,9 @@ export class ScionHtmlReviewPanel extends LitElement {
   private async composeNewRoot(
     anchor: HTMLAnchor,
     targetBadge: string,
-    quote?: string
+    quote?: string,
+    initialNote = '',
+    initialMentions?: HTMLMention[]
   ): Promise<void> {
     if (!this.noteDialog) return;
     const res = await this.noteDialog.askHTML({
@@ -1258,7 +1307,20 @@ export class ScionHtmlReviewPanel extends LitElement {
       targetBadge,
       quote: quote || undefined,
       context: anchor.file,
-      note: '',
+      note: initialNote,
+      mentions: initialMentions,
+      onDismiss: (draft) => {
+        this.unsavedDraft = {
+          kind: 'root',
+          targetLabel: anchor.label || anchor.tag || anchor.file,
+          targetBadge,
+          quote,
+          body: draft.body,
+          mentions: draft.mentions,
+          error: '',
+          anchor,
+        };
+      },
     });
     if (!res || !res.body.trim()) return;
     await this.saveNewRoot(anchor, res.body, res.mentions);
@@ -1310,20 +1372,30 @@ export class ScionHtmlReviewPanel extends LitElement {
       return;
     }
     const targetComment = replyToComment ?? thread.comments[thread.comments.length - 1];
+    const targetLabel = thread.anchor.label || thread.anchor.tag || thread.anchor.file;
+    const targetBadge = `Reply on ${targetLabel}`;
+    const quote = targetComment ? shortQuote(targetComment.body) : undefined;
     const res = await this.noteDialog.askHTML({
       title: 'Add reply',
-      targetBadge: `Reply on ${thread.anchor.label || thread.anchor.tag || thread.anchor.file}`,
-      quote: targetComment ? shortQuote(targetComment.body) : undefined,
+      targetBadge,
+      quote,
       note: '',
+      onDismiss: (draft) => {
+        this.unsavedDraft = {
+          kind: 'reply',
+          targetLabel,
+          targetBadge,
+          quote,
+          body: draft.body,
+          mentions: draft.mentions,
+          error: '',
+          threadId: thread.id,
+          replyToId: targetComment?.id,
+        };
+      },
     });
     if (!res || !res.body.trim()) return;
-    await this.saveNewReply(
-      thread.id,
-      targetComment?.id,
-      thread.anchor.label || thread.anchor.tag || thread.anchor.file,
-      res.body,
-      res.mentions
-    );
+    await this.saveNewReply(thread.id, targetComment?.id, targetLabel, res.body, res.mentions);
   }
 
   private async saveNewReply(
@@ -1362,6 +1434,45 @@ export class ScionHtmlReviewPanel extends LitElement {
       };
     } finally {
       this.busy = false;
+    }
+  }
+
+  private async resumeUnsavedDraft(): Promise<void> {
+    const draft = this.unsavedDraft;
+    if (!draft || !this.noteDialog) return;
+    if (draft.kind === 'root' && draft.anchor) {
+      await this.composeNewRoot(
+        draft.anchor,
+        draft.targetBadge ||
+          anchorContinuityBadge(draft.anchor, this.viewedSeq, draft.anchor.tag).label,
+        draft.quote,
+        draft.body,
+        draft.mentions
+      );
+    } else if (draft.kind === 'reply' && draft.threadId) {
+      const res = await this.noteDialog.askHTML({
+        title: 'Add reply',
+        targetBadge: draft.targetBadge || `Reply on ${draft.targetLabel}`,
+        quote: draft.quote,
+        note: draft.body,
+        mentions: draft.mentions,
+        onDismiss: (nextDraft) => {
+          this.unsavedDraft = {
+            ...draft,
+            body: nextDraft.body,
+            mentions: nextDraft.mentions,
+            error: '',
+          };
+        },
+      });
+      if (!res || !res.body.trim()) return;
+      await this.saveNewReply(
+        draft.threadId,
+        draft.replyToId,
+        draft.targetLabel,
+        res.body,
+        res.mentions
+      );
     }
   }
 
@@ -2120,10 +2231,23 @@ export class ScionHtmlReviewPanel extends LitElement {
   private renderLeavePrompt(): TemplateResult | typeof nothing {
     if (!this.leavePromptOpen) return nothing;
     if (this.unsavedDraft) {
+      const failedSave = Boolean(this.unsavedDraft.error);
       return html`
-        <div class="banner danger" role="dialog" aria-label="Unsaved comment">
-          <strong>You have unsaved comment text that failed to save.</strong>
-          <span>Retry saving it or discard the unsaved text before leaving.</span>
+        <div
+          class="banner ${failedSave ? 'danger' : 'warning'}"
+          role="dialog"
+          aria-label="Unsaved comment"
+        >
+          <strong>
+            ${failedSave
+              ? 'You have unsaved comment text that failed to save.'
+              : 'You have unsaved comment text.'}
+          </strong>
+          <span>
+            ${failedSave
+              ? 'Retry saving it or discard the unsaved text before leaving.'
+              : 'Save it privately or discard the unsaved text before leaving.'}
+          </span>
           <div class="card-actions">
             <sl-button
               size="small"
@@ -2136,7 +2260,7 @@ export class ScionHtmlReviewPanel extends LitElement {
                 }
               }}
             >
-              Retry save
+              ${failedSave ? 'Retry save' : 'Save privately'}
             </sl-button>
             <sl-button
               size="small"
@@ -2311,22 +2435,33 @@ export class ScionHtmlReviewPanel extends LitElement {
   private renderUnsavedDraft(): TemplateResult | typeof nothing {
     if (!this.unsavedDraft) return nothing;
     const d = this.unsavedDraft;
+    const failedSave = Boolean(d.error);
     return html`
-      <div class="card conflict" data-unsaved-draft="true">
+      <div class="card ${failedSave ? 'conflict' : 'pending'}" data-unsaved-draft="true">
         <div class="card-head">
           <span class="card-target">${d.targetLabel}</span>
-          <span>Unsaved · save failed</span>
+          <span>${failedSave ? 'Unsaved · save failed' : 'Unsaved draft · only you'}</span>
         </div>
         <div class="card-body">${d.body}</div>
-        <p class="error-msg">${d.error}</p>
+        ${failedSave ? html`<p class="error-msg">${d.error}</p>` : nothing}
         <div class="card-actions">
+          ${!failedSave
+            ? html`<sl-button
+                size="small"
+                variant="default"
+                ?disabled=${this.busy}
+                @click=${() => void this.resumeUnsavedDraft()}
+              >
+                Resume editing
+              </sl-button>`
+            : nothing}
           <sl-button
             size="small"
             variant="primary"
             ?disabled=${this.busy}
             @click=${() => void this.retryUnsavedDraft()}
           >
-            Retry save
+            ${failedSave ? 'Retry save' : 'Save privately'}
           </sl-button>
           <sl-button
             size="small"
@@ -2575,7 +2710,7 @@ export class ScionHtmlReviewPanel extends LitElement {
           return html`
             <div class="card" data-comment-id=${c.id}>
               <div class="card-head">
-                <strong>${c.authorDisplayName || `${c.authorKind}:${c.authorRef}`}</strong>
+                <strong>${formatHTMLAuthorLabel(c.authorDisplayName, c.authorKind)}</strong>
                 <span>
                   ${c.startedSeq !== c.viewedSeq
                     ? `Started on v${c.startedSeq} · v${c.viewedSeq}`
@@ -2635,9 +2770,50 @@ export class ScionHtmlReviewPanel extends LitElement {
     `;
   }
 
-  private renderThreadCard(ts: HTMLThreadSummaryDTO): TemplateResult {
+  private threadTargetGroupKey(ts: HTMLThreadSummaryDTO): string {
+    const tag = (ts.followingTag || ts.anchor.tag || '').trim();
+    if (tag) return `tag:${tag}`;
+    const path = ts.anchor.elementPath?.join('.') ?? '';
+    if (ts.anchor.kind === 'text') {
+      return `text:${ts.anchor.file}:${path}:${ts.anchor.startOffset ?? ''}:${ts.anchor.endOffset ?? ''}`;
+    }
+    if (path) return `el:${ts.anchor.file}:${path}`;
+    return `page:${ts.anchor.file}`;
+  }
+
+  private computeThreadAuthorLabels(threads: readonly HTMLThreadSummaryDTO[]): Map<string, string> {
+    const labels = new Map<string, string>();
+    const countsByKey = new Map<string, number>();
+    const meta = threads.map((ts) => {
+      const targetKey = this.threadTargetGroupKey(ts);
+      const author = formatHTMLAuthorLabel(ts.root?.authorDisplayName, ts.root?.authorKind);
+      const excerpt = formatHTMLOpeningExcerpt(ts.root?.body, 80);
+      const collisionKey = `${targetKey}\0${author}\0${excerpt}`;
+      countsByKey.set(collisionKey, (countsByKey.get(collisionKey) ?? 0) + 1);
+      return { id: ts.id, author, collisionKey };
+    });
+    const seen = new Map<string, number>();
+    for (const m of meta) {
+      if ((countsByKey.get(m.collisionKey) ?? 0) >= 2) {
+        const ordinal = (seen.get(m.collisionKey) ?? 0) + 1;
+        seen.set(m.collisionKey, ordinal);
+        labels.set(m.id, `${m.author} (#${ordinal})`);
+      } else {
+        labels.set(m.id, m.author);
+      }
+    }
+    return labels;
+  }
+
+  private renderThreadCard(
+    ts: HTMLThreadSummaryDTO,
+    authorLabels: ReadonlyMap<string, string>
+  ): TemplateResult {
     const badge = anchorContinuityBadge(ts.anchor, ts.originalSeq, ts.followingTag);
     const isDetached = ts.attachment === 'detached';
+    const authorLabel =
+      authorLabels.get(ts.id) ??
+      formatHTMLAuthorLabel(ts.root?.authorDisplayName, ts.root?.authorKind);
     return html`
       <div
         class="card ${isDetached ? 'detached' : ''}"
@@ -2669,8 +2845,11 @@ export class ScionHtmlReviewPanel extends LitElement {
             <span>${ts.replyCount} ${ts.replyCount === 1 ? 'reply' : 'replies'}</span>
           </div>
           <div class="card-head">
-            <span class="anchor-badge ${badge.styleClass}">${badge.label}</span>
+            <span class="card-author">${authorLabel}</span>
             <span>${ts.anchor.file} · v${ts.originalSeq}</span>
+          </div>
+          <div class="card-head">
+            <span class="anchor-badge ${badge.styleClass}">${badge.label}</span>
           </div>
           ${ts.anchor.quote
             ? html`<blockquote class="quote-block">“${ts.anchor.quote}”</blockquote>`
@@ -2708,6 +2887,8 @@ export class ScionHtmlReviewPanel extends LitElement {
     const allThreads = this.discussion?.threads ?? [];
     const attachedThreads = allThreads.filter((t) => t.attachment !== 'detached');
     const detachedThreads = allThreads.filter((t) => t.attachment === 'detached');
+    const attachedAuthorLabels = this.computeThreadAuthorLabels(attachedThreads);
+    const detachedAuthorLabels = this.computeThreadAuthorLabels(detachedThreads);
 
     return html`
       <div class="sr-only" aria-live="polite">${this.srAnnouncement}</div>
@@ -2755,7 +2936,9 @@ export class ScionHtmlReviewPanel extends LitElement {
         </div>
 
         ${this.error ? html`<p class="error-msg" role="alert">${this.error}</p>` : nothing}
-        ${this.notice ? html`<p class="notice-msg">${this.notice}</p>` : nothing}
+        ${this.notice
+          ? html`<p class="notice-msg" data-selection-notice tabindex="-1">${this.notice}</p>`
+          : nothing}
         ${this.renderTargetChoice()} ${this.renderLeavePrompt()} ${this.renderRecoveryBanner()}
         ${this.renderUnsavedDraft()} ${this.renderPendingSection()}
         ${this.loading
@@ -2777,13 +2960,21 @@ export class ScionHtmlReviewPanel extends LitElement {
                           : ' Use Add page comment to start a page-level thread.'
                         : ''}
                     </p>`
-                  : attachedThreads.map((ts) => this.renderThreadCard(ts))}
+                  : repeat(
+                      attachedThreads,
+                      (ts) => ts.id,
+                      (ts) => this.renderThreadCard(ts, attachedAuthorLabels)
+                    )}
                 ${detachedThreads.length > 0
                   ? html`
                       <p class="section-label" data-section="detached">
                         Detached (${detachedThreads.length})
                       </p>
-                      ${detachedThreads.map((ts) => this.renderThreadCard(ts))}
+                      ${repeat(
+                        detachedThreads,
+                        (ts) => ts.id,
+                        (ts) => this.renderThreadCard(ts, detachedAuthorLabels)
+                      )}
                     `
                   : nothing}
               `}
