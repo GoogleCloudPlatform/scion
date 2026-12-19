@@ -1937,6 +1937,44 @@ func TestReactAction_Phase2a_ByAnswerPayloadValidation(t *testing.T) {
 	assert.Equal(t, "👀", storedPayload.Emoji)
 	assert.Equal(t, map[string]string{"ack": "👍", "agree": "❤️"}, storedPayload.ByAnswer)
 
+	// Authoring-layer rejection: invalid keys, over-cap maps, and non-allowlisted emojis
+	// must fail with 400 on both POST /triggers and PATCH /triggers/{id}.
+	overCapByAnswer := make(map[string]string, MaxReactByAnswerEntries+1)
+	for i := 0; i <= MaxReactByAnswerEntries; i++ {
+		overCapByAnswer[fmt.Sprintf("k%d", i)] = "👍"
+	}
+	badAuthoringByAnswer := []struct {
+		name     string
+		byAnswer map[string]string
+	}{
+		{"bad_key", map[string]string{"Ack": "👍"}},
+		{"over_cap", overCapByAnswer},
+		{"non_allowlisted_emoji", map[string]string{"ack": "🔥"}},
+	}
+	for _, tc := range badAuthoringByAnswer {
+		t.Run("authoring_post_"+tc.name, func(t *testing.T) {
+			rec := doIdentReq(t, f.srv, adminIdent, http.MethodPost, "/api/v1/projects/"+f.projA.ID+"/triggers", map[string]any{
+				"name":   "bad-authoring-" + tc.name,
+				"source": map[string]any{"kind": store.TriggerSourceKindChat, "id": f.conv.ID},
+				"match":  map[string]any{"types": []string{"chat.message.text"}},
+				"action": map[string]any{
+					"type":      store.TriggerActionReact,
+					"by_answer": tc.byAnswer,
+				},
+			})
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		})
+		t.Run("authoring_patch_"+tc.name, func(t *testing.T) {
+			rec := doIdentReq(t, f.srv, adminIdent, http.MethodPatch, "/api/v1/projects/"+f.projA.ID+"/triggers/"+created.ID, map[string]any{
+				"action": map[string]any{
+					"type":      store.TriggerActionReact,
+					"by_answer": tc.byAnswer,
+				},
+			})
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		})
+	}
+
 	// Cross-field rejection: by_answer rejected on message, dispatch_agent, github.comment
 	// across POST /triggers and PATCH /triggers/{id}.
 	ag := f.addAgent(t, f.projA.ID, "cross-field-ag", "running", "", true)
