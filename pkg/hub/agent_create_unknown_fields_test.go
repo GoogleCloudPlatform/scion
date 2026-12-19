@@ -59,10 +59,10 @@ func TestReadBoundedCreateAgentRequest_UnknownTopLevelFields(t *testing.T) {
 				wantField:   "annotations",
 			},
 			{
-				name:        "unknown field without projectId",
-				body:        `{"name":"a1","unknownProjectKey":"proj-1"}`,
+				name:        "empty-string top-level key",
+				body:        `{"":1,"name":"a1","projectId":"proj-1"}`,
 				onProjectID: noopProjectID,
-				wantField:   "unknownProjectKey",
+				wantField:   "",
 			},
 			{
 				name:        "arbitrary unknown field before projectId",
@@ -87,6 +87,87 @@ func TestReadBoundedCreateAgentRequest_UnknownTopLevelFields(t *testing.T) {
 				assert.Contains(t, errResp.Error.Message, `unknown field "`+tc.wantField+`"`)
 			})
 		}
+	})
+
+	t.Run("requires projectId before reporting unknown fields when onProjectID is set", func(t *testing.T) {
+		body := `{"name":"a1","unknownProjectKey":"proj-1"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		var dst CreateAgentRequest
+
+		ok := readBoundedCreateAgentRequest(rec, req, &dst, noopProjectID)
+		assert.False(t, ok)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
+		assert.Contains(t, errResp.Error.Message, "projectId is required")
+	})
+
+	t.Run("bounds reported unknown field name length on rune boundary", func(t *testing.T) {
+		cases := []struct {
+			name string
+			key  string
+		}{
+			{
+				name: "long ASCII key",
+				key:  strings.Repeat("x", 10_000),
+			},
+			{
+				name: "long multi-byte UTF-8 key",
+				key:  strings.Repeat("é", 100),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				body := `{"` + tc.key + `":1,"name":"a1","projectId":"proj-1"}`
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(body))
+				rec := httptest.NewRecorder()
+				var dst CreateAgentRequest
+
+				ok := readBoundedCreateAgentRequest(rec, req, &dst, noopProjectID)
+				assert.False(t, ok)
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+				assert.Less(t, rec.Body.Len(), 512, "error response must remain bounded")
+				var errResp ErrorResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+				assert.Equal(t, ErrCodeInvalidRequest, errResp.Error.Code)
+				assert.Contains(t, errResp.Error.Message, "unknown field ")
+				assert.Contains(t, errResp.Error.Message, "...")
+			})
+		}
+	})
+
+	t.Run("rejects trailing data after top-level JSON object", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{
+				name: "second JSON object",
+				body: `{"name":"a1","projectId":"proj-1"}{"env":{"FOO":"bar"}}`,
+			},
+			{
+				name: "trailing garbage",
+				body: `{"name":"a1","projectId":"proj-1"} trailing`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(tc.body))
+				rec := httptest.NewRecorder()
+				var dst CreateAgentRequest
+
+				ok := readBoundedCreateAgentRequest(rec, req, &dst, noopProjectID)
+				assert.False(t, ok)
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+			})
+		}
+
+		// Trailing whitespace after a valid JSON object remains accepted.
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader("{\"name\":\"a1\",\"projectId\":\"proj-1\"} \n\t "))
+		rec := httptest.NewRecorder()
+		var dst CreateAgentRequest
+		assert.True(t, readBoundedCreateAgentRequest(rec, req, &dst, noopProjectID), rec.Body.String())
 	})
 
 	t.Run("accepts request with only known top-level fields", func(t *testing.T) {
