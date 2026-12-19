@@ -19,6 +19,8 @@
 //go:generate go run gen_types.go
 package v2
 
+import "encoding/json"
+
 // AtifRecord is the universal ATIF v2.0 NDJSON line envelope covering all six
 // record types: meta, event, session, trajectory, step, and extension.
 //
@@ -106,6 +108,38 @@ func (p ContentPart) EffectiveType() string {
 	}
 }
 
+// MarshalJSON preserves an empty "data":{} object whenever Type == "data" or
+// Data is non-nil (Go's json omitempty otherwise drops empty maps).
+func (p ContentPart) MarshalJSON() ([]byte, error) {
+	type contentPartWire struct {
+		Type           string                       `json:"type,omitempty"`
+		Text           *string                      `json:"text,omitempty"`
+		Reasoning      *ReasoningContent            `json:"reasoning,omitempty"`
+		Data           *map[string]any              `json:"data,omitempty"`
+		Source         *MediaSource                 `json:"source,omitempty"`
+		ActionID       *string                      `json:"action_id,omitempty"`
+		ModifiedFields map[string]FieldModification `json:"modified_fields,omitempty"`
+		Extensions     map[string]map[string]any    `json:"extensions,omitempty"`
+	}
+	w := contentPartWire{
+		Type:           p.Type,
+		Text:           p.Text,
+		Reasoning:      p.Reasoning,
+		Source:         p.Source,
+		ActionID:       p.ActionID,
+		ModifiedFields: p.ModifiedFields,
+		Extensions:     p.Extensions,
+	}
+	if p.Data != nil || p.Type == "data" {
+		d := p.Data
+		if d == nil {
+			d = map[string]any{}
+		}
+		w.Data = &d
+	}
+	return json.Marshal(w)
+}
+
 // OutputContentPart represents the 7-variant Action.output content union:
 // text | reasoning | data | image | audio | video | document (excludes action).
 type OutputContentPart struct {
@@ -126,6 +160,36 @@ func OutputTextPart(text string) OutputContentPart {
 // OutputDataPart returns a consolidated structured data OutputContentPart.
 func OutputDataPart(data map[string]any) OutputContentPart {
 	return OutputContentPart{Type: "data", Data: data}
+}
+
+// MarshalJSON preserves an empty "data":{} object whenever Type == "data" or
+// Data is non-nil (Go's json omitempty otherwise drops empty maps).
+func (p OutputContentPart) MarshalJSON() ([]byte, error) {
+	type outputContentPartWire struct {
+		Type           string                       `json:"type,omitempty"`
+		Text           *string                      `json:"text,omitempty"`
+		Reasoning      *ReasoningContent            `json:"reasoning,omitempty"`
+		Data           *map[string]any              `json:"data,omitempty"`
+		Source         *MediaSource                 `json:"source,omitempty"`
+		ModifiedFields map[string]FieldModification `json:"modified_fields,omitempty"`
+		Extensions     map[string]map[string]any    `json:"extensions,omitempty"`
+	}
+	w := outputContentPartWire{
+		Type:           p.Type,
+		Text:           p.Text,
+		Reasoning:      p.Reasoning,
+		Source:         p.Source,
+		ModifiedFields: p.ModifiedFields,
+		Extensions:     p.Extensions,
+	}
+	if p.Data != nil || p.Type == "data" {
+		d := p.Data
+		if d == nil {
+			d = map[string]any{}
+		}
+		w.Data = &d
+	}
+	return json.Marshal(w)
 }
 
 // BlobReference references an external or content-addressed binary/text blob.

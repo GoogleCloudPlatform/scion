@@ -398,6 +398,106 @@ func TestCodec_PreservesLargeInt64AndDeterminism(t *testing.T) {
 	}
 }
 
+func TestContentPart_EmptyDataObjectRoundTrip(t *testing.T) {
+	t.Run("step_content_empty_data", func(t *testing.T) {
+		raw := []byte(`{"type":"step","trajectory_id":"t1","step":{"step_id":1,"source":"agent","content":[{"type":"data","data":{}}]}}`)
+		if err := ValidateRecordJSON(raw); err != nil {
+			t.Fatalf("initial ValidateRecordJSON: %v", err)
+		}
+		rec, err := ParseRecord(raw)
+		if err != nil {
+			t.Fatalf("ParseRecord: %v", err)
+		}
+		encoded, err := EncodeRecord(rec)
+		if err != nil {
+			t.Fatalf("EncodeRecord: %v", err)
+		}
+		if !bytes.Contains(encoded, []byte(`"data":{}`)) {
+			t.Fatalf("EncodeRecord dropped empty data object: %s", encoded)
+		}
+		if err := ValidateRecordJSON(encoded); err != nil {
+			t.Fatalf("re-encoded ValidateRecordJSON failed: %v\nencoded: %s", err, encoded)
+		}
+	})
+
+	t.Run("action_output_empty_data", func(t *testing.T) {
+		raw := []byte(`{"type":"step","trajectory_id":"t1","step":{"step_id":1,"source":"agent","actions":[{"action_id":"a1","name":"tool","output":[{"type":"data","data":{}}]}]}}`)
+		if err := ValidateRecordJSON(raw); err != nil {
+			t.Fatalf("initial ValidateRecordJSON: %v", err)
+		}
+		rec, err := ParseRecord(raw)
+		if err != nil {
+			t.Fatalf("ParseRecord: %v", err)
+		}
+		encoded, err := EncodeRecord(rec)
+		if err != nil {
+			t.Fatalf("EncodeRecord: %v", err)
+		}
+		if !bytes.Contains(encoded, []byte(`"data":{}`)) {
+			t.Fatalf("EncodeRecord dropped empty action.output data object: %s", encoded)
+		}
+		if err := ValidateRecordJSON(encoded); err != nil {
+			t.Fatalf("re-encoded ValidateRecordJSON failed: %v\nencoded: %s", err, encoded)
+		}
+	})
+
+	t.Run("constructors_empty_data", func(t *testing.T) {
+		tid := "t1"
+		rec := &AtifRecord{
+			Type:         RecordTypeStep,
+			TrajectoryID: &tid,
+			Step: &Step{
+				StepID:  1,
+				Source:  "agent",
+				Content: []ContentPart{DataPart(map[string]any{})},
+				Actions: []Action{
+					{
+						ActionID: "a1",
+						Name:     "tool",
+						Output:   []OutputContentPart{OutputDataPart(map[string]any{})},
+					},
+				},
+			},
+		}
+		encoded, err := EncodeRecord(rec)
+		if err != nil {
+			t.Fatalf("EncodeRecord: %v", err)
+		}
+		if err := ValidateRecordJSON(encoded); err != nil {
+			t.Fatalf("ValidateRecordJSON failed for DataPart/OutputDataPart empty map: %v\nencoded: %s", err, encoded)
+		}
+		parsed, err := ParseRecord(encoded)
+		if err != nil {
+			t.Fatalf("ParseRecord: %v", err)
+		}
+		if parsed.Step == nil || len(parsed.Step.Content) != 1 || parsed.Step.Content[0].Data == nil {
+			t.Fatalf("round-tripped step.content[0].Data is nil: %+v", parsed.Step)
+		}
+		if len(parsed.Step.Actions) != 1 || len(parsed.Step.Actions[0].Output) != 1 || parsed.Step.Actions[0].Output[0].Data == nil {
+			t.Fatalf("round-tripped action.output[0].Data is nil: %+v", parsed.Step)
+		}
+	})
+
+	t.Run("events_inferred_empty_data", func(t *testing.T) {
+		// Events mode allows omitting type and inferring it from "data": {}.
+		raw := []byte(`{"type":"event","trajectory_id":"t1","event":{"event_id":"e1","timestamp":"2026-10-30T10:00:00Z","step":{"source":"agent","content":[{"data":{}}]}}}`)
+		if err := ValidateRecordJSON(raw); err != nil {
+			t.Fatalf("initial ValidateRecordJSON: %v", err)
+		}
+		rec, err := ParseRecord(raw)
+		if err != nil {
+			t.Fatalf("ParseRecord: %v", err)
+		}
+		encoded, err := EncodeRecord(rec)
+		if err != nil {
+			t.Fatalf("EncodeRecord: %v", err)
+		}
+		if err := ValidateRecordJSON(encoded); err != nil {
+			t.Fatalf("re-encoded event ValidateRecordJSON failed: %v\nencoded: %s", err, encoded)
+		}
+	})
+}
+
 func TestStrictVsLenientBoundary(t *testing.T) {
 	// 1. Lone UTF-16 surrogates rejected by BOTH strict and lenient parsers.
 	loneHigh := []byte(`{"type":"step","trajectory_id":"t1","step":{"step_id":1,"source":"user","content":[{"type":"text","text":"bad \uD800 surrogate"}]}}`)

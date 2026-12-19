@@ -214,7 +214,11 @@ type Decoder struct {
 	queued       *AtifRecord
 }
 
-// NewDecoder returns a strict ATIF v2.0 NDJSON Decoder with a 16 MiB line cap.
+// NewDecoder returns an ATIF v2.0 NDJSON Decoder with a 16 MiB line cap.
+// NewDecoder decodes JSON lines without rejecting unknown record types or
+// case-insensitive keys; strict write-side schema enforcement lives in the
+// Validate* functions (ValidateRecordJSON, ValidateStepJSON,
+// ValidateTrajectoriesStream, ValidateEventsStream).
 func NewDecoder(r io.Reader) *Decoder {
 	return &Decoder{
 		br:           bufio.NewReaderSize(r, 64*1024),
