@@ -305,6 +305,9 @@ func (s *Server) startArtifactReaper(ctx context.Context) {
 	if coord := getArtifactHTMLCoord(s); coord != nil {
 		coord.StartNoticeWorker(ctx, artifacthtml.DefaultNoticeDrainInterval)
 	}
+	if disp := s.ArtifactAppDispatcher(); disp != nil {
+		go disp.Run(ctx)
+	}
 	go func() {
 		// The sponsor backfill runs once at start, so artifacts of agents
 		// that are live at upgrade time get their delegating user recorded

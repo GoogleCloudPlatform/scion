@@ -18,10 +18,14 @@ package hub
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -33,6 +37,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
 
 func TestArtifactApp_HubWiringAndSigningKey(t *testing.T) {
@@ -74,6 +79,194 @@ func TestArtifactApp_HubWiringAndSigningKey(t *testing.T) {
 	require.NoError(t, evaluateAppInputMessagePolicies(
 		context.Background(), srv, "proj-1", "user-ada", "agent-1", "analyst", "explainVariance", `{"quarter":"Q4"}`,
 	))
+}
+
+type reaperTestAppTransport struct {
+	placement  artifactapps.TargetPlacement
+	dispatched chan artifactapps.AppReferenceDelivery
+}
+
+func (r *reaperTestAppTransport) ResolveTarget(_ context.Context, projectID, agentID string) (artifactapps.TargetPlacement, error) {
+	p := r.placement
+	if p.ProjectID == "" {
+		p.ProjectID = projectID
+	}
+	if p.AgentID == "" {
+		p.AgentID = agentID
+	}
+	return p, nil
+}
+
+func (r *reaperTestAppTransport) DispatchReference(_ context.Context, ref artifactapps.AppReferenceDelivery) (artifactapps.DeliveryOutcome, error) {
+	select {
+	case r.dispatched <- ref:
+	default:
+	}
+	return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryAccepted}, nil
+}
+
+func enableArtifactsAppsForTest(t testing.TB, srv *Server) {
+	t.Helper()
+	var active []experiments.Experiment
+	for _, e := range experiments.Default().All() {
+		if e.Name == experiments.ArtifactsApps {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+	require.True(t, srv.experimentEnabled(experiments.ArtifactsApps))
+}
+
+func TestArtifactApp_ReaperStartsDispatcher(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	enableArtifactsAppsForTest(t, srv)
+
+	dbPath := filepath.Join(t.TempDir(), "artifacts-reaper-disp.db")
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	require.NoError(t, err)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	artStore := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, artStore.Init(ctx))
+	srv.SetArtifactStore(artStore)
+
+	projectID := uuid.NewString()
+	agentID := uuid.NewString()
+	viewerID := uuid.NewString()
+	require.NoError(t, st.CreateProject(ctx, &store.Project{
+		ID:   projectID,
+		Name: "app-reaper-proj",
+		Slug: "app-reaper-proj-" + projectID[:8],
+	}))
+	require.NoError(t, st.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "analyst",
+		Name:      "analyst",
+		ProjectID: projectID,
+		Phase:     "running",
+	}))
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID:          viewerID,
+		Email:       "viewer-" + viewerID[:8] + "@example.com",
+		DisplayName: "Viewer",
+		Role:        store.UserRoleAdmin,
+		Status:      store.UserStatusActive,
+	}))
+	appRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "app-invoker-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"artifact.read", "artifact.app.invoke", "agent.read", "agent.message"},
+	})
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: appRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      viewerID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        viewerID,
+	})
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	artID := uuid.NewString()
+	verID := uuid.NewString()
+	require.NoError(t, artStore.CreatePending(ctx, &artifacts.Artifact{
+		ID:        artID,
+		ScopeKind: artifacts.ScopeKindProject,
+		ScopeRef:  projectID,
+		OwnerKind: artifacts.PrincipalKindAgent,
+		OwnerRef:  agentID,
+		Title:     "Interactive App",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, &artifacts.Version{
+		ID:            verID,
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          artifacts.VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: artifacts.PrincipalKindAgent,
+		CreatedByRef:  agentID,
+		CreatedAt:     now,
+		State:         artifacts.VersionStatePending,
+	}, []artifacts.File{{
+		VersionID: verID,
+		Path:      "index.html",
+		Size:      10,
+		SHA256:    strings.Repeat("a", 64),
+		MediaType: "text/html",
+		Origin:    artifacts.FileOriginUpload,
+	}}, nil))
+
+	claim, err := artStore.ClaimFinalize(ctx, artID, 1, now.Add(-time.Hour))
+	require.NoError(t, err)
+	_, _, err = artStore.FinalizeVersionWithApp(ctx, artID, 1, claim, nil, 0, &artifacts.AppVersionDecl{
+		ProjectID:      projectID,
+		OwnerAgentID:   agentID,
+		ManifestDigest: "digest-reaper",
+		ContractJSON:   `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"kind":"boolean","type":"boolean"}}}]}`,
+	})
+	require.NoError(t, err)
+
+	snapJSON, err := json.Marshal(artifacts.AppAuthoritySnapshot{
+		PrincipalKind:  artifacts.PrincipalKindUser,
+		PrincipalID:    viewerID,
+		ProjectID:      projectID,
+		CredentialKind: "session",
+	})
+	require.NoError(t, err)
+
+	req, _, err := artStore.AdmitAppRequest(ctx, artifacts.AdmitAppRequestInput{
+		ArtifactID:        artID,
+		VersionID:         verID,
+		Seq:               1,
+		ProjectID:         projectID,
+		ViewerID:          viewerID,
+		TargetAgentID:     agentID,
+		ManifestDigest:    "digest-reaper",
+		AuthoritySnapshot: string(snapJSON),
+		OperationID:       uuid.NewString(),
+		IntentDigest:      uuid.NewString(),
+		Action:            "ping",
+		InputJSON:         `{}`,
+		Now:               now,
+	})
+	require.NoError(t, err)
+
+	transport := &reaperTestAppTransport{
+		placement: artifactapps.TargetPlacement{
+			ProjectID:  projectID,
+			AgentID:    agentID,
+			BrokerID:   "broker-1",
+			RunID:      "run-1",
+			Running:    true,
+			Compatible: true,
+		},
+		dispatched: make(chan artifactapps.AppReferenceDelivery, 1),
+	}
+	srv.SetArtifactAppTransport(transport)
+
+	reaperCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	srv.startArtifactReaper(reaperCtx)
+	srv.ArtifactAppDispatcher().Nudge(req.ID)
+
+	select {
+	case ref := <-transport.dispatched:
+		assert.Equal(t, req.ID, ref.RequestID)
+		assert.Equal(t, artID, ref.ArtifactID)
+		assert.Equal(t, agentID, ref.AgentID)
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected startArtifactReaper to start artifact-app dispatcher loop and dispatch queued request")
+	}
+
+	cancel()
 }
 
 func enableMessagePoliciesForAppTest(t testing.TB, srv *Server) {
