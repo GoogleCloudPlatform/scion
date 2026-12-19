@@ -222,16 +222,16 @@ From a clone of the repository, run `image-build/scripts/build-images.sh`:
 
 ```bash
 # Docker (default local-docker builder): build all layers into your local image store
-image-build/scripts/build-images.sh --target all --registry localhost/scion --tag <version>
+image-build/scripts/build-images.sh --target all --registry localhost/scion --tag vX.Y.Z
 
 # Podman: pass --builder local-podman
-image-build/scripts/build-images.sh --builder local-podman --target all --registry localhost/scion --tag <version>
+image-build/scripts/build-images.sh --builder local-podman --target all --registry localhost/scion --tag vX.Y.Z
 
 # Point Scion at the local prefix (or enter localhost/scion in Step 4 of the Onboarding Wizard)
 scion config set --global image_registry localhost/scion
 ```
 
-Replace `<version>` with the release version `scion version` reports so the tag matches your
+Replace `vX.Y.Z` with the release version `scion version` reports so the tag matches your
 installed binary, or omit `--tag` to tag `:latest` for a development build. To push to your own
 registry instead, replace `localhost/scion` with your registry path (for example `ghcr.io/myorg`)
 and add `--push`.

@@ -84,13 +84,13 @@ From a git checkout of Scion, build all layers locally with `image-build/scripts
 
 ```bash
 # Docker (default local-docker builder)
-image-build/scripts/build-images.sh --target all --registry localhost/scion --tag <version>
+image-build/scripts/build-images.sh --target all --registry localhost/scion --tag vX.Y.Z
 
 # Podman
-image-build/scripts/build-images.sh --builder local-podman --target all --registry localhost/scion --tag <version>
+image-build/scripts/build-images.sh --builder local-podman --target all --registry localhost/scion --tag vX.Y.Z
 ```
 
-Use the release version from `scion version` for `<version>` on a release build, or omit `--tag` to tag `:latest` for a development build. To build images matching a release binary without cloning the repo first, use [`build-release-images.sh`](/scion/getting-started/install/#build-container-images).
+Replace `vX.Y.Z` with the release version from `scion version` on a release build, or omit `--tag` to tag `:latest` for a development build. To build images matching a release binary without cloning the repo first, use [`build-release-images.sh`](/scion/getting-started/install/#build-container-images).
 
 Then enter `localhost/scion` in this step (or run `scion config set --global image_registry localhost/scion`), and the next step will detect your local images as **ready**. See [Build container images](/scion/getting-started/install/#build-container-images) and [Building Custom Images](/scion/local/custom-images/) for more options.
 :::
