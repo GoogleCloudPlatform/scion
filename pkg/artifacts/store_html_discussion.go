@@ -170,8 +170,9 @@ type HTMLAnchor struct {
 	Quote       string           `json:"quote,omitempty"`
 	Prefix      string           `json:"prefix,omitempty"`
 	Suffix      string           `json:"suffix,omitempty"`
-	StartOffset *int             `json:"startOffset,omitempty"`
-	EndOffset   *int             `json:"endOffset,omitempty"`
+	StartOffset  *int `json:"startOffset,omitempty"`
+	EndOffset    *int `json:"endOffset,omitempty"`
+	QuoteConsent bool `json:"quoteConsent,omitempty"`
 }
 
 // AssociateHTMLThreadTagInput is passed to Store.AssociateHTMLThreadTag for the

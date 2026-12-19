@@ -400,6 +400,8 @@ var CeilingOptionalRoleScopes = map[principal.AgentTokenScope]bool{
 	principal.ScopeProjectArtifactRead:          true,
 	principal.ScopeProjectArtifactWrite:         true,
 	principal.ScopeProjectArtifactRequestReview: true,
+	principal.ScopeProjectArtifactAppPublish:    true,
+	principal.ScopeProjectArtifactAppRespond:    true,
 	principal.ScopeProjectSkillWrite:            true,
 	principal.ScopeSystemOneEvaluate:            true,
 }

@@ -585,6 +585,14 @@ const ArtifactsReviewMentions = "hub.artifacts_review_mentions"
 // the web HTML review controls are hidden, and skill guides are omitted.
 const ArtifactsHTMLReviews = "hub.artifacts_html_reviews"
 
+// ArtifactsApps gates interactive artifact apps (ptone/scion#12159):
+// explicit app opt-in on HTML artifact finalize, /api/v1/artifacts/{id}/app/*
+// routes, private viewer-to-owner typed action requests and responses, and
+// the web app shell. Independent of hub.artifacts_html_reviews. While it is
+// off, app routes answer 404 and app execution/dispatch is disabled while
+// expiry and retention sweeps continue running.
+const ArtifactsApps = "hub.artifacts_apps"
+
 // UserDeleteForceCascade gates the forced user delete (ptone/scion#2143):
 // DELETE /api/v1/users/{id}?force=true, which revokes the user's authority,
 // records a deletion tombstone and stops the user's agents, the GET
@@ -1570,6 +1578,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#11659",
+		Owner:       "artifacts",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        ArtifactsApps,
+		Title:       "Interactive artifact apps",
+		Description: "Enables interactive typed actions on opted-in HTML artifacts (manifest v1 validation on finalize, signed adapter bindings, private viewer-to-owner action requests and responses, and web app shell). Independent of HTML reviews. While off, app routes answer 404 and app execution is disabled while expiry and cleanup continue.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12159",
 		Owner:       "artifacts",
 		ReviewBy:    "2027-06-30",
 	},

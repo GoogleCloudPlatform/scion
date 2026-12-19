@@ -89,6 +89,7 @@ var migrations = []migration{
 	{name: migrationSourceAttachmentIndex, sqlite: sqliteSourceAttachmentIndex, postgres: postgresSourceAttachmentIndex},
 	{name: migrationLinkEncryptedToken, sqlite: sqliteLinkEncryptedToken, postgres: postgresLinkEncryptedToken},
 	{name: migrationHTMLDiscussion, sqlite: sqliteHTMLDiscussion, postgres: postgresHTMLDiscussion},
+	{name: migrationArtifactApps, sqlite: sqliteArtifactApps, postgres: postgresArtifactApps},
 }
 
 const ledgerSQLite = `CREATE TABLE IF NOT EXISTS artifact_migrations (
@@ -588,6 +589,13 @@ func (s *sqlStore) FinalizeVersion(ctx context.Context, artifactID string, seq i
 
 // FinalizeVersionWithEffects implements Store.
 func (s *sqlStore) FinalizeVersionWithEffects(ctx context.Context, artifactID string, seq int, claim time.Time, extra []File, base int) (*Artifact, FinalizeEffects, error) {
+	return s.FinalizeVersionWithApp(ctx, artifactID, seq, claim, extra, base, nil)
+}
+
+// FinalizeVersionWithApp implements Store. When appDecl is non-nil, it
+// atomically commits the validated interactive app declaration inside the
+// winning finalize transaction after rechecking ownership and publisher.
+func (s *sqlStore) FinalizeVersionWithApp(ctx context.Context, artifactID string, seq int, claim time.Time, extra []File, base int, appDecl *AppVersionDecl) (*Artifact, FinalizeEffects, error) {
 	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return nil, FinalizeEffects{}, fmt.Errorf("artifacts: begin finalize: %w", err)
@@ -654,6 +662,31 @@ func (s *sqlStore) FinalizeVersionWithEffects(ctx context.Context, artifactID st
 	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact SET current_seq = ?
 		WHERE id = ? AND (current_seq IS NULL OR current_seq < ?)`), seq, artifactID, seq); err != nil {
 		return nil, FinalizeEffects{}, fmt.Errorf("artifacts: advance current version: %w", err)
+	}
+	if appDecl != nil {
+		if kind != VersionKindPublish {
+			return nil, FinalizeEffects{}, ErrConflict
+		}
+		var scopeKind, scopeRef, ownerKind, ownerRef string
+		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT scope_kind, scope_ref, owner_kind, owner_ref
+			FROM artifact WHERE id = ? AND deleted_at IS NULL`), artifactID).Scan(
+			&scopeKind, &scopeRef, &ownerKind, &ownerRef); err != nil {
+			return nil, FinalizeEffects{}, fmt.Errorf("artifacts: verify app finalize owner: %w", err)
+		}
+		if scopeKind != ScopeKindProject || scopeRef != appDecl.ProjectID ||
+			ownerKind != PrincipalKindAgent || ownerRef != appDecl.OwnerAgentID ||
+			!createdByKind.Valid || !createdByRef.Valid ||
+			createdByKind.String != PrincipalKindAgent || createdByRef.String != appDecl.OwnerAgentID {
+			return nil, FinalizeEffects{}, ErrConflict
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact_app_versions (
+			version_id, artifact_id, seq, project_id, owner_agent_id,
+			manifest_digest, contract_json, enabled_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+			versionID, artifactID, seq, appDecl.ProjectID, appDecl.OwnerAgentID,
+			appDecl.ManifestDigest, appDecl.ContractJSON, s.timeArg(now)); err != nil {
+			return nil, FinalizeEffects{}, fmt.Errorf("artifacts: insert app version declaration: %w", err)
+		}
 	}
 
 	var effects FinalizeEffects

@@ -153,6 +153,18 @@ type Service struct {
 	// sponsorReviewSkips counts automatic review grants the policy refused
 	// or could not decide (SponsorReviewSkips; sponsor_review.go).
 	sponsorReviewSkips atomic.Int64
+
+	// appHost provides Hub-owned interactive artifact app hooks (apps.go).
+	appHost  AppHost
+	appWaits *appWaitTracker
+}
+
+// SetAppHost wires the Hub-owned interactive artifact app host hooks.
+func (s *Service) SetAppHost(h AppHost) {
+	s.appHost = h
+	if s.appWaits == nil {
+		s.appWaits = newAppWaitTracker()
+	}
 }
 
 // Backend is what a request needs from the service's environment: the
@@ -727,6 +739,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleMentionsCheck(w, r, id)
+	case len(segs) >= 3 && segs[1] == appSegment:
+		s.handleApp(w, r, id, segs[2:])
 	case len(segs) == 2 && segs[1] == htmlDiscussionSegment:
 		if !isRead(r.Method) {
 			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)

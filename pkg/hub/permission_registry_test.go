@@ -660,6 +660,11 @@ func TestAgentTokenScopesMapToRegistry(t *testing.T) {
 		// legacy chains and UAT ceilings without artifact.request_review keep
 		// fitting without widening authority.
 		ScopeProjectArtifactRequestReview: {"artifact.request_review"},
+		// Interactive artifact app publish and respond (ptone/scion#12159).
+		// Ceiling-optional in baseline and full so legacy chains and UAT ceilings
+		// without artifact.app.* keep fitting without widening authority.
+		ScopeProjectArtifactAppPublish: {"artifact.app.publish"},
+		ScopeProjectArtifactAppRespond: {"artifact.app.respond"},
 		// Reading artifacts has its own ceiling-optional scope rather than
 		// riding on project:read, so ceilings frozen before artifacts existed
 		// keep admitting project:read (see ceilingOptionalRoleScopes).

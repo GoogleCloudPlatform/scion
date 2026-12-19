@@ -402,6 +402,9 @@ func (s *sqlStore) deleteArtifactTx(ctx context.Context, tx *sql.Tx, artifactID 
 		return DeleteResult{}, fmt.Errorf("artifacts: drop review requests: %w", err)
 	}
 	res.ReviewRequests = int(requestsRemoved)
+	if err := s.purgeArtifactAppsTx(ctx, tx, artifactID); err != nil {
+		return DeleteResult{}, err
+	}
 	// Clear all HTML discussion rows atomically in FK-safe order.
 	for _, tbl := range []string{
 		"artifact_html_mention",

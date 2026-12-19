@@ -52,7 +52,7 @@ const encTestHubID = "enc-test-hub"
 // encSigningKeys are the eight ensureSigningKey backups New creates.
 var encSigningKeys = []string{
 	SecretKeyAgentSigningKey, SecretKeyUserSigningKey, SecretKeyDownloadSigningKey,
-	SecretKeyArtifactViewKey, SecretKeyAttachmentDeliveryKey, SecretKeyListCursorKey,
+	SecretKeyArtifactViewKey, SecretKeyArtifactAppBindingKey, SecretKeyAttachmentDeliveryKey, SecretKeyListCursorKey,
 	SecretKeyPortViewKey, SecretKeyGitHubScopeKey,
 }
 

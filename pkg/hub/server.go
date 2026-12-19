@@ -2603,6 +2603,7 @@ type Server struct {
 	// one fixed legacy key otherwise (capability_keys.go).
 	downloadKeys           capabilityKeys
 	artifactViewKeys       capabilityKeys
+	artifactAppBindingKeys capabilityKeys
 	artifactLinkCipher     artifacts.LinkTokenCipher
 	attachmentDeliveryKeys capabilityKeys
 	// portViewKeys sign page view capabilities (port_view.go): a
@@ -4386,6 +4387,11 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 
 	// Initialize the dedicated artifact share-link token KEK cipher.
 	if err := initArtifactLinkTokenCipher(ctx, srv); err != nil {
+		return nil, err
+	}
+
+	// Initialize the dedicated interactive artifact app binding signing key (ptone/scion#12159).
+	if err := initArtifactAppBindingKey(ctx, srv); err != nil {
 		return nil, err
 	}
 

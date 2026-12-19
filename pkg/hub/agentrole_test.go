@@ -188,6 +188,8 @@ func TestScopesForRole_RoleReadOnlyHasOnlyReadAndSelfStatus(t *testing.T) {
 		ScopeAgentTokenRefresh, ScopeAgentSAAssign, ScopeProjectSecretRead,
 		ScopeProjectTemplateWrite, ScopeProjectSkillWrite, ScopeAgentSetMessageMode, ScopeProjectArtifactWrite,
 		ScopeProjectArtifactRequestReview,
+		ScopeProjectArtifactAppPublish,
+		ScopeProjectArtifactAppRespond,
 	} {
 		assert.NotContains(t, scopes, s)
 	}

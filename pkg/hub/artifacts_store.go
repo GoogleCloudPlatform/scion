@@ -497,6 +497,50 @@ func agentCanCreateAttachment(ctx context.Context, s *Server) bool {
 // artifact view capabilities. It is separate from every other hub key.
 const SecretKeyArtifactViewKey = "artifact_view_signing_key"
 
+// SecretKeyArtifactAppBindingKey is the secret key name of the dedicated key
+// that signs short-lived interactive artifact app adapter bindings
+// (ptone/scion#12159). It is separate from SecretKeyArtifactViewKey and every
+// other hub signing key.
+const SecretKeyArtifactAppBindingKey = "artifact_app_binding_signing_key"
+
+// initArtifactAppBindingKey loads or creates the dedicated interactive app
+// binding signing key under Hub key management (keyring mode or secret
+// backend). It refuses missing keys on deployments that require stable keys
+// and records its source in the signing-key census.
+func initArtifactAppBindingKey(ctx context.Context, s *Server) error {
+	if s.keyringManaged() {
+		keys, err := s.managedCapabilityKeys(SecretKeyArtifactAppBindingKey)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.artifactAppBindingKeys = keys
+		s.mu.Unlock()
+		return nil
+	}
+	key, err := s.ensureSigningKey(ctx, SecretKeyArtifactAppBindingKey, nil)
+	if err == nil && len(key) == 0 {
+		err = fmt.Errorf("artifact app binding key resolved to an empty value")
+	}
+	if err != nil {
+		_, isGCPBackend := s.secretBackend.(*secret.GCPBackend)
+		if isGCPBackend || s.config.RequireStableSigningKey {
+			return fmt.Errorf("artifact app binding key: %w", err)
+		}
+		slog.Warn("Artifact app binding key could not be loaded or persisted; using an ephemeral in-memory key "+
+			"(app bindings will not verify on other replicas or after restart)", "error", err)
+		key = make([]byte, 32)
+		if _, rerr := rand.Read(key); rerr != nil {
+			return fmt.Errorf("generate ephemeral artifact app binding key: %w", rerr)
+		}
+		s.recordSigningKeySource(SecretKeyArtifactAppBindingKey, signingKeySourceEphemeral)
+	}
+	s.mu.Lock()
+	s.artifactAppBindingKeys = fixedCapabilityKeys(key)
+	s.mu.Unlock()
+	return nil
+}
+
 // initArtifactViewKey loads or creates the artifact view capability key,
 // with the same stable-key policy as the download signing key: required
 // on deployments that need stable keys, otherwise an in-memory key, since
