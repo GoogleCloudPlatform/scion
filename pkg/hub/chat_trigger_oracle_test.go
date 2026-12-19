@@ -189,14 +189,17 @@ func TestChatTriggerSources_AuthzMatrix(t *testing.T) {
 		var active []experiments.Experiment
 		for _, e := range srv.experimentRegistry().All() {
 			switch e.Name {
-			case experiments.Triggers, experiments.ChatTriggers, experiments.WebChatReactions:
+			case experiments.Triggers, experiments.ChatTriggers, experiments.ChatReactions:
 				e.Default = true
 			case experiments.ChatTriggersDirect:
 				e.Default = direct
 			}
 			active = append(active, e)
 		}
-		srv.experiments = experiments.NewRegistry(active)
+		reg, regErr := experiments.NewRegistry(active, nil)
+		require.NoError(t, regErr)
+		srv.experiments = reg
+		srv.reconcileTriggerDrainer(context.Background())
 	}
 	setDirectExp(false)
 
@@ -213,7 +216,7 @@ func TestChatTriggerSources_AuthzMatrix(t *testing.T) {
 		if projRole != "" {
 			rd, err := s.GetRoleDefinitionByName(ctx, projRole, store.RoleScopeProject)
 			require.NoError(t, err)
-			_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+			rb := &store.RoleBinding{
 				RoleDefinitionID: rd.ID,
 				PrincipalType:    store.RoleBindingPrincipalUser,
 				PrincipalID:      u.ID,
@@ -221,7 +224,12 @@ func TestChatTriggerSources_AuthzMatrix(t *testing.T) {
 				ScopeID:          projA.ID,
 				CreatedBy:        owner.ID,
 				CreatedAt:        now,
-			})
+			}
+			if projRole == store.ProjectRoleVisitor {
+				_, err = s.CreateVisitorRoleBinding(ctx, rb)
+			} else {
+				_, err = s.CreateRoleBinding(ctx, rb)
+			}
 			require.NoError(t, err)
 		}
 		return u
@@ -229,7 +237,32 @@ func TestChatTriggerSources_AuthzMatrix(t *testing.T) {
 
 	projOwner := mkUserWithProjectRole("proj-owner-r4@example.com", "Proj Owner R4", store.UserRoleMember, store.ProjectRoleOwner)
 	projMember := mkUserWithProjectRole("proj-member-r4@example.com", "Proj Member R4", store.UserRoleMember, store.ProjectRoleMember)
-	projVisitor := mkUserWithProjectRole("proj-visitor-r4@example.com", "Proj Visitor R4", store.UserRoleMember, store.ProjectRoleVisitor)
+	visIssuer := "https://partner.example.com"
+	visEmail := "proj-visitor-r4@partner.example.com"
+	projVisitor := &store.User{
+		ID:             uuid.NewString(),
+		DisplayName:    "Proj Visitor R4",
+		Role:           store.UserRoleViewer,
+		Status:         store.UserStatusActive,
+		Kind:           store.UserKindFederated,
+		HomeIssuer:     &visIssuer,
+		FederatedEmail: &visEmail,
+		Created:        now,
+	}
+	require.NoError(t, s.CreateFederatedUser(ctx, projVisitor))
+	visRD, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleVisitor, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateVisitorRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: visRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      projVisitor.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projA.ID,
+		CreatedBy:        owner.ID,
+		CreatedAt:        now,
+	})
+	require.NoError(t, err)
 	stranger := mkUserWithProjectRole("stranger-r4@example.com", "Stranger R4", store.UserRoleMember, "")
 	hubAdmin := mkUserWithProjectRole("hub-admin-pii@example.com", "Secret HubAdmin Name", store.UserRoleAdmin, "")
 	hubAdminRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
