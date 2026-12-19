@@ -1167,6 +1167,26 @@ func TestSanitizeAvatarURL(t *testing.T) {
 			want: "",
 		},
 		{
+			name: "graph microsoft ideographic full stop",
+			in:   "https://graph.microsoft.com\u3002/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "graph microsoft fullwidth full stop",
+			in:   "https://graph.microsoft.com\uff0e/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "graph microsoft halfwidth ideographic full stop",
+			in:   "https://graph.microsoft.com\uff61/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "graph microsoft internal ideographic full stop",
+			in:   "https://graph\u3002microsoft\u3002com/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
 			name: "normal public avatar url",
 			in:   "https://lh3.googleusercontent.com/a/example",
 			want: "https://lh3.googleusercontent.com/a/example",
@@ -1180,6 +1200,11 @@ func TestSanitizeAvatarURL(t *testing.T) {
 			name: "github avatar url with version query",
 			in:   "https://avatars.githubusercontent.com/u/1001?v=4",
 			want: "https://avatars.githubusercontent.com/u/1001?v=4",
+		},
+		{
+			name: "gravatar avatar url with query parameters",
+			in:   "https://www.gravatar.com/avatar/205e460b479e2e5b48aec07710c08d50?s=200&d=identicon&r=pg",
+			want: "https://www.gravatar.com/avatar/205e460b479e2e5b48aec07710c08d50?s=200&d=identicon&r=pg",
 		},
 		{
 			name: "percent encoded path and query preserved",
@@ -1301,6 +1326,41 @@ func TestSanitizeAvatarURL(t *testing.T) {
 			in:   "https://cdn.example.com/my\u00a0avatar.png",
 			want: "",
 		},
+		{
+			name: "c1 control character rejected",
+			in:   "https://cdn.example.com/a\u0080.png",
+			want: "",
+		},
+		{
+			name: "zero width format character rejected",
+			in:   "https://cdn.example.com/a\u200bb.png",
+			want: "",
+		},
+		{
+			name: "bidi format character rejected",
+			in:   "https://cdn.example.com/a\u202eb.png",
+			want: "",
+		},
+		{
+			name: "invalid utf8 byte rejected",
+			in:   "https://cdn.example.com/a\xff.png",
+			want: "",
+		},
+		{
+			name: "single dot host rejected",
+			in:   "https://./a.png",
+			want: "",
+		},
+		{
+			name: "multiple dot host rejected",
+			in:   "https://.../a.png",
+			want: "",
+		},
+		{
+			name: "unicode dot only host rejected",
+			in:   "https://\u3002/a.png",
+			want: "",
+		},
 	}
 
 	for _, tc := range tests {
@@ -1336,6 +1396,26 @@ func TestIsUnauthenticatedAvatarURL(t *testing.T) {
 		{
 			name: "graph microsoft multiple trailing dots",
 			in:   "https://graph.microsoft.com../v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft ideographic full stop",
+			in:   "https://graph.microsoft.com\u3002/v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft fullwidth full stop",
+			in:   "https://graph.microsoft.com\uff0e/v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft halfwidth ideographic full stop",
+			in:   "https://graph.microsoft.com\uff61/v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft internal ideographic full stop",
+			in:   "https://graph\u3002microsoft\u3002com/v1.0/me/photo/$value",
 			want: true,
 		},
 		{
