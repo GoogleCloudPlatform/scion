@@ -190,8 +190,9 @@ type TriggerActionSpec struct {
 	CommandSHA256     string   `json:"commandSha256,omitempty"`
 
 	// react action fields (ptone/scion#12066).
-	Emoji     string `json:"emoji,omitempty"`
-	EmojiName string `json:"emojiName,omitempty"`
+	Emoji     string            `json:"emoji,omitempty"`
+	EmojiName string            `json:"emojiName,omitempty"`
+	ByAnswer  map[string]string `json:"by_answer,omitempty"`
 
 	// unknownFields records any unrecognised JSON keys present when decoding a
 	// react action so validateActionSpecFields enforces a strict allowlist at
@@ -212,7 +213,7 @@ func (s *TriggerActionSpec) UnmarshalJSON(data []byte) error {
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(data, &raw); err == nil {
 			for k := range raw {
-				if k != "type" && k != "emoji" && k != "emojiName" {
+				if k != "type" && k != "emoji" && k != "emojiName" && k != "by_answer" {
 					s.unknownFields = append(s.unknownFields, k)
 				}
 			}
@@ -517,12 +518,19 @@ func buildTriggerActionSpec(rev TriggerRevealer, actionType, rawPayload string) 
 		}
 	case store.TriggerActionReact:
 		var p struct {
-			Emoji     string `json:"emoji"`
-			EmojiName string `json:"emojiName,omitempty"`
+			Emoji     string            `json:"emoji,omitempty"`
+			EmojiName string            `json:"emojiName,omitempty"`
+			ByAnswer  map[string]string `json:"by_answer,omitempty"`
 		}
 		if json.Unmarshal([]byte(rawPayload), &p) == nil {
 			spec.Emoji = p.Emoji
 			spec.EmojiName = p.EmojiName
+			if len(p.ByAnswer) > 0 {
+				spec.ByAnswer = make(map[string]string, len(p.ByAnswer))
+				for k, v := range p.ByAnswer {
+					spec.ByAnswer[k] = v
+				}
+			}
 		}
 	}
 	return spec
