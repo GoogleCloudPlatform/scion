@@ -64,7 +64,7 @@ func TestHybridBrokerClient_DispatchArtifactAppReference_RoutesAndYieldsForwardO
 	defer brokerHTTP.Close()
 
 	mgr := NewControlChannelManager(DefaultControlChannelConfig(), slog.Default())
-	httpClient := NewHTTPRuntimeBrokerClient(false)
+	httpClient := NewHTTPRuntimeBrokerClient()
 	hybrid := NewHybridBrokerClient(mgr, httpClient, nil, false)
 
 	outcome, err := hybrid.DispatchArtifactAppReference(ctx, "broker-http", brokerHTTP.URL, "owner-slug", ref)
