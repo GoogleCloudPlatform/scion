@@ -350,7 +350,7 @@ export class ScionArtifactList extends LitElement {
         const page = await listProjectArtifacts(this.projectId, {
           q: this.committedServerQ,
           cursor,
-          limit: this.pageSize,
+          ...(this.pageSize !== DEFAULT_ARTIFACT_PAGE_SIZE ? { limit: this.pageSize } : {}),
           signal: abort.signal,
         });
         if (abort.signal.aborted) return;

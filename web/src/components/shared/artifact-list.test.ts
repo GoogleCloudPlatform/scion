@@ -114,7 +114,7 @@ describe('artifact list', () => {
       await new Promise((r) => setTimeout(r, 0));
       await el.updateComplete;
     }
-    expect(urls).toContain('/api/v1/artifacts?mine=1&scope=p-1&cursor=c1&limit=50');
+    expect(urls).toContain('/api/v1/artifacts?mine=1&scope=p-1&cursor=c1');
     const page2Rows = el.shadowRoot!.querySelectorAll('tbody tr');
     expect(page2Rows).toHaveLength(1);
     expect(page2Rows[0].textContent).toContain('Title c');
@@ -192,7 +192,7 @@ describe('artifact list', () => {
     );
     await new Promise((r) => setTimeout(r, 0));
     expect(urls.filter((u) => u.includes('q='))).toEqual([
-      '/api/v1/artifacts?mine=1&scope=p-1&q=report&limit=50',
+      '/api/v1/artifacts?mine=1&scope=p-1&q=report',
     ]);
   });
 
@@ -361,9 +361,9 @@ describe('artifact list paging', () => {
       'mine=1': { artifacts: [], nextCursor: 'c1' },
     });
     expect(urls.filter((u) => u.startsWith('/api/v1/artifacts'))).toEqual([
-      '/api/v1/artifacts?mine=1&scope=p-1&limit=50',
-      '/api/v1/artifacts?mine=1&scope=p-1&cursor=c1&limit=50',
-      '/api/v1/artifacts?mine=1&scope=p-1&cursor=c2&limit=50',
+      '/api/v1/artifacts?mine=1&scope=p-1',
+      '/api/v1/artifacts?mine=1&scope=p-1&cursor=c1',
+      '/api/v1/artifacts?mine=1&scope=p-1&cursor=c2',
     ]);
     expect(el.shadowRoot!.querySelector('.empty')).toBeNull();
     expect(el.shadowRoot!.querySelectorAll('tbody tr')).toHaveLength(1);
@@ -418,7 +418,7 @@ describe('artifact list paging', () => {
     expect(prev().hasAttribute('disabled')).toBe(true);
     expect(next().hasAttribute('disabled')).toBe(false);
     expect(new URLSearchParams(window.location.search).get('cursor')).toBeNull();
-    expect(urls.at(-1)).toBe('/api/v1/artifacts?mine=1&scope=p-1&limit=50');
+    expect(urls.at(-1)).toBe('/api/v1/artifacts?mine=1&scope=p-1');
   });
 
   it('resets to page 1 and clears the cursor stack on page size or filter change', async () => {
@@ -481,10 +481,10 @@ describe('artifact list paging', () => {
     expect(el.shadowRoot!.querySelector('.pagination-next')!.hasAttribute('disabled')).toBe(true);
     el.remove();
 
-    // Negative case: invalid limit in URL falls back to 50.
+    // Negative case: invalid limit in URL falls back to default 50 (omitted on wire).
     window.history.replaceState({}, '', '/projects/p-1/files/artifacts?limit=0');
     const { urls: urls2 } = await mountList({ 'mine=1': { artifacts: [item('p1')] } });
-    expect(urls2[0]).toBe('/api/v1/artifacts?mine=1&scope=p-1&limit=50');
+    expect(urls2[0]).toBe('/api/v1/artifacts?mine=1&scope=p-1');
   });
 
   it('drops an in-flight page transition when a new filter query is committed', async () => {

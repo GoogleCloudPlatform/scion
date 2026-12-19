@@ -333,7 +333,7 @@ describe('artifacts list page', () => {
     expect(prevButton(el)!.hasAttribute('disabled')).toBe(true);
     expect(nextButton(el)!.hasAttribute('disabled')).toBe(false);
     expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 1');
-    expect(listUrls(m)[0].get('limit')).toBe('50');
+    expect(listUrls(m)[0].get('limit')).toBeNull();
 
     // Page 1 -> Page 2
     nextButton(el)!.click();
@@ -437,11 +437,11 @@ describe('artifacts list page', () => {
     expect(prevButton(el)!.hasAttribute('disabled')).toBe(true);
     el.remove();
 
-    // Negative case: out-of-range / non-numeric limit falls back to default 50.
+    // Negative case: out-of-range / non-numeric limit falls back to default 50 (omitted on wire).
     window.history.replaceState({}, '', '/artifacts?limit=999');
     const m2 = mockFetch({ '': { artifacts: [item(1)] } });
     await mount(true);
-    expect(listUrls(m2)[0].get('limit')).toBe('50');
+    expect(listUrls(m2)[0].get('limit')).toBeNull();
   });
 
   it('shows the error with a retry', async () => {

@@ -421,7 +421,8 @@ export class ScionPageArtifacts extends LitElement {
   }
 
   private async fetchPage(cursor?: string): Promise<ArtifactListResponse> {
-    const url = artifactListUrl({ q: this.committedServerQ }, cursor, this.pageSize);
+    const limit = this.pageSize !== DEFAULT_ARTIFACT_PAGE_SIZE ? this.pageSize : undefined;
+    const url = artifactListUrl({ q: this.committedServerQ }, cursor, limit);
     const res = await apiFetch(url);
     if (!res.ok) {
       throw new Error(await extractApiError(res, `HTTP ${res.status}`));
