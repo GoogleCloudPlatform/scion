@@ -668,6 +668,11 @@ const BARE_COLOR_ALLOWLIST: Record<string, { max: number; reason: string }> = {
     max: 23,
     reason: 'xterm.js ANSI color palette and read-only dark terminal viewport chrome',
   },
+  'components/shared/avatars/pocket-bots-palettes.ts': {
+    max: 41,
+    reason:
+      'Pocket Bots curated SVG avatar finish palettes (5 finishes × 5 roles) and shared artwork material/badge tones',
+  },
   'components/shared/chat/chat-avatar.ts': {
     max: 27,
     reason:
