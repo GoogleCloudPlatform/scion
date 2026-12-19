@@ -265,10 +265,7 @@ func (st *fileState) flushTurnV2(turn *turnState) error {
 				if tc.isError {
 					errored := true
 					act.Errored = &errored
-					errMsg := outText
-					if len(errMsg) > 512 {
-						errMsg = errMsg[:512]
-					}
+					errMsg, _ := kit.TruncateText(outText, 512)
 					if errMsg != "" {
 						act.Error = &atifv2.ErrorInfo{Message: &errMsg}
 					}

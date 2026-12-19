@@ -791,6 +791,9 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 		p.out.UsageRecordCount++
 
 	case "atif_step":
+		if p.atifSchemaVersion == telemetrycontract.ATIFSchemaVersionV20 {
+			return protocolErr(fmt.Errorf("protocol error: unexpected atif_step line %d under %s", p.linesSeen, p.atifSchemaVersion))
+		}
 		if sa, ok := p.out.Sessions[normEnvSessionID]; ok && sa.ATIFDegraded {
 			// Session already degraded (e.g. exceeded ATIF cap or session count
 			// cap); count and skip remaining steps without failing the run or
@@ -873,6 +876,9 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 		}
 
 	case "atif_v2_step":
+		if p.atifSchemaVersion != telemetrycontract.ATIFSchemaVersionV20 {
+			return protocolErr(fmt.Errorf("protocol error: unexpected atif_v2_step line %d under %s", p.linesSeen, p.atifSchemaVersion))
+		}
 		if sa, ok := p.out.Sessions[normEnvSessionID]; ok && sa.ATIFDegraded {
 			sa.DroppedStepCount++
 			return nil

@@ -201,7 +201,11 @@ func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Rea
 		cand = input.Candidate
 		pv = input.ParserVersion
 		if input.ATIFVersion != "" {
-			opts.ATIFVersion = input.ATIFVersion
+			normVer, avErr := NormalizeATIFVersionFlag(input.ATIFVersion)
+			if avErr != nil {
+				return nil, fmt.Errorf("invalid single-run input atif_version: %w", avErr)
+			}
+			opts.ATIFVersion = normVer
 		}
 		if input.Since != nil {
 			since = input.Since
