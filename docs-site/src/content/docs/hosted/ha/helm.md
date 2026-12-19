@@ -774,12 +774,21 @@ refuse to render, with a message naming the value, in cases including:
   `database.driver: sqlite`;
 - `rbac.createServiceAccounts: true` when `rbac.create` is `false` or
   `runtime.listAllNamespaces` is `true`;
-- credential-like literals in `hub.args`, `hub.extraEnv` values, pod
-  annotations, pod labels, or scheduling values. Deliver credentials through
+- credential-like literals or case-insensitive credential-like variable names
+  (matching a trailing `key`, `pat`, `secret`, `password`, `passwd`, `token`,
+  `credential`, or `apikey` segment across hyphen, underscore, dot, colon, or
+  camelCase boundaries — for example `CLIENTSECRET`, `DEVTOKEN`, or
+  `ADMIN_TOKEN`) in `hub.args`, `hub.extraEnv` / `relay.extraEnv` (and
+  `extraEnv` on the standalone `scion-relay` chart), pod annotations, pod
+  labels, or scheduling values. Deliver credentials through
   `valueFrom.secretKeyRef` instead;
-- `hub.extraEnv` entries that set `SCION_SERVER_DATABASE_*`,
-  `SCION_SERVER_OIDC_*`, or `SCION_SERVER_SECRETS_*`, or variables the chart
-  already sets. Use `config.extra` to reach unmodelled `settings.yaml` keys;
+- `hub.extraEnv` entries that set `SCION_SERVER_SESSION_SECRET` or
+  `SESSION_SECRET` (configure the Hub session secret via `auth.sessionSecret`
+  or `auth.existingSecret` instead; both are also refused on `relay.extraEnv`
+  and `scion-relay`'s `extraEnv`), `SCION_SERVER_DATABASE_*`,
+  `SCION_SERVER_OIDC_*`, `SCION_SERVER_OIDCLOGIN_*`, or
+  `SCION_SERVER_SECRETS_*`, or variables the chart already sets. Use
+  `config.extra` to reach unmodelled `settings.yaml` keys;
 - `config.extra` content that overwrites a key the chart renders, disables
   hosted mode, or sets `server.hub.public_url`;
 - `config.existingSecret` combined with values that feed the rendered

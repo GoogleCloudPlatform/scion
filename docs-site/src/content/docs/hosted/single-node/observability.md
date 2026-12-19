@@ -660,6 +660,12 @@ The response returns process uptime and real-time divergence counters, along wit
 - **comparisons**: Arithmetic sum of `matches` + `mismatches` (internally consistent but approximate).
 - **fallbacks**: Number of read-path fallback attempts to old routing configurations during the switch.
 
+## Hub Authorization & Audit Metrics
+
+When Hub metrics export is enabled, the Hub emits the following authorization audit counter:
+
+- `scion.hub.authz.mutation_audit.dropped` (cumulative `Int64Counter`, unit `{record}`, attribute: `reason` ∈ `{validation, timeout, store_error, shutdown}`): counts best-effort mutation audit records dropped by `recordMutationAudit`, labelled by the bounded drop reason (`validation` for invalid record payloads, `timeout` when the bounded audit write times out, `store_error` on database write errors, and `shutdown` when records are dropped during Hub shutdown).
+
 ## Hub Usage OTel Re-Emission
 
 When the `tokenomics.usage_ledger` experiment is enabled and the Hub has at least one constructed metrics export sink (Cloud Monitoring via Hub credentials and/or an operator-configured OTLP gRPC collector via `SCION_OTEL_ENDPOINT` + `SCION_OTEL_HEADERS`), the Hub re-emits canonical usage counters from newly committed `usage_events` rows:
