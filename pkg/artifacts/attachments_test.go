@@ -844,3 +844,50 @@ func TestServeAttachment_MarkupAlwaysDownloadOnly(t *testing.T) {
 		})
 	}
 }
+
+// TestCreateAttachment_AgentRequiresPermissionCreate verifies that an agent
+// creating a chat attachment (directly or from staged parts) must be permitted
+// PermissionCreate in its home scope, while users without PermissionCreate can
+// still create chat attachments (ptone/scion#7366).
+func TestCreateAttachment_AgentRequiresPermissionCreate(t *testing.T) {
+	t.Run("agent without PermissionCreate is refused", func(t *testing.T) {
+		f := newAttachmentFixture(t, false)
+		f.host.deny(agentA, agentA.home, PermissionCreate)
+
+		if _, err := f.svc.CreateAttachment(ctxAs(agentA), "report.txt", "text/plain", strings.NewReader("hello")); !errors.Is(err, errNoPrincipal) {
+			t.Fatalf("CreateAttachment without PermissionCreate: err = %v, want %v", err, errNoPrincipal)
+		}
+		if _, err := f.svc.CreateAttachmentFromStaged(ctxAs(agentA), StagedAttachment{
+			ArtifactID: uuid.NewString(),
+			Name:       "report.txt",
+			MediaType:  "text/plain",
+			Size:       0,
+			SHA256:     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+		}); !errors.Is(err, errNoPrincipal) {
+			t.Fatalf("CreateAttachmentFromStaged without PermissionCreate: err = %v, want %v", err, errNoPrincipal)
+		}
+	})
+
+	t.Run("agent with PermissionCreate succeeds", func(t *testing.T) {
+		f := newAttachmentFixture(t, false)
+		info, err := f.svc.CreateAttachment(ctxAs(agentA), "report.txt", "text/plain", strings.NewReader("hello"))
+		if err != nil {
+			t.Fatalf("CreateAttachment with PermissionCreate: %v", err)
+		}
+		if info.ID == "" {
+			t.Fatalf("expected non-empty attachment id")
+		}
+	})
+
+	t.Run("user does not need PermissionCreate", func(t *testing.T) {
+		f := newAttachmentFixture(t, false)
+		f.host.deny(userU, "", PermissionCreate)
+		info, err := f.svc.CreateAttachment(ctxAs(userU), "report.txt", "text/plain", strings.NewReader("hello"))
+		if err != nil {
+			t.Fatalf("user CreateAttachment: %v", err)
+		}
+		if info.ID == "" {
+			t.Fatalf("expected non-empty attachment id")
+		}
+	})
+}
