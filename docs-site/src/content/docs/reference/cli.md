@@ -2137,13 +2137,13 @@ Manages the local host as a Runtime Broker. The old name `scion broker` still wo
     - `--broker-only`: Accepted, but currently has no effect.
     - `--port <port>`: Port of the local broker.
 - `scion runtime-broker hubs`: List this broker's Hub connections, with live connection status when the broker is running.
-- `scion runtime-broker sa-mappings`: View and edit Hub-managed GCP Service Account (GSA) to Kubernetes ServiceAccount (KSA) mappings for a Kubernetes Runtime Broker (see [GCP identity mode "assign"](/scion/hosted/ha/kubernetes/#gcp-identity-mode-assign-workload-identity-mapping)). Hub-managed mappings apply on subsequent agent create, start, and restart dispatches without restarting the Runtime Broker and override host-file `runtime_target.kubernetes_service_account_mappings` entries for the same GSA. All subcommands support `--json` / `--format json` and use optimistic concurrency (concurrent edits return a conflict error asking you to retry).
+    - `--json`: Output in JSON format.
+    - `--port <port>`: Port of the local broker.
+- `scion runtime-broker sa-mappings`: View and edit Hub-managed GCP Service Account (GSA) to Kubernetes ServiceAccount (KSA) mappings for a Kubernetes Runtime Broker (see [GCP identity mode "assign"](/scion/hosted/ha/kubernetes/#gcp-identity-mode-assign-workload-identity-mapping)). Human-mode only (not available inside agents). Hub-managed mappings apply on subsequent agent create, start, and restart dispatches without restarting the Runtime Broker and override host-file `runtime_target.kubernetes_service_account_mappings` entries for the same GSA. All subcommands support `--json` / `--format json` and use optimistic concurrency (concurrent edits return a conflict error asking you to retry).
     - `list <broker>`: List Hub-managed GSA-to-KSA mappings for `<broker>` (name or ID).
     - `set <broker> <gsa-email>=<ksa-name> [<gsa-email>=<ksa-name> ...]`: Add or update one or more mappings (merged onto existing Hub-managed mappings by default; pass `--replace` to replace the entire mapping set).
     - `unset <broker> <gsa-email> [<gsa-email> ...]`: Remove one or more mappings by GSA email (fails if a named GSA is not currently configured).
     - `clear <broker>`: Remove all Hub-managed GSA-to-KSA mappings from `<broker>`.
-    - `--json`: Output in JSON format.
-    - `--port <port>`: Port of the local broker.
 - `scion runtime-broker update <broker>`: Update a Runtime Broker's administrative attributes on the Hub (by name or ID). Human-mode only (not available inside agents). Supports `--json` / `--format json`.
     - `--admin-managed=<true|false>`: Approve (`true`) or revoke (`false`) the Runtime Broker's admin-managed status (`PATCH /api/v1/runtime-brokers/{id}`). Requires `broker.manage` (`hub-admin` or `super-admin`) with an interactive sign-in or dev credential (user access tokens are refused) and experiment `hub.admin_managed_brokers` (`412` while off). See [Admin-Managed Runtime Brokers](/scion/reference/security/#7-admin-managed-runtime-brokers).
 - `scion runtime-broker provide`: Add this broker as a provider for a project.
