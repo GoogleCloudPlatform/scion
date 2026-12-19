@@ -20,13 +20,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import './agent-avatar.js';
 import { resolveAvatarVariant, type ScionAgentAvatar } from './agent-avatar.js';
+import { computePhaseOffset } from './phase-offset.js';
 import { POCKET_BOT_BODIES, POCKET_BOT_BODY_IDS } from './pocket-bots.js';
-import {
-  POCKET_BOT_CATALOG,
-  SAMPLE_AGENT_ASSIGNMENTS,
-  computePhaseOffset,
-} from './pocket-bots-fixture.js';
+import { POCKET_BOT_CATALOG, SAMPLE_AGENT_ASSIGNMENTS } from './pocket-bots-fixture.js';
 import { POCKET_BOT_FINISH_IDS } from './pocket-bots-palettes.js';
+import { isHubAvatarMotionEnabled, resolveRenderableAvatar } from './resolve.js';
+import { applyBranding } from '../../../client/branding.js';
 import type { AvatarRailState } from './types.js';
 
 async function mountAvatar(
@@ -324,6 +323,98 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     el.remove();
     expect(disconnect).toHaveBeenCalledTimes(1);
     vi.unstubAllGlobals();
+  });
+
+  it('shares a single IntersectionObserver across many animated instances and skips static ones', async () => {
+    let constructorCalls = 0;
+    const observe = vi.fn();
+    const unobserve = vi.fn();
+    const disconnect = vi.fn();
+
+    class MockSharedObserver {
+      constructor(_cb: IntersectionObserverCallback) {
+        constructorCalls++;
+      }
+      observe = observe;
+      unobserve = unobserve;
+      disconnect = disconnect;
+    }
+
+    vi.stubGlobal('IntersectionObserver', MockSharedObserver);
+
+    // Static avatars do not create an observer
+    const staticEl = await mountAvatar({ body: 'pip', state: 'static', animated: false });
+    expect(constructorCalls).toBe(0);
+    expect(observe).not.toHaveBeenCalled();
+
+    // Multiple animated avatars share one observer
+    const animatedEls: ScionAgentAvatar[] = [];
+    for (let i = 0; i < 10; i++) {
+      animatedEls.push(await mountAvatar({ body: 'fin', state: 'idle', animated: true }));
+    }
+    expect(constructorCalls).toBe(1);
+    expect(observe).toHaveBeenCalledTimes(10);
+
+    // Removing all but one keeps the shared observer alive
+    for (let i = 0; i < 9; i++) {
+      animatedEls[i].remove();
+    }
+    expect(unobserve).toHaveBeenCalledTimes(9);
+    expect(disconnect).not.toHaveBeenCalled();
+
+    // Removing the last animated avatar disconnects the shared observer
+    animatedEls[9].remove();
+    expect(unobserve).toHaveBeenCalledTimes(10);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+
+    staticEl.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('maps ResolvedAgentAvatar palette to finish and rejects unknown families or bodies', () => {
+    expect(resolveRenderableAvatar(undefined)).toBeNull();
+    expect(resolveRenderableAvatar(null)).toBeNull();
+    expect(
+      resolveRenderableAvatar({ family: 'unknown-pack', version: '1', body: 'pip', palette: 'jade' })
+    ).toBeNull();
+    expect(
+      resolveRenderableAvatar({ family: 'pocket-bots', version: '1', body: 'bogus', palette: 'jade' })
+    ).toBeNull();
+
+    expect(
+      resolveRenderableAvatar({ family: 'pocket-bots', version: '1', body: 'crab', palette: 'honey' })
+    ).toEqual({ family: 'pocket-bots', body: 'crab', finish: 'honey' });
+
+    // Unknown palette falls back to the body default finish
+    expect(
+      resolveRenderableAvatar({ family: 'pocket-bots', version: '1', body: 'pip', palette: 'neon' })
+    ).toEqual({ family: 'pocket-bots', body: 'pip', finish: 'jade' });
+  });
+
+  it('reads Hub agentAvatarMotion from branding state', () => {
+    applyBranding(null);
+    expect(isHubAvatarMotionEnabled()).toBe(true);
+
+    applyBranding({
+      name: 'Scion',
+      shortName: 'Scion',
+      attribution: 'shown',
+      themeColor: '#3b82f6',
+      agentAvatars: 'pocket-bots',
+      agentAvatarMotion: 'disabled',
+    });
+    expect(isHubAvatarMotionEnabled()).toBe(false);
+
+    applyBranding({
+      name: 'Scion',
+      shortName: 'Scion',
+      attribution: 'shown',
+      themeColor: '#3b82f6',
+      agentAvatars: 'pocket-bots',
+      agentAvatarMotion: 'enabled',
+    });
+    expect(isHubAvatarMotionEnabled()).toBe(true);
+    applyBranding(null);
   });
 
   it('computes deterministic per-agent phase offsets across sample assignments', () => {

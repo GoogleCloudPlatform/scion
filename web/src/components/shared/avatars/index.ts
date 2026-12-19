@@ -15,6 +15,8 @@
  */
 
 export { ScionAgentAvatar, resolveAvatarVariant } from './agent-avatar.js';
+export { computePhaseOffset } from './phase-offset.js';
+export { resolveRenderableAvatar, isHubAvatarMotionEnabled } from './resolve.js';
 export {
   POCKET_BOT_BODIES,
   POCKET_BOT_BODY_IDS,
@@ -32,7 +34,6 @@ export {
   POCKET_BOT_CATALOG,
   POCKET_BOTS_FAMILY_ID,
   SAMPLE_AGENT_ASSIGNMENTS,
-  computePhaseOffset,
   type PocketBotCatalogEntry,
   type SampleAgentAvatarFixture,
 } from './pocket-bots-fixture.js';

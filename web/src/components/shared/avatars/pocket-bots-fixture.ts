@@ -102,20 +102,4 @@ export const SAMPLE_AGENT_ASSIGNMENTS: readonly SampleAgentAvatarFixture[] = [
   },
 ];
 
-/**
- * Compute a deterministic negative CSS animation-delay in seconds within
- * `(-periodSeconds, 0]` using 32-bit FNV-1a so multiple agents in the same
- * rail blink and bounce independently without popping on initial render.
- */
-export function computePhaseOffset(seed: string, periodSeconds = 5.2): number {
-  if (!seed || periodSeconds <= 0) {
-    return 0;
-  }
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < seed.length; i++) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  const fraction = (hash >>> 0) / 0x100000000;
-  return -Number((fraction * periodSeconds).toFixed(3));
-}
+export { computePhaseOffset } from './phase-offset.js';
