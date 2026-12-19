@@ -4233,9 +4233,13 @@ func (w *providerChatBindingWrapper) ChatTriggerBindingStore() store.ChatTrigger
 
 type fakeOrphanChatBindingStore struct {
 	store.ChatTriggerBindingStore
-	orphanIDs []string
-	deleteErr map[string]error
-	deleted   []string
+	orphanIDs        []string
+	deleteErr        map[string]error
+	deleted          []string
+	orphanProjectIDs []string
+	directDeleteErr  map[string]error
+	directDeleted    []string
+	directRefs       map[string][]string
 }
 
 func (f *fakeOrphanChatBindingStore) ListOrphanChatTriggerBindingConversationIDs(_ context.Context) ([]string, error) {
@@ -4248,6 +4252,18 @@ func (f *fakeOrphanChatBindingStore) DeleteChatTriggerDataForConversation(_ cont
 		return 0, 0, 0, err
 	}
 	return 1, 2, 3, nil
+}
+
+func (f *fakeOrphanChatBindingStore) ListOrphanChatTriggerDirectOptInProjectIDs(_ context.Context) ([]string, error) {
+	return append([]string(nil), f.orphanProjectIDs...), nil
+}
+
+func (f *fakeOrphanChatBindingStore) DeleteChatTriggerDirectDataForProject(_ context.Context, projectID string) (int, int, int, []string, error) {
+	f.directDeleted = append(f.directDeleted, projectID)
+	if err := f.directDeleteErr[projectID]; err != nil {
+		return 0, 0, 0, nil, err
+	}
+	return 1, 2, 3, append([]string(nil), f.directRefs[projectID]...), nil
 }
 
 // typedNilTriggerAndChatStore is a TriggerStore + ChatTriggerBindingStore whose
@@ -4411,6 +4427,27 @@ func TestRunMaintenanceWithStorage_OrphanChatSweepCapabilityAndObservableSkip(t 
 		assert.Equal(t, 2, res.ChatBindingsPurged)
 		assert.Equal(t, 3+4, res.EventsPurged)
 		assert.Equal(t, 4+6, res.FiresPurged)
+	})
+
+	t.Run("provider sweeps orphan direct opt-in rows and collects per-project errors", func(t *testing.T) {
+		inner := &maintenanceCountingTriggerStore{memTriggerStore: newMemTriggerStore()}
+		backing := &fakeOrphanChatBindingStore{
+			orphanProjectIDs: []string{"proj-ok", "proj-fail"},
+			directDeleteErr:  map[string]error{"proj-fail": errors.New("direct boom")},
+			directRefs:       map[string][]string{"proj-ok": {"overflow/dm-orphan-1"}},
+		}
+		wrapper := &providerChatBindingWrapper{inner: inner, provided: backing}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+		res, err := trigger.RunMaintenanceWithStorage(context.Background(), wrapper, nil, now, trigger.MaintenanceOptions{Logger: logger})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "proj-fail")
+		assert.Equal(t, []string{"proj-ok", "proj-fail"}, backing.directDeleted)
+		assert.Equal(t, 1, res.ChatBindingsPurged)
+		assert.Equal(t, 3+2, res.EventsPurged)
+		assert.Equal(t, 4+3, res.FiresPurged)
 	})
 }
 

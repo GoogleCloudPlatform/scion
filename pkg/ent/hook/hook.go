@@ -393,6 +393,18 @@ func (f ChatTriggerBindingFunc) Mutate(ctx context.Context, m ent.Mutation) (ent
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatTriggerBindingMutation", m)
 }
 
+// The ChatTriggerDirectOptInFunc type is an adapter to allow the use of ordinary
+// function as ChatTriggerDirectOptIn mutator.
+type ChatTriggerDirectOptInFunc func(context.Context, *ent.ChatTriggerDirectOptInMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ChatTriggerDirectOptInFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ChatTriggerDirectOptInMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatTriggerDirectOptInMutation", m)
+}
+
 // The CommandRequestFunc type is an adapter to allow the use of ordinary
 // function as CommandRequest mutator.
 type CommandRequestFunc func(context.Context, *ent.CommandRequestMutation) (ent.Value, error)

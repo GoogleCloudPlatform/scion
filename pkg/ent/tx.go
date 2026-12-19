@@ -76,6 +76,8 @@ type Tx struct {
 	ChatRetentionRun *ChatRetentionRunClient
 	// ChatTriggerBinding is the client for interacting with the ChatTriggerBinding builders.
 	ChatTriggerBinding *ChatTriggerBindingClient
+	// ChatTriggerDirectOptIn is the client for interacting with the ChatTriggerDirectOptIn builders.
+	ChatTriggerDirectOptIn *ChatTriggerDirectOptInClient
 	// CommandRequest is the client for interacting with the CommandRequest builders.
 	CommandRequest *CommandRequestClient
 	// CommandRun is the client for interacting with the CommandRun builders.
@@ -481,6 +483,7 @@ func (tx *Tx) init() {
 	tx.ChatRetentionCursor = NewChatRetentionCursorClient(tx.config)
 	tx.ChatRetentionRun = NewChatRetentionRunClient(tx.config)
 	tx.ChatTriggerBinding = NewChatTriggerBindingClient(tx.config)
+	tx.ChatTriggerDirectOptIn = NewChatTriggerDirectOptInClient(tx.config)
 	tx.CommandRequest = NewCommandRequestClient(tx.config)
 	tx.CommandRun = NewCommandRunClient(tx.config)
 	tx.ConduitPrincipalEpoch = NewConduitPrincipalEpochClient(tx.config)

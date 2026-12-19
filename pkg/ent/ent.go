@@ -44,6 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerdirectoptin"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -257,6 +258,7 @@ func checkColumn(t, c string) error {
 			chatretentioncursor.Table:           chatretentioncursor.ValidColumn,
 			chatretentionrun.Table:              chatretentionrun.ValidColumn,
 			chattriggerbinding.Table:            chattriggerbinding.ValidColumn,
+			chattriggerdirectoptin.Table:        chattriggerdirectoptin.ValidColumn,
 			commandrequest.Table:                commandrequest.ValidColumn,
 			commandrun.Table:                    commandrun.ValidColumn,
 			conduitprincipalepoch.Table:         conduitprincipalepoch.ValidColumn,

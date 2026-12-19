@@ -62,12 +62,13 @@ const (
 	visitorIssuer = "https://issuer.fixture.example"
 	visitorDomain = "partner.example"
 
-	webhookEndpointID     = "e0100000-0000-0000-0000-000000000001"
-	triggerID             = "e0200000-0000-0000-0000-000000000001"
-	triggerEventID        = "e0300000-0000-0000-0000-000000000001"
-	triggerFireID         = "e0400000-0000-0000-0000-000000000001"
-	triggerSubjectClaimID = "e0500000-0000-0000-0000-000000000001"
-	chatTriggerBindingID  = "e0600000-0000-0000-0000-000000000001"
+	webhookEndpointID        = "e0100000-0000-0000-0000-000000000001"
+	triggerID                = "e0200000-0000-0000-0000-000000000001"
+	triggerEventID           = "e0300000-0000-0000-0000-000000000001"
+	triggerFireID            = "e0400000-0000-0000-0000-000000000001"
+	triggerSubjectClaimID    = "e0500000-0000-0000-0000-000000000001"
+	chatTriggerBindingID     = "e0600000-0000-0000-0000-000000000001"
+	chatTriggerDirectOptInID = "e0700000-0000-0000-0000-000000000001"
 )
 
 // baseTime is a fixed timestamp so the generated fixture is byte-reproducible
@@ -1690,6 +1691,12 @@ func Spec() []TableFixture {
 				"id": chatTriggerBindingID, "project_id": projectID,
 				"conversation_id": groupConversationID,
 				"bound_by":        userID, "created_at": baseTime,
+			},
+		}},
+		{Table: "chat_trigger_direct_opt_ins", Rows: []row{
+			{
+				"id": chatTriggerDirectOptInID, "project_id": projectID,
+				"enabled_by": userID, "created_at": baseTime,
 			},
 		}},
 

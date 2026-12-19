@@ -75,6 +75,7 @@ GetBrokerProjects
 GetBrokerSettings
 GetChatTriggerBinding
 GetChatTriggerBindingByConversation
+GetChatTriggerDirectOptIn
 GetCommandRequest
 GetCommandRequestByMessageID
 GetCommandRequestsByIDs
@@ -362,6 +363,7 @@ ListOpenSecretRequests
 ListOpenUsageBudgetStatesByLimit
 ListOpenUsageBudgetStatesForUser
 ListOrphanChatTriggerBindingConversationIDs
+ListOrphanChatTriggerDirectOptInProjectIDs
 ListOrphanedBoundWebhookEndpoints
 ListParkedNotificationSubscribers
 ListParticipants

@@ -364,6 +364,14 @@ func TestFixtureLoadable(t *testing.T) {
 	require.NoError(t, err, "chat_trigger_bindings fixture row must be readable via TriggerStore")
 	assert.Equal(t, groupConversationID, chatBinding.ConversationID)
 	assert.Equal(t, userID, chatBinding.BoundBy)
+
+	// The chat_trigger_direct_opt_ins row must be readable through the real store
+	// adapter (field.UUID id and project_id columns).
+	directOptIn, err := entadapter.NewTriggerStore(client).GetChatTriggerDirectOptIn(ctx, projectID)
+	require.NoError(t, err, "chat_trigger_direct_opt_ins fixture row must be readable via TriggerStore")
+	assert.Equal(t, chatTriggerDirectOptInID, directOptIn.ID)
+	assert.Equal(t, projectID, directOptIn.ProjectID)
+	assert.Equal(t, userID, directOptIn.EnabledBy)
 }
 
 // TestFixtureDeterministic verifies the spec produces a stable set of row

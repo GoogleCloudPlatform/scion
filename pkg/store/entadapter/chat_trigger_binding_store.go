@@ -16,12 +16,15 @@ package entadapter
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerdirectoptin"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conversation"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/triggerevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/triggerfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -261,12 +264,17 @@ func deleteChatTriggerDataForConversation(ctx context.Context, c *ent.Client, co
 	return bindings, events, fires, nil
 }
 
-// deleteProjectChatTriggerData removes chat trigger bindings, chat trigger_events
-// (carrying facts snapshots), and their trigger_fires for a deleted project
-// inside CompositeStore.DeleteProject (R4-1 [D4]).
+// deleteProjectChatTriggerData removes chat trigger bindings, direct opt-ins,
+// chat trigger_events (carrying facts snapshots), and their trigger_fires for
+// a deleted project inside CompositeStore.DeleteProject (R4-1 [D4], R-P3-5).
 func deleteProjectChatTriggerData(ctx context.Context, c *ent.Client, projectID uuid.UUID) error {
 	if _, err := c.ChatTriggerBinding.Delete().
 		Where(chattriggerbinding.ProjectIDEQ(projectID)).
+		Exec(ctx); err != nil {
+		return err
+	}
+	if _, err := c.ChatTriggerDirectOptIn.Delete().
+		Where(chattriggerdirectoptin.ProjectIDEQ(projectID)).
 		Exec(ctx); err != nil {
 		return err
 	}
@@ -292,4 +300,219 @@ func deleteProjectChatTriggerData(ctx context.Context, c *ent.Client, projectID 
 		}
 	}
 	return nil
+}
+
+func entChatTriggerDirectOptInToStore(e *ent.ChatTriggerDirectOptIn) *store.ChatTriggerDirectOptIn {
+	return &store.ChatTriggerDirectOptIn{
+		ID:        e.ID.String(),
+		ProjectID: e.ProjectID.String(),
+		EnabledBy: e.EnabledBy,
+		CreatedAt: e.CreatedAt,
+	}
+}
+
+func (s *TriggerStore) CreateChatTriggerDirectOptIn(ctx context.Context, optIn *store.ChatTriggerDirectOptIn) error {
+	if optIn == nil || optIn.ProjectID == "" || strings.TrimSpace(optIn.EnabledBy) == "" {
+		return store.ErrInvalidInput
+	}
+	pid, err := parseUUID(optIn.ProjectID)
+	if err != nil {
+		return err
+	}
+	uid := uuid.New()
+	if optIn.ID != "" {
+		uid, err = parseUUID(optIn.ID)
+		if err != nil {
+			return err
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if !optIn.CreatedAt.IsZero() {
+		now = optIn.CreatedAt.UTC().Truncate(time.Microsecond)
+	}
+	created, err := s.client.ChatTriggerDirectOptIn.Create().
+		SetID(uid).
+		SetProjectID(pid).
+		SetEnabledBy(strings.TrimSpace(optIn.EnabledBy)).
+		SetCreatedAt(now).
+		Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	*optIn = *entChatTriggerDirectOptInToStore(created)
+	return nil
+}
+
+func (s *TriggerStore) GetChatTriggerDirectOptIn(ctx context.Context, projectID string) (*store.ChatTriggerDirectOptIn, error) {
+	pid, err := parseGetID(projectID)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.client.ChatTriggerDirectOptIn.Query().
+		Where(chattriggerdirectoptin.ProjectIDEQ(pid)).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entChatTriggerDirectOptInToStore(row), nil
+}
+
+// DeleteChatTriggerDirectDataForProject idempotently deletes the project's
+// chat_trigger_direct_opt_ins row and all direct-conversation chat
+// trigger_events (including soft-deleted conversations) and their trigger_fires
+// in a single ent transaction, leaving bound group conversations' bindings,
+// events, and fires untouched (ptone/scion#12066, R-P3-5).
+func (s *TriggerStore) DeleteChatTriggerDirectDataForProject(ctx context.Context, projectID string) (optIns, events, fires int, payloadRefs []string, err error) {
+	pid, parseErr := parseGetID(projectID)
+	if parseErr != nil {
+		if parseErr == store.ErrNotFound {
+			return 0, 0, 0, nil, nil
+		}
+		return 0, 0, 0, nil, parseErr
+	}
+	err = runInEntTx(ctx, s.client, s.inTx, func(c *ent.Client) error {
+		var txErr error
+		optIns, events, fires, payloadRefs, txErr = deleteChatTriggerDirectDataForProject(ctx, c, pid)
+		return txErr
+	})
+	if err != nil {
+		return 0, 0, 0, nil, mapError(err)
+	}
+	return optIns, events, fires, payloadRefs, nil
+}
+
+func deleteChatTriggerDirectDataForProject(ctx context.Context, c *ent.Client, projectID uuid.UUID) (optIns, events, fires int, payloadRefs []string, err error) {
+	optIns, err = c.ChatTriggerDirectOptIn.Delete().
+		Where(chattriggerdirectoptin.ProjectIDEQ(projectID)).
+		Exec(ctx)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
+
+	chatEvents, err := c.TriggerEvent.Query().
+		Where(
+			triggerevent.ProjectIDEQ(projectID),
+			triggerevent.SourceKindEQ(store.TriggerSourceKindChat),
+		).
+		Select(
+			triggerevent.FieldID,
+			triggerevent.FieldSourceID,
+			triggerevent.FieldAttributes,
+			triggerevent.FieldPayloadRef,
+		).
+		All(ctx)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
+	if len(chatEvents) == 0 {
+		return optIns, 0, 0, nil, nil
+	}
+
+	directEventIDs := make([]uuid.UUID, 0, len(chatEvents))
+	seenRef := make(map[string]struct{})
+	addDirectEvent := func(ev *ent.TriggerEvent) {
+		directEventIDs = append(directEventIDs, ev.ID)
+		if ref := strings.TrimSpace(ev.PayloadRef); ref != "" {
+			if _, ok := seenRef[ref]; !ok {
+				seenRef[ref] = struct{}{}
+				payloadRefs = append(payloadRefs, ref)
+			}
+		}
+	}
+
+	candidateByConv := make(map[uuid.UUID][]*ent.TriggerEvent)
+	var candidateConvIDs []uuid.UUID
+	for _, ev := range chatEvents {
+		isDirect := false
+		if strings.TrimSpace(ev.Attributes) != "" {
+			var attrs map[string]string
+			if jsonErr := json.Unmarshal([]byte(ev.Attributes), &attrs); jsonErr == nil {
+				if strings.EqualFold(strings.TrimSpace(attrs["conversation_kind"]), "direct") {
+					isDirect = true
+				}
+			}
+		}
+		if isDirect {
+			addDirectEvent(ev)
+			continue
+		}
+		if cid, parseErr := uuid.Parse(strings.TrimSpace(ev.SourceID)); parseErr == nil {
+			if _, exists := candidateByConv[cid]; !exists {
+				candidateConvIDs = append(candidateConvIDs, cid)
+			}
+			candidateByConv[cid] = append(candidateByConv[cid], ev)
+		}
+	}
+
+	// Backstop check: join on conversation kind (including soft-deleted conversations)
+	// in case any direct-conversation event row lacked the conversation_kind attribute.
+	if len(candidateConvIDs) > 0 {
+		directConvIDs, convErr := c.Conversation.Query().
+			Where(
+				conversation.IDIn(candidateConvIDs...),
+				conversation.KindIn("direct", "dm"),
+			).
+			IDs(ctx)
+		if convErr != nil {
+			return 0, 0, 0, nil, convErr
+		}
+		for _, cid := range directConvIDs {
+			for _, ev := range candidateByConv[cid] {
+				addDirectEvent(ev)
+			}
+		}
+	}
+
+	if len(directEventIDs) > 0 {
+		fires, err = c.TriggerFire.Delete().
+			Where(triggerfire.EventIDIn(directEventIDs...)).
+			Exec(ctx)
+		if err != nil {
+			return 0, 0, 0, nil, err
+		}
+		events, err = c.TriggerEvent.Delete().
+			Where(triggerevent.IDIn(directEventIDs...)).
+			Exec(ctx)
+		if err != nil {
+			return 0, 0, 0, nil, err
+		}
+	}
+	return optIns, events, fires, payloadRefs, nil
+}
+
+// ListOrphanChatTriggerDirectOptInProjectIDs returns distinct project IDs
+// referenced by chat_trigger_direct_opt_ins whose project no longer exists.
+func (s *TriggerStore) ListOrphanChatTriggerDirectOptInProjectIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.client.ChatTriggerDirectOptIn.Query().All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	seen := make(map[uuid.UUID]struct{}, len(rows))
+	projIDs := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		if _, ok := seen[r.ProjectID]; !ok {
+			seen[r.ProjectID] = struct{}{}
+			projIDs = append(projIDs, r.ProjectID)
+		}
+	}
+	liveIDs, err := s.client.Project.Query().
+		Where(project.IDIn(projIDs...)).
+		IDs(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	liveSet := make(map[uuid.UUID]struct{}, len(liveIDs))
+	for _, id := range liveIDs {
+		liveSet[id] = struct{}{}
+	}
+	var orphans []string
+	for _, id := range projIDs {
+		if _, ok := liveSet[id]; !ok {
+			orphans = append(orphans, id.String())
+		}
+	}
+	return orphans, nil
 }

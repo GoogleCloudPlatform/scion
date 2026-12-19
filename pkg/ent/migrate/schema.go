@@ -1302,6 +1302,26 @@ var (
 			},
 		},
 	}
+	// ChatTriggerDirectOptInsColumns holds the columns for the "chat_trigger_direct_opt_ins" table.
+	ChatTriggerDirectOptInsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "enabled_by", Type: field.TypeString},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// ChatTriggerDirectOptInsTable holds the schema information for the "chat_trigger_direct_opt_ins" table.
+	ChatTriggerDirectOptInsTable = &schema.Table{
+		Name:       "chat_trigger_direct_opt_ins",
+		Columns:    ChatTriggerDirectOptInsColumns,
+		PrimaryKey: []*schema.Column{ChatTriggerDirectOptInsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "chattriggerdirectoptin_project_id",
+				Unique:  true,
+				Columns: []*schema.Column{ChatTriggerDirectOptInsColumns[1]},
+			},
+		},
+	}
 	// CommandRequestsColumns holds the columns for the "command_requests" table.
 	CommandRequestsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -6512,6 +6532,7 @@ var (
 		ChatRetentionCursorsTable,
 		ChatRetentionRunsTable,
 		ChatTriggerBindingsTable,
+		ChatTriggerDirectOptInsTable,
 		CommandRequestsTable,
 		CommandRunsTable,
 		ConduitPrincipalEpochsTable,
@@ -6713,6 +6734,9 @@ func init() {
 	}
 	ChatTriggerBindingsTable.Annotation = &entsql.Annotation{
 		Table: "chat_trigger_bindings",
+	}
+	ChatTriggerDirectOptInsTable.Annotation = &entsql.Annotation{
+		Table: "chat_trigger_direct_opt_ins",
 	}
 	CommandRequestsTable.Annotation = &entsql.Annotation{
 		Table: "command_requests",

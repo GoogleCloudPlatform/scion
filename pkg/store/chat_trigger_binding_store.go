@@ -29,8 +29,19 @@ type ChatTriggerBinding struct {
 	CreatedAt      time.Time `json:"createdAt"`
 }
 
+// ChatTriggerDirectOptIn records a project-wide opt-in allowing native direct
+// (user <-> agent) conversations for agents in ProjectID to emit chat trigger
+// events when hub.chat_triggers_direct is enabled (ptone/scion#12066).
+type ChatTriggerDirectOptIn struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"projectId"`
+	EnabledBy string    `json:"enabledBy"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // ChatTriggerBindingStore defines persistence operations for conversation
-// trigger bindings (ptone/scion#10048).
+// trigger bindings and project-wide direct-conversation opt-ins
+// (ptone/scion#10048, ptone/scion#12066).
 type ChatTriggerBindingStore interface {
 	CreateChatTriggerBinding(ctx context.Context, b *ChatTriggerBinding) error
 	GetChatTriggerBinding(ctx context.Context, projectID, idOrConversationID string) (*ChatTriggerBinding, error)
@@ -45,6 +56,24 @@ type ChatTriggerBindingStore interface {
 	// that still have a chat_trigger_bindings row whose conversation is missing or
 	// soft-deleted, for retention-sweep reconciliation (triggers-arch H2 ruling).
 	ListOrphanChatTriggerBindingConversationIDs(ctx context.Context) ([]string, error)
+
+	// CreateChatTriggerDirectOptIn records a project-wide direct-conversation
+	// opt-in. Returns ErrAlreadyExists when ProjectID is already opted in.
+	CreateChatTriggerDirectOptIn(ctx context.Context, optIn *ChatTriggerDirectOptIn) error
+	// GetChatTriggerDirectOptIn returns the active direct-conversation opt-in
+	// for ProjectID, or ErrNotFound when the project is not opted in.
+	GetChatTriggerDirectOptIn(ctx context.Context, projectID string) (*ChatTriggerDirectOptIn, error)
+	// DeleteChatTriggerDirectDataForProject idempotently deletes the project's
+	// chat_trigger_direct_opt_ins row and all direct-conversation chat
+	// trigger_events (including soft-deleted conversations) and their
+	// trigger_fires in a single transaction, leaving bound group conversations'
+	// bindings, events, and fires untouched. Returns any non-empty overflow
+	// payload_ref paths from deleted events for post-commit object cleanup.
+	DeleteChatTriggerDirectDataForProject(ctx context.Context, projectID string) (optIns, events, fires int, payloadRefs []string, err error)
+	// ListOrphanChatTriggerDirectOptInProjectIDs returns distinct project IDs
+	// that still have a chat_trigger_direct_opt_ins row whose project no longer
+	// exists, for retention-sweep reconciliation.
+	ListOrphanChatTriggerDirectOptInProjectIDs(ctx context.Context) ([]string, error)
 }
 
 // ChatTriggerBindingStoreProvider is an optional capability accessor for store

@@ -735,6 +735,10 @@ func (r *ReadOnlyStore) CreateChatTriggerBinding(_ context.Context, _ *store.Cha
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CreateChatTriggerDirectOptIn(_ context.Context, _ *store.ChatTriggerDirectOptIn) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CreateCommandRequestPrompt(_ context.Context, _ *store.CommandRequestPromptInput) (*store.CommandRequestPromptResult, error) {
 	return nil, ErrReadOnly
 }
@@ -1117,6 +1121,10 @@ func (r *ReadOnlyStore) DeleteChatTriggerBinding(_ context.Context, _ string, _ 
 
 func (r *ReadOnlyStore) DeleteChatTriggerDataForConversation(_ context.Context, _ string) (int, int, int, error) {
 	return 0, 0, 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteChatTriggerDirectDataForProject(_ context.Context, _ string) (int, int, int, []string, error) {
+	return 0, 0, 0, nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) DeleteConversation(_ context.Context, _ string) error {
@@ -1852,6 +1860,13 @@ func (r *ReadOnlyStore) GetChatTriggerBindingByConversation(p0 context.Context, 
 		return nil, ErrReadOnly
 	}
 	return r.inner.GetChatTriggerBindingByConversation(p0, p1)
+}
+
+func (r *ReadOnlyStore) GetChatTriggerDirectOptIn(p0 context.Context, p1 string) (*store.ChatTriggerDirectOptIn, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetChatTriggerDirectOptIn(p0, p1)
 }
 
 func (r *ReadOnlyStore) GetCommandRequest(p0 context.Context, p1 string) (*store.CommandRequest, error) {
@@ -3958,6 +3973,13 @@ func (r *ReadOnlyStore) ListOrphanChatTriggerBindingConversationIDs(p0 context.C
 		return nil, ErrReadOnly
 	}
 	return r.inner.ListOrphanChatTriggerBindingConversationIDs(p0)
+}
+
+func (r *ReadOnlyStore) ListOrphanChatTriggerDirectOptInProjectIDs(p0 context.Context) ([]string, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListOrphanChatTriggerDirectOptInProjectIDs(p0)
 }
 
 func (r *ReadOnlyStore) ListOrphanedBoundWebhookEndpoints(p0 context.Context, p1 int) ([]store.WebhookEndpoint, error) {

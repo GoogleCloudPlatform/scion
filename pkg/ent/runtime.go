@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerdirectoptin"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -1277,6 +1278,20 @@ func init() {
 	chattriggerbindingDescID := chattriggerbindingFields[0].Descriptor()
 	// chattriggerbinding.DefaultID holds the default value on creation for the id field.
 	chattriggerbinding.DefaultID = chattriggerbindingDescID.Default.(func() uuid.UUID)
+	chattriggerdirectoptinFields := schema.ChatTriggerDirectOptIn{}.Fields()
+	_ = chattriggerdirectoptinFields
+	// chattriggerdirectoptinDescEnabledBy is the schema descriptor for enabled_by field.
+	chattriggerdirectoptinDescEnabledBy := chattriggerdirectoptinFields[2].Descriptor()
+	// chattriggerdirectoptin.EnabledByValidator is a validator for the "enabled_by" field. It is called by the builders before save.
+	chattriggerdirectoptin.EnabledByValidator = chattriggerdirectoptinDescEnabledBy.Validators[0].(func(string) error)
+	// chattriggerdirectoptinDescCreatedAt is the schema descriptor for created_at field.
+	chattriggerdirectoptinDescCreatedAt := chattriggerdirectoptinFields[3].Descriptor()
+	// chattriggerdirectoptin.DefaultCreatedAt holds the default value on creation for the created_at field.
+	chattriggerdirectoptin.DefaultCreatedAt = chattriggerdirectoptinDescCreatedAt.Default.(func() time.Time)
+	// chattriggerdirectoptinDescID is the schema descriptor for id field.
+	chattriggerdirectoptinDescID := chattriggerdirectoptinFields[0].Descriptor()
+	// chattriggerdirectoptin.DefaultID holds the default value on creation for the id field.
+	chattriggerdirectoptin.DefaultID = chattriggerdirectoptinDescID.Default.(func() uuid.UUID)
 	commandrequestFields := schema.CommandRequest{}.Fields()
 	_ = commandrequestFields
 	// commandrequestDescKey is the schema descriptor for key field.
