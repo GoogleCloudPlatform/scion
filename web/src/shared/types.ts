@@ -190,6 +190,22 @@ export interface BrandingSemanticMode {
   primary_text?: string;
 }
 
+export type AgentAvatarSelection = 'off' | 'pocket-bots' | 'mix';
+export type AgentAvatarMotion = 'enabled' | 'disabled';
+
+/**
+ * Canonical resolved agent avatar assignment delivered by the Hub on agent
+ * detail, list, compact graph, and chat member records when Hub agent avatars
+ * are enabled. Note: Phase 1's local renderer types used `finish` for the
+ * palette key; the Hub API uses `palette` canonically.
+ */
+export interface ResolvedAgentAvatar {
+  family: string;
+  version: string;
+  body: string;
+  palette: string;
+}
+
 /**
  * Public Hub branding payload delivered via __SCION_DATA__.branding and
  * GET /api/v1/settings/public. Contains zero boolean fields.
@@ -201,6 +217,8 @@ export interface PublicBranding {
   attribution: 'shown' | 'hidden';
   corners?: 'default' | 'square' | 'rounded';
   fontSans?: string;
+  agentAvatars?: AgentAvatarSelection;
+  agentAvatarMotion?: AgentAvatarMotion;
   logoLight?: string;
   logoDark?: string;
   faviconUrl?: string;
@@ -1277,6 +1295,8 @@ export interface Agent {
   activitySince?: string;
   /** Hub-computed earliest instant the agent becomes due for idle auto-suspend; absent when ineligible or blocked. Set on single-agent GET. */
   idleSuspendAt?: string;
+  /** Resolved Hub-managed agent avatar assignment when Hub agent avatars are enabled; omitted when off or pack missing. */
+  avatar?: ResolvedAgentAvatar | undefined;
   // Backend sends "created"/"updated"; legacy frontend code uses "createdAt"/"updatedAt".
   // Accept both so existing pages and new API responses both work.
   created?: string;
