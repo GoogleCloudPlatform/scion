@@ -4152,6 +4152,18 @@
           "description": "UI sans-serif typeface preset ('default', 'system', 'ibm-plex-sans', 'plus-jakarta-sans', 'dm-sans', 'source-sans-3') or any Google Fonts family name. Monospace (code and terminal) remains JetBrains Mono.",
           "x-env-var": "SCION_SERVER_HUB_BRANDING_FONTSANS"
         },
+        "agent_avatars": {
+          "type": "string",
+          "enum": ["off", "pocket-bots", "mix"],
+          "description": "Hub-wide agent avatar selection mode: 'off' (default on existing Hubs), an installed family ID ('pocket-bots'), or 'mix' across installed families.",
+          "x-env-var": "SCION_SERVER_HUB_BRANDING_AGENTAVATARS"
+        },
+        "agent_avatar_motion": {
+          "type": "string",
+          "enum": ["enabled", "disabled"],
+          "description": "Independent motion preference for animated agent avatar loops ('enabled', default when avatars are on, or 'disabled').",
+          "x-env-var": "SCION_SERVER_HUB_BRANDING_AGENTAVATARMOTION"
+        },
         "logo": {
           "type": "object",
           "description": "Light and dark theme brand logo URIs.",

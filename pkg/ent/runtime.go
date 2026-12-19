@@ -10,6 +10,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstrainthistory"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accesspolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentavatar"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegatedcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegationgrant"
@@ -419,6 +420,46 @@ func init() {
 	agentDescID := agentFields[0].Descriptor()
 	// agent.DefaultID holds the default value on creation for the id field.
 	agent.DefaultID = agentDescID.Default.(func() uuid.UUID)
+	agentavatarFields := schema.AgentAvatar{}.Fields()
+	_ = agentavatarFields
+	// agentavatarDescFamily is the schema descriptor for family field.
+	agentavatarDescFamily := agentavatarFields[3].Descriptor()
+	// agentavatar.FamilyValidator is a validator for the "family" field. It is called by the builders before save.
+	agentavatar.FamilyValidator = agentavatarDescFamily.Validators[0].(func(string) error)
+	// agentavatarDescVersion is the schema descriptor for version field.
+	agentavatarDescVersion := agentavatarFields[4].Descriptor()
+	// agentavatar.VersionValidator is a validator for the "version" field. It is called by the builders before save.
+	agentavatar.VersionValidator = agentavatarDescVersion.Validators[0].(func(string) error)
+	// agentavatarDescBody is the schema descriptor for body field.
+	agentavatarDescBody := agentavatarFields[5].Descriptor()
+	// agentavatar.BodyValidator is a validator for the "body" field. It is called by the builders before save.
+	agentavatar.BodyValidator = agentavatarDescBody.Validators[0].(func(string) error)
+	// agentavatarDescPalette is the schema descriptor for palette field.
+	agentavatarDescPalette := agentavatarFields[6].Descriptor()
+	// agentavatar.PaletteValidator is a validator for the "palette" field. It is called by the builders before save.
+	agentavatar.PaletteValidator = agentavatarDescPalette.Validators[0].(func(string) error)
+	// agentavatarDescSource is the schema descriptor for source field.
+	agentavatarDescSource := agentavatarFields[7].Descriptor()
+	// agentavatar.DefaultSource holds the default value on creation for the source field.
+	agentavatar.DefaultSource = agentavatarDescSource.Default.(string)
+	// agentavatarDescSlotRank is the schema descriptor for slot_rank field.
+	agentavatarDescSlotRank := agentavatarFields[8].Descriptor()
+	// agentavatar.DefaultSlotRank holds the default value on creation for the slot_rank field.
+	agentavatar.DefaultSlotRank = agentavatarDescSlotRank.Default.(int)
+	// agentavatarDescCreatedAt is the schema descriptor for created_at field.
+	agentavatarDescCreatedAt := agentavatarFields[9].Descriptor()
+	// agentavatar.DefaultCreatedAt holds the default value on creation for the created_at field.
+	agentavatar.DefaultCreatedAt = agentavatarDescCreatedAt.Default.(func() time.Time)
+	// agentavatarDescUpdatedAt is the schema descriptor for updated_at field.
+	agentavatarDescUpdatedAt := agentavatarFields[10].Descriptor()
+	// agentavatar.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	agentavatar.DefaultUpdatedAt = agentavatarDescUpdatedAt.Default.(func() time.Time)
+	// agentavatar.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	agentavatar.UpdateDefaultUpdatedAt = agentavatarDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// agentavatarDescID is the schema descriptor for id field.
+	agentavatarDescID := agentavatarFields[0].Descriptor()
+	// agentavatar.DefaultID holds the default value on creation for the id field.
+	agentavatar.DefaultID = agentavatarDescID.Default.(func() uuid.UUID)
 	agentcredentialFields := schema.AgentCredential{}.Fields()
 	_ = agentcredentialFields
 	// agentcredentialDescAgentID is the schema descriptor for agent_id field.

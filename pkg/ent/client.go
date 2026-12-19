@@ -20,6 +20,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstrainthistory"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accesspolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentavatar"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegatedcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegationgrant"
@@ -181,6 +182,8 @@ type Client struct {
 	AccessPolicy *AccessPolicyClient
 	// Agent is the client for interacting with the Agent builders.
 	Agent *AgentClient
+	// AgentAvatar is the client for interacting with the AgentAvatar builders.
+	AgentAvatar *AgentAvatarClient
 	// AgentCredential is the client for interacting with the AgentCredential builders.
 	AgentCredential *AgentCredentialClient
 	// AgentDelegatedCredential is the client for interacting with the AgentDelegatedCredential builders.
@@ -488,6 +491,7 @@ func (c *Client) init() {
 	c.AccessConstraintHistory = NewAccessConstraintHistoryClient(c.config)
 	c.AccessPolicy = NewAccessPolicyClient(c.config)
 	c.Agent = NewAgentClient(c.config)
+	c.AgentAvatar = NewAgentAvatarClient(c.config)
 	c.AgentCredential = NewAgentCredentialClient(c.config)
 	c.AgentDelegatedCredential = NewAgentDelegatedCredentialClient(c.config)
 	c.AgentDelegationGrant = NewAgentDelegationGrantClient(c.config)
@@ -730,6 +734,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		AccessConstraintHistory:       NewAccessConstraintHistoryClient(cfg),
 		AccessPolicy:                  NewAccessPolicyClient(cfg),
 		Agent:                         NewAgentClient(cfg),
+		AgentAvatar:                   NewAgentAvatarClient(cfg),
 		AgentCredential:               NewAgentCredentialClient(cfg),
 		AgentDelegatedCredential:      NewAgentDelegatedCredentialClient(cfg),
 		AgentDelegationGrant:          NewAgentDelegationGrantClient(cfg),
@@ -899,6 +904,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		AccessConstraintHistory:       NewAccessConstraintHistoryClient(cfg),
 		AccessPolicy:                  NewAccessPolicyClient(cfg),
 		Agent:                         NewAgentClient(cfg),
+		AgentAvatar:                   NewAgentAvatarClient(cfg),
 		AgentCredential:               NewAgentCredentialClient(cfg),
 		AgentDelegatedCredential:      NewAgentDelegatedCredentialClient(cfg),
 		AgentDelegationGrant:          NewAgentDelegationGrantClient(cfg),
@@ -1075,13 +1081,13 @@ func (c *Client) Close() error {
 func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
 		c.AccessConstraint, c.AccessConstraintHistory, c.AccessPolicy, c.Agent,
-		c.AgentCredential, c.AgentDelegatedCredential, c.AgentDelegationGrant,
-		c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey, c.AgentLifecycleCursor,
-		c.AgentLifecycleOutbox, c.AgentReadinessStreak, c.AgentRecovery,
-		c.AgentReincarnation, c.AgentServiceAccountAssignment, c.AgentSessionMetrics,
-		c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey, c.AppSnapshot,
-		c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun, c.BrokerSecret,
-		c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
+		c.AgentAvatar, c.AgentCredential, c.AgentDelegatedCredential,
+		c.AgentDelegationGrant, c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey,
+		c.AgentLifecycleCursor, c.AgentLifecycleOutbox, c.AgentReadinessStreak,
+		c.AgentRecovery, c.AgentReincarnation, c.AgentServiceAccountAssignment,
+		c.AgentSessionMetrics, c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey,
+		c.AppSnapshot, c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun,
+		c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
 		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerBinding,
 		c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession,
 		c.Conversation, c.ConversationParticipant, c.Decision, c.DecisionAnswer,
@@ -1126,13 +1132,13 @@ func (c *Client) Use(hooks ...Hook) {
 func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
 		c.AccessConstraint, c.AccessConstraintHistory, c.AccessPolicy, c.Agent,
-		c.AgentCredential, c.AgentDelegatedCredential, c.AgentDelegationGrant,
-		c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey, c.AgentLifecycleCursor,
-		c.AgentLifecycleOutbox, c.AgentReadinessStreak, c.AgentRecovery,
-		c.AgentReincarnation, c.AgentServiceAccountAssignment, c.AgentSessionMetrics,
-		c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey, c.AppSnapshot,
-		c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun, c.BrokerSecret,
-		c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
+		c.AgentAvatar, c.AgentCredential, c.AgentDelegatedCredential,
+		c.AgentDelegationGrant, c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey,
+		c.AgentLifecycleCursor, c.AgentLifecycleOutbox, c.AgentReadinessStreak,
+		c.AgentRecovery, c.AgentReincarnation, c.AgentServiceAccountAssignment,
+		c.AgentSessionMetrics, c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey,
+		c.AppSnapshot, c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun,
+		c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
 		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerBinding,
 		c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession,
 		c.Conversation, c.ConversationParticipant, c.Decision, c.DecisionAnswer,
@@ -1183,6 +1189,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.AccessPolicy.mutate(ctx, m)
 	case *AgentMutation:
 		return c.Agent.mutate(ctx, m)
+	case *AgentAvatarMutation:
+		return c.AgentAvatar.mutate(ctx, m)
 	case *AgentCredentialMutation:
 		return c.AgentCredential.mutate(ctx, m)
 	case *AgentDelegatedCredentialMutation:
@@ -2153,6 +2161,139 @@ func (c *AgentClient) mutate(ctx context.Context, m *AgentMutation) (Value, erro
 		return (&AgentDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown Agent mutation op: %q", m.Op())
+	}
+}
+
+// AgentAvatarClient is a client for the AgentAvatar schema.
+type AgentAvatarClient struct {
+	config
+}
+
+// NewAgentAvatarClient returns a client for the AgentAvatar from the given config.
+func NewAgentAvatarClient(c config) *AgentAvatarClient {
+	return &AgentAvatarClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `agentavatar.Hooks(f(g(h())))`.
+func (c *AgentAvatarClient) Use(hooks ...Hook) {
+	c.hooks.AgentAvatar = append(c.hooks.AgentAvatar, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `agentavatar.Intercept(f(g(h())))`.
+func (c *AgentAvatarClient) Intercept(interceptors ...Interceptor) {
+	c.inters.AgentAvatar = append(c.inters.AgentAvatar, interceptors...)
+}
+
+// Create returns a builder for creating a AgentAvatar entity.
+func (c *AgentAvatarClient) Create() *AgentAvatarCreate {
+	mutation := newAgentAvatarMutation(c.config, OpCreate)
+	return &AgentAvatarCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of AgentAvatar entities.
+func (c *AgentAvatarClient) CreateBulk(builders ...*AgentAvatarCreate) *AgentAvatarCreateBulk {
+	return &AgentAvatarCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *AgentAvatarClient) MapCreateBulk(slice any, setFunc func(*AgentAvatarCreate, int)) *AgentAvatarCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &AgentAvatarCreateBulk{err: fmt.Errorf("calling to AgentAvatarClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*AgentAvatarCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &AgentAvatarCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for AgentAvatar.
+func (c *AgentAvatarClient) Update() *AgentAvatarUpdate {
+	mutation := newAgentAvatarMutation(c.config, OpUpdate)
+	return &AgentAvatarUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *AgentAvatarClient) UpdateOne(_m *AgentAvatar) *AgentAvatarUpdateOne {
+	mutation := newAgentAvatarMutation(c.config, OpUpdateOne, withAgentAvatar(_m))
+	return &AgentAvatarUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *AgentAvatarClient) UpdateOneID(id uuid.UUID) *AgentAvatarUpdateOne {
+	mutation := newAgentAvatarMutation(c.config, OpUpdateOne, withAgentAvatarID(id))
+	return &AgentAvatarUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for AgentAvatar.
+func (c *AgentAvatarClient) Delete() *AgentAvatarDelete {
+	mutation := newAgentAvatarMutation(c.config, OpDelete)
+	return &AgentAvatarDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *AgentAvatarClient) DeleteOne(_m *AgentAvatar) *AgentAvatarDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *AgentAvatarClient) DeleteOneID(id uuid.UUID) *AgentAvatarDeleteOne {
+	builder := c.Delete().Where(agentavatar.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &AgentAvatarDeleteOne{builder}
+}
+
+// Query returns a query builder for AgentAvatar.
+func (c *AgentAvatarClient) Query() *AgentAvatarQuery {
+	return &AgentAvatarQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeAgentAvatar},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a AgentAvatar entity by its id.
+func (c *AgentAvatarClient) Get(ctx context.Context, id uuid.UUID) (*AgentAvatar, error) {
+	return c.Query().Where(agentavatar.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *AgentAvatarClient) GetX(ctx context.Context, id uuid.UUID) *AgentAvatar {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *AgentAvatarClient) Hooks() []Hook {
+	return c.hooks.AgentAvatar
+}
+
+// Interceptors returns the client interceptors.
+func (c *AgentAvatarClient) Interceptors() []Interceptor {
+	return c.inters.AgentAvatar
+}
+
+func (c *AgentAvatarClient) mutate(ctx context.Context, m *AgentAvatarMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&AgentAvatarCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&AgentAvatarUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&AgentAvatarUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&AgentAvatarDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown AgentAvatar mutation op: %q", m.Op())
 	}
 }
 
@@ -22425,10 +22566,10 @@ func (c *WebhookEndpointClient) mutate(ctx context.Context, m *WebhookEndpointMu
 // hooks and interceptors per client, for fast access.
 type (
 	hooks struct {
-		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
-		AgentDelegatedCredential, AgentDelegationGrant, AgentDeliveryHold, AgentHold,
-		AgentIdentityKey, AgentLifecycleCursor, AgentLifecycleOutbox,
-		AgentReadinessStreak, AgentRecovery, AgentReincarnation,
+		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentAvatar,
+		AgentCredential, AgentDelegatedCredential, AgentDelegationGrant,
+		AgentDeliveryHold, AgentHold, AgentIdentityKey, AgentLifecycleCursor,
+		AgentLifecycleOutbox, AgentReadinessStreak, AgentRecovery, AgentReincarnation,
 		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
 		AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch, BrokerJoinToken,
 		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
@@ -22465,10 +22606,10 @@ type (
 		UserTerminalWorkspace, WebhookEndpoint []ent.Hook
 	}
 	inters struct {
-		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
-		AgentDelegatedCredential, AgentDelegationGrant, AgentDeliveryHold, AgentHold,
-		AgentIdentityKey, AgentLifecycleCursor, AgentLifecycleOutbox,
-		AgentReadinessStreak, AgentRecovery, AgentReincarnation,
+		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentAvatar,
+		AgentCredential, AgentDelegatedCredential, AgentDelegationGrant,
+		AgentDeliveryHold, AgentHold, AgentIdentityKey, AgentLifecycleCursor,
+		AgentLifecycleOutbox, AgentReadinessStreak, AgentRecovery, AgentReincarnation,
 		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
 		AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch, BrokerJoinToken,
 		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,

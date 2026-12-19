@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentavatar"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdeliveryhold"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentidentitykey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreadinessstreak"
@@ -121,6 +122,7 @@ type CompositeStore struct {
 	*AgentCredentialStore
 	*AgentDelegationStore
 	*AgentIdentityKeyStore
+	*AgentAvatarStore
 	*MutationAuditStore
 	*QuotaStore
 	*AccessConstraintStore
@@ -393,6 +395,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		AgentCredentialStore:           NewAgentCredentialStore(client),
 		AgentDelegationStore:           NewAgentDelegationStore(client),
 		AgentIdentityKeyStore:          NewAgentIdentityKeyStore(client),
+		AgentAvatarStore:               NewAgentAvatarStore(client),
 		MutationAuditStore:             NewMutationAuditStore(client),
 		QuotaStore:                     NewQuotaStore(client),
 		AccessConstraintStore:          NewAccessConstraintStore(client),
@@ -522,6 +525,9 @@ func (c *CompositeStore) deleteAgentDependents(ctx context.Context, id string) e
 	// agent's keys stay reserved forever — including its own slug, which
 	// then blocks renaming any agent later created with that same slug.
 	if err := c.DeleteAgentIdentityKeys(ctx, id); err != nil {
+		return err
+	}
+	if err := c.DeleteAgentAvatars(ctx, id); err != nil {
 		return err
 	}
 	// agent_recovery and agent_delivery_holds are keyed by the agent ID with no
@@ -680,6 +686,10 @@ func (c *CompositeStore) DeleteProject(ctx context.Context, id string) error {
 	// explicit or a deleted project's keys stay reserved forever.
 	if _, err := c.client.AgentIdentityKey.Delete().
 		Where(agentidentitykey.ProjectIDEQ(uid)).Exec(ctx); err != nil {
+		return err
+	}
+	if _, err := c.client.AgentAvatar.Delete().
+		Where(agentavatar.ProjectIDEQ(uid)).Exec(ctx); err != nil {
 		return err
 	}
 	// thread_groups and thread_group_members carry project_id as a plain
@@ -952,6 +962,10 @@ func (c *CompositeStore) purgeDeletedAgents(ctx context.Context, cutoff time.Tim
 		if len(removedIDs) > 0 {
 			if _, err := tx.AgentIdentityKey.Delete().
 				Where(agentidentitykey.AgentIDIn(removedIDs...)).Exec(ctx); err != nil {
+				return 0, err
+			}
+			if _, err := tx.AgentAvatar.Delete().
+				Where(agentavatar.AgentIDIn(removedIDs...)).Exec(ctx); err != nil {
 				return 0, err
 			}
 			removed := make([]string, 0, len(removedIDs))

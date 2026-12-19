@@ -135,6 +135,8 @@ var layer1RoundTripSamples = map[string]string{
 	"server.hub.branding.attribution":                  `"hidden"`,
 	"server.hub.branding.corners":                      `"square"`,
 	"server.hub.branding.font_sans":                    `"ibm-plex-sans"`,
+	"server.hub.branding.agent_avatars":                `"pocket-bots"`,
+	"server.hub.branding.agent_avatar_motion":          `"disabled"`,
 	"server.hub.branding.logo":                         `{"light":"https://cdn.example.com/logo.svg"}`,
 	"server.hub.branding.logo.light":                   `"https://cdn.example.com/logo-light.svg"`,
 	"server.hub.branding.logo.dark":                    `"https://cdn.example.com/logo-dark.svg"`,

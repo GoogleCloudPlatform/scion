@@ -17,6 +17,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstrainthistory"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accesspolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentavatar"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegatedcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegationgrant"
@@ -183,6 +184,7 @@ const (
 	TypeAccessConstraintHistory       = "AccessConstraintHistory"
 	TypeAccessPolicy                  = "AccessPolicy"
 	TypeAgent                         = "Agent"
+	TypeAgentAvatar                   = "AgentAvatar"
 	TypeAgentCredential               = "AgentCredential"
 	TypeAgentDelegatedCredential      = "AgentDelegatedCredential"
 	TypeAgentDelegationGrant          = "AgentDelegationGrant"
@@ -13315,6 +13317,860 @@ func (m *AgentMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown Agent edge %s", name)
+}
+
+// AgentAvatarMutation represents an operation that mutates the AgentAvatar nodes in the graph.
+type AgentAvatarMutation struct {
+	config
+	op            Op
+	typ           string
+	id            *uuid.UUID
+	agent_id      *uuid.UUID
+	project_id    *uuid.UUID
+	family        *string
+	version       *string
+	body          *string
+	palette       *string
+	source        *string
+	slot_rank     *int
+	addslot_rank  *int
+	created_at    *time.Time
+	updated_at    *time.Time
+	clearedFields map[string]struct{}
+	done          bool
+	oldValue      func(context.Context) (*AgentAvatar, error)
+	predicates    []predicate.AgentAvatar
+}
+
+var _ ent.Mutation = (*AgentAvatarMutation)(nil)
+
+// agentavatarOption allows management of the mutation configuration using functional options.
+type agentavatarOption func(*AgentAvatarMutation)
+
+// newAgentAvatarMutation creates new mutation for the AgentAvatar entity.
+func newAgentAvatarMutation(c config, op Op, opts ...agentavatarOption) *AgentAvatarMutation {
+	m := &AgentAvatarMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeAgentAvatar,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withAgentAvatarID sets the ID field of the mutation.
+func withAgentAvatarID(id uuid.UUID) agentavatarOption {
+	return func(m *AgentAvatarMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *AgentAvatar
+		)
+		m.oldValue = func(ctx context.Context) (*AgentAvatar, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().AgentAvatar.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withAgentAvatar sets the old AgentAvatar of the mutation.
+func withAgentAvatar(node *AgentAvatar) agentavatarOption {
+	return func(m *AgentAvatarMutation) {
+		m.oldValue = func(context.Context) (*AgentAvatar, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m AgentAvatarMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m AgentAvatarMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of AgentAvatar entities.
+func (m *AgentAvatarMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *AgentAvatarMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *AgentAvatarMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().AgentAvatar.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetAgentID sets the "agent_id" field.
+func (m *AgentAvatarMutation) SetAgentID(u uuid.UUID) {
+	m.agent_id = &u
+}
+
+// AgentID returns the value of the "agent_id" field in the mutation.
+func (m *AgentAvatarMutation) AgentID() (r uuid.UUID, exists bool) {
+	v := m.agent_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAgentID returns the old "agent_id" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldAgentID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAgentID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAgentID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAgentID: %w", err)
+	}
+	return oldValue.AgentID, nil
+}
+
+// ResetAgentID resets all changes to the "agent_id" field.
+func (m *AgentAvatarMutation) ResetAgentID() {
+	m.agent_id = nil
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *AgentAvatarMutation) SetProjectID(u uuid.UUID) {
+	m.project_id = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *AgentAvatarMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *AgentAvatarMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetFamily sets the "family" field.
+func (m *AgentAvatarMutation) SetFamily(s string) {
+	m.family = &s
+}
+
+// Family returns the value of the "family" field in the mutation.
+func (m *AgentAvatarMutation) Family() (r string, exists bool) {
+	v := m.family
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFamily returns the old "family" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldFamily(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFamily is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFamily requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFamily: %w", err)
+	}
+	return oldValue.Family, nil
+}
+
+// ResetFamily resets all changes to the "family" field.
+func (m *AgentAvatarMutation) ResetFamily() {
+	m.family = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *AgentAvatarMutation) SetVersion(s string) {
+	m.version = &s
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *AgentAvatarMutation) Version() (r string, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *AgentAvatarMutation) ResetVersion() {
+	m.version = nil
+}
+
+// SetBody sets the "body" field.
+func (m *AgentAvatarMutation) SetBody(s string) {
+	m.body = &s
+}
+
+// Body returns the value of the "body" field in the mutation.
+func (m *AgentAvatarMutation) Body() (r string, exists bool) {
+	v := m.body
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBody returns the old "body" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldBody(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBody is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBody requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBody: %w", err)
+	}
+	return oldValue.Body, nil
+}
+
+// ResetBody resets all changes to the "body" field.
+func (m *AgentAvatarMutation) ResetBody() {
+	m.body = nil
+}
+
+// SetPalette sets the "palette" field.
+func (m *AgentAvatarMutation) SetPalette(s string) {
+	m.palette = &s
+}
+
+// Palette returns the value of the "palette" field in the mutation.
+func (m *AgentAvatarMutation) Palette() (r string, exists bool) {
+	v := m.palette
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPalette returns the old "palette" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldPalette(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPalette is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPalette requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPalette: %w", err)
+	}
+	return oldValue.Palette, nil
+}
+
+// ResetPalette resets all changes to the "palette" field.
+func (m *AgentAvatarMutation) ResetPalette() {
+	m.palette = nil
+}
+
+// SetSource sets the "source" field.
+func (m *AgentAvatarMutation) SetSource(s string) {
+	m.source = &s
+}
+
+// Source returns the value of the "source" field in the mutation.
+func (m *AgentAvatarMutation) Source() (r string, exists bool) {
+	v := m.source
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSource returns the old "source" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldSource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSource: %w", err)
+	}
+	return oldValue.Source, nil
+}
+
+// ResetSource resets all changes to the "source" field.
+func (m *AgentAvatarMutation) ResetSource() {
+	m.source = nil
+}
+
+// SetSlotRank sets the "slot_rank" field.
+func (m *AgentAvatarMutation) SetSlotRank(i int) {
+	m.slot_rank = &i
+	m.addslot_rank = nil
+}
+
+// SlotRank returns the value of the "slot_rank" field in the mutation.
+func (m *AgentAvatarMutation) SlotRank() (r int, exists bool) {
+	v := m.slot_rank
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSlotRank returns the old "slot_rank" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldSlotRank(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSlotRank is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSlotRank requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSlotRank: %w", err)
+	}
+	return oldValue.SlotRank, nil
+}
+
+// AddSlotRank adds i to the "slot_rank" field.
+func (m *AgentAvatarMutation) AddSlotRank(i int) {
+	if m.addslot_rank != nil {
+		*m.addslot_rank += i
+	} else {
+		m.addslot_rank = &i
+	}
+}
+
+// AddedSlotRank returns the value that was added to the "slot_rank" field in this mutation.
+func (m *AgentAvatarMutation) AddedSlotRank() (r int, exists bool) {
+	v := m.addslot_rank
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSlotRank resets all changes to the "slot_rank" field.
+func (m *AgentAvatarMutation) ResetSlotRank() {
+	m.slot_rank = nil
+	m.addslot_rank = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *AgentAvatarMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *AgentAvatarMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *AgentAvatarMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *AgentAvatarMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *AgentAvatarMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *AgentAvatarMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the AgentAvatarMutation builder.
+func (m *AgentAvatarMutation) Where(ps ...predicate.AgentAvatar) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the AgentAvatarMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *AgentAvatarMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.AgentAvatar, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *AgentAvatarMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *AgentAvatarMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (AgentAvatar).
+func (m *AgentAvatarMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *AgentAvatarMutation) Fields() []string {
+	fields := make([]string, 0, 10)
+	if m.agent_id != nil {
+		fields = append(fields, agentavatar.FieldAgentID)
+	}
+	if m.project_id != nil {
+		fields = append(fields, agentavatar.FieldProjectID)
+	}
+	if m.family != nil {
+		fields = append(fields, agentavatar.FieldFamily)
+	}
+	if m.version != nil {
+		fields = append(fields, agentavatar.FieldVersion)
+	}
+	if m.body != nil {
+		fields = append(fields, agentavatar.FieldBody)
+	}
+	if m.palette != nil {
+		fields = append(fields, agentavatar.FieldPalette)
+	}
+	if m.source != nil {
+		fields = append(fields, agentavatar.FieldSource)
+	}
+	if m.slot_rank != nil {
+		fields = append(fields, agentavatar.FieldSlotRank)
+	}
+	if m.created_at != nil {
+		fields = append(fields, agentavatar.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, agentavatar.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *AgentAvatarMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case agentavatar.FieldAgentID:
+		return m.AgentID()
+	case agentavatar.FieldProjectID:
+		return m.ProjectID()
+	case agentavatar.FieldFamily:
+		return m.Family()
+	case agentavatar.FieldVersion:
+		return m.Version()
+	case agentavatar.FieldBody:
+		return m.Body()
+	case agentavatar.FieldPalette:
+		return m.Palette()
+	case agentavatar.FieldSource:
+		return m.Source()
+	case agentavatar.FieldSlotRank:
+		return m.SlotRank()
+	case agentavatar.FieldCreatedAt:
+		return m.CreatedAt()
+	case agentavatar.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *AgentAvatarMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case agentavatar.FieldAgentID:
+		return m.OldAgentID(ctx)
+	case agentavatar.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case agentavatar.FieldFamily:
+		return m.OldFamily(ctx)
+	case agentavatar.FieldVersion:
+		return m.OldVersion(ctx)
+	case agentavatar.FieldBody:
+		return m.OldBody(ctx)
+	case agentavatar.FieldPalette:
+		return m.OldPalette(ctx)
+	case agentavatar.FieldSource:
+		return m.OldSource(ctx)
+	case agentavatar.FieldSlotRank:
+		return m.OldSlotRank(ctx)
+	case agentavatar.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case agentavatar.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown AgentAvatar field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AgentAvatarMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case agentavatar.FieldAgentID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAgentID(v)
+		return nil
+	case agentavatar.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case agentavatar.FieldFamily:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFamily(v)
+		return nil
+	case agentavatar.FieldVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case agentavatar.FieldBody:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBody(v)
+		return nil
+	case agentavatar.FieldPalette:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPalette(v)
+		return nil
+	case agentavatar.FieldSource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSource(v)
+		return nil
+	case agentavatar.FieldSlotRank:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSlotRank(v)
+		return nil
+	case agentavatar.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case agentavatar.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AgentAvatar field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *AgentAvatarMutation) AddedFields() []string {
+	var fields []string
+	if m.addslot_rank != nil {
+		fields = append(fields, agentavatar.FieldSlotRank)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *AgentAvatarMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case agentavatar.FieldSlotRank:
+		return m.AddedSlotRank()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AgentAvatarMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case agentavatar.FieldSlotRank:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSlotRank(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AgentAvatar numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *AgentAvatarMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *AgentAvatarMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *AgentAvatarMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown AgentAvatar nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *AgentAvatarMutation) ResetField(name string) error {
+	switch name {
+	case agentavatar.FieldAgentID:
+		m.ResetAgentID()
+		return nil
+	case agentavatar.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case agentavatar.FieldFamily:
+		m.ResetFamily()
+		return nil
+	case agentavatar.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case agentavatar.FieldBody:
+		m.ResetBody()
+		return nil
+	case agentavatar.FieldPalette:
+		m.ResetPalette()
+		return nil
+	case agentavatar.FieldSource:
+		m.ResetSource()
+		return nil
+	case agentavatar.FieldSlotRank:
+		m.ResetSlotRank()
+		return nil
+	case agentavatar.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case agentavatar.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown AgentAvatar field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *AgentAvatarMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *AgentAvatarMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *AgentAvatarMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *AgentAvatarMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *AgentAvatarMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *AgentAvatarMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *AgentAvatarMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown AgentAvatar unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *AgentAvatarMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown AgentAvatar edge %s", name)
 }
 
 // AgentCredentialMutation represents an operation that mutates the AgentCredential nodes in the graph.

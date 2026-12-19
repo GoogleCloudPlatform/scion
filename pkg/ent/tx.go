@@ -20,6 +20,8 @@ type Tx struct {
 	AccessPolicy *AccessPolicyClient
 	// Agent is the client for interacting with the Agent builders.
 	Agent *AgentClient
+	// AgentAvatar is the client for interacting with the AgentAvatar builders.
+	AgentAvatar *AgentAvatarClient
 	// AgentCredential is the client for interacting with the AgentCredential builders.
 	AgentCredential *AgentCredentialClient
 	// AgentDelegatedCredential is the client for interacting with the AgentDelegatedCredential builders.
@@ -447,6 +449,7 @@ func (tx *Tx) init() {
 	tx.AccessConstraintHistory = NewAccessConstraintHistoryClient(tx.config)
 	tx.AccessPolicy = NewAccessPolicyClient(tx.config)
 	tx.Agent = NewAgentClient(tx.config)
+	tx.AgentAvatar = NewAgentAvatarClient(tx.config)
 	tx.AgentCredential = NewAgentCredentialClient(tx.config)
 	tx.AgentDelegatedCredential = NewAgentDelegatedCredentialClient(tx.config)
 	tx.AgentDelegationGrant = NewAgentDelegationGrantClient(tx.config)
