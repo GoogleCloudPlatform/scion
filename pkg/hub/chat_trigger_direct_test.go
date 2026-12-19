@@ -585,11 +585,10 @@ func TestChatTriggerDirect_EmitNegativeGates_And_StoreReadCounts(t *testing.T) {
 		agentReads.Add(1)
 		return env.store.GetAgent(ctx, id)
 	}
-	countedSrv := *env.srv
-	countedSrv.store = hooked
+	countedSrv := &Server{store: hooked, experiments: env.srv.experiments}
 
 	// 1. Experiment OFF: unbound group = 1 read; bound group = 2 reads; direct = 1 read (0 opt-in reads, SEC3-2.1).
-	setDirectTriggerExperiments(t, &countedSrv, true, true, false, true)
+	setDirectTriggerExperiments(t, countedSrv, true, true, false, true)
 
 	resetCounts()
 	countedSrv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
@@ -620,7 +619,7 @@ func TestChatTriggerDirect_EmitNegativeGates_And_StoreReadCounts(t *testing.T) {
 	assert.Equal(t, int32(0), optInReads.Load(), "SEC3-2.1: zero opt-in reads when hub.chat_triggers_direct is off")
 
 	// 2. Experiment ON, project NOT opted in: 1 binding + 1 conv + 1 opt-in = 3 gate reads, 0 GetAgent reads.
-	setDirectTriggerExperiments(t, &countedSrv, true, true, true, true)
+	setDirectTriggerExperiments(t, countedSrv, true, true, true, true)
 	resetCounts()
 	countedSrv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
 		ProjectID: env.projA.ID, ConversationID: dmConv.ID, MessageID: uuid.NewString(),
