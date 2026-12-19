@@ -342,6 +342,20 @@ func (s *Server) handleRuntimeBrokerRoutes(w http.ResponseWriter, r *http.Reques
 			s.handleBrokerAgentDeliver(w, r, brokerID, agentID)
 			return
 		}
+		// The broker's interactive artifact app reference Conduit callback
+		// (ptone/scion#12159), POST .../agents/{agentId}/deliver-app-reference.
+		if agentID, ok := strings.CutSuffix(agentPath, "/deliver-app-reference"); ok {
+			if agentID == "" || strings.Contains(agentID, "/") {
+				NotFound(w, "Agent")
+				return
+			}
+			if r.Method != http.MethodPost {
+				MethodNotAllowed(w, http.MethodPost)
+				return
+			}
+			handleBrokerAgentDeliverAppReference(s, w, r, brokerID, agentID)
+			return
+		}
 		// The broker-self signed workspace download, POST
 		// .../agents/{agentId}/workspace-download, with the same segment
 		// rules as the launch report.

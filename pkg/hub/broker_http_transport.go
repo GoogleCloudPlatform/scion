@@ -30,10 +30,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -652,6 +654,73 @@ func (t *brokerHTTPTransport) ExecuteKeys(ctx context.Context, brokerID, brokerE
 		return agentkeys.BrokerResult{}, fmt.Errorf("keys: failed to read broker response: %w", err)
 	}
 	return decodeBrokerKeysResponse(resp.StatusCode, respBody, req.OperationID)
+}
+
+// DispatchArtifactAppReference sends a typed POST /api/v1/agents/{agent}/app-reference
+// request over authenticated HTTP (single attempt, no redirects, bounded response).
+func (t *brokerHTTPTransport) DispatchArtifactAppReference(ctx context.Context, brokerID, brokerEndpoint, agentSlug string, ref artifactapps.AppReferenceDelivery) (artifactapps.DeliveryOutcome, error) {
+	if brokerEndpoint == "" || !strings.Contains(brokerEndpoint, "://") {
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+	if err := brokerEndpointTransportError(brokerID, brokerEndpoint); err != nil {
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+
+	wireReq := agentcontrol.BrokerAppReferenceRequest{
+		V:          ref.V,
+		ProjectID:  ref.ProjectID,
+		AgentID:    ref.AgentID,
+		RunID:      ref.RunID,
+		ArtifactID: ref.ArtifactID,
+		RequestID:  ref.RequestID,
+		DeliveryID: ref.DeliveryID,
+		LeaseID:    ref.LeaseID,
+		ExpiresAt:  ref.ExpiresAt.UTC(),
+	}
+	body, err := json.Marshal(wireReq)
+	if err != nil || len(body) > agentcontrol.MaxAppReferenceRequestBytes {
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+
+	endpoint := fmt.Sprintf("%s/api/v1/agents/%s/%s?projectId=%s",
+		strings.TrimSuffix(brokerEndpoint, "/"),
+		url.PathEscape(agentSlug),
+		api.AgentActionAppReference,
+		url.QueryEscape(ref.ProjectID),
+	)
+	endpoint = withRecordedRuntimeURL(ctx, endpoint)
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if t.signer != nil {
+		if err := t.signer.Sign(ctx, httpReq, brokerID); err != nil {
+			return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+		}
+	}
+	httpReq.GetBody = nil
+
+	var gotConn atomic.Bool
+	httpReq = httpReq.WithContext(httptrace.WithClientTrace(httpReq.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
+	}))
+
+	resp, err := t.keysClient.Do(httpReq)
+	if err != nil {
+		if !gotConn.Load() {
+			return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+		}
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryAmbiguous}, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, agentcontrol.MaxAppReferenceRequestBytes))
+	if err != nil {
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryAmbiguous}, nil
+	}
+	return artifactapps.DecodeBrokerAppReferenceOutcome(resp.StatusCode, respBody)
 }
 
 // classifyKeysSendError turns a transport-level send failure into

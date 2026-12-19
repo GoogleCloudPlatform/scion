@@ -89,6 +89,9 @@ type DeliverOptions struct {
 	FileOwnerGID int
 	// IsBusy overrides local agent-info.json and hook-event busy detection (tests).
 	IsBusy func() bool
+	// RunID optionally pins the current agent run ID verified by
+	// deliver-app-reference; when empty, SCION_RUN_ID from Getenv is used.
+	RunID string
 }
 
 // deliverRoute serves deliver-message. One flush runs at a time; a second
@@ -109,10 +112,12 @@ type deliverRoute struct {
 	fileOwnerUID      int
 	fileOwnerGID      int
 	isBusy            func() bool
+	runID             string
 	bufSeq            atomic.Uint64
 	mu                sync.Mutex
 	running           string // key of the running flush, "" when idle
 	finished          *deliverStore
+	appFinished       *appRefReplayStore
 }
 
 func newDeliverRoute(o DeliverOptions) *deliverRoute {
@@ -135,6 +140,7 @@ func newDeliverRoute(o DeliverOptions) *deliverRoute {
 		fileOwnerUID:      o.FileOwnerUID,
 		fileOwnerGID:      o.FileOwnerGID,
 		isBusy:            o.IsBusy,
+		runID:             o.RunID,
 	}
 	if d.now == nil {
 		d.now = time.Now
@@ -143,6 +149,7 @@ func newDeliverRoute(o DeliverOptions) *deliverRoute {
 		d.getenv = os.Getenv
 	}
 	d.finished = newDeliverStore(deliverStoreMax, deliverStoreTTL, d.now)
+	d.appFinished = newAppRefReplayStore(deliverStoreMax, agentcontrol.AppReferenceReplayTTL, d.now)
 	return d
 }
 

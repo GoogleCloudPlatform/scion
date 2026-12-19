@@ -215,6 +215,7 @@ func (s *Server) artifactsHandler() http.Handler {
 	appDisp := artifactapps.NewDispatcher(artifactapps.Deps{
 		ArtifactStore:  s.ArtifactStore,
 		FeatureEnabled: func() bool { return s.experimentEnabled(experiments.ArtifactsApps) },
+		Transport:      newArtifactAppTransport(s),
 		RevalidateViewer: func(ctx context.Context, projectID, ownerAgentID string, snap artifacts.AppAuthoritySnapshot) (bool, error) {
 			return revalidateDeferredAppViewer(ctx, s, projectID, ownerAgentID, snap)
 		},

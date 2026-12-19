@@ -25,12 +25,15 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
 	"github.com/google/uuid"
@@ -344,6 +347,50 @@ func (c *ControlChannelBrokerClient) ExecuteKeys(ctx context.Context, brokerID, 
 		return agentkeys.BrokerResult{}, fmt.Errorf("keys: control channel dispatch failed: %w", err)
 	}
 	return decodeBrokerKeysResponse(resp.StatusCode, resp.Body, req.OperationID)
+}
+
+// DispatchArtifactAppReference sends a typed POST /api/v1/agents/{agent}/app-reference
+// request over the broker's control channel.
+func (c *ControlChannelBrokerClient) DispatchArtifactAppReference(ctx context.Context, brokerID, brokerEndpoint, agentSlug string, ref artifactapps.AppReferenceDelivery) (artifactapps.DeliveryOutcome, error) {
+	_ = brokerEndpoint
+	if !c.manager.IsConnected(brokerID) {
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+
+	wireReq := agentcontrol.BrokerAppReferenceRequest{
+		V:          ref.V,
+		ProjectID:  ref.ProjectID,
+		AgentID:    ref.AgentID,
+		RunID:      ref.RunID,
+		ArtifactID: ref.ArtifactID,
+		RequestID:  ref.RequestID,
+		DeliveryID: ref.DeliveryID,
+		LeaseID:    ref.LeaseID,
+		ExpiresAt:  ref.ExpiresAt.UTC(),
+	}
+	body, err := json.Marshal(wireReq)
+	if err != nil || len(body) > agentcontrol.MaxAppReferenceRequestBytes {
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+
+	path := fmt.Sprintf("/api/v1/agents/%s/%s", url.PathEscape(agentSlug), api.AgentActionAppReference)
+	query := "projectId=" + url.QueryEscape(ref.ProjectID)
+	query = withRecordedRuntimeQuery(ctx, query)
+
+	if err := checkBodySize(http.MethodPost, path, body); err != nil {
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+	headers, err := c.buildRequestHeaders(ctx, brokerID, http.MethodPost, path, query, body)
+	if err != nil {
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+
+	envelope := wsprotocol.NewRequestEnvelope(uuid.New().String(), http.MethodPost, path, query, headers, body)
+	resp, err := c.manager.TunnelRequest(ctx, brokerID, envelope)
+	if err != nil {
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryAmbiguous}, nil
+	}
+	return artifactapps.DecodeBrokerAppReferenceOutcome(resp.StatusCode, resp.Body)
 }
 
 // CheckAgentPrompt checks if an agent has a non-empty prompt.md file via control channel.
@@ -1020,6 +1067,28 @@ func (c *HybridBrokerClient) ExecuteKeys(ctx context.Context, brokerID, brokerEn
 		return keysHTTP.ExecuteKeys(ctx, brokerID, brokerEndpoint, agentSlug, req)
 	default:
 		return agentkeys.BrokerResult{}, fmt.Errorf("%w: no immediate route to broker %s (routeForward/undeliverable)", agentkeys.ErrNotDispatched, brokerID)
+	}
+}
+
+// DispatchArtifactAppReference dispatches a typed app-reference request using
+// HybridBrokerClient.route(): routeLocal uses the control-channel tunnel,
+// routeHTTP uses the authenticated HTTP broker client, and forward-only or
+// undeliverable replicas yield the claim (DeliveryDeferred) with no cross-node
+// broker_dispatch message queue.
+func (c *HybridBrokerClient) DispatchArtifactAppReference(ctx context.Context, brokerID, brokerEndpoint, agentSlug string, ref artifactapps.AppReferenceDelivery) (artifactapps.DeliveryOutcome, error) {
+	switch c.route(ctx, brokerID, brokerEndpoint) {
+	case routeLocal:
+		return c.controlChannel.DispatchArtifactAppReference(ctx, brokerID, brokerEndpoint, agentSlug, ref)
+	case routeHTTP:
+		appHTTP, ok := c.httpClient.(artifactapps.AppReferenceBrokerClient)
+		if !ok {
+			return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+		}
+		return appHTTP.DispatchArtifactAppReference(ctx, brokerID, brokerEndpoint, agentSlug, ref)
+	default:
+		// routeForward or routeUndeliverable: yield claim without cross-node
+		// broker_dispatch queuing.
+		return artifactapps.DeliveryOutcome{Kind: artifactapps.DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
 	}
 }
 

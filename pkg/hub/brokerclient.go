@@ -20,6 +20,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -78,6 +79,13 @@ func (c *AuthenticatedBrokerClient) MessageAgent(ctx context.Context, brokerID, 
 // agentkeys.BrokerClient.
 func (c *AuthenticatedBrokerClient) ExecuteKeys(ctx context.Context, brokerID, brokerEndpoint, agentSlug string, req agentkeys.BrokerRequest) (agentkeys.BrokerResult, error) {
 	return c.transport.ExecuteKeys(ctx, brokerID, brokerEndpoint, agentSlug, req)
+}
+
+// DispatchArtifactAppReference dispatches a typed app-reference request to a
+// remote runtime broker with HMAC authentication. Implements
+// artifactapps.AppReferenceBrokerClient.
+func (c *AuthenticatedBrokerClient) DispatchArtifactAppReference(ctx context.Context, brokerID, brokerEndpoint, agentSlug string, ref artifactapps.AppReferenceDelivery) (artifactapps.DeliveryOutcome, error) {
+	return c.transport.DispatchArtifactAppReference(ctx, brokerID, brokerEndpoint, agentSlug, ref)
 }
 
 // CheckAgentPrompt checks if an agent has a non-empty prompt.md file on a remote runtime broker.

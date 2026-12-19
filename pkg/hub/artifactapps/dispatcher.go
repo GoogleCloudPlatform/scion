@@ -104,6 +104,13 @@ func (d *Dispatcher) getTransport() AppReferenceTransport {
 	return t
 }
 
+// ResolveTarget delegates to the installed AppReferenceTransport so admission
+// checks can verify target running state and negotiated broker/agent
+// compatibility before admitting a request.
+func (d *Dispatcher) ResolveTarget(ctx context.Context, projectID, agentID string) (TargetPlacement, error) {
+	return d.getTransport().ResolveTarget(ctx, projectID, agentID)
+}
+
 func (d *Dispatcher) now() time.Time {
 	if d.deps.Now != nil {
 		return d.deps.Now().UTC()
@@ -126,6 +133,12 @@ func (d *Dispatcher) notifyChanged(requestID string) {
 	if d.deps.OnRequestChanged != nil && requestID != "" {
 		d.deps.OnRequestChanged(requestID)
 	}
+}
+
+// NotifyChanged notifies any waiting viewer long-pollers that requestID
+// advanced its revision.
+func (d *Dispatcher) NotifyChanged(requestID string) {
+	d.notifyChanged(requestID)
 }
 
 func (d *Dispatcher) auditLog(ctx context.Context, principalID, operation, action, disposition string) {

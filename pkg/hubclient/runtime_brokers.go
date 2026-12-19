@@ -76,6 +76,12 @@ type RuntimeBrokerService interface {
 	// for a transport failure, with status 0.
 	DeliverMessage(ctx context.Context, brokerID, agentID string, req *agentcontrol.DeliverRequest) (int, agentcontrol.DeliverResponse, error)
 
+	// DeliverAppReference asks the hub to relay one opaque interactive artifact
+	// app reference to the agent over its Conduit session (ptone/scion#12159).
+	// Sent once with no transport retry. Returns HTTP status, typed {outcome}
+	// response, and transport error (if any).
+	DeliverAppReference(ctx context.Context, brokerID, agentID string, req *agentcontrol.BrokerAppReferenceRequest) (int, agentcontrol.AppReferenceResponse, error)
+
 	// ReportAgentLaunch sends one broker->hub launch report (design
 	// t1-async-create-v11.md §3.2, §7 P1b-1): a claim, checkpoint, progress
 	// update, keepalive, or terminal (succeeded/failed) for an async-launch
@@ -775,6 +781,23 @@ func (s *runtimeBrokerService) DeliverMessage(ctx context.Context, brokerID, age
 		return 0, agentcontrol.DeliverResponse{}, fmt.Errorf("read deliver answer: %w", err)
 	}
 	out, _ := agentcontrol.DecodeDeliverResponse(body)
+	return resp.StatusCode, out, nil
+}
+
+// DeliverAppReference posts one opaque app-reference Conduit callback to the hub.
+func (s *runtimeBrokerService) DeliverAppReference(ctx context.Context, brokerID, agentID string, req *agentcontrol.BrokerAppReferenceRequest) (int, agentcontrol.AppReferenceResponse, error) {
+	path := "/api/v1/runtime-brokers/" + url.PathEscape(brokerID) + "/agents/" + url.PathEscape(agentID) + "/deliver-app-reference"
+	ctx = apiclient.WithRequestTimeout(ctx, agentcontrol.AppReferenceBrokerTimeout)
+	resp, err := s.c.postNoRetry(ctx, path, req, nil)
+	if err != nil {
+		return 0, agentcontrol.AppReferenceResponse{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
+	if err != nil {
+		return 0, agentcontrol.AppReferenceResponse{}, fmt.Errorf("read deliver-app-reference answer: %w", err)
+	}
+	out, _ := agentcontrol.DecodeAppReferenceResponse(body)
 	return resp.StatusCode, out, nil
 }
 

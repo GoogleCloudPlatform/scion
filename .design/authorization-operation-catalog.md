@@ -540,6 +540,7 @@
 - [broker.heartbeat](#brokerheartbeat) — Record a broker heartbeat: broker liveness and the state of the agents it runs. The broker sends its own; a user needs an interactive session and broker.update on the broker from a role binding (the owner relationship does not apply)
 - [broker.agent.launchreport](#brokeragentlaunchreport) — Record a broker's launch report for an agent it runs
 - [broker.agent.deliver](#brokeragentdeliver) — Relay one deliver-message flush from a broker to an agent it runs, over the agent's conduit session (design v2.22 deliver-message)
+- [broker.agent.deliverappreference](#brokeragentdeliverappreference) — Relay one opaque interactive artifact app reference from a broker to an agent it runs, over the agent's Conduit session (ptone/scion#12159)
 - [broker.agent.workspacedownload](#brokeragentworkspacedownload) — Issue signed download URLs for the uploaded workspace files of an agent the broker runs
 - [broker.agent.movebundle.uploadurl](#brokeragentmovebundleuploadurl) — Issue a signed PUT URL for one compressed part of an agent's move bundle
 - [broker.agent.movebundle.downloadurls](#brokeragentmovebundledownloadurls) — Issue signed GET URLs for the manifest parts of an agent's move bundle
@@ -20490,6 +20491,40 @@
 ### Exemptions
 
 - **internal_only:** The broker authenticates with its own HMAC credential for an agent assigned to it; the user's authority was checked at the message route (agent.message) before the bound message rows were written (scope: broker self access, agent assigned to the broker) — waives: `base_permission`
+
+---
+
+## broker.agent.deliverappreference
+
+**Domain:** broker
+
+**Description:** Relay one opaque interactive artifact app reference from a broker to an agent it runs, over the agent's Conduit session (ptone/scion#12159)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/runtime-brokers/{id}/agents/{agentId}/deliver-app-reference` |
+
+**Principals:** `broker`
+
+**Credentials:** `broker_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** broker-self
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `conflict`
+
+### Tests
+
+- `pkg/hub:TestBearerDisposition_EveryRoutePatternCovered`
+
+### Exemptions
+
+- **internal_only:** The broker authenticates with its own HMAC credential for an agent assigned to it; viewer authority, owner identity, and request claim are revalidated from storage before relaying (scope: broker self access, agent assigned to the broker) — waives: `base_permission`
 
 ---
 

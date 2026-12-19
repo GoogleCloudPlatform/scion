@@ -376,6 +376,21 @@ func markAgentForDispatch(ctx context.Context, marker agentDeliveryMarker, agent
 	return nil
 }
 
+// prepareMarkedAgentDispatch performs the shared pre-dispatch refusal and
+// delivery-mark checks used by both ordinary chat dispatch and interactive
+// artifact app reference dispatch: shell-agent refusal and MarkAgentDelivery /
+// AutoSuspendingReason.
+func prepareMarkedAgentDispatch(ctx context.Context, marker agentDeliveryMarker, agent *store.Agent) error {
+	// Shell execution containers cannot receive messages from any path
+	// (ptone/scion#8812 §3.4 S5). Enforced here at the single dispatch choke
+	// point so notifications, inbound bridges, redrive, reconcile, app
+	// references, and future callers all fail closed before broker dispatch.
+	if isShellAgent(agent) {
+		return &errAgentNotMessageable{agent: agent}
+	}
+	return markAgentForDispatch(ctx, marker, agent)
+}
+
 // dispatchMarkedAgentMessage is the hub's single choke point for
 // AgentDispatcher.DispatchAgentMessage (enforced by
 // TestMessageDispatchCallsMarkAgentDelivery). Every message dispatch stamps
@@ -392,14 +407,7 @@ func dispatchMarkedAgentMessage(
 	urgent bool,
 	structuredMsg *messages.StructuredMessage,
 ) error {
-	// Shell execution containers cannot receive messages from any path
-	// (ptone/scion#8812 §3.4 S5). Enforced here at the single dispatch choke
-	// point so notifications, inbound bridges, redrive, reconcile, and future
-	// callers all fail closed before DispatchAgentMessage is reached.
-	if isShellAgent(agent) {
-		return &errAgentNotMessageable{agent: agent}
-	}
-	if err := markAgentForDispatch(ctx, marker, agent); err != nil {
+	if err := prepareMarkedAgentDispatch(ctx, marker, agent); err != nil {
 		return err
 	}
 	if beforeSend != nil {

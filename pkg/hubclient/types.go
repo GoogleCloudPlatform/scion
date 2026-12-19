@@ -556,6 +556,11 @@ type BrokerCapabilities struct {
 	// AppSnapshots indicates the broker can realize immutable Scion Application
 	// snapshot mounts and SCION_APP_* environment variables (ptone/scion#11027).
 	AppSnapshots bool `json:"appSnapshots,omitempty"`
+	// ArtifactAppReferenceV1 indicates the broker implements the typed
+	// POST /api/v1/agents/{agent}/app-reference endpoint and Conduit-only
+	// deliver-app-reference callback for interactive artifact apps
+	// (ptone/scion#12159).
+	ArtifactAppReferenceV1 bool `json:"artifact_app_reference_v1,omitempty"`
 	// SCMSkillProviders lists the non-GitHub SCM providers whose skill refs
 	// the broker resolves directly (ptone/scion#1421;
 	// store.BrokerCapabilities.SCMSkillProviders is its counterpart).

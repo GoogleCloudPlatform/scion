@@ -17,14 +17,27 @@ package hub
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/registry"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// Compile-time assertions that all Hub broker clients implement
+// artifactapps.AppReferenceBrokerClient.
+var (
+	_ artifactapps.AppReferenceBrokerClient = (*HTTPRuntimeBrokerClient)(nil)
+	_ artifactapps.AppReferenceBrokerClient = (*AuthenticatedBrokerClient)(nil)
+	_ artifactapps.AppReferenceBrokerClient = (*ControlChannelBrokerClient)(nil)
+	_ artifactapps.AppReferenceBrokerClient = (*HybridBrokerClient)(nil)
 )
 
 // ArtifactAppDispatcher returns the Hub's interactive artifact app dispatcher.
@@ -111,6 +124,12 @@ func (h *artifactAppHost) CheckViewerCanInvoke(ctx context.Context, projectID, o
 	if requireRunning {
 		if targetAgent.Phase != "running" {
 			return artifacts.AppViewerCheckResult{OwnerDisplayName: displayName}, artifacts.ErrAppAgentTemporarilyUnavailable
+		}
+		if d := h.server.ArtifactAppDispatcher(); d != nil {
+			placement, perr := d.ResolveTarget(ctx, projectID, ownerAgentID)
+			if perr != nil || !placement.Running || !placement.Compatible {
+				return artifacts.AppViewerCheckResult{OwnerDisplayName: displayName}, artifacts.ErrAppAgentTemporarilyUnavailable
+			}
 		}
 	}
 	return artifacts.AppViewerCheckResult{OwnerDisplayName: displayName}, nil
@@ -243,4 +262,133 @@ func (h *artifactAppHost) NotifyAppRequestAdmitted(targetAgentID string) {
 	if d := h.server.ArtifactAppDispatcher(); d != nil {
 		d.Nudge(targetAgentID)
 	}
+}
+
+func agentAdvertisesAppReferenceControl(ctx context.Context, s *Server, agent *store.Agent) bool {
+	if s == nil || agent == nil || !s.conduitDeliverEnabled() {
+		return false
+	}
+	rtr := s.conduitRouter()
+	if rtr == nil {
+		return false
+	}
+	req := router.Request{
+		Op:    router.OpStatefulRPC,
+		Kind:  registry.PrincipalAgent,
+		ID:    agent.ID,
+		Want:  registry.Want{ProjectID: agent.ProjectID},
+		Agent: agentIncarnationFacts(agent),
+	}
+	advertised := false
+	err := rtr.Do(ctx, req, func(_ context.Context, res router.Resolved) error {
+		advertised = slices.Contains(res.Session.Info().Capabilities.GetRpc(), agentcontrol.RouteDeliverAppReference)
+		return nil
+	})
+	return err == nil && advertised
+}
+
+func newArtifactAppTransport(s *Server) artifactapps.AppReferenceTransport {
+	return artifactapps.NewBrokerTransport(artifactapps.BrokerTransportDeps{
+		PrepareAppDispatch: func(ctx context.Context, agentID, projectID string) (store.PrepareAppDispatchResult, error) {
+			if s == nil || s.store == nil {
+				return store.PrepareAppDispatchResult{}, store.ErrNotFound
+			}
+			return s.store.PrepareAppDispatch(ctx, agentID, projectID)
+		},
+		GetAgent: func(ctx context.Context, agentID string) (*store.Agent, error) {
+			if s == nil || s.store == nil {
+				return nil, store.ErrNotFound
+			}
+			return s.store.GetAgent(ctx, agentID)
+		},
+		GetBroker: func(ctx context.Context, brokerID string) (*store.RuntimeBroker, error) {
+			if s == nil || s.store == nil {
+				return nil, store.ErrNotFound
+			}
+			return s.store.GetRuntimeBroker(ctx, brokerID)
+		},
+		IsShellAgent: isShellAgent,
+		PrepareMarkedDispatch: func(ctx context.Context, agent *store.Agent) (bool, error) {
+			if s == nil {
+				return false, errors.New("server is nil")
+			}
+			err := prepareMarkedAgentDispatch(ctx, s.deliveryMarker(), agent)
+			if err == nil {
+				return false, nil
+			}
+			var (
+				notMsgErr *errAgentNotMessageable
+				idleErr   *errAgentIdleSuspending
+			)
+			if errors.As(err, &notMsgErr) || errors.As(err, &idleErr) {
+				return true, err
+			}
+			return false, err
+		},
+		ConduitSessionCompatible: func(ctx context.Context, agent *store.Agent) bool {
+			return agentAdvertisesAppReferenceControl(ctx, s, agent)
+		},
+		BrokerClient: func() artifactapps.AppReferenceBrokerClient {
+			if s == nil {
+				return nil
+			}
+			disp := s.GetDispatcher()
+			if hd, ok := disp.(*HTTPAgentDispatcher); ok && hd != nil {
+				if c, ok := hd.client.(artifactapps.AppReferenceBrokerClient); ok {
+					return c
+				}
+			}
+			return nil
+		},
+	})
+}
+
+func handleBrokerAgentDeliverAppReference(s *Server, w http.ResponseWriter, r *http.Request, brokerID, agentID string) {
+	artifactapps.HandleDeliverAppReference(w, r, brokerID, agentID, artifactapps.CallbackDeps{
+		FeatureEnabled: func() bool {
+			return s != nil && s.experimentEnabled(experiments.ArtifactsApps)
+		},
+		ConduitEnabled: func() bool {
+			return s != nil && s.conduitDeliverEnabled()
+		},
+		AuthenticatedBrokerID: func(ctx context.Context) string {
+			ident := GetBrokerIdentityFromContext(ctx)
+			if ident == nil {
+				return ""
+			}
+			return ident.BrokerID()
+		},
+		ArtifactStore: func() artifacts.Store {
+			if s == nil {
+				return nil
+			}
+			return s.ArtifactStore()
+		},
+		GetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			if s == nil || s.store == nil {
+				return nil, store.ErrNotFound
+			}
+			return s.store.GetAgent(ctx, id)
+		},
+		PrepareAppDispatch: func(ctx context.Context, id, projectID string) (store.PrepareAppDispatchResult, error) {
+			if s == nil || s.store == nil {
+				return store.PrepareAppDispatchResult{}, store.ErrNotFound
+			}
+			return s.store.PrepareAppDispatch(ctx, id, projectID)
+		},
+		RevalidateViewer: func(ctx context.Context, projectID, ownerAgentID string, snap artifacts.AppAuthoritySnapshot) (bool, error) {
+			return revalidateDeferredAppViewer(ctx, s, projectID, ownerAgentID, snap)
+		},
+		CallAgentControl: func(ctx context.Context, id, route string, payload []byte, timeout time.Duration) (int, []byte, error) {
+			return s.callAgentControlJSON(ctx, id, route, payload, timeout)
+		},
+		IsNotAdvertised: func(err error) bool {
+			return errors.Is(err, ErrAgentControlNotAdvertised)
+		},
+		OnRequestChanged: func(requestID string) {
+			if d := s.ArtifactAppDispatcher(); d != nil {
+				d.NotifyChanged(requestID)
+			}
+		},
+	})
 }

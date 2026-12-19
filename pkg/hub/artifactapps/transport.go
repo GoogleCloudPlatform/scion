@@ -16,7 +16,11 @@ package artifactapps
 
 import (
 	"context"
+	"net/http"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 )
 
 // AppReferenceDeliveryVersion is the wire version for Runtime Broker app
@@ -96,6 +100,51 @@ type AppReferenceTransport interface {
 	// row, wake a stopped agent, fall back from Conduit to exec, or log private
 	// input/result content.
 	DispatchReference(ctx context.Context, ref AppReferenceDelivery) (DeliveryOutcome, error)
+}
+
+// AppReferenceBrokerClient is the optional broker-client interface implemented
+// by Hub broker transports (HTTP, control-channel, and HybridBrokerClient) to
+// dispatch typed POST /api/v1/agents/{agent}/app-reference calls without
+// mutating RuntimeBrokerClient.
+type AppReferenceBrokerClient interface {
+	DispatchArtifactAppReference(ctx context.Context, brokerID, brokerEndpoint, agentSlug string, ref AppReferenceDelivery) (DeliveryOutcome, error)
+}
+
+// DecodeBrokerAppReferenceOutcome maps an HTTP status and typed {outcome} body
+// from POST /api/v1/agents/{agent}/app-reference to a DeliveryOutcome.
+func DecodeBrokerAppReferenceOutcome(statusCode int, body []byte) (DeliveryOutcome, error) {
+	resp, err := agentcontrol.DecodeAppReferenceResponse(body)
+	valid := err == nil && resp.Outcome != ""
+
+	if statusCode == http.StatusOK && valid && resp.Outcome == agentcontrol.AppOutcomeAccepted {
+		return DeliveryOutcome{Kind: DeliveryAccepted}, nil
+	}
+	if valid {
+		switch resp.Outcome {
+		case agentcontrol.AppOutcomeInFlight, agentcontrol.AppOutcomeBusy:
+			return DeliveryOutcome{Kind: DeliveryDeferred, RetryAfter: 1 * time.Second}, nil
+		case agentcontrol.AppOutcomeNotReady, agentcontrol.AppOutcomeDeferred:
+			return DeliveryOutcome{Kind: DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+		case agentcontrol.AppOutcomePermanentFailure:
+			return DeliveryOutcome{Kind: DeliveryPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}, nil
+		case agentcontrol.AppOutcomeInvalid:
+			if statusCode == http.StatusNotFound || statusCode == http.StatusGone {
+				return DeliveryOutcome{Kind: DeliveryPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}, nil
+			}
+			return DeliveryOutcome{Kind: DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+		case agentcontrol.AppOutcomeAmbiguous:
+			return DeliveryOutcome{Kind: DeliveryAmbiguous}, nil
+		}
+	}
+	// An older broker without the app-reference route answers plain 404 with
+	// no typed {outcome} body: treat as pre-send unavailable (deferred).
+	if statusCode == http.StatusNotFound && !valid {
+		return DeliveryOutcome{Kind: DeliveryDeferred, RetryAfter: 5 * time.Second}, nil
+	}
+	if statusCode == http.StatusServiceUnavailable {
+		return DeliveryOutcome{Kind: DeliveryDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+	return DeliveryOutcome{Kind: DeliveryAmbiguous}, nil
 }
 
 // UnconfiguredTransport is the fail-closed default AppReferenceTransport used

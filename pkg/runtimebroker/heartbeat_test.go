@@ -133,6 +133,10 @@ func (m *mockRuntimeBrokerService) DeliverMessage(ctx context.Context, brokerID,
 	return http.StatusNotFound, agentcontrol.DeliverResponse{}, nil
 }
 
+func (m *mockRuntimeBrokerService) DeliverAppReference(ctx context.Context, brokerID, agentID string, req *agentcontrol.BrokerAppReferenceRequest) (int, agentcontrol.AppReferenceResponse, error) {
+	return http.StatusNotFound, agentcontrol.AppReferenceResponse{}, nil
+}
+
 func (m *mockRuntimeBrokerService) WorkspaceDownload(ctx context.Context, brokerID, agentID string, req *api.WorkspaceDownloadRequest) (*api.WorkspaceDownloadResponse, error) {
 	m.mu.Lock()
 	fn := m.workspaceDownloadFunc

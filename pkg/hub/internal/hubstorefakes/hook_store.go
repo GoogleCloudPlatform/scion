@@ -259,6 +259,7 @@ type HookStore struct {
 	OnMarkAgentDelivery                                func(ctx context.Context, agentID string) (*store.Agent, bool, error)
 	OnMarkMessageFailed                                func(ctx context.Context, id string, reason string) error
 	OnPrepareOrHoldMessage                             func(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode, maxBufferAge time.Duration) (store.PrepareOrHoldResult, error)
+	OnPrepareAppDispatch                               func(ctx context.Context, agentID, projectID string) (store.PrepareAppDispatchResult, error)
 	OnPurgeOldScheduledEvents                          func(ctx context.Context, cutoff time.Time) (int, error)
 	OnRecordScheduleRun                                func(ctx context.Context, id string, ranAt time.Time, status string, errMsg string) error
 	OnReplaceAgentIdentityKeys                         func(ctx context.Context, agentID, projectID string, keys []string) error
@@ -1812,6 +1813,13 @@ func (h *HookStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID
 		return h.OnPrepareOrHoldMessage(ctx, agentID, messageID, maxHeld, queueMode, maxBufferAge)
 	}
 	return h.Store.PrepareOrHoldMessage(ctx, agentID, messageID, maxHeld, queueMode, maxBufferAge)
+}
+
+func (h *HookStore) PrepareAppDispatch(ctx context.Context, agentID, projectID string) (store.PrepareAppDispatchResult, error) {
+	if h.OnPrepareAppDispatch != nil && h.Fault.Active() {
+		return h.OnPrepareAppDispatch(ctx, agentID, projectID)
+	}
+	return h.Store.PrepareAppDispatch(ctx, agentID, projectID)
 }
 
 func (h *HookStore) PurgeOldScheduledEvents(ctx context.Context, cutoff time.Time) (int, error) {
