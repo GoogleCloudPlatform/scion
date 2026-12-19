@@ -505,6 +505,54 @@ func TestHubAgentToAgentInfo_ModelAndHubContentHashes(t *testing.T) {
 	assert.False(t, hasCacheHash, "templateHash (broker cache key) must remain omitted when unset")
 }
 
+func TestHubAgentToAgentInfo_ProfileFromAppliedConfig(t *testing.T) {
+	withProfile := hubAgentToAgentInfo(hubclient.Agent{
+		ID:   "agent-profile-1",
+		Slug: "legacy-worker",
+		Name: "legacy-worker",
+		AppliedConfig: &hubclient.AgentConfig{
+			Profile: "legacy-k8s",
+		},
+	})
+	assert.Equal(t, "legacy-k8s", withProfile.Profile)
+
+	emptyProfile := hubAgentToAgentInfo(hubclient.Agent{
+		ID:            "agent-profile-2",
+		Slug:          "flat-worker",
+		Name:          "flat-worker",
+		AppliedConfig: &hubclient.AgentConfig{},
+	})
+	assert.Empty(t, emptyProfile.Profile)
+
+	nilAppliedConfig := hubAgentToAgentInfo(hubclient.Agent{
+		ID:   "agent-profile-3",
+		Slug: "minimal-worker",
+		Name: "minimal-worker",
+	})
+	assert.Empty(t, nilAppliedConfig.Profile)
+
+	// Verify list JSON serialization via displayAgents emits "profile" when
+	// populated and omits it when empty.
+	prev := outputFormat
+	outputFormat = "json"
+	t.Cleanup(func() { outputFormat = prev })
+
+	var err error
+	out := captureStdout(t, func() {
+		err = displayAgents([]api.AgentInfo{withProfile, emptyProfile, nilAppliedConfig}, false)
+	})
+	require.NoError(t, err)
+
+	var raw []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &raw), out)
+	require.Len(t, raw, 3)
+	assert.Equal(t, "legacy-k8s", raw[0]["profile"])
+	_, hasEmptyProfile := raw[1]["profile"]
+	assert.False(t, hasEmptyProfile, "profile must be omitted in JSON when AppliedConfig.Profile is empty")
+	_, hasNilProfile := raw[2]["profile"]
+	assert.False(t, hasNilProfile, "profile must be omitted in JSON when AppliedConfig is nil")
+}
+
 func TestExitReasonPhaseLabel(t *testing.T) {
 	assert.Equal(t, "halted (preempted)", exitReasonPhaseLabel("halted", "preempted"))
 	assert.Equal(t, "halted (out of memory)", exitReasonPhaseLabel("halted", "oom_killed"))
