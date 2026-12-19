@@ -133,6 +133,9 @@ export const KEY_BAR_HIDDEN_STORAGE_KEY = 'scion-terminal-key-bar-hidden';
 /** localStorage key: 'true' once the user has dismissed the text-selection hint. */
 export const SELECTION_HINT_DISMISSED_STORAGE_KEY = 'scion-terminal-selection-hint-dismissed';
 
+/** Window event dispatched when a pane dismisses the text-selection hint so visible siblings sync immediately. */
+const SELECTION_HINT_DISMISSED_EVENT = 'scion-terminal-selection-hint-dismissed';
+
 /** `<input>` types that do not open a text keyboard when focused. */
 const NON_TEXT_INPUT_TYPES = new Set([
   'button',
@@ -1534,6 +1537,7 @@ export class ScionTerminalPane extends LitElement {
     // workspace layout.
     document.addEventListener('visibilitychange', this._onDocumentVisibilityChange);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this._onFeatureFlagsChanged);
+    window.addEventListener(SELECTION_HINT_DISMISSED_EVENT, this._onSelectionHintDismissed);
     this.readKeyBarHidden();
     this.readSelectionHintDismissed();
     this.updateFrontmost();
@@ -1547,6 +1551,7 @@ export class ScionTerminalPane extends LitElement {
     this.removeEventListener('focusout', this._onFocusOut);
     document.removeEventListener('visibilitychange', this._onDocumentVisibilityChange);
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this._onFeatureFlagsChanged);
+    window.removeEventListener(SELECTION_HINT_DISMISSED_EVENT, this._onSelectionHintDismissed);
     this.session?.setFrontmost(false);
     this.removeWindowListeners();
     this.terminal?.blur();
@@ -1584,6 +1589,10 @@ export class ScionTerminalPane extends LitElement {
 
   private _onFeatureFlagsChanged = (): void => {
     this.requestUpdate();
+  };
+
+  private _onSelectionHintDismissed = (): void => {
+    this.selectionHintDismissed = true;
   };
 
   private updateFrontmost(): void {
@@ -2434,10 +2443,11 @@ export class ScionTerminalPane extends LitElement {
     } catch {
       // localStorage may be unavailable (SecurityError in restricted contexts)
     }
+    window.dispatchEvent(new CustomEvent(SELECTION_HINT_DISMISSED_EVENT));
   }
 
   private renderSelectionHint() {
-    if (this.selectionHintDismissed) return nothing;
+    if (this.selectionHintDismissed || this.touchPrimary.isTouch) return nothing;
     const isMac = isMacPlatform();
     return html`
       <div class="selection-hint-bar" data-testid="terminal-selection-hint">

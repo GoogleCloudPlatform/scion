@@ -4057,4 +4057,61 @@ describe('Text selection hint (ptone/scion#7577)', () => {
     await page.updateComplete;
     expect(hintBar()).toBeNull();
   });
+
+  it('does not render the hint on touch-primary devices and reacts when pointer modality changes', async () => {
+    const listeners = new Set<() => void>();
+    const mql = {
+      matches: true,
+      media: '(hover: none) and (pointer: coarse)',
+      addEventListener: (_: string, fn: () => void) => void listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => void listeners.delete(fn),
+    };
+    const matchMediaSpy = vi
+      .spyOn(window, 'matchMedia')
+      .mockReturnValue(mql as unknown as MediaQueryList);
+    try {
+      await mountConnected();
+      expect(page.shadowRoot?.querySelector('.terminal-wrapper')).not.toBeNull();
+      expect(hintBar()).toBeNull();
+
+      // Attaching a trackpad/mouse flips the query to desktop and shows the hint.
+      mql.matches = false;
+      for (const fn of listeners) fn();
+      await page.updateComplete;
+      expect(hintBar()).not.toBeNull();
+    } finally {
+      matchMediaSpy.mockRestore();
+    }
+  });
+
+  it('immediately hides the hint in simultaneously visible sibling split panes on dismiss', async () => {
+    await mountConnected();
+    expect(page.shadowRoot?.querySelector('.terminal-wrapper')).not.toBeNull();
+    expect(hintBar()).not.toBeNull();
+
+    const sibling = document.createElement('scion-terminal-pane') as unknown as HTMLElement & {
+      loading: boolean;
+      updateComplete: Promise<boolean>;
+    };
+    document.body.append(sibling);
+    try {
+      sibling.loading = false;
+      await sibling.updateComplete;
+      expect(sibling.shadowRoot?.querySelector('.terminal-wrapper')).not.toBeNull();
+      expect(
+        sibling.shadowRoot?.querySelector('[data-testid="terminal-selection-hint"]') ?? null
+      ).not.toBeNull();
+
+      // Dismissing in one pane updates the already-visible sibling immediately.
+      dismissButton()!.click();
+      await page.updateComplete;
+      await sibling.updateComplete;
+      expect(hintBar()).toBeNull();
+      expect(
+        sibling.shadowRoot?.querySelector('[data-testid="terminal-selection-hint"]') ?? null
+      ).toBeNull();
+    } finally {
+      sibling.remove();
+    }
+  });
 });
