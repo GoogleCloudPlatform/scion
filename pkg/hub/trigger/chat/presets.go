@@ -82,13 +82,13 @@ const (
 )
 
 var (
-	eventTypeEnumValues     = []string{EventTypeMessageText, EventTypeMessageAny}
-	subjectModeEnumValues   = []string{SubjectModeReuse, SubjectModeSkip, SubjectModeNew}
-	reactionsEnumValues     = []string{ReactionsSetCore, ReactionsSetCoreCelebrate, ReactionsSetCoreLooking, ReactionsSetAll}
-	boolEnumValues          = []string{"false", "true"}
-	defaultActionKinds      = []string{ActionKindMessage, ActionKindDispatchAgent}
-	autoReactActionKinds    = []string{ActionKindReact}
-	autoReactInputs         = []string{"event.message.body", "event.message.context.conversation.kind"}
+	eventTypeEnumValues   = []string{EventTypeMessageText, EventTypeMessageAny}
+	subjectModeEnumValues = []string{SubjectModeReuse, SubjectModeSkip, SubjectModeNew}
+	reactionsEnumValues   = []string{ReactionsSetCore, ReactionsSetCoreCelebrate, ReactionsSetCoreLooking, ReactionsSetAll}
+	boolEnumValues        = []string{"false", "true"}
+	defaultActionKinds    = []string{ActionKindMessage, ActionKindDispatchAgent}
+	autoReactActionKinds  = []string{ActionKindReact}
+	autoReactInputs       = []string{"event.message.body", "event.message.context.conversation.kind"}
 )
 
 // Preset describes a server-side chat trigger rule preset schema.
@@ -607,9 +607,9 @@ func compileAutoReactPreset(fields map[string]any, allowed map[string]PresetFiel
 	}
 	matchIDs := []string{"ack", "agree", "humor"}
 	byAnswer := map[string]string{
-		"ack":   "\U0001F44D",     // 👍
-		"agree": "\u2764\uFE0F",   // ❤️
-		"humor": "\U0001F604",     // 😄
+		"ack":   "\U0001F44D",   // 👍
+		"agree": "\u2764\uFE0F", // ❤️
+		"humor": "\U0001F604",   // 😄
 	}
 	if includeCelebrate {
 		options = append(options, spec.Option{
