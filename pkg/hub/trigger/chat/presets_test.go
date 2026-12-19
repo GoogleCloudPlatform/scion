@@ -289,7 +289,24 @@ func TestCompilePreset_AutoReactV2_CompiledChainAndInvariants(t *testing.T) {
 	assert.Equal(t, PresetAutoReact, compiled.Form.Preset)
 	assert.Equal(t, PresetAutoReactVersion, compiled.Form.Version)
 	assert.Equal(t, "triage-pool", compiled.Form.Fields["pool"])
-	assert.Equal(t, SensitivityAbstainOnly, compiled.Form.Fields["sensitivity"])
+	assert.Equal(t, ReactionsSetCore, compiled.Form.Fields["reactions"])
+	assert.Equal(t, "false", compiled.Form.Fields["strict_direct_address"])
+
+	// Schema uses only string and enum field types (no bool or structured list types).
+	var autoReactPreset *Preset
+	for _, p := range Presets() {
+		if p.ID == PresetAutoReact {
+			cp := p
+			autoReactPreset = &cp
+			break
+		}
+	}
+	require.NotNil(t, autoReactPreset)
+	for _, f := range autoReactPreset.Fields {
+		assert.Contains(t, []string{FieldTypeString, FieldTypeEnum}, f.Type, "field %s must be string or enum", f.Name)
+		assert.NotEqual(t, "sensitivity", f.Name, "sensitivity must not ship in Phase 2a")
+		assert.NotEqual(t, "event_type", f.Name, "event_type must not be a field on auto_react v2")
+	}
 
 	// Match types and [cel, system_one] chain.
 	assert.Equal(t, []string{EventTypeMessageText}, compiled.Match.Types)
@@ -367,9 +384,8 @@ func TestCompilePreset_AutoReactV2_ExtendedOptionsAndStrictDirectAddress(t *test
 		Fields: map[string]any{
 			"instance":              "my-inst",
 			"conversation_id":       "conv:11111111-1111-1111-1111-111111111111",
-			"include_celebrate":     true,
-			"include_looking":       true,
-			"strict_direct_address": true,
+			"reactions":             ReactionsSetAll,
+			"strict_direct_address": "true",
 			"subject_mode":          SubjectModeSkip,
 		},
 	})
@@ -401,6 +417,21 @@ func TestCompilePreset_AutoReactV2_ExtendedOptionsAndStrictDirectAddress(t *test
 		"looking":   "👀",
 	}, compiled.SuggestedAction.ByAnswer)
 	assert.Equal(t, SubjectModeSkip, compiled.Subject.Mode)
+
+	// Verify core_celebrate and core_looking sets individually.
+	celbOnly, err := CompilePreset(CompilePresetRequest{
+		Preset: PresetAutoReact,
+		Fields: map[string]any{"instance": "my-inst", "reactions": ReactionsSetCoreCelebrate},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"ack": "👍", "agree": "❤️", "humor": "😄", "celebrate": "🎉"}, celbOnly.SuggestedAction.ByAnswer)
+
+	lookOnly, err := CompilePreset(CompilePresetRequest{
+		Preset: PresetAutoReact,
+		Fields: map[string]any{"instance": "my-inst", "reactions": ReactionsSetCoreLooking},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"ack": "👍", "agree": "❤️", "humor": "😄", "looking": "👀"}, lookOnly.SuggestedAction.ByAnswer)
 }
 
 func TestCompilePreset_AutoReactV2_ValidationErrors(t *testing.T) {
@@ -413,7 +444,7 @@ func TestCompilePreset_AutoReactV2_ValidationErrors(t *testing.T) {
 		require.ErrorAs(t, err, &cErr)
 		require.Len(t, cErr.Fields, 1)
 		assert.Equal(t, "instance", cErr.Fields[0].Field)
-		assert.Equal(t, "required", cErr.Fields[0].Code)
+		assert.Equal(t, "binding_required", cErr.Fields[0].Code)
 	})
 
 	t.Run("both_instance_and_pool_rejected", func(t *testing.T) {
@@ -428,37 +459,36 @@ func TestCompilePreset_AutoReactV2_ValidationErrors(t *testing.T) {
 		require.ErrorAs(t, err, &cErr)
 		require.Len(t, cErr.Fields, 1)
 		assert.Equal(t, "pool", cErr.Fields[0].Field)
-		assert.Equal(t, "mutually_exclusive", cErr.Fields[0].Code)
+		assert.Equal(t, "binding_conflict", cErr.Fields[0].Code)
 	})
 
-	t.Run("non_abstain_only_sensitivity_rejected", func(t *testing.T) {
-		for _, bad := range []string{"conservative", "balanced", "expressive", "custom", "high"} {
-			_, err := CompilePreset(CompilePresetRequest{
-				Preset: PresetAutoReact,
-				Fields: map[string]any{
-					"instance":    "inst-a",
-					"sensitivity": bad,
-				},
-			})
-			var cErr *PresetCompileError
-			require.ErrorAs(t, err, &cErr)
-			require.Len(t, cErr.Fields, 1)
-			assert.Equal(t, "sensitivity", cErr.Fields[0].Field)
-			assert.Equal(t, "invalid_enum", cErr.Fields[0].Code)
-		}
+	t.Run("invalid_reactions_enum_rejected", func(t *testing.T) {
+		_, err := CompilePreset(CompilePresetRequest{
+			Preset: PresetAutoReact,
+			Fields: map[string]any{
+				"instance":  "inst-a",
+				"reactions": "custom",
+			},
+		})
+		var cErr *PresetCompileError
+		require.ErrorAs(t, err, &cErr)
+		require.Len(t, cErr.Fields, 1)
+		assert.Equal(t, "reactions", cErr.Fields[0].Field)
+		assert.Equal(t, "invalid_enum", cErr.Fields[0].Code)
 	})
 
-	t.Run("invalid_bool_and_unknown_field_rejected", func(t *testing.T) {
+	t.Run("unshipped_2b_fields_and_invalid_strict_direct_address_rejected", func(t *testing.T) {
 		_, err := CompilePreset(CompilePresetRequest{
 			Preset: PresetAutoReact,
 			Fields: map[string]any{
 				"instance":              "inst-a",
 				"strict_direct_address": "yes",
+				"sensitivity":           "abstain_only",
 				"min_p_top":             0.8,
 			},
 		})
 		var cErr *PresetCompileError
 		require.ErrorAs(t, err, &cErr)
-		require.Len(t, cErr.Fields, 2)
+		require.Len(t, cErr.Fields, 3)
 	})
 }

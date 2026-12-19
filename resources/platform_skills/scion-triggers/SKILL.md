@@ -319,7 +319,7 @@ When `hub.chat_triggers` is enabled, triggers can watch a bound group/topic conv
     --agent "$(scion whoami)" --message 'Matched chat message in ${event.subject}' --wake
   ```
 
-- **`chat.auto_react` preset (user-only):** compiles a CEL prefilter plus a System One `choice` rule (`ack`→`👍`, `agree`→`❤️`, `humor`→`😄`, `none` abstain; optional `include_celebrate`, `include_looking`, `strict_direct_address`) bound to a project-configured `instance` or `pool`, with a fail-closed `react` `by_answer` map and no fallback emoji.
+- **`chat.auto_react` preset (user-only):** compiles a CEL prefilter plus a System One `choice` rule (`reactions`: `core` (`ack`→`👍`, `agree`→`❤️`, `humor`→`😄`), `core_celebrate`, `core_looking`, or `all`; `none` abstain always appended; optional `strict_direct_address` `"false"`/`"true"`) bound to a project-configured `instance` or `pool`, with a fail-closed `react` `by_answer` map and no fallback emoji.
 - **Typed CEL fields (`trigger_chat` scope):**
   - `event.message.body`, `event.message.kind` (`"text"`, `"event"`, `"reaction"`), `event.message.origin`, `event.message.id`, `event.message.type`, `event.message.urgent`, `event.message.bytes`
   - `event.message.context.conversation.{id,kind,thread_id,surface,ref,agent_count,user_count}`

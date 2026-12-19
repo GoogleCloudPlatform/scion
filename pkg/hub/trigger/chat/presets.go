@@ -45,7 +45,6 @@ const (
 const (
 	FieldTypeString = "string"
 	FieldTypeEnum   = "enum"
-	FieldTypeBool   = "bool"
 )
 
 // Supported trigger event types, actions, and subject modes emitted by chat presets.
@@ -61,7 +60,10 @@ const (
 	SubjectModeSkip  = "skip"
 	SubjectModeNew   = "new"
 
-	SensitivityAbstainOnly = "abstain_only"
+	ReactionsSetCore          = "core"
+	ReactionsSetCoreCelebrate = "core_celebrate"
+	ReactionsSetCoreLooking   = "core_looking"
+	ReactionsSetAll           = "all"
 
 	DialectCEL       = "cel"
 	DialectSystemOne = "system_one"
@@ -80,12 +82,13 @@ const (
 )
 
 var (
-	eventTypeEnumValues   = []string{EventTypeMessageText, EventTypeMessageAny}
-	subjectModeEnumValues = []string{SubjectModeReuse, SubjectModeSkip, SubjectModeNew}
-	sensitivityEnumValues = []string{SensitivityAbstainOnly}
-	defaultActionKinds    = []string{ActionKindMessage, ActionKindDispatchAgent}
-	autoReactActionKinds  = []string{ActionKindReact}
-	autoReactInputs       = []string{"event.message.body", "event.message.context.conversation.kind"}
+	eventTypeEnumValues     = []string{EventTypeMessageText, EventTypeMessageAny}
+	subjectModeEnumValues   = []string{SubjectModeReuse, SubjectModeSkip, SubjectModeNew}
+	reactionsEnumValues     = []string{ReactionsSetCore, ReactionsSetCoreCelebrate, ReactionsSetCoreLooking, ReactionsSetAll}
+	boolEnumValues          = []string{"false", "true"}
+	defaultActionKinds      = []string{ActionKindMessage, ActionKindDispatchAgent}
+	autoReactActionKinds    = []string{ActionKindReact}
+	autoReactInputs         = []string{"event.message.body", "event.message.context.conversation.kind"}
 )
 
 // Preset describes a server-side chat trigger rule preset schema.
@@ -314,7 +317,7 @@ func Presets() []Preset {
 					Name:     "instance",
 					Type:     FieldTypeString,
 					Required: false,
-					Help:     "Project-configured System One instance name (required unless pool is set; mutually exclusive with pool).",
+					Help:     "Project-configured System One instance name (list available instances with 'scion admin system-one instance list'; required unless pool is set; mutually exclusive with pool).",
 				},
 				{
 					Name:     "pool",
@@ -323,39 +326,26 @@ func Presets() []Preset {
 					Help:     "Project-configured System One pool name (required unless instance is set; mutually exclusive with instance).",
 				},
 				{
+					Name:     "reactions",
+					Type:     FieldTypeEnum,
+					Enum:     append([]string(nil), reactionsEnumValues...),
+					Default:  ReactionsSetCore,
+					Required: false,
+					Help:     "Named reaction category set (default core: ack/agree/humor; core_celebrate adds celebrate; core_looking adds looking; all includes both). 'none' (abstain) is always appended.",
+				},
+				{
 					Name:     "conversation_id",
 					Type:     FieldTypeString,
 					Required: false,
 					Help:     "Optional bound conversation UUID (or conv:<uuid>) to restrict matching to one bound conversation; omit to match any bound conversation in the project.",
 				},
 				{
-					Name:     "include_celebrate",
-					Type:     FieldTypeBool,
-					Default:  false,
-					Required: false,
-					Help:     "Include optional 'celebrate' (🎉) reaction category (default false).",
-				},
-				{
-					Name:     "include_looking",
-					Type:     FieldTypeBool,
-					Default:  false,
-					Required: false,
-					Help:     "Include optional 'looking' (👀) reaction category (default false).",
-				},
-				{
 					Name:     "strict_direct_address",
-					Type:     FieldTypeBool,
-					Default:  false,
-					Required: false,
-					Help:     "When true, require mention_user_count == \"0\" in the CEL prefilter so messages also mentioning humans are skipped (default false).",
-				},
-				{
-					Name:     "sensitivity",
 					Type:     FieldTypeEnum,
-					Enum:     append([]string(nil), sensitivityEnumValues...),
-					Default:  SensitivityAbstainOnly,
+					Enum:     append([]string(nil), boolEnumValues...),
+					Default:  "false",
 					Required: false,
-					Help:     "Selectivity profile (default abstain_only).",
+					Help:     "When \"true\", require mention_user_count == \"0\" in the CEL prefilter so messages also mentioning humans are skipped (default \"false\").",
 				},
 				{
 					Name:     "subject_mode",
@@ -549,32 +539,26 @@ func compileAutoReactPreset(fields map[string]any, allowed map[string]PresetFiel
 		case instance == "" && pool == "":
 			fieldErrs = append(fieldErrs, PresetFieldError{
 				Field:   "instance",
-				Code:    "required",
+				Code:    "binding_required",
 				Message: "instance or pool is required",
 			})
 		case instance != "" && pool != "":
 			fieldErrs = append(fieldErrs, PresetFieldError{
 				Field:   "pool",
-				Code:    "mutually_exclusive",
+				Code:    "binding_conflict",
 				Message: "specify instance or pool, not both",
 			})
 		}
 	}
 
+	reactions, rErrs := readEnumField(fields, allowed["reactions"])
+	fieldErrs = append(fieldErrs, rErrs...)
+
 	convID, cErrs := readOptionalConversationID(fields)
 	fieldErrs = append(fieldErrs, cErrs...)
 
-	includeCelebrate, celbErrs := readBoolField(fields, allowed["include_celebrate"])
-	fieldErrs = append(fieldErrs, celbErrs...)
-
-	includeLooking, lookErrs := readBoolField(fields, allowed["include_looking"])
-	fieldErrs = append(fieldErrs, lookErrs...)
-
-	strictDirect, strictErrs := readBoolField(fields, allowed["strict_direct_address"])
+	strictDirect, strictErrs := readEnumField(fields, allowed["strict_direct_address"])
 	fieldErrs = append(fieldErrs, strictErrs...)
-
-	sensitivity, sensErrs := readEnumField(fields, allowed["sensitivity"])
-	fieldErrs = append(fieldErrs, sensErrs...)
 
 	subjectMode, subjErrs := readEnumField(fields, allowed["subject_mode"])
 	fieldErrs = append(fieldErrs, subjErrs...)
@@ -585,6 +569,9 @@ func compileAutoReactPreset(fields map[string]any, allowed map[string]PresetFiel
 			Fields:  fieldErrs,
 		}
 	}
+
+	includeCelebrate := reactions == ReactionsSetCoreCelebrate || reactions == ReactionsSetAll
+	includeLooking := reactions == ReactionsSetCoreLooking || reactions == ReactionsSetAll
 
 	// Element 0: CEL prefilter (cost & loop guard).
 	celClauses := make([]string, 0, 7)
@@ -598,7 +585,7 @@ func compileAutoReactPreset(fields map[string]any, allowed map[string]PresetFiel
 		`size(event.message.body) >= 2`,
 		`size(event.message.body) <= 4000`,
 	)
-	if strictDirect {
+	if strictDirect == "true" {
 		celClauses = append(celClauses, `event.attributes.mention_user_count == "0"`)
 	}
 	celExpr := strings.Join(celClauses, " && ")
@@ -693,10 +680,8 @@ func compileAutoReactPreset(fields map[string]any, allowed map[string]PresetFiel
 	}
 
 	canonicalFields := map[string]any{
-		"include_celebrate":     includeCelebrate,
-		"include_looking":       includeLooking,
+		"reactions":             reactions,
 		"strict_direct_address": strictDirect,
-		"sensitivity":           sensitivity,
 		"subject_mode":          subjectMode,
 	}
 	if instance != "" {
@@ -775,23 +760,6 @@ func readOptionalBindingField(fields map[string]any, name string) (string, []Pre
 		}}
 	}
 	return trimmed, nil
-}
-
-func readBoolField(fields map[string]any, fspec PresetField) (bool, []PresetFieldError) {
-	def, _ := fspec.Default.(bool)
-	raw, exists := fields[fspec.Name]
-	if !exists || raw == nil {
-		return def, nil
-	}
-	b, ok := raw.(bool)
-	if !ok {
-		return false, []PresetFieldError{{
-			Field:   fspec.Name,
-			Code:    "invalid_type",
-			Message: fspec.Name + " must be a boolean",
-		}}
-	}
-	return b, nil
 }
 
 func readPatternField(fields map[string]any) (string, []PresetFieldError) {

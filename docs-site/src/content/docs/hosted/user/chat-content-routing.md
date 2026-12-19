@@ -95,7 +95,7 @@ scion trigger preset apply chat.auto_react \
   --by-answer ack=👍 --by-answer agree=❤️ --by-answer humor=😄
 ```
 
-Optional preset fields include `include_celebrate=true` (adds `celebrate` → `🎉`), `include_looking=true` (adds `looking` → `👀`), and `strict_direct_address=true` (skips messages that also mention human users). Because the preset omits a fallback `--emoji`, unmapped or missing answers fail closed without adding a reaction.
+Optional preset fields include `reactions` (`core` default, `core_celebrate` adding `celebrate` → `🎉`, `core_looking` adding `looking` → `👀`, or `all`), `conversation_id`, and `strict_direct_address` (`"false"` or `"true"`, skipping messages that also mention human users). Because the preset omits a fallback `--emoji`, unmapped or missing answers fail closed without adding a reaction.
 
 ## Route messages with the `chat.content_router` preset
 
