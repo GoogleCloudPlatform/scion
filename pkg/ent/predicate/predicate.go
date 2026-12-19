@@ -18,6 +18,9 @@ type AccessPolicy func(*sql.Selector)
 // Agent is the predicate function for agent builders.
 type Agent func(*sql.Selector)
 
+// AgentAvatar is the predicate function for agentavatar builders.
+type AgentAvatar func(*sql.Selector)
+
 // AgentCredential is the predicate function for agentcredential builders.
 type AgentCredential func(*sql.Selector)
 
