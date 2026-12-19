@@ -236,6 +236,20 @@ export class ScionChatComposer extends LitElement {
   @property({ type: Array })
   agents: Agent[] = [];
 
+  /**
+   * Optional override for agents offered by `@` mention autocomplete (e.g.
+   * filtered to conversation participants). Falls back to `agents` when unset.
+   */
+  @property({ attribute: false })
+  mentionAgents: Agent[] | undefined = undefined;
+
+  /**
+   * Optional override for members offered by `@` mention autocomplete (e.g.
+   * humans plus participant agents only). Falls back to `members` when unset.
+   */
+  @property({ attribute: false })
+  mentionMembers: MemberInfo[] | undefined = undefined;
+
   // ---- Wave-2 v2 properties ----
 
   /** Members available for @-mention in v2 mode. */
@@ -1335,8 +1349,8 @@ export class ScionChatComposer extends LitElement {
               : nothing}
             <div class="textarea-wrapper">
               <scion-mention-autocomplete
-                .agents=${this.agents}
-                .members=${this.members}
+                .agents=${this.mentionAgents ?? this.agents}
+                .members=${this.mentionMembers ?? this.members}
                 @mention-accept=${this.handleMentionAccept}
               ></scion-mention-autocomplete>
               <sl-textarea

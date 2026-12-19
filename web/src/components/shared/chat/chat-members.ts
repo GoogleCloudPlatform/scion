@@ -218,6 +218,22 @@ export class ScionChatMembers extends LitElement {
   @property({ type: Array })
   agents: ChatAgentMember[] = [];
 
+  /**
+   * When true, filter the Agents section to agents whose IDs appear in
+   * `participantAgentIds` (humans are unaffected). Fails open to showing all
+   * agents while `participantAgentIds` is `null` (loading, error, or no
+   * conversation selected).
+   */
+  @property({ type: Boolean })
+  showOnlyParticipants = false;
+
+  /**
+   * Agent IDs that participate in the current conversation, or `null` when
+   * unavailable (loading, error, or no conversation open).
+   */
+  @property({ attribute: false })
+  participantAgentIds: ReadonlySet<string> | null = null;
+
   /** Current user ID — used to skip "DM yourself" on click. */
   @property({ attribute: 'current-user-id' })
   currentUserId = '';
@@ -953,6 +969,14 @@ export class ScionChatMembers extends LitElement {
             >
               Recent activity
             </sl-menu-item>
+            <sl-divider></sl-divider>
+            <sl-menu-item
+              type="checkbox"
+              value="participants-only"
+              ?checked=${this.showOnlyParticipants}
+            >
+              Show only participants
+            </sl-menu-item>
           </sl-menu>
         </sl-dropdown>
       </div>
@@ -986,12 +1010,21 @@ export class ScionChatMembers extends LitElement {
     );
   }
 
-  /** Handle sort mode selection from the dropdown. */
+  /** Handle sort and filter selection from the dropdown. */
   private handleMemberSortSelect(e: Event): void {
     const detail = (e as CustomEvent<{ item?: HTMLElement }>).detail;
     const value = detail?.item?.getAttribute('value');
     if (value === 'alpha' || value === 'activity') {
       this.memberSort = value;
+    } else if (value === 'participants-only') {
+      this.showOnlyParticipants = !this.showOnlyParticipants;
+      this.dispatchEvent(
+        new CustomEvent<{ showOnlyParticipants: boolean }>('participants-filter-change', {
+          detail: { showOnlyParticipants: this.showOnlyParticipants },
+          bubbles: true,
+          composed: true,
+        })
+      );
     }
   }
 
@@ -1106,7 +1139,10 @@ export class ScionChatMembers extends LitElement {
   }
 
   private renderAgents() {
-    const agents = this.agents;
+    const participantFilterActive = this.showOnlyParticipants && this.participantAgentIds !== null;
+    const agents = participantFilterActive
+      ? this.agents.filter((a) => this.participantAgentIds!.has(a.id))
+      : this.agents;
 
     // Pin the thread-default agent first, under its own sub-heading, as long
     // as it is actually present in the list — otherwise we'd show an orphaned
@@ -1128,7 +1164,11 @@ export class ScionChatMembers extends LitElement {
       ${this.collapsedSections.has('agents')
         ? nothing
         : agents.length === 0
-          ? html`<div class="empty-note">No agents</div>`
+          ? html`<div class="empty-note">
+              ${participantFilterActive && this.agents.length > 0
+                ? 'No participant agents'
+                : 'No agents'}
+            </div>`
           : html`
               ${defaultAgent
                 ? this.renderDefaultAgentGroup(defaultAgent, sortedRest.length > 0)

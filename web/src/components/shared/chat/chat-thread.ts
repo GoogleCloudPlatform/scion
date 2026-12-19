@@ -830,6 +830,27 @@ export class ScionChatThread extends LitElement {
   agentMembers: ChatAgentMember[] = [];
 
   /**
+   * Optional filtered agent candidates for composer `@` mention autocomplete.
+   * Kept separate from `agents`/`members` so thread rendering, deleted-sender
+   * checks, and thread-default selection still see the full project roster.
+   */
+  @property({ attribute: false })
+  mentionAgents: Agent[] | undefined = undefined;
+
+  /** Optional filtered member candidates for composer `@` mention autocomplete. */
+  @property({ attribute: false })
+  mentionMembers:
+    | Array<{
+        id: string;
+        name: string;
+        email: string;
+        avatarUrl?: string;
+        kind: 'user' | 'agent';
+        slug?: string;
+      }>
+    | undefined = undefined;
+
+  /**
    * Whether v2 mode is active. Derived from conversationKey presence.
    * Tolerates a null key (a binding can set one at runtime); it is read on
    * disconnect, before willUpdate has coerced the key.
@@ -8160,6 +8181,8 @@ export class ScionChatThread extends LitElement {
       <scion-chat-composer
         .agents=${this.agents}
         .members=${this.members}
+        .mentionAgents=${this.mentionAgents}
+        .mentionMembers=${this.mentionMembers}
         .defaultAgent=${this.defaultAgent}
         .conversationMode=${this.isDM ? 'dm' : 'thread'}
         .peerName=${this.peerName}

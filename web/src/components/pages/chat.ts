@@ -696,6 +696,16 @@ export class ScionPageChat extends LitElement {
   private mentionAgentsSource: SpaceMember[] | null = null;
   private mentionAgentsProjectId = '';
   private mentionAgents: import('../../shared/types.js').Agent[] = [];
+  private filteredMentionAgentsSource: import('../../shared/types.js').Agent[] | null = null;
+  private filteredMentionAgentsFilter: ReadonlySet<string> | null = null;
+  private filteredMentionAgents: import('../../shared/types.js').Agent[] = [];
+  private filteredMentionMembersSource: SpaceMember[] | null = null;
+  private filteredMentionMembersFilter: ReadonlySet<string> | null = null;
+  private filteredMentionMembers: SpaceMember[] = [];
+  @state() private v2ShowOnlyParticipants = false;
+  @state() private v2ParticipantAgentIds: ReadonlySet<string> | null = null;
+  private _participantsLoadSeq = 0;
+  private _participantsLoadedForKey = '';
   @state() private v2MembersExpanded = true;
 
   /** Width of the members panel in px. Persisted per browser. */
@@ -2325,6 +2335,11 @@ export class ScionPageChat extends LitElement {
         ?.conversationKey !== this.v2Conversation?.conversationKey
     ) {
       this.dismissPromotedThreadLinkToast();
+      // Drop any participant set from the previous conversation immediately so
+      // a switch never filters the new conversation against stale IDs.
+      this.v2ParticipantAgentIds = null;
+      this._participantsLoadedForKey = '';
+      this._participantsLoadSeq++;
       // Another conversation opened in place (the rail, a DM, a search
       // result): its URL decides the filter, so none is carried over.
       const filter = this.urlMessageFilter();
@@ -2377,6 +2392,14 @@ export class ScionPageChat extends LitElement {
       if (projectId !== this._chimeProjectId) {
         this._chimeProjectId = projectId;
         this.projectChimeOn = projectId ? isProjectChimeEnabled(projectId) : true;
+      }
+
+      if (
+        this.v2ShowOnlyParticipants &&
+        this.v2Conversation &&
+        this._participantsLoadedForKey !== this.v2Conversation.conversationKey
+      ) {
+        void this.loadConversationParticipants(this.v2Conversation);
       }
 
       // Any assignment of v2Conversation to a truthy value — not only an
@@ -3944,6 +3967,13 @@ export class ScionPageChat extends LitElement {
   private handleThreadMessageSent = (e: CustomEvent<{ conversationKey?: string }>): void => {
     const key = e.detail?.conversationKey;
     if (!key) return;
+    if (
+      this.v2ShowOnlyParticipants &&
+      this.v2Conversation?.conversationKey === key &&
+      !this.v2Conversation.isDM
+    ) {
+      void this.loadConversationParticipants(this.v2Conversation);
+    }
     if (this.v2Conversation?.conversationKey === key && this.v2Conversation.archivedAt) {
       const { archivedAt: _dropped, ...rest } = this.v2Conversation;
       this.v2Conversation = rest;
@@ -7363,6 +7393,8 @@ export class ScionPageChat extends LitElement {
             .humansTruncated=${this.v2HumansTruncated}
             .searching=${this.v2HumanSearchPending}
             .agents=${this.v2AgentMembers}
+            .showOnlyParticipants=${this.v2ShowOnlyParticipants}
+            .participantAgentIds=${this.v2ParticipantAgentIds}
             .typingUserIds=${this.v2TypingUserIds}
             .unreadFromIds=${this.v2UnreadFromIds}
             .dmInfoByPeerId=${this.v2DMInfoByPeerId}
@@ -7374,6 +7406,7 @@ export class ScionPageChat extends LitElement {
             @member-click=${this.handleMemberClick}
             @member-marked-unread=${this.handleMemberMarkedUnread}
             @member-search=${this._handleMemberSearch}
+            @participants-filter-change=${this.handleParticipantsFilterChange}
           >
             ${this.renderMobileBackButton('center', 'header-prefix')}
           </scion-chat-members>
@@ -8088,6 +8121,8 @@ export class ScionPageChat extends LitElement {
               .members=${this.v2Members}
               .agentMembers=${this.v2AgentMembers}
               .agents=${this.getAgentsFromMembers()}
+              .mentionAgents=${this.getMentionAgents()}
+              .mentionMembers=${this.getMentionMembers()}
               .restoreScrollAnchor=${this.scrollRestoreFor(conv.conversationKey)}
               .messageFilter=${this.centerMessageFilter}
               ?archived=${Boolean(conv.archivedAt)}
@@ -8804,6 +8839,160 @@ export class ScionPageChat extends LitElement {
         status: 'active' as const,
       }));
     return this.mentionAgents;
+  }
+
+  /**
+   * Agent candidates for composer `@` autocomplete: filtered to current
+   * conversation participants when the toggle is on and the participant set is
+   * loaded, failing open to all agents while loading or on error.
+   */
+  private getMentionAgents(): import('../../shared/types.js').Agent[] {
+    const allAgents = this.getAgentsFromMembers();
+    const filter = this.v2ShowOnlyParticipants ? this.v2ParticipantAgentIds : null;
+    if (filter === null) return allAgents;
+    if (
+      this.filteredMentionAgentsSource === allAgents &&
+      this.filteredMentionAgentsFilter === filter
+    ) {
+      return this.filteredMentionAgents;
+    }
+    this.filteredMentionAgentsSource = allAgents;
+    this.filteredMentionAgentsFilter = filter;
+    this.filteredMentionAgents = allAgents.filter((a) => filter.has(a.id));
+    return this.filteredMentionAgents;
+  }
+
+  /**
+   * Member candidates for composer `@` autocomplete: humans are unchanged;
+   * agent entries are filtered to participants when the toggle is on and the
+   * participant set is loaded.
+   */
+  private getMentionMembers(): SpaceMember[] {
+    const filter = this.v2ShowOnlyParticipants ? this.v2ParticipantAgentIds : null;
+    if (filter === null) return this.v2Members;
+    if (
+      this.filteredMentionMembersSource === this.v2Members &&
+      this.filteredMentionMembersFilter === filter
+    ) {
+      return this.filteredMentionMembers;
+    }
+    this.filteredMentionMembersSource = this.v2Members;
+    this.filteredMentionMembersFilter = filter;
+    this.filteredMentionMembers = this.v2Members.filter(
+      (m) => m.kind !== 'agent' || filter.has(m.id)
+    );
+    return this.filteredMentionMembers;
+  }
+
+  private handleParticipantsFilterChange = (
+    e: CustomEvent<{ showOnlyParticipants: boolean }>
+  ): void => {
+    const next = Boolean(e.detail?.showOnlyParticipants);
+    this.v2ShowOnlyParticipants = next;
+    if (next) {
+      void this.loadConversationParticipants(this.v2Conversation);
+    } else {
+      this._participantsLoadSeq++;
+    }
+  };
+
+  /**
+   * Load the agent participant IDs for `conv` via `GET /api/v1/conversations/{id}`.
+   * For DMs, the canonical participants are known directly from `peerKind`/`peerId`.
+   * On error or missing conversation ID, fails open (`null`) so all members remain
+   * visible rather than collapsing the rail to an empty list.
+   */
+  private async loadConversationParticipants(conv: V2ConversationState | null): Promise<void> {
+    const seq = ++this._participantsLoadSeq;
+    if (!conv || !conv.conversationKey) {
+      this.v2ParticipantAgentIds = null;
+      this._participantsLoadedForKey = '';
+      return;
+    }
+    const targetKey = conv.conversationKey;
+
+    if (conv.isDM) {
+      if (conv.peerKind === 'agent' && conv.peerId) {
+        this.v2ParticipantAgentIds = new Set([conv.peerId]);
+        this._participantsLoadedForKey = targetKey;
+      } else if (conv.peerKind === 'user') {
+        this.v2ParticipantAgentIds = new Set();
+        this._participantsLoadedForKey = targetKey;
+      } else {
+        this.v2ParticipantAgentIds = null;
+      }
+      return;
+    }
+
+    const isStale = (): boolean =>
+      seq !== this._participantsLoadSeq ||
+      !this.v2ShowOnlyParticipants ||
+      this.v2Conversation?.conversationKey !== targetKey;
+
+    try {
+      let convId = conv.conversationId;
+      if (!convId) {
+        const topicRes = await apiFetch(`/api/v1/chat/topics/${encodeURIComponent(targetKey)}`, {
+          cache: 'no-store',
+        });
+        if (isStale()) return;
+        if (!topicRes.ok) {
+          this.v2ParticipantAgentIds = null;
+          return;
+        }
+        const topicData = (await topicRes.json()) as { conversationId?: unknown };
+        if (isStale()) return;
+        convId = typeof topicData?.conversationId === 'string' ? topicData.conversationId : '';
+        if (!convId) {
+          this.v2ParticipantAgentIds = null;
+          return;
+        }
+      }
+
+      const res = await apiFetch(`/api/v1/conversations/${encodeURIComponent(convId)}`, {
+        cache: 'no-store',
+      });
+      if (isStale()) return;
+      if (!res.ok) {
+        this.v2ParticipantAgentIds = null;
+        return;
+      }
+      const data = (await res.json()) as {
+        participants?: Array<{
+          principalKind?: unknown;
+          principalId?: unknown;
+          leftAt?: unknown;
+        }>;
+      } | null;
+      if (isStale()) return;
+      if (
+        !data ||
+        typeof data !== 'object' ||
+        (data.participants !== undefined && !Array.isArray(data.participants))
+      ) {
+        this.v2ParticipantAgentIds = null;
+        return;
+      }
+
+      const agentIds = new Set<string>();
+      for (const p of data.participants ?? []) {
+        if (
+          p &&
+          p.principalKind === 'agent' &&
+          typeof p.principalId === 'string' &&
+          p.principalId &&
+          !p.leftAt
+        ) {
+          agentIds.add(p.principalId);
+        }
+      }
+      this.v2ParticipantAgentIds = agentIds;
+      this._participantsLoadedForKey = targetKey;
+    } catch {
+      if (!isStale()) {
+        this.v2ParticipantAgentIds = null;
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
