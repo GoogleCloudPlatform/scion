@@ -176,6 +176,8 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `config cd-config` | Y | - |
 | `config cd-grove` | Y | - |
 | `config schema` | Y | - |
+| `config hub maintenance` (`get`, `set`, `on`, `off`) | Y | - (human-only Hub administration, ptone/scion#7371) |
+| `config hub skills` (`list`, `add`, `remove`, `set`) | Y | - (human-only Hub administration, ptone/scion#7371) |
 | `create` | Y | Y (also with a target-hub profile for another hub and `--project`, ptone/scion#4240) |
 | `delete` | Y | Y (also with a target-hub profile, as for `create`) |
 | `doctor` | Y | - |
