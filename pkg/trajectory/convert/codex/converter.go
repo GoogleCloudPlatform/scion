@@ -302,6 +302,10 @@ type fileState struct {
 	// Open ATIF agent step for pairing assistant messages, reasoning,
 	// tool calls, matching tool outputs, and per-call metrics.
 	pendingAgent *pendingAgentStep
+
+	// Buffered compaction event for deduplicating paired top-level "compacted"
+	// and "event_msg/context_compacted" records emitted for a single compaction.
+	pendingCompaction *pendingCompactionV2
 }
 
 // Convert streams all Codex rollout files in deterministic order and emits
@@ -398,8 +402,11 @@ func (c *Converter) convertFile(ctx context.Context, em *kit.Emitter, emV2 *kit.
 		}
 	}
 
-	// Flush any remaining open agent step and buffered token_count usage.
+	// Flush any remaining open agent step, buffered compaction, and buffered token_count usage.
 	if err := st.flushPendingAgent(); err != nil {
+		return err
+	}
+	if err := st.flushPendingCompactionV2(); err != nil {
 		return err
 	}
 	if err := st.flushPendingTokenCount(); err != nil {
@@ -521,7 +528,7 @@ func (st *fileState) processLine(ev *rawLine) error {
 		return st.handleResponseItem(ev, lineTS)
 	case "compacted":
 		if st.emV2 != nil {
-			return st.handleCompactionV2(ev.Payload, lineTS)
+			return st.handleCompactionV2(ev.Payload, lineTS, false)
 		}
 		return nil
 	default:
@@ -674,6 +681,9 @@ func (st *fileState) handleSessionMeta(ev *rawLine, lineTS string) error {
 		if err := st.flushPendingAgent(); err != nil {
 			return err
 		}
+		if err := st.flushPendingCompactionV2(); err != nil {
+			return err
+		}
 		if err := st.flushPendingTokenCount(); err != nil {
 			return err
 		}
@@ -814,10 +824,13 @@ func (st *fileState) handleEventMsg(ev *rawLine, lineTS string) error {
 
 	switch string(msg.Type) {
 	case "task_started", "turn_started", "task_complete", "turn_complete", "turn_aborted":
-		return st.flushPendingAgent()
+		if err := st.flushPendingAgent(); err != nil {
+			return err
+		}
+		return st.flushPendingCompactionV2()
 	case "context_compacted":
 		if st.emV2 != nil {
-			return st.handleCompactionV2(ev.Payload, lineTS)
+			return st.handleCompactionV2(ev.Payload, lineTS, true)
 		}
 		return nil
 	case "token_usage_record":
@@ -1116,6 +1129,9 @@ func buildATIFMetrics(rec *telemetrycontract.UsageRecordInput) *atifv18.Metrics 
 }
 
 func (st *fileState) handleResponseItem(ev *rawLine, lineTS string) error {
+	if err := st.flushPendingCompactionV2(); err != nil {
+		return err
+	}
 	var item responseItemPayload
 	if !kit.DecodeJSONObjectIfObject(ev.Payload, &item) {
 		return nil

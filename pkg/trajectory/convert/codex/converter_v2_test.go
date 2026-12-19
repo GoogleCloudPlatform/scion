@@ -369,6 +369,91 @@ func TestCodexV2_CompactionAndErroredAction(t *testing.T) {
 	verifyV2StreamAndNDJSON(t, lines)
 }
 
+func TestCodexV2_CompactionDeduplication(t *testing.T) {
+	t.Run("compacted_and_context_compacted_emit_one_step", func(t *testing.T) {
+		transcript := strings.Join([]string{
+			`{"timestamp":"2026-11-29T18:35:00.000Z","type":"session_meta","ordinal":0,"payload":{"id":"55555555-6666-7777-8888-999999999999","timestamp":"2026-11-29T18:35:00.000Z","cli_version":"0.172.0"}}`,
+			`{"timestamp":"2026-11-29T18:35:01.000Z","type":"response_item","ordinal":1,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Before compaction"}]}}`,
+			`{"timestamp":"2026-11-29T18:35:02.000Z","type":"compacted","ordinal":2,"payload":{"message":"Compacted summary text"}}`,
+			`{"timestamp":"2026-11-29T18:35:02.050Z","type":"event_msg","ordinal":3,"payload":{"type":"context_compacted"}}`,
+			`{"timestamp":"2026-11-29T18:35:03.000Z","type":"response_item","ordinal":4,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"After compaction"}]}}`,
+		}, "\n") + "\n"
+
+		var lines [][]byte
+		var compSteps []*atifv2.Step
+		c2 := codex.NewV2()
+		if err := c2.Convert(context.Background(), convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-2026-11-29T18-35-00-55555555-6666-7777-8888-999999999999.jsonl",
+				Reader:             strings.NewReader(transcript),
+			}},
+			HarnessVersion: "0.172.0",
+			RunID:          "run-comp-dedupe",
+			AgentID:        "agent-comp-dedupe",
+		}, func(rec convert.Record) error {
+			b, err := convert.MarshalRecord(rec)
+			if err != nil {
+				return err
+			}
+			lines = append(lines, b)
+			if rec.Type == convert.RecordTypeATIFV2Step && rec.ATIFV2Step != nil && rec.ATIFV2Step.Compaction != nil {
+				compSteps = append(compSteps, rec.ATIFV2Step)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("Convert: %v", err)
+		}
+
+		if len(compSteps) != 1 {
+			t.Fatalf("expected exactly 1 compaction step when both compacted and context_compacted appear, got %d", len(compSteps))
+		}
+		if compSteps[0].Compaction.Summary == nil || *compSteps[0].Compaction.Summary != "Compacted summary text" {
+			t.Fatalf("expected compaction summary preserved, got %+v", compSteps[0].Compaction)
+		}
+		verifyV2StreamAndNDJSON(t, lines)
+	})
+
+	t.Run("context_compacted_alone_emits_fallback_step", func(t *testing.T) {
+		transcript := strings.Join([]string{
+			`{"timestamp":"2026-11-29T18:36:00.000Z","type":"session_meta","ordinal":0,"payload":{"id":"66666666-7777-8888-9999-aaaaaaaaaaaa","timestamp":"2026-11-29T18:36:00.000Z","cli_version":"0.172.0"}}`,
+			`{"timestamp":"2026-11-29T18:36:01.000Z","type":"event_msg","ordinal":1,"payload":{"type":"context_compacted","message":"Fallback event summary"}}`,
+		}, "\n") + "\n"
+
+		var lines [][]byte
+		var compSteps []*atifv2.Step
+		c2 := codex.NewV2()
+		if err := c2.Convert(context.Background(), convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-2026-11-29T18-36-00-66666666-7777-8888-9999-aaaaaaaaaaaa.jsonl",
+				Reader:             strings.NewReader(transcript),
+			}},
+			HarnessVersion: "0.172.0",
+			RunID:          "run-comp-fallback",
+			AgentID:        "agent-comp-fallback",
+		}, func(rec convert.Record) error {
+			b, err := convert.MarshalRecord(rec)
+			if err != nil {
+				return err
+			}
+			lines = append(lines, b)
+			if rec.Type == convert.RecordTypeATIFV2Step && rec.ATIFV2Step != nil && rec.ATIFV2Step.Compaction != nil {
+				compSteps = append(compSteps, rec.ATIFV2Step)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("Convert: %v", err)
+		}
+
+		if len(compSteps) != 1 {
+			t.Fatalf("expected 1 fallback compaction step for standalone context_compacted, got %d", len(compSteps))
+		}
+		if compSteps[0].Compaction.Summary == nil || *compSteps[0].Compaction.Summary != "Fallback event summary" {
+			t.Fatalf("expected fallback summary preserved, got %+v", compSteps[0].Compaction)
+		}
+		verifyV2StreamAndNDJSON(t, lines)
+	})
+}
+
 func verifyV2StreamAndNDJSON(t *testing.T, lines [][]byte) {
 	t.Helper()
 

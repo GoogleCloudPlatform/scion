@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -136,16 +137,91 @@ type compactionPayload struct {
 	TokensAfter  kit.FlexInt64Ptr `json:"tokens_after"`
 }
 
-func (st *fileState) handleCompactionV2(rawPayload json.RawMessage, lineTS string) error {
-	if err := st.flushPendingAgent(); err != nil {
-		return err
-	}
+type pendingCompactionV2 struct {
+	fromEventMsg bool
+	lineTS       string
+	summary      string
+	trigger      string
+	tokensBefore *int64
+	tokensAfter  *int64
+}
+
+func parseCompactionPayload(rawPayload json.RawMessage, lineTS string, fromEventMsg bool) *pendingCompactionV2 {
 	var cp compactionPayload
 	_ = kit.DecodeJSONObjectIfObject(rawPayload, &cp)
 
-	rawSummary := kit.FirstNonEmpty(strings.TrimSpace(string(cp.Summary)), strings.TrimSpace(string(cp.Message)))
-	origBytes := int64(len(rawSummary))
-	summaryText, wasTrunc := kit.TruncateText(rawSummary, maxPendingTextBytes)
+	pc := &pendingCompactionV2{
+		fromEventMsg: fromEventMsg,
+		lineTS:       lineTS,
+		summary:      kit.FirstNonEmpty(strings.TrimSpace(string(cp.Summary)), strings.TrimSpace(string(cp.Message))),
+		trigger:      strings.TrimSpace(string(cp.Trigger)),
+	}
+	if cp.TokensBefore.Val != nil && *cp.TokensBefore.Val >= 0 {
+		v := *cp.TokensBefore.Val
+		pc.tokensBefore = &v
+	}
+	if cp.TokensAfter.Val != nil && *cp.TokensAfter.Val >= 0 {
+		v := *cp.TokensAfter.Val
+		pc.tokensAfter = &v
+	}
+	return pc
+}
+
+func (st *fileState) handleCompactionV2(rawPayload json.RawMessage, lineTS string, fromEventMsg bool) error {
+	if err := st.flushPendingAgent(); err != nil {
+		return err
+	}
+	incoming := parseCompactionPayload(rawPayload, lineTS, fromEventMsg)
+	if st.pendingCompaction != nil {
+		// Pair top-level "compacted" with its adjacent "event_msg/context_compacted"
+		// into a single compaction step, preferring canonical fields from "compacted".
+		if st.pendingCompaction.fromEventMsg != fromEventMsg {
+			st.mergePendingCompactionV2(incoming)
+			return st.flushPendingCompactionV2()
+		}
+		if err := st.flushPendingCompactionV2(); err != nil {
+			return err
+		}
+	}
+	st.pendingCompaction = incoming
+	return nil
+}
+
+func (st *fileState) mergePendingCompactionV2(incoming *pendingCompactionV2) {
+	dst := st.pendingCompaction
+	if dst == nil || incoming == nil {
+		return
+	}
+	// Prefer non-empty fields from top-level "compacted" over "context_compacted".
+	preferIncoming := dst.fromEventMsg && !incoming.fromEventMsg
+	if incoming.summary != "" && (dst.summary == "" || preferIncoming) {
+		dst.summary = incoming.summary
+	}
+	if incoming.trigger != "" && (dst.trigger == "" || preferIncoming) {
+		dst.trigger = incoming.trigger
+	}
+	if incoming.tokensBefore != nil && (dst.tokensBefore == nil || preferIncoming) {
+		v := *incoming.tokensBefore
+		dst.tokensBefore = &v
+	}
+	if incoming.tokensAfter != nil && (dst.tokensAfter == nil || preferIncoming) {
+		v := *incoming.tokensAfter
+		dst.tokensAfter = &v
+	}
+	if dst.lineTS == "" && incoming.lineTS != "" {
+		dst.lineTS = incoming.lineTS
+	}
+}
+
+func (st *fileState) flushPendingCompactionV2() error {
+	pc := st.pendingCompaction
+	st.pendingCompaction = nil
+	if pc == nil || st.emV2 == nil {
+		return nil
+	}
+
+	origBytes := int64(len(pc.summary))
+	summaryText, wasTrunc := kit.TruncateText(pc.summary, maxPendingTextBytes)
 
 	part := atifv2.TextPart(summaryText)
 	if wasTrunc {
@@ -165,16 +241,16 @@ func (st *fileState) handleCompactionV2(rawPayload json.RawMessage, lineTS strin
 		s := summaryText
 		comp.Summary = &s
 	}
-	if trig := strings.TrimSpace(string(cp.Trigger)); trig != "" {
-		t := kit.CapIdentifier(trig, kit.DefaultMaxIdentifierBytes)
+	if pc.trigger != "" {
+		t := kit.CapIdentifier(pc.trigger, kit.DefaultMaxIdentifierBytes)
 		comp.Trigger = &t
 	}
-	if cp.TokensBefore.Val != nil && *cp.TokensBefore.Val >= 0 {
-		v := *cp.TokensBefore.Val
+	if pc.tokensBefore != nil {
+		v := *pc.tokensBefore
 		comp.TokensBefore = &v
 	}
-	if cp.TokensAfter.Val != nil && *cp.TokensAfter.Val >= 0 {
-		v := *cp.TokensAfter.Val
+	if pc.tokensAfter != nil {
+		v := *pc.tokensAfter
 		comp.TokensAfter = &v
 	}
 
@@ -182,7 +258,7 @@ func (st *fileState) handleCompactionV2(rawPayload json.RawMessage, lineTS strin
 	step := &atifv2.Step{
 		StepID:     st.sessions().NextStepID(sess.SessionID),
 		Source:     "system",
-		StartTime:  kit.OptStrPtr(lineTS),
+		StartTime:  kit.OptStrPtr(pc.lineTS),
 		Compaction: comp,
 		Content:    []atifv2.ContentPart{part},
 	}
@@ -419,8 +495,13 @@ func buildATIFV2Metrics(rec *telemetrycontract.UsageRecordInput, responseID stri
 	m := &atifv2.StepMetrics{}
 	if hasInput {
 		// ATIF v2.0 input_tokens is inclusive of cache_read_tokens and cache_write_tokens.
-		inclusive := kit.PtrVal(rec.Input) + kit.PtrVal(rec.CacheRead) + kit.PtrVal(rec.CacheWrite)
-		m.InputTokens = &inclusive
+		inVal := kit.PtrVal(rec.Input)
+		crVal := kit.PtrVal(rec.CacheRead)
+		cwVal := kit.PtrVal(rec.CacheWrite)
+		if crVal <= math.MaxInt64-inVal && cwVal <= math.MaxInt64-(inVal+crVal) {
+			inclusive := inVal + crVal + cwVal
+			m.InputTokens = &inclusive
+		}
 	}
 	if hasOutput {
 		out := *rec.Output
