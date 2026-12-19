@@ -84,7 +84,7 @@ func (s *Server) attachmentWriterKind(ctx context.Context) string {
 		return ""
 	}
 	if cred == inboxCredentialAgent {
-		if !newArtifactHost(s).agentCanCreateAttachment(ctx) {
+		if !agentCanCreateAttachment(ctx, s) {
 			return ""
 		}
 		if _, ok := s.agentMaySend(ctx); ok {

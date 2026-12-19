@@ -143,8 +143,28 @@ func TestArtifactAndAttachmentUploads_ExtendDeadlinesThroughHubMiddleware(t *tes
 		Phase:     "running",
 		OwnerID:   owner.ID,
 		CreatedBy: owner.ID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			AgentRole: string(AgentRoleBaseline),
+		},
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
+	require.NoError(t, s.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		DelegatorType: store.DelegationPrincipalUser,
+		DelegatorID:   owner.ID,
+		DelegateType:  store.DelegationPrincipalAgent,
+		DelegateID:    agent.ID,
+		ScopeType:     store.RoleScopeProject,
+		ScopeID:       proj.ID,
+		Role:          string(AgentRoleBaseline),
+		Active:        true,
+		AuthorityProvenance: store.AuthorityProvenance{
+			ProvenanceVersion:    store.ProvenanceVersionV1,
+			SourcePrincipalKind:  store.DelegationPrincipalUser,
+			SourcePrincipalID:    owner.ID,
+			SourceCredentialKind: store.SourceCredentialSession,
+		},
+		EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+	}))
 	agentToken, err := srv.GenerateAgentToken(agent.ID, agent.ProjectID, agent.Ancestry, AgentRoleFull, nil)
 	require.NoError(t, err)
 
