@@ -306,3 +306,387 @@ func TestBrokerTransport_CapabilityNegotiationAndShellRefusal(t *testing.T) {
 		t.Fatalf("compatible target: got (%+v, %v), want Compatible=true Running=true Held=false", p, err)
 	}
 }
+
+func TestDispatcher_PostDispatchWithCallbackRelayReservation(t *testing.T) {
+	ctx := context.Background()
+
+	newCallbackDispatcher := func(
+		t *testing.T,
+		nowPtr *time.Time,
+		controlFn func(context.Context, string, string, []byte, time.Duration) (int, []byte, error),
+		overrideOutcome *DeliveryOutcome,
+		onChanged func(string),
+	) (artifacts.Store, *Dispatcher, string, string) {
+		t.Helper()
+		st := openTestArtifactStore(t)
+		artID, verID := seedAppArtifact(t, st, *nowPtr)
+
+		cbDeps := CallbackDeps{
+			FeatureEnabled:        func() bool { return true },
+			ConduitEnabled:        func() bool { return true },
+			AuthenticatedBrokerID: func(context.Context) string { return "broker-1" },
+			ArtifactStore:         func() artifacts.Store { return st },
+			GetAgent: func(context.Context, string) (*store.Agent, error) {
+				return &store.Agent{
+					ID:              "agent-1",
+					ProjectID:       "proj-1",
+					RuntimeBrokerID: "broker-1",
+					RunID:           "run-1",
+					Phase:           "running",
+				}, nil
+			},
+			PrepareAppDispatch: func(context.Context, string, string) (store.PrepareAppDispatchResult, error) {
+				return store.PrepareAppDispatchResult{
+					AgentID:         "agent-1",
+					ProjectID:       "proj-1",
+					RuntimeBrokerID: "broker-1",
+					RunID:           "run-1",
+					Running:         true,
+					Ready:           true,
+				}, nil
+			},
+			RevalidateViewer: func(context.Context, string, string, artifacts.AppAuthoritySnapshot) (bool, error) { return true, nil },
+			CallAgentControl: controlFn,
+			OnRequestChanged: onChanged,
+			Now:              func() time.Time { return *nowPtr },
+		}
+
+		tr := &callbackComposingTransport{
+			placement: TargetPlacement{
+				Running:    true,
+				Compatible: true,
+				RunID:      "run-1",
+				BrokerID:   "broker-1",
+			},
+			cbDeps:          cbDeps,
+			overrideOutcome: overrideOutcome,
+		}
+		disp := NewDispatcher(Deps{
+			ArtifactStore:    func() artifacts.Store { return st },
+			FeatureEnabled:   func() bool { return true },
+			Transport:        tr,
+			OnRequestChanged: onChanged,
+			Now:              func() time.Time { return *nowPtr },
+		})
+		return st, disp, artID, verID
+	}
+
+	t.Run("DeliveryDeferred after relay reservation", func(t *testing.T) {
+		now := time.Date(2026, 12, 19, 17, 0, 0, 0, time.UTC)
+		st, disp, artID, verID := newCallbackDispatcher(
+			t,
+			&now,
+			func(context.Context, string, string, []byte, time.Duration) (int, []byte, error) {
+				return http.StatusConflict, []byte(`{"outcome":"busy"}`), nil
+			},
+			nil,
+			nil,
+		)
+		req := admitTestReq(t, st, artID, verID, now)
+
+		if err := disp.DispatchTargetOnce(ctx, "agent-1"); err != nil {
+			t.Fatalf("DispatchTargetOnce: %v", err)
+		}
+		got, err := st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest: %v", err)
+		}
+		if got.State != artifacts.AppRequestStateQueued {
+			t.Fatalf("state = %q, want %q", got.State, artifacts.AppRequestStateQueued)
+		}
+		if got.AttemptCount != 0 {
+			t.Fatalf("attempt_count = %d, want 0", got.AttemptCount)
+		}
+		if got.LeaseID != "" || got.RelayLeaseID != "" {
+			t.Fatalf("lease/relay not cleared: lease_id=%q relay_lease_id=%q", got.LeaseID, got.RelayLeaseID)
+		}
+		wantNext := now.Add(defaultDeferBackoff)
+		if got.NextAttemptAt == nil || !got.NextAttemptAt.Equal(wantNext) {
+			t.Fatalf("next_attempt_at = %v, want %v", got.NextAttemptAt, wantNext)
+		}
+	})
+
+	t.Run("DeliveryPermanentFailure after relay reservation", func(t *testing.T) {
+		now := time.Date(2026, 12, 19, 17, 10, 0, 0, time.UTC)
+		override := DeliveryOutcome{Kind: DeliveryPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}
+		st, disp, artID, verID := newCallbackDispatcher(
+			t,
+			&now,
+			func(context.Context, string, string, []byte, time.Duration) (int, []byte, error) {
+				return http.StatusConflict, []byte(`{"outcome":"invalid"}`), nil
+			},
+			&override,
+			nil,
+		)
+		req := admitTestReq(t, st, artID, verID, now)
+
+		if err := disp.DispatchTargetOnce(ctx, "agent-1"); err != nil {
+			t.Fatalf("DispatchTargetOnce: %v", err)
+		}
+		got, err := st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest: %v", err)
+		}
+		if got.State != artifacts.AppRequestStateFailed {
+			t.Fatalf("state = %q, want %q", got.State, artifacts.AppRequestStateFailed)
+		}
+		if got.ErrorCode != artifacts.AppErrorAgentUnavailable {
+			t.Fatalf("error_code = %q, want %q", got.ErrorCode, artifacts.AppErrorAgentUnavailable)
+		}
+		if got.LeaseID != "" || got.RelayLeaseID != "" {
+			t.Fatalf("lease/relay not cleared: lease_id=%q relay_lease_id=%q", got.LeaseID, got.RelayLeaseID)
+		}
+		if got.CompletedAt == nil {
+			t.Fatalf("completed_at = nil, want non-nil")
+		}
+	})
+
+	t.Run("DeliveryAmbiguous backoff and exhaustion after relay reservation", func(t *testing.T) {
+		now := time.Date(2026, 12, 19, 17, 20, 0, 0, time.UTC)
+		st, disp, artID, verID := newCallbackDispatcher(
+			t,
+			&now,
+			func(context.Context, string, string, []byte, time.Duration) (int, []byte, error) {
+				return 0, nil, errors.New("conduit stream timeout")
+			},
+			nil,
+			nil,
+		)
+		req := admitTestReq(t, st, artID, verID, now)
+
+		// Attempt 1: 1s backoff.
+		if err := disp.DispatchTargetOnce(ctx, "agent-1"); err != nil {
+			t.Fatalf("attempt 1: %v", err)
+		}
+		got, err := st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest 1: %v", err)
+		}
+		if got.State != artifacts.AppRequestStateQueued || got.AttemptCount != 1 {
+			t.Fatalf("attempt 1: state=%q attempts=%d, want queued/1", got.State, got.AttemptCount)
+		}
+		if got.LeaseID != "" || got.RelayLeaseID != "" {
+			t.Fatalf("attempt 1 lease/relay not cleared: lease_id=%q relay_lease_id=%q", got.LeaseID, got.RelayLeaseID)
+		}
+		if got.NextAttemptAt == nil || !got.NextAttemptAt.Equal(now.Add(1*time.Second)) {
+			t.Fatalf("attempt 1 next_attempt_at = %v, want %v", got.NextAttemptAt, now.Add(1*time.Second))
+		}
+
+		// Attempt 2 at +1s: 4s backoff.
+		now = now.Add(1 * time.Second)
+		if err := disp.DispatchTargetOnce(ctx, "agent-1"); err != nil {
+			t.Fatalf("attempt 2: %v", err)
+		}
+		got, err = st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest 2: %v", err)
+		}
+		if got.State != artifacts.AppRequestStateQueued || got.AttemptCount != 2 {
+			t.Fatalf("attempt 2: state=%q attempts=%d, want queued/2", got.State, got.AttemptCount)
+		}
+		if got.LeaseID != "" || got.RelayLeaseID != "" {
+			t.Fatalf("attempt 2 lease/relay not cleared: lease_id=%q relay_lease_id=%q", got.LeaseID, got.RelayLeaseID)
+		}
+		if got.NextAttemptAt == nil || !got.NextAttemptAt.Equal(now.Add(4*time.Second)) {
+			t.Fatalf("attempt 2 next_attempt_at = %v, want %v", got.NextAttemptAt, now.Add(4*time.Second))
+		}
+
+		// Attempt 3 at +4s: exhausted -> failed(delivery_failed).
+		now = now.Add(4 * time.Second)
+		if err := disp.DispatchTargetOnce(ctx, "agent-1"); err != nil {
+			t.Fatalf("attempt 3: %v", err)
+		}
+		got, err = st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest 3: %v", err)
+		}
+		if got.State != artifacts.AppRequestStateFailed || got.ErrorCode != artifacts.AppErrorDeliveryFailed || got.AttemptCount != 3 {
+			t.Fatalf("attempt 3: state=%q err=%q attempts=%d, want failed/delivery_failed/3", got.State, got.ErrorCode, got.AttemptCount)
+		}
+		if got.LeaseID != "" || got.RelayLeaseID != "" {
+			t.Fatalf("attempt 3 lease/relay not cleared: lease_id=%q relay_lease_id=%q", got.LeaseID, got.RelayLeaseID)
+		}
+		if got.CompletedAt == nil {
+			t.Fatalf("attempt 3 completed_at = nil, want non-nil")
+		}
+	})
+
+	t.Run("DeliveryAccepted callback already marked sent is safe no-op", func(t *testing.T) {
+		now := time.Date(2026, 12, 19, 17, 30, 0, 0, time.UTC)
+		var changeCount atomic.Int32
+		st, disp, artID, verID := newCallbackDispatcher(
+			t,
+			&now,
+			func(context.Context, string, string, []byte, time.Duration) (int, []byte, error) {
+				return http.StatusOK, []byte(`{"outcome":"accepted"}`), nil
+			},
+			nil,
+			func(string) { changeCount.Add(1) },
+		)
+		req := admitTestReq(t, st, artID, verID, now)
+
+		if err := disp.DispatchTargetOnce(ctx, "agent-1"); err != nil {
+			t.Fatalf("DispatchTargetOnce: %v", err)
+		}
+		got, err := st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest: %v", err)
+		}
+		if got.State != artifacts.AppRequestStateSent {
+			t.Fatalf("state = %q, want %q", got.State, artifacts.AppRequestStateSent)
+		}
+		if changeCount.Load() != 1 {
+			t.Fatalf("OnRequestChanged count = %d, want 1", changeCount.Load())
+		}
+	})
+
+	t.Run("DeliveryAccepted non-callback transport completes claimed to sent", func(t *testing.T) {
+		now := time.Date(2026, 12, 19, 17, 35, 0, 0, time.UTC)
+		st := openTestArtifactStore(t)
+		artID, verID := seedAppArtifact(t, st, now)
+		req := admitTestReq(t, st, artID, verID, now)
+
+		var changeCount atomic.Int32
+		ft := &fakeTransport{
+			placement: TargetPlacement{Running: true, Compatible: true, RunID: "run-1", BrokerID: "broker-1"},
+			outcome:   DeliveryOutcome{Kind: DeliveryAccepted},
+		}
+		disp := NewDispatcher(Deps{
+			ArtifactStore:    func() artifacts.Store { return st },
+			FeatureEnabled:   func() bool { return true },
+			Transport:        ft,
+			OnRequestChanged: func(string) { changeCount.Add(1) },
+			Now:              func() time.Time { return now },
+		})
+		if err := disp.DispatchTargetOnce(ctx, "agent-1"); err != nil {
+			t.Fatalf("DispatchTargetOnce: %v", err)
+		}
+		got, err := st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest: %v", err)
+		}
+		if got.State != artifacts.AppRequestStateSent {
+			t.Fatalf("state = %q, want %q", got.State, artifacts.AppRequestStateSent)
+		}
+		if changeCount.Load() != 1 {
+			t.Fatalf("OnRequestChanged count = %d, want 1", changeCount.Load())
+		}
+	})
+
+	t.Run("stale lease fence rejects all three post-dispatch transitions", func(t *testing.T) {
+		now := time.Date(2026, 12, 19, 17, 40, 0, 0, time.UTC)
+		st := openTestArtifactStore(t)
+		artID, verID := seedAppArtifact(t, st, now)
+		req := admitTestReq(t, st, artID, verID, now)
+
+		// Claim 1 wins lease1, then expires and is recovered.
+		claim1, err := st.ClaimNextAppRequest(ctx, "agent-1", "run-1", "broker-1", artifacts.AppRequestLeaseTTL, now)
+		if err != nil || claim1 == nil {
+			t.Fatalf("ClaimNextAppRequest 1: (%v, %v)", claim1, err)
+		}
+		afterExpiry := now.Add(artifacts.AppRequestLeaseTTL + time.Second)
+		recovered, err := st.RecoverExpiredAppLeases(ctx, afterExpiry, artifacts.AppRequestMaxAmbiguousAttempts, 10)
+		if err != nil || recovered != 1 {
+			t.Fatalf("RecoverExpiredAppLeases: recovered=%d err=%v", recovered, err)
+		}
+
+		// Claim 2 wins a new lease2 after backoff and reserves relay.
+		claim2Time := afterExpiry.Add(5 * time.Second)
+		claim2, err := st.ClaimNextAppRequest(ctx, "agent-1", "run-1", "broker-1", artifacts.AppRequestLeaseTTL, claim2Time)
+		if err != nil || claim2 == nil {
+			t.Fatalf("ClaimNextAppRequest 2: (%v, %v)", claim2, err)
+		}
+		if claim2.LeaseID == claim1.LeaseID {
+			t.Fatalf("expected distinct lease IDs, both = %q", claim2.LeaseID)
+		}
+		alreadySent, _, err := st.ReserveAppRequestRelay(ctx, claim2.ID, claim2.DeliveryID, claim2.LeaseID, "broker-1", "run-1", claim2Time)
+		if err != nil || alreadySent {
+			t.Fatalf("ReserveAppRequestRelay for claim2: alreadySent=%v err=%v", alreadySent, err)
+		}
+		beforeStale, err := st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest before stale ops: %v", err)
+		}
+
+		// Stale lease1 must be rejected on DeferAppRequestClaim.
+		if updated, err := st.DeferAppRequestClaim(ctx, req.ID, claim1.LeaseID, claim2Time.Add(2*time.Second)); err != nil || updated {
+			t.Fatalf("stale DeferAppRequestClaim: updated=%v err=%v, want false/nil", updated, err)
+		}
+		// Stale lease1 must be rejected on RecordAppRequestAmbiguousAttempt.
+		if failed, updated, err := st.RecordAppRequestAmbiguousAttempt(ctx, req.ID, claim1.LeaseID, artifacts.AppRequestMaxAmbiguousAttempts, claim2Time.Add(4*time.Second), claim2Time); err != nil || failed || updated {
+			t.Fatalf("stale RecordAppRequestAmbiguousAttempt: failed=%v updated=%v err=%v, want false/false/nil", failed, updated, err)
+		}
+		// Stale lease1 must be rejected on FailClaimedAppRequest.
+		if updated, err := st.FailClaimedAppRequest(ctx, req.ID, claim1.LeaseID, artifacts.AppErrorAgentUnavailable, claim2Time); err != nil || updated {
+			t.Fatalf("stale FailClaimedAppRequest: updated=%v err=%v, want false/nil", updated, err)
+		}
+
+		// Row must remain completely unmutated under claim2's active lease.
+		afterStale, err := st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest after stale ops: %v", err)
+		}
+		if afterStale.State != artifacts.AppRequestStateClaimed ||
+			afterStale.LeaseID != claim2.LeaseID ||
+			afterStale.RelayLeaseID != claim2.LeaseID ||
+			afterStale.Revision != beforeStale.Revision ||
+			afterStale.AttemptCount != beforeStale.AttemptCount {
+			t.Fatalf("stale lease mutated row: before=%+v after=%+v", beforeStale, afterStale)
+		}
+	})
+}
+
+type callbackComposingTransport struct {
+	placement       TargetPlacement
+	cbDeps          CallbackDeps
+	overrideOutcome *DeliveryOutcome
+}
+
+func (c *callbackComposingTransport) ResolveTarget(_ context.Context, projectID, agentID string) (TargetPlacement, error) {
+	p := c.placement
+	if p.AgentID == "" {
+		p.AgentID = agentID
+	}
+	if p.ProjectID == "" {
+		p.ProjectID = projectID
+	}
+	return p, nil
+}
+
+func (c *callbackComposingTransport) DispatchReference(_ context.Context, ref AppReferenceDelivery) (DeliveryOutcome, error) {
+	body, err := json.Marshal(agentcontrol.BrokerAppReferenceRequest{
+		V:          ref.V,
+		ProjectID:  ref.ProjectID,
+		AgentID:    ref.AgentID,
+		RunID:      ref.RunID,
+		ArtifactID: ref.ArtifactID,
+		RequestID:  ref.RequestID,
+		DeliveryID: ref.DeliveryID,
+		LeaseID:    ref.LeaseID,
+		ExpiresAt:  ref.ExpiresAt,
+	})
+	if err != nil {
+		return DeliveryOutcome{}, err
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/runtime-brokers/broker-1/agents/"+ref.AgentID+"/deliver-app-reference", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	HandleDeliverAppReference(w, r, "broker-1", ref.AgentID, c.cbDeps)
+
+	if c.overrideOutcome != nil {
+		return *c.overrideOutcome, nil
+	}
+	resp, derr := agentcontrol.DecodeAppReferenceResponse(w.Body.Bytes())
+	if derr != nil {
+		return DeliveryOutcome{Kind: DeliveryAmbiguous}, nil
+	}
+	switch resp.Outcome {
+	case agentcontrol.AppOutcomeAccepted:
+		return DeliveryOutcome{Kind: DeliveryAccepted}, nil
+	case agentcontrol.AppOutcomeBusy, agentcontrol.AppOutcomeNotReady, agentcontrol.AppOutcomeDeferred:
+		return DeliveryOutcome{Kind: DeliveryDeferred, RetryAfter: defaultDeferBackoff}, nil
+	case agentcontrol.AppOutcomePermanentFailure:
+		return DeliveryOutcome{Kind: DeliveryPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}, nil
+	default:
+		return DeliveryOutcome{Kind: DeliveryAmbiguous}, nil
+	}
+}

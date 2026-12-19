@@ -313,7 +313,7 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 		if retryAfter <= 0 {
 			retryAfter = defaultDeferBackoff
 		}
-		_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, req.Revision, d.now().Add(retryAfter))
+		_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, d.now().Add(retryAfter))
 		return nil
 	}
 
@@ -330,7 +330,7 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 		allowed, tempErr := d.deps.RevalidateViewer(ctx, appVer.ProjectID, targetAgentID, snap)
 		if tempErr != nil {
 			// Distinguish temporary store errors: defer and withhold data.
-			_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, req.Revision, d.now().Add(defaultDeferBackoff))
+			_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, d.now().Add(defaultDeferBackoff))
 			return nil
 		}
 		if !allowed {
@@ -350,7 +350,7 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 				d.auditLog(ctx, req.ViewerID, "dispatch", req.Action, "failed_policy_denied")
 				return nil
 			}
-			_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, req.Revision, d.now().Add(defaultDeferBackoff))
+			_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, d.now().Add(defaultDeferBackoff))
 			return nil
 		}
 	}
@@ -382,7 +382,7 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 
 	switch outcome.Kind {
 	case DeliveryAccepted:
-		if updated, _ := st.MarkAppRequestSent(ctx, req.ID, req.LeaseID, req.Revision, finishNow); updated {
+		if updated, _ := st.MarkAppRequestSent(ctx, req.ID, req.LeaseID, 0, finishNow); updated {
 			d.notifyChanged(req.ID)
 			d.auditLog(ctx, req.ViewerID, "dispatch", req.Action, "sent")
 		}
@@ -392,14 +392,14 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 		if retryAfter <= 0 {
 			retryAfter = defaultDeferBackoff
 		}
-		_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, req.Revision, finishNow.Add(retryAfter))
+		_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, finishNow.Add(retryAfter))
 
 	case DeliveryPermanentFailure:
 		errCode := outcome.ErrorCode
 		if errCode == "" {
 			errCode = artifacts.AppErrorAgentUnavailable
 		}
-		if updated, _ := st.FailOrCancelAppRequest(ctx, req.ID, req.Revision, artifacts.AppRequestStateFailed, errCode, finishNow); updated {
+		if updated, _ := st.FailClaimedAppRequest(ctx, req.ID, req.LeaseID, errCode, finishNow); updated {
 			d.notifyChanged(req.ID)
 			d.auditLog(ctx, req.ViewerID, "dispatch", req.Action, "failed_"+errCode)
 		}
@@ -412,7 +412,7 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 			backoff = 4 * time.Second
 		}
 		failed, updated, _ := st.RecordAppRequestAmbiguousAttempt(
-			ctx, req.ID, req.LeaseID, req.Revision,
+			ctx, req.ID, req.LeaseID,
 			artifacts.AppRequestMaxAmbiguousAttempts,
 			finishNow.Add(backoff), finishNow,
 		)

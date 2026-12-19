@@ -852,16 +852,27 @@ func (s *sqlStore) ClaimNextAppRequest(ctx context.Context, targetAgentID, runID
 	return req, nil
 }
 
-// MarkAppRequestSent implements Store.
+// MarkAppRequestSent implements Store. When expectedRevision > 0 it enforces
+// exact revision CAS in addition to the active lease fence; when 0 it fences
+// on the active claimed lease so post-dispatch completion remains safe even
+// after intermediate relay reservation increments revision.
 func (s *sqlStore) MarkAppRequestSent(ctx context.Context, requestID, leaseID string, expectedRevision int, now time.Time) (bool, error) {
+	if leaseID == "" {
+		return false, nil
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 	now = now.UTC().Truncate(time.Microsecond)
-	res, err := s.db.ExecContext(ctx, s.rebind(`UPDATE artifact_app_requests
+	q := `UPDATE artifact_app_requests
 		SET state = ?, revision = revision + 1
-		WHERE id = ? AND state = ? AND lease_id = ? AND revision = ? AND deadline > ?`),
-		AppRequestStateSent, requestID, AppRequestStateClaimed, leaseID, expectedRevision, s.timeArg(now))
+		WHERE id = ? AND state = ? AND lease_id = ? AND deadline > ?`
+	args := []any{AppRequestStateSent, requestID, AppRequestStateClaimed, leaseID, s.timeArg(now)}
+	if expectedRevision > 0 {
+		q += ` AND revision = ?`
+		args = append(args, expectedRevision)
+	}
+	res, err := s.db.ExecContext(ctx, s.rebind(q), args...)
 	if err != nil {
 		return false, fmt.Errorf("artifacts: mark app request sent: %w", err)
 	}
@@ -871,8 +882,11 @@ func (s *sqlStore) MarkAppRequestSent(ctx context.Context, requestID, leaseID st
 
 // DeferAppRequestClaim implements Store. It returns a claimed request back to
 // queued without charging an attempt (used for active holds or proven pre-send
-// unavailability).
-func (s *sqlStore) DeferAppRequestClaim(ctx context.Context, requestID, leaseID string, expectedRevision int, nextAttemptAt time.Time) (bool, error) {
+// unavailability), fenced on the active claimed lease.
+func (s *sqlStore) DeferAppRequestClaim(ctx context.Context, requestID, leaseID string, nextAttemptAt time.Time) (bool, error) {
+	if leaseID == "" {
+		return false, nil
+	}
 	nextAt := nextAttemptAt.UTC().Truncate(time.Microsecond)
 	res, err := s.db.ExecContext(ctx, s.rebind(`UPDATE artifact_app_requests
 		SET state = ?, revision = revision + 1,
@@ -880,9 +894,9 @@ func (s *sqlStore) DeferAppRequestClaim(ctx context.Context, requestID, leaseID 
 			claim_run_id = NULL, claim_broker_id = NULL,
 			relay_lease_id = NULL, relay_started_at = NULL,
 			next_attempt_at = ?
-		WHERE id = ? AND state = ? AND lease_id = ? AND revision = ?`),
+		WHERE id = ? AND state = ? AND lease_id = ?`),
 		AppRequestStateQueued, s.timeArg(nextAt),
-		requestID, AppRequestStateClaimed, leaseID, expectedRevision)
+		requestID, AppRequestStateClaimed, leaseID)
 	if err != nil {
 		return false, fmt.Errorf("artifacts: defer app request claim: %w", err)
 	}
@@ -891,9 +905,13 @@ func (s *sqlStore) DeferAppRequestClaim(ctx context.Context, requestID, leaseID 
 }
 
 // RecordAppRequestAmbiguousAttempt implements Store. It charges one attempt
-// against a claimed lease and either requeues with backoff or transitions to
+// against a claimed lease (regardless of intermediate relay reservation
+// revision increments) and either requeues with backoff or transitions to
 // failed(delivery_failed) once maxAttempts is reached or the deadline passed.
-func (s *sqlStore) RecordAppRequestAmbiguousAttempt(ctx context.Context, requestID, leaseID string, expectedRevision int, maxAttempts int, nextAttemptAt, now time.Time) (bool, bool, error) {
+func (s *sqlStore) RecordAppRequestAmbiguousAttempt(ctx context.Context, requestID, leaseID string, maxAttempts int, nextAttemptAt, now time.Time) (bool, bool, error) {
+	if leaseID == "" {
+		return false, false, nil
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -915,8 +933,12 @@ func (s *sqlStore) RecordAppRequestAmbiguousAttempt(ctx context.Context, request
 		curLease     sql.NullString
 		deadline     dbTime
 	)
-	err = tx.QueryRowContext(ctx, s.rebind(`SELECT state, revision, attempt_count, lease_id, deadline
-		FROM artifact_app_requests WHERE id = ?`), requestID).Scan(
+	q := `SELECT state, revision, attempt_count, lease_id, deadline
+		FROM artifact_app_requests WHERE id = ?`
+	if s.dialect == dialectPostgres {
+		q += ` FOR UPDATE`
+	}
+	err = tx.QueryRowContext(ctx, s.rebind(q), requestID).Scan(
 		&state, &rev, &attemptCount, &curLease, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
@@ -924,7 +946,7 @@ func (s *sqlStore) RecordAppRequestAmbiguousAttempt(ctx context.Context, request
 	if err != nil {
 		return false, false, fmt.Errorf("artifacts: read app request for ambiguous attempt: %w", err)
 	}
-	if state != AppRequestStateClaimed || rev != expectedRevision || !curLease.Valid || curLease.String != leaseID {
+	if state != AppRequestStateClaimed || !curLease.Valid || curLease.String != leaseID {
 		return false, false, nil
 	}
 
@@ -936,9 +958,9 @@ func (s *sqlStore) RecordAppRequestAmbiguousAttempt(ctx context.Context, request
 				claim_run_id = NULL, claim_broker_id = NULL,
 				relay_lease_id = NULL, relay_started_at = NULL,
 				revision = revision + 1
-			WHERE id = ? AND state = ? AND revision = ?`),
+			WHERE id = ? AND state = ? AND lease_id = ? AND revision = ?`),
 			AppRequestStateExpired, AppErrorExpired, s.timeArg(now), nextAttempt,
-			requestID, AppRequestStateClaimed, expectedRevision)
+			requestID, AppRequestStateClaimed, leaseID, rev)
 		if err != nil {
 			return false, false, fmt.Errorf("artifacts: expire app request on ambiguous attempt: %w", err)
 		}
@@ -956,9 +978,9 @@ func (s *sqlStore) RecordAppRequestAmbiguousAttempt(ctx context.Context, request
 				claim_run_id = NULL, claim_broker_id = NULL,
 				relay_lease_id = NULL, relay_started_at = NULL,
 				revision = revision + 1
-			WHERE id = ? AND state = ? AND revision = ?`),
+			WHERE id = ? AND state = ? AND lease_id = ? AND revision = ?`),
 			AppRequestStateFailed, AppErrorDeliveryFailed, s.timeArg(now), nextAttempt,
-			requestID, AppRequestStateClaimed, expectedRevision)
+			requestID, AppRequestStateClaimed, leaseID, rev)
 		if err != nil {
 			return false, false, fmt.Errorf("artifacts: fail app request on max attempts: %w", err)
 		}
@@ -979,9 +1001,9 @@ func (s *sqlStore) RecordAppRequestAmbiguousAttempt(ctx context.Context, request
 			relay_lease_id = NULL, relay_started_at = NULL,
 			next_attempt_at = ?,
 			revision = revision + 1
-		WHERE id = ? AND state = ? AND revision = ?`),
+		WHERE id = ? AND state = ? AND lease_id = ? AND revision = ?`),
 		AppRequestStateQueued, nextAttempt, s.timeArg(nextAttemptAt.UTC().Truncate(time.Microsecond)),
-		requestID, AppRequestStateClaimed, expectedRevision)
+		requestID, AppRequestStateClaimed, leaseID, rev)
 	if err != nil {
 		return false, false, fmt.Errorf("artifacts: requeue app request on ambiguous attempt: %w", err)
 	}
@@ -990,6 +1012,33 @@ func (s *sqlStore) RecordAppRequestAmbiguousAttempt(ctx context.Context, request
 		return false, false, err
 	}
 	return false, true, commit(tx)
+}
+
+// FailClaimedAppRequest implements Store. It transitions a claimed request
+// under leaseID to failed(errorCode), clearing lease and relay state without
+// requiring the pre-relay claim revision.
+func (s *sqlStore) FailClaimedAppRequest(ctx context.Context, requestID, leaseID, errorCode string, now time.Time) (bool, error) {
+	if leaseID == "" {
+		return false, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	res, err := s.db.ExecContext(ctx, s.rebind(`UPDATE artifact_app_requests
+		SET state = ?, error_code = ?, completed_at = ?,
+			lease_id = NULL, lease_until = NULL, next_attempt_at = NULL,
+			claim_run_id = NULL, claim_broker_id = NULL,
+			relay_lease_id = NULL, relay_started_at = NULL,
+			revision = revision + 1
+		WHERE id = ? AND state = ? AND lease_id = ?`),
+		AppRequestStateFailed, nullString(errorCode), s.timeArg(now),
+		requestID, AppRequestStateClaimed, leaseID)
+	if err != nil {
+		return false, fmt.Errorf("artifacts: fail claimed app request: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // FailOrCancelAppRequest implements Store.
@@ -1298,7 +1347,7 @@ func (s *sqlStore) RecoverExpiredAppLeases(ctx context.Context, now time.Time, m
 	recovered := 0
 	for _, item := range batch {
 		nextAt := now.Add(appRetryBackoff(item.attemptCount + 1))
-		_, updated, err := s.RecordAppRequestAmbiguousAttempt(ctx, item.id, item.leaseID, item.revision, maxAttempts, nextAt, now)
+		_, updated, err := s.RecordAppRequestAmbiguousAttempt(ctx, item.id, item.leaseID, maxAttempts, nextAt, now)
 		if err != nil {
 			return recovered, err
 		}
