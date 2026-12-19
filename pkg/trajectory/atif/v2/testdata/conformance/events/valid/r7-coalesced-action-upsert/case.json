@@ -1,0 +1,3 @@
+{
+  "description": "Valid events stream where two coalesced R7 step events sharing response_id upsert the same action_id in step.actions."
+}

@@ -1,0 +1,4 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories","extensions":{"not a namespace!":{"k":1}}}}
+{"type":"trajectory","trajectory_id":"t1","trajectory":{"agent":{"name":"demo"},"ancestor_trajectory_ids":[],"trajectory_depth":0,"step_count":1,"first_step_id":1}}
+{"type":"step","trajectory_id":"t1","step":{"step_id":1,"source":"user","content":[{"type":"text","text":"hi"}]}}
+{"type":"extension","trajectory_id":"t1","extension":{"namespace":"not a namespace!","data":{"k":2}}}

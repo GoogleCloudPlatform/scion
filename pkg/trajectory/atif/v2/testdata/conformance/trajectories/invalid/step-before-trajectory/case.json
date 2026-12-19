@@ -1,0 +1,6 @@
+{
+  "description": "Invalid trajectories document placing a step record before its parent trajectory record.",
+  "rules": [
+    "step-before-trajectory"
+  ]
+}

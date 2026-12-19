@@ -1,0 +1,3 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}
+{"type":"trajectory","trajectory_id":"root-bad","trajectory":{"agent":{"name":"demo"},"trajectory_depth":3,"ancestor_trajectory_ids":["bogus"],"step_count":1,"first_step_id":1}}
+{"type":"step","trajectory_id":"root-bad","step":{"step_id":1,"source":"user","content":[{"type":"text","text":"hi"}]}}

@@ -1,0 +1,4 @@
+{
+  "description": "Invalid extension namespace syntax ('not a namespace!') in both an extensions map key and a standalone extension.namespace record.",
+  "rules": ["schema-violation"]
+}

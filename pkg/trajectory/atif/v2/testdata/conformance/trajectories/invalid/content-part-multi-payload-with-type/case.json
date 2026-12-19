@@ -1,0 +1,6 @@
+{
+  "description": "ContentPart with explicit type='text' must still reject a second payload key (action_id).",
+  "rules": [
+    "invalid-content-part"
+  ]
+}

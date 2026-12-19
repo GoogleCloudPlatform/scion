@@ -1,0 +1,2 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events","create_time":"2026-10-30T15:10:00Z"}}
+{"type":"event","trajectory_id":"traj-bad-mod","event":{"event_id":"ev-1","timestamp":"2026-10-30T15:10:01Z","step":{"source":"user","content":[{"text":"hello","modified_fields":{"text":{}}}]}}}

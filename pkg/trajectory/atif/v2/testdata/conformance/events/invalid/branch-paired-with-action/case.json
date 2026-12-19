@@ -1,0 +1,6 @@
+{
+  "description": "Invalid TrajectoryEvent pairing event.branch with an action payload.",
+  "rules": [
+    "invalid-branch"
+  ]
+}

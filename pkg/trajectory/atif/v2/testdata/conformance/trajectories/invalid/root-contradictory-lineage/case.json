@@ -1,0 +1,4 @@
+{
+  "description": "Invalid root trajectory (without parent_trajectory_id) declaring non-zero trajectory_depth and non-empty ancestor_trajectory_ids.",
+  "rules": ["schema-violation"]
+}

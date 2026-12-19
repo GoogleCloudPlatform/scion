@@ -1,0 +1,6 @@
+{
+  "description": "event.branch.after_event_id must reference a step/action event (or standalone branch alias), not a {trajectory} patch event.",
+  "rules": [
+    "invalid-branch"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "description": "Invalid consolidated CanonicalActionStrict shell_command omitting required command field.",
+  "rules": [
+    "invalid-canonical-action"
+  ]
+}

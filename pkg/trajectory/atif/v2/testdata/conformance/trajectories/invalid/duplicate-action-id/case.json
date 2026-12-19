@@ -1,0 +1,6 @@
+{
+  "description": "Invalid trajectories document reusing action_id 'a1' within the same trajectory.",
+  "rules": [
+    "duplicate-action-id"
+  ]
+}

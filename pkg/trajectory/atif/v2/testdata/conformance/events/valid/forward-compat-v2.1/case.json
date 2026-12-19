@@ -1,0 +1,11 @@
+{
+  "description": "Forward-compatible ATIF-v2.1 events stream with unknown record type, unknown event payload, unknown ContentPart type/payload, unknown CanonicalAction variant, and new executor enum (INFO diagnostics only, zero errors or warnings).",
+  "rules": [
+    "invalid-record-type",
+    "unknown-field",
+    "schema-violation",
+    "unknown-enum-value",
+    "invalid-content-part",
+    "invalid-canonical-action"
+  ]
+}

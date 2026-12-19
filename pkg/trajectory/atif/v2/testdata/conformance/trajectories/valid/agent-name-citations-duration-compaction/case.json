@@ -1,0 +1,3 @@
+{
+  "description": "Consolidated trajectory exercising Step.agent_name, Step.citations, StepMetrics.duration_ms/granular, ApprovalInfo, CanonicalMultiAction, and Step.compaction."
+}

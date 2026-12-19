@@ -1,0 +1,6 @@
+{
+  "description": "Invalid StepMetrics where input_tokens (100) < cache_read_tokens (80) + cache_write_tokens (40).",
+  "rules": [
+    "non-inclusive-tokens"
+  ]
+}

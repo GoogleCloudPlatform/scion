@@ -1,0 +1,6 @@
+{
+  "description": "BlobReference and MediaSource require at least one of digest or uri.",
+  "rules": [
+    "schema-violation"
+  ]
+}

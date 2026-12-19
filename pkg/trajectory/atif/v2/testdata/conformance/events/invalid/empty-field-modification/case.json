@@ -1,0 +1,6 @@
+{
+  "description": "FieldModification requires at least one key (truncation, redactions, or extensions).",
+  "rules": [
+    "schema-violation"
+  ]
+}
