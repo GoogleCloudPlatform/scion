@@ -506,7 +506,7 @@ func TestPatchAgent_ModelAliasThinkingLevel(t *testing.T) {
 
 		updated, err := s.GetAgent(ctx, ag.ID)
 		require.NoError(t, err)
-		assert.Equal(t, "gemini-4-hydrogen", updated.AppliedConfig.Model)
+		assert.Equal(t, "gemini-helium", updated.AppliedConfig.Model)
 		assert.Equal(t, "small", updated.AppliedConfig.ModelSize)
 		require.NotNil(t, updated.AppliedConfig.ModelThinkingLevel)
 		assert.Equal(t, 25, *updated.AppliedConfig.ModelThinkingLevel)
@@ -587,7 +587,7 @@ func TestPendingFold_ModelAliasThinkingLevel(t *testing.T) {
 	folded, unappliable := srv.foldPendingConfig(ctx, agent, plan)
 	assert.Empty(t, unappliable)
 	assert.Contains(t, folded, "config.model")
-	assert.Equal(t, "gemini-4-hydrogen", agent.AppliedConfig.Model)
+	assert.Equal(t, "gemini-helium", agent.AppliedConfig.Model)
 	assert.Equal(t, "small", agent.AppliedConfig.ModelSize)
 	require.NotNil(t, agent.AppliedConfig.ModelThinkingLevel)
 	assert.Equal(t, 25, *agent.AppliedConfig.ModelThinkingLevel)
@@ -887,7 +887,7 @@ func TestPatchAgent_ExplicitThinkingLevelEqualToLadderBeatsAlias(t *testing.T) {
 // TestHeldPatch_ModelAliasSameBaseModel is the R2 regression test: with
 // hub.agent_edit_held enabled, a running-agent PATCH between antigravity size
 // aliases that share a base model ID (xl -> large on gemini-4-neon, small ->
-// medium on gemini-4-hydrogen) must be held as config.model and applied on
+// medium on gemini-helium) must be held as config.model and applied on
 // stop/start with the new ModelSize, ModelThinkingLevel, and dispatched
 // SCION_THINKING_LEVEL.
 func TestHeldPatch_ModelAliasSameBaseModel(t *testing.T) {
@@ -909,10 +909,10 @@ func TestHeldPatch_ModelAliasSameBaseModel(t *testing.T) {
 			wantLevel:     50,
 		},
 		{
-			name:          "small_to_medium_on_gemini_4_hydrogen",
+			name:          "small_to_medium_on_gemini_helium",
 			initialAlias:  "small",
 			patchAlias:    "medium",
-			wantBaseModel: "gemini-4-hydrogen",
+			wantBaseModel: "gemini-helium",
 			wantSize:      "medium",
 			wantLevel:     50,
 		},

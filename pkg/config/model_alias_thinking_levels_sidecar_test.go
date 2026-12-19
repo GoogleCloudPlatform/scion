@@ -35,8 +35,8 @@ const aliasLevelsTestConfig = `harness: antigravity
 image: scion-antigravity:latest
 model: medium
 model_aliases:
-  small: gemini-4-hydrogen
-  medium: gemini-4-hydrogen
+  small: gemini-helium
+  medium: gemini-helium
   large: gemini-4-neon
   extra-large: gemini-4-neon
 `

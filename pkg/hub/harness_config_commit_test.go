@@ -1073,7 +1073,7 @@ func TestHarnessConfigCapabilities_APIResponseSidecarAndBackfill(t *testing.T) {
 		ctx := context.Background()
 		hc := ensureDeriveHC(t, srv, s)
 
-		cfgYAML := "name: derive-hc\nharness: antigravity\nmodel_aliases:\n  small: gemini-4-hydrogen\n  extra-large: gemini-4-neon\n"
+		cfgYAML := "name: derive-hc\nharness: antigravity\nmodel_aliases:\n  small: gemini-helium\n  extra-large: gemini-4-neon\n"
 		levelsYAML := "schema_version: 1\nlevels:\n  small: 25\n  extra-large: 75\n"
 
 		rec := finalizeHCManifest(t, srv, hc, map[string]string{

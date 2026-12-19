@@ -646,3 +646,79 @@ func bruteTotalCost(t *testing.T, in, out, cr, cw5m, cw1h int64, rIn, rOut, rCR,
 	sum.Add(sum, term(cw1h, rCW1h))
 	return sum
 }
+
+func TestGenerate_HeliumAndHydrogenAliases(t *testing.T) {
+	opts := Options{
+		CommitSHA:     "0123456789abcdef0123456789abcdef01234567",
+		RetrievedAt:   "2026-12-19",
+		EffectiveDate: "2026-12-19",
+	}
+
+	t.Run("emits helium and hydrogen aliases when both canonical models are present", func(t *testing.T) {
+		raw := []byte(`{
+			"gemini-helium": {
+				"litellm_provider": "gemini",
+				"mode": "chat",
+				"input_cost_per_token": 1e-06,
+				"output_cost_per_token": 4e-06
+			},
+			"gemini-4-hydrogen": {
+				"litellm_provider": "gemini",
+				"mode": "chat",
+				"input_cost_per_token": 1e-06,
+				"output_cost_per_token": 4e-06
+			}
+		}`)
+		snap, err := Generate(raw, opts)
+		if err != nil {
+			t.Fatalf("Generate failed: %v", err)
+		}
+		wantAliases := map[string]string{
+			"gemini-helium-low":          "gemini-helium",
+			"gemini-helium-medium":       "gemini-helium",
+			"gemini-helium-high":         "gemini-helium",
+			"gemini-helium-xhigh":        "gemini-helium",
+			"gemini helium":              "gemini-helium",
+			"gemini helium (low)":        "gemini-helium",
+			"gemini helium (medium)":     "gemini-helium",
+			"gemini helium (high)":       "gemini-helium",
+			"gemini helium (extra high)": "gemini-helium",
+			"gemini helium (xhigh)":      "gemini-helium",
+			"gemini-4-hydrogen-low":      "gemini-4-hydrogen",
+			"gemini-4-hydrogen-medium":   "gemini-4-hydrogen",
+			"gemini-4-hydrogen-high":     "gemini-4-hydrogen",
+			"gemini 4 hydrogen":          "gemini-4-hydrogen",
+			"gemini 4 hydrogen (low)":    "gemini-4-hydrogen",
+			"gemini 4 hydrogen (medium)": "gemini-4-hydrogen",
+			"gemini 4 hydrogen (high)":   "gemini-4-hydrogen",
+		}
+		for alias, want := range wantAliases {
+			if got := snap.ModelAliases[alias]; got != want {
+				t.Errorf("ModelAliases[%q] = %q, want %q", alias, got, want)
+			}
+		}
+	})
+
+	t.Run("omits helium aliases when canonical gemini-helium is absent", func(t *testing.T) {
+		raw := []byte(`{
+			"gemini-4-hydrogen": {
+				"litellm_provider": "gemini",
+				"mode": "chat",
+				"input_cost_per_token": 1e-06,
+				"output_cost_per_token": 4e-06
+			}
+		}`)
+		snap, err := Generate(raw, opts)
+		if err != nil {
+			t.Fatalf("Generate failed: %v", err)
+		}
+		for _, alias := range []string{"gemini-helium-low", "gemini-helium-xhigh", "gemini helium (extra high)"} {
+			if got, ok := snap.ModelAliases[alias]; ok {
+				t.Errorf("ModelAliases[%q] = %q, want absent when gemini-helium is not in snapshot", alias, got)
+			}
+		}
+		if got := snap.ModelAliases["gemini-4-hydrogen-medium"]; got != "gemini-4-hydrogen" {
+			t.Errorf("ModelAliases[gemini-4-hydrogen-medium] = %q, want gemini-4-hydrogen", got)
+		}
+	})
+}

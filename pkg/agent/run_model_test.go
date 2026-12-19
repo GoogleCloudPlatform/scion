@@ -214,11 +214,11 @@ func TestResolveEffectiveModelWithLevel_AndFillBrokerThinkingLevel(t *testing.T)
 	})
 
 	t.Run("empty envModel and cfg.Model fall back to hcDefaultModel resolved through hcAliases", func(t *testing.T) {
-		hcAliases := map[string]string{"medium": "custom-hydrogen"}
+		hcAliases := map[string]string{"medium": "custom-helium"}
 		hcLevels := map[string]int{"medium": 50}
 		model, lvl := resolveEffectiveModelWithLevel("", &api.ScionConfig{}, "medium", hcAliases, hcLevels, "antigravity")
-		if model != "custom-hydrogen" {
-			t.Fatalf("model = %q, want custom-hydrogen", model)
+		if model != "custom-helium" {
+			t.Fatalf("model = %q, want custom-helium", model)
 		}
 		if lvl == nil || *lvl != 50 {
 			t.Fatalf("level = %v, want 50", lvl)
@@ -226,7 +226,7 @@ func TestResolveEffectiveModelWithLevel_AndFillBrokerThinkingLevel(t *testing.T)
 	})
 
 	t.Run("cfg.Model takes precedence over hcDefaultModel", func(t *testing.T) {
-		hcAliases := map[string]string{"medium": "custom-hydrogen", "large": "custom-neon"}
+		hcAliases := map[string]string{"medium": "custom-helium", "large": "custom-neon"}
 		model, _ := resolveEffectiveModelWithLevel("", &api.ScionConfig{Model: "large"}, "medium", hcAliases, nil, "antigravity")
 		if model != "custom-neon" {
 			t.Fatalf("model = %q, want custom-neon", model)
@@ -234,7 +234,7 @@ func TestResolveEffectiveModelWithLevel_AndFillBrokerThinkingLevel(t *testing.T)
 	})
 
 	t.Run("envModel takes precedence over hcDefaultModel", func(t *testing.T) {
-		hcAliases := map[string]string{"medium": "custom-hydrogen"}
+		hcAliases := map[string]string{"medium": "custom-helium"}
 		model, _ := resolveEffectiveModelWithLevel("gemini-4-neon", &api.ScionConfig{}, "medium", hcAliases, nil, "antigravity")
 		if model != "gemini-4-neon" {
 			t.Fatalf("model = %q, want gemini-4-neon", model)

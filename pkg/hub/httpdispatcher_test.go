@@ -6212,12 +6212,12 @@ func TestHTTPAgentDispatcher_DispatchAgentStart_EffectiveConfigModelFallback(t *
 			name: "prefers AppliedConfig.Model when both AppliedConfig and EffectiveConfig set model",
 			applied: &store.AgentAppliedConfig{
 				HarnessConfig: "antigravity",
-				Model:         "gemini-4-hydrogen",
+				Model:         "gemini-helium",
 			},
 			effective: &store.AgentEffectiveConfig{
 				Model: "gemini-4-neon",
 			},
-			wantModel:       "gemini-4-hydrogen",
+			wantModel:       "gemini-helium",
 			wantModelExists: true,
 		},
 		{

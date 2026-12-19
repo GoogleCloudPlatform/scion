@@ -2115,8 +2115,8 @@ func TestResolveModelAlias(t *testing.T) {
 
 func TestResolveModelAliasWithLevel(t *testing.T) {
 	aliases := map[string]string{
-		"small":       "gemini-4-hydrogen",
-		"medium":      "gemini-4-hydrogen",
+		"small":       "gemini-helium",
+		"medium":      "gemini-helium",
 		"large":       "gemini-4-neon",
 		"extra-large": "gemini-4-neon",
 	}
@@ -2138,14 +2138,14 @@ func TestResolveModelAliasWithLevel(t *testing.T) {
 	}{
 		{"alias with level", "extra-large", aliases, levels, "gemini-4-neon", intPtr(75)},
 		{"shorthand xl resolves both", "xl", aliases, levels, "gemini-4-neon", intPtr(75)},
-		{"uppercase S resolves both", "S", aliases, levels, "gemini-4-hydrogen", intPtr(25)},
+		{"uppercase S resolves both", "S", aliases, levels, "gemini-helium", intPtr(25)},
 		{"alias without level entry", "large", aliases, map[string]int{"extra-large": 75}, "gemini-4-neon", nil},
 		{"alias with nil levels", "large", aliases, nil, "gemini-4-neon", nil},
 		{"concrete model ignores levels", "gemini-4-neon", aliases, levels, "gemini-4-neon", nil},
 		{"empty model returns empty and nil", "", aliases, levels, "", nil},
 		{"nil aliases with level still returns level", "xl", nil, levels, "xl", intPtr(75)},
 		{"unmapped alias with level passes through normalized", "xl", map[string]string{"small": "s"}, levels, "extra-large", intPtr(75)},
-		{"zero thinking level is preserved", "small", aliases, map[string]int{"small": 0}, "gemini-4-hydrogen", intPtr(0)},
+		{"zero thinking level is preserved", "small", aliases, map[string]int{"small": 0}, "gemini-helium", intPtr(0)},
 		{"nil maps", "large", nil, nil, "large", nil},
 	}
 
