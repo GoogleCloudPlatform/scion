@@ -518,6 +518,12 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		if ackCommentExplicit && strings.TrimSpace(triggerPresetApplyDispatchFlags.ackComment) == "" {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--ack-comment cannot be empty")
 		}
+		if (cmd != nil && cmd.Flags().Changed("emoji")) || strings.TrimSpace(triggerPresetApplyEmoji) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action dispatch-agent")
+		}
+		if (cmd != nil && cmd.Flags().Changed("by-answer")) || len(triggerPresetApplyByAnswer) > 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--by-answer cannot be used with --action dispatch-agent")
+		}
 		allowExplicit := cmd != nil && cmd.Flags().Changed("allow")
 		return buildDispatchAgentActionSpec(&triggerPresetApplyDispatchFlags, allowExplicit)
 
@@ -530,6 +536,12 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		}
 		if ackCommentExplicit {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--ack-comment cannot be used with --action github.comment")
+		}
+		if (cmd != nil && cmd.Flags().Changed("emoji")) || strings.TrimSpace(triggerPresetApplyEmoji) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action github.comment")
+		}
+		if (cmd != nil && cmd.Flags().Changed("by-answer")) || len(triggerPresetApplyByAnswer) > 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--by-answer cannot be used with --action github.comment")
 		}
 		allowExplicit := cmd != nil && cmd.Flags().Changed("allow")
 		return buildGitHubCommentActionSpec(triggerPresetApplyComment, triggerPresetApplyReplyInThread, triggerPresetApplyDispatchFlags.allow, allowExplicit)
@@ -570,6 +582,12 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		}
 		if cmd != nil && cmd.Flags().Changed("allow") {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--allow cannot be used with --action message")
+		}
+		if (cmd != nil && cmd.Flags().Changed("emoji")) || strings.TrimSpace(triggerPresetApplyEmoji) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji cannot be used with --action message")
+		}
+		if (cmd != nil && cmd.Flags().Changed("by-answer")) || len(triggerPresetApplyByAnswer) > 0 {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--by-answer cannot be used with --action message")
 		}
 		if triggerPresetApplyMessageSelf {
 			selfID := strings.TrimSpace(os.Getenv("SCION_AGENT_ID"))

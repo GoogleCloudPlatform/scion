@@ -297,3 +297,77 @@ func TestTriggerPresetApplyCLI_AutoReactByAnswer(t *testing.T) {
 		"humor": "😄",
 	}, action.ByAnswer)
 }
+
+func TestTriggerPresetApplyCLI_RejectsReactFlagsOnNonReactActions(t *testing.T) {
+	actions := []struct {
+		name      string
+		rawAction string
+		wantLabel string
+		setup     func()
+	}{
+		{
+			name:      "message",
+			rawAction: "message",
+			wantLabel: "message",
+			setup: func() {
+				triggerPresetApplyAgent = "lead"
+				triggerPresetApplyMessage = "hi"
+			},
+		},
+		{
+			name:      "dispatch-agent",
+			rawAction: "dispatch-agent",
+			wantLabel: "dispatch-agent",
+			setup: func() {
+				triggerPresetApplyDispatchFlags.template = "default"
+				triggerPresetApplyDispatchFlags.task = "review"
+			},
+		},
+		{
+			name:      "github.comment",
+			rawAction: "github.comment",
+			wantLabel: "github.comment",
+			setup: func() {
+				triggerPresetApplyComment = "hello"
+			},
+		},
+	}
+
+	for _, tc := range actions {
+		t.Run(tc.name+"_rejects_emoji", func(t *testing.T) {
+			resetTriggerPresetFlags(t)
+			triggerPresetApplyEmoji = ""
+			triggerPresetApplyByAnswer = nil
+			t.Cleanup(func() {
+				triggerPresetApplyEmoji = ""
+				triggerPresetApplyByAnswer = nil
+			})
+			triggerPresetApplyName = "test-preset"
+			triggerPresetApplyAction = tc.rawAction
+			tc.setup()
+			triggerPresetApplyEmoji = "👍"
+
+			_, _, err := validateTriggerPresetApplyAction(nil, false)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "--emoji cannot be used with --action "+tc.wantLabel)
+		})
+
+		t.Run(tc.name+"_rejects_by_answer", func(t *testing.T) {
+			resetTriggerPresetFlags(t)
+			triggerPresetApplyEmoji = ""
+			triggerPresetApplyByAnswer = nil
+			t.Cleanup(func() {
+				triggerPresetApplyEmoji = ""
+				triggerPresetApplyByAnswer = nil
+			})
+			triggerPresetApplyName = "test-preset"
+			triggerPresetApplyAction = tc.rawAction
+			tc.setup()
+			triggerPresetApplyByAnswer = []string{"ack=👍"}
+
+			_, _, err := validateTriggerPresetApplyAction(nil, false)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "--by-answer cannot be used with --action "+tc.wantLabel)
+		})
+	}
+}
