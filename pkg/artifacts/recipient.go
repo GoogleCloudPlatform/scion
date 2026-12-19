@@ -167,7 +167,7 @@ func (s *Service) recipientCanRead(ctx context.Context, b backend, subject Recip
 	if err != nil {
 		return false, err
 	}
-	return principalCanRead(ctx, subject, a, kind, ref, time.Now(), func() ([]Grant, error) {
+	return principalCanRead(ctx, subject, a, kind, ref, s.now(), func() ([]Grant, error) {
 		return b.store.ListGrants(ctx, a.ID)
 	})
 }

@@ -19,7 +19,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 )
 
 // The artifact decision log (ptone/scion#5120). The service writes one
@@ -577,7 +576,7 @@ func (s *Service) logWriteRefusal(r *http.Request, a *Artifact) {
 	switch {
 	case !ok:
 		reason = logReasonUnauthenticated
-	case a.ExpiresAt != nil && !time.Now().Before(*a.ExpiresAt):
+	case a.ExpiresAt != nil && !s.now().Before(*a.ExpiresAt):
 		reason = logReasonExpired
 	case !s.host.Permits(ctx, a.ScopeRef, PermissionCreate):
 		reason = logReasonCredentialNotPermit

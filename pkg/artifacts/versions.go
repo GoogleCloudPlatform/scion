@@ -616,7 +616,7 @@ func (s *Service) canWriteErr(ctx context.Context, b backend, a *Artifact) (writ
 // rule, and ptone/scion#5548's bounded review grant, which must not read
 // on its own, depends on it.
 func (s *Service) canWritePermittedErr(ctx context.Context, b backend, a *Artifact, permitted bool) (writeAccess, error) {
-	return canWriteWith(ctx, s.host, a, time.Now(), permitted, func() ([]Grant, error) {
+	return canWriteWith(ctx, s.host, a, s.now(), permitted, func() ([]Grant, error) {
 		return b.store.ListGrants(ctx, a.ID)
 	})
 }
