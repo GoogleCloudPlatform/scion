@@ -122,6 +122,16 @@ type FireEvent struct {
 	Schedule       *FireScheduleRef // populated when fired by a schedule (§8.4)
 }
 
+// MatchProvenance is the content-free summary of the rule element that decided the match.
+// nil when the rule had no deciding dialect element (e.g. CEL-only) or provenance was absent.
+type MatchProvenance struct {
+	Dialect      string   // deciding dialect, e.g. "system_one" (== candidate DecidedDialect)
+	ElementIndex int      // RuleTraceElement.Index of the deciding element
+	Class        string   // "success" | "uncertain" | "failed" (from provenance "class")
+	Answer       string   // choice option id, or "true"/"false" for binary; "" if absent
+	PTop         *float64 // provenance "p_top" when present (already rounded to 4 dp)
+}
+
 // FireRequest carries everything a fire-core Action needs from an adapter
 // (scheduler or trigger dispatcher).
 type FireRequest struct {
@@ -153,6 +163,10 @@ type FireRequest struct {
 	// irreversible delivery effect (ptone/scion#10607). Returning an error
 	// aborts delivery with FireStatusLeaseLost and zero side effects.
 	BeforeDelivery func(ctx context.Context) error
+	// Match carries the content-free provenance summary of the deciding rule
+	// element when a trigger matched with dialect provenance, or nil otherwise
+	// (for example, CEL-only rules, schedules, or when provenance was absent).
+	Match *MatchProvenance
 }
 
 // ErrFireLeaseLost is returned by BeforeDelivery when the pre-delivery marker

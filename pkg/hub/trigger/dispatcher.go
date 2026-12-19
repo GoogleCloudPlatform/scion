@@ -1313,6 +1313,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				Tracked:        tracker,
 				FireAttempts:   &fireAttempts,
 				BeforeDelivery: d.beforeDeliveryGate(fire.ID, fire.Attempts),
+				Match:          MatchProvenanceFromTrace(cand.Elements, cand.DecidedDialect),
 			}
 
 			fireCtx, cancelFire := context.WithTimeout(ctx, d.perFireTimeout)

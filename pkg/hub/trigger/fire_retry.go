@@ -404,6 +404,7 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 		},
 		ActionType: act.Type,
 		Payload:    act.Payload,
+		Match:      MatchProvenanceFromStoredTrace(fire.RuleTrace, fire.DecidedDialect),
 		Event: &hubfire.FireEvent{
 			ID:             ev.ID,
 			ProjectID:      ev.ProjectID,
