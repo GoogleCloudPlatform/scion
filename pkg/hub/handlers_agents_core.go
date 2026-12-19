@@ -3604,13 +3604,6 @@ func (s *Server) createAgentInProject(
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if req.Avatar != nil && s.avatarService != nil {
-		if _, err := s.avatarService.SetExplicit(ctx, agent.ProjectID, agent.ID, *req.Avatar); err != nil {
-			slog.WarnContext(ctx, "agent create: failed to persist explicit avatar; continuing",
-				"agent_id", agent.ID, "error", err)
-		}
-	}
-	agent.Avatar = resolveAgentAvatar(ctx, s, agent)
 	// cleanup rolls back the committed create through compensateAgentCreate
 	// (see cleanupFailedCreate) and reports a compensation correlation ID,
 	// or "" when the rollback succeeded.
@@ -3649,6 +3642,16 @@ func (s *Server) createAgentInProject(
 		}
 		writeCreateFailure(w, corrID, writeOriginal)
 	}
+
+	if req.Avatar != nil && s.avatarService != nil {
+		if _, err := s.avatarService.SetExplicit(ctx, agent.ProjectID, agent.ID, *req.Avatar); err != nil {
+			failCreate(createRollback{Stage: createStageStorage, Cause: err}, func() {
+				writeErrorFromErr(w, err, "")
+			})
+			return
+		}
+	}
+	agent.Avatar = resolveAgentAvatar(ctx, s, agent)
 
 	// Carry over any agent-scoped secrets from an env-gather recreated agent
 	// onto the new agent ID before dispatch. On failure, restoreCarriedAgentSecrets

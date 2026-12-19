@@ -3299,12 +3299,18 @@ func (r *ReadOnlyStore) ListAddressees(p0 context.Context, p1 string) ([]store.M
 	return r.inner.ListAddressees(p0, p1)
 }
 
-func (r *ReadOnlyStore) ListAgentAvatarsByAgentIDs(_ context.Context, _ []string) ([]*store.AgentAvatar, error) {
-	return nil, ErrReadOnly
+func (r *ReadOnlyStore) ListAgentAvatarsByAgentIDs(p0 context.Context, p1 []string) ([]*store.AgentAvatar, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListAgentAvatarsByAgentIDs(p0, p1)
 }
 
-func (r *ReadOnlyStore) ListAgentAvatarsByProject(_ context.Context, _ string, _ string) ([]*store.AgentAvatar, error) {
-	return nil, ErrReadOnly
+func (r *ReadOnlyStore) ListAgentAvatarsByProject(p0 context.Context, p1 string, p2 string) ([]*store.AgentAvatar, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListAgentAvatarsByProject(p0, p1, p2)
 }
 
 func (r *ReadOnlyStore) ListAgentCommandRequests(p0 context.Context, p1 *store.ListAgentCommandRequestsOptions) (*store.ListAgentCommandRequestsResult, error) {
