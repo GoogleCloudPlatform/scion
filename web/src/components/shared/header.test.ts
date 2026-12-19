@@ -2084,6 +2084,68 @@ describe('mode switcher: wide Terminals chevron dropdown (ptone/scion#8284)', ()
     }
   });
 
+  it('hides the narrow-tier Open terminals section in Terminals mode and keeps it in Console and Chat modes (ptone/scion#12153)', async () => {
+    publishTerminalWorkspaceSnapshot({
+      count: 2,
+      sessions: [
+        { agentId: AGENT_1, name: 'worker-alpha', dot: { colour: 'green', meaning: 'Connected' } },
+        { agentId: AGENT_2, name: 'worker-beta', dot: { colour: 'amber', meaning: 'Connecting' } },
+      ],
+      focusedAgentId: AGENT_1,
+    });
+
+    // Opened directly on Terminals routes: Open terminals section stays absent.
+    for (const currentPath of [
+      '/terminals',
+      `/terminals/${AGENT_1}`,
+      '/terminals?lv=1&lp=two-columns&s0=&s1=',
+    ]) {
+      const el = await mountHeader({ currentPath });
+      const dd = el.shadowRoot?.querySelector('.compact-mode-dropdown sl-dropdown');
+      const menu = el.shadowRoot?.querySelector('.compact-mode-dropdown sl-menu');
+      dd?.dispatchEvent(new CustomEvent('sl-show'));
+      await Promise.resolve();
+      await el.updateComplete;
+
+      expect(menu?.querySelector('sl-divider')).toBeNull();
+      expect(menu?.querySelector('sl-menu-label')).toBeNull();
+      expect(menu?.querySelectorAll('sl-menu-item[value^="terminal:"]')).toHaveLength(0);
+      expect(menu?.querySelector('sl-menu-item[value="dashboard"]')).not.toBeNull();
+      expect(menu?.querySelector('sl-menu-item[value="chat"]')).not.toBeNull();
+      expect(menu?.querySelector('sl-menu-item[value="terminals"]')).not.toBeNull();
+      el.remove();
+    }
+
+    // Opened in Console mode: section is present; navigating to Terminals hides it;
+    // navigating to Chat shows it again.
+    const el = await mountHeader({ currentPath: '/projects/p1' });
+    const dd = el.shadowRoot?.querySelector('.compact-mode-dropdown sl-dropdown');
+    const menu = el.shadowRoot?.querySelector('.compact-mode-dropdown sl-menu');
+    dd?.dispatchEvent(new CustomEvent('sl-show'));
+    await Promise.resolve();
+    await el.updateComplete;
+
+    expect(menu?.querySelector('sl-divider')).not.toBeNull();
+    expect(menu?.querySelector('sl-menu-label')?.textContent?.trim()).toBe('Open terminals');
+    expect(
+      Array.from(menu?.querySelectorAll('sl-menu-item[value^="terminal:"]') ?? []).map((i) =>
+        i.getAttribute('value')
+      )
+    ).toEqual([`terminal:${AGENT_1}`, `terminal:${AGENT_2}`]);
+
+    el.currentPath = `/terminals/${AGENT_1}`;
+    await el.updateComplete;
+    expect(menu?.querySelector('sl-divider')).toBeNull();
+    expect(menu?.querySelector('sl-menu-label')).toBeNull();
+    expect(menu?.querySelectorAll('sl-menu-item[value^="terminal:"]')).toHaveLength(0);
+
+    el.currentPath = '/chat/space/p1';
+    await el.updateComplete;
+    expect(menu?.querySelector('sl-divider')).not.toBeNull();
+    expect(menu?.querySelector('sl-menu-label')?.textContent?.trim()).toBe('Open terminals');
+    expect(menu?.querySelectorAll('sl-menu-item[value^="terminal:"]')).toHaveLength(2);
+  });
+
   it('keeps aria-expanded scoped per tier so opening medium does not mark wide expanded', async () => {
     const el = await mountHeader({ currentPath: '/projects/p1' });
     const medTrigger = (): HTMLButtonElement | null =>
