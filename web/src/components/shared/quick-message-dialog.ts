@@ -192,7 +192,13 @@ export class ScionQuickMessageDialog extends LitElement {
         return;
       }
 
-      this.dispatchEvent(new CustomEvent('message-sent'));
+      // A successful HTTP response may still mean the Hub held the message.
+      const result = (await res.json().catch(() => null)) as {
+        status?: string;
+        held?: boolean;
+      } | null;
+      const detail = result?.held ? 'held' : result?.status;
+      this.dispatchEvent(new CustomEvent('message-accepted', { detail }));
       this.close();
     } catch (err) {
       this.sendError = err instanceof Error ? err.message : 'Failed to send message';

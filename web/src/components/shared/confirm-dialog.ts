@@ -102,6 +102,9 @@ export function showConfirm(message: string, options?: ConfirmOptions): Promise<
     // Enter key confirms the dialog (standard UX pattern).
     // Guard against intercepting Enter inside form fields.
     dialog.addEventListener('keydown', (e: KeyboardEvent) => {
+      // Shoelace retargets its Close button to the dialog. For destructive
+      // prompts let only the focused control handle keyboard activation.
+      if (options?.focusCancel) return;
       if (e.key === 'Enter') {
         const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
         if (

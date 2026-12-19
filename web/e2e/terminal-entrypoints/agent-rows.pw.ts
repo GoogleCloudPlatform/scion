@@ -14,26 +14,34 @@
  * limitations under the License.
  */
 
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { agentA, agentB, defaultAgents, projectId, setup } from './fixtures.js';
+
+async function setupRows(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    localStorage.setItem('scion-view-agents', 'list');
+    localStorage.setItem('scion-view-project-agents', 'list');
+  });
+  const agents = [
+    { ...defaultAgents[agentA], activity: 'waiting_for_input' },
+    { ...defaultAgents[agentB], phase: 'suspended', name: 'beta'.repeat(16) },
+  ].map((a) => ({ ...a, _capabilities: { actions: ['attach', 'lifecycle', 'delete'] } }));
+  await setup(page, { agents: Object.fromEntries(agents.map((a) => [a.id, a])) });
+}
 
 for (const path of ['/agents', '/projects/' + projectId]) {
   test('agent actions on ' + path, async ({ page }) => {
     const errors: string[] = [];
-    page.on('pageerror', (e) => errors.push(e.message));
-    await page.addInitScript(() => {
-      localStorage.setItem('scion-view-agents', 'list');
-      localStorage.setItem('scion-view-project-agents', 'list');
+    const deletes: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'DELETE') deletes.push(request.url());
     });
-    const agents = [
-      { ...defaultAgents[agentA], activity: 'waiting_for_input' },
-      { ...defaultAgents[agentB], phase: 'suspended', name: 'beta'.repeat(16) },
-    ].map((a) => ({ ...a, _capabilities: { actions: ['attach', 'lifecycle', 'delete'] } }));
-    await setup(page, { agents: Object.fromEntries(agents.map((a) => [a.id, a])) });
+    page.on('pageerror', (e) => errors.push(e.message));
+    await setupRows(page);
     const requests: string[] = [];
     await page.route('**/api/v1/agents/*/message', (route) => {
       requests.push(route.request().url());
-      return route.fulfill({ json: {} });
+      return route.fulfill({ json: { status: 'delivered' } });
     });
     await page.goto(path, { waitUntil: 'domcontentloaded' });
     const more = page.locator('.agent-more[data-agent-id="' + agentA + '"]');
@@ -53,7 +61,10 @@ for (const path of ['/agents', '/projects/' + projectId]) {
     await menu.locator('[data-action="delete"]').click();
     const cancel = page.locator('body > sl-dialog sl-button').first();
     await expect(cancel.locator('button')).toBeFocused();
-    await cancel.click();
+    // Shoelace's Close button lives inside the dialog's shadow root.
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('body > sl-dialog sl-icon-button button')).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect(page.locator('body > sl-dialog')).toHaveCount(0);
     const msg = page.getByRole('button', { name: 'Message alpha-agent', exact: true });
     await msg.click();
@@ -65,8 +76,11 @@ for (const path of ['/agents', '/projects/' + projectId]) {
     await input.fill('checking in');
     await input.press('Enter');
     await expect(msg).toBeFocused();
+    expect(deletes).toEqual([]);
     expect(requests).toHaveLength(1);
     expect(requests[0]).toContain(agentA);
+    await expect(page.getByText('Message sent to alpha-agent')).toBeVisible();
+
     await page.getByRole('button', { name: 'Waiting', exact: true }).click();
     await expect(
       page.locator('button[aria-pressed="true"]').filter({ hasText: 'Waiting' })
@@ -97,6 +111,53 @@ for (const path of ['/agents', '/projects/' + projectId]) {
         )
         .toBeLessThanOrEqual(1);
     }
+    expect(errors).toEqual([]);
+  });
+
+  test('message outcomes and delayed responses on ' + path, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await setupRows(page);
+    await page.goto(path, { waitUntil: 'domcontentloaded' });
+    const msg = page.getByRole('button', { name: 'Message alpha-agent', exact: true });
+    const input = page.locator('scion-quick-message-dialog textarea');
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/api/v1/agents/*/message', async (route) => {
+      await pending;
+      return route.fulfill({ status: 202, json: { status: 'deferred' } });
+    });
+    await msg.click();
+    await input.fill('deferred message');
+    const started = page.waitForRequest('**/api/v1/agents/*/message');
+    await input.press('Enter');
+    await started;
+    await page.keyboard.press('Escape');
+    await expect(msg).toBeFocused();
+    await page.locator('.agent-message[data-agent-id="' + agentB + '"]').click();
+    await input.fill('keep this draft');
+    release();
+    await expect(page.getByText('Message for alpha-agent deferred')).toBeVisible();
+    await expect(input).toHaveValue('keep this draft');
+    await page.keyboard.press('Escape');
+    await page.route('**/api/v1/agents/*/message', (route) =>
+      route.fulfill({ json: { status: 'delivered', held: true } })
+    );
+    await msg.click();
+    await input.fill('held message');
+    await input.press('Enter');
+    await expect(page.getByText('Message for alpha-agent held')).toBeVisible();
+    await expect(msg).toBeFocused();
+    await page.route('**/api/v1/agents/*/message', (route) =>
+      route.fulfill({ status: 202, json: { status: 'ambiguous' } })
+    );
+    await msg.click();
+    await input.fill('uncertain message');
+    await input.press('Enter');
+    await expect(page.getByText('Delivery to alpha-agent unconfirmed')).toBeVisible();
+    await expect(msg).toBeFocused();
     expect(errors).toEqual([]);
   });
 }

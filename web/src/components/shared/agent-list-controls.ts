@@ -305,10 +305,20 @@ export class AgentListControls implements ReactiveController {
           open
           .agentId=${target.id}
           .agentName=${target.name}
-          @message-sent=${(): void => {
-            showToast('Message sent', 'success');
+          @message-accepted=${({ detail }: CustomEvent<string | undefined>): void => {
+            if (detail === 'delivered' || detail === 'dispatched') {
+              showToast(`Message sent to ${target.name}`, 'success');
+            } else if (detail === 'held' || detail === 'deferred') {
+              showToast(`Message for ${target.name} ${detail}`, 'neutral');
+            } else if (detail === 'delivered_not_persisted') {
+              showToast(`Message sent to ${target.name} but not saved`, 'warning');
+            } else {
+              showToast(`Delivery to ${target.name} unconfirmed`, 'warning');
+            }
           }}
           @sl-request-close=${(): void => {
+            // A send can complete after Escape and opening another draft.
+            if (this.messageTarget !== target) return;
             this.messageTarget = undefined;
             this.host.requestUpdate();
             void this.host.updateComplete.then(() => {
