@@ -63,6 +63,7 @@ area        analyticsexport
 area        appbinding projecttransfer
 area        artifacthtml
 area        artifactmentions
+area        avatars
 area        authz/accessconstraint
 area        convertadopt
 area        gcp internal/authz
