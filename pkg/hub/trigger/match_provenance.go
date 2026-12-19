@@ -17,11 +17,28 @@ package trigger
 import (
 	"encoding/json"
 	"math"
+	"regexp"
 	"strconv"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
+
+var matchProvenanceOptionIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// MatchProvenanceFromStoredTrace decodes a persisted trigger_fires.rule_trace
+// JSON string and derives MatchProvenance using MatchProvenanceFromTrace.
+// Returns nil when ruleTraceJSON or decidedDialect is empty, or decoding fails.
+func MatchProvenanceFromStoredTrace(ruleTraceJSON, decidedDialect string) *hubfire.MatchProvenance {
+	if ruleTraceJSON == "" || decidedDialect == "" {
+		return nil
+	}
+	var trace triggerrule.RuleTrace
+	if err := json.Unmarshal([]byte(ruleTraceJSON), &trace); err != nil {
+		return nil
+	}
+	return MatchProvenanceFromTrace(trace.Elements, decidedDialect)
+}
 
 // MatchProvenanceFromTrace derives the content-free MatchProvenance summary
 // from an already-computed rule trace without performing a second evaluation.
@@ -50,7 +67,9 @@ func MatchProvenanceFromTrace(elements []triggerrule.RuleTraceElement, decidedDi
 	var answer string
 	switch v := deciding.ProvenanceData["answer"].(type) {
 	case string:
-		answer = v
+		if matchProvenanceOptionIDRE.MatchString(v) {
+			answer = v
+		}
 	case bool:
 		answer = strconv.FormatBool(v)
 	}
@@ -58,12 +77,12 @@ func MatchProvenanceFromTrace(elements []triggerrule.RuleTraceElement, decidedDi
 	var pTop *float64
 	switch v := deciding.ProvenanceData["p_top"].(type) {
 	case float64:
-		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+		if !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 1 {
 			p := v
 			pTop = &p
 		}
 	case json.Number:
-		if f, err := v.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		if f, err := v.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 && f <= 1 {
 			p := f
 			pTop = &p
 		}

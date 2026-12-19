@@ -1965,6 +1965,7 @@ func (s *Server) revalidateTriggerHeldMessage(ctx context.Context, row *store.Me
 	checkReq := hubfire.FireRequest{
 		ProjectID: tr.ProjectID,
 		Authority: recAuth,
+		Match:     trigger.MatchProvenanceFromStoredTrace(fire.RuleTrace, fire.DecidedDialect),
 		Event: &hubfire.FireEvent{
 			Trigger: &hubfire.FireTriggerRef{
 				ID:                    tr.ID,
@@ -2081,6 +2082,7 @@ func (s *Server) enrichHeldTriggerMessage(ctx context.Context, row *store.Messag
 			DefinitionID:   tr.ID,
 			FireID:         fire.ID,
 		},
+		Match: trigger.MatchProvenanceFromStoredTrace(fire.RuleTrace, fire.DecidedDialect),
 		Event: &hubfire.FireEvent{
 			ID:             ev.ID,
 			ProjectID:      ev.ProjectID,

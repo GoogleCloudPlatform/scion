@@ -232,6 +232,17 @@ func TestDispatcher_MatchProvenanceParityWithPersistedRuleTrace(t *testing.T) {
 		persistedPTop, ok := persistedElem.ProvenanceData["p_top"].(float64)
 		require.True(t, ok, "persisted provenance p_top must decode as float64")
 		assert.InDelta(t, persistedPTop, *gotMatch.PTop, 1e-9)
+
+		// Verify retry/redrive reconstruction from the persisted row matches
+		// the live FireRequest.Match exactly.
+		fromStored := trigger.MatchProvenanceFromStoredTrace(fire.RuleTrace, fire.DecidedDialect)
+		require.NotNil(t, fromStored)
+		assert.Equal(t, gotMatch.Dialect, fromStored.Dialect)
+		assert.Equal(t, gotMatch.ElementIndex, fromStored.ElementIndex)
+		assert.Equal(t, gotMatch.Class, fromStored.Class)
+		assert.Equal(t, gotMatch.Answer, fromStored.Answer)
+		require.NotNil(t, fromStored.PTop)
+		assert.InDelta(t, *gotMatch.PTop, *fromStored.PTop, 1e-9)
 	}
 
 	t.Run("choice_multi_element_picks_last_and_matches_persisted_trace", func(t *testing.T) {
@@ -257,5 +268,6 @@ func TestDispatcher_MatchProvenanceParityWithPersistedRuleTrace(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, fires.Items, 1)
 		assert.Equal(t, "cel", fires.Items[0].DecidedDialect)
+		assert.Nil(t, trigger.MatchProvenanceFromStoredTrace(fires.Items[0].RuleTrace, fires.Items[0].DecidedDialect))
 	})
 }
