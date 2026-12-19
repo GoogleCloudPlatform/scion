@@ -436,9 +436,11 @@ func TestChatContentRouter_Oracle_C_PresetRegistrationAndV3Compile(t *testing.T)
 	require.Equal(t, http.StatusOK, listRR.Code, "body=%s", listRR.Body.String())
 	var presets []map[string]any
 	require.NoError(t, json.Unmarshal(listRR.Body.Bytes(), &presets))
-	require.Len(t, presets, 1)
+	require.Len(t, presets, 2)
 	assert.Equal(t, "chat.content_router", presets[0]["id"])
 	assert.Equal(t, "chat", presets[0]["source"])
+	assert.Equal(t, "chat.auto_react", presets[1]["id"])
+	assert.Equal(t, "chat", presets[1]["source"])
 
 	// 2. Compiled output is a clean env v3 CEL rule with zero LintMatch warnings.
 	compileRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, "/api/v1/trigger-presets/compile", map[string]any{
