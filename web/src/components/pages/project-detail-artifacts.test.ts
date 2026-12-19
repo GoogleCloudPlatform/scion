@@ -157,7 +157,7 @@ describe('project Files area with artifacts', () => {
     expect(list.projectId).toBe(PROJECT_ID);
     expect(el.shadowRoot!.querySelector('scion-file-browser')).toBeNull();
     await settle(el);
-    expect(urls).toContain(`/api/v1/artifacts?mine=1&scope=${PROJECT_ID}`);
+    expect(urls).toContain(`/api/v1/artifacts?mine=1&scope=${PROJECT_ID}&limit=50`);
   });
 
   it('switches to the shared dirs and the workspace with the existing file browser', async () => {
