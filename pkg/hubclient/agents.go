@@ -269,7 +269,6 @@ type CreateAgentRequest struct {
 	Branch        string            `json:"branch,omitempty"`
 	Workspace     string            `json:"workspace,omitempty"`
 	Labels        map[string]string `json:"labels,omitempty"`
-	Annotations   map[string]string `json:"annotations,omitempty"`
 	Config        *api.ScionConfig  `json:"config,omitempty"`
 	Resume        bool              `json:"resume,omitempty"`
 	ForceResume   bool              `json:"forceResume,omitempty"`
