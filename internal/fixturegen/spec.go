@@ -1344,6 +1344,16 @@ func Spec() []TableFixture {
 			},
 		}},
 
+		// ---- Agent avatars ----
+		{Table: "agent_avatars", Rows: []row{
+			{
+				"id": "a2a00000-0000-0000-0000-000000000001", "agent_id": agentID,
+				"project_id": projectID, "family": "pocket-bots", "version": "1",
+				"body": "pip", "palette": "jade", "source": "auto", "slot_rank": 0,
+				"created_at": baseTime, "updated_at": baseTime,
+			},
+		}},
+
 		// ---- External identities ----
 		{Table: "external_identities", Rows: []row{
 			{ // NULL email exercises the optional/informational field

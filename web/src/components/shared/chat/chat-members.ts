@@ -38,7 +38,11 @@ import {
   suspendReasonHint,
   suspendedStatusLabel,
 } from '../../../shared/agent-state-display.js';
-import { isTerminalActivity, type DeletionInfo } from '../../../shared/types.js';
+import {
+  isTerminalActivity,
+  type DeletionInfo,
+  type ResolvedAgentAvatar,
+} from '../../../shared/types.js';
 import { apiFetch } from '../../../client/api.js';
 import { navigateTo } from '../../../client/main.js';
 import { openTerminal, terminalHref, agentGraphHref } from '../../../client/open-terminal.js';
@@ -178,6 +182,8 @@ export interface ChatAgentMember {
    * undefined" has to be assignable for that to typecheck.
    */
   canAttach?: boolean | undefined;
+  /** Resolved Hub-managed agent avatar assignment when Hub agent avatars are enabled. */
+  avatar?: ResolvedAgentAvatar | undefined;
 }
 
 export type ChatMember = ChatHumanMember | ChatAgentMember;

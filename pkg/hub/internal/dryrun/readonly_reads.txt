@@ -270,6 +270,8 @@ ListActiveReservations
 ListActiveReservationsByScopeType
 ListActiveZonePrefixedSchedules
 ListAddressees
+ListAgentAvatarsByAgentIDs
+ListAgentAvatarsByProject
 ListAgentCommandRequests
 ListAgentDecisions
 ListAgentDelegationGrants

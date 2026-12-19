@@ -62,6 +62,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
@@ -2560,6 +2561,8 @@ type Server struct {
 	// resolvedBranding holds the validated, immutable Hub UI branding snapshot,
 	// read lock-free on web/public-settings request paths and swapped in ApplySnapshot.
 	resolvedBranding atomic.Pointer[config.ResolvedBranding]
+	// avatarService resolves and atomically assigns stable project-wide agent avatars.
+	avatarService *avatars.Service
 	// notificationApply serializes notification channel registry rebuilds
 	// (applyNotificationChannels) and guards the channels last applied.
 	notificationApply notificationChannelsApplyState
@@ -4184,18 +4187,19 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 
 	srv := &Server{
-		config:      cfg,
-		store:       s,
-		mux:         http.NewServeMux(),
-		startTime:   time.Now(),
-		events:      noopEventPublisher{},
-		maintenance: NewMaintenanceState(cfg.AdminMode, cfg.MaintenanceMessage),
-		hubID:       cfg.HubID,
-		instanceID:  newInstanceID(),
-		workstation: cfg.Workstation,
-		ctx:         srvCtx,
-		ctxCancel:   srvCancel,
-		portTunnels: NewPortTunnelManager(),
+		config:        cfg,
+		store:         s,
+		mux:           http.NewServeMux(),
+		startTime:     time.Now(),
+		events:        noopEventPublisher{},
+		maintenance:   NewMaintenanceState(cfg.AdminMode, cfg.MaintenanceMessage),
+		hubID:         cfg.HubID,
+		instanceID:    newInstanceID(),
+		workstation:   cfg.Workstation,
+		ctx:           srvCtx,
+		ctxCancel:     srvCancel,
+		portTunnels:   NewPortTunnelManager(),
+		avatarService: avatars.NewService(s, nil),
 
 		// Subsystem loggers
 		agentLifecycleLog: logging.Subsystem("hub.agent-lifecycle"),

@@ -3289,6 +3289,7 @@ export class ScionPageChat extends LitElement {
         // members endpoint decided; rebuilding without it restores the
         // terminal control on every status tick.
         canAttach: existing?.canAttach,
+        avatar: agent.avatar ?? existing?.avatar,
       };
       if (!existing) {
         hasNewAgent = true;
@@ -5070,6 +5071,7 @@ export class ScionPageChat extends LitElement {
             lastActivityEvent?: string;
             deletion?: DeletionInfo | null;
             canAttach?: boolean;
+            avatar?: import('../../shared/types.js').ResolvedAgentAvatar;
           }>;
           members?: SpaceMember[];
         };
@@ -5120,6 +5122,7 @@ export class ScionPageChat extends LitElement {
           // member objects field by field, so anything not named here is
           // dropped before the sidebar sees it.
           canAttach: a.canAttach,
+          avatar: a.avatar,
         }));
         // Reconcile stateManager: remove agents the server no longer returns
         // for this project. This handles agents deleted while the client was

@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -132,9 +133,10 @@ type AgentCompactItem struct {
 	// HarnessConfig, HarnessVendor and ModelSize have the same types and tags
 	// as the full item's fields and are copied from it, so compact emits
 	// exactly what full emits, including omitting them when empty.
-	HarnessConfig string `json:"harnessConfig,omitempty"`
-	HarnessVendor string `json:"harnessVendor,omitempty"`
-	ModelSize     string `json:"modelSize,omitempty"`
+	HarnessConfig string                     `json:"harnessConfig,omitempty"`
+	HarnessVendor string                     `json:"harnessVendor,omitempty"`
+	ModelSize     string                     `json:"modelSize,omitempty"`
+	Avatar        *store.ResolvedAgentAvatar `json:"avatar,omitempty"`
 }
 
 // listAgentsCompactResponse is ListAgentsResponse with its agents replaced
@@ -183,6 +185,7 @@ func toCompact(a AgentWithCapabilities) AgentCompactItem {
 		HarnessConfig:     a.HarnessConfig,
 		HarnessVendor:     a.HarnessVendor,
 		ModelSize:         a.ModelSize,
+		Avatar:            a.Avatar,
 	}
 	if a.AppliedConfig != nil {
 		item.CreatorName = a.AppliedConfig.CreatorName
@@ -385,6 +388,107 @@ func projectPeerAgentSummary(a AgentWithCapabilities) AgentWithCapabilities {
 	}
 }
 
+// resolveAgentAvatar resolves the active avatar for a single agent according to
+// the Hub's live Appearance setting. Returns nil when avatars are off or the
+// referenced pack is unavailable. Errors are logged at warn level and never
+// fail the response.
+func resolveAgentAvatar(ctx context.Context, s *Server, agent *store.Agent) *store.ResolvedAgentAvatar {
+	if s == nil || s.avatarService == nil || agent == nil || agent.ID == "" || agent.ProjectID == "" || ctx.Err() != nil {
+		return nil
+	}
+	branding := s.ResolvedBranding()
+	if !branding.AgentAvatarsEnabled() {
+		return nil
+	}
+	av, err := s.avatarService.ResolveForAgent(ctx, branding.AgentAvatars, avatars.AgentRef{
+		ID:        agent.ID,
+		ProjectID: agent.ProjectID,
+		CreatedAt: agent.Created,
+	})
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			slog.WarnContext(ctx, "agent avatar: resolution failed; omitting avatar",
+				"agent_id", agent.ID, "error", err)
+		}
+		return nil
+	}
+	return av
+}
+
+// resolveAvatarsForStoreAgents resolves active avatars for a slice of store
+// agents in one batched lookup (zero store queries when avatars are off).
+func resolveAvatarsForStoreAgents(ctx context.Context, s *Server, agents []store.Agent) map[string]*store.ResolvedAgentAvatar {
+	if s == nil || s.avatarService == nil || len(agents) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	branding := s.ResolvedBranding()
+	if !branding.AgentAvatarsEnabled() {
+		return nil
+	}
+	refs := make([]avatars.AgentRef, 0, len(agents))
+	for i := range agents {
+		if agents[i].ID == "" || agents[i].ProjectID == "" {
+			continue
+		}
+		refs = append(refs, avatars.AgentRef{
+			ID:        agents[i].ID,
+			ProjectID: agents[i].ProjectID,
+			CreatedAt: agents[i].Created,
+		})
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	resolved, err := s.avatarService.ResolveForAgents(ctx, branding.AgentAvatars, refs)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			slog.WarnContext(ctx, "agent avatars: batched resolution failed; omitting avatars",
+				"error", err)
+		}
+		return nil
+	}
+	return resolved
+}
+
+// setAgentListAvatars populates each list item's resolved avatar with a single
+// batched store lookup. It is a no-op (zero store queries) when avatars are off.
+func setAgentListAvatars(ctx context.Context, s *Server, agents []AgentWithCapabilities) {
+	if s == nil || s.avatarService == nil || len(agents) == 0 || ctx.Err() != nil {
+		return
+	}
+	branding := s.ResolvedBranding()
+	if !branding.AgentAvatarsEnabled() {
+		return
+	}
+	refs := make([]avatars.AgentRef, 0, len(agents))
+	for i := range agents {
+		if agents[i].ID == "" || agents[i].ProjectID == "" {
+			continue
+		}
+		refs = append(refs, avatars.AgentRef{
+			ID:        agents[i].ID,
+			ProjectID: agents[i].ProjectID,
+			CreatedAt: agents[i].Created,
+		})
+	}
+	if len(refs) == 0 {
+		return
+	}
+	resolved, err := s.avatarService.ResolveForAgents(ctx, branding.AgentAvatars, refs)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			slog.WarnContext(ctx, "agent list: resolving avatars failed; omitting avatars",
+				"error", err)
+		}
+		return
+	}
+	for i := range agents {
+		if av, ok := resolved[agents[i].ID]; ok {
+			agents[i].Avatar = av
+		}
+	}
+}
+
 // writeAgentList writes a fully built agent list response in the requested
 // view. It is the last step of every agent list response on both
 // endpoints: everything that decides membership, order, cursors, counts,
@@ -400,6 +504,7 @@ func projectPeerAgentSummary(a AgentWithCapabilities) AgentWithCapabilities {
 // authority state (setAgentListAuthority); the compact view never does either.
 func (s *Server) writeAgentList(ctx context.Context, w http.ResponseWriter, view string, inc agentListIncludes, resp ListAgentsResponse) {
 	memo := s.setAgentListBadges(ctx, resp.Agents)
+	setAgentListAvatars(ctx, s, resp.Agents)
 	agentIdent := GetAgentIdentityFromContext(ctx)
 	var fullIndices, peerIndices []int
 	if agentIdent != nil && len(resp.Agents) > 0 {

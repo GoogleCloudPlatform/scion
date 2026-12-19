@@ -233,6 +233,10 @@ var reflectFillStoreAgentSkipFields = map[string]bool{
 	// pinned placement columns (ComputeAgentPinnedRuntimeTarget), filled
 	// only by agent enrichment; it is not stored and not an authz input.
 	"PinnedRuntimeTarget": true,
+	// Avatar is a response-only view resolved from agent_avatars when Hub
+	// agent avatars are enabled; it is not stored on the agents table and is
+	// not an authz input.
+	"Avatar": true,
 	// Suspension is computed by the hub at response time from the agent's
 	// active holds (ptone/scion#3433); it is not stored.
 	"Suspension": true,

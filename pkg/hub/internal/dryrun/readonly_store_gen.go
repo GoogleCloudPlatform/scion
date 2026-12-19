@@ -684,6 +684,10 @@ func (r *ReadOnlyStore) CreateAgent(_ context.Context, _ *store.Agent) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CreateAgentAvatar(_ context.Context, _ *store.AgentAvatar) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CreateAgentCredential(_ context.Context, _ *store.AgentCredential) error {
 	return ErrReadOnly
 }
@@ -1061,6 +1065,10 @@ func (r *ReadOnlyStore) DeleteAccessConstraint(_ context.Context, _ string, _ in
 }
 
 func (r *ReadOnlyStore) DeleteAgent(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteAgentAvatars(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
@@ -3289,6 +3297,20 @@ func (r *ReadOnlyStore) ListAddressees(p0 context.Context, p1 string) ([]store.M
 		return nil, ErrReadOnly
 	}
 	return r.inner.ListAddressees(p0, p1)
+}
+
+func (r *ReadOnlyStore) ListAgentAvatarsByAgentIDs(p0 context.Context, p1 []string) ([]*store.AgentAvatar, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListAgentAvatarsByAgentIDs(p0, p1)
+}
+
+func (r *ReadOnlyStore) ListAgentAvatarsByProject(p0 context.Context, p1 string, p2 string) ([]*store.AgentAvatar, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListAgentAvatarsByProject(p0, p1, p2)
 }
 
 func (r *ReadOnlyStore) ListAgentCommandRequests(p0 context.Context, p1 *store.ListAgentCommandRequestsOptions) (*store.ListAgentCommandRequestsResult, error) {
@@ -5809,6 +5831,10 @@ func (r *ReadOnlyStore) UpdateWaitingScheduledEventRetry(_ context.Context, _ st
 }
 
 func (r *ReadOnlyStore) UpdateWebhookEndpoint(_ context.Context, _ *store.WebhookEndpoint, _ store.WebhookEndpointFieldMask) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpsertAgentAvatar(_ context.Context, _ *store.AgentAvatar) error {
 	return ErrReadOnly
 }
 

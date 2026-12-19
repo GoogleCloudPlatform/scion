@@ -357,6 +357,48 @@ var (
 			},
 		},
 	}
+	// AgentAvatarsColumns holds the columns for the "agent_avatars" table.
+	AgentAvatarsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "agent_id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "family", Type: field.TypeString},
+		{Name: "version", Type: field.TypeString},
+		{Name: "body", Type: field.TypeString},
+		{Name: "palette", Type: field.TypeString},
+		{Name: "source", Type: field.TypeString, Default: "auto"},
+		{Name: "slot_rank", Type: field.TypeInt, Default: 0},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// AgentAvatarsTable holds the schema information for the "agent_avatars" table.
+	AgentAvatarsTable = &schema.Table{
+		Name:       "agent_avatars",
+		Columns:    AgentAvatarsColumns,
+		PrimaryKey: []*schema.Column{AgentAvatarsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "agentavatar_agent_id_family",
+				Unique:  true,
+				Columns: []*schema.Column{AgentAvatarsColumns[1], AgentAvatarsColumns[3]},
+			},
+			{
+				Name:    "agentavatar_project_id_family_body_palette_slot_rank",
+				Unique:  true,
+				Columns: []*schema.Column{AgentAvatarsColumns[2], AgentAvatarsColumns[3], AgentAvatarsColumns[5], AgentAvatarsColumns[6], AgentAvatarsColumns[8]},
+			},
+			{
+				Name:    "agentavatar_agent_id",
+				Unique:  false,
+				Columns: []*schema.Column{AgentAvatarsColumns[1]},
+			},
+			{
+				Name:    "agentavatar_project_id_family",
+				Unique:  false,
+				Columns: []*schema.Column{AgentAvatarsColumns[2], AgentAvatarsColumns[3]},
+			},
+		},
+	}
 	// AgentCredentialsColumns holds the columns for the "agent_credentials" table.
 	AgentCredentialsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -6381,6 +6423,7 @@ var (
 		AccessConstraintHistoryTable,
 		AccessPoliciesTable,
 		AgentsTable,
+		AgentAvatarsTable,
 		AgentCredentialsTable,
 		AgentDelegatedCredentialsTable,
 		AgentDelegationGrantsTable,

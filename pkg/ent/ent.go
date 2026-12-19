@@ -16,6 +16,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstrainthistory"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accesspolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentavatar"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegatedcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegationgrant"
@@ -226,6 +227,7 @@ func checkColumn(t, c string) error {
 			accessconstrainthistory.Table:       accessconstrainthistory.ValidColumn,
 			accesspolicy.Table:                  accesspolicy.ValidColumn,
 			agent.Table:                         agent.ValidColumn,
+			agentavatar.Table:                   agentavatar.ValidColumn,
 			agentcredential.Table:               agentcredential.ValidColumn,
 			agentdelegatedcredential.Table:      agentdelegatedcredential.ValidColumn,
 			agentdelegationgrant.Table:          agentdelegationgrant.ValidColumn,
