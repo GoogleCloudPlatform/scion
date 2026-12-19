@@ -306,6 +306,11 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 		// not carry keeps its stored value and is not re-validated, so a
 		// stored value that has since gone stale does not block an
 		// unrelated partial update.
+		if present[projectSettingsFieldHarnessConfig] &&
+			rejectInvalidDefaultHarnessConfig(w, projectSettingsFieldHarnessConfig, merged.DefaultHarnessConfig) {
+			return
+		}
+
 		// The hub server-config rule (ptone/scion#4052): 1-100, and null
 		// (not 0) clears.
 		if present[projectSettingsFieldThinkingLevel] &&
@@ -769,6 +774,7 @@ func (s *Server) validateBrokerDefaultSAIDs(w http.ResponseWriter, ctx context.C
 // to by name. TestMergeProjectSettingsPut_EveryField checks them against the
 // struct tags.
 const (
+	projectSettingsFieldHarnessConfig                = "defaultHarnessConfig"
 	projectSettingsFieldThinkingLevel                = "defaultThinkingLevel"
 	projectSettingsFieldTemplateOverrides            = "templateOverrides"
 	projectSettingsFieldMaxTurns                     = "defaultMaxTurns"

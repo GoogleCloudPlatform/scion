@@ -658,6 +658,10 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	if s.rejectUnknownFileConfigKeys(r.Context(), w, rawBody) {
 		return
 	}
+	if req.DefaultHarnessConfig != nil &&
+		rejectInvalidDefaultHarnessConfig(w, "default_harness_config", *req.DefaultHarnessConfig) {
+		return
+	}
 	if rejectInvalidThinkingLevel(w, req.DefaultThinkingLevel) {
 		return
 	}

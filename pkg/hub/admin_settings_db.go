@@ -1365,6 +1365,10 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	if !validateContentURLRequest(w, &req.ServerConfigUpdateRequest, s.HubEndpoints().Public, contentURLAllowSameSiteAfter(&req.ServerConfigUpdateRequest, s.contentURLAllowSameSiteLiveValue()), s.config.PublicIngress.URL, s.config.AgentEndpoint, dbRequestAgentEndpoint) {
 		return
 	}
+	if req.DefaultHarnessConfig != nil &&
+		rejectInvalidDefaultHarnessConfig(w, "default_harness_config", *req.DefaultHarnessConfig) {
+		return
+	}
 	if rejectInvalidThinkingLevel(w, req.DefaultThinkingLevel) {
 		return
 	}
