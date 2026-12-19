@@ -16,6 +16,7 @@ package hubfire_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -134,4 +135,26 @@ func TestFireOutcomeAndStatuses(t *testing.T) {
 		Detached: true,
 	}
 	assert.True(t, detached.Detached)
+}
+
+func TestMatchProvenanceShape(t *testing.T) {
+	typ := reflect.TypeOf(hubfire.MatchProvenance{})
+	want := []struct {
+		name string
+		typ  reflect.Type
+	}{
+		{name: "Dialect", typ: reflect.TypeOf("")},
+		{name: "ElementIndex", typ: reflect.TypeOf(0)},
+		{name: "Class", typ: reflect.TypeOf("")},
+		{name: "Answer", typ: reflect.TypeOf("")},
+		{name: "PTop", typ: reflect.TypeOf((*float64)(nil))},
+	}
+
+	require.Equal(t, len(want), typ.NumField(),
+		"MatchProvenance is shape-locked to exactly %d content-free fields", len(want))
+	for i, w := range want {
+		f := typ.Field(i)
+		assert.Equal(t, w.name, f.Name, "field %d name mismatch", i)
+		assert.Equal(t, w.typ, f.Type, "field %s type mismatch", w.name)
+	}
 }
