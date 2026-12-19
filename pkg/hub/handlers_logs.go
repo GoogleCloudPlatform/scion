@@ -241,7 +241,7 @@ func (s *Server) handleAgentCloudLogs(w http.ResponseWriter, r *http.Request, ag
 		return
 	}
 
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, normalizeLogQueryResult(result))
 }
 
 // parseAgentLogsTail parses and validates the optional tail query parameter for
@@ -538,7 +538,7 @@ func (s *Server) handleAgentMessageLogs(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, normalizeLogQueryResult(result))
 }
 
 // handleAgentMessageLogsStream handles GET /api/v1/agents/{id}/message-logs/stream
@@ -753,7 +753,7 @@ func (s *Server) handleProjectMessageLogs(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, normalizeLogQueryResult(result))
 }
 
 // handleProjectMessageLogsStream handles GET /api/v1/projects/{projectId}/message-logs/stream
