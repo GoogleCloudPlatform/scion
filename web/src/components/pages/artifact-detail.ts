@@ -46,7 +46,6 @@
 import { LitElement, html, css, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
-import { repeat } from 'lit/directives/repeat.js';
 
 import type { Agent, PageData } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
@@ -655,7 +654,6 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private htmlHoveredThreadId: string | null = null;
   @state() private htmlHoveredPendingId: string | null = null;
   @state() private htmlPreviewBubbleId: string | null = null;
-  @state() private htmlChooserBubbleId: string | null = null;
   @state() private htmlReviewLaunchError: string | null = null;
   @state() private htmlTargetFile: ArtifactFile | null = null;
   private htmlReviewIntentExpanded = false;
@@ -1346,26 +1344,6 @@ export class ScionPageArtifactDetail extends LitElement {
       .html-bubble-preview-snippet {
         color: var(--scion-text);
         overflow-wrap: anywhere;
-      }
-      .html-bubble-chooser-btn {
-        all: unset;
-        box-sizing: border-box;
-        width: 100%;
-        padding: 0.35rem 0.45rem;
-        border-radius: var(--scion-radius-sm);
-        border: 1px solid var(--scion-border);
-        background: var(--scion-bg);
-        cursor: pointer;
-        display: flex;
-        flex-direction: column;
-        gap: 0.12rem;
-        text-align: left;
-      }
-      .html-bubble-chooser-btn:hover,
-      .html-bubble-chooser-btn:focus-visible {
-        border-color: var(--scion-primary);
-        background: var(--scion-primary-tint);
-        outline: none;
       }
       .html-floating-add-btn {
         position: absolute;
@@ -5029,7 +5007,6 @@ export class ScionPageArtifactDetail extends LitElement {
     this.htmlShowFeedback = !this.htmlShowFeedback;
     if (!this.htmlShowFeedback) {
       this.htmlPreviewBubbleId = null;
-      this.htmlChooserBubbleId = null;
     }
     this.recomputeHtmlOverlay();
   };
@@ -5279,10 +5256,20 @@ export class ScionPageArtifactDetail extends LitElement {
   private onHtmlBubbleActivate(bubble: HTMLOverlayBubble): void {
     this.htmlPreviewBubbleId = null;
     if (bubble.items.length > 1) {
-      this.htmlChooserBubbleId = this.htmlChooserBubbleId === bubble.id ? null : bubble.id;
+      if (this.isNarrowHtmlReviewViewport()) {
+        this.openHtmlMobileRail();
+      }
+      const panel = this.shadowRoot?.querySelector(
+        'scion-html-review-panel'
+      ) as HTMLReviewPanelElement | null;
+      void panel?.openTargetScope({
+        groupKey: bubble.groupKey,
+        targetLabel: bubble.targetLabel,
+        threadIds: [...bubble.threadIds],
+        pendingIds: [...bubble.pendingIds],
+      });
       return;
     }
-    this.htmlChooserBubbleId = null;
     const only = bubble.items[0];
     if (only) {
       this.activateHtmlBubbleItem(only);
@@ -5290,7 +5277,6 @@ export class ScionPageArtifactDetail extends LitElement {
   }
 
   private activateHtmlBubbleItem(item: HTMLOverlayBubbleItem): void {
-    this.htmlChooserBubbleId = null;
     this.htmlPreviewBubbleId = null;
     if (this.isNarrowHtmlReviewViewport()) {
       this.openHtmlMobileRail();
@@ -5316,80 +5302,40 @@ export class ScionPageArtifactDetail extends LitElement {
     }
   }
 
-  private renderHtmlBubblePopover(
-    bubble: HTMLOverlayBubble,
-    mode: 'preview' | 'chooser'
-  ): TemplateResult | typeof nothing {
+  private renderHtmlBubblePopover(bubble: HTMLOverlayBubble): TemplateResult | typeof nothing {
     const rect = this.htmlFrameEl?.getBoundingClientRect();
     const fw = rect?.width || this.htmlFrameEl?.offsetWidth || 640;
     const fh = rect?.height || this.htmlFrameEl?.offsetHeight || 480;
     const pos = this.htmlClampPopoverFn
       ? this.htmlClampPopoverFn(bubble.left, bubble.top, fw, fh)
       : { left: Math.max(6, bubble.left - 268), top: Math.max(6, bubble.top) };
-    const shown = mode === 'preview' ? bubble.items.slice(0, 3) : bubble.items;
-    const extra = mode === 'preview' ? Math.max(0, bubble.items.length - shown.length) : 0;
+    const shown = bubble.items.slice(0, 3);
+    const extra = Math.max(0, bubble.items.length - shown.length);
 
     return html`
       <div
         class="html-bubble-popover"
-        role=${mode === 'chooser' ? 'dialog' : 'tooltip'}
-        aria-label=${mode === 'chooser'
-          ? `Choose thread for ${bubble.targetLabel}`
-          : `Comments on ${bubble.targetLabel}`}
-        data-popover-mode=${mode}
+        role="tooltip"
+        aria-label=${`Comments on ${bubble.targetLabel}`}
+        data-popover-mode="preview"
         style=${`left:${Math.round(pos.left)}px;top:${Math.round(pos.top)}px;`}
       >
         <div class="html-bubble-popover-title">
           <span>${bubble.targetLabel}</span>
-          ${mode === 'chooser'
-            ? html`<button
-                type="button"
-                class="html-toggle-btn"
-                aria-label="Close thread chooser"
-                @click=${(): void => {
-                  this.htmlChooserBubbleId = null;
-                }}
-              >
-                <sl-icon name="x-lg"></sl-icon>
-              </button>`
-            : nothing}
         </div>
-        ${mode === 'chooser'
-          ? repeat(
-              shown,
-              (item) => `${item.kind}:${item.id}`,
-              (item) => html`
-                <button
-                  type="button"
-                  class="html-bubble-chooser-btn"
-                  @click=${(): void => this.activateHtmlBubbleItem(item)}
-                >
-                  <span
-                    class="html-bubble-preview-author ${item.kind === 'pending' ? 'private' : ''}"
-                  >
-                    ${item.authorLabel}
-                  </span>
-                  <span class="html-bubble-preview-snippet">${item.snippet}</span>
-                </button>
-              `
-            )
-          : html`
-              ${shown.map(
-                (item) => html`
-                  <div class="html-bubble-preview-item">
-                    <span
-                      class="html-bubble-preview-author ${item.kind === 'pending' ? 'private' : ''}"
-                    >
-                      ${item.authorLabel}${item.quoteChanged ? ' · Original text changed' : ''}
-                    </span>
-                    <span class="html-bubble-preview-snippet">${item.snippet}</span>
-                  </div>
-                `
-              )}
-              ${extra > 0
-                ? html`<span class="html-bubble-preview-author">+${extra} more</span>`
-                : nothing}
-            `}
+        ${shown.map(
+          (item) => html`
+            <div class="html-bubble-preview-item">
+              <span class="html-bubble-preview-author ${item.kind === 'pending' ? 'private' : ''}">
+                ${item.authorLabel}${item.quoteChanged ? ' · Original text changed' : ''}
+              </span>
+              <span class="html-bubble-preview-snippet">${item.snippet}</span>
+            </div>
+          `
+        )}
+        ${extra > 0
+          ? html`<span class="html-bubble-preview-author">+${extra} more</span>`
+          : nothing}
       </div>
     `;
   }
@@ -5401,12 +5347,8 @@ export class ScionPageArtifactDetail extends LitElement {
     const hasTransient = this.htmlHighlightRects.length > 0 || this.htmlFloatingPos !== null;
     if (!hasPersistent && !hasTransient) return undefined;
 
-    const previewBubble =
-      this.htmlPreviewBubbleId && !this.htmlChooserBubbleId
-        ? (this.htmlOverlayModel.bubbles.find((b) => b.id === this.htmlPreviewBubbleId) ?? null)
-        : null;
-    const chooserBubble = this.htmlChooserBubbleId
-      ? (this.htmlOverlayModel.bubbles.find((b) => b.id === this.htmlChooserBubbleId) ?? null)
+    const previewBubble = this.htmlPreviewBubbleId
+      ? (this.htmlOverlayModel.bubbles.find((b) => b.id === this.htmlPreviewBubbleId) ?? null)
       : null;
 
     return html`<div class="html-highlight-layer">
@@ -5444,13 +5386,13 @@ export class ScionPageArtifactDetail extends LitElement {
           aria-label=${label}
           style=${`left:${Math.round(b.left)}px;top:${Math.round(b.top)}px;`}
           @mouseenter=${(): void => {
-            if (!this.htmlChooserBubbleId) this.htmlPreviewBubbleId = b.id;
+            this.htmlPreviewBubbleId = b.id;
           }}
           @mouseleave=${(): void => {
             if (this.htmlPreviewBubbleId === b.id) this.htmlPreviewBubbleId = null;
           }}
           @focus=${(): void => {
-            if (!this.htmlChooserBubbleId) this.htmlPreviewBubbleId = b.id;
+            this.htmlPreviewBubbleId = b.id;
           }}
           @blur=${(): void => {
             if (this.htmlPreviewBubbleId === b.id) this.htmlPreviewBubbleId = null;
@@ -5468,8 +5410,7 @@ export class ScionPageArtifactDetail extends LitElement {
             : nothing}
         </button>`;
       })}
-      ${previewBubble ? this.renderHtmlBubblePopover(previewBubble, 'preview') : nothing}
-      ${chooserBubble ? this.renderHtmlBubblePopover(chooserBubble, 'chooser') : nothing}
+      ${previewBubble ? this.renderHtmlBubblePopover(previewBubble) : nothing}
       ${!this.htmlHasVisibleLayout
         ? this.htmlHighlightRects.map(
             (r) =>
@@ -5819,7 +5760,10 @@ export class ScionPageArtifactDetail extends LitElement {
     this.htmlHoveredThreadId = null;
     this.htmlHoveredPendingId = null;
     this.htmlPreviewBubbleId = null;
-    this.htmlChooserBubbleId = null;
+    const panel = this.shadowRoot?.querySelector(
+      'scion-html-review-panel'
+    ) as HTMLReviewPanelElement | null;
+    panel?.clearTargetScope(false);
   }
 
   private recomputeHtmlOverlay(): void {
@@ -5855,9 +5799,6 @@ export class ScionPageArtifactDetail extends LitElement {
     if (this.htmlPreviewBubbleId && !next.bubbles.some((b) => b.id === this.htmlPreviewBubbleId)) {
       this.htmlPreviewBubbleId = null;
     }
-    if (this.htmlChooserBubbleId && !next.bubbles.some((b) => b.id === this.htmlChooserBubbleId)) {
-      this.htmlChooserBubbleId = null;
-    }
   }
 
   private onHtmlKeyDown = (e: KeyboardEvent): void => {
@@ -5868,11 +5809,6 @@ export class ScionPageArtifactDetail extends LitElement {
       'scion-review-note-dialog, scion-review-submit-dialog'
     );
     if (panelOpenDialog?.shadowRoot?.querySelector('sl-dialog[open]')) {
-      return;
-    }
-    if (this.htmlChooserBubbleId) {
-      e.preventDefault();
-      this.htmlChooserBubbleId = null;
       return;
     }
     if (this.htmlPreviewBubbleId) {
