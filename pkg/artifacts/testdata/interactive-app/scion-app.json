@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "entry": "index.html",
+  "actions": [
+    {
+      "name": "explainVariance",
+      "label": "Explain variance",
+      "mode": "typed",
+      "input": {
+        "quarter": {
+          "enum": ["Q1", "Q2", "Q3", "Q4"]
+        }
+      },
+      "output": {
+        "explanation": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      }
+    }
+  ]
+}
