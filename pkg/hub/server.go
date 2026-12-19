@@ -63,6 +63,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
+	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
@@ -3224,6 +3225,11 @@ type Server struct {
 	pricingOnce     sync.Once
 	pricingProvider *hubpricing.Provider
 	pricingHandlers *hubpricing.Handlers
+
+	// delegateHandlers serves the personal live-agent delegate API behind
+	// hub.voice_mode (ptone/scion#12181).
+	delegateOnce     sync.Once
+	delegateHandlers *hubdelegate.Handlers
 
 	// GCP token generator for agent identity (nil = GCP identity disabled)
 	gcpTokenGenerator GCPTokenGenerator
@@ -9809,6 +9815,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/pricing/quote", s.guarded("/api/v1/admin/pricing/quote", s.handleAdminPricingQuote))
 	s.mux.HandleFunc("/api/v1/admin/pricing/export", s.guarded("/api/v1/admin/pricing/export", s.handleAdminPricingExport))
 	s.mux.HandleFunc("/api/v1/admin/pricing/import", s.guarded("/api/v1/admin/pricing/import", s.handleAdminPricingImport))
+
+	// Personal live-agent delegate APIs (behind hub.voice_mode, ptone/scion#12181)
+	s.mux.HandleFunc("/api/v1/delegate", s.guarded("/api/v1/delegate", s.handleDelegateGet))
+	s.mux.HandleFunc("/api/v1/delegate/messages", s.guarded("/api/v1/delegate/messages", s.handleDelegateMessages))
+	s.mux.HandleFunc("/api/v1/delegate/replies", s.guarded("/api/v1/delegate/replies", s.handleDelegateReplies))
+	s.mux.HandleFunc("/api/v1/delegate/replies/", s.guarded("/api/v1/delegate/replies/", s.handleDelegateReplySubroute))
 
 	// Role management (PR-C1)
 	s.mux.HandleFunc("/api/v1/admin/roles", s.guarded("/api/v1/admin/roles", s.handleAdminRoles))

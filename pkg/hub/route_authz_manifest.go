@@ -170,6 +170,12 @@ var routeAuthzManifest = map[string]string{
 	// ── User-scoped execution container registration ─────────────────────
 	"/api/v1/users/me/exec-container": "authenticated", // GET/PUT/DELETE: caller's own registration; session/dev credential only (requireSessionCredentialFor)
 
+	// ── Personal live-agent delegate (behind hub.voice_mode, ptone/scion#12181) ──
+	"/api/v1/delegate":          "authenticated", // GET: caller's own stable personal delegate; live active user standing
+	"/api/v1/delegate/messages": "authenticated", // POST: outbound delegate-to-agent send; AuthorizeUserToAgent against caller's live identity
+	"/api/v1/delegate/replies":  "authenticated", // GET: caller's pending delegate replies; live recheck of owner standing and target access
+	"/api/v1/delegate/replies/": "authenticated", // POST /{id}/ack: mark reply presented or acknowledged; owner-only + live target recheck
+
 	// ── Profile decisions roll-up ──────────────────────────────────────
 	"/api/v1/users/me/decisions":             "authenticated", // GET: caller's decisions across member projects; session or scoped UAT (project:read + inbox:read for DMs)
 	"/api/v1/users/me/decisions/suggestions": "authenticated", // GET: caller's decision filter suggestions across member projects; session or scoped UAT (project:read + inbox:read for DMs)

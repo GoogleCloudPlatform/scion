@@ -253,6 +253,13 @@ func RegisterDMParticipants(ctx context.Context, wcs WebChatStore, key string) {
 	kind1, id1 := parts[1], parts[2]
 	kind2, id2 := parts[3], parts[4]
 
+	// Ordinary Chat DM lists are strictly scoped to user/agent pairs. Personal
+	// delegate DMs (dm:agent:<aid>:delegate:<did>) must never be coerced to
+	// "user" or registered in webchat_dm (ptone/scion#12181).
+	if (kind1 != "user" && kind1 != "agent") || (kind2 != "user" && kind2 != "agent") {
+		return
+	}
+
 	// Upsert two rows — one per participant.
 	now := time.Now().UTC()
 

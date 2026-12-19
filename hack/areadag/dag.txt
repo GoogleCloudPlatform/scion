@@ -66,6 +66,7 @@ area        artifactmentions
 area        avatars
 area        authz/accessconstraint
 area        convertadopt
+area        delegate
 area        gcp internal/authz
 area        internal/authorize internal/authz
 area        internal/authz authz/accessconstraint

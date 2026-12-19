@@ -1,0 +1,83 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package delegate implements the user-owned personal live-agent delegate
+// principal, outbound delegate-to-agent messaging, and containerless durable
+// reply delivery (ptone/scion#12181).
+package delegate
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// PrincipalKind is the canonical principal kind string for personal delegates.
+const PrincipalKind = "delegate"
+
+// Principal represents a containerless, user-owned personal live-agent
+// delegate. It is a dedicated concrete type that intentionally implements
+// neither principal.UserIdentity nor principal.AgentIdentity so it can never
+// alias interactive user shortcuts, super-admin bypasses, or agent self-access
+// exemptions.
+type Principal struct {
+	DelegateID  string
+	OwnerUserID string
+	Kind        string
+}
+
+// Address returns the canonical wire address ("delegate:<id>").
+func (p Principal) Address() string {
+	return PrincipalKind + ":" + p.DelegateID
+}
+
+// ReplyWakeEvent is the content-free wake-up signal published strictly to the
+// owning user's delegate event subject after a reply row is durably persisted.
+// Protected message body is intentionally omitted so clients fetch through the
+// live-rechecked presentation endpoint.
+type ReplyWakeEvent struct {
+	ReplyID         string `json:"replyId"`
+	DelegateID      string `json:"delegateId"`
+	ConversationID  string `json:"conversationId"`
+	MessageID       string `json:"messageId"`
+	SenderAgentID   string `json:"senderAgentId"`
+	SenderAgentSlug string `json:"senderAgentSlug"`
+}
+
+// Deps bridges pkg/hub/delegate to *hub.Server capabilities without importing
+// pkg/hub. Implemented solely by delegateDeps in pkg/hub/deps_delegate.go.
+type Deps interface {
+	Store() store.Store
+	ExperimentEnabled(name string) bool
+	CallerIdentity(ctx context.Context) principal.Identity
+	AllowHumanSend(w http.ResponseWriter, ownerUserID string) bool
+	AuthorizeCallerToAgent(ctx context.Context, caller principal.Identity, target *store.Agent) (bool, string)
+	AuthorizeOwnerStandingForAgent(ctx context.Context, owner *store.User, target *store.Agent) (bool, string)
+	DispatchToAgent(ctx context.Context, target *store.Agent, msg *messages.StructuredMessage) error
+	RecordAudit(ctx context.Context, ownerUserID, delegateID, action, targetType, targetID string, details map[string]any)
+	PublishReplyWake(ownerUserID string, evt ReplyWakeEvent)
+}
+
+// Handlers serves the Phase 1 personal delegate HTTP API.
+type Handlers struct {
+	deps Deps
+}
+
+// NewHandlers constructs Handlers backed by deps.
+func NewHandlers(deps Deps) *Handlers {
+	return &Handlers{deps: deps}
+}

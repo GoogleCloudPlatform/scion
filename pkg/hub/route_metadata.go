@@ -408,6 +408,22 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/users/me/exec-container", RouteID: "users.me.execContainer",
 		Classification: RouteAuthenticated,
 	},
+	"/api/v1/delegate": {
+		Pattern: "/api/v1/delegate", RouteID: "delegate.get",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/delegate/messages": {
+		Pattern: "/api/v1/delegate/messages", RouteID: "delegate.messages.send",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/delegate/replies": {
+		Pattern: "/api/v1/delegate/replies", RouteID: "delegate.replies.list",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/delegate/replies/": {
+		Pattern: "/api/v1/delegate/replies/", RouteID: "delegate.replies.ack",
+		Classification: RouteAuthenticated,
+	},
 	"/api/v1/users/me/decisions": {
 		Pattern: "/api/v1/users/me/decisions", RouteID: "users.me.decisions",
 		Classification: RouteAuthenticated,
