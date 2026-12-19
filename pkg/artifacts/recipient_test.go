@@ -378,3 +378,22 @@ func (f *fixture) execSQL(query string, args ...any) {
 		f.t.Fatal(err)
 	}
 }
+
+func TestRecipientCanReadUsesServiceClock(t *testing.T) {
+	f, _ := newRecipientFixture(t)
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	f.svc.nowFn = func() time.Time { return now }
+
+	id := f.publish(agentA, "design.md", []byte("# v1"), "").Artifact.ID
+	artExp := now.Add(24 * time.Hour)
+	f.execSQL(`UPDATE artifact SET expires_at = ? WHERE id = ?`, artExp.Format(sqliteTimeLayout), id)
+
+	refs := []MessageRef{{ArtifactID: id}}
+	if n := f.mayNotRead(refs, agentB); n != 0 {
+		t.Fatalf("RecipientMayNotRead before artExp = %d, want 0", n)
+	}
+	now = artExp
+	if n := f.mayNotRead(refs, agentB); n != 1 {
+		t.Fatalf("RecipientMayNotRead at artExp = %d, want 1", n)
+	}
+}
