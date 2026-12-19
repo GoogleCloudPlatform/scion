@@ -361,4 +361,109 @@ func TestDefaultATIFSessionFilename_IgnoresUntrustedFileFormat(t *testing.T) {
 	assert.NotContains(t, got, "/")
 	assert.Equal(t, "sess-1.atif.json.gz", defaultATIFSessionFilename("sess-1", "../x", telemetrycontract.TrajectoryContentEncodingGzip, false))
 	assert.Equal(t, "sess-1.atif.json", defaultATIFSessionFilename("sess-1", "", "", false))
+	assert.Equal(t, "sess-1.atif.jsonl.gz", defaultATIFSessionFilename("sess-1", telemetrycontract.ATIFFileFormatJSONL, telemetrycontract.TrajectoryContentEncodingGzip, false))
+	assert.Equal(t, "sess-1.atif.jsonl", defaultATIFSessionFilename("sess-1", telemetrycontract.ATIFFileFormatJSONL, telemetrycontract.TrajectoryContentEncodingGzip, true))
+	assert.Equal(t, "sess-1.atif.jsonl", defaultATIFSessionFilename("sess-1", telemetrycontract.ATIFFileFormatJSONL, "identity", false))
+}
+
+func TestTrajectoryCLI_ATIFV20JSONLListAndExport(t *testing.T) {
+	ndjson := "{\"type\":\"meta\",\"meta\":{\"schema_version\":\"ATIF-v2.0\",\"document_type\":\"trajectories\"}}\n" +
+		"{\"type\":\"trajectory\",\"session_id\":\"sess-v2\",\"trajectory_id\":\"traj-1\",\"trajectory\":{\"agent\":{\"name\":\"claude-code\"}}}\n" +
+		"{\"type\":\"step\",\"session_id\":\"sess-v2\",\"trajectory_id\":\"traj-1\",\"step\":{\"step_id\":1,\"source\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n"
+
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, err := gzw.Write([]byte(ndjson))
+	require.NoError(t, err)
+	require.NoError(t, gzw.Close())
+	gzBytes := gzBuf.Bytes()
+
+	svc := &stubTrajectoryService{
+		listRunSessionsFn: func(_ context.Context, agentID, runID string, _ *hubclient.TrajectoryListOptions) (*telemetrycontract.TrajectoryRunSessionsResponse, error) {
+			return &telemetrycontract.TrajectoryRunSessionsResponse{
+				AgentID:           agentID,
+				ProjectID:         "proj-1",
+				RunID:             runID,
+				ConversionStatus:  telemetrycontract.TrajectoryConversionStatusConverted,
+				ParserVersion:     "claude-2",
+				InventorySeq:      1,
+				ATIFSchemaVersion: telemetrycontract.ATIFSchemaVersionV20,
+				FileFormat:        telemetrycontract.ATIFFileFormatJSONL,
+				Sessions: []telemetrycontract.TrajectorySessionSummary{
+					{
+						SessionID:          "sess-v2",
+						NativeRelativePath: ".claude/projects/-w/v2.jsonl",
+						StepCount:          1,
+						NormalizeStatus:    "ok",
+						HasATIF:            true,
+						ATIFSchemaVersion:  telemetrycontract.ATIFSchemaVersionV20,
+						FileFormat:         telemetrycontract.ATIFFileFormatJSONL,
+					},
+				},
+			}, nil
+		},
+		getDownloadFn: func(_ context.Context, agentID, runID, sessionID string, _ *hubclient.TrajectoryDownloadOptions) (*telemetrycontract.TrajectorySessionATIFDownloadResponse, error) {
+			return &telemetrycontract.TrajectorySessionATIFDownloadResponse{
+				AgentID:           agentID,
+				RunID:             runID,
+				SessionID:         sessionID,
+				ParserVersion:     "claude-2",
+				InventorySeq:      1,
+				ATIFSchemaVersion: telemetrycontract.ATIFSchemaVersionV20,
+				FileFormat:        telemetrycontract.ATIFFileFormatJSONL,
+				ContentEncoding:   telemetrycontract.TrajectoryContentEncodingGzip,
+				URL:               "https://example.invalid/signed/" + sessionID,
+				Method:            "GET",
+				ContentType:       "application/gzip",
+			}, nil
+		},
+		downloadURLFn: func(_ context.Context, _ string) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(gzBytes)), nil
+		},
+	}
+	withStubTrajectoryClient(t, svc)
+
+	// 1. trajectory list --run prints ATIF-v2.0 (jsonl) in text mode.
+	var listOut bytes.Buffer
+	listCmd := newTrajectoryListCmd()
+	listCmd.SetOut(&listOut)
+	listCmd.SetArgs([]string{"agent-1", "--run", "run-v2"})
+	require.NoError(t, listCmd.Execute())
+	assert.Contains(t, listOut.String(), "Schema: ATIF-v2.0 (jsonl)")
+
+	// 2. trajectory export whole run writes <session>.atif.jsonl.gz by default.
+	outDirGz := filepath.Join(t.TempDir(), "v2-gz")
+	var expGzOut bytes.Buffer
+	expGzCmd := newTrajectoryExportCmd()
+	expGzCmd.SetOut(&expGzOut)
+	expGzCmd.SetArgs([]string{"agent-1", "--run", "run-v2", "--out", outDirGz, "--format", "json"})
+	require.NoError(t, expGzCmd.Execute())
+
+	var sumGz trajectoryExportSummary
+	require.NoError(t, json.Unmarshal(expGzOut.Bytes(), &sumGz))
+	require.Len(t, sumGz.Exported, 1)
+	assert.True(t, strings.HasSuffix(sumGz.Exported[0].Path, "sess-v2.atif.jsonl.gz"), "got path %q", sumGz.Exported[0].Path)
+	assert.Equal(t, telemetrycontract.ATIFSchemaVersionV20, sumGz.Exported[0].ATIFSchemaVersion)
+	assert.Equal(t, telemetrycontract.ATIFFileFormatJSONL, sumGz.Exported[0].FileFormat)
+	assert.Equal(t, telemetrycontract.TrajectoryContentEncodingGzip, sumGz.Exported[0].ContentEncoding)
+	diskGz, err := os.ReadFile(sumGz.Exported[0].Path)
+	require.NoError(t, err)
+	assert.Equal(t, gzBytes, diskGz)
+
+	// 3. trajectory export --gunzip writes <session>.atif.jsonl with decompressed NDJSON.
+	outDirPlain := filepath.Join(t.TempDir(), "v2-plain")
+	var expPlainOut bytes.Buffer
+	expPlainCmd := newTrajectoryExportCmd()
+	expPlainCmd.SetOut(&expPlainOut)
+	expPlainCmd.SetArgs([]string{"agent-1", "--run", "run-v2", "--out", outDirPlain, "--gunzip", "--format", "json"})
+	require.NoError(t, expPlainCmd.Execute())
+
+	var sumPlain trajectoryExportSummary
+	require.NoError(t, json.Unmarshal(expPlainOut.Bytes(), &sumPlain))
+	require.Len(t, sumPlain.Exported, 1)
+	assert.True(t, strings.HasSuffix(sumPlain.Exported[0].Path, "sess-v2.atif.jsonl"), "got path %q", sumPlain.Exported[0].Path)
+	assert.Equal(t, "identity", sumPlain.Exported[0].ContentEncoding)
+	diskPlain, err := os.ReadFile(sumPlain.Exported[0].Path)
+	require.NoError(t, err)
+	assert.Equal(t, ndjson, string(diskPlain))
 }

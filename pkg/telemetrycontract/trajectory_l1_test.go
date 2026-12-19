@@ -685,3 +685,120 @@ func TestValidateATIFStep(t *testing.T) {
 		}
 	})
 }
+
+func TestNormalizeATIFFileFormat(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ATIFFileFormatJSON},
+		{"json", ATIFFileFormatJSON},
+		{"jsonl", ATIFFileFormatJSONL},
+		{"JSONL", ATIFFileFormatJSON},
+		{"../evil", ATIFFileFormatJSON},
+		{"jsonl/../../etc/passwd", ATIFFileFormatJSON},
+		{"tar.zst", ATIFFileFormatJSON},
+		{"json.gz", ATIFFileFormatJSON},
+		{" jsonl ", ATIFFileFormatJSON},
+	}
+	for _, tc := range cases {
+		if got := NormalizeATIFFileFormat(tc.in); got != tc.want {
+			t.Errorf("NormalizeATIFFileFormat(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestValidateATIFV2StepLine(t *testing.T) {
+	t.Run("valid agent step with content, action, and metrics", func(t *testing.T) {
+		raw := `{"type":"atif_v2_step","session_id":"sess-1","trajectory_id":"traj-1","step":{"step_id":1,"source":"agent","content":[{"type":"text","text":"hello"}],"actions":[{"action_id":"a1","name":"read_file","arguments":{"path":"README.md"},"output":[{"type":"text","text":"ok"}]}],"metrics":{"input_tokens":500,"output_tokens":100,"cache_read_tokens":200,"cache_write_tokens":50,"reasoning_tokens":30}}}`
+		got, err := ValidateATIFV2StepLine([]byte(raw), 0)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.SessionID != "sess-1" || got.TrajectoryID != "traj-1" {
+			t.Fatalf("unexpected envelope ids: %+v", got)
+		}
+		if got.Step == nil || got.Step.StepID != 1 || got.Step.Source != "agent" {
+			t.Fatalf("unexpected step: %+v", got.Step)
+		}
+		if got.Step.Metrics == nil || *got.Step.Metrics.CacheWriteTokens != 50 || *got.Step.Metrics.ReasoningTokens != 30 {
+			t.Fatalf("unexpected metrics: %+v", got.Step.Metrics)
+		}
+	})
+
+	t.Run("error cases", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			prevStepID int
+			raw        string
+		}{
+			{"wrong type", 0, `{"type":"atif_step","session_id":"s1","trajectory_id":"t1","step":{"step_id":1,"source":"user"}}`},
+			{"missing trajectory_id", 0, `{"type":"atif_v2_step","session_id":"s1","step":{"step_id":1,"source":"user"}}`},
+			{"disallowed envelope field", 0, `{"type":"atif_v2_step","session_id":"s1","trajectory_id":"t1","extra_field":1,"step":{"step_id":1,"source":"user"}}`},
+			{"non-increasing step_id", 2, `{"type":"atif_v2_step","session_id":"s1","trajectory_id":"t1","step":{"step_id":2,"source":"user"}}`},
+			{"invalid source", 0, `{"type":"atif_v2_step","session_id":"s1","trajectory_id":"t1","step":{"step_id":1,"source":"tool"}}`},
+			{"inclusive token invariant violated", 0, `{"type":"atif_v2_step","session_id":"s1","trajectory_id":"t1","step":{"step_id":1,"source":"agent","metrics":{"input_tokens":100,"cache_read_tokens":80,"cache_write_tokens":30}}}`},
+			{"reasoning exceeds output", 0, `{"type":"atif_v2_step","session_id":"s1","trajectory_id":"t1","step":{"step_id":1,"source":"agent","metrics":{"output_tokens":10,"reasoning_tokens":20}}}`},
+			{"oversized line", 0, `{"type":"atif_v2_step","session_id":"s1","trajectory_id":"t1","step":{"step_id":1,"source":"user","content":[{"type":"text","text":"` + strings.Repeat("a", MaxNormalizerLineBytes) + `"}]}}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := ValidateATIFV2StepLine([]byte(tc.raw), tc.prevStepID); err == nil {
+					t.Errorf("expected error for %s, got nil", tc.name)
+				}
+			})
+		}
+	})
+}
+
+func TestValidateSessionMetaV2Line(t *testing.T) {
+	t.Run("valid session_meta v2 with environments and stripped scion extension", func(t *testing.T) {
+		raw := `{"type":"session_meta","session_id":"sess-1","trajectory_id":"traj-1","native_relative_path":".claude/projects/-workspace/sess-1.jsonl","agent":{"name":"claude-code","version":"2.1.50","extensions":{"IO.Scion.Trajectory":{"hub_id":"spoof","project_id":"spoof"},"com.vendor.ext":{"k":"v"}}},"environments":[{"name":"default","os":"linux"}],"is_subagent":false,"parent_session_id":null,"stats":{"degraded_records":0}}`
+		meta, stripped, err := ValidateSessionMetaV2Line([]byte(raw), "claude")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if stripped != 2 {
+			t.Fatalf("stripped = %d, want 2", stripped)
+		}
+		if meta.SessionID != "sess-1" || meta.TrajectoryID != "traj-1" || meta.Agent.Name != "claude-code" {
+			t.Fatalf("unexpected meta: %+v", meta)
+		}
+		if len(meta.Environments) != 1 {
+			t.Fatalf("environments len = %d, want 1", len(meta.Environments))
+		}
+		if _, exists := meta.Agent.Extensions["IO.Scion.Trajectory"]; exists {
+			t.Fatal("reserved extension namespace survived validation")
+		}
+		if meta.Agent.Extensions["com.vendor.ext"]["k"] != "v" {
+			t.Fatalf("non-reserved extension lost: %+v", meta.Agent.Extensions)
+		}
+	})
+
+	t.Run("error cases", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			harness string
+			raw     string
+		}{
+			{"missing harness", "", `{"type":"session_meta","session_id":"s1","trajectory_id":"t1","native_relative_path":".claude/projects/-workspace/s1.jsonl","agent":{"name":"claude-code"}}`},
+			{"missing trajectory_id", "claude", `{"type":"session_meta","session_id":"s1","native_relative_path":".claude/projects/-workspace/s1.jsonl","agent":{"name":"claude-code"}}`},
+			{"disallowed top-level field", "claude", `{"type":"session_meta","session_id":"s1","trajectory_id":"t1","native_relative_path":".claude/projects/-workspace/s1.jsonl","agent":{"name":"claude-code"},"bogus":1}`},
+			{"invalid path traversal", "claude", `{"type":"session_meta","session_id":"s1","trajectory_id":"t1","native_relative_path":".claude/projects/../../etc/passwd","agent":{"name":"claude-code"}}`},
+			{"invalid agent schema missing name", "claude", `{"type":"session_meta","session_id":"s1","trajectory_id":"t1","native_relative_path":".claude/projects/-workspace/s1.jsonl","agent":{"version":"1.0"}}`},
+			{"invalid reverse-dns extension key", "claude", `{"type":"session_meta","session_id":"s1","trajectory_id":"t1","native_relative_path":".claude/projects/-workspace/s1.jsonl","agent":{"name":"claude-code","extensions":{"not_reverse_dns":{"k":"v"}}}}`},
+			{"subagent missing parent", "claude", `{"type":"session_meta","session_id":"s1","trajectory_id":"t1","native_relative_path":".claude/projects/-workspace/s1.jsonl","agent":{"name":"claude-code"},"is_subagent":true}`},
+			{"non-subagent with parent", "claude", `{"type":"session_meta","session_id":"s1","trajectory_id":"t1","native_relative_path":".claude/projects/-workspace/s1.jsonl","agent":{"name":"claude-code"},"is_subagent":false,"parent_session_id":"p1"}`},
+			{"oversized stats", "claude", `{"type":"session_meta","session_id":"s1","trajectory_id":"t1","native_relative_path":".claude/projects/-workspace/s1.jsonl","agent":{"name":"claude-code"},"stats":{"pad":"` + strings.Repeat("x", MaxSessionMetaStatsBytes) + `"}}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, stripped, err := ValidateSessionMetaV2Line([]byte(tc.raw), tc.harness); err == nil {
+					t.Errorf("expected error for %s, got nil", tc.name)
+				} else if stripped != 0 {
+					t.Errorf("expected stripped=0 on error for %s, got %d", tc.name, stripped)
+				}
+			})
+		}
+	})
+}

@@ -15,12 +15,12 @@
  */
 
 /**
- * Web Worker that decompresses (gzip) and parses an ATIF JSON payload off the
- * main thread so oversized or pathological trajectories cannot freeze the UI
- * and can be terminated on timeout or drawer close.
+ * Web Worker that decompresses (gzip) and parses an ATIF v1.8 JSON or ATIF v2.0
+ * NDJSON payload off the main thread so oversized or pathological trajectories
+ * cannot freeze the UI and can be terminated on timeout or drawer close.
  */
 
-import type { AtifTrajectory } from '../shared/atif-types.js';
+import type { NormalizedAtifTrajectory } from '../shared/atif-types.js';
 import {
   AtifTooLargeError,
   parseAndValidateAtifPayload,
@@ -33,22 +33,31 @@ export interface AtifWorkerRequest {
   buffer: ArrayBuffer;
   contentEncoding?: string | undefined;
   maxDecompressedBytes: number;
+  maxLineBytes?: number | undefined;
   maxSteps: number;
   maxNodes: number;
   maxDepth: number;
 }
 
 export type AtifWorkerResponse =
-  | { ok: true; trajectory: AtifTrajectory }
+  | { ok: true; trajectory: NormalizedAtifTrajectory }
   | { ok: false; message: string; tooLargeReason?: AtifTooLargeReason | undefined };
 
 self.onmessage = async (event: MessageEvent<AtifWorkerRequest>): Promise<void> => {
-  const { buffer, contentEncoding, maxDecompressedBytes, maxSteps, maxNodes, maxDepth } =
-    event.data;
+  const {
+    buffer,
+    contentEncoding,
+    maxDecompressedBytes,
+    maxLineBytes,
+    maxSteps,
+    maxNodes,
+    maxDepth,
+  } = event.data;
   try {
     const trajectory = await parseAndValidateAtifPayload(new Uint8Array(buffer), {
       contentEncoding,
       maxDecompressedBytes,
+      maxLineBytes,
       maxSteps,
       maxNodes,
       maxDepth,

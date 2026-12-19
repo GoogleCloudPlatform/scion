@@ -1130,3 +1130,90 @@ func TestTrajectoryATIF_UntrustedFileFormatIsNormalized(t *testing.T) {
 	require.NoError(t, json.Unmarshal(dlRec.Body.Bytes(), &dl))
 	assert.Equal(t, telemetrycontract.ATIFFileFormatJSON, dl.FileFormat)
 }
+
+func TestTrajectoryATIF_V20JSONLSessionsAndDownload(t *testing.T) {
+	f := setupATIFReadFixture(t)
+	tok := f.sessionTok(t, f.ownerA)
+
+	// 1. Gzipped ATIF-v2.0 jsonl object: sessions list reports ATIF-v2.0 + jsonl;
+	// download reports gzip content-type/encoding and jsonl file_format.
+	runGz := "run-v20-gz"
+	gzPath := l1.ATIFObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runGz, l1.SessionKey(".claude/projects/-w/v2.jsonl"), "claude-2", 1, telemetrycontract.ATIFFileFormatJSONL, telemetrycontract.TrajectoryContentEncodingGzip)
+	f.putBytes(t, gzPath, []byte("fake-gzip-jsonl"))
+	f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runGz, "claude-2", 1), l1.SessionIndex{
+		SchemaVersion:     1,
+		RunID:             runGz,
+		ParserVersion:     "claude-2",
+		InventorySeq:      1,
+		ATIFSchemaVersion: telemetrycontract.ATIFSchemaVersionV20,
+		FileFormat:        telemetrycontract.ATIFFileFormatJSONL,
+		Sessions: []l1.SessionIndexEntry{{
+			SessionID:          "sess-v2-gz",
+			NativeRelativePath: ".claude/projects/-w/v2.jsonl",
+			ATIFObject:         &gzPath,
+			StepCount:          3,
+			NormalizeStatus:    "ok",
+		}},
+	})
+
+	sessRec := f.doGet(t, telemetrycontract.TrajectoryRunSessionsListAgentPath(f.agentA.ID, runGz), tok)
+	require.Equal(t, http.StatusOK, sessRec.Code)
+	var sess telemetrycontract.TrajectoryRunSessionsResponse
+	require.NoError(t, json.Unmarshal(sessRec.Body.Bytes(), &sess))
+	assert.Equal(t, telemetrycontract.ATIFSchemaVersionV20, sess.ATIFSchemaVersion)
+	assert.Equal(t, telemetrycontract.ATIFFileFormatJSONL, sess.FileFormat)
+	require.Len(t, sess.Sessions, 1)
+	assert.Equal(t, telemetrycontract.ATIFSchemaVersionV20, sess.Sessions[0].ATIFSchemaVersion)
+	assert.Equal(t, telemetrycontract.ATIFFileFormatJSONL, sess.Sessions[0].FileFormat)
+
+	dlRec := f.doGet(t, telemetrycontract.TrajectorySessionATIFDownloadAgentPath(f.agentA.ID, runGz, "sess-v2-gz"), tok)
+	require.Equal(t, http.StatusOK, dlRec.Code)
+	var dl telemetrycontract.TrajectorySessionATIFDownloadResponse
+	require.NoError(t, json.Unmarshal(dlRec.Body.Bytes(), &dl))
+	assert.Equal(t, telemetrycontract.ATIFSchemaVersionV20, dl.ATIFSchemaVersion)
+	assert.Equal(t, telemetrycontract.ATIFFileFormatJSONL, dl.FileFormat)
+	assert.Equal(t, telemetrycontract.TrajectoryContentEncodingGzip, dl.ContentEncoding)
+	assert.Equal(t, trajectoryContentTypeGzip, dl.ContentType)
+
+	// 2. Uncompressed ATIF-v2.0 jsonl object: download & content proxy serve application/x-ndjson + identity.
+	runPlain := "run-v20-plain"
+	plainPath := l1.ATIFObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runPlain, l1.SessionKey(".claude/projects/-w/v2p.jsonl"), "claude-2", 1, telemetrycontract.ATIFFileFormatJSONL, "identity")
+	plainBody := "{\"type\":\"meta\",\"meta\":{\"schema_version\":\"ATIF-v2.0\",\"document_type\":\"trajectories\"}}\n"
+	f.putBytes(t, plainPath, []byte(plainBody))
+	f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runPlain, "claude-2", 1), l1.SessionIndex{
+		SchemaVersion:     1,
+		RunID:             runPlain,
+		ParserVersion:     "claude-2",
+		InventorySeq:      1,
+		ATIFSchemaVersion: telemetrycontract.ATIFSchemaVersionV20,
+		FileFormat:        telemetrycontract.ATIFFileFormatJSONL,
+		Sessions: []l1.SessionIndexEntry{{
+			SessionID:          "sess-v2-plain",
+			NativeRelativePath: ".claude/projects/-w/v2p.jsonl",
+			ATIFObject:         &plainPath,
+			StepCount:          1,
+			NormalizeStatus:    "ok",
+		}},
+	})
+
+	dlPlainRec := f.doGet(t, telemetrycontract.TrajectorySessionATIFDownloadAgentPath(f.agentA.ID, runPlain, "sess-v2-plain"), tok)
+	require.Equal(t, http.StatusOK, dlPlainRec.Code)
+	var dlPlain telemetrycontract.TrajectorySessionATIFDownloadResponse
+	require.NoError(t, json.Unmarshal(dlPlainRec.Body.Bytes(), &dlPlain))
+	assert.Equal(t, telemetrycontract.ATIFSchemaVersionV20, dlPlain.ATIFSchemaVersion)
+	assert.Equal(t, telemetrycontract.ATIFFileFormatJSONL, dlPlain.FileFormat)
+	assert.Equal(t, "identity", dlPlain.ContentEncoding)
+	assert.Equal(t, trajectoryContentTypeNDJSON, dlPlain.ContentType)
+
+	u, err := url.Parse(dlPlain.URL)
+	require.NoError(t, err)
+	contentRec := f.doGet(t, u.RequestURI(), "")
+	require.Equal(t, http.StatusOK, contentRec.Code)
+	assert.Equal(t, trajectoryContentTypeNDJSON, contentRec.Header().Get("Content-Type"))
+	assert.Equal(t, plainBody, contentRec.Body.String())
+
+	// 3. Direct unit check of atifContentTypeAndEncoding fallback for unknown uncompressed format.
+	ct, ce := atifContentTypeAndEncoding("tar.zst", "sess.pclaude-2.s1.atif.tar.zst")
+	assert.Equal(t, trajectoryContentTypeBinary, ct)
+	assert.Equal(t, "identity", ce)
+}

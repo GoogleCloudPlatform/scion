@@ -28,14 +28,14 @@ import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import type { TrajectorySessionSummary } from '../../shared/types.js';
-import {
-  ATIF_STEP_KNOWN_KEYS,
-  ATIF_TRAJECTORY_KNOWN_KEYS,
-  type AtifContentPart,
-  type AtifMessageContent,
-  type AtifStep,
-  type AtifSubagentTrajectoryRef,
-  type AtifTrajectory,
+import type {
+  AtifContentPart,
+  AtifMessageContent,
+  AtifSubagentTrajectoryRef,
+  NormalizedAtifAction,
+  NormalizedAtifContentBlock,
+  NormalizedAtifStep,
+  NormalizedAtifTrajectory,
 } from '../../shared/atif-types.js';
 import {
   AtifTooLargeError,
@@ -44,7 +44,6 @@ import {
   MAX_EXPANDED_RENDER_CHARS,
   TrajectoryApiError,
   buildAtifDownloadFilename,
-  extractUnknownFields,
   fetchAndDecodeAtifFromSignedUrl,
   fetchTrajectorySessionDownload,
   filterAtifSteps,
@@ -61,7 +60,7 @@ import { formatNumber } from '../../utils/format-number.js';
 
 interface SubagentFrame {
   label: string;
-  trajectory: AtifTrajectory;
+  trajectory: NormalizedAtifTrajectory;
 }
 
 @customElement('scion-trajectory-atif-viewer')
@@ -90,7 +89,10 @@ export class ScionTrajectoryAtifViewer extends LitElement {
   private siblingSessions: TrajectorySessionSummary[] = [];
 
   @state()
-  private rootTrajectory: AtifTrajectory | null = null;
+  private rootTrajectory: NormalizedAtifTrajectory | null = null;
+
+  @state()
+  private selectedTrajectoryId: string | null = null;
 
   @state()
   private subagentStack: SubagentFrame[] = [];
@@ -239,6 +241,40 @@ export class ScionTrajectoryAtifViewer extends LitElement {
       color: var(--scion-text);
       font-family: var(--scion-font-mono);
       font-size: 0.8125rem;
+    }
+
+    .trajectory-selector {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.875rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-secondary);
+    }
+
+    .trajectory-select {
+      padding: 0.25rem 0.5rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-family: var(--scion-font-mono);
+      font-size: 0.8125rem;
+    }
+
+    .action-output {
+      margin-top: 0.375rem;
+      padding-left: 0.75rem;
+      border-left: 2px solid var(--scion-border);
+    }
+
+    .action-error {
+      margin-top: 0.375rem;
+      color: var(--scion-danger-600);
+      font-family: var(--scion-font-mono);
+      font-size: 0.75rem;
+      word-break: break-word;
     }
 
     .pagination-bar {
@@ -505,6 +541,7 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     this.session = session;
     this.siblingSessions = siblingSessions;
     this.rootTrajectory = null;
+    this.selectedTrajectoryId = null;
     this.subagentStack = [];
     this.error = null;
     this.errorKind = 'error';
@@ -531,6 +568,7 @@ export class ScionTrajectoryAtifViewer extends LitElement {
       });
       if (gen !== this.loadGeneration) return;
       this.rootTrajectory = trajectory;
+      this.selectedTrajectoryId = trajectory.trajectoryId ?? null;
     } catch (err) {
       if (gen !== this.loadGeneration) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -562,11 +600,31 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     this.open = false;
   }
 
-  private get activeTrajectory(): AtifTrajectory | null {
+  private get activeTrajectory(): NormalizedAtifTrajectory | null {
     if (this.subagentStack.length > 0) {
       return this.subagentStack[this.subagentStack.length - 1].trajectory;
     }
+    if (
+      this.rootTrajectory &&
+      Array.isArray(this.rootTrajectory.trajectories) &&
+      this.rootTrajectory.trajectories.length > 1 &&
+      this.selectedTrajectoryId
+    ) {
+      const found = this.rootTrajectory.trajectories.find(
+        (t) => t.trajectoryId === this.selectedTrajectoryId
+      );
+      if (found) return found;
+    }
     return this.rootTrajectory;
+  }
+
+  private handleSelectTrajectory(e: Event): void {
+    const val = (e.target as HTMLSelectElement).value;
+    this.selectedTrajectoryId = val || null;
+    this.sourceFilter = 'all';
+    this.currentPage = 1;
+    this.expandedTextKeys = new Set();
+    this.jsonPrettyCache.clear();
   }
 
   private handleDrawerAfterHide(e: Event): void {
@@ -632,7 +690,7 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     this.currentPage = 1;
   }
 
-  private handleJumpToStep(e: Event, filteredSteps: AtifStep[]): void {
+  private handleJumpToStep(e: Event, filteredSteps: NormalizedAtifStep[]): void {
     e.preventDefault();
     const targetStepId = Number.parseInt(this.jumpStepInput.trim(), 10);
     if (!Number.isFinite(targetStepId) || targetStepId < 1) return;
@@ -642,7 +700,7 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     }
   }
 
-  private pushEmbeddedSubagent(label: string, trajectory: AtifTrajectory): void {
+  private pushEmbeddedSubagent(label: string, trajectory: NormalizedAtifTrajectory): void {
     this.subagentStack = [...this.subagentStack, { label, trajectory }];
     this.sourceFilter = 'all';
     this.currentPage = 1;
@@ -751,8 +809,105 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     return this.renderTruncatableJson(key, content);
   }
 
-  private renderSubagentRef(traj: AtifTrajectory, ref: AtifSubagentTrajectoryRef): TemplateResult {
-    const embedded = resolveEmbeddedSubagent(traj, ref);
+  private renderNormalizedContentBlock(
+    key: string,
+    block: NormalizedAtifContentBlock
+  ): TemplateResult {
+    switch (block.kind) {
+      case 'text':
+        return this.renderTruncatableText(key, block.text, 'message-text');
+      case 'reasoning':
+        return html`
+          <div class="step-details">
+            <sl-details
+              summary=${`Reasoning${block.summarized ? ' (summarized)' : ''} · ${formatNumber(block.text.length)} chars`}
+              data-testid="atif-step-reasoning"
+            >
+              ${this.renderTruncatableText(key, block.text, 'text-block')}
+            </sl-details>
+          </div>
+        `;
+      case 'media': {
+        const iconName =
+          block.mediaKind === 'image'
+            ? 'image'
+            : block.mediaKind === 'audio'
+              ? 'volume-up'
+              : 'file-earmark';
+        const label = block.mediaKind.charAt(0).toUpperCase() + block.mediaKind.slice(1);
+        const dur = typeof block.durationSec === 'number' ? ` · ${block.durationSec}s` : '';
+        return html`
+          <div class="media-part" data-testid="atif-media-part">
+            <sl-icon name=${iconName}></sl-icon>
+            <span>${label}${block.mediaType ? ` (${block.mediaType}${dur})` : ''}:</span>
+            <span class="mono">${block.path ?? '(embedded)'}</span>
+          </div>
+        `;
+      }
+      case 'data':
+        return this.renderTruncatableJson(key, block.data);
+      case 'action_ref':
+        return html`<sl-badge variant="neutral" class="mono">action ${block.actionId}</sl-badge>`;
+      case 'json':
+        return this.renderTruncatableJson(key, block.value);
+    }
+  }
+
+  private renderNormalizedContentBlocks(
+    key: string,
+    blocks: readonly NormalizedAtifContentBlock[]
+  ): TemplateResult {
+    if (blocks.length === 0) {
+      return html`<span class="step-timestamp">(empty message)</span>`;
+    }
+    return html`${blocks.map((b, idx) => this.renderNormalizedContentBlock(`${key}-b${idx}`, b))}`;
+  }
+
+  private renderV2Action(key: string, action: NormalizedAtifAction): TemplateResult {
+    const hasError = Boolean(action.errored || action.error);
+    return html`
+      <div class="tool-item" data-testid="atif-v2-action">
+        <div class="item-meta">
+          <sl-icon name="terminal"></sl-icon>
+          <strong class="mono">${action.name}</strong>
+          <span class="mono">(${action.actionId})</span>
+          ${action.executor
+            ? html`<sl-badge variant="neutral">${action.executor}</sl-badge>`
+            : nothing}
+          ${hasError
+            ? html`<sl-badge variant="danger" data-testid="atif-action-error-badge"
+                >error</sl-badge
+              >`
+            : nothing}
+        </div>
+        ${action.arguments && Object.keys(action.arguments).length > 0
+          ? this.renderTruncatableJson(`${key}-args`, action.arguments)
+          : nothing}
+        ${action.error
+          ? html`
+              <div class="action-error" data-testid="atif-action-error">
+                <sl-icon name="exclamation-triangle"></sl-icon>
+                ${action.error.code ? `[${action.error.code}] ` : ''}${action.error.message ??
+                'Action failed'}
+              </div>
+            `
+          : nothing}
+        ${action.output && action.output.length > 0
+          ? html`
+              <div class="action-output" data-testid="atif-action-output">
+                ${this.renderNormalizedContentBlocks(`${key}-out`, action.output)}
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
+  private renderSubagentRef(
+    traj: NormalizedAtifTrajectory,
+    ref: AtifSubagentTrajectoryRef
+  ): TemplateResult {
+    const embedded = resolveEmbeddedSubagent(traj, ref) as NormalizedAtifTrajectory | null;
     if (embedded) {
       const label = ref.trajectory_id ?? 'embedded-subagent';
       return html`
@@ -814,21 +969,29 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     }
   }
 
-  private renderStepMetrics(step: AtifStep): TemplateResult | typeof nothing {
+  private renderStepMetrics(step: NormalizedAtifStep): TemplateResult | typeof nothing {
     const m = step.metrics;
     if (!m) return nothing;
     const parts: string[] = [];
-    if (typeof m.prompt_tokens === 'number') {
-      const cached =
-        typeof m.cached_tokens === 'number' && m.cached_tokens > 0
-          ? ` (${formatNumber(m.cached_tokens)} cached)`
+    if (typeof m.inputTokens === 'number') {
+      const cacheParts: string[] = [];
+      if (typeof m.cacheReadTokens === 'number' && m.cacheReadTokens > 0) {
+        cacheParts.push(`${formatNumber(m.cacheReadTokens)} cached`);
+      }
+      if (typeof m.cacheWriteTokens === 'number' && m.cacheWriteTokens > 0) {
+        cacheParts.push(`${formatNumber(m.cacheWriteTokens)} cache write`);
+      }
+      const cacheSuffix = cacheParts.length > 0 ? ` (${cacheParts.join(', ')})` : '';
+      parts.push(`in ${formatNumber(m.inputTokens)}${cacheSuffix}`);
+    }
+    if (typeof m.outputTokens === 'number') {
+      const reasonSuffix =
+        typeof m.reasoningTokens === 'number' && m.reasoningTokens > 0
+          ? ` (${formatNumber(m.reasoningTokens)} reasoning)`
           : '';
-      parts.push(`in ${formatNumber(m.prompt_tokens)}${cached}`);
+      parts.push(`out ${formatNumber(m.outputTokens)}${reasonSuffix}`);
     }
-    if (typeof m.completion_tokens === 'number') {
-      parts.push(`out ${formatNumber(m.completion_tokens)}`);
-    }
-    const cost = formatAtifCost(m.cost_usd);
+    const cost = formatAtifCost(m.costUsd);
     if (cost) {
       parts.push(cost);
     }
@@ -838,11 +1001,16 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     >`;
   }
 
-  private renderStepCard(traj: AtifTrajectory, step: AtifStep, idx: number): TemplateResult {
+  private renderStepCard(
+    traj: NormalizedAtifTrajectory,
+    step: NormalizedAtifStep,
+    idx: number
+  ): TemplateResult {
     const stepKey = `s-${step.step_id}-${idx}`;
-    const unknownFields = extractUnknownFields(step, ATIF_STEP_KNOWN_KEYS);
+    const unknownFields = step.unknownFields ?? null;
     const hasExtraSection =
       (step.extra && Object.keys(step.extra).length > 0) ||
+      (step.extensions && Object.keys(step.extensions).length > 0) ||
       (step.metrics?.extra && Object.keys(step.metrics.extra).length > 0) ||
       unknownFields !== null;
 
@@ -854,6 +1022,11 @@ export class ScionTrajectoryAtifViewer extends LitElement {
             <sl-badge variant=${this.sourceBadgeVariant(step.source)}>${step.source}</sl-badge>
             ${step.model_name
               ? html`<sl-badge variant="neutral">${step.model_name}</sl-badge>`
+              : nothing}
+            ${step.compaction
+              ? html`<sl-badge variant="warning" data-testid="atif-step-compaction"
+                  >compaction</sl-badge
+                >`
               : nothing}
             ${step.is_copied_context
               ? html`<sl-badge variant="warning">copied context</sl-badge>`
@@ -869,10 +1042,28 @@ export class ScionTrajectoryAtifViewer extends LitElement {
         </div>
 
         <div data-testid="atif-step-message">
-          ${this.renderMessageContent(`${stepKey}-msg`, step.message)}
+          ${step.message !== undefined
+            ? this.renderMessageContent(`${stepKey}-msg`, step.message)
+            : this.renderNormalizedContentBlocks(`${stepKey}-content`, step.content)}
         </div>
 
         <div class="step-details">
+          ${step.compaction
+            ? html`
+                <sl-details
+                  summary=${`Compaction${step.compaction.trigger ? ` (${step.compaction.trigger})` : ''}${typeof step.compaction.tokens_before === 'number' && typeof step.compaction.tokens_after === 'number' ? ` · ${formatNumber(step.compaction.tokens_before)} → ${formatNumber(step.compaction.tokens_after)} tokens` : ''}`}
+                  data-testid="atif-step-compaction-details"
+                >
+                  ${step.compaction.summary
+                    ? this.renderTruncatableText(
+                        `${stepKey}-compaction-summary`,
+                        step.compaction.summary,
+                        'message-text'
+                      )
+                    : this.renderTruncatableJson(`${stepKey}-compaction-json`, step.compaction)}
+                </sl-details>
+              `
+            : nothing}
           ${step.reasoning_content
             ? html`
                 <sl-details
@@ -883,6 +1074,23 @@ export class ScionTrajectoryAtifViewer extends LitElement {
                     `${stepKey}-reasoning`,
                     step.reasoning_content,
                     'text-block'
+                  )}
+                </sl-details>
+              `
+            : nothing}
+          ${Array.isArray(step.actions) && step.actions.length > 0
+            ? html`
+                <sl-details
+                  summary=${`Actions (${step.actions.length}): ${step.actions
+                    .slice(0, 4)
+                    .map((a) => String(a.name ?? ''))
+                    .join(
+                      ', '
+                    )}${step.actions.length > 4 ? ` +${step.actions.length - 4} more` : ''}`}
+                  data-testid="atif-step-actions"
+                >
+                  ${step.actions.map((action, aIdx) =>
+                    this.renderV2Action(`${stepKey}-act-${aIdx}`, action)
                   )}
                 </sl-details>
               `
@@ -980,6 +1188,7 @@ export class ScionTrajectoryAtifViewer extends LitElement {
                 <sl-details summary="Extra / unknown fields" data-testid="atif-step-extra">
                   ${this.renderTruncatableJson(`${stepKey}-extra`, {
                     ...(step.extra ? { extra: step.extra } : {}),
+                    ...(step.extensions ? { extensions: step.extensions } : {}),
                     ...(step.metrics?.extra ? { metrics_extra: step.metrics.extra } : {}),
                     ...(unknownFields ? { unknown_fields: unknownFields } : {}),
                   })}
@@ -991,17 +1200,20 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     `;
   }
 
-  private renderMetadataStrip(traj: AtifTrajectory): TemplateResult {
-    const fm = traj.final_metrics;
-    const unknownRoot = extractUnknownFields(traj, ATIF_TRAJECTORY_KNOWN_KEYS);
+  private renderMetadataStrip(traj: NormalizedAtifTrajectory): TemplateResult {
+    const fm = traj.finalMetrics;
+    const unknownRoot = traj.unknownFields ?? null;
     const hasRootExtras =
       Boolean(traj.notes) ||
       Boolean(traj.extra && Object.keys(traj.extra).length > 0) ||
+      Boolean(traj.extensions && Object.keys(traj.extensions).length > 0) ||
       Boolean(traj.agent?.extra && Object.keys(traj.agent.extra).length > 0) ||
+      Boolean(traj.agent?.extensions && Object.keys(traj.agent.extensions).length > 0) ||
       Boolean(fm?.extra && Object.keys(fm.extra).length > 0) ||
       unknownRoot !== null;
 
     const totalCost = formatAtifCost(fm?.total_cost_usd);
+    const attr = traj.scionAttribution;
 
     return html`
       <div class="meta-strip" data-testid="atif-meta-strip">
@@ -1011,7 +1223,7 @@ export class ScionTrajectoryAtifViewer extends LitElement {
             ${traj.agent?.name ?? 'unknown'} ${traj.agent?.version ?? ''}
             ${traj.agent?.model_name ? `(${traj.agent.model_name})` : ''}
           </span>
-          <span><strong>Schema:</strong> ${traj.schema_version ?? 'ATIF'}</span>
+          <span><strong>Schema:</strong> ${traj.schemaVersion}</span>
           ${this.session
             ? html`
                 <span>
@@ -1022,11 +1234,11 @@ export class ScionTrajectoryAtifViewer extends LitElement {
                 </span>
               `
             : nothing}
-          ${traj.continued_trajectory_ref
+          ${traj.continuedTrajectoryRef
             ? html`
                 <span>
                   <strong>Continued ref:</strong>
-                  <span class="mono">${traj.continued_trajectory_ref}</span>
+                  <span class="mono">${traj.continuedTrajectoryRef}</span>
                 </span>
               `
             : nothing}
@@ -1047,6 +1259,13 @@ export class ScionTrajectoryAtifViewer extends LitElement {
                 </span>
               `
             : nothing}
+          ${typeof fm?.total_cache_write_tokens === 'number'
+            ? html`
+                <span>
+                  <strong>Cache write tokens:</strong> ${formatNumber(fm.total_cache_write_tokens)}
+                </span>
+              `
+            : nothing}
           ${typeof fm?.total_completion_tokens === 'number'
             ? html`
                 <span>
@@ -1054,9 +1273,35 @@ export class ScionTrajectoryAtifViewer extends LitElement {
                 </span>
               `
             : nothing}
+          ${typeof fm?.total_reasoning_tokens === 'number'
+            ? html`
+                <span>
+                  <strong>Reasoning tokens:</strong> ${formatNumber(fm.total_reasoning_tokens)}
+                </span>
+              `
+            : nothing}
           ${totalCost ? html`<span><strong>Total cost:</strong> ${totalCost}</span>` : nothing}
         </div>
 
+        ${attr
+          ? html`
+              <div class="meta-row" data-testid="atif-scion-attribution">
+                <span><strong>Attribution:</strong></span>
+                ${typeof attr.run_id === 'string'
+                  ? html`<span>run <span class="mono">${attr.run_id}</span></span>`
+                  : nothing}
+                ${typeof attr.parser_version === 'string'
+                  ? html`<span>parser <span class="mono">${attr.parser_version}</span></span>`
+                  : nothing}
+                ${typeof attr.template === 'string' && attr.template
+                  ? html`<span>template <span class="mono">${attr.template}</span></span>`
+                  : nothing}
+                ${typeof attr.harness_config === 'string' && attr.harness_config
+                  ? html`<span>config <span class="mono">${attr.harness_config}</span></span>`
+                  : nothing}
+              </div>
+            `
+          : nothing}
         ${this.session && this.subagentStack.length === 0
           ? html`
               <div class="meta-row" data-testid="atif-converter-stats">
@@ -1086,10 +1331,19 @@ export class ScionTrajectoryAtifViewer extends LitElement {
                 ${traj.notes
                   ? this.renderTruncatableText('root-notes', traj.notes, 'message-text')
                   : nothing}
-                ${traj.extra || traj.agent?.extra || fm?.extra || unknownRoot
+                ${traj.extra ||
+                traj.extensions ||
+                traj.agent?.extra ||
+                traj.agent?.extensions ||
+                fm?.extra ||
+                unknownRoot
                   ? this.renderTruncatableJson('root-extra-json', {
                       ...(traj.extra ? { extra: traj.extra } : {}),
+                      ...(traj.extensions ? { extensions: traj.extensions } : {}),
                       ...(traj.agent?.extra ? { agent_extra: traj.agent.extra } : {}),
+                      ...(traj.agent?.extensions
+                        ? { agent_extensions: traj.agent.extensions }
+                        : {}),
                       ...(fm?.extra ? { final_metrics_extra: fm.extra } : {}),
                       ...(unknownRoot ? { unknown_fields: unknownRoot } : {}),
                     })
@@ -1259,6 +1513,38 @@ export class ScionTrajectoryAtifViewer extends LitElement {
                   >${this.subagentStack[this.subagentStack.length - 1].label}</strong
                 >
               </span>
+            </div>
+          `
+        : nothing}
+      ${this.rootTrajectory &&
+      Array.isArray(this.rootTrajectory.trajectories) &&
+      this.rootTrajectory.trajectories.length > 1 &&
+      this.subagentStack.length === 0
+        ? html`
+            <div class="trajectory-selector" data-testid="atif-trajectory-selector">
+              <label for="atif-trajectory-select"><strong>Trajectory:</strong></label>
+              <select
+                id="atif-trajectory-select"
+                class="trajectory-select"
+                data-testid="atif-trajectory-select"
+                .value=${this.selectedTrajectoryId ?? traj.trajectoryId ?? ''}
+                @change=${this.handleSelectTrajectory}
+              >
+                ${this.rootTrajectory.trajectories.map(
+                  (t) => html`
+                    <option
+                      value=${t.trajectoryId ?? ''}
+                      ?selected=${(this.selectedTrajectoryId ?? traj.trajectoryId) ===
+                      t.trajectoryId}
+                    >
+                      ${t.trajectoryId ?? 'trajectory'}${t.title
+                        ? ` — ${t.title}`
+                        : ''}${t.parentReason ? ` (${t.parentReason})` : ''}
+                      (${formatNumber(t.steps.length)} steps)
+                    </option>
+                  `
+                )}
+              </select>
             </div>
           `
         : nothing}
