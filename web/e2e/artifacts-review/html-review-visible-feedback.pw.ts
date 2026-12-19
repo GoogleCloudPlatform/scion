@@ -198,14 +198,21 @@ test.describe('HTML review visible feedback and expanded layout (#12091)', () =>
     await expect(page.locator('scion-html-review-panel [data-active-thread]')).toBeVisible();
 
     // Return to thread list and test gutter hover + click persistent emphasis until Escape.
+    // Target the pricing-annual thread explicitly: all three threads were submitted in one
+    // batch (identical last_activity_at, random UUID tie-break), and clicking annualBubble
+    // centered pricing-annual in the iframe, scrolling the untagged callout below the fold.
     await page
       .locator('scion-html-review-panel')
       .getByRole('button', { name: /all threads/i })
       .click();
-    const firstCard = page.locator('scion-html-review-panel [data-thread-id]').first();
-    await firstCard.hover();
+    const annualCard = page.locator('scion-html-review-panel [data-thread-id]', {
+      hasText: 'Annual plan looks great',
+    });
+    await expect(annualCard).toBeVisible();
+    await page.mouse.move(10, 10);
+    await annualCard.hover();
     await expect(page.locator('.html-mark-box.emphasized-hover').first()).toBeVisible();
-    await firstCard.click();
+    await annualCard.click();
     await page.mouse.move(10, 10);
     await expect(page.locator('.html-mark-box.emphasized-selected').first()).toBeVisible();
     await page.keyboard.press('Escape');
