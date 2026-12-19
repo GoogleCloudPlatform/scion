@@ -1,0 +1,6 @@
+{
+  "description": "Crash-tolerant events reader ignores an unterminated, unparseable final line.",
+  "rules": [
+    "reader-truncated-tail"
+  ]
+}

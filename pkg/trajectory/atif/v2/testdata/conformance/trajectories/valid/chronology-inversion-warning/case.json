@@ -1,0 +1,6 @@
+{
+  "description": "Valid trajectories document where start_time > end_time emits chronology-inversion WARNING without errors.",
+  "rules": [
+    "chronology-inversion"
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "description": "Invalid events stream whose explicit event.seq decreases from 2 to 1 across an intervening event that omits seq.",
+  "rules": ["schema-violation"]
+}

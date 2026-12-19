@@ -1,0 +1,3 @@
+{
+  "description": "Lenient reader coerces protojson decimal-string integer fields (and token ID arrays) and re-emits canonical JSON numbers."
+}

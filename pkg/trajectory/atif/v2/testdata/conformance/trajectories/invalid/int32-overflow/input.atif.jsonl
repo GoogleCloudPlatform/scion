@@ -1,0 +1,3 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}
+{"type":"trajectory","trajectory_id":"traj-1","trajectory":{"agent":{"name":"demo"},"step_count":1,"first_step_id":1}}
+{"type":"step","trajectory_id":"traj-1","step":{"step_id":1,"source":"agent","actions":[{"action_id":"a1","name":"Bash","canonical":{"type":"shell_command","shell_command":{"command":"true","exit_code":2147483648}}}]}}

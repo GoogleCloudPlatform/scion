@@ -1,0 +1,3 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}
+{"type":"trajectory","trajectory_id":"traj-orphan-reasoning","trajectory":{"agent":{"name":"demo"},"step_count":1,"first_step_id":1}}
+{"type":"step","trajectory_id":"traj-orphan-reasoning","step":{"step_id":1,"source":"agent","content":[{"type":"text","text":"hi"}],"metrics":{"reasoning_tokens":25}}}

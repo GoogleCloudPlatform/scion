@@ -1,0 +1,3 @@
+{
+  "description": "Events stream with session patch, standalone EventBranch rollback, and root-level branch omitting after_event_id."
+}

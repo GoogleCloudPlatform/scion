@@ -1180,9 +1180,10 @@ check-raw-sql-predicates:
 check-harness-coverage:
 	@./image-build/scripts/check-harness-coverage.sh
 
-## check-atif-schema: Verify pkg/trajectory/atif/v1_8/schema.json matches harbor==0.27.0 and validate golden ATIF fixtures
+## check-atif-schema: Verify ATIF v1.8 and v2.0 vendored schemas and validate golden/conformance fixtures
 check-atif-schema:
 	@./hack/check-atif-schema.sh
+	@./hack/check-atif-v2-schema.sh
 
 ## test-image-scripts: Test the release image driver (build-release-images.sh), the build-images.sh guards, install-release-binaries.sh, verify-registry.sh error classification, the assert-no-cgo.sh exit contract, the Cloud Build digest recorder, the GKE CD pipeline scripts, and the Homebrew release image retagger (retag-homebrew-images.sh) with stubs; no docker, no network
 test-image-scripts:

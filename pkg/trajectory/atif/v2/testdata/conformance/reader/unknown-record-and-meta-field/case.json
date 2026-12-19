@@ -1,0 +1,7 @@
+{
+  "description": "Forward-compatible reader skips unrecognized record type='future_checkpoint' and preserves unknown DocumentMeta fields.",
+  "rules": [
+    "reader-skipped-unknown-record"
+  ],
+  "allow_unknown_meta_fields": true
+}

@@ -1,0 +1,6 @@
+{
+  "description": "Invalid trajectories document repeating the same trajectory_id across two trajectory records.",
+  "rules": [
+    "duplicate-record-id"
+  ]
+}

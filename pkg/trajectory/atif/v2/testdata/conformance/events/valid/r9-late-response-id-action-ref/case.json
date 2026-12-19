@@ -1,0 +1,3 @@
+{
+  "description": "Valid events stream where an R9 late metrics-only agent event with a new response_id attaches to the most recent agent step (across an intervening user step) and aliases that response_id for a subsequent action content marker."
+}

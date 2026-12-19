@@ -1,0 +1,4 @@
+{
+  "description": "Invalid Delta child declaring first_step_id=5 when its parent chain only supplies steps 1..2 (missing inherited steps 3..4).",
+  "rules": ["non-contiguous-step-id"]
+}

@@ -1,0 +1,6 @@
+{
+  "description": "Invalid trajectories document containing a duplicate type='meta' line after line 1.",
+  "rules": [
+    "invalid-meta-header"
+  ]
+}

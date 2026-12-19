@@ -1,0 +1,2 @@
+{"type":"event","trajectory_id":"traj-headless","event":{"event_id":"ev-1","seq":1,"timestamp":"2026-10-30T14:00:01Z","step":{"source":"user","content":[{"text":"No header."}]}}}
+{"type":"event","trajectory_id":"traj-headless","event":{"event_id":"ev-2","seq":2,"timestamp":"2026-10-30T14:00:02Z","step":{"source":"agent","content":[{"text":"Still accepted."}],"stop_reason":"completed"}}}

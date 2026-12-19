@@ -1,0 +1,6 @@
+{
+  "description": "Invalid StepMetrics with reasoning_tokens set while enclosing output_tokens is omitted.",
+  "rules": [
+    "non-inclusive-tokens"
+  ]
+}

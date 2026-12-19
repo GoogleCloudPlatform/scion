@@ -1,0 +1,6 @@
+{
+  "description": "Invalid consolidated ContentPart with type='text' carrying a media source payload.",
+  "rules": [
+    "invalid-content-part"
+  ]
+}

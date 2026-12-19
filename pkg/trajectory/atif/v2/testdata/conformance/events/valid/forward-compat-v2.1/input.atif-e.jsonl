@@ -1,0 +1,6 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.1","document_type":"events","future_meta":true}}
+{"type":"future_checkpoint","checkpoint_id":"cp-1"}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-1","timestamp":"2026-10-30T10:00:01Z","checkpoint":{"id":"cp-1"}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-2","timestamp":"2026-10-30T10:00:02Z","step":{"source":"agent","content":[{"type":"model3d","mesh":{"uri":"model.glb"}}]}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-3","timestamp":"2026-10-30T10:00:03Z","action":{"action_id":"a1","name":"Click","executor":"sandbox","canonical":{"type":"browser_click","browser_click":{"selector":"#submit"}}}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-4","timestamp":"2026-10-30T10:00:04Z","step":{"source":"agent","content":[{"type":"text","future_text":"hi"}]}}}

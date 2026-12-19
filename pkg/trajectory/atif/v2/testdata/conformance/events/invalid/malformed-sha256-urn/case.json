@@ -1,0 +1,6 @@
+{
+  "description": "Invalid Sha256Urn digest that does not match ^urn:sha256:[0-9a-f]{64}$.",
+  "rules": [
+    "invalid-sha256-urn"
+  ]
+}

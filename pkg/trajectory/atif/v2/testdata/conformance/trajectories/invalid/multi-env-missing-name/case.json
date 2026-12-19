@@ -1,0 +1,6 @@
+{
+  "description": "Invalid Trajectory declaring multiple environments[] where an entry omits required name.",
+  "rules": [
+    "invalid-environment-name"
+  ]
+}

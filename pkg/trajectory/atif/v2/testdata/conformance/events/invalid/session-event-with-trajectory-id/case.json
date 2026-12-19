@@ -1,0 +1,6 @@
+{
+  "description": "Invalid session EventRecord carrying forbidden envelope trajectory_id.",
+  "rules": [
+    "invalid-envelope-id"
+  ]
+}

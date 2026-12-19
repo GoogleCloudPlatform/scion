@@ -1,0 +1,6 @@
+{
+  "description": "Invalid events document containing malformed JSON syntax on line 2.",
+  "rules": [
+    "invalid-json"
+  ]
+}

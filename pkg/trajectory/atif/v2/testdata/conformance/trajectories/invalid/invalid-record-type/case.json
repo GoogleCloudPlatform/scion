@@ -1,0 +1,6 @@
+{
+  "description": "Invalid trajectories document containing unknown AtifRecord type='observation'.",
+  "rules": [
+    "invalid-record-type"
+  ]
+}

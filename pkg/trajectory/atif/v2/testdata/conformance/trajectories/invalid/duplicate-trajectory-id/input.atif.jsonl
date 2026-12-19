@@ -1,0 +1,3 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}
+{"type":"trajectory","trajectory_id":"traj-dup","trajectory":{"agent":{"name":"demo"},"step_count":0}}
+{"type":"trajectory","trajectory_id":"traj-dup","trajectory":{"agent":{"name":"demo"},"step_count":0}}

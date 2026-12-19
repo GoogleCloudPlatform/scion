@@ -1,0 +1,6 @@
+{
+  "description": "Invalid StepRecord whose ContentPart action_id does not resolve to any Action in step.actions.",
+  "rules": [
+    "unresolved-action-ref"
+  ]
+}

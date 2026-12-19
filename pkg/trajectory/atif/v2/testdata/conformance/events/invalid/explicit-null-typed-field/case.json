@@ -1,0 +1,6 @@
+{
+  "description": "Invalid TrajectoryEvent carrying explicit null on typed optional string field response_id.",
+  "rules": [
+    "schema-violation"
+  ]
+}

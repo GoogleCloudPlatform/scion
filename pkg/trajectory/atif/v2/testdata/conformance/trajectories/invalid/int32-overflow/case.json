@@ -1,0 +1,6 @@
+{
+  "description": "Invalid CanonicalShellCommand with exit_code = 2^31 exceeding signed int32 wire range.",
+  "rules": [
+    "integer-out-of-range"
+  ]
+}
