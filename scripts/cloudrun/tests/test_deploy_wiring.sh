@@ -177,6 +177,10 @@ test_default_ensures_block_sa_and_renders_flat_cloudrun_settings() {
     "deploy must ensure the block service account (scion-agent-runtime-sa-block)"
   local rendered
   rendered="$(cat "$SETTINGS_OUT")"
+  assert_contains "$rendered" 'name: "Cloud Run"' \
+    "default rendered flat broker name must be 'Cloud Run'"
+  assert_eq "false" "$([[ "$rendered" == *'name: "Cloud Run Instances"'* ]] && echo true || echo false)" \
+    "default rendered flat broker name must not equal legacy 'Cloud Run Instances'"
   assert_contains "$rendered" "block_service_account: \"scion-agent-runtime-sa-block@${PROJECT}.iam.gserviceaccount.com\"" \
     "rendered settings secret must contain block_service_account"
   assert_contains "$rendered" 'credentials_file: "/etc/scion/cloudrun-credentials.json"' \

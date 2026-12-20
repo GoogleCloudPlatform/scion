@@ -74,7 +74,7 @@ Useful optional variables:
 | `SCION_DB_MAX_OPEN_CONNS` | `10` | Per-replica Postgres max open connections. |
 | `SCION_DB_MAX_IDLE_CONNS` | `5` | Per-replica Postgres idle connections. |
 | `SCION_PUBLIC_URL` | discovered after first deploy | Public Hub URL injected into settings. |
-| `SCION_BROKER_NAME` | `Cloud Run Instances` | Display name for the flat Cloud Run Runtime Broker instance. |
+| `SCION_BROKER_NAME` | `Cloud Run` | Display name for the flat Cloud Run Runtime Broker instance (distinct from legacy `Cloud Run Instances` rows so upgrades avoid name conflicts). |
 | `SCION_BLOCK_SA_NAME` | `${SCION_RUNTIME_SA_NAME}-block` | Service account name (no IAM roles) used as `runtime_target.block_service_account`. |
 | `SCION_SESSION_SECRET` | generated | Shared cookie/JWT signing secret stored in Secret Manager. |
 | `SCION_IAP_CLIENT_ID` / `SCION_IAP_CLIENT_SECRET` | unset | Optional custom OAuth client for IAP. |
