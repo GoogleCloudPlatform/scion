@@ -2433,6 +2433,37 @@ func TestResolveModelAlias_Auto(t *testing.T) {
 			t.Errorf("ModelSizeAlias(AUTO) = %q, want auto", got)
 		}
 	})
+
+	t.Run("ResolveModelAliasWithLevelFromTables prefers explicit auto over stale medium", func(t *testing.T) {
+		stale := ModelAliasTable{
+			Aliases: map[string]string{"medium": "stale-medium"},
+			Levels:  map[string]int{"medium": 40},
+		}
+		builtinNative := ModelAliasTable{
+			Aliases: map[string]string{"auto": "auto", "medium": "builtin-medium"},
+		}
+		res := ResolveModelAliasWithLevelFromTables("auto", stale, builtinNative)
+		if res.Model != "auto" || res.ThinkingLevel != nil {
+			t.Errorf("stale + builtinNative got %+v, want Model=auto ThinkingLevel=nil", res)
+		}
+
+		builtinNoAuto := ModelAliasTable{
+			Aliases: map[string]string{"medium": "builtin-medium"},
+			Levels:  map[string]int{"medium": 50},
+		}
+		resFallback := ResolveModelAliasWithLevelFromTables("auto", stale, builtinNoAuto)
+		if resFallback.Model != "stale-medium" || resFallback.ThinkingLevel == nil || *resFallback.ThinkingLevel != 40 {
+			t.Errorf("stale + builtinNoAuto got %+v, want Model=stale-medium ThinkingLevel=40", resFallback)
+		}
+
+		explicitOverride := ModelAliasTable{
+			Aliases: map[string]string{"auto": "custom-router", "medium": "stale-medium"},
+		}
+		resOverride := ResolveModelAliasWithLevelFromTables("auto", explicitOverride, builtinNative)
+		if resOverride.Model != "custom-router" || resOverride.ThinkingLevel != nil {
+			t.Errorf("explicitOverride + builtinNative got %+v, want Model=custom-router ThinkingLevel=nil", resOverride)
+		}
+	})
 }
 
 func TestResolveContentInChain(t *testing.T) {

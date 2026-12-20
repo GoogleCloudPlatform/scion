@@ -366,22 +366,27 @@ func (s *Server) resolveModelAliasForAgent(ctx context.Context, agent *store.Age
 	return s.resolveModelAliasWithLevelForAgent(ctx, agent, model).Model
 }
 
-// resolveModelAliasWithLevelForAgent resolves a model size alias to both a
+// resolveModelAliasWithLevelForAgent resolves a model alias to both a
 // concrete model name and optional canonical thinking level using the agent's
-// harness config. Both maps always come from the same tier (stored by ID,
-// stored by slug, or built-in defaults) so a record stamped with suffixed
-// model_aliases and no levels never borrows built-in levels.
+// harness config. Each candidate table pairs its own model_aliases and
+// model_alias_thinking_levels (stored by ID, stored by slug, or built-in
+// defaults) so a record stamped with suffixed model_aliases and no levels
+// never borrows built-in levels, while a stale stored table lacking an
+// explicit "auto" key still lets a built-in native "auto" mapping win over
+// the last-resort auto -> medium fallback.
 func (s *Server) resolveModelAliasWithLevelForAgent(ctx context.Context, agent *store.Agent, model string) config.ResolvedModelAlias {
 	if agent == nil || agent.AppliedConfig == nil || model == "" {
 		return config.ResolvedModelAlias{Model: model}
 	}
+
+	var tables []config.ModelAliasTable
 
 	// Try by ID first (fast path — stamped during create)
 	if hcID := agent.AppliedConfig.HarnessConfigID; hcID != "" {
 		hc, err := s.store.GetHarnessConfig(ctx, hcID)
 		if err == nil && hc != nil {
 			if aliases, levels := s.modelAliasTableForHarnessConfig(ctx, hc); len(aliases) > 0 {
-				return config.ResolveModelAliasWithLevel(model, aliases, levels)
+				tables = append(tables, config.ModelAliasTable{Aliases: aliases, Levels: levels})
 			}
 		}
 	}
@@ -389,26 +394,31 @@ func (s *Server) resolveModelAliasWithLevelForAgent(ctx context.Context, agent *
 	// Fallback: by slug, in dispatch's scope order
 	// (resolveHarnessConfigBySlug, which also fails closed on a hosted hub's
 	// global lookup error).
-	hcSlug := agent.AppliedConfig.HarnessConfig
-	if hcSlug != "" {
-		hc, _ := s.resolveHarnessConfigBySlug(ctx, agent.ProjectID, hcSlug)
-		if hc != nil {
-			if aliases, levels := s.modelAliasTableForHarnessConfig(ctx, hc); len(aliases) > 0 {
-				return config.ResolveModelAliasWithLevel(model, aliases, levels)
+	if len(tables) == 0 {
+		if hcSlug := agent.AppliedConfig.HarnessConfig; hcSlug != "" {
+			hc, _ := s.resolveHarnessConfigBySlug(ctx, agent.ProjectID, hcSlug)
+			if hc != nil {
+				if aliases, levels := s.modelAliasTableForHarnessConfig(ctx, hc); len(aliases) > 0 {
+					tables = append(tables, config.ModelAliasTable{Aliases: aliases, Levels: levels})
+				}
 			}
 		}
 	}
 
-	// Built-in fallback: no stored harness config carries a model_aliases
-	// map for this agent. Resolve against the harness's own bundled
-	// defaults instead of passing the alias through unresolved.
+	// Built-in fallback table: checked after any stored table (for missing
+	// keys such as native "auto", or when no stored harness config carries a
+	// model_aliases map).
 	if harnessType := s.resolveAgentHarnessType(ctx, agent); harnessType != "" {
 		if aliases := harness.DefaultModelAliases(harnessType); len(aliases) > 0 {
 			levels := harness.DefaultModelAliasThinkingLevels(harnessType)
-			return config.ResolveModelAliasWithLevel(model, aliases, levels)
+			tables = append(tables, config.ModelAliasTable{Aliases: aliases, Levels: levels})
 		}
 	}
-	return config.ResolvedModelAlias{Model: model}
+
+	if len(tables) == 0 {
+		return config.ResolvedModelAlias{Model: model}
+	}
+	return config.ResolveModelAliasWithLevelFromTables(model, tables...)
 }
 
 // modelAliasTableForHarnessConfig returns hc's paired model_aliases and

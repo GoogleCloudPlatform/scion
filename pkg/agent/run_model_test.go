@@ -629,4 +629,43 @@ func TestResolveEffectiveModelWithLevel_AutoNativeAndFallback(t *testing.T) {
 			t.Fatalf("explicit on-disk auto:auto = (%q, %v), want (%q, nil)", model, lvl, "auto")
 		}
 	})
+
+	t.Run("stale on-disk table without auto preserves native auto on gemini-cli and copilot", func(t *testing.T) {
+		for _, tc := range []struct {
+			harness string
+			medium  string
+		}{
+			{harness: "gemini-cli", medium: "gemini-3.6-flash"},
+			{harness: "copilot", medium: "claude-sonnet-5.5"},
+		} {
+			stale := map[string]string{"small": "s", "medium": tc.medium, "large": "l"}
+			model, lvl := resolveEffectiveModelWithLevel("auto", nil, "", stale, nil, tc.harness)
+			if model != "auto" || lvl != nil {
+				t.Errorf("%s stale on-disk auto = (%q, %v), want (%q, nil)", tc.harness, model, lvl, "auto")
+			}
+		}
+	})
+
+	t.Run("stale on-disk table without auto falls back to medium on claude and antigravity", func(t *testing.T) {
+		claudeStale := map[string]string{"medium": "custom-claude-medium"}
+		model, lvl := resolveEffectiveModelWithLevel("auto", nil, "", claudeStale, nil, "claude")
+		if model != "custom-claude-medium" || lvl != nil {
+			t.Errorf("claude stale on-disk auto = (%q, %v), want (%q, nil)", model, lvl, "custom-claude-medium")
+		}
+
+		agyStale := map[string]string{"medium": "custom-agy-medium"}
+		agyLevels := map[string]int{"medium": 45}
+		model, lvl = resolveEffectiveModelWithLevel("auto", nil, "", agyStale, agyLevels, "antigravity")
+		if model != "custom-agy-medium" || lvl == nil || *lvl != 45 {
+			t.Errorf("antigravity stale on-disk auto = (%q, %v), want (%q, 45)", model, lvl, "custom-agy-medium")
+		}
+	})
+
+	t.Run("explicit on-disk auto override wins over built-in auto", func(t *testing.T) {
+		hcAliases := map[string]string{"auto": "custom-gemini-router", "medium": "gemini-3.6-flash"}
+		model, lvl := resolveEffectiveModelWithLevel("auto", nil, "", hcAliases, nil, "gemini-cli")
+		if model != "custom-gemini-router" || lvl != nil {
+			t.Fatalf("explicit on-disk auto override = (%q, %v), want (%q, nil)", model, lvl, "custom-gemini-router")
+		}
+	})
 }

@@ -6120,27 +6120,23 @@ func resolveEffectiveModelWithLevel(envModel string, cfg *api.ScionConfig, hcDef
 	if model == "" || !config.KnownModelAliases[config.NormalizeModelAlias(model)] {
 		return model, nil
 	}
-	// Normalize once ("L" -> "large"), so an alias a partial on-disk table
-	// lacks still falls through to the built-in table. An explicit mapping
-	// that resolves to the same string (such as auto -> auto) still counts as
-	// resolved so it does not fall through to the built-in table.
-	model = config.NormalizeModelAlias(model)
+	var tables []config.ModelAliasTable
 	if len(hcAliases) > 0 {
-		resolved := config.ResolveModelAliasWithLevel(model, hcAliases, hcLevels)
-		if resolved.Model != model || hcAliases[model] != "" {
-			return resolved.Model, resolved.ThinkingLevel
-		}
+		tables = append(tables, config.ModelAliasTable{Aliases: hcAliases, Levels: hcLevels})
 	}
 	if harnessName != "" {
 		if aliases := harness.DefaultModelAliases(harnessName); len(aliases) > 0 {
-			levels := harness.DefaultModelAliasThinkingLevels(harnessName)
-			resolved := config.ResolveModelAliasWithLevel(model, aliases, levels)
-			if resolved.Model != model || aliases[model] != "" {
-				return resolved.Model, resolved.ThinkingLevel
-			}
+			tables = append(tables, config.ModelAliasTable{
+				Aliases: aliases,
+				Levels:  harness.DefaultModelAliasThinkingLevels(harnessName),
+			})
 		}
 	}
-	return model, nil
+	if len(tables) == 0 {
+		return config.NormalizeModelAlias(model), nil
+	}
+	resolved := config.ResolveModelAliasWithLevelFromTables(model, tables...)
+	return resolved.Model, resolved.ThinkingLevel
 }
 
 // fillBrokerThinkingLevelEnv fills SCION_THINKING_LEVEL when the hub did not

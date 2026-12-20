@@ -1248,6 +1248,21 @@ func TestCopilotPointModel_PrefersResponseModelOverAutoRequest(t *testing.T) {
 		t.Fatalf("copilotPointModel(request=auto, response=claude-sonnet-5.5) = %q, want %q", got, "claude-sonnet-5.5")
 	}
 
+	pinnedAttrs := []*commonpb.KeyValue{
+		metricStringLabel("gen_ai.request.model", "claude-sonnet-5.5"),
+		metricStringLabel("gen_ai.response.model", "claude-sonnet-5.5-20261001"),
+	}
+	if got := copilotPointModel(pinnedAttrs, nil); got != "claude-sonnet-5.5" {
+		t.Fatalf("copilotPointModel(pinned request, dated response) = %q, want %q", got, "claude-sonnet-5.5")
+	}
+
+	respOnly := []*commonpb.KeyValue{
+		metricStringLabel("gen_ai.response.model", "claude-opus-5.5"),
+	}
+	if got := copilotPointModel(respOnly, nil); got != "claude-opus-5.5" {
+		t.Fatalf("copilotPointModel(response only) = %q, want %q", got, "claude-opus-5.5")
+	}
+
 	reqOnly := []*commonpb.KeyValue{
 		metricStringLabel("gen_ai.request.model", "claude-opus-5.5"),
 	}

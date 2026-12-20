@@ -1359,6 +1359,67 @@ type ResolvedModelAlias struct {
 	ThinkingLevel *int   // nil when the alias declares no level or input is concrete
 }
 
+// ModelAliasTable pairs a model_aliases map with its matching
+// model_alias_thinking_levels map from the same source tier (e.g. a stored or
+// on-disk harness config, or the harness's built-in defaults).
+type ModelAliasTable struct {
+	Aliases map[string]string
+	Levels  map[string]int
+}
+
+// ResolveModelAliasWithLevelFromTables resolves model across ordered candidate
+// alias tables (highest precedence first). For "auto", explicit "auto" keys
+// are checked across every candidate table before falling back to "medium"
+// (again in table precedence order), so a stale or partial override table that
+// lacks an "auto" entry does not pre-empt a built-in native "auto" mapping.
+// Each resolved model's thinking level is always drawn from the same table
+// that resolved the model.
+func ResolveModelAliasWithLevelFromTables(model string, tables ...ModelAliasTable) ResolvedModelAlias {
+	if model == "" {
+		return ResolvedModelAlias{Model: model}
+	}
+	normalized := NormalizeModelAlias(model)
+	if !KnownModelAliases[normalized] {
+		return ResolvedModelAlias{Model: model}
+	}
+	// Pass 1: explicit key match across all tables in precedence order.
+	for _, tbl := range tables {
+		if concrete, ok := tbl.Aliases[normalized]; ok {
+			res := ResolvedModelAlias{Model: concrete}
+			if lvl, ok := tbl.Levels[normalized]; ok {
+				v := lvl
+				res.ThinkingLevel = &v
+			}
+			return res
+		}
+	}
+	// Pass 2: last-resort auto -> medium fallback across tables in precedence order.
+	if normalized == "auto" {
+		for _, tbl := range tables {
+			if concrete, ok := tbl.Aliases["medium"]; ok {
+				res := ResolvedModelAlias{Model: concrete}
+				if lvl, ok := tbl.Levels["auto"]; ok {
+					v := lvl
+					res.ThinkingLevel = &v
+				} else if lvl, ok := tbl.Levels["medium"]; ok {
+					v := lvl
+					res.ThinkingLevel = &v
+				}
+				return res
+			}
+		}
+	}
+	res := ResolvedModelAlias{Model: normalized}
+	for _, tbl := range tables {
+		if lvl, ok := tbl.Levels[normalized]; ok {
+			v := lvl
+			res.ThinkingLevel = &v
+			break
+		}
+	}
+	return res
+}
+
 // ResolveModelAlias resolves a model alias to a concrete model name
 // using the given alias map. Alias lookup is case-insensitive (and accepts
 // short forms s, m, l, xl). If the model is not a known alias, it is returned

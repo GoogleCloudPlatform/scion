@@ -572,18 +572,25 @@ func (*copilotUsageRule) MatchLog(string, string, *logspb.LogRecord) (usageIncre
 	return usageIncrement{}, false, nil
 }
 
-// copilotPointModel resolves the model for one Copilot metric point. Prefers
-// gen_ai.response.model (the concrete routed model, e.g. under --model auto)
-// over gen_ai.request.model, falling back to gen_ai.request.model when
-// gen_ai.response.model is absent. A real capture confirms these attributes
-// are on the point itself; the resource fallback is kept defensively.
+// copilotPointModel resolves the model for one Copilot metric point. When
+// gen_ai.request.model is "auto" (or absent), prefers gen_ai.response.model so
+// Copilot Auto routing attributes usage to the concrete routed model. For
+// pinned request models, keeps gen_ai.request.model so pricing lookup matches
+// the requested Copilot model ID even if the response carries a dated suffix.
+// A real capture confirms these attributes are on the point itself; the
+// resource fallback is kept defensively.
 func copilotPointModel(pointAttrs, resourceAttrs []*commonpb.KeyValue) string {
 	for _, attrs := range [][]*commonpb.KeyValue{pointAttrs, resourceAttrs} {
-		if model := logAttrString(attrs, "gen_ai.response.model"); model != "" {
-			return model
+		req := logAttrString(attrs, "gen_ai.request.model")
+		resp := logAttrString(attrs, "gen_ai.response.model")
+		if req != "" && !strings.EqualFold(req, "auto") {
+			return req
 		}
-		if model := logAttrString(attrs, "gen_ai.request.model"); model != "" {
-			return model
+		if resp != "" {
+			return resp
+		}
+		if req != "" {
+			return req
 		}
 	}
 	return ""
