@@ -359,23 +359,54 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
     expect(fetchedUrls.filter((u) => u.endsWith('/api/v1/projects/proj-alpha'))).toHaveLength(0);
   });
 
-  it('refreshes the running count when the total stays the same', async () => {
+  it('shows only the total agent count on the Agents nav item and tooltip', async () => {
     const { stateManager } = await import('../../client/state.js');
     const counts = vi
       .spyOn(stateManager, 'dashboardCounts', 'get')
-      .mockReturnValue({ agents: 3, running: 2 });
+      .mockReturnValue({ projects: 4, agents: 33, running: 6 });
     const nav = document.createElement('scion-nav') as ScionNav;
     nav.user = TEST_USER;
     try {
       document.body.appendChild(nav);
       await nav.updateComplete;
-      const total = () =>
+      const agentsTotal = () =>
         nav.shadowRoot!.querySelector('a[href="/agents"] .nav-total')?.textContent;
-      expect(total()).toBe('2 running (3)');
-      counts.mockReturnValue({ agents: 3, running: 1 });
+      const agentsTooltip = () =>
+        nav
+          .shadowRoot!.querySelector('a[href="/agents"]')
+          ?.closest('sl-tooltip')
+          ?.getAttribute('content');
+      const projectsTotal = () =>
+        nav.shadowRoot!.querySelector('a[href="/projects"] .nav-total')?.textContent;
+      const projectsTooltip = () =>
+        nav
+          .shadowRoot!.querySelector('a[href="/projects"]')
+          ?.closest('sl-tooltip')
+          ?.getAttribute('content');
+
+      expect(projectsTotal()).toBe('4');
+      expect(projectsTooltip()).toBe('Projects · 4');
+      expect(agentsTotal()).toBe('33');
+      expect(agentsTotal()).not.toContain('running');
+      expect(agentsTooltip()).toBe('Agents · 33');
+
+      counts.mockReturnValue({ projects: 4, agents: 33, running: 1 });
       stateManager.dispatchEvent(new Event('agents-updated'));
       await nav.updateComplete;
-      expect(total()).toBe('1 running (3)');
+      expect(agentsTotal()).toBe('33');
+      expect(agentsTooltip()).toBe('Agents · 33');
+
+      counts.mockReturnValue({ projects: 4, agents: 12, running: 1 });
+      stateManager.dispatchEvent(new Event('agents-updated'));
+      await nav.updateComplete;
+      expect(agentsTotal()).toBe('12');
+      expect(agentsTooltip()).toBe('Agents · 12');
+
+      counts.mockReturnValue({});
+      stateManager.dispatchEvent(new Event('agents-updated'));
+      await nav.updateComplete;
+      expect(agentsTotal()).toBeUndefined();
+      expect(agentsTooltip()).toBe('Agents');
     } finally {
       nav.remove();
       counts.mockRestore();
