@@ -1451,8 +1451,9 @@ func TestBootstrapTemplatesFromDir_DeletedDefaultStaysDeleted(t *testing.T) {
 	}
 
 	doc := readBuiltinSeedLedgerDoc(t, s)
-	if doc == nil || !reflect.DeepEqual(doc.Templates, []string{"default"}) {
-		t.Errorf("ledger templates = %+v, want [default]", doc)
+	want := allBuiltinTemplateSlugs()
+	if doc == nil || !reflect.DeepEqual(doc.Templates, want) {
+		t.Errorf("ledger templates = %+v, want %v", doc, want)
 	}
 }
 
