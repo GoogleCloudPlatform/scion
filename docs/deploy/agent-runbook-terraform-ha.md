@@ -613,7 +613,7 @@ from moving `:latest`.
 
 ## 6. IAP OAuth Client
 
-`iap_enabled = true` works immediately using the project's Google-managed
+`iap_enabled = true` works immediately using a Google-managed
 OAuth client — nothing to create before the first hub apply. Two cases:
 
 - **In-org (common case):** the Google-managed client ID cannot be fetched
@@ -630,7 +630,7 @@ OAuth client — nothing to create before the first hub apply. Two cases:
     Cloud Run, `terraform -chdir=deploy/terraform/configurations/hub output
     -raw service_uri`):
     ```bash
-    curl -sS -D - -o /dev/null https://<hub-url>/ | grep -i '^location:'
+    curl -sS -D - -o /dev/null <hub-url> | grep -i '^location:'
     ```
     Look for `client_id=<id>.apps.googleusercontent.com` in the
     `https://accounts.google.com/o/oauth2/...` `Location` header (or open

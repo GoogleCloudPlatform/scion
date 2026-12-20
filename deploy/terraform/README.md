@@ -59,7 +59,7 @@ reads it, by naming convention, through the `shared-lookup` module (no
 2. A GCS state bucket, versioned: `<project>-<name_prefix>-tfstate` (e.g.
    `my-project-tfha-tfstate`). Access limited to operators.
 3. ~~An IAP OAuth web client~~ — **not a prerequisite.** `iap_enabled = true`
-   works immediately with the project's Google-managed OAuth client; see
+   works immediately with a Google-managed OAuth client; see
    "IAP OAuth client" below. It's a post-apply step (to enable agent
    transport), not something you need before the first apply.
 4. The hub image, built and pushed to the Artifact Registry repo that
@@ -261,8 +261,8 @@ create asynchronous upstream, not a larger value here.
 
 ## IAP OAuth client
 
-`iap_enabled = true` on the Cloud Run service turns on direct IAP using the
-project's **Google-managed** OAuth client immediately — there is nothing to
+`iap_enabled = true` on the Cloud Run service turns on direct IAP using a
+**Google-managed** OAuth client immediately — there is nothing to
 create, and no Terraform input is required for the first apply. Terraform
 manages no `google_iap_settings` and holds no OAuth client secret in state.
 
@@ -295,16 +295,17 @@ To find and confirm the client ID for a specific hub:
    unauthenticated request to the hub's HTTPS URL and read the `client_id`
    query parameter from the `Location` header:
    ```bash
-   curl -sS -D - -o /dev/null https://<hub-url>/ | grep -i '^location:'
+   curl -sS -D - -o /dev/null <hub-url> | grep -i '^location:'
    ```
    Look for `client_id=<id>.apps.googleusercontent.com` in the
    `https://accounts.google.com/o/oauth2/...` redirect URL (or open
-   `https://<hub-url>/` in an incognito/private browser window and read
+   `<hub-url>` in an incognito/private browser window and read
    `client_id` from the Google sign-in URL). For a Cloud Run hub,
-   `service_uri` (`terraform output -raw service_uri`) serves HTTPS
-   immediately after the first apply; for a GKE hub (`hub-gke`), DNS must
-   resolve `<hostname>` to `lb_ip` and the Google-managed SSL certificate
-   must be `ACTIVE` before HTTPS responds.
+   `service_uri` (`terraform output -raw service_uri`, which already includes
+   `https://`) serves HTTPS immediately after the first apply; for a GKE hub
+   (`hub-gke`, `https://<hostname>/`), DNS must resolve `<hostname>` to
+   `lb_ip` and the Google-managed SSL certificate must be `ACTIVE` before
+   HTTPS responds.
 
 Do not assume a single Google-managed client is shared across every IAP
 resource in a project — multiple clients have been observed in projects
