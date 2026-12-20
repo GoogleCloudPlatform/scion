@@ -288,14 +288,13 @@ func TestGetIntegration_MethodNotAllowed(t *testing.T) {
 	createTestUserWithRole(t, s, tid("integ-admin-ma"), "admin-ma@example.com", "admin", store.SystemRoleSuperAdmin)
 
 	admin := NewAuthenticatedUser(tid("integ-admin-ma"), "admin-ma@example.com", "Admin", "admin", "cli")
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/integrations/telegram", nil)
 	req = req.WithContext(integSessionContext(ctx, admin))
 	rr := httptest.NewRecorder()
 	srv.handleAdminIntegrationByName(rr, req)
 
-	// DELETE on a name with no action path (e.g. /integrations/telegram) is
-	// not a supported endpoint. The handler returns 404 "integration endpoint"
-	// via the default case after the empty-action GET-only check.
+	// PUT on a name with no action path (e.g. /integrations/telegram) is
+	// not a supported method (only GET and DELETE are allowed).
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405, got %d; body: %s", rr.Code, rr.Body.String())
 	}
@@ -4218,12 +4217,16 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 		ExternalRef: "tg-chat-100",
 		DriftState:  "active",
 	}))
-	_, err := st.CreateMessage(ctx, &store.Message{
+	err := st.CreateMessage(ctx, &store.Message{
 		ID:             uuid.NewString(),
+		ProjectID:      projID,
 		ConversationID: activeConvID,
-		SenderKind:     "user",
+		Sender:         "user:" + adminID,
 		SenderID:       adminID,
-		Body:           "keep this history readable",
+		Recipient:      "group:" + activeConvID,
+		RecipientID:    activeConvID,
+		Msg:            "keep this history readable",
+		Type:           "instruction",
 	})
 	require.NoError(t, err)
 	require.NoError(t, st.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
@@ -4277,7 +4280,7 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	msgs, err := st.ListMessages(ctx, store.MessageFilter{ConversationID: activeConvID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, msgs.Items, 1)
-	assert.Equal(t, "keep this history readable", msgs.Items[0].Body)
+	assert.Equal(t, "keep this history readable", msgs.Items[0].Msg)
 	gotBinding, err := st.GetChatTriggerBindingByConversation(ctx, activeConvID)
 	require.NoError(t, err)
 	assert.Equal(t, activeConvID, gotBinding.ConversationID)
@@ -4397,7 +4400,7 @@ func TestDeleteIntegration_PartialFailureIsRetrySafe(t *testing.T) {
 	assert.NotNil(t, installedPluginSettingsEntry("telegram"), "settings.yaml entry must remain until cleanup finishes")
 
 	// Clear fault and retry DELETE: must succeed and complete cleanup.
-	fault.Disarm()
+	hook.OnDeleteSecret = nil
 	req2 := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
 	req2 = req2.WithContext(integSessionContext(req2.Context(), admin))
 	rr2 := httptest.NewRecorder()
