@@ -2236,9 +2236,11 @@ export class ScionChatThread extends LitElement {
       if (oldKey !== this.conversationKey && this.isV2) {
         // A target left for the conversation we are leaving is never used.
         this._filterExitTarget = null;
-        // A reply target belongs to the conversation we are leaving; clear it
-        // so the reused thread/composer doesn't carry a cross-conversation target.
+        // A reply target or in-progress edit belongs to the conversation we
+        // are leaving; clear both so the reused thread/composer doesn't carry
+        // cross-conversation state.
         this.composerReplyTo = null;
+        this.composerEditMessage = null;
         this.resetV2State();
         this.loadHistory();
       }
