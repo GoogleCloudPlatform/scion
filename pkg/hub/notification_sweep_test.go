@@ -528,6 +528,9 @@ func TestNotificationOrphanGCHandler(t *testing.T) {
 }
 
 func TestNotificationOrphanGCHandler_PurgesStaleRetention(t *testing.T) {
+	require.Greater(t, defaultUnacknowledgedNotificationRetention, defaultNotificationRetention,
+		"unacknowledged retention window must be longer than acknowledged retention window")
+
 	srv, s := testServer(t)
 	ctx := context.Background()
 
@@ -536,34 +539,63 @@ func TestNotificationOrphanGCHandler_PurgesStaleRetention(t *testing.T) {
 	ag := &store.Agent{ID: api.NewUUID(), Slug: "ag-stale", Name: "ag-stale", ProjectID: project.ID, Phase: "running"}
 	require.NoError(t, s.CreateAgent(ctx, ag))
 
-	oldTime := time.Now().UTC().Add(-defaultNotificationRetention - time.Hour)
+	now := time.Now().UTC()
+	recentTime := now.Add(-defaultNotificationRetention + time.Hour)
+	midTime := now.Add(-defaultNotificationRetention - time.Hour)
+	veryOldTime := now.Add(-defaultUnacknowledgedNotificationRetention - time.Hour)
+
 	oldAckID := api.NewUUID()
 	require.NoError(t, s.CreateNotification(ctx, &store.Notification{
 		ID: oldAckID, SubscriptionID: store.CreatorFallbackSubscriptionID, AgentID: ag.ID, ProjectID: project.ID,
 		SubscriberType: store.SubscriberTypeUser, SubscriberID: "user-1", Status: "COMPLETED", Message: "old ack",
-		Acknowledged: true, CreatedAt: oldTime,
+		Acknowledged: true, CreatedAt: midTime,
 	}))
-	oldUnackID := api.NewUUID()
+	recentAckID := api.NewUUID()
 	require.NoError(t, s.CreateNotification(ctx, &store.Notification{
-		ID: oldUnackID, SubscriptionID: store.CreatorFallbackSubscriptionID, AgentID: ag.ID, ProjectID: project.ID,
-		SubscriberType: store.SubscriberTypeUser, SubscriberID: "user-1", Status: "COMPLETED", Message: "old unack",
-		Acknowledged: false, CreatedAt: oldTime,
+		ID: recentAckID, SubscriptionID: store.CreatorFallbackSubscriptionID, AgentID: ag.ID, ProjectID: project.ID,
+		SubscriberType: store.SubscriberTypeUser, SubscriberID: "user-1", Status: "COMPLETED", Message: "recent ack",
+		Acknowledged: true, CreatedAt: recentTime,
+	}))
+	midUnackID := api.NewUUID()
+	require.NoError(t, s.CreateNotification(ctx, &store.Notification{
+		ID: midUnackID, SubscriptionID: store.CreatorFallbackSubscriptionID, AgentID: ag.ID, ProjectID: project.ID,
+		SubscriberType: store.SubscriberTypeUser, SubscriberID: "user-1", Status: "COMPLETED", Message: "mid unack",
+		Acknowledged: false, CreatedAt: midTime,
+	}))
+	veryOldUnackID := api.NewUUID()
+	require.NoError(t, s.CreateNotification(ctx, &store.Notification{
+		ID: veryOldUnackID, SubscriptionID: store.CreatorFallbackSubscriptionID, AgentID: ag.ID, ProjectID: project.ID,
+		SubscriberType: store.SubscriberTypeUser, SubscriberID: "user-1", Status: "COMPLETED", Message: "very old unack",
+		Acknowledged: false, CreatedAt: veryOldTime,
+	}))
+	recentUnackID := api.NewUUID()
+	require.NoError(t, s.CreateNotification(ctx, &store.Notification{
+		ID: recentUnackID, SubscriptionID: store.CreatorFallbackSubscriptionID, AgentID: ag.ID, ProjectID: project.ID,
+		SubscriberType: store.SubscriberTypeUser, SubscriberID: "user-1", Status: "COMPLETED", Message: "recent unack",
+		Acknowledged: false, CreatedAt: recentTime,
 	}))
 	oldFailedAgentID := api.NewUUID()
 	require.NoError(t, s.CreateNotification(ctx, &store.Notification{
 		ID: oldFailedAgentID, SubscriptionID: store.CreatorFallbackSubscriptionID, AgentID: ag.ID, ProjectID: project.ID,
 		SubscriberType: store.SubscriberTypeAgent, SubscriberID: ag.ID, Status: "COMPLETED", Message: "old failed agent",
-		Dispatched: true, DispatchOutcome: store.NotificationOutcomeFailed, CreatedAt: oldTime,
+		Dispatched: true, DispatchOutcome: store.NotificationOutcomeFailed, CreatedAt: midTime,
 	}))
 
 	srv.notificationOrphanGCHandler()(ctx)
 
 	_, err := s.GetNotification(ctx, oldAckID)
-	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.ErrorIs(t, err, store.ErrNotFound, "acknowledged notification past acknowledged retention must be purged")
 	_, err = s.GetNotification(ctx, oldFailedAgentID)
-	assert.ErrorIs(t, err, store.ErrNotFound)
-	_, err = s.GetNotification(ctx, oldUnackID)
-	assert.NoError(t, err, "unacknowledged user notification must survive stale retention purge")
+	assert.ErrorIs(t, err, store.ErrNotFound, "terminal-failed agent notification past acknowledged retention must be purged")
+	_, err = s.GetNotification(ctx, veryOldUnackID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "unacknowledged notification past unacknowledged retention must be purged")
+
+	_, err = s.GetNotification(ctx, recentAckID)
+	assert.NoError(t, err, "recent acknowledged notification must be kept")
+	_, err = s.GetNotification(ctx, midUnackID)
+	assert.NoError(t, err, "unacknowledged notification within unacknowledged retention window must be kept")
+	_, err = s.GetNotification(ctx, recentUnackID)
+	assert.NoError(t, err, "recent unacknowledged notification must be kept")
 }
 
 // getNotification reads the notification with the given ID.
