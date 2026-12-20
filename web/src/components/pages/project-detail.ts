@@ -731,17 +731,18 @@ export class ScionPageProjectDetail extends LitElement {
   }
 
   /**
-   * The "Agents" or "Running" stat. An incomplete set counts only the
-   * loaded agents, so the figure says so, worded like the window banner
-   * for the same reason (capped or failed).
+   * The Agents KPI: "<running> running / <total>". An incomplete set counts
+   * only the loaded agents, so one note under the figure says so.
    */
-  private renderAgentStat(kind: 'total' | 'running'): string | TemplateResult {
+  private renderAgentsKpi(): TemplateResult {
     const stats = this.agentWindow.stats;
-    const value = formatNumber(stats[kind]);
     const reason = this.agentWindow.incompleteReason;
-    if (!stats.incomplete || !reason) return value;
-    const note = incompleteStatNote(reason, kind);
-    return html`${value}<span class="stat-incomplete">${note}</span>`;
+    const note =
+      stats.incomplete && reason
+        ? html`<span class="stat-incomplete">${incompleteStatNote(reason, 'total')}</span>`
+        : nothing;
+    return html`<span>${formatNumber(stats.running)} running / ${formatNumber(stats.total)}</span
+      >${note}`;
   }
 
   /**
@@ -3249,9 +3250,7 @@ export class ScionPageProjectDetail extends LitElement {
       <div class="kpi-strip" data-testid="project-kpi-strip">
         <div class="kpi-item" data-testid="project-kpi-agents">
           <span class="stat-label">Agents</span>
-          <span class="kpi-value"
-            >${this.renderAgentStat('running')} running / ${this.renderAgentStat('total')}</span
-          >
+          ${this.renderAgentsKpi()}
         </div>
         ${sessionsValue !== null
           ? html`<div class="kpi-item">

@@ -4224,11 +4224,12 @@ describe('project-detail — agent list window', () => {
       const el = await createComponent(projectId);
       await vi.waitFor(() => expect(internals(el).agentWindow.state).toBe('capped'));
       await el.updateComplete;
-      const stats = Array.from(el.shadowRoot!.querySelectorAll('.stat')).map((n) =>
-        (n.textContent ?? '').replace(/\s+/g, ' ').trim()
+      const stats = Array.from(
+        el.shadowRoot!.querySelectorAll('[data-testid="project-kpi-agents"]')
+      ).map((n) => (n.textContent ?? '').replace(/\s+/g, ' ').trim());
+      expect(stats[0]).toBe(
+        'Agents 1,000 running / 2,000loaded (newest 2,000 checked), more exist'
       );
-      expect(stats[0]).toBe('Agents 2,000loaded (newest 2,000 checked), more exist');
-      expect(stats[1]).toBe('Running 1,000among loaded (newest 2,000 checked), more exist');
     });
 
     it('a complete set shows plain formatted stats', async () => {
@@ -4247,11 +4248,10 @@ describe('project-detail — agent list window', () => {
       const el = await createComponent(projectId);
       await vi.waitFor(() => expect(internals(el).agentWindow.state).toBe('held'));
       await el.updateComplete;
-      const stats = Array.from(el.shadowRoot!.querySelectorAll('.stat')).map((n) =>
-        (n.textContent ?? '').replace(/\s+/g, ' ').trim()
-      );
-      expect(stats[0]).toBe('Agents 1,200');
-      expect(stats[1]).toBe('Running 1,200');
+      const stats = Array.from(
+        el.shadowRoot!.querySelectorAll('[data-testid="project-kpi-agents"]')
+      ).map((n) => (n.textContent ?? '').replace(/\s+/g, ' ').trim());
+      expect(stats[0]).toBe('Agents 1,200 running / 1,200');
       expect(el.shadowRoot!.querySelector('.stat-incomplete')).toBeNull();
     });
   });
@@ -4427,11 +4427,10 @@ describe('project-detail — agent list window', () => {
       expect(el.shadowRoot!.querySelector('.agent-window-banner')?.textContent).toContain(
         'Incomplete: loaded 500'
       );
-      const stats = Array.from(el.shadowRoot!.querySelectorAll('.stat')).map((n) =>
-        (n.textContent ?? '').replace(/\s+/g, ' ').trim()
-      );
-      expect(stats[0]).toBe('Agents 500loaded, incomplete');
-      expect(stats[1]).toMatch(/^Running \d+among loaded, incomplete$/);
+      const stats = Array.from(
+        el.shadowRoot!.querySelectorAll('[data-testid="project-kpi-agents"]')
+      ).map((n) => (n.textContent ?? '').replace(/\s+/g, ' ').trim());
+      expect(stats[0]).toMatch(/^Agents \d+ running \/ 500loaded, incomplete$/);
       expect(el.shadowRoot!.textContent).not.toContain('newest 2,000 checked');
     });
 
