@@ -45,6 +45,7 @@
 import { dispatchTeardown } from '../utils/auth.js';
 import { setPreferredTimeZone } from '../utils/time.js';
 import { setPreselectRecommendedChoices } from './decision-preferences.js';
+import { hydrateVoicePreferences } from './voice-events.js';
 import type { AuthMeResponse } from '../shared/types.js';
 import { apiFetch } from './api.js';
 import { loadPage } from './navigation.js';
@@ -592,6 +593,7 @@ export class SSEClient extends EventTarget {
           const data = (await resp.json()) as AuthMeResponse;
           setPreferredTimeZone(data.preferences?.timezone);
           setPreselectRecommendedChoices(data.preferences?.preselectRecommendedChoices);
+          hydrateVoicePreferences(data.preferences);
         } catch {
           // Malformed/non-JSON body — not this check's concern.
         }

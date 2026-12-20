@@ -67,6 +67,20 @@ func (h *Handler) Registry() *SessionRegistry {
 	return h.registry
 }
 
+// CloseAndEvictAll immediately closes all active WebSocket connections and
+// evicts all retained voice sessions (used when hub.voice_mode is disabled or
+// Hub Voice provider/endpoint/credential settings change).
+func (h *Handler) CloseAndEvictAll(wsCode int, errCode, errMsg string) int {
+	return h.registry.CloseAndEvictAll(wsCode, errCode, errMsg)
+}
+
+func (h *Handler) effectiveProvider() (ProviderMode, GeminiProviderConfig) {
+	if h.cfg.ProviderConfig != nil {
+		return h.cfg.ProviderConfig()
+	}
+	return h.cfg.ProviderMode, h.cfg.Gemini
+}
+
 func (h *Handler) logger() *slog.Logger {
 	if h.deps != nil {
 		if l := h.deps.Logger(); l != nil {
@@ -160,16 +174,17 @@ func (h *Handler) buildSession(
 		}, nil
 	}
 
-	switch h.cfg.ProviderMode {
+	providerMode, geminiCfg := h.effectiveProvider()
+	switch providerMode {
 	case ProviderModeSimulator:
 		sess := NewDefaultSimSession(sessionID, sessCfg)
 		return sess, sess.Close, nil
 
 	case ProviderModeGemini:
-		if h.cfg.Gemini.CredentialLookup == nil {
+		if geminiCfg.CredentialLookup == nil {
 			return nil, nil, ErrProviderNotConfigured
 		}
-		if secret, err := h.cfg.Gemini.CredentialLookup(ctx); err != nil || secret == "" {
+		if secret, err := geminiCfg.CredentialLookup(ctx); err != nil || secret == "" {
 			return nil, nil, ErrProviderNotConfigured
 		}
 		dir, err := h.deps.ListAuthorizedDirectory(ctx, snap)
@@ -177,13 +192,13 @@ func (h *Handler) buildSession(
 			return nil, nil, err
 		}
 		adapter, err := gemini.NewAdapter(gemini.Config{
-			EndpointURL:      h.cfg.Gemini.EndpointURL,
-			Model:            h.cfg.Gemini.Model,
-			ThinkingLevel:    h.cfg.Gemini.ThinkingLevel,
-			CredentialLookup: h.cfg.Gemini.CredentialLookup,
+			EndpointURL:      geminiCfg.EndpointURL,
+			Model:            geminiCfg.Model,
+			ThinkingLevel:    geminiCfg.ThinkingLevel,
+			CredentialLookup: geminiCfg.CredentialLookup,
 			Directory:        dir,
-			RequireTLS:       !h.cfg.Gemini.AllowInsecureLoopbackWS,
-			TurnTimeout:      h.cfg.Gemini.TurnTimeout,
+			RequireTLS:       !geminiCfg.AllowInsecureLoopbackWS,
+			TurnTimeout:      geminiCfg.TurnTimeout,
 		})
 		if err != nil {
 			return nil, nil, ErrProviderNotConfigured
@@ -216,7 +231,8 @@ func (h *Handler) buildSession(
 }
 
 func (h *Handler) isSimulatorMode() bool {
-	return h.cfg.ProviderMode == ProviderModeSimulator || (h.cfg.ProviderMode == ProviderModeUnconfigured && h.cfg.SessionFactory != nil)
+	providerMode, _ := h.effectiveProvider()
+	return providerMode == ProviderModeSimulator || (providerMode == ProviderModeUnconfigured && h.cfg.SessionFactory != nil)
 }
 
 func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap AuthSnapshot) {
@@ -523,6 +539,24 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					Reason: "superseded by a newer connection",
 				})
 				sendClose(websocket.CloseNormalClosure, string(voiceproto.CloseCodeSuperseded))
+				return
+			case <-handle.closeCh:
+				sig := handle.closeReason()
+				evictOnExit.Store(true)
+				wsCode := sig.wsCode
+				if wsCode == 0 {
+					wsCode = websocket.CloseGoingAway
+				}
+				errCode := voiceproto.ErrorCode(sig.errCode)
+				if errCode == "" {
+					errCode = voiceproto.ErrCodeProviderError
+				}
+				errMsg := sig.errMsg
+				if errMsg == "" {
+					errMsg = "voice session closed due to hub configuration change"
+				}
+				closeWithError(rec.Session.Epoch(), errCode, errMsg, wsCode)
+				cancelConn()
 				return
 			case wake, ok := <-replyWakeCh:
 				if !ok {

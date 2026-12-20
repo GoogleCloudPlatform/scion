@@ -26,6 +26,10 @@ type UserPreferences struct {
 	Timezone        string `json:"timezone,omitempty"`
 	// PreselectRecommendedChoices: see store.UserPreferences.
 	PreselectRecommendedChoices bool `json:"preselectRecommendedChoices,omitempty"`
+	// VoiceMode: see store.UserPreferences.
+	VoiceMode string `json:"voiceMode,omitempty"`
+	// VoiceHotwordPhrases: see store.UserPreferences.
+	VoiceHotwordPhrases []string `json:"voiceHotwordPhrases,omitempty"`
 }
 
 // DelegatedFromCondition specifies a delegation source for policy matching.

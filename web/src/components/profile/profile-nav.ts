@@ -89,7 +89,10 @@ const GITHUB_APP_PROJECT_SCAN = 500;
 const PROFILE_SECTIONS: NavSection[] = [
   {
     title: 'Settings',
-    items: [{ path: '/profile/settings', label: 'Settings', icon: 'gear' }],
+    items: [
+      { path: '/profile/settings', label: 'Settings', icon: 'gear' },
+      { path: '/profile/voice', label: 'Microphone / Voice', icon: 'mic' },
+    ],
   },
   {
     title: 'Configuration',

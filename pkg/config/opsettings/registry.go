@@ -431,6 +431,14 @@ func init() {
 			New:        func() any { return &RuleProposalsSettings{} },
 		},
 		{
+			// voice is durable via DB but has no settings.yaml representation;
+			// it is written through /api/v1/admin/voice. Absent DB row falls
+			// back to deploy-time env or fail-closed unconfigured.
+			Name:       VoiceSectionName,
+			KoanfPaths: nil,
+			New:        func() any { return &VoiceSettings{} },
+		},
+		{
 			// home_storage is durable via DB but has no settings.yaml
 			// representation. Absent DB row = inherit broker config. Seeding
 			// skips this section (KoanfPaths nil).
@@ -751,6 +759,9 @@ func compileSchemas() {
 		// home_storage schema is hand-written -- runtime state with no
 		// $defs in settings-v1.schema.json.
 		HomeStorageSectionName: homeStorageSchema(),
+		// voice schema is hand-written -- runtime state with no $defs in
+		// settings-v1.schema.json.
+		VoiceSectionName: voiceSchema(),
 		"artifacts": {
 			"type": "object",
 			"properties": map[string]interface{}{

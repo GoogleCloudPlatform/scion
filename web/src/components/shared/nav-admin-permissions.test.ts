@@ -170,6 +170,7 @@ describe('sidebar Admin sub-groups, Directory, and Orchestration', () => {
         links: [
           '/admin/server-config',
           '/admin/branding',
+          '/admin/voice',
           '/admin/integrations',
           '/admin/system-one',
           '/admin/quotas',
@@ -217,6 +218,7 @@ describe('sidebar Admin sub-groups, Directory, and Orchestration', () => {
     expect(groups[1].links).toEqual([
       '/admin/server-config',
       '/admin/branding',
+      '/admin/voice',
       '/admin/integrations',
       '/admin/system-one',
       '/admin/quotas',

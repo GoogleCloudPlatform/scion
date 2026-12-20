@@ -411,6 +411,8 @@
 - [hub.profiling.update](#hubprofilingupdate) — Read and update the profiling switches (session only)
 - [hub.branding.normalizeasset](#hubbrandingnormalizeasset) — Normalise an uploaded branding logo or icon image (session only)
 - [hub.chatretention.update](#hubchatretentionupdate) — Read and update the chat message retention settings (session only)
+- [hub.voice.config.read](#hubvoiceconfigread) — Read Hub Voice Mode provider configuration (non-secret metadata and credential reference name only)
+- [hub.voice.config.update](#hubvoiceconfigupdate) — Update or reset Hub Voice Mode provider configuration (interactive Hub-admin session only)
 - [hub.decisionretention.update](#hubdecisionretentionupdate) — Read and update the settled-decision retention settings (session only)
 - [hub.experiments.update](#hubexperimentsupdate) — Read and update hub-wide experiment overrides
 - [hub.conduitgrantkeys.rotate](#hubconduitgrantkeysrotate) — Rotate the conduit grant signing key (kids and timestamps only in the response)
@@ -15923,6 +15925,71 @@
 ### Tests
 
 - `pkg/hub:TestAdminChatRetention_TokenRefused`
+
+---
+
+## hub.voice.config.read
+
+**Domain:** hub
+
+**Description:** Read Hub Voice Mode provider configuration (non-secret metadata and credential reference name only)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/admin/voice` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
+
+**Base Permission:** `hub.config.read`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestAdminVoiceSettings_AuthorizationAndSecurity`
+
+---
+
+## hub.voice.config.update
+
+**Domain:** hub
+
+**Description:** Update or reset Hub Voice Mode provider configuration (interactive Hub-admin session only)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/admin/voice` |
+| http_route | DELETE | `/api/v1/admin/voice` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.config.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestAdminVoiceSettings_AuthorizationAndSecurity`
 
 ---
 

@@ -543,6 +543,62 @@ type userPreferencesPatch struct {
 	Timezone        *string
 
 	PreselectRecommendedChoices *bool
+	VoiceMode                   *string
+	VoiceHotwordPhrases         *[]string
+}
+
+func decodeVoiceModePref(rv json.RawMessage) (string, error) {
+	v, err := decodeStringPref("voiceMode", rv)
+	if err != nil {
+		return "", err
+	}
+	v = strings.TrimSpace(v)
+	switch v {
+	case "", store.VoiceModePushToTalk, store.VoiceModeToggleTalk, store.VoiceModeHotword:
+		return v, nil
+	default:
+		return "", fmt.Errorf("invalid preferences.voiceMode %q; allowed values are %q, %q, %q, or \"\"",
+			v, store.VoiceModePushToTalk, store.VoiceModeToggleTalk, store.VoiceModeHotword)
+	}
+}
+
+func decodeVoiceHotwordPhrasesPref(rv json.RawMessage) ([]string, error) {
+	trimmed := strings.TrimSpace(string(rv))
+	if trimmed == "null" {
+		return nil, nil
+	}
+	var raw []string
+	if err := json.Unmarshal(rv, &raw); err != nil {
+		return nil, fmt.Errorf("invalid preferences.voiceHotwordPhrases: %w", err)
+	}
+	if len(raw) > store.VoiceMaxHotwordPhrases {
+		return nil, fmt.Errorf("invalid preferences.voiceHotwordPhrases: at most %d phrases are allowed", store.VoiceMaxHotwordPhrases)
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		p := strings.TrimSpace(entry)
+		if p == "" {
+			return nil, errors.New("invalid preferences.voiceHotwordPhrases: phrases must not be empty")
+		}
+		runeCount := 0
+		for _, r := range p {
+			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+				return nil, errors.New("invalid preferences.voiceHotwordPhrases: control characters are not allowed")
+			}
+			runeCount++
+		}
+		if runeCount > store.VoiceMaxHotwordPhraseRunes {
+			return nil, fmt.Errorf("invalid preferences.voiceHotwordPhrases: each phrase must be at most %d characters", store.VoiceMaxHotwordPhraseRunes)
+		}
+		key := strings.ToLower(p)
+		if _, dup := seen[key]; dup {
+			return nil, fmt.Errorf("invalid preferences.voiceHotwordPhrases: duplicate phrase %q", p)
+		}
+		seen[key] = struct{}{}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // decodeStringPref unmarshals one preferences sub-field's raw JSON value
@@ -716,6 +772,22 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 					}
 					patch.PreselectRecommendedChoices = &v
 					hasFields = true
+				case "voiceMode":
+					v, err := decodeVoiceModePref(rv)
+					if err != nil {
+						BadRequest(w, err.Error())
+						return
+					}
+					patch.VoiceMode = &v
+					hasFields = true
+				case "voiceHotwordPhrases":
+					v, err := decodeVoiceHotwordPhrasesPref(rv)
+					if err != nil {
+						BadRequest(w, err.Error())
+						return
+					}
+					patch.VoiceHotwordPhrases = &v
+					hasFields = true
 				default:
 					// Unknown preferences keys are silently ignored (200, no
 					// change). This keeps older hubs and newer clients
@@ -730,6 +802,19 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 	}
 
 	isSelf := actor.ID() == user.ID
+
+	// Voice preferences are strictly per-user self-service for authenticated
+	// human users (never cross-user, never non-human accounts).
+	if prefsPatch != nil && (prefsPatch.VoiceMode != nil || prefsPatch.VoiceHotwordPhrases != nil) {
+		if !isSelf {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Voice preferences can only be updated by the owning user", nil)
+			return
+		}
+		if !user.IsHumanKind() {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Voice preferences are only available to human users", nil)
+			return
+		}
+	}
 
 	// Token field rules run before the field values are validated.
 	if token != nil && !updateUserTokenFields(w, updates, prefsPatch, isSelf) {
@@ -983,6 +1068,12 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 			}
 			if prefsPatch.PreselectRecommendedChoices != nil {
 				txUser.Preferences.PreselectRecommendedChoices = *prefsPatch.PreselectRecommendedChoices
+			}
+			if prefsPatch.VoiceMode != nil {
+				txUser.Preferences.VoiceMode = *prefsPatch.VoiceMode
+			}
+			if prefsPatch.VoiceHotwordPhrases != nil {
+				txUser.Preferences.VoiceHotwordPhrases = append([]string(nil), (*prefsPatch.VoiceHotwordPhrases)...)
 			}
 		}
 

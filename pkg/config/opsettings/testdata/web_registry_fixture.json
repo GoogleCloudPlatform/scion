@@ -246,7 +246,8 @@
       "server.hub.uploads.max_sessions_per_user",
       "server.hub.uploads.max_pending_bytes_per_user",
       "server.hub.uploads.max_pending_bytes_hub"
-    ]
+    ],
+    "voice": []
   },
   "layer0_prefixes": [
     "server.keyring_file",

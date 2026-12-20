@@ -2298,6 +2298,16 @@ func (p FixtureProvenance) Valid() bool {
 	return (p.RootID == "") == (p.IssuerID == "")
 }
 
+// Voice preference constants and bounds (ptone/scion#12328).
+const (
+	VoiceModePushToTalk = "push_to_talk"
+	VoiceModeToggleTalk = "toggle_talk"
+	VoiceModeHotword    = "hotword"
+
+	VoiceMaxHotwordPhrases     = 16
+	VoiceMaxHotwordPhraseRunes = 64
+)
+
 // UserPreferences holds user preferences.
 type UserPreferences struct {
 	DefaultTemplate string `json:"defaultTemplate,omitempty"`
@@ -2307,6 +2317,12 @@ type UserPreferences struct {
 	// with each recommended choice selected. Off by default: recommended
 	// choices are only outlined (ptone/scion#7842).
 	PreselectRecommendedChoices bool `json:"preselectRecommendedChoices,omitempty"`
+	// VoiceMode selects the user's preferred Voice Mode activation behavior:
+	// "push_to_talk" (default when absent), "toggle_talk", or "hotword".
+	VoiceMode string `json:"voiceMode,omitempty"`
+	// VoiceHotwordPhrases stores the user's bounded list of hotword phrases
+	// (preserved across mode changes; consumed by local hotword detection).
+	VoiceHotwordPhrases []string `json:"voiceHotwordPhrases,omitempty"`
 }
 
 // UserRole constants

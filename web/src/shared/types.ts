@@ -41,6 +41,15 @@ export interface UserPreferences {
    * only outlined. See `web/src/client/decision-preferences.ts`.
    */
   preselectRecommendedChoices?: boolean | undefined;
+  /**
+   * User's preferred Voice Mode activation mode (ptone/scion#12328).
+   * Defaults to 'push_to_talk' only when absent.
+   */
+  voiceMode?: 'push_to_talk' | 'toggle_talk' | 'hotword' | undefined;
+  /**
+   * User's bounded hotword phrase array (preserved across mode changes).
+   */
+  voiceHotwordPhrases?: string[] | undefined;
 }
 
 /**

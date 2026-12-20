@@ -742,6 +742,10 @@ type UserPreferences struct {
 	// PreselectRecommendedChoices makes multi-decision choices cards start
 	// with recommended choices selected.
 	PreselectRecommendedChoices bool `json:"preselectRecommendedChoices,omitempty"`
+	// VoiceMode selects the user's preferred Voice Mode activation behavior.
+	VoiceMode string `json:"voiceMode,omitempty"`
+	// VoiceHotwordPhrases stores the user's bounded list of hotword phrases.
+	VoiceHotwordPhrases []string `json:"voiceHotwordPhrases,omitempty"`
 }
 
 // EnvVar represents an environment variable from the Hub API.

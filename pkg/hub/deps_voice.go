@@ -18,12 +18,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
@@ -569,32 +570,192 @@ func (d voiceDeps) AckPendingReply(ctx context.Context, snap hubvoice.AuthSnapsh
 	return nil
 }
 
-func resolveHubVoiceConfig(cfg *hubvoice.Config) hubvoice.Config {
+func resolveVoiceHubSecret(ctx context.Context, s *Server, refName string) (string, error) {
+	if s == nil ||
+		!opsettings.IsValidVoiceCredentialRefName(refName) ||
+		isSystemOneReservedSecretKey(refName) ||
+		isHubInfrastructureSecretKey(refName) {
+		return "", gemini.ErrMissingCredentials
+	}
+	if s.secretBackend != nil {
+		sv, err := s.secretBackend.Get(ctx, refName, store.ScopeHub, s.hubID)
+		if err != nil || validateNamedSecretValue(sv) != nil {
+			return "", gemini.ErrMissingCredentials
+		}
+		return sv.Value, nil
+	}
+	if s.store == nil {
+		return "", gemini.ErrMissingCredentials
+	}
+	sec, err := s.store.GetSecret(ctx, refName, store.ScopeHub, s.hubID)
+	if err != nil || sec == nil || !isAllowedNamedSecretType(sec.SecretType) {
+		return "", gemini.ErrMissingCredentials
+	}
+	val, err := s.openHubSecret(ctx, sec.EncryptedValue)
+	if err != nil || strings.TrimSpace(val) == "" || strings.ContainsAny(val, "\r\n\x00") {
+		return "", gemini.ErrMissingCredentials
+	}
+	return val, nil
+}
+
+func resolveLiveHubVoiceProvider(s *Server) (hubvoice.ProviderMode, hubvoice.GeminiProviderConfig) {
+	var stored opsettings.VoiceSettings
+	if s != nil {
+		if ops := s.GetOperationalSettings(); ops != nil {
+			stored = ops.Voice()
+		}
+	}
+	snap := hubvoice.ResolveEffectiveVoiceSnapshot(context.Background(), stored, nil)
+	switch snap.EffectiveProvider {
+	case hubvoice.ProviderModeGemini:
+		gcfg := hubvoice.GeminiProviderConfig{
+			EndpointURL: snap.EffectiveGeminiEndpoint,
+			Model:       snap.EffectiveGeminiModel,
+		}
+		switch snap.GeminiCredentialSource {
+		case "hub_secret":
+			refName := snap.EffectiveCredentialRef
+			gcfg.CredentialLookup = func(ctx context.Context) (string, error) {
+				return resolveVoiceHubSecret(ctx, s, refName)
+			}
+		case "environment":
+			gcfg.CredentialLookup = gemini.EnvCredentialLookup(gemini.DefaultCredentialEnvVar)
+		default:
+			gcfg.CredentialLookup = nil
+		}
+		return hubvoice.ProviderModeGemini, gcfg
+	case hubvoice.ProviderModeSimulator:
+		return hubvoice.ProviderModeSimulator, hubvoice.GeminiProviderConfig{}
+	default:
+		return hubvoice.ProviderModeUnconfigured, hubvoice.GeminiProviderConfig{}
+	}
+}
+
+func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 	if cfg != nil {
 		return *cfg
 	}
 	out := hubvoice.DefaultConfig()
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("SCION_HUB_VOICE_PROVIDER")))
-	switch mode {
-	case string(hubvoice.ProviderModeGemini):
-		out.ProviderMode = hubvoice.ProviderModeGemini
-		out.Gemini = hubvoice.GeminiProviderConfig{
-			EndpointURL:      strings.TrimSpace(os.Getenv("SCION_HUB_VOICE_GEMINI_ENDPOINT")),
-			Model:            strings.TrimSpace(os.Getenv("SCION_HUB_VOICE_GEMINI_MODEL")),
-			CredentialLookup: gemini.EnvCredentialLookup(gemini.DefaultCredentialEnvVar),
-		}
-	case string(hubvoice.ProviderModeSimulator):
-		out.ProviderMode = hubvoice.ProviderModeSimulator
-	default:
-		out.ProviderMode = hubvoice.ProviderModeUnconfigured
+	out.ProviderConfig = func() (hubvoice.ProviderMode, hubvoice.GeminiProviderConfig) {
+		return resolveLiveHubVoiceProvider(s)
 	}
 	return out
+}
+
+type voiceAdminDeps struct {
+	s *Server
+}
+
+var _ hubvoice.AdminSettingsDeps = voiceAdminDeps{}
+
+func (d voiceAdminDeps) ReadStoredSettings() (opsettings.VoiceSettings, int64, bool) {
+	if d.s == nil {
+		return opsettings.DefaultVoiceSettings(), 0, false
+	}
+	ops := d.s.GetOperationalSettings()
+	if ops == nil {
+		return opsettings.DefaultVoiceSettings(), 0, false
+	}
+	return ops.Voice(), ops.SectionRevision(opsettings.VoiceSectionName), true
+}
+
+func (d voiceAdminDeps) UpdateStoredSettings(ctx context.Context, settings opsettings.VoiceSettings, expectedRev int64) (int64, error) {
+	ops := d.s.GetOperationalSettings()
+	if ops == nil {
+		return 0, errors.New("operational settings unavailable")
+	}
+	doc, err := json.Marshal(settings)
+	if err != nil {
+		return 0, err
+	}
+	if errs := opsettings.Validate(opsettings.VoiceSectionName, doc); len(errs) > 0 {
+		return 0, fmt.Errorf("invalid voice settings: %s", errs[0].Message)
+	}
+	updatedBy := ""
+	if caller := GetUserIdentityFromContext(ctx); caller != nil {
+		updatedBy = caller.Email()
+	}
+	return ops.Update(ctx, opsettings.VoiceSectionName, doc, updatedBy, expectedRev, "managed")
+}
+
+func (d voiceAdminDeps) ValidateHubCredentialRef(ctx context.Context, refName string) error {
+	if !opsettings.IsValidVoiceCredentialRefName(refName) {
+		return errors.New("invalid gemini_credential_ref: must be a valid Hub-scoped secret reference name")
+	}
+	if isHubInfrastructureSecretKey(refName) || isSystemOneReservedSecretKey(refName) {
+		return fmt.Errorf("credential reference %q is reserved and cannot be used for Voice Mode", refName)
+	}
+	if d.s.secretBackend != nil {
+		meta, err := d.s.secretBackend.GetMeta(ctx, refName, store.ScopeHub, d.s.hubID)
+		if err == nil && meta != nil && !isAllowedNamedSecretType(meta.SecretType) {
+			return fmt.Errorf("credential reference %q has ineligible secret type %q", refName, meta.SecretType)
+		}
+		return nil
+	}
+	if d.s.store != nil {
+		sec, err := d.s.store.GetSecret(ctx, refName, store.ScopeHub, d.s.hubID)
+		if err == nil && sec != nil && !isAllowedNamedSecretType(sec.SecretType) {
+			return fmt.Errorf("credential reference %q has ineligible secret type %q", refName, sec.SecretType)
+		}
+	}
+	return nil
+}
+
+func (d voiceAdminDeps) HasHubCredentialRef(ctx context.Context, refName string) bool {
+	if d.ValidateHubCredentialRef(ctx, refName) != nil {
+		return false
+	}
+	if d.s.secretBackend != nil {
+		meta, err := d.s.secretBackend.GetMeta(ctx, refName, store.ScopeHub, d.s.hubID)
+		return err == nil && meta != nil && isAllowedNamedSecretType(meta.SecretType)
+	}
+	if d.s.store != nil {
+		sec, err := d.s.store.GetSecret(ctx, refName, store.ScopeHub, d.s.hubID)
+		return err == nil && sec != nil && isAllowedNamedSecretType(sec.SecretType)
+	}
+	return false
+}
+
+func (d voiceAdminDeps) AuditVoiceSettingsChange(ctx context.Context, mutation string, before, after opsettings.VoiceSettings) error {
+	if d.s == nil || d.s.store == nil {
+		return errors.New("no store for voice settings audit record")
+	}
+	rec := &store.MutationAuditRecord{
+		MutationType:  mutation,
+		TargetType:    gcpIAMAuditTarget,
+		TargetID:      opsettings.VoiceSectionName,
+		BeforeSummary: hubvoice.VoiceSettingsAuditSummary(before),
+		AfterSummary:  hubvoice.VoiceSettingsAuditSummary(after),
+		ExecutorKind:  gcpIAMSurfaceKind,
+		ExecutorID:    hubvoice.AdminVoiceAuditSurface,
+	}
+	auditActorFromContext(ctx).ApplyActor(rec)
+	if rec.ActorPrincipalKind == "" || rec.ActorPrincipalID == "" {
+		return errors.New("recording voice settings change: no actor")
+	}
+	rec.Timestamp = time.Now().UTC()
+	if err := d.s.store.CreateMutationAudit(ctx, rec); err != nil {
+		return fmt.Errorf("recording voice settings change: %w", err)
+	}
+	return nil
+}
+
+func (d voiceAdminDeps) ExperimentEnabled() bool {
+	return d.s.experimentEnabled(experiments.VoiceMode)
+}
+
+func (d voiceAdminDeps) OnConfigChanged(wsCode int, errCode, errMsg string) {
+	d.s.closeVoiceSessions(wsCode, errCode, errMsg)
+}
+
+func (d voiceAdminDeps) RejectTestAdminWrite(w http.ResponseWriter, r *http.Request) bool {
+	return d.s.rejectTestAdminSettingsWrite(w, r, []string{opsettings.VoiceSectionName}, nil)
 }
 
 func (s *Server) ensureVoiceInitialized() {
 	s.voiceOnce.Do(func() {
 		if s.voiceHandler == nil {
-			s.voiceHandler = hubvoice.NewHandler(voiceDeps{s}, resolveHubVoiceConfig(s.config.VoiceConfig))
+			s.voiceHandler = hubvoice.NewHandler(voiceDeps{s}, resolveHubVoiceConfig(s, s.config.VoiceConfig))
 		}
 	})
 }
@@ -606,4 +767,14 @@ func (s *Server) voiceArea() *hubvoice.Handler {
 
 func (s *Server) handleVoiceWS(w http.ResponseWriter, r *http.Request) {
 	s.voiceArea().ServeHTTP(w, r)
+}
+
+func (s *Server) handleAdminVoice(w http.ResponseWriter, r *http.Request) {
+	hubvoice.NewAdminSettingsHandler(voiceAdminDeps{s}).ServeHTTP(w, r)
+}
+
+func (s *Server) closeVoiceSessions(wsCode int, errCode, errMsg string) {
+	if s != nil && s.voiceHandler != nil {
+		s.voiceHandler.CloseAndEvictAll(wsCode, errCode, errMsg)
+	}
 }

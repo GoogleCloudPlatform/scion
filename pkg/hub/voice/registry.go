@@ -32,14 +32,26 @@ var (
 	ErrConcurrencyLimit = errors.New("per-user concurrent voice connection limit exceeded")
 )
 
+type closeSignal struct {
+	wsCode  int
+	errCode string
+	errMsg  string
+}
+
 type connHandle struct {
 	supersedeOnce sync.Once
 	supersedeCh   chan struct{}
+
+	closeOnce sync.Once
+	closeCh   chan struct{}
+	closeMu   sync.Mutex
+	closeSig  closeSignal
 }
 
 func newConnHandle() *connHandle {
 	return &connHandle{
 		supersedeCh: make(chan struct{}),
+		closeCh:     make(chan struct{}),
 	}
 }
 
@@ -47,6 +59,21 @@ func (c *connHandle) triggerSupersede() {
 	c.supersedeOnce.Do(func() {
 		close(c.supersedeCh)
 	})
+}
+
+func (c *connHandle) triggerClose(wsCode int, errCode, errMsg string) {
+	c.closeOnce.Do(func() {
+		c.closeMu.Lock()
+		c.closeSig = closeSignal{wsCode: wsCode, errCode: errCode, errMsg: errMsg}
+		c.closeMu.Unlock()
+		close(c.closeCh)
+	})
+}
+
+func (c *connHandle) closeReason() closeSignal {
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+	return c.closeSig
 }
 
 // authSnapshotBox stores the latest live AuthSnapshot for a retained voice
@@ -298,6 +325,41 @@ func (r *SessionRegistry) Evict(sessionID string) bool {
 		onClose()
 	}
 	return true
+}
+
+// CloseAndEvictAll immediately evicts every active and disconnected voice
+// session from the registry, signals every active connection to close with
+// (wsCode, errCode, errMsg), and invokes all teardown hooks outside the lock.
+func (r *SessionRegistry) CloseAndEvictAll(wsCode int, errCode, errMsg string) int {
+	r.mu.Lock()
+	count := len(r.bySessionID)
+	if count == 0 {
+		r.mu.Unlock()
+		return 0
+	}
+	activeConns := make([]*connHandle, 0, count)
+	closers := make([]func(), 0, count)
+	for _, rec := range r.bySessionID {
+		if rec.ActiveConn != nil {
+			activeConns = append(activeConns, rec.ActiveConn)
+			rec.ActiveConn = nil
+		}
+		if rec.OnClose != nil {
+			closers = append(closers, rec.OnClose)
+			rec.OnClose = nil
+		}
+	}
+	r.bySessionID = make(map[string]*SessionRecord)
+	r.byUserID = make(map[string][]*SessionRecord)
+	r.mu.Unlock()
+
+	for _, c := range activeConns {
+		c.triggerClose(wsCode, errCode, errMsg)
+	}
+	for _, fn := range closers {
+		fn()
+	}
+	return count
 }
 
 // Detach clears rec.ActiveConn only if it still points to conn, preventing a
