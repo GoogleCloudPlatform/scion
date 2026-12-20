@@ -394,18 +394,18 @@ func (b *deniedListExternalBackend) DropPending(_ context.Context, ref string) e
 	return nil
 }
 
-type pendingLogBuffer struct {
+type pendingSecretExpiryLogBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
 }
 
-func (b *pendingLogBuffer) Write(p []byte) (int, error) {
+func (b *pendingSecretExpiryLogBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
 }
 
-func (b *pendingLogBuffer) String() string {
+func (b *pendingSecretExpiryLogBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
@@ -588,7 +588,7 @@ func TestPendingSecretExpiry_ListHeldPendingPermissionDeniedReportOnce(t *testin
 	origSlog := slog.Default()
 	origLogWriter := log.Writer()
 	origLogFlags := log.Flags()
-	var buf pendingLogBuffer
+	var buf pendingSecretExpiryLogBuffer
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() {
 		slog.SetDefault(origSlog)
