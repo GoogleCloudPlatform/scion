@@ -28,7 +28,6 @@ var pocketBotsManifestRaw []byte
 
 var (
 	builtinPocketBotsOnce      sync.Once
-	builtinPocketBotsManifest  *api.AvatarPackManifest
 	builtinPocketBotsCanonical []byte
 	builtinPocketBotsHash      string
 )
@@ -41,7 +40,6 @@ func loadBuiltinPocketBots() {
 		if len(issues) > 0 || m == nil {
 			panic(fmt.Sprintf("avatars: embedded pocket_bots_manifest.json failed validation: %+v", issues))
 		}
-		builtinPocketBotsManifest = m
 		builtinPocketBotsCanonical = canonical
 		builtinPocketBotsHash = hash
 	})
