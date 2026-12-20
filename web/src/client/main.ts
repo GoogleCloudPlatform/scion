@@ -63,6 +63,7 @@ import { applyServerFeatureFlags } from './server-feature-flags.js';
 import { apiFetch } from './api.js';
 import { setPreferredTimeZone } from '../utils/time.js';
 import { setPreselectRecommendedChoices } from './decision-preferences.js';
+import { hydrateVoicePreferences } from './voice-events.js';
 import { withTimeout } from './with-timeout.js';
 import {
   type AdminStatus,
@@ -484,6 +485,7 @@ async function loadPreferredTimeZone(): Promise<void> {
     const data = (await res.json()) as AuthMeResponse;
     setPreferredTimeZone(data.preferences?.timezone);
     setPreselectRecommendedChoices(data.preferences?.preselectRecommendedChoices);
+    hydrateVoicePreferences(data.preferences);
   } catch {
     // Non-critical — the effective zone falls back to the browser zone.
   }
@@ -657,6 +659,11 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/admin-branding.js'),
   },
   {
+    pattern: /^\/admin\/voice$/,
+    tag: 'scion-page-admin-voice',
+    load: () => import('../components/pages/admin-voice.js'),
+  },
+  {
     pattern: /^\/admin\/federation$/,
     tag: 'scion-page-admin-federation',
     load: () => import('../components/pages/admin-federation.js'),
@@ -730,6 +737,11 @@ const ROUTES: RouteConfig[] = [
     pattern: /^\/profile\/settings$/,
     tag: 'scion-page-profile-settings',
     load: () => import('../components/pages/profile-settings.js'),
+  },
+  {
+    pattern: /^\/profile\/voice$/,
+    tag: 'scion-page-profile-voice',
+    load: () => import('../components/pages/profile-voice.js'),
   },
   {
     pattern: /^\/profile\/budgets$/,
@@ -972,6 +984,7 @@ const PROFILE_ROUTES = new Set([
   'scion-page-profile-env-vars',
   'scion-page-profile-secrets',
   'scion-page-profile-settings',
+  'scion-page-profile-voice',
   'scion-page-profile-budgets',
   'scion-page-profile-tokens',
   'scion-page-profile-connected-apps',
@@ -1018,6 +1031,7 @@ const ADMIN_ROUTES = new Set([
   'scion-page-admin-access-settings',
   'scion-page-admin-operations-settings',
   'scion-page-admin-branding',
+  'scion-page-admin-voice',
   'scion-page-admin-federation',
   'scion-page-admin-integrations',
   'scion-page-admin-system-one',
@@ -1128,6 +1142,7 @@ async function init(): Promise<void> {
     if (currentUser) {
       setPreferredTimeZone(currentUser.preferences?.timezone);
       setPreselectRecommendedChoices(currentUser.preferences?.preselectRecommendedChoices);
+      hydrateVoicePreferences(currentUser.preferences);
     }
   } else {
     // SSR supplied the user without `preferences` (never cached on the

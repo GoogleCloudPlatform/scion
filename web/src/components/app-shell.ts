@@ -92,6 +92,8 @@ const PAGE_TITLES: Record<string, string> = {
   '/admin/access-settings': 'Access Settings',
   '/admin/operations-settings': 'Operations Settings',
   '/admin/branding': 'Appearance',
+  '/admin/voice': 'Voice',
+  '/profile/voice': 'Microphone / Voice',
   '/admin/federation': 'Federation',
   '/admin/integrations': 'Integrations',
   '/admin/integrations/chat': 'Integrations',

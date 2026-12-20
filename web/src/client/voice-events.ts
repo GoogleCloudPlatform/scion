@@ -139,6 +139,28 @@ export function setVoicePreferences(next: Partial<VoicePreferencesState> | null 
   emit(VOICE_PREFERENCES_CHANGED_EVENT, prefs);
 }
 
+/**
+ * Hydrates Voice preferences from a UserPreferences payload (e.g. /auth/me).
+ * Only defaults to 'push_to_talk' when the preference is absent/empty.
+ */
+export function hydrateVoicePreferences(
+  raw?: {
+    voiceMode?: string | undefined;
+    voiceHotwordPhrases?: readonly string[] | undefined;
+  } | null
+): void {
+  const mode: VoiceActivationMode =
+    raw?.voiceMode === 'push_to_talk' ||
+    raw?.voiceMode === 'toggle_talk' ||
+    raw?.voiceMode === 'hotword'
+      ? raw.voiceMode
+      : 'push_to_talk';
+  const hotwordPhrases = Array.isArray(raw?.voiceHotwordPhrases)
+    ? raw.voiceHotwordPhrases.filter((p): p is string => typeof p === 'string')
+    : [];
+  setVoicePreferences({ mode, hotwordPhrases });
+}
+
 export function getVoiceCapabilities(): VoiceCapabilitiesState {
   return caps;
 }
