@@ -390,10 +390,10 @@ func TestMCPApps_RawCallRejectionAndWaitTimeout204(t *testing.T) {
 
 	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/api/v1/auth/me":
+		switch r.URL.Path {
+		case "/api/v1/auth/me":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-ada", "email": "ada@example.com"})
-		case r.URL.Path == "/api/v1/artifacts/"+artID+"/app/load":
+		case "/api/v1/artifacts/" + artID + "/app/load":
 			_ = json.NewEncoder(w).Encode(AppLoadResult{
 				Seq:              1,
 				OwnerDisplayName: "analyst",
@@ -403,7 +403,7 @@ func TestMCPApps_RawCallRejectionAndWaitTimeout204(t *testing.T) {
 				Binding:          fakeBinding,
 				ExpiresAt:        "2026-12-20T18:00:00Z",
 			})
-		case r.URL.Path == "/api/v1/artifacts/"+artID+"/app/requests/"+reqID+"/wait":
+		case "/api/v1/artifacts/" + artID + "/app/requests/" + reqID + "/wait":
 			if waitMode.Load() == 0 {
 				w.WriteHeader(http.StatusNoContent)
 				return
